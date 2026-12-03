@@ -1325,4 +1325,12 @@ ERROR 0A000: Add hash partition not supported
 ALTER TABLE ps_implicit ADD PARTITION (PARTITION px VALUES LESS THAN(10));
 ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near ')' at line 1
 DROP TABLE ps_range, ps_hash, ps_key, ps_implicit;
+CREATE TABLE pe_rw(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa VALUES LESS THAN(10));
+ERROR HY000: Inconsistency in usage of column lists for partitioning
+CREATE TABLE pe_lw(a INT,b INT) PARTITION BY LIST COLUMNS(a,b) (PARTITION paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa VALUES IN((1)));
+ERROR 42000: Identifier name is too long
+CREATE TABLE pe_rnull(a INT,b INT) PARTITION BY RANGE COLUMNS(a,b) (PARTITION p0 VALUES LESS THAN(NULL,10));
+ERROR HY000: Not allowed to use NULL value in VALUES LESS THAN
+CREATE TABLE pe_hash_bad(a INT) PARTITION BY HASH(a) (PARTITION paaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,PARTITION p1);
+ERROR 42000: Identifier name is too long
 DROP DATABASE ddl_partition_binding;

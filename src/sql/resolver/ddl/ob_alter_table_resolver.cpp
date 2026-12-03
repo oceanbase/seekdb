@@ -1709,22 +1709,14 @@ int ObAlterTableResolver::inner_add_partition(const rust::Vec<command::BoundPart
   } else if (part_option.is_range_part()) {
     if (elements[0].kind == command::PartitionElementKind::List) {
       ret = OB_ERR_PARSER_SYNTAX;
-    } else if (OB_FAIL(resolve_range_partition_elements(alter_stmt,
-                                                        elements,
-                                                        alter_table_schema,
-                                                        part_type,
-                                                        alter_stmt->get_part_fun_exprs(),
-                                                        alter_stmt->get_part_values_exprs()))) {
+    } else if (OB_FAIL(bind_partition_elements(alter_stmt, elements, alter_table_schema, part_type, false, nullptr,
+        &alter_stmt->get_part_fun_exprs(), &alter_stmt->get_part_values_exprs()))) {
     }
   } else if (part_option.is_list_part()) {
     if (elements[0].kind == command::PartitionElementKind::Range) {
       ret = OB_ERR_PARTITION_NOT_EXPECT_VALUES_LESS_THAN;
-    } else if (OB_FAIL(resolve_list_partition_elements(alter_stmt,
-                                                       elements,
-                                                       alter_table_schema,
-                                                       part_type,
-                                                       alter_stmt->get_part_fun_exprs(),
-                                                       alter_stmt->get_part_values_exprs()))) {
+    } else if (OB_FAIL(bind_partition_elements(alter_stmt, elements, alter_table_schema, part_type, false, nullptr,
+        &alter_stmt->get_part_fun_exprs(), &alter_stmt->get_part_values_exprs()))) {
     }
   } else if (part_option.is_hash_like_part()) {
     ret = OB_NOT_SUPPORTED;

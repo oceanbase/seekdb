@@ -398,6 +398,14 @@ int32_t append_exchange_tablets(ExchangeTabletCatalog &catalog, ExchangeTabletSo
 struct PartitionSchemaFormatCatalog;
 struct PartitionKeyExpressionBinder;
 struct PartitionFunctionBinder;
+struct PartitionElementWriter;
+struct PartitionValuePlan;
+int32_t write_partition_element_name(PartitionElementWriter &writer, size_t slot) noexcept;
+int32_t write_partition_element_values(PartitionElementWriter &writer, const PartitionValuePlan &plan,
+    bool is_range) noexcept;
+int32_t append_partition_element(PartitionElementWriter &writer, bool set_ordinal, size_t ordinal) noexcept;
+int32_t bind_partition_element_children(PartitionElementWriter &writer, size_t slot) noexcept;
+void finish_partition_elements(PartitionElementWriter &writer, size_t count) noexcept;
 enum class BoundPartitionFunction : uint8_t;
 int32_t store_partition_function_expression(PartitionFunctionBinder &binder, bool lowercase) noexcept;
 int32_t bind_partition_function_keys(PartitionFunctionBinder &binder, BoundPartitionFunction kind) noexcept;

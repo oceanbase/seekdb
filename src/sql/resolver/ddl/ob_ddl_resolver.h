@@ -61,6 +61,7 @@ struct BoundEnumSetMember;
 struct BoundForeignKey;
 struct BoundPartition;
 struct PartitionFunctionBinder;
+struct PartitionElementWriter;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
 struct SubpartitionElementsPlan;
@@ -446,6 +447,7 @@ protected:
   int drop_not_null_constraint(const share::schema::ObColumnSchemaV2 &column);
   friend struct command::ColumnAttributeAdapter;
   friend struct command::PartitionFunctionBinder;
+  friend struct command::PartitionElementWriter;
   int apply_bound_default_value(const command::BoundDefaultValue &bound, ObDefaultValueRes &resolve_res);
   int apply_column_attributes(share::schema::ObColumnSchemaV2 &column,
                               rust::Slice<const peg::Node> attributes,
@@ -555,44 +557,14 @@ protected:
                               ObString &func_expr_name,
                               ObIArray<ObRawExpr *> *part_func_exprs = nullptr);
 
-  int resolve_hash_partition_elements(ObPartitionedStmt *stmt,
-                                      const rust::Vec<command::BoundPartitionElement> &elements,
-                                      share::schema::ObTableSchema &table_schema);
-
-  int resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
-                                         const rust::Vec<command::BoundPartitionElement> &elements,
-                                         share::schema::ObTableSchema &table_schema,
-                                         share::schema::ObPartition *partition);
-
-  int resolve_range_partition_elements(ObPartitionedStmt *stmt,
-                                       const rust::Vec<command::BoundPartitionElement> &elements,
-                                       share::schema::ObTableSchema &table_schema,
-                                       const share::schema::ObPartitionFuncType part_type,
-                                       const ObIArray<ObRawExpr *> &part_func_exprs,
-                                       ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
-                                          const rust::Vec<command::BoundPartitionElement> &elements,
-                                          share::schema::ObTableSchema &table_schema,
-                                          share::schema::ObPartition *partition,
-                                          const share::schema::ObPartitionFuncType part_type,
-                                          const ObIArray<ObRawExpr *> &part_func_exprs,
-                                          ObIArray<ObRawExpr *> &range_value_exprs);
-
-  int resolve_list_partition_elements(ObPartitionedStmt*stmt,
-                                      const rust::Vec<command::BoundPartitionElement> &elements,
-                                      share::schema::ObTableSchema &table_schema,
-                                      const share::schema::ObPartitionFuncType part_type,
-                                      const ObIArray<ObRawExpr *> &part_func_exprs,
-                                      ObDDLStmt::array_t &list_value_exprs);
-
-  int resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
-                                         const rust::Vec<command::BoundPartitionElement> &elements,
-                                         share::schema::ObTableSchema &table_schema,
-                                         share::schema::ObPartition *partition,
-                                         const share::schema::ObPartitionFuncType part_type,
-                                         const ObIArray<ObRawExpr *> &part_func_exprs,
-                                         ObDDLStmt::array_t &list_value_exprs);
+  int bind_partition_elements(ObPartitionedStmt *stmt,
+                              const rust::Vec<command::BoundPartitionElement> &elements,
+                              share::schema::ObTableSchema &table_schema,
+                              share::schema::ObPartitionFuncType part_type,
+                              bool is_subpartition,
+                              share::schema::ObPartition *parent = nullptr,
+                              const ObIArray<ObRawExpr *> *part_func_exprs = nullptr,
+                              ObIArray<ObRawExpr *> *value_exprs = nullptr);
 
   int resolve_range_partition_values(const command::PartitionValuePlan &plan,
                                          const ObString &partition_name,
@@ -600,11 +572,11 @@ protected:
                                          const ObIArray<ObRawExpr *> &part_func_exprs,
                                          ObIArray<ObRawExpr *> &range_value_exprs);
 
-  int resolve_list_partition_values(const command::BoundPartitionElement &element,
+  int resolve_list_partition_values(const command::PartitionValuePlan &plan,
                                         const ObString &partition_name,
                                         const share::schema::ObPartitionFuncType part_type,
                                         const ObIArray<ObRawExpr *> &part_func_exprs,
-                                        ObDDLStmt::array_t &list_value_exprs);
+                                        ObIArray<ObRawExpr *> &list_value_exprs);
 
   int generate_default_hash_part(const int64_t partition_num,
                                  share::schema::ObTableSchema &table_schema);

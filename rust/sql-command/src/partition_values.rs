@@ -302,9 +302,161 @@ fn bindings(values: &[Node]) -> impl Iterator<Item = Value<'_>> {
         .map(|(key, expression)| Value::Scalar { expression, key })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ElementFamily {
+    Hash,
+    Range,
+    List,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElementTarget {
+    Parent,
+    ParentWithTemplate,
+    Template,
+    IndividualChild,
+}
+
+pub(crate) struct Element<'a> {
+    pub family: ElementFamily,
+    pub values: &'a [Node],
+    pub default_value: bool,
+    pub has_children: bool,
+}
+
+impl<'a> Element<'a> {
+    fn plan(&self, key_count: usize) -> Plan<'a> {
+        if self.family == ElementFamily::Range {
+            Plan::range(self.values, key_count)
+        } else {
+            Plan::list(self.values, self.default_value, key_count)
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ElementBindingError<E> {
+    Write(E),
+    RangeWidth,
+    TemplateWithChildren,
+    HashTemplateWithChildren,
+}
+
+pub(crate) trait ElementWriter {
+    type Error;
+
+    fn name(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn values(&mut self, plan: Plan<'_>, is_range: bool) -> Result<(), Self::Error>;
+    fn append(&mut self, ordinal: Option<usize>) -> Result<(), Self::Error>;
+    fn children(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn finish(&mut self, count: usize);
+}
+
+pub(crate) fn bind_elements<'a, W: ElementWriter>(
+    writer: &mut W,
+    elements: impl ExactSizeIterator<Item = Element<'a>>,
+    family: ElementFamily,
+    target: ElementTarget,
+    key_count: usize,
+) -> Result<(), ElementBindingError<W::Error>> {
+    use ElementBindingError::{HashTemplateWithChildren, RangeWidth, TemplateWithChildren, Write};
+
+    let count = elements.len();
+    for (slot, element) in elements.enumerate() {
+        let range_plan = if family == ElementFamily::Range {
+            let plan = element.plan(key_count);
+            if matches!(plan.error, Some(Error::RangeWidth)) {
+                return Err(RangeWidth);
+            }
+            Some(plan)
+        } else {
+            None
+        };
+        writer.name(slot).map_err(Write)?;
+        if let Some(plan) = range_plan {
+            writer.values(plan, true).map_err(Write)?;
+        } else if family == ElementFamily::List {
+            writer.values(element.plan(key_count), false).map_err(Write)?;
+        }
+        writer.append((family == ElementFamily::Hash).then_some(slot)).map_err(Write)?;
+        if target == ElementTarget::Parent {
+            writer.children(slot).map_err(Write)?;
+        } else if target == ElementTarget::ParentWithTemplate && element.has_children {
+            return Err(if family == ElementFamily::Hash { HashTemplateWithChildren } else { TemplateWithChildren });
+        }
+    }
+    writer.finish(count);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partition_elements_preserve_width_diagnostics_and_hash_ordinals() {
+        use ElementBindingError::*;
+        use ElementFamily::{Hash, List, Range};
+        use ElementTarget::{Parent, ParentWithTemplate};
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Step {
+            Name(usize),
+            Append(Option<usize>),
+            Children(usize),
+            Finish(usize),
+        }
+
+        #[derive(Default)]
+        struct Writer {
+            fail_name: bool,
+            steps: Vec<Step>,
+        }
+
+        impl ElementWriter for Writer {
+            type Error = ();
+
+            fn name(&mut self, slot: usize) -> Result<(), ()> {
+                self.steps.push(Step::Name(slot));
+                if self.fail_name { Err(()) } else { Ok(()) }
+            }
+
+            fn values(&mut self, _: Plan<'_>, _: bool) -> Result<(), ()> {
+                panic!("the test must finish or fail before applying values")
+            }
+
+            fn append(&mut self, ordinal: Option<usize>) -> Result<(), ()> {
+                self.steps.push(Step::Append(ordinal));
+                Ok(())
+            }
+
+            fn children(&mut self, slot: usize) -> Result<(), ()> {
+                self.steps.push(Step::Children(slot));
+                Ok(())
+            }
+
+            fn finish(&mut self, count: usize) {
+                self.steps.push(Step::Finish(count));
+            }
+        }
+
+        let element = |family, has_children| Element { family, values: &[], default_value: false, has_children };
+        let mut writer = Writer { fail_name: true, ..Writer::default() };
+        assert_eq!(bind_elements(&mut writer, [element(Range, false)].into_iter(), Range, Parent, 2), Err(RangeWidth));
+        assert!(writer.steps.is_empty());
+        assert_eq!(bind_elements(&mut writer, [element(List, false)].into_iter(), List, Parent, 2), Err(Write(())));
+        assert_eq!(writer.steps, [Step::Name(0)]);
+
+        let mut writer = Writer::default();
+        assert_eq!(
+            bind_elements(&mut writer, [element(Hash, true)].into_iter(), Hash, ParentWithTemplate, 0),
+            Err(HashTemplateWithChildren),
+        );
+        assert_eq!(writer.steps, [Step::Name(0), Step::Append(Some(0))]);
+        writer.steps.clear();
+        assert_eq!(bind_elements(&mut writer, [element(Hash, true)].into_iter(), Hash, Parent, 0), Ok(()));
+        assert_eq!(writer.steps, [Step::Name(0), Step::Append(Some(0)), Step::Children(0), Step::Finish(1)]);
+    }
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[test]

@@ -4378,19 +4378,13 @@ int ObDDLResolver::resolve_subpartition_elements(
         break;
       }
       case Action::Hash:
-        ret = resolve_hash_subpartition_elements(stmt, elements, table_schema, partition);
+        ret = bind_partition_elements(stmt, elements, table_schema, type, true, partition);
         break;
-      case Action::Range: {
-        ObDDLStmt::array_t values;
-        OZ(resolve_range_subpartition_elements(stmt, elements, table_schema, partition,
-            type, stmt->get_subpart_fun_exprs(), values));
-        OZ(stmt->get_individual_subpart_values_exprs().push_back(values));
-        break;
-      }
+      case Action::Range:
       case Action::List: {
         ObDDLStmt::array_t values;
-        OZ(resolve_list_subpartition_elements(stmt, elements, table_schema, partition,
-            type, stmt->get_subpart_fun_exprs(), values));
+        OZ(bind_partition_elements(stmt, elements, table_schema, type, true, partition,
+            &stmt->get_subpart_fun_exprs(), &values));
         OZ(stmt->get_individual_subpart_values_exprs().push_back(values));
         break;
       }
@@ -4447,10 +4441,8 @@ int ObDDLResolver::resolve_partition_hash_or_key(
     } else if (is_subpartition) {
       if (!definition.elements.empty()) {
         // Parse explicitly defined partitions
-        if (OB_FAIL(resolve_hash_subpartition_elements(stmt,
-                                                       definition.elements,
-                                                       table_schema,
-                                                       NULL/* dummy partition*/))) {
+        if (OB_FAIL(bind_partition_elements(
+            stmt, definition.elements, table_schema, partition_func_type, true))) {
         }
       } else {
         if (OB_FAIL(generate_default_hash_subpart(stmt,
@@ -4462,9 +4454,8 @@ int ObDDLResolver::resolve_partition_hash_or_key(
     } else {
       if (!definition.elements.empty()) {
         // Parse explicitly defined partitions
-        if (OB_FAIL(resolve_hash_partition_elements(stmt,
-                                                    definition.elements,
-                                                    table_schema))) {
+        if (OB_FAIL(bind_partition_elements(
+            stmt, definition.elements, table_schema, partition_func_type, false))) {
         }
       } else {
         if (OB_FAIL(generate_default_hash_part(partition_num, table_schema))) {
@@ -4540,23 +4531,8 @@ int ObDDLResolver::resolve_partition_range(ObPartitionedStmt *stmt,
       }
       if (OB_SUCC(ret)) {
         if (OB_FAIL(check_partition_name_duplicate(definition.elements))) {
-        } else if (is_subpartition) {
-          if (OB_FAIL(resolve_range_subpartition_elements(stmt,
-                                                          definition.elements,
-                                                          table_schema,
-                                                          NULL, // dummy partition
-                                                          part_func_type,
-                                                          part_func_exprs,
-                                                          range_values_exprs))) {
-          }
-        } else {
-          if (OB_FAIL(resolve_range_partition_elements(stmt,
-                                                      definition.elements,
-                                                      table_schema,
-                                                      part_func_type,
-                                                      part_func_exprs,
-                                                      range_values_exprs))) {
-          }
+        } else if (OB_FAIL(bind_partition_elements(stmt, definition.elements, table_schema,
+            part_func_type, is_subpartition, nullptr, &part_func_exprs, &range_values_exprs))) {
         }
       }
     }
@@ -4629,23 +4605,8 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
     }
     if (OB_SUCC(ret)) {
       if (OB_FAIL(check_partition_name_duplicate(definition.elements))) {
-      } else if (is_subpartition) {
-        if (OB_FAIL(resolve_list_subpartition_elements(stmt,
-                                                       definition.elements,
-                                                       table_schema,
-                                                       NULL, // dummy partition
-                                                       part_func_type,
-                                                       part_func_exprs,
-                                                       list_values_exprs))) {
-        }
-      } else {
-        if (OB_FAIL(resolve_list_partition_elements(stmt,
-                                                    definition.elements,
-                                                    table_schema,
-                                                    part_func_type,
-                                                    part_func_exprs,
-                                                    list_values_exprs))) {
-        }
+      } else if (OB_FAIL(bind_partition_elements(stmt, definition.elements, table_schema,
+            part_func_type, is_subpartition, nullptr, &part_func_exprs, &list_values_exprs))) {
       }
     }
   }
@@ -4670,299 +4631,159 @@ int ObDDLResolver::resolve_partition_list(ObPartitionedStmt *stmt,
   }
   return ret;
 }
-int ObDDLResolver::resolve_hash_partition_elements(ObPartitionedStmt *stmt,
-                                                   const rust::Vec<command::BoundPartitionElement> &elements,
-                                                   ObTableSchema &table_schema)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t partition_num = elements.size();
-    ObPartition partition;
-    for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
-      partition.reset();
-      ObString partition_name;
-      const auto &definition = elements[i];
-      // 1. check partition name
-      if (OB_FAIL(resolve_partition_element(definition,
-                                                partition_name, partition))) {
+struct PartitionElementWriter
+{
+  ObDDLResolver &resolver;
+  ObPartitionedStmt &stmt;
+  const rust::Vec<BoundPartitionElement> &elements;
+  ObTableSchema &schema;
+  ObPartitionFuncType part_type;
+  PartitionElementTarget target;
+  ObPartition *parent;
+  ObBasePartition &scratch;
+  const ObIArray<ObRawExpr *> *key_exprs;
+  ObIArray<ObRawExpr *> *value_exprs;
+  ObString name;
+
+  int write_name(size_t slot)
+  {
+    scratch.reset();
+    name.reset();
+    return resolver.resolve_partition_element(elements[slot], name, scratch);
+  }
+
+  int write_values(const PartitionValuePlan &plan, bool is_range)
+  {
+    return is_range
+        ? resolver.resolve_range_partition_values(plan, name, part_type, *key_exprs, *value_exprs)
+        : resolver.resolve_list_partition_values(plan, name, part_type, *key_exprs, *value_exprs);
+  }
+
+  int append(bool set_ordinal, size_t ordinal)
+  {
+    if (target == PartitionElementTarget::Parent || target == PartitionElementTarget::ParentWithTemplate) {
+      auto &part = static_cast<ObPartition &>(scratch);
+      if (set_ordinal) {
+        part.set_part_idx(ordinal);
       }
-      //add hash partition elements to table schema
-      if (OB_SUCC(ret)) {
-        partition.set_part_idx(i);
-        if (OB_FAIL(table_schema.add_partition(partition))) {
-        } else if (stmt->use_def_sub_part() &&
-                   !definition.subpartitions.empty()) {
-          ret = OB_INVALID_SUB_PARTITION_TYPE;
-        } else if (!stmt->use_def_sub_part()) {
-          // resolve non template
-          ObPartition *cur_partition = table_schema.get_part_array()[i];
-          if (OB_ISNULL(cur_partition)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(resolve_subpartition_elements(
-              stmt,
-              definition.subpartitions,
-              table_schema,
-              cur_partition))) {
-          }
-        }
-      }
+      return schema.add_partition(part);
     }
-    if (OB_SUCC(ret)) {
-      table_schema.get_part_option().set_part_num(partition_num);
+    auto &subpart = static_cast<ObSubPartition &>(scratch);
+    if (set_ordinal) {
+      subpart.set_sub_part_idx(ordinal);
+    }
+    return target == PartitionElementTarget::Template
+        ? schema.add_def_subpartition(subpart) : parent->add_partition(subpart);
+  }
+
+  int bind_children(size_t slot)
+  {
+    auto *part = schema.get_part_array()[slot];
+    return part == nullptr ? OB_ERR_UNEXPECTED
+        : resolver.resolve_subpartition_elements(&stmt, elements[slot].subpartitions, schema, part);
+  }
+
+  void finish(size_t count)
+  {
+    switch (target) {
+      case PartitionElementTarget::Parent:
+      case PartitionElementTarget::ParentWithTemplate:
+        schema.get_part_option().set_part_num(count);
+        break;
+      case PartitionElementTarget::Template:
+        schema.get_sub_part_option().set_part_num(count);
+        break;
+      case PartitionElementTarget::IndividualChild:
+        parent->set_sub_part_num(count);
+        break;
     }
   }
-  return ret;
+};
+
+int32_t write_partition_element_name(PartitionElementWriter &writer, size_t slot) noexcept
+{
+  return writer.write_name(slot);
 }
 
-int ObDDLResolver::resolve_hash_subpartition_elements(ObPartitionedStmt *stmt,
-                                                      const rust::Vec<command::BoundPartitionElement> &elements,
-                                                      ObTableSchema &table_schema,
-                                                      ObPartition *partition)
+int32_t write_partition_element_values(PartitionElementWriter &writer, const PartitionValuePlan &plan,
+    bool is_range) noexcept
 {
-  int ret = OB_SUCCESS;
-  bool is_template = false;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(is_template = stmt->use_def_sub_part())) {
-  } else if (!is_template && OB_ISNULL(partition)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t partition_num = elements.size();
+  return writer.write_values(plan, is_range);
+}
+
+int32_t append_partition_element(PartitionElementWriter &writer, bool set_ordinal, size_t ordinal) noexcept
+{
+  return writer.append(set_ordinal, ordinal);
+}
+
+int32_t bind_partition_element_children(PartitionElementWriter &writer, size_t slot) noexcept
+{
+  return writer.bind_children(slot);
+}
+
+void finish_partition_elements(PartitionElementWriter &writer, size_t count) noexcept
+{
+  writer.finish(count);
+}
+} // namespace command
+
+int ObDDLResolver::bind_partition_elements(ObPartitionedStmt *stmt,
+                                         const rust::Vec<command::BoundPartitionElement> &elements,
+                                         ObTableSchema &table_schema,
+                                         ObPartitionFuncType part_type,
+                                         bool is_subpartition,
+                                         ObPartition *parent,
+                                         const ObIArray<ObRawExpr *> *part_func_exprs,
+                                         ObIArray<ObRawExpr *> *value_exprs)
+{
+  if (stmt == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  using Kind = command::PartitionElementKind;
+  using Target = command::PartitionElementTarget;
+  using Status = command::PartitionElementBindingStatus;
+  Kind family = Kind::Hash;
+  if (is_range_part(part_type)) {
+    family = Kind::Range;
+  } else if (is_list_part(part_type)) {
+    family = Kind::List;
+  } else if (!is_hash_like_part(part_type)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  if (family != Kind::Hash && (part_func_exprs == nullptr || value_exprs == nullptr)) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const bool templated = stmt->use_def_sub_part();
+  auto bind = [&](ObBasePartition &scratch, Target target) -> int {
+    command::PartitionElementWriter writer{
+        *this, *stmt, elements, table_schema, part_type, target, parent, scratch, part_func_exprs, value_exprs, {}};
+    const auto result = command::bind_partition_elements(
+        writer, {elements.data(), elements.size()}, family, target,
+        part_func_exprs == nullptr ? 0 : part_func_exprs->count());
+    if (result.code != OB_SUCCESS) {
+      return result.code;
+    }
+    switch (result.status) {
+      case Status::Bound: return OB_SUCCESS;
+      case Status::InvalidMode: return OB_ERR_UNEXPECTED;
+      case Status::RangeWidth: return OB_ERR_PARTITION_COLUMN_LIST_ERROR;
+      case Status::TemplateWithChildren: return OB_ERR_PARSE_SQL;
+      case Status::HashTemplateWithChildren: return OB_INVALID_SUB_PARTITION_TYPE;
+    }
+    return OB_ERR_UNEXPECTED;
+  };
+  if (is_subpartition) {
+    if (!templated && parent == nullptr) {
+      return OB_ERR_UNEXPECTED;
+    }
     ObSubPartition subpartition;
-    for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
-      subpartition.reset();
-      ObString partition_name;
-      const auto &definition = elements[i];
-
-      // 1. check partition name
-      if (OB_FAIL(resolve_partition_element(definition,
-                                                partition_name, subpartition))) {
-      }
-      // add hash subpartition elements to table schema or partition
-      if (OB_SUCC(ret)) {
-        subpartition.set_sub_part_idx(i);
-        if (is_template) {
-          if (OB_FAIL(table_schema.add_def_subpartition(subpartition))) {
-          }
-        } else if (OB_FAIL(partition->add_partition(subpartition))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (is_template) {
-        table_schema.get_sub_part_option().set_part_num(partition_num);
-      } else {
-        partition->set_sub_part_num(partition_num);
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_range_partition_elements(ObPartitionedStmt *stmt,
-                                                    const rust::Vec<command::BoundPartitionElement> &elements,
-                                                    ObTableSchema &table_schema,
-                                                    const ObPartitionFuncType part_type,
-                                                    const ObIArray<ObRawExpr *> &part_func_exprs,
-                                                    ObIArray<ObRawExpr *> &range_value_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
+    return bind(subpartition, templated ? Target::Template : Target::IndividualChild);
   } else {
-    int64_t partition_num = elements.size();
     ObPartition partition;
-    for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
-      partition.reset();
-      ObString partition_name;
-      const auto &definition = elements[i];
-      const auto values = command::bind_partition_values(definition, part_func_exprs.count());
-      if (values.status == command::PartitionValueStatus::RangeWidth) {
-        ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-      } else if (OB_FAIL(resolve_partition_element(definition,
-                                                partition_name, partition))) {
-      } else if (OB_FAIL(resolve_range_partition_values(values, partition_name,
-                                                            part_type, part_func_exprs,
-                                                            range_value_exprs))) {
-      }
-
-      //add range partition elements to table schema
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(table_schema.add_partition(partition))) {
-        } else if (stmt->use_def_sub_part() &&
-                   !definition.subpartitions.empty()) {
-          ret = OB_ERR_PARSE_SQL;
-        } else if (!stmt->use_def_sub_part()) {
-          // resolve non template
-          ObPartition *cur_partition = table_schema.get_part_array()[i];
-          if (OB_ISNULL(cur_partition)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(resolve_subpartition_elements(
-              stmt,
-              definition.subpartitions,
-              table_schema,
-              cur_partition))) {
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      table_schema.get_part_option().set_part_num(partition_num);
-    }
+    return bind(partition, templated ? Target::ParentWithTemplate : Target::Parent);
   }
-  return ret;
-}
-
-int ObDDLResolver::resolve_range_subpartition_elements(ObPartitionedStmt *stmt,
-                                                       const rust::Vec<command::BoundPartitionElement> &elements,
-                                                       ObTableSchema &table_schema,
-                                                       ObPartition *partition,
-                                                       const ObPartitionFuncType part_type,
-                                                       const ObIArray<ObRawExpr *> &part_func_exprs,
-                                                       ObIArray<ObRawExpr *> &range_value_exprs)
-{
-  int ret = OB_SUCCESS;
-  bool is_template = false;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(is_template = stmt->use_def_sub_part())) {
-  } else if (!is_template && OB_ISNULL(partition)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t partition_num = elements.size();
-    ObSubPartition subpartition;
-    for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
-      subpartition.reset();
-      ObString partition_name;
-      const auto &definition = elements[i];
-      const auto values = command::bind_partition_values(definition, part_func_exprs.count());
-      if (values.status == command::PartitionValueStatus::RangeWidth) {
-        ret = OB_ERR_PARTITION_COLUMN_LIST_ERROR;
-      } else if (OB_FAIL(resolve_partition_element(definition,
-                                                partition_name, subpartition))) {
-      } else if (OB_FAIL(resolve_range_partition_values(values, partition_name,
-                                                            part_type, part_func_exprs,
-                                                            range_value_exprs))) {
-      }
-
-      //add range partition elements to table schema
-      if (OB_SUCC(ret)) {
-        if (is_template) {
-          if (OB_FAIL(table_schema.add_def_subpartition(subpartition))) {
-          }
-        } else if (OB_FAIL(partition->add_partition(subpartition))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (is_template) {
-        table_schema.get_sub_part_option().set_part_num(partition_num);
-      } else {
-        partition->set_sub_part_num(partition_num);
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_list_partition_elements(ObPartitionedStmt *stmt,
-                                                   const rust::Vec<command::BoundPartitionElement> &elements,
-                                                   ObTableSchema &table_schema,
-                                                   const ObPartitionFuncType part_type,
-                                                   const ObIArray<ObRawExpr *> &part_func_exprs,
-                                                   ObDDLStmt::array_t &list_value_exprs)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t partition_num = elements.size();
-    ObPartition partition;
-    for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; ++i) {
-      partition.reset();
-      ObString partition_name;
-      const auto &definition = elements[i];
-      if (OB_FAIL(resolve_partition_element(definition,
-                                                partition_name, partition))) {
-      } else if (OB_FAIL(resolve_list_partition_values(definition, partition_name,
-                                                           part_type, part_func_exprs,
-                                                           list_value_exprs))) {
-      }
-
-      //add list partition elements to table schema
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(table_schema.add_partition(partition))) {
-        } else if (stmt->use_def_sub_part() &&
-                   !definition.subpartitions.empty()) {
-          ret = OB_ERR_PARSE_SQL;
-        } else if (!stmt->use_def_sub_part()) {
-          // resolve non template
-          ObPartition *cur_partition = table_schema.get_part_array()[i];
-          if (OB_ISNULL(cur_partition)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(resolve_subpartition_elements(
-              stmt,
-              definition.subpartitions,
-              table_schema,
-              cur_partition))) {
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      table_schema.get_part_option().set_part_num(partition_num);
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::resolve_list_subpartition_elements(ObPartitionedStmt *stmt,
-                                                      const rust::Vec<command::BoundPartitionElement> &elements,
-                                                      ObTableSchema &table_schema,
-                                                      ObPartition *partition,
-                                                      const ObPartitionFuncType part_type,
-                                                      const ObIArray<ObRawExpr *> &part_func_exprs,
-                                                      ObDDLStmt::array_t &list_value_exprs)
-{
-  int ret = OB_SUCCESS;
-  bool is_template = false;
-  if (OB_ISNULL(stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(is_template = stmt->use_def_sub_part())) {
-  } else {
-    int64_t partition_num = elements.size();
-    ObSubPartition subpartition;
-    for (int64_t i = 0; OB_SUCC(ret) && i < partition_num; i++) {
-      subpartition.reset();
-      ObString partition_name;
-      const auto &definition = elements[i];
-      if (OB_FAIL(resolve_partition_element(definition,
-                                                partition_name, subpartition))) {
-      } else if (OB_FAIL(resolve_list_partition_values(definition, partition_name,
-                                                           part_type, part_func_exprs,
-                                                           list_value_exprs))) {
-      }
-
-      //add list partition elements to table schema
-      if (OB_SUCC(ret)) {
-        if (is_template) {
-          if (OB_FAIL(table_schema.add_def_subpartition(subpartition))) {
-          }
-        } else if (OB_FAIL(partition->add_partition(subpartition))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (is_template) {
-        table_schema.get_sub_part_option().set_part_num(partition_num);
-      } else {
-        partition->set_sub_part_num(partition_num);
-      }
-    }
-  }
-  return ret;
 }
 
 namespace
@@ -5030,9 +4851,9 @@ int ObDDLResolver::resolve_range_partition_values(const command::PartitionValueP
   return ret;
 }
 
-int ObDDLResolver::resolve_list_partition_values(const command::BoundPartitionElement &element,
+int ObDDLResolver::resolve_list_partition_values(const command::PartitionValuePlan &plan,
     const ObString &partition_name, const ObPartitionFuncType part_type,
-    const ObIArray<ObRawExpr *> &part_func_exprs, ObDDLStmt::array_t &list_value_exprs)
+    const ObIArray<ObRawExpr *> &part_func_exprs, ObIArray<ObRawExpr *> &list_value_exprs)
 {
   int ret = OB_SUCCESS;
   ObOpRawExpr *row = nullptr;
@@ -5042,7 +4863,6 @@ int ObDDLResolver::resolve_list_partition_values(const command::BoundPartitionEl
   } else if (OB_ISNULL(row)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    const auto plan = command::bind_partition_values(element, part_func_exprs.count());
     if (plan.default_list) {
       ObRawExpr *value = nullptr;
       OZ(make_partition_maximum(*allocator_, value));

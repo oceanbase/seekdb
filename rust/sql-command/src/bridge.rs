@@ -2413,6 +2413,9 @@ mod ffi {
         default_list: bool,
         status: PartitionValueStatus,
     }
+    enum PartitionElementTarget { Parent, ParentWithTemplate, Template, IndividualChild }
+    enum PartitionElementBindingStatus { Bound, InvalidMode, RangeWidth, TemplateWithChildren, HashTemplateWithChildren }
+    struct PartitionElementBindingResult { code: i32, status: PartitionElementBindingStatus }
     enum PartitionKeyExpressionStatus { Bound, EmptyList, TooManyFields, NestedRow, GeneratedWithUdf, Duplicate }
     struct PartitionKeyExpressionResult { code: i32, status: PartitionKeyExpressionStatus, key: usize }
     struct PartitionKeyExpressionFact { code: i32, generated_with_udf: bool }
@@ -3921,6 +3924,13 @@ mod ffi {
         type PartitionRemovalCatalog;
         type PartitionSchemaFormatCatalog;
         type PartitionKeyExpressionBinder;
+        type PartitionElementWriter;
+        fn write_partition_element_name(writer: Pin<&mut PartitionElementWriter>, slot: usize) -> i32;
+        fn write_partition_element_values(writer: Pin<&mut PartitionElementWriter>, plan: &PartitionValuePlan<'_>,
+            is_range: bool) -> i32;
+        fn append_partition_element(writer: Pin<&mut PartitionElementWriter>, set_ordinal: bool, ordinal: usize) -> i32;
+        fn bind_partition_element_children(writer: Pin<&mut PartitionElementWriter>, slot: usize) -> i32;
+        fn finish_partition_elements(writer: Pin<&mut PartitionElementWriter>, count: usize);
         type PartitionFunctionBinder;
         fn store_partition_function_expression(binder: Pin<&mut PartitionFunctionBinder>, lowercase: bool) -> i32;
         fn bind_partition_function_keys(binder: Pin<&mut PartitionFunctionBinder>, kind: BoundPartitionFunction) -> i32;
@@ -4987,7 +4997,10 @@ mod ffi {
         fn write_hash_partition_name(index: i64, uppercase: bool, individual: bool,
             parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
-        unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
+        fn bind_partition_elements(
+            writer: Pin<&mut PartitionElementWriter>, elements: &[BoundPartitionElement<'_>],
+            family: PartitionElementKind, target: PartitionElementTarget, key_count: usize,
+        ) -> PartitionElementBindingResult;
         fn bind_partition_key_expressions(
             binder: Pin<&mut PartitionKeyExpressionBinder>, node: &Node, field_limit: usize, check_duplicates: bool,
         ) -> PartitionKeyExpressionResult;
@@ -10401,14 +10414,9 @@ fn bind_partition_key_expressions(
     ffi::PartitionKeyExpressionResult { code, status, key }
 }
 
-fn bind_partition_values<'a>(element: &ffi::BoundPartitionElement<'a>, key_count: usize) -> ffi::PartitionValuePlan<'a> {
-    use crate::partition_values::{Error, Plan, Value};
+fn partition_value_wire(plan: crate::partition_values::Plan<'_>) -> ffi::PartitionValuePlan<'_> {
+    use crate::partition_values::{Error, Value};
     use ffi::PartitionValueStatus as Status;
-    let plan = if element.kind == ffi::PartitionElementKind::Range {
-        Plan::range(element.values, key_count)
-    } else {
-        Plan::list(element.values, element.default_value, key_count)
-    };
     ffi::PartitionValuePlan {
         values: plan.values.into_iter().map(|value| match value {
             Value::Scalar { expression, key } => ffi::BoundPartitionScalar {
@@ -10427,6 +10435,68 @@ fn bind_partition_values<'a>(element: &ffi::BoundPartitionElement<'a>, key_count
             Some(Error::ListShape) => Status::ListShape,
         },
     }
+}
+
+struct PartitionElementWire<'a>(Pin<&'a mut ffi::PartitionElementWriter>);
+
+impl crate::partition_values::ElementWriter for PartitionElementWire<'_> {
+    type Error = i32;
+
+    fn name(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::write_partition_element_name(self.0.as_mut(), slot))
+    }
+
+    fn values(&mut self, plan: crate::partition_values::Plan<'_>, is_range: bool) -> Result<(), i32> {
+        service_result(ffi::write_partition_element_values(self.0.as_mut(), &partition_value_wire(plan), is_range))
+    }
+
+    fn append(&mut self, ordinal: Option<usize>) -> Result<(), i32> {
+        service_result(ffi::append_partition_element(self.0.as_mut(), ordinal.is_some(), ordinal.unwrap_or_default()))
+    }
+
+    fn children(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::bind_partition_element_children(self.0.as_mut(), slot))
+    }
+
+    fn finish(&mut self, count: usize) {
+        ffi::finish_partition_elements(self.0.as_mut(), count);
+    }
+}
+
+fn bind_partition_elements(
+    writer: Pin<&mut ffi::PartitionElementWriter>, elements: &[ffi::BoundPartitionElement<'_>],
+    family: ffi::PartitionElementKind, target: ffi::PartitionElementTarget, key_count: usize,
+) -> ffi::PartitionElementBindingResult {
+    use crate::partition_values::{Element, ElementBindingError as Error, ElementFamily, ElementTarget, bind_elements};
+    use ffi::{PartitionElementBindingStatus as Status, PartitionElementKind as Kind, PartitionElementTarget as Target};
+
+    let family = match family {
+        Kind::Hash => ElementFamily::Hash,
+        Kind::Range => ElementFamily::Range,
+        Kind::List => ElementFamily::List,
+        _ => return ffi::PartitionElementBindingResult { code: 0, status: Status::InvalidMode },
+    };
+    let target = match target {
+        Target::Parent => ElementTarget::Parent,
+        Target::ParentWithTemplate => ElementTarget::ParentWithTemplate,
+        Target::Template => ElementTarget::Template,
+        Target::IndividualChild => ElementTarget::IndividualChild,
+        _ => return ffi::PartitionElementBindingResult { code: 0, status: Status::InvalidMode },
+    };
+    let elements = elements.iter().map(|element| Element {
+        family: if element.kind == Kind::Range { ElementFamily::Range } else { ElementFamily::List },
+        values: element.values,
+        default_value: element.default_value,
+        has_children: !element.subpartitions.is_empty(),
+    });
+    let (code, status) = match bind_elements(&mut PartitionElementWire(writer), elements, family, target, key_count) {
+        Ok(()) => (0, Status::Bound),
+        Err(Error::Write(code)) => (code, Status::Bound),
+        Err(Error::RangeWidth) => (0, Status::RangeWidth),
+        Err(Error::TemplateWithChildren) => (0, Status::TemplateWithChildren),
+        Err(Error::HashTemplateWithChildren) => (0, Status::HashTemplateWithChildren),
+    };
+    ffi::PartitionElementBindingResult { code, status }
 }
 
 fn partition_family(family: ffi::PartitionFamily) -> crate::partition_values::Family {
