@@ -991,18 +991,7 @@ impl<'a> Assignment<'a> {
             }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
-        let value = if is_default {
-            None
-        } else {
-            let decoded = RoutineValue::decode(value).or_else(|| {
-                if scope != SettingScope::User {
-                    return None;
-                }
-                let expression = PlSqlExpression::user_variable_assignment(value)?;
-                Some(RoutineValue::Sql { expression, ty: None })
-            })?;
-            Some(decoded)
-        };
+        let value = if is_default { None } else { Some(RoutineValue::decode(value)?) };
         Some(Self::Setting { name, scope, value })
     }
 }
@@ -1234,7 +1223,12 @@ impl<'a> Declaration<'a> {
             .map(identifier)
             .collect::<Option<_>>()?;
         let default = if declaration_has_default(node) {
-            Some(RoutineValue::decode(declaration_default(node))?)
+            let default = declaration_default(node);
+            Some(RoutineValue::decode(default).or_else(|| {
+                // DECLARE defaults are parsed as scalar expressions outside PL's SELECT wrapper.
+                let expression = PlSqlExpression::new(default).filter(|expression| !expression.is_query())?;
+                Some(RoutineValue::Sql { expression, ty: None })
+            })?)
         } else {
             None
         };

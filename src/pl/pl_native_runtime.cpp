@@ -2041,8 +2041,12 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
                                 command.source_offset, true, expression));
       } else if (command.op == Op::ScopedScalar) {
         CK (returns_value);
+        const auto *assignment_type = returns_value && mode == Mode::Declared ? &outputs.types_.front() : nullptr;
         OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
-                                command.source_offset, control_cast_warnings, expression));
+                                command.source_offset, control_cast_warnings, expression, assignment_type));
+        if (OB_SUCC(ret) && assignment_type != nullptr) {
+          context.ast_.set_external_state();
+        }
       } else {
         const auto *expected_type = !returns_value || mode == Mode::CaseSelector || mode == Mode::CaseOperand
             ? nullptr : &outputs.types_.front();

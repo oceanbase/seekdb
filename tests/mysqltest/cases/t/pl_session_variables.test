@@ -47,6 +47,15 @@ BEGIN
   SET @calculated = COALESCE(@source_amount, amount) + amount,
       @formatted = CONCAT(@calculated, '!');
 END//
+CREATE PROCEDURE read_session_projection(IN amount DECIMAL(8,3), OUT result DECIMAL(8,3), OUT branch INT)
+BEGIN
+  DECLARE base DECIMAL(8,3) DEFAULT COALESCE(@source_amount, amount);
+  SET base = COALESCE(@source_amount, 0) + base;
+  SET result = base, branch = 0;
+  IF COALESCE(@gate, 0) > 0 AND result > 0 THEN
+    SET branch = 1;
+  END IF;
+END//
 DELIMITER ;//
 SET @pl_double = NULL, @pl_original = NULL;
 --enable_query_log
@@ -76,12 +85,19 @@ SELECT @calculated, @formatted;
 SET @source_amount = 1.125;
 CALL set_user_expression(7.250);
 SELECT @calculated, @formatted;
+SET @source_amount = NULL, @gate = NULL;
+CALL read_session_projection(7.250, @result, @branch);
+SELECT @result, @branch;
+SET @source_amount = 1.125, @gate = 1;
+CALL read_session_projection(7.250, @result, @branch);
+SELECT @result, @branch;
 --disable_query_log
 DROP PROCEDURE set_session_values;
 DROP PROCEDURE prepared_write;
 DROP PROCEDURE dynamic_into;
 DROP PROCEDURE dynamic_compound;
 DROP PROCEDURE set_user_expression;
+DROP PROCEDURE read_session_projection;
 DROP TABLE prepared_rows;
 DROP TABLE dynamic_source;
 --enable_query_log

@@ -160,15 +160,7 @@ pub struct PlSqlExpression<'a> {
 
 impl<'a> PlSqlExpression<'a> {
     pub fn subquery(expression: &'a Node) -> Option<Self> {
-        Self::from_subquery(expression, false)
-    }
-
-    /// A user-variable read in PL becomes a synthetic SELECT projection.
-    pub fn user_variable_assignment(expression: &'a Node) -> Option<Self> {
-        Self::from_subquery(expression, true)
-    }
-
-    fn from_subquery(expression: &'a Node, allow_session_projection: bool) -> Option<Self> {
+        // PL also wraps scalar expressions reading user variables in a SELECT projection.
         let synthetic = expression.kind == Kind::PlSubquery;
         let expression = if synthetic {
             let [projection] = crate::query::query_projection(expression) else { return None };
@@ -177,7 +169,7 @@ impl<'a> PlSqlExpression<'a> {
             expression
         };
         (is_pl_scalar_query(expression)
-            || synthetic && allow_session_projection && pl_scalar_reads_session(expression) == Some(true))
+            || synthetic && pl_scalar_reads_session(expression) == Some(true))
             .then_some(Self { expression, is_query: true })
     }
 

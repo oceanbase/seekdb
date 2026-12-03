@@ -39,3 +39,13 @@ CALL set_user_expression(7.250);
 SELECT @calculated, @formatted;
 @calculated	@formatted
 8.375	8.375!
+SET @source_amount = NULL, @gate = NULL;
+CALL read_session_projection(7.250, @result, @branch);
+SELECT @result, @branch;
+@result	@branch
+7.250	0
+SET @source_amount = 1.125, @gate = 1;
+CALL read_session_projection(7.250, @result, @branch);
+SELECT @result, @branch;
+@result	@branch
+2.250	1
