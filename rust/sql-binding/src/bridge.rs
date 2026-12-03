@@ -2253,7 +2253,7 @@ unsafe fn bind_statement(
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
             div_precision_increment: modes.div_precision_increment,
             inlist_rewrite_threshold: modes.inlist_rewrite_threshold,
-            unicode_order_columns: false,
+            unicode_column_names: false,
             order_parameter: match modes.order_parameter {
                 ffi::OrderParameterMode::Prepare => OrderParameter::Prepare,
                 ffi::OrderParameterMode::Constant => OrderParameter::Constant,

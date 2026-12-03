@@ -84,7 +84,7 @@ impl<'sql> TailInput<'sql> {
         context: QueryContext<'_>,
         scope: TailScope,
     ) -> Option<Self> {
-        let sort_context = QueryContext { unicode_order_columns: scope == TailScope::Select, ..context };
+        let sort_context = QueryContext { unicode_column_names: scope == TailScope::Select, ..context };
         let mut keys = Vec::with_capacity(order.len());
         for sort in order {
             let descending = sort.direction == SortDirection::Descending;

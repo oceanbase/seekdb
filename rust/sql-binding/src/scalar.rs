@@ -21,7 +21,7 @@ use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringK
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
-use crate::namespace::{bind_column, bind_order_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
+use crate::namespace::{bind_column, bind_catalog_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{order_output_column, OutputReference};
 use crate::types::{ColumnType, ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
@@ -236,7 +236,7 @@ impl<'sql> OperandInput<'sql> {
             .map(Self::Constant);
         }
         if let Some(path) = ordinary_column_path(node, context.hidden_rowid_visible)
-            .or_else(|| context.unicode_order_columns.then(|| crate::order_column_path(node)).flatten())
+            .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(node)).flatten())
         {
             return Some(Self::Column(path));
         }
@@ -460,7 +460,7 @@ impl<'sql> OperandInput<'sql> {
             ) => {
                 return match bind_column_reference(path, scope, context, location) {
                     Err(error @ BindError::UnknownColumn(..)) => {
-                        bind_outer_column(path, scope, context, location, error)
+                        bind_outer_column(path, scope, context, location, error, parameters)
                     }
                     result => result,
                 };
@@ -469,8 +469,8 @@ impl<'sql> OperandInput<'sql> {
                 if let Some(duplicate) = scope.duplicate_key {
                     return duplicate.bind_column(path, scope, context, false);
                 }
-                let column = if location == ColumnScope::Order {
-                    bind_order_column(path, scope, context, parameters)
+                let column = if context.unicode_column_names || location == ColumnScope::Order {
+                    bind_catalog_column(path, scope, context, location, parameters)
                 } else {
                     bind_column(path, scope, context, location)
                 };
@@ -489,7 +489,7 @@ impl<'sql> OperandInput<'sql> {
                         {
                             return Ok(None);
                         }
-                        return bind_outer_column(path, scope, context, location, error);
+                        return bind_outer_column(path, scope, context, location, error, parameters);
                     }
                     Err(error) => return Err(error),
                 }

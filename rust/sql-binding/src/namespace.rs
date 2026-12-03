@@ -238,6 +238,7 @@ pub(crate) fn bind_outer_column<E>(
     context: QueryContext<'_>,
     location: ColumnScope,
     missing: BindError<E>,
+    catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Result<Option<Expression>, BindError<E>> {
     let mut parent = scope.query.and_then(|frame| frame.parent);
     let mut levels = 1;
@@ -245,7 +246,12 @@ pub(crate) fn bind_outer_column<E>(
         if current.location == ColumnScope::Having {
             return Ok(None);
         }
-        match bind_column(path, current.namespace, context, location) {
+        let binding = if context.unicode_column_names || location == ColumnScope::Order {
+            bind_catalog_column(path, current.namespace, context, location, catalog)
+        } else {
+            bind_column(path, current.namespace, context, location)
+        };
+        match binding {
             Ok(value) => return Ok(Some(Expression::OuterColumn { levels, value })),
             Err(BindError::UnknownColumn(..)) => (),
             Err(error) => return Err(error),
@@ -280,13 +286,14 @@ pub(crate) fn bind_column<E>(
     bind_column_matching(path, scope, context, location, &<[u8]>::eq_ignore_ascii_case)
 }
 
-pub(crate) fn bind_order_column<E>(
+pub(crate) fn bind_catalog_column<E>(
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: QueryContext<'_>,
+    location: ColumnScope,
     catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Result<ValueRef, BindError<E>> {
-    bind_column_matching(path, scope, context, ColumnScope::Order, &|left, right| {
+    bind_column_matching(path, scope, context, location, &|left, right| {
         catalog.identifier_names_equal(left, right)
     })
 }

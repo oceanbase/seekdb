@@ -1209,6 +1209,11 @@ impl<'sql> JoinInput<'sql> {
                     .bind(&namespace, context, ColumnScope::On, parameters)
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
+            ConstraintInput::Using(_) | ConstraintInput::Natural
+                if inputs.iter().any(|row| row.columns.iter().any(|column| !column.name.is_ascii())) =>
+            {
+                return Ok(None);
+            }
             ConstraintInput::Using(names) => names.iter().map(Node::as_text).collect(),
             ConstraintInput::Natural => natural_names(scope, self.tables.clone(), self.right_start),
         };

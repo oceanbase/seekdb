@@ -119,7 +119,7 @@ pub struct QueryContext<'a> {
     pub div_precision_increment: i16,
     pub inlist_rewrite_threshold: usize,
     pub order_parameter: OrderParameter,
-    pub(crate) unicode_order_columns: bool,
+    pub(crate) unicode_column_names: bool,
     pub parameterization: Option<&'a ParameterEffects>,
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
@@ -159,7 +159,7 @@ impl Default for QueryContext<'_> {
             div_precision_increment: 4,
             inlist_rewrite_threshold: usize::MAX,
             order_parameter: OrderParameter::Unsupported,
-            unicode_order_columns: false,
+            unicode_column_names: false,
             parameterization: None,
             default_database: &[],
             case_sensitive_table_names: false,
@@ -671,6 +671,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let allow_found_rows = context.allow_found_rows;
     let context = QueryContext {
         allow_found_rows: false,
+        unicode_column_names: query.grouping().is_none() && query.having().is_none(),
         hidden_rowid_visible: context.hidden_rowid_visible || hints.enable_hidden_rowid,
         ..context
     };
@@ -1226,7 +1227,8 @@ fn append_relation<'sql, E>(
     if table
         .columns
         .iter()
-        .any(|column| !ordinary_identifier(&column.name))
+        .any(|column| !ordinary_identifier(&column.name)
+            && !(context.unicode_column_names && unicode_identifier(&column.name)))
     {
         return Ok(None);
     }
@@ -1306,15 +1308,19 @@ fn ordinary_column_path(node: &Node, hidden_rowid_visible: bool) -> Option<&[Nod
     })
 }
 
-fn order_column_path(node: &Node) -> Option<&[Node]> {
+fn unicode_column_path(node: &Node) -> Option<&[Node]> {
     let path = node.column_path()?;
     let [qualifier @ .., name] = path else { return None };
     if qualifier.len() > 2 || !qualifier.iter().all(|part| ordinary_identifier(part.as_text())) {
         return None;
     }
-    let name = std::str::from_utf8(name.as_text()).ok()?;
-    (!name.is_ascii() && name.chars().count() <= 64
-        && name.chars().all(|character| character.is_alphanumeric() || character == '_')).then_some(path)
+    unicode_identifier(name.as_text()).then_some(path)
+}
+
+fn unicode_identifier(name: &[u8]) -> bool {
+    !name.is_ascii() && std::str::from_utf8(name).is_ok_and(|name| {
+        name.chars().count() <= 64 && name.chars().all(|character| character.is_alphanumeric() || character == '_')
+    })
 }
 
 fn ordinary_identifier(name: &[u8]) -> bool {
