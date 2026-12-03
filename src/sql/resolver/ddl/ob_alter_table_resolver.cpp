@@ -1744,29 +1744,27 @@ int ObAlterTableResolver::resolve_stored_partition_function(const ObTableSchema 
                                                : table_schema.get_part_option();
   const ObString &text = option.get_part_func_expr_str();
   const ObPartitionFuncType kind = option.get_part_func_type();
-  ObSqlString expression_text;
-  if (is_inner_table(table_schema.get_table_id())) {
-    OZ(expression_text.append_fmt("partition_%.*s", text.length(), text.ptr()));
-  } else if (kind == PARTITION_FUNC_TYPE_KEY) {
-    OZ(expression_text.append_fmt("%s(%.*s)", N_PART_KEY, text.length(), text.ptr()));
+  using SyntaxKind = command::StoredPartitionFunctionKind;
+  SyntaxKind syntax_kind = SyntaxKind::Other;
+  if (kind == PARTITION_FUNC_TYPE_KEY) {
+    syntax_kind = SyntaxKind::ExplicitKey;
   } else if (kind == PARTITION_FUNC_TYPE_HASH) {
-    OZ(expression_text.append_fmt("%s(%.*s)", N_PART_HASH, text.length(), text.ptr()));
-  } else {
-    OZ(expression_text.append_fmt("(%.*s)", text.length(), text.ptr()));
+    syntax_kind = SyntaxKind::Hash;
   }
+  const auto source = command::stored_partition_function_source(
+      sql_bytes(text), syntax_kind, is_inner_table(table_schema.get_table_id()));
+  const ObString expression_text = syntax_text(source.text);
   ParsedSql syntax;
   ObParser parser(*allocator_, params_.session_info_->get_sql_mode());
-  if (OB_SUCC(ret) && OB_FAIL(parser.parse_expression(expression_text.string(), syntax))) {
+  if (source.allocation_failed) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(parser.parse_expression(expression_text, syntax))) {
     ret = OB_ERR_PARSE_SQL;
-  }
-  if (OB_SUCC(ret)) {
-    const peg::Node *expression = syntax.statement();
-    while (expression->kind() == peg::NodeKind::Parenthesized) {
-      expression = &peg::parenthesized_expression(*expression);
-    }
+  } else {
+    const auto &expression = command::stored_partition_function_body(*syntax.statement());
     const ParsedSql *saved_syntax = params_.syntax_;
     params_.syntax_ = &syntax;
-    ret = resolve_part_func(params_, *expression, kind, table_schema, expressions, keys);
+    ret = resolve_part_func(params_, expression, kind, table_schema, expressions, keys);
     params_.syntax_ = saved_syntax;
   }
   return ret;

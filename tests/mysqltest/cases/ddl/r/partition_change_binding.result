@@ -1311,4 +1311,18 @@ pb_list	5	[ABS(Ab)]	[]
 pb_mixed	4	[Ab]	[bb + 1]
 pb_range	3	[ABS(Ab)]	[]
 DROP TABLE pb_hash,pb_key,pb_implicit,pb_range,pb_list,pb_mixed,pb_alter;
+CREATE TABLE ps_range(`Order` INT,b INT,v INT,PRIMARY KEY(`Order`,b),KEY iv(v)) PARTITION BY RANGE COLUMNS(`Order`,b) (PARTITION r0 VALUES LESS THAN(10,10));
+CREATE TABLE ps_hash(Ab INT PRIMARY KEY,v INT) PARTITION BY HASH(Ab + 1) PARTITIONS 2;
+CREATE TABLE ps_key(Ab INT PRIMARY KEY,v INT) PARTITION BY KEY(Ab) PARTITIONS 2;
+CREATE TABLE ps_implicit(Ab INT PRIMARY KEY,v INT) PARTITION BY KEY() PARTITIONS 2;
+ALTER TABLE ps_range ADD PARTITION (PARTITION bad VALUES LESS THAN(20));
+ERROR HY000: Inconsistency in usage of column lists for partitioning
+ALTER TABLE ps_range ADD PARTITION (PARTITION r1 VALUES LESS THAN(20,20));
+ALTER TABLE ps_hash ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+ERROR 0A000: Add hash partition not supported
+ALTER TABLE ps_key ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+ERROR 0A000: Add hash partition not supported
+ALTER TABLE ps_implicit ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near ')' at line 1
+DROP TABLE ps_range, ps_hash, ps_key, ps_implicit;
 DROP DATABASE ddl_partition_binding;

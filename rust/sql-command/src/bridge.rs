@@ -2423,6 +2423,8 @@ mod ffi {
         status: PartitionFunctionStatus,
         kind: BoundPartitionFunction,
     }
+    enum StoredPartitionFunctionKind { Hash, ExplicitKey, Other }
+    struct StoredPartitionFunctionSource { text: Vec<u8>, allocation_failed: bool }
 
     struct BoundPartitionLevel<'a> {
         family: PartitionFamily,
@@ -4993,6 +4995,10 @@ mod ffi {
             binder: Pin<&mut PartitionFunctionBinder>, family: PartitionFamily,
             implicit_key: bool, has_hash_context: bool,
         ) -> PartitionFunctionResult;
+        fn stored_partition_function_source(
+            text: &[u8], kind: StoredPartitionFunctionKind, inner_table: bool,
+        ) -> StoredPartitionFunctionSource;
+        fn stored_partition_function_body(node: &Node) -> &Node;
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
         fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
         fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
@@ -10280,6 +10286,26 @@ fn partition_elements_wire(elements: PartitionElements<'_>) -> Vec<ffi::BoundPar
             subpartitions: partition_elements_wire(entry.subpartitions()),
         }
     }).collect()
+}
+
+fn stored_partition_function_source(
+    text: &[u8], kind: ffi::StoredPartitionFunctionKind, inner_table: bool,
+) -> ffi::StoredPartitionFunctionSource {
+    use crate::partition_keys::{StoredFunctionKind, stored_function_source};
+    use ffi::StoredPartitionFunctionKind as Wire;
+    let kind = match kind {
+        Wire::Hash => StoredFunctionKind::Hash,
+        Wire::ExplicitKey => StoredFunctionKind::ExplicitKey,
+        _ => StoredFunctionKind::Other,
+    };
+    match stored_function_source(text, kind, inner_table) {
+        Ok(text) => ffi::StoredPartitionFunctionSource { text, allocation_failed: false },
+        Err(_) => ffi::StoredPartitionFunctionSource { text: Vec::new(), allocation_failed: true },
+    }
+}
+
+fn stored_partition_function_body(node: &Node) -> &Node {
+    node.partition_value().expression
 }
 
 fn partition_function_wire(kind: crate::partition_keys::FunctionType) -> ffi::BoundPartitionFunction {

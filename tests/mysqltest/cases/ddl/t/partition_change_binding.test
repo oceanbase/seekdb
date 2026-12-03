@@ -580,4 +580,18 @@ ALTER TABLE pb_alter PARTITION BY RANGE(ABS(Ab)) (PARTITION lo VALUES LESS THAN(
 CREATE TABLE pb_empty(v INT) PARTITION BY KEY() PARTITIONS 2;
 SELECT table_name, part_func_type, CONCAT('[',part_func_expr,']') AS part_expr, CONCAT('[',COALESCE(sub_part_func_expr,''),']') AS sub_expr FROM oceanbase.__all_table WHERE table_name IN ('pb_hash','pb_key','pb_implicit','pb_range','pb_list','pb_mixed','pb_alter') ORDER BY table_name;
 DROP TABLE pb_hash,pb_key,pb_implicit,pb_range,pb_list,pb_mixed,pb_alter;
+CREATE TABLE ps_range(`Order` INT,b INT,v INT,PRIMARY KEY(`Order`,b),KEY iv(v)) PARTITION BY RANGE COLUMNS(`Order`,b) (PARTITION r0 VALUES LESS THAN(10,10));
+CREATE TABLE ps_hash(Ab INT PRIMARY KEY,v INT) PARTITION BY HASH(Ab + 1) PARTITIONS 2;
+CREATE TABLE ps_key(Ab INT PRIMARY KEY,v INT) PARTITION BY KEY(Ab) PARTITIONS 2;
+CREATE TABLE ps_implicit(Ab INT PRIMARY KEY,v INT) PARTITION BY KEY() PARTITIONS 2;
+--error 1653
+ALTER TABLE ps_range ADD PARTITION (PARTITION bad VALUES LESS THAN(20));
+ALTER TABLE ps_range ADD PARTITION (PARTITION r1 VALUES LESS THAN(20,20));
+--error 1235
+ALTER TABLE ps_hash ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+--error 1235
+ALTER TABLE ps_key ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+--error 1064
+ALTER TABLE ps_implicit ADD PARTITION (PARTITION px VALUES LESS THAN(10));
+DROP TABLE ps_range, ps_hash, ps_key, ps_implicit;
 DROP DATABASE ddl_partition_binding;
