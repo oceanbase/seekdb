@@ -1462,6 +1462,82 @@ mod ffi {
         status: ColumnRewriteStatus,
     }
 
+    enum AlterColumnDependencyKind {
+        Number,
+        Integer,
+        Text,
+        Bit,
+        Char,
+        Varchar,
+        Varbinary,
+        EnumSet,
+        DateTime,
+        Timestamp,
+        Other,
+    }
+
+    struct AlterDependencyStorage {
+        column: ColumnStorageType,
+        kind: AlterColumnDependencyKind,
+        string: bool,
+        physical_char: bool,
+        physical_varchar: bool,
+        metadata_type: i32,
+        float_class: bool,
+        signed_float: bool,
+        accuracy_length: i32,
+    }
+
+    struct AlterDependencyChange {
+        source: AlterDependencyStorage,
+        destination: AlterDependencyStorage,
+        column_id: u64,
+        rowkey: bool,
+        partition_key: bool,
+        generated_dependents: bool,
+        forbids_key_lob: bool,
+        integer_widening: bool,
+    }
+
+    struct AlterDependencyIndexes {
+        code: i32,
+        count: usize,
+    }
+
+    struct AlterDependencyIndex {
+        code: i32,
+        vector: bool,
+        builtin_vector: bool,
+        rowkey_count: usize,
+    }
+
+    struct AlterDependencyIndexKey {
+        code: i32,
+        id: u64,
+        vector_vid: bool,
+    }
+
+    enum AlterDependencyStatus {
+        Allowed,
+        KeyLob,
+        VectorType,
+        ForeignKeyType,
+        ForeignKeyPrecision,
+        ForeignKeyFloat,
+        ForeignKeyDouble,
+        ForeignKeyUnsignedFloat,
+        ForeignKeyUnsignedDouble,
+        CheckConstraint,
+        PrefixIndex,
+        ForeignKeyEncoding,
+    }
+
+    struct AlterDependencyResult {
+        code: i32,
+        offline: bool,
+        status: AlterDependencyStatus,
+    }
+
     enum AlterColumnStatus {
         InvalidArgument,
         InvalidSchema,
@@ -4864,6 +4940,17 @@ mod ffi {
         type ColumnTypeReader;
         fn compare_column_member(reader: &ColumnTypeReader, position: usize) -> bool;
         fn compare_collection_type(reader: &ColumnTypeReader) -> ColumnTypeComparison;
+        type AlterDependencyReader;
+        fn alter_dependency_types(reader: &AlterDependencyReader) -> &ColumnTypeReader;
+        fn refresh_alter_dependency_indexes(reader: Pin<&mut AlterDependencyReader>) -> AlterDependencyIndexes;
+        fn load_alter_dependency_index(reader: Pin<&mut AlterDependencyReader>, slot: usize) -> AlterDependencyIndex;
+        fn read_alter_dependency_vector_key(reader: &AlterDependencyReader, slot: usize) -> AlterDependencyIndexKey;
+        fn read_alter_dependency_cascade(reader: &AlterDependencyReader, id: u64, source: u64) -> ColumnTypeComparison;
+        fn read_alter_dependency_index_member(reader: Pin<&mut AlterDependencyReader>, id: u64) -> ColumnTypeComparison;
+        fn read_alter_dependency_fk(reader: &AlterDependencyReader, id: u64) -> bool;
+        fn read_alter_dependency_check(reader: &AlterDependencyReader, id: u64) -> bool;
+        fn read_alter_dependency_prefix(reader: &AlterDependencyReader) -> ColumnTypeComparison;
+        fn read_alter_dependency_triggers(reader: &AlterDependencyReader) -> i32;
         type AlterColumnReader;
         fn alter_column_types(reader: &AlterColumnReader) -> &ColumnTypeReader;
         fn read_column_rewrite_change(reader: &ColumnTypeReader) -> ColumnRewriteChange;
@@ -5571,6 +5658,9 @@ mod ffi {
         fn check_heap_index_coverage(
             reader: &HeapIndexCoverageReader, facts: HeapIndexCoverageFacts,
         ) -> HeapIndexCoverageResult;
+        fn validate_alter_column_dependencies(
+            reader: Pin<&mut AlterDependencyReader>, facts: &AlterDependencyChange, offline: bool,
+        ) -> AlterDependencyResult;
         fn select_alter_column_rewrite(reader: &ColumnTypeReader, offline: bool) -> ColumnRewriteResult;
         fn check_same_column_storage_type(
             reader: &ColumnTypeReader, old: &ColumnStorageType, candidate: &ColumnStorageType,
@@ -14605,6 +14695,132 @@ fn check_same_column_storage_type(
         Err(code) => (code, false),
     };
     ffi::ColumnTypeComparison { code, same }
+}
+
+struct AlterDependencyCatalog<'a>(Pin<&'a mut ffi::AlterDependencyReader>);
+
+impl crate::column_storage_type::CompareMetadata for AlterDependencyCatalog<'_> {
+    type Error = i32;
+
+    fn same_member(&self, position: usize) -> bool {
+        ColumnTypeMetadata(ffi::alter_dependency_types(&self.0)).same_member(position)
+    }
+
+    fn same_collection(&self) -> Result<bool, i32> {
+        ColumnTypeMetadata(ffi::alter_dependency_types(&self.0)).same_collection()
+    }
+}
+
+impl crate::alter_column_dependencies::Catalog for AlterDependencyCatalog<'_> {
+    fn refresh_indexes(&mut self) -> Result<usize, i32> {
+        let result = ffi::refresh_alter_dependency_indexes(self.0.as_mut());
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn load_index(&mut self, slot: usize) -> Result<crate::alter_column_dependencies::Index, i32> {
+        let index = ffi::load_alter_dependency_index(self.0.as_mut(), slot);
+        service_result(index.code)?;
+        Ok(crate::alter_column_dependencies::Index {
+            vector: index.vector,
+            builtin_vector: index.builtin_vector,
+            rowkey_count: index.rowkey_count,
+        })
+    }
+
+    fn vector_key(&self, slot: usize) -> Result<crate::alter_column_dependencies::IndexKey, i32> {
+        let key = ffi::read_alter_dependency_vector_key(&self.0, slot);
+        service_result(key.code)?;
+        Ok(crate::alter_column_dependencies::IndexKey { id: key.id, vector_vid: key.vector_vid })
+    }
+
+    fn data_column_depends_on(&self, id: u64, source: u64) -> Result<bool, i32> {
+        let result = ffi::read_alter_dependency_cascade(&self.0, id, source);
+        service_result(result.code).map(|()| result.same)
+    }
+
+    fn index_contains(&mut self, id: u64) -> Result<bool, i32> {
+        let result = ffi::read_alter_dependency_index_member(self.0.as_mut(), id);
+        service_result(result.code).map(|()| result.same)
+    }
+
+    fn foreign_key(&self, id: u64) -> bool {
+        ffi::read_alter_dependency_fk(&self.0, id)
+    }
+
+    fn check_constraint(&self, id: u64) -> bool {
+        ffi::read_alter_dependency_check(&self.0, id)
+    }
+
+    fn prefix_index_depends_on_source(&self) -> Result<bool, i32> {
+        let result = ffi::read_alter_dependency_prefix(&self.0);
+        service_result(result.code).map(|()| result.same)
+    }
+
+    fn read_triggers(&self) -> Result<(), i32> {
+        service_result(ffi::read_alter_dependency_triggers(&self.0))
+    }
+}
+
+fn validate_alter_column_dependencies(
+    reader: Pin<&mut ffi::AlterDependencyReader>,
+    facts: &ffi::AlterDependencyChange,
+    mut offline: bool,
+) -> ffi::AlterDependencyResult {
+    use crate::alter_column_dependencies::{self, Change, Error, FloatType, Kind, Storage};
+    use ffi::{AlterColumnDependencyKind as Wire, AlterDependencyStatus as Status};
+
+    let storage = |fact: &ffi::AlterDependencyStorage| Storage {
+        column: column_storage_type(&fact.column),
+        kind: match fact.kind {
+            Wire::Number => Kind::Number,
+            Wire::Integer => Kind::Integer,
+            Wire::Text => Kind::Text,
+            Wire::Bit => Kind::Bit,
+            Wire::Char => Kind::Char,
+            Wire::Varchar => Kind::Varchar,
+            Wire::Varbinary => Kind::Varbinary,
+            Wire::EnumSet => Kind::EnumSet,
+            Wire::DateTime => Kind::DateTime,
+            Wire::Timestamp => Kind::Timestamp,
+            _ => Kind::Other,
+        },
+        string: fact.string,
+        physical_char: fact.physical_char,
+        physical_varchar: fact.physical_varchar,
+        metadata_type: fact.metadata_type,
+        float_class: fact.float_class,
+        signed_float: fact.signed_float,
+        accuracy_length: fact.accuracy_length,
+    };
+    let change = Change {
+        source: storage(&facts.source),
+        destination: storage(&facts.destination),
+        column_id: facts.column_id,
+        rowkey: facts.rowkey,
+        partition_key: facts.partition_key,
+        generated_dependents: facts.generated_dependents,
+        forbids_key_lob: facts.forbids_key_lob,
+        integer_widening: facts.integer_widening,
+    };
+    let result = alter_column_dependencies::validate(&mut AlterDependencyCatalog(reader), &change, &mut offline);
+    let status = match result {
+        Ok(()) => Status::Allowed,
+        Err(Error::Catalog(code)) => return ffi::AlterDependencyResult { code, offline, status: Status::Allowed },
+        Err(Error::KeyLob) => Status::KeyLob,
+        Err(Error::VectorType) => Status::VectorType,
+        Err(Error::ForeignKeyType) => Status::ForeignKeyType,
+        Err(Error::ForeignKeyPrecision(None)) => Status::ForeignKeyPrecision,
+        Err(Error::ForeignKeyPrecision(Some(FloatType { double, signed }))) => match (double, signed) {
+            (false, true) => Status::ForeignKeyFloat,
+            (true, true) => Status::ForeignKeyDouble,
+            (false, false) => Status::ForeignKeyUnsignedFloat,
+            (true, false) => Status::ForeignKeyUnsignedDouble,
+        },
+        Err(Error::CheckConstraint) => Status::CheckConstraint,
+        Err(Error::PrefixIndex) => Status::PrefixIndex,
+        Err(Error::ForeignKeyEncoding) => Status::ForeignKeyEncoding,
+    };
+    ffi::AlterDependencyResult { code: 0, offline, status }
 }
 
 struct AlterColumnCatalog<'a>(Pin<&'a mut ffi::AlterColumnReader>);

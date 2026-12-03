@@ -268,6 +268,215 @@ int32_t column_rewrite_error(ColumnRewriteStatus status) noexcept
   return OB_NOT_SUPPORTED;
 }
 
+struct AlterDependencyReader
+{
+  const share::schema::ObTableSchema &table;
+  share::schema::ObSchemaGetterGuard &guard;
+  ColumnTypeReader types;
+  common::ObSEArray<share::schema::ObAuxTableMetaInfo, 16> indexes;
+  common::ObArray<share::schema::ObColDesc> columns;
+  const share::schema::ObTableSchema *index = nullptr;
+};
+
+const ColumnTypeReader &alter_dependency_types(const AlterDependencyReader &reader) noexcept
+{
+  return reader.types;
+}
+
+AlterDependencyIndexes refresh_alter_dependency_indexes(AlterDependencyReader &reader) noexcept
+{
+  reader.indexes.reset();
+  const int ret = reader.table.get_simple_index_infos(reader.indexes);
+  return {ret, static_cast<size_t>(reader.indexes.count())};
+}
+
+AlterDependencyIndex load_alter_dependency_index(AlterDependencyReader &reader, size_t slot) noexcept
+{
+  using namespace common;
+  reader.index = nullptr;
+  int ret = reader.guard.get_table_schema(reader.indexes.at(slot).table_id_, reader.index);
+  if (OB_SUCC(ret) && reader.index == nullptr) {
+    ret = OB_TABLE_NOT_EXIST;
+  }
+  return OB_SUCC(ret)
+      ? AlterDependencyIndex{ret, reader.index->is_vec_index(), reader.index->is_built_in_vec_index(),
+            static_cast<size_t>(reader.index->get_rowkey_info().get_size())}
+      : AlterDependencyIndex{ret, false, false, 0};
+}
+
+AlterDependencyIndexKey read_alter_dependency_vector_key(const AlterDependencyReader &reader, size_t slot) noexcept
+{
+  using namespace common;
+  const auto *rowkey = reader.index->get_rowkey_info().get_column(slot);
+  const auto *column = rowkey == nullptr ? nullptr : reader.index->get_column_schema(rowkey->column_id_);
+  if (column == nullptr) {
+    return {OB_ERR_UNEXPECTED, 0, false};
+  }
+  return {OB_SUCCESS, column->get_column_id(), column->is_vec_hnsw_vid_column()};
+}
+
+ColumnTypeComparison read_alter_dependency_cascade(
+    const AlterDependencyReader &reader, uint64_t id, uint64_t source) noexcept
+{
+  using namespace common;
+  const auto *column = reader.table.get_column_schema(id);
+  if (column == nullptr) {
+    return {OB_ERR_UNEXPECTED, false};
+  }
+  ObArray<uint64_t> dependencies;
+  const int ret = column->get_cascaded_column_ids(dependencies);
+  bool contains = false;
+  for (int64_t i = 0; ret == OB_SUCCESS && !contains && i < dependencies.count(); ++i) {
+    contains = dependencies.at(i) == source;
+  }
+  return {ret, contains};
+}
+
+ColumnTypeComparison read_alter_dependency_index_member(AlterDependencyReader &reader, uint64_t id) noexcept
+{
+  using namespace common;
+  reader.columns.reuse();
+  const int ret = reader.index->get_column_ids(reader.columns);
+  bool contains = false;
+  for (int64_t i = 0; ret == OB_SUCCESS && !contains && i < reader.columns.count(); ++i) {
+    contains = reader.columns.at(i).col_id_ == id;
+  }
+  return {ret, contains};
+}
+
+bool read_alter_dependency_fk(const AlterDependencyReader &reader, uint64_t id) noexcept
+{
+  return reader.table.is_column_in_foreign_key(id);
+}
+
+bool read_alter_dependency_check(const AlterDependencyReader &reader, uint64_t id) noexcept
+{
+  return reader.table.is_column_in_check_constraint(id);
+}
+
+ColumnTypeComparison read_alter_dependency_prefix(const AlterDependencyReader &reader) noexcept
+{
+  bool contains = false;
+  const int ret = reader.table.check_prefix_index_columns_depend(reader.types.source, reader.guard, contains);
+  return {ret, contains};
+}
+
+int32_t read_alter_dependency_triggers(const AlterDependencyReader &reader) noexcept
+{
+  bool enabled = false;
+  return reader.table.check_has_trigger_on_table(reader.guard, enabled);
+}
+
+static AlterColumnDependencyKind alter_dependency_kind(const share::schema::ObColumnSchemaV2 &column)
+{
+  using namespace common;
+  using Kind = AlterColumnDependencyKind;
+  const auto type = column.get_data_type();
+  const auto &meta = column.get_meta_type();
+  if (ob_is_number_or_decimal_int_tc(type)) {
+    return Kind::Number;
+  } else if (meta.is_integer_type()) {
+    return Kind::Integer;
+  } else if (ob_is_text_tc(type)) {
+    return Kind::Text;
+  } else if (meta.is_bit()) {
+    return Kind::Bit;
+  } else if (meta.is_char()) {
+    return Kind::Char;
+  } else if (meta.is_varchar()) {
+    return Kind::Varchar;
+  } else if (meta.is_varbinary()) {
+    return Kind::Varbinary;
+  } else if (meta.is_enum_or_set()) {
+    return Kind::EnumSet;
+  } else if (meta.is_datetime()) {
+    return Kind::DateTime;
+  } else if (meta.is_timestamp()) {
+    return Kind::Timestamp;
+  }
+  return Kind::Other;
+}
+
+static AlterDependencyStorage alter_dependency_storage(const share::schema::ObColumnSchemaV2 &column)
+{
+  using namespace common;
+  const auto type = column.get_data_type();
+  const auto type_class = column.get_data_type_class();
+  const auto &meta = column.get_meta_type();
+  return {column_storage_type(column), alter_dependency_kind(column), column.is_string_type(),
+          type == ObCharType, type == ObVarcharType, meta.get_type(),
+          type_class == ObFloatTC || type_class == ObDoubleTC, meta.is_float() || meta.is_double(),
+          column.get_accuracy().get_length()};
+}
+
+static int alter_dependency_error(const ColumnTypeReader &types, AlterDependencyStatus status)
+{
+  using namespace common;
+  using Status = AlterDependencyStatus;
+  switch (status) {
+    case Status::Allowed:
+      return OB_SUCCESS;
+    case Status::KeyLob: {
+      const auto &name = types.destination.get_column_name_str();
+      LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, name.length(), name.ptr());
+      return OB_ERR_WRONG_KEY_COLUMN;
+    }
+    case Status::VectorType:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "For columns with vector indexes, altering the column type is");
+      break;
+    case Status::ForeignKeyType:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter the type of foreign key columns");
+      break;
+    case Status::ForeignKeyPrecision:
+    case Status::ForeignKeyFloat:
+    case Status::ForeignKeyDouble:
+    case Status::ForeignKeyUnsignedFloat:
+    case Status::ForeignKeyUnsignedDouble: {
+      auto type = types.source.get_data_type();
+      switch (status) {
+        case Status::ForeignKeyFloat: type = ObFloatType; break;
+        case Status::ForeignKeyDouble: type = ObDoubleType; break;
+        case Status::ForeignKeyUnsignedFloat: type = ObUFloatType; break;
+        case Status::ForeignKeyUnsignedDouble: type = ObUDoubleType; break;
+        default: break;
+      }
+      char detail[number::ObNumber::MAX_PRINTABLE_SIZE] = {};
+      (void)snprintf(detail, sizeof(detail), "Alter the precision of foreign key columns,column type %s",
+                     ob_obj_type_str(type));
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, detail);
+      break;
+    }
+    case Status::CheckConstraint:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter column with check constraint");
+      break;
+    case Status::PrefixIndex:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter column that the prefix index column depends on");
+      break;
+    case Status::ForeignKeyEncoding:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter column charset or collation with foreign key");
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_NOT_SUPPORTED;
+}
+
+static int check_alter_column_dependencies(const share::schema::ObTableSchema &table,
+    share::schema::ObSchemaGetterGuard &guard, const ColumnTypeReader &types, bool &offline)
+{
+  using namespace common;
+  AlterDependencyReader reader{table, guard, types, {}, {}};
+  const auto &src = types.source;
+  const auto &dst = types.destination;
+  const AlterDependencyChange facts{alter_dependency_storage(src), alter_dependency_storage(dst),
+      src.get_column_id(), src.is_original_rowkey_column(), src.is_tbl_part_key_column(),
+      src.has_generated_column_deps(), dst.is_key_forbid_lob(),
+      is_match_alter_integer_column_online_ddl_rules(src.get_meta_type(), dst.get_meta_type())};
+  const auto result = validate_alter_column_dependencies(reader, facts, offline);
+  offline = result.offline;
+  return result.code != OB_SUCCESS ? result.code : alter_dependency_error(types, result.status);
+}
+
 struct AlterColumnReader
 {
   const share::schema::ObTableSchema &table;
@@ -3418,47 +3627,6 @@ int ObTableSchema::delete_column_internal(ObColumnSchemaV2 *column_schema, const
   return ret;
 }
 
-int ObTableSchema::check_alter_column_in_foreign_key(const ObColumnSchemaV2 &src_column,
-                                                     const ObColumnSchemaV2 &dst_column) const
-{
-  int ret = OB_SUCCESS;
-  ColumnType src_col_type = src_column.get_data_type();
-  ColumnType dst_col_type = dst_column.get_data_type();
-  const ObAccuracy &src_accuracy = src_column.get_accuracy();
-  const ObAccuracy &dst_accuracy = dst_column.get_accuracy();
-  if (is_column_in_foreign_key(src_column.get_column_id())) {
-    char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
-    // if the column type class is ObFloatTC or ObDoubleTC, which supports changing the precision
-    // if the column type class is VARCHAR, which supports changing to a larger size, but does
-    // not support changing to a smaller size
-    if (dst_column.get_data_type_class() == ObFloatTC ||
-        dst_column.get_data_type_class() == ObDoubleTC) {
-      if (src_column.get_meta_type().is_float() || src_column.get_meta_type().is_double()) {
-        dst_col_type = dst_accuracy.get_precision() >= 25 ? ObDoubleType : ObFloatType;
-        src_col_type = src_accuracy.get_precision() >= 25 ? ObDoubleType : ObFloatType;
-      } else {
-        dst_col_type = dst_accuracy.get_precision() >= 25 ? ObUDoubleType : ObUFloatType;
-        src_col_type = src_accuracy.get_precision() >= 25 ? ObUDoubleType : ObUFloatType;
-      }
-    }
-    if (src_col_type != dst_col_type) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter the type of foreign key columns");
-    } else {
-      if (src_column.get_data_type_class() != ObFloatTC &&
-          src_column.get_data_type_class() != ObDoubleTC &&
-          (!src_column.get_meta_type().is_varchar() ||
-          dst_accuracy.get_length() < src_accuracy.get_length())) {
-        ret = OB_NOT_SUPPORTED;
-        (void)snprintf(err_msg, sizeof(err_msg), "Alter the precision of foreign key columns,"
-        "column type %s", ob_obj_type_str(src_col_type));
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-      }
-    }
-  }
-  return ret;
-}
-
 int ObTableSchema::check_has_trigger_on_table(
     ObSchemaGetterGuard &schema_guard, bool &is_enable, uint64_t trig_event) const
 {
@@ -3478,249 +3646,6 @@ int ObTableSchema::check_has_trigger_on_table(
   return ret;
 }
 
-
-int ObTableSchema::check_prohibition_rules(const ObColumnSchemaV2 &src_schema,
-                                           const ObColumnSchemaV2 &dst_schema,
-                                           ObSchemaGetterGuard &schema_guard,
-                                           const bool is_offline) const
-{
-  int ret = OB_SUCCESS;
-  bool is_enable = false;
-  bool is_same = false;
-  bool has_prefix_idx_col_deps = false;
-  bool is_column_in_fk = is_column_in_foreign_key(src_schema.get_column_id());
-  if (OB_FAIL(check_is_exactly_same_type(src_schema, dst_schema, is_same))) {
-  } else if (is_same) {
-    // do nothing
-  } else if (OB_FAIL(check_alter_column_in_foreign_key(src_schema, dst_schema))) {
-  } else if (is_column_in_check_constraint(src_schema.get_column_id())
-             && !common::is_match_alter_integer_column_online_ddl_rules(src_schema.get_meta_type(), dst_schema.get_meta_type())) {
-  // The column contains the check constraint to prohibit modification of the type in mysql mode
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter column with check constraint");
-  } else if (is_offline
-    && OB_FAIL(check_prefix_index_columns_depend(src_schema, schema_guard, has_prefix_idx_col_deps))) {
-  } else if (has_prefix_idx_col_deps) {
-    if (ObCharType == src_schema.get_data_type()
-     && ObVarcharType == dst_schema.get_data_type()
-     && src_schema.get_data_length() == dst_schema.get_data_length()) {
-      // now we can support alter predix index column type char -> varchar
-    } else {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter column that the prefix index column depends on");
-    }
-  } else if ((src_schema.is_string_type() || src_schema.is_enum_or_set())
-            && (src_schema.get_collation_type() != dst_schema.get_collation_type()
-            || src_schema.get_charset_type() != dst_schema.get_charset_type())
-            && is_column_in_fk) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter column charset or collation with foreign key");
-  } else if (is_offline && OB_FAIL(check_has_trigger_on_table(schema_guard, is_enable))) {
-  } else if (is_enable) {
-    // do nothing, change/modify column is allowed on table with trigger(enable/disable).
-  }
-  return ret;
-}
-
-int ObTableSchema::check_ddl_type_change_rules(const ObColumnSchemaV2 &src_column,
-                                               const ObColumnSchemaV2 &dst_column,
-                                               ObSchemaGetterGuard &schema_guard,
-                                               bool &is_offline) const
-{
-  int ret = OB_SUCCESS;
-  bool is_rowkey = false;
-  bool is_index = false;
-  bool is_same = false;
-  const ColumnType src_col_type = src_column.get_data_type();
-  const ColumnType dst_col_type = dst_column.get_data_type();
-  const ObObjMeta &src_meta = src_column.get_meta_type();
-  const ObObjMeta &dst_meta = dst_column.get_meta_type();
-  OZ (check_alter_column_in_rowkey(src_column, dst_column, is_rowkey));
-  OZ (check_alter_column_in_index(src_column, dst_column, schema_guard, is_index));
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(check_is_exactly_same_type(src_column, dst_column, is_same))) {
-  } else if (is_same) {
-    // do nothing
-  } else if (!is_offline) {
-    if (!ob_is_number_tc(src_col_type) &&
-        !ob_is_decimal_int_tc(src_col_type) &&
-        ((!ob_is_text_tc(src_col_type) &&
-        !src_meta.is_bit() &&
-        !src_meta.is_varchar() &&
-        !src_meta.is_varbinary() &&
-        !src_meta.is_enum_or_set() &&
-        !src_meta.is_datetime()) ||
-        src_col_type != dst_col_type) &&
-        (!src_meta.is_timestamp() &&
-          !dst_meta.is_datetime()) &&
-        !((src_meta.is_char() && dst_meta.is_char()) && // char(x) -> char(y) (y>=x) && src_column has no generated column depended on (rowkey or index)
-          !src_column.has_generated_column_deps()) &&
-        !(src_meta.is_integer_type() && dst_meta.is_integer_type())) {
-      // Key and partition columns use the conservative offline conversion path
-      // when their physical types differ, so the memtable key representation
-      // remains consistent throughout the DDL.
-      if (is_rowkey || src_column.is_tbl_part_key_column()) {
-        is_offline = true;
-      }
-      if (is_index) {
-        is_offline = true;
-      }
-    }
-
-    if (!is_offline &&
-        src_meta.is_char() &&
-        dst_meta.is_char() && // char(x) -> char(y) (y>=x) && src_column has no generated column depended on (common column)
-        src_column.has_generated_column_deps()) {
-      is_offline = true;
-    }
-    if (src_column.is_string_type() || src_column.is_enum_or_set()) {
-      if (src_column.get_collation_type() != dst_column.get_collation_type() ||
-          src_column.get_charset_type() != dst_column.get_charset_type()) {
-        is_offline = true;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObTableSchema::check_alter_column_in_rowkey(const ObColumnSchemaV2 &src_column,
-                                                const ObColumnSchemaV2 &dst_column,
-                                                bool &is_in_rowkey) const
-{
-  int ret = OB_SUCCESS;
-  if (src_column.is_original_rowkey_column()) {
-    if (dst_column.is_key_forbid_lob()) {
-      ret = OB_ERR_WRONG_KEY_COLUMN;
-      LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN, dst_column.get_column_name_str().length(),
-      dst_column.get_column_name_str().ptr());
-    } else {
-      is_in_rowkey = true;
-    }
-  }
-  return ret;
-}
-
-static int check_column_has_vector_index(
-    const ObTableSchema &data_table_schema,
-    ObSchemaGetterGuard &schema_guard,
-    const uint64_t column_id,
-    bool &has_vector_index)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  has_vector_index = false;
-  if (OB_FAIL(data_table_schema.get_simple_index_infos(simple_index_infos))) {
-  } else {
-    for (int64_t i = 0;
-         OB_SUCC(ret) && i < simple_index_infos.count() && !has_vector_index;
-         ++i) {
-      const ObTableSchema *index_table_schema = nullptr;
-      if (OB_FAIL(schema_guard.get_table_schema(
-              simple_index_infos.at(i).table_id_, index_table_schema))) {
-      } else if (OB_ISNULL(index_table_schema)) {
-        ret = OB_TABLE_NOT_EXIST;
-      } else if (!index_table_schema->is_vec_index()
-                 || index_table_schema->is_built_in_vec_index()) {
-        // Only the user-visible vector index carries the source-column dependency.
-      } else {
-        const ObRowkeyInfo &rowkey_info = index_table_schema->get_rowkey_info();
-        for (int64_t j = 0;
-             OB_SUCC(ret) && j < rowkey_info.get_size() && !has_vector_index;
-             ++j) {
-          const ObRowkeyColumn *rowkey_column = rowkey_info.get_column(j);
-          const ObColumnSchemaV2 *index_column = nullptr;
-          if (OB_ISNULL(rowkey_column)
-              || OB_ISNULL(index_column = index_table_schema->get_column_schema(
-                               rowkey_column->column_id_))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (index_column->is_vec_hnsw_vid_column()) {
-            // The generated VID does not depend on the indexed vector column.
-          } else {
-            const ObColumnSchemaV2 *generated_column =
-                data_table_schema.get_column_schema(index_column->get_column_id());
-            ObArray<uint64_t> cascaded_column_ids;
-            if (OB_ISNULL(generated_column)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(generated_column->get_cascaded_column_ids(
-                           cascaded_column_ids))) {
-            } else {
-              for (int64_t k = 0;
-                   k < cascaded_column_ids.count() && !has_vector_index;
-                   ++k) {
-                has_vector_index = cascaded_column_ids.at(k) == column_id;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObTableSchema::check_alter_column_in_index(
-    const ObColumnSchemaV2 &src_column,
-    const ObColumnSchemaV2 &dst_column,
-    ObSchemaGetterGuard &schema_guard,
-    bool &is_in_index) const
-{
-  int ret = OB_SUCCESS;
-  ObArray<ObColDesc> column_ids;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  const uint64_t column_id = src_column.get_column_id();
-  bool has_vector_index = false;
-  if (OB_FAIL(check_column_has_vector_index(
-          *this, schema_guard, column_id, has_vector_index))) {
-  } else if (has_vector_index) {
-    bool is_same_type = false;
-    if (src_column.is_collection() && dst_column.is_collection()) {
-      if (OB_FAIL(src_column.is_same_collection_column(dst_column, is_same_type))) {
-      }
-    } else {
-      is_same_type =
-          src_column.get_data_type() == dst_column.get_data_type()
-          && src_column.get_meta_type().get_type()
-               == dst_column.get_meta_type().get_type();
-    }
-    if (OB_SUCC(ret) && !is_same_type) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(
-          OB_NOT_SUPPORTED,
-          "For columns with vector indexes, altering the column type is");
-    }
-  }
-
-  if (OB_SUCC(ret)
-      && OB_FAIL(get_simple_index_infos(simple_index_infos))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {
-    const ObTableSchema *index_table_schema = nullptr;
-    if (OB_FAIL(schema_guard.get_table_schema(
-            simple_index_infos.at(i).table_id_, index_table_schema))) {
-    } else if (OB_ISNULL(index_table_schema)) {
-      ret = OB_TABLE_NOT_EXIST;
-    } else {
-      column_ids.reuse();
-      if (OB_FAIL(index_table_schema->get_column_ids(column_ids))) {
-      }
-      for (int64_t j = 0; OB_SUCC(ret) && j < column_ids.count(); ++j) {
-        if (column_id == column_ids.at(j).col_id_) {
-          is_in_index = true;
-        }
-      }
-      if (OB_SUCC(ret)
-          && is_in_index
-          && !index_table_schema->is_vec_index()
-          && dst_column.is_key_forbid_lob()) {
-        ret = OB_ERR_WRONG_KEY_COLUMN;
-        LOG_USER_ERROR(OB_ERR_WRONG_KEY_COLUMN,
-                       dst_column.get_column_name_str().length(),
-                       dst_column.get_column_name_str().ptr());
-      }
-    }
-  }
-  return ret;
-}
 
 int ObTableSchema::check_alter_column_is_offline(const ObColumnSchemaV2 *src_column,
                                                 ObColumnSchemaV2 *dst_column,
@@ -3744,11 +3669,9 @@ int ObTableSchema::check_alter_column_is_offline(const ObColumnSchemaV2 *src_col
       ret = sql::command::column_rewrite_error(result.status);
     }
   }
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(check_ddl_type_change_rules(*src_column, *dst_column,
-                     schema_guard, is_offline))) {
-  } else if (OB_FAIL(check_prohibition_rules(*src_column, *dst_column,
-                     schema_guard, is_offline))) {
+  if (OB_SUCC(ret)) {
+    ret = sql::command::check_alter_column_dependencies(
+        *this, schema_guard, {*src_column, *dst_column}, is_offline);
   }
   // all alter skip_index operations are online ddl through progressive merge
   return ret;

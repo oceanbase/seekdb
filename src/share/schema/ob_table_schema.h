@@ -1367,24 +1367,9 @@ public:
                                     ObColumnSchemaV2 *dst_schema,
                                     ObSchemaGetterGuard &schema_guard,
                                     bool &is_offline) const;
-  int check_prohibition_rules(const ObColumnSchemaV2 &src_schema,
-                              const ObColumnSchemaV2 &dst_schema,
-                              ObSchemaGetterGuard &schema_guard,
-                              const bool is_offline) const;
-  int check_ddl_type_change_rules(const ObColumnSchemaV2 &src_schema,
-                                  const ObColumnSchemaV2 &dst_schema,
-                                  ObSchemaGetterGuard &schema_guard,
-                                  bool &is_offline) const;
   static int check_is_exactly_same_type(const ObColumnSchemaV2 &src_column,
                                         const ObColumnSchemaV2 &dst_column,
                                         bool &is_same);
-  int check_alter_column_in_index(const ObColumnSchemaV2 &src_column,
-                                  const ObColumnSchemaV2 &dst_column,
-                                  ObSchemaGetterGuard &schema_guard,
-                                  bool &is_in_index) const;
-  int check_alter_column_in_rowkey(const ObColumnSchemaV2 &src_column,
-                                   const ObColumnSchemaV2 &dst_column,
-                                   bool &is_in_rowkey) const;
   int check_row_length() const;
 
   int get_column_schema_in_same_col_group(uint64_t column_id, uint64_t udt_set_id,
@@ -1488,8 +1473,6 @@ private:
                        const ObColumnSchemaV2 *dst_schema) const;
   const ObConstraint *get_constraint_internal(
       std::function<bool(const ObConstraint *val)> func) const;
-  int check_alter_column_in_foreign_key(const ObColumnSchemaV2 &src_schema,
-                                        const ObColumnSchemaV2 &dst_schema) const;
   int check_need_convert_id_hash_array(bool &need_convert_id_hash_array) const;
   int convert_basic_column_ids(
       const common::hash::ObHashMap<uint64_t, uint64_t> &column_id_map);
