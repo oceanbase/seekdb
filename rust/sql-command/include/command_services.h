@@ -793,6 +793,17 @@ ColumnRouteBool read_column_promotion_stored(const ColumnPromotionReader &reader
 ColumnPromotionStoredAction read_column_promotion_stored_action(const ColumnPromotionReader &reader, size_t slot) noexcept;
 ColumnRouteBool read_column_promotion_partition_key(const ColumnPromotionReader &reader, size_t slot) noexcept;
 ColumnPromotionLob read_column_promotion_lob(ColumnPromotionReader &reader) noexcept;
+struct AlterTableTaskReader;
+enum class AlterTableTaskKind : uint8_t;
+ColumnRouteBool read_alter_task_has_lob(const AlterTableTaskReader &reader) noexcept;
+int32_t check_alter_task_foreign_keys(const AlterTableTaskReader &reader, AlterTableTaskKind task) noexcept;
+ColumnRouteBool read_alter_task_unused_columns(const AlterTableTaskReader &reader) noexcept;
+ColumnRouteBool read_alter_task_building_index(AlterTableTaskReader &reader) noexcept;
+ColumnRouteBool read_alter_task_companion_drop(const AlterTableTaskReader &reader, size_t slot) noexcept;
+ColumnRouteBool read_alter_task_sparse_index(AlterTableTaskReader &reader) noexcept;
+ColumnRouteBool read_alter_task_domain_index_change(const AlterTableTaskReader &reader) noexcept;
+ColumnRouteBool read_alter_task_adding_constraint(const AlterTableTaskReader &reader) noexcept;
+bool read_alter_task_drop_and_add_index_enabled() noexcept;
 struct AlterDependencyReader;
 struct AlterDependencyIndexes;
 struct AlterDependencyIndex;

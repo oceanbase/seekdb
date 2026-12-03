@@ -79,6 +79,7 @@ namespace sql::command
 {
 struct IndexCatalogNames;
 struct ColumnPromotionReader;
+struct AlterTableTaskReader;
 struct IndexNameHistory;
 }
 namespace rootserver
@@ -96,6 +97,7 @@ public:
   friend class ObPLDDLService;
   friend struct sql::command::IndexCatalogNames;
   friend struct sql::command::ColumnPromotionReader;
+  friend struct sql::command::AlterTableTaskReader;
   ObDDLService();
   virtual ~ObDDLService() {}
 
@@ -790,17 +792,13 @@ private:
       const transaction::tablelock::ObTableLockPriority lock_priority,
       int64_t &timeout_us,
       transaction::tablelock::ObTableLockOwnerID &owner_id);
-  int check_alter_domain_column_allowed(
-      obcall::ObAlterTableArg &alter_table_arg,
-      const ObTableSchema *orig_table_schema);
-  int check_has_domain_index(
+  int check_has_sparse_index(
       ObSchemaGetterGuard &schema_guard,
       const uint64_t data_table_id,
-      bool &domain_index_exist,
       bool &sparse_vector_index_exist);
-int check_will_be_having_domain_index_operation(
-    const obcall::ObAlterTableArg &alter_table_arg,
-    bool &will_be_having_domain_index_operation);
+  int check_will_be_having_domain_index_operation(
+      const obcall::ObAlterTableArg &alter_table_arg,
+      bool &will_be_having_domain_index_operation);
   int check_has_index_operation(
       ObSchemaGetterGuard &schema_guard,
       const uint64_t table_id,
@@ -1081,9 +1079,6 @@ int check_will_be_having_domain_index_operation(
                                     bool &is_offline) const;
   int check_alter_unused_column(const share::schema::ObSchemaOperationType &operation_type,
                                 const share::schema::ObColumnSchemaV2 *orig_column_schema);
-  int check_long_run_ddl_has_index_(const ObTableSchema *orig_table_schema,
-                                    obcall::ObAlterTableArg &alter_table_arg,
-                                    ObSchemaGetterGuard &schema_guard);
   int check_alter_table_column(obcall::ObAlterTableArg &alter_table_arg,
                                const share::schema::ObTableSchema &orig_table_schema,
                                share::schema::ObSchemaGetterGuard &schema_guard,
@@ -1100,13 +1095,6 @@ int check_will_be_having_domain_index_operation(
       const obcall::ObAlterTableArg &alter_table_arg,
       const AlterTableSchema &alter_table_schema,
       const ObTableSchema *orig_table_schema) const;
-
-  int check_alter_lob_inrow_threshold(
-      obcall::ObAlterTableArg &alter_table_arg,
-      const AlterTableSchema &alter_table_schema,
-      const ObTableSchema *orig_table_schema,
-      bool &is_dec_lob_inrow_threshold,
-      share::ObDDLType &ddl_type) const;
 
   int alter_table_primary_key(obcall::ObAlterTableArg &alter_table_arg,
                               const share::schema::ObTableSchema &orgin_table_schema,

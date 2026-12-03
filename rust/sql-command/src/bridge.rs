@@ -1721,6 +1721,56 @@ mod ffi {
         force_inplace: bool,
     }
 
+    enum AlterTableTaskKind {
+        Empty,
+        Normal,
+        AddInstant,
+        CompoundInstant,
+        Drop,
+        DropInstant,
+        Redefinition,
+        OtherMetadata,
+        OtherSingleTable,
+        OtherDoubleTable,
+    }
+
+    enum AlterTableTaskError {
+        None,
+        Catalog,
+        LobConflict,
+        InstantDisabled,
+        ForceDisabled,
+        OptionsConflict,
+        ForeignKeyConflict,
+        MultivalueCompanion,
+        BuildingIndex,
+        ChangingDomainIndex,
+        SparseIndex,
+        AddingConstraint,
+        DropAndAddIndexDisabled,
+    }
+
+    struct AlterTableTaskFacts {
+        column_task: AlterTableTaskKind,
+        adds_foreign_key: bool,
+        alters_foreign_key: bool,
+        alters_options: bool,
+        alters_indexes: bool,
+        alters_constraints: bool,
+        drops_and_adds_index: bool,
+        instant: bool,
+        force: bool,
+        decreases_lob_threshold: bool,
+        other_lob_options: bool,
+        column_count: usize,
+    }
+
+    struct AlterTableTaskResult {
+        task: AlterTableTaskKind,
+        error: AlterTableTaskError,
+        code: i32,
+    }
+
     enum AlterColumnStatus {
         InvalidArgument,
         InvalidSchema,
@@ -5151,6 +5201,16 @@ mod ffi {
         fn read_column_promotion_stored_action(reader: &ColumnPromotionReader, slot: usize) -> ColumnPromotionStoredAction;
         fn read_column_promotion_partition_key(reader: &ColumnPromotionReader, slot: usize) -> ColumnRouteBool;
         fn read_column_promotion_lob(reader: Pin<&mut ColumnPromotionReader>) -> ColumnPromotionLob;
+        type AlterTableTaskReader;
+        fn read_alter_task_has_lob(reader: &AlterTableTaskReader) -> ColumnRouteBool;
+        fn check_alter_task_foreign_keys(reader: &AlterTableTaskReader, task: AlterTableTaskKind) -> i32;
+        fn read_alter_task_unused_columns(reader: &AlterTableTaskReader) -> ColumnRouteBool;
+        fn read_alter_task_building_index(reader: Pin<&mut AlterTableTaskReader>) -> ColumnRouteBool;
+        fn read_alter_task_companion_drop(reader: &AlterTableTaskReader, slot: usize) -> ColumnRouteBool;
+        fn read_alter_task_sparse_index(reader: Pin<&mut AlterTableTaskReader>) -> ColumnRouteBool;
+        fn read_alter_task_domain_index_change(reader: &AlterTableTaskReader) -> ColumnRouteBool;
+        fn read_alter_task_adding_constraint(reader: &AlterTableTaskReader) -> ColumnRouteBool;
+        fn read_alter_task_drop_and_add_index_enabled() -> bool;
         type AlterDependencyReader;
         fn alter_dependency_types(reader: &AlterDependencyReader) -> &ColumnTypeReader;
         fn refresh_alter_dependency_indexes(reader: Pin<&mut AlterDependencyReader>) -> AlterDependencyIndexes;
@@ -5893,6 +5953,10 @@ mod ffi {
             reader: Pin<&mut ColumnPromotionReader>, task: ColumnTaskKind,
             facts: &ColumnTaskPromotionFacts,
         ) -> ColumnTaskPromotionResult;
+        fn route_alter_table_task(
+            reader: Pin<&mut AlterTableTaskReader>, task: AlterTableTaskKind,
+            facts: &AlterTableTaskFacts,
+        ) -> AlterTableTaskResult;
         fn validate_alter_column_dependencies(
             reader: Pin<&mut AlterDependencyReader>, facts: &AlterDependencyChange, offline: bool,
         ) -> AlterDependencyResult;
@@ -15307,6 +15371,131 @@ fn merge_column_task_metadata(state: &ffi::ColumnTaskState) -> ffi::ColumnTaskUp
     let mut state = column_task_state(state);
     state.metadata_only(crate::alter_column_tasks::Operation::Alter);
     column_task_update(state, Ok(()))
+}
+
+fn column_route_bool(result: ffi::ColumnRouteBool) -> Result<bool, i32> {
+    service_result(result.code).map(|()| result.value)
+}
+
+struct AlterTaskCatalog<'a>(Pin<&'a mut ffi::AlterTableTaskReader>);
+
+impl crate::alter_table_tasks::Catalog for AlterTaskCatalog<'_> {
+    type Error = i32;
+
+    fn has_lob(&self) -> Result<bool, i32> {
+        column_route_bool(ffi::read_alter_task_has_lob(&self.0))
+    }
+
+    fn drop_instant_enabled(&self) -> bool {
+        ffi::read_column_task_drop_instant()
+    }
+
+    fn foreign_keys(&self, task: crate::alter_table_tasks::Task) -> Result<(), i32> {
+        let code = ffi::check_alter_task_foreign_keys(&self.0, alter_table_task_kind(task));
+        service_result(code)
+    }
+
+    fn has_unused_columns(&self) -> Result<bool, i32> {
+        column_route_bool(ffi::read_alter_task_unused_columns(&self.0))
+    }
+
+    fn building_index(&mut self) -> Result<bool, i32> {
+        column_route_bool(ffi::read_alter_task_building_index(self.0.as_mut()))
+    }
+
+    fn drops_multivalue_companion(&self, slot: usize) -> Result<bool, i32> {
+        column_route_bool(ffi::read_alter_task_companion_drop(&self.0, slot))
+    }
+
+    fn has_sparse_index(&mut self) -> Result<bool, i32> {
+        column_route_bool(ffi::read_alter_task_sparse_index(self.0.as_mut()))
+    }
+
+    fn changes_domain_index(&self) -> Result<bool, i32> {
+        column_route_bool(ffi::read_alter_task_domain_index_change(&self.0))
+    }
+
+    fn adding_constraint(&self) -> Result<bool, i32> {
+        column_route_bool(ffi::read_alter_task_adding_constraint(&self.0))
+    }
+
+    fn drop_and_add_index_enabled(&self) -> bool {
+        ffi::read_alter_task_drop_and_add_index_enabled()
+    }
+}
+
+fn alter_table_task_kind(task: crate::alter_table_tasks::Task) -> ffi::AlterTableTaskKind {
+    use crate::alter_table_tasks::{Task, Work};
+    use ffi::AlterTableTaskKind as Wire;
+    match task {
+        Task::Empty => Wire::Empty,
+        Task::Normal => Wire::Normal,
+        Task::AddInstant => Wire::AddInstant,
+        Task::CompoundInstant => Wire::CompoundInstant,
+        Task::Drop => Wire::Drop,
+        Task::DropInstant => Wire::DropInstant,
+        Task::Redefinition => Wire::Redefinition,
+        Task::Other(Work::Metadata) => Wire::OtherMetadata,
+        Task::Other(Work::SingleTable) => Wire::OtherSingleTable,
+        Task::Other(Work::DoubleTable) => Wire::OtherDoubleTable,
+    }
+}
+
+fn native_alter_table_task(kind: ffi::AlterTableTaskKind) -> crate::alter_table_tasks::Task {
+    use crate::alter_table_tasks::{Task, Work};
+    use ffi::AlterTableTaskKind as Wire;
+    match kind {
+        Wire::Empty => Task::Empty,
+        Wire::Normal => Task::Normal,
+        Wire::AddInstant => Task::AddInstant,
+        Wire::CompoundInstant => Task::CompoundInstant,
+        Wire::Drop => Task::Drop,
+        Wire::DropInstant => Task::DropInstant,
+        Wire::Redefinition => Task::Redefinition,
+        Wire::OtherSingleTable => Task::Other(Work::SingleTable),
+        Wire::OtherDoubleTable => Task::Other(Work::DoubleTable),
+        _ => Task::Other(Work::Metadata),
+    }
+}
+
+fn route_alter_table_task(
+    reader: Pin<&mut ffi::AlterTableTaskReader>,
+    task: ffi::AlterTableTaskKind,
+    facts: &ffi::AlterTableTaskFacts,
+) -> ffi::AlterTableTaskResult {
+    use crate::alter_table_tasks::{self, Error, Request};
+    use ffi::AlterTableTaskError as Wire;
+    let mut task = native_alter_table_task(task);
+    let request = Request {
+        column_task: native_alter_table_task(facts.column_task),
+        adds_foreign_key: facts.adds_foreign_key,
+        alters_foreign_key: facts.alters_foreign_key,
+        alters_options: facts.alters_options,
+        alters_indexes: facts.alters_indexes,
+        alters_constraints: facts.alters_constraints,
+        drops_and_adds_index: facts.drops_and_adds_index,
+        instant: facts.instant,
+        force: facts.force,
+        decreases_lob_threshold: facts.decreases_lob_threshold,
+        other_lob_options: facts.other_lob_options,
+        column_count: facts.column_count,
+    };
+    let (error, code) = match alter_table_tasks::route(&mut AlterTaskCatalog(reader), &request, &mut task) {
+        Ok(()) => (Wire::None, 0),
+        Err(Error::Catalog(code)) => (Wire::Catalog, code),
+        Err(Error::LobConflict) => (Wire::LobConflict, 0),
+        Err(Error::InstantDisabled) => (Wire::InstantDisabled, 0),
+        Err(Error::ForceDisabled) => (Wire::ForceDisabled, 0),
+        Err(Error::OptionsConflict) => (Wire::OptionsConflict, 0),
+        Err(Error::ForeignKeyConflict) => (Wire::ForeignKeyConflict, 0),
+        Err(Error::MultivalueCompanion) => (Wire::MultivalueCompanion, 0),
+        Err(Error::BuildingIndex) => (Wire::BuildingIndex, 0),
+        Err(Error::ChangingDomainIndex) => (Wire::ChangingDomainIndex, 0),
+        Err(Error::SparseIndex) => (Wire::SparseIndex, 0),
+        Err(Error::AddingConstraint) => (Wire::AddingConstraint, 0),
+        Err(Error::DropAndAddIndexDisabled) => (Wire::DropAndAddIndexDisabled, 0),
+    };
+    ffi::AlterTableTaskResult { task: alter_table_task_kind(task), error, code }
 }
 
 struct ColumnPromotionCatalog<'a>(Pin<&'a mut ffi::ColumnPromotionReader>);

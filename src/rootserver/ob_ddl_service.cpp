@@ -1124,6 +1124,193 @@ ColumnPromotionLob read_column_promotion_lob(ColumnPromotionReader &reader) noex
   return {OB_SUCCESS, false, is_lob_storage(column->get_data_type())};
 }
 
+static AlterTableTaskKind alter_table_task_kind(ObDDLType task)
+{
+  switch (task) {
+    case DDL_INVALID: return AlterTableTaskKind::Empty;
+    case DDL_NORMAL_TYPE: return AlterTableTaskKind::Normal;
+    case DDL_ADD_COLUMN_INSTANT: return AlterTableTaskKind::AddInstant;
+    case DDL_COMPOUND_INSTANT: return AlterTableTaskKind::CompoundInstant;
+    case DDL_DROP_COLUMN: return AlterTableTaskKind::Drop;
+    case DDL_DROP_COLUMN_INSTANT: return AlterTableTaskKind::DropInstant;
+    case DDL_TABLE_REDEFINITION: return AlterTableTaskKind::Redefinition;
+    default:
+      if (is_double_table_long_running_ddl(task)) {
+        return AlterTableTaskKind::OtherDoubleTable;
+      } else if (is_simple_table_long_running_ddl(task)) {
+        return AlterTableTaskKind::OtherSingleTable;
+      }
+      return AlterTableTaskKind::OtherMetadata;
+  }
+}
+
+static ObDDLType alter_table_task_type(AlterTableTaskKind task, ObDDLType catalog_task)
+{
+  switch (task) {
+    case AlterTableTaskKind::Empty: return DDL_INVALID;
+    case AlterTableTaskKind::Normal: return DDL_NORMAL_TYPE;
+    case AlterTableTaskKind::AddInstant: return DDL_ADD_COLUMN_INSTANT;
+    case AlterTableTaskKind::CompoundInstant: return DDL_COMPOUND_INSTANT;
+    case AlterTableTaskKind::Drop: return DDL_DROP_COLUMN;
+    case AlterTableTaskKind::DropInstant: return DDL_DROP_COLUMN_INSTANT;
+    case AlterTableTaskKind::Redefinition: return DDL_TABLE_REDEFINITION;
+    default: return catalog_task;
+  }
+}
+
+struct AlterTableTaskReader
+{
+  rootserver::ObDDLService &service;
+  const schema::ObTableSchema &original;
+  const ObAlterTableArg &argument;
+  schema::ObSchemaGetterGuard &guard;
+  ObDDLType catalog_task;
+
+  ColumnRouteBool building_index()
+  {
+    bool found = false;
+    const int ret = service.check_has_index_operation(guard, argument.alter_table_schema_.get_table_id(), found);
+    return {ret, found};
+  }
+
+  ColumnRouteBool sparse_index()
+  {
+    bool found = false;
+    const int ret = service.check_has_sparse_index(guard, argument.alter_table_schema_.get_table_id(), found);
+    return {ret, found};
+  }
+
+  ColumnRouteBool changes_domain_index() const
+  {
+    bool found = false;
+    const int ret = service.check_will_be_having_domain_index_operation(argument, found);
+    return {ret, found};
+  }
+
+  ColumnRouteBool adding_constraint() const
+  {
+    bool found = false;
+    const int ret = service.check_is_adding_constraint(argument.alter_table_schema_.get_table_id(), found);
+    return {ret, found};
+  }
+};
+
+ColumnRouteBool read_alter_task_has_lob(const AlterTableTaskReader &reader) noexcept
+{
+  for (auto iter = reader.original.column_begin(); iter != reader.original.column_end(); ++iter) {
+    const auto *column = *iter;
+    if (column == nullptr) {
+      return {OB_ERR_UNEXPECTED, false};
+    } else if (is_lob_storage(column->get_data_type())) {
+      return {OB_SUCCESS, true};
+    }
+  }
+  return {OB_SUCCESS, false};
+}
+
+int32_t check_alter_task_foreign_keys(const AlterTableTaskReader &reader, AlterTableTaskKind task) noexcept
+{
+  return reader.service.check_fk_related_table_ddl(reader.original, alter_table_task_type(task, reader.catalog_task));
+}
+
+ColumnRouteBool read_alter_task_unused_columns(const AlterTableTaskReader &reader) noexcept
+{
+  ObArray<uint64_t> unused_column_ids;
+  const int ret = reader.original.get_unused_column_ids(unused_column_ids);
+  return {ret, !unused_column_ids.empty()};
+}
+
+ColumnRouteBool read_alter_task_building_index(AlterTableTaskReader &reader) noexcept
+{
+  return reader.building_index();
+}
+
+ColumnRouteBool read_alter_task_companion_drop(const AlterTableTaskReader &reader, size_t slot) noexcept
+{
+  const auto *action = static_cast<const schema::AlterColumnSchema *>(
+      reader.argument.alter_table_schema_.column_begin()[slot]);
+  if (action == nullptr) {
+    return {OB_ERR_UNEXPECTED, false};
+  }
+  const auto *original = reader.original.get_column_schema(action->get_origin_column_name());
+  return {OB_SUCCESS, action->alter_type_ == schema::OB_DDL_DROP_COLUMN
+      && original != nullptr && original->is_multivalue_generated_array_column()};
+}
+
+ColumnRouteBool read_alter_task_sparse_index(AlterTableTaskReader &reader) noexcept
+{
+  return reader.sparse_index();
+}
+
+ColumnRouteBool read_alter_task_domain_index_change(const AlterTableTaskReader &reader) noexcept
+{
+  return reader.changes_domain_index();
+}
+
+ColumnRouteBool read_alter_task_adding_constraint(const AlterTableTaskReader &reader) noexcept
+{
+  return reader.adding_constraint();
+}
+
+bool read_alter_task_drop_and_add_index_enabled() noexcept
+{
+  return config::_enable_drop_and_add_index();
+}
+
+static int apply_alter_table_task(rootserver::ObDDLService &service,
+    const AlterTableTaskResult &result, ObDDLType &task)
+{
+  task = alter_table_task_type(result.task, task);
+  const char *message = nullptr;
+  int ret = OB_NOT_SUPPORTED;
+  char diagnostic[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
+  switch (result.error) {
+    case AlterTableTaskError::None:
+      return OB_SUCCESS;
+    case AlterTableTaskError::Catalog:
+      return result.code;
+    case AlterTableTaskError::LobConflict:
+      message = "There are several mutually exclusive DDL in single statement";
+      break;
+    case AlterTableTaskError::InstantDisabled:
+      message = "drop column instant is";
+      break;
+    case AlterTableTaskError::ForceDisabled:
+      message = "alter table force is";
+      break;
+    case AlterTableTaskError::OptionsConflict:
+    case AlterTableTaskError::ForeignKeyConflict:
+      (void)snprintf(diagnostic, sizeof(diagnostic), "%s and alter %s in single statment",
+          service.ddl_type_str(task), result.error == AlterTableTaskError::OptionsConflict ? "options" : "foreign key");
+      message = diagnostic;
+      break;
+    case AlterTableTaskError::MultivalueCompanion:
+      message = "user direct multivalue index generated budy column";
+      break;
+    case AlterTableTaskError::BuildingIndex:
+      message = "The DDL cannot be run concurrently with creating index.";
+      break;
+    case AlterTableTaskError::ChangingDomainIndex:
+      message = "The DDL cannot be run, as creating/dropping fulltext/multivalue/vector index.";
+      LOG_ERROR("The DDL cannot be run, as creating/dropping fulltext/multivalue/vector index.", KR(ret));
+      break;
+    case AlterTableTaskError::SparseIndex:
+      message = "Run this DDL operation on table with sparse vector index";
+      break;
+    case AlterTableTaskError::AddingConstraint:
+      message = "The DDL cannot be run concurrently with adding constraint.";
+      break;
+    case AlterTableTaskError::DropAndAddIndexDisabled:
+      ret = OB_OP_NOT_ALLOW;
+      message = "Dropping and adding indexes at the same time is a high-risk operation, which is";
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+  LOG_USER_ERROR(OB_NOT_SUPPORTED, message);
+  return ret;
+}
+
 } // namespace sql::command
 
 namespace rootserver
@@ -10665,43 +10852,6 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
   return ret;
 }
 
-int ObDDLService::check_long_run_ddl_has_index_(const ObTableSchema *orig_table_schema,
-                                                obcall::ObAlterTableArg &alter_table_arg,
-                                                ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  bool has_index_operation = false;
-  bool will_be_having_domain_index_operation = false;
-  bool has_fts_or_multivalue_index = false;
-  bool has_sparse_vector_index = false;
-  bool has_vec_index = false;
-  uint64_t table_id = alter_table_arg.alter_table_schema_.get_table_id();
-  if (OB_ISNULL(orig_table_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(check_has_index_operation(schema_guard,
-                                               table_id,
-                                               has_index_operation))) {
-  } else if (OB_FAIL(check_alter_domain_column_allowed(alter_table_arg, orig_table_schema))) {
-  } else if (OB_FAIL(check_has_domain_index(schema_guard,
-                                            table_id,
-                                            has_fts_or_multivalue_index,
-                                            has_sparse_vector_index))) {
-  } else if (OB_FAIL(check_will_be_having_domain_index_operation(alter_table_arg,
-                                                                  will_be_having_domain_index_operation))) {
-  } else if (has_index_operation) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "The DDL cannot be run concurrently with creating index.");
-  } else if (will_be_having_domain_index_operation) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_ERROR("The DDL cannot be run, as creating/dropping fulltext/multivalue/vector index.", KR(ret));
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "The DDL cannot be run, as creating/dropping fulltext/multivalue/vector index.");
-  } else if (has_sparse_vector_index) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Run this DDL operation on table with sparse vector index");
-  }
-  return ret;
-}
-
 int ObDDLService::check_is_offline_ddl(ObAlterTableArg &alter_table_arg,
                                        ObDDLType &ddl_type,
                                        bool &ddl_need_retry_at_executor)
@@ -10719,7 +10869,6 @@ int ObDDLService::check_is_offline_ddl(ObAlterTableArg &alter_table_arg,
       schema_guard, alter_table_schema, orig_table_schema))) {
   } else {
     bool has_drop_and_add_index = false;
-    char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
     if (OB_SUCC(ret) && alter_table_arg.is_alter_columns_
         && OB_FAIL(check_alter_table_column(alter_table_arg,
                                             *orig_table_schema,
@@ -10745,136 +10894,46 @@ int ObDDLService::check_is_offline_ddl(ObAlterTableArg &alter_table_arg,
     if (OB_SUCC(ret) && alter_table_arg.is_convert_to_character_
         && OB_FAIL(check_convert_to_character(alter_table_arg, *orig_table_schema, ddl_type))) {
     }
-    if (OB_SUCC(ret) && alter_table_arg.foreign_key_arg_list_.count() > 0 && ddl_type == ObDDLType::DDL_INVALID) {
-      ddl_type = ObDDLType::DDL_NORMAL_TYPE;
-    }
-
-    bool is_dec_lob_inrow_threshold = false;
-    if (OB_SUCC(ret) && OB_FAIL(check_alter_lob_inrow_threshold(
-          alter_table_arg, alter_table_schema, orig_table_schema,
-          is_dec_lob_inrow_threshold, ddl_type))) {
-    }
-
     if (OB_SUCC(ret)) {
-      // add column instant except modify column with other ddl will get in offline
-      if (ObDDLType::DDL_ADD_COLUMN_INSTANT == alter_table_ddl_type
-            || ObDDLType::DDL_COMPOUND_INSTANT == alter_table_ddl_type) {
-        if (alter_table_ddl_type != ddl_type
-            // add foreign key with add column instant should be offline
-            || alter_table_arg.foreign_key_arg_list_.count() > 0) {
-          ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-          FLOG_INFO("add column instant with other ddl, rewrite ddl_type to DDL_TABLE_REDEFINITION",
-                    K(alter_table_ddl_type), K(ddl_type));
+      using namespace sql::command;
+      const bool decreases_lob = is_dec_table_lob_inrow_threshold(
+          alter_table_arg, alter_table_schema, orig_table_schema);
+      bool other_lob_options = false;
+      if (decreases_lob) {
+        for (int32_t i = ObAlterTableArg::AUTO_INCREMENT; i < ObAlterTableArg::MAX_OPTION; ++i) {
+          if (i != ObAlterTableArg::LOB_INROW_THRESHOLD && alter_table_schema.alter_option_bitset_.has_member(i)) {
+            other_lob_options = true;
+            break;
+          }
         }
       }
-    }
-    if (OB_SUCC(ret) && obcall::ObAlterTableArg::AlterAlgorithm::INSTANT == alter_table_arg.alter_algorithm_) {
-      if (ObDDLType::DDL_DROP_COLUMN == ddl_type) {
-        ddl_type = ObDDLType::DDL_DROP_COLUMN_INSTANT;
-        if (!share::schema::check_can_drop_column_instant()) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "drop column instant is");
-        } else if (OB_FAIL(check_fk_related_table_ddl(*orig_table_schema, ddl_type))) {
-        }
-      }
-    }
-    // drop column compound with other ddl, should be DDL_TABLE_REDEFINITION
-    if (OB_SUCC(ret)
-        && ObDDLType::DDL_DROP_COLUMN_INSTANT != ddl_type
-        && ObDDLType::DDL_DROP_COLUMN == alter_table_ddl_type) {
-        ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-    }
-    if (OB_SUCC(ret) && share::ObDDLTaskType::DELETE_COLUMN_FROM_SCHEMA == alter_table_arg.ddl_task_type_) {
-      // alter table drop unused column[s].
-      ObArray<uint64_t> unused_column_ids;
-      if (!share::schema::check_can_drop_column_instant()) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "alter table force is");
-      } else if (OB_FAIL(orig_table_schema->get_unused_column_ids(unused_column_ids))) {
-      } else {
-        ddl_type = unused_column_ids.empty() ? ObDDLType::DDL_NORMAL_TYPE : ObDDLType::DDL_TABLE_REDEFINITION;
-      }
-    }
-    if (OB_SUCC(ret)
-        && is_long_running_ddl(ddl_type)
-        && ! is_dec_lob_inrow_threshold
-        && (alter_table_arg.is_alter_options_
-        || !alter_table_arg.alter_table_schema_.get_foreign_key_infos().empty())) {
-      if (alter_table_arg.is_alter_options_) {// alter options
-        (void)snprintf(err_msg, sizeof(err_msg), "%s and alter options in single statment", ddl_type_str(ddl_type));
-      } else if (!alter_table_arg.alter_table_schema_.get_foreign_key_infos().empty()) {// alter foreign key
-        (void)snprintf(err_msg, sizeof(err_msg), "%s and alter foreign key in single statment", ddl_type_str(ddl_type));
-      }
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
-    }
-    // Offline DDL is allowed on a table with enabled or disabled triggers.
-    if (OB_SUCC(ret) && (is_long_running_ddl(ddl_type)
-      || alter_table_arg.is_alter_indexs_
-      || alter_table_arg.alter_constraint_type_!= obcall::ObAlterTableArg::CONSTRAINT_NO_OPERATION)) {
-      // For add fk operation, fk occurs in orig_table_schema after publish schema,
-      // so the routine here can not refuse the add fk operation if related schema executing offline ddl.
-      // Don't worry, add_table_foreign_keys in alter_table_in_trans will refuse it.
-      if (OB_FAIL(check_fk_related_table_ddl(*orig_table_schema, ddl_type))) {
-      }
-    }
-    if (OB_SUCC(ret) && is_double_table_long_running_ddl(ddl_type)) {
-      bool is_adding_constraint = false;
-      uint64_t table_id = alter_table_arg.alter_table_schema_.get_table_id();
-      if (OB_FAIL(check_long_run_ddl_has_index_(orig_table_schema, alter_table_arg, schema_guard))) {
-      } else if (OB_FAIL(check_is_adding_constraint(table_id, is_adding_constraint))) {
-      } else if (is_adding_constraint) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "The DDL cannot be run concurrently with adding constraint.");
-      }
-    }
-    if (OB_SUCC(ret) && DDL_NORMAL_TYPE == ddl_type && has_drop_and_add_index) {
-      if (!config::_enable_drop_and_add_index()) {
-        ret = OB_OP_NOT_ALLOW;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Dropping and adding indexes at the same time is a high-risk operation, which is");
-      }
+      const AlterTableTaskFacts facts{
+          alter_table_task_kind(alter_table_ddl_type),
+          alter_table_arg.foreign_key_arg_list_.count() > 0,
+          !alter_table_schema.get_foreign_key_infos().empty(),
+          alter_table_arg.is_alter_options_,
+          alter_table_arg.is_alter_indexs_,
+          alter_table_arg.alter_constraint_type_ != ObAlterTableArg::CONSTRAINT_NO_OPERATION,
+          has_drop_and_add_index,
+          alter_table_arg.alter_algorithm_ == ObAlterTableArg::AlterAlgorithm::INSTANT,
+          alter_table_arg.ddl_task_type_ == ObDDLTaskType::DELETE_COLUMN_FROM_SCHEMA,
+          decreases_lob,
+          other_lob_options,
+          static_cast<size_t>(alter_table_schema.get_column_count())};
+      AlterTableTaskReader reader{*this, *orig_table_schema, alter_table_arg, schema_guard, ddl_type};
+      const auto result = route_alter_table_task(reader, alter_table_task_kind(ddl_type), facts);
+      ret = apply_alter_table_task(*this, result, ddl_type);
     }
   }
   return ret;
 }
 
-int ObDDLService::check_alter_domain_column_allowed(
-  obcall::ObAlterTableArg &alter_table_arg,
-  const ObTableSchema *orig_table_schema)
-{
-  int ret = OB_SUCCESS;
-  const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  AlterColumnSchema *alter_column_schema = NULL;
-
-  ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
-  ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
-  for (; OB_SUCC(ret) && it_begin != it_end; it_begin++) {
-    if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const ObString &orig_column_name = alter_column_schema->get_origin_column_name();
-      const ObColumnSchemaV2 *orig_column_schema = orig_table_schema->get_column_schema(orig_column_name);
-      const ObSchemaOperationType op_type = alter_column_schema->alter_type_;
-      if (op_type == OB_DDL_DROP_COLUMN &&
-          OB_NOT_NULL(orig_column_schema) &&
-          orig_column_schema->is_multivalue_generated_array_column()) {
-        ret = OB_NOT_SUPPORTED;
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "user direct multivalue index generated budy column");
-      }
-    }
-  }
-
-  return ret;
-}
-
-int ObDDLService::check_has_domain_index(
+int ObDDLService::check_has_sparse_index(
     ObSchemaGetterGuard &schema_guard,
     const uint64_t data_table_id,
-    bool &domain_index_exist,
     bool &sparse_vector_index_exist)
 {
   int ret = OB_SUCCESS;
-  domain_index_exist = false;
   ObLocalManagementService *local_management_service = ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>();
   const ObTableSchema *table_schema = nullptr;
   if (OB_ISNULL(local_management_service)) {
@@ -10890,8 +10949,7 @@ int ObDDLService::check_has_domain_index(
       for (int64_t i = 0; OB_SUCC(ret) && i < index_infos.count(); ++i) {
         if (share::schema::is_vec_dim_docid_value_type(index_infos.at(i).index_type_)) {
           sparse_vector_index_exist = true;
-        } else if (share::schema::is_fts_or_multivalue_index(index_infos.at(i).index_type_)) {
-          domain_index_exist = true;
+          break;
         }
       }
     }
@@ -21398,53 +21456,6 @@ bool ObDDLService::is_dec_table_lob_inrow_threshold(
         && alter_table_arg.is_alter_options_
         && alter_table_schema.alter_option_bitset_.has_member(ObAlterTableArg::LOB_INROW_THRESHOLD)
         && alter_table_schema.get_lob_inrow_threshold() < orig_table_schema->get_lob_inrow_threshold();
-}
-
-int ObDDLService::check_alter_lob_inrow_threshold(
-    obcall::ObAlterTableArg &alter_table_arg,
-    const AlterTableSchema &alter_table_schema,
-    const ObTableSchema *orig_table_schema,
-    bool &is_dec_lob_inrow_threshold,
-    share::ObDDLType &ddl_type) const
-{
-  int ret = OB_SUCCESS;
-  if (! is_dec_table_lob_inrow_threshold(alter_table_arg, alter_table_schema, orig_table_schema)) {
-    // inc or not change lob inrow threshold is online
-  } else if (ddl_type != ObDDLType::DDL_INVALID) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "There are several mutually exclusive DDL in single statement");
-  } else {
-    ObTableSchema::const_column_iterator tmp_begin = orig_table_schema->column_begin();
-    ObTableSchema::const_column_iterator tmp_end = orig_table_schema->column_end();
-    bool is_origin_table_has_lob_column = false;
-
-    for (int32_t i = ObAlterTableArg::AUTO_INCREMENT;
-        OB_SUCC(ret) && i < ObAlterTableArg::MAX_OPTION; ++i) {
-      if (alter_table_schema.alter_option_bitset_.has_member(i) && i != ObAlterTableArg::LOB_INROW_THRESHOLD) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "There are several mutually exclusive DDL in single statement");
-      }
-    }
-
-    for (; OB_SUCC(ret) && tmp_begin != tmp_end && ! is_origin_table_has_lob_column; tmp_begin++) {
-      ObColumnSchemaV2 *column = (*tmp_begin);
-      if (OB_ISNULL(column)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (is_lob_storage(column->get_data_type())) {
-        is_origin_table_has_lob_column = true;
-      }
-    }
-
-    // online if no lob storage column in origin table
-    // offline if has lob storage column and dec lob inrow threshold
-    if (OB_SUCC(ret) && is_origin_table_has_lob_column) {
-      ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-      is_dec_lob_inrow_threshold = true;
-    }
-    LOG_TRACE("alter lob inrow threahold", K(ret), K(is_origin_table_has_lob_column), K(ddl_type),
-        "old_value", alter_table_schema.get_lob_inrow_threshold(), "new_value", orig_table_schema->get_lob_inrow_threshold());
-  }
-  return ret;
 }
 
 int ObDDLService::check_fts_index_conflict(const uint64_t table_id) {
