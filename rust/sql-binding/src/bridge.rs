@@ -1291,6 +1291,7 @@ mod ffi {
 
     extern "Rust" {
         fn into_placement_error(nested: bool, view_definition: bool) -> Diagnostic;
+        fn into_variable_error(name: &[u8], prepared: bool) -> Diagnostic;
 
         fn fold_identifier_name(name: &[u8]) -> Vec<u8>;
 
@@ -2009,6 +2010,10 @@ fn empty_diagnostic(status: ffi::BindStatus) -> ffi::Diagnostic {
 fn into_placement_error(nested: bool, view_definition: bool) -> ffi::Diagnostic {
     crate::output::into_placement_error(nested, view_definition)
         .map_or_else(|| empty_diagnostic(ffi::BindStatus::Bound), diagnostic)
+}
+
+fn into_variable_error(name: &[u8], prepared: bool) -> ffi::Diagnostic {
+    diagnostic(crate::IntoVariableError::new(name, prepared).bind_error())
 }
 
 fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
@@ -2734,9 +2739,7 @@ fn encode_output_target(target: crate::OutputTarget<'_>) -> ffi::OutputTargetBin
             output.variables = names.into_iter().map(|name| ffi::IntoVariable { name }).collect();
         }
         OutputTarget::File(file) => output.file.push(encode_file_output(*file)),
-        invalid @ (OutputTarget::UndeclaredVariable(_) | OutputTarget::UnsupportedPreparedVariable) => {
-            output.diagnostic = diagnostic(invalid.variable_error().expect("invalid INTO variable"));
-        }
+        OutputTarget::InvalidVariable(error) => output.diagnostic = diagnostic(error.bind_error()),
     }
     output
 }

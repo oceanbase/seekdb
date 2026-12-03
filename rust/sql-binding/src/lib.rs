@@ -77,7 +77,7 @@ pub use load::{
 pub use load_source::{BoundLoadSource, LoadPaths, LoadSourceError};
 pub use lock::QueryLock;
 pub use partition::PartitionSelection;
-pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
+pub use output::{FileField, FileFieldKind, FileOutput, IntoVariableError, OutputTarget};
 pub use options::{
     SelectOptionError, SelectOptions, VectorQueryOptionError, VectorQueryOptions,
     approximate_query_has_valid_shape, bind_select_options, bind_vector_query_options,

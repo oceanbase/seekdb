@@ -726,8 +726,7 @@ int ObDMLResolver::resolve_into_variables(rust::Slice<const peg::Node> variables
             OZ (pl_vars.push_back(expr));
           } else if (params_.is_prepare_protocol_) { // RETURNING clause in dynamic SQL, followed by QuestionMark
             if (OB_SUCC(ret) && ch_node->kind() != peg::NodeKind::Parameter) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "dynamic sql into variable not a question mark");
+              ret = binding::report_error(binding::into_variable_error(ch_node->text(), true));
             } else if (params_.is_dynamic_sql_ &&
                        OB_NOT_NULL(params_.param_list_) &&
                        params_.param_list_->count() > 0) {
@@ -745,12 +744,7 @@ int ObDMLResolver::resolve_into_variables(rust::Slice<const peg::Node> variables
             }
             OZ (pl_vars.push_back(expr));
           } else {
-            /*
-             * Directly execute select 1 into a in sql; mysql will report “ERROR 1327 (42000): Undeclared variable: a”
-             * */
-            ret = OB_ERR_SP_UNDECLARED_VAR;
-            const auto ch_node_text = ch_node->text();
-            LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, static_cast<int>(ch_node_text.size()), ch_node_text.data());
+            ret = binding::report_error(binding::into_variable_error(ch_node->text(), false));
           }
         }
       }

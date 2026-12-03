@@ -33,15 +33,32 @@ pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Op
 pub enum OutputTarget<'sql> {
     Variables(Vec<Vec<u8>>),
     File(Box<FileOutput<'sql>>),
-    UndeclaredVariable(&'sql [u8]),
-    UnsupportedPreparedVariable,
+    InvalidVariable(IntoVariableError<'sql>),
+}
+
+#[derive(Clone, Copy)]
+pub enum IntoVariableError<'sql> {
+    Undeclared(&'sql [u8]),
+    UnsupportedPrepared,
+}
+
+impl<'sql> IntoVariableError<'sql> {
+    pub(crate) fn new(name: &'sql [u8], prepared: bool) -> Self {
+        if prepared { Self::UnsupportedPrepared } else { Self::Undeclared(name) }
+    }
+
+    pub(crate) fn bind_error<E>(self) -> BindError<E> {
+        match self {
+            Self::Undeclared(name) => BindError::UndeclaredIntoVariable(name.to_vec()),
+            Self::UnsupportedPrepared => BindError::UnsupportedPreparedIntoVariable,
+        }
+    }
 }
 
 impl OutputTarget<'_> {
     pub(crate) fn variable_error<E>(&self) -> Option<BindError<E>> {
         match self {
-            Self::UndeclaredVariable(name) => Some(BindError::UndeclaredIntoVariable(name.to_vec())),
-            Self::UnsupportedPreparedVariable => Some(BindError::UnsupportedPreparedIntoVariable),
+            Self::InvalidVariable(error) => Some(error.bind_error()),
             _ => None,
         }
     }
@@ -164,8 +181,9 @@ pub(crate) fn bind_target<'sql>(
             } else if variable.kind() == NodeKind::Ident {
                 return match context.into_variables {
                     IntoVariables::Procedural => None,
-                    IntoVariables::Text => Some(Some(OutputTarget::UndeclaredVariable(variable.as_text()))),
-                    IntoVariables::Prepared => Some(Some(OutputTarget::UnsupportedPreparedVariable)),
+                    mode => Some(Some(OutputTarget::InvalidVariable(IntoVariableError::new(
+                        variable.as_text(), matches!(mode, IntoVariables::Prepared),
+                    )))),
                 };
             } else {
                 return None;
