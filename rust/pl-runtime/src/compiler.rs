@@ -73,6 +73,15 @@ pub struct CompileOptions<'a> {
 #[derive(Clone, Copy)]
 pub struct PackageScope<'a> {
     pub name_exists: &'a dyn Fn(&[u8]) -> bool,
+    pub variable: &'a dyn Fn(&[u8]) -> Option<PackageVariable>,
+}
+
+#[derive(Clone, Copy)]
+pub struct PackageVariable {
+    pub index: usize,
+    pub in_body: bool,
+    pub ty: SqlType,
+    pub writable: bool,
 }
 
 pub struct Parameter<'a> {
@@ -162,6 +171,8 @@ pub enum CommandKind {
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     Call(ProcedureCall),
+    ReadPackageVariable(PackageVariable),
+    WritePackageVariable(PackageVariable),
     Cursor(CursorAction, Slot),
 }
 
@@ -1496,6 +1507,7 @@ struct Binder<'a> {
     first_use_error: Option<FirstUseError>,
     positional_types: &'a [SqlType],
     trigger: TriggerBindings,
+    package_reads: HashMap<Vec<u8>, Binding>,
 }
 
 impl<'a> Binder<'a> {
@@ -1527,6 +1539,10 @@ impl<'a> Binder<'a> {
             .copied()
     }
 
+    fn lookup_input(&self, name: &[u8]) -> Option<Binding> {
+        self.lookup(name).or_else(|| self.package_reads.get(&name.to_ascii_lowercase()).copied())
+    }
+
     fn emit_expression(&mut self, expression: Expr) -> NodeId {
         let id = self.expressions.len();
         self.expressions.push(expression);
@@ -1540,7 +1556,7 @@ impl<'a> Binder<'a> {
                 .map(Some).ok_or(CompileError::Unsupported),
             Input::TriggerField(row, name) => Ok(Some(self.trigger.lookup(*row, name)?.local.ty)),
             Input::Variable(name) => self
-                .lookup(name)
+                .lookup_input(name)
                 .map(|binding| Some(binding.ty))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
             Input::Literal(Value::Binary(bytes)) => {
@@ -2358,7 +2374,7 @@ impl<'a> Binder<'a> {
         let expression = match input {
             Input::Variable(name) => {
                 let binding = self
-                    .lookup(name)
+                    .lookup_input(name)
                     .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?;
                 Self::check_input_type(target, binding.ty)?;
                 Expr::Input(binding.slot)
@@ -3649,7 +3665,7 @@ impl<'a> Binder<'a> {
                         .return_type
                         .ok_or(CompileError::ReturnOutsideFunction)?;
                     let result = match input {
-                        RoutineValue::Scalar(input) => self.bind_assignment(&input, target)?,
+                        RoutineValue::Scalar(input) => self.bind_assignment_with_package_reads(&input, target)?,
                         RoutineValue::Query(query) => {
                             let (command, bindings) = self.bind_scalar_query(&query, Some(target), QueryMode::Declared)?;
                             let slot = self.slots;
@@ -3675,8 +3691,22 @@ impl<'a> Binder<'a> {
                                 if let Some(target) = self.lookup(name) {
                                     self.assign_value(target, value.as_ref().ok_or(CompileError::Unsupported)?)?;
                                 } else {
-                                    if self.options.package_scope.is_some() {
-                                        return Err(CompileError::Unsupported);
+                                    if let Some(scope) = self.options.package_scope {
+                                        let variable = (scope.variable)(name).filter(|var| var.writable)
+                                            .ok_or(CompileError::Unsupported)?;
+                                        let Some(RoutineValue::Scalar(input)) = &value else {
+                                            return Err(CompileError::Unsupported);
+                                        };
+                                        let expression = self.bind_assignment_with_package_reads(input, variable.ty)?;
+                                        let command = self.add_sql(BoundSql {
+                                            kind: CommandKind::WritePackageVariable(variable),
+                                            route_position: None, route_sql: Vec::new(), sql: Vec::new(),
+                                            inputs: vec![variable.ty], outputs: Vec::new(),
+                                        })?;
+                                        self.instructions.push(Instruction::Sql {
+                                            command, bindings: Box::new([expression]), outputs: Box::new([]),
+                                        });
+                                        continue;
                                     }
                                     let input = match &value {
                                         Some(RoutineValue::Scalar(input)) => Some(input),
@@ -3852,13 +3882,52 @@ impl<'a> Binder<'a> {
     fn assign_value(&mut self, target: Binding, value: &RoutineValue<'a>) -> Result<(), CompileError> {
         match value {
             RoutineValue::Scalar(input) => {
-                let expression = self.bind_assignment(input, target.ty)?;
+                let expression = self.bind_assignment_with_package_reads(input, target.ty)?;
                 self.instructions.push(Instruction::Assign { slot: target.slot, expression });
             }
             RoutineValue::Query(query) => {
                 let (command, bindings) = self.bind_scalar_query(query, Some(target.ty), QueryMode::Declared)?;
                 self.assign_query(command, bindings, target.slot);
             }
+        }
+        Ok(())
+    }
+
+    fn bind_assignment_with_package_reads(&mut self, input: &Input<'_>, target: SqlType) -> Result<NodeId, CompileError> {
+        if let Some(scope) = self.options.package_scope {
+            self.load_package_operands(input, scope)?;
+        }
+        let result = self.bind_assignment(input, target);
+        self.package_reads.clear();
+        result
+    }
+
+    fn load_package_operands(&mut self, input: &Input<'_>, scope: PackageScope<'_>) -> Result<(), CompileError> {
+        match input {
+            Input::Variable(name) if self.lookup_input(name).is_none() => {
+                if let Some(variable) = (scope.variable)(name) {
+                    let command = self.add_sql(BoundSql {
+                        kind: CommandKind::ReadPackageVariable(variable),
+                        route_position: None, route_sql: Vec::new(), sql: Vec::new(),
+                        inputs: Vec::new(), outputs: vec![variable.ty],
+                    })?;
+                    let slot = self.slots;
+                    self.slots += 1;
+                    self.instructions.push(Instruction::Sql {
+                        command, bindings: Box::new([]), outputs: Box::new([slot]),
+                    });
+                    self.package_reads.insert(name.to_ascii_lowercase(), Binding { slot, ty: variable.ty });
+                }
+            }
+            Input::Arithmetic(_, operands) | Input::Quotient(operands) | Input::Bitwise(_, operands) => {
+                for operand in operands.iter() {
+                    self.load_package_operands(operand, scope)?;
+                }
+            }
+            Input::Negate(operand) | Input::InvertBits(operand) | Input::IntegerCast(_, operand)
+            | Input::TemporalCast(_, operand) | Input::Collate(operand, _) => self.load_package_operands(operand, scope)?,
+            // Keep reads in conditional and potentially skipped operands on the existing path.
+            _ => {}
         }
         Ok(())
     }
@@ -4293,6 +4362,7 @@ fn compile_body(
         first_use_error: None,
         positional_types,
         trigger,
+        package_reads: HashMap::new(),
     };
     let mut outputs = Vec::new();
     for parameter in parameters {

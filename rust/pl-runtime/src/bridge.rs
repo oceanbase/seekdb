@@ -41,6 +41,7 @@ mod ffi {
         type NativeSqlPrepareContext;
         fn lookup_procedure(context: &NativeSqlPrepareContext, call: &SyntaxNode) -> ProcedureSignature;
         fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
+        fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
         fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
     }
@@ -233,6 +234,19 @@ mod ffi {
         write_back: bool,
     }
 
+    struct PackageVariable {
+        slot: usize,
+        in_body: bool,
+        writable: bool,
+        ty: RoutineType,
+    }
+
+    enum PackageAccess {
+        None,
+        Read,
+        Write,
+    }
+
     struct BoundSql {
         op: StatementOp,
         cursor: usize,
@@ -248,6 +262,9 @@ mod ffi {
         stacked_diagnostics: bool,
         setting: VariableSetting,
         procedure: ProcedureCall,
+        package_access: PackageAccess,
+        package_slot: usize,
+        package_body: bool,
     }
 
     struct UserVariableOutput {
@@ -1337,6 +1354,15 @@ fn compile_body(
     let anonymous = options.anonymous;
     let trigger_row_start = options.trigger_row_start;
     let package_name_exists = |name: &[u8]| ffi::package_name_exists(context, name);
+    let package_variable = |name: &[u8]| {
+        let variable = ffi::lookup_package_variable(context, name);
+        Some(crate::compiler::PackageVariable {
+            index: variable.slot,
+            in_body: variable.in_body,
+            ty: decode_routine_type(&variable.ty, calendar_dates)?,
+            writable: variable.writable,
+        })
+    };
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
@@ -1358,7 +1384,9 @@ fn compile_body(
         system_variable_exists: ffi::system_variable_exists,
         in_trigger: options.in_trigger,
         procedure_lookup: &procedure_lookup,
-        package_scope: options.in_package.then_some(crate::compiler::PackageScope { name_exists: &package_name_exists }),
+        package_scope: options.in_package.then_some(crate::compiler::PackageScope {
+            name_exists: &package_name_exists, variable: &package_variable,
+        }),
     };
     let compiled = if trigger_row_start > 0 {
         use sql_parser::query::TriggerRow;
@@ -1399,6 +1427,9 @@ fn compile_body(
                 let mut source_offset = 0;
                 let mut query_mode = ffi::ScalarQueryMode::Declared;
                 let mut user_outputs = Vec::new();
+                let mut package_access = ffi::PackageAccess::None;
+                let mut package_slot = 0;
+                let mut package_body = false;
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql { user_outputs: targets } => {
                         user_outputs = targets.into_iter().map(|target| ffi::UserVariableOutput {
@@ -1431,6 +1462,16 @@ fn compile_body(
                         (Op::Sql, 0, Vec::new(), false)
                     }
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
+                    CommandKind::ReadPackageVariable(variable) | CommandKind::WritePackageVariable(variable) => {
+                        package_access = if matches!(query.kind, CommandKind::ReadPackageVariable(_)) {
+                            ffi::PackageAccess::Read
+                        } else {
+                            ffi::PackageAccess::Write
+                        };
+                        package_slot = variable.index;
+                        package_body = variable.in_body;
+                        (Op::Sql, 0, Vec::new(), false)
+                    }
                     CommandKind::Call(procedure) => {
                         match procedure {
                             ProcedureCall::Invoke { procedure, output_arguments, variable_arguments, expression_arguments } => {
@@ -1488,6 +1529,9 @@ fn compile_body(
                     stacked_diagnostics,
                     setting,
                     procedure: call,
+                    package_access,
+                    package_slot,
+                    package_body,
                 }
             }).collect();
             result.cursor_slots = body.cursor_slots;

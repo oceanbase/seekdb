@@ -1277,6 +1277,49 @@ bool runtime::package_name_exists(const NativeSqlPrepareContext &context, rust::
   return false;
 }
 
+runtime::PackageVariable runtime::lookup_package_variable(const NativeSqlPrepareContext &context,
+                                                          rust::Slice<const std::uint8_t> name) noexcept
+{
+  PackageVariable result{};
+  result.ty.kind = RoutineTypeKind::Absent;
+  const ObString spelling(name.size(), reinterpret_cast<const char *>(name.data()));
+  for (const auto *scope : {context.package_body_, context.package_spec_}) {
+    if (scope == nullptr) {
+      continue;
+    }
+    const auto *symbols = scope->get_symbol_table();
+    for (int64_t i = 0; i < scope->get_symbols().count(); ++i) {
+      const int64_t slot = scope->get_symbols().at(i);
+      const auto *variable = symbols->get_symbol(slot);
+      if (variable != nullptr && ObCharset::case_insensitive_equal(spelling, variable->get_name())) {
+        const auto &type = variable->get_type();
+        if (type.get_data_type() != nullptr && !type.is_pl_integer_type() && !variable->is_dup_declare()) {
+          result.slot = slot;
+          result.in_body = scope == context.package_body_;
+          result.writable = !variable->is_readonly() && !variable->is_not_null() && !type.is_not_null();
+          result.ty = to_routine_type(*type.get_data_type());
+        }
+        return result;
+      }
+    }
+    // A type or routine in the body can hide a variable from the spec.
+    for (int64_t i = 0; i < scope->get_types().count(); ++i) {
+      const auto *type = scope->get_type_table()->get_type(scope->get_types().at(i));
+      if (type != nullptr && ObCharset::case_insensitive_equal(spelling, type->get_name())) {
+        return result;
+      }
+    }
+    for (int64_t i = 0; i < scope->get_routines().count(); ++i) {
+      const ObPLRoutineInfo *routine = nullptr;
+      if (scope->get_routine_info(scope->get_routines().at(i), routine) != OB_SUCCESS
+          || (routine != nullptr && ObCharset::case_insensitive_equal(spelling, routine->get_routine_name()))) {
+        return result;
+      }
+    }
+  }
+  return result;
+}
+
 bool native_division_by_zero_is_error(const ObSQLSessionInfo &session)
 {
   const auto mode = session.get_sql_mode();
@@ -1731,6 +1774,37 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     for (const auto &input : command.inputs) {
       const auto type = from_routine_type(input);
       bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
+    }
+    if (command.package_access != runtime::PackageAccess::None) {
+      const auto *scope = command.package_body ? context.package_body_ : context.package_spec_;
+      const bool write = command.package_access == runtime::PackageAccess::Write;
+      CK (scope != nullptr && command.op == Op::Sql);
+      CK (bindings.size() == (write ? 1 : 0) && outputs.types_.size() == (write ? 0 : 1));
+      const auto *variable = OB_SUCC(ret) ? scope->get_symbol_table()->get_symbol(command.package_slot) : nullptr;
+      CK (variable != nullptr);
+      const auto *type = OB_SUCC(ret) ? variable->get_type().get_data_type() : nullptr;
+      CK (type != nullptr);
+      ObRawExprResType *result_type = nullptr;
+      OX (result_type = OB_NEWx(ObRawExprResType, (&context.allocator_)));
+      OV (result_type != nullptr, OB_ALLOCATE_MEMORY_FAILED);
+      OX (result_type->set_meta(type->get_meta_type()));
+      OX (result_type->set_accuracy(type->get_accuracy()));
+      ObRawExpr *expression = nullptr;
+      const auto expression_index = context.ast_.get_expr_count();
+      OZ (ObRawExprUtils::build_get_package_var(context.ast_.get_expr_factory(), context.schema_guard_,
+          scope->get_package_id(), command.package_slot, variable->get_name(), result_type, expression, &context.session_));
+      OZ (context.ast_.add_expr(expression));
+      if (OB_SUCC(ret)) {
+        const_cast<ObPLVar *>(variable)->set_is_referenced(true);
+        if (write) {
+          context.ast_.set_wps();
+          commands.push_back({NativeSessionAssignment{expression_index, false, std::nullopt}, std::move(bindings)});
+        } else {
+          context.ast_.set_rps();
+          commands.push_back({NativeSqlScalar{expression_index, {}, true, 0}, {}});
+        }
+      }
+      continue;
     }
     if (command.op == Op::ScalarQuery || command.op == Op::CaseCompare) {
       const bool returns_value = !outputs.types_.empty();
