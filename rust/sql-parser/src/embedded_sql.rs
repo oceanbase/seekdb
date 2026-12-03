@@ -188,6 +188,11 @@ impl<'a> PlSqlExpression<'a> {
         let root = expression.unparenthesized();
         let mut has_candidate = false;
         pl_scalar_syntax(expression, |node, name| {
+            if !crate::expression::call_qualifiers(node).is_empty() {
+                let candidate = std::ptr::eq(node, root);
+                has_candidate |= candidate;
+                return candidate;
+            }
             let supported = ["sin", "cos", "pow", "power", "replace", "repeat"]
                 .iter().any(|function| name.eq_ignore_ascii_case(function));
             let candidate = supported || std::ptr::eq(node, root);
@@ -222,12 +227,14 @@ impl<'a> PlSqlExpression<'a> {
 }
 
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
-    pl_scalar_syntax(expression, |_, name| is_scalar_call_function(name))
+    pl_scalar_syntax(expression, |node, name| {
+        crate::expression::call_qualifiers(node).is_empty() && is_scalar_call_function(name)
+    })
 }
 
 fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&Node, &str) -> bool) -> Option<bool> {
     use crate::bridge::ffi::BinaryOperator;
-    use crate::expression::{call_arguments, is_literal};
+    use crate::expression::{call_arguments, call_name, call_qualifiers, is_literal};
 
     let root = expression.unparenthesized();
     let mut pending = vec![root];
@@ -263,7 +270,11 @@ fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&Node, &
             }
             Kind::If | Kind::IsNull => pending.extend(call_arguments(node)),
             Kind::Function => {
-                let (name, arguments) = node.unqualified_call()?;
+                let (name, arguments) = if node.children.len() == 2 && call_qualifiers(node).len() == 1 {
+                    (call_name(node), call_arguments(node))
+                } else {
+                    node.unqualified_call()?
+                };
                 if !accepts_function(node, name) {
                     return None;
                 }

@@ -4330,6 +4330,15 @@ impl<'a> Binder<'a> {
     }
 
     fn sql_expression_argument_type(&self, expression: &PlSqlExpression<'a>) -> Result<SqlArgumentType, CompileError> {
+        let syntax = strip_parentheses(expression.expression());
+        if let [qualifier] = sql_parser::expression::call_qualifiers(syntax) {
+            let name = qualifier.as_text();
+            if self.lookup(name).is_some()
+                || self.labels[self.visible_label_start..].iter().any(|label| label.name.eq_ignore_ascii_case(name))
+            {
+                return Err(CompileError::Unsupported);
+            }
+        }
         let rewritten = self.rewrite_sql_expression(expression)?;
         let inputs = rewritten.bindings.iter().map(|reference| {
             self.sql_input_binding(reference.node).map(|binding| binding.ty)

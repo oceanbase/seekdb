@@ -893,7 +893,8 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
             if sql.starts_with(b"REPEAT(") {
                 Some(SqlArgumentType::HostOnly)
             } else {
-                (sql == b"sql_adjust(?)").then_some(SqlArgumentType::Scalar(ty))
+                matches!(sql, b"sql_adjust(?)" | b"`other_db`.`sql_adjust`(?)")
+                    .then_some(SqlArgumentType::Scalar(ty))
             }
         },
         ..COMPILE_OPTIONS
@@ -907,6 +908,7 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
         ("CALL fill((SELECT delta),answer)", true),
         ("CALL fill(REPEAT(@value,delta),answer)", false),
         ("CALL fill(sql_adjust(delta),answer)", false),
+        ("CALL fill(`other_db`.`sql_adjust`(delta),answer)", false),
     ] {
         let bytes = source.as_bytes();
         let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })

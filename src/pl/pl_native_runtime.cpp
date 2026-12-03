@@ -1798,14 +1798,32 @@ static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaCh
 {
   using namespace share::schema;
   int ret = OB_SUCCESS;
-  OV (name.ref_expr_ == expression && name.access_idents_.count() == 1
-      && name.access_idents_.at(0).is_pl_udf(), OB_NOT_SUPPORTED);
+  const auto parts = name.access_idents_.count();
+  OV (name.ref_expr_ == expression && (parts == 1 || parts == 2)
+      && name.access_idents_.at(parts - 1).is_pl_udf(), OB_NOT_SUPPORTED);
   if (OB_SUCC(ret)) {
-    auto &udf = name.access_idents_.at(0).udf_info_;
+    auto &udf = name.access_idents_.at(parts - 1).udf_info_;
     const auto &caller_db = context.ast_.get_db_name();
     uint64_t database = OB_INVALID_ID;
+    ObString function_db;
     const ObRoutineInfo *routine = nullptr;
     OZ (checker.get_database_id(caller_db.empty() ? context.session_.get_database_name() : caller_db, database));
+    if (OB_SUCC(ret) && parts == 2) {
+      // PL checks the caller's package namespaces before treating a qualifier as a database.
+      const auto &qualifier = name.access_idents_.at(0).access_name_;
+      const ObPackageInfo *package = nullptr;
+      OZ (context.schema_guard_.get_package_info(database, qualifier, PACKAGE_TYPE, package));
+      if (OB_SUCC(ret) && package == nullptr && database != OB_SYS_DATABASE_ID) {
+        OZ (context.schema_guard_.get_package_info(OB_SYS_DATABASE_ID, qualifier, PACKAGE_TYPE, package));
+      }
+      OV (package == nullptr, OB_NOT_SUPPORTED);
+      ObNameCaseMode case_mode = OB_ORIGIN_AND_INSENSITIVE;
+      OZ (context.session_.get_name_case_mode(case_mode));
+      OZ (ob_write_string(context.allocator_, qualifier, function_db));
+      OZ (ObSQLUtils::check_and_convert_db_name(
+          CS_TYPE_UTF8MB4_GENERAL_CI, case_mode != OB_LOWERCASE_AND_INSENSITIVE, function_db));
+      OZ (checker.get_database_id(function_db, database));
+    }
     OZ (checker.get_standalone_function_info(database, udf.udf_name_, routine));
     OV (OB_NOT_NULL(routine) && !routine->has_accessible_by_clause() && !routine->is_aggregate()
         && udf.param_names_.empty() && udf.udf_param_num_ == routine->get_param_count(), OB_NOT_SUPPORTED);
@@ -1827,7 +1845,7 @@ static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaCh
     params.schema_checker_ = &checker;
     params.expr_factory_ = &context.ast_.get_expr_factory();
     params.sql_proxy_ = sql_proxy;
-    OZ (ObRawExprUtils::resolve_udf_common_info(udf.udf_database_, udf.udf_package_, routine->get_routine_id(),
+    OZ (ObRawExprUtils::resolve_udf_common_info(function_db, udf.udf_package_, routine->get_routine_id(),
         OB_INVALID_ID, ObSEArray<int64_t, 1>{}, routine->get_schema_version(), OB_INVALID_VERSION,
         routine->is_deterministic(), false, false, routine->get_type_id(), udf));
     OZ (ObRawExprUtils::resolve_udf_param_types(routine, context.schema_guard_, context.session_,
