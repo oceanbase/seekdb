@@ -1168,12 +1168,16 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   const stmt::StmtType statement_type = params.session_info_->get_stmt_type();
   const bool infer_decimal_integer = decimal_literals
       && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
+  const bool dynamic_pl_variables = params.is_dynamic_sql_ && params.is_from_pl_
+      && params.session_info_->is_user_session()
+      && peg::query_into_kind(syntax) == peg::IntoKind::Variables;
   const Context context{decimal_literals, infer_decimal_integer,
       params.session_info_->get_min_const_integer_precision(),
       is_no_unsigned_subtraction(params.session_info_->get_sql_mode()), static_cast<int16_t>(div_precision_increment),
       static_cast<size_t>(std::max<int64_t>(0, inlist_threshold)),
       case_mode == OB_ORIGIN_AND_SENSITIVE, case_mode == OB_LOWERCASE_AND_INSENSITIVE, safe_updates,
-      !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr
+      !params.is_prepare_stage_ && (!params.is_dynamic_sql_ || dynamic_pl_variables)
+          && params.secondary_namespace_ == nullptr
           && !params.is_from_create_table_ && !params.is_from_create_view_,
       params.query_ctx_ == nullptr ? 0 : params.query_ctx_->subquery_count_,
       binding_root(params) != nullptr && binding_root(params)->kind() != peg::NodeKind::Insert
