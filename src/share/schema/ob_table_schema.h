@@ -1385,23 +1385,10 @@ public:
   int check_alter_column_in_rowkey(const ObColumnSchemaV2 &src_column,
                                    const ObColumnSchemaV2 &dst_column,
                                    bool &is_in_rowkey) const;
-  int check_alter_column_accuracy(const ObColumnSchemaV2 &src_column,
-                                  ObColumnSchemaV2 &dst_column,
-                                  const int32_t src_col_byte_len,
-                                  const int32_t dst_col_byte_len,
-                                  bool &is_offline) const;
-  int check_alter_column_type(const ObColumnSchemaV2 &src_column,
-                              ObColumnSchemaV2 &dst_column,
-                              const int32_t src_col_byte_len,
-                              const int32_t dst_col_byte_len,
-                              bool &is_offline) const;
-
   int check_row_length() const;
 
   int get_column_schema_in_same_col_group(uint64_t column_id, uint64_t udt_set_id,
                                           common::ObIArray<ObColumnSchemaV2 *> &column_group) const;
-  bool is_same_type_category(const ObColumnSchemaV2 &src_column,
-                             const ObColumnSchemaV2 &dst_column) const;
   int check_has_trigger_on_table(ObSchemaGetterGuard &schema_guard,
                                  bool &is_enable,
                                  uint64_t trig_event = ObTriggerEvents::get_all_event()) const;

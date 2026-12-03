@@ -71,8 +71,7 @@ pub(crate) struct KeyColumn {
 pub(crate) trait Catalog {
     type Error;
 
-    fn check_accuracy(&mut self) -> Result<bool, Self::Error>;
-    fn check_type(&mut self, offline: bool) -> Result<(), Self::Error>;
+    fn validate_conversion(&self) -> Result<(), Self::Error>;
     fn name_in_use(&self) -> bool;
     fn require_non_null(&mut self);
     fn key_column(&self, slot: usize) -> Result<KeyColumn, Self::Error>;
@@ -187,8 +186,7 @@ pub(crate) fn admit<C: Catalog>(
             return Err(Error::Unsupported(restriction));
         }
     } else {
-        let offline = catalog.check_accuracy().map_err(Error::Catalog)?;
-        catalog.check_type(offline).map_err(Error::Catalog)?;
+        catalog.validate_conversion().map_err(Error::Catalog)?;
     }
 
     if catalog.name_in_use() {
@@ -250,25 +248,19 @@ mod tests {
     struct TestCatalog {
         calls: RefCell<Vec<&'static str>>,
         found_name: bool,
-        bad_accuracy: bool,
+        bad_conversion: bool,
     }
 
     impl Catalog for TestCatalog {
         type Error = &'static str;
 
-        fn check_accuracy(&mut self) -> Result<bool, Self::Error> {
-            self.calls.get_mut().push("accuracy");
-            if self.bad_accuracy {
-                Err("bad accuracy")
+        fn validate_conversion(&self) -> Result<(), Self::Error> {
+            self.calls.borrow_mut().push("conversion");
+            if self.bad_conversion {
+                Err("bad conversion")
             } else {
-                Ok(true)
+                Ok(())
             }
-        }
-
-        fn check_type(&mut self, offline: bool) -> Result<(), Self::Error> {
-            assert!(offline);
-            self.calls.get_mut().push("type");
-            Ok(())
         }
 
         fn name_in_use(&self) -> bool {
@@ -355,9 +347,9 @@ mod tests {
     }
 
     #[test]
-    fn offline_checks_accuracy_before_type_and_duplicate_before_mutation() {
+    fn offline_checks_conversion_before_name_and_duplicate_before_mutation() {
         let mut catalog = TestCatalog {
-            bad_accuracy: true,
+            bad_conversion: true,
             found_name: true,
             ..TestCatalog::default()
         };
@@ -370,17 +362,17 @@ mod tests {
 
         assert_eq!(
             admit(&mut catalog, Mode::Offline, &table, &change),
-            Err(Error::Catalog("bad accuracy"))
+            Err(Error::Catalog("bad conversion"))
         );
-        assert_eq!(*catalog.calls.get_mut(), ["accuracy"]);
+        assert_eq!(*catalog.calls.get_mut(), ["conversion"]);
 
-        catalog.bad_accuracy = false;
+        catalog.bad_conversion = false;
         catalog.calls.get_mut().clear();
         assert_eq!(
             admit(&mut catalog, Mode::Offline, &table, &change),
             Err(Error::DuplicateName)
         );
-        assert_eq!(*catalog.calls.get_mut(), ["accuracy", "type", "name"]);
+        assert_eq!(*catalog.calls.get_mut(), ["conversion", "name"]);
     }
 
     #[test]

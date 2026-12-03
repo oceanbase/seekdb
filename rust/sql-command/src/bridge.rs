@@ -1360,16 +1360,9 @@ mod ffi {
         ignores_precision: bool,
     }
 
-    enum ColumnTypeComparisonFailure {
-        None,
-        Charset,
-        Collation,
-    }
-
     struct ColumnTypeComparison {
         code: i32,
         same: bool,
-        failure: ColumnTypeComparisonFailure,
     }
 
     struct AlterColumnTable {
@@ -1420,9 +1413,53 @@ mod ffi {
         string_lob: bool,
     }
 
-    struct AlterColumnAccuracy {
+    enum ColumnRewriteKind {
+        Number,
+        DecimalInt,
+        DateOrYear,
+        EnumSet,
+        Bit,
+        Character,
+        TimestampOrDatetime,
+        Integer,
+        Json,
+        Collection,
+        Other,
+    }
+
+    struct ColumnRewriteStorage {
+        column: ColumnStorageType,
+        kind: ColumnRewriteKind,
+        string: bool,
+        temporal_family: bool,
+        string_lob: bool,
+        lob_storage: bool,
+        tiny_text: bool,
+        default_number: bool,
+        whole_digits: i64,
+        number_scale: i64,
+        decimal_width: i32,
+    }
+
+    struct ColumnRewriteChange {
+        source: ColumnRewriteStorage,
+        destination: ColumnRewriteStorage,
+        max_number_precision: i64,
+        integer_widening: bool,
+        string_widening: bool,
+    }
+
+    enum ColumnRewriteStatus {
+        None,
+        Charset,
+        Collation,
+        NonString,
+    }
+
+    struct ColumnRewriteResult {
         code: i32,
         offline: bool,
+        status: ColumnRewriteStatus,
     }
 
     enum AlterColumnStatus {
@@ -4828,8 +4865,9 @@ mod ffi {
         fn compare_column_member(reader: &ColumnTypeReader, position: usize) -> bool;
         fn compare_collection_type(reader: &ColumnTypeReader) -> ColumnTypeComparison;
         type AlterColumnReader;
-        fn alter_column_accuracy(reader: Pin<&mut AlterColumnReader>) -> AlterColumnAccuracy;
-        fn alter_column_type(reader: Pin<&mut AlterColumnReader>, offline: bool) -> i32;
+        fn alter_column_types(reader: &AlterColumnReader) -> &ColumnTypeReader;
+        fn read_column_rewrite_change(reader: &ColumnTypeReader) -> ColumnRewriteChange;
+        fn column_rewrite_error(status: ColumnRewriteStatus) -> i32;
         fn alter_column_name_in_use(reader: &AlterColumnReader) -> bool;
         fn alter_column_require_non_null(reader: Pin<&mut AlterColumnReader>);
         fn read_alter_column_key(reader: &AlterColumnReader, slot: usize) -> AlterColumnKey;
@@ -5533,9 +5571,7 @@ mod ffi {
         fn check_heap_index_coverage(
             reader: &HeapIndexCoverageReader, facts: HeapIndexCoverageFacts,
         ) -> HeapIndexCoverageResult;
-        fn check_column_member_prefix(
-            reader: &ColumnTypeReader, old: &ColumnStorageType, candidate: &ColumnStorageType,
-        ) -> ColumnTypeComparison;
+        fn select_alter_column_rewrite(reader: &ColumnTypeReader, offline: bool) -> ColumnRewriteResult;
         fn check_same_column_storage_type(
             reader: &ColumnTypeReader, old: &ColumnStorageType, candidate: &ColumnStorageType,
         ) -> ColumnTypeComparison;
@@ -14497,22 +14533,64 @@ fn column_storage_type(fact: &ffi::ColumnStorageType) -> crate::column_storage_t
     }
 }
 
-fn check_column_member_prefix(
-    reader: &ffi::ColumnTypeReader,
-    old: &ffi::ColumnStorageType,
-    new: &ffi::ColumnStorageType,
-) -> ffi::ColumnTypeComparison {
-    use crate::column_storage_type::{self, EncodingChange};
-    use ffi::ColumnTypeComparisonFailure as Failure;
+fn classify_column_rewrite(reader: &ffi::ColumnTypeReader, offline: bool, select: bool) -> ffi::ColumnRewriteResult {
+    use crate::alter_column_rewrite::{Change, Failure, Kind, NumberRange, Reason, Storage};
+    use crate::column_storage_type::EncodingChange;
+    use ffi::{ColumnRewriteKind as Wire, ColumnRewriteStatus as Status};
 
-    let old = column_storage_type(old);
-    let new = column_storage_type(new);
-    let (same, failure) = match column_storage_type::extends_members(&old, &new, &ColumnTypeMetadata(reader)) {
-        Ok(same) => (same, Failure::None),
-        Err(EncodingChange::Charset) => (false, Failure::Charset),
-        Err(EncodingChange::Collation) => (false, Failure::Collation),
+    let facts = ffi::read_column_rewrite_change(reader);
+    let storage = |fact: &ffi::ColumnRewriteStorage| Storage {
+        column: column_storage_type(&fact.column),
+        kind: match fact.kind {
+            Wire::Number => Kind::Number,
+            Wire::DecimalInt => Kind::DecimalInt,
+            Wire::DateOrYear => Kind::DateOrYear,
+            Wire::EnumSet => Kind::EnumSet,
+            Wire::Bit => Kind::Bit,
+            Wire::Character => Kind::Character,
+            Wire::TimestampOrDatetime => Kind::TimestampOrDatetime,
+            Wire::Integer => Kind::Integer,
+            Wire::Json => Kind::Json,
+            Wire::Collection => Kind::Collection,
+            _ => Kind::Other,
+        },
+        string: fact.string,
+        temporal_family: fact.temporal_family,
+        string_lob: fact.string_lob,
+        lob_storage: fact.lob_storage,
+        tiny_text: fact.tiny_text,
+        number: (!fact.default_number).then_some(NumberRange {
+            whole_digits: fact.whole_digits,
+            scale: fact.number_scale,
+        }),
+        decimal_width: fact.decimal_width,
     };
-    ffi::ColumnTypeComparison { code: 0, same, failure }
+    let change = Change {
+        source: storage(&facts.source),
+        destination: storage(&facts.destination),
+        max_number_precision: facts.max_number_precision,
+        integer_widening: facts.integer_widening,
+        string_widening: facts.string_widening,
+    };
+    let compare = ColumnTypeMetadata(reader);
+    let result = if select { change.select_mode(&compare, offline) } else { change.classify(&compare, offline) };
+    let (offline, status, code) = match result {
+        Ok(offline) => (offline, Status::None, 0),
+        Err(Failure { offline, reason }) => {
+            let (status, code) = match reason {
+                Reason::Encoding(EncodingChange::Charset) => (Status::Charset, 0),
+                Reason::Encoding(EncodingChange::Collation) => (Status::Collation, 0),
+                Reason::NonString => (Status::NonString, 0),
+                Reason::Metadata(code) => (Status::None, code),
+            };
+            (offline, status, code)
+        }
+    };
+    ffi::ColumnRewriteResult { code, offline, status }
+}
+
+fn select_alter_column_rewrite(reader: &ffi::ColumnTypeReader, offline: bool) -> ffi::ColumnRewriteResult {
+    classify_column_rewrite(reader, offline, true)
 }
 
 fn check_same_column_storage_type(
@@ -14526,7 +14604,7 @@ fn check_same_column_storage_type(
         Ok(same) => (0, same),
         Err(code) => (code, false),
     };
-    ffi::ColumnTypeComparison { code, same, failure: ffi::ColumnTypeComparisonFailure::None }
+    ffi::ColumnTypeComparison { code, same }
 }
 
 struct AlterColumnCatalog<'a>(Pin<&'a mut ffi::AlterColumnReader>);
@@ -14534,13 +14612,14 @@ struct AlterColumnCatalog<'a>(Pin<&'a mut ffi::AlterColumnReader>);
 impl crate::alter_column_admission::Catalog for AlterColumnCatalog<'_> {
     type Error = i32;
 
-    fn check_accuracy(&mut self) -> Result<bool, i32> {
-        let result = ffi::alter_column_accuracy(self.0.as_mut());
-        service_result(result.code).map(|()| result.offline)
-    }
-
-    fn check_type(&mut self, offline: bool) -> Result<(), i32> {
-        service_result(ffi::alter_column_type(self.0.as_mut(), offline))
+    fn validate_conversion(&self) -> Result<(), i32> {
+        let result = classify_column_rewrite(ffi::alter_column_types(&self.0), false, false);
+        service_result(result.code)?;
+        if result.status == ffi::ColumnRewriteStatus::None {
+            Ok(())
+        } else {
+            service_result(ffi::column_rewrite_error(result.status))
+        }
     }
 
     fn name_in_use(&self) -> bool {

@@ -185,17 +185,97 @@ ColumnTypeComparison compare_collection_type(const ColumnTypeReader &reader) noe
 {
   bool same = false;
   const int ret = reader.source.is_same_collection_column(reader.destination, same);
-  return {ret, same, ColumnTypeComparisonFailure::None};
+  return {ret, same};
+}
+
+static ColumnRewriteKind column_rewrite_kind(const share::schema::ObColumnSchemaV2 &column)
+{
+  using namespace common;
+  const auto type = column.get_data_type();
+  const auto &meta = column.get_meta_type();
+  if (ob_is_number_tc(type)) {
+    return ColumnRewriteKind::Number;
+  } else if (ob_is_decimal_int_tc(type)) {
+    return ColumnRewriteKind::DecimalInt;
+  } else if (meta.is_date() || meta.is_year()) {
+    return ColumnRewriteKind::DateOrYear;
+  } else if (column.get_data_type_class() == ObEnumSetTC) {
+    return ColumnRewriteKind::EnumSet;
+  } else if (meta.is_bit()) {
+    return ColumnRewriteKind::Bit;
+  } else if (meta.is_char() || meta.is_varchar() || meta.is_varbinary() || meta.is_text() || meta.is_blob()) {
+    return ColumnRewriteKind::Character;
+  } else if (meta.is_timestamp() || meta.is_datetime()) {
+    return ColumnRewriteKind::TimestampOrDatetime;
+  } else if (meta.is_integer_type()) {
+    return ColumnRewriteKind::Integer;
+  } else if (meta.is_json()) {
+    return ColumnRewriteKind::Json;
+  } else if (column.is_collection()) {
+    return ColumnRewriteKind::Collection;
+  }
+  return ColumnRewriteKind::Other;
+}
+
+static ColumnRewriteStorage column_rewrite_storage(const share::schema::ObColumnSchemaV2 &column)
+{
+  using namespace common;
+  const auto type_class = column.get_data_type_class();
+  const bool temporal = type_class == ObDateTimeTC || type_class == ObDateTC
+      || type_class == ObTimeTC || type_class == ObYearTC || type_class == ObOTimestampTC;
+  const auto &accuracy = column.get_accuracy();
+  const auto kind = column_rewrite_kind(column);
+  const bool numeric = kind == ColumnRewriteKind::Number || kind == ColumnRewriteKind::DecimalInt;
+  const int64_t scale = numeric ? accuracy.get_fixed_number_scale() : 0;
+  return {column_storage_type(column), kind, column.is_string_type(), temporal,
+          column.is_string_lob(), column.get_meta_type().is_lob_storage(),
+          column.get_data_type() == ObTinyTextType, numeric && ObAccuracy::is_default_number(accuracy),
+          numeric ? accuracy.get_fixed_number_precision() - scale : 0, scale,
+          kind == ColumnRewriteKind::DecimalInt ? get_decimalint_type(accuracy.get_precision()) : 0};
+}
+
+ColumnRewriteChange read_column_rewrite_change(const ColumnTypeReader &reader) noexcept
+{
+  using namespace common;
+  const auto &old_type = reader.source.get_meta_type();
+  const auto &new_type = reader.destination.get_meta_type();
+  const auto source = column_rewrite_storage(reader.source);
+  const auto destination = column_rewrite_storage(reader.destination);
+  return {source, destination, OB_MAX_NUMBER_PRECISION,
+          is_match_alter_integer_column_online_ddl_rules(old_type, new_type),
+          is_match_alter_string_column_online_ddl_rules(
+              old_type, new_type, source.column.length, destination.column.length)};
+}
+
+int32_t column_rewrite_error(ColumnRewriteStatus status) noexcept
+{
+  using namespace common;
+  switch (status) {
+    case ColumnRewriteStatus::None:
+      return OB_SUCCESS;
+    case ColumnRewriteStatus::Charset:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "change column charset");
+      break;
+    case ColumnRewriteStatus::Collation:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "change column collation");
+      break;
+    case ColumnRewriteStatus::NonString:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter non string type");
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_NOT_SUPPORTED;
 }
 
 struct AlterColumnReader
 {
   const share::schema::ObTableSchema &table;
-  const share::schema::ObColumnSchemaV2 &source;
   share::schema::ObColumnSchemaV2 &destination;
+  ColumnTypeReader type_pair;
 
-  RowWidthReader replacement() const { return {table, &source, &destination}; }
-  int check_row_width() const { return table.check_row_length(&source, &destination); }
+  RowWidthReader replacement() const { return {table, &type_pair.source, &destination}; }
+  int check_row_width() const { return table.check_row_length(&type_pair.source, &destination); }
 };
 
 static AlterColumnStorage alter_column_storage(const share::schema::ObColumnSchemaV2 &column)
@@ -212,24 +292,15 @@ static AlterColumnStorage alter_column_storage(const share::schema::ObColumnSche
           type_class == ObTextTC || type_class == ObJsonTC || type_class == ObGeometryTC};
 }
 
-AlterColumnAccuracy alter_column_accuracy(AlterColumnReader &reader) noexcept
+const ColumnTypeReader &alter_column_types(const AlterColumnReader &reader) noexcept
 {
-  bool offline = false;
-  const int ret = reader.table.check_alter_column_accuracy(reader.source, reader.destination,
-      reader.source.get_data_length(), reader.destination.get_data_length(), offline);
-  return {ret, offline};
-}
-
-int32_t alter_column_type(AlterColumnReader &reader, bool offline) noexcept
-{
-  return reader.table.check_alter_column_type(reader.source, reader.destination,
-      reader.source.get_data_length(), reader.destination.get_data_length(), offline);
+  return reader.type_pair;
 }
 
 bool alter_column_name_in_use(const AlterColumnReader &reader) noexcept
 {
   const auto *existing = reader.table.get_column_schema(reader.destination.get_column_name());
-  return existing != nullptr && existing != &reader.source;
+  return existing != nullptr && existing != &reader.type_pair.source;
 }
 
 void alter_column_require_non_null(AlterColumnReader &reader) noexcept
@@ -325,7 +396,7 @@ int32_t report_alter_column_error(
       return OB_ERR_UNEXPECTED;
   }
   LOG_USER_ERROR(OB_NOT_SUPPORTED, detail);
-  const auto *src_schema = &reader.source;
+  const auto *src_schema = &reader.type_pair.source;
   const auto *dst_schema = &reader.destination;
   if (status == AlterColumnStatus::TruncateString) {
     LOG_ERROR("The data of column schema can not be truncated",
@@ -345,7 +416,7 @@ static int check_alter_column_storage(const share::schema::ObTableSchema &table,
     return OB_INVALID_ARGUMENT;
   }
 
-  AlterColumnReader reader{table, *source, *destination};
+  AlterColumnReader reader{table, *destination, {*source, *destination}};
   const AlterColumnTable layout{
       table.is_user_table() || table.is_index_table() || table.is_tmp_table() || table.is_sys_table(),
       table.is_view_table(), is_system_table(table.get_table_id()), table.get_autoinc_column_id() != 0,
@@ -3347,35 +3418,6 @@ int ObTableSchema::delete_column_internal(ObColumnSchemaV2 *column_schema, const
   return ret;
 }
 
-bool ObTableSchema::is_same_type_category(
-                   const ObColumnSchemaV2 &src_column,
-                   const ObColumnSchemaV2 &dst_column) const
-{
-  bool ret_bool = false;
-  const ObObjMeta src_meta = src_column.get_meta_type();
-  const ObObjMeta dst_meta = dst_column.get_meta_type();
-  const ColumnTypeClass src_col_type_class = src_column.get_data_type_class();
-  const ColumnTypeClass dst_col_type_class = dst_column.get_data_type_class();
-  if ((src_meta.is_integer_type() && dst_meta.is_integer_type()) || //integer
-     (ObNumberTC == src_col_type_class && ObNumberTC == dst_col_type_class) || //number
-     (src_meta.is_string_type() && dst_meta.is_string_type()) || //string,text,binary
-     ((ObDateTimeTC == src_col_type_class || ObDateTC == src_col_type_class ||
-     ObTimeTC == src_col_type_class || ObYearTC == src_col_type_class ||
-     ObOTimestampTC == src_col_type_class) &&
-     (ObDateTimeTC == dst_col_type_class || ObDateTC == dst_col_type_class ||
-     ObTimeTC == dst_col_type_class || ObYearTC == dst_col_type_class ||
-     ObOTimestampTC == dst_col_type_class)) || // time
-     (ObDecimalIntTC == src_col_type_class && ObDecimalIntTC == dst_col_type_class) || //decimal int
-     (ObNumberTC == src_col_type_class && ObDecimalIntTC == dst_col_type_class) || // decimal int and number
-     (ObDecimalIntTC == src_col_type_class && ObNumberTC == dst_col_type_class)) {
-    ret_bool = true;
-  }
-  if (src_meta.get_type() == ObTinyTextType && dst_meta.is_lob_storage()) {
-    ret_bool = false;
-  }
-  return ret_bool;
-}
-
 int ObTableSchema::check_alter_column_in_foreign_key(const ObColumnSchemaV2 &src_column,
                                                      const ObColumnSchemaV2 &dst_column) const
 {
@@ -3412,201 +3454,6 @@ int ObTableSchema::check_alter_column_in_foreign_key(const ObColumnSchemaV2 &src
         "column type %s", ob_obj_type_str(src_col_type));
         LOG_USER_ERROR(OB_NOT_SUPPORTED, err_msg);
       }
-    }
-  }
-  return ret;
-}
-
-static int check_type_info_incremental_change(
-    const ObColumnSchemaV2 &old_schema,
-    const ObColumnSchemaV2 &new_schema,
-    bool &is_incremental)
-{
-  using namespace sql::command;
-  const auto result = check_column_member_prefix({old_schema, new_schema},
-      column_storage_type(old_schema), column_storage_type(new_schema));
-  is_incremental = result.same || result.failure != ColumnTypeComparisonFailure::None;
-  if (result.failure == ColumnTypeComparisonFailure::Charset) {
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "change column charset");
-    return OB_NOT_SUPPORTED;
-  }
-  if (result.failure == ColumnTypeComparisonFailure::Collation) {
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "change column collation");
-    return OB_NOT_SUPPORTED;
-  }
-  return result.code;
-}
-
-int ObTableSchema::check_alter_column_accuracy(
-    const ObColumnSchemaV2 &src_column,
-    ObColumnSchemaV2 &dst_column,
-    const int32_t src_col_byte_len,
-    const int32_t dst_col_byte_len,
-    bool &is_offline) const
-{
-  int ret = OB_SUCCESS;
-  const ColumnType src_col_type = src_column.get_data_type();
-  const ObAccuracy &src_accuracy = src_column.get_accuracy();
-  const ObAccuracy &dst_accuracy = dst_column.get_accuracy();
-  const ObObjMeta &src_meta = src_column.get_meta_type();
-  if (src_column.get_data_type() == dst_column.get_data_type()) {
-    bool is_type_reduction = false;
-    if (ob_is_number_or_decimal_int_tc(src_col_type)) {
-      if (ObAccuracy::is_default_number(src_accuracy)
-          && !ObAccuracy::is_default_number(dst_accuracy)) {
-        is_type_reduction = true;
-      } else if (!ObAccuracy::is_default_number(src_accuracy)
-                 && ObAccuracy::is_default_number(dst_accuracy)) {
-        const int64_t precision = src_accuracy.get_fixed_number_precision();
-        const int64_t scale = src_accuracy.get_fixed_number_scale();
-        is_type_reduction = precision - scale > OB_MAX_NUMBER_PRECISION;
-      } else if (!ObAccuracy::is_default_number(src_accuracy)
-                 && !ObAccuracy::is_default_number(dst_accuracy)) {
-        const int64_t src_precision = src_accuracy.get_fixed_number_precision();
-        const int64_t src_scale = src_accuracy.get_fixed_number_scale();
-        const int64_t dst_precision = dst_accuracy.get_fixed_number_precision();
-        const int64_t dst_scale = dst_accuracy.get_fixed_number_scale();
-        is_type_reduction = !(src_scale <= dst_scale
-                              && src_precision - src_scale <= dst_precision - dst_scale);
-      }
-    } else if ((!src_column.is_string_type()
-                && !src_meta.is_integer_type()
-                && (src_accuracy.get_precision() > dst_accuracy.get_precision()
-                    || src_accuracy.get_scale() > dst_accuracy.get_scale()))
-               || (src_column.is_string_type() && src_col_byte_len > dst_col_byte_len)) {
-      is_type_reduction = true;
-    }
-
-    if (src_meta.is_date() || src_meta.is_year()) {
-      // These changes are online in MySQL mode.
-    } else if (ObEnumSetTC == src_column.get_data_type_class()) {
-      bool is_incremental = true;
-      if (src_column.get_extended_type_info().count()
-          > dst_column.get_extended_type_info().count()
-          || src_column.get_collation_type() != dst_column.get_collation_type()) {
-        is_offline = true;
-      } else if (OB_FAIL(check_type_info_incremental_change(
-                     src_column, dst_column, is_incremental))) {
-      } else if (!is_incremental) {
-        is_offline = true;
-      }
-    } else if (is_type_reduction) {
-      is_offline = true;
-    } else if (ob_is_number_tc(src_col_type)
-               || src_meta.is_bit()
-               || src_meta.is_char()
-               || src_meta.is_varchar()
-               || src_meta.is_varbinary()
-               || src_meta.is_text()
-               || src_meta.is_blob()
-               || src_meta.is_timestamp()
-               || src_meta.is_datetime()
-               || src_meta.is_integer_type()
-               || src_meta.is_json()) {
-      // Increasing these types remains online.
-    } else if (ob_is_decimal_int_tc(src_col_type)
-               && dst_accuracy.get_scale() == src_accuracy.get_scale()
-               && get_decimalint_type(dst_accuracy.get_precision())
-                    == get_decimalint_type(src_accuracy.get_precision())) {
-      // The physical decimal-int representation is unchanged.
-    } else {
-      is_offline = true;
-    }
-  }
-  return ret;
-}
-
-int ObTableSchema::check_alter_column_type(const ObColumnSchemaV2 &src_column,
-                                           ObColumnSchemaV2 &dst_column,
-                                           const int32_t src_col_byte_len,
-                                           const int32_t dst_col_byte_len,
-                                           bool &is_offline) const
-{
-  int ret = OB_SUCCESS;
-  const ColumnType src_col_type = src_column.get_data_type();
-  const ColumnType dst_col_type = dst_column.get_data_type();
-  const ObAccuracy &src_accuracy = src_column.get_accuracy();
-  const ObAccuracy &dst_accuracy = dst_column.get_accuracy();
-  const ObObjMeta &src_meta = src_column.get_meta_type();
-  const ObObjMeta &dst_meta = dst_column.get_meta_type();
-  if (src_column.get_data_type() != dst_column.get_data_type()) {
-    char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
-    bool is_same_category = is_same_type_category(src_column, dst_column);
-    bool is_type_reduction = false;
-    // In ObAccuracy, precision and length_semantics are union data structure, so when you change
-    // varchar2(m byte) to varchar2(m char), the precision you get from ObAccuracy is an invalid value
-    // because the length_semantics of byte is 2, the length_semantics of char is 1. this will lead to misjudgment
-    // so, if it is a string type, length must be used to compare.
-    // The number type does not specify precision, which means that it is the largest range and requires special judgment
-    if (ob_is_number_or_decimal_int_tc(src_col_type) && ob_is_number_or_decimal_int_tc(dst_col_type)) {
-      is_type_reduction = true;
-      if (src_meta.is_number() || src_meta.is_decimal_int()) {
-        if (dst_meta.is_unumber()) {
-          // is_type_reduction = true;
-        } else if ((src_meta.is_decimal_int() && dst_meta.is_number()) ||
-                    (src_meta.is_number() && dst_meta.is_decimal_int())) {
-          if (dst_meta.is_number() && ObAccuracy::is_default_number(dst_accuracy)) {
-            is_type_reduction = false;
-          } else if (dst_meta.is_decimal_int() && ObAccuracy::is_default_number(src_accuracy)) {
-            // is_type_reduction = true;
-          } else {
-            const int64_t m1 = src_accuracy.get_fixed_number_precision();
-            const int64_t d1 = src_accuracy.get_fixed_number_scale();
-            const int64_t m2 = dst_accuracy.get_fixed_number_precision();
-            const int64_t d2 = dst_accuracy.get_fixed_number_scale();
-            is_type_reduction = !(d1 <= d2 && m1 - d1 <= m2 - d2);
-          }
-        }
-      } else if (src_meta.is_unumber()) {
-        if (dst_meta.is_number() || dst_meta.is_decimal_int()) {
-          if (ObAccuracy::is_default_number(src_accuracy)) {
-            // is_type_reduction = true;
-          } else {
-            const int64_t m1 = src_accuracy.get_fixed_number_precision();
-            const int64_t d1 = src_accuracy.get_fixed_number_scale();
-            const int64_t m2 = dst_accuracy.get_fixed_number_precision();
-            const int64_t d2 = dst_accuracy.get_fixed_number_scale();
-            is_type_reduction = !(d1 <= d2 && m1 - d1 <= m2 - d2);
-          }
-        }
-      }
-    } else if ((!src_column.is_string_type() &&
-        (src_accuracy.get_precision() > dst_accuracy.get_precision() ||
-        src_accuracy.get_scale() > dst_accuracy.get_scale()))
-      || (src_column.is_string_type() &&
-        src_col_byte_len > dst_col_byte_len)) {
-      is_type_reduction = true;
-    }
-    if (is_same_category) {
-      // in mysql mode
-      if (!is_type_reduction &&
-          (common::is_match_alter_integer_column_online_ddl_rules(src_meta, dst_meta) // smaller integer -> larger integer
-          || common::is_match_alter_string_column_online_ddl_rules(src_meta, dst_meta, src_col_byte_len, dst_col_byte_len))) { // varchar, tinytext; varbinary, tinyblob; lob;
-        // online, do nothing
-      } else {
-        is_offline = true;
-      }
-      if ((src_meta.is_signed_integer() && dst_meta.is_unsigned_integer())
-        || (src_meta.is_unsigned_integer() && dst_meta.is_signed_integer())) {
-          is_offline = true;
-      }
-      if (!src_meta.is_lob_storage() && dst_meta.is_lob_storage()) {
-        is_offline = true;
-      }
-    } else {
-      if ((dst_meta.is_json() && src_meta.is_string_type()) ||
-          (src_meta.is_json() && dst_meta.is_string_type())) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter non string type");
-      } else {
-        is_offline = true;
-      }
-    }
-  } else if (src_column.is_collection()) {
-    bool is_same = false;
-    if (OB_FAIL(src_column.is_same_collection_column(dst_column, is_same))) {
-    } else {
-      is_offline = !is_same;
     }
   }
   return ret;
@@ -3881,7 +3728,6 @@ int ObTableSchema::check_alter_column_is_offline(const ObColumnSchemaV2 *src_col
                                                 bool &is_offline) const
 {
   int ret = OB_SUCCESS;
-  bool is_same = false;
   if (OB_ISNULL(src_column) || NULL == dst_column) {
     ret = OB_INVALID_ARGUMENT;
   } else if (!src_column->is_valid()) {
@@ -3890,20 +3736,12 @@ int ObTableSchema::check_alter_column_is_offline(const ObColumnSchemaV2 *src_col
     ret = OB_INVALID_ARGUMENT;
   } else if (!is_user_table() && !is_index_table() && !is_tmp_table() && !is_sys_table() && !is_view_table()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if ((src_column->is_string_lob() && !dst_column->is_string_lob()) || (!src_column->is_string_lob() && dst_column->is_string_lob())) {
-    is_offline = true;
-  } else if (OB_FAIL(check_is_exactly_same_type(*src_column, *dst_column, is_same))) {
-  } else if (is_same) {
-    is_offline = false;
   } else {
-    int32_t src_col_byte_len = src_column->get_data_length();
-    int32_t dst_col_byte_len = dst_column->get_data_length();
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(check_alter_column_accuracy(*src_column, *dst_column, src_col_byte_len,
-                  dst_col_byte_len, is_offline))) {
-      } else if (OB_FAIL(check_alter_column_type(*src_column, *dst_column, src_col_byte_len,
-                         dst_col_byte_len, is_offline))) {
-      }
+    const auto result = sql::command::select_alter_column_rewrite({*src_column, *dst_column}, is_offline);
+    is_offline = result.offline;
+    ret = result.code;
+    if (OB_SUCC(ret) && result.status != sql::command::ColumnRewriteStatus::None) {
+      ret = sql::command::column_rewrite_error(result.status);
     }
   }
   if (OB_FAIL(ret)) {
