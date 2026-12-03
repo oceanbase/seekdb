@@ -2093,9 +2093,10 @@ fn binds_top_level_select_into_user_variables_in_projection_order() {
 
     let nested = b"SELECT * FROM (SELECT Id INTO @var FROM db.tab) AS invalid";
     let parsed = parse_query(nested);
-    assert!(bind_query(parsed.root(), nested, QueryContext::default(), &TestCatalog)
-        .unwrap()
-        .is_none());
+    assert!(matches!(
+        bind_query(parsed.root(), nested, QueryContext::default(), &TestCatalog),
+        Err(BindError::InappropriateInto),
+    ));
 }
 
 #[test]
