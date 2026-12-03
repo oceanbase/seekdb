@@ -1022,6 +1022,21 @@ pub(crate) fn table_has_alias(table: &Node) -> bool {
 pub(crate) fn table_alias(table: &Node) -> &Node {
     &table_alias_node(table).unwrap().children[0]
 }
+
+pub(crate) fn query_qualifier_names(query: &Node) -> Vec<&Node> {
+    let mut tables: Vec<_> = query_sources(query).iter().collect();
+    let mut names = Vec::new();
+    while let Some(table) = tables.pop() {
+        if table_has_alias(table) {
+            names.push(table_alias(table));
+        } else if table.kind == Kind::JoinedTable {
+            tables.extend([join_left(table), join_right(table)]);
+        } else if table.kind == Kind::Table && table_source(table).kind == Kind::Relation {
+            names.push(relation_name(table_source(table)));
+        }
+    }
+    names
+}
 pub(crate) fn table_columns(table: &Node) -> &[Node] {
     list(table, Kind::DerivedColumns)
 }

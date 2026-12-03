@@ -520,6 +520,42 @@ fn unused_record_arguments_preserve_the_positions_of_scalar_parameters() {
 }
 
 #[test]
+fn sql_source_qualifiers_do_not_access_same_named_record_parameters() {
+    use crate::compiler::{compile_routine, Parameter, RecordParameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let records = [RecordParameter { position: 1, name: b"incoming", table_id: 31 }];
+    let parameters = [Parameter {
+        name: b"result", ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)), output: true,
+    }];
+    let options = CompileOptions { record_parameters: &records, ..COMPILE_OPTIONS };
+    for (source, supported) in [
+        ("SELECT incoming.amount INTO result FROM balances AS incoming", true),
+        ("SELECT incoming.amount INTO result FROM incoming", true),
+        ("SELECT incoming.amount INTO result FROM balances AS b JOIN incoming ON incoming.id=b.id", true),
+        ("SELECT incoming.amount INTO result FROM incoming AS other JOIN balances AS incoming ON incoming.id=other.id", true),
+        ("SELECT (SELECT incoming.amount FROM balances AS incoming) INTO result", true),
+        ("SELECT incoming.amount INTO result FROM (SELECT incoming.amount FROM balances AS incoming) AS nested", false),
+        ("SELECT incoming INTO result FROM balances AS incoming", false),
+        ("SET result=incoming.amount", false),
+    ] {
+        let bytes = source.as_bytes();
+        let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+            .unwrap();
+        let compiled = compile_routine(syntax.root(), bytes, &parameters, None, options).unwrap();
+        if supported {
+            let body = compiled.unwrap();
+            let [command] = body.sql_commands.as_slice() else { panic!("expected one query") };
+            assert!(command.sql.windows(b"incoming.amount".len()).any(|word| word == b"incoming.amount"));
+            assert!(command.inputs.is_empty());
+        } else {
+            assert!(compiled.is_none());
+        }
+    }
+}
+
+#[test]
 fn trigger_call_binds_a_whole_row_by_formal_position() {
     use crate::compiler::{
         compile_trigger, CommandKind, ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter,

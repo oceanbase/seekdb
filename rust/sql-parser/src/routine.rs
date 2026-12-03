@@ -428,11 +428,33 @@ pub fn routine_body(node: &Node) -> &Node {
     node.children.last().unwrap()
 }
 
-pub fn routine_uses_identifier_outside_call_operand(root: &Node, identifier: &[u8]) -> bool {
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
+/// Find uses that need access to a procedural record beyond forwarding it whole.
+pub fn routine_needs_record_access(root: &Node, identifier: &[u8]) -> bool {
+    use crate::query::{name_parts, query_qualifier_names};
+    let mut scopes = Vec::new();
+    let mut pending = vec![(root, None)];
+    while let Some((node, scope)) = pending.pop() {
+        let scope = if node.kind == Kind::Select {
+            let index = scopes.len();
+            scopes.push(query_qualifier_names(node));
+            Some(index)
+        } else {
+            scope
+        };
+        if scope.is_some() && node.kind == Kind::Relation {
+            continue;
+        }
+        let qualifiers = scope.map_or(&[][..], |index| scopes[index].as_slice());
+        if node.kind == Kind::Column
+            && matches!(name_parts(node), [qualifier, _] if qualifiers.iter().any(|name| {
+                name.as_text().eq_ignore_ascii_case(qualifier.as_text())
+            }))
+        {
+            // SQL owns names qualified by a source in this query block.
+            continue;
+        }
         if node.kind == Kind::PlCall {
-            pending.extend(routine_call_names(node));
+            pending.extend(routine_call_names(node).iter().map(|name| (name, scope)));
             for argument in routine_call_arguments(node) {
                 let value = if argument.kind == Kind::PlNamedArgument {
                     crate::expression::named_argument_value(argument)
@@ -440,18 +462,20 @@ pub fn routine_uses_identifier_outside_call_operand(root: &Node, identifier: &[u
                     argument
                 }.unparenthesized();
                 if matches!(value.kind, Kind::Ident | Kind::Column)
-                    && matches!(crate::query::name_parts(value), [name] if name.as_text().eq_ignore_ascii_case(identifier))
+                    && matches!(name_parts(value), [name] if name.as_text().eq_ignore_ascii_case(identifier))
                 {
                     continue;
                 }
-                pending.push(value);
+                pending.push((value, scope));
             }
             continue;
         }
-        if node.kind == Kind::Ident && node.as_text().eq_ignore_ascii_case(identifier) {
+        if node.kind == Kind::Ident && node.as_text().eq_ignore_ascii_case(identifier)
+            && !qualifiers.iter().any(|name| std::ptr::eq(*name, node))
+        {
             return true;
         }
-        pending.extend(&node.children);
+        pending.extend(node.children.iter().map(|child| (child, scope)));
     }
     false
 }

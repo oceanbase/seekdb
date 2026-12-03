@@ -37,7 +37,7 @@ use sql_parser::{
         control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
         declaration_default, declaration_has_default, declaration_names, declaration_type, do_expressions,
         handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
-        return_expression, routine_call_arguments, routine_sql_statement, routine_uses_identifier_outside_call_operand,
+        return_expression, routine_call_arguments, routine_needs_record_access, routine_sql_statement,
         signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
@@ -4841,7 +4841,7 @@ pub fn compile_routine(
     // Whole-record CALL operands reference the host store. Other uses need composite expressions.
     if options.record_parameters.iter().any(|record| {
         record.name.is_empty() || !record.name.is_ascii()
-            || routine_uses_identifier_outside_call_operand(syntax, record.name)
+            || routine_needs_record_access(syntax, record.name)
     }) {
         return Ok(None);
     }
