@@ -27,6 +27,8 @@ namespace sql
 namespace command
 {
 struct AlterTableCompileAdapter;
+struct AlterPartitionKeyCatalog;
+enum class AlterKeyLevel : uint8_t;
 struct AlterPrimaryKeyWriter;
 struct IndexColumnInput;
 struct BoundAlterIndex;
@@ -68,6 +70,7 @@ public:
 
 private:
   friend struct command::AlterTableCompileAdapter;
+  friend struct command::AlterPartitionKeyCatalog;
   friend struct command::AlterPrimaryKeyWriter;
   int apply_added_columns(const rust::Vec<command::PlannedAlterColumn> &columns,
                           int session_status, ObColumnNameSet &added_columns);
@@ -163,14 +166,9 @@ private:
   int check_column_in_part_key(const share::schema::ObTableSchema &table_schema,
                                const share::schema::ObColumnSchemaV2 &src_col_schema,
                                const share::schema::ObColumnSchemaV2 &dst_col_schema);
-  int alter_column_expr_in_part_expr(
-      const share::schema::ObColumnSchemaV2 &src_col_schema,
-      const share::schema::ObColumnSchemaV2 &dst_col_schema,
-      ObRawExpr *part_expr);
-  int check_alter_part_key_allowed(const share::schema::ObTableSchema &table_schema,
-                                   const share::schema::ObColumnSchemaV2 &src_col_schema,
-                                   const share::schema::ObColumnSchemaV2 &dst_col_schema,
-                                   const bool is_part_key);
+  int rebind_alter_partition_key(const share::schema::ObTableSchema &table_schema,
+      const share::schema::ObColumnSchemaV2 &src_col_schema, const share::schema::ObColumnSchemaV2 &dst_col_schema,
+      command::AlterKeyLevel level);
   int check_alter_column_schemas_valid(ObAlterTableStmt &stmt);
 
   int check_mysql_rename_column(const share::schema::AlterColumnSchema &alter_column_schema,

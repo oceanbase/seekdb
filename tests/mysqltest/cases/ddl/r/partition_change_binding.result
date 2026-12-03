@@ -1373,4 +1373,16 @@ CREATE TABLE pkv_hash_func(d VARCHAR(20)) PARTITION BY HASH(TO_DAYS(d)) PARTITIO
 ERROR HY000: Constant or random or timezone-dependent expressions in (sub)partitioning function are not allowed
 CREATE TABLE pkv_key_second(a INT,b TEXT) PARTITION BY KEY(a,b) PARTITIONS 2;
 ERROR HY000: Field 'b' is of a not allowed type for this type of partitioning
+CREATE TABLE pka_idx(id INT PRIMARY KEY,a INT,b VARCHAR(12),v INT);
+CREATE INDEX ga ON pka_idx(a,id) GLOBAL PARTITION BY RANGE COLUMNS(a) (PARTITION p0 VALUES LESS THAN(10),PARTITION p1 VALUES LESS THAN(MAXVALUE));
+CREATE INDEX gb ON pka_idx(b,id) GLOBAL PARTITION BY KEY(b) PARTITIONS 2;
+ALTER TABLE pka_idx MODIFY COLUMN a BIGINT;
+ERROR HY000: alter part key of global index is not allowed
+ALTER TABLE pka_idx MODIFY COLUMN a INT;
+ALTER TABLE pka_idx CHANGE COLUMN a a BIGINT;
+ERROR HY000: alter part key of global index is not allowed
+ALTER TABLE pka_idx MODIFY COLUMN b VARCHAR(20);
+ERROR HY000: alter part key of global index is not allowed
+ALTER TABLE pka_idx MODIFY COLUMN v BIGINT;
+DROP TABLE pka_idx;
 DROP DATABASE ddl_partition_binding;

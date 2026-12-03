@@ -20,6 +20,110 @@ pub enum Level {
     Subpartition,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum AlterKeyTable {
+    Primary,
+    Index(usize),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AlterKeyError<E> {
+    Catalog(E),
+    GlobalIndexTypeChange,
+}
+
+pub(crate) trait AlterKeyCatalog {
+    type Error;
+
+    fn same_type(&self) -> Result<bool, Self::Error>;
+    fn index_count(&mut self) -> Result<usize, Self::Error>;
+    fn read_table(&mut self, table: AlterKeyTable) -> Result<bool, Self::Error>;
+    fn retain_table(&mut self) -> Result<(), Self::Error>;
+    fn find_column(&mut self, slot: usize) -> bool;
+    fn is_key(&self, level: Level) -> Result<bool, Self::Error>;
+    fn global_index(&self) -> bool;
+    fn validate(&mut self, level: Level) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn validate_altered_partition_keys<C: AlterKeyCatalog>(
+    catalog: &mut C,
+) -> Result<(), AlterKeyError<C::Error>> {
+    use AlterKeyError::{Catalog, GlobalIndexTypeChange};
+
+    let same_type = catalog.same_type().map_err(Catalog)?;
+    let mut retained = 0;
+    if catalog.read_table(AlterKeyTable::Primary).map_err(Catalog)? {
+        catalog.retain_table().map_err(Catalog)?;
+        retained += 1;
+    }
+    let indexes = catalog.index_count().map_err(Catalog)?;
+    for slot in 0..indexes {
+        if catalog.read_table(AlterKeyTable::Index(slot)).map_err(Catalog)? {
+            catalog.retain_table().map_err(Catalog)?;
+            retained += 1;
+        }
+    }
+    for slot in 0..retained {
+        if !catalog.find_column(slot) {
+            continue;
+        }
+        let level = if catalog.is_key(Level::Partition).map_err(Catalog)? {
+            Level::Partition
+        } else if catalog.is_key(Level::Subpartition).map_err(Catalog)? {
+            Level::Subpartition
+        } else {
+            continue;
+        };
+        if !same_type && catalog.global_index() {
+            return Err(GlobalIndexTypeChange);
+        }
+        catalog.validate(level).map_err(Catalog)?;
+    }
+    Ok(())
+}
+
+pub(crate) enum AlterKeyNode {
+    Column { matches: bool },
+    Children(usize),
+}
+
+pub(crate) trait AlterKeyExpression {
+    type Error;
+
+    fn node(&self) -> AlterKeyNode;
+    fn apply_column(&mut self) -> Result<(), Self::Error>;
+    fn enter(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn leave(&mut self);
+}
+
+pub(crate) fn rebind_altered_key<E: AlterKeyExpression>(expression: &mut E) -> Result<(), E::Error> {
+    use AlterKeyNode::{Children, Column};
+
+    let mut parents = Vec::new();
+    loop {
+        match expression.node() {
+            Column { matches: true } => expression.apply_column()?,
+            Column { matches: false } | Children(0) => (),
+            Children(count) => {
+                expression.enter(0)?;
+                parents.push(1..count);
+                continue;
+            }
+        }
+        loop {
+            let Some(siblings) = parents.last_mut() else {
+                return Ok(());
+            };
+            expression.leave();
+            if let Some(slot) = siblings.next() {
+                expression.enter(slot)?;
+                break;
+            }
+            parents.pop();
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyExpressionMode {
     Key,
@@ -561,6 +665,78 @@ pub(crate) fn stored_function_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alter_admission_loads_every_index_before_checking_keys() {
+        #[derive(Default)]
+        struct Catalog {
+            missing_index: bool,
+            current: usize,
+            retained: Vec<usize>,
+            history: Vec<&'static str>,
+        }
+
+        impl AlterKeyCatalog for Catalog {
+            type Error = &'static str;
+
+            fn same_type(&self) -> Result<bool, Self::Error> {
+                Ok(false)
+            }
+
+            fn index_count(&mut self) -> Result<usize, Self::Error> {
+                Ok(2)
+            }
+
+            fn read_table(&mut self, table: AlterKeyTable) -> Result<bool, Self::Error> {
+                match table {
+                    AlterKeyTable::Primary => {
+                        self.current = 0;
+                        Ok(true)
+                    }
+                    AlterKeyTable::Index(0) => {
+                        self.current = 1;
+                        Ok(true)
+                    }
+                    AlterKeyTable::Index(_) => {
+                        self.history.push("load last index");
+                        if self.missing_index { Err("missing index") } else { Ok(false) }
+                    }
+                }
+            }
+
+            fn retain_table(&mut self) -> Result<(), Self::Error> {
+                self.retained.push(self.current);
+                Ok(())
+            }
+
+            fn find_column(&mut self, slot: usize) -> bool {
+                self.current = self.retained[slot];
+                true
+            }
+
+            fn is_key(&self, level: Level) -> Result<bool, Self::Error> {
+                assert!(matches!(level, Level::Partition));
+                Ok(true)
+            }
+
+            fn global_index(&self) -> bool {
+                self.current != 0
+            }
+
+            fn validate(&mut self, level: Level) -> Result<(), Self::Error> {
+                assert!(matches!(level, Level::Partition));
+                self.history.push("validate primary");
+                Ok(())
+            }
+        }
+
+        let mut catalog = Catalog { missing_index: true, ..Catalog::default() };
+        assert_eq!(validate_altered_partition_keys(&mut catalog), Err(AlterKeyError::Catalog("missing index")));
+        assert_eq!(catalog.history, ["load last index"]);
+        let mut catalog = Catalog::default();
+        assert_eq!(validate_altered_partition_keys(&mut catalog), Err(AlterKeyError::GlobalIndexTypeChange));
+        assert_eq!(catalog.history, ["load last index", "validate primary"]);
+    }
 
     #[test]
     fn validates_the_hash_argument_on_create_and_the_formalized_root_on_rebind() {

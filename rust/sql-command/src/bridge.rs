@@ -2425,6 +2425,13 @@ mod ffi {
         status: PartitionKeyBindingStatus,
         reference: usize,
     }
+    struct AlterKeyFlag { code: i32, value: bool }
+    struct AlterKeyTableSource { index: bool, slot: usize }
+    enum AlterKeyLevel { Partition, Subpartition }
+    enum AlterKeyAdmissionStatus { Allowed, GlobalIndexTypeChange }
+    struct AlterKeyAdmissionResult { code: i32, status: AlterKeyAdmissionStatus }
+    enum AlterKeyNodeKind { MatchingColumn, OtherColumn, Branch }
+    struct AlterKeyNodeFacts { kind: AlterKeyNodeKind, children: usize }
     enum PartitionKeyWrapper { Hash, Key, Other }
     struct PartitionKeyShape { wrapper: PartitionKeyWrapper, arguments: i64 }
     struct PartitionKeyTarget { argument: bool, slot: usize }
@@ -3995,6 +4002,20 @@ mod ffi {
         fn reuse_partition_key_column(binder: Pin<&mut PartitionKeyReferenceBinder>, reference: usize, bound: usize) -> i32;
         fn validate_bound_partition_key(binder: Pin<&mut PartitionKeyReferenceBinder>) -> i32;
         fn formalize_bound_partition_key(binder: Pin<&mut PartitionKeyReferenceBinder>) -> i32;
+        type AlterPartitionKeyCatalog;
+        fn altered_partition_key_same_type(catalog: &AlterPartitionKeyCatalog) -> AlterKeyFlag;
+        fn read_altered_partition_key_indexes(catalog: Pin<&mut AlterPartitionKeyCatalog>) -> PartitionSchemaCount;
+        fn read_altered_partition_key_table(catalog: Pin<&mut AlterPartitionKeyCatalog>, source: AlterKeyTableSource) -> AlterKeyFlag;
+        fn retain_altered_partition_key_table(catalog: Pin<&mut AlterPartitionKeyCatalog>) -> i32;
+        fn find_altered_partition_key_column(catalog: Pin<&mut AlterPartitionKeyCatalog>, slot: usize) -> bool;
+        fn altered_partition_key_membership(catalog: &AlterPartitionKeyCatalog, level: AlterKeyLevel) -> AlterKeyFlag;
+        fn altered_partition_key_on_global_index(catalog: &AlterPartitionKeyCatalog) -> bool;
+        fn check_altered_partition_key(catalog: Pin<&mut AlterPartitionKeyCatalog>, level: AlterKeyLevel) -> i32;
+        type AlterPartitionKeyExpression;
+        fn read_altered_key_node(expression: &AlterPartitionKeyExpression) -> AlterKeyNodeFacts;
+        fn write_altered_key_column(expression: Pin<&mut AlterPartitionKeyExpression>) -> i32;
+        fn enter_altered_key_argument(expression: Pin<&mut AlterPartitionKeyExpression>, slot: usize) -> i32;
+        fn leave_altered_key_argument(expression: Pin<&mut AlterPartitionKeyExpression>);
         type PartitionKeyValidator;
         fn read_partition_key_shape(validator: &PartitionKeyValidator) -> PartitionKeyShape;
         fn read_partition_key_column(validator: &PartitionKeyValidator, target: PartitionKeyTarget) -> PartitionKeyColumnFacts;
@@ -5090,6 +5111,8 @@ mod ffi {
             binder: Pin<&mut PartitionKeyReferenceBinder>,
             facts: PartitionResolvedExpressionFacts, mode: PartitionKeyBindingMode,
         ) -> PartitionKeyBindingResult;
+        fn admit_altered_partition_keys(catalog: Pin<&mut AlterPartitionKeyCatalog>) -> AlterKeyAdmissionResult;
+        fn rebind_altered_partition_key(expression: Pin<&mut AlterPartitionKeyExpression>) -> i32;
         fn validate_partition_key(
             validator: Pin<&mut PartitionKeyValidator>, family: PartitionFamily, stage: PartitionKeyValidationStage,
         ) -> PartitionKeyValidationResult;
@@ -10658,6 +10681,110 @@ fn bind_resolved_partition_key(
         Err(Error::InList | Error::InvalidReference) => (0, Status::Unexpected, 0),
     };
     ffi::PartitionKeyBindingResult { code, status, reference }
+}
+
+struct AlterPartitionKeyCatalogWire<'a>(Pin<&'a mut ffi::AlterPartitionKeyCatalog>);
+
+fn alter_key_level(level: crate::partition_keys::Level) -> ffi::AlterKeyLevel {
+    match level {
+        crate::partition_keys::Level::Partition => ffi::AlterKeyLevel::Partition,
+        crate::partition_keys::Level::Subpartition => ffi::AlterKeyLevel::Subpartition,
+    }
+}
+
+impl crate::partition_keys::AlterKeyCatalog for AlterPartitionKeyCatalogWire<'_> {
+    type Error = i32;
+
+    fn same_type(&self) -> Result<bool, i32> {
+        let fact = ffi::altered_partition_key_same_type(self.0.as_ref().get_ref());
+        service_result(fact.code).map(|()| fact.value)
+    }
+
+    fn index_count(&mut self) -> Result<usize, i32> {
+        let fact = ffi::read_altered_partition_key_indexes(self.0.as_mut());
+        service_result(fact.code).map(|()| fact.count as usize)
+    }
+
+    fn read_table(&mut self, table: crate::partition_keys::AlterKeyTable) -> Result<bool, i32> {
+        use crate::partition_keys::AlterKeyTable;
+
+        let source = match table {
+            AlterKeyTable::Primary => ffi::AlterKeyTableSource { index: false, slot: 0 },
+            AlterKeyTable::Index(slot) => ffi::AlterKeyTableSource { index: true, slot },
+        };
+        let fact = ffi::read_altered_partition_key_table(self.0.as_mut(), source);
+        service_result(fact.code).map(|()| fact.value)
+    }
+
+    fn retain_table(&mut self) -> Result<(), i32> {
+        service_result(ffi::retain_altered_partition_key_table(self.0.as_mut()))
+    }
+
+    fn find_column(&mut self, slot: usize) -> bool {
+        ffi::find_altered_partition_key_column(self.0.as_mut(), slot)
+    }
+
+    fn is_key(&self, level: crate::partition_keys::Level) -> Result<bool, i32> {
+        let fact = ffi::altered_partition_key_membership(self.0.as_ref().get_ref(), alter_key_level(level));
+        service_result(fact.code).map(|()| fact.value)
+    }
+
+    fn global_index(&self) -> bool {
+        ffi::altered_partition_key_on_global_index(self.0.as_ref().get_ref())
+    }
+
+    fn validate(&mut self, level: crate::partition_keys::Level) -> Result<(), i32> {
+        service_result(ffi::check_altered_partition_key(self.0.as_mut(), alter_key_level(level)))
+    }
+}
+
+fn admit_altered_partition_keys(
+    catalog: Pin<&mut ffi::AlterPartitionKeyCatalog>,
+) -> ffi::AlterKeyAdmissionResult {
+    use crate::partition_keys::{AlterKeyError as Error, validate_altered_partition_keys};
+    use ffi::AlterKeyAdmissionStatus as Status;
+
+    let (code, status) = match validate_altered_partition_keys(&mut AlterPartitionKeyCatalogWire(catalog)) {
+        Ok(()) => (0, Status::Allowed),
+        Err(Error::Catalog(code)) => (code, Status::Allowed),
+        Err(Error::GlobalIndexTypeChange) => (0, Status::GlobalIndexTypeChange),
+    };
+    ffi::AlterKeyAdmissionResult { code, status }
+}
+
+struct AlterPartitionKeyExpressionWire<'a>(Pin<&'a mut ffi::AlterPartitionKeyExpression>);
+
+impl crate::partition_keys::AlterKeyExpression for AlterPartitionKeyExpressionWire<'_> {
+    type Error = i32;
+
+    fn node(&self) -> crate::partition_keys::AlterKeyNode {
+        use crate::partition_keys::AlterKeyNode;
+        use ffi::AlterKeyNodeKind as Kind;
+
+        let facts = ffi::read_altered_key_node(self.0.as_ref().get_ref());
+        match facts.kind {
+            Kind::MatchingColumn => AlterKeyNode::Column { matches: true },
+            Kind::OtherColumn => AlterKeyNode::Column { matches: false },
+            _ => AlterKeyNode::Children(facts.children),
+        }
+    }
+
+    fn apply_column(&mut self) -> Result<(), i32> {
+        service_result(ffi::write_altered_key_column(self.0.as_mut()))
+    }
+
+    fn enter(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::enter_altered_key_argument(self.0.as_mut(), slot))
+    }
+
+    fn leave(&mut self) {
+        ffi::leave_altered_key_argument(self.0.as_mut());
+    }
+}
+
+fn rebind_altered_partition_key(expression: Pin<&mut ffi::AlterPartitionKeyExpression>) -> i32 {
+    crate::partition_keys::rebind_altered_key(&mut AlterPartitionKeyExpressionWire(expression))
+        .err().unwrap_or_default()
 }
 
 struct PartitionKeyValidationWire<'a>(Pin<&'a mut ffi::PartitionKeyValidator>);

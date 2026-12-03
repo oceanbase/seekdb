@@ -2553,97 +2553,143 @@ int ObAlterTableResolver::apply_changed_default(const command::BoundColumnName &
   return ret;
 }
 
-// To check whether modify/change column is allowed,
-// should check it under main table schema and index table schemas.
+namespace command
+{
+struct AlterPartitionKeyCatalog
+{
+  ObAlterTableResolver &resolver;
+  ObSchemaGetterGuard *schema_guard;
+  const ObTableSchema &primary;
+  const ObColumnSchemaV2 &source;
+  const ObColumnSchemaV2 &destination;
+  ObSArray<const ObTableSchema *> tables{};
+  ObSEArray<ObAuxTableMetaInfo, 16> indexes{};
+  const ObTableSchema *table = nullptr;
+  const ObColumnSchemaV2 *column = nullptr;
+
+  int validate(AlterKeyLevel level) const
+  {
+    return resolver.rebind_alter_partition_key(*table, *column, destination, level);
+  }
+};
+
+AlterKeyFlag altered_partition_key_same_type(const AlterPartitionKeyCatalog &catalog) noexcept
+{
+  bool same = false;
+  const int ret = catalog.schema_guard == nullptr ? OB_ERR_UNEXPECTED
+      : ObTableSchema::check_is_exactly_same_type(catalog.source, catalog.destination, same);
+  return {ret, same};
+}
+
+PartitionSchemaCount read_altered_partition_key_indexes(AlterPartitionKeyCatalog &catalog) noexcept
+{
+  const int ret = catalog.primary.get_simple_index_infos(catalog.indexes);
+  return {ret, catalog.indexes.count()};
+}
+
+AlterKeyFlag read_altered_partition_key_table(AlterPartitionKeyCatalog &catalog, AlterKeyTableSource source) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (source.index) {
+    catalog.table = nullptr;
+    OZ(catalog.schema_guard->get_table_schema(catalog.indexes.at(source.slot).table_id_, catalog.table));
+    CK(OB_NOT_NULL(catalog.table));
+  } else {
+    catalog.table = &catalog.primary;
+  }
+  return {ret, OB_SUCC(ret) && catalog.table->is_partitioned_table()};
+}
+
+int32_t retain_altered_partition_key_table(AlterPartitionKeyCatalog &catalog) noexcept
+{
+  return catalog.tables.push_back(catalog.table);
+}
+
+bool find_altered_partition_key_column(AlterPartitionKeyCatalog &catalog, size_t slot) noexcept
+{
+  catalog.table = catalog.tables.at(slot);
+  catalog.column = catalog.table->get_column_schema(catalog.source.get_column_name_str());
+  return catalog.column != nullptr;
+}
+
+AlterKeyFlag altered_partition_key_membership(const AlterPartitionKeyCatalog &catalog, AlterKeyLevel level) noexcept
+{
+  bool is_key = false;
+  const int ret = level == AlterKeyLevel::Partition ? catalog.table->is_partition_key(*catalog.column, is_key)
+      : catalog.table->is_subpartition_key(*catalog.column, is_key);
+  return {ret, is_key};
+}
+
+bool altered_partition_key_on_global_index(const AlterPartitionKeyCatalog &catalog) noexcept
+{
+  return catalog.table->is_global_index_table();
+}
+
+int32_t check_altered_partition_key(AlterPartitionKeyCatalog &catalog, AlterKeyLevel level) noexcept
+{
+  return catalog.validate(level);
+}
+
+struct AlterPartitionKeyExpression
+{
+  ObSQLSessionInfo *session;
+  const ObColumnSchemaV2 &source;
+  const ObColumnSchemaV2 &destination;
+  ObRawExpr *current;
+  ObSEArray<ObRawExpr *, 16> parents{};
+};
+
+AlterKeyNodeFacts read_altered_key_node(const AlterPartitionKeyExpression &expression) noexcept
+{
+  if (expression.current->is_column_ref_expr()) {
+    const auto &column = static_cast<const ObColumnRefRawExpr &>(*expression.current);
+    const bool matches = column.get_column_name().case_compare(expression.source.get_column_name()) == 0;
+    return {matches ? AlterKeyNodeKind::MatchingColumn : AlterKeyNodeKind::OtherColumn, 0};
+  }
+  const int64_t count = expression.current->get_param_count();
+  return {AlterKeyNodeKind::Branch, count > 0 ? static_cast<size_t>(count) : 0};
+}
+
+int32_t write_altered_key_column(AlterPartitionKeyExpression &expression) noexcept
+{
+  auto &column = static_cast<ObColumnRefRawExpr &>(*expression.current);
+  column.set_data_type(expression.destination.get_data_type());
+  column.set_accuracy(expression.destination.get_accuracy());
+  return ObRawExprUtils::init_column_expr_subschema(expression.destination, expression.session, column);
+}
+
+int32_t enter_altered_key_argument(AlterPartitionKeyExpression &expression, size_t slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto *child = expression.current->get_param_expr(slot);
+  CK(OB_NOT_NULL(child));
+  OZ(expression.parents.push_back(expression.current));
+  OX(expression.current = child);
+  return ret;
+}
+
+void leave_altered_key_argument(AlterPartitionKeyExpression &expression) noexcept
+{
+  expression.current = expression.parents.at(expression.parents.count() - 1);
+  expression.parents.pop_back();
+}
+} // namespace command
+
 int ObAlterTableResolver::check_column_in_part_key(const ObTableSchema &table_schema,
-                                                   const ObColumnSchemaV2 &src_col_schema,
-                                                   const ObColumnSchemaV2 &dst_col_schema)
+    const ObColumnSchemaV2 &src_col_schema, const ObColumnSchemaV2 &dst_col_schema)
 {
-  int ret = OB_SUCCESS;
-  // 1. to get all check table schemas, including main table schema and its' index schemas.
-  bool is_same = false;
-  ObSArray<const ObTableSchema *> check_table_schemas;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  ObSchemaGetterGuard *schema_guard = schema_checker_->get_schema_guard();
-  if (OB_ISNULL(schema_guard)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObTableSchema::check_is_exactly_same_type(src_col_schema,
-                                                               dst_col_schema,
-                                                               is_same))) {
-  } else if (table_schema.is_partitioned_table()
-             && OB_FAIL(check_table_schemas.push_back(&table_schema))) {
-  } else if (OB_FAIL(table_schema.get_simple_index_infos(simple_index_infos))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); i++) {
-      const ObTableSchema *index_schema = nullptr;
-      if (OB_FAIL(schema_guard->get_table_schema(
-                                                 simple_index_infos.at(i).table_id_,
-                                                 index_schema))) {
-      } else if (OB_ISNULL(index_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (index_schema->is_partitioned_table()
-                 && OB_FAIL(check_table_schemas.push_back(index_schema))) {
-      }
-    }
+  command::AlterPartitionKeyCatalog catalog{
+      *this, schema_checker_->get_schema_guard(), table_schema, src_col_schema, dst_col_schema};
+  const auto result = command::admit_altered_partition_keys(catalog);
+  if (result.status == command::AlterKeyAdmissionStatus::GlobalIndexTypeChange) {
+    LOG_USER_ERROR(OB_OP_NOT_ALLOW, "alter part key of global index is");
+    return OB_OP_NOT_ALLOW;
   }
-
-  // 2. to check whether change/modify column for each schema is allowed.
-  if (OB_SUCC(ret)) {
-    const ObString &alter_column_name = src_col_schema.get_column_name_str();
-    for (int64_t i = 0; OB_SUCC(ret) && i < check_table_schemas.count(); i++) {
-      const ObTableSchema &cur_table_schema = *check_table_schemas.at(i);
-      const ObColumnSchemaV2 *column_schema = nullptr;
-      const ObPartitionOption &part_option = cur_table_schema.get_part_option();
-      const ObString &part_func_str = part_option.get_part_func_expr_str();
-      bool is_partition_key = false;
-      bool is_subpartition_key = false;
-      if (OB_ISNULL(column_schema = cur_table_schema.get_column_schema(alter_column_name))) {
-        // do nothing, because the column does not exist in the schema.
-      } else if (OB_FAIL(cur_table_schema.is_partition_key(*column_schema, is_partition_key))) {
-      } else if (!is_partition_key && OB_FAIL(cur_table_schema.is_subpartition_key(*column_schema, is_subpartition_key))) {
-      } else if (is_partition_key || is_subpartition_key) {
-        if (cur_table_schema.is_global_index_table() && !is_same) {
-          // FIXME YIREN (20221019), allow to alter part key of global index table by refilling part info when rebuilding it.
-          ret = OB_OP_NOT_ALLOW;
-          LOG_USER_ERROR(OB_OP_NOT_ALLOW, "alter part key of global index is");
-        }
-        if (OB_FAIL(ret)) {
-        } else if (OB_FAIL(check_alter_part_key_allowed(cur_table_schema, *column_schema, dst_col_schema, is_partition_key))) {
-        }
-      }
-    }
-  }
-  return ret;
+  return result.code;
 }
 
-int ObAlterTableResolver::alter_column_expr_in_part_expr(
-    const ObColumnSchemaV2 &src_col_schema,
-    const ObColumnSchemaV2 &dst_col_schema,
-    ObRawExpr *part_expr)
-{
-  int ret = OB_SUCCESS;
-  if (part_expr->is_column_ref_expr()) {
-    ObColumnRefRawExpr *column_ref = static_cast<ObColumnRefRawExpr*>(part_expr);
-    if (0 == column_ref->get_column_name().case_compare(src_col_schema.get_column_name())) {
-      column_ref->set_data_type(dst_col_schema.get_data_type());
-      column_ref->set_accuracy(dst_col_schema.get_accuracy());
-      if (OB_FAIL(ObRawExprUtils::init_column_expr_subschema(dst_col_schema, session_info_, *column_ref))) {
-      }
-    }
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < part_expr->get_param_count(); ++i) {
-      ObRawExpr *sub_expr = part_expr->get_param_expr(i);
-      if (OB_FAIL(alter_column_expr_in_part_expr(src_col_schema, dst_col_schema, sub_expr))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObAlterTableResolver::check_alter_part_key_allowed(const ObTableSchema &table_schema,
-                                                       const ObColumnSchemaV2 &src_col_schema,
-                                                       const ObColumnSchemaV2 &dst_col_schema,
-                                                       const bool is_part_key)
+int ObAlterTableResolver::rebind_alter_partition_key(const ObTableSchema &table_schema,
+    const ObColumnSchemaV2 &src_col_schema, const ObColumnSchemaV2 &dst_col_schema, command::AlterKeyLevel level)
 {
   int ret = OB_SUCCESS;
   const uint64_t table_id = table_schema.get_table_id();
@@ -2672,7 +2718,7 @@ int ObAlterTableResolver::check_alter_part_key_allowed(const ObTableSchema &tabl
     CK (OB_NOT_NULL(resolver_ctx.query_ctx_));
     OZ (delete_stmt->get_table_items().push_back(&table_item));
     OZ (delete_stmt->set_table_bit_index(table_id));
-    if (is_part_key) {
+    if (level == command::AlterKeyLevel::Partition) {
       ObArenaAllocator alloc;
       ObString part_str;
       part_type = table_schema.get_part_option().get_part_func_type();
@@ -2691,7 +2737,9 @@ int ObAlterTableResolver::check_alter_part_key_allowed(const ObTableSchema &tabl
     if (OB_FAIL(ret)) {
     } else if (OB_ISNULL(part_expr)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(alter_column_expr_in_part_expr(src_col_schema, dst_col_schema, part_expr))) {
+    } else {
+      command::AlterPartitionKeyExpression expression{session_info_, src_col_schema, dst_col_schema, part_expr};
+      OZ(command::rebind_altered_partition_key(expression));
     }
     OZ (ObResolverUtils::validate_rebound_partition_key(*part_expr, *session_info_, part_type, table_schema));
   }
