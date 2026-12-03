@@ -125,6 +125,7 @@ mod ffi {
         DistinctNotAllowed,
         DuplicateLambdaParameter,
         LambdaArgumentCount,
+        MapArgumentCount,
         InvalidGroupKey,
         NestedGroupRow,
         ConflictingSelectQuantifiers,
@@ -247,6 +248,9 @@ mod ffi {
         ArrayFirst,
         ArraySortBy,
         ArrayConstruct,
+        MapConstruct,
+        MapKeys,
+        MapValues,
         ArrayLength,
         ArrayCardinality,
         ArraySum,
@@ -350,6 +354,8 @@ mod ffi {
         scalar: CatalogScalar,
         collection_width: u32,
         array_depth: u8,
+        map_key_scalar: CatalogScalar,
+        map_key_width: u32,
     }
 
     struct CatalogColumn {
@@ -372,6 +378,8 @@ mod ffi {
         collation: u16,
         collection_width: u32,
         array_depth: u8,
+        map_key_scalar: CatalogScalar,
+        map_key_width: u32,
     }
 
     enum ParameterStatus {
@@ -1712,9 +1720,8 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
     })
 }
 
-fn column_type(fact: ffi::TypeFacts) -> ColumnType {
-    use crate::types::ArrayElement;
-    let scalar = match fact.scalar {
+fn decode_catalog_scalar(scalar: ffi::CatalogScalar, width: u32) -> ScalarType {
+    match scalar {
         ffi::CatalogScalar::Signed8 => ScalarType::Integer(Signed(Bits8)),
         ffi::CatalogScalar::Signed16 => ScalarType::Integer(Signed(Bits16)),
         ffi::CatalogScalar::Signed24 => ScalarType::Integer(Signed(Bits24)),
@@ -1748,22 +1755,40 @@ fn column_type(fact: ffi::TypeFacts) -> ColumnType {
         ffi::CatalogScalar::Bit => ScalarType::Bit,
         ffi::CatalogScalar::Json => ScalarType::Json,
         ffi::CatalogScalar::HexString => ScalarType::HexString,
-        ffi::CatalogScalar::DenseVector => ScalarType::DenseVector(fact.collection_width as u16),
+        ffi::CatalogScalar::DenseVector => ScalarType::DenseVector(width as u16),
         ffi::CatalogScalar::SparseVector => ScalarType::SparseVector,
         _ => unreachable!("catalog reader emits a supported scalar type"),
-    };
-    let scalar = if fact.array_depth != 0 {
-        let element = match scalar {
-            ScalarType::Integer(kind) => ArrayElement::Integer(kind),
-            ScalarType::Float32 => ArrayElement::Float32,
-            ScalarType::Float64 => ArrayElement::Float64,
-            ScalarType::UnsignedFloat32 => ArrayElement::UnsignedFloat32,
-            ScalarType::UnsignedFloat64 => ArrayElement::UnsignedFloat64,
-            ScalarType::Varchar => ArrayElement::Varchar(fact.collection_width),
-            ScalarType::DenseVector(dimensions) => ArrayElement::Vector(dimensions),
-            _ => unreachable!("catalog reader emits a supported array element"),
-        };
-        ScalarType::Array { element, depth: fact.array_depth }
+    }
+}
+
+fn decode_collection_element(scalar: ScalarType, width: u32) -> crate::types::ArrayElement {
+    use crate::types::ArrayElement;
+    match scalar {
+        ScalarType::Integer(kind) => ArrayElement::Integer(kind),
+        ScalarType::Float32 => ArrayElement::Float32,
+        ScalarType::Float64 => ArrayElement::Float64,
+        ScalarType::UnsignedFloat32 => ArrayElement::UnsignedFloat32,
+        ScalarType::UnsignedFloat64 => ArrayElement::UnsignedFloat64,
+        ScalarType::Varchar => ArrayElement::Varchar(width),
+        ScalarType::DenseVector(dimensions) => ArrayElement::Vector(dimensions),
+        _ => unreachable!("catalog reader emits a supported collection element"),
+    }
+}
+
+fn column_type(fact: ffi::TypeFacts) -> ColumnType {
+    let scalar = decode_catalog_scalar(fact.scalar, fact.collection_width);
+    let scalar = if fact.map_key_scalar != ffi::CatalogScalar::Unsupported {
+        let key = decode_catalog_scalar(fact.map_key_scalar, fact.map_key_width);
+        ScalarType::Map {
+            key: decode_collection_element(key, fact.map_key_width),
+            value: decode_collection_element(scalar, fact.collection_width),
+            value_depth: fact.array_depth,
+        }
+    } else if fact.array_depth != 0 {
+        ScalarType::Array {
+            element: decode_collection_element(scalar, fact.collection_width),
+            depth: fact.array_depth,
+        }
     } else {
         scalar
     };
@@ -1919,6 +1944,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::DistinctNotAllowed => BindStatus::DistinctNotAllowed,
         BindError::DuplicateLambdaParameter => BindStatus::DuplicateLambdaParameter,
         BindError::LambdaArgumentCount => BindStatus::LambdaArgumentCount,
+        BindError::MapArgumentCount => BindStatus::MapArgumentCount,
         BindError::UnnestColumnCount => BindStatus::UnnestColumnCount,
         BindError::InvalidGroupKey(name) => {
             diagnostic.name = name;
@@ -2274,36 +2300,47 @@ fn approximate_query_has_valid_shape(syntax: &sql_parser::Node) -> bool {
     syntax.as_query().is_none_or(crate::approximate_query_has_valid_shape)
 }
 
-fn classify_collection_column(type_name: &[u8]) -> ffi::CollectionColumnType {
+fn encode_collection_element(element: crate::types::ArrayElement) -> (ffi::CatalogScalar, u32) {
     use crate::types::ArrayElement;
     use ffi::CatalogScalar as Scalar;
-    let (scalar, collection_width, array_depth) = match crate::types::collection_column_type(type_name) {
-        Some(ScalarType::DenseVector(dimensions)) => (Scalar::DenseVector, u32::from(dimensions), 0),
-        Some(ScalarType::SparseVector) => (Scalar::SparseVector, 0, 0),
-        Some(ScalarType::Array { element, depth }) => {
-            let scalar = match element {
-                ArrayElement::Varchar(width) => return ffi::CollectionColumnType { scalar: Scalar::Varchar, collection_width: width, array_depth: depth },
-                ArrayElement::Vector(dimensions) => return ffi::CollectionColumnType { scalar: Scalar::DenseVector, collection_width: u32::from(dimensions), array_depth: depth },
-                ArrayElement::Integer(Signed(Bits8)) => Scalar::Signed8,
-                ArrayElement::Integer(Signed(Bits16)) => Scalar::Signed16,
-                ArrayElement::Integer(Signed(Bits24)) => Scalar::Signed24,
-                ArrayElement::Integer(Signed(Bits32)) => Scalar::Signed32,
-                ArrayElement::Integer(Signed(Bits64)) => Scalar::Signed64,
-                ArrayElement::Integer(Unsigned(Bits8)) => Scalar::Unsigned8,
-                ArrayElement::Integer(Unsigned(Bits16)) => Scalar::Unsigned16,
-                ArrayElement::Integer(Unsigned(Bits24)) => Scalar::Unsigned24,
-                ArrayElement::Integer(Unsigned(Bits32)) => Scalar::Unsigned32,
-                ArrayElement::Integer(Unsigned(Bits64)) => Scalar::Unsigned64,
-                ArrayElement::Float32 => Scalar::Float32,
-                ArrayElement::Float64 => Scalar::Float64,
-                ArrayElement::UnsignedFloat32 => Scalar::UnsignedFloat32,
-                ArrayElement::UnsignedFloat64 => Scalar::UnsignedFloat64,
-            };
-            (scalar, 0, depth)
-        }
-        _ => (Scalar::Unsupported, 0, 0),
+    let scalar = match element {
+        ArrayElement::Varchar(width) => return (Scalar::Varchar, width),
+        ArrayElement::Vector(dimensions) => return (Scalar::DenseVector, u32::from(dimensions)),
+        ArrayElement::Integer(Signed(Bits8)) => Scalar::Signed8,
+        ArrayElement::Integer(Signed(Bits16)) => Scalar::Signed16,
+        ArrayElement::Integer(Signed(Bits24)) => Scalar::Signed24,
+        ArrayElement::Integer(Signed(Bits32)) => Scalar::Signed32,
+        ArrayElement::Integer(Signed(Bits64)) => Scalar::Signed64,
+        ArrayElement::Integer(Unsigned(Bits8)) => Scalar::Unsigned8,
+        ArrayElement::Integer(Unsigned(Bits16)) => Scalar::Unsigned16,
+        ArrayElement::Integer(Unsigned(Bits24)) => Scalar::Unsigned24,
+        ArrayElement::Integer(Unsigned(Bits32)) => Scalar::Unsigned32,
+        ArrayElement::Integer(Unsigned(Bits64)) => Scalar::Unsigned64,
+        ArrayElement::Float32 => Scalar::Float32,
+        ArrayElement::Float64 => Scalar::Float64,
+        ArrayElement::UnsignedFloat32 => Scalar::UnsignedFloat32,
+        ArrayElement::UnsignedFloat64 => Scalar::UnsignedFloat64,
     };
-    ffi::CollectionColumnType { scalar, collection_width, array_depth }
+    (scalar, 0)
+}
+
+fn classify_collection_column(type_name: &[u8]) -> ffi::CollectionColumnType {
+    use ffi::CatalogScalar as Scalar;
+    let (scalar, collection_width, array_depth, key) = match crate::types::collection_column_type(type_name) {
+        Some(ScalarType::DenseVector(dimensions)) => (Scalar::DenseVector, u32::from(dimensions), 0, None),
+        Some(ScalarType::SparseVector) => (Scalar::SparseVector, 0, 0, None),
+        Some(ScalarType::Array { element, depth }) => {
+            let (scalar, width) = encode_collection_element(element);
+            (scalar, width, depth, None)
+        }
+        Some(ScalarType::Map { key, value, value_depth }) => {
+            let (scalar, width) = encode_collection_element(value);
+            (scalar, width, value_depth, Some(key))
+        }
+        _ => (Scalar::Unsupported, 0, 0, None),
+    };
+    let (map_key_scalar, map_key_width) = key.map_or((Scalar::Unsupported, 0), encode_collection_element);
+    ffi::CollectionColumnType { scalar, collection_width, array_depth, map_key_scalar, map_key_width }
 }
 
 fn vector_metric_code(syntax: &sql_parser::Node) -> i64 {
@@ -3294,6 +3331,17 @@ impl EncodedExpressions {
                 let mut operands = operands.into_vec().into_iter();
                 let body = operands.next().expect("bound lambda body");
                 let bound = self.operation(kind, body, Expression::Null, operands.collect());
+                return self.push_operation(bound);
+            }
+            Expression::MapCall { function, operands, .. } => {
+                use crate::MapFunction;
+                use ffi::OperationKind as Kind;
+                let kind = match function {
+                    MapFunction::Construct => Kind::MapConstruct,
+                    MapFunction::Keys => Kind::MapKeys,
+                    MapFunction::Values => Kind::MapValues,
+                };
+                let bound = self.operation(kind, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(bound);
             }
             Expression::ArrayCall { function, operands, .. } => {

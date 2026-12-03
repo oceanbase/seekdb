@@ -532,6 +532,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Bitwise(_, operands) | OperandInput::Substring(operands)
+        | OperandInput::MapCall(_, operands)
         | OperandInput::ArrayCall(_, operands)
         | OperandInput::VectorCall(_, _, operands) => operands
             .iter()

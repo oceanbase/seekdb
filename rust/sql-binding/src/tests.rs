@@ -971,6 +971,27 @@ fn json_table_marks_duplicate_nested_names_and_quoted_names_with_trailing_space(
 }
 
 #[test]
+fn map_components_bind_key_type_and_preserve_nested_value_shape() {
+    use crate::types::ArrayElement;
+    assert!(matches!(
+        crate::types::collection_column_type(b"MAP(VARCHAR(10), ARRAY(ARRAY(INT)))"),
+        Some(ScalarType::Map { key: ArrayElement::Varchar(10),
+            value: ArrayElement::Integer(Signed(Bits32)), value_depth: 3 })
+    ));
+    let sql = b"SELECT map_keys(MAP('a',[1,2],'b',[3])),map_values(MAP('a',[1,2],'b',[3]))";
+    let syntax = parse_query(sql);
+    let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    assert!(matches!(query.projection[0].expression.scalar_type().unwrap().scalar,
+        ScalarType::Array { element: ArrayElement::Varchar(262_144), depth: 1 }));
+    assert!(matches!(query.projection[1].expression.scalar_type().unwrap().scalar,
+        ScalarType::Array { element: ArrayElement::Integer(Signed(Bits64)), depth: 2 }));
+    let sql = b"SELECT MAP(1,2,3)";
+    let syntax = parse_query(sql);
+    assert!(matches!(bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::MapArgumentCount)));
+}
+
+#[test]
 fn unnest_binds_left_sources_and_exposes_nullable_element_columns() {
     let sql = b"SELECT u.first,u.second FROM array_tab t,UNNEST(t.a,[1,2]) AS u(first,second)";
     let syntax = parse_query(sql);

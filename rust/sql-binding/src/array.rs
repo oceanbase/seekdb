@@ -224,7 +224,7 @@ fn scalar_element(operand: &Expression) -> Option<ArrayElement> {
     }
 }
 
-fn constructor_type(operands: &[Expression]) -> Option<(ArrayElement, u8)> {
+pub(crate) fn constructor_type<'a>(operands: impl IntoIterator<Item = &'a Expression>) -> Option<(ArrayElement, u8)> {
     let mut element_type = None;
     for operand in operands {
         if is_null(operand) {
@@ -269,7 +269,7 @@ fn is_null(expression: &Expression) -> bool {
     )
 }
 
-fn collection_type(element: ArrayElement, depth: u8, nullable: bool) -> ColumnType {
+pub(crate) fn collection_type(element: ArrayElement, depth: u8, nullable: bool) -> ColumnType {
     ColumnType {
         scalar: ScalarType::Array { element, depth },
         nullable,

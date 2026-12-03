@@ -25,6 +25,7 @@ mod insert;
 mod lambda;
 mod load;
 mod load_source;
+mod map;
 mod lock;
 mod namespace;
 mod options;
@@ -96,6 +97,7 @@ pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
 pub use update::{AssignmentValue, BoundAssignment, BoundUpdate};
 pub use array::ArrayFunction;
 pub use lambda::LambdaFunction;
+pub use map::MapFunction;
 pub use vector::VectorFunction;
 pub use view::ViewDefinitions;
 use view::ViewScope;
@@ -314,6 +316,7 @@ pub enum Expression {
     LambdaParameter(usize),
     ArrayLambda { function: LambdaFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Substring { operands: Box<[Expression]>, ty: ColumnType },
+    MapCall { function: MapFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     ArrayCall { function: ArrayFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     VectorCall { function: VectorFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Bitwise { operator: BitwiseOperator, operands: Box<[Expression]>, ty: Option<ColumnType> },
@@ -445,6 +448,7 @@ pub enum BindError<CatalogError> {
     DistinctNotAllowed,
     DuplicateLambdaParameter,
     LambdaArgumentCount,
+    MapArgumentCount,
     UnnestColumnCount,
     InvalidGroupKey(Vec<u8>),
     NestedGroupRow,

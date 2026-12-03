@@ -88,6 +88,7 @@ pub(crate) enum OperandInput<'sql> {
     Substring(Box<[Self]>),
     NumericSigns(Box<Self>, usize),
     ArrayLambda(Box<crate::lambda::LambdaInput<'sql>>),
+    MapCall(crate::MapFunction, Box<[Self]>),
     ArrayCall(crate::ArrayFunction, Box<[Self]>),
     VectorCall(crate::VectorFunction, sql_parser::VectorMetric, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
@@ -240,6 +241,12 @@ impl<'sql> OperandInput<'sql> {
         if let Some(lambda) = crate::lambda::LambdaInput::read(node, context, depth) {
             return Some(Self::ArrayLambda(Box::new(lambda)));
         }
+        if let Some((function, arguments)) = crate::MapFunction::read(node) {
+            let operands = arguments.iter()
+                .map(|argument| Self::read_array_operand(argument, context, depth + 1))
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(Self::MapCall(function, operands));
+        }
         if let Some((function, arguments)) = crate::ArrayFunction::read(node) {
             let operands = arguments.iter()
                 .map(|argument| Self::read_array_operand(argument, context, depth + 1))
@@ -335,7 +342,7 @@ impl<'sql> OperandInput<'sql> {
         match self {
             Self::Column(_) | Self::InsertedColumn(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::ArrayCall(_, operands) | Self::VectorCall(_, _, operands) =>
+            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands) | Self::VectorCall(_, _, operands) =>
                 operands.iter().any(Self::references_column),
             Self::ArrayLambda(lambda) => lambda.references_column(),
             Self::Cast { value, .. } => value.references_column(),
@@ -481,7 +488,7 @@ impl<'sql> OperandInput<'sql> {
                 Expression::Substring { operands: values.into_boxed_slice(), ty }
             }
             Self::ArrayLambda(lambda) => return lambda.bind(scope, context, location, parameters),
-            Self::ArrayCall(function, operands) => {
+            Self::ArrayCall(_, operands) | Self::MapCall(_, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
                     let Some(value) = operand.bind(scope, context, location, parameters)? else {
@@ -492,7 +499,16 @@ impl<'sql> OperandInput<'sql> {
                     }
                     values.push(value);
                 }
-                crate::array::bind_array_call(*function, values)
+                match self {
+                    Self::ArrayCall(function, _) => crate::array::bind_array_call(*function, values),
+                    Self::MapCall(function, _) => {
+                        if *function == crate::MapFunction::Construct && values.len() % 2 != 0 {
+                            return Err(BindError::MapArgumentCount);
+                        }
+                        crate::map::bind_map_call(*function, values)
+                    }
+                    _ => unreachable!(),
+                }
             }
             Self::VectorCall(function, metric, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
@@ -646,7 +662,7 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(Self::uses_parameter),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter()
@@ -665,7 +681,7 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
@@ -683,7 +699,7 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
@@ -697,7 +713,7 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_window(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
@@ -727,7 +743,7 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Substring { ty, .. } => return Some(*ty),
-            Self::ArrayCall { ty, .. } | Self::ArrayLambda { ty, .. } | Self::VectorCall { ty, .. } => return *ty,
+            Self::MapCall { ty, .. } | Self::ArrayCall { ty, .. } | Self::ArrayLambda { ty, .. } | Self::VectorCall { ty, .. } => return *ty,
             Self::Bitwise { ty, .. } => return *ty,
             Self::Case(case) => return case.ty,
             Self::Literal(literal) => return Some(literal.ty),
@@ -866,7 +882,7 @@ fn inferred_string_cast_length(
         Varchar | Character | TinyText | Text | MediumText | LongText | Json | HexString => {
             return Some((ty.length, ty.length_in_characters));
         }
-        Untyped | DenseVector(_) | SparseVector | Array { .. } => return None,
+        Untyped | DenseVector(_) | SparseVector | Array { .. } | Map { .. } => return None,
     };
     Some((length, false))
 }

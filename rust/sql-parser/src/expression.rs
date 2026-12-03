@@ -387,6 +387,11 @@ impl Node {
         (name.value == 0).then(|| (name.text.as_str(), call_arguments(call)))
     }
 
+    pub fn map_literal_entries(&self) -> Option<&[Node]> {
+        let call = self.unparenthesized();
+        (call.kind == Kind::MapLiteral).then(|| call_arguments(call))
+    }
+
     pub fn array_literal_elements(&self) -> Option<&[Node]> {
         let call = self.unparenthesized();
         (call.kind == Kind::ArrayLiteral).then(|| call_arguments(call))

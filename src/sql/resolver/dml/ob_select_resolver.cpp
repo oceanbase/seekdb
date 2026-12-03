@@ -1020,12 +1020,16 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
       auto scalar = catalog_scalar(column->get_data_type());
       uint32_t collection_width = 0;
       uint8_t array_depth = 0;
+      auto map_key_scalar = CatalogScalar::Unsupported;
+      uint32_t map_key_width = 0;
       if (column->is_collection() && column->get_extended_type_info().count() == 1) {
         const auto collection = classify_collection_column(sql_bytes(column->get_extended_type_info().at(0)));
         if (collection.scalar != CatalogScalar::Unsupported) {
           scalar = collection.scalar;
           collection_width = collection.collection_width;
           array_depth = collection.array_depth;
+          map_key_scalar = collection.map_key_scalar;
+          map_key_width = collection.map_key_width;
         }
       }
       if (!scalar || (use_ == CatalogUse::Delete && column->is_default_expr_v2_column())) {
@@ -1034,7 +1038,8 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
       const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
           column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
           column->get_accuracy().get_length_semantics() == LS_CHAR,
-          static_cast<uint16_t>(column->get_collation_type()), collection_width, array_depth};
+          static_cast<uint16_t>(column->get_collation_type()), collection_width, array_depth,
+          map_key_scalar, map_key_width};
       facts.columns.push_back(CatalogColumn{column->get_column_id(),
           copy_name(column->get_column_name_str()), column->is_hidden(), column->is_invisible_column(), column->is_not_null_for_read(),
           column->is_generated_column(), type});
@@ -1076,7 +1081,7 @@ binding::ParameterFact binding::CatalogReader::read_parameter(size_t index) cons
         result.ty = TypeFacts{*scalar, (param.get_result_flag() & NOT_NULL_FLAG) == 0,
             param.get_accuracy().get_precision(), param.get_accuracy().get_scale(),
             param.get_accuracy().get_length(), param.get_accuracy().get_length_semantics() == LS_CHAR,
-            static_cast<uint16_t>(meta.get_collation_type()), 0, 0};
+            static_cast<uint16_t>(meta.get_collation_type()), 0, 0, CatalogScalar::Unsupported, 0};
       }
     }
   }
@@ -1269,7 +1274,8 @@ int binding::report_error(const Diagnostic &result)
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
     case Status::DistinctNotAllowed: return OB_DISTINCT_NOT_ALLOWED;
     case Status::DuplicateLambdaParameter: return OB_ERR_PARAM_DUPLICATE;
-    case Status::UnnestColumnCount: return OB_ERR_PARAM_SIZE;
+    case Status::UnnestColumnCount:
+    case Status::MapArgumentCount: return OB_ERR_PARAM_SIZE;
     case Status::LambdaArgumentCount:
       LOG_USER_ERROR(OB_ERR_PARAM_SIZE, static_cast<int>(sizeof("lambda function") - 1), "lambda function");
       return OB_ERR_PARAM_SIZE;
@@ -2034,6 +2040,9 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
   switch (kind) {
     case Kind::Substring: return {T_FUN_SYS_SUBSTR, N_SUBSTR};
     case Kind::ArrayConstruct: return {T_FUN_SYS_ARRAY, N_ARRAY};
+    case Kind::MapConstruct: return {T_FUN_SYS_MAP, N_MAP};
+    case Kind::MapKeys: return {T_FUN_SYS_MAP_KEYS, N_MAP_KEYS};
+    case Kind::MapValues: return {T_FUN_SYS_MAP_VALUES, N_MAP_VALUES};
     case Kind::ArrayLength: return {T_FUNC_SYS_ARRAY_LENGTH, N_ARRAY_LENGTH};
     case Kind::ArrayCardinality: return {T_FUNC_SYS_ARRAY_CARDINALITY, N_ARRAY_CARDINALITY};
     case Kind::ArraySum: return {T_FUNC_SYS_ARRAY_SUM, N_ARRAY_SUM};

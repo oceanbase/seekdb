@@ -61,6 +61,12 @@ pub enum ScalarType {
     DenseVector(u16),
     SparseVector,
     Array { element: ArrayElement, depth: u8 },
+    Map {
+        key: ArrayElement,
+        value: ArrayElement,
+        // Includes the outer array returned by MAP_VALUES.
+        value_depth: u8,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,53 +84,84 @@ pub(crate) fn collection_column_type(type_name: &[u8]) -> Option<ScalarType> {
     if type_name == b"SPARSEVECTOR" {
         return Some(ScalarType::SparseVector);
     }
-    let mut element = type_name;
-    let mut depth = 0u8;
-    while let Some(inner) = element
-        .strip_prefix(b"ARRAY(")
-        .and_then(|name| name.strip_suffix(b")"))
-    {
-        depth = depth.checked_add(1)?;
-        element = inner;
+    if let Some(parts) = type_name.strip_prefix(b"MAP(").and_then(|name| name.strip_suffix(b")")) {
+        let (key, value) = map_components(parts)?;
+        let key = collection_element(key)?;
+        if matches!(key, ArrayElement::Vector(_)) {
+            return None;
+        }
+        let (value, depth) = array_shape(value)?;
+        return Some(ScalarType::Map { key, value, value_depth: depth.checked_add(1)? });
     }
+    let (element, depth) = array_shape(type_name)?;
     if depth != 0 {
-        use ArrayElement as Element;
-        let element_type = match element {
-            b"TINYINT" => Element::Integer(Signed(Bits8)),
-            b"SMALLINT" => Element::Integer(Signed(Bits16)),
-            b"INT" => Element::Integer(Signed(Bits32)),
-            b"BIGINT" => Element::Integer(Signed(Bits64)),
-            b"TINYINT UNSIGNED" => Element::Integer(Unsigned(Bits8)),
-            b"SMALLINT UNSIGNED" => Element::Integer(Unsigned(Bits16)),
-            b"INT UNSIGNED" => Element::Integer(Unsigned(Bits32)),
-            b"BIGINT UNSIGNED" => Element::Integer(Unsigned(Bits64)),
-            b"FLOAT" => Element::Float32,
-            b"DOUBLE" => Element::Float64,
-            b"FLOAT UNSIGNED" => Element::UnsignedFloat32,
-            b"DOUBLE UNSIGNED" => Element::UnsignedFloat64,
-            _ => {
-                if let Some(width) = element
-                    .strip_prefix(b"VARCHAR(")
-                    .and_then(|name| name.strip_suffix(b")"))
-                {
-                    if !width.iter().all(u8::is_ascii_digit) {
-                        return None;
-                    }
-                    let width = str::from_utf8(width).ok()?.parse::<u32>().ok()?;
-                    if width > 262_144 {
-                        return None;
-                    }
-                    Element::Varchar(width)
-                } else if let Some(ScalarType::DenseVector(dimensions)) = vector_column_type(element) {
-                    Element::Vector(dimensions)
-                } else {
+        Some(ScalarType::Array { element, depth })
+    } else if let ArrayElement::Vector(dimensions) = element {
+        Some(ScalarType::DenseVector(dimensions))
+    } else {
+        None
+    }
+}
+
+fn map_components(definition: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut nesting = 0u8;
+    for (index, &byte) in definition.iter().enumerate() {
+        match byte {
+            b'(' => nesting = nesting.checked_add(1)?,
+            b')' => nesting = nesting.checked_sub(1)?,
+            b',' if nesting == 0 => {
+                return Some((definition[..index].trim_ascii(), definition[index + 1..].trim_ascii()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn array_shape(mut name: &[u8]) -> Option<(ArrayElement, u8)> {
+    let mut depth = 0u8;
+    while let Some(inner) = name.strip_prefix(b"ARRAY(").and_then(|name| name.strip_suffix(b")")) {
+        depth = depth.checked_add(1)?;
+        name = inner;
+    }
+    Some((collection_element(name)?, depth))
+}
+
+fn collection_element(name: &[u8]) -> Option<ArrayElement> {
+    use ArrayElement as Element;
+    Some(match name {
+        b"TINYINT" => Element::Integer(Signed(Bits8)),
+        b"SMALLINT" => Element::Integer(Signed(Bits16)),
+        b"INT" => Element::Integer(Signed(Bits32)),
+        b"BIGINT" => Element::Integer(Signed(Bits64)),
+        b"TINYINT UNSIGNED" => Element::Integer(Unsigned(Bits8)),
+        b"SMALLINT UNSIGNED" => Element::Integer(Unsigned(Bits16)),
+        b"INT UNSIGNED" => Element::Integer(Unsigned(Bits32)),
+        b"BIGINT UNSIGNED" => Element::Integer(Unsigned(Bits64)),
+        b"FLOAT" => Element::Float32,
+        b"DOUBLE" => Element::Float64,
+        b"FLOAT UNSIGNED" => Element::UnsignedFloat32,
+        b"DOUBLE UNSIGNED" => Element::UnsignedFloat64,
+        _ => {
+            if let Some(width) = name
+                .strip_prefix(b"VARCHAR(")
+                .and_then(|name| name.strip_suffix(b")"))
+            {
+                if !width.iter().all(u8::is_ascii_digit) {
                     return None;
                 }
+                let width = str::from_utf8(width).ok()?.parse::<u32>().ok()?;
+                if width > 262_144 {
+                    return None;
+                }
+                Element::Varchar(width)
+            } else if let Some(ScalarType::DenseVector(dimensions)) = vector_column_type(name) {
+                Element::Vector(dimensions)
+            } else {
+                return None;
             }
-        };
-        return Some(ScalarType::Array { element: element_type, depth });
-    }
-    vector_column_type(type_name)
+        }
+    })
 }
 
 fn vector_column_type(type_name: &[u8]) -> Option<ScalarType> {
