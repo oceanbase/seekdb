@@ -1248,14 +1248,25 @@ fn literal_padding_width(
     {
         return None;
     }
-    if collation == BINARY_COLLATION {
-        return Some(count);
-    }
-    if !context.utf8_connection || collation != context.connection_collation {
+    let binary = collation == BINARY_COLLATION;
+    if !binary && (!context.utf8_connection || collation != context.connection_collation) {
         return None;
     }
-    let source = std::str::from_utf8(&source.bytes).ok()?;
-    let padding = std::str::from_utf8(&padding.bytes).ok()?;
+    decoded_padding_width(&source.bytes, &padding.bytes, count, packet_limit, binary)
+}
+
+pub(crate) fn decoded_padding_width(
+    source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool,
+) -> Option<i64> {
+    if count < 0 || packet_limit <= 0 {
+        return None;
+    }
+    let count = count.min(packet_limit);
+    if binary {
+        return Some(count);
+    }
+    let source = std::str::from_utf8(source).ok()?;
+    let padding = std::str::from_utf8(padding).ok()?;
     let count = usize::try_from(count).ok()?;
     let source_characters = source.chars().count();
     let width = if count <= source_characters {

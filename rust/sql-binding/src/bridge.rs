@@ -1364,6 +1364,7 @@ mod ffi {
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn classify_string_width(width: i64) -> StringWidthClass;
+        fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
         unsafe fn bind_hybrid_search_argument<'sql>(syntax: &'sql Node) -> HybridSearchArgumentBinding<'sql>;
         type JsonTableDefinition;
@@ -2438,6 +2439,10 @@ fn classify_string_width(width: i64) -> ffi::StringWidthClass {
         StringWidthClass::Text => ffi::StringWidthClass::Text,
         StringWidthClass::LongText => ffi::StringWidthClass::LongText,
     }
+}
+
+fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64 {
+    crate::scalar::decoded_padding_width(source, padding, count, packet_limit, binary).unwrap_or(-1)
 }
 
 fn bind_query_options(syntax: &[sql_parser::Node], allow_found_rows: bool) -> ffi::SelectOptionsResult {
