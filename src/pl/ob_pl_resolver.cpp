@@ -9067,7 +9067,6 @@ int ObPLResolver::resolve_routine_def(const peg::Node *parse_tree,
     }
     OX (routine_info->set_route_sql(route_sql));
     OX (routine_info->set_routine_body(routine_body));
-    OZ (routine_table.set_routine_ast(idx, routine_ast));
     OZ (ObPLDependencyUtil::add_dependency_objects(&unit_ast.get_dependency_table(), routine_ast->get_dependency_table()));
     if (OB_SUCC(ret) && unit_ast.get_can_cached()) {
       OX (unit_ast.set_can_cached(routine_ast->get_can_cached()));
@@ -9115,6 +9114,8 @@ int ObPLResolver::resolve_routine_def(const peg::Node *parse_tree,
         OZ (routine_ast->get_body()->get_namespace().get_type_table()->add_external_type(user_type));
       }
     }
+    // The routine table takes ownership only after the AST is fully prepared.
+    OZ (routine_table.set_routine_ast(idx, routine_ast));
     if (OB_FAIL(ret) && OB_NOT_NULL(routine_ast)) {
       routine_ast->~ObPLFunctionAST();
       resolve_ctx_.allocator_.free(routine_ast);
