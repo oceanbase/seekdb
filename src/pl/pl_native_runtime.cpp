@@ -2022,19 +2022,21 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
   return ret;
 }
 
+enum class StoredFunctions { Disallowed, Allowed, Required };
+
 // Resolve the host scalar with the types of the Rust-bound local operands.
 static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &text,
                                const std::vector<NativeBinding> &bindings, size_t start,
                                size_t count, size_t offset, bool control_cast_warnings, ObRawExpr *&expression,
                                const ObDataType *assignment_type = nullptr, bool report_location = true,
-                               bool allow_stored_function = false)
+                               StoredFunctions functions_mode = StoredFunctions::Disallowed)
 {
   int ret = OB_SUCCESS;
   ObParser parser(context.allocator_, context.session_.get_sql_mode());
   ParsedSql parsed;
   OZ (parser.parse_pl_expression(text, parsed));
   CK (OB_NOT_NULL(parsed.statement()));
-  if (OB_SUCC(ret) && allow_stored_function && context.package_body_ != nullptr) {
+  if (OB_SUCC(ret) && functions_mode != StoredFunctions::Disallowed && context.package_body_ != nullptr) {
     for (const auto &reference : peg::embedded_sql_references(*parsed.statement())) {
       if (reference.kind == peg::SqlReferenceKind::Function && peg::call_qualifiers(reference.node).empty()) {
         const auto spelling = syntax_text(peg::call_name(reference.node));
@@ -2068,8 +2070,9 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
       nullptr, &parameters, nullptr, *parsed.statement(), parsed.source(), expression, columns,
       variables, aggregates, windows, subqueries, functions, operators, false));
   CK (OB_NOT_NULL(expression));
-  CK ((allow_stored_function || columns.empty())
+  CK ((functions_mode != StoredFunctions::Disallowed || columns.empty())
       && aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
+  OV (functions_mode != StoredFunctions::Required || !columns.empty(), OB_NOT_SUPPORTED);
   ObSEArray<ObRawExpr *, 2> bound;
   for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
     ObRawExpr *function = nullptr;
@@ -2168,7 +2171,8 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   ObDataType type;
   // The selected compiler reports diagnostics when it binds the expression.
   ObWarningBufferIgnoreScope discard_type_diagnostics;
-  if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false, expression, nullptr, false, true) != OB_SUCCESS
+  if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
+                         expression, nullptr, false, StoredFunctions::Allowed) != OB_SUCCESS
       || ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
       || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS
       || type.get_meta_type().is_decimal_int()) {
@@ -2385,7 +2389,7 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
                                nullptr, false, expression));
     } else {
       OZ (prepare_sql_scalar(context, text, bindings, expression_input, argument.input_count,
-                              argument.offset, false, expression, nullptr, true, true));
+                              argument.offset, false, expression, nullptr, true, StoredFunctions::Allowed));
     }
     OZ (context.ast_.add_expr(expression));
     if (OB_SUCC(ret)) {
@@ -2470,7 +2474,8 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
       continue;
     }
-    if (command.op == Op::ScalarQuery || command.op == Op::ScopedScalar || command.op == Op::CaseCompare) {
+    if (command.op == Op::ScalarQuery || command.op == Op::ScopedScalar
+        || command.op == Op::FunctionScalar || command.op == Op::CaseCompare) {
       using Mode = runtime::ScalarQueryMode;
       const auto mode = command.query_mode;
       const bool control_cast_warnings = mode == Mode::Predicate || mode == Mode::CaseOperand;
@@ -2483,11 +2488,12 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         CK (bindings.size() == 2 && returns_value);
         OZ (prepare_sql_scalar(context, ObString::make_string("? = ?"), bindings, 0, bindings.size(),
                                 command.source_offset, true, expression));
-      } else if (command.op == Op::ScopedScalar) {
+      } else if (command.op == Op::ScopedScalar || command.op == Op::FunctionScalar) {
         CK (returns_value);
         const auto *assignment_type = returns_value && mode == Mode::Declared ? &outputs.types_.front() : nullptr;
+        const auto functions = command.op == Op::FunctionScalar ? StoredFunctions::Required : StoredFunctions::Disallowed;
         OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
-                                command.source_offset, control_cast_warnings, expression, assignment_type));
+                                command.source_offset, control_cast_warnings, expression, assignment_type, true, functions));
         if (OB_SUCC(ret) && assignment_type != nullptr) {
           context.ast_.set_external_state();
         }

@@ -196,7 +196,7 @@ pub enum FirstUseError {
 pub enum CommandKind {
     Sql { user_outputs: Vec<UserVariableOutput> },
     ConvertAssignment { trigger_field: bool, expression_offset: usize },
-    SqlValue { offset: usize, mode: QueryMode, is_query: bool },
+    SqlValue { offset: usize, mode: QueryMode, is_query: bool, requires_function: bool },
     CaseCompare,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
@@ -920,7 +920,7 @@ impl<'a> CallArgument<'a> {
                     }
                     (CallOperand::SqlExpression(expression), false)
                 } else {
-                    (CallOperand::SqlExpression(PlSqlExpression::call_function(value)?), true)
+                    (CallOperand::SqlExpression(PlSqlExpression::function(value)?), true)
                 }
             }
         };
@@ -1038,6 +1038,13 @@ impl<'a> RoutineValue<'a> {
                 .map(|expression| Self::Sql { expression, ty: None }))
     }
 
+    fn decode_assigned(node: &'a Node) -> Option<Self> {
+        Self::decode(node).or_else(|| {
+            let expression = PlSqlExpression::function(node)?;
+            Some(Self::Sql { expression, ty: None })
+        })
+    }
+
     fn decode_case_operand(node: &'a Node) -> Option<Self> {
         if strip_parentheses(node).kind() == NodeKind::DateLiteral {
             let expression = PlSqlExpression::local_scalar(node)?;
@@ -1064,7 +1071,7 @@ impl<'a> Assignment<'a> {
             NodeKind::SystemVariable => SettingScope::Session,
             _ => return Some(Self::Unqualified {
                 name: identifier(target)?,
-                value: if is_default { None } else { Some(RoutineValue::decode(value)?) },
+                value: if is_default { None } else { Some(RoutineValue::decode_assigned(value)?) },
             }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
@@ -1150,7 +1157,7 @@ impl<'a> Statement<'a> {
                 label,
                 block: Block::decode(statement, depth)?,
             }),
-            NodeKind::PlReturn => Some(Self::Return(RoutineValue::decode(return_expression(statement))?)),
+            NodeKind::PlReturn => Some(Self::Return(RoutineValue::decode_assigned(return_expression(statement))?)),
             NodeKind::PlDo => Some(Self::Do(do_expressions(statement).iter()
                 .map(RoutineValue::decode).collect::<Option<_>>()?)),
             NodeKind::PlSignal | NodeKind::PlResignal => {
@@ -1303,7 +1310,8 @@ impl<'a> Declaration<'a> {
             let default = declaration_default(node);
             Some(RoutineValue::decode(default).or_else(|| {
                 // DECLARE defaults are parsed as scalar expressions outside PL's SELECT wrapper.
-                let expression = PlSqlExpression::new(default).filter(|expression| !expression.is_query())?;
+                let expression = PlSqlExpression::new(default).filter(|expression| !expression.is_query())
+                    .or_else(|| PlSqlExpression::function(default))?;
                 Some(RoutineValue::Sql { expression, ty: None })
             })?)
         } else {
@@ -4070,6 +4078,19 @@ impl<'a> Binder<'a> {
     }
 
     fn rewrite_sql_expression(&self, expression: &PlSqlExpression<'a>) -> Result<EmbeddedSql<'a>, CompileError> {
+        if !expression.is_query() {
+            let references = sql_parser::embedded_sql_references(expression.expression());
+            for reference in references.into_iter().filter(|reference| reference.kind == sql_parser::SqlReferenceKind::Function) {
+                if let Some(qualifier) = sql_parser::expression::call_qualifiers(reference.node).first() {
+                    let name = qualifier.as_text();
+                    if self.lookup(name).is_some()
+                        || self.labels[self.visible_label_start..].iter().any(|label| label.name.eq_ignore_ascii_case(name))
+                    {
+                        return Err(CompileError::Unsupported);
+                    }
+                }
+            }
+        }
         let symbols = self.bind_sql_symbols(expression.expression(), !expression.is_query())?;
         expression.rewrite(self.source, &symbols).ok_or(CompileError::Unsupported)
     }
@@ -4132,7 +4153,9 @@ impl<'a> Binder<'a> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let offset = expression.expression().span().start;
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::SqlValue { offset, mode, is_query: expression.is_query() },
+            kind: CommandKind::SqlValue {
+                offset, mode, is_query: expression.is_query(), requires_function: expression.requires_function(),
+            },
             route_position: None,
             route_sql: Vec::new(),
             sql,
@@ -4337,19 +4360,6 @@ impl<'a> Binder<'a> {
     }
 
     fn sql_expression_argument_type(&self, expression: &PlSqlExpression<'a>) -> Result<SqlArgumentType, CompileError> {
-        if !expression.is_query() {
-            let references = sql_parser::embedded_sql_references(expression.expression());
-            for reference in references.into_iter().filter(|reference| reference.kind == sql_parser::SqlReferenceKind::Function) {
-                if let Some(qualifier) = sql_parser::expression::call_qualifiers(reference.node).first() {
-                    let name = qualifier.as_text();
-                    if self.lookup(name).is_some()
-                        || self.labels[self.visible_label_start..].iter().any(|label| label.name.eq_ignore_ascii_case(name))
-                    {
-                        return Err(CompileError::Unsupported);
-                    }
-                }
-            }
-        }
         let rewritten = self.rewrite_sql_expression(expression)?;
         let inputs = rewritten.bindings.iter().map(|reference| {
             self.sql_input_binding(reference.node).map(|binding| binding.ty)

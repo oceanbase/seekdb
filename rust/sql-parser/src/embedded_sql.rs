@@ -156,6 +156,7 @@ pub fn rewrite_cursor_query<'a>(
 pub struct PlSqlExpression<'a> {
     expression: &'a Node,
     is_query: bool,
+    requires_function: bool,
 }
 
 impl<'a> PlSqlExpression<'a> {
@@ -170,27 +171,29 @@ impl<'a> PlSqlExpression<'a> {
         };
         (is_pl_scalar_query(expression)
             || synthetic && pl_scalar_reads_session(expression) == Some(true))
-            .then_some(Self { expression, is_query: true })
+            .then_some(Self { expression, is_query: true, requires_function: false })
     }
 
     pub fn new(expression: &'a Node) -> Option<Self> {
         let is_query = is_pl_scalar_query(expression);
-        (is_query || pl_scalar_reads_session(expression) == Some(true)).then_some(Self { expression, is_query })
+        (is_query || pl_scalar_reads_session(expression) == Some(true))
+            .then_some(Self { expression, is_query, requires_function: false })
     }
 
     /// An expression whose names will be bound to local PL slots.
     pub fn local_scalar(expression: &'a Node) -> Option<Self> {
-        (pl_scalar_reads_session(expression) == Some(false)).then_some(Self { expression, is_query: false })
+        (pl_scalar_reads_session(expression) == Some(false))
+            .then_some(Self { expression, is_query: false, requires_function: false })
     }
 
-    /// Function expressions that need validation in the SQL host before CALL binding.
-    pub fn call_function(expression: &'a Node) -> Option<Self> {
+    /// Function expressions that need validation in the SQL host.
+    pub fn function(expression: &'a Node) -> Option<Self> {
         let mut has_function = false;
         pl_scalar_syntax(expression, |_, _| {
             has_function = true;
             true
         })?;
-        has_function.then_some(Self { expression, is_query: false })
+        has_function.then_some(Self { expression, is_query: false, requires_function: true })
     }
 
     pub fn expression(&self) -> &'a Node {
@@ -199,6 +202,10 @@ impl<'a> PlSqlExpression<'a> {
 
     pub fn is_query(&self) -> bool {
         self.is_query
+    }
+
+    pub fn requires_function(&self) -> bool {
+        self.requires_function
     }
 
     pub fn rewrite(&self, source: &[u8], symbols: &[SqlSymbolBinding<'_>]) -> Option<EmbeddedSql<'a>> {
