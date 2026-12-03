@@ -174,7 +174,7 @@ mod ffi {
     enum SqlOperandContext {
         Query,
         CallExpression,
-        AssignedFunction,
+        StoredFunction,
     }
 
     enum SettingScope {
@@ -1485,7 +1485,7 @@ fn compile_body(
         let operand = match operand {
             SqlOperandContext::Query => ffi::SqlOperandContext::Query,
             SqlOperandContext::CallExpression => ffi::SqlOperandContext::CallExpression,
-            SqlOperandContext::AssignedFunction => ffi::SqlOperandContext::AssignedFunction,
+            SqlOperandContext::StoredFunction => ffi::SqlOperandContext::StoredFunction,
         };
         let ty = ffi::sql_argument_type(context, sql, &inputs, operand);
         if ty.host_only {

@@ -60,7 +60,7 @@ type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[SqlType], SqlOperandContext) 
 pub enum SqlOperandContext {
     Query,
     CallExpression,
-    AssignedFunction,
+    StoredFunction,
 }
 
 pub enum SqlArgumentType {
@@ -853,7 +853,7 @@ impl<'a> CaseStatement<'a> {
                 let test = if selector.is_some() {
                     CaseTest::Equal(RoutineValue::decode_case_operand(condition)?)
                 } else {
-                    CaseTest::Predicate(RoutineValue::decode(condition)?)
+                    CaseTest::Predicate(RoutineValue::decode_with_function(condition)?)
                 };
                 Some((test, Statement::decode_list(control_body(arm), depth)?))
             })
@@ -1045,7 +1045,7 @@ impl<'a> RoutineValue<'a> {
                 .map(|expression| Self::Sql { expression, ty: None }))
     }
 
-    fn decode_assigned(node: &'a Node) -> Option<Self> {
+    fn decode_with_function(node: &'a Node) -> Option<Self> {
         Self::decode(node).or_else(|| {
             let expression = PlSqlExpression::function(node)?;
             Some(Self::Sql { expression, ty: None })
@@ -1078,7 +1078,7 @@ impl<'a> Assignment<'a> {
             NodeKind::SystemVariable => SettingScope::Session,
             _ => return Some(Self::Unqualified {
                 name: identifier(target)?,
-                value: if is_default { None } else { Some(RoutineValue::decode_assigned(value)?) },
+                value: if is_default { None } else { Some(RoutineValue::decode_with_function(value)?) },
             }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
@@ -1164,9 +1164,9 @@ impl<'a> Statement<'a> {
                 label,
                 block: Block::decode(statement, depth)?,
             }),
-            NodeKind::PlReturn => Some(Self::Return(RoutineValue::decode_assigned(return_expression(statement))?)),
+            NodeKind::PlReturn => Some(Self::Return(RoutineValue::decode_with_function(return_expression(statement))?)),
             NodeKind::PlDo => Some(Self::Do(do_expressions(statement).iter()
-                .map(RoutineValue::decode).collect::<Option<_>>()?)),
+                .map(RoutineValue::decode_with_function).collect::<Option<_>>()?)),
             NodeKind::PlSignal | NodeKind::PlResignal => {
                 Some(Self::Signal(SignalStatement::decode(statement)?))
             }
@@ -1214,7 +1214,7 @@ impl<'a> Statement<'a> {
                     Vec::new()
                 };
                 Some(Self::If {
-                    condition: RoutineValue::decode(control_condition(statement))?,
+                    condition: RoutineValue::decode_with_function(control_condition(statement))?,
                     body: Self::decode_list(control_body(statement), depth + 1)?,
                     alternative,
                 })
@@ -1222,10 +1222,10 @@ impl<'a> Statement<'a> {
             NodeKind::PlWhile | NodeKind::PlLoop | NodeKind::PlRepeat => {
                 let condition = match statement.kind() {
                     NodeKind::PlWhile => {
-                        LoopCondition::While(RoutineValue::decode(control_condition(statement))?)
+                        LoopCondition::While(RoutineValue::decode_with_function(control_condition(statement))?)
                     }
                     NodeKind::PlRepeat => {
-                        LoopCondition::Until(RoutineValue::decode(control_condition(statement))?)
+                        LoopCondition::Until(RoutineValue::decode_with_function(control_condition(statement))?)
                     }
                     _ => LoopCondition::Always,
                 };
@@ -4164,7 +4164,7 @@ impl<'a> Binder<'a> {
         let requires_function = expression.requires_function();
         if requires_function {
             // Probing selects the compiler without changing CREATE or first-use diagnostics.
-            (self.options.sql_argument_type)(&sql, &inputs, SqlOperandContext::AssignedFunction)
+            (self.options.sql_argument_type)(&sql, &inputs, SqlOperandContext::StoredFunction)
                 .ok_or(CompileError::Unsupported)?;
             self.mark_bound_package_functions(expression);
         }

@@ -2029,7 +2029,8 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
                                const std::vector<NativeBinding> &bindings, size_t start,
                                size_t count, size_t offset, bool control_cast_warnings, ObRawExpr *&expression,
                                const ObDataType *assignment_type = nullptr, bool report_location = true,
-                               StoredFunctions functions_mode = StoredFunctions::Disallowed)
+                               StoredFunctions functions_mode = StoredFunctions::Disallowed,
+                               bool predicate = false)
 {
   int ret = OB_SUCCESS;
   ObParser parser(context.allocator_, context.session_.get_sql_mode());
@@ -2081,6 +2082,11 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
     OZ (bound.push_back(function));
   }
   OZ (ObRawExprUtils::resolve_op_exprs_for_comparison_implicit_cast(factory, &context.session_, operators));
+  if (OB_SUCC(ret) && predicate) {
+    ObRawExpr *boolean = nullptr;
+    OZ (ObRawExprUtils::try_create_bool_expr(expression, boolean, factory));
+    OX (expression = boolean);
+  }
   OZ (ObRawExprUtils::set_call_in_pl(expression));
   const auto previous = context.session_.get_stmt_type();
   const auto formalize = [&]() {
@@ -2172,14 +2178,14 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   ObDataType type;
   // The selected compiler reports diagnostics when it binds the expression.
   ObWarningBufferIgnoreScope discard_type_diagnostics;
-  const bool assigned = operand == SqlOperandContext::AssignedFunction;
-  const auto functions = assigned ? StoredFunctions::Required : StoredFunctions::Allowed;
+  const bool stored_function = operand == SqlOperandContext::StoredFunction;
+  const auto functions = stored_function ? StoredFunctions::Required : StoredFunctions::Allowed;
   if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
                          expression, nullptr, false, functions) != OB_SUCCESS) {
     return {absent, false};
   }
-  if (assigned) {
-    // Typed assignment already has a destination type.
+  if (stored_function) {
+    // The body uses the SQL host's conversion for the expression's destination.
     return {absent, true};
   }
   if (ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
@@ -2498,12 +2504,14 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         OZ (prepare_sql_scalar(context, ObString::make_string("? = ?"), bindings, 0, bindings.size(),
                                 command.source_offset, true, expression));
       } else if (command.op == Op::ScopedScalar || command.op == Op::FunctionScalar) {
-        CK (returns_value);
+        const bool uses_function = command.op == Op::FunctionScalar;
+        CK (returns_value || uses_function);
         const auto *assignment_type = returns_value && mode == Mode::Declared ? &outputs.types_.front() : nullptr;
-        const auto functions = command.op == Op::FunctionScalar ? StoredFunctions::Required : StoredFunctions::Disallowed;
+        const auto functions = uses_function ? StoredFunctions::Required : StoredFunctions::Disallowed;
         OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
-                                command.source_offset, control_cast_warnings, expression, assignment_type, true, functions));
-        if (OB_SUCC(ret) && assignment_type != nullptr) {
+                                command.source_offset, control_cast_warnings, expression, assignment_type,
+                                true, functions, uses_function && mode == Mode::Predicate));
+        if (OB_SUCC(ret) && (assignment_type != nullptr || uses_function)) {
           context.ast_.set_external_state();
         }
       } else {

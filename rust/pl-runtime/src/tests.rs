@@ -1293,7 +1293,7 @@ fn assigned_function_results_use_current_local_values() {
             can_cast: &|_, _| true,
         }),
         sql_argument_type: &|_, _, operand| {
-            assert_eq!(operand, SqlOperandContext::AssignedFunction);
+            assert_eq!(operand, SqlOperandContext::StoredFunction);
             Some(SqlArgumentType::HostOnly)
         },
         ..COMPILE_OPTIONS
@@ -1320,6 +1320,45 @@ fn assigned_function_results_use_current_local_values() {
         panic!("expected the function to complete");
     };
     assert_eq!(completion.returned, Return::Value(Value::Signed(2010)));
+}
+
+#[test]
+fn stored_function_condition_evaluates_only_the_reached_branch() {
+    use crate::compiler::{compile_routine, CommandKind, QueryMode};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN
+        IF choose_branch(7) THEN DO visit_branch(1); ELSE DO visit_branch(2); END IF;
+        RETURN 9;
+    END";
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|_, _, operand| {
+            assert_eq!(operand, SqlOperandContext::StoredFunction);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &[], Some(ty), options).unwrap().unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
+    let predicate = run_to_query(&mut runtime, frame);
+    let command = &compiled.sql_commands[predicate.command as usize];
+    assert_eq!(command.sql, b"choose_branch(7)");
+    assert!(matches!(command.kind, CommandKind::SqlValue { mode: QueryMode::Predicate, .. }));
+    assert_eq!(runtime.resume(predicate.id, SqlReply::Values(vec![Value::Null]),
+        WarningWindow::default()), Ok(None));
+    let discard = run_to_query(&mut runtime, frame);
+    assert_eq!(compiled.sql_commands[discard.command as usize].sql, b"visit_branch(2)");
+    assert_eq!(runtime.resume(discard.id, SqlReply::Values(vec![]),
+        WarningWindow::default()), Ok(None));
+    let Ok(Event::Complete(Ok(completion))) = runtime.step(frame, 100) else {
+        panic!("expected the function to complete");
+    };
+    assert_eq!(completion.returned, Return::Value(Value::Signed(9)));
 }
 
 #[test]
