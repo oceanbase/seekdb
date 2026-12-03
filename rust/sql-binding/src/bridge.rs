@@ -428,6 +428,7 @@ mod ffi {
         working_table: bool,
         values_table_index: usize,
         generator_index: usize,
+        unnest_index: usize,
         view: bool,
         derived_index: usize,
         cte_level: usize,
@@ -574,6 +575,15 @@ mod ffi {
         generated_id: i64,
     }
 
+    struct BoundUnnestColumn {
+        name: Vec<u8>,
+        argument: ExpressionBinding,
+    }
+
+    struct UnnestSourceBinding {
+        columns: Vec<BoundUnnestColumn>,
+    }
+
     struct GeneratorBinding {
         name: Vec<u8>,
         argument: ExpressionBinding,
@@ -663,6 +673,7 @@ mod ffi {
         subqueries: Vec<StatementBinding>,
         value_tables: Vec<ValuesTableBinding>,
         generators: Vec<GeneratorBinding>,
+        unnest_sources: Vec<UnnestSourceBinding>,
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
@@ -1908,6 +1919,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::DistinctNotAllowed => BindStatus::DistinctNotAllowed,
         BindError::DuplicateLambdaParameter => BindStatus::DuplicateLambdaParameter,
         BindError::LambdaArgumentCount => BindStatus::LambdaArgumentCount,
+        BindError::UnnestColumnCount => BindStatus::UnnestColumnCount,
         BindError::InvalidGroupKey(name) => {
             diagnostic.name = name;
             BindStatus::InvalidGroupKey
@@ -2427,6 +2439,7 @@ fn empty_binding() -> ffi::StatementBinding {
         literal_bytes: Vec::new(),
         relations: Vec::new(),
         generators: Vec::new(),
+        unnest_sources: Vec::new(),
         projection: Vec::new(),
         projection_templates: Vec::new(),
         write_columns: Vec::new(),
@@ -2771,6 +2784,16 @@ fn encode_with_insert_update(
                     cells: cells.into_iter().map(|cell| expressions.expression(cell)).collect(),
                 });
                 ffi::TableBinding { values_table_index: result.value_tables.len(), ..Default::default() }
+            }
+            BoundRelation::Unnest { name, columns } => {
+                let columns = columns.into_iter().map(|(name, argument)| ffi::BoundUnnestColumn {
+                    name: name.to_vec(),
+                    argument: expressions.expression(argument),
+                }).collect();
+                result.unnest_sources.push(ffi::UnnestSourceBinding { columns });
+                ffi::TableBinding {
+                    unnest_index: result.unnest_sources.len(), alias: name.to_vec(), ..Default::default()
+                }
             }
             BoundRelation::Generator { argument, alias, name, generated_id } => {
                 result.generators.push(ffi::GeneratorBinding {

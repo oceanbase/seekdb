@@ -23,7 +23,7 @@ use crate::grouping::GroupScope;
 use crate::cte::CteScope;
 use crate::tail::{output_column, OutputReference};
 use crate::{
-    bind_query_block, column_named, matches_qualifiers, qualified_name, BindError, BindingCatalog,
+    bind_query_block, matches_qualifiers, qualified_name, BindError, BindingCatalog,
     BoundQuery, ColumnScope, Expression, OutputColumn, QueryContext, QueryUse, RelationId, Scope,
     ScopedTable, ValueRef,
 };
@@ -290,23 +290,32 @@ pub(crate) fn bind_column<E>(
         }
     }
     let (table, value) = unique(
-        scope.tables.iter().filter_map(|table| {
-            if !matches_qualifiers(qualifier, &table.relation, context) {
-                return None;
-            }
-            let reference = table.column_ref(column_named(&table.columns, name)?);
-            if matches!(table.relation, crate::BoundRelation::Generator { .. }) {
-                let projected = location == ColumnScope::Order && !qualifier.is_empty()
-                    && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
-                        matches!(column.expression, Expression::Column(ValueRef::Column(output))
-                            if output.relation == reference.relation && output.id == reference.id)
-                    }));
-                if !projected {
-                    return None;
-                }
-            }
-            Some((table, reference))
-        }),
+        scope.tables.iter()
+            .filter(|table| matches_qualifiers(qualifier, &table.relation, context))
+            .flat_map(|table| {
+                let limit = if matches!(table.relation, crate::BoundRelation::Unnest { .. }) {
+                    usize::MAX
+                } else {
+                    1
+                };
+                table.columns.iter()
+                    .filter(move |column| column.name.eq_ignore_ascii_case(name))
+                    .take(limit)
+                    .filter_map(move |column| {
+                        let reference = table.column_ref(column);
+                        if matches!(table.relation, crate::BoundRelation::Generator { .. }) {
+                            let projected = location == ColumnScope::Order && !qualifier.is_empty()
+                                && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
+                                    matches!(column.expression, Expression::Column(ValueRef::Column(output))
+                                        if output.relation == reference.relation && output.id == reference.id)
+                                }));
+                            if !projected {
+                                return None;
+                            }
+                        }
+                        Some((table, reference))
+                    })
+            }),
         diagnostic,
         location,
     )?;

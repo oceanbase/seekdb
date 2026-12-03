@@ -971,6 +971,34 @@ fn json_table_marks_duplicate_nested_names_and_quoted_names_with_trailing_space(
 }
 
 #[test]
+fn unnest_binds_left_sources_and_exposes_nullable_element_columns() {
+    let sql = b"SELECT u.first,u.second FROM array_tab t,UNNEST(t.a,[1,2]) AS u(first,second)";
+    let syntax = parse_query(sql);
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let query = bind_query(syntax.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let BoundRelation::Unnest { name, columns } = &query.relations[1] else {
+        panic!("expected a bound UNNEST relation");
+    };
+    assert_eq!(*name, b"u");
+    assert_eq!(columns.len(), 2);
+    assert!(matches!(&columns[0].1, Expression::Column(ValueRef::Column(value)) if value.relation.0 == 0));
+    assert!(matches!(query.projection[0].expression.scalar_type(), Some(ty)
+        if ty.scalar == ScalarType::Float32 && ty.nullable));
+    assert!(matches!(query.projection[1].expression.scalar_type(), Some(ty)
+        if ty.scalar == ScalarType::Integer(Signed(Bits64)) && ty.nullable));
+}
+
+#[test]
+fn unnest_duplicate_names_do_not_bind_to_the_first_argument() {
+    let sql = b"SELECT unnest FROM UNNEST([1],[2])";
+    let syntax = parse_query(sql);
+    assert!(matches!(
+        bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog),
+        Ok(None)
+    ));
+}
+
+#[test]
 fn unnest_matches_column_names_to_arguments_and_rejects_partial_aliases() {
     for (sql, name, columns) in [
         ("SELECT * FROM UNNEST([1],[2])", "unnest", ["unnest","unnest"]),

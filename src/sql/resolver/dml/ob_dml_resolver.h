@@ -43,6 +43,7 @@ struct SamplingBinding;
 struct ApproximateSortBinding;
 struct VectorQueryOptionsBinding;
 struct ValuesTableBinding;
+struct UnnestSourceBinding;
 struct JsonTableColumnBinding;
 struct BoundExpressions;
 struct DerivedBinding;
@@ -223,7 +224,7 @@ public:
   int resolve_function_table_item(const peg::Node &table_node,
                                   TableItem *&table_item);
   int resolve_unnest_table(const peg::Node &table_node, TableItem *&table_item);
-  int create_unnest_table(TableItem *&table_item, common::ObString table_name);
+  int create_unnest_table(TableItem *&table_item, common::ObString table_name, uint64_t table_id);
   int add_unnest_column(TableItem &table_item, common::ObString column_name);
   int resolve_json_table_item(const peg::Node &table_node,
                               TableItem *&table_item);
@@ -354,6 +355,8 @@ public:
                                uint64_t table_id, TableItem *&item);
   int lower_bound_generator(const ObString &alias, const ObString &name, ObRawExpr &argument,
                             uint64_t table_id, TableItem *&item);
+  int lower_bound_unnest(const binding::UnnestSourceBinding &source, const ObString &table_name,
+                         uint64_t table_id, binding::BoundExpressions &expressions, TableItem *&item);
   int lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace);
   int lower_write_sources(const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
                           ObIArray<ObRawExpr *> &coalesced);

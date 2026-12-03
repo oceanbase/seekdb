@@ -220,6 +220,7 @@ enum SourceInputNode<'sql> {
     Derived(DerivedTable<'sql>),
     Values(&'sql [Node]),
     Generator(GeneratorTable<'sql>),
+    Unnest(UnnestTable<'sql>),
     Join(JoinInput<'sql>),
 }
 
@@ -371,6 +372,10 @@ impl<'sql> SourceInput<'sql> {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Generator(table)));
+                        } else if let Some(table) = node.as_unnest_table() {
+                            completed.push(Subtree { id, first_table: input.leaves });
+                            input.leaves += 1;
+                            input.nodes.push((id, SourceInputNode::Unnest(table)));
                         } else if let Some(table) = node.as_derived_table()
                             .filter(|table| allow_table_options || table.snapshot.is_none())
                         {
@@ -585,6 +590,17 @@ impl<'sql> SourceInput<'sql> {
                     });
                     Source::Table(relation)
                 }
+                SourceInputNode::Unnest(table) => {
+                    let Some(relation) = bind_unnest_source(table, &scope, frame, context, catalog)? else {
+                        return Ok(None);
+                    };
+                    let relation_id = relation.id;
+                    if let Some(rows) = &mut rows {
+                        rows.rows[id.0] = Some(JoinRow::from_table(&relation));
+                    }
+                    scope.push(relation);
+                    Source::Table(relation_id)
+                }
                 SourceInputNode::Derived(table) => {
                     let Some(relation) = bind_derived_table(
                         table, &mut scope, frame, context, catalog,
@@ -736,6 +752,58 @@ pub(crate) fn check_table_alias<E>(
         return Err(BindError::DuplicateTable(name.to_vec()));
     }
     Ok(())
+}
+
+fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
+    table: UnnestTable<'sql>,
+    scope: &Scope<'sql>,
+    frame: QueryScope<'_, 'sql>,
+    context: QueryContext<'_>,
+    catalog: &C,
+) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
+    let source = BoundUnnest::bind(table).ok_or(BindError::UnnestColumnCount)?;
+    let table_name = source.name();
+    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
+    let mut columns = Vec::new();
+    let mut arguments = Vec::new();
+    for (index, (syntax, name)) in source.columns().enumerate() {
+        let Some(operand) = crate::OperandInput::read(syntax, context) else { return Ok(None) };
+        let argument = match operand.bind(&namespace, context, ColumnScope::From, catalog) {
+            Ok(Some(argument)) if argument.value_width() == 1 => argument,
+            Ok(_) | Err(BindError::UnknownColumn(..)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if index == 0 {
+            check_table_alias(scope, &[], table_name, context)?;
+        }
+        let ty = crate::array::array_child_type(&argument).unwrap_or(ColumnType {
+            scalar: ScalarType::Untyped,
+            nullable: true,
+            precision: -1,
+            scale: -1,
+            length: -1,
+            collation: crate::types::BINARY_COLLATION,
+            length_in_characters: false,
+        });
+        columns.push(Column {
+            id: index as u64 + 1,
+            name: name.to_vec(),
+            visibility: ColumnVisibility::Visible,
+            not_null_for_read: false,
+            generated: false,
+            ty,
+        });
+        arguments.push((name, argument));
+    }
+    // Lowering still checks the physical collection shape before projection diagnostics.
+    frame.deferred_child_checks.set(true);
+    Ok(Some(ScopedTable {
+        id: RelationId(scope.len()),
+        relation: BoundRelation::Unnest { name: table_name, columns: arguments },
+        columns,
+        has_triggers: false,
+        null_extended: false,
+    }))
 }
 
 pub(crate) fn query_output_column(

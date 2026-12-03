@@ -2682,7 +2682,7 @@ int ObDMLResolver::resolve_unnest_table(const peg::Node &table_node, TableItem *
     OZ(expression->deduce_type(session_info_));
     OZ(ob_write_string(*allocator_, syntax_text(column.name), column_name));
     if (OB_SUCC(ret) && OB_ISNULL(item)) {
-      OZ(create_unnest_table(item, table_name));
+      OZ(create_unnest_table(item, table_name, generate_table_id()));
     }
     OZ(item->json_table_def_->doc_exprs_.push_back(expression));
     OZ(add_unnest_column(*item, column_name));
@@ -2691,7 +2691,7 @@ int ObDMLResolver::resolve_unnest_table(const peg::Node &table_node, TableItem *
   return ret;
 }
 
-int ObDMLResolver::create_unnest_table(TableItem *&table_item, ObString table_name)
+int ObDMLResolver::create_unnest_table(TableItem *&table_item, ObString table_name, uint64_t table_id)
 {
   int ret = OB_SUCCESS;
   ObDMLStmt *stmt = get_stmt();
@@ -2707,7 +2707,7 @@ int ObDMLResolver::create_unnest_table(TableItem *&table_item, ObString table_na
     definition->table_type_ = MulModeTableType::OB_UNNEST_TABLE_TYPE;
     table_item->table_name_ = table_name;
     table_item->alias_name_ = table_name;
-    table_item->table_id_ = generate_table_id();
+    table_item->table_id_ = table_id;
     table_item->type_ = TableItem::JSON_TABLE;
     table_item->json_table_def_ = definition;
     OZ(stmt->add_table_item(session_info_, table_item));

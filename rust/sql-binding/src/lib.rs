@@ -234,6 +234,7 @@ pub struct BoundValuesColumn {
 pub enum BoundRelation<'sql> {
     Values { column_types: Vec<BoundValuesColumn>, cells: Vec<Expression>, generated: Option<(i64, Vec<u8>)> },
     Generator { argument: Expression, alias: Cow<'sql, [u8]>, name: &'sql [u8], generated_id: Option<i64> },
+    Unnest { name: &'sql [u8], columns: Vec<(&'sql [u8], Expression)> },
     Table(BoundTable<'sql>),
     View {
         table: BoundTable<'sql>,
@@ -444,6 +445,7 @@ pub enum BindError<CatalogError> {
     DistinctNotAllowed,
     DuplicateLambdaParameter,
     LambdaArgumentCount,
+    UnnestColumnCount,
     InvalidGroupKey(Vec<u8>),
     NestedGroupRow,
     SelectOptions(SelectOptionError),
@@ -1246,7 +1248,7 @@ impl BoundRelation<'_> {
     fn database(&self) -> &[u8] {
         match self {
             Self::Table(table) | Self::View { table, .. } => &table.database,
-            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } => &[],
+            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } | Self::Unnest { .. } => &[],
             Self::WorkingTable { database, .. } => database,
         }
     }
@@ -1256,6 +1258,7 @@ impl BoundRelation<'_> {
             Self::Table(table) | Self::View { table, .. } => table.alias.unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias.unwrap_or_default(),
             Self::Generator { alias, .. } => alias,
+            Self::Unnest { name, .. } => name,
             Self::Values { generated, .. } => generated.as_ref().map_or(&[], |(_, name)| name.as_slice()),
             Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),
             Self::WorkingTable { name, alias, .. } => alias.unwrap_or(name),

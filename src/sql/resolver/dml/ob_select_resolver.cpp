@@ -1269,6 +1269,7 @@ int binding::report_error(const Diagnostic &result)
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
     case Status::DistinctNotAllowed: return OB_DISTINCT_NOT_ALLOWED;
     case Status::DuplicateLambdaParameter: return OB_ERR_PARAM_DUPLICATE;
+    case Status::UnnestColumnCount: return OB_ERR_PARAM_SIZE;
     case Status::LambdaArgumentCount:
       LOG_USER_ERROR(OB_ERR_PARAM_SIZE, static_cast<int>(sizeof("lambda function") - 1), "lambda function");
       return OB_ERR_PARAM_SIZE;
@@ -1725,6 +1726,10 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
         OZ(resolver.lower_derived_column(*table, value.integer, expr));
       } else if (OB_SUCC(ret) && (table->is_values_table() || table->is_function_table())) {
         const auto *column = stmt.get_column_item_by_id(table->table_id_, OB_APP_MIN_COLUMN_ID + value.integer);
+        CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
+        OX(expr = column->expr_);
+      } else if (OB_SUCC(ret) && table->is_json_table()) {
+        const auto *column = stmt.get_column_item_by_id(table->table_id_, value.integer);
         CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
         OX(expr = column->expr_);
       } else if (OB_SUCC(ret) && table->is_fake_cte_table()) {
@@ -3414,6 +3419,28 @@ int ObDMLResolver::lower_bound_generator(const ObString &alias, const ObString &
   return ret;
 }
 
+int ObDMLResolver::lower_bound_unnest(const binding::UnnestSourceBinding &source,
+                                     const ObString &table_name, uint64_t table_id,
+                                     binding::BoundExpressions &expressions, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  for (const auto &column : source.columns) {
+    if (OB_FAIL(ret)) { break; }
+    ObRawExpr *argument = nullptr;
+    ObString name;
+    OZ(expressions.lower(column.argument, argument));
+    CK(OB_NOT_NULL(argument));
+    OZ(argument->deduce_type(session_info_));
+    OZ(ob_write_string(*allocator_, syntax_text(column.name), name));
+    if (OB_SUCC(ret) && OB_ISNULL(item)) {
+      OZ(create_unnest_table(item, table_name, table_id));
+    }
+    OZ(item->json_table_def_->doc_exprs_.push_back(argument));
+    OZ(add_unnest_column(*item, name));
+  }
+  return ret;
+}
+
 int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace)
 {
   int ret = OB_SUCCESS;
@@ -3439,6 +3466,12 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
         if (relation.values_table_index != 0) {
           CK(relation.values_table_index <= result.value_tables.size());
           OZ(lower_bound_values_table(result.value_tables[relation.values_table_index - 1], expressions, table_id, item));
+        } else if (relation.unnest_index != 0) {
+          CK(relation.unnest_index <= result.unnest_sources.size());
+          ObString alias;
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
+          OZ(lower_bound_unnest(result.unnest_sources[relation.unnest_index - 1],
+                                alias, table_id, expressions, item));
         } else if (relation.generator_index != 0) {
           CK(relation.generator_index <= result.generators.size());
           ObString alias;
