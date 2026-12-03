@@ -340,6 +340,13 @@ struct PartitionRemovalCatalog;
 struct ExchangePartitionCatalog;
 struct ExchangeCompatibilityCatalog;
 struct ExchangeAuxiliaryCatalog;
+struct ExchangeAuxiliaryScan;
+struct ExchangeAuxiliaryStorage;
+struct ExchangeGlobalIndexWriter;
+ExchangeAuxiliaryStorage read_exchange_index_storage(ExchangeAuxiliaryScan &catalog, size_t slot) noexcept;
+ExchangeAuxiliaryStorage read_exchange_lob_storage(ExchangeAuxiliaryScan &catalog, bool meta) noexcept;
+int32_t retain_exchange_auxiliary(ExchangeAuxiliaryScan &catalog) noexcept;
+int32_t invalidate_exchange_global_index(ExchangeGlobalIndexWriter &writer, bool incoming, uint64_t table_id) noexcept;
 struct ExchangeAuxiliaryMember;
 struct ExchangeAuxiliaryName;
 ExchangeAuxiliaryMember read_exchange_auxiliary_member(const ExchangeAuxiliaryCatalog &catalog,

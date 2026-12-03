@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include "rust/sql_command.h"
 #include <inttypes.h>
+#include <utility>
 #include "ob_partition_exchange.h"
 #include "share/schema/ob_table_sql_service.h"
 #include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
@@ -292,6 +293,70 @@ struct ExchangeAuxiliaryCatalog
   }
 };
 
+struct ExchangeAuxiliaryScan
+{
+  ObSchemaGetterGuard &guard;
+  const ObTableSchema &table;
+  const ObIArray<ObAuxTableMetaInfo> &indexes;
+  ObIArray<const ObTableSchema *> &retained;
+  const ObTableSchema *current = nullptr;
+
+  ExchangeAuxiliaryStorage read(uint64_t table_id)
+  {
+    current = nullptr;
+    const int code = guard.get_table_schema(table_id, current);
+    if (code != OB_SUCCESS || current == nullptr) {
+      return {code == OB_SUCCESS ? OB_ERR_UNEXPECTED : code, 0, false, false, false, false, false};
+    }
+    return {OB_SUCCESS, current->get_table_id(), current->is_index_table(), current->is_aux_lob_table(),
+        current->is_index_local_storage(), current->is_global_index_table(),
+        current->get_index_status() == INDEX_STATUS_AVAILABLE};
+  }
+};
+
+ExchangeAuxiliaryStorage read_exchange_index_storage(ExchangeAuxiliaryScan &catalog, size_t slot) noexcept
+{
+  return catalog.read(catalog.indexes.at(slot).table_id_);
+}
+
+ExchangeAuxiliaryStorage read_exchange_lob_storage(ExchangeAuxiliaryScan &catalog, bool meta) noexcept
+{
+  return catalog.read(meta ? catalog.table.get_aux_lob_meta_tid() : catalog.table.get_aux_lob_piece_tid());
+}
+
+int32_t retain_exchange_auxiliary(ExchangeAuxiliaryScan &catalog) noexcept
+{
+  return catalog.retained.push_back(catalog.current);
+}
+
+struct ExchangeGlobalIndexWriter
+{
+  ObSchemaGetterGuard &guard;
+  rootserver::ObDDLOperator &ddl_operator;
+  rootserver::ObDDLSQLTransaction &trans;
+  bool base_offline;
+  bool incoming_offline;
+};
+
+int32_t invalidate_exchange_global_index(ExchangeGlobalIndexWriter &writer, bool incoming, uint64_t table_id) noexcept
+{
+  int ret = OB_SUCCESS;
+  const ObTableSchema *schema = nullptr;
+  if (OB_INVALID_ID == table_id) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(writer.guard.get_table_schema(table_id, schema))) {
+  } else if (schema == nullptr) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else if (!schema->is_index_table()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = writer.ddl_operator.update_index_status(
+        schema->get_data_table_id(), schema->get_table_id(), INDEX_STATUS_UNUSABLE,
+        incoming ? writer.incoming_offline : writer.base_offline, writer.trans, nullptr);
+  }
+  return ret;
+}
+
 ExchangeAuxiliaryMember read_exchange_auxiliary_member(const ExchangeAuxiliaryCatalog &catalog,
     bool incoming, size_t slot) noexcept
 {
@@ -540,6 +605,7 @@ int ObPartitionExchange::check_and_exchange_partition(const obcall::ObExchangePa
   bool base_has_drop_column_instant = false;
   bool inc_has_drop_column_instant = false;
   ObPartitionExchangeType part_exchange_type = ObPartitionExchangeType::PARTITION_EXCHANGE_TYPE_INVALID;
+  sql::command::ExchangeGlobalIndexes global_indexes;
   ObArray<ObTabletID> base_tablet_ids;
   ObArray<ObTabletID> inc_tablet_ids;
   if (OB_UNLIKELY(!ddl_service_.is_inited())) {
@@ -563,8 +629,8 @@ int ObPartitionExchange::check_and_exchange_partition(const obcall::ObExchangePa
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Table has drop column instant, exchange partition");
   } else if (OB_FAIL(check_partition_exchange_conditions_(arg, *base_table_schema, *inc_table_schema, schema_guard, part_exchange_type, base_tablet_ids, inc_tablet_ids))) {
-  } else if (OB_FAIL(inner_init(*base_table_schema, *inc_table_schema, schema_guard))) {
-  } else if (OB_FAIL(do_exchange_partitions_(arg, res, *base_table_schema, *inc_table_schema, schema_guard, part_exchange_type, base_tablet_ids, inc_tablet_ids))) {
+  } else if (OB_FAIL(inner_init(*base_table_schema, *inc_table_schema, schema_guard, global_indexes))) {
+  } else if (OB_FAIL(do_exchange_partitions_(arg, res, *base_table_schema, *inc_table_schema, schema_guard, part_exchange_type, base_tablet_ids, inc_tablet_ids, global_indexes))) {
   }
   return ret;
 }
@@ -671,7 +737,8 @@ static int exchange_tablet_error(const sql::command::ExchangeTabletResult &resul
 int ObPartitionExchange::inner_init(
     const ObTableSchema &base_table_schema,
     const ObTableSchema &inc_table_schema,
-    ObSchemaGetterGuard &schema_guard)
+    ObSchemaGetterGuard &schema_guard,
+    sql::command::ExchangeGlobalIndexes &global_indexes)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
@@ -680,7 +747,7 @@ int ObPartitionExchange::inner_init(
   } else if (OB_FAIL(used_table_to_tablet_ids_map_.create(MAX_INDEXES, lib::ObLabel("ExchangePart")))) {
   } else if (OB_FAIL(generate_auxiliary_table_mapping_(base_table_schema,
                                                        inc_table_schema,
-                                                       schema_guard))) {
+                                                       schema_guard, global_indexes))) {
   } else {
     is_inited_ = true;
   }
@@ -740,7 +807,8 @@ int ObPartitionExchange::do_exchange_partitions_(
     ObSchemaGetterGuard &schema_guard,
     const ObPartitionExchangeType &part_exchange_type,
     const ObIArray<ObTabletID> &base_tablet_ids,
-    const ObIArray<ObTabletID> &inc_tablet_ids)
+    const ObIArray<ObTabletID> &inc_tablet_ids,
+    const sql::command::ExchangeGlobalIndexes &global_indexes)
 {
   int ret = OB_SUCCESS;
 
@@ -755,7 +823,11 @@ int ObPartitionExchange::do_exchange_partitions_(
     if (OB_FAIL(lock_exchange_data_table_and_partitions_(base_table_schema, inc_table_schema, base_tablet_ids, trans))) {
     } else if (OB_FAIL(exchange_data_table_partitions(base_table_schema, inc_table_schema, base_tablet_ids, inc_tablet_ids, part_exchange_type, ddl_operator, trans))) {
     } else if (OB_FAIL(exchange_auxiliary_table_partitions(base_table_schema, inc_table_schema, base_tablet_ids, inc_tablet_ids, part_exchange_type, ddl_operator, trans, schema_guard))) {
-    } else if (OB_FAIL(set_global_storage_index_unusable_( base_table_schema, inc_table_schema, ddl_operator, trans, schema_guard))) {
+    } else {
+      sql::command::ExchangeGlobalIndexWriter writer{
+          schema_guard, ddl_operator, trans, base_table_schema.get_in_offline_ddl_white_list(),
+          inc_table_schema.get_in_offline_ddl_white_list()};
+      ret = sql::command::invalidate_exchange_global_indexes(writer, global_indexes);
     }
 
     if (OB_SUCC(ret)) {
@@ -999,38 +1071,6 @@ int ObPartitionExchange::compare_two_rowkey_info_(const common::ObRowkeyInfo &l_
       } else {
         is_equal = true;
       }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::set_global_storage_index_unusable_(const ObTableSchema &partitioned_data_table_schema,
-                                                            const ObTableSchema &non_partitioned_data_table_schema,
-                                                            ObDDLOperator &ddl_operator,
-                                                            ObDDLSQLTransaction &trans,
-                                                            ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < unused_pt_index_id_.count(); i++) {
-    uint64_t pt_index_id = unused_pt_index_id_.at(i);
-    if (OB_FAIL(update_index_status_(
-                                     pt_index_id,
-                                     INDEX_STATUS_UNUSABLE,
-                                     partitioned_data_table_schema.get_in_offline_ddl_white_list(),
-                                     ddl_operator,
-                                     trans,
-                                     schema_guard))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < unused_nt_index_id_.count(); i++) {
-    uint64_t nt_index_id = unused_nt_index_id_.at(i);
-    if (OB_FAIL(update_index_status_(
-                                     nt_index_id,
-                                     INDEX_STATUS_UNUSABLE,
-                                     non_partitioned_data_table_schema.get_in_offline_ddl_white_list(),
-                                     ddl_operator,
-                                     trans,
-                                     schema_guard))) {
     }
   }
   return ret;
@@ -1535,60 +1575,44 @@ int ObPartitionExchange::push_data_table_schema_version_(const ObTableSchema &ta
   return ret;
 }
 
-int ObPartitionExchange::get_local_storage_index_and_lob_table_schemas_(const ObTableSchema &table_schema,
-                                                                        ObIArray<const ObTableSchema*> &table_schemas,
-                                                                        ObIArray<uint64_t> &unused_index_ids,
-                                                                        ObSchemaGetterGuard &schema_guard)
+static int exchange_auxiliary_error(const sql::command::ExchangeAuxiliaryResult &result)
+{
+  using Status = sql::command::ExchangeAuxiliaryStatus;
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case Status::Mapped: return OB_SUCCESS;
+    case Status::InvalidKind: return OB_INVALID_ARGUMENT;
+    case Status::InvalidCatalog: return OB_ERR_UNEXPECTED;
+    case Status::Definitions: return OB_TABLES_DIFFERENT_DEFINITIONS;
+    case Status::Allocation: return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+static int collect_exchange_auxiliary_schemas(const ObTableSchema &table,
+    ObIArray<const ObTableSchema *> &retained, rust::Vec<uint64_t> &global_indexes,
+    ObSchemaGetterGuard &guard)
 {
   int ret = OB_SUCCESS;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  ObSEArray<uint64_t, 20> aux_table_ids;
-  table_schemas.reset();
-  if (OB_FAIL(!table_schema.is_valid())) {
+  ObSEArray<ObAuxTableMetaInfo, 16> indexes;
+  if (!table.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(table_schema.get_simple_index_infos(simple_index_infos))) {
+  } else if (OB_FAIL(table.get_simple_index_infos(indexes))) {
   } else {
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); i++) {
-      if (OB_FAIL(aux_table_ids.push_back(simple_index_infos.at(i).table_id_))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      uint64_t mtid = table_schema.get_aux_lob_meta_tid();
-      uint64_t ptid = table_schema.get_aux_lob_piece_tid();
-      if (!((mtid != OB_INVALID_ID && ptid != OB_INVALID_ID) || (mtid == OB_INVALID_ID && ptid == OB_INVALID_ID))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_INVALID_ID != mtid && OB_FAIL(aux_table_ids.push_back(mtid))) {
-      } else if (OB_INVALID_ID != ptid && OB_FAIL(aux_table_ids.push_back(ptid))) {
-      } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < aux_table_ids.count(); i++) {
-          const ObTableSchema *aux_table_schema = NULL;
-          if (OB_FAIL(schema_guard.get_table_schema( aux_table_ids.at(i), aux_table_schema))) {
-          } else if (OB_ISNULL(aux_table_schema)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(check_auxiliary_schema_conditions_(aux_table_schema))) {
-          } else if (aux_table_schema->is_index_table() && aux_table_schema->is_global_index_table()) {
-            if (OB_FAIL(unused_index_ids.push_back(aux_table_schema->get_table_id()))) {
-            }
-          } else if (OB_FAIL(table_schemas.push_back(aux_table_schema))) {
-          }
-        }
-      }
+    sql::command::ExchangeAuxiliaryScan catalog{guard, table, indexes, retained};
+    auto result = sql::command::collect_exchange_auxiliary(
+        catalog, indexes.count(), table.get_aux_lob_meta_tid() != OB_INVALID_ID,
+        table.get_aux_lob_piece_tid() != OB_INVALID_ID);
+    if (OB_FAIL(exchange_auxiliary_error(result.result))) {
+    } else {
+      global_indexes = std::move(result.global_indexes);
     }
   }
   return ret;
 }
 
-int ObPartitionExchange::check_auxiliary_schema_conditions_(const ObTableSchema *table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (!table_schema->is_index_table() && !table_schema->is_aux_lob_table()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(table_schema->is_index_table() && table_schema->is_index_local_storage() && INDEX_STATUS_AVAILABLE != table_schema->get_index_status())) {
-    ret = OB_TABLES_DIFFERENT_DEFINITIONS;
-  }
-  return ret;
-}
 // it is required that the data and order of extended_type_info to be exactly the same in the mysql mode
 int ObPartitionExchange::compare_column_extended_type_info_(const common::ObIArray<common::ObString> &l_extended_type_info, const common::ObIArray<common::ObString> &r_extended_type_info, bool &is_equal)
 {
@@ -1613,57 +1637,22 @@ bool ObPartitionExchange::in_supported_table_type_white_list_(const ObTableSchem
 
 int ObPartitionExchange::generate_auxiliary_table_mapping_(const ObTableSchema &base_data_table_schema,
                                                            const ObTableSchema &inc_data_table_schema,
-                                                           ObSchemaGetterGuard &schema_guard)
+                                                           ObSchemaGetterGuard &schema_guard,
+                                                           sql::command::ExchangeGlobalIndexes &global_indexes)
 {
   int ret = OB_SUCCESS;
   ObArray<const ObTableSchema*> base_table_schemas;
   ObArray<const ObTableSchema*> inc_table_schemas;
   if (OB_UNLIKELY(!used_pt_nt_id_map_.created())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_local_storage_index_and_lob_table_schemas_(base_data_table_schema, base_table_schemas, unused_pt_index_id_, schema_guard))) {
-  } else if (OB_FAIL(get_local_storage_index_and_lob_table_schemas_(inc_data_table_schema, inc_table_schemas, unused_nt_index_id_, schema_guard))) {
+  } else if (OB_FAIL(collect_exchange_auxiliary_schemas(
+      base_data_table_schema, base_table_schemas, global_indexes.base, schema_guard))) {
+  } else if (OB_FAIL(collect_exchange_auxiliary_schemas(
+      inc_data_table_schema, inc_table_schemas, global_indexes.incoming, schema_guard))) {
   } else {
-    using Status = sql::command::ExchangeAuxiliaryStatus;
     sql::command::ExchangeAuxiliaryCatalog catalog{*this, base_table_schemas, inc_table_schemas};
-    const auto result = sql::command::map_exchange_auxiliary_tables(
-        catalog, base_table_schemas.count(), inc_table_schemas.count());
-    if (result.code != OB_SUCCESS) {
-      return result.code;
-    }
-    switch (result.status) {
-      case Status::Mapped: return OB_SUCCESS;
-      case Status::InvalidKind: return OB_INVALID_ARGUMENT;
-      case Status::Definitions: return OB_TABLES_DIFFERENT_DEFINITIONS;
-      case Status::Allocation: return OB_ALLOCATE_MEMORY_FAILED;
-    }
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObPartitionExchange::update_index_status_(const uint64_t table_id,
-                                              const share::schema::ObIndexStatus status,
-                                              const bool in_offline_ddl_white_list,
-                                              ObDDLOperator &ddl_operator,
-                                              ObDDLSQLTransaction &trans,
-                                              ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *index_schema = NULL;
-  if (OB_UNLIKELY(OB_INVALID_ID == table_id || status <= INDEX_STATUS_NOT_FOUND || status >= INDEX_STATUS_MAX)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(schema_guard.get_table_schema( table_id, index_schema))) {
-  } else if (OB_ISNULL(index_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_UNLIKELY(!index_schema->is_index_table())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ddl_operator.update_index_status(
-    index_schema->get_data_table_id(),
-    index_schema->get_table_id(),
-    status,
-    in_offline_ddl_white_list,
-    trans,
-    nullptr /* ddl_stmt_str */))) {
+    ret = exchange_auxiliary_error(sql::command::map_exchange_auxiliary_tables(
+        catalog, base_table_schemas.count(), inc_table_schemas.count()));
   }
   return ret;
 }

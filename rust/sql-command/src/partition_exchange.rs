@@ -228,8 +228,75 @@ pub(crate) enum AuxiliaryKind {
 pub(crate) enum AuxiliaryError<E> {
     Catalog(E),
     InvalidKind,
+    InvalidCatalog,
     Definitions,
     Allocation,
+}
+
+pub(crate) struct AuxiliaryStorage {
+    pub table_id: u64,
+    pub index: bool,
+    pub lob: bool,
+    pub local_storage: bool,
+    pub global_storage: bool,
+    pub available: bool,
+}
+
+pub(crate) trait AuxiliaryScan {
+    type Error;
+
+    fn read_index(&mut self, slot: usize) -> Result<AuxiliaryStorage, Self::Error>;
+    fn read_lob(&mut self, meta: bool) -> Result<AuxiliaryStorage, Self::Error>;
+    fn retain(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn collect_exchange_indexes<C: AuxiliaryScan>(
+    catalog: &mut C, index_count: usize, has_lob_meta: bool, has_lob_piece: bool,
+) -> Result<Vec<u64>, AuxiliaryError<C::Error>> {
+    if has_lob_meta != has_lob_piece {
+        return Err(AuxiliaryError::InvalidCatalog);
+    }
+    let mut globals = Vec::new();
+    for slot in 0..index_count {
+        let fact = catalog.read_index(slot).map_err(AuxiliaryError::Catalog)?;
+        collect_auxiliary(catalog, fact, &mut globals)?;
+    }
+    if has_lob_meta {
+        for meta in [true, false] {
+            let fact = catalog.read_lob(meta).map_err(AuxiliaryError::Catalog)?;
+            collect_auxiliary(catalog, fact, &mut globals)?;
+        }
+    }
+    Ok(globals)
+}
+
+fn collect_auxiliary<C: AuxiliaryScan>(
+    catalog: &mut C, fact: AuxiliaryStorage, globals: &mut Vec<u64>,
+) -> Result<(), AuxiliaryError<C::Error>> {
+    if !fact.index && !fact.lob {
+        return Err(AuxiliaryError::InvalidCatalog);
+    }
+    if fact.index && fact.local_storage && !fact.available {
+        return Err(AuxiliaryError::Definitions);
+    }
+    if fact.index && fact.global_storage {
+        globals.try_reserve(1).map_err(|_| AuxiliaryError::Allocation)?;
+        globals.push(fact.table_id);
+    } else {
+        catalog.retain().map_err(AuxiliaryError::Catalog)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn invalidate_exchange_indexes<E>(
+    base: &[u64], incoming: &[u64], mut invalidate: impl FnMut(bool, u64) -> Result<(), E>,
+) -> Result<(), E> {
+    for (incoming, indexes) in [(false, base), (true, incoming)] {
+        for &index in indexes {
+            invalidate(incoming, index)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) trait AuxiliaryCatalog {
@@ -488,6 +555,52 @@ pub(crate) fn apply_metadata<W: MetadataWriter>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_indexes_select_global_storage_and_preserve_local_availability_checks() {
+        #[derive(Default)]
+        struct Scan { local_available: bool, retained: usize }
+
+        impl AuxiliaryScan for Scan {
+            type Error = ();
+
+            fn read_index(&mut self, slot: usize) -> Result<AuxiliaryStorage, ()> {
+                Ok(AuxiliaryStorage {
+                    table_id: 10 + slot as u64, index: true, lob: false,
+                    local_storage: slot == 0, global_storage: slot == 1,
+                    available: slot == 0 && self.local_available,
+                })
+            }
+
+            fn read_lob(&mut self, meta: bool) -> Result<AuxiliaryStorage, ()> {
+                Ok(AuxiliaryStorage {
+                    table_id: if meta { 12 } else { 13 }, index: false, lob: true,
+                    local_storage: false, global_storage: false, available: false,
+                })
+            }
+
+            fn retain(&mut self) -> Result<(), ()> {
+                self.retained += 1;
+                Ok(())
+            }
+        }
+
+        let mut scan = Scan::default();
+        assert_eq!(collect_exchange_indexes(&mut scan, 2, true, false), Err(AuxiliaryError::InvalidCatalog));
+        assert_eq!(collect_exchange_indexes(&mut scan, 2, true, true), Err(AuxiliaryError::Definitions));
+        assert_eq!(scan.retained, 0);
+        scan.local_available = true;
+        assert_eq!(collect_exchange_indexes(&mut scan, 2, true, true), Ok(vec![11]));
+        assert_eq!(scan.retained, 3);
+
+        let mut visited = Vec::new();
+        let result = invalidate_exchange_indexes(&[11, 21], &[31, 41], |incoming, id| {
+            visited.push((incoming, id));
+            if id == 31 { Err(id) } else { Ok(()) }
+        });
+        assert_eq!(result, Err(31));
+        assert_eq!(visited, [(false, 11), (false, 21), (true, 31)]);
+    }
 
     #[test]
     fn exchange_metadata_orders_history_and_auxiliary_write_protection() {

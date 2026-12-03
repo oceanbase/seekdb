@@ -1460,8 +1460,19 @@ mod ffi {
     enum ExchangeAuxiliaryKind { LocalIndex, LobMeta, LobPiece, Other }
     struct ExchangeAuxiliaryMember { code: i32, kind: ExchangeAuxiliaryKind }
     struct ExchangeAuxiliaryName<'a> { code: i32, name: &'a [u8] }
-    enum ExchangeAuxiliaryStatus { Mapped, InvalidKind, Definitions, Allocation }
+    enum ExchangeAuxiliaryStatus { Mapped, InvalidKind, InvalidCatalog, Definitions, Allocation }
     struct ExchangeAuxiliaryResult { code: i32, status: ExchangeAuxiliaryStatus }
+    struct ExchangeAuxiliaryStorage {
+        code: i32,
+        table_id: u64,
+        index: bool,
+        lob: bool,
+        local_storage: bool,
+        global_storage: bool,
+        available: bool,
+    }
+    struct ExchangeAuxiliaryScanResult { result: ExchangeAuxiliaryResult, global_indexes: Vec<u64> }
+    struct ExchangeGlobalIndexes { base: Vec<u64>, incoming: Vec<u64> }
     enum ExchangeAuxiliaryTabletLayout { Table, Partition, Subpartition }
     enum ExchangeAuxiliaryTabletStatus { Collected, InvalidSource, MissingPartition, DifferentPartition }
     struct ExchangeAuxiliaryTabletResult { code: i32, status: ExchangeAuxiliaryTabletStatus }
@@ -3901,6 +3912,18 @@ mod ffi {
         type ExchangeTabletCatalog;
         type ExchangeCompatibilityCatalog;
         type ExchangeAuxiliaryCatalog;
+        type ExchangeAuxiliaryScan;
+        type ExchangeGlobalIndexWriter;
+        fn read_exchange_index_storage(
+            catalog: Pin<&mut ExchangeAuxiliaryScan>, slot: usize,
+        ) -> ExchangeAuxiliaryStorage;
+        fn read_exchange_lob_storage(
+            catalog: Pin<&mut ExchangeAuxiliaryScan>, meta: bool,
+        ) -> ExchangeAuxiliaryStorage;
+        fn retain_exchange_auxiliary(catalog: Pin<&mut ExchangeAuxiliaryScan>) -> i32;
+        fn invalidate_exchange_global_index(
+            writer: Pin<&mut ExchangeGlobalIndexWriter>, incoming: bool, table_id: u64,
+        ) -> i32;
         type ExchangeAuxiliaryTabletCatalog;
         type ExchangeMetadataWriter;
         fn exchange_metadata_schemas_valid(writer: &ExchangeMetadataWriter) -> bool;
@@ -4913,6 +4936,12 @@ mod ffi {
         fn map_exchange_auxiliary_tables(
             catalog: Pin<&mut ExchangeAuxiliaryCatalog>, base_count: usize, incoming_count: usize,
         ) -> ExchangeAuxiliaryResult;
+        fn collect_exchange_auxiliary(
+            catalog: Pin<&mut ExchangeAuxiliaryScan>, index_count: usize, has_lob_meta: bool, has_lob_piece: bool,
+        ) -> ExchangeAuxiliaryScanResult;
+        fn invalidate_exchange_global_indexes(
+            writer: Pin<&mut ExchangeGlobalIndexWriter>, plan: &ExchangeGlobalIndexes,
+        ) -> i32;
         fn collect_exchange_auxiliary_tablets(
             catalog: Pin<&mut ExchangeAuxiliaryTabletCatalog>, base: ExchangeAuxiliaryTabletLayout,
             incoming: ExchangeAuxiliaryTabletLayout, count: usize,
@@ -11019,21 +11048,77 @@ impl crate::partition_exchange::AuxiliaryCatalog for ExchangeAuxiliaryWire<'_> {
     }
 }
 
-fn map_exchange_auxiliary_tables(
-    catalog: Pin<&mut ffi::ExchangeAuxiliaryCatalog>, base_count: usize, incoming_count: usize,
+fn exchange_auxiliary_result(
+    result: Result<(), crate::partition_exchange::AuxiliaryError<i32>>,
 ) -> ffi::ExchangeAuxiliaryResult {
-    use crate::partition_exchange::{AuxiliaryError, map_auxiliary_tables};
+    use crate::partition_exchange::AuxiliaryError;
     use ffi::ExchangeAuxiliaryStatus as Status;
-    let (code, status) = match map_auxiliary_tables(
-        &mut ExchangeAuxiliaryWire(catalog), base_count, incoming_count,
-    ) {
+    let (code, status) = match result {
         Ok(()) => (0, Status::Mapped),
         Err(AuxiliaryError::Catalog(code)) => (code, Status::Mapped),
         Err(AuxiliaryError::InvalidKind) => (0, Status::InvalidKind),
+        Err(AuxiliaryError::InvalidCatalog) => (0, Status::InvalidCatalog),
         Err(AuxiliaryError::Definitions) => (0, Status::Definitions),
         Err(AuxiliaryError::Allocation) => (0, Status::Allocation),
     };
     ffi::ExchangeAuxiliaryResult { code, status }
+}
+
+fn map_exchange_auxiliary_tables(
+    catalog: Pin<&mut ffi::ExchangeAuxiliaryCatalog>, base_count: usize, incoming_count: usize,
+) -> ffi::ExchangeAuxiliaryResult {
+    exchange_auxiliary_result(crate::partition_exchange::map_auxiliary_tables(
+        &mut ExchangeAuxiliaryWire(catalog), base_count, incoming_count,
+    ))
+}
+
+struct ExchangeAuxiliaryScanWire<'a>(Pin<&'a mut ffi::ExchangeAuxiliaryScan>);
+
+fn exchange_auxiliary_storage(fact: ffi::ExchangeAuxiliaryStorage)
+    -> Result<crate::partition_exchange::AuxiliaryStorage, i32>
+{
+    service_result(fact.code)?;
+    Ok(crate::partition_exchange::AuxiliaryStorage {
+        table_id: fact.table_id, index: fact.index, lob: fact.lob, local_storage: fact.local_storage,
+        global_storage: fact.global_storage, available: fact.available,
+    })
+}
+
+impl crate::partition_exchange::AuxiliaryScan for ExchangeAuxiliaryScanWire<'_> {
+    type Error = i32;
+
+    fn read_index(&mut self, slot: usize) -> Result<crate::partition_exchange::AuxiliaryStorage, i32> {
+        exchange_auxiliary_storage(ffi::read_exchange_index_storage(self.0.as_mut(), slot))
+    }
+
+    fn read_lob(&mut self, meta: bool) -> Result<crate::partition_exchange::AuxiliaryStorage, i32> {
+        exchange_auxiliary_storage(ffi::read_exchange_lob_storage(self.0.as_mut(), meta))
+    }
+
+    fn retain(&mut self) -> Result<(), i32> {
+        service_result(ffi::retain_exchange_auxiliary(self.0.as_mut()))
+    }
+}
+
+fn collect_exchange_auxiliary(
+    catalog: Pin<&mut ffi::ExchangeAuxiliaryScan>, index_count: usize, has_lob_meta: bool, has_lob_piece: bool,
+) -> ffi::ExchangeAuxiliaryScanResult {
+    use crate::partition_exchange::collect_exchange_indexes;
+    let (result, global_indexes) = match collect_exchange_indexes(
+        &mut ExchangeAuxiliaryScanWire(catalog), index_count, has_lob_meta, has_lob_piece,
+    ) {
+        Ok(global_indexes) => (Ok(()), global_indexes),
+        Err(error) => (Err(error), Vec::new()),
+    };
+    ffi::ExchangeAuxiliaryScanResult { result: exchange_auxiliary_result(result), global_indexes }
+}
+
+fn invalidate_exchange_global_indexes(
+    mut writer: Pin<&mut ffi::ExchangeGlobalIndexWriter>, plan: &ffi::ExchangeGlobalIndexes,
+) -> i32 {
+    crate::partition_exchange::invalidate_exchange_indexes(&plan.base, &plan.incoming, |incoming, table_id| {
+        service_result(ffi::invalidate_exchange_global_index(writer.as_mut(), incoming, table_id))
+    }).err().unwrap_or(0)
 }
 
 struct ExchangeAuxiliaryTabletWire<'a>(Pin<&'a mut ffi::ExchangeAuxiliaryTabletCatalog>);

@@ -1217,4 +1217,60 @@ a	b	c	LENGTH(body)	MD5(body)
 SELECT a,b,c,LENGTH(body),MD5(body) FROM pax_swap FORCE INDEX(ic) WHERE c IN(3,6) ORDER BY a;
 a	b	c	LENGTH(body)	MD5(body)
 1	2	3	19000	006bb2ecb497c40d06f234653a28fbb8
+CREATE TABLE gx_base(a INT PRIMARY KEY,b INT,c INT,KEY lb(b)) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(10),PARTITION p1 VALUES LESS THAN(MAXVALUE));
+CREATE TABLE gx_swap(a INT PRIMARY KEY,b INT,c INT,KEY lb(b));
+CREATE TABLE gx_wrong(a INT PRIMARY KEY,b INT,c INT,KEY lx(b));
+CREATE INDEX gb1 ON gx_base(c) GLOBAL PARTITION BY HASH(c) PARTITIONS 2;
+CREATE INDEX gb2 ON gx_base(b,c) GLOBAL PARTITION BY HASH(b) PARTITIONS 2;
+CREATE INDEX gs1 ON gx_swap(c) GLOBAL PARTITION BY HASH(c) PARTITIONS 2;
+CREATE INDEX gs2 ON gx_swap(b,c) GLOBAL PARTITION BY HASH(b) PARTITIONS 2;
+CREATE INDEX gw1 ON gx_wrong(c) GLOBAL PARTITION BY HASH(c) PARTITIONS 2;
+CREATE INDEX gw2 ON gx_wrong(b,c) GLOBAL PARTITION BY HASH(b) PARTITIONS 2;
+INSERT INTO gx_base VALUES(1,11,111),(11,110,1100);
+INSERT INTO gx_swap VALUES(2,22,222);
+INSERT INTO gx_wrong VALUES(3,33,333);
+SELECT D.table_name,SUBSTRING_INDEX(I.table_name,'_',-1) AS index_name,I.index_type,I.index_status FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id WHERE D.table_name IN ('gx_base','gx_swap','gx_wrong') ORDER BY 1,2;
+table_name	index_name	index_type	index_status
+gx_base	gb1	3	2
+gx_base	gb2	3	2
+gx_base	lb	1	2
+gx_swap	gs1	3	2
+gx_swap	gs2	3	2
+gx_swap	lb	1	2
+gx_wrong	gw1	3	2
+gx_wrong	gw2	3	2
+gx_wrong	lx	1	2
+ALTER TABLE gx_base EXCHANGE PARTITION p0 WITH TABLE gx_wrong WITHOUT VALIDATION;
+ERROR HY000: Tables have different definitions
+SELECT D.table_name,SUBSTRING_INDEX(I.table_name,'_',-1) AS index_name,I.index_type,I.index_status FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id WHERE D.table_name IN ('gx_base','gx_swap','gx_wrong') ORDER BY 1,2;
+table_name	index_name	index_type	index_status
+gx_base	gb1	3	2
+gx_base	gb2	3	2
+gx_base	lb	1	2
+gx_swap	gs1	3	2
+gx_swap	gs2	3	2
+gx_swap	lb	1	2
+gx_wrong	gw1	3	2
+gx_wrong	gw2	3	2
+gx_wrong	lx	1	2
+ALTER TABLE gx_base EXCHANGE PARTITION p0 WITH TABLE gx_swap WITHOUT VALIDATION;
+SELECT D.table_name,SUBSTRING_INDEX(I.table_name,'_',-1) AS index_name,I.index_type,I.index_status FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id WHERE D.table_name IN ('gx_base','gx_swap','gx_wrong') ORDER BY 1,2;
+table_name	index_name	index_type	index_status
+gx_base	gb1	3	7
+gx_base	gb2	3	7
+gx_base	lb	1	2
+gx_swap	gs1	3	7
+gx_swap	gs2	3	7
+gx_swap	lb	1	2
+gx_wrong	gw1	3	2
+gx_wrong	gw2	3	2
+gx_wrong	lx	1	2
+SELECT a,b,c FROM gx_base FORCE INDEX(lb) WHERE b IN(11,22,110) ORDER BY a;
+a	b	c
+2	22	222
+11	110	1100
+SELECT a,b,c FROM gx_swap FORCE INDEX(lb) WHERE b IN(11,22) ORDER BY a;
+a	b	c
+1	11	111
+DROP TABLE gx_base, gx_swap, gx_wrong;
 DROP DATABASE ddl_partition_binding;

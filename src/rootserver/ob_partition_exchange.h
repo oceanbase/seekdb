@@ -29,6 +29,7 @@ namespace sql::command
 {
 struct ExchangeCompatibilityCatalog;
 struct ExchangeAuxiliaryCatalog;
+struct ExchangeGlobalIndexes;
 struct ExchangeAuxiliaryTabletCatalog;
 struct ExchangeMetadataWriter;
 }
@@ -126,7 +127,8 @@ protected:
                              ObSchemaGetterGuard &schema_guard,
                              const ObPartitionExchangeType &part_exchange_type,
                              const common::ObIArray<common::ObTabletID> &base_tablet_ids,
-                             const common::ObIArray<common::ObTabletID> &inc_tablet_ids);
+                             const common::ObIArray<common::ObTabletID> &inc_tablet_ids,
+      const sql::command::ExchangeGlobalIndexes &global_indexes);
   int lock_exchange_data_table_and_partitions_(const ObTableSchema &partitioned_table_schema,
                                                const ObTableSchema &non_partitioned_table_schema,
                                                const common::ObIArray<common::ObTabletID> &tablet_ids,
@@ -144,11 +146,6 @@ protected:
   int check_table_rowkey_infos_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema);
   int compare_two_rowkey_info_(const common::ObRowkeyInfo &l_rowkey_info, const common::ObRowkeyInfo &r_rowkey_info, bool &is_equal);
   int compare_default_value_(ObObj &l_value, ObObj &r_value, bool &is_equal);
-  int set_global_storage_index_unusable_(const ObTableSchema &partitioned_data_table_schema,
-                                         const ObTableSchema &non_partitioned_data_table_schema,
-                                         ObDDLOperator &ddl_operator,
-                                         ObDDLSQLTransaction &trans,
-                                         ObSchemaGetterGuard &schema_guard);
   int exchange_partition_map_relationship_(const ObTableSchema &base_table_schema,
                                            const ObTableSchema &inc_table_schema,
                                            const ObIArray<common::ObTabletID> &base_tablet_ids,
@@ -164,11 +161,6 @@ protected:
                                       const uint64_t exchange_data_table_id,
                                       int64_t &new_schema_version,
                                       ObDDLSQLTransaction &trans);
-  int get_local_storage_index_and_lob_table_schemas_(const ObTableSchema &table_schema,
-                                                     ObIArray<const ObTableSchema*> &table_schemas,
-                                                     ObIArray<uint64_t> &unused_index_ids,
-                                                     ObSchemaGetterGuard &schema_guard);
-  int check_auxiliary_schema_conditions_(const ObTableSchema *table_schema);
   int compare_column_extended_type_info_(const common::ObIArray<common::ObString> &l_extended_type_info, 
                                          const common::ObIArray<common::ObString> &r_extended_type_info,
                                          bool &is_equal);
@@ -176,13 +168,8 @@ protected:
   // generate corresponding auxiliary table mapping that need to exchange partitions
   int generate_auxiliary_table_mapping_(const ObTableSchema &base_data_table_schema,
                                         const ObTableSchema &inc_data_table_schema,
-                                        ObSchemaGetterGuard &schema_guard);
-  int update_index_status_(const uint64_t table_id,
-                           const share::schema::ObIndexStatus status,
-                           const bool in_offline_ddl_white_list,
-                           ObDDLOperator &ddl_operator,
-                           ObDDLSQLTransaction &trans,
-                           ObSchemaGetterGuard &schema_guard);
+                                        ObSchemaGetterGuard &schema_guard,
+      sql::command::ExchangeGlobalIndexes &global_indexes);
   // Register MDS for read and write defense verification after single table ddl
   int build_single_table_rw_defensive_(const ObIArray<common::ObTabletID> &tablet_ids,
                                        const int64_t schema_version,
@@ -200,7 +187,8 @@ protected:
 protected:
   int inner_init(const ObTableSchema &base_table_schema,
                  const ObTableSchema &inc_table_schema,
-                 ObSchemaGetterGuard &schema_guard);
+                 ObSchemaGetterGuard &schema_guard,
+      sql::command::ExchangeGlobalIndexes &global_indexes);
   int exchange_data_table_partitions(const ObTableSchema &base_table_schema,
                                      const ObTableSchema &inc_table_schema,
                                      const ObIArray<ObTabletID> &base_tablet_ids,
@@ -273,8 +261,6 @@ protected:
 private:
   common::hash::ObHashMap<uint64_t, uint64_t> used_pt_nt_id_map_;
   common::hash::ObHashMap<uint64_t, ObArray<ObTabletID>> used_table_to_tablet_ids_map_;
-  common::ObSArray<uint64_t> unused_pt_index_id_;
-  common::ObSArray<uint64_t> unused_nt_index_id_;
   bool is_part_id_exchanged_;
   bool is_inited_;
 private:
