@@ -110,6 +110,7 @@ mod ffi {
         UnknownTarget,
         UnknownSource,
         UnknownSystemVariable,
+        AmbiguousPackageCall,
         PositionalAfterNamed,
         RestrictedAutocommit,
         ReturnOutsideFunction,
@@ -204,6 +205,7 @@ mod ffi {
     }
 
     struct ProcedureSignature {
+        name: Vec<u8>,
         id: u64,
         version: i64,
         package_id: u64,
@@ -1377,7 +1379,7 @@ fn compile_body(
                 },
                 _ => return None,
             };
-            Some(ProcedureSignature { target, parameters })
+            Some(ProcedureSignature { name: signature.name, target, parameters })
         }).collect::<Option<Vec<_>>>();
         match candidates {
             Some(mut candidates) if candidates.len() == 1 => {
@@ -1678,6 +1680,11 @@ fn compile_body(
             result.name = name;
             result.error_offset = offset;
             BodyStatus::UnknownSystemVariable
+        }
+        Err(CompileError::AmbiguousPackageCall { name, offset }) => {
+            result.name = name;
+            result.error_offset = offset;
+            BodyStatus::AmbiguousPackageCall
         }
         Err(CompileError::PositionalAfterNamed { offset }) => {
             result.error_offset = offset;

@@ -116,6 +116,7 @@ pub enum CompileError {
     UnknownTarget(Vec<u8>),
     UnknownSource(Vec<u8>),
     UnknownSystemVariable { name: Vec<u8>, offset: usize },
+    AmbiguousPackageCall { name: Vec<u8>, offset: usize },
     PositionalAfterNamed { offset: usize },
     RestrictedAutocommit,
     ReturnOutsideFunction,
@@ -217,8 +218,49 @@ pub enum ProcedureLookup {
 }
 
 pub struct ProcedureSignature {
+    pub name: Vec<u8>,
     pub target: ProcedureTarget,
     pub parameters: Vec<ProcedureParameter>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CallNumberClass {
+    Decimal,
+    Float,
+    Double,
+    Signed,
+    Unsigned,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum OverloadMatch {
+    SameClasses,
+    NumericConversion,
+    CharacterConversion,
+}
+
+impl CallNumberClass {
+    fn of(ty: SqlType) -> Option<Self> {
+        match ty {
+            SqlType::Decimal(_) => Some(Self::Decimal),
+            SqlType::Floating(ty) => Some(match ty.width {
+                FloatingWidth::Single => Self::Float,
+                FloatingWidth::Double => Self::Double,
+            }),
+            SqlType::Integer(IntegerType::Signed(_)) => Some(Self::Signed),
+            SqlType::Integer(IntegerType::Unsigned(_)) => Some(Self::Unsigned),
+            _ => None,
+        }
+    }
+
+    fn preference(self) -> u8 {
+        match self {
+            Self::Decimal => 0,
+            Self::Float => 1,
+            Self::Double => 2,
+            Self::Signed | Self::Unsigned => 3,
+        }
+    }
 }
 
 pub enum ProcedureCall {
@@ -3976,37 +4018,64 @@ impl<'a> Binder<'a> {
     }
 
     fn select_package_overload(
+        offset: usize,
         candidates: Vec<ProcedureSignature>,
         arguments: &[CallArgument<'_>],
         actual_types: impl Fn(usize) -> Option<SqlType>,
     ) -> Result<ProcedureSignature, CompileError> {
-        // Match the legacy resolver's preference for one match in the original numeric type classes.
-        // Calls requiring numeric promotion or unknown operand types still use the legacy resolver.
-        let supported = |ty| matches!(ty, SqlType::Integer(_) | SqlType::Decimal(_));
-        if arguments.iter().enumerate().any(|(index, argument)| {
+        let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
             match (&argument.operand, actual_types(index)) {
-                (CallOperand::Scalar(Input::Variable(_)), Some(ty)) => !supported(ty),
-                (CallOperand::Scalar(Input::Integer(_)), Some(SqlType::Integer(_))) => false,
-                _ => true,
+                (CallOperand::Scalar(Input::Variable(_)), Some(SqlType::Char(_) | SqlType::Varchar(_))) => Ok(None),
+                (CallOperand::Scalar(Input::Variable(_) | Input::Integer(_)), Some(ty)) => {
+                    CallNumberClass::of(ty).map(Some).ok_or(CompileError::Unsupported)
+                }
+                _ => Err(CompileError::Unsupported),
             }
-        }) || candidates.iter().any(|candidate| candidate.parameters.iter().any(|formal| !supported(formal.ty))) {
-            return Err(CompileError::Unsupported);
-        }
-        let mut matches = candidates.into_iter().filter(|candidate| {
+        }).collect::<Result<Vec<_>, _>>()?;
+        let mut matches = Vec::new();
+        for candidate in candidates {
+            let classes = candidate.parameters.iter().map(|formal| CallNumberClass::of(formal.ty))
+                .collect::<Option<Vec<_>>>().ok_or(CompileError::Unsupported)?;
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
-                return false;
+                continue;
             };
-            association.into_iter().zip(&candidate.parameters).all(|(actual, formal)| {
-                actual.is_none_or(|index| actual_types(index).is_some_and(|source| {
-                    Self::check_input_type(Some(formal.ty), source).is_ok()
-                }))
-            })
-        });
-        let candidate = matches.next().ok_or(CompileError::Unsupported)?;
-        if matches.next().is_some() {
+            let quality = association.into_iter().zip(&classes).filter_map(|(actual, formal)| {
+                actual.map(|index| match actual_classes[index] {
+                    Some(source) if source == *formal => OverloadMatch::SameClasses,
+                    Some(_) => OverloadMatch::NumericConversion,
+                    None => OverloadMatch::CharacterConversion,
+                })
+            }).max().unwrap_or(OverloadMatch::SameClasses);
+            matches.push((candidate, classes, quality));
+        }
+        let best = matches.iter().map(|(_, _, quality)| *quality).min().ok_or(CompileError::Unsupported)?;
+        let name = std::mem::take(&mut matches[0].0.name);
+        matches.retain(|(_, _, quality)| *quality == best);
+        let ambiguous = || CompileError::AmbiguousPackageCall { name, offset };
+        if matches.len() == 1 {
+            return Ok(matches.swap_remove(0).0);
+        }
+        if best == OverloadMatch::SameClasses {
+            return Err(ambiguous());
+        }
+        let arity = matches[0].1.len();
+        if matches.iter().any(|(_, classes, _)| classes.len() != arity) {
             return Err(CompileError::Unsupported);
         }
-        Ok(candidate)
+        let mut winner = None;
+        for index in 0..arity {
+            let first_class = matches[0].1[index];
+            if matches.iter().all(|(_, classes, _)| classes[index] == first_class) {
+                continue;
+            }
+            let preferred = matches.iter().enumerate().min_by_key(|(_, (_, classes, _))| classes[index].preference())
+                .map(|(candidate, _)| candidate).expect("overload candidates");
+            if winner.is_some_and(|prev| prev != preferred) {
+                return Err(ambiguous());
+            }
+            winner = Some(preferred);
+        }
+        winner.map(|index| matches.swap_remove(index).0).ok_or_else(ambiguous)
     }
 
     fn bind_call(&mut self, statement: &'a Node, arguments: &[CallArgument<'a>]) -> Result<(), CompileError> {
@@ -4037,9 +4106,10 @@ impl<'a> Binder<'a> {
             }
         })
             .collect::<Result<Vec<_>, _>>()?;
+        let selected_overload = matches!(lookup, ProcedureLookup::Overloads(_));
         let lookup = match lookup {
             ProcedureLookup::Overloads(candidates) => {
-                let selected = Self::select_package_overload(candidates, arguments, |index| {
+                let selected = Self::select_package_overload(statement.span().start, candidates, arguments, |index| {
                     let (ty, package_variable) = actuals[index];
                     if package_variable.is_none() { ty } else { None }
                 })?;
@@ -4102,7 +4172,7 @@ impl<'a> Binder<'a> {
                                 continue;
                             };
                             let (actual_type, package_variable) = actuals[actual];
-                            if package_call {
+                            if package_call && !selected_overload {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
                                     Self::check_input_type(Some(formal.ty), ty)?;

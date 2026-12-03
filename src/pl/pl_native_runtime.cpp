@@ -1226,6 +1226,9 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
   }
   for (const auto *candidate : candidates) {
     runtime::ProcedureSignature signature{};
+    if (candidates.size() > 1) {
+      signature.name = copy_identifier(candidate->get_name());
+    }
     const auto &parameters = candidate->get_params();
     signature.parameters.reserve(parameters.count());
     for (int64_t idx = 0; idx < parameters.count(); ++idx) {
@@ -1530,7 +1533,8 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
                                            trigger_fields,
                                            result_type, options, context);
   if (compilation.status == BodyStatus::Unsupported
-      || (context.package_body_ != nullptr && compilation.status != BodyStatus::Compiled)) {
+      || (context.package_body_ != nullptr && compilation.status != BodyStatus::Compiled
+          && compilation.status != BodyStatus::AmbiguousPackageCall)) {
     return OB_SUCCESS;
   }
   const ObString name(compilation.name.size(), reinterpret_cast<const char *>(compilation.name.data()));
@@ -1593,6 +1597,12 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
       record_pl_error_location(context.session_, pl_source_location(source, result->error_offset),
                                context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
       return OB_ERR_SYS_VARIABLE_UNKNOWN;
+    case BodyStatus::AmbiguousPackageCall:
+      LOG_USER_ERROR(OB_ERR_FUNC_DUP, name.length(), name.ptr());
+      LOG_TRACE("rejected ambiguous package PL CALL in Rust", "caller", context.ast_.get_name(), "callee", name);
+      record_pl_error_location(context.session_, pl_source_location(source, result->error_offset),
+                               context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
+      return OB_ERR_FUNC_DUP;
     case BodyStatus::PositionalAfterNamed:
       record_pl_error_location(context.session_, pl_source_location(source, result->error_offset),
                                context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
