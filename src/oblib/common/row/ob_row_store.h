@@ -77,7 +77,6 @@ public:
   ObRowStore(
              bool use_compact_row = true);
   ~ObRowStore();
-  void set_ctx_id(const int64_t ctx_id) { ctx_id_ = ctx_id; }
 
   /// set normal block size
   void set_block_size(int64_t block_size = NORMAL_BLOCK_SIZE) { block_size_ = block_size; }
@@ -218,8 +217,6 @@ private:
   int64_t col_count_;
   int64_t last_last_row_size_;  // for rollback & get_last_row
   int64_t last_row_size_;     // for get_last_row, -1 means invalid
-   // the runtime that owns the store
-  int64_t ctx_id_;
   bool is_read_only_;
   bool has_big_block_;
   bool use_compact_row_;
