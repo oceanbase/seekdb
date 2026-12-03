@@ -517,7 +517,8 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
         };
         assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
             procedure: target, output_arguments, ..
-        }) if *target == procedure && output_arguments == &[1, 2]));
+        }) if *target == procedure
+            && output_arguments.iter().map(|arg| (arg.index, arg.trigger_field)).eq([(1, None), (2, None)])));
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
         let Event::Sql(request) = runtime.step(frame, 100).unwrap() else {

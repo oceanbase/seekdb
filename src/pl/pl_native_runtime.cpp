@@ -1580,7 +1580,8 @@ static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString
 }
 
 static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime::ProcedureCall &procedure,
-                                 const NativeOutputs &outputs, const std::vector<NativeBinding> &bindings, NativeCall &call)
+                                 const NativeOutputs &outputs, const std::vector<NativeBinding> &bindings,
+                                 const std::vector<NativeRowField> &row_fields, NativeCall &call)
 {
   int ret = OB_SUCCESS;
   size_t argument_count = bindings.size();
@@ -1590,9 +1591,17 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
   }
   call.expression_input_start_ = argument_count;
   for (size_t index = 0; OB_SUCC(ret) && index < outputs.types_.size(); ++index) {
-    const auto argument = procedure.output_arguments[index];
-    CK (argument < argument_count);
-    OX (call.outputs_.push_back({static_cast<int64_t>(argument), NativeCall::TypedOutput{outputs.types_[index]}}));
+    const auto &argument = procedure.output_arguments[index];
+    CK (argument.index < argument_count);
+    const auto position = static_cast<int64_t>(argument.index);
+    if (argument.trigger_field == SIZE_MAX) {
+      OX (call.outputs_.push_back({position, NativeCall::TypedOutput{outputs.types_[index]}}));
+    } else {
+      CK (argument.trigger_field < row_fields.size());
+      // These Rust-bound fields have scalar types without ENUM or SET labels.
+      OX (call.outputs_.push_back({position,
+          NativeCall::RowOutput{row_fields[argument.trigger_field].type_, OB_INVALID_ID, false}}));
+    }
   }
   for (const auto &variable : procedure.variable_arguments) {
     const ObString name(variable.name.size(), reinterpret_cast<const char *>(variable.name.data()));
@@ -1658,7 +1667,8 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,
-                            ObString *route_sql)
+                            ObString *route_sql,
+                            const std::vector<NativeRowField> &row_fields)
 {
   int ret = OB_SUCCESS;
   if (sql_commands.empty()) {
@@ -1727,7 +1737,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
             share::schema::ObSchemaObjVersion(procedure.id, procedure.version, share::schema::DEPENDENCY_PROCEDURE)));
       }
       if (procedure.state == runtime::CallState::Resolved) {
-        OZ (prepare_resolved_call(context, procedure, outputs, bindings, call));
+        OZ (prepare_resolved_call(context, procedure, outputs, bindings, row_fields, call));
       } else {
         CK (bindings.empty() && outputs.types_.empty());
         call.deferred_error_ = procedure.state == runtime::CallState::Missing
@@ -1944,7 +1954,7 @@ int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &conte
       bound_fields.push_back(bound);
     }
     std::vector<NativeCommand> commands;
-    OZ (prepare_routine_sql(context, compilation->sql_commands, commands, &route_sql));
+    OZ (prepare_routine_sql(context, compilation->sql_commands, commands, &route_sql, bound_fields));
     if (OB_SUCC(ret)) {
       auto *native = OB_NEWx(NativeRoutine, (&context.allocator_), std::move(compilation->program),
           std::move(compilation->outputs), std::move(commands), std::move(bound_fields),

@@ -199,12 +199,17 @@ pub enum ProcedureLookup {
 pub enum ProcedureCall {
     Invoke {
         procedure: ProcedureVersion,
-        output_arguments: Vec<usize>,
+        output_arguments: Vec<OutputArgument>,
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
     },
     Missing,
     WrongArity(ProcedureVersion),
+}
+
+pub struct OutputArgument {
+    pub index: usize,
+    pub trigger_field: Option<usize>,
 }
 
 pub struct ExpressionArgument {
@@ -1390,6 +1395,16 @@ impl TriggerBindings {
 
     fn lookup(&self, row: TriggerRow, name: &[u8]) -> Result<&TriggerBinding, CompileError> {
         self.by_name.get(&(row, name.to_ascii_lowercase())).ok_or(CompileError::Unsupported)
+    }
+
+    fn write(&mut self, row: TriggerRow, name: &[u8]) -> Result<(Binding, usize), CompileError> {
+        let field = self.lookup(row, name)?;
+        if row == TriggerRow::Old || !field.writable {
+            return Err(CompileError::Unsupported);
+        }
+        let (target, index) = (field.local, field.field_index);
+        self.fields[index].written = true;
+        Ok((target, index))
     }
 }
 
@@ -3663,12 +3678,7 @@ impl<'a> Binder<'a> {
                                 self.bind_setting(name, scope, value.as_ref())?;
                             }
                             Assignment::TriggerField { row, name, value } => {
-                                let field = self.trigger.lookup(row, name)?;
-                                if row == TriggerRow::Old || !field.writable {
-                                    return Err(CompileError::Unsupported);
-                                }
-                                let (target, field_index) = (field.local, field.field_index);
-                                self.trigger.fields[field_index].written = true;
+                                let (target, _) = self.trigger.write(row, name)?;
                                 self.assign_value(target, &value)?;
                             }
                         }
@@ -3938,13 +3948,17 @@ impl<'a> Binder<'a> {
                                 }
                             };
                             if formal.mode != ProcedureMode::In {
-                                let Input::Variable(name) = argument else {
-                                    return Err(CompileError::Unsupported);
+                                let (target, trigger_field) = match argument {
+                                    Input::Variable(name) => (self.lookup(name).ok_or(CompileError::InvalidProgram)?, None),
+                                    Input::TriggerField(row, name) => {
+                                        let (field, index) = self.trigger.write(*row, name)?;
+                                        (field, Some(index))
+                                    }
+                                    _ => return Err(CompileError::Unsupported),
                                 };
-                                let local = self.lookup(name).ok_or(CompileError::InvalidProgram)?;
-                                output_arguments.push(index);
-                                destinations.push(local.slot);
-                                outputs.push(local.ty);
+                                output_arguments.push(OutputArgument { index, trigger_field });
+                                destinations.push(target.slot);
+                                outputs.push(target.ty);
                             }
                             if formal.mode == ProcedureMode::Out {
                                 inputs.push(formal.ty);

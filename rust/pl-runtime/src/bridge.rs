@@ -199,9 +199,14 @@ mod ffi {
         state: CallState,
         id: u64,
         version: i64,
-        output_arguments: Vec<usize>,
+        output_arguments: Vec<OutputArgument>,
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
+    }
+
+    struct OutputArgument {
+        index: usize,
+        trigger_field: usize,
     }
 
     struct ExpressionArgument {
@@ -1427,7 +1432,10 @@ fn compile_body(
                                 call.state = ffi::CallState::Resolved;
                                 call.id = procedure.id;
                                 call.version = procedure.version;
-                                call.output_arguments = output_arguments;
+                                call.output_arguments = output_arguments.into_iter().map(|argument| ffi::OutputArgument {
+                                    index: argument.index,
+                                    trigger_field: argument.trigger_field.unwrap_or(usize::MAX),
+                                }).collect();
                                 call.expression_arguments = expression_arguments.into_iter().map(|argument| ffi::ExpressionArgument {
                                     index: argument.index,
                                     sql: argument.sql,

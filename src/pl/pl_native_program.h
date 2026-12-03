@@ -238,7 +238,8 @@ int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &conte
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,
-                            common::ObString *route_sql = nullptr);
+                            common::ObString *route_sql = nullptr,
+                            const std::vector<NativeRowField> &row_fields = {});
 bool is_native_trigger_body(const ObPLFunction &function);
 
 inline bool is_host_record_argument(const ObPLFunction &function, int64_t slot)
