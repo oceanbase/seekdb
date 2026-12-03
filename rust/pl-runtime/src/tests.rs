@@ -614,6 +614,51 @@ fn package_call_forwards_a_record_parameter_by_its_own_slot() {
 }
 
 #[test]
+fn package_overload_prefers_the_declared_record_type_to_a_structural_cast() {
+    use crate::compiler::{
+        compile_routine, CommandKind, CompileError, PackageScope, ProcedureCall, ProcedureLookup,
+        ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureSignature, ProcedureTarget, RecordParameter,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    let source = b"CALL choose_row(incoming=>actual)";
+    let syntax = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+        .unwrap();
+    let records = [RecordParameter { position: 0, name: b"actual", table_id: 31 }];
+    for (formal_types, expected) in [([97, 31], Some(31)), ([17, 97], Some(97)), ([97, 101], None)] {
+        let lookup = |_: &sql_parser::Node| {
+            ProcedureLookup::Overloads(formal_types.into_iter().map(|table_id| ProcedureSignature {
+                name: b"choose_row".to_vec(),
+                target: ProcedureTarget::PackageMember { slot: table_id },
+                parameters: vec![ProcedureParameter {
+                    name: b"incoming".to_vec(), mode: ProcedureMode::In, defaulted: false,
+                    ty: ProcedureParameterType::Record { table_id, accepts_old: false, accepts_new: false },
+                }],
+            }).collect())
+        };
+        let options = CompileOptions {
+            procedure_lookup: &lookup,
+            package_scope: Some(PackageScope {
+                name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| false,
+            }),
+            record_parameters: &records,
+            record_types_compatible: &|from, to| from == 31 && matches!(to, 97 | 101),
+            ..COMPILE_OPTIONS
+        };
+        let compiled = compile_routine(syntax.root(), source, &[], None, options);
+        if let Some(expected) = expected {
+            let body = compiled.unwrap().unwrap();
+            let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
+            assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+                procedure: ProcedureTarget::PackageMember { slot }, ..
+            }) if *slot == expected));
+        } else {
+            assert!(matches!(compiled, Err(CompileError::AmbiguousPackageCall { .. })));
+        }
+    }
+}
+
+#[test]
 fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,

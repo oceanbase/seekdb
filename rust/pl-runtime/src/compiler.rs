@@ -256,6 +256,7 @@ enum CallTypeClass {
     CalendarDateTime,
     Time,
     Year,
+    Record,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -263,6 +264,11 @@ enum OverloadMatch {
     SameClasses,
     NumericConversion,
     ImplicitCast,
+}
+
+enum OverloadOperand<'a> {
+    Scalar(SqlType, CallTypeClass),
+    Record(&'a RecordParameter<'a>),
 }
 
 impl CallTypeClass {
@@ -4270,16 +4276,32 @@ impl<'a> Binder<'a> {
         .ok_or(CompileError::Unsupported)
     }
 
+    fn record_match(&self, source: u64, target: u64) -> Option<OverloadMatch> {
+        if source == target {
+            Some(OverloadMatch::SameClasses)
+        } else if (self.options.record_types_compatible)(source, target) {
+            Some(OverloadMatch::ImplicitCast)
+        } else {
+            None
+        }
+    }
+
     fn select_package_overload(
         &self,
         offset: usize,
         candidates: Vec<ProcedureSignature>,
         arguments: &[CallArgument<'_>],
+        records: &[Option<RecordOperand<'_>>],
         actual_types: impl Fn(usize) -> Option<SqlType>,
         can_cast: &dyn Fn(SqlType, SqlType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
         let classify = |ty| CallTypeClass::of(ty, self.options.date_representation);
         let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
+            match records[index] {
+                Some(RecordOperand::Parameter(record)) => return Ok(OverloadOperand::Record(record)),
+                Some(RecordOperand::Trigger(_)) => return Err(CompileError::Unsupported),
+                None => {}
+            }
             let ty = actual_types(index).ok_or(CompileError::Unsupported)?;
             let CallOperand::Scalar(input) = &argument.operand else {
                 return Err(CompileError::Unsupported);
@@ -4293,23 +4315,30 @@ impl<'a> Binder<'a> {
                     if self.contains_temporal_text_cast(input)? => {}
                 _ => return Err(CompileError::Unsupported),
             }
-            Ok((ty, classify(ty)))
+            Ok(OverloadOperand::Scalar(ty, classify(ty)))
         }).collect::<Result<Vec<_>, _>>()?;
         let mut matches = Vec::new();
         for candidate in candidates {
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
                 continue;
             };
-            let types = candidate.parameters.iter().map(|formal| match formal.ty {
-                ProcedureParameterType::Scalar(ty) => Ok(ty),
-                _ => Err(CompileError::Unsupported),
-            }).collect::<Result<Vec<_>, _>>()?;
-            let classes = types.iter().copied().map(classify).collect::<Vec<_>>();
-            let Some(quality) = association.into_iter().zip(types.into_iter().zip(classes.iter().copied()))
-                .filter_map(|(actual, formal)| actual.map(|index| (actual_classes[index], formal)))
-                .try_fold(OverloadMatch::SameClasses, |rank, ((source, source_class), (target, target_class))| {
-                    let quality = source_class.match_quality(target_class);
-                    (quality == OverloadMatch::SameClasses || can_cast(source, target)).then(|| rank.max(quality))
+            let classes = candidate.parameters.iter().map(|formal| match formal.ty {
+                ProcedureParameterType::Scalar(ty) => classify(ty),
+                ProcedureParameterType::Record { .. } => CallTypeClass::Record,
+            }).collect::<Vec<_>>();
+            let Some(quality) = association.into_iter().zip(candidate.parameters.iter().zip(&classes))
+                .filter_map(|(actual, formal)| actual.map(|index| (&actual_classes[index], formal)))
+                .try_fold(OverloadMatch::SameClasses, |rank, (actual, (formal, target_class))| {
+                    match (actual, formal.ty) {
+                        (OverloadOperand::Scalar(source, source_class), ProcedureParameterType::Scalar(target)) => {
+                            let quality = source_class.match_quality(*target_class);
+                            (quality == OverloadMatch::SameClasses || can_cast(*source, target)).then(|| rank.max(quality))
+                        }
+                        (OverloadOperand::Record(source), ProcedureParameterType::Record { table_id, .. })
+                            if formal.mode == ProcedureMode::In =>
+                            self.record_match(source.table_id, table_id).map(|quality| rank.max(quality)),
+                        _ => None,
+                    }
                 }) else {
                 continue;
             };
@@ -4413,7 +4442,7 @@ impl<'a> Binder<'a> {
                     if package_variable.is_some_and(|variable| variable.decimal_int) { None } else { ty }
                 };
                 let selected = self.select_package_overload(
-                    statement.span().start, candidates, arguments, actual_type, scope.can_cast,
+                    statement.span().start, candidates, arguments, &record_operands, actual_type, scope.can_cast,
                 )?;
                 ProcedureLookup::Found { procedure: selected.target, parameters: selected.parameters }
             }
@@ -4490,8 +4519,7 @@ impl<'a> Binder<'a> {
                                             Some(RecordOperand::Trigger(TriggerRow::New))) => 1,
                                         (ProcedureParameterType::Record { table_id, .. },
                                             Some(RecordOperand::Parameter(source)))
-                                            if table_id == source.table_id
-                                                || (self.options.record_types_compatible)(source.table_id, table_id) =>
+                                            if self.record_match(source.table_id, table_id).is_some() =>
                                             source.position,
                                         _ => return Err(CompileError::Unsupported),
                                     };

@@ -1265,7 +1265,7 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
           || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
         return result;
       }
-      const uint64_t record_table_id = candidates.size() == 1 ? package_record_parameter_table(*parameter) : 0;
+      const uint64_t record_table_id = package_record_parameter_table(*parameter);
       const auto *data_type = parameter->get_type().get_data_type();
       if (record_table_id == 0 && data_type == nullptr) {
         return result;
