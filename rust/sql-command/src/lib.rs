@@ -24,6 +24,7 @@ mod column_attributes;
 mod generated_column;
 mod scalar_table_option;
 mod row_width;
+mod alter_category_tasks;
 mod alter_column_admission;
 mod alter_column_dependencies;
 mod alter_column_rewrite;

@@ -1123,6 +1123,9 @@ static AlterTableTaskKind alter_table_task_kind(ObDDLType task)
     case DDL_ADD_PRIMARY_KEY: return AlterTableTaskKind::AddPrimary;
     case DDL_DROP_PRIMARY_KEY: return AlterTableTaskKind::DropPrimary;
     case DDL_ALTER_PRIMARY_KEY: return AlterTableTaskKind::ReplacePrimary;
+    case DDL_CHANGE_COLUMN_NAME: return AlterTableTaskKind::ChangeColumnName;
+    case DDL_CONVERT_TO_CHARACTER: return AlterTableTaskKind::ConvertCharacter;
+    case DDL_ALTER_PARTITION_BY: return AlterTableTaskKind::PartitionBy;
     case DDL_ADD_COLUMN_INSTANT: return AlterTableTaskKind::AddInstant;
     case DDL_COMPOUND_INSTANT: return AlterTableTaskKind::CompoundInstant;
     case DDL_DROP_COLUMN: return AlterTableTaskKind::Drop;
@@ -1149,6 +1152,9 @@ static ObDDLType alter_table_task_type(AlterTableTaskKind task, ObDDLType catalo
     case AlterTableTaskKind::AddPrimary: return DDL_ADD_PRIMARY_KEY;
     case AlterTableTaskKind::DropPrimary: return DDL_DROP_PRIMARY_KEY;
     case AlterTableTaskKind::ReplacePrimary: return DDL_ALTER_PRIMARY_KEY;
+    case AlterTableTaskKind::ChangeColumnName: return DDL_CHANGE_COLUMN_NAME;
+    case AlterTableTaskKind::ConvertCharacter: return DDL_CONVERT_TO_CHARACTER;
+    case AlterTableTaskKind::PartitionBy: return DDL_ALTER_PARTITION_BY;
     case AlterTableTaskKind::AddInstant: return DDL_ADD_COLUMN_INSTANT;
     case AlterTableTaskKind::CompoundInstant: return DDL_COMPOUND_INSTANT;
     case AlterTableTaskKind::Drop: return DDL_DROP_COLUMN;
@@ -1345,9 +1351,10 @@ struct AlterTableTaskReader
 {
   rootserver::ObDDLService &service;
   const schema::ObTableSchema &original;
-  const ObAlterTableArg &argument;
+  ObAlterTableArg &argument;
   schema::ObSchemaGetterGuard &guard;
   ObDDLType catalog_task;
+  ConstraintTaskReader constraints{argument};
 
   ColumnRouteBool building_index()
   {
@@ -1377,6 +1384,100 @@ struct AlterTableTaskReader
     return {ret, found};
   }
 };
+
+AlterTaskConstraints read_alter_task_constraints(const ConstraintTaskReader &reader) noexcept
+{
+  using Action = AlterTaskConstraintAction;
+  const auto &arg = reader.argument;
+  Action action = Action::Unknown;
+  switch (arg.alter_constraint_type_) {
+    case ObAlterTableArg::ADD_CONSTRAINT: action = Action::Add; break;
+    case ObAlterTableArg::ALTER_CONSTRAINT_STATE: action = Action::ChangeState; break;
+    case ObAlterTableArg::DROP_CONSTRAINT: action = Action::Drop; break;
+    default: break;
+  }
+  const auto &schema = arg.alter_table_schema_;
+  return {action, arg.is_only_alter_column(),
+      static_cast<size_t>(schema.get_constraint_count()), static_cast<size_t>(schema.get_column_count())};
+}
+
+AlterTaskConstraint read_alter_task_constraint(const ConstraintTaskReader &reader, size_t slot) noexcept
+{
+  const auto begin = reader.argument.alter_table_schema_.constraint_begin();
+  const auto *constraint = begin == nullptr ? nullptr : begin[slot];
+  if (constraint == nullptr || constraint->get_constraint_type() != schema::CONSTRAINT_TYPE_NOT_NULL) {
+    return {constraint != nullptr, false, 0, false, 0, false};
+  }
+  const auto count = static_cast<size_t>(constraint->get_column_cnt());
+  const uint64_t id = count == 0 ? OB_INVALID_ID : *constraint->cst_col_begin();
+  return {true, true, count, id != OB_INVALID_ID, id, constraint->get_need_validate_data()};
+}
+
+const ConstraintTaskReader &alter_task_constraint_reader(const AlterTableTaskReader &reader) noexcept
+{
+  return reader.constraints;
+}
+
+AlterConstraintColumn read_alter_constraint_column(const AlterTableTaskReader &reader, size_t slot) noexcept
+{
+  const auto begin = reader.argument.alter_table_schema_.column_begin();
+  const auto *requested = begin == nullptr ? nullptr
+      : static_cast<const schema::AlterColumnSchema *>(begin[slot]);
+  if (requested == nullptr) {
+    return {false, false, 0, false, false, false, false};
+  }
+  const auto *original = reader.original.get_column_schema(requested->get_column_id());
+  if (original == nullptr) {
+    return {true, false, 0, false, false, false, false};
+  }
+  return {true, true, original->get_column_id(),
+      original->get_column_name_str() != requested->get_column_name_str(),
+      requested->alter_type_ == schema::OB_DDL_MODIFY_COLUMN,
+      ob_is_decimal_int_tc(original->get_data_type()),
+      ob_is_number_or_decimal_int_tc(requested->get_data_type())};
+}
+
+AlterCharacterEncoding read_alter_character_encoding(const AlterTableTaskReader &reader) noexcept
+{
+  const auto &altered = reader.argument.alter_table_schema_;
+  const auto collation = altered.get_collation_type();
+  return {altered.get_charset_type(), collation != CS_TYPE_INVALID, collation, reader.original.get_collation_type()};
+}
+
+int32_t apply_alter_default_collation(AlterTableTaskReader &reader, int32_t charset) noexcept
+{
+  const auto type = static_cast<ObCharsetType>(charset);
+  const auto collation = ObCharset::get_default_collation(type);
+  reader.argument.alter_table_schema_.set_collation_type(collation);
+  reader.argument.alter_table_schema_.set_charset_type(type);
+  return collation;
+}
+
+bool valid_alter_character_collation(int32_t charset, int32_t collation) noexcept
+{
+  return ObCharset::is_valid_collation(static_cast<ObCharsetType>(charset), static_cast<ObCollationType>(collation));
+}
+
+AlterCharacterColumn read_alter_character_column(const AlterTableTaskReader &reader, size_t slot) noexcept
+{
+  const auto *column = reader.original.column_begin()[slot];
+  return column == nullptr ? AlterCharacterColumn{false, 0, false}
+      : AlterCharacterColumn{true, column->get_column_id(),
+          ObDDLUtil::check_can_convert_character(column->get_meta_type(),
+              column->is_domain_index_column(), column->is_string_lob()) != 0};
+}
+
+bool alter_character_column_in_foreign_key(const AlterTableTaskReader &reader, uint64_t id) noexcept
+{
+  return reader.original.is_column_in_foreign_key(id);
+}
+
+ColumnRouteBool alter_character_column_in_partition_key(const AlterTableTaskReader &reader, uint64_t id) noexcept
+{
+  bool member = false;
+  const int ret = reader.original.is_column_in_partition_key(id, member);
+  return {ret, member};
+}
 
 ColumnRouteBool read_alter_task_has_lob(const AlterTableTaskReader &reader) noexcept
 {
@@ -1440,7 +1541,7 @@ bool read_alter_task_drop_and_add_index_enabled() noexcept
   return config::_enable_drop_and_add_index();
 }
 
-static int apply_alter_table_task(rootserver::ObDDLService &service,
+static int apply_alter_table_task(const AlterTableTaskReader &reader,
     const AlterTableTaskResult &result, ObDDLType &task)
 {
   task = alter_table_task_type(result.task, task);
@@ -1452,6 +1553,22 @@ static int apply_alter_table_task(rootserver::ObDDLService &service,
       return OB_SUCCESS;
     case AlterTableTaskError::Catalog:
       return result.code;
+    case AlterTableTaskError::CollationMismatch: {
+      const auto &altered = reader.argument.alter_table_schema_;
+      const ObString charset = ObString::make_string(ObCharset::charset_name(altered.get_charset_type()));
+      const ObString collation = ObString::make_string(ObCharset::collation_name(altered.get_collation_type()));
+      LOG_USER_ERROR(OB_ERR_COLLATION_MISMATCH, collation.length(), collation.ptr(), charset.length(), charset.ptr());
+      return OB_ERR_COLLATION_MISMATCH;
+    }
+    case AlterTableTaskError::ConflictingConstraint:
+      (void)snprintf(diagnostic, sizeof(diagnostic), "%s and alter constraint in single statement",
+          reader.service.ddl_type_str(task));
+      message = diagnostic;
+      break;
+    case AlterTableTaskError::ForeignKeyEncoding:
+      message = "Alter column charset or collation with foreign key";
+      break;
+    case AlterTableTaskError::ConflictingActions:
     case AlterTableTaskError::LobConflict:
       message = "There are several mutually exclusive DDL in single statement";
       break;
@@ -1464,7 +1581,7 @@ static int apply_alter_table_task(rootserver::ObDDLService &service,
     case AlterTableTaskError::OptionsConflict:
     case AlterTableTaskError::ForeignKeyConflict:
       (void)snprintf(diagnostic, sizeof(diagnostic), "%s and alter %s in single statment",
-          service.ddl_type_str(task), result.error == AlterTableTaskError::OptionsConflict ? "options" : "foreign key");
+          reader.service.ddl_type_str(task), result.error == AlterTableTaskError::OptionsConflict ? "options" : "foreign key");
       message = diagnostic;
       break;
     case AlterTableTaskError::MultivalueCompanion:
@@ -3262,37 +3379,6 @@ int ObDDLService::check_alter_column_is_offline(
   return result.code;
 }
 
-int ObDDLService::check_is_alter_decimal_int_offline(const share::ObDDLType &ddl_type,
-                                                     const ObTableSchema &table_schema,
-                                                     const AlterTableSchema &alter_table_schema,
-                                                     bool &is_alter_decimal_int_offline)
-{
-  int ret = OB_SUCCESS;
-  is_alter_decimal_int_offline = false;
-  if (DDL_MODIFY_COLUMN == ddl_type) {
-    ObTableSchema::const_column_iterator iter = alter_table_schema.column_begin();
-    ObTableSchema::const_column_iterator iter_end = alter_table_schema.column_end();
-    AlterColumnSchema *alter_column_schema = nullptr;
-    for(; OB_SUCC(ret) && iter != iter_end; iter++) {
-      const ObColumnSchemaV2 *col_schema = nullptr;
-      if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*iter))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_DDL_MODIFY_COLUMN != alter_column_schema->alter_type_ ||
-          OB_ISNULL(col_schema = table_schema.get_column_schema(alter_column_schema->get_column_id()))) {
-        is_alter_decimal_int_offline = false;
-        break;
-      } else if (ob_is_decimal_int_tc(col_schema->get_data_type()) &&
-          ob_is_number_or_decimal_int_tc(alter_column_schema->get_data_type())) {
-        is_alter_decimal_int_offline = true;
-      } else {
-        is_alter_decimal_int_offline = false;
-        break;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDDLService::check_alter_unused_column(const ObSchemaOperationType &operation_type,
                                             const ObColumnSchemaV2 *orig_column_schema)
 {
@@ -3513,99 +3599,6 @@ int ObDDLService::check_alter_table_index(const obcall::ObAlterTableArg &alter_t
     const auto result = route_alter_index_tasks(reader, alter_table_task_kind(ddl_type),
         static_cast<size_t>(alter_table_arg.index_arg_list_.size()), columns, orig_table_schema.is_heap_organized_table());
     ret = apply_alter_index_tasks(reader, result, ddl_type, has_drop_and_add_index);
-  }
-  return ret;
-}
-
-int ObDDLService::check_convert_to_character(obcall::ObAlterTableArg &alter_table_arg,
-                                             const ObTableSchema &orig_table_schema,
-                                             ObDDLType &ddl_type)
-{
-  int ret = OB_SUCCESS;
-  // alter table table_name CONVERT TO CHARACTER SET charset_name [COLLATE collation_name]
-  AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  ObCharsetType charset_type = alter_table_schema.get_charset_type();
-  ObCollationType collation_type = alter_table_schema.get_collation_type();
-  if (CS_TYPE_INVALID == collation_type) {
-    // If collation_type is not given, the default collation_type of charset_type is used
-    collation_type = ObCharset::get_default_collation(charset_type);
-    alter_table_schema.set_collation_type(collation_type);
-    alter_table_schema.set_charset_type(charset_type);
-  } else if (!ObCharset::is_valid_collation(charset_type, collation_type)) {
-    ret = OB_ERR_COLLATION_MISMATCH;
-    const char *cs_name = ObCharset::charset_name(charset_type);
-    const char *coll_name = ObCharset::collation_name(collation_type);
-    ObString charset = ObString::make_string(cs_name);
-    ObString collation = ObString::make_string(coll_name);
-    LOG_USER_ERROR(OB_ERR_COLLATION_MISMATCH, collation.length(), collation.ptr(),
-                      charset.length(), charset.ptr());
-  }
-  // This is to do a performance optimization. If the collation_type of the original table is
-  // equivalent to the new collation_type, do nothing
-  if (OB_SUCC(ret) && orig_table_schema.get_collation_type() != collation_type) {
-    if (is_long_running_ddl(ddl_type)) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "There are several mutually exclusive DDL in single statement");
-    } else {
-      bool can_convert = false;
-      bool convert_partition_key = false;
-      ObTableSchema::const_column_iterator tmp_begin = orig_table_schema.column_begin();
-      ObTableSchema::const_column_iterator tmp_end = orig_table_schema.column_end();
-      for (; OB_SUCC(ret) && tmp_begin != tmp_end; tmp_begin++) {
-        ObColumnSchemaV2 *col = (*tmp_begin);
-        if (OB_ISNULL(col)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (ObDDLUtil::check_can_convert_character(col->get_meta_type(), col->is_domain_index_column(), col->is_string_lob())) {
-          if (orig_table_schema.is_column_in_foreign_key(col->get_column_id())) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter column charset or collation with foreign key");
-          } else if (OB_FAIL(orig_table_schema.is_column_in_partition_key(col->get_column_id(),
-                                                                          convert_partition_key))) {
-          }
-        }
-      }
-      // change charset of a partitioned table can lead to repartition, we should handle it seperately.
-      if (convert_partition_key) {
-        if (is_long_running_ddl(ddl_type)) {
-          // override the ret code here is by design.
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "There are several mutually exclusive DDL in single statement");
-        } else {
-          ddl_type = ObDDLType::DDL_ALTER_PARTITION_BY;
-        }
-      } else {
-        ddl_type = ObDDLType::DDL_CONVERT_TO_CHARACTER;
-      }
-    }
-  }
-  return ret;
-}
-
-
-
-int ObDDLService::check_alter_table_partition(const obcall::ObAlterTableArg &alter_table_arg,
-                                              const ObTableSchema &orig_table_schema,
-                                              ObDDLType &ddl_type)
-{
-  int ret = OB_SUCCESS;
-  
-  const ObPartitionLevel part_level = orig_table_schema.get_part_level();
-  if (obcall::ObAlterTableArg::REPARTITION_TABLE == alter_table_arg.alter_part_type_) {
-    {
-      if (is_long_running_ddl(ddl_type)) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "There are several mutually exclusive DDL in single statement");
-      } else {
-        ddl_type = ObDDLType::DDL_ALTER_PARTITION_BY;
-      }
-    }
-  } else {
-    if (is_long_running_ddl(ddl_type)) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "There are several mutually exclusive DDL in single statement");
-    } else {
-      ddl_type = ObDDLType::DDL_NORMAL_TYPE;
-    }
   }
   return ret;
 }
@@ -10814,17 +10807,6 @@ int ObDDLService::check_is_offline_ddl(ObAlterTableArg &alter_table_arg,
                                            schema_guard,
                                            has_drop_and_add_index))) {
     }
-    if (OB_SUCC(ret) && alter_table_arg.is_alter_partitions_
-        && OB_FAIL(check_alter_table_partition(alter_table_arg,
-                                               *orig_table_schema,
-                                               ddl_type))) {
-    }
-    if (OB_SUCC(ret) && alter_table_arg.alter_constraint_type_!= obcall::ObAlterTableArg::CONSTRAINT_NO_OPERATION
-        && OB_FAIL(ObAlterTableConstraintChecker::check_alter_table_constraint(*this, alter_table_arg, *orig_table_schema, ddl_type))) {
-    }
-    if (OB_SUCC(ret) && alter_table_arg.is_convert_to_character_
-        && OB_FAIL(check_convert_to_character(alter_table_arg, *orig_table_schema, ddl_type))) {
-    }
     if (OB_SUCC(ret)) {
       using namespace sql::command;
       const bool decreases_lob = is_dec_table_lob_inrow_threshold(
@@ -10838,6 +10820,11 @@ int ObDDLService::check_is_offline_ddl(ObAlterTableArg &alter_table_arg,
           }
         }
       }
+      AlterTaskPartition partition = AlterTaskPartition::None;
+      if (alter_table_arg.is_alter_partitions_) {
+        partition = alter_table_arg.alter_part_type_ == ObAlterTableArg::REPARTITION_TABLE
+            ? AlterTaskPartition::Repartition : AlterTaskPartition::Edit;
+      }
       const AlterTableTaskFacts facts{
           alter_table_task_kind(alter_table_ddl_type),
           alter_table_arg.foreign_key_arg_list_.count() > 0,
@@ -10845,6 +10832,9 @@ int ObDDLService::check_is_offline_ddl(ObAlterTableArg &alter_table_arg,
           alter_table_arg.is_alter_options_,
           alter_table_arg.is_alter_indexs_,
           alter_table_arg.alter_constraint_type_ != ObAlterTableArg::CONSTRAINT_NO_OPERATION,
+          partition,
+          alter_table_arg.is_convert_to_character_,
+          static_cast<size_t>(orig_table_schema->get_column_count()),
           has_drop_and_add_index,
           alter_table_arg.alter_algorithm_ == ObAlterTableArg::AlterAlgorithm::INSTANT,
           alter_table_arg.ddl_task_type_ == ObDDLTaskType::DELETE_COLUMN_FROM_SCHEMA,
@@ -10853,7 +10843,7 @@ int ObDDLService::check_is_offline_ddl(ObAlterTableArg &alter_table_arg,
           static_cast<size_t>(alter_table_schema.get_column_count())};
       AlterTableTaskReader reader{*this, *orig_table_schema, alter_table_arg, schema_guard, ddl_type};
       const auto result = route_alter_table_task(reader, alter_table_task_kind(ddl_type), facts);
-      ret = apply_alter_table_task(*this, result, ddl_type);
+      ret = apply_alter_table_task(reader, result, ddl_type);
     }
   }
   return ret;

@@ -749,10 +749,6 @@ static int get_runtime_schema_guard_with_version_in_inner_table(share::schema::O
 
   static int set_dbms_job_exec_env(const obcall::ObCreateIndexArg &create_index_arg,
                                    ObTableSchema& vidx_table_schema);
-  int check_is_alter_decimal_int_offline(const share::ObDDLType &ddl_type,
-                                         const share::schema::ObTableSchema &table_schema,
-                                         const AlterTableSchema &alter_table_schema,
-                                         bool &is_alter_decimal_int_off);
   template <typename Func, typename... Args>
   int schema_retry_to_die(Func retry_func, Args&&... args);
   // delete unused columns from inner table or memory.
@@ -1084,12 +1080,6 @@ private:
                                share::schema::ObSchemaGetterGuard &schema_guard,
                                share::ObDDLType &ddl_type,
                                bool &ddl_need_retry_at_executor);
-  int check_alter_table_partition(const obcall::ObAlterTableArg &alter_table_arg,
-                                  const share::schema::ObTableSchema &orig_table_schema,
-                                  share::ObDDLType &ddl_type);
-  int check_convert_to_character(obcall::ObAlterTableArg &alter_table_arg,
-                                 const share::schema::ObTableSchema &orig_table_schema,
-                                 share::ObDDLType &ddl_type);
 
   bool is_dec_table_lob_inrow_threshold(
       const obcall::ObAlterTableArg &alter_table_arg,

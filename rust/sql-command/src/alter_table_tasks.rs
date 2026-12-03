@@ -34,6 +34,9 @@ pub(crate) enum Task {
     AddPrimary,
     DropPrimary,
     ReplacePrimary,
+    PartitionBy,
+    ConvertCharacter,
+    ChangeColumnName,
     Other(Work),
 }
 
@@ -46,7 +49,9 @@ impl Task {
             | Self::Modify
             | Self::AddPrimary
             | Self::DropPrimary
-            | Self::ReplacePrimary => Work::DoubleTable,
+            | Self::ReplacePrimary
+            | Self::PartitionBy
+            | Self::ConvertCharacter => Work::DoubleTable,
             Self::Other(work) => work,
             _ => Work::Metadata,
         }

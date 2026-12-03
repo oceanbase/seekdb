@@ -1735,6 +1735,9 @@ mod ffi {
         AddPrimary,
         DropPrimary,
         ReplacePrimary,
+        PartitionBy,
+        ConvertCharacter,
+        ChangeColumnName,
         OtherMetadata,
         OtherSingleTable,
         OtherDoubleTable,
@@ -1788,10 +1791,78 @@ mod ffi {
         previous_slot: usize,
     }
 
+    enum AlterTaskPartition {
+        None,
+        Edit,
+        Repartition,
+    }
+
+    enum AlterTaskConstraintAction {
+        Add,
+        ChangeState,
+        Drop,
+        Unknown,
+    }
+
+    struct AlterTaskConstraints {
+        action: AlterTaskConstraintAction,
+        only_columns: bool,
+        count: usize,
+        columns: usize,
+    }
+
+    struct AlterTaskConstraint {
+        available: bool,
+        not_null: bool,
+        count: usize,
+        has_existing_column: bool,
+        column: u64,
+        validate: bool,
+    }
+
+    struct AlterConstraintColumn {
+        available: bool,
+        has_original: bool,
+        id: u64,
+        renamed: bool,
+        modify: bool,
+        decimal_int: bool,
+        numeric_target: bool,
+    }
+
+    struct AlterCharacterEncoding {
+        charset: i32,
+        has_collation: bool,
+        collation: i32,
+        original_collation: i32,
+    }
+
+    struct AlterCharacterColumn {
+        available: bool,
+        id: u64,
+        convertible: bool,
+    }
+
+    enum NotNullValidationError {
+        None,
+        InvalidSchema,
+        MixedActions,
+    }
+
+    struct NotNullValidationPlan {
+        on_new_columns: bool,
+        on_existing_columns: bool,
+        error: NotNullValidationError,
+    }
+
     enum AlterTableTaskError {
         None,
         Catalog,
         LobConflict,
+        ConflictingActions,
+        ConflictingConstraint,
+        CollationMismatch,
+        ForeignKeyEncoding,
         InstantDisabled,
         ForceDisabled,
         OptionsConflict,
@@ -1811,6 +1882,9 @@ mod ffi {
         alters_options: bool,
         alters_indexes: bool,
         alters_constraints: bool,
+        partition: AlterTaskPartition,
+        convert: bool,
+        original_column_count: usize,
         drops_and_adds_index: bool,
         instant: bool,
         force: bool,
@@ -5249,7 +5323,18 @@ mod ffi {
         fn prepare_alter_heap_names(reader: Pin<&mut AlterIndexTaskReader>, slot: usize) -> ColumnRouteIndexCount;
         fn compare_alter_heap_names(reader: Pin<&mut AlterIndexTaskReader>, action_slot: usize, index_slot: usize) -> HeapIndexNameMatches;
         fn read_alter_index_column(reader: &AlterIndexTaskReader, slot: usize) -> PrimaryRoutingColumn;
+        type ConstraintTaskReader;
+        fn read_alter_task_constraints(reader: &ConstraintTaskReader) -> AlterTaskConstraints;
+        fn read_alter_task_constraint(reader: &ConstraintTaskReader, slot: usize) -> AlterTaskConstraint;
         type AlterTableTaskReader;
+        fn alter_task_constraint_reader(reader: &AlterTableTaskReader) -> &ConstraintTaskReader;
+        fn read_alter_constraint_column(reader: &AlterTableTaskReader, slot: usize) -> AlterConstraintColumn;
+        fn read_alter_character_encoding(reader: &AlterTableTaskReader) -> AlterCharacterEncoding;
+        fn apply_alter_default_collation(reader: Pin<&mut AlterTableTaskReader>, charset: i32) -> i32;
+        fn valid_alter_character_collation(charset: i32, collation: i32) -> bool;
+        fn read_alter_character_column(reader: &AlterTableTaskReader, slot: usize) -> AlterCharacterColumn;
+        fn alter_character_column_in_foreign_key(reader: &AlterTableTaskReader, id: u64) -> bool;
+        fn alter_character_column_in_partition_key(reader: &AlterTableTaskReader, id: u64) -> ColumnRouteBool;
         fn read_alter_task_has_lob(reader: &AlterTableTaskReader) -> ColumnRouteBool;
         fn check_alter_task_foreign_keys(reader: &AlterTableTaskReader, task: AlterTableTaskKind) -> i32;
         fn read_alter_task_unused_columns(reader: &AlterTableTaskReader) -> ColumnRouteBool;
@@ -6001,6 +6086,7 @@ mod ffi {
             reader: Pin<&mut AlterIndexTaskReader>, task: AlterTableTaskKind,
             actions: usize, columns: usize, heap: bool,
         ) -> AlterIndexTaskResult;
+        fn plan_alter_not_null_validation(reader: &ConstraintTaskReader) -> NotNullValidationPlan;
         fn route_alter_table_task(
             reader: Pin<&mut AlterTableTaskReader>, task: AlterTableTaskKind,
             facts: &AlterTableTaskFacts,
@@ -15438,6 +15524,115 @@ impl crate::alter_table_tasks::Catalog for AlterTaskCatalog<'_> {
     }
 }
 
+fn alter_task_constraints(reader: &ffi::ConstraintTaskReader) -> crate::alter_category_tasks::Constraints {
+    use crate::alter_category_tasks::{ConstraintAction, Constraints};
+    use ffi::AlterTaskConstraintAction as Wire;
+    let facts = ffi::read_alter_task_constraints(reader);
+    Constraints {
+        action: match facts.action {
+            Wire::Add => ConstraintAction::Add,
+            Wire::ChangeState => ConstraintAction::ChangeState,
+            Wire::Drop => ConstraintAction::Drop,
+            _ => ConstraintAction::Unknown,
+        },
+        only_columns: facts.only_columns,
+        count: facts.count,
+        columns: facts.columns,
+    }
+}
+
+fn alter_task_constraint(reader: &ffi::ConstraintTaskReader, slot: usize) -> Option<crate::alter_category_tasks::Constraint> {
+    use crate::alter_category_tasks::Constraint;
+    let fact = ffi::read_alter_task_constraint(reader, slot);
+    fact.available.then_some({
+        if fact.not_null {
+            Constraint::NotNull {
+                count: fact.count,
+                column: fact.has_existing_column.then_some(fact.column),
+                validate: fact.validate,
+            }
+        } else {
+            Constraint::Other
+        }
+    })
+}
+
+fn plan_alter_not_null_validation(reader: &ffi::ConstraintTaskReader) -> ffi::NotNullValidationPlan {
+    use crate::alter_category_tasks::{self, NotNullValidation, ValidationError};
+    use ffi::NotNullValidationError as Wire;
+    let mut plan = NotNullValidation::default();
+    let error = match alter_category_tasks::not_null_validation(&alter_task_constraints(reader),
+            |slot| alter_task_constraint(reader, slot), &mut plan) {
+        Ok(()) => Wire::None,
+        Err(ValidationError::InvalidSchema) => Wire::InvalidSchema,
+        Err(ValidationError::MixedActions) => Wire::MixedActions,
+    };
+    ffi::NotNullValidationPlan {
+        on_new_columns: plan.on_new_columns,
+        on_existing_columns: plan.on_existing_columns,
+        error,
+    }
+}
+
+impl crate::alter_category_tasks::ConstraintCatalog for AlterTaskCatalog<'_> {
+    fn constraint(&self, slot: usize) -> Option<crate::alter_category_tasks::Constraint> {
+        alter_task_constraint(ffi::alter_task_constraint_reader(&self.0), slot)
+    }
+
+    fn column(&self, slot: usize) -> Option<crate::alter_category_tasks::ConstraintColumn> {
+        use crate::alter_category_tasks::ConstraintColumn;
+        let fact = ffi::read_alter_constraint_column(&self.0, slot);
+        fact.available.then_some(if fact.has_original {
+            ConstraintColumn::Existing {
+                id: fact.id,
+                renamed: fact.renamed,
+                modify: fact.modify,
+                decimal_int: fact.decimal_int,
+                numeric_target: fact.numeric_target,
+            }
+        } else {
+            ConstraintColumn::New
+        })
+    }
+}
+
+impl crate::alter_category_tasks::CharacterCatalog for AlterTaskCatalog<'_> {
+    type Error = i32;
+
+    fn encoding(&self) -> crate::alter_category_tasks::Encoding {
+        let value = ffi::read_alter_character_encoding(&self.0);
+        crate::alter_category_tasks::Encoding {
+            charset: value.charset,
+            collation: value.has_collation.then_some(value.collation),
+            original_collation: value.original_collation,
+        }
+    }
+
+    fn apply_default_collation(&mut self, charset: i32) -> i32 {
+        ffi::apply_alter_default_collation(self.0.as_mut(), charset)
+    }
+
+    fn valid_collation(&self, charset: i32, collation: i32) -> bool {
+        ffi::valid_alter_character_collation(charset, collation)
+    }
+
+    fn column(&self, slot: usize) -> Option<crate::alter_category_tasks::CharacterColumn> {
+        let fact = ffi::read_alter_character_column(&self.0, slot);
+        fact.available.then_some(crate::alter_category_tasks::CharacterColumn {
+            id: fact.id,
+            convertible: fact.convertible,
+        })
+    }
+
+    fn in_foreign_key(&self, id: u64) -> bool {
+        ffi::alter_character_column_in_foreign_key(&self.0, id)
+    }
+
+    fn in_partition_key(&self, id: u64) -> Result<bool, i32> {
+        column_route_bool(ffi::alter_character_column_in_partition_key(&self.0, id))
+    }
+}
+
 struct AlterIndexTaskCatalog<'a>(Pin<&'a mut ffi::AlterIndexTaskReader>);
 
 impl crate::alter_index_tasks::Catalog for AlterIndexTaskCatalog<'_> {
@@ -15559,6 +15754,9 @@ fn alter_table_task_kind(task: crate::alter_table_tasks::Task) -> ffi::AlterTabl
         Task::AddPrimary => Wire::AddPrimary,
         Task::DropPrimary => Wire::DropPrimary,
         Task::ReplacePrimary => Wire::ReplacePrimary,
+        Task::ChangeColumnName => Wire::ChangeColumnName,
+        Task::ConvertCharacter => Wire::ConvertCharacter,
+        Task::PartitionBy => Wire::PartitionBy,
         Task::Other(Work::Metadata) => Wire::OtherMetadata,
         Task::Other(Work::SingleTable) => Wire::OtherSingleTable,
         Task::Other(Work::DoubleTable) => Wire::OtherDoubleTable,
@@ -15582,6 +15780,9 @@ fn native_alter_table_task(kind: ffi::AlterTableTaskKind) -> crate::alter_table_
         Wire::AddPrimary => Task::AddPrimary,
         Wire::DropPrimary => Task::DropPrimary,
         Wire::ReplacePrimary => Task::ReplacePrimary,
+        Wire::ChangeColumnName => Task::ChangeColumnName,
+        Wire::ConvertCharacter => Task::ConvertCharacter,
+        Wire::PartitionBy => Task::PartitionBy,
         Wire::OtherSingleTable => Task::Other(Work::SingleTable),
         Wire::OtherDoubleTable => Task::Other(Work::DoubleTable),
         _ => Task::Other(Work::Metadata),
@@ -15610,7 +15811,29 @@ fn route_alter_table_task(
         other_lob_options: facts.other_lob_options,
         column_count: facts.column_count,
     };
-    let (error, code) = match alter_table_tasks::route(&mut AlterTaskCatalog(reader), &request, &mut task) {
+    use crate::alter_category_tasks::{self, Error as CategoryError, Partition};
+    let mut catalog = AlterTaskCatalog(reader);
+    let partition = match facts.partition {
+        ffi::AlterTaskPartition::Repartition => Some(Partition::Repartition),
+        ffi::AlterTaskPartition::Edit => Some(Partition::Edit),
+        _ => None,
+    };
+    let constraints = facts.alters_constraints.then(|| {
+        alter_task_constraints(ffi::alter_task_constraint_reader(&catalog.0))
+    });
+    if let Err(error) = alter_category_tasks::route(&mut catalog, &mut task, partition,
+            constraints.as_ref(), facts.convert.then_some(facts.original_column_count)) {
+        let (error, code) = match error {
+            CategoryError::Catalog(code) => (Wire::Catalog, code),
+            CategoryError::InvalidSchema => (Wire::Catalog, ERR_UNEXPECTED),
+            CategoryError::ConflictingActions => (Wire::ConflictingActions, 0),
+            CategoryError::ConflictingConstraint => (Wire::ConflictingConstraint, 0),
+            CategoryError::CollationMismatch => (Wire::CollationMismatch, 0),
+            CategoryError::ForeignKeyEncoding => (Wire::ForeignKeyEncoding, 0),
+        };
+        return ffi::AlterTableTaskResult { task: alter_table_task_kind(task), error, code };
+    }
+    let (error, code) = match alter_table_tasks::route(&mut catalog, &request, &mut task) {
         Ok(()) => (Wire::None, 0),
         Err(Error::Catalog(code)) => (Wire::Catalog, code),
         Err(Error::LobConflict) => (Wire::LobConflict, 0),

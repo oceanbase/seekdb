@@ -24,6 +24,11 @@ namespace oceanbase::share::schema
 class ObTableSchema;
 }
 
+namespace oceanbase::obcall
+{
+struct ObAlterTableArg;
+}
+
 namespace oceanbase::sql
 {
 class ObExecContext;
@@ -800,8 +805,27 @@ bool alter_index_reuses_dropped_name(const AlterIndexTaskReader &reader, size_t 
 ColumnRouteIndexCount prepare_alter_heap_names(AlterIndexTaskReader &reader, size_t slot) noexcept;
 HeapIndexNameMatches compare_alter_heap_names(AlterIndexTaskReader &reader, size_t action_slot, size_t index_slot) noexcept;
 PrimaryRoutingColumn read_alter_index_column(const AlterIndexTaskReader &reader, size_t slot) noexcept;
+struct ConstraintTaskReader
+{
+  const obcall::ObAlterTableArg &argument;
+};
+struct AlterTaskConstraints;
+struct AlterTaskConstraint;
+struct AlterConstraintColumn;
+struct AlterCharacterEncoding;
+struct AlterCharacterColumn;
+AlterTaskConstraints read_alter_task_constraints(const ConstraintTaskReader &reader) noexcept;
+AlterTaskConstraint read_alter_task_constraint(const ConstraintTaskReader &reader, size_t slot) noexcept;
 struct AlterTableTaskReader;
 enum class AlterTableTaskKind : uint8_t;
+const ConstraintTaskReader &alter_task_constraint_reader(const AlterTableTaskReader &reader) noexcept;
+AlterConstraintColumn read_alter_constraint_column(const AlterTableTaskReader &reader, size_t slot) noexcept;
+AlterCharacterEncoding read_alter_character_encoding(const AlterTableTaskReader &reader) noexcept;
+int32_t apply_alter_default_collation(AlterTableTaskReader &reader, int32_t charset) noexcept;
+bool valid_alter_character_collation(int32_t charset, int32_t collation) noexcept;
+AlterCharacterColumn read_alter_character_column(const AlterTableTaskReader &reader, size_t slot) noexcept;
+bool alter_character_column_in_foreign_key(const AlterTableTaskReader &reader, uint64_t id) noexcept;
+ColumnRouteBool alter_character_column_in_partition_key(const AlterTableTaskReader &reader, uint64_t id) noexcept;
 ColumnRouteBool read_alter_task_has_lob(const AlterTableTaskReader &reader) noexcept;
 int32_t check_alter_task_foreign_keys(const AlterTableTaskReader &reader, AlterTableTaskKind task) noexcept;
 ColumnRouteBool read_alter_task_unused_columns(const AlterTableTaskReader &reader) noexcept;

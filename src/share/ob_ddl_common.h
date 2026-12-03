@@ -398,11 +398,6 @@ static inline bool is_delete_lob_meta_row_relying_on_dag(const ObDDLType type)
   return DDL_DROP_VEC_INDEX == type;
 }
 
-static inline bool is_invalid_ddl_type(const ObDDLType type)
-{
-  return DDL_INVALID == type;
-}
-
 static inline bool is_create_index(const ObDDLType type)
 {
  return ObDDLType::DDL_CREATE_INDEX == type || ObDDLType::DDL_CREATE_PARTITIONED_LOCAL_INDEX == type;
