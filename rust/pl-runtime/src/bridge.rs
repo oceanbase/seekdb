@@ -212,6 +212,7 @@ mod ffi {
         cursor: usize,
         route_position: usize,
         source_offset: usize,
+        query_mode: ScalarQueryMode,
         sql: Vec<u8>,
         inputs: Vec<RoutineType>,
         outputs: Vec<RoutineType>,
@@ -219,6 +220,13 @@ mod ffi {
         stacked_diagnostics: bool,
         setting: VariableSetting,
         procedure: ProcedureCall,
+    }
+
+    enum ScalarQueryMode {
+        Declared,
+        Predicate,
+        CaseSelector,
+        CaseOperand,
     }
 
     enum FirstUseError {
@@ -397,6 +405,7 @@ mod ffi {
         ApplyDeferredWarnings,
         Sql,
         ScalarQuery,
+        CaseCompare,
         CachedSessionRead,
         CursorOpen,
         CursorFetch,
@@ -1324,12 +1333,21 @@ fn compile_body(
                     variable_arguments: Vec::new(), expression_arguments: Vec::new(),
                 };
                 let mut source_offset = 0;
+                let mut query_mode = ffi::ScalarQueryMode::Declared;
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
-                    CommandKind::ScalarQuery { offset } => {
+                    CommandKind::ScalarQuery { offset, mode } => {
                         source_offset = offset;
+                        use crate::compiler::QueryMode as Mode;
+                        query_mode = match mode {
+                            Mode::Declared => ffi::ScalarQueryMode::Declared,
+                            Mode::Predicate => ffi::ScalarQueryMode::Predicate,
+                            Mode::CaseSelector => ffi::ScalarQueryMode::CaseSelector,
+                            Mode::CaseOperand => ffi::ScalarQueryMode::CaseOperand,
+                        };
                         (Op::ScalarQuery, 0, Vec::new(), false)
                     }
+                    CommandKind::CaseCompare => (Op::CaseCompare, 0, Vec::new(), false),
                     CommandKind::Setting { name, scope, is_default } => {
                         setting = ffi::VariableSetting {
                             scope: match scope {
@@ -1388,7 +1406,7 @@ fn compile_body(
                     }
                 };
                 ffi::BoundSql {
-                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), source_offset, sql: query.sql,
+                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), source_offset, query_mode, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     diagnostic_slots,

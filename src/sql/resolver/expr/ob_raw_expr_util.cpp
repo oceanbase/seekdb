@@ -6083,6 +6083,24 @@ int ObRawExprUtils::build_inner_row_cmp_expr(ObRawExprFactory &expr_factory,
   return ret;
 }
 // This function will only be called in pl, it will set the invocation mode of ObRawExpr, used to distinguish whether it is called in pl or sql
+int ObRawExprUtils::set_control_cast_warnings(ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  CK (OB_NOT_NULL(expr));
+  for (int64_t i = 0; OB_SUCC(ret) && i < expr->get_param_count(); ++i) {
+    OZ (SMART_CALL(set_control_cast_warnings(expr->get_param_expr(i))));
+  }
+  if (OB_SUCC(ret)) {
+    if (T_FUN_SYS_CAST == expr->get_expr_type()) {
+      expr->set_cast_mode(expr->get_cast_mode() | CM_WARN_ON_FAIL);
+    } else if (T_FUN_SUBQUERY == expr->get_expr_type()) {
+      ObPlQueryRefRawExpr *subquery_expr = static_cast<ObPlQueryRefRawExpr *>(expr);
+      subquery_expr->set_ignore_fail();
+    }
+  }
+  return ret;
+}
+
 int ObRawExprUtils::set_call_in_pl(ObRawExpr *&raw_expr)
 {
   int ret = OB_SUCCESS;

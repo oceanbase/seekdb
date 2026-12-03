@@ -615,7 +615,6 @@ private:
   int build_raw_expr(const peg::Node *node, ObPLAstUnit &unit_ast, ObRawExpr *&expr,
                      const ObPLDataType *expected_type = NULL);
   int get_actually_pl_type(const ObPLDataType *&type);
-  static int set_cm_warn_on_fail(ObRawExpr *&expr);
   int check_access_external_state(ObRawExpr *&expr,
                                   bool &has_access_external_state);
   int analyze_expr_type(ObRawExpr *&expr,

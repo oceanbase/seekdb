@@ -750,6 +750,82 @@ fn typed_subqueries_initialize_assign_and_return_current_values() {
 }
 
 #[test]
+fn repeat_iterate_reenters_the_sql_predicate_with_the_current_local() {
+    use crate::compiler::compile_routine;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN
+        DECLARE i INT DEFAULT 0;
+        again: REPEAT
+            SET i=i+1;
+            IF i<3 THEN ITERATE again; END IF;
+        UNTIL (SELECT i>=3) END REPEAT again;
+        RETURN i;
+    END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let compiled = compile_routine(parsed.root(), source, &[], Some(ty), COMPILE_OPTIONS)
+        .unwrap().unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
+    for counter in 1..=3 {
+        let request = run_to_query(&mut runtime, frame);
+        assert_eq!(request.bindings, [Value::Signed(counter)]);
+        let result = Value::Signed(i64::from(counter == 3));
+        assert_eq!(runtime.resume(request.id, SqlReply::Values(vec![result]), WarningWindow::default()), Ok(None));
+    }
+    let Ok(Event::Complete(Ok(completion))) = runtime.step(frame, 100) else {
+        panic!("expected the function to complete");
+    };
+    assert_eq!(completion.returned, Return::Value(Value::Signed(3)));
+}
+
+#[test]
+fn compiled_predicate_warning_handler_observes_the_completed_branch() {
+    use crate::compiler::{Parameter, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN
+        DECLARE CONTINUE HANDLER FOR 1292 SET observed=result;
+        SET result=1, observed=0;
+        IF (SELECT 0) THEN SET result=7; ELSE SET result=8; END IF;
+        SET result=result+10;
+    END";
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let parameters = [b"result".as_slice(), b"observed"].map(|name| Parameter { name, ty, output: true });
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
+        .unwrap().unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Null; 2]).unwrap();
+    let request = run_to_query(&mut runtime, frame);
+    let warning = Condition {
+        code: 0,
+        mysql_errno: 1292,
+        diagnostic_code: None,
+        sqlstate: *b"22007",
+        message: Box::from(&b"Incorrect INTEGER value"[..]),
+        severity: Severity::Warning,
+        internal: false,
+    };
+    assert_eq!(runtime.resume(
+        request.id,
+        SqlReply::Warnings { values: vec![Value::Signed(0)], conditions: vec![warning] },
+        WarningWindow { first: 0, total: 1, reset: false },
+    ), Ok(None));
+    assert_eq!(runtime.step(frame, 100), Ok(Event::HandlerBoundary));
+    assert_eq!(runtime.step(frame, 100), Ok(Event::HandlerExited));
+    let Ok(Event::Complete(Ok(completion))) = runtime.step(frame, 100) else {
+        panic!("expected the procedure to complete");
+    };
+    assert_eq!(completion.outputs, [Value::Signed(18), Value::Signed(8)]);
+}
+
+#[test]
 fn handler_wrapped_iterate_has_a_first_use_error_even_when_unreachable() {
     use crate::compiler::{FirstUseError, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

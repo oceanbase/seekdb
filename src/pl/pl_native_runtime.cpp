@@ -1411,9 +1411,9 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
 }
 
 // Resolve the host scalar with the types of the Rust-bound local operands.
-static int prepare_call_scalar(NativeSqlPrepareContext &context, const ObString &text,
+static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &text,
                                const std::vector<NativeBinding> &bindings, size_t start,
-                               const runtime::ExpressionArgument &argument, ObRawExpr *&expression)
+                               size_t count, size_t offset, bool case_compare, ObRawExpr *&expression)
 {
   int ret = OB_SUCCESS;
   ObParser parser(context.allocator_, context.session_.get_sql_mode());
@@ -1421,7 +1421,7 @@ static int prepare_call_scalar(NativeSqlPrepareContext &context, const ObString 
   OZ (parser.parse_pl_expression(text, parsed));
   CK (OB_NOT_NULL(parsed.statement()));
   ParamStore parameters{ObWrapperAllocator(context.allocator_)};
-  for (size_t slot = 0; OB_SUCC(ret) && slot < argument.input_count; ++slot) {
+  for (size_t slot = 0; OB_SUCC(ret) && slot < count; ++slot) {
     const auto &binding = bindings.at(start + slot);
     ObObjParam parameter;
     parameter.set_null();
@@ -1461,8 +1461,11 @@ static int prepare_call_scalar(NativeSqlPrepareContext &context, const ObString 
   // siblings would change the result scale of operations such as division.
   OZ (expression->formalize(&context.session_, false, false));
   OZ (ObRawExprUtils::set_call_in_pl(expression));
+  if (OB_SUCC(ret) && case_compare) {
+    OZ (ObRawExprUtils::set_control_cast_warnings(expression));
+  }
   if (OB_FAIL(ret)) {
-    record_pl_error_location(context.session_, pl_source_location(context.source_, argument.offset),
+    record_pl_error_location(context.session_, pl_source_location(context.source_, offset),
                              context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
   }
   return ret;
@@ -1470,7 +1473,8 @@ static int prepare_call_scalar(NativeSqlPrepareContext &context, const ObString 
 
 static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
                                 const std::vector<NativeBinding> &bindings, size_t start,
-                                size_t input_count, const ObDataType *expected_type, ObRawExpr *&output)
+                                size_t input_count, const ObDataType *expected_type, bool ignore_failure,
+                                ObRawExpr *&output)
 {
   int ret = OB_SUCCESS;
   ObString sql;
@@ -1511,6 +1515,9 @@ static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString
     type.set_collation_level(CS_LEVEL_IMPLICIT);
   }
   OX (expression->set_subquery_result_type(type));
+  if (OB_SUCC(ret) && ignore_failure) {
+    expression->set_ignore_fail();
+  }
   for (size_t slot = 0; OB_SUCC(ret) && slot < input_count; ++slot) {
     const auto &binding = bindings.at(start + slot);
     ObConstRawExpr *parameter = nullptr;
@@ -1595,9 +1602,11 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     CK (argument.index < argument_count);
     ObRawExpr *expression = nullptr;
     if (argument.is_query) {
-      OZ (prepare_scalar_query(context, text, bindings, expression_input, argument.input_count, nullptr, expression));
+      OZ (prepare_scalar_query(context, text, bindings, expression_input, argument.input_count,
+                               nullptr, false, expression));
     } else {
-      OZ (prepare_call_scalar(context, text, bindings, expression_input, argument, expression));
+      OZ (prepare_sql_scalar(context, text, bindings, expression_input, argument.input_count,
+                              argument.offset, false, expression));
     }
     OZ (context.ast_.add_expr(expression));
     if (OB_SUCC(ret)) {
@@ -1645,12 +1654,23 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       const auto type = from_routine_type(input);
       bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
     }
-    if (command.op == Op::ScalarQuery) {
+    if (command.op == Op::ScalarQuery || command.op == Op::CaseCompare) {
       CK (outputs.types_.size() == 1);
       const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
       NativeSqlScalar scalar{context.ast_.get_expr_count(), {}, true, bindings.size()};
       ObRawExpr *expression = nullptr;
-      OZ (prepare_scalar_query(context, text, bindings, 0, bindings.size(), &outputs.types_.front(), expression));
+      if (command.op == Op::CaseCompare) {
+        CK (bindings.size() == 2);
+        OZ (prepare_sql_scalar(context, ObString::make_string("? = ?"), bindings, 0, bindings.size(),
+                                command.source_offset, true, expression));
+      } else {
+        using Mode = runtime::ScalarQueryMode;
+        const auto mode = command.query_mode;
+        const auto *expected_type = mode == Mode::CaseSelector || mode == Mode::CaseOperand
+            ? nullptr : &outputs.types_.front();
+        OZ (prepare_scalar_query(context, text, bindings, 0, bindings.size(), expected_type,
+                                 mode == Mode::Predicate || mode == Mode::CaseOperand, expression));
+      }
       OZ (context.ast_.add_expr(expression));
       if (OB_SUCC(ret)) {
         for (size_t slot = 0; slot < bindings.size(); ++slot) {

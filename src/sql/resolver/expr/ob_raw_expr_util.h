@@ -999,6 +999,7 @@ public:
                                       const uint64_t ret_code,
                                       ObSysFunRawExpr *&new_expr);
 
+  static int set_control_cast_warnings(ObRawExpr *&expr);
   static int set_call_in_pl(ObRawExpr *&raw_expr);
 
 

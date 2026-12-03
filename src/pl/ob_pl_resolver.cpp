@@ -2279,7 +2279,7 @@ int ObPLResolver::resolve_when(rust::Slice<const peg::Node> branches, ObRawExpr 
       OZ (func.add_expr(expr));
       OZ (expr->formalize(&resolve_ctx_.session_info_));
       if (!is_bool_stmt) {
-        OZ (set_cm_warn_on_fail(expr));
+        OZ (ObRawExprUtils::set_control_cast_warnings(expr));
       }
       OZ (stmt->add_when_clause(func.get_expr_count() - 1, body));
     }
@@ -4566,23 +4566,6 @@ int ObPLResolver::formalize_expr(ObRawExpr &expr,
   return ret;
 }
 
-int ObPLResolver::set_cm_warn_on_fail(ObRawExpr *&expr)
-{
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(expr));
-  for (int64_t i = 0; OB_SUCC(ret) && i < expr->get_param_count(); ++i) {
-    OZ (SMART_CALL(set_cm_warn_on_fail(expr->get_param_expr(i))));
-  }
-  if (OB_SUCC(ret)) {
-    if (T_FUN_SYS_CAST == expr->get_expr_type()) {
-      expr->set_cast_mode(expr->get_cast_mode() | CM_WARN_ON_FAIL);
-    } else if (T_FUN_SUBQUERY == expr->get_expr_type()) {
-      ObPlQueryRefRawExpr *subquery_expr = static_cast<ObPlQueryRefRawExpr *>(expr);
-      subquery_expr->set_ignore_fail();
-    }
-  }
-  return ret;
-}
 
 int ObPLResolver::check_access_external_state(ObRawExpr *&expr,
                                               bool &has_access_external_state)
@@ -4817,7 +4800,7 @@ int ObPLResolver::finish_resolve_expr(ObRawExpr *&expr, PLExprResolveContext &ct
       OZ(bool_expr->set_param_expr(expr));
       OX(expr = bool_expr);
       OZ (formalize_expr(*expr, ctx));
-      OZ (set_cm_warn_on_fail(expr));
+      OZ (ObRawExprUtils::set_control_cast_warnings(expr));
     }
   } else if (need_cast) {
     bool need_wrap = false;
