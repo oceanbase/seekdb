@@ -47,6 +47,11 @@
 namespace oceanbase
 {
 
+namespace sql::command
+{
+  struct AlterColumnReader;
+}
+
 namespace storage
 {
   class ObStorageSchema;
@@ -1491,8 +1496,7 @@ private:
   int delete_column_internal(ObColumnSchemaV2 *column_schema, const bool for_view);
   ObColumnSchemaV2 *get_column_schema_by_id_internal(const uint64_t column_id) const;
   ObColumnSchemaV2 *get_column_schema_by_name_internal(const common::ObString &column_name) const;
-  int check_rowkey_column_can_be_altered(const ObColumnSchemaV2 *src_schema,
-                                         const ObColumnSchemaV2 *dst_schema) const;
+  friend struct sql::command::AlterColumnReader;
   int check_row_length(const ObColumnSchemaV2 *src_schema,
                        const ObColumnSchemaV2 *dst_schema) const;
   const ObConstraint *get_constraint_internal(

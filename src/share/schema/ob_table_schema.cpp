@@ -149,6 +149,184 @@ static RowWidthLayout row_width_layout(const share::schema::ObTableSchema &table
       OB_MAX_VARCHAR_LENGTH_KEY, table.get_lob_inrow_threshold()};
 }
 
+struct AlterColumnReader
+{
+  const share::schema::ObTableSchema &table;
+  const share::schema::ObColumnSchemaV2 &source;
+  share::schema::ObColumnSchemaV2 &destination;
+
+  RowWidthReader replacement() const { return {table, &source, &destination}; }
+  int check_row_width() const { return table.check_row_length(&source, &destination); }
+};
+
+static AlterColumnStorage alter_column_storage(const share::schema::ObColumnSchemaV2 &column)
+{
+  using namespace common;
+  const auto type = column.get_data_type();
+  const auto type_class = column.get_data_type_class();
+  const auto collation = column.get_collation_type();
+  return {type, column.get_charset_type(), collation, column.get_data_length(),
+          column.is_nullable(), column.is_autoincrement(), column.is_string_type(),
+          ob_is_string_tc(type) || column.is_string_lob(), ob_is_large_text(type),
+          type == ObCharType, collation == CS_TYPE_BINARY, ob_is_integer_type(type),
+          ob_is_geometry(type), static_cast<int32_t>(column.get_geo_type()), column.get_srid(),
+          type_class == ObTextTC || type_class == ObJsonTC || type_class == ObGeometryTC};
+}
+
+AlterColumnAccuracy alter_column_accuracy(AlterColumnReader &reader) noexcept
+{
+  bool offline = false;
+  const int ret = reader.table.check_alter_column_accuracy(reader.source, reader.destination,
+      reader.source.get_data_length(), reader.destination.get_data_length(), offline);
+  return {ret, offline};
+}
+
+int32_t alter_column_type(AlterColumnReader &reader, bool offline) noexcept
+{
+  return reader.table.check_alter_column_type(reader.source, reader.destination,
+      reader.source.get_data_length(), reader.destination.get_data_length(), offline);
+}
+
+bool alter_column_name_in_use(const AlterColumnReader &reader) noexcept
+{
+  const auto *existing = reader.table.get_column_schema(reader.destination.get_column_name());
+  return existing != nullptr && existing != &reader.source;
+}
+
+void alter_column_require_non_null(AlterColumnReader &reader) noexcept
+{
+  reader.destination.set_nullable(false);
+}
+
+AlterColumnKey read_alter_column_key(const AlterColumnReader &reader, size_t slot) noexcept
+{
+  using namespace common;
+  const auto *column = reader.replacement().column(slot);
+  if (column == nullptr) {
+    return {OB_ERR_UNEXPECTED, false, false, false, false};
+  }
+  return {OB_SUCCESS, column->get_rowkey_position() > 0, column->is_index_column(),
+          ob_is_string_tc(column->get_data_type()), column->is_string_lob()};
+}
+
+RowWidthLength measure_alter_column_key(const AlterColumnReader &reader, size_t slot) noexcept
+{
+  return read_row_width_length(reader.replacement(), slot, false);
+}
+
+int32_t alter_column_row_width(const AlterColumnReader &reader) noexcept
+{
+  return reader.check_row_width();
+}
+
+int32_t report_alter_column_error(
+    const AlterColumnReader &reader, AlterColumnStatus status, int64_t limit) noexcept
+{
+  using namespace common;
+  const char *detail = nullptr;
+  int ret = OB_NOT_SUPPORTED;
+  switch (status) {
+    case AlterColumnStatus::InvalidArgument:
+      return OB_INVALID_ARGUMENT;
+    case AlterColumnStatus::InvalidSchema:
+      return OB_SCHEMA_ERROR;
+    case AlterColumnStatus::DuplicateName: {
+      const auto &name = reader.destination.get_column_name_str();
+      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_COLUMN_DUPLICATE;
+    }
+    case AlterColumnStatus::KeyTooLong:
+      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, limit);
+      return OB_ERR_TOO_LONG_KEY_LENGTH;
+    case AlterColumnStatus::SystemRestriction:
+      return OB_NOT_SUPPORTED;
+    case AlterColumnStatus::SystemName:
+      detail = "Alter system table's column name is";
+      break;
+    case AlterColumnStatus::SystemNullability:
+      detail = "Alter system table's column from `NULL` to `NOT NULL`";
+      break;
+    case AlterColumnStatus::TruncateLob:
+      detail = "Truncate large text/lob column";
+      break;
+    case AlterColumnStatus::TruncateString:
+      detail = "Truncate the data of column schema";
+      break;
+    case AlterColumnStatus::ChangeCharType:
+      detail = "Modify char type to other data types";
+      break;
+    case AlterColumnStatus::ChangeBinaryLength:
+      detail = "Truncated data or change binary column length";
+      break;
+    case AlterColumnStatus::ChangeToBinary:
+      detail = "modify column to binary type";
+      break;
+    case AlterColumnStatus::NarrowInteger:
+      detail = "Change int data type to small scale";
+      break;
+    case AlterColumnStatus::GeometryType:
+      detail = "Modify geometry type";
+      break;
+    case AlterColumnStatus::GeometrySrid:
+      detail = "Modify geometry srid";
+      break;
+    case AlterColumnStatus::Encoding:
+      detail = "Alter charset or collation type";
+      break;
+    case AlterColumnStatus::NonStringType:
+      detail = "Alter non string type";
+      break;
+    case AlterColumnStatus::SecondAutoincrement:
+      detail = "More than one auto increment column";
+      break;
+    case AlterColumnStatus::RowkeyLob:
+      detail = "Modify rowkey column to text/clob/blob";
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+  LOG_USER_ERROR(OB_NOT_SUPPORTED, detail);
+  const auto *src_schema = &reader.source;
+  const auto *dst_schema = &reader.destination;
+  if (status == AlterColumnStatus::TruncateString) {
+    LOG_ERROR("The data of column schema can not be truncated",
+              K(ret), KPC(dst_schema), KPC(src_schema));
+  } else if (status == AlterColumnStatus::ChangeBinaryLength) {
+    LOG_ERROR("The data of column schema can not be truncated, binary column can't change length",
+              K(ret), KPC(src_schema), KPC(dst_schema));
+  }
+  return ret;
+}
+
+static int check_alter_column_storage(const share::schema::ObTableSchema &table,
+    const share::schema::ObColumnSchemaV2 *source, share::schema::ObColumnSchemaV2 *destination, bool online)
+{
+  using namespace common;
+  if (source == nullptr || destination == nullptr) {
+    return OB_INVALID_ARGUMENT;
+  }
+
+  AlterColumnReader reader{table, *source, *destination};
+  const AlterColumnTable layout{
+      table.is_user_table() || table.is_index_table() || table.is_tmp_table() || table.is_sys_table(),
+      table.is_view_table(), is_system_table(table.get_table_id()), table.get_autoinc_column_id() != 0,
+      table.is_index_table(), static_cast<size_t>(table.get_column_count()),
+      table.is_sys_table() ? OB_MAX_ROW_KEY_LENGTH : OB_MAX_USER_ROW_KEY_LENGTH};
+  AlterColumnChange change{};
+  change.source_valid = source->is_valid();
+  change.same_table = table.get_table_id() == source->get_table_id();
+  if (change.source_valid && change.same_table) {
+    change.source = alter_column_storage(*source);
+    change.destination = alter_column_storage(*destination);
+    change.names_match = source->get_column_name_str().compare(destination->get_column_name_str()) == 0;
+    change.integer_widening = is_match_alter_integer_column_online_ddl_rules(
+        source->get_meta_type(), destination->get_meta_type());
+    change.rowkey = source->is_rowkey_column();
+    change.heap_rowkey = source->is_heap_alter_rowkey_column();
+  }
+  return check_alter_column_admission(reader, online, layout, change);
+}
+
 struct SchemaColumnReader
 {
   const share::schema::ObTableSchema &table;
@@ -3751,214 +3929,15 @@ int ObTableSchema::check_is_exactly_same_type(
 }
 
 int ObTableSchema::check_column_can_be_altered_offline(
-                  const ObColumnSchemaV2 *src_column,
-                  ObColumnSchemaV2 *dst_column) const
+    const ObColumnSchemaV2 *src_column, ObColumnSchemaV2 *dst_column) const
 {
-  int ret = OB_SUCCESS;
-  bool is_offline = false;
-  if (OB_ISNULL(src_column) || NULL == dst_column) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!src_column->is_valid()) {
-    ret = OB_SCHEMA_ERROR;
-  } else if (get_table_id() != src_column->get_table_id()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!is_user_table() && !is_index_table() && !is_tmp_table() && !is_sys_table()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const ObColumnSchemaV2 *tmp_column = NULL;
-    int32_t src_col_byte_len = src_column->get_data_length();
-    int32_t dst_col_byte_len = dst_column->get_data_length();
-    const ColumnType src_col_type = src_column->get_data_type();
-    const ColumnType dst_col_type = dst_column->get_data_type();
-    const ObAccuracy &src_accuracy = src_column->get_accuracy();
-    const ObAccuracy &dst_accuracy = dst_column->get_accuracy();
-    char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(check_alter_column_accuracy(*src_column, *dst_column, src_col_byte_len,
-                  dst_col_byte_len, is_offline))) {
-      } else if (OB_FAIL(check_alter_column_type(*src_column, *dst_column, src_col_byte_len,
-                         dst_col_byte_len, is_offline))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      tmp_column = get_column_schema(dst_column->get_column_name());
-      if ((NULL != tmp_column) && (tmp_column != src_column)) {
-        ret = OB_ERR_COLUMN_DUPLICATE;
-        LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, dst_column->get_column_name_str().length(),
-                        dst_column->get_column_name_str().ptr());
-      }
-      if (OB_SUCC(ret) && src_column->is_rowkey_column()) {
-        ObColumnSchemaV2 *dst_col = dst_column;
-        if (!src_column->is_heap_alter_rowkey_column()) {
-          dst_col->set_nullable(false);
-        }
-        if (OB_FAIL(check_rowkey_column_can_be_altered(src_column, dst_column))) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(check_row_length(src_column, dst_column))) {
-        }
-      }
-    }
-  }
-  return ret;
+  return sql::command::check_alter_column_storage(*this, src_column, dst_column, false);
 }
-
 
 int ObTableSchema::check_column_can_be_altered_online(
-    const ObColumnSchemaV2 *src_schema,
-    ObColumnSchemaV2 *dst_schema) const
+    const ObColumnSchemaV2 *src_column, ObColumnSchemaV2 *dst_column) const
 {
-  int ret = OB_SUCCESS;
-  const ObColumnSchemaV2 *tmp_column = NULL;
-  if (OB_ISNULL(src_schema) || NULL == dst_schema) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!src_schema->is_valid()) {
-    ret = OB_SCHEMA_ERROR;
-  } else if (get_table_id() != src_schema->get_table_id()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!is_user_table() && !is_index_table() && !is_tmp_table() && !is_sys_table() && !is_view_table()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // Additional restriction for system table:
-    // 1. Can't alter column name
-    // 2. Can't alter column from "NULL" to "NOT NULL"
-    if (is_system_table(get_table_id())) {
-      if (0 != src_schema->get_column_name_str().compare(dst_schema->get_column_name_str())) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter system table's column name is");
-      } else if (src_schema->is_nullable() && !dst_schema->is_nullable()) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter system table's column from `NULL` to `NOT NULL`");
-      }
-    }
-
-    if ((src_schema->get_data_type() == dst_schema->get_data_type()
-      && src_schema->get_collation_type() == dst_schema->get_collation_type())
-      || common::is_match_alter_integer_column_online_ddl_rules(src_schema->get_meta_type(), dst_schema->get_meta_type()) // has to check the changing is valid
-      || (src_schema->is_string_type() && dst_schema->is_string_type()
-        && src_schema->get_charset_type() == dst_schema->get_charset_type()
-        && src_schema->get_collation_type() == dst_schema->get_collation_type())) {
-      if (ob_is_large_text(src_schema->get_data_type())
-          && src_schema->get_data_type() != dst_schema->get_data_type()
-          && src_schema->get_data_length() > dst_schema->get_data_length()) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Truncate large text/lob column");
-      } else if (src_schema->is_string_type()
-                && (dst_schema->get_data_length() < src_schema->get_data_length())) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Truncate the data of column schema");
-        LOG_ERROR("The data of column schema can not be truncated",
-                  K(ret), KPC(dst_schema), KPC(src_schema));
-      } else if ((src_schema->get_data_type() == ObCharType
-                  && dst_schema->get_data_type() != ObCharType)) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Modify char type to other data types");
-      } else if (src_schema->get_data_type() == ObCharType
-                 && src_schema->get_collation_type() == CS_TYPE_BINARY
-                 && (dst_schema->get_data_length() != src_schema->get_data_length())) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Truncated data or change binary column length");
-        LOG_ERROR("The data of column schema can not be truncated, "
-                 "binary column can't change length",
-                  K(ret), KPC(src_schema), KPC(dst_schema));
-      } else if (dst_schema->get_data_type() == ObCharType && dst_schema->get_collation_type() == CS_TYPE_BINARY
-          && !(src_schema->get_data_type() == ObCharType && src_schema->get_collation_type() == CS_TYPE_BINARY && src_schema->get_data_length() == dst_schema->get_data_length())) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "modify column to binary type");
-      } else if (ob_is_integer_type(src_schema->get_data_type()) && ob_is_integer_type(dst_schema->get_data_type())
-          && !common::is_match_alter_integer_column_online_ddl_rules(src_schema->get_meta_type(), dst_schema->get_meta_type())) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Change int data type to small scale");
-      } else if (ob_is_geometry(src_schema->get_data_type())
-                 && src_schema->get_geo_type() != dst_schema->get_geo_type()) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Modify geometry type");
-      } else if (ob_is_geometry(src_schema->get_data_type())
-                 && src_schema->get_srid() != dst_schema->get_srid()) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Modify geometry srid");
-      } else {
-        tmp_column = get_column_schema(dst_schema->get_column_name());
-        if ((NULL != tmp_column) && (tmp_column != src_schema)) {
-          ret = OB_ERR_COLUMN_DUPLICATE;
-          LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, dst_schema->get_column_name_str().length(),
-                         dst_schema->get_column_name_str().ptr());
-        } else if (!src_schema->is_autoincrement() && dst_schema->is_autoincrement() &&
-             autoinc_column_id_ != 0) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "More than one auto increment column");
-        }
-        if (OB_SUCC(ret) && src_schema->is_rowkey_column()) {
-          ObColumnSchemaV2 *dst_col = dst_schema;
-          if (!src_schema->is_heap_alter_rowkey_column()) {
-            dst_col->set_nullable(false);
-          }
-          if (OB_FAIL(check_rowkey_column_can_be_altered(src_schema, dst_schema))) {
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(check_row_length(src_schema, dst_schema))) {
-          }
-        }
-      }
-    } else if (src_schema->is_string_type() && dst_schema->is_string_type()
-               && src_schema->get_collation_type() != dst_schema->get_collation_type()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter charset or collation type");
-    } else {
-      // DATE column <-> TIMESTAMP or TIMESTAMP WITH LOCAL TIME ZONE is not supported here.
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Alter non string type");
-    }
-  }
-  return ret;
-}
-
-// Non-indexed tables do not exceed the limit of OB_MAX_USER_ROW_KEY_LENGTH for the sum of the length of
-// the primary key column of string type
-// The index table does not exceed the limit of OB_MAX_USER_ROW_KEY_LENGTH for the total length of the index column in the primary key
-// column of string type (the hidden primary key column in the index is not included in the total length)
-int ObTableSchema::check_rowkey_column_can_be_altered(const ObColumnSchemaV2 *src_schema,
-                                                      const ObColumnSchemaV2 *dst_schema) const
-{
-  int ret = OB_SUCCESS;
-  //rowkey column will always be not null
-  const ObColumnSchemaV2 *column = NULL;
-  int64_t rowkey_varchar_col_length = 0;
-  int64_t length = 0;
-  if (OB_ISNULL(src_schema) || OB_ISNULL(dst_schema)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    if ((ob_is_string_tc(src_schema->get_data_type()) || src_schema->is_string_lob())
-        && (ob_is_string_tc(dst_schema->get_data_type()) || dst_schema->is_string_lob())) {
-      const int64_t max_rowkey_length = is_sys_table() ? OB_MAX_ROW_KEY_LENGTH : OB_MAX_USER_ROW_KEY_LENGTH;
-      for (int64_t i = 0; OB_SUCC(ret) && (i < column_cnt_); ++i) {
-        column = *src_schema == *column_array_[i] ? dst_schema : column_array_[i];
-        if ((!is_index_table() && (column->get_rowkey_position() > 0))
-            || (is_index_table() && (column->is_index_column()))) {
-          if (ob_is_string_tc(column->get_data_type()) && !column->is_string_lob()) {
-            if (OB_FAIL(column->get_byte_length(length, false))) {
-            } else {
-              rowkey_varchar_col_length += length;
-            }
-          }
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (rowkey_varchar_col_length > max_rowkey_length) {
-        ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-        LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, max_rowkey_length);
-      }
-    } else if (ObTextTC == dst_schema->get_data_type_class()
-               || ObJsonTC == dst_schema->get_data_type_class()
-               || ObGeometryTC == dst_schema->get_data_type_class()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Modify rowkey column to text/clob/blob");
-    }
-  }
-
-  return ret;
+  return sql::command::check_alter_column_storage(*this, src_column, dst_column, true);
 }
 
 int ObTableSchema::check_row_length(

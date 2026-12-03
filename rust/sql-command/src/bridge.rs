@@ -1340,6 +1340,81 @@ mod ffi {
         limit: i64,
     }
 
+    struct AlterColumnTable {
+        supports_alter: bool,
+        view: bool,
+        system_id: bool,
+        has_autoincrement: bool,
+        index: bool,
+        column_count: usize,
+        key_limit: i64,
+    }
+
+    struct AlterColumnStorage {
+        physical_type: i32,
+        charset: i32,
+        collation: i32,
+        length: i32,
+        nullable: bool,
+        autoincrement: bool,
+        string: bool,
+        key_string: bool,
+        large_text: bool,
+        char_type: bool,
+        binary_collation: bool,
+        integer: bool,
+        geometry: bool,
+        geometry_type: i32,
+        srid: u32,
+        lob_json_or_geometry: bool,
+    }
+
+    struct AlterColumnChange {
+        source_valid: bool,
+        same_table: bool,
+        source: AlterColumnStorage,
+        destination: AlterColumnStorage,
+        names_match: bool,
+        integer_widening: bool,
+        rowkey: bool,
+        heap_rowkey: bool,
+    }
+
+    struct AlterColumnKey {
+        code: i32,
+        rowkey: bool,
+        index_key: bool,
+        string: bool,
+        string_lob: bool,
+    }
+
+    struct AlterColumnAccuracy {
+        code: i32,
+        offline: bool,
+    }
+
+    enum AlterColumnStatus {
+        InvalidArgument,
+        InvalidSchema,
+        DuplicateName,
+        SystemRestriction,
+        KeyTooLong,
+        SystemName,
+        SystemNullability,
+        TruncateLob,
+        TruncateString,
+        ChangeCharType,
+        ChangeBinaryLength,
+        ChangeToBinary,
+        NarrowInteger,
+        GeometryType,
+        GeometrySrid,
+        Encoding,
+        NonStringType,
+        SecondAutoincrement,
+        RowkeyLob,
+    }
+
     enum RowWidthCheck {
         Add,
         Replace,
@@ -4717,6 +4792,15 @@ mod ffi {
         fn read_schema_column(reader: &SchemaColumnReader, slot: usize) -> SchemaColumnFacts;
         fn measure_schema_varchar(reader: &SchemaColumnReader, slot: usize) -> RowWidthLength;
         fn warn_schema_column_id(reader: &SchemaColumnReader, slot: usize);
+        type AlterColumnReader;
+        fn alter_column_accuracy(reader: Pin<&mut AlterColumnReader>) -> AlterColumnAccuracy;
+        fn alter_column_type(reader: Pin<&mut AlterColumnReader>, offline: bool) -> i32;
+        fn alter_column_name_in_use(reader: &AlterColumnReader) -> bool;
+        fn alter_column_require_non_null(reader: Pin<&mut AlterColumnReader>);
+        fn read_alter_column_key(reader: &AlterColumnReader, slot: usize) -> AlterColumnKey;
+        fn measure_alter_column_key(reader: &AlterColumnReader, slot: usize) -> RowWidthLength;
+        fn alter_column_row_width(reader: &AlterColumnReader) -> i32;
+        fn report_alter_column_error(reader: &AlterColumnReader, status: AlterColumnStatus, limit: i64) -> i32;
         type RowWidthReader;
         fn read_row_width_column(reader: &RowWidthReader, slot: usize) -> RowWidthColumn;
         fn read_row_width_length(reader: &RowWidthReader, slot: usize, for_change: bool) -> RowWidthLength;
@@ -5414,6 +5498,9 @@ mod ffi {
         fn check_heap_index_coverage(
             reader: &HeapIndexCoverageReader, facts: HeapIndexCoverageFacts,
         ) -> HeapIndexCoverageResult;
+        fn check_alter_column_admission(
+            reader: Pin<&mut AlterColumnReader>, online: bool, table: &AlterColumnTable, change: &AlterColumnChange,
+        ) -> i32;
         fn check_schema_row_width(
             reader: &RowWidthReader, check: RowWidthCheck, layout: RowWidthLayout, count: usize,
         ) -> RowWidthResult;
@@ -14330,6 +14417,136 @@ fn validate_schema_columns(
             ffi::SchemaColumnResult { code: 0, status, slot, amount, limit }
         }
     }
+}
+
+struct AlterColumnCatalog<'a>(Pin<&'a mut ffi::AlterColumnReader>);
+
+impl crate::alter_column_admission::Catalog for AlterColumnCatalog<'_> {
+    type Error = i32;
+
+    fn check_accuracy(&mut self) -> Result<bool, i32> {
+        let result = ffi::alter_column_accuracy(self.0.as_mut());
+        service_result(result.code).map(|()| result.offline)
+    }
+
+    fn check_type(&mut self, offline: bool) -> Result<(), i32> {
+        service_result(ffi::alter_column_type(self.0.as_mut(), offline))
+    }
+
+    fn name_in_use(&self) -> bool {
+        ffi::alter_column_name_in_use(&self.0)
+    }
+
+    fn require_non_null(&mut self) {
+        ffi::alter_column_require_non_null(self.0.as_mut());
+    }
+
+    fn key_column(&self, slot: usize) -> Result<crate::alter_column_admission::KeyColumn, i32> {
+        let fact = ffi::read_alter_column_key(&self.0, slot);
+        service_result(fact.code)?;
+        Ok(crate::alter_column_admission::KeyColumn {
+            rowkey: fact.rowkey,
+            index_key: fact.index_key,
+            string: fact.string,
+            string_lob: fact.string_lob,
+        })
+    }
+
+    fn key_width(&self, slot: usize) -> Result<i64, i32> {
+        let result = ffi::measure_alter_column_key(&self.0, slot);
+        service_result(result.code).map(|()| result.bytes)
+    }
+
+    fn check_row_width(&self) -> Result<(), i32> {
+        service_result(ffi::alter_column_row_width(&self.0))
+    }
+
+    fn system_restriction(&self, restriction: crate::alter_column_admission::Restriction) {
+        ffi::report_alter_column_error(&self.0, alter_column_status(restriction), 0);
+    }
+}
+
+fn alter_column_status(restriction: crate::alter_column_admission::Restriction) -> ffi::AlterColumnStatus {
+    use crate::alter_column_admission::Restriction;
+    use ffi::AlterColumnStatus as Status;
+
+    match restriction {
+        Restriction::SystemName => Status::SystemName,
+        Restriction::SystemNullability => Status::SystemNullability,
+        Restriction::TruncateLob => Status::TruncateLob,
+        Restriction::TruncateString => Status::TruncateString,
+        Restriction::ChangeCharType => Status::ChangeCharType,
+        Restriction::ChangeBinaryLength => Status::ChangeBinaryLength,
+        Restriction::ChangeToBinary => Status::ChangeToBinary,
+        Restriction::NarrowInteger => Status::NarrowInteger,
+        Restriction::GeometryType => Status::GeometryType,
+        Restriction::GeometrySrid => Status::GeometrySrid,
+        Restriction::Encoding => Status::Encoding,
+        Restriction::NonStringType => Status::NonStringType,
+        Restriction::SecondAutoincrement => Status::SecondAutoincrement,
+        Restriction::RowkeyLob => Status::RowkeyLob,
+    }
+}
+
+fn check_alter_column_admission(
+    reader: Pin<&mut ffi::AlterColumnReader>,
+    online: bool,
+    table: &ffi::AlterColumnTable,
+    change: &ffi::AlterColumnChange,
+) -> i32 {
+    use crate::alter_column_admission::{self, Change, Column, Error, Mode, Table};
+    use ffi::AlterColumnStatus as Status;
+
+    let mode = if online { Mode::Online } else { Mode::Offline };
+    let table = Table {
+        supports_alter: table.supports_alter,
+        view: table.view,
+        system_id: table.system_id,
+        has_autoincrement: table.has_autoincrement,
+        index: table.index,
+        column_count: table.column_count,
+        key_limit: table.key_limit,
+    };
+    let column = |source: &ffi::AlterColumnStorage| Column {
+        physical_type: source.physical_type,
+        charset: source.charset,
+        collation: source.collation,
+        length: source.length,
+        nullable: source.nullable,
+        autoincrement: source.autoincrement,
+        string: source.string,
+        key_string: source.key_string,
+        large_text: source.large_text,
+        char_type: source.char_type,
+        binary_collation: source.binary_collation,
+        integer: source.integer,
+        geometry: source.geometry,
+        geometry_type: source.geometry_type,
+        srid: source.srid,
+        lob_json_or_geometry: source.lob_json_or_geometry,
+    };
+    let change = Change {
+        source_valid: change.source_valid,
+        same_table: change.same_table,
+        source: column(&change.source),
+        destination: column(&change.destination),
+        names_match: change.names_match,
+        integer_widening: change.integer_widening,
+        rowkey: change.rowkey,
+        heap_rowkey: change.heap_rowkey,
+    };
+    let mut catalog = AlterColumnCatalog(reader);
+    let (status, limit) = match alter_column_admission::admit(&mut catalog, mode, &table, &change) {
+        Ok(()) => return 0,
+        Err(Error::Catalog(code)) => return code,
+        Err(Error::InvalidArgument) => (Status::InvalidArgument, 0),
+        Err(Error::InvalidSchema) => (Status::InvalidSchema, 0),
+        Err(Error::DuplicateName) => (Status::DuplicateName, 0),
+        Err(Error::KeyTooLong(limit)) => (Status::KeyTooLong, limit),
+        Err(Error::SystemRestriction) => (Status::SystemRestriction, 0),
+        Err(Error::Unsupported(restriction)) => (alter_column_status(restriction), 0),
+    };
+    ffi::report_alter_column_error(&catalog.0, status, limit)
 }
 
 struct SchemaRowWidth<'a>(&'a ffi::RowWidthReader);

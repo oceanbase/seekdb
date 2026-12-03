@@ -24,6 +24,7 @@ mod column_attributes;
 mod generated_column;
 mod scalar_table_option;
 mod row_width;
+mod alter_column_admission;
 mod schema_columns;
 mod storage_chunk;
 mod collection_definition;
