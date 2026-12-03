@@ -12,12 +12,8 @@ def _link_directory_contents(repository_ctx, directories, destination):
                 names[child.basename] = True
 
 def _windows_sdk(repository_ctx):
-    sdk = str(repository_ctx.workspace_root) + "/deps/3rd"
-    headers = {}
-    for directory in ["vcpkg/x64-windows/include"]:
-        for child in repository_ctx.path(sdk + "/" + directory).readdir():
-            headers[child.basename] = child
     locked_sdk = str(repository_ctx.workspace_root) + "/deps/prebuilt/native"
+    headers = {}
     locked_headers = locked_sdk + "/include"
     if repository_ctx.path(locked_headers).exists:
         for child in repository_ctx.path(locked_headers).readdir():
@@ -28,14 +24,10 @@ def _windows_sdk(repository_ctx):
     repository_ctx.symlink(locked_sdk + "/llvm", "devtools")
     locked_bins = locked_sdk + "/bin"
     if repository_ctx.path(locked_bins).exists:
-        _link_directory_contents(repository_ctx, [locked_bins, sdk + "/vcpkg/x64-windows/bin"], "bin")
-    else:
-        repository_ctx.symlink(sdk + "/vcpkg/x64-windows/bin", "bin")
+        _link_directory_contents(repository_ctx, [locked_bins], "bin")
     locked_libraries = locked_sdk + "/lib"
     if repository_ctx.path(locked_libraries).exists:
-        _link_directory_contents(repository_ctx, [locked_libraries, sdk + "/vcpkg/x64-windows/lib"], "lib")
-    else:
-        repository_ctx.symlink(sdk + "/vcpkg/x64-windows/lib", "lib")
+        _link_directory_contents(repository_ctx, [locked_libraries], "lib")
     redist = repository_ctx.getenv("VCToolsRedistDir")
     if not redist:
         fail("Run the Windows build from a Visual Studio Developer Command Prompt (VCToolsRedistDir is required)")

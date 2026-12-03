@@ -262,8 +262,8 @@
         "sha256": "c11ba1a8e94a15f10f7120cc0b2c04e84a6640f2789afaa40eae5332717c0e92"
       },
       "libcurl": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libcurl-8.18.0/libcurl-8.18.0-bin-windows-x86_64-md-20261123T130827%2B0000-bdaceaa89a17.tar.gz",
-        "sha256": "634e632830e7d4509b3d3b80a638cf93c3ed84a239c791b94dc0a8976c513774"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/libcurl-8.18.0/libcurl-8.18.0-bin-windows-x86_64-mt-20261203T062547%2B0000-ad3180169484.tar.gz",
+        "sha256": "8de5edb75fa9162b0180cd0666df2e59b28423133da7676cd2643a8a74e3ca9f"
       },
       "llvm": {
         "url": "https://github.com/oceanbase/seekdb-deps/releases/download/llvm-18.1.8/llvm-18.1.8-bin-windows-x86_64-mt-20261124T030119%2B0000-6be1041e42be.tar.gz",
@@ -278,8 +278,8 @@
         "sha256": "43cf2e948723b2c737733d8ddc748595f930cae73b5eb803d510c782a5033c0f"
       },
       "zlib": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/zlib-1.4/zlib-1.4-bin-windows-x86_64-md-20261105-011c485ba4bf.tar.gz",
-        "sha256": "dcb67fdba7ab3c827329bf90f11cdcca57ae5d30fa8482a3804c4b2c1fecd681"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/zlib-1.4/zlib-1.4-bin-windows-x86_64-mt-20261203T062547%2B0000-ad3180169484.tar.gz",
+        "sha256": "03d05edc3dd187191782f6cc411e66df95e90fd45d1e91505db91cc7ea0ae836"
       }
     }
   }
