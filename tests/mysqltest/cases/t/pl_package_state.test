@@ -55,9 +55,12 @@ CREATE PACKAGE pl_scalar_scope
   PROCEDURE adjust(IN amount DECIMAL(8,3), OUT adjusted DECIMAL(8,3));
   PROCEDURE store_shadow(IN incoming BIGINT);
   FUNCTION read_shadow() RETURN BIGINT;
+  PROCEDURE store_projection(IN fallback_value DECIMAL(8,3), OUT stored_value DECIMAL(8,3));
+  FUNCTION read_projection() RETURN DECIMAL(8,3);
 END//
 CREATE PACKAGE BODY pl_scalar_scope
   DECLARE sort_buffer_size BIGINT DEFAULT 7;
+  DECLARE projected DECIMAL(8,3) DEFAULT 12.500;
   PROCEDURE adjust(IN amount DECIMAL(8,3), OUT adjusted DECIMAL(8,3))
   BEGIN
     DECLARE delta DECIMAL(8,3) DEFAULT 0.125;
@@ -71,6 +74,15 @@ CREATE PACKAGE BODY pl_scalar_scope
   BEGIN
     RETURN sort_buffer_size;
   END;
+  PROCEDURE store_projection(IN fallback_value DECIMAL(8,3), OUT stored_value DECIMAL(8,3))
+  BEGIN
+    SET projected = COALESCE(@package_amount, fallback_value);
+    SET stored_value = projected;
+  END;
+  FUNCTION read_projection() RETURN DECIMAL(8,3)
+  BEGIN
+    RETURN projected;
+  END;
 END//
 DELIMITER ;//
 SET @original_sort_buffer_size=@@session.sort_buffer_size;
@@ -79,5 +91,12 @@ CALL pl_scalar_scope.adjust(7.250,@adjusted);
 SELECT @adjusted;
 CALL pl_scalar_scope.store_shadow(42);
 SELECT pl_scalar_scope.read_shadow() AS stored_private, @@session.sort_buffer_size=@original_sort_buffer_size AS same_session;
+SET @package_amount = NULL;
+CALL pl_scalar_scope.store_projection(7.250, @stored);
+SELECT @stored AS stored_value;
+SET @package_amount = 999999999, @stored = 71;
+--error 1264
+CALL pl_scalar_scope.store_projection(7.250, @stored);
+SELECT @stored AS output_value, pl_scalar_scope.read_projection() AS stored_value;
 --disable_query_log
 DROP PACKAGE pl_scalar_scope;

@@ -27,3 +27,14 @@ CALL pl_scalar_scope.store_shadow(42);
 SELECT pl_scalar_scope.read_shadow() AS stored_private, @@session.sort_buffer_size=@original_sort_buffer_size AS same_session;
 stored_private	same_session
 42	1
+SET @package_amount = NULL;
+CALL pl_scalar_scope.store_projection(7.250, @stored);
+SELECT @stored AS stored_value;
+stored_value
+7.250
+SET @package_amount = 999999999, @stored = 71;
+CALL pl_scalar_scope.store_projection(7.250, @stored);
+ERROR 22003: Out of range value for column
+SELECT @stored AS output_value, pl_scalar_scope.read_projection() AS stored_value;
+output_value	stored_value
+71	7.250

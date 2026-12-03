@@ -3856,7 +3856,7 @@ impl<'a> Binder<'a> {
                                     if let Some(scope) = self.options.package_scope {
                                         let variable = (scope.variable)(name).filter(|var| var.writable)
                                             .ok_or(CompileError::Unsupported)?;
-                                        let Some(value @ RoutineValue::Scalar { .. }) = &value else {
+                                        let Some(value) = &value else {
                                             return Err(CompileError::Unsupported);
                                         };
                                         let assignment = self.bind_assignment_with_package_reads(value, variable.ty, false)?;
