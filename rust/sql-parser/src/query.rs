@@ -393,6 +393,20 @@ impl Node {
             },
         })
     }
+
+    pub fn has_lateral_source(&self) -> bool {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if table_lateral(node) {
+                return true;
+            }
+            if node.kind == Kind::JoinedTable {
+                pending.push(join_right(node));
+                pending.push(join_left(node));
+            }
+        }
+        false
+    }
 }
 
 pub struct Update<'a> {

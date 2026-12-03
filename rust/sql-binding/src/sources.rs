@@ -298,19 +298,6 @@ struct LateralScope {
     hidden_tables: Option<(usize, usize)>,
 }
 
-fn has_lateral_source(node: &Node) -> bool {
-    let mut pending = vec![node];
-    while let Some(node) = pending.pop() {
-        if let Some(join) = node.as_joined_table() {
-            pending.push(join.right);
-            pending.push(join.left);
-        } else if node.as_derived_table().is_some_and(|table| table.lateral) {
-            return true;
-        }
-    }
-    false
-}
-
 #[derive(Default)]
 pub(crate) struct JoinRow {
     pub(crate) columns: Vec<RowColumn>,
@@ -485,7 +472,7 @@ impl<'sql> SourceInput<'sql> {
                             input.nodes.push((id, SourceInputNode::Derived(table, lateral)));
                         } else {
                             let join = node.as_joined_table()?;
-                            let right_first = join.kind == JoinKind::Right && has_lateral_source(node);
+                            let right_first = join.kind == JoinKind::Right && node.has_lateral_source();
                             // The output row keeps SQL column order when source binding is reversed.
                             input.needs_rows |= right_first;
                             let constraint = match join.constraint {

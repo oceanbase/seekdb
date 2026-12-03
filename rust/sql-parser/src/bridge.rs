@@ -1953,6 +1953,7 @@ pub(crate) mod ffi {
         #[derive(ExternType)]
         type Node;
         fn kind(self: &Node) -> NodeKind;
+        fn has_lateral_source(self: &Node) -> bool;
         #[rust_name = "as_text"]
         fn text(self: &Node) -> &[u8];
         fn span(self: &Node) -> Span;

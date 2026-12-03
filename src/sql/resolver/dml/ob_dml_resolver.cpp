@@ -2277,10 +2277,9 @@ int ObDMLResolver::resolve_joined_table_item(const peg::Node &parse_node, Joined
   if (OB_ISNULL(stmt_) || OB_UNLIKELY(parse_node.kind() != peg::NodeKind::JoinedTable)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(alloc_joined_table_item(cur_table))) {
-  } else if (peg::join_kind(parse_node) == peg::JoinKind::Right &&
-             OB_FAIL(check_contain_lateral_node(&parse_node,
-                                                reverse_parse))) {
   } else {
+    reverse_parse = peg::join_kind(parse_node) == peg::JoinKind::Right
+        && parse_node.has_lateral_source();
     cur_table->table_id_ = generate_table_id();
     cur_table->type_ = TableItem::JOINED_TABLE;
   }
@@ -2449,19 +2448,6 @@ int ObDMLResolver::resolve_lateral_generated_table(const peg::Node &table_node,
   } else {
     set_query_ref_exec_params(NULL);
     table_item->type_ = TableItem::LATERAL_TABLE;
-  }
-  return ret;
-}
-
-int ObDMLResolver::check_contain_lateral_node(const peg::Node *table, bool &is_contain)
-{
-  int ret = OB_SUCCESS;
-  is_contain = peg::table_lateral(*table);
-  if (!is_contain && table->kind() == peg::NodeKind::JoinedTable) {
-    OZ(SMART_CALL(check_contain_lateral_node(&peg::join_left(*table), is_contain)));
-    if (OB_SUCC(ret) && !is_contain) {
-      OZ(SMART_CALL(check_contain_lateral_node(&peg::join_right(*table), is_contain)));
-    }
   }
   return ret;
 }

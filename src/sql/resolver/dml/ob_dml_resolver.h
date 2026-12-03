@@ -385,7 +385,6 @@ protected:
   int resolve_lateral_generated_table(const peg::Node &table_node,
                                             TableItem *&tbl_item);
 
-  int check_contain_lateral_node(const peg::Node *parse_tree, bool &is_contain);
 
   int check_stmt_has_snapshot_query(ObDMLStmt *stmt, bool check_all, bool &has_fq);
   virtual int resolve_basic_table(const peg::Node &parse_tree, TableItem *&table_item);
