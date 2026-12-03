@@ -114,6 +114,8 @@ pub enum StringEditFunction {
     Reverse,
     SubstringIndex,
     Elt,
+    MakeSet,
+    ExportSet,
 }
 
 impl Node {
@@ -599,6 +601,8 @@ impl Node {
             ("reverse", 1, 1, StringEdit(StringEditFunction::Reverse)),
             ("substring_index", 3, 3, StringEdit(StringEditFunction::SubstringIndex)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
+            ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
+            ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

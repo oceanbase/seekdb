@@ -285,7 +285,8 @@ impl<'sql> OperandInput<'sql> {
                 .map(|arg| match function {
                     ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
                     ScalarFunction::StringEdit(StringEditFunction::Repeat | StringEditFunction::Space
-                        | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::SubstringIndex)
+                        | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::SubstringIndex
+                        | StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet)
                     | ScalarFunction::StringLocation(StringLocationFunction::Locate)
                         if arg.as_unary().is_some_and(|unary| {
                             let operand = unary.operand();
@@ -1156,12 +1157,7 @@ fn string_location_type(
     let second = &operands[1];
     string_pair_collation(first, string_result_type(first, connection_collation)?, second, connection_collation)?;
     if let Some(start) = operands.get(2) {
-        if !crate::set::is_null_output(start) {
-            let scalar = start.scalar_type()?.scalar;
-            if !scalar.is_numeric() && !matches!(scalar, ScalarType::Character | ScalarType::Varchar | ScalarType::HexString) {
-                return None;
-            }
-        }
+        string_integer_input(start)?;
     }
     let nullable = [first, second].iter().any(|operand| operand.scalar_type().is_none_or(|ty| ty.nullable));
     let integer = match function {
@@ -1182,8 +1178,8 @@ fn string_edit_type(
         return None;
     }
     let source = &operands[0];
-    if function == StringEditFunction::Elt {
-        return elt_type(source, &operands[1..], context.connection_collation);
+    if matches!(function, StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet) {
+        return string_choice_type(function, operands, context.connection_collation);
     }
     if function == StringEditFunction::Reverse {
         if let Some(ty) = source.scalar_type() {
@@ -1334,20 +1330,40 @@ fn string_edit_type(
                 length_in_characters: collation != BINARY_COLLATION, ..output
             })
         }
-        StringEditFunction::Elt => unreachable!(),
+        StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet => unreachable!(),
     }
 }
 
-fn elt_type(index: &Expression, choices: &[Expression], connection_collation: u16) -> Option<ColumnType> {
-    if !crate::set::is_null_output(index) {
-        let scalar = index.scalar_type()?.scalar;
-        if !scalar.is_numeric() && !matches!(scalar, ScalarType::Character | ScalarType::Varchar | ScalarType::HexString) {
-            return None;
-        }
+fn string_integer_input(input: &Expression) -> Option<()> {
+    if crate::set::is_null_output(input) {
+        return Some(());
     }
+    let scalar = input.scalar_type()?.scalar;
+    (scalar.is_numeric() || matches!(scalar, ScalarType::Character | ScalarType::Varchar | ScalarType::HexString))
+        .then_some(())
+}
+
+fn string_choice_type(
+    function: StringEditFunction, operands: &[Expression], connection_collation: u16,
+) -> Option<ColumnType> {
+    use ScalarType::*;
+    use StringEditFunction::*;
+
+    string_integer_input(&operands[0])?;
+    let choices = if function == ExportSet && operands.len() == 5 {
+        string_integer_input(&operands[4])?;
+        &operands[1..4]
+    } else {
+        &operands[1..]
+    };
+    let mut scalar = Varchar;
     let mut collation = None;
-    let mut length = 0;
-    for choice in choices.iter().filter(|choice| !crate::set::is_null_output(choice)) {
+    let mut length = 0i32;
+    let mut export_lengths = [0, 0, i32::from(choices.len() == 2)];
+    for (i, choice) in choices.iter().enumerate() {
+        if crate::set::is_null_output(choice) {
+            continue;
+        }
         let ty = string_result_type(choice, connection_collation)?;
         let current = (ty.collation, string_collation_rank(choice));
         collation = Some(match collation {
@@ -1360,13 +1376,30 @@ fn elt_type(index: &Expression, choices: &[Expression], connection_collation: u1
             }
             _ => ty.length,
         };
-        length = length.max(width);
+        match function {
+            MakeSet => {
+                if matches!(ty.scalar, Text | MediumText | LongText) {
+                    scalar = LongText;
+                }
+                length = length.checked_add(width)?;
+            }
+            ExportSet => export_lengths[i] = width,
+            _ => length = length.max(width),
+        }
+    }
+    if function == ExportSet {
+        length = export_set_width(export_lengths[0], export_lengths[1], export_lengths[2]);
     }
     let collation = collation.map_or(BINARY_COLLATION, |(id, _)| id);
-    Some(ColumnType {
-        scalar: ScalarType::Varchar, length, collation, nullable: true, precision: -1, scale: -1,
+    (length >= 0).then_some(ColumnType {
+        scalar, length, collation, nullable: true, precision: -1, scale: -1,
         length_in_characters: collation != BINARY_COLLATION,
     })
+}
+
+pub(crate) fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32 {
+    // The operator stores the width in ObLength after computing all 64 bits.
+    on_width.max(off_width).wrapping_mul(64).wrapping_add(separator_width.wrapping_mul(63))
 }
 
 fn literal_padding_width(

@@ -311,6 +311,8 @@ mod ffi {
         StringReverse,
         SubstringIndex,
         Elt,
+        MakeSet,
+        ExportSet,
         IfNull,
         Coalesce,
         NullIf,
@@ -1374,6 +1376,7 @@ mod ffi {
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn classify_string_width(width: i64) -> StringWidthClass;
+        fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32;
         fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
         unsafe fn bind_hybrid_search_argument<'sql>(syntax: &'sql Node) -> HybridSearchArgumentBinding<'sql>;
@@ -2453,6 +2456,10 @@ fn classify_string_width(width: i64) -> ffi::StringWidthClass {
 
 fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64 {
     crate::scalar::decoded_padding_width(source, padding, count, packet_limit, binary).unwrap_or(-1)
+}
+
+fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32 {
+    crate::scalar::export_set_width(on_width, off_width, separator_width)
 }
 
 fn bind_query_options(syntax: &[sql_parser::Node], allow_found_rows: bool) -> ffi::SelectOptionsResult {
@@ -3639,6 +3646,8 @@ impl EncodedExpressions {
                             StringEditFunction::Reverse => ffi::OperationKind::StringReverse,
                             StringEditFunction::SubstringIndex => ffi::OperationKind::SubstringIndex,
                             StringEditFunction::Elt => ffi::OperationKind::Elt,
+                            StringEditFunction::MakeSet => ffi::OperationKind::MakeSet,
+                            StringEditFunction::ExportSet => ffi::OperationKind::ExportSet,
                         };
                         (kind, name, operands)
                     }

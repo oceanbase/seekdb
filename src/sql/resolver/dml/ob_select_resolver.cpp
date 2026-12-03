@@ -2235,6 +2235,8 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::StringReverse: return {T_FUN_SYS_REVERSE, "reverse"};
     case Kind::SubstringIndex: return {T_FUN_SYS_SUBSTRING_INDEX, N_SUBSTRING_INDEX};
     case Kind::Elt: return {T_FUN_SYS_ELT, N_ELT};
+    case Kind::MakeSet: return {T_FUN_SYS_MAKE_SET, "make_set"};
+    case Kind::ExportSet: return {T_FUN_SYS_EXPORT_SET, N_EXPORT_SET};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};
