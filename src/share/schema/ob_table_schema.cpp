@@ -149,6 +149,45 @@ static RowWidthLayout row_width_layout(const share::schema::ObTableSchema &table
       OB_MAX_VARCHAR_LENGTH_KEY, table.get_lob_inrow_threshold()};
 }
 
+struct ColumnTypeReader
+{
+  const share::schema::ObColumnSchemaV2 &source;
+  const share::schema::ObColumnSchemaV2 &destination;
+};
+
+static ColumnStorageType column_storage_type(const share::schema::ObColumnSchemaV2 &column)
+{
+  using namespace common;
+  const auto type = column.get_data_type();
+  const auto &meta = column.get_meta_type();
+  ColumnStorageMetadata metadata = ColumnStorageMetadata::Scalar;
+  if (meta.is_enum_or_set()) {
+    metadata = ColumnStorageMetadata::EnumSet;
+  } else if (column.is_collection()) {
+    metadata = ColumnStorageMetadata::Collection;
+  } else if (column.is_string_type() || column.is_json()) {
+    metadata = ColumnStorageMetadata::String;
+  }
+  return {type, column.get_charset_type(), column.get_collation_type(), column.get_data_length(),
+          column.get_length_semantics(), column.get_data_precision(), column.get_data_scale(),
+          static_cast<size_t>(column.get_extended_type_info().count()), metadata, ob_is_int_tc(type)};
+}
+
+bool compare_column_member(const ColumnTypeReader &reader, size_t position) noexcept
+{
+  const auto &old_value = reader.source.get_extended_type_info().at(position);
+  const auto &new_value = reader.destination.get_extended_type_info().at(position);
+  return common::ObCharset::strcmp(reader.source.get_collation_type(),
+      old_value.ptr(), old_value.length(), new_value.ptr(), new_value.length()) == 0;
+}
+
+ColumnTypeComparison compare_collection_type(const ColumnTypeReader &reader) noexcept
+{
+  bool same = false;
+  const int ret = reader.source.is_same_collection_column(reader.destination, same);
+  return {ret, same, ColumnTypeComparisonFailure::None};
+}
+
 struct AlterColumnReader
 {
   const share::schema::ObTableSchema &table;
@@ -3383,33 +3422,19 @@ static int check_type_info_incremental_change(
     const ObColumnSchemaV2 &new_schema,
     bool &is_incremental)
 {
-  int ret = OB_SUCCESS;
-  is_incremental = true;
-  const ObIArray<ObString> &old_type_info = old_schema.get_extended_type_info();
-  const ObIArray<ObString> &new_type_info = new_schema.get_extended_type_info();
-  if (OB_UNLIKELY(old_schema.get_charset_type() != new_schema.get_charset_type())) {
-    ret = OB_NOT_SUPPORTED;
+  using namespace sql::command;
+  const auto result = check_column_member_prefix({old_schema, new_schema},
+      column_storage_type(old_schema), column_storage_type(new_schema));
+  is_incremental = result.same || result.failure != ColumnTypeComparisonFailure::None;
+  if (result.failure == ColumnTypeComparisonFailure::Charset) {
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "change column charset");
-  } else if (OB_UNLIKELY(old_schema.get_collation_type() != new_schema.get_collation_type())) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "change column collation");
-  } else if (new_type_info.count() < old_type_info.count()) {
-    is_incremental = false;
-  } else {
-    const ObCollationType collation_type = old_schema.get_collation_type();
-    for (int64_t i = 0; OB_SUCC(ret) && i < old_type_info.count(); ++i) {
-      const ObString &old_value = old_type_info.at(i);
-      const ObString &new_value = new_type_info.at(i);
-      if (0 != ObCharset::strcmp(collation_type,
-                                 old_value.ptr(),
-                                 old_value.length(),
-                                 new_value.ptr(),
-                                 new_value.length())) {
-        is_incremental = false;
-      }
-    }
+    return OB_NOT_SUPPORTED;
   }
-  return ret;
+  if (result.failure == ColumnTypeComparisonFailure::Collation) {
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "change column collation");
+    return OB_NOT_SUPPORTED;
+  }
+  return result.code;
 }
 
 int ObTableSchema::check_alter_column_accuracy(
@@ -3896,36 +3921,11 @@ int ObTableSchema::check_is_exactly_same_type(
     const ObColumnSchemaV2 &dst_column,
     bool &is_same)
 {
-  int ret = OB_SUCCESS;
-  is_same = false;
-  if (src_column.get_data_type() == dst_column.get_data_type()) {
-    if (src_column.get_meta_type().is_enum_or_set()) {
-      if (src_column.get_charset_type() == dst_column.get_charset_type()
-          && src_column.get_collation_type() == dst_column.get_collation_type()) {
-        bool is_incremental = true;
-        if (OB_FAIL(check_type_info_incremental_change(
-                src_column, dst_column, is_incremental))) {
-        } else if (src_column.get_extended_type_info().count()
-                     == dst_column.get_extended_type_info().count()
-                   && is_incremental) {
-          is_same = true;
-        }
-      }
-    } else if (src_column.is_collection()) {
-      if (OB_FAIL(src_column.is_same_collection_column(dst_column, is_same))) {
-      }
-    } else if (src_column.is_string_type() || src_column.is_json()) {
-      is_same = src_column.get_charset_type() == dst_column.get_charset_type()
-                && src_column.get_collation_type() == dst_column.get_collation_type()
-                && src_column.get_data_length() == dst_column.get_data_length()
-                && src_column.get_length_semantics() == dst_column.get_length_semantics();
-    } else {
-      is_same = (ob_is_int_tc(src_column.get_data_type())
-                 || src_column.get_data_precision() == dst_column.get_data_precision())
-                && src_column.get_data_scale() == dst_column.get_data_scale();
-    }
-  }
-  return ret;
+  using namespace sql::command;
+  const auto result = check_same_column_storage_type({src_column, dst_column},
+      column_storage_type(src_column), column_storage_type(dst_column));
+  is_same = result.same;
+  return result.code;
 }
 
 int ObTableSchema::check_column_can_be_altered_offline(

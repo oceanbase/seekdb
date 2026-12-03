@@ -1340,6 +1340,38 @@ mod ffi {
         limit: i64,
     }
 
+    enum ColumnStorageMetadata {
+        EnumSet,
+        Collection,
+        String,
+        Scalar,
+    }
+
+    struct ColumnStorageType {
+        physical_type: i32,
+        charset: i32,
+        collation: i32,
+        length: i32,
+        length_semantics: i32,
+        precision: i32,
+        scale: i32,
+        members: usize,
+        metadata: ColumnStorageMetadata,
+        ignores_precision: bool,
+    }
+
+    enum ColumnTypeComparisonFailure {
+        None,
+        Charset,
+        Collation,
+    }
+
+    struct ColumnTypeComparison {
+        code: i32,
+        same: bool,
+        failure: ColumnTypeComparisonFailure,
+    }
+
     struct AlterColumnTable {
         supports_alter: bool,
         view: bool,
@@ -4792,6 +4824,9 @@ mod ffi {
         fn read_schema_column(reader: &SchemaColumnReader, slot: usize) -> SchemaColumnFacts;
         fn measure_schema_varchar(reader: &SchemaColumnReader, slot: usize) -> RowWidthLength;
         fn warn_schema_column_id(reader: &SchemaColumnReader, slot: usize);
+        type ColumnTypeReader;
+        fn compare_column_member(reader: &ColumnTypeReader, position: usize) -> bool;
+        fn compare_collection_type(reader: &ColumnTypeReader) -> ColumnTypeComparison;
         type AlterColumnReader;
         fn alter_column_accuracy(reader: Pin<&mut AlterColumnReader>) -> AlterColumnAccuracy;
         fn alter_column_type(reader: Pin<&mut AlterColumnReader>, offline: bool) -> i32;
@@ -5498,6 +5533,12 @@ mod ffi {
         fn check_heap_index_coverage(
             reader: &HeapIndexCoverageReader, facts: HeapIndexCoverageFacts,
         ) -> HeapIndexCoverageResult;
+        fn check_column_member_prefix(
+            reader: &ColumnTypeReader, old: &ColumnStorageType, candidate: &ColumnStorageType,
+        ) -> ColumnTypeComparison;
+        fn check_same_column_storage_type(
+            reader: &ColumnTypeReader, old: &ColumnStorageType, candidate: &ColumnStorageType,
+        ) -> ColumnTypeComparison;
         fn check_alter_column_admission(
             reader: Pin<&mut AlterColumnReader>, online: bool, table: &AlterColumnTable, change: &AlterColumnChange,
         ) -> i32;
@@ -14417,6 +14458,75 @@ fn validate_schema_columns(
             ffi::SchemaColumnResult { code: 0, status, slot, amount, limit }
         }
     }
+}
+
+struct ColumnTypeMetadata<'a>(&'a ffi::ColumnTypeReader);
+
+impl crate::column_storage_type::CompareMetadata for ColumnTypeMetadata<'_> {
+    type Error = i32;
+
+    fn same_member(&self, position: usize) -> bool {
+        ffi::compare_column_member(self.0, position)
+    }
+
+    fn same_collection(&self) -> Result<bool, i32> {
+        let result = ffi::compare_collection_type(self.0);
+        service_result(result.code).map(|()| result.same)
+    }
+}
+
+fn column_storage_type(fact: &ffi::ColumnStorageType) -> crate::column_storage_type::Column {
+    use crate::column_storage_type::{Column, Metadata};
+    use ffi::ColumnStorageMetadata as Storage;
+
+    Column {
+        physical_type: fact.physical_type,
+        charset: fact.charset,
+        collation: fact.collation,
+        length: fact.length,
+        length_semantics: fact.length_semantics,
+        precision: fact.precision,
+        scale: fact.scale,
+        members: fact.members,
+        metadata: match fact.metadata {
+            Storage::EnumSet => Metadata::EnumSet,
+            Storage::Collection => Metadata::Collection,
+            Storage::String => Metadata::String,
+            _ => Metadata::Scalar { ignores_precision: fact.ignores_precision },
+        },
+    }
+}
+
+fn check_column_member_prefix(
+    reader: &ffi::ColumnTypeReader,
+    old: &ffi::ColumnStorageType,
+    new: &ffi::ColumnStorageType,
+) -> ffi::ColumnTypeComparison {
+    use crate::column_storage_type::{self, EncodingChange};
+    use ffi::ColumnTypeComparisonFailure as Failure;
+
+    let old = column_storage_type(old);
+    let new = column_storage_type(new);
+    let (same, failure) = match column_storage_type::extends_members(&old, &new, &ColumnTypeMetadata(reader)) {
+        Ok(same) => (same, Failure::None),
+        Err(EncodingChange::Charset) => (false, Failure::Charset),
+        Err(EncodingChange::Collation) => (false, Failure::Collation),
+    };
+    ffi::ColumnTypeComparison { code: 0, same, failure }
+}
+
+fn check_same_column_storage_type(
+    reader: &ffi::ColumnTypeReader,
+    old: &ffi::ColumnStorageType,
+    new: &ffi::ColumnStorageType,
+) -> ffi::ColumnTypeComparison {
+    let old = column_storage_type(old);
+    let new = column_storage_type(new);
+    let (code, same) = match crate::column_storage_type::exactly_same(&old, &new, &ColumnTypeMetadata(reader)) {
+        Ok(same) => (0, same),
+        Err(code) => (code, false),
+    };
+    ffi::ColumnTypeComparison { code, same, failure: ffi::ColumnTypeComparisonFailure::None }
 }
 
 struct AlterColumnCatalog<'a>(Pin<&'a mut ffi::AlterColumnReader>);
