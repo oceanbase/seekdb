@@ -102,8 +102,6 @@ private:
 
   const T& mutex_;
   mutable bool acquired_;
-
-  friend class Cond;
 };
 
 template <typename T>

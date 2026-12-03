@@ -16,13 +16,8 @@
 
 #ifndef COND_H
 #define COND_H
-#ifdef _WIN32
 #include <condition_variable>
 #include <mutex>
-#else
-#include <pthread.h>
-#endif
-#include <time.h>
 #include "lib/lock/mutex.h"
 #include "lib/time/Time.h"
 #include "lib/ob_define.h"
@@ -62,43 +57,16 @@ private:
   bool wait_impl(const Mutex& mutex) const;
   bool timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const;
 
-#ifdef _WIN32
-  mutable std::condition_variable _cond;
-#else
-  mutable pthread_cond_t _cond;
-  mutable pthread_condattr_t _attr;
-#endif
+  mutable std::condition_variable_any _cond;
 };
 
 inline bool
 Cond::wait_impl(const Mutex& mutex) const
 {
-  bool ret = true;
-#ifdef _WIN32
-  typedef Mutex::LockState LockState;
-
-  LockState state;
-  mutex.unlock(state);
-  {
-    std::unique_lock<std::mutex> ul(*state.mutex, std::adopt_lock);
-    _cond.wait(ul);
-    (void)ul.release();
-  }
-  mutex.lock(state);
-#else
-  typedef Mutex::LockState LockState;
-
-  LockState state;
-  mutex.unlock(state);
-  const int rc = pthread_cond_wait(&_cond, state.mutex);
-  mutex.lock(state);
-
-  if ( 0 != rc ) {
-    _OB_LOG(ERROR,"%s","ThreadSyscallException");
-    ret = false;
-  }
-#endif
-  return ret;
+  std::unique_lock<const Mutex> ul(mutex, std::adopt_lock);
+  _cond.wait(ul);
+  (void)ul.release();
+  return true;
 }
 }// end namespace
 #endif
