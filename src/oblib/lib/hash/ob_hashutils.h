@@ -557,19 +557,11 @@ class NullLocker
 {
 public:
   template <typename T>
-  explicit NullLocker(T &lock)
+  explicit NullLocker(T &)
   {
-    T *usr = &lock;
-    UNUSED(usr);
   }
-  ~NullLocker()
-  {
-    //HASH_WRITE_LOG(HASH_DEBUG, "nulllocker unlock succ");
-  }
-  bool lock_succ() const
-  {
-    return true;
-  }
+  ~NullLocker() {}
+  bool lock_succ() const { return true; }
 private:
   NullLocker() {}
 };
