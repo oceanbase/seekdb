@@ -1387,6 +1387,8 @@ int binding::report_error(const Diagnostic &result)
       return OB_NOT_SUPPORTED;
     case Status::InappropriateInto:
       return OB_INAPPROPRIATE_INTO;
+    case Status::ViewInto:
+      return OB_ERR_VIEW_SELECT_CONTAIN_INTO;
     case Status::QualifiedUsingColumn:
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
     case Status::DistinctNotAllowed: return OB_DISTINCT_NOT_ALLOWED;
@@ -5829,13 +5831,12 @@ int ObSelectResolver::resolve_into_clause(const peg::Node &query)
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_ISNULL(select_stmt)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(is_sub_stmt_)) { //in subquery
-      ret = OB_INAPPROPRIATE_INTO;
-    } else if (OB_UNLIKELY(is_in_set_query())) {
-      ret = OB_INAPPROPRIATE_INTO;
-    } else if (params_.is_from_create_view_) {
-      ret = OB_ERR_VIEW_SELECT_CONTAIN_INTO;
     } else {
+      const auto placement = binding::into_placement_error(
+          is_sub_stmt_ || is_in_set_query(), params_.is_from_create_view_);
+      if (placement.status != binding::BindStatus::Bound) {
+        return binding::report_error(placement);
+      }
       new(into_item) ObSelectIntoItem();
       if (kind == peg::IntoKind::Variables) {
         into_item->into_type_ = T_INTO_VARIABLES;

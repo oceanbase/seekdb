@@ -517,6 +517,7 @@ pub enum BindError<CatalogError> {
     UndeclaredIntoVariable(Vec<u8>),
     UnsupportedPreparedIntoVariable,
     InappropriateInto,
+    ViewInto,
     NoDatabase,
     SafeUpdatesRequiresFilter,
     MissingTable { database: Vec<u8>, name: Vec<u8> },
@@ -662,12 +663,16 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let Some(query) = syntax.as_query() else {
         return Ok(None);
     };
-    let inappropriate_into = if query.has_only_binding_clauses(output_target.is_some()) {
-        false
-    } else if usage.rejects_into(context) && query.has_only_binding_clauses(true) {
-        true
+    let placement_error = if query.has_only_binding_clauses(output_target.is_some()) {
+        None
     } else {
-        return Ok(None);
+        let Some(error) = output::into_placement_error(usage.rejects_into(context), false) else {
+            return Ok(None);
+        };
+        if !query.has_only_binding_clauses(true) {
+            return Ok(None);
+        }
+        Some(error)
     };
     if !options::approximate_query_has_valid_shape(query) {
         return Ok(None);
@@ -679,8 +684,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         fulltext: &fulltext, parent, ctes, subqueries: &subqueries, view,
     };
     if let Some(set) = query.set_query() {
-        if inappropriate_into {
-            return Err(BindError::InappropriateInto);
+        if let Some(error) = placement_error {
+            return Err(error);
         }
         if let Some(error) = output_target.as_ref().and_then(OutputTarget::variable_error) {
             return Err(error);
@@ -969,9 +974,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    if inappropriate_into {
+    if let Some(error) = placement_error {
         return if warnings.borrow().is_empty() {
-            Err(BindError::InappropriateInto)
+            Err(error)
         } else {
             Ok(None)
         };

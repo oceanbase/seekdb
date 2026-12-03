@@ -133,6 +133,7 @@ mod ffi {
         UndeclaredIntoVariable,
         UnsupportedPreparedIntoVariable,
         InappropriateInto,
+        ViewInto,
         InvalidWindowPlacement,
         InvalidWindowUse,
         WindowFrameSyntax,
@@ -1289,6 +1290,8 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn into_placement_error(nested: bool, view_definition: bool) -> Diagnostic;
+
         fn fold_identifier_name(name: &[u8]) -> Vec<u8>;
 
         fn assign_insert_decimal(
@@ -2003,6 +2006,11 @@ fn empty_diagnostic(status: ffi::BindStatus) -> ffi::Diagnostic {
     }
 }
 
+fn into_placement_error(nested: bool, view_definition: bool) -> ffi::Diagnostic {
+    crate::output::into_placement_error(nested, view_definition)
+        .map_or_else(|| empty_diagnostic(ffi::BindStatus::Bound), diagnostic)
+}
+
 fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
     use ffi::BindStatus;
     let mut diagnostic = empty_diagnostic(BindStatus::Unsupported);
@@ -2026,6 +2034,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         }
         BindError::UnsupportedPreparedIntoVariable => BindStatus::UnsupportedPreparedIntoVariable,
         BindError::InappropriateInto => BindStatus::InappropriateInto,
+        BindError::ViewInto => BindStatus::ViewInto,
         BindError::NoDatabase => BindStatus::NoDatabase,
         BindError::SafeUpdatesRequiresFilter => BindStatus::SafeUpdatesRequiresFilter,
         BindError::MissingTable { database, name } => {

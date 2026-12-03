@@ -20,6 +20,16 @@ use sql_parser::{
 
 use crate::{BindError, QueryContext, types::{ColumnType, ScalarType}};
 
+pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Option<BindError<E>> {
+    if nested {
+        Some(BindError::InappropriateInto)
+    } else if view_definition {
+        Some(BindError::ViewInto)
+    } else {
+        None
+    }
+}
+
 pub enum OutputTarget<'sql> {
     Variables(Vec<Vec<u8>>),
     File(Box<FileOutput<'sql>>),
