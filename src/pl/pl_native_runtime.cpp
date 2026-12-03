@@ -1252,16 +1252,18 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
   if (candidates.empty()) {
     return std::nullopt;
   }
+  const bool has_overloads = candidates.size() > 1;
   for (const auto *candidate : candidates) {
     runtime::ProcedureSignature signature{};
-    if (candidates.size() > 1) {
+    if (has_overloads) {
       signature.name = copy_identifier(candidate->get_name());
     }
     const auto &parameters = candidate->get_params();
     signature.parameters.reserve(parameters.count());
     for (int64_t idx = 0; idx < parameters.count(); ++idx) {
       const auto *parameter = parameters.at(idx);
-      if (parameter == nullptr || parameter->is_default_cast()
+      // A converted default can affect ranking only when there are competing signatures.
+      if (parameter == nullptr || (has_overloads && parameter->is_default_cast())
           || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
         return result;
       }
@@ -1274,14 +1276,13 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
           ? runtime::RoutineType{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null}
           : to_routine_type(*data_type);
       if ((record_table_id == 0 && type.kind == RoutineTypeKind::Absent)
-          || (candidates.size() > 1 && type.kind == RoutineTypeKind::Decimal && data_type->get_obj_type() != ObNumberType)) {
+          || (has_overloads && type.kind == RoutineTypeKind::Decimal && data_type->get_obj_type() != ObNumberType)) {
         return result;
       }
       using Mode = runtime::ProcedureMode;
       const auto mode = parameter->is_inout_param() ? Mode::InOut : parameter->is_out_param() ? Mode::Out : Mode::In;
       const bool defaulted = !parameter->get_default_value().empty();
-      if (defaulted && (mode != Mode::In || (type.kind != RoutineTypeKind::Signed
-          && type.kind != RoutineTypeKind::Unsigned && type.kind != RoutineTypeKind::Decimal))) {
+      if (defaulted && (mode != Mode::In || record_table_id != 0)) {
         return result;
       }
       signature.parameters.push_back({copy_identifier(parameter->get_name()), mode, type, defaulted,
