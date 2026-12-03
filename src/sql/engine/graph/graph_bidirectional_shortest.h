@@ -57,10 +57,6 @@ public:
              bool &found);
   void release();
 
-  // Cumulative physical access stats survive a completed search. They reset
-  // when the next search begins or release() is called.
-  const GraphExpandStats &get_stats() const { return stats_; }
-  int64_t get_expanded_hop_count() const { return expanded_hop_count_; }
   int64_t used_memory() const;
   // Retained arena capacity is not a live DAS cursor. The caller separately
   // checks the two access adapters' edge-scan resource state.
@@ -125,15 +121,11 @@ private:
   int probe_level(SearchSide &side, LevelProbe &probe);
   int choose_side(SearchSide *&side);
   SearchSide &choose_side_by_frontier();
-  int accumulate_stats(const GraphExpandStats &batch);
   int check_memory_limit();
-  void release_state();
 
   SearchSide forward_;
   SearchSide reverse_;
   int64_t memory_limit_;
-  GraphExpandStats stats_{};
-  int64_t expanded_hop_count_{0};
 
   DISALLOW_COPY_AND_ASSIGN(GraphBidirectionalShortest);
 };

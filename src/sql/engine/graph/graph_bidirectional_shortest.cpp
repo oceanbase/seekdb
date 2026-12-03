@@ -44,17 +44,6 @@ static constexpr int64_t GRAPH_SHORTEST_PROBE_MAX_SOURCES =
 static constexpr int64_t GRAPH_SHORTEST_PROBE_RAW_ROWS =
     GRAPH_SHORTEST_EDGE_PAGE_SIZE;
 
-int add_nonnegative(int64_t value, int64_t &total)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(value < 0 || total < 0 || total > INT64_MAX - value)) {
-    ret = OB_SIZE_OVERFLOW;
-  } else {
-    total += value;
-  }
-  return ret;
-}
-
 int64_t saturated_add(int64_t left, int64_t right)
 {
   return left < 0 || right < 0 || left > INT64_MAX - right
@@ -177,9 +166,6 @@ int GraphBidirectionalShortest::check_memory_limit()
     ret = OB_EXCEED_QUERY_MEM_LIMIT;
     LOG_WARN("bidirectional shortest path exceeded graph work-area limit",
              K(ret), K(resident_bytes), K_(memory_limit));
-  } else {
-    stats_.peak_path_memory_ =
-        std::max(stats_.peak_path_memory_, resident_bytes);
   }
   return ret;
 }
@@ -292,12 +278,8 @@ int GraphBidirectionalShortest::probe_level(
                          || probe.scanned_rows_ > GRAPH_SHORTEST_PROBE_RAW_ROWS
                          || probe_memory < 0)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_SUCC(ret)
-                 && OB_FAIL(add_nonnegative(
-                        probe.scanned_rows_, stats_.scanned_edges_))) {
       } else if (OB_SUCC(ret)) {
         const int64_t peak_memory = saturated_add(base_memory, probe_memory);
-        stats_.peak_path_memory_ = std::max(stats_.peak_path_memory_, peak_memory);
         if (OB_UNLIKELY(peak_memory > memory_limit_)) {
           ret = OB_EXCEED_QUERY_MEM_LIMIT;
           LOG_WARN("shortest-path probe exceeded graph work-area limit",
@@ -395,28 +377,6 @@ int GraphBidirectionalShortest::accept_extension(
   return ret;
 }
 
-int GraphBidirectionalShortest::accumulate_stats(const GraphExpandStats &batch)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(add_nonnegative(batch.input_states_, stats_.input_states_))) {
-  } else if (OB_FAIL(add_nonnegative(
-                 batch.distinct_sources_, stats_.distinct_sources_))) {
-  } else if (OB_FAIL(add_nonnegative(
-                 batch.scanned_edges_, stats_.scanned_edges_))) {
-  } else if (OB_FAIL(add_nonnegative(
-                 batch.looked_up_vertices_, stats_.looked_up_vertices_))) {
-  } else if (OB_FAIL(add_nonnegative(
-                 batch.orphan_edges_, stats_.orphan_edges_))) {
-  } else if (OB_FAIL(add_nonnegative(
-                 batch.output_states_, stats_.output_states_))) {
-  } else {
-    stats_.distinct_sources_exact_ &= batch.distinct_sources_exact_;
-    stats_.peak_path_memory_ = std::max(
-        stats_.peak_path_memory_, batch.peak_path_memory_);
-  }
-  return ret;
-}
-
 int GraphBidirectionalShortest::expand_level(
     SearchSide &side, SearchSide &opposite, int64_t &best_distance)
 {
@@ -456,10 +416,8 @@ int GraphBidirectionalShortest::expand_level(
         LOG_WARN("failed to accept shortest-path extension", K(ret));
       }
     }
-    if (OB_SUCC(ret) && OB_FAIL(check_memory_limit())) {
-    } else if (OB_SUCC(ret)
-               && OB_FAIL(accumulate_stats(side.expand_.get_stats()))) {
-      LOG_WARN("failed to aggregate shortest-path access statistics", K(ret));
+    if (OB_SUCC(ret)) {
+      ret = check_memory_limit();
     }
     side.expand_.release();
     begin = end;
@@ -470,7 +428,6 @@ int GraphBidirectionalShortest::expand_level(
     // completed, so a shorter route would already have intersected those
     // visited sets or would be seen among this level's crossing edges.
     side.finish_level();
-    ++expanded_hop_count_;
     ret = check_memory_limit();
   }
   return ret;
@@ -540,23 +497,14 @@ int GraphBidirectionalShortest::search(
       }
     }
   }
-  // Drop live graph state even for a successful search. Aggregate stats and
-  // peak memory stay available until the next search or explicit release().
-  release_state();
+  release();
   return ret;
-}
-
-void GraphBidirectionalShortest::release_state()
-{
-  forward_.reset();
-  reverse_.reset();
 }
 
 void GraphBidirectionalShortest::release()
 {
-  release_state();
-  stats_ = GraphExpandStats();
-  expanded_hop_count_ = 0;
+  forward_.reset();
+  reverse_.reset();
 }
 
 } // namespace sql

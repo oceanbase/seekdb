@@ -82,18 +82,6 @@ OB_DEF_SERIALIZE_SIZE(GraphReverseAccessDesc)
   return len;
 }
 
-
-namespace
-{
-
-int64_t saturated_stat_add(int64_t left, int64_t right)
-{
-  return left < 0 || right < 0 || left > INT64_MAX - right
-      ? INT64_MAX : left + right;
-}
-
-} // namespace
-
 // Owns the native graph components as one allocation so their reference
 // dependencies are constructed and destroyed in a fixed order. It remains
 // query-local. Only proven parameter-independent adjacency entries survive
@@ -255,23 +243,6 @@ public:
     return has_output_frontier(spec) ? frontier_.get_output_state_count() : 0;
   }
 
-  GraphExpandStats get_cumulative_stats() const
-  {
-    GraphExpandStats stats = cumulative_stats_;
-    if (frontier_.is_expanding()) {
-      add_hop_stats(frontier_.get_pending_hop_stats(), stats);
-    }
-    if (shortest_search_enabled_ || shortest_search_finished_) {
-      add_hop_stats(shortest_search_.get_stats(), stats);
-    }
-    return stats;
-  }
-  int64_t get_expanded_hop_count() const
-  {
-    return expanded_hop_count_ + (frontier_.is_expanding() ? 1 : 0)
-        + shortest_search_.get_expanded_hop_count();
-  }
-
   int get_output_state(const GraphFeedbackLoopSpec &spec,
                        int64_t index,
                        GraphPathState &state) const
@@ -319,10 +290,6 @@ public:
     } else if (goal_finished_) {
       // The parent has consumed (or staged) the previous output row. Only
       // now may its identity backing and the live DAS cursor be released.
-      if (frontier_.is_expanding()) {
-        add_hop_stats(frontier_.get_pending_hop_stats(), cumulative_stats_);
-        expanded_hop_count_ = saturated_stat_add(expanded_hop_count_, 1);
-      }
       frontier_.reset();
       ret = OB_ITER_END;
     }
@@ -382,8 +349,6 @@ public:
       }
     } else {
       ret = row_materializer_.materialize_path(spec, *path);
-      cumulative_stats_.peak_path_memory_ = std::max(
-          cumulative_stats_.peak_path_memory_, binding_store_.used_memory());
       if (OB_SUCCESS != ret) {
         ret = normalize_work_area_error(ret);
         LOG_WARN("failed to materialize basic graph feedback output", K(ret));
@@ -430,7 +395,6 @@ public:
                  K(current_hop));
       }
     } else {
-      if (!frontier_.is_expanding()) { accumulate_last_hop_stats(); }
       if (frontier_.output_empty() && !frontier_.is_expanding()) {
         ret = OB_ITER_END;
       } else if (frontier_.get_output_hop() != current_hop) {
@@ -451,8 +415,6 @@ public:
   int save_output_row(const GraphFeedbackLoopSpec &spec)
   {
     int ret = output_batch_.stage(spec.output_union_exprs_);
-    cumulative_stats_.peak_path_memory_ = std::max(
-        cumulative_stats_.peak_path_memory_, binding_store_.used_memory());
     return normalize_work_area_error(ret);
   }
 
@@ -472,15 +434,6 @@ public:
 
   void reset(bool keep_adjacency = false)
   {
-    if (frontier_.is_expanding()) {
-      add_hop_stats(frontier_.get_pending_hop_stats(), cumulative_stats_);
-      expanded_hop_count_ = saturated_stat_add(expanded_hop_count_, 1);
-    }
-    if (shortest_search_enabled_ || shortest_search_finished_) {
-      add_hop_stats(shortest_search_.get_stats(), cumulative_stats_);
-      expanded_hop_count_ = saturated_stat_add(
-          expanded_hop_count_, shortest_search_.get_expanded_hop_count());
-    }
     row_materializer_.reset();
     goal_identity_.reset();
     goal_allocator_.reset();
@@ -498,8 +451,6 @@ public:
     goal_finished_ = false;
     shortest_search_enabled_ = false;
     shortest_search_finished_ = false;
-    // Operator monitor counters are cumulative across rescans, just like its
-    // output-row and rescan counters, so retain cumulative_stats_ here.
   }
 
 private:
@@ -691,25 +642,6 @@ private:
     return ret;
   }
 
-  void accumulate_last_hop_stats()
-  {
-    add_hop_stats(frontier_.get_last_hop_stats(), cumulative_stats_);
-    expanded_hop_count_ = saturated_stat_add(expanded_hop_count_, 1);
-  }
-
-  static void add_hop_stats(const GraphExpandStats &hop_stats, GraphExpandStats &total)
-  {
-    total.input_states_ = saturated_stat_add(total.input_states_, hop_stats.input_states_);
-    total.distinct_sources_ = saturated_stat_add(total.distinct_sources_, hop_stats.distinct_sources_);
-    total.distinct_sources_exact_ = total.distinct_sources_exact_
-        && hop_stats.distinct_sources_exact_;
-    total.scanned_edges_ = saturated_stat_add(total.scanned_edges_, hop_stats.scanned_edges_);
-    total.looked_up_vertices_ = saturated_stat_add(total.looked_up_vertices_, hop_stats.looked_up_vertices_);
-    total.orphan_edges_ = saturated_stat_add(total.orphan_edges_, hop_stats.orphan_edges_);
-    total.output_states_ = saturated_stat_add(total.output_states_, hop_stats.output_states_);
-    total.peak_path_memory_ = std::max(total.peak_path_memory_, hop_stats.peak_path_memory_);
-  }
-
 private:
   // Declared first because GraphExpand and GraphFeedbackFrontier allocate
   // through the same hard-capped work-area allocator owned by this store.
@@ -728,8 +660,6 @@ private:
   GraphFeedbackOutputBatch output_batch_;
   int64_t memory_limit_{0};
   int64_t next_output_index_{0};
-  GraphExpandStats cumulative_stats_{};
-  int64_t expanded_hop_count_{0};
   bool cache_eligible_{false};
   bool rescan_seen_{false};
   bool seeds_loaded_{false};
@@ -902,16 +832,12 @@ int GraphFeedbackLoopOp::inner_open()
              && OB_FAIL(init_fallback_admission())) {
     LOG_WARN("failed to initialize graph witness admission", K(ret));
   }
-  if (OB_SUCC(ret) && use_native_runtime_) {
-    init_native_monitor_info();
-  }
   return ret;
 }
 
 int GraphFeedbackLoopOp::inner_close()
 {
   destroy_fallback_admission();
-  update_native_monitor_info();
   reset_native_runtime();
   return use_native_runtime_ ? OB_SUCCESS : RecursivePumpOp::inner_close();
 }
@@ -931,7 +857,6 @@ int GraphFeedbackLoopOp::get_next_native_row()
   } else {
     ret = native_runtime_->get_next_basic_output_row(*left_,
                                                      get_graph_spec());
-    update_native_monitor_info();
     if (OB_SUCCESS != ret && ret != OB_ITER_END) {
       LOG_WARN("failed to produce native graph feedback row", K(ret));
     }
@@ -1013,7 +938,6 @@ int GraphFeedbackLoopOp::inner_get_next_batch(int64_t max_row_cnt)
 int GraphFeedbackLoopOp::inner_rescan()
 {
   if (fallback_admission_ != nullptr) { fallback_admission_->reset(); }
-  update_native_monitor_info();
   reset_native_runtime(true);
   return use_native_runtime_
       ? ObOperator::inner_rescan()
@@ -1074,62 +998,6 @@ int GraphFeedbackLoopOp::init_native_runtime()
     destroy_native_runtime();
   }
   return ret;
-}
-
-// TODO: Revisit these monitor slots after settling the SeekDB diagnostics interface.
-// These slots currently have no virtual-table output (frontier statistics have
-// separate TRACE logs); remove this plumbing if no supported consumer needs it.
-void GraphFeedbackLoopOp::init_native_monitor_info()
-{
-  op_monitor_info_.otherstat_1_id_ =
-      ObSqlMonitorStatIds::GRAPH_EXPANDED_HOP_COUNT;
-  op_monitor_info_.otherstat_2_id_ =
-      ObSqlMonitorStatIds::GRAPH_INPUT_STATE_COUNT;
-  op_monitor_info_.otherstat_3_id_ =
-      ObSqlMonitorStatIds::GRAPH_DISTINCT_SOURCE_COUNT;
-  op_monitor_info_.otherstat_4_id_ =
-      ObSqlMonitorStatIds::GRAPH_DISTINCT_SOURCE_EXACT;
-  op_monitor_info_.otherstat_5_id_ =
-      ObSqlMonitorStatIds::GRAPH_SCANNED_EDGE_COUNT;
-  op_monitor_info_.otherstat_6_id_ =
-      ObSqlMonitorStatIds::GRAPH_LOOKED_UP_VERTEX_COUNT;
-  op_monitor_info_.otherstat_7_id_ =
-      ObSqlMonitorStatIds::GRAPH_ORPHAN_EDGE_COUNT;
-  op_monitor_info_.otherstat_8_id_ =
-      ObSqlMonitorStatIds::GRAPH_OUTPUT_PATH_COUNT;
-  op_monitor_info_.otherstat_9_id_ =
-      ObSqlMonitorStatIds::GRAPH_PEAK_PATH_MEMORY;
-  op_monitor_info_.otherstat_1_value_ = 0;
-  op_monitor_info_.otherstat_2_value_ = 0;
-  op_monitor_info_.otherstat_3_value_ = 0;
-  op_monitor_info_.otherstat_4_value_ = 1;
-  op_monitor_info_.otherstat_5_value_ = 0;
-  op_monitor_info_.otherstat_6_value_ = 0;
-  op_monitor_info_.otherstat_7_value_ = 0;
-  op_monitor_info_.otherstat_8_value_ = 0;
-  op_monitor_info_.otherstat_9_value_ = 0;
-}
-
-void GraphFeedbackLoopOp::update_native_monitor_info()
-{
-  if (use_native_runtime_ && native_runtime_ != nullptr) {
-    const GraphExpandStats &stats = native_runtime_->get_cumulative_stats();
-    const int64_t expanded_hops = native_runtime_->get_expanded_hop_count();
-    // A consumer may stop during a hop. Include the live cursor's counters,
-    // not only completed levels, without accumulating a batch twice.
-    {
-      op_monitor_info_.otherstat_1_value_ = expanded_hops;
-      op_monitor_info_.otherstat_2_value_ = stats.input_states_;
-      op_monitor_info_.otherstat_3_value_ = stats.distinct_sources_;
-      op_monitor_info_.otherstat_4_value_ =
-          stats.distinct_sources_exact_ ? 1 : 0;
-      op_monitor_info_.otherstat_5_value_ = stats.scanned_edges_;
-      op_monitor_info_.otherstat_6_value_ = stats.looked_up_vertices_;
-      op_monitor_info_.otherstat_7_value_ = stats.orphan_edges_;
-      op_monitor_info_.otherstat_8_value_ = stats.output_states_;
-      op_monitor_info_.otherstat_9_value_ = stats.peak_path_memory_;
-    }
-  }
 }
 
 void GraphFeedbackLoopOp::reset_native_runtime(bool keep_adjacency)

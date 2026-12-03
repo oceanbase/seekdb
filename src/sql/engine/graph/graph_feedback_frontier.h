@@ -76,11 +76,6 @@ public:
   bool is_expanding() const { return expanding_; }
   int64_t get_path_state_count() const { return state_store_.count(); }
   int64_t get_peak_memory() const { return peak_memory_bytes_; }
-  // Statistics for the most recently completed source-hop -> target-hop
-  // expansion. They aggregate every physical input batch in that BFS level.
-  const GraphExpandStats &get_last_hop_stats() const
-  { return hop_stats_.last(); }
-  GraphExpandStats get_pending_hop_stats() const;
   // Empty output does not imply traversal completion while is_expanding().
   bool output_empty() const { return output_state_ids().empty(); }
 
@@ -106,6 +101,7 @@ private:
   int get_memory_usage(bool include_input_batch, int64_t &used) const;
   int64_t batch_memory_budget() const;
   int check_memory_limit();
+  GraphExpandStats get_pending_hop_stats() const;
   int fail(int error);
 
 private:
