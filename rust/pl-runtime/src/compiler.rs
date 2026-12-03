@@ -52,7 +52,7 @@ use sql_scalar::{
     IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions,
     SqlCollation, SqlType, TemporalType, TextCollation, TextType, Truth, Value,
 };
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{collections::{HashMap, HashSet}, ops::Range, sync::Arc};
 
 type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[SqlType], SqlOperandContext) -> Option<SqlArgumentType> + 'a;
 
@@ -1714,6 +1714,7 @@ struct Binder<'a> {
     positional_types: &'a [SqlType],
     trigger: TriggerBindings,
     package_reads: HashMap<Vec<u8>, Binding>,
+    unbound_package_functions: HashSet<*const Node>,
 }
 
 impl<'a> Binder<'a> {
@@ -4165,6 +4166,7 @@ impl<'a> Binder<'a> {
             // Probing selects the compiler without changing CREATE or first-use diagnostics.
             (self.options.sql_argument_type)(&sql, &inputs, SqlOperandContext::AssignedFunction)
                 .ok_or(CompileError::Unsupported)?;
+            self.mark_bound_package_functions(expression);
         }
         let command = self.add_sql(BoundSql {
             kind: CommandKind::SqlValue {
@@ -4177,6 +4179,14 @@ impl<'a> Binder<'a> {
             outputs: output.into_iter().collect(),
         })?;
         Ok((command, values))
+    }
+
+    fn mark_bound_package_functions(&mut self, expression: &PlSqlExpression<'a>) {
+        if !self.unbound_package_functions.is_empty() {
+            for reference in sql_parser::embedded_sql_references(expression.expression()) {
+                self.unbound_package_functions.remove(&(reference.node as *const Node));
+            }
+        }
     }
 
     fn assign_query(&mut self, command: crate::SqlId, bindings: Box<[NodeId]>, destination: Slot) {
@@ -4686,6 +4696,9 @@ impl<'a> Binder<'a> {
                                     self.sql_expression_argument_type(expression)?;
                                 }
                                 let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
+                                if package_operand && matches!(operand, CallOperand::SqlExpression(_)) {
+                                    self.mark_bound_package_functions(expression);
+                                }
                                 expression_arguments.push(ExpressionArgument {
                                     index,
                                     sql,
@@ -4971,26 +4984,6 @@ pub fn compile_routine(
     }) {
         return Ok(None);
     }
-    if let Some(scope) = options.package_scope {
-        let sql_call_functions: std::collections::HashSet<_> = sql_parser::routine::routine_calls(syntax)
-            .into_iter().flat_map(routine_call_arguments)
-            .filter_map(CallArgument::decode)
-            .filter_map(|argument| match argument.operand {
-                CallOperand::SqlExpression(expression) if !expression.is_query() => Some(expression),
-                _ => None,
-            })
-            .flat_map(|expression| sql_parser::embedded_sql_references(expression.expression()))
-            .filter(|reference| reference.kind == sql_parser::SqlReferenceKind::Function)
-            .map(|reference| reference.node as *const Node)
-            .collect();
-        let refers_to_package = sql_parser::embedded_sql_references(syntax).into_iter().any(|reference| {
-            refers_to_package_function(reference.node, scope)
-                && !sql_call_functions.contains(&(reference.node as *const Node))
-        });
-        if refers_to_package {
-            return Ok(None);
-        }
-    }
     compile_body(syntax, source, parameters, &[], return_type, None, options)
 }
 
@@ -5072,6 +5065,13 @@ fn compile_body(
     {
         return Ok(None);
     }
+    let unbound_package_functions = options.package_scope.filter(|_| trigger.is_none()).map_or_else(
+        HashSet::new,
+        |scope| sql_parser::embedded_sql_references(syntax).into_iter()
+            .filter(|reference| refers_to_package_function(reference.node, scope))
+            .map(|reference| reference.node as *const Node)
+            .collect(),
+    );
     let (first_slot, trigger) = trigger.unwrap_or_else(|| (positional_types.len(), TriggerBindings::default()));
     let mut binder = Binder {
         scopes: vec![Scope::default()],
@@ -5094,6 +5094,7 @@ fn compile_body(
         positional_types,
         trigger,
         package_reads: HashMap::new(),
+        unbound_package_functions,
     };
     let mut outputs = Vec::new();
     let mut record_parameters = options.record_parameters.iter().peekable();
@@ -5115,7 +5116,13 @@ fn compile_body(
     if record_parameters.peek().is_some() {
         return Err(CompileError::InvalidProgram);
     }
-    match binder.bind_statements(vec![statement]) {
+    let bound = binder.bind_statements(vec![statement]);
+    // Package functions can shadow SQL names. Only accept references that
+    // reached the package-aware expression binder.
+    if !binder.unbound_package_functions.is_empty() {
+        return Ok(None);
+    }
+    match bound {
         Err(CompileError::Unsupported) => return Ok(None),
         result => result?,
     }

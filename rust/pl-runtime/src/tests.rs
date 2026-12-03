@@ -1273,7 +1273,7 @@ fn typed_subqueries_initialize_assign_and_return_current_values() {
 
 #[test]
 fn assigned_function_results_use_current_local_values() {
-    use crate::compiler::{Parameter, compile_routine};
+    use crate::compiler::{PackageScope, Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
@@ -1287,12 +1287,24 @@ fn assigned_function_results_use_current_local_values() {
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let parameters = [Parameter { name: b"x", ty, output: false }];
     let options = CompileOptions {
+        package_scope: Some(PackageScope {
+            name_exists: &|name| name == b"read_value" || name.eq_ignore_ascii_case(b"length"),
+            variable: &|_| None,
+            can_cast: &|_, _| true,
+        }),
         sql_argument_type: &|_, _, operand| {
             assert_eq!(operand, SqlOperandContext::AssignedFunction);
             Some(SqlArgumentType::HostOnly)
         },
         ..COMPILE_OPTIONS
     };
+    let shadowed = b"RETURN LENGTH('abc')";
+    let shadowed_syntax = parse(shadowed, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    assert!(compile_routine(shadowed_syntax.root(), shadowed, &[], Some(ty), COMPILE_OPTIONS)
+        .unwrap().is_some());
+    assert!(compile_routine(shadowed_syntax.root(), shadowed, &[], Some(ty), options)
+        .unwrap().is_none());
     let compiled = compile_routine(parsed.root(), source, &parameters, Some(ty), options).unwrap().unwrap();
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Signed(2)]).unwrap();
