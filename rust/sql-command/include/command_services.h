@@ -337,6 +337,26 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
     size_t foreign_key, size_t column) noexcept;
 struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
+struct PartitionSchemaFormatCatalog;
+struct PartitionSchemaLayout;
+struct PartitionSchemaCount;
+struct PartitionSchemaIndex;
+struct PartitionSchemaGroup;
+PartitionSchemaLayout read_format_partition_layout(const PartitionSchemaFormatCatalog &catalog) noexcept;
+PartitionSchemaCount read_format_leaf_count(const PartitionSchemaFormatCatalog &catalog) noexcept;
+PartitionSchemaCount read_format_child_count(const PartitionSchemaFormatCatalog &catalog, int64_t parent) noexcept;
+int32_t reserve_format_partitions(PartitionSchemaFormatCatalog &catalog, PartitionSchemaGroup group,
+                                 int64_t count) noexcept;
+int32_t add_format_partition(PartitionSchemaFormatCatalog &catalog, PartitionSchemaGroup group,
+                             int64_t template_index, rust::Slice<const uint8_t> name) noexcept;
+struct CatalogRemovalName;
+CatalogRemovalName read_format_partition_name(const PartitionSchemaFormatCatalog &catalog,
+                                               PartitionSchemaGroup group, int64_t slot) noexcept;
+PartitionSchemaIndex read_format_partition_index(const PartitionSchemaFormatCatalog &catalog,
+                                                 PartitionSchemaGroup group, int64_t slot) noexcept;
+int32_t write_format_partition_index(PartitionSchemaFormatCatalog &catalog, PartitionSchemaGroup group,
+                                      int64_t slot, int64_t index) noexcept;
+void mark_format_template_valid(PartitionSchemaFormatCatalog &catalog) noexcept;
 struct PartitionIdentifierSchema;
 struct PartitionIdentifierWriter;
 struct IdentifierChildren;

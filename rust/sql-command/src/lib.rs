@@ -50,6 +50,7 @@ pub mod partition_keys;
 mod primary_key;
 mod partition_list_membership;
 mod partition_names;
+mod partition_schema_format;
 mod partition_values;
 pub mod recycle_objects;
 pub mod role_membership;

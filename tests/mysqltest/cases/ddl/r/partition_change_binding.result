@@ -917,4 +917,79 @@ cs2	0	0	0
 cs3	1	1	1
 cs4	2	NULL	NULL
 DROP TABLE pi_plain, pi_flat, pi_children, pi_saved;
+CREATE TABLE ps_key (a INT PRIMARY KEY,v INT,KEY iv(v)) PARTITION BY KEY(a) PARTITIONS 3;
+CREATE TABLE ps_template (a INT,b INT,v INT,PRIMARY KEY(a,b),KEY iv(v)) PARTITION BY RANGE(a) SUBPARTITION BY HASH(b) SUBPARTITION TEMPLATE (SUBPARTITION first_b,SUBPARTITION second_b) (PARTITION low_a VALUES LESS THAN(10),PARTITION `区域` VALUES LESS THAN(20));
+CREATE TABLE ps_like LIKE ps_template;
+CREATE TABLE ps_repart (a INT PRIMARY KEY,b INT,v INT);
+INSERT INTO ps_repart VALUES(1,2,11),(12,5,22),(23,7,33);
+ALTER TABLE ps_repart PARTITION BY KEY(a) PARTITIONS 3;
+CREATE INDEX iv_global ON ps_repart(v) GLOBAL PARTITION BY KEY(v) PARTITIONS 2;
+ALTER TABLE ps_template ADD PARTITION (PARTITION later_a VALUES LESS THAN(MAXVALUE));
+INSERT INTO ps_key VALUES(1,11),(2,22),(3,33);
+INSERT INTO ps_template VALUES(1,2,11),(12,5,22),(23,7,33);
+INSERT INTO ps_like VALUES(2,2,12),(13,5,23);
+SHOW CREATE TABLE ps_repart;
+Table	Create Table
+ps_repart	CREATE TABLE `ps_repart` (
+  `a` int(11) NOT NULL,
+  `b` int(11) DEFAULT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`),
+  KEY `iv_global` (`v`) BLOCK_SIZE 16384 GLOBAL
+ partition by key(v)
+(partition `p0`,
+partition `p1`)
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by key(a)
+(partition `p0`,
+partition `p1`,
+partition `p2`)
+SHOW CREATE TABLE ps_template;
+Table	Create Table
+ps_template	CREATE TABLE `ps_template` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `iv` (`v`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b) subpartition template (
+subpartition `first_b`,
+subpartition `second_b`)
+(partition `low_a` values less than (10),
+partition `区域` values less than (20),
+partition `later_a` values less than (MAXVALUE))
+SHOW CREATE TABLE ps_like;
+Table	Create Table
+ps_like	CREATE TABLE `ps_like` (
+  `a` int(11) NOT NULL,
+  `b` int(11) NOT NULL,
+  `v` int(11) DEFAULT NULL,
+  PRIMARY KEY (`a`, `b`),
+  KEY `iv` (`v`) BLOCK_SIZE 16384 LOCAL
+) ORGANIZATION INDEX DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0
+ partition by range(a) subpartition by hash(b) subpartition template (
+subpartition `first_b`,
+subpartition `second_b`)
+(partition `low_a` values less than (10),
+partition `区域` values less than (20))
+SELECT TABLE_NAME,PARTITION_NAME,SUBPARTITION_NAME,PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,PARTITION_ORDINAL_POSITION,SUBPARTITION_ORDINAL_POSITION;
+TABLE_NAME	PARTITION_NAME	SUBPARTITION_NAME	PARTITION_ORDINAL_POSITION	SUBPARTITION_ORDINAL_POSITION
+ps_key	p0	NULL	1	NULL
+ps_key	p1	NULL	2	NULL
+ps_key	p2	NULL	3	NULL
+ps_like	low_a	low_asfirst_b	1	1
+ps_like	low_a	low_assecond_b	1	2
+ps_like	区域	区域sfirst_b	2	1
+ps_like	区域	区域ssecond_b	2	2
+ps_repart	p0	NULL	1	NULL
+ps_repart	p1	NULL	2	NULL
+ps_repart	p2	NULL	3	NULL
+ps_template	low_a	low_asfirst_b	1	1
+ps_template	low_a	low_assecond_b	1	2
+ps_template	区域	区域sfirst_b	2	1
+ps_template	区域	区域ssecond_b	2	2
+ps_template	later_a	later_asfirst_b	3	1
+ps_template	later_a	later_assecond_b	3	2
+DROP TABLE ps_key, ps_template, ps_like, ps_repart;
 DROP DATABASE ddl_partition_binding;

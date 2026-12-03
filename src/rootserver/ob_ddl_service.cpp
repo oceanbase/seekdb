@@ -948,23 +948,7 @@ int ObDDLService::generate_tablet_id(
 // 2. Recalculate part_idx/subpart_idx.
 int ObDDLService::try_format_partition_schema(ObPartitionSchema &partition_schema)
 {
-  int ret = OB_SUCCESS;
-  // 1. generate missing partition/subpartition.
-  bool generated = false;
-  if (OB_FAIL(partition_schema.try_generate_hash_part())) {
-  } else if (OB_FAIL(partition_schema.try_generate_hash_subpart(generated))) {
-  } else if (generated) {
-    // skip
-  } else if (OB_FAIL(partition_schema.try_generate_subpart_by_template(generated))) {
-  }
-  if (OB_SUCC(ret) && generated) {
-    partition_schema.set_sub_part_template_def_valid();
-    LOG_INFO("convert schema to nontemplate", K(partition_schema));
-  }
-  // 2. generate part_idx/subpart_idx.
-  if (FAILEDx(partition_schema.try_init_partition_idx())) {
-  }
-  return ret;
+  return partition_schema.format_partition_layout();
 }
 
 int ObDDLService::get_uk_cst_id_for_self_ref(const ObIArray<ObTableSchema> &table_schemas,

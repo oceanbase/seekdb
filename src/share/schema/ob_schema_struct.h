@@ -42,6 +42,11 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct PartitionSchemaFormatCatalog;
+}
+
 namespace common
 {
 class ObIAllocator;
@@ -2257,6 +2262,7 @@ private:
 class ObPartitionSchema : public ObSchema
 {
   OB_UNIS_VERSION(1);
+  friend struct sql::command::PartitionSchemaFormatCatalog;
 public:
   constexpr const static char * const MYSQL_NON_PARTITIONED_TABLE_PART_NAME = "p0";
 
@@ -2369,10 +2375,8 @@ public:
   inline ObSubPartitionOption &get_sub_part_option() { return sub_part_option_; }
 
   // deal with partition schema from ddl resolver
-  int try_generate_hash_part();
-  int try_generate_hash_subpart(bool &generated);
+  int format_partition_layout();
   int try_generate_subpart_by_template(bool &generated);
-  int try_init_partition_idx();
 
 
   int get_partition_by_part_id(const int64_t part_id,

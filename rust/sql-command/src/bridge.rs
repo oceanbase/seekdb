@@ -1358,6 +1358,34 @@ mod ffi {
         code: i32,
         count: usize,
     }
+    struct PartitionSchemaLayout {
+        stored_partitioned: bool,
+        stored_composite: bool,
+        partitioned: bool,
+        composite: bool,
+        hash_parents: bool,
+        hash_children: bool,
+        parents_present: bool,
+        template_present: bool,
+        parents: i64,
+        configured_parents: i64,
+        template_children: i64,
+        configured_template_children: i64,
+    }
+    struct PartitionSchemaGroup {
+        kind: PartitionNameGroup,
+        parent: i64,
+    }
+    struct PartitionSchemaCount { code: i32, count: i64 }
+    struct PartitionSchemaIndex { code: i32, index: i64 }
+    enum PartitionSchemaFormatStatus {
+        Valid, InvalidLayout, InvalidIndex, HashNameOverflow, TemplateNameOverflow,
+    }
+    struct PartitionSchemaFormatResult {
+        code: i32,
+        status: PartitionSchemaFormatStatus,
+        generated: bool,
+    }
 
     struct PartitionNameFact {
         code: i32,
@@ -3761,6 +3789,28 @@ mod ffi {
         ) -> PrimaryKeyCatalogBool;
         type PrimaryRoutingColumns;
         type PartitionRemovalCatalog;
+        type PartitionSchemaFormatCatalog;
+        fn read_format_partition_layout(catalog: &PartitionSchemaFormatCatalog) -> PartitionSchemaLayout;
+        fn read_format_leaf_count(catalog: &PartitionSchemaFormatCatalog) -> PartitionSchemaCount;
+        fn read_format_child_count(catalog: &PartitionSchemaFormatCatalog, parent: i64) -> PartitionSchemaCount;
+        fn reserve_format_partitions(
+            catalog: Pin<&mut PartitionSchemaFormatCatalog>, group: PartitionSchemaGroup, count: i64,
+        ) -> i32;
+        fn add_format_partition(
+            catalog: Pin<&mut PartitionSchemaFormatCatalog>, group: PartitionSchemaGroup,
+            template_index: i64, name: &[u8],
+        ) -> i32;
+        fn read_format_partition_name(
+            catalog: &PartitionSchemaFormatCatalog, group: PartitionSchemaGroup, slot: i64,
+        ) -> CatalogRemovalName<'_>;
+        fn read_format_partition_index(
+            catalog: &PartitionSchemaFormatCatalog, group: PartitionSchemaGroup, slot: i64,
+        ) -> PartitionSchemaIndex;
+        fn write_format_partition_index(
+            catalog: Pin<&mut PartitionSchemaFormatCatalog>, group: PartitionSchemaGroup,
+            slot: i64, index: i64,
+        ) -> i32;
+        fn mark_format_template_valid(catalog: Pin<&mut PartitionSchemaFormatCatalog>);
         type PartitionAppendCatalog;
         type PartitionIdentifierSchema;
         type PartitionIdentifierWriter;
@@ -4695,6 +4745,9 @@ mod ffi {
             writer: Pin<&mut PartitionIdentifierWriter>, route: IdentifierRoute, objects: bool,
             parents: i64, has_parts: bool,
         ) -> IdentifierApplyResult;
+        fn format_catalog_partition_schema(
+            catalog: Pin<&mut PartitionSchemaFormatCatalog>, capacity: usize, template_only: bool,
+        ) -> PartitionSchemaFormatResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10584,6 +10637,91 @@ impl crate::partition_append::IndexCatalog for ffi::PartitionAppendCatalog {
         let fact = ffi::read_append_proposed_child_index(self, parent, child);
         service_result(fact.code).map(|()| fact.index)
     }
+}
+
+fn partition_format_group(group: crate::partition_schema_format::Group) -> ffi::PartitionSchemaGroup {
+    use crate::partition_schema_format::Group;
+    use ffi::PartitionNameGroup as Wire;
+    let (kind, parent) = match group {
+        Group::Parents => (Wire::Partitions, 0),
+        Group::Template => (Wire::Template, 0),
+        Group::Children(parent) => (Wire::Children, parent),
+    };
+    ffi::PartitionSchemaGroup { kind, parent }
+}
+
+struct PartitionFormatWire<'a>(Pin<&'a mut ffi::PartitionSchemaFormatCatalog>);
+
+impl crate::partition_schema_format::Catalog for PartitionFormatWire<'_> {
+    type Error = i32;
+
+    fn layout(&self) -> crate::partition_schema_format::Layout {
+        let facts = ffi::read_format_partition_layout(&self.0);
+        crate::partition_schema_format::Layout {
+            stored_partitioned: facts.stored_partitioned, stored_composite: facts.stored_composite,
+            partitioned: facts.partitioned, composite: facts.composite,
+            hash_parents: facts.hash_parents, hash_children: facts.hash_children,
+            parents_present: facts.parents_present, template_present: facts.template_present,
+            parents: facts.parents, configured_parents: facts.configured_parents,
+            template_children: facts.template_children, configured_template_children: facts.configured_template_children,
+        }
+    }
+
+    fn leaf_count(&self) -> Result<i64, i32> {
+        let fact = ffi::read_format_leaf_count(&self.0);
+        service_result(fact.code).map(|()| fact.count)
+    }
+
+    fn child_count(&self, parent: i64) -> Result<i64, i32> {
+        let fact = ffi::read_format_child_count(&self.0, parent);
+        service_result(fact.code).map(|()| fact.count)
+    }
+
+    fn reserve(&mut self, group: crate::partition_schema_format::Group, count: i64) -> Result<(), i32> {
+        service_result(ffi::reserve_format_partitions(self.0.as_mut(), partition_format_group(group), count))
+    }
+
+    fn add_named(&mut self, group: crate::partition_schema_format::Group, template_index: i64, name: &[u8])
+        -> Result<(), i32>
+    {
+        service_result(ffi::add_format_partition(self.0.as_mut(), partition_format_group(group), template_index, name))
+    }
+
+    fn name(&self, group: crate::partition_schema_format::Group, slot: i64) -> Result<&[u8], i32> {
+        let fact = ffi::read_format_partition_name(&self.0, partition_format_group(group), slot);
+        service_result(fact.code).map(|()| fact.name)
+    }
+
+    fn index(&self, group: crate::partition_schema_format::Group, slot: i64) -> Result<i64, i32> {
+        let fact = ffi::read_format_partition_index(&self.0, partition_format_group(group), slot);
+        service_result(fact.code).map(|()| fact.index)
+    }
+
+    fn set_index(&mut self, group: crate::partition_schema_format::Group, slot: i64, index: i64) -> Result<(), i32> {
+        service_result(ffi::write_format_partition_index(self.0.as_mut(), partition_format_group(group), slot, index))
+    }
+
+    fn mark_template_valid(&mut self) {
+        ffi::mark_format_template_valid(self.0.as_mut());
+    }
+}
+
+fn format_catalog_partition_schema(
+    catalog: Pin<&mut ffi::PartitionSchemaFormatCatalog>, capacity: usize, template_only: bool,
+) -> ffi::PartitionSchemaFormatResult {
+    use crate::partition_schema_format::{self, Error};
+    use ffi::PartitionSchemaFormatStatus as Status;
+    let (code, status, generated) = match partition_schema_format::format(
+        &mut PartitionFormatWire(catalog), capacity, template_only,
+    ) {
+        Ok(generated) => (0, Status::Valid, generated),
+        Err(Error::Storage(code)) => (code, Status::Valid, false),
+        Err(Error::InvalidLayout) => (0, Status::InvalidLayout, false),
+        Err(Error::InvalidIndex) => (0, Status::InvalidIndex, false),
+        Err(Error::HashNameOverflow) => (0, Status::HashNameOverflow, false),
+        Err(Error::TemplateNameOverflow) => (0, Status::TemplateNameOverflow, false),
+    };
+    ffi::PartitionSchemaFormatResult { code, status, generated }
 }
 
 fn plan_partition_identifiers(
