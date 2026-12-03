@@ -365,9 +365,190 @@ fn auxiliary_tablet<C: AuxiliaryTabletCatalog>(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MetadataSide {
+    Base,
+    Incoming,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatisticsLevel {
+    Table,
+    Partition,
+    Subpartition,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MetadataTable {
+    pub tablet_count: usize,
+    pub old_partition_count: usize,
+    pub new_partition_count: usize,
+    pub auxiliary: bool,
+}
+
+pub(crate) struct MetadataFacts {
+    pub base: MetadataTable,
+    pub incoming: MetadataTable,
+    pub base_subpartitioned: bool,
+    pub incoming_partitioned: bool,
+    pub exchange_partition_ids: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MetadataError<E> {
+    InvalidArguments,
+    Write(E),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MetadataWrite {
+    LiveOwner(MetadataSide, MetadataSide, usize),
+    Statistics(MetadataSide, MetadataSide, usize, StatisticsLevel),
+    DmlMonitor(MetadataSide, MetadataSide, usize),
+    PartitionDefinition(MetadataSide),
+    PrepareHistory(MetadataSide, MetadataSide, usize),
+    RefreshVersion(MetadataSide),
+    History(MetadataSide),
+    TableAttributes(MetadataSide),
+    ProtectWrites(MetadataSide, MetadataSide),
+}
+
+pub(crate) trait MetadataWriter {
+    type Error;
+
+    fn schemas_valid(&self) -> bool;
+    fn apply(&mut self, write: MetadataWrite) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn apply_metadata<W: MetadataWriter>(
+    writer: &mut W, facts: MetadataFacts,
+) -> Result<(), MetadataError<W::Error>> {
+    use MetadataSide::{Base, Incoming};
+    use MetadataWrite::*;
+
+    let partition_level = if facts.base_subpartitioned {
+        StatisticsLevel::Subpartition
+    } else {
+        StatisticsLevel::Partition
+    };
+    let incoming_level = if facts.incoming_partitioned { partition_level } else { StatisticsLevel::Table };
+    let mut apply = |write| writer.apply(write).map_err(MetadataError::Write);
+    for (table, source, destination, level) in [
+        (facts.base, Base, Incoming, incoming_level),
+        (facts.incoming, Incoming, Base, partition_level),
+    ] {
+        if table.old_partition_count != table.new_partition_count || table.tablet_count == 0 {
+            return Err(MetadataError::InvalidArguments);
+        }
+        for slot in 0..table.tablet_count {
+            apply(LiveOwner(source, destination, slot))?;
+        }
+        if !table.auxiliary {
+            for slot in 0..table.tablet_count {
+                if facts.exchange_partition_ids {
+                    if slot >= table.old_partition_count {
+                        return Err(MetadataError::InvalidArguments);
+                    }
+                    apply(Statistics(source, destination, slot, level))?;
+                } else {
+                    apply(DmlMonitor(source, destination, slot))?;
+                }
+            }
+        }
+    }
+    apply(PartitionDefinition(Base))?;
+    if facts.incoming_partitioned {
+        apply(PartitionDefinition(Incoming))?;
+    }
+    if facts.base.tablet_count != facts.incoming.tablet_count || !writer.schemas_valid() {
+        return Err(MetadataError::InvalidArguments);
+    }
+    let mut apply = |write| writer.apply(write).map_err(MetadataError::Write);
+    for (count, source, destination) in [
+        (facts.incoming.tablet_count, Incoming, Base),
+        (facts.base.tablet_count, Base, Incoming),
+    ] {
+        for slot in 0..count {
+            apply(PrepareHistory(source, destination, slot))?;
+        }
+    }
+    for write in [
+        RefreshVersion(Incoming), RefreshVersion(Base), History(Base), History(Incoming),
+        TableAttributes(Incoming), TableAttributes(Base),
+    ] {
+        apply(write)?;
+    }
+    if facts.base.auxiliary && facts.incoming.auxiliary {
+        apply(ProtectWrites(Base, Incoming))?;
+        apply(ProtectWrites(Incoming, Base))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_metadata_orders_history_and_auxiliary_write_protection() {
+        use MetadataSide::{Base, Incoming};
+        use MetadataWrite::*;
+
+        #[derive(Default)]
+        struct Writer {
+            writes: Vec<MetadataWrite>,
+            fail_on: Option<MetadataWrite>,
+        }
+
+        impl MetadataWriter for Writer {
+            type Error = MetadataWrite;
+
+            fn schemas_valid(&self) -> bool {
+                true
+            }
+
+            fn apply(&mut self, write: MetadataWrite) -> Result<(), Self::Error> {
+                self.writes.push(write);
+                if self.fail_on == Some(write) { Err(write) } else { Ok(()) }
+            }
+        }
+
+        let facts = |auxiliary, incoming_partitioned, exchange_partition_ids| {
+            let table = MetadataTable {
+                tablet_count: 1,
+                old_partition_count: 1,
+                new_partition_count: 1,
+                auxiliary,
+            };
+            MetadataFacts {
+                base: table, incoming: table, base_subpartitioned: true,
+                incoming_partitioned, exchange_partition_ids,
+            }
+        };
+        let mut writer = Writer::default();
+        assert_eq!(apply_metadata(&mut writer, facts(true, true, false)), Ok(()));
+        assert_eq!(writer.writes, [
+            LiveOwner(Base, Incoming, 0), LiveOwner(Incoming, Base, 0),
+            PartitionDefinition(Base), PartitionDefinition(Incoming),
+            PrepareHistory(Incoming, Base, 0), PrepareHistory(Base, Incoming, 0),
+            RefreshVersion(Incoming), RefreshVersion(Base), History(Base), History(Incoming),
+            TableAttributes(Incoming), TableAttributes(Base),
+            ProtectWrites(Base, Incoming), ProtectWrites(Incoming, Base),
+        ]);
+
+        writer.writes.clear();
+        writer.fail_on = Some(History(Base));
+        assert_eq!(
+            apply_metadata(&mut writer, facts(false, false, true)),
+            Err(MetadataError::Write(History(Base)))
+        );
+        assert_eq!(writer.writes, [
+            LiveOwner(Base, Incoming, 0), Statistics(Base, Incoming, 0, StatisticsLevel::Table),
+            LiveOwner(Incoming, Base, 0), Statistics(Incoming, Base, 0, StatisticsLevel::Subpartition),
+            PartitionDefinition(Base), PrepareHistory(Incoming, Base, 0), PrepareHistory(Base, Incoming, 0),
+            RefreshVersion(Incoming), RefreshVersion(Base), History(Base),
+        ]);
+    }
 
     #[test]
     fn auxiliary_tablets_use_the_admitted_depth_and_require_matching_parent_bounds() {

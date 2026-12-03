@@ -424,6 +424,94 @@ int32_t append_exchange_auxiliary_tablet_pair(ExchangeAuxiliaryTabletCatalog &ca
   const int ret = catalog.base.auxiliary_tablets.push_back(ObTabletID(base));
   return ret == OB_SUCCESS ? catalog.incoming.auxiliary_tablets.push_back(ObTabletID(incoming)) : ret;
 }
+
+struct ExchangeMetadataTableState
+{
+  const ObTableSchema &original;
+  ObTableSchema &updated;
+  const ObIArray<ObTabletID> &tablets;
+  const ObIArray<int64_t> &old_partition_ids;
+  const ObIArray<int64_t> &new_partition_ids;
+  AlterTableSchema &add;
+  AlterTableSchema &drop;
+  ObArray<ObTabletTablePair> history{};
+
+  ExchangeMetadataTable facts() const
+  {
+    return {static_cast<size_t>(tablets.count()), static_cast<size_t>(old_partition_ids.count()),
+        static_cast<size_t>(new_partition_ids.count()), original.is_aux_table()};
+  }
+};
+
+static StatLevel exchange_statistics_level(ExchangeStatisticsLevel level)
+{
+  switch (level) {
+    case ExchangeStatisticsLevel::Table: return StatLevel::TABLE_LEVEL;
+    case ExchangeStatisticsLevel::Partition: return StatLevel::PARTITION_LEVEL;
+    case ExchangeStatisticsLevel::Subpartition: return StatLevel::SUBPARTITION_LEVEL;
+  }
+  return StatLevel::INVALID_LEVEL;
+}
+
+struct ExchangeMetadataWriter
+{
+  rootserver::ObPartitionExchange &exchange;
+  rootserver::ObDDLOperator &ddl_operator;
+  rootserver::ObDDLSQLTransaction &trans;
+  ExchangeMetadataTableState base;
+  ExchangeMetadataTableState incoming;
+
+  int apply(ExchangeMetadataWrite write)
+  {
+    auto &source = write.source_incoming ? incoming : base;
+    auto &destination = write.destination_incoming ? incoming : base;
+    const auto slot = write.slot;
+    using Kind = ExchangeMetadataKind;
+    switch (write.kind) {
+      case Kind::LiveOwner:
+        return ObTabletMappingTableOperator::update_table_to_tablet_id_mapping(
+            trans, destination.original.get_table_id(), source.tablets.at(slot));
+      case Kind::Statistics:
+        return exchange.sync_exchange_partition_stats_info_(
+            destination.original.get_table_id(), exchange_statistics_level(write.level),
+            source.old_partition_ids.at(slot), source.new_partition_ids.at(slot),
+            source.tablets.at(slot), source.original, trans);
+      case Kind::DmlMonitor:
+        return exchange.update_table_all_monitor_modified_(
+            destination.original.get_table_id(), source.tablets.at(slot), source.original, trans);
+      case Kind::PartitionDefinition:
+        return exchange.ddl_exchange_table_partitions(
+            destination.updated, destination.add, destination.drop, ddl_operator, trans,
+            destination.original.get_part_level() == ObPartitionLevel::PARTITION_LEVEL_TWO);
+      case Kind::PrepareHistory: {
+        ObTabletTablePair pair;
+        const int ret = pair.init(source.tablets.at(slot), destination.updated.get_table_id());
+        return ret == OB_SUCCESS ? destination.history.push_back(pair) : ret;
+      }
+      case Kind::RefreshVersion:
+        return exchange.refresh_table_schema_version_(destination.updated);
+      case Kind::History:
+        return ObTabletToTableHistoryOperator::create_tablet_to_table_history(
+            trans, destination.updated.get_schema_version(), destination.history);
+      case Kind::TableAttributes:
+        return exchange.update_table_attribute_(destination.updated, trans);
+      case Kind::ProtectWrites:
+        return exchange.build_single_table_rw_defensive_(
+            source.tablets, destination.updated.get_schema_version(), trans);
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+};
+
+bool exchange_metadata_schemas_valid(const ExchangeMetadataWriter &writer) noexcept
+{
+  return writer.base.updated.is_valid() && writer.incoming.updated.is_valid();
+}
+
+int32_t write_exchange_metadata(ExchangeMetadataWriter &writer, ExchangeMetadataWrite write) noexcept
+{
+  return writer.apply(write);
+}
 } // namespace sql::command
 
 namespace rootserver
@@ -665,7 +753,7 @@ int ObPartitionExchange::do_exchange_partitions_(
   } else if (OB_FAIL(trans.start(&ddl_service_.get_sql_proxy(), schema_version))) {
   } else {
     if (OB_FAIL(lock_exchange_data_table_and_partitions_(base_table_schema, inc_table_schema, base_tablet_ids, trans))) {
-    } else if (OB_FAIL(exchange_data_table_partitions(base_table_schema, inc_table_schema, base_tablet_ids, inc_tablet_ids, part_exchange_type, ddl_operator, trans, schema_guard))) {
+    } else if (OB_FAIL(exchange_data_table_partitions(base_table_schema, inc_table_schema, base_tablet_ids, inc_tablet_ids, part_exchange_type, ddl_operator, trans))) {
     } else if (OB_FAIL(exchange_auxiliary_table_partitions(base_table_schema, inc_table_schema, base_tablet_ids, inc_tablet_ids, part_exchange_type, ddl_operator, trans, schema_guard))) {
     } else if (OB_FAIL(set_global_storage_index_unusable_( base_table_schema, inc_table_schema, ddl_operator, trans, schema_guard))) {
     }
@@ -954,8 +1042,7 @@ int ObPartitionExchange::exchange_data_table_partitions(const ObTableSchema &bas
     const ObIArray<ObTabletID> &inc_tablet_ids,
     const ObPartitionExchangeType &part_exchange_type,
     ObDDLOperator &ddl_operator,
-    ObDDLSQLTransaction &trans,
-    ObSchemaGetterGuard &schema_guard)
+    ObDDLSQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
@@ -970,8 +1057,7 @@ int ObPartitionExchange::exchange_data_table_partitions(const ObTableSchema &bas
                                                           inc_tablet_ids,
                                                           part_exchange_type,
                                                           ddl_operator,
-                                                          trans,
-                                                          schema_guard))) {
+                                                          trans))) {
   }
   return ret;
 }
@@ -1046,8 +1132,7 @@ int ObPartitionExchange::exchange_auxiliary_table_partitions(const ObTableSchema
                                                                 inc_tablet_ids,
                                                                 part_exchange_type,
                                                                 ddl_operator,
-                                                                trans,
-                                                                schema_guard))) {
+                                                                trans))) {
         }
       } // end if
     } // end for
@@ -1061,8 +1146,7 @@ int ObPartitionExchange::exchange_partition_map_relationship_(const ObTableSchem
     const ObIArray<ObTabletID> &inc_tablet_ids,
     const ObPartitionExchangeType &part_exchange_type,
     ObDDLOperator &ddl_operator,
-    ObDDLSQLTransaction &trans,
-    ObSchemaGetterGuard &schema_guard)
+    ObDDLSQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(base_tablet_ids.count() != inc_tablet_ids.count() || !base_table_schema.is_valid() || !inc_table_schema.is_valid())) {
@@ -1126,18 +1210,6 @@ int ObPartitionExchange::exchange_partition_map_relationship_(const ObTableSchem
       }
 
       if (OB_SUCC(ret)) {
-        StatLevel new_base_table_stat_level;
-        StatLevel new_inc_table_stat_level;
-        if (ObPartitionLevel::PARTITION_LEVEL_TWO == base_table_schema.get_part_level()) {
-          new_base_table_stat_level = inc_table_schema.is_partitioned_table() ?
-                                          StatLevel::SUBPARTITION_LEVEL : StatLevel::TABLE_LEVEL;
-          new_inc_table_stat_level = StatLevel::SUBPARTITION_LEVEL;
-        } else {
-          new_base_table_stat_level = inc_table_schema.is_partitioned_table() ?
-                                          StatLevel::PARTITION_LEVEL : StatLevel::TABLE_LEVEL;
-          new_inc_table_stat_level = StatLevel::PARTITION_LEVEL;
-        }
-
         HEAP_VARS_2((ObTableSchema, new_pt_schema),
                     (ObTableSchema, new_inc_schema)) {
           if (OB_FAIL(new_pt_schema.assign(base_table_schema))) {
@@ -1145,43 +1217,18 @@ int ObPartitionExchange::exchange_partition_map_relationship_(const ObTableSchem
           } else if (OB_FAIL(new_inc_schema.assign(inc_table_schema))) {
           } else if (!is_inc_table_partitioned && OB_FALSE_IT(new_inc_schema.set_tablet_id(base_tablet_ids.at(0)))) {
           } else if (OB_FALSE_IT(new_inc_schema.set_in_offline_ddl_white_list(true))) {
-          } else if (OB_FAIL(update_exchange_table_non_schema_attributes_(base_table_schema,
-                                                                          base_tablet_ids,
-                                                                          old_base_part_ids,
-                                                                          new_base_part_ids,
-                                                                          inc_table_schema.get_table_id(),
-                                                                          new_base_table_stat_level,
-                                                                          ddl_operator,
-                                                                          trans,
-                                                                          schema_guard))) {
-          } else if (OB_FAIL(update_exchange_table_non_schema_attributes_(inc_table_schema,
-                                                                          inc_tablet_ids,
-                                                                          old_inc_part_ids,
-                                                                          new_inc_part_ids,
-                                                                          base_table_schema.get_table_id(),
-                                                                          new_inc_table_stat_level,
-                                                                          ddl_operator,
-                                                                          trans,
-                                                                          schema_guard))) {
-          } else if (OB_FAIL(ddl_exchange_table_partitions(new_pt_schema,
-                                                           alter_pt_add_new_part_schema,
-                                                           alter_pt_drop_part_schema,
-                                                           ddl_operator,
-                                                           trans,
-                                                           ObPartitionLevel::PARTITION_LEVEL_TWO == base_table_schema.get_part_level()/*is_subpartition*/))) {
-          } else if (is_inc_table_partitioned
-              && OB_FAIL(ddl_exchange_table_partitions(new_inc_schema,
-                                                       alter_inc_add_new_part_schema,
-                                                       alter_inc_drop_part_schema,
-                                                       ddl_operator,
-                                                       trans,
-                                                       ObPartitionLevel::PARTITION_LEVEL_TWO == inc_table_schema.get_part_level()/*is_subpartition*/))) {
-          } else if (OB_FAIL(update_exchange_table_level_attributes_(
-                                                                     base_tablet_ids,
-                                                                     inc_tablet_ids,
-                                                                     new_pt_schema,
-                                                                     new_inc_schema,
-                                                                     trans))) {
+          } else {
+            sql::command::ExchangeMetadataWriter writer{
+                *this, ddl_operator, trans,
+                {base_table_schema, new_pt_schema, base_tablet_ids, old_base_part_ids, new_base_part_ids,
+                 alter_pt_add_new_part_schema, alter_pt_drop_part_schema},
+                {inc_table_schema, new_inc_schema, inc_tablet_ids, old_inc_part_ids, new_inc_part_ids,
+                 alter_inc_add_new_part_schema, alter_inc_drop_part_schema}};
+            const auto result = sql::command::apply_exchange_metadata(writer, {
+                writer.base.facts(), writer.incoming.facts(),
+                base_table_schema.get_part_level() == ObPartitionLevel::PARTITION_LEVEL_TWO,
+                is_inc_table_partitioned, is_part_id_exchanged_});
+            ret = result.invalid_arguments ? OB_INVALID_ARGUMENT : result.code;
           }
         } // end HEAP_VARS_2
       } // end if
@@ -1416,112 +1463,6 @@ int ObPartitionExchange::generate_alter_table_part_schema_for_sub_pt(
       } // end for
     } // end HEAP_VARS_2
   } // end if
-  return ret;
-}
-
-int ObPartitionExchange::update_exchange_table_non_schema_attributes_(const ObTableSchema &old_table_schema,
-                                                                      const ObIArray<ObTabletID> &old_tablet_ids,
-                                                                      const ObIArray<int64_t> &old_partition_ids,
-                                                                      const ObIArray<int64_t> &new_partition_ids,
-                                                                      const uint64_t new_table_id,
-                                                                      const StatLevel new_stat_level,
-                                                                      ObDDLOperator &ddl_operator,
-                                                                      ObDDLSQLTransaction &trans,
-                                                                      ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(old_partition_ids.count() != new_partition_ids.count())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // modify inner table __all_tablet_to_ls, __all_table_stat, __all_column_stat, __all_histogram_stat, __all_monitor_modified
-    if (OB_FAIL(update_table_to_tablet_ids_mapping_( new_table_id, old_tablet_ids, trans))) {
-    } else if (!old_table_schema.is_aux_table()) {
-      // TODO: After confirming the specific behavior of self increasing columns in MySQL mode, supplement it.
-      // if (OB_FAIL(update_autoinc_column_information_(base_table_schema, inc_table_schema, ddl_operator, trans))) {
-      //   LOG_WARN("failed to update autoinc column information", K(ret), K(base_table_schema), K(inc_table_schema));
-      // }
-      for (int64_t i = 0; OB_SUCC(ret) && (i < old_tablet_ids.count()); ++i) {
-        const ObTabletID &tablet_id = old_tablet_ids.at(i);
-        if (is_part_id_exchanged_) {
-          if (OB_FAIL(sync_exchange_partition_stats_info_(
-                                                          new_table_id,
-                                                          new_stat_level,
-                                                          old_partition_ids.at(i),
-                                                          new_partition_ids.at(i),
-                                                          tablet_id,
-                                                          old_table_schema,
-                                                          trans))) {
-          }
-        } else {
-          if (OB_FAIL(update_table_all_monitor_modified_(
-                                                         new_table_id,
-                                                         tablet_id,
-                                                         old_table_schema,
-                                                         trans))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::update_exchange_table_level_attributes_(const ObIArray<ObTabletID> &base_tablet_ids,
-                                                                 const ObIArray<ObTabletID> &inc_tablet_ids,
-                                                                 ObTableSchema &partitioned_table_schema,
-                                                                 ObTableSchema &non_partitioned_table_schema,
-                                                                 ObDDLSQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(base_tablet_ids.count() != inc_tablet_ids.count() || !partitioned_table_schema.is_valid() || !non_partitioned_table_schema.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const uint64_t base_table_id = partitioned_table_schema.get_table_id();
-    const uint64_t inc_table_id = non_partitioned_table_schema.get_table_id();
-    // modify inner table __all_tablet_to_table_history and __all_table
-    share::ObTabletTablePair pair;
-    ObArray<share::ObTabletTablePair> base_pairs;
-    ObArray<share::ObTabletTablePair> inc_pairs;
-    for (int64_t i = 0; OB_SUCC(ret) && i < inc_tablet_ids.count(); i++) {
-      if (OB_FAIL(pair.init(inc_tablet_ids.at(i), base_table_id))) {
-      } else if (OB_FAIL(base_pairs.push_back(pair))) {
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < base_tablet_ids.count(); i++) {
-      if (OB_FAIL(pair.init(base_tablet_ids.at(i), inc_table_id))) {
-      } else if (OB_FAIL(inc_pairs.push_back(pair))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(refresh_table_schema_version_( non_partitioned_table_schema))) {
-      } else if (OB_FAIL(refresh_table_schema_version_( partitioned_table_schema))) {
-      } else if (OB_FAIL(ObTabletToTableHistoryOperator::create_tablet_to_table_history(trans, partitioned_table_schema.get_schema_version(), base_pairs))) {
-      } else if (OB_FAIL(ObTabletToTableHistoryOperator::create_tablet_to_table_history(trans, non_partitioned_table_schema.get_schema_version(), inc_pairs))) {
-      } else if (OB_FAIL(update_table_attribute_(non_partitioned_table_schema, trans))) {
-      } else if (OB_FAIL(update_table_attribute_(partitioned_table_schema, trans))) {
-      } else if (partitioned_table_schema.is_aux_table() && non_partitioned_table_schema.is_aux_table()) {
-        if (OB_FAIL(build_single_table_rw_defensive_(base_tablet_ids, non_partitioned_table_schema.get_schema_version(), trans))) {
-        } else if (OB_FAIL(build_single_table_rw_defensive_(inc_tablet_ids, partitioned_table_schema.get_schema_version(), trans))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPartitionExchange::update_table_to_tablet_ids_mapping_(const uint64_t table_id,
-                                                            const ObIArray<ObTabletID> &tablet_ids,
-                                                            ObDDLSQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(tablet_ids.empty())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids.count(); i++) {
-      if (OB_FAIL(ObTabletMappingTableOperator::update_table_to_tablet_id_mapping(trans, table_id, tablet_ids.at(i)))) {
-      }
-    }
-  }
   return ret;
 }
 

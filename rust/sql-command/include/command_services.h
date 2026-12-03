@@ -361,6 +361,10 @@ ExchangeValueEquality compare_exchange_column_value(const ExchangeCompatibilityC
 int32_t check_exchange_constraint_slot(const ExchangeCompatibilityCatalog &catalog, bool incoming, size_t slot) noexcept;
 bool compare_exchange_constraint(const ExchangeCompatibilityCatalog &catalog, size_t base, size_t incoming) noexcept;
 struct ExchangeTabletCatalog;
+struct ExchangeMetadataWriter;
+struct ExchangeMetadataWrite;
+bool exchange_metadata_schemas_valid(const ExchangeMetadataWriter &writer) noexcept;
+int32_t write_exchange_metadata(ExchangeMetadataWriter &writer, ExchangeMetadataWrite write) noexcept;
 struct ExchangeAuxiliaryTabletCatalog;
 struct ExchangeAuxiliaryPartition;
 struct ExchangeAuxiliaryDataPartition;

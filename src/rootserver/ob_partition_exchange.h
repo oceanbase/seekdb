@@ -30,6 +30,7 @@ namespace sql::command
 struct ExchangeCompatibilityCatalog;
 struct ExchangeAuxiliaryCatalog;
 struct ExchangeAuxiliaryTabletCatalog;
+struct ExchangeMetadataWriter;
 }
 
 namespace share
@@ -97,6 +98,7 @@ class ObPartitionExchange
   friend struct sql::command::ExchangeCompatibilityCatalog;
   friend struct sql::command::ExchangeAuxiliaryCatalog;
   friend struct sql::command::ExchangeAuxiliaryTabletCatalog;
+  friend struct sql::command::ExchangeMetadataWriter;
 public:
   explicit ObPartitionExchange(ObDDLService &ddl_service,
                                const bool is_part_id_exchanged = true);
@@ -153,25 +155,7 @@ protected:
                                            const ObIArray<common::ObTabletID> &inc_tablet_id,
                                            const ObPartitionExchangeType &part_exchange_type,
                                            ObDDLOperator &ddl_operator,
-                                           ObDDLSQLTransaction &trans,
-                                           ObSchemaGetterGuard &schema_guard);
-  int update_exchange_table_non_schema_attributes_(const ObTableSchema &old_table_schema,
-                                                   const ObIArray<ObTabletID> &old_tablet_ids,
-                                                   const ObIArray<int64_t> &old_partition_ids,
-                                                   const ObIArray<int64_t> &new_partition_ids,
-                                                   const uint64_t new_table_id,
-                                                   const common::StatLevel new_stat_level,
-                                                   ObDDLOperator &ddl_operator,
-                                                   ObDDLSQLTransaction &trans,
-                                                   ObSchemaGetterGuard &schema_guard);
-  int update_exchange_table_level_attributes_(const ObIArray<ObTabletID> &base_tablet_ids,
-                                              const ObIArray<ObTabletID> &inc_tablet_ids,
-                                              ObTableSchema &partitioned_table_schema,
-                                              ObTableSchema &non_partitioned_table_schema,
-                                              ObDDLSQLTransaction &trans);
-  int update_table_to_tablet_ids_mapping_(const uint64_t table_id,
-                                         const ObIArray<ObTabletID> &tablet_ids,
-                                         ObDDLSQLTransaction &trans);
+                                           ObDDLSQLTransaction &trans);
   int refresh_table_schema_version_(ObTableSchema &table_schema);
   int update_table_attribute_(const ObTableSchema &table_schema,
                               ObDDLSQLTransaction &trans);
@@ -223,8 +207,7 @@ protected:
                                      const ObIArray<ObTabletID> &inc_tablet_ids,
                                      const ObPartitionExchangeType &part_exchange_type,
                                      ObDDLOperator &ddl_operator,
-                                     ObDDLSQLTransaction &trans,
-                                     ObSchemaGetterGuard &schema_guard);
+                                     ObDDLSQLTransaction &trans);
   int exchange_auxiliary_table_partitions(const ObTableSchema &base_data_table_schema,
                                           const ObTableSchema &inc_data_table_schema,
                                           const ObIArray<common::ObTabletID> &data_tablet_ids,

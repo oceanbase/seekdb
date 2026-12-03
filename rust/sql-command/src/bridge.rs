@@ -1467,6 +1467,32 @@ mod ffi {
     struct ExchangeAuxiliaryTabletResult { code: i32, status: ExchangeAuxiliaryTabletStatus }
     struct ExchangeAuxiliaryPartition { code: i32, present: bool, same_bounds: bool, tablet: u64 }
     struct ExchangeAuxiliaryDataPartition { code: i32, valid_source: bool }
+    struct ExchangeMetadataTable {
+        tablet_count: usize,
+        old_partition_count: usize,
+        new_partition_count: usize,
+        auxiliary: bool,
+    }
+    struct ExchangeMetadataFacts {
+        base: ExchangeMetadataTable,
+        incoming: ExchangeMetadataTable,
+        base_subpartitioned: bool,
+        incoming_partitioned: bool,
+        exchange_partition_ids: bool,
+    }
+    enum ExchangeMetadataKind {
+        LiveOwner, Statistics, DmlMonitor, PartitionDefinition, PrepareHistory,
+        RefreshVersion, History, TableAttributes, ProtectWrites,
+    }
+    enum ExchangeStatisticsLevel { Table, Partition, Subpartition }
+    struct ExchangeMetadataWrite {
+        kind: ExchangeMetadataKind,
+        source_incoming: bool,
+        destination_incoming: bool,
+        slot: usize,
+        level: ExchangeStatisticsLevel,
+    }
+    struct ExchangeMetadataResult { code: i32, invalid_arguments: bool }
 
     struct PartitionNameFact {
         code: i32,
@@ -3876,6 +3902,9 @@ mod ffi {
         type ExchangeCompatibilityCatalog;
         type ExchangeAuxiliaryCatalog;
         type ExchangeAuxiliaryTabletCatalog;
+        type ExchangeMetadataWriter;
+        fn exchange_metadata_schemas_valid(writer: &ExchangeMetadataWriter) -> bool;
+        fn write_exchange_metadata(writer: Pin<&mut ExchangeMetadataWriter>, write: ExchangeMetadataWrite) -> i32;
         fn read_exchange_auxiliary_table_tablet(catalog: &ExchangeAuxiliaryTabletCatalog, incoming: bool) -> u64;
         fn locate_exchange_auxiliary_data_partition(
             catalog: Pin<&mut ExchangeAuxiliaryTabletCatalog>, incoming: bool, slot: usize, child: bool,
@@ -4888,6 +4917,9 @@ mod ffi {
             catalog: Pin<&mut ExchangeAuxiliaryTabletCatalog>, base: ExchangeAuxiliaryTabletLayout,
             incoming: ExchangeAuxiliaryTabletLayout, count: usize,
         ) -> ExchangeAuxiliaryTabletResult;
+        fn apply_exchange_metadata(
+            writer: Pin<&mut ExchangeMetadataWriter>, facts: ExchangeMetadataFacts,
+        ) -> ExchangeMetadataResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -11066,6 +11098,68 @@ fn collect_exchange_auxiliary_tablets(
         Err(AuxiliaryTabletError::DifferentPartition) => (0, Status::DifferentPartition),
     };
     ffi::ExchangeAuxiliaryTabletResult { code, status }
+}
+
+struct ExchangeMetadataWire<'a>(Pin<&'a mut ffi::ExchangeMetadataWriter>);
+
+impl crate::partition_exchange::MetadataWriter for ExchangeMetadataWire<'_> {
+    type Error = i32;
+
+    fn schemas_valid(&self) -> bool {
+        ffi::exchange_metadata_schemas_valid(&self.0)
+    }
+
+    fn apply(&mut self, write: crate::partition_exchange::MetadataWrite) -> Result<(), i32> {
+        use crate::partition_exchange::{MetadataSide, MetadataWrite::*, StatisticsLevel};
+        use ffi::{ExchangeMetadataKind as Kind, ExchangeStatisticsLevel as Level};
+
+        let (kind, source, destination, slot, level) = match write {
+            LiveOwner(source, destination, slot) => (Kind::LiveOwner, source, destination, slot, Level::Table),
+            Statistics(source, destination, slot, level) => {
+                let level = match level {
+                    StatisticsLevel::Table => Level::Table,
+                    StatisticsLevel::Partition => Level::Partition,
+                    StatisticsLevel::Subpartition => Level::Subpartition,
+                };
+                (Kind::Statistics, source, destination, slot, level)
+            }
+            DmlMonitor(source, destination, slot) => (Kind::DmlMonitor, source, destination, slot, Level::Table),
+            PartitionDefinition(side) => (Kind::PartitionDefinition, side, side, 0, Level::Table),
+            PrepareHistory(source, destination, slot) => (Kind::PrepareHistory, source, destination, slot, Level::Table),
+            RefreshVersion(side) => (Kind::RefreshVersion, side, side, 0, Level::Table),
+            History(side) => (Kind::History, side, side, 0, Level::Table),
+            TableAttributes(side) => (Kind::TableAttributes, side, side, 0, Level::Table),
+            ProtectWrites(source, destination) => (Kind::ProtectWrites, source, destination, 0, Level::Table),
+        };
+        service_result(ffi::write_exchange_metadata(self.0.as_mut(), ffi::ExchangeMetadataWrite {
+            kind, source_incoming: source == MetadataSide::Incoming,
+            destination_incoming: destination == MetadataSide::Incoming, slot, level,
+        }))
+    }
+}
+
+fn apply_exchange_metadata(
+    writer: Pin<&mut ffi::ExchangeMetadataWriter>, facts: ffi::ExchangeMetadataFacts,
+) -> ffi::ExchangeMetadataResult {
+    use crate::partition_exchange::{MetadataError, MetadataFacts, MetadataTable, apply_metadata};
+
+    let table = |facts: ffi::ExchangeMetadataTable| MetadataTable {
+        tablet_count: facts.tablet_count,
+        old_partition_count: facts.old_partition_count,
+        new_partition_count: facts.new_partition_count,
+        auxiliary: facts.auxiliary,
+    };
+    let (code, invalid_arguments) = match apply_metadata(&mut ExchangeMetadataWire(writer), MetadataFacts {
+        base: table(facts.base), incoming: table(facts.incoming),
+        base_subpartitioned: facts.base_subpartitioned,
+        incoming_partitioned: facts.incoming_partitioned,
+        exchange_partition_ids: facts.exchange_partition_ids,
+    }) {
+        Ok(()) => (0, false),
+        Err(MetadataError::Write(code)) => (code, false),
+        Err(MetadataError::InvalidArguments) => (0, true),
+    };
+    ffi::ExchangeMetadataResult { code, invalid_arguments }
 }
 
 struct ExchangeTabletWire<'a>(Pin<&'a mut ffi::ExchangeTabletCatalog>);
