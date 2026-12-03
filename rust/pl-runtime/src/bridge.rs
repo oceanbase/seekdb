@@ -237,6 +237,7 @@ mod ffi {
         op: StatementOp,
         cursor: usize,
         route_position: usize,
+        route_sql: Vec<u8>,
         source_offset: usize,
         query_mode: ScalarQueryMode,
         sql: Vec<u8>,
@@ -1478,7 +1479,8 @@ fn compile_body(
                     }
                 };
                 ffi::BoundSql {
-                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX), source_offset, query_mode, sql: query.sql,
+                    op, cursor, route_position: query.route_position.unwrap_or(usize::MAX),
+                    route_sql: query.route_sql, source_offset, query_mode, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     user_outputs,

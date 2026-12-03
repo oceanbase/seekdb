@@ -251,6 +251,8 @@ pub enum SettingScope {
 pub struct BoundSql {
     pub kind: CommandKind,
     pub route_position: Option<Address>,
+    /// Catalog text when its symbol slots differ from the execution markers.
+    pub route_sql: Vec<u8>,
     pub sql: Vec<u8>,
     pub inputs: Vec<SqlType>,
     pub outputs: Vec<SqlType>,
@@ -3440,6 +3442,7 @@ impl<'a> Binder<'a> {
         let command = self.add_sql(BoundSql {
             kind: CommandKind::CaseCompare,
             route_position: None,
+            route_sql: Vec::new(),
             sql: Vec::new(),
             inputs: vec![selector.1, candidate.1],
             outputs: vec![SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8))],
@@ -3834,6 +3837,7 @@ impl<'a> Binder<'a> {
         let command = self.add_sql(BoundSql {
             kind: CommandKind::ScalarQuery { offset: query.expression().span().start, mode },
             route_position: None,
+            route_sql: Vec::new(),
             sql,
             inputs: locals.into_iter().map(|binding| binding.ty).collect(),
             outputs: output.into_iter().collect(),
@@ -4007,6 +4011,7 @@ impl<'a> Binder<'a> {
         bindings.extend(expression_bindings);
         let command = self.add_sql(BoundSql {
             kind: CommandKind::Call(call), route_position: None, sql: Vec::new(), inputs, outputs,
+            route_sql: Vec::new(),
         })?;
         let bindings = bindings.into_boxed_slice();
         let outputs = destinations.into_boxed_slice();
@@ -4048,6 +4053,7 @@ impl<'a> Binder<'a> {
         let command = self.add_sql(BoundSql {
             kind: CommandKind::Setting { name: name.to_vec(), scope, is_default: value.is_none() },
             route_position: None,
+            route_sql: Vec::new(),
             sql: Vec::new(),
             inputs,
             outputs: Vec::new(),
@@ -4091,6 +4097,7 @@ impl<'a> Binder<'a> {
         let command = self.add_sql(BoundSql {
             kind,
             route_position,
+            route_sql: rewritten.route_sql,
             sql: rewritten.sql,
             inputs: inputs.into_iter().map(|binding| binding.ty).collect(),
             outputs,
@@ -4115,6 +4122,7 @@ impl<'a> Binder<'a> {
         let open_command = self.add_sql(BoundSql {
             kind: CommandKind::Cursor(CursorAction::Open, slot),
             route_position: None,
+            route_sql: rewritten.route_sql,
             sql: rewritten.sql,
             inputs: inputs.into_iter().map(|binding| binding.ty).collect(),
             outputs: Vec::new(),
@@ -4158,6 +4166,7 @@ impl<'a> Binder<'a> {
             let command = self.add_sql(BoundSql {
                 kind: CommandKind::Cursor(action, slot),
                 route_position: None,
+                route_sql: Vec::new(),
                 sql: Vec::new(),
                 inputs: Vec::new(),
                 outputs: destinations.iter().map(|binding| binding.ty).collect(),

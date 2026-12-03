@@ -61,7 +61,7 @@ enum Replacement<'a> {
 #[derive(Clone, Copy)]
 enum ParameterStyle {
     SymbolSlot,
-    Occurrence,
+    Occurrence { preserve_route: bool },
     QuestionMark,
 }
 
@@ -124,7 +124,7 @@ pub fn rewrite_routine_sql<'a>(
         // The diagnostic executor uses the slot number to alias reads and writes.
         ParameterStyle::SymbolSlot
     } else {
-        ParameterStyle::Occurrence
+        ParameterStyle::Occurrence { preserve_route: true }
     };
     Some(rewrite_sql_region(statement, source, symbols, statement, range, style))
 }
@@ -149,7 +149,7 @@ pub fn rewrite_cursor_query<'a>(
     let query = cursor_select(body)?;
     let range = body.start..body.end;
     source.get(range.clone())?;
-    Some(rewrite_sql_region(query, source, symbols, query, range, ParameterStyle::Occurrence))
+    Some(rewrite_sql_region(query, source, symbols, query, range, ParameterStyle::Occurrence { preserve_route: true }))
 }
 
 /// A PL scalar expression whose evaluation requires the SQL host.
@@ -186,7 +186,7 @@ impl<'a> PlSqlExpression<'a> {
         let expression = self.expression;
         let range = expression.start..expression.end;
         source.get(range.clone())?;
-        let style = if self.is_query { ParameterStyle::Occurrence } else { ParameterStyle::QuestionMark };
+        let style = if self.is_query { ParameterStyle::Occurrence { preserve_route: false } } else { ParameterStyle::QuestionMark };
         let mut rewritten = rewrite_sql_region(expression, source, symbols, expression, range, style);
         if self.is_query {
             let mut sql = b"SELECT ".to_vec();
@@ -320,7 +320,7 @@ fn rewrite_sql_region<'a>(
     let parsed_parameters = placeholders(statement);
     let original_parameters = placeholders(origin);
     if parsed_parameters.len() != original_parameters.len() {
-        return EmbeddedSql { parameters_match: false, sql: Vec::new(), bindings: Vec::new() };
+        return EmbeddedSql { parameters_match: false, sql: Vec::new(), route_sql: Vec::new(), bindings: Vec::new() };
     }
     let original_parameters: HashMap<*const Node, &Node> = parsed_parameters.into_iter()
         .zip(original_parameters)
@@ -364,6 +364,7 @@ fn rewrite_sql_region<'a>(
     replacements.sort_by_key(|replacement| replacement.0);
     let mut output = Vec::with_capacity(region.len());
     let mut bindings = Vec::new();
+    let mut route_markers = Vec::new();
     let mut offset = region.start;
     for (start, end, replacement) in replacements {
         output.extend_from_slice(&sql[offset..start]);
@@ -374,11 +375,16 @@ fn rewrite_sql_region<'a>(
                         output.push(b':');
                         output.extend_from_slice(index.to_string().as_bytes());
                     }
-                    ParameterStyle::Occurrence => {
+                    ParameterStyle::Occurrence { preserve_route } => {
                         // The Rust SPI request supplies one value per occurrence.
                         // The SQL parser shares a parameter index for equal named markers.
                         output.push(b':');
-                        output.extend_from_slice(bindings.len().to_string().as_bytes());
+                        let marker_start = output.len();
+                        let occurrence = bindings.len();
+                        output.extend_from_slice(occurrence.to_string().as_bytes());
+                        if preserve_route && index != occurrence as i64 {
+                            route_markers.push((marker_start..output.len(), index));
+                        }
                     }
                     ParameterStyle::QuestionMark => output.push(b'?'),
                 }
@@ -413,9 +419,22 @@ fn rewrite_sql_region<'a>(
         offset = end;
     }
     output.extend_from_slice(&sql[offset..region.end]);
+    let mut route_sql = Vec::new();
+    if !route_markers.is_empty() {
+        // The ROUTE_SQL catalog template uses routine symbol slots.
+        route_sql.reserve(output.len());
+        let mut offset = 0;
+        for (marker, slot) in route_markers {
+            route_sql.extend_from_slice(&output[offset..marker.start]);
+            route_sql.extend_from_slice(slot.to_string().as_bytes());
+            offset = marker.end;
+        }
+        route_sql.extend_from_slice(&output[offset..]);
+    }
     EmbeddedSql {
         parameters_match: true,
         sql: output,
+        route_sql,
         bindings,
     }
 }
@@ -491,6 +510,10 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&rewritten.sql).unwrap(),
             "UPDATE destination SET id=:0, label=CONCAT(:1,:2) WHERE id=:3",
+        );
+        assert_eq!(
+            std::str::from_utf8(&rewritten.route_sql).unwrap(),
+            "UPDATE destination SET id=:4, label=CONCAT(:5,:5) WHERE id=:6",
         );
         let parsed = parse(&rewritten.sql, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
             .unwrap_or_else(|_| panic!("rewritten UPDATE should parse"));

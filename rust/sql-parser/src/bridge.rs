@@ -1630,6 +1630,7 @@ pub(crate) mod ffi {
     struct EmbeddedSql<'a> {
         parameters_match: bool,
         sql: Vec<u8>,
+        route_sql: Vec<u8>,
         bindings: Vec<SqlReference<'a>>,
     }
     enum ParameterMode { Text, Prepare, Execute }

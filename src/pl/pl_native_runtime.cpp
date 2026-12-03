@@ -1890,9 +1890,15 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
     }
     if (OB_SUCC(ret)) {
-      if (has_table && command.route_position < route_position) {
-        routing_query = sql.text_;
-        route_position = command.route_position;
+      if (route_sql != nullptr && has_table && command.route_position < route_position) {
+        if (command.route_sql.empty()) {
+          routing_query = sql.text_;
+        } else {
+          const ObString catalog_text(command.route_sql.size(),
+              reinterpret_cast<const char *>(command.route_sql.data()));
+          OZ (ob_write_string(context.allocator_, catalog_text, routing_query));
+        }
+        OX (route_position = command.route_position);
       }
       if (modifies_data || sql.for_update_) {
         context.ast_.set_modifies_sql_data();
