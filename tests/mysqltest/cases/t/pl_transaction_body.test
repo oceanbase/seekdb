@@ -24,4 +24,21 @@ SELECT COUNT(*) AS rows_after_rollback FROM tcl_rows;
 ROLLBACK;
 DROP PROCEDURE tcl_body;
 DROP TABLE tcl_rows;
+SET autocommit = 0;
+DELIMITER //;
+CREATE FUNCTION tcl_function() RETURNS INT
+BEGIN
+  SAVEPOINT function_only;
+  SAVEPOINT inner_point;
+  ROLLBACK TO inner_point;
+  RETURN 1;
+END//
+DELIMITER ;//
+--enable_query_log
+SELECT tcl_function();
+--error 1305
+ROLLBACK WORK TO function_only;
+--disable_query_log
+SET autocommit = 1;
+DROP FUNCTION tcl_function;
 --enable_query_log
