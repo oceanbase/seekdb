@@ -867,6 +867,49 @@ fn package_call_binds_session_arguments_with_and_without_defaults() {
 }
 
 #[test]
+fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
+    use crate::compiler::{
+        compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
+        ProcedureParameter, ProcedureParameterType, ProcedureTarget,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+        procedure: ProcedureTarget::CatalogPackageMember { package: 2, slot: 3, version: 4 },
+        parameters: [
+            (b"value_in".as_slice(), ProcedureMode::In, ParameterDefault::None),
+            (b"answer", ProcedureMode::Out, ParameterDefault::None),
+            (b"optional", ProcedureMode::In, ParameterDefault::Exact),
+        ].into_iter().map(|(name, mode, default_argument)| ProcedureParameter {
+            name: name.to_vec(), mode, ty: ProcedureParameterType::Scalar(ty), default_argument,
+        }).collect(),
+    };
+    let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
+    let parameters = [
+        Parameter { name: b"delta", ty, output: false },
+        Parameter { name: b"answer", ty, output: true },
+    ];
+    for (source, query) in [
+        ("CALL fill(answer=>answer,value_in=>@value+delta)", false),
+        ("CALL fill((SELECT delta),answer)", true),
+    ] {
+        let bytes = source.as_bytes();
+        let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+            .unwrap();
+        let body = compile_routine(syntax.root(), bytes, &parameters, None, options).unwrap().unwrap();
+        let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
+        let CommandKind::Call(ProcedureCall::Invoke { expression_arguments, host_defaults, .. }) = &call.kind else {
+            panic!("expected a bound procedure");
+        };
+        assert_eq!(host_defaults, &[2]);
+        assert!(matches!(expression_arguments.as_slice(), [input]
+            if input.index == 0 && input.is_query == query && input.input_count == 1));
+    }
+}
+
+#[test]
 fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,

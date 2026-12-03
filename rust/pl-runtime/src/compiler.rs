@@ -862,9 +862,12 @@ enum CallOperand<'a> {
 }
 
 impl CallOperand<'_> {
-    fn is_session_argument(&self, mode: ProcedureMode) -> bool {
-        matches!(self, Self::Variable { scope, .. }
-            if *scope == VariableArgumentScope::User || mode == ProcedureMode::In)
+    fn uses_host_value(&self, mode: ProcedureMode) -> bool {
+        match self {
+            Self::Variable { scope, .. } => *scope == VariableArgumentScope::User || mode == ProcedureMode::In,
+            Self::SqlExpression(_) => mode == ProcedureMode::In,
+            Self::Scalar(_) => false,
+        }
     }
 }
 
@@ -4506,7 +4509,7 @@ impl<'a> Binder<'a> {
                         let host_evaluates_defaults = has_omitted_argument
                             && association.iter().zip(&parameters).any(|(actual, formal)| {
                                 actual.is_some_and(|index| actuals[index].1.is_some()
-                                    || arguments[index].operand.is_session_argument(formal.mode))
+                                    || arguments[index].operand.uses_host_value(formal.mode))
                             });
                         if !host_evaluates_defaults && has_omitted_argument
                             && arguments.iter().any(|argument| {
@@ -4562,7 +4565,7 @@ impl<'a> Binder<'a> {
                                     continue;
                                 }
                             };
-                            if package_call && !selected_overload && !operand.is_session_argument(formal.mode) {
+                            if package_call && !selected_overload && !operand.uses_host_value(formal.mode) {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
                                     Self::check_input_type(Some(formal_type), ty)?;
