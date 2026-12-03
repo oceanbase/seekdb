@@ -260,7 +260,8 @@ struct JoinInput<'sql> {
     left: SourceId,
     right: SourceId,
     tables: Range<usize>,
-    right_start: usize,
+    left_tables: Range<usize>,
+    right_tables: Range<usize>,
     constraint: ConstraintInput<'sql>,
 }
 
@@ -272,12 +273,25 @@ enum ConstraintInput<'sql> {
 
 enum Visit<'sql> {
     Enter(&'sql Node, usize),
-    FinishJoin(SourceId, JoinKind, ConstraintInput<'sql>),
+    FinishJoin(SourceId, JoinKind, ConstraintInput<'sql>, bool),
 }
 
 struct Subtree {
     id: SourceId,
     first_table: usize,
+}
+
+fn has_lateral_source(node: &Node) -> bool {
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
+        if let Some(join) = node.as_joined_table() {
+            pending.push(join.right);
+            pending.push(join.left);
+        } else if node.as_derived_table().is_some_and(|table| table.lateral) {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Default)]
@@ -395,8 +409,6 @@ impl<'sql> SourceInput<'sql> {
         let mut next_id = 0;
         let mut pending = Vec::new();
         let mut completed = Vec::new();
-        let mut has_lateral = false;
-        let mut has_right_join = false;
         for root in roots {
             pending.push(Visit::Enter(root, 0));
             while let Some(visit) = pending.pop() {
@@ -445,7 +457,6 @@ impl<'sql> SourceInput<'sql> {
                             if table.lateral && join_depth > 1 {
                                 return None;
                             }
-                            has_lateral |= table.lateral;
                             completed.push(Subtree {
                                 id,
                                 first_table: input.leaves,
@@ -454,7 +465,9 @@ impl<'sql> SourceInput<'sql> {
                             input.nodes.push((id, SourceInputNode::Derived(table)));
                         } else {
                             let join = node.as_joined_table()?;
-                            has_right_join |= join.kind == JoinKind::Right;
+                            let right_first = join.kind == JoinKind::Right && has_lateral_source(node);
+                            // The output row keeps SQL column order when source binding is reversed.
+                            input.needs_rows |= right_first;
                             let constraint = match join.constraint {
                                 JoinConstraint::None => ConstraintInput::On(Conditions::default()),
                                 JoinConstraint::On(node) => {
@@ -474,37 +487,42 @@ impl<'sql> SourceInput<'sql> {
                                     ConstraintInput::Natural
                                 }
                             };
-                            pending.push(Visit::FinishJoin(id, join.kind, constraint));
-                            pending.push(Visit::Enter(join.right, join_depth + 1));
-                            pending.push(Visit::Enter(join.left, join_depth + 1));
+                            let (first, second) = if right_first { (join.right, join.left) } else { (join.left, join.right) };
+                            pending.push(Visit::FinishJoin(id, join.kind, constraint, right_first));
+                            pending.push(Visit::Enter(second, join_depth + 1));
+                            pending.push(Visit::Enter(first, join_depth + 1));
                         }
                     }
-                    Visit::FinishJoin(id, kind, constraint) => {
-                        let right = completed.pop().expect("right join input");
-                        let left = completed.pop().expect("left join input");
+                    Visit::FinishJoin(id, kind, constraint, right_first) => {
+                        let second = completed.pop().expect("second join input");
+                        let first = completed.pop().expect("first join input");
+                        let first_tables = first.first_table..second.first_table;
+                        let second_tables = second.first_table..input.leaves;
+                        let (left, right, left_tables, right_tables) = if right_first {
+                            (second.id, first.id, second_tables, first_tables)
+                        } else {
+                            (first.id, second.id, first_tables, second_tables)
+                        };
                         input.nodes.push((
                             id,
                             SourceInputNode::Join(JoinInput {
                                 kind,
-                                left: left.id,
-                                right: right.id,
-                                tables: left.first_table..input.leaves,
-                                right_start: right.first_table,
+                                left,
+                                right,
+                                tables: first.first_table..input.leaves,
+                                left_tables,
+                                right_tables,
                                 constraint,
                             }),
                         ));
                         completed.push(Subtree {
                             id,
-                            first_table: left.first_table,
+                            first_table: first.first_table,
                         });
                     }
                 }
             }
             input.roots.push(completed.pop().expect("FROM root").id);
-        }
-        // RIGHT JOIN can change the order of visible sources.
-        if has_lateral && has_right_join {
-            return None;
         }
         Some(input)
     }
@@ -1254,8 +1272,8 @@ impl<'sql> JoinInput<'sql> {
             (conditions, Vec::new())
         };
         let nullable = match kind {
-            JoinKind::Left => self.right_start..self.tables.end,
-            JoinKind::Right => self.tables.start..self.right_start,
+            JoinKind::Left => self.right_tables,
+            JoinKind::Right => self.left_tables,
             JoinKind::Full => self.tables,
             _ => 0..0,
         };
@@ -1304,7 +1322,7 @@ impl<'sql> JoinInput<'sql> {
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
             ConstraintInput::Using(names) => names.iter().map(Node::as_text).collect(),
-            ConstraintInput::Natural => natural_names(scope, self.tables.clone(), self.right_start,
+            ConstraintInput::Natural => natural_names(scope, self.left_tables.clone(), self.right_tables.clone(),
                 |left, right| parameters.identifier_names_equal(left, right)),
         };
         let unicode_names = names.iter().any(|name| !name.is_ascii())
@@ -1365,8 +1383,8 @@ type JoinConstraintBinding = (Vec<Predicate>, Vec<JoinKey>);
 
 fn natural_names<'a>(
     scope: &'a Scope<'_>,
-    tables: Range<usize>,
-    right_start: usize,
+    left_tables: Range<usize>,
+    right_tables: Range<usize>,
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
 ) -> Vec<&'a [u8]> {
     let visible_names = |tables: Range<usize>| {
@@ -1375,8 +1393,8 @@ fn natural_names<'a>(
             .filter(|column| column.visibility != ColumnVisibility::Hidden)
             .map(|column| column.name.as_slice())
     };
-    let left = visible_names(tables.start..right_start);
-    let right = visible_names(right_start..tables.end);
+    let left = visible_names(left_tables);
+    let right = visible_names(right_tables);
     if left.clone().chain(right.clone()).any(|name| !name.is_ascii()) {
         let right: Vec<_> = right.collect();
         left.filter(|left| right.iter().any(|right| names_equal(left, right))).collect()
