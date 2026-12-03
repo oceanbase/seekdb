@@ -2413,6 +2413,9 @@ mod ffi {
         default_list: bool,
         status: PartitionValueStatus,
     }
+    enum PartitionKeyExpressionStatus { Bound, EmptyList, TooManyFields, NestedRow, GeneratedWithUdf, Duplicate }
+    struct PartitionKeyExpressionResult { code: i32, status: PartitionKeyExpressionStatus, key: usize }
+    struct PartitionKeyExpressionFact { code: i32, generated_with_udf: bool }
 
     struct BoundPartitionLevel<'a> {
         family: PartitionFamily,
@@ -3908,6 +3911,13 @@ mod ffi {
         type PrimaryRoutingColumns;
         type PartitionRemovalCatalog;
         type PartitionSchemaFormatCatalog;
+        type PartitionKeyExpressionBinder;
+        fn resolve_partition_key_expression(
+            binder: Pin<&mut PartitionKeyExpressionBinder>, node: &Node,
+        ) -> PartitionKeyExpressionFact;
+        fn retain_partition_key_expression(binder: Pin<&mut PartitionKeyExpressionBinder>) -> i32;
+        fn partition_expression_key_count(binder: &PartitionKeyExpressionBinder) -> usize;
+        fn partition_expression_keys_equal(binder: &PartitionKeyExpressionBinder, left: usize, right: usize) -> bool;
         type ExchangePartitionCatalog;
         type ExchangeTabletCatalog;
         type ExchangeCompatibilityCatalog;
@@ -4965,6 +4975,9 @@ mod ffi {
             parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
         unsafe fn bind_partition_values<'a>(element: &BoundPartitionElement<'a>, key_count: usize) -> PartitionValuePlan<'a>;
+        fn bind_partition_key_expressions(
+            binder: Pin<&mut PartitionKeyExpressionBinder>, node: &Node, field_limit: usize, check_duplicates: bool,
+        ) -> PartitionKeyExpressionResult;
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
         fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
         fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
@@ -10252,6 +10265,49 @@ fn partition_elements_wire(elements: PartitionElements<'_>) -> Vec<ffi::BoundPar
             subpartitions: partition_elements_wire(entry.subpartitions()),
         }
     }).collect()
+}
+
+struct PartitionKeyExpressionWire<'a>(Pin<&'a mut ffi::PartitionKeyExpressionBinder>);
+
+impl crate::partition_keys::ExpressionBinder for PartitionKeyExpressionWire<'_> {
+    type Error = i32;
+
+    fn resolve(&mut self, node: &Node) -> Result<bool, i32> {
+        let fact = ffi::resolve_partition_key_expression(self.0.as_mut(), node);
+        service_result(fact.code).map(|()| fact.generated_with_udf)
+    }
+
+    fn retain(&mut self) -> Result<(), i32> {
+        service_result(ffi::retain_partition_key_expression(self.0.as_mut()))
+    }
+
+    fn key_count(&self) -> usize {
+        ffi::partition_expression_key_count(&self.0)
+    }
+
+    fn keys_equal(&self, left: usize, right: usize) -> bool {
+        ffi::partition_expression_keys_equal(&self.0, left, right)
+    }
+}
+
+fn bind_partition_key_expressions(
+    binder: Pin<&mut ffi::PartitionKeyExpressionBinder>, node: &Node, field_limit: usize, check_duplicates: bool,
+) -> ffi::PartitionKeyExpressionResult {
+    use crate::partition_keys::{ExpressionListError, bind_expression_list};
+    use ffi::PartitionKeyExpressionStatus as Status;
+
+    let (code, status, key) = match bind_expression_list(
+        &mut PartitionKeyExpressionWire(binder), node, field_limit, check_duplicates,
+    ) {
+        Ok(()) => (0, Status::Bound, 0),
+        Err(ExpressionListError::Bind(code)) => (code, Status::Bound, 0),
+        Err(ExpressionListError::EmptyList) => (0, Status::EmptyList, 0),
+        Err(ExpressionListError::TooManyFields) => (0, Status::TooManyFields, 0),
+        Err(ExpressionListError::NestedRow) => (0, Status::NestedRow, 0),
+        Err(ExpressionListError::GeneratedWithUdf) => (0, Status::GeneratedWithUdf, 0),
+        Err(ExpressionListError::Duplicate(key)) => (0, Status::Duplicate, key),
+    };
+    ffi::PartitionKeyExpressionResult { code, status, key }
 }
 
 fn bind_partition_values<'a>(element: &ffi::BoundPartitionElement<'a>, key_count: usize) -> ffi::PartitionValuePlan<'a> {

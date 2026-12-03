@@ -499,10 +499,6 @@ protected:
       rust::Slice<const command::BoundEnumSetMember> members,
       share::schema::ObColumnSchemaV2 &column);
 
-  static int is_gen_col_with_udf(const ObTableSchema &table_schema,
-                                 const ObRawExpr *col_expr,
-                                 bool &res);
-
   int apply_index_partition(
       const command::BoundPartition &partition,
       ObCreateIndexStmt *crt_idx_stmt);

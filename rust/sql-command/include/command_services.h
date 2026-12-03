@@ -396,6 +396,13 @@ bool exchange_list_rows_equal(const ExchangePartitionCatalog &catalog, int64_t s
 ExchangeTabletTarget read_exchange_tablet_target(const ExchangeTabletCatalog &catalog) noexcept;
 int32_t append_exchange_tablets(ExchangeTabletCatalog &catalog, ExchangeTabletSource source) noexcept;
 struct PartitionSchemaFormatCatalog;
+struct PartitionKeyExpressionBinder;
+struct PartitionKeyExpressionFact;
+PartitionKeyExpressionFact resolve_partition_key_expression(PartitionKeyExpressionBinder &binder,
+    const peg::Node &node) noexcept;
+int32_t retain_partition_key_expression(PartitionKeyExpressionBinder &binder) noexcept;
+size_t partition_expression_key_count(const PartitionKeyExpressionBinder &binder) noexcept;
+bool partition_expression_keys_equal(const PartitionKeyExpressionBinder &binder, size_t left, size_t right) noexcept;
 struct PartitionSchemaLayout;
 struct PartitionSchemaCount;
 struct PartitionSchemaIndex;

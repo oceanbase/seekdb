@@ -203,9 +203,117 @@ pub fn bind_implicit_key(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ExpressionListError<E> {
+    Bind(E),
+    EmptyList,
+    TooManyFields,
+    NestedRow,
+    GeneratedWithUdf,
+    Duplicate(usize),
+}
+
+pub(crate) trait ExpressionBinder {
+    type Error;
+
+    fn resolve(&mut self, node: &sql_parser::Node) -> Result<bool, Self::Error>;
+    fn retain(&mut self) -> Result<(), Self::Error>;
+    fn key_count(&self) -> usize;
+    fn keys_equal(&self, left: usize, right: usize) -> bool;
+}
+
+pub(crate) fn bind_expression_list<B: ExpressionBinder>(
+    binder: &mut B, node: &sql_parser::Node, field_limit: usize, check_duplicates: bool,
+) -> Result<(), ExpressionListError<B::Error>> {
+    use sql_parser::NodeKind;
+    use ExpressionListError::*;
+
+    let explicit_list = node.kind() == NodeKind::ExprList;
+    let expressions = if explicit_list {
+        let elements = node.partition_value().row.filter(|elements| !elements.is_empty()).ok_or(EmptyList)?;
+        if elements.len() > field_limit {
+            return Err(TooManyFields);
+        }
+        elements
+    } else {
+        std::slice::from_ref(node)
+    };
+    for expression in expressions {
+        if explicit_list && expression.partition_value().expression.kind() == NodeKind::ExprList {
+            return Err(NestedRow);
+        }
+        if binder.resolve(expression).map_err(Bind)? {
+            return Err(GeneratedWithUdf);
+        }
+        binder.retain().map_err(Bind)?;
+    }
+    let keys = binder.key_count();
+    if !explicit_list && keys > field_limit {
+        return Err(TooManyFields);
+    }
+    if check_duplicates {
+        for key in 0..keys {
+            if (0..key).any(|earlier| binder.keys_equal(key, earlier)) {
+                return Err(Duplicate(key));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expression_list_validates_width_before_binding_and_duplicates_after_binding() {
+        use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+
+        #[derive(Default)]
+        struct Binder {
+            resolved: usize,
+            retained: usize,
+            fail_at: Option<usize>,
+        }
+
+        impl ExpressionBinder for Binder {
+            type Error = usize;
+
+            fn resolve(&mut self, _: &sql_parser::Node) -> Result<bool, usize> {
+                self.resolved += 1;
+                if self.fail_at == Some(self.resolved) { Err(self.resolved) } else { Ok(false) }
+            }
+
+            fn retain(&mut self) -> Result<(), usize> {
+                self.retained += 1;
+                Ok(())
+            }
+
+            fn key_count(&self) -> usize {
+                self.retained
+            }
+
+            fn keys_equal(&self, left: usize, right: usize) -> bool {
+                (left, right) == (1, 0)
+            }
+        }
+
+        let parsed = parse(
+            b"CREATE TABLE t(a INT, b INT) PARTITION BY RANGE COLUMNS(a,A,b) (PARTITION p VALUES LESS THAN(1,2,3))",
+            SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX },
+        ).unwrap_or_else(|_| panic!("invalid test SQL"));
+        let node = parsed.root().create_table().unwrap().partition.unwrap().partition().unwrap().expression;
+
+        let mut binder = Binder { fail_at: Some(3), ..Binder::default() };
+        assert_eq!(bind_expression_list(&mut binder, node, 2, true), Err(ExpressionListError::TooManyFields));
+        assert_eq!(binder.resolved, 0);
+        assert_eq!(bind_expression_list(&mut binder, node, 3, true), Err(ExpressionListError::Bind(3)));
+        assert_eq!(binder.retained, 2);
+
+        let mut binder = Binder::default();
+        assert_eq!(bind_expression_list(&mut binder, node, 3, true), Err(ExpressionListError::Duplicate(1)));
+        assert_eq!(binder.retained, 3);
+    }
 
     #[test]
     fn range_index_coverage_requires_partition_order() {

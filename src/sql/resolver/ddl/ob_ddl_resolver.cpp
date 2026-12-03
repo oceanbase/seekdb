@@ -77,14 +77,6 @@ int report_storage_chunk_status(command::StorageChunkStatus status)
   }
 }
 
-const peg::Node &partition_value_expression(const peg::Node &syntax)
-{
-  const peg::Node *expression = &syntax;
-  while (expression->kind() == peg::NodeKind::Parenthesized) {
-    expression = &peg::parenthesized_expression(*expression);
-  }
-  return *expression;
-}
 }
 
 ObDDLResolver::INDEX_KEYNAME ObDDLResolver::index_keyname(command::IndexForm form)
@@ -2054,7 +2046,7 @@ int ObDDLResolver::check_and_fill_column_charset_info(ObColumnSchemaV2 &column,
   return ret;
 }
 
-int ObDDLResolver::is_gen_col_with_udf(const ObTableSchema &table_schema,
+static int partition_generated_with_udf(const ObTableSchema &table_schema,
                                        const ObRawExpr *col_expr,
                                        bool &res)
 {
@@ -2068,7 +2060,7 @@ int ObDDLResolver::is_gen_col_with_udf(const ObTableSchema &table_schema,
   } else if (!col_expr->is_column_ref_expr()) {
     // mult col(partition by hash(c1, c2)) may be T_FUN_SYS_PART_HASH
     for (int64_t i = 0; !res && OB_SUCC(ret) && i < col_expr->get_param_count(); ++i) {
-      OZ (SMART_CALL(is_gen_col_with_udf(table_schema, col_expr->get_param_expr(i), res)), i);
+      OZ (SMART_CALL(partition_generated_with_udf(table_schema, col_expr->get_param_expr(i), res)), i);
     }
   } else if (FALSE_IT(col_id = static_cast<const ObColumnRefRawExpr *>(col_expr)->get_column_id())) {
   } else if (OB_INVALID_ID == col_id) {
@@ -2082,6 +2074,48 @@ int ObDDLResolver::is_gen_col_with_udf(const ObTableSchema &table_schema,
   return ret;
 }
 
+namespace command
+{
+struct PartitionKeyExpressionBinder
+{
+  ObResolverParams &params;
+  const ObTableSchema &table;
+  ObPartitionFuncType kind;
+  ObIArray<ObRawExpr *> &expressions;
+  ObIArray<ObString> &keys;
+  ObRawExpr *current = nullptr;
+};
+
+PartitionKeyExpressionFact resolve_partition_key_expression(PartitionKeyExpressionBinder &binder,
+    const peg::Node &node) noexcept
+{
+  binder.current = nullptr;
+  bool generated_with_udf = false;
+  int ret = ObResolverUtils::resolve_partition_expr(
+      binder.params, node, binder.table, binder.kind, binder.current, &binder.keys);
+  if (ret == OB_SUCCESS) {
+    ret = partition_generated_with_udf(binder.table, binder.current, generated_with_udf);
+  }
+  return {ret, generated_with_udf};
+}
+
+int32_t retain_partition_key_expression(PartitionKeyExpressionBinder &binder) noexcept
+{
+  return binder.expressions.push_back(binder.current);
+}
+
+size_t partition_expression_key_count(const PartitionKeyExpressionBinder &binder) noexcept
+{
+  return binder.keys.count();
+}
+
+bool partition_expression_keys_equal(const PartitionKeyExpressionBinder &binder,
+    size_t left, size_t right) noexcept
+{
+  return ObCharset::case_insensitive_equal(binder.keys.at(left), binder.keys.at(right));
+}
+} // namespace command
+
 int ObDDLResolver::resolve_part_func(ObResolverParams &params,
                                      const peg::Node &node,
                                      const ObPartitionFuncType partition_func_type,
@@ -2089,84 +2123,37 @@ int ObDDLResolver::resolve_part_func(ObResolverParams &params,
                                      ObIArray<ObRawExpr *> &part_func_exprs,
                                      ObIArray<ObString> &partition_keys)
 {
-  int ret = OB_SUCCESS;
   part_func_exprs.reset();
   partition_keys.reset();
-  bool is_gen_col_udf = false;
-
-  if (node.kind() == peg::NodeKind::ExprList) {
-    const auto values = peg::row_elements(node);
-    if (values.size() < 1) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (values.size() > OB_MAX_PART_COLUMNS) {
-      ret = OB_ERR_TOO_MANY_PARTITION_FUNC_FIELDS;
-    } else {
-      ObRawExpr *func_expr = NULL;
-      for (int64_t i = 0; OB_SUCC(ret) && i < values.size(); i++) {
-        func_expr = NULL;
-        if (OB_UNLIKELY(partition_value_expression(values[i]).kind() == peg::NodeKind::ExprList)) {
-          ret = OB_ERR_PARTITION_FUNCTION_IS_NOT_ALLOWED;
-          LOG_WARN("row expr as partition function is not allowed for hash/range/list partition");
-        } else if (OB_FAIL(ObResolverUtils::resolve_partition_expr(params,
-                                                                   values[i],
-                                                                   table_schema,
-                                                                   partition_func_type,
-                                                                   func_expr,
-                                                                   &partition_keys))) {
-        } else if (OB_FAIL(is_gen_col_with_udf(table_schema, func_expr, is_gen_col_udf))) {
-        } else if (is_gen_col_udf) {
-          ret = OB_ERR_USE_UDF_IN_PART;
-          LOG_USER_ERROR(OB_ERR_USE_UDF_IN_PART);
-        } else if (OB_FAIL(part_func_exprs.push_back(func_expr))) {
-        } else {
-
-        }//do nothing
-      } // end of for
+  command::PartitionKeyExpressionBinder binder{
+      params, table_schema, partition_func_type, part_func_exprs, partition_keys};
+  const bool check_duplicates = partition_func_type == PARTITION_FUNC_TYPE_RANGE_COLUMNS
+      || partition_func_type == PARTITION_FUNC_TYPE_LIST_COLUMNS;
+  const auto result = command::bind_partition_key_expressions(binder, node, OB_MAX_PART_COLUMNS, check_duplicates);
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  using Status = command::PartitionKeyExpressionStatus;
+  switch (result.status) {
+    case Status::Bound: return OB_SUCCESS;
+    case Status::EmptyList: return OB_ERR_UNEXPECTED;
+    case Status::TooManyFields: return OB_ERR_TOO_MANY_PARTITION_FUNC_FIELDS;
+    case Status::NestedRow: {
+      const int ret = OB_ERR_PARTITION_FUNCTION_IS_NOT_ALLOWED;
+      LOG_WARN("row expr as partition function is not allowed for hash/range/list partition");
+      return ret;
     }
-  } else {
-    ObRawExpr *func_expr = NULL;
-    if (OB_FAIL(ObResolverUtils::resolve_partition_expr(params,
-                                                        node,
-                                                        table_schema,
-                                                        partition_func_type,
-                                                        func_expr,
-                                                        &partition_keys))) {
-    } else if (OB_FAIL(is_gen_col_with_udf(table_schema, func_expr, is_gen_col_udf))) {
-    } else if (is_gen_col_udf) {
-      ret = OB_ERR_USE_UDF_IN_PART;
+    case Status::GeneratedWithUdf:
       LOG_USER_ERROR(OB_ERR_USE_UDF_IN_PART);
-    } else if (OB_FAIL(part_func_exprs.push_back(func_expr))) {
-    } else if (partition_keys.count() > OB_MAX_PART_COLUMNS) {
-      ret = OB_ERR_TOO_MANY_PARTITION_FUNC_FIELDS;
+      return OB_ERR_USE_UDF_IN_PART;
+    case Status::Duplicate: {
+      const auto &name = partition_keys.at(result.key);
+      LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION_FIELD, name.length(), name.ptr());
+      return OB_ERR_SAME_NAME_PARTITION_FIELD;
     }
   }
-  if (OB_SUCC(ret)) {
-    //check duplicate of PARTITION_FUNC_TYPE_RANGE_COLUMNS
-    /* because key range has checked as sys(c1,c1) before, so here key is no need check */
-    if (OB_SUCC(ret)) {
-      bool need_check_dup_col = false;
-      if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == partition_func_type
-                 || PARTITION_FUNC_TYPE_LIST_COLUMNS == partition_func_type) {
-        need_check_dup_col = true;
-      }
-      if (need_check_dup_col) {
-        for (int64_t idx = 0; OB_SUCC(ret) && idx < partition_keys.count(); ++idx) {
-          const ObString &key_name = partition_keys.at(idx);
-          for (int64_t b_idx = 0; OB_SUCC(ret) && b_idx < idx; ++b_idx) {
-            if (ObCharset::case_insensitive_equal(key_name, partition_keys.at(b_idx))) {
-              ret = OB_ERR_SAME_NAME_PARTITION_FIELD;
-              LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION_FIELD, key_name.length(), key_name.ptr());
-            }
-          }
-        }
-      }
-    }
-  }
-
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
-
-
 
 static int report_partition_name_result(const command::PartitionNameResult &result)
 {
