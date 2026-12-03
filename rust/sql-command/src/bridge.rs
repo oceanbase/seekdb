@@ -2119,6 +2119,44 @@ mod ffi {
         Other,
     }
 
+    enum StoredCheckKind {
+        Missing,
+        Check,
+        NotNull,
+        Other,
+    }
+
+    struct StoredCheckFact {
+        kind: StoredCheckKind,
+        column_count: usize,
+        original_column_present: bool,
+    }
+
+    struct CheckRefillPlan {
+        code: i32,
+        slots: Vec<usize>,
+    }
+
+    struct CheckReferenceCount {
+        code: i32,
+        count: usize,
+    }
+
+    struct CheckCatalogColumn {
+        code: i32,
+        id: u64,
+    }
+
+    struct CheckRenameReference {
+        renamed: bool,
+        qualified: bool,
+    }
+
+    struct CheckRenameStatus {
+        code: i32,
+        renamed: bool,
+    }
+
     struct CheckExpressionShape {
         user_function: bool,
         subquery: bool,
@@ -4102,6 +4140,18 @@ mod ffi {
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
         type PrimaryRoutingColumns;
+        type CheckRefillCatalog;
+        type CheckRefillWriter;
+        fn read_stored_check(catalog: &CheckRefillCatalog, slot: usize) -> StoredCheckFact;
+        fn stored_check_kind(writer: &CheckRefillWriter, slot: usize) -> StoredCheckKind;
+        fn read_stored_check_references(writer: Pin<&mut CheckRefillWriter>, slot: usize) -> CheckReferenceCount;
+        fn check_references_new_column(writer: &CheckRefillWriter) -> bool;
+        fn find_stored_check_column(writer: &CheckRefillWriter, reference: usize) -> CheckCatalogColumn;
+        fn store_stored_check_ids(writer: Pin<&mut CheckRefillWriter>, slot: usize, ids: &[u64]) -> i32;
+        fn refill_stored_not_null(writer: Pin<&mut CheckRefillWriter>, slot: usize) -> i32;
+        type CheckRenameCatalog;
+        fn read_check_rename_reference(catalog: &CheckRenameCatalog, slot: usize) -> CheckRenameReference;
+        fn bind_check_rename_column(catalog: &CheckRenameCatalog, slot: usize) -> i32;
         type CheckExpressionBinder;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
@@ -5184,6 +5234,10 @@ mod ffi {
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
+        fn plan_new_column_checks(catalog: &CheckRefillCatalog, count: usize) -> CheckRefillPlan;
+        fn refill_new_column_checks(writer: Pin<&mut CheckRefillWriter>, slots: &[usize], column_id: u64) -> i32;
+        fn refill_table_checks(writer: Pin<&mut CheckRefillWriter>, count: usize) -> i32;
+        fn bind_check_rename_references(catalog: &CheckRenameCatalog, count: usize) -> CheckRenameStatus;
         fn plan_primary_key_application(
             action: PrimaryExecutionAction, members: usize, max_members: usize, alters_columns: bool,
         ) -> PrimaryApplicationPlan;
@@ -9972,6 +10026,94 @@ fn route_primary_key_task(
         Err(TaskError::Compound) => Route::Compound,
         Err(TaskError::MultiplePrimaryKeys) => Route::MultiplePrimaryKeys,
         Err(TaskError::Catalog(())) => Route::Unexpected,
+    }
+}
+
+fn native_stored_check_kind(kind: ffi::StoredCheckKind) -> Option<crate::check_constraint::StoredKind> {
+    use crate::check_constraint::StoredKind;
+    match kind {
+        ffi::StoredCheckKind::Check => Some(StoredKind::Check),
+        ffi::StoredCheckKind::NotNull => Some(StoredKind::NotNull),
+        ffi::StoredCheckKind::Other => Some(StoredKind::Other),
+        _ => None,
+    }
+}
+
+fn plan_new_column_checks(catalog: &ffi::CheckRefillCatalog, count: usize) -> ffi::CheckRefillPlan {
+    use crate::check_constraint::{new_column_checks, StoredConstraint};
+    let constraints = (0..count).map(|slot| {
+        let fact = ffi::read_stored_check(catalog, slot);
+        native_stored_check_kind(fact.kind).map(|kind| StoredConstraint {
+            kind,
+            column_count: fact.column_count,
+            original_column_present: fact.original_column_present,
+        })
+    });
+    match new_column_checks(constraints) {
+        Ok(slots) => ffi::CheckRefillPlan { code: 0, slots },
+        Err(_) => ffi::CheckRefillPlan { code: ERR_UNEXPECTED, slots: Vec::new() },
+    }
+}
+
+struct CheckRefillWire<'a>(Pin<&'a mut ffi::CheckRefillWriter>);
+
+impl crate::check_constraint::CatalogRefill for CheckRefillWire<'_> {
+    type Error = i32;
+
+    fn kind(&self, slot: usize) -> Option<crate::check_constraint::StoredKind> {
+        native_stored_check_kind(ffi::stored_check_kind(self.0.as_ref().get_ref(), slot))
+    }
+
+    fn read_references(&mut self, slot: usize) -> Result<usize, i32> {
+        let result = ffi::read_stored_check_references(self.0.as_mut(), slot);
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn references_new_column(&self) -> bool {
+        ffi::check_references_new_column(self.0.as_ref().get_ref())
+    }
+
+    fn column_id(&self, reference: usize) -> Result<u64, i32> {
+        let result = ffi::find_stored_check_column(self.0.as_ref().get_ref(), reference);
+        service_result(result.code).map(|()| result.id)
+    }
+
+    fn store_column_ids(&mut self, slot: usize, ids: &[u64]) -> Result<(), i32> {
+        service_result(ffi::store_stored_check_ids(self.0.as_mut(), slot, ids))
+    }
+
+    fn refill_not_null(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::refill_stored_not_null(self.0.as_mut(), slot))
+    }
+}
+
+fn check_catalog_error(error: crate::check_constraint::CatalogError<i32>) -> i32 {
+    use crate::check_constraint::CatalogError;
+    match error {
+        CatalogError::Service(code) => code,
+        CatalogError::InvalidReference => ERR_UNEXPECTED,
+    }
+}
+
+fn refill_new_column_checks(writer: Pin<&mut ffi::CheckRefillWriter>, slots: &[usize], column_id: u64) -> i32 {
+    crate::check_constraint::refill_new_column(&mut CheckRefillWire(writer), slots, column_id)
+        .map_or_else(check_catalog_error, |()| 0)
+}
+
+fn refill_table_checks(writer: Pin<&mut ffi::CheckRefillWriter>, count: usize) -> i32 {
+    crate::check_constraint::refill_table(&mut CheckRefillWire(writer), count)
+        .map_or_else(check_catalog_error, |()| 0)
+}
+
+fn bind_check_rename_references(catalog: &ffi::CheckRenameCatalog, count: usize) -> ffi::CheckRenameStatus {
+    use crate::check_constraint::{bind_renamed_check, RenameReference};
+    let references = (0..count).map(|slot| {
+        let fact = ffi::read_check_rename_reference(catalog, slot);
+        RenameReference { renamed: fact.renamed, qualified: fact.qualified }
+    });
+    match bind_renamed_check(references, |slot| service_result(ffi::bind_check_rename_column(catalog, slot))) {
+        Ok(renamed) => ffi::CheckRenameStatus { code: 0, renamed },
+        Err(error) => ffi::CheckRenameStatus { code: check_catalog_error(error), renamed: false },
     }
 }
 

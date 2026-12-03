@@ -39,6 +39,24 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+struct CheckRefillCatalog;
+struct CheckRefillWriter;
+struct CheckRenameCatalog;
+struct StoredCheckFact;
+enum class StoredCheckKind : uint8_t;
+struct CheckReferenceCount;
+struct CheckCatalogColumn;
+struct CheckRenameReference;
+StoredCheckFact read_stored_check(const CheckRefillCatalog &catalog, size_t slot) noexcept;
+StoredCheckKind stored_check_kind(const CheckRefillWriter &writer, size_t slot) noexcept;
+CheckReferenceCount read_stored_check_references(CheckRefillWriter &writer, size_t slot) noexcept;
+bool check_references_new_column(const CheckRefillWriter &writer) noexcept;
+CheckCatalogColumn find_stored_check_column(const CheckRefillWriter &writer, size_t reference) noexcept;
+int32_t store_stored_check_ids(CheckRefillWriter &writer, size_t slot, rust::Slice<const uint64_t> ids) noexcept;
+int32_t refill_stored_not_null(CheckRefillWriter &writer, size_t slot) noexcept;
+CheckRenameReference read_check_rename_reference(const CheckRenameCatalog &catalog, size_t slot) noexcept;
+int32_t bind_check_rename_column(const CheckRenameCatalog &catalog, size_t slot) noexcept;
+
 struct CheckExpressionBinder;
 struct CheckExpressionReference;
 struct CheckExpressionColumn;

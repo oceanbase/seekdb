@@ -484,6 +484,141 @@ PrimaryRoutingColumn read_primary_routing_column(const PrimaryRoutingColumns &co
   return column == nullptr ? PrimaryRoutingColumn{false, false, false}
       : PrimaryRoutingColumn{true, column->alter_type_ == schema::OB_DDL_MODIFY_COLUMN, column->is_primary_key_};
 }
+
+struct CheckRefillCatalog
+{
+  const schema::ObTableSchema &requested;
+  const schema::ObTableSchema &original;
+};
+
+static StoredCheckKind classify_stored_constraint(const schema::ObConstraint *constraint)
+{
+  if (constraint == nullptr) {
+    return StoredCheckKind::Missing;
+  }
+  switch (constraint->get_constraint_type()) {
+    case schema::CONSTRAINT_TYPE_CHECK: return StoredCheckKind::Check;
+    case schema::CONSTRAINT_TYPE_NOT_NULL: return StoredCheckKind::NotNull;
+    default: return StoredCheckKind::Other;
+  }
+}
+
+StoredCheckFact read_stored_check(const CheckRefillCatalog &catalog, size_t slot) noexcept
+{
+  const auto *constraint = catalog.requested.constraint_begin()[slot];
+  const auto kind = classify_stored_constraint(constraint);
+  const auto count = constraint == nullptr ? 0 : constraint->get_column_cnt();
+  const bool present = kind == StoredCheckKind::Check && count == 1
+      && catalog.original.get_column_schema(*constraint->cst_col_begin()) != nullptr;
+  return {kind, static_cast<size_t>(count), present};
+}
+
+static int prepare_stored_check(const ObString &text, ObRawExprFactory &factory, const ObSQLSessionInfo &session,
+    ParsedSql &syntax, ObRawExpr *&expr, ObIArray<ObQualifiedName> &references)
+{
+  int ret = OB_SUCCESS;
+  if (text.empty()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObRawExprUtils::parse_bool_expr_node_from_str(text, factory.get_allocator(), syntax))) {
+  } else if (syntax.statement() == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = ObRawExprUtils::build_check_constraint_expr(factory, session, *syntax.statement(), syntax.source(),
+                                                      expr, references);
+  }
+  return ret;
+}
+
+struct CheckRefillWriter
+{
+  const schema::ObTableSchema &requested;
+  const schema::ObTableSchema &resolved;
+  const schema::ObColumnSchemaV2 *new_column;
+  ObRawExprFactory &factory;
+  const ObSQLSessionInfo &session;
+  ParsedSql syntax;
+  ObArray<ObQualifiedName> references;
+};
+
+StoredCheckKind stored_check_kind(const CheckRefillWriter &writer, size_t slot) noexcept
+{
+  return classify_stored_constraint(writer.requested.constraint_begin()[slot]);
+}
+
+CheckReferenceCount read_stored_check_references(CheckRefillWriter &writer, size_t slot) noexcept
+{
+  writer.references.reset();
+  writer.syntax = ParsedSql{};
+  ObRawExpr *expr = nullptr;
+  const int ret = prepare_stored_check(writer.requested.constraint_begin()[slot]->get_check_expr_str(),
+      writer.factory, writer.session, writer.syntax, expr, writer.references);
+  return {ret, static_cast<size_t>(writer.references.count())};
+}
+
+bool check_references_new_column(const CheckRefillWriter &writer) noexcept
+{
+  return 0 == writer.new_column->get_column_name_str().case_compare(writer.references.at(0).col_name_);
+}
+
+CheckCatalogColumn find_stored_check_column(const CheckRefillWriter &writer, size_t reference) noexcept
+{
+  const auto *column = writer.resolved.get_column_schema(writer.references.at(reference).col_name_);
+  return column == nullptr ? CheckCatalogColumn{OB_ERR_BAD_FIELD_ERROR, 0}
+      : CheckCatalogColumn{OB_SUCCESS, column->get_column_id()};
+}
+
+int32_t store_stored_check_ids(CheckRefillWriter &writer, size_t slot, rust::Slice<const uint64_t> ids) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<uint64_t, SEARRAY_INIT_NUM> columns;
+  for (size_t i = 0; OB_SUCC(ret) && i < ids.size(); ++i) {
+    OZ(columns.push_back(ids[i]));
+  }
+  OZ(writer.requested.constraint_begin_for_non_const_iter()[slot]->assign_column_ids(columns));
+  return ret;
+}
+
+int32_t refill_stored_not_null(CheckRefillWriter &writer, size_t slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  auto *constraint = writer.requested.constraint_begin_for_non_const_iter()[slot];
+  ObString name;
+  if (OB_FAIL(constraint->get_not_null_column_name(name))) {
+  } else if (const auto *column = writer.resolved.get_column_schema(name); column == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = constraint->assign_not_null_cst_column_id(column->get_column_id());
+  }
+  return ret;
+}
+
+struct CheckRenameCatalog
+{
+  const schema::ObTableSchema &table;
+  const schema::ObColumnSchemaV2 &original;
+  const ObIArray<ObQualifiedName> &references;
+};
+
+CheckRenameReference read_check_rename_reference(const CheckRenameCatalog &catalog, size_t slot) noexcept
+{
+  const auto &reference = catalog.references.at(slot);
+  return {0 == catalog.original.get_column_name_str().case_compare(reference.col_name_),
+      !reference.database_name_.empty() || !reference.tbl_name_.empty()};
+}
+
+int32_t bind_check_rename_column(const CheckRenameCatalog &catalog, size_t slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto &reference = catalog.references.at(slot);
+  const auto *column = catalog.table.get_column_schema(reference.col_name_);
+  if (column == nullptr) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObRawExprUtils::init_column_expr(*column, nullptr, *reference.ref_expr_))) {
+  } else {
+    reference.ref_expr_->set_ref_id(catalog.table.get_table_id(), column->get_column_id());
+  }
+  return ret;
+}
 } // namespace sql::command
 
 namespace rootserver
@@ -7063,25 +7198,10 @@ int ObDDLService::refill_columns_id_for_check_constraint(
     const share::schema::ObColumnSchemaV2 &alter_column_schema,
     common::ObIAllocator &allocator)
 {
-  int ret = OB_SUCCESS;
-  bool need_refill_columns_id = false;
-  ObTableSchema::const_constraint_iterator check_cst_iter = nullptr;
-  ObTableSchema::constraint_iterator target_cst_iter = nullptr;
-  // check whether there are some unexpected case firstly.
-  for (check_cst_iter = alter_table_schema.constraint_begin();
-      OB_SUCC(ret) && check_cst_iter != alter_table_schema.constraint_end(); check_cst_iter++) {
-    if (OB_ISNULL(*check_cst_iter)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (CONSTRAINT_TYPE_CHECK == (*check_cst_iter)->get_constraint_type()) {
-      if (1 == (*check_cst_iter)->get_column_cnt()
-        && nullptr == orig_table_schema.get_column_schema(*((*check_cst_iter)->cst_col_begin()))) {
-        // Currently, newly-added check constraint is referenced to newly-added column under Mysql mode.
-        need_refill_columns_id = true;
-      }
-    }
-  }
-  // refill columns id array.
-  if (OB_SUCC(ret) && need_refill_columns_id) {
+  const auto plan = sql::command::plan_new_column_checks(
+      {alter_table_schema, orig_table_schema}, alter_table_schema.get_constraint_count());
+  int ret = plan.code;
+  if (OB_SUCC(ret) && !plan.slots.empty()) {
     ObRawExprFactory expr_factory(allocator);
     
     const ObServerRuntimeSchema *runtime_schema = nullptr;
@@ -7098,35 +7218,10 @@ int ObDDLService::refill_columns_id_for_check_constraint(
       } else if (OB_FAIL(default_session.load_all_sys_vars(schema_guard))) {
       } else if (OB_FAIL(default_session.load_default_configs_in_pc())) {
       } else {
-        for (target_cst_iter = alter_table_schema.constraint_begin_for_non_const_iter();
-          OB_SUCC(ret) && target_cst_iter != alter_table_schema.constraint_end_for_non_const_iter(); target_cst_iter++) {
-          if (OB_ISNULL(*target_cst_iter)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (CONSTRAINT_TYPE_CHECK == (*target_cst_iter)->get_constraint_type()
-              && 1 == (*target_cst_iter)->get_column_cnt()
-              && nullptr == orig_table_schema.get_column_schema(*((*target_cst_iter)->cst_col_begin()))) {
-            ObString check_expr = (*target_cst_iter)->get_check_expr_str();
-            ObArray<ObQualifiedName> columns;
-            ObSEArray<uint64_t, 1> column_id_array;
-            ObRawExpr *expr = nullptr;
-            sql::ParsedSql syntax;
-            if (check_expr.empty()) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(ObRawExprUtils::parse_bool_expr_node_from_str(check_expr,
-                                                                            expr_factory.get_allocator(), syntax))) {
-            } else if (OB_ISNULL(syntax.statement())) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(ObRawExprUtils::build_check_constraint_expr(expr_factory,
-                                                                          default_session, *syntax.statement(), syntax.source(), expr, columns))) {
-            } else if (1 != columns.count()) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (0 != alter_column_schema.get_column_name_str().case_compare(columns.at(0).col_name_)) {
-              // may be newly-added column without check constraint, do nothing.
-            } else if (OB_FAIL(column_id_array.push_back(alter_column_schema.get_column_id()))) {
-            } else if (OB_FAIL((*target_cst_iter)->assign_column_ids(column_id_array))) {
-            }
-          }
-        }
+        sql::command::CheckRefillWriter writer{alter_table_schema, orig_table_schema,
+            &alter_column_schema, expr_factory, default_session, {}, {}};
+        ret = sql::command::refill_new_column_checks(writer, {plan.slots.data(), plan.slots.size()},
+                                                     alter_column_schema.get_column_id());
       }
       exec_ctx.set_physical_plan_ctx(NULL);
     }
@@ -7153,42 +7248,9 @@ int ObDDLService::refill_column_id_array_for_constraint(
       } else if (OB_FAIL(default_session.load_all_sys_vars(schema_guard))) {
       } else if (OB_FAIL(default_session.load_default_configs_in_pc())) {
       } else {
-        ObTableSchema::constraint_iterator cst_iter = alter_table_schema.constraint_begin_for_non_const_iter();
-        for (; OB_SUCC(ret) && cst_iter != alter_table_schema.constraint_end_for_non_const_iter(); cst_iter++) {
-          const ObColumnSchemaV2 *column = nullptr;
-          if (OB_ISNULL(*cst_iter)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (CONSTRAINT_TYPE_NOT_NULL == (*cst_iter)->get_constraint_type()) {
-            ObString cst_col_name;
-            if (OB_FAIL((*cst_iter)->get_not_null_column_name(cst_col_name))) {
-            } else if (OB_ISNULL(column = new_table_schema.get_column_schema(cst_col_name))) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL((*cst_iter)->assign_not_null_cst_column_id(column->get_column_id()))) {
-            }
-          } else if (CONSTRAINT_TYPE_CHECK == (*cst_iter)->get_constraint_type()) {
-            const ObString &check_expr = (*cst_iter)->get_check_expr_str();
-            ObArray<ObQualifiedName> columns;
-            ObSEArray<uint64_t, 1> column_id_array;
-            ObRawExpr *expr = nullptr;
-            sql::ParsedSql syntax;
-            if (check_expr.empty()) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(ObRawExprUtils::parse_bool_expr_node_from_str(check_expr, expr_factory.get_allocator(), syntax))) {
-            } else if (OB_ISNULL(syntax.statement())) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(ObRawExprUtils::build_check_constraint_expr(expr_factory, default_session, *syntax.statement(), syntax.source(), expr, columns))) {
-            } else {
-              for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); i++) {
-                const ObString &col_name = columns.at(i).col_name_;
-                if (OB_ISNULL(column = new_table_schema.get_column_schema(col_name))) {
-                  ret = OB_ERR_BAD_FIELD_ERROR;
-                } else if (OB_FAIL(column_id_array.push_back(column->get_column_id()))) {
-                } else if (OB_FAIL((*cst_iter)->assign_column_ids(column_id_array))) {
-                }
-              }
-            }
-          }
-        }
+        sql::command::CheckRefillWriter writer{alter_table_schema, new_table_schema, nullptr,
+            expr_factory, default_session, {}, {}};
+        ret = sql::command::refill_table_checks(writer, alter_table_schema.get_constraint_count());
       }
     }
   }
@@ -7213,7 +7275,6 @@ int ObDDLService::rebuild_constraint_check_expr(
   ObRawExpr *expr = NULL;
   sql::ParsedSql syntax;
   ObArray<ObQualifiedName> columns;
-  const ObColumnSchemaV2 *col_schema = NULL;
   ObString orig_check_expr = cst.get_check_expr_str();
   SMART_VARS_3((ObSQLSessionInfo, default_session), (ObExecContext, exec_ctx, allocator),
                (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
@@ -7243,29 +7304,13 @@ int ObDDLService::rebuild_constraint_check_expr(
         } else {
           ObRawExprModifyColumnName modifyColumnName(
               alter_column.get_column_name_str(), orig_column.get_column_name_str());
-          if (OB_FAIL(ObRawExprUtils::parse_bool_expr_node_from_str(orig_check_expr,
-                                                                    expr_factory.get_allocator(), syntax))) {
-          } else if (OB_ISNULL(syntax.statement())) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(ObRawExprUtils::build_check_constraint_expr(expr_factory,
-                                                                         default_session, *syntax.statement(), syntax.source(), expr, columns))) {
-          }
-          for (int64_t i = 0; OB_SUCC(ret) && i <columns.count(); i++) {
-            const ObQualifiedName &q_name = columns.at(i);
-            if (0 == orig_column.get_column_name_str().
-                case_compare(q_name.col_name_)) {
-              need_modify_check_expr = true;
-            }
-            if (OB_UNLIKELY(!q_name.database_name_.empty()
-                            || OB_UNLIKELY(!q_name.tbl_name_.empty()))) {
-              ret = OB_ERR_UNEXPECTED;
-              LOG_WARN("invalid generated_column column name", K(q_name));
-            } else if (OB_ISNULL(col_schema = table_schema.get_column_schema(q_name.col_name_))) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(ObRawExprUtils::init_column_expr(*col_schema, NULL, *q_name.ref_expr_))) {
-            } else {
-              q_name.ref_expr_->set_ref_id(table_schema.get_table_id(), col_schema->get_column_id());
-            }
+          if (OB_FAIL(sql::command::prepare_stored_check(orig_check_expr, expr_factory,
+                                                         default_session, syntax, expr, columns))) {
+          } else {
+            const auto bound = sql::command::bind_check_rename_references(
+                {table_schema, orig_column, columns}, columns.count());
+            ret = bound.code;
+            need_modify_check_expr |= bound.renamed;
           }
           if (OB_FAIL(ret)) {
           } else if (OB_FAIL(modifyColumnName.modifyColumnName(*expr))) {

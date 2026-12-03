@@ -196,10 +196,144 @@ pub(crate) fn bind_expression<B: ExpressionBinder>(
     binder.publish_references().map_err(service)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum StoredKind {
+    Check,
+    NotNull,
+    Other,
+}
+
+pub(crate) struct StoredConstraint {
+    pub kind: StoredKind,
+    pub column_count: usize,
+    pub original_column_present: bool,
+}
+
+pub(crate) fn new_column_checks(
+    constraints: impl IntoIterator<Item = Option<StoredConstraint>>,
+) -> Result<Vec<usize>, CatalogError<()>> {
+    let mut pending = Vec::new();
+    for (slot, constraint) in constraints.into_iter().enumerate() {
+        let constraint = constraint.ok_or(CatalogError::InvalidReference)?;
+        if matches!(constraint.kind, StoredKind::Check)
+            && constraint.column_count == 1
+            && !constraint.original_column_present
+        {
+            pending.push(slot);
+        }
+    }
+    Ok(pending)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CatalogError<E> {
+    Service(E),
+    InvalidReference,
+}
+
+pub(crate) trait CatalogRefill {
+    type Error;
+
+    fn kind(&self, slot: usize) -> Option<StoredKind>;
+    fn read_references(&mut self, slot: usize) -> Result<usize, Self::Error>;
+    fn references_new_column(&self) -> bool;
+    fn column_id(&self, reference: usize) -> Result<u64, Self::Error>;
+    fn store_column_ids(&mut self, slot: usize, ids: &[u64]) -> Result<(), Self::Error>;
+    fn refill_not_null(&mut self, slot: usize) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn refill_new_column<C: CatalogRefill>(
+    catalog: &mut C,
+    pending: &[usize],
+    column_id: u64,
+) -> Result<(), CatalogError<C::Error>> {
+    for &slot in pending {
+        if catalog.read_references(slot).map_err(CatalogError::Service)? != 1 {
+            return Err(CatalogError::InvalidReference);
+        }
+        if catalog.references_new_column() {
+            catalog.store_column_ids(slot, &[column_id]).map_err(CatalogError::Service)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn refill_table<C: CatalogRefill>(
+    catalog: &mut C,
+    count: usize,
+) -> Result<(), CatalogError<C::Error>> {
+    for slot in 0..count {
+        match catalog.kind(slot).ok_or(CatalogError::InvalidReference)? {
+            StoredKind::Check => {
+                let count = catalog.read_references(slot).map_err(CatalogError::Service)?;
+                let mut ids = Vec::new();
+                for reference in 0..count {
+                    ids.push(catalog.column_id(reference).map_err(CatalogError::Service)?);
+                    catalog.store_column_ids(slot, &ids).map_err(CatalogError::Service)?;
+                }
+            }
+            StoredKind::NotNull => catalog.refill_not_null(slot).map_err(CatalogError::Service)?,
+            StoredKind::Other => (),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct RenameReference {
+    pub renamed: bool,
+    pub qualified: bool,
+}
+
+pub(crate) fn bind_renamed_check<E>(
+    references: impl IntoIterator<Item = RenameReference>,
+    mut bind_column: impl FnMut(usize) -> Result<(), E>,
+) -> Result<bool, CatalogError<E>> {
+    let mut renamed = false;
+    for (slot, reference) in references.into_iter().enumerate() {
+        renamed |= reference.renamed;
+        if reference.qualified {
+            return Err(CatalogError::InvalidReference);
+        }
+        bind_column(slot).map_err(CatalogError::Service)?;
+    }
+    Ok(renamed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn new_column_refill_preflights_every_constraint() {
+        let pending = || Some(StoredConstraint {
+            kind: StoredKind::Check,
+            column_count: 1,
+            original_column_present: false,
+        });
+        let unrelated = Some(StoredConstraint {
+            kind: StoredKind::NotNull,
+            column_count: 1,
+            original_column_present: false,
+        });
+        assert_eq!(new_column_checks([pending(), unrelated, pending()]), Ok(vec![0, 2]));
+        assert_eq!(new_column_checks([pending(), None]), Err(CatalogError::InvalidReference));
+    }
+
+    #[test]
+    fn qualified_rename_reference_stops_before_binding_its_slot() {
+        let refs = [
+            RenameReference { renamed: false, qualified: false },
+            RenameReference { renamed: true, qualified: true },
+        ];
+        let mut bound = Vec::new();
+        let result = bind_renamed_check(refs, |slot| {
+            bound.push(slot);
+            Ok::<_, ()>(())
+        });
+        assert_eq!(result, Err(CatalogError::InvalidReference));
+        assert_eq!(bound, [0]);
+    }
 
     #[test]
     fn check_shape_prefers_subquery_over_aggregate_and_variable() {
