@@ -209,7 +209,7 @@ pub enum CommandKind {
     ConvertAssignment { trigger_field: bool, expression_offset: usize },
     SqlValue { offset: usize, mode: QueryMode, is_query: bool, requires_function: bool },
     CaseCompare { function_results: [Option<crate::SqlId>; 2] },
-    SignalValue { kind: SignalValueKind, offset: usize, package: Option<PackageVariable> },
+    SignalValue { kind: SignalValueKind, offset: usize, package: Option<PackageVariable>, requires_function: bool },
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     SetUserVariableFromQuery { name: Vec<u8>, offset: usize },
@@ -3208,9 +3208,7 @@ impl<'a> Binder<'a> {
         let Some(input) = native_signal_integer(node) else {
             return Ok(None);
         };
-        if matches!(&input, Input::Variable(name) if self.lookup(name).is_none())
-            && self.options.package_scope.is_some()
-        {
+        if matches!(&input, Input::Variable(name) if self.lookup(name).is_none()) {
             return Ok(None);
         }
         if let Some(ty) = self.input_type(&input)? {
@@ -3225,17 +3223,21 @@ impl<'a> Binder<'a> {
         if node.kind() == NodeKind::SystemVariable && !(self.options.system_variable_exists)(variable_name(node).as_bytes()) {
             return Err(CompileError::Unsupported);
         }
-        let package = identifier(node).filter(|name| self.lookup(name).is_none())
+        let unbound_name = identifier(node).filter(|name| self.lookup(name).is_none());
+        let package = unbound_name
             .and_then(|name| self.options.package_scope.and_then(|scope| (scope.variable)(name)));
-        let (sql, values, inputs) = if package.is_some() {
-            (Vec::new(), Vec::new().into_boxed_slice(), Vec::new())
+        let (sql, values, inputs, requires_function) = if package.is_some() {
+            (Vec::new(), Vec::new().into_boxed_slice(), Vec::new(), false)
+        } else if let Some(name) = unbound_name {
+            let sql = self.bind_bare_signal_function(name)?;
+            (sql, Vec::new().into_boxed_slice(), Vec::new(), true)
         } else {
             let expression = PlSqlExpression::local_scalar(node)
                 .or_else(|| PlSqlExpression::new(node))
                 .or_else(|| self.options.in_trigger.then(|| PlSqlExpression::trigger_field(node)).flatten())
                 .ok_or(CompileError::Unsupported)?;
             let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
-            (sql, values, locals.into_iter().map(|binding| binding.ty).collect())
+            (sql, values, locals.into_iter().map(|binding| binding.ty).collect(), false)
         };
         let output = match kind {
             SignalValueKind::ErrorNumber => SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
@@ -3244,7 +3246,7 @@ impl<'a> Binder<'a> {
             }),
         };
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::SignalValue { kind, offset: node.span().start, package },
+            kind: CommandKind::SignalValue { kind, offset: node.span().start, package, requires_function },
             route_position: None,
             route_sql: Vec::new(),
             sql,
@@ -3255,6 +3257,28 @@ impl<'a> Binder<'a> {
         self.slots += 1;
         self.assign_query(command, values, slot);
         Ok(self.emit_expression(Expr::Input(slot)))
+    }
+
+    fn bind_bare_signal_function(&self, name: &[u8]) -> Result<Vec<u8>, CompileError> {
+        if name.eq_ignore_ascii_case(b"SQLCODE") || name.eq_ignore_ascii_case(b"SQLERRM")
+            || self.options.record_parameters.iter().any(|parameter| parameter.name.eq_ignore_ascii_case(name))
+        {
+            return Err(CompileError::Unsupported);
+        }
+        // PL tries a stored function after variable lookup. Quote the name so
+        // the SQL expression takes the stored-function path for keyword names.
+        let mut sql = Vec::with_capacity(name.len() + 4);
+        sql.push(b'`');
+        for &byte in name {
+            sql.push(byte);
+            if byte == b'`' {
+                sql.push(byte);
+            }
+        }
+        sql.extend_from_slice(b"`()");
+        (self.options.sql_argument_type)(&sql, &[], SqlOperandContext::StoredFunction)
+            .ok_or(CompileError::Unsupported)?;
+        Ok(sql)
     }
 
     fn protect(&mut self, range: Range<Address>, resume: Address) {

@@ -20,6 +20,14 @@ BEGIN
   DECLARE EXIT HANDLER FOR named_error RESIGNAL SET MESSAGE_TEXT = 're-raised named error';
   SIGNAL named_error SET MYSQL_ERRNO = no, MESSAGE_TEXT = 'original';
 END//
+CREATE FUNCTION dynamic_signal_errno() RETURNS INT
+BEGIN RETURN 32200; END//
+CREATE FUNCTION dynamic_signal_text() RETURNS VARCHAR(100)
+BEGIN RETURN 'from a stored function'; END//
+CREATE PROCEDURE function_signal()
+BEGIN
+  SIGNAL SQLSTATE '45008' SET MYSQL_ERRNO = dynamic_signal_errno, MESSAGE_TEXT = dynamic_signal_text;
+END//
 DELIMITER ;//
 --enable_query_log
 --error 32000
@@ -44,7 +52,12 @@ SHOW WARNINGS;
 CALL named_integer_signal(32100);
 --error 1231
 CALL named_integer_signal(65536);
+--error 32200
+CALL function_signal();
 --disable_query_log
+DROP PROCEDURE function_signal;
+DROP FUNCTION dynamic_signal_text;
+DROP FUNCTION dynamic_signal_errno;
 DROP PROCEDURE named_integer_signal;
 DROP PROCEDURE dynamic_signal;
 DROP PROCEDURE dynamic_resignal;

@@ -2499,9 +2499,11 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       } else {
         const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
         ObRawExpr *expression = nullptr;
+        const bool uses_function = command.op == Op::FunctionScalar;
         OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
-                                command.source_offset, false, expression));
-        if (OB_SUCC(ret) && (expression->get_expr_type() == T_OP_GET_USER_VAR
+                                command.source_offset, false, expression, nullptr, true,
+                                uses_function ? StoredFunctions::Required : StoredFunctions::Disallowed));
+        if (OB_SUCC(ret) && (uses_function || expression->get_expr_type() == T_OP_GET_USER_VAR
                             || expression->get_expr_type() == T_OP_GET_SYS_VAR)) {
           context.ast_.set_external_state();
         }

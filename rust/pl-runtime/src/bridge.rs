@@ -1638,7 +1638,7 @@ fn compile_body(
                         }
                         (Op::CaseCompare, 0, Vec::new(), false)
                     }
-                    CommandKind::SignalValue { kind, offset, package } => {
+                    CommandKind::SignalValue { kind, offset, package, requires_function } => {
                         use crate::compiler::SignalValueKind;
                         source_offset = offset;
                         signal_value = match kind {
@@ -1650,7 +1650,7 @@ fn compile_body(
                             package_slot = variable.index;
                             package_body = variable.in_body;
                         }
-                        (Op::Sql, 0, Vec::new(), false)
+                        (if requires_function { Op::FunctionScalar } else { Op::Sql }, 0, Vec::new(), false)
                     }
                     CommandKind::ConvertAssignment { trigger_field, expression_offset } => {
                         assignment_to_trigger_field = trigger_field;
