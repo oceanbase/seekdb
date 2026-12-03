@@ -27,11 +27,6 @@
 #include "lib/net/ob_addr.h"
 namespace oceanbase { namespace obcall {} }  // fwd obcall ns (reduce deps; replaces rpc/frame header)
 
-#ifndef _WIN32
-#define pthread_null() 0
-inline bool pthread_is_null(pthread_t pt) { return pt == 0; }
-#endif
-
 namespace oceanbase {
 
 namespace common
