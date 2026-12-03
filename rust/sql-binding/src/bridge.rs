@@ -276,6 +276,8 @@ mod ffi {
         Concat,
         ConcatOperator,
         ConcatWs,
+        Lower,
+        Upper,
         IfNull,
         Coalesce,
         NullIf,
@@ -3477,7 +3479,7 @@ impl EncodedExpressions {
             }
             value @ (Expression::Numeric { .. } | Expression::Round { .. } | Expression::Power { .. }
                 | Expression::Logarithm { .. }
-                | Expression::Concat { .. }
+                | Expression::Concat { .. } | Expression::CaseConversion { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::Numeric { function, name, operands, .. } => {
@@ -3509,6 +3511,9 @@ impl EncodedExpressions {
                     Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
                     Expression::Power { name, operands, .. } => (ffi::OperationKind::Power, name, operands),
                     Expression::Logarithm { name, operands, .. } => (ffi::OperationKind::Logarithm, name, operands),
+                    Expression::CaseConversion { uppercase, name, operands, .. } => {
+                        (if uppercase { ffi::OperationKind::Upper } else { ffi::OperationKind::Lower }, name, operands)
+                    }
                     Expression::Concat { syntax: crate::ConcatSyntax::Function(name), operands, .. } => {
                         (ffi::OperationKind::Concat, name, operands)
                     }
