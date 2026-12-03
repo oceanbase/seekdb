@@ -821,6 +821,8 @@ struct OnlineAlterTransaction;
 struct OnlineIndexTaskCatalog;
 int32_t check_online_index_task_conflict(const OnlineIndexTaskCatalog &catalog) noexcept;
 struct OnlineIndexWriter;
+struct IndexDropForeignKeys;
+uint64_t read_drop_index_reference(const IndexDropForeignKeys &keys, size_t slot) noexcept;
 struct OnlineIndexFact;
 enum class OnlineIndexStep : uint8_t;
 OnlineIndexFact read_online_index_docid(const OnlineIndexWriter &writer) noexcept;

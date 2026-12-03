@@ -2070,6 +2070,23 @@ mod ffi {
         PublishSchema,
     }
 
+    struct IndexDropRequest {
+        index_id: u64,
+        unique: bool,
+        internal: bool,
+        unavailable: bool,
+        scheduled: bool,
+        foreign_keys: usize,
+    }
+
+    enum IndexDropAdmission {
+        ReferencedUnique,
+        ReferencedIndex,
+        Building,
+        Scheduled,
+        Immediate,
+    }
+
     struct OnlineTaskSchemaVersion {
         code: i32,
         version: i64,
@@ -5582,6 +5599,8 @@ mod ffi {
         type OnlineAlterTransaction;
         type OnlineIndexTaskCatalog;
         type OnlineIndexWriter;
+        type IndexDropForeignKeys;
+        fn read_drop_index_reference(keys: &IndexDropForeignKeys, slot: usize) -> u64;
         fn check_online_index_task_conflict(catalog: &OnlineIndexTaskCatalog) -> i32;
         fn read_online_index_docid(writer: &OnlineIndexWriter) -> OnlineIndexFact;
         fn lookup_online_index_rowkey_doc(writer: Pin<&mut OnlineIndexWriter>) -> OnlineIndexFact;
@@ -6385,6 +6404,7 @@ mod ffi {
         fn execute_online_alter(reader: Pin<&mut OnlineAlterTransaction>, request: &OnlineAlterRequest) -> i32;
         fn prepare_online_index_add(catalog: &OnlineIndexTaskCatalog, request: &OnlineIndexAddRequest) -> OnlineIndexAddPlan;
         fn apply_online_index(writer: Pin<&mut OnlineIndexWriter>, request: &OnlineIndexApplicationRequest) -> i32;
+        fn admit_index_drop(keys: &IndexDropForeignKeys, request: &IndexDropRequest) -> IndexDropAdmission;
         fn execute_offline_alter(
             transaction: Pin<&mut OfflineAlterTransaction>, request: &OfflineAlterRequest,
         ) -> i32;
@@ -16526,6 +16546,28 @@ fn apply_online_index(
         fulltext: request.fulltext,
     };
     alter_online_index::apply_index(&mut OnlineIndexApplication(writer), request).err().unwrap_or(0)
+}
+
+fn admit_index_drop(
+    keys: &ffi::IndexDropForeignKeys, request: &ffi::IndexDropRequest,
+) -> ffi::IndexDropAdmission {
+    use crate::index_drop::{admit_drop, DropAdmission, DropRequest};
+
+    let facts = DropRequest {
+        index_id: request.index_id,
+        unique: request.unique,
+        internal: request.internal,
+        unavailable: request.unavailable,
+        scheduled: request.scheduled,
+    };
+    let references = (0..request.foreign_keys).map(|slot| ffi::read_drop_index_reference(keys, slot));
+    match admit_drop(facts, references) {
+        DropAdmission::ReferencedUnique => ffi::IndexDropAdmission::ReferencedUnique,
+        DropAdmission::ReferencedIndex => ffi::IndexDropAdmission::ReferencedIndex,
+        DropAdmission::Building => ffi::IndexDropAdmission::Building,
+        DropAdmission::Scheduled => ffi::IndexDropAdmission::Scheduled,
+        DropAdmission::Immediate => ffi::IndexDropAdmission::Immediate,
+    }
 }
 
 fn execute_online_alter(reader: Pin<&mut ffi::OnlineAlterTransaction>, request: &ffi::OnlineAlterRequest) -> i32 {

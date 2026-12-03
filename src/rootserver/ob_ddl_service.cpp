@@ -88,6 +88,16 @@ using namespace transaction::tablelock;
 
 namespace sql::command
 {
+struct IndexDropForeignKeys
+{
+  const ObIArray<schema::ObForeignKeyInfo> &entries;
+};
+
+uint64_t read_drop_index_reference(const IndexDropForeignKeys &keys, size_t slot) noexcept
+{
+  return keys.entries.at(slot).ref_cst_id_;
+}
+
 struct OnlineIndexTaskCatalog
 {
   rootserver::ObDDLService &service;
@@ -6289,25 +6299,42 @@ int ObDDLService::create_index_tablet(const ObTableSchema &index_schema,
   return ret;
 }
 
-int ObDDLService::check_index_on_foreign_key(const ObTableSchema *index_table_schema,
-                                             const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos,
-                                             bool &have_index)
+int ObDDLService::check_index_drop_admission(const ObTableSchema &index_schema,
+                                             const common::ObIArray<ObForeignKeyInfo> &foreign_keys,
+                                             const ObDropIndexArg &argument,
+                                             ObIAllocator &allocator,
+                                             bool &schedule)
 {
-  int ret = OB_SUCCESS;
-  have_index = false;
-  if (foreign_key_infos.count() <= 0) {
-  } else if (OB_ISNULL(index_table_schema)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const uint64_t index_table_id = index_table_schema->get_table_id();
-    for (int64_t i = 0;  OB_SUCC(ret) && i < foreign_key_infos.count(); i++) {
-      if (foreign_key_infos.at(i).ref_cst_id_ == index_table_id) {
-        have_index = true;
-        break;
+  const sql::command::IndexDropForeignKeys keys{foreign_keys};
+  const sql::command::IndexDropRequest facts{
+      index_schema.get_table_id(), index_schema.is_unique_index(), argument.is_inner_,
+      index_schema.is_unavailable_index(), argument.is_add_to_scheduler_,
+      static_cast<size_t>(foreign_keys.count())};
+  using Admission = sql::command::IndexDropAdmission;
+  const auto admission = sql::command::admit_index_drop(keys, facts);
+  schedule = admission == Admission::Scheduled;
+  switch (admission) {
+    case Admission::ReferencedUnique:
+      return OB_ERR_ATLER_TABLE_ILLEGAL_FK;
+    case Admission::ReferencedIndex: {
+      ObString name;
+      const int ret = ObTableSchema::get_index_name(allocator,
+          index_schema.get_data_table_id(), index_schema.get_table_name_str(), name);
+      if (ret != OB_SUCCESS) {
+        return ret;
       }
+      LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX, name.length(), name.ptr());
+      return OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX;
     }
+    case Admission::Building:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping a building index is");
+      return OB_NOT_SUPPORTED;
+    case Admission::Scheduled:
+    case Admission::Immediate:
+      return OB_SUCCESS;
+    default:
+      return OB_ERR_UNEXPECTED;
   }
-  return ret;
 }
 
 static sql::command::OnlineIndexAddKind online_index_add_kind(ObIndexType type)
@@ -6424,7 +6451,7 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
             index_name, index_name, table_name);
         if (OB_SUCC(ret)) {
           const ObTableSchema *index_table_schema = nullptr;
-          bool have_index = false;
+          bool schedule_drop = false;
           const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos = origin_table_schema.get_foreign_key_infos();
           if (OB_FAIL(get_index_schema_by_name(
               origin_table_schema.get_table_id(),
@@ -6432,32 +6459,9 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
               *drop_index_arg,
               schema_guard,
               index_table_schema))) {
-          } else if (OB_ISNULL(index_table_schema)) {
-            ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
-            LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, drop_index_arg->index_name_.length(), drop_index_arg->index_name_.ptr());
-          } else if (index_table_schema->is_in_recyclebin()) {
-            ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-          } else if (OB_FAIL(check_index_on_foreign_key(index_table_schema,
-                                                        foreign_key_infos,
-                                                        have_index))) {
-          } else if (have_index) {
-            if (index_table_schema->is_unique_index()) {
-              ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
-            } else {
-              ObString index_name;
-              if (OB_FAIL(ObTableSchema::get_index_name(allocator,
-                index_table_schema->get_data_table_id(),
-                index_table_schema->get_table_name_str(),
-                index_name))) {
-              } else {
-                ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX;
-                LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX, index_name.length(), index_name.ptr());
-              }
-            }
-          } else if (!drop_index_arg->is_inner_ && index_table_schema->is_unavailable_index()) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping a building index is");
-          } else if (drop_index_arg->is_add_to_scheduler_) {
+          } else if (OB_FAIL(check_index_drop_admission(
+              *index_table_schema, foreign_key_infos, *drop_index_arg, allocator, schedule_drop))) {
+          } else if (schedule_drop) {
             if (OB_FAIL(drop_index_to_scheduler_(trans, schema_guard, alter_table_arg.allocator_, origin_table_schema,
                                                  nullptr /*inc_tablet_ids*/, nullptr /*del_tablet_ids*/, drop_index_arg,
                                                  ddl_operator, res, ddl_tasks))) {

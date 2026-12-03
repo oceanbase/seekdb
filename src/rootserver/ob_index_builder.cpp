@@ -288,7 +288,7 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
         }
       }
     }
-    bool have_index = false;
+    bool schedule_drop = false;
     const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema->get_foreign_key_infos();
     if (OB_FAIL(ret)) {
     } else if (OB_ISNULL(index_table_schema)) {
@@ -299,27 +299,9 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
     } else if (!arg.is_inner_ && ObIndexType::INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY == index_table_schema->get_index_type()) {
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping index with a name reserved by the heap table is");
-    } else if (OB_FAIL(ddl_service_.check_index_on_foreign_key(index_table_schema,
-                                                               foreign_key_infos,
-                                                               have_index))) {
-    } else if (have_index) {
-      if (index_table_schema->is_unique_index()) {
-        ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
-      } else {
-        ObString index_name;
-        if (OB_FAIL(ObTableSchema::get_index_name(allocator,
-          index_table_schema->get_data_table_id(),
-          index_table_schema->get_table_name_str(),
-          index_name))) {
-        } else {
-          ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX;
-          LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK_DROP_INDEX, index_name.length(), index_name.ptr());
-        }
-      }
-    } else if (!arg.is_inner_ && index_table_schema->is_unavailable_index()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping a building index is");
-    } else if (arg.is_add_to_scheduler_) {
+    } else if (OB_FAIL(ddl_service_.check_index_drop_admission(
+        *index_table_schema, foreign_key_infos, arg, allocator, schedule_drop))) {
+    } else if (schedule_drop) {
       ObDDLOperator ddl_operator(ddl_service_.get_schema_service(), ddl_service_.get_sql_proxy());
       ObDDLSQLTransaction trans(&ddl_service_.get_schema_service());
       int64_t refreshed_schema_version = 0;

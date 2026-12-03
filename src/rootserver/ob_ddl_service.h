@@ -183,9 +183,11 @@ public:
    * 2. Do not change any attribute of the source table;
    * 3. Create a recover ddl task to complement the data of the hidden table;
   */
-  int check_index_on_foreign_key(const ObTableSchema *index_table_schema,
-                                const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos,
-                                bool &have_index);
+  int check_index_drop_admission(const ObTableSchema &index_schema,
+                                 const common::ObIArray<ObForeignKeyInfo> &foreign_keys,
+                                 const obcall::ObDropIndexArg &argument,
+                                 common::ObIAllocator &allocator,
+                                 bool &schedule);
   virtual int update_index_status(const obcall::ObUpdateIndexStatusArg &arg);
 
   virtual int modify_system_variable(const obcall::ObModifySysVarArg &arg);
