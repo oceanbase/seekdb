@@ -4167,6 +4167,8 @@ impl<'a> Binder<'a> {
                 | (Input::Literal(Value::Decimal(_)) | Input::Arithmetic(..), SqlType::Decimal(_)) => {}
                 (Input::TextBuiltin(builtin), SqlType::Varchar(_) | SqlType::Varbinary(_))
                     if matches!(builtin.as_ref(), TextBuiltin::Concat(_)) => {}
+                (Input::TemporalCast(..) | Input::Choice(_), SqlType::Temporal(_))
+                    if self.contains_temporal_text_cast(input)? => {}
                 _ => return Err(CompileError::Unsupported),
             }
             Ok((ty, classify(ty)))
@@ -4346,12 +4348,7 @@ impl<'a> Binder<'a> {
                             let operand = &arguments[actual].operand;
                             let expression = match operand {
                                 CallOperand::SqlExpression(expression) => Some(expression),
-                                _ => {
-                                    if package_call && temporal_arguments[actual].is_some() {
-                                        return Err(CompileError::Unsupported);
-                                    }
-                                    temporal_arguments[actual].as_ref()
-                                }
+                                _ => temporal_arguments[actual].as_ref(),
                             };
                             if let Some(expression) = expression {
                                 if formal.mode != ProcedureMode::In {
