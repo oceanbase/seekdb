@@ -53,6 +53,9 @@ typedef int mode_t;
 #ifndef fsync
 #define fsync(fd) _commit(fd)
 #endif
+#ifndef sched_yield
+#define sched_yield() SwitchToThread()
+#endif
 // Windows setsockopt() expects 'const char*' for optval; POSIX uses 'const void*'
 // Provide a wrapper so callers can use void*/const void* naturally
 static inline int ob_win_setsockopt(SOCKET s, int level, int optname,

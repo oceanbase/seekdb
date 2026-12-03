@@ -41,7 +41,7 @@ SDK_HEADERS = {
     },
     "jemalloc_headers": _headers("jemalloc"),
     "vsag_headers": _headers("vsag"),
-    "windows_headers": {"hdrs": ["include/pthread*.h", "include/_ptw32.h", "include/sched.h", "include/semaphore.h"], "includes": ["include"]},
+    "windows_headers": {"hdrs": [], "includes": ["include"]},
 }
 SDK_IMPORTS = {
     "roaring": {"static_library": "lib/libroaring.a"},
@@ -77,7 +77,6 @@ NATIVE_LINK_FILES = [
 # Each import library names its DLL and its non-system dependencies.
 _WINDOWS_SHARED = {
     "roaring": ("lib/roaring.lib", "bin/roaring.dll", []),
-    "pthreads": ("lib/pthreadVC3.lib", "bin/pthreadVC3.dll", []),
     "openmp": ("lib/libomp.lib", "bin/libomp.dll", []),
 }
 
@@ -85,7 +84,7 @@ _WINDOWS_HEADER_LIBRARIES = {
     "openssl_headers": [":libssl"],
     "roaring_headers": [":roaring"],
     "vsag_headers": [":vsag"],
-    "windows_headers": [":pthreads", ":compiler_runtime"],
+    "windows_headers": [":compiler_runtime"],
 }
 
 def _windows_libraries():

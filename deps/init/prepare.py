@@ -21,9 +21,7 @@ PROFILES = Path(__file__).resolve().parent
 
 def windows_profile(architecture):
     profile = PROFILES / ("oceanbase.windows." + architecture + ".deps")
-    if not profile.is_file():
-        raise ValueError("No dependencies profile for this host: " + profile.name)
-    return profile
+    return profile if profile.is_file() else None
 
 
 def packages(profile):

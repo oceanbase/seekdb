@@ -19,7 +19,10 @@
 
 #include "lib/atomic/ob_atomic.h"
 #include "lib/hash_func/murmur_hash.h"
+#include "lib/ob_define.h"
+#ifndef _WIN32
 #include <sched.h>
+#endif
 
 namespace oceanbase
 {
