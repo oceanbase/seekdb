@@ -1152,10 +1152,12 @@ fn string_edit_type(
             const REPEAT_VARCHAR_WIDTH: i32 = 512;
             const MAX_TEXT_LENGTH: i32 = 65_535;
             let null_source = crate::set::is_null_output(source);
-            let source_is_character = source.scalar_type().is_some_and(|ty| {
-                matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar)
+            let supported_source = source.scalar_type().is_some_and(|ty| match ty.scalar {
+                ScalarType::Character | ScalarType::Varchar => true,
+                ScalarType::Integer(_) => matches!(source, Expression::Column(_) | Expression::OuterColumn { .. }),
+                _ => false,
             });
-            if !source_is_character && !null_source {
+            if !supported_source && !null_source {
                 return None;
             }
             let width = match &operands[1] {
