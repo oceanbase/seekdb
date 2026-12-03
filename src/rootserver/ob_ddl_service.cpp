@@ -33,7 +33,6 @@
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "sql/printer/ob_schema_printer.h"
 #include "share/autoincrement/ob_i_tablet_autoincrement_admin.h"
-#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
@@ -8569,7 +8568,7 @@ int ObDDLService::alter_table_column(const ObTableSchema &origin_table_schema,
 
     bool is_add_lob = false;
     if(OB_FAIL(ret)) {
-    } else if (OB_FAIL(blocksstable::check_skip_index_valid(new_table_schema))) {
+    } else if (OB_FAIL(sql::command::validate_table_skip_indexes(new_table_schema))) {
     } else if (OB_FAIL(new_table_schema.check_row_length())) {
     } else if (!is_origin_table_has_lob_column) {
       if (OB_FAIL(create_aux_lob_table_if_need(

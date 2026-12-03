@@ -541,7 +541,7 @@ struct AlterTableCompileAdapter
 
   int check_skip_indexes()
   {
-    return resolver.check_skip_index(statement.get_alter_table_arg().alter_table_schema_);
+    return validate_table_skip_indexes(statement.get_alter_table_arg().alter_table_schema_);
   }
 
   int drop_column(const BoundColumnName &column)

@@ -452,7 +452,7 @@ struct CreateTableCompileAdapter
     if (add_tablet_sequence) {
       OZ(resolver.add_hidden_tablet_seq_col());
     }
-    OZ(resolver.check_skip_index(schema));
+    OZ(validate_table_skip_indexes(schema));
     if (OB_SUCC(ret)) {
       schema.set_define_user_id(resolver.session_info_->get_priv_user_id());
       statement.set_if_not_exists(if_not_exists);

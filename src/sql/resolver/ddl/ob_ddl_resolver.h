@@ -456,7 +456,6 @@ protected:
                               ObColumnResolveStat &resolve_stat, bool generated);
   int apply_column_comment(share::schema::ObColumnSchemaV2 &column, const ObString &text);
   int apply_column_srid(share::schema::ObColumnSchemaV2 &column, uint64_t value);
-  int check_skip_index(share::schema::ObTableSchema &table_schema);
   int validate_table_option_target();
   int apply_bound_scalar_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);
   int apply_scalar_table_option(const command::BoundScalarOption &bound, bool alter_table, bool index_option);

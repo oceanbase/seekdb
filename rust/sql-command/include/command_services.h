@@ -19,6 +19,11 @@
 #include <cstdint>
 #include "rust/cxx.h"
 
+namespace oceanbase::share::schema
+{
+class ObTableSchema;
+}
+
 namespace oceanbase::sql
 {
 class ObExecContext;
@@ -34,6 +39,13 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+struct SkipIndexColumns;
+struct SkipIndexColumnFacts;
+struct SkipIndexSize;
+SkipIndexColumnFacts read_skip_index_column(const SkipIndexColumns &columns, size_t slot) noexcept;
+SkipIndexSize read_skip_index_size(const SkipIndexColumns &columns, size_t slot) noexcept;
+int validate_table_skip_indexes(const share::schema::ObTableSchema &schema);
+
 struct DdlParallelHint;
 struct DdlParallelismDegree;
 struct DdlParallelismEnabled;

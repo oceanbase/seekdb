@@ -45,6 +45,57 @@ pub(crate) struct InitialState {
     pub skip_sum: bool,
 }
 
+fn admits_skip_index(forbidden: bool, sum: bool, sum_supported: bool) -> bool {
+    !forbidden && (!sum || sum_supported)
+}
+
+pub(crate) enum SkipIndexColumn {
+    Unindexed,
+    Indexed {
+        virtual_generated: bool,
+        forbidden: bool,
+        sum: bool,
+        sum_supported: bool,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SkipIndexError<E> {
+    MissingColumn,
+    VirtualColumn,
+    InvalidType,
+    SizeLimit,
+    Storage(E),
+}
+
+pub(crate) fn validate_skip_indexes<E>(
+    columns: impl IntoIterator<Item = Option<SkipIndexColumn>>,
+    size_limit: u64,
+    mut storage_size: impl FnMut(usize) -> Result<u64, E>,
+) -> Result<(), SkipIndexError<E>> {
+    let mut remaining = size_limit;
+    for (slot, column) in columns.into_iter().enumerate() {
+        let SkipIndexColumn::Indexed {
+            virtual_generated,
+            forbidden,
+            sum,
+            sum_supported,
+        } = column.ok_or(SkipIndexError::MissingColumn)?
+        else {
+            continue;
+        };
+        if virtual_generated {
+            return Err(SkipIndexError::VirtualColumn);
+        }
+        if !admits_skip_index(forbidden, sum, sum_supported) {
+            return Err(SkipIndexError::InvalidType);
+        }
+        let size = storage_size(slot).map_err(SkipIndexError::Storage)?;
+        remaining = remaining.checked_sub(size).ok_or(SkipIndexError::SizeLimit)?;
+    }
+    Ok(())
+}
+
 pub(crate) struct DefaultValue {
     pub null: bool,
     pub timestamp_scale: Option<i16>,
@@ -252,7 +303,11 @@ pub(crate) fn bind<E>(
                     .expect("skip index attribute");
                 // A nonempty declaration validates the previous SUM state.
                 if (min_max || sum)
-                    && (column.skip_index_forbidden || (skip_sum && !column.skip_sum_supported))
+                    && !admits_skip_index(
+                        column.skip_index_forbidden,
+                        skip_sum,
+                        column.skip_sum_supported,
+                    )
                 {
                     return Err(Error::SkipIndex);
                 }
@@ -287,4 +342,55 @@ pub(crate) fn bind<E>(
         writer.apply(Action::RequireValue).map_err(Error::Service)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_skip_indexes, SkipIndexColumn, SkipIndexError};
+
+    #[test]
+    fn skip_index_size_budget_stops_before_later_columns() {
+        let columns = || [
+            Some(SkipIndexColumn::Unindexed),
+            Some(SkipIndexColumn::Indexed {
+                virtual_generated: false,
+                forbidden: false,
+                sum: false,
+                sum_supported: false,
+            }),
+        ];
+        let limit = 1024;
+        let storage_size = |slot| {
+            assert_eq!(slot, 1);
+            Ok::<_, ()>(1024)
+        };
+        assert_eq!(validate_skip_indexes(columns(), limit, storage_size), Ok(()));
+        assert_eq!(
+            validate_skip_indexes(
+                columns().into_iter().chain([None]),
+                limit - 1,
+                storage_size,
+            ),
+            Err(SkipIndexError::SizeLimit),
+        );
+    }
+
+    #[test]
+    fn skip_index_shape_is_checked_before_storage_size() {
+        let column = |virtual_generated| Some(SkipIndexColumn::Indexed {
+            virtual_generated,
+            forbidden: false,
+            sum: true,
+            sum_supported: false,
+        });
+        let storage_size = |_| -> Result<u64, ()> { panic!("invalid index requested a size") };
+        assert_eq!(
+            validate_skip_indexes([column(true)], 1024, storage_size),
+            Err(SkipIndexError::VirtualColumn),
+        );
+        assert_eq!(
+            validate_skip_indexes([column(false)], 1024, storage_size),
+            Err(SkipIndexError::InvalidType),
+        );
+    }
 }

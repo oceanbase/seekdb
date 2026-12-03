@@ -2119,6 +2119,33 @@ mod ffi {
         Other,
     }
 
+    struct SkipIndexColumnFacts {
+        available: bool,
+        indexed: bool,
+        virtual_generated: bool,
+        forbidden: bool,
+        sum: bool,
+        sum_supported: bool,
+    }
+
+    struct SkipIndexSize {
+        code: i32,
+        bytes: u64,
+    }
+
+    enum SkipIndexDiagnostic {
+        None,
+        MissingColumn,
+        VirtualColumn,
+        InvalidType,
+        SizeLimit,
+    }
+
+    struct SkipIndexCheck {
+        code: i32,
+        diagnostic: SkipIndexDiagnostic,
+    }
+
     struct PrimaryRoutingColumn {
         available: bool,
         modify: bool,
@@ -4021,6 +4048,9 @@ mod ffi {
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
         type PrimaryRoutingColumns;
+        type SkipIndexColumns;
+        fn read_skip_index_column(columns: &SkipIndexColumns, slot: usize) -> SkipIndexColumnFacts;
+        fn read_skip_index_size(columns: &SkipIndexColumns, slot: usize) -> SkipIndexSize;
         type PartitionRemovalCatalog;
         type PartitionSchemaFormatCatalog;
         type PartitionKeyExpressionBinder;
@@ -5082,6 +5112,9 @@ mod ffi {
             action: PrimaryExecutionAction, has_task: bool, heap: bool,
             column_count: usize, columns: &PrimaryRoutingColumns,
         ) -> PrimaryTaskRoute;
+        fn check_table_skip_indexes(
+            columns: &SkipIndexColumns, column_count: usize, limit: u64,
+        ) -> SkipIndexCheck;
         fn plan_primary_key_application(
             action: PrimaryExecutionAction, members: usize, max_members: usize, alters_columns: bool,
         ) -> PrimaryApplicationPlan;
@@ -9871,6 +9904,42 @@ fn route_primary_key_task(
         Err(TaskError::MultiplePrimaryKeys) => Route::MultiplePrimaryKeys,
         Err(TaskError::Catalog(())) => Route::Unexpected,
     }
+}
+
+fn check_table_skip_indexes(
+    columns: &ffi::SkipIndexColumns,
+    column_count: usize,
+    limit: u64,
+) -> ffi::SkipIndexCheck {
+    use crate::column_attributes::{validate_skip_indexes, SkipIndexColumn, SkipIndexError};
+    use ffi::SkipIndexDiagnostic as Diagnostic;
+
+    let facts = (0..column_count).map(|slot| {
+        let facts = ffi::read_skip_index_column(columns, slot);
+        facts.available.then_some(if facts.indexed {
+            SkipIndexColumn::Indexed {
+                virtual_generated: facts.virtual_generated,
+                forbidden: facts.forbidden,
+                sum: facts.sum,
+                sum_supported: facts.sum_supported,
+            }
+        } else {
+            SkipIndexColumn::Unindexed
+        })
+    });
+    let result = validate_skip_indexes(facts, limit, |slot| {
+        let size = ffi::read_skip_index_size(columns, slot);
+        service_result(size.code).map(|()| size.bytes)
+    });
+    let diagnostic = match result {
+        Ok(()) => Diagnostic::None,
+        Err(SkipIndexError::MissingColumn) => Diagnostic::MissingColumn,
+        Err(SkipIndexError::VirtualColumn) => Diagnostic::VirtualColumn,
+        Err(SkipIndexError::InvalidType) => Diagnostic::InvalidType,
+        Err(SkipIndexError::SizeLimit) => Diagnostic::SizeLimit,
+        Err(SkipIndexError::Storage(code)) => return ffi::SkipIndexCheck { code, diagnostic: Diagnostic::None },
+    };
+    ffi::SkipIndexCheck { code: 0, diagnostic }
 }
 
 fn plan_primary_key_application(
