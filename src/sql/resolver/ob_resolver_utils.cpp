@@ -4248,60 +4248,81 @@ int ObResolverUtils::check_partial_match_columns(const ObIArray<ObString> &paren
 // @param [in] parent_columns       foreign key column names of the parent table
 
 // @return oceanbase error code defined in lib/ob_errno.def
+namespace command
+{
+struct ForeignKeyColumnReader
+{
+  const ObTableSchema &child_table;
+  const ObTableSchema &parent_table;
+  const ObIArray<ObString> &child_names;
+  const ObIArray<ObString> &parent_names;
+  const ObColumnSchemaV2 *inline_column;
+  const ObColumnSchemaV2 *child = nullptr;
+  const ObColumnSchemaV2 *parent = nullptr;
+};
+
+bool foreign_key_columns_share_name(const ForeignKeyColumnReader &reader, size_t slot) noexcept
+{
+  return 0 == reader.parent_names.at(slot).compare(reader.child_names.at(slot));
+}
+
+static ForeignKeyStorageColumn foreign_key_storage_column(const ObColumnSchemaV2 &column)
+{
+  using Class = ForeignKeyStorageClass;
+  const auto type = column.get_data_type();
+  const auto storage_class = ob_is_float_tc(type) ? Class::Float
+      : ob_is_double_tc(type) ? Class::Double
+      : ob_is_decimal_int_tc(type) ? Class::DecimalInteger
+      : ob_is_number_tc(type) ? Class::Number
+      : ob_is_string_type(type) ? Class::String
+      : Class::Other;
+  return {static_cast<int32_t>(type), storage_class, static_cast<int32_t>(column.get_collation_type()),
+      column.get_data_length()};
+}
+
+ForeignKeyStoragePair read_foreign_key_column_pair(ForeignKeyColumnReader &reader, size_t slot) noexcept
+{
+  reader.parent = reader.parent_table.get_column_schema(reader.parent_names.at(slot));
+  reader.child = reader.inline_column == nullptr ? reader.child_table.get_column_schema(reader.child_names.at(slot))
+                                                : reader.inline_column;
+  return reader.parent == nullptr || reader.child == nullptr ? ForeignKeyStoragePair{}
+      : ForeignKeyStoragePair{true, foreign_key_storage_column(*reader.child), foreign_key_storage_column(*reader.parent)};
+}
+}  // namespace command
+
 int ObResolverUtils::check_foreign_key_columns_type(const ObTableSchema &child_table_schema,
                                                     const ObTableSchema &parent_table_schema,
                                                     const ObIArray<ObString> &child_columns,
                                                     const ObIArray<ObString> &parent_columns,
                                                     const share::schema::ObColumnSchemaV2 *column)
 {
-  int ret = OB_SUCCESS;
-  // The number of foreign key columns in the sub-table and parent table must be the same
-  if (child_columns.count() != parent_columns.count()) {
-    ret = OB_ERR_WRONG_FK_DEF;
-  } else if (child_columns.count() > OB_USER_MAX_ROWKEY_COLUMN_NUMBER) {
-    ret = OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
-    LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
-  } else {
-    uint64_t child_table_id = child_table_schema.get_table_id();
-    uint64_t parent_table_id = parent_table_schema.get_table_id();
-    for (int64_t i = 0; OB_SUCC(ret) && i < parent_columns.count(); ++i) {
-      if (child_table_id == parent_table_id && 0 == parent_columns.at(i).compare(child_columns.at(i))) {
-        ret = OB_ERR_CANNOT_ADD_FOREIGN;
-      } else {
-        const ObColumnSchemaV2 *child_col = NULL;
-        const ObColumnSchemaV2 *parent_col = parent_table_schema.get_column_schema(parent_columns.at(i));
-        if (NULL == column) { // table-level fk
-          child_col = child_table_schema.get_column_schema(child_columns.at(i));
-        } else { // column level fk
-          child_col = column;
-        }
-        if (OB_FAIL(ret)) {
-        } else if (OB_ISNULL(child_col)) {
-          ret = OB_ERR_COLUMN_NOT_FOUND;
-        } else if (OB_ISNULL(parent_col)) {
-          ret = OB_ERR_COLUMN_NOT_FOUND;
-        } else if ((child_col->get_data_type() != parent_col->get_data_type())
-                      && !is_synonymous_type(child_col->get_data_type(),
-                                              parent_col->get_data_type())) {
-          // Here the types must be the same
-          ret = OB_ERR_CANNOT_ADD_FOREIGN;
-        } else if (ob_is_string_type(child_col->get_data_type())) {
-          // Column types are consistent, for data width requirements, the sub-table should be greater than the parent table, currently only considering string type,
-          if (child_col->get_collation_type() != parent_col->get_collation_type()) {
-            ret = OB_ERR_CANNOT_ADD_FOREIGN;
-          } else if (child_col->get_data_length() < parent_col->get_data_length()) {
-            ret = OB_ERR_INVALID_CHILD_COLUMN_LENGTH_FK;
-            LOG_USER_ERROR(OB_ERR_INVALID_CHILD_COLUMN_LENGTH_FK,
-                child_col->get_column_name_str().length(),
-                child_col->get_column_name_str().ptr(),
-                parent_col->get_column_name_str().length(),
-                parent_col->get_column_name_str().ptr());
-          } else { } // For other bit/int/number /datetime/time/year no data_length requirement
-        }
-      }
+  using Diagnostic = command::ForeignKeyColumnDiagnostic;
+  command::ForeignKeyColumnReader reader{child_table_schema, parent_table_schema, child_columns, parent_columns, column};
+  const auto diagnostic = command::validate_foreign_key_column_types(reader, child_columns.count(),
+      parent_columns.count(), OB_USER_MAX_ROWKEY_COLUMN_NUMBER,
+      child_table_schema.get_table_id() == parent_table_schema.get_table_id());
+  switch (diagnostic) {
+    case Diagnostic::Valid:
+      return OB_SUCCESS;
+    case Diagnostic::Arity:
+      return OB_ERR_WRONG_FK_DEF;
+    case Diagnostic::TooManyColumns:
+      LOG_USER_ERROR(OB_ERR_TOO_MANY_ROWKEY_COLUMNS, OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+      return OB_ERR_TOO_MANY_ROWKEY_COLUMNS;
+    case Diagnostic::MissingColumn:
+      return OB_ERR_COLUMN_NOT_FOUND;
+    case Diagnostic::Incompatible:
+      return OB_ERR_CANNOT_ADD_FOREIGN;
+    case Diagnostic::ShortChildColumn: {
+      const auto &child = reader.child->get_column_name_str();
+      const auto &parent = reader.parent->get_column_name_str();
+      LOG_USER_ERROR(OB_ERR_INVALID_CHILD_COLUMN_LENGTH_FK,
+          child.length(), child.ptr(), parent.length(), parent.ptr());
+      return OB_ERR_INVALID_CHILD_COLUMN_LENGTH_FK;
     }
+    default:
+      return OB_ERR_UNEXPECTED;
   }
-  return ret;
 }
 
 int ObResolverUtils::get_columns_name_from_index_table_schema(const ObTableSchema &index_table_schema,
@@ -5214,22 +5235,6 @@ double ObResolverUtils::strntod(const char *str, size_t str_len,
   return result;
 }
 
-
-bool ObResolverUtils::is_synonymous_type(ObObjType type1, ObObjType type2)
-{
-  bool ret = false;
-  if (ob_is_float_tc(type1) && ob_is_float_tc(type2)) {
-    ret = true;
-  } else if (ob_is_double_tc(type1) && ob_is_double_tc(type2)) {
-    ret = true;
-  }
-  if (ob_is_decimal_int_tc(type1) && ob_is_number_tc(type2)) {
-    ret = true;
-  } else if (ob_is_number_tc(type1) && ob_is_decimal_int_tc(type2)) {
-    ret = true;
-  }
-  return ret;
-}
 
 int ObResolverUtils::resolve_default_value_and_expr_from_select_item(const SelectItem &select_item,
                                                                      ColumnItem &column_item,

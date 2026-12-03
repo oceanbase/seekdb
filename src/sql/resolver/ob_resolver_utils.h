@@ -715,7 +715,6 @@ private:
 
   static double strntod(const char *str, size_t str_len, ObItemType type,
                         char **endptr, int *err);
-  static bool is_synonymous_type(ObObjType type1, ObObjType type2);
 private:
   static const common::ObString stmt_type_string[];
 

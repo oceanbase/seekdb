@@ -280,6 +280,37 @@ mod ffi {
         binary: Vec<u8>,
     }
 
+    enum ForeignKeyStorageClass {
+        Float,
+        Double,
+        DecimalInteger,
+        Number,
+        String,
+        Other,
+    }
+
+    struct ForeignKeyStorageColumn {
+        code: i32,
+        storage_class: ForeignKeyStorageClass,
+        collation: i32,
+        length: i32,
+    }
+
+    struct ForeignKeyStoragePair {
+        present: bool,
+        child: ForeignKeyStorageColumn,
+        parent: ForeignKeyStorageColumn,
+    }
+
+    enum ForeignKeyColumnDiagnostic {
+        Valid,
+        Arity,
+        TooManyColumns,
+        MissingColumn,
+        Incompatible,
+        ShortChildColumn,
+    }
+
     struct EnumSetMemberFact<'a> {
         bytes: &'a [u8],
         character_count: i32,
@@ -5229,6 +5260,11 @@ mod ffi {
             name: &[u8], generated: bool, enforced: bool,
         ) -> i32;
         fn apply_alteration_foreign_key(ctx: Pin<&mut AlterTableCompileAdapter>, key: &BoundForeignKey<'_>) -> i32;
+        type ForeignKeyColumnReader;
+        fn foreign_key_columns_share_name(reader: &ForeignKeyColumnReader, slot: usize) -> bool;
+        fn read_foreign_key_column_pair(
+            reader: Pin<&mut ForeignKeyColumnReader>, slot: usize,
+        ) -> ForeignKeyStoragePair;
         fn drop_alteration_foreign_key(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> i32;
         fn drop_alteration_check(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> AlterCheckResult;
         fn change_alteration_check_enforcement(
@@ -6432,6 +6468,10 @@ mod ffi {
         fn bind_mock_parent_replacement(
             writer: Pin<&mut MockParentReplacementWriter>, key_count: usize, index_count: usize,
         ) -> MockParentReplacementResult;
+        fn validate_foreign_key_column_types(
+            reader: Pin<&mut ForeignKeyColumnReader>, child_count: usize, parent_count: usize,
+            max_columns: usize, same_table: bool,
+        ) -> ForeignKeyColumnDiagnostic;
         fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
@@ -9368,6 +9408,57 @@ fn bind_mock_parent_replacement(
         Err(ReplacementError::Catalog(code)) => (code, false),
     };
     ffi::MockParentReplacementResult { code, missing_key }
+}
+
+struct ForeignKeyColumns<'a>(Pin<&'a mut ffi::ForeignKeyColumnReader>);
+
+impl crate::foreign_key::ColumnCatalog for ForeignKeyColumns<'_> {
+    fn same_name(&self, slot: usize) -> bool {
+        ffi::foreign_key_columns_share_name(&self.0, slot)
+    }
+
+    fn column_pair(&mut self, slot: usize) -> Option<(crate::foreign_key::StorageColumn, crate::foreign_key::StorageColumn)> {
+        use crate::foreign_key::{StorageClass, StorageColumn};
+        use ffi::ForeignKeyStorageClass as Wire;
+        fn column(value: ffi::ForeignKeyStorageColumn) -> StorageColumn {
+            StorageColumn {
+                code: value.code,
+                class: match value.storage_class {
+                    Wire::Float => StorageClass::Float,
+                    Wire::Double => StorageClass::Double,
+                    Wire::DecimalInteger => StorageClass::DecimalInteger,
+                    Wire::Number => StorageClass::Number,
+                    Wire::String => StorageClass::String,
+                    _ => StorageClass::Other,
+                },
+                collation: value.collation,
+                length: value.length,
+            }
+        }
+        let pair = ffi::read_foreign_key_column_pair(self.0.as_mut(), slot);
+        pair.present.then(|| (column(pair.child), column(pair.parent)))
+    }
+}
+
+fn validate_foreign_key_column_types(
+    reader: Pin<&mut ffi::ForeignKeyColumnReader>,
+    child_count: usize,
+    parent_count: usize,
+    max_columns: usize,
+    same_table: bool,
+) -> ffi::ForeignKeyColumnDiagnostic {
+    use crate::foreign_key::{self, ColumnError};
+    use ffi::ForeignKeyColumnDiagnostic as Wire;
+    match foreign_key::validate_columns(
+        &mut ForeignKeyColumns(reader), child_count, parent_count, max_columns, same_table,
+    ) {
+        Ok(()) => Wire::Valid,
+        Err(ColumnError::Arity) => Wire::Arity,
+        Err(ColumnError::TooManyColumns) => Wire::TooManyColumns,
+        Err(ColumnError::MissingColumn) => Wire::MissingColumn,
+        Err(ColumnError::Incompatible) => Wire::Incompatible,
+        Err(ColumnError::ShortChildColumn) => Wire::ShortChildColumn,
+    }
 }
 
 fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {

@@ -44,6 +44,10 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+struct ForeignKeyColumnReader;
+struct ForeignKeyStoragePair;
+bool foreign_key_columns_share_name(const ForeignKeyColumnReader &reader, size_t slot) noexcept;
+ForeignKeyStoragePair read_foreign_key_column_pair(ForeignKeyColumnReader &reader, size_t slot) noexcept;
 struct CheckRefillCatalog;
 struct CheckRefillWriter;
 struct CheckRenameCatalog;
