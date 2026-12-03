@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 #include "rust/config.h"
+#include "rust/sql_command.h"
 #include <inttypes.h>
 #include "ob_partition_exchange.h"
 #include "share/schema/ob_table_sql_service.h"
@@ -30,6 +31,77 @@ using namespace common;
 using namespace obcall;
 using namespace share;
 using namespace share::schema;
+namespace sql::command
+{
+struct ExchangePartitionCatalog
+{
+  const ObTableSchema &base;
+  const ObTableSchema &incoming;
+  const ObString &name;
+  const ObPartition *parent = nullptr;
+};
+
+ExchangePartitionLookup lookup_exchange_parent(ExchangePartitionCatalog &catalog) noexcept
+{
+  const int ret = catalog.base.get_partition_by_name(catalog.name, catalog.parent);
+  return {ret, ret == OB_UNKNOWN_PARTITION, catalog.parent != nullptr,
+          catalog.parent == nullptr ? 0 : catalog.parent->get_subpartition_num()};
+}
+
+ExchangePartitionLookup lookup_exchange_child(const ExchangePartitionCatalog &catalog) noexcept
+{
+  const ObPartition *parent = nullptr;
+  const ObSubPartition *child = nullptr;
+  const int ret = catalog.base.get_subpartition_by_name(catalog.name, parent, child);
+  return {ret, false, parent != nullptr && child != nullptr, 0};
+}
+
+bool exchange_partition_keys_equal(const ExchangePartitionCatalog &catalog) noexcept
+{
+  return catalog.base.get_subpartition_key_info().equals(catalog.incoming.get_partition_key_info());
+}
+
+bool exchange_partition_has_bounds(const ExchangePartitionCatalog &catalog) noexcept
+{
+  return catalog.parent->get_subpart_array() != nullptr && catalog.incoming.get_part_array() != nullptr;
+}
+
+ExchangePartitionPair read_exchange_partition_pair(const ExchangePartitionCatalog &catalog, int64_t slot) noexcept
+{
+  const auto *child = catalog.parent->get_subpart_array()[slot];
+  const auto *part = catalog.incoming.get_part_array()[slot];
+  return child == nullptr || part == nullptr ? ExchangePartitionPair{OB_ERR_UNEXPECTED, 0, 0}
+      : ExchangePartitionPair{OB_SUCCESS, child->get_list_row_values_struct().count(),
+                              part->get_list_row_values_struct().count()};
+}
+
+bool exchange_range_bounds_equal(const ExchangePartitionCatalog &catalog, int64_t slot) noexcept
+{
+  const auto &child = *catalog.parent->get_subpart_array()[slot];
+  const auto &part = *catalog.incoming.get_part_array()[slot];
+  const bool equal = child.get_high_bound_val() == part.get_high_bound_val()
+      && child.get_low_bound_val() == part.get_low_bound_val();
+  if (!equal) {
+    LOG_WARN_RET(OB_NOT_SUPPORTED, "the partition bounds do not match the subpartition bounds of the partition",
+        K(child.get_high_bound_val()), K(part.get_high_bound_val()),
+        K(child.get_low_bound_val()), K(part.get_low_bound_val()));
+  }
+  return equal;
+}
+
+bool exchange_list_rows_equal(const ExchangePartitionCatalog &catalog, int64_t slot, int64_t row) noexcept
+{
+  const auto &child = catalog.parent->get_subpart_array()[slot]->get_list_row_values_struct().at(row);
+  const auto &part = catalog.incoming.get_part_array()[slot]->get_list_row_values_struct().at(row);
+  const bool equal = child == part;
+  if (!equal) {
+    LOG_WARN_RET(OB_NOT_SUPPORTED, "the partition bounds do not match the subpartition bounds of the partition",
+                 K(child), K(part), K(row));
+  }
+  return equal;
+}
+} // namespace sql::command
+
 namespace rootserver
 {
 ObPartitionExchange::ObPartitionExchange(
@@ -85,131 +157,76 @@ int ObPartitionExchange::check_and_exchange_partition(const obcall::ObExchangePa
   return ret;
 }
 
+static sql::command::ExchangePartitionLevel exchange_level(ObPartitionLevel level)
+{
+  using Level = sql::command::ExchangePartitionLevel;
+  switch (level) {
+    case PARTITION_LEVEL_ONE: return Level::Single;
+    case PARTITION_LEVEL_TWO: return Level::Composite;
+    default: return Level::Other;
+  }
+}
+
+static sql::command::ExchangePartitionFamily exchange_family(ObPartitionFuncType type)
+{
+  using Family = sql::command::ExchangePartitionFamily;
+  return is_range_part(type) ? Family::Range : is_list_part(type) ? Family::List : Family::Other;
+}
+
 int ObPartitionExchange::check_partition_exchange_schema_for_user(
     const ObTableSchema &base_table_schema,
     const ObTableSchema &inc_table_schema,
     const ObString &partition_name,
     const ObPartitionLevel exchange_part_level)
 {
-  int ret = OB_SUCCESS;
-  const ObPartition *part = nullptr;
-  const ObSubPartition *subpart = nullptr;
-  if (OB_UNLIKELY(!base_table_schema.is_user_table() || !inc_table_schema.is_user_table())) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "alter table type");
-  } else if (!inc_table_schema.is_partitioned_table()) {
-    if (OB_UNLIKELY((exchange_part_level != base_table_schema.get_part_level())
-                    || ((ObPartitionLevel::PARTITION_LEVEL_ONE != exchange_part_level)
-                        && (ObPartitionLevel::PARTITION_LEVEL_TWO != exchange_part_level)))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (ObPartitionLevel::PARTITION_LEVEL_ONE == exchange_part_level) {
-      if (OB_FAIL(base_table_schema.get_partition_by_name(partition_name, part))) {
-      } else if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        share::schema::ObPartitionFuncType part_type = base_table_schema.get_part_option().get_part_func_type();
-        if (OB_UNLIKELY(PARTITION_FUNC_TYPE_RANGE != part_type && PARTITION_FUNC_TYPE_RANGE_COLUMNS != part_type)) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range/range columns");
-        }
-      }
-    } else if (ObPartitionLevel::PARTITION_LEVEL_TWO == exchange_part_level) {
-      if (OB_FAIL(base_table_schema.get_partition_by_name(partition_name, part))) {
-        if (OB_UNKNOWN_PARTITION == ret) {
-          ret = OB_SUCCESS;
-          if (OB_FAIL(base_table_schema.get_subpartition_by_name(partition_name, part, subpart))) {
-          } else if (OB_ISNULL(part) || OB_ISNULL(subpart)) {
-            ret = OB_ERR_UNEXPECTED;
-            LOG_WARN("partition not found", K(ret), K(OB_ISNULL(part)), K(OB_ISNULL(subpart)));
-          } else {
-            share::schema::ObPartitionFuncType subpart_type = base_table_schema.get_sub_part_option().get_part_func_type();
-            if (OB_UNLIKELY(PARTITION_FUNC_TYPE_RANGE != subpart_type && PARTITION_FUNC_TYPE_RANGE_COLUMNS != subpart_type)) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range/range columns");
-            }
-          }
-        } else {
-        }
-      } else {
-        ret = OB_ERR_EXCHANGE_COMPOSITE_PARTITION;
-      }
-    }
-  } else { // inc_table_schema.is_partition_table()
-    if ((ObPartitionLevel::PARTITION_LEVEL_TWO == base_table_schema.get_part_level())
-        && (ObPartitionLevel::PARTITION_LEVEL_ONE == inc_table_schema.get_part_level())
-        && (ObPartitionLevel::PARTITION_LEVEL_ONE == exchange_part_level)) {
-      ObPartitionFuncType orig_part_type = base_table_schema.get_part_option().get_part_func_type();
-      ObPartitionFuncType orig_subpart_type = base_table_schema.get_sub_part_option().get_part_func_type();
-      ObPartitionFuncType exchange_part_type = inc_table_schema.get_part_option().get_part_func_type();
-      if (OB_UNLIKELY(!((PARTITION_FUNC_TYPE_RANGE == orig_part_type)
-                     || (PARTITION_FUNC_TYPE_RANGE_COLUMNS == orig_part_type)
-                     || (PARTITION_FUNC_TYPE_LIST == orig_part_type)
-                     || (PARTITION_FUNC_TYPE_LIST_COLUMNS == orig_part_type)))) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range(columns) and list(columns) is");
-      } else if (OB_UNLIKELY(orig_subpart_type != exchange_part_type)) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between different partition type is");
-      } else if (OB_FAIL(base_table_schema.get_partition_by_name(partition_name, part))) {
-      } else if (OB_ISNULL(part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_UNLIKELY(part->get_subpartition_num() != inc_table_schema.get_partition_num())) {
-        ret = OB_NOT_SUPPORTED;
-        LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between different number of partitions is");
-      } else {
-        const ObPartitionKeyInfo &subpart_key_info = base_table_schema.get_subpartition_key_info();
-        const ObPartitionKeyInfo &part_key_info = inc_table_schema.get_partition_key_info();
-        if (OB_UNLIKELY(!subpart_key_info.equals(part_key_info))) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition keys is");
-        }
-      }
-
-      if (OB_SUCC(ret)) { // check range/list partitions
-        ObSubPartition **base_sub_part_array = part->get_subpart_array();
-        ObPartition **inc_part_array = inc_table_schema.get_part_array();
-        if (OB_ISNULL(base_sub_part_array) || OB_ISNULL(inc_part_array)) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-        for (int64_t i = 0; OB_SUCC(ret) && (i < inc_table_schema.get_partition_num()); ++i) {
-          ObSubPartition *base_sub_part = base_sub_part_array[i];
-          ObPartition *inc_part = inc_part_array[i];
-          if (OB_ISNULL(base_sub_part) || OB_ISNULL(inc_part)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            const ObListRowValues &base_list_row_values = base_sub_part->get_list_row_values_struct();
-            const ObListRowValues &inc_list_row_values = inc_part->get_list_row_values_struct();
-            if ((PARTITION_FUNC_TYPE_RANGE == exchange_part_type)
-                || (PARTITION_FUNC_TYPE_RANGE_COLUMNS == exchange_part_type)) {
-              if (OB_UNLIKELY(!((base_sub_part->get_high_bound_val() == inc_part->get_high_bound_val())
-                  && (base_sub_part->get_low_bound_val() == inc_part->get_low_bound_val())))) {
-                ret = OB_NOT_SUPPORTED;
-                LOG_WARN("the partition bounds do not match the subpartition bounds of the partition", KR(ret),
-                    K(base_sub_part->get_high_bound_val()), K(inc_part->get_high_bound_val()),
-                    K(base_sub_part->get_low_bound_val()), K(inc_part->get_low_bound_val()));
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition bounds is");
-              }
-            } else if ((PARTITION_FUNC_TYPE_LIST == exchange_part_type)
-                        || (PARTITION_FUNC_TYPE_LIST_COLUMNS == exchange_part_type)) {
-              for (int64_t j = 0; OB_SUCC(ret) && (j < base_list_row_values.count()); ++j) {
-                if (OB_UNLIKELY(!(base_list_row_values.at(j) == inc_list_row_values.at(j)))) {
-                  ret = OB_NOT_SUPPORTED;
-                  LOG_WARN("the partition bounds do not match the subpartition bounds of the partition", KR(ret),
-                      K(base_list_row_values.at(j)), K(inc_list_row_values.at(j)), K(j));
-                  LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition bounds is");
-                }
-              }
-            }
-          }
-        }
-      }
-    } else {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except composite-partitioned and partitioned table is");
-    }
+  using Status = sql::command::ExchangePartitionStatus;
+  const auto base = base_table_schema.get_part_option().get_part_func_type();
+  const auto child = base_table_schema.get_sub_part_option().get_sub_part_func_type();
+  const auto incoming = inc_table_schema.get_part_option().get_part_func_type();
+  const sql::command::ExchangePartitionFacts facts{
+      base_table_schema.is_user_table() && inc_table_schema.is_user_table(),
+      inc_table_schema.is_partitioned_table(),
+      exchange_level(base_table_schema.get_part_level()),
+      exchange_level(inc_table_schema.get_part_level()),
+      exchange_level(exchange_part_level),
+      exchange_family(base), exchange_family(child), exchange_family(incoming),
+      child == incoming, inc_table_schema.get_partition_num(),
+  };
+  sql::command::ExchangePartitionCatalog catalog{base_table_schema, inc_table_schema, partition_name};
+  const auto result = sql::command::validate_exchange_partition_catalog(catalog, facts);
+  if (result.code != OB_SUCCESS) {
+    return result.code;
   }
-
-  return ret;
+  switch (result.status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::InvalidLayout: return OB_ERR_UNEXPECTED;
+    case Status::TableType:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "alter table type");
+      break;
+    case Status::RangeOnly:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range/range columns");
+      break;
+    case Status::UseSubpartition: return OB_ERR_EXCHANGE_COMPOSITE_PARTITION;
+    case Status::CompositeAndPartitionedOnly:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except composite-partitioned and partitioned table is");
+      break;
+    case Status::RangeOrListOnly:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition except range(columns) and list(columns) is");
+      break;
+    case Status::PartitionType:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between different partition type is");
+      break;
+    case Status::PartitionCount:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between different number of partitions is");
+      break;
+    case Status::PartitionKeys:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition keys is");
+      break;
+    case Status::PartitionBounds:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Exchange partition between tables with different partition bounds is");
+      break;
+  }
+  return OB_NOT_SUPPORTED;
 }
 
 int ObPartitionExchange::inner_init(

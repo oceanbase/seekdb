@@ -1386,6 +1386,27 @@ mod ffi {
         status: PartitionSchemaFormatStatus,
         generated: bool,
     }
+    enum ExchangePartitionLevel { Single, Composite, Other }
+    enum ExchangePartitionFamily { Range, List, Other }
+    struct ExchangePartitionFacts {
+        user_tables: bool,
+        incoming_partitioned: bool,
+        base_level: ExchangePartitionLevel,
+        incoming_level: ExchangePartitionLevel,
+        requested_level: ExchangePartitionLevel,
+        base_family: ExchangePartitionFamily,
+        base_child_family: ExchangePartitionFamily,
+        incoming_family: ExchangePartitionFamily,
+        matching_family: bool,
+        incoming_count: i64,
+    }
+    struct ExchangePartitionLookup { code: i32, missing: bool, found: bool, children: i64 }
+    struct ExchangePartitionPair { code: i32, base_rows: i64, incoming_rows: i64 }
+    enum ExchangePartitionStatus {
+        Valid, InvalidLayout, TableType, RangeOnly, UseSubpartition, CompositeAndPartitionedOnly,
+        RangeOrListOnly, PartitionType, PartitionCount, PartitionKeys, PartitionBounds,
+    }
+    struct ExchangePartitionResult { code: i32, status: ExchangePartitionStatus }
 
     struct PartitionNameFact {
         code: i32,
@@ -3790,6 +3811,14 @@ mod ffi {
         type PrimaryRoutingColumns;
         type PartitionRemovalCatalog;
         type PartitionSchemaFormatCatalog;
+        type ExchangePartitionCatalog;
+        fn lookup_exchange_parent(catalog: Pin<&mut ExchangePartitionCatalog>) -> ExchangePartitionLookup;
+        fn lookup_exchange_child(catalog: &ExchangePartitionCatalog) -> ExchangePartitionLookup;
+        fn exchange_partition_keys_equal(catalog: &ExchangePartitionCatalog) -> bool;
+        fn exchange_partition_has_bounds(catalog: &ExchangePartitionCatalog) -> bool;
+        fn read_exchange_partition_pair(catalog: &ExchangePartitionCatalog, slot: i64) -> ExchangePartitionPair;
+        fn exchange_range_bounds_equal(catalog: &ExchangePartitionCatalog, slot: i64) -> bool;
+        fn exchange_list_rows_equal(catalog: &ExchangePartitionCatalog, slot: i64, row: i64) -> bool;
         fn read_format_partition_layout(catalog: &PartitionSchemaFormatCatalog) -> PartitionSchemaLayout;
         fn read_format_leaf_count(catalog: &PartitionSchemaFormatCatalog) -> PartitionSchemaCount;
         fn read_format_child_count(catalog: &PartitionSchemaFormatCatalog, parent: i64) -> PartitionSchemaCount;
@@ -4748,6 +4777,9 @@ mod ffi {
         fn format_catalog_partition_schema(
             catalog: Pin<&mut PartitionSchemaFormatCatalog>, capacity: usize, template_only: bool,
         ) -> PartitionSchemaFormatResult;
+        fn validate_exchange_partition_catalog(
+            catalog: Pin<&mut ExchangePartitionCatalog>, facts: ExchangePartitionFacts,
+        ) -> ExchangePartitionResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10637,6 +10669,82 @@ impl crate::partition_append::IndexCatalog for ffi::PartitionAppendCatalog {
         let fact = ffi::read_append_proposed_child_index(self, parent, child);
         service_result(fact.code).map(|()| fact.index)
     }
+}
+
+struct ExchangePartitionWire<'a>(Pin<&'a mut ffi::ExchangePartitionCatalog>);
+
+impl crate::partition_exchange::Catalog for ExchangePartitionWire<'_> {
+    type Error = i32;
+
+    fn lookup_parent(&mut self) -> Result<Option<i64>, crate::partition_exchange::Lookup<i32>> {
+        use crate::partition_exchange::Lookup;
+        let fact = ffi::lookup_exchange_parent(self.0.as_mut());
+        if fact.missing {
+            return Err(Lookup::Missing(fact.code));
+        }
+        service_result(fact.code).map_err(Lookup::Catalog)?;
+        Ok(fact.found.then_some(fact.children))
+    }
+
+    fn lookup_child(&mut self) -> Result<bool, i32> {
+        let fact = ffi::lookup_exchange_child(&self.0);
+        service_result(fact.code).map(|()| fact.found)
+    }
+
+    fn keys_equal(&self) -> bool { ffi::exchange_partition_keys_equal(&self.0) }
+    fn has_bounds(&self) -> bool { ffi::exchange_partition_has_bounds(&self.0) }
+
+    fn pair(&self, slot: i64) -> Result<crate::partition_exchange::Pair, i32> {
+        let fact = ffi::read_exchange_partition_pair(&self.0, slot);
+        service_result(fact.code)?;
+        Ok(crate::partition_exchange::Pair { base_rows: fact.base_rows, incoming_rows: fact.incoming_rows })
+    }
+
+    fn range_equal(&self, slot: i64) -> bool { ffi::exchange_range_bounds_equal(&self.0, slot) }
+    fn list_row_equal(&self, slot: i64, row: i64) -> bool { ffi::exchange_list_rows_equal(&self.0, slot, row) }
+}
+
+fn validate_exchange_partition_catalog(
+    catalog: Pin<&mut ffi::ExchangePartitionCatalog>, facts: ffi::ExchangePartitionFacts,
+) -> ffi::ExchangePartitionResult {
+    use crate::partition_exchange::{self, Error, Facts, Family, Level};
+    use ffi::{ExchangePartitionFamily as WireFamily, ExchangePartitionLevel as WireLevel, ExchangePartitionStatus as Status};
+    let level = |level| match level {
+        WireLevel::Single => Level::Single,
+        WireLevel::Composite => Level::Composite,
+        _ => Level::Other,
+    };
+    let family = |family| match family {
+        WireFamily::Range => Family::Range,
+        WireFamily::List => Family::List,
+        _ => Family::Other,
+    };
+    let (code, status) = match partition_exchange::validate(&mut ExchangePartitionWire(catalog), Facts {
+        user_tables: facts.user_tables,
+        incoming_partitioned: facts.incoming_partitioned,
+        base_level: level(facts.base_level),
+        incoming_level: level(facts.incoming_level),
+        requested_level: level(facts.requested_level),
+        base_family: family(facts.base_family),
+        base_child_family: family(facts.base_child_family),
+        incoming_family: family(facts.incoming_family),
+        matching_family: facts.matching_family,
+        incoming_count: facts.incoming_count,
+    }) {
+        Ok(()) => (0, Status::Valid),
+        Err(Error::Catalog(code)) => (code, Status::Valid),
+        Err(Error::InvalidLayout) => (0, Status::InvalidLayout),
+        Err(Error::TableType) => (0, Status::TableType),
+        Err(Error::RangeOnly) => (0, Status::RangeOnly),
+        Err(Error::UseSubpartition) => (0, Status::UseSubpartition),
+        Err(Error::CompositeAndPartitionedOnly) => (0, Status::CompositeAndPartitionedOnly),
+        Err(Error::RangeOrListOnly) => (0, Status::RangeOrListOnly),
+        Err(Error::PartitionType) => (0, Status::PartitionType),
+        Err(Error::PartitionCount) => (0, Status::PartitionCount),
+        Err(Error::PartitionKeys) => (0, Status::PartitionKeys),
+        Err(Error::PartitionBounds) => (0, Status::PartitionBounds),
+    };
+    ffi::ExchangePartitionResult { code, status }
 }
 
 fn partition_format_group(group: crate::partition_schema_format::Group) -> ffi::PartitionSchemaGroup {

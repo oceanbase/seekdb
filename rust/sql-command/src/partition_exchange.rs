@@ -1,0 +1,207 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Level {
+    Single,
+    Composite,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Family {
+    Range,
+    List,
+    Other,
+}
+
+pub(crate) struct Facts {
+    pub user_tables: bool,
+    pub incoming_partitioned: bool,
+    pub base_level: Level,
+    pub incoming_level: Level,
+    pub requested_level: Level,
+    pub base_family: Family,
+    pub base_child_family: Family,
+    pub incoming_family: Family,
+    pub matching_family: bool,
+    pub incoming_count: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Lookup<E> {
+    Missing(E),
+    Catalog(E),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Error<E> {
+    Catalog(E),
+    InvalidLayout,
+    TableType,
+    RangeOnly,
+    UseSubpartition,
+    CompositeAndPartitionedOnly,
+    RangeOrListOnly,
+    PartitionType,
+    PartitionCount,
+    PartitionKeys,
+    PartitionBounds,
+}
+
+pub(crate) struct Pair {
+    pub base_rows: i64,
+    pub incoming_rows: i64,
+}
+
+pub(crate) trait Catalog {
+    type Error;
+
+    fn lookup_parent(&mut self) -> Result<Option<i64>, Lookup<Self::Error>>;
+    fn lookup_child(&mut self) -> Result<bool, Self::Error>;
+    fn keys_equal(&self) -> bool;
+    fn has_bounds(&self) -> bool;
+    fn pair(&self, slot: i64) -> Result<Pair, Self::Error>;
+    fn range_equal(&self, slot: i64) -> bool;
+    fn list_row_equal(&self, slot: i64, row: i64) -> bool;
+}
+
+pub(crate) fn validate<C: Catalog>(
+    catalog: &mut C, facts: Facts,
+) -> Result<(), Error<C::Error>> {
+    if !facts.user_tables {
+        return Err(Error::TableType);
+    }
+    if !facts.incoming_partitioned {
+        if facts.requested_level != facts.base_level || facts.requested_level == Level::Other {
+            return Err(Error::InvalidLayout);
+        }
+        let family = if facts.requested_level == Level::Single {
+            parent_count(catalog)?;
+            facts.base_family
+        } else {
+            match catalog.lookup_parent() {
+                Ok(_) => return Err(Error::UseSubpartition),
+                Err(Lookup::Catalog(error)) => return Err(Error::Catalog(error)),
+                Err(Lookup::Missing(_)) => (),
+            }
+            if !catalog.lookup_child().map_err(Error::Catalog)? {
+                return Err(Error::InvalidLayout);
+            }
+            facts.base_child_family
+        };
+        return if matches!(family, Family::Range) { Ok(()) } else { Err(Error::RangeOnly) };
+    }
+    if (facts.base_level, facts.incoming_level, facts.requested_level)
+        != (Level::Composite, Level::Single, Level::Single)
+    {
+        return Err(Error::CompositeAndPartitionedOnly);
+    }
+    if !matches!(facts.base_family, Family::Range | Family::List) {
+        return Err(Error::RangeOrListOnly);
+    }
+    if !facts.matching_family {
+        return Err(Error::PartitionType);
+    }
+    if parent_count(catalog)? != facts.incoming_count {
+        return Err(Error::PartitionCount);
+    }
+    if !catalog.keys_equal() {
+        return Err(Error::PartitionKeys);
+    }
+    if !catalog.has_bounds() {
+        return Err(Error::InvalidLayout);
+    }
+    for slot in 0..facts.incoming_count {
+        let pair = catalog.pair(slot).map_err(Error::Catalog)?;
+        let equal = match facts.incoming_family {
+            Family::Range => catalog.range_equal(slot),
+            // Match the stored order of the base rows and require each counterpart to exist.
+            Family::List => pair.base_rows <= pair.incoming_rows
+                && (0..pair.base_rows).all(|row| catalog.list_row_equal(slot, row)),
+            Family::Other => true,
+        };
+        if !equal {
+            return Err(Error::PartitionBounds);
+        }
+    }
+    Ok(())
+}
+
+fn parent_count<C: Catalog>(catalog: &mut C) -> Result<i64, Error<C::Error>> {
+    match catalog.lookup_parent() {
+        Ok(Some(count)) => Ok(count),
+        Ok(None) => Err(Error::InvalidLayout),
+        Err(Lookup::Missing(error) | Lookup::Catalog(error)) => Err(Error::Catalog(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Exchange {
+        found: bool,
+        parent_count: i64,
+        keys: bool,
+        base_rows: i64,
+        incoming_rows: i64,
+    }
+
+    impl Catalog for Exchange {
+        type Error = i32;
+
+        fn lookup_parent(&mut self) -> Result<Option<i64>, Lookup<i32>> {
+            if self.found { Ok(Some(self.parent_count)) } else { Err(Lookup::Missing(1735)) }
+        }
+        fn lookup_child(&mut self) -> Result<bool, i32> { Ok(true) }
+        fn keys_equal(&self) -> bool { self.keys }
+        fn has_bounds(&self) -> bool { true }
+        fn pair(&self, _: i64) -> Result<Pair, i32> {
+            Ok(Pair { base_rows: self.base_rows, incoming_rows: self.incoming_rows })
+        }
+        fn range_equal(&self, _: i64) -> bool { false }
+        fn list_row_equal(&self, _: i64, row: i64) -> bool { row < self.incoming_rows }
+    }
+
+    fn partitioned_exchange() -> Facts {
+        Facts {
+            user_tables: true, incoming_partitioned: true, base_level: Level::Composite,
+            incoming_level: Level::Single, requested_level: Level::Single,
+            base_family: Family::Range, base_child_family: Family::List, incoming_family: Family::List,
+            matching_family: true, incoming_count: 2,
+        }
+    }
+
+    #[test]
+    fn exchange_checks_type_before_lookup_and_count_before_keys() {
+        let mut catalog = Exchange { found: false, parent_count: 1, keys: false, base_rows: 0, incoming_rows: 0 };
+        assert_eq!(validate(&mut catalog, Facts { matching_family: false, ..partitioned_exchange() }), Err(Error::PartitionType));
+        assert_eq!(validate(&mut catalog, partitioned_exchange()), Err(Error::Catalog(1735)));
+        catalog.found = true;
+        assert_eq!(validate(&mut catalog, partitioned_exchange()), Err(Error::PartitionCount));
+        catalog.parent_count = 2;
+        assert_eq!(validate(&mut catalog, partitioned_exchange()), Err(Error::PartitionKeys));
+    }
+
+    #[test]
+    fn list_exchange_rejects_missing_rows_and_checks_the_base_prefix() {
+        let mut catalog = Exchange { found: true, parent_count: 2, keys: true, base_rows: 2, incoming_rows: 1 };
+        assert_eq!(validate(&mut catalog, partitioned_exchange()), Err(Error::PartitionBounds));
+        catalog.incoming_rows = 3;
+        assert_eq!(validate(&mut catalog, partitioned_exchange()), Ok(()));
+        assert_eq!(validate(&mut catalog, Facts { incoming_family: Family::Range, ..partitioned_exchange() }), Err(Error::PartitionBounds));
+    }
+}

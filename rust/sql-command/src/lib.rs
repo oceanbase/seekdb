@@ -44,6 +44,7 @@ pub mod package_command;
 mod partition_append;
 mod partition_bound_order;
 pub mod partition_definition;
+mod partition_exchange;
 mod partition_expression;
 mod partition_identifiers;
 pub mod partition_keys;

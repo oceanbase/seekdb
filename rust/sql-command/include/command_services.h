@@ -337,6 +337,16 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
     size_t foreign_key, size_t column) noexcept;
 struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
+struct ExchangePartitionCatalog;
+struct ExchangePartitionLookup;
+struct ExchangePartitionPair;
+ExchangePartitionLookup lookup_exchange_parent(ExchangePartitionCatalog &catalog) noexcept;
+ExchangePartitionLookup lookup_exchange_child(const ExchangePartitionCatalog &catalog) noexcept;
+bool exchange_partition_keys_equal(const ExchangePartitionCatalog &catalog) noexcept;
+bool exchange_partition_has_bounds(const ExchangePartitionCatalog &catalog) noexcept;
+ExchangePartitionPair read_exchange_partition_pair(const ExchangePartitionCatalog &catalog, int64_t slot) noexcept;
+bool exchange_range_bounds_equal(const ExchangePartitionCatalog &catalog, int64_t slot) noexcept;
+bool exchange_list_rows_equal(const ExchangePartitionCatalog &catalog, int64_t slot, int64_t row) noexcept;
 struct PartitionSchemaFormatCatalog;
 struct PartitionSchemaLayout;
 struct PartitionSchemaCount;
