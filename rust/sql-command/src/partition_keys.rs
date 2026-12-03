@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::partition_values::ResolvedExpressionFacts;
+use crate::partition_values::{ColumnType, Family, ResolvedExpressionFacts};
 
 #[derive(Clone, Copy)]
 pub enum Level {
@@ -113,6 +113,115 @@ pub(crate) fn bind_key_expression<B: KeyExpressionBinding>(
         binder.validate().map_err(Engine)?;
     }
     binder.formalize().map_err(Engine)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyWrapper {
+    Hash,
+    Key,
+    Other,
+}
+
+pub(crate) struct KeyShape {
+    pub wrapper: KeyWrapper,
+    pub arguments: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyTarget {
+    Root,
+    Argument(usize),
+}
+
+pub(crate) enum KeyColumn {
+    Missing,
+    Expression,
+    Column { ty: ColumnType, logical_string: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyValidationStage {
+    Create,
+    Rebound,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum KeyValidationError<E> {
+    Engine(E),
+    InvalidShape,
+    UnsupportedExpression,
+    UnsupportedColumn(KeyTarget),
+}
+
+pub(crate) trait KeyValidation {
+    type Error;
+
+    fn shape(&self) -> KeyShape;
+    fn column(&self, target: KeyTarget) -> KeyColumn;
+    fn check_functions(&mut self, target: KeyTarget) -> Result<(), Self::Error>;
+    fn formalize(&mut self, target: KeyTarget) -> Result<(), Self::Error>;
+    fn check_operands(&mut self, target: KeyTarget) -> Result<(), Self::Error>;
+}
+
+fn validate_key_column<V: KeyValidation>(
+    validator: &V,
+    family: Family,
+    target: KeyTarget,
+) -> Result<(), KeyValidationError<V::Error>> {
+    match validator.column(target) {
+        KeyColumn::Missing => Err(KeyValidationError::InvalidShape),
+        KeyColumn::Expression if matches!(family, Family::RangeColumns | Family::ListColumns) => {
+            Err(KeyValidationError::UnsupportedExpression)
+        }
+        KeyColumn::Column { ty, logical_string } if !ty.allowed_as_key(family, logical_string) => {
+            Err(KeyValidationError::UnsupportedColumn(target))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn validate_key<V: KeyValidation>(
+    validator: &mut V,
+    family: Family,
+    stage: KeyValidationStage,
+) -> Result<(), KeyValidationError<V::Error>> {
+    use KeyTarget::{Argument, Root};
+    use KeyValidationError::{Engine, InvalidShape};
+    use KeyValidationStage::{Create, Rebound};
+
+    if stage == Rebound {
+        validator.formalize(Root).map_err(Engine)?;
+    }
+    let shape = validator.shape();
+    let target = match (stage, family) {
+        (Create, Family::Hash) if shape.wrapper == KeyWrapper::Hash && shape.arguments == 1 => Argument(0),
+        (Create, Family::Key) if shape.wrapper != KeyWrapper::Key => return Err(InvalidShape),
+        (Create, Family::Hash | Family::Other) => return Err(InvalidShape),
+        _ => Root,
+    };
+    if family == Family::Key && shape.arguments < 1 {
+        return Err(InvalidShape);
+    }
+
+    let check_arguments = family == Family::Key
+        || (stage == Rebound
+            && matches!(family, Family::RangeColumns | Family::ListColumns)
+            && shape.arguments != 0);
+    if check_arguments {
+        for slot in 0..shape.arguments {
+            validate_key_column(validator, family, Argument(slot as usize))?;
+        }
+    } else {
+        validate_key_column(validator, family, target)?;
+    }
+    if family != Family::Key {
+        if stage == Create {
+            validator.check_functions(target).map_err(Engine)?;
+            validator.formalize(target).map_err(Engine)?;
+        }
+        validator.check_operands(target).map_err(Engine)?;
+    }
+    Ok(())
 }
 
 pub enum Column<Dependencies> {
@@ -452,6 +561,56 @@ pub(crate) fn stored_function_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_the_hash_argument_on_create_and_the_formalized_root_on_rebind() {
+        use KeyTarget::{Argument, Root};
+
+        #[derive(Default)]
+        struct Validator(Vec<(&'static str, KeyTarget)>);
+
+        impl KeyValidation for Validator {
+            type Error = ();
+
+            fn shape(&self) -> KeyShape {
+                KeyShape { wrapper: KeyWrapper::Hash, arguments: 1 }
+            }
+
+            fn column(&self, target: KeyTarget) -> KeyColumn {
+                match target {
+                    Argument(0) => KeyColumn::Column { ty: ColumnType::Signed, logical_string: false },
+                    Root => KeyColumn::Expression,
+                    _ => KeyColumn::Missing,
+                }
+            }
+
+            fn check_functions(&mut self, target: KeyTarget) -> Result<(), ()> {
+                self.0.push(("functions", target));
+                Ok(())
+            }
+
+            fn formalize(&mut self, target: KeyTarget) -> Result<(), ()> {
+                self.0.push(("formalize", target));
+                Ok(())
+            }
+
+            fn check_operands(&mut self, target: KeyTarget) -> Result<(), ()> {
+                self.0.push(("operands", target));
+                Ok(())
+            }
+        }
+
+        let mut validator = Validator::default();
+        assert_eq!(validate_key(&mut validator, Family::Hash, KeyValidationStage::Create), Ok(()));
+        assert_eq!(validator.0, [
+            ("functions", Argument(0)),
+            ("formalize", Argument(0)),
+            ("operands", Argument(0)),
+        ]);
+        validator.0.clear();
+        assert_eq!(validate_key(&mut validator, Family::Hash, KeyValidationStage::Rebound), Ok(()));
+        assert_eq!(validator.0, [("formalize", Root), ("operands", Root)]);
+    }
 
     #[test]
     fn repeated_expression_columns_are_reused_and_explicit_key_columns_are_rejected() {

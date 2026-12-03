@@ -1367,4 +1367,10 @@ CREATE TABLE pkse_hidden(a INT) PARTITION BY HASH(__pk_increment) PARTITIONS 2;
 ERROR 42S22: Unknown column '__pk_increment' in 'partition function'
 CREATE TABLE pkse_key_dup(a INT,b INT) PARTITION BY KEY(a,A) PARTITIONS 2;
 ERROR HY000: Duplicate partition field name 'A'
+CREATE TABLE pkv_hash_bad(d VARCHAR(20)) PARTITION BY HASH(d) PARTITIONS 2;
+ERROR HY000: Field 'd' is of a not allowed type for this type of partitioning
+CREATE TABLE pkv_hash_func(d VARCHAR(20)) PARTITION BY HASH(TO_DAYS(d)) PARTITIONS 2;
+ERROR HY000: Constant or random or timezone-dependent expressions in (sub)partitioning function are not allowed
+CREATE TABLE pkv_key_second(a INT,b TEXT) PARTITION BY KEY(a,b) PARTITIONS 2;
+ERROR HY000: Field 'b' is of a not allowed type for this type of partitioning
 DROP DATABASE ddl_partition_binding;

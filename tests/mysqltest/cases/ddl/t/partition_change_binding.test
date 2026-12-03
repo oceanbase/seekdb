@@ -631,4 +631,10 @@ CREATE TABLE pkse_db_qualified(a INT) PARTITION BY HASH(pxkey_scalar.pkse_db_qua
 CREATE TABLE pkse_hidden(a INT) PARTITION BY HASH(__pk_increment) PARTITIONS 2;
 --error 1652
 CREATE TABLE pkse_key_dup(a INT,b INT) PARTITION BY KEY(a,A) PARTITIONS 2;
+--error 1659
+CREATE TABLE pkv_hash_bad(d VARCHAR(20)) PARTITION BY HASH(d) PARTITIONS 2;
+--error 1486
+CREATE TABLE pkv_hash_func(d VARCHAR(20)) PARTITION BY HASH(TO_DAYS(d)) PARTITIONS 2;
+--error 1659
+CREATE TABLE pkv_key_second(a INT,b TEXT) PARTITION BY KEY(a,b) PARTITIONS 2;
 DROP DATABASE ddl_partition_binding;

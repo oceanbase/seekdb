@@ -4295,6 +4295,8 @@ int ObDDLResolver::apply_partition_level(ObPartitionedStmt *stmt,
     case PartitionFamily::List:
     case PartitionFamily::ListColumns:
       return resolve_partition_list(stmt, partition, is_subpartition, table_schema);
+    case PartitionFamily::Other:
+      return OB_INVALID_ARGUMENT;
   }
   return OB_INVALID_ARGUMENT;
 }

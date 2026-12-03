@@ -513,9 +513,8 @@ public:
                                       const share::schema::ObTableSchema &table_schema,
                                       ObRawExpr *&partition_key_expr,
                                       common::ObIArray<ObQualifiedName> *qualified_names);
-  static int check_column_valid_for_partition(const ObRawExpr &part_expr,
-                                              const share::schema::ObPartitionFuncType part_func_type,
-                                              const share::schema::ObTableSchema &tbl_schema);
+  static int validate_rebound_partition_key(ObRawExpr &expression, ObSQLSessionInfo &session,
+      share::schema::ObPartitionFuncType method, const share::schema::ObTableSchema &table);
   static bool is_partition_range_column_type(const common::ObObjType type);
   static bool is_restore_user(ObSQLSessionInfo &session_info);
   static int resolve_udf_name(const common::ObString &name,

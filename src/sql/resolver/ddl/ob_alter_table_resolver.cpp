@@ -18,7 +18,6 @@
 #include "rust/config.h"
 #include "sql/resolver/ddl/alter_table_command.h"
 #include "sql/resolver/ddl/ob_alter_table_resolver.h"
-#include "sql/resolver/expr/partition_expression_adapter.h"
 #include "sql/resolver/dml/ob_delete_resolver.h"
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
@@ -2694,30 +2693,7 @@ int ObAlterTableResolver::check_alter_part_key_allowed(const ObTableSchema &tabl
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(alter_column_expr_in_part_expr(src_col_schema, dst_col_schema, part_expr))) {
     }
-    OZ (part_expr->formalize(session_info_));
-    if (OB_FAIL(ret)) {
-    } else if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == part_type ||
-        PARTITION_FUNC_TYPE_LIST_COLUMNS == part_type ||
-        is_key_part(part_type)) {
-      if (is_key_part(part_type) && part_expr->get_param_count() < 1) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      if (0 == part_expr->get_param_count()) {
-        OZ (ObResolverUtils::check_column_valid_for_partition(*part_expr, part_type, table_schema));
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < part_expr->get_param_count(); ++i) {
-        ObRawExpr *param_expr = part_expr->get_param_expr(i);
-        CK (OB_NOT_NULL(param_expr));
-        OZ (ObResolverUtils::check_column_valid_for_partition(
-          *param_expr, part_type, table_schema));
-      }
-    } else {
-      OZ (ObResolverUtils::check_column_valid_for_partition(
-        *part_expr, part_type, table_schema));
-    }
-    if (OB_SUCC(ret) && !is_key_part(part_type)) {
-      OZ (validate_partition_operands(*part_expr, part_type));
-    }
+    OZ (ObResolverUtils::validate_rebound_partition_key(*part_expr, *session_info_, part_type, table_schema));
   }
   return ret;
 }

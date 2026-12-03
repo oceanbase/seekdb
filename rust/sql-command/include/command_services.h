@@ -416,6 +416,16 @@ int32_t write_partition_key_column(PartitionKeyReferenceBinder &binder, size_t s
 int32_t reuse_partition_key_column(PartitionKeyReferenceBinder &binder, size_t reference, size_t bound) noexcept;
 int32_t validate_bound_partition_key(PartitionKeyReferenceBinder &binder) noexcept;
 int32_t formalize_bound_partition_key(PartitionKeyReferenceBinder &binder) noexcept;
+struct PartitionKeyValidator;
+struct PartitionKeyShape;
+struct PartitionKeyTarget;
+struct PartitionKeyColumnFacts;
+PartitionKeyShape read_partition_key_shape(const PartitionKeyValidator &validator) noexcept;
+PartitionKeyColumnFacts read_partition_key_column(const PartitionKeyValidator &validator,
+    PartitionKeyTarget target) noexcept;
+int32_t check_partition_key_functions(PartitionKeyValidator &validator, PartitionKeyTarget target) noexcept;
+int32_t formalize_partition_key_target(PartitionKeyValidator &validator, PartitionKeyTarget target) noexcept;
+int32_t check_partition_key_operands(PartitionKeyValidator &validator, PartitionKeyTarget target) noexcept;
 struct DefaultPartitionElementWriter;
 void set_default_partition_count(DefaultPartitionElementWriter &writer, int64_t count) noexcept;
 int32_t append_default_hash_partition(DefaultPartitionElementWriter &writer, int64_t ordinal,

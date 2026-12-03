@@ -2168,6 +2168,7 @@ mod ffi {
         RangeColumns,
         List,
         ListColumns,
+        Other,
     }
     enum PartitionCountStatus {
         Valid,
@@ -2423,6 +2424,22 @@ mod ffi {
         code: i32,
         status: PartitionKeyBindingStatus,
         reference: usize,
+    }
+    enum PartitionKeyWrapper { Hash, Key, Other }
+    struct PartitionKeyShape { wrapper: PartitionKeyWrapper, arguments: i64 }
+    struct PartitionKeyTarget { argument: bool, slot: usize }
+    enum PartitionKeyColumnKind { Missing, Expression, Column }
+    struct PartitionKeyColumnFacts {
+        kind: PartitionKeyColumnKind,
+        ty: PartitionColumnType,
+        logical_string: bool,
+    }
+    enum PartitionKeyValidationStage { Create, Rebound }
+    enum PartitionKeyValidationStatus { Valid, InvalidShape, UnsupportedExpression, UnsupportedColumn }
+    struct PartitionKeyValidationResult {
+        code: i32,
+        status: PartitionKeyValidationStatus,
+        target: PartitionKeyTarget,
     }
     struct PartitionScalarReferenceFacts {
         system_function: bool,
@@ -3978,6 +3995,12 @@ mod ffi {
         fn reuse_partition_key_column(binder: Pin<&mut PartitionKeyReferenceBinder>, reference: usize, bound: usize) -> i32;
         fn validate_bound_partition_key(binder: Pin<&mut PartitionKeyReferenceBinder>) -> i32;
         fn formalize_bound_partition_key(binder: Pin<&mut PartitionKeyReferenceBinder>) -> i32;
+        type PartitionKeyValidator;
+        fn read_partition_key_shape(validator: &PartitionKeyValidator) -> PartitionKeyShape;
+        fn read_partition_key_column(validator: &PartitionKeyValidator, target: PartitionKeyTarget) -> PartitionKeyColumnFacts;
+        fn check_partition_key_functions(validator: Pin<&mut PartitionKeyValidator>, target: PartitionKeyTarget) -> i32;
+        fn formalize_partition_key_target(validator: Pin<&mut PartitionKeyValidator>, target: PartitionKeyTarget) -> i32;
+        fn check_partition_key_operands(validator: Pin<&mut PartitionKeyValidator>, target: PartitionKeyTarget) -> i32;
         type DefaultPartitionElementWriter;
         fn set_default_partition_count(writer: Pin<&mut DefaultPartitionElementWriter>, count: i64);
         fn append_default_hash_partition(writer: Pin<&mut DefaultPartitionElementWriter>, ordinal: i64, name: &[u8]) -> i32;
@@ -5067,6 +5090,9 @@ mod ffi {
             binder: Pin<&mut PartitionKeyReferenceBinder>,
             facts: PartitionResolvedExpressionFacts, mode: PartitionKeyBindingMode,
         ) -> PartitionKeyBindingResult;
+        fn validate_partition_key(
+            validator: Pin<&mut PartitionKeyValidator>, family: PartitionFamily, stage: PartitionKeyValidationStage,
+        ) -> PartitionKeyValidationResult;
         fn bind_partition_elements(
             writer: Pin<&mut PartitionElementWriter>, elements: &[BoundPartitionElement<'_>],
             family: PartitionElementKind, target: PartitionElementTarget, key_count: usize,
@@ -5087,7 +5113,6 @@ mod ffi {
         ) -> StoredPartitionFunctionSource;
         fn stored_partition_function_body(node: &Node) -> &Node;
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
-        fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
         fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
         fn validate_list_default(group: usize, group_count: usize, width: usize) -> ListBoundStatus;
         fn validate_new_list_row(ctx: &ListRowComparison) -> ListBoundStatus;
@@ -10635,6 +10660,88 @@ fn bind_resolved_partition_key(
     ffi::PartitionKeyBindingResult { code, status, reference }
 }
 
+struct PartitionKeyValidationWire<'a>(Pin<&'a mut ffi::PartitionKeyValidator>);
+
+fn partition_key_target(target: crate::partition_keys::KeyTarget) -> ffi::PartitionKeyTarget {
+    use crate::partition_keys::KeyTarget;
+
+    match target {
+        KeyTarget::Root => ffi::PartitionKeyTarget { argument: false, slot: 0 },
+        KeyTarget::Argument(slot) => ffi::PartitionKeyTarget { argument: true, slot },
+    }
+}
+
+impl crate::partition_keys::KeyValidation for PartitionKeyValidationWire<'_> {
+    type Error = i32;
+
+    fn shape(&self) -> crate::partition_keys::KeyShape {
+        use crate::partition_keys::{KeyShape, KeyWrapper};
+        use ffi::PartitionKeyWrapper as Wrapper;
+
+        let shape = ffi::read_partition_key_shape(self.0.as_ref().get_ref());
+        let wrapper = match shape.wrapper {
+            Wrapper::Hash => KeyWrapper::Hash,
+            Wrapper::Key => KeyWrapper::Key,
+            _ => KeyWrapper::Other,
+        };
+        KeyShape { wrapper, arguments: shape.arguments }
+    }
+
+    fn column(&self, target: crate::partition_keys::KeyTarget) -> crate::partition_keys::KeyColumn {
+        use crate::partition_keys::KeyColumn;
+        use ffi::PartitionKeyColumnKind as Kind;
+
+        let facts = ffi::read_partition_key_column(self.0.as_ref().get_ref(), partition_key_target(target));
+        match facts.kind {
+            Kind::Expression => KeyColumn::Expression,
+            Kind::Column => match partition_column_type(facts.ty) {
+                Some(ty) => KeyColumn::Column { ty, logical_string: facts.logical_string },
+                None => KeyColumn::Missing,
+            },
+            _ => KeyColumn::Missing,
+        }
+    }
+
+    fn check_functions(&mut self, target: crate::partition_keys::KeyTarget) -> Result<(), i32> {
+        service_result(ffi::check_partition_key_functions(self.0.as_mut(), partition_key_target(target)))
+    }
+
+    fn formalize(&mut self, target: crate::partition_keys::KeyTarget) -> Result<(), i32> {
+        service_result(ffi::formalize_partition_key_target(self.0.as_mut(), partition_key_target(target)))
+    }
+
+    fn check_operands(&mut self, target: crate::partition_keys::KeyTarget) -> Result<(), i32> {
+        service_result(ffi::check_partition_key_operands(self.0.as_mut(), partition_key_target(target)))
+    }
+}
+
+fn validate_partition_key(
+    validator: Pin<&mut ffi::PartitionKeyValidator>,
+    family: ffi::PartitionFamily,
+    stage: ffi::PartitionKeyValidationStage,
+) -> ffi::PartitionKeyValidationResult {
+    use crate::partition_keys::{KeyTarget, KeyValidationError as Error, KeyValidationStage, validate_key};
+    use ffi::{PartitionKeyValidationStage as Stage, PartitionKeyValidationStatus as Status};
+
+    let stage = match stage {
+        Stage::Create => KeyValidationStage::Create,
+        Stage::Rebound => KeyValidationStage::Rebound,
+        _ => return ffi::PartitionKeyValidationResult {
+            code: 0, status: Status::InvalidShape, target: partition_key_target(KeyTarget::Root),
+        },
+    };
+    let (code, status, target) = match validate_key(
+        &mut PartitionKeyValidationWire(validator), partition_family(family), stage,
+    ) {
+        Ok(()) => (0, Status::Valid, KeyTarget::Root),
+        Err(Error::Engine(code)) => (code, Status::Valid, KeyTarget::Root),
+        Err(Error::InvalidShape) => (0, Status::InvalidShape, KeyTarget::Root),
+        Err(Error::UnsupportedExpression) => (0, Status::UnsupportedExpression, KeyTarget::Root),
+        Err(Error::UnsupportedColumn(target)) => (0, Status::UnsupportedColumn, target),
+    };
+    ffi::PartitionKeyValidationResult { code, status, target: partition_key_target(target) }
+}
+
 struct PartitionElementWire<'a>(Pin<&'a mut ffi::PartitionElementWriter>);
 
 impl crate::partition_values::ElementWriter for PartitionElementWire<'_> {
@@ -10824,15 +10931,6 @@ fn partition_column_type(
         Wire::Collection => ColumnType::Collection,
         _ => ColumnType::Other,
     })
-}
-
-fn partition_column_type_allowed(
-    family: ffi::PartitionFamily,
-    column: ffi::PartitionColumnType,
-    logical_string: bool,
-) -> bool {
-    partition_column_type(column)
-        .is_some_and(|column| column.allowed_as_key(partition_family(family), logical_string))
 }
 
 fn partition_type_requires_range_columns(column: ffi::PartitionColumnType) -> bool {

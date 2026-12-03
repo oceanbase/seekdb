@@ -2403,102 +2403,97 @@ int ObResolverUtils::check_partition_range_value_result_type(ObPartitionFuncType
       part_value.get_meta(), &part_value);
 }
 
-/**
- * hash/range only allows columns in partition by to be of int or uint type, the year type is not specified in the MySQL documentation, but it can be tested to work with MySQL 5.6
- * Here it is only used to check expressions for partition by range(expr)/hash(expr) where expr is an expression of a column
- * range columns(column1, column2) can allow column types such as integer, time, and varchar
- */
-int ObResolverUtils::check_column_valid_for_partition(const ObRawExpr &part_expr,
-                                                      const ObPartitionFuncType part_func_type,
-                                                      const ObTableSchema &tbl_schema)
-{
-  int ret = OB_SUCCESS;
-  if (part_expr.is_column_ref_expr()) {
-    const ObColumnRefRawExpr &column_ref = static_cast<const ObColumnRefRawExpr&>(part_expr);
-    const auto family = partition_family(part_func_type);
-    const ObColumnSchemaV2 *col_schema = nullptr;
-    if (OB_ISNULL(col_schema = tbl_schema.get_column_schema(column_ref.get_column_id()))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!family || !command::partition_column_type_allowed(
-                   *family, partition_column_type(column_ref.get_data_type()), col_schema->is_string_lob())) {
-      ret = OB_ERR_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD;
-      LOG_USER_ERROR(OB_ERR_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD,
-                     column_ref.get_column_name().length(),
-                     column_ref.get_column_name().ptr());
-    }
-  } else {
-    if (PARTITION_FUNC_TYPE_RANGE_COLUMNS == part_func_type || PARTITION_FUNC_TYPE_LIST_COLUMNS == part_func_type) {
-      ret = OB_ERR_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD;
-    }
-  }
-  return ret;
-}
-
-// Used for hash partition validity checks: multi-key support, data type
-// restrictions, and character set restrictions for char/varchar.
-
-static int validate_partition_key_expression(ObRawExpr &expr,
-                                                    ObSQLSessionInfo &session_info,
-                                                    const ObPartitionFuncType part_type,
-                                                    const ObTableSchema &tbl_schema)
-{
-  int ret = OB_SUCCESS;
-  ObRawExpr *part_expr = NULL;
-
-  if (is_hash_part(part_type)) {
-    // Because partition by hash(xx) here the expr is hash(xx) function, here we only check xx
-    if (expr.get_param_count() != 1 || T_FUN_SYS_PART_HASH != expr.get_expr_type()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      part_expr = expr.get_param_expr(0);
-    }
-  } else if (is_key_part(part_type)) {
-    if (expr.get_param_count() < 1 || T_FUN_SYS_PART_KEY != expr.get_expr_type()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      // do nothing.
-      part_expr = &expr;
-    }
-  } else if (is_range_part(part_type) || is_list_part(part_type) || is_key_part(part_type)) {
-    // For partition by range(xx) here the expr is xx
-    part_expr = &expr;
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
-  if (OB_SUCC(ret)) {
-    if (OB_ISNULL(part_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (is_key_part(part_type)) {
-      // For key part,
-      // 1. check whether each ref column is valid.
-      // 2. skip part func check and part expr check.
-      for (int64_t i = 0; OB_SUCC(ret) && i < expr.get_param_count(); ++i) {
-        ObRawExpr *param_expr = expr.get_param_expr(i);
-        CK (OB_NOT_NULL(param_expr));
-        OZ (ObResolverUtils::check_column_valid_for_partition(
-          *param_expr, part_type, tbl_schema));
-      }
-    } else if (OB_FAIL(ObResolverUtils::check_column_valid_for_partition(*part_expr, part_type, tbl_schema))) {
-    } else if (OB_FAIL(validate_partition_functions(*part_expr))) {
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (is_key_part(part_type)) {
-      // do not check part expr.
-    } else {
-      // Check the parameters of allowed functions, for example partition by hash(to_days(c1)) c1 can only be date or datetime type
-      // partition by range(to_days(c1)) similarly
-      if (OB_FAIL(part_expr->formalize(&session_info))) {
-      } else if (OB_FAIL(validate_partition_operands(*part_expr, part_type))) {
-      }
-    }
-  }
-  return ret;
-}
-
 namespace command
 {
+struct PartitionKeyValidator
+{
+  ObRawExpr &expression;
+  ObSQLSessionInfo &session;
+  const ObTableSchema &table;
+  ObPartitionFuncType method;
+
+  ObRawExpr *target(PartitionKeyTarget target) const
+  {
+    return target.argument ? expression.get_param_expr(target.slot) : &expression;
+  }
+};
+
+PartitionKeyShape read_partition_key_shape(const PartitionKeyValidator &validator) noexcept
+{
+  const auto type = validator.expression.get_expr_type();
+  auto wrapper = PartitionKeyWrapper::Other;
+  if (type == T_FUN_SYS_PART_HASH) {
+    wrapper = PartitionKeyWrapper::Hash;
+  } else if (type == T_FUN_SYS_PART_KEY) {
+    wrapper = PartitionKeyWrapper::Key;
+  }
+  return {wrapper, validator.expression.get_param_count()};
+}
+
+PartitionKeyColumnFacts read_partition_key_column(const PartitionKeyValidator &validator,
+    PartitionKeyTarget target) noexcept
+{
+  const auto *expression = validator.target(target);
+  if (expression == nullptr) {
+    return {PartitionKeyColumnKind::Missing, PartitionColumnType::Missing, false};
+  }
+  if (!expression->is_column_ref_expr()) {
+    return {PartitionKeyColumnKind::Expression, PartitionColumnType::Missing, false};
+  }
+  const auto &column = static_cast<const ObColumnRefRawExpr &>(*expression);
+  const auto *schema = validator.table.get_column_schema(column.get_column_id());
+  return schema == nullptr
+      ? PartitionKeyColumnFacts{PartitionKeyColumnKind::Missing, PartitionColumnType::Missing, false}
+      : PartitionKeyColumnFacts{PartitionKeyColumnKind::Column,
+            partition_column_type(column.get_data_type()), schema->is_string_lob()};
+}
+
+int32_t check_partition_key_functions(PartitionKeyValidator &validator, PartitionKeyTarget target) noexcept
+{
+  return validate_partition_functions(*validator.target(target));
+}
+
+int32_t formalize_partition_key_target(PartitionKeyValidator &validator, PartitionKeyTarget target) noexcept
+{
+  return validator.target(target)->formalize(&validator.session);
+}
+
+int32_t check_partition_key_operands(PartitionKeyValidator &validator, PartitionKeyTarget target) noexcept
+{
+  return validate_partition_operands(*validator.target(target), validator.method);
+}
+
+static int report_partition_key_validation(const PartitionKeyValidator &validator,
+    const PartitionKeyValidationResult &result)
+{
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case PartitionKeyValidationStatus::Valid:
+      return OB_SUCCESS;
+    case PartitionKeyValidationStatus::InvalidShape:
+      return OB_ERR_UNEXPECTED;
+    case PartitionKeyValidationStatus::UnsupportedExpression:
+      return OB_ERR_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD;
+    case PartitionKeyValidationStatus::UnsupportedColumn: {
+      const auto &column = static_cast<const ObColumnRefRawExpr &>(*validator.target(result.target));
+      const auto &name = column.get_column_name();
+      LOG_USER_ERROR(OB_ERR_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD, name.length(), name.ptr());
+      return OB_ERR_FIELD_TYPE_NOT_ALLOWED_AS_PARTITION_FIELD;
+    }
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+static int check_partition_key(ObRawExpr &expression, ObSQLSessionInfo &session,
+    ObPartitionFuncType method, const ObTableSchema &table, PartitionKeyValidationStage stage)
+{
+  PartitionKeyValidator validator{expression, session, table, method};
+  const auto family = partition_family(method).value_or(PartitionFamily::Other);
+  return report_partition_key_validation(validator, validate_partition_key(validator, family, stage));
+}
+
 struct PartitionScalarBinder
 {
   ObSQLSessionInfo &session;
@@ -2714,7 +2709,8 @@ int32_t reuse_partition_key_column(PartitionKeyReferenceBinder &binder, size_t r
 int32_t validate_bound_partition_key(PartitionKeyReferenceBinder &binder) noexcept
 {
   return binder.expression == nullptr ? OB_ERR_UNEXPECTED
-      : validate_partition_key_expression(*binder.expression, binder.session, binder.method, binder.table);
+      : check_partition_key(*binder.expression, binder.session, binder.method, binder.table,
+            PartitionKeyValidationStage::Create);
 }
 
 int32_t formalize_bound_partition_key(PartitionKeyReferenceBinder &binder) noexcept
@@ -2772,6 +2768,12 @@ static int partition_key_binding_error(const PartitionKeyBindingResult &result,
   return OB_ERR_UNEXPECTED;
 }
 } // namespace command
+
+int ObResolverUtils::validate_rebound_partition_key(ObRawExpr &expression, ObSQLSessionInfo &session,
+    ObPartitionFuncType method, const ObTableSchema &table)
+{
+  return command::check_partition_key(expression, session, method, table, command::PartitionKeyValidationStage::Rebound);
+}
 
 int ObResolverUtils::bind_partition_key_expression(ObResolverParams &params,
                                             const peg::Node &node,
