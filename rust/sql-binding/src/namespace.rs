@@ -312,7 +312,7 @@ fn bind_column_matching<E>(
         if let Some(table) = qualifier.last() {
             let name = table.as_text();
             return Err(BindError::SetOrderTable(if context.lowercase_table_names {
-                name.to_ascii_lowercase()
+                (context.fold_identifier)(name)
             } else {
                 name.to_vec()
             }));
@@ -327,6 +327,7 @@ fn bind_column_matching<E>(
             } else {
                 0
             },
+            context,
         )
     };
     if qualifier.is_empty() {

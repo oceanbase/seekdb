@@ -236,14 +236,14 @@ impl<'sql> OperandInput<'sql> {
             .map(Self::Constant);
         }
         if let Some(path) = ordinary_column_path(node, context.hidden_rowid_visible)
-            .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(node)).flatten())
+            .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(node, context.hidden_rowid_visible)).flatten())
         {
             return Some(Self::Column(path));
         }
         if context.allow_inserted_values {
             if let Some(column) = node.inserted_value_column() {
                 return ordinary_column_path(column, false)
-                    .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column)).flatten())
+                    .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column, false)).flatten())
                     .map(Self::InsertedColumn);
             }
         }

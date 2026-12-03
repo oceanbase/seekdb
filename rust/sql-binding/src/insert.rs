@@ -136,6 +136,7 @@ impl DuplicateKeyScope<'_, '_> {
                     } else {
                         0
                     },
+                    context,
                 ),
                 ColumnScope::FieldList,
             )

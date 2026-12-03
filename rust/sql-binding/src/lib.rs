@@ -124,6 +124,8 @@ pub struct QueryContext<'a> {
     pub default_database: &'a [u8],
     pub case_sensitive_table_names: bool,
     pub lowercase_table_names: bool,
+    pub(crate) identifier_names_equal: fn(&[u8], &[u8]) -> bool,
+    pub(crate) fold_identifier: fn(&[u8]) -> Vec<u8>,
     pub allow_union_values: bool,
     pub values_source_max_columns: usize,
     pub generated_source_sequence: Option<&'a Cell<i64>>,
@@ -164,6 +166,8 @@ impl Default for QueryContext<'_> {
             default_database: &[],
             case_sensitive_table_names: false,
             lowercase_table_names: false,
+            identifier_names_equal: <[u8]>::eq_ignore_ascii_case,
+            fold_identifier: <[u8]>::to_ascii_lowercase,
             allow_union_values: true,
             values_source_max_columns: 4096,
             generated_source_sequence: None,
@@ -728,7 +732,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             }
             expressions.push(ProjectionInput::Expression(operand));
         } else if let Some(qualifiers) = node.wildcard_path().filter(|path| {
-            path.len() <= 2 && path.iter().all(|part| ordinary_identifier(part.as_text()))
+            path.len() <= 2 && path.iter().all(|part| supported_identifier(part.as_text()))
         }) {
             expressions.push(ProjectionInput::Star(qualifiers));
         } else {
@@ -852,6 +856,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         } else {
                             0
                         },
+                        context,
                     )));
                 }
                 continue;
@@ -1265,14 +1270,14 @@ fn source_names<'sql>(
         .map_or(context.default_database, Node::as_text);
     let name = source.name.as_text();
     let alias = source.alias.map(Node::as_text);
-    if (!database.is_empty() && !ordinary_identifier(database))
-        || !ordinary_identifier(name)
-        || alias.is_some_and(|name| !ordinary_identifier(name))
+    if (!database.is_empty() && !supported_identifier(database))
+        || !supported_identifier(name)
+        || alias.is_some_and(|name| !supported_identifier(name))
     {
         return None;
     }
     let (database, name) = if context.lowercase_table_names {
-        (database.to_ascii_lowercase(), name.to_ascii_lowercase())
+        ((context.fold_identifier)(database), (context.fold_identifier)(name))
     } else {
         (database.to_vec(), name.to_vec())
     };
@@ -1293,23 +1298,25 @@ enum ProjectionInput<'a> {
 }
 
 fn ordinary_column_path(node: &Node, hidden_rowid_visible: bool) -> Option<&[Node]> {
-    node.column_path().filter(|path| {
-        (1..=3).contains(&path.len())
-            && path.iter().all(|part| ordinary_identifier(part.as_text()))
-            && path.last().is_some_and(|name| {
-                !name.as_text().eq_ignore_ascii_case(b"ora_rowscn")
-                    && (hidden_rowid_visible || !name.as_text().eq_ignore_ascii_case(b"__pk_increment"))
-            })
-    })
+    column_path(node, hidden_rowid_visible, ordinary_identifier)
 }
 
-fn unicode_column_path(node: &Node) -> Option<&[Node]> {
+fn unicode_column_path(node: &Node, hidden_rowid_visible: bool) -> Option<&[Node]> {
+    column_path(node, hidden_rowid_visible, supported_identifier)
+}
+
+fn column_path(node: &Node, hidden_rowid_visible: bool, valid_name: fn(&[u8]) -> bool) -> Option<&[Node]> {
     let path = node.column_path()?;
     let [qualifier @ .., name] = path else { return None };
-    if qualifier.len() > 2 || !qualifier.iter().all(|part| ordinary_identifier(part.as_text())) {
-        return None;
-    }
-    unicode_identifier(name.as_text()).then_some(path)
+    let column = name.as_text();
+    (qualifier.len() <= 2 && qualifier.iter().all(|part| valid_name(part.as_text()))
+        && valid_name(column)
+        && !column.eq_ignore_ascii_case(b"ora_rowscn")
+        && (hidden_rowid_visible || !column.eq_ignore_ascii_case(b"__pk_increment"))).then_some(path)
+}
+
+fn supported_identifier(name: &[u8]) -> bool {
+    ordinary_identifier(name) || unicode_identifier(name)
 }
 
 fn unicode_identifier(name: &[u8]) -> bool {
@@ -1326,16 +1333,16 @@ fn ordinary_identifier(name: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
 }
 
-fn qualified_name(path: &[Node], lowercase: usize) -> Vec<u8> {
+fn qualified_name(path: &[Node], lowercase: usize, context: QueryContext<'_>) -> Vec<u8> {
     let mut name = Vec::new();
     for (index, part) in path.iter().enumerate() {
         if index != 0 {
             name.push(b'.');
         }
-        let start = name.len();
-        name.extend_from_slice(part.as_text());
         if index < lowercase {
-            name[start..].make_ascii_lowercase();
+            name.extend_from_slice(&(context.fold_identifier)(part.as_text()));
+        } else {
+            name.extend_from_slice(part.as_text());
         }
     }
     name
@@ -1375,7 +1382,7 @@ fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool {
     if context.case_sensitive_table_names {
         a == b
     } else {
-        a.eq_ignore_ascii_case(b)
+        (context.identifier_names_equal)(a, b)
     }
 }
 

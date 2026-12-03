@@ -160,7 +160,7 @@ pub(crate) fn bind_column_reference<E>(
         unreachable!("nonempty column path")
     };
     let name = name.as_text();
-    let unknown = || BindError::UnknownColumn(qualified_name(path, 0), location);
+    let unknown = || BindError::UnknownColumn(qualified_name(path, 0, context), location);
     let table_value = if location == ColumnScope::Having {
         let mut values = scope
             .grouping
@@ -170,7 +170,7 @@ pub(crate) fn bind_column_reference<E>(
         let value = values.next();
         if value.is_some() && values.any(|other| Some(other) != value) {
             return Err(BindError::AmbiguousColumn(
-                qualified_name(path, 0),
+                qualified_name(path, 0, context),
                 location,
             ));
         }
@@ -214,7 +214,7 @@ pub(crate) fn bind_column_reference<E>(
                 {
                     if let Some(grouping) = scope.grouping {
                         grouping.warnings.borrow_mut().push(BindingWarning {
-                            column: qualified_name(path, 0),
+                            column: qualified_name(path, 0, context),
                             location,
                         });
                     }

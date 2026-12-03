@@ -1525,6 +1525,22 @@ impl ffi::Aggregation {
     }
 }
 
+fn identifier_names_equal(left: &[u8], right: &[u8]) -> bool {
+    if left.is_ascii() && right.is_ascii() {
+        left.eq_ignore_ascii_case(right)
+    } else {
+        ffi::identifier_names_equal(left, right)
+    }
+}
+
+fn fold_relation_name(name: &[u8]) -> Vec<u8> {
+    if name.is_ascii() {
+        name.to_ascii_lowercase()
+    } else {
+        folded_identifier(name)
+    }
+}
+
 fn folded_identifier(name: &[u8]) -> Vec<u8> {
     let mut folded = name.to_vec();
     let length = ffi::fold_identifier(&mut folded);
@@ -1755,11 +1771,7 @@ impl CatalogSnapshot for Catalog<'_> {
     type Error = i32;
 
     fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
-        if left.is_ascii() && right.is_ascii() {
-            left.eq_ignore_ascii_case(right)
-        } else {
-            ffi::identifier_names_equal(left, right)
-        }
+        identifier_names_equal(left, right)
     }
 
     fn charset_collation(&self, name: &[u8]) -> Option<u16> {
@@ -2264,6 +2276,8 @@ unsafe fn bind_statement(
             default_database,
             case_sensitive_table_names: modes.case_sensitive_table_names,
             lowercase_table_names: modes.lowercase_table_names,
+            identifier_names_equal,
+            fold_identifier: fold_relation_name,
             allow_union_values: modes.allow_union_values,
             generated_source_sequence: Some(&generated_source_sequence),
             anonymous_view_sequence: Some(&anonymous_view_sequence),

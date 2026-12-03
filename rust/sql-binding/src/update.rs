@@ -60,7 +60,7 @@ impl<'sql> AssignmentInput<'sql> {
     ) -> Option<Self> {
         Some(Self {
             target: ordinary_column_path(target, false)
-                .or_else(|| context.unicode_column_names.then(|| unicode_column_path(target)).flatten())?,
+                .or_else(|| context.unicode_column_names.then(|| unicode_column_path(target, false)).flatten())?,
             value: if value.kind() == NodeKind::Default {
                 None
             } else {

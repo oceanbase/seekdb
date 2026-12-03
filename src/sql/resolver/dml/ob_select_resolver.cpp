@@ -1556,6 +1556,19 @@ int binding::report_error(const Diagnostic &result)
   }
 }
 
+static int write_bound_database_name(const ObTableSchema &schema, ObResolverParams &params,
+                                     ObIAllocator &allocator, ObString &name)
+{
+  int ret = OB_SUCCESS;
+  const ObSimpleDatabaseSchema *database = nullptr;
+  CK(OB_NOT_NULL(params.schema_checker_));
+  CK(OB_NOT_NULL(params.schema_checker_->get_schema_guard()));
+  OZ(params.schema_checker_->get_schema_guard()->get_database_schema(schema.get_database_id(), database));
+  CK(OB_NOT_NULL(database));
+  OZ(ob_write_string(allocator, database->get_database_name_str(), name));
+  return ret;
+}
+
 int binding::lower_table(const TableBinding &relation, const ObTableSchema &schema,
                          uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
                          ObDMLResolver &resolver, TableItem *&item)
@@ -1570,7 +1583,7 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
   item->table_id_ = occurrence_id;
   item->ddl_schema_version_ = relation.version;
   item->table_type_ = schema.get_table_type();
-  OZ(ob_write_string(allocator, syntax_text(relation.database), item->database_name_));
+  OZ(write_bound_database_name(schema, params, allocator, item->database_name_));
   OZ(ob_write_string(allocator, syntax_text(relation.name), item->table_name_));
   OZ(ob_write_string(allocator, syntax_text(relation.alias), item->alias_name_));
 
@@ -3352,7 +3365,7 @@ int ObDMLResolver::lower_bound_view_relation(const binding::TableBinding &relati
     item->ddl_schema_version_ = relation.version;
     item->table_type_ = schema->get_table_type();
     item->is_view_table_ = true;
-    OZ(ob_write_string(*allocator_, syntax_text(relation.database), item->database_name_));
+    OZ(write_bound_database_name(*schema, params_, *allocator_, item->database_name_));
     OZ(ob_write_string(*allocator_, syntax_text(relation.name), item->table_name_));
     OZ(ob_write_string(*allocator_, syntax_text(relation.alias), item->alias_name_));
     ObSchemaObjVersion dependency;

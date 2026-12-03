@@ -15,7 +15,7 @@
 use sql_parser::{query::RelationName, Node};
 
 use crate::{
-    bind_write_from, bound_write_target, ordinary_identifier, table_name_matches,
+    bind_write_from, bound_write_target, supported_identifier, table_name_matches,
     tail::{BoundTail, TailInput, TailScope},
     BindError, BoundRelation, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
     ParameterFacts, Predicate, QueryContext, RelationId, Scope, StatementContext, WriteScope,
@@ -128,7 +128,7 @@ fn delete_write_targets<'sql, E>(
     for target in targets {
         let database = target.database.map(Node::as_text);
         let name = target.name.as_text();
-        if !ordinary_identifier(name) || database.is_some_and(|db| !ordinary_identifier(db)) {
+        if !supported_identifier(name) || database.is_some_and(|db| !supported_identifier(db)) {
             return Ok(None);
         }
         let mut matches = scope.iter().filter(|table| {
