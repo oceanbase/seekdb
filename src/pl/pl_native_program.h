@@ -97,7 +97,7 @@ struct NativeCall
     int64_t argument_;
     int64_t expression_;
   };
-  struct QueryInput
+  struct ExpressionInput
   {
     size_t argument_;
     size_t input_start_;
@@ -112,8 +112,8 @@ struct NativeCall
   std::vector<size_t> sql_input_slots_;
   int deferred_error_ = OB_SUCCESS;
   std::vector<SessionInput> session_inputs_ = {};
-  std::vector<QueryInput> query_inputs_ = {};
-  size_t query_input_start_ = 0;
+  std::vector<ExpressionInput> expression_inputs_ = {};
+  size_t expression_input_start_ = 0;
 };
 
 struct NativeInterface
@@ -225,6 +225,7 @@ struct NativeSqlPrepareContext
   share::schema::ObSchemaGetterGuard &schema_guard_;
   sql::ObIPLSqlRuntime *runtime_;
   ObPLFunctionAST &ast_;
+  common::ObString source_;
 };
 
 bool native_division_by_zero_is_error(const sql::ObSQLSessionInfo &session);

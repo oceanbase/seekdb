@@ -490,7 +490,8 @@ int ObPLBuilder::compile(
   bool native_body = false;
   if (OB_SUCC(ret)) {
     CK (OB_NOT_NULL(syntax.statement()));
-    NativeSqlPrepareContext context{func.get_allocator(), session_info_, schema_guard_, pl_sql_runtime_, func_ast};
+    NativeSqlPrepareContext context{func.get_allocator(), session_info_, schema_guard_,
+                                    pl_sql_runtime_, func_ast, syntax.source()};
     OZ (func.compile_native_body(routine, syntax, context, native_body, first_use_error));
     if (native_body) {
       LOG_TRACE("compiled PL body in Rust", "phase", "call", "routine", routine.get_routine_name(), K(ret));

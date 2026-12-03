@@ -202,7 +202,8 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
       ret = OB_ERR_UNEXPECTED;
     } else {
       std::optional<runtime::BodyCompilation> compilation;
-      NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_, pl_sql_runtime_, func_ast};
+      NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_,
+                                      pl_sql_runtime_, func_ast, syntax.source()};
       ret = compile_routine_body(routine_info_, syntax, context, compilation);
       native_body = compilation.has_value();
       if (native_body) {

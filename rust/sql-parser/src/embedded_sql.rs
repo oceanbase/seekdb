@@ -61,7 +61,7 @@ pub fn rewrite_embedded_sql<'a>(
     symbols: &[SqlSymbolBinding<'_>],
     origin: &'a Node,
 ) -> EmbeddedSql<'a> {
-    rewrite_sql_region(statement, sql, symbols, origin, 0..sql.len())
+    rewrite_sql_region(statement, sql, symbols, origin, 0..sql.len(), false)
 }
 
 /// Return the procedural destinations for a supported embedded statement.
@@ -101,7 +101,7 @@ pub fn rewrite_routine_sql<'a>(
     let statement = crate::routine::routine_sql_statement(body_statement);
     let range = body_statement.start..body_statement.end;
     source.get(range.clone())?;
-    Some(rewrite_sql_region(statement, source, symbols, statement, range))
+    Some(rewrite_sql_region(statement, source, symbols, statement, range, false))
 }
 
 fn cursor_select(body: &Node) -> Option<&Node> {
@@ -124,32 +124,65 @@ pub fn rewrite_cursor_query<'a>(
     let query = cursor_select(body)?;
     let range = body.start..body.end;
     source.get(range.clone())?;
-    Some(rewrite_sql_region(query, source, symbols, query, range))
+    Some(rewrite_sql_region(query, source, symbols, query, range, false))
 }
 
-/// A PL scalar expression containing a subquery that the SQL host can evaluate as one projection.
-pub struct PlScalarQuery<'a>(&'a Node);
+/// A CALL operand whose evaluation requires the SQL host.
+pub struct PlCallExpression<'a> {
+    expression: &'a Node,
+    is_query: bool,
+}
 
-impl<'a> PlScalarQuery<'a> {
+impl<'a> PlCallExpression<'a> {
     pub fn new(expression: &'a Node) -> Option<Self> {
-        is_pl_scalar_query(expression).then_some(Self(expression))
+        let is_query = is_pl_scalar_query(expression);
+        (is_query || is_session_expression(expression)).then_some(Self { expression, is_query })
     }
 
     pub fn expression(&self) -> &'a Node {
-        self.0
+        self.expression
+    }
+
+    pub fn is_query(&self) -> bool {
+        self.is_query
     }
 
     pub fn rewrite(&self, source: &[u8], symbols: &[SqlSymbolBinding<'_>]) -> Option<EmbeddedSql<'a>> {
-        let expression = self.0;
+        let expression = self.expression;
         let range = expression.start..expression.end;
         source.get(range.clone())?;
-        let mut rewritten = rewrite_sql_region(expression, source, symbols, expression, range);
-        let mut sql = b"SELECT ".to_vec();
-        sql.append(&mut rewritten.sql);
-        sql.extend_from_slice(b" AS 'subquery'");
-        rewritten.sql = sql;
+        let mut rewritten = rewrite_sql_region(expression, source, symbols, expression, range, !self.is_query);
+        if self.is_query {
+            let mut sql = b"SELECT ".to_vec();
+            sql.append(&mut rewritten.sql);
+            sql.extend_from_slice(b" AS 'subquery'");
+            rewritten.sql = sql;
+        }
         Some(rewritten)
     }
+}
+
+fn is_session_expression(expression: &Node) -> bool {
+    use crate::bridge::ffi::BinaryOperator;
+    use crate::expression::{call_arguments, call_name, call_qualifiers, is_literal};
+
+    let mut pending = vec![expression];
+    let mut reads_session = false;
+    while let Some(node) = pending.pop() {
+        match node.kind {
+            Kind::GetUserVariable | Kind::UserVariable | Kind::SystemVariable => reads_session = true,
+            Kind::Column if !name_is_wildcard(node) && name_parts(node).len() == 1 => {}
+            Kind::Parenthesized => pending.extend(&node.children),
+            Kind::Binary if node.as_binary().is_some_and(|binary| matches!(
+                binary.operator(), BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Multiply
+            )) => pending.extend(&node.children),
+            Kind::Function if call_qualifiers(node).is_empty()
+                && call_name(node).eq_ignore_ascii_case("concat") => pending.extend(call_arguments(node)),
+            _ if is_literal(node) && node.kind != Kind::Parameter => {}
+            _ => return false,
+        }
+    }
+    reads_session
 }
 
 fn is_pl_scalar_query(expression: &Node) -> bool {
@@ -202,6 +235,7 @@ fn rewrite_sql_region<'a>(
     symbols: &[SqlSymbolBinding<'_>],
     origin: &'a Node,
     region: std::ops::Range<usize>,
+    question_marks: bool,
 ) -> EmbeddedSql<'a> {
     fn placeholders(node: &Node) -> Vec<&Node> {
         let mut nodes: Vec<_> = syntax_literals(node).into_iter()
@@ -267,8 +301,12 @@ fn rewrite_sql_region<'a>(
         output.extend_from_slice(&sql[offset..start]);
         match replacement {
             Replacement::Parameter(node, index) => {
-                output.push(b':');
-                output.extend_from_slice(index.to_string().as_bytes());
+                if question_marks {
+                    output.push(b'?');
+                } else {
+                    output.push(b':');
+                    output.extend_from_slice(index.to_string().as_bytes());
+                }
                 bindings.push(SqlReference {
                     kind: if node.kind == Kind::Parameter { Role::Parameter } else { Role::Column },
                     node,

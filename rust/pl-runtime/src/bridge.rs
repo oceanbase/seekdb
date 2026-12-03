@@ -182,13 +182,15 @@ mod ffi {
         version: i64,
         output_arguments: Vec<usize>,
         variable_arguments: Vec<VariableArgument>,
-        query_arguments: Vec<QueryArgument>,
+        expression_arguments: Vec<ExpressionArgument>,
     }
 
-    struct QueryArgument {
+    struct ExpressionArgument {
         index: usize,
         sql: Vec<u8>,
         input_count: usize,
+        is_query: bool,
+        offset: usize,
     }
 
     enum VariableArgumentScope {
@@ -1317,7 +1319,7 @@ fn compile_body(
                 };
                 let mut call = ffi::ProcedureCall {
                     state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
-                    variable_arguments: Vec::new(), query_arguments: Vec::new(),
+                    variable_arguments: Vec::new(), expression_arguments: Vec::new(),
                 };
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql => (Op::Sql, 0, Vec::new(), false),
@@ -1336,15 +1338,17 @@ fn compile_body(
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
                     CommandKind::Call(procedure) => {
                         match procedure {
-                            ProcedureCall::Invoke { procedure, output_arguments, variable_arguments, query_arguments } => {
+                            ProcedureCall::Invoke { procedure, output_arguments, variable_arguments, expression_arguments } => {
                                 call.state = ffi::CallState::Resolved;
                                 call.id = procedure.id;
                                 call.version = procedure.version;
                                 call.output_arguments = output_arguments;
-                                call.query_arguments = query_arguments.into_iter().map(|argument| ffi::QueryArgument {
+                                call.expression_arguments = expression_arguments.into_iter().map(|argument| ffi::ExpressionArgument {
                                     index: argument.index,
                                     sql: argument.sql,
                                     input_count: argument.input_count,
+                                    is_query: argument.is_query,
+                                    offset: argument.offset,
                                 }).collect();
                                 call.variable_arguments = variable_arguments.into_iter().map(|argument| ffi::VariableArgument {
                                     index: argument.index,

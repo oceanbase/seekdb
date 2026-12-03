@@ -637,7 +637,7 @@ fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use(
 }
 
 #[test]
-fn positional_call_subquery_reads_the_current_local() {
+fn call_sql_expression_reads_the_current_local() {
     use crate::compiler::{
         CommandKind, ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter,
         ProcedureVersion, compile_routine,
@@ -651,15 +651,21 @@ fn positional_call_subquery_reads_the_current_local() {
         parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty }],
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
-    for (operand, rewritten) in [
+    for (operand, prepared, local_count, is_query) in [
         (
             "(SELECT s.amount FROM figures s WHERE s.id=local_key)",
-            "(SELECT s.amount FROM figures s WHERE s.id=:0)",
+            "SELECT (SELECT s.amount FROM figures s WHERE s.id=:0) AS 'subquery'",
+            1,
+            true,
         ),
         (
             "CASE WHEN local_key=2 THEN CONCAT('x', (SELECT s.amount FROM figures s WHERE s.id=local_key)) ELSE 'y' END",
-            "CASE WHEN :0=2 THEN CONCAT('x', (SELECT s.amount FROM figures s WHERE s.id=:0)) ELSE 'y' END",
+            "SELECT CASE WHEN :0=2 THEN CONCAT('x', (SELECT s.amount FROM figures s WHERE s.id=:0)) ELSE 'y' END AS 'subquery'",
+            2,
+            true,
         ),
+        ("local_key+@session+local_key", "?+@session+?", 2, false),
+        ("input=>CONCAT(local_key,@session)", "CONCAT(?,@session)", 1, false),
     ] {
         let source = format!("BEGIN
             DECLARE local_key BIGINT DEFAULT 9;
@@ -669,11 +675,12 @@ fn positional_call_subquery_reads_the_current_local() {
         let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::Routine,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
         let body = compile_routine(parsed.root(), source.as_bytes(), &[], None, options).unwrap().unwrap();
-        let CommandKind::Call(ProcedureCall::Invoke { query_arguments, .. }) = &body.sql_commands[0].kind else {
+        let CommandKind::Call(ProcedureCall::Invoke { expression_arguments, .. }) = &body.sql_commands[0].kind else {
             panic!("expected a bound CALL");
         };
-        assert_eq!(query_arguments.len(), 1);
-        assert_eq!(query_arguments[0].sql, format!("SELECT {rewritten} AS 'subquery'").as_bytes());
+        assert_eq!(expression_arguments.len(), 1);
+        assert_eq!(expression_arguments[0].sql, prepared.as_bytes());
+        assert_eq!(expression_arguments[0].is_query, is_query);
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
         assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
@@ -681,8 +688,8 @@ fn positional_call_subquery_reads_the_current_local() {
             panic!("expected a host request");
         };
         assert!(request.ordered);
-        assert_eq!(query_arguments[0].input_count, rewritten.matches(":0").count());
-        for binding in 1..=query_arguments[0].input_count {
+        assert_eq!(expression_arguments[0].input_count, local_count);
+        for binding in 1..=expression_arguments[0].input_count {
             assert_eq!(runtime.evaluate_call_argument(request.id, binding, Default::default()), Ok(Ok(Value::Signed(2))));
         }
     }
