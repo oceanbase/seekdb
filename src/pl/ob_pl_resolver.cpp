@@ -8911,6 +8911,41 @@ int ObPLResolver::resolve_routine_decl(const peg::Node *parse_tree,
   return ret;
 }
 
+int ObPLResolver::compile_trigger_row_body(const peg::Node &body, const ObString &source,
+                                           ObPLFunctionAST &routine_ast, TgTimingEvent event,
+                                           bool writable_new, ObString &route_sql)
+{
+  int ret = OB_SUCCESS;
+  if (routine_ast.get_arg_count() != 2) {
+    return ret;
+  }
+  const auto &symbols = routine_ast.get_symbol_table();
+  const auto *old_arg = symbols.get_symbol(0);
+  const auto *new_arg = symbols.get_symbol(1);
+  if (old_arg == nullptr || new_arg == nullptr
+      || 0 != old_arg->get_name().case_compare("OLD") || 0 != new_arg->get_name().case_compare("NEW")
+      || !old_arg->get_type().is_record_type() || !new_arg->get_type().is_record_type()) {
+    return ret;
+  }
+
+  const auto &ns = current_block_->get_namespace();
+  const ObUserDefinedType *old_row = nullptr;
+  const ObUserDefinedType *new_row = nullptr;
+  OZ (ns.get_user_type(old_arg->get_type().get_user_type_id(), old_row));
+  OZ (ns.get_user_type(new_arg->get_type().get_user_type_id(), new_row));
+  if (OB_SUCC(ret) && old_row != nullptr && old_row->is_record_type()
+      && new_row != nullptr && new_row->is_record_type()) {
+    const bool has_old = event != TG_BEFORE_INSERT && event != TG_AFTER_INSERT;
+    const bool has_new = event != TG_BEFORE_DELETE && event != TG_AFTER_DELETE;
+    NativeSqlPrepareContext context{resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
+                                    resolve_ctx_.params_.pl_sql_runtime_, routine_ast, source};
+    OZ (compile_trigger_body(body, context, has_old ? static_cast<const ObRecordType *>(old_row) : nullptr,
+                             has_new ? static_cast<const ObRecordType *>(new_row) : nullptr,
+                             writable_new, route_sql));
+  }
+  return ret;
+}
+
 int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
                                         const ObPLRoutineInfo &routine_info,
                                         ObPLFunctionAST &routine_ast,
@@ -8952,30 +8987,13 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
       }
     }
     if (OB_SUCC(ret) && route_sql != nullptr && resolve_ctx_.session_info_.is_for_trigger_package()
-        && routine_ast.get_arg_count() == 2
         && (0 == routine_ast.get_name().case_compare("before_row")
             || 0 == routine_ast.get_name().case_compare("after_row"))) {
-      const auto &symbols = routine_ast.get_symbol_table();
-      const auto *old_arg = symbols.get_symbol(0);
-      const auto *new_arg = symbols.get_symbol(1);
-      if (old_arg != nullptr && new_arg != nullptr
-          && old_arg->get_type().is_record_type() && new_arg->get_type().is_record_type()) {
-        const auto &ns = resolver.current_block_->get_namespace();
-        const ObUserDefinedType *old_row = nullptr;
-        const ObUserDefinedType *new_row = nullptr;
-        OZ (ns.get_user_type(old_arg->get_type().get_user_type_id(), old_row));
-        OZ (ns.get_user_type(new_arg->get_type().get_user_type_id(), new_row));
-        if (OB_SUCC(ret) && old_row != nullptr && old_row->is_record_type()
-            && new_row != nullptr && new_row->is_record_type()) {
-          NativeSqlPrepareContext context{resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
-                                          resolve_ctx_.params_.pl_sql_runtime_, routine_ast, source_};
-          OZ (compile_trigger_body(*routine_block, context, *static_cast<const ObRecordType *>(old_row),
-                                   *static_cast<const ObRecordType *>(new_row),
-                                   0 == routine_ast.get_name().case_compare("before_row"), *route_sql));
-          if (routine_ast.has_native_trigger()) {
-            LOG_TRACE("compiled trigger PL body in Rust", "routine", routine_ast.get_name(), K(ret));
-          }
-        }
+      // CREATE TRIGGER has already validated OLD and NEW against the firing event.
+      OZ (resolver.compile_trigger_row_body(*routine_block, source_, routine_ast, TG_TIMING_EVENT_INVALID,
+                                           0 == routine_ast.get_name().case_compare("before_row"), *route_sql));
+      if (routine_ast.has_native_trigger()) {
+        LOG_TRACE("compiled trigger PL body in Rust", "routine", routine_ast.get_name(), K(ret));
       }
     }
     if (OB_SUCC(ret) && !routine_ast.has_native_trigger()) {

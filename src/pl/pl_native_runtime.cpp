@@ -1901,14 +1901,17 @@ static int compile_anonymous_body(const ParsedSql &syntax, const NativeSqlPrepar
 }
 
 int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
-                         const ObRecordType &old_row, const ObRecordType &new_row,
+                         const ObRecordType *old_row, const ObRecordType *new_row,
                          bool writable_new, ObString &route_sql)
 {
   int ret = OB_SUCCESS;
   std::vector<runtime::TriggerField> declarations;
   std::vector<NativeRowField> fields;
-  const ObRecordType *rows[]{&old_row, &new_row};
+  const ObRecordType *rows[]{old_row, new_row};
   for (int64_t row = 0; row < 2; ++row) {
+    if (rows[row] == nullptr) {
+      continue;
+    }
     const auto &record = *rows[row];
     for (int64_t member = 0; member < record.get_record_member_count(); ++member) {
       const auto *name = record.get_record_member_name(member);
@@ -1949,6 +1952,9 @@ int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &conte
       CK (OB_NOT_NULL(native));
       OX (context.ast_.set_native_trigger(native));
       OX (context.ast_.set_is_all_sql_stmt(false));
+      if (compilation->has_signal && !context.ast_.is_reads_sql_data() && !context.ast_.is_modifies_sql_data()) {
+        context.ast_.set_contains_sql();
+      }
     }
   }
   return ret;

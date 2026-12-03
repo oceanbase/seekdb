@@ -256,6 +256,10 @@ public:
   int resolve_root(const sql::ParsedSql &syntax, ObPLFunctionAST &func_ast);
   int resolve_root(const peg::Node *parse_tree, ObPLFunctionAST &func_ast);
 
+  int compile_trigger_row_body(const peg::Node &body, const common::ObString &source,
+                               ObPLFunctionAST &routine_ast, TgTimingEvent event,
+                               bool writable_new, common::ObString &route_sql);
+
   int init(ObPLPackageAST &package_ast);
   int resolve(const sql::ParsedSql &syntax, ObPLPackageAST &package_ast);
   int resolve(const peg::Node *parse_tree, ObPLPackageAST &package_ast);

@@ -233,7 +233,7 @@ bool native_division_by_zero_is_error(const sql::ObSQLSessionInfo &session);
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const sql::ParsedSql &syntax,
                          const NativeSqlPrepareContext &context, std::optional<runtime::BodyCompilation> &result);
 int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &context,
-                         const ObRecordType &old_row, const ObRecordType &new_row,
+                         const ObRecordType *old_row, const ObRecordType *new_row,
                          bool writable_new, common::ObString &route_sql);
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,

@@ -186,6 +186,8 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
       }
     }
   }
+  const auto trigger_event = routine_info_.get_tg_timing_event();
+  const bool is_trigger = session_info_.is_for_trigger_package() && trigger_event != TG_TIMING_EVENT_INVALID;
   //Parser
   sql::ParsedSql syntax;
   if (OB_SUCC(ret)) {
@@ -200,7 +202,7 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
   if (OB_SUCC(ret)) {
     if (OB_ISNULL(syntax.statement())) {
       ret = OB_ERR_UNEXPECTED;
-    } else {
+    } else if (!is_trigger) {
       std::optional<runtime::BodyCompilation> compilation;
       NativeSqlPrepareContext context{inner_allocator_, session_info_, schema_guard_,
                                       pl_sql_runtime_, func_ast, syntax.source()};
@@ -243,7 +245,18 @@ int ObPLRouter::simple_resolve(ObPLFunctionAST &func_ast, ObString &route_sql, b
                           NULL,
                           routine_info_.get_tg_timing_event());
     OZ (resolver.init(func_ast));
-    OZ (resolver.resolve(syntax, func_ast));
+    if (OB_SUCC(ret) && is_trigger) {
+      const bool writable_new = trigger_event == TG_BEFORE_INSERT || trigger_event == TG_BEFORE_UPDATE;
+      OZ (resolver.compile_trigger_row_body(*syntax.statement(), syntax.source(), func_ast,
+                                           trigger_event, writable_new, route_sql));
+      native_body = func_ast.has_native_trigger();
+      if (native_body) {
+        LOG_TRACE("validated trigger PL body in Rust", "routine", routine_info_.get_routine_name(), K(ret));
+      }
+    }
+    if (OB_SUCC(ret) && !native_body) {
+      OZ (resolver.resolve(syntax, func_ast));
+    }
   }
   if (OB_SUCC(ret) && func_ast.is_function() && !func_ast.has_return()) {
     ret = OB_ERR_NO_RETURN_IN_FUNCTION;

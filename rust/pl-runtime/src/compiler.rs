@@ -4217,7 +4217,7 @@ fn compile_body(
     let Some(statement) = Statement::decode(root, 0) else {
         return Ok(None);
     };
-    if return_type.is_none()
+    if trigger.is_none() && return_type.is_none()
         && matches!(&statement, Statement::Block { label: None, block }
         if block.declarations.is_empty() && block.statements.is_empty())
     {
