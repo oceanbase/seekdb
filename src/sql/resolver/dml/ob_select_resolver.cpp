@@ -2145,6 +2145,9 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Exp: return {T_FUN_SYS_EXP, N_EXP};
     case Kind::Log2: return {T_FUN_SYS_LOG_TWO, N_LOG2};
     case Kind::Log10: return {T_FUN_SYS_LOG_TEN, N_LOG10};
+    case Kind::Sin: return {T_FUN_SYS_SIN, N_SIN};
+    case Kind::Cos: return {T_FUN_SYS_COS, N_COS};
+    case Kind::Tan: return {T_FUN_SYS_TAN, N_TAN};
     case Kind::Round: return {T_FUN_SYS_ROUND, N_ROUND};
     case Kind::Truncate: return {T_FUN_SYS_TRUNCATE, N_TRUNCATE};
     case Kind::Power: return {T_OP_POW, N_POW};

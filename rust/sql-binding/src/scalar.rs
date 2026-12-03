@@ -602,9 +602,11 @@ impl<'sql> OperandInput<'sql> {
                                 ceil_floor_type(&values[0])
                             }
                             UnaryNumericFunction::Sqrt | UnaryNumericFunction::Exp
-                            | UnaryNumericFunction::Log2 | UnaryNumericFunction::Log10 => {
+                            | UnaryNumericFunction::Log2 | UnaryNumericFunction::Log10
+                            | UnaryNumericFunction::Sin | UnaryNumericFunction::Cos | UnaryNumericFunction::Tan => {
                                 let input = &values[0];
-                                let nullable = *function == UnaryNumericFunction::Exp
+                                let nullable = matches!(function, UnaryNumericFunction::Exp | UnaryNumericFunction::Sin
+                                    | UnaryNumericFunction::Cos | UnaryNumericFunction::Tan)
                                     || input.scalar_type().is_none_or(|ty| ty.nullable);
                                 (input.value_width() == 1).then(|| double_result_type(nullable))
                             }

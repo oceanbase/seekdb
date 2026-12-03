@@ -45,6 +45,9 @@ pub enum UnaryNumericFunction {
     Exp,
     Log2,
     Log10,
+    Sin,
+    Cos,
+    Tan,
 }
 
 #[derive(Clone, Copy)]
@@ -501,6 +504,12 @@ impl Node {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Log2)
         } else if name.eq_ignore_ascii_case("log10") && arguments.len() == 1 {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Log10)
+        } else if name.eq_ignore_ascii_case("sin") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Sin)
+        } else if name.eq_ignore_ascii_case("cos") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Cos)
+        } else if name.eq_ignore_ascii_case("tan") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Tan)
         } else if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
             ScalarFunction::Round
         } else if name.eq_ignore_ascii_case("truncate") && arguments.len() == 2 {

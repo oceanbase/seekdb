@@ -258,6 +258,9 @@ mod ffi {
         Exp,
         Log2,
         Log10,
+        Sin,
+        Cos,
+        Tan,
         Round,
         Truncate,
         Power,
@@ -3472,6 +3475,9 @@ impl EncodedExpressions {
                             UnaryNumericFunction::Exp => ffi::OperationKind::Exp,
                             UnaryNumericFunction::Log2 => ffi::OperationKind::Log2,
                             UnaryNumericFunction::Log10 => ffi::OperationKind::Log10,
+                            UnaryNumericFunction::Sin => ffi::OperationKind::Sin,
+                            UnaryNumericFunction::Cos => ffi::OperationKind::Cos,
+                            UnaryNumericFunction::Tan => ffi::OperationKind::Tan,
                         };
                         (kind, name, operands)
                     }
