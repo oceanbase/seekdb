@@ -6986,6 +6986,10 @@ int ObDMLResolver::inner_resolve_hints(rust::Slice<const peg::Node> nodes,
   global_hint.reset();
   hints.reset();
   qb_name.reset();
+  const auto bound_name = binding::bind_query_block_name(nodes, OB_MAX_QB_NAME_LENGTH);
+  if (!bound_name.empty()) {
+    OZ(ob_write_string(*allocator_, syntax_text(bound_name), qb_name));
+  }
   {
     ObGlobalHint embeded_global_hint;
     ObSEArray<ObHint*, 8> embedded_hints;
@@ -6993,20 +6997,12 @@ int ObDMLResolver::inner_resolve_hints(rust::Slice<const peg::Node> nodes,
     bool reset_outline_hints = false;
     bool resolved_hint = false;
     ObSEArray<ObHint*, 2> cur_hints;
-    bool qb_name_conflict = false;
     for (size_t i = 0; OB_SUCC(ret) && i < nodes.size(); i++) {
       const peg::Node &hint_node = nodes[i];
       resolved_hint = false;
       cur_hints.reuse();
       if (peg::NodeKind::QbName == hint_node.kind()) {
-        ObString tmp_qb_name;
-        if (OB_FAIL(resolve_qb_name_node(&peg::hint_query_block(hint_node), tmp_qb_name))) {
-        } else if (OB_UNLIKELY(qb_name_conflict || (!qb_name.empty() && !tmp_qb_name.empty()))) {
-          qb_name_conflict = true;
-          qb_name.reset();
-        } else if (!tmp_qb_name.empty()) {
-          qb_name = tmp_qb_name;
-        }
+        // The query block name is bound before processing optimizer hints.
       } else if (filter_embedded_hint || get_outline_data) {
         /* has valid outline data already, do not resolve hint except qb_name hint */
       } else if (peg::NodeKind::BeginOutline == hint_node.kind()) {

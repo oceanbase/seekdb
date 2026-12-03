@@ -15,6 +15,37 @@
 use sql_parser::{Node, NodeKind};
 
 #[derive(Default)]
+pub(crate) struct QueryHints {
+    pub(crate) name: Vec<u8>,
+    pub(crate) timeouts: Vec<i64>,
+}
+
+pub(crate) fn query_block_name(hints: &[Node], maximum_length: usize) -> &[u8] {
+    let mut names = hints.iter()
+        .filter(|hint| hint.kind() == NodeKind::QbName)
+        .map(|hint| sql_parser::query::hint_query_block(hint).as_text())
+        .filter(|name| !name.is_empty() && name.len() <= maximum_length);
+    match (names.next(), names.next()) {
+        (Some(name), None) => name,
+        _ => &[],
+    }
+}
+
+pub(crate) fn bind_query_hints(hints: &[Node], maximum_length: usize) -> Option<QueryHints> {
+    let mut timeouts = Vec::new();
+    for hint in hints {
+        match hint.kind() {
+            NodeKind::QbName => {}
+            NodeKind::QueryTimeout => timeouts.push(
+                sql_parser::expression::integer_literal_value(sql_parser::query::hint_timeout(hint)) as i64,
+            ),
+            _ => return None,
+        }
+    }
+    Some(QueryHints { name: query_block_name(hints, maximum_length).to_vec(), timeouts })
+}
+
+#[derive(Default)]
 pub struct SelectOptions {
     pub distinct: bool,
     pub straight_join: bool,

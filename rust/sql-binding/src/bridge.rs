@@ -505,6 +505,8 @@ mod ffi {
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
+        query_block_name: Vec<u8>,
+        query_timeouts: Vec<i64>,
         set_values_name: Vec<u8>,
         set_values_id: i64,
     }
@@ -797,6 +799,7 @@ mod ffi {
         safe_updates: bool,
         allow_union_values: bool,
         initial_subquery_id: i64,
+        max_query_block_name_len: usize,
         values_source_max_columns: usize,
         allow_into: bool,
         allow_found_rows: bool,
@@ -1044,6 +1047,7 @@ mod ffi {
         ) -> Vec<FileOutputBinding>;
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
+        unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
         unsafe fn bind_json_table_columns<'sql>(table: &'sql Node) -> Vec<JsonTableColumnBinding<'sql>>;
@@ -1872,6 +1876,7 @@ unsafe fn bind_statement(
             lowercase_table_names: modes.lowercase_table_names,
             allow_union_values: modes.allow_union_values,
             generated_source_sequence: Some(&generated_source_sequence),
+            max_query_block_name_len: modes.max_query_block_name_len,
             values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
             allow_into: modes.allow_into,
@@ -1966,6 +1971,10 @@ fn bind_query_options(syntax: &[sql_parser::Node], allow_found_rows: bool) -> ff
     ffi::SelectOptionsResult { status, options: encode_select_options(options) }
 }
 
+fn bind_query_block_name(hints: &[sql_parser::Node], maximum_length: usize) -> &[u8] {
+    crate::options::query_block_name(hints, maximum_length)
+}
+
 fn empty_binding() -> ffi::StatementBinding {
     use ffi::BindStatus;
     ffi::StatementBinding {
@@ -2003,6 +2012,8 @@ fn empty_binding() -> ffi::StatementBinding {
         common_tables: Vec::new(),
         set_branches: Vec::new(),
         values_count: 0,
+        query_block_name: Vec::new(),
+        query_timeouts: Vec::new(),
         set_values_name: Vec::new(),
         set_values_id: 0,
     }
@@ -2169,6 +2180,8 @@ fn encode_with_insert_update(
     let (relations, projection, filter) = match statement {
         BoundStatement::Query(query) => {
             result.select_options = encode_select_options(query.options);
+            result.query_block_name = query.hints.name;
+            result.query_timeouts = query.hints.timeouts;
             result.query_lock = encode_query_lock(query.lock);
             result.output_target.extend(query.output_target.map(encode_output_target));
             if let Some(set) = query.set {

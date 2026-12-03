@@ -1176,6 +1176,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       !params.is_prepare_stage_ && !params.is_dynamic_sql_ && params.secondary_namespace_ == nullptr
           && !params.is_from_create_table_ && !params.is_from_create_view_,
       params.query_ctx_ == nullptr ? 0 : params.query_ctx_->subquery_count_,
+      static_cast<size_t>(OB_MAX_QB_NAME_LENGTH),
       binding_root(params) != nullptr && binding_root(params)->kind() != peg::NodeKind::Insert
           ? static_cast<size_t>(common::OB_USER_ROW_MAX_COLUMNS_COUNT) : 0,
       binding_root(params) == &syntax, allow_found_rows,
@@ -3437,11 +3438,14 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   select_stmt->assign_all();
   const bool grouped = result.has_aggregate || !result.grouping.empty();
   const bool strict_group = grouped && is_only_full_group_by_on(session_info_->get_sql_mode());
+  const bool has_bound_hints = !result.query_block_name.empty() || !result.query_timeouts.empty();
   if (strict_group) {
     OZ(standard_group_checker_.init(select_stmt, session_info_, params_.schema_checker_));
   }
   if (result.set_operator == peg::SetOperator::None) {
-    OZ(resolve_hints({}));
+    if (!has_bound_hints) {
+      OZ(resolve_hints({}));
+    }
   } else {
     OZ(set_stmt_set_type(select_stmt, result.set_operator));
     OZ(lower_bound_output_target(result));
@@ -3456,6 +3460,21 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     return ret;
   }
   OZ(apply_select_options(result.select_options));
+  if (OB_SUCC(ret) && has_bound_hints) {
+    auto &query_hint = select_stmt->get_query_ctx()->get_query_hint_for_update();
+    if (!query_hint.has_outline_data() && !query_hint.has_user_def_outline()) {
+      ObGlobalHint global;
+      for (const auto timeout : result.query_timeouts) {
+        global.merge_query_timeout_hint(timeout);
+      }
+      OZ(query_hint.get_global_hint().merge_global_hint(global));
+    }
+    ObString name;
+    if (!result.query_block_name.empty()) {
+      OZ(ob_write_string(*allocator_, syntax_text(result.query_block_name), name));
+    }
+    OZ(query_hint.set_stmt_id_map_info(*select_stmt, name));
+  }
   BoundExpressions expressions{catalog, *select_stmt, params_, result, *this, {}, outer, {}, ctes};
   OZ(lower_bound_sources(expressions, insert_source));
   OZ(expressions.predicates(result.filter, select_stmt->get_condition_exprs()));

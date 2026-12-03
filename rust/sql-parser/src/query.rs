@@ -392,6 +392,7 @@ impl<'a> Query<'a> {
                     | Kind::WithClause
                     | Kind::QueryLock
                     | Kind::NamedWindows
+                    | Kind::Hints
                     | Kind::Union
                     | Kind::UnionAll
                     | Kind::Intersect
@@ -410,6 +411,10 @@ impl<'a> Query<'a> {
 
     pub fn options(self) -> &'a [Node] {
         query_options(self.0)
+    }
+
+    pub fn hints(self) -> &'a [Node] {
+        query_hints(self.0)
     }
 
     pub fn named_windows(self) -> &'a [Node] {
@@ -1097,7 +1102,7 @@ fn query_block(hint: &Node) -> Option<&Node> {
 pub(crate) fn hint_has_query_block(hint: &Node) -> bool {
     query_block(hint).is_some()
 }
-pub(crate) fn hint_query_block(hint: &Node) -> &Node {
+pub fn hint_query_block(hint: &Node) -> &Node {
     query_block(hint).unwrap()
 }
 pub(crate) fn hint_tables(hint: &Node) -> &[Node] {
@@ -1219,7 +1224,7 @@ pub(crate) fn hint_dop_degree(hint: &Node) -> &Node {
 pub(crate) fn hint_allocation_targets(hint: &Node) -> &[Node] {
     &hint.children
 }
-pub(crate) fn hint_timeout(hint: &Node) -> &Node {
+pub fn hint_timeout(hint: &Node) -> &Node {
     &hint.children[0]
 }
 pub(crate) fn hint_frozen_version(hint: &Node) -> &Node {

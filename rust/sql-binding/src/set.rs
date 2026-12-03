@@ -233,6 +233,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     };
     Ok(Some(BoundQuery {
         options: SelectOptions::default(),
+        hints: crate::options::QueryHints::default(),
         lock: None,
         output_target: None,
         named_window_columns: Vec::new(),

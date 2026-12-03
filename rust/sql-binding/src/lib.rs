@@ -114,6 +114,7 @@ pub struct QueryContext<'a> {
     pub allow_union_values: bool,
     pub values_source_max_columns: usize,
     pub generated_source_sequence: Option<&'a Cell<i64>>,
+    pub max_query_block_name_len: usize,
     pub allow_inserted_values: bool,
     pub allow_into: bool,
     pub allow_found_rows: bool,
@@ -147,6 +148,7 @@ impl Default for QueryContext<'_> {
             allow_union_values: true,
             values_source_max_columns: 4096,
             generated_source_sequence: None,
+            max_query_block_name_len: 20,
             allow_inserted_values: false,
             allow_into: true,
             allow_found_rows: true,
@@ -187,6 +189,7 @@ pub struct BoundWriteFrom<'sql> {
 
 pub struct BoundQuery<'sql> {
     pub options: SelectOptions,
+    pub(crate) hints: options::QueryHints,
     pub lock: Option<QueryLock>,
     pub output_target: Option<OutputTarget<'sql>>,
     pub projection: Vec<OutputColumn<'sql>>,
@@ -540,12 +543,22 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries, view,
     };
     if let Some(set) = query.set_query() {
+        if !query.hints().is_empty() {
+            return Ok(None);
+        }
         return set::bind_set(query, set, query_scope, context, catalog).map(|result| {
             result.map(|mut bound| {
                 bound.output_target = output_target;
                 bound
             })
         });
+    }
+    let Some(hints) = options::bind_query_hints(query.hints(), context.max_query_block_name_len) else {
+        return Ok(None);
+    };
+    if !hints.timeouts.is_empty() {
+        // The host can emit timeout warnings before reporting a binding error.
+        deferred_child_checks.set(true);
     }
     let allow_found_rows = context.allow_found_rows;
     let context = QueryContext { allow_found_rows: false, ..context };
@@ -807,6 +820,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     Ok(Some(BoundQuery {
         options,
+        hints,
         lock: lock::bind_query_lock(query),
         output_target,
         projection,

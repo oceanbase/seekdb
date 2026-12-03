@@ -25,6 +25,23 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn query_hints_preserve_name_conflicts_and_timeout_order() {
+    let bind = |sql| {
+        let parsed = parse_query(sql);
+        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+            .unwrap().map(|query| query.hints)
+    };
+    let query = bind(
+        b"SELECT /*+ QB_NAME(abcdefghijklmnopqrstuvwxyz) QUERY_TIMEOUT(400000) QB_NAME(q) QUERY_TIMEOUT(200000) */ 1",
+    ).unwrap();
+    assert_eq!(query.name, b"Q");
+    assert_eq!(query.timeouts, [400000, 200000]);
+    let query = bind(b"SELECT /*+ QB_NAME(q) QB_NAME(q) */ 1").unwrap();
+    assert!(query.name.is_empty());
+    assert!(bind(b"SELECT /*+ QB_NAME(q) FULL(tab) */ 1 FROM tab").is_none());
+}
+
+#[test]
 fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     let statement = parse_query(
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CAST(@field AS DECIMAL(0)), s=CAST(@field AS CHAR(1))",
