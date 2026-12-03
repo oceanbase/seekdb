@@ -54,7 +54,13 @@ use sql_scalar::{
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[SqlType], bool) -> Option<SqlType> + 'a;
+type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[SqlType], bool) -> Option<SqlArgumentType> + 'a;
+
+pub enum SqlArgumentType {
+    Scalar(SqlType),
+    /// A SQL value that can go directly from evaluation to CALL conversion.
+    HostOnly,
+}
 
 #[derive(Clone, Copy)]
 pub struct CompileOptions<'a> {
@@ -4323,7 +4329,7 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn sql_expression_argument_type(&self, expression: &PlSqlExpression<'a>) -> Result<SqlType, CompileError> {
+    fn sql_expression_argument_type(&self, expression: &PlSqlExpression<'a>) -> Result<SqlArgumentType, CompileError> {
         let rewritten = self.rewrite_sql_expression(expression)?;
         let inputs = rewritten.bindings.iter().map(|reference| {
             self.sql_input_binding(reference.node).map(|binding| binding.ty)
@@ -4353,7 +4359,9 @@ impl<'a> Binder<'a> {
                 return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             if let CallOperand::SqlExpression(expression) = &argument.operand {
-                let ty = self.sql_expression_argument_type(expression)?;
+                let SqlArgumentType::Scalar(ty) = self.sql_expression_argument_type(expression)? else {
+                    return Err(CompileError::Unsupported);
+                };
                 return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             let ty = actual_types(index).ok_or(CompileError::Unsupported)?;

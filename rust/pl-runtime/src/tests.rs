@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::compiler::{CompileOptions, ParameterDefault};
+use crate::compiler::{CompileOptions, ParameterDefault, SqlArgumentType};
 use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, OverflowPolicy};
 
 const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
@@ -887,7 +887,13 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
             name: name.to_vec(), mode, ty: ProcedureParameterType::Scalar(ty), default_argument,
         }).collect(),
     };
-    let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
+    let options = CompileOptions {
+        procedure_lookup: &lookup,
+        sql_argument_type: &|sql, _, _| {
+            sql.starts_with(b"REPEAT(").then_some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
     let parameters = [
         Parameter { name: b"delta", ty, output: false },
         Parameter { name: b"answer", ty, output: true },
@@ -895,6 +901,7 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
     for (source, query) in [
         ("CALL fill(answer=>answer,value_in=>@value+delta)", false),
         ("CALL fill((SELECT delta),answer)", true),
+        ("CALL fill(REPEAT(@value,delta),answer)", false),
     ] {
         let bytes = source.as_bytes();
         let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
@@ -941,7 +948,13 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
         sql_argument_type: &|sql, inputs, is_query| {
             assert_eq!(inputs, &[integer]);
             assert_eq!(sql.starts_with(b"SELECT "), is_query);
-            Some(if is_query || sql.starts_with(b"REPEAT(") { text } else { integer })
+            Some(if sql.starts_with(b"REPEAT(@value,") {
+                SqlArgumentType::HostOnly
+            } else {
+                SqlArgumentType::Scalar(
+                    if is_query || sql.starts_with(b"REPEAT(") { text } else { integer }
+                )
+            })
         },
         package_scope: Some(PackageScope {
             name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| true,
@@ -950,14 +963,20 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
     };
     let parameters = [Parameter { name: b"delta", ty: integer, output: false }];
     for (source, expected) in [
-        ("CALL choose(@value+delta)", 1),
-        ("CALL choose((SELECT delta))", 2),
-        ("CALL choose(REPEAT('a',delta))", 2),
+        ("CALL choose(@value+delta)", Some(1)),
+        ("CALL choose((SELECT delta))", Some(2)),
+        ("CALL choose(REPEAT('a',delta))", Some(2)),
+        ("CALL choose(REPEAT(@value,delta))", None),
     ] {
         let bytes = source.as_bytes();
         let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
             .unwrap();
-        let body = compile_routine(syntax.root(), bytes, &parameters, None, options).unwrap().unwrap();
+        let body = compile_routine(syntax.root(), bytes, &parameters, None, options).unwrap();
+        let Some(expected) = expected else {
+            assert!(body.is_none(), "a host-only SQL type cannot rank overloads");
+            continue;
+        };
+        let body = body.unwrap();
         let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
         assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
             procedure: ProcedureTarget::PackageMember { slot }, expression_arguments, ..

@@ -1889,21 +1889,21 @@ static std::vector<NativeBinding> make_native_bindings(rust::Slice<const runtime
   return bindings;
 }
 
-runtime::RoutineType runtime::sql_argument_type(const NativeSqlPrepareContext &context,
-                                                rust::Slice<const std::uint8_t> sql,
-                                                rust::Slice<const RoutineType> inputs, bool is_query) noexcept
+runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContext &context,
+                                                    rust::Slice<const std::uint8_t> sql,
+                                                    rust::Slice<const RoutineType> inputs, bool is_query) noexcept
 {
   const RoutineType absent{RoutineTypeKind::Absent, 0, 0, 0, 0, ScalarKind::Null};
   if (is_query) {
     // A CALL subquery is exposed to PL as text regardless of its projection type.
     ObRawExprResType result;
     if (scalar_query_result_type(context.session_, nullptr, result) != OB_SUCCESS) {
-      return absent;
+      return {absent, false};
     }
     ObDataType type;
     type.set_meta_type(result.get_obj_meta());
     type.set_length(0);
-    return to_routine_type(type);
+    return {to_routine_type(type), false};
   }
 
   ObArenaAllocator allocator("PLCallExprType");
@@ -1921,12 +1921,16 @@ runtime::RoutineType runtime::sql_argument_type(const NativeSqlPrepareContext &c
       || ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
       || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS
       || type.get_meta_type().is_decimal_int()) {
-    return absent;
+    return {absent, false};
+  }
+  if (match_type == ObLongTextType) {
+    // A uniquely bound CALL forwards the SQL value to the host parameter converter.
+    return {absent, true};
   }
   auto meta = type.get_meta_type();
   meta.set_type(match_type);
   type.set_meta_type(meta);
-  return to_routine_type(type);
+  return {to_routine_type(type), false};
 }
 
 static int prepare_bound_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
