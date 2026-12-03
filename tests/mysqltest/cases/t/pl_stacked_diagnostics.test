@@ -96,3 +96,26 @@ SELECT @warning_count, @warning_number, @warning_message;
 DROP PROCEDURE current_from_signal;
 DROP PROCEDURE current_from_warning;
 --enable_query_log
+--disable_query_log
+DELIMITER //;
+CREATE PROCEDURE inactive_stacked(IN run_stmt INT, OUT answer INT)
+BEGIN
+  IF run_stmt THEN GET STACKED DIAGNOSTICS @stacked_seen = NUMBER; END IF;
+  SET answer = 2;
+END//
+DELIMITER ;//
+--enable_query_log
+SET @answer = 41, @stacked_seen = 51;
+--disable_warnings
+CALL inactive_stacked(0,@answer);
+--enable_warnings
+--replace_column 3 <message>
+SHOW WARNINGS;
+SELECT @answer, @stacked_seen;
+SET @answer = 41;
+--error 3004
+CALL inactive_stacked(1,@answer);
+SELECT @answer, @stacked_seen;
+--disable_query_log
+DROP PROCEDURE inactive_stacked;
+--enable_query_log

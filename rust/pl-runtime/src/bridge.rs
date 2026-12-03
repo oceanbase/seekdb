@@ -64,6 +64,7 @@ mod ffi {
         div_precision_increment: i64,
         invalid_signal_item_code: i32,
         inactive_resignal: ConditionSpec,
+        inactive_stacked_diagnostics: ConditionSpec,
         connection_collation: ScalarKind,
         pad_char_to_full_length: bool,
         truncate_fractional_seconds: bool,
@@ -1519,14 +1520,20 @@ fn compile_body(
         }
     };
     let record_types_compatible = |source, target| ffi::record_types_compatible(context, source, target);
-    let inactive_resignal = || condition(options.inactive_resignal.clone());
+    let deferred_condition = |error| {
+        use crate::compiler::DeferredStatementError::*;
+        condition(match error {
+            InactiveResignal => options.inactive_resignal.clone(),
+            InactiveStackedDiagnostics => options.inactive_stacked_diagnostics.clone(),
+        })
+    };
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
         division_by_zero: if options.division_by_zero_is_error { DivisionByZero::Error } else { DivisionByZero::Null },
         div_precision_increment: u8::try_from(options.div_precision_increment).ok(),
         invalid_signal_item_code: options.invalid_signal_item_code,
-        inactive_resignal: &inactive_resignal,
+        deferred_condition: &deferred_condition,
         connection_collation: native_collation(options.connection_collation),
         pad_char_to_full_length: options.pad_char_to_full_length,
         fractional_seconds_mode: if options.truncate_fractional_seconds {

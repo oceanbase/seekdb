@@ -77,7 +77,7 @@ pub struct CompileOptions<'a> {
     pub division_by_zero: DivisionByZero,
     pub div_precision_increment: Option<u8>,
     pub invalid_signal_item_code: i32,
-    pub inactive_resignal: &'a dyn Fn() -> crate::Condition,
+    pub deferred_condition: &'a dyn Fn(DeferredStatementError) -> crate::Condition,
     pub connection_collation: Option<TextCollation>,
     pub pad_char_to_full_length: bool,
     pub fractional_seconds_mode: FractionalSecondsMode,
@@ -96,6 +96,11 @@ pub struct RecordParameter<'a> {
     pub position: usize,
     pub name: &'a [u8],
     pub table_id: u64,
+}
+
+pub enum DeferredStatementError {
+    InactiveResignal,
+    InactiveStackedDiagnostics,
 }
 
 #[derive(Clone, Copy)]
@@ -3071,7 +3076,7 @@ impl<'a> Binder<'a> {
         let inactive_resignal = statement.resignal && self.handler_depth == 0;
         if inactive_resignal && statement.condition.is_none() {
             // Without an explicit condition, the legacy diagnostic precedes SET item binding.
-            self.emit_inactive_resignal();
+            self.emit_deferred_error(DeferredStatementError::InactiveResignal);
             return Ok(());
         }
         let has_attributes = statement.items.iter()
@@ -3117,7 +3122,7 @@ impl<'a> Binder<'a> {
             for value in [errno, text].into_iter().flatten() {
                 self.bind_signal_attribute(value)?;
             }
-            self.emit_inactive_resignal();
+            self.emit_deferred_error(DeferredStatementError::InactiveResignal);
             return Ok(());
         }
         let native_errno = if let Some(node) = errno {
@@ -3159,8 +3164,8 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn emit_inactive_resignal(&mut self) {
-        self.instructions.push(Instruction::Raise((self.options.inactive_resignal)()));
+    fn emit_deferred_error(&mut self, error: DeferredStatementError) {
+        self.instructions.push(Instruction::Raise((self.options.deferred_condition)(error)));
         self.has_deferred_error = true;
     }
 
@@ -5042,10 +5047,16 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_sql(&mut self, statement: &'a Node, targets: &[SqlTarget<'a>]) -> Result<(), CompileError> {
+        let diagnostics = routine_diagnostics_stacked(statement);
+        if diagnostics == Some(true) && self.handler_depth == 0 {
+            // The inactive-handler error precedes resolving the diagnostic targets.
+            self.emit_deferred_error(DeferredStatementError::InactiveStackedDiagnostics);
+            return Ok(());
+        }
         let rewritten = self.rewrite_sql(statement, false)?;
         let (bindings, inputs) = self.sql_inputs(&rewritten)?;
         let (kind, route_position, outputs, destinations) =
-            if let Some(stacked) = routine_diagnostics_stacked(statement) {
+            if let Some(stacked) = diagnostics {
                 // The host reads and writes the same projection of routine slots.
                 let slots: Vec<_> = inputs.iter().map(|binding| binding.slot).collect();
                 let destinations = slots.iter().copied().collect();

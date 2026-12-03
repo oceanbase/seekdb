@@ -24,3 +24,17 @@ CALL current_from_warning();
 SELECT @warning_count, @warning_number, @warning_message;
 @warning_count	@warning_number	@warning_message
 1	1642	current from warning
+SET @answer = 41, @stacked_seen = 51;
+CALL inactive_stacked(0,@answer);
+SHOW WARNINGS;
+Level	Code	Message
+Warning	9800	<message>
+SELECT @answer, @stacked_seen;
+@answer	@stacked_seen
+2	51
+SET @answer = 41;
+CALL inactive_stacked(1,@answer);
+ERROR 0Z002: GET STACKED DIAGNOSTICS when handler not active
+SELECT @answer, @stacked_seen;
+@answer	@stacked_seen
+41	51

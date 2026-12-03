@@ -22,14 +22,14 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     division_by_zero: DivisionByZero::Null,
     div_precision_increment: Some(4),
     invalid_signal_item_code: 0,
-    inactive_resignal: &|| Condition {
-        code: -9702,
-        mysql_errno: 1645,
-        diagnostic_code: None,
-        sqlstate: *b"0K000",
-        message: Box::new([]),
-        severity: Severity::Error,
-        internal: false,
+    deferred_condition: &|error| {
+        use crate::compiler::DeferredStatementError::*;
+        let (code, mysql_errno, sqlstate) = match error {
+            InactiveResignal => (-9702, 1645, *b"0K000"),
+            InactiveStackedDiagnostics => (-5402, 3004, *b"0Z002"),
+        };
+        Condition { code, mysql_errno, sqlstate, diagnostic_code: None,
+            message: Box::new([]), severity: Severity::Error, internal: false }
     },
     connection_collation: Some(sql_scalar::TextCollation::Utf8mb4UnicodeCi),
     pad_char_to_full_length: false,

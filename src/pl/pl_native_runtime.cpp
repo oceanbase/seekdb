@@ -1662,15 +1662,18 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
   if (date_mode_ret != OB_SUCCESS) {
     return date_mode_ret;
   }
-  const int inactive_resignal = OB_ERR_RESIGNAL_WITHOUT_ACTIVE_HANDLER;
+  const auto deferred_condition = [](int code) {
+    return condition(code, runtime::ConditionSeverity::Error, ob_sqlstate(code),
+                     ob_strerror(code), ob_errpkt_errno(code));
+  };
   runtime::BodyOptions options{
       is_strict_mode(mode),
       is_no_unsigned_subtraction(mode),
       native_division_by_zero_is_error(session),
       div_precision_increment,
       OB_ERR_WRONG_VALUE_FOR_VAR,
-      condition(inactive_resignal, runtime::ConditionSeverity::Error, ob_sqlstate(inactive_resignal),
-                ob_strerror(inactive_resignal), ob_errpkt_errno(inactive_resignal)),
+      deferred_condition(OB_ERR_RESIGNAL_WITHOUT_ACTIVE_HANDLER),
+      deferred_condition(OB_ERR_GET_STACKED_DIAGNOSTICS),
       native_text_kind(session.get_local_collation_connection()),
       is_pad_char_to_full_length(mode),
       is_time_truncate_fractional(mode),
