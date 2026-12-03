@@ -485,13 +485,13 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
 fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
-        ProcedureParameter, ProcedureVersion,
+        ProcedureParameter, ProcedureTarget,
     };
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-    let procedure = ProcedureVersion { id: 14, version: 51 };
+    let procedure = ProcedureTarget::Standalone { id: 14, version: 51 };
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
         procedure,
         parameters: [
@@ -539,14 +539,14 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
 fn procedure_call_binds_a_user_variable_to_the_host() {
     use crate::compiler::{
         compile_routine, CommandKind, ProcedureCall, ProcedureLookup, ProcedureMode,
-        ProcedureParameter, ProcedureVersion, VariableArgumentScope,
+        ProcedureParameter, ProcedureTarget, VariableArgumentScope,
     };
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
-        procedure: ProcedureVersion { id: 14, version: 51 },
+        procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
             ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty },
             ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty },
@@ -592,14 +592,14 @@ fn procedure_call_binds_a_user_variable_to_the_host() {
 fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use() {
     use crate::compiler::{
         compile_routine, CommandKind, CompileError, FirstUseError, ProcedureCall, ProcedureLookup,
-        ProcedureMode, ProcedureParameter, ProcedureVersion, VariableArgumentScope,
+        ProcedureMode, ProcedureParameter, ProcedureTarget, VariableArgumentScope,
     };
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
-        procedure: ProcedureVersion { id: 14, version: 51 },
+        procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
             ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty },
             ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty },
@@ -642,14 +642,14 @@ fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use(
 fn call_sql_expression_reads_the_current_local() {
     use crate::compiler::{
         CommandKind, ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter,
-        ProcedureVersion, compile_routine,
+        ProcedureTarget, compile_routine,
     };
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
-        procedure: ProcedureVersion { id: 14, version: 51 },
+        procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty }],
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };

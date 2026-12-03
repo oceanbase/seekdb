@@ -611,7 +611,7 @@ int invoke_routine(ObPLExecCtx &ctx, const NativeRoutine &caller, const NativeCa
   ob_reset_tsi_warning_buffer();
   int ret = OB_SUCCESS;
   if (routine.sql_arguments_.empty()) {
-    for (const auto &input : routine.session_inputs_) {
+    for (const auto &input : routine.host_inputs_) {
       OZ (ObSPIService::spi_calc_expr_at_idx(&ctx, input.expression_, OB_INVALID_INDEX, &bindings.at(input.argument_)));
     }
     OZ (call_with_arguments(ctx, routine, bindings, allocator, outputs));
@@ -1188,17 +1188,73 @@ static rust::Vec<uint8_t> copy_identifier(const ObString &name)
   return result;
 }
 
+static runtime::ProcedureSignature lookup_package_procedure(const NativeSqlPrepareContext &context,
+                                                            const ObString &name)
+{
+  runtime::ProcedureSignature result{};
+  result.state = runtime::CallState::None;
+  const ObPLRoutineInfo *candidate = nullptr;
+  for (const auto *scope : {context.package_body_, context.package_spec_}) {
+    if (scope == nullptr) {
+      continue;
+    }
+    for (int64_t idx = 0; idx < scope->get_routines().count(); ++idx) {
+      const ObPLRoutineInfo *member = nullptr;
+      if (scope->get_routine_info(scope->get_routines().at(idx), member) != OB_SUCCESS) {
+        return result;
+      }
+      if (member != nullptr && member->is_procedure()
+          && ObCharset::case_insensitive_equal(name, member->get_name())) {
+        if (candidate != nullptr && candidate->get_routine_id() != member->get_routine_id()) {
+          return result;
+        }
+        // For a member declared in the spec, bind the published parameter names.
+        candidate = member;
+      }
+    }
+  }
+  if (candidate == nullptr) {
+    return result;
+  }
+  const auto &parameters = candidate->get_params();
+  result.parameters.reserve(parameters.count());
+  for (int64_t idx = 0; idx < parameters.count(); ++idx) {
+    const auto *parameter = parameters.at(idx);
+    if (parameter == nullptr || !parameter->get_default_value().empty() || parameter->is_default_cast()
+        || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
+      return result;
+    }
+    const auto *data_type = parameter->get_type().get_data_type();
+    if (data_type == nullptr) {
+      return result;
+    }
+    const auto type = to_routine_type(*data_type);
+    if (type.kind == runtime::RoutineTypeKind::Absent) {
+      return result;
+    }
+    using Mode = runtime::ProcedureMode;
+    const auto mode = parameter->is_inout_param() ? Mode::InOut : parameter->is_out_param() ? Mode::Out : Mode::In;
+    result.parameters.push_back({copy_identifier(parameter->get_name()), mode, type});
+  }
+  result.state = runtime::CallState::Resolved;
+  result.id = candidate->get_routine_id();
+  result.package_member = true;
+  return result;
+}
+
 runtime::ProcedureSignature runtime::lookup_procedure(const NativeSqlPrepareContext &context,
                                                         const peg::Node &call) noexcept
 {
   ProcedureSignature result{};
   result.state = CallState::None;
-  // A package can shadow a catalog routine with a sibling declaration.
-  if (context.package_body_ != nullptr) {
-    return result;
-  }
   const auto names = peg::routine_call_names(call);
   if (names.empty() || names.size() > 2) {
+    return result;
+  }
+  if (context.package_body_ != nullptr) {
+    if (names.size() == 1) {
+      return lookup_package_procedure(context, syntax_text(names[0].text()));
+    }
     return result;
   }
   ObSchemaChecker checker;
@@ -1656,6 +1712,28 @@ static int prepare_scalar_query(NativeSqlPrepareContext &context, const ObString
   return ret;
 }
 
+static int prepare_package_variable(NativeSqlPrepareContext &context, size_t slot, bool in_body)
+{
+  int ret = OB_SUCCESS;
+  const auto *scope = in_body ? context.package_body_ : context.package_spec_;
+  CK (scope != nullptr);
+  const auto *variable = OB_SUCC(ret) ? scope->get_symbol_table()->get_symbol(slot) : nullptr;
+  CK (variable != nullptr);
+  const auto *type = OB_SUCC(ret) ? variable->get_type().get_data_type() : nullptr;
+  CK (type != nullptr);
+  ObRawExprResType *result_type = nullptr;
+  OX (result_type = OB_NEWx(ObRawExprResType, (&context.allocator_)));
+  OV (result_type != nullptr, OB_ALLOCATE_MEMORY_FAILED);
+  OX (result_type->set_meta(type->get_meta_type()));
+  OX (result_type->set_accuracy(type->get_accuracy()));
+  ObRawExpr *expression = nullptr;
+  OZ (ObRawExprUtils::build_get_package_var(context.ast_.get_expr_factory(), context.schema_guard_,
+      scope->get_package_id(), slot, variable->get_name(), result_type, expression, &context.session_));
+  OZ (context.ast_.add_expr(expression));
+  OX (const_cast<ObPLVar *>(variable)->set_is_referenced(true));
+  return ret;
+}
+
 static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime::ProcedureCall &procedure,
                                  const NativeOutputs &outputs, const std::vector<NativeBinding> &bindings,
                                  const std::vector<NativeRowField> &row_fields, NativeCall &call)
@@ -1701,7 +1779,7 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     if (OB_SUCC(ret)) {
       const auto argument = static_cast<int64_t>(variable.index);
       // The SQL call path evaluates external OUT operands as well as IN and INOUT operands.
-      call.session_inputs_.push_back({argument, expression});
+      call.host_inputs_.push_back({argument, expression});
       if (variable.write_back) {
         call.outputs_.push_back({argument, NativeCall::SessionOutput{expression}});
       }
@@ -1711,6 +1789,13 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
   if (OB_SUCC(ret) && !procedure.variable_arguments.empty()) {
     std::sort(call.outputs_.begin(), call.outputs_.end(),
               [](const NativeCall::Output &a, const NativeCall::Output &b) { return a.argument_ < b.argument_; });
+  }
+  for (const auto &argument : procedure.package_arguments) {
+    const int64_t expression = context.ast_.get_expr_count();
+    CK (argument.index < argument_count);
+    OZ (prepare_package_variable(context, argument.slot, argument.in_body));
+    OX (call.host_inputs_.push_back({static_cast<int64_t>(argument.index), expression}));
+    OX (context.ast_.set_rps());
   }
   size_t expression_input = argument_count;
   for (const auto &argument : procedure.expression_arguments) {
@@ -1776,26 +1861,12 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
     }
     if (command.package_access != runtime::PackageAccess::None) {
-      const auto *scope = command.package_body ? context.package_body_ : context.package_spec_;
       const bool write = command.package_access == runtime::PackageAccess::Write;
-      CK (scope != nullptr && command.op == Op::Sql);
+      CK (command.op == Op::Sql);
       CK (bindings.size() == (write ? 1 : 0) && outputs.types_.size() == (write ? 0 : 1));
-      const auto *variable = OB_SUCC(ret) ? scope->get_symbol_table()->get_symbol(command.package_slot) : nullptr;
-      CK (variable != nullptr);
-      const auto *type = OB_SUCC(ret) ? variable->get_type().get_data_type() : nullptr;
-      CK (type != nullptr);
-      ObRawExprResType *result_type = nullptr;
-      OX (result_type = OB_NEWx(ObRawExprResType, (&context.allocator_)));
-      OV (result_type != nullptr, OB_ALLOCATE_MEMORY_FAILED);
-      OX (result_type->set_meta(type->get_meta_type()));
-      OX (result_type->set_accuracy(type->get_accuracy()));
-      ObRawExpr *expression = nullptr;
       const auto expression_index = context.ast_.get_expr_count();
-      OZ (ObRawExprUtils::build_get_package_var(context.ast_.get_expr_factory(), context.schema_guard_,
-          scope->get_package_id(), command.package_slot, variable->get_name(), result_type, expression, &context.session_));
-      OZ (context.ast_.add_expr(expression));
+      OZ (prepare_package_variable(context, command.package_slot, command.package_body));
       if (OB_SUCC(ret)) {
-        const_cast<ObPLVar *>(variable)->set_is_referenced(true);
         if (write) {
           context.ast_.set_wps();
           commands.push_back({NativeSessionAssignment{expression_index, false, std::nullopt}, std::move(bindings)});
@@ -1838,9 +1909,10 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     }
     if (command.procedure.state != runtime::CallState::None) {
       const auto &procedure = command.procedure;
-      NativeCall call{OB_INVALID_ID, procedure.id, {}, {}, {}};
+      const auto package_id = procedure.package_member ? context.ast_.get_package_id() : OB_INVALID_ID;
+      NativeCall call{package_id, procedure.id, {}, {}, {}};
       CK (command.op == Op::Sql && procedure.output_arguments.size() == outputs.types_.size());
-      if (procedure.state != runtime::CallState::Missing) {
+      if (!procedure.package_member && procedure.state != runtime::CallState::Missing) {
         OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
             share::schema::ObSchemaObjVersion(procedure.id, procedure.version, share::schema::DEPENDENCY_PROCEDURE)));
       }
@@ -2420,7 +2492,7 @@ int ObPLExecState::execute()
       const NativeCommand &command = routine->commands_[result.command];
       const bool ordered = result.kind == Kind::OrderedCall;
       const auto *call = std::get_if<NativeCall>(&command.operation_);
-      if ((ordered && (call == nullptr || (call->session_inputs_.empty() && call->expression_inputs_.empty())))
+      if ((ordered && (call == nullptr || (call->host_inputs_.empty() && call->expression_inputs_.empty())))
           || (!ordered && result.values.size() != command.bind_types_.size())) {
         ret = OB_ERR_UNEXPECTED;
         break;
@@ -2429,7 +2501,7 @@ int ObPLExecState::execute()
       ParamStore bindings{ObWrapperAllocator(bind_allocator)};
       const auto *setting = std::get_if<NativeSessionAssignment>(&command.operation_);
       const WarningSnapshot ordered_warnings(ordered && routine->has_handlers_);
-      size_t next_session_input = 0;
+      size_t next_host_input = 0;
       size_t next_expression_input = 0;
       int binding_error = OB_SUCCESS;
       const auto evaluate_argument = [&](size_t index) {
@@ -2463,10 +2535,10 @@ int ObPLExecState::execute()
         ObObjParam binding;
         if (!ordered) {
           OZ (marshal_argument(index, result.values[index], binding));
-        } else if (next_session_input < call->session_inputs_.size()
-                   && call->session_inputs_[next_session_input].argument_ == static_cast<int64_t>(index)) {
+        } else if (next_host_input < call->host_inputs_.size()
+                   && call->host_inputs_[next_host_input].argument_ == static_cast<int64_t>(index)) {
           binding_error = ObSPIService::spi_calc_expr_at_idx(
-              &ctx, call->session_inputs_[next_session_input++].expression_, OB_INVALID_INDEX, &binding);
+              &ctx, call->host_inputs_[next_host_input++].expression_, OB_INVALID_INDEX, &binding);
         } else if (next_expression_input < call->expression_inputs_.size()
                    && call->expression_inputs_[next_expression_input].argument_ == index) {
           const auto &operand = call->expression_inputs_[next_expression_input++];

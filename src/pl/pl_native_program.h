@@ -92,7 +92,7 @@ struct NativeCall
     int64_t expression_;
     size_t row_slot_;
   };
-  struct SessionInput
+  struct HostInput
   {
     int64_t argument_;
     int64_t expression_;
@@ -111,7 +111,7 @@ struct NativeCall
   std::vector<SqlArgument> sql_arguments_;
   std::vector<size_t> sql_input_slots_;
   int deferred_error_ = OB_SUCCESS;
-  std::vector<SessionInput> session_inputs_ = {};
+  std::vector<HostInput> host_inputs_ = {};
   std::vector<ExpressionInput> expression_inputs_ = {};
   size_t expression_input_start_ = 0;
 };

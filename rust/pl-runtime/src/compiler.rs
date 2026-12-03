@@ -202,26 +202,27 @@ pub struct ProcedureParameter {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProcedureVersion {
-    pub id: u64,
-    pub version: i64,
+pub enum ProcedureTarget {
+    Standalone { id: u64, version: i64 },
+    PackageMember { slot: u64 },
 }
 
 pub enum ProcedureLookup {
-    Found { procedure: ProcedureVersion, parameters: Vec<ProcedureParameter> },
+    Found { procedure: ProcedureTarget, parameters: Vec<ProcedureParameter> },
     Missing,
     Unsupported,
 }
 
 pub enum ProcedureCall {
     Invoke {
-        procedure: ProcedureVersion,
+        procedure: ProcedureTarget,
         output_arguments: Vec<OutputArgument>,
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
+        package_arguments: Vec<PackageArgument>,
     },
     Missing,
-    WrongArity(ProcedureVersion),
+    WrongArity { id: u64, version: i64 },
 }
 
 pub struct OutputArgument {
@@ -235,6 +236,11 @@ pub struct ExpressionArgument {
     pub input_count: usize,
     pub is_query: bool,
     pub offset: usize,
+}
+
+pub struct PackageArgument {
+    pub index: usize,
+    pub variable: PackageVariable,
 }
 
 pub struct VariableArgument {
@@ -3964,16 +3970,26 @@ impl<'a> Binder<'a> {
         if matches!(lookup, ProcedureLookup::Unsupported) {
             return Err(CompileError::Unsupported);
         }
-        let actual_types = arguments.iter().map(|argument| match &argument.operand {
-            CallOperand::Scalar(input) => self.scalar_argument_type(input).map(Some),
-            CallOperand::SqlExpression(_) => Ok(None),
+        let package_scope = self.options.package_scope;
+        let actuals = arguments.iter().map(|argument| match &argument.operand {
+            CallOperand::Scalar(input) => {
+                if let (Some(scope), Input::Variable(name)) = (package_scope, input) {
+                    if self.lookup(name).is_none() {
+                        if let Some(variable) = (scope.variable)(name) {
+                            return Ok((Some(variable.ty), Some(variable)));
+                        }
+                    }
+                }
+                self.scalar_argument_type(input).map(|ty| (Some(ty), None))
+            }
+            CallOperand::SqlExpression(_) => Ok((None, None)),
             CallOperand::Variable { name, scope } => {
                 if *scope != VariableArgumentScope::User && !(self.options.system_variable_exists)(name) {
                     return Err(CompileError::UnknownSystemVariable {
                         name: name.to_vec(), offset: argument.offset,
                     });
                 }
-                Ok(None)
+                Ok((None, None))
             }
         })
             .collect::<Result<Vec<_>, _>>()?;
@@ -3988,17 +4004,42 @@ impl<'a> Binder<'a> {
             ProcedureLookup::Unsupported => unreachable!(),
             ProcedureLookup::Missing => ProcedureCall::Missing,
             ProcedureLookup::Found { procedure, parameters } => {
+                let in_package = matches!(procedure, ProcedureTarget::PackageMember { .. });
                 match associate_call_arguments(arguments, &parameters) {
-                    CallAssociation::WrongArity => ProcedureCall::WrongArity(procedure),
+                    CallAssociation::WrongArity => match procedure {
+                        ProcedureTarget::Standalone { id, version } => ProcedureCall::WrongArity { id, version },
+                        ProcedureTarget::PackageMember { .. } => return Err(CompileError::Unsupported),
+                    },
                     CallAssociation::PositionalAfterNamed => {
+                        if in_package {
+                            return Err(CompileError::Unsupported);
+                        }
                         return Err(CompileError::PositionalAfterNamed { offset: statement.span().start });
                     }
-                    CallAssociation::Matched(actuals) => {
+                    CallAssociation::Matched(association) => {
                         let mut output_arguments = Vec::new();
                         let mut variable_arguments = Vec::new();
                         let mut expression_arguments = Vec::new();
+                        let mut package_arguments = Vec::new();
                         let mut clear_diagnostics = false;
-                        for (index, (actual, formal)) in actuals.into_iter().zip(parameters).enumerate() {
+                        for (index, (actual, formal)) in association.into_iter().zip(parameters).enumerate() {
+                            let (actual_type, package_variable) = actuals[actual];
+                            if in_package {
+                                let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
+                                if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
+                                    Self::check_input_type(Some(formal.ty), ty)?;
+                                }
+                            }
+                            if let Some(variable) = package_variable {
+                                if formal.mode != ProcedureMode::In && !variable.writable {
+                                    return Err(CompileError::Unsupported);
+                                }
+                                // The current call interface evaluates package OUT operands without writing them back.
+                                package_arguments.push(PackageArgument { index, variable });
+                                inputs.push(formal.ty);
+                                bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                continue;
+                            }
                             let argument = match &arguments[actual].operand {
                                 CallOperand::Scalar(argument) => argument,
                                 CallOperand::SqlExpression(expression) => {
@@ -4053,7 +4094,7 @@ impl<'a> Binder<'a> {
                                 inputs.push(formal.ty);
                                 bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                             } else {
-                                let ty = actual_types[actual].ok_or(CompileError::InvalidProgram)?;
+                                let ty = actual_type.ok_or(CompileError::InvalidProgram)?;
                                 inputs.push(ty);
                                 clear_diagnostics |= !matches!(argument,
                                     Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..));
@@ -4061,11 +4102,14 @@ impl<'a> Binder<'a> {
                             }
                         }
                         ordered = !expression_arguments.is_empty()
+                            || !package_arguments.is_empty()
                             || (clear_diagnostics && !variable_arguments.is_empty());
                         if clear_diagnostics {
                             self.instructions.push(Instruction::ClearDiagnostics);
                         }
-                        ProcedureCall::Invoke { procedure, output_arguments, variable_arguments, expression_arguments }
+                        ProcedureCall::Invoke {
+                            procedure, output_arguments, variable_arguments, expression_arguments, package_arguments,
+                        }
                     }
                 }
             }

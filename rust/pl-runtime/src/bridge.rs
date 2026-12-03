@@ -195,6 +195,7 @@ mod ffi {
         state: CallState,
         id: u64,
         version: i64,
+        package_member: bool,
         parameters: Vec<ProcedureParameter>,
     }
 
@@ -202,9 +203,17 @@ mod ffi {
         state: CallState,
         id: u64,
         version: i64,
+        package_member: bool,
         output_arguments: Vec<OutputArgument>,
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
+        package_arguments: Vec<PackageArgument>,
+    }
+
+    struct PackageArgument {
+        index: usize,
+        slot: usize,
+        in_body: bool,
     }
 
     struct OutputArgument {
@@ -1284,7 +1293,7 @@ fn compile_body(
     use crate::compiler::{
         compile_anonymous, compile_routine, compile_trigger, CommandKind, CompileError, CompileOptions,
         FirstUseError, Parameter, TriggerField,
-        ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureVersion,
+        ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureTarget,
     };
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
@@ -1346,7 +1355,12 @@ fn compile_body(
         }).collect::<Option<Vec<_>>>();
         match parameters {
             Some(parameters) => ProcedureLookup::Found {
-                procedure: ProcedureVersion { id: signature.id, version: signature.version }, parameters,
+                procedure: if signature.package_member {
+                    ProcedureTarget::PackageMember { slot: signature.id }
+                } else {
+                    ProcedureTarget::Standalone { id: signature.id, version: signature.version }
+                },
+                parameters,
             },
             None => ProcedureLookup::Unsupported,
         }
@@ -1422,7 +1436,8 @@ fn compile_body(
                 };
                 let mut call = ffi::ProcedureCall {
                     state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
-                    variable_arguments: Vec::new(), expression_arguments: Vec::new(),
+                    package_member: false, variable_arguments: Vec::new(), expression_arguments: Vec::new(),
+                    package_arguments: Vec::new(),
                 };
                 let mut source_offset = 0;
                 let mut query_mode = ffi::ScalarQueryMode::Declared;
@@ -1474,10 +1489,20 @@ fn compile_body(
                     }
                     CommandKind::Call(procedure) => {
                         match procedure {
-                            ProcedureCall::Invoke { procedure, output_arguments, variable_arguments, expression_arguments } => {
+                            ProcedureCall::Invoke {
+                                procedure, output_arguments, variable_arguments, expression_arguments, package_arguments,
+                            } => {
                                 call.state = ffi::CallState::Resolved;
-                                call.id = procedure.id;
-                                call.version = procedure.version;
+                                match procedure {
+                                    ProcedureTarget::Standalone { id, version } => {
+                                        call.id = id;
+                                        call.version = version;
+                                    }
+                                    ProcedureTarget::PackageMember { slot } => {
+                                        call.id = slot;
+                                        call.package_member = true;
+                                    }
+                                }
                                 call.output_arguments = output_arguments.into_iter().map(|argument| ffi::OutputArgument {
                                     index: argument.index,
                                     trigger_field: argument.trigger_field.unwrap_or(usize::MAX),
@@ -1500,12 +1525,17 @@ fn compile_body(
                                     },
                                     write_back: argument.write_back,
                                 }).collect();
+                                call.package_arguments = package_arguments.into_iter().map(|argument| ffi::PackageArgument {
+                                    index: argument.index,
+                                    slot: argument.variable.index,
+                                    in_body: argument.variable.in_body,
+                                }).collect();
                             }
                             ProcedureCall::Missing => call.state = ffi::CallState::Missing,
-                            ProcedureCall::WrongArity(procedure) => {
+                            ProcedureCall::WrongArity { id, version } => {
                                 call.state = ffi::CallState::WrongArity;
-                                call.id = procedure.id;
-                                call.version = procedure.version;
+                                call.id = id;
+                                call.version = version;
                             }
                         }
                         (Op::Sql, 0, Vec::new(), false)
