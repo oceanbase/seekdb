@@ -37,6 +37,11 @@ void Cond::broadcast()
   cond_.notify_all();
 }
 
+bool Cond::wait(const Mutex& mutex) const
+{
+  return wait_impl(mutex);
+}
+
 bool Cond::timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const
 {
   bool ret = true;

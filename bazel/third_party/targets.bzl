@@ -94,6 +94,7 @@ def _windows_libraries():
         deps = [":_libcrypto_archive"],
         hdrs = native.glob(["include/openssl/*.h"], allow_empty = True),
         includes = ["include"],
+        linkopts = ["user32.lib"],
     )
     cc_import(name = "_libssl_archive", static_library = "lib/libssl.lib", visibility = ["//visibility:private"])
     cc_library(name = "libssl", deps = [":_libssl_archive", ":libcrypto"])
