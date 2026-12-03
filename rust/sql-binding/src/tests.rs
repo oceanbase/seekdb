@@ -25,6 +25,24 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn round_binds_scientific_literals_and_floating_division() {
+    for sql in [
+        b"SELECT ROUND(1e0/(1e0+id),8) FROM db.tab".as_slice(),
+        b"SELECT round(1e0/(1e0+id),8) FROM db.tab",
+    ] {
+        let parsed = parse_query(sql);
+        let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+            .unwrap()
+            .expect("ROUND binds for both spellings");
+        let Expression::Round { ty, .. } = &query.projection[0].expression else {
+            panic!("expected ROUND expression");
+        };
+        assert!(ty.scalar == ScalarType::Float64);
+        assert_eq!((ty.precision, ty.scale), (25, 8));
+    }
+}
+
+#[test]
 fn bound_table_retains_selected_leaf_ids_and_name_order() {
     let sql = b"SELECT id FROM tab PARTITION (PARENT,leaf,PARENT)";
     let parsed = parse_query(sql);

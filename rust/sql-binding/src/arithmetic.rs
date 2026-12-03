@@ -78,6 +78,14 @@ impl Arithmetic {
             );
         let (scalar, precision, scale) = match (lhs.exact, rhs.exact) {
             (Some(left), Some(right)) => exact_result(operator, left, right, context)?,
+            _ if operator == ArithmeticOperator::Divide
+                && (lhs.floating || rhs.floating)
+                && (lhs.exact.is_some() || lhs.floating)
+                && (rhs.exact.is_some() || rhs.floating)
+                && (lhs.scale == -1 || rhs.scale == -1) =>
+            {
+                (ScalarType::Float64, -1, -1)
+            }
             _ if matches!(
                 operator,
                 ArithmeticOperator::Divide
@@ -169,6 +177,8 @@ fn exact_result(
 
 struct ArithmeticOperand {
     exact: Option<ExactNumber>,
+    floating: bool,
+    scale: i16,
     nullable: bool,
 }
 
@@ -177,6 +187,8 @@ impl ArithmeticOperand {
         let Some(ty) = expression.scalar_type() else {
             return Some(Self {
                 exact: None,
+                floating: false,
+                scale: -1,
                 nullable: true,
             });
         };
@@ -193,15 +205,11 @@ impl ArithmeticOperand {
                 precision: ty.precision,
                 scale: ty.scale,
             });
-        if exact.is_some()
-            || matches!(
-                ty.scalar,
-                ScalarType::Float32
-                    | ScalarType::Float64
-                    | ScalarType::UnsignedFloat32
-                    | ScalarType::UnsignedFloat64
-                    | ScalarType::HexString
-            )
+        let floating = matches!(
+            ty.scalar,
+            ScalarType::Float32 | ScalarType::Float64 | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
+        );
+        if exact.is_some() || floating || ty.scalar == ScalarType::HexString
             || (matches!(
                 expression,
                 Expression::Parameter(BoundParameter::Value { .. })
@@ -209,6 +217,8 @@ impl ArithmeticOperand {
         {
             Some(Self {
                 exact,
+                floating,
+                scale: ty.scale,
                 nullable: ty.nullable,
             })
         } else {

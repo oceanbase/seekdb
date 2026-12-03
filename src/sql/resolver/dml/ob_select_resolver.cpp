@@ -2134,6 +2134,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
   using Kind = binding::OperationKind;
   switch (kind) {
     case Kind::Substring: return {T_FUN_SYS_SUBSTR, N_SUBSTR};
+    case Kind::Round: return {T_FUN_SYS_ROUND, N_ROUND};
     case Kind::ArrayConstruct: return {T_FUN_SYS_ARRAY, N_ARRAY};
     case Kind::MapConstruct: return {T_FUN_SYS_MAP, N_MAP};
     case Kind::MapKeys: return {T_FUN_SYS_MAP_KEYS, N_MAP_KEYS};
@@ -2518,8 +2519,18 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
   } else if (const auto function_spec = bound_system_function(kind); function_spec.second != nullptr) {
     ObSysFunRawExpr *function = nullptr;
+    ObString name = ObString::make_string(function_spec.second);
+    if (operation.function_name_length != 0) {
+      const auto offset = operation.function_name_offset;
+      const auto length = operation.function_name_length;
+      CK(offset <= bound.literal_bytes.size(), length <= bound.literal_bytes.size() - offset);
+      if (OB_SUCC(ret)) {
+        const auto *text = reinterpret_cast<const char *>(bound.literal_bytes.data() + offset);
+        OZ(ob_write_string(params.expr_factory_->get_allocator(), ObString(length, text), name));
+      }
+    }
     OZ(params.expr_factory_->create_raw_expr(function_spec.first, function));
-    OX(function->set_func_name(ObString::make_string(function_spec.second)));
+    OX(function->set_func_name(name));
     if (kind == Kind::ArrayMembership) {
       OX(function->set_reverse_param_order(true));
     }

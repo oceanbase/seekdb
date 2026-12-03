@@ -456,6 +456,17 @@ impl Node {
         matches!(arguments.len(), 2 | 3).then_some(arguments)
     }
 
+    pub fn round_call(&self) -> Option<(&str, &[Node])> {
+        let call = self.unparenthesized();
+        if call.kind != Kind::Function || !call_qualifiers(call).is_empty() {
+            return None;
+        }
+        let name = call_name(call);
+        let arguments = call_arguments(call);
+        (name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2))
+            .then_some((name, arguments))
+    }
+
     pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {
         let node = self.unparenthesized();
         (node.kind == Kind::MatchAgainst)

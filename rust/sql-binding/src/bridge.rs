@@ -247,6 +247,7 @@ mod ffi {
         Case,
         ArgumentCase,
         Substring,
+        Round,
         ArrayAgg,
         ArrayMap,
         ArrayFilter,
@@ -986,6 +987,8 @@ mod ffi {
         aggregation: Aggregation,
         cast_collation: u16,
         cast_accuracy: u32,
+        function_name_offset: usize,
+        function_name_length: usize,
         left: ExpressionBinding,
         right: ExpressionBinding,
         first_operand: usize,
@@ -3424,6 +3427,13 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
+            Expression::Round { name, operands, .. } => {
+                let mut binding = self.operation(ffi::OperationKind::Round, Expression::Null, Expression::Null, operands.into_vec());
+                binding.function_name_offset = self.literal_bytes.len();
+                binding.function_name_length = name.len();
+                self.literal_bytes.extend_from_slice(&name);
+                return self.push_operation(binding);
+            }
             Expression::MatchAgainst { mode, columns, search } => {
                 use sql_parser::FulltextMode;
                 let kind = match mode {
@@ -3699,6 +3709,8 @@ impl EncodedExpressions {
             aggregation: ffi::Aggregation::None,
             cast_collation: 0,
             cast_accuracy: 0,
+            function_name_offset: 0,
+            function_name_length: 0,
             left,
             right,
             first_operand,

@@ -218,22 +218,6 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         };
         return Ok(Some(value));
     }
-    if let Some(literal) = input.literal().filter(|lit| lit.kind == sql_parser::LiteralKind::Float && !lit.hidden) {
-        let Ok(length) = i16::try_from(literal.text.len()) else { return Ok(None) };
-        return Ok(Some(Expression::Literal(Box::new(crate::BoundLiteral {
-            form: crate::LiteralForm::Double,
-            bytes: literal.text.into(),
-            ty: crate::types::ColumnType {
-                scalar: crate::types::ScalarType::Float64,
-                nullable: false,
-                precision: -1,
-                scale: -1,
-                length: i32::from(length),
-                length_in_characters: false,
-                collation: crate::types::BINARY_COLLATION,
-            },
-        }))));
-    }
     match OperandInput::read(input, context) {
         Some(value @ (OperandInput::Constant(_) | OperandInput::TemporalLiteral(..))) => value
             .bind(
