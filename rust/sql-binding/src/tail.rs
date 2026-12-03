@@ -68,6 +68,7 @@ struct SortInput<'sql> {
 
 enum OrderInput<'sql> {
     Position(i32),
+    Alias(&'sql [u8]),
     Expression(OperandInput<'sql>),
 }
 
@@ -110,7 +111,12 @@ impl<'sql> TailInput<'sql> {
                         }
                     }
                 }
-                _ => OrderInput::Expression(OperandInput::read(sort.expression, context)?),
+                _ => match sort.expression.column_path() {
+                    Some([name]) if scope == TailScope::Select && !name.as_text().is_ascii() => {
+                        OrderInput::Alias(name.as_text())
+                    }
+                    _ => OrderInput::Expression(OperandInput::read(sort.expression, context)?),
+                },
             };
             keys.push(SortInput {
                 value,
@@ -149,9 +155,6 @@ impl<'sql> TailInput<'sql> {
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundTail>, BindError<E>> {
         let output = scope.output.unwrap_or_default();
-        if !self.order.is_empty() && output.iter().any(|column| !column.display_name.is_ascii()) {
-            return Ok(None);
-        }
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
             let expression = match &key.value {
@@ -168,9 +171,15 @@ impl<'sql> TailInput<'sql> {
                         ty: column.expression.scalar_type(),
                     }
                 }
+                OrderInput::Alias(name) => {
+                    let OutputReference::Found(expression) = order_output_column(scope, name, parameters)? else {
+                        return Ok(None);
+                    };
+                    expression
+                }
                 OrderInput::Expression(operand) => {
                     let preferred = if let OperandInput::Column([name]) = operand {
-                        output_column(scope, name.as_text(), ColumnScope::Order)?
+                        order_output_column(scope, name.as_text(), parameters)?
                     } else {
                         OutputReference::Missing
                     };
@@ -237,13 +246,32 @@ pub(crate) fn output_column<E>(
     name: &[u8],
     location: ColumnScope,
 ) -> Result<OutputReference, BindError<E>> {
+    find_output_column(scope, name, location, <[u8]>::eq_ignore_ascii_case)
+}
+
+pub(crate) fn order_output_column<E>(
+    scope: &Namespace<'_, '_>,
+    name: &[u8],
+    catalog: &impl crate::BindingCatalog<Error = E>,
+) -> Result<OutputReference, BindError<E>> {
+    find_output_column(scope, name, ColumnScope::Order, |left, right| {
+        catalog.identifier_names_equal(left, right)
+    })
+}
+
+fn find_output_column<E>(
+    scope: &Namespace<'_, '_>,
+    name: &[u8],
+    location: ColumnScope,
+    names_equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<OutputReference, BindError<E>> {
     let Some(output) = scope.output else {
         return Ok(OutputReference::Missing);
     };
     let mut matches = output
         .iter()
         .enumerate()
-        .filter(|(_, column)| column.display_name.eq_ignore_ascii_case(name));
+        .filter(|(_, column)| names_equal(&column.display_name, name));
     let first = matches.next();
     if let Some((_, first)) = first {
         for (_, column) in matches {
@@ -275,7 +303,7 @@ pub(crate) fn output_column<E>(
                     column.expression,
                     Expression::Column(crate::ValueRef::Column(_))
                 )
-                && column.source_name.eq_ignore_ascii_case(name)
+                && names_equal(&column.source_name, name)
         })
     });
     Ok(match found {
