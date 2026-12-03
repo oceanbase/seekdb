@@ -60,6 +60,7 @@ struct BoundJsonStorage;
 struct BoundEnumSetMember;
 struct BoundForeignKey;
 struct BoundPartition;
+struct PartitionFunctionBinder;
 struct BoundPartitionLevel;
 struct BoundPartitionElement;
 struct SubpartitionElementsPlan;
@@ -444,6 +445,7 @@ protected:
       ObColumnResolveStat &resolve_stat);
   int drop_not_null_constraint(const share::schema::ObColumnSchemaV2 &column);
   friend struct command::ColumnAttributeAdapter;
+  friend struct command::PartitionFunctionBinder;
   int apply_bound_default_value(const command::BoundDefaultValue &bound, ObDefaultValueRes &resolve_res);
   int apply_column_attributes(share::schema::ObColumnSchemaV2 &column,
                               rust::Slice<const peg::Node> attributes,
@@ -546,25 +548,12 @@ protected:
                              ObString &partition_name,
                              share::schema::ObBasePartition &partition);
 
-  int resolve_hash_or_key_partition_basic_infos(const command::BoundPartitionLevel &definition,
-                                                bool is_subpartition,
-                                                share::schema::ObTableSchema &table_schema,
-                                                share::schema::ObPartitionFuncType &part_func_type,
-                                                ObString &func_expr_name);
-
-  int resolve_range_partition_basic_infos(const command::BoundPartitionLevel &definition,
-                                          bool is_subpartition,
-                                          share::schema::ObTableSchema &table_schema,
-                                          share::schema::ObPartitionFuncType &part_func_type,
-                                          ObString &func_expr_name,
-                                          ObIArray<ObRawExpr*> &part_func_exprs);
-
-  int resolve_list_partition_basic_infos(const command::BoundPartitionLevel &definition,
-                                         bool is_subpartition,
-                                         share::schema::ObTableSchema &table_schema,
-                                         share::schema::ObPartitionFuncType &part_func_type,
-                                         ObString &func_expr_name,
-                                         ObIArray<ObRawExpr*> &part_func_exprs);
+  int bind_partition_function(const command::BoundPartitionLevel &definition,
+                              bool is_subpartition,
+                              share::schema::ObTableSchema &table_schema,
+                              share::schema::ObPartitionFuncType &part_func_type,
+                              ObString &func_expr_name,
+                              ObIArray<ObRawExpr *> *part_func_exprs = nullptr);
 
   int resolve_hash_partition_elements(ObPartitionedStmt *stmt,
                                       const rust::Vec<command::BoundPartitionElement> &elements,

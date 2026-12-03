@@ -397,6 +397,11 @@ ExchangeTabletTarget read_exchange_tablet_target(const ExchangeTabletCatalog &ca
 int32_t append_exchange_tablets(ExchangeTabletCatalog &catalog, ExchangeTabletSource source) noexcept;
 struct PartitionSchemaFormatCatalog;
 struct PartitionKeyExpressionBinder;
+struct PartitionFunctionBinder;
+enum class BoundPartitionFunction : uint8_t;
+int32_t store_partition_function_expression(PartitionFunctionBinder &binder, bool lowercase) noexcept;
+int32_t bind_partition_function_keys(PartitionFunctionBinder &binder, BoundPartitionFunction kind) noexcept;
+int32_t apply_partition_function_keys(PartitionFunctionBinder &binder) noexcept;
 struct PartitionKeyExpressionFact;
 PartitionKeyExpressionFact resolve_partition_key_expression(PartitionKeyExpressionBinder &binder,
     const peg::Node &node) noexcept;

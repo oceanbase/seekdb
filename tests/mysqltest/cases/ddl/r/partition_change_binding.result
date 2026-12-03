@@ -1291,4 +1291,24 @@ CREATE TABLE k_arity(c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 
 CREATE TABLE k_arity_bad(c1 INT, c2 INT, c3 INT, c4 INT, c5 INT, c6 INT, c7 INT, c8 INT, c9 INT, c10 INT, c11 INT, c12 INT, c13 INT, c14 INT, c15 INT, c16 INT) PARTITION BY RANGE COLUMNS(c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,missing) (PARTITION p0 VALUES LESS THAN(MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE));
 ERROR HY000: Too many fields in 'list of partition fields'
 DROP TABLE k_arity, k_alter, k_index;
+CREATE TABLE pb_hash(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY HASH(Ab + 1) PARTITIONS 3;
+CREATE TABLE pb_key(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY KEY(Ab) PARTITIONS 3;
+CREATE TABLE pb_implicit(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY KEY() PARTITIONS 3;
+CREATE TABLE pb_range(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY RANGE(ABS(Ab)) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pb_list(Ab INT PRIMARY KEY,V INT,KEY kv(V)) PARTITION BY LIST(ABS(Ab)) (PARTITION p0 VALUES IN(1,2),PARTITION p1 VALUES IN(3,4));
+CREATE TABLE pb_mixed(Ab INT,Bb INT,V INT,PRIMARY KEY(Ab,Bb),KEY kv(V)) PARTITION BY RANGE COLUMNS(Ab) SUBPARTITION BY HASH(Bb + 1) SUBPARTITIONS 2 (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pb_alter(Ab INT PRIMARY KEY,V INT);
+ALTER TABLE pb_alter PARTITION BY RANGE(ABS(Ab)) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
+CREATE TABLE pb_empty(v INT) PARTITION BY KEY() PARTITIONS 2;
+ERROR HY000: Field in list of fields for partition function not found in table
+SELECT table_name, part_func_type, CONCAT('[',part_func_expr,']') AS part_expr, CONCAT('[',COALESCE(sub_part_func_expr,''),']') AS sub_expr FROM oceanbase.__all_table WHERE table_name IN ('pb_hash','pb_key','pb_implicit','pb_range','pb_list','pb_mixed','pb_alter') ORDER BY table_name;
+table_name	part_func_type	part_expr	sub_expr
+pb_alter	3	[ABS(Ab)]	[]
+pb_hash	0	[ab + 1]	[]
+pb_implicit	2	[]	[]
+pb_key	1	[ab]	[]
+pb_list	5	[ABS(Ab)]	[]
+pb_mixed	4	[Ab]	[bb + 1]
+pb_range	3	[ABS(Ab)]	[]
+DROP TABLE pb_hash,pb_key,pb_implicit,pb_range,pb_list,pb_mixed,pb_alter;
 DROP DATABASE ddl_partition_binding;

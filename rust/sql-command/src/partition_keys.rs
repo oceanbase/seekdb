@@ -261,9 +261,124 @@ pub(crate) fn bind_expression_list<B: ExpressionBinder>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FunctionType {
+    Hash,
+    Key,
+    ImplicitKey,
+    Range,
+    RangeColumns,
+    List,
+    ListColumns,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FunctionBindingError<E> {
+    Binding(E),
+    InvalidFamily,
+    MissingContext,
+}
+
+pub(crate) trait FunctionBinder {
+    type Error;
+
+    fn store_expression(&mut self, lowercase: bool) -> Result<(), Self::Error>;
+    fn bind_keys(&mut self, kind: FunctionType) -> Result<(), Self::Error>;
+    fn apply_keys(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn bind_function<B: FunctionBinder>(
+    binder: &mut B,
+    family: crate::partition_values::Family,
+    implicit_key: bool,
+    has_hash_context: bool,
+) -> Result<FunctionType, FunctionBindingError<B::Error>> {
+    use crate::partition_values::Family;
+    use FunctionBindingError::{Binding, InvalidFamily, MissingContext};
+
+    let kind = match family {
+        Family::Hash => FunctionType::Hash,
+        Family::Key if implicit_key => FunctionType::ImplicitKey,
+        Family::Key => FunctionType::Key,
+        Family::Range => FunctionType::Range,
+        Family::RangeColumns => FunctionType::RangeColumns,
+        Family::List => FunctionType::List,
+        Family::ListColumns => FunctionType::ListColumns,
+        Family::Other => return Err(InvalidFamily),
+    };
+    let hash_like = matches!(kind, FunctionType::Hash | FunctionType::Key | FunctionType::ImplicitKey);
+    if hash_like && !has_hash_context {
+        return Err(MissingContext);
+    }
+    if !hash_like {
+        binder.store_expression(false).map_err(Binding)?;
+    }
+    binder.bind_keys(kind).map_err(Binding)?;
+    binder.apply_keys().map_err(Binding)?;
+    if hash_like {
+        binder.store_expression(true).map_err(Binding)?;
+    }
+    Ok(kind)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partition_function_preserves_expression_storage_order_and_case() {
+        use crate::partition_values::Family;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Step {
+            Store(bool),
+            Bind(FunctionType),
+            Apply,
+        }
+
+        #[derive(Default)]
+        struct Binder {
+            steps: Vec<Step>,
+            fail: Option<Step>,
+        }
+
+        impl Binder {
+            fn step(&mut self, step: Step) -> Result<(), Step> {
+                self.steps.push(step);
+                if self.fail == Some(step) { Err(step) } else { Ok(()) }
+            }
+        }
+
+        impl FunctionBinder for Binder {
+            type Error = Step;
+
+            fn store_expression(&mut self, lowercase: bool) -> Result<(), Step> {
+                self.step(Step::Store(lowercase))
+            }
+
+            fn bind_keys(&mut self, kind: FunctionType) -> Result<(), Step> {
+                self.step(Step::Bind(kind))
+            }
+
+            fn apply_keys(&mut self) -> Result<(), Step> {
+                self.step(Step::Apply)
+            }
+        }
+
+        let mut binder = Binder::default();
+        assert_eq!(bind_function(&mut binder, Family::Key, true, false), Err(FunctionBindingError::MissingContext));
+        assert!(binder.steps.is_empty());
+
+        assert_eq!(bind_function(&mut binder, Family::Key, true, true), Ok(FunctionType::ImplicitKey));
+        assert_eq!(binder.steps, [Step::Bind(FunctionType::ImplicitKey), Step::Apply, Step::Store(true)]);
+
+        let mut binder = Binder { fail: Some(Step::Bind(FunctionType::RangeColumns)), ..Binder::default() };
+        assert_eq!(
+            bind_function(&mut binder, Family::RangeColumns, false, true),
+            Err(FunctionBindingError::Binding(Step::Bind(FunctionType::RangeColumns))),
+        );
+        assert_eq!(binder.steps, [Step::Store(false), Step::Bind(FunctionType::RangeColumns)]);
+    }
 
     #[test]
     fn expression_list_validates_width_before_binding_and_duplicates_after_binding() {

@@ -2416,6 +2416,13 @@ mod ffi {
     enum PartitionKeyExpressionStatus { Bound, EmptyList, TooManyFields, NestedRow, GeneratedWithUdf, Duplicate }
     struct PartitionKeyExpressionResult { code: i32, status: PartitionKeyExpressionStatus, key: usize }
     struct PartitionKeyExpressionFact { code: i32, generated_with_udf: bool }
+    enum BoundPartitionFunction { Hash, Key, ImplicitKey, Range, RangeColumns, List, ListColumns }
+    enum PartitionFunctionStatus { Bound, InvalidFamily, MissingContext }
+    struct PartitionFunctionResult {
+        code: i32,
+        status: PartitionFunctionStatus,
+        kind: BoundPartitionFunction,
+    }
 
     struct BoundPartitionLevel<'a> {
         family: PartitionFamily,
@@ -3912,6 +3919,10 @@ mod ffi {
         type PartitionRemovalCatalog;
         type PartitionSchemaFormatCatalog;
         type PartitionKeyExpressionBinder;
+        type PartitionFunctionBinder;
+        fn store_partition_function_expression(binder: Pin<&mut PartitionFunctionBinder>, lowercase: bool) -> i32;
+        fn bind_partition_function_keys(binder: Pin<&mut PartitionFunctionBinder>, kind: BoundPartitionFunction) -> i32;
+        fn apply_partition_function_keys(binder: Pin<&mut PartitionFunctionBinder>) -> i32;
         fn resolve_partition_key_expression(
             binder: Pin<&mut PartitionKeyExpressionBinder>, node: &Node,
         ) -> PartitionKeyExpressionFact;
@@ -4978,6 +4989,10 @@ mod ffi {
         fn bind_partition_key_expressions(
             binder: Pin<&mut PartitionKeyExpressionBinder>, node: &Node, field_limit: usize, check_duplicates: bool,
         ) -> PartitionKeyExpressionResult;
+        fn bind_partition_function(
+            binder: Pin<&mut PartitionFunctionBinder>, family: PartitionFamily,
+            implicit_key: bool, has_hash_context: bool,
+        ) -> PartitionFunctionResult;
         fn bind_partition_value_type(family: PartitionFamily, facts: PartitionValueTypeFacts) -> PartitionValueTypeAction;
         fn partition_column_type_allowed(family: PartitionFamily, column: PartitionColumnType, logical_string: bool) -> bool;
         fn partition_type_requires_range_columns(column: PartitionColumnType) -> bool;
@@ -10265,6 +10280,56 @@ fn partition_elements_wire(elements: PartitionElements<'_>) -> Vec<ffi::BoundPar
             subpartitions: partition_elements_wire(entry.subpartitions()),
         }
     }).collect()
+}
+
+fn partition_function_wire(kind: crate::partition_keys::FunctionType) -> ffi::BoundPartitionFunction {
+    use crate::partition_keys::FunctionType;
+    use ffi::BoundPartitionFunction as Wire;
+    match kind {
+        FunctionType::Hash => Wire::Hash,
+        FunctionType::Key => Wire::Key,
+        FunctionType::ImplicitKey => Wire::ImplicitKey,
+        FunctionType::Range => Wire::Range,
+        FunctionType::RangeColumns => Wire::RangeColumns,
+        FunctionType::List => Wire::List,
+        FunctionType::ListColumns => Wire::ListColumns,
+    }
+}
+
+struct PartitionFunctionWire<'a>(Pin<&'a mut ffi::PartitionFunctionBinder>);
+
+impl crate::partition_keys::FunctionBinder for PartitionFunctionWire<'_> {
+    type Error = i32;
+
+    fn store_expression(&mut self, lowercase: bool) -> Result<(), i32> {
+        service_result(ffi::store_partition_function_expression(self.0.as_mut(), lowercase))
+    }
+
+    fn bind_keys(&mut self, kind: crate::partition_keys::FunctionType) -> Result<(), i32> {
+        service_result(ffi::bind_partition_function_keys(self.0.as_mut(), partition_function_wire(kind)))
+    }
+
+    fn apply_keys(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_partition_function_keys(self.0.as_mut()))
+    }
+}
+
+fn bind_partition_function(
+    binder: Pin<&mut ffi::PartitionFunctionBinder>, family: ffi::PartitionFamily,
+    implicit_key: bool, has_hash_context: bool,
+) -> ffi::PartitionFunctionResult {
+    use crate::partition_keys::{FunctionBindingError, bind_function};
+    use ffi::{BoundPartitionFunction as Kind, PartitionFunctionStatus as Status};
+
+    let (code, status, kind) = match bind_function(
+        &mut PartitionFunctionWire(binder), partition_family(family), implicit_key, has_hash_context,
+    ) {
+        Ok(kind) => (0, Status::Bound, partition_function_wire(kind)),
+        Err(FunctionBindingError::Binding(code)) => (code, Status::Bound, Kind::Hash),
+        Err(FunctionBindingError::InvalidFamily) => (0, Status::InvalidFamily, Kind::Hash),
+        Err(FunctionBindingError::MissingContext) => (0, Status::MissingContext, Kind::Hash),
+    };
+    ffi::PartitionFunctionResult { code, status, kind }
 }
 
 struct PartitionKeyExpressionWire<'a>(Pin<&'a mut ffi::PartitionKeyExpressionBinder>);
