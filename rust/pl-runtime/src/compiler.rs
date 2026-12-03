@@ -23,7 +23,7 @@ use sql_parser::{
     expression::{
         between_lower, between_upper, case_arms, case_condition, case_else, case_has_else,
         case_has_operand, case_operand, case_result, is_test, membership_expressions,
-        membership_source, named_argument_name, named_argument_value, parenthesized_expression,
+        membership_source, named_argument_name, named_argument_value, parenthesized_expression, placeholder_index,
         predicate_negated, predicate_subject, type_syntax, variable_name, variable_scope,
     },
     is_supported_cursor_query,
@@ -376,6 +376,7 @@ impl NumericComparison {
 
 enum Input<'a> {
     Variable(&'a [u8]),
+    Positional(usize),
     Literal(Value),
     String(&'a [u8], u32),
     Collate(Box<Input<'a>>, TextCollation),
@@ -1177,6 +1178,9 @@ impl<'a> Input<'a> {
         if let Some(name) = identifier(node) {
             return Some(Self::Variable(name));
         }
+        if node.kind() == NodeKind::Parameter {
+            return Some(Self::Positional(placeholder_index(node)));
+        }
         let bare_string = node.kind() == NodeKind::String;
         let bare_binary = matches!(node.kind(), NodeKind::HexString | NodeKind::BitString);
         let (node, sign) = match node.as_unary() {
@@ -1403,6 +1407,7 @@ struct Binder<'a> {
     visible_label_start: usize,
     closed_labels: Vec<(&'a [u8], LabelKind)>,
     first_use_error: Option<FirstUseError>,
+    positional_types: &'a [SqlType],
 }
 
 impl<'a> Binder<'a> {
@@ -1443,6 +1448,8 @@ impl<'a> Binder<'a> {
     fn input_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
         match input {
             Input::Literal(Value::Float64(_)) => Ok(Some(DOUBLE)),
+            Input::Positional(index) => self.positional_types.get(*index).copied()
+                .map(Some).ok_or(CompileError::Unsupported),
             Input::Variable(name) => self
                 .lookup(name)
                 .map(|binding| Some(binding.ty))
@@ -2266,6 +2273,11 @@ impl<'a> Binder<'a> {
                     .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?;
                 Self::check_input_type(target, binding.ty)?;
                 Expr::Input(binding.slot)
+            }
+            Input::Positional(index) => {
+                let ty = *self.positional_types.get(*index).ok_or(CompileError::Unsupported)?;
+                Self::check_input_type(target, ty)?;
+                Expr::Input(*index)
             }
             Input::Literal(value) => {
                 if let Some(ty) = self.input_type(input)? {
@@ -3668,9 +3680,15 @@ impl<'a> Binder<'a> {
             .bindings
             .iter()
             .map(|reference| {
-                let binding = identifier(reference.node)
-                    .and_then(|name| self.lookup(name))
-                    .ok_or(CompileError::Unsupported)?;
+                let binding = if reference.node.kind() == NodeKind::Parameter {
+                    let slot = placeholder_index(reference.node);
+                    let ty = *self.positional_types.get(slot).ok_or(CompileError::Unsupported)?;
+                    Binding { slot, ty }
+                } else {
+                    identifier(reference.node)
+                        .and_then(|name| self.lookup(name))
+                        .ok_or(CompileError::Unsupported)?
+                };
                 Ok((self.emit_expression(Expr::Input(binding.slot)), binding))
             })
             .collect::<Result<(Vec<_>, Vec<_>), _>>()
@@ -4035,6 +4053,27 @@ pub fn compile_routine(
     return_type: Option<SqlType>,
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
+    compile_body(syntax, source, parameters, &[], return_type, options)
+}
+
+/// Compile an anonymous body with protocol inputs bound by placeholder ordinal.
+pub fn compile_anonymous(
+    syntax: &Node,
+    source: &[u8],
+    positional_types: &[SqlType],
+    options: CompileOptions<'_>,
+) -> Result<Option<CompiledBody>, CompileError> {
+    compile_body(syntax, source, &[], positional_types, None, options)
+}
+
+fn compile_body(
+    syntax: &Node,
+    source: &[u8],
+    parameters: &[Parameter<'_>],
+    positional_types: &[SqlType],
+    return_type: Option<SqlType>,
+    options: CompileOptions<'_>,
+) -> Result<Option<CompiledBody>, CompileError> {
     if matches!(
         syntax.kind(),
         NodeKind::CreateProcedure | NodeKind::CreateFunction
@@ -4072,7 +4111,7 @@ pub fn compile_routine(
     }
     let mut binder = Binder {
         scopes: vec![Scope::default()],
-        slots: 0,
+        slots: positional_types.len(),
         instructions: Vec::new(),
         expressions: Vec::new(),
         options,
@@ -4087,6 +4126,7 @@ pub fn compile_routine(
         visible_label_start: 0,
         closed_labels: Vec::new(),
         first_use_error: None,
+        positional_types,
     };
     let mut outputs = Vec::new();
     for parameter in parameters {

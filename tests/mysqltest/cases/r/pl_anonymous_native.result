@@ -21,3 +21,6 @@ Warning	30019	Unhandled user-defined exception condition
 SHOW WARNINGS;
 Level	Code	Message
 Warning	30019	Unhandled user-defined exception condition
+SELECT @anon_seen;
+@anon_seen
+7.250/23

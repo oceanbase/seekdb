@@ -62,6 +62,7 @@ mod ffi {
         truncate_fractional_seconds: bool,
         calendar_dates: bool,
         in_trigger: bool,
+        anonymous: bool,
     }
 
     struct RoutineParameter {
@@ -1235,7 +1236,7 @@ fn compile_body(
     context: &ffi::NativeSqlPrepareContext,
 ) -> ffi::BodyCompilation {
     use crate::compiler::{
-        compile_routine, CommandKind, CompileError, CompileOptions, FirstUseError, Parameter,
+        compile_anonymous, compile_routine, CommandKind, CompileError, CompileOptions, FirstUseError, Parameter,
         ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureVersion,
     };
     use ffi::BodyStatus;
@@ -1302,6 +1303,7 @@ fn compile_body(
             None => ProcedureLookup::Unsupported,
         }
     };
+    let anonymous = options.anonymous;
     let options = CompileOptions {
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
@@ -1324,7 +1326,13 @@ fn compile_body(
         in_trigger: options.in_trigger,
         procedure_lookup: &procedure_lookup,
     };
-    result.status = match compile_routine(syntax, source, &parameters, return_type, options) {
+    let compiled = if anonymous {
+        let positional_types = parameters.iter().map(|parameter| parameter.ty).collect::<Vec<_>>();
+        compile_anonymous(syntax, source, &positional_types, options)
+    } else {
+        compile_routine(syntax, source, &parameters, return_type, options)
+    };
+    result.status = match compiled {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
         Ok(Some(body)) => {
             result.sql_commands = body.sql_commands.into_iter().map(|query| {

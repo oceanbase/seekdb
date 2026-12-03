@@ -286,9 +286,20 @@ int ObPLBuilder::compile(
                            params,
                            is_prepare_protocol));
 
-    //Step 2：Resolver
-    int64_t init_end = ObTimeUtility::current_time();
-    if (OB_SUCC(ret)) {
+    bool native_body = false;
+    if (OB_SUCC(ret) && syntax.statement() != nullptr) {
+      NativeSqlPrepareContext context{func.get_allocator(), session_info_, schema_guard_,
+                                      pl_sql_runtime_, func_ast, syntax.source()};
+      int first_use_error = OB_SUCCESS;
+      OZ (func.compile_native_body(nullptr, syntax, context, native_body, first_use_error));
+      if (native_body) {
+        OX (ret = first_use_error);
+        LOG_TRACE("compiled anonymous PL body in Rust", K(ret), K(stmt_id), K(is_prepare_protocol),
+                  "input_count", func_ast.get_arg_count());
+      }
+    }
+
+    if (OB_SUCC(ret) && !native_body) {
       ObPLResolver resolver(allocator_, session_info_, schema_guard_, package_guard_, sql_proxy_,
                             &plan_cache_, pl_sql_runtime_, pl_engine_, srs_provider_, lob_read_service_,
                             func_ast.get_expr_factory(), NULL/*parent ns*/, is_prepare_protocol,
@@ -324,7 +335,7 @@ int ObPLBuilder::compile(
           OZ (func.add_members(func_ast.get_flag()));
           OX (func.set_can_cached(func_ast.get_can_cached()));
           OX (func.set_has_incomplete_rt_dep_error(func_ast.has_incomplete_rt_dep_error()));
-          OX (func.set_is_all_sql_stmt(func_ast.get_is_all_sql_stmt()));
+          OX (func.set_is_all_sql_stmt(!native_body && func_ast.get_is_all_sql_stmt()));
           OX (func.set_has_parallel_affect_factor(func_ast.has_parallel_affect_factor()));
         }
         OX (func.set_arg_count(func_ast.get_arg_count()));
@@ -333,6 +344,10 @@ int ObPLBuilder::compile(
           const ObPLVar *symbol = symbol_table.get_symbol(i);
           CK (OB_NOT_NULL(symbol));
           if (OB_FAIL(ret)) {
+          } else if (native_body) {
+            // The anonymous protocol returns the values of the bound placeholders.
+            OZ (func.add_in_arg(i));
+            OZ (func.add_out_arg(i));
           } else if (!symbol->is_readonly()) {
             OZ (func.add_out_arg(i));
             if (OB_SUCC(ret)
@@ -349,7 +364,9 @@ int ObPLBuilder::compile(
             params->at(i).set_need_to_check_type(false);
           }
         }
-        OZ (func.prepare_routine(*func_ast_ptr, session_info_));
+        if (!native_body) {
+          OZ (func.prepare_routine(*func_ast_ptr, session_info_));
+        }
         if (OB_SUCC(ret)) {
           //anonymous + ps situation func also needs to enter plan cache, therefore version needs to be set
           
@@ -492,7 +509,7 @@ int ObPLBuilder::compile(
     CK (OB_NOT_NULL(syntax.statement()));
     NativeSqlPrepareContext context{func.get_allocator(), session_info_, schema_guard_,
                                     pl_sql_runtime_, func_ast, syntax.source()};
-    OZ (func.compile_native_body(routine, syntax, context, native_body, first_use_error));
+    OZ (func.compile_native_body(&routine, syntax, context, native_body, first_use_error));
     if (native_body) {
       LOG_TRACE("compiled PL body in Rust", "phase", "call", "routine", routine.get_routine_name(), K(ret));
     }

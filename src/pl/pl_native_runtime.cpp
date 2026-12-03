@@ -1239,14 +1239,17 @@ bool native_division_by_zero_is_error(const ObSQLSessionInfo &session)
       && (statement == stmt::T_INSERT || statement == stmt::T_REPLACE || statement == stmt::T_UPDATE);
 }
 
+static int compile_body(const ParsedSql &syntax, const NativeSqlPrepareContext &context,
+                        rust::Slice<const runtime::RoutineParameter> parameters,
+                        runtime::RoutineType result_type, bool anonymous,
+                        std::optional<runtime::BodyCompilation> &result);
+
 int compile_routine_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
                          const NativeSqlPrepareContext &context, std::optional<runtime::BodyCompilation> &result)
 {
   using share::schema::ROUTINE_FUNCTION_TYPE;
   using share::schema::ROUTINE_PROCEDURE_TYPE;
   using share::schema::TG_TIMING_EVENT_INVALID;
-  using runtime::BodyStatus;
-  const auto &session = context.session_;
   const bool is_function = routine.get_routine_type() == ROUTINE_FUNCTION_TYPE;
   if ((!is_function && routine.get_routine_type() != ROUTINE_PROCEDURE_TYPE)
       || routine.get_tg_timing_event() != TG_TIMING_EVENT_INVALID) {
@@ -1275,6 +1278,16 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
   if (is_function != (result_type.kind != RoutineTypeKind::Absent)) {
     return OB_ERR_UNEXPECTED;
   }
+  return compile_body(syntax, context, {parameters.data(), parameters.size()}, result_type, false, result);
+}
+
+static int compile_body(const ParsedSql &syntax, const NativeSqlPrepareContext &context,
+                        rust::Slice<const runtime::RoutineParameter> parameters,
+                        runtime::RoutineType result_type, bool anonymous,
+                        std::optional<runtime::BodyCompilation> &result)
+{
+  using runtime::BodyStatus;
+  const auto &session = context.session_;
   const auto source = syntax.source();
   const auto mode = session.get_sql_mode();
   int64_t div_precision_increment = -1;
@@ -1296,10 +1309,11 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
       is_pad_char_to_full_length(mode),
       is_time_truncate_fractional(mode),
       calendar_dates,
-      session.is_for_trigger_package()};
+      session.is_for_trigger_package(),
+      anonymous};
   auto compilation = runtime::compile_body(*syntax.statement(),
                                            {reinterpret_cast<const uint8_t *>(source.ptr()), static_cast<size_t>(source.length())},
-                                           {parameters.data(), parameters.size()},
+                                           parameters,
                                            result_type, options, context);
   if (compilation.status == BodyStatus::Unsupported) {
     return OB_SUCCESS;
@@ -1839,11 +1853,40 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
   return ret;
 }
 
-int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo &routine, const ParsedSql &syntax,
+static int compile_anonymous_body(const ParsedSql &syntax, const NativeSqlPrepareContext &context,
+                                  std::optional<runtime::BodyCompilation> &compilation)
+{
+  std::vector<runtime::RoutineParameter> parameters;
+  const auto &ast = context.ast_;
+  parameters.reserve(ast.get_arg_count());
+  for (int64_t i = 0; i < ast.get_arg_count(); ++i) {
+    const auto *symbol = ast.get_symbol_table().get_symbol(i);
+    const auto *data_type = symbol == nullptr ? nullptr : symbol->get_type().get_data_type();
+    if (data_type == nullptr || symbol->get_type().is_pl_integer_type()) {
+      return OB_SUCCESS;
+    }
+    ObDataType input_type = *data_type;
+    if (input_type.get_meta_type().is_varchar() && input_type.get_length() < 0) {
+      // Anonymous VARCHAR parameters do not have a declared character limit.
+      input_type.set_length(0);
+    }
+    const auto type = to_routine_type(input_type);
+    if (type.kind == RoutineTypeKind::Absent) {
+      return OB_SUCCESS;
+    }
+    parameters.push_back({{}, type, false});
+  }
+  const runtime::RoutineType no_result{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
+  return compile_body(syntax, context, {parameters.data(), parameters.size()}, no_result, true, compilation);
+}
+
+int ObPLFunction::compile_native_body(const share::schema::ObRoutineInfo *routine, const ParsedSql &syntax,
                                       NativeSqlPrepareContext &context, bool &handled, int &first_use_error)
 {
   std::optional<runtime::BodyCompilation> compilation;
-  const int result = compile_routine_body(routine, syntax, context, compilation);
+  const int result = routine == nullptr
+      ? compile_anonymous_body(syntax, context, compilation)
+      : compile_routine_body(*routine, syntax, context, compilation);
   handled = compilation.has_value();
   if (result != OB_SUCCESS || !handled) {
     return result;

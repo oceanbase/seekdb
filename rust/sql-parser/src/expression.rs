@@ -208,7 +208,7 @@ pub(crate) fn expression_literal(expression: &Node) -> ExpressionLiteral<'_> {
 pub fn integer_literal_value(literal: &Node) -> u64 {
     literal.value
 }
-pub(crate) fn placeholder_index(parameter: &Node) -> usize {
+pub fn placeholder_index(parameter: &Node) -> usize {
     parameter.value as usize
 }
 pub fn parenthesized_expression(expression: &Node) -> &Node {
