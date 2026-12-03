@@ -206,6 +206,99 @@ pub(crate) enum RemovalNameSource {
     Existing,
 }
 
+pub(crate) struct LocalIndexPartitionContext {
+    pub auxiliary: bool,
+    pub table_ids_match: bool,
+    pub partitioned: bool,
+    pub composite: bool,
+    pub has_parts: bool,
+    pub parents: usize,
+}
+
+pub(crate) struct LocalIndexPartitionPair {
+    pub child_layout_matches: bool,
+    pub hash: bool,
+    pub hash_index_matches: bool,
+}
+
+pub(crate) enum LocalIndexPartitionComparison {
+    Equal,
+    Different,
+    CompareValues,
+}
+
+impl LocalIndexPartitionPair {
+    pub(crate) fn comparison(self) -> LocalIndexPartitionComparison {
+        use LocalIndexPartitionComparison::*;
+        match (self.child_layout_matches, self.hash, self.hash_index_matches) {
+            (false, _, _) | (true, true, false) => Different,
+            (true, true, true) => Equal,
+            (true, false, _) => CompareValues,
+        }
+    }
+}
+
+pub(crate) trait LocalIndexPartitionCatalog {
+    type Error;
+
+    fn child_count(&self, parent: usize) -> Result<usize, Self::Error>;
+    fn select_parent(&mut self, parent: usize, child: Option<usize>) -> Result<LocalIndexPartitionPair, Self::Error>;
+    fn select_child(&mut self) -> Result<LocalIndexPartitionPair, Self::Error>;
+    fn values_match(&self, child: bool) -> Result<bool, Self::Error>;
+    fn apply_name(&mut self, child: bool) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LocalIndexPartitionError<E> {
+    InvalidArgument,
+    MissingParts,
+    Incompatible,
+    Catalog(E),
+}
+
+pub(crate) fn map_local_index_partitions<C: LocalIndexPartitionCatalog>(
+    catalog: &mut C, context: LocalIndexPartitionContext, subpartition: bool,
+) -> Result<(), LocalIndexPartitionError<C::Error>> {
+    use LocalIndexPartitionError as Error;
+
+    if !context.auxiliary {
+        return Ok(());
+    }
+    if !context.table_ids_match || (!subpartition && !context.partitioned) {
+        return Err(Error::InvalidArgument);
+    }
+    if subpartition && !context.composite {
+        return Ok(());
+    }
+    if !context.has_parts {
+        return Err(Error::MissingParts);
+    }
+    let check = |catalog: &C, pair: LocalIndexPartitionPair, child| {
+        let matched = match pair.comparison() {
+            LocalIndexPartitionComparison::Equal => true,
+            LocalIndexPartitionComparison::Different => false,
+            LocalIndexPartitionComparison::CompareValues => catalog.values_match(child).map_err(Error::Catalog)?,
+        };
+        if matched { Ok(()) } else { Err(Error::Incompatible) }
+    };
+    for parent in 0..context.parents {
+        if subpartition {
+            for child in 0..catalog.child_count(parent).map_err(Error::Catalog)? {
+                let pair = catalog.select_parent(parent, Some(child)).map_err(Error::Catalog)?;
+                check(catalog, pair, false)?;
+                let pair = catalog.select_child().map_err(Error::Catalog)?;
+                check(catalog, pair, true)?;
+                catalog.apply_name(true).map_err(Error::Catalog)?;
+            }
+        } else {
+            let pair = catalog.select_parent(parent, None).map_err(Error::Catalog)?;
+            check(catalog, pair, false)?;
+            catalog.apply_name(false).map_err(Error::Catalog)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubpartitionRemoval {
     Drop,
@@ -508,6 +601,53 @@ impl<'a> PartitionDefinition<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_index_mapping_rejects_mismatched_layouts_before_writing_names() {
+        struct Catalog {
+            child_layout_matches: bool,
+            child_matches: bool,
+            renamed: usize,
+        }
+        impl LocalIndexPartitionCatalog for Catalog {
+            type Error = ();
+
+            fn child_count(&self, _: usize) -> Result<usize, ()> { Ok(1) }
+            fn select_parent(&mut self, _: usize, _: Option<usize>) -> Result<LocalIndexPartitionPair, ()> {
+                Ok(LocalIndexPartitionPair {
+                    child_layout_matches: self.child_layout_matches,
+                    hash: true,
+                    hash_index_matches: true,
+                })
+            }
+            fn select_child(&mut self) -> Result<LocalIndexPartitionPair, ()> {
+                Ok(LocalIndexPartitionPair { child_layout_matches: true, hash: false, hash_index_matches: false })
+            }
+            fn values_match(&self, _: bool) -> Result<bool, ()> { Ok(self.child_matches) }
+            fn apply_name(&mut self, _: bool) -> Result<(), ()> {
+                self.renamed += 1;
+                Ok(())
+            }
+        }
+        let context = || LocalIndexPartitionContext {
+            auxiliary: true,
+            table_ids_match: true,
+            partitioned: true,
+            composite: true,
+            has_parts: true,
+            parents: 1,
+        };
+        let mut catalog = Catalog { child_layout_matches: false, child_matches: true, renamed: 0 };
+        assert_eq!(map_local_index_partitions(&mut catalog, context(), true), Err(LocalIndexPartitionError::Incompatible));
+        assert_eq!(catalog.renamed, 0);
+        catalog.child_layout_matches = true;
+        catalog.child_matches = false;
+        assert_eq!(map_local_index_partitions(&mut catalog, context(), true), Err(LocalIndexPartitionError::Incompatible));
+        assert_eq!(catalog.renamed, 0);
+        catalog.child_matches = true;
+        assert_eq!(map_local_index_partitions(&mut catalog, context(), true), Ok(()));
+        assert_eq!(catalog.renamed, 1);
+    }
 
     #[test]
     fn partition_routes_match_first_catalog_slot_in_request_order() {

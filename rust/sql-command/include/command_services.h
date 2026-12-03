@@ -337,6 +337,17 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
     size_t foreign_key, size_t column) noexcept;
 struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
+struct LocalIndexPartitionCatalog;
+struct LocalIndexPartitionPair;
+struct LocalIndexPartitionEquality;
+struct PartitionNameCount;
+PartitionNameCount local_index_partition_child_count(const LocalIndexPartitionCatalog &catalog, size_t parent) noexcept;
+LocalIndexPartitionPair select_local_index_parent(LocalIndexPartitionCatalog &catalog, size_t parent,
+                                                 bool subpartition, size_t child) noexcept;
+LocalIndexPartitionPair select_local_index_child(LocalIndexPartitionCatalog &catalog) noexcept;
+LocalIndexPartitionEquality local_index_partition_values_match(const LocalIndexPartitionCatalog &catalog,
+                                                               bool child) noexcept;
+int32_t apply_local_index_partition_name(LocalIndexPartitionCatalog &catalog, bool child) noexcept;
 struct SubpartitionRemovalCatalog;
 struct CatalogRemovalForeignKey;
 struct CatalogRemovalName;
@@ -500,7 +511,6 @@ RangeBoundColumn range_bound_column(const RangeBoundPair &bounds, size_t slot) n
 int32_t compare_range_bound_rows(const RangeBoundPair &bounds) noexcept;
 int32_t compare_range_bound_columns(const RangeBoundPair &bounds, size_t slot) noexcept;
 struct PartitionNameAdapter;
-struct PartitionNameCount;
 struct PartitionNamePosition;
 struct PartitionNameFact;
 struct PartitionNameSeed;

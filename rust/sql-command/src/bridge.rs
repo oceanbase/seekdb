@@ -2356,6 +2356,39 @@ mod ffi {
         check: CatalogRemovalResult,
         slots: Vec<i64>,
     }
+    struct LocalIndexPartitionContext {
+        auxiliary: bool,
+        table_ids_match: bool,
+        partitioned: bool,
+        composite: bool,
+        has_parts: bool,
+        parents: usize,
+    }
+    struct LocalIndexPartitionPair {
+        code: i32,
+        child_layout_matches: bool,
+        hash: bool,
+        hash_index_matches: bool,
+    }
+    struct LocalIndexPartitionEquality {
+        code: i32,
+        matched: bool,
+    }
+    enum LocalIndexPartitionComparison {
+        Equal,
+        Different,
+        CompareValues,
+    }
+    enum LocalIndexPartitionStatus {
+        Mapped,
+        InvalidArgument,
+        MissingParts,
+        Incompatible,
+    }
+    struct LocalIndexPartitionResult {
+        code: i32,
+        status: LocalIndexPartitionStatus,
+    }
 
     struct CatalogSubpartitionParent {
         code: i32,
@@ -3668,6 +3701,16 @@ mod ffi {
         ) -> PrimaryKeyCatalogBool;
         type PrimaryRoutingColumns;
         type PartitionRemovalCatalog;
+        type LocalIndexPartitionCatalog;
+        fn local_index_partition_child_count(catalog: &LocalIndexPartitionCatalog, parent: usize) -> PartitionNameCount;
+        fn select_local_index_parent(
+            catalog: Pin<&mut LocalIndexPartitionCatalog>, parent: usize, subpartition: bool, child: usize,
+        ) -> LocalIndexPartitionPair;
+        fn select_local_index_child(catalog: Pin<&mut LocalIndexPartitionCatalog>) -> LocalIndexPartitionPair;
+        fn local_index_partition_values_match(
+            catalog: &LocalIndexPartitionCatalog, child: bool,
+        ) -> LocalIndexPartitionEquality;
+        fn apply_local_index_partition_name(catalog: Pin<&mut LocalIndexPartitionCatalog>, child: bool) -> i32;
         type SubpartitionRemovalCatalog;
         fn read_subpartition_removal_request(
             catalog: &SubpartitionRemovalCatalog, index: usize,
@@ -4551,6 +4594,12 @@ mod ffi {
         fn route_catalog_partition_removal(
             catalog: &PartitionRemovalCatalog, requests: i64, existing: i64,
         ) -> CatalogPartitionRoutingResult;
+        fn map_local_index_partition_names(
+            catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
+        ) -> LocalIndexPartitionResult;
+        fn compare_local_index_partition_layout(
+            pair: LocalIndexPartitionPair,
+        ) -> LocalIndexPartitionComparison;
         fn route_catalog_subpartition_removal(
             catalog: &SubpartitionRemovalCatalog, truncate: bool, requests: usize, parents: usize,
         ) -> SubpartitionRoutingResult;
@@ -10304,6 +10353,84 @@ fn route_catalog_subpartition_removal(
         Err(Error::OtherParent) => (0, Status::OtherParent, Vec::new()),
     };
     ffi::SubpartitionRoutingResult { code, status, routes }
+}
+
+struct LocalIndexPartitionWire<'a>(Pin<&'a mut ffi::LocalIndexPartitionCatalog>);
+
+impl crate::partition_definition::LocalIndexPartitionCatalog for LocalIndexPartitionWire<'_> {
+    type Error = i32;
+
+    fn child_count(&self, parent: usize) -> Result<usize, i32> {
+        let fact = ffi::local_index_partition_child_count(&self.0, parent);
+        service_result(fact.code).map(|()| fact.count)
+    }
+
+    fn select_parent(&mut self, parent: usize, child: Option<usize>)
+        -> Result<crate::partition_definition::LocalIndexPartitionPair, i32>
+    {
+        local_index_partition_pair(ffi::select_local_index_parent(
+            self.0.as_mut(), parent, child.is_some(), child.unwrap_or_default(),
+        ))
+    }
+
+    fn select_child(&mut self) -> Result<crate::partition_definition::LocalIndexPartitionPair, i32> {
+        local_index_partition_pair(ffi::select_local_index_child(self.0.as_mut()))
+    }
+
+    fn values_match(&self, child: bool) -> Result<bool, i32> {
+        let fact = ffi::local_index_partition_values_match(&self.0, child);
+        service_result(fact.code).map(|()| fact.matched)
+    }
+
+    fn apply_name(&mut self, child: bool) -> Result<(), i32> {
+        service_result(ffi::apply_local_index_partition_name(self.0.as_mut(), child))
+    }
+}
+
+fn local_index_partition_pair(
+    pair: ffi::LocalIndexPartitionPair,
+) -> Result<crate::partition_definition::LocalIndexPartitionPair, i32> {
+    service_result(pair.code)?;
+    Ok(crate::partition_definition::LocalIndexPartitionPair {
+        child_layout_matches: pair.child_layout_matches,
+        hash: pair.hash,
+        hash_index_matches: pair.hash_index_matches,
+    })
+}
+
+fn compare_local_index_partition_layout(pair: ffi::LocalIndexPartitionPair) -> ffi::LocalIndexPartitionComparison {
+    use crate::partition_definition::LocalIndexPartitionComparison as Comparison;
+    use ffi::LocalIndexPartitionComparison as Result;
+    match local_index_partition_pair(pair).map(|pair| pair.comparison()) {
+        Ok(Comparison::Equal) => Result::Equal,
+        Ok(Comparison::CompareValues) => Result::CompareValues,
+        Ok(Comparison::Different) | Err(_) => Result::Different,
+    }
+}
+
+fn map_local_index_partition_names(
+    catalog: Pin<&mut ffi::LocalIndexPartitionCatalog>, context: ffi::LocalIndexPartitionContext, subpartition: bool,
+) -> ffi::LocalIndexPartitionResult {
+    use crate::partition_definition::{self, LocalIndexPartitionContext, LocalIndexPartitionError as Error};
+    use ffi::LocalIndexPartitionStatus as Status;
+    let context = LocalIndexPartitionContext {
+        auxiliary: context.auxiliary,
+        table_ids_match: context.table_ids_match,
+        partitioned: context.partitioned,
+        composite: context.composite,
+        has_parts: context.has_parts,
+        parents: context.parents,
+    };
+    let (code, status) = match partition_definition::map_local_index_partitions(
+        &mut LocalIndexPartitionWire(catalog), context, subpartition,
+    ) {
+        Ok(()) => (0, Status::Mapped),
+        Err(Error::InvalidArgument) => (0, Status::InvalidArgument),
+        Err(Error::MissingParts) => (0, Status::MissingParts),
+        Err(Error::Incompatible) => (0, Status::Incompatible),
+        Err(Error::Catalog(code)) => (code, Status::Mapped),
+    };
+    ffi::LocalIndexPartitionResult { code, status }
 }
 
 fn catalog_partition_removal_name(

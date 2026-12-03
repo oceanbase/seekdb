@@ -200,6 +200,113 @@ CatalogRemovalName read_subpartition_removal_child(const SubpartitionRemovalCata
                          : CatalogRemovalName{OB_SUCCESS, sql_bytes(part->get_part_name())};
 }
 
+struct LocalIndexPartitionCatalog
+{
+  const schema::ObSimpleTableSchemaV2 &data;
+  const schema::ObSimpleTableSchemaV2 &index;
+  schema::ObSimpleTableSchemaV2 &increment;
+  // The selected objects remain valid until the mapper advances to the next target.
+  const schema::ObPartition *data_parent = nullptr;
+  const schema::ObPartition *index_parent = nullptr;
+  const schema::ObSubPartition *data_child = nullptr;
+  const schema::ObSubPartition *index_child = nullptr;
+  schema::ObBasePartition *requested = nullptr;
+};
+
+PartitionNameCount local_index_partition_child_count(const LocalIndexPartitionCatalog &catalog, size_t parent) noexcept
+{
+  const auto *part = catalog.increment.get_part_array()[parent];
+  if (part == nullptr || part->get_subpart_array() == nullptr) {
+    return {OB_ERR_UNEXPECTED, 0};
+  }
+  return {OB_SUCCESS, static_cast<size_t>(std::max(int64_t{0}, part->get_subpartition_num()))};
+}
+
+static LocalIndexPartitionPair local_index_parent_facts(const schema::ObPartition &left,
+    const schema::ObPartition &right, schema::ObPartitionFuncType type)
+{
+  return {OB_SUCCESS,
+      left.get_sub_part_num() == right.get_sub_part_num()
+          && left.get_sub_interval_start() == right.get_sub_interval_start()
+          && left.get_sub_part_interval() == right.get_sub_part_interval(),
+      schema::is_hash_like_part(type), left.get_part_idx() == right.get_part_idx()};
+}
+
+static LocalIndexPartitionPair local_index_child_facts(const schema::ObSubPartition &left,
+    const schema::ObSubPartition &right, schema::ObPartitionFuncType type)
+{
+  return {OB_SUCCESS, true, schema::is_hash_like_part(type), left.get_sub_part_idx() == right.get_sub_part_idx()};
+}
+
+LocalIndexPartitionPair select_local_index_parent(LocalIndexPartitionCatalog &catalog,
+    size_t parent, bool subpartition, size_t child) noexcept
+{
+  int ret = OB_SUCCESS;
+  LocalIndexPartitionPair result{};
+  const auto mode = schema::CHECK_PARTITION_MODE_NORMAL;
+  auto *part = catalog.increment.get_part_array()[parent];
+  if (OB_ISNULL(part)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    catalog.requested = subpartition ? static_cast<schema::ObBasePartition *>(part->get_subpart_array()[child])
+                                     : static_cast<schema::ObBasePartition *>(part);
+    int64_t position = 0;
+    if (OB_ISNULL(catalog.requested)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (subpartition) {
+      ret = catalog.data.get_subpartition_by_name(catalog.requested->get_part_name(),
+                                                 catalog.data_parent, catalog.data_child);
+    } else {
+      ret = catalog.data.get_partition_by_name(catalog.requested->get_part_name(), catalog.data_parent);
+    }
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(catalog.data.get_partition_index_by_id(catalog.data_parent->get_part_id(), mode, position))) {
+    } else if (OB_FAIL(catalog.index.get_partition_by_partition_index(position, mode, catalog.index_parent))) {
+    } else if (OB_ISNULL(catalog.index_parent)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      result = local_index_parent_facts(*catalog.data_parent, *catalog.index_parent,
+          catalog.index.get_part_option().get_part_func_type());
+    }
+  }
+  result.code = ret;
+  return result;
+}
+
+LocalIndexPartitionPair select_local_index_child(LocalIndexPartitionCatalog &catalog) noexcept
+{
+  int ret = OB_SUCCESS;
+  LocalIndexPartitionPair result{};
+  int64_t slot = 0;
+  if (OB_FAIL(catalog.data_parent->get_normal_subpartition_index_by_id(catalog.data_child->get_sub_part_id(), slot))) {
+  } else if (OB_FAIL(catalog.index_parent->get_normal_subpartition_by_subpartition_index(slot, catalog.index_child))) {
+  } else if (OB_ISNULL(catalog.index_child)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    result = local_index_child_facts(*catalog.data_child, *catalog.index_child,
+        catalog.index.get_sub_part_option().get_sub_part_func_type());
+  }
+  result.code = ret;
+  return result;
+}
+
+LocalIndexPartitionEquality local_index_partition_values_match(const LocalIndexPartitionCatalog &catalog,
+                                                               bool child) noexcept
+{
+  bool matched = false;
+  const int ret = child ? schema::ObPartitionUtils::check_partition_value(*catalog.data_child, *catalog.index_child,
+                              catalog.index.get_sub_part_option().get_sub_part_func_type(), matched)
+                        : schema::ObPartitionUtils::check_partition_value(*catalog.data_parent, *catalog.index_parent,
+                              catalog.index.get_part_option().get_part_func_type(), matched);
+  return {ret, matched};
+}
+
+int32_t apply_local_index_partition_name(LocalIndexPartitionCatalog &catalog, bool child) noexcept
+{
+  return catalog.requested->set_part_name(child ? catalog.index_child->get_part_name()
+                                               : catalog.index_parent->get_part_name());
+}
+
 struct PrimaryRoutingColumns
 {
   const schema::AlterTableSchema &schema;
@@ -9719,6 +9826,32 @@ int ObDDLService::alter_tables_partitions(const obcall::ObAlterTableArg &alter_t
   return ret;
 }
 
+static int map_local_index_partition_targets(const ObSimpleTableSchemaV2 &data, const ObSimpleTableSchemaV2 &index,
+                                             ObSimpleTableSchemaV2 &increment, bool subpartition)
+{
+  using Status = sql::command::LocalIndexPartitionStatus;
+  sql::command::LocalIndexPartitionCatalog catalog{data, index, increment};
+  const sql::command::LocalIndexPartitionContext context{
+      index.is_aux_table(),
+      data.get_table_id() == index.get_data_table_id() && index.get_table_id() == increment.get_table_id(),
+      increment.get_part_level() != PARTITION_LEVEL_ZERO,
+      increment.get_part_level() == PARTITION_LEVEL_TWO,
+      increment.get_part_array() != nullptr,
+      static_cast<size_t>(std::max(int64_t{0}, increment.get_partition_num())),
+  };
+  const auto result = sql::command::map_local_index_partition_names(catalog, context, subpartition);
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case Status::Mapped: return OB_SUCCESS;
+    case Status::InvalidArgument: return OB_INVALID_ARGUMENT;
+    case Status::MissingParts: return OB_ERR_UNEXPECTED;
+    case Status::Incompatible: return OB_SCHEMA_ERROR;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
 int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_table_arg,
                                          const ObTableSchema &orig_table_schema,
                                          AlterTableSchema &inc_table_schema,
@@ -9750,7 +9883,7 @@ int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_ta
     }
   } else if (obcall::ObAlterTableArg::ADD_SUB_PARTITION == op_type) {
     if (OB_FAIL(ObDDLLock::lock_for_add_partition_in_trans(orig_table_schema, trans))) {
-    } else if (OB_FAIL(fix_local_idx_part_name_(orig_data_table_schema, orig_table_schema, inc_table_schema))) {
+    } else if (OB_FAIL(map_local_index_partition_targets(orig_data_table_schema, orig_table_schema, inc_table_schema, false))) {
     } else if (OB_FAIL(gen_inc_table_schema_for_add_subpart(orig_table_schema, inc_table_schema))) {
     } else if (OB_FAIL(generate_object_id_for_partition_schema(inc_table_schema, true))) {
     } else if (OB_FAIL(generate_tablet_id(inc_table_schema))) {
@@ -9778,7 +9911,7 @@ int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_ta
                                                                trans))) {
     }
   } else if (obcall::ObAlterTableArg::DROP_PARTITION == op_type) {
-    if (OB_FAIL(fix_local_idx_part_name_(orig_data_table_schema, orig_table_schema, inc_table_schema))) {
+    if (OB_FAIL(map_local_index_partition_targets(orig_data_table_schema, orig_table_schema, inc_table_schema, false))) {
     } else if (OB_FAIL(materialize_partition_removal(orig_table_schema, inc_table_schema, nullptr))) {
     } else if (OB_FAIL(lock_partitions(trans, inc_table_schema))) {
     } else if (OB_FAIL(ddl_operator.drop_table_partitions(orig_table_schema,
@@ -9789,7 +9922,7 @@ int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_ta
   } else if (obcall::ObAlterTableArg::DROP_SUB_PARTITION == op_type) {
     if (inc_table_schema.get_partition_num() != 1) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(fix_local_idx_subpart_name_(orig_data_table_schema, orig_table_schema, inc_table_schema))) {
+    } else if (OB_FAIL(map_local_index_partition_targets(orig_data_table_schema, orig_table_schema, inc_table_schema, true))) {
     } else if (OB_FAIL(gen_inc_table_schema_for_drop_subpart(orig_table_schema, inc_table_schema))) {
     } else if (OB_FAIL(lock_partitions(trans, inc_table_schema))) {
     } else if (OB_FAIL(ddl_operator.drop_table_subpartitions(orig_table_schema,
@@ -9798,7 +9931,7 @@ int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_ta
                                                    trans))) {
     }
   } else if (obcall::ObAlterTableArg::TRUNCATE_PARTITION == op_type) {
-    if (OB_FAIL(fix_local_idx_part_name_(orig_data_table_schema, orig_table_schema, inc_table_schema))) {
+    if (OB_FAIL(map_local_index_partition_targets(orig_data_table_schema, orig_table_schema, inc_table_schema, false))) {
     } else if (OB_FAIL(materialize_partition_removal(orig_table_schema, inc_table_schema, &del_table_schema))) {
     } else if (OB_FAIL(lock_partitions(trans, del_table_schema))) {
     } else if (OB_FAIL(generate_object_id_for_partition_schema(inc_table_schema))) {
@@ -9809,7 +9942,7 @@ int ObDDLService::alter_table_partitions(const obcall::ObAlterTableArg &alter_ta
                                                               trans))) {
     }
   } else if (obcall::ObAlterTableArg::TRUNCATE_SUB_PARTITION == op_type) {
-    if (OB_FAIL(fix_local_idx_subpart_name_(orig_data_table_schema, orig_table_schema, inc_table_schema))) {
+    if (OB_FAIL(map_local_index_partition_targets(orig_data_table_schema, orig_table_schema, inc_table_schema, true))) {
     } else if (OB_FAIL(gen_inc_table_schema_for_trun_subpart(
         orig_table_schema, inc_table_schema, del_table_schema))) {
     } else if (OB_FAIL(lock_partitions(trans, del_table_schema))) {
@@ -21361,136 +21494,6 @@ int ObDDLService::check_rename_first(const AlterTableSchema &alter_table_schema,
   return ret;
 }
 
-int ObDDLService::fix_local_idx_part_name_(const ObSimpleTableSchemaV2 &ori_data_table_schema,
-                                           const ObSimpleTableSchemaV2 &ori_table_schema,
-                                           ObSimpleTableSchemaV2 &inc_table_schema)
-{
-  int ret = OB_SUCCESS;
-
-  bool is_matched = false;
-  const schema::ObPartitionOption &ori_part_option = ori_table_schema.get_part_option();
-  schema::ObPartitionFuncType ori_part_func_type = ori_part_option.get_part_func_type();
-  ObCheckPartitionMode check_partition_mode = CHECK_PARTITION_MODE_NORMAL;
-  const ObPartitionLevel part_level = inc_table_schema.get_part_level();
-  ObPartition **inc_part_array = inc_table_schema.get_part_array();
-  const int64_t inc_partition_num = inc_table_schema.get_partition_num();
-  const ObPartition *ori_data_part = nullptr;
-  const ObPartition *ori_part = nullptr;
-  ObPartition *inc_part = nullptr;
-  int64_t part_id = 0;
-  int64_t part_idx = 0;
-  ObString part_name;
-  if (!ori_table_schema.is_aux_table()) {
-    //no need to fix
-  } else if (OB_UNLIKELY(ori_data_table_schema.get_table_id() != ori_table_schema.get_data_table_id())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(ori_table_schema.get_table_id() != inc_table_schema.get_table_id())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (PARTITION_LEVEL_ZERO == part_level) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(inc_part_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; i < inc_partition_num && OB_SUCC(ret); i++) {
-      if (FALSE_IT(inc_part = inc_part_array[i])) {
-      } else if (OB_ISNULL(inc_part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const ObString &inc_part_name = inc_part->get_part_name();
-        if (OB_FAIL(ori_data_table_schema.get_partition_by_name(inc_part_name, ori_data_part))) {
-        } else if (FALSE_IT(part_id = ori_data_part->get_part_id())) {
-        } else if (OB_FAIL(ori_data_table_schema.get_partition_index_by_id(part_id, check_partition_mode, part_idx))) {
-        } else if (OB_FAIL(ori_table_schema.get_partition_by_partition_index(part_idx, check_partition_mode, ori_part))) {
-        } else if (OB_ISNULL(ori_part)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (FALSE_IT(part_name = ori_part->get_part_name())){
-        } else if (OB_FAIL(check_same_partition(*ori_data_part, *ori_part, ori_part_func_type, is_matched))) {
-        } else if (OB_UNLIKELY(!is_matched)) {
-          ret = OB_SCHEMA_ERROR;
-        } else if (OB_FAIL(inc_part->set_part_name(part_name))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::fix_local_idx_subpart_name_(const ObSimpleTableSchemaV2 &ori_data_table_schema,
-                                              const ObSimpleTableSchemaV2 &ori_table_schema,
-                                              ObSimpleTableSchemaV2 &inc_table_schema)
-{
-  int ret = OB_SUCCESS;
-
-  bool is_matched = false;
-  const schema::ObPartitionOption &ori_part_option = ori_table_schema.get_part_option();
-  schema::ObPartitionFuncType ori_part_func_type = ori_part_option.get_part_func_type();
-  const schema::ObSubPartitionOption &ori_subpart_option = ori_table_schema.get_sub_part_option();
-  schema::ObPartitionFuncType ori_subpart_func_type = ori_subpart_option.get_sub_part_func_type();
-  ObCheckPartitionMode check_partition_mode = CHECK_PARTITION_MODE_NORMAL;
-  const ObPartitionLevel part_level = inc_table_schema.get_part_level();
-  ObPartition **inc_part_array = inc_table_schema.get_part_array();
-  ObSubPartition **inc_subpart_array = nullptr;
-  const int64_t inc_partition_num = inc_table_schema.get_partition_num();
-  const ObPartition *ori_data_part = nullptr;
-  const ObPartition *ori_part = nullptr;
-  ObPartition *inc_part = nullptr;
-  const ObSubPartition *ori_data_subpart = nullptr;
-  const ObSubPartition *ori_subpart = nullptr;
-  ObSubPartition *inc_subpart = nullptr;
-  int64_t part_id = 0;
-  int64_t part_idx = 0;
-  int64_t subpart_id = 0;
-  int64_t subpart_idx = 0;
-  ObString part_name;
-  if (!ori_table_schema.is_aux_table()) {
-    //no need to fix
-  } else if (OB_UNLIKELY(ori_data_table_schema.get_table_id() != ori_table_schema.get_data_table_id())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(ori_table_schema.get_table_id() != inc_table_schema.get_table_id())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (PARTITION_LEVEL_TWO != part_level) {
-    //no need to fix
-  } else if (OB_ISNULL(inc_part_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; i < inc_partition_num && OB_SUCC(ret); i++){
-      inc_part = inc_part_array[i];
-      if (OB_ISNULL(inc_part)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(inc_subpart_array = inc_part->get_subpart_array())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const int64_t inc_subpartition_num = inc_part->get_subpartition_num();
-        for (int64_t j = 0; j < inc_subpartition_num && OB_SUCC(ret); j++) {
-          if (OB_ISNULL(inc_subpart = inc_subpart_array[j])) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(ori_data_table_schema.get_subpartition_by_name(inc_subpart->get_part_name(), ori_data_part, ori_data_subpart))) {
-          } else if (FALSE_IT(part_id = ori_data_part->get_part_id())) {
-          } else if (OB_FAIL(ori_data_table_schema.get_partition_index_by_id(part_id, check_partition_mode, part_idx))) {
-          } else if (OB_FAIL(ori_table_schema.get_partition_by_partition_index(part_idx, check_partition_mode, ori_part))) {
-          } else if (OB_ISNULL(ori_part)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(check_same_partition(*ori_data_part, *ori_part, ori_part_func_type, is_matched))) {
-          } else if (OB_UNLIKELY(!is_matched)) {
-            ret = OB_SCHEMA_ERROR;
-          } else if (FALSE_IT(subpart_id = ori_data_subpart->get_sub_part_id())) {
-          } else if (OB_FAIL(ori_data_part->get_normal_subpartition_index_by_id(subpart_id, subpart_idx))) {
-          } else if (OB_FAIL(ori_part->get_normal_subpartition_by_subpartition_index(subpart_idx, ori_subpart))) {
-          } else if (OB_ISNULL(ori_subpart)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (FALSE_IT(part_name = ori_subpart->get_part_name())) {
-          } else if (OB_FAIL(check_same_subpartition(*ori_data_subpart, *ori_subpart, ori_subpart_func_type, is_matched))) {
-          } else if (OB_UNLIKELY(!is_matched)) {
-            ret = OB_SCHEMA_ERROR;
-          } else if (OB_FAIL(inc_subpart->set_part_name(part_name))) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObDDLService::fix_local_idx_part_name_for_add_part_(const ObSimpleTableSchemaV2 &ori_table_schema,
                                           ObSimpleTableSchemaV2 &inc_table_schema)
 {
@@ -21577,36 +21580,26 @@ int ObDDLService::fix_local_idx_part_name_for_add_subpart_(const ObSimpleTableSc
   return ret;
 }
 
-int ObDDLService::check_same_partition(const ObPartition &l, const ObPartition &r,
-                                       const ObPartitionFuncType part_type, bool &is_matched) const
+int ObDDLService::check_same_partition(const ObPartition &left, const ObPartition &right,
+                                       const ObPartitionFuncType type, bool &matched) const
 {
-  int ret = OB_SUCCESS;
-  is_matched = false;
-  if (l.get_sub_part_num() == r.get_sub_part_num()
-      && l.get_sub_interval_start() == r.get_sub_interval_start()
-      && l.get_sub_part_interval() == r.get_sub_part_interval()) {
-    if (is_hash_like_part(part_type)) {
-      if(l.get_part_idx() == r.get_part_idx()) {
-        is_matched = true;
-      }
-    } else if (OB_FAIL(schema::ObPartitionUtils::check_partition_value(l, r, part_type, is_matched))) {
-    }
-  }
-  return ret;
+  using Comparison = sql::command::LocalIndexPartitionComparison;
+  const auto comparison = sql::command::compare_local_index_partition_layout(
+      sql::command::local_index_parent_facts(left, right, type));
+  matched = comparison == Comparison::Equal;
+  return comparison == Comparison::CompareValues
+      ? schema::ObPartitionUtils::check_partition_value(left, right, type, matched) : OB_SUCCESS;
 }
 
-int ObDDLService::check_same_subpartition(const ObSubPartition &l, const ObSubPartition &r,
-                                          const ObPartitionFuncType part_type, bool &is_matched) const
+int ObDDLService::check_same_subpartition(const ObSubPartition &left, const ObSubPartition &right,
+                                          const ObPartitionFuncType type, bool &matched) const
 {
-  int ret = OB_SUCCESS;
-  is_matched = false;
-  if (is_hash_like_part(part_type)) {
-    if (l.get_sub_part_idx() == r.get_sub_part_idx()) {
-       is_matched = true;
-    }
-  } else if (OB_FAIL(schema::ObPartitionUtils::check_partition_value(l, r, part_type, is_matched))) {
-  }
-  return ret;
+  using Comparison = sql::command::LocalIndexPartitionComparison;
+  const auto comparison = sql::command::compare_local_index_partition_layout(
+      sql::command::local_index_child_facts(left, right, type));
+  matched = comparison == Comparison::Equal;
+  return comparison == Comparison::CompareValues
+      ? schema::ObPartitionUtils::check_partition_value(left, right, type, matched) : OB_SUCCESS;
 }
 
 bool ObDDLService::need_modify_dep_obj_status(const obcall::ObAlterTableArg &alter_table_arg) const

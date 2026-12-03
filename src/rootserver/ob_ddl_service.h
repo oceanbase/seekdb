@@ -1765,24 +1765,12 @@ private:
                                  const int table_id,
                                  ObArray<ObTabletID> &tablet_ids);
 public:
-  //not check belong to the same table
-  int check_same_partition(const ObPartition &l, const ObPartition &r,
-                           const ObPartitionFuncType part_type, bool &is_matched) const;
-  //not check belong to the same table
-  int check_same_subpartition(const ObSubPartition &l, const ObSubPartition &r,
-                              const ObPartitionFuncType part_type, bool &is_matched) const;
+  // Compares partition layout without requiring the same owning table.
+  int check_same_partition(const ObPartition &left, const ObPartition &right,
+                           const ObPartitionFuncType type, bool &matched) const;
+  int check_same_subpartition(const ObSubPartition &left, const ObSubPartition &right,
+                              const ObPartitionFuncType type, bool &matched) const;
 private:
-  //After renaming a partition/subpartition, the consistency of the partition name between the data table and aux table is no longer guaranteed.
-  //Therefore, the partition names in the inc aux table must be synchronized with the ori aux table after assigning the data table's partition
-  //schema to the inc aux table.
-  //This function relies on the assumption that the inc table schema has a valid partition name.
-  int fix_local_idx_part_name_(const ObSimpleTableSchemaV2 &ori_data_table_schema,
-                               const ObSimpleTableSchemaV2 &ori_table_schema,
-                               ObSimpleTableSchemaV2 &inc_table_schema);
-  //This function relies on the assumption that the inc table schema has a valid subpartition name.
-  int fix_local_idx_subpart_name_(const ObSimpleTableSchemaV2 &ori_data_table_schema,
-                                  const ObSimpleTableSchemaV2 &ori_table_schema,
-                                  ObSimpleTableSchemaV2 &inc_table_schema);
   //During the process of adding a partition/subpartition, we only check whether the partition schema of the argument is valid.
   //It's possible for the inc aux table's partition name to duplicate with an existing partition name if one renames a partition/subpartition
   //to another name and then adds a partition/subpartition with the same name.
