@@ -1669,7 +1669,7 @@ namespace binding {
 
 struct OuterScope {
   BoundExpressions &parent;
-  ObQueryRefRawExpr &reference;
+  ObIArray<ObExecParamRawExpr *> &parameters;
 };
 
 struct CteScope {
@@ -1863,7 +1863,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       TableItem *table = value.relation < static_cast<size_t>(stmt.get_table_size())
           ? stmt.get_table_item(value.relation) : nullptr;
       CK(OB_NOT_NULL(table));
-      if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
+      if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table() || table->is_lateral_table())) {
         OZ(resolver.lower_derived_column(*table, value.integer, expr));
       } else if (OB_SUCC(ret) && (table->is_values_table() || table->is_function_table())) {
         const auto *column = stmt.get_column_item_by_id(table->table_id_, OB_APP_MIN_COLUMN_ID + value.integer);
@@ -1968,7 +1968,7 @@ int BoundExpressions::lower_outer(binding::ExpressionBinding value, ObRawExpr *&
   ObRawExpr *parameter = nullptr;
   OZ(scope->parent.lower(value, column));
   OZ(ObRawExprUtils::get_exec_param_expr(*params.expr_factory_,
-      &scope->reference.get_exec_params(), column, parameter));
+      &scope->parameters, column, parameter));
   OZ(parameter->formalize(params.session_info_));
   OX(expr = parameter);
   return ret;
@@ -1989,7 +1989,7 @@ int BoundExpressions::lower_subquery(const binding::ExpressionBinding &value, Ob
     CK(OB_NOT_NULL(reference));
     if (OB_SUCC(ret)) {
       reference->set_is_set(value.integer != 0);
-      const OuterScope scope{*this, *reference};
+      const OuterScope scope{*this, reference->get_exec_params()};
       ObSelectResolver child(params);
       child.set_current_level(resolver.get_current_level() + 1);
       child.set_current_view_level(resolver.get_current_view_level());
@@ -3342,15 +3342,15 @@ int ObDMLResolver::lower_bound_query_relation(const binding::DerivedBinding &bou
                                                  const binding::CatalogReader &catalog,
                                                  const binding::OuterScope *outer,
                                                  const binding::CteScope *ctes,
-                                                 const ObString *cte_name, ObSelectStmt *&query)
+                                                 const ObString *cte_name, ObSelectStmt *&query, bool lateral)
 {
   int ret = OB_SUCCESS;
   const bool is_cte = cte_name != nullptr;
   ObSelectResolver child(params_);
-  child.set_current_level(current_level_);
+  child.set_current_level(current_level_ + (lateral ? 1 : 0));
   child.set_current_view_level(current_view_level_);
   child.set_view_ref_id(get_view_ref_id());
-  child.set_parent_namespace_resolver(get_parent_namespace_resolver());
+  child.set_parent_namespace_resolver(lateral ? this : get_parent_namespace_resolver());
   child.set_is_sub_stmt(!is_cte);
   query = child.create_stmt<ObSelectStmt>();
   CK(OB_NOT_NULL(query));
@@ -3810,11 +3810,18 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
             OZ(binding::enable_hybrid_search_rowid(*stmt.get_query_ctx()));
           }
           ObSelectStmt *query = nullptr;
+          ObSEArray<ObExecParamRawExpr *, 4> lateral_parameters;
+          const binding::OuterScope lateral_scope{expressions, lateral_parameters};
           OZ(lower_bound_query_relation(result.derived[relation.derived_index - 1],
-                                        catalog, expressions.outer, ctes, nullptr, query));
+                                        catalog, relation.lateral ? &lateral_scope : expressions.outer,
+                                        ctes, nullptr, query, relation.lateral));
           ObString alias;
           OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
           OZ(resolve_generate_table_item(query, alias, item, table_id));
+          if (OB_SUCC(ret) && relation.lateral) {
+            item->type_ = TableItem::LATERAL_TABLE;
+            OZ(item->exec_params_.assign(lateral_parameters));
+          }
           if (OB_SUCC(ret) && relation.anonymous_id > 0) {
             auto &last_id = stmt.get_query_ctx()->anonymous_view_count_;
             last_id = std::max(last_id, relation.anonymous_id);

@@ -288,6 +288,7 @@ pub enum BoundRelation<'sql> {
         column_aliases: Vec<&'sql [u8]>,
         snapshot: Option<Box<Expression>>,
         hybrid_search: bool,
+        lateral: bool,
     },
     CommonTable {
         reference: CommonTableRef,
@@ -849,6 +850,11 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 };
                 let name = match (&input, &value) {
                     (OperandInput::Column(path), Expression::Column(ValueRef::Column(_))) => {
+                        path.last().map(Node::as_text)
+                    }
+                    (OperandInput::Column(path), Expression::OuterColumn { value: ValueRef::Column(_), .. })
+                        if parent.is_some_and(namespace::ParentScope::within_lateral) =>
+                    {
                         path.last().map(Node::as_text)
                     }
                     _ => None,

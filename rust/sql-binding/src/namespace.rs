@@ -65,8 +65,22 @@ impl QueryScope<'_, '_> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct ParentScope<'scope, 'sql> {
-    namespace: &'scope Namespace<'scope, 'sql>,
-    location: ColumnScope,
+    pub(crate) namespace: &'scope Namespace<'scope, 'sql>,
+    pub(crate) location: ColumnScope,
+    pub(crate) lateral: bool,
+}
+
+impl ParentScope<'_, '_> {
+    pub(crate) fn within_lateral(self) -> bool {
+        let mut parent = Some(self);
+        while let Some(scope) = parent {
+            if scope.lateral {
+                return true;
+            }
+            parent = scope.namespace.query.and_then(|frame| frame.parent);
+        }
+        false
+    }
 }
 
 pub(crate) struct RowColumn {
@@ -177,6 +191,7 @@ pub(crate) fn bind_subquery<'sql, E>(
         Some(ParentScope {
             namespace: scope,
             location,
+            lateral: false,
         }),
         frame.ctes,
         frame.view,

@@ -499,6 +499,7 @@ mod ffi {
         view: bool,
         derived_index: usize,
         hybrid_search: bool,
+        lateral: bool,
         anonymous_id: i64,
         cte_level: usize,
         cte_index: usize,
@@ -3056,12 +3057,13 @@ fn encode_with_insert_update(
                     generator_index: result.generators.len(), alias: alias.to_vec(), ..Default::default()
                 }
             }
-            BoundRelation::Derived { query, alias, anonymous_id, column_aliases, snapshot, hybrid_search } => {
+            BoundRelation::Derived { query, alias, anonymous_id, column_aliases, snapshot, hybrid_search, lateral } => {
                 result.derived.push(encode_derived(*query, column_aliases));
                 ffi::TableBinding {
                     alias: alias.into_owned(),
                     derived_index: result.derived.len(),
                     hybrid_search,
+                    lateral,
                     anonymous_id: anonymous_id.unwrap_or_default(),
                     snapshot: snapshot.into_iter().map(|value| expressions.expression(*value)).collect(),
                     ..Default::default()

@@ -23,7 +23,7 @@ use sql_parser::{
     JoinKind, LiteralKind, Node, NodeKind, UnaryOperand,
 };
 
-use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, QueryScope, RowColumn};
+use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, ParentScope, QueryScope, RowColumn};
 use crate::predicate::{comparable_columns, Comparison, Conditions, Predicate};
 use crate::types::ScalarType;
 use crate::{
@@ -271,7 +271,7 @@ enum ConstraintInput<'sql> {
 }
 
 enum Visit<'sql> {
-    Enter(&'sql Node),
+    Enter(&'sql Node, usize),
     FinishJoin(SourceId, JoinKind, ConstraintInput<'sql>),
 }
 
@@ -386,11 +386,13 @@ impl<'sql> SourceInput<'sql> {
         let mut next_id = 0;
         let mut pending = Vec::new();
         let mut completed = Vec::new();
+        let mut has_lateral = false;
+        let mut has_right_join = false;
         for root in roots {
-            pending.push(Visit::Enter(root));
+            pending.push(Visit::Enter(root, 0));
             while let Some(visit) = pending.pop() {
                 match visit {
-                    Visit::Enter(node) => {
+                    Visit::Enter(node, join_depth) => {
                         let id = SourceId(next_id);
                         next_id += 1;
                         if let Some(table) = node.as_named_query_table()
@@ -430,6 +432,11 @@ impl<'sql> SourceInput<'sql> {
                         } else if let Some(table) = node.as_derived_table()
                             .filter(|table| allow_table_options || table.snapshot.is_none())
                         {
+                            // A nested join can hide an otherwise preceding sibling.
+                            if table.lateral && join_depth > 1 {
+                                return None;
+                            }
+                            has_lateral |= table.lateral;
                             completed.push(Subtree {
                                 id,
                                 first_table: input.leaves,
@@ -438,6 +445,7 @@ impl<'sql> SourceInput<'sql> {
                             input.nodes.push((id, SourceInputNode::Derived(table)));
                         } else {
                             let join = node.as_joined_table()?;
+                            has_right_join |= join.kind == JoinKind::Right;
                             let constraint = match join.constraint {
                                 JoinConstraint::None => ConstraintInput::On(Conditions::default()),
                                 JoinConstraint::On(node) => {
@@ -458,8 +466,8 @@ impl<'sql> SourceInput<'sql> {
                                 }
                             };
                             pending.push(Visit::FinishJoin(id, join.kind, constraint));
-                            pending.push(Visit::Enter(join.right));
-                            pending.push(Visit::Enter(join.left));
+                            pending.push(Visit::Enter(join.right, join_depth + 1));
+                            pending.push(Visit::Enter(join.left, join_depth + 1));
                         }
                     }
                     Visit::FinishJoin(id, kind, constraint) => {
@@ -484,6 +492,10 @@ impl<'sql> SourceInput<'sql> {
                 }
             }
             input.roots.push(completed.pop().expect("FROM root").id);
+        }
+        // RIGHT JOIN can change visibility order. USING and NATURAL require a merged parent row.
+        if has_lateral && (has_right_join || input.needs_rows) {
+            return None;
         }
         Some(input)
     }
@@ -730,9 +742,15 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     if alias.is_some_and(|name| !crate::supported_identifier(name)) {
         return Ok(None);
     }
+    let lateral_scope = Namespace { query: Some(frame), ..Namespace::from_tables(scope) };
+    let parent = if table.lateral {
+        Some(ParentScope { namespace: &lateral_scope, location: ColumnScope::From, lateral: true })
+    } else {
+        frame.parent
+    };
     let Some(query) = bind_query_block(
         table.query, frame.original_sql, context, catalog, frame.depth + 1,
-        frame.deferred_child_checks, frame.parent, frame.ctes, frame.view, QueryUse::Derived,
+        frame.deferred_child_checks, parent, frame.ctes, frame.view, QueryUse::Derived,
     )? else {
         return Ok(None);
     };
@@ -747,7 +765,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         None
     };
     let aliases = table.columns.iter().map(Node::as_text).collect();
-    append_derived_table(query, alias, aliases, snapshot, false, scope, context)
+    append_derived_table(query, alias, aliases, snapshot, false, table.lateral, scope, context)
 }
 
 fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
@@ -776,7 +794,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
         syntax, sql, generated, catalog, frame.depth + 1,
         frame.deferred_child_checks, None, frame.ctes, frame.view, QueryUse::Select,
     )? else { return Ok(None) };
-    append_derived_table(query, alias, Vec::new(), None, true, scope, context)
+    append_derived_table(query, alias, Vec::new(), None, true, false, scope, context)
 }
 
 fn append_derived_table<'sql, E>(
@@ -785,6 +803,7 @@ fn append_derived_table<'sql, E>(
     aliases: Vec<&'sql [u8]>,
     snapshot: Option<Box<Expression>>,
     hybrid_search: bool,
+    lateral: bool,
     scope: &mut Vec<ScopedTable<'sql>>,
     context: QueryContext<'_>,
 ) -> Result<Option<RelationId>, BindError<E>> {
@@ -829,6 +848,7 @@ fn append_derived_table<'sql, E>(
             column_aliases: aliases,
             snapshot,
             hybrid_search,
+            lateral,
         },
         columns,
         has_triggers: false,

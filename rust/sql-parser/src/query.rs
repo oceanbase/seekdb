@@ -91,6 +91,7 @@ pub struct DerivedTable<'a> {
     pub alias: Option<&'a Node>,
     pub columns: &'a [Node],
     pub snapshot: Option<&'a Node>,
+    pub lateral: bool,
 }
 
 pub struct UnnestTable<'a> {
@@ -361,7 +362,7 @@ impl Node {
         };
         if query.kind != Kind::Select
             || !attributes.iter().all(|node| {
-                matches!(node.kind, Kind::TableAlias | Kind::DerivedColumns | Kind::ParenthesizedTable | Kind::Snapshot)
+                matches!(node.kind, Kind::TableAlias | Kind::DerivedColumns | Kind::ParenthesizedTable | Kind::Snapshot | Kind::Lateral)
             })
         {
             return None;
@@ -371,6 +372,7 @@ impl Node {
             alias: table_has_alias(self).then(|| table_alias(self)),
             columns: table_columns(self),
             snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
+            lateral: table_lateral(self),
         })
     }
 
