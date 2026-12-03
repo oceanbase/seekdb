@@ -221,6 +221,7 @@ mod ffi {
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
         package_arguments: Vec<PackageArgument>,
+        host_defaults: Vec<usize>,
     }
 
     struct PackageArgument {
@@ -1461,6 +1462,7 @@ fn compile_body(
                     package_id: 0, target: ffi::CallTarget::Standalone,
                     variable_arguments: Vec::new(), expression_arguments: Vec::new(),
                     package_arguments: Vec::new(),
+                    host_defaults: Vec::new(),
                 };
                 let mut source_offset = 0;
                 let mut query_mode = ffi::ScalarQueryMode::Declared;
@@ -1514,6 +1516,7 @@ fn compile_body(
                         match procedure {
                             ProcedureCall::Invoke {
                                 procedure, output_arguments, variable_arguments, expression_arguments, package_arguments,
+                                host_defaults,
                             } => {
                                 call.state = ffi::CallState::Resolved;
                                 match procedure {
@@ -1559,6 +1562,7 @@ fn compile_body(
                                     slot: argument.variable.index,
                                     in_body: argument.variable.in_body,
                                 }).collect();
+                                call.host_defaults = host_defaults;
                             }
                             ProcedureCall::Missing => call.state = ffi::CallState::Missing,
                             ProcedureCall::WrongArity { id, version } => {

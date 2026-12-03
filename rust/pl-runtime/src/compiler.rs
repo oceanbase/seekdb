@@ -228,6 +228,7 @@ pub enum ProcedureCall {
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
         package_arguments: Vec<PackageArgument>,
+        host_defaults: Vec<usize>,
     },
     Missing,
     WrongArity { id: u64, version: i64 },
@@ -4072,24 +4073,30 @@ impl<'a> Binder<'a> {
                         return Err(CompileError::PositionalAfterNamed { offset: statement.span().start });
                     }
                     CallAssociation::Matched(association) => {
-                        if association.iter().any(Option::is_none)
-                            && arguments.iter().zip(&actuals).any(|(argument, (_, package_variable))| {
-                                package_variable.is_some() || !matches!(argument.operand, CallOperand::Scalar(
+                        let reads_package_argument = actuals.iter().any(|(_, variable)| variable.is_some());
+                        if !reads_package_argument && association.iter().any(Option::is_none)
+                            && arguments.iter().any(|argument| {
+                                !matches!(argument.operand, CallOperand::Scalar(
                                     Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..)
                                 ))
                             })
                         {
-                            // Host expressions carry a default marker that native scalar arguments do not.
+                            // The old lowering could choose host evaluation for these other expressions.
                             return Err(CompileError::Unsupported);
                         }
                         let mut output_arguments = Vec::new();
                         let mut variable_arguments = Vec::new();
                         let mut expression_arguments = Vec::new();
                         let mut package_arguments = Vec::new();
+                        let mut host_defaults = Vec::new();
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in association.into_iter().zip(parameters).enumerate() {
                             let Some(actual) = actual else {
-                                // Existing nested CALL lowering passes the mock default expression as integer zero.
+                                // The scalar path passes zero. Package operands select host evaluation,
+                                // which preserves the marker for the callee to evaluate its default.
+                                if reads_package_argument {
+                                    host_defaults.push(index);
+                                }
                                 inputs.push(SIGNED_BIGINT);
                                 bindings.push(self.emit_expression(Expr::Constant(Value::Signed(0))));
                                 continue;
@@ -4175,11 +4182,12 @@ impl<'a> Binder<'a> {
                         ordered = !expression_arguments.is_empty()
                             || !package_arguments.is_empty()
                             || (clear_diagnostics && !variable_arguments.is_empty());
-                        if clear_diagnostics {
+                        if clear_diagnostics || !host_defaults.is_empty() {
                             self.instructions.push(Instruction::ClearDiagnostics);
                         }
                         ProcedureCall::Invoke {
                             procedure, output_arguments, variable_arguments, expression_arguments, package_arguments,
+                            host_defaults,
                         }
                     }
                 }

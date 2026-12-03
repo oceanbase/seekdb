@@ -478,6 +478,10 @@ int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore 
   for (int64_t i = 0; OB_SUCC(ret) && i < args.count(); ++i) {
     OZ (argv.push_back(&args.at(i)));
   }
+  for (const size_t argument : routine.host_defaults_) {
+    CK (argument < static_cast<size_t>(args.count()));
+    OX (args.at(argument).set_is_pl_mock_default_param(true));
+  }
   OZ (SMART_CALL(ObPL::execute_proc(ctx, routine.package_id_, routine.routine_id_, nullptr, 0, 0,
       argv.count(), argv.empty() ? nullptr : &argv.at(0))));
   for (const auto &output : routine.outputs_) {
@@ -1855,6 +1859,10 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     OX (call.host_inputs_.push_back({static_cast<int64_t>(argument.index), expression}));
     OX (context.ast_.set_rps());
   }
+  for (const size_t argument : procedure.host_defaults) {
+    CK (argument < argument_count);
+    OX (call.host_defaults_.push_back(argument));
+  }
   size_t expression_input = argument_count;
   for (const auto &argument : procedure.expression_arguments) {
     if (OB_FAIL(ret)) {
@@ -2190,8 +2198,7 @@ int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContex
   parameters.reserve(routine.get_params().count());
   for (int64_t index = 0; index < routine.get_params().count(); ++index) {
     const auto *parameter = routine.get_params().at(index);
-    if (parameter == nullptr || !parameter->get_default_value().empty() || parameter->is_default_cast()
-        || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
+    if (parameter == nullptr || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
       return OB_SUCCESS;
     }
     const auto *data_type = parameter->get_type().get_data_type();

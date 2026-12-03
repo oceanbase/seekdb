@@ -114,6 +114,7 @@ struct NativeCall
   std::vector<HostInput> host_inputs_ = {};
   std::vector<ExpressionInput> expression_inputs_ = {};
   size_t expression_input_start_ = 0;
+  std::vector<size_t> host_defaults_ = {};
 };
 
 struct NativeInterface
