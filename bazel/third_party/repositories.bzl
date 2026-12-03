@@ -14,7 +14,7 @@ def _link_directory_contents(repository_ctx, directories, destination):
 def _windows_sdk(repository_ctx):
     sdk = str(repository_ctx.workspace_root) + "/deps/3rd"
     headers = {}
-    for directory in ["vcpkg/x64-windows/include", "openssl/include"]:
+    for directory in ["vcpkg/x64-windows/include"]:
         for child in repository_ctx.path(sdk + "/" + directory).readdir():
             headers[child.basename] = child
     locked_sdk = str(repository_ctx.workspace_root) + "/deps/prebuilt/native"
@@ -24,11 +24,6 @@ def _windows_sdk(repository_ctx):
             headers[child.basename] = child
     for name, path in headers.items():
         repository_ctx.symlink(path, "include/" + name)
-    for source, destination in {
-        "openssl/lib/VC/x64/MD": "openssl",
-        "openssl/bin": "openssl_bin",
-    }.items():
-        repository_ctx.symlink(sdk + "/" + source, destination)
     repository_ctx.watch(repository_ctx.path(locked_sdk + "/llvm/manifest.json"))
     repository_ctx.symlink(locked_sdk + "/llvm", "devtools")
     locked_bins = locked_sdk + "/bin"

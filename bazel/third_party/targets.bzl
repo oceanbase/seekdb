@@ -76,8 +76,6 @@ NATIVE_LINK_FILES = [
 
 # Each import library names its DLL and its non-system dependencies.
 _WINDOWS_SHARED = {
-    "libcrypto": ("openssl/libcrypto.lib", "openssl_bin/libcrypto-3-x64.dll", []),
-    "libssl": ("openssl/libssl.lib", "openssl_bin/libssl-3-x64.dll", [":libcrypto"]),
     "roaring": ("lib/roaring.lib", "bin/roaring.dll", []),
     "pthreads": ("lib/pthreadVC3.lib", "bin/pthreadVC3.dll", []),
     "openmp": ("lib/libomp.lib", "bin/libomp.dll", []),
@@ -91,14 +89,21 @@ _WINDOWS_HEADER_LIBRARIES = {
 }
 
 def _windows_libraries():
+    cc_import(name = "_libcrypto_archive", static_library = "lib/libcrypto.lib", visibility = ["//visibility:private"])
+    cc_library(
+        name = "libcrypto",
+        deps = [":_libcrypto_archive"],
+        hdrs = native.glob(["include/openssl/*.h"], allow_empty = True),
+        includes = ["include"],
+    )
+    cc_import(name = "_libssl_archive", static_library = "lib/libssl.lib", visibility = ["//visibility:private"])
+    cc_library(name = "libssl", deps = [":_libssl_archive", ":libcrypto"])
     for name, (interface, dll, deps) in _WINDOWS_SHARED.items():
         cc_import(
             name = name,
             interface_library = interface,
             shared_library = dll,
             deps = deps,
-            hdrs = native.glob(["include/openssl/*.h"]) if name == "libcrypto" else [],
-            includes = ["include"] if name == "libcrypto" else [],
         )
     cc_import(name = "_curl_archive", static_library = "lib/libcurl.lib", visibility = ["//visibility:private"])
     cc_import(name = "_zlib_archive", static_library = "lib/libzs.lib", visibility = ["//visibility:private"])

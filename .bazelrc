@@ -32,7 +32,7 @@ build:windows --host_platform=//bazel/platforms:windows_x86_64
 build:windows --extra_toolchains=@local_config_cc//:cc-toolchain-x64_windows-clang-cl
 build:windows --noforce_pic
 build:windows --features=compiler_param_file
-build:windows --features=-static_link_msvcrt
+build:windows --features=static_link_msvcrt
 # Embed CodeView in each object so parallel compiles need no shared compiler PDB.
 build:windows --copt=/Z7
 build:O1 --compilation_mode=fastbuild

@@ -87,7 +87,7 @@ def locked_packages(lock_file, system, architecture):
         variant = "device" if system == "iOSDevice" else "simulator"
         pattern = re.escape(prefix) + "-" + variant + r"-min(\d+)"
 
-    target = (prefix + "-md" if system == "Windows" else
+    target = (prefix + "-mt" if system == "Windows" else
               "wasm32-emscripten" if system == "Wasm" else prefix)
     if pattern:
         candidates = []
