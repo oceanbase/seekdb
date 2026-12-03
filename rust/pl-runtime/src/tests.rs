@@ -770,7 +770,7 @@ fn package_overload_ranks_only_the_defaults_it_uses() {
 }
 
 #[test]
-fn session_call_arguments_keep_the_callees_default_marker() {
+fn package_call_binds_session_arguments_with_and_without_defaults() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
         ProcedureParameter, ProcedureParameterType, ProcedureTarget, VariableArgumentScope,
@@ -791,10 +791,12 @@ fn session_call_arguments_keep_the_callees_default_marker() {
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
     let parameters = [Parameter { name: b"answer", ty, output: true }];
-    for (source, expected_scope) in [
-        ("CALL fill(answer=>@answer,value_in=>@source)", Some(VariableArgumentScope::User)),
-        ("CALL fill(answer=>@answer,value_in=>@@session.sql_select_limit)", Some(VariableArgumentScope::SessionSystem)),
-        ("CALL fill(7,answer)", None),
+    for (source, expected_scope, host_default) in [
+        ("CALL fill(answer=>@answer,value_in=>@source)", Some(VariableArgumentScope::User), true),
+        ("CALL fill(answer=>@answer,value_in=>@@session.sql_select_limit)", Some(VariableArgumentScope::SessionSystem), true),
+        ("CALL fill(answer=>@answer,value_in=>@source,optional=>9)", Some(VariableArgumentScope::User), false),
+        ("CALL fill(answer=>@answer,value_in=>@@session.sql_select_limit,optional=>9)", Some(VariableArgumentScope::SessionSystem), false),
+        ("CALL fill(7,answer)", None, false),
     ] {
         let bytes = source.as_bytes();
         let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
@@ -804,13 +806,14 @@ fn session_call_arguments_keep_the_callees_default_marker() {
         let CommandKind::Call(ProcedureCall::Invoke { variable_arguments, host_defaults, .. }) = &call.kind else {
             panic!("expected a bound procedure");
         };
+        let expected_defaults: &[usize] = if host_default { &[2] } else { &[] };
+        assert_eq!(host_defaults, expected_defaults);
         if let Some(scope) = expected_scope {
-            assert_eq!(host_defaults, &[2]);
             assert!(matches!(variable_arguments.as_slice(), [input, output]
                 if input.index == 0 && input.scope == scope && !input.write_back
                 && output.index == 1 && output.scope == VariableArgumentScope::User && output.write_back));
         } else {
-            assert!(host_defaults.is_empty() && variable_arguments.is_empty());
+            assert!(variable_arguments.is_empty());
         }
     }
 }

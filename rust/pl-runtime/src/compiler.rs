@@ -4497,17 +4497,12 @@ impl<'a> Binder<'a> {
                         return Err(CompileError::PositionalAfterNamed { offset: statement.span().start });
                     }
                     CallAssociation::Matched(association) => {
-                        let reads_package_argument = actuals.iter().any(|(_, variable)| variable.is_some());
                         let has_omitted_argument = association.iter().any(Option::is_none);
-                        let session_argument_with_default = has_omitted_argument
+                        let host_evaluates_defaults = has_omitted_argument
                             && association.iter().zip(&parameters).any(|(actual, formal)| {
-                                actual.is_some_and(|index| arguments[index].operand.is_session_argument(formal.mode))
+                                actual.is_some_and(|index| actuals[index].1.is_some()
+                                    || arguments[index].operand.is_session_argument(formal.mode))
                             });
-                        let host_evaluates_defaults = reads_package_argument || session_argument_with_default;
-                        let has_trigger_record_formal = parameters.iter().any(|formal| {
-                            matches!(formal.ty, ProcedureParameterType::Record { accepts_old: true, .. }
-                                | ProcedureParameterType::Record { accepts_new: true, .. })
-                        });
                         if !host_evaluates_defaults && has_omitted_argument
                             && arguments.iter().any(|argument| {
                                 !matches!(argument.operand, CallOperand::Scalar(
@@ -4562,11 +4557,7 @@ impl<'a> Binder<'a> {
                                     continue;
                                 }
                             };
-                            let record_call_user_out = has_trigger_record_formal && formal.mode == ProcedureMode::Out
-                                && matches!(operand, CallOperand::Variable { scope: VariableArgumentScope::User, .. });
-                            let default_call_session_argument = session_argument_with_default
-                                && operand.is_session_argument(formal.mode);
-                            if package_call && !selected_overload && !record_call_user_out && !default_call_session_argument {
+                            if package_call && !selected_overload && !operand.is_session_argument(formal.mode) {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
                                     Self::check_input_type(Some(formal_type), ty)?;
