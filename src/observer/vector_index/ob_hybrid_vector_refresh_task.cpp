@@ -961,7 +961,7 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
     // insert into 6 table.
     int64_t affected_rows = 0;
     ObDMLBaseParam dml_param;
-    share::schema::ObTableDMLParam table_dml_param(allocator_);
+    share::schema::ObTableDMLParam table_dml_param(allocator_, true /* needs_update_col_map */);
     if (OB_FAIL(ret)) {
     } else if (OB_ISNULL(oas)) {
       ret = OB_ERR_UNEXPECTED;

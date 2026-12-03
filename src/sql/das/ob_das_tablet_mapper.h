@@ -85,9 +85,10 @@ public:
 public:
   DASRelatedTabletMap(common::ObIAllocator &allocator)
     : list_(allocator),
+      map_(nullptr),
       allocator_(allocator)
   { }
-  virtual ~DASRelatedTabletMap() = default;
+  virtual ~DASRelatedTabletMap();
 
   virtual int add_related_tablet_id(common::ObTabletID src_tablet_id,
                                     common::ObTableID related_table_id,
@@ -97,26 +98,27 @@ public:
   const Value *get_related_tablet_id(common::ObTabletID src_tablet_id,
                                      common::ObTableID related_table_id);
   int assign(const RelatedTabletList &list);
-  int insert_related_tablet_map();
   void clear()
   {
-    if (!empty()) {
-      list_.clear();
-      map_.clear();
+    if (map_ != nullptr && map_->created()) {
+      map_->clear();
     }
+    list_.clear();
   }
-  bool empty() const { return list_.empty() && map_.empty(); }
+  bool empty() const { return list_.empty(); }
   const RelatedTabletList &get_list() const { return list_; }
-  TO_STRING_KV(K_(list), "map_size", map_.size());
+  TO_STRING_KV(K_(list), "map_size", (map_ != nullptr ? map_->size() : 0));
 private:
+  int insert_related_tablet_map();
   const int64_t FAST_LOOP_LIST_LEN = 100;
   //There are usually not many tablets for a query.
   //At this stage, use list to simulate map search,
   //and then optimize if there are performance problems later.
   RelatedTabletList list_;
   //
-  RelatedTabletMap map_;
+  RelatedTabletMap *map_;
   common::ObIAllocator &allocator_;
+  DISALLOW_COPY_AND_ASSIGN(DASRelatedTabletMap);
 };
 
 class ObDASTabletMapper

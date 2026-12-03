@@ -278,7 +278,8 @@ private:
   int generate_das_lock_ctdef(ObLogicalOperator &op,
                               const IndexDMLInfo &index_dml_info,
                               ObDASLockCtDef &das_lock_ctdef,
-                              const common::ObIArray<ObRawExpr*> &old_row);
+                              const common::ObIArray<ObRawExpr*> &old_row,
+                              bool shared_table_schema = false);
   int convert_table_dml_param(ObLogicalOperator &op, ObDASDMLBaseCtDef &das_dml_ctdef);
   int fill_table_dml_param(share::schema::ObSchemaGetterGuard *guard,
                            uint64_t table_id,
@@ -301,8 +302,8 @@ private:
                               uint64_t dml_event);
   int convert_trigger_rowid(ObLogDelUpd &log_op,
                             const IndexDMLInfo &dml_info,
-                            ObDMLBaseCtDef &dml_ctdef);
-  int add_trigger_arg(const ObTriggerInfo &trigger_info, ObDMLBaseCtDef &dml_ctdef);
+                            ObTrigDMLCtDef &trig_ctdef);
+  int add_trigger_arg(const ObTriggerInfo &trigger_info, ObTrigDMLCtDef &trig_ctdef);
   int convert_triggers(ObLogDelUpd &log_op,
                        const IndexDMLInfo &dml_info,
                        ObDMLBaseCtDef &dml_ctdef,
@@ -334,14 +335,15 @@ private:
                               const common::ObIArray<uint64_t> &value_column_ids,
                               const ObDASOpType &op_type,
                               bool &need_handle);
-  int generate_fk_arg(ObForeignKeyArg &fk_arg,
+  int generate_fk_arg(const ObForeignKeyArg &initial_arg,
                       bool check_parent_table,
                       const IndexDMLInfo &index_dml_info,
                       const ObForeignKeyInfo &fk_info,
                       const ObLogDelUpd &op,
                       ObRawExpr* fk_part_id_expr,
                       share::schema::ObSchemaGetterGuard &schema_guard,
-                      ObDMLBaseCtDef &dml_ctdef);
+                      ObDMLBaseCtDef &dml_ctdef,
+                      const int64_t fk_capacity);
   
   int get_fk_check_scan_table_id(const uint64_t parent_table_id,
                                  const common::ObIArray<uint64_t> &name_column_ids,

@@ -27,6 +27,7 @@ namespace oceanbase
 namespace sql
 {
 class ObILibCacheObject;
+struct ObSqlPlanItem;
 }
 namespace observer
 {
@@ -40,10 +41,11 @@ public:
     cur_row_(cur_row),
     scanner_(scanner),
     plan_id_(common::OB_INVALID_ID),
-    allocator_() {}
+    allocator_(),
+    plan_properties_loaded_(false) {}
 
   template<class Op>
-  int add_row(const Op &cur_op);
+  int add_row(const Op &cur_op, int64_t depth);
 
   template<class Op>
   int get_table_name(const Op &cur_op, common::ObString &tbl_name);
@@ -58,8 +60,10 @@ public:
 
   int init(const uint64_t plan_id)
   {
-    
     plan_id_ = plan_id;
+    plan_items_.reset();
+    plan_properties_allocator_.reuse();
+    plan_properties_loaded_ = false;
     return OB_SUCCESS;
   }
 private:
@@ -72,6 +76,9 @@ protected:
   
   int64_t plan_id_;
   common::ObArenaAllocator allocator_;
+  common::ObArenaAllocator plan_properties_allocator_;
+  common::ObSEArray<sql::ObSqlPlanItem *, 16> plan_items_;
+  bool plan_properties_loaded_;
   DISALLOW_COPY_AND_ASSIGN(ObExpVisitor);
 };
 
@@ -81,23 +88,22 @@ public:
   ObOpSpecExpVisitor(common::ObIArray<uint64_t> &output_column_ids,
                      common::ObNewRow &cur_row,
                      common::ObScanner &scanner)
-    : ObExpVisitor(output_column_ids, cur_row, scanner) {}
+    : ObExpVisitor(output_column_ids, cur_row, scanner), depth_(0) {}
   virtual ~ObOpSpecExpVisitor() {}
   int init(const uint64_t plan_id)
   {
+    depth_ = 0;
     return ObExpVisitor::init(plan_id);
   }
-  int add_row(const sql::ObOpSpec &spec);
-  virtual int pre_visit(const sql::ObOpSpec &spec) override
-  {
-    return add_row(spec);
-  }
+  virtual int pre_visit(const sql::ObOpSpec &spec) override;
   virtual int post_visit(const sql::ObOpSpec &spec) override
   {
     UNUSED(spec);
+    --depth_;
     return common::OB_SUCCESS;
   }
 private:
+  int64_t depth_;
   DISALLOW_COPY_AND_ASSIGN(ObOpSpecExpVisitor);
 };
 

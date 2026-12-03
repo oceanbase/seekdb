@@ -4791,9 +4791,9 @@ enum ObPrivCheckType
 
 const char *ob_priv_level_str(const ObPrivLevel grant_level);
 
-struct ObNeedPriv
+struct ObNeedPrivInfo
 {
-  ObNeedPriv(const common::ObString &db,
+  ObNeedPrivInfo(const common::ObString &db,
              const common::ObString &table,
              ObPrivLevel priv_level,
              ObPrivSet priv_set,
@@ -4803,10 +4803,10 @@ struct ObNeedPriv
       : db_(db), table_(table), priv_level_(priv_level), priv_set_(priv_set),
         is_sys_table_(is_sys_table), obj_type_(share::schema::ObObjectType::INVALID),
         is_for_update_(is_for_update), priv_check_type_(priv_check_type),
-        columns_(), check_any_column_priv_(false)
+        check_any_column_priv_(false)
   { }
 
-  ObNeedPriv(const common::ObString &db,
+  ObNeedPrivInfo(const common::ObString &db,
             const common::ObString &table,
             ObPrivLevel priv_level,
             ObPrivSet priv_set,
@@ -4817,15 +4817,14 @@ struct ObNeedPriv
     : db_(db), table_(table), priv_level_(priv_level), priv_set_(priv_set),
       is_sys_table_(is_sys_table), obj_type_(obj_type),
       is_for_update_(is_for_update), priv_check_type_(priv_check_type),
-      columns_(), check_any_column_priv_(false)
+      check_any_column_priv_(false)
   { }
 
-  ObNeedPriv()
+  ObNeedPrivInfo()
       : db_(), table_(), priv_level_(OB_PRIV_INVALID_LEVEL), priv_set_(0), is_sys_table_(false),
         obj_type_(share::schema::ObObjectType::INVALID), is_for_update_(false),
-        priv_check_type_(OB_PRIV_CHECK_ALL), columns_(), check_any_column_priv_(false)
+        priv_check_type_(OB_PRIV_CHECK_ALL), check_any_column_priv_(false)
   { }
-  int deep_copy(const ObNeedPriv &other, common::ObIAllocator &allocator);
   common::ObString db_;
   common::ObString table_;
   ObPrivLevel priv_level_;
@@ -4834,11 +4833,14 @@ struct ObNeedPriv
   share::schema::ObObjectType obj_type_;
   bool is_for_update_;
   ObPrivCheckType priv_check_type_;
-  ObSEArray<ObString, 4> columns_; //used under table level.
-  // If columns_ empty, then check table level priv_set.
-  // Else column_ not empty, then table level has not the priv_set, then check if column_ has the priv_set.
-  bool check_any_column_priv_; //used under table level.
-  // If check_any_column_priv_ true, then check the table has any column with the priv_set.
+  bool check_any_column_priv_; // Match any column grant at table level.
+};
+
+struct ObNeedPriv : ObNeedPrivInfo
+{
+  using ObNeedPrivInfo::ObNeedPrivInfo;
+  // If there is no table-level grant, check the named columns.
+  ObSEArray<ObString, 4> columns_;
   TO_STRING_KV(K_(db), K_(table), K_(columns), K_(priv_set), K_(priv_level), K_(is_sys_table), K_(is_for_update),
                K_(priv_check_type));
 };
@@ -4854,9 +4856,37 @@ struct ObStmtNeedPrivs
   { reset(); }
   void reset()
   { need_privs_.reset(); }
-  int deep_copy(const ObStmtNeedPrivs &other, common::ObIAllocator &allocator);
   NeedPrivs need_privs_;
   TO_STRING_KV(K_(need_privs));
+};
+
+struct ObCachedNeedPriv : ObNeedPrivInfo
+{
+  ObCachedNeedPriv() = default;
+  explicit ObCachedNeedPriv(common::ObIAllocator &allocator) : columns_(allocator) {}
+
+  common::ObFixedArray<ObString, common::ObIAllocator> columns_;
+  TO_STRING_KV(K_(db), K_(table), K_(columns), K_(priv_set), K_(priv_level), K_(is_sys_table), K_(is_for_update),
+               K_(priv_check_type));
+};
+
+struct ObCachedStmtNeedPrivs
+{
+  explicit ObCachedStmtNeedPrivs(common::ObIAllocator &allocator) : need_privs_(allocator) {}
+  void reset() { need_privs_.reset(); }
+  int deep_copy(const ObStmtNeedPrivs &other, common::ObIAllocator &allocator);
+  common::ObFixedArray<ObCachedNeedPriv, common::ObIAllocator> need_privs_;
+  TO_STRING_KV(K_(need_privs));
+};
+
+struct ObNeedPrivView : ObNeedPrivInfo
+{
+  ObNeedPrivView(const ObNeedPriv &priv) : ObNeedPrivInfo(priv), columns_(priv.columns_) {}
+  ObNeedPrivView(const ObCachedNeedPriv &priv) : ObNeedPrivInfo(priv), columns_(priv.columns_) {}
+
+  const common::ObIArray<ObString> &columns_;
+  TO_STRING_KV(K_(db), K_(table), K_(columns), K_(priv_set), K_(priv_level), K_(is_sys_table), K_(is_for_update),
+               K_(priv_check_type));
 };
 
 #define CHECK_FLAG_NORMAL             0X0

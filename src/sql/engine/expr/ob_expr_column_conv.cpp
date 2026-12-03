@@ -30,10 +30,19 @@ namespace oceanbase
 namespace sql
 {
 
-static bool is_string_text_cast(const ObExpr &expr)
+static bool is_string_text_cast(const ObExpr &expr, const ObExpr &value_expr)
 {
   return ob_is_text_tc(expr.datum_meta_.type_)
-      && T_FUN_SYS_CAST == expr.args_[4]->type_ && ob_is_string_tc(expr.args_[4]->args_[0]->datum_meta_.type_);
+      && T_FUN_SYS_CAST == value_expr.type_ && ob_is_string_tc(value_expr.args_[0]->datum_meta_.type_);
+}
+
+static OB_INLINE ObExpr *get_column_info_expr(const ObExpr &expr)
+{
+  constexpr int64_t full_arg_count = ObExprColumnConv::PARAMS_COUNT_WITH_COLUMN_INFO;
+  constexpr int64_t compact_arg_count = full_arg_count - ObExprColumnConv::VALUE_EXPR;
+  return (full_arg_count == expr.arg_cnt_
+          || (T_FUN_COLUMN_CONV == expr.type_ && compact_arg_count == expr.arg_cnt_))
+      ? expr.args_[expr.arg_cnt_ - 1] : nullptr;
 }
 
 ObExprColumnConv::ObExprColumnConv(ObIAllocator &alloc)
@@ -275,10 +284,12 @@ int ObExprColumnConv::cg_expr(ObExprCGCtx &op_cg_ctx,
                               ObExpr &rt_expr) const
 {
   int ret = OB_SUCCESS;
-  UNUSED(raw_expr);
-  CK((PARAMS_COUNT_WITHOUT_COLUMN_INFO == rt_expr.arg_cnt_)
-    || (PARAMS_COUNT_WITH_COLUMN_INFO == rt_expr.arg_cnt_));
-  if (OB_ISNULL(op_cg_ctx.session_)) {
+  const int64_t raw_arg_count = raw_expr.get_param_count();
+  CK(PARAMS_COUNT_WITHOUT_COLUMN_INFO == raw_arg_count ||
+     PARAMS_COUNT_WITH_COLUMN_INFO == raw_arg_count);
+  CK(rt_expr.arg_cnt_ == raw_arg_count - get_first_rt_arg(raw_expr.get_data_type(), raw_arg_count));
+  if (OB_FAIL(ret)) {
+  } else if (OB_ISNULL(op_cg_ctx.session_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObEnumSetInfo::init_enum_set_info(op_cg_ctx.allocator_, rt_expr, type_,
       raw_expr.get_cast_mode(), str_values_))) {
@@ -290,7 +301,7 @@ int ObExprColumnConv::cg_expr(ObExprCGCtx &op_cg_ctx,
     }
     enumset_info->cast_mode_ |= CM_COLUMN_CONVERT;
     rt_expr.eval_func_ = column_convert;
-    if (rt_expr.args_[4]->is_batch_result()
+    if (get_rt_value_expr(rt_expr).is_batch_result()
         && !ob_is_enum_or_set_type(rt_expr.datum_meta_.type_)) {
       rt_expr.eval_batch_func_ = column_convert_batch;
     }
@@ -320,9 +331,10 @@ static OB_INLINE int column_convert_datum_accuracy_check(const ObExpr &expr,
   if (OB_SUCC(ret) && OB_ERR_DATA_TOO_LONG == warning) {
     ObDatum *column_info = NULL;
     int64_t rownum = ctx.exec_ctx_.get_cur_rownum();
+    ObExpr *column_info_expr = get_column_info_expr(expr);
     if (rownum > 0
-        && ObExprColumnConv::PARAMS_COUNT_WITH_COLUMN_INFO == expr.arg_cnt_
-        && OB_SUCCESS == expr.args_[5]->eval(ctx, column_info)) {
+        && nullptr != column_info_expr
+        && OB_SUCCESS == column_info_expr->eval(ctx, column_info)) {
       LOG_USER_WARN(OB_ERR_DATA_TRUNCATED, column_info->get_string().length(),
                                            column_info->get_string().ptr(), rownum);
     }
@@ -359,12 +371,13 @@ int ObExprColumnConv::column_convert(const ObExpr &expr,
     bool is_strict = CM_IS_STRICT_MODE(cast_mode) && !CM_IS_IGNORE_CHARSET_CONVERT_ERR(cast_mode);
     ObObjType out_type = expr.datum_meta_.type_;
     ObCollationType out_cs_type = expr.datum_meta_.cs_type_;
+    const ObExpr &value_expr = get_rt_value_expr(expr);
     ObDatum *val = NULL;
-    if (ob_is_enum_or_set_type(out_type) && !expr.args_[4]->obj_meta_.is_enum_or_set()) {
+    if (ob_is_enum_or_set_type(out_type) && !value_expr.obj_meta_.is_enum_or_set()) {
       if (OB_FAIL(eval_enumset(expr, ctx, val))) {
       }
     } else {
-      if (OB_FAIL(expr.args_[4]->eval(ctx, val))) {
+      if (OB_FAIL(value_expr.eval(ctx, val))) {
       }
     }
 
@@ -394,9 +407,9 @@ int ObExprColumnConv::column_convert(const ObExpr &expr,
         if (OB_SUCC(ret)) {
         }
       } else {
-        ObObjType in_type = expr.args_[4]->obj_meta_.get_type();
-        ObCollationType in_cs_type = expr.args_[4]->obj_meta_.get_collation_type();
-        bool has_lob_header = expr.args_[4]->obj_meta_.has_lob_header();
+        ObObjType in_type = value_expr.obj_meta_.get_type();
+        ObCollationType in_cs_type = value_expr.obj_meta_.get_collation_type();
+        bool has_lob_header = value_expr.obj_meta_.has_lob_header();
         bool has_lob_header_for_check = has_lob_header;
         ObString raw_str = val->get_string();
         ObLobLocatorV2 input_lob(raw_str.ptr(), raw_str.length(), has_lob_header);
@@ -475,16 +488,16 @@ int ObExprColumnConv::column_convert_batch(const ObExpr &expr,
   const ObEnumSetInfo *enumset_info = static_cast<ObEnumSetInfo *>(expr.extra_info_);
   const uint64_t cast_mode = enumset_info->cast_mode_;
   bool is_strict = CM_IS_STRICT_MODE(cast_mode) && !CM_IS_IGNORE_CHARSET_CONVERT_ERR(cast_mode);
-  ObEvalInfo &eval_info = expr.args_[4]->get_eval_info(ctx);
-  bool param_not_eval = !expr.args_[4]->get_eval_info(ctx).evaluated_
-                        && !expr.args_[4]->get_eval_info(ctx).projected_;
-  if (OB_FAIL(expr.args_[4]->eval_batch(ctx, skip, batch_size))) {
+  const ObExpr &value_expr = get_rt_value_expr(expr);
+  const ObEvalInfo &eval_info = value_expr.get_eval_info(ctx);
+  const bool param_not_eval = !eval_info.evaluated_ && !eval_info.projected_;
+  if (OB_FAIL(value_expr.eval_batch(ctx, skip, batch_size))) {
   } else {
-    ObDatum *vals = expr.args_[4]->locate_batch_datums(ctx);
+    ObDatum *vals = value_expr.locate_batch_datums(ctx);
     ObDatum *results = expr.locate_batch_datums(ctx);
     ObBitVector &eval_flags = expr.get_evaluated_flags(ctx);
     bool is_string_type = ob_is_string_type(out_type);
-    bool is_string2text = is_string_text_cast(expr);
+    bool is_string2text = is_string_text_cast(expr, value_expr);
     bool is_int_tc = ob_is_int_uint_tc(out_type);
     bool is_decimal_int_tc = ob_is_decimal_int_tc(out_type);
     ObAccuracy accuracy;
@@ -526,13 +539,13 @@ int ObExprColumnConv::column_convert_batch(const ObExpr &expr,
     } else {
       ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx); // temp alloc only used for lob types
       common::ObArenaAllocator &temp_allocator = tmp_alloc_g.get_allocator();
-      ObObjType in_type = expr.args_[4]->obj_meta_.get_type();
-      ObCollationType in_cs_type = expr.args_[4]->obj_meta_.get_collation_type();
-      bool has_lob_header = expr.args_[4]->obj_meta_.has_lob_header();
+      ObObjType in_type = value_expr.obj_meta_.get_type();
+      ObCollationType in_cs_type = value_expr.obj_meta_.get_collation_type();
+      bool has_lob_header = value_expr.obj_meta_.has_lob_header();
       bool has_lob_header_for_check = has_lob_header;
-      bool can_use_raw_str = T_FUN_SYS_CAST == expr.args_[4]->type_
+      bool can_use_raw_str = T_FUN_SYS_CAST == value_expr.type_
                              && param_not_eval
-                             && ob_is_string_tc(expr.args_[4]->args_[0]->datum_meta_.type_)
+                             && ob_is_string_tc(value_expr.args_[0]->datum_meta_.type_)
                              && !ob_is_geometry(out_type);
       for (int64_t i = 0; OB_SUCC(ret) && i < batch_size; ++i) {
         if (skip.at(i) || eval_flags.at(i)) {
@@ -556,7 +569,7 @@ int ObExprColumnConv::column_convert_batch(const ObExpr &expr,
             ObString str;
             ObTextStringIter striter(in_type, in_cs_type, vals[i].get_string(), has_lob_header);
             if (can_use_raw_str) {
-              str = expr.args_[4]->args_[0]->locate_expr_datum(ctx).get_string();
+              str = value_expr.args_[0]->locate_expr_datum(ctx).get_string();
               if (str.length() >= max_accuracy_len) {
                 can_use_raw_str = false;
               }
@@ -623,7 +636,7 @@ int ObExprColumnConv::column_convert_batch(const ObExpr &expr,
 
           if (OB_FAIL(ret) && ctx.exec_ctx_.get_my_session()->is_diagnosis_enabled()) {
             // overwrite ret on diagnosis node
-            if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager().add_warning_info(ret, i))) {
+            if (OB_FAIL(ctx.exec_ctx_.add_diagnosis_warning(ret, i))) {
             } else {
               // set null to avoid accessing invalid data before setting skip
               // in ObTableScanOp::do_diagnosis
@@ -636,8 +649,9 @@ int ObExprColumnConv::column_convert_batch(const ObExpr &expr,
     }
 
     if (OB_SUCC(ret) && ctx.exec_ctx_.get_my_session()->is_diagnosis_enabled()) {
-      if (OB_FAIL(calc_column_name_for_diagnosis(expr, ctx,
-                                                ctx.exec_ctx_.get_diagnosis_manager()))) {
+      ObDiagnosisManager *manager = nullptr;
+      if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager(manager))) {
+      } else if (OB_FAIL(calc_column_name_for_diagnosis(expr, ctx, *manager))) {
       }
     }
   }
@@ -651,8 +665,8 @@ int ObExprColumnConv::calc_column_name_for_diagnosis(const ObExpr &expr,
 
   if (diagnosis_manager.col_names_.count() < diagnosis_manager.rets_.count()) {
     ObDatum *column_info = NULL;
-    if (ObExprColumnConv::PARAMS_COUNT_WITH_COLUMN_INFO == expr.arg_cnt_
-        && OB_SUCCESS == expr.args_[5]->eval(ctx, column_info)) {
+    ObExpr *column_info_expr = get_column_info_expr(expr);
+    if (nullptr != column_info_expr && OB_SUCCESS == column_info_expr->eval(ctx, column_info)) {
       ObString column_name(column_info->get_string().length(), column_info->get_string().ptr());
 
       ObString tmp_str;
@@ -680,7 +694,7 @@ int ObExprColumnConv::eval_enumset(const ObExpr &expr, ObEvalCtx &ctx, common::O
   const uint64_t expr_ctx_id = static_cast<uint64_t>(expr.expr_ctx_id_);
   if (OB_UNLIKELY(expr_ctx_id == ObExpr::INVALID_EXP_CTX_ID)) {
     ObExpr *old_expr = expr.args_[0];
-    expr.args_[0] = expr.args_[4];
+    expr.args_[0] = expr.args_[VALUE_EXPR];
     if (OB_FAIL(expr.eval_enumset(ctx, enumset_info->str_values_, cast_mode, datum))) {
     }
     expr.args_[0] = old_expr;
@@ -712,7 +726,7 @@ int ObExprColumnConv::ObExprColumnConvCtx::setup_eval_expr(ObIAllocator &allocat
     expr_ = expr;
     expr_.args_ = args_;
     MEMCPY(args_, expr.args_, mem_size);
-    args_[0] = args_[4];
+    args_[0] = args_[VALUE_EXPR];
   }
   return ret;
 }
@@ -737,7 +751,7 @@ int ObExprColumnConv::inner_loop_for_convert_batch(const ObExpr &expr,
   int32_t int_bytes = 0;
   const ObDecimalInt *min_decint = nullptr, *max_decint = nullptr;
   common::ObPrecision precision = expr.datum_meta_.precision_;
-  const bool has_lob_header = expr.args_[4]->obj_meta_.has_lob_header();
+  const bool has_lob_header = get_rt_value_expr(expr).obj_meta_.has_lob_header();
   decint_cmp_fp cmp_fp;
   if (TC == PARAM_TC::DECIMAL_INT_TC) {
     min_decint = wide::ObDecimalIntConstValue::get_min_value(precision);
@@ -805,7 +819,7 @@ int ObExprColumnConv::inner_loop_for_convert_batch(const ObExpr &expr,
 
       if (OB_FAIL(ret) && ctx.exec_ctx_.get_my_session()->is_diagnosis_enabled()) {
         // overwrite ret on diagnosis node
-        if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager().add_warning_info(ret, i))) {
+        if (OB_FAIL(ctx.exec_ctx_.add_diagnosis_warning(ret, i))) {
         } else {
           results[i].set_null();
         }

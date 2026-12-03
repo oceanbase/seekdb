@@ -103,76 +103,61 @@ public:
   TO_STRING_KV(KP_(rollup_grouping_id), K_(expand_exprs), K_(gby_exprs), K_(dup_expr_pairs));
 };
 
+struct ObAggrInfoExtra
+{
+  OB_UNIS_VERSION(1);
+public:
+  explicit ObAggrInfoExtra(common::ObIAllocator *alloc = nullptr);
+  int assign(const ObAggrInfoExtra &rhs);
+
+  ObSortCollations distinct_collations_;
+  ObSortFuncs distinct_cmp_funcs_;
+  ObHashFuncs distinct_hash_funcs_;
+  ObSortCollations sort_collations_;
+  ObSortFuncs sort_cmp_funcs_;
+  int64_t pl_agg_udf_type_id_;
+  common::ObFixedArray<ObExprResType, common::ObIAllocator> pl_agg_udf_params_type_;
+  ObExprResType pl_result_type_;
+  // Positions of GROUPING_ID arguments in the grouping and rollup exprs.
+  ObFixedArray<int64_t, common::ObIAllocator> grouping_idxs_;
+  // Rollup positions that also appear in the grouping exprs for GROUP_ID.
+  ObFixedArray<int64_t, common::ObIAllocator> group_idxs_;
+};
+
 struct ObAggrInfo
 {
 public:
   OB_UNIS_VERSION_V(1);
 public:
   ObAggrInfo()
-  : alloc_(NULL),
-    expr_(NULL),
-    real_aggr_type_(T_INVALID),
-    has_distinct_(false),
-    is_implicit_first_aggr_(false),
-    has_order_by_(false),
-    param_exprs_(),
-    distinct_collations_(),
-    distinct_cmp_funcs_(),
-    group_concat_param_count_(common::OB_INVALID_COUNT),
-    sort_collations_(),
-    sort_cmp_funcs_(),
-    separator_expr_(NULL),
-    window_size_param_expr_(NULL),
-    item_size_param_expr_(NULL),
-    is_need_deserialize_row_(false),
-    pl_agg_udf_type_id_(common::OB_INVALID_ID),
-    pl_agg_udf_params_type_(),
-    pl_result_type_(),
-    bucket_num_param_expr_(NULL),
-    rollup_idx_(INT64_MAX),
-    grouping_idxs_(),
-    group_idxs_(),
-    format_json_(false),
-    strict_json_(false),
-    absent_on_null_(false),
-    returning_type_(INT64_MAX),
-    with_unique_keys_(false),
-    distinct_hash_funcs_(),
-    max_disuse_param_expr_(NULL),
-    hash_rollup_info_(nullptr)
+    : alloc_(nullptr),
+      expr_(nullptr),
+      real_aggr_type_(T_INVALID),
+      has_distinct_(false),
+      is_implicit_first_aggr_(false),
+      has_order_by_(false),
+      is_need_deserialize_row_(false),
+      format_json_(false),
+      strict_json_(false),
+      absent_on_null_(false),
+      with_unique_keys_(false),
+      param_exprs_(),
+      group_concat_param_count_(common::OB_INVALID_COUNT),
+      separator_expr_(nullptr),
+      window_size_param_expr_(nullptr),
+      item_size_param_expr_(nullptr),
+      bucket_num_param_expr_(nullptr),
+      rollup_idx_(INT64_MAX),
+      returning_type_(INT64_MAX),
+      max_disuse_param_expr_(nullptr),
+      hash_rollup_info_(nullptr),
+      extra_(nullptr),
+      copy_assign_ret_(common::OB_SUCCESS)
   {}
-  ObAggrInfo(common::ObIAllocator &alloc)
-  : alloc_(&alloc),
-    expr_(NULL),
-    real_aggr_type_(T_INVALID),
-    has_distinct_(false),
-    is_implicit_first_aggr_(false),
-    has_order_by_(false),
-    param_exprs_(alloc),
-    distinct_collations_(alloc),
-    distinct_cmp_funcs_(alloc),
-    group_concat_param_count_(common::OB_INVALID_COUNT),
-    sort_collations_(alloc),
-    sort_cmp_funcs_(alloc),
-    separator_expr_(NULL),
-    window_size_param_expr_(NULL),
-    item_size_param_expr_(NULL),
-    is_need_deserialize_row_(false),
-    pl_agg_udf_type_id_(common::OB_INVALID_ID),
-    pl_agg_udf_params_type_(alloc),
-    pl_result_type_(),
-    bucket_num_param_expr_(NULL),
-    grouping_idxs_(),
-    group_idxs_(),
-    format_json_(false),
-    strict_json_(false),
-    absent_on_null_(false),
-    returning_type_(INT64_MAX),
-    with_unique_keys_(false),
-    distinct_hash_funcs_(alloc),
-    max_disuse_param_expr_(NULL),
-    hash_rollup_info_(nullptr)
-  {}
+  explicit ObAggrInfo(common::ObIAllocator &alloc) : ObAggrInfo() { set_allocator(&alloc); }
+  ObAggrInfo(const ObAggrInfo &rhs) : ObAggrInfo() { *this = rhs; }
+  ObAggrInfo &operator=(const ObAggrInfo &rhs);
+  int get_copy_assign_ret() const { return copy_assign_ret_; }
   virtual ~ObAggrInfo();
 
   inline ObObjType get_first_child_type() const;
@@ -193,17 +178,12 @@ public:
   {
     alloc_ = alloc;
     param_exprs_.set_allocator(alloc);
-    distinct_collations_.set_allocator(alloc);
-    distinct_cmp_funcs_.set_allocator(alloc);
-    sort_collations_.set_allocator(alloc);
-    sort_cmp_funcs_.set_allocator(alloc);
-    pl_agg_udf_params_type_.set_allocator(alloc);
-    grouping_idxs_.set_allocator(alloc);
-    group_idxs_.set_allocator(alloc);
-    distinct_hash_funcs_.set_allocator(alloc);
   }
   int64_t to_string(char *buf, const int64_t buf_len) const;
   int assign(const ObAggrInfo &rhs);
+  int init_extra();
+  const ObAggrInfoExtra &get_extra() const;
+  ObAggrInfoExtra &get_extra_for_codegen() { return *extra_; }
 
   common::ObIAllocator *alloc_;
   ObExpr *expr_;
@@ -211,27 +191,23 @@ public:
   bool has_distinct_;
   bool is_implicit_first_aggr_;
   bool has_order_by_;
+  bool is_need_deserialize_row_;
+  // Used for JSON aggregate functions.
+  bool format_json_;
+  bool strict_json_;
+  bool absent_on_null_;
+  bool with_unique_keys_;
 
   //distinct exprs or group concat/group aggr/keep aggr exprs can use multi exprs.
   ExprFixedArray param_exprs_;//sort expr is also in param_exprs
-  ObSortCollations distinct_collations_;
-  ObSortFuncs distinct_cmp_funcs_;
 
   //used for group concat/group aggr/keep aggr
   int64_t group_concat_param_count_;
-  ObSortCollations sort_collations_;
-  ObSortFuncs sort_cmp_funcs_;
   ObExpr *separator_expr_;
 
   //used for top_k_fre_hist
   ObExpr *window_size_param_expr_;
   ObExpr *item_size_param_expr_;
-  bool is_need_deserialize_row_;
-
-  //for pl agg udf
-  int64_t pl_agg_udf_type_id_;
-  common::ObFixedArray<ObExprResType, common::ObIAllocator> pl_agg_udf_params_type_;
-  ObExprResType pl_result_type_;
 
   //used for hybrid_hist
   ObExpr *bucket_num_param_expr_;
@@ -239,24 +215,16 @@ public:
   // for grouping
   int64_t rollup_idx_;
 
-  // for grouping_id
-  // select grouping(c2,c1) from t1 group by rollup(c1,c2);
-  // the idxs of grouping's params are stored in grouping_idxs_;  
-  ObFixedArray<int64_t, common::ObIAllocator> grouping_idxs_;
-  // for group_id
-  // for example: select group_id() from t1 groupby c1, rollup(c1,c2);  the idx of c1 is in group_idxs_;
-  ObFixedArray<int64_t, common::ObIAllocator> group_idxs_;
-
   // Used for JSON aggregate functions.
-  bool format_json_;
-  bool strict_json_;
-  bool absent_on_null_;
   int64_t returning_type_;
-  bool with_unique_keys_;
-  ObHashFuncs distinct_hash_funcs_;
   //used for top_k_fre_hist
   ObExpr *max_disuse_param_expr_;
   HashRollupRTInfo *hash_rollup_info_;
+
+private:
+  void reset_extra();
+  ObAggrInfoExtra *extra_;
+  int copy_assign_ret_;
 };
 
 typedef common::ObFixedArray<ObAggrInfo, common::ObIAllocator> AggrInfoFixedArray;

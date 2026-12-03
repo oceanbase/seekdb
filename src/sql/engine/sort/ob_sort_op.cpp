@@ -42,26 +42,78 @@ ObSortSpec::ObSortSpec(common::ObIAllocator &alloc, const ObPhyOperatorType type
   prescan_enabled_(false),
   enable_encode_sortkey_opt_(false),
   part_cnt_(0),
-  pd_topn_filter_info_(alloc)
+  pd_topn_filter_info_(nullptr)
 {}
 
-OB_SERIALIZE_MEMBER((ObSortSpec, ObOpSpec),
-                    topn_expr_,
-                    topk_limit_expr_,
-                    topk_offset_expr_,
-                    all_exprs_,
-                    sort_collations_,
-                    sort_cmp_funs_,
-                    minimum_row_count_,
-                    topk_precision_,
-                    prefix_pos_,
-                    is_local_merge_sort_,
-                    is_fetch_with_ties_,
-                    prescan_enabled_,
-                    enable_encode_sortkey_opt_,
-                    part_cnt_,
-                    compress_type_,
-                    pd_topn_filter_info_);
+int ObSortSpec::init_pd_topn_filter()
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == pd_topn_filter_info_) {
+    ObIAllocator *allocator = all_exprs_.get_allocator();
+    if (OB_ISNULL(pd_topn_filter_info_ = OB_NEWx(ObPushDownTopNFilterInfo, allocator, *allocator))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  return ret;
+}
+
+void ObSortSpec::release_pd_topn_filter()
+{
+  if (nullptr != pd_topn_filter_info_) {
+    ObIAllocator *allocator = all_exprs_.get_allocator();
+    OB_DELETEx(ObPushDownTopNFilterInfo, allocator, pd_topn_filter_info_);
+  }
+}
+
+#define SORT_SPEC_FIELDS topn_expr_, topk_limit_expr_, topk_offset_expr_, all_exprs_, \
+    sort_collations_, sort_cmp_funs_, minimum_row_count_, topk_precision_, prefix_pos_, \
+    is_local_merge_sort_, is_fetch_with_ties_, prescan_enabled_, enable_encode_sortkey_opt_, \
+    part_cnt_, compress_type_
+
+OB_DEF_SERIALIZE(ObSortSpec)
+{
+  int ret = OB_SUCCESS;
+  BASE_SER((ObSortSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_ENCODE, SORT_SPEC_FIELDS);
+  const bool has_filter = pd_topn_filter_info_ != nullptr;
+  OB_UNIS_ENCODE(has_filter);
+  if (has_filter) {
+    OB_UNIS_ENCODE(*pd_topn_filter_info_);
+  }
+  return ret;
+}
+
+OB_DEF_DESERIALIZE(ObSortSpec)
+{
+  int ret = OB_SUCCESS;
+  release_pd_topn_filter();
+  BASE_DESER((ObSortSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_DECODE, SORT_SPEC_FIELDS);
+  bool has_filter = false;
+  OB_UNIS_DECODE(has_filter);
+  if (OB_SUCC(ret) && has_filter) {
+    if (OB_FAIL(init_pd_topn_filter())) {
+    } else if (OB_FAIL(pd_topn_filter_info_->deserialize(buf, data_len, pos))) {
+      release_pd_topn_filter();
+    }
+  }
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObSortSpec)
+{
+  int64_t len = 0;
+  BASE_ADD_LEN((ObSortSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_ADD_LEN, SORT_SPEC_FIELDS);
+  const bool has_filter = pd_topn_filter_info_ != nullptr;
+  OB_UNIS_ADD_LEN(has_filter);
+  if (has_filter) {
+    OB_UNIS_ADD_LEN(*pd_topn_filter_info_);
+  }
+  return len;
+}
+
+#undef SORT_SPEC_FIELDS
 
 ObSortOp::ObSortOp(ObExecContext &ctx_, const ObOpSpec &spec, ObOpInput *input)
   : ObOperator(ctx_, spec, input),
@@ -86,7 +138,7 @@ int ObSortOp::inner_open()
 
 int ObSortOp::inner_rescan()
 {
-  if (MY_SPEC.enable_pd_topn_filter() && !MY_SPEC.pd_topn_filter_info_.is_shuffle_) {
+  if (MY_SPEC.enable_pd_topn_filter() && !MY_SPEC.pd_topn_filter_info_->is_shuffle_) {
     // for local topn runtime filter, rescan topn filter expression context
     reset_pd_topn_filter_expr_ctx();
   }
@@ -97,7 +149,7 @@ int ObSortOp::inner_rescan()
 
 void ObSortOp::reset_pd_topn_filter_expr_ctx()
 {
-  uint32_t expr_ctx_id = MY_SPEC.pd_topn_filter_info_.expr_ctx_id_;
+  uint32_t expr_ctx_id = MY_SPEC.pd_topn_filter_info_->expr_ctx_id_;
   ObExprTopNFilterContext *topn_filter_ctx =
       static_cast<ObExprTopNFilterContext *>(ctx_.get_expr_op_ctx(expr_ctx_id));
   if (nullptr != topn_filter_ctx) {
@@ -422,7 +474,7 @@ int ObSortOp::init_sort(int64_t row_count,
                      false /* need_rewind */, MY_SPEC.part_cnt_, topn_cnt,
                      MY_SPEC.is_fetch_with_ties_, ObChunkDatumStore::BLOCK_SIZE,
                      MY_SPEC.compress_type_, &MY_SPEC.all_exprs_, est_rows,
-                     MY_SPEC.prescan_enabled_, &MY_SPEC.pd_topn_filter_info_));
+                     MY_SPEC.prescan_enabled_, MY_SPEC.pd_topn_filter_info_));
   if (is_batch) {
     read_batch_func_ = &ObSortOp::sort_impl_next_batch;
   } else {

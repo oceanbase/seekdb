@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "rust/config.h"
 #include "sql/engine/dml/ob_dml_service.h"
+#include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/engine/expr/ob_datum_cast.h"
 #include "share/rc/ob_server_runtime.h"
 #include "sql/das/ob_das_insert_op.h"
@@ -185,8 +186,8 @@ int ObDMLService::check_column_type(const ExprFixedArray &dml_row,
     ObDatum *datum = nullptr;
     ObExpr *value_expr = nullptr;
     bool value_evaluated_before = false;
-    if (T_FUN_COLUMN_CONV == expr->type_ && expr->arg_cnt_ > 4) {
-      value_expr = expr->args_[4];
+    if (T_FUN_COLUMN_CONV == expr->type_ && expr->arg_cnt_ > 0) {
+      value_expr = &ObExprColumnConv::get_rt_value_expr(*expr);
       value_evaluated_before = !value_expr->is_batch_result()
           && value_expr->get_eval_info(dml_op.get_eval_ctx()).evaluated_;
     }
@@ -638,9 +639,9 @@ int ObDMLService::process_insert_row(const ObInsCtDef &ins_ctdef,
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(check_nested_sql_legality(dml_op.get_exec_ctx(), ins_ctdef.das_ctdef_.index_tid_))) {
     } else if (OB_FAIL(TriggerHandle::init_param_new_row(
-        eval_ctx, ins_ctdef.trig_ctdef_, ins_rtdef.trig_rtdef_))) {
+        eval_ctx, ins_ctdef.get_trigger_ctdef(), ins_rtdef.trig_rtdef_))) {
     } else if (OB_FAIL(TriggerHandle::do_handle_before_row(
-        dml_op, ins_ctdef.das_base_ctdef_, ins_ctdef.trig_ctdef_, ins_rtdef.trig_rtdef_))) {
+        dml_op, ins_ctdef.das_base_ctdef_, ins_ctdef.get_trigger_ctdef(), ins_rtdef.trig_rtdef_))) {
     }
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(check_row_null(ins_ctdef.new_row_,
@@ -664,11 +665,12 @@ int ObDMLService::check_filter_row(
 {
   int ret = OB_SUCCESS;
   bool is_filtered = false;
-  if (OB_FAIL(filter_row_for_view_check(ins_ctdef.view_check_exprs_,
+  const auto &checks = ins_ctdef.get_constraint_checks();
+  if (OB_FAIL(filter_row_for_view_check(checks.view_check_exprs_,
                                         eval_ctx, is_filtered))) {
   } else if (OB_UNLIKELY(is_filtered)) {
     ret = OB_ERR_CHECK_OPTION_VIOLATED;
-  } else if (OB_FAIL(filter_row_for_check_cst(ins_ctdef.check_cst_exprs_,
+  } else if (OB_FAIL(filter_row_for_check_cst(checks.check_exprs_,
                                               eval_ctx, is_filtered))) {
   } else if (OB_UNLIKELY(is_filtered)) {
     if (ins_ctdef.das_ctdef_.is_ignore_) {
@@ -747,9 +749,9 @@ int ObDMLService::process_delete_row(const ObDelCtDef &del_ctdef,
 
     if (OB_SUCC(ret) && !is_skipped) {
       if (OB_FAIL(TriggerHandle::init_param_old_row(
-        dml_op.get_eval_ctx(), del_ctdef.trig_ctdef_, del_rtdef.trig_rtdef_))) {
+        dml_op.get_eval_ctx(), del_ctdef.get_trigger_ctdef(), del_rtdef.trig_rtdef_))) {
       } else if (OB_FAIL(TriggerHandle::do_handle_before_row(
-          dml_op, del_ctdef.das_base_ctdef_, del_ctdef.trig_ctdef_, del_rtdef.trig_rtdef_))) {
+          dml_op, del_ctdef.das_base_ctdef_, del_ctdef.get_trigger_ctdef(), del_rtdef.trig_rtdef_))) {
       }
     }
     LOG_DEBUG("process delete row", K(ret), K(is_skipped),
@@ -801,6 +803,7 @@ int ObDMLService::process_update_row(const ObUpdCtDef &upd_ctdef,
     }
     if (OB_SUCC(ret) && !is_skipped) {
       bool is_filtered = false;
+      const auto &checks = upd_ctdef.get_constraint_checks();
       //first, check assignment column whether matched column type
       if (OB_FAIL(check_column_type(upd_ctdef.new_row_,
                                     upd_rtdef.cur_row_num_,
@@ -810,9 +813,9 @@ int ObDMLService::process_update_row(const ObUpdCtDef &upd_ctdef,
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(check_nested_sql_legality(dml_op.get_exec_ctx(), upd_ctdef.dupd_ctdef_.index_tid_))) {
       } else if (OB_FAIL(TriggerHandle::init_param_rows(
-          dml_op.get_eval_ctx(), upd_ctdef.trig_ctdef_, upd_rtdef.trig_rtdef_))) {
+          dml_op.get_eval_ctx(), upd_ctdef.get_trigger_ctdef(), upd_rtdef.trig_rtdef_))) {
       } else if (OB_FAIL(TriggerHandle::do_handle_before_row(
-          dml_op, upd_ctdef.das_base_ctdef_, upd_ctdef.trig_ctdef_, upd_rtdef.trig_rtdef_))) {
+          dml_op, upd_ctdef.das_base_ctdef_, upd_ctdef.get_trigger_ctdef(), upd_rtdef.trig_rtdef_))) {
       }
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(check_row_null(upd_ctdef.new_row_,
@@ -825,10 +828,10 @@ int ObDMLService::process_update_row(const ObUpdCtDef &upd_ctdef,
       } else if (OB_FAIL(check_row_whether_changed(upd_ctdef, upd_rtdef, dml_op.get_eval_ctx()))) {
       } else if (OB_UNLIKELY(!upd_rtdef.is_row_changed_)) {
         //do nothing
-      } else if (OB_FAIL(filter_row_for_view_check(upd_ctdef.view_check_exprs_, dml_op.get_eval_ctx(), is_filtered))) {
+      } else if (OB_FAIL(filter_row_for_view_check(checks.view_check_exprs_, dml_op.get_eval_ctx(), is_filtered))) {
       } else if (OB_UNLIKELY(is_filtered)) {
         ret = OB_ERR_CHECK_OPTION_VIOLATED;
-      } else if (OB_FAIL(filter_row_for_check_cst(upd_ctdef.check_cst_exprs_, dml_op.get_eval_ctx(), is_filtered))) {
+      } else if (OB_FAIL(filter_row_for_check_cst(checks.check_exprs_, dml_op.get_eval_ctx(), is_filtered))) {
       } else if (OB_UNLIKELY(is_filtered)) {
         if (upd_ctdef.dupd_ctdef_.is_ignore_) {
           is_skipped = true;
@@ -1264,12 +1267,12 @@ int ObDMLService::init_trigger_for_insert(
   ObIArray<ObExpr*> &clear_exprs)
 {
   int ret = OB_SUCCESS;
-  if (!ins_ctdef.is_primary_index_ || 0 >= ins_ctdef.trig_ctdef_.tg_args_.count()) {
+  if (!ins_ctdef.is_primary_index_ || 0 >= ins_ctdef.get_trigger_ctdef().tg_args_.count()) {
     // nothing
-  } else if (OB_FAIL(TriggerHandle::init_trigger_params(dml_rtctx, ins_ctdef.trig_ctdef_.tg_event_,
-                          ins_ctdef.trig_ctdef_, ins_rtdef.trig_rtdef_))) {
+  } else if (OB_FAIL(TriggerHandle::init_trigger_params(dml_rtctx, ins_ctdef.get_trigger_ctdef().tg_event_,
+                          ins_ctdef.get_trigger_ctdef(), ins_rtdef.trig_rtdef_))) {
   } else {
-    append(clear_exprs, ins_ctdef.trig_ctdef_.new_row_exprs_);
+    append(clear_exprs, ins_ctdef.get_trigger_ctdef().new_row_exprs_);
   }
   return ret;
 }
@@ -1280,7 +1283,7 @@ int ObDMLService::init_fk_checker_array(ObDMLRtCtx &dml_rtctx,
 {
   int ret = OB_SUCCESS;
   ObIAllocator &allocator = dml_rtctx.get_exec_ctx().get_allocator();
-  const ObForeignKeyArgArray &fk_args = dml_ctdef.fk_args_;
+  const ObForeignKeyArgArray &fk_args = dml_ctdef.get_constraint_checks().foreign_keys_;
   if (!fk_args.empty()) {
     if (OB_FAIL(fk_checker_array.allocate_array(allocator, fk_args.count()))) {
     } else {
@@ -1353,11 +1356,11 @@ int ObDMLService::init_trigger_for_delete(
   ObDMLRtCtx &dml_rtctx, const ObDelCtDef &del_ctdef, ObDelRtDef &del_rtdef)
 {
   int ret = OB_SUCCESS;
-  if (del_ctdef.is_primary_index_ && 0 < del_ctdef.trig_ctdef_.tg_args_.count()) {
-    OZ(TriggerHandle::init_trigger_params(dml_rtctx, del_ctdef.trig_ctdef_.tg_event_,
-                                del_ctdef.trig_ctdef_, del_rtdef.trig_rtdef_));
+  if (del_ctdef.is_primary_index_ && 0 < del_ctdef.get_trigger_ctdef().tg_args_.count()) {
+    OZ(TriggerHandle::init_trigger_params(dml_rtctx, del_ctdef.get_trigger_ctdef().tg_event_,
+                                del_ctdef.get_trigger_ctdef(), del_rtdef.trig_rtdef_));
     LOG_DEBUG("debug delete trigger init", K(ret), K(del_ctdef.is_primary_index_),
-      K(del_ctdef.trig_ctdef_.tg_args_.count()));
+      K(del_ctdef.get_trigger_ctdef().tg_args_.count()));
   }
   return ret;
 }
@@ -1466,15 +1469,15 @@ int ObDMLService::init_trigger_for_update(
 {
   UNUSED(dml_op);
   int ret = OB_SUCCESS;
-  if (!upd_ctdef.is_primary_index_ || 0 >= upd_ctdef.trig_ctdef_.tg_args_.count()) {
+  if (!upd_ctdef.is_primary_index_ || 0 >= upd_ctdef.get_trigger_ctdef().tg_args_.count()) {
     // nothing
-  } else if (OB_FAIL(TriggerHandle::init_trigger_params(dml_rtctx, upd_ctdef.trig_ctdef_.tg_event_,
-                          upd_ctdef.trig_ctdef_, upd_rtdef.trig_rtdef_))) {
+  } else if (OB_FAIL(TriggerHandle::init_trigger_params(dml_rtctx, upd_ctdef.get_trigger_ctdef().tg_event_,
+                          upd_ctdef.get_trigger_ctdef(), upd_rtdef.trig_rtdef_))) {
   } else {
     ObSEArray<ObExpr *, 4> new_exprs;
-    for (int64_t i = 0; i < upd_ctdef.trig_ctdef_.new_row_exprs_.count() && OB_SUCC(ret); ++i) {
-      if (upd_ctdef.trig_ctdef_.new_row_exprs_.at(i) != upd_ctdef.trig_ctdef_.old_row_exprs_.at(i)) {
-        OZ(new_exprs.push_back(upd_ctdef.trig_ctdef_.new_row_exprs_.at(i)));
+    for (int64_t i = 0; i < upd_ctdef.get_trigger_ctdef().new_row_exprs_.count() && OB_SUCC(ret); ++i) {
+      if (upd_ctdef.get_trigger_ctdef().new_row_exprs_.at(i) != upd_ctdef.get_trigger_ctdef().old_row_exprs_.at(i)) {
+        OZ(new_exprs.push_back(upd_ctdef.get_trigger_ctdef().new_row_exprs_.at(i)));
       }
     }
     if (OB_SUCC(ret)) {
@@ -2137,17 +2140,17 @@ int ObDMLService::handle_after_processing_multi_row(ObDMLModifyRowsList *dml_mod
           }
         }
         // process after row trigger
-        if (OB_SUCC(ret) && dml_ctdef.trig_ctdef_.all_tm_points_.has_after_row()) {
+        if (OB_SUCC(ret) && dml_ctdef.get_trigger_ctdef().all_tm_points_.has_after_row()) {
           ObEvalCtx &eval_ctx = op.get_eval_ctx();
           if (dml_event != t_insert && dml_event != t_update && dml_event != t_delete) {
             ret = OB_ERR_UNEXPECTED;
           } else if (t_insert == dml_event && OB_FAIL(TriggerHandle::init_param_new_row(
-              eval_ctx, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_))) {
+              eval_ctx, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_))) {
           } else if (t_delete == dml_event && OB_FAIL(TriggerHandle::init_param_old_row(
-              eval_ctx, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_))) {
+              eval_ctx, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_))) {
           } else if (t_update == dml_event && OB_FAIL(TriggerHandle::init_param_rows(
-              eval_ctx, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_))) {
-          } else if (OB_FAIL(TriggerHandle::do_handle_after_row(op, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_, dml_event))) {
+              eval_ctx, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_))) {
+          } else if (OB_FAIL(TriggerHandle::do_handle_after_row(op, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_, dml_event))) {
           }
         }
       }
@@ -2188,7 +2191,7 @@ int ObDMLService::handle_after_processing_single_row(ObDMLModifyRowNode &modify_
       } else if (OB_FAIL(ForeignKeyHandle::do_handle(op, dml_ctdef, dml_rtdef))) {
       }
     }
-    if (OB_SUCC(ret) && OB_FAIL(TriggerHandle::do_handle_after_row(op, dml_ctdef.trig_ctdef_, dml_rtdef.trig_rtdef_, dml_event))) {
+    if (OB_SUCC(ret) && OB_FAIL(TriggerHandle::do_handle_after_row(op, dml_ctdef.get_trigger_ctdef(), dml_rtdef.trig_rtdef_, dml_event))) {
     }
   }
   return ret;
@@ -2233,12 +2236,13 @@ int ObDMLService::build_batch_fk_check_tasks(const ObDMLBaseCtDef &dml_ctdef,
                                              ObDMLBaseRtDef &dml_rtdef)
 {
   int ret = OB_SUCCESS;
-  if (dml_rtdef.fk_checker_array_.count() != dml_ctdef.fk_args_.count()) {
+  const auto &foreign_keys = dml_ctdef.get_constraint_checks().foreign_keys_;
+  if (dml_rtdef.fk_checker_array_.count() != foreign_keys.count()) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     for (int i = 0; OB_SUCC(ret) && i < dml_rtdef.fk_checker_array_.count(); ++i) {
       ObForeignKeyChecker *fk_checker = dml_rtdef.fk_checker_array_.at(i);
-      const ObForeignKeyArg &fk_arg = dml_ctdef.fk_args_.at(i);
+      const ObForeignKeyArg &fk_arg = foreign_keys.at(i);
       bool need_check = true;
       if (OB_ISNULL(fk_checker)) {
         ret = OB_ERR_UNEXPECTED;

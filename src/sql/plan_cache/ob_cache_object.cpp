@@ -46,7 +46,6 @@ ObPlanCacheObject::ObPlanCacheObject(ObLibCacheNameSpace ns, lib::MemoryContext 
     dependency_tables_(allocator_),
     outline_state_(),
     pre_calc_frames_(),
-    params_info_( (ObWrapperAllocator(allocator_)) ),
     is_contain_virtual_table_(false),
     is_contain_inner_table_(false),
     fetch_cur_time_(false),
@@ -56,13 +55,14 @@ ObPlanCacheObject::ObPlanCacheObject(ObLibCacheNameSpace ns, lib::MemoryContext 
 {
 }
 
-int ObPlanCacheObject::set_params_info(const ParamStore &params)
+int ObPlanCacheCtx::init_compiled_param_infos(const ParamStore &params)
 {
   int ret = OB_SUCCESS;
   int64_t N = params.count();
   ObParamInfo param_info;
-  if (N > 0 && OB_FAIL(params_info_.reserve(N))) {
-    OB_LOG(WARN, "fail to reserve params info", K(ret));
+  compiled_param_infos_.reset();
+  if (OB_FAIL(compiled_param_infos_.init(N))) {
+    OB_LOG(WARN, "fail to allocate compiled param infos", K(ret));
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < N; ++i) {
     param_info.flag_ = params.at(i).get_param_flag();
@@ -72,7 +72,7 @@ int ObPlanCacheObject::set_params_info(const ParamStore &params)
       param_info.is_typed_null_value_ = true;
     }
     if (params.at(i).get_param_meta().get_type() != params.at(i).get_type()) {
-      LOG_TRACE("differ in set_params_info",
+      LOG_TRACE("parameter meta differs from its value type",
                 K(params.at(i).get_param_meta().get_type()),
                 K(params.at(i).get_type()),
                 K(common::lbt()));
@@ -96,7 +96,7 @@ int ObPlanCacheObject::set_params_info(const ParamStore &params)
       param_info.precision_ = params.at(i).get_precision();
     }
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(params_info_.push_back(param_info))) {
+      if (OB_FAIL(compiled_param_infos_.push_back(param_info))) {
       }
     }
     param_info.reset();
@@ -131,7 +131,6 @@ void ObPlanCacheObject::reset()
   dependency_tables_.reset();
   outline_state_.reset();
   pre_calc_frames_.reset();
-  params_info_.reset();
   is_contain_virtual_table_ = false;
   is_contain_inner_table_ = false;
   fetch_cur_time_ = false;

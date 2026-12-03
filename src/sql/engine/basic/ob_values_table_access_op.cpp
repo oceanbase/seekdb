@@ -143,7 +143,7 @@ int ObValuesTableAccessOp::get_real_src_obj_type(const int64_t row_idx,
         const ObAccuracy &src_obj_acc = array_obj->data_[row_idx].get_accuracy();
         src_meta.assign_from_obj(src_obj_meta, src_obj_acc);
       }
-    } else if (src_expr.frame_idx_ < spec_.plan_->get_expr_frame_info().const_frame_.count() +
+    } else if (src_expr.frame_idx_ < spec_.plan_->get_expr_frame_info().get_const_frame_count() +
                                      spec_.plan_->get_expr_frame_info().param_frame_.count()) {
       src_obj_meta = plan_ctx->get_param_store().at(param_idx).meta_;
       const ObAccuracy &src_obj_acc = plan_ctx->get_param_store().at(param_idx).get_accuracy();

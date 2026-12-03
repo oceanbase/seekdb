@@ -55,9 +55,9 @@ public:
   virtual void destroy() override { ObOperator::destroy(); }
   virtual int inner_close() override { return ObOperator::inner_close(); }
 
-  int blank_row(const ExprFixedArray &exprs);
-  void blank_row_batch(const ExprFixedArray &exprs, int64_t batch_size);
-  void blank_row_batch_one(const ExprFixedArray &exprs);
+  int blank_row(const ObExprPtrIArray &exprs);
+  void blank_row_batch(const ObExprPtrIArray &exprs, int64_t batch_size);
+  void blank_row_batch_one(const ObExprPtrIArray &exprs);
 
   inline bool need_left_join() const;
   inline bool need_right_join() const;

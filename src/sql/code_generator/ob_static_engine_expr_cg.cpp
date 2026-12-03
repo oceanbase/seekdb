@@ -20,6 +20,7 @@
 #include "lib/container/ob_fixed_array_iterator.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/code_generator/ob_expr_generator_impl.h"
+#include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 
 namespace oceanbase
@@ -58,7 +59,8 @@ int ObStaticEngineExprCG::generate(const ObRawExprUniqueSet &all_raw_exprs,
 {
   int ret = OB_SUCCESS;
   ObRawExprUniqueSet flattened_raw_exprs(true);
-  ObRawExprFactory expr_factory(allocator_);
+  ObRawExprFactory expr_factory(compile_allocator_);
+  flattened_raw_exprs.set_runtime_args_only();
   flattened_raw_exprs.set_expr_factory(&expr_factory);
   flattened_raw_exprs.set_session_info(op_cg_ctx_.session_);
   if (all_raw_exprs.count() <= 0) {
@@ -80,7 +82,8 @@ int ObStaticEngineExprCG::generate(ObRawExpr *expr,
                                    ObExprFrameInfo &expr_info)
 {
   int ret = OB_SUCCESS;
-  ObRawExprFactory expr_factory(allocator_);
+  ObRawExprFactory expr_factory(compile_allocator_);
+  flattened_raw_exprs.set_runtime_args_only();
   flattened_raw_exprs.set_expr_factory(&expr_factory);
   flattened_raw_exprs.set_session_info(op_cg_ctx_.session_);
   if (OB_FAIL(flattened_raw_exprs.flatten_temp_expr(expr))) {
@@ -245,7 +248,6 @@ int ObStaticEngineExprCG::cg_expr_basic(const ObIArray<ObRawExpr *> &raw_exprs)
     // init type_
     rt_expr->type_ = raw_expr->get_expr_type();
     rt_expr->batch_result_ = batch_size_ > 0 && raw_expr->is_vectorize_result();
-    rt_expr->batch_idx_mask_ = rt_expr->batch_result_ ? UINT64_MAX : 0;
     rt_expr->is_called_in_sql_ = raw_expr->is_called_in_sql();
     rt_expr->is_static_const_ = raw_expr->is_static_const_expr();
     rt_expr->is_dynamic_const_ = raw_expr->is_dynamic_const_expr();
@@ -308,7 +310,12 @@ int ObStaticEngineExprCG::cg_expr_basic(const ObIArray<ObRawExpr *> &raw_exprs)
     } else {
       // init arg_cnt_
       bool is_dyn_qm = is_dynamic_eval_qm(*raw_expr);
-      rt_expr->arg_cnt_ = raw_expr->get_param_count();
+      const int64_t raw_child_count = raw_expr->get_param_count();
+      const int64_t child_start = T_FUN_COLUMN_CONV == rt_expr->type_
+          ? ObExprColumnConv::get_first_rt_arg(raw_expr->get_data_type(), raw_child_count)
+          : 0;
+      const int64_t child_count = raw_child_count - child_start;
+      rt_expr->arg_cnt_ = child_count;
       if (is_dyn_qm) {
         rt_expr->arg_cnt_ = 1;
       }
@@ -321,10 +328,9 @@ int ObStaticEngineExprCG::cg_expr_basic(const ObIArray<ObRawExpr *> &raw_exprs)
         } else {
           memset(buf, 0, alloc_size);
           rt_expr->args_ = buf;
-          for (int64_t i = 0; OB_SUCC(ret) && i < raw_expr->get_param_count();
-               i++) {
+          for (int64_t i = 0; OB_SUCC(ret) && i < child_count; ++i) {
             ObRawExpr *child_expr = NULL;
-            if (OB_ISNULL(child_expr = raw_expr->get_param_expr(i))) {
+            if (OB_ISNULL(child_expr = raw_expr->get_param_expr(child_start + i))) {
               ret = OB_INVALID_ARGUMENT;
             } else if (OB_ISNULL(get_rt_expr(*child_expr))) {
               ret = OB_INVALID_ARGUMENT;
@@ -513,9 +519,10 @@ int ObStaticEngineExprCG::cg_all_frame_layout(const ObIArray<ObRawExpr *> &raw_e
                              param_exprs,
                              dynamic_param_exprs,
                              no_const_param_exprs))) {
-  } else if (OB_FAIL(cg_const_frame_layout(const_exprs,
-                                           frame_idx_pos,
-                                           expr_info.const_frame_))) {
+  } else if (!const_exprs.empty() && OB_FAIL(expr_info.ensure_const_frames())) {
+  } else if (!const_exprs.empty()
+             && OB_FAIL(cg_const_frame_layout(const_exprs, frame_idx_pos,
+                                             expr_info.get_const_frames_for_write()->layout_))) {
   } else if (OB_FAIL(cg_param_frame_layout(param_exprs,
                                            frame_idx_pos,
                                            expr_info.param_frame_))) {
@@ -525,9 +532,9 @@ int ObStaticEngineExprCG::cg_all_frame_layout(const ObIArray<ObRawExpr *> &raw_e
   } else if (OB_FAIL(cg_datum_frame_layouts(no_const_param_exprs,
                                            frame_idx_pos,
                                            expr_info.datum_frame_))) {
-  } else if (OB_FAIL(alloc_const_frame(const_exprs,
-                                       expr_info.const_frame_,
-                                       expr_info.const_frame_ptrs_))) {
+  } else if (!const_exprs.empty()) {
+    ObConstExprFrames &constant = *expr_info.get_const_frames_for_write();
+    ret = alloc_const_frame(const_exprs, constant.layout_, constant.pointers_);
   }
 
   return ret;
@@ -1493,12 +1500,12 @@ int64_t ObStaticEngineExprCG::frame_max_offset(const ObExpr &e, const int64_t ba
 
 int ObStaticEngineExprCG::generate_partial_expr_frame(
     const ObPhysicalPlan &plan,
-    ObExprFrameInfo &partial_expr_frame_info,
+    ObPartialExprFrameInfo &partial,
     ObIArray<ObRawExpr *> &raw_exprs)
 {
   int ret = OB_SUCCESS;
   const ObExprFrameInfo &global = plan.get_expr_frame_info();
-  ObExprFrameInfo &partial = partial_expr_frame_info;
+  const ObConstExprFrames &constant = global.get_const_frames();
   CK(&global.rt_exprs_ == &partial.rt_exprs_);
 
   ObArray<ObExpr *> exprs;
@@ -1548,7 +1555,7 @@ int ObStaticEngineExprCG::generate_partial_expr_frame(
   }
 
   // <2> setup %ser_expr_marks_ and found farthest expr for each frame
-  int64_t frame_cnt = global.const_frame_ptrs_.count()
+  int64_t frame_cnt = constant.pointers_.count()
       + global.param_frame_.count()
       + global.dynamic_frame_.count()
       + global.datum_frame_.count();
@@ -1609,8 +1616,14 @@ int ObStaticEngineExprCG::generate_partial_expr_frame(
 
   if (OB_SUCC(ret)) {
     partial.need_ctx_cnt_ = global.need_ctx_cnt_;
-    OZ(partial.const_frame_ptrs_.assign(global.const_frame_ptrs_));
-    OZ(partial.const_frame_.assign(global.const_frame_));
+    if (!constant.layout_.empty()) {
+      OZ(partial.ensure_const_frames());
+      if (OB_SUCC(ret)) {
+        ObConstExprFrames &partial_constant = *partial.get_const_frames_for_write();
+        OZ(partial_constant.pointers_.assign(constant.pointers_));
+        OZ(partial_constant.layout_.assign(constant.layout_));
+      }
+    }
     OZ(partial.param_frame_.assign(global.param_frame_));
     OZ(partial.dynamic_frame_.assign(global.dynamic_frame_));
     OZ(partial.datum_frame_.assign(global.datum_frame_));

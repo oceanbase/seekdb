@@ -307,11 +307,11 @@ int ObDASTRMergeIter::build_query_tokens(
                                     query_tokens, nullptr, &nodes, &has_duplicate_boolean_tokens);
   } else {
     const ObString text = datum->get_string();
-    const auto &table = ir_ctdef->get_inv_idx_scan_ctdef()->table_param_;
+    const auto &parser_config = ir_ctdef->parser_config_;
     int64_t length = 0;
     storage::ObFTParseHelper analyzer;
     storage::ObFTWordMap terms;
-    if (OB_FAIL(analyzer.init(&allocator, table.get_parser_name(), table.get_parser_property()))) {
+    if (OB_FAIL(analyzer.init(&allocator, parser_config.name_, parser_config.properties_))) {
     } else if (OB_FAIL(terms.create(MAX(text.length() / 10, 2), ObMemAttr("FTWordMap")))) {
     } else if (OB_FAIL(analyzer.segment(search->obj_meta_, text.ptr(), text.length(), length, terms))) {
     } else {

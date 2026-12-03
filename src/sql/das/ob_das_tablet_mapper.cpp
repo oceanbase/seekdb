@@ -63,6 +63,14 @@ OB_SERIALIZE_MEMBER(DASRelatedTabletMap::MapEntry,
                     val_.part_id_,
                     val_.first_level_part_id_);
 
+DASRelatedTabletMap::~DASRelatedTabletMap()
+{
+  if (map_ != nullptr) {
+    map_->~RelatedTabletMap();
+    allocator_.free(map_);
+  }
+}
+
 int DASRelatedTabletMap::add_related_tablet_id(ObTabletID src_tablet_id,
                                                ObTableID related_table_id,
                                                ObTabletID related_tablet_id,
@@ -78,12 +86,9 @@ int DASRelatedTabletMap::add_related_tablet_id(ObTabletID src_tablet_id,
     map_entry.val_.part_id_ = related_part_id;
     map_entry.val_.first_level_part_id_ = related_first_level_part_id;
     if (OB_FAIL(list_.push_back(map_entry))) {
-    } else if (list_.size() > FAST_LOOP_LIST_LEN) {
-      //The length of the list is already long enough,
-      //and searching through it using iteration will be slow.
-      //Therefore, constructing a map can accelerate the search in this situation.
-      if (OB_FAIL(insert_related_tablet_map())) {
-      }
+    } else if (list_.size() > FAST_LOOP_LIST_LEN &&
+               OB_FAIL(insert_related_tablet_map())) {
+      list_.pop_back();
     }
   }
   return ret;
@@ -97,7 +102,7 @@ const DASRelatedTabletMap::Value *DASRelatedTabletMap::get_related_tablet_id(ObT
     Key tmp_key;
     tmp_key.src_tablet_id_ = src_tablet_id;
     tmp_key.related_table_id_ = related_table_id;
-    Value* const *val_ptr = map_.get(&tmp_key);
+    Value* const *val_ptr = map_->get(&tmp_key);
     val = (val_ptr != nullptr ? *val_ptr : nullptr);
   } else {
     MapEntry *final_entry = nullptr;
@@ -134,22 +139,22 @@ int DASRelatedTabletMap::assign(const RelatedTabletList &list)
 int DASRelatedTabletMap::insert_related_tablet_map()
 {
   int ret = OB_SUCCESS;
-  if (!map_.created()) {
-    if (OB_FAIL(map_.create(1000, "DASRelTblKey", "DASRelTblVal"))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (map_.empty()) {
-      FOREACH_X(node, list_, OB_SUCC(ret)) {
-        MapEntry &entry = *node;
-        if (OB_FAIL(map_.set_refactored(&entry.key_, &entry.val_))) {
-        }
-      }
-    } else if (!list_.empty()) {
-      MapEntry &final_entry = list_.get_last();
-      if (OB_FAIL(map_.set_refactored(&final_entry.key_, &final_entry.val_))) {
+  if (nullptr == map_ && OB_ISNULL(map_ = OB_NEWx(RelatedTabletMap, &allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (!map_->created() &&
+             OB_FAIL(map_->create(1000, "DASRelTblKey", "DASRelTblVal"))) {
+  } else if (map_->empty()) {
+    FOREACH_X(node, list_, OB_SUCC(ret)) {
+      MapEntry &entry = *node;
+      if (OB_FAIL(map_->set_refactored(&entry.key_, &entry.val_))) {
       }
     }
+    if (OB_FAIL(ret)) {
+      map_->clear();
+    }
+  } else {
+    MapEntry &final_entry = list_.get_last();
+    ret = map_->set_refactored(&final_entry.key_, &final_entry.val_);
   }
   return ret;
 }

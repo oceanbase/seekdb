@@ -63,24 +63,6 @@ query::ObILocalCommandService &ObExecContext::local_command_service() const
   return *service;
 }
 
-const ObPartIdRowMapManager::ObRowIdList *ObPartIdRowMapManager::get_row_id_list(int64_t part_index)
-{
-  const ObRowIdList *ret = NULL;
-  // Linear search is sufficient for the current small partition list.
-  if (part_index >= 0 && part_index < manager_.count()) {
-    ret = &(manager_.at(part_index).list_);
-  }
-  return ret;
-}
-
-int ObPartIdRowMapManager::MapEntry::assign(const MapEntry &other)
-{
-  int ret = OB_SUCCESS;
-  if (this != &other && OB_FAIL(list_.assign(other.list_))) {
-  }
-  return ret;
-}
-
 int ObOpKitStore::init(ObIAllocator &alloc, const int64_t size)
 {
   int ret = OB_SUCCESS;
@@ -184,8 +166,6 @@ ObExecContext::ObExecContext(ObIAllocator &allocator,
                              ObSQLSessionMgr *session_mgr)
   : allocator_(allocator),
     phy_op_size_(0),
-    phy_op_ctx_store_(NULL),
-    phy_op_input_store_(NULL),
     phy_plan_ctx_(NULL),
     expr_op_size_(0),
     expr_op_ctx_store_(NULL),
@@ -236,6 +216,7 @@ ObExecContext::ObExecContext(ObIAllocator &allocator,
     convert_allocator_(nullptr),
     mem_context_(nullptr),
     group_pwj_map_(nullptr),
+    part_ranges_(nullptr),
     check_status_times_(0),
     vt_ift_(nullptr),
     vt_factory_provider_(nullptr),
@@ -265,7 +246,7 @@ ObExecContext::ObExecContext(ObIAllocator &allocator,
     resource_limit_calculator_(nullptr),
     auto_dop_map_(),
     force_local_plan_(false),
-    diagnosis_manager_(),
+    diagnosis_manager_(nullptr),
     current_granule_type_(OB_GRANULE_UNINITIALIZED)
 {
 }
@@ -347,6 +328,14 @@ ObExecContext::~ObExecContext()
   if (OB_NOT_NULL(group_pwj_map_)) {
     group_pwj_map_->destroy();
     group_pwj_map_ = nullptr;
+  }
+  if (OB_NOT_NULL(part_ranges_)) {
+    part_ranges_->~Ob2DArray();
+    allocator_.free(part_ranges_);
+  }
+  if (OB_NOT_NULL(diagnosis_manager_)) {
+    diagnosis_manager_->~ObDiagnosisManager();
+    allocator_.free(diagnosis_manager_);
   }
   if (OB_NOT_NULL(vt_ift_)) {
     if (OB_NOT_NULL(vt_factory_provider_)) {
@@ -568,11 +557,6 @@ int ObExecContext::build_temp_expr_ctx(const ObTempExpr &temp_expr, ObTempExprCt
 }
 
 
-
-ObIAllocator &ObExecContext::get_sche_allocator()
-{
-  return sche_allocator_;
-}
 
 ObIAllocator &ObExecContext::get_allocator()
 {
@@ -861,7 +845,6 @@ int ObExecContext::init_physical_plan_ctx(const ObPhysicalPlan &plan)
     ObConsistencyLevel consistency = INVALID_CONSISTENCY;
     my_session_->set_cur_phy_plan(const_cast<ObPhysicalPlan*>(&plan));
     
-    part_ranges_.set_label("PxTabletRangArr");
     if (OB_UNLIKELY(phy_plan_hint.query_timeout_ > 0)) {
       plan_timeout = phy_plan_hint.query_timeout_;
     } else {
@@ -897,19 +880,46 @@ int ObExecContext::set_partition_ranges(const Ob2DArray<ObPxTabletRange> &part_r
                                         char *buf, int64_t size)
 {
   int ret = OB_SUCCESS;
-  part_ranges_.reset();
-  if (OB_UNLIKELY(part_ranges.count() <= 0)) {
+  if (OB_NOT_NULL(part_ranges_)) {
+    part_ranges_->reset();
+  }
+  if (OB_UNLIKELY(part_ranges.empty())) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(part_ranges_) &&
+             OB_ISNULL(part_ranges_ = OB_NEWx(Ob2DArray<ObPxTabletRange>, &allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
+    part_ranges_->set_label("PxTabletRangArr");
     int64_t pos = 0;
     ObPxTabletRange tmp_range;
     for (int64_t i = 0; OB_SUCC(ret) && i < part_ranges.count(); ++i) {
       const ObPxTabletRange &cur_range = part_ranges.at(i);
       if (0 == size && OB_FAIL(tmp_range.deep_copy_from<true>(cur_range, get_allocator(), buf, size, pos))) {
       } else if (0 != size && OB_FAIL(tmp_range.deep_copy_from<false>(cur_range, get_allocator(), buf, size, pos))) {
-      } else if (OB_FAIL(part_ranges_.push_back(tmp_range))) {
+      } else if (OB_FAIL(part_ranges_->push_back(tmp_range))) {
       }
     }
+  }
+  return ret;
+}
+
+int ObExecContext::get_diagnosis_manager(ObDiagnosisManager *&manager)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(diagnosis_manager_) &&
+      OB_ISNULL(diagnosis_manager_ = OB_NEWx(ObDiagnosisManager, &allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  manager = diagnosis_manager_;
+  return ret;
+}
+
+int ObExecContext::add_diagnosis_warning(int warning, int64_t line_idx)
+{
+  int ret = OB_SUCCESS;
+  ObDiagnosisManager *manager = nullptr;
+  if (OB_FAIL(get_diagnosis_manager(manager))) {
+  } else if (OB_FAIL(manager->add_warning_info(warning, line_idx))) {
   }
   return ret;
 }

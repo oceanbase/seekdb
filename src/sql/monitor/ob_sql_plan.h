@@ -99,6 +99,7 @@ public:
       is_oneline_(false),
       is_used_hint_(false),
       is_outline_data_(false),
+      for_cached_plan_(false),
       type_(EXPLAIN_UNINITIALIZED)
   {}
   virtual ~PlanText() {}
@@ -109,6 +110,7 @@ public:
   bool is_oneline_;
   bool is_used_hint_;
   bool is_outline_data_;
+  bool for_cached_plan_;
   ExplainType type_;
 };
 

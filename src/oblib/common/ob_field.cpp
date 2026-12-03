@@ -92,6 +92,8 @@ int ObField::full_deep_copy(const ObField &other, ObIAllocator *allocator)
         } else {
           // do nothing
         }
+      } else {
+        paramed_ctx_ = nullptr;
       }
     }
   }
@@ -133,6 +135,8 @@ int ObField::deep_copy(const ObField &other, ObIAllocator *allocator)
         } else {
           // do nothing
         }
+      } else {
+        paramed_ctx_ = nullptr;
       }
     }
   }

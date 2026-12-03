@@ -678,7 +678,7 @@ ERRSIM_POINT_DEF(ERRSIM_DYNAMIC_SAMPLE_FAIL)
 int ObPxTransmitOp::do_datahub_dynamic_sample(int64_t op_id, ObDynamicSamplePieceMsg &piece_msg)
 {
   int ret = OB_SUCCESS;
-  LOG_TRACE("before dynamic sample", K(ctx_.get_partition_ranges()));
+  LOG_TRACE("before dynamic sample", KPC(ctx_.get_partition_ranges()));
   ObPxSqcHandler *handler = ctx_.get_sqc_handler();
   if (OB_ISNULL(handler)) {
     ret = OB_NOT_SUPPORTED;
@@ -749,8 +749,12 @@ int ObPxTransmitOp::build_object_sample_piece_msg(
   piece_msg.source_dfo_id_ = proxy.get_dfo_id();
   piece_msg.target_dfo_id_ = proxy.get_dfo_id();
   piece_msg.op_id_ = get_spec().id_;
-  iter_end_ = ctx_.get_partition_ranges().empty();
-  OZ(piece_msg.part_ranges_.assign(ctx_.get_partition_ranges()));
+  const auto *ranges = ctx_.get_partition_ranges();
+  iter_end_ = nullptr == ranges || ranges->empty();
+  if (nullptr == ranges) {
+    piece_msg.part_ranges_.reset();
+  } else if (OB_FAIL(piece_msg.part_ranges_.assign(*ranges))) {
+  }
   return ret;
 }
 

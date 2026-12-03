@@ -228,7 +228,7 @@ const DASTableAccessMeta *ObDASAttachSpec::get_attach_access_meta(int64_t table_
   return access_meta;
 }
 
-int ObDASAttachSpec::set_calc_exprs(const ExprFixedArray &calc_exprs, const int64_t max_batch_size)
+int ObDASAttachSpec::set_calc_exprs(const ObExprPtrIArray &calc_exprs, const int64_t max_batch_size)
 {
   int ret = OB_SUCCESS;
   if (nullptr != attach_ctdef_) {
@@ -241,7 +241,7 @@ int ObDASAttachSpec::set_calc_exprs(const ExprFixedArray &calc_exprs, const int6
 }
 
 int ObDASAttachSpec::set_calc_exprs_tree(ObDASAttachCtDef *root,
-                                         const ExprFixedArray &calc_exprs,
+                                         const ObExprPtrIArray &calc_exprs,
                                          const int64_t max_batch_size)
 {
   int ret = OB_SUCCESS;

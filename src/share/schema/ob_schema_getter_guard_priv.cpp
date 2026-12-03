@@ -36,12 +36,12 @@ enum class CheckRolePrivMode {
 
 typedef int (*COLLECT_FUNC)(const ObPrivMgr &priv_mgr,
                             const ObUserInfo &role_info,
-                            const ObNeedPriv &need_priv,
+                            const ObNeedPrivView &need_priv,
                             ObNeedPriv &collected_priv);
 
 int collect_user_level_priv_in_roles(const ObPrivMgr &priv_mgr,
                                      const ObUserInfo &role_info,
-                                     const ObNeedPriv &need_priv,
+                                     const ObNeedPrivView &need_priv,
                                      ObNeedPriv &collected_priv)
 {
   int ret = OB_SUCCESS;
@@ -51,7 +51,7 @@ int collect_user_level_priv_in_roles(const ObPrivMgr &priv_mgr,
 
 int collect_db_level_priv_in_roles(const ObPrivMgr &priv_mgr,
                                    const ObUserInfo &role_info,
-                                   const ObNeedPriv &need_priv,
+                                   const ObNeedPrivView &need_priv,
                                    ObNeedPriv &collected_priv)
 {
   int ret = OB_SUCCESS;
@@ -68,7 +68,7 @@ int collect_db_level_priv_in_roles(const ObPrivMgr &priv_mgr,
 
 int collect_table_level_priv_in_roles(const ObPrivMgr &priv_mgr,
                                       const ObUserInfo &role_info,
-                                      const ObNeedPriv &need_priv,
+                                      const ObNeedPrivView &need_priv,
                                       ObNeedPriv &collected_priv)
 {
   int ret = OB_SUCCESS;
@@ -85,7 +85,7 @@ int collect_table_level_priv_in_roles(const ObPrivMgr &priv_mgr,
 
 int collect_column_level_priv_in_roles(const ObPrivMgr &priv_mgr,
                                        const ObUserInfo &role_info,
-                                       const ObNeedPriv &need_priv,
+                                       const ObNeedPrivView &need_priv,
                                        ObNeedPriv &collected_priv)
 {
   int ret = OB_SUCCESS;
@@ -107,7 +107,7 @@ int collect_column_level_priv_in_roles(const ObPrivMgr &priv_mgr,
 
 int collect_any_column_level_priv_in_roles(const ObPrivMgr &priv_mgr,
                                            const ObUserInfo &role_info,
-                                           const ObNeedPriv &need_priv,
+                                           const ObNeedPrivView &need_priv,
                                            ObNeedPriv &collected_priv)
 {
   int ret = OB_SUCCESS;
@@ -125,7 +125,7 @@ int collect_any_column_level_priv_in_roles(const ObPrivMgr &priv_mgr,
 
 int collect_column_level_all_priv_in_roles(const ObPrivMgr &priv_mgr,
                                            const ObUserInfo &role_info,
-                                           const ObNeedPriv &need_priv,
+                                           const ObNeedPrivView &need_priv,
                                            ObNeedPriv &collected_priv)
 {
   int ret = OB_SUCCESS;
@@ -148,7 +148,7 @@ int collect_column_level_all_priv_in_roles(const ObPrivMgr &priv_mgr,
 
 int collect_user_db_level_priv_in_roles(const ObPrivMgr &priv_mgr,
                                         const ObUserInfo &role_info,
-                                        const ObNeedPriv &need_priv,
+                                        const ObNeedPrivView &need_priv,
                                         ObNeedPriv &collected_priv)
 {
   int ret = OB_SUCCESS;
@@ -162,7 +162,7 @@ int collect_user_db_level_priv_in_roles(const ObPrivMgr &priv_mgr,
 
 int collect_user_db_tb_level_priv_in_roles(const ObPrivMgr &priv_mgr,
                                            const ObUserInfo &role_info,
-                                           const ObNeedPriv &need_priv,
+                                           const ObNeedPrivView &need_priv,
                                            ObNeedPriv &collected_priv)
 {
   int ret = OB_SUCCESS;
@@ -179,7 +179,7 @@ int collect_priv_in_roles(const ObPrivMgr &priv_mgr,
                           const ObSessionPrivInfo &session_priv,
                           const common::ObIArray<uint64_t> &enable_role_id_array,
                           share::schema::ObSchemaGetterGuard &schema_guard,
-                          const ObNeedPriv &need_priv,
+                          const ObNeedPrivView &need_priv,
                           COLLECT_FUNC collect_func,
                           ObNeedPriv &collected_priv,
                           bool &priv_succ,
@@ -447,7 +447,7 @@ int ObSchemaGetterGuard::check_user_priv(const ObSessionPrivInfo &session_priv,
 
 int ObSchemaGetterGuard::check_single_table_priv_or(const ObSessionPrivInfo &session_priv,
                                                     const common::ObIArray<uint64_t> &enable_role_id_array,
-                                                    const ObNeedPriv &table_need_priv)
+                                                    const ObNeedPrivView &table_need_priv)
 {
   int ret = OB_SUCCESS;
   
@@ -481,7 +481,7 @@ int ObSchemaGetterGuard::check_single_table_priv_or(const ObSessionPrivInfo &ses
 
 int ObSchemaGetterGuard::check_single_table_priv(const ObSessionPrivInfo &session_priv,
                                                  const common::ObIArray<uint64_t> &enable_role_id_array,
-                                                 const ObNeedPriv &table_need_priv)
+                                                 const ObNeedPrivView &table_need_priv)
 {
   int ret = OB_SUCCESS;
   
@@ -678,7 +678,7 @@ int ObSchemaGetterGuard::check_single_table_priv(const ObSessionPrivInfo &sessio
  */
 int ObSchemaGetterGuard::check_single_table_priv_for_update_(const ObSessionPrivInfo &session_priv,
                                                              const common::ObIArray<uint64_t> &enable_role_id_array,
-                                                             const ObNeedPriv &table_need_priv,
+                                                             const ObNeedPrivView &table_need_priv,
                                                              const ObPrivMgr &priv_mgr)
 {
   int ret = OB_SUCCESS;
@@ -707,7 +707,7 @@ int ObSchemaGetterGuard::check_single_table_priv_for_update_(const ObSessionPriv
 
 int ObSchemaGetterGuard::check_routine_priv(const ObSessionPrivInfo &session_priv,
                                             const common::ObIArray<uint64_t> &enable_role_id_array,
-                                            const ObNeedPriv &routine_need_priv)
+                                            const ObNeedPrivView &routine_need_priv)
 {
   int ret = OB_SUCCESS;
   
@@ -875,12 +875,28 @@ int ObSchemaGetterGuard::check_priv(
     const common::ObIArray<uint64_t> &enable_role_id_array,
     const ObStmtNeedPrivs &stmt_need_privs)
 {
+  return check_priv_impl(session_priv, enable_role_id_array, stmt_need_privs.need_privs_);
+}
+
+int ObSchemaGetterGuard::check_priv(
+    const ObSessionPrivInfo &session_priv,
+    const common::ObIArray<uint64_t> &enable_role_id_array,
+    const ObCachedStmtNeedPrivs &stmt_need_privs)
+{
+  return check_priv_impl(session_priv, enable_role_id_array, stmt_need_privs.need_privs_);
+}
+
+template <typename T>
+int ObSchemaGetterGuard::check_priv_impl(
+    const ObSessionPrivInfo &session_priv,
+    const common::ObIArray<uint64_t> &enable_role_id_array,
+    const ObIArray<T> &need_privs)
+{
   int ret = OB_SUCCESS;
-  const ObStmtNeedPrivs::NeedPrivs &need_privs = stmt_need_privs.need_privs_;
 
   if (session_priv.is_valid()) {
     for (int64_t i = 0; OB_SUCC(ret) && i < need_privs.count(); ++i) {
-      const ObNeedPriv &need_priv = need_privs.at(i);
+      const ObNeedPrivView need_priv = need_privs.at(i);
       switch (need_priv.priv_level_) {
         case OB_PRIV_USER_LEVEL: {
           if (OB_FAIL(check_user_priv(session_priv,
@@ -937,7 +953,7 @@ int ObSchemaGetterGuard::check_priv(
 
 int ObSchemaGetterGuard::check_priv_db_or_(const ObSessionPrivInfo &session_priv,
                                            const common::ObIArray<uint64_t> &enable_role_id_array,
-                                           const ObNeedPriv &need_priv,
+                                           const ObNeedPrivView &need_priv,
                                            const ObPrivMgr &priv_mgr,
                                            const uint64_t user_id,
                                            bool& pass) {
@@ -978,7 +994,7 @@ int ObSchemaGetterGuard::check_priv_db_or_(const ObSessionPrivInfo &session_priv
 
 int ObSchemaGetterGuard::check_priv_table_or_(const ObSessionPrivInfo &session_priv,
                                               const common::ObIArray<uint64_t> &enable_role_id_array,
-                                              const ObNeedPriv &need_priv,
+                                              const ObNeedPrivView &need_priv,
                                               const ObPrivMgr &priv_mgr,
                                               const uint64_t user_id,
                                               bool& pass) {

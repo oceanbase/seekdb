@@ -71,9 +71,8 @@ private:
     GET,
     SCAN,
   };
-  static const int64_t DEFAULT_RANGE_CNT = 8;
-  common::ObSEArray<blocksstable::ObDatumRowkey, DEFAULT_RANGE_CNT> rowkeys_;
-  common::ObSEArray<blocksstable::ObDatumRange, DEFAULT_RANGE_CNT> ranges_;
+  common::ObSEArray<blocksstable::ObDatumRowkey, 1> rowkeys_;
+  common::ObSEArray<blocksstable::ObDatumRange, 1> ranges_;
   ObIAllocator *allocator_;
   RangeStatus status_;
   bool enable_new_false_range_;

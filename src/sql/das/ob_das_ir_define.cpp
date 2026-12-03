@@ -142,6 +142,11 @@ OB_SERIALIZE_MEMBER(ObTextAvgDocLenEstSpec,
     scan_col_proj_,
     can_est_by_sum_skip_index_);
 
+ObDASIRScanCtDef::~ObDASIRScanCtDef()
+{
+  parser_config_.reset(*result_output_.get_allocator());
+}
+
 OB_DEF_SERIALIZE(ObDASIRScanCtDef)
 {
   int ret = OB_SUCCESS;
@@ -167,6 +172,7 @@ OB_DEF_SERIALIZE(ObDASIRScanCtDef)
   if (OB_SUCC(ret) && has_avg_doc_len_est_) {
     OB_UNIS_ENCODE(avg_doc_len_est_spec_);
   }
+  LST_DO_CODE(OB_UNIS_ENCODE, parser_config_.name_, parser_config_.properties_);
   return ret;
 }
 
@@ -195,6 +201,12 @@ OB_DEF_DESERIALIZE(ObDASIRScanCtDef)
   if (OB_SUCC(ret) && has_avg_doc_len_est_) {
     OB_UNIS_DECODE(avg_doc_len_est_spec_);
   }
+  ObString parser_name;
+  ObString parser_properties;
+  LST_DO_CODE(OB_UNIS_DECODE, parser_name, parser_properties);
+  if (OB_SUCC(ret) && OB_FAIL(parser_config_.assign(
+      *result_output_.get_allocator(), parser_name, parser_properties))) {
+  }
   return ret;
 }
 
@@ -222,6 +234,7 @@ OB_DEF_SERIALIZE_SIZE(ObDASIRScanCtDef)
   if (has_avg_doc_len_est_) {
     OB_UNIS_ADD_LEN(avg_doc_len_est_spec_);
   }
+  LST_DO_CODE(OB_UNIS_ADD_LEN, parser_config_.name_, parser_config_.properties_);
   return len;
 }
 
