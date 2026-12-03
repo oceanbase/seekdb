@@ -1368,13 +1368,16 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlP
   signature.parameters.reserve(parameters.count());
   for (int64_t index = 0; index < parameters.count(); ++index) {
     const auto *parameter = parameters.at(index);
-    if (parameter == nullptr || !parameter->get_default_value().empty()
-        || (package != nullptr && parameter->is_pl_integer_type())) {
+    if (parameter == nullptr || (package != nullptr && parameter->is_pl_integer_type())) {
       return result;
     }
     using Mode = runtime::ProcedureMode;
     const auto mode = parameter->is_inout_sp_param() ? Mode::InOut : parameter->is_out_sp_param() ? Mode::Out : Mode::In;
     const auto type = to_routine_type(parameter->get_param_type());
+    const bool defaulted = !parameter->get_default_value().empty();
+    if (defaulted && (package == nullptr || mode != Mode::In || type.kind == runtime::RoutineTypeKind::Absent)) {
+      return result;
+    }
     bool accepts_old = false;
     bool accepts_new = false;
     uint64_t record_table_id = 0;
@@ -1390,8 +1393,11 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlP
       }
       record_table_id = table->get_table_id();
     }
+    using Default = runtime::ParameterDefault;
+    const auto default_argument = !defaulted ? Default::None
+        : (parameter->get_flag() & SP_PARAM_DEFAULT_CAST) != 0 ? Default::RequiresCast : Default::Exact;
     signature.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type,
-                                    runtime::ParameterDefault::None, accepts_old, accepts_new, record_table_id});
+                                    default_argument, accepts_old, accepts_new, record_table_id});
   }
   result.state = runtime::CallState::Resolved;
   if (package != nullptr) {
