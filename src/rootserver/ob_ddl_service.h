@@ -1379,21 +1379,6 @@ int check_will_be_having_domain_index_operation(
     const share::schema::ObTableSchema &new_table_schema,
     share::schema::ObSchemaGetterGuard &schema_guard,
     share::schema::AlterTableSchema &alter_table_schema);
-  /**
-   * Rebuild check constraint expr, if the expr str contains the old column name
-   *
-   * @new_check_expr_str [out] new check expr str, if contains old column name
-   * @need_modify_check_expr [out] is true, if contains old column name
-   */
-  int rebuild_constraint_check_expr(
-      const share::schema::ObColumnSchemaV2 &orig_column,
-      const share::schema::ObColumnSchemaV2 &alter_column,
-      const share::schema::ObConstraint &cst,
-      share::schema::ObTableSchema &table_schema,
-      const common::ObTimeZoneInfo &tz_info,
-      common::ObIAllocator &allocator,
-      ObString &new_check_expr_str,
-      bool &need_modify_check_expr);
   int check_can_alter_column_type(
       const share::schema::ObColumnSchemaV2 &src_column,
       const share::schema::ObColumnSchemaV2 &dst_column,

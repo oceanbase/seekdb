@@ -42,6 +42,8 @@ namespace command
 struct CheckRefillCatalog;
 struct CheckRefillWriter;
 struct CheckRenameCatalog;
+struct CheckRenameWriter;
+struct CheckRenameStatus;
 struct StoredCheckFact;
 enum class StoredCheckKind : uint8_t;
 struct CheckReferenceCount;
@@ -56,6 +58,11 @@ int32_t store_stored_check_ids(CheckRefillWriter &writer, size_t slot, rust::Sli
 int32_t refill_stored_not_null(CheckRefillWriter &writer, size_t slot) noexcept;
 CheckRenameReference read_check_rename_reference(const CheckRenameCatalog &catalog, size_t slot) noexcept;
 int32_t bind_check_rename_column(const CheckRenameCatalog &catalog, size_t slot) noexcept;
+bool stored_check_has_expression(const CheckRenameWriter &writer, size_t slot) noexcept;
+bool stored_check_matches_drop(const CheckRenameWriter &writer, size_t slot, size_t dropped) noexcept;
+CheckRenameStatus rebuild_renamed_check(CheckRenameWriter &writer, size_t slot) noexcept;
+int32_t apply_renamed_check(CheckRenameWriter &writer, size_t slot) noexcept;
+int32_t persist_renamed_check(const CheckRenameWriter &writer, size_t slot) noexcept;
 
 struct CheckExpressionBinder;
 struct CheckExpressionReference;

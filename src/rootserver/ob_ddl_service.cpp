@@ -619,6 +619,140 @@ int32_t bind_check_rename_column(const CheckRenameCatalog &catalog, size_t slot)
   }
   return ret;
 }
+
+static int rebuild_stored_check_expression(
+    schema::ObMultiVersionSchemaService &schema_service,
+    const schema::ObColumnSchemaV2 &orig_column,
+    const schema::ObColumnSchemaV2 &alter_column,
+    const schema::ObConstraint &cst,
+    const schema::ObTableSchema &table_schema,
+    const ObTimeZoneInfo &tz_info,
+    ObIAllocator &allocator,
+    ObString &new_check_expr_str,
+    bool &need_modify_check_expr)
+{
+  int ret = OB_SUCCESS;
+  ObRawExprFactory expr_factory(allocator);
+
+  const ObServerRuntimeSchema *runtime_schema = NULL;
+  ObSchemaGetterGuard schema_guard;
+  ObRawExpr *expr = NULL;
+  ParsedSql syntax;
+  ObArray<ObQualifiedName> columns;
+  ObString orig_check_expr = cst.get_check_expr_str();
+  SMART_VARS_3((ObSQLSessionInfo, default_session), (ObExecContext, exec_ctx, allocator),
+               (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
+    LinkExecCtxGuard link_guard(default_session, exec_ctx);
+    exec_ctx.set_my_session(&default_session);
+    exec_ctx.set_physical_plan_ctx(&phy_plan_ctx);
+    if (OB_FAIL(default_session.init(0, &allocator))) {
+    } else if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
+    } else if (OB_FAIL(schema_guard.get_server_runtime_info(runtime_schema))) {
+    } else if (OB_FAIL(default_session.init_runtime(runtime_schema->get_runtime_name_str()))) {
+    } else if (OB_FAIL(default_session.load_all_sys_vars(schema_guard))) {
+    } else if (OB_FAIL(default_session.load_default_configs_in_pc())) {
+    } else if (orig_check_expr.empty()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      char *new_check_expr_buf = NULL;
+      int64_t outer_pos = 0;
+      if (OB_ISNULL(new_check_expr_buf =
+          static_cast<char *>(allocator.alloc(OB_MAX_SQL_LENGTH)))) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        char *new_check_expr_buf = NULL;
+        int64_t outer_pos = 0;
+        if (OB_ISNULL(new_check_expr_buf =
+                      static_cast<char *>(allocator.alloc(OB_MAX_SQL_LENGTH)))) {
+          ret = OB_ALLOCATE_MEMORY_FAILED;
+        } else {
+          ObRawExprModifyColumnName modifyColumnName(
+              alter_column.get_column_name_str(), orig_column.get_column_name_str());
+          if (OB_FAIL(prepare_stored_check(orig_check_expr, expr_factory,
+                                                         default_session, syntax, expr, columns))) {
+          } else {
+            const auto bound = bind_check_rename_references(
+                {table_schema, orig_column, columns}, columns.count());
+            ret = bound.code;
+            need_modify_check_expr |= bound.renamed;
+          }
+          if (OB_FAIL(ret)) {
+          } else if (OB_FAIL(modifyColumnName.modifyColumnName(*expr))) {
+          } else {
+            SMART_VAR(char[OB_MAX_SQL_LENGTH], expr_str_buf) {
+              MEMSET(expr_str_buf, 0, sizeof(expr_str_buf));
+              int64_t inner_pos = 0;
+              ObRawExprPrinter expr_printer(expr_str_buf, OB_MAX_SQL_LENGTH, &inner_pos, &schema_guard, &tz_info);
+              if (OB_FAIL(expr_printer.do_print(expr, T_NONE_SCOPE, true))) {
+              } else if (OB_FAIL(databuff_printf(new_check_expr_buf,
+                                                 OB_MAX_SQL_LENGTH,
+                                                 outer_pos,
+                                                 "%.*s",
+                                                 static_cast<int>(inner_pos),
+                                                 expr_str_buf))) {
+              }
+            }
+          }
+          if (OB_SUCC(ret)) {
+            new_check_expr_str.assign_ptr(new_check_expr_buf, static_cast<int32_t>(outer_pos));
+          }
+        }
+      }
+    }
+    exec_ctx.set_physical_plan_ctx(NULL);
+  }
+  return ret;
+}
+
+struct CheckRenameWriter
+{
+  schema::ObMultiVersionSchemaService &schema_service;
+  const schema::ObColumnSchemaV2 &original;
+  const schema::ObColumnSchemaV2 &altered;
+  schema::ObTableSchema &table;
+  const schema::ObTableSchema &dropped;
+  const ObTimeZoneInfo &tz_info;
+  ObIAllocator &allocator;
+  rootserver::ObDDLOperator *ddl_operator;
+  ObMySQLTransaction *transaction;
+  ObString text;
+};
+
+bool stored_check_has_expression(const CheckRenameWriter &writer, size_t slot) noexcept
+{
+  return !writer.table.constraint_begin()[slot]->get_check_expr_str().empty();
+}
+
+bool stored_check_matches_drop(const CheckRenameWriter &writer, size_t slot, size_t dropped) noexcept
+{
+  const auto &check = *writer.table.constraint_begin()[slot];
+  const auto &drop = *writer.dropped.constraint_begin()[dropped];
+  return 0 == drop.get_constraint_name_str().case_compare(check.get_constraint_name_str());
+}
+
+CheckRenameStatus rebuild_renamed_check(CheckRenameWriter &writer, size_t slot) noexcept
+{
+  bool renamed = false;
+  const int ret = rebuild_stored_check_expression(writer.schema_service, writer.original, writer.altered,
+      *writer.table.constraint_begin()[slot], writer.table, writer.tz_info, writer.allocator, writer.text, renamed);
+  return {ret, renamed};
+}
+
+int32_t apply_renamed_check(CheckRenameWriter &writer, size_t slot) noexcept
+{
+  auto &check = *writer.table.constraint_begin_for_non_const_iter()[slot];
+  const int ret = check.set_check_expr(writer.text);
+  if (OB_SUCCESS == ret) {
+    check.set_is_modify_check_expr(true);
+  }
+  return ret;
+}
+
+int32_t persist_renamed_check(const CheckRenameWriter &writer, size_t slot) noexcept
+{
+  return writer.ddl_operator->update_check_constraint_state(
+      *writer.transaction, writer.table, *writer.table.constraint_begin()[slot]);
+}
 } // namespace sql::command
 
 namespace rootserver
@@ -7108,48 +7242,13 @@ int ObDDLService::modify_constraint_check_expr(
     ObDDLOperator *ddl_operator,
     common::ObMySQLTransaction *trans)
 {
-  int ret = OB_SUCCESS;
-  const bool update_inner_table = nullptr != ddl_operator && nullptr != trans;
-  bool need_modify_check_expr = false;
-  ObString new_check_expr_str;
-  ObTableSchema::const_constraint_iterator iter = table_schema.constraint_begin();
-
-  for (; OB_SUCC(ret) && iter != table_schema.constraint_end(); ++iter) {
-    need_modify_check_expr = false;
-    if ((*iter)->get_check_expr_str().empty()) {
-      continue;
-    }
-    // -- mysql mode, should succeed
-    // drop table t1;
-    // CREATE TABLE t1 (col1 INT primary key, col2 INT);
-    // ALTER TABLE t1 ADD CONSTRAINT my_check3 CHECK (col1+col2> col1+1);
-    // ALTER TABLE t1 drop CONSTRAINT my_check3, rename column col2 to col3,rename column col1 to col5;
-    //
-    // if corresponding constraint is being dropped, columns are allowed to be renamed, and there's no
-    // need to rebuild constraint expression.
-    bool dropped_cst = false;
-    if (alter_table_arg.alter_constraint_type_ == obcall::ObAlterTableArg::DROP_CONSTRAINT) {
-      for (auto cst_iter = alter_table_arg.alter_table_schema_.constraint_begin();
-           !dropped_cst && cst_iter != alter_table_arg.alter_table_schema_.constraint_end();
-           cst_iter++) {
-        if ((*cst_iter)->get_constraint_name_str().case_compare((*iter)->get_constraint_name_str())
-            == 0) {
-          dropped_cst = true;
-        }
-      }
-    }
-    if (dropped_cst) {
-    } else if (OB_FAIL(rebuild_constraint_check_expr(orig_column, alter_column, **iter, table_schema,
-                tz_info, allocator, new_check_expr_str, need_modify_check_expr))) {
-    } else if (need_modify_check_expr) {
-      (*iter)->set_check_expr(new_check_expr_str);
-      (*iter)->set_is_modify_check_expr(true);
-      if (update_inner_table && OB_FAIL(ddl_operator->update_check_constraint_state(*trans,
-                  table_schema, **iter))) {
-      }
-    }
-  }
-  return ret;
+  const auto &drop_schema = alter_table_arg.alter_table_schema_;
+  const auto drop_count = alter_table_arg.alter_constraint_type_ == obcall::ObAlterTableArg::DROP_CONSTRAINT
+      ? drop_schema.get_constraint_count() : 0;
+  sql::command::CheckRenameWriter writer{*schema_service_, orig_column, alter_column, table_schema,
+      drop_schema, tz_info, allocator, ddl_operator, trans, {}};
+  return sql::command::rewrite_renamed_checks(writer, table_schema.get_constraint_count(),
+      drop_count, ddl_operator != nullptr && trans != nullptr);
 }
 
 // Refill column id for a not-null constraint that references a newly-added column.
@@ -7253,89 +7352,6 @@ int ObDDLService::refill_column_id_array_for_constraint(
         ret = sql::command::refill_table_checks(writer, alter_table_schema.get_constraint_count());
       }
     }
-  }
-  return ret;
-}
-
-int ObDDLService::rebuild_constraint_check_expr(
-    const share::schema::ObColumnSchemaV2 &orig_column,
-    const share::schema::ObColumnSchemaV2 &alter_column,
-    const share::schema::ObConstraint &cst,
-    share::schema::ObTableSchema &table_schema,
-    const common::ObTimeZoneInfo &tz_info,
-    common::ObIAllocator &allocator,
-    ObString &new_check_expr_str,
-    bool &need_modify_check_expr)
-{
-  int ret = OB_SUCCESS;
-  ObRawExprFactory expr_factory(allocator);
-  
-  const ObServerRuntimeSchema *runtime_schema = NULL;
-  ObSchemaGetterGuard schema_guard;
-  ObRawExpr *expr = NULL;
-  sql::ParsedSql syntax;
-  ObArray<ObQualifiedName> columns;
-  ObString orig_check_expr = cst.get_check_expr_str();
-  SMART_VARS_3((ObSQLSessionInfo, default_session), (ObExecContext, exec_ctx, allocator),
-               (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
-    LinkExecCtxGuard link_guard(default_session, exec_ctx);
-    exec_ctx.set_my_session(&default_session);
-    exec_ctx.set_physical_plan_ctx(&phy_plan_ctx);
-    if (OB_FAIL(default_session.init(0, &allocator))) {
-    } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
-    } else if (OB_FAIL(schema_guard.get_server_runtime_info(runtime_schema))) {
-    } else if (OB_FAIL(default_session.init_runtime(runtime_schema->get_runtime_name_str()))) {
-    } else if (OB_FAIL(default_session.load_all_sys_vars(schema_guard))) {
-    } else if (OB_FAIL(default_session.load_default_configs_in_pc())) {
-    } else if (orig_check_expr.empty()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      char *new_check_expr_buf = NULL;
-      int64_t outer_pos = 0;
-      if (OB_ISNULL(new_check_expr_buf =
-          static_cast<char *>(allocator.alloc(OB_MAX_SQL_LENGTH)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        char *new_check_expr_buf = NULL;
-        int64_t outer_pos = 0;
-        if (OB_ISNULL(new_check_expr_buf =
-                      static_cast<char *>(allocator.alloc(OB_MAX_SQL_LENGTH)))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          ObRawExprModifyColumnName modifyColumnName(
-              alter_column.get_column_name_str(), orig_column.get_column_name_str());
-          if (OB_FAIL(sql::command::prepare_stored_check(orig_check_expr, expr_factory,
-                                                         default_session, syntax, expr, columns))) {
-          } else {
-            const auto bound = sql::command::bind_check_rename_references(
-                {table_schema, orig_column, columns}, columns.count());
-            ret = bound.code;
-            need_modify_check_expr |= bound.renamed;
-          }
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(modifyColumnName.modifyColumnName(*expr))) {
-          } else {
-            SMART_VAR(char[OB_MAX_SQL_LENGTH], expr_str_buf) {
-              MEMSET(expr_str_buf, 0, sizeof(expr_str_buf));
-              int64_t inner_pos = 0;
-              ObRawExprPrinter expr_printer(expr_str_buf, OB_MAX_SQL_LENGTH, &inner_pos, &schema_guard, &tz_info);
-              if (OB_FAIL(expr_printer.do_print(expr, T_NONE_SCOPE, true))) {
-              } else if (OB_FAIL(databuff_printf(new_check_expr_buf,
-                                                 OB_MAX_SQL_LENGTH,
-                                                 outer_pos,
-                                                 "%.*s",
-                                                 static_cast<int>(inner_pos),
-                                                 expr_str_buf))) {
-              }
-            }
-          }
-          if (OB_SUCC(ret)) {
-            new_check_expr_str.assign_ptr(new_check_expr_buf, static_cast<int32_t>(outer_pos));
-          }
-        }
-      }
-    }
-    exec_ctx.set_physical_plan_ctx(NULL);
   }
   return ret;
 }

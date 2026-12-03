@@ -4152,6 +4152,12 @@ mod ffi {
         type CheckRenameCatalog;
         fn read_check_rename_reference(catalog: &CheckRenameCatalog, slot: usize) -> CheckRenameReference;
         fn bind_check_rename_column(catalog: &CheckRenameCatalog, slot: usize) -> i32;
+        type CheckRenameWriter;
+        fn stored_check_has_expression(writer: &CheckRenameWriter, slot: usize) -> bool;
+        fn stored_check_matches_drop(writer: &CheckRenameWriter, slot: usize, dropped: usize) -> bool;
+        fn rebuild_renamed_check(writer: Pin<&mut CheckRenameWriter>, slot: usize) -> CheckRenameStatus;
+        fn apply_renamed_check(writer: Pin<&mut CheckRenameWriter>, slot: usize) -> i32;
+        fn persist_renamed_check(writer: &CheckRenameWriter, slot: usize) -> i32;
         type CheckExpressionBinder;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
@@ -5238,6 +5244,9 @@ mod ffi {
         fn refill_new_column_checks(writer: Pin<&mut CheckRefillWriter>, slots: &[usize], column_id: u64) -> i32;
         fn refill_table_checks(writer: Pin<&mut CheckRefillWriter>, count: usize) -> i32;
         fn bind_check_rename_references(catalog: &CheckRenameCatalog, count: usize) -> CheckRenameStatus;
+        fn rewrite_renamed_checks(
+            writer: Pin<&mut CheckRenameWriter>, count: usize, drop_count: usize, persist: bool,
+        ) -> i32;
         fn plan_primary_key_application(
             action: PrimaryExecutionAction, members: usize, max_members: usize, alters_columns: bool,
         ) -> PrimaryApplicationPlan;
@@ -10115,6 +10124,43 @@ fn bind_check_rename_references(catalog: &ffi::CheckRenameCatalog, count: usize)
         Ok(renamed) => ffi::CheckRenameStatus { code: 0, renamed },
         Err(error) => ffi::CheckRenameStatus { code: check_catalog_error(error), renamed: false },
     }
+}
+
+struct CheckRenameWire<'a>(Pin<&'a mut ffi::CheckRenameWriter>);
+
+impl crate::check_constraint::RenameChecks for CheckRenameWire<'_> {
+    type Error = i32;
+
+    fn has_expression(&self, slot: usize) -> bool {
+        ffi::stored_check_has_expression(self.0.as_ref().get_ref(), slot)
+    }
+
+    fn matches_drop(&self, slot: usize, dropped: usize) -> bool {
+        ffi::stored_check_matches_drop(self.0.as_ref().get_ref(), slot, dropped)
+    }
+
+    fn rebuild(&mut self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::rebuild_renamed_check(self.0.as_mut(), slot);
+        service_result(result.code).map(|()| result.renamed)
+    }
+
+    fn apply_expression(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::apply_renamed_check(self.0.as_mut(), slot))
+    }
+
+    fn persist_expression(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::persist_renamed_check(self.0.as_ref().get_ref(), slot))
+    }
+}
+
+fn rewrite_renamed_checks(
+    writer: Pin<&mut ffi::CheckRenameWriter>,
+    count: usize,
+    drop_count: usize,
+    persist: bool,
+) -> i32 {
+    crate::check_constraint::rewrite_renamed_checks(&mut CheckRenameWire(writer), count, drop_count, persist)
+        .map_or_else(|code| code, |()| 0)
 }
 
 fn check_expression_shape(shape: ffi::CheckExpressionShape) -> ffi::CheckShapeDiagnostic {

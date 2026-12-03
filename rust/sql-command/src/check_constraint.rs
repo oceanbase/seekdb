@@ -299,10 +299,86 @@ pub(crate) fn bind_renamed_check<E>(
     Ok(renamed)
 }
 
+pub(crate) trait RenameChecks {
+    type Error;
+
+    fn has_expression(&self, slot: usize) -> bool;
+    fn matches_drop(&self, slot: usize, dropped: usize) -> bool;
+    fn rebuild(&mut self, slot: usize) -> Result<bool, Self::Error>;
+    fn apply_expression(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn persist_expression(&mut self, slot: usize) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn rewrite_renamed_checks<C: RenameChecks>(
+    catalog: &mut C,
+    count: usize,
+    drop_count: usize,
+    persist: bool,
+) -> Result<(), C::Error> {
+    for slot in 0..count {
+        if !catalog.has_expression(slot) || (0..drop_count).any(|dropped| catalog.matches_drop(slot, dropped)) {
+            continue;
+        }
+        if catalog.rebuild(slot)? {
+            catalog.apply_expression(slot)?;
+            if persist {
+                catalog.persist_expression(slot)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn rename_skips_dropped_checks_and_stops_before_persisting_a_failed_update() {
+        #[derive(Default)]
+        struct Catalog(Vec<(&'static str, usize)>);
+
+        impl RenameChecks for Catalog {
+            type Error = ();
+
+            fn has_expression(&self, slot: usize) -> bool {
+                slot != 0
+            }
+
+            fn matches_drop(&self, slot: usize, dropped: usize) -> bool {
+                assert_ne!(slot, 0);
+                slot == 1 && dropped == 1
+            }
+
+            fn rebuild(&mut self, slot: usize) -> Result<bool, ()> {
+                self.0.push(("rebuild", slot));
+                Ok(slot != 2)
+            }
+
+            fn apply_expression(&mut self, slot: usize) -> Result<(), ()> {
+                self.0.push(("apply", slot));
+                if slot == 4 { Err(()) } else { Ok(()) }
+            }
+
+            fn persist_expression(&mut self, slot: usize) -> Result<(), ()> {
+                self.0.push(("persist", slot));
+                Ok(())
+            }
+        }
+
+        let mut catalog = Catalog::default();
+        assert_eq!(rewrite_renamed_checks(&mut catalog, 6, 2, true), Err(()));
+        assert_eq!(
+            catalog.0,
+            [("rebuild", 2), ("rebuild", 3), ("apply", 3), ("persist", 3),
+             ("rebuild", 4), ("apply", 4)],
+        );
+
+        let mut catalog = Catalog::default();
+        assert_eq!(rewrite_renamed_checks(&mut catalog, 4, 2, false), Ok(()));
+        assert_eq!(catalog.0, [("rebuild", 2), ("rebuild", 3), ("apply", 3)]);
+    }
 
     #[test]
     fn new_column_refill_preflights_every_constraint() {
