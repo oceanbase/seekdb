@@ -261,6 +261,10 @@ mod ffi {
         Sin,
         Cos,
         Tan,
+        Asin,
+        Acos,
+        Atan,
+        Atan2,
         Round,
         Truncate,
         Power,
@@ -3459,25 +3463,29 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Truncate, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
-            value @ (Expression::UnaryNumeric { .. } | Expression::Round { .. } | Expression::Power { .. }
+            value @ (Expression::Numeric { .. } | Expression::Round { .. } | Expression::Power { .. }
                 | Expression::Logarithm { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
-                    Expression::UnaryNumeric { function, name, operands, .. } => {
-                        use sql_parser::expression::UnaryNumericFunction;
+                    Expression::Numeric { function, name, operands, .. } => {
+                        use sql_parser::expression::NumericFunction;
                         let kind = match function {
-                            UnaryNumericFunction::Abs => ffi::OperationKind::Abs,
-                            UnaryNumericFunction::Sign => ffi::OperationKind::Sign,
-                            UnaryNumericFunction::Ceil => ffi::OperationKind::Ceil,
-                            UnaryNumericFunction::Ceiling => ffi::OperationKind::Ceiling,
-                            UnaryNumericFunction::Floor => ffi::OperationKind::Floor,
-                            UnaryNumericFunction::Sqrt => ffi::OperationKind::Sqrt,
-                            UnaryNumericFunction::Exp => ffi::OperationKind::Exp,
-                            UnaryNumericFunction::Log2 => ffi::OperationKind::Log2,
-                            UnaryNumericFunction::Log10 => ffi::OperationKind::Log10,
-                            UnaryNumericFunction::Sin => ffi::OperationKind::Sin,
-                            UnaryNumericFunction::Cos => ffi::OperationKind::Cos,
-                            UnaryNumericFunction::Tan => ffi::OperationKind::Tan,
+                            NumericFunction::Abs => ffi::OperationKind::Abs,
+                            NumericFunction::Sign => ffi::OperationKind::Sign,
+                            NumericFunction::Ceil => ffi::OperationKind::Ceil,
+                            NumericFunction::Ceiling => ffi::OperationKind::Ceiling,
+                            NumericFunction::Floor => ffi::OperationKind::Floor,
+                            NumericFunction::Sqrt => ffi::OperationKind::Sqrt,
+                            NumericFunction::Exp => ffi::OperationKind::Exp,
+                            NumericFunction::Log2 => ffi::OperationKind::Log2,
+                            NumericFunction::Log10 => ffi::OperationKind::Log10,
+                            NumericFunction::Sin => ffi::OperationKind::Sin,
+                            NumericFunction::Cos => ffi::OperationKind::Cos,
+                            NumericFunction::Tan => ffi::OperationKind::Tan,
+                            NumericFunction::Asin => ffi::OperationKind::Asin,
+                            NumericFunction::Acos => ffi::OperationKind::Acos,
+                            NumericFunction::Atan => ffi::OperationKind::Atan,
+                            NumericFunction::Atan2 => ffi::OperationKind::Atan2,
                         };
                         (kind, name, operands)
                     }

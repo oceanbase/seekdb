@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
-use sql_parser::expression::{CastTarget, ScalarFunction, StringCastKind, TemporalCastKind, UnaryNumericFunction};
+use sql_parser::expression::{CastTarget, ScalarFunction, StringCastKind, TemporalCastKind, NumericFunction};
 use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
 
 use crate::aggregate::AggregateInput;
@@ -86,7 +86,7 @@ pub(crate) enum OperandInput<'sql> {
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
     Bitwise(BitwiseOperator, Box<[Self]>),
     Substring(Box<[Self]>),
-    UnaryNumeric(UnaryNumericFunction, &'sql str, Box<[Self]>),
+    Numeric(NumericFunction, &'sql str, Box<[Self]>),
     Round(&'sql str, Box<[Self]>),
     Truncate(Box<[Self]>),
     Power(&'sql str, Box<[Self]>),
@@ -275,7 +275,7 @@ impl<'sql> OperandInput<'sql> {
                 })
                 .collect::<Option<Box<[_]>>>()?;
             return Some(match function {
-                ScalarFunction::UnaryNumeric(function) => Self::UnaryNumeric(function, name, operands),
+                ScalarFunction::Numeric(function) => Self::Numeric(function, name, operands),
                 ScalarFunction::Round => Self::Round(name, operands),
                 ScalarFunction::Truncate => Self::Truncate(operands),
                 ScalarFunction::Power => Self::Power(name, operands),
@@ -390,7 +390,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
-            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::UnaryNumeric(_, _, operands)
+            Self::Bitwise(_, operands) | Self::Substring(operands) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
             | Self::Logarithm(_, operands)
             | Self::IfNull(_, operands) | Self::Coalesce(operands)
@@ -585,7 +585,7 @@ impl<'sql> OperandInput<'sql> {
                     }),
                 }
             }
-            Self::Substring(operands) | Self::UnaryNumeric(_, _, operands) | Self::Round(_, operands)
+            Self::Substring(operands) | Self::Numeric(_, _, operands) | Self::Round(_, operands)
             | Self::Truncate(operands) | Self::Power(_, operands) | Self::Logarithm(_, operands) | Self::IfNull(_, operands)
             | Self::Coalesce(operands) | Self::NullIf(_, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
@@ -594,25 +594,26 @@ impl<'sql> OperandInput<'sql> {
                     values.push(value);
                 }
                 match self {
-                    Self::UnaryNumeric(function, name, _) => {
+                    Self::Numeric(function, name, _) => {
                         let ty = match function {
-                            UnaryNumericFunction::Abs => abs_type(&values[0]),
-                            UnaryNumericFunction::Sign => sign_type(&values[0]),
-                            UnaryNumericFunction::Ceil | UnaryNumericFunction::Ceiling | UnaryNumericFunction::Floor => {
+                            NumericFunction::Abs => abs_type(&values[0]),
+                            NumericFunction::Sign => sign_type(&values[0]),
+                            NumericFunction::Ceil | NumericFunction::Ceiling | NumericFunction::Floor => {
                                 ceil_floor_type(&values[0])
                             }
-                            UnaryNumericFunction::Sqrt | UnaryNumericFunction::Exp
-                            | UnaryNumericFunction::Log2 | UnaryNumericFunction::Log10
-                            | UnaryNumericFunction::Sin | UnaryNumericFunction::Cos | UnaryNumericFunction::Tan => {
-                                let input = &values[0];
-                                let nullable = matches!(function, UnaryNumericFunction::Exp | UnaryNumericFunction::Sin
-                                    | UnaryNumericFunction::Cos | UnaryNumericFunction::Tan)
-                                    || input.scalar_type().is_none_or(|ty| ty.nullable);
-                                (input.value_width() == 1).then(|| double_result_type(nullable))
+                            NumericFunction::Sqrt | NumericFunction::Exp
+                            | NumericFunction::Log2 | NumericFunction::Log10
+                            | NumericFunction::Sin | NumericFunction::Cos | NumericFunction::Tan
+                            | NumericFunction::Asin | NumericFunction::Acos | NumericFunction::Atan | NumericFunction::Atan2 => {
+                                let nullable = matches!(function, NumericFunction::Exp | NumericFunction::Sin
+                                    | NumericFunction::Cos | NumericFunction::Tan | NumericFunction::Asin | NumericFunction::Acos)
+                                    || (matches!(function, NumericFunction::Atan | NumericFunction::Atan2) && values.len() == 1)
+                                    || values.iter().any(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
+                                values.iter().all(|value| value.value_width() == 1).then(|| double_result_type(nullable))
                             }
                         };
                         let Some(ty) = ty else { return Ok(None) };
-                        Expression::UnaryNumeric {
+                        Expression::Numeric {
                             function: *function, name: name.as_bytes().into(),
                             operands: values.into_boxed_slice(), ty: Some(ty),
                         }
@@ -834,7 +835,7 @@ impl Expression {
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
-            | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
@@ -859,7 +860,7 @@ impl Expression {
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
-            | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
@@ -883,7 +884,7 @@ impl Expression {
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
-            | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
@@ -903,7 +904,7 @@ impl Expression {
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
-            | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
@@ -938,7 +939,7 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Substring { ty, .. } => return Some(*ty),
-            Self::UnaryNumeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
+            Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
             | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
             | Self::NullIf { ty, .. } => return *ty,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {

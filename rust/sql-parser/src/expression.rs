@@ -35,7 +35,7 @@ pub enum CollectionChildren<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum UnaryNumericFunction {
+pub enum NumericFunction {
     Abs,
     Sign,
     Ceil,
@@ -48,11 +48,15 @@ pub enum UnaryNumericFunction {
     Sin,
     Cos,
     Tan,
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
 }
 
 #[derive(Clone, Copy)]
 pub enum ScalarFunction {
-    UnaryNumeric(UnaryNumericFunction),
+    Numeric(NumericFunction),
     Round,
     Truncate,
     Power,
@@ -485,51 +489,41 @@ impl Node {
     }
 
     pub fn scalar_function(&self) -> Option<(ScalarFunction, &str, &[Node])> {
+        use NumericFunction::*;
+        use ScalarFunction::*;
+
+        const FUNCTIONS: &[(&str, usize, usize, ScalarFunction)] = &[
+            ("abs", 1, 1, Numeric(Abs)),
+            ("sign", 1, 1, Numeric(Sign)),
+            ("ceil", 1, 1, Numeric(Ceil)),
+            ("ceiling", 1, 1, Numeric(Ceiling)),
+            ("floor", 1, 1, Numeric(Floor)),
+            ("sqrt", 1, 1, Numeric(Sqrt)),
+            ("exp", 1, 1, Numeric(Exp)),
+            ("log2", 1, 1, Numeric(Log2)),
+            ("log10", 1, 1, Numeric(Log10)),
+            ("sin", 1, 1, Numeric(Sin)),
+            ("cos", 1, 1, Numeric(Cos)),
+            ("tan", 1, 1, Numeric(Tan)),
+            ("asin", 1, 1, Numeric(Asin)),
+            ("acos", 1, 1, Numeric(Acos)),
+            ("atan", 1, 2, Numeric(Atan)),
+            ("atan2", 1, 2, Numeric(Atan2)),
+            ("round", 1, 2, Round),
+            ("truncate", 2, 2, Truncate),
+            ("pow", 2, 2, Power),
+            ("power", 2, 2, Power),
+            ("log", 1, 2, Logarithm),
+            ("ln", 1, 1, Logarithm),
+            ("ifnull", 2, 2, IfNull),
+            ("coalesce", 1, usize::MAX, Coalesce),
+            ("nullif", 2, 2, NullIf),
+        ];
         let (name, arguments) = self.unqualified_function()?;
-        let function = if name.eq_ignore_ascii_case("abs") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Abs)
-        } else if name.eq_ignore_ascii_case("sign") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Sign)
-        } else if name.eq_ignore_ascii_case("ceil") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Ceil)
-        } else if name.eq_ignore_ascii_case("ceiling") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Ceiling)
-        } else if name.eq_ignore_ascii_case("floor") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Floor)
-        } else if name.eq_ignore_ascii_case("sqrt") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Sqrt)
-        } else if name.eq_ignore_ascii_case("exp") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Exp)
-        } else if name.eq_ignore_ascii_case("log2") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Log2)
-        } else if name.eq_ignore_ascii_case("log10") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Log10)
-        } else if name.eq_ignore_ascii_case("sin") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Sin)
-        } else if name.eq_ignore_ascii_case("cos") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Cos)
-        } else if name.eq_ignore_ascii_case("tan") && arguments.len() == 1 {
-            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Tan)
-        } else if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
-            ScalarFunction::Round
-        } else if name.eq_ignore_ascii_case("truncate") && arguments.len() == 2 {
-            ScalarFunction::Truncate
-        } else if (name.eq_ignore_ascii_case("pow") || name.eq_ignore_ascii_case("power")) && arguments.len() == 2 {
-            ScalarFunction::Power
-        } else if (name.eq_ignore_ascii_case("log") && matches!(arguments.len(), 1 | 2))
-            || (name.eq_ignore_ascii_case("ln") && arguments.len() == 1)
-        {
-            ScalarFunction::Logarithm
-        } else if name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2 {
-            ScalarFunction::IfNull
-        } else if name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty() {
-            ScalarFunction::Coalesce
-        } else if name.eq_ignore_ascii_case("nullif") && arguments.len() == 2 {
-            ScalarFunction::NullIf
-        } else {
-            return None;
-        };
-        Some((function, name, arguments))
+        FUNCTIONS.iter().find_map(|&(spelling, min, max, function)| {
+            (name.eq_ignore_ascii_case(spelling) && (min..=max).contains(&arguments.len()))
+                .then_some((function, name, arguments))
+        })
     }
 
     pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {
