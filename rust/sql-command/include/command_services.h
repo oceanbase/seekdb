@@ -338,6 +338,19 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
 struct PrimaryRoutingColumns;
 struct PartitionRemovalCatalog;
 struct ExchangePartitionCatalog;
+struct ExchangeCompatibilityCatalog;
+struct ExchangeColumn;
+struct ExchangeColumnPair;
+struct ExchangeValueEquality;
+enum class ExchangeDependency : uint8_t;
+enum class ExchangeColumnValue : uint8_t;
+int32_t check_exchange_dependency(const ExchangeCompatibilityCatalog &catalog, ExchangeDependency dependency) noexcept;
+ExchangeColumn next_exchange_column(ExchangeCompatibilityCatalog &catalog, bool incoming) noexcept;
+ExchangeColumnPair read_exchange_column_pair(const ExchangeCompatibilityCatalog &catalog) noexcept;
+ExchangeValueEquality compare_exchange_column_value(const ExchangeCompatibilityCatalog &catalog,
+                                                     ExchangeColumnValue value) noexcept;
+int32_t check_exchange_constraint_slot(const ExchangeCompatibilityCatalog &catalog, bool incoming, size_t slot) noexcept;
+bool compare_exchange_constraint(const ExchangeCompatibilityCatalog &catalog, size_t base, size_t incoming) noexcept;
 struct ExchangeTabletCatalog;
 struct ExchangePartitionLookup;
 struct ExchangePartitionPair;

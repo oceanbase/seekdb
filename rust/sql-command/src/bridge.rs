@@ -1422,6 +1422,41 @@ mod ffi {
     }
     enum ExchangeTabletStatus { Valid, InvalidBase, MissingPartition, InvalidIndex }
     struct ExchangeTabletResult { code: i32, status: ExchangeTabletStatus }
+    struct ExchangeTableFacts {
+        ddl_allowed: bool,
+        auxiliary: bool,
+        matching_table_kind: bool,
+        matching_basic_options: bool,
+        matching_compression_and_format: bool,
+        matching_storage_options: bool,
+        matching_row_store: bool,
+        matching_encoding: bool,
+        has_foreign_keys: bool,
+        has_autoincrement: bool,
+        matching_tablet_count: bool,
+        incoming_partitioned: bool,
+        base_constraints: usize,
+        incoming_constraints: usize,
+    }
+    enum ExchangeDependency {
+        BasePartitionTablespace, IncomingPartitionTablespace, Tablespace, Rowkey, Indexes, Lob,
+    }
+    struct ExchangeColumn { code: i32, end: bool, skip: bool, hidden: bool }
+    struct ExchangeColumnPair {
+        matching_names: bool,
+        matching_mysql_flags: bool,
+        both_virtual: bool,
+        matching_shape: bool,
+        matching_generation: bool,
+        both_stored: bool,
+    }
+    enum ExchangeColumnValue { OriginalDefault, CurrentDefault, ExtendedType, GeneratedExpression }
+    struct ExchangeValueEquality { code: i32, equal: bool }
+    enum ExchangeCompatibilityStatus {
+        Valid, TabletCount, DdlInProgress, Definitions, RowFormat,
+        ForeignKeys, Autoincrement, OriginalDefault, GeneratedKind, Allocation,
+    }
+    struct ExchangeCompatibilityResult { code: i32, status: ExchangeCompatibilityStatus }
 
     struct PartitionNameFact {
         code: i32,
@@ -3828,6 +3863,15 @@ mod ffi {
         type PartitionSchemaFormatCatalog;
         type ExchangePartitionCatalog;
         type ExchangeTabletCatalog;
+        type ExchangeCompatibilityCatalog;
+        fn check_exchange_dependency(catalog: &ExchangeCompatibilityCatalog, dependency: ExchangeDependency) -> i32;
+        fn next_exchange_column(catalog: Pin<&mut ExchangeCompatibilityCatalog>, incoming: bool) -> ExchangeColumn;
+        fn read_exchange_column_pair(catalog: &ExchangeCompatibilityCatalog) -> ExchangeColumnPair;
+        fn compare_exchange_column_value(
+            catalog: &ExchangeCompatibilityCatalog, value: ExchangeColumnValue,
+        ) -> ExchangeValueEquality;
+        fn check_exchange_constraint_slot(catalog: &ExchangeCompatibilityCatalog, incoming: bool, slot: usize) -> i32;
+        fn compare_exchange_constraint(catalog: &ExchangeCompatibilityCatalog, base: usize, incoming: usize) -> bool;
         fn lookup_exchange_parent(catalog: Pin<&mut ExchangePartitionCatalog>) -> ExchangePartitionLookup;
         fn lookup_exchange_child(catalog: Pin<&mut ExchangePartitionCatalog>) -> ExchangePartitionLookup;
         fn exchange_partition_keys_equal(catalog: &ExchangePartitionCatalog) -> bool;
@@ -4801,6 +4845,9 @@ mod ffi {
         fn collect_exchange_tablets(
             catalog: Pin<&mut ExchangeTabletCatalog>, route: ExchangePartitionRoute,
         ) -> ExchangeTabletResult;
+        fn validate_exchange_compatibility(
+            catalog: Pin<&mut ExchangeCompatibilityCatalog>, facts: ExchangeTableFacts, data_table: bool,
+        ) -> ExchangeCompatibilityResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10774,6 +10821,97 @@ fn validate_exchange_partition_catalog(
         Err(_) => WireRoute::Invalid,
     };
     ffi::ExchangePartitionResult { code, status, route }
+}
+
+struct ExchangeCompatibilityWire<'a>(Pin<&'a mut ffi::ExchangeCompatibilityCatalog>);
+
+impl crate::partition_exchange_compatibility::Catalog for ExchangeCompatibilityWire<'_> {
+    type Error = i32;
+
+    fn check_dependency(&self, dependency: crate::partition_exchange_compatibility::Dependency) -> Result<(), i32> {
+        use crate::partition_exchange_compatibility::Dependency;
+        use ffi::ExchangeDependency as Wire;
+        let dependency = match dependency {
+            Dependency::BasePartitionTablespace => Wire::BasePartitionTablespace,
+            Dependency::IncomingPartitionTablespace => Wire::IncomingPartitionTablespace,
+            Dependency::Tablespace => Wire::Tablespace,
+            Dependency::Rowkey => Wire::Rowkey,
+            Dependency::Indexes => Wire::Indexes,
+            Dependency::Lob => Wire::Lob,
+        };
+        service_result(ffi::check_exchange_dependency(&self.0, dependency))
+    }
+
+    fn next_column(&mut self, incoming: bool) -> Result<Option<crate::partition_exchange_compatibility::Column>, i32> {
+        let fact = ffi::next_exchange_column(self.0.as_mut(), incoming);
+        service_result(fact.code)?;
+        Ok((!fact.end).then_some(crate::partition_exchange_compatibility::Column {
+            skip: fact.skip, hidden: fact.hidden,
+        }))
+    }
+
+    fn column_pair(&self) -> crate::partition_exchange_compatibility::ColumnPair {
+        let pair = ffi::read_exchange_column_pair(&self.0);
+        crate::partition_exchange_compatibility::ColumnPair {
+            matching_names: pair.matching_names, matching_mysql_flags: pair.matching_mysql_flags,
+            both_virtual: pair.both_virtual, matching_shape: pair.matching_shape,
+            matching_generation: pair.matching_generation, both_stored: pair.both_stored,
+        }
+    }
+
+    fn equal_value(&self, value: crate::partition_exchange_compatibility::Value) -> Result<bool, i32> {
+        use crate::partition_exchange_compatibility::Value;
+        use ffi::ExchangeColumnValue as Wire;
+        let value = match value {
+            Value::OriginalDefault => Wire::OriginalDefault,
+            Value::CurrentDefault => Wire::CurrentDefault,
+            Value::ExtendedType => Wire::ExtendedType,
+            Value::GeneratedExpression => Wire::GeneratedExpression,
+        };
+        let result = ffi::compare_exchange_column_value(&self.0, value);
+        service_result(result.code).map(|()| result.equal)
+    }
+
+    fn check_constraint_slot(&self, incoming: bool, slot: usize) -> Result<(), i32> {
+        service_result(ffi::check_exchange_constraint_slot(&self.0, incoming, slot))
+    }
+
+    fn constraint_equal(&self, base: usize, incoming: usize) -> bool {
+        ffi::compare_exchange_constraint(&self.0, base, incoming)
+    }
+}
+
+fn validate_exchange_compatibility(
+    catalog: Pin<&mut ffi::ExchangeCompatibilityCatalog>, facts: ffi::ExchangeTableFacts, data_table: bool,
+) -> ffi::ExchangeCompatibilityResult {
+    use crate::partition_exchange_compatibility::{self, Error, TableFacts};
+    use ffi::ExchangeCompatibilityStatus as Status;
+    let facts = TableFacts {
+        ddl_allowed: facts.ddl_allowed, auxiliary: facts.auxiliary,
+        matching_table_kind: facts.matching_table_kind, matching_basic_options: facts.matching_basic_options,
+        matching_compression_and_format: facts.matching_compression_and_format,
+        matching_storage_options: facts.matching_storage_options, matching_row_store: facts.matching_row_store,
+        matching_encoding: facts.matching_encoding, has_foreign_keys: facts.has_foreign_keys,
+        has_autoincrement: facts.has_autoincrement, matching_tablet_count: facts.matching_tablet_count,
+        incoming_partitioned: facts.incoming_partitioned,
+        base_constraints: facts.base_constraints, incoming_constraints: facts.incoming_constraints,
+    };
+    let (code, status) = match partition_exchange_compatibility::validate(
+        &mut ExchangeCompatibilityWire(catalog), facts, data_table,
+    ) {
+        Ok(()) => (0, Status::Valid),
+        Err(Error::Catalog(code)) => (code, Status::Valid),
+        Err(Error::TabletCount) => (0, Status::TabletCount),
+        Err(Error::DdlInProgress) => (0, Status::DdlInProgress),
+        Err(Error::Definitions) => (0, Status::Definitions),
+        Err(Error::RowFormat) => (0, Status::RowFormat),
+        Err(Error::ForeignKeys) => (0, Status::ForeignKeys),
+        Err(Error::Autoincrement) => (0, Status::Autoincrement),
+        Err(Error::OriginalDefault) => (0, Status::OriginalDefault),
+        Err(Error::GeneratedKind) => (0, Status::GeneratedKind),
+        Err(Error::Allocation) => (0, Status::Allocation),
+    };
+    ffi::ExchangeCompatibilityResult { code, status }
 }
 
 struct ExchangeTabletWire<'a>(Pin<&'a mut ffi::ExchangeTabletCatalog>);

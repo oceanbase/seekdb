@@ -25,6 +25,11 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct ExchangeCompatibilityCatalog;
+}
+
 namespace share
 {
 class AutoincParam;
@@ -87,6 +92,7 @@ static inline bool is_partition_exchange_between_subpart_and_part(const ObPartit
 
 class ObPartitionExchange
 {
+  friend struct sql::command::ExchangeCompatibilityCatalog;
 public:
   explicit ObPartitionExchange(ObDDLService &ddl_service,
                                const bool is_part_id_exchanged = true);
@@ -119,15 +125,9 @@ protected:
                                                const ObTableSchema &non_partitioned_table_schema,
                                                const common::ObIArray<common::ObTabletID> &tablet_ids,
                                                ObDDLSQLTransaction &trans);
-  int check_data_table_partition_exchange_conditions_(const ObTableSchema &base_table_schema,
-                                                      const ObTableSchema &inc_table_schema,
-                                                      const ObIArray<ObTabletID> &base_tablet_ids,
-                                                      const ObIArray<ObTabletID> &inc_tablet_ids);
-  // table level conditions that need to be checked for partition exchange
-  virtual int check_table_conditions_in_common_(const ObTableSchema &base_table_schema,
-                                                const ObTableSchema &inc_table_schema);
-  // mysql table level conditions that need to be checked for partition exchange
-  int check_table_conditions_in_mysql_mode_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema);
+  int check_exchange_compatibility_(const ObTableSchema &base, const ObTableSchema &incoming,
+                                    const ObIArray<ObTabletID> *base_tablets,
+                                    const ObIArray<ObTabletID> *incoming_tablets);
   int check_tablespace_(const ObTableSchema &base_table_schema,
                               const ObTableSchema &inc_table_schema);
   int check_data_table_partitions_and_tablespace_(const ObTableSchema &table_schema,
@@ -137,23 +137,7 @@ protected:
   int check_table_lob_infos_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema);
   int check_table_rowkey_infos_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema);
   int compare_two_rowkey_info_(const common::ObRowkeyInfo &l_rowkey_info, const common::ObRowkeyInfo &r_rowkey_info, bool &is_equal);
-  // verify if the check constraints of two tables meet the requirements
-  int check_table_constraints_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema);
-  int check_table_all_column_conditions_(const ObTableSchema &base_table_schema, const ObTableSchema &inc_table_schema);
-  int check_column_level_conditions_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, const bool is_aux_table_column);
-  int check_column_conditions_in_common_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema);
-  int check_column_conditions_in_mysql_mode_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, const bool is_aux_table_column);
-  int check_generate_column_conditions_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, bool &is_equal);
-  int check_column_flags_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, bool &is_equal);
-  int check_column_default_value_(const ObColumnSchemaV2 *base_table_col_schema, const ObColumnSchemaV2 *inc_table_col_schema, bool &is_equal);
   int compare_default_value_(ObObj &l_value, ObObj &r_value, bool &is_equal);
-  int get_next_pair_column_schema_(ObTableSchema::const_column_iterator &base_iter_begin,
-                                   ObTableSchema::const_column_iterator &base_iter_end,
-                                   ObTableSchema::const_column_iterator &inc_iter_begin,
-                                   ObTableSchema::const_column_iterator &inc_iter_end,
-                                   ObColumnSchemaV2 *&base_table_col_schema,
-                                   ObColumnSchemaV2 *&inc_table_col_schema);
-  int get_next_need_check_column_(ObTableSchema::const_column_iterator &iter_begin, ObTableSchema::const_column_iterator &iter_end, ObColumnSchemaV2 *&table_col_schema);
   int set_global_storage_index_unusable_(const ObTableSchema &partitioned_data_table_schema,
                                          const ObTableSchema &non_partitioned_data_table_schema,
                                          ObDDLOperator &ddl_operator,
