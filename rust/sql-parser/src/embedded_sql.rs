@@ -84,7 +84,9 @@ pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
         Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete
         | Kind::Begin | Kind::Commit | Kind::Rollback | Kind::Savepoint
         | Kind::ReleaseSavepoint | Kind::RollbackSavepoint | Kind::Diagnostics
-        | Kind::Prepare | Kind::Execute | Kind::Deallocate => Some(&[]),
+        | Kind::Prepare | Kind::Execute | Kind::Deallocate
+        | Kind::Explain | Kind::ShowTables | Kind::ShowColumns | Kind::ShowVariables
+        | Kind::ShowWarnings | Kind::ShowErrors => Some(&[]),
         _ => None,
     }
 }

@@ -1766,7 +1766,9 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         context.ast_.set_contain_dynamic_sql();
       }
     }
-    if (OB_SUCC(ret) && sql.kind_ == stmt::T_SELECT && sql.outputs_.types_.empty() && !opens_cursor) {
+    const bool returns_result_set = sql.kind_ == stmt::T_SELECT
+        || sql.kind_ == stmt::T_EXPLAIN || ObStmt::is_show_stmt(sql.kind_);
+    if (OB_SUCC(ret) && returns_result_set && sql.outputs_.types_.empty() && !opens_cursor) {
       const bool in_trigger = context.session_.is_for_trigger_package();
       if (context.ast_.is_function() || in_trigger) {
         ret = OB_ER_SP_NO_RETSET;
@@ -1783,7 +1785,8 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
     } else {
       CK (sql.kind_ == stmt::T_SELECT
-          || (!opens_cursor && sql.outputs_.types_.empty() && (modifies_data || uses_prepared_statement)));
+          || (!opens_cursor && sql.outputs_.types_.empty()
+              && (modifies_data || uses_prepared_statement || returns_result_set)));
     }
     if (OB_SUCC(ret) && controls_transaction) {
       if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
