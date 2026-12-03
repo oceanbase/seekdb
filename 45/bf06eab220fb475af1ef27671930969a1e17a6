@@ -1,0 +1,14 @@
+src/rootserver/ob_rs_reentrant_thread.h
+  h_a1f5dc757e55fc 46,48,50,52,67,75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "45bf06eab220fb475af1ef27671930969a1e17a6",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}
