@@ -159,13 +159,6 @@ protected:
                                          ObDDLOperator &ddl_operator,
                                          ObDDLSQLTransaction &trans,
                                          ObSchemaGetterGuard &schema_guard);
-  int get_and_check_data_partition_by_name(const ObTableSchema &partitioned_data_table_schema,
-                                           const ObString &data_part_name,
-                                           const ObPartition *&data_part);
-  int get_and_check_data_subpartition_by_name(const ObTableSchema &partitioned_data_table_schema,
-                                              const ObString &data_subpart_name,
-                                              const ObPartition *&data_part,
-                                              const ObSubPartition *&data_subpart);
   int exchange_partition_map_relationship_(const ObTableSchema &base_table_schema,
                                            const ObTableSchema &inc_table_schema,
                                            const ObIArray<common::ObTabletID> &base_tablet_ids,
@@ -319,9 +312,6 @@ protected:
                                     ObDDLOperator &ddl_operator,
                                     common::ObMySQLTransaction &trans,
                                     const bool is_subpartition);
-int get_subpart_tablet_ids_by_part_name(const share::schema::ObTableSchema &part_table_schema,
-                                        const common::ObString &data_part_name,
-                                        common::ObIArray<common::ObTabletID> &tablet_ids);
 
 protected:
   ObDDLService &ddl_service_;

@@ -1406,7 +1406,22 @@ mod ffi {
         Valid, InvalidLayout, TableType, RangeOnly, UseSubpartition, CompositeAndPartitionedOnly,
         RangeOrListOnly, PartitionType, PartitionCount, PartitionKeys, PartitionBounds,
     }
-    struct ExchangePartitionResult { code: i32, status: ExchangePartitionStatus }
+    enum ExchangePartitionRoute { Invalid, ParentAndTable, ChildAndTable, ChildrenAndPartitions }
+    struct ExchangePartitionResult {
+        code: i32,
+        status: ExchangePartitionStatus,
+        route: ExchangePartitionRoute,
+    }
+    enum ExchangeTabletSource { IncomingTable, BaseParent, BaseChild, BaseChildren, IncomingPartitions }
+    struct ExchangeTabletTarget {
+        base_valid: bool,
+        parent_present: bool,
+        child_present: bool,
+        parent_index_valid: bool,
+        child_index_valid: bool,
+    }
+    enum ExchangeTabletStatus { Valid, InvalidBase, MissingPartition, InvalidIndex }
+    struct ExchangeTabletResult { code: i32, status: ExchangeTabletStatus }
 
     struct PartitionNameFact {
         code: i32,
@@ -3812,13 +3827,16 @@ mod ffi {
         type PartitionRemovalCatalog;
         type PartitionSchemaFormatCatalog;
         type ExchangePartitionCatalog;
+        type ExchangeTabletCatalog;
         fn lookup_exchange_parent(catalog: Pin<&mut ExchangePartitionCatalog>) -> ExchangePartitionLookup;
-        fn lookup_exchange_child(catalog: &ExchangePartitionCatalog) -> ExchangePartitionLookup;
+        fn lookup_exchange_child(catalog: Pin<&mut ExchangePartitionCatalog>) -> ExchangePartitionLookup;
         fn exchange_partition_keys_equal(catalog: &ExchangePartitionCatalog) -> bool;
         fn exchange_partition_has_bounds(catalog: &ExchangePartitionCatalog) -> bool;
         fn read_exchange_partition_pair(catalog: &ExchangePartitionCatalog, slot: i64) -> ExchangePartitionPair;
         fn exchange_range_bounds_equal(catalog: &ExchangePartitionCatalog, slot: i64) -> bool;
         fn exchange_list_rows_equal(catalog: &ExchangePartitionCatalog, slot: i64, row: i64) -> bool;
+        fn read_exchange_tablet_target(catalog: &ExchangeTabletCatalog) -> ExchangeTabletTarget;
+        fn append_exchange_tablets(catalog: Pin<&mut ExchangeTabletCatalog>, source: ExchangeTabletSource) -> i32;
         fn read_format_partition_layout(catalog: &PartitionSchemaFormatCatalog) -> PartitionSchemaLayout;
         fn read_format_leaf_count(catalog: &PartitionSchemaFormatCatalog) -> PartitionSchemaCount;
         fn read_format_child_count(catalog: &PartitionSchemaFormatCatalog, parent: i64) -> PartitionSchemaCount;
@@ -4780,6 +4798,9 @@ mod ffi {
         fn validate_exchange_partition_catalog(
             catalog: Pin<&mut ExchangePartitionCatalog>, facts: ExchangePartitionFacts,
         ) -> ExchangePartitionResult;
+        fn collect_exchange_tablets(
+            catalog: Pin<&mut ExchangeTabletCatalog>, route: ExchangePartitionRoute,
+        ) -> ExchangeTabletResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10687,7 +10708,7 @@ impl crate::partition_exchange::Catalog for ExchangePartitionWire<'_> {
     }
 
     fn lookup_child(&mut self) -> Result<bool, i32> {
-        let fact = ffi::lookup_exchange_child(&self.0);
+        let fact = ffi::lookup_exchange_child(self.0.as_mut());
         service_result(fact.code).map(|()| fact.found)
     }
 
@@ -10707,8 +10728,9 @@ impl crate::partition_exchange::Catalog for ExchangePartitionWire<'_> {
 fn validate_exchange_partition_catalog(
     catalog: Pin<&mut ffi::ExchangePartitionCatalog>, facts: ffi::ExchangePartitionFacts,
 ) -> ffi::ExchangePartitionResult {
-    use crate::partition_exchange::{self, Error, Facts, Family, Level};
+    use crate::partition_exchange::{self, Error, Facts, Family, Level, Route};
     use ffi::{ExchangePartitionFamily as WireFamily, ExchangePartitionLevel as WireLevel, ExchangePartitionStatus as Status};
+    use ffi::ExchangePartitionRoute as WireRoute;
     let level = |level| match level {
         WireLevel::Single => Level::Single,
         WireLevel::Composite => Level::Composite,
@@ -10719,7 +10741,7 @@ fn validate_exchange_partition_catalog(
         WireFamily::List => Family::List,
         _ => Family::Other,
     };
-    let (code, status) = match partition_exchange::validate(&mut ExchangePartitionWire(catalog), Facts {
+    let result = partition_exchange::validate(&mut ExchangePartitionWire(catalog), Facts {
         user_tables: facts.user_tables,
         incoming_partitioned: facts.incoming_partitioned,
         base_level: level(facts.base_level),
@@ -10730,8 +10752,9 @@ fn validate_exchange_partition_catalog(
         incoming_family: family(facts.incoming_family),
         matching_family: facts.matching_family,
         incoming_count: facts.incoming_count,
-    }) {
-        Ok(()) => (0, Status::Valid),
+    });
+    let (code, status) = match result {
+        Ok(_) => (0, Status::Valid),
         Err(Error::Catalog(code)) => (code, Status::Valid),
         Err(Error::InvalidLayout) => (0, Status::InvalidLayout),
         Err(Error::TableType) => (0, Status::TableType),
@@ -10744,7 +10767,64 @@ fn validate_exchange_partition_catalog(
         Err(Error::PartitionKeys) => (0, Status::PartitionKeys),
         Err(Error::PartitionBounds) => (0, Status::PartitionBounds),
     };
-    ffi::ExchangePartitionResult { code, status }
+    let route = match result {
+        Ok(Route::ParentAndTable) => WireRoute::ParentAndTable,
+        Ok(Route::ChildAndTable) => WireRoute::ChildAndTable,
+        Ok(Route::ChildrenAndPartitions) => WireRoute::ChildrenAndPartitions,
+        Err(_) => WireRoute::Invalid,
+    };
+    ffi::ExchangePartitionResult { code, status, route }
+}
+
+struct ExchangeTabletWire<'a>(Pin<&'a mut ffi::ExchangeTabletCatalog>);
+
+impl crate::partition_exchange::TabletCatalog for ExchangeTabletWire<'_> {
+    type Error = i32;
+
+    fn base_target(&self) -> crate::partition_exchange::TabletTarget {
+        let fact = ffi::read_exchange_tablet_target(&self.0);
+        crate::partition_exchange::TabletTarget {
+            base_valid: fact.base_valid,
+            parent_present: fact.parent_present,
+            child_present: fact.child_present,
+            parent_index_valid: fact.parent_index_valid,
+            child_index_valid: fact.child_index_valid,
+        }
+    }
+
+    fn append(&mut self, source: crate::partition_exchange::TabletSource) -> Result<(), i32> {
+        use crate::partition_exchange::TabletSource;
+        use ffi::ExchangeTabletSource as Wire;
+        let source = match source {
+            TabletSource::IncomingTable => Wire::IncomingTable,
+            TabletSource::BaseParent => Wire::BaseParent,
+            TabletSource::BaseChild => Wire::BaseChild,
+            TabletSource::BaseChildren => Wire::BaseChildren,
+            TabletSource::IncomingPartitions => Wire::IncomingPartitions,
+        };
+        service_result(ffi::append_exchange_tablets(self.0.as_mut(), source))
+    }
+}
+
+fn collect_exchange_tablets(
+    catalog: Pin<&mut ffi::ExchangeTabletCatalog>, route: ffi::ExchangePartitionRoute,
+) -> ffi::ExchangeTabletResult {
+    use crate::partition_exchange::{self, Route, TabletError as Error};
+    use ffi::{ExchangePartitionRoute as Wire, ExchangeTabletStatus as Status};
+    let route = match route {
+        Wire::ParentAndTable => Route::ParentAndTable,
+        Wire::ChildAndTable => Route::ChildAndTable,
+        Wire::ChildrenAndPartitions => Route::ChildrenAndPartitions,
+        _ => return ffi::ExchangeTabletResult { code: 0, status: Status::InvalidIndex },
+    };
+    let (code, status) = match partition_exchange::collect_tablets(&mut ExchangeTabletWire(catalog), route) {
+        Ok(()) => (0, Status::Valid),
+        Err(Error::Catalog(code)) => (code, Status::Valid),
+        Err(Error::InvalidBase) => (0, Status::InvalidBase),
+        Err(Error::MissingPartition) => (0, Status::MissingPartition),
+        Err(Error::InvalidIndex) => (0, Status::InvalidIndex),
+    };
+    ffi::ExchangeTabletResult { code, status }
 }
 
 fn partition_format_group(group: crate::partition_schema_format::Group) -> ffi::PartitionSchemaGroup {

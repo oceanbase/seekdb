@@ -66,6 +66,74 @@ pub(crate) struct Pair {
     pub incoming_rows: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    ParentAndTable,
+    ChildAndTable,
+    ChildrenAndPartitions,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TabletError<E> {
+    Catalog(E),
+    InvalidBase,
+    MissingPartition,
+    InvalidIndex,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabletSource {
+    IncomingTable,
+    BaseParent,
+    BaseChild,
+    BaseChildren,
+    IncomingPartitions,
+}
+
+pub(crate) struct TabletTarget {
+    pub base_valid: bool,
+    pub parent_present: bool,
+    pub child_present: bool,
+    pub parent_index_valid: bool,
+    pub child_index_valid: bool,
+}
+
+pub(crate) trait TabletCatalog {
+    type Error;
+
+    fn base_target(&self) -> TabletTarget;
+    fn append(&mut self, source: TabletSource) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn collect_tablets<C: TabletCatalog>(
+    catalog: &mut C, route: Route,
+) -> Result<(), TabletError<C::Error>> {
+    use TabletError as Error;
+    use TabletSource as Source;
+    let (first, second) = match route {
+        Route::ParentAndTable => (Source::IncomingTable, Source::BaseParent),
+        Route::ChildAndTable => (Source::IncomingTable, Source::BaseChild),
+        Route::ChildrenAndPartitions => (Source::BaseChildren, Source::IncomingPartitions),
+    };
+    for source in [first, second] {
+        if matches!(source, Source::BaseParent | Source::BaseChild | Source::BaseChildren) {
+            let target = catalog.base_target();
+            let needs_child = source == Source::BaseChild;
+            if !target.base_valid {
+                return Err(Error::InvalidBase);
+            }
+            if !target.parent_present || (needs_child && !target.child_present) {
+                return Err(Error::MissingPartition);
+            }
+            if !target.parent_index_valid || (needs_child && !target.child_index_valid) {
+                return Err(Error::InvalidIndex);
+            }
+        }
+        catalog.append(source).map_err(Error::Catalog)?;
+    }
+    Ok(())
+}
+
 pub(crate) trait Catalog {
     type Error;
 
@@ -80,7 +148,7 @@ pub(crate) trait Catalog {
 
 pub(crate) fn validate<C: Catalog>(
     catalog: &mut C, facts: Facts,
-) -> Result<(), Error<C::Error>> {
+) -> Result<Route, Error<C::Error>> {
     if !facts.user_tables {
         return Err(Error::TableType);
     }
@@ -88,9 +156,9 @@ pub(crate) fn validate<C: Catalog>(
         if facts.requested_level != facts.base_level || facts.requested_level == Level::Other {
             return Err(Error::InvalidLayout);
         }
-        let family = if facts.requested_level == Level::Single {
+        let (family, route) = if facts.requested_level == Level::Single {
             parent_count(catalog)?;
-            facts.base_family
+            (facts.base_family, Route::ParentAndTable)
         } else {
             match catalog.lookup_parent() {
                 Ok(_) => return Err(Error::UseSubpartition),
@@ -100,9 +168,9 @@ pub(crate) fn validate<C: Catalog>(
             if !catalog.lookup_child().map_err(Error::Catalog)? {
                 return Err(Error::InvalidLayout);
             }
-            facts.base_child_family
+            (facts.base_child_family, Route::ChildAndTable)
         };
-        return if matches!(family, Family::Range) { Ok(()) } else { Err(Error::RangeOnly) };
+        return if matches!(family, Family::Range) { Ok(route) } else { Err(Error::RangeOnly) };
     }
     if (facts.base_level, facts.incoming_level, facts.requested_level)
         != (Level::Composite, Level::Single, Level::Single)
@@ -137,7 +205,7 @@ pub(crate) fn validate<C: Catalog>(
             return Err(Error::PartitionBounds);
         }
     }
-    Ok(())
+    Ok(Route::ChildrenAndPartitions)
 }
 
 fn parent_count<C: Catalog>(catalog: &mut C) -> Result<i64, Error<C::Error>> {
@@ -151,6 +219,41 @@ fn parent_count<C: Catalog>(catalog: &mut C) -> Result<i64, Error<C::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tablet_sources_follow_the_admitted_exchange_and_require_valid_source_indexes() {
+        use TabletSource::*;
+        struct Tablets { source_has_child_index: bool, order: Vec<TabletSource> }
+        impl TabletCatalog for Tablets {
+            type Error = ();
+
+            fn base_target(&self) -> TabletTarget {
+                TabletTarget {
+                    base_valid: true, parent_present: true, child_present: true,
+                    parent_index_valid: true, child_index_valid: self.source_has_child_index,
+                }
+            }
+
+            fn append(&mut self, source: TabletSource) -> Result<(), ()> {
+                self.order.push(source);
+                Ok(())
+            }
+        }
+        let mut catalog = Tablets { source_has_child_index: true, order: Vec::new() };
+        for (route, expected) in [
+            (Route::ParentAndTable, [IncomingTable, BaseParent]),
+            (Route::ChildAndTable, [IncomingTable, BaseChild]),
+            (Route::ChildrenAndPartitions, [BaseChildren, IncomingPartitions]),
+        ] {
+            catalog.order.clear();
+            assert_eq!(collect_tablets(&mut catalog, route), Ok(()));
+            assert_eq!(catalog.order, expected);
+        }
+        catalog.order.clear();
+        catalog.source_has_child_index = false;
+        assert_eq!(collect_tablets(&mut catalog, Route::ChildAndTable), Err(TabletError::InvalidIndex));
+        assert_eq!(catalog.order, [IncomingTable]);
+    }
 
     struct Exchange {
         found: bool,
@@ -201,7 +304,7 @@ mod tests {
         let mut catalog = Exchange { found: true, parent_count: 2, keys: true, base_rows: 2, incoming_rows: 1 };
         assert_eq!(validate(&mut catalog, partitioned_exchange()), Err(Error::PartitionBounds));
         catalog.incoming_rows = 3;
-        assert_eq!(validate(&mut catalog, partitioned_exchange()), Ok(()));
+        assert_eq!(validate(&mut catalog, partitioned_exchange()), Ok(Route::ChildrenAndPartitions));
         assert_eq!(validate(&mut catalog, Facts { incoming_family: Family::Range, ..partitioned_exchange() }), Err(Error::PartitionBounds));
     }
 }
