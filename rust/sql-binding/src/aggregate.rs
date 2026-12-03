@@ -14,17 +14,19 @@
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use sql_parser::{AggregateQuantifier, Node, NodeKind};
+use sql_parser::query::{NullPlacement, SortDirection};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
-    BindError, BoundParameter, ColumnScope, Expression, Namespace, ParameterType,
+    BindError, BoundOrder, BoundParameter, ColumnScope, Expression, Namespace, ParameterType,
     QueryContext,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AggregateFunction {
     Count,
+    ArrayAgg,
     Sum,
     Avg,
     Min,
@@ -47,7 +49,7 @@ impl AggregateFunction {
     }
 
     pub(crate) fn check_distinct<E>(self, distinct: bool) -> Result<(), BindError<E>> {
-        if distinct && !matches!(self, Self::Count | Self::Sum | Self::Avg | Self::Min | Self::Max) {
+        if distinct && !matches!(self, Self::Count | Self::ArrayAgg | Self::Sum | Self::Avg | Self::Min | Self::Max) {
             Err(BindError::DistinctNotAllowed)
         } else {
             Ok(())
@@ -60,6 +62,7 @@ pub struct Aggregate {
     pub function: AggregateFunction,
     pub distinct: bool,
     pub arguments: Vec<Expression>,
+    pub order: Vec<BoundOrder>,
     pub ty: Option<ColumnType>,
 }
 
@@ -67,6 +70,13 @@ pub(crate) struct AggregateInput<'sql> {
     pub(crate) function: AggregateFunction,
     distinct: bool,
     pub(crate) arguments: Vec<OperandInput<'sql>>,
+    order: Vec<AggregateSortInput<'sql>>,
+}
+
+struct AggregateSortInput<'sql> {
+    value: OperandInput<'sql>,
+    descending: bool,
+    nulls_first: bool,
 }
 
 impl<'sql> AggregateInput<'sql> {
@@ -74,6 +84,7 @@ impl<'sql> AggregateInput<'sql> {
         let (kind, arguments, quantifier) = node.aggregate_call();
         let function = match kind {
             NodeKind::Count => AggregateFunction::Count,
+            NodeKind::ArrayAgg => AggregateFunction::ArrayAgg,
             NodeKind::Sum => AggregateFunction::Sum,
             NodeKind::Avg => AggregateFunction::Avg,
             NodeKind::Min => AggregateFunction::Min,
@@ -108,15 +119,22 @@ impl<'sql> AggregateInput<'sql> {
                 .collect::<Option<Vec<_>>>()?,
             _ => return None,
         };
-        Some(Self {
-            function,
-            distinct,
-            arguments,
-        })
+        let order = node.aggregate_sort_keys().map(|sort| {
+            let descending = sort.direction == SortDirection::Descending;
+            let nulls_first = sort.nulls == NullPlacement::First
+                || (sort.nulls == NullPlacement::Default && !descending);
+            Some(AggregateSortInput {
+                value: OperandInput::read_nested(sort.expression, context, false, depth + 1)?,
+                descending,
+                nulls_first,
+            })
+        }).collect::<Option<Vec<_>>>()?;
+        Some(Self { function, distinct, arguments, order })
     }
 
     pub(crate) fn references_column(&self) -> bool {
-        self.arguments.iter().any(OperandInput::references_column)
+        self.arguments.iter().chain(self.order.iter().map(|key| &key.value))
+            .any(OperandInput::references_column)
     }
 
     pub(crate) fn bind<E>(
@@ -137,21 +155,27 @@ impl<'sql> AggregateInput<'sql> {
             location
         };
         let inputs = Namespace { query_windows: false, ..*scope };
-        let mut arguments = Vec::with_capacity(self.arguments.len());
-        for argument in &self.arguments {
-            let Some(argument) = argument.bind(&inputs, context, argument_scope, parameters)? else {
+        let bind_operand = |operand: &OperandInput<'sql>| {
+            let Some(value) = operand.bind(&inputs, context, argument_scope, parameters)? else {
                 return Ok(None);
             };
-            if matches!(argument, Expression::Row(_)) {
+            if matches!(value, Expression::Row(_)) || value.has_aggregate(scope) || value.uses_query_scope(scope) {
                 return Ok(None);
             }
-            if argument.has_aggregate(scope) || argument.uses_query_scope(scope) {
-                return Ok(None);
-            }
-            if argument.has_window(scope) {
+            if value.has_window(scope) {
                 return Err(BindError::Window(crate::WindowError::InvalidPlacement));
             }
+            Ok(Some(value))
+        };
+        let mut arguments = Vec::with_capacity(self.arguments.len());
+        for argument in &self.arguments {
+            let Some(argument) = bind_operand(argument)? else { return Ok(None) };
             arguments.push(argument);
+        }
+        let mut order = Vec::with_capacity(self.order.len());
+        for key in &self.order {
+            let Some(expression) = bind_operand(&key.value)? else { return Ok(None) };
+            order.push(BoundOrder { expression, descending: key.descending, nulls_first: key.nulls_first });
         }
         if !matches!(
             location,
@@ -168,6 +192,7 @@ impl<'sql> AggregateInput<'sql> {
             function: self.function,
             distinct: self.distinct,
             arguments,
+            order,
             ty,
         }))))
     }
@@ -196,6 +221,9 @@ pub(crate) fn result_type(
         });
     }
     let argument = argument?;
+    if function == AggregateFunction::ArrayAgg {
+        return crate::array::aggregate_type(argument);
+    }
     if function.is_statistical() {
         let scalar = match argument.scalar_type().map(|ty| ty.scalar) {
             Some(ScalarType::UnsignedFloat64) => ScalarType::UnsignedFloat64,

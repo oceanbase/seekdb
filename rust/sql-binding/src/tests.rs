@@ -207,6 +207,28 @@ fn array_access_binds_the_child_type_and_preserves_membership_order() {
 }
 
 #[test]
+fn array_agg_binds_distinct_and_its_own_ordering() {
+    let sql = b"SELECT array_agg(DISTINCT a ORDER BY 1 DESC NULLS FIRST, a ASC) FROM array_tab";
+    let parsed = parse_query(sql);
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let Expression::Aggregate(aggregate) = &bound.projection[0].expression else {
+        panic!("expected a bound aggregate");
+    };
+    assert!(aggregate.function == AggregateFunction::ArrayAgg);
+    assert!(aggregate.distinct);
+    assert_eq!(aggregate.arguments.len(), 1);
+    let [first, second] = aggregate.order.as_slice() else { panic!("expected two sort keys") };
+    assert!(matches!(first.expression, Expression::SignedInteger { value: 1, .. }));
+    assert!(first.descending && first.nulls_first);
+    assert!(matches!(second.expression, Expression::Column(_)));
+    assert!(!second.descending && second.nulls_first);
+    assert!(matches!(aggregate.ty.unwrap().scalar, ScalarType::Array {
+        element: crate::types::ArrayElement::Float32, depth: 2,
+    }));
+}
+
+#[test]
 fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
     let sql = b"SELECT vector_distance(t.v,[1,-2,0],MANHATTAN) AS d FROM vector_tab t ORDER BY d";
     let parsed = parse_query(sql);

@@ -238,6 +238,7 @@ mod ffi {
         Case,
         ArgumentCase,
         Substring,
+        ArrayAgg,
         ArrayConstruct,
         ArrayLength,
         ArrayCardinality,
@@ -628,6 +629,7 @@ mod ffi {
         assignments: Vec<AssignmentBinding>,
         output_target: Vec<OutputTargetBinding>,
         operations: Vec<OperationBinding>,
+        aggregate_order: Vec<AggregateOrderBinding>,
         windows: Vec<WindowBinding>,
         operands: Vec<ExpressionBinding>,
         named_window_column_count: usize,
@@ -869,6 +871,11 @@ mod ffi {
         keys: Vec<OrderBinding>,
         having: Vec<OperationBinding>,
         warnings: Vec<GroupWarning>,
+    }
+
+    struct AggregateOrderBinding {
+        operation: usize,
+        keys: Vec<OrderBinding>,
     }
 
     struct OrderBinding {
@@ -2404,6 +2411,7 @@ fn empty_binding() -> ffi::StatementBinding {
         assignments: Vec::new(),
         output_target: Vec::new(),
         operations: Vec::new(),
+        aggregate_order: Vec::new(),
         windows: Vec::new(),
         operands: Vec::new(),
         named_window_column_count: 0,
@@ -2839,6 +2847,7 @@ fn encode_with_insert_update(
     let values: Vec<_> = values.into_iter().map(|value| expressions.expression(value)).collect();
     expressions.operands.extend(values);
     result.operations = expressions.operations;
+    result.aggregate_order = expressions.aggregate_order;
     result.windows = expressions.windows;
     result.operands = expressions.operands;
     result.literal_bytes = expressions.literal_bytes;
@@ -2865,6 +2874,7 @@ impl From<ColumnScope> for ffi::ColumnScope {
 #[derive(Default)]
 struct EncodedExpressions {
     operations: Vec<ffi::OperationBinding>,
+    aggregate_order: Vec<ffi::AggregateOrderBinding>,
     windows: Vec<ffi::WindowBinding>,
     operands: Vec<ffi::ExpressionBinding>,
     literal_bytes: Vec<u8>,
@@ -2977,6 +2987,7 @@ impl EncodedExpressions {
         use crate::AggregateFunction;
         match function {
             AggregateFunction::Count => ffi::OperationKind::Count,
+            AggregateFunction::ArrayAgg => ffi::OperationKind::ArrayAgg,
             AggregateFunction::Sum => ffi::OperationKind::Sum,
             AggregateFunction::Avg => ffi::OperationKind::Avg,
             AggregateFunction::Min => ffi::OperationKind::Min,
@@ -3353,7 +3364,12 @@ impl EncodedExpressions {
                 let kind = Self::aggregate_operation(aggregate.function);
                 let mut binding = self.operation(kind, Expression::Null, Expression::Null, aggregate.arguments);
                 binding.aggregation = ffi::Aggregation::from_distinct(aggregate.distinct);
-                return self.push_operation(binding);
+                let expression = self.push_operation(binding);
+                if !aggregate.order.is_empty() {
+                    let order = ffi::AggregateOrderBinding { operation: expression.relation, keys: self.order(aggregate.order) };
+                    self.aggregate_order.push(order);
+                }
+                return expression;
             }
             Expression::Window(window) => {
                 let index = self.window(*window);

@@ -632,7 +632,9 @@ impl Expression {
             Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::ArrayCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(Self::uses_parameter),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
-            Self::Aggregate(aggregate) => aggregate.arguments.iter().any(Expression::uses_parameter),
+            Self::Aggregate(aggregate) => aggregate.arguments.iter()
+                .chain(aggregate.order.iter().map(|key| &key.expression))
+                .any(Expression::uses_parameter),
             Self::Window(window) => window.expressions().any(Expression::uses_parameter),
             Self::Predicate(predicate) => predicate.uses_parameter(),
             Self::Row(items) => items.iter().any(Expression::uses_parameter),

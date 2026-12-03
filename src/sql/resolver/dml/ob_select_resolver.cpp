@@ -1608,8 +1608,9 @@ struct BoundExpressions {
   int lower_condition_subqueries(const binding::ExpressionBinding &value);
   int lower_window(const binding::WindowBinding &window, ObRawExpr *&expr);
   int share(ObRawExpr *&expr);
-  int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr);
-  int lower_aggregate(const binding::OperationBinding &operation, ObItemType type, ObRawExpr *&expr);
+  int lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr, size_t index);
+  int lower_aggregate(size_t index, const binding::OperationBinding &operation,
+                      ObItemType type, ObRawExpr *&expr);
   int create_aggregate(ObItemType type, size_t first, size_t count,
                        bool distinct, ObAggFunRawExpr *&aggregate);
   int lower_order(const binding::OrderBinding &key, OrderItem &item);
@@ -1755,7 +1756,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
     }
     case Kind::Operation:
       CK(value.relation < bound.operations.size());
-      OZ(lower_operation(bound.operations[value.relation], expr));
+      OZ(lower_operation(bound.operations[value.relation], expr, value.relation));
       break;
     case Kind::OutputColumn: {
       CK(stmt.is_select_stmt());
@@ -2121,6 +2122,7 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::AggregateBitOr: return T_FUN_SYS_BIT_OR;
     case Kind::AggregateBitXor: return T_FUN_SYS_BIT_XOR;
     case Kind::Count: return T_FUN_COUNT;
+    case Kind::ArrayAgg: return T_FUNC_SYS_ARRAY_AGG;
     case Kind::Sum: return T_FUN_SUM;
     case Kind::Avg: return T_FUN_AVG;
     case Kind::Min: return T_FUN_MIN;
@@ -2306,7 +2308,7 @@ static int lower_between(const OperationBinding &operation,
   return ret;
 }
 
-int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr)
+int BoundExpressions::lower_operation(const binding::OperationBinding &operation, ObRawExpr *&expr, size_t index)
 {
   using Kind = binding::OperationKind;
   int ret = OB_SUCCESS;
@@ -2332,7 +2334,7 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(append_operation_operands(operation, bound.operands, lower_value, *function));
     OX(expr = function);
   } else if (operation.aggregation != binding::Aggregation::None) {
-    OZ(lower_aggregate(operation, type, expr));
+    OZ(lower_aggregate(index, operation, type, expr));
   } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
     OZ(lower_nary_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
   } else {
@@ -2450,7 +2452,7 @@ int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
   return ret;
 }
 
-int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation,
+int BoundExpressions::lower_aggregate(size_t index, const binding::OperationBinding &operation,
                                      ObItemType type, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
@@ -2458,6 +2460,19 @@ int BoundExpressions::lower_aggregate(const binding::OperationBinding &operation
   CK(stmt.is_select_stmt());
   OZ(create_aggregate(type, operation.first_operand, operation.operand_count,
                       operation.aggregation == binding::Aggregation::Distinct, aggregate));
+  if (OB_SUCC(ret) && type == T_FUNC_SYS_ARRAY_AGG) {
+    for (const auto &order : bound.aggregate_order) {
+      if (order.operation == index) {
+        for (const auto &key : order.keys) {
+          if (OB_FAIL(ret)) { break; }
+          OrderItem item;
+          OZ(lower_order(key, item));
+          OZ(aggregate->add_order_item(item));
+        }
+        break;
+      }
+    }
+  }
   OZ(static_cast<ObSelectResolver &>(resolver).add_aggr_expr(aggregate));
   OX(expr = aggregate);
   return ret;
@@ -2519,7 +2534,7 @@ int BoundExpressions::predicates(const rust::Vec<binding::OperationBinding> &pre
   for (const auto &test : predicates) {
     ObRawExpr *predicate = nullptr;
     ObRawExpr *condition = nullptr;
-    OZ(lower_operation(test, predicate));
+    OZ(lower_operation(test, predicate, bound.operations.size()));
     OZ(share(predicate));
     OZ(predicate->formalize(params.session_info_));
     OZ(ObRawExprUtils::try_create_bool_expr(predicate, condition, *params.expr_factory_));

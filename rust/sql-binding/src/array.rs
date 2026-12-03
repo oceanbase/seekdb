@@ -180,6 +180,38 @@ fn result_type(function: ArrayFunction, operands: &[Expression]) -> Option<Colum
     })
 }
 
+pub(crate) fn aggregate_type(argument: &Expression) -> Option<ColumnType> {
+    use ArrayElement as Element;
+    let (element, depth) = if is_null(argument) {
+        (Element::Integer(Unsigned(Bits8)), 1)
+    } else {
+        let ty = argument.scalar_type()?;
+        match ty.scalar {
+            ScalarType::Integer(integer) => (Element::Integer(integer), 1),
+            ScalarType::Float32 => (Element::Float32, 1),
+            ScalarType::Float64 => (Element::Float64, 1),
+            ScalarType::UnsignedFloat32 => (Element::UnsignedFloat32, 1),
+            ScalarType::UnsignedFloat64 => (Element::UnsignedFloat64, 1),
+            ScalarType::Varchar if ty.collation != BINARY_COLLATION => (
+                Element::Varchar(u32::try_from(ty.length).unwrap_or(262_144)),
+                1,
+            ),
+            ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal => {
+                let element = if ty.scale == 0 {
+                    Element::Integer(Signed(Bits64))
+                } else {
+                    Element::Float64
+                };
+                (element, 1)
+            }
+            ScalarType::DenseVector(dimensions) => (Element::Vector(dimensions), 1),
+            ScalarType::Array { element, depth } => (element, depth.checked_add(1)?),
+            _ => return None,
+        }
+    };
+    Some(collection_type(element, depth, true))
+}
+
 fn scalar_element(operand: &Expression) -> Option<ArrayElement> {
     match operand.scalar_type()?.scalar {
         ScalarType::Array { element, depth: 1 } => Some(element),

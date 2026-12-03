@@ -417,6 +417,10 @@ impl Node {
         (node.kind(), call_arguments(node), aggregate_quantifier(node))
     }
 
+    pub fn aggregate_sort_keys(&self) -> impl ExactSizeIterator<Item = crate::query::SortKey<'_>> {
+        aggregate_order(self.unparenthesized()).iter().map(crate::query::sort_key)
+    }
+
     pub fn window_call(&self) -> Option<(&Node, WindowSpec<'_>)> {
         let node = self.unparenthesized();
         (node.kind == Kind::WindowFunction)

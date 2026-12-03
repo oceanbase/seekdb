@@ -205,6 +205,9 @@ impl<'sql> WindowInput<'sql> {
             NodeKind::Lag => WindowFunction::Lag,
             _ => {
                 let aggregate = AggregateInput::read(call, context, depth)?;
+                if aggregate.function == AggregateFunction::ArrayAgg {
+                    return None;
+                }
                 return Some(Self {
                     function: WindowFunction::Aggregate(aggregate.function),
                     name: call.call_name().as_bytes(),
