@@ -87,7 +87,7 @@ public:
       column_count_(0),
       record_count_(0),
       domain_column_idx_(-1),
-      alloc_(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE)
+      alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE)
   {}
   ~ObDomainIndexCache() { alloc_.reset();  };
   ObDomainIndexRow *dom_rows_;

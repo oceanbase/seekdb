@@ -568,21 +568,15 @@ TableAccessShape TableAccessPlan::get_access_shape(
 
 TableAccessPlan::OwnedArena::~OwnedArena()
 {
-  OB_DELETE(ObArenaAllocator, ObModIds::OB_SQL_TABLE_ACCESS_PLAN, arena_);
+  OB_DELETE(ObArenaAllocator, arena_);
 }
 
 void *TableAccessPlan::OwnedArena::alloc(int64_t size)
 {
   if (nullptr == arena_) {
-    arena_ = OB_NEW(ObArenaAllocator, ObModIds::OB_SQL_TABLE_ACCESS_PLAN,
-                    ObModIds::OB_SQL_TABLE_ACCESS_PLAN);
+    arena_ = OB_NEW(ObArenaAllocator);
   }
   return nullptr == arena_ ? nullptr : arena_->alloc(size);
-}
-
-void *TableAccessPlan::OwnedArena::alloc(int64_t size)
-{
-  return alloc(size);
 }
 
 void TableAccessPlan::OwnedArena::reset()
