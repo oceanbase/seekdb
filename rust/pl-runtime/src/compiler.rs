@@ -37,7 +37,7 @@ use sql_parser::{
         control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
         declaration_default, declaration_has_default, declaration_names, declaration_type, do_expressions,
         handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
-        return_expression, routine_call_arguments, routine_sql_statement, signal_condition,
+        return_expression, routine_call_arguments, routine_mentions_identifier, routine_sql_statement, signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql, IntegerDeclaration,
@@ -68,6 +68,12 @@ pub struct CompileOptions<'a> {
     pub in_trigger: bool,
     pub procedure_lookup: &'a dyn Fn(&Node) -> ProcedureLookup,
     pub package_scope: Option<PackageScope<'a>>,
+    pub record_parameters: &'a [RecordParameter<'a>],
+}
+
+pub struct RecordParameter<'a> {
+    pub position: usize,
+    pub name: &'a [u8],
 }
 
 #[derive(Clone, Copy)]
@@ -203,8 +209,14 @@ pub enum ProcedureMode {
 pub struct ProcedureParameter {
     pub name: Vec<u8>,
     pub mode: ProcedureMode,
-    pub ty: SqlType,
+    pub ty: ProcedureParameterType,
     pub defaulted: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum ProcedureParameterType {
+    Scalar(SqlType),
+    TriggerRecord { old: bool, new: bool },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -302,6 +314,7 @@ pub enum ProcedureCall {
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
         package_arguments: Vec<PackageArgument>,
+        record_arguments: Vec<RecordArgument>,
         host_defaults: Vec<usize>,
     },
     Missing,
@@ -324,6 +337,11 @@ pub struct ExpressionArgument {
 pub struct PackageArgument {
     pub index: usize,
     pub variable: PackageVariable,
+}
+
+pub struct RecordArgument {
+    pub index: usize,
+    pub row: TriggerRow,
 }
 
 pub struct VariableArgument {
@@ -4273,9 +4291,13 @@ impl<'a> Binder<'a> {
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
                 continue;
             };
-            let classes = candidate.parameters.iter().map(|formal| classify(formal.ty)).collect::<Vec<_>>();
-            let Some(quality) = association.into_iter().zip(candidate.parameters.iter().zip(&classes))
-                .filter_map(|(actual, (formal, class))| actual.map(|index| (actual_classes[index], (formal.ty, *class))))
+            let types = candidate.parameters.iter().map(|formal| match formal.ty {
+                ProcedureParameterType::Scalar(ty) => Ok(ty),
+                ProcedureParameterType::TriggerRecord { .. } => Err(CompileError::Unsupported),
+            }).collect::<Result<Vec<_>, _>>()?;
+            let classes = types.iter().copied().map(classify).collect::<Vec<_>>();
+            let Some(quality) = association.into_iter().zip(types.into_iter().zip(classes.iter().copied()))
+                .filter_map(|(actual, formal)| actual.map(|index| (actual_classes[index], formal)))
                 .try_fold(OverloadMatch::SameClasses, |rank, ((source, source_class), (target, target_class))| {
                     let quality = source_class.match_quality(target_class);
                     (quality == OverloadMatch::SameClasses || can_cast(source, target)).then(|| rank.max(quality))
@@ -4325,7 +4347,16 @@ impl<'a> Binder<'a> {
             return Err(CompileError::Unsupported);
         }
         let package_scope = self.options.package_scope;
-        let actuals = arguments.iter().map(|argument| match &argument.operand {
+        let trigger_records = arguments.iter().map(|argument| match &argument.operand {
+            CallOperand::Scalar(Input::Variable(name)) if self.options.in_trigger && self.lookup(name).is_none() => {
+                if name.eq_ignore_ascii_case(b"old") { Some(TriggerRow::Old) }
+                else if name.eq_ignore_ascii_case(b"new") { Some(TriggerRow::New) }
+                else { None }
+            }
+            _ => None,
+        }).collect::<Vec<_>>();
+        let actuals = arguments.iter().zip(&trigger_records).map(|(argument, record)| match &argument.operand {
+            _ if record.is_some() => Ok((None, None)),
             CallOperand::Scalar(input) => {
                 if let (Some(scope), Input::Variable(name)) = (package_scope, input) {
                     if self.lookup(name).is_none() {
@@ -4396,6 +4427,9 @@ impl<'a> Binder<'a> {
                     }
                     CallAssociation::Matched(association) => {
                         let reads_package_argument = actuals.iter().any(|(_, variable)| variable.is_some());
+                        let has_record_formal = parameters.iter().any(|formal| {
+                            matches!(formal.ty, ProcedureParameterType::TriggerRecord { .. })
+                        });
                         if !reads_package_argument && association.iter().any(Option::is_none)
                             && arguments.iter().any(|argument| {
                                 !matches!(argument.operand, CallOperand::Scalar(
@@ -4410,6 +4444,7 @@ impl<'a> Binder<'a> {
                         let mut variable_arguments = Vec::new();
                         let mut expression_arguments = Vec::new();
                         let mut package_arguments = Vec::new();
+                        let mut record_arguments = Vec::new();
                         let mut host_defaults = Vec::new();
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in association.into_iter().zip(parameters).enumerate() {
@@ -4424,10 +4459,31 @@ impl<'a> Binder<'a> {
                                 continue;
                             };
                             let (actual_type, package_variable) = actuals[actual];
-                            if package_call && !selected_overload {
+                            let operand = &arguments[actual].operand;
+                            let formal_type = match formal.ty {
+                                ProcedureParameterType::Scalar(ty) => ty,
+                                ProcedureParameterType::TriggerRecord { old, new } => {
+                                    let row = match trigger_records[actual] {
+                                        Some(TriggerRow::Old) if old => TriggerRow::Old,
+                                        Some(TriggerRow::New) if new => TriggerRow::New,
+                                        _ => return Err(CompileError::Unsupported),
+                                    };
+                                    if formal.mode != ProcedureMode::In {
+                                        return Err(CompileError::Unsupported);
+                                    }
+                                    record_arguments.push(RecordArgument { index, row });
+                                    // The host replaces the empty scalar slot with its current record.
+                                    inputs.push(SIGNED_BIGINT);
+                                    bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                    continue;
+                                }
+                            };
+                            let record_call_user_out = has_record_formal && formal.mode == ProcedureMode::Out
+                                && matches!(operand, CallOperand::Variable { scope: VariableArgumentScope::User, .. });
+                            if package_call && !selected_overload && !record_call_user_out {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
-                                    Self::check_input_type(Some(formal.ty), ty)?;
+                                    Self::check_input_type(Some(formal_type), ty)?;
                                 }
                             }
                             if let Some(variable) = package_variable {
@@ -4436,11 +4492,10 @@ impl<'a> Binder<'a> {
                                 }
                                 // The current call interface evaluates package OUT operands without writing them back.
                                 package_arguments.push(PackageArgument { index, variable });
-                                inputs.push(formal.ty);
+                                inputs.push(formal_type);
                                 bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                                 continue;
                             }
-                            let operand = &arguments[actual].operand;
                             let expression = match operand {
                                 CallOperand::SqlExpression(expression) => Some(expression),
                                 _ => temporal_arguments[actual].as_ref(),
@@ -4459,7 +4514,7 @@ impl<'a> Binder<'a> {
                                 });
                                 expression_bindings.extend(values);
                                 expression_inputs.extend(locals.into_iter().map(|binding| binding.ty));
-                                inputs.push(formal.ty);
+                                inputs.push(formal_type);
                                 bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                                 clear_diagnostics = true;
                                 continue;
@@ -4478,7 +4533,7 @@ impl<'a> Binder<'a> {
                                     variable_arguments.push(VariableArgument {
                                         index, name: name.to_vec(), scope: *scope, write_back: output && user,
                                     });
-                                    inputs.push(formal.ty);
+                                    inputs.push(formal_type);
                                     bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                                     continue;
                                 }
@@ -4497,7 +4552,7 @@ impl<'a> Binder<'a> {
                                 outputs.push(target.ty);
                             }
                             if formal.mode == ProcedureMode::Out {
-                                inputs.push(formal.ty);
+                                inputs.push(formal_type);
                                 bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                             } else {
                                 let ty = actual_type.ok_or(CompileError::InvalidProgram)?;
@@ -4515,7 +4570,7 @@ impl<'a> Binder<'a> {
                         }
                         ProcedureCall::Invoke {
                             procedure, output_arguments, variable_arguments, expression_arguments, package_arguments,
-                            host_defaults,
+                            record_arguments, host_defaults,
                         }
                     }
                 }
@@ -4728,6 +4783,12 @@ pub fn compile_routine(
     return_type: Option<SqlType>,
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
+    // Records live in the host argument store. Only scalar operands can enter this body.
+    if options.record_parameters.iter().any(|record| {
+        record.name.is_empty() || !record.name.is_ascii() || routine_mentions_identifier(syntax, record.name)
+    }) {
+        return Ok(None);
+    }
     if let Some(scope) = options.package_scope {
         use sql_parser::expression::{call_name, call_qualifiers};
         let refers_to_package = sql_parser::embedded_sql_references(syntax).into_iter().any(|reference| {
@@ -4844,7 +4905,11 @@ fn compile_body(
         package_reads: HashMap::new(),
     };
     let mut outputs = Vec::new();
+    let mut record_parameters = options.record_parameters.iter().peekable();
     for parameter in parameters {
+        while record_parameters.next_if(|record| record.position == binder.slots).is_some() {
+            binder.slots += 1;
+        }
         if parameter.name.is_empty() || !parameter.name.is_ascii() {
             return Ok(None);
         }
@@ -4852,6 +4917,12 @@ fn compile_body(
         if parameter.output {
             outputs.push(binding.slot);
         }
+    }
+    while record_parameters.next_if(|record| record.position == binder.slots).is_some() {
+        binder.slots += 1;
+    }
+    if record_parameters.peek().is_some() {
+        return Err(CompileError::InvalidProgram);
     }
     match binder.bind_statements(vec![statement]) {
         Err(CompileError::Unsupported) => return Ok(None),

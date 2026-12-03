@@ -74,6 +74,7 @@ mod ffi {
         name: Vec<u8>,
         ty: RoutineType,
         output: bool,
+        host_record: bool,
     }
 
     enum TriggerRow {
@@ -192,6 +193,8 @@ mod ffi {
         mode: ProcedureMode,
         ty: RoutineType,
         defaulted: bool,
+        accepts_old_record: bool,
+        accepts_new_record: bool,
     }
 
     enum CallTarget {
@@ -224,7 +227,13 @@ mod ffi {
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
         package_arguments: Vec<PackageArgument>,
+        record_arguments: Vec<RecordArgument>,
         host_defaults: Vec<usize>,
+    }
+
+    struct RecordArgument {
+        index: usize,
+        row: TriggerRow,
     }
 
     struct PackageArgument {
@@ -1316,6 +1325,7 @@ fn compile_body(
         compile_anonymous, compile_routine, compile_trigger, CommandKind, CompileError, CompileOptions,
         FirstUseError, Parameter, TriggerField,
         ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureSignature, ProcedureTarget,
+        ProcedureParameterType, RecordParameter,
     };
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
@@ -1337,16 +1347,19 @@ fn compile_body(
         trigger_fields: Vec::new(),
     };
     let calendar_dates = options.calendar_dates;
-    let parameters = parameters.iter().map(|parameter| {
-        Some(Parameter {
-            name: &parameter.name,
-            ty: decode_routine_type(&parameter.ty, calendar_dates)?,
-            output: parameter.output,
-        })
-    }).collect::<Option<Vec<_>>>();
-    let Some(parameters) = parameters else {
-        return result;
-    };
+    let mut record_parameters = Vec::new();
+    let mut scalar_parameters = Vec::new();
+    for (position, parameter) in parameters.iter().enumerate() {
+        if parameter.host_record {
+            if !options.in_package || options.anonymous || parameter.output {
+                return result;
+            }
+            record_parameters.push(RecordParameter { position, name: &parameter.name });
+        } else {
+            let Some(ty) = decode_routine_type(&parameter.ty, calendar_dates) else { return result };
+            scalar_parameters.push(Parameter { name: &parameter.name, ty, output: parameter.output });
+        }
+    }
     let return_type = if result_type.kind == ffi::RoutineTypeKind::Absent {
         None
     } else if let Some(ty) = decode_routine_type(&result_type, calendar_dates) {
@@ -1370,10 +1383,17 @@ fn compile_body(
                     ffi::ProcedureMode::InOut => ProcedureMode::InOut,
                     _ => return None,
                 };
+                let ty = if parameter.accepts_old_record || parameter.accepts_new_record {
+                    ProcedureParameterType::TriggerRecord {
+                        old: parameter.accepts_old_record, new: parameter.accepts_new_record,
+                    }
+                } else {
+                    ProcedureParameterType::Scalar(decode_routine_type(&parameter.ty, calendar_dates)?)
+                };
                 Some(ProcedureParameter {
                     name: parameter.name,
                     mode,
-                    ty: decode_routine_type(&parameter.ty, calendar_dates)?,
+                    ty,
                     defaulted: parameter.defaulted,
                 })
             }).collect::<Option<Vec<_>>>()?;
@@ -1436,6 +1456,7 @@ fn compile_body(
         package_scope: options.in_package.then_some(crate::compiler::PackageScope {
             name_exists: &package_name_exists, variable: &package_variable, can_cast: &can_cast,
         }),
+        record_parameters: &record_parameters,
     };
     let compiled = if trigger_row_start > 0 {
         use sql_parser::query::TriggerRow;
@@ -1454,10 +1475,10 @@ fn compile_body(
         let Some(fields) = fields else { return result; };
         compile_trigger(syntax, source, &fields, trigger_row_start, options)
     } else if anonymous {
-        let positional_types = parameters.iter().map(|parameter| parameter.ty).collect::<Vec<_>>();
+        let positional_types = scalar_parameters.iter().map(|parameter| parameter.ty).collect::<Vec<_>>();
         compile_anonymous(syntax, source, &positional_types, options)
     } else {
-        compile_routine(syntax, source, &parameters, return_type, options)
+        compile_routine(syntax, source, &scalar_parameters, return_type, options)
     };
     result.status = match compiled {
         Ok(None) | Err(CompileError::Unsupported) => BodyStatus::Unsupported,
@@ -1474,6 +1495,7 @@ fn compile_body(
                     package_id: 0, target: ffi::CallTarget::Standalone,
                     variable_arguments: Vec::new(), expression_arguments: Vec::new(),
                     package_arguments: Vec::new(),
+                    record_arguments: Vec::new(),
                     host_defaults: Vec::new(),
                 };
                 let mut source_offset = 0;
@@ -1539,7 +1561,7 @@ fn compile_body(
                         match procedure {
                             ProcedureCall::Invoke {
                                 procedure, output_arguments, variable_arguments, expression_arguments, package_arguments,
-                                host_defaults,
+                                record_arguments, host_defaults,
                             } => {
                                 call.state = ffi::CallState::Resolved;
                                 match procedure {
@@ -1584,6 +1606,13 @@ fn compile_body(
                                     index: argument.index,
                                     slot: argument.variable.index,
                                     in_body: argument.variable.in_body,
+                                }).collect();
+                                call.record_arguments = record_arguments.into_iter().map(|argument| ffi::RecordArgument {
+                                    index: argument.index,
+                                    row: match argument.row {
+                                        sql_parser::query::TriggerRow::Old => ffi::TriggerRow::Old,
+                                        sql_parser::query::TriggerRow::New => ffi::TriggerRow::New,
+                                    },
                                 }).collect();
                                 call.host_defaults = host_defaults;
                             }

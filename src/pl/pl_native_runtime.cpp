@@ -455,6 +455,15 @@ int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore 
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObObjParam *, 4> argv;
+  for (const auto &record : routine.record_inputs_) {
+    CK (record.argument_ < static_cast<size_t>(args.count()));
+    CK (record.parameter_ < static_cast<size_t>(ctx.params_->count()));
+    if (OB_SUCC(ret)) {
+      const auto &input = ctx.params_->at(record.parameter_);
+      CK (input.is_ext());
+      OX (args.at(record.argument_) = input);
+    }
+  }
   for (const auto &output : routine.outputs_) {
     auto *row = std::get_if<NativeCall::RowOutput>(&output.target_);
     auto &value = args.at(output.argument_);
@@ -1264,7 +1273,7 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
           && type.kind != RoutineTypeKind::Unsigned && type.kind != RoutineTypeKind::Decimal))) {
         return result;
       }
-      signature.parameters.push_back({copy_identifier(parameter->get_name()), mode, type, defaulted});
+      signature.parameters.push_back({copy_identifier(parameter->get_name()), mode, type, defaulted, false, false});
     }
     signature.id = candidate->get_routine_id();
     signature.target = runtime::CallTarget::CurrentPackage;
@@ -1274,7 +1283,8 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
   return result;
 }
 
-static runtime::ProcedureSignatures catalog_procedure_signature(const share::schema::ObRoutineInfo &routine,
+static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlPrepareContext &context,
+                                                                 const share::schema::ObRoutineInfo &routine,
                                                                  const share::schema::ObPackageInfo *package)
 {
   runtime::ProcedureSignatures result{};
@@ -1288,13 +1298,31 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const share::sch
         || (package != nullptr && parameter->is_pl_integer_type())) {
       return result;
     }
-    const auto type = to_routine_type(parameter->get_param_type());
-    if (type.kind == runtime::RoutineTypeKind::Absent) {
-      return result;
-    }
     using Mode = runtime::ProcedureMode;
     const auto mode = parameter->is_inout_sp_param() ? Mode::InOut : parameter->is_out_sp_param() ? Mode::Out : Mode::In;
-    signature.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type, false});
+    const auto type = to_routine_type(parameter->get_param_type());
+    bool accepts_old = false;
+    bool accepts_new = false;
+    if (type.kind == runtime::RoutineTypeKind::Absent) {
+      const ObTableSchema *table = nullptr;
+      if (package == nullptr || mode != Mode::In || !parameter->is_table_row_type()
+          || (context.trigger_rows_[0] == nullptr && context.trigger_rows_[1] == nullptr)
+          || context.schema_guard_.get_table_schema(parameter->get_type_owner(), parameter->get_type_name(),
+                                                    false, table) != OB_SUCCESS
+          || table == nullptr) {
+        return result;
+      }
+      const auto matches_table = [&](const ObRecordType *row) {
+        return row != nullptr && row->get_user_type_id() == table->get_table_id();
+      };
+      accepts_old = matches_table(context.trigger_rows_[0]);
+      accepts_new = matches_table(context.trigger_rows_[1]);
+      if (!accepts_old && !accepts_new) {
+        return result;
+      }
+    }
+    signature.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type,
+                                    false, accepts_old, accepts_new});
   }
   result.state = runtime::CallState::Resolved;
   if (package != nullptr) {
@@ -1355,7 +1383,7 @@ runtime::ProcedureSignatures runtime::lookup_procedure(const NativeSqlPrepareCon
           || routines.at(0)->has_accessible_by_clause()) {
         return result;
       }
-      return catalog_procedure_signature(static_cast<const ObRoutineInfo &>(*routines.at(0)), spec);
+      return catalog_procedure_signature(context, static_cast<const ObRoutineInfo &>(*routines.at(0)), spec);
     }
     if (names.size() == 3 || code != OB_ERR_PACKAGE_DOSE_NOT_EXIST
         || checker.get_database_id(qualifier, database) != OB_SUCCESS) {
@@ -1378,7 +1406,7 @@ runtime::ProcedureSignatures runtime::lookup_procedure(const NativeSqlPrepareCon
       || (context.package_body_ != nullptr && routine->has_accessible_by_clause())) {
     return result;
   }
-  return catalog_procedure_signature(*routine, nullptr);
+  return catalog_procedure_signature(context, *routine, nullptr);
 }
 
 bool runtime::package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept
@@ -1497,7 +1525,7 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
       continue;
     }
     parameters.push_back({copy_identifier(param->get_param_name()), type,
-                          param->is_out_sp_param() || param->is_inout_sp_param()});
+                          param->is_out_sp_param() || param->is_inout_sp_param(), false});
   }
   if (is_function != (result_type.kind != RoutineTypeKind::Absent)) {
     return OB_ERR_UNEXPECTED;
@@ -1866,6 +1894,12 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     OX (argument_count -= query.input_count);
   }
   call.expression_input_start_ = argument_count;
+  for (const auto &record : procedure.record_arguments) {
+    const size_t parameter = record.row == runtime::TriggerRow::Old ? 0 : 1;
+    CK (record.index < argument_count);
+    CK (context.trigger_rows_[parameter] != nullptr);
+    OX (call.record_inputs_.push_back({record.index, parameter}));
+  }
   for (size_t index = 0; OB_SUCC(ret) && index < outputs.types_.size(); ++index) {
     const auto &argument = procedure.output_arguments[index];
     CK (argument.index < argument_count);
@@ -2266,7 +2300,7 @@ static int compile_anonymous_body(const ParsedSql &syntax, const NativeSqlPrepar
     if (type.kind == RoutineTypeKind::Absent) {
       return OB_SUCCESS;
     }
-    parameters.push_back({{}, type, false});
+    parameters.push_back({{}, type, false, false});
   }
   const runtime::RoutineType no_result{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
   return compile_body(*syntax.statement(), context, {parameters.data(), parameters.size()}, no_result, true, compilation);
@@ -2305,15 +2339,19 @@ int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContex
     if (parameter == nullptr || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
       return OB_SUCCESS;
     }
+    const bool host_record = parameter->get_type().is_record_type()
+        && parameter->get_type().is_rowtype_type() && parameter->is_in_param();
     const auto *data_type = parameter->get_type().get_data_type();
-    if (data_type == nullptr) {
+    if (!host_record && data_type == nullptr) {
       return OB_SUCCESS;
     }
-    const auto type = to_routine_type(*data_type);
-    if (type.kind == RoutineTypeKind::Absent) {
+    const auto type = host_record
+        ? runtime::RoutineType{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null}
+        : to_routine_type(*data_type);
+    if (!host_record && type.kind == RoutineTypeKind::Absent) {
       return OB_SUCCESS;
     }
-    parameters.push_back({copy_identifier(parameter->get_name()), type, !parameter->is_in_param()});
+    parameters.push_back({copy_identifier(parameter->get_name()), type, !parameter->is_in_param(), host_record});
   }
   runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
   if (routine.is_function()) {
@@ -2345,7 +2383,9 @@ int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &conte
   int ret = OB_SUCCESS;
   std::vector<runtime::TriggerField> declarations;
   std::vector<NativeRowField> fields;
-  const ObRecordType *rows[]{old_row, new_row};
+  context.trigger_rows_[0] = old_row;
+  context.trigger_rows_[1] = new_row;
+  const auto &rows = context.trigger_rows_;
   for (int64_t row = 0; row < 2; ++row) {
     if (rows[row] == nullptr) {
       continue;

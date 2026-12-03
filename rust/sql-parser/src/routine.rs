@@ -428,6 +428,17 @@ pub fn routine_body(node: &Node) -> &Node {
     node.children.last().unwrap()
 }
 
+pub fn routine_mentions_identifier(root: &Node, identifier: &[u8]) -> bool {
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.kind == Kind::Ident && node.as_text().eq_ignore_ascii_case(identifier) {
+            return true;
+        }
+        pending.extend(&node.children);
+    }
+    false
+}
+
 pub(crate) fn routine_parameters(node: &Node) -> &[Node] {
     &node.children[2].children
 }

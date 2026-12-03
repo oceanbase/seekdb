@@ -104,6 +104,11 @@ struct NativeCall
     int64_t expression_;
     std::vector<size_t> slots_;
   };
+  struct RecordInput
+  {
+    size_t argument_;
+    size_t parameter_;
+  };
 
   uint64_t package_id_;
   uint64_t routine_id_;
@@ -115,6 +120,7 @@ struct NativeCall
   std::vector<ExpressionInput> expression_inputs_ = {};
   size_t expression_input_start_ = 0;
   std::vector<size_t> host_defaults_ = {};
+  std::vector<RecordInput> record_inputs_ = {};
 };
 
 struct NativeInterface
@@ -232,6 +238,7 @@ struct NativeSqlPrepareContext
   common::ObString source_;
   const ObPLBlockNS *package_body_ = nullptr;
   const ObPLBlockNS *package_spec_ = nullptr;
+  const ObRecordType *trigger_rows_[2] = {};
 };
 
 bool native_division_by_zero_is_error(const sql::ObSQLSessionInfo &session);
