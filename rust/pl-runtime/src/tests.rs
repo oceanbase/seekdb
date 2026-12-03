@@ -498,7 +498,7 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
             (b"amount".as_slice(), ProcedureMode::In),
             (b"current", ProcedureMode::InOut),
             (b"next", ProcedureMode::Out),
-        ].into_iter().map(|(name, mode)| ProcedureParameter { name: name.to_vec(), mode, ty }).collect(),
+        ].into_iter().map(|(name, mode)| ProcedureParameter { name: name.to_vec(), mode, ty, defaulted: false }).collect(),
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
     let parameters = [Parameter { name: b"result", ty, output: true }];
@@ -548,8 +548,8 @@ fn procedure_call_binds_a_user_variable_to_the_host() {
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
-            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty },
-            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty },
+            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty, defaulted: false },
+            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty, defaulted: false },
         ],
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
@@ -601,8 +601,8 @@ fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use(
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
-            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty },
-            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty },
+            ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty, defaulted: false },
+            ProcedureParameter { name: b"result".to_vec(), mode: ProcedureMode::Out, ty, defaulted: false },
         ],
     };
     let options = CompileOptions {
@@ -650,7 +650,7 @@ fn call_sql_expression_reads_the_current_local() {
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
-        parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty }],
+        parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty, defaulted: false }],
     };
     let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
     for (operand, prepared, local_count, is_query) in [

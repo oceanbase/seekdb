@@ -1189,12 +1189,12 @@ static rust::Vec<uint8_t> copy_identifier(const ObString &name)
   return result;
 }
 
-static std::optional<runtime::ProcedureSignature> lookup_package_procedure(const NativeSqlPrepareContext &context,
-                                                                           const ObString &name)
+static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(const NativeSqlPrepareContext &context,
+                                                                            const ObString &name)
 {
-  runtime::ProcedureSignature result{};
+  runtime::ProcedureSignatures result{};
   result.state = runtime::CallState::None;
-  const ObPLRoutineInfo *candidate = nullptr;
+  std::vector<const ObPLRoutineInfo *> candidates;
   for (const auto *scope : {context.package_body_, context.package_spec_}) {
     if (scope == nullptr) {
       continue;
@@ -1206,50 +1206,64 @@ static std::optional<runtime::ProcedureSignature> lookup_package_procedure(const
       }
       if (member != nullptr && member->is_procedure()
           && ObCharset::case_insensitive_equal(name, member->get_name())) {
-        if (candidate != nullptr && candidate->get_routine_id() != member->get_routine_id()) {
-          return result;
-        }
         // For a member declared in the spec, bind the published parameter names.
-        candidate = member;
+        const auto found = std::find_if(candidates.begin(), candidates.end(),
+            [&](const auto *candidate) { return candidate->get_routine_id() == member->get_routine_id(); });
+        if (found == candidates.end()) {
+          candidates.push_back(member);
+        } else {
+          *found = member;
+        }
       }
     }
   }
-  if (candidate == nullptr) {
+  if (candidates.empty()) {
     return std::nullopt;
   }
-  const auto &parameters = candidate->get_params();
-  result.parameters.reserve(parameters.count());
-  for (int64_t idx = 0; idx < parameters.count(); ++idx) {
-    const auto *parameter = parameters.at(idx);
-    if (parameter == nullptr || !parameter->get_default_value().empty() || parameter->is_default_cast()
-        || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
-      return result;
+  for (const auto *candidate : candidates) {
+    runtime::ProcedureSignature signature{};
+    const auto &parameters = candidate->get_params();
+    signature.parameters.reserve(parameters.count());
+    for (int64_t idx = 0; idx < parameters.count(); ++idx) {
+      const auto *parameter = parameters.at(idx);
+      if (parameter == nullptr || parameter->is_default_cast()
+          || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
+        return result;
+      }
+      const auto *data_type = parameter->get_type().get_data_type();
+      if (data_type == nullptr) {
+        return result;
+      }
+      const auto type = to_routine_type(*data_type);
+      if (type.kind == RoutineTypeKind::Absent
+          || (candidates.size() > 1 && type.kind == RoutineTypeKind::Decimal && data_type->get_obj_type() != ObNumberType)) {
+        return result;
+      }
+      using Mode = runtime::ProcedureMode;
+      const auto mode = parameter->is_inout_param() ? Mode::InOut : parameter->is_out_param() ? Mode::Out : Mode::In;
+      const bool defaulted = !parameter->get_default_value().empty();
+      if (defaulted && (mode != Mode::In || (type.kind != RoutineTypeKind::Signed
+          && type.kind != RoutineTypeKind::Unsigned && type.kind != RoutineTypeKind::Decimal))) {
+        return result;
+      }
+      signature.parameters.push_back({copy_identifier(parameter->get_name()), mode, type, defaulted});
     }
-    const auto *data_type = parameter->get_type().get_data_type();
-    if (data_type == nullptr) {
-      return result;
-    }
-    const auto type = to_routine_type(*data_type);
-    if (type.kind == runtime::RoutineTypeKind::Absent) {
-      return result;
-    }
-    using Mode = runtime::ProcedureMode;
-    const auto mode = parameter->is_inout_param() ? Mode::InOut : parameter->is_out_param() ? Mode::Out : Mode::In;
-    result.parameters.push_back({copy_identifier(parameter->get_name()), mode, type});
+    signature.id = candidate->get_routine_id();
+    signature.target = runtime::CallTarget::CurrentPackage;
+    result.candidates.push_back(std::move(signature));
   }
   result.state = runtime::CallState::Resolved;
-  result.id = candidate->get_routine_id();
-  result.target = runtime::CallTarget::CurrentPackage;
   return result;
 }
 
-static runtime::ProcedureSignature catalog_procedure_signature(const share::schema::ObRoutineInfo &routine,
-                                                                const share::schema::ObPackageInfo *package)
+static runtime::ProcedureSignatures catalog_procedure_signature(const share::schema::ObRoutineInfo &routine,
+                                                                 const share::schema::ObPackageInfo *package)
 {
-  runtime::ProcedureSignature result{};
+  runtime::ProcedureSignatures result{};
   result.state = runtime::CallState::None;
+  runtime::ProcedureSignature signature{};
   const auto &parameters = routine.get_routine_params();
-  result.parameters.reserve(parameters.count());
+  signature.parameters.reserve(parameters.count());
   for (int64_t index = 0; index < parameters.count(); ++index) {
     const auto *parameter = parameters.at(index);
     if (parameter == nullptr || !parameter->get_default_value().empty()
@@ -1262,26 +1276,27 @@ static runtime::ProcedureSignature catalog_procedure_signature(const share::sche
     }
     using Mode = runtime::ProcedureMode;
     const auto mode = parameter->is_inout_sp_param() ? Mode::InOut : parameter->is_out_sp_param() ? Mode::Out : Mode::In;
-    result.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type});
+    signature.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type, false});
   }
   result.state = runtime::CallState::Resolved;
   if (package != nullptr) {
-    result.target = runtime::CallTarget::CatalogPackage;
-    result.package_id = package->get_package_id();
-    result.id = routine.get_subprogram_id();
-    result.version = package->get_schema_version();
+    signature.target = runtime::CallTarget::CatalogPackage;
+    signature.package_id = package->get_package_id();
+    signature.id = routine.get_subprogram_id();
+    signature.version = package->get_schema_version();
   } else {
-    result.target = runtime::CallTarget::Standalone;
-    result.id = routine.get_routine_id();
-    result.version = routine.get_schema_version();
+    signature.target = runtime::CallTarget::Standalone;
+    signature.id = routine.get_routine_id();
+    signature.version = routine.get_schema_version();
   }
+  result.candidates.push_back(std::move(signature));
   return result;
 }
 
-runtime::ProcedureSignature runtime::lookup_procedure(const NativeSqlPrepareContext &context,
+runtime::ProcedureSignatures runtime::lookup_procedure(const NativeSqlPrepareContext &context,
                                                         const peg::Node &call) noexcept
 {
-  ProcedureSignature result{};
+  ProcedureSignatures result{};
   result.state = CallState::None;
   const auto names = peg::routine_call_names(call);
   if (names.empty() || names.size() > 3) {

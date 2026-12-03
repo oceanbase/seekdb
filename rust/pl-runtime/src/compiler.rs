@@ -199,6 +199,7 @@ pub struct ProcedureParameter {
     pub name: Vec<u8>,
     pub mode: ProcedureMode,
     pub ty: SqlType,
+    pub defaulted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -210,8 +211,14 @@ pub enum ProcedureTarget {
 
 pub enum ProcedureLookup {
     Found { procedure: ProcedureTarget, parameters: Vec<ProcedureParameter> },
+    Overloads(Vec<ProcedureSignature>),
     Missing,
     Unsupported,
+}
+
+pub struct ProcedureSignature {
+    pub target: ProcedureTarget,
+    pub parameters: Vec<ProcedureParameter>,
 }
 
 pub enum ProcedureCall {
@@ -770,7 +777,7 @@ impl<'a> CallArgument<'a> {
 }
 
 enum CallAssociation {
-    Matched(Vec<usize>),
+    Matched(Vec<Option<usize>>),
     WrongArity,
     PositionalAfterNamed,
 }
@@ -800,9 +807,10 @@ fn associate_call_arguments(
             return CallAssociation::WrongArity;
         }
     }
-    match actual_by_formal.into_iter().collect::<Option<Vec<_>>>() {
-        Some(actuals) => CallAssociation::Matched(actuals),
-        None => CallAssociation::WrongArity,
+    if actual_by_formal.iter().zip(parameters).any(|(actual, formal)| actual.is_none() && !formal.defaulted) {
+        CallAssociation::WrongArity
+    } else {
+        CallAssociation::Matched(actual_by_formal)
     }
 }
 
@@ -3966,6 +3974,40 @@ impl<'a> Binder<'a> {
         .ok_or(CompileError::Unsupported)
     }
 
+    fn select_package_overload(
+        candidates: Vec<ProcedureSignature>,
+        arguments: &[CallArgument<'_>],
+        actual_types: impl Fn(usize) -> Option<SqlType>,
+    ) -> Result<ProcedureSignature, CompileError> {
+        // Match the legacy resolver's preference for one match in the original numeric type classes.
+        // Calls requiring numeric promotion or unknown operand types still use the legacy resolver.
+        let supported = |ty| matches!(ty, SqlType::Integer(_) | SqlType::Decimal(_));
+        if arguments.iter().enumerate().any(|(index, argument)| {
+            match (&argument.operand, actual_types(index)) {
+                (CallOperand::Scalar(Input::Variable(_)), Some(ty)) => !supported(ty),
+                (CallOperand::Scalar(Input::Integer(_)), Some(SqlType::Integer(_))) => false,
+                _ => true,
+            }
+        }) || candidates.iter().any(|candidate| candidate.parameters.iter().any(|formal| !supported(formal.ty))) {
+            return Err(CompileError::Unsupported);
+        }
+        let mut matches = candidates.into_iter().filter(|candidate| {
+            let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
+                return false;
+            };
+            association.into_iter().zip(&candidate.parameters).all(|(actual, formal)| {
+                actual.is_none_or(|index| actual_types(index).is_some_and(|source| {
+                    Self::check_input_type(Some(formal.ty), source).is_ok()
+                }))
+            })
+        });
+        let candidate = matches.next().ok_or(CompileError::Unsupported)?;
+        if matches.next().is_some() {
+            return Err(CompileError::Unsupported);
+        }
+        Ok(candidate)
+    }
+
     fn bind_call(&mut self, statement: &'a Node, arguments: &[CallArgument<'a>]) -> Result<(), CompileError> {
         let lookup = (self.options.procedure_lookup)(statement);
         if matches!(lookup, ProcedureLookup::Unsupported) {
@@ -3994,6 +4036,16 @@ impl<'a> Binder<'a> {
             }
         })
             .collect::<Result<Vec<_>, _>>()?;
+        let lookup = match lookup {
+            ProcedureLookup::Overloads(candidates) => {
+                let selected = Self::select_package_overload(candidates, arguments, |index| {
+                    let (ty, package_variable) = actuals[index];
+                    if package_variable.is_none() { ty } else { None }
+                })?;
+                ProcedureLookup::Found { procedure: selected.target, parameters: selected.parameters }
+            }
+            lookup => lookup,
+        };
         let mut inputs = Vec::new();
         let mut bindings = Vec::new();
         let mut destinations = Vec::new();
@@ -4002,7 +4054,7 @@ impl<'a> Binder<'a> {
         let mut expression_bindings = Vec::new();
         let mut ordered = false;
         let call = match lookup {
-            ProcedureLookup::Unsupported => unreachable!(),
+            ProcedureLookup::Unsupported | ProcedureLookup::Overloads(_) => unreachable!(),
             ProcedureLookup::Missing => ProcedureCall::Missing,
             ProcedureLookup::Found { procedure, parameters } => {
                 let package_call = package_scope.is_some() || !matches!(procedure, ProcedureTarget::Standalone { .. });
@@ -4020,12 +4072,28 @@ impl<'a> Binder<'a> {
                         return Err(CompileError::PositionalAfterNamed { offset: statement.span().start });
                     }
                     CallAssociation::Matched(association) => {
+                        if association.iter().any(Option::is_none)
+                            && arguments.iter().zip(&actuals).any(|(argument, (_, package_variable))| {
+                                package_variable.is_some() || !matches!(argument.operand, CallOperand::Scalar(
+                                    Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..)
+                                ))
+                            })
+                        {
+                            // Host expressions carry a default marker that native scalar arguments do not.
+                            return Err(CompileError::Unsupported);
+                        }
                         let mut output_arguments = Vec::new();
                         let mut variable_arguments = Vec::new();
                         let mut expression_arguments = Vec::new();
                         let mut package_arguments = Vec::new();
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in association.into_iter().zip(parameters).enumerate() {
+                            let Some(actual) = actual else {
+                                // Existing nested CALL lowering passes the mock default expression as integer zero.
+                                inputs.push(SIGNED_BIGINT);
+                                bindings.push(self.emit_expression(Expr::Constant(Value::Signed(0))));
+                                continue;
+                            };
                             let (actual_type, package_variable) = actuals[actual];
                             if package_call {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };

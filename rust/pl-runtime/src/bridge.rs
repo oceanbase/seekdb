@@ -39,7 +39,7 @@ mod ffi {
         type ObTimeZoneInfo;
         #[namespace = "oceanbase::pl"]
         type NativeSqlPrepareContext;
-        fn lookup_procedure(context: &NativeSqlPrepareContext, call: &SyntaxNode) -> ProcedureSignature;
+        fn lookup_procedure(context: &NativeSqlPrepareContext, call: &SyntaxNode) -> ProcedureSignatures;
         fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
         fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
         fn system_variable_exists(name: &[u8]) -> bool;
@@ -189,6 +189,7 @@ mod ffi {
         name: Vec<u8>,
         mode: ProcedureMode,
         ty: RoutineType,
+        defaulted: bool,
     }
 
     enum CallTarget {
@@ -197,8 +198,12 @@ mod ffi {
         CatalogPackage,
     }
 
-    struct ProcedureSignature {
+    struct ProcedureSignatures {
         state: CallState,
+        candidates: Vec<ProcedureSignature>,
+    }
+
+    struct ProcedureSignature {
         id: u64,
         version: i64,
         package_id: u64,
@@ -1301,7 +1306,7 @@ fn compile_body(
     use crate::compiler::{
         compile_anonymous, compile_routine, compile_trigger, CommandKind, CompileError, CompileOptions,
         FirstUseError, Parameter, TriggerField,
-        ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureTarget,
+        ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureSignature, ProcedureTarget,
     };
     use ffi::BodyStatus;
     use sql_decimal::DeclarationError;
@@ -1341,40 +1346,45 @@ fn compile_body(
         return result;
     };
     let procedure_lookup = |node: &sql_parser::Node| {
-        let signature = ffi::lookup_procedure(context, node);
-        if signature.state == ffi::CallState::Missing {
+        let signatures = ffi::lookup_procedure(context, node);
+        if signatures.state == ffi::CallState::Missing {
             return ProcedureLookup::Missing;
         }
-        if signature.state != ffi::CallState::Resolved {
+        if signatures.state != ffi::CallState::Resolved {
             return ProcedureLookup::Unsupported;
         }
-        let parameters = signature.parameters.into_iter().map(|parameter| {
-            let mode = match parameter.mode {
-                ffi::ProcedureMode::In => ProcedureMode::In,
-                ffi::ProcedureMode::Out => ProcedureMode::Out,
-                ffi::ProcedureMode::InOut => ProcedureMode::InOut,
+        let candidates = signatures.candidates.into_iter().map(|signature| {
+            let parameters = signature.parameters.into_iter().map(|parameter| {
+                let mode = match parameter.mode {
+                    ffi::ProcedureMode::In => ProcedureMode::In,
+                    ffi::ProcedureMode::Out => ProcedureMode::Out,
+                    ffi::ProcedureMode::InOut => ProcedureMode::InOut,
+                    _ => return None,
+                };
+                Some(ProcedureParameter {
+                    name: parameter.name,
+                    mode,
+                    ty: decode_routine_type(&parameter.ty, calendar_dates)?,
+                    defaulted: parameter.defaulted,
+                })
+            }).collect::<Option<Vec<_>>>()?;
+            let target = match signature.target {
+                ffi::CallTarget::Standalone => ProcedureTarget::Standalone { id: signature.id, version: signature.version },
+                ffi::CallTarget::CurrentPackage => ProcedureTarget::PackageMember { slot: signature.id },
+                ffi::CallTarget::CatalogPackage => ProcedureTarget::CatalogPackageMember {
+                    package: signature.package_id, slot: signature.id, version: signature.version,
+                },
                 _ => return None,
             };
-            Some(ProcedureParameter {
-                name: parameter.name,
-                mode,
-                ty: decode_routine_type(&parameter.ty, calendar_dates)?,
-            })
+            Some(ProcedureSignature { target, parameters })
         }).collect::<Option<Vec<_>>>();
-        let procedure = match signature.target {
-            ffi::CallTarget::Standalone => ProcedureTarget::Standalone { id: signature.id, version: signature.version },
-            ffi::CallTarget::CurrentPackage => ProcedureTarget::PackageMember { slot: signature.id },
-            ffi::CallTarget::CatalogPackage => ProcedureTarget::CatalogPackageMember {
-                package: signature.package_id, slot: signature.id, version: signature.version,
-            },
-            _ => return ProcedureLookup::Unsupported,
-        };
-        match parameters {
-            Some(parameters) => ProcedureLookup::Found {
-                procedure,
-                parameters,
-            },
-            None => ProcedureLookup::Unsupported,
+        match candidates {
+            Some(mut candidates) if candidates.len() == 1 => {
+                let signature = candidates.pop().expect("single procedure candidate");
+                ProcedureLookup::Found { procedure: signature.target, parameters: signature.parameters }
+            }
+            Some(candidates) if !candidates.is_empty() => ProcedureLookup::Overloads(candidates),
+            _ => ProcedureLookup::Unsupported,
         }
     };
     let anonymous = options.anonymous;
