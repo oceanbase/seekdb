@@ -452,19 +452,39 @@ fn has_sql_qualifier(scopes: &[QueryScope<'_>], mut visible: Option<VisibleQuery
 
 /// Find uses that need access to a procedural record beyond forwarding it whole.
 pub fn routine_needs_record_access(root: &Node, identifier: &[u8]) -> bool {
-    use crate::query::{cte_query, name_parts, query_qualifier_names, table_alias, table_has_alias, table_lateral, table_source};
+    use crate::bridge::ffi::InsertSource;
+    use crate::query::{
+        cte_query, insert_on_duplicate, insert_query, insert_source, insert_target, name_parts,
+        query_qualifier_names, relation_name, table_alias, table_has_alias, table_lateral, table_source,
+    };
     let mut scopes = Vec::new();
     let mut pending = vec![(root, None)];
-    while let Some((node, scope)) = pending.pop() {
-        let scope = if matches!(node.kind, Kind::Select | Kind::Update | Kind::Delete) {
-            let index = scopes.len();
-            let qualifiers = query_qualifier_names(node);
-            let qualifier_count = qualifiers.len();
-            scopes.push(QueryScope { qualifiers, enclosing: scope });
-            Some(VisibleQueryScope { index, qualifier_count })
-        } else {
-            scope
+    while let Some((node, enclosing)) = pending.pop() {
+        let qualifiers = match node.kind {
+            Kind::Select | Kind::Update | Kind::Delete => Some(query_qualifier_names(node)),
+            Kind::Insert if !insert_on_duplicate(node).is_empty() => {
+                let mut names = vec![relation_name(table_source(insert_target(node)))];
+                if matches!(insert_source(node), InsertSource::Query | InsertSource::AliasedRows) {
+                    names.extend(query_qualifier_names(insert_query(node)));
+                }
+                Some(names)
+            }
+            _ => None,
         };
+        let scope = qualifiers.map(|qualifiers| {
+            let index = scopes.len();
+            let qualifier_count = qualifiers.len();
+            scopes.push(QueryScope { qualifiers, enclosing });
+            VisibleQueryScope { index, qualifier_count }
+        }).or(enclosing);
+        if node.kind == Kind::Insert {
+            // Only the duplicate-key assignments see both the target and the source.
+            pending.extend(node.children.iter().map(|child| {
+                let child_scope = if child.kind == Kind::DuplicateKeyAssignments { scope } else { enclosing };
+                (child, child_scope)
+            }));
+            continue;
+        }
         if node.kind == Kind::CommonTable {
             let enclosing = scope.and_then(|visible| scopes[visible.index].enclosing);
             pending.push((cte_query(node), enclosing));
