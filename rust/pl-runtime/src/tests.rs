@@ -893,7 +893,8 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
             if sql.starts_with(b"REPEAT(") {
                 Some(SqlArgumentType::HostOnly)
             } else {
-                matches!(sql, b"sql_adjust(?)" | b"`other_db`.`sql_adjust`(?)")
+                matches!(sql, b"sql_adjust(?)" | b"`other_db`.`sql_adjust`(?)"
+                    | b"sql_adjust(?)+other_db.sql_adjust(?)")
                     .then_some(SqlArgumentType::Scalar(ty))
             }
         },
@@ -903,12 +904,13 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
         Parameter { name: b"delta", ty, output: false },
         Parameter { name: b"answer", ty, output: true },
     ];
-    for (source, query) in [
-        ("CALL fill(answer=>answer,value_in=>@value+delta)", false),
-        ("CALL fill((SELECT delta),answer)", true),
-        ("CALL fill(REPEAT(@value,delta),answer)", false),
-        ("CALL fill(sql_adjust(delta),answer)", false),
-        ("CALL fill(`other_db`.`sql_adjust`(delta),answer)", false),
+    for (source, query, input_count) in [
+        ("CALL fill(answer=>answer,value_in=>@value+delta)", false, 1),
+        ("CALL fill((SELECT delta),answer)", true, 1),
+        ("CALL fill(REPEAT(@value,delta),answer)", false, 1),
+        ("CALL fill(sql_adjust(delta),answer)", false, 1),
+        ("CALL fill(`other_db`.`sql_adjust`(delta),answer)", false, 1),
+        ("CALL fill(sql_adjust(delta)+other_db.sql_adjust(delta),answer)", false, 2),
     ] {
         let bytes = source.as_bytes();
         let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
@@ -920,7 +922,7 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
         };
         assert_eq!(host_defaults, &[2]);
         assert!(matches!(expression_arguments.as_slice(), [input]
-            if input.index == 0 && input.is_query == query && input.input_count == 1));
+            if input.index == 0 && input.is_query == query && input.input_count == input_count));
     }
 }
 

@@ -1794,13 +1794,14 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
 }
 
 static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaChecker &checker,
-                                    ObQualifiedName &name, ObRawExpr *&expression)
+                                    ObIArray<ObQualifiedName> &names, const ObIArray<ObRawExpr *> &bound,
+                                    ObRawExpr *&expression)
 {
   using namespace share::schema;
   int ret = OB_SUCCESS;
+  auto &name = names.at(bound.count());
   const auto parts = name.access_idents_.count();
-  OV (name.ref_expr_ == expression && (parts == 1 || parts == 2)
-      && name.access_idents_.at(parts - 1).is_pl_udf(), OB_NOT_SUPPORTED);
+  OV ((parts == 1 || parts == 2) && name.access_idents_.at(parts - 1).is_pl_udf(), OB_NOT_SUPPORTED);
   if (OB_SUCC(ret)) {
     auto &udf = name.access_idents_.at(parts - 1).udf_info_;
     const auto &caller_db = context.ast_.get_db_name();
@@ -1846,6 +1847,11 @@ static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaCh
     params.schema_checker_ = &checker;
     params.expr_factory_ = &context.ast_.get_expr_factory();
     params.sql_proxy_ = sql_proxy;
+    // The SQL resolver reports child references before their parents.
+    expression = udf.ref_expr_;
+    for (int64_t i = 0; OB_SUCC(ret) && i < bound.count(); ++i) {
+      OZ (ObRawExprUtils::replace_ref_column(expression, names.at(i).ref_expr_, bound.at(i)));
+    }
     OZ (ObRawExprUtils::resolve_udf_common_info(function_db, udf.udf_package_, routine->get_routine_id(),
         OB_INVALID_ID, ObSEArray<int64_t, 1>{}, routine->get_schema_version(), OB_INVALID_VERSION,
         routine->is_deterministic(), false, false, routine->get_type_id(), udf));
@@ -1854,7 +1860,6 @@ static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaCh
     OZ (ObRawExprUtils::resolve_udf_param_exprs(params, routine, udf, enum_set));
     OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
         ObSchemaObjVersion(routine->get_routine_id(), routine->get_schema_version(), DEPENDENCY_FUNCTION)));
-    OX (expression = udf.ref_expr_);
   }
   return ret;
 }
@@ -1896,9 +1901,13 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
       variables, aggregates, windows, subqueries, functions, operators, false));
   CK (OB_NOT_NULL(expression));
   CK (aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
-  if (OB_SUCC(ret) && !columns.empty()) {
-    OV (allow_stored_function && columns.count() == 1, OB_NOT_SUPPORTED);
-    OZ (bind_standalone_function(context, checker, columns.at(0), expression));
+  OV (allow_stored_function || columns.empty(), OB_NOT_SUPPORTED);
+  ObSEArray<ObRawExpr *, 2> bound;
+  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+    ObRawExpr *function = nullptr;
+    OZ (bind_standalone_function(context, checker, columns, bound, function));
+    OZ (ObRawExprUtils::replace_ref_column(expression, columns.at(i).ref_expr_, function));
+    OZ (bound.push_back(function));
   }
   OZ (ObRawExprUtils::resolve_op_exprs_for_comparison_implicit_cast(factory, &context.session_, operators));
   OZ (ObRawExprUtils::set_call_in_pl(expression));

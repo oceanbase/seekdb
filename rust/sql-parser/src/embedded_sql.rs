@@ -185,21 +185,12 @@ impl<'a> PlSqlExpression<'a> {
 
     /// Function expressions that need validation in the SQL host before CALL binding.
     pub fn call_function(expression: &'a Node) -> Option<Self> {
-        let root = expression.unparenthesized();
-        let mut has_candidate = false;
-        pl_scalar_syntax(expression, |node, name| {
-            if !crate::expression::call_qualifiers(node).is_empty() {
-                let candidate = std::ptr::eq(node, root);
-                has_candidate |= candidate;
-                return candidate;
-            }
-            let supported = ["sin", "cos", "pow", "power", "replace", "repeat"]
-                .iter().any(|function| name.eq_ignore_ascii_case(function));
-            let candidate = supported || std::ptr::eq(node, root);
-            has_candidate |= candidate;
-            candidate || is_scalar_call_function(name)
+        let mut has_function = false;
+        pl_scalar_syntax(expression, |_, _| {
+            has_function = true;
+            true
         })?;
-        has_candidate.then_some(Self { expression, is_query: false })
+        has_function.then_some(Self { expression, is_query: false })
     }
 
     pub fn expression(&self) -> &'a Node {
