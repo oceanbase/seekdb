@@ -213,6 +213,54 @@ IndexNameCatalogFact read_catalog_index_name(const IndexCatalogNames &names,
   return names.lookup(syntax_text(candidate));
 }
 
+struct IndexMetadataWriter
+{
+  rootserver::ObDDLService &service;
+  rootserver::ObDDLOperator &ddl_operator;
+  rootserver::ObDDLSQLTransaction &trans;
+  schema::ObSchemaGetterGuard &schema_guard;
+  const schema::ObTableSchema &table;
+  const ObIndexArg &argument;
+};
+
+int32_t apply_index_metadata_step(IndexMetadataWriter &writer, IndexMetadataStep step) noexcept
+{
+  const auto table_id = writer.table.get_table_id();
+  const auto database_id = writer.table.get_database_id();
+  switch (step) {
+    case IndexMetadataStep::BeforeRename:
+      DEBUG_SYNC(BEFORE_RENAME_INDEX);
+      return OB_SUCCESS;
+    case IndexMetadataStep::CheckRebuild: {
+      const auto &rename = static_cast<const ObRenameIndexArg &>(writer.argument);
+      return ObVectorIndexUtil::check_rename_rebuild_confilt(writer.schema_guard, writer.trans,
+          writer.service, writer.table, rename.origin_index_name_);
+    }
+    case IndexMetadataStep::Write:
+      switch (writer.argument.index_action_type_) {
+        case ObIndexArg::ALTER_INDEX:
+          return writer.ddl_operator.alter_table_alter_index(table_id, database_id,
+              static_cast<const ObAlterIndexArg &>(writer.argument), writer.trans);
+        case ObIndexArg::ALTER_INDEX_PARALLEL:
+          return writer.ddl_operator.alter_index_table_parallel(table_id, database_id,
+              static_cast<const ObAlterIndexParallelArg &>(writer.argument), writer.trans);
+        case ObIndexArg::RENAME_INDEX: {
+          int ret = OB_SUCCESS;
+          SMART_VAR(schema::ObTableSchema, new_index_schema) {
+            ret = writer.ddl_operator.alter_table_rename_index(table_id, database_id,
+                static_cast<const ObRenameIndexArg &>(writer.argument),
+                nullptr, false, writer.trans, new_index_schema);
+          }
+          return ret;
+        }
+        default:
+          return OB_ERR_UNEXPECTED;
+      }
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
 struct PrimaryKeyExecutionCatalog
 {
   const schema::ObTableSchema &original;
@@ -6359,6 +6407,37 @@ static ObIndexType global_index_local_storage_type(ObIndexType type)
   }
 }
 
+static int change_index_metadata(sql::command::IndexMetadataWriter &writer,
+                                 const sql::command::IndexCatalogNames &catalog,
+                                 sql::command::IndexNameHistory &history)
+{
+  using Kind = sql::command::IndexMetadataKind;
+  Kind kind = Kind::Visibility;
+  ObString source;
+  ObString target;
+  switch (writer.argument.index_action_type_) {
+    case ObIndexArg::ALTER_INDEX:
+      source = target = static_cast<const ObAlterIndexArg &>(writer.argument).index_name_;
+      break;
+    case ObIndexArg::ALTER_INDEX_PARALLEL:
+      kind = Kind::Parallelism;
+      source = target = static_cast<const ObAlterIndexParallelArg &>(writer.argument).index_name_;
+      break;
+    case ObIndexArg::RENAME_INDEX: {
+      kind = Kind::Rename;
+      const auto &rename = static_cast<const ObRenameIndexArg &>(writer.argument);
+      source = rename.origin_index_name_;
+      target = rename.new_index_name_;
+      break;
+    }
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+  const sql::command::IndexMetadataRequest request{kind, sql::sql_bytes(source), sql::sql_bytes(target)};
+  return report_index_name_conflict(sql::command::change_index_metadata(catalog, history, writer, request),
+      source, target, writer.table.get_table_name_str());
+}
+
 int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
                                     const ObTableSchema &origin_table_schema,
                                     ObTableSchema &new_table_schema,
@@ -6474,22 +6553,12 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
             }
           }
         }
-      } else if (index_arg->index_action_type_ == ObIndexArg::ALTER_INDEX) {
-        ObAlterIndexArg *alter_index_arg = static_cast<ObAlterIndexArg *>(index_arg);
-        const ObString &index_name = alter_index_arg->index_name_;
-        const auto name = sql::sql_bytes(index_name);
-        ret = report_index_name_conflict(sql::command::check_index_visibility_name(catalog, *history, name),
-            index_name, index_name, table_name);
-        if (OB_FAIL(ret)) {
-        } else if (OB_FAIL(ddl_operator.alter_table_alter_index(
-                      origin_table_schema.get_table_id(),
-                      origin_table_schema.get_database_id(),
-                      *alter_index_arg,
-                      trans))) {
-        } else {
-          ret = report_index_name_conflict(sql::command::record_index_visibility_name(*history, name),
-              index_name, index_name, table_name);
-        }
+      } else if (index_arg->index_action_type_ == ObIndexArg::ALTER_INDEX
+                 || index_arg->index_action_type_ == ObIndexArg::ALTER_INDEX_PARALLEL
+                 || index_arg->index_action_type_ == ObIndexArg::RENAME_INDEX) {
+        sql::command::IndexMetadataWriter writer{
+            *this, ddl_operator, trans, schema_guard, origin_table_schema, *index_arg};
+        ret = change_index_metadata(writer, catalog, *history);
       } else if (ObIndexArg::DROP_FOREIGN_KEY == index_arg->index_action_type_) {
         ObDropForeignKeyArg *drop_foreign_key_arg = static_cast<ObDropForeignKeyArg *>(index_arg);
         const ObForeignKeyInfo *parent_table_mock_foreign_key_info = NULL;
@@ -6498,59 +6567,6 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
         } else if (NULL != parent_table_mock_foreign_key_info) {
           if (OB_FAIL(drop_parent_table_mock_foreign_key_infos_array.push_back(parent_table_mock_foreign_key_info))) {
           }
-        }
-      } else if (ObIndexArg::ALTER_INDEX_PARALLEL == index_arg->index_action_type_) {
-        ObAlterIndexParallelArg *alter_index_parallel_arg =
-          static_cast<ObAlterIndexParallelArg *>(index_arg);
-        bool is_exist = false;
-        if (OB_FAIL(check_index_table_exist(origin_table_schema.get_database_id(),
-                                    origin_table_schema.get_table_id(),
-                                    alter_index_parallel_arg->index_name_,
-                                    schema_guard,
-                                    is_exist))) {
-
-        } else if (!is_exist) {
-          ret = OB_ERR_KEY_DOES_NOT_EXISTS;
-          const ObString &index_name = alter_index_parallel_arg->index_name_;
-          const ObString &data_table_name = origin_table_schema.get_table_name_str();
-          LOG_USER_ERROR(OB_ERR_KEY_DOES_NOT_EXISTS, index_name.length(), index_name.ptr(),
-                         data_table_name.length(), data_table_name.ptr());
-        } else if (OB_FAIL(ddl_operator.alter_index_table_parallel(
-                   origin_table_schema.get_table_id(),
-                   origin_table_schema.get_database_id(),
-                   *alter_index_parallel_arg,
-                   trans))) {
-        }
-      } else if (ObIndexArg::RENAME_INDEX == index_arg->index_action_type_) {
-        ObRenameIndexArg *rename_index_arg = static_cast<ObRenameIndexArg *>(index_arg);
-        const ObString &ori_index_name = rename_index_arg->origin_index_name_;
-        const ObString &new_index_name = rename_index_arg->new_index_name_;
-        const auto source = sql::sql_bytes(ori_index_name);
-        const auto target = sql::sql_bytes(new_index_name);
-
-        DEBUG_SYNC(BEFORE_RENAME_INDEX);
-
-        if (OB_FAIL(report_index_name_conflict(
-            sql::command::check_index_rename_names(catalog, *history, source, target),
-            ori_index_name, new_index_name, table_name))) {
-        } else if (OB_FAIL(ObVectorIndexUtil::check_rename_rebuild_confilt(schema_guard, trans, *this, origin_table_schema, ori_index_name))) {
-        } else {
-          SMART_VAR(ObTableSchema, new_index_schema) {
-            if (OB_FAIL(ddl_operator.alter_table_rename_index(
-                        origin_table_schema.get_table_id(),
-                        origin_table_schema.get_database_id(),
-                        *rename_index_arg,
-                        nullptr /* new_index_status */,
-                        false, /* is_in_deleting */
-                        trans,
-                        new_index_schema))) {
-            }
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          ret = report_index_name_conflict(sql::command::record_index_rename_names(*history, source, target),
-              ori_index_name, new_index_name, table_name);
         }
       } else {
         ret = OB_ERR_UNEXPECTED;

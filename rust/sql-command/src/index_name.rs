@@ -180,6 +180,25 @@ pub(crate) struct IndexNameHistory {
     equal: NameEqual,
 }
 
+pub(crate) enum MetadataChange<'a> {
+    Visibility(&'a [u8]),
+    Parallelism(&'a [u8]),
+    Rename { source: &'a [u8], target: &'a [u8] },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MetadataStep {
+    BeforeRename,
+    CheckRebuild,
+    Write,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MetadataError<E> {
+    Service(E),
+    Name(Conflict),
+}
+
 impl IndexNameHistory {
     pub(crate) fn new(limit: usize, hash: NameHash, equal: NameEqual) -> Self {
         Self {
@@ -312,6 +331,40 @@ impl IndexNameHistory {
             .map_err(|_| Conflict::MissingOrigin)?;
         self.record(NameRole::RenamedTo, target)
     }
+
+    pub(crate) fn change_metadata<E>(
+        &mut self,
+        change: MetadataChange<'_>,
+        mut present: impl FnMut(&[u8]) -> Result<bool, E>,
+        mut apply: impl FnMut(MetadataStep) -> Result<(), E>,
+    ) -> Result<(), MetadataError<E>> {
+        use MetadataError::{Name, Service};
+        match change {
+            MetadataChange::Visibility(name) => {
+                self.check_visibility(name, present(name).map_err(Service)?)
+                    .map_err(Name)?;
+                apply(MetadataStep::Write).map_err(Service)?;
+                self.record_visibility(name).map_err(Name)
+            }
+            MetadataChange::Parallelism(name) => {
+                if !present(name).map_err(Service)? {
+                    return Err(Name(Conflict::MissingOrigin));
+                }
+                apply(MetadataStep::Write).map_err(Service)
+            }
+            MetadataChange::Rename { source, target } => {
+                apply(MetadataStep::BeforeRename).map_err(Service)?;
+                self.check_rename(source, target, present)
+                    .map_err(|error| match error {
+                        ChangeError::Conflict(conflict) => Name(conflict),
+                        ChangeError::Lookup(code) => Service(code),
+                    })?;
+                apply(MetadataStep::CheckRebuild).map_err(Service)?;
+                apply(MetadataStep::Write).map_err(Service)?;
+                self.record_rename(source, target).map_err(Name)
+            }
+        }
+    }
 }
 
 pub(crate) fn first_duplicate<'a>(
@@ -336,6 +389,84 @@ mod tests {
 
     fn history() -> IndexNameHistory {
         IndexNameHistory::new(8, |_| 0, <[u8]>::eq_ignore_ascii_case)
+    }
+
+    #[test]
+    fn rename_stops_at_rebuild_and_records_only_a_successful_write() {
+        use MetadataStep::{BeforeRename, CheckRebuild, Write};
+        let change = || MetadataChange::Rename {
+            source: b"old",
+            target: b"new",
+        };
+        let present = |name: &[u8]| Ok::<_, i32>(name == b"old");
+        let mut history = history();
+        for (failed, expected) in [
+            (CheckRebuild, &[BeforeRename, CheckRebuild][..]),
+            (Write, &[BeforeRename, CheckRebuild, Write][..]),
+        ] {
+            let mut steps = Vec::new();
+            let result = history.change_metadata(change(), present, |step| {
+                steps.push(step);
+                if step == failed {
+                    Err(17)
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result, Err(MetadataError::Service(17)));
+            assert_eq!(steps, expected);
+            assert_eq!(history.check_add(b"new", false), Ok(()));
+        }
+        let mut steps = Vec::new();
+        assert_eq!(
+            history.change_metadata(change(), present, |step| {
+                steps.push(step);
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(steps, [BeforeRename, CheckRebuild, Write]);
+        assert_eq!(
+            history.check_add(b"new", false),
+            Err(Conflict::DuplicateTarget)
+        );
+    }
+
+    #[test]
+    fn duplicate_visibility_retains_the_write_before_the_history_error() {
+        let mut history = history();
+        history.record_visibility(b"idx").unwrap();
+        let mut steps = Vec::new();
+        let result = history.change_metadata(
+            MetadataChange::Visibility(b"IDX"),
+            |_| Ok::<_, ()>(true),
+            |step| {
+                steps.push(step);
+                Ok(())
+            },
+        );
+        assert_eq!(
+            result,
+            Err(MetadataError::Name(Conflict::RepeatedVisibility))
+        );
+        assert_eq!(steps, [MetadataStep::Write]);
+    }
+
+    #[test]
+    fn parallelism_checks_only_the_catalog() {
+        let mut history = history();
+        history.prepare_drop(b"idx").unwrap();
+        let mut steps = Vec::new();
+        let result = history.change_metadata(
+            MetadataChange::Parallelism(b"IDX"),
+            |_| Ok::<_, ()>(true),
+            |step| {
+                steps.push(step);
+                Ok(())
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(steps, [MetadataStep::Write]);
     }
 
     #[test]

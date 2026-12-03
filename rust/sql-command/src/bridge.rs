@@ -3013,6 +3013,24 @@ mod ffi {
         status: IndexNameConflict,
     }
 
+    enum IndexMetadataKind {
+        Visibility,
+        Parallelism,
+        Rename,
+    }
+
+    struct IndexMetadataRequest<'a> {
+        kind: IndexMetadataKind,
+        source: &'a [u8],
+        target: &'a [u8],
+    }
+
+    enum IndexMetadataStep {
+        BeforeRename,
+        CheckRebuild,
+        Write,
+    }
+
     struct CreationIndex<'a> {
         declared: bool,
         columns: Vec<IndexColumnInput<'a>>,
@@ -4956,6 +4974,8 @@ mod ffi {
         fn resolver_index_name_exists(names: &IndexResolverNames, candidate: &[u8]) -> bool;
         type IndexCatalogNames;
         fn read_catalog_index_name(names: &IndexCatalogNames, candidate: &[u8]) -> IndexNameCatalogFact;
+        type IndexMetadataWriter;
+        fn apply_index_metadata_step(writer: Pin<&mut IndexMetadataWriter>, step: IndexMetadataStep) -> i32;
         fn lower_index_columns_and_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             columns: &[IndexColumnInput<'_>],
@@ -6270,17 +6290,11 @@ mod ffi {
             names: &IndexCatalogNames, history: &IndexNameHistory, name: &[u8],
         ) -> IndexAlterNameResult;
         fn prepare_index_drop_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
-        fn check_index_visibility_name(
-            names: &IndexCatalogNames, history: &IndexNameHistory, name: &[u8],
-        ) -> IndexAlterNameResult;
-        fn check_index_rename_names(
-            names: &IndexCatalogNames, history: &IndexNameHistory, source: &[u8], target: &[u8],
+        fn change_index_metadata(
+            names: &IndexCatalogNames, history: &mut IndexNameHistory, writer: Pin<&mut IndexMetadataWriter>,
+            request: &IndexMetadataRequest<'_>,
         ) -> IndexAlterNameResult;
         fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
-        fn record_index_visibility_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
-        fn record_index_rename_names(
-            history: &mut IndexNameHistory, source: &[u8], target: &[u8],
-        ) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
             length: i32, column_length: i32, string_class: bool, text_class: bool, generated: bool,
@@ -8955,7 +8969,7 @@ fn index_alter_name_result(result: Result<(), crate::index_name::Conflict>) -> f
     ffi::IndexAlterNameResult { code: 0, status }
 }
 
-fn index_alter_lookup_error(code: i32) -> ffi::IndexAlterNameResult {
+fn index_alter_service_error(code: i32) -> ffi::IndexAlterNameResult {
     ffi::IndexAlterNameResult { code, status: ffi::IndexNameConflict::Ok }
 }
 
@@ -8964,7 +8978,7 @@ fn check_index_add_name(
 ) -> ffi::IndexAlterNameResult {
     match catalog_index_present(names, name) {
         Ok(present) => index_alter_name_result(history.check_add(name, present)),
-        Err(code) => index_alter_lookup_error(code),
+        Err(code) => index_alter_service_error(code),
     }
 }
 
@@ -8972,38 +8986,37 @@ fn prepare_index_drop_name(history: &mut IndexNameHistory, name: &[u8]) -> ffi::
     index_alter_name_result(history.prepare_drop(name))
 }
 
-fn check_index_visibility_name(
-    names: &ffi::IndexCatalogNames, history: &IndexNameHistory, name: &[u8],
+fn change_index_metadata(
+    names: &ffi::IndexCatalogNames,
+    history: &mut IndexNameHistory,
+    mut writer: Pin<&mut ffi::IndexMetadataWriter>,
+    request: &ffi::IndexMetadataRequest<'_>,
 ) -> ffi::IndexAlterNameResult {
-    match catalog_index_present(names, name) {
-        Ok(present) => index_alter_name_result(history.check_visibility(name, present)),
-        Err(code) => index_alter_lookup_error(code),
-    }
-}
-
-fn check_index_rename_names(
-    names: &ffi::IndexCatalogNames, history: &IndexNameHistory, source: &[u8], target: &[u8],
-) -> ffi::IndexAlterNameResult {
-    use crate::index_name::ChangeError;
-    match history.check_rename(source, target, |name| catalog_index_present(names, name)) {
+    use crate::index_name::{MetadataChange, MetadataError, MetadataStep};
+    use ffi::{IndexMetadataKind as Kind, IndexMetadataStep as Step};
+    let change = match request.kind {
+        Kind::Visibility => MetadataChange::Visibility(request.source),
+        Kind::Parallelism => MetadataChange::Parallelism(request.source),
+        Kind::Rename => MetadataChange::Rename { source: request.source, target: request.target },
+        _ => return index_alter_service_error(ERR_UNEXPECTED),
+    };
+    let result = history.change_metadata(change, |name| catalog_index_present(names, name), |step| {
+        let step = match step {
+            MetadataStep::BeforeRename => Step::BeforeRename,
+            MetadataStep::CheckRebuild => Step::CheckRebuild,
+            MetadataStep::Write => Step::Write,
+        };
+        service_result(ffi::apply_index_metadata_step(writer.as_mut(), step))
+    });
+    match result {
         Ok(()) => index_alter_name_result(Ok(())),
-        Err(ChangeError::Conflict(error)) => index_alter_name_result(Err(error)),
-        Err(ChangeError::Lookup(code)) => index_alter_lookup_error(code),
+        Err(MetadataError::Name(conflict)) => index_alter_name_result(Err(conflict)),
+        Err(MetadataError::Service(code)) => index_alter_service_error(code),
     }
 }
 
 fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> ffi::IndexAlterNameResult {
     index_alter_name_result(history.record_add(name))
-}
-
-fn record_index_visibility_name(history: &mut IndexNameHistory, name: &[u8]) -> ffi::IndexAlterNameResult {
-    index_alter_name_result(history.record_visibility(name))
-}
-
-fn record_index_rename_names(
-    history: &mut IndexNameHistory, source: &[u8], target: &[u8],
-) -> ffi::IndexAlterNameResult {
-    index_alter_name_result(history.record_rename(source, target))
 }
 
 fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {
