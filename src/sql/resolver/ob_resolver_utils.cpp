@@ -2437,7 +2437,7 @@ int ObResolverUtils::check_column_valid_for_partition(const ObRawExpr &part_expr
 // Used for hash partition validity checks: multi-key support, data type
 // restrictions, and character set restrictions for char/varchar.
 
-int ObResolverUtils::check_expr_valid_for_partition(ObRawExpr &expr,
+static int validate_partition_key_expression(ObRawExpr &expr,
                                                     ObSQLSessionInfo &session_info,
                                                     const ObPartitionFuncType part_type,
                                                     const ObTableSchema &tbl_schema)
@@ -2479,7 +2479,7 @@ int ObResolverUtils::check_expr_valid_for_partition(ObRawExpr &expr,
         OZ (ObResolverUtils::check_column_valid_for_partition(
           *param_expr, part_type, tbl_schema));
       }
-    } else if (OB_FAIL(check_column_valid_for_partition(*part_expr, part_type, tbl_schema))) {
+    } else if (OB_FAIL(ObResolverUtils::check_column_valid_for_partition(*part_expr, part_type, tbl_schema))) {
     } else if (OB_FAIL(validate_partition_functions(*part_expr))) {
     }
 
@@ -2516,20 +2516,25 @@ PartitionScalarReferenceFacts read_partition_scalar_reference(const PartitionSca
   return {name.is_sys_func(), !name.tbl_name_.empty(), !name.col_name_.empty(), !name.access_idents_.empty()};
 }
 
-int32_t replace_partition_scalar_function(PartitionScalarBinder &binder, size_t slot) noexcept
+static int replace_partition_system_function(ObRawExpr *&expression, const ObQualifiedName &name,
+    ObIArray<std::pair<ObRawExpr *, ObRawExpr *>> &replacements)
 {
   int ret = OB_SUCCESS;
-  const auto &name = binder.references.at(slot);
   const auto &access = name.access_idents_.at(0);
   auto *function = access.sys_func_expr_;
-  for (int64_t i = 0; OB_SUCC(ret) && i < binder.replacements.count(); ++i) {
-    const auto &replacement = binder.replacements.at(i);
+  for (int64_t i = 0; OB_SUCC(ret) && i < replacements.count(); ++i) {
+    const auto &replacement = replacements.at(i);
     OZ(ObRawExprUtils::replace_ref_column(function, replacement.first, replacement.second));
   }
   OZ(access.check_param_num());
-  OZ(ObRawExprUtils::replace_ref_column(binder.expression, name.ref_expr_, function));
-  OZ(binder.replacements.push_back({name.ref_expr_, function}));
+  OZ(ObRawExprUtils::replace_ref_column(expression, name.ref_expr_, function));
+  OZ(replacements.push_back({name.ref_expr_, function}));
   return ret;
+}
+
+int32_t replace_partition_scalar_function(PartitionScalarBinder &binder, size_t slot) noexcept
+{
+  return replace_partition_system_function(binder.expression, binder.references.at(slot), binder.replacements);
 }
 
 int32_t formalize_partition_scalar(PartitionScalarBinder &binder) noexcept
@@ -2641,7 +2646,7 @@ int ObResolverUtils::bind_partition_scalar_expression(ObResolverParams &params,
     } else {
       command::PartitionScalarBinder binder{*params.session_info_, columns, part_func_expr,
           part_name, part_type, part_value_expr};
-      const command::PartitionScalarExpressionFacts facts{static_cast<size_t>(columns.count()),
+      const command::PartitionResolvedExpressionFacts facts{static_cast<size_t>(columns.count()),
           !sub_query_info.empty(), !udf_info.empty(), !inlist_infos.empty(), !match_exprs.empty()};
       ret = command::partition_scalar_error(command::bind_resolved_partition_scalar(binder, facts), columns);
     }
@@ -2649,86 +2654,126 @@ int ObResolverUtils::bind_partition_scalar_expression(ObResolverParams &params,
   return ret;
 }
 
-//for recursively process columns item in resolve_partition_expr
-//just wrap columns process logic in resolve_partition_expr
-int ObResolverUtils::resolve_columns_for_partition_expr(ObResolverParams &params,
-                                                        ObRawExpr *&expr,
-                                                        ObIArray<ObQualifiedName> &columns,
-                                                        const ObTableSchema &tbl_schema,
-                                                        ObPartitionFuncType part_func_type,
-                                                        int64_t partition_key_start,
-                                                        ObIArray<ObString> &partition_keys)
+namespace command
+{
+struct PartitionKeyReferenceBinder
+{
+  ObSQLSessionInfo &session;
+  const ObIArray<ObQualifiedName> &references;
+  const ObTableSchema &table;
+  ObPartitionFuncType method;
+  ObRawExpr *&expression;
+  ObIArray<ObString> &keys;
+  const int64_t key_start;
+  ObArray<ObColumnRefRawExpr *> bound_columns{};
+  ObArray<std::pair<ObRawExpr *, ObRawExpr *>> functions{};
+  const ObColumnSchemaV2 *column = nullptr;
+};
+
+PartitionKeyReferenceFacts read_partition_key_reference(const PartitionKeyReferenceBinder &binder, size_t slot) noexcept
+{
+  const auto &name = binder.references.at(slot);
+  return {name.is_sys_func(), name.is_pl_udf() || name.is_pl_var(),
+      !name.database_name_.empty() || !name.tbl_name_.empty(),
+      name.ref_expr_ != nullptr && name.ref_expr_->is_column_ref_expr()};
+}
+
+int32_t replace_partition_key_function(PartitionKeyReferenceBinder &binder, size_t slot) noexcept
+{
+  return replace_partition_system_function(binder.expression, binder.references.at(slot), binder.functions);
+}
+
+bool partition_key_column_matches(const PartitionKeyReferenceBinder &binder, size_t reference, size_t bound) noexcept
+{
+  return ObCharset::case_insensitive_equal(
+      binder.keys.at(binder.key_start + static_cast<int64_t>(bound)), binder.references.at(reference).col_name_);
+}
+
+bool lookup_partition_key_column(PartitionKeyReferenceBinder &binder, size_t slot) noexcept
+{
+  binder.column = binder.table.get_column_schema(binder.references.at(slot).col_name_);
+  return binder.column != nullptr && !binder.column->is_hidden();
+}
+
+int32_t write_partition_key_column(PartitionKeyReferenceBinder &binder, size_t slot) noexcept
 {
   int ret = OB_SUCCESS;
-  ObArray<std::pair<ObRawExpr*, ObRawExpr*>> real_sys_exprs;
-  ObArray<ObColumnRefRawExpr*> part_column_refs;
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); i++) {
-    const ObQualifiedName &q_name = columns.at(i);
-    ObRawExpr *real_ref_expr = NULL;
-    if (q_name.is_sys_func()) {
-      if (OB_SUCC(ret)) {
-        real_ref_expr = q_name.access_idents_.at(0).sys_func_expr_;
-        for (int64_t i = 0; OB_SUCC(ret) && i < real_sys_exprs.count(); ++i) {
-          OZ (ObRawExprUtils::replace_ref_column(real_ref_expr, real_sys_exprs.at(i).first, real_sys_exprs.at(i).second));
-        }
-
-        OZ (q_name.access_idents_.at(0).check_param_num());
-        OZ (ObRawExprUtils::replace_ref_column(expr, q_name.ref_expr_, real_ref_expr));
-        OZ (real_sys_exprs.push_back(std::pair<ObRawExpr*, ObRawExpr*>(q_name.ref_expr_, real_ref_expr)));
-      }
-    } else if (q_name.is_pl_udf() || q_name.is_pl_var()) {
-      ret = OB_NOT_SUPPORTED;
-    } else if (q_name.database_name_.length() > 0 || q_name.tbl_name_.length() > 0) {
-      ret = OB_ERR_BAD_FIELD_ERROR;
-      ObString scope_name = "partition function";
-      ObString col_name = concat_qualified_name(q_name.database_name_, q_name.tbl_name_, q_name.col_name_);
-      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, col_name.length(), col_name.ptr(), scope_name.length(), scope_name.ptr());
-    } else if (OB_ISNULL(q_name.ref_expr_) || OB_UNLIKELY(!q_name.ref_expr_->is_column_ref_expr())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      //check column name whether duplicated, if partition by key, duplicated column means error
-      //if partition by hash, add partition keys without duplicated name
-      const ObColumnSchemaV2 *col_schema = NULL;
-      bool is_duplicated = false;
-      int64_t j = partition_key_start;
-      ObColumnRefRawExpr *col_expr = q_name.ref_expr_;
-      for (j = partition_key_start; OB_SUCC(ret) && j < partition_keys.count(); ++j) {
-        common::ObString &temp_name = partition_keys.at(j);
-        if (ObCharset::case_insensitive_equal(temp_name, q_name.col_name_)) {
-          is_duplicated = true;
-          break;
-        }
-      }
-      if (!is_duplicated) {
-        if (NULL == (col_schema = tbl_schema.get_column_schema(q_name.col_name_)) || col_schema->is_hidden()) {
-          ret = OB_ERR_BAD_FIELD_ERROR;
-          ObString scope_name = "partition function";
-          LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, q_name.col_name_.length(), q_name.col_name_.ptr(),
-                         scope_name.length(), scope_name.ptr());
-        } else if (OB_FAIL(partition_keys.push_back(q_name.col_name_))) {
-        } else if (OB_FAIL(ObRawExprUtils::init_column_expr(*col_schema, params.session_info_, *col_expr))) {
-        } else if (OB_FAIL(part_column_refs.push_back(col_expr))) {
-        } else { /*do nothing*/ }
-      } else {
-        // for partition by key, duplicated column is forbidden
-        // for partition by hash, duplicated column must use the same column ref expr
-        ObColumnRefRawExpr *ref_expr = NULL;
-        if (PARTITION_FUNC_TYPE_KEY == part_func_type) {
-          ret = OB_ERR_SAME_NAME_PARTITION_FIELD;
-          LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION_FIELD, q_name.col_name_.length(), q_name.col_name_.ptr());
-        } else if (OB_FAIL(part_column_refs.at(j - partition_key_start, ref_expr))) {
-        } else if (OB_ISNULL(ref_expr)
-                   || OB_ISNULL(col_expr)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObRawExprUtils::replace_ref_column(expr, col_expr, ref_expr))) {
-        } else { /*do nothing*/ }
-      }
-    }
-  }
+  const auto &name = binder.references.at(slot);
+  OZ(binder.keys.push_back(name.col_name_));
+  OZ(ObRawExprUtils::init_column_expr(*binder.column, &binder.session, *name.ref_expr_));
+  OZ(binder.bound_columns.push_back(name.ref_expr_));
   return ret;
 }
 
-int ObResolverUtils::resolve_partition_expr(ObResolverParams &params,
+int32_t reuse_partition_key_column(PartitionKeyReferenceBinder &binder, size_t reference, size_t bound) noexcept
+{
+  auto *column = binder.bound_columns.at(bound);
+  return ObRawExprUtils::replace_ref_column(binder.expression, binder.references.at(reference).ref_expr_, column);
+}
+
+int32_t validate_bound_partition_key(PartitionKeyReferenceBinder &binder) noexcept
+{
+  return binder.expression == nullptr ? OB_ERR_UNEXPECTED
+      : validate_partition_key_expression(*binder.expression, binder.session, binder.method, binder.table);
+}
+
+int32_t formalize_bound_partition_key(PartitionKeyReferenceBinder &binder) noexcept
+{
+  return binder.expression == nullptr ? OB_ERR_UNEXPECTED : binder.expression->formalize(&binder.session);
+}
+
+static PartitionKeyBindingMode partition_key_binding_mode(ObPartitionFuncType method)
+{
+  if (method == PARTITION_FUNC_TYPE_KEY) {
+    return PartitionKeyBindingMode::Key;
+  }
+  return is_hash_part(method) || is_range_part(method) || is_list_part(method)
+      ? PartitionKeyBindingMode::Expression : PartitionKeyBindingMode::Other;
+}
+
+static int partition_key_binding_error(const PartitionKeyBindingResult &result,
+    const ObIArray<ObQualifiedName> &references)
+{
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case PartitionKeyBindingStatus::Bound:
+      return OB_SUCCESS;
+    case PartitionKeyBindingStatus::Subquery:
+      return OB_ERR_PARTITION_FUNCTION_IS_NOT_ALLOWED;
+    case PartitionKeyBindingStatus::Constant:
+      return OB_ERR_WRONG_EXPR_IN_PARTITION_FUNC_ERROR;
+    case PartitionKeyBindingStatus::Udf:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "udf");
+      return OB_NOT_SUPPORTED;
+    case PartitionKeyBindingStatus::Fulltext:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "fulltext search func");
+      return OB_NOT_SUPPORTED;
+    case PartitionKeyBindingStatus::PlReference:
+      return OB_NOT_SUPPORTED;
+    case PartitionKeyBindingStatus::QualifiedColumn:
+    case PartitionKeyBindingStatus::MissingColumn: {
+      const auto &name = references.at(result.reference);
+      const ObString column = result.status == PartitionKeyBindingStatus::QualifiedColumn
+          ? concat_qualified_name(name.database_name_, name.tbl_name_, name.col_name_) : name.col_name_;
+      const ObString scope("partition function");
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, column.length(), column.ptr(), scope.length(), scope.ptr());
+      return OB_ERR_BAD_FIELD_ERROR;
+    }
+    case PartitionKeyBindingStatus::DuplicateColumn: {
+      const auto &column = references.at(result.reference).col_name_;
+      LOG_USER_ERROR(OB_ERR_SAME_NAME_PARTITION_FIELD, column.length(), column.ptr());
+      return OB_ERR_SAME_NAME_PARTITION_FIELD;
+    }
+    case PartitionKeyBindingStatus::Unexpected:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace command
+
+int ObResolverUtils::bind_partition_key_expression(ObResolverParams &params,
                                             const peg::Node &node,
                                             const ObTableSchema &tbl_schema,
                                             ObPartitionFuncType part_func_type,
@@ -2751,7 +2796,6 @@ int ObResolverUtils::resolve_partition_expr(ObResolverParams &params,
   ObCharsetType character_set_connection = CHARSET_INVALID;
   //part_keys is not null, means that need output partition keys
   ObIArray<ObString> &partition_keys = (part_keys != NULL ? *part_keys : tmp_part_keys);
-  int64_t partition_key_start = partition_keys.count();
   if (OB_ISNULL(params.expr_factory_) || OB_ISNULL(params.session_info_)) {
     ret = OB_NOT_INIT;
     LOG_WARN("resolve status is invalid", K_(params.expr_factory), K_(params.session_info));
@@ -2772,36 +2816,13 @@ int ObResolverUtils::resolve_partition_expr(ObResolverParams &params,
     } else if (OB_FAIL(expr_resolver.resolve(node, part_expr, columns, sys_vars,
                                              sub_query_info, aggr_exprs, win_exprs, udf_info,
                                              op_exprs, user_var_exprs, inlist_infos, match_exprs))) {
-    } else if (sub_query_info.count() > 0) {
-      ret = OB_ERR_PARTITION_FUNCTION_IS_NOT_ALLOWED;
-
-    } else if (columns.size() <= 0) {
-      // Handle the case where partition is a constant expression partition by hash(1+1+1) /partition by range (1+1+1)
-      // Used to limit partition by hash(1)
-      ret = OB_ERR_WRONG_EXPR_IN_PARTITION_FUNC_ERROR;
-    } else if (udf_info.count() > 0) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "udf");
-    } else if (OB_UNLIKELY(!inlist_infos.empty())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(match_exprs.count() > 0)) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "fulltext search func");
-    } else if (OB_FAIL(resolve_columns_for_partition_expr(params, part_expr, columns, tbl_schema,
-                       part_func_type, partition_key_start, partition_keys))) {
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_ISNULL(part_expr)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (is_hash_part(part_func_type) || is_range_part(part_func_type)
-              || is_list_part(part_func_type) || PARTITION_FUNC_TYPE_KEY == part_func_type) {
-        if (OB_FAIL(check_expr_valid_for_partition(
-            *part_expr, *params.session_info_, part_func_type, tbl_schema))) {
-        }
-      }
-    }
-
-    if (OB_SUCC(ret) && OB_FAIL(part_expr->formalize(params.session_info_))) {
+    } else {
+      command::PartitionKeyReferenceBinder binder{*params.session_info_, columns, tbl_schema,
+          part_func_type, part_expr, partition_keys, partition_keys.count()};
+      const command::PartitionResolvedExpressionFacts facts{static_cast<size_t>(columns.count()),
+          !sub_query_info.empty(), !udf_info.empty(), !inlist_infos.empty(), !match_exprs.empty()};
+      ret = command::partition_key_binding_error(command::bind_resolved_partition_key(
+          binder, facts, command::partition_key_binding_mode(part_func_type)), columns);
     }
   }
   return ret;

@@ -190,7 +190,7 @@ pub(crate) fn value_type_action(
     }
 }
 
-pub(crate) struct ScalarExpressionFacts {
+pub(crate) struct ResolvedExpressionFacts {
     pub references: usize,
     pub has_subquery: bool,
     pub has_udf: bool,
@@ -235,7 +235,7 @@ pub(crate) trait ScalarExpressionBinder {
 
 pub(crate) fn bind_scalar_expression<B: ScalarExpressionBinder>(
     binder: &mut B,
-    facts: &ScalarExpressionFacts,
+    facts: &ResolvedExpressionFacts,
 ) -> Result<(), ScalarExpressionError<B::Error>> {
     use ScalarExpressionError::{Engine, Fulltext, InList, Reference, Subquery, Udf};
     use ScalarReferenceError::{MissingName, UnknownColumn, UnknownFunction, UnknownTable};
@@ -899,7 +899,7 @@ mod tests {
         }
 
         let mut binder = Binder::default();
-        let mut facts = ScalarExpressionFacts {
+        let mut facts = ResolvedExpressionFacts {
             references: 2,
             has_subquery: true,
             has_udf: true,

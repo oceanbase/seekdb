@@ -623,4 +623,12 @@ CREATE TABLE ps_unknown_database(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALU
 CREATE TABLE ps_unknown_fn(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(missing_fn(1)));
 --error 1582
 CREATE TABLE ps_date_arity(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(TO_DAYS(1,2)));
+--error 1486
+CREATE TABLE pkse_empty(a INT) PARTITION BY HASH(1+1) PARTITIONS 2;
+--error 1054
+CREATE TABLE pkse_db_qualified(a INT) PARTITION BY HASH(pxkey_scalar.pkse_db_qualified.a) PARTITIONS 2;
+--error 1054
+CREATE TABLE pkse_hidden(a INT) PARTITION BY HASH(__pk_increment) PARTITIONS 2;
+--error 1652
+CREATE TABLE pkse_key_dup(a INT,b INT) PARTITION BY KEY(a,A) PARTITIONS 2;
 DROP DATABASE ddl_partition_binding;

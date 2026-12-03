@@ -2091,7 +2091,7 @@ PartitionKeyExpressionFact resolve_partition_key_expression(PartitionKeyExpressi
 {
   binder.current = nullptr;
   bool generated_with_udf = false;
-  int ret = ObResolverUtils::resolve_partition_expr(
+  int ret = ObResolverUtils::bind_partition_key_expression(
       binder.params, node, binder.table, binder.kind, binder.current, &binder.keys);
   if (ret == OB_SUCCESS) {
     ret = partition_generated_with_udf(binder.table, binder.current, generated_with_udf);

@@ -406,6 +406,16 @@ int32_t replace_partition_scalar_function(PartitionScalarBinder &binder, size_t 
 int32_t formalize_partition_scalar(PartitionScalarBinder &binder) noexcept;
 int32_t validate_partition_scalar_functions(PartitionScalarBinder &binder) noexcept;
 int32_t validate_partition_scalar_type(PartitionScalarBinder &binder) noexcept;
+struct PartitionKeyReferenceBinder;
+struct PartitionKeyReferenceFacts;
+PartitionKeyReferenceFacts read_partition_key_reference(const PartitionKeyReferenceBinder &binder, size_t slot) noexcept;
+int32_t replace_partition_key_function(PartitionKeyReferenceBinder &binder, size_t slot) noexcept;
+bool partition_key_column_matches(const PartitionKeyReferenceBinder &binder, size_t reference, size_t bound) noexcept;
+bool lookup_partition_key_column(PartitionKeyReferenceBinder &binder, size_t slot) noexcept;
+int32_t write_partition_key_column(PartitionKeyReferenceBinder &binder, size_t slot) noexcept;
+int32_t reuse_partition_key_column(PartitionKeyReferenceBinder &binder, size_t reference, size_t bound) noexcept;
+int32_t validate_bound_partition_key(PartitionKeyReferenceBinder &binder) noexcept;
+int32_t formalize_bound_partition_key(PartitionKeyReferenceBinder &binder) noexcept;
 struct DefaultPartitionElementWriter;
 void set_default_partition_count(DefaultPartitionElementWriter &writer, int64_t count) noexcept;
 int32_t append_default_hash_partition(DefaultPartitionElementWriter &writer, int64_t ordinal,

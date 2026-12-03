@@ -12,10 +12,107 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::partition_values::ResolvedExpressionFacts;
+
 #[derive(Clone, Copy)]
 pub enum Level {
     Partition,
     Subpartition,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyExpressionMode {
+    Key,
+    Expression,
+    Other,
+}
+
+pub(crate) struct KeyReferenceFacts {
+    pub system_function: bool,
+    pub pl_reference: bool,
+    pub qualified: bool,
+    pub column_reference: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum KeyExpressionError<E> {
+    Engine(E),
+    Subquery,
+    Constant,
+    Udf,
+    InList,
+    Fulltext,
+    PlReference,
+    QualifiedColumn(usize),
+    MissingColumn(usize),
+    DuplicateColumn(usize),
+    InvalidReference,
+}
+
+pub(crate) trait KeyExpressionBinding {
+    type Error;
+
+    fn reference(&self, slot: usize) -> KeyReferenceFacts;
+    fn replace_system_function(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn column_matches(&self, reference: usize, bound: usize) -> bool;
+    fn lookup_column(&mut self, slot: usize) -> bool;
+    fn write_column(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn reuse_column(&mut self, reference: usize, bound: usize) -> Result<(), Self::Error>;
+    fn validate(&mut self) -> Result<(), Self::Error>;
+    fn formalize(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn bind_key_expression<B: KeyExpressionBinding>(
+    binder: &mut B,
+    facts: &ResolvedExpressionFacts,
+    mode: KeyExpressionMode,
+) -> Result<(), KeyExpressionError<B::Error>> {
+    use KeyExpressionError::*;
+
+    if facts.has_subquery {
+        return Err(Subquery);
+    }
+    if facts.references == 0 {
+        return Err(Constant);
+    }
+    if facts.has_udf {
+        return Err(Udf);
+    }
+    if facts.has_in_list {
+        return Err(InList);
+    }
+    if facts.has_fulltext {
+        return Err(Fulltext);
+    }
+
+    let mut bound_columns = 0;
+    for slot in 0..facts.references {
+        let reference = binder.reference(slot);
+        if reference.system_function {
+            binder.replace_system_function(slot).map_err(Engine)?;
+        } else if reference.pl_reference {
+            return Err(PlReference);
+        } else if reference.qualified {
+            return Err(QualifiedColumn(slot));
+        } else if !reference.column_reference {
+            return Err(InvalidReference);
+        } else if let Some(bound) = (0..bound_columns).find(|&bound| binder.column_matches(slot, bound)) {
+            if mode == KeyExpressionMode::Key {
+                return Err(DuplicateColumn(slot));
+            }
+            binder.reuse_column(slot, bound).map_err(Engine)?;
+        } else {
+            if !binder.lookup_column(slot) {
+                return Err(MissingColumn(slot));
+            }
+            binder.write_column(slot).map_err(Engine)?;
+            bound_columns += 1;
+        }
+    }
+    if mode != KeyExpressionMode::Other {
+        binder.validate().map_err(Engine)?;
+    }
+    binder.formalize().map_err(Engine)
 }
 
 pub enum Column<Dependencies> {
@@ -355,6 +452,81 @@ pub(crate) fn stored_function_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_expression_columns_are_reused_and_explicit_key_columns_are_rejected() {
+        #[derive(Default)]
+        struct Binder {
+            columns: Vec<usize>,
+            reused: Vec<(usize, usize)>,
+            finished: bool,
+        }
+
+        impl KeyExpressionBinding for Binder {
+            type Error = ();
+
+            fn reference(&self, _: usize) -> KeyReferenceFacts {
+                KeyReferenceFacts {
+                    system_function: false,
+                    pl_reference: false,
+                    qualified: false,
+                    column_reference: true,
+                }
+            }
+
+            fn replace_system_function(&mut self, _: usize) -> Result<(), ()> {
+                unreachable!("fixture has only column references")
+            }
+
+            fn column_matches(&self, reference: usize, bound: usize) -> bool {
+                [b"a", b"b", b"A"][reference].eq_ignore_ascii_case([b"a", b"b", b"A"][self.columns[bound]])
+            }
+
+            fn lookup_column(&mut self, _: usize) -> bool {
+                true
+            }
+
+            fn write_column(&mut self, slot: usize) -> Result<(), ()> {
+                self.columns.push(slot);
+                Ok(())
+            }
+
+            fn reuse_column(&mut self, reference: usize, bound: usize) -> Result<(), ()> {
+                self.reused.push((reference, bound));
+                Ok(())
+            }
+
+            fn validate(&mut self) -> Result<(), ()> {
+                Ok(())
+            }
+
+            fn formalize(&mut self) -> Result<(), ()> {
+                self.finished = true;
+                Ok(())
+            }
+        }
+
+        let facts = ResolvedExpressionFacts {
+            references: 3,
+            has_subquery: false,
+            has_udf: false,
+            has_in_list: false,
+            has_fulltext: false,
+        };
+        let mut expression = Binder::default();
+        assert_eq!(bind_key_expression(&mut expression, &facts, KeyExpressionMode::Expression), Ok(()));
+        assert_eq!(expression.columns, [0, 1]);
+        assert_eq!(expression.reused, [(2, 0)]);
+        assert!(expression.finished);
+
+        let mut key = Binder::default();
+        assert_eq!(
+            bind_key_expression(&mut key, &facts, KeyExpressionMode::Key),
+            Err(KeyExpressionError::DuplicateColumn(2)),
+        );
+        assert!(key.reused.is_empty());
+        assert!(!key.finished);
+    }
 
     #[test]
     fn stored_partition_source_preserves_syntax_for_catalog_kinds() {

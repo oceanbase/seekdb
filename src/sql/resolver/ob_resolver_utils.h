@@ -428,19 +428,12 @@ public:
                                               const share::schema::ObPartitionFuncType part_type,
                                               const ObRawExpr &part_func_expr,
                                               ObRawExpr *&part_value_expr);
-  static int resolve_columns_for_partition_expr(ObResolverParams &params,
-                                                ObRawExpr *&expr,
-                                                common::ObIArray<ObQualifiedName> &columns,
-                                                const share::schema::ObTableSchema &tbl_schema,
-                                                share::schema::ObPartitionFuncType part_func_type,
-                                                int64_t partition_key_start,
-                                                common::ObIArray<common::ObString> &partition_keys);
-  static int resolve_partition_expr(ObResolverParams &params,
-                                    const peg::Node &node,
-                                    const share::schema::ObTableSchema &tbl_schema,
-                                    share::schema::ObPartitionFuncType part_func_type,
-                                    ObRawExpr *&part_expr,
-                                    common::ObIArray<common::ObString> *part_keys);
+  static int bind_partition_key_expression(ObResolverParams &params,
+                                          const peg::Node &node,
+                                          const share::schema::ObTableSchema &tbl_schema,
+                                          share::schema::ObPartitionFuncType part_func_type,
+                                          ObRawExpr *&part_expr,
+                                          common::ObIArray<common::ObString> *part_keys);
   static int resolve_generated_column_expr(ObResolverParams &params,
                                            const common::ObString &expr_str,
                                            share::schema::ObTableSchema &tbl_schema,
@@ -523,10 +516,6 @@ public:
   static int check_column_valid_for_partition(const ObRawExpr &part_expr,
                                               const share::schema::ObPartitionFuncType part_func_type,
                                               const share::schema::ObTableSchema &tbl_schema);
-  static int check_expr_valid_for_partition(ObRawExpr &part_expr,
-                                            ObSQLSessionInfo &session_info,
-                                            const share::schema::ObPartitionFuncType part_func_type,
-                                            const share::schema::ObTableSchema &tbl_schema);
   static bool is_partition_range_column_type(const common::ObObjType type);
   static bool is_restore_user(ObSQLSessionInfo &session_info);
   static int resolve_udf_name(const common::ObString &name,

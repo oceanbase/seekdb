@@ -2393,12 +2393,36 @@ mod ffi {
         Other,
     }
 
-    struct PartitionScalarExpressionFacts {
+    struct PartitionResolvedExpressionFacts {
         references: usize,
         has_subquery: bool,
         has_udf: bool,
         has_in_list: bool,
         has_fulltext: bool,
+    }
+    enum PartitionKeyBindingMode { Key, Expression, Other }
+    struct PartitionKeyReferenceFacts {
+        system_function: bool,
+        pl_reference: bool,
+        qualified: bool,
+        column_reference: bool,
+    }
+    enum PartitionKeyBindingStatus {
+        Bound,
+        Subquery,
+        Constant,
+        Udf,
+        Fulltext,
+        PlReference,
+        QualifiedColumn,
+        MissingColumn,
+        DuplicateColumn,
+        Unexpected,
+    }
+    struct PartitionKeyBindingResult {
+        code: i32,
+        status: PartitionKeyBindingStatus,
+        reference: usize,
     }
     struct PartitionScalarReferenceFacts {
         system_function: bool,
@@ -3945,6 +3969,15 @@ mod ffi {
         fn formalize_partition_scalar(binder: Pin<&mut PartitionScalarBinder>) -> i32;
         fn validate_partition_scalar_functions(binder: Pin<&mut PartitionScalarBinder>) -> i32;
         fn validate_partition_scalar_type(binder: Pin<&mut PartitionScalarBinder>) -> i32;
+        type PartitionKeyReferenceBinder;
+        fn read_partition_key_reference(binder: &PartitionKeyReferenceBinder, slot: usize) -> PartitionKeyReferenceFacts;
+        fn replace_partition_key_function(binder: Pin<&mut PartitionKeyReferenceBinder>, slot: usize) -> i32;
+        fn partition_key_column_matches(binder: &PartitionKeyReferenceBinder, reference: usize, bound: usize) -> bool;
+        fn lookup_partition_key_column(binder: Pin<&mut PartitionKeyReferenceBinder>, slot: usize) -> bool;
+        fn write_partition_key_column(binder: Pin<&mut PartitionKeyReferenceBinder>, slot: usize) -> i32;
+        fn reuse_partition_key_column(binder: Pin<&mut PartitionKeyReferenceBinder>, reference: usize, bound: usize) -> i32;
+        fn validate_bound_partition_key(binder: Pin<&mut PartitionKeyReferenceBinder>) -> i32;
+        fn formalize_bound_partition_key(binder: Pin<&mut PartitionKeyReferenceBinder>) -> i32;
         type DefaultPartitionElementWriter;
         fn set_default_partition_count(writer: Pin<&mut DefaultPartitionElementWriter>, count: i64);
         fn append_default_hash_partition(writer: Pin<&mut DefaultPartitionElementWriter>, ordinal: i64, name: &[u8]) -> i32;
@@ -5028,8 +5061,12 @@ mod ffi {
             parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
         fn preflight_partition_names(elements: &[BoundPartitionElement<'_>], limit: usize) -> PartitionNameResult;
         fn bind_resolved_partition_scalar(
-            binder: Pin<&mut PartitionScalarBinder>, facts: PartitionScalarExpressionFacts,
+            binder: Pin<&mut PartitionScalarBinder>, facts: PartitionResolvedExpressionFacts,
         ) -> PartitionScalarResult;
+        fn bind_resolved_partition_key(
+            binder: Pin<&mut PartitionKeyReferenceBinder>,
+            facts: PartitionResolvedExpressionFacts, mode: PartitionKeyBindingMode,
+        ) -> PartitionKeyBindingResult;
         fn bind_partition_elements(
             writer: Pin<&mut PartitionElementWriter>, elements: &[BoundPartitionElement<'_>],
             family: PartitionElementKind, target: PartitionElementTarget, key_count: usize,
@@ -10485,18 +10522,12 @@ impl crate::partition_values::ScalarExpressionBinder for PartitionScalarWire<'_>
 
 fn bind_resolved_partition_scalar(
     binder: Pin<&mut ffi::PartitionScalarBinder>,
-    facts: ffi::PartitionScalarExpressionFacts,
+    facts: ffi::PartitionResolvedExpressionFacts,
 ) -> ffi::PartitionScalarResult {
-    use crate::partition_values::{ScalarExpressionError as Error, ScalarExpressionFacts, ScalarReferenceError, bind_scalar_expression};
+    use crate::partition_values::{ScalarExpressionError as Error, ResolvedExpressionFacts, ScalarReferenceError, bind_scalar_expression};
     use ffi::PartitionScalarStatus as Status;
 
-    let facts = ScalarExpressionFacts {
-        references: facts.references,
-        has_subquery: facts.has_subquery,
-        has_udf: facts.has_udf,
-        has_in_list: facts.has_in_list,
-        has_fulltext: facts.has_fulltext,
-    };
+    let facts = ResolvedExpressionFacts::from(facts);
     let (code, status, reference) = match bind_scalar_expression(&mut PartitionScalarWire(binder), &facts) {
         Ok(()) => (0, Status::Bound, 0),
         Err(Error::Engine(code)) => (code, Status::Bound, 0),
@@ -10515,6 +10546,93 @@ fn bind_resolved_partition_scalar(
         Err(Error::InList) => (0, Status::Unexpected, 0),
     };
     ffi::PartitionScalarResult { code, status, reference }
+}
+
+impl From<ffi::PartitionResolvedExpressionFacts> for crate::partition_values::ResolvedExpressionFacts {
+    fn from(facts: ffi::PartitionResolvedExpressionFacts) -> Self {
+        Self {
+            references: facts.references,
+            has_subquery: facts.has_subquery,
+            has_udf: facts.has_udf,
+            has_in_list: facts.has_in_list,
+            has_fulltext: facts.has_fulltext,
+        }
+    }
+}
+
+struct PartitionKeyReferenceWire<'a>(Pin<&'a mut ffi::PartitionKeyReferenceBinder>);
+
+impl crate::partition_keys::KeyExpressionBinding for PartitionKeyReferenceWire<'_> {
+    type Error = i32;
+
+    fn reference(&self, slot: usize) -> crate::partition_keys::KeyReferenceFacts {
+        let facts = ffi::read_partition_key_reference(self.0.as_ref().get_ref(), slot);
+        crate::partition_keys::KeyReferenceFacts {
+            system_function: facts.system_function,
+            pl_reference: facts.pl_reference,
+            qualified: facts.qualified,
+            column_reference: facts.column_reference,
+        }
+    }
+
+    fn replace_system_function(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::replace_partition_key_function(self.0.as_mut(), slot))
+    }
+
+    fn column_matches(&self, reference: usize, bound: usize) -> bool {
+        ffi::partition_key_column_matches(self.0.as_ref().get_ref(), reference, bound)
+    }
+
+    fn lookup_column(&mut self, slot: usize) -> bool {
+        ffi::lookup_partition_key_column(self.0.as_mut(), slot)
+    }
+
+    fn write_column(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::write_partition_key_column(self.0.as_mut(), slot))
+    }
+
+    fn reuse_column(&mut self, reference: usize, bound: usize) -> Result<(), i32> {
+        service_result(ffi::reuse_partition_key_column(self.0.as_mut(), reference, bound))
+    }
+
+    fn validate(&mut self) -> Result<(), i32> {
+        service_result(ffi::validate_bound_partition_key(self.0.as_mut()))
+    }
+
+    fn formalize(&mut self) -> Result<(), i32> {
+        service_result(ffi::formalize_bound_partition_key(self.0.as_mut()))
+    }
+}
+
+fn bind_resolved_partition_key(
+    binder: Pin<&mut ffi::PartitionKeyReferenceBinder>,
+    facts: ffi::PartitionResolvedExpressionFacts,
+    mode: ffi::PartitionKeyBindingMode,
+) -> ffi::PartitionKeyBindingResult {
+    use crate::partition_keys::{KeyExpressionError as Error, KeyExpressionMode, bind_key_expression};
+    use ffi::{PartitionKeyBindingMode as Mode, PartitionKeyBindingStatus as Status};
+
+    let mode = match mode {
+        Mode::Key => KeyExpressionMode::Key,
+        Mode::Expression => KeyExpressionMode::Expression,
+        _ => KeyExpressionMode::Other,
+    };
+    let (code, status, reference) = match bind_key_expression(
+        &mut PartitionKeyReferenceWire(binder), &facts.into(), mode,
+    ) {
+        Ok(()) => (0, Status::Bound, 0),
+        Err(Error::Engine(code)) => (code, Status::Bound, 0),
+        Err(Error::Subquery) => (0, Status::Subquery, 0),
+        Err(Error::Constant) => (0, Status::Constant, 0),
+        Err(Error::Udf) => (0, Status::Udf, 0),
+        Err(Error::Fulltext) => (0, Status::Fulltext, 0),
+        Err(Error::PlReference) => (0, Status::PlReference, 0),
+        Err(Error::QualifiedColumn(slot)) => (0, Status::QualifiedColumn, slot),
+        Err(Error::MissingColumn(slot)) => (0, Status::MissingColumn, slot),
+        Err(Error::DuplicateColumn(slot)) => (0, Status::DuplicateColumn, slot),
+        Err(Error::InList | Error::InvalidReference) => (0, Status::Unexpected, 0),
+    };
+    ffi::PartitionKeyBindingResult { code, status, reference }
 }
 
 struct PartitionElementWire<'a>(Pin<&'a mut ffi::PartitionElementWriter>);

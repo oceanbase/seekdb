@@ -1359,4 +1359,12 @@ CREATE TABLE ps_unknown_fn(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LES
 ERROR 42000: FUNCTION missing_fn does not exist
 CREATE TABLE ps_date_arity(a INT) PARTITION BY RANGE(a) (PARTITION p0 VALUES LESS THAN(TO_DAYS(1,2)));
 ERROR 42000: Incorrect parameter count in the call to native function 'TO_DAYS'
+CREATE TABLE pkse_empty(a INT) PARTITION BY HASH(1+1) PARTITIONS 2;
+ERROR HY000: Constant or random or timezone-dependent expressions in (sub)partitioning function are not allowed
+CREATE TABLE pkse_db_qualified(a INT) PARTITION BY HASH(pxkey_scalar.pkse_db_qualified.a) PARTITIONS 2;
+ERROR 42S22: Unknown column 'pxkey_scalar.pkse_db_qualified.a' in 'partition function'
+CREATE TABLE pkse_hidden(a INT) PARTITION BY HASH(__pk_increment) PARTITIONS 2;
+ERROR 42S22: Unknown column '__pk_increment' in 'partition function'
+CREATE TABLE pkse_key_dup(a INT,b INT) PARTITION BY KEY(a,A) PARTITIONS 2;
+ERROR HY000: Duplicate partition field name 'A'
 DROP DATABASE ddl_partition_binding;
