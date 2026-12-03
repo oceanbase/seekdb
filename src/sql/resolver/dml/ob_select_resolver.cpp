@@ -2148,6 +2148,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Sin: return {T_FUN_SYS_SIN, N_SIN};
     case Kind::Cos: return {T_FUN_SYS_COS, N_COS};
     case Kind::Tan: return {T_FUN_SYS_TAN, N_TAN};
+    case Kind::Cot: return {T_FUN_SYS_COT, N_COT};
     case Kind::Asin: return {T_FUN_SYS_ASIN, N_ASIN};
     case Kind::Acos: return {T_FUN_SYS_ACOS, N_ACOS};
     case Kind::Atan: return {T_FUN_SYS_ATAN, N_ATAN};

@@ -606,11 +606,12 @@ impl<'sql> OperandInput<'sql> {
                             }
                             NumericFunction::Sqrt | NumericFunction::Exp
                             | NumericFunction::Log2 | NumericFunction::Log10
-                            | NumericFunction::Sin | NumericFunction::Cos | NumericFunction::Tan
+                            | NumericFunction::Sin | NumericFunction::Cos | NumericFunction::Tan | NumericFunction::Cot
                             | NumericFunction::Asin | NumericFunction::Acos | NumericFunction::Atan | NumericFunction::Atan2
                             | NumericFunction::Degrees | NumericFunction::Radians => {
                                 let nullable = matches!(function, NumericFunction::Exp | NumericFunction::Sin
-                                    | NumericFunction::Cos | NumericFunction::Tan | NumericFunction::Asin | NumericFunction::Acos)
+                                    | NumericFunction::Cos | NumericFunction::Tan | NumericFunction::Cot
+                                    | NumericFunction::Asin | NumericFunction::Acos)
                                     || (matches!(function, NumericFunction::Atan | NumericFunction::Atan2) && values.len() == 1)
                                     || values.iter().any(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
                                 values.iter().all(|value| value.value_width() == 1).then(|| double_result_type(nullable))
