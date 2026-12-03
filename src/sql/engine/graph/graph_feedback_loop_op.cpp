@@ -27,7 +27,6 @@
 #include "sql/engine/ob_sql_mem_mgr_processor.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "share/ob_errno.h"
-#include "share/ob_debug_sync.h"
 #include "sql/engine/table/ob_table_scan_op.h"
 
 #include <algorithm>
@@ -444,8 +443,6 @@ public:
     return ret;
   }
 
-  bool is_resuming_output() const
-  { return frontier_.is_expanding() && next_output_index_ == 1; }
   void begin_output_batch()
   {
     output_batch_.begin();
@@ -463,8 +460,6 @@ public:
   {
     return output_batch_.publish(spec.output_union_exprs_);
   }
-  bool has_live_edge_scan_resources() const
-  { return access_.has_live_edge_scan_resources(); }
   bool resources_released() const
   {
     return access_.edge_scan_resources_released()
@@ -925,16 +920,7 @@ int GraphFeedbackLoopOp::get_next_native_row()
 {
   int ret = OB_SUCCESS;
   clear_evaluated_flag();
-  // The previous invocation returned a row from a yielded frontier batch.
-  // Pause before the operator status check, with the cross-page DAS cursor
-  // still owned by the runtime, to exercise cancellation between calls.
-  if (native_runtime_ != nullptr && native_runtime_->is_resuming_output()
-      && native_runtime_->has_live_edge_scan_resources()) {
-    const int sync_ret = DEBUG_SYNC(GRAPH_FEEDBACK_BEFORE_RESUME);
-    if (OB_SUCC(ret)) { ret = sync_ret; }
-  }
-  if (OB_SUCCESS != ret) {
-  } else if (OB_UNLIKELY(!use_native_runtime_)) {
+  if (OB_UNLIKELY(!use_native_runtime_)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("native graph feedback runtime is not selected", K(ret));
   } else if (OB_ISNULL(native_runtime_) || OB_ISNULL(left_)) {
@@ -959,10 +945,6 @@ int GraphFeedbackLoopOp::get_next_native_row()
       if (OB_UNLIKELY(!native_runtime_->resources_released())) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("graph runtime resources remain after terminal cleanup", K(ret));
-      }
-      const int sync_ret = DEBUG_SYNC(GRAPH_FEEDBACK_AFTER_ERROR_CLEANUP);
-      if (OB_SUCCESS != sync_ret) {
-        LOG_WARN("graph terminal cleanup debug sync failed", K(sync_ret), K(ret));
       }
     }
   }

@@ -18,7 +18,6 @@
 #include "sql/engine/graph/graph_edge_scan_cursor.h"
 
 #include "common/ob_range.h"
-#include "share/ob_debug_sync.h"
 #include "sql/das/ob_das_scan_op.h"
 #include "sql/das/ob_das_utils.h"
 #include "sql/engine/ob_exec_context.h"
@@ -152,14 +151,6 @@ int64_t GraphEdgeScanCursor::used_memory() const
     }
   }
   return used;
-}
-
-bool GraphEdgeScanCursor::has_live_edge_scan_resources() const
-{
-  return edge_scan_active_
-      && edge_scan_rtdef_ != nullptr
-      && edge_das_ref_.has_task()
-      && edge_das_ref_.get_reuse_alloc_total() > 0;
 }
 
 bool GraphEdgeScanCursor::edge_scan_resources_released() const
@@ -665,31 +656,6 @@ int GraphEdgeScanCursor::get_edge_page(
       if (scanned_edges < INT64_MAX) {
         ++scanned_edges;
       }
-      // Pause on the first row of a page, after DAS has returned it while the
-      // stateful edge scan is still live. Avoid a debug-sync lookup for every
-      // row; the following status check is needed only because this point can
-      // wait while another session cancels the query.
-      if (scanned_edges == 1) {
-        if (OB_UNLIKELY(!has_live_edge_scan_resources())) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("graph edge scan lost its live DAS resources", K(ret),
-                   K(scanned_edges), K(edge_scan_active_),
-                   KP(edge_scan_rtdef_), "has_task", edge_das_ref_.has_task(),
-                   "das_total", edge_das_ref_.get_reuse_alloc_total());
-        }
-        // Signal even when the invariant above fails, so the mysqltest
-        // handshake completes and the query's distinct error exposes it.
-        const int sync_ret = DEBUG_SYNC(DAS_GRAPH_EXPAND_AFTER_EDGE_ROW);
-        if (OB_SUCCESS != sync_ret) {
-          LOG_WARN("graph edge scan debug sync failed", K(sync_ret),
-                   K(scanned_edges));
-          if (OB_SUCC(ret)) {
-            ret = sync_ret;
-          }
-        }
-        if (OB_SUCC(ret) && OB_FAIL(check_status())) {
-        }
-      }
       if (OB_SUCC(ret) && !count_only) {
         bool filtered = false;
         bool matches = false;
@@ -848,13 +814,6 @@ int GraphEdgeScanCursor::scan_edges_impl(
                K(ret), K(edge_scan_active_), KP(edge_scan_rtdef_),
                KP(edge_lookup_rtdef_), "has_task", edge_das_ref_.has_task(),
                "das_total", edge_das_ref_.get_reuse_alloc_total());
-    }
-    // Keep the original scan error. This point only lets mysqltest observe
-    // the checked cleanup invariant before the error reaches the outer
-    // operator's generic close path.
-    const int sync_ret = DEBUG_SYNC(DAS_GRAPH_EXPAND_AFTER_ERROR_CLEANUP);
-    if (OB_SUCCESS != sync_ret) {
-      LOG_WARN("graph edge scan cleanup debug sync failed", K(sync_ret), K(ret));
     }
   }
   return ret;

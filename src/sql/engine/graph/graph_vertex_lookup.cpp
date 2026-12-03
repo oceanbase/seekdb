@@ -18,7 +18,6 @@
 #include "sql/engine/graph/graph_vertex_lookup.h"
 
 #include "common/ob_range.h"
-#include "share/ob_debug_sync.h"
 #include "sql/das/ob_das_scan_op.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/ob_operator.h"

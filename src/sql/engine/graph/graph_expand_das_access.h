@@ -55,8 +55,6 @@ public:
   bool supports_adjacency_probe() const override
   { return edge_cursor_.can_partition_sources(); }
   bool is_initialized() const { return initialized_; }
-  bool has_live_edge_scan_resources() const
-  { return edge_cursor_.has_live_edge_scan_resources(); }
   bool edge_scan_resources_released() const
   { return edge_cursor_.edge_scan_resources_released(); }
 private:
