@@ -2274,11 +2274,6 @@ pub(crate) mod ffi {
         fn table_sample(table: &Node) -> &Node;
         fn table_has_snapshot(table: &Node) -> bool;
         fn table_snapshot(table: &Node) -> &Node;
-        fn sample_method(sample: &Node) -> SampleMethod;
-        fn sample_scope(sample: &Node) -> SampleScope;
-        fn sample_percent(sample: &Node) -> &Node;
-        fn sample_has_seed(sample: &Node) -> bool;
-        fn sample_seed(sample: &Node) -> &Node;
         fn index_hint_kind(hint: &Node) -> IndexHintKind;
         fn index_hint_names(hint: &Node) -> &[Node];
         fn join_kind(join: &Node) -> JoinKind;
@@ -2508,8 +2503,7 @@ use crate::query::{
     query_into_variables, query_limit, query_options, query_order, query_projection,
     query_recursive, query_set_operands, query_set_operator, query_sources,
     query_vector_parameters, query_windows, relation_database, relation_has_database,
-    relation_name, relation_references, row_elements, sample_has_seed, sample_method,
-    sample_percent, sample_scope, sample_seed, sort_direction, sort_expression, sort_null_placement, table_alias,
+    relation_name, relation_references, row_elements, sort_direction, sort_expression, sort_null_placement, table_alias,
     table_columns, table_has_alias, table_has_sample, table_has_snapshot, table_index_hints,
     table_lateral, table_partitions, table_sample, table_snapshot,
     table_source, values_rows, vector_parameter_name, vector_parameter_value, RelationReferences,

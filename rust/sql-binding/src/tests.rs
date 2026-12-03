@@ -89,6 +89,37 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 }
 
 #[test]
+fn sampling_preserves_seed_validation_before_the_percentage_range() {
+    fn sample(sql: &[u8]) -> Result<options::Sampling, options::SamplingError> {
+        let parsed = parse_query(sql);
+        let query = parsed.root().as_query().unwrap();
+        let table = query.sources()[0].as_named_query_table().unwrap();
+        options::bind_sampling(table.sampling.unwrap())
+    }
+
+    let Ok(bound) = sample(b"SELECT id FROM db.tab SAMPLE HYBRID INCR(0.000001) SEED(4294967296)") else {
+        panic!("sample at the inclusive lower bound");
+    };
+    assert!(bound.method == sql_parser::SampleMethod::Hybrid);
+    assert!(bound.scope == sql_parser::SampleScope::Incremental);
+    assert_eq!(bound.percent, 0.000001);
+    assert_eq!(bound.seed, Some(4294967296));
+    assert!(bound.seed_outside_documented_range());
+    assert!(matches!(
+        sample(b"SELECT id FROM db.tab SAMPLE(100) SEED(9223372036854775808)"),
+        Err(options::SamplingError::SeedOverflow)
+    ));
+    assert!(matches!(
+        sample(b"SELECT id FROM db.tab SAMPLE(100) SEED(18446744073709551616)"),
+        Err(options::SamplingError::InvalidSeed)
+    ));
+    assert!(matches!(
+        sample(b"SELECT id FROM db.tab SAMPLE(100) SEED(0)"),
+        Err(options::SamplingError::PercentageOutOfRange)
+    ));
+}
+
+#[test]
 fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     let statement = parse_query(
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CAST(@field AS DECIMAL(0)), s=CAST(@field AS CHAR(1))",

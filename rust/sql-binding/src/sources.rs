@@ -330,7 +330,7 @@ impl<'sql> SourceInput<'sql> {
     pub(crate) fn read(
         roots: &'sql [Node],
         context: QueryContext<'_>,
-        allow_index_hints: bool,
+        allow_table_options: bool,
     ) -> Option<Self> {
         let mut input = Self {
             names: Vec::new(),
@@ -350,7 +350,8 @@ impl<'sql> SourceInput<'sql> {
                         let id = SourceId(next_id);
                         next_id += 1;
                         if let Some(table) = node.as_named_query_table()
-                            .filter(|table| allow_index_hints || table.index_hints.is_empty())
+                            .filter(|table| allow_table_options
+                                || (table.index_hints.is_empty() && table.sampling.is_none()))
                         {
                             completed.push(Subtree {
                                 id,

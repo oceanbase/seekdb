@@ -39,6 +39,7 @@ struct StatementBinding;
 struct TableBinding;
 struct TableIndexHint;
 struct AccessPathHint;
+struct SamplingBinding;
 struct ValuesTableBinding;
 struct JsonTableColumnBinding;
 struct BoundExpressions;
@@ -468,8 +469,9 @@ protected:
                                  const bool need_analyze = true);
   virtual int resolve_win_func_exprs(ObRawExpr *&expr, common::ObIArray<ObWinFunRawExpr*> &win_exprs);
   int do_resolve_subquery_info(const ObSubQueryInfo &subquery_info, ObChildStmtResolver &child_resolver);
-  int resolve_sample_clause(const peg::Node *part_node,
+  int resolve_sample_clause(const peg::Node *sample_node,
                             TableItem &table_item);
+  int lower_sampling(const binding::SamplingBinding &bound, TableItem &table);
   int generate_ddl_sample_info_if_needed(TableItem &table_item);
 
 protected:

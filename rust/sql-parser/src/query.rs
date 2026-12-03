@@ -66,6 +66,14 @@ pub struct NamedTable<'a> {
     pub name: &'a Node,
     pub alias: Option<&'a Node>,
     pub index_hints: &'a [Node],
+    pub sampling: Option<&'a Node>,
+}
+
+pub struct SamplingClause<'a> {
+    pub method: SampleMethod,
+    pub scope: SampleScope,
+    pub percent: &'a Node,
+    pub seed: Option<&'a Node>,
 }
 
 pub struct DerivedTable<'a> {
@@ -238,7 +246,8 @@ impl Node {
     }
 
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
-        self.as_named_query_table().filter(|table| table.index_hints.is_empty())
+        self.as_named_query_table()
+            .filter(|table| table.index_hints.is_empty() && table.sampling.is_none())
     }
 
     pub fn as_named_query_table(&self) -> Option<NamedTable<'_>> {
@@ -249,7 +258,7 @@ impl Node {
             return None;
         };
         if relation.kind != Kind::Relation
-            || !attributes.iter().all(|node| matches!(node.kind, Kind::TableAlias | Kind::TableIndexHints))
+            || !attributes.iter().all(|node| matches!(node.kind, Kind::TableAlias | Kind::TableIndexHints | Kind::Sample))
         {
             return None;
         }
@@ -258,6 +267,7 @@ impl Node {
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),
             index_hints: table_index_hints(self),
+            sampling: child(self, Kind::Sample),
         })
     }
 
@@ -945,30 +955,26 @@ pub(crate) fn table_has_snapshot(table: &Node) -> bool {
 pub(crate) fn table_snapshot(table: &Node) -> &Node {
     &required(table, Kind::Snapshot).children[0]
 }
-pub(crate) fn sample_method(sample: &Node) -> SampleMethod {
-    match sample.children[0].value {
+pub fn sampling_clause(sample: &Node) -> SamplingClause<'_> {
+    let method = match sample.children[0].value {
         1 => SampleMethod::Row,
         2 => SampleMethod::Block,
         3 => SampleMethod::Hybrid,
         _ => unreachable!(),
-    }
-}
-pub(crate) fn sample_scope(sample: &Node) -> SampleScope {
-    match sample.children[3].kind {
+    };
+    let scope = match sample.children[3].kind {
         Kind::All => SampleScope::All,
         Kind::SampleBase => SampleScope::Base,
         Kind::SampleIncremental => SampleScope::Incremental,
         _ => unreachable!(),
+    };
+    let seed = &sample.children[2];
+    SamplingClause {
+        method,
+        scope,
+        percent: &sample.children[1],
+        seed: (seed.kind != Kind::Missing).then_some(seed),
     }
-}
-pub(crate) fn sample_percent(sample: &Node) -> &Node {
-    &sample.children[1]
-}
-pub(crate) fn sample_has_seed(sample: &Node) -> bool {
-    sample.children[2].kind != Kind::Missing
-}
-pub(crate) fn sample_seed(sample: &Node) -> &Node {
-    &sample.children[2]
 }
 pub fn index_hint_kind(hint: &Node) -> IndexHintKind {
     match hint.children[0].kind {

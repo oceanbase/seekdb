@@ -257,6 +257,7 @@ pub struct BoundTable<'sql> {
     pub alias: Option<&'sql [u8]>,
     pub database_explicit: bool,
     pub(crate) index_hints: Option<options::TableIndexHints<'sql>>,
+    pub(crate) sampling: Option<options::Sampling>,
 }
 
 pub struct OutputColumn<'sql> {
@@ -880,6 +881,7 @@ struct SourceName<'sql> {
     alias: Option<&'sql [u8]>,
     database_explicit: bool,
     index_hints: Option<options::TableIndexHints<'sql>>,
+    sampling: Option<options::Sampling>,
 }
 
 #[derive(Default)]
@@ -1062,6 +1064,7 @@ fn append_relation<'sql, E>(
         alias,
         database_explicit,
         index_hints,
+        sampling,
     } = source;
     if database.is_empty() {
         return Err(BindError::NoDatabase);
@@ -1096,6 +1099,7 @@ fn append_relation<'sql, E>(
             alias,
             database_explicit,
             index_hints,
+            sampling,
         }),
         columns: table.columns,
         has_triggers: table.has_triggers,
@@ -1130,6 +1134,7 @@ fn source_names<'sql>(
         alias,
         database_explicit: source.database.is_some(),
         index_hints: options::bind_table_index_hints(source.index_hints),
+        sampling: source.sampling.map(options::bind_sampling).transpose().ok()?,
     })
 }
 

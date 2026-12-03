@@ -2982,6 +2982,9 @@ int ObDMLResolver::lower_bound_view_relation(const binding::TableBinding &relati
     OZ(SMART_CALL(child.lower_bound_query(bound, catalog, false)));
     OZ(binding::finish_expanded_view(*item, *query, *schema, params_));
   }
+  if (relation.sampling.status != binding::SamplingStatus::Absent) {
+    OZ(lower_sampling(relation.sampling, *item));
+  }
   return ret;
 }
 
@@ -3348,6 +3351,9 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
           }
           if (!relation.index_hints.empty()) {
             OZ(lower_table_index_hints(*item, relation.index_hints));
+          }
+          if (relation.sampling.status != binding::SamplingStatus::Absent) {
+            OZ(lower_sampling(relation.sampling, *item));
           }
         }
       }

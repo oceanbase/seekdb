@@ -26,7 +26,6 @@
 #include "sql/resolver/dml/ob_default_value_utils.h"
 #include "share/schema/ob_part_mgr_util.h"
 #include "sql/pl/ob_pl_package.h"
-#include "sql/optimizer/ob_opt_est_utils.h"
 #include "sql/rewrite/ob_transform_utils.h"
 #include "query/engine/expr/ob_item_type_str.h"
 #include "sql/printer/ob_select_stmt_printer.h"
@@ -6234,90 +6233,65 @@ int ObDMLResolver::build_prefix_index_compare_expr(ObRawExpr &column_expr,
   return ret;
 }
 
-int ObDMLResolver::resolve_sample_clause(const peg::Node *sample_node,
-                                         TableItem &table_item)
+int ObDMLResolver::resolve_sample_clause(const peg::Node *sample_node, TableItem &table_item)
 {
   int ret = OB_SUCCESS;
-  ObSelectStmt *stmt;
   if (OB_ISNULL(get_stmt()) || OB_ISNULL(allocator_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(!get_stmt()->is_select_stmt())) {
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "sampling in dml statement");
   } else {
-    stmt = static_cast<ObSelectStmt *>(get_stmt());
-    void *buf = allocator_->alloc(sizeof(SampleInfo));
-    if (OB_ISNULL(buf)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      SampleInfo *samp_ptr = new(buf)SampleInfo();
-      SampleInfo &sample_info = *samp_ptr;
-      sample_info.table_id_ = table_item.table_id_;
-      if (peg::sample_method(*sample_node) == peg::SampleMethod::Block) {
-        sample_info.method_ = SampleInfo::BLOCK_SAMPLE;
-      } else if (peg::sample_method(*sample_node) == peg::SampleMethod::Hybrid) {
-        sample_info.method_ = SampleInfo::HYBRID_SAMPLE;
+    OZ(lower_sampling(binding::bind_sampling(*sample_node), table_item));
+  }
+  return ret;
+}
 
-      } else {
-        sample_info.method_ = SampleInfo::ROW_SAMPLE;
-      }
-
-      sample_info.percent_ = 0;
-      const auto &percent = peg::sample_percent(*sample_node);
-      const auto percent_text = percent.text();
-      const ObString spelling(syntax_text(percent_text));
-      if (percent.kind() == peg::NodeKind::SampleInt || percent.kind() == peg::NodeKind::Uint) {
-        sample_info.percent_ = static_cast<double>(peg::integer_literal_value(percent));
-      } else {
-        OZ(ObOptEstObjToScalar::convert_string_to_scalar_for_number(spelling, sample_info.percent_));
-      }
-      if (OB_FAIL(ret)) {
-        // do nothing
-      } else {
-        if (peg::sample_has_seed(*sample_node)) {
-          uint64_t seed = 0;
-          OZ(ObResolverUtils::resolve_unsigned_integer(peg::sample_seed(*sample_node), "SAMPLE SEED", seed));
-          if (OB_SUCC(ret) && seed > INT64_MAX) {
-            ret = OB_INVALID_ARGUMENT;
-            _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "SAMPLE SEED exceeds the signed integer range");
-          }
-          OX(sample_info.seed_ = static_cast<int64_t>(seed));
-        } else {
-          // seed is set to -1 when not provided and we will pick a random seed in this case.
-          sample_info.seed_ = -1;
-        }
-        // resolve sample scope
-        if (OB_FAIL(ret)) {
-          // do nothing
-        } else if (peg::sample_scope(*sample_node) == peg::SampleScope::All) {
-          sample_info.scope_ = SampleInfo::SampleScope::SAMPLE_ALL_DATA;
-        } else if (peg::sample_scope(*sample_node) == peg::SampleScope::Base) {
-          sample_info.scope_ = SampleInfo::SampleScope::SAMPLE_BASE_DATA;
-        } else if (peg::sample_scope(*sample_node) == peg::SampleScope::Incremental) {
-          sample_info.scope_ = SampleInfo::SampleScope::SAMPLE_INCR_DATA;
-        } else {
-          ret = OB_ERR_UNEXPECTED;
-        }
-        if (OB_FAIL(ret)) {
-          // do nothing
-        } else {
-          table_item.sample_info_ = samp_ptr;
-        }
-      }
-      if (OB_FAIL(ret)) {
-        // do nothing
-      } else if (sample_info.percent_ < 0.000001 || sample_info.percent_ >= 100.0) {
-        ret = OB_ERR_INVALID_SAMPLING_RANGE;
-      } else if (sample_info.seed_ != -1 && (sample_info.seed_ > (4294967295))) {
-        // Official documentation limit [0, 4294967295(2^32 - 1)]
-        // Current behavior only requires the seed value to be non-negative.
-        // Here log the record once
-        LOG_WARN("seed value out of range");
-      }
-    }
+int ObDMLResolver::lower_sampling(const binding::SamplingBinding &bound, TableItem &table)
+{
+  using Status = binding::SamplingStatus;
+  switch (bound.status) {
+    case Status::Absent:
+      return OB_SUCCESS;
+    case Status::InvalidNumber:
+      return OB_INVALID_DATA;
+    case Status::InvalidSeed:
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "SAMPLE SEED requires an unsigned integer");
+      return OB_INVALID_ARGUMENT;
+    case Status::SeedOverflow:
+      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "SAMPLE SEED exceeds the signed integer range");
+      return OB_INVALID_ARGUMENT;
+    case Status::PercentageOutOfRange:
+      return OB_ERR_INVALID_SAMPLING_RANGE;
+    case Status::Bound:
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
   }
 
-  return ret;
+  void *buf = allocator_->alloc(sizeof(SampleInfo));
+  if (OB_ISNULL(buf)) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  auto *sample = new(buf) SampleInfo();
+  switch (bound.method) {
+    case peg::SampleMethod::Row: sample->method_ = SampleInfo::ROW_SAMPLE; break;
+    case peg::SampleMethod::Block: sample->method_ = SampleInfo::BLOCK_SAMPLE; break;
+    case peg::SampleMethod::Hybrid: sample->method_ = SampleInfo::HYBRID_SAMPLE; break;
+  }
+  switch (bound.scope) {
+    case peg::SampleScope::All: sample->scope_ = SampleInfo::SAMPLE_ALL_DATA; break;
+    case peg::SampleScope::Base: sample->scope_ = SampleInfo::SAMPLE_BASE_DATA; break;
+    case peg::SampleScope::Incremental: sample->scope_ = SampleInfo::SAMPLE_INCR_DATA; break;
+  }
+  sample->table_id_ = table.table_id_;
+  sample->percent_ = bound.percent;
+  sample->seed_ = bound.seed;
+  table.sample_info_ = sample;
+  if (bound.warn_seed_range) {
+    LOG_WARN_RET(OB_SUCCESS, "seed value out of range");
+  }
+  return OB_SUCCESS;
 }
 
 int ObDMLResolver::generate_ddl_sample_info_if_needed(TableItem &table_item)

@@ -363,6 +363,7 @@ mod ffi {
         alias: Vec<u8>,
         database_explicit: bool,
         index_hints: Vec<TableIndexHint>,
+        sampling: SamplingBinding,
         working_table: bool,
         values_table_index: usize,
         generator_index: usize,
@@ -375,6 +376,24 @@ mod ffi {
     struct TableIndexHint {
         name: Vec<u8>,
         exclude: bool,
+    }
+
+    enum SamplingStatus {
+        Absent,
+        Bound,
+        InvalidNumber,
+        InvalidSeed,
+        SeedOverflow,
+        PercentageOutOfRange,
+    }
+
+    struct SamplingBinding {
+        status: SamplingStatus,
+        method: SampleMethod,
+        scope: SampleScope,
+        percent: f64,
+        seed: i64,
+        warn_seed_range: bool,
     }
 
     struct AccessPathHint {
@@ -984,6 +1003,10 @@ mod ffi {
         #[namespace = "oceanbase::sql::peg"]
         type NodeKind = sql_parser::NodeKind;
         #[namespace = "oceanbase::sql::peg"]
+        type SampleMethod = sql_parser::SampleMethod;
+        #[namespace = "oceanbase::sql::peg"]
+        type SampleScope = sql_parser::SampleScope;
+        #[namespace = "oceanbase::sql::peg"]
         type JsonColumnKind = sql_parser::JsonColumnKind;
         #[namespace = "oceanbase::sql::peg"]
         type LoadFormatKind = sql_parser::LoadFormatKind;
@@ -1073,6 +1096,7 @@ mod ffi {
 
         fn bind_query_options(syntax: &[Node], allow_found_rows: bool) -> SelectOptionsResult;
         fn bind_table_index_hints(hints: &[Node]) -> Vec<TableIndexHint>;
+        fn bind_sampling(syntax: &Node) -> SamplingBinding;
         unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
@@ -2038,6 +2062,47 @@ fn bind_table_index_hints(hints: &[sql_parser::Node]) -> Vec<ffi::TableIndexHint
     encode_table_index_hints(crate::options::bind_table_index_hints(hints))
 }
 
+impl Default for ffi::SamplingBinding {
+    fn default() -> Self {
+        Self {
+            status: ffi::SamplingStatus::Absent,
+            method: sql_parser::SampleMethod::Row,
+            scope: sql_parser::SampleScope::All,
+            percent: 0.0,
+            seed: -1,
+            warn_seed_range: false,
+        }
+    }
+}
+
+fn bind_sampling(syntax: &sql_parser::Node) -> ffi::SamplingBinding {
+    use crate::options::SamplingError;
+    use ffi::SamplingStatus;
+    match crate::options::bind_sampling(syntax) {
+        Ok(sampling) => encode_sampling(sampling),
+        Err(error) => ffi::SamplingBinding {
+            status: match error {
+                SamplingError::InvalidNumber => SamplingStatus::InvalidNumber,
+                SamplingError::InvalidSeed => SamplingStatus::InvalidSeed,
+                SamplingError::SeedOverflow => SamplingStatus::SeedOverflow,
+                SamplingError::PercentageOutOfRange => SamplingStatus::PercentageOutOfRange,
+            },
+            ..Default::default()
+        },
+    }
+}
+
+fn encode_sampling(sampling: crate::options::Sampling) -> ffi::SamplingBinding {
+    ffi::SamplingBinding {
+        status: ffi::SamplingStatus::Bound,
+        method: sampling.method,
+        scope: sampling.scope,
+        percent: sampling.percent,
+        seed: sampling.seed.unwrap_or(-1),
+        warn_seed_range: sampling.seed_outside_documented_range(),
+    }
+}
+
 fn encode_table_index_hints(hints: Option<crate::options::TableIndexHints<'_>>) -> Vec<ffi::TableIndexHint> {
     let Some(hints) = hints else { return Vec::new() };
     hints.names.into_iter().map(|name| ffi::TableIndexHint {
@@ -2387,6 +2452,7 @@ fn encode_with_insert_update(
                 alias: table.alias.unwrap_or_default().to_vec(),
                 database_explicit: table.database_explicit,
                 index_hints: encode_table_index_hints(table.index_hints),
+                sampling: table.sampling.map_or_else(Default::default, encode_sampling),
                 ..Default::default()
             },
             BoundRelation::Values { column_types, cells, generated } => {
@@ -2428,6 +2494,7 @@ fn encode_with_insert_update(
                     alias: table.alias.unwrap_or_default().to_vec(),
                     database_explicit: table.database_explicit,
                     index_hints: encode_table_index_hints(table.index_hints),
+                    sampling: table.sampling.map_or_else(Default::default, encode_sampling),
                     view: true,
                     derived_index: result.derived.len(),
                     ..Default::default()

@@ -12,7 +12,49 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_parser::{IndexHintKind, Node, NodeKind, query};
+use sql_parser::{IndexHintKind, Node, NodeKind, SampleMethod, SampleScope, query};
+
+pub(crate) struct Sampling {
+    pub(crate) method: SampleMethod,
+    pub(crate) scope: SampleScope,
+    pub(crate) percent: f64,
+    pub(crate) seed: Option<i64>,
+}
+
+impl Sampling {
+    pub(crate) fn seed_outside_documented_range(&self) -> bool {
+        self.seed.is_some_and(|seed| seed > i64::from(u32::MAX))
+    }
+}
+
+pub(crate) enum SamplingError {
+    InvalidNumber,
+    InvalidSeed,
+    SeedOverflow,
+    PercentageOutOfRange,
+}
+
+pub(crate) fn bind_sampling(syntax: &Node) -> Result<Sampling, SamplingError> {
+    use sql_parser::expression::integer_literal_value;
+
+    let clause = query::sampling_clause(syntax);
+    let percent = match clause.percent.kind() {
+        NodeKind::SampleInt | NodeKind::Uint => integer_literal_value(clause.percent) as f64,
+        _ => std::str::from_utf8(clause.percent.as_text()).ok()
+            .and_then(|text| text.parse::<f64>().ok())
+            .ok_or(SamplingError::InvalidNumber)?,
+    };
+    let seed = clause.seed.map(|node| {
+        if !matches!(node.kind(), NodeKind::Int | NodeKind::Uint | NodeKind::SampleInt) {
+            return Err(SamplingError::InvalidSeed);
+        }
+        i64::try_from(integer_literal_value(node)).map_err(|_| SamplingError::SeedOverflow)
+    }).transpose()?;
+    if !(0.000001..100.0).contains(&percent) {
+        return Err(SamplingError::PercentageOutOfRange);
+    }
+    Ok(Sampling { method: clause.method, scope: clause.scope, percent, seed })
+}
 
 pub(crate) struct TableIndexHints<'sql> {
     pub(crate) exclude: bool,
