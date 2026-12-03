@@ -23,7 +23,7 @@ use crate::{
     BindError, BindingCatalog, BoundQuery, BoundSet, Column, Expression, OutputColumn,
     OutputTarget, QueryContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
     namespace::{QueryScope, defer_host_group_checks},
-    output::bind_target,
+    output::{bind_target, variable_projection_type},
     set::finish_set,
     sources::query_output_column,
     table_name_matches,
@@ -183,15 +183,8 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             frame.deferred_child_checks.set(true);
         }
         if matches!(query.output_target, Some(OutputTarget::Variables(_)))
-            && query.projection.iter().any(|column| {
-                column.expression.scalar_type().is_none_or(|ty| matches!(
-                    ty.scalar,
-                    ScalarType::DateTime | ScalarType::Timestamp | ScalarType::Date | ScalarType::Time
-                        | ScalarType::Year | ScalarType::MysqlDate | ScalarType::MysqlDateTime
-                ))
-            })
+            && query.projection.iter().any(|column| column.expression.scalar_type().is_none())
         {
-            // A cast applied while materializing INTO can change downstream column types.
             return Ok(None);
         }
         let Some(columns) = table_columns(&query, &column_aliases, context)? else {
@@ -233,6 +226,7 @@ fn table_columns<E>(
     });
     let mut implicit_names = crate::sources::OutputNames::new(output_names.clone(), context);
     let mut columns = Vec::with_capacity(query.projection.len());
+    let into_variables = matches!(query.output_target, Some(OutputTarget::Variables(_)));
     for (index, (output, name)) in query.projection.iter().zip(output_names).enumerate() {
         if std::str::from_utf8(name).is_err() {
             return Ok(None);
@@ -240,7 +234,11 @@ fn table_columns<E>(
         if aliases.is_empty() && !implicit_names.insert(name) {
             return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
         }
-        columns.push(query_output_column(output, index, name, rollup));
+        let mut column = query_output_column(output, index, name, rollup);
+        if into_variables {
+            column.ty = variable_projection_type(column.ty, context.connection_collation);
+        }
+        columns.push(column);
     }
     Ok(Some(columns))
 }

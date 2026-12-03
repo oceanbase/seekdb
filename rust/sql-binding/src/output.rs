@@ -18,7 +18,7 @@ use sql_parser::{
     external_format_option, file_option, load_format_option,
 };
 
-use crate::{BindError, QueryContext};
+use crate::{BindError, QueryContext, types::{ColumnType, ScalarType}};
 
 pub enum OutputTarget<'sql> {
     Variables(Vec<Vec<u8>>),
@@ -34,6 +34,26 @@ impl OutputTarget<'_> {
             Self::UnsupportedPreparedVariable => Some(BindError::UnsupportedPreparedIntoVariable),
             _ => None,
         }
+    }
+}
+
+pub(crate) fn variable_projection_type(ty: ColumnType, collation: u16) -> ColumnType {
+    if !matches!(
+        ty.scalar,
+        ScalarType::DateTime | ScalarType::Timestamp | ScalarType::Date | ScalarType::Time
+            | ScalarType::Year | ScalarType::MysqlDate | ScalarType::MysqlDateTime
+    ) {
+        return ty;
+    }
+    // Match the implicit temporal cast applied while materializing INTO.
+    ColumnType {
+        scalar: ScalarType::Varchar,
+        precision: -1,
+        scale: -1,
+        length: 64,
+        length_in_characters: true,
+        collation,
+        ..ty
     }
 }
 
