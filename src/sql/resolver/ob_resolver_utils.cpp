@@ -3330,6 +3330,143 @@ int ObResolverUtils::check_user_variable_length(char *str, int64_t str_len)
   return ret;
 }
 
+namespace command
+{
+struct CheckExpressionBinder
+{
+  ObResolverParams &params;
+  const ObTableSchema &table;
+  ObConstraint &constraint;
+  ObRawExpr *&expr;
+  const ObColumnSchemaV2 *declared_column;
+  ObIArray<ObQualifiedName> *output_references;
+  ObArray<ObQualifiedName> references;
+  ObArray<std::pair<ObRawExpr *, ObRawExpr *>> resolved_functions;
+  ObRawExpr *current_function = nullptr;
+  const ObColumnSchemaV2 *selected_column = nullptr;
+};
+
+CheckExpressionReference read_check_reference(const CheckExpressionBinder &binder, size_t slot) noexcept
+{
+  const auto &reference = binder.references.at(slot);
+  return {reference.is_sys_func(), !reference.database_name_.empty() || !reference.tbl_name_.empty(),
+      binder.declared_column != nullptr && 0 == reference.col_name_.compare(binder.declared_column->get_column_name_str())};
+}
+
+CheckFunctionPurity check_function_purity(CheckExpressionBinder &binder, size_t slot) noexcept
+{
+  auto *function = binder.references.at(slot).access_idents_.at(0).sys_func_expr_;
+  binder.current_function = function;
+  bool impure = false;
+  const int ret = function == nullptr ? OB_ERR_UNEXPECTED : function->is_non_pure_sys_func_expr(impure);
+  return {ret, impure};
+}
+
+int32_t link_check_function_argument(CheckExpressionBinder &binder, size_t previous) noexcept
+{
+  const auto &resolved = binder.resolved_functions.at(previous);
+  return ObRawExprUtils::replace_ref_column(binder.current_function, resolved.first, resolved.second);
+}
+
+int32_t bind_check_function(CheckExpressionBinder &binder, size_t slot) noexcept
+{
+  auto &reference = binder.references.at(slot);
+  int ret = reference.access_idents_.at(0).check_param_num();
+  OZ(ObRawExprUtils::replace_ref_column(binder.expr, reference.ref_expr_, binder.current_function));
+  OZ(binder.resolved_functions.push_back({reference.ref_expr_, binder.current_function}));
+  return ret;
+}
+
+CheckExpressionColumn select_check_column(CheckExpressionBinder &binder, size_t slot) noexcept
+{
+  const auto *column = binder.declared_column == nullptr
+      ? binder.table.get_column_schema(binder.references.at(slot).col_name_) : binder.declared_column;
+  binder.selected_column = column;
+  return column == nullptr ? CheckExpressionColumn{}
+      : CheckExpressionColumn{true, column->get_column_id(), column->is_hidden(), column->is_autoincrement()};
+}
+
+int32_t bind_selected_check_column(CheckExpressionBinder &binder, size_t slot) noexcept
+{
+  return ObRawExprUtils::init_column_expr(*binder.selected_column, binder.params.session_info_,
+      *binder.references.at(slot).ref_expr_);
+}
+
+int32_t publish_check_column_ids(CheckExpressionBinder &binder, rust::Slice<const uint64_t> ids) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<uint64_t, SEARRAY_INIT_NUM> columns;
+  for (size_t i = 0; OB_SUCC(ret) && i < ids.size(); ++i) {
+    OZ(columns.push_back(ids[i]));
+  }
+  OZ(binder.constraint.assign_column_ids(columns));
+  return ret;
+}
+
+CheckExpressionType formalize_check_expression(CheckExpressionBinder &binder) noexcept
+{
+  const int ret = binder.expr->formalize(binder.params.session_info_);
+  if (OB_SUCCESS != ret) {
+    return {ret, false, false, false, false};
+  }
+  const auto type = binder.expr->get_expr_type();
+  return {ret, type == T_INT || type == T_TINYINT, IS_BOOL_OP(type), binder.expr->is_sys_func_expr(),
+      binder.expr->get_result_type().get_type() == ObTinyIntType};
+}
+
+int32_t store_check_expression(CheckExpressionBinder &binder) noexcept
+{
+  int ret = OB_SUCCESS;
+  HEAP_VAR(char[OB_MAX_DEFAULT_VALUE_LENGTH], buffer) {
+    MEMSET(buffer, 0, sizeof(buffer));
+    int64_t pos = 0;
+    ObRawExprPrinter printer(buffer, OB_MAX_DEFAULT_VALUE_LENGTH, &pos,
+        binder.params.schema_checker_->get_schema_guard(), binder.params.session_info_->get_timezone_info());
+    OZ(printer.do_print(binder.expr, T_NONE_SCOPE, true));
+    OZ(binder.constraint.set_check_expr(ObString(static_cast<int32_t>(pos), buffer)));
+  }
+  return ret;
+}
+
+int32_t publish_check_references(CheckExpressionBinder &binder) noexcept
+{
+  return binder.output_references == nullptr ? OB_SUCCESS : append(*binder.output_references, binder.references);
+}
+
+int32_t report_check_expression_error(const CheckExpressionBinder &binder, CheckExpressionDiagnostic diagnostic,
+    size_t slot) noexcept
+{
+  const auto &constraint = binder.constraint.get_constraint_name_str();
+  switch (diagnostic) {
+    case CheckExpressionDiagnostic::ImpureFunction:
+      return OB_ERR_CHECK_CONSTRAINT_NAMED_FUNCTION_IS_NOT_ALLOWED;
+    case CheckExpressionDiagnostic::QualifiedColumn: {
+      const auto &reference = binder.references.at(slot);
+      const ObString scope = "constraint column function";
+      const auto name = concat_qualified_name(reference.database_name_, reference.tbl_name_, reference.col_name_);
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+      return OB_ERR_BAD_FIELD_ERROR;
+    }
+    case CheckExpressionDiagnostic::MissingColumn: {
+      const auto &column = binder.references.at(slot).col_name_;
+      LOG_USER_ERROR(OB_ERR_CHECK_CONSTRAINT_REFERS_UNKNOWN_COLUMN, constraint.length(), constraint.ptr(),
+                     column.length(), column.ptr());
+      return OB_ERR_CHECK_CONSTRAINT_REFERS_UNKNOWN_COLUMN;
+    }
+    case CheckExpressionDiagnostic::OtherColumn:
+      LOG_USER_ERROR(OB_ERR_COL_CHECK_CST_REFER_ANOTHER_COL, constraint.length(), constraint.ptr());
+      return OB_ERR_COL_CHECK_CST_REFER_ANOTHER_COL;
+    case CheckExpressionDiagnostic::AutoIncrement:
+      return OB_ERR_CHECK_CONSTRAINT_REFERS_AUTO_INCREMENT_COLUMN;
+    case CheckExpressionDiagnostic::NonBoolean:
+      LOG_USER_ERROR(OB_ERR_NON_BOOLEAN_EXPR_FOR_CHECK_CONSTRAINT, constraint.length(), constraint.ptr());
+      return OB_ERR_NON_BOOLEAN_EXPR_FOR_CHECK_CONSTRAINT;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+} // namespace command
+
 int ObResolverUtils::resolve_check_constraint_expr(
     ObResolverParams &params,
     const peg::Node &node,
@@ -3337,125 +3474,18 @@ int ObResolverUtils::resolve_check_constraint_expr(
     const ObTableSchema &tbl_schema,
     ObConstraint &constraint,
     ObRawExpr *&expr,
-    const share::schema::ObColumnSchemaV2 *column_schema,
-    ObIArray<ObQualifiedName> *res_columns /*default null*/)
+    const ObColumnSchemaV2 *column_schema,
+    ObIArray<ObQualifiedName> *res_columns)
 {
   int ret = OB_SUCCESS;
-  ObArray<ObQualifiedName> columns;
-  ObArray<std::pair<ObRawExpr*, ObRawExpr*>> ref_sys_exprs;
-  ObSQLSessionInfo *session_info = params.session_info_;
-  ObRawExprFactory *expr_factory = params.expr_factory_;
-  bool is_col_level_cst = false; // table level cst
-  common::ObSEArray<uint64_t, common::SEARRAY_INIT_NUM> column_ids;
-
-  if (NULL != column_schema) {
-    // column_schema is NULL indicates that the constraint is a table-level constraint
-    is_col_level_cst = true;
-  }
-  if (OB_ISNULL(expr_factory) || OB_ISNULL(session_info) || OB_ISNULL(params.schema_checker_)) {
+  if (OB_ISNULL(params.expr_factory_) || OB_ISNULL(params.session_info_) || OB_ISNULL(params.schema_checker_)) {
     ret = OB_NOT_INIT;
-    LOG_WARN("resolve status is invalid", K_(params.expr_factory), K(session_info), K(params.schema_checker_));
-  } else if (OB_FAIL(ObRawExprUtils::build_check_constraint_expr(*expr_factory, *session_info, node, syntax_source, expr, columns))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
-    const ObQualifiedName &q_name = columns.at(i);
-    if (q_name.is_sys_func()) {
-      ObRawExpr *sys_func = q_name.access_idents_.at(0).sys_func_expr_;
-      CK (OB_NOT_NULL(sys_func));
-      if (OB_FAIL(ret)) {
-      } else {
-        bool is_non_pure_func = false;
-        if (OB_FAIL(sys_func->is_non_pure_sys_func_expr(is_non_pure_func))) {
-        } else if (is_non_pure_func) {
-          ret = OB_ERR_CHECK_CONSTRAINT_NAMED_FUNCTION_IS_NOT_ALLOWED;
-        }
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < ref_sys_exprs.count(); ++i) {
-        OZ (ObRawExprUtils::replace_ref_column(sys_func, ref_sys_exprs.at(i).first, ref_sys_exprs.at(i).second));
-      }
-      OZ (q_name.access_idents_.at(0).check_param_num());
-      OZ (ObRawExprUtils::replace_ref_column(expr, q_name.ref_expr_, sys_func));
-      OZ (ref_sys_exprs.push_back(std::pair<ObRawExpr*, ObRawExpr*>(q_name.ref_expr_, sys_func)));
-    } else if (q_name.database_name_.length() > 0 || q_name.tbl_name_.length() > 0) {
-      ret = OB_ERR_BAD_FIELD_ERROR;
-      ObString scope_name = "constraint column function";
-      ObString col_name = concat_qualified_name(q_name.database_name_, q_name.tbl_name_, q_name.col_name_);
-      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, col_name.length(), col_name.ptr(), scope_name.length(), scope_name.ptr());
-    } else {
-      if (!is_col_level_cst) {
-        if (OB_ISNULL(column_schema = tbl_schema.get_column_schema(q_name.col_name_))
-            || column_schema->is_hidden()) {
-          ret = OB_ERR_CHECK_CONSTRAINT_REFERS_UNKNOWN_COLUMN;
-          LOG_USER_ERROR(OB_ERR_CHECK_CONSTRAINT_REFERS_UNKNOWN_COLUMN,
-              constraint.get_constraint_name_str().length(),
-              constraint.get_constraint_name_str().ptr(),
-              q_name.col_name_.length(),
-              q_name.col_name_.ptr());
-        }
-      } else { // is_col_level_cst
-        if (0 != columns.at(i).col_name_.compare(column_schema->get_column_name_str())) {
-          ret = OB_ERR_COL_CHECK_CST_REFER_ANOTHER_COL;
-          LOG_USER_ERROR(OB_ERR_COL_CHECK_CST_REFER_ANOTHER_COL,
-              constraint.get_constraint_name_str().length(),
-              constraint.get_constraint_name_str().ptr());
-        }
-      }
-      if (OB_SUCC(ret) && column_schema->is_autoincrement()) {
-        ret = OB_ERR_CHECK_CONSTRAINT_REFERS_AUTO_INCREMENT_COLUMN;
-      }
-      if (OB_SUCC(ret)) {
-        // When adding duplicate column id, need to remove duplicates
-        if (column_ids.end() == std::find(column_ids.begin(), column_ids.end(), column_schema->get_column_id())) {
-          if (OB_FAIL(column_ids.push_back(column_schema->get_column_id()))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(ObRawExprUtils::init_column_expr(*column_schema,
-                                                     session_info,
-                                                     *q_name.ref_expr_))) {
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(constraint.assign_column_ids(column_ids))) {
-    }
-  }
-  if (OB_SUCC(ret) && OB_FAIL(expr->formalize(session_info))) {
-  }
-
-  if (OB_FAIL(ret)) {
+    LOG_WARN("resolve status is invalid", K_(params.expr_factory), K_(params.session_info), K_(params.schema_checker));
   } else {
-    if (T_INT == expr->get_expr_type()
-        || T_TINYINT == expr->get_expr_type()
-        || IS_BOOL_OP(expr->get_expr_type())) {
-      // 1, 0, true, false, <=> are permitted
-    } else if (expr->is_sys_func_expr() && ObTinyIntType == expr->get_result_type().get_type()) {
-      // sys func returns bool are permitted
-    } else {
-      ret = OB_ERR_NON_BOOLEAN_EXPR_FOR_CHECK_CONSTRAINT;
-      LOG_USER_ERROR(OB_ERR_NON_BOOLEAN_EXPR_FOR_CHECK_CONSTRAINT,
-         constraint.get_constraint_name_str().length(), constraint.get_constraint_name_str().ptr());
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    HEAP_VAR(char[OB_MAX_DEFAULT_VALUE_LENGTH], expr_str_buf) {
-      MEMSET(expr_str_buf, 0, sizeof(expr_str_buf));
-      int64_t pos = 0;
-      ObString expr_def;
-      ObRawExprPrinter expr_printer(expr_str_buf, OB_MAX_DEFAULT_VALUE_LENGTH, &pos,
-                                    params.schema_checker_->get_schema_guard(), session_info->get_timezone_info());
-      if (OB_FAIL(expr_printer.do_print(expr, T_NONE_SCOPE, true))) {
-      } else if (FALSE_IT(expr_def.assign_ptr(expr_str_buf, static_cast<int32_t>(pos)))) {
-      } else if (OB_FAIL(constraint.set_check_expr(expr_def))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret) && res_columns != NULL) {
-    if (OB_FAIL(append(*res_columns, columns))) {
-    }
+    command::CheckExpressionBinder binder{params, tbl_schema, constraint, expr, column_schema, res_columns, {}, {}};
+    OZ(ObRawExprUtils::build_check_constraint_expr(
+        *params.expr_factory_, *params.session_info_, node, syntax_source, expr, binder.references));
+    OZ(command::bind_check_expression(binder, binder.references.count(), column_schema != nullptr));
   }
   return ret;
 }

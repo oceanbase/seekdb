@@ -39,6 +39,25 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+struct CheckExpressionBinder;
+struct CheckExpressionReference;
+struct CheckExpressionColumn;
+struct CheckExpressionType;
+struct CheckFunctionPurity;
+enum class CheckExpressionDiagnostic : uint8_t;
+CheckExpressionReference read_check_reference(const CheckExpressionBinder &binder, size_t slot) noexcept;
+CheckFunctionPurity check_function_purity(CheckExpressionBinder &binder, size_t slot) noexcept;
+int32_t link_check_function_argument(CheckExpressionBinder &binder, size_t previous) noexcept;
+int32_t bind_check_function(CheckExpressionBinder &binder, size_t slot) noexcept;
+CheckExpressionColumn select_check_column(CheckExpressionBinder &binder, size_t slot) noexcept;
+int32_t bind_selected_check_column(CheckExpressionBinder &binder, size_t slot) noexcept;
+int32_t publish_check_column_ids(CheckExpressionBinder &binder, rust::Slice<const uint64_t> ids) noexcept;
+CheckExpressionType formalize_check_expression(CheckExpressionBinder &binder) noexcept;
+int32_t store_check_expression(CheckExpressionBinder &binder) noexcept;
+int32_t publish_check_references(CheckExpressionBinder &binder) noexcept;
+int32_t report_check_expression_error(const CheckExpressionBinder &binder, CheckExpressionDiagnostic diagnostic,
+    size_t slot) noexcept;
+
 struct SkipIndexColumns;
 struct SkipIndexColumnFacts;
 struct SkipIndexSize;

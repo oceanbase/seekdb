@@ -18,6 +18,7 @@
 
 #include "sql/engine/expr/cast_type_descriptor.h"
 #include "ob_raw_expr_util.h"
+#include "rust/sql_command.h"
 #include "sql/syntax.h"
 #include "lib/json/ob_json_print_utils.h"
 #include "sql/engine/expr/ob_expr_to_type.h"
@@ -1426,25 +1427,37 @@ int ObRawExprUtils::build_check_constraint_expr(ObRawExprFactory &expr_factory,
                              sub_query_info,
                              udf_info,
                              op_exprs))) {
-  } else if (OB_UNLIKELY(udf_info.count() > 0)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use user defined function in check constraint");
-  } else if (OB_UNLIKELY(expr->has_flag(CNT_SUB_QUERY))) {
-    ret = OB_ERR_CHECK_CONSTRAINT_FUNCTION_IS_NOT_ALLOWED;
-  } else if (OB_UNLIKELY(expr->has_flag(CNT_AGG))) {
-    ret = OB_ERR_GROUP_FUNC_NOT_ALLOWED;
-  } else if (expr->has_flag(CNT_PSEUDO_COLUMN)) {
-    ret = OB_ERR_CBY_PSEUDO_COLUMN_NOT_ALLOWED;
-  } else if (OB_UNLIKELY(expr->has_flag(CNT_WINDOW_FUNC))) {
-    ret = OB_ERR_INVALID_WINDOW_FUNC_USE;
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_UNLIKELY(sys_vars.count() > 0)) {
-      ret = OB_ERR_CHECK_CONSTRAINT_VARIABLES;
-    } else {
-      ObResolverUtils::PureFunctionCheckStatus check_status = ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT;
-      if (OB_FAIL(check_deterministic(expr, expr_factory.get_allocator(), check_status))) {
-      }
+  } else {
+    using Diagnostic = command::CheckShapeDiagnostic;
+    const auto diagnostic = command::check_expression_shape({
+        udf_info.count() > 0, expr->has_flag(CNT_SUB_QUERY), expr->has_flag(CNT_AGG),
+        expr->has_flag(CNT_PSEUDO_COLUMN), expr->has_flag(CNT_WINDOW_FUNC), sys_vars.count() > 0});
+    switch (diagnostic) {
+      case Diagnostic::Allowed:
+        ret = check_deterministic(expr, expr_factory.get_allocator(), ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT);
+        break;
+      case Diagnostic::UserFunction:
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "use user defined function in check constraint");
+        break;
+      case Diagnostic::Subquery:
+        ret = OB_ERR_CHECK_CONSTRAINT_FUNCTION_IS_NOT_ALLOWED;
+        break;
+      case Diagnostic::Aggregate:
+        ret = OB_ERR_GROUP_FUNC_NOT_ALLOWED;
+        break;
+      case Diagnostic::PseudoColumn:
+        ret = OB_ERR_CBY_PSEUDO_COLUMN_NOT_ALLOWED;
+        break;
+      case Diagnostic::WindowFunction:
+        ret = OB_ERR_INVALID_WINDOW_FUNC_USE;
+        break;
+      case Diagnostic::Variable:
+        ret = OB_ERR_CHECK_CONSTRAINT_VARIABLES;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
   }
 

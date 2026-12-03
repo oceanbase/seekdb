@@ -2119,6 +2119,60 @@ mod ffi {
         Other,
     }
 
+    struct CheckExpressionShape {
+        user_function: bool,
+        subquery: bool,
+        aggregate: bool,
+        pseudo_column: bool,
+        window_function: bool,
+        variable: bool,
+    }
+
+    enum CheckShapeDiagnostic {
+        Allowed,
+        UserFunction,
+        Subquery,
+        Aggregate,
+        PseudoColumn,
+        WindowFunction,
+        Variable,
+    }
+
+    struct CheckExpressionReference {
+        system_function: bool,
+        qualified: bool,
+        matches_declared_column: bool,
+    }
+
+    struct CheckExpressionColumn {
+        available: bool,
+        id: u64,
+        hidden: bool,
+        auto_increment: bool,
+    }
+
+    struct CheckExpressionType {
+        code: i32,
+        integer_literal: bool,
+        boolean_operator: bool,
+        system_function: bool,
+        tinyint_result: bool,
+    }
+
+    struct CheckFunctionPurity {
+        code: i32,
+        impure: bool,
+    }
+
+    enum CheckExpressionDiagnostic {
+        ImpureFunction,
+        QualifiedColumn,
+        MissingColumn,
+        OtherColumn,
+        AutoIncrement,
+        NonBoolean,
+    }
+
     struct SkipIndexColumnFacts {
         available: bool,
         indexed: bool,
@@ -4048,6 +4102,19 @@ mod ffi {
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
         type PrimaryRoutingColumns;
+        type CheckExpressionBinder;
+        fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
+        fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
+        fn link_check_function_argument(binder: Pin<&mut CheckExpressionBinder>, previous: usize) -> i32;
+        fn bind_check_function(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> i32;
+        fn select_check_column(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckExpressionColumn;
+        fn bind_selected_check_column(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> i32;
+        fn publish_check_column_ids(binder: Pin<&mut CheckExpressionBinder>, ids: &[u64]) -> i32;
+        fn formalize_check_expression(binder: Pin<&mut CheckExpressionBinder>) -> CheckExpressionType;
+        fn store_check_expression(binder: Pin<&mut CheckExpressionBinder>) -> i32;
+        fn publish_check_references(binder: Pin<&mut CheckExpressionBinder>) -> i32;
+        fn report_check_expression_error(binder: &CheckExpressionBinder, diagnostic: CheckExpressionDiagnostic,
+            slot: usize) -> i32;
         type SkipIndexColumns;
         fn read_skip_index_column(columns: &SkipIndexColumns, slot: usize) -> SkipIndexColumnFacts;
         fn read_skip_index_size(columns: &SkipIndexColumns, slot: usize) -> SkipIndexSize;
@@ -5115,6 +5182,8 @@ mod ffi {
         fn check_table_skip_indexes(
             columns: &SkipIndexColumns, column_count: usize, limit: u64,
         ) -> SkipIndexCheck;
+        fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
+        fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
         fn plan_primary_key_application(
             action: PrimaryExecutionAction, members: usize, max_members: usize, alters_columns: bool,
         ) -> PrimaryApplicationPlan;
@@ -9903,6 +9972,112 @@ fn route_primary_key_task(
         Err(TaskError::Compound) => Route::Compound,
         Err(TaskError::MultiplePrimaryKeys) => Route::MultiplePrimaryKeys,
         Err(TaskError::Catalog(())) => Route::Unexpected,
+    }
+}
+
+fn check_expression_shape(shape: ffi::CheckExpressionShape) -> ffi::CheckShapeDiagnostic {
+    use crate::check_constraint::{ExpressionShape, ShapeError};
+    use ffi::CheckShapeDiagnostic as Diagnostic;
+    match (ExpressionShape {
+        user_function: shape.user_function,
+        subquery: shape.subquery,
+        aggregate: shape.aggregate,
+        pseudo_column: shape.pseudo_column,
+        window_function: shape.window_function,
+        variable: shape.variable,
+    }).validate() {
+        Ok(()) => Diagnostic::Allowed,
+        Err(ShapeError::UserFunction) => Diagnostic::UserFunction,
+        Err(ShapeError::Subquery) => Diagnostic::Subquery,
+        Err(ShapeError::Aggregate) => Diagnostic::Aggregate,
+        Err(ShapeError::PseudoColumn) => Diagnostic::PseudoColumn,
+        Err(ShapeError::WindowFunction) => Diagnostic::WindowFunction,
+        Err(ShapeError::Variable) => Diagnostic::Variable,
+    }
+}
+
+struct CheckExpressionWire<'a>(Pin<&'a mut ffi::CheckExpressionBinder>);
+
+impl crate::check_constraint::ExpressionBinder for CheckExpressionWire<'_> {
+    type Error = i32;
+
+    fn reference(&self, slot: usize) -> crate::check_constraint::Reference {
+        let facts = ffi::read_check_reference(self.0.as_ref().get_ref(), slot);
+        crate::check_constraint::Reference {
+            system_function: facts.system_function,
+            qualified: facts.qualified,
+            matches_declared_column: facts.matches_declared_column,
+        }
+    }
+
+    fn function_is_impure(&mut self, slot: usize) -> Result<bool, i32> {
+        let facts = ffi::check_function_purity(self.0.as_mut(), slot);
+        service_result(facts.code).map(|()| facts.impure)
+    }
+
+    fn link_function_argument(&mut self, previous: usize) -> Result<(), i32> {
+        service_result(ffi::link_check_function_argument(self.0.as_mut(), previous))
+    }
+
+    fn bind_function(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::bind_check_function(self.0.as_mut(), slot))
+    }
+
+    fn select_column(&mut self, slot: usize) -> Option<crate::check_constraint::Column> {
+        let facts = ffi::select_check_column(self.0.as_mut(), slot);
+        facts.available.then_some(crate::check_constraint::Column {
+            id: facts.id,
+            hidden: facts.hidden,
+            auto_increment: facts.auto_increment,
+        })
+    }
+
+    fn bind_selected_column(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::bind_selected_check_column(self.0.as_mut(), slot))
+    }
+
+    fn publish_column_ids(&mut self, ids: &[u64]) -> Result<(), i32> {
+        service_result(ffi::publish_check_column_ids(self.0.as_mut(), ids))
+    }
+
+    fn formalize(&mut self) -> Result<crate::check_constraint::ExpressionType, i32> {
+        let facts = ffi::formalize_check_expression(self.0.as_mut());
+        service_result(facts.code).map(|()| crate::check_constraint::ExpressionType {
+            integer_literal: facts.integer_literal,
+            boolean_operator: facts.boolean_operator,
+            system_function: facts.system_function,
+            tinyint_result: facts.tinyint_result,
+        })
+    }
+
+    fn store_expression(&mut self) -> Result<(), i32> {
+        service_result(ffi::store_check_expression(self.0.as_mut()))
+    }
+
+    fn publish_references(&mut self) -> Result<(), i32> {
+        service_result(ffi::publish_check_references(self.0.as_mut()))
+    }
+}
+
+fn bind_check_expression(binder: Pin<&mut ffi::CheckExpressionBinder>, count: usize, column_level: bool) -> i32 {
+    use crate::check_constraint::{bind_expression, ExpressionError};
+    use ffi::CheckExpressionDiagnostic as Diagnostic;
+
+    let mut binder = CheckExpressionWire(binder);
+    match bind_expression(&mut binder, count, column_level) {
+        Ok(()) => 0,
+        Err((slot, error)) => {
+            let diagnostic = match error {
+                ExpressionError::Service(code) => return code,
+                ExpressionError::ImpureFunction => Diagnostic::ImpureFunction,
+                ExpressionError::QualifiedColumn => Diagnostic::QualifiedColumn,
+                ExpressionError::MissingColumn => Diagnostic::MissingColumn,
+                ExpressionError::OtherColumn => Diagnostic::OtherColumn,
+                ExpressionError::AutoIncrement => Diagnostic::AutoIncrement,
+                ExpressionError::NonBoolean => Diagnostic::NonBoolean,
+            };
+            ffi::report_check_expression_error(binder.0.as_ref().get_ref(), diagnostic, slot)
+        }
     }
 }
 
