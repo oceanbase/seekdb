@@ -578,7 +578,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     let subqueries = RefCell::new(Vec::new());
     let query_scope = namespace::QueryScope {
-        original_sql, depth, deferred_child_checks, parent, ctes, subqueries: &subqueries, view,
+        original_sql, depth, deferred_child_checks, deferred_fulltext_checks: deferred_child_checks,
+        parent, ctes, subqueries: &subqueries, view,
     };
     if let Some(set) = query.set_query() {
         if !query.hints().is_empty() {
@@ -931,6 +932,7 @@ struct SourceName<'sql> {
 #[derive(Default)]
 struct WriteScope<'sql> {
     deferred_child_checks: Cell<bool>,
+    deferred_fulltext_checks: Cell<bool>,
     subqueries: RefCell<Vec<BoundQuery<'sql>>>,
 }
 
@@ -951,6 +953,7 @@ impl<'sql> WriteScope<'sql> {
             original_sql,
             depth: 0,
             deferred_child_checks: &self.deferred_child_checks,
+            deferred_fulltext_checks: &self.deferred_fulltext_checks,
             parent: None,
             ctes: None,
             subqueries: &self.subqueries,
@@ -1006,7 +1009,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let result = input.bind(frame, context, catalog);
-    if frame.deferred_child_checks.get() {
+    if frame.deferred_child_checks.get() || (frame.deferred_fulltext_checks.get() && result.is_err()) {
         return Ok(None);
     }
     Ok(result?.filter(|from| {
@@ -1077,6 +1080,7 @@ fn bind_catalog_write_target<'sql, C: BindingCatalog>(
                 original_sql,
                 depth: 0,
                 deferred_child_checks: &deferred_child_checks,
+                deferred_fulltext_checks: &deferred_child_checks,
                 parent: None,
                 ctes: None,
                 subqueries: &subqueries,

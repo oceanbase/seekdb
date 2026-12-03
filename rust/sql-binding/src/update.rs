@@ -129,7 +129,9 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     let mut assignments = Vec::with_capacity(inputs.len());
     for input in inputs {
         let assignment = input.bind(&scope, context, catalog);
-        if state.deferred_child_checks.get() {
+        if state.deferred_child_checks.get()
+            || (state.deferred_fulltext_checks.get() && assignment.is_err())
+        {
             return Ok(None);
         }
         let Some(assignment) = assignment? else {
@@ -148,7 +150,9 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         Some(tail) => tail.bind(&scope, context, catalog),
         None => Ok(None),
     };
-    if state.deferred_child_checks.get() {
+    if state.deferred_child_checks.get()
+        || (state.deferred_fulltext_checks.get() && (filter.is_err() || tail.is_err()))
+    {
         return Ok(None);
     }
     if !common_tables.is_empty() && (matches!(filter, Ok(None)) || matches!(tail, Ok(None))) {

@@ -1062,7 +1062,13 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
   if (use_ == CatalogUse::Delete && schema.has_generated_column()) {
     for (auto it = schema.column_begin(); it != schema.column_end(); ++it) {
       const auto *column = *it;
-      if (column == nullptr || (column->is_generated_column() && !column->is_prefix_column())) {
+      if (column == nullptr) {
+        return facts;
+      }
+      // DELETE's host materializer computes internal full-text index keys.
+      const bool fulltext_key = column->is_hidden() && column->is_fulltext_column()
+          && column->is_virtual_generated_column();
+      if (column->is_generated_column() && !column->is_prefix_column() && !fulltext_key) {
         return facts;
       }
     }

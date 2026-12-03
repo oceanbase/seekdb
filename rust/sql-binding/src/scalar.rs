@@ -430,7 +430,7 @@ impl<'sql> OperandInput<'sql> {
                 }
                 if let Some(frame) = scope.query {
                     // The physical index lookup can report an error before later query clauses.
-                    frame.deferred_child_checks.set(true);
+                    frame.deferred_fulltext_checks.set(true);
                 }
                 let mut references = Vec::with_capacity(columns.len());
                 for node in *columns {

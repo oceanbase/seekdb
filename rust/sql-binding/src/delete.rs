@@ -79,7 +79,9 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     let mut tail = tail.map_or(Ok(None), |tail| {
         tail.bind(&namespace, context.query, catalog)
     });
-    if scope.deferred_child_checks.get() {
+    if scope.deferred_child_checks.get()
+        || (scope.deferred_fulltext_checks.get() && (filter.is_err() || tail.is_err()))
+    {
         return Ok(None);
     }
     if !explicit_targets {

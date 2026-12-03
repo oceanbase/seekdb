@@ -33,6 +33,7 @@ pub(crate) struct QueryScope<'scope, 'sql> {
     pub(crate) original_sql: &'sql [u8],
     pub(crate) depth: usize,
     pub(crate) deferred_child_checks: &'scope Cell<bool>,
+    pub(crate) deferred_fulltext_checks: &'scope Cell<bool>,
     pub(crate) parent: Option<ParentScope<'scope, 'sql>>,
     pub(crate) ctes: Option<&'scope CteScope<'scope, 'sql>>,
     pub(crate) subqueries: &'scope RefCell<Vec<BoundQuery<'sql>>>,
