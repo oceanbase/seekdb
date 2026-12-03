@@ -1,0 +1,43 @@
+--disable_query_log
+SET @saved_mode = @@sql_mode;
+SET sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE';
+DELIMITER //;
+CREATE PROCEDURE temporal_call_target(IN requested DATE, IN tag INT, OUT observed DATE, OUT tag_seen INT)
+BEGIN
+  SET observed = requested, tag_seen = tag;
+END//
+CREATE PROCEDURE temporal_call_cast(IN raw_value VARCHAR(30), OUT observed DATE, OUT tag_seen INT)
+BEGIN
+  CALL temporal_call_target(tag_seen=>tag_seen, requested=>CAST(raw_value AS DATE), tag=>73, observed=>observed);
+END//
+CREATE PROCEDURE temporal_cast_predicate(IN gate INT, IN raw_value VARCHAR(30), OUT observed INT)
+BEGIN
+  SET observed = 7;
+  IF gate <> 0 AND CAST(raw_value AS DATE) IS NOT NULL THEN
+    SET observed = 9;
+  END IF;
+END//
+DELIMITER ;//
+SET sql_mode = '';
+--enable_query_log
+CALL temporal_call_cast('2024-02-29', @observed, @tag);
+SELECT @observed AS observed, @tag AS tag;
+CALL temporal_call_cast(NULL, @observed, @tag);
+SELECT @observed AS observed, @tag AS tag;
+SET @observed = 71, @tag = 72;
+--error 1292
+CALL temporal_call_cast('bad', @observed, @tag);
+SELECT @observed AS observed, @tag AS tag;
+CALL temporal_cast_predicate(0, 'bad', @observed);
+SELECT @observed AS observed;
+CALL temporal_cast_predicate(1, '2024-02-29', @observed);
+SELECT @observed AS observed;
+CALL temporal_cast_predicate(1, 'bad', @observed);
+SHOW WARNINGS;
+SELECT @observed AS observed;
+--disable_query_log
+DROP PROCEDURE temporal_cast_predicate;
+DROP PROCEDURE temporal_call_cast;
+DROP PROCEDURE temporal_call_target;
+SET sql_mode = @saved_mode;
+--enable_query_log

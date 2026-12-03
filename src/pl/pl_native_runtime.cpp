@@ -1664,7 +1664,7 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
 // Resolve the host scalar with the types of the Rust-bound local operands.
 static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &text,
                                const std::vector<NativeBinding> &bindings, size_t start,
-                               size_t count, size_t offset, bool case_compare, ObRawExpr *&expression,
+                               size_t count, size_t offset, bool control_cast_warnings, ObRawExpr *&expression,
                                const ObDataType *assignment_type = nullptr)
 {
   int ret = OB_SUCCESS;
@@ -1718,7 +1718,7 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
   // siblings would change the result scale of operations such as division.
   OZ (expression->formalize(&context.session_, false, false));
   OZ (ObRawExprUtils::set_call_in_pl(expression));
-  if (OB_SUCC(ret) && case_compare) {
+  if (OB_SUCC(ret) && control_cast_warnings) {
     OZ (ObRawExprUtils::set_control_cast_warnings(expression));
   }
   if (OB_FAIL(ret)) {
@@ -1995,7 +1995,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
       continue;
     }
-    if (command.op == Op::ScalarQuery || command.op == Op::CaseCompare) {
+    if (command.op == Op::ScalarQuery || command.op == Op::ScalarPredicate || command.op == Op::CaseCompare) {
       const bool returns_value = !outputs.types_.empty();
       CK (outputs.types_.size() <= 1);
       const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
@@ -2004,6 +2004,10 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       if (command.op == Op::CaseCompare) {
         CK (bindings.size() == 2 && returns_value);
         OZ (prepare_sql_scalar(context, ObString::make_string("? = ?"), bindings, 0, bindings.size(),
+                                command.source_offset, true, expression));
+      } else if (command.op == Op::ScalarPredicate) {
+        CK (returns_value);
+        OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
                                 command.source_offset, true, expression));
       } else {
         using Mode = runtime::ScalarQueryMode;

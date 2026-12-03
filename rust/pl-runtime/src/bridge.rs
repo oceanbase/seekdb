@@ -484,6 +484,7 @@ mod ffi {
         ApplyDeferredWarnings,
         Sql,
         ScalarQuery,
+        ScalarPredicate,
         CaseCompare,
         CachedSessionRead,
         CursorOpen,
@@ -1498,6 +1499,10 @@ fn compile_body(
                             Mode::CaseOperand => ffi::ScalarQueryMode::CaseOperand,
                         };
                         (Op::ScalarQuery, 0, Vec::new(), false)
+                    }
+                    CommandKind::ScalarPredicate { offset } => {
+                        source_offset = offset;
+                        (Op::ScalarPredicate, 0, Vec::new(), false)
                     }
                     CommandKind::CaseCompare => (Op::CaseCompare, 0, Vec::new(), false),
                     CommandKind::ConvertAssignment { trigger_field, expression_offset } => {

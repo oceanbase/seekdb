@@ -171,6 +171,7 @@ pub enum CommandKind {
     Sql { user_outputs: Vec<UserVariableOutput> },
     ConvertAssignment { trigger_field: bool, expression_offset: usize },
     ScalarQuery { offset: usize, mode: QueryMode },
+    ScalarPredicate { offset: usize },
     CaseCompare,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
@@ -808,6 +809,7 @@ impl<'a> CaseStatement<'a> {
 struct CallArgument<'a> {
     name: Option<&'a [u8]>,
     operand: CallOperand<'a>,
+    syntax: &'a Node,
     offset: usize,
 }
 
@@ -846,7 +848,7 @@ impl<'a> CallArgument<'a> {
                     .map(CallOperand::SqlExpression)
             })?,
         };
-        Some(Self { name, operand, offset: argument.span().start })
+        Some(Self { name, operand, syntax: value, offset: argument.span().start })
     }
 }
 
@@ -3028,19 +3030,24 @@ impl<'a> Binder<'a> {
     fn bind_control_predicate(
         &mut self, input: &RoutineValue<'a>, warnings: &mut Vec<Address>,
     ) -> Result<NodeId, CompileError> {
+        let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
         match input {
-            RoutineValue::Scalar { input, .. } => self.bind_condition(input),
-            RoutineValue::Query(query) => {
-                let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
-                self.eval_scalar_query(query, ty, QueryMode::Predicate, warnings)
+            RoutineValue::Scalar { input, syntax } => {
+                if self.contains_temporal_text_cast(input)? {
+                    let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
+                    self.eval_sql_value(&expression, ty, QueryMode::Predicate, warnings)
+                } else {
+                    self.bind_condition(input)
+                }
             }
+            RoutineValue::Query(query) => self.eval_sql_value(query, ty, QueryMode::Predicate, warnings),
         }
     }
 
-    fn eval_scalar_query(
-        &mut self, query: &PlSqlExpression<'a>, ty: SqlType, mode: QueryMode, warnings: &mut Vec<Address>,
+    fn eval_sql_value(
+        &mut self, expression: &PlSqlExpression<'a>, ty: SqlType, mode: QueryMode, warnings: &mut Vec<Address>,
     ) -> Result<NodeId, CompileError> {
-        let (command, bindings) = self.bind_scalar_query(query, Some(ty), mode)?;
+        let (command, bindings) = self.bind_sql_value(expression, Some(ty), mode)?;
         let slot = self.slots;
         self.slots += 1;
         warnings.push(self.instructions.len());
@@ -3529,7 +3536,7 @@ impl<'a> Binder<'a> {
             RoutineValue::Query(query) => {
                 let text = self.connection_text(CollationCoercibility::Implicit)?;
                 let ty = SqlType::Varchar(CharacterType { max_chars: 0, text });
-                Ok((self.eval_scalar_query(query, ty, mode, warnings)?, ty))
+                Ok((self.eval_sql_value(query, ty, mode, warnings)?, ty))
             }
         }
     }
@@ -3732,7 +3739,7 @@ impl<'a> Binder<'a> {
                                 self.instructions.push(Instruction::Evaluate(expression));
                             }
                             RoutineValue::Query(query) => {
-                                let (command, bindings) = self.bind_scalar_query(&query, None, QueryMode::Declared)?;
+                                let (command, bindings) = self.bind_sql_value(&query, None, QueryMode::Declared)?;
                                 if compound {
                                     warnings.push(self.instructions.len());
                                 }
@@ -3940,12 +3947,20 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn bind_scalar_query(
-        &mut self, query: &PlSqlExpression<'a>, output: Option<SqlType>, mode: QueryMode,
+    fn bind_sql_value(
+        &mut self, expression: &PlSqlExpression<'a>, output: Option<SqlType>, mode: QueryMode,
     ) -> Result<(crate::SqlId, Box<[NodeId]>), CompileError> {
-        let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(query)?;
+        let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
+        let offset = expression.expression().span().start;
+        let kind = if expression.is_query() {
+            CommandKind::ScalarQuery { offset, mode }
+        } else if matches!(mode, QueryMode::Predicate) {
+            CommandKind::ScalarPredicate { offset }
+        } else {
+            return Err(CompileError::InvalidProgram);
+        };
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::ScalarQuery { offset: query.expression().span().start, mode },
+            kind,
             route_position: None,
             route_sql: Vec::new(),
             sql,
@@ -3965,7 +3980,7 @@ impl<'a> Binder<'a> {
         let (input, syntax) = match value {
             RoutineValue::Scalar { input, syntax } => (input, *syntax),
             RoutineValue::Query(query) => {
-                let (command, bindings) = self.bind_scalar_query(query, Some(target), QueryMode::Declared)?;
+                let (command, bindings) = self.bind_sql_value(query, Some(target), QueryMode::Declared)?;
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
@@ -4005,22 +4020,37 @@ impl<'a> Binder<'a> {
     }
 
     fn contains_temporal_text_cast(&self, input: &Input<'_>) -> Result<bool, CompileError> {
-        match input {
-            Input::TemporalCast(_, operand) => Ok(matches!(
+        let children = match input {
+            Input::TemporalCast(_, operand) => return Ok(matches!(
                 self.input_type(operand)?, Some(SqlType::Char(_) | SqlType::Varchar(_))
             )),
+            Input::Predicate(predicate) => match predicate.as_ref() {
+                Predicate::Logical(_, operands) => operands.as_slice(),
+                Predicate::Not(subject) | Predicate::Is { subject, .. } => std::slice::from_ref(subject),
+                Predicate::Compare(_, left, right) => {
+                    return Ok(self.contains_temporal_text_cast(left)? || self.contains_temporal_text_cast(right)?);
+                }
+                Predicate::Between { operands, .. } => operands.as_slice(),
+                Predicate::In { subject, members, .. } => {
+                    if self.contains_temporal_text_cast(subject)? {
+                        return Ok(true);
+                    }
+                    members.as_slice()
+                }
+            },
             Input::Choice(choice) => {
                 // Keep the choice and its casts in a single lazy SQL scalar expression.
                 let Choice::FirstNonNull { values, .. } = choice.as_ref() else { return Ok(false) };
-                for value in values {
-                    if self.contains_temporal_text_cast(value)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
+                values.as_slice()
             }
-            _ => Ok(false),
+            _ => return Ok(false),
+        };
+        for child in children {
+            if self.contains_temporal_text_cast(child)? {
+                return Ok(true);
+            }
         }
+        Ok(false)
     }
 
     fn emit_assignment(&mut self, assignment: &BoundAssignment, slot: Slot) {
@@ -4220,6 +4250,12 @@ impl<'a> Binder<'a> {
             }
         })
             .collect::<Result<Vec<_>, _>>()?;
+        let temporal_arguments = arguments.iter().map(|argument| match &argument.operand {
+            CallOperand::Scalar(input) if self.contains_temporal_text_cast(input)? => {
+                PlSqlExpression::local_scalar(argument.syntax).ok_or(CompileError::Unsupported).map(Some)
+            }
+            _ => Ok(None),
+        }).collect::<Result<Vec<_>, _>>()?;
         let selected_overload = matches!(lookup, ProcedureLookup::Overloads(_));
         let lookup = match lookup {
             ProcedureLookup::Overloads(candidates) => {
@@ -4307,27 +4343,38 @@ impl<'a> Binder<'a> {
                                 bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                                 continue;
                             }
-                            let argument = match &arguments[actual].operand {
-                                CallOperand::Scalar(argument) => argument,
-                                CallOperand::SqlExpression(expression) => {
-                                    if formal.mode != ProcedureMode::In {
+                            let operand = &arguments[actual].operand;
+                            let expression = match operand {
+                                CallOperand::SqlExpression(expression) => Some(expression),
+                                _ => {
+                                    if package_call && temporal_arguments[actual].is_some() {
                                         return Err(CompileError::Unsupported);
                                     }
-                                    let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
-                                    expression_arguments.push(ExpressionArgument {
-                                        index,
-                                        sql,
-                                        input_count: values.len(),
-                                        is_query: expression.is_query(),
-                                        offset: arguments[actual].offset,
-                                    });
-                                    expression_bindings.extend(values);
-                                    expression_inputs.extend(locals.into_iter().map(|binding| binding.ty));
-                                    inputs.push(formal.ty);
-                                    bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
-                                    clear_diagnostics = true;
-                                    continue;
+                                    temporal_arguments[actual].as_ref()
                                 }
+                            };
+                            if let Some(expression) = expression {
+                                if formal.mode != ProcedureMode::In {
+                                    return Err(CompileError::Unsupported);
+                                }
+                                let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
+                                expression_arguments.push(ExpressionArgument {
+                                    index,
+                                    sql,
+                                    input_count: values.len(),
+                                    is_query: expression.is_query(),
+                                    offset: arguments[actual].offset,
+                                });
+                                expression_bindings.extend(values);
+                                expression_inputs.extend(locals.into_iter().map(|binding| binding.ty));
+                                inputs.push(formal.ty);
+                                bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
+                                clear_diagnostics = true;
+                                continue;
+                            }
+                            let argument = match operand {
+                                CallOperand::Scalar(argument) => argument,
+                                CallOperand::SqlExpression(_) => unreachable!(),
                                 CallOperand::Variable { name, scope } => {
                                     let output = formal.mode != ProcedureMode::In;
                                     let user = *scope == VariableArgumentScope::User;
@@ -4383,7 +4430,8 @@ impl<'a> Binder<'a> {
             }
         };
         if !matches!(call, ProcedureCall::Invoke { .. })
-            && arguments.iter().any(|argument| matches!(argument.operand, CallOperand::SqlExpression(_)))
+            && (temporal_arguments.iter().any(Option::is_some)
+                || arguments.iter().any(|argument| matches!(argument.operand, CallOperand::SqlExpression(_))))
         {
             return Err(CompileError::Unsupported);
         }

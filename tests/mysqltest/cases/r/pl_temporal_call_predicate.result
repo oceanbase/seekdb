@@ -1,0 +1,28 @@
+CALL temporal_call_cast('2024-02-29', @observed, @tag);
+SELECT @observed AS observed, @tag AS tag;
+observed	tag
+2024-02-29	73
+CALL temporal_call_cast(NULL, @observed, @tag);
+SELECT @observed AS observed, @tag AS tag;
+observed	tag
+NULL	73
+SET @observed = 71, @tag = 72;
+CALL temporal_call_cast('bad', @observed, @tag);
+ERROR 22007: Incorrect value
+SELECT @observed AS observed, @tag AS tag;
+observed	tag
+71	72
+CALL temporal_cast_predicate(0, 'bad', @observed);
+SELECT @observed AS observed;
+observed
+7
+CALL temporal_cast_predicate(1, '2024-02-29', @observed);
+SELECT @observed AS observed;
+observed
+9
+CALL temporal_cast_predicate(1, 'bad', @observed);
+SHOW WARNINGS;
+Level	Code	Message
+SELECT @observed AS observed;
+observed
+7
