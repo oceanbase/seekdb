@@ -1151,22 +1151,27 @@ fn string_edit_type(
         StringEditFunction::Repeat => {
             const REPEAT_VARCHAR_WIDTH: i32 = 512;
             const MAX_TEXT_LENGTH: i32 = 65_535;
+            let null_source = crate::set::is_null_output(source);
             let source_is_character = source.scalar_type().is_some_and(|ty| {
                 matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar)
             });
-            let Expression::SignedInteger { value: count, .. } = operands[1] else {
-                return None;
-            };
-            if !source_is_character && !crate::set::is_null_output(source) {
+            if !source_is_character && !null_source {
                 return None;
             }
-            let width = i64::from(output.length).checked_mul(count)?;
-            let (scalar, length) = if width <= i64::from(REPEAT_VARCHAR_WIDTH) {
-                (ScalarType::Varchar, REPEAT_VARCHAR_WIDTH)
-            } else if width <= i64::from(MAX_TEXT_LENGTH) {
-                (ScalarType::Text, MAX_TEXT_LENGTH / 4)
-            } else {
-                (ScalarType::LongText, MAX_LONG_TEXT_LENGTH / 4)
+            let width = match &operands[1] {
+                Expression::SignedInteger { value, .. } => Some(i64::from(output.length).checked_mul(*value)?),
+                count if crate::set::is_null_output(count) => None,
+                count @ (Expression::Column(_) | Expression::OuterColumn { .. })
+                    if count.scalar_type().is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))) =>
+                {
+                    null_source.then_some(0)
+                }
+                _ => return None,
+            };
+            let (scalar, length) = match width {
+                Some(width) if width <= i64::from(REPEAT_VARCHAR_WIDTH) => (ScalarType::Varchar, REPEAT_VARCHAR_WIDTH),
+                Some(width) if width <= i64::from(MAX_TEXT_LENGTH) => (ScalarType::Text, MAX_TEXT_LENGTH / 4),
+                _ => (ScalarType::LongText, MAX_LONG_TEXT_LENGTH / 4),
             };
             Some(ColumnType { scalar, length, ..output })
         }
