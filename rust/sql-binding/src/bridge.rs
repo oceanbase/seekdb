@@ -250,6 +250,7 @@ mod ffi {
         ArgumentCase,
         Substring,
         Abs,
+        Sign,
         Round,
         IfNull,
         Coalesce,
@@ -3441,10 +3442,17 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Coalesce, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
-            value @ (Expression::Abs { .. } | Expression::Round { .. }
+            value @ (Expression::UnaryNumeric { .. } | Expression::Round { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
-                    Expression::Abs { name, operands, .. } => (ffi::OperationKind::Abs, name, operands),
+                    Expression::UnaryNumeric { function, name, operands, .. } => {
+                        use sql_parser::expression::UnaryNumericFunction;
+                        let kind = match function {
+                            UnaryNumericFunction::Abs => ffi::OperationKind::Abs,
+                            UnaryNumericFunction::Sign => ffi::OperationKind::Sign,
+                        };
+                        (kind, name, operands)
+                    }
                     Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
                     Expression::IfNull { name, operands, .. } => (ffi::OperationKind::IfNull, name, operands),
                     Expression::NullIf { name, operands, .. } => (ffi::OperationKind::NullIf, name, operands),

@@ -34,9 +34,15 @@ pub enum CollectionChildren<'a> {
     SparseVector,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum UnaryNumericFunction {
+    Abs,
+    Sign,
+}
+
 #[derive(Clone, Copy)]
 pub enum ScalarFunction {
-    Abs,
+    UnaryNumeric(UnaryNumericFunction),
     Round,
     IfNull,
     Coalesce,
@@ -468,7 +474,9 @@ impl Node {
     pub fn scalar_function(&self) -> Option<(ScalarFunction, &str, &[Node])> {
         let (name, arguments) = self.unqualified_function()?;
         let function = if name.eq_ignore_ascii_case("abs") && arguments.len() == 1 {
-            ScalarFunction::Abs
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Abs)
+        } else if name.eq_ignore_ascii_case("sign") && arguments.len() == 1 {
+            ScalarFunction::UnaryNumeric(UnaryNumericFunction::Sign)
         } else if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
             ScalarFunction::Round
         } else if name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2 {
