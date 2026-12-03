@@ -224,22 +224,23 @@ pub struct ProcedureSignature {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum CallNumberClass {
+enum CallTypeClass {
     Decimal,
     Float,
     Double,
     Signed,
     Unsigned,
+    String,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum OverloadMatch {
     SameClasses,
     NumericConversion,
-    CharacterConversion,
+    StringConversion,
 }
 
-impl CallNumberClass {
+impl CallTypeClass {
     fn of(ty: SqlType) -> Option<Self> {
         match ty {
             SqlType::Decimal(_) => Some(Self::Decimal),
@@ -249,16 +250,28 @@ impl CallNumberClass {
             }),
             SqlType::Integer(IntegerType::Signed(_)) => Some(Self::Signed),
             SqlType::Integer(IntegerType::Unsigned(_)) => Some(Self::Unsigned),
+            SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Some(Self::String),
             _ => None,
         }
     }
 
-    fn preference(self) -> u8 {
+    fn numeric_preference(self) -> Option<u8> {
         match self {
-            Self::Decimal => 0,
-            Self::Float => 1,
-            Self::Double => 2,
-            Self::Signed | Self::Unsigned => 3,
+            Self::Decimal => Some(0),
+            Self::Float => Some(1),
+            Self::Double => Some(2),
+            Self::Signed | Self::Unsigned => Some(3),
+            Self::String => None,
+        }
+    }
+
+    fn match_quality(self, formal: Self) -> OverloadMatch {
+        if self == formal {
+            OverloadMatch::SameClasses
+        } else if self != Self::String && formal != Self::String {
+            OverloadMatch::NumericConversion
+        } else {
+            OverloadMatch::StringConversion
         }
     }
 }
@@ -4025,26 +4038,21 @@ impl<'a> Binder<'a> {
     ) -> Result<ProcedureSignature, CompileError> {
         let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
             match (&argument.operand, actual_types(index)) {
-                (CallOperand::Scalar(Input::Variable(_)), Some(SqlType::Char(_) | SqlType::Varchar(_))) => Ok(None),
-                (CallOperand::Scalar(Input::Variable(_) | Input::Integer(_)), Some(ty)) => {
-                    CallNumberClass::of(ty).map(Some).ok_or(CompileError::Unsupported)
+                (CallOperand::Scalar(Input::Variable(_) | Input::Integer(_) | Input::String(..)), Some(ty)) => {
+                    CallTypeClass::of(ty).ok_or(CompileError::Unsupported)
                 }
                 _ => Err(CompileError::Unsupported),
             }
         }).collect::<Result<Vec<_>, _>>()?;
         let mut matches = Vec::new();
         for candidate in candidates {
-            let classes = candidate.parameters.iter().map(|formal| CallNumberClass::of(formal.ty))
+            let classes = candidate.parameters.iter().map(|formal| CallTypeClass::of(formal.ty))
                 .collect::<Option<Vec<_>>>().ok_or(CompileError::Unsupported)?;
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
                 continue;
             };
             let quality = association.into_iter().zip(&classes).filter_map(|(actual, formal)| {
-                actual.map(|index| match actual_classes[index] {
-                    Some(source) if source == *formal => OverloadMatch::SameClasses,
-                    Some(_) => OverloadMatch::NumericConversion,
-                    None => OverloadMatch::CharacterConversion,
-                })
+                actual.map(|index| actual_classes[index].match_quality(*formal))
             }).max().unwrap_or(OverloadMatch::SameClasses);
             matches.push((candidate, classes, quality));
         }
@@ -4068,7 +4076,12 @@ impl<'a> Binder<'a> {
             if matches.iter().all(|(_, classes, _)| classes[index] == first_class) {
                 continue;
             }
-            let preferred = matches.iter().enumerate().min_by_key(|(_, (_, classes, _))| classes[index].preference())
+            // A differing formal class can break a tie only if every candidate is numeric there.
+            if matches.iter().any(|(_, classes, _)| classes[index] == CallTypeClass::String) {
+                return Err(ambiguous());
+            }
+            let preferred = matches.iter().enumerate()
+                .min_by_key(|(_, (_, classes, _))| classes[index].numeric_preference())
                 .map(|(candidate, _)| candidate).expect("overload candidates");
             if winner.is_some_and(|prev| prev != preferred) {
                 return Err(ambiguous());
