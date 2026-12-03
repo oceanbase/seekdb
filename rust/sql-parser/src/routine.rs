@@ -456,7 +456,7 @@ pub fn routine_needs_record_access(root: &Node, identifier: &[u8]) -> bool {
     let mut scopes = Vec::new();
     let mut pending = vec![(root, None)];
     while let Some((node, scope)) = pending.pop() {
-        let scope = if node.kind == Kind::Select {
+        let scope = if matches!(node.kind, Kind::Select | Kind::Update | Kind::Delete) {
             let index = scopes.len();
             let qualifiers = query_qualifier_names(node);
             let qualifier_count = qualifiers.len();
@@ -483,7 +483,9 @@ pub fn routine_needs_record_access(root: &Node, identifier: &[u8]) -> bool {
             pending.extend(node.children[1..].iter().map(|child| (child, scope)));
             continue;
         }
-        if scope.is_some() && node.kind == Kind::Relation {
+        if matches!(node.kind, Kind::InsertTarget | Kind::InsertColumns)
+            || (scope.is_some() && node.kind == Kind::Relation)
+        {
             continue;
         }
         if node.kind == Kind::Column
