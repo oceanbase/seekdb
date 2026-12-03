@@ -1255,9 +1255,19 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   OZ(params.session_info_->get_collation_connection(collation));
   OZ(params.session_info_->get_div_precision_increment(div_precision_increment));
   int64_t inlist_threshold = params.session_info_->get_inlist_rewrite_threshold();
+  bool allow_stored_rowid_hint = false;
   if (params.query_ctx_ != nullptr) {
-    OZ(params.query_ctx_->get_global_hint().opt_params_.get_integer_opt_param(
-        ObOptParamHint::INLIST_REWRITE_THRESHOLD, inlist_threshold));
+    const auto &query_hint = params.query_ctx_->get_query_hint();
+    const auto &options = params.query_ctx_->get_global_hint().opt_params_;
+    OZ(options.get_integer_opt_param(ObOptParamHint::INLIST_REWRITE_THRESHOLD, inlist_threshold));
+    const bool has_outline = params.outline_ != nullptr && params.outline_->statement() != nullptr;
+    if (catalog.allow_views() && !has_outline
+        && !query_hint.has_outline_data() && !query_hint.has_user_def_outline()) {
+      bool enabled = false;
+      bool specified = false;
+      allow_stored_rowid_hint = OB_SUCCESS == options.get_bool_opt_param(
+          ObOptParamHint::HIDDEN_COLUMN_VISIBLE, enabled, specified) && (!specified || enabled);
+    }
   }
   const auto *effects = !generated_hybrid_query && params.parameterization_ != nullptr
       ? params.parameterization_->effects() : nullptr;
@@ -1284,6 +1294,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation),
       params.is_from_create_view_,
       catalog.includes_hidden_rowid(),
+      allow_stored_rowid_hint,
       params.session_info_->get_sql_mode()};
   peg::StackBounds view_stack{};
   if (catalog.allow_views() || catalog.can_generate_hybrid_query()) {
@@ -3846,7 +3857,8 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   select_stmt->assign_all();
   const bool grouped = result.has_aggregate || !result.grouping.empty();
   const bool strict_group = grouped && is_only_full_group_by_on(session_info_->get_sql_mode());
-  const bool has_bound_hints = !result.query_block_name.empty() || !result.query_hints.empty();
+  const bool has_bound_hints =
+      !result.query_block_name.empty() || !result.query_hints.empty() || result.enable_hidden_rowid;
   if (strict_group) {
     OZ(standard_group_checker_.init(select_stmt, session_info_, params_.schema_checker_));
   }
@@ -3884,6 +3896,9 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
         }
       }
       OZ(query_hint.get_global_hint().merge_global_hint(global));
+      if (result.enable_hidden_rowid) {
+        OZ(binding::enable_hybrid_search_rowid(*select_stmt->get_query_ctx()));
+      }
       OZ(query_hint.append_hints(select_stmt->get_stmt_id(), hints));
     }
     ObString name;

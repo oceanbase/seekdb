@@ -33,7 +33,9 @@ pub trait CatalogSnapshot {
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>>;
 
     /// Resolves names in a stored definition using only persistent catalog objects.
-    fn read_view_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+    fn read_view_tables(
+        &self, names: &[TableName<'_>], _include_hidden_rowid: bool,
+    ) -> Vec<Result<RelationLookup, Self::Error>> {
         names.iter().map(|_| Ok(RelationLookup::Unsupported)).collect()
     }
 

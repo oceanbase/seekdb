@@ -715,6 +715,7 @@ mod ffi {
         values_count: usize,
         query_block_name: Vec<u8>,
         query_hints: Vec<QueryHintBinding>,
+        enable_hidden_rowid: bool,
         set_values_name: Vec<u8>,
         set_values_id: i64,
     }
@@ -1024,6 +1025,7 @@ mod ffi {
         cast_default_collation: u16,
         view_definition: bool,
         hidden_rowid_visible: bool,
+        allow_stored_rowid_hint: bool,
         sql_mode: u64,
     }
 
@@ -1732,8 +1734,10 @@ impl CatalogSnapshot for Catalog<'_> {
         self.lookup_tables(names, false, false)
     }
 
-    fn read_view_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
-        self.lookup_tables(names, true, false)
+    fn read_view_tables(
+        &self, names: &[TableName<'_>], include_hidden_rowid: bool,
+    ) -> Vec<Result<RelationLookup, Self::Error>> {
+        self.lookup_tables(names, true, include_hidden_rowid)
     }
 
     fn read_hybrid_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
@@ -2221,6 +2225,7 @@ unsafe fn bind_statement(
             allow_found_rows: modes.allow_found_rows,
             view_definition: modes.view_definition,
             hidden_rowid_visible: modes.hidden_rowid_visible,
+            allow_stored_rowid_hint: modes.allow_stored_rowid_hint,
             values_target: &values_target,
             connection_collation: modes.connection_collation,
             cast_default_collation: modes.cast_default_collation,
@@ -2587,6 +2592,7 @@ fn empty_binding() -> ffi::StatementBinding {
         values_count: 0,
         query_block_name: Vec::new(),
         query_hints: Vec::new(),
+        enable_hidden_rowid: false,
         set_values_name: Vec::new(),
         set_values_id: 0,
     }
@@ -2755,6 +2761,7 @@ fn encode_with_insert_update(
             result.select_options = encode_select_options(query.options);
             result.approximate = encode_approximate(query.approximate);
             result.query_block_name = query.hints.name;
+            result.enable_hidden_rowid = query.hints.enable_hidden_rowid;
             result.query_hints = query.hints.items.into_iter().map(|hint| match hint {
                 crate::options::QueryHint::Timeout(timeout) => ffi::QueryHintBinding {
                     is_timeout: true,

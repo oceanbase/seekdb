@@ -134,6 +134,7 @@ pub struct QueryContext<'a> {
     pub view_definition: bool,
     /// The caller has installed the hidden-rowid option for this generated query.
     pub hidden_rowid_visible: bool,
+    pub allow_stored_rowid_hint: bool,
     /// The resolved target of the enclosing CREATE VIEW, including during stored view expansion.
     pub creating_view: Option<TableName<'a>>,
     pub values_target: &'a [ValuesTargetColumn<'a>],
@@ -169,6 +170,7 @@ impl Default for QueryContext<'_> {
             allow_found_rows: true,
             view_definition: false,
             hidden_rowid_visible: false,
+            allow_stored_rowid_hint: false,
             creating_view: None,
             values_target: &[],
             connection_collation: 45,
@@ -604,15 +606,20 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     let Some(hints) = options::bind_query_hints(
         query.hints(), context.max_query_block_name_len, context.hidden_rowid_visible,
+        context.allow_stored_rowid_hint && view.inside_definition(),
     ) else {
         return Ok(None);
     };
-    if !hints.items.is_empty() {
+    if !hints.items.is_empty() || hints.enable_hidden_rowid {
         // Hint warnings and catalog name diagnostics precede errors from the query body.
         deferred_child_checks.set(true);
     }
     let allow_found_rows = context.allow_found_rows;
-    let context = QueryContext { allow_found_rows: false, ..context };
+    let context = QueryContext {
+        allow_found_rows: false,
+        hidden_rowid_visible: context.hidden_rowid_visible || hints.enable_hidden_rowid,
+        ..context
+    };
     let Some(filter) = Conditions::read(query.filter(), context) else {
         return Ok(None);
     };
@@ -1130,7 +1137,7 @@ fn read_catalog_tables<'a, 'sql: 'a, C: CatalogSnapshot>(
     let lookups = if names.is_empty() {
         Vec::new()
     } else if in_view {
-        catalog.read_view_tables(&names)
+        catalog.read_view_tables(&names, hidden_rowid_visible)
     } else if hidden_rowid_visible {
         catalog.read_hybrid_tables(&names)
     } else {

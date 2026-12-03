@@ -852,6 +852,7 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
                 let (id, definition): (_, &[u8]) = match (name.database, name.name) {
                     (b"db", b"v") => (915, b"SELECT id FROM tab"),
                     (b"db", b"v_cycle") => (916, b"SELECT id FROM v_cycle"),
+                    (b"db", b"v_hybrid") => (917, b"select /*+ OPT_PARAM('HIDDEN_COLUMN_VISIBLE' 'true') */`h`.`id` AS `id` from (select `db`.`tab`.`id` AS `id`,1 AS `_score` from `db`.`tab` limit 10) `h`"),
                     _ => return Ok(RelationLookup::Missing),
                 };
                 Ok(RelationLookup::View(crate::catalog::View {
@@ -860,7 +861,9 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
             }).collect()
         }
 
-        fn read_view_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+        fn read_view_tables(
+            &self, names: &[TableName<'_>], _include_hidden_rowid: bool,
+        ) -> Vec<Result<RelationLookup, Self::Error>> {
             names.iter().map(|name| {
                 if name.name == b"tab" {
                     Ok(test_table(*name))
@@ -911,6 +914,16 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     let parsed = parse_query(sql);
     assert!(matches!(bind_query(parsed.root(), sql, context, &ViewCatalog),
         Err(BindError::RecursiveView { database, name }) if database == b"db" && name == b"v_cycle"));
+
+    let sql = b"SELECT id FROM db.v_hybrid";
+    let parsed = parse_query(sql);
+    assert!(bind_query(parsed.root(), sql, context, &ViewCatalog).unwrap().is_none());
+    let context = QueryContext { allow_stored_rowid_hint: true, ..context };
+    let bound = bind_query(parsed.root(), sql, context, &ViewCatalog).unwrap().expect("stored hint binds");
+    let [BoundRelation::View { query: definition, .. }] = &bound.relations[..] else {
+        panic!("expected a stored view");
+    };
+    assert!(definition.hints.enable_hidden_rowid);
 }
 
 #[test]

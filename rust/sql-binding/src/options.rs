@@ -142,6 +142,7 @@ pub(crate) fn bind_table_index_hints(hints: &[Node]) -> Option<TableIndexHints<'
 pub(crate) struct QueryHints<'sql> {
     pub(crate) name: Vec<u8>,
     pub(crate) items: Vec<QueryHint<'sql>>,
+    pub(crate) enable_hidden_rowid: bool,
 }
 
 pub(crate) enum QueryHint<'sql> {
@@ -169,23 +170,27 @@ pub(crate) fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> Optio
 
 pub(crate) fn bind_query_hints(
     hints: &[Node], maximum_length: usize, hidden_rowid_visible: bool,
+    allow_stored_rowid_hint: bool,
 ) -> Option<QueryHints<'_>> {
     let mut items = Vec::new();
+    let mut enable_hidden_rowid = false;
     for hint in hints {
         match hint.kind() {
             NodeKind::QbName => {}
             NodeKind::OptParam
-                if hidden_rowid_visible && hint.optimizer_parameter().is_some_and(|(name, value)| {
+                if (hidden_rowid_visible || allow_stored_rowid_hint)
+                    && hint.optimizer_parameter().is_some_and(|(name, value)| {
                     name.eq_ignore_ascii_case(b"hidden_column_visible")
+                        && value.kind() == NodeKind::String
                         && value.literal().is_some_and(|value| value.text.eq_ignore_ascii_case(b"true"))
-                }) => {}
+                }) => { enable_hidden_rowid |= allow_stored_rowid_hint; }
             NodeKind::QueryTimeout => items.push(QueryHint::Timeout(
                 sql_parser::expression::integer_literal_value(query::hint_timeout(hint)) as i64,
             )),
             _ => items.push(QueryHint::AccessPath(bind_access_path_hint(hint, maximum_length)?)),
         }
     }
-    Some(QueryHints { name: query_block_name(hints, maximum_length).to_vec(), items })
+    Some(QueryHints { name: query_block_name(hints, maximum_length).to_vec(), items, enable_hidden_rowid })
 }
 
 #[derive(Default)]
