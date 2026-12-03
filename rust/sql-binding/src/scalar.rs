@@ -1179,7 +1179,8 @@ fn string_edit_type(
             let width = match &operands[1] {
                 Expression::SignedInteger { value, .. } => Some(i64::from(source_width).checked_mul(*value)?),
                 count if crate::set::is_null_output(count) => None,
-                count @ (Expression::Column(_) | Expression::OuterColumn { .. })
+                count @ (Expression::Column(_) | Expression::OuterColumn { .. }
+                | Expression::Arithmetic(_) | Expression::Cast { .. })
                     if count.scalar_type().is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))) =>
                 {
                     null_source.then_some(0)
