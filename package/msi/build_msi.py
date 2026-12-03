@@ -88,8 +88,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="seekdb-msi-") as temporary:
         work = Path(temporary)
         payload = work / "payload"
-        package.stage(payload, options.artifacts.resolve(), None, "windows",
-                      options.version, str(options.release))
+        package.stage(payload, options.artifacts.resolve(), ROOT / "deps/3rd", "windows",
+                      options.version, str(options.release), source_commit=package.current_source_commit())
         configurator = options.configurator
         if configurator:
             package.copy(configurator, payload / "bin/seekdbConfigurator.exe", True)
