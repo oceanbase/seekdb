@@ -1134,6 +1134,7 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
     type.set_precision(spec.width);
   } else if (spec.kind == RoutineTypeKind::Decimal) {
     meta.set_number();
+    meta.set_scale(spec.scale);
     type.set_precision(spec.precision);
     type.set_scale(spec.scale);
   } else if (spec.kind == RoutineTypeKind::Float || spec.kind == RoutineTypeKind::Double
