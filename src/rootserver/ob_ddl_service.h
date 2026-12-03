@@ -1077,27 +1077,13 @@ int check_will_be_having_domain_index_operation(
                                     const share::schema::ObColumnSchemaV2 &orig_column_schema,
                                     share::schema::AlterColumnSchema &alter_column_schema,
                                     bool &is_offline) const;
-  int check_is_add_column_online_(const AlterTableSchema &alter_table_schema,
-                                  const share::schema::ObTableSchema &table_schema,
-                                  const share::schema::AlterColumnSchema &alter_column_schema,
-                                  const obcall::ObAlterTableArg::AlterAlgorithm &algorithm,
-                                  share::ObDDLType &tmp_ddl_type);
-  // except add column instant with modify column, add column instant with other ddl will be DDL_TABLE_REDEFINITION
-  int check_can_add_column_instant_(const ObTableSchema &orig_table_schema,
-                                    const AlterTableSchema &alter_table_schema,
-                                    const obcall::ObAlterTableArg::AlterAlgorithm &algorithm,
-                                    ObSchemaGetterGuard &schema_guard,
-                                    ObDDLType &ddl_type);
-  int check_can_drop_column_instant_(const ObTableSchema &orig_table_schema,
-                                    const AlterTableSchema &alter_table_schema,
-                                    obcall::ObAlterTableArg &alter_table_arg);
-  int check_can_add_column_use_instant_(bool &add_column_instant);
   int check_is_modify_partition_key(const ObTableSchema &orig_table_schema,
                                     const AlterTableSchema &alter_table_schema,
                                     bool &is_modify_partition_key);
   int check_exist_stored_gen_col(const ObTableSchema &orig_table_schema,
                                  const AlterTableSchema &alter_table_schema,
                                  bool &is_exist);
+
   int check_alter_unused_column(const share::schema::ObSchemaOperationType &operation_type,
                                 const share::schema::ObColumnSchemaV2 *orig_column_schema);
   int check_long_run_ddl_has_index_(const ObTableSchema *orig_table_schema,

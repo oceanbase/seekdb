@@ -1594,6 +1594,108 @@ mod ffi {
         heap_primary_key_error: bool,
     }
 
+    enum ColumnTaskKind {
+        Empty,
+        Normal,
+        AddOnline,
+        AddInstant,
+        CompoundInstant,
+        AddOffline,
+        Drop,
+        ColumnRedefinition,
+        TableRedefinition,
+        Modify,
+        ModifyAutoincrement,
+        Other,
+    }
+
+    enum ColumnTaskOperation {
+        Add,
+        Drop,
+        Change,
+        Modify,
+        Alter,
+        Unknown,
+    }
+
+    enum ColumnTaskAddKind {
+        Online,
+        Instant,
+        Offline,
+        Redefinition,
+    }
+
+    enum ColumnTaskError {
+        None,
+        MissingDrop,
+        DropHeapPrimaryKey,
+        MissingRowkey,
+        MultiplePrimaryKeys,
+        GeneratedAutoincrement,
+        HeapAutoincrement,
+        MultipleAutoincrements,
+    }
+
+    struct ColumnTaskAddFacts {
+        instant: bool,
+        autoincrement: bool,
+        primary_key: bool,
+        not_null_constraint: bool,
+        stored_generated: bool,
+        exists: bool,
+        action_count: usize,
+    }
+
+    struct ColumnTaskActionFact {
+        code: i32,
+        operation: ColumnTaskOperation,
+        same_name: bool,
+    }
+
+    struct ColumnTaskAddResult {
+        code: i32,
+        kind: ColumnTaskAddKind,
+    }
+
+    struct ColumnTaskDropFacts {
+        exists: bool,
+        heap_primary_key: bool,
+        lob: bool,
+        autoincrement: bool,
+    }
+
+    struct ColumnTaskPreflightResult {
+        code: i32,
+        task: ColumnTaskKind,
+        force_inplace: bool,
+        invalid_operation: bool,
+        missing_drop: bool,
+        slot: usize,
+    }
+
+    struct ColumnTaskModifyFacts {
+        offline: bool,
+        primary_key: bool,
+        has_rowkey: bool,
+        has_primary_key: bool,
+        add_autoincrement: bool,
+        generated: bool,
+        has_autoincrement: bool,
+        heap_primary_key: bool,
+        old_nullable: bool,
+    }
+
+    struct ColumnTaskState {
+        task: ColumnTaskKind,
+        retry_at_executor: bool,
+        lob_drops: u64,
+    }
+
+    struct ColumnTaskUpdate {
+        state: ColumnTaskState,
+        error: ColumnTaskError,
+    }
+
     enum AlterColumnStatus {
         InvalidArgument,
         InvalidSchema,
@@ -5006,6 +5108,14 @@ mod ffi {
         fn read_alter_route_index_count(reader: Pin<&mut AlterColumnRouteReader>) -> ColumnRouteIndexCount;
         fn load_alter_route_vector_index(reader: Pin<&mut AlterColumnRouteReader>, slot: usize) -> ColumnRouteBool;
         fn read_alter_route_vector_size(reader: &AlterColumnRouteReader) -> ColumnRouteVectorSize;
+        type AddColumnTaskReader;
+        fn read_add_column_task_peer(reader: &AddColumnTaskReader, slot: usize) -> ColumnTaskActionFact;
+        fn add_column_task_order(reader: Pin<&mut AddColumnTaskReader>) -> Pin<&mut ColumnOrderReader>;
+        type ColumnTaskPreflightReader;
+        fn read_column_task_action(reader: &ColumnTaskPreflightReader, slot: usize) -> ColumnTaskActionFact;
+        fn read_column_task_add(reader: &ColumnTaskPreflightReader, slot: usize) -> ColumnTaskAddResult;
+        fn read_column_task_drop(reader: &ColumnTaskPreflightReader, slot: usize) -> ColumnTaskDropFacts;
+        fn read_column_task_drop_instant() -> bool;
         type AlterDependencyReader;
         fn alter_dependency_types(reader: &AlterDependencyReader) -> &ColumnTypeReader;
         fn refresh_alter_dependency_indexes(reader: Pin<&mut AlterDependencyReader>) -> AlterDependencyIndexes;
@@ -5731,6 +5841,19 @@ mod ffi {
             reader: Pin<&mut AlterColumnRouteReader>, placement: &ColumnRoutePlacement,
             facts: &ColumnRouteFacts, offline: bool,
         ) -> ColumnRouteResult;
+        fn classify_add_column_task(
+            reader: Pin<&mut AddColumnTaskReader>, facts: &ColumnTaskAddFacts,
+            placement: &ColumnRoutePlacement,
+        ) -> ColumnTaskAddResult;
+        fn preflight_column_tasks(
+            reader: &ColumnTaskPreflightReader, count: usize,
+        ) -> ColumnTaskPreflightResult;
+        fn merge_column_task_add(state: &ColumnTaskState, add: ColumnTaskAddKind) -> ColumnTaskUpdate;
+        fn merge_column_task_drop(state: &ColumnTaskState, facts: &ColumnTaskDropFacts) -> ColumnTaskUpdate;
+        fn merge_column_task_modify(
+            state: &ColumnTaskState, operation: ColumnTaskOperation, facts: &ColumnTaskModifyFacts,
+        ) -> ColumnTaskUpdate;
+        fn merge_column_task_metadata(state: &ColumnTaskState) -> ColumnTaskUpdate;
         fn validate_alter_column_dependencies(
             reader: Pin<&mut AlterDependencyReader>, facts: &AlterDependencyChange, offline: bool,
         ) -> AlterDependencyResult;
@@ -14893,6 +15016,252 @@ fn select_alter_column_route(
         Err(Error::HeapPrimaryKey) => (0, true),
     };
     ffi::ColumnRouteResult { code, offline, heap_primary_key_error }
+}
+
+fn column_task_operation(operation: ffi::ColumnTaskOperation) -> crate::alter_column_tasks::Operation {
+    use crate::alter_column_tasks::Operation;
+    use ffi::ColumnTaskOperation as Wire;
+
+    match operation {
+        Wire::Add => Operation::Add,
+        Wire::Drop => Operation::Drop,
+        Wire::Change => Operation::Change,
+        Wire::Modify => Operation::Modify,
+        Wire::Alter => Operation::Alter,
+        _ => Operation::Unknown,
+    }
+}
+
+struct AddColumnTaskCatalog<'a> {
+    reader: Pin<&'a mut ffi::AddColumnTaskReader>,
+    placement: crate::alter_column_route::Placement,
+}
+
+impl crate::alter_column_tasks::AddCatalog for AddColumnTaskCatalog<'_> {
+    type Error = i32;
+
+    fn peer(&self, slot: usize) -> Result<crate::alter_column_tasks::AddPeer, i32> {
+        let peer = ffi::read_add_column_task_peer(&self.reader, slot);
+        service_result(peer.code)?;
+        Ok(crate::alter_column_tasks::AddPeer {
+            operation: column_task_operation(peer.operation),
+            same_name: peer.same_name,
+        })
+    }
+
+    fn changes_order(&mut self) -> Result<bool, i32> {
+        use crate::alter_column_route::{self, Error};
+
+        let mut changed = false;
+        let reader = ffi::add_column_task_order(self.reader.as_mut());
+        match alter_column_route::changes_order(&mut ColumnOrderCatalog(reader), &self.placement, &mut changed) {
+            Ok(()) => Ok(changed),
+            Err(Error::Catalog(code)) => Err(code),
+            Err(_) => Err(ERR_UNEXPECTED),
+        }
+    }
+}
+
+fn classify_add_column_task(
+    reader: Pin<&mut ffi::AddColumnTaskReader>,
+    facts: &ffi::ColumnTaskAddFacts,
+    placement: &ffi::ColumnRoutePlacement,
+) -> ffi::ColumnTaskAddResult {
+    use crate::alter_column_tasks::{self, AddColumn, AddTask};
+    use ffi::ColumnTaskAddKind as Wire;
+
+    let column = AddColumn {
+        instant: facts.instant,
+        autoincrement: facts.autoincrement,
+        primary_key: facts.primary_key,
+        not_null_constraint: facts.not_null_constraint,
+        stored_generated: facts.stored_generated,
+        exists: facts.exists,
+        action_count: facts.action_count,
+    };
+    let mut catalog = AddColumnTaskCatalog { reader, placement: route_placement(placement) };
+    let kind = match alter_column_tasks::classify_add(&mut catalog, &column) {
+        Ok(AddTask::Online) => Wire::Online,
+        Ok(AddTask::Instant) => Wire::Instant,
+        Ok(AddTask::Offline) => Wire::Offline,
+        Ok(AddTask::Redefinition) => Wire::Redefinition,
+        Err(code) => return ffi::ColumnTaskAddResult { code, kind: Wire::Online },
+    };
+    ffi::ColumnTaskAddResult { code: 0, kind }
+}
+
+struct ColumnTaskPreflight<'a>(&'a ffi::ColumnTaskPreflightReader);
+
+impl crate::alter_column_tasks::PreflightCatalog for ColumnTaskPreflight<'_> {
+    type Error = i32;
+
+    fn action(&self, slot: usize) -> Result<crate::alter_column_tasks::Operation, i32> {
+        let action = ffi::read_column_task_action(self.0, slot);
+        service_result(action.code).map(|()| column_task_operation(action.operation))
+    }
+
+    fn add_task(&self, slot: usize) -> Result<crate::alter_column_tasks::AddTask, i32> {
+        let add = ffi::read_column_task_add(self.0, slot);
+        service_result(add.code).map(|()| column_task_add_kind(add.kind))
+    }
+
+    fn dropped_column(&self, slot: usize) -> Option<bool> {
+        let column = ffi::read_column_task_drop(self.0, slot);
+        column.exists.then_some(column.autoincrement)
+    }
+
+    fn drop_instant_enabled(&self) -> bool {
+        ffi::read_column_task_drop_instant()
+    }
+}
+
+fn preflight_column_tasks(
+    reader: &ffi::ColumnTaskPreflightReader,
+    count: usize,
+) -> ffi::ColumnTaskPreflightResult {
+    use crate::alter_column_tasks::{self, PreflightError};
+
+    let catalog = ColumnTaskPreflight(reader);
+    let mut result = ffi::ColumnTaskPreflightResult {
+        code: 0, task: ffi::ColumnTaskKind::Empty, force_inplace: false,
+        invalid_operation: false, missing_drop: false, slot: 0,
+    };
+    let status = alter_column_tasks::preflight_add(&catalog, count).and_then(|task| {
+        result.task = column_task_kind(task);
+        alter_column_tasks::preflight_drop(&catalog, count, &mut result.force_inplace)
+    });
+    match status {
+        Ok(()) => {}
+        Err(PreflightError::Catalog(code)) => result.code = code,
+        Err(PreflightError::UnknownOperation) => result.invalid_operation = true,
+        Err(PreflightError::MissingDrop(slot)) => {
+            result.missing_drop = true;
+            result.slot = slot;
+        }
+    }
+    result
+}
+
+fn column_task_add_kind(kind: ffi::ColumnTaskAddKind) -> crate::alter_column_tasks::AddTask {
+    use crate::alter_column_tasks::AddTask;
+    use ffi::ColumnTaskAddKind as Wire;
+
+    match kind {
+        Wire::Online => AddTask::Online,
+        Wire::Instant => AddTask::Instant,
+        Wire::Offline => AddTask::Offline,
+        _ => AddTask::Redefinition,
+    }
+}
+
+fn column_task_kind(kind: crate::alter_column_tasks::Task) -> ffi::ColumnTaskKind {
+    use crate::alter_column_tasks::Task;
+    use ffi::ColumnTaskKind as Wire;
+
+    match kind {
+        Task::Empty => Wire::Empty,
+        Task::Normal => Wire::Normal,
+        Task::AddOnline => Wire::AddOnline,
+        Task::AddInstant => Wire::AddInstant,
+        Task::CompoundInstant => Wire::CompoundInstant,
+        Task::AddOffline => Wire::AddOffline,
+        Task::Drop => Wire::Drop,
+        Task::ColumnRedefinition => Wire::ColumnRedefinition,
+        Task::TableRedefinition => Wire::TableRedefinition,
+        Task::Modify => Wire::Modify,
+        Task::ModifyAutoincrement => Wire::ModifyAutoincrement,
+        Task::Other => Wire::Other,
+    }
+}
+
+fn column_task_state(state: &ffi::ColumnTaskState) -> crate::alter_column_tasks::State {
+    use crate::alter_column_tasks::{State, Task};
+    use ffi::ColumnTaskKind as Wire;
+
+    State {
+        task: match state.task {
+            Wire::Empty => Task::Empty,
+            Wire::Normal => Task::Normal,
+            Wire::AddOnline => Task::AddOnline,
+            Wire::AddInstant => Task::AddInstant,
+            Wire::CompoundInstant => Task::CompoundInstant,
+            Wire::AddOffline => Task::AddOffline,
+            Wire::Drop => Task::Drop,
+            Wire::ColumnRedefinition => Task::ColumnRedefinition,
+            Wire::TableRedefinition => Task::TableRedefinition,
+            Wire::Modify => Task::Modify,
+            Wire::ModifyAutoincrement => Task::ModifyAutoincrement,
+            _ => Task::Other,
+        },
+        retry_at_executor: state.retry_at_executor,
+        lob_drops: state.lob_drops,
+    }
+}
+
+fn column_task_update(
+    state: crate::alter_column_tasks::State,
+    error: Result<(), crate::alter_column_tasks::Error>,
+) -> ffi::ColumnTaskUpdate {
+    use crate::alter_column_tasks::Error;
+    use ffi::ColumnTaskError as Wire;
+
+    ffi::ColumnTaskUpdate {
+        state: ffi::ColumnTaskState {
+            task: column_task_kind(state.task),
+            retry_at_executor: state.retry_at_executor,
+            lob_drops: state.lob_drops,
+        },
+        error: match error {
+            Ok(()) => Wire::None,
+            Err(Error::MissingDrop) => Wire::MissingDrop,
+            Err(Error::DropHeapPrimaryKey) => Wire::DropHeapPrimaryKey,
+            Err(Error::MissingRowkey) => Wire::MissingRowkey,
+            Err(Error::MultiplePrimaryKeys) => Wire::MultiplePrimaryKeys,
+            Err(Error::GeneratedAutoincrement) => Wire::GeneratedAutoincrement,
+            Err(Error::HeapAutoincrement) => Wire::HeapAutoincrement,
+            Err(Error::MultipleAutoincrements) => Wire::MultipleAutoincrements,
+        },
+    }
+}
+
+fn merge_column_task_add(state: &ffi::ColumnTaskState, add: ffi::ColumnTaskAddKind) -> ffi::ColumnTaskUpdate {
+    let mut state = column_task_state(state);
+    state.add(column_task_add_kind(add));
+    column_task_update(state, Ok(()))
+}
+
+fn merge_column_task_drop(state: &ffi::ColumnTaskState, facts: &ffi::ColumnTaskDropFacts) -> ffi::ColumnTaskUpdate {
+    let mut state = column_task_state(state);
+    let result = state.drop(crate::alter_column_tasks::DropColumn {
+        exists: facts.exists, heap_primary_key: facts.heap_primary_key, lob: facts.lob,
+    });
+    column_task_update(state, result)
+}
+
+fn merge_column_task_modify(
+    state: &ffi::ColumnTaskState,
+    operation: ffi::ColumnTaskOperation,
+    facts: &ffi::ColumnTaskModifyFacts,
+) -> ffi::ColumnTaskUpdate {
+    let mut state = column_task_state(state);
+    let result = state.modify(column_task_operation(operation), crate::alter_column_tasks::ModifyColumn {
+        offline: facts.offline,
+        primary_key: facts.primary_key,
+        has_rowkey: facts.has_rowkey,
+        has_primary_key: facts.has_primary_key,
+        add_autoincrement: facts.add_autoincrement,
+        generated: facts.generated,
+        has_autoincrement: facts.has_autoincrement,
+        heap_primary_key: facts.heap_primary_key,
+        old_nullable: facts.old_nullable,
+    });
+    column_task_update(state, result)
+}
+
+fn merge_column_task_metadata(state: &ffi::ColumnTaskState) -> ffi::ColumnTaskUpdate {
+    let mut state = column_task_state(state);
+    state.metadata_only(crate::alter_column_tasks::Operation::Alter);
+    column_task_update(state, Ok(()))
 }
 
 struct AlterDependencyCatalog<'a>(Pin<&'a mut ffi::AlterDependencyReader>);

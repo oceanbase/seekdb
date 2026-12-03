@@ -770,6 +770,17 @@ ColumnRouteBool read_alter_route_has_vector(const AlterColumnRouteReader &reader
 ColumnRouteIndexCount read_alter_route_index_count(AlterColumnRouteReader &reader) noexcept;
 ColumnRouteBool load_alter_route_vector_index(AlterColumnRouteReader &reader, size_t slot) noexcept;
 ColumnRouteVectorSize read_alter_route_vector_size(const AlterColumnRouteReader &reader) noexcept;
+struct AddColumnTaskReader;
+struct ColumnTaskActionFact;
+ColumnTaskActionFact read_add_column_task_peer(const AddColumnTaskReader &reader, size_t slot) noexcept;
+ColumnOrderReader &add_column_task_order(AddColumnTaskReader &reader) noexcept;
+struct ColumnTaskPreflightReader;
+struct ColumnTaskAddResult;
+struct ColumnTaskDropFacts;
+ColumnTaskActionFact read_column_task_action(const ColumnTaskPreflightReader &reader, size_t slot) noexcept;
+ColumnTaskAddResult read_column_task_add(const ColumnTaskPreflightReader &reader, size_t slot) noexcept;
+ColumnTaskDropFacts read_column_task_drop(const ColumnTaskPreflightReader &reader, size_t slot) noexcept;
+bool read_column_task_drop_instant() noexcept;
 struct AlterDependencyReader;
 struct AlterDependencyIndexes;
 struct AlterDependencyIndex;

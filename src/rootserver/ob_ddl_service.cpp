@@ -866,6 +866,166 @@ ColumnRouteVectorSize read_alter_route_vector_size(const AlterColumnRouteReader 
   return {ret, ret == OB_SUCCESS ? parameters.extra_info_actual_size_ : 0};
 }
 
+static ColumnTaskOperation column_task_operation(schema::ObSchemaOperationType operation)
+{
+  switch (operation) {
+    case schema::OB_DDL_ADD_COLUMN: return ColumnTaskOperation::Add;
+    case schema::OB_DDL_DROP_COLUMN: return ColumnTaskOperation::Drop;
+    case schema::OB_DDL_CHANGE_COLUMN: return ColumnTaskOperation::Change;
+    case schema::OB_DDL_MODIFY_COLUMN: return ColumnTaskOperation::Modify;
+    case schema::OB_DDL_ALTER_COLUMN: return ColumnTaskOperation::Alter;
+    default: return ColumnTaskOperation::Unknown;
+  }
+}
+
+struct AddColumnTaskReader
+{
+  ColumnOrderReader order;
+  const schema::AlterTableSchema &actions;
+};
+
+ColumnTaskActionFact read_add_column_task_peer(const AddColumnTaskReader &reader, size_t slot) noexcept
+{
+  const auto *column = static_cast<const schema::AlterColumnSchema *>(reader.actions.column_begin()[slot]);
+  if (column == nullptr) {
+    return {OB_ERR_UNEXPECTED, ColumnTaskOperation::Unknown, false};
+  }
+  return {OB_SUCCESS, column_task_operation(column->alter_type_),
+          schema::ObColumnNameHashWrapper(column->get_origin_column_name())
+              == schema::ObColumnNameHashWrapper(reader.order.altered.get_column_name_str())};
+}
+
+ColumnOrderReader &add_column_task_order(AddColumnTaskReader &reader) noexcept
+{
+  return reader.order;
+}
+
+static ColumnTaskAddResult bind_add_column_task(const schema::ObTableSchema &table,
+    const schema::AlterTableSchema &actions, const schema::AlterColumnSchema &column,
+    ObAlterTableArg::AlterAlgorithm algorithm)
+{
+  AddColumnTaskReader reader{{table, column}, actions};
+  const ColumnTaskAddFacts facts{algorithm == ObAlterTableArg::AlterAlgorithm::INSTANT,
+      column.is_autoincrement_, column.is_primary_key_, column.has_not_null_constraint(),
+      column.is_stored_generated_column(), table.get_column_schema(column.get_column_name()) != nullptr,
+      static_cast<size_t>(actions.get_column_count())};
+  return classify_add_column_task(reader, facts, column_route_placement(column));
+}
+
+struct ColumnTaskPreflightReader
+{
+  const schema::ObTableSchema &table;
+  const ObAlterTableArg &argument;
+
+  const schema::AlterColumnSchema *column(size_t slot) const
+  {
+    return static_cast<const schema::AlterColumnSchema *>(argument.alter_table_schema_.column_begin()[slot]);
+  }
+};
+
+ColumnTaskActionFact read_column_task_action(const ColumnTaskPreflightReader &reader, size_t slot) noexcept
+{
+  const auto *column = reader.column(slot);
+  return column == nullptr
+      ? ColumnTaskActionFact{OB_ERR_UNEXPECTED, ColumnTaskOperation::Unknown, false}
+      : ColumnTaskActionFact{OB_SUCCESS, column_task_operation(column->alter_type_), false};
+}
+
+ColumnTaskAddResult read_column_task_add(const ColumnTaskPreflightReader &reader, size_t slot) noexcept
+{
+  return bind_add_column_task(reader.table, reader.argument.alter_table_schema_,
+      *reader.column(slot), reader.argument.alter_algorithm_);
+}
+
+static ColumnTaskDropFacts column_task_drop_facts(const schema::ObTableSchema &table,
+                                                  const schema::ObColumnSchemaV2 *column)
+{
+  return column == nullptr
+      ? ColumnTaskDropFacts{false, false, false, false}
+      : ColumnTaskDropFacts{true, table.is_heap_organized_table() && column->is_heap_table_primary_key_column(),
+            is_lob_storage(column->get_data_type()), column->is_autoincrement()};
+}
+
+ColumnTaskDropFacts read_column_task_drop(const ColumnTaskPreflightReader &reader, size_t slot) noexcept
+{
+  const auto &name = reader.column(slot)->get_origin_column_name();
+  return column_task_drop_facts(reader.table, reader.table.get_column_schema(name));
+}
+
+bool read_column_task_drop_instant() noexcept
+{
+  return schema::check_can_drop_column_instant();
+}
+
+static ObDDLType column_task_type(ColumnTaskKind task)
+{
+  switch (task) {
+    case ColumnTaskKind::Empty: return DDL_INVALID;
+    case ColumnTaskKind::Normal: return DDL_NORMAL_TYPE;
+    case ColumnTaskKind::AddOnline: return DDL_ADD_COLUMN_ONLINE;
+    case ColumnTaskKind::AddInstant: return DDL_ADD_COLUMN_INSTANT;
+    case ColumnTaskKind::CompoundInstant: return DDL_COMPOUND_INSTANT;
+    case ColumnTaskKind::AddOffline: return DDL_ADD_COLUMN_OFFLINE;
+    case ColumnTaskKind::Drop: return DDL_DROP_COLUMN;
+    case ColumnTaskKind::ColumnRedefinition: return DDL_COLUMN_REDEFINITION;
+    case ColumnTaskKind::TableRedefinition: return DDL_TABLE_REDEFINITION;
+    case ColumnTaskKind::Modify: return DDL_MODIFY_COLUMN;
+    case ColumnTaskKind::ModifyAutoincrement: return DDL_MODIFY_AUTO_INCREMENT;
+    default: return DDL_INVALID;
+  }
+}
+
+static int apply_column_task_update(const ColumnTaskUpdate &update,
+    const ObString &name, ColumnTaskState &state)
+{
+  switch (update.error) {
+    case ColumnTaskError::None:
+      state = update.state;
+      return OB_SUCCESS;
+    case ColumnTaskError::MissingDrop:
+      LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, name.length(), name.ptr());
+      return OB_ERR_CANT_DROP_FIELD_OR_KEY;
+    case ColumnTaskError::DropHeapPrimaryKey:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping primary key columns in a heap table is");
+      return OB_NOT_SUPPORTED;
+    case ColumnTaskError::MissingRowkey:
+      return OB_ERR_UNEXPECTED;
+    case ColumnTaskError::MultiplePrimaryKeys: {
+      const int ret = OB_ERR_MULTIPLE_PRI_KEY;
+      LOG_WARN("multiple primary key defined", K(ret));
+      return ret;
+    }
+    case ColumnTaskError::GeneratedAutoincrement:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Changing the STORED status for generated columns");
+      return OB_NOT_SUPPORTED;
+    case ColumnTaskError::HeapAutoincrement:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "adding an autoincrement attribute to primary key column in a heap table is");
+      return OB_NOT_SUPPORTED;
+    case ColumnTaskError::MultipleAutoincrements:
+      LOG_USER_ERROR(OB_ERR_WRONG_AUTO_KEY);
+      return OB_ERR_WRONG_AUTO_KEY;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+static int prepare_column_task_aggregation(const schema::ObTableSchema &table,
+                                           ObAlterTableArg &argument, ColumnTaskState &state)
+{
+  const ColumnTaskPreflightReader reader{table, argument};
+  const auto result = preflight_column_tasks(reader, argument.alter_table_schema_.get_column_count());
+  state.task = result.task;
+  if (result.force_inplace) {
+    argument.alter_algorithm_ = ObAlterTableArg::AlterAlgorithm::INPLACE;
+  }
+  if (result.missing_drop) {
+    const auto &name = reader.column(result.slot)->get_origin_column_name();
+    LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, name.length(), name.ptr());
+    return OB_ERR_CANT_DROP_FIELD_OR_KEY;
+  }
+  return result.invalid_operation ? OB_INVALID_ARGUMENT : result.code;
+}
+
 } // namespace sql::command
 
 namespace rootserver
@@ -2676,70 +2836,6 @@ int ObDDLService::check_exist_stored_gen_col(
   return ret;
 }
 
-int ObDDLService::check_can_add_column_use_instant_(bool &can_add_column_instant)
-{
-  int ret = OB_SUCCESS;
-  can_add_column_instant = true;
-
-  return ret;
-}
-
-int ObDDLService::check_is_add_column_online_(const AlterTableSchema &alter_table_schema,
-                                              const ObTableSchema &table_schema,
-                                              const AlterColumnSchema &alter_column_schema,
-                                              const obcall::ObAlterTableArg::AlterAlgorithm &algorithm,
-                                              ObDDLType &tmp_ddl_type)
-{
-  int ret = OB_SUCCESS;
-  tmp_ddl_type = ObDDLType::DDL_INVALID;
-  bool can_add_column_instant = false;
-  bool is_change_column_order = false;
-  if (OB_DDL_ADD_COLUMN != alter_column_schema.alter_type_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (algorithm == obcall::ObAlterTableArg::AlterAlgorithm::INSTANT) {
-    if (OB_FAIL(check_can_add_column_use_instant_(can_add_column_instant))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (alter_column_schema.is_autoincrement_ || alter_column_schema.is_primary_key_ || alter_column_schema.has_not_null_constraint()) {
-      tmp_ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-    } else if (nullptr != table_schema.get_column_schema(alter_column_schema.get_column_name())) {
-      ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
-      ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
-      for (; OB_SUCC(ret) && it_begin != it_end; it_begin++) {
-        const AlterColumnSchema *column_schema = nullptr;
-        if (OB_ISNULL(column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (ObSchemaOperationType::OB_DDL_DROP_COLUMN == column_schema->alter_type_) {
-          const ObString &drop_column_name = column_schema->get_origin_column_name();
-          const ObString &add_column_name = alter_column_schema.get_column_name();
-          if (ObColumnNameHashWrapper(drop_column_name) == ObColumnNameHashWrapper(add_column_name)) {
-            tmp_ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-          }
-        }
-      }
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (ObDDLType::DDL_INVALID != tmp_ddl_type) {
-    } else if (alter_column_schema.is_stored_generated_column()) {
-      tmp_ddl_type = ObDDLType::DDL_ADD_COLUMN_OFFLINE;
-    } else if (OB_FAIL(check_is_change_column_order(table_schema, alter_column_schema, is_change_column_order))) {
-    } else if (!can_add_column_instant) {
-      // before update to 435, we use DDL_ADD_COLUMN_OFFLINE when change column order
-      tmp_ddl_type = is_change_column_order ? ObDDLType::DDL_ADD_COLUMN_OFFLINE : ObDDLType::DDL_ADD_COLUMN_ONLINE;
-    } else {
-      // After update to 435
-      //We still use DDL_ADD_COLUMN_ONLINE to represent add column online when not change column order
-      //To distinguish, we use DDL_ADD_COLUMN_INSTANT to represent add column online when change column order
-      tmp_ddl_type = is_change_column_order ? ObDDLType::DDL_ADD_COLUMN_INSTANT : ObDDLType::DDL_ADD_COLUMN_ONLINE;
-    }
-  }
-  return ret;
-}
-
 int ObDDLService::check_is_modify_partition_key(const ObTableSchema &orig_table_schema,
                                                 const AlterTableSchema &alter_table_schema,
                                                 bool &is_modify_partition_key)
@@ -2787,118 +2883,6 @@ int ObDDLService::check_is_alter_decimal_int_offline(const share::ObDDLType &ddl
         is_alter_decimal_int_offline = false;
         break;
       }
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::check_can_add_column_instant_(const ObTableSchema &orig_table_schema,
-                                                const AlterTableSchema &alter_table_schema,
-                                                const obcall::ObAlterTableArg::AlterAlgorithm &algorithm,
-                                                ObSchemaGetterGuard &schema_guard,
-                                                ObDDLType &ddl_type)
-{
-  int ret = OB_SUCCESS;
-  bool add_column_instant = false;
-  ddl_type = ObDDLType::DDL_INVALID;
-  bool has_other_ddl_except_add = false;
-  AlterColumnSchema *alter_column_schema = NULL;
-  ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
-  ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
-  // 1.add column instant only under mysql
-  // 2.add column instant except modify column, with other ddl should be offline
-  for (; OB_SUCC(ret) && !(add_column_instant && has_other_ddl_except_add) && it_begin != it_end; it_begin++) {
-    if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const ObSchemaOperationType op_type = alter_column_schema->alter_type_;
-      switch (op_type) {
-        case OB_DDL_ADD_COLUMN: {
-          ObDDLType tmp_ddl_type = ObDDLType::DDL_INVALID;
-          if (!add_column_instant && OB_FAIL(check_is_add_column_online_(alter_table_schema, orig_table_schema, *alter_column_schema, algorithm,
-                                                                         tmp_ddl_type))) {
-          } else if (ObDDLType::DDL_ADD_COLUMN_INSTANT == tmp_ddl_type) {
-            add_column_instant = true;
-          }
-          break;
-        }
-        case OB_DDL_MODIFY_COLUMN: {
-          // add column online compound with modify column online should be online
-          break;
-        }
-        case OB_DDL_DROP_COLUMN:
-        case OB_DDL_CHANGE_COLUMN:
-        case OB_DDL_ALTER_COLUMN: {
-          has_other_ddl_except_add = true;
-          break;
-        }
-        default: {
-          ret = OB_INVALID_ARGUMENT;
-          break;
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (add_column_instant && has_other_ddl_except_add) {
-      ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-      LOG_INFO("add column instant with other ddl except modify column, set ddl type to DDL_TABLE_REDEFINITION", K(ddl_type));
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::check_can_drop_column_instant_(const ObTableSchema &orig_table_schema,
-                                                 const AlterTableSchema &alter_table_schema,
-                                                 obcall::ObAlterTableArg &alter_table_arg)
-{
-  int ret = OB_SUCCESS;
-  bool drop_column_instant = false;
-  bool has_other_ddl_except_drop = false;
-  AlterColumnSchema *alter_column_schema = NULL;
-  
-  ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
-  ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
-  for (; OB_SUCC(ret) && !(drop_column_instant && has_other_ddl_except_drop) && it_begin != it_end; it_begin++) {
-    if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const ObSchemaOperationType op_type = alter_column_schema->alter_type_;
-      switch (op_type) {
-        case OB_DDL_DROP_COLUMN: {
-          const ObString &orig_column_name = alter_column_schema->get_origin_column_name();
-          const ObColumnSchemaV2 *orig_column_schema = orig_table_schema.get_column_schema(orig_column_name);
-          if (OB_ISNULL(orig_column_schema)) {
-            ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
-            LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, orig_column_name.length(), orig_column_name.ptr());
-          } else if (!share::schema::check_can_drop_column_instant()) {
-            // ignore
-          } else if (orig_column_schema->is_autoincrement()) {
-            alter_table_arg.alter_algorithm_ = obcall::ObAlterTableArg::AlterAlgorithm::INPLACE;
-          } else {
-            drop_column_instant = true;
-          }
-          break;
-        }
-        case OB_DDL_ADD_COLUMN:
-        case OB_DDL_MODIFY_COLUMN:
-        case OB_DDL_CHANGE_COLUMN:
-        case OB_DDL_ALTER_COLUMN: {
-          has_other_ddl_except_drop = true;
-          break;
-        }
-        default: {
-          ret = OB_INVALID_ARGUMENT;
-          break;
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    // drop column instant compound other ddl should do offline ddl
-    if (drop_column_instant && has_other_ddl_except_drop) {
-      alter_table_arg.alter_algorithm_ = obcall::ObAlterTableArg::AlterAlgorithm::INPLACE;
-      LOG_INFO("drop column instant with other ddl should do offline ddl");
     }
   }
   return ret;
@@ -3054,22 +3038,19 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
                                            ObDDLType &ddl_type,
                                            bool &ddl_need_retry_at_executor)
 {
+  using namespace sql::command;
   int ret = OB_SUCCESS;
   bool is_modify_partition_key = false;
   common::ObIAllocator &allocator = alter_table_arg.allocator_;
   const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
   AlterColumnSchema *alter_column_schema = NULL;
-  int64_t drop_lob_cols_cnt = 0;
+  ColumnTaskState tasks{ColumnTaskKind::Empty, false, 0};
   ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
   ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
   ddl_need_retry_at_executor = false;
   const obcall::ObAlterTableArg::AlterAlgorithm &algorithm = alter_table_arg.alter_algorithm_;
 
-  if (OB_FAIL(check_can_add_column_instant_(orig_table_schema, alter_table_schema, algorithm,
-                                            schema_guard, ddl_type))) {
-  } else if (OB_FAIL(check_can_drop_column_instant_(orig_table_schema, alter_table_schema, alter_table_arg))) {
-  }
+  ret = prepare_column_task_aggregation(orig_table_schema, alter_table_arg, tasks);
   for (; OB_SUCC(ret) && it_begin != it_end; it_begin++) {
     if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
       ret = OB_ERR_UNEXPECTED;
@@ -3081,90 +3062,22 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
       const ObSchemaOperationType op_type = alter_column_schema->alter_type_;
       switch (op_type) {
         case OB_DDL_ADD_COLUMN: {
-          ObDDLType tmp_ddl_type = ObDDLType::DDL_INVALID;
-          if (OB_FAIL(check_is_add_column_online_(alter_table_schema, orig_table_schema, *alter_column_schema, algorithm,
-                                                  tmp_ddl_type))) {
-          } else if (tmp_ddl_type == ObDDLType::DDL_ADD_COLUMN_ONLINE) {
-            if (ObDDLType::DDL_INVALID == ddl_type
-                || ObDDLType::DDL_ADD_COLUMN_ONLINE == ddl_type) {
-              ddl_type = ObDDLType::DDL_ADD_COLUMN_ONLINE;
-            } else if (ObDDLType::DDL_ADD_COLUMN_INSTANT == ddl_type) {
-              // ddl_type = ObDDLType::DDL_ADD_COLUMN_INSTANT;
-            } else if (ObDDLType::DDL_COMPOUND_INSTANT == ddl_type) {
-              // ddl_type = ObDDLType::DDL_COMPOUND_INSTANT;
-            } else if (ObDDLType::DDL_NORMAL_TYPE == ddl_type) {
-              // ddl_type = ObDDLType::DDL_NORMAL_TYPE;
-            } else if (ObDDLType::DDL_ADD_COLUMN_OFFLINE == ddl_type) {
-              // ddl_type = ObDDLType::DDL_ADD_COLUMN_OFFLINE;
-            } else if (ObDDLType::DDL_DROP_COLUMN == ddl_type
-                    || ObDDLType::DDL_COLUMN_REDEFINITION == ddl_type) {
-              ddl_type = ObDDLType::DDL_COLUMN_REDEFINITION;
-            } else {
-              ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-            }
-          } else if (tmp_ddl_type == ObDDLType::DDL_ADD_COLUMN_INSTANT) {
-            if (ObDDLType::DDL_INVALID == ddl_type
-                || ObDDLType::DDL_ADD_COLUMN_ONLINE == ddl_type
-                || ObDDLType::DDL_ADD_COLUMN_INSTANT == ddl_type) {
-              ddl_type = ObDDLType::DDL_ADD_COLUMN_INSTANT;
-            // 1.there is no new type to represent modify column online, we use DDL_NORMAL_TYPE to represent it
-            // 2. after check_can_add_column_instant_, add column instant except modify column compund with other ddl will be DDL_TABLE_REDEFINITION,
-            // so only modify column online can be DDL_NORMAL_TYPE here
-            } else if (ObDDLType::DDL_NORMAL_TYPE == ddl_type
-                    || ObDDLType::DDL_COMPOUND_INSTANT == ddl_type) {
-              ddl_type = ObDDLType::DDL_COMPOUND_INSTANT;
-            } else if (ObDDLType::DDL_ADD_COLUMN_OFFLINE == ddl_type) {
-              // ddl_type = ObDDLType::DDL_ADD_COLUMN_OFFLINE;
-            } else if (ObDDLType::DDL_DROP_COLUMN == ddl_type
-                    || ObDDLType::DDL_COLUMN_REDEFINITION == ddl_type) {
-              ddl_type = ObDDLType::DDL_COLUMN_REDEFINITION;
-            } else {
-              ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-            }
-          } else if (tmp_ddl_type == ObDDLType::DDL_TABLE_REDEFINITION) {
-            ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-          } else {
-            if (ObDDLType::DDL_INVALID == ddl_type
-                || ObDDLType::DDL_ADD_COLUMN_ONLINE == ddl_type
-                || ObDDLType::DDL_ADD_COLUMN_OFFLINE == ddl_type) {
-              ddl_type = ObDDLType::DDL_ADD_COLUMN_OFFLINE;
-            } else if (ObDDLType::DDL_DROP_COLUMN == ddl_type
-                    || ObDDLType::DDL_COLUMN_REDEFINITION == ddl_type) {
-              ddl_type = ObDDLType::DDL_COLUMN_REDEFINITION;
-            } else {
-              ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-            }
+          const auto add = bind_add_column_task(
+              orig_table_schema, alter_table_schema, *alter_column_schema, algorithm);
+          ret = add.code;
+          if (OB_SUCC(ret)) {
+            ret = apply_column_task_update(merge_column_task_add(tasks, add.kind), orig_column_name, tasks);
           }
           break;
         }
         case OB_DDL_DROP_COLUMN: {
-          if (OB_ISNULL(orig_column_schema)) {
-            ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
-            LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, orig_column_name.length(), orig_column_name.ptr());
-          } else if (orig_column_schema->is_heap_table_primary_key_column() && orig_table_schema.is_heap_organized_table()) {
-            ret = OB_NOT_SUPPORTED;
-            LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping primary key columns in a heap table is");
-          } else if (is_lob_storage(orig_column_schema->get_data_type())) {
-            drop_lob_cols_cnt++;
-          }
-          if (OB_SUCC(ret)) {
-            if (ObDDLType::DDL_INVALID == ddl_type
-                || ObDDLType::DDL_DROP_COLUMN == ddl_type) {
-              ddl_type = ObDDLType::DDL_DROP_COLUMN;
-            } else if (ObDDLType::DDL_ADD_COLUMN_ONLINE == ddl_type
-                    || ObDDLType::DDL_ADD_COLUMN_OFFLINE == ddl_type
-                    || ObDDLType::DDL_COLUMN_REDEFINITION == ddl_type) {
-              ddl_type = ObDDLType::DDL_COLUMN_REDEFINITION;
-            } else {
-              ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-            }
-          }
+          const auto drop = column_task_drop_facts(orig_table_schema, orig_column_schema);
+          ret = apply_column_task_update(merge_column_task_drop(tasks, drop), orig_column_name, tasks);
           break;
         }
         case OB_DDL_CHANGE_COLUMN:
         case OB_DDL_MODIFY_COLUMN: {
           bool is_offline = false;
-          bool add_pk = false;
 
           if (OB_ISNULL(orig_column_schema)) {
             ret = OB_ERR_BAD_FIELD_ERROR;
@@ -3211,94 +3124,23 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
                                             orig_table_schema,
                                             allocator,
                                             *alter_column_schema))) {
-         } else if (OB_FAIL(check_alter_column_is_offline(
-              orig_table_schema, schema_guard, *orig_column_schema, *alter_column_schema, is_offline))) {
-          } else if (is_offline) {
-            if (alter_column_schema->is_primary_key_) {
-              if (orig_table_schema.get_rowkey_column_num() > 0) {
-                if (orig_table_schema.is_table_with_pk()) {
-                  ret = OB_ERR_MULTIPLE_PRI_KEY;
-                  RS_LOG(WARN, "multiple primary key defined", K(ret));
-                } else {
-                  add_pk = true;
-                }
-              } else {
-                ret = OB_ERR_UNEXPECTED;
-              }
-            }
-          }
-          if (OB_FAIL(ret)) {
-          } else if (add_pk) {
-            ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-          } else if (is_offline) {
-            if (ObDDLType::DDL_INVALID == ddl_type
-                || ObDDLType::DDL_MODIFY_COLUMN == ddl_type) {
-              ddl_type = ObDDLType::DDL_MODIFY_COLUMN;
-            } else {
-              ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-            }
+          } else if (OB_FAIL(check_alter_column_is_offline(
+                         orig_table_schema, schema_guard, *orig_column_schema, *alter_column_schema, is_offline))) {
           } else {
-            if (alter_column_schema->is_autoincrement() && !orig_column_schema->is_autoincrement()) {
-              if (orig_column_schema->is_generated_column()) {
-                ret = OB_NOT_SUPPORTED;
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "Changing the STORED status for generated columns");
-              } else if (orig_table_schema.get_autoinc_column_id() == 0) {
-                if (orig_table_schema.is_heap_organized_table() && orig_column_schema->is_heap_table_primary_key_column()) {
-                  ret = OB_NOT_SUPPORTED;
-                  LOG_USER_ERROR(OB_NOT_SUPPORTED, "adding an autoincrement attribute to primary key column in a heap table is");
-                } else if (orig_column_schema->is_nullable()) {
-                  // if the original table has null, we need to do double write to fill the nulls
-                  if (ObDDLType::DDL_INVALID == ddl_type || ObDDLType::DDL_MODIFY_COLUMN == ddl_type) {
-                    ddl_type = ObDDLType::DDL_MODIFY_COLUMN;
-                  } else {
-                    ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-                  }
-                  ddl_need_retry_at_executor = true;
-                } else {
-                  if (ObDDLType::DDL_INVALID == ddl_type) {
-                    ddl_type = ObDDLType::DDL_MODIFY_AUTO_INCREMENT;
-                  } else if (ObDDLType::DDL_MODIFY_COLUMN == ddl_type) {
-                    // ddl_type = ObDDLType::DDL_MODIFY_COLUMN;
-                  } else {
-                    ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-                  }
-                }
-
-              } else {
-                ret = OB_ERR_WRONG_AUTO_KEY;
-                LOG_USER_ERROR(OB_ERR_WRONG_AUTO_KEY);
-              }
-            } else if (OB_DDL_CHANGE_COLUMN == op_type) {
-              if (ObDDLType::DDL_INVALID == ddl_type
-                || ObDDLType::DDL_ADD_COLUMN_ONLINE == ddl_type
-                || ObDDLType::DDL_NORMAL_TYPE == ddl_type) {
-                ddl_type = ObDDLType::DDL_NORMAL_TYPE;
-              } else {
-                ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-              }
-            } else if (OB_DDL_MODIFY_COLUMN == op_type) {
-              if (ObDDLType::DDL_INVALID == ddl_type
-                || ObDDLType::DDL_ADD_COLUMN_ONLINE == ddl_type
-                || ObDDLType::DDL_NORMAL_TYPE == ddl_type) {
-                ddl_type = ObDDLType::DDL_NORMAL_TYPE;
-              } else if (ObDDLType::DDL_ADD_COLUMN_INSTANT == ddl_type
-                      || ObDDLType::DDL_COMPOUND_INSTANT == ddl_type) {
-                ddl_type = ObDDLType::DDL_COMPOUND_INSTANT;
-              } else {
-                ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-              }
-            }
+            const ColumnTaskModifyFacts facts{
+                is_offline, alter_column_schema->is_primary_key_, orig_table_schema.get_rowkey_column_num() > 0,
+                orig_table_schema.is_table_with_pk(),
+                alter_column_schema->is_autoincrement() && !orig_column_schema->is_autoincrement(),
+                orig_column_schema->is_generated_column(), orig_table_schema.get_autoinc_column_id() != 0,
+                orig_table_schema.is_heap_organized_table() && orig_column_schema->is_heap_table_primary_key_column(),
+                orig_column_schema->is_nullable()};
+            ret = apply_column_task_update(merge_column_task_modify(tasks, column_task_operation(op_type), facts),
+                                           orig_column_name, tasks);
           }
           break;
         }
         case OB_DDL_ALTER_COLUMN: {
-          if (ObDDLType::DDL_INVALID == ddl_type
-              || ObDDLType::DDL_ADD_COLUMN_ONLINE == ddl_type
-              || ObDDLType::DDL_NORMAL_TYPE == ddl_type) {
-            ddl_type = ObDDLType::DDL_NORMAL_TYPE;
-          } else {
-            ddl_type = ObDDLType::DDL_TABLE_REDEFINITION;
-          }
+          ret = apply_column_task_update(merge_column_task_metadata(tasks), orig_column_name, tasks);
           break;
         }
         default: {
@@ -3309,6 +3151,8 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
       }
     }
   }
+  ddl_type = column_task_type(tasks.task);
+  ddl_need_retry_at_executor = tasks.retry_at_executor;
   bool need_table_redifinition = false;
   if (FAILEDx(check_mysql_drop_column_with_index_(alter_table_arg, schema_guard, orig_table_schema,
                                                   ddl_type))) {
@@ -3326,7 +3170,7 @@ int ObDDLService::check_alter_table_column(obcall::ObAlterTableArg &alter_table_
   } else if (is_modify_partition_key) {
     ddl_type = ObDDLType::DDL_ALTER_PARTITION_BY;
   }
-  if (FAILEDx(handle_drop_all_lob_columns_(orig_table_schema, drop_lob_cols_cnt,
+  if (FAILEDx(handle_drop_all_lob_columns_(orig_table_schema, tasks.lob_drops,
                                            ddl_type, alter_table_arg))) {
   }
   return ret;
