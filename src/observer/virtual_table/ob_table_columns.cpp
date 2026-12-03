@@ -1009,7 +1009,7 @@ int ObTableColumns::set_col_attrs_according_binary_expr(const ObSelectStmt *sele
         || NULL == table_schema) {
       // reset return code to success: view_2.test
       ret = OB_SUCCESS;
-    } else if (table_schema->is_view_table()) {
+    } else if (table_schema->is_user_view()) {
       nullable |= !bexpr->get_result_type().is_not_null_for_read();
     } else if (table_schema->is_table()) {
       if (OB_UNLIKELY(NULL == (column_schema =
