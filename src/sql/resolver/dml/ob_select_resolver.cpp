@@ -1684,7 +1684,7 @@ int BoundExpressions::lower(const binding::ExpressionBinding &value, ObRawExpr *
       CK(OB_NOT_NULL(table));
       if (OB_SUCC(ret) && (table->is_generated_table() || table->is_temp_table())) {
         OZ(resolver.lower_derived_column(*table, value.integer, expr));
-      } else if (OB_SUCC(ret) && table->is_values_table()) {
+      } else if (OB_SUCC(ret) && (table->is_values_table() || table->is_function_table())) {
         const auto *column = stmt.get_column_item_by_id(table->table_id_, OB_APP_MIN_COLUMN_ID + value.integer);
         CK(OB_NOT_NULL(column), OB_NOT_NULL(column->expr_));
         OX(expr = column->expr_);
@@ -3204,6 +3204,32 @@ int ObDMLResolver::lower_bound_values_table(const binding::ValuesTableBinding &s
   return ret;
 }
 
+int ObDMLResolver::lower_bound_generator(const ObString &alias, ObRawExpr &argument,
+                                         uint64_t table_id, TableItem *&item)
+{
+  int ret = OB_SUCCESS;
+  ObSysFunRawExpr *generator = nullptr;
+  ColumnItem *value_column = nullptr;
+  OZ(params_.expr_factory_->create_raw_expr(T_FUN_SYS_GENERATOR, generator));
+  OX(generator->set_func_name(ObString::make_string("generator")));
+  OZ(generator->add_param_expr(&argument));
+  OZ(generator->deduce_type(session_info_));
+  if (OB_SUCC(ret) && OB_ISNULL(item = get_stmt()->create_table_item(*allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  if (OB_SUCC(ret)) {
+    item->table_name_ = alias;
+    item->alias_name_ = alias;
+    item->table_id_ = table_id;
+    item->type_ = TableItem::FUNCTION_TABLE;
+    item->function_table_expr_ = generator;
+  }
+  OZ(get_stmt()->add_table_item(session_info_, item));
+  OZ(resolve_function_table_column_item(*item, generator->get_result_meta(), generator->get_accuracy(),
+      ObString::make_string("COLUMN_VALUE"), OB_APP_MIN_COLUMN_ID, value_column));
+  return ret;
+}
+
 int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace)
 {
   int ret = OB_SUCCESS;
@@ -3229,6 +3255,14 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
         if (relation.values_table_index != 0) {
           CK(relation.values_table_index <= result.value_tables.size());
           OZ(lower_bound_values_table(result.value_tables[relation.values_table_index - 1], expressions, table_id, item));
+        } else if (relation.generator_index != 0) {
+          CK(relation.generator_index <= result.generators.size());
+          ObString alias;
+          ObRawExpr *argument = nullptr;
+          OZ(ob_write_string(*allocator_, syntax_text(relation.alias), alias));
+          OZ(expressions.lower(result.generators[relation.generator_index - 1], argument));
+          CK(OB_NOT_NULL(argument));
+          OZ(lower_bound_generator(alias, *argument, table_id, item));
         } else if (relation.view) {
           CK(relation.derived_index > 0, relation.derived_index <= result.derived.size());
           OZ(lower_bound_view_relation(relation, result.derived[relation.derived_index - 1].query,

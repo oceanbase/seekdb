@@ -364,6 +364,7 @@ mod ffi {
         database_explicit: bool,
         working_table: bool,
         values_table_index: usize,
+        generator_index: usize,
         view: bool,
         derived_index: usize,
         cte_level: usize,
@@ -475,6 +476,7 @@ mod ffi {
         derived: Vec<DerivedBinding>,
         subqueries: Vec<StatementBinding>,
         value_tables: Vec<ValuesTableBinding>,
+        generators: Vec<ExpressionBinding>,
         common_tables: Vec<CommonTableBinding>,
         set_branches: Vec<SetBranchBinding>,
         values_count: usize,
@@ -1924,6 +1926,7 @@ fn empty_binding() -> ffi::StatementBinding {
         named_window_column_count: 0,
         literal_bytes: Vec::new(),
         relations: Vec::new(),
+        generators: Vec::new(),
         projection: Vec::new(),
         projection_templates: Vec::new(),
         write_columns: Vec::new(),
@@ -2237,6 +2240,12 @@ fn encode_with_insert_update(
                     cells: cells.into_iter().map(|cell| expressions.expression(cell)).collect(),
                 });
                 ffi::TableBinding { values_table_index: result.value_tables.len(), ..Default::default() }
+            }
+            BoundRelation::Generator { argument, alias } => {
+                result.generators.push(expressions.expression(argument));
+                ffi::TableBinding {
+                    generator_index: result.generators.len(), alias: alias.to_vec(), ..Default::default()
+                }
             }
             BoundRelation::Derived { query, alias, column_aliases } => {
                 result.derived.push(encode_derived(*query, column_aliases));

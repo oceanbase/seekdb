@@ -347,6 +347,7 @@ public:
                                 ObDMLStmt &stmt);
   int lower_bound_values_table(const binding::ValuesTableBinding &source, binding::BoundExpressions &expressions,
                                uint64_t table_id, TableItem *&item);
+  int lower_bound_generator(const ObString &alias, ObRawExpr &argument, uint64_t table_id, TableItem *&item);
   int lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace);
   int lower_write_sources(const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
                           ObIArray<ObRawExpr *> &coalesced);

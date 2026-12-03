@@ -79,6 +79,11 @@ pub struct UnnestTable<'a> {
     pub columns: &'a [Node],
 }
 
+pub struct GeneratorTable<'a> {
+    pub argument: &'a Node,
+    pub alias: Option<&'a Node>,
+}
+
 #[derive(Clone, Copy)]
 pub struct WithClause<'a>(Option<&'a Node>);
 
@@ -250,6 +255,22 @@ impl Node {
     pub fn as_values_rows(&self) -> Option<&[Node]> {
         let [source] = self.children.as_slice() else { return None };
         (self.kind == Kind::Table && source.kind == Kind::Values).then(|| values_rows(source))
+    }
+
+    pub fn as_generator_table(&self) -> Option<GeneratorTable<'_>> {
+        use crate::expression::{call_arguments, call_name, call_qualifiers, is_call_expression};
+
+        if self.kind != Kind::TableCollection {
+            return None;
+        }
+        let call = collection_table_expression(self).unparenthesized();
+        if call.kind != Kind::Function || !is_call_expression(call) || !call_qualifiers(call).is_empty()
+            || !call_name(call).eq_ignore_ascii_case("generator")
+        {
+            return None;
+        }
+        let [argument] = call_arguments(call) else { return None };
+        Some(GeneratorTable { argument, alias: table_has_alias(self).then(|| table_alias(self)) })
     }
 
     pub fn as_unnest_table(&self) -> Option<UnnestTable<'_>> {

@@ -281,7 +281,9 @@ pub(crate) fn bind_column<E>(
     }
     let (table, value) = unique(
         scope.tables.iter().filter_map(|table| {
-            if !matches_qualifiers(qualifier, &table.relation, context) {
+            if matches!(table.relation, crate::BoundRelation::Generator { .. })
+                || !matches_qualifiers(qualifier, &table.relation, context)
+            {
                 return None;
             }
             column_named(&table.columns, name).map(|column| (table, table.column_ref(column)))

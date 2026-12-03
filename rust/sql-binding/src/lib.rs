@@ -218,6 +218,7 @@ pub struct BoundValuesColumn {
 
 pub enum BoundRelation<'sql> {
     Values { column_types: Vec<BoundValuesColumn>, cells: Vec<Expression> },
+    Generator { argument: Expression, alias: &'sql [u8] },
     Table(BoundTable<'sql>),
     View {
         table: BoundTable<'sql>,
@@ -1167,7 +1168,7 @@ impl BoundRelation<'_> {
     fn database(&self) -> &[u8] {
         match self {
             Self::Table(table) | Self::View { table, .. } => &table.database,
-            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } => &[],
+            Self::Derived { .. } | Self::CommonTable { .. } | Self::Values { .. } | Self::Generator { .. } => &[],
             Self::WorkingTable { database, .. } => database,
         }
     }
@@ -1176,6 +1177,7 @@ impl BoundRelation<'_> {
         match self {
             Self::Table(table) | Self::View { table, .. } => table.alias.unwrap_or(&table.name),
             Self::Derived { alias, .. } => alias.unwrap_or_default(),
+            Self::Generator { alias, .. } => alias,
             Self::Values { .. } => &[],
             Self::CommonTable { name, alias, .. } => alias.unwrap_or(name),
             Self::WorkingTable { name, alias, .. } => alias.unwrap_or(name),

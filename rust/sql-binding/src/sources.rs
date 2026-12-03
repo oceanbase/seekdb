@@ -18,7 +18,7 @@ use std::{
 };
 
 use sql_parser::{
-    query::{DerivedTable, JoinConstraint, NamedTable, UnnestTable},
+    query::{DerivedTable, GeneratorTable, JoinConstraint, NamedTable, UnnestTable},
     JoinKind, Node,
 };
 
@@ -186,6 +186,7 @@ enum SourceInputNode<'sql> {
     Table,
     Derived(DerivedTable<'sql>),
     Values(&'sql [Node]),
+    Generator(GeneratorTable<'sql>),
     Join(JoinInput<'sql>),
 }
 
@@ -323,6 +324,10 @@ impl<'sql> SourceInput<'sql> {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Values(rows)));
+                        } else if let Some(table) = node.as_generator_table().filter(|table| table.alias.is_some()) {
+                            completed.push(Subtree { id, first_table: input.leaves });
+                            input.leaves += 1;
+                            input.nodes.push((id, SourceInputNode::Generator(table)));
                         } else if let Some(table) = node.as_derived_table() {
                             completed.push(Subtree {
                                 id,
@@ -465,6 +470,39 @@ impl<'sql> SourceInput<'sql> {
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
                     }
+                    Source::Table(relation)
+                }
+                SourceInputNode::Generator(table) => {
+                    if rows.is_some() {
+                        return Ok(None);
+                    }
+                    let Some(alias) = table.alias.map(Node::as_text).filter(|name| ordinary_identifier(name)) else {
+                        return Ok(None);
+                    };
+                    let Some(input @ (crate::OperandInput::Constant(Expression::SignedInteger { .. }) |
+                                      crate::OperandInput::Parameter(_))) = crate::OperandInput::read(table.argument, context) else {
+                        return Ok(None);
+                    };
+                    let Some(argument) = input.bind(&Namespace::from_tables(&[]), context, ColumnScope::From, catalog)? else {
+                        return Ok(None);
+                    };
+                    if !argument.scalar_type().is_some_and(|ty| matches!(ty.scalar,
+                        ScalarType::Integer(sql_types::IntegerType::Signed(_)))) {
+                        return Ok(None);
+                    }
+                    check_table_alias(&scope, &[], alias, context)?;
+                    let relation = RelationId(scope.len());
+                    scope.push(ScopedTable {
+                        id: relation, relation: BoundRelation::Generator { argument, alias },
+                        columns: vec![Column {
+                            id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
+                            generated: false, not_null_for_read: false,
+                            ty: ColumnType { scalar: ScalarType::Integer(sql_types::IntegerType::Signed(sql_types::IntegerWidth::Bits64)),
+                                nullable: true, precision: 20, scale: 0, length: 0,
+                                length_in_characters: false, collation: crate::types::BINARY_COLLATION },
+                        }],
+                        has_triggers: false, null_extended: false,
+                    });
                     Source::Table(relation)
                 }
                 SourceInputNode::Derived(table) => {

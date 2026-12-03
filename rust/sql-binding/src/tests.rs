@@ -506,6 +506,20 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
 }
 
 #[test]
+fn generator_table_exposes_column_value_through_star_only() {
+    let sql = b"SELECT g.* FROM TABLE(GENERATOR(3)) g";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().expect("generator source binds");
+    assert!(matches!(query.relations[0], BoundRelation::Generator { .. }));
+    assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
+    let sql = b"SELECT g.COLUMN_VALUE FROM TABLE(GENERATOR(3)) g";
+    let parsed = parse_query(sql);
+    assert!(matches!(bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        Err(BindError::UnknownColumn(..))));
+}
+
+#[test]
 fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
     let parsed = parse_query(b"SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(\
         first_col FOR ORDINALITY, NESTED PATH '$' COLUMNS(\
