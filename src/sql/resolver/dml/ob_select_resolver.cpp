@@ -2432,14 +2432,23 @@ int BoundExpressions::lower_match_against(const binding::OperationBinding &opera
   int ret = OB_SUCCESS;
   using Kind = binding::OperationKind;
   ObMatchFunRawExpr *match = nullptr;
+  const bool elastic = operation.kind == Kind::ElasticMatch;
+  const size_t stride = elastic ? 2 : 1;
   CK(operation.first_operand <= bound.operands.size(),
      operation.operand_count > 0,
+     operation.operand_count % stride == 0,
      operation.operand_count <= bound.operands.size() - operation.first_operand);
-  OZ(params.expr_factory_->create_raw_expr(T_FUN_MATCH_AGAINST, match));
-  for (size_t i = 0; OB_SUCC(ret) && i < operation.operand_count; ++i) {
+  OZ(params.expr_factory_->create_raw_expr(elastic ? T_FUN_ES_MATCH : T_FUN_MATCH_AGAINST, match));
+  for (size_t i = 0; OB_SUCC(ret) && i < operation.operand_count; i += stride) {
     ObRawExpr *column = nullptr;
     OZ(lower(bound.operands[operation.first_operand + i], column));
     OZ(match->get_match_columns().push_back(column));
+    if (OB_SUCC(ret) && elastic) {
+      ObRawExpr *boost = nullptr;
+      OZ(lower(bound.operands[operation.first_operand + i + 1], boost));
+      OZ(boost->extract_info());
+      OZ(match->get_columns_boosts().push_back(boost));
+    }
   }
   ObRawExpr *search = nullptr;
   OZ(lower(operation.left, search));
@@ -2448,14 +2457,18 @@ int BoundExpressions::lower_match_against(const binding::OperationBinding &opera
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "non-const search query");
   }
-  if (OB_SUCC(ret)) {
+  OX(match->set_search_key(search));
+  if (OB_SUCC(ret) && elastic) {
+    ObRawExpr *options = nullptr;
+    OZ(lower(operation.right, options));
+    OX(match->set_param_text_expr(options));
+  } else if (OB_SUCC(ret)) {
     const auto mode = operation.kind == Kind::MatchAgainstBoolean ? ObMatchAgainstMode::BOOLEAN_MODE
         : operation.kind == Kind::MatchAgainstPhrase ? ObMatchAgainstMode::MATCH_PHRASE_MODE
         : ObMatchAgainstMode::NATURAL_LANGUAGE_MODE;
-    match->set_search_key(search);
     match->set_mode_flag(mode);
+    OZ(match->extract_info());
   }
-  OZ(match->extract_info());
   OZ(match_exprs.push_back(match));
   OX(expr = match);
   return ret;
@@ -2482,8 +2495,11 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   const auto lower_value = [this](const ExpressionBinding &value, ObRawExpr *&result) {
     return lower(value, result);
   };
-  if (kind == Kind::MatchAgainst || kind == Kind::MatchAgainstBoolean || kind == Kind::MatchAgainstPhrase) {
+  if (kind == Kind::MatchAgainst || kind == Kind::MatchAgainstBoolean
+      || kind == Kind::MatchAgainstPhrase || kind == Kind::ElasticMatch) {
     OZ(lower_match_against(operation, expr));
+  } else if (kind == Kind::MatchScore) {
+    OZ(ObRawExprUtils::build_match_score(*params.expr_factory_, &stmt.get_match_exprs(), expr));
   } else if (type == T_FUN_SYS_CAST) {
     OZ(lower_scalar_cast(operation, params, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {

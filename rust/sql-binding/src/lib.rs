@@ -326,6 +326,12 @@ pub enum Expression {
         columns: Box<[ValueRef]>,
         search: Box<Expression>,
     },
+    ElasticMatch {
+        columns: Box<[(ValueRef, Expression)]>,
+        search: Box<Expression>,
+        options: Box<Expression>,
+    },
+    MatchScore,
     MapCall { function: MapFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     ArrayCall { function: ArrayFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     VectorCall { function: VectorFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
@@ -577,9 +583,10 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let subqueries = RefCell::new(Vec::new());
+    let fulltext = Cell::default();
     let query_scope = namespace::QueryScope {
         original_sql, depth, deferred_child_checks, deferred_fulltext_checks: deferred_child_checks,
-        parent, ctes, subqueries: &subqueries, view,
+        fulltext: &fulltext, parent, ctes, subqueries: &subqueries, view,
     };
     if let Some(set) = query.set_query() {
         if !query.hints().is_empty() {
@@ -933,6 +940,7 @@ struct SourceName<'sql> {
 struct WriteScope<'sql> {
     deferred_child_checks: Cell<bool>,
     deferred_fulltext_checks: Cell<bool>,
+    fulltext: Cell<namespace::FulltextMatches>,
     subqueries: RefCell<Vec<BoundQuery<'sql>>>,
 }
 
@@ -954,6 +962,7 @@ impl<'sql> WriteScope<'sql> {
             depth: 0,
             deferred_child_checks: &self.deferred_child_checks,
             deferred_fulltext_checks: &self.deferred_fulltext_checks,
+            fulltext: &self.fulltext,
             parent: None,
             ctes: None,
             subqueries: &self.subqueries,
@@ -1076,11 +1085,13 @@ fn bind_catalog_write_target<'sql, C: BindingCatalog>(
         Ok(RelationLookup::View(view)) => {
             let deferred_child_checks = Cell::new(false);
             let subqueries = RefCell::new(Vec::new());
+            let fulltext = Cell::default();
             let frame = namespace::QueryScope {
                 original_sql,
                 depth: 0,
                 deferred_child_checks: &deferred_child_checks,
                 deferred_fulltext_checks: &deferred_child_checks,
+                fulltext: &fulltext,
                 parent: None,
                 ctes: None,
                 subqueries: &subqueries,

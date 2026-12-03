@@ -21,7 +21,7 @@ use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringK
 use crate::aggregate::AggregateInput;
 use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
-use crate::namespace::{bind_column, bind_outer_column, bind_subquery, Namespace};
+use crate::namespace::{bind_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{output_column, OutputReference};
 use crate::types::{ColumnType, ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
@@ -87,6 +87,8 @@ pub(crate) enum OperandInput<'sql> {
     Bitwise(BitwiseOperator, Box<[Self]>),
     Substring(Box<[Self]>),
     MatchAgainst(sql_parser::FulltextMode, &'sql [Node], Box<Self>),
+    ElasticMatch { columns: &'sql [Node], search: Box<Self>, options: Box<Self> },
+    MatchScore,
     NumericSigns(Box<Self>, usize),
     ArrayLambda(Box<crate::lambda::LambdaInput<'sql>>),
     MapCall(crate::MapFunction, Box<[Self]>),
@@ -242,6 +244,16 @@ impl<'sql> OperandInput<'sql> {
             let search = Self::read_nested(search, context, false, depth + 1)?;
             return search.is_constant().then(|| Self::MatchAgainst(mode, columns, Box::new(search)));
         }
+        if let Some((columns, search, options)) = node.elastic_match() {
+            let search = Self::read_nested(search, context, false, depth + 1)?;
+            let options = Self::read_nested(options, context, false, depth + 1)?;
+            return (search.is_constant() && options.is_constant()).then(|| Self::ElasticMatch {
+                columns, search: Box::new(search), options: Box::new(options),
+            });
+        }
+        if node.is_match_score() {
+            return Some(Self::MatchScore);
+        }
         if let Some(arguments) = node.substring_arguments() {
             let operands = arguments.iter().map(|arg| Self::read_nested(arg, context, false, depth + 1))
                 .collect::<Option<Box<[_]>>>()?;
@@ -349,7 +361,8 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..) => true,
+            Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Bitwise(_, operands) | Self::Substring(operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands) | Self::VectorCall(_, _, operands) =>
                 operands.iter().any(Self::references_column),
@@ -428,16 +441,12 @@ impl<'sql> OperandInput<'sql> {
                 {
                     return Ok(None);
                 }
-                if let Some(frame) = scope.query {
-                    // The physical index lookup can report an error before later query clauses.
-                    frame.deferred_fulltext_checks.set(true);
+                if scope.query.is_some_and(|frame| !frame.register_fulltext(FulltextMatches::Against)) {
+                    return Ok(None);
                 }
                 let mut references = Vec::with_capacity(columns.len());
                 for node in *columns {
-                    let Some(path) = ordinary_column_path(node, false) else { return Ok(None) };
-                    let Some(Expression::Column(value @ crate::ValueRef::Column(_))) =
-                        Self::Column(path).bind(scope, context, location, parameters)?
-                    else {
+                    let Some(value) = bind_match_column(node, scope, context, location, parameters)? else {
                         return Ok(None);
                     };
                     references.push(value);
@@ -446,6 +455,38 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 Expression::MatchAgainst { mode: *mode, columns: references.into(), search: Box::new(search) }
+            }
+            Self::ElasticMatch { columns, search, options } => {
+                if location != ColumnScope::Where
+                    || !scope.query.is_some_and(|frame| frame.register_fulltext(FulltextMatches::Elastic))
+                {
+                    return Ok(None);
+                }
+                let mut bound_columns = Vec::with_capacity(columns.len());
+                for column in *columns {
+                    let Some((node, boost)) = column.weighted_match_column() else { return Ok(None) };
+                    let Some(column) = bind_match_column(node, scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    let Some(boost) = Self::read_array_operand(boost, context, 0).filter(Self::is_constant) else {
+                        return Ok(None);
+                    };
+                    let Some(boost) = boost.bind(scope, context, location, parameters)? else {
+                        return Ok(None);
+                    };
+                    bound_columns.push((column, boost));
+                }
+                let Some(search) = search.bind(scope, context, location, parameters)? else { return Ok(None) };
+                let Some(options) = options.bind(scope, context, location, parameters)? else { return Ok(None) };
+                Expression::ElasticMatch { columns: bound_columns.into(), search: Box::new(search), options: Box::new(options) }
+            }
+            Self::MatchScore => {
+                if matches!(location, ColumnScope::From | ColumnScope::Where | ColumnScope::On | ColumnScope::NamedWindow)
+                    || !scope.query.is_some_and(|frame| frame.fulltext.get() == FulltextMatches::Elastic)
+                {
+                    return Ok(None);
+                }
+                Expression::MatchScore
             }
             Self::TemporalLiteral(kind, text) => {
                 let converter = context.temporal_converter.ok_or(BindError::TemporalConversion(
@@ -693,6 +734,8 @@ impl Expression {
         match self {
             Self::Parameter(_) | Self::Subquery { .. } => true,
             Self::MatchAgainst { search, .. } => search.uses_parameter(),
+            Self::ElasticMatch { columns, search, options } => search.uses_parameter() || options.uses_parameter()
+                || columns.iter().any(|(_, boost)| boost.uses_parameter()),
             Self::Quantified { query, .. } => query.uses_parameter(),
             Self::Arithmetic(expression) => {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
@@ -779,7 +822,7 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Substring { ty, .. } => return Some(*ty),
-            Self::MatchAgainst { .. } => return Some(ColumnType {
+            Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
                 scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
                 length_in_characters: false, collation: BINARY_COLLATION,
             }),
@@ -805,6 +848,20 @@ impl Expression {
             length_in_characters: false,
             collation: BINARY_COLLATION,
         })
+    }
+}
+
+fn bind_match_column<'sql, E>(
+    node: &'sql Node,
+    scope: &Namespace<'_, 'sql>,
+    context: QueryContext<'_>,
+    location: ColumnScope,
+    parameters: &impl crate::BindingCatalog<Error = E>,
+) -> Result<Option<crate::ValueRef>, BindError<E>> {
+    let Some(path) = ordinary_column_path(node, false) else { return Ok(None) };
+    match OperandInput::Column(path).bind(scope, context, location, parameters)? {
+        Some(Expression::Column(value @ crate::ValueRef::Column(_))) => Ok(Some(value)),
+        _ => Ok(None),
     }
 }
 

@@ -138,10 +138,12 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         };
         let query = if clause.is_recursive() && self_references(syntax, name, context) > 0 {
             let subqueries = RefCell::new(Vec::new());
+            let fulltext = std::cell::Cell::default();
             let frame = QueryScope {
                 depth: frame.depth + 1,
                 ctes,
                 subqueries: &subqueries,
+                fulltext: &fulltext,
                 ..frame
             };
             bind_recursive_table(table, &column_aliases, frame, context, catalog)?

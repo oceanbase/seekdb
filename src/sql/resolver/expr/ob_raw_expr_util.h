@@ -1068,6 +1068,8 @@ public:
                                            ObIArray<ObRawExpr *> &other_filters,
                                            ObIArray<ObRawExpr *> &match_filters);
   static int extract_match_exprs(ObRawExpr *expr, ObIArray<ObMatchFunRawExpr*> &match_exprs);
+  static int build_match_score(ObRawExprFactory &factory,
+                               const ObIArray<ObMatchFunRawExpr *> *matches, ObRawExpr *&expr);
   static int build_dummy_count_expr(ObRawExprFactory &expr_factory,
                                     const ObSQLSessionInfo *session_info,
                                     ObAggFunRawExpr *&expr);

@@ -462,6 +462,21 @@ impl Node {
             .then(|| (fulltext_mode(node), fulltext_columns(node), fulltext_search(node)))
     }
 
+    pub fn elastic_match(&self) -> Option<(&[Node], &Node, &Node)> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::ElasticMatch)
+            .then(|| (fulltext_columns(node), fulltext_search(node), fulltext_options(node)))
+    }
+
+    pub fn weighted_match_column(&self) -> Option<(&Node, &Node)> {
+        (self.kind == Kind::MatchColumn)
+            .then(|| (fulltext_column_reference(self), fulltext_column_boost(self)))
+    }
+
+    pub fn is_match_score(&self) -> bool {
+        self.unparenthesized().kind == Kind::MatchScore
+    }
+
     pub fn aggregate_call(&self) -> (Kind, &[Node], AggregateQuantifier) {
         let node = self.unparenthesized();
         (node.kind(), call_arguments(node), aggregate_quantifier(node))

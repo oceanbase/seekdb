@@ -34,10 +34,33 @@ pub(crate) struct QueryScope<'scope, 'sql> {
     pub(crate) depth: usize,
     pub(crate) deferred_child_checks: &'scope Cell<bool>,
     pub(crate) deferred_fulltext_checks: &'scope Cell<bool>,
+    pub(crate) fulltext: &'scope Cell<FulltextMatches>,
     pub(crate) parent: Option<ParentScope<'scope, 'sql>>,
     pub(crate) ctes: Option<&'scope CteScope<'scope, 'sql>>,
     pub(crate) subqueries: &'scope RefCell<Vec<BoundQuery<'sql>>>,
     pub(crate) view: crate::ViewScope<'scope, 'sql>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum FulltextMatches {
+    #[default]
+    None,
+    Against,
+    Elastic,
+}
+
+impl QueryScope<'_, '_> {
+    pub(crate) fn register_fulltext(self, kind: FulltextMatches) -> bool {
+        match (self.fulltext.get(), kind) {
+            (FulltextMatches::None, _) | (FulltextMatches::Against, FulltextMatches::Against) => {
+                self.fulltext.set(kind);
+                // The physical index lookup may fail before later clauses report diagnostics.
+                self.deferred_fulltext_checks.set(true);
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

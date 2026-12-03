@@ -6507,6 +6507,27 @@ int ObRawExprUtils::extract_match_against_filters(const ObIArray<ObRawExpr *> &f
   return ret;
 }
 
+int ObRawExprUtils::build_match_score(ObRawExprFactory &factory,
+                                      const ObIArray<ObMatchFunRawExpr *> *matches, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  if (matches == nullptr || matches->empty()) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "The position of score() is");
+  } else if (!matches->at(0)->is_es_match()) {
+    ret = OB_NOT_SUPPORTED;
+    LOG_USER_ERROR(OB_NOT_SUPPORTED, "The score with match agaisnt is");
+  } else {
+    expr = matches->at(0);
+    for (int64_t i = 1; OB_SUCC(ret) && i < matches->count(); ++i) {
+      ObOpRawExpr *sum = nullptr;
+      OZ(build_add_expr(factory, matches->at(i), expr, sum));
+      OX(expr = sum);
+    }
+  }
+  return ret;
+}
+
 int ObRawExprUtils::extract_match_exprs(ObRawExpr *expr, 
                                         ObIArray<ObMatchFunRawExpr*> &match_exprs)
 {

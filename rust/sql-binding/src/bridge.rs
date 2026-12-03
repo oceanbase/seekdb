@@ -214,6 +214,8 @@ mod ffi {
         MatchAgainst,
         MatchAgainstBoolean,
         MatchAgainstPhrase,
+        ElasticMatch,
+        MatchScore,
         Row,
         Exists,
         NotExists,
@@ -3421,6 +3423,18 @@ impl EncodedExpressions {
                 let operation = self.operation(
                     kind, *search, Expression::Null,
                     columns.into_vec().into_iter().map(Expression::Column).collect(),
+                );
+                return self.push_operation(operation);
+            }
+            Expression::ElasticMatch { columns, search, options } => {
+                let operands = columns.into_vec().into_iter()
+                    .flat_map(|(column, boost)| [Expression::Column(column), boost]).collect();
+                let operation = self.operation(ffi::OperationKind::ElasticMatch, *search, *options, operands);
+                return self.push_operation(operation);
+            }
+            Expression::MatchScore => {
+                let operation = self.operation(
+                    ffi::OperationKind::MatchScore, Expression::Null, Expression::Null, Vec::new(),
                 );
                 return self.push_operation(operation);
             }

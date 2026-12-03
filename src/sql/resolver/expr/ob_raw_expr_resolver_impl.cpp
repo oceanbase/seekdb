@@ -3361,25 +3361,9 @@ int ObRawExprResolverImpl::process_match_against(const peg::Node &node, ObRawExp
 
 int ObRawExprResolverImpl::process_match_score(ObRawExpr *&expr)
 {
-  int ret = OB_SUCCESS;
-  if (ctx_.stmt_ == nullptr || static_cast<ObDMLStmt *>(ctx_.stmt_)->get_match_exprs().empty()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "The position of score() is");
-  } else {
-    const auto &matches = static_cast<ObDMLStmt *>(ctx_.stmt_)->get_match_exprs();
-    if (!matches.at(0)->is_es_match()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "The score with match agaisnt is");
-    } else {
-      expr = matches.at(0);
-      for (int64_t i = 1; OB_SUCC(ret) && i < matches.count(); ++i) {
-        ObOpRawExpr *sum = nullptr;
-        OZ(ObRawExprUtils::build_add_expr(ctx_.expr_factory_, matches.at(i), expr, sum));
-        OX(expr = sum);
-      }
-    }
-  }
-  return ret;
+  const auto *stmt = static_cast<const ObDMLStmt *>(ctx_.stmt_);
+  return ObRawExprUtils::build_match_score(
+      ctx_.expr_factory_, stmt == nullptr ? nullptr : &stmt->get_match_exprs(), expr);
 }
 
 int ObRawExprResolverImpl::not_int_check(const ObRawExpr *expr)
