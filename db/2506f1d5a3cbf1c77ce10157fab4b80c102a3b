@@ -1,0 +1,14 @@
+src/storage/tx/ob_trans_ctx_lock.cpp
+  h_a1f5dc757e55fc 61,69,71,73,75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "db2506f1d5a3cbf1c77ce10157fab4b80c102a3b",
+  "prompts": {},
+  "humans": {
+    "h_a1f5dc757e55fc": {
+      "author": "wangyunlai.wyl <wangyunlai.wyl@U-Y44N21LQ-2319.local>"
+    }
+  }
+}
