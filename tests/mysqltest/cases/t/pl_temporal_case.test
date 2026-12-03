@@ -17,6 +17,14 @@ BEGIN
     ELSE SET observed = 59;
   END CASE;
 END//
+CREATE FUNCTION temporal_case_result(selector INT, raw_value VARCHAR(30)) RETURNS DATE
+BEGIN
+  RETURN CASE selector WHEN 1 THEN CAST(raw_value AS DATE) ELSE DATE '2026-01-25' END;
+END//
+CREATE PROCEDURE temporal_if_result(IN gate INT, IN raw_value VARCHAR(30), OUT observed DATE)
+BEGIN
+  SET observed = IF(gate = 1, CAST(raw_value AS DATE), DATE '2026-01-25');
+END//
 DELIMITER ;//
 SET sql_mode = '';
 --enable_query_log
@@ -35,8 +43,19 @@ SHOW WARNINGS;
 SELECT @observed AS observed;
 CALL temporal_case_when(NULL, NULL, @observed);
 SELECT @observed AS observed;
+SELECT temporal_case_result(0, 'bad') AS observed;
+SELECT temporal_case_result(1, 'bad') AS observed;
+SHOW WARNINGS;
+CALL temporal_if_result(0, 'bad', @observed);
+SELECT @observed AS observed;
+SET @observed = 71;
+--error 1292
+CALL temporal_if_result(1, 'bad', @observed);
+SELECT @observed AS observed;
 --disable_query_log
 DROP PROCEDURE temporal_case_selector;
 DROP PROCEDURE temporal_case_when;
+DROP FUNCTION temporal_case_result;
+DROP PROCEDURE temporal_if_result;
 SET sql_mode = @saved_mode;
 --enable_query_log

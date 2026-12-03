@@ -506,6 +506,7 @@ enum Input<'a> {
     Positional(usize),
     TriggerField(TriggerRow, &'a [u8]),
     Literal(Value),
+    DateLiteral,
     String(&'a [u8], u32),
     Collate(Box<Input<'a>>, TextCollation),
     Integer(i128),
@@ -1356,6 +1357,7 @@ impl<'a> Input<'a> {
         let literal = node.as_literal()?;
         let value = match literal.kind {
             LiteralKind::Null if sign.is_empty() => Value::Null,
+            LiteralKind::Date if sign.is_empty() => return Some(Self::DateLiteral),
             LiteralKind::String if bare_string => {
                 let text = std::str::from_utf8(literal.text).ok()?;
                 return Some(Self::String(
@@ -1657,6 +1659,7 @@ impl<'a> Binder<'a> {
     fn input_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
         match input {
             Input::Literal(Value::Float64(_)) => Ok(Some(DOUBLE)),
+            Input::DateLiteral => Ok(Some(SqlType::Temporal(TemporalType::Date))),
             Input::Positional(index) => self.positional_types.get(*index).copied()
                 .map(Some).ok_or(CompileError::Unsupported),
             Input::TriggerField(row, name) => Ok(Some(self.trigger.lookup(*row, name)?.local.ty)),
@@ -2494,6 +2497,7 @@ impl<'a> Binder<'a> {
                 Self::check_input_type(target, binding.ty)?;
                 Expr::Input(binding.slot)
             }
+            Input::DateLiteral => return Err(CompileError::Unsupported),
             Input::Literal(value) => {
                 if let Some(ty) = self.input_type(input)? {
                     Self::check_input_type(target, ty)?;
@@ -4064,11 +4068,17 @@ impl<'a> Binder<'a> {
                     members.as_slice()
                 }
             },
-            Input::Choice(choice) => {
-                // Keep the choice and its casts in a single lazy SQL scalar expression.
-                let Choice::FirstNonNull { values, .. } = choice.as_ref() else { return Ok(false) };
-                values.as_slice()
-            }
+            Input::Choice(choice) => match choice.as_ref() {
+                Choice::FirstNonNull { values, .. } => values.as_slice(),
+                Choice::Case { selector, arms, otherwise } => {
+                    for child in selector.iter().chain(arms.iter().flatten()).chain(otherwise) {
+                        if self.contains_temporal_text_cast(child)? {
+                            return Ok(true);
+                        }
+                    }
+                    return Ok(false);
+                }
+            },
             _ => return Ok(false),
         };
         for child in children {

@@ -26,3 +26,21 @@ CALL temporal_case_when(NULL, NULL, @observed);
 SELECT @observed AS observed;
 observed
 59
+SELECT temporal_case_result(0, 'bad') AS observed;
+observed
+2026-01-25
+SELECT temporal_case_result(1, 'bad') AS observed;
+observed
+NULL
+SHOW WARNINGS;
+Level	Code	Message
+CALL temporal_if_result(0, 'bad', @observed);
+SELECT @observed AS observed;
+observed
+2026-01-25
+SET @observed = 71;
+CALL temporal_if_result(1, 'bad', @observed);
+ERROR 22007: Incorrect value
+SELECT @observed AS observed;
+observed
+71
