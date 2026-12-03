@@ -899,7 +899,8 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
                 Some(SqlArgumentType::HostOnly)
             } else {
                 matches!(sql, b"sql_adjust(?)" | b"`other_db`.`sql_adjust`(?)"
-                    | b"sql_adjust(?)+other_db.sql_adjust(?)")
+                    | b"sql_adjust(?)+other_db.sql_adjust(?)"
+                    | b"other_db.other_pkg.sql_adjust(?)")
                     .then_some(SqlArgumentType::Scalar(ty))
             }
         },
@@ -916,6 +917,7 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
         ("CALL fill(sql_adjust(delta),answer)", false, 1),
         ("CALL fill(`other_db`.`sql_adjust`(delta),answer)", false, 1),
         ("CALL fill(sql_adjust(delta)+other_db.sql_adjust(delta),answer)", false, 2),
+        ("CALL fill(other_db.other_pkg.sql_adjust(delta),answer)", false, 1),
     ] {
         let bytes = source.as_bytes();
         let syntax = parse(bytes, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })

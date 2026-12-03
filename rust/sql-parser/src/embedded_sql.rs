@@ -261,7 +261,7 @@ fn pl_scalar_syntax(expression: &Node, mut accepts_function: impl FnMut(&Node, &
             }
             Kind::If | Kind::IsNull => pending.extend(call_arguments(node)),
             Kind::Function => {
-                let (name, arguments) = if node.children.len() == 2 && call_qualifiers(node).len() == 1 {
+                let (name, arguments) = if node.children.len() == 2 && matches!(call_qualifiers(node).len(), 1 | 2) {
                     (call_name(node), call_arguments(node))
                 } else {
                     node.unqualified_call()?

@@ -1821,6 +1821,37 @@ static int lookup_local_function(const NativeSqlPrepareContext &context, const O
   return ret;
 }
 
+static int resolve_function_database(NativeSqlPrepareContext &context, ObSchemaChecker &checker,
+                                     const ObString &spelling, ObString &name, uint64_t &database)
+{
+  int ret = OB_SUCCESS;
+  ObNameCaseMode case_mode = OB_ORIGIN_AND_INSENSITIVE;
+  OZ (context.session_.get_name_case_mode(case_mode));
+  OZ (ob_write_string(context.allocator_, spelling, name));
+  OZ (ObSQLUtils::check_and_convert_db_name(
+      CS_TYPE_UTF8MB4_GENERAL_CI, case_mode != OB_LOWERCASE_AND_INSENSITIVE, name));
+  OZ (checker.get_database_id(name, database));
+  return ret;
+}
+
+static int lookup_published_function(NativeSqlPrepareContext &context, ObSchemaChecker &checker,
+                                     uint64_t database, uint64_t package_id, const ObString &name,
+                                     const share::schema::ObPackageInfo *&package,
+                                     const share::schema::ObRoutineInfo *&routine)
+{
+  using namespace share::schema;
+  int ret = OB_SUCCESS;
+  // Standalone PL callers use a different package visibility path.
+  OV (context.package_body_ != nullptr && database != OB_SYS_DATABASE_ID, OB_NOT_SUPPORTED);
+  OZ (context.schema_guard_.get_package_info(package_id, package));
+  OV (package != nullptr && !package->has_accessible_by_clause(), OB_NOT_SUPPORTED);
+  ObSEArray<const ObIRoutineInfo *, 2> candidates;
+  OZ (checker.get_package_routine_infos(package_id, database, name, ROUTINE_FUNCTION_TYPE, candidates));
+  OV (candidates.count() == 1 && candidates.at(0) != nullptr, OB_NOT_SUPPORTED);
+  OX (routine = static_cast<const ObRoutineInfo *>(candidates.at(0)));
+  return ret;
+}
+
 static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &checker,
                                     ObIArray<ObQualifiedName> &names, const ObIArray<ObRawExpr *> &bound,
                                     ObRawExpr *&expression)
@@ -1829,17 +1860,18 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
   int ret = OB_SUCCESS;
   auto &name = names.at(bound.count());
   const auto parts = name.access_idents_.count();
-  OV ((parts == 1 || parts == 2) && name.access_idents_.at(parts - 1).is_pl_udf(), OB_NOT_SUPPORTED);
+  OV (parts >= 1 && parts <= 3 && name.access_idents_.at(parts - 1).is_pl_udf(), OB_NOT_SUPPORTED);
   if (OB_SUCC(ret)) {
     auto &udf = name.access_idents_.at(parts - 1).udf_info_;
     const auto &caller_db = context.ast_.get_db_name();
     uint64_t database = OB_INVALID_ID;
     ObString function_db;
-    const ObRoutineInfo *standalone = nullptr;
+    const ObRoutineInfo *catalog = nullptr;
+    const ObPackageInfo *package = nullptr;
     const ObPLRoutineInfo *member = nullptr;
     const auto *scope = context.package_body_;
-    const bool own_package = scope != nullptr && (parts == 1
-        || ObCharset::case_insensitive_equal(name.access_idents_.at(0).access_name_, scope->get_package_name()));
+    const bool own_package = scope != nullptr && (parts == 1 || (parts == 2
+        && ObCharset::case_insensitive_equal(name.access_idents_.at(0).access_name_, scope->get_package_name())));
     if (own_package) {
       OZ (lookup_local_function(context, udf.udf_name_, member));
       OV (member != nullptr || (parts == 1 && !package_has_name(context, udf.udf_name_)), OB_NOT_SUPPORTED);
@@ -1847,8 +1879,7 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
     if (OB_SUCC(ret) && member == nullptr) {
       OZ (checker.get_database_id(caller_db.empty() ? context.session_.get_database_name() : caller_db, database));
     }
-    if (OB_SUCC(ret) && member == nullptr && parts == 2) {
-      // PL checks the caller's package namespaces before treating a qualifier as a database.
+    if (OB_SUCC(ret) && parts == 3) {
       const auto &qualifier = name.access_idents_.at(0).access_name_;
       OV (!package_has_name(context, qualifier), OB_NOT_SUPPORTED);
       bool package_exists = false;
@@ -1858,19 +1889,36 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
             OB_SYS_DATABASE_ID, qualifier, share::schema::PACKAGE_TYPE, package_exists));
       }
       OV (!package_exists, OB_NOT_SUPPORTED);
-      ObNameCaseMode case_mode = OB_ORIGIN_AND_INSENSITIVE;
-      OZ (context.session_.get_name_case_mode(case_mode));
-      OZ (ob_write_string(context.allocator_, qualifier, function_db));
-      OZ (ObSQLUtils::check_and_convert_db_name(
-          CS_TYPE_UTF8MB4_GENERAL_CI, case_mode != OB_LOWERCASE_AND_INSENSITIVE, function_db));
-      OZ (checker.get_database_id(function_db, database));
+      OZ (resolve_function_database(context, checker, qualifier, function_db, database));
     }
-    if (OB_SUCC(ret) && member == nullptr) {
-      OZ (checker.get_standalone_function_info(database, udf.udf_name_, standalone));
+    if (OB_SUCC(ret) && member == nullptr && parts > 1) {
+      // PL checks the caller's package namespaces before treating a qualifier as a database.
+      const auto &qualifier = name.access_idents_.at(parts - 2).access_name_;
+      OV (parts == 3 || !package_has_name(context, qualifier), OB_NOT_SUPPORTED);
+      if (OB_SUCC(ret)) {
+        uint64_t package_id = OB_INVALID_ID;
+        const int package_status = checker.get_package_id(database, qualifier, package_id);
+        if (package_status == OB_SUCCESS) {
+          OZ (lookup_published_function(context, checker, database, package_id, udf.udf_name_, package, catalog));
+        } else if (parts == 2 && package_status == OB_ERR_PACKAGE_DOSE_NOT_EXIST) {
+          bool system_package = false;
+          if (database != OB_SYS_DATABASE_ID) {
+            OZ (context.schema_guard_.check_package_exist(
+                OB_SYS_DATABASE_ID, qualifier, share::schema::PACKAGE_TYPE, system_package));
+          }
+          OV (!system_package, OB_NOT_SUPPORTED);
+          OZ (resolve_function_database(context, checker, qualifier, function_db, database));
+        } else {
+          ret = package_status;
+        }
+      }
     }
-    const ObIRoutineInfo *routine = member != nullptr ? static_cast<const ObIRoutineInfo *>(member) : standalone;
+    if (OB_SUCC(ret) && member == nullptr && catalog == nullptr) {
+      OZ (checker.get_standalone_function_info(database, udf.udf_name_, catalog));
+    }
+    const ObIRoutineInfo *routine = member != nullptr ? static_cast<const ObIRoutineInfo *>(member) : catalog;
     OV (OB_NOT_NULL(routine) && !routine->has_accessible_by_clause()
-        && (standalone == nullptr || !standalone->is_aggregate())
+        && (catalog == nullptr || !catalog->is_aggregate())
         && udf.param_names_.empty() && udf.udf_param_num_ == routine->get_param_count(), OB_NOT_SUPPORTED);
     const auto supports_type = [](const ObIRoutineParam *param) {
       if (param == nullptr) {
@@ -1907,17 +1955,24 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
       OZ (ObRawExprUtils::resolve_udf_common_info(function_db, scope->get_package_name(), member->get_routine_id(),
           member->get_package_id(), member->get_subprogram_path(), OB_INVALID_VERSION, scope->get_package_version(),
           member->is_deterministic(), true, false, OB_INVALID_ID, udf));
+    } else if (OB_SUCC(ret) && package != nullptr) {
+      OZ (ObRawExprUtils::resolve_udf_common_info(function_db, package->get_package_name(), catalog->get_subprogram_id(),
+          package->get_package_id(), ObSEArray<int64_t, 1>{}, OB_INVALID_VERSION, package->get_schema_version(),
+          catalog->is_deterministic(), false, false, catalog->get_type_id(), udf));
     } else if (OB_SUCC(ret)) {
-      OZ (ObRawExprUtils::resolve_udf_common_info(function_db, udf.udf_package_, standalone->get_routine_id(),
-          OB_INVALID_ID, ObSEArray<int64_t, 1>{}, standalone->get_schema_version(), OB_INVALID_VERSION,
-          standalone->is_deterministic(), false, false, standalone->get_type_id(), udf));
+      OZ (ObRawExprUtils::resolve_udf_common_info(function_db, udf.udf_package_, catalog->get_routine_id(),
+          OB_INVALID_ID, ObSEArray<int64_t, 1>{}, catalog->get_schema_version(), OB_INVALID_VERSION,
+          catalog->is_deterministic(), false, false, catalog->get_type_id(), udf));
     }
     OZ (ObRawExprUtils::resolve_udf_param_types(routine, context.schema_guard_, context.session_,
         context.allocator_, *sql_proxy, udf, enum_set));
     OZ (ObRawExprUtils::resolve_udf_param_exprs(params, routine, udf, enum_set));
-    if (OB_SUCC(ret) && standalone != nullptr) {
+    if (OB_SUCC(ret) && package != nullptr) {
       OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
-          ObSchemaObjVersion(standalone->get_routine_id(), standalone->get_schema_version(), DEPENDENCY_FUNCTION)));
+          ObSchemaObjVersion(package->get_package_id(), package->get_schema_version(), DEPENDENCY_PACKAGE)));
+    } else if (OB_SUCC(ret) && catalog != nullptr) {
+      OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
+          ObSchemaObjVersion(catalog->get_routine_id(), catalog->get_schema_version(), DEPENDENCY_FUNCTION)));
     }
   }
   return ret;

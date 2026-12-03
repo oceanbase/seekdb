@@ -4340,7 +4340,7 @@ impl<'a> Binder<'a> {
         if !expression.is_query() {
             let references = sql_parser::embedded_sql_references(expression.expression());
             for reference in references.into_iter().filter(|reference| reference.kind == sql_parser::SqlReferenceKind::Function) {
-                if let [qualifier] = sql_parser::expression::call_qualifiers(reference.node) {
+                if let Some(qualifier) = sql_parser::expression::call_qualifiers(reference.node).first() {
                     let name = qualifier.as_text();
                     if self.lookup(name).is_some()
                         || self.labels[self.visible_label_start..].iter().any(|label| label.name.eq_ignore_ascii_case(name))
