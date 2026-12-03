@@ -78,7 +78,6 @@ private:
   virtual int cleanup_impl() override;
   int set_schema_available();
   int rollback_schema();
-  int check_update_autoinc_end(bool &is_end);
   int check_health();
 private:
   static const int64_t OB_MODIFY_AUTOINC_TASK_VERSION = 1L; 

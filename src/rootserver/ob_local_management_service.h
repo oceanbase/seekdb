@@ -50,8 +50,6 @@ namespace common
 class ObPacket;
 class ObConfigManager;
 class ObMySQLProxy;
-class ObRequestTZInfoResult;
-class ObRequestTZInfoArg;
 class ObString;
 class ObTabletID;
 }
@@ -129,15 +127,11 @@ public:
   virtual int stop();
   virtual void wait();
   virtual bool is_ddl_allowed() const { return local_services_ready_; }
-  bool in_debug() const { return debug_; }
-  void set_debug() { debug_ = true; }
   int reload_config();
   virtual bool check_config(const char *name, const char *value, const char *&err_info);
   // misc get functions
   share::schema::ObMultiVersionSchemaService &get_schema_service() { return *schema_service_; }
   common::ObMySQLProxy &get_sql_proxy() { return sql_proxy_; }
-  int64_t get_core_meta_table_version() { return core_meta_table_version_; }
-  ObRootMinorFreeze &get_root_minor_freeze() { return root_minor_freeze_; }
   void set_local_command_service(query::ObILocalCommandService &service)
   {
     local_command_service_ = &service;
@@ -164,14 +158,11 @@ public:
 
   int merge_finish(const obcall::ObMergeFinishArg &arg);
 
-  int apply_ds_action(const obcall::ObDebugSyncActionArg &arg);
   // ddl related
   int modify_system_variable(const obcall::ObModifySysVarArg &arg);
   int create_database(const obcall::ObCreateDatabaseArg &arg, obcall::UInt64 &db_id);
-  int parallel_create_table(const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res);
-  int create_table(const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res);
+  int create_table(const obcall::ObCreateTableArg &arg, obcall::ObCreateTableRes &res) override;
   int alter_database(const obcall::ObAlterDatabaseArg &arg);
-  int set_comment(const obcall::ObSetCommentArg &arg, obcall::ObParallelDDLRes &res);
   int alter_table(const obcall::ObAlterTableArg &arg, obcall::ObAlterTableRes &res);
   int start_redef_table(const obcall::ObStartRedefTableArg &arg, obcall::ObStartRedefTableRes &res);
   int copy_table_dependents(const obcall::ObCopyTableDependentsArg &arg);
@@ -185,15 +176,12 @@ public:
   int fork_table(const obcall::ObForkTableArg &arg, obcall::ObDDLRes &res);
   int fork_database(const obcall::ObForkDatabaseArg &arg, obcall::ObDDLRes &res);
   int truncate_table(const obcall::ObTruncateTableArg &arg, obcall::ObDDLRes &res);
-  int truncate_table_v2(const obcall::ObTruncateTableArg &arg, obcall::ObDDLRes &res);
   int exchange_partition(const obcall::ObExchangePartitionArg &arg, obcall::ObAlterTableRes &res);
   int create_aux_index(
       const obcall::ObCreateAuxIndexArg &arg,
       obcall::ObCreateAuxIndexRes &result);
   int create_index(const obcall::ObCreateIndexArg &arg, obcall::ObAlterTableRes &res);
-  int parallel_create_index(const obcall::ObCreateIndexArg &arg, obcall::ObAlterTableRes &res);
   int drop_table(const obcall::ObDropTableArg &arg, obcall::ObDDLRes &res);
-  int parallel_drop_table(const obcall::ObDropTableArg &arg, obcall::ObDropTableRes &res);
   int drop_database(const obcall::ObDropDatabaseArg &arg, obcall::ObDropDatabaseRes &drop_database_res);
   int drop_index(const obcall::ObDropIndexArg &arg, obcall::ObDropIndexRes &res);
   int drop_lob(const obcall::ObDropLobArg &arg);
@@ -203,7 +191,6 @@ public:
 
   int purge_index(const obcall::ObPurgeIndexArg &arg);
   int create_table_like(const obcall::ObCreateTableLikeArg &arg);
-  int parallel_create_table_like(const obcall::ObCreateTableLikeArg &arg, obcall::ObCreateTableRes &res);
   int root_minor_freeze(const obcall::ObMinorFreezeArg &arg) override;
   int tablet_major_freeze(const common::ObTabletID &tablet_id) override;
   int major_freeze() override;
@@ -211,7 +198,6 @@ public:
   int resume_merge() override;
   int clear_merge_error() override;
   int update_index_status(const obcall::ObUpdateIndexStatusArg &arg);
-  int parallel_update_index_status(const obcall::ObUpdateIndexStatusArg &arg, obcall::ObParallelDDLRes &res);
   int purge_table(const obcall::ObPurgeTableArg &arg);
   int restore_table_from_recyclebin(const obcall::ObRecyclebinRestoreTableArg &arg);
   int purge_database(const obcall::ObPurgeDatabaseArg &arg);
@@ -249,10 +235,6 @@ public:
   int alter_outline(const obcall::ObAlterOutlineArg &arg);
   int drop_outline(const obcall::ObDropOutlineArg &arg);
   //----End of functions for managing outlines----
-
-  //----Functions for managing schema revise----
-  int schema_revise(const obcall::ObSchemaReviseArg &arg);
-  //----End of functions for managing schema revise----
 
   //----Functions for managing routines----
   int create_routine(const obcall::ObCreateRoutineArg &arg);
@@ -307,35 +289,25 @@ public:
       const share::schema::ObTableSchema &inc_table_schema,
       const common::ObString &partition_name,
       share::schema::ObPartitionLevel exchange_part_level) override;
-  int request_time_zone_info(const common::ObRequestTZInfoArg &arg, common::ObRequestTZInfoResult &result);
   // async tasks and callbacks
   int submit_ddl_local_build_task(share::ObAsyncTask &task);
   int check_weak_read_version_refresh_interval(int64_t refresh_interval, bool &valid);
   // may modify arg before taking effect
   int set_config_pre_hook(obcall::ObAdminSetConfigArg &arg);
 
-  int schedule_temporary_offline_timer_task();
-  // @see ObRefreshServerTask
-  int schedule_refresh_server_timer_task(const int64_t delay);
-  int schedule_primary_cluster_inspection_task();
   int schedule_recyclebin_task(int64_t delay);
   //update statistic cache
   int update_stat_cache(const obcall::ObUpdateStatCacheArg &arg);
 
   int schedule_load_ddl_task();
-  // ob_admin command, must be called in ddl thread
-  int force_create_sys_table(const obcall::ObForceCreateSysTableArg &arg);
   ObDDLService &get_ddl_service() { return ddl_service_; }
   ObMaxIdCacheMgr &get_max_id_cache_mgr() { return max_id_cache_mgr_; }
   int purge_recyclebin_objects(int64_t purge_each_time);
-  int flush_opt_stat_monitoring_info(const obcall::ObFlushOptStatArg &arg);
   int recompile_all_views_batch(const obcall::ObRecompileAllViewsBatchArg &arg);
 private:
-  int check_parallel_ddl_conflict(
+  int check_based_schema_objects(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const obcall::ObDDLArg &arg);
-  // create system table in mysql backend for debugging mode.
-  int init_debug_database();
   int start_local_services_();
   int refresh_schema(const bool fast_recover);
   int init_sequence_id();
@@ -343,10 +315,6 @@ private:
   int stop_timer_tasks();
   int init_sys_admin_ctx(ObSystemAdminCtx &ctx);
   int clear_special_cluster_schema_status();
-  int check_database_config(bool &db_config_ok,
-                            share::schema::ObSchemaGetterGuard &schema_guard);
-  int query_ddl_table_after_major_freeze(int &row_cnt, int64_t &schema_version_cursor,
-                                         ObArray<uint64_t> &batch_ids);
   bool continue_check(const int ret);
 
   int table_allow_ddl_operation(const obcall::ObAlterTableArg &arg);
@@ -360,19 +328,17 @@ private:
   int set_config_after_bootstrap_();
 
 
-  int parallel_ddl_pre_check_();
   int check_freeze_trigger_percentage_(obcall::ObAdminSetConfigItem &item);
   int check_write_throttle_trigger_percentage(obcall::ObAdminSetConfigItem &item);
   int check_data_disk_write_limit_(obcall::ObAdminSetConfigItem &item);
   int check_data_disk_usage_limit_(obcall::ObAdminSetConfigItem &item);
   int start_ddl_service_();
+  int retire_obsolete_io_tables_();
 private:
   bool inited_;
   bool need_bootstrap_;
   bool service_started_;
   bool local_services_ready_;
-  // use mysql server backend for debug.
-  bool debug_;
 
   common::ObAddr self_addr_;
   common::ObConfigManager *config_mgr_;
@@ -409,7 +375,6 @@ private:
   ObLatch set_config_lock_;
 
   ObSnapshotInfoManager snapshot_manager_;
-  int64_t core_meta_table_version_;
   int64_t baseline_schema_version_;
 
   // max id cache for object_id and tablet_id

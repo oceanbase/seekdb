@@ -16,10 +16,10 @@
 
 #define USING_LOG_PREFIX RS
 #include "ob_table_redefinition_task.h"
+#include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
-#include "rootserver/ob_local_ddl_serial_call.h"
+#include "share/ob_local_ddl_serial_call.h"
 #include "share/ob_ddl_error_message_table_operator.h"
-#include "share/ob_ddl_sim_point.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_local_management_service.h"
 
@@ -31,9 +31,9 @@ using namespace oceanbase::rootserver;
 
 ObTableRedefinitionTask::ObTableRedefinitionTask()
   : ObDDLRedefinitionTask(ObDDLType::DDL_TABLE_REDEFINITION),
-    has_rebuild_index_(false), has_rebuild_constraint_(false), has_rebuild_foreign_key_(false), 
+    has_rebuild_index_(false), has_rebuild_constraint_(false), has_rebuild_foreign_key_(false),
     allocator_(lib::ObLabel("RedefTask")),
-    is_copy_indexes_(true), is_copy_triggers_(true), is_copy_constraints_(true), is_copy_foreign_keys_(true), 
+    is_copy_indexes_(true), is_copy_triggers_(true), is_copy_constraints_(true), is_copy_foreign_keys_(true),
     is_ignore_errors_(false), is_do_finish_(false), use_heap_table_ddl_plan_(false),
     is_ddl_retryable_(true), has_rebuild_domain_indexes_(false)
 {
@@ -62,9 +62,9 @@ int ObTableRedefinitionTask::init(const ObTableSchema* src_table_schema,
   } else if (OB_ISNULL(src_table_schema) || OB_ISNULL(dst_table_schema)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_UNLIKELY( !src_table_schema->is_valid()
-                        || !dst_table_schema->is_valid() 
+                        || !dst_table_schema->is_valid()
                         || task_id <= 0  || snapshot_version < 0 || data_format_version <= 0
-                        || task_status < ObDDLTaskStatus::PREPARE || task_status > ObDDLTaskStatus::SUCCESS 
+                        || task_status < ObDDLTaskStatus::PREPARE || task_status > ObDDLTaskStatus::SUCCESS
                         || (snapshot_version > 0 && task_status < ObDDLTaskStatus::WAIT_TRANS_END))) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(deep_copy_table_arg(allocator_, alter_table_arg, alter_table_arg_))) {
@@ -80,7 +80,7 @@ int ObTableRedefinitionTask::init(const ObTableSchema* src_table_schema,
 
     task_status_ = static_cast<ObDDLTaskStatus>(task_status);
     snapshot_version_ = snapshot_version;
-    
+
     task_version_ = OB_TABLE_REDEFINITION_TASK_VERSION;
     parent_task_id_ = parent_task_id;
     task_id_ = task_id;
@@ -88,9 +88,9 @@ int ObTableRedefinitionTask::init(const ObTableSchema* src_table_schema,
     data_format_version_ = data_format_version;
     start_time_ = ObTimeUtility::current_time();
     dst_schema_version_ = dst_table_schema->get_schema_version();
-    
+
     alter_table_arg_.alter_table_schema_.set_schema_version(schema_version_);
-    
+
     if (OB_FAIL(init_ddl_task_monitor_info(target_object_id_))) {
     } else if (OB_FAIL(check_ddl_can_retry(ddl_need_retry_at_executor, dst_table_schema))) {
     } else {
@@ -105,8 +105,8 @@ int ObTableRedefinitionTask::init(const ObTableSchema* src_table_schema,
 int ObTableRedefinitionTask::init(const ObDDLTaskRecord &task_record)
 {
   int ret = OB_SUCCESS;
-  
-  
+
+
   int64_t src_schema_version = 0;
   int64_t dst_schema_version = 0;
   const uint64_t data_table_id = task_record.object_id_;
@@ -121,7 +121,7 @@ int ObTableRedefinitionTask::init(const ObDDLTaskRecord &task_record)
   } else if (OB_FAIL(set_ddl_stmt_str(task_record.ddl_stmt_str_))) {
   } else if (FALSE_IT(src_schema_version = alter_table_arg_.alter_table_schema_.get_schema_version())) {
   } else if (FALSE_IT(dst_schema_version = task_record.schema_version_)) {
-  } else if (OB_UNLIKELY(src_schema_version <= 0 
+  } else if (OB_UNLIKELY(src_schema_version <= 0
                       || dst_schema_version <= 0)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(src_schema_version != dst_schema_version)) {
@@ -135,10 +135,10 @@ int ObTableRedefinitionTask::init(const ObDDLTaskRecord &task_record)
     task_status_ = static_cast<ObDDLTaskStatus>(task_record.task_status_);
     snapshot_version_ = task_record.snapshot_version_;
     execution_id_ = task_record.execution_id_;
-    
+
     ret_code_ = task_record.ret_code_;
     start_time_ = ObTimeUtility::current_time();
-    
+
     dst_schema_version_ = dst_schema_version;
     if (OB_FAIL(init_ddl_task_monitor_info(target_object_id_))) {
     } else {
@@ -162,7 +162,6 @@ int ObTableRedefinitionTask::update_complete_sstable_job_status(const common::Ob
   UNUSED(addition_info);
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, UPDATE_COMPLETE_SSTABLE_FAILED))) {
   } else if (ObDDLTaskStatus::CHECK_TABLE_EMPTY == task_status_) {
     check_table_empty_job_ret_code_ = ret_code;
   } else {
@@ -201,7 +200,6 @@ int ObTableRedefinitionTask::send_build_replica_request_by_sql()
   int64_t new_execution_id = 0;
   if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_SEND_LOCAL_BUILD_REQUEST_FAILED))) {
   } else if (OB_FAIL(check_modify_autoinc(modify_autoinc))) {
   } else if (OB_FAIL(ObDDLTask::push_task_execution_id(task_id_, task_type_, is_ddl_retryable_, new_execution_id))) {
   } else {
@@ -288,7 +286,6 @@ int ObTableRedefinitionTask::check_use_heap_table_ddl_plan(const ObTableSchema *
   use_heap_table_ddl_plan_ = false;
   if (OB_ISNULL(target_table_schema)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, TABLE_REDEF_TASK_CHECK_USE_HEAP_PLAN_FAILED))) {
   } else if (target_table_schema->is_table_with_hidden_pk_column() &&
              (DDL_ALTER_PARTITION_BY == task_type_ || DDL_DROP_PRIMARY_KEY == task_type_)) {
     use_heap_table_ddl_plan_ = true;
@@ -335,10 +332,6 @@ int ObTableRedefinitionTask::table_redefinition(const ObDDLTaskStatus next_task_
   if (is_local_build_end) {
     ret = OB_SUCC(ret) ? complete_sstable_job_ret_code_ : ret;
     bool need_verify_checksum = true;
-#ifdef ERRSIM
-    // when the major compaction is delayed, skip verify column checksum
-    need_verify_checksum = 0 == ::oceanbase::common::errsim_config().errsim_ddl_major_delay_time.load();
-#endif
     if (OB_SUCC(ret) && need_verify_checksum) {
       if (OB_FAIL(replica_end_check(ret))) {
       }
@@ -367,7 +360,6 @@ int ObTableRedefinitionTask::copy_table_indexes()
     ret = OB_ERR_SYS;
   } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_COPY_INDEX_FAILED))) {
   } else {
     const int64_t MAX_ACTIVE_TASK_CNT = 1;
     int64_t active_task_cnt = 0;
@@ -405,7 +397,7 @@ int ObTableRedefinitionTask::copy_table_indexes()
           } else if (OB_FAIL(get_orig_all_index_tablet_count(orig_schema_guard, all_tablet_count))) {
           } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout(all_tablet_count, ddl_rpc_timeout))) {
             ret = OB_INVALID_ARGUMENT;
-          } else if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                execute_ddl_task(alter_table_arg_, index_ids); }))) {
+          } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                execute_ddl_task(alter_table_arg_, index_ids); }))) {
           }
         }
       }
@@ -419,7 +411,7 @@ int ObTableRedefinitionTask::copy_table_indexes()
           ret = OB_ERR_UNEXPECTED;
         }
         for (int64_t i = 0; OB_SUCC(ret) && i < index_ids.count(); ++i) {
-          const uint64_t index_id = index_ids.at(i);	
+          const uint64_t index_id = index_ids.at(i);
           const ObTableSchema *index_schema = nullptr;
           ObDDLTaskRecord task_record;
           bool need_rebuild_index = true;
@@ -507,7 +499,6 @@ int ObTableRedefinitionTask::copy_table_constraints()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_COPY_CONSTRAINT_FAILED))) {
   } else {
     if (has_rebuild_constraint_) {
       // do nothing
@@ -530,7 +521,7 @@ int ObTableRedefinitionTask::copy_table_constraints()
         if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(
                 *GCTX.schema_service_, target_object_id_, ddl_rpc_timeout))) {
           ret = OB_INVALID_ARGUMENT;
-        } else if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->              execute_ddl_task(alter_table_arg_, constraint_ids); }))) {
+        } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->              execute_ddl_task(alter_table_arg_, constraint_ids); }))) {
         }
       } else {
         LOG_INFO("constraint has already been built");
@@ -566,7 +557,6 @@ int ObTableRedefinitionTask::copy_table_foreign_keys()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_COPY_FOREIGN_KEY_FAILED))) {
   } else {
     if (has_rebuild_foreign_key_) {
       // do nothing
@@ -593,7 +583,7 @@ int ObTableRedefinitionTask::copy_table_foreign_keys()
           if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(
                   *GCTX.schema_service_, target_object_id_, ddl_rpc_timeout))) {
             ret = OB_INVALID_ARGUMENT;
-          } else if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                execute_ddl_task(alter_table_arg_, fk_ids); }))) {
+          } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                execute_ddl_task(alter_table_arg_, fk_ids); }))) {
           }
         }
         DEBUG_SYNC(TABLE_REDEFINITION_COPY_TABLE_FOREIGN_KEYS);
@@ -615,11 +605,8 @@ int ObTableRedefinitionTask::copy_table_foreign_keys()
 int ObTableRedefinitionTask::copy_table_dependent_objects(const ObDDLTaskStatus next_task_status)
 {
   int ret = OB_SUCCESS;
-  int64_t finished_task_cnt = 0;
-  bool state_finish = false;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_COPY_DEPENDENT_OBJECTS_FAILED))) {
   } else if (!dependent_task_result_map_.created() && OB_FAIL(dependent_task_result_map_.create(MAX_DEPEND_OBJECT_COUNT, lib::ObLabel("DepTasMap")))) {
   } else {
     if (get_is_copy_indexes() && OB_FAIL(copy_table_indexes())) {
@@ -629,71 +616,12 @@ int ObTableRedefinitionTask::copy_table_dependent_objects(const ObDDLTaskStatus 
       // copy triggers(at current, not supported, skip it)
     }
   }
-
-  if (OB_FAIL(ret)) {
-    state_finish = true;
-  } else {
-    // wait copy dependent objects to be finished
-    ObAddr unused_addr;
-    TCRLockGuard guard(lock_);
-    for (common::hash::ObHashMap<uint64_t, DependTaskStatus>::const_iterator iter = dependent_task_result_map_.begin();
-        OB_SUCC(ret) && iter != dependent_task_result_map_.end(); ++iter) {
-      const uint64_t task_key = iter->first;
-      const int64_t target_object_id = -1;
-      const int64_t child_task_id = iter->second.task_id_;
-      if (iter->second.ret_code_ == INT64_MAX) {
-        // maybe ddl already finish when switching rs
-        HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-          int64_t unused_user_msg_len = 0;
-          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id, target_object_id,
-                  unused_addr, false /* is_ddl_retry_task */, *GCTX.sql_proxy_, error_message, unused_user_msg_len))) {
-            if (OB_ENTRY_NOT_EXIST == ret) {
-              ret = OB_SUCCESS;
-              LOG_INFO("ddl task not finish", K(task_key), K(child_task_id), K(target_object_id));
-            } else {
-            }
-          } else {
-            finished_task_cnt++;
-            if (error_message.ret_code_ != OB_SUCCESS) {
-              ret = error_message.ret_code_;
-              if (get_is_ignore_errors()) {
-                ret = OB_SUCCESS;
-              }
-            }
-          }
-        }
-      } else {
-        finished_task_cnt++;
-        if (iter->second.ret_code_ != OB_SUCCESS) {
-          ret = iter->second.ret_code_;
-          if (get_is_ignore_errors()) {
-            ret = OB_SUCCESS;
-          }
-        }
-      }
-    }
-    if (finished_task_cnt == dependent_task_result_map_.size() || OB_FAIL(ret)) {
-      // 1. all child tasks finish.
-      // 2. the parent task exits if any child task fails.
-      state_finish = true;
-    }
-  }
-  if (state_finish) {
-    if (OB_FAIL(switch_status(next_task_status, true, ret))) {
-    }
-  }
-  return ret;
+  return finish_dependent_object_copy(next_task_status, ret, is_ignore_errors_);
 }
 
 int ObTableRedefinitionTask::take_effect(const ObDDLTaskStatus next_task_status)
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  MANAGEMENT_EVENT_ADD("ddl_task", "before_table_redefinition_task_effect",
-                   "object_id", object_id_,
-                   "target_object_id", target_object_id_);
-  DEBUG_SYNC(BEFORE_TABLE_REDEFINITION_TASK_EFFECT);
-#endif
   ObSArray<uint64_t> objs;
   int64_t ddl_rpc_timeout = 0;
   alter_table_arg_.ddl_task_type_ = share::MAKE_DDL_TAKE_EFFECT_TASK;
@@ -708,7 +636,6 @@ int ObTableRedefinitionTask::take_effect(const ObDDLTaskStatus next_task_status)
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_TAKE_EFFECT_FAILED))) {
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
   } else if (OB_FAIL(schema_guard.get_table_schema( target_object_id_, table_schema))) {
   } else if (OB_ISNULL(table_schema)) {
@@ -737,7 +664,7 @@ int ObTableRedefinitionTask::take_effect(const ObDDLTaskStatus next_task_status)
     }
   } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(
                  *GCTX.schema_service_, target_object_id_, ddl_rpc_timeout))) {
-  } else if (OB_FAIL(rootserver::local_ddl_serial_call([&] {
+  } else if (OB_FAIL(share::local_ddl_serial_call([&] {
                return ::oceanbase::share::server_service<
                    ::oceanbase::rootserver::ObLocalManagementService>()->execute_ddl_task(
                        alter_table_arg_, objs);
@@ -756,7 +683,7 @@ int ObTableRedefinitionTask::take_effect(const ObDDLTaskStatus next_task_status)
     }
   }
   char object_id_buffer[256];
-  snprintf(object_id_buffer, sizeof(object_id_buffer), "object_id:%ld, target_object_id:%ld", 
+  snprintf(object_id_buffer, sizeof(object_id_buffer), "object_id:%" PRIu64 ", target_object_id:%" PRIu64,
             object_id_, target_object_id_);
   MANAGEMENT_EVENT_ADD("ddl scheduler", "table redefinition task take effect",
     "ret", ret,
@@ -790,18 +717,7 @@ int ObTableRedefinitionTask::check_take_effect_succ(bool &has_took_effect_succ)
 
 int ObTableRedefinitionTask::repending(const share::ObDDLTaskStatus next_task_status)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, TABLE_REDEF_TASK_REPENDING_FAILED))) {
-  } else if (OB_FAIL(switch_status(next_task_status, true, ret))) {
-  }
-  return ret;
-}
-
-bool ObTableRedefinitionTask::check_task_status_is_pending(const share::ObDDLTaskStatus task_status)
-{
-  return task_status == ObDDLTaskStatus::REPENDING;
+  return switch_status_if_inited(next_task_status);
 }
 
 bool ObTableRedefinitionTask::is_ddl_task_can_be_cancelled() const
@@ -919,10 +835,7 @@ int ObTableRedefinitionTask::serialize_params_to_message(char *buf, const int64_
   int8_t copy_foreign_keys = static_cast<int8_t>(is_copy_foreign_keys_);
   int8_t ignore_errors = static_cast<int8_t>(is_ignore_errors_);
   int8_t do_finish = static_cast<int8_t>(is_do_finish_);
-  if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::serialize_params_to_message(buf, buf_len, pos))) {
-  } else if (OB_FAIL(alter_table_arg_.serialize(buf, buf_len, pos))) {
+  if (OB_FAIL(serialize_alter_table_params(alter_table_arg_, buf, buf_len, pos))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_indexes))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_triggers))) {
   } else if (OB_FAIL(serialization::encode_i8(buf, buf_len, pos, copy_constraints))) {
@@ -948,12 +861,7 @@ int ObTableRedefinitionTask::deserialize_params_from_message(const char *buf, co
   int8_t copy_foreign_keys = 0;
   int8_t ignore_errors = 0;
   int8_t do_finish = 0;
-  obcall::ObAlterTableArg tmp_arg;
-  if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
-  } else if (OB_FAIL(tmp_arg.deserialize(buf, data_len, pos))) {
-  } else if (OB_FAIL(deep_copy_table_arg(allocator_, tmp_arg, alter_table_arg_))) {
+  if (OB_FAIL(deserialize_alter_table_params(allocator_, alter_table_arg_, buf, data_len, pos))) {
   } else if (pos < data_len) {
     if (OB_FAIL(serialization::decode_i8(buf, data_len, pos, &copy_indexes))) {
     } else if (OB_FAIL(serialization::decode_i8(buf, data_len, pos, &copy_triggers))) {
@@ -1006,7 +914,7 @@ int ObTableRedefinitionTask::collect_longops_stat(ObLongopsValue &value)
   int ret = OB_SUCCESS;
   int64_t pos = 0;
   const ObDDLTaskStatus status = static_cast<ObDDLTaskStatus>(task_status_);
-  databuff_printf(stat_info_.message_, MAX_LONG_OPS_MESSAGE_LENGTH, pos, "TASK_ID: %ld, ", task_id_);
+  databuff_printf(stat_info_.message_, MAX_LONG_OPS_MESSAGE_LENGTH, pos, "TASK_ID: %" PRId64 ", ", task_id_);
   switch (status) {
     case ObDDLTaskStatus::PREPARE: {
       if (OB_FAIL(databuff_printf(stat_info_.message_,
@@ -1021,14 +929,14 @@ int ObTableRedefinitionTask::collect_longops_stat(ObLongopsValue &value)
         if (OB_FAIL(databuff_printf(stat_info_.message_,
                                     MAX_LONG_OPS_MESSAGE_LENGTH,
                                     pos,
-                                    "STATUS: ACQUIRE SNAPSHOT, SNAPSHOT_VERSION: %ld",
+                                    "STATUS: ACQUIRE SNAPSHOT, SNAPSHOT_VERSION: %" PRId64 "",
                                     snapshot_version_))) {
         }
       } else {
         if (OB_FAIL(databuff_printf(stat_info_.message_,
                                     MAX_LONG_OPS_MESSAGE_LENGTH,
                                     pos,
-                                    "STATUS: WAIT TRANS END, PENDING_TX_ID: %ld",
+                                    "STATUS: WAIT TRANS END, PENDING_TX_ID: %" PRId64 "",
                                     wait_trans_ctx_.get_pending_tx_id().get_id()))) {
         }
       }
@@ -1124,7 +1032,6 @@ int ObTableRedefinitionTask::collect_longops_stat(ObLongopsValue &value)
   }
 
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_COLLECT_LONGOPS_STAT_FAILED))) {
   } else if (OB_FAIL(copy_longops_stat(value))) {
   }
   return ret;

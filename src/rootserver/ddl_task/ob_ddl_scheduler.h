@@ -74,8 +74,6 @@ public:
   int modify_task(const ObDDLTaskKey &task_key, F &&op);
   template<typename F>
   int modify_task(const ObDDLTaskID &task_id, F &&op);
-  template<typename F>
-  int get_task(const ObDDLTaskKey &task_key, F &&op);
   int update_task_copy_deps_setting(const ObDDLTaskID &task_id,
                                     const bool is_copy_constraints,
                                     const bool is_copy_indexes,
@@ -88,6 +86,9 @@ public:
   int64_t get_task_cnt() const { return task_list_.get_size(); }
   void destroy();
 private:
+  template<typename Map, typename Key, typename F>
+  int modify_task_by_key(Map &map, const Key &key, F &op);
+
   typedef common::ObDList<ObDDLTask> TaskList;
   typedef common::hash::ObHashMap<ObDDLTaskKey, ObDDLTask *,
           common::hash::NoPthreadDefendMode> TaskKeyMap;
@@ -244,11 +245,7 @@ class ObDDLScheduler : public rootserver::ObServerThreadHelper,
                        public logservice::ObIReplaySubHandler
 {
 public:
-#ifdef ERRSIM
-    static const int64_t DDL_TASK_SCAN_PERIOD = 1000L * 1000L; // 1s
-#else
     static const int64_t DDL_TASK_SCAN_PERIOD = 60 * 1000L * 1000L; // 60s
-#endif
 public:
   ObDDLScheduler();
   virtual ~ObDDLScheduler();
@@ -256,12 +253,11 @@ public:
   int init();
   void stop();
   void destroy();
-  inline bool is_stoped() const { return is_stop_; }
 
   virtual void do_work() override;
   virtual share::SCN get_rec_scn() override { return share::SCN::max_scn(); }
   virtual int flush(SCN &rec_scn) override { return OB_SUCCESS; }
-  int replay(const void *buffer, const int64_t nbytes, const palf::LSN &lsn, const share::SCN &scn) override
+  int replay(const void *buffer, const int64_t nbytes, const wal::LSN &lsn, const share::SCN &scn) override
   {
     UNUSED(buffer);
     UNUSED(nbytes);
@@ -375,11 +371,7 @@ private:
   private:
     void runTimerTask() override;
   private:
-#ifdef ERRSIM
-    static const int64_t DDL_TASK_CHECK_PERIOD = 1000L * 1000L; // 1s
-#else
     static const int64_t DDL_TASK_CHECK_PERIOD = 30 * 1000L * 1000L; // 30s
-#endif
     ObDDLScheduler &ddl_scheduler_;
     common::ObTimer timer_;
   };
@@ -583,7 +575,7 @@ private:
       common::ObISQLClient &proxy,
       const share::schema::ObTableSchema *src_table_schema,
       const share::schema::ObTableSchema *dst_table_schema,
-      const int64_t schema_version,
+      const int64_t source_schema_version,
       const int64_t snapshot_version,
       const int64_t parent_task_id,
       const obcall::ObForkTableArg *fork_table_arg,

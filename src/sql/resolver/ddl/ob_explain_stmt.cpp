@@ -58,18 +58,3 @@ int64_t ObExplainStmt::to_string(char *buf, const int64_t buf_len) const
 
 }//end of sql
 }//end of oceanbase
-
-//void ObExplainStmt::print(FILE *fp, int32_t level, int32_t index)
-//{
-//  UNUSED(index);
-//  print_indentation(fp, level);
-//  fprintf(fp, "ObExplainStmt %d Begin\n", index);
-//  //if (verbose_) {
-//  //  print_indentation(fp, level + 1);
-//  //  fprintf(fp, "VERBOSE\n");
-//  //}
-//  print_indentation(fp, level + 1);
-//  fprintf(fp, "Explain Query ::= <%p>\n", explain_query_stmt_);
-//  print_indentation(fp, level);
-//  fprintf(fp, "ObExplainStmt %d End\n", index);
-//}

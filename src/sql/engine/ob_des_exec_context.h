@@ -32,8 +32,6 @@ public:
   int create_my_session();
   virtual int deserialize(const char* buf, const int64_t data_len, int64_t& pos);
   void cleanup_session();
-  void show_session();
-  void hide_session();
 protected:
   ObFreeSessionCtx free_session_ctx_;
   ObSqlCtx sql_ctx_;

@@ -87,7 +87,6 @@ int ObLogicResourceStatIterator::get_next_type()
 void ObResourceConstraintIterator::reset()
 {
   is_ready_ = false;
-  res_type_ = 0;
   curr_constraint_type_ = 0;
   res_.reset();
 }
@@ -104,7 +103,6 @@ int ObResourceConstraintIterator::set_ready(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(calculator.get_logic_resource_constraint_value(res_type, res_))) {
   } else {
-    res_type_ = res_type;
     is_ready_ = true;
   }
   return ret;
@@ -268,38 +266,13 @@ int ObResourceLimitCalculator::get_min_phy_resource_value(
       }
     }
     if (OB_SUCC(ret)) {
-      res = min_res;
-      ret = res.get_copy_assign_ret();
+      ret = res.assign(min_res);
     }
   }
   return ret;
 }
 
 
-
-int ObResourceLimitCalculator::get_runtime_logical_resource(ObUserResourceCalculateArg &arg)
-{
-  int ret = OB_SUCCESS;
-  arg.reset();
-  ObLogicResourceStatIterator iter;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_RUNNING;
-  } else if (OB_FAIL(iter.set_ready(*this))) {
-  } else {
-    ObResourceInfo info;
-    while(OB_SUCC(ret)) {
-      if (OB_FAIL(iter.get_next(info))) {
-        if (OB_ITER_END != ret) {
-        }
-      } else if (OB_FAIL(arg.set_type_value(iter.get_curr_type(), info.curr_utilization_))) {
-      }
-    }
-    if (OB_ITER_END == ret) {
-      ret = OB_SUCCESS;
-    }
-  }
-  return ret;
-}
 
 } // end namespace share
 } // end namespace oceanbase

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "ob_hint.h"
+#include <inttypes.h>
 #include "sql/optimizer/ob_log_plan.h"
 
 namespace oceanbase
@@ -33,14 +34,6 @@ void ObPhyPlanHint::reset()
   log_level_.reset();
   parallel_ = -1;
 }
-
-OB_SERIALIZE_MEMBER(ObPhyPlanHint,
-                    read_consistency_,
-                    query_timeout_,
-                    plan_cache_policy_,
-                    force_trace_log_,
-                    log_level_,
-                    parallel_);
 
 int ObPhyPlanHint::deep_copy(const ObPhyPlanHint &other, ObIAllocator &allocator)
 {
@@ -358,12 +351,12 @@ int ObGlobalHint::print_global_hint(PlanText &plan_text) const
     LOG_WARN("failed to print hint", K(ret), K(hint_str)); }    \
 
   #define PRINT_GLOBAL_HINT_NUM(hint_name, num)           \
-  if (OB_FAIL(BUF_PRINTF("%s%s(%ld)", outline_indent, hint_name, num))) { \
+  if (OB_FAIL(BUF_PRINTF("%s%s(%" PRId64 ")", outline_indent, hint_name, num))) { \
     LOG_WARN("failed to print hint", K(ret), K(hint_name)); }             \
 
   //TOPK
   if (OB_SUCC(ret) && (-1 < topk_precision_ || 0 < sharding_minimum_row_count_)) {
-    if (OB_FAIL(BUF_PRINTF("%sTOPK(%ld %ld)", outline_indent, topk_precision_,
+    if (OB_FAIL(BUF_PRINTF("%sTOPK(%" PRId64 " %" PRId64 ")", outline_indent, topk_precision_,
                                                 sharding_minimum_row_count_))) {
     }
   }
@@ -377,7 +370,7 @@ int ObGlobalHint::print_global_hint(PlanText &plan_text) const
   //DOP
   if (OB_SUCC(ret) && !dops_.empty()) {
     for (int64_t i = 0; OB_SUCC(ret) && i < dops_.count(); ++i) {
-      if (OB_FAIL(BUF_PRINTF("%sDOP(%lu, %lu)", outline_indent, dops_.at(i).dfo_, dops_.at(i).dop_))) {
+      if (OB_FAIL(BUF_PRINTF("%sDOP(%" PRIu64 ", %" PRIu64 ")", outline_indent, dops_.at(i).dfo_, dops_.at(i).dop_))) {
       }
     }
   }
@@ -525,30 +518,30 @@ int ObGlobalHint::print_alloc_op_hints(PlanText &plan_text) const
       }
     }
     if (OB_SUCC(ret) && !tracing_ids.empty()) {
-      if (OB_FAIL(BUF_PRINTF("%sTRACING(%lu", outline_indent, tracing_ids.at(0)))) {
+      if (OB_FAIL(BUF_PRINTF("%sTRACING(%" PRIu64 "", outline_indent, tracing_ids.at(0)))) {
       }
       for (int64_t i = 1; OB_SUCC(ret) && i < tracing_ids.count(); ++i) {
-        if (OB_FAIL(BUF_PRINTF(" %lu", tracing_ids.at(i)))) {
+        if (OB_FAIL(BUF_PRINTF(" %" PRIu64 "", tracing_ids.at(i)))) {
         } 
       }
       if (OB_SUCC(ret) && OB_FAIL(BUF_PRINTF(")"))) {
       }
     }
     if (OB_SUCC(ret) && !stat_ids.empty()) {
-      if (OB_FAIL(BUF_PRINTF("%sSTAT(%lu", outline_indent, stat_ids.at(0)))) {
+      if (OB_FAIL(BUF_PRINTF("%sSTAT(%" PRIu64 "", outline_indent, stat_ids.at(0)))) {
       }
       for (int64_t i = 1; OB_SUCC(ret) && i < stat_ids.count(); ++i) {
-        if (OB_FAIL(BUF_PRINTF(" %lu", stat_ids.at(i)))) {
+        if (OB_FAIL(BUF_PRINTF(" %" PRIu64 "", stat_ids.at(i)))) {
         } 
       }
       if (OB_SUCC(ret) && OB_FAIL(BUF_PRINTF(")"))) {
       }
     }
     if (OB_SUCC(ret) && !blocking_ids.empty()) {
-      if (OB_FAIL(BUF_PRINTF("%sBLOCKING(%lu", outline_indent, blocking_ids.at(0)))) {
+      if (OB_FAIL(BUF_PRINTF("%sBLOCKING(%" PRIu64 "", outline_indent, blocking_ids.at(0)))) {
       }
       for (int64_t i = 1; OB_SUCC(ret) && i < blocking_ids.count(); ++i) {
-        if (OB_FAIL(BUF_PRINTF(" %lu", blocking_ids.at(i)))) {
+        if (OB_FAIL(BUF_PRINTF(" %" PRIu64 "", blocking_ids.at(i)))) {
         }
       }
       if (OB_SUCC(ret) && OB_FAIL(BUF_PRINTF(")"))) {
@@ -581,7 +574,7 @@ int ObOptParamHint::print_opt_param_hint(PlanText &plan_text) const
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(BUF_PRINTF("%sOPT_PARAM(\'%s\'", outline_indent, param_name))) {
       } else if (param_vals_.at(i).is_int() &&
-                 OB_FAIL(BUF_PRINTF(" %ld)", param_vals_.at(i).get_int()))) {
+                 OB_FAIL(BUF_PRINTF(" %" PRId64 ")", param_vals_.at(i).get_int()))) {
       } else if (param_vals_.at(i).is_varchar() &&
                  OB_FAIL(BUF_PRINTF(" \'%.*s\')", param_vals_.at(i).get_varchar().length(),
                                                   param_vals_.at(i).get_varchar().ptr()))) {
@@ -934,17 +927,6 @@ int ObOptParamHint::has_opt_param(const OptParamType param_type, bool &has_hint)
   if (OB_FAIL(get_opt_param(param_type, obj))) {
   } else {
     has_hint = !obj.is_nop_value();
-  }
-  return ret;
-}
-
-int ObOptParamHint::check_and_get_bool_opt_param(const OptParamType param_type, bool &has_opt_param_v,
-                                                 bool &val) const
-{
-  int ret = OB_SUCCESS;
-  has_opt_param_v = false, val = false;
-  if (OB_FAIL(has_opt_param(param_type, has_opt_param_v))) {
-  } else if (OB_FAIL(has_enable_opt_param(param_type, val))) {
   }
   return ret;
 }
@@ -1396,11 +1378,7 @@ bool QbNameList::has_qb_name(const ObDMLStmt *stmt) const
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(stmt->get_qb_name(qb_name))) {
   } else {
-    for (int i = 0; !bret && i < qb_names_.count(); ++i) {
-      if (0 == qb_name.case_compare(qb_names_.at(i))) {
-        bret = true;
-      }
-    }
+    bret = has_qb_name(qb_name);
   }
   return bret;
 }
@@ -1416,38 +1394,24 @@ bool QbNameList::has_qb_name(const ObString& qb_name) const
   return bret;
 }
 
+template <typename T>
+static bool has_same_qb_names(const QbNameList &group, const ObIArray<T> &names)
+{
+  bool equal = group.qb_names_.count() == names.count();
+  for (int i = 0; equal && i < names.count(); ++i) {
+    equal = group.has_qb_name(names.at(i));
+  }
+  return equal;
+}
+
 bool QbNameList::is_equal(const ObIArray<ObSelectStmt*> &stmts) const
 {
-  bool bret = false;
-  if (qb_names_.count() == stmts.count()) {
-    bool all_found = true;
-    for (int i = 0; all_found && i < stmts.count(); ++i) {
-      if (!has_qb_name(stmts.at(i))) {
-        all_found = false;
-      }
-    }
-    if (all_found) {
-      bret = true;
-    }
-  }
-  return bret;
+  return has_same_qb_names(*this, stmts);
 }
 
 bool QbNameList::is_equal(const ObIArray<ObString> &qb_name_list) const
 {
-  bool bret = false;
-  if (qb_names_.count() == qb_name_list.count()) {
-    bool all_found = true;
-    for (int i = 0; all_found && i < qb_name_list.count(); ++i) {
-      if (!has_qb_name(qb_name_list.at(i))) {
-        all_found = false;
-      }
-    }
-    if (all_found) {
-      bret = true;
-    }
-  }
-  return bret;
+  return has_same_qb_names(*this, qb_name_list);
 }
 
 bool QbNameList::is_subset(const ObIArray<ObSelectStmt*> &stmts) const
@@ -1501,16 +1465,12 @@ int QbNameList::print_qb_names(PlanText &plan_text, const bool print_quote) cons
 }
 
 
-int ObLeftToAntiHint::assign(const ObLeftToAntiHint &other)
+int TableListTransHint::assign_table_list(const TableListTransHint &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTransHint::assign(other))) {
-  } else if (OB_FAIL(table_list_.assign(other.get_tb_name_list()))) {
-  }
-  return ret;
+  return assign_with_table_list(other, table_list_);
 }
 
-int ObLeftToAntiHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
+int TableListTransHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < table_list_.count(); ++i) {
@@ -1518,69 +1478,44 @@ int ObLeftToAntiHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables
     }
   }
   return ret;
+}
+
+bool TableListTransHint::matches_enabled_table(ObCollationType cs_type, const TableItem &table) const
+{
+  bool bret = false;
+  if (is_enable_hint()) {
+    for (int64_t i = 0; !bret && i < table_list_.count(); ++i) {
+      bret = ObTableInHint::is_match_table_item(cs_type, table_list_.at(i), table);
+    }
+    bret |= table_list_.empty();
+  }
+  return bret;
+}
+
+int ObLeftToAntiHint::assign(const ObLeftToAntiHint &other)
+{
+  return assign_table_list(other);
 }
 
 bool ObLeftToAntiHint::enable_left_to_anti(ObCollationType cs_type, const TableItem &table) const
 {
-  bool bret = false;
-  if (is_enable_hint()) {
-    for (int64_t i = 0; !bret && i < table_list_.count(); ++i) {
-      bret = ObTableInHint::is_match_table_item(cs_type, table_list_.at(i), table);
-    }
-    bret |= table_list_.empty();
-  }
-  return bret;
+  return matches_enabled_table(cs_type, table);
 }
 
 int ObEliminateJoinHint::assign(const ObEliminateJoinHint &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTransHint::assign(other))) {
-  } else if (OB_FAIL(table_list_.assign(other.get_tb_name_list()))) {
-  }
-  return ret;
-}
-
-int ObEliminateJoinHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_list_.count(); ++i) {
-    if (OB_FAIL(add_tables(table_list_.at(i), all_tables))) {
-    }
-  }
-  return ret;
+  return assign_table_list(other);
 }
 
 bool ObEliminateJoinHint::enable_eliminate_join(ObCollationType cs_type, const TableItem &table) const
 {
-  bool bret = false;
-  if (is_enable_hint()) {
-    for (int64_t i = 0; !bret && i < table_list_.count(); ++i) {
-      bret = ObTableInHint::is_match_table_item(cs_type, table_list_.at(i), table);
-    }
-    bret |= table_list_.empty();
-  }
-  return bret;
+  return matches_enabled_table(cs_type, table);
 }
 
 
 int ObGroupByPlacementHint::assign(const ObGroupByPlacementHint &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTransHint::assign(other))) {
-  } else if (OB_FAIL(table_list_.assign(other.get_tb_name_list()))) {
-  }
-  return ret;
-}
-
-int ObGroupByPlacementHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_list_.count(); ++i) {
-    if (OB_FAIL(add_tables(table_list_.at(i), all_tables))) {
-    }
-  }
-  return ret;
+  return assign_table_list(other);
 }
 
 
@@ -1650,11 +1585,7 @@ int ObCoalesceAggrHint::print_hint_desc(PlanText &plan_text) const
 
 int ObWinMagicHint::assign(const ObWinMagicHint &other)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObTransHint::assign(other))) {
-  } else if (OB_FAIL(table_list_.assign(other.get_tb_name_list()))) {
-  }
-  return ret;
+  return assign_with_table_list(other, table_list_);
 }
 
 int ObWinMagicHint::get_all_table_in_hint(ObIArray<ObTableInHint*> &all_tables)
@@ -1701,68 +1632,67 @@ bool ObWinMagicHint::enable_win_magic(ObCollationType cs_type, const TableItem &
 
 
 
+static int print_qb_name_group(PlanText &plan_text, const QbNameList &group)
+{
+  char *buf = plan_text.buf_;
+  int64_t &buf_len = plan_text.buf_len_;
+  int64_t &pos = plan_text.pos_;
+  int ret = BUF_PRINTF("(");
+  const ObIArray<ObString> &qb_names = group.qb_names_;
+  for (int i = 0; OB_SUCC(ret) && i < qb_names.count(); ++i) {
+    if (i > 0 && OB_FAIL(BUF_PRINTF(", "))) {
+    } else {
+      const ObString &name = qb_names.at(i);
+      ret = BUF_PRINTF("\"%.*s\"", name.length(), name.ptr());
+    }
+  }
+  if (OB_SUCC(ret) && OB_FAIL(BUF_PRINTF(")"))) {
+  }
+  return ret;
+}
+
+static int copy_matching_qb_name_list(const ObIArray<QbNameList> &groups,
+                                      const ObString &qb_name,
+                                      QbNameList &qb_names)
+{
+  for (int i = 0; i < groups.count(); ++i) {
+    const QbNameList &group = groups.at(i);
+    if (group.has_qb_name(qb_name)) {
+      return qb_names.assign(group);
+    }
+  }
+  return OB_SUCCESS;
+}
+
+static bool contains_qb_name_list(const ObIArray<QbNameList> &groups,
+                                  const ObIArray<ObString> &qb_names)
+{
+  bool found = false;
+  for (int i = 0; !found && i < groups.count(); ++i) {
+    found = groups.at(i).is_equal(qb_names);
+  }
+  return found;
+}
+
 int ObMaterializeHint::print_hint_desc(PlanText &plan_text) const
 {
   int ret = OB_SUCCESS;
-  if (!qb_name_list_.empty()) {
-    char *buf = plan_text.buf_;
-    int64_t &buf_len = plan_text.buf_len_;
-    int64_t &pos = plan_text.pos_;
-    for (int i = 0; OB_SUCC(ret) && i < qb_name_list_.count(); ++i) {
-      if (OB_FAIL(BUF_PRINTF("("))) {
-      }
-      const ObIArray<ObString> &qb_names = qb_name_list_.at(i).qb_names_;
-      for (int j = 0; OB_SUCC(ret) && j < qb_names.count(); ++j) {
-        if (j > 0) {
-          if (OB_FAIL(BUF_PRINTF(", "))) {
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(BUF_PRINTF("\"%.*s\"", qb_names.at(j).length(),
-                                             qb_names.at(j).ptr()))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret) && OB_FAIL(BUF_PRINTF(")"))) {
-      }
-    }
-    
-  }
-  return ret;
-}
-
-int ObMaterializeHint::add_qb_name_list(const QbNameList& qb_names)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(qb_name_list_.push_back(qb_names))) {
-  }
-  return ret;
-}
-
-int ObMaterializeHint::get_qb_name_list(const ObString& qb_name, QbNameList &qb_names) const
-{
-  int ret = OB_SUCCESS;
-  bool is_valid = false;
-  for (int i = 0; OB_SUCC(ret) && !is_valid && i < qb_name_list_.count(); ++i) {
-    if (!qb_name_list_.at(i).has_qb_name(qb_name)) {
-      //do nothing
-    } else if (OB_FAIL(qb_names.assign(qb_name_list_.at(i)))) {
-    } else {
-      is_valid = true;
+  for (int i = 0; OB_SUCC(ret) && i < qb_name_list_.count(); ++i) {
+    if (OB_FAIL(print_qb_name_group(plan_text, qb_name_list_.at(i)))) {
     }
   }
   return ret;
 }
 
-bool ObMaterializeHint::enable_materialize_subquery(const ObIArray<ObString> & subqueries) const
+int ObMaterializeHint::get_qb_name_list(const ObString &qb_name, QbNameList &qb_names) const
 {
-  bool bret = false;
-  for (int i = 0; !bret && i < qb_name_list_.count(); ++i) {
-    if (qb_name_list_.at(i).is_equal(subqueries)) {
-      bret = true;
-    }
-  }
-  return is_enable_hint() && bret;
+  return copy_matching_qb_name_list(qb_name_list_, qb_name, qb_names);
+}
+
+bool ObMaterializeHint::enable_materialize_subquery(const ObIArray<ObString> &subqueries) const
+{
+  const bool found = contains_qb_name_list(qb_name_list_, subqueries);
+  return is_enable_hint() && found;
 }
 
 int ObSemiToInnerHint::assign(const ObSemiToInnerHint &other)
@@ -1804,64 +1734,22 @@ bool ObSemiToInnerHint::enable_semi_to_inner(ObCollationType cs_type, const Tabl
 int ObCoalesceSqHint::print_hint_desc(PlanText &plan_text) const
 {
   int ret = OB_SUCCESS;
-  if (!qb_name_list_.empty()) {
-    char *buf = plan_text.buf_;
-    int64_t &buf_len = plan_text.buf_len_;
-    int64_t &pos = plan_text.pos_;
-    for (int i = 0; i < qb_name_list_.count(); ++i) {
-      if (OB_FAIL(BUF_PRINTF("("))) {
-      }
-      const ObIArray<ObString> &qb_names = qb_name_list_.at(i).qb_names_;
-      for (int j = 0; OB_SUCC(ret) && j < qb_names.count(); ++j) {
-        if (j > 0) {
-          if (OB_FAIL(BUF_PRINTF(", "))) {
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(BUF_PRINTF("\"%.*s\"", qb_names.at(j).length(), 
-                                             qb_names.at(j).ptr()))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret) && OB_FAIL(BUF_PRINTF(")"))) {
-      }
+  for (int i = 0; i < qb_name_list_.count(); ++i) {
+    if (OB_FAIL(print_qb_name_group(plan_text, qb_name_list_.at(i)))) {
     }
   }
   return ret;
 }
 
-int ObCoalesceSqHint::add_qb_name_list(const QbNameList& qb_names)
+int ObCoalesceSqHint::get_qb_name_list(const ObString &qb_name, QbNameList &qb_names) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(qb_name_list_.push_back(qb_names))) {
-  }
-  return ret;
+  return T_NO_COALESCE_SQ == hint_type_
+      ? OB_SUCCESS : copy_matching_qb_name_list(qb_name_list_, qb_name, qb_names);
 }
 
-int ObCoalesceSqHint::get_qb_name_list(const ObString& qb_name, QbNameList &qb_names) const
+bool ObCoalesceSqHint::has_qb_name_list(const ObIArray<ObString> &qb_names) const
 {
-  int ret = OB_SUCCESS;
-  bool find = T_NO_COALESCE_SQ == hint_type_;
-  for (int i = 0; OB_SUCC(ret) && !find && i < qb_name_list_.count(); ++i) {
-    if (!qb_name_list_.at(i).has_qb_name(qb_name)) {
-      //do nothing
-    } else if (OB_FAIL(qb_names.assign(qb_name_list_.at(i)))) {
-    } else {
-      find = true;
-    }
-  }
-  return ret;
-}
-
-bool ObCoalesceSqHint::has_qb_name_list(const ObIArray<ObString> & qb_names) const
-{
-  bool bret = false;
-  for (int i = 0; !bret && i < qb_name_list_.count(); ++i) {
-    if (qb_name_list_.at(i).is_equal(qb_names)) {
-      bret = true;
-    }
-  }
-  return bret;
+  return contains_qb_name_list(qb_name_list_, qb_names);
 }
 
 
@@ -1883,7 +1771,7 @@ int ObTableParallelHint::print_hint_desc(PlanText &plan_text) const
   int64_t &buf_len = plan_text.buf_len_;
   int64_t &pos = plan_text.pos_;
   if (OB_FAIL(table_.print_table_in_hint(plan_text))) {
-  } else if (OB_FAIL(BUF_PRINTF(" %ld", parallel_))) {
+  } else if (OB_FAIL(BUF_PRINTF(" %" PRId64 "", parallel_))) {
   }
   return ret;
 }
@@ -1915,7 +1803,7 @@ int ObIndexHint::print_hint_desc(PlanText &plan_text) const
   } else if ((T_INDEX_HINT != hint_type_ && T_INDEX_ASC_HINT != hint_type_ && T_INDEX_DESC_HINT != hint_type_)
              || index_prefix_ < 0) {
     //do nothing
-  } else if (OB_FAIL(BUF_PRINTF(" %ld", index_prefix_))) {
+  } else if (OB_FAIL(BUF_PRINTF(" %" PRId64 "", index_prefix_))) {
   }
   return ret;
 }
@@ -2317,7 +2205,7 @@ int ObPQHint::print_hint_desc(PlanText &plan_text) const
   if (OB_ISNULL(str = ObPQHint::get_dist_method_str(dist_method_))) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(BUF_PRINTF(" %s", str))) {
-  } else if (ObGlobalHint::UNSET_PARALLEL < parallel_ && OB_FAIL(BUF_PRINTF(" %ld", parallel_))) {
+  } else if (ObGlobalHint::UNSET_PARALLEL < parallel_ && OB_FAIL(BUF_PRINTF(" %" PRId64 "", parallel_))) {
   }
   return ret;
 }
@@ -2759,10 +2647,10 @@ int ObWindowDistHint::WinDistOption::print_win_dist_option(PlanText &plan_text) 
     ret = OB_ERR_UNEXPECTED;
   } else if (win_func_idxs_.empty()) {
     /* do nothing */
-  } else if (OB_FAIL(BUF_PRINTF(" (%ld", win_func_idxs_.at(0)))) {
+  } else if (OB_FAIL(BUF_PRINTF(" (%" PRId64 "", win_func_idxs_.at(0)))) {
   } else {
     for (int64_t i = 1; OB_SUCC(ret) && i < win_func_idxs_.count(); ++i) {
-      if (OB_FAIL(BUF_PRINTF(",%ld", win_func_idxs_.at(i)))) {
+      if (OB_FAIL(BUF_PRINTF(",%" PRId64 "", win_func_idxs_.at(i)))) {
       }
     }
     if (OB_SUCC(ret) && OB_FAIL(BUF_PRINTF(")"))) {
@@ -2842,9 +2730,9 @@ int ObTableDynamicSamplingHint::print_hint_desc(PlanText &plan_text) const
   int64_t &buf_len = plan_text.buf_len_;
   int64_t &pos = plan_text.pos_;
   if (OB_FAIL(table_.print_table_in_hint(plan_text))) {
-  } else if (OB_FAIL(BUF_PRINTF(" %ld", dynamic_sampling_))) {
+  } else if (OB_FAIL(BUF_PRINTF(" %" PRId64 "", dynamic_sampling_))) {
   } else if (sample_block_cnt_ > 0 &&
-             OB_FAIL(BUF_PRINTF(" %ld", sample_block_cnt_))) {
+             OB_FAIL(BUF_PRINTF(" %" PRId64 "", sample_block_cnt_))) {
   }
   return ret;
 }

@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_sql_expression.h"
-#include "sql/parser/ob_item_type_str.h"
+#include "query/engine/expr/ob_item_type_str.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/ob_physical_plan.h"
 
@@ -131,27 +131,6 @@ int ObSqlExpression::generate_idx_for_regexp_ops(int16_t &cur_regexp_op_count)
   return ret;
 }
 
-
-OB_DEF_SERIALIZE(ObSqlExpression) {
-  int ret = OB_SUCCESS;
-  OB_UNIS_ENCODE(infix_expr_);
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObSqlExpression) {
-  int64_t len = 0;
-  OB_UNIS_ADD_LEN(infix_expr_);
-
-  return len;
-}
-
-OB_DEF_DESERIALIZE(ObSqlExpression) {
-  int ret = OB_SUCCESS;
-  OB_UNIS_DECODE(infix_expr_);
-
-  return ret;
-}
-
 ObColumnExpression::~ObColumnExpression()
 {
 }
@@ -207,11 +186,6 @@ static struct obj_zero_init
     OBJ_ZERO.set_int(0);
   }
 } obj_zero_init;
-
-OB_SERIALIZE_MEMBER((ObColumnExpression, ObSqlExpression),
-                    result_index_,
-                    cs_type_,
-                    accuracy_);
 
 ObAggregateExpression::~ObAggregateExpression()
 {
@@ -304,33 +278,6 @@ int ObAggregateExpression::add_sort_column(const int64_t index,
   if (OB_FAIL(sort_columns_.push_back(sort_column))) {
   } else {
     // do nothing
-  }
-  return ret;
-}
-
-OB_SERIALIZE_MEMBER((ObAggregateExpression, ObColumnExpression),
-                    aggr_func_, is_distinct_, sort_columns_, separator_param_expr_,
-                    real_param_col_count_, aggr_cs_types_, output_column_count_, extra_infos_,
-                    window_size_param_expr_, item_size_param_expr_, is_need_deserialize_row_,
-                    pl_agg_udf_type_id_, pl_agg_udf_params_type_, result_type_, bucket_num_expr_);
-
-
-
-
-template <class T>
-int ObSqlExpressionUtil::make_expr(ObPhysicalPlan *physical_plan, T  *&expr)
-{
-  int ret = OB_SUCCESS;
-  ObSqlExpressionFactory *factory = NULL;
-  if (OB_ISNULL(physical_plan)) {
-    ret = OB_INVALID_ARGUMENT;
-    OB_LOG(WARN, "invalid argument", K(ret), K(physical_plan));
-  } else if (OB_ISNULL(factory = physical_plan->get_sql_expression_factory())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("get invalid sql expression factory", K(ret), K(factory));
-  } else if (OB_FAIL(factory->alloc(expr, 0))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("failed to alloc ObSqlExpression", K(ret));
   }
   return ret;
 }

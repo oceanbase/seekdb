@@ -101,6 +101,9 @@ private:
                                 bool &has_null);
   int get_scan_result_count(int64_t &get_row_count);
   int init_clear_exprs(ObForeignKeyCheckerCtdef &fk_ctdef, const ObExprPtrIArray &row);
+  int eval_fk_rowkey_column(const ObIArray<ObForeignKeyColumn> &columns,
+                            const ObExprPtrIArray &row, int64_t column_idx, int64_t rowkey_limit,
+                            int64_t &rowkey_index, ObObj &tmp_obj);
   int check_fk_column_type(const ObObjMeta &col_obj_meta,
                            const ObObjMeta &dst_obj_meta,
                            const ObPrecision col_precision,

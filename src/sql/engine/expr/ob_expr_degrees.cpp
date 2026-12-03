@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_degrees.h"
+#include "share/ob_math_compat.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
@@ -24,7 +25,7 @@ namespace oceanbase
 namespace sql
 {
 
-const double ObExprDegrees::degrees_ratio_ = 180.0/std::acos(-1);
+const double ObExprDegrees::degrees_ratio_ = 180.0/math_compat::acos(-1.0);
 
 ObExprDegrees::ObExprDegrees(ObIAllocator &alloc)
     : ObFuncExprOperator(alloc, T_FUN_SYS_DEGREES, N_DEGREES, 1, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
@@ -40,15 +41,7 @@ int ObExprDegrees::calc_result_type1(ObExprResType &type,
                                     ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  int ret = OB_SUCCESS;
-  if (NOT_ROW_DIMENSION != row_dimension_ || ObMaxType == radian.get_type()) {
-    ret = OB_ERR_INVALID_TYPE_FOR_OP;
-  } else {
-    type.set_double();
-    radian.set_calc_type(ObDoubleType);
-    ObExprOperator::calc_result_flag1(type, radian);
-  }
-  return ret;
+  return calc_double_result_type_with_arg_cast(type, radian);
 }
 
 int ObExprDegrees::calc_degrees_expr(const ObExpr &expr, ObEvalCtx &ctx,

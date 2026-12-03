@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 #include "rootserver/ob_ddl_sql_generator.h"
+#include <inttypes.h>
 #include "share/ob_rpc_struct.h"
 
 namespace oceanbase
@@ -287,8 +288,8 @@ int ObDDLSqlGenerator::gen_set_max_connections_sql(const ObAccountArg &account,
   bool set_max_user_connections = max_user_connections != OB_INVALID_ID;
   const ObString max_connections_per_hour_str = ObString::make_string("MAX_CONNECTIONS_PER_HOUR");
   const ObString max_user_connections_str = ObString::make_string("MAX_USER_CONNECTIONS");
-  char SET_MAX_CONNECTIONS_SQL[] = "SET %.*s FOR `%.*s` = '%lu' ";
-  char NEW_SET_MAX_CONNECTIONS_SQL[] = "SET %.*s FOR `%.*s`@`%.*s` = '%lu' ";
+  char SET_MAX_CONNECTIONS_SQL[] = "SET %.*s FOR `%.*s` = '%" PRIu64 "' ";
+  char NEW_SET_MAX_CONNECTIONS_SQL[] = "SET %.*s FOR `%.*s`@`%.*s` = '%" PRIu64 "' ";
   if (OB_UNLIKELY(!account.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -493,29 +494,6 @@ int ObDDLSqlGenerator::priv_to_name(const ObPrivSet priv, ObSqlString &priv_str)
   return ret;
 }
 
-const char * ObDDLSqlGenerator::ora_obj_priv_names[] =
-{
-#define OB_OBJ_PRIV_TYPE_DEF(priv_id, priv_name) priv_name,
-#include "share/schema/ob_obj_priv_type.h"
-#undef OB_OBJ_PRIV_TYPE_DEF
-};
-
-int ObDDLSqlGenerator::raw_privs_to_name_ora(const share::ObRawObjPrivArray &obj_priv_array, 
-                                             ObSqlString &priv_str)
-{
-  int ret = OB_SUCCESS;
-  share::ObRawObjPriv priv_id;
-  priv_str.reset();
-  for (int i = 0; OB_SUCC(ret) && i < obj_priv_array.count(); i++) {
-    priv_id = obj_priv_array.at(i);
-    if (i > 0) {
-      OZ (priv_str.append(", "));
-    }
-    OZ (priv_str.append(ora_obj_priv_names[priv_id]));
-  }
-  return ret;
-}
-
 int ObDDLSqlGenerator::gen_table_priv_sql(const obcall::ObAccountArg &account,
                                           const ObNeedPriv &need_priv,
                                           const bool is_grant,
@@ -658,61 +636,6 @@ int ObDDLSqlGenerator::gen_column_priv_sql(const obcall::ObAccountArg &account,
   }
   LOG_DEBUG("gen table priv sql", K(sql_string.string()), K(priv_string.string()),
             K(need_priv), K(is_grant), K(account));
-  return ret;
-}
-
-int ObDDLSqlGenerator::gen_table_priv_sql_ora(const obcall::ObAccountArg &account,
-                                              const ObTablePrivSortKey &table_priv_key,
-                                              const bool revoke_all_flag,
-                                              const share::ObRawObjPrivArray &obj_priv_array,
-                                              const bool is_grant,
-                                              ObSqlString &sql_string)
-{
-  int ret = OB_SUCCESS;
-  char GRANT_TABLE_SQL[] = "GRANT %s ON \"%.*s\".\"%.*s\" TO \"%.*s\"";
-  char REVOKE_TABLE_SQL[] = "REVOKE %s ON \"%.*s\".\"%.*s\" FROM \"%.*s\"";
-  char NEW_GRANT_TABLE_SQL[] = "GRANT %s ON \"%.*s\".\"%.*s\" TO \"%.*s\"@\"%.*s\"";
-  char NEW_REVOKE_TABLE_SQL[] = "REVOKE %s ON \"%.*s\".\"%.*s\" FROM \"%.*s\"@\"%.*s\"";
-  ObSqlString priv_string;
-  if (OB_UNLIKELY(table_priv_key.db_.empty()) || OB_UNLIKELY(table_priv_key.table_.empty()) 
-      || OB_UNLIKELY(!account.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (true == revoke_all_flag) {
-    if (OB_FAIL(priv_string.append("ALL PRIVILEGES"))) {
-    }
-  } else if (OB_FAIL(raw_privs_to_name_ora(obj_priv_array, priv_string))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    if (0 == account.host_name_.compare(OB_DEFAULT_HOST_NAME)) {
-      if (OB_FAIL(sql_string.append_fmt(adjust_ddl_format_str(is_grant ? GRANT_TABLE_SQL : 
-                                                                         REVOKE_TABLE_SQL),
-                                        priv_string.string().ptr(),
-                                        table_priv_key.db_.length(),
-                                        table_priv_key.db_.ptr(),
-                                        table_priv_key.table_.length(),
-                                        table_priv_key.table_.ptr(),
-                                        account.user_name_.length(),
-                                        account.user_name_.ptr()))) {
-      }
-    } else {
-      if (OB_FAIL(sql_string.append_fmt(adjust_ddl_format_str(is_grant ? NEW_GRANT_TABLE_SQL : 
-                                                                         NEW_REVOKE_TABLE_SQL),
-                                        priv_string.string().ptr(),
-                                        table_priv_key.db_.length(),
-                                        table_priv_key.db_.ptr(),
-                                        table_priv_key.table_.length(),
-                                        table_priv_key.table_.ptr(),
-                                        account.user_name_.length(),
-                                        account.user_name_.ptr(),
-                                        account.host_name_.length(),
-                                        account.host_name_.ptr()))) {
-      }
-    }
-  }
-
-  LOG_DEBUG("gen table priv sql", K(sql_string.string()), K(priv_string.string()),
-            K(revoke_all_flag), K(obj_priv_array), K(account));
   return ret;
 }
 

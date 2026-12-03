@@ -79,13 +79,6 @@ public:
     return ret_val;
   }
   bool click(const uint16_t event);
-  // copy from ObOccamTimeGuard
-  void fmt_ts_to_meaningful_str(
-       char *buf,
-       const int64_t buf_len,
-       int64_t &pos,
-       const char *lvalue,
-       const int64_t ts) const;
   virtual bool need_print() const { return true; }
 public:
   template <typename E>

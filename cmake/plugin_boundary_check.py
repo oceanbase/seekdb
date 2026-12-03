@@ -215,7 +215,7 @@ def validate_plugin_expression_ids(query_text: str) -> list[str]:
 
 
 def check_plugin_expression_ids(repo: pathlib.Path, errors: list[str]) -> None:
-    headers = [repo / "src/query/api/query/parser/ob_item_type.h"]
+    headers = [repo / "src/query/api/query/engine/expr/ob_item_type.h"]
     if any(not header.is_file() for header in headers):
         errors.append("missing Query expression header for plugin boundary check")
     else:

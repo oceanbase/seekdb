@@ -18,6 +18,7 @@
 #define OCEANBASE_RPC_OB_LOCK_WAIT_NODE_
 
 #include "lib/hash/ob_fixed_hash2.h"
+#include <inttypes.h>
 #include "lib/list/ob_dlist.h"
 #include "lib/ob_errno.h"
 #include "lib/utility/ob_print_utils.h"
@@ -83,20 +84,16 @@ struct RequestLockWaitStat {
   RequestLockWaitStat() : state_(RequestStat::DEFAULT) {}
   void advance_to(RequestStat new_stat) {
     if (OB_UNLIKELY(!ConvertMap[state_][new_stat])) {
-#ifdef OB_BUILD_PACKAGE // serious env, just WARN
-      DETECT_LOG_RET(WARN, OB_ERR_UNEXPECTED, "stat advance unexpected", K(state_), K(new_stat), KP(this));
-#else // test env, print ERROR and abort if necessary
       DETECT_LOG_RET(WARN, OB_ERR_UNEXPECTED, "stat advance unexpected", K(state_), K(new_stat), KP(this), K(lbt()));
       if (RequestStat::INQUEUE == state_) {
         ob_abort();// this is not expectecd, something is beyond control and break important assumption.
       }
-#endif
     }
     state_ = new_stat;
   }
   int64_t to_string(char *buffer, const int64_t buffer_len) const {
     int64_t pos = 0;
-    databuff_printf(buffer, buffer_len, pos, "%ld(%s)", (int64_t)state_, stat_to_string(state_));
+    databuff_printf(buffer, buffer_len, pos, "%" PRId64 "(%s)", (int64_t)state_, stat_to_string(state_));
     return pos;
   }
   RequestStat state_;

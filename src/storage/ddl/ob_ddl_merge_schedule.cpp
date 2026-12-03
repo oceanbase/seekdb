@@ -22,7 +22,6 @@
 #include "share/ob_ddl_checksum.h"
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "storage/tx_storage/ob_ls_service.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/ob_storage_schema_util.h"
 #include "storage/compaction/ob_schedule_dag_func.h"
@@ -125,51 +124,6 @@ int ObDDLMergeScheduler::check_tablet_need_merge(ObTablet &tablet, ObDDLKvMgrHan
   if (OB_FAIL(ret)) {
   } else if (!full_major_exist && !need_schedule_merge &&
              OB_FAIL(check_need_merge_for_idempotent(tablet, ddl_kv_handles, need_schedule_merge, ddl_kv_type))) {
-  }
-  return ret;
-}
-
-int ObDDLMergeScheduler::schedule_ddl_merge(ObLS *ls,
-                                            ObTabletHandle &tablet_handle)
-{
-  int ret = OB_SUCCESS;
-  ObDDLKvMgrHandle ddl_kv_mgr_handle;
-  const ObTabletID tablet_id = tablet_handle.is_valid() ? tablet_handle.get_obj()->get_tablet_meta().tablet_id_ : ObTabletID();
-  int tmp_ret = OB_SUCCESS;
-  bool need_schedule_merge = false;
-  ObDDLKVType ddl_kv_type = ObDDLKVType::DDL_KV_INVALID; /* used for decided using which direct load type*/
-  if (OB_UNLIKELY(!tablet_handle.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(tablet_handle.get_obj()->get_ddl_kv_mgr(ddl_kv_mgr_handle))) {
-    if (OB_ENTRY_NOT_EXIST == ret) {
-      LOG_TRACE("kv mgr not exist", K(ret), K(tablet_handle.get_obj()->get_tablet_id()));
-      ret = OB_SUCCESS; /* for empty table, ddl kv may not exist*/
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObDDLMergeScheduler::check_tablet_need_merge(*tablet_handle.get_obj(), ddl_kv_mgr_handle, need_schedule_merge, ddl_kv_type))) {
-  } else if (need_schedule_merge) {
-    LOG_INFO("need schedule merge", K(ret), K(tablet_id), K(need_schedule_merge), K(ddl_kv_type));
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (need_schedule_merge) {
-    switch(ddl_kv_type) {
-      case ObDDLKVType::DDL_KV_FULL:
-        {
-          if (OB_FAIL(schedule_tablet_ddl_major_merge(ls, tablet_handle))) {
-            if (OB_SIZE_OVERFLOW != ret && OB_EAGAIN != ret) {
-              LOG_ERROR("failed to schedule tablet ddl merge", K(ret), K(tablet_id));
-            } else {
-            }
-          }
-        }
-        break;
-      default:
-        ret = OB_ERR_UNEXPECTED;
-        break;
-    }
   }
   return ret;
 }

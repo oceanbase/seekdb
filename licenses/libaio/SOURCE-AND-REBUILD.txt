@@ -1,0 +1,46 @@
+libaio 0.3.112 corresponding source
+=================================
+
+The complete, unmodified source is supplied in this directory:
+  libaio_0.3.112.orig.tar.xz
+  SHA256 f69e5800425f4ea957426693ac09f9896bb993db5490fa021644454adcc72a32
+
+Upstream repository: https://pagure.io/libaio.git
+Tag: libaio-0.3.112
+Revision: d025927efa75a0d1b46ca3a5ef331caa2f46ee0e
+Archive: https://deb.debian.org/debian/pool/main/liba/libaio/libaio_0.3.112.orig.tar.xz
+
+Both Linux x86_64 and aarch64 libaio SDK archives in deps.lock.json record
+that source archive, revision and an empty patch list in manifest.json.
+Their build recipe is packages/libaio/0.3.112/recipes/build.py at
+https://github.com/oceanbase/seekdb-deps/tree/288530f8bce649d7527ba33ea4313b0bbbfdc51d
+The source COPYING is byte-identical to the accompanying libaio-COPYING.txt.
+
+Build a replacement shared library on the intended Linux architecture with
+a C compiler and GNU make. Run from this directory:
+
+  printf '%s  %s\n' \
+    f69e5800425f4ea957426693ac09f9896bb993db5490fa021644454adcc72a32 \
+    libaio_0.3.112.orig.tar.xz | sha256sum -c -
+  tar -xf libaio_0.3.112.orig.tar.xz
+  env CC=gcc CFLAGS='-O2 -fPIC' \
+    make -C libaio-0.3.112/src -j2 libaio.so.1.0.1
+
+Modify the extracted source before make if a modified library is desired.
+This builds the shared library with the upstream Makefile and symbol map,
+as the SDK recipe does. The SDK uses GCC 12.4.0 and architecture-specific
+CFLAGS recorded in each SDK manifest; these instructions demonstrate a
+compatible replacement, not a byte-for-byte reproduction of the SDK.
+
+Portable Linux distributions load the bundled lib/seekdb/libaio.so.1 shared
+library. With the database stopped, copy the rebuilt src/libaio.so.1.0.1
+over the distribution's lib/seekdb/libaio.so.1 file. Keep
+the same architecture and SONAME/symbol versions. A separate test copy can
+instead load it using LD_LIBRARY_PATH with a directory containing the
+rebuilt library and a libaio.so.1 symlink. No SeekDB relink is required.
+Linux system packages use the distribution's libaio dependency instead.
+
+Preserve this source archive and the original license with redistributed
+portable packages. The packaging stage copies this directory and records
+its file hashes in MANIFEST.sha256 on both Linux architectures; this is
+actual source delivery, not an external-link-only source offer.

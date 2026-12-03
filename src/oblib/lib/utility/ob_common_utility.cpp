@@ -16,6 +16,10 @@
 
 #define USING_LOG_PREFIX COMMON
 #include "lib/utility/ob_common_utility.h"
+#include <algorithm>
+#include <inttypes.h>
+#include <pthread.h>
+#include <stdio.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -32,8 +36,11 @@ namespace oceanbase
 {
 namespace common
 {
-_RLOCAL(char*, g_stackaddr);
-_RLOCAL(size_t, g_stacksize);
+#ifndef __EMSCRIPTEN__
+static _RLOCAL(StackBounds, native_stack_bounds);
+// Native callbacks reached through inline assembly observe this pointer.
+static _RLOCAL(const StackBounds *volatile, extended_stack_bounds);
+#endif
 
 constexpr static int64_t reserved_stack_size = 32L << 10;
 STATIC_ASSERT(reserved_stack_size < STACK_RESERVED_SIZE,
@@ -46,8 +53,9 @@ int64_t get_reserved_stack_size()
 
 
 int check_stack_overflow(bool &is_overflow,
-                         int64_t reserved_size/* default equals 'reserved_stack_size' variable*/,
-                         int64_t *used_size/*nullptr*/)
+                         int64_t reserved_size,
+                         int64_t *used_size,
+                         size_t stack_size_limit)
 {
 #ifdef __EMSCRIPTEN__
   // Inspect the actual Wasm data stack. A C local may be optimized out or sit
@@ -59,12 +67,16 @@ int check_stack_overflow(bool &is_overflow,
   is_overflow = true;
   if (used_size != nullptr) { *used_size = 0; }
   if (reserved_size < 0) { return OB_INVALID_ARGUMENT; }
-  if (high <= low || current < low || current > high ||
-      static_cast<uint64_t>(reserved_size) > high - low) {
+  if (high <= low || current < low || current > high) {
     return OB_ERR_UNEXPECTED;
   }
-  if (used_size != nullptr) { *used_size = high - current; }
-  is_overflow = current - low < static_cast<uint64_t>(reserved_size);
+  const size_t probe_size = std::min(static_cast<size_t>(high - low), stack_size_limit);
+  if (static_cast<uint64_t>(reserved_size) > probe_size) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const size_t stack_used = high - current;
+  if (used_size != nullptr) { *used_size = stack_used; }
+  is_overflow = stack_used > probe_size - static_cast<size_t>(reserved_size);
   return OB_SUCCESS;
 #else
   int ret = OB_SUCCESS;
@@ -79,11 +91,12 @@ int check_stack_overflow(bool &is_overflow,
   } else {
     stack_eof = static_cast<char *>(stack_start) + stack_size;
     cur_stack = &stack_start;
-    if (OB_UNLIKELY(static_cast<int64_t>(stack_size) < reserved_size)) { //stack size is the whole stack size
+    const int64_t probe_size = static_cast<int64_t>(std::min(stack_size, stack_size_limit));
+    if (OB_UNLIKELY(probe_size < reserved_size)) {
       ret = OB_ERR_UNEXPECTED;
       is_overflow = true;
       COMMON_LOG(ERROR, "stack size smaller than reserved_stack_size ",
-          K(ret), K(stack_size), K(reserved_size));
+          K(ret), K(stack_size), K(probe_size), K(reserved_size));
     } else if (OB_UNLIKELY(stack_eof < static_cast<char *>(cur_stack))) {
       is_overflow = true;
       ret = OB_ERR_UNEXPECTED;
@@ -93,15 +106,106 @@ int check_stack_overflow(bool &is_overflow,
       if (used_size != nullptr) {
         *used_size = cur_stack_used;
       }
-      if (OB_UNLIKELY(cur_stack_used > (static_cast<int64_t>(stack_size) - reserved_size))) {
+      if (OB_UNLIKELY(cur_stack_used > probe_size - reserved_size)) {
         is_overflow = true;
         COMMON_LOG(WARN, "stack possible overflow", KP(cur_stack), KP(stack_eof),
-            KP(stack_start), K(stack_size), K(reserved_size), K(cur_stack_used), KCSTRING(lbt()));
+            KP(stack_start), K(stack_size), K(probe_size), K(reserved_size), K(cur_stack_used), KCSTRING(lbt()));
       }
     }
   }
   return ret;
 #endif
+}
+
+#if !defined(__EMSCRIPTEN__) && (defined(__linux__) || defined(__APPLE__) || defined(_WIN32))
+
+#if defined(__x86_64__) || defined(__aarch64__)
+static constexpr size_t INITIAL_STACK_SIZE = 256L << 10;
+#endif
+
+static int get_native_stackattr(void *&stackaddr, size_t &stacksize)
+{
+  int ret = OB_SUCCESS;
+  const bool in_hook_bak = in_hook();
+  in_hook() = true;
+  DEFER(in_hook() = in_hook_bak);
+#ifdef __linux__
+  pthread_attr_t attr;
+  if (OB_UNLIKELY(0 != pthread_getattr_np(pthread_self(), &attr))) {
+    ret = OB_ERROR;
+    COMMON_LOG(ERROR, "cannot get thread params", K(ret), KERRMSG);
+  } else {
+    if (OB_UNLIKELY(0 != pthread_attr_getstack(&attr, &stackaddr, &stacksize))) {
+      ret = OB_ERROR;
+      COMMON_LOG(ERROR, "cannot get thread stack params", K(ret), KERRMSG);
+    }
+    if (OB_UNLIKELY(0 != pthread_attr_destroy(&attr))) {
+      ret = OB_ERROR;
+      COMMON_LOG(ERROR, "destroy thread attr failed", K(ret), KERRMSG);
+    }
+  }
+#elif defined(__APPLE__)
+  stacksize = pthread_get_stacksize_np(pthread_self());
+  void *stacktop = pthread_get_stackaddr_np(pthread_self());
+  // macOS reports the stack top. The caller expects the lowest address.
+  stackaddr = static_cast<char *>(stacktop) - stacksize;
+#elif defined(_WIN32)
+  ULONG_PTR low_limit = 0, high_limit = 0;
+  GetCurrentThreadStackLimits(&low_limit, &high_limit);
+  stackaddr = reinterpret_cast<void *>(low_limit);
+  stacksize = high_limit - low_limit;
+#endif
+  return ret;
+}
+#endif
+
+int check_startup_stack(const char *startup_thread_name)
+{
+  int ret = OB_SUCCESS;
+#if !defined(__EMSCRIPTEN__) && (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) \
+    && (defined(__x86_64__) || defined(__aarch64__))
+  static const auto check_stack = [](const char *thread_name) {
+    void *stackaddr = nullptr;
+    size_t stacksize = 0;
+    int ret = get_native_stackattr(stackaddr, stacksize);
+    if (OB_FAIL(ret)) {
+      fprintf(stderr, "seekdb cannot start: could not query the %s stack (error %d).\n",
+              thread_name, ret);
+    } else if (stacksize < INITIAL_STACK_SIZE) {
+      ret = OB_NOT_SUPPORTED;
+      fprintf(stderr, "seekdb cannot start: %s stack has %zu bytes, requires at least %zu bytes.\n",
+              thread_name, stacksize, INITIAL_STACK_SIZE);
+    }
+    return ret;
+  };
+  ret = check_stack(startup_thread_name);
+  if (OB_SUCC(ret)) {
+    static int worker_ret;
+    pthread_attr_t attr;
+    pthread_t worker;
+    int err = pthread_attr_init(&attr);
+    if (err == 0) {
+      // Use initialized default pthread attributes, as Thread::start() does.
+      err = pthread_create(&worker, &attr, [](void *) -> void * {
+        worker_ret = check_stack("default worker thread");
+        return nullptr;
+      }, nullptr);
+      pthread_attr_destroy(&attr);
+    }
+    if (err != 0) {
+      ret = OB_ERR_SYS;
+      fprintf(stderr, "seekdb cannot start: could not create the stack probe thread (pthread error %d).\n", err);
+    } else if (0 != (err = pthread_join(worker, nullptr))) {
+      ret = OB_ERR_SYS;
+      fprintf(stderr, "seekdb cannot start: could not join the stack probe thread (pthread error %d).\n", err);
+    } else {
+      ret = worker_ret;
+    }
+  }
+#else
+  (void)startup_thread_name;
+#endif
+  return ret;
 }
 
 int get_stackattr(void *&stackaddr, size_t &stacksize)
@@ -114,56 +218,39 @@ int get_stackattr(void *&stackaddr, size_t &stacksize)
   return stacksize > 0 ? OB_SUCCESS : OB_ERR_UNEXPECTED;
 #else
   int ret = OB_SUCCESS;
-  if (OB_LIKELY(g_stackaddr != nullptr)) {
-    stackaddr = g_stackaddr;
-    stacksize = g_stacksize;
-  } else {
-    bool in_hook_bak = in_hook();
-    in_hook() = true;
-    DEFER(in_hook() = in_hook_bak);
-#ifdef __linux__
-    pthread_attr_t attr;
-    if (OB_UNLIKELY(0 != pthread_getattr_np(pthread_self(), &attr))) {
-      ret = OB_ERROR;
-      COMMON_LOG(ERROR, "cannot get thread params", K(ret), KERRMSG);
-    } else if (OB_UNLIKELY(0 != pthread_attr_getstack(&attr, &stackaddr, &stacksize))) {
-      ret = OB_ERROR;
-      COMMON_LOG(ERROR, "cannot get thread statck params", K(ret), KERRMSG);
-    } else if (OB_UNLIKELY(0 != pthread_attr_destroy(&attr))) {
-      ret = OB_ERROR;
-      COMMON_LOG(ERROR, "destroy thread attr failed", K(ret), KERRMSG);
-    }
-    if (OB_SUCC(ret)) {
-      g_stackaddr = (char*)stackaddr;
-      g_stacksize = stacksize;
-    }
-#elif defined(__APPLE__)
-    // macOS doesn't support pthread_getattr_np, use macOS specific APIs
-    stacksize = pthread_get_stacksize_np(pthread_self());
-    void *stacktop = pthread_get_stackaddr_np(pthread_self());
-    // pthread_get_stackaddr_np returns the TOP of the stack.
-    // OceanBase's check_stack_overflow expects stackaddr to be the BOTTOM (lowest address).
-    stackaddr = (void*)((char*)stacktop - stacksize);
-    g_stackaddr = (char*)stackaddr;
-    g_stacksize = stacksize;
-#elif defined(_WIN32)
-    ULONG_PTR low_limit = 0, high_limit = 0;
-    GetCurrentThreadStackLimits(&low_limit, &high_limit);
-    stackaddr = (void*)low_limit;
-    stacksize = (size_t)(high_limit - low_limit);
-    g_stackaddr = (char*)stackaddr;
-    g_stacksize = stacksize;
-#endif
+  const StackBounds &bounds = extended_stack_bounds == nullptr
+      ? native_stack_bounds : *extended_stack_bounds;
+  if (OB_LIKELY(bounds.address != nullptr)) {
+    stackaddr = bounds.address;
+    stacksize = bounds.size;
   }
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+  else if (OB_SUCC(ret = get_native_stackattr(stackaddr, stacksize))) {
+    native_stack_bounds = {stackaddr, stacksize};
+  }
+#endif
   return ret;
 #endif
 }
 
-void set_stackattr(void *stackaddr, size_t stacksize)
+size_t get_stack_probe_limit()
 {
-  g_stackaddr = (char*)stackaddr;
-  g_stacksize = stacksize;
+#if !defined(__EMSCRIPTEN__) && (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) \
+    && (defined(__x86_64__) || defined(__aarch64__))
+  return extended_stack_bounds == nullptr ? INITIAL_STACK_SIZE : SIZE_MAX;
+#else
+  return SIZE_MAX;
+#endif
 }
+
+#ifndef __EMSCRIPTEN__
+const StackBounds *exchange_extended_stack_bounds(const StackBounds *bounds)
+{
+  const StackBounds *previous = extended_stack_bounds;
+  extended_stack_bounds = bounds;
+  return previous;
+}
+#endif
 
 ObFatalErrExtraInfoGuard::ObFatalErrExtraInfoGuard()
 {
@@ -206,7 +293,7 @@ int64_t ObBasicTimeGuard::to_string(char *buf, const int64_t buf_len) const
     MEMCPY(click_infos, click_infos_, sizeof(click_infos));
     lib::ob_sort(click_infos, click_infos + click_count, ClickInfo::compare);
     ret = databuff_printf(buf, buf_len, pos,
-        "owner: %s, click_count: %ld, time dist:[%s=%d",
+        "owner: %s, click_count: %" PRId64 ", time dist:[%s=%d",
         owner_, click_count_, click_infos[0].mod_, click_infos[0].cost_time_);
     for (int i = 1; OB_SUCC(ret) && i < click_count; ++i) {
       ret = databuff_printf(buf, buf_len, pos, ", %s=%d",

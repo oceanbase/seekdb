@@ -18,6 +18,7 @@
 #define OCEANBASE_MEMTABLE_OB_MEMTABLE_CONTEXT_
 
 #include "lib/allocator/ob_fifo_allocator.h"
+#include <inttypes.h>
 #include "lib/literals/ob_literals.h"
 #include "lib/checksum/ob_crc64.h"
 #include "lib/list/ob_dlist.h"
@@ -57,7 +58,7 @@ struct RetryInfo
   int64_t to_string(char *buf, const int64_t buf_len) const {
     int64_t pos = 0;
     int64_t retry_cnt = ATOMIC_LOAD(&retry_cnt_);
-    (void) databuff_printf(buf, buf_len, pos, "retry_cnt:%ld, last_retry_ts:%s",
+    (void) databuff_printf(buf, buf_len, pos, "retry_cnt:%" PRId64 ", last_retry_ts:%s",
                            retry_cnt, ObTime2Str::ob_timestamp_str(last_retry_ts_));
     return pos;
   }
@@ -130,6 +131,38 @@ public:
   }
 };
 
+inline int init_memtable_fifo_allocator(ObFIFOAllocator &allocator, bool &is_inited,
+                                       const ObMemAttr &attr)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!is_inited)) {
+    if (OB_FAIL(allocator.init(NULL, common::OB_MALLOC_NORMAL_BLOCK_SIZE, attr))) {
+    } else {
+      ATOMIC_STORE(&is_inited, true);
+    }
+  }
+  if (OB_SUCC(ret)) {
+    allocator.set_attr(attr);
+  }
+  return ret;
+}
+
+inline void reset_memtable_allocator_stats(int64_t &alloc_count, int64_t &free_count,
+                                           int64_t &alloc_size)
+{
+  ATOMIC_STORE(&alloc_count, 0);
+  ATOMIC_STORE(&free_count, 0);
+  ATOMIC_STORE(&alloc_size, 0);
+}
+
+inline void free_memtable_allocation(ObFIFOAllocator &allocator, int64_t &free_count, void *ptr)
+{
+  if (OB_NOT_NULL(ptr)) {
+    ATOMIC_INC(&free_count);
+    allocator.free(ptr);
+  }
+}
+
 class ObQueryAllocator final : public common::ObIAllocator
 {
 public:
@@ -152,20 +185,8 @@ public:
     if (OB_UNLIKELY(free_count_ != alloc_count_)) {
       TRANS_LOG(ERROR, "query allocator leak found", K(alloc_count_), K(free_count_), K(alloc_size_));
     }
-    if (IS_NOT_INIT) {
-      if (OB_FAIL(allocator_.init(NULL, //use default allocator in fifo_allocator
-                                  common::OB_MALLOC_NORMAL_BLOCK_SIZE,
-                                  attr))) {
-      } else {
-        ATOMIC_STORE(&is_inited_, true);
-      }
-    }
-    if (OB_SUCC(ret)) {
-      allocator_.set_attr(attr);
-    }
-    ATOMIC_STORE(&alloc_count_, 0);
-    ATOMIC_STORE(&free_count_, 0);
-    ATOMIC_STORE(&alloc_size_, 0);
+    ret = init_memtable_fifo_allocator(allocator_, is_inited_, attr);
+    reset_memtable_allocator_stats(alloc_count_, free_count_, alloc_size_);
     return ret;
   }
   void reset(bool only_check = false)
@@ -176,9 +197,7 @@ public:
     }
     if (!only_check) {
       allocator_.reset();
-      ATOMIC_STORE(&alloc_count_, 0);
-      ATOMIC_STORE(&free_count_, 0);
-      ATOMIC_STORE(&alloc_size_, 0);
+      reset_memtable_allocator_stats(alloc_count_, free_count_, alloc_size_);
       ATOMIC_STORE(&is_inited_, false);
     }
   }
@@ -201,12 +220,7 @@ public:
   }
   void free(void *ptr) override
   {
-    if (OB_ISNULL(ptr)) {
-      // do nothing
-    } else {
-      ATOMIC_INC(&free_count_);
-      allocator_.free(ptr);
-    }
+    free_memtable_allocation(allocator_, free_count_, ptr);
   }
 private:
   ObFIFOAllocator allocator_;
@@ -241,20 +255,8 @@ public:
     if (OB_UNLIKELY(free_count_ != alloc_count_)) {
       TRANS_LOG(ERROR, "callback memory leak found", K(alloc_count_), K(free_count_), K(alloc_size_));
     }
-    if (IS_NOT_INIT) {
-      if (OB_FAIL(allocator_.init(NULL,
-                                  common::OB_MALLOC_NORMAL_BLOCK_SIZE,
-                                  attr))) {
-      } else {
-        ATOMIC_STORE(&is_inited_, true);
-      }
-    }
-    if (OB_SUCC(ret)) {
-      allocator_.set_attr(attr);
-    }
-    ATOMIC_STORE(&alloc_count_, 0);
-    ATOMIC_STORE(&free_count_, 0);
-    ATOMIC_STORE(&alloc_size_, 0);
+    ret = init_memtable_fifo_allocator(allocator_, is_inited_, attr);
+    reset_memtable_allocator_stats(alloc_count_, free_count_, alloc_size_);
     return ret;
   }
   void reset(bool only_check = false)
@@ -265,9 +267,7 @@ public:
     }
     if (!only_check) {
       allocator_.reset();
-      ATOMIC_STORE(&alloc_count_, 0);
-      ATOMIC_STORE(&free_count_, 0);
-      ATOMIC_STORE(&alloc_size_, 0);
+      reset_memtable_allocator_stats(alloc_count_, free_count_, alloc_size_);
       ATOMIC_STORE(&is_inited_, false);
     }
   }
@@ -290,12 +290,7 @@ public:
   }
   void free(void *ptr) override
   {
-    if (OB_ISNULL(ptr)) {
-      // do nothing
-    } else {
-      ATOMIC_INC(&free_count_);
-      allocator_.free(ptr);
-    }
+    free_memtable_allocation(allocator_, free_count_, ptr);
   }
 private:
   ObFIFOAllocator allocator_;
@@ -333,8 +328,6 @@ public:
   virtual void set_read_only();
   virtual void inc_ref();
   virtual void dec_ref();
-  void wait_pending_write();
-  void wait_write_end();
   virtual int write_auth(const bool exclusive);
   virtual int write_done();
   virtual int trans_begin();
@@ -519,8 +512,6 @@ public:
   int add_priority_record(const transaction::tablelock::ObTableLockPrioArg &arg,
                           const transaction::tablelock::ObTableLockOp &lock_op);
   int remove_priority_record(const transaction::tablelock::ObTableLockOp &lock_op);
-  int get_prio_op_array(transaction::tablelock::ObTableLockPrioOpArray &prio_op_array);
-  int prepare_prio_op_list(const transaction::tablelock::ObTableLockPrioOpArray &prio_op_array);
 private:
   int do_trans_end(
       const bool commit,

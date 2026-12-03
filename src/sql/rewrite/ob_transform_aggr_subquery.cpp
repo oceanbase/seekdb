@@ -484,7 +484,7 @@ int ObTransformAggrSubquery::check_aggr_first_validity(ObDMLStmt &stmt,
              subquery->is_set_stmt()) {
     is_valid = false;
     OPT_TRACE("subquery has rollup/having/limit offset/limit percent/win_func/set op");
-  } else if (OB_FAIL(check_subquery_aggr_item(*subquery, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_is_basic_aggr_item(*subquery, is_valid))) {
   } else if (!is_valid) {
     OPT_TRACE("has AVG aggregation");
   } else if (OB_FAIL(subquery->has_ref_assign_user_var(has_ref_assign_user_var))) {
@@ -1126,7 +1126,14 @@ int ObTransformAggrSubquery::get_trans_param(ObDMLStmt &stmt,
   ObSEArray<ObRawExpr *, 4> pre_group_by_exprs;  // where, group exprs
   ObSEArray<ObRawExpr *, 4> post_group_by_exprs; // having, select, assign values exprs
   ObSEArray<ObRawExpr *, 4> invalid_list;
-  if (OB_FAIL(pre_group_by_exprs.assign(stmt.get_condition_exprs()))) {
+  if (stmt.is_select_stmt() && static_cast<ObSelectStmt &>(stmt).has_group_by()) {
+    // A filter sharing a SELECT subquery stays above the split view.
+    ObSEArray<ObRawExpr *, 4> retained_conditions;
+    ret = ObTransformUtils::classify_where_conds(stmt, pre_group_by_exprs, retained_conditions);
+  } else {
+    ret = pre_group_by_exprs.assign(stmt.get_condition_exprs());
+  }
+  if (OB_FAIL(ret)) {
   } else if (stmt.is_select_stmt()) {
     ObSelectStmt &sel_stmt = static_cast<ObSelectStmt &>(stmt);
     if (sel_stmt.has_rollup()) {
@@ -1162,6 +1169,12 @@ int ObTransformAggrSubquery::get_trans_param(ObDMLStmt &stmt,
     for (int64_t j = 0; OB_SUCC(ret) && NULL == root_expr && j < params.count(); ++j) {
       bool is_valid = true;
       if (ObOptimizerUtil::find_item(invalid_list, params.at(j).ja_query_ref_)) {
+        is_valid = false;
+      } else if (!params.at(j).ja_query_ref_->is_scalar() &&
+                 !is_filter && !expr->has_flag(CNT_ALIAS) &&
+                 (!stmt.is_select_stmt() ||
+                  (static_cast<ObSelectStmt &>(stmt).has_group_by() && !post_group_by))) {
+        // A split view only pushes scalar query references from post-join expressions.
         is_valid = false;
       } else if (is_exists_op(expr->get_expr_type())) {
         if (OB_FAIL(choose_pullup_method_for_exists(params.at(j).ja_query_ref_,
@@ -1327,7 +1340,7 @@ int ObTransformAggrSubquery::check_join_first_validity(ObQueryRefRawExpr &query_
     LOG_TRACE("select item size is invalid",
               K(is_vector_assign), K(subquery->get_select_item_size()));
   // 2. check the aggr item
-  } else if (OB_FAIL(check_subquery_aggr_item(*subquery, is_valid))) {
+  } else if (OB_FAIL(ObTransformUtils::check_is_basic_aggr_item(*subquery, is_valid))) {
   } else if (!is_valid) {
     // do nothing
     OPT_TRACE("subquery has AVG aggregation");
@@ -1569,13 +1582,15 @@ int ObTransformAggrSubquery::modify_vector_comparison_expr_if_necessary(ObSelect
   if (OB_ISNULL(expr_factory) || OB_ISNULL(parent_expr_of_query_ref) || select_exprs.count() == 0) {
     ret = OB_ERR_UNEXPECTED;
   } else if (IS_SUBQUERY_COMPARISON_OP(parent_expr_of_query_ref->get_expr_type())) {
-    // construct a T_OP_ROW expr through vector projection term of subquery
-    ObOpRawExpr* op_row_expr;
-    ObSEArray<ObRawExpr*, 4> temp_expr;
-    if (OB_FAIL(ObTransformUtils::build_row_expr(*expr_factory, select_exprs, op_row_expr))) {
-    } else if (OB_FAIL(temp_expr.push_back(op_row_expr))) {
+    if (select_exprs.count() > 1 ||
+        T_OP_ROW == parent_expr_of_query_ref->get_param_expr(0)->get_expr_type()) {
+      ObOpRawExpr* op_row_expr;
+      ObSEArray<ObRawExpr*, 4> temp_expr;
+      if (OB_FAIL(ObTransformUtils::build_row_expr(*expr_factory, select_exprs, op_row_expr))) {
+      } else if (OB_FAIL(temp_expr.push_back(op_row_expr))) {
+      } else if (OB_FAIL(select_exprs.assign(temp_expr))) {
+      }
     }
-    select_exprs.assign(temp_expr);
     // replace parent_expr_of_query_ref with subquery comparison operator to the one of common comparison operator
     ObItemType value_cmp_type = T_INVALID;
     if (FAILEDx(ObTransformUtils::query_cmp_to_value_cmp(parent_expr_of_query_ref->get_expr_type(), value_cmp_type))) {
@@ -1783,24 +1798,6 @@ int ObTransformAggrSubquery::check_single_set_subquery(const ObSelectStmt &subqu
     // 2. subquery is not group by but has limit 1 and is not with tie
     limit_single_set = !is_null_value && limit_value == 1 &&
                        !subquery.is_fetch_with_ties();
-  }
-  return ret;
-}
-
-int ObTransformAggrSubquery::check_subquery_aggr_item(const ObSelectStmt &subquery,
-                                                      bool &is_valid)
-{
-  int ret = OB_SUCCESS;
-  is_valid = true;
-  for (int64_t i = 0; OB_SUCC(ret) && is_valid && i< subquery.get_aggr_item_size(); i++) {
-    const ObAggFunRawExpr *agg_expr = subquery.get_aggr_item(i);
-    if (OB_ISNULL(agg_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const ObItemType type = agg_expr->get_expr_type();
-      is_valid = (type == T_FUN_SUM || type == T_FUN_COUNT ||
-                  type == T_FUN_MIN || type == T_FUN_MAX);
-    }
   }
   return ret;
 }
@@ -2390,6 +2387,10 @@ int ObTransformAggrSubquery::check_can_trans_any_all_as_scalar_subquery(ObDMLStm
     ret = OB_ERR_UNEXPECTED;
   } else if (parent_expr->get_expr_type() != T_OP_SQ_EQ || !parent_expr->has_flag(IS_WITH_ANY)) {
     // only pure equal correlated condition can be converted to aggr-first join form
+  } else if (OB_ISNULL(parent_expr->get_param_expr(0))) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (parent_expr->get_param_expr(0)->has_flag(CNT_WINDOW_FUNC)) {
+    // IN-to-EXISTS would introduce a window-dependent parameter after parameter validation.
   } else if (OB_FAIL(ObTransformUtils::check_expr_used_as_condition(&stmt, 
                                                                     root_expr, 
                                                                     parent_expr, 
@@ -2624,12 +2625,6 @@ int ObTransformAggrSubquery::eliminate_redundant_aggregation_if_need(ObSelectStm
 
 int ObTransformAggrSubquery::check_rule_bypass(const ObDMLStmt &stmt, bool &reject)
 {
-  int ret = OB_SUCCESS;
-  reject = false;
-  if (is_normal_disabled_transform(stmt)) {
-    reject = true;
-  } else if (stmt.get_subquery_expr_size() < 1) {
-    reject = true;
-  }
-  return ret;
+  reject = should_bypass_subquery_rule(stmt, 1);
+  return OB_SUCCESS;
 }

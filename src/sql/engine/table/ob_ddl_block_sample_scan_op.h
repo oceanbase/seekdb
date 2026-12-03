@@ -56,17 +56,12 @@ class ObDDLBlockSampleScanOp : public ObTableScanOp
 {
 public:
   ObDDLBlockSampleScanOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
-    : ObTableScanOp(exec_ctx, spec, input), need_sample_(false) {}
+    : ObTableScanOp(exec_ctx, spec, input) {}
   virtual int inner_open() override;
-  virtual int inner_get_next_row() override;
-  virtual int inner_get_next_batch(const int64_t max_row_cnt) override;
   virtual void set_need_sample(bool flag) override
   {
-    need_sample_ = flag;
-    tsc_rtdef_.scan_rtdef_.sample_info_ = need_sample_ ? &(MY_SPEC.get_sample_info()) : nullptr;
+    set_block_sample_info(MY_SPEC.get_sample_info(), flag);
   }
-private:
-  bool need_sample_;
 };
 
 }

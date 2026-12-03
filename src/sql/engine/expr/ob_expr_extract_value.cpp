@@ -15,6 +15,8 @@
  */
 
 #include "ob_expr_extract_value.h"
+#include "sql/engine/expr/ob_expr_lob_utils.h"
+#include <inttypes.h>
 #include "sql/engine/expr/ob_expr_xml_func_helper.h"
 #include "sql/engine/ob_exec_context.h"
 
@@ -115,12 +117,12 @@ int ObExprExtractValue::eval_mysql_extract_value(const ObExpr &expr, ObEvalCtx &
   if (OB_FAIL(ret)) {
   } else if (OB_ISNULL(xml_base)) {
     if (xml_frag.empty()) {
-      if (OB_FAIL(ObXMLExprHelper::set_string_result(expr, ctx, res, value))) {
+      if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, value))) {
       }
     } else {
       res.set_null();
     }
-  } else if (OB_FAIL(ObXMLExprHelper::set_string_result(expr, ctx, res, value))) {
+  } else if (OB_FAIL(ObTextStringHelper::string_to_templob_result(expr, ctx, res, value))) {
   }
 
   return ret;
@@ -199,7 +201,7 @@ int ObExprExtractValue::extract_mysql_xpath_result(ObMulModeMemCtx *xml_mem_ctx,
     }
   } else if (cal_count) {
     common::ObSqlString sql_string;
-    sql_string.assign_fmt("%ld", result_nodes.count());
+    sql_string.assign_fmt("%" PRId64 "", result_nodes.count());
     if (OB_FAIL(xml_res.append(sql_string.ptr(), sql_string.length()))) {
     }
   } else if (OB_FAIL(append_text_into_buffer(xml_mem_ctx->allocator_, result_nodes, xml_res))) {
@@ -214,30 +216,6 @@ int ObExprExtractValue::extract_mysql_xpath_result(ObMulModeMemCtx *xml_mem_ctx,
   return ret;
 }
 
-
-int ObExprExtractValue::merge_text_nodes_with_same_parent(ObIAllocator *allocator, 
-                                                          ObIArray<ObIMulModeBase *> &result_nodes, 
-                                                          ObString &xml_res)
-{
-  int ret = OB_SUCCESS;
-  // text-nodes or skip-nodes has same parent 
-  ObIMulModeBase *child_node = NULL;
-  ObStringBuffer *buffer = NULL;
-  if (OB_ISNULL(buffer = OB_NEWx(ObStringBuffer, allocator, allocator))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < result_nodes.count(); i++) {
-    if (OB_ISNULL(child_node = result_nodes.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(append_text_value(*buffer, child_node))) {
-    }
-  } // end for
-  
-  if (OB_SUCC(ret)) {
-    xml_res.assign_ptr(buffer->ptr(), buffer->length());
-  }
-  return ret;
-}
 
 
 int ObExprExtractValue::append_text_value(ObStringBuffer &buffer, ObIMulModeBase *node)
@@ -284,89 +262,6 @@ int ObExprExtractValue::append_text_into_buffer(ObIAllocator *allocator,
         }
       }
     }
-  }
-
-  return ret;
-}
-
-int ObExprExtractValue::extract_node_value(ObIAllocator &allocator, ObIMulModeBase *node, ObString &xml_res)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(node)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (ObXMLExprHelper::is_xml_leaf_node(node->type())) {
-    if (OB_FAIL(node->get_value(xml_res))) {
-    }
-  } else if (ObXMLExprHelper::is_xml_element_node(node->type())) {
-    int64_t child_size = node->size();
-    if (child_size == 1 && ObXMLExprHelper::is_xml_element_node(node->at(0)->type())) {
-      ret = OB_EXTRACTVALUE_NOT_LEAF_NODE;
-    } else {
-      int64_t ele_node_num = 0;
-      ObIMulModeBase *child_node = NULL;
-      ObStringBuffer *buffer = NULL;
-      if (OB_ISNULL(buffer = OB_NEWx(ObStringBuffer, &allocator, (&allocator)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < child_size; i++) {
-        if (OB_ISNULL(child_node = node->at(i))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(append_text_value(*buffer, child_node))) {
-        } else if (ObXMLExprHelper::is_xml_element_node(child_node->type())) {
-          ele_node_num++;
-        } else {
-          // skip other node type
-        }
-      } // end for
-      if (ele_node_num > 0) {
-        ret = OB_ERR_EXTRACTVALUE_MULTI_NODES;
-        LOG_WARN("EXTRACTVALUE returns value of only one node", K(ele_node_num));
-      } else {
-        xml_res.assign_ptr(buffer->ptr(), buffer->length());
-      }
-    }
-  } // type == M_ELEMENT
-  return ret;
-}
-
-int ObExprExtractValue::has_same_parent_node(ObMulModeMemCtx *xml_mem_ctx, ObString& xpath_str, ObString& default_ns, 
-                                             ObIMulModeBase* xml_doc, ObPathVarObject* prefix_ns, bool &is_same_parent)
-{
-  int ret = OB_SUCCESS;
-  ObPathExprIter xpath_iter(xml_mem_ctx->allocator_);
-  ObIMulModeBase *node = NULL;
-  int64_t node_num = 0;
-  ObStringBuffer buffer(xml_mem_ctx->allocator_);  
-  ObString parent_xpath;
-  if (OB_FAIL(buffer.append(xpath_str))) {
-  } else if (OB_FAIL(buffer.append("/parent::node()"))) {
-  } else {
-    parent_xpath.assign_ptr(buffer.ptr(), buffer.length());
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(xpath_iter.init(xml_mem_ctx, parent_xpath, default_ns, xml_doc, prefix_ns))) {
-    ObXMLExprHelper::replace_xpath_ret_code(ret);
-  } else if (OB_FAIL(xpath_iter.open())) {
-    ObXMLExprHelper::replace_xpath_ret_code(ret);
-  }
-  while (OB_SUCC(ret)) {
-    if (OB_FAIL(xpath_iter.get_next_node(node))) {
-      if (ret != OB_ITER_END) {
-      }
-    } else {
-      node_num++;
-    }
-  }
-
-  if (ret == OB_ITER_END) {
-    ret = OB_SUCCESS;
-  }
-
-  if (node_num > 1) { // has different parent
-    is_same_parent = false;
-  } else {
-    is_same_parent = true;
   }
 
   return ret;

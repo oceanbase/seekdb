@@ -50,10 +50,8 @@ int ObExprGTIDSubset::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_exp
   return ret;
 }
 
-int ObExprGTIDSubset::calc_result_type2(ObExprResType &type,
-                                        ObExprResType &type1,
-                                        ObExprResType &type2,
-                                        common::ObExprTypeCtx &type_ctx) const
+static int calc_gtid_result_type(ObExprResType &type, ObExprResType &type1,
+                                 ObExprResType &type2, ObExprTypeCtx &type_ctx)
 {
   int ret = OB_SUCCESS;
   // result
@@ -68,6 +66,14 @@ int ObExprGTIDSubset::calc_result_type2(ObExprResType &type,
   type2.set_calc_type(ObVarcharType);
   type2.set_calc_collation_type(ObCharset::get_system_collation());
   return ret;
+}
+
+int ObExprGTIDSubset::calc_result_type2(ObExprResType &type,
+                                        ObExprResType &type1,
+                                        ObExprResType &type2,
+                                        common::ObExprTypeCtx &type_ctx) const
+{
+  return calc_gtid_result_type(type, type1, type2, type_ctx);
 }
 
 int ObExprGTIDSubset::eval_subset(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &result)
@@ -103,19 +109,7 @@ int ObExprGTIDSubtract::calc_result_type2(ObExprResType &type,
                                           ObExprResType &type2,
                                           common::ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  // result
-  type.set_type(ObIntType);
-  type_ctx.set_cast_mode(type_ctx.get_cast_mode() | CM_NULL_ON_WARN);
-
-  // set1
-  type1.set_calc_type(ObVarcharType);
-  type1.set_calc_collation_type(ObCharset::get_system_collation());
-
-  // set2
-  type2.set_calc_type(ObVarcharType);
-  type2.set_calc_collation_type(ObCharset::get_system_collation());
-  return ret;
+  return calc_gtid_result_type(type, type1, type2, type_ctx);
 }
 
 int ObExprGTIDSubtract::eval_subtract(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &result)

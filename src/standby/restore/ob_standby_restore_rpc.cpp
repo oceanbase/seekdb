@@ -111,29 +111,6 @@ int ObMigrationSSTableParam::check_sstable_meta(const ObSSTableMeta &sstable_met
   return ret;
 }
 
-int ObMigrationSSTableParam::get_merge_res(ObSSTableMergeRes &res) const
-{
-  int ret = OB_SUCCESS;
-  res.index_blocks_cnt_ = basic_meta_.index_macro_block_count_;
-  res.data_blocks_cnt_ = basic_meta_.data_macro_block_count_;
-  res.micro_block_cnt_ = basic_meta_.data_micro_block_count_;
-  res.data_column_cnt_ = basic_meta_.column_cnt_;
-  res.row_count_ = basic_meta_.row_count_;
-  res.max_merged_trans_version_ = basic_meta_.max_merged_trans_version_;
-  res.contain_uncommitted_row_ = basic_meta_.contain_uncommitted_row_;
-  res.occupy_size_ = basic_meta_.occupy_size_;
-  res.original_size_ = basic_meta_.original_size_;
-  res.data_checksum_ = basic_meta_.data_checksum_;
-  res.use_old_macro_block_count_ = basic_meta_.use_old_macro_block_count_;
-  res.compressor_type_ = basic_meta_.compressor_type_;
-  res.root_row_store_type_ = basic_meta_.root_row_store_type_;
-  res.root_macro_seq_ = basic_meta_.root_macro_seq_;
-  if (OB_FAIL(res.data_column_checksums_.assign(column_checksums_))) {
-    LOG_WARN("failed to assign standby sstable checksums", K(ret));
-  }
-  return ret;
-}
-
 int ObMigrationSSTableParam::serialize(char *buf, const int64_t len, int64_t &pos) const
 {
   int ret = OB_SUCCESS;

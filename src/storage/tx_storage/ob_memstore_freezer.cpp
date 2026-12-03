@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include "share/ob_server_struct.h"
+#include <inttypes.h>
 #include "rust/config.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "lib/alloc/alloc_func.h"
@@ -202,43 +203,6 @@ bool ObMemstoreFreezer::exist_ls_throttle_is_skipping()
   }
 
   return throttle_is_skipping_cache_.value_;
-}
-
-bool ObMemstoreFreezer::memstore_remain_memory_is_exhausting()
-{
-  int ret = OB_SUCCESS;
-  int64_t cur_ts = ObClockGenerator::getClock();
-  int64_t last_update_ts = memstore_remain_memory_is_exhausting_cache_.update_ts_;
-
-  if ((cur_ts - last_update_ts > UPDATE_INTERVAL) &&
-      ATOMIC_BCAS(&memstore_remain_memory_is_exhausting_cache_.update_ts_, last_update_ts, cur_ts)) {
-    bool remain_mem_exhausting = false;
-    if (false == memstore_info_.is_loaded_) {
-      LOG_INFO("[MemstoreFreezer] runtime is unavailable", KR(ret));
-    } else {
-      const int64_t MEMORY_IS_EXHAUSTING_PERCENTAGE = 10;
-      ObMemstoreAllocator &memstore_allocator =
-          share::server_service<share::ObSharedMemAllocMgr>()->memstore_allocator();
-      const int64_t memstore_limit = memstore_info_.get_memstore_limit();
-      const int64_t memstore_used = memstore_allocator.get_memstore_quota_used();
-      const int64_t memstore_remain = memstore_limit - memstore_used;
-      remain_mem_exhausting =
-          memstore_remain < lib::get_memory_by_percentage(
-              memstore_limit, MEMORY_IS_EXHAUSTING_PERCENTAGE);
-
-      if (remain_mem_exhausting && REACH_TIME_INTERVAL(1LL * 1000LL * 1000LL /* 1 second */)) {
-        STORAGE_LOG(INFO,
-                    "[MemstoreFreezer] memstore remain memory is exhausting",
-                    K(memstore_limit),
-                    K(memstore_remain),
-                    K(memstore_used));
-      }
-    }
-
-    memstore_remain_memory_is_exhausting_cache_.value_ = remain_mem_exhausting;
-  }
-
-  return memstore_remain_memory_is_exhausting_cache_.value_;
 }
 
 int ObMemstoreFreezer::ls_freeze_data_(ObLS *ls)
@@ -565,7 +529,6 @@ int ObMemstoreFreezer::check_and_freeze_mds_table_()
   int ret = OB_SUCCESS;
 
   if (REACH_TIME_INTERVAL(10 * 1000 * 1000 /*10 seconds*/)) {
-    bool trigger_flush = false;
     int64_t memory_budget = lib::get_memory_budget();
     int64_t trigger_freeze_memory = get_mds_freeze_trigger_memory();
     ObMdsAllocator &mds_allocator =
@@ -656,7 +619,7 @@ void ObMemstoreFreezer::report_freezer_source_events()
       ret = common::databuff_printf(server_event_value,
                                     MAX_MANAGEMENT_EVENT_VALUE_LENGTH,
                                     pos,
-                                    "%s: %ld; ",
+                                    "%s: %" PRId64 "; ",
                                     obj_to_cstring(ObFreezeSourceFlag(i)),
                                     captured_source_times);
     }
@@ -751,15 +714,13 @@ int ObMemstoreFreezer::unset_freezing_(const bool rollback_freeze_cnt)
   return ret;
 }
 
-int ObMemstoreFreezer::set_slow_freeze(
-    const common::ObTabletID &tablet_id,
-    const int64_t retire_clock)
+int ObMemstoreFreezer::set_slow_freeze(const common::ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else {
-    memstore_info_.set_slow_freeze(tablet_id, retire_clock, FREEZE_TRIGGER_INTERVAL);
+    memstore_info_.set_slow_freeze(tablet_id, FREEZE_TRIGGER_INTERVAL);
   }
   return ret;
 }
@@ -840,26 +801,6 @@ int ObMemstoreFreezer::set_memory_limit(const int64_t lower_limit,
                  share::server_service<share::ObSharedMemAllocMgr>()
                      ->memstore_allocator().get_memstore_quota_used());
       }
-    }
-  }
-  return ret;
-}
-
-int ObMemstoreFreezer::get_server_mem_limit(
-    int64_t &lower_limit,
-    int64_t &upper_limit) const
-{
-  int ret = OB_SUCCESS;
-  lower_limit = 0;
-  upper_limit = 0;
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-
-    if (false == memstore_info_.is_loaded_) {
-      ret = OB_NOT_REGISTERED;
-    } else {
-      memstore_info_.get_mem_limit(lower_limit, upper_limit);
     }
   }
   return ret;
@@ -1257,16 +1198,16 @@ int ObMemstoreFreezer::print_memory_usage(
   } else {
     ret = databuff_printf(print_buf, buf_len, pos,
                           "[MEMORY] "
-                          "now=% '15ld "
-                          "active_memstore_used=% '15ld "
-                          "memstore_quota_used=% '15ld "
-                          "memstore_freeze_trigger_limit=% '15ld "
-                          "memstore_limit=% '15ld "
-                          "memory_budget=% '15ld "
-                          "max_cached_memstore_size=% '15ld "
-                          "memstore_alloc_pos=% '15ld "
-                          "memstore_frozen_pos=% '15ld "
-                          "memstore_reclaimed_pos=% '15ld\n",
+                          "now=% '15" PRId64 " "
+                          "active_memstore_used=% '15" PRId64 " "
+                          "memstore_quota_used=% '15" PRId64 " "
+                          "memstore_freeze_trigger_limit=% '15" PRId64 " "
+                          "memstore_limit=% '15" PRId64 " "
+                          "memory_budget=% '15" PRId64 " "
+                          "max_cached_memstore_size=% '15" PRId64 " "
+                          "memstore_alloc_pos=% '15" PRId64 " "
+                          "memstore_frozen_pos=% '15" PRId64 " "
+                          "memstore_reclaimed_pos=% '15" PRId64 "\n",
                           ObClockGenerator::getClock(),
                           stat.active_memstore_used_,
                           stat.memstore_quota_used_,
@@ -1726,8 +1667,7 @@ void ObMemstoreAllocator::init_throttle_config(int64_t &resource_limit,
   const int64_t MEMSTORE_THROTTLE_TRIGGER_PERCENTAGE = 60;
   const int64_t MEMSTORE_THROTTLE_MAX_DURATION = 2LL * 60LL * 60LL * 1000LL * 1000LL;  // 2 hours
 
-  trigger_percentage = config::writing_throttling_trigger_percentage();
-  max_duration = config::writing_throttling_maximum_duration();
+  read_writing_throttle_config(trigger_percentage, max_duration);
   if (trigger_percentage <= 0 || max_duration <= 0) {
     COMMON_LOG_RET(WARN, OB_INVALID_CONFIG, "init throttle config with default value");
     trigger_percentage = MEMSTORE_THROTTLE_TRIGGER_PERCENTAGE;

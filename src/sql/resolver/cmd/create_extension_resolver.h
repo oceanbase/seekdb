@@ -9,7 +9,7 @@ class CreateExtensionResolver final : public ObCMDResolver
 {
 public:
   explicit CreateExtensionResolver(ObResolverParams &params) : ObCMDResolver(params) {}
-  int resolve(const ParseNode &tree) override;
+  int resolve(const peg::Node &tree);
 };
 } }
 #endif

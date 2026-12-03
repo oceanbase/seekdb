@@ -71,40 +71,50 @@ struct get_type<0, T, Rest...> {
   using type = T;
 };
 
-#include <type_traits>
+template <typename T, typename... Args>
+using TupleAssignResult = decltype(std::declval<T>().assign(std::declval<Args>()...));
 
-// Primary template with a static assertion
-// for a meaningful error message
-// if it ever gets instantiated.
-// We could leave it undefined if we didn't care.
+template <typename T, typename... Args>
+using TupleSerializeResult = decltype(std::declval<T>().serialize(std::declval<Args>()...));
 
-template<typename, typename T>
-struct has_assign {
-  static_assert(std::integral_constant<T, false>::value,
-    "Second template parameter needs to be of function type.");
+template <typename T, typename... Args>
+using TupleDeserializeResult = decltype(std::declval<T>().deserialize(std::declval<Args>()...));
+
+template <typename T, typename... Args>
+using TupleSerializeSizeResult = decltype(std::declval<T>().get_serialize_size(std::declval<Args>()...));
+
+template <typename C, typename Signature, template <typename...> class Method>
+struct HasTupleMethod
+{
+  static_assert(std::integral_constant<Signature, false>::value,
+      "Second template parameter needs to be of function type.");
 };
 
-// specialization that does the checking
-
-template<typename C, typename Ret, typename... Args>
-struct has_assign<C, Ret(Args...)> {
+template <typename C, typename Ret, typename... Args, template <typename...> class Method>
+struct HasTupleMethod<C, Ret(Args...), Method>
+{
 private:
-  template<typename T>
-  static constexpr auto check(T*)
-  -> typename
-    std::is_same<
-      decltype( std::declval<T>().assign( std::declval<Args>()... ) ),
-      Ret
-    >::type;  // attempt to call it and see if the return type is correct
+  template <typename T>
+  static auto check(T *) -> std::is_same<Method<T, Args...>, Ret>;
 
-  template<typename>
-  static constexpr std::false_type check(...);
-
-  typedef decltype(check<C>(0)) type;
+  template <typename>
+  static std::false_type check(...);
 
 public:
-  static constexpr bool value = type::value;
+  static constexpr bool value = decltype(check<C>(0))::value;
 };
+
+template <typename C, typename Signature>
+struct has_assign : HasTupleMethod<C, Signature, TupleAssignResult> {};
+
+template <typename C, typename Signature>
+struct has_serialize : HasTupleMethod<C, Signature, TupleSerializeResult> {};
+
+template <typename C, typename Signature>
+struct has_deserialize : HasTupleMethod<C, Signature, TupleDeserializeResult> {};
+
+template <typename C, typename Signature>
+struct has_get_serialize_size : HasTupleMethod<C, Signature, TupleSerializeSizeResult> {};
 
 template <typename T, typename std::enable_if<has_assign<T, int(const T&)>::value, bool>::type = true>
 int copy_assign_element(T &lhs, const T &rhs) {
@@ -116,128 +126,25 @@ int copy_assign_element(T &lhs, const T &rhs) {
   return 0;
 }
 
-template<typename, typename T>
-struct has_serialize {
-  static_assert(std::integral_constant<T, false>::value,
-    "Second template parameter needs to be of function type.");
-};
-
-template<typename C, typename Ret, typename... Args>
-struct has_serialize<C, Ret(Args...)> {
-private:
-  template<typename T>
-  static constexpr auto check(T*)
-  -> typename
-    std::is_same<
-      decltype( std::declval<T>().serialize( std::declval<Args>()... ) ),
-      Ret
-    >::type;  // attempt to call it and see if the return type is correct
-
-  template<typename>
-  static constexpr std::false_type check(...);
-
-  typedef decltype(check<C>(0)) type;
-
-public:
-  static constexpr bool value = type::value;
-};
-
-template <typename ...Rest>
-struct has_serialize_for_all_type;
-
-template <typename T, typename ...Rest>
-struct has_serialize_for_all_type<T, Rest...>
+template <template <typename, typename> class Trait, typename Signature, typename T, typename... Rest>
+struct HasTupleMethodForAll
 {
-  static constexpr bool value = has_serialize_for_all_type<T>::value && has_serialize_for_all_type<Rest...>::value;
+  static constexpr bool value =
+      (!std::is_class<T>::value || Trait<T, Signature>::value) &&
+      ((!std::is_class<Rest>::value || Trait<Rest, Signature>::value) && ...);
 };
 
-template <typename T>
-struct has_serialize_for_all_type<T>
-{
-  static constexpr bool value = std::is_class<T>::value ? has_serialize<T, int(char *, const int64_t, int64_t &)>::value : true;
-};
+template <typename T, typename... Rest>
+struct has_serialize_for_all_type :
+    HasTupleMethodForAll<has_serialize, int(char *, int64_t, int64_t &), T, Rest...> {};
 
-template<typename, typename T>
-struct has_deserialize {
-  static_assert(std::integral_constant<T, false>::value,
-    "Second template parameter needs to be of function type.");
-};
+template <typename T, typename... Rest>
+struct has_deserialize_for_all_type :
+    HasTupleMethodForAll<has_deserialize, int(const char *, int64_t, int64_t &), T, Rest...> {};
 
-template<typename C, typename Ret, typename... Args>
-struct has_deserialize<C, Ret(Args...)> {
-private:
-  template<typename T>
-  static constexpr auto check(T*)
-  -> typename
-    std::is_same<
-      decltype( std::declval<T>().deserialize( std::declval<Args>()... ) ),
-      Ret
-    >::type;  // attempt to call it and see if the return type is correct
-
-  template<typename>
-  static constexpr std::false_type check(...);
-
-  typedef decltype(check<C>(0)) type;
-
-public:
-  static constexpr bool value = type::value;
-};
-
-template <typename ...Rest>
-struct has_deserialize_for_all_type;
-
-template <typename T, typename ...Rest>
-struct has_deserialize_for_all_type<T, Rest...>
-{
-  static constexpr bool value = has_deserialize_for_all_type<T>::value && has_deserialize_for_all_type<Rest...>::value;
-};
-
-template <typename T>
-struct has_deserialize_for_all_type<T>
-{
-  static constexpr bool value = std::is_class<T>::value ? has_deserialize<T, int(const char *, const int64_t, int64_t &)>::value : true;
-};
-
-template<typename, typename T>
-struct has_get_serialize_size {
-  static_assert(std::integral_constant<T, false>::value,
-    "Second template parameter needs to be of function type.");
-};
-
-template<typename C, typename Ret, typename... Args>
-struct has_get_serialize_size<C, Ret(Args...)> {
-private:
-  template<typename T>
-  static constexpr auto check(T*)
-  -> typename
-    std::is_same<
-      decltype( std::declval<T>().get_serialize_size( std::declval<Args>()... ) ),
-      Ret
-    >::type;  // attempt to call it and see if the return type is correct
-
-  template<typename>
-  static constexpr std::false_type check(...);
-
-  typedef decltype(check<C>(0)) type;
-
-public:
-  static constexpr bool value = type::value;
-};
-
-template <typename ...Rest>
-struct has_get_serialize_size_for_all_type;
-
-template <typename T, typename ...Rest>
-struct has_get_serialize_size_for_all_type<T, Rest...>
-{
-  static constexpr bool value = has_get_serialize_size_for_all_type<T>::value && has_get_serialize_size_for_all_type<Rest...>::value;
-};
-
-template <typename T>
-struct has_get_serialize_size_for_all_type<T>
-{
-  static constexpr bool value = std::is_class<T>::value ? has_get_serialize_size<T, int64_t()>::value : true;
-};
+template <typename T, typename... Rest>
+struct has_get_serialize_size_for_all_type :
+    HasTupleMethodForAll<has_get_serialize_size, int64_t(), T, Rest...> {};
 
 template <typename ELEMENT_TYPE, typename HEAD, typename ...OTHERS>
 struct ConvertElementTypeToIndex
@@ -263,35 +170,16 @@ protected:
   template <int N, typename FUNC>
   struct ForEachHelper
   {
-    static int iterate(std::tuple<T...> &tuple, FUNC &functor)
+    template <typename Tuple>
+    static int iterate(Tuple &tuple, FUNC &functor)
     {
       int ret = OB_SUCCESS;
-      if (OB_FAIL(functor(std::get<N>(tuple)))) {
-        // OB_LOG(WARN, "apply FUNC on element failed", K(ret), K(N), K(std::get<N>(tuple)));
-      } else if (OB_SUCCESS != (ret = (ForEachHelper<N+1, FUNC>::iterate(tuple, functor)))) {
+      if constexpr (N < sizeof...(T)) {
+        if (OB_SUCC(functor(std::get<N>(tuple)))) {
+          ret = ForEachHelper<N + 1, FUNC>::iterate(tuple, functor);
+        }
       }
       return ret;
-    }
-    static int iterate(const std::tuple<T...> &tuple, FUNC &functor)
-    {
-      int ret = OB_SUCCESS;
-      if (OB_FAIL(functor(std::get<N>(tuple)))) {
-        // OB_LOG(WARN, "apply FUNC on element failed", K(ret), K(N), K(std::get<N>(tuple)));
-      } else if (OB_SUCCESS != (ret = (ForEachHelper<N+1, FUNC>::iterate(tuple, functor)))) {
-      }
-      return ret;
-    }
-  };
-  template <typename FUNC>
-  struct ForEachHelper<sizeof...(T), FUNC>
-  {
-    static int iterate(std::tuple<T...> &tuple, FUNC &functor)
-    {
-      return OB_SUCCESS;
-    }
-    static int iterate(const std::tuple<T...> &tuple, FUNC &functor)
-    {
-      return OB_SUCCESS;
     }
   };
 public:

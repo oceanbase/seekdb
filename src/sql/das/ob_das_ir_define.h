@@ -84,6 +84,15 @@ public:
       mode_flag_(NATURAL_LANGUAGE_MODE),
       flags_(0),
       field_boost_expr_(nullptr) {}
+  int build_inv_idx_token_range(
+      common::ObArenaAllocator &ctx_alloc,
+      const common::ObString &query_token,
+      common::ObNewRange &scan_range) const;
+  int build_inv_idx_doc_range(
+      common::ObArenaAllocator &ctx_alloc,
+      const common::ObString &query_token,
+      const ObDocIdExt &doc_id,
+      common::ObNewRange &scan_range) const;
   bool need_calc_relevance() const { return nullptr != relevance_expr_; }
   bool need_proj_relevance_score() const { return nullptr != relevance_proj_col_; }
   bool need_inv_idx_agg() const { return has_inv_agg_ && need_calc_relevance(); }
@@ -199,7 +208,6 @@ public:
 
 struct ObDASIRScanRtDef : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASIRScanRtDef()
     : ObDASAttachRtDef(DAS_OP_IR_SCAN),
@@ -281,7 +289,6 @@ public:
 
 struct ObDASIRAuxLookupRtDef : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASIRAuxLookupRtDef()
     : ObDASAttachRtDef(DAS_OP_IR_AUX_LOOKUP) {}
@@ -374,7 +381,6 @@ public:
 
 struct ObDASFuncLookupRtDef : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASFuncLookupRtDef()
     : ObDASAttachRtDef(DAS_OP_FUNC_LOOKUP) {}
@@ -442,7 +448,6 @@ public:
 
 struct ObDASIREsMatchRtDef : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASIREsMatchRtDef()
     : ObDASAttachRtDef(DAS_OP_IR_ES_MATCH),
@@ -470,7 +475,6 @@ public:
 
 struct ObDASIREsScoreRtDef : ObDASAttachRtDef
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDASIREsScoreRtDef()
     : ObDASAttachRtDef(DAS_OP_IR_ES_SCORE) {}

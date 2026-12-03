@@ -47,6 +47,319 @@ struct SourceState
   TO_STRING_KV(K_(entry), K_(has_entry), K_(exhausted));
 };
 
+using RetrievalMatches = common::ObSEArray<ObSparseRetrievalMatch, 16>;
+
+template <typename Sources>
+int reuse_sources(const Sources &sources, const bool switch_source)
+{
+  int ret = OB_SUCCESS;
+  for (int64_t i = 0; OB_SUCC(ret) && i < sources.count(); ++i) {
+    ret = sources.at(i)->reuse(switch_source);
+  }
+  return ret;
+}
+
+template <typename Sources>
+void reset_sources(const Sources &sources)
+{
+  for (int64_t i = 0; i < sources.count(); ++i) {
+    sources.at(i)->reset();
+  }
+}
+
+template <typename Sources>
+void destroy_sources(const Sources &sources)
+{
+  for (int64_t i = 0; i < sources.count(); ++i) {
+    sources.at(i)->destroy();
+  }
+}
+
+int compare_matches(
+    ObISparseRetrievalIdOps &id_ops,
+    const ObSparseRetrievalMatch &left,
+    const ObSparseRetrievalMatch &right,
+    int &cmp_result)
+{
+  int ret = OB_SUCCESS;
+  if (left.score_ > right.score_) {
+    cmp_result = 1;
+  } else if (left.score_ < right.score_) {
+    cmp_result = -1;
+  } else {
+    int id_cmp = 0;
+    if (OB_FAIL(id_ops.compare(left.id_.view(), right.id_.view(), id_cmp))) {
+    } else {
+      // A smaller id wins a score tie.
+      cmp_result = -id_cmp;
+    }
+  }
+  return ret;
+}
+
+int sift_up(
+    RetrievalMatches &results,
+    ObISparseRetrievalIdOps &id_ops,
+    const int64_t start_idx)
+{
+  int ret = OB_SUCCESS;
+  int64_t child_idx = start_idx;
+  while (OB_SUCC(ret) && child_idx > 0) {
+    const int64_t parent_idx = (child_idx - 1) / 2;
+    int cmp_result = 0;
+    if (OB_FAIL(compare_matches(
+        id_ops, results.at(child_idx), results.at(parent_idx), cmp_result))) {
+    } else if (cmp_result >= 0) {
+      break;
+    } else {
+      const ObSparseRetrievalMatch tmp = results.at(parent_idx);
+      results.at(parent_idx) = results.at(child_idx);
+      results.at(child_idx) = tmp;
+      child_idx = parent_idx;
+    }
+  }
+  return ret;
+}
+
+int sift_down(
+    RetrievalMatches &results,
+    ObISparseRetrievalIdOps &id_ops,
+    const int64_t heap_size,
+    const int64_t start_idx)
+{
+  int ret = OB_SUCCESS;
+  int64_t parent_idx = start_idx;
+  while (OB_SUCC(ret)) {
+    const int64_t left_idx = parent_idx * 2 + 1;
+    if (left_idx >= heap_size) {
+      break;
+    }
+    int64_t worst_child_idx = left_idx;
+    const int64_t right_idx = left_idx + 1;
+    if (right_idx < heap_size) {
+      int cmp_result = 0;
+      if (OB_FAIL(compare_matches(
+          id_ops, results.at(right_idx), results.at(left_idx), cmp_result))) {
+      } else if (cmp_result < 0) {
+        worst_child_idx = right_idx;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      int cmp_result = 0;
+      if (OB_FAIL(compare_matches(
+          id_ops, results.at(worst_child_idx), results.at(parent_idx), cmp_result))) {
+      } else if (cmp_result >= 0) {
+        break;
+      } else {
+        const ObSparseRetrievalMatch tmp = results.at(parent_idx);
+        results.at(parent_idx) = results.at(worst_child_idx);
+        results.at(worst_child_idx) = tmp;
+        parent_idx = worst_child_idx;
+      }
+    }
+  }
+  return ret;
+}
+
+int retain_candidate(
+    RetrievalMatches &results,
+    ObISparseRetrievalIdOps &id_ops,
+    ObISparseRetrievalFilter *filter,
+    const int64_t candidate_limit,
+    const ObSparseRetrievalMatch &match)
+{
+  int ret = OB_SUCCESS;
+  bool accepted = true;
+  if (nullptr != filter && OB_FAIL(filter->accept(match.id_.view(), accepted))) {
+  } else if (!accepted || 0 == candidate_limit) {
+  } else if (results.count() < candidate_limit) {
+    if (OB_FAIL(results.push_back(match))) {
+    } else if (OB_FAIL(sift_up(results, id_ops, results.count() - 1))) {
+    }
+  } else {
+    // The root is the worst retained match.  Keeping that invariant makes
+    // every threshold decision O(log K), while still allowing comparator
+    // failures to propagate through the integer-returning heap operations.
+    int cmp_result = 0;
+    if (OB_FAIL(compare_matches(id_ops, match, results.at(0), cmp_result))) {
+    } else if (cmp_result > 0) {
+      results.at(0) = match;
+      if (OB_FAIL(sift_down(results, id_ops, results.count(), 0))) {
+      }
+    }
+  }
+  return ret;
+}
+
+int sort_results(RetrievalMatches &results, ObISparseRetrievalIdOps &id_ops)
+{
+  int ret = OB_SUCCESS;
+  // Repeatedly move the worst heap root to the tail.  The remaining prefix
+  // stays a worst-root heap, so the finished array is best-first with the
+  // same score-desc/id-asc policy used for retention.
+  for (int64_t heap_size = results.count(); OB_SUCC(ret) && heap_size > 1; --heap_size) {
+    const ObSparseRetrievalMatch tmp = results.at(0);
+    results.at(0) = results.at(heap_size - 1);
+    results.at(heap_size - 1) = tmp;
+    if (OB_FAIL(sift_down(results, id_ops, heap_size - 1, 0))) {
+    }
+  }
+  return ret;
+}
+
+int load_missing_entries(
+    const common::ObSEArray<ObISparseRetrievalSource *, 4> &sources,
+    common::ObSEArray<SourceState, 4> &source_states,
+    bool &all_exhausted)
+{
+  int ret = OB_SUCCESS;
+  all_exhausted = true;
+  for (int64_t i = 0; OB_SUCC(ret) && i < sources.count(); ++i) {
+    SourceState &source_state = source_states.at(i);
+    if (source_state.exhausted_) {
+    } else if (!source_state.has_entry_) {
+      ObSparseRetrievalEntryView entry;
+      if (OB_FAIL(sources.at(i)->next(entry))) {
+        if (OB_ITER_END == ret) {
+          ret = OB_SUCCESS;
+          source_state.exhausted_ = true;
+        } else {
+        }
+      } else if (OB_UNLIKELY(!entry.id_.is_valid())) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        source_state.entry_ = entry;
+        source_state.has_entry_ = true;
+      }
+    }
+    if (!source_state.exhausted_) {
+      all_exhausted = false;
+    }
+  }
+  return ret;
+}
+
+int find_min_source(
+    const common::ObSEArray<SourceState, 4> &source_states,
+    ObISparseRetrievalIdOps &id_ops,
+    int64_t &min_source_idx)
+{
+  int ret = OB_SUCCESS;
+  min_source_idx = -1;
+  for (int64_t i = 0; OB_SUCC(ret) && i < source_states.count(); ++i) {
+    const SourceState &source_state = source_states.at(i);
+    if (!source_state.has_entry_) {
+    } else if (min_source_idx < 0) {
+      min_source_idx = i;
+    } else {
+      int cmp_result = 0;
+      if (OB_FAIL(id_ops.compare(
+          source_state.entry_.id_,
+          source_states.at(min_source_idx).entry_.id_,
+          cmp_result))) {
+      } else if (cmp_result < 0) {
+        min_source_idx = i;
+      }
+    }
+  }
+  if (OB_SUCC(ret) && min_source_idx < 0) {
+    ret = OB_ITER_END;
+  }
+  return ret;
+}
+
+int collect_current_id(
+    common::ObSEArray<SourceState, 4> &source_states,
+    ObISparseRetrievalIdOps &id_ops,
+    const common::ObSEArray<double, 4> &dimension_weights,
+    const int64_t min_source_idx,
+    ObSparseRetrievalMatch &match)
+{
+  int ret = OB_SUCCESS;
+  const ObSparseRetrievalIdView min_id = source_states.at(min_source_idx).entry_.id_;
+  match.score_ = 0.0;
+  if (OB_FAIL(match.id_.assign(min_id))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < source_states.count(); ++i) {
+    SourceState &source_state = source_states.at(i);
+    if (!source_state.has_entry_) {
+    } else {
+      int cmp_result = 0;
+      if (OB_FAIL(id_ops.compare(source_state.entry_.id_, min_id, cmp_result))) {
+      } else if (0 == cmp_result) {
+        const double weight = dimension_weights.empty()
+            ? 1.0 : dimension_weights.at(i);
+        match.score_ += source_state.entry_.score_ * weight;
+        source_state.has_entry_ = false;
+      }
+    }
+  }
+  return ret;
+}
+
+int mark_cursor_failed(const int error, CursorState &state, int &saved_error)
+{
+  saved_error = error;
+  state = CursorState::FAILED;
+  return error;
+}
+
+int next_single_result(
+    ObSparseRetrievalCursor &cursor,
+    CursorState &state,
+    int &saved_error,
+    const ObSparseRetrievalMatch *&match)
+{
+  int ret = OB_SUCCESS;
+  int64_t count = 0;
+  const ObSparseRetrievalMatch *matches = nullptr;
+  match = nullptr;
+  if (OB_FAIL(cursor.next_batch(1, matches, count))) {
+  } else if (OB_UNLIKELY(1 != count || OB_ISNULL(matches))) {
+    ret = mark_cursor_failed(OB_ERR_UNEXPECTED, state, saved_error);
+  } else {
+    match = matches;
+  }
+  return ret;
+}
+
+template <typename Materialize>
+int next_result_batch(
+    const int64_t capacity,
+    const int64_t max_batch_size,
+    CursorState &state,
+    int &saved_error,
+    const RetrievalMatches &results,
+    int64_t &result_index,
+    Materialize materialize,
+    const ObSparseRetrievalMatch *&matches,
+    int64_t &count)
+{
+  int ret = OB_SUCCESS;
+  matches = nullptr;
+  count = 0;
+  if (CursorState::FAILED == state) {
+    ret = saved_error;
+  } else if (CursorState::RESET == state) {
+    ret = OB_NOT_INIT;
+  } else if (capacity < 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (0 == capacity) {
+  } else if (CursorState::READY == state && OB_FAIL(materialize())) {
+    mark_cursor_failed(ret, state, saved_error);
+  }
+  if (OB_FAIL(ret)) {
+  } else if (CursorState::EXHAUSTED == state || result_index >= results.count()) {
+    state = CursorState::EXHAUSTED;
+    ret = OB_ITER_END;
+  } else {
+    count = MIN(MIN(capacity, max_batch_size), results.count() - result_index);
+    matches = &results.at(result_index);
+    result_index += count;
+  }
+  return ret;
+}
+
 class ObSparseRetrievalDaaTCursor final : public ObSparseRetrievalCursor
 {
 public:
@@ -79,17 +392,6 @@ public:
 
 private:
   int materialize();
-  int load_missing_entries(bool &all_exhausted);
-  int find_min_source(int64_t &min_source_idx);
-  int collect_current_id(const int64_t min_source_idx, ObSparseRetrievalMatch &match);
-  int retain_candidate(const ObSparseRetrievalMatch &match);
-  int sift_up(const int64_t start_idx);
-  int sift_down(const int64_t heap_size, const int64_t start_idx);
-  int sort_results();
-  int compare_matches(
-      const ObSparseRetrievalMatch &left,
-      const ObSparseRetrievalMatch &right,
-      int &cmp_result) const;
   int fail(const int error);
   void clear_algorithm_state();
 
@@ -102,7 +404,7 @@ private:
   common::ObSEArray<double, 4> dimension_weights_;
   int64_t candidate_limit_;
   int64_t max_batch_size_;
-  common::ObSEArray<ObSparseRetrievalMatch, 16> results_;
+  RetrievalMatches results_;
   int64_t result_index_;
   int saved_error_;
   CursorState state_;
@@ -152,213 +454,7 @@ int ObSparseRetrievalDaaTCursor::init(const ObSparseRetrievalDaaTRequest &reques
 
 int ObSparseRetrievalDaaTCursor::fail(const int error)
 {
-  saved_error_ = error;
-  state_ = CursorState::FAILED;
-  return error;
-}
-
-int ObSparseRetrievalDaaTCursor::load_missing_entries(bool &all_exhausted)
-{
-  int ret = OB_SUCCESS;
-  all_exhausted = true;
-  for (int64_t i = 0; OB_SUCC(ret) && i < sources_.count(); ++i) {
-    SourceState &source_state = source_states_.at(i);
-    if (source_state.exhausted_) {
-    } else if (!source_state.has_entry_) {
-      ObSparseRetrievalEntryView entry;
-      if (OB_FAIL(sources_.at(i)->next(entry))) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          source_state.exhausted_ = true;
-        } else {
-        }
-      } else if (OB_UNLIKELY(!entry.id_.is_valid())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        source_state.entry_ = entry;
-        source_state.has_entry_ = true;
-      }
-    }
-    if (!source_state.exhausted_) {
-      all_exhausted = false;
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalDaaTCursor::find_min_source(int64_t &min_source_idx)
-{
-  int ret = OB_SUCCESS;
-  min_source_idx = -1;
-  for (int64_t i = 0; OB_SUCC(ret) && i < source_states_.count(); ++i) {
-    const SourceState &source_state = source_states_.at(i);
-    if (!source_state.has_entry_) {
-    } else if (min_source_idx < 0) {
-      min_source_idx = i;
-    } else {
-      int cmp_result = 0;
-      if (OB_FAIL(id_ops_->compare(
-          source_state.entry_.id_,
-          source_states_.at(min_source_idx).entry_.id_,
-          cmp_result))) {
-      } else if (cmp_result < 0) {
-        min_source_idx = i;
-      }
-    }
-  }
-  if (OB_SUCC(ret) && min_source_idx < 0) {
-    ret = OB_ITER_END;
-  }
-  return ret;
-}
-
-int ObSparseRetrievalDaaTCursor::collect_current_id(
-    const int64_t min_source_idx,
-    ObSparseRetrievalMatch &match)
-{
-  int ret = OB_SUCCESS;
-  const ObSparseRetrievalIdView min_id = source_states_.at(min_source_idx).entry_.id_;
-  match.score_ = 0.0;
-  if (OB_FAIL(match.id_.assign(min_id))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < source_states_.count(); ++i) {
-    SourceState &source_state = source_states_.at(i);
-    if (!source_state.has_entry_) {
-    } else {
-      int cmp_result = 0;
-      if (OB_FAIL(id_ops_->compare(source_state.entry_.id_, min_id, cmp_result))) {
-      } else if (0 == cmp_result) {
-        const double weight = dimension_weights_.empty()
-            ? 1.0 : dimension_weights_.at(i);
-        match.score_ += source_state.entry_.score_ * weight;
-        source_state.has_entry_ = false;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalDaaTCursor::retain_candidate(const ObSparseRetrievalMatch &match)
-{
-  int ret = OB_SUCCESS;
-  bool accepted = true;
-  if (nullptr != filter_ && OB_FAIL(filter_->accept(match.id_.view(), accepted))) {
-  } else if (!accepted || 0 == candidate_limit_) {
-  } else if (results_.count() < candidate_limit_) {
-    if (OB_FAIL(results_.push_back(match))) {
-    } else if (OB_FAIL(sift_up(results_.count() - 1))) {
-    }
-  } else {
-    // The root is the worst retained match.  Keeping that invariant makes
-    // every threshold decision O(log K), while still allowing comparator
-    // failures to propagate through the integer-returning heap operations.
-    int cmp_result = 0;
-    if (OB_FAIL(compare_matches(match, results_.at(0), cmp_result))) {
-    } else if (cmp_result < 0) {
-      // match is worse than the retained threshold
-    } else if (cmp_result > 0) {
-      results_.at(0) = match;
-      if (OB_FAIL(sift_down(results_.count(), 0))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalDaaTCursor::sift_up(const int64_t start_idx)
-{
-  int ret = OB_SUCCESS;
-  int64_t child_idx = start_idx;
-  while (OB_SUCC(ret) && child_idx > 0) {
-    const int64_t parent_idx = (child_idx - 1) / 2;
-    int cmp_result = 0;
-    if (OB_FAIL(compare_matches(
-        results_.at(child_idx), results_.at(parent_idx), cmp_result))) {
-    } else if (cmp_result >= 0) {
-      break;
-    } else {
-      const ObSparseRetrievalMatch tmp = results_.at(parent_idx);
-      results_.at(parent_idx) = results_.at(child_idx);
-      results_.at(child_idx) = tmp;
-      child_idx = parent_idx;
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalDaaTCursor::sift_down(
-    const int64_t heap_size,
-    const int64_t start_idx)
-{
-  int ret = OB_SUCCESS;
-  int64_t parent_idx = start_idx;
-  while (OB_SUCC(ret)) {
-    const int64_t left_idx = parent_idx * 2 + 1;
-    if (left_idx >= heap_size) {
-      break;
-    }
-    int64_t worst_child_idx = left_idx;
-    const int64_t right_idx = left_idx + 1;
-    if (right_idx < heap_size) {
-      int cmp_result = 0;
-      if (OB_FAIL(compare_matches(
-          results_.at(right_idx), results_.at(left_idx), cmp_result))) {
-      } else if (cmp_result < 0) {
-        worst_child_idx = right_idx;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      int cmp_result = 0;
-      if (OB_FAIL(compare_matches(
-          results_.at(worst_child_idx), results_.at(parent_idx), cmp_result))) {
-      } else if (cmp_result >= 0) {
-        break;
-      } else {
-        const ObSparseRetrievalMatch tmp = results_.at(parent_idx);
-        results_.at(parent_idx) = results_.at(worst_child_idx);
-        results_.at(worst_child_idx) = tmp;
-        parent_idx = worst_child_idx;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalDaaTCursor::compare_matches(
-    const ObSparseRetrievalMatch &left,
-    const ObSparseRetrievalMatch &right,
-    int &cmp_result) const
-{
-  int ret = OB_SUCCESS;
-  if (left.score_ > right.score_) {
-    cmp_result = 1;
-  } else if (left.score_ < right.score_) {
-    cmp_result = -1;
-  } else {
-    int id_cmp = 0;
-    if (OB_FAIL(id_ops_->compare(left.id_.view(), right.id_.view(), id_cmp))) {
-    } else {
-      // A smaller id wins a score tie.
-      cmp_result = -id_cmp;
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalDaaTCursor::sort_results()
-{
-  int ret = OB_SUCCESS;
-  // Repeatedly move the worst heap root to the tail.  The remaining prefix
-  // stays a worst-root heap, so the finished array is best-first with the
-  // same score-desc/id-asc policy used for retention.
-  for (int64_t heap_size = results_.count(); OB_SUCC(ret) && heap_size > 1; --heap_size) {
-    const ObSparseRetrievalMatch tmp = results_.at(0);
-    results_.at(0) = results_.at(heap_size - 1);
-    results_.at(heap_size - 1) = tmp;
-    if (OB_FAIL(sift_down(heap_size - 1, 0))) {
-    }
-  }
-  return ret;
+  return mark_cursor_failed(error, state_, saved_error_);
 }
 
 int ObSparseRetrievalDaaTCursor::materialize()
@@ -368,19 +464,20 @@ int ObSparseRetrievalDaaTCursor::materialize()
   while (OB_SUCC(ret) && !all_exhausted) {
     int64_t min_source_idx = -1;
     ObSparseRetrievalMatch match;
-    if (OB_FAIL(load_missing_entries(all_exhausted))) {
+    if (OB_FAIL(load_missing_entries(sources_, source_states_, all_exhausted))) {
     } else if (all_exhausted) {
-    } else if (OB_FAIL(find_min_source(min_source_idx))) {
+    } else if (OB_FAIL(find_min_source(source_states_, *id_ops_, min_source_idx))) {
       if (OB_ITER_END == ret) {
         ret = OB_SUCCESS;
         all_exhausted = true;
       } else {
       }
-    } else if (OB_FAIL(collect_current_id(min_source_idx, match))) {
-    } else if (OB_FAIL(retain_candidate(match))) {
+    } else if (OB_FAIL(collect_current_id(
+        source_states_, *id_ops_, dimension_weights_, min_source_idx, match))) {
+    } else if (OB_FAIL(retain_candidate(results_, *id_ops_, filter_, candidate_limit_, match))) {
     }
   }
-  if (OB_SUCC(ret) && OB_FAIL(sort_results())) {
+  if (OB_SUCC(ret) && OB_FAIL(sort_results(results_, *id_ops_))) {
   }
   if (OB_SUCC(ret)) {
     result_index_ = 0;
@@ -391,17 +488,7 @@ int ObSparseRetrievalDaaTCursor::materialize()
 
 int ObSparseRetrievalDaaTCursor::next(const ObSparseRetrievalMatch *&match)
 {
-  int ret = OB_SUCCESS;
-  int64_t count = 0;
-  const ObSparseRetrievalMatch *matches = nullptr;
-  match = nullptr;
-  if (OB_FAIL(next_batch(1, matches, count))) {
-  } else if (OB_UNLIKELY(1 != count || OB_ISNULL(matches))) {
-    ret = fail(OB_ERR_UNEXPECTED);
-  } else {
-    match = matches;
-  }
-  return ret;
+  return next_single_result(*this, state_, saved_error_, match);
 }
 
 int ObSparseRetrievalDaaTCursor::next_batch(
@@ -409,29 +496,8 @@ int ObSparseRetrievalDaaTCursor::next_batch(
     const ObSparseRetrievalMatch *&matches,
     int64_t &count)
 {
-  int ret = OB_SUCCESS;
-  matches = nullptr;
-  count = 0;
-  if (CursorState::FAILED == state_) {
-    ret = saved_error_;
-  } else if (CursorState::RESET == state_) {
-    ret = OB_NOT_INIT;
-  } else if (capacity < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (0 == capacity) {
-  } else if (CursorState::READY == state_ && OB_FAIL(materialize())) {
-    ret = fail(ret);
-  }
-  if (OB_FAIL(ret)) {
-  } else if (CursorState::EXHAUSTED == state_ || result_index_ >= results_.count()) {
-    state_ = CursorState::EXHAUSTED;
-    ret = OB_ITER_END;
-  } else {
-    count = MIN(MIN(capacity, max_batch_size_), results_.count() - result_index_);
-    matches = &results_.at(result_index_);
-    result_index_ += count;
-  }
-  return ret;
+  return next_result_batch(capacity, max_batch_size_, state_, saved_error_, results_, result_index_,
+                           [this]() { return materialize(); }, matches, count);
 }
 
 void ObSparseRetrievalDaaTCursor::clear_algorithm_state()
@@ -446,14 +512,7 @@ void ObSparseRetrievalDaaTCursor::clear_algorithm_state()
 
 int ObSparseRetrievalDaaTCursor::reuse(const bool switch_source)
 {
-  int ret = OB_SUCCESS;
-  if (!owns_ports_) {
-    ret = OB_NOT_INIT;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < sources_.count(); ++i) {
-    if (OB_FAIL(sources_.at(i)->reuse(switch_source))) {
-    }
-  }
+  int ret = owns_ports_ ? reuse_sources(sources_, switch_source) : OB_NOT_INIT;
   clear_algorithm_state();
   if (OB_SUCC(ret)) {
     state_ = CursorState::READY;
@@ -466,9 +525,7 @@ int ObSparseRetrievalDaaTCursor::reuse(const bool switch_source)
 void ObSparseRetrievalDaaTCursor::reset()
 {
   if (owns_ports_) {
-    for (int64_t i = 0; i < sources_.count(); ++i) {
-      sources_.at(i)->reset();
-    }
+    reset_sources(sources_);
   }
   clear_algorithm_state();
   state_ = CursorState::RESET;
@@ -479,9 +536,7 @@ void ObSparseRetrievalDaaTCursor::destroy()
   common::ObIAllocator *allocator = allocator_;
   reset();
   if (owns_ports_) {
-    for (int64_t i = 0; i < sources_.count(); ++i) {
-      sources_.at(i)->destroy();
-    }
+    destroy_sources(sources_);
     if (nullptr != id_ops_) {
       id_ops_->destroy();
     }
@@ -531,9 +586,6 @@ public:
 
 private:
   int materialize();
-  int load_missing_entries(bool &all_exhausted);
-  int find_min_source(int64_t &min_source_idx);
-  int collect_current_id(const int64_t min_source_idx, ObSparseRetrievalMatch &match);
   int prepare_blocks();
   int try_prune_range(
       const ObSparseRetrievalIdView &start,
@@ -546,14 +598,6 @@ private:
       const int64_t source_idx,
       const ObSparseRetrievalIdView &boundary,
       const bool inclusive);
-  int retain_candidate(const ObSparseRetrievalMatch &match);
-  int sift_up(const int64_t start_idx);
-  int sift_down(const int64_t heap_size, const int64_t start_idx);
-  int sort_results();
-  int compare_matches(
-      const ObSparseRetrievalMatch &left,
-      const ObSparseRetrievalMatch &right,
-      int &cmp_result) const;
   double threshold() const { return results_.empty() ? 0.0 : results_.at(0).score_; }
   double weight_at(const int64_t idx) const
   {
@@ -573,7 +617,7 @@ private:
   common::ObSEArray<double, 4> global_max_scores_;
   int64_t candidate_limit_;
   int64_t max_batch_size_;
-  common::ObSEArray<ObSparseRetrievalMatch, 16> results_;
+  RetrievalMatches results_;
   int64_t result_index_;
   int saved_error_;
   CursorState state_;
@@ -630,88 +674,7 @@ int ObSparseRetrievalBMWCursor::init(
 
 int ObSparseRetrievalBMWCursor::fail(const int error)
 {
-  saved_error_ = error;
-  state_ = CursorState::FAILED;
-  return error;
-}
-
-int ObSparseRetrievalBMWCursor::load_missing_entries(bool &all_exhausted)
-{
-  int ret = OB_SUCCESS;
-  all_exhausted = true;
-  for (int64_t i = 0; OB_SUCC(ret) && i < sources_.count(); ++i) {
-    SourceState &source_state = source_states_.at(i);
-    if (source_state.exhausted_) {
-    } else if (!source_state.has_entry_) {
-      ObSparseRetrievalEntryView entry;
-      if (OB_FAIL(sources_.at(i)->next(entry))) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          source_state.exhausted_ = true;
-        } else {
-        }
-      } else if (!entry.id_.is_valid()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        source_state.entry_ = entry;
-        source_state.has_entry_ = true;
-      }
-    }
-    if (!source_state.exhausted_) {
-      all_exhausted = false;
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalBMWCursor::find_min_source(int64_t &min_source_idx)
-{
-  int ret = OB_SUCCESS;
-  min_source_idx = -1;
-  for (int64_t i = 0; OB_SUCC(ret) && i < source_states_.count(); ++i) {
-    const SourceState &source_state = source_states_.at(i);
-    if (!source_state.has_entry_) {
-    } else if (min_source_idx < 0) {
-      min_source_idx = i;
-    } else {
-      int cmp_result = 0;
-      if (OB_FAIL(id_ops_->compare(
-          source_state.entry_.id_,
-          source_states_.at(min_source_idx).entry_.id_,
-          cmp_result))) {
-      } else if (cmp_result < 0) {
-        min_source_idx = i;
-      }
-    }
-  }
-  if (OB_SUCC(ret) && min_source_idx < 0) {
-    ret = OB_ITER_END;
-  }
-  return ret;
-}
-
-int ObSparseRetrievalBMWCursor::collect_current_id(
-    const int64_t min_source_idx,
-    ObSparseRetrievalMatch &match)
-{
-  int ret = OB_SUCCESS;
-  const ObSparseRetrievalIdView min_id = source_states_.at(min_source_idx).entry_.id_;
-  match.score_ = 0.0;
-  if (OB_FAIL(match.id_.assign(min_id))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < source_states_.count(); ++i) {
-    SourceState &source_state = source_states_.at(i);
-    if (!source_state.has_entry_) {
-    } else {
-      int cmp_result = 0;
-      if (OB_FAIL(id_ops_->compare(source_state.entry_.id_, min_id, cmp_result))) {
-      } else if (0 == cmp_result) {
-        match.score_ += source_state.entry_.score_ * weight_at(i);
-        source_state.has_entry_ = false;
-      }
-    }
-  }
-  return ret;
+  return mark_cursor_failed(error, state_, saved_error_);
 }
 
 int ObSparseRetrievalBMWCursor::prepare_blocks()
@@ -900,121 +863,6 @@ int ObSparseRetrievalBMWCursor::try_prune_range(
   return ret;
 }
 
-int ObSparseRetrievalBMWCursor::compare_matches(
-    const ObSparseRetrievalMatch &left,
-    const ObSparseRetrievalMatch &right,
-    int &cmp_result) const
-{
-  int ret = OB_SUCCESS;
-  if (left.score_ > right.score_) {
-    cmp_result = 1;
-  } else if (left.score_ < right.score_) {
-    cmp_result = -1;
-  } else {
-    int id_cmp = 0;
-    if (OB_FAIL(id_ops_->compare(left.id_.view(), right.id_.view(), id_cmp))) {
-    } else {
-      cmp_result = -id_cmp;
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalBMWCursor::sift_up(const int64_t start_idx)
-{
-  int ret = OB_SUCCESS;
-  int64_t child_idx = start_idx;
-  while (OB_SUCC(ret) && child_idx > 0) {
-    const int64_t parent_idx = (child_idx - 1) / 2;
-    int cmp_result = 0;
-    if (OB_FAIL(compare_matches(
-        results_.at(child_idx), results_.at(parent_idx), cmp_result))) {
-    } else if (cmp_result >= 0) {
-      break;
-    } else {
-      const ObSparseRetrievalMatch tmp = results_.at(parent_idx);
-      results_.at(parent_idx) = results_.at(child_idx);
-      results_.at(child_idx) = tmp;
-      child_idx = parent_idx;
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalBMWCursor::sift_down(
-    const int64_t heap_size,
-    const int64_t start_idx)
-{
-  int ret = OB_SUCCESS;
-  int64_t parent_idx = start_idx;
-  while (OB_SUCC(ret)) {
-    const int64_t left_idx = parent_idx * 2 + 1;
-    if (left_idx >= heap_size) {
-      break;
-    }
-    int64_t worst_child_idx = left_idx;
-    const int64_t right_idx = left_idx + 1;
-    if (right_idx < heap_size) {
-      int cmp_result = 0;
-      if (OB_FAIL(compare_matches(
-          results_.at(right_idx), results_.at(left_idx), cmp_result))) {
-      } else if (cmp_result < 0) {
-        worst_child_idx = right_idx;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      int cmp_result = 0;
-      if (OB_FAIL(compare_matches(
-          results_.at(worst_child_idx), results_.at(parent_idx), cmp_result))) {
-      } else if (cmp_result >= 0) {
-        break;
-      } else {
-        const ObSparseRetrievalMatch tmp = results_.at(parent_idx);
-        results_.at(parent_idx) = results_.at(worst_child_idx);
-        results_.at(worst_child_idx) = tmp;
-        parent_idx = worst_child_idx;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalBMWCursor::retain_candidate(
-    const ObSparseRetrievalMatch &match)
-{
-  int ret = OB_SUCCESS;
-  bool accepted = true;
-  if (OB_NOT_NULL(filter_) && OB_FAIL(filter_->accept(match.id_.view(), accepted))) {
-  } else if (!accepted || 0 == candidate_limit_) {
-  } else if (results_.count() < candidate_limit_) {
-    if (OB_FAIL(results_.push_back(match))) {
-    } else if (OB_FAIL(sift_up(results_.count() - 1))) {
-    }
-  } else {
-    int cmp_result = 0;
-    if (OB_FAIL(compare_matches(match, results_.at(0), cmp_result))) {
-    } else if (cmp_result > 0) {
-      results_.at(0) = match;
-      if (OB_FAIL(sift_down(results_.count(), 0))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSparseRetrievalBMWCursor::sort_results()
-{
-  int ret = OB_SUCCESS;
-  for (int64_t heap_size = results_.count(); OB_SUCC(ret) && heap_size > 1; --heap_size) {
-    const ObSparseRetrievalMatch tmp = results_.at(0);
-    results_.at(0) = results_.at(heap_size - 1);
-    results_.at(heap_size - 1) = tmp;
-    if (OB_FAIL(sift_down(heap_size - 1, 0))) {
-    }
-  }
-  return ret;
-}
-
 int ObSparseRetrievalBMWCursor::materialize()
 {
   int ret = OB_SUCCESS;
@@ -1022,9 +870,9 @@ int ObSparseRetrievalBMWCursor::materialize()
   bool finished = 0 == candidate_limit_;
   while (OB_SUCC(ret) && !all_exhausted && !finished) {
     int64_t min_source_idx = -1;
-    if (OB_FAIL(load_missing_entries(all_exhausted))) {
+    if (OB_FAIL(load_missing_entries(sources_, source_states_, all_exhausted))) {
     } else if (all_exhausted) {
-    } else if (OB_FAIL(find_min_source(min_source_idx))) {
+    } else if (OB_FAIL(find_min_source(source_states_, *id_ops_, min_source_idx))) {
       if (OB_ITER_END == ret) {
         ret = OB_SUCCESS;
         all_exhausted = true;
@@ -1040,13 +888,14 @@ int ObSparseRetrievalBMWCursor::materialize()
       }
       if (OB_SUCC(ret) && !pruned && !finished) {
         ObSparseRetrievalMatch match;
-        if (OB_FAIL(collect_current_id(min_source_idx, match))) {
-        } else if (OB_FAIL(retain_candidate(match))) {
+        if (OB_FAIL(collect_current_id(
+            source_states_, *id_ops_, dimension_weights_, min_source_idx, match))) {
+        } else if (OB_FAIL(retain_candidate(results_, *id_ops_, filter_, candidate_limit_, match))) {
         }
       }
     }
   }
-  if (OB_SUCC(ret) && OB_FAIL(sort_results())) {
+  if (OB_SUCC(ret) && OB_FAIL(sort_results(results_, *id_ops_))) {
   }
   if (OB_SUCC(ret)) {
     result_index_ = 0;
@@ -1057,17 +906,7 @@ int ObSparseRetrievalBMWCursor::materialize()
 
 int ObSparseRetrievalBMWCursor::next(const ObSparseRetrievalMatch *&match)
 {
-  int ret = OB_SUCCESS;
-  int64_t count = 0;
-  const ObSparseRetrievalMatch *matches = nullptr;
-  match = nullptr;
-  if (OB_FAIL(next_batch(1, matches, count))) {
-  } else if (1 != count || OB_ISNULL(matches)) {
-    ret = fail(OB_ERR_UNEXPECTED);
-  } else {
-    match = matches;
-  }
-  return ret;
+  return next_single_result(*this, state_, saved_error_, match);
 }
 
 int ObSparseRetrievalBMWCursor::next_batch(
@@ -1075,29 +914,8 @@ int ObSparseRetrievalBMWCursor::next_batch(
     const ObSparseRetrievalMatch *&matches,
     int64_t &count)
 {
-  int ret = OB_SUCCESS;
-  matches = nullptr;
-  count = 0;
-  if (CursorState::FAILED == state_) {
-    ret = saved_error_;
-  } else if (CursorState::RESET == state_) {
-    ret = OB_NOT_INIT;
-  } else if (capacity < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (0 == capacity) {
-  } else if (CursorState::READY == state_ && OB_FAIL(materialize())) {
-    ret = fail(ret);
-  }
-  if (OB_FAIL(ret)) {
-  } else if (CursorState::EXHAUSTED == state_ || result_index_ >= results_.count()) {
-    state_ = CursorState::EXHAUSTED;
-    ret = OB_ITER_END;
-  } else {
-    count = MIN(MIN(capacity, max_batch_size_), results_.count() - result_index_);
-    matches = &results_.at(result_index_);
-    result_index_ += count;
-  }
-  return ret;
+  return next_result_batch(capacity, max_batch_size_, state_, saved_error_, results_, result_index_,
+                           [this]() { return materialize(); }, matches, count);
 }
 
 void ObSparseRetrievalBMWCursor::clear_algorithm_state()
@@ -1114,17 +932,9 @@ void ObSparseRetrievalBMWCursor::clear_algorithm_state()
 
 int ObSparseRetrievalBMWCursor::reuse(const bool switch_source)
 {
-  int ret = OB_SUCCESS;
-  if (!owns_ports_) {
-    ret = OB_NOT_INIT;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < sources_.count(); ++i) {
-    if (OB_FAIL(sources_.at(i)->reuse(switch_source))) {
-    }
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < block_sources_.count(); ++i) {
-    if (OB_FAIL(block_sources_.at(i)->reuse(switch_source))) {
-    }
+  int ret = owns_ports_ ? reuse_sources(sources_, switch_source) : OB_NOT_INIT;
+  if (OB_SUCC(ret)) {
+    ret = reuse_sources(block_sources_, switch_source);
   }
   clear_algorithm_state();
   if (OB_SUCC(ret)) {
@@ -1138,12 +948,8 @@ int ObSparseRetrievalBMWCursor::reuse(const bool switch_source)
 void ObSparseRetrievalBMWCursor::reset()
 {
   if (owns_ports_) {
-    for (int64_t i = 0; i < sources_.count(); ++i) {
-      sources_.at(i)->reset();
-    }
-    for (int64_t i = 0; i < block_sources_.count(); ++i) {
-      block_sources_.at(i)->reset();
-    }
+    reset_sources(sources_);
+    reset_sources(block_sources_);
   }
   clear_algorithm_state();
   state_ = CursorState::RESET;
@@ -1154,12 +960,8 @@ void ObSparseRetrievalBMWCursor::destroy()
   common::ObIAllocator *allocator = allocator_;
   reset();
   if (owns_ports_) {
-    for (int64_t i = 0; i < sources_.count(); ++i) {
-      sources_.at(i)->destroy();
-    }
-    for (int64_t i = 0; i < block_sources_.count(); ++i) {
-      block_sources_.at(i)->destroy();
-    }
+    destroy_sources(sources_);
+    destroy_sources(block_sources_);
     if (OB_NOT_NULL(id_ops_)) {
       id_ops_->destroy();
     }
@@ -1176,22 +978,21 @@ void ObSparseRetrievalBMWCursor::destroy()
 
 } // namespace
 
-int ObSparseRetrievalFactory::create_daat(
-    const ObSparseRetrievalDaaTRequest &request,
-    ObSparseRetrievalHandle &handle)
+template <typename Cursor, typename Request>
+int ObSparseRetrievalFactory::create_cursor(const Request &request, ObSparseRetrievalHandle &handle)
 {
   int ret = OB_SUCCESS;
   void *buffer = nullptr;
-  ObSparseRetrievalDaaTCursor *cursor = nullptr;
+  Cursor *cursor = nullptr;
   if (handle.is_valid()) {
     ret = OB_INIT_TWICE;
   } else if (OB_ISNULL(request.allocator_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(buffer = request.allocator_->alloc(sizeof(ObSparseRetrievalDaaTCursor)))) {
+  } else if (OB_ISNULL(buffer = request.allocator_->alloc(sizeof(Cursor)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(cursor = new (buffer) ObSparseRetrievalDaaTCursor(*request.allocator_))) {
+  } else if (FALSE_IT(cursor = new (buffer) Cursor(*request.allocator_))) {
   } else if (OB_FAIL(cursor->init(request))) {
-    cursor->~ObSparseRetrievalDaaTCursor();
+    cursor->~Cursor();
     request.allocator_->free(buffer);
   } else {
     handle.adopt(cursor);
@@ -1199,27 +1000,18 @@ int ObSparseRetrievalFactory::create_daat(
   return ret;
 }
 
+int ObSparseRetrievalFactory::create_daat(
+    const ObSparseRetrievalDaaTRequest &request,
+    ObSparseRetrievalHandle &handle)
+{
+  return create_cursor<ObSparseRetrievalDaaTCursor>(request, handle);
+}
+
 int ObSparseRetrievalFactory::create_block_max_wand(
     const ObSparseRetrievalBlockMaxWandRequest &request,
     ObSparseRetrievalHandle &handle)
 {
-  int ret = OB_SUCCESS;
-  void *buffer = nullptr;
-  ObSparseRetrievalBMWCursor *cursor = nullptr;
-  if (handle.is_valid()) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(request.allocator_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(buffer = request.allocator_->alloc(sizeof(ObSparseRetrievalBMWCursor)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(cursor = new (buffer) ObSparseRetrievalBMWCursor(*request.allocator_))) {
-  } else if (OB_FAIL(cursor->init(request))) {
-    cursor->~ObSparseRetrievalBMWCursor();
-    request.allocator_->free(buffer);
-  } else {
-    handle.adopt(cursor);
-  }
-  return ret;
+  return create_cursor<ObSparseRetrievalBMWCursor>(request, handle);
 }
 
 } // namespace data_plane

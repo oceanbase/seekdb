@@ -16,12 +16,12 @@
 
 #define USING_LOG_PREFIX RS
 #include "ob_modify_autoinc_task.h"
+#include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
-#include "rootserver/ob_local_ddl_serial_call.h"
+#include "share/ob_local_ddl_serial_call.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
-#include "share/ob_ddl_sim_point.h"
 #include "storage/ddl/ob_ddl_lock.h"
 
 using namespace oceanbase::common;
@@ -57,7 +57,6 @@ int ObUpdateAutoincSequenceTask::process()
   } else if (OB_UNLIKELY(column_id_ == OB_INVALID_ID || data_table_id_ == OB_INVALID_ID
              || orig_column_type_ >= ObMaxType || dest_table_id_ == OB_INVALID_ID)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, UPDATE_AUTOINC_SEQUENCE_FAILED))) {
   } else {
     ObDDLService &ddl_service = local_management_service->get_ddl_service();
     ObMultiVersionSchemaService &schema_service = ddl_service.get_schema_service();
@@ -110,7 +109,7 @@ int ObUpdateAutoincSequenceTask::process()
     LOG_INFO("execute finish update autoinc task finish", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()), K(task_key), K(data_table_id_), K(column_id_), K(max_value));
   }
   char table_id_buffer[256];
-  snprintf(table_id_buffer, sizeof(table_id_buffer), "data_table_id:%ld, dest_table_id:%ld", 
+  snprintf(table_id_buffer, sizeof(table_id_buffer), "data_table_id:%" PRIu64 ", dest_table_id:%" PRIu64,
             data_table_id_, dest_table_id_);
   MANAGEMENT_EVENT_ADD("ddl scheduler", "update autoinc sequence task process",
     "ret", ret,
@@ -172,10 +171,10 @@ int ObModifyAutoincTask::init(const int64_t task_id,
     sub_task_trace_id_ = sub_task_trace_id;
     task_status_ = static_cast<ObDDLTaskStatus>(task_status);
     snapshot_version_ = snapshot_version;
-    
+
     task_version_ = OB_MODIFY_AUTOINC_TASK_VERSION;
     task_id_ = task_id;
-    
+
     dst_schema_version_ = schema_version;
     is_inited_ = true;
   }
@@ -202,10 +201,10 @@ int ObModifyAutoincTask::init(const ObDDLTaskRecord &task_record)
     schema_version_ = schema_version;
     task_status_ = static_cast<ObDDLTaskStatus>(task_record.task_status_);
     snapshot_version_ = task_record.snapshot_version_;
-    
+
     task_id_ = task_record.task_id_;
     ret_code_ = task_record.ret_code_;
-    
+
     dst_schema_version_ = schema_version_;
     is_inited_ = true;
   }
@@ -285,10 +284,8 @@ int ObModifyAutoincTask::modify_autoinc()
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(DDL_SIM(task_id_, MODIFY_AUTOINC_FAILED))) {
-  } else if (OB_FAIL(check_update_autoinc_end(is_update_autoinc_end))) {
+  } else if (OB_FAIL(check_update_autoinc_end(update_autoinc_job_ret_code_, is_update_autoinc_end))) {
   } else if (!is_update_autoinc_end && update_autoinc_job_time_ == 0) {
-    int64_t refreshed_schema_version = 0;
     const ObTableSchema *orig_table_schema = nullptr;
     ObTableSchema new_table_schema;
     ObSchemaGetterGuard schema_guard;
@@ -325,12 +322,9 @@ int ObModifyAutoincTask::modify_autoinc()
         } else {
           const AlterTableSchema &alter_table_schema = alter_table_arg_.alter_table_schema_;
           ObObjType column_type = orig_table_schema->get_column_schema(alter_column_id)->get_data_type();
-          ObUpdateAutoincSequenceTask task(object_id_, target_object_id_, schema_version_,
-                                          alter_column_id, column_type, alter_table_arg_.sql_mode_,
-                                          trace_id_, task_id_);
-          if (OB_FAIL(local_management_service->submit_ddl_local_build_task(task))) {
+          if (OB_FAIL(submit_autoinc_update(*local_management_service, alter_column_id,
+                                           column_type, alter_table_arg_.sql_mode_, update_autoinc_job_time_))) {
           } else {
-            update_autoinc_job_time_ = ObTimeUtility::current_time();
             LOG_INFO("submit ObUpdateAutoincSequenceTask success", K(object_id_), K(alter_column_id));
           }
         }
@@ -404,14 +398,13 @@ int ObModifyAutoincTask::set_schema_available()
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_TAKE_EFFECT_FAILED))) {
   } else {
     ObSArray<uint64_t> unused_ids;
     alter_table_arg_.ddl_task_type_ = share::UPDATE_AUTOINC_SCHEMA;
-    
+
     if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(
             *GCTX.schema_service_, object_id_, rpc_timeout))) {
-    } else if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->        execute_ddl_task(alter_table_arg_, unused_ids); }))) {
+    } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->        execute_ddl_task(alter_table_arg_, unused_ids); }))) {
     }
   }
   return ret;
@@ -432,11 +425,11 @@ int ObModifyAutoincTask::rollback_schema()
       } else {
         ObSArray<uint64_t> unused_ids;
         alter_table_arg.ddl_task_type_ = share::UPDATE_AUTOINC_SCHEMA;
-        
+
         alter_table_arg.alter_table_schema_.reset_column_info();
         if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(
                 *GCTX.schema_service_, object_id_, rpc_timeout))) {
-        } else if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->            execute_ddl_task(alter_table_arg, unused_ids); }))) {
+        } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->            execute_ddl_task(alter_table_arg, unused_ids); }))) {
         }
       }
     }
@@ -480,37 +473,15 @@ int ObModifyAutoincTask::cleanup_impl()
   return ret;
 }
 
-int ObModifyAutoincTask::check_update_autoinc_end(bool &is_end)
-{
-  int ret = OB_SUCCESS;
-  if (INT64_MAX == update_autoinc_job_ret_code_) {
-    // not finish
-  } else {
-    is_end = true;
-    ret_code_ = update_autoinc_job_ret_code_;
-    ret = ret_code_;
-  }
-  return ret;
-}
-
 int ObModifyAutoincTask::notify_update_autoinc_finish(const uint64_t autoinc_val, const int ret_code)
 {
-  int ret = OB_SUCCESS;
-  update_autoinc_job_ret_code_ = ret_code;
-  alter_table_arg_.alter_table_schema_.set_auto_increment(autoinc_val);
-  return ret;
+  return record_autoinc_update_result(alter_table_arg_, update_autoinc_job_ret_code_, autoinc_val, ret_code);
 }
 
 int ObModifyAutoincTask::check_health()
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) {
-  } else if (OB_FAIL(refresh_schema_version())) {
+  if (OB_FAIL(refresh_task_status_and_schema())) {
   } else if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
@@ -539,29 +510,15 @@ int ObModifyAutoincTask::check_health()
 
 int ObModifyAutoincTask::serialize_params_to_message(char *buf, const int64_t buf_len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == buf || buf_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::serialize_params_to_message(buf, buf_len, pos))) {
-  } else if (OB_FAIL(alter_table_arg_.serialize(buf, buf_len, pos))) {
-  }
-  return ret;
+  return serialize_alter_table_params(alter_table_arg_, buf, buf_len, pos);
 }
 
 int ObModifyAutoincTask::deserialize_params_from_message(const char *buf, const int64_t data_len, int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  obcall::ObAlterTableArg tmp_arg;
-  if (OB_UNLIKELY(nullptr == buf || data_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObDDLTask::deserialize_params_from_message(buf, data_len, pos))) {
-  } else if (OB_FAIL(tmp_arg.deserialize(buf, data_len, pos))) {
-  } else if (OB_FAIL(deep_copy_table_arg(allocator_, tmp_arg, alter_table_arg_))) {
-  }
-  return ret;
+  return deserialize_alter_table_params(allocator_, alter_table_arg_, buf, data_len, pos);
 }
 
 int64_t ObModifyAutoincTask::get_serialize_param_size() const
 {
-  return alter_table_arg_.get_serialize_size() + ObDDLTask::get_serialize_param_size();
+  return alter_table_params_size(alter_table_arg_);
 }

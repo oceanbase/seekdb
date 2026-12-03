@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE
 
 #include "rust/config.h"
+#include <inttypes.h>
 #include "query/vector/ob_vector_index_adaptor.h"
 #include "storage/tx/ob_ts_mgr.h"
 #include "share/rc/ob_server_runtime.h"
@@ -700,9 +701,9 @@ int ObPluginVectorIndexAdaptor::fill_vector_index_info(ObVectorIndexInfo &info)
   }
   if (FAILEDx(databuff_printf(info.statistics_,
                  sizeof(info.statistics_), pos,
-                 "ref_cnt=%ld;",  ATOMIC_LOAD(&ref_cnt_) - 1))) { // delete the virtual table ref
+                 "ref_cnt=%" PRId64 ";",  ATOMIC_LOAD(&ref_cnt_) - 1))) { // delete the virtual table ref
   } else if (OB_FAIL(databuff_printf(info.statistics_,
-             sizeof(info.statistics_), pos, "idle_cnt=%ld;", idle_cnt_))) {
+             sizeof(info.statistics_), pos, "idle_cnt=%" PRId64 ";", idle_cnt_))) {
   } else if (!index_identity_.empty()) {
     ObCStringHelper helper;
     if (OB_FAIL(databuff_printf(
@@ -714,16 +715,16 @@ int ObPluginVectorIndexAdaptor::fill_vector_index_info(ObVectorIndexInfo &info)
     // do nothing
   } else if (nullptr != incr_data_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
-             "incr_data.scn=%lu;", incr_data_->scn_.get_val_for_inner_table_field()))) {
+             "incr_data.scn=%" PRIu64 ";", incr_data_->scn_.get_val_for_inner_table_field()))) {
   } else if (nullptr != vbitmap_data_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
-             "vbitmap_data.scn=%lu;", vbitmap_data_->scn_.get_val_for_inner_table_field()))) {
+             "vbitmap_data.scn=%" PRIu64 ";", vbitmap_data_->scn_.get_val_for_inner_table_field()))) {
   } else if (nullptr != snap_data_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
-             "snap_data.scn=%lu;", snap_data_->scn_.get_val_for_inner_table_field()))) {
+             "snap_data.scn=%" PRIu64 ";", snap_data_->scn_.get_val_for_inner_table_field()))) {
   } else if (nullptr != all_vsag_use_mem_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
-             "all_index_mem_used=%lu;", ATOMIC_LOAD(all_vsag_use_mem_)))) {
+             "all_index_mem_used=%" PRIu64 ";", ATOMIC_LOAD(all_vsag_use_mem_)))) {
   } else {
     ObRbMemMgr *mem_mgr = nullptr;
     
@@ -732,21 +733,21 @@ int ObPluginVectorIndexAdaptor::fill_vector_index_info(ObVectorIndexInfo &info)
       LOG_ERROR("mem_mgr is null");
     } else if (OB_FAIL(databuff_printf(
                info.statistics_, sizeof(info.statistics_), pos,
-               "all_index_bitmap_used=%lu;", mem_mgr->get_vec_idx_used()))) {
+               "all_index_bitmap_used=%" PRIu64 ";", mem_mgr->get_vec_idx_used()))) {
     }
   }
   pos = 0;
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(databuff_printf(info.sync_info_, sizeof(info.sync_info_), pos,
-             "incr_cnt=%lu;", follower_sync_statistics_.incr_count_))) {
+             "incr_cnt=%" PRIu64 ";", follower_sync_statistics_.incr_count_))) {
   } else if (OB_FAIL(databuff_printf(info.sync_info_, sizeof(info.sync_info_), pos,
-             "vbitmap_cnt=%lu;", follower_sync_statistics_.vbitmap_count_))) {
+             "vbitmap_cnt=%" PRIu64 ";", follower_sync_statistics_.vbitmap_count_))) {
   } else if (OB_FAIL(databuff_printf(info.sync_info_, sizeof(info.sync_info_), pos,
-             "snap_cnt=%lu;", follower_sync_statistics_.snap_count_))) {
+             "snap_cnt=%" PRIu64 ";", follower_sync_statistics_.snap_count_))) {
   } else if (OB_FAIL(databuff_printf(info.sync_info_, sizeof(info.sync_info_), pos,
-             "sync_total_cnt=%lu;", follower_sync_statistics_.sync_count_))) {
+             "sync_total_cnt=%" PRIu64 ";", follower_sync_statistics_.sync_count_))) {
   } else if (OB_FAIL(databuff_printf(info.sync_info_, sizeof(info.sync_info_), pos,
-             "sync_fail_cnt=%lu;", follower_sync_statistics_.sync_fail_))) {
+             "sync_fail_cnt=%" PRIu64 ";", follower_sync_statistics_.sync_fail_))) {
   }
   return ret;
 }
@@ -764,7 +765,6 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
       if (OB_FAIL(incr_data_->mem_ctx_->init(parent_mem_ctx_, all_vsag_use_mem_))) {
       } else if (param->type_ == VIAT_IPIVF) {
         lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-        lib::ObLightBacktraceGuard light_backtrace_guard(false);
         if (OB_FAIL(obvectorutil::create_index(incr_data_->index_,
                                                       param->type_,
                                                       DATATYPE_SPARSE,
@@ -780,7 +780,6 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
         // Note. sq/bq must use hgraph to build incr index.
         build_type = build_type == VIAT_HNSW_SQ || build_type == VIAT_HNSW_BQ ? VIAT_HGRAPH : build_type;
         lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-        lib::ObLightBacktraceGuard light_backtrace_guard(false);
         if (OB_FAIL(obvectorutil::create_index(incr_data_->index_,
                                                       build_type,
                                                       DATATYPE_FLOAT32,
@@ -855,7 +854,6 @@ int ObPluginVectorIndexAdaptor::init_mem_data(ObVectorIndexRecordType type, ObVe
         ObVectorIndexAlgorithmType build_type = enforce_type == VIAT_MAX ? param->type_ : enforce_type;
         int64_t build_metric = param->type_ == VIAT_HNSW_SQ ? ObVectorIndexUtil::get_hnswsq_type_metric(param->m_) : param->m_;
         lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-        lib::ObLightBacktraceGuard light_backtrace_guard(false);
         if(is_sparse_vector_index_type()) {
           if (OB_FAIL(obvectorutil::create_index(snap_data_->index_,
                   param->type_,
@@ -910,7 +908,6 @@ int ObPluginVectorIndexAdaptor::init_snap_data_without_lock(ObVectorIndexAlgorit
       ObVectorIndexAlgorithmType build_type = enforce_type == VIAT_MAX ? param->type_ : enforce_type;
       int64_t build_metric = param->type_ == VIAT_HNSW_SQ ? ObVectorIndexUtil::get_hnswsq_type_metric(param->m_) : param->m_;
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-      lib::ObLightBacktraceGuard light_backtrace_guard(false);
 
       if (is_sparse_vector_index_type()) {
         const char* DATATYPE_SPARSE = "sparse";
@@ -1511,7 +1508,6 @@ int ObPluginVectorIndexAdaptor::insert_rows(blocksstable::ObDatumRow *rows,
     }
     if (OB_SUCC(ret) && incr_vid_count > 0) {
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-      lib::ObLightBacktraceGuard light_backtrace_guard(false);
       if (is_sparse_vector_index_type()) {
         if (OB_FAIL(obvectorutil::add_index(incr_data_->index_,
                                               lens,
@@ -1712,7 +1708,6 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
                                                        param->extra_info_actual_size_, num, extra_info_buf))) {
         } else {
           lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-          lib::ObLightBacktraceGuard light_backtrace_guard(false);
           if (!is_sparse_vector_index_type()) {
             if (OB_FAIL(obvectorutil::add_index(snap_data_->index_, vectors, vids, dim, extra_info_buf, num))) {
             }
@@ -1737,7 +1732,6 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
           if (snap_data_->has_build_sq_) {
             // directly write into index
             lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-            lib::ObLightBacktraceGuard light_backtrace_guard(false);
             if (OB_FAIL(obvectorutil::add_index(snap_data_->index_, vectors, vids, dim, extra_info_buf, num))) {
             } else {
               LOG_INFO("HgraphIndex add into hnswsq index success", K(ret), K(dim), K(num), K(vids[0]), K(vids[num - 1]));
@@ -1778,7 +1772,6 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
                  then when thread b waits for thread a to release the lock_guard, it will find that snap_data_->index_ != null.
                  At this point, thread a should call add_index to write the data; otherwise, the data will be lost. */
               lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-              lib::ObLightBacktraceGuard light_backtrace_guard(false);
               if (OB_FAIL(obvectorutil::add_index(snap_data_->index_, vectors, vids, dim, extra_info_buf, num))) {
               } else {
                 LOG_INFO("HgraphIndex add into hnswsq index success", K(ret), K(dim), K(num), K(vids[0]), K(vids[num - 1]));
@@ -1810,7 +1803,6 @@ int ObPluginVectorIndexAdaptor::build_hnswsq_index(ObVectorIndexParam *param)
     } else {
       LOG_INFO("HgraphIndex build hnswsq index success", K(ret), K(param->dim_), K(vid_array->count()));
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-      lib::ObLightBacktraceGuard light_backtrace_guard(false);
       if (OB_FAIL(ret)) {
       }else if (OB_FAIL(obvectorutil::create_index(snap_data_->index_,
                                              param->type_,
@@ -1897,7 +1889,7 @@ int ObPluginVectorIndexAdaptor::set_snapshot_key_prefix(uint64_t tablet_id, uint
     char *key_prefix_str = static_cast<char*>(get_allocator()->alloc(max_length));
     if (OB_ISNULL(key_prefix_str)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(databuff_printf(key_prefix_str, max_length, pos, "%lu_%lu", tablet_id, scn))) {
+    } else if (OB_FAIL(databuff_printf(key_prefix_str, max_length, pos, "%" PRIu64 "_%" PRIu64 "", tablet_id, scn))) {
     } else {
       if(!snapshot_key_prefix_.empty()) {
         allocator_->free(snapshot_key_prefix_.ptr());
@@ -2022,7 +2014,6 @@ int ObPluginVectorIndexAdaptor::check_snap_hnswsq_index()
       ObVectorIndexAlgorithmType build_type = param->extra_info_actual_size_ > 0 ?  VIAT_HGRAPH : VIAT_HNSW;
       int64_t build_metric = param->type_ == VIAT_HNSW_SQ ? ObVectorIndexUtil::get_hnswsq_type_metric(param->m_) : param->m_;
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-      lib::ObLightBacktraceGuard light_backtrace_guard(false);
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(obvectorutil::create_index(snap_data_->index_,
                                              build_type,
@@ -2164,7 +2155,6 @@ int ObPluginVectorIndexAdaptor::write_into_delta_mem(ObVectorQueryAdaptorResultC
         }
       }
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-      lib::ObLightBacktraceGuard light_backtrace_guard(false);
       if (OB_SUCC(ret)) {
         if (!is_sparse_vector_index_type()) {
           if (OB_FAIL(obvectorutil::add_index(incr_data_->index_,
@@ -2556,8 +2546,6 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
     ret = OB_ERR_UNEXPECTED;
   } else {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapAsync"));
-    int64_t insert_cnt = 0;
-    int64_t delete_cnt = 0;
 
     // First process the first_row which has already been read
     if (first_row->get_column_count() < 3) {
@@ -2570,12 +2558,10 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
       } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_INSERT[0]) {
         if (!roaring::api::roaring64_bitmap_contains(ctx->bitmaps_->delete_bitmap_, vid)) {
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->insert_bitmap_, vid));
-          insert_cnt++;
         }
       } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_DELETE[0]) {
         CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(ctx->bitmaps_->insert_bitmap_, vid));
         CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->delete_bitmap_, vid));
-        delete_cnt++;
       } else {
         ret = OB_ERR_UNEXPECTED;
       }
@@ -2599,12 +2585,10 @@ int ObPluginVectorIndexAdaptor::build_temp_bitmap_from_index_id_table(
         } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_INSERT[0]) {
           if (!roaring::api::roaring64_bitmap_contains(ctx->bitmaps_->delete_bitmap_, vid)) {
             CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->insert_bitmap_, vid));
-            insert_cnt++;
           }
         } else if (op.ptr()[0] == sql::ObVecIndexDMLIterator::VEC_DELTA_DELETE[0]) {
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_remove(ctx->bitmaps_->insert_bitmap_, vid));
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_add(ctx->bitmaps_->delete_bitmap_, vid));
-          delete_cnt++;
         } else {
           ret = OB_ERR_UNEXPECTED;
         }
@@ -3363,6 +3347,32 @@ int ObPluginVectorIndexAdaptor::get_extra_info_by_ids(const int64_t *vids, int64
   return ret;
 }
 
+static int filter_vector_results_by_distance(ObIAllocator *allocator, float distance_threshold,
+                                             const int64_t *&vids, const float *&distances, int64_t &result_count)
+{
+  int ret = OB_SUCCESS;
+  int64_t *tmp_vids = nullptr;
+  float *tmp_distances = nullptr;
+  if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(allocator->alloc(result_count * sizeof(int64_t))))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_ISNULL(tmp_distances = static_cast<float*>(allocator->alloc(result_count * sizeof(float))))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    int64_t tmp_cnt = 0;
+    for (int64 i = 0; i < result_count; i++) {
+      if (distances[i] <= distance_threshold) {
+        tmp_vids[tmp_cnt] = vids[i];
+        tmp_distances[tmp_cnt] = distances[i];
+        tmp_cnt++;
+      }
+    }
+    distances = tmp_distances;
+    vids = tmp_vids;
+    result_count = tmp_cnt;
+  }
+  return ret;
+}
+
 int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContext *ctx,
                                                 ObVectorQueryConditions *query_cond,
                                                 int64_t dim, float *query_vector,
@@ -3466,7 +3476,6 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
   dfilter.is_snap_ = false;
   if (OB_SUCC(ret)) {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-    lib::ObLightBacktraceGuard light_backtrace_guard(false);
     TCRLockGuard lock_guard(incr_data_->mem_data_rwlock_);
     if (is_sparse_vector_index_type() && is_mem_data_init_atomic(VIRT_INC) &&
       OB_FAIL(obvectorutil::knn_search(get_incr_index(),
@@ -3504,25 +3513,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                          query_cond->extra_column_count_ > 0,
                                          query_cond->distance_threshold_))) {
       } else if (!is_sparse_vector_index_type() && query_cond->distance_threshold_ != FLT_MAX && delta_res_cnt > 0) {
-        int64_t *tmp_vids = nullptr;
-        float *tmp_distances = nullptr;
-        if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(int64_t))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(float))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          int64_t tmp_cnt = 0;
-          for (int64 i = 0; i < delta_res_cnt; i++) {
-            if (delta_distances[i] <= query_cond->distance_threshold_) {
-              tmp_vids[tmp_cnt] = delta_vids[i];
-              tmp_distances[tmp_cnt] = delta_distances[i];
-              tmp_cnt++;
-            }
-          }
-          delta_distances = tmp_distances;
-          delta_vids = tmp_vids;
-          delta_res_cnt = tmp_cnt;
-        }
+        ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+            delta_vids, delta_distances, delta_res_cnt);
       }
     } else if (is_incr_search_with_iter_ctx && is_mem_data_init_atomic(VIRT_INC)) {
       if (OB_FAIL(obvectorutil::knn_search(get_incr_index(),
@@ -3543,25 +3535,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                            ctx->incr_iter_ctx_,
                                            query_cond->is_last_search_))) {
       } else if (query_cond->distance_threshold_ != FLT_MAX && delta_res_cnt > 0) {
-        int64_t *tmp_vids = nullptr;
-        float *tmp_distances = nullptr;
-        if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(int64_t))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(float))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          int64_t tmp_cnt = 0;
-          for (int64 i = 0; i < delta_res_cnt; i++) {
-            if (delta_distances[i] <= query_cond->distance_threshold_) {
-              tmp_vids[tmp_cnt] = delta_vids[i];
-              tmp_distances[tmp_cnt] = delta_distances[i];
-              tmp_cnt++;
-            }
-          }
-          delta_distances = tmp_distances;
-          delta_vids = tmp_vids;
-          delta_res_cnt = tmp_cnt;
-        }
+        ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+            delta_vids, delta_distances, delta_res_cnt);
       }
     }
   }
@@ -3572,7 +3547,6 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
   }
   if (OB_SUCC(ret)) {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-    lib::ObLightBacktraceGuard light_backtrace_guard(false);
     TCRLockGuard lock_guard(snap_data_->mem_data_rwlock_);
     ifilter.is_snap_ = true;
     dfilter.is_snap_ = true;
@@ -3613,25 +3587,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                          query_cond->extra_column_count_ > 0,
                                          query_cond->distance_threshold_))) {
       } else if (!is_sparse_vector_index_type() && query_cond->distance_threshold_ != FLT_MAX && snap_res_cnt > 0) {
-        int64_t *tmp_vids = nullptr;
-        float *tmp_distances = nullptr;
-        if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(int64_t))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(float))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          int64_t tmp_cnt = 0;
-          for (int64 i = 0; i < snap_res_cnt; i++) {
-            if (snap_distances[i] <= query_cond->distance_threshold_) {
-              tmp_vids[tmp_cnt] = snap_vids[i];
-              tmp_distances[tmp_cnt] = snap_distances[i];
-              tmp_cnt++;
-            }
-          }
-          snap_distances = tmp_distances;
-          snap_vids = tmp_vids;
-          snap_res_cnt = tmp_cnt;
-        }
+        ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+            snap_vids, snap_distances, snap_res_cnt);
       }
     } else if (is_snap_search_with_iter_ctx && is_mem_data_init_atomic(VIRT_SNAP)) {
       if (OB_FAIL(obvectorutil::knn_search(get_snap_index(),
@@ -3652,25 +3609,8 @@ int ObPluginVectorIndexAdaptor::vsag_query_vids(ObVectorQueryAdaptorResultContex
                                          ctx->snap_iter_ctx_,
                                          query_cond->is_last_search_))) {
       } else if (query_cond->distance_threshold_ != FLT_MAX && snap_res_cnt > 0) {
-        int64_t *tmp_vids = nullptr;
-        float *tmp_distances = nullptr;
-        if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(int64_t))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(float))))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else {
-          int64_t tmp_cnt = 0;
-          for (int64 i = 0; i < snap_res_cnt; i++) {
-            if (snap_distances[i] <= query_cond->distance_threshold_) {
-              tmp_vids[tmp_cnt] = snap_vids[i];
-              tmp_distances[tmp_cnt] = snap_distances[i];
-              tmp_cnt++;
-            }
-          }
-          snap_distances = tmp_distances;
-          snap_vids = tmp_vids;
-          snap_res_cnt = tmp_cnt;
-        }
+        ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+            snap_vids, snap_distances, snap_res_cnt);
       }
     }
   }
@@ -3817,7 +3757,6 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
 
     if (OB_SUCC(ret)) {
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-      lib::ObLightBacktraceGuard light_backtrace_guard(false);
       TCRLockGuard lock_guard(incr_data_->mem_data_rwlock_);
       if (incr_cnt > 0 && is_mem_data_init_atomic(VIRT_INC)) {
         if (OB_FAIL(obvectorutil::knn_search(get_incr_index(),
@@ -3838,25 +3777,8 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
                                              ctx->incr_iter_ctx_,
                                              query_cond->is_last_search_))) {
         } else if (query_cond->distance_threshold_ != FLT_MAX && delta_res_cnt > 0) {
-          int64_t *tmp_vids = nullptr;
-          float *tmp_distances = nullptr;
-          if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(int64_t))))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(delta_res_cnt * sizeof(float))))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            int64_t tmp_cnt = 0;
-            for (int64 i = 0; i < delta_res_cnt; i++) {
-              if (delta_distances[i] <= query_cond->distance_threshold_) {
-                tmp_vids[tmp_cnt] = delta_vids[i];
-                tmp_distances[tmp_cnt] = delta_distances[i];
-                tmp_cnt++;
-              }
-            }
-            delta_distances = tmp_distances;
-            delta_vids = tmp_vids;
-            delta_res_cnt = tmp_cnt;
-          }
+          ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+              delta_vids, delta_distances, delta_res_cnt);
         }
       }
     }
@@ -3866,7 +3788,6 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
     }
     if (OB_SUCC(ret)) {
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
-      lib::ObLightBacktraceGuard light_backtrace_guard(false);
       TCRLockGuard lock_guard(snap_data_->mem_data_rwlock_);
 
       bool is_pre_filter = ctx->is_prefilter_valid();
@@ -3889,25 +3810,8 @@ int ObPluginVectorIndexAdaptor::query_next_result(ObVectorQueryAdaptorResultCont
                                              ctx->snap_iter_ctx_,
                                              query_cond->is_last_search_))) {
         } else if (query_cond->distance_threshold_ != FLT_MAX && snap_res_cnt > 0) {
-          int64_t *tmp_vids = nullptr;
-          float *tmp_distances = nullptr;
-          if (OB_ISNULL(tmp_vids = static_cast<int64_t*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(int64_t))))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else if (OB_ISNULL(tmp_distances = static_cast<float*>(ctx->tmp_allocator_->alloc(snap_res_cnt * sizeof(float))))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            int64_t tmp_cnt = 0;
-            for (int64 i = 0; i < snap_res_cnt; i++) {
-              if (snap_distances[i] <= query_cond->distance_threshold_) {
-                tmp_vids[tmp_cnt] = snap_vids[i];
-                tmp_distances[tmp_cnt] = snap_distances[i];
-                tmp_cnt++;
-              }
-            }
-            snap_distances = tmp_distances;
-            snap_vids = tmp_vids;
-            snap_res_cnt = tmp_cnt;
-          }
+          ret = filter_vector_results_by_distance(ctx->tmp_allocator_, query_cond->distance_threshold_,
+              snap_vids, snap_distances, snap_res_cnt);
         }
       }
     }
@@ -4376,8 +4280,7 @@ int ObPluginVectorIndexAdaptor::merge_parital_index_adapter(ObPluginVectorIndexA
 
 void ObPluginVectorIndexAdaptor::inc_ref()
 {
-  int64_t ref_count = ATOMIC_AAF(&ref_cnt_, 1);
-  // LOG_INFO("inc ref count", K(ref_count), KP(this), KPC(this), K(lbt())); // remove later
+  ATOMIC_INC(&ref_cnt_);
 }
 
 bool ObPluginVectorIndexAdaptor::dec_ref_and_check_release()
@@ -4792,7 +4695,7 @@ bool ObHnswBitmapFilter::is_subset(roaring::api::roaring64_bitmap_t *bitmap)
   return bret;
 }
 
-void *ObVsagSearchAlloc::Allocate(uint64_t size)
+void *ObVsagSearchAlloc::Allocate(vsag::AllocatorSize size)
 {
   void *ret_ptr = nullptr;
 
@@ -4809,7 +4712,7 @@ void *ObVsagSearchAlloc::Allocate(uint64_t size)
   return ret_ptr;
 }
 
-void *ObVsagSearchAlloc::Reallocate(void* p, uint64_t size)
+void *ObVsagSearchAlloc::Reallocate(void* p, vsag::AllocatorSize size)
 {
   void *new_ptr = nullptr;
   if (size == 0) {

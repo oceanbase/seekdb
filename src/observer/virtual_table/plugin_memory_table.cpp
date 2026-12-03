@@ -78,7 +78,7 @@ int PluginMemoryTable::inner_get_next_row(ObNewRow *&row)
       || cur_row_.count_ < output_column_ids_.count()) return OB_NOT_INIT;
   // Process-wide usage is not a tenant-local catalog row. Require PROCESS in
   // addition to the normal SQL object privileges, before collecting any data.
-  if (!session_->has_user_process_privilege()) return OB_ERR_NO_PRIVILEGE;
+  if (!OB_PRIV_HAS_ANY(session_->get_user_priv_set(), OB_PRIV_PROCESS)) return OB_ERR_NO_PRIVILEGE;
   if (!started_) {
     started_ = true;
     try {

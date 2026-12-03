@@ -30,7 +30,6 @@ namespace sql
 class ObPhysicalPlanCtx;
 class ObExprAutoincNextval : public ObFuncExprOperator
 {
-  OB_UNIS_VERSION_V(1);
 public:
   explicit  ObExprAutoincNextval(common::ObIAllocator &alloc);
   ObExprAutoincNextval(
@@ -70,11 +69,6 @@ private:
                              share::AutoincParam &autoinc_param,
                              bool &is_to_generate,
                              uint64_t &casted_value);
-  static int get_casted_value_by_result_type(common::ObCastCtx &cast_ctx,
-                                             common::ObObjType result_type,
-                                             const common::ObObj &param,
-                                             uint64_t &casted_value,
-                                             bool &try_sync);
   // disallow copy
   DISALLOW_COPY_AND_ASSIGN(ObExprAutoincNextval);
 
@@ -83,8 +77,6 @@ private:
 // used in expr.extra_ to pass in table and column info
 struct ObAutoincNextvalExtra
 {
-  OB_UNIS_VERSION_V(1);
-public:
   ObAutoincNextvalExtra()
     : autoinc_table_id_(common::OB_INVALID_ID),
       autoinc_col_id_(common::OB_INVALID_ID),

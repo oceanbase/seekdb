@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 
 #include "share/rc/ob_server_runtime.h"
+#include <inttypes.h>
 #include "rust/config.h"
 #include "ob_schema_mgr_cache.h"
 #include "share/schema/ob_schema_service.h"
@@ -243,51 +244,6 @@ int ObSchemaMgrCache::get(const int64_t schema_version,
   return ret;
 }
 
-int ObSchemaMgrCache::get_nearest(const int64_t schema_version,
-                          const ObSchemaMgr *&schema_mgr,
-                          ObSchemaMgrHandle &handle)
-{
-  int ret = OB_ENTRY_NOT_EXIST;
-  schema_mgr = NULL;
-  handle.reset();
-
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else if (schema_version < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSchemaMgrItem *dst_item = NULL;
-    int64_t nearest_pos = -1;
-    int64_t min_version_diff = INT64_MAX;
-    int64_t tmp_version_diff = 0;
-    TCRLockGuard guard(lock_);
-    for (int64_t i = 0; i < max_cached_num_; ++i) {
-      ObSchemaMgrItem &schema_mgr_item = schema_mgr_items_[i];
-      ObSchemaMgr *tmp_schema_mgr = schema_mgr_item.schema_mgr_;
-      if (NULL == tmp_schema_mgr) {
-        // do-nothing
-      } else {
-        tmp_version_diff = llabs(tmp_schema_mgr->get_schema_version() - schema_version);
-        if (tmp_version_diff < min_version_diff) {
-          nearest_pos = i;
-          min_version_diff = tmp_version_diff;
-          ret = OB_SUCCESS;
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      dst_item = &schema_mgr_items_[nearest_pos];
-      (void)ATOMIC_FAA(&dst_item->ref_cnt_, 1);
-      (void)ATOMIC_FAA(&dst_item->mod_ref_cnt_[handle.mod_], 1);
-      schema_mgr = dst_item->schema_mgr_;
-      handle.schema_mgr_item_ = dst_item;
-      handle.ref_timestamp_ = ObTimeUtility::current_time();
-    }
-  }
-
-  return ret;
-}
-
 static const char* ref_info_type_strs[] = {
   "STACK",
   "VTABLE_SCAN_PARAM",
@@ -337,7 +293,7 @@ int ObSchemaMgrCache::build_ref_mod_infos_(const int64_t *mod_ref,
   for (int64_t i = 0; i < ARRAYSIZEOF(ref_info_type_strs) && OB_SUCC(ret); ++i) {
     if (mod_ref[i] > 0) {
       if (OB_FAIL(get_ref_info_type_str_(i, type_str))) {
-      } else if (OB_FAIL(databuff_printf(buff, buf_len, pos, "%s%s:%ld", (0 != pos ? "," : ""), type_str, mod_ref[i]))) {
+      } else if (OB_FAIL(databuff_printf(buff, buf_len, pos, "%s%s:%" PRId64 "", (0 != pos ? "," : ""), type_str, mod_ref[i]))) {
       }
     }
   }

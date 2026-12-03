@@ -53,14 +53,14 @@ inline void run(const char *root, const ObResolverParams &services, const ObSqlC
         CHECK(arg.routine_info_.get_schema_version() == latest);
         CHECK(arg.routine_info_.get_comment() == "sequence first");
         CHECK(arg.routine_info_.is_invoker_right() == (admitted == 1));
-        CHECK(fence->check_parallel_ddl_conflict(view, arg) == OB_SUCCESS);
+        CHECK(fence->check_based_schema_objects(view, arg) == OB_SUCCESS);
         ObRoutineInfo after;
         CHECK(after.assign(arg.routine_info_) == OB_SUCCESS);
         CHECK(RoutineVersionReservation::reserve(*versions, transaction, after, before, *reservation) == OB_SUCCESS);
         latest = reservation->version();
         after.set_schema_version(latest);
         CHECK(overlay->stage(after) == OB_SUCCESS);
-        CHECK(fence->check_parallel_ddl_conflict(view, arg) == OB_ERR_PARALLEL_DDL_CONFLICT);
+        CHECK(fence->check_based_schema_objects(view, arg) == OB_ERR_PARALLEL_DDL_CONFLICT);
       } else {
         CHECK(admitted == 2 && op.kind_ == ExtensionRoutineUpdateOperation::Kind::DROP);
         CHECK(RoutineVersionReservation::reserve_drop(*versions, transaction, *before, *reservation) == OB_SUCCESS);

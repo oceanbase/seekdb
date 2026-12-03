@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX TRANS
 
 #include "ob_trans_define.h"
+#include <inttypes.h>
 #include "share/ob_server_struct.h"
 
 namespace oceanbase
@@ -51,17 +52,11 @@ void ObStartTransParam::reset()
 
 
 
-bool ObStartTransParam::is_serializable_isolation() const
-{
-  return ObTransIsolation::SERIALIZABLE == isolation_
-    || ObTransIsolation::REPEATABLE_READ == isolation_;
-}
-
 int64_t ObStartTransParam::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
   databuff_printf(buf, buf_len, pos,
-                  "[access_mode=%d, type=%d, isolation=%d, magic=%lu, autocommit=%d, "
+                  "[access_mode=%d, type=%d, isolation=%d, magic=%" PRIu64 ", autocommit=%d, "
                   "consistency_type=%d(%s), read_snapshot_type=%d(%s), "
                   "is_inner_trans=%d]",
                   access_mode_, type_, isolation_, magic_, autocommit_,
@@ -204,28 +199,6 @@ bool ObTransTask::ready_to_handle()
 
 
 
-
-
-void ObCoreLocalPartitionAuditInfo::reset()
-{
-  if (NULL != val_array_) {
-    for (int i = 0; i < array_len_; i++) {
-      ObPartitionAuditInfoFactory::release(VAL_ARRAY_AT(ObPartitionAuditInfo*, i));
-    }
-    ob_free(val_array_);
-    val_array_ = NULL;
-  }
-  core_num_ = 0;
-  array_len_ = 0;
-  is_inited_ = false;
-}
-
-
-void ObAddrLogId::reset()
-{
-  addr_.reset();
-  log_id_ = 0;
-}
 
 
 int64_t ObTransNeedWaitWrap::get_remaining_wait_interval_us() const

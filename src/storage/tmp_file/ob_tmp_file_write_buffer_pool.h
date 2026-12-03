@@ -180,7 +180,6 @@ public:
   int notify_load_fail(const int64_t fd, const uint32_t page_id, const ObTmpFilePageUniqKey page_key);
   int notify_write_back(const int64_t fd, const uint32_t page_id, const ObTmpFilePageUniqKey page_key);
   int notify_write_back_succ(const int64_t fd, const uint32_t page_id, const ObTmpFilePageUniqKey page_key);
-  int notify_write_back_fail(int64_t fd, uint32_t page_id, const ObTmpFilePageUniqKey page_key);
   int64_t get_max_page_num();
   OB_INLINE int64_t get_used_page_num() { return used_page_num_; }
   int64_t get_data_page_num();

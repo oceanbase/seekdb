@@ -89,7 +89,6 @@ public:
   common::ObIArray<OrderItem> &get_sort_keys() { return sort_keys_; }
   const common::ObIArray<OrderItem> &get_encode_sortkeys() const { return encode_sortkeys_; }
   common::ObIArray<OrderItem> &get_encode_sortkeys() { return encode_sortkeys_; }
-  int get_sort_output_exprs(ObIArray<ObRawExpr *> &output_exprs);
   int create_encode_sortkey_expr(const common::ObIArray<OrderItem> &order_keys);
   int get_sort_exprs(common::ObIArray<ObRawExpr*> &sort_exprs);
 

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/expr/ob_expr_mul.h"
+#include <inttypes.h>
 #include "sql/engine/expr/ob_expr_result_type_util.h"
 #include "sql/engine/expr/ob_batch_eval_util.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
@@ -194,7 +195,7 @@ int ObExprMul::mul_int(ObObj &res,
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld * %ld)'",
+                      "'(%" PRId64 " * %" PRId64 ")'",
                       left_i,
                       right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expr_str);
@@ -209,7 +210,7 @@ int ObExprMul::mul_int(ObObj &res,
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld * %lu)'",
+                      "'(%" PRId64 " * %" PRIu64 ")'",
                       left_i,
                       right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
@@ -239,7 +240,7 @@ int ObExprMul::mul_uint(ObObj &res,
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%lu * %lu)'",
+                      "'(%" PRIu64 " * %" PRIu64 ")'",
                       left_i,
                       right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
@@ -255,7 +256,7 @@ int ObExprMul::mul_uint(ObObj &res,
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%lu * %ld)'",
+                      "'(%" PRIu64 " * %" PRId64 ")'",
                       left_i,
                       right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
@@ -358,7 +359,7 @@ struct ObIntIntBatchMulRaw : public ObArithOpRawType<int64_t, int64_t, int64_t>
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld * %ld)'", l, r);
+                      "'(%" PRId64 " * %" PRId64 ")'", l, r);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expr_str);
     }
     return ret;
@@ -393,7 +394,7 @@ struct ObIntUIntBatchMulRaw : public ObArithOpRawType<uint64_t, int64_t, uint64_
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld * %lu)'", l, r);
+                      "'(%" PRId64 " * %" PRIu64 ")'", l, r);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
     }
     return ret;
@@ -428,7 +429,7 @@ struct ObUIntIntBatchMulRaw : public ObArithOpRawType<uint64_t, uint64_t, int64_
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%lu * %ld)'", l, r);
+                      "'(%" PRIu64 " * %" PRId64 ")'", l, r);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
     }
     return ret;
@@ -463,7 +464,7 @@ struct ObUIntUIntBatchMulRaw : public ObArithOpRawType<uint64_t, uint64_t, uint6
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%lu * %lu)'", l, r);
+                      "'(%" PRIu64 " * %" PRIu64 ")'", l, r);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
     }
     return ret;
@@ -651,21 +652,6 @@ int ObExprMul::mul_number_batch(BATCH_EVAL_FUNC_ARG_DECL)
 
 }
 
-struct NmbTryFastMultiplyOp
-{
-  OB_INLINE bool operator()(ObNumber &l_num, ObNumber &r_num, uint32_t *res_digit,
-                            ObNumberDesc &res_desc)
-  {
-    return ObNumber::try_fast_mul(l_num, r_num, res_digit, res_desc);
-  }
-
-  OB_INLINE int operator()(const ObNumber &left, const ObNumber &right, ObNumber &value,
-                           ObIAllocator &allocator)
-  {
-    return ObNumber::mul_v3(left, right, value, allocator);
-  }
-};
-
 
 template<typename Res, typename Left, typename Righ>
 struct ObDecimalIntBatchMulRaw : public ObArithOpRawType<Res, Left, Righ>
@@ -722,16 +708,7 @@ struct ObDecimalIntBatchMulRawWithCheck
 {
   static int raw_check(const int512_t &res, const int512_t &l, const int512_t &r)
   {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(res <= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MIN
-                    || res >= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MAX)) {
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      ret = OB_OPERATE_OVERFLOW;
-      int64_t pos = 0;
-      databuff_printf(expr_str, OB_MAX_TWO_OPERATOR_EXPR_LENGTH, pos, "");
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DECIMAL", expr_str);
-    }
-    return ret;
+    return check_mysql_decimal_int_result(res);
   }
 };
 
@@ -739,35 +716,7 @@ struct ObDecimalIntBatchMulRawWithRoundCheck : public ObDecimalIntBatchMulRawWit
 {
   static int raw_check(const int512_t &res, const int512_t &l, const int512_t &r)
   {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(res <= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MIN
-                    || res >= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MAX)) {
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      ret = OB_OPERATE_OVERFLOW;
-      int64_t pos = 0;
-      databuff_printf(expr_str, OB_MAX_TWO_OPERATOR_EXPR_LENGTH, pos, "");
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DECIMAL", expr_str);
-    }
-    return ret;
-  }
-};
-
-struct ObDecint128TO256: public ObArithOpRawType<int256_t, int128_t, int128_t>
-{
-  inline static void raw_op(int256_t &res, const int128_t &l, const int128_t &r)
-  {
-    uint64_t tmp_res[sizeof(int128_t)] = {0};
-    if (OB_OPERATE_OVERFLOW == l.multiply<wide::CheckOverFlow>(r, *reinterpret_cast<int128_t *>(tmp_res))) {
-      res = l;
-      res = res * r;
-    } else {
-      res = *reinterpret_cast<int128_t *>(tmp_res);
-    }
-  }
-
-  inline static int raw_check(const int256_t &res, const int128_t &l, const int128_t &r)
-  {
-    return OB_SUCCESS;
+    return check_mysql_decimal_int_result(res);
   }
 };
 

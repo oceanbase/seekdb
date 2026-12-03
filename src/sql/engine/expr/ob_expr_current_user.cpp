@@ -41,10 +41,7 @@ int ObExprCurrentUser::calc_result_type0(ObExprResType &type,
 {
   int ret = OB_SUCCESS;
   UNUSED(type_ctx);
-  type.set_varchar();
-  type.set_default_collation_type();
-  type.set_collation_level(CS_LEVEL_SYSCONST);
-  type.set_length(static_cast<ObLength>((OB_MAX_HOST_NAME_LENGTH
+  type.set_sysconst_varchar(static_cast<ObLength>((OB_MAX_HOST_NAME_LENGTH
                                            + OB_MAX_USER_NAME_LENGTH + 1)));
   return ret;
 }

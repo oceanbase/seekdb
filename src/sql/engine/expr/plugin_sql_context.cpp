@@ -27,7 +27,7 @@
 #include "sql/ob_result_set.h"
 #include "sql/ob_sql.h"
 #include "sql/ob_sql_trans_control.h"
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 #include "sql/resolver/ddl/catalog_routine_lookup.h"
 #include "sql/resolver/ddl/extension_routine_resolver.h"
 #include "share/schema/routine_catalog_transaction.h"
@@ -265,10 +265,11 @@ int run_sql(ObExecContext &context, const ObString &sql, const ParamStore &param
   // normal PREPARE command's parser-based check (semicolons in literals and
   // comments are not separators).
   ObArenaAllocator parse_allocator;
-  ObParser parser(parse_allocator, session->get_sql_mode(), session->get_charsets4parser());
+  ObParser parser(parse_allocator, session->get_sql_mode());
   ObSEArray<ObString, 1> statements;
   ObMPParseStat parse_status;
-  if (OB_FAIL(parser.split_multiple_stmt(sql, statements, parse_status, false, true))) return ret;
+  if (OB_FAIL(parser.split_multiple_stmt(sql, statements, parse_status))) return ret;
+  if (parse_status.parse_fail_) return parse_status.fail_ret_ == OB_SUCCESS ? OB_ERR_PARSE_SQL : parse_status.fail_ret_;
   if (statements.count() != 1) return OB_NOT_SUPPORTED;
   if (OB_FAIL(ObSqlTransControl::prepare_plugin_sql(context))) return ret;
   sqlclient::ObISQLConnectionGuard guard;

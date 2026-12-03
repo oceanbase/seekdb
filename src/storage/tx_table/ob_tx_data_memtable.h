@@ -18,6 +18,7 @@
 #define OCEANBASE_STORAGE_OB_TX_DATA_MEMTABLE
 
 #include "share/scn.h"
+#include <inttypes.h>
 #include "storage/checkpoint/ob_freeze_checkpoint.h"
 #include "storage/memtable/ob_memtable_interface.h"
 #include "storage/tx/ob_tx_data_define.h"
@@ -273,23 +274,6 @@ public: /* derived from ObITable */
                    ObTableAccessContext &context,
                    const blocksstable::ObDatumRange &key_range,
                    ObStoreRowIterator *&row_iter) override;
-  // not supported
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  ObStoreRowIterator *&row_iter) override;
-  // not supported
-  virtual int multi_get(const ObTableIterParam &param,
-                        ObTableAccessContext &context,
-                        const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-                        ObStoreRowIterator *&row_iter) override;
-  // not supported
-  virtual int multi_scan(const ObTableIterParam &param,
-                         ObTableAccessContext &context,
-                         const common::ObIArray<blocksstable::ObDatumRange> &ranges,
-                         ObStoreRowIterator *&row_iter) override;
-  // not supported
-  virtual int get_frozen_schema_version(int64_t &schema_version) const override;
   // check if this memtable is frozen
   virtual bool is_frozen_memtable() { return ObTxDataMemtable::State::FROZEN == state_; }
 
@@ -303,11 +287,6 @@ public: /* derived from ObIMemtable */
   virtual int get_split_ranges(const ObStoreRange &input_range,
                                const int64_t part_cnt,
                                common::ObIArray<common::ObStoreRange> &range_array) override;
-  // not supported
-  virtual int get(const storage::ObTableIterParam &param,
-                  storage::ObTableAccessContext &context,
-                  const blocksstable::ObDatumRowkey &rowkey,
-                  blocksstable::ObDatumRow &row) override;
   virtual ObTabletID get_tablet_id() const { return LS_TX_DATA_TABLET; }
 
 public:  // checkpoint
@@ -503,7 +482,7 @@ public:
     // printf basic info
     ObCStringHelper helper;
     fprintf(fd_,
-            "ObTxData : tx_id=%-19ld state=%-8s start_scn=%-19s "
+            "ObTxData : tx_id=%-19" PRId64 " state=%-8s start_scn=%-19s "
             "end_scn=%-19s "
             "commit_version=%-19s ",
             tx_data->tx_id_.get_id(),
@@ -521,7 +500,7 @@ public:
     while (OB_NOT_NULL(cur_node))
     {
       for (int i = 0; i < cur_node->size_; i++) {
-        fprintf(fd_, "[%ld, %ld)",
+        fprintf(fd_, "[%" PRId64 ", %" PRId64 ")",
                 cur_node->undo_actions_[i].undo_from_.cast_to_int(),
                 cur_node->undo_actions_[i].undo_to_.cast_to_int());
       }

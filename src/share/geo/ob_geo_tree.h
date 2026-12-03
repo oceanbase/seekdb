@@ -33,6 +33,7 @@ static const int64_t POLY_PAGE_SIZE_GEO = 2048; // 8 poly
 static const int64_t GEOM_PAGE_SIZE_GEO = 512; //  128 geometry *
 
 class ObIGeoVisitor;
+class ObCartesianGeometrycollection;
 
 template <typename T>
 class ObGeomConstIterator : public array::Iterator<common::ObArray<T, ModulePageAllocator, false>, T>
@@ -338,8 +339,6 @@ public:
   virtual void pop_front() = 0;
   virtual int64_t size() const = 0;
   virtual void clear() = 0;
-  static int create_linestring(ObGeoCRS crs, uint32_t srid,
-                               ObIAllocator &allocator, ObLineString*& output);
 };
 
 
@@ -451,8 +450,6 @@ private:
 class ObLinearring : public ObLineString
 {
 public:
-  static int create_linearring(ObGeoCRS crs, uint32_t srid,
-                               ObIAllocator &allocator, ObLinearring*& output);
 };
 
 class ObCartesianLinearring : public ObCartesianLineString, public ObLinearring
@@ -546,8 +543,6 @@ public:
   bool is_tree() const override { return true; }
   void set_data(const ObString& wkb) override { UNUSED(wkb); }
   uint32_t dimension() const { return 2; }
-  static int create_polygon(ObGeoCRS crs, uint32_t srid,
-                            ObIAllocator &allocator, ObPolygon*& output);
   virtual bool empty() const = 0;
   // Total number of inner and outer boundaries
   virtual uint64_t size() const = 0;
@@ -673,8 +668,33 @@ public:
   virtual int resize(int64_t count) = 0;
   virtual void clear() = 0;
   virtual int push_back(const ObGeometry &g) = 0;
-  static int create_collection(ObGeoCRS crs, uint32_t srid,
-                               ObIAllocator &allocator, ObGeometrycollection*& output);
+
+protected:
+  template <typename Points>
+  bool is_empty_point_collection(const Points &points) const
+  {
+    for (uint64_t i = 0; i < size(); ++i) {
+      if (!(std::isnan(points[i].template get<0>()) || std::isnan(points[i].template get<1>()))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  template <typename Geometries>
+  bool is_empty_geometry_collection(const Geometries &geometries) const
+  {
+    for (uint64_t i = 0; i < size(); ++i) {
+      if (!is_empty_geometry_member(geometries[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+private:
+  static bool is_empty_geometry_member(const ObGeometry &geometry) { return geometry.is_empty(); }
+  static bool is_empty_geometry_member(const ObGeometry *geometry) { return geometry->is_empty(); }
 };
 
 class ObMultipoint : public ObGeometrycollection
@@ -689,8 +709,6 @@ public:
   ~ObMultipoint() {};
 	ObGeoType type() const override { return ObGeoType::MULTIPOINT; }
   int push_back(const ObGeometry& g) { UNUSED(g); return OB_SUCCESS; }
-  static int create_multipoint(ObGeoCRS crs, uint32_t srid,
-                               ObIAllocator &allocator, ObMultipoint*& output);
 };
 
 
@@ -717,14 +735,7 @@ public:
   int push_back(const ObWkbGeomInnerPoint& point) { return points_.push_back(point); }
   void pop_front() override { points_.pop_front(); }
   bool empty() const override { return points_.empty(); }
-  bool is_empty() const override {
-    for (uint64_t i = 0; i < size(); i++) {
-      if (!(std::isnan(points_[i].get<0>()) || std::isnan(points_[i].get<1>()))) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool is_empty() const override { return is_empty_point_collection(points_); }
   uint64_t size() const override { return points_.size(); }
   int resize(int64_t size) { return points_.resize(size); }
   void clear() override { points_.clear(); }
@@ -771,14 +782,7 @@ public:
   int push_back(const ObWkbGeogInnerPoint& point) { return points_.push_back(point); }
   void pop_front() override { points_.pop_front(); }
   bool empty() const override { return points_.empty(); }
-  bool is_empty() const override {
-    for (uint64_t i = 0; i < size(); i++) {
-      if (!(std::isnan(points_[i].get<0>()) || std::isnan(points_[i].get<1>()))) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool is_empty() const override { return is_empty_point_collection(points_); }
   uint64_t size() const override { return points_.size(); }
   int resize(int64_t size) { return points_.resize(size); }
   void clear() override { points_.clear(); }
@@ -827,8 +831,6 @@ class ObMultilinestring : public ObMulticurve
   ~ObMultilinestring() {};
 	ObGeoType type() const override { return ObGeoType::MULTILINESTRING; }
 
-  static int create_multilinestring(ObGeoCRS crs, uint32_t srid,
-                                    ObIAllocator &allocator, ObMultilinestring*& output);
 };
 
 class ObCartesianMultilinestring : public ObMultilinestring
@@ -854,14 +856,7 @@ public:
   int push_back(const ObGeometry& line) { return lines_.push_back(static_cast<const ObCartesianLineString &>(line)); }
   void pop_front() override { lines_.pop_front(); }
   bool empty() const override { return lines_.empty(); }
-  bool is_empty() const override {
-    for (uint64_t i = 0; i < size(); i++) {
-      if (!lines_[i].is_empty()) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool is_empty() const override { return is_empty_geometry_collection(lines_); }
   uint64_t size() const override { return lines_.size(); }
   int resize(int64_t size) { return lines_.resize(size); }
   void clear() override { lines_.clear(); }
@@ -912,14 +907,7 @@ public:
   int push_back(const ObGeometry& line) { return lines_.push_back(static_cast<const ObGeographLineString &>(line)); }
   void pop_front() override { lines_.pop_front(); }
   bool empty() const override { return lines_.empty(); }
-  bool is_empty() const override {
-    for (uint64_t i = 0; i < size(); i++) {
-      if (!lines_[i].is_empty()) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool is_empty() const override { return is_empty_geometry_collection(lines_); }
   uint64_t size() const override { return lines_.size(); }
   int resize(int64_t size) { return lines_.resize(size); }
   void clear() override { lines_.clear(); }
@@ -969,8 +957,6 @@ public:
   ~ObMultipolygon() {};
 	ObGeoType type() const override { return ObGeoType::MULTIPOLYGON; }
 
-  static int create_multipolygon(ObGeoCRS crs, uint32_t srid,
-                                 ObIAllocator &allocator, ObMultipolygon*& output);
 };
 
 class ObCartesianMultipolygon : public ObMultipolygon
@@ -998,14 +984,7 @@ public:
   int push_back(const ObGeometry& poly) { return polygons_.push_back(static_cast<const ObCartesianPolygon &>(poly)); }
   void pop_front() override { polygons_.pop_front(); }
   bool empty() const override { return polygons_.empty(); }
-  bool is_empty() const override {
-    for (uint64_t i = 0; i < size(); i++) {
-      if (!polygons_[i].is_empty()) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool is_empty() const override { return is_empty_geometry_collection(polygons_); }
   uint64_t size() const override { return polygons_.size(); }
   int resize(int64_t size) { return polygons_.resize(size); }
   void clear() override { polygons_.clear(); }
@@ -1053,14 +1032,7 @@ public:
   int push_back(const ObGeometry& poly) { return polygons_.push_back(static_cast<const ObGeographPolygon &>(poly)); }
   void pop_front() override { polygons_.pop_front(); }
   bool empty() const override { return polygons_.empty(); }
-  bool is_empty() const override {
-    for (uint64_t i = 0; i < size(); i++) {
-      if (!polygons_[i].is_empty()) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool is_empty() const override { return is_empty_geometry_collection(polygons_); }
   uint64_t size() const override { return polygons_.size(); }
   int resize(int64_t size) { return polygons_.resize(size); }
   void clear() override { polygons_.clear(); }
@@ -1110,7 +1082,21 @@ public:
   template <typename T_GEO>
   static int collection_do_visit(T_GEO *geo, ObIGeoVisitor &visitor);
 
+  static int visit_and_compact_collection(ObCartesianGeometrycollection &geo, ObIGeoVisitor &visitor);
+
 };
+
+template <typename Point>
+int64_t format_geo_box_corners(
+    char *buf, const int64_t buf_len, const Point &min_corner, const Point &max_corner)
+{
+  int64_t pos = 0;
+  J_KV("min_p_.get<0>()", min_corner.template get<0>(),
+       "min_p_.get<1>()", min_corner.template get<1>(),
+       "max_p_.get<0>()", max_corner.template get<0>(),
+       "max_p_.get<1>()", max_corner.template get<1>());
+  return pos;
+}
 
 // box class for bg
 class ObCartesianBox
@@ -1135,9 +1121,7 @@ public:
            || (std::isnan(min_p_.get<1>()) && std::isnan(max_p_.get<1>())); }
   int64_t to_string(char *buf, const int64_t buf_len) const
   {
-    int64_t pos = 0;
-    J_KV(K(min_p_.get<0>()), K(min_p_.get<1>()), K(max_p_.get<0>()), K(max_p_.get<1>()));
-    return pos;
+    return common::format_geo_box_corners(buf, buf_len, min_p_, max_p_);
   }
   bool Contains(ObCartesianBox &other);
   bool Intersects(ObCartesianBox &other);
@@ -1166,9 +1150,7 @@ public:
            && std::isnan(max_p_.get<0>()) && std::isnan(max_p_.get<1>()); }
   int64_t to_string(char *buf, const int64_t buf_len) const
   {
-    int64_t pos = 0;
-    J_KV(K(min_p_.get<0>()), K(min_p_.get<1>()), K(max_p_.get<0>()), K(max_p_.get<1>()));
-    return pos;
+    return common::format_geo_box_corners(buf, buf_len, min_p_, max_p_);
   }
 private:
   ObWkbGeogInnerPoint min_p_; // point of minimal x,y
@@ -1202,14 +1184,7 @@ public:
   }
   int push_back(const ObGeometry &g) { return geoms_.push_back(&const_cast<ObGeometry &>(g)); }
   bool empty() const override { return geoms_.size() == 0; }
-  bool is_empty() const override {
-    for (uint64_t i = 0; i < size(); i++) {
-      if (!geoms_[i]->is_empty()) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool is_empty() const override { return is_empty_geometry_collection(geoms_); }
   uint64_t size() const override { return geoms_.size(); }
   int resize(int64_t size) override;
   void clear() override { geoms_.reuse(); }
@@ -1264,14 +1239,7 @@ public:
   }
   int push_back(const ObGeometry &g) { return geoms_.push_back(&const_cast<ObGeometry &>(g));  }
   bool empty() const override { return geoms_.size() == 0; }
-  bool is_empty() const override {
-    for (uint64_t i = 0; i < size(); i++) {
-      if (!geoms_[i]->is_empty()) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool is_empty() const override { return is_empty_geometry_collection(geoms_); }
   uint64_t size() const override { return geoms_.size(); }
   int resize(int64_t size) override;
   void clear() override { geoms_.reuse(); }

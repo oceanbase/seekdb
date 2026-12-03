@@ -17,6 +17,8 @@
 #ifndef OCEANBASE_LIB_OB_CPU_TOPOLOGY_
 #define OCEANBASE_LIB_OB_CPU_TOPOLOGY_
 
+#include <cstdint>
+
 #include "lib/utility/ob_macro_utils.h"
 #include "lib/utility/utility.h"
 
@@ -28,6 +30,7 @@ namespace common
 {
 
 int64_t get_cpu_count();
+uint64_t get_cpufreq_khz();
 
 enum class CpuFlag { SSE4_2 = 0, AVX, AVX2, AVX512BW, NEON, MAX };
 class CpuFlagSet {

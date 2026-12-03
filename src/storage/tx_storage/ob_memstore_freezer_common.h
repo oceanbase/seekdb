@@ -125,7 +125,6 @@ public:
   }
   void update_slow_freeze_interval();
   void set_slow_freeze(const common::ObTabletID &tablet_id,
-                       const int64_t retire_clock,
                        const int64_t default_interval);
   void unset_slow_freeze(const common::ObTabletID &tablet_id);
   TO_STRING_KV(K_(slow_freeze), K_(slow_freeze_timestamp), K_(freeze_interval),
@@ -140,7 +139,6 @@ private:
   SpinRWLock lock_;
   bool slow_freeze_;           // Avoid frequent freezing when abnormal
   int64_t slow_freeze_timestamp_; // the last slow freeze time timestamp
-  int64_t slow_freeze_mt_retire_clock_;
   int64_t freeze_interval_;
   int64_t last_freeze_timestamp_;
   common::ObTabletID slow_tablet_;

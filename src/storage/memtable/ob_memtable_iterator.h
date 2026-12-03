@@ -57,12 +57,6 @@ protected:
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-struct ObIteratorAllocator
-{
-  typedef ObWithArenaT<0> Row;
-  typedef ObWithArenaT<1> Cell;
-};
-
 class ObMemtableGetIterator : public ObIMemtableIterator
 {
 public:

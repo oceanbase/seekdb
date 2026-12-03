@@ -17,8 +17,6 @@
 
 #include "common/xml/ob_xml_parser.h"
 #include "common/xml/ob_xml_util.h"
-#include "libxml2/libxml/parserInternals.h"
-#include <rapidjson/memorystream.h>
 
 namespace oceanbase {
 namespace common {
@@ -125,38 +123,20 @@ int ObXmlParserBase::remove_prev_empty_text()
 // and can not happen there are two continuely M_TEXT type text node
 int ObXmlParserBase::add_text_node(ObXmlText* node) 
 {
-  INIT_SUCC(ret);
-  if (OB_ISNULL(cur_node_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(remove_prev_empty_text())) {
-  } else if (OB_FAIL(cur_node_->append(node))) {
-  }
-  return ret;
+  return append_after_removing_empty_text(node);
 }
 
 int ObXmlParserBase::comment(ObXmlText* node) 
 {
-  INIT_SUCC(ret);
-  if (OB_ISNULL(cur_node_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(remove_prev_empty_text())) {
-  } else if (OB_FAIL(cur_node_->append(node))) {
-  }
-  return ret;
+  return append_after_removing_empty_text(node);
 }
 
 int ObXmlParserBase::processing_instruction(ObXmlAttribute* node) 
 {
-  INIT_SUCC(ret);
-  if (OB_ISNULL(cur_node_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(remove_prev_empty_text())) {
-  } else if (OB_FAIL(cur_node_->append(node))) {
-  }
-  return ret;
+  return append_after_removing_empty_text(node);
 }
 
-int ObXmlParserBase::cdata_block(ObXmlText* node) 
+int ObXmlParserBase::append_after_removing_empty_text(ObXmlNode* node)
 {
   INIT_SUCC(ret);
   if (OB_ISNULL(cur_node_)) {
@@ -291,17 +271,6 @@ int ObXmlParserUtils::get_xml_escape_char_length(const char c)
     }
   }
   return len;
-}
-
-int ObXmlParserUtils::get_xml_escape_str_length(const ObString &str)
-{
-  const char *ptr = str.ptr();
-  int len = str.length();
-  int res_len = 0;
-  for (int i = 0; i < len; i++) {
-    res_len += get_xml_escape_char_length(ptr[i]);
-  }
-  return res_len;
 }
 
 int ObXmlParserUtils::escape_xml_text(const ObString &src, ObStringBuffer &dst)
@@ -549,49 +518,6 @@ ObXmlStandaloneType ObXmlParserUtils::get_standalone_type(const ObString& src_st
   return type;
 }
 
-/*
- * [4NS] NCNameChar ::= Letter | Digit | '.' | '-' | '_' |
- *                      CombiningChar | Extender
- *
- * [5NS] NCName ::= (Letter | '_') (NCNameChar)*
-*/
-int ObXmlParserUtils::check_local_name_legality(const ObString& localname) 
-{
-  INIT_SUCC(ret);
-  uint64_t letter_count = 0;
-  const char* str = localname.ptr();
-  unsigned codepoint = 0;
-  uint64_t last_pos = 0;
-
-  rapidjson::MemoryStream input_stream(str, localname.length());
-  while (OB_SUCC(ret) && input_stream.Tell() < localname.length()) {
-    last_pos = input_stream.Tell();
-    bool first_codepoint = (last_pos == 0);
-    if (!rapidjson::UTF8<char>::Decode(input_stream, &codepoint)) {
-      ret = OB_ERR_PARSER_SYNTAX;
-      LOG_WARN("ns is invalid", K(ret), K(localname), K(input_stream.Tell()));
-    } else {
-      uint64_t curr_pos = input_stream.Tell();
-      if (first_codepoint) {
-        if ((IS_LETTER(codepoint) || (codepoint == 0x5f))) { // '_'
-          // do nothing
-        } else {
-          ret = OB_ERR_PARSER_SYNTAX;
-        }
-      } else if (((IS_LETTER(codepoint)) || (IS_DIGIT(codepoint)) ||
-		             (codepoint == 0x2e) || (codepoint == 0x2d) || // '.', '-'
-                 (codepoint == 0x5f) || // '_'
-                 (IS_COMBINING(codepoint)) ||
-                 (IS_EXTENDER(codepoint)))) {
-        // do nothing
-      } else {
-        ret = OB_ERR_PARSER_SYNTAX;
-      }
-    }
-  }
-  return ret;
-}
-
 int ObXmlParserUtils::get_prefix_and_localname(const ObString& qname, ObString& prefix, ObString& localname) 
 {
   INIT_SUCC(ret);
@@ -611,9 +537,6 @@ int ObXmlParserUtils::get_prefix_and_localname(const ObString& qname, ObString& 
     localname = qname;
   }
 
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(check_local_name_legality(localname))) {
-  }
   return ret;
 }
 

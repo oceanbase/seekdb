@@ -21,12 +21,14 @@
 #include "share/config/ob_config_helper.h"
 #include "data_plane/transaction/ob_i_transaction_service.h"
 #include "share/system_variable/ob_sys_var_meta.h"
+#include "sql/engine/aggregate/ob_adaptive_bypass_ctrl.h"
 #include "sql/engine/ob_exec_context.h"
 #include "share/ob_version.h"
 #include "share/ob_timezone_mgr.h"
 #include "sql/engine/expr/ob_expr_plsql_variable.h"
 #include "sql/engine/expr/ob_expr_uuid.h"
 #include "lib/locale/ob_locale_type.h"
+#include "lib/utility/ob_platform_io.h"
 #include <inttypes.h>
 
 #include <string>
@@ -221,26 +223,6 @@ const ObString ObBasicSysVar::get_name() const
   return share::ObSysVarMeta::get_sys_var_name_by_id(get_type());
 }
 
-/*
-int ObBasicSysVar::is_need_serialize(bool &need_serialize) const
-{
-  // hard code, do not use the value saved in the internal table __all_sys_variable
-  int ret = OB_SUCCESS;
-  int64_t sys_var_idx = -1;
-  if (OB_FAIL(share::ObSysVarMeta::calc_sys_var_store_idx(get_type(), sys_var_idx))) {
-    LOG_WARN("fail to calc sys var store idx", K(ret), K(sys_var_idx));
-  } else if (OB_UNLIKELY(sys_var_idx < 0) ||
-             OB_UNLIKELY(sys_var_idx >= share::ObSysVariables::get_all_sys_var_count())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("invalid sys var idx", K(ret),
-              K(sys_var_idx), K(share::ObSysVariables::get_all_sys_var_count()));
-  } else {
-    need_serialize = (0 != (share::ObSysVariables::get_flags(sys_var_idx) & share::ObSysVarFlag::NEED_SERIALIZE));
-  }
-  return ret;
-}
-*/
-
 int ObBasicSysVar::log_err_wrong_value_for_var(int error_no, const ObObj &val) const
 {
   int ret = OB_SUCCESS;
@@ -288,6 +270,19 @@ int ObBasicSysVar::do_check_and_convert(ObExecContext &ctx,
     // do nothing
   } else {
     out_val = in_val;
+  }
+  return ret;
+}
+
+int ObBasicSysVar::run_special_session_update(
+    SessionSpecialUpdateFunc update_func, ObExecContext &ctx, const ObSetVar &set_var, const ObObj &val)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(update_func)) {
+    ret = OB_ERR_UNEXPECTED;
+    SQL_SESSION_LOG(ERROR, "function ptr session_special_update_ is NULL", K(ret));
+  } else {
+    ret = update_func(ctx, set_var, val);
   }
   return ret;
 }
@@ -951,23 +946,27 @@ int ObIntSysVar::check_update_type(const ObSetVar &set_var, const ObObj &val)
   return ret;
 }
 
+template <typename Convert>
+static int convert_numeric_sysvar(
+    ObExecContext &ctx, const ObSetVar &set_var, const ObObj &in_val, Convert convert)
+{
+  int ret = OB_SUCCESS;
+  bool is_converted = false;
+  if (!set_var.is_set_default_) {
+    if (OB_FAIL(convert(is_converted))) {
+    } else if (is_converted && OB_FAIL(ObSysVarUtils::log_bounds_error_or_warning(ctx, set_var, in_val))) {
+    }
+  }
+  return ret;
+}
+
 int ObIntSysVar::do_check_and_convert(ObExecContext &ctx,
                                       const ObSetVar &set_var,
                                       const ObObj &in_val,
                                       ObObj &out_val)
 {
-  int ret = OB_SUCCESS;
-  bool is_converted = false;
-  if (true == set_var.is_set_default_) {
-    // do nothing
-  } else if (OB_FAIL(do_convert(ctx, in_val, out_val, is_converted))) {
-  } else if (is_converted && OB_FAIL(ObSysVarUtils::log_bounds_error_or_warning(
-              ctx, set_var, in_val))) {
-    if (OB_UNLIKELY(OB_ERR_WRONG_VALUE_FOR_VAR != ret)) {
-    } else {
-    }
-  }
-  return ret;
+  return convert_numeric_sysvar(ctx, set_var, in_val,
+      [&](bool &converted) { return do_convert(ctx, in_val, out_val, converted); });
 }
 
 #define CHECK_DECIMAL_INT_VALID(TYPE)                      \
@@ -1101,6 +1100,22 @@ int ObIntSysVar::do_convert(ObExecContext &ctx,
 }
 #undef CHECK_DECIMAL_INT_VALID
 
+int AggregationOptimizationSettingsSysVar::do_check_and_convert(ObExecContext &ctx,
+                                                              const ObSetVar &set_var,
+                                                              const ObObj &in_val,
+                                                              ObObj &out_val)
+{
+  int ret = OB_SUCCESS;
+  bool is_converted = false;
+  if (set_var.is_set_default_) {
+  } else if (OB_FAIL(do_convert(ctx, in_val, out_val, is_converted))) {
+  } else if (is_converted || (0 != out_val.get_uint64() && FORCE_GPD != out_val.get_uint64())) {
+    ret = OB_ERR_WRONG_VALUE_FOR_VAR;
+    (void)log_err_wrong_value_for_var(ret, in_val);
+  }
+  return ret;
+}
+
 int ObStrictRangeIntSysVar::do_check_and_convert(ObExecContext &ctx,
                                                  const ObSetVar &set_var,
                                                  const ObObj &in_val,
@@ -1193,18 +1208,8 @@ int ObNumericSysVar::do_check_and_convert(ObExecContext &ctx,
                                           const ObSetVar &set_var,
                                           const ObObj &in_val, ObObj &out_val)
 {
-  int ret = OB_SUCCESS;
-  bool is_converted = false;
-  if (true == set_var.is_set_default_) {
-    // do nothing
-  } else if (OB_FAIL(do_convert(ctx, in_val, out_val, is_converted))) {
-  } else if (is_converted && OB_FAIL(ObSysVarUtils::log_bounds_error_or_warning(
-              ctx, set_var, in_val))) {
-    if (OB_UNLIKELY(OB_ERR_WRONG_VALUE_FOR_VAR != ret)) {
-    } else {
-    }
-  }
-  return ret;
+  return convert_numeric_sysvar(ctx, set_var, in_val,
+      [&](bool &converted) { return do_convert(ctx, in_val, out_val, converted); });
 }
 
 int ObNumericSysVar::do_convert(ObExecContext &ctx,
@@ -1242,16 +1247,20 @@ int ObNumericSysVar::do_convert(ObExecContext &ctx,
   return ret;
 }
 
-int ObVarcharSysVar::check_update_type(const ObSetVar &set_var, const ObObj &val)
+static int check_string_sysvar_type(const ObSetVar &set_var, const ObObj &val, const int64_t flags)
 {
   int ret = OB_SUCCESS;
   if (true == set_var.is_set_default_
-      || (0 != (flags_ & share::ObSysVarFlag::NULLABLE) && ObNullType == val.get_type())) {
+      || (0 != (flags & share::ObSysVarFlag::NULLABLE) && ObNullType == val.get_type())) {
     // do nothing
   } else if (false == ob_is_string_type(val.get_type())) {
     ret = OB_ERR_WRONG_TYPE_FOR_VAR;
   }
   return ret;
+}
+int ObVarcharSysVar::check_update_type(const ObSetVar &set_var, const ObObj &val)
+{
+  return check_string_sysvar_type(set_var, val, flags_);
 }
 
 int ObVarcharSysVar::do_check_and_convert(ObExecContext &ctx,
@@ -1270,14 +1279,7 @@ int ObVarcharSysVar::do_check_and_convert(ObExecContext &ctx,
 
 int ObTimeZoneSysVar::check_update_type(const ObSetVar &set_var, const ObObj &val)
 {
-  int ret = OB_SUCCESS;
-  if (true == set_var.is_set_default_
-      || (0 != (flags_ & share::ObSysVarFlag::NULLABLE) && ObNullType == val.get_type())) {
-    // do nothing
-  } else if (false == ob_is_string_type(val.get_type())) {
-    ret = OB_ERR_WRONG_TYPE_FOR_VAR;
-  }
-  return ret;
+  return check_string_sysvar_type(set_var, val, flags_);
 }
 
 int ObTimeZoneSysVar::find_pos_time_zone(ObExecContext &ctx, const ObString &str_val)
@@ -1521,7 +1523,7 @@ int ObSysVarOnCheckFuncs::check_and_convert_charset(ObExecContext &ctx,
         const static int64_t val_buf_len = 1024;
         char val_buf[val_buf_len];
         int64_t pos = 0;
-        if (OB_SUCCESS != (p_ret = databuff_printf(val_buf, val_buf_len, pos, "%ld", int64_val))) {
+        if (OB_SUCCESS != (p_ret = databuff_printf(val_buf, val_buf_len, pos, "%" PRId64 "", int64_val))) {
         } else {
           ObString cs_name_str(val_buf);
           LOG_USER_ERROR(OB_ERR_UNKNOWN_CHARSET, cs_name_str.length(), cs_name_str.ptr());
@@ -1612,7 +1614,7 @@ int ObSysVarOnCheckFuncs::check_and_convert_collation_not_null(ObExecContext &ct
         const static int64_t val_buf_len = 1024;
         char val_buf[val_buf_len];
         int64_t pos = 0;
-        if (OB_SUCCESS != (p_ret = databuff_printf(val_buf, val_buf_len, pos, "%ld", int64_val))) {
+        if (OB_SUCCESS != (p_ret = databuff_printf(val_buf, val_buf_len, pos, "%" PRId64 "", int64_val))) {
         } else {
           ObString coll_name_str(val_buf);
           LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, coll_name_str.length(), coll_name_str.ptr());
@@ -1683,7 +1685,7 @@ int ObSysVarOnCheckFuncs::check_default_value_for_utf8mb4(ObExecContext &ctx,
         const static int64_t val_buf_len = 1024;
         char val_buf[val_buf_len];
         int64_t pos = 0;
-        if (OB_SUCCESS != (p_ret = databuff_printf(val_buf, val_buf_len, pos, "%ld", int64_val))) {
+        if (OB_SUCCESS != (p_ret = databuff_printf(val_buf, val_buf_len, pos, "%" PRId64 "", int64_val))) {
         } else {
           ObString coll_name_str(val_buf);
           LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, coll_name_str.length(), coll_name_str.ptr());
@@ -1827,7 +1829,7 @@ int ObSysVarOnCheckFuncs::check_default_lob_inrow_threshold(sql::ObExecContext &
     char error_msg[ERROR_MSG_LENGTH] = "";
     int64_t pos = 0;
     if (OB_SUCCESS != (tmp_ret = databuff_printf(error_msg, ERROR_MSG_LENGTH,
-        pos, "lob inrow threshold, should be [%ld, %ld]", OB_MIN_LOB_INROW_THRESHOLD, OB_MAX_LOB_INROW_THRESHOLD))) {
+        pos, "lob inrow threshold, should be [%" PRId64 ", %" PRId64 "]", OB_MIN_LOB_INROW_THRESHOLD, OB_MAX_LOB_INROW_THRESHOLD))) {
     } else {
       LOG_USER_ERROR(OB_INVALID_ARGUMENT, error_msg);
     }
@@ -2128,52 +2130,6 @@ int ObSysVarOnUpdateFuncs::update_tx_read_only_no_scope(ObExecContext &ctx,
       // nothing.
     }
     LOG_DEBUG("update tx_read only, while scope=none", K(ret), K(val.get_bool()));
-  }
-  return ret;
-}
-
-int ObSysVarOnUpdateFuncs::start_trans_by_set_trans_char_(
-    sql::ObExecContext &ctx)
-{
-  int ret = OB_SUCCESS;
-  auto &session = *GET_MY_SESSION(ctx);
-  auto isolation = session.get_tx_isolation();
-  if (OB_FAIL(ObSqlTransControl::explicit_start_trans(ctx,
-                                 session.get_tx_read_only()))) {
-  } else if (ObTxIsolationLevel::SERIAL == isolation ||
-             ObTxIsolationLevel::RR == isolation) {
-    int64_t query_timeout = 0;
-    session.get_query_timeout(query_timeout);
-    int64_t stmt_expire_ts = session.get_query_start_time() + query_timeout;
-    transaction::ObTxReadSnapshot snapshot;
-    if (OB_FAIL(data_plane::query_transaction_service()
-                ->get_read_snapshot(*session.get_tx_desc(),
-                                    isolation,
-                                    stmt_expire_ts,
-                                    snapshot))) {
-      LOG_WARN("fail to get snapshot for serializable / repeatable read", K(ret),
-               "tx_desc", data_plane::ObTxDescLogView(session.get_tx_desc()),
-               K(isolation), K(stmt_expire_ts));
-      // rollback tx because of prepare snapshot fail
-      int save_ret = ret;
-      if (OB_FAIL(ObSqlTransControl::end_trans(ctx.get_my_session(),
-                                               ctx.get_need_disconnect_for_update(),
-                                               ctx.get_trans_state(),
-                                               true,
-                                               true,
-                                               NULL))) {
-      }
-      // rollback tx fail, need report to user, because session is corrupt
-      ret = COVER_SUCC(save_ret);
-    } else {
-      LOG_TRACE("succeed get snapshot for set transaction isolation stmt",
-                "tx_desc", data_plane::ObTxDescLogView(session.get_tx_desc()),
-                K(isolation), K(snapshot));
-    }
-  } else {
-    LOG_TRACE("set trans charactor done for RC isolation",
-              K(isolation), "tx_desc",
-              data_plane::ObTxDescLogView(session.get_tx_desc()));
   }
   return ret;
 }
@@ -2479,7 +2435,7 @@ int ObPreProcessSysVars::init_config_sys_vars()
   if (OB_SUCC(ret)) {
     pos = 0;
     char cur_work_path[MAX_PATH_SIZE];
-    if (OB_ISNULL(getcwd(cur_work_path, MAX_PATH_SIZE))) {
+    if (0 != ob_getcwd_utf8(cur_work_path, MAX_PATH_SIZE)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(databuff_printf(ObSpecialSysVarValues::server_pid_file_str_,
                                 MAX_PATH_SIZE,
@@ -2497,7 +2453,7 @@ int ObPreProcessSysVars::init_config_sys_vars()
     if (OB_FAIL(databuff_printf(ObSpecialSysVarValues::server_port_int_str_,
                                 ObSpecialSysVarValues::SERVER_PORT_INT_STR_MAX_LEN,
                                 pos,
-                                "%ld",
+                                "%" PRId64 "",
                                 mysql_port))) {
     }
   }
@@ -2506,7 +2462,7 @@ int ObPreProcessSysVars::init_config_sys_vars()
   if (OB_SUCC(ret)) {
     pos = 0;
     char cur_work_path[MAX_PATH_SIZE];
-    if (OB_ISNULL(getcwd(cur_work_path, MAX_PATH_SIZE))) {
+    if (0 != ob_getcwd_utf8(cur_work_path, MAX_PATH_SIZE)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(databuff_printf(ObSpecialSysVarValues::server_socket_file_str_,
                                 MAX_PATH_SIZE,

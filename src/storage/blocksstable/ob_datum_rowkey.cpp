@@ -15,6 +15,7 @@
  */
 
 #include "ob_datum_rowkey.h"
+#include <inttypes.h>
 #include "storage/access/ob_table_param.h"
 #include "storage/blocksstable/ob_datum_rowkey_vector.h"
 
@@ -192,7 +193,7 @@ DEF_TO_STRING(ObDatumRowkey)
         if (i > 0) {
           databuff_printf(buf, buf_len, pos, ", ");
         }
-        databuff_printf(buf, buf_len, pos, "idx=%ld:", i);
+        databuff_printf(buf, buf_len, pos, "idx=%" PRId64 ":", i);
         pos += datums_[i].storage_to_string(buf + pos, buf_len - pos);
       }
     } else {
@@ -479,8 +480,12 @@ void ObDatumRowkey::reuse()
   }
 }
 
-int ObDiscreteDatumRowkey::compare(const ObDatumRowkey &rhs, const ObStorageDatumUtils &datum_utils, int &cmp_ret,
-                                   const bool compare_datum_cnt) const
+template <typename Rowkey>
+int ObDiscreteDatumRowkey::compare_rowkey(
+    const Rowkey &rhs,
+    const ObStorageDatumUtils &datum_utils,
+    int &cmp_ret,
+    const bool compare_datum_cnt) const
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_valid() || !rhs.is_valid() || !datum_utils.is_valid())) {
@@ -491,16 +496,16 @@ int ObDiscreteDatumRowkey::compare(const ObDatumRowkey &rhs, const ObStorageDatu
   return ret;
 }
 
+int ObDiscreteDatumRowkey::compare(const ObDatumRowkey &rhs, const ObStorageDatumUtils &datum_utils, int &cmp_ret,
+                                   const bool compare_datum_cnt) const
+{
+  return compare_rowkey(rhs, datum_utils, cmp_ret, compare_datum_cnt);
+}
+
 int ObDiscreteDatumRowkey::compare(const ObDiscreteDatumRowkey &rhs, const ObStorageDatumUtils &datum_utils, int &cmp_ret,
                                    const bool compare_datum_cnt) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_valid() || !rhs.is_valid() || !datum_utils.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "Invalid argument to compare datum rowkey", K(ret), K(*this), K(rhs), K(datum_utils));
-  } else if (OB_FAIL(rowkey_vector_->compare_rowkey(rhs, row_idx_, datum_utils, cmp_ret, compare_datum_cnt))) {
-  }
-  return ret;
+  return compare_rowkey(rhs, datum_utils, cmp_ret, compare_datum_cnt);
 }
 
 int ObDiscreteDatumRowkey::compare(const ObCommonDatumRowkey &rhs, const ObStorageDatumUtils &datum_utils, int &cmp_ret,

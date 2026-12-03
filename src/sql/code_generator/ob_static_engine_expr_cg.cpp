@@ -880,47 +880,6 @@ int ObStaticEngineExprCG::arrange_datum_data(ObIArray<ObRawExpr *> &exprs,
     }
   } else {
     ret = OB_ERR_UNEXPECTED;
-    // // FIXME bin.lb: ALIGN_SIZE may affect the performance, set to 1 if no affect
-    // // make sure all ObDatum is aligned with %ALIGN_SIZE
-    // const static int64_t ALIGN_SIZE = 8;
-    // // offset for data only area
-    // int64_t data_off = 0;
-    // for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); i++) {
-    //   ObExpr *e = get_rt_expr(*exprs.at(i));
-    //   data_off += DATUM_EVAL_INFO_SIZE;
-    //   if (!ob_is_string_type(e->datum_meta_.type_) && 0 == (e->res_buf_len_ % ALIGN_SIZE)) {
-    //     // data follow ObDatum
-    //     data_off += reserve_data_consume(*e);
-    //   }
-    // }
-    // // offset for datum + data area
-    // int64_t datum_off = 0;
-    // for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); i++) {
-    //   ObExpr *e = get_rt_expr(*exprs.at(i));
-    //   e->frame_idx_ = frame.frame_idx_;
-    //   e->datum_off_ = datum_off;
-    //   e->eval_info_off_ = e->datum_off_ + sizeof(ObDatum);
-    //   datum_off += DATUM_EVAL_INFO_SIZE;
-    //   const int64_t consume_size = reserve_data_consume(*e);
-    //   if (!ob_is_string_type(e->datum_meta_.type_) && 0 == (e->res_buf_len_ % ALIGN_SIZE)) {
-    //     if (consume_size > 0) {
-    //       datum_off += consume_size;
-    //       e->res_buf_off_ = datum_off - e->res_buf_len_;
-    //       e->dyn_buf_header_offset_ = e->res_buf_off_ - sizeof(ObDynReserveBuf);
-    //     } else {
-    //       e->res_buf_off_ = 0;
-    //     }
-    //   } else {
-    //     if (consume_size > 0) {
-    //       data_off += consume_size;
-    //       e->res_buf_off_ = data_off - e->res_buf_len_;
-    //       e->dyn_buf_header_offset_ = e->res_buf_off_ - sizeof(ObDynReserveBuf);
-    //     } else {
-    //       e->res_buf_off_ = 0;
-    //     }
-    //   }
-    // }
-    // CK(data_off == frame.frame_size_);
   }
   return ret;
 }
@@ -1027,54 +986,6 @@ int ObStaticEngineExprCG::arrange_datums_data(ObIArray<ObRawExpr *> &exprs,
     }
   } else {
     ret = OB_ERR_UNEXPECTED;
-    // Layout2: Frame is separated by exprs
-    // All data(metas + reserved data/buf) within one expr are allocated continuously
-    // Frame layouts:
-    // +--------------------------------+
-    // | Datums in Expr1                |
-    // |--------------------------------+
-    // | EvalInfo in Expr1              |
-    // +--------------------------------+
-    // | EvalFlag in Expr1              |
-    // |--------------------------------+
-    // | PVT Skip in Expr1              |
-    // +--------------------------------+
-    // | Dynamic buf header in expr1    |
-    // +--------------------------------+
-    // | Reserved datum data in expr1   |
-    // +--------------------------------+
-    // | Datums in Expr2                |
-    // +--------------------------------+
-    // | EvalInfo in Expr2              |
-    // +--------------------------------+
-    // | EvalFlag in Expr2              |
-    // +--------------------------------+
-    // | PVT Skip in Expr2              |
-    // |--------------------------------+
-    // | Dynamic buf header in expr2    |
-    // +--------------------------------+
-    // | Reserved datum data in expr2   |
-    // |--------------------------------+
-    // |      ......                    |
-    // +--------------------------------+
-    // uint64_t expr_offset = 0;
-    // for (int64_t i = 0; OB_SUCC(ret) && i < exprs.count(); i++) {
-    //   ObExpr *e = get_rt_expr(*exprs.at(i));
-    //   e->frame_idx_ = frame.frame_idx_;
-    //   // datum meta/header part:
-    //   e->datum_off_ = expr_offset;
-    //   e->eval_info_off_  = e->datum_off_ + get_datums_header_size(*e);
-    //   e->eval_flags_off_ = e->eval_info_off_ + sizeof(ObEvalInfo);
-    //   e->pvt_skip_off_   = e->eval_flags_off_ + get_expr_skip_vector_size(*e);
-    //   // datum data part: reserved buf data + dynamic buf header
-    //   const int64_t cur_off = e->pvt_skip_off_ + get_expr_skip_vector_size(*e);
-    //   e->res_buf_off_ = cur_off + dynamic_buf_header_size(*e);
-    //   expr_offset = cur_off + reserve_datums_buf_len(*e);
-    //   LOG_TRACE("expression details during CG", K(e->is_batch_result()), KPC(e),
-    //             K(expr_offset));
-    //   CK(get_expr_datums_size(*e) == (expr_offset - e->datum_off_));
-    // }
-    // CK(expr_offset == frame.frame_size_);
   }
   return ret;
 }

@@ -39,7 +39,7 @@
 #include <vector>
 
 #include "lib/ob_errno.h"
-#include "lib/file/file_directory_utils.h"
+#include "lib/file/path_operations.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/string/ob_sql_string.h"
 #include "common/mysqlclient/ob_isql_client.h"
@@ -399,7 +399,7 @@ int ObServerPluginRuntime::init(common::ObISQLClient *sql_client,
         if (extension_directory.find('\0') != std::string::npos) {
           ret = OB_INVALID_ARGUMENT;
         } else if (OB_FAIL(absolute_extensions.assign(extension_directory.c_str()))) {
-        } else if (OB_FAIL(FileDirectoryUtils::to_absolute_path(absolute_extensions))) {
+        } else if (OB_FAIL(path_operations::to_absolute_path(absolute_extensions))) {
         } else {
           impl_->extension_directory_.assign(absolute_extensions.ptr(), absolute_extensions.length());
         }
@@ -411,8 +411,8 @@ int ObServerPluginRuntime::init(common::ObISQLClient *sql_client,
       const std::string root = trusted_directory.empty() ? "./plugins" : trusted_directory;
       ObSqlString absolute_root;
       if (OB_FAIL(absolute_root.assign(root.c_str()))) {
-      } else if (OB_FAIL(FileDirectoryUtils::create_full_path(root.c_str()))) {
-      } else if (OB_FAIL(FileDirectoryUtils::to_absolute_path(absolute_root))) {
+      } else if (OB_FAIL(path_operations::create_full_path(root.c_str()))) {
+      } else if (OB_FAIL(path_operations::to_absolute_path(absolute_root))) {
       } else {
         impl_->trusted_directory_.assign(absolute_root.ptr(), absolute_root.length());
       }

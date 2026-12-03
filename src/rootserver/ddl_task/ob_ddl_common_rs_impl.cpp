@@ -26,7 +26,6 @@
 #include "storage/ob_storage_rpc_arg.h"
 #include "share/ob_rpc_struct.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "common/object/ob_object.h"
 #include "common/mysqlclient/ob_isql_connection.h"
 #include "share/tablet/ob_tablet_table_operator.h"
@@ -82,7 +81,6 @@ int ObDDLTaskUtil::hold_snapshot(
     ObMultiVersionSchemaService &schema_service = ObMultiVersionSchemaService::get_instance();
     if (OB_UNLIKELY(snapshot_version < 0)) {
       ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(DDL_SIM(task->get_task_id(), DDL_TASK_HOLD_SNAPSHOT_FAILED))) {
     } else if (OB_FAIL(snapshot_scn.convert_for_tx(snapshot_version))) {
     } else if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(schema_guard.get_table_schema( table_id, data_table_schema))) {
@@ -328,7 +326,6 @@ int ObDDLTaskUtil::generate_build_replica_sql(const int64_t data_table_id,
   if (OB_UNLIKELY(OB_INVALID_ID == data_table_id || OB_INVALID_ID == dest_table_id
       || schema_version <= 0 || snapshot_version <= 0 || execution_id < 0 || task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id, GENERATE_LOCAL_BUILD_SQL))) {
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
       schema_guard))) {
   } else if (OB_FAIL(schema_guard.check_formal_guard())) {
@@ -657,8 +654,7 @@ int ObDDLTaskUtil::release_snapshot(
   } else {
 
     int64_t schema_version = task->get_src_schema_version();
-    if (OB_FAIL(DDL_SIM(task->get_task_id(), DDL_TASK_RELEASE_SNAPSHOT_FAILED))) {
-    } else if (OB_FAIL(ObDDLUtil::get_tablet_ids(*GCTX.schema_service_, table_id, target_table_id, tablet_ids))) {
+    if (OB_FAIL(ObDDLUtil::get_tablet_ids(*GCTX.schema_service_, table_id, target_table_id, tablet_ids))) {
     }
     if (OB_FAIL(ret)) {
     } else if (tablet_ids.count() <= 0) {
@@ -719,7 +715,6 @@ int ObDDLTaskUtil::calc_snapshot_with_gts(
       snapshot = max(trans_end_snapshot, curr_ts.get_val_for_tx() - index_snapshot_version_diff);
       if (OB_FAIL(freeze_info_proxy.get_freeze_info(
           *GCTX.sql_proxy_, SCN::min_scn(), frozen_status))) {
-      } else if (OB_FAIL(DDL_SIM(ddl_task_id, GET_FREEZE_INFO_FAILED))) {
       } else {
         const int64_t frozen_scn_val = frozen_status.frozen_scn_.get_val_for_tx();
         snapshot = max(snapshot, frozen_scn_val);
@@ -995,46 +990,6 @@ int ObDDLTaskUtil::check_target_partition_is_running(const ObString &running_sql
         if (0 != ObCharset::instr(ObCollationType::CS_TYPE_UTF8MB4_BIN, running_sql_info.ptr(), running_sql_info.length(), tmp_name.ptr(), tmp_name.length())) {
           is_running_status = true;
         }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLTaskUtil::get_task_tablet_slice_count(const int64_t ddl_task_id, bool &is_partitioned_table, common::hash::ObHashMap<int64_t, int64_t> &tablet_slice_cnt_map)
-{
-  int ret = OB_SUCCESS;
-
-  bool use_idem_mode = false;
-  rootserver::ObDDLSliceInfo ddl_slice_info;
-  ObMySQLProxy *sql_proxy = GCTX.sql_proxy_;
-  ObArenaAllocator arena(ObMemAttr("get_slice_info"));
-  bool is_use_idem_mode = false;
-  is_partitioned_table = true;
-  if (OB_ISNULL(sql_proxy)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(rootserver::ObDDLTaskRecordOperator::get_schedule_info(
-                    *sql_proxy, ddl_task_id, arena, true/*is_for_update*/, ddl_slice_info, use_idem_mode))) {
-  } else {
-    for (int64_t i = 0; i < ddl_slice_info.part_ranges_.count() && OB_SUCC(ret); i++) {
-      int64_t tablet_slice_cnt = 0;
-      const ObPxTabletRange &cur_part_range = ddl_slice_info.part_ranges_.at(i);
-      const int64_t cur_tablet_id = cur_part_range.tablet_id_;
-      if (0 == cur_tablet_id && 1 == ddl_slice_info.part_ranges_.count()) {
-        is_partitioned_table = false;
-      }
-
-      if (OB_FAIL(tablet_slice_cnt_map.get_refactored(cur_tablet_id, tablet_slice_cnt))) {
-        if (OB_HASH_NOT_EXIST == ret) {
-          ret = OB_SUCCESS;
-          if (OB_FAIL(tablet_slice_cnt_map.set_refactored(cur_tablet_id, 0))) {
-          }
-        } else {
-        }
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(tablet_slice_cnt_map.set_refactored(cur_tablet_id, tablet_slice_cnt + cur_part_range.range_cut_.count(), 1 /* over write*/))) {
       }
     }
   }

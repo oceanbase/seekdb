@@ -22,7 +22,7 @@ namespace oceanbase
 {
 using namespace share;
 using namespace blocksstable;
-using namespace palf;
+using namespace wal;
 using namespace transaction;
 namespace storage
 {
@@ -678,30 +678,6 @@ void ObTabletMeta::update_extra_medium_info(
     extra_medium_info_.last_medium_scn_ = finish_medium_scn;
     extra_medium_info_.wait_check_flag_ = false;
   }
-}
-
-int ObTabletMeta::update_meta_last_persisted_committed_tablet_status(
-    const ObTabletTxMultiSourceDataUnit &tx_data,
-    const share::SCN &create_commit_scn,
-    ObTabletCreateDeleteMdsUserData &last_persisted_committed_tablet_status)
-{
-  int ret = OB_SUCCESS;
-  if (tx_data.is_in_tx()) {
-    last_persisted_committed_tablet_status.on_init();
-  } else {
-    ObTabletCreateDeleteMdsUserData user_data;
-    user_data.tablet_status_ = tx_data.tablet_status_;
-    user_data.create_commit_scn_ = create_commit_scn;
-    user_data.create_commit_version_ = tx_data.tx_scn_.get_val_for_tx();
-    if (ObTabletStatus::DELETED == tx_data.tablet_status_) {
-      //TODO(bizhu) check deleted trans scn
-      user_data.delete_commit_scn_ = tx_data.tx_scn_;
-      //user_data.delete_commit_version_ = tx_data.tx_scn_;
-    }
-    if (OB_FAIL(last_persisted_committed_tablet_status.assign(user_data))) {
-    }
-  }
-  return ret;
 }
 
 } // namespace storage

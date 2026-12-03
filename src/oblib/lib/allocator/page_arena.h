@@ -18,6 +18,7 @@
 #define OCEANBASE_COMMON_PAGE_ARENA_H_
 
 #include <stdlib.h>
+#include <inttypes.h>
 #include <assert.h>
 #include <string.h>
 #ifndef _WIN32
@@ -94,8 +95,8 @@ struct ModulePageAllocator: public ObIAllocator
   ModulePageAllocator(const lib::ObLabel &label = ObModIds::OB_MODULE_PAGE_ALLOCATOR,
                       int64_t ctx_id = 0)
     : ModulePageAllocator(ObMemAttr(label, ctx_id)) {}
-  ModulePageAllocator(const lib::ObMemAttr &attr)
-    : allocator_(NULL), attr_(attr) {}
+  ModulePageAllocator(const lib::ObMemAttr &attr, ObIAllocator *allocator = nullptr)
+    : allocator_(allocator), attr_(attr) {}
   ModulePageAllocator(const ModulePageAllocator &that)
     : allocator_(that.allocator_), attr_(that.attr_) {}
   explicit ModulePageAllocator(ObIAllocator &allocator,
@@ -115,32 +116,20 @@ struct ModulePageAllocator: public ObIAllocator
   lib::ObLabel get_label() const { return attr_.label_; }
   void *alloc(const int64_t sz)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    return nullptr != tracker
-        ? tracked_alloc(sz, attr_, tracker)
-        : ((nullptr != allocator_
-            && !attr_.label_.is_valid()
-            && 0 == attr_.ctx_id_)
-                ? allocator_->alloc(sz) : alloc(sz, attr_));
+    return nullptr != allocator_ && !attr_.label_.is_valid() && 0 == attr_.ctx_id_
+        ? allocator_->alloc(sz) : alloc(sz, attr_);
   }
   void *alloc(const int64_t size, const ObMemAttr &attr)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    return nullptr != tracker
-        ? tracked_alloc(size, attr, tracker)
-        : ((NULL == allocator_) ? ob_malloc(size, attr) : allocator_->alloc(size, attr));
+    return nullptr == allocator_ ? ob_malloc(size, attr) : allocator_->alloc(size, attr);
   }
   void free(void *p)
   {
-    MemoryUsageTracker *tracker = resolve_memory_usage_tracker(attr_.ctx_id_);
-    if (nullptr != tracker) {
-      tracked_free(p, tracker);
-    } else if (NULL == allocator_) {
+    if (nullptr == allocator_) {
       ob_free(p);
     } else {
       allocator_->free(p);
     }
-    p = NULL;
   }
   void freed(const int64_t sz) {UNUSED(sz); /* mostly for effcient bulk stat reporting */ }
   void set_allocator(ObIAllocator *allocator) { allocator_ = allocator; }
@@ -152,34 +141,6 @@ struct ModulePageAllocator: public ObIAllocator
     return *this;
   }
 protected:
-  void *tracked_alloc(const int64_t size,
-                      const ObMemAttr &attr,
-                      MemoryUsageTracker *tracker)
-  {
-    void *ptr = nullptr;
-    if (NULL == allocator_) {
-      ObMalloc fallback_allocator(attr);
-      TrackedAllocator tracked_allocator(fallback_allocator, tracker, attr);
-      ptr = tracked_allocator.alloc(size, attr);
-    } else {
-      TrackedAllocator tracked_allocator(*allocator_, tracker, attr);
-      ptr = tracked_allocator.alloc(size, attr);
-    }
-    return ptr;
-  }
-
-  void tracked_free(void *ptr, MemoryUsageTracker *tracker)
-  {
-    if (NULL == allocator_) {
-      ObMalloc fallback_allocator(attr_);
-      TrackedAllocator tracked_allocator(fallback_allocator, tracker, attr_);
-      tracked_allocator.free(ptr);
-    } else {
-      TrackedAllocator tracked_allocator(*allocator_, tracker, attr_);
-      tracked_allocator.free(ptr);
-    }
-  }
-
   ObIAllocator *allocator_;
   lib::ObMemAttr attr_;
 };
@@ -355,7 +316,7 @@ private: // helpers
       ++pages_;
     } else {
       _OB_LOG_RET(WARN, OB_ALLOCATE_MEMORY_FAILED,
-                  "cannot allocate memory.sz=%ld, pages_=%ld,total_=%ld",
+                  "cannot allocate memory.sz=%" PRId64 ", pages_=%" PRId64 ",total_=%" PRId64 "",
                   sz, pages_, total_);
     }
 
@@ -380,7 +341,7 @@ private: // helpers
         page = alloc_new_page(sz);
         if (NULL == page) {
           _OB_LOG_RET(WARN, OB_ALLOCATE_MEMORY_FAILED,
-                      "extend_page sz =%ld cannot alloc new page", sz);
+                      "extend_page sz =%" PRId64 " cannot alloc new page", sz);
         } else {
           insert_tail(page);
         }
@@ -492,7 +453,7 @@ public: // API
         pages_(0), used_(0), total_(0), page_allocator_(alloc), tc_(nullptr)
   {
     if (page_size < (int64_t)sizeof(Page)) {
-      _OB_LOG_RET(ERROR, OB_ERROR, "invalid page size(page_size=%ld, page=%ld)", page_size,
+      _OB_LOG_RET(ERROR, OB_ERROR, "invalid page size(page_size=%" PRId64 ", page=%" PRId64 ")", page_size,
               (int64_t)sizeof(Page));
     }
   }
@@ -505,7 +466,7 @@ public: // API
   {
     int ret = OB_SUCCESS;
     if (page_size < (int64_t)sizeof(Page)) {
-      _OB_LOG(ERROR, "invalid page size(page_size=%ld, page=%ld)", page_size,
+      _OB_LOG(ERROR, "invalid page size(page_size=%" PRId64 ", page=%" PRId64 ")", page_size,
               (int64_t)sizeof(Page));
     } else {
       page_size_ = page_size;
@@ -954,7 +915,7 @@ public: // API
     int64_t count = 0;
     while (NULL != page) {
       abort_unless(page->check_magic_code());
-      _OB_LOG(INFO, "DUMP PAGEARENA page[%ld]:rawsize[%ld],used[%ld],remain[%ld]",
+      _OB_LOG(INFO, "DUMP PAGEARENA page[%" PRId64 "]:rawsize[%" PRId64 "],used[%" PRId64 "],remain[%" PRId64 "]",
                 count++, page->raw_size(), page->used(), page->remain());
       page = page->next_page_;
     }
@@ -983,8 +944,9 @@ public:
                    const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
     : arena_(page_size, ModulePageAllocator(allocator)), tracker_(nullptr) {};
   ObArenaAllocator(const lib::ObMemAttr &attr,
-                   const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-    : arena_(page_size, ModulePageAllocator(attr)), tracker_(nullptr) {}
+                   const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
+                   ObIAllocator *backing = nullptr)
+    : arena_(page_size, ModulePageAllocator(attr, backing)), tracker_(nullptr) {}
   virtual ~ObArenaAllocator()
   {
     update_tracker(-arena_.total());
@@ -1061,7 +1023,7 @@ public:
   ModuleArena &get_arena() { return arena_; }
   int64_t to_string(char *buf, int64_t len) const
   {
-    int64_t printed = snprintf(buf, len, "pages=%ld, used=%ld, total=%ld",
+    int64_t printed = snprintf(buf, len, "pages=%" PRId64 ", used=%" PRId64 ", total=%" PRId64,
         arena_.pages(), arena_.used(), arena_.total());
     return printed < len ? printed : len;
   }

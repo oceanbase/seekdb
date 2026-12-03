@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_datum_row.h"
+#include <inttypes.h>
 #include "storage/ob_i_store.h"
 #include "data_plane/scheduler/ob_dag_scheduler.h"
 
@@ -129,22 +130,6 @@ int ObDatumRow::init(const int64_t capacity)
 //// only for transformer which never use old_row_
 //int ObDatumRow::init_buf(char *buf, const int64_t buf_size, const int64_t capacity)
 //{
-  //int ret = OB_SUCCESS;
-
-  //if (OB_UNLIKELY(is_valid())) {
-    //ret = OB_INIT_TWICE;
-    //STORAGE_LOG(WARN, "ObDatumRow init twice", K(ret), K(*this));
-  //} else if (OB_UNLIKELY(nullptr == buf || capacity <= 0 || buf_size < capacity * sizeof(ObStorageDatum))) {
-    //ret = OB_INVALID_ARGUMENT;
-    //STORAGE_LOG(WARN, "Invalid argument to init datum row", K(ret), KP(buf), K(buf_size), K(capacity));
-  //} else {
-    //storage_datums_ = new (buf) ObStorageDatum [capacity];
-    //count_ = capacity_ = capacity;
-    //allocator_ = nullptr;
-    //old_row_.reset();
-  //}
-
-  //return ret;
 //}
 
 int ObDatumRow::reserve(const int64_t capacity, const bool keep_data)
@@ -229,54 +214,6 @@ int ObDatumRow::deep_copy(const ObDatumRow &src, ObIAllocator &allocator)
     }
   }
 
-  return ret;
-}
-
-int ObDatumRow::from_store_row(const storage::ObStoreRow &store_row)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_UNLIKELY(!is_valid())) {
-    STORAGE_LOG(WARN, "ObDatumRow is not inited", K(ret), K(*this));
-  } else if (OB_FAIL(reserve(store_row.row_val_.count_))) {
-  } else {
-    read_flag_ = 0;
-    count_ = store_row.row_val_.count_;
-    row_flag_ = store_row.flag_;
-    mvcc_row_flag_ = store_row.row_type_flag_;
-    trans_id_ = store_row.trans_id_;
-    scan_index_ = store_row.scan_index_;
-    group_idx_ = store_row.group_idx_;
-    snapshot_version_ = store_row.snapshot_version_;
-    fast_filter_skipped_ = store_row.fast_filter_skipped_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < count_; i++) {
-      if (OB_FAIL(storage_datums_[i].from_obj_enhance(store_row.row_val_.cells_[i]))) {
-      }
-    }
-  }
-
-  return ret;
-}
-
-int ObDatumRow::is_datums_changed(const ObDatumRow &other, bool &is_changed) const
-{
-  int ret = OB_SUCCESS;
-  is_changed = false;
-  if (OB_UNLIKELY(count_ == 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "unexpected count", K(ret));
-  } else if (count_ != other.count_) {
-    is_changed = true;
-  } else {
-    int cmp_ret = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && i < count_; ++i) {
-      if (storage_datums_[i].is_nop() || storage_datums_[i] == other.storage_datums_[i]) {
-      } else {
-        is_changed = true;
-        break;
-      }
-    }
-  }
   return ret;
 }
 
@@ -389,9 +326,9 @@ DEF_TO_STRING(ObDatumRow)
       J_ARRAY_START();
       for (int64_t i = 0; i < count_; ++i) {
         if (0 == i) {
-          databuff_printf(buf, buf_len, pos, "col_id=%ld:", i);
+          databuff_printf(buf, buf_len, pos, "col_id=%" PRId64 ":", i);
         } else {
-          databuff_printf(buf, buf_len, pos, ", col_id=%ld:", i);
+          databuff_printf(buf, buf_len, pos, ", col_id=%" PRId64 ":", i);
         }
         pos += storage_datums_[i].storage_to_string(buf + pos, buf_len - pos);
       }

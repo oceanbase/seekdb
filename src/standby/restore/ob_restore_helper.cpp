@@ -15,13 +15,13 @@
  */
 
 #define USING_LOG_PREFIX STORAGE
+#include "storage/blocksstable/ob_block_manager.h"
 #include "ob_restore_helper.h"
 #include "standby/restore/ob_restore_helper_ctx.h"
 #include "standby/standby_host.h"
 #include "standby/standby_rpc.h"
 #include "storage/blocksstable/ob_datum_row.h"
 #include "storage/tablet/ob_tablet.h"
-#include "share/ob_io_device_helper.h"
 #include "common/ob_version_def.h"
 
 using namespace oceanbase::rpc;
@@ -161,7 +161,7 @@ int ObStandbyRestoreHelper::check_restore_precondition()
             KR(ret), "primary_version", result.data_version_, "standby_version", local_data_version);
       } else {
         result.required_disk_size_ = std::max(result.required_disk_size_, result.total_tablet_size_);
-        if (OB_FAIL(LOCAL_DEVICE_INSTANCE.check_space_full(result.required_disk_size_))) {
+        if (OB_FAIL(OB_SERVER_BLOCK_MGR.check_space_full(result.required_disk_size_))) {
           LOG_ERROR("failed to check_is_disk_full, cannot restore", KR(ret), K(result));
         } else {
           LOG_INFO("disk space and data version check passed",
@@ -250,7 +250,7 @@ int ObStandbyRestoreHelper::fetch_ls_meta(
     } else if (OB_FAIL(get_ls_view_rpc_timeout_(rpc_timeout_us))) {
       LOG_WARN("failed to get ls view rpc timeout", K(ret), K_(src));
     } else if (OB_FAIL(oceanbase::standby::StandbyRpcClient::init_ls_view_stream(
-                          src_, rpc_timeout_us, config_->rpc_tls_enabled_, ls_meta,
+                          src_, rpc_timeout_us, config_->rpc_tls_enabled_, task_id_, ls_meta,
                           physical_checkpoint_scn, *ls_view_ctx))) {
       LOG_WARN("failed to init ls view stream", K(ret), K_(src), K(rpc_timeout_us));
     }
@@ -276,6 +276,8 @@ int ObStandbyRestoreHelper::fetch_next_tablet_info(obcall::ObCopyTabletInfo &tab
     if (!ls_view_ctx->ls_meta_fetched_) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("ls meta not fetched yet, fetch_ls_meta should be called first", K(ret), KPC(this));
+    } else if (ls_view_ctx->tablet_list_finished_) {
+      ret = OB_ITER_END;
     } else if (!ls_view_ctx->ls_view_reader_) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("ls view stream is not initialized", K(ret), KP(ls_view_ctx));
@@ -285,9 +287,13 @@ int ObStandbyRestoreHelper::fetch_next_tablet_info(obcall::ObCopyTabletInfo &tab
         if (OB_FAIL(ObRestoreHelperCtxUtil::close_reader(ls_view_ctx->ls_view_reader_))) {
           LOG_WARN("failed to close reader", K(ret));
         } else {
-          ret = OB_ITER_END;
+          ret = OB_ERR_UNEXPECTED;
+          LOG_WARN("LS view stream closed without end marker", K(ret));
         }
-      } else if (1 == response.entry_type()) {
+      } else if (static_cast<int32_t>(standby::LSViewEntryType::VIEW_END) == response.entry_type()) {
+        ls_view_ctx->tablet_list_finished_ = true;
+        ret = OB_ITER_END;
+      } else if (static_cast<int32_t>(standby::LSViewEntryType::TABLET_INFO) == response.entry_type()) {
         if (OB_FAIL(rpc::deserialize_message(response, tablet_info))) {
           LOG_WARN("failed to deserialize ObCopyTabletInfo", K(ret));
         }
@@ -300,67 +306,6 @@ int ObStandbyRestoreHelper::fetch_next_tablet_info(obcall::ObCopyTabletInfo &tab
   return ret;
 }
 
-int ObStandbyRestoreHelper::init_for_fetch_tablet_meta(const common::ObIArray<common::ObTabletID> &tablet_id_array)
-{
-  int ret = OB_SUCCESS;
-  if (!is_valid()) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("standby restore helper not init", K(ret), KPC(this));
-  } else if (tablet_id_array.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("invalid argument", K(ret), K(tablet_id_array));
-  } else if (OB_FAIL(create_ctx_(ObRestoreHelperCtxType::RESTORE_HELPER_CTX_TABLET_INFO))) {
-    LOG_WARN("failed to init tablet info ctx", K(ret), KPC(this));
-  } else {
-    ObRestoreHelperTabletInfoCtx *tablet_info_ctx = static_cast<ObRestoreHelperTabletInfoCtx *>(ctx_);
-    share::ObLSID ls_id(share::ObLSID::SYS_LS_ID);
-    obcall::ObCopyTabletInfoArg arg;
-    arg.ls_id_ = ls_id;
-    if (OB_FAIL(arg.tablet_id_list_.assign(tablet_id_array))) {
-      LOG_WARN("failed to assign tablet id list", K(ret), K(tablet_id_array));
-    } else if (OB_FAIL(standby::StandbyRpcClient::init_tablet_info_stream(
-        src_, RPC_TIMEOUT_US, config_->rpc_tls_enabled_, arg, *tablet_info_ctx))) {
-       LOG_WARN("failed to create tablet info stream", K(ret), K(arg));
-    }
-  }
-  return ret;
-}
-
-
-int ObStandbyRestoreHelper::fetch_tablet_meta(obcall::ObCopyTabletInfo &tablet_info)
-{
-  int ret = OB_SUCCESS;
-  tablet_info.reset();
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("standby restore helper not init", K(ret), KPC(this));
-  } else if (OB_ISNULL(ctx_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ctx is null, tablet info streaming rpc is not inited", K(ret), KPC(this));
-  } else if (ObRestoreHelperCtxType::RESTORE_HELPER_CTX_TABLET_INFO != ctx_->get_type()) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("ctx type mismatch", K(ret), "cur_ctx_type", ctx_->get_type(), KPC(this));
-  } else {
-    ObRestoreHelperTabletInfoCtx *tablet_info_ctx = static_cast<ObRestoreHelperTabletInfoCtx *>(ctx_);
-    if (!tablet_info_ctx->tablet_info_reader_) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("tablet info stream is not initialized", K(ret), KP(tablet_info_ctx));
-    } else {
-      rpc::Message response;
-      if (!tablet_info_ctx->tablet_info_reader_->read(response)) {
-        if (OB_FAIL(ObRestoreHelperCtxUtil::close_reader(
-                tablet_info_ctx->tablet_info_reader_))) {
-          LOG_WARN("failed to close reader", K(ret));
-        } else {
-          ret = OB_ITER_END;
-        }
-      } else if (OB_FAIL(rpc::deserialize_message(response, tablet_info))) {
-        LOG_WARN("failed to deserialize ObCopyTabletInfo", K(ret));
-      }
-    }
-  }
-  return ret;
-}
 
 int ObStandbyRestoreHelper::build_copy_tablet_sstable_info_arg_for_restore_(
     const ObTabletHandle &tablet_handle,
@@ -498,7 +443,7 @@ int ObStandbyRestoreHelper::init_for_build_tablets_sstable_info(
 
     if (OB_SUCC(ret)) {
       if (OB_FAIL(standby::StandbyRpcClient::init_tablet_sstable_info_stream(
-              src_, RPC_TIMEOUT_US, config_->rpc_tls_enabled_, arg,
+              src_, RPC_TIMEOUT_US, config_->rpc_tls_enabled_, task_id_, arg,
               *sstable_info_ctx))) {
         LOG_WARN("failed to init tablet sstable info stream", K(ret), K(arg), K_(src));
       } else {
@@ -633,7 +578,7 @@ int ObStandbyRestoreHelper::init_for_sstable_macro_range(const common::ObIArray<
     if (OB_FAIL(arg.copy_table_key_array_.assign(copy_table_key_array))) {
       LOG_WARN("failed to assign copy table key array", K(ret), "key_cnt", copy_table_key_array.count());
     } else if (OB_FAIL(standby::StandbyRpcClient::init_sstable_macro_info_stream(
-        src_, RPC_TIMEOUT_US, config_->rpc_tls_enabled_, arg,
+        src_, RPC_TIMEOUT_US, config_->rpc_tls_enabled_, task_id_, arg,
         *macro_range_ctx))) {
       LOG_WARN("failed to init sstable macro info stream", K(ret), K(arg), K_(src));
     }
@@ -742,7 +687,7 @@ int ObStandbyRestoreHelper::init_for_macro_block_copy(
     if (OB_FAIL(arg.copy_macro_range_info_.assign(macro_range_info))) {
       LOG_WARN("failed to assign macro range info", K(ret), K(macro_range_info));
     } else if (OB_FAIL(standby::StandbyRpcClient::init_macro_block_stream(
-        src_, RPC_TIMEOUT_US, config_->rpc_tls_enabled_, arg,
+        src_, RPC_TIMEOUT_US, config_->rpc_tls_enabled_, task_id_, arg,
         *macro_block_ctx))) {
       LOG_WARN("failed to init macro block stream", K(ret), K(arg), K_(src));
     } else if (OB_FAIL(macro_block_ctx->data_buffer_.ensure_space(common::OB_DEFAULT_MACRO_BLOCK_SIZE))) {

@@ -94,22 +94,6 @@ int ObDynamicThreadPool::init(const char* thread_name)
   return ret;
 }
 
-int ObDynamicThreadPool::set_task_thread_num(const int64_t thread_num)
-{
-  int ret = OB_SUCCESS;
-  const int64_t cur_thread_num = ATOMIC_LOAD(&thread_num_);
-
-  if (thread_num < 0 || thread_num > MAX_THREAD_NUM) {
-    ret = OB_INVALID_ARGUMENT;
-    COMMON_LOG(WARN, "invalid thread num", K(ret), K(thread_num));
-  } else if (cur_thread_num != thread_num) {
-    COMMON_LOG(INFO, "set dynamic thread pool thread num", K(cur_thread_num), K(thread_num));
-    ATOMIC_STORE(&thread_num_ , thread_num);
-    wakeup();
-  }
-  return ret;
-}
-
 void ObDynamicThreadPool::destroy()
 {
   is_stop_ = true;

@@ -19,6 +19,7 @@
 
 #include <cassert>
 #include <cfloat>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -26,7 +27,6 @@
 #include <cstring>
 #include <limits>
 #include <new>
-#include <fast_float/fast_float.h>
 #if defined(__linux__)
 #include <endian.h>
 #endif
@@ -94,6 +94,52 @@ size_t ob_gcvt_strict(double, ob_gcvt_arg_type, int, char *, bool *, bool, bool)
 #define OB_MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MY_ALIGN(a, alignment) (((a) + (alignment) - 1) & ~((alignment) - 1))
 #define SIZEOF_CHARP sizeof(void *)
+inline bool is_whitespace(const char& c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+static std::errc ob_fast_strtod(const char *str, char **end, double *result)
+{
+  std::errc ret = std::errc();
+  if (!(NULL != result
+        && end != NULL
+        && ((str != NULL && *end != NULL) || (str == NULL && *end == NULL)))) {
+    ret = std::errc::invalid_argument;
+  } else {
+    *result = 0.0;
+    int len = *end - str;
+    // skip leading and back spaces
+    int i = 0;
+    for (; i < len; ++i) {
+      if (!is_whitespace(str[i])) {
+        break;
+      }
+    }
+    if (i >= len || (i == len-1 && ('+' == str[i] || '-' == str[i]))) {
+      *end = (char *)str;
+    } else {
+      int j = len - 1;
+      for (; j >= i; j--) {
+        if (!is_whitespace(str[j])) {
+          break;
+        }
+      }
+      const auto parsed = std::from_chars(str + i, str + j + 1, *result);
+      if (parsed.ec == std::errc()) {
+        *end = const_cast<char *>(parsed.ptr);
+        if (__builtin_isnan(*result) || __builtin_isinf(*result) || __builtin_isinf(-*result)) {
+          *end = (char *)str;
+          *result = 0.0;
+        }
+      } else {
+        ret = parsed.ec;
+      }
+    }
+  }
+
+  return ret;
+}
+
 #include "seekdb/geo/dtoa_impl.ipp"
 #undef SIZEOF_CHARP
 #undef MY_ALIGN

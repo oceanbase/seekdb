@@ -39,7 +39,6 @@ public:
                             const double child_card,
                             double &op_cost);
   virtual int get_op_exprs(ObIArray<ObRawExpr*> &all_exprs) override;
-  virtual int is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed) override;
   virtual const char *get_name() const;
   virtual int get_plan_item_info(PlanText &plan_text, 
                                 ObSqlPlanItem &plan_item) override;

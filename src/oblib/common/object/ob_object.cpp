@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX COMMON
 
 #include "ob_object.h"
+#include <inttypes.h>
 #include <string.h>
 #include "common/object/ob_obj_compare.h"
 #include "lib/string/ob_sql_string.h"
@@ -581,29 +582,6 @@ int ObLobLocatorV2::get_read_snapshot_data(ObString &read_snapshot_data) const
   return ret;
 }
 
-int ObLobLocatorV2::get_real_locator_len(int64_t &real_len) const
-{
-  int ret = OB_SUCCESS;
-  ObLobCommon *disk_loc = NULL;
-  ObMemLobCommon *loc = reinterpret_cast<ObMemLobCommon *>(ptr_);
-  real_len = size_;
-  if (!has_lob_header_ || size_ == 0 || OB_ISNULL(ptr_)) {
-  } else if (!is_lob_disk_locator() && loc->is_simple_) {
-  } else if (OB_FAIL(get_disk_locator(disk_loc))) {
-  } else {
-    real_len = (uintptr_t)disk_loc - (uintptr_t)ptr_;
-    if (disk_loc->in_row_) {
-      real_len += sizeof(ObLobCommon);
-      if (disk_loc->is_init_) {
-        real_len += sizeof(ObLobData);
-      }
-    } else {
-      real_len += disk_loc->get_handle_size(0);
-    }
-  }
-  return ret;
-}
-
 int ObLobLocatorV2::get_chunk_size(int64_t &chunk_size) const
 {
   int ret = OB_SUCCESS;
@@ -716,17 +694,6 @@ int ObLobLocatorV2::set_table_info(const uint64_t &table_id, const uint32_t &col
   if (OB_SUCC(get_extern_header(extern_header))) {
     extern_header->table_id_ = table_id;
     extern_header->column_idx_ = column_idx;
-  }
-  return ret;
-}
-
-int ObLobLocatorV2::set_tx_info(const ObMemLobTxInfo &tx_info)
-{
-  validate_has_lob_header(has_lob_header_);
-  int ret = OB_SUCCESS;
-  ObMemLobTxInfo *tx_info_ptr = NULL;
-  if (OB_SUCC(get_tx_info(tx_info_ptr))) {
-    *tx_info_ptr = tx_info;
   }
   return ret;
 }
@@ -1493,7 +1460,7 @@ int ObObj::apply(const ObObj &mutation)
             break;
           default:
             ret = OB_INVALID_ARGUMENT;
-            _OB_LOG(ERROR, "unsupported ext value [value:%ld]", mutation.get_ext());
+            _OB_LOG(ERROR, "unsupported ext value [value:%" PRId64 "]", mutation.get_ext());
             break;
         }  // end switch
         break;
@@ -2250,39 +2217,6 @@ DEFINE_GET_SERIALIZE_SIZE(ObSqlArrayObj)
   OB_UNIS_ADD_LEN(element_);
   OB_UNIS_ADD_LEN_ARRAY(data_, count_);
   return len;
-}
-int ObObjUDTUtil::ob_udt_obj_value_serialize(const ObObj &obj, char* buf, const int64_t buf_len, int64_t& pos)
-{
-  int ret = OB_SUCCESS;
-  if (obj.get_meta().is_invalid()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = OBJ_FUNCS[obj.get_meta().get_type()].serialize(obj, buf, buf_len, pos);
-  }
-  return ret; 
-}
-
-int ObObjUDTUtil::ob_udt_obj_value_deserialize(ObObj &obj, const char* buf, const int64_t data_len, int64_t& pos)
-{
-  int ret = OB_SUCCESS;
-  // set meta before deserialize!
-  if (obj.get_meta().is_invalid()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ret = OBJ_FUNCS[obj.get_meta().get_type()].deserialize(obj, buf, data_len, pos);
-  }
-  return ret;
-}
-
-int ObObjUDTUtil::ob_udt_obj_value_get_serialize_size(const ObObj &obj, int64_t &value_len)
-{
-  int ret = OB_SUCCESS;
-  if (obj.get_meta().is_invalid()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    value_len = OBJ_FUNCS[obj.get_meta().get_type()].get_serialize_size(obj);
-  }
-  return ret;
 }
 
 int ObObjCharacterUtil::print_safe_hex_represent_mysql(const ObObj &obj, char *buffer, int64_t length, int64_t &pos)

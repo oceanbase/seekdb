@@ -18,7 +18,6 @@
 
 #include <inttypes.h>
 #include "ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "share/ob_server_struct.h"
 
 using namespace oceanbase::common;
@@ -104,7 +103,6 @@ int ObDDLChecksumOperator::update_checksum(const uint64_t data_format_version, c
   
   if (0 == checksum_items.count()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(checksum_items.at(0).ddl_task_id_, UPDATE_DDL_CHECKSUM_FAILED))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < checksum_items.count(); ++i) {
       const ObDDLChecksumItem &item = checksum_items.at(i);
@@ -136,8 +134,7 @@ int ObDDLChecksumOperator::update_checksum(const uint64_t data_format_version, c
     }
 
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(DDL_SIM(checksum_items.at(0).ddl_task_id_, UPDATE_DDL_CHECKSUM_SLOW))) {
-      } else if (OB_FAIL(sql_proxy.write(sql.ptr(), affected_rows))) {
+      if (OB_FAIL(sql_proxy.write(sql.ptr(), affected_rows))) {
       } else if (OB_UNLIKELY(affected_rows > 2 * checksum_items.count())) {
         ret = OB_ERR_UNEXPECTED;
       }
@@ -360,7 +357,6 @@ int ObDDLChecksumOperator::get_tablet_checksum_record(const uint64_t execution_i
                   OB_INVALID_ID == table_id || OB_INVALID_ID == ddl_task_id || 
                   tablet_ids.count() <= 0 || !tablet_checksum_status_map.created())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, GET_TABLET_COLUMN_CHECKSUM_FAILED))) {
   } else {
     int64_t batch_size = 100;
     ObArray<uint64_t> batch_tablet_array;
@@ -382,7 +378,6 @@ int ObDDLChecksumOperator::get_tablet_checksum_record(const uint64_t execution_i
               ddl_task_id, 
               batch_tablet_array.at(0), // first tablet_id in one batch
               last_tablet_id_id))) {
-          } else if (OB_FAIL(DDL_SIM(ddl_task_id, GET_TABLET_COLUMN_CHECKSUM_SLOW))) {
           } else if (OB_FAIL(get_tablet_checksum_status(
               sql, batch_tablet_array, sql_proxy, tablet_checksum_status_map))) {
           } else {
@@ -454,14 +449,12 @@ int ObDDLChecksumOperator::get_table_column_checksum(const int64_t execution_id,
   if (OB_UNLIKELY(execution_id < 0 || OB_INVALID_ID == table_id
         || OB_INVALID_ID == ddl_task_id || !column_checksum_map.created())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, GET_TABLE_COLUMN_CHECKSUM_FAILED))) {
   } else if (OB_FAIL(sql.assign_fmt(
       "SELECT column_id, checksum FROM %s "
       "WHERE execution_id = %" PRId64 " AND table_id = %" PRIu64 " AND ddl_task_id = %" PRId64 " AND task_id %s "
       "ORDER BY column_id", OB_ALL_DDL_CHECKSUM_TNAME,
       execution_id,
       ObSchemaUtils::get_extract_schema_id(table_id), ddl_task_id, is_unique_index_checking ? "< 0" : ">= 0"))) {
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, GET_TABLE_COLUMN_CHECKSUM_SLOW))) {
   } else if (OB_FAIL(get_column_checksum(sql, column_checksum_map, sql_proxy))) {
   }
   return ret;
@@ -619,7 +612,6 @@ int ObDDLChecksumOperator::delete_checksum(const int64_t execution_id,
   if (OB_UNLIKELY(execution_id < 0 || OB_INVALID_ID == ddl_task_id
                   || OB_INVALID_ID == source_table_id || OB_INVALID_ID == dest_table_id)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, DELETE_DDL_CHECKSUM_FAILED))) {
   } else if (OB_INVALID_INDEX != tablet_task_id 
     && OB_FAIL(remove_tablet_chksum_sql.assign_fmt("AND (task_id >> %" PRId64 ") = %" PRId64 " ",
         ObDDLChecksumItem::PX_SQC_ID_OFFSET, tablet_task_id))) {
@@ -629,7 +621,6 @@ int ObDDLChecksumOperator::delete_checksum(const int64_t execution_id,
       " AND table_id IN (%" PRIu64 ", %" PRIu64 ") %.*s",
       OB_ALL_DDL_CHECKSUM_TNAME, execution_id, ddl_task_id, source_table_id, dest_table_id,
       static_cast<int>(remove_tablet_chksum_sql.length()), remove_tablet_chksum_sql.ptr()))) {
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, DELETE_DDL_CHECKSUM_SLOW))) {
   } else if (OB_FAIL(sql_proxy.write(sql.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;

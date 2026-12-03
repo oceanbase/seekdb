@@ -13,6 +13,8 @@
  * limitations under the License.
  */
 #include "share/geo/ob_s2adapter.h"
+#include "share/geo/ob_spatial_covering.h"
+#include "lib/hash/ob_hashset.h"
 #include "share/geo/ob_srs_info.h"
 #include "share/geo/ob_geo_utils.h"
 #include "share/rc/ob_module_provider.h"
@@ -386,6 +388,107 @@ int ObGeoTypeUtil::get_buffered_geo(ObArenaAllocator *allocator, const ObString 
   if (sink.failure != OB_SUCCESS) ret = sink.failure;
   if (ret == OB_SUCCESS && (!sink.seen || sink.invalid)) ret = OB_ERR_UNEXPECTED;
   if (ret == OB_SUCCESS) result = sink.bytes;
+  return ret;
+}
+
+OB_DEF_SERIALIZE(ObSpatialMBR)
+{
+  INIT_SUCC(ret);
+  OB_UNIS_ENCODE(y_min_);
+  OB_UNIS_ENCODE(y_max_);
+  OB_UNIS_ENCODE(x_min_);
+  OB_UNIS_ENCODE(x_max_);
+  OB_UNIS_ENCODE(static_cast<int64_t>(mbr_type_));
+  OB_UNIS_ENCODE(is_point_);
+  OB_UNIS_ENCODE(is_geog_);
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObSpatialMBR)
+{
+  int64_t len = 0;
+  OB_UNIS_ADD_LEN(y_min_);
+  OB_UNIS_ADD_LEN(y_max_);
+  OB_UNIS_ADD_LEN(x_min_);
+  OB_UNIS_ADD_LEN(x_max_);
+  OB_UNIS_ADD_LEN(static_cast<int64_t>(mbr_type_));
+  OB_UNIS_ADD_LEN(is_point_);
+  OB_UNIS_ADD_LEN(is_geog_);
+  return len;
+}
+
+OB_DEF_DESERIALIZE(ObSpatialMBR)
+{
+  INIT_SUCC(ret);
+  int64_t mbr_type = 0;
+  OB_UNIS_DECODE(y_min_);
+  OB_UNIS_DECODE(y_max_);
+  OB_UNIS_DECODE(x_min_);
+  OB_UNIS_DECODE(x_max_);
+  OB_UNIS_DECODE(mbr_type);
+  if (OB_SUCC(ret)) {
+    mbr_type_ = static_cast<ObDomainOpType>(mbr_type);
+  }
+  OB_UNIS_DECODE(is_point_);
+  OB_UNIS_DECODE(is_geog_);
+  return ret;
+}
+
+int build_spatial_covering(const ObString &swkb, bool geographic, const ObSrsBoundsItem *bounds,
+    ObSpatialCoveringKind kind, double radius, ObSpatialCovering &covering)
+{
+  ObArenaAllocator allocator(lib::ObLabel("GisCovering"));
+  ObS2Adapter unbuffered(&allocator, geographic, kind == ObSpatialCoveringKind::QUERY);
+  ObS2Adapter buffered(&allocator, geographic, radius);
+  auto &adapter = kind == ObSpatialCoveringKind::QUERY && radius > 0 ? buffered : unbuffered;
+  covering.cells_.clear();
+  covering.ranges_.clear();
+  covering.ancestors_.clear();
+  covering.mbr_ = ObSpatialMBR();
+  int ret = adapter.init(swkb, bounds);
+  if (OB_SUCC(ret)) ret = adapter.get_mbr(covering.mbr_);
+  if (OB_SUCC(ret)) {
+    switch (kind) {
+      case ObSpatialCoveringKind::INDEX:
+        ret = adapter.get_cellids(covering.cells_, false);
+        break;
+      case ObSpatialCoveringKind::QUERY:
+        if (OB_FAIL(adapter.get_cellids_and_unrepeated_ancestors(covering.cells_, covering.ancestors_))) {
+        } else if (!covering.mbr_.is_point_ || radius > 0) {
+          for (int64_t i = 0; OB_SUCC(ret) && i < covering.cells_.size(); ++i) {
+            ObSpatialCellRange range{};
+            if (OB_FAIL(adapter.get_child_of_cellid(covering.cells_[i], range.start_, range.end_))) {
+            } else if (OB_FAIL(covering.ranges_.push_back(range))) {
+            }
+          }
+        }
+        break;
+      case ObSpatialCoveringKind::COVERED_BY: {
+        hash::ObHashSet<uint64_t> seen;
+        if (OB_FAIL(adapter.get_inner_cover_cellids(covering.cells_))) {
+        } else if (OB_FAIL(seen.create(128, "GisCovering", "HashNode"))) {
+        }
+        for (int64_t i = 0; OB_SUCC(ret) && i < covering.cells_.size(); ++i) {
+          ObS2Cellids parents;
+          if (OB_FAIL(adapter.get_ancestors(covering.cells_[i], parents))) break;
+          for (int64_t j = 0; OB_SUCC(ret) && j < parents.size(); ++j) {
+            const int inserted = seen.set_refactored(parents[j]);
+            if (inserted == OB_SUCCESS) ret = covering.ancestors_.push_back(parents[j]);
+            else if (inserted != OB_HASH_EXIST) ret = inserted;
+          }
+        }
+        break;
+      }
+      default:
+        ret = OB_INVALID_ARGUMENT;
+    }
+  }
+  if (OB_FAIL(ret)) {
+    covering.cells_.clear();
+    covering.ranges_.clear();
+    covering.ancestors_.clear();
+    covering.mbr_ = ObSpatialMBR();
+  }
   return ret;
 }
 

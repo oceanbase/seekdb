@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "ob_schema_utils.h"
+#include <inttypes.h>
 #include "share/schema/ob_table_schema.h"
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_multi_version_schema_service.h"
@@ -242,13 +243,6 @@ int ObSchemaUtils::convert_sys_param_to_sysvar_schema(const ObSysParam &sysparam
   return ret;
 }
 
-bool ObSchemaUtils::is_support_parallel_drop(const ObTableType table_type)
-{
-  // TODO(ziqian.zzq): support more table type for parallel drop
-  return USER_TABLE == table_type
-         || TMP_TABLE == table_type;
-}
-
 int ObSchemaUtils::get_runtime_int_variable(
                                            ObMultiVersionSchemaService &schema_service,
                                            ObSysVarClassType var_id,
@@ -455,7 +449,7 @@ int ObSchemaUtils::generate_hard_code_schema_version(ObIArray<ObTableSchema> &ta
   hash::ObHashMap<uint64_t, ObTableSchema *> tid2table;
   if (OB_FAIL(tid2table.create(tables.count(), "Tid2Table"))) {
   } else {
-    int64_t current_schema_version = (HARD_CODE_SCHEMA_VERSION_BEGIN + tables.count()) * ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP;
+    int64_t current_schema_version = (HARD_CODE_SCHEMA_VERSION_BEGIN + tables.count()) * SCHEMA_VERSION_INC_STEP;
     ObArray<uint64_t> table_id_in_schema_version_order;
     FOREACH_CNT_X(table, tables, OB_SUCC(ret)) {
       if (OB_ISNULL(table)) {
@@ -488,11 +482,11 @@ int ObSchemaUtils::generate_hard_code_schema_version(ObIArray<ObTableSchema> &ta
           (*iter)->set_schema_version(current_schema_version);
           (*iter)->set_table_id(table->get_table_id());
         }
-        current_schema_version -= ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP;
+        current_schema_version -= SCHEMA_VERSION_INC_STEP;
       }
     }
     if (OB_SUCC(ret) && current_schema_version != HARD_CODE_SCHEMA_VERSION_BEGIN *
-        ObSchemaVersionGenerator::SCHEMA_VERSION_INC_STEP) {
+        SCHEMA_VERSION_INC_STEP) {
       ret = OB_ERR_UNEXPECTED;
     }
   }
@@ -591,36 +585,6 @@ int ObSchemaUtils::batch_get_table_schemas_by_version(
     const ObSimpleTableSchemaV2 *table_schema = table_schemas.at(idx);
     if (OB_ISNULL(table_schema)) {
       ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
-}
-
-int ObSchemaUtils::check_sys_table_exist_by_sql(
-    common::ObISQLClient &sql_client,
-    const ObObjectID &table_id,
-    bool &exist)
-{
-  int ret = OB_SUCCESS;
-  exist = false;
-  if (OB_UNLIKELY(OB_INVALID_ID == table_id
-      || !is_sys_table(table_id)
-      || is_core_table(table_id))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    SMART_VAR(ObISQLClient::ReadResult, result) {
-      ObSqlString sql;
-      common::sqlclient::ObMySQLResult *res = NULL;
-      // in __all_table, runtime id was a primary key and it's value is 0
-      if (OB_FAIL(sql.append_fmt(
-          "SELECT count(*) = 1 AS exist FROM %s WHERE table_id = %lu",
-          OB_ALL_TABLE_TNAME, table_id))) {
-      } else if (OB_FAIL(sql_client.read(result, sql.ptr()))) {
-      } else if (OB_ISNULL(res = result.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(res->next())) {
-      } else if (OB_FAIL(res->get_bool("exist", exist))) {
-      }
     }
   }
   return ret;
@@ -729,54 +693,6 @@ int ObSchemaUtils::batch_get_table_schemas_from_inner_table_(
       schema_version,
       need_refresh_table_schema_keys,
       table_schemas))) {
-  }
-  return ret;
-}
-
-int ObSchemaUtils::check_whether_column_exist(common::ObISQLClient &sql_client,
-    const ObObjectID &table_id,
-    const ObString &column_name,
-    bool &exist)
-{
-  int ret = OB_SUCCESS;
-  exist = false;
-  if (OB_UNLIKELY(OB_INVALID_ID == table_id
-      || column_name.empty()
-      || !is_sys_table(table_id)
-      || is_core_table(table_id))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    SMART_VAR(ObISQLClient::ReadResult, result) {
-      ObSqlString sql;
-      common::sqlclient::ObMySQLResult *res = NULL;
-      // in __all_column, sys tenant is primary key and it's value is 0
-      if (OB_FAIL(sql.append_fmt(
-          "SELECT count(*) = 1 AS exist FROM %s WHERE table_id = %lu and column_name = '%.*s'",
-          OB_ALL_COLUMN_TNAME, table_id, column_name.length(), column_name.ptr()))) {
-      } else if (OB_FAIL(sql_client.read(result, sql.ptr()))) {
-      } else if (OB_ISNULL(res = result.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(res->next())) {
-      } else if (OB_FAIL(res->get_bool("exist", exist))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSchemaUtils::is_drop_column_only(const AlterTableSchema &alter_table_schema, bool &is_drop_col_only)
-{
-  int ret = OB_SUCCESS;
-  is_drop_col_only = true;
-  ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
-  ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
-  for (; OB_SUCC(ret) && is_drop_col_only && it_begin != it_end; it_begin++) {
-    const AlterColumnSchema *alter_col = static_cast<AlterColumnSchema*>(*it_begin);
-    if (OB_ISNULL(alter_col)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_DDL_DROP_COLUMN != alter_col->alter_type_) {
-      is_drop_col_only = false;
-    }
   }
   return ret;
 }

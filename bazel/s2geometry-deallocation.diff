@@ -1,0 +1,69 @@
+diff --git a/s2/util/bitmap/bitmap.h b/s2/util/bitmap/bitmap.h
+--- a/s2/util/bitmap/bitmap.h
++++ b/s2/util/bitmap/bitmap.h
+@@ -173,7 +173,7 @@
+   // Destructor : clean up if we allocated
+   ~BasicBitmap() {
+     if (alloc_) {
+-      DeleteMap(map_, array_size());
++      DeleteMap(map_);
+     }
+   }
+ 
+@@ -712,11 +712,10 @@
+     return (n <= 1) ? p : Log2(n / 2, p + 1);
+   }
+ 
+-  static void DeleteMap(W* map, size_t size) {
++  static void DeleteMap(W* map) {
+     static_assert(std::is_trivially_destructible<W>::value,
+                   "W must be trivial");
+-    ::operator delete[](const_cast<std::remove_const_t<W>*>(map),
+-                        sizeof(W) * size);
++    delete[] map;
+   }
+ 
+   // NOTE: we make assumptions throughout the code that kIntBits is a power of
+@@ -811,7 +810,7 @@
+       std::copy(map_, map_ + copy_array_size, new_map);
+     }
+     if (alloc_) {
+-      DeleteMap(map_, array_size());
++      DeleteMap(map_);
+     }
+     map_ = new_map;
+     alloc_ = true;
+@@ -826,7 +825,7 @@
+ BasicBitmap<W>& BasicBitmap<W>::operator=(const BasicBitmap<W>& src) {
+   if (this != &src) {
+     if (alloc_ && array_size() != src.array_size()) {
+-      DeleteMap(map_, array_size());
++      DeleteMap(map_);
+       map_ = new W[src.array_size()];
+     }
+     size_ = src.size_;
+@@ -844,7 +843,7 @@
+       alloc_ = true;
+     } else {
+       if (alloc_) {
+-        DeleteMap(map_, array_size());
++        DeleteMap(map_);
+       }
+       map_ = src.map_;
+       alloc_ = false;
+diff --git a/s2/util/coding/coder.cc b/s2/util/coding/coder.cc
+--- a/s2/util/coding/coder.cc
++++ b/s2/util/coding/coder.cc
+@@ -59,7 +59,12 @@
+ }
+ 
+ void Encoder::DeleteBuffer(unsigned char* buf, size_t size) {
++#if defined(__cpp_sized_deallocation)
+   ::operator delete(buf, size);
++#else
++  (void)size;
++  ::operator delete(buf);
++#endif
+ }
+ 
+ void Encoder::EnsureSlowPath(size_t N) {

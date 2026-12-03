@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX PL
 
 #include "ob_pl_stmt.h"
+#include <inttypes.h>
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_stmt_resolver.h"
 #include "pl/ob_pl_dependency_util.h"
@@ -678,13 +679,10 @@ int ObPLRoutineTable::get_routine_info(int64_t routine_idx, const ObPLRoutineInf
 
 int ObPLRoutineTable::get_routine_info(int64_t routine_idx, ObPLRoutineInfo *&routine_info)
 {
-  int ret = OB_SUCCESS;
-  routine_info = NULL;
-  if (routine_idx < 0 || routine_idx >= get_count()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    routine_info = routine_infos_[routine_idx];
-  }
+  routine_info = nullptr;
+  const ObPLRoutineInfo *info = nullptr;
+  const int ret = static_cast<const ObPLRoutineTable &>(*this).get_routine_info(routine_idx, info);
+  routine_info = const_cast<ObPLRoutineInfo *>(info);
   return ret;
 }
 
@@ -2664,33 +2662,33 @@ int64_t ObPLBlockNS::to_string(char* buf, const int64_t buf_len) const
   if (OB_ISNULL(buf) || buf_len <= 0) {
   } else {
     databuff_printf(buf, buf_len, pos,
-      "TYPE:%d, DB_NAME:%s, PKG_NAME: %s, PKG_ID: %ld," \
-        "PKG_VERSION: %ld, ROUTINE_ID: %ld EXPLICT_BLOCK: %d\n",
+      "TYPE:%d, DB_NAME:%s, PKG_NAME: %s, PKG_ID: %" PRId64 "," \
+        "PKG_VERSION: %" PRId64 ", ROUTINE_ID: %" PRId64 " EXPLICT_BLOCK: %d\n",
       type_, db_name_.ptr(), package_name_.ptr(),
       package_id_, package_version_, routine_id_, explicit_block_);
-    databuff_printf(buf, buf_len, pos, "\t TYPES(%ld): \t\t[", types_.count());
+    databuff_printf(buf, buf_len, pos, "\t TYPES(%" PRId64 "): \t\t[", types_.count());
     for (int64_t i = 0; i < types_.count(); ++i) {
-      databuff_printf(buf, buf_len, pos, "%ld,", types_.at(i));
+      databuff_printf(buf, buf_len, pos, "%" PRId64 ",", types_.at(i));
     }
-    databuff_printf(buf, buf_len, pos, "]\n\t SYMBOLS(%ld): \t\t[", symbols_.count());
+    databuff_printf(buf, buf_len, pos, "]\n\t SYMBOLS(%" PRId64 "): \t\t[", symbols_.count());
     for (int64_t i = 0; i < symbols_.count(); ++i) {
-      databuff_printf(buf, buf_len, pos, "%ld,", symbols_.at(i));
+      databuff_printf(buf, buf_len, pos, "%" PRId64 ",", symbols_.at(i));
     }
-    databuff_printf(buf, buf_len, pos, "]\n\t LABLES(%ld): \t\t[", labels_.count());
+    databuff_printf(buf, buf_len, pos, "]\n\t LABLES(%" PRId64 "): \t\t[", labels_.count());
     for (int64_t i = 0; i < labels_.count(); ++i) {
-      databuff_printf(buf, buf_len, pos, "%ld,", labels_.at(i));
+      databuff_printf(buf, buf_len, pos, "%" PRId64 ",", labels_.at(i));
     }
-    databuff_printf(buf, buf_len, pos, "]\n\t CONDITIONS(%ld): \t[", conditions_.count());
+    databuff_printf(buf, buf_len, pos, "]\n\t CONDITIONS(%" PRId64 "): \t[", conditions_.count());
     for (int64_t i = 0; i < conditions_.count(); ++i) {
-      databuff_printf(buf, buf_len, pos, "%ld,", conditions_.at(i));
+      databuff_printf(buf, buf_len, pos, "%" PRId64 ",", conditions_.at(i));
     }
-    databuff_printf(buf, buf_len, pos, "]\n\t CURSORS(%ld): \t\t[", cursors_.count());
+    databuff_printf(buf, buf_len, pos, "]\n\t CURSORS(%" PRId64 "): \t\t[", cursors_.count());
     for (int64_t i = 0; i < cursors_.count(); ++i) {
-      databuff_printf(buf, buf_len, pos, "%ld,", cursors_.at(i));
+      databuff_printf(buf, buf_len, pos, "%" PRId64 ",", cursors_.at(i));
     }
-    databuff_printf(buf, buf_len, pos, "]\n\t ROUTINES(%ld): \t\t[", routines_.count());
+    databuff_printf(buf, buf_len, pos, "]\n\t ROUTINES(%" PRId64 "): \t\t[", routines_.count());
     for (int64_t i = 0; i < routines_.count(); ++i) {
-      databuff_printf(buf, buf_len, pos, "%ld,", routines_.at(i));
+      databuff_printf(buf, buf_len, pos, "%" PRId64 ",", routines_.at(i));
     }
     databuff_printf(buf, buf_len, pos, "]\n");
     if (OB_NOT_NULL(pre_ns_)) {
@@ -3368,37 +3366,3 @@ int ObPLStmtFactory::allocate(ObPLStmtType type, const ObPLStmtBlock *block, ObP
 
 }
 }
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/*
- Parse a symbol from ObPLBlockNS and provide the index in the symbol table, if not found return OB_SUCCESS but the index returns OB_INVALID_INDEX;
- Encapsulated as a C interface for Parser to call
- */
-int lookup_pl_symbol(const void *pl_ns, const char *symbol, size_t len, int64_t *idx)
-{
- int ret = OB_SUCCESS;
- if (OB_ISNULL(pl_ns) || OB_ISNULL(symbol) || len <= 0 || OB_ISNULL(idx)) {
-   ret = OB_ERR_UNEXPECTED;
-   LOG_WARN("argument input is invalid");
- } else {
-   uint64_t parent_id = OB_INVALID_INDEX;
-   int64_t var_index = OB_INVALID_INDEX;
-   oceanbase::pl::ObPLExternalNS::ExternalType type = oceanbase::pl::ObPLExternalNS::INVALID_VAR;
-   oceanbase::pl::ObPLDataType pl_data_type;
-   ObString var_name(len, symbol);
-   const oceanbase::pl::ObPLBlockNS *ns = static_cast<const oceanbase::pl::ObPLBlockNS *>(pl_ns);
-   if (OB_FAIL(ns->resolve_symbol(var_name, type, pl_data_type, parent_id, var_index))) {
-   } else if (oceanbase::pl::ObPLExternalNS::LOCAL_VAR == type
-              && !pl_data_type.is_cursor_type()) { // mysql can not access explicit cursor in sql/expression
-     *idx = var_index;
-   } else { /*do nothing*/ }
- }
- return ret;
-}
-
-#ifdef __cplusplus
-}
-#endif

@@ -180,9 +180,6 @@ public:
                                   ObObjectType ref_obj_type,
                                   common::ObISQLClient &sql_proxy,
                                   common::ObIArray<CriticalDepInfo> &objs);
-  static int batch_invalidate_dependents(const common::ObIArray<CriticalDepInfo> &objs,
-                                         common::ObMySQLTransaction &trans,
-                                         uint64_t ref_obj_id);
 
   static int insert_dependency_infos(common::ObMySQLTransaction &trans,
                               common::ObIArray<share::schema::ObDependencyInfo> &dep_infos,
@@ -405,11 +402,6 @@ public:
     const ObObjectType dep_obj_type,
     const ObSchemaObjVersion &ref_obj_version,
     common::ObIAllocator &allocator);
-  int get_dep_obj_item(
-    const uint64_t dep_obj_id,
-    const uint64_t dep_db_id,
-    const ObObjectType dep_obj_type,
-    ObDependencyObjItem *&dep_obj_item);
   int set_obj_schema_version(
     const uint64_t dep_obj_id,
     const uint64_t dep_db_id,

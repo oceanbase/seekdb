@@ -28,8 +28,7 @@
 #include "share/ob_errno.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
 #include "sql/session/ob_basic_session_info.h"
-#include "sql/parser/parse_node.h"
-#include "sql/pl/parser/parse_stmt_node.h"
+#include "sql/syntax.h"
 #include "sql/pl/ob_pl_type.h"
 #include "sql/pl/ob_pl_package_manager.h"
 #include "sql/pl/ob_pl_interface_pragma.h"
@@ -92,12 +91,6 @@ public:
                        const ObPLDataType &pl_type,
                        int64_t &size,
                        ObIAllocator *allocator = NULL) const;
-  virtual int get_element_data_type(const ObPLDataType &pl_type,
-                        ObDataType &elem_type,
-                        ObIAllocator *allocator = NULL) const;
-  virtual int get_not_null(const ObPLDataType &pl_type,
-                                     bool &not_null,
-                                     ObIAllocator *allocator = NULL) const;
   virtual int init_complex_obj(ObIAllocator &allocator,
                                ObIAllocator &expr_allocator,
                                const ObPLDataType &pl_type,
@@ -570,7 +563,6 @@ public:
   virtual ~ObPLExecState();
 
   int init(const ParamStore *params = NULL, bool is_anonymous = false);
-  int defend_stored_routine_change(const ObObjParam &actual_param, const ObPLDataType &formal_param_type);
   int check_routine_param_legal(ParamStore *params = NULL);
   int check_anonymous_collection_compatible(const ObPLComposite &composite, const ObPLDataType &dest_type, bool &need_cast);
   int convert_composite(ObObjParam &param, const ObPLDataType &dest_type);
@@ -589,10 +581,6 @@ public:
   int get_var(int64_t var_idx, ObObjParam& result);
   int set_var(int64_t var_idx, const ObObjParam& value);
   ObPLExecCtx& get_exec_ctx() { return ctx_; }
-  int check_pl_execute_priv(ObSchemaGetterGuard &guard,
-                                          const uint64_t user_id,
-                                          const ObSchemaObjVersion &schema_obj,
-                                          const ObIArray<uint64_t> &role_id_array);
 
   inline bool is_top_call() const { return top_call_; }
   inline uint64_t get_loc() const { return loc_; }
@@ -786,8 +774,6 @@ public:
   {
     has_output_arguments_ = has_output_arguments;
   }
-  static int implicit_end_trans(
-    sql::ObSQLSessionInfo &session, sql::ObExecContext &ctx, bool is_rollback, bool can_async = false);
 
   inline ObString get_database_name() const { return database_name_.string(); }
   inline uint64_t get_database_id() const { return database_id_; }
@@ -882,7 +868,7 @@ public:
   // for anonymous
   int execute(sql::ObExecContext &ctx,
               ParamStore &params,
-              const ObStmtNodeTree *block);
+              const sql::ParsedSql &syntax);
 
   // for normal routine or package routine
   int execute(sql::ObExecContext &ctx,
@@ -922,7 +908,6 @@ private:
   int generate_pl_function(sql::ObExecContext &ctx,
                            const ObString &anonymouse_sql,
                            ParamStore &params,
-                           ParseNode &node,
                            ObCacheObjGuard& cacheobj_guard,
                            const uint64_t stmt_id,
                            bool is_anonymous_text = false);
@@ -1051,34 +1036,6 @@ private:
   ObPLContext *parent_stack_;
 };
 
-class ObPLASHGuard
-{
-public:
-  enum ObPLASHStatus {
-    INVALID_ASH_STATUS,
-    IS_PLSQL_COMPILATION,
-    IS_PLSQL_EXECUTION,
-    IS_SQL_EXECUTION,
-  };
-  ObPLASHGuard(ObPLASHStatus status);
-  ObPLASHGuard(int64_t package_id, int64_t routine_id);
-  ObPLASHGuard(int64_t package_id, int64_t routine_id, const ObString &routine_name);
-  ~ObPLASHGuard();
-private:
-  char plsql_current_subprogram_name_[common::OB_MAX_ASH_PL_NAME_LENGTH + 1];
-  bool in_plsql_compilation_;
-  bool in_plsql_execution_;
-  int64_t plsql_entry_object_id_;
-  int64_t plsql_entry_subprogram_id_;
-  int64_t plsql_current_object_id_;
-  int64_t plsql_current_subprogram_id_;
-  bool set_entry_info_;
-  bool set_entry_name_;
-  bool set_current_name_;
-  ObPLASHStatus pl_ash_status_;
-public:
-  inline bool is_set_entry_info() const {return set_entry_info_;}
-};
 }
 }
 #endif /* OCEANBASE_SRC_PL_OB_PL_H_ */

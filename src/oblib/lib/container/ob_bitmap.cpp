@@ -105,7 +105,7 @@ inline static void uint64_mask_to_bits_mask(
   while (pos < end_pos) {
     if (*pos == 0) {
       i = pos - data;
-      skip64[i / 64] |= 1LU << (i % 64);
+      skip64[i / 64] |= 1ULL << (i % 64);
     }
     ++pos;
   }
@@ -408,7 +408,7 @@ inline static void uint64_mask_to_bits_mask(
   while (pos < end_pos) {
     if (*pos == 0) {
       i = pos - data;
-      skip64[i / 64] |= 1LU << (i % 64);
+      skip64[i / 64] |= 1ULL << (i % 64);
     }
     ++pos;
   }
@@ -660,29 +660,6 @@ int ObBitmap::load_blocks_from_array(size_type *block_data, size_type num_bytes)
   return ret;
 }
 
-int ObBitmap::append_bitmap(
-    const ObBitmap &bitmap,
-    const uint32_t offset,
-    const bool is_reverse)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(valid_bytes_ < (bitmap.size() + offset))) {
-    ret = OB_ERR_UNEXPECTED;
-    LIB_LOG(WARN, "Current bitmap is not big enough", K(ret), K(offset),
-             K_(valid_bytes), K(bitmap.size()));
-  } else if (is_reverse) {
-    uint32_t cur_offset = size() - offset - bitmap.size();
-    for (int64_t i = bitmap.size() - 1; OB_SUCC(ret) && i >= 0; i--) {
-      set_(cur_offset++, bitmap.test(i));
-    }
-  } else {
-    uint8_t *dest = data_ + offset;
-    const uint8_t *src = bitmap.data_;
-    MEMCPY(static_cast<void*>(dest), static_cast<const void*>(src), bitmap.size());
-  }
-  return ret;
-}
-
 int ObBitmap::reserve(size_type capacity)
 {
   int ret = OB_SUCCESS;
@@ -811,7 +788,7 @@ inline static void inner_from_bits_mask(
   uint8_t *out = data + from;
   uint64_t *bits64 = reinterpret_cast<uint64_t *>(bits);
   for (uint64_t i = 0; i < size; ++i) {
-    if (bits64[i / 64] & (1LU << (i % 64))) {
+    if (bits64[i / 64] & (1ULL << (i % 64))) {
       *out = 1;
     }
     ++out;
@@ -888,33 +865,6 @@ void ObBitmap::filter(
 #if OB_USE_MULTITARGET_CODE
   }
 #endif
-}
-
-int ObBitmap::generate_condensed_index()
-{
-  int ret = OB_SUCCESS;
-  if (nullptr == condensed_idx_) {
-    void *buf = nullptr;
-    if (OB_ISNULL(buf = allocator_.alloc(sizeof(int32_t) * capacity()))) {
-      ret = common::OB_ALLOCATE_MEMORY_FAILED;
-      LIB_LOG(WARN, "fail to alloc row_ids", K(ret), K(capacity()));
-    } else {
-      condensed_idx_ = reinterpret_cast<int32_t *>(buf);
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-#if OB_USE_MULTITARGET_CODE
-  // enable when avx512 is more efficient
-  //} else if (common::is_arch_supported(ObTargetArch::AVX512)) {
-  //  common::specific::avx512::bitmap_get_condensed_index(data_, valid_bytes_, condensed_idx_, condensed_cnt_);
-  } else if (common::is_arch_supported(ObTargetArch::AVX2)) {
-    common::specific::avx2::bitmap_get_condensed_index(data_, valid_bytes_, condensed_idx_, condensed_cnt_);
-#endif
-  } else {
-    common::specific::normal::bitmap_get_condensed_index(data_, valid_bytes_, condensed_idx_, condensed_cnt_);
-  }
-  return ret;
 }
 
 } //end namespace oceanbase

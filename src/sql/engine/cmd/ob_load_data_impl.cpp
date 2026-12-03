@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX  SQL_ENG
 
 #include "sql/engine/cmd/ob_load_data_impl.h"
+#include <inttypes.h>
 #include "share/config/ob_config_helper.h"
 #include "share/rc/ob_server_runtime.h"
 
@@ -49,7 +50,7 @@ namespace sql
   } while (0)
 
 const char *log_file_column_names = "\nBatchId\tLineNum\tType\tErrCode\tErrMsg\t\n";
-const char *log_file_row_fmt = "%ld\t%ld\t%s\t%d\t%.*s\t\n";
+const char *log_file_row_fmt = "%" PRId64 "\t%" PRId64 "\t%s\t%d\t%.*s\t\n";
 static const int64_t WAIT_INTERVAL_US = 1 * 1000 * 1000;  //1s
 
 
@@ -69,17 +70,19 @@ int ObLoadDataBase::make_parameterize_stmt(ObExecContext &ctx,
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObParser parser(ctx.get_allocator(), session->get_sql_mode());
-    ParseResult parse_result;
+    ParsedSql parsed;
 
     SqlInfo not_param_info;
+    ParameterizationResult bindings;
     bool is_transform_outline = false;
-    if (OB_FAIL(parser.parse(insertsql.string(), parse_result))) {
+    if (OB_FAIL(parser.parse(insertsql.string(), parsed))) {
     } else if (OB_FAIL(ObSqlParameterization::transform_syntax_tree(ctx.get_allocator(),
                                                                     *session,
                                                                     NULL,
-                                                                    parse_result.result_tree_,
+                                                                    parsed,
                                                                     not_param_info,
                                                                     param_store,
+                                                                    bindings,
                                                                     NULL,
                                                                     is_transform_outline))) {
     } else {
@@ -90,6 +93,8 @@ int ObLoadDataBase::make_parameterize_stmt(ObExecContext &ctx,
         resolver_ctx.schema_checker_ = &schema_checker;
         resolver_ctx.session_info_ = session;
         resolver_ctx.param_list_ = &param_store;
+        resolver_ctx.parameterization_ = &bindings;
+        resolver_ctx.syntax_ = &parsed;
         resolver_ctx.database_id_ = session->get_database_id();
         resolver_ctx.disable_privilege_check_ = PRIV_CHECK_FLAG_DISABLE;
         resolver_ctx.expr_factory_ = ctx.get_expr_factory();
@@ -104,12 +109,9 @@ int ObLoadDataBase::make_parameterize_stmt(ObExecContext &ctx,
           resolver_ctx.query_ctx_->sql_schema_guard_.set_schema_guard(ctx.get_sql_ctx()->schema_guard_);
           ObResolver resolver(resolver_ctx);
           ObStmt *astmt = NULL;
-          ParseNode *stmt_tree = parse_result.result_tree_->children_[0];
-          if (OB_ISNULL(stmt_tree) || OB_ISNULL(ctx.get_stmt_factory()->get_query_ctx())) {
+          if (OB_ISNULL(parsed.statement()) || OB_ISNULL(ctx.get_stmt_factory()->get_query_ctx())) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(resolver.resolve(ObResolver::IS_NOT_PREPARED_STMT,
-                                              *stmt_tree,
-                                              astmt))) {
+          } else if (OB_FAIL(resolver.resolve(parsed, astmt))) {
           } else {
             insert_stmt = static_cast<ObInsertStmt*>(astmt);
             ctx.get_stmt_factory()->get_query_ctx()->reset();
@@ -1076,11 +1078,9 @@ int ObLoadDataSPImpl::create_log_file(ToolBox &box)
 
   if (OB_FAIL(box.file_appender.open(box.log_file_name, false, true))) {
   } else if (OB_FAIL(box.file_appender.append(box.load_info.ptr(),
-                                              box.load_info.length(),
-                                              false))) {
+                                              box.load_info.length()))) {
   } else if (OB_FAIL(box.file_appender.append(log_file_column_names,
-                                              strlen(log_file_column_names),
-                                              false))) {
+                                              strlen(log_file_column_names)))) {
   }
   return ret;
 }
@@ -1115,8 +1115,7 @@ int ObLoadDataSPImpl::log_failed_line(ToolBox &box,
                                 err_msg.length(),
                                 err_msg.ptr()))) {
     } else if (OB_FAIL(box.file_appender.append(box.expr_buffer->begin_ptr(),
-                                                log_buf_pos,
-                                                false))) {
+                                                log_buf_pos))) {
     } else {
     }
 
@@ -1328,8 +1327,9 @@ int ObLoadDataSPImpl::execute(ObExecContext &ctx, ObLoadDataStmt &load_stmt)
       ret = OB_SUCCESS;
     }
 
-    //release
-    OW (box.release_resources());
+    const bool generated_error_log = box.file_appender.is_opened();
+    const int cleanup_ret = box.release_resources();
+    if (OB_SUCC(ret)) { ret = cleanup_ret; }
 
     if (OB_SUCC(ret) && OB_NOT_NULL(ctx.get_physical_plan_ctx())) {
       ctx.get_physical_plan_ctx()->set_affected_rows(box.affected_rows);
@@ -1343,7 +1343,7 @@ int ObLoadDataSPImpl::execute(ObExecContext &ctx, ObLoadDataStmt &load_stmt)
     if (OB_FAIL(ret)) {
     }
 
-    if (box.file_appender.is_opened()) {
+    if (generated_error_log) {
       LOG_WARN("LOAD DATA error log generated");
     }
 
@@ -1662,6 +1662,12 @@ int ObLoadDataSPImpl::ToolBox::release_resources()
       }
       job_status->~ObLoadDataStat();
     }
+  }
+
+  const int finish_ret = file_appender.finish();
+  if (finish_ret != OB_SUCCESS) {
+    LOG_WARN("failed to finish LOAD DATA error log", K(finish_ret));
+    if (OB_SUCC(ret)) { ret = finish_ret; }
   }
 
   int tmp_ret = data_frag_mgr.clear_all_datafrag();
@@ -2069,7 +2075,7 @@ int ObLoadDataSPImpl::ToolBox::init(ObExecContext &ctx, ObLoadDataStmt &load_stm
       OZ (databuff_printf(buf, buf_len, pos,
                           "File name:\t%.*s\n"
                           "Into table:\t%.*s\n"
-                          "Batch size:\t%ld\n"
+                          "Batch size:\t%" PRId64 "\n"
                           "SQL trace:\t%s\n",
                           load_args.file_name_.length(), load_args.file_name_.ptr(),
                           load_args.combined_name_.length(), load_args.combined_name_.ptr(),

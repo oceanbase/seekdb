@@ -41,14 +41,8 @@ class ObLogSort;
 class ObSortSpec;
 class ObLogSet;
 class ObMergeSetSpec;
-class ObMergeUnionSpec;
-class ObMergeIntersectSpec;
-class ObMergeExceptSpec;
 class ObRecursiveUnionAllSpec;
 class ObHashSetSpec;
-class ObHashUnionSpec;
-class ObHashIntersectSpec;
-class ObHashExceptSpec;
 class ObExprValuesSpec;
 class ObTableMergeSpec;
 class ObTableInsertSpec;
@@ -71,15 +65,12 @@ class ObJoinFilterSpec;
 class ObGranuleIteratorSpec;
 class ObPxReceiveSpec;
 class ObPxTransmitSpec;
-class ObPxFifoReceiveSpec;
 class ObPxMSReceiveSpec;
 class ObPxDistTransmitSpec;
 class ObPxDistTransmitOp;
 class ObPxRepartTransmitSpec;
 class ObPxReduceTransmitSpec;
 class ObPxCoordSpec;
-class ObPxFifoCoordSpec;
-class ObPxOrderedCoordSpec;
 class ObPxMSCoordSpec;
 class ObLogSubPlanFilter;
 class ObSubPlanFilterSpec;
@@ -95,12 +86,10 @@ class ObWindowFunctionSpec;
 class WinFuncInfo;
 template <int TYPE>
     struct GenSpecHelper;
-class ObTableRowStoreSpec;
 //class ObMultiTableReplaceSpec;
 class ObRowSampleScanSpec;
 class ObBlockSampleScanSpec;
 class ObDDLBlockSampleScanSpec;
-class ObTableScanWithIndexBackSpec;
 class ObPxMultiPartDeleteSpec;
 class ObPxMultiPartInsertSpec;
 class ObPxMultiPartUpdateSpec;
@@ -128,8 +117,6 @@ class HashRollupRTInfo;
 
 
 typedef common::ObList<uint64_t, common::ObIAllocator> DASTableIdList;
-typedef common::ObSEArray<common::ObSEArray<int64_t, 8, common::ModulePageAllocator, true>,
-                          1, common::ModulePageAllocator, true> RowParamMap;
 
 enum JsonAraayaggCGOffset
 {
@@ -262,16 +249,10 @@ private:
   int generate_spec(ObLogDistinct &op, ObMergeDistinctSpec &spec, const bool in_root_job);
   int generate_spec(ObLogDistinct &op, ObHashDistinctSpec &spec, const bool in_root_job);
 
-  int generate_spec(ObLogSet &op, ObHashUnionSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogSet &op, ObHashIntersectSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogSet &op, ObHashExceptSpec &spec, const bool in_root_job);
-  int generate_hash_set_spec(ObLogSet &op, ObHashSetSpec &spec);
+  int generate_spec(ObLogSet &op, ObHashSetSpec &spec, const bool in_root_job);
 
-  int generate_spec(ObLogSet &op, ObMergeUnionSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogSet &op, ObMergeIntersectSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogSet &op, ObMergeExceptSpec &spec, const bool in_root_job);
   int generate_spec(ObLogSet &op, ObRecursiveUnionAllSpec &spec, const bool in_root_job);
-  int generate_merge_set_spec(ObLogSet &op, ObMergeSetSpec &spec);
+  int generate_spec(ObLogSet &op, ObMergeSetSpec &spec, const bool in_root_job);
   int generate_recursive_union_all_spec(ObLogSet &op, ObRecursiveUnionAllSpec &spec);
 
   int generate_spec(ObLogMaterial &op, ObMaterialSpec &spec, const bool in_root_job);
@@ -323,8 +304,6 @@ private:
 
   int generate_spec(ObLogInsert &op, ObTableInsertSpec &spec, const bool in_root_job);
 
-  int generate_spec(ObLogicalOperator &op, ObTableRowStoreSpec &spec, const bool in_root_job);
-
   // for update && update returning.
   int generate_update_with_das(ObLogUpdate &op, ObTableUpdateSpec &spec);
 
@@ -359,13 +338,11 @@ private:
   int generate_spec(ObLogGranuleIterator &op, ObGranuleIteratorSpec &spec, const bool in_root_job);
   int generate_dml_tsc_ids(const ObOpSpec &spec, const ObLogicalOperator &op,
                            ObIArray<int64_t> &dml_tsc_op_ids, ObIArray<int64_t> &dml_tsc_ref_ids);
-  int generate_spec(ObLogExchange &op, ObPxFifoReceiveSpec &spec, const bool in_root_job);
+  int generate_spec(ObLogExchange &op, ObPxReceiveSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxMSReceiveSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxDistTransmitSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxRepartTransmitSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxReduceTransmitSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogExchange &op, ObPxFifoCoordSpec &spec, const bool in_root_job);
-  int generate_spec(ObLogExchange &op, ObPxOrderedCoordSpec &spec, const bool in_root_job);
   int generate_spec(ObLogExchange &op, ObPxMSCoordSpec &spec, const bool in_root_job);
 
   int generate_spec(ObLogWindowFunction &op, ObWindowFunctionSpec &spec, const bool in_root_job);
@@ -373,8 +350,6 @@ private:
   int generate_spec(ObLogTableScan &op, ObRowSampleScanSpec &spec, const bool in_root_job);
   int generate_spec(ObLogTableScan &op, ObBlockSampleScanSpec &spec, const bool in_root_job);
   int generate_spec(ObLogTableScan &op, ObDDLBlockSampleScanSpec &spec, const bool);
-
-  int generate_spec(ObLogTableScan &op, ObTableScanWithIndexBackSpec &spec,                                                                                                                                                                                                                                                                                                                                     const bool in_root_job);
 
   // pdml code gen
   int generate_spec(ObLogDelete &op, ObPxMultiPartDeleteSpec &spec, const bool in_root_job);
@@ -397,13 +372,16 @@ private:
   int add_update_set(ObSubPlanFilterSpec &spec);
   int generate_basic_transmit_spec(
       ObLogExchange &op, ObPxTransmitSpec &spec, const bool in_root_job);
-  int generate_basic_receive_spec(
-      ObLogExchange &op, ObPxReceiveSpec &spec, const bool in_root_job);
+  template <typename Spec>
+  int generate_sorted_receive_spec(ObLogExchange &op, Spec &spec, const bool in_root_job);
   int init_recieve_dynamic_exprs(const ObIArray<ObExpr *> &child_outputs,
                                  ObPxReceiveSpec &spec);
   int calc_equal_cond_opposite(const ObLogJoin &op,
                                const ObRawExpr &raw_expr,
                                bool &is_opposite);
+  int fill_sort_info_and_funcs(
+      const ObIArray<OrderItem> &sort_keys, ObSortCollations &collations,
+      ObSortFuncs &sort_funcs, ObIArray<ObExpr *> &sort_exprs, bool supports_plugin_ordering = false);
   int fill_sort_info(
     const ObIArray<OrderItem> &sort_keys,
     ObSortCollations &collations,
@@ -480,7 +458,6 @@ private:
 
   int generate_hybrid_hist_expr_operator(ObAggFunRawExpr &raw_expr, ObAggrInfo &aggr_info);
 
-  int map_value_param_index(const ObInsertStmt *insert_stmt, RowParamMap &row_params_map);
   int add_output_datum_check_flag(ObOpSpec &spec);
   int generate_calc_part_id_expr(const ObRawExpr &src, const DASTableAccessMeta *access_meta, ObExpr *&dst);
   int check_only_one_unique_key(const ObLogPlan &log_plan, const ObTableSchema* table_schema, bool& only_one_unique_key);
@@ -508,9 +485,6 @@ private:
 
   int prepare_topn_runtime_filter_info(ObLogSort &op, ObOpSpec &spec);
 
-  int append_child_output_no_dup(const bool is_store_sortkey_separately,
-                                 const ObIArray<ObExpr *> &child_output_exprs,
-                                 ObIArray<ObExpr *> &sk_exprs, ObIArray<ObExpr *> &addon_exprs);
 private:
   struct BatchExecParamCache {
     BatchExecParamCache(ObExecParamRawExpr* expr, ObOpSpec* spec, bool is_left)

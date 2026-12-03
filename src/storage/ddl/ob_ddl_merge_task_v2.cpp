@@ -16,12 +16,12 @@
 
 #define USING_LOG_PREFIX STORAGE_COMPACTION
 #include "storage/ddl/ob_ddl_merge_task.h"
+#include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ddl/ob_ddl_merge_task_utils.h"
 #include "storage/ddl/ob_ddl_merge_task_v2.h"
 #include "share/ob_ddl_checksum.h"
 #include "storage/tx_storage/ob_ls_service.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/ob_storage_schema_util.h"
 #include "storage/compaction/ob_schedule_dag_func.h"
@@ -38,6 +38,56 @@ namespace oceanbase
 {
 namespace storage
 {
+
+ObDDLMergeGuardTask::ObDDLMergeGuardTask()
+  : ObITask(ObITaskType::TASK_TYPE_DDL_MERGE_GUARD), lock_(nullptr), tablet_id_()
+{}
+
+ObDDLMergeGuardTask::~ObDDLMergeGuardTask()
+{
+  if (nullptr != lock_) {
+    const int ret = process();
+    if (OB_SUCCESS != ret) {
+      LOG_ERROR("failed to release DDL merge tablet lock", KR(ret), K(tablet_id_));
+    }
+  }
+}
+
+int ObDDLMergeGuardTask::acquire(const ObTabletID &tablet_id)
+{
+  int ret = OB_SUCCESS;
+  auto *lock = share::server_service<ObDDLMergeBucketLock>();
+  if (OB_ISNULL(lock)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(lock->lock(tablet_id))) {
+    if (OB_EAGAIN == ret) {
+      LOG_INFO("DDL merge tablet is locked", KR(ret), K(tablet_id));
+    }
+  } else {
+    lock_ = lock;
+    tablet_id_ = tablet_id;
+  }
+  return ret;
+}
+
+int ObDDLMergeGuardTask::process()
+{
+  int ret = OB_SUCCESS;
+  if (nullptr != lock_) {
+    if (OB_FAIL(lock_->unlock(tablet_id_))) {
+      LOG_WARN("failed to unlock DDL merge tablet", KR(ret), K(tablet_id_));
+    } else {
+      lock_ = nullptr;
+      tablet_id_.reset();
+    }
+  }
+  return ret;
+}
+
+void ObDDLMergeGuardTask::task_debug_info_to_string(char *buf, const int64_t buf_len, int64_t &pos) const
+{
+  BUF_PRINTF("DDL Merge Guard Task: tablet_id=%" PRId64, tablet_id_.id());
+}
 
 ObDDLMergePrepareTask::ObDDLMergePrepareTask():
   ObITask(ObITaskType::TASK_TYPE_DDL_MERGE_PREPARE),
@@ -70,8 +120,8 @@ int ObDDLMergePrepareTask::inner_process()
   ObIDag *dag = get_dag();
   ObArray<ObITask*> merge_slice_tasks;
   ObDDLMergeAssembleTask *assemble_task = nullptr;
+  ObDDLMergeGuardTask *guard_task = nullptr;
 
-  int64_t merge_slice_idx = 0;
   ObArray<ObDDLSliceRange> slice_ranges;
   ObTabletID tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
@@ -81,7 +131,7 @@ int ObDDLMergePrepareTask::inner_process()
     DEBUG_SYNC(BEFORE_TABLET_FULL_DIRECT_LOAD_MGR_CLOSE);
   }
 
-  /* validate tablet context before generating merge tasks */
+  // Lock the tablet before inspecting its merge state or publishing DDL completion.
   if (OB_ISNULL(dag)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(merge_param_.get_tablet_param(tablet_id, tablet_param))) {
@@ -89,6 +139,11 @@ int ObDDLMergePrepareTask::inner_process()
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(tablet_param->storage_schema_)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(dag->alloc_task(guard_task))) {
+  } else if (OB_FAIL(guard_task->acquire(tablet_id))) {
+    if (OB_EAGAIN == ret && dag->is_independent()) {
+      ret = OB_DAG_TASK_IS_SUSPENDED;
+    }
   }
   
   /* pre-check before merge */
@@ -110,13 +165,27 @@ int ObDDLMergePrepareTask::inner_process()
   } else if (OB_FAIL(merge_helper->get_rec_scn(merge_param_))) {
   }
 
-  /* generate assemble table task */
   if (OB_FAIL(ret) || !need_merge) {
+    // The guard has no descendants yet. Release it before a suspended task retries.
+    if (nullptr != guard_task) {
+      const int remove_ret = dag->remove_task(*guard_task);
+      if (OB_SUCCESS != remove_ret) {
+        LOG_WARN("failed to remove unused DDL merge guard task", K(remove_ret), K(tablet_id));
+        if (OB_SUCC(ret)) {
+          ret = remove_ret;
+        }
+      }
+    }
+    return ret;
+  }
+
+  if (OB_FAIL(guard_task->deep_copy_children(get_child_nodes()))) {
+  } else if (OB_FAIL(ObITask::add_child(*guard_task))) {
   } else if (OB_FAIL(dag->alloc_task(assemble_task))) {
   } else if (OB_ISNULL(assemble_task)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(assemble_task->init(merge_param_))) {
-  } else if (OB_FAIL(assemble_task->deep_copy_children(get_child_nodes()))) {
+  } else if (OB_FAIL(assemble_task->add_child(*guard_task))) {
   } else if (OB_FAIL(::ObITask::add_child(*assemble_task))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < slice_ranges.count(); i++ ) {
@@ -135,9 +204,7 @@ int ObDDLMergePrepareTask::inner_process()
   if (OB_FAIL(ret)) {
   } else {
     // add task in reverse order of running
-    /* generate assemble task */
-    if (OB_FAIL(ret)) {
-    } else if (nullptr == assemble_task) {
+    if (OB_FAIL(dag->add_task(*guard_task))) {
     } else if (OB_FAIL(dag->add_task(*assemble_task))) {
     }
 
@@ -152,7 +219,6 @@ int ObDDLMergePrepareTask::inner_process()
 int ObDDLMergePrepareTask::process()
 {
   int ret = OB_SUCCESS;
-  bool has_lob = false;
   ObTabletID target_tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
   if (!is_inited_) {
@@ -170,7 +236,7 @@ void ObDDLMergePrepareTask::task_debug_info_to_string(char *buf, const int64_t b
   ObTabletID tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
   if (OB_SUCCESS == merge_param_.get_tablet_param(tablet_id, tablet_param)) {
-    BUF_PRINTF("DDL Merge Prepare Task: tablet_id=%ld, is_inited=%s",
+    BUF_PRINTF("DDL Merge Prepare Task: tablet_id=%" PRId64 ", is_inited=%s",
                tablet_id.id(), is_inited_ ? "true" : "false");
   } else {
     BUF_PRINTF("DDL Merge Prepare Task: is_inited=%s", is_inited_ ? "true" : "false");
@@ -224,10 +290,10 @@ void ObDDLMergeSliceTask::task_debug_info_to_string(char *buf, const int64_t buf
   ObTabletID tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
   if (OB_SUCCESS == merge_param_.get_tablet_param(tablet_id, tablet_param)) {
-    BUF_PRINTF("DDL Merge Slice Task: tablet_id=%ld, start_slice=%ld, end_slice=%ld",
+    BUF_PRINTF("DDL Merge Slice Task: tablet_id=%" PRId64 ", start_slice=%" PRId64 ", end_slice=%" PRId64 "",
                tablet_id.id(), start_slice_idx_, end_slice_idx_);
   } else {
-    BUF_PRINTF("DDL Merge Slice Task: start_slice=%ld, end_slice=%ld",
+    BUF_PRINTF("DDL Merge Slice Task: start_slice=%" PRId64 ", end_slice=%" PRId64 "",
                start_slice_idx_, end_slice_idx_);
   }
 }
@@ -279,7 +345,7 @@ void ObDDLMergeAssembleTask::task_debug_info_to_string(char *buf, const int64_t 
   ObTabletID tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
   if (OB_SUCCESS == merge_param_.get_tablet_param(tablet_id, tablet_param)) {
-    BUF_PRINTF("DDL Merge Assemble Task: tablet_id=%ld, is_inited=%s",
+    BUF_PRINTF("DDL Merge Assemble Task: tablet_id=%" PRId64 ", is_inited=%s",
                tablet_id.id(), is_inited_ ? "true" : "false");
   } else {
     BUF_PRINTF("DDL Merge Assemble Task: is_inited=%s", is_inited_ ? "true" : "false");

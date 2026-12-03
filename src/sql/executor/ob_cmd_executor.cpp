@@ -566,16 +566,7 @@ int ObCmdExecutor::execute(ObExecContext &ctx, ObICmd &cmd)
       }
       case stmt::T_SET_TABLE_COMMENT:
       case stmt::T_SET_COLUMN_COMMENT: {
-        ObAlterTableStmt &stmt = *(static_cast<ObAlterTableStmt*>(&cmd));
-        
-        bool is_parallel_ddl = true;
-        if (OB_FAIL(ObParallelDDLControlMode::is_parallel_ddl_enable(
-                           ObParallelDDLControlMode::SET_COMMENT, is_parallel_ddl))) {
-        } else if (!is_parallel_ddl) {
-          DEFINE_EXECUTE_CMD(ObAlterTableStmt, ObAlterTableExecutor);
-        } else {
-          DEFINE_EXECUTE_CMD(ObAlterTableStmt, ObCommentExecutor);
-        }
+        DEFINE_EXECUTE_CMD(ObAlterTableStmt, ObAlterTableExecutor);
         break;
       }
       case stmt::T_CREATE_ROLE: {

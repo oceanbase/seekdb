@@ -18,6 +18,7 @@
 #define OCEANBASE_ROOTSERVER_OB_BOOTSTRAP_H_
 
 #include <typeinfo>
+#include <inttypes.h>
 #include "share/ob_define.h"
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "rootserver/ob_ddl_service.h"
@@ -49,9 +50,7 @@ class ObSimpleTableSchemaV2;
 
 namespace rootserver
 {
-struct ObSysStat;
 class ObTableCreator;
-class ObSystemBootstrapService;
 
 class ObBaseBootstrap
 {
@@ -130,14 +129,7 @@ private:
       const common::hash::ObHashMap<uint64_t, const share::schema::ObTableSchema*> &table_id_to_schema);
   virtual int create_core_related_partitions();
   virtual int get_core_related_table_ids(common::hash::ObHashSet<uint64_t> &table_id_set);
-  virtual int construct_schema(
-      const share::schema_create_func func,
-      share::schema::ObTableSchema &tschema);
   virtual int publish_sys_schema(const ObSArray<ObTableSchema> &table_schemas);
-  static int batch_create_schema(
-      ObDDLService &ddl_service,
-      common::ObIArray<share::schema::ObTableSchema> &table_schemas,
-      const int64_t begin, const int64_t end);
   virtual int check_is_already_bootstrap(bool &is_bootstrap);
   virtual int init_global_stat();
   virtual int init_system_data();
@@ -167,10 +159,10 @@ private:
       int64_t cost = end_ts - begin_ts_; \
       begin_ts_ = end_ts ; \
       if (OB_SUCC(ret)) { \
-        _BOOTSTRAP_LOG(INFO, "STEP_%ld.%ld:%s execute success, cost=%ld", \
+        _BOOTSTRAP_LOG(INFO, "STEP_%" PRId64 ".%" PRId64 ":%s execute success, cost=%" PRId64 "", \
                        major_step, step_id_, function_name, cost); \
       } else { \
-        _BOOTSTRAP_LOG(WARN, "STEP_%ld.%ld:%s execute fail, ret=%d, cost=%ld", \
+        _BOOTSTRAP_LOG(WARN, "STEP_%" PRId64 ".%" PRId64 ":%s execute fail, ret=%d, cost=%" PRId64 "", \
                        major_step, step_id_, function_name, ret, cost); \
       }\
     } while (0)
@@ -188,10 +180,10 @@ private:
       int64_t cost = end_ts - begin_ts_; \
       begin_ts_ = end_ts ; \
       if (OB_SUCC(ret)) { \
-        _BOOTSTRAP_LOG(INFO, "STEP_%ld.%ld:%s execute success, cost=%ld", \
+        _BOOTSTRAP_LOG(INFO, "STEP_%" PRId64 ".%" PRId64 ":%s execute success, cost=%" PRId64 "", \
                        major_step, step_id_, __FUNCTION__, cost); \
       } else { \
-        _BOOTSTRAP_LOG(WARN, "STEP_%ld.%ld:%s execute fail, ret=%d, cost=%ld", \
+        _BOOTSTRAP_LOG(WARN, "STEP_%" PRId64 ".%" PRId64 ":%s execute fail, ret=%d, cost=%" PRId64 "", \
                        major_step, step_id_, __FUNCTION__, ret, cost); \
       }\
     } while (0)

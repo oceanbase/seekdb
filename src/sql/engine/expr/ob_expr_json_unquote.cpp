@@ -95,8 +95,7 @@ int ObExprJsonUnquote::calc(ObEvalCtx &ctx, const ObDatum &data, ObDatumMeta met
       if (OB_FAIL(j_buf.reserve(j_str.length()))) {
       } else if (OB_FAIL(j_buf.append(j_str, 0))) {
       }
-    } else if (OB_FAIL(ObJsonBaseFactory::get_json_base(allocator, j_str, j_in_type,
-                                                        j_in_type, j_base, 0, 
+    } else if (OB_FAIL(ObJsonBaseFactory::get_json_base(allocator, j_str, j_in_type, j_base, 0,
                                                         ObJsonExprHelper::get_json_max_depth_config()))) {
       if (OB_ERR_INVALID_JSON_TEXT) {
         ret = OB_ERR_INVALID_JSON_TEXT_IN_PARAM;
@@ -123,7 +122,6 @@ int ObExprJsonUnquote::eval_json_unquote(const ObExpr &expr, ObEvalCtx &ctx, ObD
   bool is_null = false;
 
   if (OB_FAIL(temp_allocator.eval_arg(arg, ctx, json_datum))) {
-    ret = OB_ERR_INVALID_DATATYPE;
   } else if (OB_FAIL(calc(ctx, *json_datum, arg->datum_meta_, arg->obj_meta_.has_lob_header(), &temp_allocator, j_buf, is_null))) {
   } else if (is_null) {
     res.set_null();

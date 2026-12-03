@@ -18,12 +18,11 @@
 #define OCEANBASE_COMMON_GLOBAL_INTERRUPT_CALL_H_
 
 #include "share/interrupt/ob_interrupt_message.h"
+#include <inttypes.h>
 #include "lib/ob_errno.h"
 #include "lib/net/ob_addr.h"
 #include "lib/hash/ob_hashmap.h"
 #include "lib/coro/co_var.h"
-
-using oceanbase::obcall::ObInterruptMessage;
 
 namespace oceanbase {
 
@@ -70,7 +69,7 @@ public:
   inline int64_t to_string(char *buf, const int64_t len) const
   {
     int64_t pos = 0;
-    databuff_printf(buf, len, pos, "task(%ld,%ld)", first_, last_);
+    databuff_printf(buf, len, pos, "task(%" PRId64 ",%" PRId64 ")", first_, last_);
     return pos;
   }
 
@@ -269,8 +268,6 @@ public:
 
   int unregister_checker(ObInterruptChecker *checker, const ObInterruptibleTaskID &tid);
 
-  /// Deliver an interrupt asynchronously inside this process.
-  int interrupt_async(const ObInterruptibleTaskID &tid, ObInterruptCode &code);
 
   /// Deliver an interrupt synchronously inside this process.
   int interrupt(const ObInterruptibleTaskID &tid, ObInterruptCode &code);

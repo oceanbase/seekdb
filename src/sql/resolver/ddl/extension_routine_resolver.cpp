@@ -174,15 +174,14 @@ int ExtensionRoutineScriptResolver::preflight_common(std::string &error)
       script.sql_mode() != context.session_info_->get_sql_mode()) return OB_STATE_NOT_MATCH;
   if (statement_count() < 0 || statement_count() > ExtensionRoutineUpdateBatch::MAX_OPERATIONS) return OB_SIZE_OVERFLOW;
   for (int64_t i = 0; i < statement_count(); ++i) {
-    const auto *node = script.statements().at(i).node_;
-    if (node == nullptr) return OB_ERR_UNEXPECTED;
-    if (node->type_ == T_SF_CREATE || node->type_ == T_SP_CREATE) {
-      if (node->value_ != 0) return OB_NOT_SUPPORTED;
+    const auto &member = script.statements().at(i);
+    if (member.kind_ == peg::NodeKind::CreateFunction || member.kind_ == peg::NodeKind::CreateProcedure) {
+      if (member.if_not_exists_) return OB_NOT_SUPPORTED;
       if (services.pl_sql_runtime_ == nullptr || services.pl_engine_ == nullptr) return OB_NOT_INIT;
-    } else if (node->type_ == T_GRANT || node->type_ == T_REVOKE) {
+    } else if (member.kind_ == peg::NodeKind::Grant || member.kind_ == peg::NodeKind::Revoke) {
       // Native routine scope/recipients are checked by the semantic resolver.
-    } else if (state.plan_ == nullptr || (node->type_ != T_SF_ALTER && node->type_ != T_SP_ALTER &&
-               node->type_ != T_SF_DROP && node->type_ != T_SP_DROP)) return OB_NOT_SUPPORTED;
+    } else if (state.plan_ == nullptr || (member.kind_ != peg::NodeKind::AlterFunction && member.kind_ != peg::NodeKind::AlterProcedure &&
+               member.kind_ != peg::NodeKind::DropFunction && member.kind_ != peg::NodeKind::DropProcedure)) return OB_NOT_SUPPORTED;
   }
   return OB_SUCCESS;
 }
@@ -292,8 +291,8 @@ int ExtensionRoutineScriptResolver::build(share::schema::ObSchemaGetterGuard &vi
             status_ = parsed.load_source(input, state_.script_.sql_mode(), error);
             if (status_ == OB_SUCCESS && parsed.statements().count() != 1) status_ = OB_INVALID_ARGUMENT;
             if (status_ == OB_SUCCESS) {
-              const auto *node = parsed.statements().at(0).node_;
-              if (node == nullptr || (node->type_ != T_SF_CREATE && node->type_ != T_SP_CREATE) || node->value_ != 0)
+              const auto &member = parsed.statements().at(0);
+              if ((member.kind_ != peg::NodeKind::CreateFunction && member.kind_ != peg::NodeKind::CreateProcedure) || member.if_not_exists_)
                 status_ = OB_NOT_SUPPORTED;
             }
             if (status_ == OB_SUCCESS) {
@@ -418,13 +417,13 @@ int ExtensionRoutineResolver::resolve_statement(const ExtensionScript &script, i
     }
     Kind kind = Kind::INVALID;
     if (OB_SUCC(ret)) {
-      const auto *node = script.statements().at(index).node_;
-      if (node != nullptr) {
-        if ((node->type_ == T_SF_CREATE || node->type_ == T_SP_CREATE) && node->value_ == 0) kind = Kind::CREATE;
-        else if (node->type_ == T_SF_ALTER || node->type_ == T_SP_ALTER) kind = Kind::ALTER;
-        else if (node->type_ == T_SF_DROP || node->type_ == T_SP_DROP) kind = Kind::DROP;
-        else if (node->type_ == T_GRANT) kind = Kind::GRANT;
-        else if (node->type_ == T_REVOKE) kind = Kind::REVOKE;
+      const auto &member = script.statements().at(index);
+      {
+        if ((member.kind_ == peg::NodeKind::CreateFunction || member.kind_ == peg::NodeKind::CreateProcedure) && !member.if_not_exists_) kind = Kind::CREATE;
+        else if (member.kind_ == peg::NodeKind::AlterFunction || member.kind_ == peg::NodeKind::AlterProcedure) kind = Kind::ALTER;
+        else if (member.kind_ == peg::NodeKind::DropFunction || member.kind_ == peg::NodeKind::DropProcedure) kind = Kind::DROP;
+        else if (member.kind_ == peg::NodeKind::Grant) kind = Kind::GRANT;
+        else if (member.kind_ == peg::NodeKind::Revoke) kind = Kind::REVOKE;
       }
       if (kind == Kind::INVALID) {
         ret = OB_NOT_SUPPORTED;
@@ -488,7 +487,6 @@ int ExtensionRoutineResolver::resolve_statement(const ExtensionScript &script, i
           exec->set_package_guard(&state.packages_);
           // ENUM/SET and other subschema resolution use the current execution
           // context's type map. Never borrow or mutate the outer query's map.
-          state.physical_.set_exec_ctx(exec);
           exec->set_physical_plan_ctx(&state.physical_);
         }
         ObResolverParams params;
@@ -517,20 +515,19 @@ int ExtensionRoutineResolver::resolve_statement(const ExtensionScript &script, i
               ? OB_INVALID_ID : session.get_sessid_for_table();
           ret = state.checker_.init(params.query_ctx_->sql_schema_guard_, session_id);
         }
-        const ObCharsets4Parser charsets = session.get_charsets4parser();
-        const auto collation = charsets.string_collation_;
+        ObCollationType collation = CS_TYPE_INVALID;
         ObString sql;
+        if (OB_SUCC(ret)) ret = session.get_collation_connection(collation);
         if (OB_SUCC(ret) && !ObCharset::is_valid_collation(collation)) ret = OB_INVALID_ARGUMENT;
         if (OB_SUCC(ret)) ret = ObCharset::charset_convert(state.arena_, script.statements().at(index).sql_,
             CS_TYPE_UTF8MB4_GENERAL_CI, collation, sql, ObCharset::COPY_STRING_ON_SAME_CHARSET);
-        ParseResult parsed{};
+        ParsedSql parsed;
         if (OB_SUCC(ret)) {
-          ObParser parser(state.arena_, session.get_sql_mode(), charsets);
+          ObParser parser(state.arena_, session.get_sql_mode());
           ret = parser.parse(sql, parsed);
         }
-        if (OB_SUCC(ret) && (parsed.result_tree_ == nullptr || parsed.result_tree_->num_child_ != 1 ||
-            parsed.result_tree_->children_ == nullptr || parsed.result_tree_->children_[0] == nullptr ||
-            parsed.result_tree_->children_[0]->type_ != script.statements().at(index).node_->type_)) ret = OB_ERR_PARSE_SQL;
+        if (OB_SUCC(ret) && (parsed.statement() == nullptr ||
+            parsed.statement()->kind() != script.statements().at(index).kind_)) ret = OB_ERR_PARSE_SQL;
         ObStmt *statement = nullptr;
         if (OB_SUCC(ret)) {
           params.cur_sql_ = sql;
@@ -538,7 +535,7 @@ int ExtensionRoutineResolver::resolve_statement(const ExtensionScript &script, i
           state.context_.cur_sql_ = sql;
           ObResolver resolver(params);
           phase = "semantic resolution";
-          ret = resolver.resolve(ObResolver::IS_NOT_PREPARED_STMT, *parsed.result_tree_->children_[0], statement);
+          ret = resolver.resolve(parsed, statement);
         }
         if (OB_SUCC(ret)) {
           share::schema::ObStmtNeedPrivs privileges(state.arena_);
@@ -722,8 +719,8 @@ int ExtensionRoutineResolver::resolve(const ExtensionScript &script, const ObRes
     }
     // This is the first schema adapter's support set, not the parser's grammar.
     for (int64_t i = 0; OB_SUCC(ret) && i < script.statements().count(); ++i) {
-      const auto *node = script.statements().at(i).node_;
-      if (nullptr == node || (node->type_ != T_SF_CREATE && node->type_ != T_SP_CREATE) || node->value_ != 0) {
+      const auto &member = script.statements().at(i);
+      if ((member.kind_ != peg::NodeKind::CreateFunction && member.kind_ != peg::NodeKind::CreateProcedure) || member.if_not_exists_) {
         ret = OB_NOT_SUPPORTED;
         error = "extension routine adapter requires new functions or procedures without IF NOT EXISTS";
       }

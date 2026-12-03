@@ -18,26 +18,21 @@ from plugin_boundary_check import validate_plugin_expression_ids
 class PluginExpressionIdsTest(unittest.TestCase):
     QUERY = "T_FUN_SYS_PLUGIN_FUNCTION = 1931,\nT_FUN_SYS_PLUGIN_TYPE_ENCODE = 1933,\n"
 
-    def test_actual_query_and_jit_headers(self):
-        query = (SOURCE / "src/query/api/query/parser/ob_item_type.h").read_text()
-        jit = (SOURCE / "src/objit/include/objit/common/ob_item_type.h").read_text()
-        self.assertEqual(validate_plugin_expression_ids(query, jit), [])
-
-    def test_missing_or_changed_copy_is_rejected(self):
-        for jit in ["", self.QUERY.replace("1933", "1934")]:
-            self.assertTrue(validate_plugin_expression_ids(self.QUERY, jit))
+    def test_actual_expression_header(self):
+        query = (SOURCE / "src/query/api/query/engine/expr/ob_item_type.h").read_text()
+        self.assertEqual(validate_plugin_expression_ids(query), [])
 
     def test_collision_and_duplicate_name(self):
         for suffix in ["T_FUN_EXISTING = 1933,", "T_FUN_SYS_PLUGIN_TYPE_ENCODE = 1933,"]:
-            self.assertTrue(validate_plugin_expression_ids(self.QUERY + suffix, self.QUERY + suffix))
+            self.assertTrue(validate_plugin_expression_ids(self.QUERY + suffix))
 
     def test_comments_do_not_declare_functions(self):
         commented = self.QUERY + "/* T_FUN_SYS_PLUGIN_MISSING = 1934, */\n// T_FUN_EXISTING = 1933,"
-        self.assertEqual(validate_plugin_expression_ids(self.QUERY, commented), [])
+        self.assertEqual(validate_plugin_expression_ids(commented), [])
 
     def test_nonliteral_id_is_rejected(self):
         symbolic = self.QUERY.replace("1933", "SOME_OTHER_ID")
-        self.assertTrue(validate_plugin_expression_ids(symbolic, symbolic))
+        self.assertTrue(validate_plugin_expression_ids(symbolic))
 
 
 class KernelBuildGateTest(unittest.TestCase):

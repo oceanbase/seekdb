@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_SESSION
 #include "sql/session/ob_session_val_map.h"
+#include <inttypes.h>
 
 #include "share/schema/ob_schema_struct.h"
 using namespace oceanbase;
@@ -156,7 +157,7 @@ int ObSessionValMap::free_mem()
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("invalid internal args", KP(str_buf_[current_buf_index_]));
   } else if (str_buf_[current_buf_index_]->used() > next_free_mem_point_) {
-    _OB_LOG(DEBUG, "string buf[%d] is large[%ld], switch string buf", current_buf_index_,
+    _OB_LOG(DEBUG, "string buf[%d] is large[%" PRId64 "], switch string buf", current_buf_index_,
               str_buf_[current_buf_index_]->used());
     int32_t next_index = (current_buf_index_ == 0 ? 1 : 0);
 
@@ -178,65 +179,4 @@ int ObSessionValMap::free_mem()
     }
   }
   return ret;
-}
-
-DEFINE_SERIALIZE(ObSessionValMap)
-{
-  int ret = OB_SUCCESS;
-  int64_t num_of_entries = size();
-  OB_UNIS_ENCODE(num_of_entries);
-  if (OB_SUCC(ret) && num_of_entries > 0) {
-    for (VarNameValMap::const_iterator iter = map_.begin();
-        (OB_SUCC(ret)) && iter != map_.end(); iter++) {
-      const ObString &key = iter->first;
-      const ObSessionVariable &value = iter->second;
-      OB_UNIS_ENCODE(key);
-      OB_UNIS_ENCODE(value.meta_);
-      OB_UNIS_ENCODE(value.value_);
-    }
-  }
-  return ret;
-}
-
-DEFINE_DESERIALIZE(ObSessionValMap)
-{
-  int ret = OB_SUCCESS;
-  int64_t num_of_entries = 0;
-  reuse();
-  OB_UNIS_DECODE(num_of_entries);
-  ObString key;
-  ObSessionVariable value;
-  if (num_of_entries > 0 && !map_.created()) {
-    if (OB_FAIL(init(256 * 1024, 64, NULL))) {
-    }
-  }
-  for (int64_t i = 0; (OB_SUCC(ret)) && (i < num_of_entries); ++i) {
-    key.reset();
-    value.reset();
-    OB_UNIS_DECODE(key);
-    OB_UNIS_DECODE(value.meta_);
-    OB_UNIS_DECODE(value.value_);
-    ret = this->set_refactored(key,value);
-    if (OB_FAIL(ret)) {
-    }
-  }
-  return ret;
-}
-
-DEFINE_GET_SERIALIZE_SIZE(ObSessionValMap)
-{
-  int64_t len = 0;
-  int64_t num_of_entries = size();
-  OB_UNIS_ADD_LEN(num_of_entries);
-  if (num_of_entries > 0) {
-    for (VarNameValMap::const_iterator iter = map_.begin();
-        (iter != map_.end()); iter++) {
-      const ObString &key = iter->first;
-      const ObSessionVariable &value = iter->second;
-      OB_UNIS_ADD_LEN(key);
-      OB_UNIS_ADD_LEN(value.meta_);
-      OB_UNIS_ADD_LEN(value.value_);
-    }
-  }
-  return len;
 }

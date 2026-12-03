@@ -16,26 +16,15 @@
 
 #ifndef OCEANBASE_OBSERVER_VIRTUAL_TABLE_OB_VIRTUAL_COLLATION_
 #define OCEANBASE_OBSERVER_VIRTUAL_TABLE_OB_VIRTUAL_COLLATION_
-#include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
+#include "observer/virtual_table/charset_metadata_scanner.h"
 namespace oceanbase
 {
 namespace observer
 {
-class ObVirtualCollation:public common::ObVirtualTableScannerIterator
+class ObVirtualCollation : public CharsetMetadataScanner
 {
 public:
-  ObVirtualCollation()
-  {
-  }
-  ~ObVirtualCollation()
-  {
-    reset();
-  }
-  virtual void reset() override
-  {
-    ObVirtualTableScannerIterator::reset();
-  }
-  virtual int inner_get_next_row(common::ObNewRow *&row) override;
+  ObVirtualCollation() = default;
 private:
   ObVirtualCollation(const ObVirtualCollation &other)=delete;
   ObVirtualCollation &operator=(const ObVirtualCollation &other)=delete;
@@ -49,7 +38,7 @@ private:
     IS_COMPILED,
     SORTLEN
   };
-  int fill_scanner();
+  int fill_scanner() override;
 };
 }
 }

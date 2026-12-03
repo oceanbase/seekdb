@@ -64,13 +64,7 @@ class ObLogValues : public ObLogicalOperator
     int64_t get_col_count() const { return row_store_.get_col_count(); }
     virtual int compute_op_parallel_info() override
     {
-      int ret = common::OB_SUCCESS;
-      if (get_num_of_child() == 0) {
-        ret = set_parallel_info_for_match_all();
-      } else {
-        ret = ObLogicalOperator::compute_op_parallel_info();
-      }
-      return ret;
+      return compute_values_parallel_info();
     }
     virtual int get_card_without_filter(double &card) override
     {

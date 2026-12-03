@@ -118,7 +118,8 @@ public:
                         const DASRuntimeTabletAccess *tablet_access,
                         ObDMLRtCtx &das_rtctx,
                         const ExprFixedArray &new_row,
-                        ObChunkDatumStore::StoredRow *&stored_row);
+                        ObChunkDatumStore::StoredRow *&stored_row,
+                        bool force_text_embedding = false);
   static int delete_row(const ObDelCtDef &del_ctdef,
                         ObDelRtDef &del_rtdef,
                         const DASRuntimeTabletAccess *tablet_access,
@@ -272,8 +273,6 @@ public:
   static int get_root_exec_ctx_for_fk_cascading(ObExecContext *ctx, ObExecContext* &needed_ctx);
 
 private:
-  static int check_agg_task_state(ObDMLRtCtx &dml_rtctx, ObIDASTaskOp *das_op, int64_t row_size, bool &reach_mem_limit);
-  static int parallel_submit_das_task(ObDMLRtCtx &dml_rtctx, ObDasAggregatedTask *agg_task);
   template <int N>
   static int write_row_to_das_op(const ObDASDMLBaseCtDef &ctdef,
                                  ObDASDMLBaseRtDef &rtdef,
@@ -281,7 +280,8 @@ private:
                                  ObDMLRtCtx &dml_rtctx,
                                  const ExprFixedArray &row,
                                  ObExpr *trans_info_expr, // debug info for 4377 defensive check
-                                 ObChunkDatumStore::StoredRow *&stored_row);
+                                 ObChunkDatumStore::StoredRow *&stored_row,
+                                 bool force_text_embedding = false);
   template <typename T>
   static const DASTableAccessMeta *get_table_access_meta(const T *multi_ctdef);
   static int check_nested_sql_legality(ObExecContext &ctx, common::ObTableID ref_table_id);

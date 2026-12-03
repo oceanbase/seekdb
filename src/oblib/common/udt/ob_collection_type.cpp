@@ -679,7 +679,6 @@ int ObSqlCollectionInfo::parse_map_element_info(std::string type_info,
   std::string key_type_info;
   std::string value_type_info;
   size_t comma_pos = type_info.find(',');
-  uint8_t key_depth;
 
   if (arr_depth > 1) {
     ret = OB_NOT_SUPPORTED;

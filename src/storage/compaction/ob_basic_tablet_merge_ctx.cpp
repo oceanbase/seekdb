@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX STORAGE_COMPACTION
 #include "ob_basic_tablet_merge_ctx.h"
+#include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "storage/compaction/ob_medium_compaction_func.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -611,14 +612,6 @@ bool ObBasicTabletMergeCtx::need_swap_tablet(
     bret = (row_count >= LARGE_VOLUME_DATA_ROW_COUNT_THREASHOLD
         || macro_count >= LARGE_VOLUME_DATA_MACRO_COUNT_THREASHOLD);
   }
-#ifdef ERRSIM
-  int ret = OB_E(EventTable::EN_SWAP_TABLET_IN_COMPACTION) OB_SUCCESS;
-  if (OB_FAIL(ret)) {
-    ret = OB_SUCCESS;
-    STORAGE_LOG(INFO, "ERRSIM EN_SWAP_TABLET_IN_COMPACTION");
-    bret = true;
-  }
-#endif
   return bret;
 }
 
@@ -719,9 +712,9 @@ int ObBasicTabletMergeCtx::generate_macro_id_list(char *buf, const int64_t buf_l
       for (int64_t i = 0; OB_SUCC(ret) && OB_SUCC(iter.get_next_macro_id(macro_id)); ++i) {
         const int64_t block_seq = macro_id.second_id();
         if (0 == i) {
-          pret = snprintf(buf + strlen(buf), remain_len, "%ld", block_seq);
+          pret = snprintf(buf + strlen(buf), remain_len, "%" PRId64, block_seq);
         } else {
-          pret = snprintf(buf + strlen(buf), remain_len, ",%ld", block_seq);
+          pret = snprintf(buf + strlen(buf), remain_len, ",%" PRId64, block_seq);
         }
         if (pret < 0 || pret > remain_len) {
           ret = OB_BUF_NOT_ENOUGH;
@@ -900,12 +893,6 @@ int ObBasicTabletMergeCtx::build_update_table_store_param(
   } else {
     param.snapshot_version_ = static_param_.version_range_.snapshot_version_;
     param.multi_version_start_ = get_tablet_id().is_ls_inner_tablet() ? 1 : static_param_.version_range_.multi_version_start_;
-#ifdef ERRSIM
-    if (EN_COMPACTION_REFRESH_MULTI_VERSION_START && is_major_merge_type(merge_type)) {
-      param.multi_version_start_ = static_param_.version_range_.snapshot_version_;
-      FLOG_INFO("ERRSIM EN_COMPACTION_REFRESH_MULTI_VERSION_START", KR(ret), K(param.multi_version_start_));
-    }
-#endif
   }
 
   param.storage_schema_ = static_param_.schema_;
@@ -949,29 +936,6 @@ int ObBasicTabletMergeCtx::update_tablet(
     CTX_SET_DIAGNOSE_LOCATION(*this);
   } else {
     time_guard_click(ObStorageCompactionTimeGuard::UPDATE_TABLET);
-  }
-  return ret;
-}
-
-int ObBasicTabletMergeCtx::try_set_upper_trans_version(blocksstable::ObSSTable &sstable)
-{
-  int ret = OB_SUCCESS;
-  const ObMergeType merge_type = get_inner_table_merge_type();
-  // update upper_trans_version for param.sstable_, and then update table store
-  if (is_mini_merge(merge_type) || is_minor_merge(merge_type)) {
-    int tmp_ret = OB_SUCCESS;
-    ObLS *ls = get_ls();
-    int64_t new_upper_trans_version = INT64_MAX;
-
-    if (INT64_MAX != sstable.get_upper_trans_version()) {
-      // all row committed, has set as max_merged_trans_version
-    } else if (OB_TMP_FAIL(ObGCUpperTransHelper::try_get_sstable_upper_trans_version(*ls, sstable, new_upper_trans_version))) {
-    } else if (INT64_MAX != new_upper_trans_version
-            && OB_TMP_FAIL(sstable.set_upper_trans_version(mem_ctx_.get_allocator(), new_upper_trans_version))) {
-      LOG_WARN("failed to set upper trans version", K(tmp_ret), K(sstable));
-    } else {
-      time_guard_click(ObStorageCompactionTimeGuard::UPDATE_UPPER_TRANS);
-    }
   }
   return ret;
 }
@@ -1160,9 +1124,6 @@ int ObBasicTabletMergeCtx::cal_major_merge_param(
     if (OB_FAIL(ObMediumCompactionScheduleFunc::check_if_schema_changed(*get_tablet(), *get_schema(), is_schema_changed))) {
     } else if (is_schema_changed && !static_param_.is_schema_changed_) {
       ret = OB_ERR_UNEXPECTED;
-#ifdef ERRSIM
-      SERVER_EVENT_SYNC_ADD("merge_errsim", "found_schema_changed", "tablet_id", get_tablet_id());
-#endif
     }
   }
   return ret;

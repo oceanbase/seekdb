@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "share/io/ob_io_manager.h"
+#include "share/io_request.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blocksstable/ob_macro_block_common_header.h"
 #include "storage/blocksstable/ob_macro_block_struct.h"
@@ -46,7 +46,6 @@ public:
   int close(blocksstable::MacroBlockId &pre_block_id);
   const blocksstable::MacroBlockId &get_entry_block() const;
   ObIArray<blocksstable::MacroBlockId> &get_meta_block_list();
-  int64_t get_meta_block_cnt() const;
 
   void reset();
   void reuse_for_next_round();
@@ -74,7 +73,6 @@ public:
 
   int get_entry_block(blocksstable::MacroBlockId &entry_block) const;
   common::ObIArray<blocksstable::MacroBlockId> &get_meta_block_list();
-  int64_t get_item_disk_addr(const int64_t item_idx, ObMetaDiskAddr &addr) const;
 private:
   void inner_reset();
   int write_block();

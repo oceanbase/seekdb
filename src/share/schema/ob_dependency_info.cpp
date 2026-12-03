@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "share/schema/catalog_dml_sql_helper.h"
 #include "ob_dependency_info.h"
+#include <inttypes.h>
 #include "common/mysqlclient/ob_mysql_result.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "lib/utility/ob_smart_call.h"  // SMART_CALL, previously hidden behind the exec_context include chain, make the dependency explicit
@@ -85,24 +86,15 @@ int ObDependencyInfo::assign(const ObDependencyInfo &other)
 
 bool ObDependencyInfo::is_user_field_valid() const
 {
-  bool ret = false;
-  if (ObSchema::is_valid()) {
-    ret = true;
-  }
-  return ret;
+  return ObSchema::is_valid();
 }
 
 bool ObDependencyInfo::is_valid() const
 {
-  bool ret = false;
-  if (ObSchema::is_valid()) {
-    if (is_user_field_valid()) {
-      ret = (OB_INVALID_ID != dep_obj_id_)
-          && (OB_INVALID_ID != ref_obj_id_)
-          && (OB_INVALID_VERSION != schema_version_);
-    } else {}
-  } else {}
-  return ret;
+  return is_user_field_valid()
+      && (OB_INVALID_ID != dep_obj_id_)
+      && (OB_INVALID_ID != ref_obj_id_)
+      && (OB_INVALID_VERSION != schema_version_);
 }
 
 
@@ -172,8 +164,8 @@ int ObDependencyInfo::delete_schema_object_dependency(common::ObISQLClient &tran
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("delete error info unexpected.", K(ret),
                                               K(dep_obj_id), K(dep_obj_type));
-  } else if (sql.assign_fmt("delete FROM oceanbase.%s WHERE dep_obj_id = %ld \
-                                                  AND dep_obj_type = %ld",
+  } else if (sql.assign_fmt("delete FROM oceanbase.%s WHERE dep_obj_id = %" PRId64 " \
+                                                  AND dep_obj_type = %" PRId64 "",
             OB_ALL_DEPENDENCY_TNAME,
             extract_obj_id(dep_obj_id),
             static_cast<uint64_t>(dep_obj_type))) {
@@ -400,32 +392,22 @@ int ObDependencyInfo::collect_dep_infos(
   return ret;
 }
 
-int ObDependencyInfo::collect_ref_infos(uint64_t dep_obj_id,
-                                        common::ObISQLClient &sql_proxy,
-                                        common::ObIArray<ObDependencyInfo> &deps)
+static int read_dependency_infos(common::ObISQLClient &sql_proxy, const ObSqlString &sql,
+                                 common::ObIArray<ObDependencyInfo> &deps)
 {
   int ret = OB_SUCCESS;
-  deps.reset();
-  
-  SMART_VAR(common::ObMySQLProxy::MySQLResult, res)
-  {
+  SMART_VAR(common::ObMySQLProxy::MySQLResult, res) {
     common::sqlclient::ObMySQLResult *result = nullptr;
-    ObSqlString sql;
-    if (OB_FAIL(sql.assign_fmt("SELECT * FROM oceanbase.%s WHERE dep_obj_id = %lu ORDER BY dep_order",
-                               OB_ALL_DEPENDENCY_TNAME,
-                               dep_obj_id))) {
-    } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
+    if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
     } else if (OB_ISNULL(result = res.get_result())) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       while (OB_SUCC(ret)) {
-        if (OB_FAIL(result->next())) {
-          if (OB_UNLIKELY(OB_ITER_END != ret)) {
-          } else {
-            ret = OB_SUCCESS;
-            break;
-          }
-        } else {
+        ret = result->next();
+        if (OB_ITER_END == ret) {
+          ret = OB_SUCCESS;
+          break;
+        } else if (OB_SUCC(ret)) {
           ObDependencyInfo dep;
           if (OB_FAIL(dep.parse_from(*result))) {
           } else if (OB_FAIL(deps.push_back(dep))) {
@@ -437,39 +419,30 @@ int ObDependencyInfo::collect_ref_infos(uint64_t dep_obj_id,
   return ret;
 }
 
+int ObDependencyInfo::collect_ref_infos(uint64_t dep_obj_id,
+                                        common::ObISQLClient &sql_proxy,
+                                        common::ObIArray<ObDependencyInfo> &deps)
+{
+  deps.reset();
+  ObSqlString sql;
+  int ret = sql.assign_fmt("SELECT * FROM oceanbase.%s WHERE dep_obj_id = %" PRIu64 " ORDER BY dep_order",
+                           OB_ALL_DEPENDENCY_TNAME, dep_obj_id);
+  if (OB_SUCC(ret)) {
+    ret = read_dependency_infos(sql_proxy, sql, deps);
+  }
+  return ret;
+}
+
 int ObDependencyInfo::collect_dep_infos(uint64_t ref_obj_id,
                                         common::ObISQLClient &sql_proxy,
                                         common::ObIArray<ObDependencyInfo> &deps)
 {
-  int ret = OB_SUCCESS;
   deps.reset();
-  
-  SMART_VAR(common::ObMySQLProxy::MySQLResult, res)
-  {
-    common::sqlclient::ObMySQLResult *result = nullptr;
-    ObSqlString sql;
-    if (OB_FAIL(sql.assign_fmt("SELECT * FROM oceanbase.%s WHERE ref_obj_id = %lu",
-                               OB_ALL_DEPENDENCY_TNAME,
-                               ref_obj_id))) {
-    } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(result->next())) {
-          if (OB_UNLIKELY(OB_ITER_END != ret)) {
-          } else {
-            ret = OB_SUCCESS;
-            break;
-          }
-        } else {
-          ObDependencyInfo dep;
-          if (OB_FAIL(dep.parse_from(*result))) {
-          } else if (OB_FAIL(deps.push_back(dep))) {
-          }
-        }
-      }
-    }
+  ObSqlString sql;
+  int ret = sql.assign_fmt("SELECT * FROM oceanbase.%s WHERE ref_obj_id = %" PRIu64,
+                           OB_ALL_DEPENDENCY_TNAME, ref_obj_id);
+  if (OB_SUCC(ret)) {
+    ret = read_dependency_infos(sql_proxy, sql, deps);
   }
   return ret;
 }
@@ -493,7 +466,7 @@ int ObDependencyInfo::collect_all_dep_objs_inner(uint64_t root_obj_id,
   {
     HEAP_VAR(common::ObMySQLProxy::MySQLResult, res) {
       common::sqlclient::ObMySQLResult *result = NULL;
-      if (OB_FAIL(sql.assign_fmt("SELECT dep_obj_id, dep_obj_type FROM oceanbase.%s WHERE ref_obj_id = %lu",
+      if (OB_FAIL(sql.assign_fmt("SELECT dep_obj_id, dep_obj_type FROM oceanbase.%s WHERE ref_obj_id = %" PRIu64 "",
                                         OB_ALL_DEPENDENCY_TNAME,
                                         ref_obj_id))) {
       } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
@@ -570,7 +543,7 @@ int ObDependencyInfo::collect_all_dep_objs(
       for (int64_t i = 0; OB_SUCC(ret) && i < ref_obj_infos.count(); i++) {
         uint64_t ref_obj_id = ref_obj_infos.at(i).first;
         int64_t ref_obj_type = ref_obj_infos.at(i).second;
-        if (OB_FAIL(sql.append_fmt("(%lu, %ld)", ref_obj_id, ref_obj_type))) {
+        if (OB_FAIL(sql.append_fmt("(%" PRIu64 ", %" PRId64 ")", ref_obj_id, ref_obj_type))) {
         } else if (OB_FAIL(sql.append_fmt(i < ref_obj_infos.count() - 1 ? ", " : ")"))) {
         }
       }
@@ -616,54 +589,6 @@ int ObDependencyInfo::collect_all_dep_objs(
     }
     OZ (SMART_CALL(collect_all_dep_objs(new_ref_obj_infos, sql_proxy, objs)),
         init_count, new_ref_obj_infos, objs);
-  }
-  return ret;
-}
-
-int ObDependencyInfo::batch_invalidate_dependents(const common::ObIArray<CriticalDepInfo> &objs,
-                                                  common::ObMySQLTransaction &trans,
-                                                  uint64_t ref_obj_id)
-{
-  int ret = OB_SUCCESS;
-  if (objs.empty()) {
-    // no dependents
-  } else {
-    share::ObDMLSqlSplicer dml;
-    
-    ObString err_info_text("has a non-existing reference object");
-    for (int64_t i = 0; OB_SUCC(ret) && i < objs.count(); i++) {
-      ObObjectType obj_type = static_cast<ObObjectType>(objs.at(i).element<1>());
-      if (ObObjectType::PACKAGE != obj_type
-          && ObObjectType::PACKAGE_BODY != obj_type
-          && ObObjectType::FUNCTION != obj_type
-          && ObObjectType::PROCEDURE != obj_type
-          && ObObjectType::TRIGGER != obj_type) {
-        // types other than the above have different strategies for implementing INVALID status
-        LOG_DEBUG("omitted object", K(i), K(objs.at(i)));
-      } else if (OB_FAIL(dml.add_pk_column("obj_id", objs.at(i).element<0>()))
-          || OB_FAIL(dml.add_pk_column("obj_type", objs.at(i).element<1>()))
-          || OB_FAIL(dml.add_pk_column("obj_seq", 0))
-          || OB_FAIL(dml.add_column("line", 0))
-          || OB_FAIL(dml.add_column("position", 0))
-          || OB_FAIL(dml.add_column("text_length", err_info_text.length()))
-          || OB_FAIL(dml.add_column("property", 0))
-          || OB_FAIL(dml.add_column("error_number", 0))
-          || OB_FAIL(dml.add_column("text", ObHexEscapeSqlStr(err_info_text)))
-          || OB_FAIL(dml.add_column("schema_version", objs.at(i).element<2>()))
-          || OB_FAIL(dml.add_gmt_create())
-          || OB_FAIL(dml.add_gmt_modified())
-          || OB_FAIL(dml.finish_row())) {
-      }
-    }
-
-    int64_t affected_rows = 0;
-    ObSqlString sql;
-    if (OB_FAIL(ret) || dml.get_row_count() <= 0) {
-    } else if (OB_FAIL(dml.splice_batch_insert_update_sql("oceanbase.__all_error", sql))) {
-    } else if (OB_FAIL(trans.write(sql.ptr(), affected_rows))) {
-    } else {
-      // insert or update __all_error succeed!
-    }
   }
   return ret;
 }
@@ -1039,20 +964,6 @@ int ObReferenceObjTable::add_ref_obj_version(const uint64_t dep_obj_id,
   OZ (get_or_add_def_obj_item(dep_obj_id, dep_db_id, dep_obj_type, dep_obj_item, allocator));
   CK (OB_NOT_NULL(dep_obj_item));
   OZ (dep_obj_item->add_ref_obj_version(ref_obj_version));
-  return ret;
-}
-
-int ObReferenceObjTable::get_dep_obj_item(const uint64_t dep_obj_id,
-                                          const uint64_t dep_db_id,
-                                          const ObObjectType dep_obj_type,
-                                          ObDependencyObjItem *&dep_obj_item)
-{
-  int ret = OB_SUCCESS;
-  ObDependencyObjKey dep_obj_key(dep_obj_id, dep_db_id, dep_obj_type);
-  if (!is_inited()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ref_obj_version_table_.get_refactored(dep_obj_key, dep_obj_item))) {
-  }
   return ret;
 }
 

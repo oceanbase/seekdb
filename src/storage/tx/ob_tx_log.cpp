@@ -15,6 +15,7 @@
  */
 
 #include "storage/tx/ob_tx_log.h"
+#include <inttypes.h>
 #include "storage/memtable/ob_memtable_mutator.h"
 
 namespace oceanbase
@@ -322,7 +323,7 @@ void ObTxRedoLog::reset_mutator_buf()
 int ObTxRedoLog::ob_admin_dump(memtable::ObMemtableMutatorIterator *iter_ptr,
                                ObAdminMutatorStringArg &arg,
                                const char *block_name,
-                               palf::LSN lsn,
+                               wal::LSN lsn,
                                int64_t tx_id,
                                SCN scn,
                                bool &has_dumped_tx_id)
@@ -354,7 +355,7 @@ int ObTxRedoLog::ob_admin_dump(memtable::ObMemtableMutatorIterator *iter_ptr,
       has_output = true;
     } else {
       if (!has_dumped_tx_id) {
-        databuff_printf(arg.buf_, arg.buf_len_, arg.pos_, "{BlockID: %s; LSN:%ld, TxID:%ld; SCN:",
+        databuff_printf(arg.buf_, arg.buf_len_, arg.pos_, "{BlockID: %s; LSN:%" PRId64 ", TxID:%" PRId64 "; SCN:",
                         block_name, lsn.val_, tx_id);
         databuff_printf(arg.buf_, arg.buf_len_, arg.pos_, scn);
       }
@@ -525,7 +526,7 @@ int ObTxRedoLog::format_row_data_(const memtable::ObRowData &row_data, ObAdminMu
     for (int64_t i = 0; OB_SUCC(ret) && i < datum_row.get_column_count(); i++) {
       int64_t pos = 0;
       if (nullptr != arg.writer_ptr_) {
-        sprintf(arg.buf_ + arg.pos_, "%lu", i);
+        sprintf(arg.buf_ + arg.pos_, "%" PRId64, i);
         arg.writer_ptr_->dump_key(arg.buf_ + arg.pos_);
         pos = datum_row.storage_datums_[i].storage_to_string(arg.buf_ + arg.pos_, arg.buf_len_ - arg.pos_);
         arg.writer_ptr_->dump_string(arg.buf_ + arg.pos_);
@@ -712,24 +713,12 @@ void ObTxDataBackup::reset() { start_log_ts_.reset(); }
 
 int ObTxCommitLog::init_tx_data_backup(const share::SCN &start_scn)
 {
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(tx_data_backup_.init(start_scn))) {
-  }
-
-  // TRANS_LOG(INFO, "init tx_data_backup_", K(ret), K(tx_data_backup_));
-  return ret;
+  return tx_data_backup_.init(start_scn);
 }
 
 int ObTxAbortLog::init_tx_data_backup(const share::SCN &start_scn)
 {
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(tx_data_backup_.init(start_scn))) {
-  }
-
-  // TRANS_LOG(INFO, "init tx_data_backup_", K(ret), K(tx_data_backup_));
-  return ret;
+  return tx_data_backup_.init(start_scn);
 }
 
 // ============================== Tx Log Block =============================
@@ -855,18 +844,6 @@ int ObTxLogBlock::seal(const int64_t replay_hint, const ObReplayBarrierType barr
   if (OB_FAIL(serialize_log_block_header_())) {
   } else {
     pos_ = pos_bk;
-  }
-  return ret;
-}
-
-int ObTxLogBlock::set_prev_big_segment_scn(const share::SCN prev_scn)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(big_segment_buf_)) {
-    ret = OB_NOT_INIT;
-    TRANS_LOG(WARN, "invalid big segment buf", K(ret), KPC(this));
-  } else if (OB_FAIL(
-                 big_segment_buf_->set_prev_part_id(prev_scn.get_val_for_inner_table_field()))) {
   }
   return ret;
 }

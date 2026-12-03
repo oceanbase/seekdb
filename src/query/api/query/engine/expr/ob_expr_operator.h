@@ -33,7 +33,7 @@
 #include "common/object/ob_obj_compare.h"
 #include "common/ob_accuracy.h"
 #include "common/mysqlclient/ob_mysql_global.h"
-#include "query/parser/ob_item_type.h"
+#include "query/engine/expr/ob_item_type.h"
 #include "query/engine/expr/ob_expr_res_type.h"
 #include "query/engine/expr/ob_expr.h"
 #include "query/engine/expr/ob_expr_cmp_func.h"
@@ -66,8 +66,6 @@ enum CollectionPredRes {
 };
 class ObFuncInputType
 {
-public:
-  OB_UNIS_VERSION_V(1);
 public:
   ObFuncInputType() :
       calc_meta_(), max_length_(0), flag_(0)
@@ -194,66 +192,6 @@ public:
 
 };
 
-typedef common::ObIArray<common::ObNewRowIterator*> RowIterIArray;
-
-class ObIterExprCtx
-{
-public:
-  ObIterExprCtx(ObExecContext &ctx, common::ObIAllocator &allocator)
-    : iter_expr_ctxs_(allocator),
-      index_scan_iters_(NULL),
-      ctx_(ctx),
-      allocator_(allocator),
-      cur_row_(NULL)
-    {}
-
-  int init(uint64_t expr_size, RowIterIArray *iters)
-  {
-    index_scan_iters_ = iters;
-    return iter_expr_ctxs_.prepare_allocate(expr_size);
-  }
-
-  RowIterIArray *get_index_scan_iters() { return index_scan_iters_; }
-
-  template <typename T>
-  int create_expr_op_ctx(uint64_t expr_id, T *&op_ctx)
-  {
-    int ret = common::OB_SUCCESS;
-    if (expr_id >= iter_expr_ctxs_.count()) {
-      ret = common::OB_INVALID_ARGUMENT;
-      SQL_ENG_LOG(WARN, "invalid expr id", K(expr_id), K(iter_expr_ctxs_.count()));
-    } else {
-      void *ptr = allocator_.alloc(sizeof(T));
-      if (NULL == ptr) {
-        ret = common::OB_ALLOCATE_MEMORY_FAILED;
-        SQL_ENG_LOG(WARN, "allocate memory for expr op ctx failed");
-      } else {
-        op_ctx = new(ptr) T();
-        iter_expr_ctxs_.at(expr_id) = op_ctx;
-      }
-    }
-    return ret;
-  }
-  template <typename T>
-  T *get_expr_op_ctx(uint64_t expr_id)
-  {
-    T *ret = NULL;
-    if (expr_id < iter_expr_ctxs_.count()) {
-      ret = static_cast<T*>(iter_expr_ctxs_.at(expr_id));
-    }
-    return ret;
-  }
-  ObExecContext &get_exec_context() { return ctx_; }
-  void set_cur_row(common::ObNewRow *cur_row) { cur_row_ = cur_row; }
-  common::ObNewRow *get_cur_row() const { return cur_row_; }
-private:
-  common::ObFixedArray<ObExprOperatorCtx*, common::ObIAllocator> iter_expr_ctxs_;
-  RowIterIArray *index_scan_iters_;
-  ObExecContext &ctx_;
-  common::ObIAllocator &allocator_;
-  common::ObNewRow *cur_row_;
-};
-
 class ObFastExprOperator
 {
 public:
@@ -268,28 +206,6 @@ protected:
   ObExprOperatorType op_type_;
 };
 
-class ObIterExprOperator
-{
-  OB_UNIS_VERSION_V(1);
-public:
-  ObIterExprOperator()
-    : expr_id_(common::OB_INVALID_ID),
-      expr_type_(T_INVALID) {}
-  virtual ~ObIterExprOperator() {}
-
-  virtual int get_next_row(ObIterExprCtx &expr_ctx, const common::ObNewRow *&result) const = 0;
-  inline uint64_t get_expr_id() const { return expr_id_; }
-  inline void set_expr_id(uint64_t expr_id) { expr_id_ = expr_id; }
-  inline void set_expr_type(ObExprOperatorType expr_type) { expr_type_ = expr_type; }
-  inline ObExprOperatorType get_expr_type() const { return expr_type_; }
-
-  TO_STRING_KV(K_(expr_id),
-               K_(expr_type));
-protected:
-  uint64_t expr_id_;
-  ObExprOperatorType expr_type_;
-};
-
 #define DECLARE_SET_LOCAL_SESSION_VARS \
   virtual int set_local_session_vars(ObRawExpr *raw_expr, \
                                     const ObBasicSessionInfo *session, \
@@ -302,7 +218,6 @@ protected:
 
 class ObExprOperator : public common::ObDLinkBase<ObExprOperator>
 {
-  OB_UNIS_VERSION_V(1);
 public:
   friend class ObRawExpr;
   struct DatumCastExtraInfo : public ObIExprExtraInfo
@@ -618,7 +533,6 @@ public:
       ObExprTypeCtx &type_ctx
       );
 
-  static int is_same_kind_type_for_case(const ObExprResType &type1, const ObExprResType &type2, bool &match);
   static int aggregate_numeric_accuracy_for_merge(ObExprResType &type,
                                                   const ObExprResType *types,
                                                   int64_t param_num);
@@ -653,6 +567,14 @@ public:
                      const ObExprResType &type2,
                      const ObExprResType &type3,
                      common::ObExprTypeCtx &type_ctx) const;
+  static int calc_integer_result_type_with_enumset_arg(
+      ObExprResType &type, ObExprResType &arg);
+  static void set_not_null_uint64_result_type(ObExprResType &type);
+  static int calc_unsigned_count_result_type(
+      ObExprResType &type, const ObExprResType *types, int64_t param_num);
+  int calc_double_result_type_with_arg_cast(ObExprResType &type, ObExprResType &type1) const;
+  int calc_trig_function_result_type(
+      ObExprResType &type, ObExprResType *types, int64_t type_num, common::ObExprTypeCtx &type_ctx) const;
   int calc_trig_function_result_type1(ObExprResType &type,
                                       ObExprResType &type1,
                                       common::ObExprTypeCtx &type_ctx) const;
@@ -667,6 +589,9 @@ public:
   DECLARE_SET_LOCAL_SESSION_VARS;
   static int add_local_var_to_expr(share::ObSysVarClassType var_type, const ObBasicSessionInfo *session, ObLocalSessionVar &local_vars);
 protected:
+  static int get_subquery_param_types(const ObRawExpr &param, bool is_iter,
+                                     common::ObIArray<ObExprResType> &types);
+
   ObExpr *get_rt_expr(const ObRawExpr &raw_expr) const;
 
   inline static void calc_result_flag1(ObExprResType &type,
@@ -1087,8 +1012,6 @@ public:
 class ObRelationalExprOperator : public ObExprOperator
 {
 public:
-  virtual int deserialize(const char *buf, const int64_t data_len, int64_t &pos);
-public:
   ObRelationalExprOperator(common::ObIAllocator &alloc,
                            ObExprOperatorType type,
                            const char *name,
@@ -1227,10 +1150,9 @@ public:
                    const common::ObObjType type2);
    common::obj_cmp_func get_cmp_fun() const { return cmp_op_func2_; }
 
-   // pure virtual but implemented, derived classes can use this implement.
-   virtual int cg_expr(ObExprCGCtx &op_cg_ctx,
-                       const ObRawExpr &raw_expr,
-                       ObExpr &rt_expr) const override = 0;
+  int cg_expr(ObExprCGCtx &op_cg_ctx,
+              const ObRawExpr &raw_expr,
+              ObExpr &rt_expr) const override;
 
    static int cg_row_cmp_expr(const int row_dim, common::ObIAllocator &allocator,
                               const ObRawExpr &raw_expr,
@@ -1281,7 +1203,6 @@ public:
                       const common::ObObj &obj2, ObExecContext &exec_ctx,
                       const common::ObCmpOp cmp_op);
 
-  static int eval_pl_udt_compare(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum);
 
   // get_const_cast_mode returns cast_mode for const/calculated params when compares with decimal type column
   // col is defined as number(10, 3)
@@ -1442,7 +1363,6 @@ protected:
 
 class ObSubQueryRelationalExpr : public ObExprOperator
 {
-  OB_UNIS_VERSION(1);
 public:
 
   // extra info stored in ObExpr::extra_
@@ -1545,9 +1465,6 @@ protected:
                       const ObRawExpr &raw_expr,
                       ObExpr &rt_expr) const override = 0;
 
-   int get_param_types(const ObRawExpr &param,
-                       const bool is_iter,
-                       common::ObIArray<sql::ObExprResType> &types) const;
 
   static int setup_row(
       ObExpr **expr, ObEvalCtx &ctx, const bool is_iter, const int64_t cmp_func_cnt,
@@ -1966,12 +1883,6 @@ public:
   {
   }
   virtual int assign(const ObExprOperator &other);
-public:
-  //serialize and deserialize
-  virtual int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
-  virtual int deserialize(const char *buf, const int64_t data_len, int64_t &pos);
-  virtual int64_t get_serialize_size() const;
-public:
   OB_INLINE void set_need_cast(bool need_cast) {need_cast_ = need_cast;}
 protected:
   /*

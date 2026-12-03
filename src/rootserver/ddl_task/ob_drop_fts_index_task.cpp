@@ -18,7 +18,7 @@
 
 #include "rootserver/ddl_task/ob_drop_fts_index_task.h"
 #include "share/rc/ob_server_runtime.h"
-#include "rootserver/ob_local_ddl_serial_call.h"
+#include "share/ob_local_ddl_serial_call.h"
 #include "sql/engine/cmd/ob_ddl_executor_util.h"
 #include "storage/ddl/ob_ddl_lock.h"
 
@@ -143,11 +143,8 @@ int ObDropFTSIndexTask::process()
         }
         break;
       case ObDDLTaskStatus::SUCCESS:
-        if (OB_FAIL(succ())) {
-        }
-        break;
       case ObDDLTaskStatus::FAIL:
-        if (OB_FAIL(fail())) {
+        if (OB_FAIL(cleanup())) {
         }
         break;
       default:
@@ -264,22 +261,7 @@ int64_t ObDropFTSIndexTask::get_serialize_param_size() const
 
 int ObDropFTSIndexTask::update_task_message(common::ObISQLClient &proxy)
 {
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  int64_t pos = 0;
-  ObString msg;
-  common::ObArenaAllocator allocator("ObDropFTSIndex");
-  const int64_t serialize_param_size = get_serialize_param_size();
-
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
-  } else {
-    msg.assign(buf, serialize_param_size);
-    if (OB_FAIL(ObDDLTaskRecordOperator::update_message(proxy, task_id_, msg))) {
-    }
-  }
-  return ret;
+  return persist_task_message("ObDropFTSIndex", &proxy);
 }
 
 int ObDropFTSIndexTask::check_switch_succ()
@@ -515,7 +497,7 @@ int ObDropFTSIndexTask::create_drop_index_task(
     }
     if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout(
             index_schema->get_all_part_num() + data_table_schema->get_all_part_num(), ddl_rpc_timeout_us))) {
-    } else if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_index(arg, res); }))) {
+    } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_index(arg, res); }))) {
     } else {
       task_id = res.task_id_;
     }
@@ -527,22 +509,6 @@ int ObDropFTSIndexTask::create_drop_index_task(
 
   DEBUG_SYNC(AFTER_DROP_FTS_SUBMIT_SUBTASK);
 
-  return ret;
-}
-
-int ObDropFTSIndexTask::succ()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(cleanup())) {
-  }
-  return ret;
-}
-
-int ObDropFTSIndexTask::fail()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(cleanup())) {
-  }
   return ret;
 }
 
@@ -582,9 +548,8 @@ int ObDropFTSIndexTask::cleanup_impl()
       }
     }
   }
-  if (FAILEDx(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_, task_id_))) {
-  } else {
-    need_retry_ = false;      // clean succ, stop the task
+  if (OB_SUCC(ret)) {
+    ret = delete_task_record_and_stop_retry();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;

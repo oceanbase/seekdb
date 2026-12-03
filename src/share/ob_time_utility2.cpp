@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX LIB_TIME
 #include "share/ob_time_utility2.h"
+#include <inttypes.h>
 
 #define IS_MINUS(str, is_minus) \
   if (OB_SUCC(ret)) \
@@ -138,17 +139,6 @@ int ObTimeUtility2::usec_format_to_str(int64_t usec, const ObString &format, cha
   return ret;
 }
 
-int ObTimeUtility2::usec_to_str(int64_t usec, char *buf, int64_t buf_len, int64_t &pos)
-{
-  const char *format = NULL;
-  if (usec % 1000000 != 0) {
-    format = STD_TS_FORMAT_WITH_USEC;
-  } else {
-    format = STD_TS_FORMAT_WITHOUT_USEC;
-  }
-  return usec_format_to_str(usec, ObString(format), buf, buf_len, pos);
-}
-
 int ObTimeUtility2::timestamp_format_to_str(const struct tm &t, int64_t usec, const ObString &format,
                                            char *buf, int64_t buf_len, int64_t &pos)
 {
@@ -201,7 +191,7 @@ int ObTimeUtility2::timestamp_format_to_str(const struct tm &t, int64_t usec, co
             break;
           }
           case 'f': { //Microseconds (000000..999999)
-            ret = databuff_printf(buf, buf_len, pos, "%06ld", usec);
+            ret = databuff_printf(buf, buf_len, pos, "%06" PRId64 "", usec);
             break;
           }
           case 'H': { //Hour (00..23)
@@ -588,27 +578,6 @@ int ObTimeUtility2::str_to_timestamp(const ObString &date, struct tm &t, int64_t
   return ret;
 }
 
-int ObTimeUtility2::str_to_usec(const ObString &date, int64_t &usec)
-{
-  int ret = OB_SUCCESS;
-  struct tm t;
-  int64_t sec = 0;
-  int64_t tmp_usec = 0;
-
-  memset(&t, 0, sizeof(struct tm));
-  t.tm_isdst = -1;
-  if (OB_FAIL(str_to_timestamp(date, t, tmp_usec))) {
-  } else {
-    time_t sec_time_t = 0;
-    if (OB_FAIL(make_second(t, sec_time_t))) {
-    } else {
-      sec = static_cast<int64_t>(sec_time_t);
-      usec = sec * 1000L * 1000L + tmp_usec;
-    }
-  }
-  return ret;
-}
-
 //TODO:: not support Julian day now. @yanhua 
 bool ObTimeUtility2::is_valid_year(int year)
 {
@@ -698,16 +667,6 @@ bool ObTimeUtility2::is_valid_hour(int hour)
   return ret;
 }
 
-bool ObTimeUtility2::is_valid_hour_offset(int hour)
-{
-  bool ret = true;
-  if (hour > 14 || hour < -12) {
-    ret = false;
-    LOG_USER_ERROR(OB_INVALID_DATE_FORMAT, "hour", hour, -12, 14);
-  }
-  return ret;
-}
-
 bool ObTimeUtility2::is_valid_minute(int minute)
 {
   bool ret = true;
@@ -738,15 +697,6 @@ bool ObTimeUtility2::is_valid_usec(int usec)
   return ret;
 }
 
-bool ObTimeUtility2::is_valid_nsec(int nsec)
-{
-  bool ret = true;
-  if (nsec > 999999999 || nsec < 0) {
-    ret = false;
-    LOG_USER_ERROR(OB_INVALID_DATE_FORMAT, "nsec", nsec, 0, 999999999);
-  }
-  return ret;
-}
 bool ObTimeUtility2::is_valid_date(int year, int month, int mday)
 {
   return is_valid_year(year) && is_valid_month(month) && is_valid_mday(year, month, mday);

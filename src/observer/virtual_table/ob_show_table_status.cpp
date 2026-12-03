@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SERVER
 #include "observer/virtual_table/ob_show_table_status.h"
+#include <inttypes.h>
 #include "sql/printer/ob_schema_printer.h"
 #include "share/ob_autoincrement_service.h"
 #include "share/ob_sql_client_decorator.h"
@@ -58,10 +59,10 @@ namespace observer
                     "and b.database_name != '__recyclebin' " \
                     "and b.in_recyclebin = 0 " \
                     "and 0 = sys_privilege_check('table_acc', b.database_name, a.table_name) " \
-                    "where a.table_id = %ld "
+                    "where a.table_id = %" PRId64 " "
 
 ObShowTableStatus::ObShowTableStatus()
-    : ObVirtualTableIterator(),
+    : ShowTableIterator(),
       sql_proxy_(NULL),
       database_id_(OB_INVALID_ID),
       table_schemas_(),
@@ -270,23 +271,9 @@ void ObShowTableStatus::reset()
   ObVirtualTableIterator::reset();
 }
 
-int ObShowTableStatus::inner_get_next_row(common::ObNewRow *&row)
+int ObShowTableStatus::read_next_visible_table()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(inner_get_next_row())) {
-    if (OB_ITER_END != ret) {
-      SERVER_LOG(WARN, "fail to get next row", K(ret), K(cur_row_));
-    }
-  } else {
-    row = &cur_row_;
-  }
-  return ret;
-}
-
-int ObShowTableStatus::inner_get_next_row()
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema *table_schema = NULL;
   ObObj *cells = NULL;
   const int64_t col_count = output_column_ids_.count();
   ObString database_name;
@@ -309,288 +296,236 @@ int ObShowTableStatus::inner_get_next_row()
     } else {
       database_name = db_schema->get_database_name_str();
       TableStatistics tstat;
-      bool is_allow = false;
       AutoincKey key;
-      ObSessionPrivInfo priv_info;
-      do {
-        is_allow = true;
-        if (OB_UNLIKELY(table_schema_idx_ < 0)) {
-          ret = OB_ERR_UNEXPECTED;
-          SERVER_LOG(WARN, "invalid table_schema_idx_", K(ret), K(table_schema_idx_));
-        } else if (table_schema_idx_ >= table_schemas_.count()) {
-          ret = OB_ITER_END;
-          table_schema_idx_ = 0;
-        } else {
-          if (OB_ISNULL(table_schema = table_schemas_.at(table_schema_idx_))) {
-            ret = OB_ERR_UNEXPECTED;
-            SERVER_LOG(WARN, "table schema is NULL", K(ret), K(table_schema_idx_), K(database_id_));
-          } else {
-            uint64_t cell_idx = 0;
-            int stat_ret = OB_SUCCESS;
-            tstat.reset();
-            if (tables_statistics_.created()) {
-              stat_ret = tables_statistics_.get_refactored(table_schema->get_table_id(), tstat);
-              if (OB_UNLIKELY(OB_SUCCESS != stat_ret && OB_HASH_NOT_EXIST != stat_ret)) {
-                ret = stat_ret;
-                SERVER_LOG(WARN, "fail to get table stat", K(stat_ret), K(ret), K(table_schema->get_table_id()));
-              }
-            }
-            for (int64_t j = 0; OB_SUCC(ret) && j < col_count; ++j) {
-              uint64_t col_id = output_column_ids_.at(j);
-              switch(col_id) {
-                case DATABASE_ID: {
-                  cells[cell_idx].set_int(database_id_);
-                  break;
-                }
-                case TABLE_NAME: {
-                  cells[cell_idx].set_varchar(table_schema->get_table_name_str());
-                  cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                  break;
-                }
-                case TABLE_TYPE: {
-                  if (is_mysql_database_id(table_schema->get_database_id())) {
-                    cells[cell_idx].set_varchar(table_schema->is_user_view() ?
-                    ObString::make_string("VIEW") : ObString::make_string("BASE TABLE"));
-                  } else {
-                    cells[cell_idx].set_varchar(ObString::make_string(ob_mysql_table_type_str(table_schema->get_table_type())));
-                  }
-                  cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                  break;
-                }
-                case ENGINE: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    // ENGINE is accepted only as MySQL-compatible syntax. Keep
-                    // SHOW TABLE STATUS consistent with the historical server
-                    // behavior instead of exposing a per-table engine value.
-                    cells[cell_idx].set_varchar(ObString::make_string("oceanbase"));
-                    cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                  }
-                  break;
-                }
-                case TABLE_VERSION: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (OB_SUCCESS == stat_ret) {
-                      cells[cell_idx].set_uint64(tstat.data_version_);
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case ROW_FORMAT: {//use compress function instead
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (ObStoreFormat::is_store_format_valid(table_schema->get_store_format())) {
-                      cells[cell_idx].set_varchar(ObString::make_string(ObStoreFormat::get_store_format_name(table_schema->get_store_format())));
-                      cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case ROWS: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (OB_SUCCESS == stat_ret) {
-                      cells[cell_idx].set_int(tstat.row_count_);
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case AVG_ROW_LENGTH: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (OB_SUCCESS == stat_ret) {
-                      if (0 == tstat.row_count_) {
-                        cells[cell_idx].set_int(0);
-                      } else {
-                        cells[cell_idx].set_int(tstat.data_size_ / tstat.row_count_);
-                      }
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case DATA_LENGTH: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (OB_SUCCESS == stat_ret) {
-                      cells[cell_idx].set_int(tstat.data_size_);
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case MAX_DATA_LENGTH: {//TODO
-                  cells[cell_idx].set_null();
-                  break;
-                }
-                case INDEX_LENGTH: {//TODO
-                  cells[cell_idx].set_null();
-                  break;
-                }
-                case DATA_FREE: {//TODO
-                  cells[cell_idx].set_null();
-                  break;
-                }
-                case AUTO_INCREMENT: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    uint64_t auto_increment = 0;
-                    int err = OB_SUCCESS;
-                    key.reset();
-
-
-                    key.table_id_  = table_schema->get_table_id();
-                    key.column_id_ = table_schema->get_autoinc_column_id();
-                    err = seq_values_.get_refactored(key, auto_increment);
-                    if (OB_UNLIKELY(OB_SUCCESS != err && OB_HASH_NOT_EXIST != err)) {
-                      ret = OB_ERR_UNEXPECTED;
-                      SERVER_LOG(WARN, "failed to get seq value", K(ret));
-                    } else {
-                      if (OB_HASH_NOT_EXIST == err) {
-                        cells[cell_idx].set_null();
-                      } else {
-                        cells[cell_idx].set_uint64(auto_increment);
-                      }
-                    }
-                  }
-                  break;
-                }
-                case CREATE_TIME: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (OB_SUCCESS == stat_ret) {
-                      cells[cell_idx].set_timestamp(tstat.create_time_);
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case UPDATE_TIME: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (OB_SUCCESS == stat_ret) {
-                      cells[cell_idx].set_timestamp(tstat.update_time_);
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case CHECK_TIME: {
-                  cells[cell_idx].set_null();
-                  break;
-                }
-                case COLLATION: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (CS_TYPE_INVALID != table_schema->get_collation_type()) {
-                      cells[cell_idx].set_varchar(ObString::make_string(ObCharset::collation_name(table_schema->get_collation_type())));
-                      cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case CHECKSUM: {
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (OB_SUCCESS == stat_ret) {
-                      cells[cell_idx].set_int(tstat.data_checksum_);
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case CREATE_OPTIONS: {
-                  int64_t pos = 0;
-                  memset(option_buf_, 0, MAX_TABLE_STATUS_CREATE_OPTION_LENGTH);
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_null();
-                  } else {
-                    if (OB_FAIL(schema_printer.print_table_definition_table_options(*table_schema,
-                                                                                    option_buf_,
-                                                                                    MAX_TABLE_STATUS_CREATE_OPTION_LENGTH,
-                                                                                    pos,
-                                                                                    true))) {
-                    } else if (strlen(option_buf_) > 0) {
-                      cells[cell_idx].set_varchar(ObString::make_string(option_buf_));
-                      cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                    } else {
-                      cells[cell_idx].set_null();
-                    }
-                  }
-                  break;
-                }
-                case COMMENT: {
-                  //For the comment column, MySQL displays normally for both system view and base table; while user view only displays VIEW
-                  if (table_schema->is_user_view()) {
-                    cells[cell_idx].set_varchar(ObString::make_string("VIEW"));
-                    cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                  } else {
-                    if (table_schema->get_comment_str().length() > 0) {
-                      cells[cell_idx].set_varchar(table_schema->get_comment_str());
-                      cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                    } else {
-                      cells[cell_idx].set_varchar(ObString::make_string(""));
-                      cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-                    }
-                  }
-                  break;
-                }
-                default: {
-                  ret = OB_ERR_UNEXPECTED;
-                  SERVER_LOG(WARN, "invalid column id", K(ret), K(cell_idx),
-                             K(j), K(output_column_ids_), K(col_id));
-                  break;
-                }
-              }
-              if (OB_SUCC(ret)) {
-                cell_idx++;
-              }
-            }
-            if (OB_SUCC(ret)) {
-              // skip table that is neither normal table, system table nor view table
-              if (!table_schema->is_user_table()
-                  && !table_schema->is_sys_table()
-                  && !table_schema->is_view_table()
-                  && !is_information_schema_database_id(table_schema->get_database_id())
-                  && !is_mysql_database_id(table_schema->get_database_id())) {
-                is_allow = false;
-              } else {
-                priv_info.reset();
-                if (OB_FAIL(session_->get_session_priv_info(priv_info))) {
-                } else if (OB_FAIL(schema_guard_->check_table_show(priv_info, session_->get_enable_role_array(), database_name,
-                                                            table_schema->get_table_name_str(), is_allow))) {
-                }
-              }
-            }
+      ret = next_visible_table(table_schemas_, table_schema_idx_, database_id_, database_name, false,
+          [&](const ObTableSchema &table) {
+        int ret = OB_SUCCESS;
+        int stat_ret = OB_SUCCESS;
+        tstat.reset();
+        if (tables_statistics_.created()) {
+          stat_ret = tables_statistics_.get_refactored(table.get_table_id(), tstat);
+          if (OB_UNLIKELY(OB_SUCCESS != stat_ret && OB_HASH_NOT_EXIST != stat_ret)) {
+            ret = stat_ret;
+            SERVER_LOG(WARN, "fail to get table stat", K(stat_ret), K(ret), "table_schema->get_table_id()", table.get_table_id());
           }
-          table_schema_idx_++;
         }
-      } while(!is_allow && OB_SUCCESS == ret);
+        if (OB_SUCC(ret)) {
+          ret = fill_show_table_columns(cells, col_count, database_id_, table,
+              [&](uint64_t col_id, ObObj &cell, int64_t index) {
+            int ret = OB_SUCCESS;
+            switch (col_id) {
+              case ENGINE: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  // ENGINE is accepted only as MySQL-compatible syntax. Keep
+                  // SHOW TABLE STATUS consistent with the historical server
+                  // behavior instead of exposing a per-table engine value.
+                  cell.set_varchar(ObString::make_string("oceanbase"));
+                  cell.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+                }
+                break;
+              }
+              case TABLE_VERSION: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (OB_SUCCESS == stat_ret) {
+                    cell.set_uint64(0);
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case ROW_FORMAT: {//use compress function instead
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (ObStoreFormat::is_store_format_valid(table.get_store_format())) {
+                    cell.set_varchar(ObString::make_string(ObStoreFormat::get_store_format_name(table.get_store_format())));
+                    cell.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case ROWS: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (OB_SUCCESS == stat_ret) {
+                    cell.set_int(tstat.row_count_);
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case AVG_ROW_LENGTH: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (OB_SUCCESS == stat_ret) {
+                    if (0 == tstat.row_count_) {
+                      cell.set_int(0);
+                    } else {
+                      cell.set_int(tstat.data_size_ / tstat.row_count_);
+                    }
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case DATA_LENGTH: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (OB_SUCCESS == stat_ret) {
+                    cell.set_int(tstat.data_size_);
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case MAX_DATA_LENGTH: {//TODO
+                cell.set_null();
+                break;
+              }
+              case INDEX_LENGTH: {//TODO
+                cell.set_null();
+                break;
+              }
+              case DATA_FREE: {//TODO
+                cell.set_null();
+                break;
+              }
+              case AUTO_INCREMENT: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  uint64_t auto_increment = 0;
+                  int err = OB_SUCCESS;
+                  key.reset();
+
+
+                  key.table_id_  = table.get_table_id();
+                  key.column_id_ = table.get_autoinc_column_id();
+                  err = seq_values_.get_refactored(key, auto_increment);
+                  if (OB_UNLIKELY(OB_SUCCESS != err && OB_HASH_NOT_EXIST != err)) {
+                    ret = OB_ERR_UNEXPECTED;
+                    SERVER_LOG(WARN, "failed to get seq value", K(ret));
+                  } else {
+                    if (OB_HASH_NOT_EXIST == err) {
+                      cell.set_null();
+                    } else {
+                      cell.set_uint64(auto_increment);
+                    }
+                  }
+                }
+                break;
+              }
+              case CREATE_TIME: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (OB_SUCCESS == stat_ret) {
+                    cell.set_timestamp(tstat.create_time_);
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case UPDATE_TIME: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (OB_SUCCESS == stat_ret) {
+                    cell.set_timestamp(tstat.update_time_);
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case CHECK_TIME: {
+                cell.set_null();
+                break;
+              }
+              case COLLATION: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (CS_TYPE_INVALID != table.get_collation_type()) {
+                    cell.set_varchar(ObString::make_string(ObCharset::collation_name(table.get_collation_type())));
+                    cell.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case CHECKSUM: {
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (OB_SUCCESS == stat_ret) {
+                    cell.set_int(0);
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case CREATE_OPTIONS: {
+                int64_t pos = 0;
+                memset(option_buf_, 0, MAX_TABLE_STATUS_CREATE_OPTION_LENGTH);
+                if (table.is_user_view()) {
+                  cell.set_null();
+                } else {
+                  if (OB_FAIL(schema_printer.print_table_definition_table_options(table,
+                                                                                  option_buf_,
+                                                                                  MAX_TABLE_STATUS_CREATE_OPTION_LENGTH,
+                                                                                  pos,
+                                                                                  true))) {
+                  } else if (strlen(option_buf_) > 0) {
+                    cell.set_varchar(ObString::make_string(option_buf_));
+                    cell.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+                  } else {
+                    cell.set_null();
+                  }
+                }
+                break;
+              }
+              case COMMENT: {
+                //For the comment column, MySQL displays normally for both system view and base table; while user view only displays VIEW
+                if (table.is_user_view()) {
+                  cell.set_varchar(ObString::make_string("VIEW"));
+                  cell.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+                } else {
+                  if (table.get_comment_str().length() > 0) {
+                    cell.set_varchar(table.get_comment_str());
+                    cell.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+                  } else {
+                    cell.set_varchar(ObString::make_string(""));
+                    cell.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
+                  }
+                }
+                break;
+              }
+              default:
+                ret = invalid_show_table_column(col_id, index);
+                break;
+            }
+            return ret;
+          });
+        }
+        return ret;
+      });
     }
   }
   return ret;

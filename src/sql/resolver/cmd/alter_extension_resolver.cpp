@@ -1,16 +1,16 @@
 /* Copyright (c) 2026 OceanBase. Licensed under the Apache License, Version 2.0. */
 #include "sql/resolver/cmd/alter_extension_resolver.h"
 #include "sql/resolver/cmd/alter_extension_stmt.h"
+#include "sql/syntax.h"
 #include "sql/session/ob_sql_session_info.h"
 namespace oceanbase { namespace sql {
 using namespace common;
-int AlterExtensionResolver::resolve(const ParseNode &tree)
+int AlterExtensionResolver::resolve(const peg::Node &tree)
 {
   int ret = OB_SUCCESS;
   stmt_ = nullptr;
-  if (tree.type_ != T_ALTER_EXTENSION || tree.num_child_ != 2 || tree.children_ == nullptr ||
-      tree.children_[0] == nullptr || tree.children_[0]->str_len_ <= 0 || tree.children_[0]->str_value_ == nullptr ||
-      (tree.children_[1] != nullptr && (tree.children_[1]->str_len_ <= 0 || tree.children_[1]->str_value_ == nullptr))) {
+  if (tree.kind() != peg::NodeKind::AlterExtension || peg::plugin_object_name(tree).empty() ||
+      (peg::plugin_argument(tree).kind() != peg::NodeKind::Missing && peg::plugin_argument(tree).text().empty())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (params_.allocator_ == nullptr || params_.session_info_ == nullptr) {
     ret = OB_NOT_INIT;
@@ -30,9 +30,9 @@ int AlterExtensionResolver::resolve(const ParseNode &tree)
     ObString name, version, database;
     if (statement == nullptr) ret = OB_ALLOCATE_MEMORY_FAILED;
     else if (OB_FAIL(ob_write_string(*params_.allocator_,
-        ObString(tree.children_[0]->str_len_, tree.children_[0]->str_value_), name))) {}
-    else if (tree.children_[1] != nullptr && OB_FAIL(ob_write_string(*params_.allocator_,
-        ObString(tree.children_[1]->str_len_, tree.children_[1]->str_value_), version))) {}
+        syntax_text(peg::plugin_object_name(tree)), name))) {}
+    else if (peg::plugin_argument(tree).kind() != peg::NodeKind::Missing && OB_FAIL(ob_write_string(*params_.allocator_,
+        syntax_text(peg::plugin_argument(tree).text()), version))) {}
     else if (OB_FAIL(ob_write_string(*params_.allocator_, params_.session_info_->get_database_name(), database))) {}
     else {
       statement->set_name(name);

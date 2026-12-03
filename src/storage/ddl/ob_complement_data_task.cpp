@@ -1,4 +1,5 @@
 #include "lib/stat/ob_diagnostic_info_guard.h"
+#include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 /*
  * Copyright (c) 2025 OceanBase.
@@ -19,10 +20,10 @@
 #define USING_LOG_PREFIX STORAGE
 #include "ob_complement_data_task.h"
 #include "data_plane/ddl/ob_ddl_coordinator.h"
+#include "storage/ddl/ob_ddl_storage_util.h"
 #include "logservice/ob_log_service.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "storage/access/ob_multiple_scan_merge.h"
 #include "storage/ddl/ob_ddl_merge_task.h"
@@ -52,8 +53,8 @@ void add_ddl_event(const ObComplementDataParam *param, const ObString &stmt)
   if (OB_NOT_NULL(param)) {
     char table_id_buffer[256];
     char tablet_id_buffer[256];
-    snprintf(table_id_buffer, sizeof(table_id_buffer), "source_table_id:%ld, dest_table_id:%ld", param->orig_table_id_, param->dest_table_id_);
-    snprintf(tablet_id_buffer, sizeof(tablet_id_buffer), "source_id:%lu, dest_id:%lu", param->orig_tablet_id_.id(), param->dest_tablet_id_.id());
+    snprintf(table_id_buffer, sizeof(table_id_buffer), "source_table_id:%" PRIu64 ", dest_table_id:%" PRIu64, param->orig_table_id_, param->dest_table_id_);
+    snprintf(tablet_id_buffer, sizeof(tablet_id_buffer), "source_id:%" PRId64 ", dest_id:%" PRId64, param->orig_tablet_id_.id(), param->dest_tablet_id_.id());
 
     SERVER_EVENT_ADD("ddl", stmt.ptr(),
       "ret", ret,
@@ -525,9 +526,7 @@ int ObComplementDataDag::create_first_task()
 
 bool ObComplementDataDag::ignore_warning()
 {
-  return OB_EAGAIN == dag_ret_
-    || OB_NEED_RETRY == dag_ret_
-    || OB_TASK_EXPIRED == dag_ret_;
+  return ObDDLStorageUtil::ignore_task_warning(dag_ret_);
 }
 
 int ObComplementDataDag::prepare_context()
@@ -597,12 +596,6 @@ int ObComplementDataDag::report_local_build_status()
   } else if (OB_UNLIKELY(!param_.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_DDL_REPORT_LOCAL_BUILD_STATUS_FAIL) OB_SUCCESS;
-      LOG_INFO("report local build status errsim", K(ret));
-    }
-#endif
     obcall::ObDDLLocalBuildResponse arg;
     arg.tablet_id_ = param_.orig_tablet_id_;
     arg.source_table_id_ = param_.orig_table_id_;
@@ -651,7 +644,7 @@ int ObComplementDataDag::fill_dag_key(char *buf, const int64_t buf_len) const
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!param_.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(databuff_printf(buf, buf_len, "source_tablet_id=%ld dest_tablet_id=%ld",
+  } else if (OB_FAIL(databuff_printf(buf, buf_len, "source_tablet_id=%" PRId64 " dest_tablet_id=%" PRId64 "",
                               param_.orig_tablet_id_.id(), param_.dest_tablet_id_.id()))) {
   }
   return ret;
@@ -668,17 +661,7 @@ ObComplementPrepareTask::~ObComplementPrepareTask()
 
 int ObComplementPrepareTask::init(ObComplementDataParam &param, ObComplementDataContext &context)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_UNLIKELY(!param.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = &param;
-    context_ = &context;
-    is_inited_ = true;
-  }
-  return ret;
+  return ObDDLStorageUtil::init_task_context(param, context, is_inited_, param_, context_);
 }
 
 int ObComplementPrepareTask::process()
@@ -733,16 +716,6 @@ int ObComplementWriteMacroOperator::execute(
     result_state = ObPipelineOperator::NEED_MORE_INPUT;
   }
   return ret;
-}
-
-int ObComplementWriteMacroOperator::try_execute_finish(const ObChunk &input_chunk,
-                                                       ResultState &result_state,
-                                                       ObChunk &output_chunk)
-{
-  UNUSED(input_chunk);
-  UNUSED(result_state);
-  UNUSED(output_chunk);
-  return OB_SUCCESS;
 }
 
 int ObComplementRowIterator::init(ObScan *scan)
@@ -1072,7 +1045,6 @@ int ObComplementWriteTask::do_local_scan()
     scan_ = scan;
 
     if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
-    } else if (OB_FAIL(DDL_SIM(param_->task_id_, COMPLEMENT_DATA_TASK_LOCAL_SCAN_FAILED))) {
     } else if (OB_FAIL(ls->get_tablet_svr()->get_read_tables(param_->orig_tablet_id_,
         ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,
         param_->snapshot_version_, param_->snapshot_version_, iterator, allow_not_ready))) {
@@ -1132,17 +1104,7 @@ ObComplementMergeTask::~ObComplementMergeTask()
 
 int ObComplementMergeTask::init(ObComplementDataParam &param, ObComplementDataContext &context)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-  } else if (!param.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    param_ = &param;
-    context_ = &context;
-    is_inited_ = true;
-  }
-  return ret;
+  return ObDDLStorageUtil::init_task_context(param, context, is_inited_, param_, context_);
 }
 
 /* dest major sstable checksum have been report, 

@@ -16,7 +16,9 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
+#include "lib/file/path_operations.h"
 #include <cmath>
+#include <inttypes.h>
 #include <memory>
 
 #include "ob_select_into_op.h"
@@ -24,6 +26,7 @@
 #include "lib/charset/ob_charset_string_helper.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
 #include "sql/engine/expr/ob_expr_json_func_helper.h"
+#include "sql/engine/expr/ob_expr_to_outfile_row.h"
 #include "common/udt/ob_collection_type.h"
 #include "share/config/ob_server_config.h"
 #include "share/ob_lob_access_utils.h"
@@ -336,6 +339,8 @@ int ObSelectIntoOp::get_row_str(const int64_t buf_len,
                                 int64_t &pos)
 {
   int ret = OB_SUCCESS;
+  ObObjPrintParams dump_params;
+  dump_params.use_memcpy_ = true;
   const ObObj &field_str = field_str_;
   char closed_cht = char_enclose_;
   const ObIArray<ObExpr*> &select_exprs = MY_SPEC.select_exprs_;
@@ -356,7 +361,7 @@ int ObSelectIntoOp::get_row_str(const int64_t buf_len,
       ObDatum *datum = NULL;
       if (OB_FAIL(expr->eval(eval_ctx_, datum))) {
       } else if (OB_FAIL(datum->to_obj(cell, expr->obj_meta_))) {
-      } else if (OB_FAIL(cell.print_plain_str_literal(buf, buf_len, pos))) {
+      } else if (OB_FAIL(cell.print_plain_str_literal(buf, buf_len, pos, dump_params))) {
       } else if (0 != closed_cht && (!is_optional_ || ob_is_string_type(expr->datum_meta_.type_))) {
         if (OB_FAIL(databuff_printf(buf, buf_len, pos, "%c", closed_cht))) {
         }
@@ -391,7 +396,7 @@ int ObSelectIntoOp::calc_first_file_path(ObString &path)
       OZ(file_name_with_suffix.append_fmt("%.*s", input_file_name.length(), input_file_name.ptr()));
     }
     if (MY_SPEC.parallel_ > 1) {
-      OZ(file_name_with_suffix.append_fmt("_%ld_%ld_%d", input->sqc_id_, input->task_id_, 0));
+      OZ(file_name_with_suffix.append_fmt("_%" PRId64 "_%" PRId64 "_%d", input->sqc_id_, input->task_id_, 0));
     } else {
       OZ(file_name_with_suffix.append_fmt("_%d", 0));
     }
@@ -422,7 +427,7 @@ int ObSelectIntoOp::calc_next_file_path(ObExternalFileWriter &data_writer)
   } else {
     file_path = data_writer.url_.split_on(data_writer.url_.reverse_find('_'));
     if (OB_FAIL(url_with_suffix.assign(file_path))) {
-    } else if (OB_FAIL(url_with_suffix.append_fmt("_%ld", data_writer.split_file_id_))) {
+    } else if (OB_FAIL(url_with_suffix.append_fmt("_%" PRId64 "", data_writer.split_file_id_))) {
     }
     ObString file_extension;
     OZ(external_properties_.get_format_file_extension(format_type_, file_extension));
@@ -490,9 +495,13 @@ int ObSelectIntoOp::check_csv_file_size(ObCsvFileWriter &data_writer)
       }
     }
     if (has_compress_ && has_split) {
-      data_writer.get_compress_stream_writer()->reuse();
+      if (OB_FAIL(data_writer.get_compress_stream_writer()->reuse())) {
+        LOG_WARN("failed to reset outfile compression", K(ret));
+      }
     }
-    data_writer.update_last_line_pos();
+    if (OB_SUCC(ret)) {
+      data_writer.update_last_line_pos();
+    }
   }
   return ret;
 }
@@ -1059,7 +1068,7 @@ int ObSelectIntoOp::into_dumpfile(ObExternalFileWriter *data_writer)
     }
   }
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(data_writer->file_appender_.append(buf, pos, false))) {
+    if (OB_FAIL(data_writer->file_appender_.append(buf, pos))) {
     } else {
       //do nothing
     }
@@ -1099,19 +1108,6 @@ int ObSelectIntoOp::into_varlist()
   return ret;
 }
 
-int ObSelectIntoOp::extract_fisrt_wchar_from_varhcar(const ObObj &obj, int32_t &wchar)
-{
-  int ret = OB_SUCCESS;
-  int32_t length = 0;
-  if (obj.is_varying_len_char_type()) {
-    ObString str = obj.get_varchar();
-    if (str.length() > 0) {
-      ret = ObCharset::mb_wc(obj.get_collation_type(), str.ptr(), str.length(), length, wchar);
-    }
-  }
-  return ret;
-}
-
 int ObSelectIntoOp::print_wchar_to_buf(char *buf,
                                        const int64_t buf_len,
                                        int64_t &pos,
@@ -1142,8 +1138,8 @@ int ObSelectIntoOp::prepare_escape_printer()
   int32_t wchar_line = 0;
   int32_t wchar_zero = '\0';
   int32_t wchar_replace = 0;
-  OZ(extract_fisrt_wchar_from_varhcar(field_str_, wchar_field));
-  OZ(extract_fisrt_wchar_from_varhcar(line_str_, wchar_line));
+  OZ(ObExprToOutfileRow::extract_first_wchar_from_varchar(field_str_, wchar_field));
+  OZ(ObExprToOutfileRow::extract_first_wchar_from_varchar(line_str_, wchar_line));
   OZ(ObCharset::get_replace_character(cs_type_, wchar_replace));
   // wc->mb
   if (OB_ISNULL(buf = static_cast<char*>(ctx_.get_allocator().alloc(buf_len)))) {
@@ -1202,23 +1198,19 @@ int ObSelectIntoOp::check_secure_file_path(ObString file_name)
 {
   int ret = OB_SUCCESS;
   ObString file_path = file_name.split_on(file_name.reverse_find('/'));
-  char full_path_buf[PATH_MAX+1];
-  char *actual_path = nullptr;
+  char full_path_buf[common::MAX_PATH_SIZE] = {0};
   ObSqlString sql_str;
   ObString secure_file_priv;
   
   if (OB_FAIL(sql_str.append(file_path.empty() ? "." : file_path))) {
-#ifdef _WIN32
-  } else if (OB_ISNULL(actual_path = _fullpath(full_path_buf, sql_str.ptr(), PATH_MAX))) {
-#else
-  } else if (OB_ISNULL(actual_path = realpath(sql_str.ptr(), full_path_buf))) {
-#endif
+  } else if (OB_SUCCESS != path_operations::resolve_path(sql_str.ptr(), full_path_buf,
+                                                         sizeof(full_path_buf))) {
     ret = OB_FILE_NOT_EXIST;
   } else if (OB_FAIL(ObSchemaUtils::get_runtime_varchar_variable(*GCTX.schema_service_,
                                                                 SYS_VAR_SECURE_FILE_PRIV,
                                                                 ctx_.get_allocator(),
                                                                 secure_file_priv))) {
-  } else if (OB_FAIL(ObResolverUtils::check_secure_path(secure_file_priv, actual_path))) {
+  } else if (OB_FAIL(ObResolverUtils::check_secure_path(secure_file_priv, full_path_buf))) {
     if (OB_ERR_NO_PRIVILEGE == ret) {
       ret = OB_ERR_NO_PRIV_DIRECT_PATH_ACCESS;
       LOG_ERROR("failed to check secure path", K(ret), K(secure_file_priv));

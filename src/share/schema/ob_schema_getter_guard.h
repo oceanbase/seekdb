@@ -167,14 +167,9 @@ public:
 
 	int get_schema_version(int64_t &schema_version) const;
 
-  /*
-   * with_global_index: if index_tid_array contains global index.
-   * with_domain_index: if index_tid_array contains domain index.
-   */
-	int get_can_read_index_array(
+  int get_can_read_index_array(
       const uint64_t table_id,
-      uint64_t *index_tid_array,
-      int64_t &size,
+      common::ObIArray<uint64_t> &index_ids,
       bool with_global_index = true,
       bool with_domain_index = true,
       bool with_spatial_index = true,
@@ -200,7 +195,6 @@ public:
 	int get_user_schemas_in_runtime(common::ObIArray<const ObUserInfo *> &user_schemas);
 	int get_database_schemas_in_runtime(common::ObIArray<const  ObDatabaseSchema *> &database_schemas);
 	int get_table_schemas_in_runtime(common::ObIArray<const ObTableSchema *> &table_schemas);
-  int get_view_schemas_in_runtime(common::ObIArray<const ObTableSchema *> &table_schemas);
 	int get_outline_infos_in_runtime(common::ObIArray<const ObOutlineInfo *> &outline_infos);
 	int get_routine_infos_in_runtime(common::ObIArray<const ObRoutineInfo *> &routine_infos);
 	int get_trigger_infos_in_runtime(common::ObIArray<const ObTriggerInfo *> &triger_infos);

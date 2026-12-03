@@ -45,12 +45,12 @@ public:
   /// Server module init: called after construction to initialize internal state.
   static int server_module_init(
       ObChangeStreamMgr *&mgr,
-      palf::PalfEnv &palf_env,
+      wal::Env &wal_env,
       schema::ObSchemaPublishSignal &schema_publish_signal,
       lib::IRunWrapper *run_wrapper);
 
   int init(
-      palf::PalfEnv &palf_env,
+      wal::Env &wal_env,
       schema::ObSchemaPublishSignal &schema_publish_signal,
       lib::IRunWrapper *run_wrapper);
   int start();
@@ -62,10 +62,9 @@ public:
 
   /// Capture one schema-consistent GTS target and prove all relevant async-index
   /// work is complete before publishing refresh_scn_.
-  /// Can be called from any node (RS / observer) as long as sql_client is valid.
+  /// All retries use the caller's absolute deadline.
   static int wait_refresh_scn(
-      common::ObISQLClient &sql_client,
-      const int64_t timeout_us);
+      const int64_t abs_timeout_us);
 
   int64_t get_refresh_scn() const { return ATOMIC_LOAD(&refresh_scn_); }
   int update_refresh_scn(const int64_t refresh_scn);
@@ -73,7 +72,7 @@ public:
   void reset_refresh_scn(const int64_t applied_scn) { ATOMIC_STORE(&refresh_scn_, applied_scn); }
 
   /// Return Change Stream's minimum log dependency from the Fetcher cache.
-  int get_min_dep_lsn(palf::LSN &min_dep_lsn) const;
+  int get_min_dep_lsn(wal::LSN &min_dep_lsn) const;
 
   /// Fetcher: consumes CLOG by transaction, pushes committed tx to Dispatcher.
   ObCSFetcher &get_fetcher() { return fetcher_; }

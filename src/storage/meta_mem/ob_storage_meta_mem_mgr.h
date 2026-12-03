@@ -44,7 +44,6 @@
 #include "storage/tablet/ob_tablet_memtable_mgr.h"
 #include "storage/tablet/ob_tablet.h"
 #include "storage/tablet/ob_full_tablet_creator.h"
-#include "lib/signal/ob_signal_utils.h"
 
 namespace oceanbase
 {
@@ -248,11 +247,6 @@ public:
       const WashTabletPriority &priority,
       const ObTabletMapKey &key,
       ObTabletHandle &handle);
-  int get_tablet_with_filter(
-    const WashTabletPriority &priority,
-    const ObTabletMapKey &key,
-    ObITabletFilterOp &op,
-    ObTabletHandle &handle);
   int build_tablet_handle_for_mds_scan(
       ObTablet *tablet,
       ObTabletHandle &tablet_handle);
@@ -265,7 +259,6 @@ public:
       ObTabletHandle &handle,
       const bool force_alloc_new = false);
 
-  int check_allow_tablet_gc(const ObTabletID &tablet_id, bool &allow);
   int get_tablet_buffer_infos(ObIArray<ObTabletBufferInfo> &buffer_infos);
   int get_tablet_addr(const ObTabletMapKey &key, ObMetaDiskAddr &addr);
   int has_tablet(const ObTabletMapKey &key, bool &is_exist);
@@ -287,16 +280,13 @@ public:
   int try_wash_tablet(const std::type_info &type_info, void *&obj);
   int get_meta_mem_status(common::ObIArray<ObStorageMetaMemStatus> &info) const;
 
-  int get_tablet_pointer_initial_state(const ObTabletMapKey &key, bool &initial_state);
   int get_tablet_resident_info(
       const ObTabletMapKey &key,
       ObTabletResidentInfo &info);
   int get_tablet_ddl_kv_mgr(const ObTabletMapKey &key, ObDDLKvMgrHandle &ddl_kv_mgr_handle);
-  ObFullTabletCreator &get_mstx_tablet_creator() { return full_tablet_creator_; }
   common::ObIAllocator &get_meta_cache_io_allocator() { return meta_cache_io_allocator_; }
   OB_INLINE int64_t get_total_tablet_cnt() const { return tablet_map_.count(); }
 
-  int has_meta_wait_gc(bool &is_wait);
   int dump_tablet_info();
   int release_memtable_and_mds_table_for_ls_offline(const ObTabletMapKey &key);
   OB_INLINE share::ObIResourceLimitCalculatorHandler * get_t3m_limit_calculator() { return &t3m_limit_calculator_; }

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "data_plane/lob/ob_lob_access_context.h"
+#include <inttypes.h>
 #include "query/engine/ob_exec_context_access.h"
 #include "query/session/ob_session_access.h"
 #include "ob_exec_context.h"
@@ -143,14 +144,14 @@ int ObDiagnosisManager::do_diagnosis(ObBitVector &skip, int64_t limit_num) {
         
         if (has_col_info) {
           ObString cur_col_name = col_names_.at(i);
-          if (OB_FAIL(err_msg.append_fmt("fail to scan file %.*s at line %ld for column %.*s, error: %s",
+          if (OB_FAIL(err_msg.append_fmt("fail to scan file %.*s at line %" PRId64 " for column %.*s, error: %s",
                                                         cur_file_url_.length(), cur_file_url_.ptr(),
                                                         idx + cur_line_number_,
                                                         cur_col_name.length(), cur_col_name.ptr(),
                                                         common::ob_strerror(err_ret)))) {
           }
         } else {
-          if (OB_FAIL(err_msg.append_fmt("fail to scan file %.*s at line %ld, error: %s",
+          if (OB_FAIL(err_msg.append_fmt("fail to scan file %.*s at line %" PRId64 ", error: %s",
                                         cur_file_url_.length(), cur_file_url_.ptr(),
                                         idx + cur_line_number_,
                                         common::ob_strerror(err_ret)))) {
@@ -217,9 +218,6 @@ ObExecContext::ObExecContext(ObIAllocator &allocator,
     pl_ctx_(NULL),
     package_guard_(NULL),
     pl_expr_allocator_(NULL),
-    row_id_list_(nullptr),
-    row_id_list_array_(),
-    total_row_count_(0),
     reusable_interm_result_(false),
     is_async_end_trans_(false),
     gi_task_map_(nullptr),
@@ -319,7 +317,6 @@ void ObExecContext::set_runtime_services(const RuntimeServices &services)
 
 ObExecContext::~ObExecContext()
 {
-  row_id_list_array_.reset();
   destroy_eval_allocator();
   reset_op_ctx();
   if (OB_NOT_NULL(exec_stat_collector_)) {
@@ -425,22 +422,6 @@ void ObExecContext::clean_resolve_ctx()
 uint64_t ObExecContext::get_ser_version() const
 {
   return SER_VERSION_1;
-}
-
-int ObExecContext::get_exec_stat_collector(ObExecStatCollector *&collector)
-{
-  int ret = OB_SUCCESS;
-  collector = exec_stat_collector_;
-  if (OB_ISNULL(collector)) {
-    void *buf = allocator_.alloc(sizeof(ObExecStatCollector));
-    if (OB_ISNULL(buf)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      collector = new (buf) ObExecStatCollector();
-      exec_stat_collector_ = collector;
-    }
-  }
-  return ret;
 }
 
 void ObExecContext::reset_op_ctx()
@@ -637,7 +618,6 @@ int ObExecContext::create_physical_plan_ctx()
     LOG_ERROR("no more memory to create physical_plan_ctx");
   } else {
     phy_plan_ctx_ = new (local_plan_ctx) ObPhysicalPlanCtx(allocator_);
-    phy_plan_ctx_->set_exec_ctx(this);
   }
   return ret;
 }
@@ -936,20 +916,6 @@ int ObExecContext::set_partition_ranges(const Ob2DArray<ObPxTabletRange> &part_r
   }
   return ret;
 }
-
-int ObExecContext::reset_one_row_id_list(const common::ObIArray<int64_t> *row_id_list)
-{
-  int ret = OB_SUCCESS;
-  CK(OB_NOT_NULL(row_id_list));
-  if (OB_SUCC(ret)) {
-    row_id_list_array_.reset();
-    total_row_count_ = 0;
-    OZ(row_id_list_array_.push_back(row_id_list));
-    total_row_count_ += row_id_list->count();
-  }
-  return ret;
-}
-
 
 int ObExecContext::get_group_pwj_map(GroupPWJTabletIdMap *&group_pwj_map)
 {
@@ -1284,14 +1250,8 @@ int ObExecContext::get_subschema_id_by_type_info(const ObObjMeta &obj_meta,
                                                  const ObIArray<common::ObString> &type_info,
                                                  uint16_t &subschema_id)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(phy_plan_ctx_)) {
-    ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "not phyical plan ctx for reverse mapping", K(ret), K(lbt()));
-  } else {
-    ret = phy_plan_ctx_->get_subschema_id_by_type_info(obj_meta, type_info, subschema_id);
-  }
-  return ret;
+  return static_cast<const ObExecContext &>(*this).get_subschema_id_by_type_info(
+      obj_meta, type_info, subschema_id);
 }
 
 int ObExecContext::get_subschema_id_by_type_info(const ObObjMeta &obj_meta,
@@ -1308,16 +1268,9 @@ int ObExecContext::get_subschema_id_by_type_info(const ObObjMeta &obj_meta,
   return ret;
 }
 
-int ObExecContext::get_subschema_id_by_type_string(const ObString &type_string, uint16_t &subschema_id) 
+int ObExecContext::get_subschema_id_by_type_string(const ObString &type_string, uint16_t &subschema_id)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(phy_plan_ctx_)) {
-    ret = OB_NOT_INIT;
-    SQL_ENG_LOG(WARN, "not phyical plan ctx for reverse mapping", K(ret), K(lbt()));
-  } else {
-    ret = phy_plan_ctx_->get_subschema_id_by_type_string(type_string, subschema_id);
-  }
-  return ret;
+  return static_cast<const ObExecContext &>(*this).get_subschema_id_by_type_string(type_string, subschema_id);
 }
 
 int ObExecContext::get_subschema_id_by_type_string(const ObString &type_string, uint16_t &subschema_id) const

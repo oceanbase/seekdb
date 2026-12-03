@@ -45,28 +45,6 @@ namespace transaction
 
 class ObTxSchedulerStat;
 
-template<typename T, int N = 4>
-class ObRefList
-{
-private:
-  ObSEArray<T*, N> ref_list_;
-public:
-  T& operator [](int index) { return *ref_list_[index]; }
-  const T& operator [](int index) const { return *ref_list_[index]; }
-  int push_back(T &p) { return ref_list_.push_back(&p); }
-  int64_t count() const { return ref_list_.count(); }
-  DECLARE_TO_STRING {
-    int64_t pos = 0;
-    J_ARRAY_START();
-    ARRAY_FOREACH_NORET(ref_list_, i) {
-      pos += ref_list_[i]->to_string(buf + pos, buf_len - pos);
-      J_COMMA();
-    }
-    J_ARRAY_END();
-    return pos;
-  }
-};
-
 
 #define OB_TX_ABORT_CAUSE_LIST                          \
   _XX(WRITE_STATE_IS_CLEAN)                       \
@@ -291,24 +269,6 @@ private:
   int64_t exec_info_reap_ts_;       // the time reaping incremental tx exec info
   ObTxTimeoutTask commit_task_;     // commit retry task
   ObTransTraceLog tlog_;
-#ifdef ENABLE_DEBUG_LOG
-  struct DLink {
-    DLink(): next_(this), prev_(this) {}
-    void reset() { next_ = this; prev_ = this; }
-    void insert(DLink &n) {
-      next_->prev_ = &n;
-      n.next_ = next_;
-      n.prev_ = this;
-      next_ = &n;
-    }
-    void remove() {
-      next_->prev_ = prev_;
-      prev_->next_ = next_;
-    }
-    DLink *next_;
-    DLink *prev_;
-  } alloc_link_;
-#endif
   static constexpr int16_t MAX_BRANCH_ID_VALUE = ~(1 << 15) & 0xFFFF; // 15bits
   static constexpr int64_t MAX_TRANS_TIMEOUT_US = INT64_MAX - 1_day;
 private:
@@ -382,8 +342,6 @@ public:
   int fetch_conflict_txs(ObIArray<ObTransID> &array);
   void reset_conflict_txs()
   { ObSpinLockGuard guard(lock_); conflict_txs_.reset(); }
-  int add_conflict_tx(const ObTransID &conflict_tx);
-  int merge_conflict_txs(const ObIArray<ObTransID> &conflict_ids);
   bool has_conflict_txs() const { return conflict_txs_.count() > 0; }
   bool contain(const ObTransID &trans_id) const { return tx_id_ == trans_id; } /*used by TransHashMap*/
 
@@ -484,7 +442,6 @@ public:
   ObITxCallback *cancel_commit_cb();
   int get_write_state_copy(ObTxWriteState &write_state, bool &has_write_state) const;
   void reset_write_state();
-  int assign_write_state(const ObTxWriteState &participant);
   int fill_read_snapshot_write_state(ObTxReadSnapshot &snapshot) const;
   int find_write_state_after(ObTxWriteState *&part, const ObTxSEQ scn);
   int get_abort_write_state(const ObTxWriteState *&part) const;
@@ -519,7 +476,6 @@ LST_DO(DEF_FREE_ROUTE_DECODE, (;), static, dynamic, parts, extra);
   int clear_state_for_autocommit_retry();
   int64_t get_seq_base() const { return seq_base_; }
   DISABLE_COPY_ASSIGN(ObTxDesc);
-  bool is_write_state_clean() const;
   bool is_write_state_without_valid_write() const;
 };
 
@@ -557,38 +513,17 @@ public:
   {
   public:
     ObTxDescAlloc(): alloc_cnt_(0)
-#ifdef ENABLE_DEBUG_LOG
-                   , lk_()
-                   , list_()
-#endif
    {}
-#ifdef ENABLE_DEBUG_LOG
-    ~ObTxDescAlloc()
-    {
-      ObSpinLockGuard guard(lk_);
-      list_.remove();
-    }
-#endif
    ObTxDesc* alloc_value()
    {
      ATOMIC_INC(&alloc_cnt_);
      ObTxDesc *it = SERVER_NEW(ObTxDesc, "ObTxDesc");
-#ifdef ENABLE_DEBUG_LOG
-     if (OB_NOT_NULL(it)) {
-       ObSpinLockGuard guard(lk_);
-       list_.insert(it->alloc_link_);
-     }
-#endif
       return it;
     }
     void free_value(ObTxDesc *v)
     {
       if (NULL != v) {
         ATOMIC_DEC(&alloc_cnt_);
-#ifdef ENABLE_DEBUG_LOG
-        ObSpinLockGuard guard(lk_);
-        v->alloc_link_.remove();
-#endif
         SERVER_DELETE(ObTxDesc, "ObTxDesc", v);
       }
     }
@@ -597,27 +532,8 @@ public:
       SERVER_DELETE(ObTxDesc, "ObTxDesc", v);
     }
     int64_t get_alloc_cnt() const { return ATOMIC_LOAD(&alloc_cnt_); }
-#ifdef ENABLE_DEBUG_LOG
-    template<typename Function>
-    int for_each(Function &fn)
-    {
-      int ret = OB_SUCCESS;
-      ObSpinLockGuard guard(lk_);
-      ObTxDesc::DLink *n = list_.next_;
-      while(n != &list_) {
-        ObTxDesc *tx = CONTAINER_OF(n, ObTxDesc, alloc_link_);
-        ret = fn(tx);
-        n = n->next_;
-      }
-      return ret;
-    }
-#endif
     private:
       int64_t alloc_cnt_;
-#ifdef ENABLE_DEBUG_LOG
-      ObSpinLock lk_;
-      ObTxDesc::DLink list_;
-#endif
   };
   static void force_release(ObTxDesc &tx) {
     if (tx.dec_ref(1) == 0) {

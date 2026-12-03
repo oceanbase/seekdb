@@ -75,7 +75,6 @@ public:
                                   int64_t &allowed_log_disk_size);
   int modify_server_io(const share::ObServerResourceConfig &resource_config);
   int update_server_config();
-  int update_palf_config();
   int update_dag_scheduler_config();
   int get_runtime(ObServerRuntime *&runtime) const;
   int lock_runtime(ObServerRuntime *&runtime) const;
@@ -139,8 +138,7 @@ private:
 protected:
       enum class ObRuntimeCreateStep {
         STEP_BEGIN = 0,
-        STEP_CREATION_PREPARED,
-        STEP_RUNTIME_CREATED,
+        STEP_RUNTIME_CREATED = 2,
         STEP_FINISH,
       };
 

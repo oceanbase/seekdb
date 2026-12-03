@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX    SHARE
 
 #include <cmath>
+#include <inttypes.h>
 #include "share/resource/ob_server_resource.h"
 #include "share/ob_server_struct.h"
 
@@ -330,45 +331,6 @@ int ObServerResource::init_and_check_net_bandwidth_(const ObServerResource &requ
   return ret;
 }
 
-int ObServerResource::init_and_check_valid(const ObServerResource &requested)
-{
-  int ret = OB_SUCCESS;
-
-  // reset before init
-  reset();
-
-  // check CPU
-  ret = init_and_check_cpu_(requested);
-
-  // check MEMORY
-  if (OB_SUCCESS == ret) {
-    ret = init_and_check_mem_(requested);
-  }
-
-  // check LOGDISK
-  if (OB_SUCCESS == ret) {
-    ret = init_and_check_log_disk_(requested);
-  }
-
-  // check IOPS
-  if (OB_SUCCESS == ret) {
-    ret = init_and_check_iops_(requested);
-  }
-
- // check NET_BANDWIDTH
-  if (OB_SUCCESS == ret) {
-    ret = init_and_check_net_bandwidth_(requested);
-  }
-
-  LOG_INFO("init server resource by user spec and check valid", KR(ret), K(requested), KPC(this));
-
-  if (OB_FAIL(ret)) {
-    // reset self after fail
-    reset();
-  }
-  return ret;
-}
-
 int ObServerResource::update_and_check_cpu_(const ObServerResource &requested)
 {
   int ret = OB_SUCCESS;
@@ -555,51 +517,6 @@ int ObServerResource::update_and_check_net_bandwidth_(const ObServerResource &re
   return ret;
 }
 
-int ObServerResource::update_and_check_valid(const ObServerResource &requested)
-{
-  int ret = OB_SUCCESS;
-
-  // generate a self copy
-  const ObServerResource self_copy = *this;
-
-  if (OB_UNLIKELY(!is_valid_for_server())) {
-    ret = OB_INVALID_ARGUMENT;
-  }
-
-  // check CPU
-  if (OB_SUCCESS == ret) {
-    ret = update_and_check_cpu_(requested);
-  }
-
-  // check MEMORY
-  if (OB_SUCCESS == ret) {
-    ret = update_and_check_mem_(requested);
-  }
-
-  // check LOG_DISK_SIZE
-  if (OB_SUCCESS == ret) {
-    ret = update_and_check_log_disk_(requested);
-  }
-
-  // check IOPS
-  if (OB_SUCCESS == ret) {
-    ret = update_and_check_iops_(requested);
-  }
-
-  // check NET_BANDWIDTH
-  if (OB_SUCCESS == ret) {
-    ret = update_and_check_net_bandwidth_(requested);
-  }
-
-  LOG_INFO("update server resource by user spec and check valid for server", KR(ret), K(requested), KPC(this));
-
-  if (OB_FAIL(ret)) {
-    // reset self after fail
-    *this = self_copy;
-  }
-  return ret;
-}
-
 ObServerResource &ObServerResource::operator=(const ObServerResource &other)
 {
   if (this != &other) {
@@ -682,17 +599,17 @@ DEF_TO_STRING(ObServerResource)
   if (log_disk_size_ > 0) {
     (void)databuff_printf(buf, buf_len, pos, "log_disk_size:\"%.9gGB\", ", (double)log_disk_size_/1024/1024/1024);
   } else {
-    (void)databuff_printf(buf, buf_len, pos, "log_disk_size:%ld, ", log_disk_size_);
+    (void)databuff_printf(buf, buf_len, pos, "log_disk_size:%" PRId64 ", ", log_disk_size_);
   }
   // iops
-  (void)databuff_printf(buf, buf_len, pos, "min_iops:%ld, max_iops:%ld, iops_weight:%ld, ", min_iops_, max_iops_, iops_weight_);
+  (void)databuff_printf(buf, buf_len, pos, "min_iops:%" PRId64 ", max_iops:%" PRId64 ", iops_weight:%" PRId64 ", ", min_iops_, max_iops_, iops_weight_);
   // net bandwidth
   if (INT64_MAX == max_net_bandwidth_) {
     (void)databuff_printf(buf, buf_len, pos, "max_net_bandwidth:INT64_MAX, ");
   } else {
     (void)databuff_printf(buf, buf_len, pos, "max_net_bandwidth:\"%.9gGB\", ", (double)max_net_bandwidth_/1024/1024/1024);
   }
-  (void)databuff_printf(buf, buf_len, pos, "net_bandwidth_weight:%ld, ", net_bandwidth_weight_);
+  (void)databuff_printf(buf, buf_len, pos, "net_bandwidth_weight:%" PRId64 ", ", net_bandwidth_weight_);
   J_OBJ_END();
   return pos;
 }
@@ -708,38 +625,6 @@ OB_SERIALIZE_MEMBER(ObServerResource,
                     max_net_bandwidth_,
                     net_bandwidth_weight_);
 
-
-bool ObServerResource::has_expanded_resource_than(const ObServerResource &other) const
-{
-  // check if any of max_cpu, min_cpu, memory_size, log_disk_size is greater than other
-  bool b_ret = false;
-  if ((is_max_cpu_valid() && other.is_max_cpu_valid() && max_cpu_ > other.max_cpu())
-      || (is_min_cpu_valid() && other.is_min_cpu_valid() && min_cpu_ > other.min_cpu())
-      || (is_memory_size_valid() && other.is_memory_size_valid() && memory_size_ > other.memory_size())
-      || (is_log_disk_size_valid() && other.is_log_disk_size_valid() && log_disk_size_ > other.log_disk_size()))
-  {
-    b_ret = true;
-  } else {
-    b_ret = false;
-  }
-  return b_ret;
-}
-
-bool ObServerResource::has_shrunk_resource_than(const ObServerResource &other) const
-{
-  // check if any of max_cpu, min_cpu, memory_size, log_disk_size is smaller than other
-  bool b_ret = false;
-  if ((is_max_cpu_valid() && other.is_max_cpu_valid() && max_cpu_ < other.max_cpu())
-      || (is_min_cpu_valid() && other.is_min_cpu_valid() && min_cpu_ < other.min_cpu())
-      || (is_memory_size_valid() && other.is_memory_size_valid() && memory_size_ < other.memory_size())
-      || (is_log_disk_size_valid() && other.is_log_disk_size_valid() && log_disk_size_ < other.log_disk_size()))
-  {
-    b_ret = true;
-  } else {
-    b_ret = false;
-  }
-  return b_ret;
-}
 
 int ObServerResource::generate_default(const int64_t log_disk_size)
 {

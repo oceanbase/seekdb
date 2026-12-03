@@ -92,7 +92,7 @@ def main():
         "src/sql/privilege_check/ob_privilege_check.cpp",
         "src/share/schema/ob_schema_struct.h", "src/share/schema/ob_schema_struct.cpp",
         "src/sql/printer/ob_schema_printer.cpp",
-        "src/query/api/query/parser/ob_item_type.h",
+        "src/query/api/query/engine/expr/ob_item_type.h",
     ]
     if (not server.exists() or any(server.stat().st_mtime < (source / path).stat().st_mtime
                                    for path in critical_sources)):

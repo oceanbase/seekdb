@@ -79,24 +79,6 @@ int ObBasicMergeScheduleIterator::init(
   return ret;
 }
 
-#ifdef ERRSIM
-void errsim_set_batch_cnt(
-  const ObBasicMergeScheduleIterator::ObTabletArray &tablet_ids,
-  int64_t &max_batch_tablet_cnt)
-{
-  int ret = OB_SUCCESS;
-  ret = OB_E(EventTable::EN_COMPACTION_ITER_SET_BATCH_CNT) ret;
-  if (OB_FAIL(ret)) {
-    if (-ret <= 1) {
-      max_batch_tablet_cnt = tablet_ids.array_.count();
-    } else {
-      max_batch_tablet_cnt = -ret;
-    }
-    FLOG_INFO("ERRSIM EN_COMPACTION_ITER_SET_BATCH_CNT", K(ret),
-      K(max_batch_tablet_cnt), K(tablet_ids));
-  }
-}
-#endif
 
 int ObBasicMergeScheduleIterator::get_next_tablet(ObTabletHandle &tablet_handle)
 {
@@ -107,9 +89,6 @@ int ObBasicMergeScheduleIterator::get_next_tablet(ObTabletHandle &tablet_handle)
     if (OB_FAIL(get_tablet_ids())) {
     } else {
       tablet_ids_.mark_inited();
-#ifdef ERRSIM
-      (void) errsim_set_batch_cnt(tablet_ids_, max_batch_tablet_cnt_);
-#endif
     }
   }
   if (OB_FAIL(ret)) {
@@ -204,9 +183,6 @@ int ObCompactionScheduleIterator::build_iter(
     if (REACH_THREAD_TIME_INTERVAL(CHECK_REPORT_SCN_INTERVAL)) {
       report_scn_flag_ = true;
     }
-#ifdef ERRSIM
-      report_scn_flag_ = true;
-#endif
   }
   return ret;
 }
@@ -217,48 +193,11 @@ void ObCompactionScheduleIterator::reset()
   report_scn_flag_ = false;
 }
 
-#ifdef ERRSIM
-void errsim_iter_invalid_tablet_id(int &ret, ObBasicMergeScheduleIterator::ObTabletArray &tablet_ids) {
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::EN_COMPACTION_ITER_INVALID_TABLET_ID) ret;
-    if (OB_FAIL(ret)) {
-      FLOG_INFO("ERRSIM EN_COMPACTION_ITER_INVALID_TABLET_ID", KR(ret));
-      common::ObSEArray<common::ObTabletID, 100> tmp_tablet_ids;
-      int tmp_ret = OB_SUCCESS;
-      const int64_t max_tablet_id = tablet_ids.array_.at(tablet_ids.count() -1).id();
-      if (OB_TMP_FAIL(tmp_tablet_ids.assign(tablet_ids.array_))) {
-        LOG_WARN_RET(tmp_ret, "failed to assign tablet_ids");
-      } else {
-        tablet_ids.reset();
-        // push several invalid tablet id, rest tablet should be scheduled
-        tmp_ret = tablet_ids.array_.push_back(ObTabletID(max_tablet_id + 100));
-        for (int64_t i = 0; OB_SUCC(tmp_ret) && i < tmp_tablet_ids.count(); ++i) {
-          if (i == tmp_tablet_ids.count() / 2) {
-            tmp_ret = tablet_ids.array_.push_back(ObTabletID(max_tablet_id + 200));
-          }
-          if (OB_SUCC(tmp_ret)) {
-            tmp_ret = tablet_ids.array_.push_back(tmp_tablet_ids.at(i));
-          }
-        }
-        if (OB_SUCC(tmp_ret)) {
-          tmp_ret = tablet_ids.array_.push_back(ObTabletID(max_tablet_id + 300));
-        }
-      }
-      if (OB_SUCCESS == tmp_ret) {
-        ret = OB_SUCCESS;
-      }
-    }
-  }
-}
-#endif
 
 int ObCompactionScheduleIterator::get_tablet_ids()
 {
   tablet_ids_.reset();
   int ret = ls_->get_tablet_svr()->get_all_tablet_ids(is_major_/*except_ls_inner_tablet*/, tablet_ids_.array_);
-#ifdef ERRSIM
-  (void) errsim_iter_invalid_tablet_id(ret, tablet_ids_);
-#endif
   return ret;
 }
 
@@ -266,16 +205,6 @@ int ObCompactionScheduleIterator::get_tablet_handle(
   const ObTabletID &tablet_id, ObTabletHandle &tablet_handle)
 {
   int ret = ls_->get_tablet_svr()->get_tablet(tablet_id, tablet_handle,  0/*timeout*/, tablet_get_mode_);
-#ifdef ERRSIM
-  if (OB_SUCC(ret) && tablet_id.id() > ObTabletID::MIN_USER_TABLET_ID) {
-    ret = OB_E(EventTable::EN_COMPACTION_ITER_TABLET_NOT_EXIST) ret;
-    if (OB_FAIL(ret)) {
-      FLOG_INFO("ERRSIM EN_COMPACTION_ITER_TABLET_NOT_EXIST", KR(ret));
-      ret = OB_TABLET_NOT_EXIST;
-      tablet_handle.reset();
-    }
-  }
-#endif
   return ret;
 }
 

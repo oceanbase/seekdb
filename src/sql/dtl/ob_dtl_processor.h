@@ -35,15 +35,6 @@ public:
   virtual int process(const common::ObInterruptCode &ic) = 0;
 };
 
-class ObDtlMsgIterator
-{
-public:
-  virtual bool has_next() = 0;
-  virtual void set_iterator_end() = 0;
-  virtual int get_next_row(common::ObNewRow &row) = 0;
-  virtual int get_next_row(const ObIArray<ObExpr*> &exprs, ObEvalCtx &eval_ctx) = 0;
-};
-
 class ObDtlPacketProcBase
 {
 public:

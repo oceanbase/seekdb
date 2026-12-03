@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_RESV
 #include "ob_dml_stmt.h"
+#include <inttypes.h>
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/optimizer/ob_logical_operator.h"
 using namespace oceanbase::sql;
@@ -175,11 +176,11 @@ int TableItem::deep_copy(ObIRawExprCopier &expr_copier,
   table_type_ = other.table_type_;
   is_recursive_union_fake_table_ = other.is_recursive_union_fake_table_;
   cte_type_ = other.cte_type_;
+  has_cte_column_aliases_ = other.has_cte_column_aliases_;
   database_name_ = other.database_name_;
   for_update_ = other.for_update_;
   for_update_wait_us_ = other.for_update_wait_us_;
   skip_locked_ = other.skip_locked_;
-  node_ = other.node_; // should deep copy ? seems to be unnecessary
   snapshot_query_type_ = other.snapshot_query_type_;
   // ddl related
   ddl_schema_version_ = other.ddl_schema_version_;
@@ -1164,7 +1165,7 @@ int ObDMLStmt::adjust_duplicated_table_name(ObIAllocator &allocator,
       int64_t id = 1;
       for (; find_dup && OB_SUCC(ret) && id <= MAX_TIMES_FOR_GET_NO_DUP_ALIAS_NAME; id++) {
         pos = old_pos;
-        if (OB_FAIL(BUF_PRINTF("%ld", id))) {
+        if (OB_FAIL(BUF_PRINTF("%" PRId64 "", id))) {
         } else {
           find_dup = false;
           for (int64_t i = 0; !find_dup && OB_SUCC(ret) && i < table_items_.count(); ++i) {
@@ -2041,20 +2042,6 @@ int ObDMLStmt::get_semi_right_subquery_stmts(ObIArray<ObSelectStmt*> &child_stmt
   return ret;
 }
 
-int ObDMLStmt::get_subquery_stmts(common::ObIArray<ObSelectStmt*> &child_stmts) const
-{
-  int ret = OB_SUCCESS;
-  for (int64_t j = 0; OB_SUCC(ret) && j < get_subquery_expr_size(); ++j) {
-    ObQueryRefRawExpr *subquery_ref = subquery_exprs_.at(j);
-    if (OB_ISNULL(subquery_ref) ||
-        OB_ISNULL(subquery_ref->get_ref_stmt())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(child_stmts.push_back(subquery_ref->get_ref_stmt()))) {
-    }
-  }
-  return ret;
-}
-
 int ObDMLStmt::get_table_item(const ObSQLSessionInfo *session_info,
                               const ObString &database_name,
                               const ObString &object_name,
@@ -2345,24 +2332,6 @@ int ObDMLStmt::generate_func_table_name(ObIAllocator &allocator, ObString &table
   return ret;
 }
 
-int ObDMLStmt::generate_json_table_name(ObIAllocator &allocator, ObString &table_name)
-{
-  int ret = OB_SUCCESS;
-  int64_t pos = 0;
-  const uint64_t OB_MAX_SUBQUERY_NAME_LENGTH = 64;
-  const char *SUBQUERY_VIEW = "JSON_TABLE";
-  char buf[OB_MAX_SUBQUERY_NAME_LENGTH];
-  int64_t buf_len = OB_MAX_SUBQUERY_NAME_LENGTH;
-  if (OB_FAIL(BUF_PRINTF("%s", SUBQUERY_VIEW))) {
-  } else if (OB_FAIL(append_id_to_view_name(buf, OB_MAX_SUBQUERY_NAME_LENGTH, pos, false))) {
-  } else {
-    ObString generate_name(pos, buf);
-    if (OB_FAIL(ob_write_string(allocator, generate_name, table_name))) {
-    }
-  }
-  return ret;
-}
-
 int ObDMLStmt::generate_values_table_name(ObIAllocator &allocator, ObString &table_name)
 {
   int ret = OB_SUCCESS;
@@ -2416,7 +2385,7 @@ int ObDMLStmt::append_id_to_view_name(char *buf, int64_t buf_len, int64_t &pos, 
                    (is_temp ?
                    get_query_ctx()->get_temp_table_id() :
                    get_query_ctx()->get_new_subquery_id());
-      if (OB_FAIL(BUF_PRINTF("%ld", id))) {
+      if (OB_FAIL(BUF_PRINTF("%" PRId64 "", id))) {
       } else {
         bool find_dup = false;
         for (int64_t i = 0; !find_dup && i < table_items_.count(); ++i) {
@@ -2671,8 +2640,8 @@ int ObDMLStmt::init_stmt(TableHashAllocator &table_hash_alloc, ObWrapperAllocato
   return ret;
 }
 
-int ObDMLStmt::relids_to_table_ids(const ObSqlBitSet<> &table_set,
-                                   ObIArray<uint64_t> &table_ids) const
+template <typename RelationSet, typename AppendTable>
+int ObDMLStmt::append_tables_in_relids(const RelationSet &table_set, AppendTable append_table) const
 {
   int ret = OB_SUCCESS;
   TableItem *table = NULL;
@@ -2684,72 +2653,48 @@ int ObDMLStmt::relids_to_table_ids(const ObSqlBitSet<> &table_set,
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("get table item invalid idx", K(idx), K(table->table_id_));
     } else if (table_set.has_member(idx)) {
-      ret = table_ids.push_back(table->table_id_);
+      ret = append_table(table);
     }
   }
   return ret;
+}
+
+int ObDMLStmt::relids_to_table_ids(const ObSqlBitSet<> &table_set,
+                                   ObIArray<uint64_t> &table_ids) const
+{
+  return append_tables_in_relids(table_set, [&table_ids](TableItem *table) {
+    return table_ids.push_back(table->table_id_);
+  });
 }
 
 int ObDMLStmt::relids_to_table_ids(const ObRelIds &table_set,
                                    ObIArray<uint64_t> &table_ids) const
 {
-  int ret = OB_SUCCESS;
-  TableItem *table = NULL;
-  int64_t idx = OB_INVALID_INDEX;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_items_.count(); ++i) {
-    if (OB_ISNULL(table = table_items_.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY((idx = get_table_bit_index(table->table_id_)) == OB_INVALID_INDEX)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("get table item invalid idx", K(idx), K(table->table_id_));
-    } else if (table_set.has_member(idx)) {
-      ret = table_ids.push_back(table->table_id_);
-    }
-  }
-  return ret;
+  return append_tables_in_relids(table_set, [&table_ids](TableItem *table) {
+    return table_ids.push_back(table->table_id_);
+  });
 }
 
 int ObDMLStmt::relids_to_table_items(const ObRelIds &table_set,
                                      ObIArray<TableItem*> &tables) const
 {
-  int ret = OB_SUCCESS;
-  TableItem *table = NULL;
-  int64_t idx = OB_INVALID_INDEX;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_items_.count(); ++i) {
-    if (OB_ISNULL(table = table_items_.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY((idx = get_table_bit_index(table->table_id_)) == OB_INVALID_INDEX)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("get table item invalid idx", K(idx), K(table->table_id_));
-    } else if (table_set.has_member(idx)) {
-      ret = tables.push_back(table);
-    }
-  }
-  return ret;
+  return append_tables_in_relids(table_set, [&tables](TableItem *table) {
+    return tables.push_back(table);
+  });
 }
 
 int ObDMLStmt::relids_to_table_items(const ObSqlBitSet<> &table_set,
                                      ObIArray<TableItem*> &tables) const
 {
-  int ret = OB_SUCCESS;
-  TableItem *table = NULL;
-  int64_t idx = OB_INVALID_INDEX;
-  for (int64_t i = 0; OB_SUCC(ret) && i < table_items_.count(); ++i) {
-    if (OB_ISNULL(table = table_items_.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY((idx = get_table_bit_index(table->table_id_)) == OB_INVALID_INDEX)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("get table item invalid idx", K(idx), K(table->table_id_));
-    } else if (table_set.has_member(idx)) {
-      ret = tables.push_back(table);
-    }
-  }
-  return ret;
+  return append_tables_in_relids(table_set, [&tables](TableItem *table) {
+    return tables.push_back(table);
+  });
 }
 
-int ObDMLStmt::get_table_rel_ids(const TableItem &target,
-                                 ObSqlBitSet<> &table_set) const
+template <typename RelationSet>
+int ObDMLStmt::get_relation_ids_for_item(const TableItem &target, RelationSet &table_set) const
 {
+
   int ret = OB_SUCCESS;
   if (target.is_joined_table()) {
     const JoinedTable &cur_table = static_cast<const JoinedTable &>(target);
@@ -2760,6 +2705,12 @@ int ObDMLStmt::get_table_rel_ids(const TableItem &target,
   } else if (OB_FAIL(table_set.add_member(get_table_bit_index(target.table_id_)))) {
   }
   return ret;
+}
+
+int ObDMLStmt::get_table_rel_ids(const TableItem &target,
+                                 ObSqlBitSet<> &table_set) const
+{
+  return get_relation_ids_for_item(target, table_set);
 }
 
 int ObDMLStmt::get_table_rel_ids(const ObIArray<uint64_t> &table_ids,
@@ -2777,9 +2728,10 @@ int ObDMLStmt::get_table_rel_ids(const ObIArray<uint64_t> &table_ids,
   return ret;
 }
 
-int ObDMLStmt::get_table_rel_ids(const uint64_t table_id,
-                                 ObSqlBitSet<> &table_set) const
+template <typename RelationSet>
+int ObDMLStmt::get_relation_id_for_table(const uint64_t table_id, RelationSet &table_set) const
 {
+
   int ret = OB_SUCCESS;
   int32_t idx = get_table_bit_index(table_id);
   if (OB_UNLIKELY(OB_INVALID_INDEX == idx)) {
@@ -2789,9 +2741,16 @@ int ObDMLStmt::get_table_rel_ids(const uint64_t table_id,
   return ret;
 }
 
-int ObDMLStmt::get_table_rel_ids(const ObIArray<TableItem*> &tables,
+int ObDMLStmt::get_table_rel_ids(const uint64_t table_id,
                                  ObSqlBitSet<> &table_set) const
 {
+  return get_relation_id_for_table(table_id, table_set);
+}
+
+template <typename RelationSet>
+int ObDMLStmt::get_relation_ids_for_items(const ObIArray<TableItem*> &tables, RelationSet &table_set) const
+{
+
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {
     if (OB_ISNULL(tables.at(i))) {
@@ -2802,44 +2761,28 @@ int ObDMLStmt::get_table_rel_ids(const ObIArray<TableItem*> &tables,
   return ret;
 }
 
+int ObDMLStmt::get_table_rel_ids(const ObIArray<TableItem*> &tables,
+                                 ObSqlBitSet<> &table_set) const
+{
+  return get_relation_ids_for_items(tables, table_set);
+}
+
 int ObDMLStmt::get_table_rel_ids(const uint64_t table_id,
                                  ObRelIds &table_set) const
 {
-  int ret = OB_SUCCESS;
-  int32_t idx = get_table_bit_index(table_id);
-  if (OB_UNLIKELY(OB_INVALID_INDEX == idx)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(table_set.add_member(idx))) {
-  }
-  return ret;
+  return get_relation_id_for_table(table_id, table_set);
 }
 
 int ObDMLStmt::get_table_rel_ids(const TableItem &target,
                                  ObRelIds &table_set) const
 {
-  int ret = OB_SUCCESS;
-  if (target.is_joined_table()) {
-    const JoinedTable &cur_table = static_cast<const JoinedTable &>(target);
-    for (int64_t i = 0; OB_SUCC(ret) && i < cur_table.single_table_ids_.count(); ++i) {
-      if (OB_FAIL(table_set.add_member(get_table_bit_index(cur_table.single_table_ids_.at(i))))) {
-      }
-    }
-  } else if (OB_FAIL(table_set.add_member(get_table_bit_index(target.table_id_)))) {
-  }
-  return ret;
+  return get_relation_ids_for_item(target, table_set);
 }
 
 int ObDMLStmt::get_table_rel_ids(const ObIArray<TableItem*> &tables,
                                  ObRelIds &table_set) const
 {
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {
-    if (OB_ISNULL(tables.at(i))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(get_table_rel_ids(*tables.at(i), table_set))) {
-    }
-  }
-  return ret;
+  return get_relation_ids_for_items(tables, table_set);
 }
 
 int ObDMLStmt::get_from_tables(ObRelIds &table_set) const
@@ -4320,7 +4263,7 @@ ObJtColBaseInfo::ObJtColBaseInfo()
     on_error_(3),
     on_mismatch_(3),
     on_mismatch_type_(3),
-    res_type_(-1),
+    geometry_type_(ObGeoType::GEOTYPEMAX),
     data_type_(),
     parent_id_(-1),
     id_(-1),
@@ -4341,7 +4284,7 @@ ObJtColBaseInfo::ObJtColBaseInfo(const ObJtColBaseInfo& info)
     on_error_(info.on_error_),
     on_mismatch_(info.on_mismatch_),
     on_mismatch_type_(info.on_mismatch_type_),
-    res_type_(info.res_type_),
+    geometry_type_(info.geometry_type_),
     data_type_(info.data_type_),
     parent_id_(info.parent_id_),
     id_(info.id_),
@@ -4375,7 +4318,7 @@ int ObJtColBaseInfo::deep_copy(const ObJtColBaseInfo& src, ObIAllocator* allocat
     on_error_ = src.on_error_;
     on_mismatch_ = src.on_mismatch_;
     on_mismatch_type_ = src.on_mismatch_type_;
-    res_type_ = src.res_type_;
+    geometry_type_ = src.geometry_type_;
     data_type_ = src.data_type_;
     parent_id_ = src.parent_id_;
     id_ = src.id_;
@@ -4402,7 +4345,7 @@ int ObJtColBaseInfo::assign(const ObJtColBaseInfo& src)
   on_error_ = src.on_error_;
   on_mismatch_ = src.on_mismatch_;
   on_mismatch_type_ = src.on_mismatch_type_;
-  res_type_ = src.res_type_;
+  geometry_type_ = src.geometry_type_;
   data_type_ = src.data_type_;
   parent_id_ = src.parent_id_;
   id_ = src.id_;

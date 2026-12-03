@@ -18,7 +18,10 @@
 #include "observer/virtual_table/ob_table_columns.h"
 #include "observer/ob_server_runtime_access.h"
 #include "share/plugin/plugin_sql_type.h"
+#include "sql/optimizer/ob_optimizer_util.h"
+#include "sql/syntax.h"
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 using namespace oceanbase::common;
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
@@ -28,66 +31,7 @@ namespace oceanbase
 namespace observer
 {
 
-#if defined(__ANDROID__)
-static bool has_mixed_string_array_literal(const ParseNode *node);
 
-static bool has_unnest_expression(const ParseNode *node)
-{
-  bool has_unnest = false;
-  if (OB_NOT_NULL(node)) {
-    if (T_UNNEST_EXPRESSION == node->type_) {
-      has_unnest = true;
-    }
-    for (int64_t i = 0; !has_unnest && i < node->num_child_; ++i) {
-      has_unnest = has_unnest_expression(node->children_[i]);
-    }
-  }
-  return has_unnest;
-}
-
-static void collect_array_literal_flags(const ParseNode *node,
-                                        bool &has_string,
-                                        bool &has_non_string_scalar,
-                                        bool &has_mixed)
-{
-  if (has_mixed || OB_ISNULL(node)) {
-  } else if (T_FUN_SYS_ARRAY == node->type_) {
-    has_mixed = has_mixed_string_array_literal(node);
-  } else if (T_VARCHAR == node->type_) {
-    has_string = true;
-  } else if (T_NULL == node->type_) {
-  } else if (node->num_child_ > 0) {
-    for (int64_t i = 0; !has_mixed && i < node->num_child_; ++i) {
-      collect_array_literal_flags(node->children_[i], has_string, has_non_string_scalar, has_mixed);
-    }
-  } else {
-    has_non_string_scalar = true;
-  }
-  if (has_string && has_non_string_scalar) {
-    has_mixed = true;
-  }
-}
-
-static bool has_mixed_string_array_literal(const ParseNode *node)
-{
-  bool has_mixed = false;
-  if (OB_NOT_NULL(node)) {
-    if (T_FUN_SYS_ARRAY == node->type_) {
-      bool has_string = false;
-      bool has_non_string_scalar = false;
-      for (int64_t i = 0; !has_mixed && i < node->num_child_; ++i) {
-        collect_array_literal_flags(node->children_[i], has_string, has_non_string_scalar, has_mixed);
-      }
-    }
-    for (int64_t i = 0; !has_mixed && i < node->num_child_; ++i) {
-      if (has_mixed_string_array_literal(node->children_[i])) {
-        has_mixed = true;
-      }
-    }
-  }
-  return has_mixed;
-}
-#endif
 
 ObTableColumns::ObTableColumns()
     : ObVirtualTableScannerIterator(),
@@ -828,9 +772,6 @@ int ObTableColumns::deduce_column_attributes(
     bool skip_type_str,
     ObIAllocator &allocator) {
   int ret = OB_SUCCESS;
-  // nullable = YES:  if some binaryref expr is nullable
-  // nullable = NO, other cases
-  // that's to say, only if all binaryref expr are NOT nullable, result is NOT nullable
   bool nullable = false;
 
   // default = NULL: if some binaryref expr has no default
@@ -886,6 +827,33 @@ int ObTableColumns::deduce_column_attributes(
           }// end switch
         }
       }// end for
+      bool is_not_null = expr->get_result_type().is_not_null_for_read();
+      if (OB_SUCC(ret) && nullable && is_not_null && !select_stmt->get_joined_tables().empty()) {
+        ObSEArray<const ObRawExpr *, 4> columns;
+        ObRawExprFactory expr_factory(allocator);
+        ObRawExprCopier copier(expr_factory);
+        bool has_null_extended_column = false;
+        OZ(ObRawExprUtils::extract_column_exprs(expr, columns));
+        for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+          const ObColumnRefRawExpr *column = static_cast<const ObColumnRefRawExpr *>(columns.at(i));
+          bool is_on_null_side = false;
+          OZ(ObOptimizerUtil::is_table_on_null_side(select_stmt, column->get_table_id(), is_on_null_side));
+          if (OB_SUCC(ret) && is_on_null_side && column->is_not_null_for_read()) {
+            ObRawExpr *nullable_column = NULL;
+            OZ(copier.copy(column, nullable_column));
+            OX(nullable_column->unset_result_flag(NOT_NULL_FLAG));
+            has_null_extended_column = true;
+          }
+        }
+        if (OB_SUCC(ret) && has_null_extended_column) {
+          // Recompute the guarantee with NULL-extended columns without changing the resolved statement.
+          ObRawExpr *joined_expr = NULL;
+          OZ(copier.copy(expr, joined_expr));
+          OZ(joined_expr->formalize(session));
+          OX(is_not_null = joined_expr->get_result_type().is_not_null_for_read());
+        }
+      }
+      nullable = nullable && !is_not_null;
     }
   }
 
@@ -893,7 +861,6 @@ int ObTableColumns::deduce_column_attributes(
     //TODO(yts): should get types_info from expr, wait for yyy
     const ObRawExprResType &result_type = select_item.expr_->get_result_type();
     ObLength char_len = result_type.get_length();
-    const ObLengthSemantics default_length_semantics = session->get_default_length_semantics();
     int16_t precision_or_length_semantics = result_type.get_precision();
     uint64_t sub_type = static_cast<uint64_t>(ObGeoType::GEOTYPEMAX);
     ObArray<ObString> extend_type_info;
@@ -1051,6 +1018,8 @@ int ObTableColumns::set_col_attrs_according_binary_expr(const ObSelectStmt *sele
         || NULL == table_schema) {
       // reset return code to success: view_2.test
       ret = OB_SUCCESS;
+    } else if (table_schema->is_view_table()) {
+      nullable |= !bexpr->get_result_type().is_not_null_for_read();
     } else if (table_schema->is_table()) {
       if (OB_UNLIKELY(NULL == (column_schema =
             table_schema->get_column_schema(bexpr->get_column_id())))) {
@@ -1100,16 +1069,15 @@ int ObTableColumns::resolve_view_definition(
 #if defined(__ANDROID__)
     {
       ObString view_definition;
-      ParseResult view_parse_result;
-      ObParser view_parser(*allocator, session->get_sql_mode(), session->get_charsets4parser());
+      ParsedSql view_syntax;
+      ObParser view_parser(*allocator, session->get_sql_mode());
       if (OB_FAIL(ObSQLUtils::generate_view_definition_for_resolve(
                     *allocator,
                     session->get_local_collation_connection(),
                     table_schema.get_view_schema(),
                     view_definition))) {
-      } else if (OB_FAIL(view_parser.parse(view_definition, view_parse_result))) {
-      } else if (has_mixed_string_array_literal(view_parse_result.result_tree_)
-                 || has_unnest_expression(view_parse_result.result_tree_)) {
+      } else if (OB_FAIL(view_parser.parse(view_definition, view_syntax))) {
+      } else if (peg::query_has_mixed_string_array(*view_syntax.statement())) {
         ret = OB_ERR_VIEW_INVALID;
         if (throw_error) {
           LOG_USER_ERROR(OB_ERR_VIEW_INVALID, db_name.length(), db_name.ptr(),
@@ -1131,14 +1099,14 @@ int ObTableColumns::resolve_view_definition(
                                       table_name.length(),
                                       table_name.ptr()))) {
     } else {
-      ParseResult parse_result;
-      ObParser parser(*allocator, session->get_sql_mode(),
-                      session->get_charsets4parser());
-      if (OB_FAIL(parser.parse(select_sql.string(), parse_result))) {
+      ParsedSql syntax;
+      ObParser parser(*allocator, session->get_sql_mode());
+      if (OB_FAIL(parser.parse(select_sql.string(), syntax))) {
       } else {
         ObSchemaChecker schema_checker;
         ObResolverParams resolver_ctx;
         resolver_ctx.allocator_ = allocator;
+        resolver_ctx.syntax_ = &syntax;
         resolver_ctx.schema_checker_ = &schema_checker;
         resolver_ctx.session_info_ = const_cast<ObSQLSessionInfo*>(session);
         resolver_ctx.expr_factory_ = &expr_factory;
@@ -1152,7 +1120,7 @@ int ObTableColumns::resolve_view_definition(
           ret = OB_ERR_UNEXPECTED;
         } else {
           // set # of question marks
-          resolver_ctx.query_ctx_->set_questionmark_count(static_cast<int64_t> (parse_result.question_mark_ctx_.count_));
+          resolver_ctx.query_ctx_->set_questionmark_count(static_cast<int64_t> (syntax.metadata().question_mark_ctx_.count_));
           resolver_ctx.query_ctx_->sql_schema_guard_.set_schema_guard(schema_guard);
           uint64_t session_id = 0;
           if (session->get_session_type() != ObSQLSessionInfo::INNER_SESSION) {
@@ -1165,8 +1133,8 @@ int ObTableColumns::resolve_view_definition(
         }
         if (OB_SUCC(ret)) {
           ObSelectResolver select_resolver(resolver_ctx);
-          ParseNode *select_stmt_node = parse_result.result_tree_->children_[0];
-          if (OB_UNLIKELY(NULL == select_stmt_node || select_stmt_node->type_ != T_SELECT)) {
+          const peg::Node *select_stmt_node = syntax.statement();
+          if (OB_UNLIKELY(NULL == select_stmt_node || select_stmt_node->kind() != peg::NodeKind::Select)) {
             ret = OB_ERR_UNEXPECTED;
           } else if (OB_FAIL(select_resolver.resolve(*select_stmt_node))) {
             if (can_rewrite_error_code(ret)) {

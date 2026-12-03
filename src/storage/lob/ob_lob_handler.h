@@ -45,9 +45,10 @@ public:
 
   int execute();
 
+  int init(ObLobMetaManager *lob_meta_mngr);
+
 protected:
   virtual int do_execute() = 0;
-  int init_base(ObLobMetaManager *lob_meta_mngr);
 
 protected:
   bool is_inited_;
@@ -66,8 +67,6 @@ public:
     result_(nullptr)
   {}
 
-  int init(ObLobMetaManager *lob_meta_mngr);
-
 protected:
   virtual int do_execute();
 
@@ -85,8 +84,6 @@ public:
     ObLobQueryBaseHandler(param),
     result_(data_buffer)
   {}
-
-  int init(ObLobMetaManager *lob_meta_mngr);
 
 protected:
   virtual int do_execute();
@@ -109,8 +106,6 @@ public:
     result_(0)
   {}
 
-  int init(ObLobMetaManager *lob_meta_mngr);
-
 protected:
   virtual int do_execute();
 
@@ -132,10 +127,9 @@ public:
     store_chunk_size_(0)
   {}
 
+  int init(ObLobMetaManager *lob_meta_mngr);
+
 protected:
-
-  int init_base(ObLobMetaManager *lob_meta_mngr);
-
   int write_one_piece(ObLobAccessParam& param, ObLobMetaInfo& meta_row);
   int update_one_piece(ObLobAccessParam& param, ObLobMetaInfo& old_meta_info, ObLobMetaInfo& new_meta_info);
   int erase_one_piece(ObLobAccessParam& param, ObLobMetaInfo& meta_info);
@@ -179,8 +173,6 @@ public:
     ObLobWriteBaseHandler(param)
   {}
 
-  int init(ObLobMetaManager *lob_meta_mngr);
-
   int execute(ObString &data, bool ori_is_inrow);
   int execute(ObLobQueryIter *iter, int64_t append_lob_len, ObString& ori_inrow_data);
 
@@ -219,8 +211,6 @@ public:
     ObLobWriteBaseHandler(param)
   {}
 
-  int init(ObLobMetaManager *lob_meta_mngr);
-
   int execute();
 
 private:
@@ -243,7 +233,6 @@ public:
     ObLobWriteBaseHandler(param)
   {}
 
-  int init(ObLobMetaManager *lob_meta_mngr);
   int execute();
 
 private:
@@ -266,8 +255,6 @@ public:
   ObLobWriteHandler(ObLobAccessParam &param):
     ObLobWriteBaseHandler(param)
   {}
-
-  int init(ObLobMetaManager *lob_meta_mngr);
 
   int execute(ObLobQueryIter *iter, ObString& read_buf, ObString& old_data);
 

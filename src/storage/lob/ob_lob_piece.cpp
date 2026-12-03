@@ -32,22 +32,6 @@ int ObLobPieceUtil::transform_piece_id(blocksstable::ObDatumRow* row, ObLobPiece
   return OB_SUCCESS; 
 }
 
-int ObLobPieceUtil::transform_len(blocksstable::ObDatumRow* row, ObLobPieceInfo &info)
-{
-  info.len_ = row->storage_datums_[1].get_uint32(); 
-  return OB_SUCCESS;
-}
-
-int ObLobPieceUtil::transform_macro_id(blocksstable::ObDatumRow* row, ObLobPieceInfo &info)
-{
-  int ret = OB_SUCCESS;
-  ObString ser_macro_id = row->storage_datums_[2].get_string();;
-  int64_t pos = 0;
-  if (OB_FAIL(info.macro_id_.deserialize(ser_macro_id.ptr(), ser_macro_id.length(), pos))) {
-  }
-  return ret;
-}
-
 
 
 

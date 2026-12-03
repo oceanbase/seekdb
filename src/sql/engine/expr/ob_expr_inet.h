@@ -115,16 +115,22 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObExprIsIpv4);
 };
 
+inline int set_ip_check_result_type(ObExprResType &type, ObExprResType &text, const bool coerce_text)
+{
+  type.set_tinyint();
+  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].precision_);
+  type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].scale_);
+  if (coerce_text) {
+    text.set_calc_type(common::ObVarcharType);
+  }
+  return common::OB_SUCCESS;
+}
+
 inline int ObExprIsIpv4::calc_result_type1(
     ObExprResType& type, ObExprResType& text, common::ObExprTypeCtx& type_ctx) const
 {
   UNUSED(type_ctx);
-  type.set_tinyint();
-  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].precision_);
-  type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].scale_);
-  // set calc type
-  text.set_calc_type(common::ObVarcharType);
-  return common::OB_SUCCESS;
+  return set_ip_check_result_type(type, text, true);
 }
 
 class ObExprIsIpv4Mapped : public ObFuncExprOperator {
@@ -148,11 +154,7 @@ inline int ObExprIsIpv4Mapped::calc_result_type1(
     ObExprResType& type, ObExprResType& text, common::ObExprTypeCtx& type_ctx) const
 {
   UNUSED(type_ctx);
-  UNUSED(text);
-  type.set_tinyint();
-  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].precision_);
-  type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].scale_);
-  return common::OB_SUCCESS;
+  return set_ip_check_result_type(type, text, false);
 }
 
 class ObExprIsIpv4Compat : public ObFuncExprOperator {
@@ -176,11 +178,7 @@ inline int ObExprIsIpv4Compat::calc_result_type1(
     ObExprResType& type, ObExprResType& text, common::ObExprTypeCtx& type_ctx) const
 {
   UNUSED(type_ctx);
-  UNUSED(text);
-  type.set_tinyint();
-  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].precision_);
-  type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].scale_);
-  return common::OB_SUCCESS;
+  return set_ip_check_result_type(type, text, false);
 }
 
 class ObExprIsIpv6 : public ObFuncExprOperator {
@@ -204,12 +202,7 @@ inline int ObExprIsIpv6::calc_result_type1(
     ObExprResType& type, ObExprResType& text, common::ObExprTypeCtx& type_ctx) const
 {
   UNUSED(type_ctx);
-  type.set_tinyint();
-  type.set_precision(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].precision_);
-  type.set_scale(common::ObAccuracy::DDL_DEFAULT_ACCURACY[common::ObTinyIntType].scale_);
-  // set calc type
-  text.set_calc_type(common::ObVarcharType);
-  return common::OB_SUCCESS;
+  return set_ip_check_result_type(type, text, true);
 }
 
 }  // namespace sql

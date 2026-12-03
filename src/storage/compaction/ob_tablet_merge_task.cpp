@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE_COMPACTION
 #include "ob_tablet_merge_task.h"
+#include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "storage/compaction/ob_partition_merger.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -338,7 +339,7 @@ int ObTabletMergeDag::fill_info_param(compaction::ObIBasicInfoParam *&out_param,
 int ObTabletMergeDag::fill_dag_key(char *buf, const int64_t buf_len) const
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(databuff_printf(buf, buf_len, "tablet_id=%ld", tablet_id_.id()))) {
+  if (OB_FAIL(databuff_printf(buf, buf_len, "tablet_id=%" PRId64 "", tablet_id_.id()))) {
   }
   return ret;
 }
@@ -625,15 +626,6 @@ int ObTabletMergePrepareTask::process()
   int ret = OB_SUCCESS;
   ObBasicTabletMergeCtx *ctx = NULL;
   bool finish_flag = false;
-#ifdef ERRSIM
-  DEBUG_SYNC(MERGE_PARTITION_TASK);
-  DEBUG_SYNC(AFTER_EMPTY_SHELL_TABLET_CREATE);
-  if (OB_NOT_NULL(merge_dag_->get_ctx()) && merge_dag_->get_ctx()->get_tablet_id().id() > ObTabletID::MIN_USER_TABLET_ID) {
-    if (is_major_merge_type(merge_dag_->get_ctx()->get_merge_type())) {
-      DEBUG_SYNC(MAJOR_MERGE_PREPARE_TASK_PROCESS);
-    }
-  }
-#endif
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
@@ -891,19 +883,6 @@ int ObTabletMergeTask::process()
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  ret = OB_E(EventTable::EN_COMPACTION_MERGE_TASK) OB_SUCCESS;
-  if (OB_FAIL(ret)) {
-    STORAGE_LOG(INFO, "ERRSIM EN_COMPACTION_MERGE_TASK", K(ret));
-    return ret;
-  }
-  if (OB_NOT_NULL(ctx_) && ctx_->get_tablet_id().id() > ObTabletID::MIN_USER_TABLET_ID) {
-    DEBUG_SYNC(MERGE_TASK_PROCESS);
-    if (is_major_merge_type(ctx_->get_merge_type())) {
-      DEBUG_SYNC(MAJOR_MERGE_TASK_PROCESS);
-    }
-  }
-#endif
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;

@@ -137,20 +137,6 @@ public:
   };
 
 private:
-  template<typename GeometryType1, typename GeometryType2>
-  static void within_with_point(const GeometryType1 *geo1, const GeometryType2 *geo2,
-      ObBGStrategyType strategy, const ObGeoEvalCtx &context, bool &res)
-  {
-    if (strategy == ObBGStrategyType::DEFAULT_NONE) {
-      res = bg::within(*geo1, *geo2);
-    } else {
-      const ObSrsItem *srs = context.get_srs();
-      bg::srs::spheroid<double> geog_sphere(srs->semi_major_axis(), srs->semi_minor_axis());
-      bg::strategy::within::geographic_winding<ObWkbGeogPoint> point_strategy(geog_sphere);
-      res = bg::within(*geo1, *geo2, point_strategy);
-    }
-  }
-
   template<typename MptType, typename GeoType>
   static int eval_crosses_mpt(const ObGeometry *mpt, const ObGeometry *geo, const ObGeoEvalCtx &context,
       ObBGStrategyType strategy, bool &result)
@@ -182,7 +168,7 @@ private:
           is_disjoint = pt_disjoint;
         }
         if (!pt_disjoint && !is_within) {
-          within_with_point(&point, geo_bin, strategy, context, is_within);
+          ObGeoFuncUtils::within_with_point(&point, geo_bin, strategy, context, is_within);
         }
       }
       result = is_within && is_disjoint;

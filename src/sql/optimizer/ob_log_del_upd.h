@@ -24,6 +24,8 @@ namespace oceanbase
 namespace sql
 {
 
+struct ObDelUpCostInfo;
+
 struct IndexDMLInfo
 {
 public:
@@ -327,7 +329,7 @@ public:
   int replace_dml_info_exprs(
         ObRawExprReplacer &replacer,
         const ObIArray<IndexDMLInfo *> &index_dml_infos);
-  virtual int is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed) override = 0;
+  virtual int is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed) override;
   virtual int check_use_child_ordering(bool &used, int64_t &inherit_child_ordering_index)override;
   void set_das_dop(int64_t dop) { das_dop_ = dop; }
   int64_t get_das_dop() { return das_dop_; }
@@ -339,6 +341,55 @@ public:
   int check_fts_docid_expr(const ObColumnRefRawExpr *expr, const uint64_t table_id, bool &need_column_ref_expr);
 
 protected:
+  int is_split_update_pk_with_dop(bool &is_update);
+
+  using DmlCostEstimator = int (*)(ObDelUpCostInfo &, double &, const ObOptimizerContext &);
+  int estimate_update_delete_cost(double child_card, double &op_cost, DmlCostEstimator estimate);
+  static int estimate_update_delete_cost(const ObOptimizerContext &opt_ctx,
+                                         const ObIArray<IndexDMLInfo *> &index_infos,
+                                         double child_card, double &op_cost, DmlCostEstimator estimate);
+
+  template <typename DmlOperator>
+  int estimate_dml_cost(DmlOperator &dml_operator)
+  {
+
+    int ret = OB_SUCCESS;
+    ObLogicalOperator *child = NULL;
+    if (OB_ISNULL(child = get_child(ObLogicalOperator::first_child))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      double op_cost = 0.0;
+      if (OB_FAIL(dml_operator.inner_est_cost(child->get_card(), op_cost))) {
+      } else {
+        set_op_cost(op_cost);
+        set_cost(child->get_cost() + get_op_cost());
+        set_card(child->get_card());
+      }
+    }
+    return ret;
+  }
+
+  template <typename DmlOperator>
+  int reestimate_dml_cost(DmlOperator &dml_operator, EstimateCostInfo &param, double &card, double &op_cost, double &cost)
+  {
+
+    int ret = OB_SUCCESS;
+    ObLogicalOperator *child = NULL;
+    if (OB_ISNULL(child = get_child(ObLogicalOperator::first_child))) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      double child_card = child->get_card();
+      double child_cost = child->get_cost();
+      if (OB_FAIL(SMART_CALL(child->re_est_cost(param, child_card, child_cost)))) {
+      } else if (OB_FAIL(dml_operator.inner_est_cost(child_card, op_cost))) {
+      } else {
+        cost = child_cost + op_cost;
+        card = child_card;
+      }
+    }
+    return ret;
+  }
+
   virtual int generate_part_id_expr_for_foreign_key(ObIArray<ObRawExpr*> &all_exprs) = 0;
   virtual int generate_multi_part_partition_id_expr() = 0;
   int generate_old_calc_partid_expr(IndexDMLInfo &index_info);

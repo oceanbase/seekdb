@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_radians.h"
+#include "share/ob_math_compat.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
@@ -25,7 +26,7 @@ namespace oceanbase
 namespace sql
 {
 
-const double ObExprRadians::radians_ratio_ = std::acos(-1) / 180;
+const double ObExprRadians::radians_ratio_ = math_compat::acos(-1.0) / 180;
 
 ObExprRadians::ObExprRadians(ObIAllocator &alloc)
     : ObFuncExprOperator(alloc, T_FUN_SYS_RADIANS, N_RADIANS, 1, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION)
@@ -41,15 +42,7 @@ int ObExprRadians::calc_result_type1(ObExprResType &type,
                                    common::ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  int ret = OB_SUCCESS;
-  if (NOT_ROW_DIMENSION != row_dimension_ || ObMaxType == type1.get_type()) {
-    ret = OB_ERR_INVALID_TYPE_FOR_OP;
-  } else {
-    type.set_double();
-    type1.set_calc_type(ObDoubleType);
-    ObExprOperator::calc_result_flag1(type, type1);
-  }
-  return ret;
+  return calc_double_result_type_with_arg_cast(type, type1);
 }
 
 int ObExprRadians::calc_radians_expr(const ObExpr &expr, ObEvalCtx &ctx,

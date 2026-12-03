@@ -40,7 +40,6 @@
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "data_plane/transaction/ob_tx_exec_result.h"
 #include "data_plane/transaction/ob_tx_options.h"
-#include "data_plane/transaction/ob_xa_id.h"
 #include "rpc/obmysql/ob_mysql_packet.h"
 #include "sql/session/ob_system_variable_factory.h"
 #include "share/system_variable/ob_system_variable_alias.h"
@@ -49,7 +48,6 @@
 #include "sql/ob_sql_context.h"
 #include "sql/ob_sql_trans_util.h"
 #include "common/sql_mode/ob_sql_mode_utils.h"
-#include "sql/parser/ob_parser_utils.h"
 
 namespace oceanbase
 {
@@ -828,12 +826,10 @@ public:
   typedef common::ObSEArray<share::ObSysVarClassType, 64> SysVarIds;
   class SysVarIncInfo
   {
-    OB_UNIS_VERSION_V(1);
   public:
     SysVarIncInfo();
     virtual ~SysVarIncInfo();
     int add_sys_var_id(share::ObSysVarClassType sys_var_id);
-    bool all_has_sys_var_id(share::ObSysVarClassType sys_var_id) const;
     const SysVarIds &get_all_sys_var_ids() const;
     int assign(const SysVarIncInfo &other);
     int reset();
@@ -856,11 +852,6 @@ public:
 
   bool is_row_traceformat() const { return show_trace_row_format_; }
   void set_is_row_traceformat(bool v) { show_trace_row_format_ = v; }
-  // @pre system variable existsofcaseunder
-  // @synopsis Get the type of this variable based on the variable name
-  // @param var_name
-  // @returns
-  common::ObObjType get_sys_variable_type(const common::ObString &var_name) const;
   // The following helper function is for conveniently viewing the value of a system variable
   int if_aggr_pushdown_allowed(bool &aggr_pushdown_allowed) const;
   int is_transformation_enabled(bool &transformation_enabled) const;
@@ -887,12 +878,10 @@ public:
   const sql::ObSessionValMap &get_user_var_val_map() const {return user_var_val_map_;}
   int replace_user_variable(const common::ObString &var, const ObSessionVariable &val, bool need_track = true);
   int replace_user_variables(const ObSessionValMap &user_var_map);
-  int remove_user_variable(const common::ObString &var);
   int get_user_variable(const common::ObString &var, ObSessionVariable &val) const;
   int get_user_variable_value(const common::ObString &var, common::ObObj &val) const;
   const ObSessionVariable *get_user_variable(const common::ObString &var) const;
   const common::ObObj *get_user_variable_value(const common::ObString &var) const;
-  bool user_variable_exists(const common::ObString &var) const;
   inline void set_need_reset_package(bool need_reset) { need_reset_package_ = need_reset; }
   bool need_reset_package() { return need_reset_package_; }
   /// @}
@@ -909,13 +898,6 @@ public:
                                 get_nls_collation(),
                                 get_nls_collation_nation(),
                                 get_local_collation_connection());
-  }
-
-  inline ObCharsets4Parser get_charsets4parser() const {
-    ObCharsets4Parser charsets4parser;
-    charsets4parser.string_collation_ = get_local_collation_connection();
-    charsets4parser.nls_collation_ = get_nls_collation();
-    return charsets4parser;
   }
 
   inline ObSessionNLSParams get_session_nls_params() const
@@ -955,7 +937,6 @@ public:
   int add_changed_user_var(const common::ObString &name, common::ObIArray<common::ObString> &array);
   int track_sys_var(const share::ObSysVarClassType &sys_var_id, const common::ObObj &old_val);
   int track_user_var(const common::ObString &user_var);
-  int remove_changed_user_var(const common::ObString &user_var);
   int is_sys_var_actully_changed(const share::ObSysVarClassType &sys_var_id,
                                  const common::ObObj &old_val,
                                  common::ObObj &new_val,

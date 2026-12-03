@@ -395,6 +395,9 @@ class ObDTLIntermResultManager
   friend class ObAtomicAppendBlockCall;
   friend class ObAtomicAppendPartBlockCall;
   friend struct ObDTLIntermResultInfoGuard;
+  template <typename AppendCall>
+  int atomic_append(ObDTLIntermResultKey &key, AppendCall &call);
+
 public:
   int process_interm_result(ObDtlLinkedBuffer *buffer, int64_t channel_id);
   int process_interm_result_inner(ObDtlLinkedBuffer &buffer,

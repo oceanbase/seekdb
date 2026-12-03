@@ -18,6 +18,7 @@
 #define  OCEANBASE_LIB_HASH_OB_HASHUTILS_
 
 #include <stdlib.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <errno.h>
@@ -55,6 +56,7 @@ inline int gettimeofday(struct timeval* tp, void* tzp) {
 #include <typeinfo>
 #include <type_traits>
 #include "lib/utility/ob_platform_utils.h"  // Platform compatibility layer (includes spinlock compat)
+#include "lib/utility/ob_utility.h"
 #include "lib/utility/utility.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/hash_func/murmur_hash.h"
@@ -83,15 +85,7 @@ inline int gettimeofday(struct timeval* tp, void* tzp) {
   }
 #endif
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-struct _ParseNode;
-extern uint64_t parsenode_hash(const _ParseNode *node, int *ret);
-extern bool parsenode_equal(const _ParseNode *node1, const _ParseNode *node2, int *ret);
-#ifdef __cplusplus
-}
-#endif
+
 
 namespace oceanbase
 {
@@ -99,6 +93,56 @@ namespace common
 {
 namespace hash
 {
+
+template <typename Key, typename Node>
+int find_chained_hash_node(const bool inited, const Key &key, Node *head, Node *&node)
+{
+  node = nullptr;
+  if (!inited) {
+    return OB_NOT_INIT;
+  }
+  for (Node *cur = head; nullptr != cur; cur = cur->next_) {
+    if (cur->key_ == key) {
+      node = cur;
+      break;
+    }
+  }
+  return OB_SUCCESS;
+}
+
+template <typename Key, typename Node, typename Value>
+int insert_chained_hash_node(
+    const bool inited, const Key &key, const Value &value, ObIAllocator &allocator, Node *&bucket)
+{
+  int ret = OB_SUCCESS;
+  Node *node = nullptr;
+  if (OB_FAIL(find_chained_hash_node(inited, key, bucket, node))) {
+  } else if (nullptr != node) {
+    ret = OB_HASH_EXIST;
+  } else if (OB_ISNULL(node = static_cast<Node *>(allocator.alloc(sizeof(Node))))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    node->key_ = key;
+    node->value_ = value;
+    node->next_ = bucket;
+    bucket = node;
+  }
+  return ret;
+}
+
+template <typename Key, typename Node, typename Value>
+int get_chained_hash_value(const bool inited, const Key &key, Node *bucket, Value &value)
+{
+  int ret = OB_SUCCESS;
+  Node *node = nullptr;
+  if (OB_FAIL(find_chained_hash_node(inited, key, bucket, node))) {
+  } else if (nullptr == node) {
+    ret = OB_HASH_NOT_EXIST;
+  } else {
+    value = node->value_;
+  }
+  return ret;
+}
 // Keep native synchronization lifetime inside the owning wrapper, rather than
 // making the container decide which platforms need resource cleanup.
 inline int init_hash_sync(pthread_rwlock_t &value) { return pthread_rwlock_init(&value, NULL); }
@@ -770,23 +814,9 @@ struct equal_to <const _key *>
   }
 };
 
-template <>
-struct equal_to <_ParseNode *>
-{
-  bool operator()(_ParseNode *a, _ParseNode *b) const
-  {
-    return parsenode_equal(a, b, NULL);
-  }
-};
 
-template <>
-struct equal_to <const _ParseNode *>
-{
-  bool operator()(const _ParseNode *a, const _ParseNode *b) const
-  {
-    return parsenode_equal(a, b, NULL);
-  }
-};
+
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 template <class _key>
@@ -859,24 +889,8 @@ struct hash_func <std::pair<uint64_t, uint64_t> >
   }
 };
 
-template <>
-struct hash_func <_ParseNode *>
-{
-  int operator() (const _ParseNode *key, uint64_t &res) const
-  {
-    res = parsenode_hash(key, NULL);
-    return OB_SUCCESS;
-  }
-};
-template <>
-struct hash_func <const _ParseNode *>
-{
-  int operator() (const _ParseNode *key, uint64_t &res) const
-  {
-    res = parsenode_hash(key, NULL);
-    return OB_SUCCESS;
-  }
-};
+
+
 
 #define _HASH_FUNC_SPEC(type) \
   template <> \
@@ -1058,7 +1072,7 @@ class BigArrayTemp
       } else if (0 == array_size || NULL == allocer) {
         ret = -1;
       } else if (NULL == (array_ = (T *)allocer->alloc(array_size * sizeof(T)))) {
-        HASH_WRITE_LOG(HASH_WARNING, "alloc fail size=%ld array_size=%ld", array_size * sizeof(T),
+        HASH_WRITE_LOG(HASH_WARNING, "alloc fail size=%" PRId64 " array_size=%" PRId64 "", array_size * sizeof(T),
                        array_size);
         ret = -1;
       } else {
@@ -1117,18 +1131,18 @@ public:
     if (0 >= total_size || 0 >= array_size) {
       ret = -1;
     } else if (!is_2exp(array_size)) {
-      HASH_WRITE_LOG(HASH_WARNING, "array_size=%ld invalid,  must be 2exp", array_size);
+      HASH_WRITE_LOG(HASH_WARNING, "array_size=%" PRId64 " invalid,  must be 2exp", array_size);
       ret = -1;
     } else {
       if (INT32_MAX == array_size) {
         blocks_num_ = 1;
         array_size_ = total_size;
       } else {
-        blocks_num_ = upper_align(total_size, array_size) / array_size;
+        blocks_num_ = common::upper_align(total_size, array_size) / array_size;
         array_size_ = array_size;
       }
       if (NULL == (blocks_ = (Block *)allocer_.alloc(blocks_num_ * sizeof(Block)))) {
-        HASH_WRITE_LOG(HASH_WARNING, "alloc blocks fail blocks_num=%ld array_size=%ld", blocks_num_,
+        HASH_WRITE_LOG(HASH_WARNING, "alloc blocks fail blocks_num=%" PRId64 " array_size=%" PRId64 "", blocks_num_,
                        array_size_);
         ret = -1;
       } else {
@@ -1175,12 +1189,6 @@ public:
     return blocks_[block_pos][array_pos];
   }
 public:
-  static int64_t upper_align(const int64_t input, const int64_t align)
-  {
-    int64_t ret = input;
-    ret = (input + align - 1) & ~(align - 1);
-    return ret;
-  }
   static bool is_2exp(const int64_t n)
   {
     return !(n & (n - 1));
@@ -1268,7 +1276,7 @@ int do_create(Array &array, const int64_t total_size, const int64_t array_size, 
     ret = OB_ERR_UNEXPECTED;
   } else if (NULL == (array = (Array)alloc.alloc(total_size * item_size))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-    _OB_LOG(WARN, "alloc memory failed,size:%ld", total_size * item_size);
+    _OB_LOG(WARN, "alloc memory failed,size:%" PRId64 "", total_size * item_size);
   } else {
     typedef typename std::remove_pointer<Array>::type ItemType;
     for (int64_t i = 0; i < total_size; ++i) {

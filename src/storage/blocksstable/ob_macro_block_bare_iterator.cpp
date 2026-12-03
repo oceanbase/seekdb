@@ -110,50 +110,6 @@ int ObMicroBlockBareIterator::open(
   return ret;
 }
 
-int ObMicroBlockBareIterator::open_for_whole_range(
-    const char *macro_block_buf,
-    const int64_t macro_block_buf_size,
-    const bool need_deserialize)
-{
-  int ret = OB_SUCCESS;
-  if (IS_INIT) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(macro_block_buf) || OB_UNLIKELY(macro_block_buf_size <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("Invalid macro block buf", KP(macro_block_buf), K(macro_block_buf_size));
-  } else if (OB_FAIL(common_header_.deserialize(macro_block_buf, macro_block_buf_size, read_pos_))) {
-  } else if (OB_FAIL(common_header_.check_integrity())) {
-  } else if (OB_UNLIKELY(!common_header_.is_sstable_data_block()
-      && !common_header_.is_sstable_index_block())) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (OB_FAIL(macro_block_header_.deserialize(macro_block_buf, macro_block_buf_size, read_pos_))) {
-  } else if (FALSE_IT(index_rowkey_cnt_ = macro_block_header_.fixed_header_.rowkey_column_count_ == 0 ?
-      1 : macro_block_header_.fixed_header_.rowkey_column_count_)) { // for cg
-  } else if (FALSE_IT(column_cnt_ = macro_block_header_.fixed_header_.column_count_)) {
-  } else {
-    macro_block_buf_ = macro_block_buf;
-    macro_block_buf_size_ = macro_block_buf_size;
-    iter_idx_ = 0;
-    begin_idx_ = 0;
-    end_idx_ = macro_block_header_.fixed_header_.micro_block_count_ - 1;
-    need_deserialize_ = need_deserialize;
-  }
-  if (OB_FAIL(ret)) {
-  } else {
-    ObMicroBlockData index_block;
-    if (OB_FAIL(get_index_block(index_block, true))) {
-    } else if (OB_FAIL(set_reader(static_cast<ObRowStoreType>(
-        macro_block_header_.fixed_header_.row_store_type_)))) {
-    } else if (OB_ISNULL(reader_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(reader_->init(index_block, nullptr))) {
-    } else {
-      is_inited_ = true;
-    }
-  }
-  return ret;
-}
-
 int ObMicroBlockBareIterator::open(
     const char *macro_block_buf,
     const int64_t macro_block_buf_size,
@@ -596,59 +552,6 @@ int ObMicroBlockBareIterator::get_index_block(ObMicroBlockData &micro_block,
         is_compressed))) {
     }
   }
-  return ret;
-}
-
-int ObMicroBlockBareIterator::set_end_iter_idx(const bool is_reverse)
-{
-  int ret = OB_SUCCESS;
-  int32_t rowkey_count = 0;
-  ObDatumRow index_row;
-  ObIndexBlockRowParser row_parser;
-  const ObIndexBlockRowHeader *header = nullptr;
-
-  iter_idx_ = is_reverse ? begin_idx_ : end_idx_;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    // for cg
-  } else if (FALSE_IT(rowkey_count = macro_block_header_.fixed_header_.rowkey_column_count_ == 0 ?
-                                     1 : macro_block_header_.fixed_header_.rowkey_column_count_)) {
-  } else if (OB_FAIL(index_row.init(rowkey_count + 1))) {
-  } else if (OB_FAIL(reader_->get_row(iter_idx_, index_row))) {
-  } else if (OB_FAIL(row_parser.init(rowkey_count, index_row))) {
-  } else if (OB_FAIL(row_parser.get_header(header))) {
-  } else if (OB_ISNULL(header)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    read_pos_ = header->block_offset_;
-  }
-  return ret;
-}
-
-int ObMicroBlockBareIterator::get_curr_start_row_offset(int64_t &row_offset)
-{
-  int ret = OB_SUCCESS;
-  int32_t rowkey_count = 0;
-  ObDatumRow index_row;
-  ObIndexBlockRowParser row_parser;
-  const ObIndexBlockRowHeader *header = nullptr;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(0 == macro_block_header_.fixed_header_.idx_block_size_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(reader_) || OB_UNLIKELY(!reader_->is_inited_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (iter_idx_ > end_idx_) {
-    ret = OB_ITER_END;
-    // for cg
-  } else if (FALSE_IT(rowkey_count = macro_block_header_.fixed_header_.rowkey_column_count_ == 0 ?
-                                     1 : macro_block_header_.fixed_header_.rowkey_column_count_)) {
-  } else if (OB_FAIL(index_row.init(rowkey_count + 1))) {
-  } else if (OB_FAIL(reader_->get_row(iter_idx_, index_row))) {
-  } else if (OB_FAIL(row_parser.init(rowkey_count, index_row))) {
-  } else if (OB_FAIL(row_parser.get_start_row_offset(row_offset))) {
-  }
-
   return ret;
 }
 

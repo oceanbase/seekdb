@@ -1,0 +1,176 @@
+#owner: gehao.wh
+#owner group: shenzhen
+--echo # Vector Index Rebuild Test
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+set ob_enable_index_direct_select = 1;
+alter system set vector_memory_limit = 0;
+sleep 3;
+#########################################################################
+# rebuild with no data
+#########################################################################
+
+create table t1(c1 int, c2 vector(3), c3 vector(3), primary key(c1), vector index idx1(c2) with (distance=L2, type=hnsw, lib=vsag, m=20, ef_construction=200, ef_search=200));
+
+let $table_id = `select table_id from oceanbase.__all_table where table_name = 't1' order by gmt_create desc limit 1;`;
+let $index_snapshot_data_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1_index_snapshot_data_table') from dual;`;
+
+call dbms_vector.rebuild_index('idx1','t1','c2');
+
+create vector index idx2 on t1(c3) WITH (distance=L2, lib=vsag, type=hnsw, m=10, ef_construction = 12, ef_search = 40);
+
+call dbms_vector.rebuild_index('idx1','t1','c2');
+
+call dbms_vector.rebuild_index('idx2','t1','c3');
+
+--disable_query_log
+eval select count(*) from $index_snapshot_data_table_idx1;
+--enable_query_log
+
+drop table t1;
+
+#########################################################################
+# rebuild with data
+#########################################################################
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+create table t1(c1 int, c2 vector(3), primary key(c1), vector index idx1(c2) with (distance=L2, type=hnsw, lib=vsag, m=20, ef_construction=200, ef_search=200));
+
+--source cases/vector_index/include/vector3_samples.inc
+
+let $table_id = `select table_id from oceanbase.__all_table where table_name = 't1' order by gmt_create desc limit 1;`;
+let $index_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1') from dual;`;
+let $index_id_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1_index_id_table') from dual;`;
+let $index_snapshot_data_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1_index_snapshot_data_table') from dual;`;
+
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8;
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8;
+select count(*) from (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8) as tmp1, (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8) as tmp2 where tmp1.c1=tmp2.c1;
+
+call dbms_vector.rebuild_index('idx1','t1','c2');
+--disable_query_log
+eval select count(*) from $index_table_idx1;
+eval select count(*) from $index_id_table_idx1;
+eval select count(*)>0 from $index_snapshot_data_table_idx1;
+--enable_query_log
+
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8;
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8;
+select count(*) from (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8) as tmp1, (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8) as tmp2 where tmp1.c1=tmp2.c1;
+
+call dbms_vector.rebuild_index('idx1','t1','c2');
+call dbms_vector.rebuild_index('idx1','t1','c2');
+call dbms_vector.rebuild_index('idx1','t1','c2');
+call dbms_vector.rebuild_index('idx1','t1','c2');
+
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8;
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8;
+select count(*) from (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8) as tmp1, (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8) as tmp2 where tmp1.c1=tmp2.c1;
+
+drop table t1;
+
+#########################################################################
+# rebuild with data, post create vector index
+#########################################################################
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+create table t1(c1 int, c2 vector(3), primary key(c1));
+
+--source cases/vector_index/include/vector3_samples.inc
+
+create vector index idx1 on t1(c2) with (distance=L2, type=hnsw, lib=vsag, m=20, ef_construction=200, ef_search=200);
+
+call dbms_vector.rebuild_index('idx1','t1','c2');
+
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8;
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8;
+select count(*) from (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8) as tmp1, (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8) as tmp2 where tmp1.c1=tmp2.c1;
+
+let $table_id = `select table_id from oceanbase.__all_table where table_name = 't1' order by gmt_create desc limit 1;`;
+let $index_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1') from dual;`;
+let $index_id_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1_index_id_table') from dual;`;
+let $index_snapshot_data_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1_index_snapshot_data_table') from dual;`;
+call dbms_vector.rebuild_index('idx1','t1','c2');
+--disable_query_log
+eval select count(*) from $index_table_idx1;
+eval select count(*) from $index_id_table_idx1;
+eval select count(*)>0 from $index_snapshot_data_table_idx1;
+--enable_query_log
+
+call dbms_vector.rebuild_index('idx1','t1','c2');
+
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8;
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8;
+select count(*) from (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8) as tmp1, (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8) as tmp2 where tmp1.c1=tmp2.c1;
+
+drop table t1;
+
+#########################################################################
+# rebuild with data, fast refresh
+#########################################################################
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+create table t1(c1 int, c2 vector(3), primary key(c1));
+
+create vector index idx1 on t1(c2) with (distance=L2, type=hnsw, lib=vsag, m=20, ef_construction=200, ef_search=200);
+
+--source cases/vector_index/include/vector3_samples.inc
+
+let $table_id = `select table_id from oceanbase.__all_table where table_name = 't1' order by gmt_create desc limit 1;`;
+let $index_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1') from dual;`;
+let $index_id_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1_index_id_table') from dual;`;
+let $index_snapshot_data_table_idx1 = `select CONCAT('__idx_', $table_id , '_idx1_index_snapshot_data_table') from dual;`;
+call dbms_vector.refresh_index('idx1', 't1', 'c2', 50, 'FAST');
+--disable_query_log
+eval select count(*) from $index_table_idx1;
+eval select count(*) from $index_id_table_idx1;
+eval select count(*)=0 from $index_snapshot_data_table_idx1;
+--enable_query_log
+
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8;
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8;
+select count(*) from (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8) as tmp1, (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8) as tmp2 where tmp1.c1=tmp2.c1;
+
+update t1 set c2 = [0.428146,0.408760,0.765300] where c1 = 5;
+update t1 set c2 = [0.422295,0.386228,0.339575] where c1 = 10;
+update t1 set c2 = [0.551996,0.833464,0.976193] where c1 = 15;
+update t1 set c2 = [0.671992,0.149204,0.135660] where c1 = 20;
+update t1 set c2 = [0.106091,0.676200,0.061431] where c1 = 25;
+update t1 set c2 = [0.902042,0.267381,0.836580] where c1 = 30;
+update t1 set c2 = [0.956250,0.207436,0.429831] where c1 = 35;
+update t1 set c2 = [0.468672,0.893935,0.574821] where c1 = 40;
+update t1 set c2 = [0.299619,0.441541,0.613601] where c1 = 45;
+update t1 set c2 = [0.071388,0.819782,0.356017] where c1 = 50;
+
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8;
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8;
+select count(*) from (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8) as tmp1, (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8) as tmp2 where tmp1.c1=tmp2.c1;
+
+call dbms_vector.rebuild_index('idx1','t1','c2');
+--disable_query_log
+eval select count(*) from $index_table_idx1;
+eval select count(*) from $index_id_table_idx1;
+eval select count(*)>0 from $index_snapshot_data_table_idx1;
+--enable_query_log
+
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8;
+select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8;
+select count(*) from (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) APPROXIMATE limit 8) as tmp1, (select * from t1 order by l2_distance(c2, [0.428146,0.408760,0.765300]) limit 8) as tmp2 where tmp1.c1=tmp2.c1;
+
+drop table t1;
+alter system set vector_memory_limit = 0;
+
+# check virtual table later
+PURGE RECYCLEBIN;

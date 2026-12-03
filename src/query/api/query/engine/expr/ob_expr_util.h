@@ -119,16 +119,6 @@ public:
   // Keep %int_val unchanged if datum is NULL or datum->is_null().
   static int get_int_param_val(common::ObDatum *datum, bool is_decint, int64_t &int_val);
 
-  // Set the ASCII string to expression result.
-  // e.g.:
-  //   dump() needs database charset output, but we can only generate ASCII string in code,
-  //   this function is used to convert the result characterset.
-  static int set_expr_asscii_result(const ObExpr &expr,
-                                      ObEvalCtx &ctx,
-                                      ObTextStringDatumResult &out_res,
-                                      const ObString &ascii, const int64_t datum_idx,
-                                      const bool is_ascii,
-                                      const common::ObCollationType src_coll_type = CS_TYPE_UTF8MB4_BIN);
   static int set_expr_ascii_result(const ObExpr &expr,
                                 ObEvalCtx &ctx,
                                 common::ObDatum &expr_datum,
@@ -147,11 +137,6 @@ public:
                                       common::ObString &out_str,
                                       const common::ObCollationType &out_collation,
                                       common::ObIAllocator &alloc);
-  static int convert_string_collation_for_regexp(const common::ObString &in_str,
-                                                 const common::ObCollationType &in_collation,
-                                                 common::ObString &out_str,
-                                                 const common::ObCollationType &out_collation,
-                                                 common::ObIAllocator &alloc);
   static int need_convert_string_collation(const common::ObCollationType &in_collation,
                                            const common::ObCollationType &out_collation,
                                            bool &need_convert);
@@ -160,14 +145,7 @@ public:
   static int deep_copy_str(const common::ObString &src, common::ObString &out,
                            common::ObIAllocator &alloc);
 
-  static int eval_stack_overflow_check(const ObExpr &rt_expr,
-                                       ObEvalCtx &ctx,
-                                       ObDatum &expr_datum);
 
-  static int eval_batch_stack_overflow_check(const ObExpr &expr,
-                                             ObEvalCtx &ctx,
-                                             const ObBitVector &skip,
-                                             const int64_t batch_size);
 
   static int get_real_expr_without_cast(const ObExpr *expr, const ObExpr *&out_expr);
 
@@ -229,7 +207,7 @@ int calc_##tritype##_expr(const ObExpr &expr, ObEvalCtx &ctx,                 \
     if (INVALID_DOUBLE_ARG_CHECK) {                                           \
       res_datum.set_null();                                                   \
     } else {                                                                  \
-      res_datum.set_double(tritype(arg));                                     \
+      res_datum.set_double(oceanbase::math_compat::tritype(arg));                                     \
     }                                                                         \
   } else {                                                                    \
     ret = OB_ERR_UNEXPECTED;                                                  \

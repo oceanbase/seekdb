@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_expr_log2.h"
+#include "share/ob_math_compat.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
@@ -38,15 +39,7 @@ int ObExprLog2::calc_result_type1(ObExprResType &type,
                                   common::ObExprTypeCtx &type_ctx) const
 {
   UNUSED(type_ctx);
-  int ret = OB_SUCCESS;
-  if (NOT_ROW_DIMENSION != row_dimension_ || ObMaxType == type1.get_type()) {
-    ret = OB_ERR_INVALID_TYPE_FOR_OP;
-  } else {
-    type.set_double();
-    type1.set_calc_type(ObDoubleType);
-    ObExprOperator::calc_result_flag1(type, type1);
-  }
-  return ret;
+  return calc_double_result_type_with_arg_cast(type, type1);
 }
 
 int calc_log2_expr(const ObExpr &expr, ObEvalCtx &ctx,
@@ -63,7 +56,7 @@ int calc_log2_expr(const ObExpr &expr, ObEvalCtx &ctx,
       LOG_USER_WARN(OB_EER_INVALID_ARGUMENT_FOR_LOGARITHM);
       res_datum.set_null();
     } else {
-      res_datum.set_double(std::log(val) / std::log(2));
+      res_datum.set_double(math_compat::log(val) / math_compat::log(2.0));
     }
   }
   return ret;

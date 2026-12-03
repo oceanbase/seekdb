@@ -140,7 +140,6 @@ int ObIColAggregator::copy_inrow_string_prefix(
     ObStorageDatum &prefix_datum)
 {
   int ret = OB_SUCCESS;
-  int64_t prefix_len = 0;
   if (OB_UNLIKELY(!prefix_datum.is_local_buf()
       || max_prefix_byte_len > ObSkipIndexColMeta::MAX_SKIP_INDEX_COL_LENGTH
       || orig_datum.is_null())) {
@@ -354,18 +353,24 @@ int ObColMaxAggregator::eval(ObIDatumIter &datum_iter)
   return ret;
 }
 
-int ObColMaxAggregator::get_result(const ObStorageDatum *&result)
+int ObIColAggregator::get_min_max_result(
+    const bool data_evaluated, const ObStorageDatum *&result)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(result_)) {
     ret = OB_NOT_INIT;
   } else {
-    if (!can_aggregate_ || !data_evaluated_) {
+    if (!can_aggregate_ || !data_evaluated) {
       result_->set_nop();
     }
     result = result_;
   }
   return ret;
+}
+
+int ObColMaxAggregator::get_result(const ObStorageDatum *&result)
+{
+  return get_min_max_result(data_evaluated_, result);
 }
 
 // Logically, we recognize a prefix as 'prefix + $MAX_CHARACTER' in max aggregation
@@ -524,16 +529,7 @@ int ObColMinAggregator::eval(ObIDatumIter &datum_iter)
 
 int ObColMinAggregator::get_result(const ObStorageDatum *&result)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(result_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    if (!can_aggregate_ || !data_evaluated_) {
-      result_->set_nop();
-    }
-    result = result_;
-  }
-  return ret;
+  return get_min_max_result(data_evaluated_, result);
 }
 
 int ObColMinAggregator::cmp_with_prefix(
@@ -1544,7 +1540,6 @@ int ObSkipIndexDataAggregator::eval(const ObIMicroBlockWriter &data_micro_writer
     ObStorageDatum tmp_result;
     for (int64_t i = 0; OB_SUCC(ret) && i < full_agg_metas_->count(); ++i) {
       const ObSkipIndexColMeta &idx_col_meta = full_agg_metas_->at(i);
-      bool evaluated = false;
       const int32_t single_col_agg_idx = single_col_agg_idxes_.at(i);
       if (!full_agg_metas_->at(i).is_single_col_agg()) {
         // skip
@@ -1836,27 +1831,6 @@ int ObIndexBlockAggregator::get_index_agg_result(ObIndexBlockRowDesc &row_desc)
              && OB_FAIL(skip_index_aggregator_.get_aggregated_row(row_desc.aggregated_row_))) {
   } else {
     aggregate_info_.get_agg_result(row_desc);
-  }
-  return ret;
-}
-
-int ObIndexBlockAggregator::get_index_row_agg_info(ObIndexRowAggInfo &index_row_agg_info,
-                                                   ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  const ObSkipIndexAggResult *agg_row = nullptr;
-  index_row_agg_info.reset();
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (need_data_aggregate()) {
-    if (OB_FAIL(skip_index_aggregator_.get_aggregated_row(agg_row))) {
-    } else if (OB_FAIL(index_row_agg_info.aggregated_row_.init(agg_row->get_agg_col_cnt(), allocator))) {
-    } else if (OB_FAIL(index_row_agg_info.aggregated_row_.deep_copy(*agg_row, allocator))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    index_row_agg_info.aggregate_info_ = aggregate_info_;
-    index_row_agg_info.need_data_aggregate_ = need_data_aggregate_;
   }
   return ret;
 }

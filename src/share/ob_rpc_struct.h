@@ -37,12 +37,11 @@
 #include "share/schema/ob_objpriv_mysql_schema_struct.h"
 #include "share/schema/ob_dependency_info.h"
 #include "share/schema/ob_trigger_info.h"
-#include "share/io/ob_io_calibration.h"
 #include "share/ob_est_row_count_record.h"
 #include "share/tablelock/ob_table_lock_priority.h"
 #include "share/transaction/ob_tx_id.h"
 #include "share/ob_tablet_autoincrement_param.h"
-#include "share/log/palf/log_define.h"
+#include "share/log/types/log_define.h"
 #include "share/config/ob_config_rpc_types.h"
 #include "share/scn.h"//SCN
 #include "share/resource_limit_calculator/ob_resource_limit_calculator.h"//ObUserResourceCalculateArg
@@ -147,7 +146,6 @@ public:
 
 class ObLoadRuntimeTableSchemaArg
 {
-  OB_UNIS_VERSION(1);
 public:
   int init(const uint64_t table_id, const ObIArray<share::ObLoadInnerTableSchemaInfo> *schema_infos,
       const ObIArray<int64_t> &insert_idx, const uint64_t data_version);
@@ -175,7 +173,6 @@ private:
 
 struct ObModifySysVarArg : public ObDDLArg
 {
-  OB_UNIS_VERSION(1);
 public:
   ObModifySysVarArg() : ObDDLArg(), is_inner_(false)
     { }
@@ -270,8 +267,6 @@ struct ObCreateForeignKeyArg;//Forward declaration
 
 struct ObCreateTableRes
 {
-  OB_UNIS_VERSION(1);
-
 public:
   ObCreateTableRes() :
       table_id_(OB_INVALID_ID),
@@ -288,28 +283,6 @@ public:
   }
   TO_STRING_KV(K_(table_id), K_(schema_version), K_(task_id), K_(do_nothing));
   uint64_t table_id_;
-  int64_t schema_version_;
-  int64_t task_id_;
-  bool do_nothing_;
-};
-
-struct ObDropTableRes
-{
-  OB_UNIS_VERSION(1);
-
-public:
-  ObDropTableRes() :
-    schema_version_(OB_INVALID_VERSION),
-    task_id_(OB_INVALID_ID),
-    do_nothing_(false)
-  {}
-  int assign(const ObDropTableRes &other) {
-    schema_version_ = other.schema_version_;
-    task_id_ = other.task_id_;
-    do_nothing_ = other.do_nothing_;
-    return common::OB_SUCCESS;
-  }
-  TO_STRING_KV(K_(schema_version), K_(task_id), K_(do_nothing));
   int64_t schema_version_;
   int64_t task_id_;
   bool do_nothing_;
@@ -439,7 +412,6 @@ public:
 
 struct ObUpdateStatCacheArg : public ObDDLArg
 {
-  OB_UNIS_VERSION_V(1);
 public:
   ObUpdateStatCacheArg()
     : table_id_(common::OB_INVALID_ID),
@@ -586,7 +558,6 @@ public:
 
 struct ObDropIndexRes final
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDropIndexRes()
     : index_table_id_(common::OB_INVALID_ID), schema_version_(0), task_id_(0)
@@ -1062,50 +1033,6 @@ public:
   ObNameGeneratedType name_generated_type_;
 };
 
-
-struct ObSetCommentArg : public ObDDLArg
-{
-  OB_UNIS_VERSION(1);
-public:
-  enum OP_TYPE {
-    MIN_OP_TYPE = 1,
-    COMMENT_TABLE,
-    COMMENT_COLUMN,
-    MAX_OP_TYPE = 1000
-  };
-  ObSetCommentArg():
-    ObDDLArg(),
-    session_id_(common::OB_INVALID_ID),
-    database_name_(),
-    table_name_(),
-    table_comment_(),
-    column_name_list_(),
-    column_comment_list_(),
-    op_type_(MIN_OP_TYPE)
-  {
-  }
-  virtual ~ObSetCommentArg() {
-  }
-  bool is_valid() const;
-  TO_STRING_KV(K(ObDDLArg()),
-               K_(session_id),
-               K_(database_name),
-               K_(table_name),
-               K_(column_name_list),
-               K_(column_comment_list),
-               K_(table_comment),
-               K_(op_type));
-public:
-  uint64_t session_id_;
-  common::ObString database_name_;
-  common::ObString table_name_;
-  common::ObString table_comment_;
-  common::ObSArray<common::ObString> column_name_list_;
-  common::ObSArray<common::ObString> column_comment_list_;
-  OP_TYPE op_type_;
-private:
-   DISALLOW_COPY_AND_ASSIGN(ObSetCommentArg);
-};
 
 struct ObAlterTableArg : public ObDDLArg
 {
@@ -1965,6 +1892,7 @@ public:
   bool is_valid() const;
   void reset();
   int assign(const ObCreateTabletInfo &info);
+  bool is_bind_hidden_tablets() const;
   int init(const ObIArray<common::ObTabletID> &tablet_ids,
            const common::ObTabletID data_tablet_id,
            const common::ObIArray<int64_t> &table_schema_index,
@@ -2071,7 +1999,6 @@ using ObClearTabletAutoincSeqCacheArg = ObBatchRemoveTabletArg;
 
 struct ObCalcColumnChecksumRequestArg final
 {
-  OB_UNIS_VERSION(1);
 public:
   ObCalcColumnChecksumRequestArg() { reset(); }
   ~ObCalcColumnChecksumRequestArg() = default;
@@ -2082,7 +2009,6 @@ public:
       K_(snapshot_version), K_(source_table_id), K_(task_id), K_(calc_items), K_(user_parallelism));
   struct SingleItem final
   {
-    OB_UNIS_VERSION(2);
   public:
     SingleItem() { reset(); }
     ~SingleItem() = default;
@@ -2109,14 +2035,12 @@ private:
 
 struct ObCalcColumnChecksumRequestRes final
 {
-  OB_UNIS_VERSION(1);
 public:
   common::ObSEArray<int, 10> ret_codes_;
 };
 
 struct ObCalcColumnChecksumResponseArg
 {
-  OB_UNIS_VERSION(2);
 public:
   ObCalcColumnChecksumResponseArg() { reset(); }
   ~ObCalcColumnChecksumResponseArg() = default;
@@ -2157,31 +2081,6 @@ private:
 //----Structs for managing privileges----
 
 
-struct ObSwitchSchemaArg
-{
-  OB_UNIS_VERSION(1);
-public:
-  explicit ObSwitchSchemaArg()
-    : schema_info_(),
-      force_refresh_(false),
-      is_async_(false) {}
-  explicit ObSwitchSchemaArg(
-       const share::schema::ObRefreshSchemaInfo &schema_info,
-       const bool force_refresh,
-       const bool is_async)
-    : schema_info_(schema_info),
-      force_refresh_(force_refresh),
-      is_async_(is_async) {}
-  ~ObSwitchSchemaArg() {}
-  bool is_valid() const { return schema_info_.is_valid(); }
-
-  DECLARE_TO_STRING;
-
-  share::schema::ObRefreshSchemaInfo schema_info_;
-  bool force_refresh_;
-  bool is_async_;
-};
-
 struct ObTabletPair final
 {
   OB_UNIS_VERSION(1);
@@ -2214,7 +2113,6 @@ public:
 
 struct ObDDLCheckTabletMergeStatusArg final
 {
-  OB_UNIS_VERSION(2);
 public:
   ObDDLCheckTabletMergeStatusArg()
     : tablet_ids_(), snapshot_version_()
@@ -2264,7 +2162,6 @@ public:
 
 struct ObDDLCheckTabletMergeStatusResult
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDDLCheckTabletMergeStatusResult()
     : merge_status_() {}
@@ -2786,7 +2683,6 @@ public:
 
 struct ObAdminSetConfigArg
 {
-  OB_UNIS_VERSION(1);
 public:
   ObAdminSetConfigArg() : items_(), is_inner_(false) {}
   ~ObAdminSetConfigArg() {}
@@ -2810,22 +2706,18 @@ public:
     status_(share::schema::INDEX_STATUS_MAX),
     convert_status_(true),
     in_offline_ddl_white_list_(false),
-    data_table_id_(common::OB_INVALID_ID),
-    database_name_(),
     task_id_(0),
     error_code_(OB_SUCCESS)
   {}
   bool is_valid() const;
   virtual bool is_allow_when_disable_ddl() const;
   virtual bool is_in_offline_ddl_white_list() const { return in_offline_ddl_white_list_; }
-  TO_STRING_KV(K_(index_table_id), K_(status), K_(convert_status), K_(in_offline_ddl_white_list), K_(task_id), K_(error_code), K_(data_table_id), K_(database_name));
+  TO_STRING_KV(K_(index_table_id), K_(status), K_(convert_status), K_(in_offline_ddl_white_list), K_(task_id), K_(error_code));
 
   uint64_t index_table_id_;
   share::schema::ObIndexStatus status_;
   bool convert_status_;
   bool in_offline_ddl_white_list_;
-  uint64_t data_table_id_;
-  ObString database_name_;
   int64_t task_id_;
   int error_code_;
 };
@@ -3326,8 +3218,6 @@ struct ObEstPartArgElement
   ObEstPartArgElement() : batch_(), scan_flag_(),
     index_id_(common::OB_INVALID_ID), range_columns_count_(0), tablet_id_(), tx_id_()
   {}
-  // Essentially, we can use ObIArray<ObNewRange> here
-  // For compatibility reason, we still use ObSimpleBatch
   common::ObSimpleBatch batch_;
   common::ObQueryFlag scan_flag_;
   int64_t index_id_;
@@ -3343,25 +3233,15 @@ struct ObEstPartArgElement
       K(range_columns_count_),
       K(tablet_id_),
       K(tx_id_));
-  int64_t get_serialize_size(void) const;
-  int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
-  int deserialize(common::ObIAllocator &allocator,
-                  const char *buf,
-                  const int64_t data_len,
-                  int64_t &pos);
 };
 
 struct ObEstPartArg
 {
-  //Deserialization use
-  common::ObArenaAllocator allocator_;
-
   int64_t schema_version_;
   common::ObSEArray<ObEstPartArgElement, 4, common::ModulePageAllocator, true> index_params_;
 
   ObEstPartArg()
-      : allocator_(common::ObModIds::OB_SQL_QUERY_RANGE),
-        schema_version_(0),
+      : schema_version_(0),
         index_params_()
   {}
   ~ObEstPartArg() { reset(); }
@@ -3370,8 +3250,6 @@ struct ObEstPartArg
 
   TO_STRING_KV(K_(schema_version),
                K_(index_params));
-
-  OB_UNIS_VERSION(1);
 };
 
 struct ObEstPartResElement
@@ -3399,7 +3277,6 @@ struct ObEstPartResElement
   }
 
   TO_STRING_KV(K(logical_row_count_), K(physical_row_count_), K(reliable_), K(est_records_));
-  OB_UNIS_VERSION(1);
 };
 
 struct ObEstPartRes
@@ -3410,8 +3287,6 @@ struct ObEstPartRes
   {}
 
   TO_STRING_KV(K(index_param_res_));
-
-  OB_UNIS_VERSION(1);
 };
 
 struct ObGetWRSArg
@@ -3519,23 +3394,6 @@ public:
   int64_t task_id_;
 };
 
-struct ObParallelDDLRes
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObParallelDDLRes():
-  schema_version_(common::OB_INVALID_VERSION)
-  {}
-  int assign(const ObParallelDDLRes &other) {
-    int ret = common::OB_SUCCESS;
-    schema_version_ = other.schema_version_;
-    return ret;
-  }
-public:
-  TO_STRING_KV(K_(schema_version));
-  int64_t schema_version_;
-};
-
 struct ObAlterTableRes
 {
   OB_UNIS_VERSION(1);
@@ -3580,7 +3438,6 @@ public:
 
 struct ObDropDatabaseRes final
 {
-  OB_UNIS_VERSION(1);
 public:
   ObDropDatabaseRes()
     : ddl_res_(),
@@ -3674,7 +3531,6 @@ enum TransToolCmd
 
 struct ObDDLLocalBuildResponse final
 {
-  OB_UNIS_VERSION(2);
 public:
   ObDDLLocalBuildResponse()
     : tablet_id_(),
@@ -3780,7 +3636,6 @@ public:
 
 struct ObFlushOptStatArg
 {
-  OB_UNIS_VERSION(1);
 public:
   ObFlushOptStatArg() : is_flush_col_usage_(false), is_flush_dml_stat_(false) {}
   ObFlushOptStatArg(const bool is_flush_col_usage,
@@ -3811,7 +3666,6 @@ private:
 
 struct ObEstBlockArgElement
 {
-  OB_UNIS_VERSION(1);
 public:
   ObEstBlockArgElement() : tablet_id_() {}
   bool is_valid() const { return tablet_id_.is_valid(); }
@@ -3823,7 +3677,6 @@ public:
 
 struct ObEstBlockArg
 {
-  OB_UNIS_VERSION(1);
 public:
   common::ObSEArray<ObEstBlockArgElement, 4> tablet_params_arg_;
   bool is_valid() const;
@@ -3833,7 +3686,6 @@ public:
 
 struct ObEstBlockResElement
 {
-  OB_UNIS_VERSION(1);
 public:
   int64_t macro_block_count_;
   int64_t micro_block_count_;
@@ -3848,7 +3700,6 @@ public:
 
 struct ObEstBlockRes
 {
-  OB_UNIS_VERSION(1);
 public:
   common::ObSEArray<ObEstBlockResElement, 4> tablet_params_res_;
   bool is_valid() const { return true; }
@@ -3948,7 +3799,6 @@ public:
   ~ObInitRuntimeConfigArg() {}
   bool is_valid() const { return configs_.count() > 0; }
   int assign(const ObInitRuntimeConfigArg &other);
-  int add_config(const ObRuntimeConfigArg &arg);
   const common::ObSArray<ObRuntimeConfigArg> &get_configs() const { return configs_; }
   TO_STRING_KV(K_(configs));
 private:
@@ -3982,24 +3832,6 @@ public:
 
   ObSArray<uint64_t> view_ids_;
 };
-
-struct ObCancelGatherStatsArg
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObCancelGatherStatsArg() : task_id_() {}
-  bool is_valid() const { return true; }
-
-  common::ObString task_id_;
-  TO_STRING_KV(K(task_id_));
-};
-
-
-
-
-
-
-
 
 struct ObCreateAiModelArg : public ObDDLArg
 {

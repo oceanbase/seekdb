@@ -16,6 +16,7 @@
 
 
 #include "ob_tx_data_memtable.h"
+#include <inttypes.h>
 #include "storage/compaction/ob_schedule_dag_func.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
 #include "share/rc/ob_server_runtime.h"
@@ -242,7 +243,6 @@ int ObTxDataMemtable::pre_process_for_merge()
   ObTxDataGuard fake_tx_data_guard;
   ObTimeGuard tg("pre process for tx datas merge", 0);
   fake_tx_data_guard.reset();
-  bool inserted_fake = false;
 
   if (State::FROZEN != state_) {
     // only do pre process for frozen tx data memtable
@@ -1052,7 +1052,7 @@ int ObTxDataMemtable::dump2text(const char *fname)
   if (OB_ISNULL(fname)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "fanme is NULL");
-  } else if (snprintf(real_fname, sizeof(real_fname), "%s.%ld", fname,
+  } else if (snprintf(real_fname, sizeof(real_fname), "%s.%" PRId64, fname,
                       ::oceanbase::common::ObTimeUtility::current_time()) >= (int64_t)sizeof(real_fname)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "fname too long", K(fname));
@@ -1072,7 +1072,7 @@ int ObTxDataMemtable::dump2text(const char *fname)
     } else {
       fprintf(fd,
           "memtable: key=%s is_inited=%d construct_list_done=%d pre_process_done=%d do_recycle_=%d min_tx_log_ts=%s max_tx_log_ts=%s "
-          "min_start_log_ts=%s inserted_cnt=%ld deleted_cnt=%ld write_ref=%ld occupied_size=%ld total_undo_node_cnt=%ld last_insert_ts=%ld "
+          "min_start_log_ts=%s inserted_cnt=%" PRId64 " deleted_cnt=%" PRId64 " write_ref=%" PRId64 " occupied_size=%" PRId64 " total_undo_node_cnt=%" PRId64 " last_insert_ts=%" PRId64 " "
           "state=%d\n",
           key_ptr,
           is_inited_,
@@ -1090,7 +1090,7 @@ int ObTxDataMemtable::dump2text(const char *fname)
           last_insert_ts_,
           state_);
     }
-    fprintf(fd, "tx_data_count=%ld \n", tx_data_map_->count());
+    fprintf(fd, "tx_data_count=%" PRId64 " \n", tx_data_map_->count());
     DumpTxDataMemtableFunctor fn(fd);
     // tx_data_map_->for_each(fn);
   }
@@ -1169,7 +1169,7 @@ void ObTxDataMemtable::DEBUG_print_start_scn_list_(const char* fname)
 
       ObCStringHelper helper;
       fprintf(fd,
-              "ObTxData : tx_id=%-19ld state=%-8s start_scn=%-19s "
+              "ObTxData : tx_id=%-19" PRId64 " state=%-8s start_scn=%-19s "
               "end_scn=%-19s "
               "commit_version=%-19s\n",
               tx_data->tx_id_.get_id(),
@@ -1223,66 +1223,6 @@ void ObTxDataMemtable::DEBUG_print_merged_commit_versions_(ObCommitVersionsArray
 
 
 // ********************* Derived functions which are not supported *******************
-
-int ObTxDataMemtable::get(const storage::ObTableIterParam &param,
-                          storage::ObTableAccessContext &context,
-                          const blocksstable::ObDatumRowkey &rowkey,
-                          ObStoreRowIterator *&row_iter)
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkey);
-  UNUSED(row_iter);
-  return ret;
-}
-
-int ObTxDataMemtable::multi_get(const ObTableIterParam &param,
-                                ObTableAccessContext &context,
-                                const common::ObIArray<blocksstable::ObDatumRowkey> &rowkeys,
-                                ObStoreRowIterator *&row_iter)
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkeys);
-  UNUSED(row_iter);
-  return ret;
-}
-
-int ObTxDataMemtable::multi_scan(const ObTableIterParam &param,
-                                 ObTableAccessContext &context,
-                                 const common::ObIArray<blocksstable::ObDatumRange> &ranges,
-                                 ObStoreRowIterator *&row_iter)
-
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(ranges);
-  UNUSED(row_iter);
-  return ret;
-}
-
-int ObTxDataMemtable::get_frozen_schema_version(int64_t &schema_version) const
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(schema_version);
-  return ret;
-}
-
-int ObTxDataMemtable::get(const storage::ObTableIterParam &param,
-                          storage::ObTableAccessContext &context,
-                          const blocksstable::ObDatumRowkey &rowkey,
-                          blocksstable::ObDatumRow &row)
-{
-  int ret = OB_NOT_SUPPORTED;
-  UNUSED(param);
-  UNUSED(context);
-  UNUSED(rowkey);
-  UNUSED(row);
-  return ret;
-}
 
 
 }  // namespace storage

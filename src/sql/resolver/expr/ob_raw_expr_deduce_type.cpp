@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "sql/engine/expr/cast_type_descriptor.h"
 #include "share/object/ob_obj_cast_util.h"
 #include "sql/resolver/expr/ob_raw_expr_deduce_type.h"
 #include "sql/engine/expr/ob_expr_version.h"
@@ -23,7 +24,7 @@
 #include "sql/engine/expr/ob_array_expr_utils.h"
 #include "sql/engine/expr/plugin_function_expr.h"
 #include "sql/resolver/expr/plugin_expr_type.h"
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 #include "rpc/obmysql/ob_mysql_util.h"
 
 namespace oceanbase
@@ -1308,13 +1309,12 @@ int ObRawExprDeduceType::set_json_agg_result_type(ObAggFunRawExpr &expr, ObExprR
           ret = OB_ERR_INVALID_TYPE_FOR_OP;
           LOG_USER_ERROR(OB_ERR_INVALID_TYPE_FOR_OP, "CHAR", ob_obj_type_str(col_type.get_type()));
         } else {
-          ParseNode parse_node;
-          parse_node.value_ = static_cast<ObConstRawExpr *>(return_type_expr)->get_value().get_int();
+          CastTypeDescriptor type_descriptor(static_cast<ObConstRawExpr *>(return_type_expr)->get_value().get_int());
           ObScale scale = static_cast<ObConstRawExpr *>(return_type_expr)->get_accuracy().get_scale();
           bool is_json_type = (scale == 1) && (col_type.get_type_class() == ObJsonTC);
-          is_json_type = (is_json_type || parse_node.value_ == 0);
-          ObObjType obj_type = static_cast<ObObjType>(parse_node.int16_values_[OB_NODE_CAST_TYPE_IDX]);
-          result_type.set_collation_type(static_cast<ObCollationType>(parse_node.int16_values_[OB_NODE_CAST_COLL_IDX]));
+          is_json_type = (is_json_type || type_descriptor.value() == 0);
+          ObObjType obj_type = static_cast<ObObjType>(type_descriptor.type());
+          result_type.set_collation_type(static_cast<ObCollationType>(type_descriptor.collation()));
           if (ob_is_string_type(obj_type) && !is_json_type) {
             result_type.set_type(obj_type);
             result_type.set_length(OB_MAX_SQL_LENGTH);
@@ -1639,9 +1639,9 @@ int ObRawExprDeduceType::visit(ObAggFunRawExpr &expr)
                 result_type.set_type(to_type);
               }
               result_type.set_scale(
-                  ObAccuracy::DDL_DEFAULT_ACCURACY2[0][to_type].get_scale());
+                  ObAccuracy::DDL_DEFAULT_ACCURACY[to_type].get_scale());
               result_type.set_precision(
-                  ObAccuracy::DDL_DEFAULT_ACCURACY2[0][to_type].get_precision());
+                  ObAccuracy::DDL_DEFAULT_ACCURACY[to_type].get_precision());
               expr.set_result_type(result_type);
               ObCastMode def_cast_mode = CM_NONE;
               result_type.set_calc_type(result_type.get_type());
@@ -1800,7 +1800,7 @@ int ObRawExprDeduceType::visit(ObAggFunRawExpr &expr)
         ObPrecision child_prec = expr.get_param_expr(0)->get_result_type().get_precision();
         if (child_prec == PRECISION_UNKNOWN_YET) {
           // unknown precision, use default precision
-          child_prec = ObAccuracy::DDL_DEFAULT_ACCURACY2[0][child_type].get_precision();
+          child_prec = ObAccuracy::DDL_DEFAULT_ACCURACY[child_type].get_precision();
         }
         result_type.set_calc_precision(child_prec);
       }
@@ -1830,9 +1830,9 @@ int ObRawExprDeduceType::add_median_percentile_implicit_cast(ObAggFunRawExpr &ex
     ObExprResType res_number_type;
     res_number_type.set_number();
     res_number_type.set_scale(
-        ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_scale());
+        ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_scale());
     res_number_type.set_precision(
-        ObAccuracy::DDL_DEFAULT_ACCURACY2[0][ObNumberType].get_precision());
+        ObAccuracy::DDL_DEFAULT_ACCURACY[ObNumberType].get_precision());
     res_number_type.set_calc_meta(res_number_type.get_obj_meta());
     res_number_type.set_calc_accuracy(res_number_type.get_accuracy());
     const int64_t cast_order_idx = expr.get_real_param_count();//order item expr pos
@@ -2015,10 +2015,10 @@ int ObRawExprDeduceType::adjust_cast_as_signed_unsigned(ObSysFunRawExpr &expr)
   } else {
     ObObjType src_type = param_expr1->get_result_type().get_type();
     ObObjTypeClass src_tc = ob_obj_type_class(src_type);
-    ParseNode node;
+    CastTypeDescriptor type_descriptor;
     ObConstRawExpr *const_expr = static_cast<ObConstRawExpr*>(param_expr2);
-    node.value_ = const_expr->get_param().get_int();
-    const ObObjType obj_type = static_cast<ObObjType>(node.int16_values_[OB_NODE_CAST_TYPE_IDX]);
+    type_descriptor = CastTypeDescriptor(const_expr->get_param().get_int());
+    const ObObjType obj_type = static_cast<ObObjType>(type_descriptor.type());
     ObObjType dst_type = ObMaxType;
     if (ObIntTC == src_tc && ObUInt64Type == obj_type) {
       dst_type = INT_OPPOSITE_SIGNED_INT_TYPE[src_type];
@@ -2031,8 +2031,8 @@ int ObRawExprDeduceType::adjust_cast_as_signed_unsigned(ObSysFunRawExpr &expr)
     }
     if (ObMaxType != dst_type && obj_type != dst_type) {
       ObObj val;
-      node.int16_values_[OB_NODE_CAST_TYPE_IDX] = static_cast<int16_t>(dst_type);
-      val.set_int(node.value_);
+      type_descriptor.set_type(dst_type);
+      val.set_int(type_descriptor.value());
       const_expr->set_value(val);
     }
   }
@@ -2184,7 +2184,7 @@ int ObRawExprDeduceType::visit(ObWinFunRawExpr &expr)
 {
   int ret = OB_SUCCESS;
   ObRawExprResType result_number_type;
-  result_number_type.set_accuracy(ObAccuracy::MAX_ACCURACY2[0][ObNumberType]);
+  result_number_type.set_accuracy(ObAccuracy::MAX_ACCURACY[ObNumberType]);
   result_number_type.set_number();
 
   common::ObIArray<ObRawExpr *> &func_params = expr.get_func_params();
@@ -2599,13 +2599,12 @@ int ObRawExprDeduceType::set_agg_json_array_result_type(ObAggFunRawExpr &expr,
       returning_type->get_data_type() != ObIntType) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ParseNode parse_node;
-    parse_node.value_ = static_cast<ObConstRawExpr *>(returning_type)->get_value().get_int();
-    ObObjType obj_type = static_cast<ObObjType>(parse_node.int16_values_[OB_NODE_CAST_TYPE_IDX]);
-    result_type.set_collation_type(static_cast<ObCollationType>(parse_node.int16_values_[OB_NODE_CAST_COLL_IDX]));
+    CastTypeDescriptor type_descriptor(static_cast<ObConstRawExpr *>(returning_type)->get_value().get_int());
+    ObObjType obj_type = static_cast<ObObjType>(type_descriptor.type());
+    result_type.set_collation_type(static_cast<ObCollationType>(type_descriptor.collation()));
     result_type.set_type(obj_type);
     if (ob_is_string_type(obj_type)) {
-      result_type.set_full_length(parse_node.int32_values_[OB_NODE_CAST_C_LEN_IDX],
+      result_type.set_full_length(type_descriptor.length(),
                                   returning_type->get_result_type().get_accuracy().get_length_semantics());
       if (ob_is_blob(obj_type, result_type.get_collation_type())) {
         result_type.set_collation_type(CS_TYPE_BINARY);
@@ -2615,7 +2614,7 @@ int ObRawExprDeduceType::set_agg_json_array_result_type(ObAggFunRawExpr &expr,
         result_type.set_calc_collation_type(my_session_->get_nls_collation());
       }
       result_type.set_collation_level(CS_LEVEL_IMPLICIT);
-    } else if (ob_is_json(obj_type) || parse_node.value_ == 0) {
+    } else if (ob_is_json(obj_type) || type_descriptor.value() == 0) {
       result_type.set_json();
       result_type.set_length((ObAccuracy::DDL_DEFAULT_ACCURACY[ObJsonType]).get_length());
     }

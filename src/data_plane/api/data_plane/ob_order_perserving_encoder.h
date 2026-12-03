@@ -15,7 +15,6 @@
  */
 
 #include "lib/ob_define.h"
-#include <openssl/evp.h>
 #include "lib/container/ob_se_array.h"
 #include "lib/charset/ob_charset.h"
 #include "lib/string/ob_sql_string.h"
@@ -31,19 +30,6 @@ using namespace common;
 using namespace common::number;
 namespace share
 {
-// sort perserving encoder mode
-enum ObSorEncMode {
-  OB_INVALID_MODE = 0,
-  OB_NF = 1,        // compare nulls first
-  OB_NL = 2,        // compare nulls last
-  OB_FT_EXT = 3,    // need field termination for extended format
-  OB_FT_MYSQL = 4,  // need field termination in mysql mode
-  OB_DESC = 5,      // descrease, Notes: asc by default
-  OB_NONE = 6,      // do nothing
-  OB_CMP_CB = 7,    // combine bytes to compare
-  OB_MAX_MODE
-};
-
 class ObEncParam {
 public:
   ObCollationType cs_type_;
@@ -54,7 +40,6 @@ public:
   bool is_memcmp_;
   bool is_valid_uni_;
   ObObjType type_;
-  ObSorEncMode enc_mod_;
   bool is_simdopt_;
 
   ObEncParam()
@@ -66,7 +51,6 @@ public:
       is_memcmp_(false),
       is_valid_uni_(true),
       type_(ObObjType::ObNullType),
-      enc_mod_(ObSorEncMode::OB_INVALID_MODE),
       is_simdopt_(true)
   {}
 
@@ -78,7 +62,6 @@ public:
                K_(is_asc),
                K_(is_nullable),
                K_(is_null_first),
-               K_(enc_mod),
                K_(is_simdopt));
 };
 

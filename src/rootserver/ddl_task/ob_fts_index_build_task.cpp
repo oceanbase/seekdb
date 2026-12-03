@@ -17,16 +17,15 @@
 #define USING_LOG_PREFIX RS
 
 #include "rust/config.h"
+#include <inttypes.h>
 #include "rootserver/ddl_task/ob_fts_index_build_task.h"
 #include "share/rc/ob_server_runtime.h"
-#include "rootserver/ob_local_ddl_serial_call.h"
+#include "share/ob_local_ddl_serial_call.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "share/ob_ddl_error_message_table_operator.h"
-#include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "rootserver/ob_local_management_service.h"
 #include "storage/ddl/ob_ddl_lock.h"
-#include "share/ob_ddl_sim_point.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "storage/fts/dict/ob_gen_dic_loader.h"
 #include "storage/fts/dict/ob_dic_loader.h"
@@ -116,7 +115,7 @@ int ObFtsIndexBuildTask::init(
   if (OB_FAIL(ret)) {
   } else if (use_doc_id_ && index_schema->is_rowkey_doc_id() && (snapshot_version <= 0)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(deep_copy_index_arg(allocator_,
+  } else if (OB_FAIL(deep_copy_ddl_arg(allocator_,
                                          create_index_arg,
                                          create_index_arg_))) {
   } else if (OB_FAIL(ObFtsIndexBuilderUtil::decide_parallelism(create_index_arg.index_type_, parallelism, parallelism_))) {
@@ -282,38 +281,11 @@ bool ObFtsIndexBuildTask::is_valid() const
   return is_inited_ && !trace_id_.is_invalid();
 }
 
-int ObFtsIndexBuildTask::deep_copy_index_arg(
-    common::ObIAllocator &allocator,
-    const obcall::ObCreateIndexArg &source_arg,
-    obcall::ObCreateIndexArg &dest_arg)
-{
-  int ret = OB_SUCCESS;
-  const int64_t serialize_size = source_arg.get_serialize_size();
-  char *buf = nullptr;
-  int64_t pos = 0;
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(source_arg.serialize(buf, serialize_size, pos))) {
-  } else if (FALSE_IT(pos = 0)) {
-  } else if (OB_FAIL(dest_arg.deserialize(buf, serialize_size, pos))) {
-  }
-  if (OB_FAIL(ret) && nullptr != buf) {
-    allocator.free(buf);
-  }
-  return ret;
-}
-
 int ObFtsIndexBuildTask::check_health()
 {
   int ret = OB_SUCCESS;
   const ObDDLTaskStatus status = static_cast<ObDDLTaskStatus>(task_status_);
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) {
-  } else if (OB_FAIL(refresh_schema_version())) {
+  if (OB_FAIL(refresh_task_status_and_schema())) {
   } else if (status == ObDDLTaskStatus::FAIL) {
     /*already failed, and have submitted drop index task, do nothing*/
   } else if (OB_ISNULL(GCTX.schema_service_)) {
@@ -323,18 +295,12 @@ int ObFtsIndexBuildTask::check_health()
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *index_schema = nullptr;
     bool is_data_table_exist = false;
-    bool is_all_indexes_exist = false;
     if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(schema_guard.check_table_exist(object_id_,
                                                       is_data_table_exist))) {
     } else if (status != ObDDLTaskStatus::FAIL && !is_data_table_exist) {
       ret = OB_TABLE_NOT_EXIST;
     }
-    #ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = check_errsim_error();
-      }
-    #endif
     if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)
       && static_cast<ObDDLTaskStatus>(task_status_) != ObDDLTaskStatus::FAIL) {
       const ObDDLTaskStatus old_status = static_cast<ObDDLTaskStatus>(task_status_);
@@ -414,13 +380,6 @@ int ObFtsIndexBuildTask::prepare()
   } else {
     state_finished = true;
   }
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(EventTable::EN_FTS_INDEX_BUILD_PREPARE_FAILED) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
   DEBUG_SYNC(BUILD_FTS_INDEX_PREPARE_STATUS);
 
   if (state_finished || OB_FAIL(ret)) {
@@ -468,7 +427,7 @@ int ObFtsIndexBuildTask::prepare_aux_table(
       } else if (OB_FAIL(arg.create_index_arg_.assign(index_arg))) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FALSE_IT(arg.snapshot_version_ = snapshot_version_)) {
-      } else if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->create_aux_index(arg, res); }))) {
+      } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->create_aux_index(arg, res); }))) {
       } else if (res.schema_generated_) {
         task_submitted = true;
         aux_table_id = res.aux_table_id_;
@@ -580,13 +539,6 @@ int ObFtsIndexBuildTask::prepare_aux_index_tables()
     }
   }
   if (OB_SUCC(ret)) {
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_FTS_INDEX_BUILD_DOC_ROWKEY_FAILED) OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-      }
-    }
-#endif
     DEBUG_SYNC(BEFOR_PREPARE_CREATE_TFS_INDEX_DOC_ROWKEY);
     if (OB_FAIL(ret)) {
     } else if (use_doc_id_ && OB_FAIL(prepare_aux_table(
@@ -598,13 +550,6 @@ int ObFtsIndexBuildTask::prepare_aux_index_tables()
       if (!use_doc_id_) {
         doc_rowkey_task_submitted_ = true;
       }
-#ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = OB_E(EventTable::EN_FTS_INDEX_BUILD_INDEX_FAILED) OB_SUCCESS;
-        if (OB_FAIL(ret)) {
-        }
-      }
-#endif
      DEBUG_SYNC(BEFOR_PREPARE_CREATE_TFS_INDEX_WORD_DOC);
      if (OB_FAIL(ret)) {
      } else if (OB_FAIL(prepare_aux_table(domain_index_aux_type,
@@ -614,13 +559,6 @@ int ObFtsIndexBuildTask::prepare_aux_index_tables()
      } else if (!is_fts_task()) {
        fts_doc_word_task_submitted_ = true;
      } else {
-#ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = OB_E(EventTable::EN_FTS_INDEX_BUILD_DOC_WORD_FAILED) OB_SUCCESS;
-        if (OB_FAIL(ret)) {
-        }
-      }
-#endif
       DEBUG_SYNC(BEFOR_PREPARE_CREATE_TFS_INDEX_DOC_WORD);
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(prepare_aux_table(fts_doc_word_type,
@@ -670,7 +608,7 @@ int ObFtsIndexBuildTask::construct_create_index_arg(
 int ObFtsIndexBuildTask::construct_rowkey_doc_arg(obcall::ObCreateIndexArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg_, arg))) {
+  if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg_, arg))) {
   } else if (FALSE_IT(arg.index_type_ = INDEX_TYPE_ROWKEY_DOC_ID_LOCAL)) {
   } else if (FALSE_IT(arg.index_option_.parser_name_.reset())) {
   } else if (OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(arg,
@@ -682,7 +620,7 @@ int ObFtsIndexBuildTask::construct_rowkey_doc_arg(obcall::ObCreateIndexArg &arg)
 int ObFtsIndexBuildTask::construct_doc_rowkey_arg(obcall::ObCreateIndexArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg_, arg))) {
+  if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg_, arg))) {
   } else if (FALSE_IT(arg.index_type_ = INDEX_TYPE_DOC_ID_ROWKEY_LOCAL)) {
   } else if (FALSE_IT(arg.index_option_.parser_name_.reset())) {
   } else if (OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(arg,
@@ -694,7 +632,7 @@ int ObFtsIndexBuildTask::construct_doc_rowkey_arg(obcall::ObCreateIndexArg &arg)
 int ObFtsIndexBuildTask::construct_domain_index_aux_arg(obcall::ObCreateIndexArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg_, arg))) {
+  if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg_, arg))) {
   } else if (is_fts_task()) {
     if (OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(arg, &allocator_))) {
     }
@@ -705,7 +643,7 @@ int ObFtsIndexBuildTask::construct_domain_index_aux_arg(obcall::ObCreateIndexArg
 int ObFtsIndexBuildTask::construct_fts_doc_word_arg(obcall::ObCreateIndexArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(deep_copy_index_arg(allocator_, create_index_arg_, arg))) {
+  if (OB_FAIL(deep_copy_ddl_arg(allocator_, create_index_arg_, arg))) {
   } else if (FALSE_IT(arg.index_type_ = INDEX_TYPE_FTS_DOC_WORD_LOCAL)) {
   } else if (OB_FAIL(ObFtsIndexBuilderUtil::generate_fts_aux_index_name(arg,
                                                                         &allocator_))) {
@@ -839,15 +777,8 @@ int ObFtsIndexBuildTask::wait_aux_table_complement()
       if (iter->second.ret_code_ == INT64_MAX) {
         // maybe ddl already finish when switching rs
         HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-          int64_t unused_user_msg_len = 0;
-          ObAddr unused_addr;
-          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id,
-                                                      target_object_id,
-                                                      unused_addr,
-                                                      false /* is_ddl_retry_task */,
-                                                      *GCTX.sql_proxy_,
-                                                      error_message,
-                                                      unused_user_msg_len))) {
+          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+              child_task_id, *GCTX.sql_proxy_, error_message))) {
             if (OB_ENTRY_NOT_EXIST == ret) {
               ret = OB_SUCCESS;
               LOG_INFO("ddl task not finish", K(task_key),
@@ -906,31 +837,8 @@ int ObFtsIndexBuildTask::on_child_task_finish(
     const uint64_t child_task_key,
     const int ret_code)
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(common::OB_INVALID_ID == child_task_key)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    TCWLockGuard guard(lock_);
-    int64_t org_ret = INT64_MAX;
-    rootserver::ObDomainDependTaskStatus status;
-    if (OB_FAIL(dependent_task_result_map_.get_refactored(child_task_key,
-                                                          status))) {
-      if (OB_HASH_NOT_EXIST == ret) {
-        ret = OB_ENTRY_NOT_EXIST;
-      }
-    } else if (org_ret != INT64_MAX && org_ret != ret_code) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(status.ret_code_ = ret_code)) {
-    } else if (OB_FAIL(dependent_task_result_map_.set_refactored(child_task_key,
-                                                                 status,
-                                                                 true/*overwrite*/))) {
-    } else {
-      LOG_INFO("child task finish successfully", K(child_task_key));
-    }
-  }
-  return ret;
+  return ObDomainIndexBuilderUtil::record_domain_child_result(
+      is_inited_, lock_, dependent_task_result_map_, child_task_key, ret_code);
 }
 
 
@@ -1170,38 +1078,18 @@ int ObFtsIndexBuildTask::deserialize_params_from_message(
 
     if (OB_SUCC(ret) && !dependent_task_result_map_.created()
         && OB_FAIL(dependent_task_result_map_.create(num_fts_child_task, lib::ObLabel("DepTasMap")))) {
-    } else {
-      if (OB_SUCC(ret) && rowkey_doc_task_id_ > 0) {
-        DependTaskStatus rowkey_doc_status;
-        rowkey_doc_status.task_id_ = rowkey_doc_task_id_;
-        if (OB_FAIL(dependent_task_result_map_.set_refactored(rowkey_doc_aux_table_id_,
-                                                              rowkey_doc_status))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret) && doc_rowkey_task_id_ > 0) {
-      DependTaskStatus doc_rowkey_status;
-      doc_rowkey_status.task_id_ = doc_rowkey_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(doc_rowkey_aux_table_id_,
-                                                            doc_rowkey_status))) {
-      }
-    }
-    if (OB_SUCC(ret) && domain_index_aux_task_id_ > 0) {
-      DependTaskStatus fts_index_aux_status;
-      fts_index_aux_status.task_id_ = domain_index_aux_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(domain_index_aux_table_id_,
-                                                            fts_index_aux_status))) {
-      }
+    } else if (OB_SUCC(ret)) {
+      ret = ObDomainIndexBuilderUtil::restore_dependent_tasks(dependent_task_result_map_, {
+          {rowkey_doc_aux_table_id_, rowkey_doc_task_id_},
+          {doc_rowkey_aux_table_id_, doc_rowkey_task_id_},
+          {domain_index_aux_table_id_, domain_index_aux_task_id_}});
     }
     if (OB_FAIL(ret)) {
-    } else if (!is_fts_task() ) {
+    } else if (!is_fts_task()) {
       fts_doc_word_submitted = true;
-    } else if (fts_doc_word_task_id_ > 0) {
-      DependTaskStatus fts_doc_word_status;
-      fts_doc_word_status.task_id_ = fts_doc_word_task_id_;
-      if (OB_FAIL(dependent_task_result_map_.set_refactored(fts_doc_word_aux_table_id_,
-                                                            fts_doc_word_status))) {
-      }
+    } else {
+      ret = ObDomainIndexBuilderUtil::restore_dependent_tasks(dependent_task_result_map_, {
+          {fts_doc_word_aux_table_id_, fts_doc_word_task_id_}});
     }
     rowkey_doc_task_submitted_ = rowkey_doc_submitted;
     doc_rowkey_task_submitted_ = doc_rowkey_submitted;
@@ -1266,16 +1154,8 @@ int ObFtsIndexBuildTask::get_task_status(int64_t task_id, uint64_t aux_table_id,
 
   if (task_id != 0) {
     HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-      int64_t unused_user_msg_len = 0;
-      ObAddr unused_addr;
-      const int64_t target_object_id = -1;
-      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(task_id,
-                                                  target_object_id,
-                                                  unused_addr,
-                                                  false /* is_ddl_retry_task */,
-                                                  *GCTX.sql_proxy_,
-                                                  error_message,
-                                                  unused_user_msg_len))) {
+      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+          task_id, *GCTX.sql_proxy_, error_message))) {
         if (OB_ENTRY_NOT_EXIST == ret) {
           ret = OB_SUCCESS;
           LOG_INFO("ddl task not finish", K(ret), K(aux_table_id), K(task_id), K(task_id_));
@@ -1418,15 +1298,8 @@ int ObFtsIndexBuildTask::clean_on_failed()
       if (iter->second.ret_code_ == INT64_MAX) {
         // maybe ddl already finish when switching rs
         HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-          int64_t unused_user_msg_len = 0;
-          ObAddr unused_addr;
-          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(child_task_id,
-                                                      target_object_id,
-                                                      unused_addr,
-                                                      false /* is_ddl_retry_task */,
-                                                      *GCTX.sql_proxy_,
-                                                      error_message,
-                                                      unused_user_msg_len))) {
+          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+              child_task_id, *GCTX.sql_proxy_, error_message))) {
             if (OB_ENTRY_NOT_EXIST == ret) {
               // ongoing child task
               ret = OB_SUCCESS;
@@ -1487,7 +1360,6 @@ int ObFtsIndexBuildTask::submit_drop_fts_index_task()
 
   ObString index_name;
   ObSqlString drop_index_sql;
-  bool is_index_exist = true;
   bool has_aux_table = (domain_index_aux_table_id_ != OB_INVALID_ID);
   uint64_t index_table_id = has_aux_table ? domain_index_aux_table_id_ : index_table_id_;
 
@@ -1532,8 +1404,7 @@ int ObFtsIndexBuildTask::submit_drop_fts_index_task()
     drop_index_arg.is_parent_task_dropping_spiv_index_ = is_spiv_task();
     drop_index_arg.is_hidden_         = create_index_arg_.is_offline_rebuild_;
     if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout(data_table_schema->get_all_part_num() + data_table_schema->get_all_part_num(), ddl_rpc_timeout))) {
-    } else if (OB_FAIL(DDL_SIM(task_id_, DROP_INDEX_RPC_FAILED))) {
-    } else if (OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_index_on_failed(drop_index_arg, drop_index_res); }))) {
+    } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->drop_index_on_failed(drop_index_arg, drop_index_res); }))) {
     } else {
       drop_index_task_submitted_ = true;
       drop_index_task_id_ = drop_index_res.task_id_;
@@ -1554,16 +1425,8 @@ int ObFtsIndexBuildTask::wait_drop_index_finish(bool &is_finish)
      is_finish = true;
   } else {
     HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
-      const int64_t target_object_id = -1;
-      int64_t unused_user_msg_len = 0;
-      ObAddr unused_addr;
-      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(drop_index_task_id_,
-                                                  target_object_id,
-                                                  unused_addr,
-                                                  false /* is_ddl_retry_task */,
-                                                  *GCTX.sql_proxy_,
-                                                  error_message,
-                                                  unused_user_msg_len))) {
+      if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+          drop_index_task_id_, *GCTX.sql_proxy_, error_message))) {
         if (OB_ENTRY_NOT_EXIST == ret) {
           ret = OB_SUCCESS;
           LOG_INFO("ddl task not finish", K(drop_index_task_id_));
@@ -1593,7 +1456,7 @@ int ObFtsIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
   int ret = OB_SUCCESS;
   int64_t pos = 0;
   const ObDDLTaskStatus status = static_cast<ObDDLTaskStatus>(task_status_);
-  databuff_printf(stat_info_.message_, MAX_LONG_OPS_MESSAGE_LENGTH, pos, "TASK_ID: %ld, ", task_id_);
+  databuff_printf(stat_info_.message_, MAX_LONG_OPS_MESSAGE_LENGTH, pos, "TASK_ID: %" PRId64 ", ", task_id_);
   switch(status) {
     case ObDDLTaskStatus::PREPARE: {
       if (OB_FAIL(OB_FAIL(databuff_printf(stat_info_.message_,
@@ -1607,7 +1470,7 @@ int ObFtsIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
       if (OB_FAIL(databuff_printf(stat_info_.message_,
                                   MAX_LONG_OPS_MESSAGE_LENGTH,
                                   pos,
-                                  "STATUS: GENERATE_ROWKEY_DOC_SCHEMA, ROWKEY_DOC_TASK_ID: %ld", rowkey_doc_task_id_))) {
+                                  "STATUS: GENERATE_ROWKEY_DOC_SCHEMA, ROWKEY_DOC_TASK_ID: %" PRId64 "", rowkey_doc_task_id_))) {
       }
       break;
     }
@@ -1616,7 +1479,7 @@ int ObFtsIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
                   MAX_LONG_OPS_MESSAGE_LENGTH,
                   pos,
                   "STATUS: WAIT_ROWKEY_DOC_TABLE_COMPLEMENT, \
-                  DOC_ROWKEY_TASK_ID: %ld, DOMAIN_INDEX_AUX_TASK_ID: %ld, FTS_DOC_WORD_TASK_ID: %ld", \
+                  DOC_ROWKEY_TASK_ID: %" PRId64 ", DOMAIN_INDEX_AUX_TASK_ID: %" PRId64 ", FTS_DOC_WORD_TASK_ID: %" PRId64 "", \
                   doc_rowkey_task_id_, domain_index_aux_task_id_, fts_doc_word_task_id_))) {
       }
       break;
@@ -1674,7 +1537,6 @@ int ObFtsIndexBuildTask::collect_longops_stat(ObLongopsValue &value)
       break;
   }
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_TASK_COLLECT_LONGOPS_STAT_FAILED))) {
   } else if (OB_FAIL(copy_longops_stat(value))) {
   }
   return ret;
@@ -1694,7 +1556,6 @@ int ObFtsIndexBuildTask::cleanup_impl()
     const uint64_t index_table_id = domain_index_aux_table_id_;
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *data_schema = nullptr;
-    int64_t refreshed_schema_version = 0;
     ObTableLockOwnerID owner_id;
     ObMySQLTransaction trans;
     bool need_to_load_dic = false;
@@ -1754,17 +1615,8 @@ int ObFtsIndexBuildTask::cleanup_impl()
   DEBUG_SYNC(CREATE_INDEX_SUCCESS);
 
   if(OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObDDLTaskRecordOperator::delete_record(*GCTX.sql_proxy_,
-                                                            task_id_))) {
   } else {
-    need_retry_ = false;      // clean succ, stop the task
-  }
-
-  if (OB_SUCC(ret) && parent_task_id_ > 0) {
-    const ObDDLTaskID parent_task_id(parent_task_id_);
-    ObSysDDLSchedulerUtil::on_ddl_task_finish(parent_task_id,
-                                              get_task_key(),
-                                              ret_code_, trace_id_);
+    ret = finish_index_cleanup();
   }
   LOG_INFO("clean task finished", K(ret), K(*this));
   return ret;
@@ -1773,22 +1625,7 @@ int ObFtsIndexBuildTask::cleanup_impl()
 
 int ObFtsIndexBuildTask::update_task_message(common::ObISQLClient &proxy)
 {
-  int ret = OB_SUCCESS;
-  char *buf = nullptr;
-  int64_t pos = 0;
-  ObString msg;
-  common::ObArenaAllocator allocator("ObFtsIndexBuild");
-  const int64_t serialize_param_size = get_serialize_param_size();
-
-  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(serialize_params_to_message(buf, serialize_param_size, pos))) {
-  } else {
-    msg.assign(buf, serialize_param_size);
-    if (OB_FAIL(ObDDLTaskRecordOperator::update_message(proxy, task_id_, msg))) {
-    }
-  }
-  return ret;
+  return persist_task_message("ObFtsIndexBuild", &proxy);
 }
 
 int ObFtsIndexBuildTask::wait_schema_refresh_and_trans_end()

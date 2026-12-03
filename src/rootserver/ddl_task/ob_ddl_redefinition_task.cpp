@@ -16,18 +16,19 @@
 
 #define USING_LOG_PREFIX RS
 #include "rust/config.h"
+#include <inttypes.h>
 #include "common/ob_timeout_ctx.h"
 #include "common/mysqlclient/ob_isql_connection.h"
 #include "ob_ddl_redefinition_task.h"
 #include "rootserver/ddl_task/ob_ddl_task_util.h"
-#include "rootserver/ob_local_ddl_serial_call.h"
+#include "share/ob_local_ddl_serial_call.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "rootserver/ob_local_management_service.h"
 #include "share/autoincrement/ob_i_tablet_autoincrement_admin.h"
 #include "share/ob_autoincrement_service.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
+#include "share/ob_ddl_error_message_table_operator.h"
 #include "share/rc/ob_server_runtime.h"
 #include "pl/sys_package/ob_dbms_stats.h"
 #include "share/ob_ex_rpc.h"
@@ -134,7 +135,6 @@ int ObDDLRedefinitionSSTableBuildTask::init(
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_SSTABLE_BULD_TASK_INIT_FAILED))) {
   } else if (OB_FAIL(tz_info_wrap_.deep_copy(tz_info_wrap))) {
   } else if (OB_FAIL(col_name_map_.init(orig_table_schema, hidden_table_schema, alter_table_schema))) {
   } else {
@@ -159,7 +159,6 @@ int ObDDLRedefinitionSSTableBuildTask::process()
 
   if (OB_UNLIKELY(!is_inited_ || OB_ISNULL(GCTX.sql_proxy_))) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, BUILD_LOCAL_ASYNC_TASK_FAILED))) {
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(
       schema_guard))) {
   } else if (OB_FAIL(schema_guard.check_formal_guard())) {
@@ -201,8 +200,7 @@ int ObDDLRedefinitionSSTableBuildTask::process()
       if (OB_FAIL(timeout_ctx.set_trx_timeout_us(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
       } else if (OB_FAIL(timeout_ctx.set_timeout(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
       } else {
-        if (OB_FAIL(DDL_SIM(task_id_, REDEF_SSTABLE_BULD_TASK_PROCESS_FAILED))) {
-        } else if (OB_FAIL(user_sql_proxy->write(sql_string.ptr(), affected_rows,
+        if (OB_FAIL(user_sql_proxy->write(sql_string.ptr(), affected_rows,
                                                  &session_param))) {
         } else if (OB_FAIL(ObCheckTabletDataComplementOp::check_finish_report_checksum(
             *GCTX.schema_service_, *GCTX.sql_proxy_,
@@ -221,7 +219,7 @@ int ObDDLRedefinitionSSTableBuildTask::process()
 void ObDDLRedefinitionSSTableBuildTask::add_event_info(const int ret, const ObString &ddl_event_stmt)
 {
   char table_id_buffer[256];
-  snprintf(table_id_buffer, sizeof(table_id_buffer), "object_id:%ld, target_object_id:%ld", data_table_id_, dest_table_id_);
+  snprintf(table_id_buffer, sizeof(table_id_buffer), "object_id:%" PRId64 ", target_object_id:%" PRId64, data_table_id_, dest_table_id_);
   MANAGEMENT_EVENT_ADD("ddl scheduler", ddl_event_stmt.ptr(),
     "ret", ret,
     K_(trace_id),
@@ -276,6 +274,58 @@ int ObDDLRedefinitionTask::prepare(const ObDDLTaskStatus next_task_status)
   return ret;
 }
 
+int ObDDLRedefinitionTask::finish_dependent_object_copy(
+    const ObDDLTaskStatus next_task_status, int ret, const bool &ignore_child_errors)
+{
+  int64_t finished_task_cnt = 0;
+  bool state_finish = false;
+  if (OB_FAIL(ret)) {
+    state_finish = true;
+  } else {
+    // wait copy dependent objects to be finished
+    TCRLockGuard guard(lock_);
+    for (common::hash::ObHashMap<uint64_t, DependTaskStatus>::const_iterator iter = dependent_task_result_map_.begin();
+        OB_SUCC(ret) && iter != dependent_task_result_map_.end(); ++iter) {
+      const uint64_t task_key = iter->first;
+      const int64_t target_object_id = -1;
+      const int64_t child_task_id = iter->second.task_id_;
+      if (iter->second.ret_code_ == INT64_MAX) {
+        // maybe ddl already finish when switching rs
+        HEAP_VAR(ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
+          if (OB_FAIL(ObDDLErrorMessageTableOperator::get_ddl_error_message(
+              child_task_id, *GCTX.sql_proxy_, error_message))) {
+            if (OB_ENTRY_NOT_EXIST == ret) {
+              ret = OB_SUCCESS;
+              LOG_INFO("ddl task not finish", K(task_key), K(child_task_id), K(target_object_id));
+            } else {
+            }
+          } else {
+            finished_task_cnt++;
+            if (error_message.ret_code_ != OB_SUCCESS && !ignore_child_errors) {
+              ret = error_message.ret_code_;
+            }
+          }
+        }
+      } else {
+        finished_task_cnt++;
+        if (iter->second.ret_code_ != OB_SUCCESS && !ignore_child_errors) {
+          ret = iter->second.ret_code_;
+        }
+      }
+    }
+    if (finished_task_cnt == dependent_task_result_map_.size() || OB_FAIL(ret)) {
+      // 1. all child tasks finish.
+      // 2. the parent task exits if any child task fails.
+      state_finish = true;
+    }
+  }
+  if (state_finish) {
+    if (OB_FAIL(switch_status(next_task_status, true, ret))) {
+    }
+  }
+  return ret;
+}
+
 int ObDDLRedefinitionTask::check_table_empty(const ObDDLTaskStatus next_task_status)
 {
   int ret = OB_SUCCESS;
@@ -288,8 +338,7 @@ int ObDDLRedefinitionTask::check_table_empty(const ObDDLTaskStatus next_task_sta
     ret = OB_ERR_SYS;
   } else if (OB_FAIL(check_need_check_table_empty(need_check_table_empty))) {
   } else if (need_check_table_empty) {
-    if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_CHECK_TABLE_EMPTY_FAILED))) {
-    } else if (!is_local_check_end && 0 == check_table_empty_job_time_) {
+    if (!is_local_check_end && 0 == check_table_empty_job_time_) {
       ObCheckConstraintValidationTask task(object_id_, -1/*constraint id*/, target_object_id_,
                                            schema_version_, trace_id_, task_id_, true/*check_table_empty*/,
                                            obcall::ObAlterTableArg::AlterConstraintType::ADD_CONSTRAINT);
@@ -364,8 +413,7 @@ int ObDDLRedefinitionTask::get_validate_checksum_columns_id(const ObTableSchema 
   const ObTableSchema &dest_table_schema, hash::ObHashMap<uint64_t, uint64_t> &validate_checksum_columns_id)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_GET_CHECKSUM_COLUMNS_FAILED))) {
-  } else {
+  {
     ObSQLMode sql_mode = alter_table_arg_.sql_mode_;
     sql_mode = sql_mode & (~SMO_PAD_CHAR_TO_FULL_LENGTH);
     ObArray<uint64_t> column_ids;
@@ -458,10 +506,6 @@ int ObDDLRedefinitionTask::wait_data_complement(const ObDDLTaskStatus next_task_
   if (is_local_build_end) {
     ret = OB_SUCC(ret) ? complete_sstable_job_ret_code_ : ret;
     bool need_verify_checksum = true;
-#ifdef ERRSIM
-    // when the major compaction is delayed, skip verify column checksum
-    need_verify_checksum = 0 == ::oceanbase::common::errsim_config().errsim_ddl_major_delay_time.load();
-#endif
     if (OB_SUCC(ret) && need_verify_checksum && OB_FAIL(check_data_dest_tables_columns_checksum(get_execution_id()))) {
     }
     if (OB_FAIL(switch_status(next_task_status, true, ret))) {
@@ -544,7 +588,6 @@ int ObDDLRedefinitionTask::check_data_dest_tables_columns_checksum(const int64_t
   hash::ObHashMap<uint64_t, uint64_t> validate_checksum_columns_id;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, DDL_REDEF_TASK_CHECK_COLUMN_CHECKSUM_FAILED))) {
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(
                  runtime_schema_guard))) {
   } else if (OB_FAIL(runtime_schema_guard.get_table_schema( object_id_, data_table_schema))) {
@@ -626,7 +669,6 @@ int ObDDLRedefinitionTask::add_constraint_ddl_task(const int64_t constraint_id)
       ret = OB_ERR_SYS;
     } else if (OB_UNLIKELY(OB_INVALID_ID == constraint_id)) {
       ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(DDL_SIM(task_id_, ADD_CONSTRAINT_DDL_TASK_FAILED))) {
     } else if (OB_FAIL(local_management_service->get_ddl_service().get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
     } else if (OB_FAIL(schema_guard.get_table_schema( target_object_id_, table_schema))) {
     } else if (OB_ISNULL(table_schema)) {
@@ -706,7 +748,6 @@ int ObDDLRedefinitionTask::add_fk_ddl_task(const int64_t fk_id)
       ret = OB_ERR_SYS;
     } else if (OB_UNLIKELY(OB_INVALID_ID == fk_id)) {
       ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(DDL_SIM(task_id_, ADD_FOREIGN_KEY_DDL_TASK_FAILED))) {
     } else if (OB_FAIL(local_management_service->get_ddl_service().get_runtime_schema_guard_with_version_in_inner_table(
         runtime_schema_guard))) {
     } else if (OB_FAIL(runtime_schema_guard.get_table_schema( object_id_, orig_table_schema))) {
@@ -799,7 +840,6 @@ int ObDDLRedefinitionTask::on_child_task_finish(
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(common::OB_INVALID_ID == child_task_key)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, PROCESS_CHILD_TASK_FINISH_FAILED))) {
   } else {
     TCWLockGuard guard(lock_);
     int64_t org_ret = INT64_MAX;
@@ -828,7 +868,6 @@ int ObDDLRedefinitionTask::sync_auto_increment_position()
   const ObTableSchema *dest_table_schema = nullptr;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, SYNC_AUTOINC_POSITION_FAILED))) {
   } else if (has_synced_autoincrement_) {
     // do nothing
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(runtime_schema_guard))) {
@@ -904,8 +943,7 @@ int ObDDLRedefinitionTask::modify_autoinc(const ObDDLTaskStatus next_task_status
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(local_management_service)) {
     ret = OB_ERR_SYS;
-  } else if (OB_FAIL(DDL_SIM(task_id_, MODIFY_AUTOINC_FAILED))) {
-  } else if (OB_FAIL(check_update_autoinc_end(is_update_autoinc_end))) {
+  } else if (OB_FAIL(check_update_autoinc_end(update_autoinc_job_ret_code_, is_update_autoinc_end))) {
   } else {
     ObSchemaGetterGuard runtime_schema_guard;
     AlterTableSchema &alter_table_schema = alter_table_arg_.alter_table_schema_;
@@ -950,12 +988,9 @@ int ObDDLRedefinitionTask::modify_autoinc(const ObDDLTaskStatus next_task_status
       if (OB_SUCC(ret)) {
         if (alter_autoinc_column_id != 0) { // there is an autoinc column
           ObObjType column_type = new_table_schema->get_column_schema(alter_autoinc_column_id)->get_data_type();
-          ObUpdateAutoincSequenceTask task(object_id_, target_object_id_, schema_version_,
-                                          alter_autoinc_column_id, column_type, alter_table_arg_.sql_mode_,
-                                          trace_id_, task_id_);
-          if (OB_FAIL(local_management_service->submit_ddl_local_build_task(task))) {
+          if (OB_FAIL(submit_autoinc_update(*local_management_service, alter_autoinc_column_id,
+                                           column_type, alter_table_arg_.sql_mode_, update_autoinc_job_time_))) {
           } else {
-            update_autoinc_job_time_ = ObTimeUtility::current_time();
             LOG_INFO("submit ObUpdateAutoincSequenceTask success", K(object_id_), K(alter_autoinc_column_id));
           }
         } else {
@@ -1027,7 +1062,6 @@ int ObDDLRedefinitionTask::finish()
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_FINISH_FAILED))) {
   } else if (snapshot_version_ > 0 && OB_FAIL(ObDDLTaskUtil::release_snapshot(
                  this, object_id_, target_object_id_, snapshot_version_))) {
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
@@ -1036,7 +1070,7 @@ int ObDDLRedefinitionTask::finish()
     if (OB_FAIL(get_orig_all_index_tablet_count(schema_guard, all_orig_index_tablet_count))) {
     } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout(max(all_orig_index_tablet_count, data_table_schema->get_all_part_num()), rpc_timeout))) {
     } else if (data_table_schema->get_association_table_id() != OB_INVALID_ID &&
-        OB_FAIL(rootserver::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                  execute_ddl_task(alter_table_arg_, objs); }))) {
+        OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                  execute_ddl_task(alter_table_arg_, objs); }))) {
     }
   }
   if (OB_SUCC(ret)) {
@@ -1077,19 +1111,6 @@ int ObDDLRedefinitionTask::success()
   return ret;
 }
 
-int ObDDLRedefinitionTask::check_update_autoinc_end(bool &is_end)
-{
-  int ret = OB_SUCCESS;
-  if (INT64_MAX == update_autoinc_job_ret_code_) {
-    // not finish
-  } else {
-    is_end = true;
-    ret_code_ = update_autoinc_job_ret_code_;
-    ret = ret_code_;
-  }
-  return ret;
-}
-
 int ObDDLRedefinitionTask::check_check_table_empty_end(bool &is_end)
 {
   int ret = OB_SUCCESS;
@@ -1115,23 +1136,13 @@ int ObDDLRedefinitionTask::check_check_table_empty_end(bool &is_end)
 
 int ObDDLRedefinitionTask::notify_update_autoinc_finish(const uint64_t autoinc_val, const int ret_code)
 {
-  int ret = OB_SUCCESS;
-  update_autoinc_job_ret_code_ = ret_code;
-  alter_table_arg_.alter_table_schema_.set_auto_increment(autoinc_val);
-  return ret;
+  return record_autoinc_update_result(alter_table_arg_, update_autoinc_job_ret_code_, autoinc_val, ret_code);
 }
 
 int ObDDLRedefinitionTask::check_health()
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_CHECK_HEALTH_FAILED))) {
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) { // refresh task status
-  } else if (OB_FAIL(refresh_schema_version())) {
+  if (OB_FAIL(refresh_task_status_and_schema())) {
   } else {
     ObSchemaGetterGuard runtime_schema_guard;
     bool is_source_table_exist = false;
@@ -1180,8 +1191,7 @@ int ObDDLRedefinitionTask::get_orig_all_index_tablet_count(ObSchemaGetterGuard &
 {
   int ret = OB_SUCCESS;
   all_tablet_count = 0;
-  if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_GET_ALL_TABLET_COUNT_FAILED))) {
-  } else if (OB_FAIL(ObDDLUtil::get_all_indexes_tablets_count(schema_guard, object_id_, all_tablet_count))) {
+  if (OB_FAIL(ObDDLUtil::get_all_indexes_tablets_count(schema_guard, object_id_, all_tablet_count))) {
   }
   return ret;
 }
@@ -1223,8 +1233,7 @@ int ObDDLRedefinitionTask::sync_stats_info()
     ObTimeoutCtx timeout_ctx;
     int64_t timeout = 0;
     const int64_t start_time = ObTimeUtility::current_time();
-    if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_SYNC_STATS_INFO_FAILED))) {
-    } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(runtime_schema_guard))) {
+    if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(runtime_schema_guard))) {
     } else if (OB_FAIL(runtime_schema_guard.get_table_schema( object_id_, data_table_schema))) {
     } else if (OB_FAIL(runtime_schema_guard.get_table_schema( target_object_id_, new_table_schema))) {
     } else if (OB_ISNULL(data_table_schema) || OB_ISNULL(new_table_schema)) {
@@ -1311,16 +1320,16 @@ int ObDDLRedefinitionTask::sync_table_level_stats_info(common::ObMySQLTransactio
   int64_t partition_id = data_table_schema.is_partitioned_table() ? -1 : object_id_;
   int64_t target_partition_id = new_table_schema.is_partitioned_table() ? -1 : target_object_id_;
 
-  if (OB_FAIL(sql_string.assign_fmt("UPDATE %s SET table_id = %ld, partition_id = %ld"
-      " WHERE table_id = %ld and partition_id = %ld",
+  if (OB_FAIL(sql_string.assign_fmt("UPDATE %s SET table_id = %" PRIu64 ", partition_id = %" PRId64
+      " WHERE table_id = %" PRIu64 " and partition_id = %" PRId64,
       OB_ALL_TABLE_STAT_TNAME, target_object_id_, target_partition_id,
       object_id_, partition_id))) {
   } else if (OB_FAIL(trans.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (!need_sync_history) {// do not need to sync history.
-  } else if (OB_FAIL(history_sql_string.assign_fmt("UPDATE %s SET table_id = %ld, partition_id = %ld"
-      " WHERE table_id = %ld and partition_id = %ld",
+  } else if (OB_FAIL(history_sql_string.assign_fmt("UPDATE %s SET table_id = %" PRIu64 ", partition_id = %" PRId64
+      " WHERE table_id = %" PRIu64 " and partition_id = %" PRId64,
       OB_ALL_TABLE_STAT_HISTORY_TNAME, target_object_id_, target_partition_id,
       object_id_, partition_id))) {
   } else if (OB_FAIL(trans.write(history_sql_string.ptr(), affected_rows))) {
@@ -1453,13 +1462,13 @@ int ObDDLRedefinitionTask::sync_one_column_table_level_stats_info(common::ObMySQ
   int64_t partition_id = data_table_schema.is_partitioned_table() ? -1 : object_id_;
   int64_t target_partition_id = new_table_schema.is_partitioned_table() ? -1 : target_object_id_;
 
-  if (OB_FAIL(column_sql_string.assign_fmt("UPDATE %s SET table_id = %ld, partition_id = %ld, column_id = %ld"
-      " WHERE table_id = %ld and partition_id = %ld and column_id = %ld",
+  if (OB_FAIL(column_sql_string.assign_fmt("UPDATE %s SET table_id = %" PRIu64 ", partition_id = %" PRId64 ", column_id = %" PRIu64
+      " WHERE table_id = %" PRIu64 " and partition_id = %" PRId64 " and column_id = %" PRIu64,
       OB_ALL_COLUMN_STAT_TNAME, target_object_id_, target_partition_id, new_col_id,
       object_id_, partition_id,
       old_col_id))) {
-  } else if (OB_FAIL(histogram_sql_string.assign_fmt("UPDATE %s SET table_id = %ld, partition_id = %ld, column_id = %ld"
-      " WHERE table_id = %ld and partition_id = %ld and column_id = %ld",
+  } else if (OB_FAIL(histogram_sql_string.assign_fmt("UPDATE %s SET table_id = %" PRIu64 ", partition_id = %" PRId64 ", column_id = %" PRIu64
+      " WHERE table_id = %" PRIu64 " and partition_id = %" PRId64 " and column_id = %" PRIu64,
       OB_ALL_HISTOGRAM_STAT_TNAME, target_object_id_, target_partition_id, new_col_id,
       object_id_, partition_id,
       old_col_id))) {
@@ -1467,13 +1476,13 @@ int ObDDLRedefinitionTask::sync_one_column_table_level_stats_info(common::ObMySQ
   } else if (OB_FAIL(trans.write(histogram_sql_string.ptr(), affected_rows))) {
   } else if (!need_sync_history) { // do not need to sync history
   } else if (OB_FAIL(column_history_sql_string.assign_fmt(
-      "UPDATE %s SET table_id = %ld, partition_id = %ld, column_id = %ld"
-      " WHERE table_id = %ld and partition_id = %ld and column_id = %ld",
+      "UPDATE %s SET table_id = %" PRIu64 ", partition_id = %" PRId64 ", column_id = %" PRIu64
+      " WHERE table_id = %" PRIu64 " and partition_id = %" PRId64 " and column_id = %" PRIu64,
       OB_ALL_COLUMN_STAT_HISTORY_TNAME, target_object_id_, target_partition_id, new_col_id,
       object_id_, partition_id, old_col_id))) {
   } else if (OB_FAIL(histogram_history_sql_string.assign_fmt(
-      "UPDATE %s SET table_id = %ld, partition_id = %ld, column_id = %ld"
-      " WHERE table_id = %ld and partition_id = %ld and column_id = %ld",
+      "UPDATE %s SET table_id = %" PRIu64 ", partition_id = %" PRId64 ", column_id = %" PRIu64
+      " WHERE table_id = %" PRIu64 " and partition_id = %" PRId64 " and column_id = %" PRIu64,
       OB_ALL_HISTOGRAM_STAT_HISTORY_TNAME, target_object_id_, target_partition_id, new_col_id,
       object_id_, partition_id, old_col_id))) {
   } else if (OB_FAIL(trans.write(column_history_sql_string.ptr(), affected_rows))) {
@@ -1565,21 +1574,21 @@ int ObDDLRedefinitionTask::generate_sync_partition_level_stats_sql(const char *t
   if (OB_UNLIKELY(src_partition_ids.count() != dest_partition_ids.count() || batch_end < batch_start
       || batch_end >= dest_partition_ids.count())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(sql_string.append_fmt("UPDATE %s SET table_id=%ld, partition_id=(case partition_id",
+  } else if (OB_FAIL(sql_string.append_fmt("UPDATE %s SET table_id=%" PRIu64 ", partition_id=(case partition_id",
         table_name, target_object_id_))) {
   } else {
     for (int64_t i = batch_start; OB_SUCC(ret) && i <= batch_end; i++) {
       const uint64_t src_partition_id = src_partition_ids.at(i);
       const uint64_t dest_partition_id = dest_partition_ids.at(i);
-      if (OB_FAIL(sql_string.append_fmt(" when %ld then %ld", src_partition_id, dest_partition_id))) {
+      if (OB_FAIL(sql_string.append_fmt(" when %" PRIu64 " then %" PRIu64, src_partition_id, dest_partition_id))) {
       } else if (batch_end != i) {
-        if (OB_FAIL(in_partitions_sql.append_fmt("%ld, ", src_partition_id))) {
+        if (OB_FAIL(in_partitions_sql.append_fmt("%" PRIu64 ", ", src_partition_id))) {
         }
-      } else if (OB_FAIL(in_partitions_sql.append_fmt("%ld", src_partition_id))) {
+      } else if (OB_FAIL(in_partitions_sql.append_fmt("%" PRIu64, src_partition_id))) {
       }
     }
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(sql_string.append_fmt(" else partition_id end) where table_id=%ld and partition_id in (%.*s)",
+    } else if (OB_FAIL(sql_string.append_fmt(" else partition_id end) where table_id=%" PRIu64 " and partition_id in (%.*s)",
           object_id_,
           static_cast<int>(in_partitions_sql.length()), in_partitions_sql.ptr()))) {
     }
@@ -1603,20 +1612,20 @@ int ObDDLRedefinitionTask::generate_sync_column_partition_level_stats_sql(const 
   if (OB_UNLIKELY(src_partition_ids.count() != dest_partition_ids.count() || batch_end < batch_start
       || batch_end >= dest_partition_ids.count())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(sql_string.append_fmt("UPDATE %s SET table_id=%ld, column_id=%ld, partition_id=(case partition_id",
+  } else if (OB_FAIL(sql_string.append_fmt("UPDATE %s SET table_id=%" PRIu64 ", column_id=%" PRIu64 ", partition_id=(case partition_id",
         table_name, target_object_id_, new_col_id))) {
   } else {
     for (int64_t i = batch_start; OB_SUCC(ret) && i <= batch_end; i++) {
       const uint64_t src_partition_id = src_partition_ids.at(i);
       const uint64_t dest_partition_id = dest_partition_ids.at(i);
-      if (OB_FAIL(sql_string.append_fmt(" when %ld then %ld", src_partition_id, dest_partition_id))) {
+      if (OB_FAIL(sql_string.append_fmt(" when %" PRIu64 " then %" PRIu64, src_partition_id, dest_partition_id))) {
       } else if (batch_end != i) {
-        if (OB_FAIL(in_partitions_sql.append_fmt("%ld, ", src_partition_id))) {
+        if (OB_FAIL(in_partitions_sql.append_fmt("%" PRIu64 ", ", src_partition_id))) {
         }
-      } else if (OB_FAIL(in_partitions_sql.append_fmt("%ld", src_partition_id))) {
+      } else if (OB_FAIL(in_partitions_sql.append_fmt("%" PRIu64, src_partition_id))) {
       }
     }
-    if (FAILEDx(sql_string.append_fmt(" else partition_id end) where table_id=%ld and partition_id in (%.*s) and column_id=%ld",
+    if (FAILEDx(sql_string.append_fmt(" else partition_id end) where table_id=%" PRIu64 " and partition_id in (%.*s) and column_id=%" PRIu64,
           object_id_,
           static_cast<int>(in_partitions_sql.length()), in_partitions_sql.ptr(), old_col_id))) {
     }
@@ -1630,7 +1639,7 @@ int ObDDLRedefinitionTask::sync_table_prefs(common::ObMySQLTransaction &trans)
   ObSqlString sql_string;
   int64_t affected_rows = 0;
   if (OB_FAIL(sql_string.assign_fmt("INSERT IGNORE INTO %s(table_id,pname,valnum,valchar,chgtime,spare1)"
-          " SELECT %ld, pname, valnum, valchar, chgtime, spare1 FROM %s WHERE TABLE_ID = %ld",
+          " SELECT %" PRIu64 ", pname, valnum, valchar, chgtime, spare1 FROM %s WHERE TABLE_ID = %" PRIu64,
       OB_ALL_OPTSTAT_USER_PREFS_TNAME, target_object_id_, OB_ALL_OPTSTAT_USER_PREFS_TNAME, object_id_))) {
   } else if (OB_FAIL(trans.write(sql_string.ptr(), affected_rows))) {
   } else if (OB_UNLIKELY(affected_rows < 0)) {
@@ -1659,8 +1668,7 @@ int ObDDLRedefinitionTask::check_and_do_sync_tablet_autoinc_seq(ObSchemaGetterGu
 int ObDDLRedefinitionTask::sync_tablet_autoinc_seq()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_SYNC_TABLET_AUTOINC_SEQ_FAILED))) {
-  } else if (!sync_tablet_autoinc_seq_ctx_.is_inited()
+  if (!sync_tablet_autoinc_seq_ctx_.is_inited()
       && OB_FAIL(sync_tablet_autoinc_seq_ctx_.init(object_id_, target_object_id_))) {
     LOG_ERROR("failed to init sync tablet autoinc seq ctx", K(ret));
   } else if (OB_FAIL(sync_tablet_autoinc_seq_ctx_.sync())) {
@@ -1677,8 +1685,7 @@ int ObDDLRedefinitionTask::check_need_rebuild_constraint(const ObTableSchema &ta
   const int64_t CONSTRAINT_ID_BUCKET_NUM = 7;
   ObHashSet<uint64_t> new_constraints_id_set; // newly added csts has already added into dest table schema at do_offline_ddl_in_trans stage.
   const AlterTableSchema &alter_table_schema = alter_table_arg_.alter_table_schema_;
-  if (OB_FAIL(DDL_SIM(task_id_, REDEF_TASK_CHECK_REBUILD_CONSTRAINT_FAILED))) {
-  } else if (OB_FAIL(new_constraints_id_set.create(CONSTRAINT_ID_BUCKET_NUM))) {
+  if (OB_FAIL(new_constraints_id_set.create(CONSTRAINT_ID_BUCKET_NUM))) {
   } else if (obcall::ObAlterTableArg::ADD_CONSTRAINT == alter_table_arg_.alter_constraint_type_
              || obcall::ObAlterTableArg::ALTER_CONSTRAINT_STATE == alter_table_arg_.alter_constraint_type_) {
     for (ObTableSchema::const_constraint_iterator iter = alter_table_schema.constraint_begin();
@@ -1781,7 +1788,7 @@ int ObDDLRedefinitionTask::get_child_task_ids(char *buf, int64_t len)
       if (OB_FAIL(databuff_printf(buf,
                                   MAX_LONG_OPS_MESSAGE_LENGTH,
                                   pos,
-                                  "%ld ",
+                                  "%" PRId64 " ",
                                   child_task_id))) {
       }
       ++iter;
@@ -1957,7 +1964,6 @@ int ObDDLRedefinitionTask::reap_old_local_build_task(bool &need_exec_new_inner_s
   const int64_t dest_table_id = target_object_id_;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(DDL_SIM(task_id_, REAP_OLD_LOCAL_BUILD_TASK_FAILED))) {
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
   } else if (OB_FAIL(schema_guard.get_table_schema( data_table_id, table_schema))) {
   } else if (OB_UNLIKELY(nullptr == table_schema)) {

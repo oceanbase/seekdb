@@ -76,7 +76,6 @@ public:
   void disable_output_row_with_nop() { need_output_row_with_nop_ = false; }
   OB_INLINE bool is_inited() { return inited_; }
   OB_INLINE bool is_read_memtable_only() const { return read_memtable_only_; }
-  OB_INLINE const common::ObIArray<share::schema::ObColDesc> &get_out_project_cells() { return out_project_cols_; }
   OB_INLINE ObNopPos &get_nop_pos() { return nop_pos_; }
   OB_INLINE void set_iter_del_row(const bool iter_del_row) { iter_del_row_ = iter_del_row; }
   OB_INLINE bool need_iter_del_row() const { return iter_del_row_; }
@@ -105,9 +104,6 @@ protected:
   void dump_tx_statistic_for_4377(ObStoreCtx *store_ctx);
   void dump_table_statistic_for_4377();
   void set_base_version() const;
-  int is_paused(bool& do_pause) const;
-  virtual int pause(bool& do_pause) = 0;
-  ScanState get_scan_state() const { return scan_state_; }
   int save_curr_rowkey();
   virtual int get_range_count() const { return 1; }
   int build_extra_access_ctx();
@@ -179,7 +175,6 @@ protected:
   sql::ObBitVector *skip_bit_;
   ObIAllocator *long_life_allocator_; // used for memory which will be chached in ObGlobalIterPool
   ObStoreRowIterPool<ObStoreRowIterator> *stmt_iter_pool_;
-  common::ObSEArray<share::schema::ObColDesc, 32> out_project_cols_;
   ObLobDataReader lob_reader_;
   ScanState scan_state_;
 private:
@@ -196,13 +191,6 @@ OB_INLINE int ObMultipleMerge::check_need_refresh_table(bool &need_refresh)
   } else {
     need_refresh = get_table_param_->tablet_iter_.table_iter()->check_store_expire();
   }
-#ifdef ERRSIM
-  ret = OB_E(EventTable::EN_FORCE_REFRESH_TABLE) ret;
-  if (OB_FAIL(ret)) {
-    ret = OB_SUCCESS;
-    need_refresh = true;
-  }
-#endif
 
   return ret;
 }

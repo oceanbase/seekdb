@@ -91,7 +91,6 @@ public:
   bool is_reserve_mode() const { return is_reserve_mode_; }
   int64_t get_ctx_id() const { return ctx_id_; }
   void *local_alloc(const int64_t size);
-  void local_free(void *ptr);
   ObSafeArenaAllocator &get_safe_arena() { return safe_arena_; }
   void mem_click();
   int64_t get_total_mem_peak() const { return mem_peak_total_; }
@@ -128,10 +127,7 @@ public:
       allocator_(label, page_size, ObCtxIds::DEFAULT_CTX_ID),
       hist_mem_hold_(0)
   {
-    ObCompactionMemoryContext *mem_ctx = CURRENT_MEM_CTX();
-    if (nullptr != mem_ctx) {
-      bind_mem_ctx(*mem_ctx);
-    }
+    bind_current_mem_ctx();
   }
   ObLocalAllocator(
       const lib::ObLabel &label)
@@ -139,10 +135,7 @@ public:
       allocator_(label),
       hist_mem_hold_(0)
   {
-    ObCompactionMemoryContext *mem_ctx = CURRENT_MEM_CTX();
-    if (nullptr != mem_ctx) {
-      bind_mem_ctx(*mem_ctx);
-    }
+    bind_current_mem_ctx();
   }
 
   ObLocalAllocator(
@@ -218,6 +211,13 @@ public:
   CONST_DELEGATE_WITH_RET(allocator_, to_string, int64_t);
 
 private:
+  void bind_current_mem_ctx()
+  {
+    if (ObCompactionMemoryContext *current_ctx = CURRENT_MEM_CTX(); nullptr != current_ctx) {
+      bind_mem_ctx(*current_ctx);
+    }
+  }
+
   void update_mem_monitor()
   {
     ref_mem_ctx_ = nullptr == ref_mem_ctx_

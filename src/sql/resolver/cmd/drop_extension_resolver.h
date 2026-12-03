@@ -7,7 +7,7 @@ class DropExtensionResolver final : public ObCMDResolver
 {
 public:
   explicit DropExtensionResolver(ObResolverParams &params) : ObCMDResolver(params) {}
-  int resolve(const ParseNode &tree) override;
+  int resolve(const peg::Node &tree);
 };
 } }
 #endif

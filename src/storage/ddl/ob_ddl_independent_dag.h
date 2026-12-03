@@ -75,17 +75,10 @@ public:
   void dec_pipeline_count() { ATOMIC_DEC(&pipeline_count_); }
   int add_scan_chunk(ObDDLChunk &ddl_chunk, const int64_t timeout_us = 0);
   virtual bool is_scan_finished() = 0;
-  void set_ret_code(const int ret_code);
-  int generate_start_tasks(ObIArray<share::ObITask *> &start_tasks);
   int generate_write_macro_block_tasks(ObIArray<share::ObITask *> &write_macro_block_tasks, share::ObITask *next_task = nullptr);
-  // for direct load now
-  int generate_tablet_write_macro_block_tasks(const ObTabletID &tablet_id,
-                                              ObIArray<share::ObITask *> &write_macro_block_tasks,
-                                              share::ObITask *next_task = nullptr);
-  int schedule_tablet_merge_task();
   virtual bool use_tablet_mode() const { return false; }
   INHERIT_TO_STRING_KV("IndependentDag", ObIndependentDag, K_(is_inited), K_(direct_load_type),
-                       K_(ddl_thread_count), K_(ddl_task_param), K_(pipeline_count), K_(ret_code));
+                       K_(ddl_thread_count), K_(ddl_task_param), K_(pipeline_count));
 
 protected:
   int alloc_vector_index_write_and_build_pipeline(
@@ -117,7 +110,6 @@ protected:
   ObArray<ObTabletID> tablet_ids_;
   hash::ObHashMap<ObTabletID, ObDDLTabletContext *> tablet_context_map_;
   int64_t pipeline_count_;
-  int ret_code_;
 };
 
 }// namespace storage

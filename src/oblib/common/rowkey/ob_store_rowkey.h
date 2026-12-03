@@ -269,7 +269,6 @@ public:
                    const ObStoreRowkey &collation_free_store_rowkey);
 
   int to_collation_free_store_rowkey_on_demand(ObIAllocator &allocator);
-  int get_possible_range_pos();
 
   OB_INLINE bool is_range_cutoffed() const { return range_cut_pos_ >= 0; }
   OB_INLINE int16_t get_range_cut_pos() const { return range_cut_pos_; }

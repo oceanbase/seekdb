@@ -70,9 +70,6 @@ private:
   int construct_eliminated_tables(const ObDMLStmt *stmt,
                                   const ObIArray<TableItem *> &removed_tables,
                                   ObIArray<ObSEArray<TableItem *, 4>> &trans_tables);
-  int construct_eliminated_table(const ObDMLStmt *stmt,
-                                 const TableItem *table,
-                                 ObIArray<ObSEArray<TableItem *, 4>> &trans_tables);
   /**
    * @brief 
    * check if a table can be eliminated

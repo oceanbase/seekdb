@@ -386,6 +386,27 @@ public:
   virtual bool set_after_visitor() override { return true; }
 };
 
+template <typename GeogLeaf, typename GeomLeaf>
+class WkbLeafVisitor : public ObEmptyGeoVisitor
+{
+public:
+  bool is_end(ObIWkbGeogLineString *) override { return true; }
+  bool is_end(ObIWkbGeomLineString *) override { return true; }
+  bool is_end(ObIWkbGeogPolygon *) override { return true; }
+  bool is_end(ObIWkbGeomPolygon *) override { return true; }
+  bool is_end(GeogLeaf *) override { return true; }
+  bool is_end(GeomLeaf *) override { return true; }
+};
+
+using WkbMultiPointLeafVisitor = WkbLeafVisitor<ObIWkbGeogMultiPoint, ObIWkbGeomMultiPoint>;
+using WkbLinearRingLeafVisitor = WkbLeafVisitor<ObIWkbGeogLinearRing, ObIWkbGeomLinearRing>;
+
+class NonNullGeoVisitor : public ObEmptyGeoVisitor
+{
+public:
+  bool prepare(ObGeometry *geo) override { return nullptr != geo; }
+};
+
 class ObIWkbVisitorImplement {
 public:
   template<typename T_IBIN, typename T_BIN, typename T_IPOINT, typename T_POINT>

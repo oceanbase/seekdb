@@ -589,32 +589,27 @@ int ObHybridVecLogDMLIterator::get_hybrid_vec_log_column_idxs(int64_t &vec_id_id
   return ret;
 }
 
-int ObHybridVecLogDMLIterator::check_sync_interval(bool &is_sync_interval) const
+static int check_vector_sync_interval(
+    const data_plane::ObDmlTableView &table_param, bool &is_sync_interval)
 {
   int ret = OB_SUCCESS;
-  ObVectorIndexSyncIntervalType sync_interval_type = ObVectorIndexSyncIntervalType::VSIT_MAX;
-  int64_t sync_interval_value = 0;
-  share::ObVectorIndexParam vec_param;
-  const data_plane::ObDmlTableView table_param = das_ctdef_->table_param_.get_data_table();
-  
-  if (table_param.get_vec_index_param().empty()) {
-    // Use default sync mode when vector index param is empty?
-    sync_interval_type = ObVectorIndexSyncIntervalType::VSIT_IMMEDIATE;
-  } else if (OB_FAIL(share::ObVectorIndexUtil::parser_params_from_string(
-                                                                        table_param.get_vec_index_param(), 
-                                                                        share::ObVectorIndexType::VIT_HNSW_INDEX, 
-                                                                        vec_param, 
-                                                                        true))) {
+  const ObString params = table_param.get_vec_index_param();
+  if (params.empty()) {
+    is_sync_interval = true;
   } else {
-    sync_interval_type = vec_param.sync_interval_type_;
-    sync_interval_value = vec_param.sync_interval_value_;
-  }
-
-  if (OB_FAIL(ret)) {
-  } else {
-    is_sync_interval = (sync_interval_type == ObVectorIndexSyncIntervalType::VSIT_IMMEDIATE);
+    share::ObVectorIndexParam vec_param;
+    if (OB_FAIL(share::ObVectorIndexUtil::parser_params_from_string(
+          params, share::ObVectorIndexType::VIT_HNSW_INDEX, vec_param, true))) {
+    } else {
+      is_sync_interval = vec_param.sync_interval_type_ == ObVectorIndexSyncIntervalType::VSIT_IMMEDIATE;
+    }
   }
   return ret;
+}
+
+int ObHybridVecLogDMLIterator::check_sync_interval(bool &is_sync_interval) const
+{
+  return check_vector_sync_interval(das_ctdef_->table_param_.get_data_table(), is_sync_interval);
 }
 
 int ObEmbeddedVecDMLIterator::generate_domain_rows(const ObChunkDatumStore::StoredRow *store_row)
@@ -676,6 +671,10 @@ int ObEmbeddedVecDMLIterator::generate_embedded_vec_row(const ObChunkDatumStore:
             ObString embedded_vector;
             if (is_old_row_) {
               obj_arr[embedded_vec_idx].set_null();
+            } else if (das_ctdef_->is_embedded_vec_from_old_row_ && !force_text_embedding_) {
+              // Domain-ID lookup supplied the stored vector. The generated
+              // expression for changed text instead requires embedding.
+              obj_arr[embedded_vec_idx].set_string(chunk);
             } else {
               if (OB_FAIL(ObVectorIndexUtil::get_vector_from_text_by_embedding(allocator_, chunk, vec_index_param, embedded_vector))) {
               } else {
@@ -759,31 +758,7 @@ int ObEmbeddedVecDMLIterator::get_embedded_vec_column_idxs(int64_t &vid_idx, int
 
 int ObEmbeddedVecDMLIterator::check_sync_interval(bool &is_sync_interval) const
 {
-  int ret = OB_SUCCESS;
-  ObVectorIndexSyncIntervalType sync_interval_type = ObVectorIndexSyncIntervalType::VSIT_MAX;
-  int64_t sync_interval_value = 0;
-  share::ObVectorIndexParam vec_param;
-  const data_plane::ObDmlTableView table_param = das_ctdef_->table_param_.get_data_table();
-  
-  if (table_param.get_vec_index_param().empty()) {
-    // Use default sync mode when vector index param is empty?
-    sync_interval_type = ObVectorIndexSyncIntervalType::VSIT_IMMEDIATE;
-  } else if (OB_FAIL(share::ObVectorIndexUtil::parser_params_from_string(
-                                                                        table_param.get_vec_index_param(), 
-                                                                        share::ObVectorIndexType::VIT_HNSW_INDEX, 
-                                                                        vec_param, 
-                                                                        true))) {
-  } else {
-    sync_interval_type = vec_param.sync_interval_type_;
-    sync_interval_value = vec_param.sync_interval_value_;
-  }
-
-  if (OB_FAIL(ret)) {
-  } else {
-    is_sync_interval = (sync_interval_type == ObVectorIndexSyncIntervalType::VSIT_IMMEDIATE);
-  }
-
-  return ret;
+  return check_vector_sync_interval(das_ctdef_->table_param_.get_data_table(), is_sync_interval);
 }
 
 } // end namespace sql

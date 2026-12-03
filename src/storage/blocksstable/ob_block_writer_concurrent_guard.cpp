@@ -26,7 +26,6 @@ ObBlockWriterConcurrentGuard::ObBlockWriterConcurrentGuard(volatile bool &lock)
     : lock_(lock),
       ret_(OB_SUCCESS)
 {
-#ifndef OB_BUILD_PACKAGE
   if (OB_UNLIKELY(!ATOMIC_BCAS(&lock_, false, true))) {
     ret_ = OB_ERR_UNEXPECTED;
     COMMON_LOG_RET(ERROR, ret_, "Another thread is concurrently accessing the interfaces of the same object. "
@@ -34,12 +33,10 @@ ObBlockWriterConcurrentGuard::ObBlockWriterConcurrentGuard(volatile bool &lock)
                "on the same object.", K(lock_), K(&lock_), K_(ret), K(lbt()));
     on_error();
   }
-#endif
 }
 
 ObBlockWriterConcurrentGuard::~ObBlockWriterConcurrentGuard()
 {
-#ifndef OB_BUILD_PACKAGE
   if (OB_LIKELY(ret_ == OB_SUCCESS)) {
     if (OB_UNLIKELY(!ATOMIC_BCAS(&lock_, true, false))) {
       ret_ = OB_ERR_UNEXPECTED;
@@ -48,7 +45,6 @@ ObBlockWriterConcurrentGuard::~ObBlockWriterConcurrentGuard()
       on_error();
     }
   }
-#endif
 }
 
 void ObBlockWriterConcurrentGuard::on_error()

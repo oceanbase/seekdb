@@ -95,11 +95,10 @@ int ExtensionScript::load_routine_statement(const std::string &sql, ObSQLMode sq
       } else if (statements_.count() != 1) {
         ret = OB_NOT_SUPPORTED;
       } else {
-        const auto *node = statements_.at(0).node_;
-        if (node == nullptr) ret = OB_ERR_UNEXPECTED;
-        else if (!(((node->type_ == T_SF_CREATE || node->type_ == T_SP_CREATE) && node->value_ == 0) ||
-                   node->type_ == T_SF_ALTER || node->type_ == T_SP_ALTER ||
-                   node->type_ == T_SF_DROP || node->type_ == T_SP_DROP)) ret = OB_NOT_SUPPORTED;
+        const auto &member = statements_.at(0);
+        if (!(((member.kind_ == peg::NodeKind::CreateFunction || member.kind_ == peg::NodeKind::CreateProcedure) && !member.if_not_exists_) ||
+                   member.kind_ == peg::NodeKind::AlterFunction || member.kind_ == peg::NodeKind::AlterProcedure ||
+                   member.kind_ == peg::NodeKind::DropFunction || member.kind_ == peg::NodeKind::DropProcedure)) ret = OB_NOT_SUPPORTED;
       }
     }
   } catch (const std::bad_alloc &) { ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -138,25 +137,18 @@ int ExtensionScript::parse_source(ObSQLMode sql_mode, std::string &error)
     } else {
       query_count += queries.count();
       for (int64_t i = 0; OB_SUCC(ret) && i < queries.count(); ++i) {
-        ParseResult result{};
+        ParsedSql result;
         const int parse_ret = parser.parse(queries.at(i), result);
         if (parse_ret == OB_ERR_EMPTY_QUERY) {
           // Blank/comment-only statements are not Extension members.
         } else if (OB_SUCCESS != parse_ret) {
           ret = parse_ret;
-        } else if (nullptr == result.result_tree_ || result.result_tree_->num_child_ != 1 ||
-                   nullptr == result.result_tree_->children_ ||
-                   nullptr == result.result_tree_->children_[0]) {
+        } else if (result.statement() == nullptr) {
           ret = OB_ERR_PARSE_SQL;
-        } else if (result.result_tree_->children_[0]->type_ == T_EMPTY_QUERY) {
-          // The MySQL grammar returns SUCCESS + T_EMPTY_QUERY for comments
-          // and empty delimiters, unlike the empty-input error above.
-        } else {
-          ExtensionScriptStatement statement{queries.at(i), result.result_tree_->children_[0]};
-          ret = statements_.push_back(statement);
+        } else if (const auto &node = *result.statement(); node.kind() != peg::NodeKind::EmptyQuery) {
+          const bool create = node.kind() == peg::NodeKind::CreateFunction || node.kind() == peg::NodeKind::CreateProcedure;
+          ret = statements_.push_back({queries.at(i), node.kind(), create && peg::routine_if_not_exists(node)});
         }
-        // The kernel parser's tree storage belongs to arena_. Do not reuse
-        // that arena between statements; SQL resolvers consume these trees.
       }
     }
   }

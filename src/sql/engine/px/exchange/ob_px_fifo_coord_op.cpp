@@ -35,66 +35,26 @@ ObPxFifoCoordOp::ObPxFifoCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, 
     serial_scheduler_(coord_info_, *this, listener_),
     parallel_scheduler_(coord_info_, *this, listener_, msg_proc_),
     msg_proc_(coord_info_, listener_, *this),
-    sqc_finish_msg_proc_(exec_ctx, msg_proc_),
-    sqc_init_msg_proc_(exec_ctx, msg_proc_),
-    barrier_piece_msg_proc_(exec_ctx, msg_proc_),
-    winbuf_piece_msg_proc_(exec_ctx, msg_proc_),
-    interrupt_proc_(exec_ctx, msg_proc_),
-    sample_piece_msg_proc_(exec_ctx, msg_proc_),
-    rd_wf_piece_msg_proc_(exec_ctx, msg_proc_),
-    init_channel_piece_msg_proc_(exec_ctx, msg_proc_),
-    reporting_wf_piece_msg_proc_(exec_ctx, msg_proc_),
-    opt_stats_gather_piece_msg_proc_(exec_ctx, msg_proc_),
-    join_filter_count_row_piece_msg_proc_(exec_ctx, msg_proc_)
+    message_processors_(exec_ctx, msg_proc_)
   {}
 
 int ObPxFifoCoordOp::inner_open()
 {
   int ret = OB_SUCCESS;
   ObSQLSessionInfo *session = GET_MY_SESSION(ctx_);
-  if (OB_FAIL(ObPxCoordOp::inner_open())) {
-  } else if (OB_FAIL(setup_loop_proc())) {
+  if (OB_FAIL(open_and_setup_loop_proc())) {
   } else {
-    if (OB_UNLIKELY(session->get_ddl_info().is_ddl())) {
-      // use parallel scheduler for ddl to avoid large memory usage because
-      // serial scheduler will hold the memory of intermediate result rows
-      msg_proc_.set_scheduler(&parallel_scheduler_);
-    } else if (use_serial_scheduler_) {
-      msg_proc_.set_scheduler(&serial_scheduler_);
-    } else {
-      msg_proc_.set_scheduler(&parallel_scheduler_);
-    }
+    // Use the parallel scheduler for DDL to avoid buffering intermediate rows.
+    select_scheduler(msg_proc_, serial_scheduler_, parallel_scheduler_,
+                     session->get_ddl_info().is_ddl());
     metric_.set_id(MY_SPEC.id_);
-  }
-  return ret;
-}
-
-int ObPxFifoCoordOp::inner_close()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ObPxCoordOp::inner_close())) {
   }
   return ret;
 }
 
 int ObPxFifoCoordOp::setup_loop_proc()
 {
-  int ret = OB_SUCCESS;
-  msg_loop_.clear_all_proc();
-  (void)msg_loop_
-      .register_processor(px_row_msg_proc_)
-      .register_processor(sqc_init_msg_proc_)
-      .register_processor(sqc_finish_msg_proc_)
-      .register_processor(barrier_piece_msg_proc_)
-      .register_processor(winbuf_piece_msg_proc_)
-      .register_processor(sample_piece_msg_proc_)
-      .register_processor(rd_wf_piece_msg_proc_)
-      .register_processor(init_channel_piece_msg_proc_)
-      .register_processor(reporting_wf_piece_msg_proc_)
-      .register_processor(opt_stats_gather_piece_msg_proc_)
-      .register_processor(join_filter_count_row_piece_msg_proc_)
-      .register_interrupt_processor(interrupt_proc_);
-  return ret;
+  return message_processors_.setup(msg_loop_, px_row_msg_proc_);
 }
 
 int ObPxFifoCoordOp::inner_get_next_row()
@@ -105,13 +65,7 @@ int ObPxFifoCoordOp::inner_get_next_row()
 
 int ObPxFifoCoordOp::inner_get_next_batch(const int64_t max_row_cnt)
 {
-  int ret = fetch_rows(std::min(max_row_cnt, MY_SPEC.max_batch_size_));
-  if (OB_ITER_END == ret) {
-    brs_.size_ = 0;
-    brs_.end_ = true;
-    ret = OB_SUCCESS;
-  }
-  return ret;
+  return fetch_limited_batch(max_row_cnt, [this](const int64_t count) { return fetch_rows(count); });
 }
 
 int ObPxFifoCoordOp::fetch_rows(const int64_t row_cnt)
@@ -128,17 +82,6 @@ int ObPxFifoCoordOp::fetch_rows(const int64_t row_cnt)
     first_row_fetched_ = true; // control no longer actively calling startup_msg_loop, subsequent loops are message triggered
   }
 
-#ifdef ERRSIM
-  ObSQLSessionInfo *session = ctx_.get_my_session();
-  int64_t query_timeout = 0;
-  session->get_query_timeout(query_timeout);
-  int ecode = EVENT_CALL(EventTable::EN_PX_QC_EARLY_TERMINATE, query_timeout);
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    LOG_WARN("fifo qc not interrupt qc by design", K(ecode), K(query_timeout));
-    sleep(14);
-    return ecode;
-  }
-#endif
 
   while (OB_SUCC(ret)) {
     // rows must received by coord op instead of receive op, otherwise we will
@@ -200,10 +143,9 @@ int ObPxFifoCoordOp::fetch_rows(const int64_t row_cnt)
     } else {
       ObDtlMsgType msg_type = msg_loop_.get_last_msg_type();
       switch (msg_type) {
-        case ObDtlMsgType::PX_NEW_ROW:
+        case ObDtlMsgType::PX_DATUM_ROW:
           // got rows
           break;
-        case ObDtlMsgType::INIT_SQC_RESULT:
         case ObDtlMsgType::FINISH_SQC_RESULT:
         case ObDtlMsgType::DH_BARRIER_PIECE_MSG:
         case ObDtlMsgType::DH_WINBUF_PIECE_MSG:

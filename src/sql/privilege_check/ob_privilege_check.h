@@ -24,7 +24,10 @@ namespace oceanbase {
 namespace sql {
 struct ObSqlCtx;
 struct ObDmlTableInfo;
+class ObDMLStmt;
+class ObSQLSessionInfo;
 class ObStmt;
+class ObSelectStmt;
 
 typedef int (*ObGetStmtNeedPrivsFunc) (const share::schema::ObSessionPrivInfo &session_priv,
                                        const ObStmt *basic_stmt,
@@ -71,6 +74,10 @@ public:
   static int get_stmt_need_privs(const share::schema::ObSessionPrivInfo &session_priv,
                                  const ObStmt *basic_stmt,
                                  common::ObIArray<share::schema::ObNeedPriv> &stmt_need_priv);
+  static int get_cte_definition_need_privs(const ObSQLSessionInfo &session_info,
+                                           const ObDMLStmt &stmt,
+                                           common::ObIArray<ObSelectStmt *> &visited_ctes,
+                                           common::ObIArray<share::schema::ObNeedPriv> &need_privs);
   // Public invoker-rights maintenance packages must authorize their effective
   // caller rather than an internal SQL connection used for the operation.
   static int check_maintenance_priv(const ObSqlCtx &ctx,
@@ -82,6 +89,16 @@ public:
                              const bool has_global_variable,
                              const share::schema::ObStmtNeedPrivs &stmt_need_privs);
 private:
+  static int append_cte_stmts(const ObDMLStmt &stmt,
+                              bool include_unreferenced_ctes,
+                              common::ObIArray<ObSelectStmt *> &visited_ctes,
+                              common::ObIArray<ObSelectStmt *> &child_stmts);
+  static int get_stmt_need_privs(const share::schema::ObSessionPrivInfo &session_priv,
+                                 const ObStmt *basic_stmt,
+                                 bool include_unreferenced_ctes,
+                                 common::ObIArray<share::schema::ObNeedPriv> &need_privs,
+                                 common::ObIArray<ObSelectStmt *> &visited_ctes);
+
    ///Extract priv info needed by a single stmt, may be sub-query.
    ///called by recursive_stmt_need_priv
    ///@param ctx[in]               sql ctx

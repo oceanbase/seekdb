@@ -46,13 +46,6 @@ OB_DEF_SERIALIZE(ObPxCoordSpec)
               qc_id_,
               batch_op_info_,
               table_access_plans_);
-  ExprFixedArray sort_exprs;
-  ObSortCollations sort_collations;
-  ObSortFuncs sort_cmp_funs;
-  LST_DO_CODE(OB_UNIS_ENCODE,
-              sort_exprs,
-              sort_collations,
-              sort_cmp_funs);
   return ret;
 }
 
@@ -73,12 +66,6 @@ OB_DEF_DESERIALIZE(ObPxCoordSpec)
       }
     }
   }
-  ExprFixedArray sort_exprs;
-  ObSortCollations sort_collations;
-  ObSortFuncs sort_cmp_funs;
-  OB_UNIS_DECODE(sort_exprs);
-  OB_UNIS_DECODE(sort_collations);
-  OB_UNIS_DECODE(sort_cmp_funs);
   return ret;
 }
 
@@ -91,13 +78,6 @@ OB_DEF_SERIALIZE_SIZE(ObPxCoordSpec)
               qc_id_,
               batch_op_info_,
               table_access_plans_);
-  ExprFixedArray sort_exprs;
-  ObSortCollations sort_collations;
-  ObSortFuncs sort_cmp_funs;
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-              sort_exprs,
-              sort_collations,
-              sort_cmp_funs);
   return len;
 }
 
@@ -148,13 +128,6 @@ int ObPxCoordOp::init_dfc(ObDfo &dfo, dtl::ObDtlChTotalInfo *ch_info)
     DTL.get_dfc_server().register_dfc(dfc_);
     dfc_.set_op_metric(&metric_);
     bool force_block = false;
-#ifdef ERRSIM
-    int ret = OB_SUCCESS;
-    ret = OB_E(EventTable::EN_FORCE_DFC_BLOCK) ret;
-    force_block = (OB_HASH_NOT_EXIST == ret);
-    LOG_TRACE("Worker init dfc", K(dfo_key), K(dfc_.is_receive()), K(force_block), K(ret));
-    ret = OB_SUCCESS;
-#endif
     LOG_TRACE("QC init dfc", K(dfo_key), K(dfc_.is_receive()), K(force_block));
   }
   return ret;
@@ -283,6 +256,24 @@ int ObPxCoordOp::inner_open()
   return ret;
 }
 
+int ObPxCoordOp::open_and_setup_loop_proc()
+{
+  int ret = ObPxCoordOp::inner_open();
+  if (OB_SUCC(ret)) {
+    ret = setup_loop_proc();
+  }
+  return ret;
+}
+
+void ObPxCoordOp::select_scheduler(ObPxMsgProc &msg_proc,
+                                   ObDfoSchedulerBasic &serial_scheduler,
+                                   ObDfoSchedulerBasic &parallel_scheduler,
+                                   bool force_parallel) const
+{
+  msg_proc.set_scheduler(!force_parallel && use_serial_scheduler_
+                         ? &serial_scheduler : &parallel_scheduler);
+}
+
 int ObPxCoordOp::setup_loop_proc()
 {
   return OB_ERR_UNEXPECTED;
@@ -380,12 +371,6 @@ int ObPxCoordOp::try_clear_p2p_dh_info()
 {
   int ret = OB_SUCCESS;
 
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_NOT_ERASE_P2P_DH_MSG;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    return OB_SUCCESS;
-  }
-#endif
 
   if (!coord_info_.p2p_dfo_map_.empty()) {
     FOREACH_X(entry, coord_info_.p2p_dfo_map_, true) {
@@ -410,17 +395,6 @@ int ObPxCoordOp::inner_close()
   int terminate_ret = OB_SUCCESS;
   bool should_terminate_running_dfos = true;
 
-#ifdef ERRSIM
-  ObSQLSessionInfo *session = ctx_.get_my_session();
-  int64_t query_timeout = 0;
-  session->get_query_timeout(query_timeout);
-  int ecode = EVENT_CALL(EventTable::EN_PX_QC_EARLY_TERMINATE, query_timeout);
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    LOG_WARN("qc not interrupt qc by design", K(ecode), K(query_timeout));
-    should_terminate_running_dfos = false;
-    ret = ecode;
-  }
-#endif
 
   if (should_terminate_running_dfos) {
     if (OB_SUCCESS != (terminate_ret = terminate_running_dfos(coord_info_.dfo_mgr_))) {
@@ -558,7 +532,6 @@ int ObPxCoordOp::wait_all_running_dfos_exit()
     ObIPxCoordEventListener &listener = get_listenner();
     ObPxTerminateMsgProc terminate_msg_proc(coord_info_, listener);
     ObPxFinishSqcResultP sqc_finish_msg_proc(ctx_, terminate_msg_proc);
-    ObPxInitSqcResultP sqc_init_msg_proc(ctx_, terminate_msg_proc);
     ObPxQcInterruptedP interrupt_proc(ctx_, terminate_msg_proc);
     dtl::ObDtlPacketEmptyProc<ObBarrierPieceMsg>  barrier_piece_msg_proc;
     dtl::ObDtlPacketEmptyProc<ObWinbufPieceMsg> winbuf_piece_msg_proc;
@@ -572,7 +545,6 @@ int ObPxCoordOp::wait_all_running_dfos_exit()
     (void)msg_loop_.clear_all_proc();
     (void)msg_loop_
       .register_processor(sqc_finish_msg_proc)
-      .register_processor(sqc_init_msg_proc)
       .register_processor(px_row_msg_proc_)
       .register_interrupt_processor(interrupt_proc)
       .register_processor(barrier_piece_msg_proc)
@@ -624,8 +596,7 @@ int ObPxCoordOp::wait_all_running_dfos_exit()
          * Do not process any messages, just discard them.
          */
         switch (msg_type) {
-          case ObDtlMsgType::PX_NEW_ROW:
-          case ObDtlMsgType::INIT_SQC_RESULT:
+          case ObDtlMsgType::PX_DATUM_ROW:
           case ObDtlMsgType::FINISH_SQC_RESULT:
           case ObDtlMsgType::DH_BARRIER_PIECE_MSG:
           case ObDtlMsgType::DH_WINBUF_PIECE_MSG:
@@ -709,6 +680,26 @@ void ObPxCoordOp::clear_interrupt()
     UNSET_INTERRUPTABLE(interrupt_id_);
     register_interrupted_ = false;
   }
+}
+
+int SortedPxCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
+                                            ObDfo &parent,
+                                            ObPxTaskChSets &parent_ch_sets)
+{
+  int ret = OB_SUCCESS;
+  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, parent_ch_sets));
+  OZ(setup_readers());
+  return ret;
+}
+
+int SortedPxCoordOp::receive_channel_root_dfo(ObExecContext &ctx,
+                                            ObDfo &parent,
+                                            dtl::ObDtlChTotalInfo &ch_info)
+{
+  int ret = OB_SUCCESS;
+  OZ(ObPxCoordOp::receive_channel_root_dfo(ctx, parent, ch_info));
+  OZ(setup_readers());
+  return ret;
 }
 
 int ObPxCoordOp::receive_channel_root_dfo(
@@ -874,12 +865,6 @@ int ObPxCoordOp::batch_rescan()
 int ObPxCoordOp::erase_dtl_interm_result()
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  int ecode = EventTable::EN_PX_SINGLE_DFO_NOT_ERASE_DTL_INTERM_RESULT;
-  if (OB_SUCCESS != ecode && OB_SUCC(ret)) {
-    return OB_SUCCESS;
-  }
-#endif
   if (static_cast<const ObPxCoordSpec&>(get_spec()).batch_op_info_.is_inited()) {
     ObDTLIntermResultKey key;
     ObDtlChannelInfo ci;

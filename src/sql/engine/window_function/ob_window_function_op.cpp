@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "rust/config.h"
 #include "sql/engine/window_function/ob_window_function_op.h"
+#include "sql/engine/ob_sql_workarea_allocator.h"
 #include "sql/engine/expr/ob_expr_truncate.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
 
@@ -1341,6 +1342,7 @@ int ObWindowFunctionOp::init_mem_context()
     
     lib::ContextParam param;
     param.set_mem_attr(ObModIds::OB_SQL_WINDOW_ROW_STORE, ObCtxIds::WORK_AREA)
+         .set_malloc_backing(get_workarea_backing_allocator())
          .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {

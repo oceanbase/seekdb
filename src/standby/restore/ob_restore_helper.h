@@ -70,8 +70,6 @@ public:
       const share::SCN &backfill_tx_scn,
       const int64_t data_version);
   int fetch_next_macro_block(storage::ObICopyMacroBlockReader::CopyMacroBlockReadData &read_data);
-  int init_for_fetch_tablet_meta(const common::ObIArray<common::ObTabletID> &tablet_id_array);
-  int fetch_tablet_meta(obcall::ObCopyTabletInfo &tablet_info);
   TO_STRING_KV(K_(is_inited), K_(task_id), K_(src));
 private:
   int create_ctx_(const ObRestoreHelperCtxType ctx_type);

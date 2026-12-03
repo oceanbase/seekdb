@@ -17,6 +17,7 @@
 #ifndef  OCEANBASE_COMMON_LIST_H_
 #define  OCEANBASE_COMMON_LIST_H_
 #include "lib/hash/ob_hashutils.h"
+#include <inttypes.h>
 #include "lib/utility/ob_print_utils.h"
 
 #include <pthread.h>
@@ -43,10 +44,69 @@ struct Node
   TO_STRING_KV(K(data));
 };
 
+template <class List, class Iterator, class Pointer, class Reference>
+class IteratorOperations
+{
+  using NodeType = Node<typename List::value_type>;
+protected:
+  IteratorOperations() : node_(nullptr) {}
+  explicit IteratorOperations(NodeType *node) : node_(node) {}
+  explicit IteratorOperations(const NodeType *node) : node_(const_cast<NodeType *>(node)) {}
+  NodeType *node_;
+
+public:
+  OB_INLINE Reference operator *() const
+  {
+    // the access of end is undefined
+    return node_->data;
+  };
+  OB_INLINE Pointer operator ->() const
+  {
+    // the access of end is undefined
+    return &(node_->data);
+  };
+  OB_INLINE bool operator ==(const Iterator &other) const
+  {
+    return (node_ == static_cast<const IteratorOperations &>(other).node_);
+  };
+  OB_INLINE bool operator !=(const Iterator &other) const
+  {
+    return (node_ != static_cast<const IteratorOperations &>(other).node_);
+  };
+  OB_INLINE Iterator &operator ++()
+  {
+    // it will return to head if not judge end
+    node_ = node_->next;
+    return static_cast<Iterator &>(*this);
+  };
+  OB_INLINE Iterator operator ++(int)
+  {
+    Iterator tmp = static_cast<Iterator &>(*this);
+    node_ = node_->next;
+    return tmp;
+  };
+  OB_INLINE Iterator &operator --()
+  {
+    node_ = node_->prev;
+    return static_cast<Iterator &>(*this);
+  };
+  OB_INLINE Iterator operator --(int)
+  {
+    Iterator tmp = static_cast<Iterator &>(*this);
+    node_ = node_->prev;
+    return tmp;
+  };
+  TO_STRING_KV(K_(node));
+};
+
 template <class List>
-class ConstIterator
+class ConstIterator : public IteratorOperations<List, ConstIterator<List>, typename List::const_pointer,
+                       typename List::const_reference>
 {
   typedef ConstIterator<List> self_t;
+  using Base = IteratorOperations<List, ConstIterator<List>, typename List::const_pointer,
+                       typename List::const_reference>;
+  using Base::node_;
 public:
   typedef std::bidirectional_iterator_tag iterator_category;
   typedef typename List::value_type value_type;
@@ -59,9 +119,7 @@ private:
   typedef typename node_t::const_ptr_t node_const_ptr_t;
   friend class ObList<value_type, typename List::allocator_t>;
 public:
-  ConstIterator() : node_(NULL)
-  {
-  };
+  ConstIterator() = default;
   ConstIterator(const self_t &other)
   {
     *this = other;
@@ -80,65 +138,18 @@ public:
     node_ = other.node_;
     return *this;
   };
-  ConstIterator(node_ptr_t node)
-  {
-    node_ = node;
-  };
-  ConstIterator(node_const_ptr_t node)
-  {
-    node_ = const_cast<node_ptr_t>(node);
-  };
-public:
-  OB_INLINE reference operator *() const
-  {
-    // the access of end is undefined
-    return node_->data;
-  };
-  OB_INLINE pointer operator ->() const
-  {
-    // the access of end is undefined
-    return &(node_->data);
-  };
-  OB_INLINE bool operator ==(const self_t &other) const
-  {
-    return (node_ == other.node_);
-  };
-  OB_INLINE bool operator !=(const self_t &other) const
-  {
-    return (node_ != other.node_);
-  };
-  OB_INLINE self_t &operator ++()
-  {
-    // it will return to head if not judge end
-    node_ = node_->next;
-    return *this;
-  };
-  OB_INLINE self_t operator ++(int)
-  {
-    self_t tmp = *this;
-    node_ = node_->next;
-    return tmp;
-  };
-  OB_INLINE self_t &operator --()
-  {
-    node_ = node_->prev;
-    return *this;
-  };
-  OB_INLINE self_t operator --(int)
-  {
-    self_t tmp = *this;
-    node_ = node_->prev;
-    return tmp;
-  };
-  TO_STRING_KV(K_(node));
-private:
-  node_ptr_t node_;
+  ConstIterator(node_ptr_t node) : Base(node) {}
+  ConstIterator(node_const_ptr_t node) : Base(node) {}
 };
 
 template <class List>
-class Iterator
+class Iterator : public IteratorOperations<List, Iterator<List>, typename List::pointer,
+                       typename List::reference>
 {
   typedef Iterator<List> self_t;
+  using Base = IteratorOperations<List, Iterator<List>, typename List::pointer,
+                       typename List::reference>;
+  using Base::node_;
 public:
   typedef std::bidirectional_iterator_tag iterator_category;
   typedef typename List::value_type value_type;
@@ -152,9 +163,7 @@ private:
   friend class ConstIterator<List>;
   friend class ObList<value_type, typename List::allocator_t>;
 public:
-  Iterator() : node_(NULL)
-  {
-  };
+  Iterator() = default;
   Iterator(const self_t &other)
   {
     *this = other;
@@ -164,59 +173,8 @@ public:
     node_ = other.node_;
     return *this;
   };
-  explicit Iterator(node_ptr_t node)
-  {
-    node_ = node;
-  };
-  explicit Iterator(node_const_ptr_t node)
-  {
-    node_ = const_cast<node_ptr_t>(node);
-  };
-public:
-  OB_INLINE reference operator *() const
-  {
-    // the access of end is undefined
-    return node_->data;
-  };
-  OB_INLINE pointer operator ->() const
-  {
-    // the access of end is undefined
-    return &(node_->data);
-  };
-  OB_INLINE bool operator ==(const self_t &other) const
-  {
-    return (node_ == other.node_);
-  };
-  OB_INLINE bool operator !=(const self_t &other) const
-  {
-    return (node_ != other.node_);
-  };
-  OB_INLINE self_t &operator ++()
-  {
-    // it will return to head if not judge end
-    node_ = node_->next;
-    return *this;
-  };
-  OB_INLINE self_t operator ++(int)
-  {
-    self_t tmp = *this;
-    node_ = node_->next;
-    return tmp;
-  };
-  OB_INLINE self_t &operator --()
-  {
-    node_ = node_->prev;
-    return *this;
-  };
-  OB_INLINE self_t operator --(int)
-  {
-    self_t tmp = *this;
-    node_ = node_->prev;
-    return tmp;
-  };
-  TO_STRING_KV(K_(node));
-private:
-  node_ptr_t node_;
+  explicit Iterator(node_ptr_t node) : Base(node) {}
+  explicit Iterator(node_const_ptr_t node) : Base(node) {}
 };
 }
 
@@ -506,7 +464,7 @@ public:
       for (int64_t i = 0; i < sz; i++) {
         value_type item;
         if (OB_SUCCESS != (ret = item.deserialize(buf, data_len, tmp_pos))) {
-          _OB_LOG(WARN, "deserialize item fail, idx=%ld ret=%d buf=%p date_len=%ld pos=%ld",
+          _OB_LOG(WARN, "deserialize item fail, idx=%" PRId64 " ret=%d buf=%p date_len=%" PRId64 " pos=%" PRId64 "",
                     i, ret, buf, data_len, tmp_pos);
           break;
         }

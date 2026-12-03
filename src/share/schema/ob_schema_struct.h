@@ -18,6 +18,7 @@
 #define _OB_OCEANBASE_SCHEMA_SCHEMA_STRUCT_H
 
 #include <stdint.h>
+#include <functional>
 #include "lib/container/ob_array_helper.h"
 #include "lib/hash/ob_hashset.h"
 #include "lib/hash/ob_placement_hashset.h"
@@ -38,15 +39,6 @@
 #include "lib/hash/ob_pointer_hashmap.h"
 #include "lib/string/ob_sql_string.h"
 #include "share/schema/ob_list_row_values.h" // ObListRowValues
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-struct _ParseNode;
-typedef struct _ParseNode ParseNode;
-#ifdef __cplusplus
-}
-#endif
 
 namespace oceanbase
 {
@@ -466,27 +458,6 @@ public:
 
 };
 
-class ObIndexSchemaInfo
-{
-public:
-  ObIndexSchemaInfo()
-    : index_name_(), index_id_(common::OB_INVALID_ID), schema_version_(common::OB_INVALID_VERSION), index_type_(INDEX_TYPE_IS_NOT) {}
-  ~ObIndexSchemaInfo() {}
-  int init(const ObString &index_name, const uint64_t index_id, const int64_t schema_version, const ObIndexType index_type);
-  bool is_valid() const;
-  int assign(const ObIndexSchemaInfo &other);
-  const ObString &get_index_name() const { return index_name_; }
-  uint64_t get_index_id() const { return index_id_; }
-  int64_t get_schema_version() const {return schema_version_; }
-  ObIndexType get_index_type() const {return index_type_;}
-  TO_STRING_KV(K_(index_name), K_(index_id), K_(schema_version), K_(index_type));
-private:
-  ObString index_name_;
-  uint64_t index_id_;
-  int64_t schema_version_;
-  ObIndexType index_type_;
-};
-
 class ObSchemaIdVersion
 {
 public:
@@ -505,34 +476,8 @@ private:
   int64_t schema_version_;
 };
 
-class ObSchemaVersionGenerator : public ObIDGenerator
-{
-public:
-  // when refresh schema, if new ddl operations are as following:
-  // (ALTER USER TABLE, v1), (ALTER SYS TABLE, v2),
-  // if we replay new ddl operation one by one, when we execute sql to read sys table
-  // to fetch user table schema, leader partition server find sys table version not match,
-  // read new user table schema will fail, so we need first refresh sys table schema,
-  // then publish, then refresh new user table schemas and publish,
-  // but what version we used to publish sys table schema when we haven't refresh use table,
-  // we use a temporary version which means it don't contain all schema item whose version
-  // is small than temporary version. now we have temporary core versin for core table,
-  // temporary system version for system table, we set SCHEMA_VERSION_INC_STEP to 8 so that
-  // it is enough when we add more temporary version
-  static const int64_t SCHEMA_VERSION_INC_STEP = 8;
-public:
-  ObSchemaVersionGenerator()
-    : ObIDGenerator(SCHEMA_VERSION_INC_STEP) {}
-  virtual ~ObSchemaVersionGenerator() {}
-
-  int init(const int64_t start_version, const int64_t end_version);
-  int next_version(int64_t &current_version);
-  int get_start_version(int64_t &start_version) const;
-  int get_current_version(int64_t &current_version) const;
-  int get_end_version(int64_t &end_version) const;
-  int get_version_cnt(int64_t &version_cnt) const;
-};
-typedef ObSchemaVersionGenerator TSISchemaVersionGenerator;
+// Leave space between schema versions for intermediate refresh versions.
+constexpr int64_t SCHEMA_VERSION_INC_STEP = 8;
 
 struct ObRefreshSchemaInfo;
 class ObDDLSequenceID
@@ -1503,6 +1448,8 @@ private:
   uint64_t database_id_;
 };
 
+class ObForeignKeyInfo;
+
 class ObSchema
 {
 public:
@@ -1512,10 +1459,6 @@ public:
   virtual ~ObSchema();
   virtual void reset();
   virtual bool is_valid() const { return common::OB_SUCCESS == error_ret_; }
-  virtual int string_array2str(const common::ObIArray<common::ObString> &string_array,
-                               char *buf, const int64_t buf_size) const;
-  virtual int str2string_array(const char *str,
-                               common::ObIArray<common::ObString> &string_array) const;
 
   virtual int64_t get_convert_size() const { return 0;};
   template<typename DSTSCHEMA>
@@ -1540,6 +1483,9 @@ protected:
   int deep_copy_str(const common::ObString &src, common::ObString &dest);
   static int deep_copy_str(const common::ObString &src, common::ObString &dest, ObIAllocator &alloc);
   int deep_copy_obj(const common::ObObj &src, common::ObObj &dest);
+  int copy_foreign_key_info(const ObForeignKeyInfo &src, ObForeignKeyInfo &dst);
+  int append_foreign_key_info(
+      common::ObIArray<ObForeignKeyInfo> &foreign_key_infos, const ObForeignKeyInfo &foreign_key_info);
   int deep_copy_string_array(const common::ObIArray<common::ObString> &src,
                              common::ObArrayHelper<common::ObString> &dst);
   int add_string_to_array(const common::ObString &str,
@@ -1548,6 +1494,7 @@ protected:
                              const common::ObArrayHelper<common::ObString> &str_array) const;
   int64_t get_string_array_serialize_size(
       const common::ObArrayHelper<common::ObString> &str_array) const;
+  static int64_t get_string_array_convert_size(const common::ObIArray<common::ObString> &strings);
   void reset_string(common::ObString &str);
   void reset_string_array(common::ObArrayHelper<common::ObString> &str_array);
   const char *extract_str(const common::ObString &str) const;
@@ -1645,7 +1592,6 @@ public:
   void reset();
   int64_t get_convert_size() const;
   bool is_equal_except_value(const ObSysVarSchema &other) const;
-  bool is_equal_for_add(const ObSysVarSchema &other) const;
   
   
   const common::ObString &get_name() const { return name_; }
@@ -2428,8 +2374,6 @@ public:
   int try_generate_subpart_by_template(bool &generated);
   int try_init_partition_idx();
 
-  int deserialize_partitions(const char *buf, const int64_t data_len, int64_t &pos);
-  int deserialize_def_subpartitions(const char *buf, const int64_t data_len, int64_t &pos);
 
   int get_partition_by_part_id(const int64_t part_id,
                                const ObCheckPartitionMode check_partition_mode,
@@ -2532,8 +2476,6 @@ public:
 
   // only used for virtual table
   int mock_list_partition_array();
-  // only used for generate part_name
-  int get_max_part_id(int64_t &part_id) const;
   int get_max_part_idx(int64_t &part_idx) const;
   //@param[in] name: the partition name which you want to get partition by
   //@param[out] part: the partition get by the name, when this function could not find the partition
@@ -2813,7 +2755,6 @@ public:
     common::ObObjectID &subpart_id,
     RelatedTableInfo *related_table /*= NULL*/);
 
-  static bool is_default_list_part(const ObPartition &part);
 
   static int check_param_valid(
         const share::schema::ObTableSchema &table_schema,
@@ -3766,6 +3707,17 @@ public:
   TO_STRING_KV(K_(user_id), K_(schema_version),
               "privileges", ObPrintPrivSet(priv_set_));
 protected:
+  template <typename Compare, typename Priv>
+  static bool compare_privilege_keys(const Priv *lhs, const Priv *rhs)
+  {
+    return nullptr != lhs && nullptr != rhs && Compare{}(lhs->get_sort_key(), rhs->get_sort_key());
+  }
+
+  template <typename Compare, typename Priv, typename SortKey>
+  static bool compare_privilege_key(const Priv *lhs, const SortKey &rhs)
+  {
+    return nullptr != lhs && Compare{}(lhs->get_sort_key(), rhs);
+  }
   
   uint64_t user_id_;
   int64_t schema_version_;
@@ -4110,17 +4062,15 @@ public:
 
   static bool cmp(const ObDBPriv *lhs, const ObDBPriv *rhs)
   {
-    return (NULL != lhs && NULL != rhs) ?
-      (lhs->get_sort_key() < rhs->get_sort_key()) : false;
+    return compare_privilege_keys<std::less<>>(lhs, rhs);
   }
   static bool cmp_sort_key(const ObDBPriv *lhs, const ObDBPrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() < sort_key : false; }
+  { return compare_privilege_key<std::less<>>(lhs, sort_key); }
   ObDBPrivSortKey get_sort_key() const
   { return ObDBPrivSortKey(user_id_, sort_); }
   static bool equal(const ObDBPriv *lhs, const ObDBPriv *rhs)
   {
-    return (NULL != lhs && NULL != rhs) ?
-      lhs->get_sort_key() == rhs->get_sort_key(): false;
+    return compare_privilege_keys<std::equal_to<>>(lhs, rhs);
   } // point check
   ObOriginalDBKey get_original_key() const
   { return ObOriginalDBKey(user_id_, db_); }
@@ -4549,13 +4499,13 @@ public:
   ObTablePrivSortKey get_sort_key() const
   { return ObTablePrivSortKey(user_id_, db_, table_); }
   static bool cmp(const ObTablePriv *lhs, const ObTablePriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() < rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::less<>>(lhs, rhs); }
   static bool cmp_sort_key(const ObTablePriv *lhs, const ObTablePrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() < sort_key : false; }
+  { return compare_privilege_key<std::less<>>(lhs, sort_key); }
   static bool equal(const ObTablePriv *lhs, const ObTablePriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() == rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::equal_to<>>(lhs, rhs); }
   static bool equal_sort_key(const ObTablePriv *lhs, const ObTablePrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() == sort_key : false; }
+  { return compare_privilege_key<std::equal_to<>>(lhs, sort_key); }
 
   ObTablePrivDBKey get_db_key() const
   { return ObTablePrivDBKey(user_id_, db_); }
@@ -4606,13 +4556,13 @@ public:
   ObRoutinePrivSortKey get_sort_key() const
   { return ObRoutinePrivSortKey(user_id_, db_, routine_, routine_type_); }
   static bool cmp(const ObRoutinePriv *lhs, const ObRoutinePriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() < rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::less<>>(lhs, rhs); }
   static bool cmp_sort_key(const ObRoutinePriv *lhs, const ObRoutinePrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() < sort_key : false; }
+  { return compare_privilege_key<std::less<>>(lhs, sort_key); }
   static bool equal(const ObRoutinePriv *lhs, const ObRoutinePriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() == rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::equal_to<>>(lhs, rhs); }
   static bool equal_sort_key(const ObRoutinePriv *lhs, const ObRoutinePrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() == sort_key : false; }
+  { return compare_privilege_key<std::equal_to<>>(lhs, sort_key); }
 
   ObRoutinePrivDBKey get_db_key() const
   { return ObRoutinePrivDBKey(user_id_, db_); }
@@ -4672,22 +4622,22 @@ public:
   ObColumnPrivIdKey get_id_key() const
   { return ObColumnPrivIdKey(priv_id_); }
   static bool cmp_by_sort_key(const ObColumnPriv *lhs, const ObColumnPriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() < rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::less<>>(lhs, rhs); }
   static bool cmp_by_id(const ObColumnPriv *lhs, const ObColumnPriv *rhs)
   { return (NULL != lhs && NULL != rhs) ? (lhs->get_priv_id() < rhs->get_priv_id()) : false; }
   static bool cmp_sort_key(const ObColumnPriv *lhs, const ObColumnPrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() < sort_key : false; }
+  { return compare_privilege_key<std::less<>>(lhs, sort_key); }
 
   static bool cmp_by_id_key(const ObColumnPriv *lhs, const ObColumnPrivIdKey &sort_key)
   { return NULL != lhs ? (lhs->get_priv_id() < sort_key.priv_id_) : false; }
   static bool equal_by_sort_key(const ObColumnPriv *lhs, const ObColumnPriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() == rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::equal_to<>>(lhs, rhs); }
 
   static bool equal_by_id(const ObColumnPriv *lhs, const ObColumnPriv *rhs)
   { return (NULL != lhs && NULL != rhs) ? (true
                                            && lhs->get_priv_id() == rhs->get_priv_id()) : false; }
   static bool equal_sort_key(const ObColumnPriv *lhs, const ObColumnPrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() == sort_key : false; }
+  { return compare_privilege_key<std::equal_to<>>(lhs, sort_key); }
 
   static bool equal_by_id_key(const ObColumnPriv *lhs, const ObColumnPrivIdKey &sort_key)
   { return NULL != lhs ? lhs->get_priv_id() == sort_key.priv_id_ : false; }
@@ -4780,13 +4730,13 @@ public:
   static bool cmp_ur_obj_id(const ObObjPriv *lhs, const ObUrObjId &rhs)
   { return (lhs->get_ur_obj_id() < rhs); }
   static bool cmp(const ObObjPriv *lhs, const ObObjPriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() < rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::less<>>(lhs, rhs); }
   static bool cmp_sort_key(const ObObjPriv *lhs, const ObObjPrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() < sort_key : false; }
+  { return compare_privilege_key<std::less<>>(lhs, sort_key); }
   static bool equal(const ObObjPriv *lhs, const ObObjPriv *rhs)
-  { return (NULL != lhs && NULL != rhs) ? lhs->get_sort_key() == rhs->get_sort_key() : false; }
+  { return compare_privilege_keys<std::equal_to<>>(lhs, rhs); }
   static bool equal_sort_key(const ObObjPriv *lhs, const ObObjPrivSortKey &sort_key)
-  { return NULL != lhs ? lhs->get_sort_key() == sort_key : false; }
+  { return compare_privilege_key<std::equal_to<>>(lhs, sort_key); }
 
   // ObTablePrivDBKey get_db_key() const
   // static bool cmp_db_key(const ObTablePriv *lhs, const ObTablePrivDBKey &db_key)
@@ -5146,7 +5096,6 @@ public:
   int get_visible_signature(common::ObString &visiable_signature) const;
   bool is_format() { return format_outline_; }
   bool is_format() const { return format_outline_; }
-  int gen_valid_allocator();
   VIRTUAL_TO_STRING_KV(K_(database_id), K_(outline_id), K_(schema_version),
                        K_(name), K_(signature), K_(sql_id), K_(outline_content), K_(sql_text),
                        K_(owner_id), K_(owner), K_(used), K_(compatible),
@@ -5747,15 +5696,7 @@ struct ObSimpleForeignKeyInfo
 {
   OB_UNIS_VERSION(1);
 public:
-  ObSimpleForeignKeyInfo()
-  {
-    
-    database_id_ = common::OB_INVALID_ID;
-    table_id_ = common::OB_INVALID_ID;
-    foreign_key_name_.assign_ptr("", 0);
-    foreign_key_id_ = common::OB_INVALID_ID;
-
-  }
+  ObSimpleForeignKeyInfo() { reset(); }
   ObSimpleForeignKeyInfo(const uint64_t database_id,
                          const uint64_t table_id, const common::ObString &foreign_key_name,
                          const uint64_t foreign_key_id)
@@ -5798,15 +5739,7 @@ struct ObSimpleConstraintInfo
 {
   OB_UNIS_VERSION(1);
 public:
-  ObSimpleConstraintInfo()
-  {
-    
-    database_id_ = common::OB_INVALID_ID;
-    table_id_ = common::OB_INVALID_ID;
-    constraint_name_.assign_ptr("", 0);
-    constraint_id_ = common::OB_INVALID_ID;
-
-  }
+  ObSimpleConstraintInfo() { reset(); }
   ObSimpleConstraintInfo(const uint64_t database_id, const uint64_t table_id, const common::ObString &constraint_name, const uint64_t constraint_id)
       : database_id_(database_id),
         table_id_(table_id),

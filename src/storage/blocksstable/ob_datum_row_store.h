@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <utility>
 #include "common/row/ob_row.h"
+#include "common/row/ob_row_store_block_list.h"
 #include "common/row/ob_row_iterator.h"
 #include "lib/container/ob_fixed_array.h"
 #include "lib/string/ob_string.h"
@@ -59,27 +60,11 @@ public:
 private:
   DISALLOW_COPY_AND_ASSIGN(ObDatumRowStore);
 
-  static const int64_t BIG_BLOCK_SIZE = OB_MALLOC_BIG_BLOCK_SIZE;
-  static const int64_t NORMAL_BLOCK_SIZE = OB_MALLOC_NORMAL_BLOCK_SIZE;
-
-  // non-circular doubly linked list
-  class BlockList
+  // Non-circular singly linked list.
+  class BlockList : public common::RowStoreBlockList<BlockInfo>
   {
   public:
-    BlockList();
-    void reset();
     int add_last(BlockInfo *block);
-    BlockInfo *get_first() { return first_; }
-    BlockInfo *get_last() { return last_; }
-    const BlockInfo *get_first() const { return first_; }
-    const BlockInfo *get_last() const { return last_; }
-    int64_t get_block_count() const { return count_; }
-    int64_t get_used_mem_size() const { return used_mem_size_; }
-  private:
-    BlockInfo *first_;
-    BlockInfo *last_;
-    int64_t count_;
-    int64_t used_mem_size_;  // bytes of all blocks
   };
 private:
   int new_block(int64_t block_size, BlockInfo *&block);

@@ -102,7 +102,6 @@ public:
       common::ObIAllocator &allocator,
       const ObTabletDumpedMediumInfo *dumped_medium_info);
   void reset();
-  int get_next_key(compaction::ObMediumCompactionInfoKey &key);
 private:
   bool is_inited_;
   int64_t idx_;

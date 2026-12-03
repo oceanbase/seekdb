@@ -41,10 +41,6 @@ public:
   DECLARE_SET_LOCAL_SESSION_VARS;
 
 private:
-  static int get_diff_value(const common::ObObj &obj1,
-                            const common::ObObj &obj2,
-                            const common::ObTimeZoneInfo *tz_info,
-                            int64_t &diff);
   static int get_diff_value_with_ob_time(common::ObTime &ot1,
                                          common::ObTime &ot2,
                                          const common::ObTimeZoneInfo *tz_info,

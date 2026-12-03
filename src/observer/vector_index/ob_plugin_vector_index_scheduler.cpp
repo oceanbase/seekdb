@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SERVER
 #include "share/ob_server_struct.h"
+#include <inttypes.h>
 #include "ob_plugin_vector_index_scheduler.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
@@ -51,7 +52,6 @@ int ObPluginVectorIndexLoadScheduler::init(ObLS *ls, common::ObTimer &scheduler_
     vector_index_service_ = vector_index_service;
     ls_ = ls;
     
-    interval_factor_ = 1;
     is_inited_ = true;
     basic_period_ = VEC_INDEX_SCHEDULAR_BASIC_PERIOD;
     cb_.scheduler_ = this;
@@ -215,7 +215,6 @@ int ObPluginVectorIndexLoadScheduler::check_index_adpter_exist(ObPluginVectorInd
 
 void ObPluginVectorIndexLoadScheduler::mark_runtime_need_check()
 {
-  int ret = OB_SUCCESS;
   if (ObVecIndexAsyncTaskUtil::check_runtime_ready()) {
     runtime_check_needed_ = true;
     FLOG_INFO("finish marking runtime for vector index check", K_(runtime_check_needed));
@@ -387,7 +386,6 @@ int ObPluginVectorIndexLoadScheduler::execute_adapter_maintenance(ObIArray<uint6
   int ret = OB_SUCCESS;
   ObTimeGuard guard("ObPluginVectorIndexLoadScheduler::check_and_generate_tablet_tasks",
                     VEC_INDEX_LOAD_TIME_NORMAL_THRESHOLD);
-  const schema::ObTableSchema *table_schema = nullptr;
 
   ObVecIdxSharedTableInfoMap shared_table_info_map;
   ObMemAttr memattr("VecIdxInfo");
@@ -591,7 +589,6 @@ int ObPluginVectorIndexLoadScheduler::try_schedule_task(ObPluginVectorIndexMgr *
       if (task_ctx->task_start_time_ == OB_INVALID_ID) {
         task_ctx->task_start_time_ = ObTimeUtility::current_time();
       }
-      task_ctx->in_queue_ = true;
       // dag maybe already finished, and set status to finish/cancel,
       // but here change it to running and could not be scheduler later
       task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_RUNNING;
@@ -1052,7 +1049,7 @@ int ObPluginVectorIndexLoadScheduler::submit_log_()
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObVectorIndexSyncLog ls_log(tablet_id_array_, table_id_array_);
-    palf::LSN lsn;
+    wal::LSN lsn;
     SCN base_scn = SCN::min_scn();
     SCN scn;
     logservice::ObLogBaseHeader
@@ -1080,7 +1077,6 @@ int ObPluginVectorIndexLoadScheduler::submit_log_()
     } else if (OB_FAIL(ls_->get_log_handler()->append(cb_.log_buffer_,
                                                       pos,
                                                       base_scn,
-                                                      false,
                                                       &cb_,
                                                       lsn,
                                                       scn))) {
@@ -1120,7 +1116,7 @@ int ObPluginVectorIndexLoadScheduler::handle_replay_result(ObVectorIndexSyncLog 
 
 int ObPluginVectorIndexLoadScheduler::replay(const void *buffer,
                                              const int64_t buf_size,
-                                             const palf::LSN &lsn,
+                                             const wal::LSN &lsn,
                                              const share::SCN &log_scn)
 {
   int ret = OB_SUCCESS;
@@ -1214,7 +1210,6 @@ void ObPluginVectorIndexLoadScheduler::inner_switch_to_follower_()
 
 void ObPluginVectorIndexLoadScheduler::stop()
 {
-  int ret = OB_SUCCESS;
   is_stopped_= true;
   ObPluginVectorIndexMgr *index_mgr = nullptr;
   if (OB_NOT_NULL(vector_index_service_) && OB_NOT_NULL(ls_)) {
@@ -1287,7 +1282,7 @@ int ObVectorIndexDag::fill_dag_key(char *buf, const int64_t buf_len) const
     ret = OB_NOT_INIT;
     LOG_WARN("ObVectorIndexDag has not been initialized", K(is_inited_), K_(param));
   } else if (OB_FAIL(databuff_printf(buf, buf_len, "vector index memdata sync task: "
-                                     "table_id = %ld, tablet_id = %ld",
+                                     "table_id = %" PRId64 ", tablet_id = %" PRId64 "",
                                      param_.table_id_,
                                      param_.tablet_id_.id()))) {
   }

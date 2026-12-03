@@ -393,25 +393,6 @@ int ObMockFKParentTableMgr::get_mock_fk_parent_table_schema(
   return ret;
 }
 
-int ObMockFKParentTableMgr::get_mock_fk_parent_table_schemas_in_runtime(
-    ObIArray<const ObSimpleMockFKParentTableSchema *> &schemas) const
-{
-  int ret = OB_SUCCESS;
-  schemas.reset();
-
-  for (ConstMockFKParentTableIter iter = mock_fk_parent_table_infos_.begin();
-       OB_SUCC(ret) && iter != mock_fk_parent_table_infos_.end();
-       ++iter) {
-    const ObSimpleMockFKParentTableSchema *mock_fk_parent_table = NULL;
-    if (OB_ISNULL(mock_fk_parent_table = *iter)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(schemas.push_back(mock_fk_parent_table))) {
-    }
-  }
-
-  return ret;
-}
-
 int ObMockFKParentTableMgr::get_mock_fk_parent_table_schemas_in_database(
     const uint64_t database_id,
     ObIArray<const ObSimpleMockFKParentTableSchema *> &schemas) const

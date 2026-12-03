@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_expr_atan.h"
+#include "share/ob_math_compat.h"
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
@@ -38,17 +39,7 @@ int ObExprAtan::calc_result_typeN(ObExprResType &type,
                                    int64_t type_num,
                                    common::ObExprTypeCtx &type_ctx) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(NULL == types || type_num <= 0 || type_num > 2)) {
-    ret = OB_ERR_PARAM_SIZE;
-  } else {
-    if (1 == type_num) {
-      ret = calc_trig_function_result_type1(type, types[0], type_ctx);
-    } else {
-      ret = calc_trig_function_result_type2(type, types[0], types[1], type_ctx);
-    }
-  }
-  return ret;
+  return calc_trig_function_result_type(type, types, type_num, type_ctx);
 }
 
 int calc_atan_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
@@ -69,7 +60,7 @@ int calc_atan_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
       }
     } else if (ObDoubleType == expr.args_[0]->datum_meta_.type_) {
       const double arg = radian->get_double();
-      res_datum.set_double(atan(arg));
+      res_datum.set_double(math_compat::atan(arg));
     }
   } else { // 2 == expr.arg_cnt_
     // only mysql mode
@@ -83,7 +74,7 @@ int calc_atan_expr(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &res_datum)
       res_datum.set_null();
     } else if (ObDoubleType == arg0->datum_meta_.type_
               && ObDoubleType == arg1->datum_meta_.type_) {
-      res_datum.set_double(atan2(y->get_double(), x->get_double()));
+      res_datum.set_double(math_compat::atan2(y->get_double(), x->get_double()));
     } else {
       ret = OB_ERR_UNEXPECTED;
     }

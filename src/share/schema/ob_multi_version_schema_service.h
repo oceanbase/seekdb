@@ -26,7 +26,6 @@
 #include "share/schema/ob_schema_cache.h"
 #include "share/schema/ob_schema_store.h"
 #include "share/inner_table/ob_inner_table_schema.h"
-#include "share/schema/ob_ddl_trans_controller.h"
 #include "share/schema/ob_ddl_epoch.h"
 
 namespace oceanbase
@@ -149,7 +148,6 @@ public:
       ObISchemaRefreshScheduler &schema_refresh_scheduler,
       ObSchemaPublishSignal &schema_publish_signal);
 
-  void dump_schema_statistics();
 
   /*--------------------- get schema guard --------------------*/
 
@@ -181,10 +179,6 @@ public:
                          common::ObKVCacheHandle &handle,
                          const ObSchema *&schema);
 
-  int get_latest_schema(common::ObIAllocator &allocator,
-                        const ObSchemaType schema_type,
-                        const uint64_t schema_id,
-                        const ObSchema *&schema);
 
   // Get tablet-table pairs at a specific schema version.
   // If local cache miss, this function will fetch pairs of tablet-table from __all_tablet_to_table_history.
@@ -208,7 +202,6 @@ public:
               int64_t &schema_version,
               const bool core_schema_version = false) const;
   virtual int get_published_schema_version(int64_t &schema_version, const bool core_schema_version = false) const;
-  virtual int get_last_refreshed_schema_info(ObRefreshSchemaInfo &schema_info);
   int get_baseline_schema_version(
       const bool auto_update,
       int64_t &baseline_schema_version);
@@ -221,11 +214,6 @@ public:
   virtual int set_last_refreshed_schema_info(const ObRefreshSchemaInfo &schema_info);
   int update_baseline_schema_version(const int64_t baseline_schema_version);
   int gen_new_schema_version(int64_t &schema_version);
-  // gen schema versions in [start_version, end_version] with specified schema version cnt.
-  // @param[out]:
-  //  - schema_version: end_version
-  int gen_batch_new_schema_versions(const int64_t version_cnt,
-      int64_t &schema_version);
   /*----------- check schema interface -----------------*/
   bool is_runtime_schema_ready() const;
   bool is_runtime_schema_refreshed() const;
@@ -241,7 +229,6 @@ public:
                                 bool &exist);
   int check_database_exist(const common::ObString &database_name,
                            uint64_t &database_id, bool &exist);
-  int check_runtime_schema_refreshed(bool &is_refreshed);
   int check_outline_exist_with_name(const uint64_t database_id,
       const common::ObString &outline_name,
       uint64_t &outline_id,
@@ -299,14 +286,11 @@ public:
   int cal_purge_need_timeout(
       const obcall::ObPurgeRecycleBinArg &purge_recyclebin_arg,
       int64_t &cal_timeout);
-  ObDDLTransController &get_ddl_trans_controller() { return ddl_trans_controller_; }
   ObDDLEpochMgr &get_ddl_epoch_mgr() { return ddl_epoch_mgr_; }
 //this friend class only for backup
 friend class tools::ObAgentTaskGenerator;
 friend class tools::ObAgentTaskWorker;
 friend class ObDDLEpochMgr;
-  virtual void stop();
-  virtual void wait();
   virtual int destroy();
   
 protected:
@@ -411,7 +395,6 @@ private:
   ObRefreshSchemaInfo last_refreshed_schema_info_;
   int64_t init_version_cnt_;
   ObSchemaStore schema_store_;
-  ObDDLTransController ddl_trans_controller_;
   ObDDLEpochMgr ddl_epoch_mgr_;
 
   DISALLOW_COPY_AND_ASSIGN(ObMultiVersionSchemaService);

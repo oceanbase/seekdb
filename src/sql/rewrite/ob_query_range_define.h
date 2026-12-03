@@ -456,9 +456,6 @@ public:
                       bool* extract_ranges,
                       int64_t &equal_prefix_count,
                       int64_t &range_prefix_count) const;
-  int get_new_equal_idx(const ObRangeNode *range_node,
-                        bool* equals,
-                        ObIArray<int64_t> &new_idx) const;
   int get_new_range_idx(const ObRangeNode *range_node,
                         bool* extract_ranges,
                         ObIArray<int64_t> &new_idx) const;

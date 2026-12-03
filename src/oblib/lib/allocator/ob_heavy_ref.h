@@ -17,8 +17,7 @@
 #ifndef OCEANBASE_ALLOCATOR_OB_HEAVY_REF_H_
 #define OCEANBASE_ALLOCATOR_OB_HEAVY_REF_H_
 
-#include "lib/atomic/ob_atomic.h"
-#include <sched.h>
+#include "lib/allocator/ob_external_ref.h"
 
 namespace oceanbase
 {
@@ -37,34 +36,18 @@ template <typename RefPtr = DummyRefPtr>
 class ObHeavyRef
 {
 public:
-  enum { REF_LIMIT = OB_MAX_CPU_NUM * 16 };
+  enum { REF_LIMIT = ObExternalRef::REF_LIMIT };
 
-  ObHeavyRef() { memset(ref_array_, 0, sizeof(ref_array_)); }
+  ObHeavyRef() {}
   ~ObHeavyRef() {}
   void* protect(void** paddr) {
-    void* addr = NULL;
-    while(1) {
-      xref((addr = load_ptr(paddr)), 1);
-      if (load_ptr(paddr) == addr) {
-        break;
-      }
-      xref(addr, -1);
-      sched_yield();
-    }
-    if (NULL == addr) {
-      xref(addr, -1);
-    }
-    return addr;
+    return external_ref_.acquire(paddr);
   }
   void unprotect(void* addr) {
-    if (NULL != addr) {
-      xref(addr, -1);
-    }
+    external_ref_.release(addr);
   }
   void wait_quiescent(void* addr) {
-    while(!is_ref_clear(addr)) {
-      sched_yield();
-    }
+    external_ref_.wait_quiescent(addr);
   }
   RefPtr* acquire(RefPtr** paddr) {
     RefPtr* addr = (RefPtr*)protect((void**)paddr);
@@ -90,21 +73,7 @@ public:
     }
   }
 private:
-  void* load_ptr(void** paddr) { return (void*)(((uint64_t)ATOMIC_LOAD(paddr)) & ~1ULL); }
-  void xref(void* addr, int x) { ATOMIC_FAA(locate(addr), x); }
-  bool is_ref_clear(void* addr) { return get_ref(addr) == 0; }
-  int64_t get_ref(void* addr) { return ATOMIC_LOAD(locate(addr)); }
-  int64_t* locate(void* addr) { return ref_array_ + (hash((uint64_t)addr) % REF_LIMIT); }
-  static uint64_t hash(uint64_t h) {
-    h ^= h >> 33;
-    h *= 0xff51afd7ed558ccd;
-    h ^= h >> 33;
-    h *= 0xc4ceb9fe1a85ec53;
-    h ^= h >> 33;
-    return h;
-  }
-private:
-  int64_t ref_array_[REF_LIMIT];
+  ObExternalRef external_ref_;
 };
 }; // end namespace common
 }; // end namespace oceanbase

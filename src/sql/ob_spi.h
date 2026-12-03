@@ -415,10 +415,6 @@ public:
                                      const ObIArray<ObString> &enum_set_values,
                                      ObObjParam &src,
                                      ObObj &result);
-  static int spi_cast_enum_set_to_string(pl::ObPLExecCtx *ctx,
-                                     uint64_t type_info_id,
-                                     ObObj &src,
-                                     ObObj &result);
   static int spi_calc_raw_expr(ObSQLSessionInfo *session_info,
                                ObIAllocator *allocator,
                                const ObRawExpr *rawexpr,
@@ -460,7 +456,6 @@ public:
                          common::ObILobReadService *lob_read_service,
                          const ObIArray<ObString> *type_info = nullptr);
   static int spi_convert_objparam(pl::ObPLExecCtx *ctx, ObObjParam *src, const int64_t result_idx, ObObjParam *result, bool need_set);
-  static int spi_convert_anonymous_array(pl::ObPLExecCtx *ctx, ObObjParam *param, uint64_t user_type_id);
   static int spi_set_package_variable(pl::ObPLExecCtx *ctx,
                              uint64_t package_id,
                              int64_t var_idx,
@@ -503,9 +498,6 @@ public:
                        const int64_t *pl_integer_ranges = NULL,
                        bool is_type_record = false,
                        bool for_update = false);
-  static int spi_get_current_expr_allocator(pl::ObPLExecCtx *ctx, int64_t *addr);
-  static int spi_init_composite(ObIAllocator *current_allcator, int64_t addr, bool is_record, bool need_allocator);
-  static int spi_get_parent_allocator(ObIAllocator *current_allcator, int64_t *parent_allocator_addr);
   static int spi_prepare(common::ObIAllocator &allocator,
                          ObSQLSessionInfo &session,
                          ObMySQLProxy &sql_proxy,
@@ -516,7 +508,8 @@ public:
                          bool is_cursor,
                          pl::ObPLBlockNS *secondary_namespace,
                          ObSPIPrepareResult &prepare_result,
-                         pl::ObPLAstUnit &func);
+                         const peg::Node &origin,
+                         const ObString &origin_source);
   static int spi_execute_with_expr_idx(pl::ObPLExecCtx *ctx,
                                        const ObString &ps_sql,
                                        int64_t type,
@@ -682,13 +675,6 @@ public:
                                      bool for_update,
                                      bool has_hidden_rowid,
                                      int64_t max_result_rows = INT64_MAX);
-  static int spi_dynamic_open(pl::ObPLExecCtx *ctx,
-                              const int64_t sql_idx,
-                              const int64_t *sql_param_exprs_idx,
-                              int64_t sql_param_count,
-                              uint64_t package_id,
-                              uint64_t routine_id,
-                              int64_t cursor_index);
   static int open_server_cursor(pl::ObPLExecCtx *ctx,
                                 pl::ObPLServerCursorInfo &cursor,
                                 int64_t max_result_rows = INT64_MAX);
@@ -715,13 +701,6 @@ public:
   static int close_server_cursor(ObExecContext &exec_ctx,
                                  pl::ObPLCursorInfo &cursor);
 
-  static int spi_alloc_complex_var(pl::ObPLExecCtx *ctx,
-                                   int64_t type,
-                                   int64_t id,
-                                   int64_t var_idx,
-                                   int64_t init_size,
-                                   int64_t *addr,
-                                   ObIAllocator *alloc);
 
 
   static int spi_set_collection(const pl::ObPLINS *ns,
@@ -729,9 +708,6 @@ public:
                                   int64_t n,
                                   bool extend_mode = false);
 
-  static int spi_reset_composite(pl::ObPLComposite *composite,
-                                  bool is_record,
-                                  int32_t member_idx);
 
 
   static int spi_process_resignal(pl::ObPLExecCtx *ctx,
@@ -742,14 +718,7 @@ public:
                                   const char *resignal_sql_state,
                                   bool is_signal);
 
-  static int spi_destruct_collection(pl::ObPLExecCtx *ctx, int64_t idx);
 
-  static int spi_sub_nestedtable(pl::ObPLExecCtx *ctx,
-                                 int64_t src_expr_idx,
-                                 int64_t dst_coll_idx,
-                                 int64_t index_idx,
-                                 int32_t lower,
-                                 int32_t upper);
 
   static int spi_get_package_allocator(pl::ObPLExecCtx *ctx, uint64_t package_id, ObIAllocator *&allocator);
 
@@ -761,25 +730,10 @@ public:
                             uint64_t package_id = OB_INVALID_ID,
                             uint64_t type_info_id = OB_INVALID_ID);
 
-  static int spi_destruct_obj(pl::ObPLExecCtx *ctx,
-                              ObObj *obj);
 
-  static int spi_build_record_type(common::ObIAllocator &allocator,
-                                   ObSQLSessionInfo &session,
-                                   share::schema::ObSchemaGetterGuard &schema_guard,
-                                   const sql::ObResultSet &result_set,
-                                   int64_t hidden_column_count,
-                                   pl::ObRecordType *&record_type,
-                                   uint64_t &rowid_table_id,
-                                   pl::ObPLBlockNS *secondary_namespace,
-                                   bool &has_dup_column_name);
 
-  static int spi_construct_collection(
-    pl::ObPLExecCtx *ctx, uint64_t package_id, ObObjParam *result);
 
-  static int spi_clear_diagnostic_area(pl::ObPLExecCtx *ctx);
 
-  static int spi_end_trans(pl::ObPLExecCtx *ctx, const char *sql, bool is_rollback);
 
   static int spi_pad_char_or_varchar(ObSQLSessionInfo *session_info, const ObSqlExpression *expr,
                                      ObIAllocator *allocator, ObObj *result);
@@ -796,7 +750,6 @@ public:
                                           ObIAllocator *allocator,
                                           ObObj *result);
 
-  static int spi_adjust_error_trace(pl::ObPLExecCtx *ctx, int level);
 
   static int spi_set_pl_exception_code(pl::ObPLExecCtx *ctx, int64_t code, bool is_pop_warning_buf, int level);
 
@@ -805,7 +758,6 @@ public:
   static int spi_check_early_exit(pl::ObPLExecCtx *ctx);
   static int spi_check_timeout(sql::ObExecContext &exec_ctx);
 
-  static int spi_check_exception_handler_legal(pl::ObPLExecCtx *ctx, int64_t code);
 
   static int spi_interface_impl(pl::ObPLExecCtx* ctx, const char *interface_name);
 
@@ -814,11 +766,6 @@ public:
                                          ObIArray<ObObj> &out_params);
 
 
-  static int spi_set_subprogram_cursor_var(pl::ObPLExecCtx *ctx,
-                                    uint64_t package_id,
-                                    uint64_t routine_id,
-                                    int64_t index,
-                                    common::ObObjParam &param);
   static int prepare_dynamic(pl::ObPLExecCtx *ctx,
                              const ObSqlExpression *sql_expr,
                              ObIAllocator &allocator,
@@ -844,9 +791,7 @@ public:
                              ParamStore *params);
   static int force_refresh_schema(int64_t refresh_version = OB_INVALID_VERSION);
 
-  static int spi_check_composite_not_null(ObObjParam *v);
 
-  static int spi_update_location(pl::ObPLExecCtx *ctx, uint64_t location);
 
   static int inner_open(pl::ObPLExecCtx *pl_ctx,
                         const common::ObString &sql,
@@ -862,7 +807,6 @@ public:
                          int64_t new_query_start_time,
                          int64_t orc_max_ret_rows = INT64_MAX);
 
-  static int spi_opaque_assign_null(int64_t opaque_ptr);
 
 private:
   static int recreate_implicit_savapoint_if_need(pl::ObPLExecCtx *ctx, int &result);
@@ -904,7 +848,9 @@ private:
                                ObIPLSqlRuntime *pl_sql_runtime,
                                const ObString &sql,
                                pl::ObPLBlockNS *secondary_namespace,
-                               ObSPIPrepareResult &prepare_result);
+                               ObSPIPrepareResult &prepare_result,
+                               const peg::Node &origin,
+                               const ObString &origin_source);
 
 
   static int spi_inner_execute(pl::ObPLExecCtx *ctx,
@@ -1028,11 +974,6 @@ private:
                           const ObDataType *return_types,
                           int64_t return_type_count,
                           bool is_type_record = false);
-  static int check_and_copy_composite(ObObj &result,
-                                      ObObj &src,
-                                      ObIAllocator &allocator,
-                                      pl::ObPLType type,
-                                      uint64_t dst_udt_id);
 
   static int get_package_var_info_by_expr(const ObSqlExpression *expr,
                                           uint64_t &package_id,
@@ -1077,7 +1018,9 @@ private:
 
   static bool is_get_package_or_subprogram_var_expression(const ObSqlExpression &expr);
 
-  static int resolve_exec_params(const ParseResult &parse_result,
+  static int resolve_exec_params(const common::ObIArray<const peg::Node *> &bindings,
+                                 const common::ObString &source,
+                                 const common::ObString &origin_source,
                                  ObSQLSessionInfo &session,
                                  share::schema::ObSchemaGetterGuard &schema_guard,
                                  sql::ObRawExprFactory &expr_factory,
@@ -1085,14 +1028,15 @@ private:
                                  ObSPIPrepareResult &prepare_result,
                                  common::ObIAllocator &allocator);
 
-  static int resolve_into_params(const ParseResult &parse_result,
+  static int resolve_into_params(const peg::Node &statement,
                                  ObSQLSessionInfo &session,
                                  share::schema::ObSchemaGetterGuard &schema_guard,
                                  sql::ObRawExprFactory &expr_factory,
                                  pl::ObPLBlockNS &secondary_namespace,
                                  ObSPIPrepareResult &prepare_result);
 
-  static int resolve_ref_objects(const ParseResult &parse_result,
+  static int resolve_ref_objects(const peg::Node &statement,
+                                 common::ObIAllocator &allocator,
                                  ObSQLSessionInfo &session,
                                  share::schema::ObSchemaGetterGuard &schema_guard,
                                  ObSPIPrepareResult &prepare_result);

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL
 #include "sql/printer/ob_select_stmt_printer.h"
+#include <inttypes.h>
 namespace oceanbase
 {
 using namespace common;
@@ -44,12 +45,7 @@ int ObSelectStmtPrinter::do_print()
         && column_list_->count() != select_stmt->get_select_item_size())) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      expr_printer_.init(buf_, 
-                        buf_len_, 
-                        pos_, 
-                        schema_guard_, 
-                        print_params_,
-                        param_store_);
+      init_expr_printer();
       if (OB_FAIL(SMART_CALL(print()))) {
       }
     }
@@ -416,7 +412,7 @@ int ObSelectStmtPrinter::print_order_by()
           }
         }
         if (found) {
-          DATA_PRINTF(" %ld", sel_item_pos);
+          DATA_PRINTF(" %" PRId64 "", sel_item_pos);
         } else {
           DATA_PRINTF(" ");
           if (FAILEDx(print_expr_except_const_number(order_item.expr_, T_ORDER_SCOPE))) {

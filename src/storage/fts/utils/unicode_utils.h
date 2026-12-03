@@ -34,7 +34,6 @@ public:
 
   static bool check_high_surrogate(const ob_wc_t unicode);
 
-  static bool check_high_private_use_surrogate(const ob_wc_t unicode);
 
   static bool check_low_surrogate(const ob_wc_t unicode);
 
@@ -48,9 +47,7 @@ public:
 
   static bool is_other_cjk(const ob_wc_t unicode);
 
-  static bool is_surrogate(const ob_wc_t unicode);
 
-  static bool is_convertable_fullwidth(const ob_wc_t unicode);
 
 private:
   // Do compare with u8 char

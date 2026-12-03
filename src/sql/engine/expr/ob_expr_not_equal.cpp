@@ -28,15 +28,5 @@ ObExprNotEqual::ObExprNotEqual(ObIAllocator &alloc)
 {
 }
 
-int ObExprNotEqual::calc_result_type2(ObExprResType &type,
-                                ObExprResType &type1,
-                                ObExprResType &type2,
-                                common::ObExprTypeCtx &type_ctx) const
-{
-  int ret = OB_SUCCESS;
-  ret = ObRelationalExprOperator::calc_result_type2(type, type1, type2, type_ctx);
-  return ret;
-}
-
 }
 }

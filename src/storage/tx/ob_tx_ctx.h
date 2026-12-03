@@ -23,7 +23,7 @@
 #include "ob_ctx_tx_data.h"
 #include "lib/list/ob_dlist.h"
 #include "lib/queue/ob_link.h"
-#include "share/log/palf/lsn.h"
+#include "share/log/types/lsn.h"
 #include "ob_tx_ctx_mds.h"
 #include <cstdint>
 #include "storage/multi_data_source/buffer_ctx.h"
@@ -57,7 +57,7 @@ class ObTxAbortLog;
 class ObTxClearLog;
 class ObIRetainCtxCheckFunctor;
 }
-namespace palf
+namespace wal
 {
 class LSN;
 }
@@ -262,54 +262,54 @@ public:
   int return_redo_log_cb(ObTxLogCb *log_cb);
   int push_replaying_log_ts(const share::SCN log_ts_ns, const int64_t log_entry_no);
   int push_replayed_log_ts(const share::SCN log_ts_ns,
-                           const palf::LSN &offset,
+                           const wal::LSN &offset,
                            const int64_t log_entry_no);
   int iter_next_log_for_replay(ObTxLogBlock &log_block,
                                ObTxLogHeader &log_header,
                                const share::SCN log_scn);
-  int replay_one_part_of_big_segment(const palf::LSN &offset,
+  int replay_one_part_of_big_segment(const wal::LSN &offset,
                                      const share::SCN &timestamp,
                                      const int64_t &part_log_no);
 
   int replay_redo_in_ctx(const ObTxRedoLog &redo_log,
-                         const palf::LSN &offset,
+                         const wal::LSN &offset,
                          const share::SCN &timestamp,
                          const int64_t &part_log_no,
                          const bool is_tx_log_queue,
                          const bool serial_final,
                          const ObTxSEQ &max_seq_no);
   int replay_rollback_to(const ObTxRollbackToLog &log,
-                         const palf::LSN &offset,
+                         const wal::LSN &offset,
                          const share::SCN &timestamp,
                          const int64_t &part_log_no,
                          const bool is_tx_log_queue,
                          const bool pre_barrier);
   int replay_commit_info(const ObTxCommitInfoLog &commit_info_log,
-                         const palf::LSN &offset,
+                         const wal::LSN &offset,
                          const share::SCN &timestamp,
                          const int64_t &part_log_no,
                          const bool pre_barrier);
   int replay_commit(const ObTxCommitLog &commit_log,
-                    const palf::LSN &offset,
+                    const wal::LSN &offset,
                     const share::SCN &timestamp,
                     const int64_t &part_log_no,
                     const share::SCN &replay_compact_version);
   int replay_clear(const ObTxClearLog &clear_log,
-                   const palf::LSN &offset,
+                   const wal::LSN &offset,
                    const share::SCN &timestamp,
                    const int64_t &part_log_no);
   int replay_abort(const ObTxAbortLog &abort_log,
-                   const palf::LSN &offset,
+                   const wal::LSN &offset,
                    const share::SCN &timestamp,
                    const int64_t &part_log_no);
 
   int replay_multi_data_source(const ObTxMultiDataSourceLog &log,
-                               const palf::LSN &lsn,
+                               const wal::LSN &lsn,
                                const share::SCN &timestamp,
                                const int64_t &part_log_no);
 
   int replay_record(const ObTxRecordLog &log,
-                    const palf::LSN &lsn,
+                    const wal::LSN &lsn,
                     const share::SCN &timestamp,
                     const int64_t &part_log_no);
 
@@ -361,8 +361,7 @@ private:
                             const share::SCN &base_scn,
                             ObTxLogCb *&log_cb,
                             const int64_t replay_hint = 0,
-                            const ObReplayBarrierType barrier = ObReplayBarrierType::NO_NEED_BARRIER,
-                            const int64_t retry_timeout_us = 1000);
+                            const ObReplayBarrierType barrier = ObReplayBarrierType::NO_NEED_BARRIER);
   int after_submit_log_(ObTxLogBlock &log_block,
                         ObTxLogCb *log_cb,
                         memtable::ObRedoLogSubmitHelper *redo_helper);
@@ -379,9 +378,6 @@ private:
                                    bool &has_redo,
                                    memtable::ObRedoLogSubmitHelper &helper,
                                    logservice::ObReplayBarrierType &barrier);
-  int submit_pending_log_block_(ObTxLogBlock &log_block,
-                                memtable::ObRedoLogSubmitHelper &helper,
-                                const logservice::ObReplayBarrierType &barrier);
   bool should_switch_to_parallel_logging_();
   int switch_to_parallel_logging_(const share::SCN serial_final_scn,
                                   const ObTxSEQ max_seq_no);
@@ -428,7 +424,6 @@ private:
 
   int update_max_commit_version_();
 
-  int generate_prepare_version_();
   int generate_commit_version_();
 
   bool is_committing_() const;
@@ -481,21 +476,19 @@ private:
 protected:
   virtual int get_gts_(share::SCN &gts);
   virtual int wait_gts_elapse_commit_version_(bool &need_wait);
-  virtual int get_local_max_read_version_(share::SCN &local_max_read_version);
-  virtual int update_local_max_commit_version_(const share::SCN &commit_version);
 private:
 
   void reset_log_cbs_();
   int prepare_log_cb_(ObTxLogCb *&log_cb);
   int get_log_cb_(ObTxLogCb *&log_cb);
   int return_log_cb_(ObTxLogCb *log_cb);
-  int get_max_submitting_log_info_(palf::LSN &lsn, share::SCN &log_ts);
-  int get_prev_log_lsn_(const ObTxLogBlock &log_block, ObTxPrevLogType &prev_log_type, palf::LSN &lsn);
+  int get_max_submitting_log_info_(wal::LSN &lsn, share::SCN &log_ts);
+  int get_prev_log_lsn_(const ObTxLogBlock &log_block, ObTxPrevLogType &prev_log_type, wal::LSN &lsn);
   int set_start_scn_in_commit_log_(ObTxCommitLog &commit_log);
 
 
 
-  int check_replay_avaliable_(const palf::LSN &offset,
+  int check_replay_avaliable_(const wal::LSN &offset,
                               const share::SCN &timestamp,
                               const int64_t &part_log_no,
                               bool &need_replay);
@@ -504,8 +497,6 @@ private:
   int get_tx_ctx_table_info_(ObTxCtxTableInfo &info);
   const share::SCN get_rec_log_ts_() const;
 
-  int check_is_aborted_in_tx_data_(const ObTransID tx_id,
-                                   bool &is_aborted);
 
   // ========================================================
 
@@ -514,13 +505,6 @@ private:
   int post_tx_commit_resp_(const int status);
 
   int get_stat_for_virtual_table(bool &has_write_state, int &busy_cbs_cnt);
-
-  int submit_log_if_allow(const char *buf,
-                          const int64_t size,
-                          const share::SCN &base_ts,
-                          ObTxBaseLogCb *cb,
-                          const bool need_nonblock,
-                          const ObTxCbArgArray &cb_arg_array);
 
 private:
   // int tx_end_(const bool commit, const int64_t commit_version);
@@ -551,7 +535,6 @@ public:
                             ObTxSEQ from_seq,
                             const ObTxSEQ to_seq,
                             const int64_t seq_base);
-  int handle_tx_keepalive_response(const int64_t status);
 private:
   bool fast_check_need_submit_redo_for_freeze_() const;
   int check_status_();
@@ -600,7 +583,6 @@ private:
   int64_t stmt_expired_time_;
 
   int64_t last_check_tx_status_ts_;
-  int64_t cur_query_start_time_;
   /*
    * used during txn protected data access
    */

@@ -161,23 +161,6 @@ int MdsTableBase::unregister_from_removed_recorder()
   return ret;
 }
 
-int MdsTableBase::get_ls_max_consequent_callbacked_scn_(share::SCN &max_consequent_callbacked_scn) const
-{
-  int ret = OB_SUCCESS;
-  ObLSService *ls_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>();
-  ObLS *tenant_ls = nullptr;
-  MDS_TG(1_ms);
-  if (OB_ISNULL(ls_service)) {
-    ret = OB_BAD_NULL_ERROR;
-    MDS_LOG(WARN, "ls tx service is null", KR(ret), K(*this));
-  } else if (MDS_FAIL(ls_service->get_ls(tenant_ls))) {
-    MDS_LOG(WARN, "fail to get ls", KR(ret), K(*this));
-  } else if (MDS_FAIL(tenant_ls->get_freezer()->get_max_consequent_callbacked_scn(max_consequent_callbacked_scn))) {
-    MDS_LOG(WARN, "fail to get max_consequent_callbacked_scn", KR(ret), K(*this));
-  }
-  return ret;
-}
-
 int MdsTableBase::merge(const int64_t construct_sequence, const share::SCN &flushing_scn)
 {
   int ret = OB_SUCCESS;

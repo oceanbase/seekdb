@@ -15,6 +15,7 @@
  */
 
 #include "rust/config.h"
+#include <inttypes.h>
 #include "ob_mvcc_row.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/memtable/ob_row_compactor.h"
@@ -181,11 +182,11 @@ int64_t ObMvccTransNode::to_string(char *buf, const int64_t buf_len) const
                           "next=%p "
                           "modify_count=%u "
                           "acc_checksum=%u "
-                          "version=%ld "
+                          "version=%" PRId64 " "
                           "type=%d "
                           "flag=%d "
-                          "snapshot_barrier=%ld "
-                          "snapshot_barrier_flag=%ld ",
+                          "snapshot_barrier=%" PRId64 " "
+                          "snapshot_barrier_flag=%" PRId64 " ",
                           prev_,
                           next_,
                           modify_count_,
@@ -388,14 +389,14 @@ int64_t ObMvccRow::to_string(char *buf, const int64_t buf_len) const
                           list_head_,
                           latest_compact_node_);
   common::databuff_printf(buf, buf_len, pos, max_trans_version_);
-  common::databuff_printf(buf, buf_len, pos, " max_trans_id=%ld max_elr_trans_version=", 
+  common::databuff_printf(buf, buf_len, pos, " max_trans_id=%" PRId64 " max_elr_trans_version=",
                           max_trans_id_.get_id());
   common::databuff_printf(buf, buf_len, pos, max_elr_trans_version_);
   common::databuff_printf(buf, buf_len, pos,
-                          " max_elr_trans_id=%ld "
-                          "latest_compact_ts=%ld "
-                          "last_compact_cnt=%ld "
-                          "total_trans_node_cnt=%ld max_modify_scn=",
+                          " max_elr_trans_id=%" PRId64 " "
+                          "latest_compact_ts=%" PRId64 " "
+                          "last_compact_cnt=%" PRId64 " "
+                          "total_trans_node_cnt=%" PRId64 " max_modify_scn=",
                           max_elr_trans_id_.get_id(),
                           latest_compact_ts_,
                           last_compact_cnt_,
@@ -429,42 +430,15 @@ int64_t ObMvccRow::to_string(char *buf, const int64_t buf_len, const bool verbos
 int ObMvccRow::unlink_trans_node(const ObMvccTransNode &node)
 {
   int ret = OB_SUCCESS;
-  const bool is_server_serving = false;
   ObMvccTransNode **prev = &list_head_;
-  ObMvccTransNode *tmp = ATOMIC_LOAD(prev);
+  (void)ATOMIC_LOAD(prev);
 
-  if (!is_server_serving) {
-    // During the shutdown restart phase, to optimize the performance of quick rollback for hot lines, directly manipulate the node's prev and next node
-    if (&node == ATOMIC_LOAD(&list_head_)) {
-      prev = &list_head_;
-    } else if (NULL == node.next_ || NULL == list_head_) {
+  // Unlink from the node's predecessor without scanning the chain from its head.
+  if (&node != ATOMIC_LOAD(&list_head_)) {
+    if (NULL == node.next_ || NULL == list_head_) {
       ret = OB_ERR_UNEXPECTED;
-      // TODO(handora.qc): teemproary remove
-      // TRANS_LOG(ERROR, "unexpected transaciton node", K(ret), K(node), K(*this));
     } else {
       prev = &(node.next_->prev_);
-    }
-  } else {
-    //The local machine is already providing service normally, the operation of detaching from the list still starts from list_head, which is convenient for anomaly verification
-    while (OB_SUCCESS == ret && NULL != tmp && (&node) != tmp) {
-      if (NDT_COMPACT == tmp->type_) {
-        ret = OB_ERR_UNEXPECTED;
-        TRANS_LOG(ERROR, "meet compact node when unlink trans node",
-                  K(ret), K(*this), K(*tmp), K(node));
-        //T2->T1, if T2 is unlocked early, it may be set with a barrier, and subsequent rollback of T1 may trigger the defense here
-      } else {
-        if (!tmp->is_elr() && tmp->is_safe_read_barrier()) {
-          // ignore ret
-          TRANS_LOG(ERROR, "meet safe read barrier when unlink trans node",
-                    K(*this), K(*tmp), K(node));
-        }
-        prev = &(tmp->prev_);
-        tmp = ATOMIC_LOAD(prev);
-      }
-    }
-    if (OB_SUCC(ret) && (&node) != tmp) {
-      ret = OB_ERR_UNEXPECTED;
-      TRANS_LOG(ERROR, "can not find trans node", K(ret), K(node), K(*this));
     }
   }
   if (OB_SUCC(ret)) {
@@ -1204,21 +1178,5 @@ int ObMvccRow::check_row_locked(ObMvccAccessCtx &ctx,
   return ret;
 }
 
-void ObMvccRow::print_row()
-{
-  int ret = OB_SUCCESS;
-  blocksstable::ObDatumRow datum_row;
-  blocksstable::ObRowReader row_reader;
-  ObMvccRow *row = this;
-  TRANS_LOG(INFO, "qianchen print row", K(*row));
-  for (ObMvccTransNode *node = row->get_list_head(); OB_SUCC(ret) && OB_NOT_NULL(node); node = node->prev_) {
-    const ObMemtableDataHeader *mtd = reinterpret_cast<const ObMemtableDataHeader *>(node->buf_);
-    TRANS_LOG(INFO, "qianchen row: ", K(*node), K(mtd));
-    if (OB_FAIL(row_reader.read_row(mtd->buf_, mtd->buf_len_, nullptr, datum_row))) {
-    } else {
-      TRANS_LOG(INFO, "    qianchen datum row: ", K(datum_row));
-    }
-  }
-}
 }; // end namespace mvcc
 }; // end namespace oceanbase

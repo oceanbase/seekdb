@@ -1,0 +1,10 @@
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -15,6 +15,7 @@
+ 
+ cc_library(
+     name = "s2",
++    includes = ["."],
+     srcs = [
+         ":s2/encoded_s2cell_id_vector.cc",
+         ":s2/encoded_s2point_vector.cc",

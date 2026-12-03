@@ -30,6 +30,7 @@
 #define OCEANBASE_LIB_TASK_OB_EASY_TIME_GUARD_H
 
 #include "lib/atomic/ob_atomic.h"
+#include <inttypes.h>
 #include "lib/oblog/ob_log_module.h"
 #include "lib/literals/ob_literals.h"
 #include "share/ob_define.h"
@@ -53,6 +54,41 @@ inline constexpr const T *get_file_name_without_dir(const T (& str)[S], size_t i
 
 template <typename T>
 inline constexpr const T *get_file_name_without_dir(T (& str)[1]) { return &str[0]; }
+
+inline void format_time_guard_point(char *buf,
+                              const int64_t buf_len,
+                              int64_t &pos,
+                              const uint16_t line,
+                              const int64_t ts)
+{
+  if (line != UINT16_MAX) {
+    common::databuff_printf(buf, buf_len, pos, "%d", line);
+  } else {
+    common::databuff_printf(buf, buf_len, pos, "end");
+  }
+  if (ts < 1_ms) {
+    common::databuff_printf(buf, buf_len, pos, "=%" PRId64 "us|", ts);
+  } else if (ts < 1_s) {
+    common::databuff_printf(buf, buf_len, pos, "=%.2lfms|", double(ts) / 1_ms);
+  } else {
+    common::databuff_printf(buf, buf_len, pos, "=%.2lfs|", double(ts) / 1_s);
+  }
+}
+inline void format_time_guard_point(char *buf,
+                              const int64_t buf_len,
+                              int64_t &pos,
+                              const char *lvalue,
+                              const int64_t ts)
+{
+  common::databuff_printf(buf, buf_len, pos, "%s", lvalue);
+  if (ts < 1_ms) {
+    common::databuff_printf(buf, buf_len, pos, "=%" PRId64 "us|", ts);
+  } else if (ts < 1_s) {
+    common::databuff_printf(buf, buf_len, pos, "=%.2lfms|", double(ts) / 1_ms);
+  } else {
+    common::databuff_printf(buf, buf_len, pos, "=%.2lfs|", double(ts) / 1_s);
+  }
+}
 
 class ObOccamTimeGuard
 {
@@ -126,7 +162,7 @@ public:
   int64_t to_string(char *buf, const int64_t buf_len) const
   {
     int64_t pos = 0;
-    fmt_ts_to_meaningful_str(buf, buf_len, pos, "|threshold", warn_threshold_);
+    format_time_guard_point(buf, buf_len, pos, "|threshold", warn_threshold_);
     int64_t start_click_ts = last_click_ts_;
     for (int64_t idx = 0; idx < idx_; ++idx) {
       start_click_ts -= click_poinsts_[idx];
@@ -134,50 +170,15 @@ public:
     common::databuff_printf(buf, buf_len, pos, "start at %s|", common::ObTime2Str::ob_timestamp_str_range<HOUR, MSECOND>(start_click_ts));
     int64_t total_cost = 0;
     for (int64_t idx = 0; idx < idx_; ++idx) {
-      fmt_ts_to_meaningful_str(buf, buf_len, pos, line_array_[idx], click_poinsts_[idx]);
+      format_time_guard_point(buf, buf_len, pos, line_array_[idx], click_poinsts_[idx]);
       total_cost += click_poinsts_[idx];
     }
     total_cost += common::ObTimeUtility::current_time() - last_click_ts_;
-    fmt_ts_to_meaningful_str(buf, buf_len, pos, "total", total_cost);
+    format_time_guard_point(buf, buf_len, pos, "total", total_cost);
     if (pos != 0 && pos < buf_len) {
       pos -= 1;
     }
     return pos;
-  }
-protected:
-  void fmt_ts_to_meaningful_str(char *buf,
-                                const int64_t buf_len,
-                                int64_t &pos,
-                                const uint16_t line,
-                                const int64_t ts) const
-  {
-    if (line != UINT16_MAX) {
-      common::databuff_printf(buf, buf_len, pos, "%d", line);
-    } else {
-      common::databuff_printf(buf, buf_len, pos, "end");
-    }
-    if (ts < 1_ms) {
-      common::databuff_printf(buf, buf_len, pos, "=%ldus|", ts);
-    } else if (ts < 1_s) {
-      common::databuff_printf(buf, buf_len, pos, "=%.2lfms|", double(ts) / 1_ms);
-    } else {
-      common::databuff_printf(buf, buf_len, pos, "=%.2lfs|", double(ts) / 1_s);
-    }
-  }
-  void fmt_ts_to_meaningful_str(char *buf,
-                                const int64_t buf_len,
-                                int64_t &pos,
-                                const char *lvalue,
-                                const int64_t ts) const
-  {
-    common::databuff_printf(buf, buf_len, pos, "%s", lvalue);
-    if (ts < 1_ms) {
-      common::databuff_printf(buf, buf_len, pos, "=%ldus|", ts);
-    } else if (ts < 1_s) {
-      common::databuff_printf(buf, buf_len, pos, "=%.2lfms|", double(ts) / 1_ms);
-    } else {
-      common::databuff_printf(buf, buf_len, pos, "=%.2lfs|", double(ts) / 1_s);
-    }
   }
 protected:
   static constexpr int64_t CAPACITY = 16;
@@ -250,7 +251,7 @@ public:
   int64_t to_string(char *buf, const int64_t buf_len) const
   {
     int64_t pos = 0;
-    fmt_ts_to_meaningful_str(buf, buf_len, pos, "|threshold", warn_threshold_);
+    format_time_guard_point(buf, buf_len, pos, "|threshold", warn_threshold_);
     int64_t start_click_ts = common::ObTimeUtility::current_time();
     for (int64_t idx = 0; idx < idx_; ++idx) {
       start_click_ts -= click_poinsts_[idx];
@@ -258,50 +259,15 @@ public:
     common::databuff_printf(buf, buf_len, pos, "start at %s|", common::ObTime2Str::ob_timestamp_str_range<HOUR, MSECOND>(start_click_ts));
     int64_t total_cost = 0;
     for (int64_t idx = 0; idx < idx_; ++idx) {
-      fmt_ts_to_meaningful_str(buf, buf_len, pos, line_array_[idx], click_poinsts_[idx]);
+      format_time_guard_point(buf, buf_len, pos, line_array_[idx], click_poinsts_[idx]);
       total_cost += click_poinsts_[idx];
     }
     total_cost += common::ObTscTimestamp::get_instance().current_time() - last_click_ts_;
-    fmt_ts_to_meaningful_str(buf, buf_len, pos, "total", total_cost);
+    format_time_guard_point(buf, buf_len, pos, "total", total_cost);
     if (pos != 0 && pos < buf_len) {
       pos -= 1;
     }
     return pos;
-  }
-protected:
-  void fmt_ts_to_meaningful_str(char *buf,
-                                const int64_t buf_len,
-                                int64_t &pos,
-                                const uint16_t line,
-                                const int64_t ts) const
-  {
-    if (line != UINT16_MAX) {
-      common::databuff_printf(buf, buf_len, pos, "%d", line);
-    } else {
-      common::databuff_printf(buf, buf_len, pos, "end");
-    }
-    if (ts < 1_ms) {
-      common::databuff_printf(buf, buf_len, pos, "=%ldus|", ts);
-    } else if (ts < 1_s) {
-      common::databuff_printf(buf, buf_len, pos, "=%.2lfms|", double(ts) / 1_ms);
-    } else {
-      common::databuff_printf(buf, buf_len, pos, "=%.2lfs|", double(ts) / 1_s);
-    }
-  }
-  void fmt_ts_to_meaningful_str(char *buf,
-                                const int64_t buf_len,
-                                int64_t &pos,
-                                const char *lvalue,
-                                const int64_t ts) const
-  {
-    common::databuff_printf(buf, buf_len, pos, "%s", lvalue);
-    if (ts < 1_ms) {
-      common::databuff_printf(buf, buf_len, pos, "=%ldus|", ts);
-    } else if (ts < 1_s) {
-      common::databuff_printf(buf, buf_len, pos, "=%.2lfms|", double(ts) / 1_ms);
-    } else {
-      common::databuff_printf(buf, buf_len, pos, "=%.2lfs|", double(ts) / 1_s);
-    }
   }
 protected:
   static constexpr int64_t CAPACITY = 16;

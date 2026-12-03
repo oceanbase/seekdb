@@ -131,7 +131,6 @@ private:
 
   common::SpinRWLock write_lock_;
   ObGlobalMergeManagerBase shadow_;
-  common::ObMySQLProxy illegal_proxy_;
 };
 
 } // end rootserver

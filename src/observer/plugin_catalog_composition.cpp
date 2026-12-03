@@ -73,8 +73,8 @@ int CallerRoutineMutation::apply(ObExecContext &context, ObMySQLTransaction &tra
     if (!database || database->get_database_id() != database_id_) return OB_ERR_BAD_DATABASE;
     if (database->is_in_recyclebin()) return OB_OP_NOT_ALLOW;
     phase = "dependency version validation";
-    ret = drop ? ObDDLService::check_parallel_ddl_conflict(guard, *op.drop_arg_)
-               : ObDDLService::check_parallel_ddl_conflict(guard, *op.create_arg_);
+    ret = drop ? ObDDLService::check_based_schema_objects(guard, *op.drop_arg_)
+               : ObDDLService::check_based_schema_objects(guard, *op.create_arg_);
     if (OB_FAIL(ret)) return ret;
     ObSessionPrivInfo session_priv;
     phase = "privilege validation";

@@ -233,42 +233,22 @@ int ObWkbToJsonVisitor::appendLine(T_IBIN *geo)
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeogMultiPoint *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiPoint";
-  if (OB_FAIL(appendJsonFields(geo->type(), type_name, geo))) {
-  } else if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo->type(), "MultiPoint", geo);
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeomMultiPoint *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiPoint";
-  if (OB_FAIL(appendJsonFields(geo->type(), type_name, geo))) {
-  } else if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo->type(), "MultiPoint", geo);
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeogMultiLineString *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiLineString";
-  if (OB_FAIL(appendJsonFields(geo->type(), type_name, geo))) {
-  } else if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo->type(), "MultiLineString", geo);
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeomMultiLineString *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiLineString";
-  if (OB_FAIL(appendJsonFields(geo->type(), type_name, geo))) {
-  } else if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-  }
-  return ret;
+  return appendMultiPrefix(geo->type(), "MultiLineString", geo);
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeogPolygon *geo)
@@ -303,11 +283,12 @@ int ObWkbToJsonVisitor::appendPolygon(T_IBIN *geo)
     T_BIN& poly = *(T_BIN *)(geo->val());
     T_BIN_RING& exterior = poly.exterior_ring();
     T_BIN_INNER_RING& inner_rings = poly.inner_rings();
-    if (poly.size() != 0) {
-      typename T_BIN_RING::iterator iter = exterior.begin();
+    const auto append_ring = [this](T_BIN_RING &ring) {
+      INIT_SUCC(ret);
+      typename T_BIN_RING::iterator iter = ring.begin();
       if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
       }
-      for (; OB_SUCC(ret) && iter != exterior.end(); ++iter) {
+      for (; OB_SUCC(ret) && iter != ring.end(); ++iter) {
         if (OB_FAIL(appendInnerPoint(iter->template get<0>(), iter->template get<1>()))) {
         } else if (OB_FAIL(buffer_.append(", "))) {
         }
@@ -317,23 +298,15 @@ int ObWkbToJsonVisitor::appendPolygon(T_IBIN *geo)
       } else if (OB_FAIL(buffer_.append(right_sq_bracket_))) {
       } else if (OB_FAIL(buffer_.append(", "))) {
       }
+      return ret;
+    };
+    if (poly.size() != 0) {
+      ret = append_ring(exterior);
     }
 
     typename T_BIN_INNER_RING::iterator iterInnerRing = inner_rings.begin();
     for (; OB_SUCC(ret) && iterInnerRing != inner_rings.end(); ++iterInnerRing) {
-      typename T_BIN_RING::iterator iter = (*iterInnerRing).begin();
-      if (OB_FAIL(buffer_.append(left_sq_bracket_))) {
-      }
-      for (; OB_SUCC(ret) && iter != (*iterInnerRing).end(); ++iter) {
-        if (OB_FAIL(appendInnerPoint(iter->template get<0>(), iter->template get<1>()))) {
-        } else if (OB_FAIL(buffer_.append(", "))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(buffer_.set_length(buffer_.length() - 2))) {
-      } else if (OB_FAIL(buffer_.append(right_sq_bracket_))) {
-      } else if (OB_FAIL(buffer_.append(", "))) {
-      }
+      ret = append_ring(*iterInnerRing);
     }
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(buffer_.set_length(buffer_.length() - 2))) {
@@ -347,46 +320,30 @@ int ObWkbToJsonVisitor::appendPolygon(T_IBIN *geo)
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeogMultiPolygon *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiPolygon";
-  if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiPrefix(geo->type(), type_name, geo))){
-  }
-  return ret;
+  return append_checked_multi_prefix(geo, "MultiPolygon");
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeomMultiPolygon *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "MultiPolygon";
-  if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiPrefix(geo->type(), type_name, geo))){
-  }
-  return ret;
+  return append_checked_multi_prefix(geo, "MultiPolygon");
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeogCollection *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "GeometryCollection";
-  if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiPrefix(geo->type(), type_name, geo))){
-  }
-  return ret;
+  return append_checked_multi_prefix(geo, "GeometryCollection");
 }
 
 int ObWkbToJsonVisitor::visit(ObIWkbGeomCollection *geo)
 {
-  INIT_SUCC(ret);
-  const char *type_name = "GeometryCollection";
+  return append_checked_multi_prefix(geo, "GeometryCollection");
+}
+
+int ObWkbToJsonVisitor::append_checked_multi_prefix(ObGeometry *geo, const char *type_name)
+{
   if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiPrefix(geo->type(), type_name, geo))){
+    return OB_ERR_UNEXPECTED;
   }
-  return ret;
+  return appendMultiPrefix(geo->type(), type_name, geo);
 }
 
 int ObWkbToJsonVisitor::appendMultiPrefix(ObGeoType geo_type, const char *type_name, ObGeometry *geo)
@@ -409,7 +366,7 @@ int ObWkbToJsonVisitor::appendMultiSuffix()
   return ret;
 }
 
-int ObWkbToJsonVisitor::finish(ObIWkbGeogMultiPoint *geo)
+int ObWkbToJsonVisitor::finish_multi_geometry(const ObGeometry *geo)
 {
   INIT_SUCC(ret);
   in_multi_visit_ = false;
@@ -418,61 +375,36 @@ int ObWkbToJsonVisitor::finish(ObIWkbGeogMultiPoint *geo)
   } else if (OB_FAIL(appendMultiSuffix())) {
   }
   return ret;
+}
+
+int ObWkbToJsonVisitor::finish(ObIWkbGeogMultiPoint *geo)
+{
+  return finish_multi_geometry(geo);
 }
 
 int ObWkbToJsonVisitor::finish(ObIWkbGeomMultiPoint *geo)
 {
-  INIT_SUCC(ret);
-  in_multi_visit_ = false;
-  if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiSuffix())) {
-  }
-  return ret;
+  return finish_multi_geometry(geo);
 }
 
 int ObWkbToJsonVisitor::finish(ObIWkbGeogMultiLineString *geo)
 {
-  INIT_SUCC(ret);
-  in_multi_visit_ = false;
-  if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiSuffix())) {
-  }
-  return ret;
+  return finish_multi_geometry(geo);
 }
 
 int ObWkbToJsonVisitor::finish(ObIWkbGeomMultiLineString *geo)
 {
-  INIT_SUCC(ret);
-  in_multi_visit_ = false;
-  if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiSuffix())) {
-  }
-  return ret;
+  return finish_multi_geometry(geo);
 }
 
 int ObWkbToJsonVisitor::finish(ObIWkbGeogMultiPolygon *geo)
 {
-  INIT_SUCC(ret);
-  in_multi_visit_ = false;
-  if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiSuffix())) {
-  }
-  return ret;
+  return finish_multi_geometry(geo);
 }
 
 int ObWkbToJsonVisitor::finish(ObIWkbGeomMultiPolygon *geo)
 {
-  INIT_SUCC(ret);
-  in_multi_visit_ = false;
-  if (OB_ISNULL(geo)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(appendMultiSuffix())) {
-  }
-  return ret;
+  return finish_multi_geometry(geo);
 }
 
 template<typename T_IBIN>
@@ -500,11 +432,6 @@ int ObWkbToJsonVisitor::finish(ObIWkbGeomCollection *geo)
 int ObWkbToJsonVisitor::finish(ObIWkbGeogCollection *geo)
 {
   return appendCollectionSuffix(geo);
-}
-
-void ObWkbToJsonVisitor::get_geojson(ObString &geojson)
-{
-  geojson.assign(buffer_.ptr(), static_cast<int32_t>(buffer_.length()));
 }
 
 void ObWkbToJsonVisitor::reset() 

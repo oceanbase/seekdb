@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_REWRITE
 #include "sql/rewrite/ob_transform_pre_process.h"
+#include <inttypes.h>
 #include "sql/optimizer/ob_optimizer_util.h"
 #include "sql/engine/expr/ob_expr_arg_case.h"
 #include "sql/resolver/dml/ob_select_resolver.h"
@@ -552,30 +553,6 @@ int ObTransformPreProcess::calc_grouping_in_grouping_sets(const ObIArray<ObRawEx
   } else if (OB_FAIL(cast_expr->add_flag(IS_INNER_ADDED_EXPR))) {
   } else {
     new_expr = cast_expr;
-  }
-  return ret;
-}
-
-int ObTransformPreProcess::calc_group_type_aggr_func(const ObIArray<ObRawExpr*> &groupby_exprs,
-                                                     const ObIArray<ObRawExpr*> &rollup_exprs,
-                                                     const ObIArray<ObGroupbyExpr> &groupby_exprs_list,
-                                                     const int64_t cur_index,
-                                                     const int64_t origin_groupby_num,
-                                                     ObAggFunRawExpr *expr,
-                                                     ObRawExpr *&new_expr)
-{
-  int ret = OB_SUCCESS;
-  new_expr = NULL;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (T_FUN_GROUPING == expr->get_expr_type() &&
-             OB_FAIL(calc_grouping_in_grouping_sets(groupby_exprs, rollup_exprs, expr, new_expr))) {
-  } else if (T_FUN_GROUPING_ID == expr->get_expr_type()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "grouping_id is not supported");
-  } else if (T_FUN_GROUP_ID == expr->get_expr_type()) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "group_id is not supported");
   }
   return ret;
 }
@@ -2415,27 +2392,6 @@ int ObTransformPreProcess::check_stmt_contain_param_expr(ObDMLStmt *stmt, bool &
   return ret;
 }
 
-int ObTransformPreProcess::check_stmt_can_batch(ObDMLStmt *batch_stmt, bool &contain_param)
-{
-  int ret = OB_SUCCESS;
-  contain_param = false;
-  if (OB_ISNULL(batch_stmt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const common::ObIArray<FromItem> &from_items = batch_stmt->get_from_items();
-    for (int64_t i = 0; OB_SUCC(ret) && !contain_param && i < from_items.count(); ++i) {
-      TableItem *table_item = NULL;
-      const FromItem &from_item = from_items.at(i);
-      if (OB_ISNULL(table_item = batch_stmt->get_table_item(from_item))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(check_contain_param_expr(batch_stmt, table_item, contain_param))) {
-      }
-    }
-  }
-
-  return ret;
-}
-
 int ObTransformPreProcess::create_inner_view_stmt(ObDMLStmt *batch_stmt, ObSelectStmt*& inner_view_stmt)
 {
   int ret = OB_SUCCESS;
@@ -2617,7 +2573,7 @@ int ObTransformPreProcess::create_params_expr(ObPseudoColumnRawExpr *&pseudo_par
   } else if (OB_ISNULL(pseudo_name = static_cast<char*>(ctx_->allocator_->alloc(buf_len)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(databuff_printf(pseudo_name, buf_len, pos,
-                                     "group_param_%ld", name_id))) {
+                                     "group_param_%" PRId64 "", name_id))) {
   } else if (OB_FAIL(expr_factory->create_raw_expr(T_PSEUDO_GROUP_PARAM, pseudo_param_expr))) {
   } else {
     pseudo_param_expr->set_expr_name(ObString(pos, pseudo_name));

@@ -18,6 +18,7 @@
 #define OCEANBASE_COMMON_OB_KVCACHE_HAZARD_DOMAIN_H_
 
 #include "lib/container/ob_bit_set.h"
+#include <inttypes.h>
 #include "lib/lock/ob_mutex.h"
 #include "lib/ob_define.h"
 #include "lib/ob_errno.h"
@@ -113,8 +114,7 @@ private:
       T obj_;
       Block* block_;
     };
-    // Compute capacity from the target ABI after Block is complete. In wasm32
-    // the pointer/list fields do not occupy the native LP64 header's 40 bytes.
+    // Compute capacity from the target ABI after Block is complete.
     static constexpr int64_t max_num()
     {
       return (OB_MALLOC_NORMAL_BLOCK_SIZE - sizeof(Block)) / sizeof(Wrapper);
@@ -138,7 +138,6 @@ private:
       return ret;
     }
 
-    int64_t allocated_time_us_;
     Block* next_;
     SList<T> list_;
     Wrapper all_objs_[0];
@@ -279,7 +278,7 @@ char* FixedTinyAllocator<T>::print_info(char* buffer, int64_t len) const
 {
   return buffer + snprintf(buffer,
                       len,
-                      "blocks size: %ld, free list size: %ld, memory_efficiency: %lf",
+                      "blocks size: %" PRId64 ", free list size: %" PRId64 ", memory_efficiency: %lf",
                       blocks_.get_size_ts(),
                       avai_list_.get_size_ts(),
                       memory_efficiency_);
@@ -345,7 +344,6 @@ FixedTinyAllocator<T>::Block::Block(): next_(nullptr)
     list_.push(&all_objs_[i].obj_);
     all_objs_[i].block_ = this;
   }
-  allocated_time_us_ = ObTimeUtil::current_time_us();
 }
 
 template <typename T>

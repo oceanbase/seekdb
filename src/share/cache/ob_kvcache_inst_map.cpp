@@ -15,6 +15,7 @@
  */
 
 #include "share/cache/ob_kvcache_inst_map.h"
+#include <inttypes.h>
 #include "share/cache/ob_kvcache_hazard_domain.h"
 
 
@@ -233,30 +234,6 @@ int ObKVCacheInstMap::get_cache_inst(
   return ret;
 }
 
-int ObKVCacheInstMap::mark_all_delete()
-{
-  int ret = OB_SUCCESS;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    COMMON_LOG(WARN, "The ObKVCacheInstMap has not been inited", K(ret));
-  } else {
-    ObKVCacheInst *inst = nullptr;
-    DRWLock::WRLockGuard wr_guard(lock_);
-    for (KVCacheInstMap::iterator iter = inst_map_.begin() ; OB_SUCC(ret) && iter != inst_map_.end() ; ++iter) {
-      if (OB_ISNULL(iter->second)) {
-        ret = OB_ERR_UNEXPECTED;
-        COMMON_LOG(WARN, "Unexpected null cache inst", K(ret));
-      } else {
-        iter->second->try_mark_delete();
-      }
-    }
-    COMMON_LOG(INFO, "mark delete details", K(ret));
-  }
-
-  return ret;
-}
-
 int ObKVCacheInstMap::erase_all()
 {
   int ret = OB_SUCCESS;
@@ -378,7 +355,7 @@ void ObKVCacheInstMap::print_all_cache_info()
                 ? (total_map_size * inst_kv_cnt) / total_kv_cnt
                 : 0;
             ret = databuff_printf(buf, BUFLEN, ctx_pos,
-                "[CACHE] cache_name=%30s | cache_size=%12ld | cache_store_size=%12ld | cache_retired_size=%12ld | cache_map_size=%12ld | kv_cnt=%8ld\n",
+                "[CACHE] cache_name=%30s | cache_size=%12" PRId64 " | cache_store_size=%12" PRId64 " | cache_retired_size=%12" PRId64 " | cache_map_size=%12" PRId64 " | kv_cnt=%8" PRId64 "\n",
                 iter->second->status_.config_->cache_name_,
                 iter->second->status_.store_size_ + cache_map_size,
                 iter->second->status_.store_size_,
@@ -387,7 +364,7 @@ void ObKVCacheInstMap::print_all_cache_info()
                 iter->second->status_.kv_cnt_);
           }
           ret = databuff_printf(buf, BUFLEN, ctx_pos,
-              "[CACHE] shared_cache_map_size=%12ld | total_kv_cnt=%8ld\n",
+              "[CACHE] shared_cache_map_size=%12" PRId64 " | total_kv_cnt=%8" PRId64 "\n",
               total_map_size, total_kv_cnt);
         }
         _OB_LOG(INFO, "[CACHE] cache memory info: \n%s", buf);

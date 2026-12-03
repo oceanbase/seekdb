@@ -46,8 +46,6 @@ public:
   ObDDLHeartBeatTaskContainer();
   ~ObDDLHeartBeatTaskContainer();
   int init();
-  int set_register_task_id(const int64_t task_id);
-  int remove_register_task_id(const int64_t task_id);
   int send_task_status_to_rs();
 private:
   common::ObSEArray<int64_t, 4> register_tasks_;

@@ -33,9 +33,8 @@ class DeclarationInventory(unittest.TestCase):
     def test_no_kernel_gis_expression_types(self):
         source = pathlib.Path(__file__).resolve().parents[3]
         legacy = r'\bT_FUN_SYS_(?:ST_\w+|PRIV_ST_\w+|SPATIAL_\w+|POINT|LINESTRING|MULTIPOINT|MULTILINESTRING|POLYGON|MULTIPOLYGON|GEOMCOLLECTION)\b'
-        for header in ('src/query/api/query/parser/ob_item_type.h',
-                       'src/objit/include/objit/common/ob_item_type.h'):
-            self.assertIsNone(re.search(legacy, (source / header).read_text()), header)
+        header = source / "src/query/api/query/engine/expr/ob_item_type.h"
+        self.assertIsNone(re.search(legacy, header.read_text()), header)
         exprs = source / 'src/sql/engine/expr'
         for pattern in ('ob_expr_st_*', 'ob_expr_priv_st_*', 'ob_expr_point.*',
                         'ob_expr_spatial_collection.*', 'ob_expr_spatial_cellid.*',

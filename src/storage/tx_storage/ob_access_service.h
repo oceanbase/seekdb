@@ -278,15 +278,10 @@ public:
       const common::ObTabletID &tablet_id,
       int64_t &row_count_delta) const override;
   int run_io_benchmark(
-      common::ObIAllocator &allocator,
       int64_t &disk_random_read_speed,
       int64_t &disk_sequential_read_speed) const override;
 
 
-  int inner_tablet_scan(
-      const common::ObTabletID &tablet_id,
-      ObTableScanParam &param,
-      ObNewRowIterator *&result);
 
   int scan_block_stat(ObBlockStatScanParam &scan_param, ObBlockStatIterator &iter);
 

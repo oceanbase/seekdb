@@ -109,6 +109,12 @@ public:
     bool enable_use_result_; // when true, use mysql_use_result() instead of mysql_store_result()
   };
 
+protected:
+  static int acquire_connection_from(ObISQLClient *client, sqlclient::ObISQLConnectionGuard &conn,
+                                     const int32_t group_id)
+  {
+    return nullptr == client ? OB_NOT_INIT : client->acquire_connection(conn, group_id);
+  }
 };
 
 } // end namespace common

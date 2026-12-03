@@ -15,8 +15,10 @@
  */
 
 #define USING_LOG_PREFIX SQL_ENG
+#include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/pl/ob_pl.h"
 #include "ob_expr_json_utils.h"
+#include "sql/engine/expr/ob_datum_cast.h"
 #include "share/object/ob_obj_cast_util.h"
 
 using namespace oceanbase::common;
@@ -312,13 +314,12 @@ int ObJsonUtil::get_accuracy_internal(ObAccuracy &accuracy,
                                       const ObLengthSemantics &length_semantics)
 {
   INIT_SUCC(ret);
-  ParseNode node;
-  node.value_ = value;
-  dest_type = static_cast<ObObjType>(node.int16_values_[0]);
+  CastTypeDescriptor type_descriptor(value);
+  dest_type = static_cast<ObObjType>(type_descriptor.type());
 
   if (ObFloatType == dest_type) {
     // boundaries already checked in calc result type
-    if (node.int16_values_[OB_NODE_CAST_N_PREC_IDX] > OB_MAX_FLOAT_PRECISION) {
+    if (type_descriptor.precision() > OB_MAX_FLOAT_PRECISION) {
       dest_type = ObDoubleType;
     }
   }
@@ -326,21 +327,21 @@ int ObJsonUtil::get_accuracy_internal(ObAccuracy &accuracy,
   if (ObStringTC == dest_tc) {
     // parser will abort all negative number
     // if length < 0 means DEFAULT_STR_LENGTH or OUT_OF_STR_LEN.
-    accuracy.set_full_length(node.int32_values_[1], length_semantics);
+    accuracy.set_full_length(type_descriptor.length(), length_semantics);
   } else if (ObRawTC == dest_tc) {
-    accuracy.set_length(node.int32_values_[1]);
+    accuracy.set_length(type_descriptor.length());
   } else if(ObTextTC == dest_tc || ObJsonTC == dest_tc) {
-    accuracy.set_length(node.int32_values_[1] < 0 ?
-        ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type].get_length() : node.int32_values_[1]);
+    accuracy.set_length(type_descriptor.length() < 0 ?
+        ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type].get_length() : type_descriptor.length());
   } else {
     const ObAccuracy &def_acc =
-      ObAccuracy::DDL_DEFAULT_ACCURACY2[0][dest_type];
-    if (ObNumberType == dest_type && 0 == node.int16_values_[2]) {
+      ObAccuracy::DDL_DEFAULT_ACCURACY[dest_type];
+    if (ObNumberType == dest_type && 0 == type_descriptor.precision()) {
       accuracy.set_precision(def_acc.get_precision());
     } else {
-      accuracy.set_precision(node.int16_values_[2]);
+      accuracy.set_precision(type_descriptor.precision());
     }
-    accuracy.set_scale(node.int16_values_[3]);
+    accuracy.set_scale(type_descriptor.scale());
     if (ObNumberType == dest_type
         && is_decimal_int_accuracy_valid(accuracy.get_precision(), accuracy.get_scale())) {
       bool enable_decimalint = false;
@@ -545,35 +546,6 @@ int ObJsonUtil::bit_length_check(const ObAccuracy &accuracy,
 // padding %padding_cnt character, we also need to convert collation type here.
 // eg: select cast('abc' as nchar(100)) from dual;
 //     the space must be in utf16, because dst_type is nchar
-int ObJsonUtil::padding_char_for_cast(int64_t padding_cnt, 
-                                      const ObCollationType &padding_cs_type,
-                                      ObIAllocator &alloc, 
-                                      ObString &padding_res)
-{
-  int ret = OB_SUCCESS;
-  padding_res.reset();
-  const ObCharsetType &cs = ObCharset::charset_type_by_coll(padding_cs_type);
-  char padding_char = (CHARSET_BINARY == cs) ? OB_PADDING_BINARY : OB_PADDING_CHAR;
-  int64_t padding_str_size = sizeof(padding_char) * padding_cnt;
-  char *padding_str_ptr = reinterpret_cast<char*>(alloc.alloc(padding_str_size));
-  if (OB_ISNULL(padding_str_ptr)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (CHARSET_BINARY == cs) {
-    MEMSET(padding_str_ptr, padding_char, padding_str_size);
-    padding_res.assign_ptr(padding_str_ptr, padding_str_size);
-  } else {
-    MEMSET(padding_str_ptr, padding_char, padding_str_size);
-    ObString padding_str(padding_str_size, padding_str_ptr);
-    if (OB_FAIL(ObExprUtil::convert_string_collation(padding_str,
-                                                     ObCharset::get_system_collation(),
-                                                     padding_res,
-                                                     padding_cs_type,
-                                                     alloc))) {
-    }
-  }
-  return ret;
-}
-
 int cast_to_null(common::ObIAllocator *allocator,
                  ObEvalCtx &ctx,
                  ObIJsonBase *j_base,
@@ -820,7 +792,7 @@ int cast_to_string(common::ObIAllocator *allocator,
         if (max_accuracy_len > text_length) {
           int64_t padding_cnt = max_accuracy_len - text_length;
           ObString padding_res;
-          if (OB_FAIL(ObJsonUtil::padding_char_for_cast(padding_cnt, cast_param.dst_coll_type_, *allocator,
+          if (OB_FAIL(padding_char_for_cast(padding_cnt, cast_param.dst_coll_type_, *allocator,
                                             padding_res))) {
           } else {
             int64_t padding_size = padding_res.length() + val.length();
@@ -1505,66 +1477,11 @@ ObJsonUtil::ObJsonCastSqlScalar OB_JSON_CAST_SQL_EXPLICIT[ObMaxTC] =
 #undef CAST_FAIL
 #undef GET_SESSION
 
-int ObJsonUtil::get_json_path(ObExpr* expr,
-                              ObEvalCtx &ctx, 
-                              bool &is_null_result, 
-                              ObJsonParamCacheCtx *&param_ctx,
-                              MultimodeAlloctor &temp_allocator, 
-                              bool &is_cover_by_error)
-{
-  INIT_SUCC(ret);
-  ObDatum *json_datum = NULL;
-  ObObjType type = expr->datum_meta_.type_;
-  ObJsonPathCache ctx_cache(&temp_allocator);
-  ObJsonPath* j_path = nullptr;
-  ObString j_path_text;
-  ObJsonPathCache* path_cache = path_cache = param_ctx->get_path_cache();
-  // parse json path 
-  if (!param_ctx->is_first_exec_ && param_ctx->is_json_path_const_ 
-      && OB_NOT_NULL(path_cache)) {
-  } else {
-    type = expr->datum_meta_.type_;
-    if (OB_FAIL(temp_allocator.eval_arg(expr, ctx, json_datum))) {
-      is_cover_by_error = false;
-    } else if (type == ObNullType || json_datum->is_null()) {
-      is_null_result = true;
-    } else if (!ob_is_string_type(type)) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_WARN("input type error", K(type));
-    }
-
-    if OB_SUCC(ret) {
-      j_path_text = json_datum->get_string();
-      if (OB_FAIL(ObJsonExprHelper::get_json_or_str_data(expr, ctx, temp_allocator, j_path_text, is_null_result))) {
-      } else if (j_path_text.length() == 0) { // maybe input json doc is null type
-        is_null_result = true;
-      } else if (OB_FAIL(ObJsonExprHelper::convert_string_collation_type(expr->datum_meta_.cs_type_,
-                                                       CS_TYPE_UTF8MB4_BIN,
-                                                       &ctx.exec_ctx_.get_allocator(),
-                                                       j_path_text,
-                                                       j_path_text))) {
-      }
-      path_cache = ((path_cache != NULL) ? path_cache : &ctx_cache);
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (j_path_text.empty()) {
-        param_ctx->json_param_.json_path_ = nullptr;
-    } else if (OB_FAIL(ObJsonExprHelper::find_and_add_cache(path_cache, j_path, j_path_text, 0, true, param_ctx->is_json_path_const_))) {
-      is_cover_by_error = false;
-    } else {
-      param_ctx->json_param_.json_path_ = j_path;
-    }
-  }
-  return ret;
-}
-
 int ObJsonUtil::get_json_doc(ObExpr *expr,
                              ObEvalCtx &ctx,
                              MultimodeAlloctor &allocator,
                              ObIJsonBase*& j_base,
-                             bool &is_null, bool & is_cover_by_error,
-                             bool relax)
+                             bool &is_null, bool & is_cover_by_error)
 {
   INIT_SUCC(ret);
   ObDatum *json_datum = NULL;
@@ -1585,10 +1502,9 @@ int ObJsonUtil::get_json_doc(ObExpr *expr,
     } else if (is_null) {
     } else {
       ObJsonInType j_in_type = ObJsonExprHelper::get_json_internal_type(val_type);
-      ObJsonInType expect_type = j_in_type;
+
       uint32_t parse_flag = 0;
-      if (OB_FAIL(ObJsonBaseFactory::get_json_base(&allocator, j_str, j_in_type,
-                                                  expect_type, j_base, parse_flag,
+      if (OB_FAIL(ObJsonBaseFactory::get_json_base(&allocator, j_str, j_in_type, j_base, parse_flag,
                                                   ObJsonExprHelper::get_json_max_depth_config()))) {
         if (ret == OB_ERR_JSON_OUT_OF_DEPTH) {
           is_cover_by_error = false;
@@ -1596,718 +1512,11 @@ int ObJsonUtil::get_json_doc(ObExpr *expr,
           ret = OB_ERR_INVALID_JSON_TEXT_IN_PARAM;
           LOG_USER_ERROR(OB_ERR_INVALID_JSON_TEXT_IN_PARAM);
         }
-      } else if (j_base->is_bin()) {
-        // only use json doc to search
-        static_cast<ObJsonBin*>(j_base)->set_seek_flag(true);
       }
     }
   }
   return ret;
 }
-
-int func_upper_json_string(ObIJsonBase*& in, 
-                           bool &is_null_result,
-                           common::ObIAllocator *allocator, 
-                           uint8_t &is_type_mismatch)
-{
-  UNUSED(is_null_result);
-  UNUSED(allocator);
-  UNUSED(is_type_mismatch);
-  if (((ObJsonString *)in)->get_is_null_to_str()) {
-    is_null_result = true;
-  }
-  return OB_SUCCESS;
-}
-
-int func_conversion_fail(ObIJsonBase*& in, 
-                         bool &is_null_result,
-                         common::ObIAllocator *allocator, 
-                         uint8_t &is_type_mismatch)
-{
-  INIT_SUCC(ret);
-  UNUSED(in);
-  UNUSED(allocator);
-  UNUSED(is_type_mismatch);
-  UNUSED(is_null_result);
-  ret = OB_ERR_CONVERSION_FAIL;
-  return ret;
-}
-
-int func_str_json_null(ObIJsonBase*& in, 
-                       bool &is_null_result,
-                       common::ObIAllocator *allocator, 
-                       uint8_t &is_type_mismatch)
-{
-  INIT_SUCC(ret);
-  UNUSED(allocator);
-  if (!in->is_real_json_null(in)) {
-    ret = OB_INVALID_NUMERIC;
-    is_type_mismatch = 1;
-  }
-  return ret;
-}
-
-int func_num_json_null(ObIJsonBase*& in, 
-                       bool &is_null_result,
-                       common::ObIAllocator *allocator, 
-                       uint8_t &is_type_mismatch)
-{
-  INIT_SUCC(ret);
-  UNUSED(allocator);
-  if (!in->is_real_json_null(in)) {
-    ret = OB_INVALID_NUMERIC;
-    is_type_mismatch = 1;
-  }
-  return ret;
-}
-
-int set_null_result(ObIJsonBase*& in, 
-                    bool &is_null_result,
-                    common::ObIAllocator *allocator, 
-                    uint8_t &is_type_mismatch)
-{
-  UNUSED(in);
-  UNUSED(allocator);
-  UNUSED(is_type_mismatch);
-  is_null_result = true;
-  return OB_SUCCESS;
-}
-
-int cast_succ(ObIJsonBase*& in, 
-              bool &is_null_result,
-              common::ObIAllocator *allocator, 
-              uint8_t &is_type_mismatch)
-{
-  UNUSED(in);
-  UNUSED(is_null_result);
-  UNUSED(allocator);
-  UNUSED(is_type_mismatch);
-  return OB_SUCCESS;
-}
-
-int func_path_syntax_fail(ObIJsonBase*& in, 
-                          bool &is_null_result,
-                          common::ObIAllocator *allocator, 
-                          uint8_t &is_type_mismatch)
-{
-  INIT_SUCC(ret);
-  UNUSED(in);
-  UNUSED(allocator);
-  UNUSED(is_type_mismatch);
-  UNUSED(is_null_result);
-  ret = OB_ERR_JSON_PATH_SYNTAX_ERROR;
-  return ret;
-}
-
-int func_bool_json_int(ObIJsonBase*& in, 
-                        bool &is_null_result,
-                        common::ObIAllocator *allocator, 
-                        uint8_t &is_type_mismatch)
-{
-  INIT_SUCC(ret);
-  if (in->get_int() == 1 || in->get_int() == 0) {
-    bool is_true = (in->get_int() == 1);
-    ObJsonBoolean* tmp_ans = static_cast<ObJsonBoolean*> (allocator->alloc(sizeof(ObJsonBoolean)));
-    if (OB_ISNULL(tmp_ans)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_ans = new (tmp_ans) ObJsonBoolean(is_true);
-      in = tmp_ans;
-    } 
-  } else {
-    is_null_result = true;
-  }
-  return ret;
-}
-
-int func_bool_json_double(ObIJsonBase*& in, 
-                          bool &is_null_result,
-                          common::ObIAllocator *allocator, 
-                          uint8_t &is_type_mismatch)
-{
-  INIT_SUCC(ret);
-  if (in->get_double() == 1.0 || in->get_double() == 0.0) {
-    bool is_true = (in->get_double() == 1.0);
-    ObJsonBoolean* tmp_ans = static_cast<ObJsonBoolean*> (allocator->alloc(sizeof(ObJsonBoolean)));
-    if (OB_ISNULL(tmp_ans)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_ans = new (tmp_ans) ObJsonBoolean(is_true);
-      in = tmp_ans;
-    } 
-  } else {
-    is_null_result = true;
-  }
-  return ret;
-}
-
-// 17 * 30
-ObJsonUtil::ObItemMethodValid OB_JSON_VALUE_ITEM_METHOD_CAST_FUNC[ObMaxItemMethod][ObMaxJsonType] = 
-{
-  {
-    // abs -> **
-    cast_succ, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // boolean - > ***
-    set_null_result, // null
-    set_null_result, // decimal
-    func_bool_json_int, // int
-    set_null_result, // uint
-    func_bool_json_double, // double
-    set_null_result, // string
-    set_null_result, //object
-    set_null_result, //array
-    cast_succ, // boolean
-    set_null_result, // date
-    set_null_result, //time
-    set_null_result, // datetime
-    set_null_result, //timestamp
-    set_null_result, // opaque
-    cast_succ, // empty
-    set_null_result, //ofloat
-    set_null_result, // odouble
-    set_null_result, // odeciaml
-    func_bool_json_int, // oint
-    set_null_result, // olong
-    set_null_result, // obinary
-    set_null_result, // oid
-    set_null_result, //rawhex
-    set_null_result, // rawid
-    set_null_result, // compat_date
-    set_null_result, // odate
-    set_null_result, // otimestamp
-    set_null_result, // otimestamptz
-    set_null_result, // odaysecond
-    set_null_result, // oyearmonth
-  },
-  {
-    // bool_only -> ***
-    func_path_syntax_fail, // null
-    func_path_syntax_fail, // decimal
-    func_path_syntax_fail, // int
-    func_path_syntax_fail, // uint
-    func_path_syntax_fail, // double
-    func_path_syntax_fail, // string
-    func_path_syntax_fail, //object
-    func_path_syntax_fail, //array
-    cast_succ, // boolean
-    func_path_syntax_fail, // date
-    func_path_syntax_fail, //time
-    func_path_syntax_fail, // datetime
-    func_path_syntax_fail, //timestamp
-    func_path_syntax_fail, // opaque
-    cast_succ, // empty
-    func_path_syntax_fail, //ofloat
-    func_path_syntax_fail, // odouble
-    func_path_syntax_fail, // odeciaml
-    func_path_syntax_fail, // oint
-    func_path_syntax_fail, // olong
-    func_path_syntax_fail, // obinary
-    func_path_syntax_fail, // oid
-    func_path_syntax_fail, //rawhex
-    func_path_syntax_fail, // rawid
-    func_path_syntax_fail, // compat_date
-    func_path_syntax_fail, // odate
-    func_path_syntax_fail, // otimestamp
-    func_path_syntax_fail, // otimestamptz
-    func_path_syntax_fail, // odaysecond
-    func_path_syntax_fail, // oyearmonth
-  },
-  {
-    // ceiling -> **
-    cast_succ, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // date -> ***
-    func_conversion_fail, // j_null
-    func_conversion_fail, // decimal
-    func_conversion_fail, // int
-    func_conversion_fail, // uint
-    func_conversion_fail, // double
-    cast_succ, // string
-    func_conversion_fail, //object
-    func_conversion_fail, //array
-    func_conversion_fail, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    func_conversion_fail, // opaque
-    func_conversion_fail, // empty
-    func_conversion_fail, //ofloat
-    func_conversion_fail, // odouble
-    func_conversion_fail, // odeciaml
-    func_conversion_fail, // oint
-    func_conversion_fail, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // double -> ***
-    func_conversion_fail, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    func_conversion_fail, // string
-    func_conversion_fail, //object
-    func_conversion_fail, //array
-    func_conversion_fail, // boolean
-    func_conversion_fail, // date
-    func_conversion_fail, //time
-    func_conversion_fail, // datetime
-    func_conversion_fail, //timestamp
-    func_conversion_fail, // opaque
-    func_conversion_fail, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    func_conversion_fail, // obinary
-    func_conversion_fail, // oid
-    func_conversion_fail, //rawhex
-    func_conversion_fail, // rawid
-    func_conversion_fail, // compat_date
-    func_conversion_fail, // odate
-    func_conversion_fail, // otimestamp
-    func_conversion_fail, // otimestamptz
-    func_conversion_fail, // odaysecond
-    func_conversion_fail, // oyearmonth
-  },
-  {
-    // floor ->**
-    cast_succ, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // length -> **
-    cast_succ, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // lower -> ***
-    cast_succ, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    func_upper_json_string, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // number ->
-    func_num_json_null, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // num_only -> ***
-    func_num_json_null, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // size ->**
-    cast_succ, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // string-> ***
-    func_str_json_null, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // str_only -> ***
-    func_str_json_null, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // timestamp -> ***
-    func_conversion_fail, // j_null
-    func_conversion_fail, // decimal
-    func_conversion_fail, // int
-    func_conversion_fail, // uint
-    func_conversion_fail, // double
-    cast_succ, // string
-    func_conversion_fail, //object
-    func_conversion_fail, //array
-    func_conversion_fail, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    func_conversion_fail, // opaque
-    func_conversion_fail, // empty
-    func_conversion_fail, //ofloat
-    func_conversion_fail, // odouble
-    func_conversion_fail, // odeciaml
-    func_conversion_fail, // oint
-    func_conversion_fail, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // type ->**
-    cast_succ, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    cast_succ, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-  {
-    // upper -> ***
-    func_num_json_null, // j_null
-    cast_succ, // decimal
-    cast_succ, // int
-    cast_succ, // uint
-    cast_succ, // double
-    func_upper_json_string, // string
-    cast_succ, //object
-    cast_succ, //array
-    cast_succ, // boolean
-    cast_succ, // date
-    cast_succ, //time
-    cast_succ, // datetime
-    cast_succ, //timestamp
-    cast_succ, // opaque
-    cast_succ, // empty
-    cast_succ, //ofloat
-    cast_succ, // odouble
-    cast_succ, // odeciaml
-    cast_succ, // oint
-    cast_succ, // olong
-    cast_succ, // obinary
-    cast_succ, // oid
-    cast_succ, //rawhex
-    cast_succ, // rawid
-    cast_succ, // compat_date
-    cast_succ, // odate
-    cast_succ, // otimestamp
-    cast_succ, // otimestamptz
-    cast_succ, // odaysecond
-    cast_succ, // oyearmonth
-  },
-};
-
-// ItemJsonCompare 
 
 int OB_JSON_QUERY_ITEM_METHOD_NULL_OPTION[ObMaxItemMethod][ObMaxJsonType] = 
 {
@@ -2874,30 +2083,7 @@ int OB_JSON_QUERY_ITEM_METHOD_NULL_OPTION[ObMaxItemMethod][ObMaxJsonType] =
   },
 };
 
-int ObJsonUtil::get_query_item_method_null_option(ObJsonPath* j_path,
-                                               ObIJsonBase* j_base)
-{
-  size_t item_method = static_cast<uint8_t>(j_path->get_last_node_type());
-  size_t json_type = static_cast<uint8_t>(j_base->json_type());
-  int is_null_res = 0;
-  // first item method pos is JPN_ABS
-  if (!j_path->is_last_func()) {
-    // do nothing
-  } else {
-    is_null_res = OB_JSON_QUERY_ITEM_METHOD_NULL_OPTION[item_method - ObJsonPathNodeType::JPN_ABS][json_type];
-  }
-  return is_null_res;
-}
 
-ObJsonUtil::ObItemMethodValid ObJsonUtil::get_item_method_cast_res_func(ObJsonPath* j_path,
-                                              ObIJsonBase* j_base)
-{
-  INIT_SUCC(ret);
-  size_t item_method = static_cast<uint8_t>(j_path->get_last_node_type());
-  size_t json_type = static_cast<uint8_t>(j_base->json_type());
-  // first item method pos is 13
-  return OB_JSON_VALUE_ITEM_METHOD_CAST_FUNC[item_method - ObJsonPathNodeType::JPN_ABS][json_type];
-}
 
 /*
 ObJsonUtil::ObJsonCastSqlObj ObJsonUtil::get_json_obj_cast_func(ObObjType dst_type)

@@ -147,31 +147,5 @@ ObLSTabletAddrIterator::~ObLSTabletAddrIterator()
   reset();
 }
 
-// for write_checkpoint in SN and active_tablet_arr in SS
-int ObLSTabletAddrIterator::get_next_tablet_addr(ObTabletMapKey &key, ObMetaDiskAddr &addr)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_ISNULL(ls_tablet_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    do {
-      if (OB_UNLIKELY(tablet_ids_.count() == idx_)) {
-        ret = OB_ITER_END;
-      } else {
-        key.tablet_id_ = tablet_ids_.at(idx_);
-
-        if (OB_FAIL(ls_tablet_service_->get_tablet_addr(key, addr))
-            && OB_ENTRY_NOT_EXIST != ret) {
-        } else {
-          ++idx_;
-        }
-      }
-    } while (OB_ENTRY_NOT_EXIST == ret);
-  }
-
-  return ret;
-}
-
 } // namespace storage
 } // namespace oceanbase

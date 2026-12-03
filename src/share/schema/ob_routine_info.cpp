@@ -77,20 +77,14 @@ int ObRoutineParam::set_extended_type_info(const ObIArray<common::ObString> &ext
 
 int ObRoutineParam::serialize_extended_type_info(char *buf, const int64_t buf_len, int64_t &pos) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(serialize_string_array(buf, buf_len, pos, extended_type_info_))) {
-  }
-  return ret;
+  return serialize_string_array(buf, buf_len, pos, extended_type_info_);
 }
 
 int ObRoutineParam::deserialize_extended_type_info(const char *buf,
                                                       const int64_t data_len,
                                                       int64_t &pos)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(deserialize_string_array(buf, data_len, pos, extended_type_info_, get_allocator()))) {
-  }
-  return ret;
+  return deserialize_string_array(buf, data_len, pos, extended_type_info_, get_allocator());
 }
 
 bool ObRoutineParam::is_user_field_valid() const
@@ -148,10 +142,7 @@ int64_t ObRoutineParam::get_convert_size() const
   len += default_value_.length() + 1;
   len += type_name_.length() + 1;
   len += type_subname_.length() + 1;
-  len += extended_type_info_.count() * static_cast<int64_t>(sizeof(ObString));
-  for (int64_t i = 0; i < extended_type_info_.count(); ++i) {
-    len += extended_type_info_.at(i).length() + 1;
-  }
+  len += get_string_array_convert_size(extended_type_info_);
   return len;
 }
 

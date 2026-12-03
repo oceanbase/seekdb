@@ -42,24 +42,9 @@ public:
   virtual void reset();
 private:
   enum SESSION_INFO_COLUMN {
-    ID = OB_APP_MIN_COLUMN_ID,
-    USER,
-    HOST,
-    DB_NAME,
-    COMMAND,
-    SQL_ID,
-    TIME,
-    STATE,
-    INFO,
-    MASTER_SESSID,
-    USER_CLIENT_IP,
-    USER_HOST,
-    TRANS_ID,
-    THREAD_ID,
-    SSL_CIPHER,
-    TRACE_ID,
-    TRANS_STATE,
-    TOTAL_TIME,
+    SQL_ID = static_cast<uint64_t>(SessionColumn::SQL_ID),
+    TRACE_ID = static_cast<uint64_t>(SessionColumn::TRACE_ID),
+    TOTAL_TIME = static_cast<uint64_t>(SessionColumn::TRANS_STATE) + 1,
     RETRY_CNT,
     RETRY_INFO,
     ACTION,
@@ -86,6 +71,7 @@ private:
         cur_row_(NULL),
         my_session_(NULL),
         schema_guard_(NULL),
+        has_process_privilege_(false),
         output_column_ids_(),
         table_schema_(NULL)
     {
@@ -107,6 +93,7 @@ private:
       common::ObNewRow *cur_row_;
       sql::ObSQLSessionInfo *my_session_;
       share::schema::ObSchemaGetterGuard* schema_guard_;
+      bool has_process_privilege_;
       ObSEArray<uint64_t, common::OB_PREALLOCATED_NUM> output_column_ids_;
       char trace_id_[common::OB_MAX_TRACE_ID_BUFFER_SIZE];
       const share::schema::ObTableSchema *table_schema_;

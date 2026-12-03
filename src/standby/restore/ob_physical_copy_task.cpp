@@ -261,18 +261,6 @@ int ObPhysicalCopyTask::fetch_macro_block_(
           K(copied_ctx.get_macro_block_count()), K(copied_ctx));
     }
 
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_MIGRATE_FETCH_MACRO_BLOCK) OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        if (retry_times == 0) {
-        } else {
-          ret = OB_SUCCESS;
-        }
-        STORAGE_LOG(ERROR, "fake EN_MIGRATE_FETCH_MACRO_BLOCK", K(ret));
-      }
-    }
-#endif
 
     if (FAILEDx(index_block_rebuilder.close())) {
       LOG_WARN("failed to close index block builder", K(ret), K(copied_ctx));

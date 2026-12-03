@@ -214,30 +214,36 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObTabletForkPrepareTask);
 };
 
-class ObTabletForkReuseTask final : public share::ObITask
+class ObTabletForkSSTableTask : public share::ObITask
 {
 public:
-  ObTabletForkReuseTask();
-  virtual ~ObTabletForkReuseTask();
   int init(ObTabletForkParam &param, ObTabletForkCtx &ctx, storage::ObITable *sstable);
-  virtual int process() override;
-private:
-  int process_reuse_sstable();
-private:
+
+protected:
+  ObTabletForkSSTableTask(ObITaskType type, const lib::ObLabel &label);
+  ~ObTabletForkSSTableTask() override;
+
   bool is_inited_;
   ObTabletForkParam *param_;
   ObTabletForkCtx *context_;
   ObSSTable *sstable_;
   common::ObArenaAllocator allocator_;
+};
+
+class ObTabletForkReuseTask final : public ObTabletForkSSTableTask
+{
+public:
+  ObTabletForkReuseTask();
+  virtual int process() override;
+private:
+  int process_reuse_sstable();
   DISALLOW_COPY_AND_ASSIGN(ObTabletForkReuseTask);
 };
 
-class ObTabletForkRewriteTask final : public share::ObITask
+class ObTabletForkRewriteTask final : public ObTabletForkSSTableTask
 {
 public:
   ObTabletForkRewriteTask();
-  virtual ~ObTabletForkRewriteTask();
-  int init(ObTabletForkParam &param, ObTabletForkCtx &ctx, storage::ObITable *sstable);
   virtual int process() override;
 private:
   int prepare_context(
@@ -249,12 +255,6 @@ private:
   int process_rewrite_sstable_task(
       ObMacroBlockWriter *macro_block_writer,
       const ObStorageSchema &clipped_storage_schema);
-private:
-  bool is_inited_;
-  ObTabletForkParam *param_;
-  ObTabletForkCtx *context_;
-  ObSSTable *sstable_;
-  common::ObArenaAllocator allocator_;
   DISALLOW_COPY_AND_ASSIGN(ObTabletForkRewriteTask);
 };
 

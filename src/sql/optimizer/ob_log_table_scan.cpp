@@ -16,8 +16,8 @@
 
 #define USING_LOG_PREFIX SQL_OPT
 #include "sql/optimizer/ob_log_table_scan.h"
+#include <inttypes.h>
 #include "sql/optimizer/ob_log_join.h"
-#include "data_plane/access/ob_tablet_split_type.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "sql/das/ob_domain_id.h"
 
@@ -1411,7 +1411,7 @@ int ObLogTableScan::get_plan_item_info(PlanText &plan_text,
     } else if (OB_FAIL(print_stats_version(*table_meta, buf, buf_len, pos))) {
     } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
     } else if (OB_FAIL(BUF_PRINTF(OUTPUT_PREFIX))) {
-    } else if (OB_FAIL(BUF_PRINTF("dynamic sampling level:%ld", table_meta->get_ds_level()))) {
+    } else if (OB_FAIL(BUF_PRINTF("dynamic sampling level:%" PRId64 "", table_meta->get_ds_level()))) {
     } else if (OB_NOT_NULL(est_cost_info_) &&
                OB_FAIL(print_est_method(est_cost_info_->est_method_, buf, buf_len, pos))) {
     }
@@ -1694,27 +1694,27 @@ int ObLogTableScan::explain_index_selection_info(char *buf,
     } else if (OB_FAIL(BUF_PRINTF("  %.*s:", table_name_.length(), table_name_.ptr()))) {
     } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
     } else if (OB_FAIL(BUF_PRINTF(OUTPUT_PREFIX))) {
-    } else if (OB_FAIL(BUF_PRINTF("table_rows:%ld",
+    } else if (OB_FAIL(BUF_PRINTF("table_rows:%" PRId64 "",
                             static_cast<int64_t>(get_table_row_count())))) {
     } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
     } else if (OB_FAIL(BUF_PRINTF(OUTPUT_PREFIX))) {
-    } else if (OB_FAIL(BUF_PRINTF("physical_range_rows:%ld",
+    } else if (OB_FAIL(BUF_PRINTF("physical_range_rows:%" PRId64 "",
                             static_cast<int64_t>(get_phy_query_range_row_count())))) {
     } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
     } else if (OB_FAIL(BUF_PRINTF(OUTPUT_PREFIX))) {
-    } else if (OB_FAIL(BUF_PRINTF("logical_range_rows:%ld",
+    } else if (OB_FAIL(BUF_PRINTF("logical_range_rows:%" PRId64 "",
                             static_cast<int64_t>(get_logical_query_range_row_count())))) {
     } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
     } else if (OB_FAIL(BUF_PRINTF(OUTPUT_PREFIX))) {
-    } else if (OB_FAIL(BUF_PRINTF("index_back_rows:%ld",
+    } else if (OB_FAIL(BUF_PRINTF("index_back_rows:%" PRId64 "",
                             static_cast<int64_t>(get_index_back_row_count())))) {
     } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
     } else if (OB_FAIL(BUF_PRINTF(OUTPUT_PREFIX))) {
-    } else if (OB_FAIL(BUF_PRINTF("output_rows:%ld",
+    } else if (OB_FAIL(BUF_PRINTF("output_rows:%" PRId64 "",
                             static_cast<int64_t>(get_output_row_count())))) {
     } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
     } else if (OB_FAIL(BUF_PRINTF(OUTPUT_PREFIX))) {
-    } else if (OB_FAIL(BUF_PRINTF("table_dop:%ld", get_parallel()))) {
+    } else if (OB_FAIL(BUF_PRINTF("table_dop:%" PRId64 "", get_parallel()))) {
     } else if (OB_FAIL(BUF_PRINTF(NEW_LINE))) {
     } else if (OB_FAIL(BUF_PRINTF(OUTPUT_PREFIX))) {
     } else if (OB_FAIL(BUF_PRINTF("dop_method:%.*s", op_parallel_rule_name.length(),
@@ -4239,24 +4239,6 @@ int ObLogTableScan::check_das_need_scan_with_domain_id()
             if (OB_FAIL(with_domain_types_.push_back(i))) {
             } else if (ddl_table_schema->is_vec_ivfflat_cid_vector_index()) {
               // TODO(@liyao): use merge_iter to fill cid_vector
-              // uint64_t vec_cid_col_id = OB_INVALID_ID;
-              // for (int64_t i = 0; OB_SUCC(ret) && i < ddl_table_schema->get_column_count() && OB_INVALID_ID == vec_cid_col_id; ++i) {
-              //   const ObColumnSchemaV2 *col_schema = nullptr;
-              //   if (OB_ISNULL(col_schema = ddl_table_schema->get_column_schema_by_idx(i))) {
-              //     ret = OB_ERR_UNEXPECTED;
-              //     LOG_WARN("unexpected col_schema, is nullptr", K(ret), K(i), KPC(ddl_table_schema));
-              //   } else if (col_schema->is_vec_ivf_center_id_column()) {
-              //     vec_cid_col_id = col_schema->get_column_id();
-              //   }
-              // }
-              // if (OB_SUCC(ret)) {
-              //   if (OB_INVALID_ID == vec_cid_col_id) {
-              //     ret = OB_ERR_UNEXPECTED;
-              //     LOG_WARN("invalid cid col in centriod table", K(ret));
-              //   } else if (OB_FAIL(vec_id_cols.push_back(vec_cid_col_id))) {
-              //     LOG_WARN("failed to push back array", K(ret));
-              //   }
-              // }
             } else if (cur_type == ObDomainIdUtils::ObDomainIDType::EMB_VEC) {
               uint64_t vec_cid_col_id = OB_INVALID_ID;
               for (int64_t i = 0; OB_SUCC(ret) && i < ddl_table_schema->get_column_count() && OB_INVALID_ID == vec_cid_col_id; ++i) {

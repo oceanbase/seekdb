@@ -59,18 +59,11 @@ int ObGeoLatlongCheckVisitor::calculate_point_range(Geo_type *geo)
 
 int ObGeoLatlongCheckVisitor::visit(ObIWkbGeogPoint *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(srs_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (srs_->srs_type() == ObSrsType::PROJECTED_SRS) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("srs is projected type", K(srs_));
-  } else if (OB_FAIL(calculate_point_range(geo))){
-  }
-  return ret;
+  return check_geographic_point(geo);
 }
 
-int ObGeoLatlongCheckVisitor::visit(ObGeographPoint *geo)
+template <typename Point>
+int ObGeoLatlongCheckVisitor::check_geographic_point(Point *geo)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(srs_)) {
@@ -81,6 +74,11 @@ int ObGeoLatlongCheckVisitor::visit(ObGeographPoint *geo)
   } else if (OB_FAIL(calculate_point_range(geo))) {
   }
   return ret;
+}
+
+int ObGeoLatlongCheckVisitor::visit(ObGeographPoint *geo)
+{
+  return check_geographic_point(geo);
 }
 
 } // namespace common

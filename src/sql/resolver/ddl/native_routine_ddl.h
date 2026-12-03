@@ -16,32 +16,28 @@
 #include "share/schema/native_routine_signature.h"
 #include "share/schema/ob_schema_getter_guard.h"
 #include "sql/pl/ob_pl_resolver.h"
-#include "sql/pl/parser/parse_stmt_item_type.h"
+#include "rust/sql_parser.h"
 
 namespace oceanbase { namespace sql {
 // DDL names declared inputs exactly. Never use call overload resolution here:
 // casts, omitted defaults and expanded variadic arguments identify no object.
 struct NativeRoutineDdl final
 {
-  static int resolve_signature(const ParseNode &node, common::ObIAllocator &allocator,
+  static int resolve_signature(rust::Slice<const peg::Node> inputs, common::ObIAllocator &allocator,
       ObSQLSessionInfo &session, std::string &identity)
   {
     using namespace common;
     using namespace share::schema;
     identity.clear();
-    if (node.type_ != T_SP_PARAM_LIST || node.num_child_ < 0 ||
-        node.num_child_ > NativeRoutineSignature::MAX_EXPANDED_ARGUMENTS ||
-        (node.num_child_ != 0 && !node.children_)) return OB_INVALID_ARGUMENT;
+    if (inputs.size() > NativeRoutineSignature::MAX_EXPANDED_ARGUMENTS) return OB_INVALID_ARGUMENT;
     try {
       std::string value(NativeRoutineSignature::INPUT_IDENTITY_PREFIX);
-      for (int64_t i = 0; i < node.num_child_; ++i) {
-        const auto *input = node.children_[i];
-        if (!input || input->type_ != T_SP_PARAM || input->num_child_ != 1 ||
-            !input->children_ || !input->children_[0] || (input->value_ != 0 && input->value_ != 1))
-          return OB_INVALID_ARGUMENT;
-        const auto *type = input->children_[0];
-        if (type->type_ == T_SP_OBJ_ACCESS_REF || type->type_ == T_SP_ROWTYPE) return OB_NOT_SUPPORTED;
-        if (input->value_ && i + 1 != node.num_child_) return OB_NOT_SUPPORTED;
+      for (size_t i = 0; i < inputs.size(); ++i) {
+        const auto &input = inputs[i];
+        const bool variadic = input.kind() == peg::NodeKind::VariadicParameter;
+        if (!variadic && input.kind() != peg::NodeKind::RoutineParameter) return OB_INVALID_ARGUMENT;
+        if (variadic && i + 1 != inputs.size()) return OB_NOT_SUPPORTED;
+        const auto *type = &peg::routine_parameter_type(input);
         pl::ObPLDataType data_type;
         pl::ObPLEnumSetCtx enum_set(allocator);
         data_type.set_enum_set_ctx(&enum_set);
@@ -53,7 +49,7 @@ struct NativeRoutineDdl final
         ObIArray<ObString> *extended = nullptr;
         if ((ret = data_type.get_type_info(extended)) != OB_SUCCESS) return ret;
         if (extended && !extended->empty()) return OB_NOT_SUPPORTED;
-        if (input->value_) parameter.set_native_variadic();
+        if (variadic) parameter.set_native_variadic();
         if ((ret = NativeRoutineSignature::append_input_type(parameter, value)) != OB_SUCCESS) return ret;
       }
       identity = std::move(value);

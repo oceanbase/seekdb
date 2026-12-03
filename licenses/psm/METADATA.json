@@ -1,0 +1,17 @@
+{
+  "name": "psm",
+  "version": "0.1.24",
+  "source": "https://crates.io/crates/psm/0.1.24",
+  "packaged_as": "Rust SQL parser dependency linked into the engine",
+  "license": "MIT OR Apache-2.0",
+  "modified": "No local source patch",
+  "license_files": [
+    "LICENSE-APACHE",
+    "LICENSE-MIT"
+  ],
+  "redistribution": "Retain the upstream license text and copyright notices.",
+  "evidence": "Cargo.lock checksum 200b9ff220857e53e184257720a14553b2f4aa02577d2ed9842d45d4b9654810; rust/sql-parser/Cargo.toml; checksum-verified upstream crate archive",
+  "shipped_in": [
+    "engine"
+  ]
+}

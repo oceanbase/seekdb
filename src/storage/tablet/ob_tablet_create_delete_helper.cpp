@@ -27,7 +27,7 @@ using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
 using namespace oceanbase::blocksstable;
 using namespace oceanbase::transaction;
-using namespace oceanbase::palf;
+using namespace oceanbase::wal;
 using namespace oceanbase::memtable;
 using namespace oceanbase::obcall;
 
@@ -60,9 +60,6 @@ int ObTabletCreateDeleteHelper::get_tablet(
     ObTabletHandle &handle,
     const int64_t timeout_us)
 {
-#ifdef ENABLE_DEBUG_LOG
-  ObTimeGuard tg("ObTabletCreateDeleteHelper::get_tablet", 10000);
-#endif
   int ret = OB_SUCCESS;
   static const int64_t SLEEP_TIME_US = 10;
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
@@ -363,15 +360,6 @@ int ObTabletCreateDeleteHelper::create_tmp_tablet(
   return ret;
 }
 
-int ObTabletCreateDeleteHelper::prepare_create_msd_tablet()
-{
-  int ret = OB_SUCCESS;
-  ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
-  if (OB_FAIL(t3m->get_mstx_tablet_creator().throttle_tablet_creation())) {
-  }
-  return ret;
-}
-
 int ObTabletCreateDeleteHelper::create_msd_tablet(
     const ObTabletMapKey &key,
     ObTabletHandle &handle)
@@ -449,11 +437,5 @@ int ObTabletCreateDeleteHelper::create_empty_sstable(
   return ret;
 }
 
-bool ObTabletCreateDeleteHelper::is_pure_hidden_tablets(const ObCreateTabletInfo &info)
-{
-  const ObTabletID &data_tablet_id = info.data_tablet_id_;
-  const ObSArray<ObTabletID> &tablet_ids = info.tablet_ids_;
-  return tablet_ids.count() >= 1 && !is_contain(tablet_ids, data_tablet_id) && info.is_create_bind_hidden_tablets_;
-}
 } // namespace storage
 } // namespace oceanbase

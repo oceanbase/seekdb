@@ -17,7 +17,8 @@
 #ifndef OCEANBASE_HASH_OB_DCHASH_H_
 #define OCEANBASE_HASH_OB_DCHASH_H_
 
-#include "lib/hash/ob_darray.h"
+#include "lib/hash/ob_hash.h"
+#include <inttypes.h>
 #include "lib/queue/ob_link.h"
 #include "lib/allocator/ob_qsync.h"
 #include "lib/metrics/ob_counter.h"
@@ -256,7 +257,7 @@ public:
       min_size_(min_size), max_size_(max_size), target_size_(min_size)
   {
     if (OB_UNLIKELY(min_size_ < BATCH_SIZE)) {
-      _OB_LOG_RET(ERROR, common::OB_ERR_UNEXPECTED, "min_size(%ld) is smaller than BATCH_SIZE(%u)", min_size_, BATCH_SIZE);
+      _OB_LOG_RET(ERROR, common::OB_ERR_UNEXPECTED, "min_size(%" PRId64 ") is smaller than BATCH_SIZE(%u)", min_size_, BATCH_SIZE);
       min_size_ = BATCH_SIZE;
     }
     if (OB_UNLIKELY(min_size_ > max_size_)) {
@@ -283,9 +284,6 @@ public:
   }
 
   int insert(const key_t& key, Node* node) {
-#ifdef ENABLE_DEBUG_LOG
-    common::ObTimeGuard tg("dc_hash::insert", 100 * 1000);
-#endif
     int err = 0;
     HashNode* pre = NULL;
     Node key_node(key);
@@ -295,12 +293,6 @@ public:
         err = _ol_insert((Node*)pre, node);
       }
     }
-#ifdef ENABLE_DEBUG_LOG
-    if (tg.get_diff() > 100000) {
-      ObCStringHelper helper;
-      _OB_LOG(INFO, "ObDCHash insert cost too much time, click diff (%s)", helper.convert(tg));
-    }
-#endif
 
     return err;
   }
@@ -328,11 +320,6 @@ public:
     return node;
   }
 private:
-  static uint64_t next2n(const uint64_t x)
-  {
-    return x <= 2 ? x : (1ULL << 63) >> (__builtin_clzll(x - 1) - 1);
-  }
-
   Node* next_node(Node* node) {
     Node* next = NULL;
     if (NULL == node) {
@@ -367,7 +354,7 @@ private:
     if (cur_size > (int64_t)target_size ||
         cur_size < (int64_t)target_size/shrink_threshold) {
       ATOMIC_STORE(&target_size_, next2n(cur_size));
-      _OB_LOG(INFO, "DCHash: change_size: %s this=%p node_count=%ld new_size=%ld",
+      _OB_LOG(INFO, "DCHash: change_size: %s this=%p node_count=%" PRId64 " new_size=%" PRId64 "",
            typeid(key_t).name(), this, cur_size, next2n(cur_size));
     }
   }
@@ -420,7 +407,7 @@ private:
   Array* alloc_array(Array* prev, int64_t size) {
     Array* array = NULL;
     if (NULL != (array = (Array*)alloc_.alloc(Array::calc_nbytes(size)))) {
-      _OB_LOG(INFO, "DCHash: alloc_array: %s this=%p array=%p array_size=%ld prev_array=%p",
+      _OB_LOG(INFO, "DCHash: alloc_array: %s this=%p array=%p array_size=%" PRId64 " prev_array=%p",
            typeid(key_t).name(), this, array, size, prev);
       new(array)Array(prev, size);
     }
@@ -429,7 +416,7 @@ private:
 
   void destroy_array(Array* array) {
     if (NULL != array) {
-      _OB_LOG(INFO, "DCHash: destroy_array: %s this=%p array=%p array_size=%ld",
+      _OB_LOG(INFO, "DCHash: destroy_array: %s this=%p array=%p array_size=%" PRId64 "",
            typeid(key_t).name(), this, array, array->capacity());
       alloc_.free(array);
       array = NULL;

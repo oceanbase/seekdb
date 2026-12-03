@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX LIB
 
+#include <type_traits>
+
 #include "share/geo/ob_geo_dispatcher.h"
 #include "share/geo/ob_geo_func_union.h"
 #include "share/geo/ob_geo_tree.h"
@@ -31,32 +33,20 @@ namespace common
 {
 
 namespace bg = boost::geometry;
-template <typename GeometryType1, typename GeometryType2>
-static void apply_bg_union_inner(const GeometryType1 *geo1, const GeometryType2 *geo2, const ObGeoEvalCtx &context,
-                                 ObGeographMultilinestring *res)
-{
-  const ObSrsItem *srs = context.get_srs();
-  boost::geometry::srs::spheroid<double> geog_sphere(srs->semi_major_axis(), srs->semi_minor_axis());
-  ObLlLaAaStrategy line_strategy(geog_sphere);
-  boost::geometry::union_(*geo1, *geo2, *res, line_strategy);
-}
-
-template <typename GeometryType1, typename GeometryType2>
-static void apply_bg_union_inner(const GeometryType1 *geo1, const GeometryType2 *geo2, const ObGeoEvalCtx &context,
-                                 ObGeographMultipolygon *res)
-{
-  const ObSrsItem *srs = context.get_srs();
-  boost::geometry::srs::spheroid<double> geog_sphere(srs->semi_major_axis(), srs->semi_minor_axis());
-  ObLlLaAaStrategy line_strategy(geog_sphere);
-  boost::geometry::union_(*geo1, *geo2, *res, line_strategy);
-}
-
 template <typename GeometryType1, typename GeometryType2, typename GeometryRes>
 static void apply_bg_union_inner(const GeometryType1 *geo1, const GeometryType2 *geo2, const ObGeoEvalCtx &context,
                                  GeometryRes *res)
 {
-  UNUSED(context);
-  seekdb::geo::cartesian::union_(*geo1, *geo2, *res);
+  if constexpr (std::is_same_v<GeometryRes, ObGeographMultilinestring> ||
+                std::is_same_v<GeometryRes, ObGeographMultipolygon>) {
+    const ObSrsItem *srs = context.get_srs();
+    boost::geometry::srs::spheroid<double> geog_sphere(srs->semi_major_axis(), srs->semi_minor_axis());
+    ObLlLaAaStrategy line_strategy(geog_sphere);
+    boost::geometry::union_(*geo1, *geo2, *res, line_strategy);
+  } else {
+    UNUSED(context);
+    seekdb::geo::cartesian::union_(*geo1, *geo2, *res);
+  }
 }
 
 template <typename GeometryType1, typename GeometryType2, typename GeometryRes>

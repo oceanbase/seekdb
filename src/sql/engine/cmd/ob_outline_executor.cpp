@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/cmd/ob_outline_executor.h"
 #include "sql/engine/ob_physical_plan.h"
-#include "query/command/ob_root_service_serialization.h"
+#include "share/ob_local_ddl_serial_call.h"
 #include "query/command/ob_root_command_service.h"
 
 #include "sql/ob_sql.h"
@@ -221,6 +221,10 @@ int ObOutlineExecutor::get_outline(ObExecContext &ctx, ObDMLStmt *outline_stmt, 
   } else if (OB_ISNULL(ctx.get_expr_factory())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
+    const auto saved_session_type = session_info->get_stmt_type();
+    const auto saved_sql_type = ctx.get_sql_ctx()->stmt_type_;
+    session_info->set_stmt_type(outline_stmt->get_stmt_type());
+    ctx.get_sql_ctx()->stmt_type_ = outline_stmt->get_stmt_type();
     const ObGlobalHint &global_hint = outline_stmt->get_query_ctx()->get_global_hint();
     ObOptimizerContext optctx(session_info,
                               &ctx,
@@ -237,6 +241,8 @@ int ObOutlineExecutor::get_outline(ObExecContext &ctx, ObDMLStmt *outline_stmt, 
     if (OB_FAIL(generate_logical_plan(ctx, optctx, outline_stmt, log_plan))) {
     } else if (OB_FAIL(print_outline(ctx, log_plan, outline))) {
     } else {/*do nothing*/}
+    session_info->set_stmt_type(saved_session_type);
+    ctx.get_sql_ctx()->stmt_type_ = saved_sql_type;
   }
   return ret;
 }
@@ -258,7 +264,7 @@ int ObCreateOutlineExecutor::execute(ObExecContext &ctx, ObCreateOutlineStmt &st
   } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())){
-  } else if (OB_FAIL(query::serialize_root_service_call([&]{ return ctx.root_command_service().create_outline(arg); }))) {
+  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().create_outline(arg); }))) {
   } else {/*do nothing*/ }
   return ret;
 }
@@ -298,7 +304,7 @@ int ObAlterOutlineExecutor::execute(ObExecContext &ctx, ObAlterOutlineStmt &stmt
     ret = OB_NOT_INIT;
     LOG_WARN("get task executor context failed");
   } else if (OB_FAIL(ctx.get_sql_ctx()->schema_guard_->reset())){
-  } else if (OB_FAIL(query::serialize_root_service_call([&]{ return ctx.root_command_service().alter_outline(arg); }))) {
+  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().alter_outline(arg); }))) {
   } else {/*do nothing*/ }
   return ret;
 }
@@ -317,7 +323,7 @@ int ObDropOutlineExecutor::execute(ObExecContext &ctx, ObDropOutlineStmt &stmt)
   } else if (OB_ISNULL(task_exec_ctx = GET_SQL_EXECUTOR_CTX(ctx))) {
     ret = OB_NOT_INIT;
     LOG_WARN("get task executor context failed");
-  } else if (OB_FAIL(query::serialize_root_service_call([&]{ return ctx.root_command_service().drop_outline(arg); }))) {
+  } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ctx.root_command_service().drop_outline(arg); }))) {
   } else {/*do nothing*/ }
 
   return ret;

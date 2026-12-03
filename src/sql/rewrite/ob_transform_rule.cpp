@@ -157,6 +157,14 @@ int ObTransformRule::transform(ObDMLStmt *&stmt,
   return ret;
 }
 
+int ObTransformRule::disable_after_cost_based_attempt(uint64_t &transform_types) const
+{
+  if (cost_based_trans_tried_) {
+    transform_types &= (~(1 << transformer_type_));
+  }
+  return OB_SUCCESS;
+}
+
 int ObTransformRule::adjust_transform_types(uint64_t &transform_types)
 {
   int ret = OB_SUCCESS;
@@ -625,6 +633,12 @@ bool ObTransformRule::is_normal_disabled_transform(const ObDMLStmt &stmt)
 {
   UNUSED(stmt);
   return false;
+}
+
+bool ObTransformRule::should_bypass_subquery_rule(
+    const ObDMLStmt &stmt, const int64_t min_subquery_count)
+{
+  return is_normal_disabled_transform(stmt) || stmt.get_subquery_expr_size() < min_subquery_count;
 }
 
 int ObTransformRule::need_transform(const common::ObIArray<ObParentDMLStmt> &parent_stmts,

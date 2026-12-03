@@ -158,13 +158,10 @@ public:
   virtual int commit() override;
   sql::ObSQLSessionInfo &get_session() { return NULL == extern_session_ ? *inner_session_ : *extern_session_; }
   const sql::ObSQLSessionInfo &get_session() const { return NULL == extern_session_ ? *inner_session_ : *extern_session_; }
-  const sql::ObSQLSessionInfo *get_extern_session() const { return extern_session_; }
   // session environment
   virtual int get_session_variable(const ObString &name, int64_t &val) override;
   virtual int set_session_variable(const ObString &name, int64_t val) override;
   virtual int set_session_variable(const ObString &name, const ObString &val) override;
-  inline void set_spi_connection(bool is_spi_conn) { is_spi_conn_ = is_spi_conn; }
-  int set_primary_schema_version(const common::ObIArray<int64_t> &primary_schema_versions);
 
   virtual int set_ddl_info(const void *ddl_info);
   virtual int set_tz_info_wrap(const ObTimeZoneInfoWrap &tz_info_wrap);
@@ -182,7 +179,6 @@ public:
   {
     return self_weak_guard_.upgrade();
   }
-  void dump_conn_bt_info();
 public:
   int64_t get_send_timestamp() const { return get_session().get_query_start_time(); }
   int64_t get_receive_timestamp() const { return get_session().get_query_start_time(); }
@@ -254,11 +250,8 @@ public:
                                const bool is_extern_session,
                                const bool is_ddl);
 
-  int64_t get_init_timestamp() const { return init_timestamp_; }
 public:
-  static const int64_t LOCK_RETRY_TIME = 1L * 1000 * 1000;
   static const uint32_t INNER_SQL_SESS_ID = 1;
-  static const int64_t MAX_BT_SIZE = 20;
 private:
   friend class PluginCatalogConnectionTestAccess;
   int init_plugin_catalog_context(sql::ObExecContext &context);
@@ -322,10 +315,6 @@ private:
   ObVTIterCreator *vt_iter_creator_;
   ObInnerSQLReadContext *ref_ctx_;
   ObRestoreSQLModifier *sql_modifier_;
-  int64_t init_timestamp_;
-  int64_t tid_;
-  int bt_size_;
-  void *bt_addrs_[MAX_BT_SIZE];
   int64_t execute_start_timestamp_;
   int64_t execute_end_timestamp_;
 

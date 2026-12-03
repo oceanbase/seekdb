@@ -94,12 +94,6 @@ int64_t ObBasicMergeScheduler::get_frozen_version() const
   return frozen_version_;
 }
 
-bool ObBasicMergeScheduler::is_compacting() const
-{
-  obsys::ObRLockGuard frozen_version_guard(frozen_version_lock_);
-  return frozen_version_ > get_inner_table_merged_scn();
-}
-
 void ObBasicMergeScheduler::update_frozen_version_and_merge_progress(const int64_t broadcast_version)
 {
   if (broadcast_version > get_frozen_version()) {

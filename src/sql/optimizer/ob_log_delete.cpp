@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_OPT
 #include "ob_log_delete.h"
+#include <inttypes.h>
 #include "sql/optimizer/ob_join_order.h"
 
 using namespace oceanbase;
@@ -40,52 +41,17 @@ const char *ObLogDelete::get_name() const
 
 int ObLogDelete::est_cost()
 {
-  int ret = OB_SUCCESS;
-  ObLogicalOperator *child = NULL;
-  if (OB_ISNULL(child = get_child(ObLogicalOperator::first_child))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    double op_cost = 0.0;
-    if (OB_FAIL(inner_est_cost(child->get_card(), op_cost))) {
-    } else {
-      set_op_cost(op_cost);
-      set_cost(child->get_cost() + get_op_cost());
-      set_card(child->get_card());
-    }
-  }
-  return ret;
+  return estimate_dml_cost(*this);
 }
 
 int ObLogDelete::do_re_est_cost(EstimateCostInfo &param, double &card, double &op_cost, double &cost)
 {
-  int ret = OB_SUCCESS;
-  ObLogicalOperator *child = NULL;
-  if (OB_ISNULL(child = get_child(ObLogicalOperator::first_child))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    double child_card = child->get_card();
-    double child_cost = child->get_cost();
-    if (OB_FAIL(SMART_CALL(child->re_est_cost(param, child_card, child_cost)))) {
-    } else if (OB_FAIL(inner_est_cost(child_card, op_cost))) {
-    } else {
-      cost = child_cost + op_cost;
-      card = child_card;
-    }
-  }
-  return ret;
+  return reestimate_dml_cost(*this, param, card, op_cost, cost);
 }
 
 int ObLogDelete::inner_est_cost(double child_card, double &op_cost)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(get_plan())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(inner_est_cost(get_plan()->get_optimizer_context(),
-                                    get_index_dml_infos(),
-                                    child_card,
-                                    op_cost))) {
-  }
-  return ret;
+  return estimate_update_delete_cost(child_card, op_cost, ObOptEstCost::cost_delete);
 }
 
 int ObLogDelete::inner_est_cost(const ObOptimizerContext &opt_ctx,
@@ -93,18 +59,7 @@ int ObLogDelete::inner_est_cost(const ObOptimizerContext &opt_ctx,
                                 const double child_card,
                                 double &op_cost)
 {
-  int ret = OB_SUCCESS;
-  ObDelUpCostInfo cost_info(0,0,0);
-  cost_info.affect_rows_ = child_card;
-  cost_info.index_count_ = index_infos.count();
-  IndexDMLInfo* delete_dml_info = nullptr;
-  if (OB_UNLIKELY(cost_info.index_count_ <= 0) ||
-      OB_ISNULL(delete_dml_info = index_infos.at(0))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FALSE_IT(cost_info.constraint_count_ = delete_dml_info->ck_cst_exprs_.count())) {
-  } else if (OB_FAIL(ObOptEstCost::cost_delete(cost_info, op_cost, opt_ctx))) {
-  }
-  return ret;
+  return estimate_update_delete_cost(opt_ctx, index_infos, child_card, op_cost, ObOptEstCost::cost_delete);
 }
 
 int ObLogDelete::get_op_exprs(ObIArray<ObRawExpr*> &all_exprs)
@@ -112,14 +67,6 @@ int ObLogDelete::get_op_exprs(ObIArray<ObRawExpr*> &all_exprs)
   int ret = OB_SUCCESS;
   if (OB_FAIL(ObLogDelUpd::inner_get_op_exprs(all_exprs, true))) {
   } else { /*do nothing*/ }
-  return ret;
-}
-
-int ObLogDelete::is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(is_dml_fixed_expr(expr, get_index_dml_infos(), is_fixed))) {
-  }
   return ret;
 }
 
@@ -161,7 +108,7 @@ int ObLogDelete::get_plan_item_info(PlanText &plan_text,
       ret = BUF_PRINTF("with_barrier");
     }
     if (OB_SUCC(ret) && get_das_dop() > 0) {
-      ret = BUF_PRINTF(", das_dop=%ld", this->get_das_dop());
+      ret = BUF_PRINTF(", das_dop=%" PRId64 "", this->get_das_dop());
     }
     END_BUF_PRINT(plan_item.special_predicates_, 
                   plan_item. special_predicates_len_);
@@ -171,17 +118,5 @@ int ObLogDelete::get_plan_item_info(PlanText &plan_text,
 
 int ObLogDelete::op_is_update_pk_with_dop(bool &is_update)
 {
-  int ret = OB_SUCCESS;
-  is_update = false;
-  if (!index_dml_infos_.empty()) {
-    IndexDMLInfo *index_dml_info = index_dml_infos_.at(0);
-    if (OB_ISNULL(index_dml_info)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (!is_pdml_update_split_) {
-      // is_update = false;
-    } else if (index_dml_info->is_update_primary_key_ && (is_pdml() || get_das_dop() > 1)) {
-      is_update = true;
-    }
-  }
-  return ret;
+  return is_split_update_pk_with_dop(is_update);
 }

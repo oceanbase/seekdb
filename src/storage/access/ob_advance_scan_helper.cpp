@@ -133,7 +133,6 @@ int ObAdvanceScanHelper::filter_index_node(
             KPC(this), K(lbt()));
   if (left_border_reached_) {
   } else {
-    int64_t left_ne_pos = -1;
     int left_cmp_ret = 0;
     const bool cmp_datum_cnt = true;
     const ObDatumRowkey &left_border = complete_range_.start_key_;

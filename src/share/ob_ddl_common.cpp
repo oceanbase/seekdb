@@ -25,7 +25,6 @@
 #include "share/system_variable/ob_system_variable_alias.h"
 #include "lib/worker.h"
 #include "share/ob_ddl_checksum.h"
-#include "share/ob_ddl_sim_point.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_ddl_task_serialize_field.h"
 #include "share/ob_share_util.h"
@@ -774,21 +773,6 @@ int ObDDLUtil::check_need_acquire_lob_snapshot(
   return ret;
 }
 
-int ObDDLUtil::get_table_lob_col_idx(const ObTableSchema &table_schema, ObIArray<uint64_t> &lob_col_idxs)
-{
-  int ret = OB_SUCCESS;
-  lob_col_idxs.reuse();
-  ObArray<ObColDesc> all_column_ids;
-  if (OB_FAIL(table_schema.get_store_column_ids(all_column_ids))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < all_column_ids.count(); ++i) {
-    if (all_column_ids.at(i).col_type_.is_lob_storage() &&
-        OB_FAIL(lob_col_idxs.push_back(i))) {
-    }
-  }
-  return ret;
-}
-
 int ObDDLUtil::get_index_table_batch_partition_names(
     ObMultiVersionSchemaService &schema_service,
     const int64_t &data_table_id,
@@ -1040,7 +1024,6 @@ int ObDDLUtil::get_data_information(
   data_info = ObDDLTaskDataInfo();
   if (OB_UNLIKELY(task_id <= 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(task_id, GET_DATA_FORMAT_VERISON_FAILED))) {
   } else {
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObSqlString query_string;
@@ -1150,19 +1133,6 @@ int ObDDLUtil::check_schema_version_refreshed(ObMultiVersionSchemaService &schem
   return ret;
 }
 
-bool ObDDLUtil::reach_time_interval(const int64_t i, volatile int64_t &last_time)
-{
-  bool bret = false;
-  const int64_t old_time = last_time;
-  const int64_t cur_time = common::ObTimeUtility::fast_current_time();
-  if (OB_UNLIKELY((i + last_time) < cur_time)
-      && old_time == ATOMIC_CAS(&last_time, old_time, cur_time))
-  {
-    bret = true;
-  }
-  return bret;
-}
-
 int ObDDLUtil::get_temp_store_compress_type(const share::schema::ObTableSchema *table_schema,
                                             const int64_t parallel,
                                             ObCompressorType &compr_type)
@@ -1173,7 +1143,7 @@ int ObDDLUtil::get_temp_store_compress_type(const share::schema::ObTableSchema *
   } else {
     ObCompressorType schema_compr_type = table_schema->get_compressor_type();
     if (NONE_COMPRESSOR == schema_compr_type && table_schema->get_row_store_type() != FLAT_ROW_STORE) { // encoding without compress
-      schema_compr_type = ZSTD_1_3_8_COMPRESSOR;
+      schema_compr_type = ZSTD_COMPRESSOR;
     }
     ret = get_temp_store_compress_type(schema_compr_type, parallel, compr_type);
   }
@@ -1192,7 +1162,7 @@ int ObDDLUtil::get_temp_store_compress_type(const ObCompressorType schema_compr_
     if (0 == config_text.case_compare("NONE")) {
       compr_type = NONE_COMPRESSOR;
     } else if (0 == config_text.case_compare("ZSTD")) {
-      compr_type = ZSTD_1_3_8_COMPRESSOR;
+      compr_type = ZSTD_COMPRESSOR;
     } else if (0 == config_text.case_compare("AUTO")) {
       UNUSED(parallel);
       if (schema_compr_type > INVALID_COMPRESSOR && schema_compr_type < MAX_COMPRESSOR) {
@@ -1255,30 +1225,6 @@ bool ObDDLUtil::use_idempotent_mode()
   return true;
 }
 
-int ObDDLUtil::get_global_index_table_ids(const schema::ObTableSchema &table_schema, ObIArray<uint64_t> &global_index_table_ids, ObSchemaGetterGuard &schema_guard)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  global_index_table_ids.reset();
-  if (OB_UNLIKELY(!table_schema.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(table_schema.get_simple_index_infos(simple_index_infos))) {
-  } else {
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); i++) {
-      const ObTableSchema *aux_table_schema = NULL;
-      if (OB_FAIL(schema_guard.get_table_schema( simple_index_infos.at(i).table_id_, aux_table_schema))) {
-      } else if (OB_ISNULL(aux_table_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (aux_table_schema->is_global_index_table()) {
-        if (OB_FAIL(global_index_table_ids.push_back(aux_table_schema->get_table_id()))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 bool ObDDLUtil::is_vector_index_complement(const ObIndexType index_type)
 {
   return is_vec_index_snapshot_data_type(index_type)
@@ -1310,7 +1256,7 @@ int ObDDLTaskStatInfo::init(const char *&ddl_type_str, const uint64_t table_id)
   MEMSET(op_name_, 0, common::MAX_LONG_OPS_NAME_LENGTH);
   MEMSET(target_, 0, common::MAX_LONG_OPS_TARGET_LENGTH);
   if (OB_FAIL(databuff_printf(op_name_, common::MAX_LONG_OPS_NAME_LENGTH, "%s", ddl_type_str))) {
-  } else if (OB_FAIL(databuff_printf(target_, common::MAX_LONG_OPS_TARGET_LENGTH, "%lu", table_id))) {
+  } else if (OB_FAIL(databuff_printf(target_, common::MAX_LONG_OPS_TARGET_LENGTH, "%" PRIu64 "", table_id))) {
   } else {
     start_time_ = ObTimeUtility::current_time();
   }
@@ -1400,7 +1346,6 @@ int ObCheckTabletDataComplementOp::check_tablet_checksum_update_status(
   if (OB_UNLIKELY(OB_INVALID_ID == index_table_id ||
       execution_id < 0 || tablet_count <= 0 || ddl_task_id == OB_INVALID_ID)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, CHECK_TABLET_CHECKSUM_STATUS_FAILED))) {
   } else if (OB_FAIL(tablet_checksum_status_map.create(tablet_count, ObModIds::OB_SSTABLE_CREATE_INDEX))) {
   } else if (OB_FAIL(ObDDLChecksumOperator::get_tablet_checksum_record(execution_id,
       index_table_id,
@@ -1458,11 +1403,6 @@ int ObCheckTabletDataComplementOp::check_finish_report_checksum(
   int ret = OB_SUCCESS;
   bool is_checksums_all_report = false;
   ObArray<ObTabletID> dest_tablet_ids;
-#ifdef ERRSIM
-  if (::oceanbase::common::errsim_config().errsim_ddl_major_delay_time.load() > 0) {
-    return OB_SUCCESS;
-  }
-#endif
   if (OB_UNLIKELY(OB_INVALID_ID == index_table_id ||
       ddl_task_id == OB_INVALID_ID || execution_id < 0)) {
     ret = OB_INVALID_ARGUMENT;
@@ -1503,7 +1443,6 @@ int ObCheckTabletDataComplementOp::check_and_wait_old_complement_task(
 
   if (OB_UNLIKELY(OB_INVALID_ID == table_id)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, CHECK_OLD_COMPLEMENT_TASK_FAILED))) {
   } else {
     if (OB_FAIL(check_task_inner_sql_session_status(
         sql_proxy, trace_id, ddl_task_id, scn, is_old_task_session_exist))) {

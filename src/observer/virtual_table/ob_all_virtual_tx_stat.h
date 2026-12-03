@@ -52,7 +52,6 @@ public:
   void reset() override;
 private:
   int prepare_start_to_read_();
-  bool is_valid_timestamp_(const int64_t timestamp) const;
 private:
   enum
   {

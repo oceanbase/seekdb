@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX RS
 
 #include "rust/config.h"
+#include <inttypes.h>
 #include "rootserver/fork_table/ob_fork_table_helper.h"
 #include "common/mysqlclient/ob_isql_connection.h"
 #include "share/rc/ob_server_runtime.h"
@@ -413,87 +414,7 @@ int ObForkTableHelper::copy_table_autoinc_seq_info_()
 }
 
 // TODO(fankun.fan): copy table statistics
-int ObForkTableHelper::copy_table_statistics_()
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < src_tablet_ids_.count(); ++i) {
-      const ObTabletID &src_tablet_id = src_tablet_ids_.at(i);
-      const ObTabletID &dst_tablet_id = dst_tablet_ids_.at(i);
-      int64_t src_part_id = OB_INVALID_ID;
-      int64_t src_subpart_id = OB_INVALID_ID;
-      int64_t dst_part_id = OB_INVALID_ID;
-      int64_t dst_subpart_id = OB_INVALID_ID;
-
-      if (PARTITION_LEVEL_ZERO == src_table_schema_->get_part_level()) {
-        src_part_id = src_table_schema_->get_object_id();
-        dst_part_id = dst_table_schema_->get_object_id();
-      } else {
-        if (OB_FAIL(src_table_schema_->get_part_id_by_tablet(
-                src_tablet_id, src_part_id, src_subpart_id))) {
-        } else if (OB_FAIL(dst_table_schema_->get_part_id_by_tablet(
-                       dst_tablet_id, dst_part_id, dst_subpart_id))) {
-        }
-      }
-
-      if (OB_SUCC(ret)) {
-        if (OB_INVALID_ID == src_part_id || OB_INVALID_ID == dst_part_id) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(copy_stat_info_(OB_ALL_TABLE_STAT_TNAME,
-                                           src_table_id_, src_part_id,
-                                           dst_table_id_, dst_part_id))) {
-        } else if (OB_FAIL(copy_stat_info_(OB_ALL_COLUMN_STAT_TNAME,
-                                           src_table_id_, src_part_id,
-                                           dst_table_id_, dst_part_id))) {
-        } else if (OB_FAIL(copy_stat_info_(OB_ALL_HISTOGRAM_STAT_TNAME,
-                                           src_table_id_, src_part_id,
-                                           dst_table_id_, dst_part_id))) {
-        }
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      LOG_INFO("fork table: successfully copied all statistics",
-               K(src_table_id_), K(dst_table_id_), K(src_tablet_ids_.count()));
-    }
-  }
-
-  return ret;
-}
-
 // TODO(fankun.fan): copy table statistics
-int ObForkTableHelper::copy_stat_info_(const char *table_name,
-                                       const uint64_t src_table_id,
-                                       const int64_t src_part_id,
-                                       const uint64_t dst_table_id,
-                                       const int64_t dst_part_id)
-{
-  int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
-  const char *table_schema = get_table_schema_(table_name);
-  ObSqlString sql_string;
-
-  if (OB_ISNULL(table_name) || OB_ISNULL(table_schema)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (
-      OB_FAIL(sql_string.assign_fmt(
-          "REPLACE INTO %s (table_id, partition_id, %s) "
-          "SELECT %lu, %ld, %s FROM %s "
-          "WHERE table_id = %lu AND partition_id = %ld",
-          table_name, table_schema, dst_table_id, dst_part_id, table_schema,
-          table_name, src_table_id, src_part_id))) {
-  } else if (OB_FAIL(
-                 trans_.write(sql_string.ptr(), affected_rows))) {
-  } else if (OB_UNLIKELY(affected_rows < 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
-  return ret;
-}
-
 // TODO(fankun.fan): copy table statistics
 const char *ObForkTableHelper::get_table_schema_(const char *table_name)
 {

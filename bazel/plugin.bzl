@@ -23,7 +23,8 @@ def _private_deps_impl(ctx):
             if linker.owner.package.startswith("src/"):
                 fail("plugin-private dependency links core code: " + str(linker.owner))
             for library in linker.libraries:
-                if library.dynamic_library or library.interface_library:
+                # linkstatic selects an archive when a cc_library offers both forms.
+                if (library.dynamic_library or library.interface_library) and not (library.pic_static_library or library.static_library):
                     fail("plugin-private dependencies must be static: " + str(linker.owner))
         infos.append(info)
     return [cc_common.merge_cc_infos(cc_infos = infos)]

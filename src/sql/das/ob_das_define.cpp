@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_DAS
+#include "lib/hash/ob_hashutils.h"
 #include "ob_das_define.h"
 #include "sql/pl/ob_pl.h"
 
@@ -194,29 +195,6 @@ int TabletHashMap::create(int64_t bucket_num)
   return ret;
 }
 
-int TabletHashMap::find_node(const ObTabletID key,
-                             TabletHashNode *head,
-                             TabletHashNode *&node) const
-{
-  int ret = OB_SUCCESS;
-  node = NULL;
-  if (!created()) {
-    ret = OB_NOT_INIT;
-  } else if (NULL == head) {
-    // do nothing
-  } else {
-    TabletHashNode *cur = head;
-    while (NULL != cur && NULL == node) {
-      if (cur->key_ == key) {
-        node = cur;
-      } else {
-        cur = cur->next_;
-      }
-    }
-  }
-  return ret;
-}
-
 int TabletHashMap::set(const ObTabletID key, DASRuntimeTabletAccess *value)
 {
   int ret = OB_SUCCESS;
@@ -226,22 +204,7 @@ int TabletHashMap::set(const ObTabletID key, DASRuntimeTabletAccess *value)
   } else if (OB_FAIL(key.hash(hash_val))) {
   } else {
     TabletHashNode *&bucket = buckets_[hash_val % bucket_num_];
-    TabletHashNode *dst_node = NULL;
-    if (OB_FAIL(find_node(key, bucket, dst_node))) {
-    } else if (NULL != dst_node) {
-      ret = OB_HASH_EXIST;
-    } else {
-      TabletHashNode *new_node = static_cast<TabletHashNode *>(
-              allocator_.alloc(sizeof(TabletHashNode)));
-      if (OB_ISNULL(new_node)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        new_node->key_ = key;
-        new_node->value_ = value;
-        new_node->next_ = bucket;
-        bucket = new_node;
-      }
-    }
+    ret = hash::insert_chained_hash_node(created(), key, value, allocator_, bucket);
   }
   return ret;
 }
@@ -255,13 +218,7 @@ int TabletHashMap::get(const ObTabletID key, DASRuntimeTabletAccess *&value)
   } else if (OB_FAIL(key.hash(hash_val))) {
   } else {
     TabletHashNode *&bucket = buckets_[hash_val % bucket_num_];
-    TabletHashNode *dst_node = NULL;
-    if (OB_FAIL(find_node(key, bucket, dst_node))) {
-    } else if (NULL == dst_node) {
-      ret = OB_HASH_NOT_EXIST;
-    } else {
-      value = dst_node->value_;
-    }
+    ret = hash::get_chained_hash_value(created(), key, bucket, value);
   }
   return ret;
 }

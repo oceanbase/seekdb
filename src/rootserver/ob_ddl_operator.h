@@ -18,6 +18,7 @@
 #define OCEANBASE_ROOTSERVER_OB_DDL_OPERATOR_H_
 
 #include "lib/container/ob_iarray.h"
+#include <inttypes.h>
 #include "lib/list/ob_dlist.h"
 #include "lib/list/ob_dlink_node.h"
 #include "lib/string/ob_string.h"
@@ -33,7 +34,6 @@ namespace obcall
 class ObAccountArg;
 class ObSetPasswdArg;
 class ObAlterIndexParallelArg;
-class ObSchemaReviseArg;
 }
 
 namespace common
@@ -144,14 +144,6 @@ public:
                            const common::ObString *ddl_stmt_str = NULL,
                            const bool need_sync_schema_version = true,
                            const bool is_truncate_table = false);
-  int truncate_table(const ObString *ddl_stmt_str,
-                     const share::schema::ObTableSchema &orig_table_schema,
-                     const share::schema::ObTableSchema &new_table_schema,
-                     common::ObMySQLTransaction &trans);
-  int update_boundary_schema_version(const uint64_t &boundary_schema_version,
-                                     common::ObMySQLTransaction &trans);
-  int inc_table_schema_version(ObMySQLTransaction &trans,
-                               const uint64_t table_id);
   int truncate_table_partitions(const share::schema::ObTableSchema &orig_table_schema,
                                 share::schema::ObTableSchema &inc_table_schema,
                                 share::schema::ObTableSchema &del_table_schema,
@@ -194,13 +186,6 @@ public:
                            const int64_t new_schema_version,
                            share::schema::ObTableSchema &new_table_schema,
                            const common::ObString &column_name);
-  int batch_update_system_table_columns(
-      common::ObMySQLTransaction &trans,
-      const share::schema::ObTableSchema &orig_table_schema,
-      share::schema::ObTableSchema &new_table_schema,
-      const common::ObIArray<uint64_t> &add_column_ids,
-      const common::ObIArray<uint64_t> &alter_column_ids,
-      const common::ObString *ddl_stmt_str = NULL);
   int reinit_autoinc_row(const share::schema::ObTableSchema &table_schema,
                          common::ObMySQLTransaction &trans);
   // for alter table autoinc to check __all_auto_increment
@@ -223,10 +208,6 @@ public:
                                            common::ObMySQLTransaction &trans,
                                            const share::schema::ObForeignKeyInfo *&parent_table_mock_foreign_key_info,
                                            const bool parent_table_in_offline_ddl_white_list);
-  virtual int alter_index_drop_options(const share::schema::ObTableSchema &index_table_schema,
-                                       const common::ObString &table_name,
-                                       share::schema::ObTableSchema &new_index_table_schema,
-                                       common::ObMySQLTransaction &trans);
   virtual int alter_table_rename_index(const uint64_t data_table_id,
                                        const uint64_t database_id,
                                        const obcall::ObRenameIndexArg &rename_index_arg,
@@ -432,7 +413,6 @@ public:
                         common::ObMySQLTransaction &trans);
   virtual int drop_db_table_privs(const uint64_t user_id,
                                   common::ObMySQLTransaction &trans);
-  int get_drop_db_table_privs_count(const int64_t user_id, int64_t &ddl_count);
   virtual int rename_user(const uint64_t user_id,
                           const obcall::ObAccountArg &new_account,
                           const common::ObString *ddl_stmt_str,
@@ -562,16 +542,6 @@ public:
   //----End of functions for managing outlines----
   //
 
-  //----Functions for managing schema revise
-  int revise_constraint_column_info(
-      obcall::ObSchemaReviseArg arg, common::ObMySQLTransaction &trans);
-
-  int revise_not_null_constraint_info(
-      obcall::ObSchemaReviseArg arg,
-      share::schema::ObSchemaGetterGuard &schema_guard,
-      common::ObMySQLTransaction &trans);
-  //----End of functions for managing schema revise
-
   //----Functions for managing package----
   int create_package(const share::schema::ObPackageInfo *old_package_info,
                      share::schema::ObPackageInfo &new_package_info,
@@ -618,10 +588,6 @@ public:
                           common::ObMySQLTransaction &trans);
   int purge_trigger(const share::schema::ObTriggerInfo &trigger_info,
                     common::ObMySQLTransaction &trans);
-  int rebuild_trigger_package(const share::schema::ObTriggerInfo &trigger_info,
-                              const common::ObString &database_name,
-                              const common::ObString &table_name,
-                              common::ObMySQLTransaction &trans);
   //----End of functions for managing trigger----
 
   int update_single_column(common::ObMySQLTransaction &trans,
@@ -661,10 +627,6 @@ public:
                                    share::schema::ObTableSchema &del_table_schema,
                                    common::ObMySQLTransaction &trans,
                                    const bool is_subpart_idx_specified);
-  int get_target_auto_inc_sequence_value(const uint64_t table_id,
-                                         const uint64_t column_id,
-                                         uint64_t &sequence_value,
-                                         common::ObMySQLTransaction &trans);
   int set_target_auto_inc_sync_value(const uint64_t table_id,
                                      const uint64_t column_id,
                                      const uint64_t new_sequence_value,
@@ -787,8 +749,6 @@ private:
       ObIArray<share::ObPackedObjPriv> &new_packed_privs_array,
       ObIArray<bool> &is_all);
 
-  int init_inner_user_privs(share::schema::ObUserInfo &user,
-      common::ObMySQLTransaction &trans);
   int init_runtime_optimizer_stats_info(const share::schema::ObSysVariableSchema &sys_variable,
                                        ObMySQLTransaction &trans);
 
@@ -805,7 +765,7 @@ int ObDDLOperator::construct_new_name_for_recyclebin(const T &schema,
 {
   int ret = common::OB_SUCCESS;
   new_object_name.reset();
-  if (OB_FAIL(new_object_name.append_fmt("__recycle_$_%ld",
+  if (OB_FAIL(new_object_name.append_fmt("__recycle_$_%" PRId64 "",
                                         schema.get_schema_version()))) {
   }
   return ret;

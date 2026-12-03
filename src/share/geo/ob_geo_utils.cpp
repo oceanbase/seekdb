@@ -16,6 +16,9 @@
 
 #define USING_LOG_PREFIX LIB
 
+#include <cmath>
+#include <limits>
+
 #include "ob_geo_utils.h"
 #include "seekdb/geo/geographic_box.hpp"
 #include "share/geo/ob_geo_wkb_visitor.h"
@@ -42,6 +45,7 @@
 #include "share/geo/ob_geo_close_ring_visitor.h"
 #include "share/rc/ob_server_runtime.h"
 #include "common/mysqlclient/ob_mysql_global.h" // DOUBLE_TO_STRING_CONVERSION_BUFFER_SIZE
+#include "share/ob_math_compat.h"
 
 namespace oceanbase
 {
@@ -497,7 +501,6 @@ int ObGeoTypeUtil::construct_geometry(ObIAllocator &allocator,
   } else {
     ObGeoCRS crs = ObGeoCRS::Cartesian;
     ObGeoSrid srid = 0;
-    int tmp_ret = OB_SUCCESS;
     if (has_srid) {
       srid = static_cast<ObGeoSrid>(ObGeoWkbByteOrderUtil::read<uint32_t>(data, bo));
     }
@@ -652,6 +655,11 @@ int ObGeoTypeUtil::check_coordinate_range(const ObSrsItem *srs,
   return ret;
 }
 
+static int mbr_box_to_geometry(uint32_t srid,
+                               ObIAllocator &allocator,
+                               ObCartesianBox &box,
+                               ObGeometry *&geo_bin_out);
+
 int ObGeoTypeUtil::get_buffered_geo(ObArenaAllocator *allocator,
                                     const ObString &wkb_str,
                                     double distance,
@@ -670,14 +678,53 @@ int ObGeoTypeUtil::get_buffered_geo(ObArenaAllocator *allocator,
     if (OB_FAIL(ObGeoTypeUtil::build_geometry(*allocator, wkb_str, geo, srs, log_info, ObGeoBuildFlag::GEO_ALLOW_3D))) {
     } else if (OB_FAIL(gis_context.append_geo_arg(geo))) {
     } else if (OB_FAIL(ObGeoFunc<ObGeoFuncType::Correct>::geo_func::eval(gis_context, correct_result))) {
-    } else if (OB_FAIL(gis_context.append_val_arg(&buf_strat))) {
-    } else if (OB_FAIL(ObGeoFunc<ObGeoFuncType::Buffer>::geo_func::eval(gis_context, res_geo))) {
-    } else if (OB_ISNULL(res_geo)) {
-      ret = OB_ERR_NULL_VALUE;
-    } else if (OB_FAIL(ObGeoTypeUtil::to_wkb(*allocator,
-                                            *res_geo,
-                                            srs,
-                                            res_wkb))) {
+    } else {
+      bool valid = true;
+      if (std::isfinite(distance) && distance >= 0 && !geo->is_empty()) {
+        // IsValid stores its failure reason in the evaluation context. Keep that
+        // value separate from Buffer's strategy argument.
+        ObGeoEvalCtx valid_context(CURRENT_CONTEXT, srs);
+        if (OB_FAIL(valid_context.append_geo_arg(geo))) {
+        } else if (OB_FAIL(ObGeoFunc<ObGeoFuncType::IsValid>::geo_func::eval(valid_context, valid))) {
+        }
+      }
+      if (OB_FAIL(ret)) {
+      } else if (!valid) {
+        // This helper builds Cartesian DWithin index candidates, not the public
+        // ST_Buffer result. Buffering an invalid polygon can silently discard
+        // part of a collection while leaving a nonempty result. Use an expanded
+        // envelope so that the exact distance filter cannot lose candidates.
+        ObCartesianBox box;
+        if (OB_FAIL(ObGeoFuncEnvelope::eval(gis_context, box))) {
+        } else if (box.is_empty()
+                   || !std::isfinite(box.min_corner().get<0>())
+                   || !std::isfinite(box.min_corner().get<1>())
+                   || !std::isfinite(box.max_corner().get<0>())
+                   || !std::isfinite(box.max_corner().get<1>())) {
+          ret = OB_ERR_GIS_INVALID_DATA;
+        } else {
+          const double limit = std::numeric_limits<double>::max();
+          const auto lower = [distance, limit](double value) {
+            return std::nextafter(std::max(-limit, value - distance), -limit);
+          };
+          const auto upper = [distance, limit](double value) {
+            return std::nextafter(std::min(limit, value + distance), limit);
+          };
+          box.set_box(lower(box.min_corner().get<0>()),
+                      lower(box.min_corner().get<1>()),
+                      upper(box.max_corner().get<0>()),
+                      upper(box.max_corner().get<1>()));
+          if (OB_FAIL(mbr_box_to_geometry(geo->get_srid(), *allocator, box, res_geo))) {
+          }
+        }
+      } else if (OB_FAIL(gis_context.append_val_arg(&buf_strat))) {
+      } else if (OB_FAIL(ObGeoFunc<ObGeoFuncType::Buffer>::geo_func::eval(gis_context, res_geo))) {
+      }
+      if (OB_FAIL(ret)) {
+      } else if (OB_ISNULL(res_geo)) {
+        ret = OB_ERR_NULL_VALUE;
+      } else if (OB_FAIL(ObGeoTypeUtil::to_wkb(*allocator, *res_geo, srs, res_wkb))) {
+      }
     }
   }
   return ret;
@@ -848,7 +895,7 @@ int ObGeoTypeUtil::get_wkb_from_swkb(const ObString &swkb, ObString &wkb, uint32
 double ObGeoTypeUtil::round_double(double x, int32_t dec, bool truncate)
 {
   double dret = 0.0;
-  double pow_val = std::pow(10, static_cast<double>(std::abs(dec)));
+  double pow_val = math_compat::pow(10, static_cast<double>(std::abs(dec)));
   double val_mul_tmp = x * pow_val;
   if (dec < 0 && std::isinf(pow_val)) {
     dret = 0.0;
@@ -1441,27 +1488,29 @@ int ObGeoTypeUtil::geo_close_ring(ObGeometry &geo, ObIAllocator &allocator)
 int ObGeoTypeUtil::get_cellid_mbr_from_geom(const ObString &wkb_str,
                                             const ObSrsItem *srs_item,
                                             const ObSrsBoundsItem *srs_bound,
-                                            ObS2Cellids &cellids,
+                                            ObSpatialCellIds &cellids,
                                             ObString &mbr_val)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator(lib::ObLabel("GisIndexRebuild"));
-  ObS2Adapter s2object(&tmp_allocator, srs_item == NULL ? false : srs_item->is_geographical_srs());
-  ObSpatialMBR spa_mbr;
+  ObSpatialCovering covering;
   char *mbr = mbr_val.ptr();
   int64_t mbr_len = 0;
-  if (OB_FAIL(s2object.init(wkb_str, srs_bound))) {
-  } else if (OB_FAIL(s2object.get_cellids(cellids, false))) {
-  } else if (OB_FAIL(s2object.get_mbr(spa_mbr))) {
-  } else if (spa_mbr.is_empty()) {
-    if (cellids.size() == 0) {
+  if (OB_FAIL(build_spatial_covering(wkb_str,
+                                     OB_NOT_NULL(srs_item) && srs_item->is_geographical_srs(),
+                                     srs_bound,
+                                     ObSpatialCoveringKind::INDEX,
+                                     0.0,
+                                     covering))) {
+  } else if (covering.mbr_.is_empty()) {
+    if (covering.cells_.size() == 0) {
     } else {
       ret = OB_ERR_GIS_INVALID_DATA;
     }
   } else if (OB_ISNULL(mbr)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     STORAGE_LOG(WARN, "failed to alloc memory for spatial index row mbr", K(ret), K(mbr));
-  } else if (OB_FAIL(spa_mbr.to_char(mbr, mbr_len))) {
+  } else if (OB_FAIL(covering.mbr_.to_char(mbr, mbr_len))) {
+  } else if (OB_FAIL(cellids.assign(covering.cells_))) {
   } else {
     mbr_val.assign_ptr(mbr, mbr_len);
   }
@@ -1578,35 +1627,6 @@ static int mbr_box_to_geometry(uint32_t srid,
   return ret;
 }
 
-// only support cartisain
-int ObGeoTypeUtil::get_mbr_polygon(ObIAllocator &allocator,
-                                   const ObSrsBoundsItem *bounds,
-                                   const ObGeometry &geo_bin,
-                                   ObGeometry *&geo_bin_out)
-{
-  int ret = OB_SUCCESS;
-  ObCartesianBox box; // mbr box of input geo
-  ObCartesianBox bounds_box; // bounds box of corresponding srs
-  CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr("GISModule", ObCtxIds::DEFAULT_CTX_ID)) {
-    ObGeoEvalCtx gis_context(CURRENT_CONTEXT, NULL);
-    if (OB_FAIL(srs_bounds_to_mbr_box(bounds, bounds_box))) {
-    } else if (OB_FAIL(gis_context.append_geo_arg(&geo_bin))) {
-    } else if (OB_FAIL(ObGeoFuncEnvelope::eval(gis_context, box))) {
-    } else if (box.is_empty()) {
-      ret = OB_ERR_GIS_INVALID_DATA;
-      // how about some box points is nan?
-    } else {
-      ObCartesianBox final; // result box
-      boost::geometry::intersection(box, bounds_box, final);
-      if (final.is_empty()) {
-        ret = OB_EMPTY_RESULT;
-      } else if (OB_FAIL(mbr_box_to_geometry(geo_bin.get_srid(), allocator, final, geo_bin_out))) {
-      } else { /* do nothing */ }
-    }
-  }
-  return ret;
-}
-
 // fix 
 int ObGeoTypeUtil::eval_point_box_intersects(const ObSrsItem *srs_item,
                                              const ObGeometry *geo1,
@@ -1644,111 +1664,6 @@ int ObGeoTypeUtil::eval_point_box_intersects(const ObSrsItem *srs_item,
   return ret;
 }
 
-int ObGeoTypeUtil::geo_type_in_collection(uint64_t etype, uint64_t interpretation, ObGeoType &type)
-{
-  INIT_SUCC(ret);
-  type = ObGeoType::GEOMETRY;
-
-  switch (etype) {
-    case 1: {
-      if (interpretation == 1) {
-        type = ObGeoType::POINT;
-      } else if (interpretation > 1) {
-        type = ObGeoType::MULTIPOINT;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-      break;
-    }
-
-    case 2: {
-      if (interpretation == 1) {
-        type = ObGeoType::LINESTRING;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-      break;
-    }
-
-    case 1003: {
-      if (interpretation == 1 || interpretation == 3) {
-        type = ObGeoType::POLYGON;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-      break;
-    }
-
-    case 2003: {
-      if (interpretation == 1 || interpretation == 3) {
-        type = ObGeoType::POLYGON;
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-      break;
-    }
-
-    default: {
-      ret = OB_NOT_SUPPORTED;
-      break;
-    }
-  }
-
-  return ret;
-}
-
-int ObGeoTypeUtil::get_num_by_gtype(ObGeoType geo_type, uint64_t &num)
-{
-  int ret = OB_SUCCESS;
-  switch (geo_type) {
-    case ObGeoType::POINT :
-      num = 2001;
-      break;
-    case ObGeoType::POINTZ :
-      num = 3001;
-      break;
-    case ObGeoType::LINESTRING :
-      num = 2002;
-      break;
-    case ObGeoType::LINESTRINGZ :
-      num = 3002;
-      break;
-    case ObGeoType::POLYGON :
-      num = 2003;
-      break;
-    case ObGeoType::POLYGONZ :
-      num = 3003;
-      break;
-    case ObGeoType::MULTIPOINT :
-      num = 2005;
-      break;
-    case ObGeoType::MULTIPOINTZ :
-      num = 3005;
-      break;
-    case ObGeoType::MULTILINESTRING :
-      num = 2006;
-      break;
-    case ObGeoType::MULTILINESTRINGZ :
-      num = 3006;
-      break;
-    case ObGeoType::MULTIPOLYGON :
-      num = 2007;
-      break;
-    case ObGeoType::MULTIPOLYGONZ :
-      num = 3007;
-      break;
-    case ObGeoType::GEOMETRYCOLLECTION :
-      num = 2004;
-      break;
-    case ObGeoType::GEOMETRYCOLLECTIONZ :
-      num = 3004;
-      break;
-    default :
-      ret = OB_INVALID_ARGUMENT;
-  }
-  return ret;
-}
-
 int ObGeoTypeUtil::append_point(double x, double y, ObWkbBuffer &wkb_buf)
 {
   int ret = OB_SUCCESS;
@@ -1783,25 +1698,6 @@ int ObGeoTypeUtil::rectangle_to_swkb(double xmin, double ymin, double xmax, doub
 
 
 
-
-int ObGeoTypeUtil::number_to_double(const number::ObNumber &num_val, double &res)
-{
-  int ret = OB_SUCCESS;
-  char buf[MAX_DOUBLE_PRINT_SIZE] = {0};
-  int64_t pos = 0;
-  if (OB_FAIL(num_val.format(buf, sizeof(buf), pos, -1))) {
-  } else {
-    char *endptr = NULL;
-    int err = 0;
-    double val = ObCharset::strntod(buf, pos, &endptr, &err);
-    if (EOVERFLOW == err && (-DBL_MAX == res || DBL_MAX == res)) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    } else {
-      res = val;
-    }
-  }
-  return ret;
-}
 
 bool ObGeoTypeUtil::is_3d_geo_type(ObGeoType geo_type) {
   return geo_type == ObGeoType::POINTZ || geo_type == ObGeoType::LINESTRINGZ ||
@@ -2413,22 +2309,6 @@ bool ObGeoTypeUtil::need_get_srs(const uint32_t srid)
     ret_bool = false;
   }
   return ret_bool;
-}
-
-int ObGeoTypeUtil::print_double(double val, ObStringBuffer &buf)
-{
-  INIT_SUCC(ret);
-
-  if (OB_FAIL(buf.reserve(DOUBLE_TO_STRING_CONVERSION_BUFFER_SIZE + 1))) {
-  } else {
-    char *start = buf.ptr() + buf.length();
-    uint64_t len = ob_gcvt(val, ob_gcvt_arg_type::OB_GCVT_ARG_DOUBLE,
-        DOUBLE_TO_STRING_CONVERSION_BUFFER_SIZE, start, NULL);
-    if (OB_FAIL(buf.set_length(buf.length() + len))) {
-    }
-  }
-
-  return ret;
 }
 
 int ObGeoMVTUtil::snap_to_grid(ObGeometry *geo, const ObGeoGrid &grid, bool use_floor)

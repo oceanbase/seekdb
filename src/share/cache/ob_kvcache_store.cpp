@@ -15,6 +15,7 @@
  */
 
 #include "lib/ob_errno.h"
+#include <inttypes.h>
 #include "share/cache/ob_kvcache_struct.h"
 #define USING_LOG_PREFIX COMMON
 
@@ -84,7 +85,6 @@ ObKVCacheStore::ObKVCacheStore()
       max_cache_size_(0),
       cache_memory_limit_(0),
       block_size_(0),
-      block_payload_size_(0),
       mb_handles_(NULL),
       mb_handles_pool_(),
       active_mb_handles_{NULL},
@@ -132,7 +132,6 @@ int ObKVCacheStore::init(const int64_t max_cache_size,
     } else {
       MEMSET(buf, 0, sizeof(ObKVMemBlockHandle) * max_mb_num_);
       block_size_ = block_size;
-      block_payload_size_ = block_size - sizeof(ObKVStoreMemBlock);
       // prepare memory block handle
       (void)try_supply_mb(SUPPLY_MB_NUM_ONCE);
     }
@@ -180,7 +179,6 @@ void ObKVCacheStore::destroy()
   max_cache_size_ = 0;
   ATOMIC_STORE(&cache_memory_limit_, 0);
   block_size_ = 0;
-  block_payload_size_ = 0;
 
   destroy_wash_structs();
   cur_mb_num_ = 0;
@@ -778,7 +776,7 @@ int ObKVCacheStore::print_memblock_info(ObDLink* head)
           if (OB_FAIL(hazptr_holder.protect(protect_success, handle))) {
           } else if (protect_success) {
             if (OB_FAIL(databuff_printf(buf, BUFLEN, ctx_pos, 
-                "[CACHE-SYNC-WASH] status=%8d | policy=%8d | kv_cnt=%8ld | get_cnt=%8ld | score=%8lf |\n",
+                "[CACHE-SYNC-WASH] status=%8d | policy=%8d | kv_cnt=%8" PRId64 " | get_cnt=%8" PRId64 " | score=%8lf |\n",
                 handle->get_status(),
                 handle->policy_,
                 handle->kv_cnt_,
@@ -792,7 +790,7 @@ int ObKVCacheStore::print_memblock_info(ObDLink* head)
       } // qclock guard
       if (OB_SUCC(ret)) {
         HazardDomain::get_instance().print_info();
-        _OB_LOG(WARN, "[CACHE-SYNC-WASH] len: %8ld sync wash failed, cache memblock info: \n%s", ctx_pos, buf);
+        _OB_LOG(WARN, "[CACHE-SYNC-WASH] len: %8" PRId64 " sync wash failed, cache memblock info: \n%s", ctx_pos, buf);
       }
     }
   }
@@ -887,7 +885,6 @@ int ObKVCacheStore::alloc_mbhandle(
       }
       mb_handle->policy_ = policy;
       mb_handle->mem_block_ = mem_block;
-      mb_handle->last_modified_time_us_ = ObTimeUtility::current_time_us();
       WEAK_BARRIER();
       ATOMIC_STORE_RLX(&mb_handle->status_, ObKVMBHandleStatus::USING);
       release_reserved_size = false;
@@ -1095,7 +1092,6 @@ int ObKVCacheStore::do_wash_mb(ObKVMemBlockHandle *mb_handle, void *&buf, int64_
     mb_size = mb_handle->mem_block_->get_hold_size();
     mb_handle->mem_block_->~ObKVStoreMemBlock();
     mb_handle->mem_block_ = NULL;
-    mb_handle->last_modified_time_us_ = ObTimeUtility::current_time_us();
   }
   return ret;
 }

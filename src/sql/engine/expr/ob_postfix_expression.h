@@ -25,7 +25,7 @@
 #include "common/object/ob_object.h"
 #include "common/row/ob_row.h"
 #include "query/engine/expr/ob_sql_expression.h"
-#include "query/parser/ob_item_type.h"
+#include "query/engine/expr/ob_item_type.h"
 #include "sql/engine/expr/ob_expr_operator.h"
 #include "sql/engine/ob_physical_plan_ctx.h"
 #include "sql/session/ob_system_variable.h"
@@ -86,8 +86,7 @@ public:
   }
   inline T& at(const int64_t idx)
   {
-    OB_ASSERT(idx >= 0 && idx < cap_);
-    return data_[idx];
+    return const_cast<T &>(static_cast<const ObSqlFixedArray &>(*this).at(idx));
   }
   inline const T& at(const int64_t idx) const
   {
@@ -185,12 +184,6 @@ public:
   const common::ObAccuracy &get_accuracy() const { return accuracy_; }
 
   int64_t to_string(char *buf, const int64_t buf_len) const;
-  int serialize(char *buf, const int64_t buf_len, int64_t &pos) const;
-  int deserialize(common::ObIAllocator &alloc,
-                  const char *buf,
-                  const int64_t data_len,
-                  int64_t &pos);
-  int64_t get_serialize_size() const;
   // for testing
   void set_int(int64_t v) { common::ObObj obj; obj.set_int(v); assign(obj); }
   /* for unittest only */

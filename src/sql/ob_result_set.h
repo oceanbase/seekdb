@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_OB_RESULT_SET_H
 #define OCEANBASE_SQL_OB_RESULT_SET_H
 #include "share/ob_define.h"
+#include <inttypes.h>
 #include "lib/container/ob_fast_array.h"
 #include "lib/container/ob_array_serialization.h"
 #include "lib/utility/ob_mod_define.h"
@@ -270,7 +271,6 @@ public:
   void set_ps_protocol() { ps_protocol_ = STD_PS; }
   bool is_simple_ps_protocol() const { return SIMPLE_PS == ps_protocol_; };
   void set_simple_ps_protocol() { ps_protocol_ = SIMPLE_PS; }
-  int get_read_consistency(ObConsistencyLevel &consistency);
   void set_has_global_variable(bool has_global_variable) { has_global_variable_ = has_global_variable;}
   bool has_global_variable() const { return has_global_variable_; }
   void set_user_sql(bool is_user_sql) { is_user_sql_ = is_user_sql; }
@@ -355,7 +355,7 @@ private:
 
   // make final field name
   int make_final_field_name(char *src, int64_t len, common::ObString &field_name);
-  // Remove extra spaces from raw_text in ParseNode
+  // Remove extra spaces from the original expression text
   // Always called in the ObResultSet constructor
   void update_start_time() const
   {
@@ -431,33 +431,6 @@ private:
   common::ObFunction<void(const int, int&)> close_fail_cb_;
 };
 
-
-//inline ObResultSet *ObResultSet::alloc(ObSQLSessionInfo &session, common::ObIAllocator &allocator)
-//{
-//  ObResultSet *rs = op_reclaim_alloc_args(ObResultSet, session, allocator);
-//  if (rs != nullptr) {
-//    rs->inc_ref_count();
-//  }
-//  return rs;
-//}
-//
-//inline void ObResultSet::free(ObResultSet *rs)
-//{
-//  if (rs != nullptr) {
-//    int64_t ref_count = rs->def_ref_count();
-//    if (0 == ref_count) {
-//      op_reclaim_free(rs);
-//    }
-//  }
-//}
-//
-//inline ObResultSet *ObResultSet::assign(ObResultSet *other)
-//{
-//  if (other != nullptr) {
-//    other->inc_ref_count();
-//  }
-//  return other;
-//}
 
 inline ObResultSet::ObResultSet(
     ObSQLSessionInfo &session,
@@ -663,19 +636,19 @@ inline int64_t ObResultSet::to_string(char *buf, const int64_t buf_len) const
   common::databuff_printf(buf, buf_len, pos, "stmt_type=%d ", stmt_type_);
   common::databuff_printf(buf, buf_len, pos, "is_with_rows=%c ",
                           this->is_with_rows() ? 'Y' : 'N');
-  common::databuff_printf(buf, buf_len, pos, "affected_rows=%ld ",
+  common::databuff_printf(buf, buf_len, pos, "affected_rows=%" PRId64 " ",
                           affected_rows_);
-  common::databuff_printf(buf, buf_len, pos, "return_rows=%ld ",
+  common::databuff_printf(buf, buf_len, pos, "return_rows=%" PRId64 " ",
                           return_rows_);
-  common::databuff_printf(buf, buf_len, pos, "warning_count=%ld ",
+  common::databuff_printf(buf, buf_len, pos, "warning_count=%" PRId64 " ",
                           warning_count_);
-  common::databuff_printf(buf, buf_len, pos, "field_count=%ld ",
+  common::databuff_printf(buf, buf_len, pos, "field_count=%" PRId64 " ",
                           field_columns_.count());
   common::databuff_printf(buf, buf_len, pos, "message=%s ", message_);
-  common::databuff_printf(buf, buf_len, pos, "stmt_id=%lu ", statement_id_);
+  common::databuff_printf(buf, buf_len, pos, "stmt_id=%" PRIu64 " ", statement_id_);
   common::databuff_printf(buf, buf_len, pos, "stmt_name=%.*s ",
                           statement_name_.length(), statement_name_.ptr());
-  common::databuff_printf(buf, buf_len, pos, "sql_id=%lu ", sql_id_);
+  common::databuff_printf(buf, buf_len, pos, "sql_id=%" PRIu64 " ", sql_id_);
   return pos;
 }
 

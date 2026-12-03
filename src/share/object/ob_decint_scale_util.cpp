@@ -88,7 +88,7 @@ static int scale_down_decimalint(const T &x, unsigned scale, ObDecimalIntBuilder
   return ret;
 }
 
-static int align_decint_precision_unsafe(const ObDecimalInt *decint, const int32_t int_bytes,
+int align_decint_precision_unsafe(const ObDecimalInt *decint, const int32_t int_bytes,
                                                const int32_t expected_int_bytes,
                                                ObDecimalIntBuilder &res)
 {

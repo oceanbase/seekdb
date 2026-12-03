@@ -17,13 +17,13 @@
 #define USING_LOG_PREFIX STORAGE_COMPACTION
 
 #include "data_plane/report/ob_tablet_report.h"
+#include <inttypes.h>
 #include "storage/ddl/ob_ddl_storage_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ddl/ob_ddl_merge_task.h"
 #include "share/ob_ddl_checksum.h"
 #include "storage/scheduler/ob_dag_warning_history_mgr.h"
 #include "storage/tx_storage/ob_ls_service.h"
-#include "share/ob_ddl_sim_point.h"
 #include "storage/compaction/ob_tablet_scheduler.h"
 #include "storage/ob_storage_schema_util.h"
 #include "storage/compaction/ob_schedule_dag_func.h"
@@ -282,7 +282,7 @@ int ObDDLTableMergeDag::fill_info_param(compaction::ObIBasicInfoParam *&out_para
 int ObDDLTableMergeDag::fill_dag_key(char *buf, const int64_t buf_len) const
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(databuff_printf(buf, buf_len, "ddl table merge task: tablet_id=%ld, rec_scn=%lu",
+  if (OB_FAIL(databuff_printf(buf, buf_len, "ddl table merge task: tablet_id=%" PRId64 ", rec_scn=%" PRIu64 "",
                               ddl_param_.tablet_id_.id(), ddl_param_.rec_scn_.get_val_for_inner_table_field()))) {
   }
   return ret;
@@ -292,9 +292,7 @@ bool ObDDLTableMergeDag::ignore_warning()
 {
   return OB_LS_NOT_EXIST == dag_ret_
     || OB_TABLET_NOT_EXIST == dag_ret_
-    || OB_TASK_EXPIRED == dag_ret_
-    || OB_EAGAIN == dag_ret_
-    || OB_NEED_RETRY == dag_ret_;
+    || ObDDLStorageUtil::ignore_task_warning(dag_ret_);
 }
 
 ObDDLTableMergeTask::ObDDLTableMergeTask()
@@ -448,12 +446,6 @@ int ObDDLTableMergeTask::merge_full_direct_load_ddl_kvs_for_sn(ObLS *ls, ObTable
   } else if (OB_FAIL(tablet.get_ddl_sstables(ddl_table_iter))) {
   } else {
     DEBUG_SYNC(BEFORE_DDL_TABLE_MERGE_TASK);
-#ifdef ERRSIM
-    if (::oceanbase::common::errsim_config().errsim_test_tablet_id.load() > 0 && merge_param_.tablet_id_.id() == ::oceanbase::common::errsim_config().errsim_test_tablet_id.load()) {
-      LOG_INFO("test tablet ddl merge start", K(ret), K(merge_param_));
-      DEBUG_SYNC(BEFORE_LOB_META_TABELT_DDL_MERGE_TASK);
-    }
-#endif
     ObTabletDDLParam ddl_param;
     bool is_data_complete = false;
     const ObSSTable *first_major_sstable = nullptr;
@@ -955,22 +947,6 @@ int compact_sstables(
   return ret;
 }
 
-int ObTabletDDLUtil::get_compact_meta_array(
-    ObTablet &tablet,
-    ObIArray<ObSSTable *> &sstables,
-    const ObTabletDDLParam &ddl_param,
-    const ObITableReadInfo &read_info,
-    const ObStorageSchema *storage_schema,
-    common::ObArenaAllocator &allocator,
-    ObArray<ObDDLBlockMeta> &sorted_metas)
-{
-  int ret = OB_SUCCESS;
-  sorted_metas.reset();
-  if (OB_FAIL(ObDDLMergeTaskUtils::get_sorted_meta_array(tablet, ddl_param, storage_schema, sstables, read_info, allocator, sorted_metas))) {
-  }
-  return ret;
-}
-
 int compact_ro_ddl_sstable(
     ObTablet &tablet,
     ObTableStoreIterator &ddl_sstable_iter,
@@ -1049,13 +1025,6 @@ int ObTabletDDLUtil::compact_ddl_kv(
       }
     }
 
-#ifdef ERRSIM
-    if (OB_SUCC(ret) && ddl_param.table_key_.is_major_sstable()) {
-      ret = OB_E(EventTable::EN_DDL_COMPACT_FAIL) OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-      }
-    }
-#endif
 
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(compact_ro_ddl_sstable(tablet, ddl_sstable_iter, frozen_ddl_kvs, ddl_param, storage_schema, allocator, compacted_sstable_handle))) {
@@ -1103,59 +1072,6 @@ int check_ddl_kv_expired(const SCN &ddl_start_scn, const ObIArray<ObDDLKVHandle>
   return ret;
 }
 
-int ObTabletDDLUtil::get_compact_scn(
-    const SCN &ddl_start_scn,
-    ObTableStoreIterator &ddl_sstable_iter,
-    const ObIArray<ObDDLKVHandle> &frozen_ddl_kvs,
-    SCN &compact_start_scn,
-    SCN &compact_end_scn)
-{
-  int ret = OB_SUCCESS;
-  bool is_data_continue = true;
-  compact_start_scn = SCN::max_scn();
-  compact_end_scn = SCN::min_scn();
-  SCN ddl_sstables_start_scn = SCN::max_scn();
-  SCN ddl_sstables_end_scn = SCN::min_scn();
-  SCN ddl_kvs_start_scn = SCN::max_scn();
-  SCN ddl_kvs_end_scn = SCN::min_scn();
-  ddl_sstable_iter.resume();
-  if (OB_UNLIKELY((0 == ddl_sstable_iter.count() && frozen_ddl_kvs.empty()))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_ddl_sstable_expired(ddl_start_scn, ddl_sstable_iter))) {
-  } else if (ddl_sstable_iter.count() > 0 && OB_FAIL(check_data_continue(ddl_sstable_iter, is_data_continue, ddl_sstables_start_scn, ddl_sstables_end_scn))) {
-  } else if (!is_data_continue) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(check_ddl_kv_expired(ddl_start_scn, frozen_ddl_kvs))) {
-  } else if (frozen_ddl_kvs.count() > 0 && OB_FAIL(check_data_continue(frozen_ddl_kvs, is_data_continue, ddl_kvs_start_scn, ddl_kvs_end_scn))) {
-  } else if (!is_data_continue) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (ddl_sstable_iter.count() > 0 && frozen_ddl_kvs.count() > 0) {
-      // |___________________________________________________|
-      // ddl_sstables_start_scn                              ddl_sstables_end_scn
-      //                                 |____________________________________________________________|
-      //                                 ddl_kvs_start_scn                                            ddl_kvs_end_scn
-      is_data_continue = ddl_kvs_start_scn >= ddl_sstables_start_scn
-        && ddl_kvs_start_scn <= ddl_sstables_end_scn
-        && ddl_kvs_end_scn >= ddl_sstables_end_scn;
-      if (!is_data_continue) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        compact_start_scn = ddl_sstables_start_scn;
-        compact_end_scn = ddl_kvs_end_scn;
-      }
-    } else if (ddl_sstable_iter.count() > 0) {
-      compact_start_scn = ddl_sstables_start_scn;
-      compact_end_scn = ddl_sstables_end_scn;
-    } else if (frozen_ddl_kvs.count() > 0) {
-      compact_start_scn = ddl_kvs_start_scn;
-      compact_end_scn = ddl_kvs_end_scn;
-    }
-    LOG_INFO("get compact scn", K(ret), K(compact_start_scn), K(compact_end_scn), K(ddl_sstable_iter), K(frozen_ddl_kvs));
-  }
-  return ret;
-}
-
 int ObTabletDDLUtil::report_ddl_checksum(
     const ObTabletID &tablet_id,
     const uint64_t table_id,
@@ -1182,7 +1098,6 @@ int ObTabletDDLUtil::report_ddl_checksum(
     ret = OB_TABLE_NOT_EXIST;
     LOG_INFO("table not exit", K(ret), K(table_id));
     ret = OB_TASK_EXPIRED; // for ignore warning
-  } else if (OB_FAIL(DDL_SIM(ddl_task_id, REPORT_DDL_CHECKSUM_FAILED))) {
   } else {
     ObArray<ObColDesc> column_ids;
     ObArray<ObDDLChecksumItem> ddl_checksum_items;
@@ -1202,15 +1117,6 @@ int ObTabletDDLUtil::report_ddl_checksum(
       item.column_id_ = column_ids.at(i).col_id_;
       item.task_id_ = tablet_id.id();
       item.checksum_ = column_checksums[i];
-#ifdef ERRSIM
-      if (OB_SUCC(ret)) {
-        ret = OB_E(EventTable::EN_HIDDEN_CHECKSUM_DDL_TASK) OB_SUCCESS;
-        // set the checksum of the second column inconsistent with the report checksum of data table. (report_ddl_column_checksum())
-        if (OB_FAIL(ret) && 17 == item.column_id_) {
-          item.checksum_ = i + 100;
-        }
-      }
-#endif
       if (item.column_id_ >= OB_MIN_SHADOW_COLUMN_ID ||
           item.column_id_ == OB_HIDDEN_TRANS_VERSION_COLUMN_ID ||
           item.column_id_ == OB_HIDDEN_SQL_SEQUENCE_COLUMN_ID) {
@@ -1218,14 +1124,6 @@ int ObTabletDDLUtil::report_ddl_checksum(
       } else if (OB_FAIL(ddl_checksum_items.push_back(item))) {
       }
     }
-#ifdef ERRSIM
-    if (OB_SUCC(ret)) {
-      ret = OB_E(EventTable::EN_DDL_REPORT_CHECKSUM_FAIL) OB_SUCCESS;
-      if (OB_FAIL(ret)) {
-        LOG_ERROR("errsim report checksum failed", KR(ret));
-      }
-    }
-#endif
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(ObDDLChecksumOperator::update_checksum(data_format_version, ddl_checksum_items, *sql_proxy))) {
     } else {

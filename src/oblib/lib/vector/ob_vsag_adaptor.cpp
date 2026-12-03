@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX LIB
 
 #include "ob_vsag_adaptor.h"
+#include <inttypes.h>
 #include <map>
 #include "vsag/vsag.h"
 #include "vsag/errors.h"
@@ -268,12 +269,6 @@ int HnswIndexHandler::cal_distance_by_id(uint32_t len, uint32_t *dims, float *va
   }
   // TODO(ningxin.ning): support CalcDistanceById in sparse vector
   for (int i = 0; i < count && OB_SUCC(ret); ++i) {
-    // tl::expected<float, Error> result = index_->CalcDistanceById(query, ids[i]);
-    // if (result.has_value()) {
-    //   dist_tmp[i] = result.value();
-    // } else {
-    //   ret = vsag_errcode2ob(result.error().type);
-    // }
     dist_tmp[i] = 0.1;
   }
   dist = dist_tmp;
@@ -783,7 +778,7 @@ int construct_vsag_sindi_search_param(float query_prune_ratio, uint64_t n_candid
   } else if (OB_FAIL(databuff_printf(result_param_str, 
                         buf_len, 
                         pos, 
-                        ",\"n_candidate\":%lu}}", n_candidate))) {
+                        ",\"n_candidate\":%" PRIu64 "}}", n_candidate))) {
   }
   if (OB_SUCC(ret)) {
     LOG_TRACE("search param", KCSTRING(result_param_str), K(lbt()));

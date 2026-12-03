@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_OPT
 #include "sql/optimizer/ob_log_sort.h"
+#include <inttypes.h>
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/engine/px/p2p_datahub/ob_p2p_dh_mgr.h"
 #include "sql/optimizer/ob_log_table_scan.h"
@@ -156,7 +157,7 @@ int ObLogSort::get_plan_item_info(PlanText &plan_text,
   }
   ObRawExpr *limit = topk_limit_expr_;
   if (OB_SUCC(ret) && NULL != limit) {
-    if (OB_FAIL(BUF_PRINTF(", minimum_row_count:%ld top_precision:%ld ",
+    if (OB_FAIL(BUF_PRINTF(", minimum_row_count:%" PRId64 " top_precision:%" PRId64 " ",
                             minimum_row_count_, topk_precision_))) {
     } else {
       ObRawExpr *offset = topk_offset_expr_;
@@ -169,7 +170,7 @@ int ObLogSort::get_plan_item_info(PlanText &plan_text,
 
   if (OB_SUCC(ret) && prefix_pos_> 0) {
     BUF_PRINTF(", prefix_pos(");
-    if (OB_FAIL(BUF_PRINTF("%ld)", prefix_pos_))) {
+    if (OB_FAIL(BUF_PRINTF("%" PRId64 ")", prefix_pos_))) {
     }
   }
   if (OB_SUCC(ret) && is_local_merge_sort_) {
@@ -251,7 +252,7 @@ int ObLogSort::est_width()
     set_width(width);
     if (OB_FAIL(est_sort_key_width())) {
     }
-  } else if (OB_FAIL(get_sort_output_exprs(output_exprs))) {
+  } else if (OB_FAIL(get_width_estimate_output_exprs(output_exprs))) {
   } else if (OB_FAIL(ObOptEstCost::estimate_width_for_exprs(get_plan()->get_basic_table_metas(),
                                                             get_plan()->get_selectivity_ctx(),
                                                             output_exprs,
@@ -288,22 +289,6 @@ int ObLogSort::est_sort_key_width()
     }
     sort_key_width_ = width;
   }
-  return ret;
-}
-
-int ObLogSort::get_sort_output_exprs(ObIArray<ObRawExpr *> &output_exprs)
-{
-  int ret = OB_SUCCESS;
-  ObLogPlan *plan = NULL;
-  ObSEArray<ObRawExpr*, 16> candi_exprs;
-  ObSEArray<ObRawExpr*, 16> extracted_col_aggr_winfunc_exprs;
-  if (OB_ISNULL(plan = get_plan())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(append_array_no_dup(candi_exprs, plan->get_select_item_exprs_for_width_est()))) {
-  } else if (OB_FAIL(ObRawExprUtils::extract_col_aggr_winfunc_exprs(candi_exprs,
-                                                                    extracted_col_aggr_winfunc_exprs))) {
-  } else if (OB_FAIL(append_array_no_dup(output_exprs, extracted_col_aggr_winfunc_exprs))) {
-  } else {/*do nothing*/}
   return ret;
 }
 
@@ -585,12 +570,6 @@ int ObLogSort::try_allocate_pushdown_topn_runtime_filter()
             expr_factory.create_raw_expr(T_OP_PUSHDOWN_TOPN_FILTER, pushdown_topn_filter_expr))) {
     } else {
       // TODO: TopN Filter is not support white filter now.
-      // bool only_white_filter =
-      //     T_REF_COLUMN == candidate_sk_exprs.at(0)->get_expr_type() && effective_sk_cnt > 1;
-      // if (only_white_filter) {
-      //    OPT_TRACE("[TopN Filter] multi sort keys, and the first column can be pushdown as white");
-      //   effective_sk_cnt = 1;
-      // }
       if (OB_FAIL(pushdown_topn_filter_expr->init_param_exprs(effective_sk_cnt))) {
       }
       for (int64_t i = 0; i < effective_sk_cnt && OB_SUCC(ret); ++i) {

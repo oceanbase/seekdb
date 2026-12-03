@@ -121,11 +121,8 @@ int ObSSTableMetaCache::init(
 
 void ObSSTableMetaCache::set_upper_trans_version(const int64_t upper_trans_version)
 {
-  if (INT64_MAX == max_merged_trans_version_) {
-    upper_trans_version_ = upper_trans_version;
-  } else {
-    upper_trans_version_ = std::max(upper_trans_version, max_merged_trans_version_);
-  }
+  upper_trans_version_ = ObSSTableBasicMeta::calculate_upper_trans_version(
+      upper_trans_version, max_merged_trans_version_);
 }
 
 OB_DEF_SERIALIZE_SIMPLE(ObSSTableMetaCache)
@@ -727,30 +724,6 @@ int ObSSTable::set_upper_trans_version(
   return ret;
 }
 
-int ObSSTable::backfill_commit_version(
-    common::ObArenaAllocator &allocator,
-    const int64_t commit_version,
-    const share::SCN &filled_tx_scn)
-{
-  int ret = OB_SUCCESS;
-  const int64_t old_upper_trans_version = meta_cache_.upper_trans_version_;
-  const SCN &old_filled_tx_scn = meta_cache_.filled_tx_scn_;
-
-  if (!is_loaded() && OB_FAIL(bypass_load_meta(allocator))) {
-    LOG_ERROR("failed to load sstable meta", K(ret), K(key_));
-  }
-  if (OB_SUCC(ret) && is_loaded()) {
-    (void) meta_->basic_meta_.set_upper_trans_version(commit_version);
-    (void) meta_cache_.set_upper_trans_version(commit_version);
-
-    (void) meta_->basic_meta_.set_filled_tx_scn(filled_tx_scn);
-  }
-
-  LOG_INFO("finish backfill commit version", K(ret), K(key_), K_(meta),
-            K(old_upper_trans_version), K(old_filled_tx_scn), K(commit_version), K_(meta_cache));
-  return ret;
-}
-
 int ObSSTable::set_addr(const ObMetaDiskAddr &addr)
 {
   int ret = OB_SUCCESS;
@@ -1119,11 +1092,6 @@ int64_t ObSSTable::get_ref() const
   return cnt;
 }
 
-bool ObSSTable::ignore_ret(const int ret)
-{
-  return OB_ALLOCATE_MEMORY_FAILED == ret || OB_TIMEOUT == ret || OB_DISK_HUNG == ret;
-}
-
 void ObSSTable::dec_macro_ref() const
 {
   int ret = OB_SUCCESS;
@@ -1138,7 +1106,7 @@ void ObSSTable::dec_macro_ref() const
   do {
     safe_allocator.reuse();
     ret = get_meta(meta_handle, &safe_allocator);
-  } while (ignore_ret(ret));
+  } while (is_retryable_macro_ref_error(ret));
   if (OB_FAIL(ret)) {
   } else if (OB_UNLIKELY(!meta_handle.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
@@ -1147,7 +1115,7 @@ void ObSSTable::dec_macro_ref() const
     do {
       iterator.reset();
       ret = meta_handle.get_sstable_meta().get_macro_info().get_data_block_iter(iterator);
-    } while (ignore_ret(ret));
+    } while (is_retryable_macro_ref_error(ret));
     if (OB_FAIL(ret)) {
     } else {
       while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
@@ -1161,7 +1129,7 @@ void ObSSTable::dec_macro_ref() const
     do {
       iterator.reset();
       ret = meta_handle.get_sstable_meta().get_macro_info().get_other_block_iter(iterator);
-    } while (ignore_ret(ret));
+    } while (is_retryable_macro_ref_error(ret));
     if (OB_FAIL(ret)) {
     } else {
       while (OB_SUCC(iterator.get_next_macro_id(macro_id))) {
@@ -1454,13 +1422,7 @@ int ObSSTable::persist_linked_block_if_need(
     ObObjectsWriteCtx &linked_block_write_ctx)
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  const int64_t block_cnt_config_value = ::oceanbase::common::errsim_config().errsim_storage_meta_macro_ids_threshold.load();
-  const int64_t block_cnt_threshold = 0 == block_cnt_config_value ? ObSSTableMacroInfo::BLOCK_CNT_THRESHOLD
-                                             : min(ObSSTableMacroInfo::BLOCK_CNT_THRESHOLD, block_cnt_config_value);
-#else
   const int64_t block_cnt_threshold = ObSSTableMacroInfo::BLOCK_CNT_THRESHOLD;
-#endif
   if (OB_FAIL(!is_loaded())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (!meta_->macro_info_.entry_id_.is_empty_list_entry()) {
@@ -1624,28 +1586,6 @@ int ObSSTable::inner_deep_copy_and_inc_macro_ref(
   }
 
 return ret;
-}
-
-int ObSSTable::modify_snapshot_and_seq(
-    const int64_t new_major_snapshot,
-    const int64_t new_root_macro_seq)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_tmp_sstable_)) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (OB_ISNULL(meta_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(get_snapshot_version() >= new_major_snapshot
-      || meta_->get_basic_meta().root_macro_seq_ >= new_root_macro_seq)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    LOG_INFO("success to modify snapshot and seq", KR(ret),
-      "snapshot_of_sstable", get_snapshot_version(), K(new_major_snapshot),
-      "root_macro_seq_on_sstable", meta_->get_basic_meta().root_macro_seq_, K(new_root_macro_seq), K(get_key()));
-    get_version_range().snapshot_version_ = new_major_snapshot;
-    meta_->get_basic_meta().root_macro_seq_ = new_root_macro_seq;
-  }
-  return ret;
 }
 
 } // namespace blocksstable

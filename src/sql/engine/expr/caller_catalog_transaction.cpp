@@ -15,7 +15,7 @@
 #include "sql/engine/ob_exec_context.h"
 #include "sql/engine/ob_physical_plan.h"
 #include "sql/engine/ob_physical_plan_ctx.h"
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 #include "sql/ob_sql_context.h"
 #include "sql/ob_sql_trans_control.h"
 #include "sql/session/ob_inner_sql_connection.h"
@@ -212,21 +212,21 @@ int CallerCatalogTransaction::validate_statement(ObSQLSessionInfo &session, cons
   const size_t length = strnlen(text, limit + 1);
   if (!length || length > limit) return OB_SIZE_OVERFLOW;
   ObArenaAllocator arena;
-  ObParser parser(arena, session.get_sql_mode(), session.get_charsets4parser());
+  ObParser parser(arena, session.get_sql_mode());
   ObSEArray<ObString, 1> statements;
   ObMPParseStat split;
-  int ret = parser.split_multiple_stmt(ObString(static_cast<int32_t>(length), text), statements, split, false, true);
+  int ret = parser.split_multiple_stmt(ObString(static_cast<int32_t>(length), text), statements, split);
   if (ret != OB_SUCCESS) return ret;
   if (split.parse_fail_) return split.fail_ret_ == OB_SUCCESS ? OB_ERR_PARSE_SQL : split.fail_ret_;
   if (statements.count() != 1) return OB_NOT_SUPPORTED;
-  ParseResult parsed{};
+  ParsedSql parsed;
   ret = parser.parse(statements.at(0), parsed);
   if (ret != OB_SUCCESS) return ret;
-  const auto *tree = parsed.result_tree_;
-  if (!tree || tree->num_child_ != 1 || !tree->children_ || !tree->children_[0]) return OB_NOT_SUPPORTED;
-  const auto type = tree->children_[0]->type_;
-  if (!write) return type == T_SELECT ? OB_SUCCESS : OB_NOT_SUPPORTED;
-  return type == T_INSERT || type == T_UPDATE || type == T_DELETE ? OB_SUCCESS : OB_NOT_SUPPORTED;
+  if (!parsed.statement()) return OB_NOT_SUPPORTED;
+  const auto kind = parsed.statement()->kind();
+  if (!write) return kind == peg::NodeKind::Select ? OB_SUCCESS : OB_NOT_SUPPORTED;
+  return kind == peg::NodeKind::Insert || kind == peg::NodeKind::Update || kind == peg::NodeKind::Delete
+      ? OB_SUCCESS : OB_NOT_SUPPORTED;
 }
 int CallerCatalogTransaction::open(ObExecContext &context)
 { return open_impl(context, transaction::ObTxSEQ::INVL()); }

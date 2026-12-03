@@ -182,9 +182,6 @@ int ObTabletEmptyShellHandler::update_tablets_to_empty_shell(ObLS *ls, const com
     const ObTabletID &tablet_id = tablet_ids.at(i);
     if (OB_FAIL(ls->get_tablet_svr()->update_tablet_to_empty_shell(tablet_id))) {
     } else {
-    #ifdef ERRSIM
-      SERVER_EVENT_ADD("gc", "turn_into_empty_shell",  "tablet_id", tablet_id);
-    #endif
     }
   }
 

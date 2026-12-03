@@ -18,6 +18,7 @@
 #define OCEANBASE_SHARE_OB_DML_SQL_SPLICER_H_
 
 #include "lib/string/ob_sql_string.h"
+#include <inttypes.h>
 #include "lib/container/ob_se_array.h"
 #include "share/ob_core_table_proxy.h"
 namespace oceanbase
@@ -104,7 +105,6 @@ public:
   int add_time_column(const char *col_name, const int64_t now, bool is_pk = false);
   int add_raw_time_column(const char *col_name, const int64_t now);
   int add_long_double_column(const char *col_name, const double value);
-  int add_function_call(const char *col_name, const char *func_call);
   // mark end of one row
   int finish_row();
 
@@ -119,8 +119,6 @@ public:
   int splice_column_names(common::ObSqlString &sql) const;
   // "v1, v2, v3, v4"
   int splice_values(common::ObSqlString &sql) const;
- // "pk1=v1, pk2=v2, c3=v3, c4=v4"
-  int splice_assignments(common::ObSqlString &sql) const;
   // "pk1=v1 AND pk2=v2 AND c3=v3 AND c4=v4"
   int splice_predicates(common::ObSqlString &sql) const;
   // "SELECT 1 FROM %table_name WHERE pk1 = value1 AND pk2 = value2 ..."
@@ -131,16 +129,12 @@ public:
 
   // functions to splice batch sql statement
   int splice_batch_insert_sql(const char *table_name, common::ObSqlString &sql) const;
-  int splice_batch_insert_ignore_sql(const char *table_name, common::ObSqlString &sql) const;
   int splice_batch_insert_update_sql(
       const char *table_name,
       common::ObSqlString &sql) const;
   int splice_batch_insert_in_array(const char *table_name,
       common::ObIArray<common::ObSqlString> &sqls, const char *insert_header) const;
-  int splice_batch_replace_sql(const char *table_name, common::ObSqlString &sql) const;
   int splice_batch_delete_sql(const char *table_name, common::ObSqlString &sql) const;
-  // "(c1, c2, c3) IN ((v11, v12, v13), (v21, v22, v23))"
-  int splice_batch_predicates_sql(common::ObSqlString &sql) const;
   int64_t get_row_count() const { return rows_end_pos_.count(); }
   // only used for batch_insert
   // header and value can be multiple columns
@@ -280,8 +274,6 @@ public:
    int exec_delete(const char *table_name, const ObDMLSqlSplicer &splicer,
                   int64_t &affected_rows);
 private:
-  int check_row_exist(const char *table_name, const ObDMLSqlSplicer &splicer,
-                      bool &exist);
   common::ObISQLClient &sql_client_;
 };
 
@@ -311,7 +303,7 @@ template <typename T>
 int ObDMLSqlSplicer::append_value(const T &obj, bool &is_null, common::TrueType)
 {
   is_null = false;
-  return values_.append_fmt("%ld", static_cast<int64_t>(obj));
+  return values_.append_fmt("%" PRId64 "", static_cast<int64_t>(obj));
 }
 
 template <typename T>

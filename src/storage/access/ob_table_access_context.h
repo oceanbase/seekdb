@@ -309,7 +309,6 @@ private:
   int build_lob_locator_helper(const ObStoreCtx &ctx,
                                const ObVersionRange &trans_version_range); // local scan
   // init need_fill_scale_ and search column which need fill scale
-  int init_column_scale_info(ObTableScanParam &scan_param);
 public:
   OB_INLINE common::ObIAllocator *get_long_life_allocator()
   {
@@ -362,7 +361,6 @@ public:
   ObBlockRowStore *block_row_store_;
   ObRowSampleFilter *sample_filter_;
   compaction::ObCachedTransStateMgr *trans_state_mgr_;
-  ScanResumePoint *scan_resume_point_; // for scan pause
   ObTruncatePartitionFilter *truncate_part_filter_;
   ObMdsReadInfoCollector *mds_collector_; // used for collect mds info when query mds sstable
   uint64_t *row_scan_cnt_;

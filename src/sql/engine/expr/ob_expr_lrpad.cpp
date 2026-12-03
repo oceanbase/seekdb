@@ -517,7 +517,7 @@ ObExprLpad::~ObExprLpad()
 {
 }
 
-int ObExprLpad::calc_result_type3(ObExprResType &type,
+int ObExprBaseLRpad::calc_result_type3(ObExprResType &type,
                                   ObExprResType &text,
                                   ObExprResType &len,
                                   ObExprResType &pad_text,
@@ -558,15 +558,6 @@ ObExprRpad::ObExprRpad(ObIAllocator &alloc,
 
 ObExprRpad::~ObExprRpad()
 {
-}
-
-int ObExprRpad::calc_result_type3(ObExprResType &type,
-                                  ObExprResType &text,
-                                  ObExprResType &len,
-                                  ObExprResType &pad_text,
-                                  ObExprTypeCtx &type_ctx) const
-{
-  return ObExprBaseLRpad::calc_type(type, text, len, &pad_text, type_ctx);
 }
 
 int ObExprRpad::cg_expr(ObExprCGCtx &expr_cg_ctx, const ObRawExpr &raw_expr,

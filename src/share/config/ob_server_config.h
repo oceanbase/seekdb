@@ -50,31 +50,12 @@ const char* const DATA_DISK_USAGE_LIMIT_PERCENTAGE = "data_disk_usage_limit_perc
 const char* const COMPATIBLE = "compatible";
 const char* const ENABLE_COMPATIBLE_MONOTONIC = "_enable_compatible_monotonic";
 const char* const WEAK_READ_VERSION_REFRESH_INTERVAL = "weak_read_version_refresh_interval";
-const char* const LOG_DISK_UTILIZATION_LIMIT_THRESHOLD = "log_disk_utilization_limit_threshold";
-const char* const LOG_DISK_THROTTLING_PERCENTAGE = "log_disk_throttling_percentage";
 const char* const DEFAULT_TABLE_ORGANIZATION = "default_table_organization";
 
 class ObServerMemoryConfig;
 double get_server_default_min_cpu();
 double get_server_default_max_cpu();
 
-#ifdef ERRSIM
-struct ErrsimConfig
-{
-  std::atomic<int64_t> errsim_ddl_major_delay_time{0};
-  std::atomic<int64_t> errsim_storage_meta_macro_ids_threshold{0};
-  std::atomic<int64_t> errsim_max_ddl_block_count{0};
-  std::atomic<int64_t> errsim_test_tablet_id{0};
-  std::atomic<int64_t> errsim_migration_tablet_id{0};
-  std::atomic<int64_t> macro_block_builder_errsim_flag{0};
-};
-
-inline ErrsimConfig &errsim_config()
-{
-  static ErrsimConfig config;
-  return config;
-}
-#endif
 
 class ObServerMemoryConfig
 {

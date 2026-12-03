@@ -363,10 +363,6 @@ public:
   //get the num of tree pages that need to be evicted
   int get_need_evict_page_num(int64_t &total_need_evict_page_num,
                               int64_t &total_need_evict_rightmost_page_num) const;
-  //NOTE: the following function is called externally.
-  //      It needs to be called internally without holding lock_ (avoid deadlock).
-  //NOTE: need control print frequency.
-  void print_meta_tree_total_info();
   //for virtual table to show
   int copy_info(ObSNTmpFileInfo &tmp_file_info);
 

@@ -18,12 +18,13 @@
 #define OCEANBASE_EXPR_OB_EXPR_H_
 
 #include "lib/container/ob_2d_array.h"
+#include <inttypes.h>
 #include "lib/allocator/ob_allocator.h"
 #include "lib/oblog/ob_log.h"
 #include "common/datum/ob_datum.h"
 #include "share/datum/ob_datum_funcs.h"
 #include "query/engine/ob_serializable_function.h"
-#include "query/parser/ob_item_type.h"
+#include "query/engine/expr/ob_item_type.h"
 #include "lib/utility/ob_common_utility.h"
 #include "share/vector/ob_eval_bound.h"
 
@@ -82,6 +83,14 @@ public:
               const common::ObPrecision prec)
     : type_(type), cs_type_(cs_type), scale_(scale), precision_(prec)
   {
+  }
+
+  void assign_from_obj(const common::ObObjMeta &meta, const common::ObAccuracy &accuracy)
+  {
+    type_ = meta.get_type();
+    cs_type_ = meta.get_collation_type();
+    scale_ = accuracy.get_scale();
+    precision_ = accuracy.get_precision();
   }
 
   void reset() { new (this) ObDatumMeta(); }
@@ -150,6 +159,9 @@ struct ObEvalInfo
 			uint16_t notnull_:1;
 			// pointer is point to reserved buffer in frame.
 			uint16_t point_to_frame_:1;
+      // The cached datum came from an out-of-range integer conversion and the
+      // diagnostic must be replayed for every row that reuses the datum.
+      uint16_t integer_range_warning_:1;
 		};
 		uint16_t flag_;
 	};
@@ -510,6 +522,19 @@ public:
   //    keep param2 unchanged.
   template <typename ...TS>
   OB_INLINE int eval_param_value(ObEvalCtx &ctx, TS &...args) const;
+
+  OB_INLINE int eval_params_and_copy_first(ObEvalCtx &ctx, common::ObDatum &result) const;
+  static OB_INLINE int set_null_result(common::ObDatum &result)
+  {
+    result.set_null();
+    return common::OB_SUCCESS;
+  }
+  static int eval_null(const ObExpr &, ObEvalCtx &, common::ObDatum &result)
+  {
+    return set_null_result(result);
+  }
+
+  OB_INLINE int set_null_result_for_one_arg(common::ObDatum &result) const;
 
   // batch version for eval_param_value
   template <typename ...TS>
@@ -1022,6 +1047,24 @@ _Pragma("GCC diagnostic pop")
   return ret;
 }
 
+OB_INLINE int ObExpr::eval_params_and_copy_first(ObEvalCtx &ctx, common::ObDatum &result) const
+{
+  common::ObDatum *arg = nullptr;
+  int ret = eval_param_value(ctx, arg);
+  if (OB_SUCC(ret)) {
+    result.set_datum(*arg);
+  }
+  return ret;
+}
+
+OB_INLINE int ObExpr::set_null_result_for_one_arg(common::ObDatum &result) const
+{
+  if (arg_cnt_ != 1) {
+    return common::OB_ERR_UNEXPECTED;
+  }
+  return set_null_result(result);
+}
+
 template <typename ...TS>
 OB_INLINE int ObExpr::eval_batch_param_value(ObEvalCtx &ctx, const ObBitVector &skip,
                                        const int64_t size, TS &...args) const
@@ -1148,7 +1191,7 @@ OB_INLINE int64_t VectorizedRowsWrapper::to_string(char *buf, const int64_t buf_
   int ret = OB_SUCCESS;
   int64_t pos = 0;
   if (nullptr != buf && buf_len > 0) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "vectorized_rows(%ld)=", index_))) {
+    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "vectorized_rows(%" PRId64 ")=", index_))) {
     } else {
       int64_t str_len = vec_.to_string(buf + pos, buf_len - pos - 1);
       pos += str_len;
@@ -1222,7 +1265,7 @@ OB_INLINE int64_t VectorizedRowByColumnWrapper::to_string(char *buf, const int64
   int ret = OB_SUCCESS;
   int64_t pos = 0;
   if (nullptr != buf && buf_len > 0) {
-    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "vectorized_expr(%ld)=", index_))) {
+    if (OB_FAIL(databuff_printf(buf, buf_len, pos, "vectorized_expr(%" PRId64 ")=", index_))) {
     } else if (NULL != expr_) {
       int64_t batch_size = bound_.batch_size();
       ObEvalCtx::BatchInfoScopeGuard _batch_info_guard(ctx_);

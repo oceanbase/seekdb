@@ -173,51 +173,10 @@ int ObPxBloomFilter::put(uint64_t hash)
     uint64_t block_begin = (hash & block_mask_) << LOG_HASH_COUNT;
     uint32_t hash_high = ((uint32_t)(hash >> 32) & BLOCK_FILTER_HASH_MASK);
     uint8_t *block_hash_vals = (uint8_t *)&hash_high;
-    (void)set(block_begin, 1L << block_hash_vals[0]);
-    (void)set(block_begin + 1, 1L << block_hash_vals[1]);
-    (void)set(block_begin + 2, 1L << block_hash_vals[2]);
-    (void)set(block_begin + 3, 1L << block_hash_vals[3]);
-  }
-  return ret;
-}
-
-int ObPxBloomFilter::put_batch(uint64_t *batch_hash_values, const EvalBound &bound,
-                               const ObBitVector &skip, bool &is_empty)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (bound.get_all_rows_active()) {
-    uint32_t hash_high = 0;
-    uint8_t *block_hash_vals = (uint8_t *)&hash_high;
-    for (int64_t i = bound.start(); i < bound.end(); ++i) {
-      uint64_t block_begin = (batch_hash_values[i] & block_mask_) << LOG_HASH_COUNT;
-      hash_high = ((uint32_t)(batch_hash_values[i] >> 32) & BLOCK_FILTER_HASH_MASK);
-      (void)set(block_begin, 1L << block_hash_vals[0]);
-      (void)set(block_begin + 1, 1L << block_hash_vals[1]);
-      (void)set(block_begin + 2, 1L << block_hash_vals[2]);
-      (void)set(block_begin + 3, 1L << block_hash_vals[3]);
-    }
-    if (is_empty && bound.end() - bound.start() > 0) {
-      is_empty = false;
-    }
-  } else {
-    uint32_t hash_high = 0;
-    uint8_t *block_hash_vals = (uint8_t *)&hash_high;
-    for (int64_t i = bound.start(); i < bound.end(); ++i) {
-      if (skip.at(i)) {
-      } else {
-        uint64_t block_begin = (batch_hash_values[i] & block_mask_) << LOG_HASH_COUNT;
-        hash_high = ((uint32_t)(batch_hash_values[i] >> 32) & BLOCK_FILTER_HASH_MASK);
-        (void)set(block_begin, 1L << block_hash_vals[0]);
-        (void)set(block_begin + 1, 1L << block_hash_vals[1]);
-        (void)set(block_begin + 2, 1L << block_hash_vals[2]);
-        (void)set(block_begin + 3, 1L << block_hash_vals[3]);
-        if (is_empty) {
-          is_empty = false;
-        }
-      }
-    }
+    (void)set(block_begin, 1ULL << block_hash_vals[0]);
+    (void)set(block_begin + 1, 1ULL << block_hash_vals[1]);
+    (void)set(block_begin + 2, 1ULL << block_hash_vals[2]);
+    (void)set(block_begin + 3, 1ULL << block_hash_vals[3]);
   }
   return ret;
 }
@@ -229,13 +188,13 @@ int ObPxBloomFilter::might_contain_nonsimd(uint64_t hash, bool &is_match)
   uint64_t block_begin = (hash & block_mask_) << LOG_HASH_COUNT;
   uint32_t hash_high = ((uint32_t)(hash >> 32) & BLOCK_FILTER_HASH_MASK);
   uint8_t *block_hash_vals = (uint8_t *)&hash_high;
-  if (!get(block_begin, 1L << block_hash_vals[0])) {
+  if (!get(block_begin, 1ULL << block_hash_vals[0])) {
     is_match = false;
-  } else if (!get(block_begin + 1, 1L << block_hash_vals[1])) {
+  } else if (!get(block_begin + 1, 1ULL << block_hash_vals[1])) {
     is_match = false;
-  } else if (!get(block_begin + 2, 1L << block_hash_vals[2])) {
+  } else if (!get(block_begin + 2, 1ULL << block_hash_vals[2])) {
     is_match = false;
-  } else if (!get(block_begin + 3, 1L << block_hash_vals[3])) {
+  } else if (!get(block_begin + 3, 1ULL << block_hash_vals[3])) {
     is_match = false;
   }
   return ret;
@@ -280,80 +239,6 @@ void ObPxBloomFilter::reset()
   allocator_.reset();
 }
 
-OB_DEF_SERIALIZE(ObPxBloomFilter)
-{
-  int ret = OB_SUCCESS;
-  LST_DO_CODE(OB_UNIS_ENCODE,
-              data_length_,
-              bits_count_,
-              fpp_,
-              hash_func_count_,
-              is_inited_,
-              bits_array_length_,
-              true_count_);
-  for (int i = 0; OB_SUCC(ret) && i < bits_array_length_; ++i) {
-    if (OB_FAIL(serialization::encode(buf, buf_len, pos, bits_array_[i]))) {
-    }
-  }
-  OB_UNIS_ENCODE(max_bit_count_);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObPxBloomFilter)
-{
-  int ret = OB_SUCCESS;
-  LST_DO_CODE(OB_UNIS_DECODE,
-              data_length_,
-              bits_count_,
-              fpp_,
-              hash_func_count_,
-              is_inited_,
-              bits_array_length_,
-              true_count_);
-  int64_t real_len = bits_array_length_;
-  void *bits_array_buf = NULL;
-  if (OB_ISNULL(bits_array_buf = allocator_.alloc((real_len + CACHE_LINE_SIZE)* sizeof(int64_t)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    // cache line aligned address.
-    int64_t align_addr = ((reinterpret_cast<int64_t>(bits_array_buf)
-                          + CACHE_LINE_SIZE - 1) >> LOG_CACHE_LINE_SIZE) << LOG_CACHE_LINE_SIZE;
-    int64_t *bits_array = reinterpret_cast<int64_t *>(align_addr);
-    for (int i = 0; OB_SUCC(ret) && i < real_len; ++i) {
-      if (OB_FAIL(serialization::decode(buf, data_len, pos, bits_array[i]))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      bits_array_ = bits_array;
-      might_contain_ = data_plane::is_avx512_supported() ? &ObPxBloomFilter::might_contain_simd
-                       : &ObPxBloomFilter::might_contain_nonsimd;
-    }
-  }
-  OB_UNIS_DECODE(max_bit_count_);
-  block_mask_ = (bits_count_ >> (LOG_HASH_COUNT + 6)) - 1;
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObPxBloomFilter)
-{
-  int64_t len = 0;
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-        data_length_,
-        bits_count_,
-        fpp_,
-        hash_func_count_,
-        is_inited_,
-        bits_array_length_,
-        true_count_);
-  for (int i = 0; i < bits_array_length_; ++i) {
-    len += serialization::encoded_length(bits_array_[i]);
-  }
-  OB_UNIS_ADD_LEN(max_bit_count_);
-  return len;
-}
-
-
-//-------------------------------------division line----------------------------
 int ObPxBFStaticInfo::init(int64_t filter_id, bool is_shared,
     bool skip_subpart, int64_t p2p_dh_id,
     bool is_shuffle, ObLogJoinFilter *log_join_filter_create_op)

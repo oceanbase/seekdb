@@ -40,7 +40,6 @@ public:
   virtual int do_print();
 
 private:
-  int print();
   int print_basic_stmt();
 
   int print_delete();

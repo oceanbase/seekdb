@@ -15,6 +15,7 @@
  */
 
 #include "lib/allocator/ob_qsync.h"
+#include <inttypes.h>
 #include "lib/allocator/ob_retire_station.h"
 #include "lib/oblog/ob_log_module.h"
 #include "share/ob_errno.h"
@@ -65,23 +66,23 @@ void BtreeNode<BtreeKey, BtreeVal>::print(FILE *file, const int depth) const
     MultibitSet index;
     index.load(index_);
     int count = index.size();
-    fprintf(file, " index=%lx %dV:", index.get(), count);
+    fprintf(file, " index=%" PRIx64 " %dV:", index.get(), count);
     for (int i = 0; i < count; i++) {
-      fprintf(file, " %lx->%lx", (uint64_t)kvs_[i].key_.get_ptr(), (uint64_t)kvs_[i].val_);
+      fprintf(file, " %" PRIx64 "->%" PRIx64, (uint64_t)kvs_[i].key_.get_ptr(), (uint64_t)kvs_[i].val_);
     }
     for (int i = 0; i < count; i++) {
       ObCStringHelper helper;
-      fprintf(file, "\n%*s %s%s->%lx", depth * 2 + 2, "|-", "+", helper.convert(get_key(i, &index)), (uint64_t)get_val(i, &index));
+      fprintf(file, "\n%*s %s%s->%" PRIx64, depth * 2 + 2, "|-", "+", helper.convert(get_key(i, &index)), (uint64_t)get_val(i, &index));
     }
   } else {
     int count = size();
-    fprintf(file, " index=%lx %dC:", index_.get(), count);
+    fprintf(file, " index=%" PRIx64 " %dC:", index_.get(), count);
     for (int i = 0; i < count; i++) {
-      fprintf(file, " %lx->%lx", (uint64_t)kvs_[i].key_.get_ptr(), (uint64_t)kvs_[i].val_);
+      fprintf(file, " %" PRIx64 "->%" PRIx64, (uint64_t)kvs_[i].key_.get_ptr(), (uint64_t)kvs_[i].val_);
     }
     for (int i = 0; i < count; i++) {
       ObCStringHelper helper;
-      fprintf(file, "\n%*s %s%s->%lx", depth * 2 + 2, "|-", "+", helper.convert(get_key(i)), (uint64_t)get_val(i));
+      fprintf(file, "\n%*s %s%s->%" PRIx64, depth * 2 + 2, "|-", "+", helper.convert(get_key(i)), (uint64_t)get_val(i));
       BtreeNode *child = (BtreeNode *)get_val(i);
       child->print(file, depth + 1);
     }
@@ -547,29 +548,11 @@ void WriteHandle<BtreeKey, BtreeVal>::retire(const int btree_err)
 }
 
 template<typename BtreeKey, typename BtreeVal>
-int WriteHandle<BtreeKey, BtreeVal>::insert_and_split_upward(BtreeKey key, BtreeVal &val, BtreeNode *&new_root)
+int WriteHandle<BtreeKey, BtreeVal>::propagate_split_upward(
+    BtreeNode *old_node, int pos, BtreeNode *new_node_1, BtreeNode *new_node_2, BtreeNode *&new_root)
 {
   int ret = OB_SUCCESS;
-  int pos = -1;
-  BtreeNode *old_node = nullptr;
-  BtreeNode *new_node_1 = nullptr;
-  BtreeNode *new_node_2 = nullptr;
   MultibitSet *index = &this->index_;
-  UNUSED(this->path_.pop(old_node, pos)); // pop may failed, old_node is allowd to be NULL
-  if (OB_ISNULL(old_node)) {
-    if (OB_ISNULL(new_node_1 = alloc_node())) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      new_node_1->insert_into_node(0, key, val);
-    }
-  } else if (this->path_.get_is_found()) {
-    ret = OB_ENTRY_EXIST;
-    BtreeVal old_val = val;
-    val = old_node->get_val(pos, index);
-    OB_LOG(WARN, "duplicate key", K(old_node->get_key(pos, index)), K(key), K(old_node->get_val(pos, index)), K(val), K(old_val));
-  } else {
-    ret = insert_into_node(old_node, pos, key, val, new_node_1, new_node_2);
-  }
   while (OB_SUCCESS == ret && OB_NOT_NULL(new_node_1)) {
     if (OB_ISNULL(new_node_2)) {
       if (OB_SUCCESS != this->path_.pop(old_node, pos)) {
@@ -602,6 +585,36 @@ int WriteHandle<BtreeKey, BtreeVal>::insert_and_split_upward(BtreeKey key, Btree
                           new_node_2);
       }
     }
+  }
+  return ret;
+}
+
+template<typename BtreeKey, typename BtreeVal>
+int WriteHandle<BtreeKey, BtreeVal>::insert_and_split_upward(BtreeKey key, BtreeVal &val, BtreeNode *&new_root)
+{
+  int ret = OB_SUCCESS;
+  int pos = -1;
+  BtreeNode *old_node = nullptr;
+  BtreeNode *new_node_1 = nullptr;
+  BtreeNode *new_node_2 = nullptr;
+  MultibitSet *index = &this->index_;
+  UNUSED(this->path_.pop(old_node, pos)); // pop may failed, old_node is allowd to be NULL
+  if (OB_ISNULL(old_node)) {
+    if (OB_ISNULL(new_node_1 = alloc_node())) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      new_node_1->insert_into_node(0, key, val);
+    }
+  } else if (this->path_.get_is_found()) {
+    ret = OB_ENTRY_EXIST;
+    BtreeVal old_val = val;
+    val = old_node->get_val(pos, index);
+    OB_LOG(WARN, "duplicate key", K(old_node->get_key(pos, index)), K(key), K(old_node->get_val(pos, index)), K(val), K(old_val));
+  } else {
+    ret = insert_into_node(old_node, pos, key, val, new_node_1, new_node_2);
+  }
+  if (OB_SUCC(ret)) {
+    ret = propagate_split_upward(old_node, pos, new_node_1, new_node_2, new_root);
   }
   return ret;
 }
@@ -641,38 +654,8 @@ int WriteHandle<BtreeKey, BtreeVal>::insert_or_get_and_split_upward(
       inserted = true;
     }
   }
-  while (OB_SUCCESS == ret && OB_NOT_NULL(new_node_1)) {
-    if (OB_ISNULL(new_node_2)) {
-      if (OB_SUCCESS != this->path_.pop(old_node, pos)) {
-        new_root = new_node_1;
-        new_node_1 = nullptr;
-      } else if (pos < 0) {
-        ret = replace_child_and_key(old_node, 0, new_node_1->get_key(0, index), new_node_1, new_node_1);
-      } else {
-        ret = replace_child(old_node, pos, (BtreeVal)new_node_1);
-        new_node_1 = nullptr;
-      }
-    } else {
-      if (OB_SUCCESS != this->path_.pop(old_node, pos)) {
-        ret = this->make_new_root(new_root,
-                                  new_node_1->get_key(0, index),
-                                  new_node_1,
-                                  new_node_2->get_key(0),
-                                  new_node_2,
-                                  (int16_t)(new_node_1->get_level() + 1));
-        new_node_1 = nullptr;
-        new_node_2 = nullptr;
-      } else {
-        ret = split_child(old_node,
-                          std::max(0, pos),
-                          new_node_1->get_key(0, index),
-                          (BtreeVal)new_node_1,
-                          new_node_2->get_key(0, index),
-                          (BtreeVal)new_node_2,
-                          new_node_1,
-                          new_node_2);
-      }
-    }
+  if (OB_SUCC(ret)) {
+    ret = propagate_split_upward(old_node, pos, new_node_1, new_node_2, new_root);
   }
   return ret;
 }
@@ -681,7 +664,6 @@ template<typename BtreeKey, typename BtreeVal>
 int WriteHandle<BtreeKey, BtreeVal>::insert_into_node(BtreeNode *old_node, int pos, BtreeKey key, BtreeVal val, BtreeNode *&new_node_1, BtreeNode *&new_node_2)
 {
   int ret = OB_SUCCESS;
-  int tmp_pos = -1;
   int count = 0;
   BtreeNode * tmp_node = nullptr;
   new_node_2 = nullptr;
@@ -1490,7 +1472,7 @@ template<typename BtreeKey, typename BtreeVal>
 void ObKeyBtree<BtreeKey, BtreeVal>::print(FILE *file) const
 {
   if (OB_NOT_NULL(file)) {
-    fprintf(file, "\n|root=%p node_size=%lu node_key_count=%d total_size=%ld\n", root_, sizeof(BtreeNode),
+    fprintf(file, "\n|root=%p node_size=%zu node_key_count=%d total_size=%" PRId64 "\n", root_, sizeof(BtreeNode),
             NODE_KEY_COUNT, size());
     if (OB_NOT_NULL(root_)) {
       root_->print(file, 0);

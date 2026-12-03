@@ -1,6 +1,6 @@
 """Shared settings for the seekdb Bazel build."""
 
-VERSION = "1.4.0.0"
+VERSION = "1.4.1.0"
 
 X86_SIMD_COPTS = [
     "-mtune=core-avx2",
@@ -11,7 +11,6 @@ X86_SIMD_COPTS = [
     "-mavx512bw",
 ]
 
-# Shared compiler flags; only legacy modules need workspace-relative includes.
 _COMMON_COPTS = [
     "-gdwarf-4",
     "-ffunction-sections",
@@ -28,35 +27,17 @@ _CXX_WARNINGS = [
     "-Wno-reserved-user-defined-literal",
     "-Wno-unused-parameter",
 ]
-_MODULE_INCLUDES = [
-    "-I.",
-    "-Isrc",
-    "-Isrc/data_plane/api",
-    "-Isrc/query/api",
-    "-Isrc/oblib/easy",
-    "-Isrc/oblib/easy/include",
-    "-Isrc/oblib",
-    "-Isrc/oblib/common",
-]
-CXX_COPTS = ["-std=gnu++20"] + _MODULE_INCLUDES + _COMMON_COPTS + _CXX_WARNINGS
-C_COPTS = ["-std=gnu11"] + _MODULE_INCLUDES + _COMMON_COPTS
+CXX_COPTS = ["-std=gnu++20"] + _COMMON_COPTS + _CXX_WARNINGS
+C_COPTS = ["-std=gnu11"] + _COMMON_COPTS
 MODULE_CXX_COPTS = CXX_COPTS + ["-Werror=private-header"]
 MODULE_C_COPTS = ["-std=gnu11"]
 OBLIB_CXX_COPTS = ["-std=gnu++20"] + _COMMON_COPTS + _CXX_WARNINGS
 OBLIB_C_COPTS = ["-std=gnu11"] + _COMMON_COPTS
 
 OBLIB_LOCAL_DEFINES = [
-    'ENABLE_500_MEMORY_LIMIT',
-    'ENABLE_INITIAL_EXEC_TLS_MODEL',
-    'FATAL_ERROR_HANG',
     'NDEBUG',
-    'OB_BUILD_LITE',
-    'OB_BUILD_OBSERVER_LITE',
-    'OB_BUILD_SYS_VEC_IDX',
-    'OCI_LINK_RUNTIME',
     '_GLIBCXX_USE_CXX11_ABI=1',
     '_NO_EXCEPTION',
-    '__STDC_CONSTANT_MACROS',
     '__STDC_LIMIT_MACROS',
 ]
 
@@ -64,7 +45,6 @@ RELEASE_LOCAL_DEFINES = OBLIB_LOCAL_DEFINES + [
     'SEEKDB_WITH_EXPERIMENTAL_PLUGINS=1',
     'PACKAGE_NAME=\\"OceanBase\\"',
     'PACKAGE_VERSION=\\"%s\\"' % VERSION,
-    'RELEASEID=\\"1\\"',
 ]
 
 _SANITY_CONFIG = "//bazel:sanity_enabled"
@@ -136,4 +116,11 @@ def logging_defines():
     return select({
         "//bazel:rpm_logging_enabled": ["DEFAULT_LOG_FILE_SIZE_MB=16", "DEFAULT_LOG_LEVEL=OB_LOG_LEVEL_DBA_WARN"],
         "//conditions:default": ["DEFAULT_LOG_FILE_SIZE_MB=256", "DEFAULT_LOG_LEVEL=OB_LOG_LEVEL_ERROR"],
+    })
+
+def debug_info_copts():
+    """Keeps line tables for symbolication while dropping full DWARF/CodeView."""
+    return select({
+        "//bazel:line_tables_only_enabled": ["-gline-tables-only"],
+        "//conditions:default": [],
     })

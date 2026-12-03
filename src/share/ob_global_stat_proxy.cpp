@@ -148,23 +148,6 @@ int ObGlobalStatProxy::set_ddl_epoch(const int64_t ddl_epoch, bool is_incrementa
 }
 
 #undef SET_ITEM
-int ObGlobalStatProxy::get_snapshot_info(int64_t &snapshot_gc_scn,
-                                         int64_t &gc_schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObGlobalStatItem::ItemList list;
-  ObGlobalStatItem snapshot_gc_scn_item(list, "snapshot_gc_scn", snapshot_gc_scn);
-  ObGlobalStatItem gc_schema_version_item(list, "gc_schema_version", gc_schema_version);
-  if (!is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get(list))) {
-  } else {
-    snapshot_gc_scn = snapshot_gc_scn_item.value_;
-    gc_schema_version = gc_schema_version_item.value_;
-  }
-  return ret;
-
-}
 
 int ObGlobalStatProxy::get_core_schema_version(int64_t &core_schema_version)
 {

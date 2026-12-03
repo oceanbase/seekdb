@@ -29,11 +29,12 @@ OB_INLINE int64_t &mds_throttled_alloc()
   return mds_throttled_alloc;
 }
 
-class ObMdsAllocator : public ObIAllocator {
+class ObMdsAllocator : public ObIAllocator, public BlockAllocatorThrottlePolicy {
 private:
   static const int64_t MDS_ALLOC_CONCURRENCY = 8;
 public:
-  DEFINE_CUSTOM_FUNC_FOR_THROTTLE(Mds);
+  DEFINE_THROTTLE_UNIT_NAME(Mds)
+  static void init_throttle_config(int64_t &resource_limit, int64_t &trigger_percentage, int64_t &max_duration);
   static int64_t get_memory_limit();
 
 public:

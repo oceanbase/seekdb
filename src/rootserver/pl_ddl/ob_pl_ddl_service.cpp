@@ -1142,7 +1142,7 @@ std::unique_ptr<share::plugin::IExtensionSchemaInstaller> ObPLDDLService::make_r
         } else if (nullptr == database || database->is_in_recyclebin() ||
                    database->get_database_id() != spec.database_id_) {
           ret = OB_ERR_BAD_DATABASE;
-        } else if (OB_FAIL(ddl_.check_parallel_ddl_conflict(guard_, arg))) {
+        } else if (OB_FAIL(ddl_.check_based_schema_objects(guard_, arg))) {
         } else {
           ObArenaAllocator allocator;
           ObStmtNeedPrivs privileges(allocator);
@@ -1277,7 +1277,7 @@ std::unique_ptr<share::plugin::IExtensionSchemaInstaller> ObPLDDLService::make_r
               !arg.column_names_priv_.empty() || !arg.ins_col_ids_.empty() || !arg.upd_col_ids_.empty() ||
               !arg.ref_col_ids_.empty() || !arg.sel_col_ids_.empty() || arg.option_ > GRANT_OPTION)
             return OB_INVALID_ARGUMENT;
-          if (OB_FAIL(ddl_.check_parallel_ddl_conflict(guard_, arg)) ||
+          if (OB_FAIL(ddl_.check_based_schema_objects(guard_, arg)) ||
               OB_FAIL(target.revalidate(guard_, arg.db_, arg.table_, arg.object_id_))) return ret;
           ObSEArray<uint64_t, 4> grantees;
           for (int64_t i = 0; i < arg.hosts_.count(); ++i) {
@@ -1296,7 +1296,7 @@ std::unique_ptr<share::plugin::IExtensionSchemaInstaller> ObPLDDLService::make_r
           if (!arg.is_valid() || arg.native_grantees_.empty() || !arg.priv_set_ ||
               (arg.priv_set_ & ~(OB_PRIV_EXECUTE | OB_PRIV_ALTER_ROUTINE)) ||
               !arg.obj_priv_array_.empty() || arg.revoke_all_ora_) return OB_INVALID_ARGUMENT;
-          if (OB_FAIL(ddl_.check_parallel_ddl_conflict(guard_, arg)) ||
+          if (OB_FAIL(ddl_.check_based_schema_objects(guard_, arg)) ||
               OB_FAIL(target.revalidate(guard_, arg.db_, arg.routine_, arg.obj_id_))) return ret;
           NativeRoutineRevokeWriter writer(ddl_.get_schema_service(), guard_, transaction_);
           ret = writer.revoke(target, arg.native_grantees_, arg.priv_set_, arg.grant_option_only_,
@@ -1910,7 +1910,7 @@ std::unique_ptr<share::plugin::IExtensionSchemaUpdater> ObPLDDLService::make_rou
                 !arg.remain_roles_.empty() || !arg.sys_priv_array_.empty() || !arg.obj_priv_array_.empty() ||
                 !arg.column_names_priv_.empty() || !arg.ins_col_ids_.empty() || !arg.upd_col_ids_.empty() ||
                 !arg.ref_col_ids_.empty() || !arg.sel_col_ids_.empty() || arg.option_ > GRANT_OPTION) return OB_INVALID_ARGUMENT;
-            if (OB_FAIL(ddl_.check_parallel_ddl_conflict(guard_, arg)) ||
+            if (OB_FAIL(ddl_.check_based_schema_objects(guard_, arg)) ||
                 OB_FAIL(target.revalidate(guard_, arg.db_, arg.table_, arg.object_id_))) return ret;
             for (int64_t i = 0; i < arg.hosts_.count(); ++i) {
               const ObUserInfo *user = nullptr;
@@ -1927,7 +1927,7 @@ std::unique_ptr<share::plugin::IExtensionSchemaUpdater> ObPLDDLService::make_rou
             if (!arg.is_valid() || arg.native_grantees_.empty() || !arg.priv_set_ ||
                 (arg.priv_set_ & ~(OB_PRIV_EXECUTE | OB_PRIV_ALTER_ROUTINE)) ||
                 !arg.obj_priv_array_.empty() || arg.revoke_all_ora_) return OB_INVALID_ARGUMENT;
-            if (OB_FAIL(ddl_.check_parallel_ddl_conflict(guard_, arg)) ||
+            if (OB_FAIL(ddl_.check_based_schema_objects(guard_, arg)) ||
                 OB_FAIL(target.revalidate(guard_, arg.db_, arg.routine_, arg.obj_id_)) ||
                 OB_FAIL(input.grantees_.assign(arg.native_grantees_))) return ret;
           }
@@ -2078,8 +2078,8 @@ std::unique_ptr<share::plugin::IExtensionSchemaUpdater> ObPLDDLService::make_rou
           if (!standalone(type)) return OB_NOT_SUPPORTED;
           if (OB_FAIL(guard_.get_database_schema(db, database))) return ret;
           if (database == nullptr || database->get_database_id() != database_->get_database_id()) return OB_ERR_BAD_DATABASE;
-          ret = drop ? ddl_.check_parallel_ddl_conflict(guard_, *op.drop_arg_)
-                     : ddl_.check_parallel_ddl_conflict(guard_, *op.create_arg_);
+          ret = drop ? ddl_.check_based_schema_objects(guard_, *op.drop_arg_)
+                     : ddl_.check_based_schema_objects(guard_, *op.create_arg_);
           if (OB_FAIL(ret)) return ret;
           ObArenaAllocator allocator;
           ObStmtNeedPrivs privileges(allocator);
@@ -2311,7 +2311,7 @@ int ObPLDDLService::create_routine(const obcall::ObCreateRoutineArg &arg,
   int ret = OB_SUCCESS;
   if (nullptr != created_routine_id) *created_routine_id = OB_INVALID_ID;
   ObSchemaGetterGuard schema_guard;
-  if (nullptr != external_trans && (!external_trans->is_started() || external_trans->is_enable_parallel())) {
+  if (nullptr != external_trans && !external_trans->is_started()) {
     ret = OB_STATE_NOT_MATCH;
   } else if (OB_FAIL(check_env_before_ddl(schema_guard, arg, ddl_service))) {
   } else {
@@ -2442,8 +2442,6 @@ int ObPLDDLService::create_routine(ObRoutineInfo &routine_info,
   CK (OB_NOT_NULL(ddl_service.schema_service_) && OB_NOT_NULL(ddl_service.sql_proxy_));
   // The old reserved-ACL cleanup rejected parallel Root transactions. Preserve
   // that restriction at the owner boundary now that the writer is generic.
-  if (OB_SUCC(ret) && !replace && version_reservation != nullptr && external_trans->is_enable_parallel())
-    ret = OB_STATE_NOT_MATCH;
   if (OB_SUCC(ret)) {
     
     ObDDLSQLTransaction local_trans(ddl_service.schema_service_);
@@ -2482,7 +2480,7 @@ int ObPLDDLService::alter_routine(const obcall::ObCreateRoutineArg &arg,
 {
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard schema_guard;
-  if (nullptr != external_trans && (!external_trans->is_started() || external_trans->is_enable_parallel())) {
+  if (nullptr != external_trans && !external_trans->is_started()) {
     ret = OB_STATE_NOT_MATCH;
   } else if (OB_FAIL(check_env_before_ddl(schema_guard, arg, ddl_service))) {
   } else {
@@ -2514,7 +2512,7 @@ int ObPLDDLService::alter_routine(const ObRoutineInfo &routine_info,
                                   ObDDLSQLTransaction *external_trans)
 {
   int ret = OB_SUCCESS;
-  if (nullptr != external_trans && (!external_trans->is_started() || external_trans->is_enable_parallel())) {
+  if (nullptr != external_trans && !external_trans->is_started()) {
     ret = OB_STATE_NOT_MATCH;
   } else if (OB_ISNULL(ddl_service.schema_service_) || OB_ISNULL(ddl_service.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
@@ -2571,7 +2569,7 @@ int ObPLDDLService::drop_routine(const ObDropRoutineArg &arg,
     if (db_name.empty()) {
       ret = OB_ERR_NO_DB_SELECTED;
     } else if (OB_FAIL(ddl_service.get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
-    } else if (OB_FAIL(ddl_service.check_parallel_ddl_conflict(schema_guard, arg))) {
+    } else if (OB_FAIL(ddl_service.check_based_schema_objects(schema_guard, arg))) {
     } else if (OB_FAIL(schema_guard.get_database_schema( db_name, db_schema))) {
     } else if (NULL == db_schema) {
       ret = OB_ERR_BAD_DATABASE;
@@ -2655,7 +2653,7 @@ int ObPLDDLService::drop_routine(const ObRoutineInfo &routine_info,
   int ret = OB_SUCCESS;
   if (version_reservation != nullptr && external_trans == nullptr) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (nullptr != external_trans && (!external_trans->is_started() || external_trans->is_enable_parallel())) {
+  } else if (nullptr != external_trans && !external_trans->is_started()) {
     ret = OB_STATE_NOT_MATCH;
   } else if (OB_ISNULL(ddl_service.schema_service_) || OB_ISNULL(ddl_service.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
@@ -3561,7 +3559,7 @@ int ObPLDDLService::check_env_before_ddl(share::schema::ObSchemaGetterGuard &sch
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ddl_service.check_inner_stat())) {
   } else if (OB_FAIL(ddl_service.get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
-  } else if (OB_FAIL(ddl_service.check_parallel_ddl_conflict(schema_guard, arg))) {
+  } else if (OB_FAIL(ddl_service.check_based_schema_objects(schema_guard, arg))) {
   }
   return ret;
 }

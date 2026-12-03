@@ -20,6 +20,7 @@
 #include "lib/oblog/ob_log_module.h"
 #include "lib/container/ob_bit_set.h"
 #include <cstdio>
+#include <cstring>
 
 namespace oceanbase {
 namespace common {
@@ -29,11 +30,48 @@ int64_t OB_WEAK_SYMBOL get_cpu_count()
   return get_cpu_num();
 }
 
+uint64_t get_cpufreq_khz()
+{
+#if defined(__x86_64__)
+  uint64_t freq_khz = 0;
+  FILE *stream = fopen("/proc/cpuinfo", "r");
+  if (stream != nullptr) {
+    char line[256];
+    double freq_ghz = 0.0;
+    while (fgets(line, sizeof(line), stream) != nullptr) {
+      const char *freq_str = strstr(line, "CPU @ ");
+      if (freq_str != nullptr && strstr(freq_str, "GHz") != nullptr) {
+        sscanf(freq_str, "CPU @ %lfGHz", &freq_ghz);
+        freq_khz = static_cast<uint64_t>(freq_ghz * 1000UL * 1000UL);
+        break;
+      }
+    }
+    if (freq_khz == 0) {
+      rewind(stream);
+      double freq_mhz = 0.0;
+      while (fgets(line, sizeof(line), stream) != nullptr) {
+        if (sscanf(line, "cpu MHz\t: %lf", &freq_mhz) == 1) {
+          freq_khz = static_cast<uint64_t>(freq_mhz * 1000UL);
+          break;
+        }
+      }
+    }
+    fclose(stream);
+  }
+  return freq_khz;
+#elif defined(__EMSCRIPTEN__)
+  return 0;
+#else
+  uint64_t timer_frequency;
+  asm volatile("mrs %0, cntfrq_el0" : "=r"(timer_frequency));
+  return timer_frequency / 1000;
+#endif
+}
+
 static bool cpu_haveOSXSAVE();
 static bool cpu_have_sse42();
 static bool cpu_have_avx();
 static bool cpu_have_avx2();
-static bool cpu_have_avxf();
 static bool cpu_have_avx512bw();
 static bool cpu_have_neon();
 

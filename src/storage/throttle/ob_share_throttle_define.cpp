@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include "ob_share_throttle_define.h"
 #include "lib/alloc/alloc_func.h"
+#include "lib/ob_define.h"
 #include "storage/throttle/ob_throttle_info.h"
 #include "share/config/ob_server_config.h"
 
@@ -25,6 +26,27 @@
 namespace oceanbase {
 
 namespace share {
+
+void read_writing_throttle_config(int64_t &trigger_percentage, int64_t &max_duration)
+{
+  trigger_percentage = config::writing_throttling_trigger_percentage();
+  max_duration = config::writing_throttling_maximum_duration();
+}
+
+int64_t BlockAllocatorThrottlePolicy::resource_unit_size()
+{
+  return common::OB_MALLOC_NORMAL_BLOCK_SIZE;
+}
+
+void BlockAllocatorThrottlePolicy::adaptive_update_limit(int64_t,
+                                                         int64_t configured_limit,
+                                                         int64_t &resource_limit,
+                                                         int64_t &,
+                                                         bool &is_updated)
+{
+  is_updated = resource_limit != configured_limit;
+  resource_limit = configured_limit;
+}
 
 int64_t FakeAllocatorForTxShare::resource_unit_size()
 {
@@ -52,8 +74,7 @@ void FakeAllocatorForTxShare::init_throttle_config(int64_t &resource_limit,
                                                    int64_t &max_duration)
 {
   resource_limit = get_tx_share_memory_limit();
-  trigger_percentage = config::writing_throttling_trigger_percentage();
-  max_duration = config::writing_throttling_maximum_duration();
+  read_writing_throttle_config(trigger_percentage, max_duration);
 }
 
 void FakeAllocatorForTxShare::adaptive_update_limit(const int64_t holding_size,

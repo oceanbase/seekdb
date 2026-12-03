@@ -247,13 +247,6 @@ int ObDASMatchIter::inner_init(ObDASIterParam &param)
   }
 
   if (OB_SUCC(ret)) {
-    // ObExpr *output_relevance_expr = ir_match_part_score_ctdef_ ? ir_match_part_score_ctdef_->relevance_proj_col_;
-    // if (OB_ISNULL(output_relevance_expr)) {
-    //   ret = OB_ERR_UNEXPECTED;
-    //   LOG_WARN("unexpected null output relevance expr", K(ret));
-    // } else {
-    //   output_relevance_expr->locate_datums_for_update(*eval_ctx_, OB_MAX(1, eval_ctx_->max_batch_size_));
-    // }
     is_inited_ = true;
   }
   return ret;

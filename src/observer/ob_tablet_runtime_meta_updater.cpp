@@ -172,9 +172,7 @@ bool ObTabletRuntimeMetaUpdateTask::is_barrier() const
 
 int64_t ObTabletRuntimeMetaUpdateTask::hash() const
 {
-  uint64_t hash_val = 0;
-  hash_val = murmurhash(&tablet_id_, sizeof(tablet_id_), hash_val);
-  return hash_val;
+  return tablet_id_.hash();
 }
 
 /*

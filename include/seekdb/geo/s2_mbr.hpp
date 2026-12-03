@@ -15,7 +15,7 @@
 #pragma once
 
 #include "seekdb/geo/spatial_mbr.hpp"
-#include <s2/s2latlng_rect.h>
+#include "s2/s2latlng_rect.h"
 
 namespace seekdb::geo::index_mbr {
 enum class Relation { covers, intersects, covered_by };

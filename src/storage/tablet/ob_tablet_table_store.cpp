@@ -18,6 +18,7 @@
 #define PRINT_TS(x) (ObPrintTableStore(x))
 
 #include "ob_tablet_table_store.h"
+#include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
 #include "storage/concurrency_control/ob_multi_version_garbage_collector.h"
@@ -2040,6 +2041,29 @@ ObPrintTableStore::ObPrintTableStore(const ObTabletTableStore &table_store)
 {
 }
 
+template <typename Array>
+void ObPrintTableStore::print_arr(
+    const Array &tables,
+    const char* table_arr,
+    char *buf,
+    const int64_t buf_len,
+    int64_t &pos,
+    bool &is_print) const
+{
+  for (int64_t i = 0; i < tables.count(); ++i) {
+    if (is_print && 0 == i) {
+      J_NEWLINE();
+    }
+    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
+    if (i < tables.count() - 1) {
+      J_NEWLINE();
+    }
+  }
+  if (tables.count() > 0) {
+    is_print = true;
+  }
+}
+
 int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
@@ -2060,7 +2084,7 @@ int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
       J_NEWLINE();
       // table_type|max_merge_version
       //      |upper_trans_version|start_scn|end_scn|ref|buffer_minor
-      BUF_PRINTF("[%ld][%s] [", GETTID(), GETTNAME());
+      BUF_PRINTF("[%" PRId64 "][%s] [", GETTID(), GETTNAME());
       BUF_PRINTO(PC(trace_id));
       BUF_PRINTF("] ");
       BUF_PRINTF(" %-18s %-22s %-16s %-16s %-19s %-19s %-19s %-19s %-4s %-16s \n",
@@ -2069,8 +2093,8 @@ int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
       bool is_print = false;
       print_arr(major_tables_, "MAJOR", buf, buf_len, pos, is_print);
       print_arr(minor_tables_, "MINOR", buf, buf_len, pos, is_print);
-      print_ddl_mem(ddl_mem_sstables_, "DDL_MEM", buf, buf_len, pos, is_print);
-      print_mem(memtables_, "MEM", buf, buf_len, pos, is_print);
+      print_arr(ddl_mem_sstables_, "DDL_MEM", buf, buf_len, pos, is_print);
+      print_arr(memtables_, "MEM", buf, buf_len, pos, is_print);
       print_arr(ddl_sstables_, "DDL_SSTABLES", buf, buf_len, pos, is_print);
       print_arr(meta_major_tables_, "META_MAJOR", buf, buf_len, pos, is_print);
       print_arr(mds_sstables_, "MDS", buf, buf_len, pos, is_print);
@@ -2083,71 +2107,6 @@ int64_t ObPrintTableStore::to_string(char *buf, const int64_t buf_len) const
   return pos;
 }
 
-void ObPrintTableStore::print_mem(
-    const ObMemtableArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
-}
-void ObPrintTableStore::print_ddl_mem(
-    const ObDDLKVArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    ddl_kv_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
-}
-
-void ObPrintTableStore::print_arr(
-    const ObSSTableArray &tables,
-    const char* table_arr,
-    char *buf,
-    const int64_t buf_len,
-    int64_t &pos,
-    bool &is_print) const
-{
-  for (int64_t i = 0; i < tables.count(); ++i) {
-    if (is_print && 0 == i) {
-      J_NEWLINE();
-    }
-    table_to_string(tables[i], i == 0 ? table_arr : " ", buf, buf_len, pos);
-    if (i < tables.count() - 1) {
-      J_NEWLINE();
-    }
-  }
-  if (tables.count() > 0) {
-    is_print = true;
-  }
-}
-
 void ObPrintTableStore::table_to_string(
      ObITable *table,
      const char* table_arr,
@@ -2157,7 +2116,7 @@ void ObPrintTableStore::table_to_string(
 {
   if (nullptr != table) {
     const ObCurTraceId::TraceId *trace_id = ObCurTraceId::get_trace_id();
-    BUF_PRINTF("[%ld][%s] [", GETTID(), GETTNAME());
+    BUF_PRINTF("[%" PRId64 "][%s] [", GETTID(), GETTNAME());
     BUF_PRINTO(PC(trace_id));
     BUF_PRINTF("] ");
     const char* table_name = table->is_sstable()
@@ -2167,7 +2126,7 @@ void ObPrintTableStore::table_to_string(
       ? (static_cast<ObSSTable *>(table)->contain_uncommitted_row() ? "true" : "false")
       : "unused";
 
-    BUF_PRINTF(" %-18s %-22s %-16u %-16u %-19lu %-19lu %-19lu %-19lu %-4ld %-16s ",
+    BUF_PRINTF(" %-18s %-22s %-16u %-16u %-19" PRIu64 " %-19" PRIu64 " %-19" PRIu64 " %-19" PRIu64 " %-4" PRId64 " %-16s ",
       table_arr,
       table_name,
       table->get_key().slice_range_.start_slice_idx_,
@@ -2181,7 +2140,7 @@ void ObPrintTableStore::table_to_string(
   }
 }
 
-void ObPrintTableStore::ddl_kv_to_string(
+void ObPrintTableStore::table_to_string(
      ObDDLKV *table,
      const char* table_arr,
      char *buf,
@@ -2190,13 +2149,13 @@ void ObPrintTableStore::ddl_kv_to_string(
 {
   if (nullptr != table) {
     const ObCurTraceId::TraceId *trace_id = ObCurTraceId::get_trace_id();
-    BUF_PRINTF("[%ld][%s] [", GETTID(), GETTNAME());
+    BUF_PRINTF("[%" PRId64 "][%s] [", GETTID(), GETTNAME());
     BUF_PRINTO(PC(trace_id));
     BUF_PRINTF("] ");
     const char *table_name = ObITable::get_table_type_name(ObITable::DDL_MEM_SSTABLE);
     const char *uncommit_row = "false";
 
-    BUF_PRINTF(" %-18s %-22s %-16u %-16u %-19lu %-19lu %-19lu %-19lu %-4ld %-16s ",
+    BUF_PRINTF(" %-18s %-22s %-16u %-16u %-19" PRIu64 " %-19" PRIu64 " %-19" PRIu64 " %-19" PRIu64 " %-4" PRId64 " %-16s ",
       table_arr,
       table_name,
       table->get_key().slice_range_.start_slice_idx_,
@@ -2210,32 +2169,5 @@ void ObPrintTableStore::ddl_kv_to_string(
   }
 }
 
-int ObTabletTableStore::adjust_sstable_start_scn_(
-    ObSSTable &sstable,
-    ObArenaAllocator &allocator,
-    const share::SCN start_scn,
-    ObSSTable *&copied_sstable)
-{
-  int ret = OB_SUCCESS;
-  ObStorageMetaHandle sstable_handle;
-  ObSSTable *src = NULL;
-  if (sstable.is_loaded()) {
-    src = &sstable;
-  } else if (OB_FAIL(ObCacheSSTableHelper::load_sstable(sstable.get_addr(), sstable_handle))) {
-  } else if (OB_FAIL(sstable_handle.get_sstable(src))) {
-  }
-  ObMetaDiskAddr addr;
-  addr.set_mem_addr(0, sizeof(ObSSTable));
-  if (FAILEDx(ObSSTable::copy_from_old_sstable(*src, allocator, copied_sstable))) {
-  } else if (OB_FAIL(copied_sstable->set_addr(addr))) {
-  } else {
-    copied_sstable->get_scn_range().start_scn_ = start_scn;
-    FLOG_INFO("adjust sstable's start_scn equals to new table's end_scn to avoid range crossing",
-              "table_key", sstable.get_key(),
-              "orig_scn_range", sstable.get_scn_range(),
-              "new_scn_range", copied_sstable->get_scn_range());
-  }
-  return ret;
-}
 } // namespace storage
 } // namespace oceanbase

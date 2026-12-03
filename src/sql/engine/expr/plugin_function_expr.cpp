@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/expr/plugin_function_expr.h"
+#include "sql/engine/expr/cast_type_descriptor.h"
 #include "sql/resolver/ddl/native_function_default.h"
 #include "share/schema/native_routine_signature.h"
 #include "sql/engine/expr/plugin_builtin_types.h"
@@ -1520,9 +1521,7 @@ try {
   if (!argument->is_const_raw_expr()) return OB_INVALID_DATA;
   const auto &packed = static_cast<const ObConstRawExpr *>(argument)->get_value();
   if (!packed.is_int()) return OB_INVALID_DATA;
-  ParseNode descriptor;
-  descriptor.value_ = packed.get_int();
-  const auto target = static_cast<ObObjType>(descriptor.int16_values_[OB_NODE_CAST_TYPE_IDX]);
+  const auto target = static_cast<ObObjType>(CastTypeDescriptor(packed.get_int()).type());
   const char *target_id = nullptr;
   if (ob_is_string_or_lob_type(target)) target_id = "core.type.bytes";
   else if (ob_is_integer_type(target)) target_id = ob_is_uint_tc(target) ? "core.type.uint64" : "core.type.int64";

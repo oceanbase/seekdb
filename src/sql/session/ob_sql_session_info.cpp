@@ -28,7 +28,6 @@
 #include "ob_sql_session_info.h"
 #include "share/object/ob_obj_cast.h"
 #include "share/ob_rpc_struct.h"
-#include "query/command/ob_root_service_serialization.h"
 #include "sql/pl/ob_pl_package.h"
 #include "sql/pl/ob_pl_server_cursor.h"
 #include "share/ob_server_struct.h"
@@ -61,26 +60,6 @@ const char *state_str[] =
   "QUERY_KILLED",
   "SESSION_KILLED",
 };
-
-static int create_tmp_sys_var(oceanbase::share::ObSysVarClassType sys_var_id,
-                              ObBasicSysVar *&sys_var,
-                              ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  ObBasicSysVar *sys_var_ptr = nullptr;
-  if (OB_FAIL(ObSysVarFactory::create_sys_var(allocator, sys_var_id, sys_var_ptr))) {
-  } else if (OB_ISNULL(sys_var_ptr)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("system variable factory returned a null variable", K(ret), K(sys_var_id));
-  } else {
-    sys_var = sys_var_ptr;
-  }
-  if (OB_FAIL(ret) && nullptr != sys_var_ptr) {
-    sys_var_ptr->~ObBasicSysVar();
-    sys_var_ptr = nullptr;
-  }
-  return ret;
-}
 
 void ObCachedSchemaGuardInfo::reset()
 {
@@ -135,11 +114,9 @@ ObSQLSessionInfo::ObSQLSessionInfo() :
       config_provider_(NULL),
       found_rows_(1),
       affected_rows_(-1),
-      global_sessid_(0),
       read_uncommited_(false),
       trace_recorder_(NULL),
       inner_flag_(false),
-      is_max_availability_mode_(false),
       next_client_ps_stmt_id_(0),
       session_type_(INVALID_TYPE),
       pl_context_(NULL),
@@ -274,11 +251,9 @@ void ObSQLSessionInfo::reset(bool skip_sys_var)
     config_provider_ = NULL;
     found_rows_ = 1;
     affected_rows_ = -1;
-    global_sessid_ = 0;
     read_uncommited_ = false;
     trace_recorder_ = NULL;
     inner_flag_ = false;
-    is_max_availability_mode_ = false;
     ps_session_info_map_.reuse();
     ps_name_id_map_.reuse();
     in_use_ps_stmt_id_set_.reuse();
@@ -748,16 +723,6 @@ bool ObSQLSessionInfo::has_user_super_privilege() const
   return ret;
 }
 
-//whether the user has the process privilege
-bool ObSQLSessionInfo::has_user_process_privilege() const
-{
-  int ret = false;
-  if (OB_PRIV_HAS_ANY(user_priv_set_, OB_PRIV_PROCESS)) {
-    ret = true;
-  }
-  return ret;
-}
-
 // Check the database runtime read-only state.
 int ObSQLSessionInfo::check_global_read_only_privilege(const bool read_only,
                                                        const ObSqlTraits &sql_traits)
@@ -1206,30 +1171,6 @@ int ObSQLSessionInfo::check_read_only_privilege(const bool read_only,
   }
   return ret;
 }
-// In session when trace has been opened once, a buffer is allocated, which will be released only when the session is destructed.
-
-
-OB_DEF_SERIALIZE(ObSQLSessionInfo::ApplicationInfo)
-{
-  int ret = OB_SUCCESS;
-  LST_DO_CODE(OB_UNIS_ENCODE, module_name_, action_name_, client_info_);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObSQLSessionInfo::ApplicationInfo)
-{
-  int ret = OB_SUCCESS;
-  LST_DO_CODE(OB_UNIS_DECODE, module_name_, action_name_, client_info_);
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObSQLSessionInfo::ApplicationInfo)
-{
-  int64_t len = 0;
-  LST_DO_CODE(OB_UNIS_ADD_LEN, module_name_, action_name_, client_info_);
-  return len;
-}
-
 OB_DEF_SERIALIZE(ObSQLSessionInfo)
 {
   int ret = OB_SUCCESS;
@@ -1239,9 +1180,7 @@ OB_DEF_SERIALIZE(ObSQLSessionInfo)
       user_priv_set_,
       db_priv_set_,
       trans_type_,
-      global_sessid_,
       inner_flag_,
-      is_max_availability_mode_,
       session_type_,
       has_temp_table_flag_,
       enable_role_array_,
@@ -1263,9 +1202,7 @@ OB_DEF_DESERIALIZE(ObSQLSessionInfo)
       user_priv_set_,
       db_priv_set_,
       trans_type_,
-      global_sessid_,
       inner_flag_,
-      is_max_availability_mode_,
       session_type_,
       has_temp_table_flag_,
       enable_role_array_,
@@ -1288,9 +1225,7 @@ OB_DEF_SERIALIZE_SIZE(ObSQLSessionInfo)
       user_priv_set_,
       db_priv_set_,
       trans_type_,
-      global_sessid_,
       inner_flag_,
-      is_max_availability_mode_,
       session_type_,
       has_temp_table_flag_,
       enable_role_array_,
@@ -1344,21 +1279,6 @@ int ObSQLSessionInfo::set_query_deadlocked()
   return OB_SUCCESS;
 }
 
-void ObSQLSessionInfo::update_stat_from_exec_record()
-{
-  session_stat_.total_logical_read_ += (audit_record_.exec_record_.memstore_read_row_count_
-                                        + audit_record_.exec_record_.ssstore_read_row_count_);
-//  session_stat_.total_logical_write_ += 0;
-//  session_stat_.total_physical_read_ += 0;
-//  session_stat_.total_lock_count_ += 0;
-}
-
-void ObSQLSessionInfo::update_stat_from_exec_timestamp()
-{
-  session_stat_.total_cpu_time_us_ += audit_record_.exec_timestamp_.executor_t_;
-  session_stat_.total_exec_time_us_ += audit_record_.exec_timestamp_.elapsed_t_;
-}
-
 
 void ObSQLSessionInfo::set_session_type_with_flag()
 {
@@ -1387,13 +1307,6 @@ void ObSQLSessionInfo::clear_pl_implicit_savepoint()
 {
   if (OB_NOT_NULL(pl_context_)) {
     pl_context_->clear_implicit_savepoint();
-  }
-}
-
-void ObSQLSessionInfo::set_has_pl_implicit_savepoint(bool v)
-{
-  if (OB_NOT_NULL(pl_context_)) {
-    pl_context_->set_has_implicit_savepoint(v);
   }
 }
 
@@ -1579,29 +1492,27 @@ void ObSQLSessionInfo::ObCachedRuntimeConfig::refresh()
              || disable_cache) {
     // Cache data version for performance optimization.
     ATOMIC_STORE(&data_version_, DATA_CURRENT_VERSION);
-    if (OB_LIKELY(true)) {
-      // 1.Is batch_multi_statement allowed
-      enable_batched_multi_statement_ = config::ob_enable_batched_multi_statement();
-      // 3.Is bloom_filter allowed
-      if (config::_bloom_filter_enabled()) {
-        enable_bloom_filter_ = true;
-      } else {
-        enable_bloom_filter_ = false;
-      }
-      // 4.sort area size
-      ATOMIC_STORE(&sort_area_size_, config::_sort_area_size());
-      ATOMIC_STORE(&hash_area_size_, config::_hash_area_size());
-      ATOMIC_STORE(&enable_immediate_row_conflict_check_, config::_ob_immediate_row_conflict_check());
-      ATOMIC_STORE(&range_optimizer_max_mem_size_, config::range_optimizer_max_mem_size());
-      ATOMIC_STORE(&_query_record_size_limit_, config::_query_record_size_limit());
-      ATOMIC_STORE(&_ob_sqlstat_enable_, config::_ob_sqlstat_enable());
-      px_join_skew_handling_ = config::_px_join_skew_handling();
-      px_join_skew_minfreq_ = config::_px_join_skew_minfreq();
-      enable_decimal_int_type_ = config::_enable_decimal_int_type();
-      enable_mysql_compatible_dates_ = config::_enable_mysql_compatible_dates();
-      // 7. print_sample_ppm_ for flt
-      ATOMIC_STORE(&print_sample_ppm_, config::_print_sample_ppm());
+    // 1.Is batch_multi_statement allowed
+    enable_batched_multi_statement_ = config::ob_enable_batched_multi_statement();
+    // 3.Is bloom_filter allowed
+    if (config::_bloom_filter_enabled()) {
+      enable_bloom_filter_ = true;
+    } else {
+      enable_bloom_filter_ = false;
     }
+    // 4.sort area size
+    ATOMIC_STORE(&sort_area_size_, config::_sort_area_size());
+    ATOMIC_STORE(&hash_area_size_, config::_hash_area_size());
+    ATOMIC_STORE(&enable_immediate_row_conflict_check_, config::_ob_immediate_row_conflict_check());
+    ATOMIC_STORE(&range_optimizer_max_mem_size_, config::range_optimizer_max_mem_size());
+    ATOMIC_STORE(&_query_record_size_limit_, config::_query_record_size_limit());
+    ATOMIC_STORE(&_ob_sqlstat_enable_, config::_ob_sqlstat_enable());
+    px_join_skew_handling_ = config::_px_join_skew_handling();
+    px_join_skew_minfreq_ = config::_px_join_skew_minfreq();
+    enable_decimal_int_type_ = config::_enable_decimal_int_type();
+    enable_mysql_compatible_dates_ = config::_enable_mysql_compatible_dates();
+    // 7. print_sample_ppm_ for flt
+    ATOMIC_STORE(&print_sample_ppm_, config::_print_sample_ppm());
     ATOMIC_STORE(&last_check_ec_ts_, cur_ts);
   }
   UNUSED(tmp_ret);
@@ -2212,23 +2123,6 @@ void *ObSessionAccess::get_tx_ctx_cache(sql::ObSQLSessionInfo *session, const bo
   return nullptr == session ? nullptr : session->get_tx_ctx_cache(create);
 }
 
-void ObSessionAccess::get_current_sql_id(
-    const sql::ObSQLSessionInfo *session,
-    char *buffer,
-    const int64_t buffer_size)
-{
-  if (nullptr != session && nullptr != buffer && buffer_size > 0) {
-    session->get_cur_sql_id(buffer, buffer_size);
-  }
-}
-
-void ObSessionAccess::set_query_command(sql::ObSQLSessionInfo *session)
-{
-  if (nullptr != session) {
-    session->set_mysql_cmd(obmysql::COM_QUERY);
-  }
-}
-
 int ObSessionAccess::get_force_parallel_dml_dop(
     const sql::ObSQLSessionInfo *session,
     uint64_t &dop)
@@ -2236,49 +2130,6 @@ int ObSessionAccess::get_force_parallel_dml_dop(
   return nullptr == session
       ? common::OB_INVALID_ARGUMENT
       : session->get_force_parallel_dml_dop(dop);
-}
-
-int ObSessionAccess::save_statement_state(
-    sql::ObSQLSessionInfo *session,
-    common::ObIAllocator &allocator,
-    void *&saved_state)
-{
-  int ret = common::OB_SUCCESS;
-  typedef sql::ObSQLSessionInfo::StmtSavedValue SavedValue;
-  SavedValue *value = nullptr;
-  if (nullptr == session || nullptr != saved_state) {
-    ret = common::OB_INVALID_ARGUMENT;
-  } else if (nullptr == (value = static_cast<SavedValue *>(
-                         allocator.alloc(sizeof(SavedValue))))) {
-    ret = common::OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    value = new (value) SavedValue();
-    if (common::OB_SUCCESS != (ret = session->save_session(*value))) {
-      value->~SavedValue();
-      allocator.free(value);
-    } else {
-      saved_state = value;
-    }
-  }
-  return ret;
-}
-
-int ObSessionAccess::restore_statement_state(
-    sql::ObSQLSessionInfo *session,
-    common::ObIAllocator &allocator,
-    void *&saved_state)
-{
-  int ret = common::OB_SUCCESS;
-  typedef sql::ObSQLSessionInfo::StmtSavedValue SavedValue;
-  SavedValue *value = static_cast<SavedValue *>(saved_state);
-  if (nullptr == session || nullptr == value) {
-    ret = common::OB_INVALID_ARGUMENT;
-  } else if (common::OB_SUCCESS == (ret = session->restore_session(*value))) {
-    value->~SavedValue();
-    allocator.free(value);
-    saved_state = nullptr;
-  }
-  return ret;
 }
 
 } // namespace query

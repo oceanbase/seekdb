@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #include "share/compaction/ob_compaction_time_guard.h"
+#include <inttypes.h>
 
 namespace oceanbase
 {
@@ -38,13 +39,13 @@ ObCompactionTimeGuard::~ObCompactionTimeGuard()
 int64_t ObCompactionTimeGuard::to_string(char *buf, const int64_t buf_len) const
 {
   int64_t pos = 0;
-  fmt_ts_to_meaningful_str(buf, buf_len, pos, "|threshold", warn_threshold_);
+  common::occam::format_time_guard_point(buf, buf_len, pos, "|threshold", warn_threshold_);
   common::databuff_printf(buf, buf_len, pos, "start at %s|", common::ObTime2Str::ob_timestamp_str(add_time_));
   int64_t total_cost = 0;
   for (int64_t idx = 0; idx < size_; ++idx) {
     const uint64_t ts = event_times_[idx];
     if (ts < 1_ms) {
-      common::databuff_printf(buf, buf_len, pos, "%ldus|", ts);
+      common::databuff_printf(buf, buf_len, pos, "%" PRId64 "us|", ts);
     } else if (ts < 1_s) {
       common::databuff_printf(buf, buf_len, pos, "%.2lfms|", double(ts) / 1_ms);
     } else {
@@ -53,7 +54,7 @@ int64_t ObCompactionTimeGuard::to_string(char *buf, const int64_t buf_len) const
     total_cost += event_times_[idx];
   }
   total_cost += common::ObTimeUtility::current_time() - last_click_ts_;
-  fmt_ts_to_meaningful_str(buf, buf_len, pos, "total", total_cost);
+  common::occam::format_time_guard_point(buf, buf_len, pos, "total", total_cost);
   if (pos != 0 && pos < buf_len) {
     pos -= 1;
   }
@@ -83,22 +84,6 @@ bool ObCompactionTimeGuard::click(const uint16_t event)
   return true;
 }
 
-void ObCompactionTimeGuard::fmt_ts_to_meaningful_str(
-     char *buf,
-     const int64_t buf_len,
-     int64_t &pos,
-     const char *lvalue,
-     const int64_t ts) const
-{
-  common::databuff_printf(buf, buf_len, pos, "%s", lvalue);
-  if (ts < 1_ms) {
-    common::databuff_printf(buf, buf_len, pos, "=%ldus|", ts);
-  } else if (ts < 1_s) {
-    common::databuff_printf(buf, buf_len, pos, "=%.2lfms|", double(ts) / 1_ms);
-  } else {
-    common::databuff_printf(buf, buf_len, pos, "=%.2lfs|", double(ts) / 1_s);
-  }
-}
 void ObCompactionTimeGuard::add_time_guard(const ObCompactionTimeGuard &other)
 {
   if (OB_LIKELY(guard_type_ == other.guard_type_ && CAPACITY == other.capacity_)) {
@@ -163,7 +148,7 @@ int64_t ObRSCompactionTimeGuard::to_string(char *buf, const int64_t buf_len) con
   int64_t pos = 0;
   for (uint16_t idx = 0; idx < size_; ++idx) {
     if (event_times_[idx] > 0) {
-      fmt_ts_to_meaningful_str(buf, buf_len, pos, get_comp_event_str(static_cast<CompactionEvent>(idx)), event_times_[idx]);
+      common::occam::format_time_guard_point(buf, buf_len, pos, get_comp_event_str(static_cast<CompactionEvent>(idx)), event_times_[idx]);
     }
   }
   return pos;
@@ -204,7 +189,7 @@ int64_t ObCompactionScheduleTimeGuard::to_string(char *buf, const int64_t buf_le
   int64_t pos = 0;
   for (int16_t idx = 0; idx < size_; ++idx) {
     if (event_times_[idx] > 0) {
-      fmt_ts_to_meaningful_str(buf, buf_len, pos, get_comp_event_str(static_cast<CompactionEvent>(idx)), event_times_[idx]);
+      common::occam::format_time_guard_point(buf, buf_len, pos, get_comp_event_str(static_cast<CompactionEvent>(idx)), event_times_[idx]);
     }
   }
   return pos;
@@ -267,7 +252,7 @@ int64_t ObStorageCompactionTimeGuard::to_string(char *buf, const int64_t buf_len
   J_KV(K_(add_time));
   common::databuff_printf(buf, buf_len, pos, "|");
   if (size_ > DAG_WAIT_TO_SCHEDULE && event_times_[DAG_WAIT_TO_SCHEDULE] > COMPACTION_SHOW_TIME_THRESHOLD) {
-    fmt_ts_to_meaningful_str(buf, buf_len, pos, "wait_schedule_time", event_times_[DAG_WAIT_TO_SCHEDULE]);
+    common::occam::format_time_guard_point(buf, buf_len, pos, "wait_schedule_time", event_times_[DAG_WAIT_TO_SCHEDULE]);
   }
   for (int64_t idx = COMPACTION_POLICY; idx < size_; ++idx) {
     total_cost += event_times_[idx];
@@ -280,7 +265,7 @@ int64_t ObStorageCompactionTimeGuard::to_string(char *buf, const int64_t buf_len
       ratio = (float)(time_interval)/ total_cost;
       if (EXECUTE != idx && (ratio >= COMPACTION_SHOW_PERCENT_THRESHOLD || time_interval >= COMPACTION_SHOW_TIME_THRESHOLD)) {
         exist_other_slow_event = true;
-        fmt_ts_to_meaningful_str(buf, buf_len, pos, get_comp_event_str(static_cast<CompactionEvent>(idx)), event_times_[idx]);
+        common::occam::format_time_guard_point(buf, buf_len, pos, get_comp_event_str(static_cast<CompactionEvent>(idx)), event_times_[idx]);
         if (ratio > 0.01) {
           common::databuff_printf(buf, buf_len, pos, "(%.2f)", ratio);
         }
@@ -289,7 +274,7 @@ int64_t ObStorageCompactionTimeGuard::to_string(char *buf, const int64_t buf_len
     }
   }
   if (exist_other_slow_event) {
-    fmt_ts_to_meaningful_str(buf, buf_len, pos, "total", total_cost);
+    common::occam::format_time_guard_point(buf, buf_len, pos, "total", total_cost);
     if (pos != 0 && pos < buf_len) {
       buf[pos - 1] = ';';
     }

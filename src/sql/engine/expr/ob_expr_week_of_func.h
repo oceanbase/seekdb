@@ -50,15 +50,7 @@ inline int ObExprWeekOfYear::calc_result_type1(ObExprResType& type,
     ObExprResType& date, common::ObExprTypeCtx& type_ctx) const
 {
   UNUSED(type_ctx);
-  UNUSED(date);
-  type.set_int();
-  type.set_scale(common::DEFAULT_SCALE_FOR_INTEGER);
-  type.set_precision(common::ObAccuracy
-      ::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
-  if (ob_is_enumset_tc(date.get_type())) {
-    date.set_calc_type(common::ObVarcharType);
-  }
-  return common::OB_SUCCESS;
+  return calc_integer_result_type_with_enumset_arg(type, date);
 }
 
 // WEEKDAY(date)
@@ -85,15 +77,7 @@ inline int ObExprWeekDay::calc_result_type1(ObExprResType& type,
     ObExprResType& date, common::ObExprTypeCtx& type_ctx) const
 {
   UNUSED(type_ctx);
-  UNUSED(date);
-  type.set_int();
-  type.set_scale(common::DEFAULT_SCALE_FOR_INTEGER);
-  type.set_precision(common::ObAccuracy
-      ::DDL_DEFAULT_ACCURACY[common::ObIntType].precision_);
-  if (ob_is_enumset_tc(date.get_type())) {
-    date.set_calc_type(common::ObVarcharType);
-  }
-  return common::OB_SUCCESS;
+  return calc_integer_result_type_with_enumset_arg(type, date);
 }
 
 // YEARWEEK(date), YEARWEEK(date,mode)

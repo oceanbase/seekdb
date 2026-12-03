@@ -31,15 +31,6 @@ int ObMediumListChecker::validate_medium_info_list(
 {
   int ret = OB_SUCCESS;
   bool skip_validate = false;
-#ifdef ERRSIM
-  ret = EN_SKIP_CHECK_MEDIUM_LIST ? : OB_SUCCESS;
-  if (OB_FAIL(ret)) {
-    ret = OB_SUCCESS;
-    skip_validate = true;
-    FLOG_INFO("EN_SKIP_CHECK_MEDIUM_LIST, skip check medium info list",
-              K(ret), K(last_major_snapshot), K(extra_info), KPC(medium_info_array));
-  }
-#endif
 
   if (skip_validate) {
     // do nothing

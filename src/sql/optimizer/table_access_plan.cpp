@@ -285,70 +285,48 @@ OB_DEF_DESERIALIZE(TableAccessPlan::PartProjector)
   return ret;
 }
 
+template <typename Node>
+static PartitionCalcNode *allocate_partition_node(ObIAllocator &allocator)
+{
+  void *ptr = allocator.alloc(sizeof(Node));
+  return nullptr == ptr ? nullptr : new(ptr) Node(allocator);
+}
+
+static PartitionCalcNode *allocate_partition_calc_node(
+    ObIAllocator &allocator, PartitionCalcNode::NodeType type, bool &valid_type)
+{
+  switch (type) {
+    case PartitionCalcNode::PRE_RANGE_GRAPH:
+      return allocate_partition_node<ObPLPreRangeGraphNode>(allocator);
+    case PartitionCalcNode::FUNC_VALUE:
+      return allocate_partition_node<ObPLFuncValueNode>(allocator);
+    case PartitionCalcNode::COLUMN_VALUE:
+      return allocate_partition_node<ObPLColumnValueNode>(allocator);
+    case PartitionCalcNode::LIST_VALUE:
+      return allocate_partition_node<ObPLListValueNode>(allocator);
+    case PartitionCalcNode::CALC_AND:
+      return allocate_partition_node<ObPLAndNode>(allocator);
+    case PartitionCalcNode::CALC_OR:
+      return allocate_partition_node<ObPLOrNode>(allocator);
+    case PartitionCalcNode::GATHER_STAT:
+      return allocate_partition_node<ObPLGatherStatNode>(allocator);
+    default:
+      valid_type = false;
+      return nullptr;
+  }
+}
+
 PartitionCalcNode *PartitionCalcNode::create_part_calc_node(
     ObIAllocator &allocator,
     ObIArray<PartitionCalcNode*> &calc_nodes,
     PartitionCalcNode::NodeType type)
 {
-  void *ptr = NULL;
-  PartitionCalcNode *ret_node = NULL;
-  switch (type) {
-    case PartitionCalcNode::PRE_RANGE_GRAPH: {
-      ptr = allocator.alloc(sizeof(ObPLPreRangeGraphNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLPreRangeGraphNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::FUNC_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLFuncValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLFuncValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::COLUMN_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLColumnValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLColumnValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::LIST_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLListValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLListValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_AND: {
-      ptr = allocator.alloc(sizeof(ObPLAndNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLAndNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_OR: {
-      ptr = allocator.alloc(sizeof(ObPLOrNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLOrNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::GATHER_STAT: {
-      ptr = allocator.alloc(sizeof(ObPLGatherStatNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLGatherStatNode(allocator);
-      }
-      break;
-    }
-    default: {
-      LOG_WARN_RET(OB_ERR_UNEXPECTED, "Invalid PartitionCalcNode type", K(type));
-      break;
-    }
+  bool valid_type = true;
+  PartitionCalcNode *ret_node = allocate_partition_calc_node(allocator, type, valid_type);
+  if (!valid_type) {
+    LOG_WARN_RET(OB_ERR_UNEXPECTED, "Invalid PartitionCalcNode type", K(type));
   }
-  if (OB_UNLIKELY(NULL == ptr)
-      || OB_UNLIKELY(NULL == ret_node)) {
+  if (OB_ISNULL(ret_node)) {
     LOG_WARN_RET(OB_ALLOCATE_MEMORY_FAILED, "Failed to allocate PartitionCalcNode", K(type));
   } else if (OB_SUCCESS != calc_nodes.push_back(ret_node)) {
     ret_node->~PartitionCalcNode();
@@ -365,65 +343,12 @@ int PartitionCalcNode::create_part_calc_node(common::ObIAllocator &allocator,
                                              PartitionCalcNode *&calc_node)
 {
   int ret = OB_SUCCESS;
-  void *ptr = NULL;
-  PartitionCalcNode *ret_node = NULL;
-  switch (type) {
-    case PartitionCalcNode::PRE_RANGE_GRAPH: {
-      ptr = allocator.alloc(sizeof(ObPLPreRangeGraphNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLPreRangeGraphNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::FUNC_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLFuncValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLFuncValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::COLUMN_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLColumnValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLColumnValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::LIST_VALUE: {
-      ptr = allocator.alloc(sizeof(ObPLListValueNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLListValueNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_AND: {
-      ptr = allocator.alloc(sizeof(ObPLAndNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLAndNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::CALC_OR: {
-      ptr = allocator.alloc(sizeof(ObPLOrNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLOrNode(allocator);
-      }
-      break;
-    }
-    case PartitionCalcNode::GATHER_STAT: {
-      ptr = allocator.alloc(sizeof(ObPLGatherStatNode));
-      if (NULL != ptr) {
-        ret_node = new(ptr) ObPLGatherStatNode(allocator);
-      }
-      break;
-    }
-    default: {
-      LOG_WARN("Invalid PartitionCalcNode type", K(type));
-      break;
-    }
+  bool valid_type = true;
+  PartitionCalcNode *ret_node = allocate_partition_calc_node(allocator, type, valid_type);
+  if (!valid_type) {
+    LOG_WARN("Invalid PartitionCalcNode type", K(type));
   }
-  if (OB_UNLIKELY(NULL == ptr)
-      || OB_UNLIKELY(NULL == ret_node)) {
+  if (OB_ISNULL(ret_node)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("Failed to allocate PartitionCalcNode", K(type));
   } else {
@@ -458,19 +383,26 @@ int ObPLAndNode::deep_copy(
 
 }
 
-int ObPLAndNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
+static int add_binary_part_calc_node(
+    PartitionCalcNode *left_node, PartitionCalcNode *right_node, PartitionCalcNode *node,
+    common::ObIArray<PartitionCalcNode*> &calc_nodes)
 {
   int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(left_node_) && OB_NOT_NULL(right_node_)) {
-    if (OB_FAIL(SMART_CALL(left_node_->add_part_calc_node(calc_nodes)))) {
-    } else if (OB_FAIL(SMART_CALL(right_node_->add_part_calc_node(calc_nodes)))) {
+  if (OB_NOT_NULL(left_node) && OB_NOT_NULL(right_node)) {
+    if (OB_FAIL(SMART_CALL(left_node->add_part_calc_node(calc_nodes)))) {
+    } else if (OB_FAIL(SMART_CALL(right_node->add_part_calc_node(calc_nodes)))) {
     }
   }
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(calc_nodes.push_back(this))) {
+    if (OB_FAIL(calc_nodes.push_back(node))) {
     }
   }
   return ret;
+}
+
+int ObPLAndNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
+{
+  return add_binary_part_calc_node(left_node_, right_node_, this, calc_nodes);
 }
 
 int ObPLOrNode::deep_copy(
@@ -500,17 +432,7 @@ int ObPLOrNode::deep_copy(
 
 int ObPLOrNode::add_part_calc_node(common::ObIArray<PartitionCalcNode*> &calc_nodes)
 {
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(left_node_) && OB_NOT_NULL(right_node_)) {
-    if (OB_FAIL(SMART_CALL(left_node_->add_part_calc_node(calc_nodes)))) {
-    } else if (OB_FAIL(SMART_CALL(right_node_->add_part_calc_node(calc_nodes)))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(calc_nodes.push_back(this))) {
-    }
-  }
-  return ret;
+  return add_binary_part_calc_node(left_node_, right_node_, this, calc_nodes);
 }
 
 int ObPLPreRangeGraphNode::deep_copy(
@@ -1352,166 +1274,6 @@ int TableAccessPlan::calculate_final_tablet_accesses(ObExecContext &exec_ctx,
                                                   first_level_part_ids))) {
     }
   }
-  return ret;
-}
-
-int TableAccessPlan::init_partition_ids_by_rowkey2(ObExecContext &exec_ctx,
-                                                   ObSQLSessionInfo &session_info,
-                                                   ObSchemaGetterGuard &schema_guard,
-                                                   uint64_t table_id)
-{
-  int ret = OB_SUCCESS;
-  ObSqlSchemaGuard sql_schema_guard;
-  LinkExecCtxGuard link_guard(session_info, exec_ctx);
-  sql_schema_guard.set_schema_guard(&schema_guard);
-  exec_ctx.set_my_session(&session_info);
-  if (OB_UNLIKELY(is_virtual_table(table_id))) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "Calculate virtual table partition id with rowkey");
-  } else if (OB_FAIL(init_access_plan_with_rowkey(sql_schema_guard, table_id, exec_ctx))) {
-  }
-  return ret;
-}
-
-//FIXME
-int TableAccessPlan::calculate_partition_ids_by_rows2(ObSQLSessionInfo &session_info,
-                                                       ObSchemaGetterGuard &schema_guard,
-                                                       uint64_t table_id,
-                                                       ObIArray<ObNewRow> &part_rows,
-                                                       ObIArray<ObTabletID> &tablet_ids,
-                                                       ObIArray<ObObjectID> &part_ids) const
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_TABLE_ACCESS_PLAN);
-  SMART_VAR(ObExecContext, exec_ctx, allocator) {
-    ObSqlSchemaGuard sql_schema_guard;
-    ObSqlCtx sql_ctx;
-    sql_ctx.schema_guard_ = &schema_guard;
-    sql_schema_guard.set_schema_guard(&schema_guard);
-    exec_ctx.set_sql_ctx(&sql_ctx);
-    exec_ctx.set_my_session(&session_info);
-    ObDASTabletMapper tablet_mapper;
-    if (OB_UNLIKELY(is_virtual_table(table_id))) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Calculate virtual table partition id with rowkey");
-    } else if (!is_partitioned_) {
-      ObObjectID object_id = 0;
-      ObTabletID tablet_id;
-      const ObTableSchema *table_schema = nullptr;
-      if (OB_FAIL(sql_schema_guard.get_table_schema(table_id, table_schema))) {
-      } else if (OB_FAIL(table_schema->get_tablet_and_object_id(tablet_id, object_id))) {
-      }
-      if (OB_SUCC(ret)) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < part_rows.count(); i ++) {
-          if (OB_FAIL(tablet_ids.push_back(tablet_id))) {
-          } else if (OB_FAIL(part_ids.push_back(object_id))) {
-          }
-        }
-      }
-    } else if (OB_FAIL(exec_ctx.get_das_ctx().get_das_tablet_mapper(table_id,
-                                                                    tablet_mapper,
-                                                                    &access_meta_.related_table_ids_))) {
-    } else {//TODO: copied from calc_partition_ids_by_rowkey()
-      ObSEArray<ObObjectID, 1> tmp_part_ids;
-      ObSEArray<ObTabletID, 1> tmp_tablet_ids;
-      for (int64_t i = 0; OB_SUCC(ret) && i < part_rows.count(); ++i) {
-        tmp_part_ids.reset();
-        tmp_tablet_ids.reset(); //must reset
-        ObNewRow &part_row = part_rows.at(i);
-        if (PARTITION_LEVEL_ONE == part_level_) {
-          if (OB_FAIL(calc_partition_id_by_row(exec_ctx, tablet_mapper, part_row, tmp_tablet_ids, tmp_part_ids))) {
-          }
-        } else {
-          ObSEArray<ObObjectID, 1> tmp_part_ids2;
-          ObSEArray<ObTabletID, 1> tmp_tablet_ids2;
-          if (OB_FAIL(calc_partition_id_by_row(exec_ctx,
-                                              tablet_mapper,
-                                              part_row,
-                                              tmp_tablet_ids2,
-                                              tmp_part_ids2))) {
-          } else if (OB_FAIL(calc_partition_id_by_row(exec_ctx,
-                                                      tablet_mapper,
-                                                      part_row,
-                                                      tmp_tablet_ids,
-                                                      tmp_part_ids,
-                                                      &tmp_part_ids2))) {
-          }
-        }
-        if (OB_SUCC(ret)) {
-          ObObjectID part_id;
-          ObTabletID tablet_id;
-          if (OB_UNLIKELY(tmp_tablet_ids.empty() && tmp_part_ids.empty())) {
-            part_id = OB_INVALID_PARTITION_ID;
-            tablet_id = ObTabletID::INVALID_TABLET_ID;
-          } else if (OB_UNLIKELY((tmp_tablet_ids.count() != 1) || (tmp_part_ids.count() != 1))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            part_id = tmp_part_ids.at(0);
-            tablet_id = tmp_tablet_ids.at(0);
-          }
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(tablet_ids.push_back(tablet_id))) {
-          } else if (OB_FAIL(part_ids.push_back(part_id))) {
-          }
-        }
-      }
-    }
-  }
-
-  return ret;
-}
-
-int TableAccessPlan::calculate_partition_ids_by_rowkey(ObSQLSessionInfo &session_info,
-                                                       ObSchemaGetterGuard &schema_guard,
-                                                       uint64_t table_id,
-                                                       const ObIArray<ObRowkey> &rowkeys,
-                                                       ObIArray<ObTabletID> &tablet_ids,
-                                                       ObIArray<ObObjectID> &partition_ids)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_TABLE_ACCESS_PLAN);
-  SMART_VAR(ObExecContext, exec_ctx, allocator) {
-    ObSqlSchemaGuard sql_schema_guard;
-    ObSqlCtx sql_ctx;
-    sql_ctx.schema_guard_ = &schema_guard;
-    sql_schema_guard.set_schema_guard(&schema_guard);
-    exec_ctx.set_my_session(&session_info);
-    exec_ctx.set_sql_ctx(&sql_ctx);
-    ObDASTabletMapper tablet_mapper;
-    LinkExecCtxGuard link_guard(session_info, exec_ctx);
-    if (is_non_partition_optimized_ && table_id == access_meta_.ref_table_id_) {
-      tablet_mapper.set_non_partitioned_table_ids(tablet_id_, object_id_, &related_list_);
-    }
-    if (OB_FAIL(exec_ctx.get_das_ctx().get_das_tablet_mapper(
-          table_id, tablet_mapper, &access_meta_.related_table_ids_))) {
-    } else if (OB_UNLIKELY(is_virtual_table(table_id))) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Calculate virtual table partition id with rowkey");
-    } else if (OB_UNLIKELY(rowkeys.count() <= 0)) {
-      if (PARTITION_LEVEL_ONE == part_level_) {
-        if (OB_FAIL(get_all_part_ids(tablet_mapper, tablet_ids, partition_ids))) {
-        }
-      } else if (PARTITION_LEVEL_TWO == part_level_) {
-        ObSEArray<ObObjectID, 5> tmp_part_ids;
-        ObSEArray<ObTabletID, 5> tmp_tablet_ids;
-        if (OB_FAIL(get_all_part_ids(tablet_mapper, tmp_tablet_ids, tmp_part_ids))) {
-        } else if (OB_FAIL(get_all_part_ids(tablet_mapper,
-                                            tablet_ids,
-                                            partition_ids,
-                                            &tmp_part_ids))) {
-        } else { }
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    } else if (OB_FAIL(init_access_plan_with_rowkey(sql_schema_guard, table_id, exec_ctx))) {
-    } else if (OB_FAIL(calc_partition_ids_by_rowkey(exec_ctx,
-                                                    tablet_mapper,
-                                                    rowkeys,
-                                                    tablet_ids,
-                                                    partition_ids))) {
-    }
-  }
-
   return ret;
 }
 

@@ -25,22 +25,6 @@
 
 namespace oceanbase
 {
-namespace common
-{
-namespace serialization
-{
-template <>
-struct EnumEncoder<false, const sql::ObDASInsCtDef *> : sql::DASCtRefEncoder<sql::ObDASInsCtDef>
-{
-};
-
-template <>
-struct EnumEncoder<false, sql::ObDASInsRtDef *> : sql::DASRtRefEncoder<sql::ObDASInsRtDef>
-{
-};
-} // end namespace serialization
-} // end namespace common
-
 using namespace common;
 using namespace storage;
 using namespace share;
@@ -106,7 +90,7 @@ int ObDASInsertOp::insert_rows()
   int64_t affected_rows = 0;
   ObDASDMLIterator dml_iter(
       ins_ctdef_, insert_buffer_, op_alloc_, srs_provider_,
-      lob_read_options_);
+      lob_read_options_, get_vec_datum_kind() == DAS_VEC_DATUM_TEXT);
   ObDASIndexDMLAdaptor<DAS_OP_TABLE_INSERT, ObDASDMLIterator> ins_adaptor;
   ins_adaptor.tx_desc_ = trans_desc_;
   ins_adaptor.snapshot_ = snapshot_;
@@ -191,7 +175,7 @@ int ObDASInsertOp::insert_row_with_fetch()
   data_plane::ObDmlExecution execution;
   ObDASDMLIterator dml_iter(
       ins_ctdef_, insert_buffer_, op_alloc_, srs_provider_,
-      lob_read_options_);
+      lob_read_options_, get_vec_datum_kind() == DAS_VEC_DATUM_TEXT);
   data_plane::ObWriteContext write_context;
   concurrent_control::ObWriteFlag write_flag;
   transaction::ObTxReadSnapshot *snapshot = snapshot_;
@@ -320,19 +304,6 @@ int ObDASInsertOp::record_task_result_to_rtdef()
   ins_rtdef_->is_duplicated_ |= is_duplicated_;
   return ret;
 }
-int ObDASInsertOp::assign_task_result(ObIDASTaskOp *other)
-{
-  int ret = OB_SUCCESS;
-  if (other->get_type() != get_type()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObDASInsertOp *ins_op = static_cast<ObDASInsertOp *>(other);
-    affected_rows_ = ins_op->get_affected_rows();
-    is_duplicated_ = ins_op->get_is_duplicated();
-  }
-  return ret;
-}
-
 int ObDASInsertOp::init_task_info(uint32_t row_extend_size)
 {
   int ret = OB_SUCCESS;
@@ -346,19 +317,8 @@ int ObDASInsertOp::write_row(const ExprFixedArray &row,
                              ObEvalCtx &eval_ctx,
                              ObChunkDatumStore::StoredRow *&stored_row)
 {
-  int ret = OB_SUCCESS;
-  bool added = false;
-  if (!insert_buffer_.is_inited()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(insert_buffer_.add_row(row, &eval_ctx, stored_row, true))) {
-  }
-  return ret;
+  return insert_buffer_.write_row(row, eval_ctx, stored_row);
 }
-
-OB_SERIALIZE_MEMBER((ObDASInsertOp, ObIDASTaskOp),
-                    ins_ctdef_,
-                    ins_rtdef_,
-                    insert_buffer_);
 
 void ObDASConflictIterator::reset()
 {

@@ -217,15 +217,6 @@ static const int64_t power_of_10[INT32_MAX_DIGITS_LEN] = {
 const int hour_converter[24] = {12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
                                 12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 
-// struct ObIntervalIndex {
-//   int32_t begin_;
-//   int32_t end_;
-//   int32_t count_;
-//   bool calc_with_usecond_;
-//   // in some cases we can trans the inteval to usecond exactly,
-//   // in other cases we calc with ob_time, like month, or quarter, or year, because we are not sure
-//   // how many days should be added exactly in simple way.
-// };
 
 const ObIntervalIndex INTERVAL_INDEX[DATE_UNIT_MAX] = {
   {DT_USEC, DT_USEC, 1, true},    // DATE_UNIT_MICROSECOND.
@@ -323,22 +314,6 @@ int ObTime::set_tz_name(const ObString &tz_name)
   if (OB_FAIL(ret)) {
     tz_name_[0] = '\0';
     is_tz_name_valid_ = false;
-  }
-  return ret;
-}
-
-int ObTime::set_tzd_abbr(const ObString &tzd_abbr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(tzd_abbr.empty()) || OB_UNLIKELY(tzd_abbr.length() >= OB_MAX_TZ_ABBR_LEN)) {
-    ret = OB_INVALID_DATE_FORMAT;
-  } else {
-    MEMCPY(tzd_abbr_, tzd_abbr.ptr(), tzd_abbr.length());
-    tzd_abbr_[tzd_abbr.length()] = '\0';
-  }
-
-  if (OB_FAIL(ret)) {
-    tzd_abbr_[0] = '\0';
   }
   return ret;
 }
@@ -509,54 +484,6 @@ int ObTimeConverter::str_to_mdatetime(const ObString &str, const ObTimeConvertCt
 }
 
 /**
- * @brief validate literal DATE'' and cast to ObDateTime
- * @param in:   str       input string
- * @param in:   cvrt_ctx
- * @param out:  value     date result value
- */
-int ObTimeConverter::validate_literal_date(const ObString &str, const ObTimeConvertCtx &cvrt_ctx,
-    ObDateTime &value)
-{
-  int ret = OB_SUCCESS;
-  ObTime ob_time;
-  ObScale scale = 0;  //not used
-
-  if (OB_FAIL(str_to_ob_time_by_literal_format(str, cvrt_ctx, false, ob_time, scale))) {
-  } else if (OB_FAIL(ob_time_to_datetime(ob_time, cvrt_ctx, value))) {
-  } else {
-    LOG_DEBUG("succ to validate literal date", K(str), K(ob_time), K(value), K(scale), KCSTRING(lbt()));
-  }
-  return ret;
-}
-
-/**
- * @brief validate literal TIMESTAMP'' and cast to ObOTimestampData
- * @param in:     str       input string
- * @param in:     cvrt_ctx
- * @param in:     obj_type  input ytpe, includes ObTimestampNanoType ObTimestampLTZType
- * @param out:    value     ObOTimestampData result value
- */
-int ObTimeConverter::validate_literal_timestamp(const ObString &str, const ObTimeConvertCtx &cvrt_ctx,
-                                                       ObObjType &obj_type, ObOTimestampData &value)
-{
-  int ret = OB_SUCCESS;
-  value.reset();
-  ObTime ob_time;
-  ObScale scale = 0;  //not used
-
-  if (OB_FAIL(str_to_ob_time_by_literal_format(str, cvrt_ctx, true, ob_time, scale))) {
-  } else {
-    ob_time.mode_ |= DT_TYPE_STORE_UTC;
-    if (OB_FAIL(ob_time_to_utc(obj_type, cvrt_ctx, ob_time))) {
-    } else if (OB_FAIL(ob_time_to_otimestamp(ob_time, value))) {
-    } else {
-      LOG_DEBUG("succ to validate literal timestamp", K(obj_type), K(str), K(ob_time), K(value), KCSTRING(lbt()));
-    }
-  }
-  return ret;
-}
-
-/**
  * @brief cast str to date by format model
  * @param in:     str       input string
  * @param in:     cvrt_ctx
@@ -623,58 +550,6 @@ int ObTimeConverter::datetime_to_scn_value(const int64_t datetime_value,
 
 
 
-int ObTimeConverter::str_to_scn_value(const ObString &str,
-                                      const ObTimeZoneInfo *sys_tz_info,
-                                      const ObTimeZoneInfo *session_tz_info,
-                                      uint64_t &scn_value)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(sys_tz_info) || OB_ISNULL(session_tz_info)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObTimeConvertCtx cvrt_ctx(NULL, false);
-    ObDateSqlMode date_sql_mode;
-    date_sql_mode.allow_invalid_dates_ = false;
-    date_sql_mode.no_zero_date_ = true;
-    int64_t datetime_value = 0;
-    if (OB_FAIL(str_to_datetime(str, cvrt_ctx, datetime_value, NULL, date_sql_mode))) {
-    } else if (OB_FAIL(datetime_to_scn_value(datetime_value, sys_tz_info, scn_value))) {
-    } else {/*do nothing*/}
-  }
-  return ret;
-}
-
-int ObTimeConverter::scn_to_str(const uint64_t scn_val,
-                                const ObTimeZoneInfo *sys_tz_info,
-                                char *buf, int64_t buf_len, int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(sys_tz_info) || OB_ISNULL(buf) || OB_UNLIKELY(buf_len <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t utc_timestamp = scn_val / 1000;
-    int64_t dt_value = 0;
-    if (OB_FAIL(ObTimeConverter::timestamp_to_datetime(utc_timestamp,
-                                                       sys_tz_info,
-                                                       dt_value))) {
-    } else if (OB_UNLIKELY(dt_value > DATETIME_MAX_VAL || dt_value < DATETIME_MIN_VAL)) {
-      ret = OB_OPERATE_OVERFLOW;
-      LOG_WARN("overflow", K(utc_timestamp), K(dt_value), K(scn_val), K(sys_tz_info));
-    } else {
-      const int32_t value_ns = scn_val % 1000;
-      ObOTimestampData ot_data;
-      ot_data.time_us_ = dt_value;
-      ot_data.time_ctx_.tail_nsec_ = value_ns;
-      const int16_t MAX_NS_SCALE = 9;
-      const ObObjType type = ObTimestampNanoType;
-      const ObDataTypeCastParams dtc_params(sys_tz_info);
-      if (OB_FAIL(otimestamp_to_str(ot_data, dtc_params, MAX_NS_SCALE, type, buf, buf_len, pos))) {
-      }
-    }
-  }
-  return ret;
-}
-
 /**
  * @brief calcs tz offset value by time zone name from the input ob_time, fills the result back to ob_time
  * @param in:         cvrt_ctx
@@ -711,34 +586,6 @@ int ObTimeConverter::get_datetime_part_out_of_range_error(int64_t part_idx)
     ret = OB_ERR_UNEXPECTED;
   } else {
     ret = TZ_PART_ERR[part_idx];
-  }
-  return ret;
-}
-
-int ObTimeConverter::get_datetime_part_conflict_error(int64_t part_idx)
-{
-  int ret = OB_SUCCESS;
-  switch (part_idx){
-    case DT_YEAR:
-      ret = OB_ERR_UNEXPECTED;//never goes here for now
-      break;
-    case DT_MON:
-      ret = OB_ERR_MONTH_CONFLICTS_WITH_JULIAN_DATE;// month conflicts with Julian date
-      break;
-    case DT_MDAY:
-      ret = OB_ERR_DAY_OF_MONTH_CONFLICTS_WITH_JULIAN_DATE;// day of month conflicts with Julian date
-      break;
-    case DT_HOUR:
-      ret = OB_ERR_HOUR_CONFLICTS_WITH_SECONDS_IN_DAY;// hour conflicts with seconds in day
-      break;
-    case DT_MIN:
-      ret = OB_ERR_MINUTES_OF_HOUR_CONFLICTS_WITH_SECONDS_IN_DAY;// minutes of hour conflicts with seconds in day
-      break;
-    case DT_SEC:
-      ret = OB_ERR_SECONDS_OF_MINUTE_CONFLICTS_WITH_SECONDS_IN_DAY;// seconds of minute conflicts with seconds in day
-      break;
-    default:
-      ret = OB_ERR_UNEXPECTED;
   }
   return ret;
 }
@@ -860,29 +707,6 @@ int ObTimeConverter::str_to_time(const ObString &str, int64_t &value, int16_t *s
     ret = time_overflow_trunc(value);
     if (DT_MODE_NEG & ob_time.mode_) {
       value = -value;
-    }
-  }
-  return ret;
-}
-
-int ObTimeConverter::str_to_year(const ObString &str, uint8_t &value)
-{
-  int ret = OB_SUCCESS;
-  if (NULL == str.ptr() || 0 == str.length()) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("failed to alloc memory", K(ret));
-  } else {
-    const char *pos = str.ptr();
-    const char *end = pos + str.length();
-    ObTimeDigits digits;
-    for (; !isdigit(*pos) && pos < end; ++pos) {}
-    if (OB_FAIL(get_datetime_digits(pos, end, INT32_MAX, digits))) {
-    } else {
-      apply_date_year2_rule(digits);
-      if (OB_FAIL(validate_year(digits.value_))) {
-      } else {
-        value = (0 == digits.value_) ? ZERO_YEAR : static_cast<uint8_t>(digits.value_ - YEAR_BASE_YEAR);
-      }
     }
   }
   return ret;
@@ -1546,22 +1370,6 @@ int ObTimeConverter::mdate_to_year(ObMySQLDate md_value, uint8_t &y_value)
   return ret;
 }
 
-int ObTimeConverter::check_leading_precision(const ObTimeDigits &digits)
-{
-  int ret = OB_SUCCESS;
-  const int64_t max_leading_precision = 9;
-  if (digits.value_ != 0 && digits.len_ > max_leading_precision) {
-    int64_t leading_zero_count = 0;
-    for (int64_t i = 0; i < digits.len_ && '0' == digits.ptr_[i]; i++) {
-      leading_zero_count++;
-    }
-    if (leading_zero_count >= max_leading_precision) {
-      ret = OB_ERR_THE_LEADING_PRECISION_OF_THE_INTERVAL_IS_TOO_SMALL;
-    }
-  }
-  return ret;
-}
-
 ////////////////////////////////
 // string -> offset.
 
@@ -1642,17 +1450,6 @@ int ObTimeConverter::str_to_offset(const ObString &str, int32_t &value, int &ret
 
 ////////////////////////////////
 // year / month / day / quarter / week / hour / minite / second / microsecond.
-
-int ObTimeConverter::int_to_week(int64_t int64, int64_t mode, int32_t &value)
-{
-  int ret = OB_SUCCESS;
-  ObTime ob_time;
-  if (OB_FAIL(int_to_ob_time_with_date(int64, ob_time, 0))) {
-  } else {
-    value = ob_time_to_week(ob_time, WEEK_MODE[mode % WEEK_MODE_CNT]);
-  }
-  return ret;
-}
 
 ////////////////////////////////
 // other functions.
@@ -4126,7 +3923,7 @@ int ObTimeConverter::time_overflow_trunc(int64_t &value, const ObScale &time_sca
 //  */
 //  if(!(higher_bound > 0 && t >= range_boundaries[0]))
 //  {
-//    _OB_LOG(ERROR, "Invalid higher_bound = %lu or t = %ld", higher_bound, t);
+//    _OB_LOG(ERROR, "Invalid higher_bound = %llu or t = %lld", higher_bound, t);
 //    ret = OB_INVALID_ARGUMENT_FOR_USEC_TO_TIME;
 //    result = -1;
 //  } else {
@@ -4356,24 +4153,29 @@ OB_INLINE int ObTimeConverter::apply_date_space_rule(const ObTimeDelims *delims)
   return ret;
 }
 
+static int32_t two_digit_year_offset(const int64_t year)
+{
+  return year < EPOCH_YEAR2 ? 2000 : 1900;
+}
+
 OB_INLINE void ObTimeConverter::apply_date_year2_rule(ObTimeDigits &year)
 {
   if (year.len_ <= 2) {
-    year.value_ += (year.value_ < EPOCH_YEAR2 ? 2000 : 1900);
+    year.value_ += two_digit_year_offset(year.value_);
   }
 }
 
 OB_INLINE void ObTimeConverter::apply_date_year2_rule(int32_t &year)
 {
   if (year < 100) {
-    year += (year < EPOCH_YEAR2 ? 2000 : 1900);
+    year += two_digit_year_offset(year);
   }
 }
 
 OB_INLINE void ObTimeConverter::apply_date_year2_rule(int64_t &year)
 {
   if (year < 100) {
-    year += (year < EPOCH_YEAR2 ? 2000 : 1900);
+    year += two_digit_year_offset(year);
   }
 }
 
@@ -4534,58 +4336,6 @@ bool ObTimeConverter::is_valid_otimestamp(const int64_t time_us, const int32_t t
           && tail_nsec <= ObOTimestampData::MAX_TAIL_NSEC);
 }
 
-int ObTimeConverter::date_add_nmonth(const int64_t ori_date_value, const int64_t nmonth, int64_t &result_date_value, bool auto_adjust_mday)
-{
-  int ret = OB_SUCCESS;
-  ObTime ob_time(DT_TYPE_DATETIME);
-  ObTimeConvertCtx cvrt_ctx(NULL, false); //utc time no timezone
-  if (OB_FAIL(datetime_to_ob_time(ori_date_value, NULL, ob_time))) {
-  } else {
-    bool is_last_day = false;
-    if (auto_adjust_mday) {
-      is_last_day = DAYS_PER_MON[IS_LEAP_YEAR(ob_time.parts_[DT_YEAR])][ob_time.parts_[DT_MON]] == ob_time.parts_[DT_MDAY];
-    }
-    int64_t total_month = ob_time.parts_[DT_YEAR] * MONTHS_PER_YEAR + ob_time.parts_[DT_MON] + nmonth;
-    ob_time.parts_[DT_YEAR] = static_cast<int32_t>((total_month - 1) / MONTHS_PER_YEAR);
-    ob_time.parts_[DT_MON] = static_cast<int32_t>((total_month - 1) % MONTHS_PER_YEAR + 1);
-    if (auto_adjust_mday) {
-      if (OB_UNLIKELY(ob_time.parts_[DT_YEAR] < TZ_PART_MIN[DT_YEAR]
-                      || ob_time.parts_[DT_YEAR] > TZ_PART_MAX[DT_YEAR]
-                      || ob_time.parts_[DT_MON] < TZ_PART_MIN[DT_MON]
-                      || ob_time.parts_[DT_MON] > TZ_PART_MAX[DT_MON])) {
-        ret = OB_ERR_DAY_OF_MONTH_RANGE;
-      } else {
-        int32_t max_mday = DAYS_PER_MON[IS_LEAP_YEAR(ob_time.parts_[DT_YEAR])][ob_time.parts_[DT_MON]];
-        if (ob_time.parts_[DT_MDAY] > max_mday || is_last_day) {
-          ob_time.parts_[DT_MDAY] = max_mday;
-        }
-      }
-    }
-    if (OB_FAIL(validate_basic_datetime_parts_with_error(ob_time))) {
-    } else {
-      ob_time.parts_[DT_DATE] = ob_time_to_date(ob_time);
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(ob_time_to_datetime(ob_time, cvrt_ctx, result_date_value))) {
-    }
-  }
-
-  return ret;
-}
-
-int ObTimeConverter::date_add_nsecond(const int64_t ori_date_value, const int64_t nsecond,
-                                      const int32_t fractional_second, int64_t &result_date_value)
-{
-  int ret = OB_SUCCESS;
-  int64_t seconds = nsecond + (fractional_second < 0 ? -1 : 0);
-  result_date_value = ori_date_value + USECS_PER_SEC * seconds;
-  if (OB_UNLIKELY(!is_valid_datetime(result_date_value))) {
-    ret = OB_ERR_INVALID_YEAR_VALUE; 
-  }
-  return ret;
-}
-
 int ObTimeConverter::calc_last_date_of_the_month(const int64_t ori_datetime_value,
                                                 int64_t &result_date_value,
                                                 const ObObjType dest_type,
@@ -4661,8 +4411,6 @@ int ObTimeConverter::decode_otimestamp(const ObObjType obj_type,
   int32_t nanosecond = 0;
   int8_t offset_hour = 0;
   int8_t offset_min = 0;
-  int8_t tz_name_length = 0;
-  int8_t tz_abbr_length = 0;
   scale = -1;
   ObTime ob_time(DT_TYPE_NANO_TIMESTAMP);
   ObString tz_name;

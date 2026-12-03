@@ -45,11 +45,6 @@ namespace transaction
 {
 }
 
-namespace obmysql
-{
-class ObDiag;
-} // end of namespace obmysql
-
 namespace observer
 {
 class ObServerPluginRuntime;
@@ -81,15 +76,12 @@ struct ObGlobalContext
   int64_t start_time_;
   int64_t *warm_up_start_time_;
   ObServiceStatus status_;
-  share::RSServerStatus rs_server_status_;
   int64_t start_service_time_;
-  obmysql::ObDiag *diag_;
   common::ObMysqlRandom *scramble_rand_;
   bool inited_;
   share::ObSchemaStatusProxy *schema_status_proxy_;
   int64_t ssl_key_expired_time_;
   bool in_bootstrap_;
-  bool sys_package_ready_;
   // Process-wide primary/standby mode.
   share::ObServerRole::Role server_role_;
   share::plugin::IPluginRuntimeService *plugin_runtime_;

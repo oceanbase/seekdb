@@ -15,6 +15,7 @@
  */
 
 #include "rust/config.h"
+#include <inttypes.h>
 #include "observer/ai_service/ob_ai_service_executor.h"
 #include "share/ob_dml_sql_splicer.h"
 #include "observer/ai_service/ob_ai_service_proxy.h"
@@ -209,17 +210,6 @@ int ObAiServiceExecutor::drop_ai_model_endpoint(const ObString &endpoint_name)
   return ret;
 }
 
-int ObAiServiceExecutor::read_ai_endpoint(ObArenaAllocator &allocator, const ObString &endpoint_name, ObAiModelEndpointInfo &endpoint_info)
-{
-  int ret = OB_SUCCESS;
-  
-  if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObAiServiceProxy::select_ai_endpoint(allocator, *GCTX.sql_proxy_, endpoint_name, endpoint_info))) {
-  }
-  return ret;
-}
-
 int ObAiServiceExecutor::read_ai_endpoint_by_ai_model_name(ObArenaAllocator &allocator, const ObString &ai_model_name, ObAiModelEndpointInfo &endpoint_info)
 {
   int ret = OB_SUCCESS;
@@ -266,7 +256,7 @@ int ObAiServiceExecutor::lock_and_fetch_endpoint_version(ObMySQLTransaction &tra
                                                            EXCLUSIVE,
                                                            timeout,
                                                            conn))) {
-  } else if (OB_FAIL(sql.assign_fmt("SELECT VERSION FROM %s WHERE endpoint_id = %ld AND scope = '%s'",
+  } else if (OB_FAIL(sql.assign_fmt("SELECT VERSION FROM %s WHERE endpoint_id = %" PRId64 " AND scope = '%s'",
       OB_ALL_AI_MODEL_ENDPOINT_TNAME, SPECIAL_ENDPOINT_ID_FOR_VERSION, SPECIAL_ENDPOINT_SCOPE_FOR_VERSION))) {
   } else {
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
@@ -325,7 +315,6 @@ int ObAiServiceExecutor::insert_special_endpoint_for_version(ObMySQLTransaction 
 {
   int ret = OB_SUCCESS;
   
-  uint64_t new_endpoint_version = OB_INVALID_VERSION;
   int64_t affected_rows = 0;
 
   ObDMLSqlSplicer sql;

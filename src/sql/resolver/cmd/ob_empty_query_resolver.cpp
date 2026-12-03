@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX  SQL_ENG
 #include "sql/resolver/cmd/ob_empty_query_resolver.h"
 #include "sql/resolver/cmd/ob_empty_query_stmt.h"
+#include "sql/syntax.h"
 #include "sql/resolver/ob_resolver_utils.h"
 
 namespace oceanbase
@@ -24,57 +25,27 @@ namespace oceanbase
 using namespace oceanbase::common;
 namespace sql
 {
-int ObEmptyQueryResolver::resolve(const ParseNode &parse_tree)
+int ObEmptyQueryResolver::resolve(const peg::Node &statement)
 {
   int ret = OB_SUCCESS;
-  ObEmptyQueryStmt *empty_query_stmt = NULL;
-  if (T_INSTALL_PLUGIN == parse_tree.type_ || T_UNINSTALL_PLUGIN == parse_tree.type_) {
-    if (OB_UNLIKELY(NULL == parse_tree.children_ ||
-                    (T_INSTALL_PLUGIN == parse_tree.type_ && parse_tree.num_child_ != 2) ||
-                    (T_UNINSTALL_PLUGIN == parse_tree.type_ && parse_tree.num_child_ != 1) ||
-                    NULL == parse_tree.children_[0])) {
-      ret = OB_ERR_UNEXPECTED;
+  const bool install = statement.kind() == peg::NodeKind::InstallPlugin;
+  if (install || statement.kind() == peg::NodeKind::UninstallPlugin) {
+    auto *command = create_stmt<ObEmptyQueryStmt>();
+    ObString name;
+    ObString library;
+    if (OB_ISNULL(command)) {
+      ret = OB_SQL_RESOLVER_NO_MEMORY;
+    } else if (OB_FAIL(ob_write_string(*allocator_, syntax_text(peg::plugin_object_name(statement)), name))) {
+    } else if (install && OB_FAIL(ob_write_string(*allocator_, syntax_text(peg::plugin_argument(statement).text()), library))) {
     } else {
-      const ObString plugin_name(parse_tree.children_[0]->str_len_,
-                                 parse_tree.children_[0]->str_value_);
-      const ObString soname = (T_INSTALL_PLUGIN == parse_tree.type_ &&
-                               NULL != parse_tree.children_[1])
-          ? ObString(parse_tree.children_[1]->str_len_, parse_tree.children_[1]->str_value_)
-          : ObString::make_empty_string();
-      ObEmptyQueryStmt *stmt = create_stmt<ObEmptyQueryStmt>();
-      if (OB_ISNULL(stmt)) {
-        ret = OB_SQL_RESOLVER_NO_MEMORY;
-      } else {
-        const bool is_install = T_INSTALL_PLUGIN == parse_tree.type_;
-        stmt->set_stmt_type(is_install ? stmt::T_INSTALL_PLUGIN : stmt::T_UNINSTALL_PLUGIN);
-        stmt->set_plugin_operation(is_install
-            ? ObEmptyQueryStmt::PLUGIN_INSTALL
-            : ObEmptyQueryStmt::PLUGIN_UNINSTALL);
-        ObString copied_plugin;
-        ObString copied_soname;
-        if (OB_FAIL(ob_write_string(*params_.allocator_, plugin_name, copied_plugin))) {
-        } else if (T_INSTALL_PLUGIN == parse_tree.type_ &&
-                   OB_FAIL(ob_write_string(*params_.allocator_, soname, copied_soname))) {
-        } else {
-          stmt->set_plugin_name(copied_plugin);
-          stmt->set_plugin_soname(copied_soname);
-          stmt_ = stmt;
-        }
-      }
+      command->set_stmt_type(install ? stmt::T_INSTALL_PLUGIN : stmt::T_UNINSTALL_PLUGIN);
+      command->set_plugin_operation(install ? ObEmptyQueryStmt::PLUGIN_INSTALL : ObEmptyQueryStmt::PLUGIN_UNINSTALL);
+      command->set_plugin_name(name);
+      command->set_plugin_soname(library);
     }
-  } else if (T_EMPTY_QUERY != parse_tree.type_
-      && T_FLUSH_PRIVILEGES != parse_tree.type_) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("unexpected parser tree type for no-op command",
-              K(parse_tree.type_), K(ret));
-  } else if (T_EMPTY_QUERY == parse_tree.type_ && 0 == parse_tree.value_) {
-    //empty query with no comment
-    ret = OB_ERR_EMPTY_QUERY;
-
-  } else if (OB_ISNULL(empty_query_stmt = create_stmt<ObEmptyQueryStmt>())) {
-    ret = OB_SQL_RESOLVER_NO_MEMORY;
-  } else {}
+  } else if (statement.kind() == peg::NodeKind::EmptyQuery && !peg::empty_query_has_comment(statement)) ret = OB_ERR_EMPTY_QUERY;
+  else if (OB_ISNULL(create_stmt<ObEmptyQueryStmt>())) ret = OB_SQL_RESOLVER_NO_MEMORY;
   return ret;
 }
-} // sql
-} // oceanbase
+} // namespace sql
+} // namespace oceanbase

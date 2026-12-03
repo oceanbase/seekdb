@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_OPT
 #include "ob_log_topk.h"
+#include <inttypes.h>
 #include "sql/rewrite/ob_transform_utils.h"
 using namespace oceanbase::sql;
 using namespace oceanbase::common;
@@ -54,7 +55,7 @@ int ObLogTopk::est_width()
   ObSEArray<ObRawExpr*, 16> output_exprs;
   if (OB_ISNULL(get_plan())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(get_topk_output_exprs(output_exprs))) {
+  } else if (OB_FAIL(get_width_estimate_output_exprs(output_exprs))) {
   } else if (OB_FAIL(ObOptEstCost::estimate_width_for_exprs(get_plan()->get_basic_table_metas(),
                                                             get_plan()->get_selectivity_ctx(),
                                                             output_exprs,
@@ -62,22 +63,6 @@ int ObLogTopk::est_width()
   } else {
     set_width(width);
   }
-  return ret;
-}
-
-int ObLogTopk::get_topk_output_exprs(ObIArray<ObRawExpr *> &output_exprs)
-{
-  int ret = OB_SUCCESS;
-  ObLogPlan *plan = NULL;
-  ObSEArray<ObRawExpr*, 16> candi_exprs;
-  ObSEArray<ObRawExpr*, 16> extracted_col_aggr_winfunc_exprs;
-  if (OB_ISNULL(plan = get_plan())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(append_array_no_dup(candi_exprs, plan->get_select_item_exprs_for_width_est()))) {
-  } else if (OB_FAIL(ObRawExprUtils::extract_col_aggr_winfunc_exprs(candi_exprs,
-                                                                    extracted_col_aggr_winfunc_exprs))) {
-  } else if (OB_FAIL(append_array_no_dup(output_exprs, extracted_col_aggr_winfunc_exprs))) {
-  } else {/*do nothing*/}
   return ret;
 }
 
@@ -131,7 +116,7 @@ int ObLogTopk::get_plan_item_info(PlanText &plan_text,
   } 
   BEGIN_BUF_PRINT; 
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(BUF_PRINTF("minimum_row_count:%ld top_precision:%ld ",
+  } else if (OB_FAIL(BUF_PRINTF("minimum_row_count:%" PRId64 " top_precision:%" PRId64 " ",
                                 minimum_row_count_, topk_precision_))) {
   } else {
     ObRawExpr *limit = topk_limit_count_;

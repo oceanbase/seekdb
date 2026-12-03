@@ -32,7 +32,6 @@ namespace sql
 class ObExprResType;
 class ObExprTypeToStr : public ObFuncExprOperator
 {
-  OB_UNIS_VERSION_V(1);
 public:
     ObExprTypeToStr(common::ObIAllocator &alloc, ObExprOperatorType type,
                     const char *name, int32_t param_num, ObValidForGeneratedColFlag valid_for_generated_col, int32_t dimension,
@@ -61,6 +60,8 @@ protected:
 public:
   static const int64_t EFFECTIVE_COUNT = 64;
 protected:
+  int cg_enum_set_expr(
+      common::ObIAllocator *allocator, ObExpr &expr, ObExpr::EvalFunc eval_func) const;
   common::ObIAllocator &alloc_;
   common::ObFixedArray<common::ObString, common::ObIAllocator> str_values_;
 private:
@@ -89,6 +90,11 @@ public:
   {
     str_values_.set_allocator(alloc);
   }
+  static int shallow_copy_str_values(
+      const common::ObIArray<common::ObString> &str_values, ObStrValues &copied_values);
+  static int copy_str_values(common::ObIAllocator &allocator,
+                             const common::ObIArray<common::ObString> &str_values,
+                             ObStrValues &copied_values);
   static int init_enum_set_info(common::ObIAllocator *allocator,
                                 ObExpr &expr,
                                 const ObExprOperatorType type,

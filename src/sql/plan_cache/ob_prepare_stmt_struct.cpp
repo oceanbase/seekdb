@@ -16,8 +16,10 @@
 
 #define USING_LOG_PREFIX SQL_PC
 #include "ob_prepare_stmt_struct.h"
+#include <inttypes.h>
 #include "sql/plan_cache/ob_ps_sql_utils.h"
 #include "sql/plan_cache/ob_ps_cache.h"
+#include "sql/plan_cache/literal_token.h"
 
 namespace oceanbase
 {
@@ -99,14 +101,19 @@ void ObPsStmtItem::set_memory_account(ObPsCache *owner, const int64_t accounted_
   ATOMIC_STORE(&accounted_size_, accounted_size);
 }
 
-void ObPsStmtItem::release_memory_account()
+static void release_stmt_memory_account(ObPsCache *&memory_owner, int64_t &tracked_size)
 {
-  const int64_t accounted_size = ATOMIC_TAS(&accounted_size_, 0);
-  ObPsCache *owner = memory_owner_;
-  memory_owner_ = NULL;
+  const int64_t accounted_size = ATOMIC_TAS(&tracked_size, 0);
+  ObPsCache *owner = memory_owner;
+  memory_owner = NULL;
   if (OB_NOT_NULL(owner)) {
     owner->release_managed_memory(accounted_size);
   }
+}
+
+void ObPsStmtItem::release_memory_account()
+{
+  release_stmt_memory_account(memory_owner_, accounted_size_);
 }
 
 
@@ -132,23 +139,27 @@ int ObPsStmtItem::get_convert_size(int64_t &cv_size) const
   return OB_SUCCESS;
 }
 
-bool ObPsStmtItem::check_erase_inc_ref_count()
+static bool increment_live_ps_ref_count(volatile int64_t &ref_count)
 {
   bool need_erase = false;
   bool cas_ret = false;
   do {
     need_erase = false;
-    int64_t cur_ref_cnt = ATOMIC_LOAD(&ref_count_);
+    int64_t cur_ref_cnt = ATOMIC_LOAD(&ref_count);
     int64_t next_ref_cnt = cur_ref_cnt + 1;
     if (0 == cur_ref_cnt) {
       need_erase = true;
       break;
     }
-    cas_ret = ATOMIC_BCAS(&ref_count_, cur_ref_cnt, next_ref_cnt);
+    cas_ret = ATOMIC_BCAS(&ref_count, cur_ref_cnt, next_ref_cnt);
   } while (!cas_ret);
 
 
   return need_erase;
+}
+bool ObPsStmtItem::check_erase_inc_ref_count()
+{
+  return increment_live_ps_ref_count(ref_count_);
 }
 
 void ObPsStmtItem::dec_ref_count()
@@ -168,7 +179,7 @@ void ObPsStmtItem::dec_ref_count()
       allocator->free(ps_item);
     }
   } else if (ref_count < 0) {
-    BACKTRACE(ERROR, true, "ObPsStmtItem %p ref count < 0, ref_count = %ld", this, ref_count);
+    BACKTRACE(ERROR, true, "ObPsStmtItem %p ref count < 0, ref_count = %" PRId64 "", this, ref_count);
   }
 }
 
@@ -310,12 +321,7 @@ void ObPsStmtInfo::set_memory_account(ObPsCache *owner, const int64_t accounted_
 
 void ObPsStmtInfo::release_memory_account()
 {
-  const int64_t accounted_size = ATOMIC_TAS(&accounted_size_, 0);
-  ObPsCache *owner = memory_owner_;
-  memory_owner_ = NULL;
-  if (OB_NOT_NULL(owner)) {
-    owner->release_managed_memory(accounted_size);
-  }
+  release_stmt_memory_account(memory_owner_, accounted_size_);
 }
 
 bool ObPsStmtInfo::is_valid() const
@@ -343,36 +349,22 @@ int ObPsStmtInfo::assign_raw_sql(const common::ObString &raw_sql)
   return ret;
 }
 
-int ObPsStmtInfo::add_fixed_raw_param(const ObPCParam &node)
+int ObPsStmtInfo::add_fixed_raw_param(const ObPCParam &source)
 {
   int ret = OB_SUCCESS;
   char *buf = NULL;
-  ObPCParam *param = NULL;
-  int64_t alloc_size = sizeof(ObPCParam) + sizeof(ParseNode);
-  if (OB_ISNULL(buf = static_cast<char *>(allocator_->alloc(alloc_size)))) {
+  const int64_t alloc_size = sizeof(ObPCParam) + sizeof(LiteralToken);
+  if (OB_ISNULL(allocator_) || OB_ISNULL(source.literal_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(buf = static_cast<char *>(allocator_->alloc(alloc_size)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    MEMSET(buf, 0, alloc_size);
-    param = reinterpret_cast<ObPCParam *>(buf);
-    buf += sizeof(ObPCParam);
-    param->node_ = reinterpret_cast<ParseNode *>(buf);
-    if (OB_FAIL(deep_copy_parse_node(allocator_, node.node_, param->node_))) {
-    } else if (FALSE_IT(param->flag_ = node.flag_)) {
+    ObPCParam *param = new (buf) ObPCParam(source);
+    LiteralToken *literal = new (buf + sizeof(ObPCParam)) LiteralToken(*source.literal_);
+    if (OB_FAIL(ObPsSqlUtils::deep_copy_str(*allocator_, source.literal_->text, literal->text))) {
+    } else if (OB_FAIL(ObPsSqlUtils::deep_copy_str(*allocator_, source.literal_->source, literal->source))) {
     } else {
-      if (NEG_PARAM == param->flag_) {
-        int64_t tmp_pos = 0;
-        if ('-' != param->node_->str_value_[tmp_pos]) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("expected neg sign here", K(tmp_pos), K(ObString(param->node_->str_len_,
-                                                                    param->node_->str_value_)));
-        } else {
-          tmp_pos += 1;
-          for (; tmp_pos < param->node_->str_len_ && isspace(param->node_->str_value_[tmp_pos]); tmp_pos++);
-          const_cast<char *>(param->node_->str_value_)[tmp_pos - 1] = '-';
-          param->node_->str_value_ += (tmp_pos - 1);
-          param->node_->str_len_ -= (tmp_pos - 1);
-        }
-      }
+      param->literal_ = literal;
       OZ (raw_params_.push_back(param));
     }
   }
@@ -392,7 +384,7 @@ int ObPsStmtInfo::assign_fixed_raw_params(const common::ObIArray<int64_t> &param
       const int64_t idx = param_idxs.at(i);
       if (idx >= raw_params.count()) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_ISNULL(tmp_param = raw_params.at(idx)) || OB_ISNULL(tmp_param->node_)) {
+      } else if (OB_ISNULL(tmp_param = raw_params.at(idx)) || OB_ISNULL(tmp_param->literal_)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(add_fixed_raw_param(*tmp_param))) {
       }
@@ -495,11 +487,11 @@ int ObPsStmtInfo::get_convert_size(int64_t &cv_size) const
   }
   for (int i = 0; OB_SUCC(ret) && i < raw_params_.count(); ++i) {
     const ObPCParam *param = raw_params_.at(i);
-    if (OB_ISNULL(param)) {
+    if (OB_ISNULL(param) || OB_ISNULL(param->literal_)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(get_deep_copy_size(param->node_, &raw_params_size))) {
     } else {
-      raw_params_size += sizeof(ObPCParam);
+      raw_params_size += sizeof(ObPCParam) + sizeof(LiteralToken)
+          + param->literal_->text.length() + 1 + param->literal_->source.length() + 1;
     }
   }
   if (OB_SUCC(ret)) {
@@ -555,21 +547,7 @@ int ObPsStmtInfo::get_convert_size(int64_t &cv_size) const
 
 bool ObPsStmtInfo::check_erase_inc_ref_count()
 {
-  bool need_erase = false;
-  bool cas_ret = false;
-  do {
-    need_erase = false;
-    int64_t cur_ref_cnt = ATOMIC_LOAD(&ref_count_);
-    int64_t next_ref_cnt = cur_ref_cnt + 1;
-    if (0 == cur_ref_cnt) {
-      need_erase = true;
-      break;
-    }
-    cas_ret = ATOMIC_BCAS(&ref_count_, cur_ref_cnt, next_ref_cnt);
-  } while (!cas_ret);
-
-
-  return need_erase;
+  return increment_live_ps_ref_count(ref_count_);
 }
 
 void ObPsStmtInfo::dec_ref_count()
@@ -581,7 +559,7 @@ void ObPsStmtInfo::dec_ref_count()
     }
     ATOMIC_DEC(&ref_count_);
   } else {
-    BACKTRACE_RET(ERROR, OB_ERR_UNEXPECTED, true, "ObPsStmtInfo %p, cur_ref_count = %ld", this, cur_ref_count);
+    BACKTRACE_RET(ERROR, OB_ERR_UNEXPECTED, true, "ObPsStmtInfo %p, cur_ref_count = %" PRId64 "", this, cur_ref_count);
   }
   return;
 }
@@ -597,7 +575,7 @@ int64_t ObPsStmtInfo::to_string(char *buf, const int64_t buf_len) const
        K_(question_mark_count),
        K_(last_closed_timestamp),
        K_(runtime_schema_version),
-       K_(no_param_sql));
+       "no_param_sql_length", no_param_sql_.length());
   J_COMMA();
   J_NAME("columns");
   J_COLON();

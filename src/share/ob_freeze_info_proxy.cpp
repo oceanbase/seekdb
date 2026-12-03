@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE
 
 #include "share/ob_freeze_info_proxy.h"
+#include <inttypes.h>
 #include "share/ob_share_util.h" // ObShareUtil::get_rs_default_timeout_ctx
 #include "common/ob_timeout_ctx.h" // ObTimeoutCtx
 
@@ -26,7 +27,7 @@ namespace oceanbase
 using namespace common;
 using namespace common::sqlclient;
 using namespace share;
-using namespace palf;
+using namespace wal;
 namespace share
 {
 
@@ -50,7 +51,7 @@ int ObFreezeInfoProxy::get_freeze_info(
             OB_ALL_FREEZE_INFO_TNAME))) {
         }
       } else {
-        if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE frozen_scn = %lu",
+        if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE frozen_scn = %" PRIu64 "",
             OB_ALL_FREEZE_INFO_TNAME, frozen_scn.get_val_for_inner_table_field()))) {
         }
       }
@@ -116,7 +117,7 @@ int ObFreezeInfoProxy::get_freeze_info_larger_or_equal_than(
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = nullptr;
     const uint64_t frozen_scn_val = frozen_scn.get_val_for_inner_table_field();
-    if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE frozen_scn >= %lu ORDER BY frozen_scn",
+    if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE frozen_scn >= %" PRIu64 " ORDER BY frozen_scn",
         OB_ALL_FREEZE_INFO_TNAME, frozen_scn_val))) {
     } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
     } else if (OB_ISNULL(result = res.get_result())) {
@@ -155,7 +156,7 @@ int ObFreezeInfoProxy::get_max_frozen_scn_smaller_or_equal_than(
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       ObMySQLResult *result = nullptr;
       const uint64_t compaction_scn_val = compaction_scn.get_val_for_inner_table_field();
-      if (OB_FAIL(sql.assign_fmt("SELECT MAX(frozen_scn) as value FROM %s WHERE frozen_scn <= %lu",
+      if (OB_FAIL(sql.assign_fmt("SELECT MAX(frozen_scn) as value FROM %s WHERE frozen_scn <= %" PRIu64 "",
           OB_ALL_FREEZE_INFO_TNAME, compaction_scn_val))) {
       } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
       } else if (OB_ISNULL(result = res.get_result())) {
@@ -206,7 +207,7 @@ int ObFreezeInfoProxy::batch_delete(
   int64_t affected_rows = 0;
   if (OB_UNLIKELY(!upper_frozen_scn.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(sql.assign_fmt("DELETE FROM %s WHERE frozen_scn <= %lu AND frozen_scn > 1",
+  } else if (OB_FAIL(sql.assign_fmt("DELETE FROM %s WHERE frozen_scn <= %" PRIu64 " AND frozen_scn > 1",
              OB_ALL_FREEZE_INFO_TNAME, upper_frozen_scn.get_val_for_inner_table_field()))) {
   } else if (OB_FAIL(sql_proxy.write(sql.ptr(), affected_rows))) {
   } else {
@@ -215,47 +216,6 @@ int ObFreezeInfoProxy::batch_delete(
   return ret;
 }
 
-
-int ObFreezeInfoProxy::get_frozen_info_less_than(
-    ObISQLClient &sql_proxy,
-    const SCN &frozen_scn,
-    ObIArray<ObFreezeInfo> &frozen_status_arr,
-    bool get_all)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!frozen_scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = nullptr;
-      int tmp_ret = OB_SUCCESS;
-      const uint64_t frozen_scn_val = frozen_scn.get_val_for_inner_table_field();
-      if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE frozen_scn <= %lu ORDER BY frozen_scn DESC %s",
-                                 OB_ALL_FREEZE_INFO_TNAME, frozen_scn_val, (get_all ? "" : "LIMIT 1")))) {
-      } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        while (OB_SUCC(ret)) {
-          ObFreezeInfo frozen_status;
-          if (OB_FAIL(result->next())) {
-            if (OB_ITER_END != ret) {
-            }
-          } else if (OB_FAIL(construct_frozen_status_(*result, frozen_status))) {
-          } else if (OB_UNLIKELY(!frozen_status.is_valid())) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(frozen_status_arr.push_back(frozen_status))) {
-          }
-        }
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        }
-      }
-    }
-  }
-  return ret;
-}
 
 int ObFreezeInfoProxy::get_max_freeze_info(
     ObISQLClient &sql_proxy,
@@ -283,47 +243,6 @@ int ObFreezeInfoProxy::get_max_freeze_info(
   return ret;
 }
 
-int ObFreezeInfoProxy::get_min_major_available_and_larger_info_inner_(
-    ObISQLClient &sql_proxy,
-    const SCN &frozen_scn,
-    SCN &min_frozen_scn,
-    ObIArray<ObFreezeInfo> &frozen_statuses)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!frozen_scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    min_frozen_scn.set_max();
-    SMART_VAR(ObISQLClient::ReadResult, res) {
-      sqlclient::ObMySQLResult *result = nullptr;
-      if (OB_FAIL(sql.assign_fmt("SELECT *  FROM %s", OB_ALL_FREEZE_INFO_TNAME))) {
-      } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        while (OB_SUCC(ret)) {
-          ObFreezeInfo frozen_status;
-          if (OB_FAIL(result->next())) {
-            if (OB_ITER_END != ret) {
-            }
-          } else if (OB_FAIL(construct_frozen_status_(*result, frozen_status))) {
-          } else if (FALSE_IT(min_frozen_scn = (min_frozen_scn < frozen_status.frozen_scn_ ?
-                                                min_frozen_scn : frozen_status.frozen_scn_))) {
-          } else if (frozen_status.frozen_scn_ > frozen_scn) {
-            if (OB_FAIL(frozen_statuses.push_back(frozen_status))) {
-            }
-          }
-        }
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObFreezeInfoProxy::construct_frozen_status_(
     sqlclient::ObMySQLResult &result,
     ObFreezeInfo &frozen_status)
@@ -341,40 +260,6 @@ int ObFreezeInfoProxy::construct_frozen_status_(
 ///////////////////////////////////////////////////////////////////////////////
 
 
-
-int ObFreezeInfoProxy::get_freeze_schema_info(
-    ObISQLClient &sql_proxy,
-    const SCN &frozen_scn,
-    SchemaVersionInfo &schema_version_info)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  ObTimeoutCtx ctx;
-  if (OB_UNLIKELY(false
-      || (!frozen_scn.is_valid()))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObShareUtil::get_rs_default_timeout_ctx(ctx))) {
-  } else if (OB_FAIL(sql.assign_fmt("SELECT * FROM %s WHERE frozen_scn = %ld",
-                                    OB_ALL_FREEZE_INFO_TNAME, frozen_scn.get_val_for_inner_table_field()))) {
-  }
-
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    sqlclient::ObMySQLResult *result = NULL;
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(sql_proxy.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(result->next())) {
-      if (OB_ITER_END == ret) {
-        ret = OB_ENTRY_NOT_EXIST;
-      }
-    } else {
-      
-      EXTRACT_INT_FIELD_MYSQL(*result, "schema_version", schema_version_info.schema_version_, int64_t);
-    }
-  }
-  return ret;
-}
 
 } // end namespace share
 } // end namespace oceanbase

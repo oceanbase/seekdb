@@ -47,7 +47,6 @@ public:
   {}
   ~ObPhyOperatorStats() {}
   int init(common::ObIAllocator *alloc, int64_t op_count);
-  int get_op_stat_accumulation(ObPhysicalPlan *plan, int64_t op_id, ObOperatorStat &stat);
   static const int64_t COPY_COUNT = 10;
   int64_t count() { return op_count_; }
   void inc_execution_times() { ATOMIC_INC(&execution_times_); }

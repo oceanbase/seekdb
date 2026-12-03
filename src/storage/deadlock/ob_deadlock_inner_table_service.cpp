@@ -15,6 +15,7 @@
  */
 
 #include "ob_deadlock_inner_table_service.h"
+#include <inttypes.h>
 #include "share/ob_server_struct.h"
 
 namespace oceanbase
@@ -36,20 +37,6 @@ int ObDeadLockInnerTableService::init()
   } else if (OB_FAIL(storage_.init(GCTX.local_store_))) {
   }
   return ret;
-}
-
-#define INSERT_DEADLOCK_EVENT_SQL "\
-  insert into %s \
-  values (%lu, %lu, '%.*s', %d, %lu, \
-  '%s', %ld, %ld, '%.*s', '%.*s', %lu, '%s', %lu,\
-  '%.*s', '%.*s', '%.*s',\
-  '%.*s', '%.*s', '%.*s', '%.*s', '%.*s', '%.*s')"
-
-#define LIMIT_VARCHAR_LEN 128
-
-static const char* extra_info_if_exist(const ObIArray<ObString> &extra_info, int64_t idx)
-{
-  return idx < extra_info.count() ? extra_info.at(idx).ptr() : "";
 }
 
 int ObDeadLockInnerTableService::insert(const ObDetectorInnerReportInfo &inner_info,

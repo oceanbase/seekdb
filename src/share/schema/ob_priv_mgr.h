@@ -259,7 +259,6 @@ public:
 
   // obj mysql priv
   int add_obj_mysql_privs(const common::ObIArray<ObObjMysqlPriv> &obj_mysql_privs);
-  int del_obj_mysql_privs(const common::ObIArray<ObObjMysqlPrivSortKey> &obj_mysql_priv_keys);
   int add_obj_mysql_priv(const ObObjMysqlPriv &obj_mysql_priv);
   int del_obj_mysql_priv(const ObObjMysqlPrivSortKey &obj_mysql_priv_key);
   int get_obj_mysql_priv(const ObObjMysqlPrivSortKey &obj_mysql_priv_key,
@@ -289,7 +288,6 @@ public:
                                const uint64_t obj_type,
                                common::ObIArray<const ObObjPriv *> &obj_privs,
                                bool reset_flag) const;
-  int get_sys_privs_in_runtime(common::ObIArray<const ObSysPriv *> &sys_privs) const;
   int get_sys_priv_in_grantee(const uint64_t grantee_id,
                               ObSysPriv *& sys_priv) const;
   int get_obj_mysql_privs_in_user(const uint64_t user_id,

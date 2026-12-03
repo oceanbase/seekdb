@@ -140,9 +140,6 @@ struct ObQueryHint {
   int get_table_item_by_hint_table(const ObDMLStmt &stmt,
                                    const ObTableInHint &table,
                                    TableItem *&table_item) const;
-  int get_basic_table_without_index_by_hint_table(const ObDMLStmt &stmt,
-                                                  const ObTableInHint &table,
-                                                  TableItem *&table_item) const;
   bool has_hint_exclude_concurrent() const
   {
     return !qb_hints_.empty() || !stmt_id_hints_.empty()

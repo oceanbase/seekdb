@@ -245,6 +245,19 @@ private:
                               const ObExplainDisplayOpt& option,
                               PlanText &plan_text);
 
+  static int format_plan_table_header(
+      PlanFormatHelper &format_helper, PlanText &plan_text, int64_t column_count);
+  static int format_plan_table_operator(
+      const PlanFormatHelper &format_helper, PlanText &plan_text, const ObSqlPlanItem *plan_item,
+      int64_t row_index);
+  static int format_plan_table_footer(const PlanFormatHelper &format_helper, PlanText &plan_text);
+
+  int format_plan_table_rows(
+      ObIArray<ObSqlPlanItem *> &sql_plan_infos,
+      PlanFormatHelper &format_helper,
+      PlanText &plan_text,
+      const bool with_real_info);
+
   int format_plan_table(ObIArray<ObSqlPlanItem*> &sql_plan_infos, 
                         const ObExplainDisplayOpt& option,
                         PlanText &plan_text);
@@ -269,7 +282,7 @@ private:
 
   int inner_format_plan_to_json(ObIArray<ObSqlPlanItem*> &sql_plan_infos, 
                                 int64_t info_idx,
-                                json::Value *&ret_val);
+                                oceanbase::json::Value *&ret_val);
 
 
   int init_buffer(PlanText &plan_text);

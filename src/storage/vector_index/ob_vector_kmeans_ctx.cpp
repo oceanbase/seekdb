@@ -238,7 +238,7 @@ int ObKmeansAlgo::init_first_center(const ObIArray<float *> &input_vectors)
     SHARE_LOG(WARN, "status not match", K(ret), K(status_));
   } else if (OB_FAIL(centers_[0].init(kmeans_ctx_->dim_, kmeans_ctx_->lists_, ivf_build_mem_ctx_))) {
   } else if (OB_FAIL(centers_[1].init(kmeans_ctx_->dim_, kmeans_ctx_->lists_, ivf_build_mem_ctx_))) {
-  }  else {
+  } else {
     const int64_t sample_cnt = input_vectors.count();
     int64_t random = 0;
     random = ObRandom::rand(0, sample_cnt - 1);
@@ -421,20 +421,6 @@ int ObSingleKmeansExecutor::build()
   }
   if (OB_NOT_NULL(algo_)) {
     algo_->destroy();
-  }
-  return ret;
-}
-
-int ObSingleKmeansExecutor::get_kmeans_algo(ObKmeansAlgo *&algo)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-    SHARE_LOG(WARN, "kmeans ctx is not inited", K(ret));
-  } else if (OB_ISNULL(algo_)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else {
-    algo = algo_;
   }
   return ret;
 }
@@ -1164,7 +1150,7 @@ int ObIvfPqBuildHelper::init_kmeans_ctx(const int64_t dim)
             || param_.m_ <= 0) {
     ret = OB_INVALID_ARGUMENT;
     SHARE_LOG(WARN, "invalid argument", K(ret), K(dim), K(param_));
-  } else if (FALSE_IT(pqnlist = 1L << param_.nbits_)) {
+  } else if (FALSE_IT(pqnlist = 1ULL << param_.nbits_)) {
   } else if (OB_ISNULL(ivf_build_mem_ctx_)) {
     ret = OB_NOT_INIT;
     SHARE_LOG(WARN, "ivf_build_mem_ctx_ is null", K(ret));
@@ -1201,13 +1187,6 @@ int ObIvfPqBuildHelper::build(const common::ObTableID &table_id,
   } else if (OB_FAIL(executor_->build(insert_monitor))) {
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = OB_E(common::EventTable::EN_VEC_INDEX_IVF_PQ_BUILD_ERR) OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif 
 
   return ret;
 }

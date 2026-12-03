@@ -15,6 +15,7 @@
  */
 
 #include "share/ob_server_struct.h"
+#include <inttypes.h>
 #include "observer/virtual_table/ob_all_virtual_tmp_file.h"
 #include "observer/ob_server.h"
 #include "share/rc/ob_server_runtime.h"
@@ -94,7 +95,6 @@ int ObAllVirtualTmpFileInfo::fill_columns_(tmp_file::ObTmpFileInfo *tmp_file_inf
     SERVER_LOG(WARN, "invalid argument", KR(ret), KP(tmp_file_info));
   } else {
     const int64_t col_count = output_column_ids_.count();
-    ObAddr self_addr = GCTX.self_addr();
     for (int64_t i = 0; OB_SUCC(ret) && i < col_count; ++i) {
       uint64_t col_id = output_column_ids_.at(i);
       switch (col_id) {
@@ -160,7 +160,7 @@ int ObAllVirtualTmpFileInfo::fill_columns_(tmp_file::ObTmpFileInfo *tmp_file_inf
         case TMP_FILE_PTR:
           if (NULL != tmp_file_info->tmp_file_ptr_) {
             MEMSET(file_ptr_buffer_, '\0', 20);
-            snprintf(file_ptr_buffer_, 18, "0x%lx", (uint64_t)tmp_file_info->tmp_file_ptr_);
+            snprintf(file_ptr_buffer_, 18, "0x%" PRIx64, (uint64_t)tmp_file_info->tmp_file_ptr_);
             cur_row_.cells_[i].set_varchar(file_ptr_buffer_);
           } else {
             cur_row_.cells_[i].set_varchar(ObString::make_string("nullptr"));

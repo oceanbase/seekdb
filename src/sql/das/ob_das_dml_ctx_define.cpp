@@ -42,55 +42,6 @@ OB_SERIALIZE_MEMBER(ObDASDMLBaseCtDef,
                     table_param_,
                     flags_);
 
-OB_DEF_SERIALIZE(ObDASDMLBaseRtDef)
-{
-  int ret = OB_SUCCESS;
-  LST_DO_CODE(OB_UNIS_ENCODE,
-    timeout_ts_,
-    sql_mode_,
-    prelock_,
-    runtime_schema_version_,
-    is_for_foreign_key_check_);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObDASDMLBaseRtDef)
-{
-  int ret = OB_SUCCESS;
-  LST_DO_CODE(OB_UNIS_DECODE,
-    timeout_ts_,
-    sql_mode_,
-    prelock_,
-    runtime_schema_version_,
-    is_for_foreign_key_check_);
-  if (OB_SUCC(ret)) {
-    (void)ObSQLUtils::adjust_time_by_ntp_offset(timeout_ts_);
-  }
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObDASDMLBaseRtDef)
-{
-  int64_t len = 0;
-  LST_DO_CODE(OB_UNIS_ADD_LEN,
-    timeout_ts_,
-    sql_mode_,
-    prelock_,
-    runtime_schema_version_,
-    is_for_foreign_key_check_);
-  return len;
-}
-
-// add by dkz
-OB_SERIALIZE_MEMBER((ObDASInsRtDef, ObDASDMLBaseRtDef),
-                    need_fetch_conflict_,
-                    use_put_,
-                    ddl_task_id_);
-
-
-OB_SERIALIZE_MEMBER((ObDASLockRtDef, ObDASDMLBaseRtDef),
-                    for_upd_wait_time_);
-
 OB_SERIALIZE_MEMBER((ObDASInsCtDef, ObDASDMLBaseCtDef),
                     table_rowkey_cids_,
                     table_rowkey_types_);
@@ -116,6 +67,7 @@ int ObDASDMLIterator::get_next_domain_index_row(ObDatumRow *&row)
     ObDomainDMLParam param(
         allocator_, row_projector_, write_iter_, das_ctdef_, main_ctdef_,
         srs_provider_, lob_read_options_);
+    param.force_text_embedding_ = force_text_embedding_;
     if (das_ctdef_->table_param_.get_data_table().is_fts_index() && !das_ctdef_->old_row_projector_.empty()) {
       param.mode_ = main_ctdef_->is_main_table_in_fts_ddl_ ? ObDomainDMLMode::DOMAIN_DML_MODE_DEFAULT : ObDomainDMLMode::DOMAIN_DML_MODE_FT_SCAN;
       param.ft_doc_word_info_ = ft_doc_word_info_;
@@ -137,6 +89,7 @@ int ObDASDMLIterator::get_next_domain_index_rows(ObDatumRow *&rows, int64_t &row
     ObDomainDMLParam param(
         allocator_, row_projector_, write_iter_, das_ctdef_, main_ctdef_,
         srs_provider_, lob_read_options_);
+    param.force_text_embedding_ = force_text_embedding_;
     if (das_ctdef_->table_param_.get_data_table().is_fts_index() && !das_ctdef_->old_row_projector_.empty()) {
       param.mode_ = main_ctdef_->is_main_table_in_fts_ddl_ ? ObDomainDMLMode::DOMAIN_DML_MODE_DEFAULT : ObDomainDMLMode::DOMAIN_DML_MODE_FT_SCAN;
       param.ft_doc_word_info_ = ft_doc_word_info_;
@@ -400,6 +353,15 @@ int ObDASWriteBuffer::init_dml_shadow_row(int64_t column_cnt, bool strip_lob_loc
     }
   }
   return ret;
+}
+
+int ObDASWriteBuffer::write_row(
+    const common::ObIArray<ObExpr *> &exprs, ObEvalCtx &ctx, DmlRow *&stored_row)
+{
+  if (!is_inited()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  return add_row(exprs, &ctx, stored_row, true);
 }
 
 int ObDASWriteBuffer::add_row(const common::ObIArray<ObExpr*> &exprs,
@@ -729,107 +691,6 @@ ObDASWriteBuffer::DmlRow *ObDASWriteBuffer::get_next_dml_row(DmlRow *cur_row)
   char *row_ptr = reinterpret_cast<char *>(cur_row);
   LinkNode *link_node = reinterpret_cast<LinkNode*>(row_ptr - NODE_HEADER_SIZE);
   return link_node->next_;
-}
-
-OB_DEF_SERIALIZE(ObDASWriteBuffer)
-{
-  int ret = OB_SUCCESS;
-  bool has_more = (datum_store_ != nullptr);
-  OZ(serialize_buffer_list(buf, buf_len, pos));
-  OB_UNIS_ENCODE(has_more);
-  if (has_more) {
-    OB_UNIS_ENCODE(*datum_store_);
-  }
-  OB_UNIS_ENCODE(row_extend_size_);
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObDASWriteBuffer)
-{
-  int64_t len = 0;
-  bool has_more = (datum_store_ != nullptr);
-  len += get_buffer_list_serialize_size();
-  OB_UNIS_ADD_LEN(has_more);
-  if (has_more) {
-    OB_UNIS_ADD_LEN(*datum_store_);
-  }
-  OB_UNIS_ADD_LEN(row_extend_size_);
-  return len;
-}
-
-OB_DEF_DESERIALIZE(ObDASWriteBuffer)
-{
-  int ret = OB_SUCCESS;
-  bool has_more = false;
-  OZ(deserialize_buffer_list(buf, data_len, pos));
-  OB_UNIS_DECODE(has_more);
-  if (OB_SUCC(ret) && has_more) {
-    void *buffer = das_alloc_->alloc(sizeof(ObChunkDatumStore), mem_attr_);
-    if (OB_ISNULL(buffer)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      datum_store_ = new(buffer) ObChunkDatumStore(mem_attr_.label_);
-      OB_UNIS_DECODE(*datum_store_);
-    }
-  }
-  OB_UNIS_DECODE(row_extend_size_);
-  return ret;
-}
-
-int ObDASWriteBuffer::serialize_buffer_list(char *buf, const int64_t buf_len, int64_t &pos) const
-{
-  int ret = OB_SUCCESS;
-  OB_UNIS_ENCODE(buffer_list_.size_);
-  if (OB_SUCC(ret)) {
-    DmlRow *dml_row = buffer_list_.header_.next_;
-    while (OB_SUCC(ret) && dml_row != nullptr) {
-      if (OB_FAIL(serialization::encode(buf, buf_len, pos, dml_row->row_size_))) {
-      } else if (dml_row->row_size_ > buf_len - pos) {
-        ret = OB_SIZE_OVERFLOW;
-      } else {
-        DmlRow *tmp_row = reinterpret_cast<DmlRow*>(buf + pos);
-        MEMCPY(tmp_row, dml_row, dml_row->row_size_);
-        DmlRow::unswizzling_datum(tmp_row->cells(), dml_row->cnt_, dml_row->payload_);
-        pos += dml_row->row_size_;
-        dml_row = ObDASWriteBuffer::get_next_dml_row(dml_row);
-      }
-    }
-  }
-  return ret;
-}
-
-int64_t ObDASWriteBuffer::get_buffer_list_serialize_size() const
-{
-  int64_t len = 0;
-  OB_UNIS_ADD_LEN(buffer_list_.size_);
-  DmlRow *dml_row = buffer_list_.header_.next_;
-  while (dml_row != nullptr) {
-    OB_UNIS_ADD_LEN(dml_row->row_size_);
-    len += dml_row->row_size_;
-    dml_row = ObDASWriteBuffer::get_next_dml_row(dml_row);
-  }
-
-  return len;
-}
-
-int ObDASWriteBuffer::deserialize_buffer_list(const char *buf, const int64_t data_len, int64_t &pos)
-{
-  int ret = OB_SUCCESS;
-  int64_t list_size = 0;
-  OB_UNIS_DECODE(list_size);
-  for (int64_t i = 0; OB_SUCC(ret) && i < list_size; ++i) {
-    int64_t row_size = 0;
-    DmlRow *row_buffer = nullptr;
-    OB_UNIS_DECODE(row_size);
-    OZ(create_link_buffer(row_size, row_buffer));
-    if (OB_SUCC(ret)) {
-      //deserialize row buffer data
-      MEMCPY(row_buffer, buf + pos, row_size);
-      row_buffer->swizzling(row_buffer->payload_);
-      pos += row_buffer->row_size_;
-    }
-  }
-  return ret;
 }
 
 int ObDASWriteBuffer::Iterator::get_next_row(const ObChunkDatumStore::StoredRow *&sr)

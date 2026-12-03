@@ -35,7 +35,6 @@ ObSqcCtx::ObSqcCtx(ObPxInitSqcArgs &sqc_arg) : msg_loop_(),
       transmit_data_ch_provider_(sqc_proxy_.get_msg_ready_cond()),
       all_tasks_finish_(false),
       interrupted_(false),
-      opt_stats_gather_whole_msg_proc_(msg_proc_),
       join_filter_count_row_whole_msg_proc_(msg_proc_)
 {
 }
@@ -45,6 +44,7 @@ int ObSqcCtx::add_whole_msg_provider(uint64_t op_id, dtl::ObDtlMsgType msg_type,
   int ret = OB_SUCCESS;
   if (OB_FAIL(provider.init(op_id, msg_type))) {
   } else if (OB_FAIL(whole_msg_provider_list_.push_back(&provider))) {
+    provider.destroy();
   }
   return ret;
 }

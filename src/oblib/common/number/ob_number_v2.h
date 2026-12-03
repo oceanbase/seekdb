@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_LIB_NUMBER_OB_NUMBER_V2_H_
 #define OCEANBASE_LIB_NUMBER_OB_NUMBER_V2_H_
 #include <stdint.h>
+#include <inttypes.h>
 #include <algorithm>
 #include "lib/ob_define.h"
 #include "lib/worker.h"
@@ -94,13 +95,6 @@ int poly_poly_mul(
     const T &multiplicand,
     const T &multiplier,
     T &product);
-
-//template <class T>
-//int poly_poly_div(
-//    const T &dividend,
-//    const T &divisor,
-//    T &quotient,
-//    T &remainder);
 
 // Compact number
 struct ObCompactNumber
@@ -264,7 +258,6 @@ public:
                    const bool do_rounding = true,
                    const bool catch_trunc_err = false);
   inline int round_v3(const int64_t scale);
-  int round_precision(const int64_t precision);
   int floor(const int64_t scale);
   int ceil(const int64_t scale);
   int check_and_round(const int64_t precision, const int64_t scale);
@@ -587,10 +580,8 @@ protected:
   int mul_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const;
   int mul_v2_(const ObNumber &other, ObNumber &value, IAllocator &allocator,
               const bool do_rounding = true) const;
-  int div_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const;
   int div_v2_(const ObNumber &other, ObNumber &value, IAllocator &allocator, const int32_t qscale = OB_MAX_DECIMAL_DIGIT,
               const bool do_rounding = true) const;
-  //int rem_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const;
   int rem_v2_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const;
   int round_remainder_(const ObNumber &other, ObNumber &value, IAllocator &allocator) const;
   int negate_(ObNumber &value, IAllocator &allocator) const;
@@ -609,7 +600,6 @@ protected:
   int get_npi_(int64_t n, ObNumber& out, ObIAllocator &alloc, const bool do_rounding = true) const;
   int get_npi_(double n, ObNumber& out, ObIAllocator &alloc, const bool do_rounding = true) const;
   int simple_factorial_for_sincos_(int64_t start, ObIAllocator &allocator, ObNumber &result) const;
-  int to_sci_str_(common::ObString &num_str, char *buf, const int64_t buf_len, int64_t &pos) const;
 protected:
   uint32_t *alloc_(IAllocator &allocator, const int64_t num, const lib::ObMemAttr *attr = NULL);
   int check_precision_(const int64_t precision, const int64_t scale);
@@ -646,6 +636,9 @@ protected:
   inline static Desc exp_max_(const Desc d1, const Desc d2) __attribute__((always_inline));
   inline static Desc exp_mul_(const Desc d1, const Desc d2) __attribute__((always_inline));
   inline static Desc exp_div_(const Desc d1, const Desc d2) __attribute__((always_inline));
+  template <typename Allocator>
+  int calculate_nonzero_remainder(const ObNumber &other, const Desc &dividend_desc,
+      const Desc &divisor_desc, Allocator &allocator, ObNumber &res) const;
   inline static Desc exp_rem_(const Desc d1, const Desc d2) __attribute__((always_inline));
   inline static bool is_ge_1_(const Desc d) __attribute__((always_inline));
   inline static bool is_lt_1_(const Desc d) __attribute__((always_inline));
@@ -756,16 +749,6 @@ public:
   void reset();
 private:
   int find_point_(
-      const char *str,
-      int64_t &length,
-      int64_t &integer_start,
-      int64_t &integer_end,
-      int64_t &decimal_start,
-      bool &negative,
-      bool &integer_zero,
-      bool &decimal_zero,
-      int &warning);
-  int find_point_v2_(
       const char *str,
       int64_t &length,
       int64_t &integer_start,
@@ -963,13 +946,6 @@ public:
     digits_[loc] = value;
   }
 
-//  void print() {
-//    printf("(%d) : ", len_);
-//    for (int i=len_ - 1; i>=0; --i)
-//      if (i == len_ - 1) printf("%d ", digits_[i]);
-//      else printf("%09d ", digits_[i]);
-//    printf("\n");
-//  }
 
   inline bool is_neg()
   {
@@ -1191,17 +1167,6 @@ public:
       }
       a.copy_from(tmp_cf, j);
       q.set(j, qq);
-//      printf("\nround %d-%lld %lld %lld %lld %lld\n",j,  qq, rr, tmp_value, a.digits_[j + n], a.digits_[j + n - 1]);
-//      q.print();
-//      if (rr == 0 && j > 0 && j + n - 2 <= zerotag) {
-//        --j;
-//        while (j >= 0) {
-//          q.set(j, 0);
-//          --j;
-//        }
-//        break;
-//      }
-//      q.print();
 
     }
     q.len_ = m;
@@ -1323,19 +1288,6 @@ public:
       // D5.
       q.set(j, qq);
 
-//      printf("\nround %d-%lld %lld %lld %lld %lld\n",j,  qq, rr, tmp_value, *aptr, *(aptr - 1));
-//      q.print();
-      // Optimization.
-      // If the current remainder is 0 and all subsequent divisors are 0, it indicates that the current division is exact, and the remaining quotient is all 0
-//      if (rr == 0 && j > 0 && (j + n - 2) <= zerotag) {
-//        --j;
-//        while (j >= 0) {
-//          q.set(j, 0);
-//          --j;
-//        }
-//        break;
-//      }
-//      q.print();
     }
     // D8.
     /* set q */
@@ -1615,8 +1567,7 @@ inline int ObNumber::add_v3(const ObNumber &left, const ObNumber &right, ObNumbe
 template <class T>
 int ObNumber::add(const ObNumber &other, ObNumber &value, T &allocator) const
 {
-  TAllocator<T> ta(allocator);
-  return add_v2_(other, value, ta);
+  return add_v2(other, value, allocator);
 }
 
 
@@ -1663,9 +1614,7 @@ template <class T>
 
 int ObNumber::sub(const ObNumber &other, ObNumber &value, T &allocator) const
 {
-  TAllocator<T> ta(allocator);
-  return sub_v2_(other, value, ta);
-
+  return sub_v2(other, value, allocator);
 }
 
 inline int ObNumber::mul_v3(const ObNumber &left, const ObNumber &right, ObNumber &result,
@@ -1696,13 +1645,6 @@ int ObNumber::mul_v2(const ObNumber &other, ObNumber &value, T &allocator) const
   return mul_v2_(other, value, ta);
 }
 
-//template <class T>
-//int ObNumber::div_v1(const ObNumber &other, ObNumber &value, T &allocator) const
-//{
-//  TAllocator<T> ta(allocator);
-//  return div_(other, value, ta);
-//}
-
 template <class T>
 int ObNumber::div_v2(const ObNumber &other, ObNumber &value, T &allocator) const
 {
@@ -1718,13 +1660,6 @@ int ObNumber::div(const ObNumber &other, ObNumber &value, T &allocator, const in
   return div_v2_(other, value, ta, qscale, do_rounding);
 }
 
-//template <class T>
-//int ObNumber::rem_v1(const ObNumber &other, ObNumber &value, T &allocator) const
-//{
-//  TAllocator<T> ta(allocator);
-//  return rem_(other, value, ta);
-//}
-
 template <class T>
 int ObNumber::rem_v2(const ObNumber &other, ObNumber &value, T &allocator) const
 {
@@ -1735,8 +1670,7 @@ int ObNumber::rem_v2(const ObNumber &other, ObNumber &value, T &allocator) const
 template <class T>
 int ObNumber::rem(const ObNumber &other, ObNumber &value, T &allocator) const
 {
-  TAllocator<T> ta(allocator);
-  return rem_v2_(other, value, ta);
+  return rem_v2(other, value, allocator);
 }
 
 template <class T>
@@ -2841,35 +2775,6 @@ int poly_poly_mul(
   return ret;
 }
 
-//template <class T>
-//uint64_t knuth_calc_delta(
-//    const int64_t j,
-//    T &u,
-//    T &v)
-//{
-//  uint64_t qq = 0;
-//  uint64_t base = u.base();
-//
-//  if (u.at(j) == v.at(1)) {
-//    qq = base - 1;
-//  } else {
-//    qq = (u.at(j) * base + u.at(j + 1)) / v.at(1);
-//  }
-//
-//  while (2 < v.size()) {
-//    uint64_t left = v.at(2) * qq;
-//    uint64_t right = (u.at(j) * base + u.at(j + 1) - qq * v.at(1)) * base + u.at(j + 2);
-//    if (left > right) {
-//      qq -= 1;
-//    } else {
-//      break;
-//    }
-//  }
-//  LIB_LOG(DEBUG, "after D3 ",
-//          K(j), K(qq));
-//  return qq;
-//}
-
 template <class T>
 int knuth_probe_quotient(
     const int64_t j,
@@ -2891,7 +2796,7 @@ int knuth_probe_quotient(
   if (OB_FAIL(qq_mul_v.ensure(v.size() + 1))) {
   } else if (OB_FAIL(poly_mono_mul(v, qq, qq_mul_v))) {
     ObCStringHelper helper;
-    _OB_LOG(WARN, "%lu mul %s u=%s fail, ret=%d", qq, helper.convert(v), helper.convert(u), ret);
+    _OB_LOG(WARN, "%" PRIu64 " mul %s u=%s fail, ret=%d", qq, helper.convert(v), helper.convert(u), ret);
   } else if (OB_FAIL(u_sub.ensure(n + 1))) {
   } else if (OB_FAIL(poly_poly_sub(u.ref(j, j + n), qq_mul_v.ref(1, n + 1), u_sub,
                                                 negative, truevalue))) {
@@ -2901,7 +2806,7 @@ int knuth_probe_quotient(
   } else if (!negative
              && OB_FAIL(u.assign(u_sub, j, j + n))) {
     ObCStringHelper helper;
-    _OB_LOG(WARN, "assign %s to u[%ld,%ld] fail, ret=%d", helper.convert(u_sub), j, j + n, ret);
+    _OB_LOG(WARN, "assign %s to u[%" PRId64 ",%" PRId64 "] fail, ret=%d", helper.convert(u_sub), j, j + n, ret);
   } else {
     // do nothing
   }
@@ -2919,7 +2824,7 @@ int knuth_probe_quotient(
       _OB_LOG(WARN, "%s add %s fail, ret=%d", helper.convert(u_sub), helper.convert(v), ret);
     } else if (OB_FAIL(u.assign(u_add.ref(1, n + 1), j, j + n))) {
       ObCStringHelper helper;
-      _OB_LOG(WARN, "assign %s to u[%ld,%ld] fail, ret=%d",
+      _OB_LOG(WARN, "assign %s to u[%" PRId64 ",%" PRId64 "] fail, ret=%d",
               helper.convert(u_add.ref(1, n + 1)), j, j + n, ret);
     } else {
       // do nothing
@@ -2928,100 +2833,6 @@ int knuth_probe_quotient(
 
   return ret;
 }
-
-//template <class T>
-//int poly_poly_div(
-//    const T &dividend,
-//    const T &divisor,
-//    T &quotient,
-//    T &remainder)
-//{
-//  int ret = OB_SUCCESS;
-//
-//  uint64_t base = dividend.base();
-//  int64_t dividend_size = dividend.size();
-//  int64_t divisor_size = divisor.size();
-//  int64_t div_size = dividend_size - divisor_size + 1;
-//  int64_t quotient_size = quotient.size();
-//  int64_t remainder_size = remainder.size();
-//
-//  int64_t n = divisor_size;
-//  int64_t m = dividend_size - n;
-//  T u;
-//  T v;
-//  T &q = quotient;
-//  u.set_base(base);
-//  v.set_base(base);
-//
-//  if (OB_UNLIKELY(MAX_BASE < base
-//      || base != divisor.base()
-//      || base != quotient.base()
-//      || base != remainder.base()
-//      || 0 >= divisor_size
-//      || divisor_size >= dividend_size
-//      || div_size != quotient_size
-//      || divisor_size != remainder_size)) {
-//    ret = OB_INVALID_ARGUMENT;
-//    LIB_LOG(ERROR, "the input param is invalid");
-//  } else {
-//    // Knuth Algo:
-//    // D1
-//    uint64_t d = base / (divisor.at(0) + 1);
-//
-//    if (OB_FAIL(u.ensure(dividend_size + 1))) {
-//      _OB_LOG(WARN, "ensure dividend fail ret=%d size=%ld", ret, dividend_size + 1);
-//    } else if (OB_FAIL(v.ensure(divisor_size + 1))) {
-//      _OB_LOG(WARN, "ensure divisor fail ret=%d size=%ld", ret, divisor_size + 1);
-//    }
-//    if (OB_FAIL(poly_mono_mul(dividend, d, u))) {
-//      ObCStringHelper helper;
-//      _OB_LOG(WARN, "%s mul %lu fail, ret=%d", helper.convert(dividend), d, ret);
-//    } else if (OB_FAIL(poly_mono_mul(divisor, d, v))) {
-//      ObCStringHelper helper;
-//      _OB_LOG(WARN, "%s mul %lu fail, ret=%d", helper.convert(divisor), d, ret);
-//    } else {
-//      LIB_LOG(DEBUG, "Knuth Algo start",
-//              K(dividend), K(divisor), K(d), K(u), K(v), K(n), K(m));
-//
-//      // D2
-//      int64_t j = 0;
-//      while (true) {
-//        // D3
-//        uint64_t qq = knuth_calc_delta(j, u, v);
-//
-//        // D4, D6
-//        if (OB_FAIL(knuth_probe_quotient(j, u, v, qq))) {
-//          break;
-//        }
-//
-//        // D5
-//        q.set(j, qq);
-//        LIB_LOG(DEBUG, "after D5",
-//                K(j), K(q));
-//
-//        // D7
-//        j += 1;
-//        if (m < j) {
-//          break;
-//        }
-//      }
-//
-//      if (OB_SUCC(ret)) {
-//        uint64_t r = 0;
-//        if (OB_FAIL(poly_mono_div(u.ref(m + 1, m + n), d, remainder, r))) {
-//          ObCStringHelper helper;
-//          _OB_LOG(WARN, "%s div %lu fail, ret=%d", helper.convert(u.ref(m + 1, m + n)), d, ret);
-//        }
-//      }
-//
-//      ObCStringHelper helper;
-//      _OB_LOG(DEBUG, "Knuth Algo end, %s / %s = %s ... %s",
-//              helper.convert(dividend), helper.convert(divisor),
-//              helper.convert(quotient), helper.convert(remainder));
-//    }
-//  }
-//  return ret;
-//}
 
 inline void ObNumber::set_zero()
 {

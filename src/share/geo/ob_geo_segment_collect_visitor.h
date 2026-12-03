@@ -24,7 +24,7 @@ namespace oceanbase
 namespace common
 {
 
-class ObGeoSegmentCollectVisitor : public ObEmptyGeoVisitor
+class ObGeoSegmentCollectVisitor : public NonNullGeoVisitor
 {
 public:
   ObGeoSegmentCollectVisitor(ObLineSegments *segments)
@@ -37,7 +37,6 @@ public:
     is_collect_mono_(false) {}
 
   virtual ~ObGeoSegmentCollectVisitor() {}
-  bool prepare(ObGeometry *geo);  
   int visit(ObIWkbGeomLineString *geo);
   int visit(ObIWkbGeogLineString *geo);
   int visit(ObIWkbGeomLinearRing *geo);
@@ -49,6 +48,8 @@ public:
   bool is_end(ObIWkbGeogLinearRing *geo) override { UNUSED(geo); return true;}
   bool set_after_visitor() { return false; }
 private:
+  template <typename Geometry>
+  int collect_line_segments(Geometry *geo);
   template<typename T_IBIN>
   int collect_line_segment(T_IBIN *geo);
   template<typename T_IBIN>

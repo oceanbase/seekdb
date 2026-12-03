@@ -155,12 +155,6 @@ int ObMdsInfoDistinctMgr::check_mds_filter_info(
   const compaction::ObMdsFilterInfo &mds_filter_info)
 {
   int ret = OB_SUCCESS;
-#ifdef ERRSIM
-  if (OB_SUCC(ret) && EN_COMPACTION_SKIP_MDS_WHEN_CHECK) {
-    FLOG_INFO("ERRSIM EN_COMPACTION_SKIP_MDS_WHEN_CHECK", KR(ret), K_(distinct_array));
-    distinct_array_.reuse();
-  }
-#endif
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (distinct_array_.empty() && mds_filter_info.is_empty()) {

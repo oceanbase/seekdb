@@ -30,61 +30,55 @@ namespace sql {
 
 class ObPxSqcHandler;
 
-// In-process SQC launcher for the parallel (async) scheduler.
-// QC and SQC execute in the same process. Each launch clones the execution
-// state into a fresh handler and starts the SQC worker threads.
-class ObLocalSqcLauncher
+class ObLocalSqcLauncherBase
 {
 public:
-  ObLocalSqcLauncher(const share::ObGlobalContext &gctx)
-    : exec_ctx_(CURRENT_CONTEXT->get_arena_allocator(),
-          share::server_service<ObSQLSessionMgr>()),
-      phy_plan_(),
-      unregister_interrupt_(false)
-  {}
-  ~ObLocalSqcLauncher() = default;
   int init(const ObExecContext::RuntimeServices &runtime_services);
   void destroy();
-  int process();
-  int after_process(int error_code);
-  // in-process entry: decode the serialized args buffer into the sqc handler.
   int decode_arg(const char *buf, const int64_t len, int64_t &pos);
-  ObPxInitSqcResponse &get_result() { return result_; }
   ObPxInitSqcArgs &get_arg() { return arg_; }
-private:
-  int pre_setup_op_input(ObPxSqcHandler &sqc_handler);
-  int startup_normal_sqc(ObPxSqcHandler &sqc_handler);
-private:
+
+protected:
+  ObLocalSqcLauncherBase()
+    : exec_ctx_(CURRENT_CONTEXT->get_arena_allocator(),
+          share::server_service<ObSQLSessionMgr>()),
+      phy_plan_()
+  {}
+  ~ObLocalSqcLauncherBase() = default;
+
   ObPxInitSqcArgs arg_;
   ObPxInitSqcResponse result_;
   sql::ObDesExecContext exec_ctx_;
   sql::ObPhysicalPlan phy_plan_;
+};
+
+// In-process SQC launcher for the parallel (async) scheduler.
+// QC and SQC execute in the same process. Each launch clones the execution
+// state into a fresh handler and starts the SQC worker threads.
+class ObLocalSqcLauncher : public ObLocalSqcLauncherBase
+{
+public:
+  ObLocalSqcLauncher(const share::ObGlobalContext &) : unregister_interrupt_(false) {}
+  ~ObLocalSqcLauncher() = default;
+  int process();
+  int after_process(int error_code);
+  ObPxInitSqcResponse &get_result() { return result_; }
+private:
+  int pre_setup_op_input(ObPxSqcHandler &sqc_handler);
+  int startup_normal_sqc(ObPxSqcHandler &sqc_handler);
   bool unregister_interrupt_;
 };
 
 
 // The fast scheduler runs its single SQC task on the local launcher thread.
-class ObLocalFastSqcLauncher
+class ObLocalFastSqcLauncher : public ObLocalSqcLauncherBase
 {
 public:
-  ObLocalFastSqcLauncher(const share::ObGlobalContext &gctx)
-    : exec_ctx_(CURRENT_CONTEXT->get_arena_allocator(),
-          share::server_service<ObSQLSessionMgr>()),
-      phy_plan_()
-  {}
+  ObLocalFastSqcLauncher(const share::ObGlobalContext &) {}
   ~ObLocalFastSqcLauncher() = default;
-  int init(const ObExecContext::RuntimeServices &runtime_services);
-  void destroy();
   int process();
-  int decode_arg(const char *buf, const int64_t len, int64_t &pos);
-  ObPxInitSqcArgs &get_arg() { return arg_; }
 private:
   int startup_normal_sqc(ObPxSqcHandler &sqc_handler);
-private:
-  ObPxInitSqcArgs arg_;
-  ObPxInitSqcResponse result_;
-  sql::ObDesExecContext exec_ctx_;
-  sql::ObPhysicalPlan phy_plan_;
 };
 
 

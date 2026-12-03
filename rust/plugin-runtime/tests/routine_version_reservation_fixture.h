@@ -275,10 +275,10 @@ inline void run()
   const auto &owned = *wire.operations().at(0).create_arg_;
   CHECK(owned.dependency_infos_.at(0).get_ref_timestamp() == expected);
   auto fence = std::make_unique<ObDDLService>();
-  CHECK(fence->check_parallel_ddl_conflict(guard, owned) == OB_SUCCESS);
+  CHECK(fence->check_based_schema_objects(guard, owned) == OB_SUCCESS);
   dependent.based_schema_object_infos_.at(0).schema_version_ = expected - 1;
-  CHECK(fence->check_parallel_ddl_conflict(guard, dependent) == OB_ERR_PARALLEL_DDL_CONFLICT);
-  CHECK(fence->check_parallel_ddl_conflict(guard, owned) == OB_SUCCESS); // independent wire ownership
+  CHECK(fence->check_based_schema_objects(guard, dependent) == OB_ERR_PARALLEL_DDL_CONFLICT);
+  CHECK(fence->check_based_schema_objects(guard, owned) == OB_SUCCESS); // independent wire ownership
   CHECK(dependencies.assign(owned.dependency_infos_) == OB_SUCCESS);
   transaction.fail_table_ = "__all_dependency";
   CHECK(ObDependencyInfo::insert_dependency_infos(transaction, dependencies, 500001,
@@ -287,7 +287,7 @@ inline void run()
   CHECK(transaction.writes_.back().find(std::to_string(expected)) != std::string::npos);
   CHECK(overlay->erase(staged->get_database_id(), staged->get_routine_name(), staged->get_routine_type(),
       staged->get_routine_id()) == OB_SUCCESS);
-  CHECK(fence->check_parallel_ddl_conflict(guard, owned) == OB_ERR_PARALLEL_DDL_CONFLICT);
+  CHECK(fence->check_based_schema_objects(guard, owned) == OB_ERR_PARALLEL_DDL_CONFLICT);
   CHECK(guard.reset() == OB_SUCCESS);
 
   oceanbase::obcall::ObCreateRoutineArg metadata;

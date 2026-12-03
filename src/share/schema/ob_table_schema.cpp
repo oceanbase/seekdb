@@ -16,9 +16,10 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "common/datum/ob_datum.h"
+#include <inttypes.h>
 #include "share/schema/ob_col_desc.h"  // ObColDesc complete type(previously hidden behind the ddl_common include chain)
 #include "ob_table_schema.h"
-#include "lib/compress/ob_compressor_pool.h"
+#include "lib/compress/ob_compress_util.h"
 #include "share/schema/ob_partition_array_utils.h"
 #include "share/schema/ob_part_mgr_util.h"
 namespace oceanbase
@@ -389,154 +390,6 @@ int64_t ObSimpleTableSchemaV2::get_convert_size() const
   return convert_size;
 }
 
-int ObSimpleTableSchemaV2::check_has_all_server_readonly_replica(
-    share::schema::ObSchemaGetterGuard &guard,
-    bool &has) const
-{
-  int ret = OB_SUCCESS;
-  has = false;
-  return ret;
-}
-
-
-int ObSimpleTableSchemaV2::check_is_all_server_readonly_replica(
-    share::schema::ObSchemaGetterGuard &guard,
-    bool &is) const
-{
-  int ret = OB_SUCCESS;
-  is = false;
-  return ret;
-}
-
-#define ASSIGN_COMPARE_PARTITION_ERROR(ERROR_STRING, USER_ERROR) { \
-  if (OB_SUCC(ret)) { \
-    if (OB_NOT_NULL(ERROR_STRING)) { \
-      if (OB_FAIL(ERROR_STRING->assign(USER_ERROR))) { \
-        LOG_WARN("fail to assign user error", KR(ret));\
-      }\
-    }\
-  }\
-}\
-// compare two table partition details
-int ObSimpleTableSchemaV2::compare_partition_option(const schema::ObSimpleTableSchemaV2 &t1,
-                                                    const schema::ObSimpleTableSchemaV2 &t2,
-                                                    bool check_subpart,
-                                                    bool &is_matched,
-                                                    ObSqlString *user_error)
-{
-  int ret = OB_SUCCESS;
-  is_matched = true;
-  const schema::ObPartitionOption &t1_part = t1.get_part_option();
-    const schema::ObPartitionOption &t2_part = t2.get_part_option();
-    schema::ObPartitionFuncType t1_part_func_type = t1_part.get_part_func_type();
-    schema::ObPartitionFuncType t2_part_func_type = t2_part.get_part_func_type();
-
-    //non-partitioned table do not need to compare with partitioned table
-    if ((PARTITION_LEVEL_ZERO == t1.get_part_level() && PARTITION_LEVEL_ZERO != t2.get_part_level())
-        || (PARTITION_LEVEL_ZERO != t1.get_part_level() && PARTITION_LEVEL_ZERO == t2.get_part_level())) {
-      is_matched = false;
-      LOG_WARN("not all tables are non-partitioned or partitioned", K(t1.get_part_level()), K(t2.get_part_level()));
-      ASSIGN_COMPARE_PARTITION_ERROR(user_error, "not all tables are non-partitioned or partitioned");
-    } else if (PARTITION_LEVEL_ZERO == t1.get_part_level()
-              && PARTITION_LEVEL_ZERO == t2.get_part_level()) {
-      //both non-partition table is matched
-    } else if (t1_part_func_type != t2_part_func_type && (!::oceanbase::share::schema::is_key_part(t1_part_func_type) || !::oceanbase::share::schema::is_key_part(t2_part_func_type))) {
-      is_matched = false;
-      LOG_WARN("partition func type not matched", K(t1_part), K(t2_part));
-      ASSIGN_COMPARE_PARTITION_ERROR(user_error, "partition func type not matched");
-    } else if (schema::PARTITION_FUNC_TYPE_MAX == t1_part_func_type) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (t1.get_partition_num() != t1_part.get_part_num()
-            || t2.get_partition_num() != t2_part.get_part_num()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (t1.get_partition_num() != t2.get_partition_num()) {
-      is_matched = false;
-      LOG_WARN("partition num is not equal", K(t1.get_partition_num()), K(t2.get_partition_num()));
-      ASSIGN_COMPARE_PARTITION_ERROR(user_error, "partition num not equal");
-    } else if (::oceanbase::share::schema::is_hash_part(t1_part_func_type)
-              || ::oceanbase::share::schema::is_key_part(t1_part_func_type)) {
-      //level one is hash and key, just need to compare part num and part type
-      //do nothing
-    } else if (::oceanbase::share::schema::is_range_part(t1_part_func_type)
-            || ::oceanbase::share::schema::is_list_part(t1_part_func_type)) {
-      if (OB_ISNULL(t1.get_part_array())
-          || OB_ISNULL(t2.get_part_array())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        int64_t t1_part_num = t1.get_partition_num();
-        for (int64_t i = 0; i < t1_part_num && is_matched && OB_SUCC(ret); i++) {
-          is_matched = false;
-          schema::ObPartition *table_part1 = t1.get_part_array()[i];
-          schema::ObPartition *table_part2 = t2.get_part_array()[i];
-          if (OB_ISNULL(table_part1) || OB_ISNULL(table_part2)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(schema::ObPartitionUtils::check_partition_value(
-                        *table_part1, *table_part2, t1_part_func_type, is_matched, user_error))) {
-          }
-        }
-      }
-    } else {
-      ret = OB_NOT_SUPPORTED;
-    }
-    if (OB_SUCC(ret) && is_matched && check_subpart) {
-      if (t1.get_part_level() != t2.get_part_level()) {
-        is_matched = false;
-        LOG_WARN("two table part level is not equal");
-        ASSIGN_COMPARE_PARTITION_ERROR(user_error, "part level is not equal");
-      } else if (PARTITION_LEVEL_TWO != t1.get_part_level()) {
-        //don't have sub part, just skip
-      } else {
-        const schema::ObSubPartitionOption &t1_subpart = t1.get_sub_part_option();
-        const schema::ObSubPartitionOption &t2_subpart = t2.get_sub_part_option();
-        schema::ObPartitionFuncType t1_subpart_func_type = t1_subpart.get_part_func_type();
-        schema::ObPartitionFuncType t2_subpart_func_type = t2_subpart.get_part_func_type();
-        if (t1_subpart_func_type != t2_subpart_func_type
-          && (!::oceanbase::share::schema::is_key_part(t1_subpart_func_type) || !::oceanbase::share::schema::is_key_part(t2_subpart_func_type))) {
-          is_matched = false;
-          LOG_WARN("subpartition func type not matched", K(t1_subpart), K(t2_subpart));
-          ASSIGN_COMPARE_PARTITION_ERROR(user_error, "subpartition func type not matched");
-        } else if (schema::PARTITION_FUNC_TYPE_MAX == t1_subpart_func_type) {
-          ret = OB_INVALID_ARGUMENT;
-        } else {
-          const int64_t t1_level_one_part_num = t1.get_partition_num();
-          for (int64_t i = 0; OB_SUCC(ret) && i < t1_level_one_part_num && is_matched; i++) {
-            schema::ObPartition *table_part1 = t1.get_part_array()[i];
-            schema::ObPartition *table_part2 = t2.get_part_array()[i];
-            if (OB_ISNULL(table_part1) || OB_ISNULL(table_part2)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (table_part1->get_subpartition_num() != table_part1->get_sub_part_num()
-                    || table_part2->get_subpartition_num() != table_part2->get_sub_part_num()) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (table_part1->get_subpartition_num() != table_part2->get_subpartition_num()) {
-              is_matched = false;
-              LOG_WARN("subpartition num is not equal", K(table_part1->get_subpartition_num()), K(table_part2->get_subpartition_num()));
-              ASSIGN_COMPARE_PARTITION_ERROR(user_error, "subpartition num not matched");
-            } else if (::oceanbase::share::schema::is_hash_part(t1_subpart_func_type)
-                     || ::oceanbase::share::schema::is_key_part(t1_subpart_func_type)) {
-              //level two is hash and key, just need to compare part num and part type
-              //do nothing
-            } else if (::oceanbase::share::schema::is_range_part(t1_subpart_func_type)
-                    || ::oceanbase::share::schema::is_list_part(t1_subpart_func_type)) {
-              const int64_t t1_level_two_part_num = table_part1->get_subpartition_num();
-              for (int64_t j = 0; OB_SUCC(ret) && j < t1_level_two_part_num && is_matched; j++) {
-                is_matched = false;
-                schema::ObSubPartition *table_subpart1 = table_part1->get_subpart_array()[j];
-                schema::ObSubPartition *table_subpart2 = table_part2->get_subpart_array()[j];
-                if (OB_ISNULL(table_subpart1) || OB_ISNULL(table_subpart2)) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else if (OB_FAIL(schema::ObPartitionUtils::check_partition_value(
-                            *table_subpart1, *table_subpart2, t1_subpart_func_type, is_matched, user_error))) {
-                }
-              }
-            } else {
-              ret = OB_NOT_SUPPORTED;
-            }
-          }
-        }
-      }
-    }
-  return ret;
-}
 
 int64_t ObSimpleTableSchemaV2::to_string(char *buf, const int64_t buf_len) const
 {
@@ -651,31 +504,6 @@ int ObSimpleTableSchemaV2::get_tablet_ids(common::ObIArray<ObTabletID> &tablet_i
   return ret;
 }
 
-int ObSimpleTableSchemaV2::get_first_level_hidden_tablet_ids(common::ObIArray<ObTabletID> &tablet_ids) const
-{
-  int ret = OB_SUCCESS;
-  ObPartitionLevel part_level = get_part_level();
-  if (part_level >= PARTITION_LEVEL_MAX) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(!has_tablet())) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (PARTITION_LEVEL_ONE != part_level || OB_ISNULL(hidden_partition_array_)) {
-    ret = OB_NOT_SUPPORTED;
-  } else {
-    if (get_hidden_partition_num() < 1) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      for (int64_t i = 0; i < get_hidden_partition_num() && OB_SUCC(ret); ++i) {
-        if (OB_ISNULL(hidden_partition_array_[i])) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(tablet_ids.push_back(hidden_partition_array_[i]->get_tablet_id()))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
 int ObSimpleTableSchemaV2::get_part_idx_by_tablet(const ObTabletID &tablet_id, int64_t &part_idx, int64_t &subpart_idx) const
 {
   int ret = OB_SUCCESS;
@@ -733,48 +561,6 @@ int ObSimpleTableSchemaV2::get_part_idx_by_tablet(const ObTabletID &tablet_id, i
   if (OB_FAIL(ret)) {
     part_idx = OB_INVALID_INDEX;
     subpart_idx = OB_INVALID_INDEX;
-  }
-  return ret;
-}
-
-// only used for the first level parition;
-// not support get subpart_id by tablet_id;
-int ObSimpleTableSchemaV2::get_hidden_part_id_by_tablet_id(const ObTabletID &tablet_id, int64_t &part_id /*OUT*/) const
-{
-  int ret = OB_SUCCESS;
-  part_id = OB_INVALID_PARTITION_ID;
-  if (!tablet_id.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (part_level_ != PARTITION_LEVEL_ONE) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (!has_tablet()) {
-    ret = OB_OP_NOT_ALLOW;
-  } else {
-    ObPartition **part_array = get_hidden_part_array();
-    int64_t part_num = get_hidden_partition_num();
-    if (OB_ISNULL(part_array)) {
-      ret = OB_TABLET_NOT_EXIST;
-    } else {
-      bool found = false;
-      for (int64_t i = 0; OB_SUCC(ret) && i < part_num && !found; ++i) {
-        if (OB_ISNULL(part_array[i])) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (PARTITION_LEVEL_ONE == part_level_) {
-          if (part_array[i]->get_tablet_id() == tablet_id) {
-            part_id = part_array[i]->get_part_id();
-            found = true;
-          }
-        }
-      }
-      if (OB_FAIL(ret)) {
-        // error occurred
-      } else if (!found) {
-        ret = OB_TABLET_NOT_EXIST;
-      }
-    }
-  }
-  if (OB_FAIL(ret)) {
-    part_id = OB_INVALID_PARTITION_ID;
   }
   return ret;
 }
@@ -1572,14 +1358,14 @@ int ObTableSchema::set_compress_func_name(const char *compressor)
     ret = OB_INVALID_ARGUMENT;
   } else if (strlen(compressor) == 0) {
     compressor_type_ = ObCompressorType::NONE_COMPRESSOR;
-  } else if (OB_FAIL(ObCompressorPool::get_instance().get_compressor_type(compressor, compressor_type_))) {
+  } else if (OB_FAIL(common::get_compressor_type(compressor, compressor_type_))) {
   }
   return ret;
 }
 
 int ObTableSchema::set_compress_func_name(const ObString &compressor)
 {
-  return ObCompressorPool::get_instance().get_compressor_type(compressor, compressor_type_);
+  return common::get_compressor_type(compressor, compressor_type_);
 }
 
 int ObTableSchema::set_row_store_type(const ObString &row_store)
@@ -2023,22 +1809,22 @@ int ObTableSchema::create_cons_name_automatically(ObString &cst_name,
   if (OB_SUCC(ret)) {
     switch (cst_type) {
       case CONSTRAINT_TYPE_PRIMARY_KEY: {
-        if (OB_FAIL(cons_name_postfix_str.append_fmt("_OBPK_%ld",ObTimeUtility::current_time()))) {
+        if (OB_FAIL(cons_name_postfix_str.append_fmt("_OBPK_%" PRId64 "",ObTimeUtility::current_time()))) {
         }
         break;
       }
       case CONSTRAINT_TYPE_CHECK: {
-        if (OB_FAIL(cons_name_postfix_str.append_fmt("_OBCHECK_%ld", ObTimeUtility::current_time()))) {
+        if (OB_FAIL(cons_name_postfix_str.append_fmt("_OBCHECK_%" PRId64 "", ObTimeUtility::current_time()))) {
         }
         break;
       }
       case CONSTRAINT_TYPE_UNIQUE_KEY: {
-        if (OB_FAIL(cons_name_postfix_str.append_fmt("_OBUNIQUE_%ld",ObTimeUtility::current_time()))) {
+        if (OB_FAIL(cons_name_postfix_str.append_fmt("_OBUNIQUE_%" PRId64 "",ObTimeUtility::current_time()))) {
         }
         break;
       }
       case CONSTRAINT_TYPE_NOT_NULL: {
-        if (OB_FAIL(cons_name_postfix_str.append_fmt("_OBNOTNULL_%ld",ObTimeUtility::current_time()))) {
+        if (OB_FAIL(cons_name_postfix_str.append_fmt("_OBNOTNULL_%" PRId64 "",ObTimeUtility::current_time()))) {
         }
         break;
       }
@@ -2102,29 +1888,6 @@ int ObTableSchema::create_cons_name_for_recyclebin(ObString &cst_name,
   return ret;
 }
 
-int ObTableSchema::create_cons_name_automatically_with_dup_check(ObString &cst_name,
-                                                  const ObString &table_name,
-                                                  common::ObIAllocator &allocator,
-                                                  ObConstraintType cst_type,
-                                                  share::schema::ObSchemaGetterGuard &schema_guard,
-                                                  const uint64_t database_id,
-                                                  const int64_t retry_times,
-                                                  bool &cst_name_generated)
-{
-  int ret = OB_SUCCESS;
-  cst_name_generated = false;
-  uint64_t constraint_id = OB_INVALID_ID;
-  for (int64_t i = 0; OB_SUCC(ret) && i <= retry_times && !cst_name_generated; i++) {
-    if (OB_FAIL(create_cons_name_automatically(cst_name, table_name, allocator, cst_type))) {
-    } else if (OB_FAIL(schema_guard.get_constraint_id(database_id,
-                        cst_name, constraint_id))) {
-    } else {
-      cst_name_generated = OB_INVALID_ID == constraint_id;
-    }
-  }
-  return ret;
-}
-
 bool ObTableSchema::is_sys_generated_name(bool check_unknown) const
 {
   bool bret = false;
@@ -2139,42 +1902,6 @@ bool ObTableSchema::is_sys_generated_name(bool check_unknown) const
     bret = false;
   }
   return bret;
-}
-
-// description: Legacy generated-name convention for restoring an indexed table from recyclebin.
-//  for the index on the table
-//              Generation rules: idx_name_restore_auto = RECYCLE_OBIDX_timestamp
-int ObTableSchema::create_new_idx_name_after_recyclebin_restore(
-    ObTableSchema &new_table_schema,
-    common::ObString &new_idx_name,
-    common::ObIAllocator &allocator,
-    ObSchemaGetterGuard &guard)
-{
-  int ret = OB_SUCCESS;
-  ObString tmp_str = "RECYCLE";
-  ObString temp_idx_name;
-  bool is_dup_idx_name_exist = true;
-  const ObSimpleTableSchemaV2* simple_table_schema = NULL;
-
-  while (OB_SUCC(ret) && is_dup_idx_name_exist) {
-    if (OB_FAIL(create_idx_name_automatically(temp_idx_name, tmp_str, allocator))) {
-    } else if (OB_FAIL(build_index_table_name(allocator,
-                                              new_table_schema.get_data_table_id(),
-                                              temp_idx_name,
-                                              new_idx_name))) {
-    } else if (OB_FAIL(guard.get_simple_table_schema(
-                                                     new_table_schema.get_database_id(),
-                                                     new_idx_name,
-                                                     true,
-                                                     simple_table_schema))) {
-    } else if (NULL != simple_table_schema) {
-      is_dup_idx_name_exist = true;
-    } else {
-      is_dup_idx_name_exist = false;
-    }
-  }
-
-  return ret;
 }
 
 void ObTableSchema::construct_partition_key_column(
@@ -2276,34 +2003,6 @@ int ObTableSchema::get_simple_index_infos(
     }
   }
 
-  return ret;
-}
-
-int ObTableSchema::get_default_row(
-    get_default_value func,
-    const common::ObIArray<ObColDesc> &column_ids,
-    ObNewRow &default_row) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(default_row.cells_) || default_row.count_ != column_ids.count() || column_ids.count() > column_cnt_) {
-    ret = OB_INVALID_ARGUMENT;
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
-    bool found = false;
-    for (int64_t j = 0; OB_SUCC(ret) && !found && j < column_cnt_; ++j) {
-      ObColumnSchemaV2 *column = column_array_[j];
-      if (NULL == column) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (column->get_column_id() == column_ids.at(i).col_id_) {
-        default_row.cells_[i] = (column->*func)();
-        found = true;
-      }
-    }
-    if (OB_SUCC(ret) && !found) {
-      ret = OB_ERR_SYS;
-    }
-  }
   return ret;
 }
 
@@ -2485,25 +2184,6 @@ const ObColumnSchemaV2 *ObTableSchema::get_fulltext_column(const ColumnReference
     }
   }
   return column;
-}
-
-int64_t ObTableSchema::get_column_idx(const uint64_t column_id, const bool ignore_hidden_column /* = false */ ) const
-{
-  int64_t ret_idx = -1;
-  int64_t column_idx = 0;
-  for (int64_t i = 0; i < column_cnt_ && NULL != column_array_[i]; ++i) {
-    if (column_array_[i]->get_column_id() == column_id) {
-      ret_idx = column_idx;
-      break;
-    }
-
-    if (ignore_hidden_column && column_array_[i]->is_hidden()) {
-      // When ignoring hidden columns, the number of hidden columns will not be counted
-    } else {
-      column_idx++;
-    }
-  }
-  return ret_idx;
 }
 
 int64_t ObTableSchema::get_convert_size() const
@@ -3428,25 +3108,6 @@ int ObTableSchema::check_alter_column_in_foreign_key(const ObColumnSchemaV2 &src
   return ret;
 }
 
-int ObTableSchema::convert_char_to_byte_semantics(const ObColumnSchemaV2 *col_schema,
-                                                  int32_t &col_byte_len) const
-{
-  int ret = OB_SUCCESS;
-  col_byte_len = col_schema->get_data_length();
-  if (col_schema->get_meta_type().is_character_type()) {
-    int64_t mbmaxlen = 0;
-    if (OB_FAIL(ObCharset::get_mbmaxlen_by_coll(
-                col_schema->get_collation_type(), mbmaxlen))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (0 >= mbmaxlen) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      col_byte_len = static_cast<int32_t>(col_byte_len * mbmaxlen);
-    }
-  }
-  return ret;
-}
-
 static int check_type_info_incremental_change(
     const ObColumnSchemaV2 &old_schema,
     const ObColumnSchemaV2 &new_schema,
@@ -3670,22 +3331,6 @@ int ObTableSchema::check_has_trigger_on_table(
         trigger_info->is_enable() &&
         (trigger_info->get_trigger_events() & trig_event) != 0) {
       is_enable = true;
-    }
-  }
-  return ret;
-}
-
-int ObTableSchema::get_not_null_constraint_map(hash::ObHashMap<uint64_t, uint64_t> &cst_map) const
-{
-  int ret = OB_SUCCESS;
-  for (ObTableSchema::const_constraint_iterator iter = constraint_begin();
-       OB_SUCC(ret) && iter != constraint_end();
-       ++iter) {
-    if (CONSTRAINT_TYPE_NOT_NULL == (*iter)->get_constraint_type()) {
-      if (OB_UNLIKELY(0 == (*iter)->get_column_cnt()) || OB_ISNULL((*iter)->cst_col_begin())) {
-        ret = OB_SUCCESS;
-      } else if (OB_FAIL(cst_map.set_refactored(*(*iter)->cst_col_begin(), (*iter)->get_constraint_id()))) {
-      }
     }
   }
   return ret;
@@ -4187,15 +3832,6 @@ int ObTableSchema::check_rowkey_column_can_be_altered(const ObColumnSchemaV2 *sr
 {
   int ret = OB_SUCCESS;
   //rowkey column will always be not null
-  //  if (dst_schema->is_nullable()) {
-  //    ret = OB_ERR_UPDATE_ROWKEY_COLUMN;
-  //    LOG_WARN("The rowkey column can not be null", K(ret));
-  //  }
-  //todo cangdi will check alter table add primary key
-  //  if (!dst_schema->is_rowkey_column() && get_rowkey_column_num() <= 1) {
-  //    ret = OB_NOT_SUPPORTED;
-  //    LOG_WARN("There must be at least one primary key column", K(ret));
-  //  }
   const ObColumnSchemaV2 *column = NULL;
   int64_t rowkey_varchar_col_length = 0;
   int64_t length = 0;
@@ -4904,47 +4540,6 @@ int ObTableSchema::has_not_null_unique_key(ObSchemaGetterGuard &schema_guard, bo
   return ret;
 }
 
-int ObTableSchema::is_table_with_logic_pk(ObSchemaGetterGuard &schema_guard, bool &bool_result) const
-{
-  int ret = OB_SUCCESS;
-  bool_result = false;
-  ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
-  if (!is_valid()) {
-    ret = OB_SCHEMA_ERROR;
-  } else if (OB_FAIL(get_simple_index_infos(simple_index_infos))) {
-  } else {
-    
-    for (int64_t i = 0; !bool_result && OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {
-      const ObTableSchema *index_table_schema = NULL;
-      const ObSimpleTableSchemaV2 *simple_index_schema = NULL;
-      if (OB_FAIL(schema_guard.get_simple_table_schema(
-        simple_index_infos.at(i).table_id_, simple_index_schema))) {
-      } else if (OB_UNLIKELY(NULL == simple_index_schema)) {
-        ret = OB_TABLE_NOT_EXIST;
-      } else if (INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY == simple_index_schema->get_index_type()) {
-        bool_result = true;
-        break;
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    bool_result |= is_table_with_pk() && is_index_organized_table();
-  }
-  return ret;
-}
-
-int ObTableSchema::get_logic_pk_column_ids(ObSchemaGetterGuard *schema_guard, ObIArray<uint64_t> &pk_ids) const
-{
-  int ret = OB_SUCCESS;
-  pk_ids.reuse();
-  if (OB_ISNULL(schema_guard)) {
-    int ret = OB_INVALID_ARGUMENT;
-  } else if (is_heap_organized_table() && OB_FAIL(get_heap_table_pk(schema_guard, pk_ids))) {
-  } else if (is_index_organized_table() && is_table_with_pk() && OB_FAIL(get_rowkey_column_ids(pk_ids))) {
-  }
-  return ret;
-}
-
 int ObTableSchema::get_heap_table_pk(ObSchemaGetterGuard *schema_guard, ObIArray<uint64_t> &pk_ids) const
 {
   int ret = OB_SUCCESS;
@@ -5001,32 +4596,6 @@ bool ObTableSchema::has_generated_and_partkey_column() const
     }
   }
   return result;
-}
-
-int ObTableSchema::check_column_has_multivalue_index_depend(
-  const ObColumnSchemaV2 &data_column_schema,
-  bool &has_func_idx_col_deps) const
-{
-  int ret = OB_SUCCESS;
-  has_func_idx_col_deps = false;
-  
-
-  if (data_column_schema.has_generated_column_deps()) {
-    for (ObTableSchema::const_column_iterator iter = column_begin();
-        OB_SUCC(ret) && iter != column_end(); iter++) {
-      const ObColumnSchemaV2 *column = *iter;
-      if (OB_ISNULL(column)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (column->is_multivalue_generated_column()) {
-        if (column->has_cascaded_column_id(data_column_schema.get_column_id())) {
-          has_func_idx_col_deps = true;
-          break;
-        }
-      }
-    }
-  }
-
-  return ret;
 }
 
 int ObTableSchema::check_functional_index_columns_depend(
@@ -5305,45 +4874,6 @@ int64_t ObTableSchema::to_string(char *buf, const int64_t buf_len) const
 }
 
 
-/*
-bool ObTableSchema::same_partitions(const ObTableSchema &other) const
-{
-  bool bret = true;
-  if (partition_num_ != other.partition_num_) {
-    bret = false;
-  } else if (partition_array_ != NULL && other.partition_array_ != NULL) {
-    for (int i = 0; bret && i < partition_num_; ++i) {
-      const ObPartition *this_part = partition_array_[i];
-      const ObPartition *other_part = other.partition_array_[i];
-      if (OB_ISNULL(this_part) || OB_ISNULL(other_part)) {
-        bret = false;
-      } else {
-        bret = this_part->same_partition(*other_part);
-      }
-    }
-  }
-  return bret;
-}
-
-bool ObTableSchema::same_subpartitions(const ObTableSchema &other) const
-{
-  bool bret = true;
-  if (subpartition_num_ != other.subpartition_num_) {
-    bret = false;
-  } else if (subpartition_array_ != NULL && other.subpartition_array_ != NULL) {
-    for (int i = 0; bret && i < subpartition_num_; ++i) {
-      const ObSubPartition *this_part = subpartition_array_[i];
-      const ObSubPartition *other_part = other.subpartition_array_[i];
-      if (OB_ISNULL(this_part) || OB_ISNULL(other_part)) {
-        bret = false;
-      } else {
-        bret = this_part->same_sub_partition(*other_part);
-      }
-    }
-  }
-  return bret;
-}*/
-
 OB_DEF_SERIALIZE(ObTableSchema)
 {
   int ret = OB_SUCCESS;
@@ -5507,18 +5037,6 @@ bool ObTableSchema::has_lob_column(const bool ignore_unused_column) const
     }
   }
   return bool_ret;
-}
-
-int64_t ObTableSchema::get_lob_columns_count() const
-{
-  int64_t lob_cols_cnt = 0;
-  for (int64_t i = 0; i < column_cnt_; ++i) {
-    ObColumnSchemaV2& col = *column_array_[i];
-    if (is_lob_storage(col.get_data_type())) {
-      lob_cols_cnt++;
-    }
-  }
-  return lob_cols_cnt;
 }
 
 OB_DEF_DESERIALIZE(ObTableSchema)
@@ -5849,131 +5367,6 @@ int ObTableSchema::check_index_table_cover_partition_keys(
       ret = OB_OP_NOT_ALLOW;
       LOG_USER_ERROR(OB_OP_NOT_ALLOW, "partition key not in index table");
     } else { }//do nothing
-  }
-  return ret;
-}
-
-int ObTableSchema::is_range_col_part_type(bool &is_range_column_type) const
-{
-  int ret = OB_SUCCESS;
-  is_range_column_type = false;
-  if (!is_index_table()) {
-    ObRowkeyColumn rowkey_column;
-    const ObRowkeyInfo &rowkey_info = get_rowkey_info();
-    if (rowkey_info.get_size() > 1) {
-      is_range_column_type = true;
-    } else if (OB_FAIL(rowkey_info.get_column(0, rowkey_column))) {
-    } else {
-      const ObObjType type = rowkey_column.get_meta_type().get_type();
-      is_range_column_type =
-          ob_is_float_tc(type)
-          || ob_is_double_tc(type)
-          || ob_is_decimal_int_tc(type)
-          || ob_is_datetime_or_mysql_datetime_tc(type)
-          || ob_is_string_tc(type)
-          || ob_is_date_or_mysql_date(type)
-          || ob_is_time_tc(type)
-          || ob_is_number_tc(type);
-    }
-  } else {
-    ObIndexColumn index_column;
-    const ObIndexInfo &index_info = get_index_info();
-    if (index_info.get_size() > 1) {
-      is_range_column_type = true;
-    } else if (OB_FAIL(index_info.get_column(0, index_column))) {
-    } else {
-      const ObObjType type = index_column.get_meta_type().get_type();
-      is_range_column_type =
-          ob_is_float_tc(type)
-          || ob_is_double_tc(type)
-          || ob_is_decimal_int_tc(type)
-          || ob_is_datetime_or_mysql_datetime_tc(type)
-          || ob_is_string_tc(type)
-          || ob_is_date_or_mysql_date(type)
-          || ob_is_time_tc(type)
-          || ob_is_number_tc(type);
-    }
-  }
-  return ret;
-}
-
-// A non-partitioned table has no partition expression. For a partitioned table,
-// key() uses the primary-key column count; other modes use the expression count.
-int ObTableSchema::calc_part_func_expr_num(int64_t &part_func_expr_num) const
-{
-  int ret = OB_SUCCESS;
-  part_func_expr_num = OB_INVALID_INDEX;
-  if (PARTITION_LEVEL_MAX == part_level_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (PARTITION_LEVEL_ZERO == part_level_) {
-    part_func_expr_num = 0;
-  } else {
-    ObArray<ObString> sub_columns;
-    ObString table_func_expr_str = get_part_option().get_part_func_expr_str();
-    if (table_func_expr_str.empty()) {
-      if (is_key_part()) {
-        part_func_expr_num = get_rowkey_column_num();
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    } else if (OB_FAIL(split_on(table_func_expr_str, ',', sub_columns))) {
-    } else {
-      part_func_expr_num = sub_columns.count();
-    }
-  }
-  return ret;
-}
-
-int ObTableSchema::extract_actual_index_rowkey_columns_name(ObIArray<ObString> &rowkey_columns_name) const
-{
-  int ret = OB_SUCCESS;
-  rowkey_columns_name.reset();
-  if ((!is_global_index_table() && !is_global_local_index_table() && !is_local_unique_index_table())
-      || is_spatial_index()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const ObColumnSchemaV2 *index_column = NULL;
-    const ObRowkeyColumn *index_key_column = NULL;
-    const ObIndexInfo &index_info = get_index_info();
-    for (int64_t i = 0; OB_SUCC(ret) && i < index_info.get_size(); ++i) {
-      if (OB_ISNULL(index_key_column = index_info.get_column(i))) {
-        ret = OB_ERR_UNDEFINED;
-      } else if (OB_ISNULL(index_column = get_column_schema(index_key_column->column_id_))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (index_column->is_hidden() || index_column->is_shadow_column()) { // do nothing
-      } else if (OB_FAIL(rowkey_columns_name.push_back(index_column->get_column_name()))) {
-      }
-    }
-  }
-  return ret;
-}
-
-// Distinguish the following two scenarios:
-// 1. For non-partitioned tables, return 0 directly;
-// 2. For the second-level partition table, and the second-level partition mode is key(), take the number of primary key columns;
-//  otherwise, calculate the number of expression vectors
-int ObTableSchema::calc_subpart_func_expr_num(int64_t &subpart_func_expr_num) const
-{
-  int ret = OB_SUCCESS;
-  subpart_func_expr_num = OB_INVALID_INDEX;
-  if (PARTITION_LEVEL_MAX == part_level_) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (PARTITION_LEVEL_ZERO == part_level_
-             || PARTITION_LEVEL_ONE == part_level_) {
-    subpart_func_expr_num = 0;
-  } else {
-    ObArray<ObString> sub_columns;
-    ObString table_func_expr_str = get_sub_part_option().get_part_func_expr_str();
-    if (table_func_expr_str.empty()) {
-      if (is_key_subpart()) {
-        subpart_func_expr_num = get_rowkey_column_num();
-      } else {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    } else if (OB_FAIL(split_on(table_func_expr_str, ',', sub_columns))) {
-    } else {
-      subpart_func_expr_num = sub_columns.count();
-    }
   }
   return ret;
 }
@@ -6317,14 +5710,7 @@ int ObTableSchema::set_foreign_key_infos(const ObIArray<ObForeignKeyInfo> &forei
   if (OB_FAIL(foreign_key_infos_.prepare_allocate(count))) {
   } else {
     for (int64_t i = 0; i < count && OB_SUCC(ret); i++) {
-      const ObForeignKeyInfo &src_foreign_key_info = foreign_key_infos.at(i);
-      ObForeignKeyInfo &foreign_info = foreign_key_infos_.at(i);
-      if (nullptr == new (&foreign_info) ObForeignKeyInfo(allocator_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(foreign_info.assign(src_foreign_key_info))) {
-      } else if (!src_foreign_key_info.foreign_key_name_.empty()
-                 && OB_FAIL(deep_copy_str(src_foreign_key_info.foreign_key_name_,
-                                          foreign_info.foreign_key_name_))) {
+      if (OB_FAIL(copy_foreign_key_info(foreign_key_infos.at(i), foreign_key_infos_.at(i)))) {
       }
     }
   }
@@ -6381,21 +5767,7 @@ int64_t ObTableSchema::get_foreign_key_real_count() const
 
 int ObTableSchema::add_foreign_key_info(const ObForeignKeyInfo &foreign_key_info)
 {
-  int ret = OB_SUCCESS;
-  int64_t new_fk_idx = foreign_key_infos_.count();
-  if (OB_FAIL(foreign_key_infos_.push_back(ObForeignKeyInfo()))) {
-  } else {
-    const ObString &foreign_key_name = foreign_key_info.foreign_key_name_;
-    ObForeignKeyInfo &foreign_info = foreign_key_infos_.at(new_fk_idx);
-    if (nullptr == new (&foreign_info) ObForeignKeyInfo(allocator_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(foreign_info.assign(foreign_key_info))) {
-    } else if (!foreign_key_name.empty()
-               && OB_FAIL(deep_copy_str(foreign_key_name, foreign_info.foreign_key_name_))) {
-    }
-  }
-
-  return ret;
+  return append_foreign_key_info(foreign_key_infos_, foreign_key_info);
 }
 
 int ObTableSchema::get_fk_check_index_tid(ObSchemaGetterGuard &schema_guard, const common::ObIArray<uint64_t> &parent_column_ids, uint64_t &scan_index_tid) const
@@ -6960,7 +6332,7 @@ int ObTableSchema::convert_column_udt_set_ids(const ObHashMap<uint64_t, uint64_t
           } else {
             // update hidden column name
             char col_name[OB_MAX_COLUMN_NAME_LENGTH] = {0};
-            databuff_printf(col_name, OB_MAX_COLUMN_NAME_LENGTH, "SYS_NC%05lu$", new_column_id);
+            databuff_printf(col_name, OB_MAX_COLUMN_NAME_LENGTH, "SYS_NC%05" PRIu64 "$", new_column_id);
             if (OB_FAIL(remove_col_from_name_hash_array(column))) {
             } else if (OB_FAIL(column->set_column_name(col_name))) {
             } else if (OB_FAIL(add_col_to_name_hash_array(column))) {

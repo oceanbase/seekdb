@@ -4,7 +4,7 @@
 
 #include "share/plugin/extension_package.h"
 #include "share/plugin/extension_install.h"
-#include "sql/parser/ob_parser.h"
+#include "sql/syntax.h"
 #include "lib/container/ob_se_array.h"
 
 namespace oceanbase {
@@ -15,11 +15,12 @@ struct ObSqlCtx;
 struct ExtensionScriptStatement
 {
   common::ObString sql_;
-  ParseNode *node_ = nullptr;
-  TO_STRING_KV("sql_length", sql_.length(), "node_type", nullptr == node_ ? -1 : static_cast<int>(node_->type_));
+  peg::NodeKind kind_ = peg::NodeKind::Missing;
+  bool if_not_exists_ = false;
+  TO_STRING_KV("sql_length", sql_.length(), "node_type", static_cast<int>(kind_));
 };
 
-// Owns the UTF-8 package source and kernel parse trees. Views remain valid until
+// Owns the UTF-8 package source and statement classifications. Views remain valid until
 // reset/load/destruction; resolvers must finish before then. Not thread-safe.
 // Parsing creates no schema objects and confers no authority to execute a tree.
 class ExtensionScript final

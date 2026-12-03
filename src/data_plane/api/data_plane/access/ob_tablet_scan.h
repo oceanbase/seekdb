@@ -23,7 +23,7 @@
 #include "common/sql_mode/ob_sql_mode.h"
 #include "lib/container/ob_array_array.h"
 #include "lib/container/ob_se_array.h"
-#include "share/geo/ob_s2adapter.h"
+#include "share/geo/ob_spatial_mbr.h"
 #include "share/scn.h"
 #include "share/schema/ob_schema_getter_guard.h"
 namespace oceanbase
@@ -50,8 +50,6 @@ namespace common
 class ObTabletID;
 class ObNewRowIterator;
 class ObNewIterIterator;
-class ObISqlExpression;
-class ObIColumnExpression;
 
 /** Record sampling information */
 struct SampleInfo
@@ -231,25 +229,6 @@ struct ObTSCMonitorInfo
     }
   }
 
-  void reset_stat()
-  {
-    if (OB_NOT_NULL(io_read_bytes_)) {
-      *io_read_bytes_ = 0;
-    }
-    if (OB_NOT_NULL(ssstore_read_bytes_)) {
-      *ssstore_read_bytes_ = 0;
-    }
-    if (OB_NOT_NULL(ssstore_read_row_cnt_)) {
-      *ssstore_read_row_cnt_ = 0;
-    }
-    if (OB_NOT_NULL(memstore_read_row_cnt_)) {
-      *memstore_read_row_cnt_ = 0;
-    }
-    if (OB_NOT_NULL(block_io_wait_time_us_)) {
-      *block_io_wait_time_us_ += 0;
-    }
-  }
-
   DEFINE_TO_STRING(
     OB_ISNULL(io_read_bytes_) ? J_KV(K(io_read_bytes_)) : J_KV(K(*io_read_bytes_));
     OB_ISNULL(ssstore_read_bytes_) ? J_KV(K(ssstore_read_bytes_)) : J_KV(K(*ssstore_read_bytes_));
@@ -258,6 +237,19 @@ struct ObTSCMonitorInfo
     OB_ISNULL(block_io_wait_time_us_) ? J_KV(K(block_io_wait_time_us_)) : J_KV(K(*block_io_wait_time_us_));
   )
 };
+
+template <typename Stats>
+OB_INLINE void reset_table_scan_cache_stats(Stats &stat)
+{
+  stat.bf_filter_cnt_ = 0;
+  stat.bf_access_cnt_ = 0;
+  stat.fuse_row_cache_hit_cnt_ = 0;
+  stat.fuse_row_cache_miss_cnt_ = 0;
+  stat.row_cache_hit_cnt_ = 0;
+  stat.row_cache_miss_cnt_ = 0;
+  stat.block_cache_hit_cnt_ = 0;
+  stat.block_cache_miss_cnt_ = 0;
+}
 
 struct ObTableScanStatistic
 {
@@ -297,28 +289,14 @@ struct ObTableScanStatistic
   {
     access_row_cnt_ = 0;
     out_row_cnt_ = 0;
-    bf_filter_cnt_ = 0;
-    bf_access_cnt_ = 0;
     empty_read_cnt_ = 0;
-    fuse_row_cache_hit_cnt_ = 0;
-    fuse_row_cache_miss_cnt_ = 0;
-    row_cache_hit_cnt_ = 0;
-    row_cache_miss_cnt_ = 0;
-    block_cache_hit_cnt_ = 0;
-    block_cache_miss_cnt_ = 0;
+    reset_cache_stat();
     rowkey_prefix_ = 0;
   }
 
   OB_INLINE void reset_cache_stat()
   {
-    bf_filter_cnt_ = 0;
-    bf_access_cnt_ = 0;
-    fuse_row_cache_hit_cnt_ = 0;
-    fuse_row_cache_miss_cnt_ = 0;
-    row_cache_hit_cnt_ = 0;
-    row_cache_miss_cnt_ = 0;
-    block_cache_hit_cnt_ = 0;
-    block_cache_miss_cnt_ = 0;
+    common::reset_table_scan_cache_stats(*this);
   }
 
   TO_STRING_KV(
@@ -335,11 +313,8 @@ struct ObTableScanStatistic
       KPC_(tsc_monitor_info));
 };
 
-static const int64_t OB_DEFAULT_FILTER_EXPR_COUNT = 4;
 static const int64_t OB_DEFAULT_RANGE_COUNT = 4;
 static const int64_t OB_DEFAULT_MBR_FILTER_COUNT = 1;
-typedef ObSEArray<ObISqlExpression*, OB_DEFAULT_FILTER_EXPR_COUNT, ModulePageAllocator> ObFilterArray;
-typedef ObSEArray<const ObIColumnExpression*, 4, ModulePageAllocator> ObColumnExprArray;
 typedef ObSEArray<ObNewRange, OB_DEFAULT_RANGE_COUNT, ModulePageAllocator> ObRangeArray;
 typedef ObSEArray<int64_t, OB_DEFAULT_RANGE_COUNT, ModulePageAllocator> ObPosArray;
 typedef ObSEArray<uint64_t, OB_PREALLOCATED_COL_ID_NUM, ModulePageAllocator> ObColumnIdArray;

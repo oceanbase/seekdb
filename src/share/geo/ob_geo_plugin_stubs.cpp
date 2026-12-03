@@ -66,11 +66,6 @@ double ObGeoWkbByteOrderUtil::read<double>(const char *data, ObGeoWkbByteOrder b
   return value;
 }
 
-double ObGeoWkbByteOrderUtil::read_double(const char *data, ObGeoWkbByteOrder bo)
-{
-  return ObGeoWkbByteOrderUtil::read<double>(data, bo);
-}
-
 int ObGeoTypeUtil::get_srid_from_wkb(const ObString &value, uint32_t &srid)
 {
   // Core-GIS-off SQL values carry the plugin's geometry envelope v1:

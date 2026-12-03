@@ -74,7 +74,7 @@ class ObRawExprPrinter
 
 #define PRINT_BOOL_EXPR(expr)                              \
   do {                                                 \
-    if (OB_SUCCESS == ret && OB_FAIL(SMART_CALL(print_bool_expr(expr)))) {    \
+    if (OB_SUCCESS == ret && OB_FAIL(SMART_CALL(print_with_stack_check(expr)))) { \
       LOG_WARN("fail to print expr", K(ret));            \
     }                                                     \
   } while(0)                                               \
@@ -119,8 +119,7 @@ public:
   // stmt will contain several exprs, to avoid repeated instantiation, here expr is passed as a parameter to do_print
   int do_print(ObRawExpr *expr, ObStmtScope scope, bool only_column_namespace = false, bool print_cte = false);
 private:
-  int print_bool_expr(ObRawExpr *expr);
-  int print_select_expr(ObRawExpr *expr);
+  int print_with_stack_check(ObRawExpr *expr);
   int print(ObRawExpr *expr);
 
   int print(ObConstRawExpr *expr);

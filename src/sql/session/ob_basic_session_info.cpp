@@ -18,6 +18,7 @@
 
 
 #include "rust/config.h"
+#include <inttypes.h>
 #include "ob_basic_session_info.h"
 #include "share/config/ob_config_helper.h"
 #include "data_plane/transaction/ob_i_transaction_service.h"
@@ -707,25 +708,6 @@ const ObString ObBasicSessionInfo::get_database_name() const
   return str_ret;
 }
 
-//// FIXME: xiyu
-//int ObBasicSessionInfo::get_database_id(
-//    ObSchemaGetterGuard *schema_guard,
-//    uint64_t &db_id) const
-//{
-//  int ret = OB_SUCCESS;
-//  db_id = OB_INVALID_ID;
-//  if (get_database_name().empty()) {
-//    //do nothing
-//  } else if (OB_UNLIKELY(NULL == schema_guard)) {
-//    ret = OB_INVALID_ARGUMENT;
-//    LOG_WARN("Schema guard should not be NULL", K(ret));
-//                                                     db_id))) {
-//    db_id = OB_INVALID_ID;
-//    LOG_WARN("failed to get database id", K(db_id), K(ret));
-//  } else { }//do nothing
-//  return ret;
-//}
-
 ////////////////////////////////////////////////////////////////
 int ObBasicSessionInfo::get_global_sys_variable(const ObBasicSessionInfo *session,
                                                 ObIAllocator &calc_buf,
@@ -1158,7 +1140,6 @@ int ObBasicSessionInfo::change_value_for_special_sys_var(const ObSysVarClassType
   return ret;
 }
 // This function will call ObBasicSessionInfo::change_value_for_special_sys_var to change some values,
-// Only used in ObMPBase::load_system_variables,
 // Use with caution elsewhere
 int ObBasicSessionInfo::load_sys_variable(ObIAllocator &calc_buf,
                                           const ObString &name,
@@ -1210,7 +1191,6 @@ int ObBasicSessionInfo::load_sys_variable(ObIAllocator &calc_buf,
   return ret;
 }
 // This function will call ObBasicSessionInfo::change_value_for_special_sys_var to change some values,
-// Only used in ObMPBase::load_system_variables,
 // Use with caution elsewhere
 int ObBasicSessionInfo::load_sys_variable(ObIAllocator &calc_buf,
                                           const ObString &name,
@@ -1975,19 +1955,6 @@ void ObBasicSessionInfo::get_cur_sql_id(char *sql_id_buf, int64_t sql_id_buf_siz
   }
 }
 
-ObObjType ObBasicSessionInfo::get_sys_variable_type(const ObString &var_name) const
-{
-  int ret = OB_SUCCESS;
-  ObObjType obj_type = ObMaxType;
-  ObBasicSysVar *val = NULL;
-  if (OB_FAIL(inner_get_sys_var(var_name, val))) {
-  } else if (OB_ISNULL(val)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    obj_type = val->get_data_type();
-  }
-  return obj_type;
-}
 // select @@XXX when meta data type
 
 #define PROCESS_SESSION_INT_VARIABLE(sys_var)                                             \
@@ -3065,17 +3032,6 @@ int ObBasicSessionInfo::replace_user_variable(const ObString &var, const ObSessi
   return ret;
 }
 
-int ObBasicSessionInfo::remove_user_variable(const ObString &var)
-{
-  int ret = OB_SUCCESS;
-  if (var.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_SUCCESS != user_var_val_map_.erase_refactored(var)) {
-    ret = OB_ERR_USER_VARIABLE_UNKNOWN;
-  }
-  return ret;
-}
-
 int ObBasicSessionInfo::get_user_variable(const ObString &var, ObSessionVariable &val) const
 {
   int ret = OB_SUCCESS;
@@ -3105,19 +3061,6 @@ int ObBasicSessionInfo::get_user_variable_value(const ObString &var, common::ObO
   return ret;
 }
 
-
-bool ObBasicSessionInfo::user_variable_exists(const ObString &var) const
-{
-  ObSessionVariable val;
-  bool exist = false;
-  int ret = OB_SUCCESS;
-  if (var.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    exist = (OB_SUCCESS == user_var_val_map_.get_refactored(var, val));
-  }
-  return exist;
-}
 
 const ObSessionVariable *ObBasicSessionInfo::get_user_variable(const common::ObString &var) const
 {
@@ -3152,7 +3095,7 @@ int ObBasicSessionInfo::set_enable_role_ids(const ObIArray<uint64_t>& role_ids)
     if (i != 0) {
       OZ (serialized_data.append(","));  
     }
-    OZ (serialized_data.append_fmt("%lu", role_ids.at(i)));
+    OZ (serialized_data.append_fmt("%" PRIu64 "", role_ids.at(i)));
   }
   OZ (update_sys_variable(SYS_VAR__OB_ENABLE_ROLE_IDS, serialized_data.string()));
   return ret;
@@ -3419,13 +3362,11 @@ OB_DEF_SERIALIZE(ObBasicSessionInfo)
               process_query_time_,
               show_trace_row_format_);
   }();
-  uint32_t unused_uint32_field = INVALID_SESSID;
   OB_UNIS_ENCODE(ObString(sql_id_));
   OB_UNIS_ENCODE(sys_var_config_hash_val_);
   OB_UNIS_ENCODE(enable_mysql_compatible_dates_);
   OB_UNIS_ENCODE(is_diagnosis_enabled_);
   OB_UNIS_ENCODE(diagnosis_limit_num_);
-  OB_UNIS_ENCODE(unused_uint32_field);
   return ret;
 }
 
@@ -3594,7 +3535,6 @@ OB_DEF_DESERIALIZE(ObBasicSessionInfo)
   tz_info_wrap_.set_tz_info_map(tz_info_map);
   release_to_pool_ = OB_SUCC(ret);
   }();
-  uint32_t unused_uint32_field = INVALID_SESSID;
   ObString sql_id;
   OB_UNIS_DECODE(sql_id);
   if (OB_SUCC(ret)) {
@@ -3604,29 +3544,7 @@ OB_DEF_DESERIALIZE(ObBasicSessionInfo)
   OB_UNIS_DECODE(enable_mysql_compatible_dates_);
   OB_UNIS_DECODE(is_diagnosis_enabled_);
   OB_UNIS_DECODE(diagnosis_limit_num_);
-  OB_UNIS_DECODE(unused_uint32_field);
   return ret;
-}
-
-OB_DEF_SERIALIZE(ObBasicSessionInfo::SysVarIncInfo)
-{
-  int ret = OB_SUCCESS;
-  OB_UNIS_ENCODE(all_sys_var_ids_);
-  return ret;
-}
-
-OB_DEF_DESERIALIZE(ObBasicSessionInfo::SysVarIncInfo)
-{
-  int ret = OB_SUCCESS;
-  OB_UNIS_DECODE(all_sys_var_ids_);
-  return ret;
-}
-
-OB_DEF_SERIALIZE_SIZE(ObBasicSessionInfo::SysVarIncInfo)
-{
-  int64_t len = 0;
-  OB_UNIS_ADD_LEN(all_sys_var_ids_);
-  return len;
 }
 
 ObBasicSessionInfo::SysVarIncInfo::SysVarIncInfo()
@@ -3643,11 +3561,6 @@ int ObBasicSessionInfo::SysVarIncInfo::add_sys_var_id(ObSysVarClassType sys_var_
   return ret;
 }
 
-
-bool ObBasicSessionInfo::SysVarIncInfo::all_has_sys_var_id(ObSysVarClassType sys_var_id) const
-{
-  return has_exist_in_array(all_sys_var_ids_, sys_var_id);
-}
 
 
 const ObBasicSessionInfo::SysVarIds &ObBasicSessionInfo::SysVarIncInfo::get_all_sys_var_ids() const
@@ -3807,7 +3720,6 @@ OB_DEF_SERIALIZE_SIZE(ObBasicSessionInfo)
     bool tx_read_only = get_tx_read_only();
     len += serialization::encoded_length_bool(tx_read_only);
   }
-  uint32_t unused_uint32_field = INVALID_SESSID;
   uint64_t sql_scope_flags = sql_scope_flags_.get_flags();
   LST_DO_CODE(OB_UNIS_ADD_LEN,
               sys_vars_cache_.inc_data_,
@@ -3836,7 +3748,6 @@ OB_DEF_SERIALIZE_SIZE(ObBasicSessionInfo)
   OB_UNIS_ADD_LEN(enable_mysql_compatible_dates_);
   OB_UNIS_ADD_LEN(is_diagnosis_enabled_);
   OB_UNIS_ADD_LEN(diagnosis_limit_num_);
-  OB_UNIS_ADD_LEN(unused_uint32_field);
   return len;
 }
 
@@ -3918,24 +3829,6 @@ int ObBasicSessionInfo::track_user_var(const common::ObString &user_var)
     ObString name;
     if (OB_FAIL(ob_write_string(changed_var_pool_, user_var, name))) {
     } else if (OB_FAIL(add_changed_user_var(name, changed_user_vars_))) {
-    }
-  }
-  return ret;
-}
-
-int ObBasicSessionInfo::remove_changed_user_var(const common::ObString &user_var)
-{
-  int ret = OB_SUCCESS;
-  if (user_var.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool found = false;
-    for (int64_t i = 0; !found && OB_SUCC(ret) && i < changed_user_vars_.count(); ++i) {
-      if (changed_user_vars_.at(i) == user_var) {
-        OZ (changed_user_vars_.remove(i));
-        OX (found = true);
-        break;
-      }
     }
   }
   return ret;
@@ -4168,9 +4061,9 @@ int ObBasicSessionInfo::check_tx_read_only_privilege(const ObSqlTraits &sql_trai
       ? data_plane::tx_desc_is_read_only(tx_desc_)
       : get_tx_read_only();
   if (!sql_traits.is_readonly_stmt_
-      && sql_traits.stmt_type_ != ObItemType::T_SP_CALL_STMT
-      && sql_traits.stmt_type_ != ObItemType::T_SP_ANONYMOUS_BLOCK
-      && sql_traits.stmt_type_ != ObItemType::T_EXPLAIN) {
+      && sql_traits.stmt_type_ != stmt::T_CALL_PROCEDURE
+      && sql_traits.stmt_type_ != stmt::T_ANONYMOUS_BLOCK
+      && sql_traits.stmt_type_ != stmt::T_EXPLAIN) {
     if (sql_traits.is_cause_implicit_commit_ && !sql_traits.is_commit_stmt_) {
       if (sys_vars_cache_.get_tx_read_only()) {
         // should implicit commit current transaction before report error
@@ -4359,7 +4252,7 @@ int ObBasicSessionInfo::is_timeout(bool &is_timeout)
       } else {
         char time_buf_1[OB_MAX_TIME_STR_LENGTH] = {'\0'};
         char time_buf_2[OB_MAX_TIME_STR_LENGTH] = {'\0'};
-        _LOG_INFO("sessionkey %u: %.*s from %s timeout: last active time=%s, cur=%s, timeout=%lds",
+        _LOG_INFO("sessionkey %u: %.*s from %s timeout: last active time=%s, cur=%s, timeout=%" PRId64 "s",
                   sessid_, user_name.length(), user_name.ptr(), addr_buf,
                   time2str(thread_data_.last_active_time_, time_buf_1, sizeof(time_buf_1)),
                   time2str(cur_time, time_buf_2, sizeof(time_buf_2)), timeout);

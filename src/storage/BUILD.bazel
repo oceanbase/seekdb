@@ -1,3 +1,4 @@
+load("//bazel:compile_config.bzl", "RELEASE_LOCAL_DEFINES")
 load(
     "//bazel:defs.bzl",
     "MODULE_CXX_COPTS",
@@ -25,12 +26,14 @@ package(default_visibility = ["//visibility:private"])
 # Public Storage headers include this implementation file textually.
 cc_library(
     name = "_textual_ob_keybtree",
+    includes = [".."],
     textual_hdrs = ["memtable/mvcc/ob_keybtree.cpp"],
     visibility = ["//src:__subpackages__"],
 )
 
 cc_library(
     name = "multi_source_data_unit_interface",
+    includes = [".."],
     hdrs = ["memtable/ob_i_multi_source_data_unit.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -43,6 +46,7 @@ cc_library(
 
 cc_library(
     name = "storage_meta_object_interface",
+    includes = [".."],
     hdrs = ["meta_mem/ob_i_storage_meta_obj.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -51,6 +55,7 @@ cc_library(
 
 unity_cc_library(
     name = "tablet_autoincrement_state",
+    includes = [".."],
     unity_members = STORAGE_TABLET_AUTOINCREMENT_STATE_SOURCES,
     public_hdrs = ["tablet/ob_tablet_autoincrement_state.h"],
     deps = [
@@ -77,6 +82,7 @@ unity_cc_library(
 
 cc_library(
     name = "tablet_autoincrement_service_internal",
+    includes = [".."],
     hdrs = ["ob_tablet_autoincrement_service.h"],
     deps = [
         "//src/oblib:oblib_foundation",
@@ -95,6 +101,7 @@ cc_library(
 
 cc_library(
     name = "tablet_autoincrement_handler_internal",
+    includes = [".."],
     hdrs = [],
     deps = [
         ":tablet_autoincrement_state",
@@ -111,34 +118,8 @@ cc_library(
 )
 
 cc_library(
-    name = "data_validation_service_internal",
-    hdrs = [],
-    deps = ["//src/data_plane:data_plane_api_interface"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = [
-        "//src/observer:__pkg__",
-        "//src/storage:__subpackages__",
-    ],
-)
-
-cc_library(
-    name = "io_bench_controller_adapter",
-    hdrs = ["blocksstable/ob_io_bench_controller.h"],
-    deps = [
-        "//src/oblib:oblib_foundation",
-        "//src/share:io_bench_controller_interface",
-    ],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = [
-        "//src/observer:__pkg__",
-        "//src/storage:__subpackages__",
-    ],
-)
-
-cc_library(
     name = "ls_runtime_adapter_interface",
+    includes = [".."],
     hdrs = ["ls/ob_i_ls_runtime_adapter.h"],
     features = ["layering_check"],
     tags = ["manual"],
@@ -150,6 +131,7 @@ cc_library(
 
 cc_library(
     name = "log_storage_adapter_internal",
+    includes = [".."],
     hdrs = ["tx_storage/ob_log_storage_adapter.h"],
     deps = [
         "//src/logservice:logservice",
@@ -165,7 +147,6 @@ cc_library(
 
 _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/share:local_storage_interface",
-    "//src/oblib/easy:easy",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     "//src/data_plane:ascii_util_interface",
@@ -184,20 +165,16 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/data_plane:tablet_scan_interface",
     "//src/data_plane:storage_datum_utils_interface",
     "//src/data_plane:table_param_interface",
-    "//src/data_plane:tablet_split_type_interface",
-    "//src/data_plane:transaction_statistic_interface",
     "//src/data_plane:transaction_isolation_interface",
     "//src/data_plane:transaction_version_interface",
     "//src/data_plane:tx_desc_access_interface",
     "//src/data_plane:tx_read_snapshot_interface",
-    "//src/data_plane:xa_id_interface",
     "//src/data_plane:tablet_report",
     "//src/data_plane:virtual_tx_data",
     "//src/data_plane:write_flag_interface",
     "//src/logservice:logservice",
     "//src/share:log_protocol",
     "//src/query:sql_name_service",
-    "//src/query:split_range_sampler_interface",
     "//src/query:query_api_interface",
     "//src/share:_generated_inner_table_headers",
     "//src/share:datum",
@@ -222,17 +199,14 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/share:execution_contracts",
     "//src/share:freeze_coordination",
     "//src/share:geo_cast_interface",
-    "//src/share:module_data_protocol",
     "//src/share:interrupt_runtime",
-    "//src/share:io",
-    "//src/share:io_device_interface",
+    "//src/share:io_request",
     "//src/share:lob_diff_interface",
     "//src/share:lob_read_context",
     "//src/share:lob_read_service",
     "//src/share:lob_runtime",
     "//src/share:ls_restore_status",
     "//src/share:memory_support",
-    "//src/share:redo_log_storage",
     "//src/share:resource_limit_calculator",
     "//src/share:roaringbitmap",
     "//src/share:rpc_dispatch",
@@ -259,20 +233,13 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/share:time_wheel",
     "//src/share:timezone_runtime",
     "//src/share:transaction_id",
-    "//src/share:unit_topology",
     "//src/share:utility_types",
     "//src/share:vector",
     "//src/share:worker_runtime",
-    "//bazel/third_party:absl_headers",
-    "//bazel/third_party:curl_headers",
-    "//bazel/third_party:libaio_headers",
     "//bazel/third_party:mariadb_headers",
     "//bazel/third_party:openssl_headers",
-    "//bazel/third_party:rapidjson_headers",
     "//bazel/third_party:roaring_headers",
-    "//bazel/third_party:s2_headers",
     "//bazel/third_party:vsag_headers",
-    "//bazel/third_party:zlib_headers",
 ]
 
 _STORAGE_RUNTIME_NON_SHARE_DEPS = [
@@ -293,9 +260,7 @@ _STORAGE_RUNTIME_NON_OBLIB_DEPS = [
 _STORAGE_RUNTIME_ONLY_SHARE_DEPS = [
     "//src/share:ddl_coordination",
     "//src/share:geo_cast_interface",
-    "//src/share:module_data_protocol",
     "//src/share:interrupt_runtime",
-    "//src/share:io_device_interface",
     "//src/share:lob_read_context",
     "//src/share:lob_runtime",
     "//src/share:roaringbitmap",
@@ -378,14 +343,13 @@ _STORAGE_HEADER_NON_SHARE_DEPS = [
 
 _STORAGE_EXACT_HEADER_DEPS = [
     ":_textual_ob_keybtree",
-    ":data_validation_service_internal",
-    ":io_bench_controller_adapter",
     ":ls_runtime_adapter_interface",
     ":multi_source_data_unit_interface",
     ":storage_meta_object_interface",
     ":tablet_autoincrement_handler_internal",
     ":tablet_autoincrement_service_internal",
     ":tablet_autoincrement_state",
+    "//rust:vector_kernels_headers",
     "//src/data_plane:lock_wait_service",
     "//src/query:ai_endpoint_resolver",
     "//src/query:change_stream_service",
@@ -396,6 +360,7 @@ _STORAGE_EXACT_HEADER_DEPS = [
 
 cc_library(
     name = "storage_runtime_interface",
+    includes = [".."],
     hdrs = STORAGE_PUBLIC_HEADER_ROOTS,
     textual_hdrs = STORAGE_INTERFACE_CLOSURE_HEADERS,
     deps = [
@@ -403,7 +368,8 @@ cc_library(
         ":tablet_autoincrement_state",
         "//rust:config_headers",
         "//src/logservice:append_callback_interface",
-        "//src/oblib:oblib_db_log",
+        "//src/oblib:oblib_base",
+        "//src/oblib:oblib_common",
         "//src/oblib:oblib_db_meta",
         "//src/share:time_wheel",
         "//src/share:ls_restore_status",
@@ -423,6 +389,7 @@ cc_library(
 
 cc_library(
     name = "storage_runtime_internal_headers",
+    includes = [".."],
     hdrs = glob(
         ["**/*.h", "**/*.ipp"],
         allow_empty = True,
@@ -460,11 +427,10 @@ grouped_unity_cc_library(
         "//src/oblib:oblib_common",
         "//src/oblib:oblib_compression",
         "//src/oblib:oblib_concurrency_primitives",
-        "//src/oblib:oblib_db_log",
         "//src/oblib:oblib_db_meta",
+        "//src/oblib:oblib_encoding_primitives",
         "//src/oblib:oblib_foundation",
         "//src/oblib:oblib_io_primitives",
-        "//src/oblib:oblib_restore",
         "//src/oblib:oblib_rpc",
         "//src/oblib:oblib_vector",
     ] + [
@@ -490,20 +456,16 @@ grouped_unity_cc_library(
         "//src/share:freeze_coordination",
         "//src/share:geo_cast_interface",
         "//src/share:interrupt_runtime",
-        "//src/share:io",
-        "//src/share:io_bench_controller_interface",
-        "//src/share:io_device_interface",
+        "//src/share:io_request",
         "//src/share:lob_diff_interface",
         "//src/share:lob_read_context",
         "//src/share:lob_read_service",
         "//src/share:lob_runtime",
-        "//src/share:local_device_space_interface",
         "//src/share:local_table_schema",
         "//src/share:log_protocol",
         "//src/share:ls_restore_status",
         "//src/share:max_id_allocation",
         "//src/share:memory_support",
-        "//src/share:redo_log_storage",
         "//src/share:resource_limit_calculator",
         "//src/share:roaringbitmap",
         "//src/share:rpc_dispatch",
@@ -531,7 +493,6 @@ grouped_unity_cc_library(
         "//src/share:time_wheel",
         "//src/share:timezone_runtime",
         "//src/share:transaction_id",
-        "//src/share:unit_topology",
         "//src/share:utility_types",
         "//src/share:vector",
         "//src/share:worker_runtime",
@@ -554,10 +515,8 @@ grouped_unity_cc_library(
         "//src/oblib:oblib_common",
         "//src/oblib:oblib_compression",
         "//src/oblib:oblib_concurrency_primitives",
-        "//src/oblib:oblib_db_log",
         "//src/oblib:oblib_db_meta",
         "//src/oblib:oblib_foundation",
-        "//src/oblib:oblib_restore",
     ],
     copts = select({
         "@platforms//cpu:x86_64": X86_SIMD_COPTS,
@@ -576,24 +535,4 @@ cc_library(
     ],
     tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
-)
-
-cc_library(
-    name = "memtable_mutator_test_headers",
-    testonly = True,
-    deps = [":storage_runtime_interface"] + _STORAGE_INTERFACE_NATIVE_DEPS,
-    tags = ["manual"],
-    visibility = ["//unittest/storage/memtable:__pkg__"],
-)
-
-cc_library(
-    name = "tx_replay_test_headers",
-    testonly = True,
-    hdrs = ["tx/ob_tx_replay_executor.h"],
-    deps = [
-        ":storage_runtime_interface",
-        "//src/logservice:logservice",
-    ] + _STORAGE_INTERFACE_NATIVE_DEPS,
-    tags = ["manual"],
-    visibility = ["//unittest/storage/tx:__pkg__"],
 )

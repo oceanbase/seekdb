@@ -262,7 +262,7 @@ int ObTabletCreateMdsHelper::check_create_arg(
     } else if (is_pure_aux_tablets(info)) {
       if (OB_FAIL(check_pure_aux_tablets_info(info, valid))) {
       }
-    } else if (is_bind_hidden_tablets(info)) {
+    } else if (info.is_bind_hidden_tablets()) {
       for (int64_t i = 0; OB_SUCC(ret) && i < info.tablet_ids_.count(); ++i) {
         const ObTabletID &tablet_id = info.tablet_ids_.at(i);
         bool has_related_aux_info = find_aux_info_for_hidden_tablets(arg, tablet_id, aux_info_idx);
@@ -302,19 +302,12 @@ int ObTabletCreateMdsHelper::create_tablets(
     } else if (is_pure_aux_tablets(info)) {
       if (CLICK_FAIL(build_pure_aux_tablets(arg, info, for_replay, scn, ctx, tablet_id_array))) {
       }
-    } else if (is_bind_hidden_tablets(info)) {
+    } else if (info.is_bind_hidden_tablets()) {
       if (CLICK_FAIL(build_bind_hidden_tablets(arg, info, for_replay, scn, ctx, tablet_id_array))) {
       }
     }
   }
 
-#ifdef ERRSIM
-  if (OB_SUCC(ret)) {
-    ret = EN_CREATE_TABLET_FAILED ? : OB_SUCCESS;
-    if (OB_FAIL(ret)) {
-    }
-  }
-#endif
 
   return ret;
 }
@@ -360,13 +353,6 @@ bool ObTabletCreateMdsHelper::is_pure_aux_tablets(const obcall::ObCreateTabletIn
   const ObTabletID &data_tablet_id = info.data_tablet_id_;
   const ObSArray<ObTabletID> &tablet_ids = info.tablet_ids_;
   return tablet_ids.count() >= 1 && !is_contain(tablet_ids, data_tablet_id) && !info.is_create_bind_hidden_tablets_;
-}
-
-bool ObTabletCreateMdsHelper::is_bind_hidden_tablets(const obcall::ObCreateTabletInfo &info)
-{
-  const ObTabletID &data_tablet_id = info.data_tablet_id_;
-  const ObSArray<ObTabletID> &tablet_ids = info.tablet_ids_;
-  return tablet_ids.count() >= 1 && !is_contain(tablet_ids, data_tablet_id) && info.is_create_bind_hidden_tablets_;
 }
 
 int ObTabletCreateMdsHelper::check_pure_data_or_mixed_tablets_info(

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "ob_expr_pl_sqlcode_sqlerrm.h"
+#include <inttypes.h>
 #include "sql/pl/ob_pl.h"
 
 namespace oceanbase
@@ -26,8 +27,6 @@ using namespace pl;
 
 namespace sql
 {
-OB_SERIALIZE_MEMBER((ObExprPLSQLCodeSQLErrm, ObFuncExprOperator));
-
 ObExprPLSQLCodeSQLErrm::ObExprPLSQLCodeSQLErrm(ObIAllocator &alloc)
     : ObFuncExprOperator(alloc, T_FUN_PL_SQLCODE_SQLERRM, N_PL_GET_SQLCODE_SQLERRM, ZERO_OR_ONE, VALID_FOR_GENERATED_COL, NOT_ROW_DIMENSION, false)
       , is_sqlcode_(true)
@@ -126,7 +125,7 @@ int ObExprPLSQLCodeSQLErrm::eval_pl_sql_code_errm(
           if (NULL == err_msg) {
             CK (OB_NOT_NULL(sqlerrm_result = expr.get_str_res_mem(ctx, max_buf_size)));
             OZ (databuff_printf(sqlerrm_result, max_buf_size, pos,
-                "%ld: Message error_code not found; product=RDBMS", sqlcode));
+                "%" PRId64 ": Message error_code not found; product=RDBMS", sqlcode));
           } else {
             sqlerrm_result = const_cast<char*>(err_msg);
           }
@@ -141,7 +140,7 @@ int ObExprPLSQLCodeSQLErrm::eval_pl_sql_code_errm(
         // do nothing
       } else if (sqlcode > 0) {
         CK (OB_NOT_NULL(sqlerrm_result = expr.get_str_res_mem(ctx, max_buf_size)));
-        OZ (databuff_printf(sqlerrm_result, 200, pos, "-%ld: non-SQL exception", sqlcode));
+        OZ (databuff_printf(sqlerrm_result, 200, pos, "-%" PRId64 ": non-SQL exception", sqlcode));
       } else if (sqlcode == 0) {
         CK (OB_NOT_NULL(sqlerrm_result = expr.get_str_res_mem(ctx, max_buf_size)));
         OZ (databuff_printf(sqlerrm_result, 200, pos, "normal, successful completion"));
@@ -153,7 +152,7 @@ int ObExprPLSQLCodeSQLErrm::eval_pl_sql_code_errm(
           const char* err_msg = ob_errpkt_str_user_error(sqlcode);
           if (NULL == err_msg) {
             CK (OB_NOT_NULL(sqlerrm_result = expr.get_str_res_mem(ctx, max_buf_size)));
-            OZ (databuff_printf(sqlerrm_result, 200, pos, "%ld: Message error_code not found; product=RDBMS", sqlcode));
+            OZ (databuff_printf(sqlerrm_result, 200, pos, "%" PRId64 ": Message error_code not found; product=RDBMS", sqlcode));
           } else {
             sqlerrm_result = const_cast<char*>(err_msg);
           }

@@ -392,50 +392,32 @@ int ObGeoElevationVisitor::visit(ObIWkbGeomMultiPoint *geo)
 
 int ObGeoElevationVisitor::visit(ObIWkbGeogMultiLineString *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 int ObGeoElevationVisitor::visit(ObIWkbGeomMultiLineString *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 int ObGeoElevationVisitor::visit(ObIWkbGeogMultiPolygon *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 int ObGeoElevationVisitor::visit(ObIWkbGeomMultiPolygon *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 int ObGeoElevationVisitor::visit(ObIWkbGeogCollection *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 int ObGeoElevationVisitor::visit(ObIWkbGeomCollection *geo)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN))) {
-  }
-  return ret;
+  return append_head_info(geo, WKB_COMMON_WKB_HEADER_LEN);
 }
 
 int ObGeoElevationVisitor::get_geometry_3D(ObGeometry *&geo)

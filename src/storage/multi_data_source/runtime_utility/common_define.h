@@ -32,26 +32,15 @@
 #endif
 #endif
 
-#ifdef OB_BUILD_PACKAGE
-  #define MDS_ASSERT(x) \
-    do{                                                   \
-    bool v=(x);                                         \
-    if(OB_UNLIKELY(!(v))) {                             \
-      _OB_LOG_RET(ERROR, oceanbase::common::OB_ERROR, "assert fail, exp=%s", #x);        \
-      BACKTRACE_RET(ERROR, oceanbase::common::OB_ERROR, 1, "assert fail");               \
-    }                                                   \
-  } while(false)
-#else
-  #define MDS_ASSERT(x) \
-    do{                                                   \
-    bool v=(x);                                         \
-    if(OB_UNLIKELY(!(v))) {                             \
-      _OB_LOG_RET(ERROR, oceanbase::common::OB_ERROR, "assert fail, exp=%s", #x);        \
-      BACKTRACE_RET(ERROR, oceanbase::common::OB_ERROR, 1, "assert fail");               \
-      ob_abort();                                       \
-    }                                                   \
-  } while(false)
-#endif
+#define MDS_ASSERT(x) \
+  do{                                                   \
+  bool v=(x);                                         \
+  if(OB_UNLIKELY(!(v))) {                             \
+    _OB_LOG_RET(ERROR, oceanbase::common::OB_ERROR, "assert fail, exp=%s", #x);        \
+    BACKTRACE_RET(ERROR, oceanbase::common::OB_ERROR, 1, "assert fail");               \
+    ob_abort();                                       \
+  }                                                   \
+} while(false)
 
 namespace oceanbase
 {

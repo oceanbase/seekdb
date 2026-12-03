@@ -16,10 +16,12 @@
 
 #define USING_LOG_PREFIX SQL_OPT
 #include "ob_log_del_upd.h"
+#include <inttypes.h>
 #include "sql/optimizer/ob_del_upd_log_plan.h"
 #include "sql/optimizer/ob_log_table_scan.h"
 #include "sql/optimizer/ob_log_exchange.h"
 #include "sql/optimizer/ob_log_join.h"
+#include "sql/optimizer/ob_opt_est_cost.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 
 using namespace oceanbase;
@@ -111,7 +113,7 @@ int64_t IndexDMLInfo::to_explain_string(char *buf, int64_t buf_len, ExplainType 
   int ret = OB_SUCCESS;
   BUF_PRINTF("{");
   if (index_name_.empty()) {
-    BUF_PRINTF("%lu: ", ref_table_id_);
+    BUF_PRINTF("%" PRIu64 ": ", ref_table_id_);
   } else {
     pos += index_name_.to_string(buf + pos, buf_len - pos);
   }
@@ -266,6 +268,23 @@ ObLogDelUpd::ObLogDelUpd(ObDelUpdLogPlan &plan)
     need_alloc_part_id_expr_(false),
     produced_trans_exprs_()
 {
+}
+
+int ObLogDelUpd::is_split_update_pk_with_dop(bool &is_update)
+{
+  int ret = OB_SUCCESS;
+  is_update = false;
+  if (!index_dml_infos_.empty()) {
+    IndexDMLInfo *index_dml_info = index_dml_infos_.at(0);
+    if (OB_ISNULL(index_dml_info)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (!is_pdml_update_split_) {
+      // is_update = false;
+    } else if (index_dml_info->is_update_primary_key_ && (is_pdml() || get_das_dop() > 1)) {
+      is_update = true;
+    }
+  }
+  return ret;
 }
 
 int ObLogDelUpd::get_plan_item_info(PlanText &plan_text,
@@ -642,6 +661,37 @@ uint64_t ObLogDelUpd::get_index_tid() const
   return index_tid;
 }
 
+
+int ObLogDelUpd::estimate_update_delete_cost(double child_card, double &op_cost,
+                                             DmlCostEstimator estimate)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(get_plan())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = estimate_update_delete_cost(get_plan()->get_optimizer_context(), get_index_dml_infos(),
+                                      child_card, op_cost, estimate);
+  }
+  return ret;
+}
+
+int ObLogDelUpd::estimate_update_delete_cost(const ObOptimizerContext &opt_ctx,
+                                             const ObIArray<IndexDMLInfo *> &index_infos,
+                                             double child_card, double &op_cost, DmlCostEstimator estimate)
+{
+  int ret = OB_SUCCESS;
+  ObDelUpCostInfo cost_info(0, 0, 0);
+  cost_info.affect_rows_ = child_card;
+  cost_info.index_count_ = index_infos.count();
+  const IndexDMLInfo *dml_info = nullptr;
+  if (OB_UNLIKELY(cost_info.index_count_ <= 0) || OB_ISNULL(dml_info = index_infos.at(0))) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    cost_info.constraint_count_ = dml_info->ck_cst_exprs_.count();
+    ret = estimate(cost_info, op_cost, opt_ctx);
+  }
+  return ret;
+}
 
 int ObLogDelUpd::est_cost()
 {
@@ -1310,6 +1360,11 @@ int ObLogDelUpd::print_used_hint(PlanText &plan_text)
     }
   }
   return ret;
+}
+
+int ObLogDelUpd::is_my_fixed_expr(const ObRawExpr *expr, bool &is_fixed)
+{
+  return is_dml_fixed_expr(expr, get_index_dml_infos(), is_fixed);
 }
 
 int ObLogDelUpd::is_dml_fixed_expr(const ObRawExpr *expr,

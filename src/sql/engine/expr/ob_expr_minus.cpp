@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 
 #include "sql/engine/expr/ob_expr_minus.h"
+#include <inttypes.h>
 #include "sql/engine/expr/ob_expr_result_type_util.h"
 #include "sql/engine/expr/ob_batch_eval_util.h"
 #include "sql/engine/expr/ob_rt_datum_arith.h"
@@ -100,8 +101,8 @@ int ObExprMinus::calc_result_type2(ObExprResType &type,
     type.set_precision(PRECISION_UNKNOWN_YET);
   } else if (type1.get_type_class() == ObIntervalTC
              || type2.get_type_class() == ObIntervalTC) {
-    type.set_scale(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_scale());
-    type.set_precision(ObAccuracy::MAX_ACCURACY2[0][type.get_type()].get_precision());
+    type.set_scale(ObAccuracy::MAX_ACCURACY[type.get_type()].get_scale());
+    type.set_precision(ObAccuracy::MAX_ACCURACY[type.get_type()].get_precision());
   } else {
     ObScale scale1 = static_cast<ObScale>(MAX(type1.get_scale(), 0));
     ObScale scale2 = static_cast<ObScale>(MAX(type2.get_scale(), 0));
@@ -221,7 +222,7 @@ int ObExprMinus::minus_int(ObObj &res,
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld - %ld)'",
+                      "'(%" PRId64 " - %" PRId64 ")'",
                       left_i,
                       right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expr_str);
@@ -236,7 +237,7 @@ int ObExprMinus::minus_int(ObObj &res,
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld - %lu)'",
+                      "'(%" PRId64 " - %" PRIu64 ")'",
                       left_i,
                       right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
@@ -266,7 +267,7 @@ int ObExprMinus::minus_uint(ObObj &res,
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%lu - %lu)'",
+                      "'(%" PRIu64 " - %" PRIu64 ")'",
                       left_i,
                       right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
@@ -280,7 +281,7 @@ int ObExprMinus::minus_uint(ObObj &res,
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%lu - %ld)'",
+                      "'(%" PRIu64 " - %" PRId64 ")'",
                       left_i,
                       right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
@@ -385,7 +386,7 @@ int ObExprMinus::minus_datetime(ObObj &res, const ObObj &left, const ObObj &righ
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld - %ld)'", left_i, right_i);
+                      "'(%" PRId64 " - %" PRId64 ")'", left_i, right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DATE", expr_str);
     }
   }
@@ -419,7 +420,7 @@ int ObExprMinus::cg_expr(ObExprCGCtx &op_cg_ctx,
 
     switch (result_type) {
       case ObIntType:
-        rt_expr.may_not_need_raw_check_ = true;
+        rt_expr.may_not_need_raw_check_ = ObIntTC == left_tc && ObIntTC == right_tc;
         SET_MINUS_FUNC_PTR(minus_int_int);
         break;
       case ObUInt64Type:
@@ -547,22 +548,67 @@ struct ObIntIntBatchMinusRaw : public ObArithOpRawType<int64_t, int64_t, int64_t
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld - %ld)'", l, r);
+                      "'(%" PRId64 " - %" PRId64 ")'", l, r);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expr_str);
     }
     return ret;
   }
 };
 
-//calc_type is IntTC  left and right has same TC
+template <typename Left, typename Right>
+struct SignedResultMinusRaw : public ObArithOpRawType<int64_t, Left, Right>
+{
+  static void raw_op(int64_t &res, const Left l, const Right r)
+  {
+    res = static_cast<int64_t>(static_cast<__int128>(l) - static_cast<__int128>(r));
+  }
+
+  static int raw_check(const int64_t, const Left l, const Right r)
+  {
+    int ret = OB_SUCCESS;
+    const __int128 difference = static_cast<__int128>(l) - static_cast<__int128>(r);
+    if (OB_UNLIKELY(difference < INT64_MIN || difference > INT64_MAX)) {
+      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
+      int64_t pos = 0;
+      ObCStringHelper left_text;
+      ObCStringHelper right_text;
+      databuff_printf(expr_str, sizeof(expr_str), pos, "'(%s - %s)'",
+                      left_text.convert(l), right_text.convert(r));
+      ret = OB_OPERATE_OVERFLOW;
+      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT", expr_str);
+    }
+    return ret;
+  }
+};
+
 int ObExprMinus::minus_int_int(EVAL_FUNC_ARG_DECL)
 {
-  return def_arith_eval_func<ObArithOpWrap<ObIntIntBatchMinusRaw>>(EVAL_FUNC_ARG_LIST);
+  const bool left_unsigned = ob_is_uint_tc(expr.args_[0]->datum_meta_.type_);
+  const bool right_unsigned = ob_is_uint_tc(expr.args_[1]->datum_meta_.type_);
+  if (left_unsigned && right_unsigned) {
+    return def_arith_eval_func<ObArithOpWrap<SignedResultMinusRaw<uint64_t, uint64_t>>>(EVAL_FUNC_ARG_LIST);
+  } else if (left_unsigned) {
+    return def_arith_eval_func<ObArithOpWrap<SignedResultMinusRaw<uint64_t, int64_t>>>(EVAL_FUNC_ARG_LIST);
+  } else if (right_unsigned) {
+    return def_arith_eval_func<ObArithOpWrap<SignedResultMinusRaw<int64_t, uint64_t>>>(EVAL_FUNC_ARG_LIST);
+  } else {
+    return def_arith_eval_func<ObArithOpWrap<ObIntIntBatchMinusRaw>>(EVAL_FUNC_ARG_LIST);
+  }
 }
 
 int ObExprMinus::minus_int_int_batch(BATCH_EVAL_FUNC_ARG_DECL)
 {
-  return def_batch_arith_op<ObArithOpWrap<ObIntIntBatchMinusRaw>>(BATCH_EVAL_FUNC_ARG_LIST);
+  const bool left_unsigned = ob_is_uint_tc(expr.args_[0]->datum_meta_.type_);
+  const bool right_unsigned = ob_is_uint_tc(expr.args_[1]->datum_meta_.type_);
+  if (left_unsigned && right_unsigned) {
+    return def_batch_arith_op<ObArithOpWrap<SignedResultMinusRaw<uint64_t, uint64_t>>>(BATCH_EVAL_FUNC_ARG_LIST);
+  } else if (left_unsigned) {
+    return def_batch_arith_op<ObArithOpWrap<SignedResultMinusRaw<uint64_t, int64_t>>>(BATCH_EVAL_FUNC_ARG_LIST);
+  } else if (right_unsigned) {
+    return def_batch_arith_op<ObArithOpWrap<SignedResultMinusRaw<int64_t, uint64_t>>>(BATCH_EVAL_FUNC_ARG_LIST);
+  } else {
+    return def_batch_arith_op<ObArithOpWrap<ObIntIntBatchMinusRaw>>(BATCH_EVAL_FUNC_ARG_LIST);
+  }
 }
 
 
@@ -584,7 +630,7 @@ struct ObIntUIntBatchMinusRaw : public ObArithOpRawType<uint64_t, int64_t, uint6
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld - %lu)'", l, r);
+                      "'(%" PRId64 " - %" PRIu64 ")'", l, r);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
     }
     return ret;
@@ -620,7 +666,7 @@ struct ObUIntUIntBatchMinusRaw : public ObArithOpRawType<uint64_t, uint64_t, uin
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%lu - %lu)'", l, r);
+                      "'(%" PRIu64 " - %" PRIu64 ")'", l, r);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
     }
     return ret;
@@ -656,7 +702,7 @@ struct ObUIntIntBatchMinusRaw : public ObArithOpRawType<uint64_t, uint64_t, int6
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%lu - %ld)'", l, r);
+                      "'(%" PRIu64 " - %" PRId64 ")'", l, r);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "BIGINT UNSIGNED", expr_str);
     }
     return ret;
@@ -846,20 +892,6 @@ int ObExprMinus::minus_number_number_batch(BATCH_EVAL_FUNC_ARG_DECL)
   return ret;
 }
 
-struct NmbTryFastMinusOp
-{
-  OB_INLINE bool operator()(ObNumber &l_num, ObNumber &r_num, uint32_t *res_digit,
-                            ObNumberDesc &res_desc)
-  {
-    return ObNumber::try_fast_minus(l_num, r_num, res_digit, res_desc);
-  }
-  OB_INLINE int operator()(const ObNumber &left, const ObNumber &right, ObNumber &value,
-                           ObIAllocator &allocator)
-  {
-    return ObNumber::sub_v3(left, right, value, allocator);
-  }
-};
-
 
 struct ObDatetimeNumberMinusFunc
 {
@@ -892,7 +924,7 @@ struct ObDatetimeNumberMinusFunc
         databuff_printf(expr_str,
                         OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                         pos,
-                        "'(%ld - %ld)'", left_i, right_i);
+                        "'(%" PRId64 " - %" PRId64 ")'", left_i, right_i);
         LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DATE", expr_str);
       }
     }
@@ -970,7 +1002,7 @@ struct ObDatetimeDatetimeMinusFunc
       databuff_printf(expr_str,
                       OB_MAX_TWO_OPERATOR_EXPR_LENGTH,
                       pos,
-                      "'(%ld - %ld)'", left_i, right_i);
+                      "'(%" PRId64 " - %" PRId64 ")'", left_i, right_i);
       LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DATE", expr_str);
     }
     return ret;
@@ -1007,16 +1039,7 @@ struct ObDecimalIntBatchMinusRawWithCheck : public ObDecimalIntBatchMinusRaw<int
 {
   static int raw_check(const int512_t &res, const int512_t &l, const int512_t &r)
   {
-    int ret = OB_SUCCESS;
-    if (OB_UNLIKELY(res <= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MIN
-                    || res >= wide::ObDecimalIntConstValue::MYSQL_DEC_INT_MAX)) {
-      char expr_str[OB_MAX_TWO_OPERATOR_EXPR_LENGTH];
-      ret = OB_OPERATE_OVERFLOW;
-      int64_t pos = 0;
-      databuff_printf(expr_str, OB_MAX_TWO_OPERATOR_EXPR_LENGTH, pos, "");
-      LOG_USER_ERROR(OB_OPERATE_OVERFLOW, "DECIMAL", expr_str);
-    }
-    return ret;
+    return check_mysql_decimal_int_result(res);
   }
 };
 

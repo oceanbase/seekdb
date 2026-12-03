@@ -19,15 +19,15 @@
 
 #include "lib/container/ob_array.h"
 #include "lib/utility/ob_print_utils.h"
-#include "share/io/ob_io_define.h"
+#include "share/io_request.h"
 #include "storage/blocksstable/ob_macro_block_id.h"
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 
 namespace oceanbase
 {
 namespace blocksstable
 {
 struct ObMacroBlockReadInfo;
-struct ObMacroBlockWriteInfo;
 
 class ObMacroBlockHandle final
 {

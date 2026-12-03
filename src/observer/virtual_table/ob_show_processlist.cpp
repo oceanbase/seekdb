@@ -16,6 +16,7 @@
 
 #include "observer/virtual_table/ob_show_processlist.h"
 #include "observer/ob_server.h"
+#include "share/schema/ob_schema_getter_guard.h"
 
 using namespace oceanbase::common;
 namespace oceanbase
@@ -44,36 +45,7 @@ void ObShowProcesslist::reset()
 
 int ObShowProcesslist::inner_get_next_row(ObNewRow *&row)
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(session_mgr_)) {
-    ret = OB_NOT_INIT;
-    SERVER_LOG(WARN, "sessionMgr is NULL", K(ret));
-  } else {
-    if (!start_to_read_) {
-      if (OB_FAIL(fill_scanner_.init(allocator_,
-                                     &scanner_,
-                                     session_,
-                                     &cur_row_,
-                                     output_column_ids_,
-                                     schema_guard_,
-                                     table_schema_))) {
-      } else if (OB_FAIL(session_mgr_->for_each_session(fill_scanner_))) {
-      } else {
-        scanner_it_ = scanner_.begin();
-        start_to_read_ = true;
-      }
-    }
-    if (OB_SUCCESS == ret && start_to_read_) {
-      if (OB_FAIL(scanner_it_.get_next_row(cur_row_))) {
-        if (OB_UNLIKELY(OB_ITER_END != ret)) {
-          SERVER_LOG(WARN, "fail to get next row", K(ret));
-        }
-      } else {
-        row = &cur_row_;
-      }
-    }
-  }
-  return ret;
+  return next_session_scanner_row(row, session_mgr_, fill_scanner_);
 }
 
 bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, ObSQLSessionInfo *sess_info)
@@ -102,9 +74,7 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
                    K(cur_row_->count_),
                    K(output_column_ids_.count()));
   } else {
-    ObServer &server = ObServer::get_instance();
     uint64_t cell_idx = 0;
-    char ip_buf[common::OB_IP_STR_BUFF];
     char peer_buf[common::OB_IP_PORT_STR_BUFF];
     char sql_id[common::OB_MAX_SQL_ID_LENGTH + 1];
     // for compatibility，the time type of the new version is converted from int to double
@@ -117,10 +87,14 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
     } else {
       type_is_double = tmp_column_schema->get_meta_type().is_double();
     }
-    if (sess_info->is_shadow()) {
-      // do not show shadow session
+    // Hold the session lock across both the ownership check and row creation.
+    // COM_CHANGE_USER updates the identity and username under this lock.
+    ObSQLSessionInfo::LockGuard lock_guard(sess_info->get_thread_data_lock());
+    if (sess_info->is_shadow()
+        || (!has_process_privilege_
+            && my_session_->get_user_id() != sess_info->get_user_id())) {
+      // Skip shadow sessions and peer sessions hidden by the caller's privilege.
     } else {
-      ObSQLSessionInfo::LockGuard lock_guard(sess_info->get_thread_data_lock());
       const int64_t col_count = output_column_ids_.count();
       ObCharsetType default_charset = ObCharset::get_default_charset();
       ObCollationType default_collation = ObCharset::get_default_collation(default_charset);
@@ -128,53 +102,8 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
       for (int64_t i = 0; OB_SUCC(ret) && i < col_count; ++i) {
         uint64_t col_id = output_column_ids_.at(i);
         switch(col_id) {
-          case ID: {
-            cur_row_->cells_[cell_idx].set_uint64(static_cast<uint64_t>(
-                                  sess_info->get_sid()));
-            break;
-          }
-          case USER: {
-            if (sess_info->get_is_deserialized()) {
-              // this is a tmp solution to avoid core when we execute 'show processlist'
-              // before we finally find the reason and resolve the bug. otherwise we cannot
-              // use this command in on-line cluster.
-              // see 
-              cur_row_->cells_[cell_idx].set_varchar("");
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_user_name());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            }
-            break;
-          }
-          case HOST: {
-            if (OB_FAIL(sess_info->get_peer_addr().ip_port_to_string(peer_buf, common::OB_IP_PORT_STR_BUFF))) {
-              ret = OB_ERR_UNEXPECTED;
-              SERVER_LOG(WARN, "fail to get ip string", K(ret), K(sess_info->get_peer_addr()));
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(ObString::make_string(peer_buf));
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            }
-            break;
-          }
-          case DB_NAME: {
-            if (0 == sess_info->get_database_name().length()) {//session don't select database
-              cur_row_->cells_[cell_idx].set_varchar(ObString::make_string("NULL"));
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_database_name());
-            }
-            cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            break;
-          }
-          case COMMAND: {
-            cur_row_->cells_[cell_idx].set_varchar(ObString::make_string(sess_info->get_mysql_cmd_str()));
-            cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            break;
-          }
           case SQL_ID: {
-            if (obmysql::COM_QUERY == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_EXECUTE == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_PREPARE == sess_info->get_mysql_cmd()) {
+            if (is_session_query_command(*sess_info)) {
               sess_info->get_cur_sql_id(sql_id, OB_MAX_SQL_ID_LENGTH + 1);
             } else {
               sql_id[0] = '\0';
@@ -183,83 +112,8 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             cur_row_->cells_[cell_idx].set_collation_type(default_collation);
             break;
           }
-          case TIME: {
-            if (type_is_double) {
-              double time_sec = (static_cast<double> (current_time - sess_info->get_cur_state_start_time())) / 1000000;
-              cur_row_->cells_[cell_idx].set_double(time_sec);
-              cur_row_->cells_[cell_idx].set_scale(6);
-            } else {
-              int64_t time_sec = (current_time - sess_info->get_cur_state_start_time()) / 1000000;
-              cur_row_->cells_[cell_idx].set_int(time_sec);
-            }
-
-            break;
-          }
-          case STATE: {
-            cur_row_->cells_[cell_idx].set_varchar(ObString::make_string(sess_info->get_session_state_str()));
-            cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            break;
-          }
-          case INFO: {
-            if (obmysql::COM_QUERY == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_EXECUTE == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_PREPARE == sess_info->get_mysql_cmd()) {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_current_query_string());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            } else {
-              cur_row_->cells_[cell_idx].set_null();
-            }
-            break;
-          }
-          case MASTER_SESSID: {
-            if (ObBasicSessionInfo::INVALID_SESSID == sess_info->get_master_sessid()) {
-              cur_row_->cells_[cell_idx].set_null();
-            } else {
-              cur_row_->cells_[cell_idx].set_uint64(sess_info->get_master_sessid());
-            }
-            break;
-          }
-          case USER_CLIENT_IP: {
-            if (sess_info->get_client_ip().empty()) {
-              cur_row_->cells_[cell_idx].set_null();
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_client_ip());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            }
-            break;
-          }
-          case USER_HOST: {
-            if (sess_info->get_host_name().empty()) {
-              cur_row_->cells_[cell_idx].set_null();
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_host_name());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            }
-            break;
-          }
-          case TRANS_ID: {
-            uint64_t tx_id = sess_info->get_tx_id();
-            cur_row_->cells_[cell_idx].set_uint64(tx_id);
-            break;
-          }
-          case THREAD_ID: {
-            cur_row_->cells_[cell_idx].set_uint64(
-                static_cast<uint64_t>(sess_info->get_thread_id()));
-            break;
-          }
-          case SSL_CIPHER: {
-            if (sess_info->get_ssl_cipher().empty()) {
-              cur_row_->cells_[cell_idx].set_null();
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar(sess_info->get_ssl_cipher());
-              cur_row_->cells_[cell_idx].set_collation_type(default_collation);
-            }
-            break;
-          }
           case TRACE_ID: {
-            if (obmysql::COM_QUERY == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_EXECUTE == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_PREPARE == sess_info->get_mysql_cmd() ||
+            if (is_session_query_command(*sess_info) ||
                 obmysql::COM_STMT_FETCH == sess_info->get_mysql_cmd()) {
               int len = sess_info->get_current_trace_id().to_string(trace_id_, sizeof(trace_id_));
               cur_row_->cells_[cell_idx].set_varchar(trace_id_, len);
@@ -269,16 +123,6 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
               // as it is weird, not the meaning for 'processlist'
               cur_row_->cells_[cell_idx].set_null();
             }
-            break;
-          }
-          case TRANS_STATE: {
-            if (sess_info->is_in_transaction()) {
-              cur_row_->cells_[cell_idx].set_varchar(
-                sess_info->get_tx_desc()->get_tx_state_str());
-            } else {
-              cur_row_->cells_[cell_idx].set_varchar("");
-            }
-            cur_row_->cells_[cell_idx].set_collation_type(default_collation);
             break;
           }
           case TOTAL_TIME: {
@@ -358,21 +202,11 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             break;
           }
           case TOTAL_CPU_TIME: {
-            if (ObSQLSessionState::QUERY_ACTIVE == sess_info->get_session_state()) {
-              // time_sec = current time - sql packet received from easy time
-              double time_sec = (static_cast<double> (sess_info->get_retry_active_time() + current_time - sess_info->get_cur_state_start_time())) / 1000000;
-              cur_row_->cells_[cell_idx].set_double(time_sec);
-            } else {
-              double time_sec = (static_cast<double> (sess_info->get_retry_active_time())) / 1000000;
-              cur_row_->cells_[cell_idx].set_double(time_sec);
-            }
-            cur_row_->cells_[cell_idx].set_scale(6);
+            set_session_total_cpu_time(cur_row_->cells_[cell_idx], *sess_info, current_time);
             break;
           }
           case TOP_INFO: {
-            if ((obmysql::COM_QUERY == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_EXECUTE == sess_info->get_mysql_cmd() ||
-                obmysql::COM_STMT_PREPARE == sess_info->get_mysql_cmd()) &&
+            if (is_session_query_command(*sess_info) &&
                 !sess_info->get_top_query_string().empty()) {
               cur_row_->cells_[cell_idx].set_varchar(sess_info->get_top_query_string());
               cur_row_->cells_[cell_idx].set_collation_type(default_collation);
@@ -386,9 +220,13 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
             break;
           }
           default: {
-            ret = OB_ERR_UNEXPECTED;
-            SERVER_LOG(WARN, "invalid column id", K(ret), K(cell_idx),
-                       K(i), K(output_column_ids_), K(col_id));
+            ret = fill_shared_session_column(col_id, *sess_info, cur_row_->cells_[cell_idx],
+                                             peer_buf, default_collation, type_is_double, current_time);
+            if (OB_ENTRY_NOT_EXIST == ret) {
+              ret = OB_ERR_UNEXPECTED;
+              SERVER_LOG(WARN, "invalid column id", K(ret), K(cell_idx),
+                         K(i), K(output_column_ids_), K(col_id));
+            }
             break;
           }
         }
@@ -410,6 +248,7 @@ void ObShowProcesslist::FillScanner::reset()
   scanner_ = NULL;
   cur_row_ = NULL;
   my_session_ = NULL;
+  has_process_privilege_ = false;
   trace_id_[0] = '\0';
   output_column_ids_.reset();
 }
@@ -427,6 +266,7 @@ int ObShowProcesslist::FillScanner::init(ObIAllocator *allocator,
                   || NULL == scanner
                   || NULL == cur_row
                   || NULL == session_info
+                  || NULL == schema_guard
                   || NULL == table_schema)) {
     ret = OB_NOT_INIT;
     SERVER_LOG(WARN,
@@ -434,12 +274,34 @@ int ObShowProcesslist::FillScanner::init(ObIAllocator *allocator,
               K(cur_row), K(session_info), K(table_schema));
   } else if (OB_FAIL(output_column_ids_.assign(column_ids))) {
   } else {
-    allocator_ = allocator;
-    scanner_ = scanner;
-    cur_row_ = cur_row;
-    my_session_ = session_info;
-    schema_guard_ = schema_guard;
-    table_schema_ = table_schema;
+    share::schema::ObSessionPrivInfo session_priv;
+    share::schema::ObStmtNeedPrivs required(*allocator);
+    share::schema::ObNeedPriv need_priv;
+    need_priv.priv_level_ = share::schema::OB_PRIV_USER_LEVEL;
+    need_priv.priv_set_ = OB_PRIV_PROCESS;
+    if (OB_FAIL(session_info->get_session_priv_info(session_priv))) {
+    } else if (OB_FAIL(required.need_privs_.init(1))) {
+    } else if (OB_FAIL(required.need_privs_.push_back(need_priv))) {
+    } else {
+      const int priv_ret = schema_guard->check_priv(
+          session_priv, session_info->get_enable_role_array(), required);
+      if (OB_SUCCESS == priv_ret) {
+        has_process_privilege_ = true;
+      } else if (OB_ERR_NO_PRIVILEGE == priv_ret) {
+        has_process_privilege_ = false;
+      } else {
+        ret = priv_ret;
+      }
+    }
+    if (OB_FAIL(ret)) {
+    } else {
+      allocator_ = allocator;
+      scanner_ = scanner;
+      cur_row_ = cur_row;
+      my_session_ = session_info;
+      schema_guard_ = schema_guard;
+      table_schema_ = table_schema;
+    }
   }
   return ret;
 }

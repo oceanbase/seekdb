@@ -19,7 +19,7 @@
 
 #include "storage/blocksstable/ob_datum_row.h"
 #include "storage/blocksstable/encoding/ob_integer_array.h"
-#include "storage/blocksstable/index_block/ob_index_block_util.h"
+#include "data_plane/blocksstable/ob_index_block_util.h"
 #include "lib/container/ob_fixed_array_iterator.h"
 
 namespace oceanbase
