@@ -1756,6 +1756,16 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     const bool controls_transaction = ObStmt::is_tcl_stmt(sql.kind_);
     const bool modifies_data = ObStmt::is_dml_write_stmt(sql.kind_)
         || controls_transaction || ObStmt::is_savepoint_stmt(sql.kind_);
+    const bool uses_prepared_statement =
+        sql.kind_ == stmt::T_PREPARE || sql.kind_ == stmt::T_EXECUTE || sql.kind_ == stmt::T_DEALLOCATE;
+    if (OB_SUCC(ret) && uses_prepared_statement) {
+      if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
+        ret = OB_ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG;
+        LOG_USER_ERROR(OB_ER_STMT_NOT_ALLOWED_IN_SF_OR_TRG, "Dynamic SQL");
+      } else {
+        context.ast_.set_contain_dynamic_sql();
+      }
+    }
     if (OB_SUCC(ret) && sql.kind_ == stmt::T_SELECT && sql.outputs_.types_.empty() && !opens_cursor) {
       const bool in_trigger = context.session_.is_for_trigger_package();
       if (context.ast_.is_function() || in_trigger) {
@@ -1772,7 +1782,8 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         sql.stacked_diagnostics_ = command.stacked_diagnostics;
       }
     } else {
-      CK (sql.kind_ == stmt::T_SELECT || (!opens_cursor && sql.outputs_.types_.empty() && modifies_data));
+      CK (sql.kind_ == stmt::T_SELECT
+          || (!opens_cursor && sql.outputs_.types_.empty() && (modifies_data || uses_prepared_statement)));
     }
     if (OB_SUCC(ret) && controls_transaction) {
       if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
