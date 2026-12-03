@@ -72,8 +72,14 @@ pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
     let statement = crate::routine::routine_sql_statement(body_statement);
     match statement.kind {
         Kind::Select => {
+            let into = crate::query::into(statement);
+            // Keep misplaced INTO in set operands available for SQL diagnostics.
+            let misplaced_into = embedded_sql_references(statement).into_iter().any(|reference| {
+                reference.kind == Role::Into
+                    && into.is_none_or(|target| !std::ptr::eq(reference.node, target))
+            });
             let targets = crate::query::query_into_variables(statement);
-            (!targets.is_empty() || crate::query::into(statement).is_none()).then_some(targets)
+            (!misplaced_into && (!targets.is_empty() || into.is_none())).then_some(targets)
         }
         Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete
         | Kind::Begin | Kind::Commit | Kind::Rollback | Kind::Savepoint
