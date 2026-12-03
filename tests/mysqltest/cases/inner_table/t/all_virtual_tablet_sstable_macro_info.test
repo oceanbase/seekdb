@@ -19,11 +19,17 @@ alter system set minor_compact_trigger = 10;
 drop table if exists yuanfeng_test;
 create table yuanfeng_test (c1 int, c2 int);
 
-#wait for minorfreeze introduced by multi-source
-set ob_query_timeout = 300000000;
-SELECT SLEEP(30);
-
 --disable_query_log
+connection obsys1;
+let $table_id = query_get_value(select table_id from oceanbase.__all_table where table_name = 'yuanfeng_test', table_id, 1);
+let $tablet_id = query_get_value(select tablet_id from oceanbase.__all_tablet_to_table where table_id = $table_id, tablet_id, 1);
+# Flush the new tablet before inserting rows. The row-count checks below
+# distinguish the initial SSTable from the SSTables containing user DML.
+--source include/minorfreeze.inc
+let $wait_timeout = 60;
+let $wait_condition = SELECT COUNT(*) > 0 FROM oceanbase.__all_virtual_tablet_sstable_macro_info WHERE tablet_id = $tablet_id;
+--source include/wait_condition.inc
+connection default;
 let $cnt = 1;
 while ($cnt < 10)
 {
@@ -32,8 +38,6 @@ while ($cnt < 10)
 }
 
 connection obsys1;
-let $table_id = query_get_value(select table_id from oceanbase.__all_table where table_name = 'yuanfeng_test', table_id, 1);
-let $tablet_id = query_get_value(select tablet_id from oceanbase.__all_tablet_to_table where table_id = $table_id, tablet_id, 1);
 
 ###### start case1 ####
 #合并前检查数据是否正确，此时yuanfeng_test对应的数据应该为空

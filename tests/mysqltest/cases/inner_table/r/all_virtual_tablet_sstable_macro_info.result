@@ -1,5 +1,3 @@
-SLEEP(30)
-0
 sum(row_count)
 1
 sum(row_count)
