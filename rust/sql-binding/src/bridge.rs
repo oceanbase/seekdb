@@ -248,6 +248,7 @@ mod ffi {
         ArgumentCase,
         Substring,
         Round,
+        IfNull,
         ArrayAgg,
         ArrayMap,
         ArrayFilter,
@@ -3427,8 +3428,13 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Substring, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
-            Expression::Round { name, operands, .. } => {
-                let mut binding = self.operation(ffi::OperationKind::Round, Expression::Null, Expression::Null, operands.into_vec());
+            value @ (Expression::Round { .. } | Expression::IfNull { .. }) => {
+                let (kind, name, operands) = match value {
+                    Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
+                    Expression::IfNull { name, operands, .. } => (ffi::OperationKind::IfNull, name, operands),
+                    _ => unreachable!(),
+                };
+                let mut binding = self.operation(kind, Expression::Null, Expression::Null, operands.into_vec());
                 binding.function_name_offset = self.literal_bytes.len();
                 binding.function_name_length = name.len();
                 self.literal_bytes.extend_from_slice(&name);

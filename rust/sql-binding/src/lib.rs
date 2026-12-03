@@ -327,6 +327,7 @@ pub enum Expression {
     ArrayLambda { function: LambdaFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Substring { operands: Box<[Expression]>, ty: ColumnType },
     Round { name: Box<[u8]>, operands: Box<[Expression]>, ty: ColumnType },
+    IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     MatchAgainst {
         mode: sql_parser::FulltextMode,
         columns: Box<[ValueRef]>,

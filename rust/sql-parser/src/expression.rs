@@ -457,14 +457,18 @@ impl Node {
     }
 
     pub fn round_call(&self) -> Option<(&str, &[Node])> {
-        let call = self.unparenthesized();
-        if call.kind != Kind::Function || !call_qualifiers(call).is_empty() {
-            return None;
-        }
-        let name = call_name(call);
-        let arguments = call_arguments(call);
+        let (name, arguments) = self.unqualified_function()?;
         (name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2))
             .then_some((name, arguments))
+    }
+
+    pub fn ifnull_call(&self) -> Option<(&str, &[Node; 2])> {
+        let (name, arguments) = self.unqualified_function()?;
+        if name.eq_ignore_ascii_case("ifnull") {
+            Some((name, arguments.try_into().ok()?))
+        } else {
+            None
+        }
     }
 
     pub fn match_against(&self) -> Option<(FulltextMode, &[Node], &Node)> {

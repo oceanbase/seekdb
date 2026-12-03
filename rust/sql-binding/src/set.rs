@@ -261,6 +261,7 @@ pub(crate) fn is_null_output(expression: &Expression) -> bool {
     matches!(
         expression,
         Expression::Null
+            | Expression::IfNull { ty: None, .. }
             | Expression::Parameter(BoundParameter::Value {
                 ty: ParameterType::Null,
                 ..
