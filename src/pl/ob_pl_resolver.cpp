@@ -8956,6 +8956,65 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
   if (OB_ISNULL(routine_block)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
+    const auto &package_scope = current_block_->get_namespace();
+    const auto *parent_scope = external_ns_.get_parent_ns();
+    const bool in_package_body = package_scope.get_block_type() == ObPLBlockNS::BLOCK_PACKAGE_BODY;
+    const bool use_native_package = !resolve_ctx_.session_info_.is_for_trigger_package()
+        && (route_sql != nullptr || routine_info.get_routine_id() == ObPLRoutineTable::INIT_ROUTINE_IDX)
+        && in_package_body && (routine_info.is_procedure() || routine_info.is_function());
+    const auto compile_native_package = [&]() {
+      NativeSqlPrepareContext context{resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
+                                      resolve_ctx_.params_.pl_sql_runtime_, routine_ast, source_,
+                                      &package_scope, parent_scope};
+      ObString initialization_route;
+      const int ret = compile_package_routine_body(*routine_block, context, routine_info,
+                                                  route_sql == nullptr ? initialization_route : *route_sql);
+      if (routine_ast.has_native_body()) {
+        LOG_TRACE("compiled package PL body in Rust", "package", routine_ast.get_package_name(),
+                  "routine", routine_ast.get_name(), K(ret));
+      }
+      return ret;
+    };
+    const auto find_parent = [&](const ObPLRoutineInfo *&parent_routine) {
+      return in_package_body && parent_scope != nullptr
+          && parent_scope->get_block_type() == ObPLBlockNS::BLOCK_PACKAGE_SPEC
+          ? parent_scope->get_routine_info(&routine_info, parent_routine)
+          : OB_SUCCESS;
+    };
+    const auto needs_parameter_resolution = [](const ObPLRoutineInfo &info) {
+      const auto &params = info.get_params();
+      for (int64_t i = 0; i < params.count(); ++i) {
+        const auto *param = params.at(i);
+        if (param == nullptr || !param->get_default_value().empty()
+            || param->get_type().is_cursor_type() || param->get_type().is_composite_type()
+            || param->get_type().get_user_type_id() != OB_INVALID_ID) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const ObPLRoutineInfo *parent_routine_info = nullptr;
+    const bool can_check_parent_early = use_native_package && !needs_parameter_resolution(routine_info)
+        && (!routine_info.is_function() || (!routine_ast.get_ret_type().is_composite_type()
+            && routine_ast.get_ret_type().get_user_type_id() == OB_INVALID_ID));
+    bool tried_native_package = false;
+    if (can_check_parent_early) {
+      OZ (find_parent(parent_routine_info));
+      if (OB_SUCC(ret) && (parent_routine_info == nullptr
+          || (parent_routine_info->get_params().count() == routine_info.get_params().count()
+              && !needs_parameter_resolution(*parent_routine_info)))) {
+        tried_native_package = true;
+        OZ (compile_native_package());
+        if (routine_ast.has_native_body() && OB_ISNULL(routine_ast.get_body())) {
+          LOG_TRACE("installed native package body without legacy root", "package", routine_ast.get_package_name(),
+                    "routine", routine_ast.get_name());
+        }
+      }
+    }
+    if (OB_FAIL(ret) || routine_ast.has_native_body()) {
+      return ret;
+    }
+
     ObPLResolver resolver(resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
                           resolve_ctx_.package_guard_, resolve_ctx_.sql_proxy_,
                           resolve_ctx_.params_.plan_cache_, resolve_ctx_.params_.pl_sql_runtime_,
@@ -8971,14 +9030,9 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
     if (OB_FAIL(resolver.init(routine_ast))) {
     } else if (OB_FAIL(resolver.init_default_exprs(routine_ast, routine_info.get_params()))) {
     } else {
-      const ObPLRoutineInfo *parent_routine_info = NULL;
       // A package body may define a routine declared in its package specification.
-      if (ObPLBlockNS::BlockType::BLOCK_PACKAGE_BODY
-            == current_block_->get_namespace().get_block_type()
-          && OB_NOT_NULL(external_ns_.get_parent_ns())
-          && ObPLBlockNS::BlockType::BLOCK_PACKAGE_SPEC
-              == external_ns_.get_parent_ns()->get_block_type()) {
-        OZ (external_ns_.get_parent_ns()->get_routine_info(&routine_info, parent_routine_info));
+      if (!can_check_parent_early) {
+        OZ (find_parent(parent_routine_info));
       }
       if (NULL != parent_routine_info &&
             OB_FAIL(resolver.check_params_legal_in_body_routine(routine_ast,
@@ -8995,20 +9049,8 @@ int ObPLResolver::resolve_routine_block(const peg::Node *parse_tree,
       if (routine_ast.has_native_body()) {
         LOG_TRACE("compiled trigger PL body in Rust", "routine", routine_ast.get_name(), K(ret));
       }
-    } else if (OB_SUCC(ret) && !resolve_ctx_.session_info_.is_for_trigger_package()
-               && (route_sql != nullptr || routine_info.get_routine_id() == ObPLRoutineTable::INIT_ROUTINE_IDX)
-               && current_block_->get_namespace().get_block_type() == ObPLBlockNS::BLOCK_PACKAGE_BODY
-               && (routine_info.is_procedure() || routine_info.is_function())) {
-      NativeSqlPrepareContext context{resolve_ctx_.allocator_, resolve_ctx_.session_info_, resolve_ctx_.schema_guard_,
-                                      resolve_ctx_.params_.pl_sql_runtime_, routine_ast, source_,
-                                      &current_block_->get_namespace(), external_ns_.get_parent_ns()};
-      ObString initialization_route;
-      OZ (compile_package_routine_body(*routine_block, context, routine_info,
-                                      route_sql == nullptr ? initialization_route : *route_sql));
-      if (routine_ast.has_native_body()) {
-        LOG_TRACE("compiled package PL body in Rust", "package", routine_ast.get_package_name(),
-                  "routine", routine_ast.get_name(), K(ret));
-      }
+    } else if (OB_SUCC(ret) && use_native_package && !tried_native_package) {
+      OZ (compile_native_package());
     }
     if (OB_SUCC(ret) && !routine_ast.has_native_body()) {
       OZ (resolver.resolve_root(routine_block, routine_ast));
@@ -9061,8 +9103,10 @@ int ObPLResolver::resolve_routine_def(const peg::Node *parse_tree,
       }
     }
     OZ (resolve_routine_block(&peg::subprogram_definition(*parse_tree), *routine_info, *routine_ast, &route_sql));
-    OX (routine_ast->get_body()->set_location(
-      statement_location(source_, *parse_tree).first_line_, statement_location(source_, *parse_tree).first_column_));
+    if (OB_SUCC(ret) && OB_NOT_NULL(routine_ast->get_body())) {
+      const auto location = statement_location(source_, *parse_tree);
+      routine_ast->get_body()->set_location(location.first_line_, location.first_column_);
+    }
     if (OB_SUCC(ret) && !routine_ast->has_native_body()) {
       OZ (ObPLRouter::analyze_stmt(routine_ast->get_body(), route_sql));
     }
@@ -9166,8 +9210,10 @@ int ObPLResolver::resolve_init_routine(const peg::Node *parse_tree, ObPLPackageA
   } else if (OB_FAIL(resolve_routine_block(parse_tree, *routine_info, *routine_ast))) {
   } else if (OB_FAIL(ObPLDependencyUtil::add_dependency_objects(&package_ast.get_dependency_table(), routine_ast->get_dependency_table()))) {
   } else {
-    routine_ast->get_body()->set_location(
-      statement_location(source_, *parse_tree).first_line_, statement_location(source_, *parse_tree).first_column_);
+    if (OB_NOT_NULL(routine_ast->get_body())) {
+      const auto location = statement_location(source_, *parse_tree);
+      routine_ast->get_body()->set_location(location.first_line_, location.first_column_);
+    }
     routine_table.set_init_routine_info(routine_info);
     routine_table.set_init_routine_ast(routine_ast);
   }
