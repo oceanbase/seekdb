@@ -1,0 +1,320 @@
+set @@session.sql_mode=STRICT_ALL_TABLES;
+set @saved_sql_mode = @@session.sql_mode;
+select @saved_sql_mode;
+@saved_sql_mode
+STRICT_ALL_TABLES
+set @@session.sql_mode = '';
+select @@session.sql_mode;
+@@session.sql_mode
+
+drop table if exists t1,t2;
+set @my_connect_timeout           =@@global.connect_timeout;
+set @my_net_buffer_length         =@@global.net_buffer_length;
+set @my_net_write_timeout         =@@global.net_write_timeout;
+set @my_net_read_timeout          =@@global.net_read_timeout;
+set @my_max_allowed_packet        =@@global.max_allowed_packet;
+set @test=1;
+select @test, @TEST, @teSt;
+@test	@TEST	@teSt
+1	1	1
+set @TEST=2;
+select @test, @TEST, @teSt;
+@test	@TEST	@teSt
+2	2	2
+set @TeST=4;
+select @test, @TEST, @teSt;
+@test	@TEST	@teSt
+4	4	4
+select @teST:=5;
+@teST:=5
+5
+select @test, @TEST, @teSt;
+@test	@TEST	@teSt
+5	5	5
+set @select=2,@t5=1.23456;
+select @select,@not_used;
+@select	@not_used
+2	NULL
+set @test_int=10,@test_double=1e-10,@test_string="abcdeghi",@test_string2="abcdefghij",@select=NULL;
+select @test_int,@test_double,@test_string,@test_string2,@select;
+@test_int	@test_double	@test_string	@test_string2	@select
+10	0.0000000001	abcdeghi	abcdefghij	NULL
+set @test_int="hello",@test_double="hello",@test_string="hello",@test_string2="hello";
+select @test_int,@test_double,@test_string,@test_string2;
+@test_int	@test_double	@test_string	@test_string2
+hello	hello	hello	hello
+set @test_int="hellohello",@test_double="hellohello",@test_string="hellohello",@test_string2="hellohello";
+select @test_int,@test_double,@test_string,@test_string2;
+@test_int	@test_double	@test_string	@test_string2
+hellohello	hellohello	hellohello	hellohello
+set @test_int=null,@test_double=null,@test_string=null,@test_string2=null;
+select @test_int,@test_double,@test_string,@test_string2;
+@test_int	@test_double	@test_string	@test_string2
+NULL	NULL	NULL	NULL
+select @t5;
+@t5
+1.23456
+CREATE TABLE t1 (c_id INT(4) NOT NULL, c_name CHAR(20), c_country CHAR(3), PRIMARY KEY(c_id));
+INSERT INTO t1 VALUES (1,'Bozo','USA'),(2,'Ronald','USA'),(3,'Kinko','IRE'),(4,'Mr. Floppy','GB');
+SELECT @min_cid:=min(c_id), @max_cid:=max(c_id) from t1;
+@min_cid:=min(c_id)	@max_cid:=max(c_id)
+1	4
+SELECT * FROM t1 WHERE c_id=@min_cid OR c_id=@max_cid;
+c_id	c_name	c_country
+1	Bozo	USA
+4	Mr. Floppy	GB
+SELECT * FROM t1 WHERE c_id=@min_cid OR c_id=@max_cid OR c_id=666;
+c_id	c_name	c_country
+1	Bozo	USA
+4	Mr. Floppy	GB
+select * from t1 where c_id=@min_cid OR c_id=@max_cid;
+c_id	c_name	c_country
+1	Bozo	USA
+4	Mr. Floppy	GB
+drop table t1;
+select @@identity,  length(@@version)>0;
+@@identity	length(@@version)>0
+0	1
+select @@VERSION=version();
+@@VERSION=version()
+1
+select last_insert_id(345);
+last_insert_id(345)
+345
+select @@IDENTITY,last_insert_id(), @@identity;
+@@IDENTITY	last_insert_id()	@@identity
+345	345	345
+set character set utf8mb4;
+show variables like "character_set_client";
+Variable_name	Value
+character_set_client	utf8mb4
+select * from information_schema.session_variables where variable_name like 'character_set_client';
+VARIABLE_NAME	VARIABLE_VALUE
+character_set_client	utf8mb4
+select @@timestamp>0;
+@@timestamp>0
+1
+SELECT @@version LIKE 'non-existent';
+@@version LIKE 'non-existent'
+0
+set unknown_variable=1;
+ERROR HY000: Unknown system variable 'unknown_variable'
+set character_set_client=UNKNOWN_CHARACTER_SET;
+ERROR 42000: Unknown character set: 'UNKNOWN_CHARACTER_SET'
+set collation_connection=UNKNOWN_COLLATION;
+ERROR HY000: Unknown collation: 'UNKNOWN_COLLATION'
+set collation_connection=utf8mb4_general_ci;
+set character_set_client=NULL;
+ERROR 42000: Variable 'character_set_client' can't be set to the value of 'NULL'
+set collation_connection=NULL;
+ERROR 42000: Variable 'collation_connection' can't be set to the value of 'NULL'
+select @@global.timestamp;
+ERROR HY000: Variable 'timestamp' is a SESSION variable
+set @@version='';
+ERROR HY000: Variable 'version' is a GLOBAL variable and should be set with SET GLOBAL
+set @@SQL_WARNINGS=NULL;
+ERROR 42000: Variable 'sql_warnings' can't be set to the value of 'NULL'
+set autocommit=0;
+select @@autocommit;
+@@autocommit
+0
+set autocommit=1;
+select @@autocommit;
+@@autocommit
+1
+set character set utf8mb4;
+set character set default;
+set global connect_timeout=100;
+set last_insert_id=1;
+set global max_allowed_packet=100;
+Warnings:
+Warning	1292	Truncated incorrect max_allowed_packet value: '100'
+Warning	1708	The value of 'max_allowed_packet' should be no less than the value of 'net_buffer_length'
+set global net_buffer_length=100;
+Warnings:
+Warning	1292	Truncated incorrect net_buffer_length value: '100'
+set net_read_timeout=100;
+set net_write_timeout=100;
+set sql_auto_is_null=1;
+select @@sql_auto_is_null;
+@@sql_auto_is_null
+1
+set @@sql_auto_is_null=0;
+select @@sql_auto_is_null;
+@@sql_auto_is_null
+0
+set sql_select_limit=1;
+set sql_select_limit=default;
+set sql_warnings=1;
+set timestamp=1, timestamp=default;
+set tx_isolation="READ-COMMITTED";
+set wait_timeout=100;
+set global max_allowed_packet        =@my_max_allowed_packet;
+select @@xxxxxxxxxx;
+ERROR HY000: Unknown system variable 'xxxxxxxxxx'
+select 1;
+1
+1
+select @@session.version;
+ERROR HY000: Variable 'version' is a GLOBAL variable
+set @@global.global.key_buffer_size= 1;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'global.global.key_buffer_size= 1' at line 1
+set GLOBAL global.key_buffer_size= 1;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'global.key_buffer_size= 1' at line 1
+SELECT @@global.global.key_buffer_size;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'global.global.key_buffer_size' at line 1
+SELECT @@global.session.key_buffer_size;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'global.session.key_buffer_size' at line 1
+SELECT @@global.local.key_buffer_size;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'global.local.key_buffer_size' at line 1
+set character_set_results=NULL;
+select ifnull(@@character_set_results,"really null");
+ifnull(@@character_set_results,"really null")
+really null
+set names utf8mb4;
+set global sql_mode=repeat('a',80);
+ERROR 42000: Variable 'sql_mode' can't be set to the value of 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+End of 4.1 tests
+select @@character_set_system;
+@@character_set_system
+utf8mb4
+set global character_set_system = latin1;
+ERROR HY000: Variable 'character_set_system' is a read only variable
+set character_set_filesystem=utf8;
+select @@character_set_filesystem;
+@@character_set_filesystem
+utf8mb4
+set @@global.character_set_filesystem=utf8mb4;
+set character_set_filesystem=utf8;
+select @@character_set_filesystem;
+@@character_set_filesystem
+utf8mb4
+set @@global.character_set_filesystem=utf8mb4;
+set character_set_filesystem=default;
+select @@character_set_filesystem;
+@@character_set_filesystem
+utf8mb4
+set @@global.character_set_filesystem=default;
+select @@global.character_set_filesystem;
+@@global.character_set_filesystem
+binary
+set @@sql_warnings = 0;
+show variables like 'sql_warnings';
+Variable_name	Value
+sql_warnings	OFF
+select * from information_schema.session_variables where variable_name like 'sql_warnings';
+VARIABLE_NAME	VARIABLE_VALUE
+sql_warnings	OFF
+set @@sql_warnings = 1;
+show variables like 'sql_warnings';
+Variable_name	Value
+sql_warnings	ON
+select * from information_schema.session_variables where variable_name like 'sql_warnings';
+VARIABLE_NAME	VARIABLE_VALUE
+sql_warnings	ON
+select @@version, @@version_comment;
+@@version	@@version_comment
+#	#
+select @@datadir;
+@@datadir
+#
+show variables like 'datadir';
+Variable_name	Value
+datadir	#
+select * from information_schema.session_variables where variable_name like 'datadir';
+VARIABLE_NAME	VARIABLE_VALUE
+datadir	#
+select @@"";
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '""' at line 1
+select @@&;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '&' at line 1
+select @@@;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near '@' at line 1
+#
+# Bug #52315: utc_date() crashes when system time > year 2037
+#
+SET TIMESTAMP=2*1024*1024*1024;
+#Should not crash
+SET TIMESTAMP=DEFAULT;
+End of 5.0 tests
+set global connect_timeout           =@my_connect_timeout;
+set global net_buffer_length         =@my_net_buffer_length;
+set global net_write_timeout         =@my_net_write_timeout;
+set global net_read_timeout          =@my_net_read_timeout;
+set global max_allowed_packet        =@my_max_allowed_packet;
+#
+SHOW VARIABLES like 'lower_case_table_names';
+Variable_name	Value
+lower_case_table_names	#
+SELECT @@session.lower_case_table_names;
+ERROR HY000: Variable 'lower_case_table_names' is a GLOBAL variable
+SELECT @@global.lower_case_table_names;
+@@global.lower_case_table_names
+#
+SET @@session.lower_case_table_names= 7;
+ERROR HY000: Variable 'lower_case_table_names' is a read only variable
+SET @@global.lower_case_table_names= 7;
+ERROR HY000: Variable 'lower_case_table_names' is a read only variable
+#
+# Bug#57035 'ulonglong sql_mode' stored into ulong, is risky and causes
+#           compiler warning
+#
+SET @@sql_mode= 4294967296;
+ERROR 42000: Variable 'sql_mode' can't be set to the value of '4294967296'
+set @@session.sql_mode = @saved_sql_mode;
+select @@session.sql_mode;
+@@session.sql_mode
+STRICT_ALL_TABLES
+set names utf8mb4;
+show variables like '%character_set%';
+Variable_name	Value
+character_sets_dir	
+character_set_client	utf8mb4
+character_set_connection	utf8mb4
+character_set_database	utf8mb4
+character_set_filesystem	utf8mb4
+character_set_results	utf8mb4
+character_set_server	utf8mb4
+character_set_system	utf8mb4
+set @a = 1, names binary;
+show variables like '%character_set%';
+Variable_name	Value
+character_sets_dir	
+character_set_client	binary
+character_set_connection	binary
+character_set_database	utf8mb4
+character_set_filesystem	utf8mb4
+character_set_results	binary
+character_set_server	utf8mb4
+character_set_system	utf8mb4
+select @a;
+@a
+1
+set character set utf8mb4, @a = 3;
+show variables like '%character_set%';
+Variable_name	Value
+character_sets_dir	
+character_set_client	utf8mb4
+character_set_connection	utf8mb4
+character_set_database	utf8mb4
+character_set_filesystem	utf8mb4
+character_set_results	utf8mb4
+character_set_server	utf8mb4
+character_set_system	utf8mb4
+select @a;
+@a
+3
+set names utf8mb4, @a = 6, charset utf8mb4;
+show variables like '%character_set%';
+Variable_name	Value
+character_sets_dir	
+character_set_client	utf8mb4
+character_set_connection	utf8mb4
+character_set_database	utf8mb4
+character_set_filesystem	utf8mb4
+character_set_results	utf8mb4
+character_set_server	utf8mb4
+character_set_system	utf8mb4
+select @a;
+@a
+6

@@ -1,0 +1,25 @@
+result_format: 4
+drop table if exists t2;
+drop table if exists t1;
+create table t1 (c1 int, c2 int, c3 int) partition by range(c1) (partition p0 values less than(0), partition p1 values less than(100));
+insert into t1 values(-1, 0, 3);
+insert into t1 values(10, 1000, 3);
+
+create table t2 (c1 int, c2 int, c3 int) partition by range(c1) subpartition by key(c2) subpartitions 5 (partition p0 values less than(0), partition p1 values less than(100));
+insert into t2 values(-1, 0, 3);
+insert into t2 values(10, 1000, 3);
+
+alter system major freeze;
+
+## 测试 show table status 能否正确展示分区表的 row_count 字段
+show table status like 't1';
+Name	Engine	Version	Row_format	Rows	Avg_row_length	Data_length	Max_data_length	Index_length	Data_free	Auto_increment	Create_time	Update_time	Check_time	Collation	Checksum	Create_options	Comment
+t1	oceanbase	#	DYNAMIC	0	#	#	NULL	NULL	#	NULL	#	#	NULL	utf8mb4_general_ci	0	#	
+
+show table status like 't2';
+Name	Engine	Version	Row_format	Rows	Avg_row_length	Data_length	Max_data_length	Index_length	Data_free	Auto_increment	Create_time	Update_time	Check_time	Collation	Checksum	Create_options	Comment
+t2	oceanbase	#	DYNAMIC	0	#	#	NULL	NULL	#	NULL	#	#	NULL	utf8mb4_general_ci	0	#	
+
+## clean up
+drop table t2;
+drop table t1;

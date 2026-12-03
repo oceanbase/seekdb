@@ -1,0 +1,23 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description : 测试虚拟表__all_virtual_core_root_table;__all_virtual_core_all_table;__all_virtual_core_column_table
+
+--disable_abort_on_error
+--disable_warnings
+
+connect (sysc,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,oceanbase,$OBMYSQL_PORT);
+connection sysc;
+
+#检查表结构
+use oceanbase;
+desc __all_virtual_core_all_table;
+desc __all_virtual_core_column_table;
+
+#查询
+select table_id,table_name from __all_virtual_core_all_table where table_name like '%column%' group by table_id order by table_id;
+select table_id,count(*) from __all_virtual_core_column_table group by table_id order by table_id;
+
+--enable_abort_on_error
+--enable_warnings
+

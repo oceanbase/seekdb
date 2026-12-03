@@ -1,0 +1,98 @@
+# description: test set user/system variable
+
+--result_format 4
+--enable_sorted_result
+
+## test resolve and execute both static engine.
+SET TIMESTAMP = LEAST( ABS( 6 ), 2147483647 );
+select @@TIMESTAMP;
+
+## test expr ctx
+SET TIMESTAMP = rand(1);
+select @@TIMESTAMP;
+SET TIMESTAMP = ('a' like 'b') + rand(1);
+select @@TIMESTAMP;
+### test multiple variable assignment
+set timestamp = rand(1), autocommit = 'a' like 'b';
+select @@timestamp, @@autocommit;
+
+## test WARN_ON_FAIL when set user variable
+set @st_test1 = time('900:00:00');
+set @st_test2 = 'a' + 1;
+select @st_test1, @st_test2;
+--error 1292
+set autocommit = 'a' + 1;
+
+connect (obsys,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection obsys;
+sleep 2;
+
+connection default;
+SET TIMESTAMP = LEAST( ABS( 6 ), 2147483647 );
+select @@TIMESTAMP;
+
+## test expr ctx
+SET TIMESTAMP = rand(1);
+select @@TIMESTAMP;
+SET TIMESTAMP = ('a' like 'b') + rand(1);
+select @@TIMESTAMP;
+### test multiple variable assignment
+set timestamp = rand(1), autocommit = 'a' like 'b';
+select @@timestamp, @@autocommit;
+set timestamp = default, autocommit = default;
+
+## test WARN_ON_FAIL when set user variable
+set @st_test3 = time('900:00:00');
+set @st_test4 = 'a' + 1;
+select @st_test3, @st_test4;
+--error 1292
+set autocommit = 'a' + 1;
+
+select @@innodb_strict_mode;
+set innodb_strict_mode = false;
+select @@innodb_strict_mode;
+set innodb_strict_mode = true;
+select @@innodb_strict_mode;
+
+select @@_optimizer_gather_stats_on_load;
+set _optimizer_gather_stats_on_load = false;
+select @@_optimizer_gather_stats_on_load;
+set _optimizer_gather_stats_on_load = true;
+select @@_optimizer_gather_stats_on_load;
+
+# test set system variable as subquery
+select @@sql_mode;
+SET sql_mode=(SELECT CONCAT(@@sql_mode, ',PIPES_AS_CONCAT,NO_ENGINE_SUBSTITUTION'));
+select @@sql_mode;
+
+# 31536000
+select @@global.lock_wait_timeout;
+select @@session.lock_wait_timeout;
+
+set global lock_wait_timeout := 10000;
+select @@global.lock_wait_timeout;
+
+set @@global.lock_wait_timeout := 10001;
+select @@global.lock_wait_timeout;
+
+set global lock_wait_timeout := (select 10002 from dual);
+select @@global.lock_wait_timeout;
+
+set @@lock_wait_timeout := 10003;
+select @@session.lock_wait_timeout;
+
+set @@session.lock_wait_timeout := 10004;
+select @@session.lock_wait_timeout;
+
+set session lock_wait_timeout := 10004;
+select @@session.lock_wait_timeout;
+
+set session lock_wait_timeout := (select 10006 from dual);
+select @@session.lock_wait_timeout;
+
+# reset back
+set global lock_wait_timeout := 31536000;
+select @@global.lock_wait_timeout;
+
+connection obsys;
+sleep 2;

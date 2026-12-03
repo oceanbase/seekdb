@@ -1,0 +1,18 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+
+#### description: show triggers
+#### tags: inner table
+
+# 测试 mysql 模式下支持 show triggers 语法，目前只会返回空集
+# mysql test case 的输出
+
+SHOW TRIGGERS;
+
+SHOW TRIGGERS like '%xiaofeng%';
+
+SHOW TRIGGERS where 1 = 1;
+
+SHOW TRIGGERS where 2 = 2 like '%liboyang%';
+

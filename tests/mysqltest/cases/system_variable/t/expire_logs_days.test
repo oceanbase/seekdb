@@ -1,0 +1,9 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+set global expire_logs_days = default;
+select name,value,default_value from oceanbase.DBA_OB_SYS_VARIABLES where NAME = "expire_logs_days";
+set global expire_logs_days = 1;
+select name,value,default_value from oceanbase.DBA_OB_SYS_VARIABLES where NAME = "expire_logs_days";
+set global expire_logs_days = 0;
+select name,value,default_value from oceanbase.DBA_OB_SYS_VARIABLES where NAME = "expire_logs_days";

@@ -1,0 +1,77 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description: verify information_schema SHOW CREATE from standalone client sessions
+
+# First independent standalone connection.
+connect(conn_local1,$OBMYSQL_MS0,root,,information_schema,$OBMYSQL_PORT);
+
+use information_schema;
+--disable_result_log
+--source include/show_create_table_old_version_replica2.inc
+show create table columns;
+show create table session_variables;
+--source include/show_create_table_old_version_replica2.inc
+show create table table_privileges;
+show create table key_column_usage;
+--source include/show_create_table_old_version_replica2.inc
+show create table processlist;
+show create table collation_character_set_applicability;
+--source include/show_create_table_old_version_replica2.inc
+show create table global_status;
+show create table partitions;
+--source include/show_create_table_old_version_replica2.inc
+show create table session_status;
+show create table table_constraints;
+--source include/show_create_table_old_version_replica2.inc
+show create table schema_privileges;
+show create table user_privileges;
+--source include/show_create_table_old_version_replica2.inc
+show create table schemata;
+show create table character_sets;
+--source include/show_create_table_old_version_replica2.inc
+show create table global_variables;
+show create table statistics;
+--source include/show_create_table_old_version_replica2.inc
+show create table views;
+show create table tables;
+--source include/show_create_table_old_version_replica2.inc
+show create table collations;
+--enable_result_log
+
+
+# Second independent standalone connection.
+connect(conn_local2,$OBMYSQL_MS0,root,,information_schema,$OBMYSQL_PORT);
+
+use information_schema;
+--disable_result_log
+--source include/show_create_table_old_version_replica2.inc
+show create table columns;
+show create table session_variables;
+--source include/show_create_table_old_version_replica2.inc
+show create table table_privileges;
+show create table key_column_usage;
+--source include/show_create_table_old_version_replica2.inc
+show create table processlist;
+show create table collation_character_set_applicability;
+--source include/show_create_table_old_version_replica2.inc
+show create table global_status;
+show create table partitions;
+--source include/show_create_table_old_version_replica2.inc
+show create table session_status;
+show create table table_constraints;
+--source include/show_create_table_old_version_replica2.inc
+show create table schema_privileges;
+show create table user_privileges;
+--source include/show_create_table_old_version_replica2.inc
+show create table schemata;
+show create table character_sets;
+--source include/show_create_table_old_version_replica2.inc
+show create table global_variables;
+show create table statistics;
+--source include/show_create_table_old_version_replica2.inc
+show create table views;
+show create table tables;
+--source include/show_create_table_old_version_replica2.inc
+show create table collations;
+--enable_result_log

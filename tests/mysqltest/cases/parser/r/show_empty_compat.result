@@ -1,0 +1,30 @@
+SHOW ENGINE InnoDB STATUS;
+Type	Name	Status
+SHOW ENGINE InnoDB MUTEX;
+Type	Name	Status
+SHOW ENGINE foobar STATUS;
+Type	Name	Status
+SHOW ENGINE mutex STATUS;
+Type	Name	Status
+SHOW ENGINE InnoDB LOGS;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'LOGS' at line 1
+SHOW OPEN TABLES;
+Database	Table	In_use	Name_locked
+SHOW OPEN TABLES FROM oceanbase LIKE '__all%';
+Database	Table	In_use	Name_locked
+SHOW OPEN TABLES IN oceanbase WHERE `Table` LIKE '__all%';
+Database	Table	In_use	Name_locked
+SHOW PROFILE;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1235	SHOW PROFILES Statement just mocks the syntax of MySQL without supporting specific realization
+SHOW PROFILES;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+SHOW WARNINGS;
+Level	Code	Message
+Warning	1235	SHOW PROFILES Statement just mocks the syntax of MySQL without supporting specific realization
+SHOW PROFILE ALL;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'ALL' at line 1
+SHOW PROFILES LIMIT 1;
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use near 'LIMIT 1' at line 1

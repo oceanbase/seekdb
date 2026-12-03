@@ -1,0 +1,211 @@
+select * from PROFILING;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show profile;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show warnings;
+Level	Code	Message
+Warning	1235	SHOW PROFILES Statement just mocks the syntax of MySQL without supporting specific realization
+show profiles;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show warnings;
+Level	Code	Message
+Warning	1235	SHOW PROFILES Statement just mocks the syntax of MySQL without supporting specific realization
+select @@session.have_profiling AS have_profiling,
+@@session.profiling AS profiling,
+@@session.profiling_history_size AS profiling_history_size;
+have_profiling	profiling	profiling_history_size
+NO	OFF	15
+set profiling_history_size=20;
+set profiling_history_size=0;
+set profiling_history_size=1;
+set profiling_history_size=on;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=off;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=ON;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=OFF;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling=0;
+set profiling=1;
+set profiling=on;
+set profiling=off;
+set profiling=ON;
+set profiling=OFF;
+set profiling=20;
+ERROR 42000: Variable 'profiling' can't be set to the value of '20'
+set have_profiling=on;
+set have_profiling=off;
+set have_profiling=ON;
+set have_profiling=OFF;
+set have_profiling=1;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set have_profiling=0;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set have_profiling=20;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set global profiling_history_size=20;
+set global profiling_history_size=0;
+set global profiling_history_size=1;
+set global profiling_history_size=on;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set global profiling_history_size=off;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set global profiling_history_size=ON;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set global profiling_history_size=OFF;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set global profiling=0;
+set global profiling=1;
+set global profiling=on;
+set global profiling=off;
+set global profiling=ON;
+set global profiling=OFF;
+set global profiling=20;
+ERROR 42000: Variable 'profiling' can't be set to the value of '20'
+set global have_profiling=on;
+set global have_profiling=off;
+set global have_profiling=ON;
+set global have_profiling=OFF;
+set global have_profiling=1;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set global have_profiling=0;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set global have_profiling=20;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+drop user test_user1;
+create user test_user1 identified by '123';
+select * from PROFILING;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show profile;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show warnings;
+Level	Code	Message
+Warning	1235	SHOW PROFILES Statement just mocks the syntax of MySQL without supporting specific realization
+show profiles;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show warnings;
+Level	Code	Message
+Warning	1235	SHOW PROFILES Statement just mocks the syntax of MySQL without supporting specific realization
+select @@session.have_profiling AS have_profiling,
+@@session.profiling AS profiling,
+@@session.profiling_history_size AS profiling_history_size;
+have_profiling	profiling	profiling_history_size
+OFF	OFF	1
+set profiling_history_size=20;
+set profiling_history_size=0;
+set profiling_history_size=1;
+set profiling_history_size=on;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=off;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=ON;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=OFF;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling=0;
+set profiling=1;
+set profiling=on;
+set profiling=off;
+set profiling=ON;
+set profiling=OFF;
+set profiling=20;
+ERROR 42000: Variable 'profiling' can't be set to the value of '20'
+set have_profiling=on;
+set have_profiling=off;
+set have_profiling=ON;
+set have_profiling=OFF;
+set have_profiling=1;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set have_profiling=0;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set have_profiling=20;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set global profiling_history_size=20;
+set global profiling_history_size=0;
+set global profiling_history_size=1;
+set global profiling_history_size=on;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set global profiling_history_size=off;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set global profiling_history_size=ON;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set global profiling_history_size=OFF;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set global profiling=0;
+set global profiling=1;
+set global profiling=on;
+set global profiling=off;
+set global profiling=ON;
+set global profiling=OFF;
+set global profiling=20;
+ERROR 42000: Variable 'profiling' can't be set to the value of '20'
+set global have_profiling=on;
+set global have_profiling=off;
+set global have_profiling=ON;
+set global have_profiling=OFF;
+set global have_profiling=1;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set global have_profiling=0;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set global have_profiling=20;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+select * from PROFILING;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show profile;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show warnings;
+Level	Code	Message
+Warning	1235	SHOW PROFILES Statement just mocks the syntax of MySQL without supporting specific realization
+show profiles;
+QUERY_ID	SEQ	STATE	DURATION	CPU_USER	CPU_SYSTEM	CONTEXT_VOLUNTARY	CONTEXT_INVOLUNTARY	BLOCK_OPS_IN	BLOCK_OPS_OUT	MESSAGES_SENT	MESSAGES_RECEIVED	PAGE_FAULTS_MAJOR	PAGE_FAULTS_MINOR	SWAPS	SOURCE_FUNCTION	SOURCE_FILE	SOURCE_LINE
+show warnings;
+Level	Code	Message
+Warning	1235	SHOW PROFILES Statement just mocks the syntax of MySQL without supporting specific realization
+select @@session.have_profiling AS have_profiling,
+@@session.profiling AS profiling,
+@@session.profiling_history_size AS profiling_history_size;
+have_profiling	profiling	profiling_history_size
+OFF	OFF	1
+set profiling_history_size=20;
+set profiling_history_size=0;
+set profiling_history_size=1;
+set profiling_history_size=on;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=off;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=ON;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling_history_size=OFF;
+ERROR 42000: Incorrect argument type to variable 'profiling_history_size'
+set profiling=0;
+set profiling=1;
+set profiling=on;
+set profiling=off;
+set profiling=ON;
+set profiling=OFF;
+set profiling=20;
+ERROR 42000: Variable 'profiling' can't be set to the value of '20'
+set have_profiling=on;
+set have_profiling=off;
+set have_profiling=ON;
+set have_profiling=OFF;
+set have_profiling=1;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set have_profiling=0;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set have_profiling=20;
+ERROR 42000: Incorrect argument type to variable 'have_profiling'
+set global profiling_history_size=20;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+set global profiling=0;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+set global have_profiling=ON;
+ERROR 42501: Access denied; you need (at least one of) the SUPER or ALTER SYSTEM privilege(s) for this operation
+set global have_profiling = NO;
+set global profiling = OFF;
+set global profiling_history_size = 15;
+drop user test_user1;
+set global have_profiling = NO;
+set global profiling = OFF;
+set global profiling_history_size = 15;

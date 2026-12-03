@@ -1,0 +1,179 @@
+# description: mock for system variables
+
+
+--result_format 4
+
+#1. test ft_stopword_file var
+SELECT @@ft_stopword_file;
+SELECT @@global.ft_stopword_file;
+--error 1238
+SELECT @@session.ft_stopword_file;
+set global ft_stopword_file  = 'test';
+SELECT @@global.ft_stopword_file;
+
+#2. test innodb_ft_cache_size var
+SELECT @@innodb_ft_cache_size;
+SELECT @@global.innodb_ft_cache_size;
+--error 1238
+SELECT @@session.innodb_ft_cache_size;
+--error 1231
+set global innodb_ft_cache_size  = 160000;
+--error 1231
+set global innodb_ft_cache_size  = 180000001;
+set global innodb_ft_cache_size  = 1600000;
+SELECT @@global.innodb_ft_cache_size;
+
+#3. test innodb_ft_sort_pll_degree var
+SELECT @@innodb_ft_sort_pll_degree;
+SELECT @@global.innodb_ft_sort_pll_degree;
+--error 1238
+SELECT @@session.innodb_ft_sort_pll_degree;
+--error 1231
+set global innodb_ft_sort_pll_degree  = 0;
+--error 1231
+set global innodb_ft_sort_pll_degree  = 17;
+set global innodb_ft_sort_pll_degree  = 8;
+SELECT @@global.innodb_ft_sort_pll_degree;
+
+#4. test innodb_ft_total_cache_size var
+SELECT @@innodb_ft_total_cache_size;
+SELECT @@global.innodb_ft_total_cache_size;
+--error 1238
+SELECT @@session.innodb_ft_total_cache_size;
+--error 1231
+set global innodb_ft_total_cache_size  = 3200000;
+--error 1231
+set global innodb_ft_total_cache_size  = 1600000001;
+set global innodb_ft_total_cache_size  = 640000001;
+SELECT @@global.innodb_ft_total_cache_size;
+
+#5. test mecab_rc_file var
+SELECT @@mecab_rc_file;
+SELECT @@global.mecab_rc_file;
+--error 1238
+SELECT @@session.mecab_rc_file;
+set global mecab_rc_file  = '/test';
+SELECT @@global.mecab_rc_file;
+
+#6. test metadata_locks_cache_size var
+SELECT @@metadata_locks_cache_size;
+SELECT @@global.metadata_locks_cache_size;
+--error 1238
+SELECT @@session.metadata_locks_cache_size;
+--error 1231
+set global metadata_locks_cache_size  = 0;
+--error 1231
+set global metadata_locks_cache_size  = 1048577;
+set global metadata_locks_cache_size  = 2048;
+SELECT @@global.metadata_locks_cache_size;
+
+#7. test metadata_locks_hash_instances var
+SELECT @@metadata_locks_hash_instances;
+SELECT @@global.metadata_locks_hash_instances;
+--error 1238
+SELECT @@session.metadata_locks_hash_instances;
+--error 1231
+set global metadata_locks_hash_instances  = 0;
+--error 1231
+set global metadata_locks_hash_instances  = 1025;
+set global metadata_locks_hash_instances  = 1024;
+SELECT @@global.metadata_locks_hash_instances;
+
+#8. test innodb_temp_data_file_path var
+SELECT @@innodb_temp_data_file_path;
+SELECT @@global.innodb_temp_data_file_path;
+--error 1238
+SELECT @@session.innodb_temp_data_file_path;
+set global innodb_temp_data_file_path  = 'test';
+SELECT @@global.innodb_temp_data_file_path;
+
+#9. test innodb_data_file_path var
+SELECT @@innodb_data_file_path;
+SELECT @@global.innodb_data_file_path;
+--error 1238
+SELECT @@session.innodb_data_file_path;
+set global innodb_data_file_path  = 'test';
+SELECT @@global.innodb_data_file_path;
+
+#10. test innodb_data_home_dir var
+SELECT @@innodb_data_home_dir;
+SELECT @@global.innodb_data_home_dir;
+--error 1238
+SELECT @@session.innodb_data_home_dir;
+set global innodb_data_home_dir  = 'test';
+SELECT @@global.innodb_data_home_dir;
+
+#12. test default_tmp_storage_engine var
+SELECT @@default_tmp_storage_engine;
+SELECT @@global.default_tmp_storage_engine;
+SELECT @@session.default_tmp_storage_engine;
+--error 1231
+set global default_tmp_storage_engine  = 'test';
+SELECT @@global.default_tmp_storage_engine;
+
+#13. test innodb_ft_enable_diag_print var
+SELECT @@innodb_ft_enable_diag_print;
+SELECT @@global.innodb_ft_enable_diag_print;
+--error 1238
+SELECT @@session.innodb_ft_enable_diag_print;
+set global innodb_ft_enable_diag_print  = 1;
+SELECT @@global.innodb_ft_enable_diag_print;
+set global innodb_ft_enable_diag_print  = 'OFF';
+SELECT @@global.innodb_ft_enable_diag_print;
+
+#14. test innodb_ft_num_word_optimize var
+SELECT @@innodb_ft_num_word_optimize;
+SELECT @@global.innodb_ft_num_word_optimize;
+--error 1238
+SELECT @@session.innodb_ft_num_word_optimize;
+--error 1231
+set global innodb_ft_num_word_optimize  = 0;
+--error 1231
+set global innodb_ft_num_word_optimize  = 1000000;
+set global innodb_ft_num_word_optimize  = 1010;
+SELECT @@global.innodb_ft_num_word_optimize;
+
+#15. test innodb_ft_result_cache_limit var
+SELECT @@innodb_ft_result_cache_limit;
+SELECT @@global.innodb_ft_result_cache_limit;
+--error 1238
+SELECT @@session.innodb_ft_result_cache_limit;
+--error 1231
+set global innodb_ft_result_cache_limit  = 100000;
+--error 1231
+set global innodb_ft_result_cache_limit  = 42949672950;
+set global innodb_ft_result_cache_limit  = 2000000001;
+SELECT @@global.innodb_ft_result_cache_limit;
+
+#16. test innodb_ft_server_stopword_table var
+SELECT @@innodb_ft_server_stopword_table;
+SELECT @@global.innodb_ft_server_stopword_table;
+--error 1238
+SELECT @@session.innodb_ft_server_stopword_table;
+set global innodb_ft_server_stopword_table  = 'test';
+SELECT @@global.innodb_ft_server_stopword_table;
+
+#17. test innodb_optimize_fulltext_only var
+SELECT @@innodb_optimize_fulltext_only;
+SELECT @@global.innodb_optimize_fulltext_only;
+--error 1238
+SELECT @@session.innodb_optimize_fulltext_only;
+set global innodb_optimize_fulltext_only  = 1;
+SELECT @@global.innodb_optimize_fulltext_only;
+set global innodb_optimize_fulltext_only  = 'OFF';
+SELECT @@global.innodb_optimize_fulltext_only;
+
+#18. test max_tmp_tables var
+SELECT @@max_tmp_tables;
+SELECT @@global.max_tmp_tables;
+--error 1238
+SELECT @@session.max_tmp_tables;
+set global max_tmp_tables  = 23;
+SELECT @@global.max_tmp_tables;
+
+#19. test innodb_tmpdir var
+SELECT @@innodb_tmpdir;
+SELECT @@global.innodb_tmpdir;
+SELECT @@session.innodb_tmpdir;
+set global innodb_tmpdir  = 'test';
+SELECT @@global.innodb_tmpdir;

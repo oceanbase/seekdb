@@ -1,0 +1,271 @@
+use information_schema;
+show tables;
+Tables_in_information_schema
+CHARACTER_SETS
+CHECK_CONSTRAINTS
+COLLATIONS
+COLLATION_CHARACTER_SET_APPLICABILITY
+COLUMNS
+COLUMN_PRIVILEGES
+ENABLED_ROLES
+ENGINES
+GLOBAL_STATUS
+GLOBAL_VARIABLES
+INNODB_BUFFER_PAGE
+INNODB_BUFFER_PAGE_LRU
+INNODB_BUFFER_POOL_STATS
+INNODB_CMP
+INNODB_CMPMEM
+INNODB_CMPMEM_RESET
+INNODB_CMP_PER_INDEX
+INNODB_CMP_PER_INDEX_RESET
+INNODB_CMP_RESET
+INNODB_FT_BEING_DELETED
+INNODB_FT_CONFIG
+INNODB_FT_DELETED
+INNODB_FT_INDEX_CACHE
+INNODB_LOCKS
+INNODB_LOCK_WAITS
+INNODB_METRICS
+INNODB_SYS_COLUMNS
+INNODB_SYS_DATAFILES
+INNODB_SYS_FIELDS
+INNODB_SYS_FOREIGN
+INNODB_SYS_FOREIGN_COLS
+INNODB_SYS_INDEXES
+INNODB_SYS_TABLES
+INNODB_SYS_TABLESPACES
+INNODB_SYS_TABLESTATS
+INNODB_SYS_VIRTUAL
+INNODB_TEMP_TABLE_INFO
+INNODB_TRX
+KEY_COLUMN_USAGE
+NDB_TRANSID_MYSQL_CONNECTION_MAP
+OPTIMIZER_TRACE
+PARAMETERS
+PARTITIONS
+PROCESSLIST
+PROFILING
+REFERENTIAL_CONSTRAINTS
+ROLE_COLUMN_GRANTS
+ROLE_ROUTINE_GRANTS
+ROLE_TABLE_GRANTS
+ROUTINES
+SCHEMATA
+SCHEMA_PRIVILEGES
+SESSION_STATUS
+SESSION_VARIABLES
+STATISTICS
+ST_GEOMETRY_COLUMNS
+ST_SPATIAL_REFERENCE_SYSTEMS
+TABLES
+TABLESPACES
+TABLE_CONSTRAINTS
+TABLE_PRIVILEGES
+TRIGGERS
+USER_PRIVILEGES
+VIEWS
+VIEW_TABLE_USAGE
+desc columns;
+Field	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+TABLE_NAME	Type	Null	Key	Default	Extra
+COLUMN_NAME	Type	Null	Key	Default	Extra
+ORDINAL_POSITION	Type	Null	Key	Default	Extra
+COLUMN_DEFAULT	Type	Null	Key	Default	Extra
+IS_NULLABLE	Type	Null	Key	Default	Extra
+DATA_TYPE	Type	Null	Key	Default	Extra
+CHARACTER_MAXIMUM_LENGTH	Type	Null	Key	Default	Extra
+CHARACTER_OCTET_LENGTH	Type	Null	Key	Default	Extra
+NUMERIC_PRECISION	Type	Null	Key	Default	Extra
+NUMERIC_SCALE	Type	Null	Key	Default	Extra
+DATETIME_PRECISION	Type	Null	Key	Default	Extra
+CHARACTER_SET_NAME	Type	Null	Key	Default	Extra
+COLLATION_NAME	Type	Null	Key	Default	Extra
+COLUMN_TYPE	Type	Null	Key	Default	Extra
+COLUMN_KEY	Type	Null	Key	Default	Extra
+EXTRA	Type	Null	Key	Default	Extra
+PRIVILEGES	Type	Null	Key	Default	Extra
+COLUMN_COMMENT	Type	Null	Key	Default	Extra
+GENERATION_EXPRESSION	Type	Null	Key	Default	Extra
+SRS_ID	Type	Null	Key	Default	Extra
+desc session_variables;
+Field	Type	Null	Key	Default	Extra
+VARIABLE_NAME	Type	Null	Key	Default	Extra
+VARIABLE_VALUE	Type	Null	Key	Default	Extra
+desc table_privileges;
+Field	Type	Null	Key	Default	Extra
+GRANTEE	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+TABLE_NAME	Type	Null	Key	Default	Extra
+PRIVILEGE_TYPE	Type	Null	Key	Default	Extra
+IS_GRANTABLE	Type	Null	Key	Default	Extra
+desc key_column_usage;
+Field	Type	Null	Key	Default	Extra
+CONSTRAINT_CATALOG	Type	Null	Key	Default	Extra
+CONSTRAINT_SCHEMA	Type	Null	Key	Default	Extra
+CONSTRAINT_NAME	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+TABLE_NAME	Type	Null	Key	Default	Extra
+COLUMN_NAME	Type	Null	Key	Default	Extra
+ORDINAL_POSITION	Type	Null	Key	Default	Extra
+POSITION_IN_UNIQUE_CONSTRAINT	Type	Null	Key	Default	Extra
+REFERENCED_TABLE_SCHEMA	Type	Null	Key	Default	Extra
+REFERENCED_TABLE_NAME	Type	Null	Key	Default	Extra
+REFERENCED_COLUMN_NAME	Type	Null	Key	Default	Extra
+desc processlist;
+Field	Type	Null	Key	Default	Extra
+ID	Type	Null	Key	Default	Extra
+USER	Type	Null	Key	Default	Extra
+HOST	Type	Null	Key	Default	Extra
+DB	Type	Null	Key	Default	Extra
+COMMAND	Type	Null	Key	Default	Extra
+TIME	Type	Null	Key	Default	Extra
+STATE	Type	Null	Key	Default	Extra
+INFO	Type	Null	Key	Default	Extra
+desc collation_character_set_applicability;
+Field	Type	Null	Key	Default	Extra
+COLLATION_NAME	Type	Null	Key	Default	Extra
+CHARACTER_SET_NAME	Type	Null	Key	Default	Extra
+desc global_status;
+Field	Type	Null	Key	Default	Extra
+VARIABLE_NAME	Type	Null	Key	Default	Extra
+VARIABLE_VALUE	Type	Null	Key	Default	Extra
+desc partitions;
+Field	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+TABLE_NAME	Type	Null	Key	Default	Extra
+PARTITION_NAME	Type	Null	Key	Default	Extra
+SUBPARTITION_NAME	Type	Null	Key	Default	Extra
+PARTITION_ORDINAL_POSITION	Type	Null	Key	Default	Extra
+SUBPARTITION_ORDINAL_POSITION	Type	Null	Key	Default	Extra
+PARTITION_METHOD	Type	Null	Key	Default	Extra
+SUBPARTITION_METHOD	Type	Null	Key	Default	Extra
+PARTITION_EXPRESSION	Type	Null	Key	Default	Extra
+SUBPARTITION_EXPRESSION	Type	Null	Key	Default	Extra
+PARTITION_DESCRIPTION	Type	Null	Key	Default	Extra
+SUBPARTITION_DESCRIPTION	Type	Null	Key	Default	Extra
+TABLE_ROWS	Type	Null	Key	Default	Extra
+AVG_ROW_LENGTH	Type	Null	Key	Default	Extra
+DATA_LENGTH	Type	Null	Key	Default	Extra
+MAX_DATA_LENGTH	Type	Null	Key	Default	Extra
+INDEX_LENGTH	Type	Null	Key	Default	Extra
+DATA_FREE	Type	Null	Key	Default	Extra
+CREATE_TIME	Type	Null	Key	Default	Extra
+UPDATE_TIME	Type	Null	Key	Default	Extra
+CHECK_TIME	Type	Null	Key	Default	Extra
+CHECKSUM	Type	Null	Key	Default	Extra
+PARTITION_COMMENT	Type	Null	Key	Default	Extra
+NODEGROUP	Type	Null	Key	Default	Extra
+TABLESPACE_NAME	Type	Null	Key	Default	Extra
+desc session_status;
+Field	Type	Null	Key	Default	Extra
+VARIABLE_NAME	Type	Null	Key	Default	Extra
+VARIABLE_VALUE	Type	Null	Key	Default	Extra
+desc table_constraints;
+Field	Type	Null	Key	Default	Extra
+CONSTRAINT_CATALOG	Type	Null	Key	Default	Extra
+CONSTRAINT_SCHEMA	Type	Null	Key	Default	Extra
+CONSTRAINT_NAME	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+TABLE_NAME	Type	Null	Key	Default	Extra
+CONSTRAINT_TYPE	Type	Null	Key	Default	Extra
+ENFORCED	Type	Null	Key	Default	Extra
+desc schema_privileges;
+Field	Type	Null	Key	Default	Extra
+GRANTEE	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+PRIVILEGE_TYPE	Type	Null	Key	Default	Extra
+IS_GRANTABLE	Type	Null	Key	Default	Extra
+desc user_privileges;
+Field	Type	Null	Key	Default	Extra
+GRANTEE	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+PRIVILEGE_TYPE	Type	Null	Key	Default	Extra
+IS_GRANTABLE	Type	Null	Key	Default	Extra
+desc schemata;
+Field	Type	Null	Key	Default	Extra
+CATALOG_NAME	Type	Null	Key	Default	Extra
+SCHEMA_NAME	Type	Null	Key	Default	Extra
+DEFAULT_CHARACTER_SET_NAME	Type	Null	Key	Default	Extra
+DEFAULT_COLLATION_NAME	Type	Null	Key	Default	Extra
+SQL_PATH	Type	Null	Key	Default	Extra
+desc character_sets;
+Field	Type	Null	Key	Default	Extra
+CHARACTER_SET_NAME	Type	Null	Key	Default	Extra
+DEFAULT_COLLATE_NAME	Type	Null	Key	Default	Extra
+DESCRIPTION	Type	Null	Key	Default	Extra
+MAXLEN	Type	Null	Key	Default	Extra
+desc global_variables;
+Field	Type	Null	Key	Default	Extra
+VARIABLE_NAME	Type	Null	Key	Default	Extra
+VARIABLE_VALUE	Type	Null	Key	Default	Extra
+desc statistics;
+Field	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+TABLE_NAME	Type	Null	Key	Default	Extra
+NON_UNIQUE	Type	Null	Key	Default	Extra
+INDEX_SCHEMA	Type	Null	Key	Default	Extra
+INDEX_NAME	Type	Null	Key	Default	Extra
+SEQ_IN_INDEX	Type	Null	Key	Default	Extra
+COLUMN_NAME	Type	Null	Key	Default	Extra
+COLLATION	Type	Null	Key	Default	Extra
+CARDINALITY	Type	Null	Key	Default	Extra
+SUB_PART	Type	Null	Key	Default	Extra
+PACKED	Type	Null	Key	Default	Extra
+NULLABLE	Type	Null	Key	Default	Extra
+INDEX_TYPE	Type	Null	Key	Default	Extra
+COMMENT	Type	Null	Key	Default	Extra
+INDEX_COMMENT	Type	Null	Key	Default	Extra
+IS_VISIBLE	Type	Null	Key	Default	Extra
+EXPRESSION	Type	Null	Key	Default	Extra
+desc views;
+Field	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+TABLE_NAME	Type	Null	Key	Default	Extra
+VIEW_DEFINITION	Type	Null	Key	Default	Extra
+CHECK_OPTION	Type	Null	Key	Default	Extra
+IS_UPDATABLE	Type	Null	Key	Default	Extra
+DEFINER	Type	Null	Key	Default	Extra
+SECURITY_TYPE	Type	Null	Key	Default	Extra
+CHARACTER_SET_CLIENT	Type	Null	Key	Default	Extra
+COLLATION_CONNECTION	Type	Null	Key	Default	Extra
+desc tables;
+Field	Type	Null	Key	Default	Extra
+TABLE_CATALOG	Type	Null	Key	Default	Extra
+TABLE_SCHEMA	Type	Null	Key	Default	Extra
+TABLE_NAME	Type	Null	Key	Default	Extra
+TABLE_TYPE	Type	Null	Key	Default	Extra
+ENGINE	Type	Null	Key	Default	Extra
+VERSION	Type	Null	Key	Default	Extra
+ROW_FORMAT	Type	Null	Key	Default	Extra
+TABLE_ROWS	Type	Null	Key	Default	Extra
+AVG_ROW_LENGTH	Type	Null	Key	Default	Extra
+DATA_LENGTH	Type	Null	Key	Default	Extra
+MAX_DATA_LENGTH	Type	Null	Key	Default	Extra
+INDEX_LENGTH	Type	Null	Key	Default	Extra
+DATA_FREE	Type	Null	Key	Default	Extra
+AUTO_INCREMENT	Type	Null	Key	Default	Extra
+CREATE_TIME	Type	Null	Key	Default	Extra
+UPDATE_TIME	Type	Null	Key	Default	Extra
+CHECK_TIME	Type	Null	Key	Default	Extra
+TABLE_COLLATION	Type	Null	Key	Default	Extra
+CHECKSUM	Type	Null	Key	Default	Extra
+CREATE_OPTIONS	Type	Null	Key	Default	Extra
+TABLE_COMMENT	Type	Null	Key	Default	Extra
+ORGANIZATION	Type	Null	Key	Default	Extra
+desc collations;
+Field	Type	Null	Key	Default	Extra
+COLLATION_NAME	Type	Null	Key	Default	Extra
+CHARACTER_SET_NAME	Type	Null	Key	Default	Extra
+ID	Type	Null	Key	Default	Extra
+IS_DEFAULT	Type	Null	Key	Default	Extra
+IS_COMPILED	Type	Null	Key	Default	Extra
+SORTLEN	Type	Null	Key	Default	Extra

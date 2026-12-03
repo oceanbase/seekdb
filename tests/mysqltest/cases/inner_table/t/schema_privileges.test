@@ -1,0 +1,54 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description : test information_schema.user_privileges
+
+
+#table format
+--source include/show_create_table_old_version_replica2.inc
+show create table information_schema.schema_privileges;
+desc information_schema.schema_privileges;
+
+#should be empty
+select * from information_schema.schema_privileges where grantee like '%tmp_user_test_user_priv%';
+
+#new user
+create user tmp_user_test_user_priv identified by '123';
+--real_sleep 3
+select * from information_schema.schema_privileges where grantee like '%tmp_user_test_user_priv%';
+
+
+#grant 
+grant select on oceanbase.* to tmp_user_test_user_priv;
+#should be one row
+--real_sleep 3
+select * from information_schema.schema_privileges where grantee like '%tmp_user_test_user_priv%';
+
+#revoke
+revoke select on oceanbase.* from tmp_user_test_user_priv;
+#should be empty
+--real_sleep 3
+select * from information_schema.schema_privileges where grantee like '%tmp_user_test_user_priv%';
+
+
+
+#grant option test
+grant select on test.* to tmp_user_test_user_priv with grant option;
+--real_sleep 3
+select * from information_schema.schema_privileges where grantee like '%tmp_user_test_user_priv%';
+
+revoke grant option on test.* from tmp_user_test_user_priv;
+--real_sleep 3
+select * from information_schema.schema_privileges where grantee like '%tmp_user_test_user_priv%';
+revoke all on test.* from tmp_user_test_user_priv;
+--real_sleep 3
+select * from information_schema.schema_privileges where grantee like '%tmp_user_test_user_priv%';
+
+#clean up
+--disable_warnings
+drop user tmp_user_test_user_priv;
+--enable_warnings
+
+#should be empty
+--real_sleep 3
+select * from information_schema.schema_privileges where grantee like '%tmp_user_test_user_priv%'; 

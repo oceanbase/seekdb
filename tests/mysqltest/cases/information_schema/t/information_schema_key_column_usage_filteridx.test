@@ -1,0 +1,14 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+# description:information_schema.key_column_usage filter the index table
+--disable_warnings
+drop database if exists __prefix_ykHP0rgXzk_db_8UWWT8OO;
+--enable_warnings
+create database __prefix_ykHP0rgXzk_db_8UWWT8OO;
+--disable_warnings
+drop table if exists __prefix_ykHP0rgXzk_db_8UWWT8OO.__prefix_7dmGkQJ6ai_table_sTHnDDvv;
+--enable_warnings
+create table __prefix_ykHP0rgXzk_db_8UWWT8OO.__prefix_7dmGkQJ6ai_table_sTHnDDvv(c0 int,c1 int,c2 int,c3 int,c4 int,primary key(c4,c0,c3),index(c0,c3,c4,c2),unique index(c1,c3,c4,c0));
+select count(1) from information_schema.key_column_usage where constraint_schema like '__prefix_ykHP0rgXzk%';
+drop database __prefix_ykHP0rgXzk_db_8UWWT8OO;

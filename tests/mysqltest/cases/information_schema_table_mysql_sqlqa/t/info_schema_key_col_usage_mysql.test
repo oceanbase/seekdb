@@ -1,0 +1,557 @@
+# description:  测试 INFORMATION_SCHEMA.KEY_COLUMN_USAGE  表中信息
+
+
+--echo #Environmental cleaning
+--disable_warnings
+--error 0,1396
+DROP USER wmj456@'%';
+--error 0,1008
+DROP DATABASE obwmjtest;
+CREATE DATABASE obwmjtest;
+--enable_warnings
+CREATE USER wmj456 IDENTIFIED BY 'wmj456';
+GRANT ALL ON *.* TO wmj456 WITH GRANT OPTION;
+
+--source include/check_schema_sync.inc
+connect (conn,$OBMYSQL_MS0,wmj456,wmj456,obwmjtest,$OBMYSQL_PORT);
+connection conn;
+--enable_sorted_result
+
+############### Initialize_Environment ###############
+--error 0,1051
+DROP TABLE obwmj_t1;
+--error 0,1051
+DROP TABLE obwmj_t2;
+--error 0,1051
+DROP TABLE obwmj_t4;
+
+--error 0,1051
+DROP VIEW obwmj_t1_view;
+
+
+############################## TEST CASES  ##############################
+## CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME
+
+--echo #主键，非空，唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED  PRIMARY KEY AUTO_INCREMENT,  
+     brand VARCHAR(255) NOT NULL,  
+     color int unique
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，非空，唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED,  
+     brand VARCHAR(255) NOT NULL,  
+     color int unique
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，非空唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED,  
+     brand VARCHAR(255) NOT NULL unique,  
+     color int unique	 
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，唯一索引
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED,  
+    brand VARCHAR(255) not null,  
+    color int,
+	unique key unique_brand(brand)
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，多列索引
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED,  
+    brand VARCHAR(255) ,  
+    color int,
+	unique key unique_brand(id,brand)
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #外键
+CREATE TABLE obwmj_t1 (  
+	zno varchar(6) primary key,
+	zname varchar(30) not null,
+	sex varchar(2),
+	title varchar(10),
+	leader Varchar(6),
+	foreign key (leader) references obwmj_t1(zno)
+);
+# SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #默认值
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED DEFAULT '000.1',  
+    brand VARCHAR(255) DEFAULT '中国',  
+    color int NOT NULL,
+	unique key unique_brand(id,brand)
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #自增
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,  
+     brand VARCHAR(255) NOT NULL,  
+     color ENUM('RED','GREEN','BLUE')
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #分区表
+--echo #非空
+CREATE TABLE obwmj_t4(
+    a bigint not null,
+	b date
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #多个非空
+CREATE TABLE obwmj_t4(
+    a bigint not null,
+	b date not null
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #非空，唯一非空
+CREATE TABLE obwmj_t4(
+    a bigint  not null,
+	b date unique not null
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #多列索引
+CREATE TABLE obwmj_t4(
+    a bigint  not null,
+	b date unique not null,
+	c int,
+	unique key unique_brand(a,b)
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #外键
+-- error 0,1215
+CREATE TABLE obwmj_t4 (  
+	a bigint  not null,
+	b date unique not null,
+	c int,
+	unique key unique_brand(a,b),
+	foreign key (c) references obwmj_t4(a)
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+
+
+
+--echo #默认值
+CREATE TABLE obwmj_t4 (  
+    a BIGINT UNSIGNED DEFAULT '000.1',  
+    b date DEFAULT '2016-09-01',  
+    c int NOT NULL,
+	unique key unique_brand(a,b)
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #自增
+CREATE TABLE obwmj_t4 (  
+     a BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,  
+     b date NOT NULL,  
+     color ENUM('RED','GREEN','BLUE'),
+	 unique key unique_brand(a,color)
+)partition by range columns(a) 
+( 
+	partition part_1 values less than (39),
+	partition part_2 values less than (50),
+	partition part_3 values less than (90)
+);
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #视图，不支持
+--echo #主键，非空，唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED  PRIMARY KEY AUTO_INCREMENT,  
+     brand VARCHAR(255) NOT NULL,  
+     color int unique
+);
+CREATE VIEW obwmj_t1_view AS SELECT * FROM obwmj_t1;
+SELECT CONSTRAINT_CATALOG,CONSTRAINT_SCHEMA,CONSTRAINT_NAME,TABLE_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA='obwmjtest'; 
+DROP VIEW obwmj_t1_view;
+DROP TABLE obwmj_t1;
+
+
+
+############################## TEST CASES  ##############################
+## TABLE_CATALOG,TABLE_SCHEMA,TABLE_NAME
+## COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT
+
+--echo #主键，非空，唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED  PRIMARY KEY AUTO_INCREMENT,  
+     brand VARCHAR(255) NOT NULL,  
+     color int unique
+);
+SELECT TABLE_CATALOG,TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，非空，唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED,  
+     brand VARCHAR(255) NOT NULL,  
+     color int unique
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，非空唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED,  
+     brand VARCHAR(255) NOT NULL unique,  
+     color int unique	 
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，唯一索引
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED,  
+    brand VARCHAR(255) not null,  
+    color int,
+	unique key unique_brand(brand)
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，多列索引
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED,  
+    brand VARCHAR(255) ,  
+    color int,
+	unique key unique_brand(id,brand)
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #外键
+CREATE TABLE obwmj_t1 (  
+	zno varchar(6) primary key,
+	zname varchar(30) not null,
+	sex varchar(2),
+	title varchar(10),
+	leader Varchar(6),
+	foreign key (leader) references obwmj_t1(zno)
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #默认值
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED DEFAULT '000.1',  
+    brand VARCHAR(255) DEFAULT '中国',  
+    color int NOT NULL,
+	unique key unique_brand(id,brand)
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #自增
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,  
+     brand VARCHAR(255) NOT NULL,  
+     color ENUM('RED','GREEN','BLUE')
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #分区表
+--echo #RANGE 分区表
+--echo #非空
+CREATE TABLE obwmj_t4(
+    a bigint not null,
+	b date
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #多个非空
+CREATE TABLE obwmj_t4(
+    a bigint not null,
+	b date not null
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #非空，唯一非空
+CREATE TABLE obwmj_t4(
+    a bigint  not null,
+	b date unique not null
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #多列索引
+CREATE TABLE obwmj_t4(
+    a bigint  not null,
+	b date unique not null,
+	c int,
+	unique key unique_brand(a,b)
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'  ORDER BY COLUMN_NAME; 
+DROP TABLE obwmj_t4;
+
+
+--echo #外键，不支持分区表
+
+
+--echo #默认值
+CREATE TABLE obwmj_t4 (  
+    a BIGINT UNSIGNED DEFAULT '000.1',  
+    b date DEFAULT '2016-09-01',  
+    c int NOT NULL,
+	unique key unique_brand(a,b)
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+--echo #自增
+CREATE TABLE obwmj_t4 (  
+     a BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,  
+     b date NOT NULL,  
+     color ENUM('RED','GREEN','BLUE'),
+	 unique key unique_brand(a,color)
+)partition by range columns(a) 
+( 
+	partition part_1 values less than (39),
+	partition part_2 values less than (50),
+	partition part_3 values less than (90)
+);
+SELECT COLUMN_NAME,ORDINAL_POSITION,POSITION_IN_UNIQUE_CONSTRAINT FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t4'; 
+DROP TABLE obwmj_t4;
+
+
+##############################  TEST CASES  ##############################
+## REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME 
+
+--echo #主键，非空，唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED  PRIMARY KEY AUTO_INCREMENT,  
+     brand VARCHAR(255) NOT NULL,  
+     color int unique
+);
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，非空，唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED,  
+     brand VARCHAR(255) NOT NULL,  
+     color int unique
+);
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，非空唯一
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED,  
+     brand VARCHAR(255) NOT NULL unique,  
+     color int unique	 
+);
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，唯一索引
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED,  
+    brand VARCHAR(255) not null,  
+    color int,
+	unique key unique_brand(brand)
+);
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #无主键，多列索引
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED,  
+    brand VARCHAR(255) ,  
+    color int,
+	unique key unique_brand(id,brand)
+);
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #外键
+CREATE TABLE obwmj_t1 (  
+	zno varchar(6) primary key,
+	zname varchar(30) not null,
+	sex varchar(2),
+	title varchar(10),
+	leader Varchar(6),
+	foreign key (leader) references obwmj_t1(zno)
+);
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+CREATE TABLE `obwmj_t4` (
+  `id` int PRIMARY KEY AUTO_INCREMENT,
+  `name` varchar(100) DEFAULT NULL
+) ;
+CREATE TABLE `obwmj_t1` (
+  `id2` int PRIMARY KEY AUTO_INCREMENT,
+  `name` char(20) DEFAULT NULL,
+  `book_id` int NOT NULL,
+  CONSTRAINT `student_FK` FOREIGN KEY (`book_id`) REFERENCES obwmj_t4(id));
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE `obwmj_t1`;
+DROP TABLE `obwmj_t4`;
+
+
+--echo #默认值
+CREATE TABLE obwmj_t1 (  
+    id BIGINT UNSIGNED DEFAULT '000.1',  
+    brand VARCHAR(255) DEFAULT '中国',  
+    color int NOT NULL,
+	unique key unique_brand(id,brand)
+);
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #自增
+CREATE TABLE obwmj_t1 (  
+     id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,  
+     brand VARCHAR(255) NOT NULL,  
+     color ENUM('RED','GREEN','BLUE')
+);
+SELECT REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='obwmj_t1'; 
+DROP TABLE obwmj_t1;
+
+
+--echo #分区表
+--echo #外键
+-- error 0,1215
+CREATE TABLE obwmj_t4 (  
+	a bigint  not null,
+	b date unique not null,
+	c int,
+	unique key unique_brand(a,b),
+	foreign key (c) references obwmj_t4(a)
+)partition by range columns(b) 
+( 
+	partition part_1 values less than ('2016-09-01'),
+	partition part_2 values less than ('2020-09-01'),
+	partition part_3 values less than ('2021-09-01')
+);
+
+
+--echo # Clean up users
+connection default;
+--disable_warnings
+--error 0,1008
+DROP DATABASE obwmjtest;
+--error 0,1396
+DROP USER wmj456@'%' ;
+--enable_warnings
+

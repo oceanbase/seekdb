@@ -1,0 +1,169 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#tag: RS
+#description: information_schema desc for information_schema
+#备注: 测试系统租户, 普通租户对information_schema下的表执行desc 操作是否能成功
+# 包括客户端连接普通租户以及change effective tenant 两种方式
+# 这个case主要测试case是否能正确执行不报错
+
+connect (obsys1,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection obsys1;
+
+#
+## create tenant
+#
+--disable_query_log
+--disable_result_log
+#call oceanbase.drop_tenant_force('t1');
+#call oceanbase.create_mysql_tenant_mini_with_arg('t1', "charset='utf8mb4'");
+--source include/check_tenant_sync.inc
+--enable_query_log
+--enable_result_log
+
+disconnect obsys1;
+
+# 客户端方式切换普通租户
+#connect (conn_sys,$OBMYSQL_MS0,root@sys,,information_schema,$OBMYSQL_PORT);
+#let $row = query_get_value(select count(1) from oceanbase.__all_virtual_table a join oceanbase.__all_virtual_database b on a.database_id = b.database_id where b.database_name = 'information_schema', count(1), 1);
+#while ($row) {
+#  connect (conn_sys$row,$OBMYSQL_MS0,root@sys,,information_schema,$OBMYSQL_PORT);
+#  let $table_name = query_get_value(select a.table_name from oceanbase.__all_virtual_table a join oceanbase.__all_virtual_database b on a.database_id = b.database_id where b.database_name = 'information_schema', table_name, $row);
+#  let $show_sql = desc $table_name;
+#  echo $show_sql;
+#  dec $row;
+#}
+
+#
+## 客户端方式连接系统租户
+#
+connect(conn_sys1,$OBMYSQL_MS0,root@sys,,information_schema,$OBMYSQL_PORT);
+
+use information_schema;
+--disable_result_log
+desc columns;
+desc session_variables;
+desc table_privileges;
+desc key_column_usage;
+desc processlist;
+desc collation_character_set_applicability;
+desc global_status;
+desc partitions;
+desc session_status;
+desc table_constraints;
+desc schema_privileges;
+desc user_privileges;
+desc schemata;
+desc character_sets;
+desc global_variables;
+desc statistics;
+desc views;
+desc tables;
+desc collations;
+--enable_result_log
+
+
+#
+## 客户端方式连接普通租户
+#
+sleep 3;
+let $__tenant_name__ = 'sys';
+--source include/get_tenant_server.inc
+connect(conn_normal,$TE_SERVER_IP,root,,information_schema,$TE_SERVER_PORT);
+
+use information_schema;
+--disable_result_log
+desc columns;
+desc session_variables;
+desc table_privileges;
+desc key_column_usage;
+desc processlist;
+desc collation_character_set_applicability;
+desc global_status;
+desc partitions;
+desc session_status;
+desc table_constraints;
+desc schema_privileges;
+desc user_privileges;
+desc schemata;
+desc character_sets;
+desc global_variables;
+desc statistics;
+desc views;
+desc tables;
+desc collations;
+--enable_result_log
+
+
+#
+## 系统租户下change effective tenant方式切换普通租户
+#
+#connect(conn_sys2,$OBMYSQL_MS0,root@sys,,information_schema,$OBMYSQL_PORT);
+#change effective tenant t1;
+#
+#use information_schema;
+#--disable_result_log
+#desc columns;
+#desc session_variables;
+#desc table_privileges;
+#desc key_column_usage;
+#desc processlist;
+#desc collation_character_set_applicability;
+#desc global_status;
+#desc partitions;
+#desc session_status;
+#desc table_constraints;
+#desc schema_privileges;
+#desc user_privileges;
+#desc schemata;
+#desc character_sets;
+#desc global_variables;
+#desc statistics;
+#desc views;
+#desc tables;
+#desc collations;
+#--enable_result_log
+
+#
+## 系统租户--change tenant--> 普通租户 --change tenant--> 系统租户
+#
+#connect(conn_sys3,$OBMYSQL_MS0,root@sys,,information_schema,$OBMYSQL_PORT);
+#change effective tenant t1;
+#change effective tenant sys;
+#
+#use information_schema;
+#--disable_result_log
+#desc columns;
+#desc session_variables;
+#desc table_privileges;
+#desc key_column_usage;
+#desc processlist;
+#desc collation_character_set_applicability;
+#desc global_status;
+#desc partitions;
+#desc session_status;
+#desc table_constraints;
+#desc schema_privileges;
+#desc user_privileges;
+#desc schemata;
+#desc character_sets;
+#desc global_variables;
+#desc statistics;
+#desc views;
+#desc tables;
+#desc collations;
+#--enable_result_log
+
+
+
+#
+# clear
+#
+connect (obsys1,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection obsys1;
+
+--disable_query_log
+#call oceanbase.drop_tenant_force('t1');
+--enable_query_log
+
+disconnect obsys1;

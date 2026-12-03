@@ -4,3 +4,5 @@ init-files:
   - init.sql
   - init_user.sql
 ignore-trailing-space: true
+suite-session-sql:
+  vector_async: SET SESSION ob_query_timeout = 60000000

@@ -1,0 +1,31 @@
+#tags: rs
+#description:
+# DBA_OB_DATABASES (single runtime)
+
+connect (sys,$OBMYSQL_MS0,root,,oceanbase,$OBMYSQL_PORT);
+
+connection sys;
+let $postfix = yanmu;
+
+# cleanup
+--disable_result_log
+--disable_abort_on_error
+set @@session.recyclebin = off;
+eval drop database db_$postfix;
+--enable_result_log
+--enable_abort_on_error
+
+# case 1: database metadata and READ_ONLY state
+eval create database db_$postfix;
+select * from oceanbase.DBA_OB_DATABASES where database_name like "db_yanmu";
+
+eval alter database db_$postfix READ ONLY;
+select * from oceanbase.DBA_OB_DATABASES where database_name like "db_yanmu";
+
+# cleanup
+--disable_result_log
+--disable_abort_on_error
+set @@session.recyclebin = off;
+eval drop database db_$postfix;
+--enable_result_log
+--enable_abort_on_error

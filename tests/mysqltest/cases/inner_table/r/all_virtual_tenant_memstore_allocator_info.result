@@ -1,0 +1,16 @@
+set global recyclebin = 'off';
+use oceanbase;
+select table_id,table_name from __all_table where table_name="__all_virtual_tenant_memstore_allocator_info";
+desc __all_virtual_tenant_memstore_allocator_info;
+set global recyclebin = 'off';
+drop database if exists test;
+create database test;
+use test;
+create table test1(c1 int primary key, c2 int);
+insert into test1 values (1,1),(2,2);
+create table test2(c1 int primary key, c2 int) partition by hash(c1) partitions 2;
+insert into test2 values (1,1);
+insert into test2 values (2,2);
+use test;
+set @@recyclebin = 'off';
+drop table test1;
