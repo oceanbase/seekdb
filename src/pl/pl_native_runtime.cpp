@@ -36,6 +36,7 @@
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_schema_checker.h"
 #include "sql/resolver/ob_stmt.h"
+#include "sql/rewrite/ob_transform_pre_process.h"
 
 #include <algorithm>
 #include "sql/ob_spi.h"
@@ -1444,11 +1445,22 @@ static int prepare_call_scalar(NativeSqlPrepareContext &context, const ObString 
       variables, aggregates, windows, subqueries, functions, operators, false));
   CK (OB_NOT_NULL(expression));
   CK (columns.empty() && aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
+  OZ (ObRawExprUtils::resolve_op_exprs_for_comparison_implicit_cast(factory, &context.session_, operators));
   OZ (ObRawExprUtils::set_call_in_pl(expression));
   const auto previous = context.session_.get_stmt_type();
-  context.session_.set_stmt_type(stmt::T_NONE);
-  OZ (expression->formalize(&context.session_));
-  context.session_.set_stmt_type(previous);
+  const auto formalize = [&]() {
+    context.session_.set_stmt_type(stmt::T_NONE);
+    const int code = expression->formalize(&context.session_);
+    context.session_.set_stmt_type(previous);
+    return code;
+  };
+  OZ (formalize());
+  bool transformed = false;
+  OZ (ObTransformPreProcess::transform_expr(factory, context.session_, expression, transformed));
+  // The rewriter types replacement nodes. Re-deducing their already-typed
+  // siblings would change the result scale of operations such as division.
+  OZ (expression->formalize(&context.session_, false, false));
+  OZ (ObRawExprUtils::set_call_in_pl(expression));
   if (OB_FAIL(ret)) {
     record_pl_error_location(context.session_, pl_source_location(context.source_, argument.offset),
                              context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());

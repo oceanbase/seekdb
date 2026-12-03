@@ -164,25 +164,63 @@ impl<'a> PlCallExpression<'a> {
 
 fn is_session_expression(expression: &Node) -> bool {
     use crate::bridge::ffi::BinaryOperator;
-    use crate::expression::{call_arguments, call_name, call_qualifiers, is_literal};
+    use crate::expression::{call_arguments, is_literal};
 
-    let mut pending = vec![expression];
+    let root = expression.unparenthesized();
+    let mut pending = vec![root];
     let mut reads_session = false;
     while let Some(node) = pending.pop() {
         match node.kind {
             Kind::GetUserVariable | Kind::UserVariable | Kind::SystemVariable => reads_session = true,
             Kind::Column if !name_is_wildcard(node) && name_parts(node).len() == 1 => {}
-            Kind::Parenthesized => pending.extend(&node.children),
+            Kind::Parenthesized | Kind::Unary | Kind::Between | Kind::In | Kind::Is
+            | Kind::ExprList | Kind::Case | Kind::WhenList | Kind::When => {
+                pending.extend(&node.children);
+            }
+            Kind::Missing => {}
+            // A parent operator can re-deduce a decimal quotient with a
+            // different SQL result scale. Keep that path on the PL resolver.
+            Kind::Binary if std::ptr::eq(node, root) && node.as_binary()
+                .is_some_and(|binary| binary.operator() == BinaryOperator::Divide) => {
+                pending.extend(&node.children);
+            }
             Kind::Binary if node.as_binary().is_some_and(|binary| matches!(
-                binary.operator(), BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Multiply
+                binary.operator(),
+                BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Multiply
+                | BinaryOperator::IntegerDivide | BinaryOperator::Modulo
+                | BinaryOperator::Equal | BinaryOperator::NotEqual | BinaryOperator::NullSafeEqual
+                | BinaryOperator::Less | BinaryOperator::LessEqual | BinaryOperator::Greater
+                | BinaryOperator::GreaterEqual | BinaryOperator::LogicalAnd
+                | BinaryOperator::LogicalOr | BinaryOperator::LogicalXor
             )) => pending.extend(&node.children),
-            Kind::Function if call_qualifiers(node).is_empty()
-                && call_name(node).eq_ignore_ascii_case("concat") => pending.extend(call_arguments(node)),
+            Kind::Cast => {
+                let Some(argument) = node.integer_cast().map(|(operand, _)| operand)
+                    .or_else(|| node.temporal_cast().map(|(operand, _)| operand)) else {
+                    return false;
+                };
+                pending.push(argument);
+            }
+            Kind::If | Kind::IsNull => pending.extend(call_arguments(node)),
+            Kind::Function => {
+                let Some((name, arguments)) = node.unqualified_call() else {
+                    return false;
+                };
+                if !is_scalar_call_function(name) {
+                    return false;
+                }
+                pending.extend(arguments);
+            }
             _ if is_literal(node) && node.kind != Kind::Parameter => {}
             _ => return false,
         }
     }
     reads_session
+}
+
+fn is_scalar_call_function(name: &str) -> bool {
+    ["concat", "concat_ws", "coalesce", "ifnull", "nullif", "abs", "mod",
+        "round", "floor", "ceil", "ceiling", "lower", "upper", "length", "char_length"]
+        .iter().any(|function| name.eq_ignore_ascii_case(function))
 }
 
 fn is_pl_scalar_query(expression: &Node) -> bool {
@@ -215,9 +253,7 @@ fn is_pl_scalar_query(expression: &Node) -> bool {
                 // The PL resolver rejects outer aggregates and windows before forming
                 // a projection. Only known scalar functions can bypass that check.
                 Kind::Function if call_qualifiers(node).is_empty()
-                    && ["concat", "concat_ws", "coalesce", "ifnull", "nullif", "abs", "mod",
-                        "round", "floor", "ceil", "ceiling", "lower", "upper", "length", "char_length"]
-                        .iter().any(|name| call_name(node).eq_ignore_ascii_case(name)) =>
+                    && is_scalar_call_function(call_name(node)) =>
                 {
                     pending.extend(call_arguments(node).iter().map(|child| (child, false)));
                 }

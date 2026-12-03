@@ -666,6 +666,20 @@ fn call_sql_expression_reads_the_current_local() {
         ),
         ("local_key+@session+local_key", "?+@session+?", 2, false),
         ("input=>CONCAT(local_key,@session)", "CONCAT(?,@session)", 1, false),
+        ("local_key / @session", "? / @session", 1, false),
+        ("local_key IN (@session,'9')", "? IN (@session,'9')", 1, false),
+        (
+            "CASE local_key WHEN @session THEN 'hit' ELSE 'miss' END",
+            "CASE ? WHEN @session THEN 'hit' ELSE 'miss' END",
+            1,
+            false,
+        ),
+        (
+            "CAST(COALESCE(@session,local_key) AS SIGNED)",
+            "CAST(COALESCE(@session,?) AS SIGNED)",
+            1,
+            false,
+        ),
     ] {
         let source = format!("BEGIN
             DECLARE local_key BIGINT DEFAULT 9;
