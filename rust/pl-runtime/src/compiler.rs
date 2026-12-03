@@ -206,6 +206,7 @@ pub enum CommandKind {
     ConvertAssignment { trigger_field: bool, expression_offset: usize },
     SqlValue { offset: usize, mode: QueryMode, is_query: bool, requires_function: bool },
     CaseCompare { function_results: [Option<crate::SqlId>; 2] },
+    SignalValue { kind: SignalValueKind, offset: usize, package: Option<PackageVariable> },
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     SetUserVariableFromQuery { name: Vec<u8>, offset: usize },
@@ -213,6 +214,12 @@ pub enum CommandKind {
     ReadPackageVariable(PackageVariable),
     WritePackageVariable(PackageVariable),
     Cursor(CursorAction, Slot),
+}
+
+#[derive(Clone, Copy)]
+pub enum SignalValueKind {
+    ErrorNumber,
+    MessageText,
 }
 
 pub struct UserVariableOutput {
@@ -769,8 +776,8 @@ enum BlockDeclaration<'a> {
 }
 
 enum SignalItem<'a> {
-    Errno(Input<'a>),
-    Message(Value),
+    Errno(&'a Node),
+    Message(&'a Node),
 }
 
 struct SignalStatement<'a> {
@@ -786,25 +793,8 @@ impl<'a> SignalStatement<'a> {
             .map(|item| {
                 let value = signal_item_expression(item);
                 match signal_item_name(item) {
-                    "MYSQL_ERRNO" => match Input::decode(value)? {
-                        input @ (Input::Variable(_) | Input::Literal(Value::Null)) => {
-                            Some(SignalItem::Errno(input))
-                        }
-                        Input::Integer(value) if i32::try_from(value).is_ok() => {
-                            Some(SignalItem::Errno(Input::Integer(value)))
-                        }
-                        _ => None,
-                    },
-                    "MESSAGE_TEXT" => {
-                        let literal = value.as_literal()?;
-                        match literal.kind {
-                            LiteralKind::String => {
-                                Some(SignalItem::Message(Value::Binary(Arc::from(literal.text))))
-                            }
-                            LiteralKind::Null => Some(SignalItem::Message(Value::Null)),
-                            _ => None,
-                        }
-                    }
+                    "MYSQL_ERRNO" => Some(SignalItem::Errno(value)),
+                    "MESSAGE_TEXT" => Some(SignalItem::Message(value)),
                     _ => None,
                 }
             })
@@ -3088,35 +3078,46 @@ impl<'a> Binder<'a> {
         if statement.resignal && self.handler_depth == 0 && sqlstate.is_none() {
             return Err(CompileError::ResignalOutsideHandler);
         }
-        let mut mysql_errno = None;
-        let mut message = None;
-        let int32 = SqlType::Integer(IntegerType::Signed(sql_scalar::IntegerWidth::Bits32));
+        let (mut errno, mut text) = (None, None);
         for item in statement.items {
-            let (destination, expression, name) = match item {
-                SignalItem::Errno(value) => {
-                    if let Some(ty) = self.input_type(&value)? {
-                        use sql_scalar::IntegerWidth::Bits64;
-                        if !matches!(ty, SqlType::Integer(IntegerType::Signed(width)) if width != Bits64)
-                        {
-                            return Err(CompileError::Unsupported);
-                        }
-                    }
-                    (
-                        &mut mysql_errno,
-                        self.bind_input(&value, Some(int32))?,
-                        "MYSQL_ERRNO",
-                    )
-                }
-                SignalItem::Message(value) => (
-                    &mut message,
-                    self.emit_expression(Expr::Constant(value)),
-                    "MESSAGE_TEXT",
-                ),
+            let (destination, value, name) = match item {
+                SignalItem::Errno(value) => (&mut errno, value, "MYSQL_ERRNO"),
+                SignalItem::Message(value) => (&mut text, value, "MESSAGE_TEXT"),
             };
-            if destination.replace(expression).is_some() {
+            if destination.replace(value).is_some() {
                 return Err(CompileError::DuplicateSignalItem(name));
             }
         }
+        let native_errno = if let Some(node) = errno {
+            self.signal_integer(node)?
+        } else {
+            None
+        };
+        let native_message = text.and_then(|node| {
+            let literal = node.as_literal()?;
+            match literal.kind {
+                LiteralKind::String => Some(Value::Binary(Arc::from(literal.text))),
+                LiteralKind::Null => Some(Value::Null),
+                _ => None,
+            }
+        });
+        let first_request = self.instructions.len();
+        let (mysql_errno, message) =
+            if (errno.is_none() || native_errno.is_some()) && (text.is_none() || native_message.is_some()) {
+                let int32 = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+                (
+                    native_errno.as_ref().map(|value| self.bind_input(value, Some(int32))).transpose()?,
+                    native_message.map(|value| self.emit_expression(Expr::Constant(value))),
+                )
+            } else {
+                // The SQL conversion of MYSQL_ERRNO must finish before MESSAGE_TEXT is read.
+                (
+                    errno.map(|node| self.bind_signal_value(node, SignalValueKind::ErrorNumber)).transpose()?,
+                    text.map(|node| self.bind_signal_value(node, SignalValueKind::MessageText)).transpose()?,
+                )
+            };
+        let requests = first_request..self.instructions.len();
+
         let target = if statement.resignal {
             if self.handler_depth == 0 {
                 return Err(CompileError::ResignalOutsideHandler);
@@ -3132,7 +3133,61 @@ impl<'a> Binder<'a> {
                 message,
                 invalid_item_code: self.options.invalid_signal_item_code,
             }));
+        self.defer_sql_warnings(first_request, &requests.collect::<Vec<_>>());
         Ok(())
+    }
+
+    fn signal_integer(&self, node: &'a Node) -> Result<Option<Input<'a>>, CompileError> {
+        let input = match Input::decode(node) {
+            Some(value @ (Input::Variable(_) | Input::Literal(Value::Null))) => value,
+            Some(Input::Integer(value)) if i32::try_from(value).is_ok() => Input::Integer(value),
+            _ => return Ok(None),
+        };
+        if matches!(&input, Input::Variable(name) if self.lookup(name).is_none())
+            && self.options.package_scope.is_some()
+        {
+            return Ok(None);
+        }
+        if let Some(ty) = self.input_type(&input)? {
+            if !matches!(ty, SqlType::Integer(IntegerType::Signed(width)) if width != IntegerWidth::Bits64) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(input))
+    }
+
+    fn bind_signal_value(&mut self, node: &'a Node, kind: SignalValueKind) -> Result<NodeId, CompileError> {
+        if node.kind() == NodeKind::SystemVariable && !(self.options.system_variable_exists)(variable_name(node).as_bytes()) {
+            return Err(CompileError::Unsupported);
+        }
+        let package = identifier(node).filter(|name| self.lookup(name).is_none())
+            .and_then(|name| self.options.package_scope.and_then(|scope| (scope.variable)(name)));
+        let (sql, values, inputs) = if package.is_some() {
+            (Vec::new(), Vec::new().into_boxed_slice(), Vec::new())
+        } else {
+            let expression = PlSqlExpression::local_scalar(node).or_else(|| PlSqlExpression::new(node))
+                .ok_or(CompileError::Unsupported)?;
+            let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
+            (sql, values, locals.into_iter().map(|binding| binding.ty).collect())
+        };
+        let output = match kind {
+            SignalValueKind::ErrorNumber => SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
+            SignalValueKind::MessageText => SqlType::Varchar(CharacterType {
+                max_chars: 0, text: self.connection_text(CollationCoercibility::Implicit)?,
+            }),
+        };
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::SignalValue { kind, offset: node.span().start, package },
+            route_position: None,
+            route_sql: Vec::new(),
+            sql,
+            inputs,
+            outputs: vec![output],
+        })?;
+        let slot = self.slots;
+        self.slots += 1;
+        self.assign_query(command, values, slot);
+        Ok(self.emit_expression(Expr::Input(slot)))
     }
 
     fn protect(&mut self, range: Range<Address>, resume: Address) {

@@ -2479,6 +2479,35 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
                                 command.assignment_to_trigger_field, converted}, std::move(bindings)}));
       continue;
     }
+    if (command.signal_value != runtime::SignalValueKind::None) {
+      CK (outputs.types_.size() == 1);
+      const int64_t index = context.ast_.get_expr_count();
+      if (command.package_access == runtime::PackageAccess::Read) {
+        CK (bindings.empty());
+        OZ (prepare_package_variable(context, command.package_slot, command.package_body));
+        OX (context.ast_.set_rps());
+      } else {
+        const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
+        ObRawExpr *expression = nullptr;
+        OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
+                                command.source_offset, false, expression));
+        if (OB_SUCC(ret) && (expression->get_expr_type() == T_OP_GET_USER_VAR
+                            || expression->get_expr_type() == T_OP_GET_SYS_VAR)) {
+          context.ast_.set_external_state();
+        }
+        OZ (context.ast_.add_expr(expression));
+      }
+      if (OB_SUCC(ret)) {
+        const bool errno_value = command.signal_value == runtime::SignalValueKind::ErrorNumber;
+        NativeSignalInputs request{errno_value ? index : OB_INVALID_INDEX,
+                                   errno_value ? OB_INVALID_INDEX : index, {}};
+        for (size_t slot = 0; slot < bindings.size(); ++slot) {
+          request.input_slots_.push_back(slot);
+        }
+        commands.push_back({std::move(request), std::move(bindings)});
+      }
+      continue;
+    }
     if (command.package_access != runtime::PackageAccess::None) {
       const bool write = command.package_access == runtime::PackageAccess::Write;
       CK (command.op == Op::Sql);

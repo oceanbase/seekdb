@@ -317,6 +317,7 @@ mod ffi {
         query_mode: ScalarQueryMode,
         case_function_results: [usize; 2],
         case_text_levels: [u8; 2],
+        signal_value: SignalValueKind,
         sql: Vec<u8>,
         inputs: Vec<RoutineType>,
         outputs: Vec<RoutineType>,
@@ -328,6 +329,12 @@ mod ffi {
         package_access: PackageAccess,
         package_slot: usize,
         package_body: bool,
+    }
+
+    enum SignalValueKind {
+        None,
+        ErrorNumber,
+        MessageText,
     }
 
     struct UserVariableOutput {
@@ -1580,6 +1587,7 @@ fn compile_body(
                 let mut query_mode = ffi::ScalarQueryMode::Declared;
                 let mut case_function_results = [usize::MAX; 2];
                 let mut case_text_levels = [u8::MAX; 2];
+                let mut signal_value = ffi::SignalValueKind::None;
                 let mut user_outputs = Vec::new();
                 let mut package_access = ffi::PackageAccess::None;
                 let mut package_slot = 0;
@@ -1621,6 +1629,20 @@ fn compile_body(
                             }
                         }
                         (Op::CaseCompare, 0, Vec::new(), false)
+                    }
+                    CommandKind::SignalValue { kind, offset, package } => {
+                        use crate::compiler::SignalValueKind;
+                        source_offset = offset;
+                        signal_value = match kind {
+                            SignalValueKind::ErrorNumber => ffi::SignalValueKind::ErrorNumber,
+                            SignalValueKind::MessageText => ffi::SignalValueKind::MessageText,
+                        };
+                        if let Some(variable) = package {
+                            package_access = ffi::PackageAccess::Read;
+                            package_slot = variable.index;
+                            package_body = variable.in_body;
+                        }
+                        (Op::Sql, 0, Vec::new(), false)
                     }
                     CommandKind::ConvertAssignment { trigger_field, expression_offset } => {
                         assignment_to_trigger_field = trigger_field;
@@ -1726,7 +1748,8 @@ fn compile_body(
                 };
                 ffi::BoundSql {
                     op, assignment_to_trigger_field, cursor, route_position: query.route_position.unwrap_or(usize::MAX),
-                    route_sql: query.route_sql, source_offset, query_mode, case_function_results, case_text_levels, sql: query.sql,
+                    route_sql: query.route_sql, source_offset, query_mode, case_function_results, case_text_levels,
+                    signal_value, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     user_outputs,
