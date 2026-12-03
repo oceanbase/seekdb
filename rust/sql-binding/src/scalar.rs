@@ -1204,17 +1204,7 @@ fn string_edit_type(
             })
         }
         StringEditFunction::LeftPad | StringEditFunction::RightPad => {
-            let (scalar, length) = match integer_width_input(&operands[1])? {
-                WidthInput::Literal(value)
-                    if value >= 0 && matches!(source, Expression::Column(_) | Expression::OuterColumn { .. }) =>
-                {
-                    let width = value.min(context.max_allowed_packet?);
-                    let (scalar, _) = StringWidthClass::classify(width).result_type();
-                    (scalar, i32::try_from(width.min(i64::from(MAX_VARCHAR_LENGTH))).ok()?)
-                }
-                WidthInput::Literal(_) => return None,
-                WidthInput::Null | WidthInput::Dynamic => (ScalarType::LongText, MAX_VARCHAR_LENGTH),
-            };
+            let count = integer_width_input(&operands[1])?;
             let padding = &operands[2];
             let pad_type = string_result_type(padding, connection_collation)?;
             let collation = if crate::set::is_null_output(source) {
@@ -1227,12 +1217,63 @@ fn string_edit_type(
                     (pad_type.collation, string_collation_rank(padding)),
                 )?.0
             };
+            let (scalar, length) = match count {
+                WidthInput::Literal(value) if value >= 0 => {
+                    let width = literal_padding_width(source, padding, value, collation, context)?;
+                    let (scalar, _) = StringWidthClass::classify(width).result_type();
+                    (scalar, width.min(i64::from(MAX_VARCHAR_LENGTH)) as i32)
+                }
+                WidthInput::Literal(_) => return None,
+                WidthInput::Null | WidthInput::Dynamic => (ScalarType::LongText, MAX_VARCHAR_LENGTH),
+            };
             Some(ColumnType {
                 scalar, length, collation,
                 length_in_characters: collation != BINARY_COLLATION, ..output
             })
         }
     }
+}
+
+fn literal_padding_width(
+    source: &Expression, padding: &Expression, count: i64, collation: u16, context: QueryContext<'_>,
+) -> Option<i64> {
+    let packet_limit = context.max_allowed_packet?;
+    let count = count.min(packet_limit);
+    if matches!(source, Expression::Column(_) | Expression::OuterColumn { .. }) {
+        return Some(count);
+    }
+    let (Expression::Literal(source), Expression::Literal(padding)) = (source, padding) else { return None };
+    if !matches!(source.form, LiteralForm::Text | LiteralForm::Hex)
+        || !matches!(padding.form, LiteralForm::Text | LiteralForm::Hex)
+    {
+        return None;
+    }
+    if collation == BINARY_COLLATION {
+        return Some(count);
+    }
+    if !context.utf8_connection || collation != context.connection_collation {
+        return None;
+    }
+    let source = std::str::from_utf8(&source.bytes).ok()?;
+    let padding = std::str::from_utf8(&padding.bytes).ok()?;
+    let count = usize::try_from(count).ok()?;
+    let source_characters = source.chars().count();
+    let width = if count <= source_characters {
+        utf8_prefix_bytes(source, count)
+    } else if padding.is_empty() {
+        count
+    } else {
+        let remaining = count - source_characters;
+        let padding_characters = padding.chars().count();
+        let repeated_bytes = (remaining / padding_characters).checked_mul(padding.len())?;
+        let trailing_bytes = utf8_prefix_bytes(padding, remaining % padding_characters);
+        source.len().checked_add(repeated_bytes)?.checked_add(trailing_bytes)?
+    };
+    Some(i64::try_from(width).ok()?.min(packet_limit))
+}
+
+fn utf8_prefix_bytes(text: &str, characters: usize) -> usize {
+    text.char_indices().nth(characters).map_or(text.len(), |(offset, _)| offset)
 }
 
 enum WidthInput {
