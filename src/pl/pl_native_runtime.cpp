@@ -1188,8 +1188,8 @@ static rust::Vec<uint8_t> copy_identifier(const ObString &name)
   return result;
 }
 
-static runtime::ProcedureSignature lookup_package_procedure(const NativeSqlPrepareContext &context,
-                                                            const ObString &name)
+static std::optional<runtime::ProcedureSignature> lookup_package_procedure(const NativeSqlPrepareContext &context,
+                                                                           const ObString &name)
 {
   runtime::ProcedureSignature result{};
   result.state = runtime::CallState::None;
@@ -1214,7 +1214,7 @@ static runtime::ProcedureSignature lookup_package_procedure(const NativeSqlPrepa
     }
   }
   if (candidate == nullptr) {
-    return result;
+    return std::nullopt;
   }
   const auto &parameters = candidate->get_params();
   result.parameters.reserve(parameters.count());
@@ -1238,7 +1238,42 @@ static runtime::ProcedureSignature lookup_package_procedure(const NativeSqlPrepa
   }
   result.state = runtime::CallState::Resolved;
   result.id = candidate->get_routine_id();
-  result.package_member = true;
+  result.target = runtime::CallTarget::CurrentPackage;
+  return result;
+}
+
+static runtime::ProcedureSignature catalog_procedure_signature(const share::schema::ObRoutineInfo &routine,
+                                                                const share::schema::ObPackageInfo *package)
+{
+  runtime::ProcedureSignature result{};
+  result.state = runtime::CallState::None;
+  const auto &parameters = routine.get_routine_params();
+  result.parameters.reserve(parameters.count());
+  for (int64_t index = 0; index < parameters.count(); ++index) {
+    const auto *parameter = parameters.at(index);
+    if (parameter == nullptr || !parameter->get_default_value().empty()
+        || (package != nullptr && parameter->is_pl_integer_type())) {
+      return result;
+    }
+    const auto type = to_routine_type(parameter->get_param_type());
+    if (type.kind == runtime::RoutineTypeKind::Absent) {
+      return result;
+    }
+    using Mode = runtime::ProcedureMode;
+    const auto mode = parameter->is_inout_sp_param() ? Mode::InOut : parameter->is_out_sp_param() ? Mode::Out : Mode::In;
+    result.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type});
+  }
+  result.state = runtime::CallState::Resolved;
+  if (package != nullptr) {
+    result.target = runtime::CallTarget::CatalogPackage;
+    result.package_id = package->get_package_id();
+    result.id = routine.get_subprogram_id();
+    result.version = package->get_schema_version();
+  } else {
+    result.target = runtime::CallTarget::Standalone;
+    result.id = routine.get_routine_id();
+    result.version = routine.get_schema_version();
+  }
   return result;
 }
 
@@ -1248,61 +1283,68 @@ runtime::ProcedureSignature runtime::lookup_procedure(const NativeSqlPrepareCont
   ProcedureSignature result{};
   result.state = CallState::None;
   const auto names = peg::routine_call_names(call);
-  if (names.empty() || names.size() > 2) {
+  if (names.empty() || names.size() > 3) {
     return result;
   }
-  if (context.package_body_ != nullptr) {
-    if (names.size() == 1) {
-      return lookup_package_procedure(context, syntax_text(names[0].text()));
+  const auto name = syntax_text(names[names.size() - 1].text());
+  if (context.package_body_ != nullptr && names.size() == 1) {
+    if (auto local = lookup_package_procedure(context, name); local.has_value()) {
+      return std::move(*local);
     }
-    return result;
   }
   ObSchemaChecker checker;
   uint64_t database = OB_INVALID_ID;
   if (checker.init(context.schema_guard_, context.session_.get_server_sid()) != OB_SUCCESS
-      || checker.get_database_id(context.session_.get_database_name(), database) != OB_SUCCESS) {
+      || checker.get_database_id(names.size() == 3 ? syntax_text(names[0].text())
+                                                   : context.session_.get_database_name(), database) != OB_SUCCESS) {
     return result;
   }
-  if (names.size() == 2) {
-    const auto qualifier = syntax_text(names[0].text());
+  if (names.size() > 1) {
+    const auto qualifier = syntax_text(names[names.size() - 2].text());
     uint64_t package = OB_INVALID_ID;
-    if (checker.get_package_id(database, qualifier, package) != OB_ERR_PACKAGE_DOSE_NOT_EXIST
+    const int code = checker.get_package_id(database, qualifier, package);
+    if (code == OB_SUCCESS) {
+      if (context.package_spec_ != nullptr && context.package_spec_->get_package_id() == package) {
+        if (auto local = lookup_package_procedure(context, name); local.has_value()) {
+          return std::move(*local);
+        }
+        return result;
+      }
+      using namespace share::schema;
+      ObSEArray<const ObIRoutineInfo *, 2> routines;
+      const ObPackageInfo *spec = nullptr;
+      if (database == OB_SYS_DATABASE_ID
+          || context.schema_guard_.get_package_info(package, spec) != OB_SUCCESS
+          || spec == nullptr || spec->has_accessible_by_clause()
+          || checker.get_package_routine_infos(package, database, name, ROUTINE_PROCEDURE_TYPE, routines) != OB_SUCCESS
+          || routines.count() != 1 || routines.at(0) == nullptr
+          || routines.at(0)->has_accessible_by_clause()) {
+        return result;
+      }
+      return catalog_procedure_signature(static_cast<const ObRoutineInfo &>(*routines.at(0)), spec);
+    }
+    if (names.size() == 3 || code != OB_ERR_PACKAGE_DOSE_NOT_EXIST
         || checker.get_database_id(qualifier, database) != OB_SUCCESS) {
       return result;
     }
   }
-  const auto name = syntax_text(names[names.size() - 1].text());
   const share::schema::ObRoutineInfo *routine = nullptr;
   const int ret = checker.get_standalone_procedure_info(database, name, routine);
   if (routine == nullptr && (ret == OB_SUCCESS || ret == OB_ERR_SP_DOES_NOT_EXIST)) {
+    if (context.package_body_ != nullptr) {
+      return result;
+    }
     const int function_ret = checker.get_standalone_function_info(database, name, routine);
     if (routine == nullptr && (function_ret == OB_SUCCESS || function_ret == OB_ERR_SP_DOES_NOT_EXIST)) {
       result.state = CallState::Missing;
     }
     return result;
   }
-  if (ret != OB_SUCCESS || routine == nullptr) {
+  if (ret != OB_SUCCESS || routine == nullptr
+      || (context.package_body_ != nullptr && routine->has_accessible_by_clause())) {
     return result;
   }
-  const auto &parameters = routine->get_routine_params();
-  result.parameters.reserve(parameters.count());
-  for (int64_t index = 0; index < parameters.count(); ++index) {
-    const auto *parameter = parameters.at(index);
-    if (parameter == nullptr || !parameter->get_default_value().empty()) {
-      return result;
-    }
-    const auto type = to_routine_type(parameter->get_param_type());
-    if (type.kind == RoutineTypeKind::Absent) {
-      return result;
-    }
-    const auto mode = parameter->is_inout_sp_param() ? ProcedureMode::InOut
-        : parameter->is_out_sp_param() ? ProcedureMode::Out : ProcedureMode::In;
-    result.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type});
-  }
-  result.state = CallState::Resolved;
-  result.id = routine->get_routine_id();
-  result.version = routine->get_schema_version();
-  return result;
+  return catalog_procedure_signature(*routine, nullptr);
 }
 
 bool runtime::package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept
@@ -1909,12 +1951,18 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     }
     if (command.procedure.state != runtime::CallState::None) {
       const auto &procedure = command.procedure;
-      const auto package_id = procedure.package_member ? context.ast_.get_package_id() : OB_INVALID_ID;
+      using Target = runtime::CallTarget;
+      const auto package_id = procedure.target == Target::CurrentPackage ? context.ast_.get_package_id()
+          : procedure.target == Target::CatalogPackage ? procedure.package_id : OB_INVALID_ID;
       NativeCall call{package_id, procedure.id, {}, {}, {}};
       CK (command.op == Op::Sql && procedure.output_arguments.size() == outputs.types_.size());
-      if (!procedure.package_member && procedure.state != runtime::CallState::Missing) {
+      using namespace share::schema;
+      if (procedure.target == Target::CatalogPackage) {
         OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
-            share::schema::ObSchemaObjVersion(procedure.id, procedure.version, share::schema::DEPENDENCY_PROCEDURE)));
+            ObSchemaObjVersion(package_id, procedure.version, DEPENDENCY_PACKAGE)));
+      } else if (procedure.target == Target::Standalone && procedure.state != runtime::CallState::Missing) {
+        OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
+            ObSchemaObjVersion(procedure.id, procedure.version, DEPENDENCY_PROCEDURE)));
       }
       if (procedure.state == runtime::CallState::Resolved) {
         OZ (prepare_resolved_call(context, procedure, outputs, bindings, row_fields, call));

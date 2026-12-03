@@ -191,11 +191,18 @@ mod ffi {
         ty: RoutineType,
     }
 
+    enum CallTarget {
+        Standalone,
+        CurrentPackage,
+        CatalogPackage,
+    }
+
     struct ProcedureSignature {
         state: CallState,
         id: u64,
         version: i64,
-        package_member: bool,
+        package_id: u64,
+        target: CallTarget,
         parameters: Vec<ProcedureParameter>,
     }
 
@@ -203,7 +210,8 @@ mod ffi {
         state: CallState,
         id: u64,
         version: i64,
-        package_member: bool,
+        package_id: u64,
+        target: CallTarget,
         output_arguments: Vec<OutputArgument>,
         variable_arguments: Vec<VariableArgument>,
         expression_arguments: Vec<ExpressionArgument>,
@@ -1353,13 +1361,17 @@ fn compile_body(
                 ty: decode_routine_type(&parameter.ty, calendar_dates)?,
             })
         }).collect::<Option<Vec<_>>>();
+        let procedure = match signature.target {
+            ffi::CallTarget::Standalone => ProcedureTarget::Standalone { id: signature.id, version: signature.version },
+            ffi::CallTarget::CurrentPackage => ProcedureTarget::PackageMember { slot: signature.id },
+            ffi::CallTarget::CatalogPackage => ProcedureTarget::CatalogPackageMember {
+                package: signature.package_id, slot: signature.id, version: signature.version,
+            },
+            _ => return ProcedureLookup::Unsupported,
+        };
         match parameters {
             Some(parameters) => ProcedureLookup::Found {
-                procedure: if signature.package_member {
-                    ProcedureTarget::PackageMember { slot: signature.id }
-                } else {
-                    ProcedureTarget::Standalone { id: signature.id, version: signature.version }
-                },
+                procedure,
                 parameters,
             },
             None => ProcedureLookup::Unsupported,
@@ -1436,7 +1448,8 @@ fn compile_body(
                 };
                 let mut call = ffi::ProcedureCall {
                     state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
-                    package_member: false, variable_arguments: Vec::new(), expression_arguments: Vec::new(),
+                    package_id: 0, target: ffi::CallTarget::Standalone,
+                    variable_arguments: Vec::new(), expression_arguments: Vec::new(),
                     package_arguments: Vec::new(),
                 };
                 let mut source_offset = 0;
@@ -1500,7 +1513,13 @@ fn compile_body(
                                     }
                                     ProcedureTarget::PackageMember { slot } => {
                                         call.id = slot;
-                                        call.package_member = true;
+                                        call.target = ffi::CallTarget::CurrentPackage;
+                                    }
+                                    ProcedureTarget::CatalogPackageMember { package, slot, version } => {
+                                        call.id = slot;
+                                        call.version = version;
+                                        call.package_id = package;
+                                        call.target = ffi::CallTarget::CatalogPackage;
                                     }
                                 }
                                 call.output_arguments = output_arguments.into_iter().map(|argument| ffi::OutputArgument {

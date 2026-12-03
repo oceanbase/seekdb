@@ -205,6 +205,7 @@ pub struct ProcedureParameter {
 pub enum ProcedureTarget {
     Standalone { id: u64, version: i64 },
     PackageMember { slot: u64 },
+    CatalogPackageMember { package: u64, slot: u64, version: i64 },
 }
 
 pub enum ProcedureLookup {
@@ -4004,14 +4005,16 @@ impl<'a> Binder<'a> {
             ProcedureLookup::Unsupported => unreachable!(),
             ProcedureLookup::Missing => ProcedureCall::Missing,
             ProcedureLookup::Found { procedure, parameters } => {
-                let in_package = matches!(procedure, ProcedureTarget::PackageMember { .. });
+                let package_call = package_scope.is_some() || !matches!(procedure, ProcedureTarget::Standalone { .. });
                 match associate_call_arguments(arguments, &parameters) {
                     CallAssociation::WrongArity => match procedure {
-                        ProcedureTarget::Standalone { id, version } => ProcedureCall::WrongArity { id, version },
-                        ProcedureTarget::PackageMember { .. } => return Err(CompileError::Unsupported),
+                        ProcedureTarget::Standalone { id, version } if !package_call => {
+                            ProcedureCall::WrongArity { id, version }
+                        }
+                        _ => return Err(CompileError::Unsupported),
                     },
                     CallAssociation::PositionalAfterNamed => {
-                        if in_package {
+                        if package_call {
                             return Err(CompileError::Unsupported);
                         }
                         return Err(CompileError::PositionalAfterNamed { offset: statement.span().start });
@@ -4024,7 +4027,7 @@ impl<'a> Binder<'a> {
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in association.into_iter().zip(parameters).enumerate() {
                             let (actual_type, package_variable) = actuals[actual];
-                            if in_package {
+                            if package_call {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
                                     Self::check_input_type(Some(formal.ty), ty)?;
