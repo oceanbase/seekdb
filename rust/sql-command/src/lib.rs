@@ -23,6 +23,7 @@ mod column_default;
 mod column_attributes;
 mod generated_column;
 mod scalar_table_option;
+mod row_width;
 mod storage_chunk;
 mod collection_definition;
 mod enum_set_definition;

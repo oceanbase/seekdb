@@ -1391,9 +1391,6 @@ public:
                               const int32_t dst_col_byte_len,
                               bool &is_offline) const;
 
-  int get_column_byte_length(const ObColumnSchemaV2 &col,
-                             const bool use_lob_inrow_threshold, int64_t &length) const;
-  int64_t get_max_row_length() const;
   int check_row_length() const;
 
   int get_column_schema_in_same_col_group(uint64_t column_id, uint64_t udt_set_id,

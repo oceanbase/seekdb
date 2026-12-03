@@ -1260,6 +1260,45 @@ mod ffi {
         index: usize,
     }
 
+    enum RowWidthCheck {
+        Add,
+        Replace,
+        Complete,
+    }
+
+    struct RowWidthLayout {
+        view: bool,
+        virtual_columns_unstored: bool,
+        storage_index: bool,
+        internal_table: bool,
+        user_limit: i64,
+        fulltext_word_bytes: i64,
+        lob_rowkey_bytes: i64,
+        lob_inrow_threshold: i64,
+    }
+
+    struct RowWidthColumn {
+        code: i32,
+        stored: bool,
+        fulltext: bool,
+        variable_width: bool,
+        rowkey: bool,
+        string_lob: bool,
+        lob_storage: bool,
+    }
+
+    struct RowWidthLength {
+        code: i32,
+        bytes: i64,
+    }
+
+    struct RowWidthResult {
+        code: i32,
+        oversized: bool,
+        row_bytes: i64,
+        rowkey_bytes: i64,
+    }
+
     struct HeapIndexCoverageFacts {
         index_schema: bool,
         table_partitioned: bool,
@@ -4594,6 +4633,9 @@ mod ffi {
         fn read_implicit_key_column(reader: &ImplicitPartitionKeyReader, slot: usize) -> ImplicitKeyColumnFact;
         type PartitionKeyCoverageReader;
         type HeapIndexCoverageReader;
+        type RowWidthReader;
+        fn read_row_width_column(reader: &RowWidthReader, slot: usize) -> RowWidthColumn;
+        fn read_row_width_length(reader: &RowWidthReader, slot: usize, for_change: bool) -> RowWidthLength;
         fn read_heap_index_member(reader: &HeapIndexCoverageReader, slot: usize) -> HeapIndexMember;
         fn read_partition_coverage_column(
             reader: &PartitionKeyCoverageReader, subpartition: bool, slot: usize,
@@ -5288,6 +5330,9 @@ mod ffi {
         fn check_heap_index_coverage(
             reader: &HeapIndexCoverageReader, facts: HeapIndexCoverageFacts,
         ) -> HeapIndexCoverageResult;
+        fn check_schema_row_width(
+            reader: &RowWidthReader, check: RowWidthCheck, layout: RowWidthLayout, count: usize,
+        ) -> RowWidthResult;
         fn check_partition_key_coverage(
             reader: &PartitionKeyCoverageReader, partitioned: bool, has_primary_key: bool,
             partition_keys: usize, subpartition_keys: usize,
@@ -14100,6 +14145,65 @@ fn check_index_partition_coverage(
         Err(IndexPartitionError::Read(code)) => ffi::IndexPartitionResult { code, status: Status::Allowed },
         Err(IndexPartitionError::Diagnostic(status)) => ffi::IndexPartitionResult { code: 0, status: status.into() },
     }
+}
+
+struct SchemaRowWidth<'a>(&'a ffi::RowWidthReader);
+
+impl crate::row_width::Reader for SchemaRowWidth<'_> {
+    type Error = i32;
+
+    fn column(&self, slot: usize) -> Result<crate::row_width::Column, i32> {
+        let fact = ffi::read_row_width_column(self.0, slot);
+        service_result(fact.code)?;
+        Ok(crate::row_width::Column {
+            stored: fact.stored,
+            fulltext: fact.fulltext,
+            variable_width: fact.variable_width,
+            rowkey: fact.rowkey,
+            string_lob: fact.string_lob,
+            lob_storage: fact.lob_storage,
+        })
+    }
+
+    fn byte_length(&self, slot: usize, for_change: bool) -> Result<i64, i32> {
+        let fact = ffi::read_row_width_length(self.0, slot, for_change);
+        service_result(fact.code).map(|()| fact.bytes)
+    }
+}
+
+fn check_schema_row_width(
+    reader: &ffi::RowWidthReader,
+    check: ffi::RowWidthCheck,
+    layout: ffi::RowWidthLayout,
+    count: usize,
+) -> ffi::RowWidthResult {
+    use crate::row_width::{self, Check, Error, TableLayout};
+
+    let check = match check {
+        ffi::RowWidthCheck::Add => Check::Add,
+        ffi::RowWidthCheck::Replace => Check::Replace,
+        ffi::RowWidthCheck::Complete => Check::Complete,
+        _ => return ffi::RowWidthResult {
+            code: ERR_UNEXPECTED, oversized: false, row_bytes: 0, rowkey_bytes: 0,
+        },
+    };
+    let layout = TableLayout {
+        view: layout.view,
+        virtual_columns_unstored: layout.virtual_columns_unstored,
+        storage_index: layout.storage_index,
+        internal_table: layout.internal_table,
+        user_limit: layout.user_limit,
+        fulltext_word_bytes: layout.fulltext_word_bytes,
+        lob_rowkey_bytes: layout.lob_rowkey_bytes,
+        lob_inrow_threshold: layout.lob_inrow_threshold,
+    };
+    let (code, oversized, row_bytes, rowkey_bytes) =
+        match row_width::validate(&SchemaRowWidth(reader), check, layout, count) {
+            Ok(()) => (0, false, 0, 0),
+            Err(Error::Read(code)) => (code, false, 0, 0),
+            Err(Error::TooWide { row, rowkey }) => (0, true, row, rowkey),
+        };
+    ffi::RowWidthResult { code, oversized, row_bytes, rowkey_bytes }
 }
 
 fn check_heap_index_coverage(

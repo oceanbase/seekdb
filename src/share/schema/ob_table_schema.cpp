@@ -104,6 +104,50 @@ int validate_heap_index_partition_coverage(const share::schema::ObTableSchema &t
       return OB_ERR_UNEXPECTED;
   }
 }
+
+struct RowWidthReader
+{
+  const share::schema::ObTableSchema &table;
+  const share::schema::ObColumnSchemaV2 *source;
+  const share::schema::ObColumnSchemaV2 *destination;
+
+  const share::schema::ObColumnSchemaV2 *column(size_t slot) const
+  {
+    if (slot == static_cast<size_t>(table.get_column_count())) {
+      return destination;
+    }
+    const auto *column = table.column_begin()[slot];
+    return source != nullptr && column != nullptr && *source == *column ? destination : column;
+  }
+};
+
+RowWidthColumn read_row_width_column(const RowWidthReader &reader, size_t slot) noexcept
+{
+  using namespace common;
+  const auto *column = reader.column(slot);
+  if (column == nullptr) {
+    return {OB_ERR_UNEXPECTED, false, false, false, false, false, false};
+  }
+  const auto type = column->get_data_type();
+  return {OB_SUCCESS, column->is_column_stored_in_sstable(), column->is_fulltext_column(),
+      ob_is_string_type(type) || ob_is_json(type) || ob_is_geometry(type),
+      column->is_rowkey_column(), column->is_string_lob(), is_lob_storage(type)};
+}
+
+RowWidthLength read_row_width_length(const RowWidthReader &reader, size_t slot, bool for_change) noexcept
+{
+  int64_t bytes = 0;
+  const int ret = reader.column(slot)->get_byte_length(bytes, for_change);
+  return {ret, bytes};
+}
+
+static RowWidthLayout row_width_layout(const share::schema::ObTableSchema &table)
+{
+  using namespace common;
+  return {table.is_view_table(), table.is_table() || table.is_tmp_table(), table.is_storage_index_table(),
+      is_inner_table(table.get_table_id()), OB_MAX_USER_ROW_LENGTH, OB_MAX_OBJECT_NAME_LENGTH,
+      OB_MAX_VARCHAR_LENGTH_KEY, table.get_lob_inrow_threshold()};
+}
 } // namespace oceanbase::sql::command
 
 namespace oceanbase
@@ -3953,124 +3997,33 @@ int ObTableSchema::check_rowkey_column_can_be_altered(const ObColumnSchemaV2 *sr
   return ret;
 }
 
-// NULL == src_schema : for add_column
-// NULL != src_schema : for alter_column
 int ObTableSchema::check_row_length(
     const ObColumnSchemaV2 *src_schema,
     const ObColumnSchemaV2 *dst_schema) const
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(dst_schema)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t max_row_length = is_inner_table(get_table_id()) ? INT64_MAX : OB_MAX_USER_ROW_LENGTH;
-    const ObColumnSchemaV2 *col = NULL;
-    int64_t row_length = 0;
-    int64_t rowkey_length = 0;
-    bool has_string_lob = false;
-    for (int64_t i = 0; OB_SUCC(ret) && i < column_cnt_; ++i) {
-      int64_t length = 0;
-      col = (nullptr != src_schema && *src_schema == *column_array_[i]) ? dst_schema : column_array_[i];
-      if ((is_table() || is_tmp_table()) && !col->is_column_stored_in_sstable()) {
-        // The virtual column in the table does not actually store data, and does not count the length
-      } else if (is_storage_index_table() && col->is_fulltext_column()) {
-        // The full text column in the index only counts the length of one word segment
-        length = OB_MAX_OBJECT_NAME_LENGTH;
-      } else if (ob_is_string_type(col->get_data_type()) || ob_is_json(col->get_data_type())
-                 || ob_is_geometry(col->get_data_type())) {
-        // TODO (wenye): bug here! lob should use lob_inrow_threshold.
-        if (OB_FAIL(col->get_byte_length(length, true))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (col->is_rowkey_column()) {
-        if (col->is_string_lob()) {
-          has_string_lob = true;
-        } else {
-          rowkey_length += length;
-        }
-      } else {
-        row_length += length;
-      }
-    }
-    if (OB_SUCC(ret) && nullptr == src_schema) {
-      int64_t length = 0;
-      if ((is_table() || is_tmp_table()) && !dst_schema->is_column_stored_in_sstable()) {
-        // The virtual column in the table does not actually store data, and does not count the length
-      } else if (is_storage_index_table() && dst_schema->is_fulltext_column()) {
-        // The full text column in the index only counts the length of one word segment
-        length = OB_MAX_OBJECT_NAME_LENGTH;
-      } else if (OB_FAIL(dst_schema->get_byte_length(length, true))) {
-      }
-      if (OB_FAIL(ret)) {
-      } else if (dst_schema->is_rowkey_column()) {
-        if (dst_schema->is_string_lob()) {
-          has_string_lob = true;
-        } else {
-          rowkey_length += length;
-        }
-      } else {
-        row_length += length;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (has_string_lob) {
-        rowkey_length = OB_MAX_VARCHAR_LENGTH_KEY;
-      }
-      if (row_length + rowkey_length > max_row_length) {
-        ret = OB_ERR_TOO_BIG_ROWSIZE;
-        SQL_RESV_LOG(WARN, "row_length is larger than max_row_length", K(ret), K(row_length), K(rowkey_length), K(max_row_length), K(column_cnt_));
-      }
-    }
+  if (dst_schema == nullptr) {
+    return OB_INVALID_ARGUMENT;
   }
-  return ret;
-}
-
-int64_t ObTableSchema::get_max_row_length() const
-{
-  return is_inner_table(get_table_id()) ? INT64_MAX : OB_MAX_USER_ROW_LENGTH;
-}
-
-int ObTableSchema::get_column_byte_length(const ObColumnSchemaV2 &col,
-                                          const bool use_lob_inrow_threshold, int64_t &length) const
-{
-  int ret = OB_SUCCESS;
-  length = 0;
-  if ((is_table() || is_tmp_table()) && !col.is_column_stored_in_sstable()) {
-    // The virtual column in the table does not actually store data, and does not count the length
-  } else if (is_storage_index_table() && col.is_fulltext_column()) {
-    // The full text column in the index only counts the length of one word segment
-    length = OB_MAX_OBJECT_NAME_LENGTH;
-  } else if (OB_FAIL(col.get_byte_length(length, false))) {
-  } else if (is_lob_storage(col.get_data_type())) {
-    // be careful lob_inrow_threshold may be actually value when deserialize table schema beacuase lob_inrow_threshold is deserialized after add_column
-    // so add use_lob_inrow_threshold flag to handle this situation
-    length = OB_MIN(length, use_lob_inrow_threshold ? get_lob_inrow_threshold() : OB_MAX_LOB_HANDLE_LENGTH);
+  const auto layout = sql::command::row_width_layout(*this);
+  const auto check = src_schema == nullptr ? sql::command::RowWidthCheck::Add
+                                           : sql::command::RowWidthCheck::Replace;
+  const auto width = sql::command::check_schema_row_width({*this, src_schema, dst_schema},
+      check, layout, column_cnt_);
+  int ret = width.code;
+  if (width.oversized) {
+    ret = OB_ERR_TOO_BIG_ROWSIZE;
+    const int64_t max_row_length = layout.internal_table ? INT64_MAX : layout.user_limit;
+    SQL_RESV_LOG(WARN, "row_length is larger than max_row_length",
+                 K(ret), K(width.row_bytes), K(width.rowkey_bytes), K(max_row_length), K(column_cnt_));
   }
   return ret;
 }
 
 int ObTableSchema::check_row_length() const
 {
-  int ret = OB_SUCCESS;
-  if (is_view_table()) {
-    // It isn't necessary to check for view table, so skip
-  } else {
-    ObColumnSchemaV2 *col = nullptr;
-    int64_t row_length = 0;
-    const int64_t max_row_length = get_max_row_length();
-    for (int64_t i = 0; OB_SUCC(ret) && i < column_cnt_; ++i) {
-      int64_t length = 0;
-      if (OB_ISNULL(col = column_array_[i])) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(get_column_byte_length(*col, true/*use_lob_inrow_threshold*/, length))) {
-      } else if (OB_FALSE_IT(row_length += length)) {
-      } else if (row_length > max_row_length) {
-        ret = OB_ERR_TOO_BIG_ROWSIZE;
-      }
-    }
-  }
-  return ret;
+  const auto width = sql::command::check_schema_row_width({*this, nullptr, nullptr},
+      sql::command::RowWidthCheck::Complete, sql::command::row_width_layout(*this), column_cnt_);
+  return width.oversized ? OB_ERR_TOO_BIG_ROWSIZE : width.code;
 }
 
 void ObTableSchema::reset_column_info()
