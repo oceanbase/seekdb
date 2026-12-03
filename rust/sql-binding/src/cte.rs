@@ -136,6 +136,14 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         let Some(syntax) = table.query.as_query() else {
             return Ok(None);
         };
+        let output = if context.allow_into && syntax.has_into() {
+            let Some(output) = bind_target(table.query, context) else {
+                return Ok(None);
+            };
+            output
+        } else {
+            None
+        };
         let query = if clause.is_recursive() && self_references(syntax, name, context) > 0 {
             let subqueries = RefCell::new(Vec::new());
             let fulltext = std::cell::Cell::default();
@@ -146,16 +154,8 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 fulltext: &fulltext,
                 ..frame
             };
-            bind_recursive_table(table, &column_aliases, frame, context, catalog)?
+            bind_recursive_table(table, &column_aliases, frame, context, catalog, output)?
         } else {
-            let output = if context.allow_into && syntax.has_into() {
-                let Some(output) = bind_target(table.query, context) else {
-                    return Ok(None);
-                };
-                output
-            } else {
-                None
-            };
             bind_query_with_output(
                 table.query,
                 frame.original_sql,
@@ -182,7 +182,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             // File destination validation can precede diagnostics in the outer query.
             frame.deferred_child_checks.set(true);
         }
-        if query.set.is_none() && matches!(query.output_target, Some(OutputTarget::Variables(_)))
+        if has_variable_projection_casts(&query)
             && query.projection.iter().any(|column| column.expression.scalar_type().is_none())
         {
             return Ok(None);
@@ -198,6 +198,11 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
         });
     }
     Ok(Some(definitions))
+}
+
+fn has_variable_projection_casts(query: &BoundQuery<'_>) -> bool {
+    matches!(query.output_target, Some(OutputTarget::Variables(_)))
+        && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(_)))
 }
 
 fn table_columns<E>(
@@ -226,8 +231,7 @@ fn table_columns<E>(
     });
     let mut implicit_names = crate::sources::OutputNames::new(output_names.clone(), context);
     let mut columns = Vec::with_capacity(query.projection.len());
-    let casts_into_variables = query.set.is_none()
-        && matches!(query.output_target, Some(OutputTarget::Variables(_)));
+    let casts_into_variables = has_variable_projection_casts(query);
     for (index, (output, name)) in query.projection.iter().zip(output_names).enumerate() {
         if std::str::from_utf8(name).is_err() {
             return Ok(None);
@@ -292,9 +296,10 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     frame: QueryScope<'_, 'sql>,
     context: QueryContext<'_>,
     catalog: &C,
+    output: Option<OutputTarget<'sql>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let syntax = table.query.as_query().expect("CTE query");
-    if !syntax.has_only_binding_clauses(false) || syntax.contains_with_clause() {
+    if !syntax.has_only_binding_clauses(output.is_some()) || syntax.contains_with_clause() {
         return Ok(None);
     }
     let name = table.name.as_text();
@@ -415,6 +420,12 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     if working_columns.len() != step.projection.len() {
         return Err(BindError::SetColumnCount);
     }
+    if let Some(error) = output.as_ref().and_then(OutputTarget::variable_error) {
+        return Err(error);
+    }
+    if matches!(output, Some(OutputTarget::File(_))) {
+        frame.deferred_child_checks.set(true);
+    }
     let Some(tail) = TailInput::read(syntax.order(), syntax.limit(), context, TailScope::Select)
     else {
         return Ok(None);
@@ -446,5 +457,8 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         frame,
         context,
         catalog,
-    )
+    ).map(|bound| bound.map(|mut bound| {
+        bound.output_target = output;
+        bound
+    }))
 }

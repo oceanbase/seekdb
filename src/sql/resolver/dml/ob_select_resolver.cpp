@@ -3568,6 +3568,9 @@ int ObSelectResolver::lower_bound_set(const binding::StatementBinding &bound,
     OX(statement->set_recursive_union(bound.recursive_set));
     OX(statement->set_calc_found_rows(statement->get_set_query(0)->is_calc_found_rows()));
   }
+  if (bound.recursive_set) {
+    OZ(lower_bound_output_target(bound));
+  }
   current_scope_ = T_ORDER_SCOPE;
   for (const auto &key : bound.order) {
     if (OB_FAIL(ret)) { break; }
@@ -3972,7 +3975,9 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
     }
   } else {
     OZ(set_stmt_set_type(select_stmt, result.set_operator));
-    OZ(lower_bound_output_target(result));
+    if (!result.recursive_set) {
+      OZ(lower_bound_output_target(result));
+    }
   }
   const binding::CteScope local_ctes{&select_stmt->get_cte_definitions(), ctes};
   OZ(lower_bound_common_tables(result, catalog, outer, local_ctes, *select_stmt));
