@@ -91,7 +91,7 @@ pub(crate) enum OperandInput<'sql> {
     Truncate(Box<[Self]>),
     Power(&'sql str, Box<[Self]>),
     Logarithm(&'sql str, Box<[Self]>),
-    Concat(Option<&'sql str>, Box<[Self]>),
+    Concat(crate::ConcatSyntax<&'sql str>, Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
     Coalesce(Box<[Self]>),
     NullIf(&'sql str, Box<[Self]>),
@@ -281,7 +281,8 @@ impl<'sql> OperandInput<'sql> {
                 ScalarFunction::Truncate => Self::Truncate(operands),
                 ScalarFunction::Power => Self::Power(name, operands),
                 ScalarFunction::Logarithm => Self::Logarithm(name, operands),
-                ScalarFunction::Concat => Self::Concat(Some(name), operands),
+                ScalarFunction::Concat => Self::Concat(crate::ConcatSyntax::Function(name), operands),
+                ScalarFunction::ConcatWs => Self::Concat(crate::ConcatSyntax::WithSeparator(name), operands),
                 ScalarFunction::IfNull => Self::IfNull(name, operands),
                 ScalarFunction::Coalesce => Self::Coalesce(operands),
                 ScalarFunction::NullIf => Self::NullIf(name, operands),
@@ -336,7 +337,7 @@ impl<'sql> OperandInput<'sql> {
         if operator == BinaryOperator::Concat {
             let left = Self::read_nested(left, context, false, depth + 1)?;
             let right = Self::read_nested(right, context, false, depth + 1)?;
-            return Some(Self::Concat(None, Box::new([left, right])));
+            return Some(Self::Concat(crate::ConcatSyntax::Operator, Box::new([left, right])));
         }
         if let Some(operator) = BitwiseOperator::from_binary(operator) {
             let left = Self::read_nested(left, context, false, depth + 1)?;
@@ -658,10 +659,10 @@ impl<'sql> OperandInput<'sql> {
                         let Some(ty) = coalesce_type(&values) else { return Ok(None) };
                         Expression::Coalesce { operands: values.into_boxed_slice(), ty }
                     }
-                    Self::Concat(name, _) => {
-                        let Some(ty) = concat_type(&values, context.connection_collation) else { return Ok(None) };
+                    Self::Concat(syntax, _) => {
+                        let Some(ty) = concat_type(&values, *syntax, context.connection_collation) else { return Ok(None) };
                         Expression::Concat {
-                            name: name.map(|name| name.as_bytes().into()),
+                            syntax: syntax.own_names(),
                             operands: values.into_boxed_slice(), ty: Some(ty),
                         }
                     }
@@ -1021,7 +1022,9 @@ fn nullif_type(operands: &[Expression]) -> Option<ColumnType> {
     Some(ty)
 }
 
-fn concat_type(operands: &[Expression], connection_collation: u16) -> Option<ColumnType> {
+fn concat_type(
+    operands: &[Expression], syntax: crate::ConcatSyntax<&str>, connection_collation: u16,
+) -> Option<ColumnType> {
     use ScalarType::*;
 
     const MAX_VARCHAR_LENGTH: i32 = 1_048_576;
@@ -1032,7 +1035,8 @@ fn concat_type(operands: &[Expression], connection_collation: u16) -> Option<Col
     let mut lob = false;
     let mut numeric = false;
     let mut text_collation = None;
-    for operand in operands {
+    let with_separator = matches!(syntax, crate::ConcatSyntax::WithSeparator(_));
+    for (index, operand) in operands.iter().enumerate() {
         if crate::set::is_null_output(operand) {
             continue;
         }
@@ -1064,12 +1068,16 @@ fn concat_type(operands: &[Expression], connection_collation: u16) -> Option<Col
         if width < 0 {
             return None;
         }
-        length = length.checked_add(width)?;
+        // CONCAT_WS reserves the separator width for each argument after the separator.
+        let copies = if with_separator && index == 0 { i32::try_from(operands.len() - 1).ok()? } else { 1 };
+        length = length.checked_add(width.checked_mul(copies)?)?;
     }
     let collation = text_collation.map_or(
         if numeric { connection_collation } else { BINARY_COLLATION }, |(collation, _)| collation,
     );
-    let (scalar, length) = if lob {
+    let (scalar, length) = if with_separator {
+        (if lob { LongText } else { Varchar }, length)
+    } else if lob {
         (LongText, LONG_TEXT_LENGTH)
     } else {
         (Varchar, if length == 0 { MAX_VARCHAR_LENGTH } else { length.min(MAX_VARCHAR_LENGTH) })

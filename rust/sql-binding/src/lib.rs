@@ -338,7 +338,7 @@ pub enum Expression {
     Truncate { operands: Box<[Expression]>, ty: Option<ColumnType> },
     Power { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Logarithm { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
-    Concat { name: Option<Box<[u8]>>, operands: Box<[Expression]>, ty: Option<ColumnType> },
+    Concat { syntax: ConcatSyntax<Box<[u8]>>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Coalesce { operands: Box<[Expression]>, ty: Option<ColumnType> },
     NullIf { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
@@ -378,6 +378,23 @@ pub struct BoundLiteral {
     pub bytes: Box<[u8]>,
     pub ty: ColumnType,
     pub form: LiteralForm,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ConcatSyntax<Name> {
+    Function(Name),
+    Operator,
+    WithSeparator(Name),
+}
+
+impl ConcatSyntax<&str> {
+    fn own_names(self) -> ConcatSyntax<Box<[u8]>> {
+        match self {
+            Self::Function(name) => ConcatSyntax::Function(name.as_bytes().into()),
+            Self::Operator => ConcatSyntax::Operator,
+            Self::WithSeparator(name) => ConcatSyntax::WithSeparator(name.as_bytes().into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

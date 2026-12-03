@@ -275,6 +275,7 @@ mod ffi {
         Logarithm,
         Concat,
         ConcatOperator,
+        ConcatWs,
         IfNull,
         Coalesce,
         NullIf,
@@ -3469,14 +3470,14 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Truncate, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
-            Expression::Concat { name: None, operands, .. } => {
+            Expression::Concat { syntax: crate::ConcatSyntax::Operator, operands, .. } => {
                 let [left, right]: [Expression; 2] = operands.into_vec().try_into().ok().expect("binary concat");
                 let binding = self.operation(ffi::OperationKind::ConcatOperator, left, right, Vec::new());
                 return self.push_operation(binding);
             }
             value @ (Expression::Numeric { .. } | Expression::Round { .. } | Expression::Power { .. }
                 | Expression::Logarithm { .. }
-                | Expression::Concat { name: Some(_), .. }
+                | Expression::Concat { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::Numeric { function, name, operands, .. } => {
@@ -3508,7 +3509,12 @@ impl EncodedExpressions {
                     Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
                     Expression::Power { name, operands, .. } => (ffi::OperationKind::Power, name, operands),
                     Expression::Logarithm { name, operands, .. } => (ffi::OperationKind::Logarithm, name, operands),
-                    Expression::Concat { name: Some(name), operands, .. } => (ffi::OperationKind::Concat, name, operands),
+                    Expression::Concat { syntax: crate::ConcatSyntax::Function(name), operands, .. } => {
+                        (ffi::OperationKind::Concat, name, operands)
+                    }
+                    Expression::Concat { syntax: crate::ConcatSyntax::WithSeparator(name), operands, .. } => {
+                        (ffi::OperationKind::ConcatWs, name, operands)
+                    }
                     Expression::IfNull { name, operands, .. } => (ffi::OperationKind::IfNull, name, operands),
                     Expression::NullIf { name, operands, .. } => (ffi::OperationKind::NullIf, name, operands),
                     _ => unreachable!(),
