@@ -1074,6 +1074,9 @@ CREATE TABLE ex_saved (name VARCHAR(30) PRIMARY KEY, tablet BIGINT);
 INSERT INTO ex_saved SELECT P.sub_part_name,P.tablet_id FROM oceanbase.__all_sub_part P JOIN oceanbase.__all_table T USING(table_id) WHERE T.table_name='ex_base';
 INSERT INTO ex_saved SELECT CONCAT(T.table_name,P.part_name),P.tablet_id FROM oceanbase.__all_part P JOIN oceanbase.__all_table T USING(table_id) WHERE T.table_name IN('ex_part','ex_single');
 INSERT INTO ex_saved SELECT table_name,tablet_id FROM oceanbase.__all_table WHERE table_name IN('ex_swap','ex_single_swap');
+INSERT INTO ex_saved SELECT CONCAT('idx/',D.table_name,'/',P.sub_part_name),P.tablet_id FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id JOIN oceanbase.__all_sub_part P ON P.table_id=I.table_id WHERE D.table_name='ex_base';
+INSERT INTO ex_saved SELECT CONCAT('idx/',D.table_name,'/',P.part_name),P.tablet_id FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id JOIN oceanbase.__all_part P ON P.table_id=I.table_id WHERE D.table_name IN ('ex_part','ex_single');
+INSERT INTO ex_saved SELECT CONCAT('idx/',D.table_name),I.tablet_id FROM oceanbase.__all_table D JOIN oceanbase.__all_table I ON I.data_table_id=D.table_id WHERE D.table_name IN ('ex_swap','ex_single_swap');
 ALTER TABLE ex_base EXCHANGE PARTITION ca WITH TABLE ex_swap WITHOUT VALIDATION;
 ALTER TABLE ex_base EXCHANGE PARTITION pa WITH TABLE ex_part WITHOUT VALIDATION;
 ALTER TABLE ex_single EXCHANGE PARTITION p10 WITH TABLE ex_single_swap WITHOUT VALIDATION;
@@ -1093,6 +1096,28 @@ SELECT T.table_name,S.name FROM oceanbase.__all_table T JOIN ex_saved S ON S.tab
 table_name	name
 ex_single_swap	ex_singlep10
 ex_swap	ca
+SELECT S.name,COALESCE(D.table_name,T.table_name) AS mapped_table, COALESCE(HD.table_name,HT.table_name) AS history_table, H.schema_version=HT.schema_version AS history_is_current, H.is_deleted FROM ex_saved S JOIN oceanbase.__all_tablet_to_table M ON M.tablet_id=S.tablet JOIN oceanbase.__all_table T ON T.table_id=M.table_id LEFT JOIN oceanbase.__all_table D ON D.table_id=T.data_table_id JOIN oceanbase.__all_tablet_to_table_history H ON H.tablet_id=S.tablet AND H.schema_version=(SELECT MAX(V.schema_version) FROM oceanbase.__all_tablet_to_table_history V WHERE V.tablet_id=S.tablet) JOIN oceanbase.__all_table HT ON HT.table_id=H.table_id LEFT JOIN oceanbase.__all_table HD ON HD.table_id=HT.data_table_id ORDER BY S.name;
+name	mapped_table	history_table	history_is_current	is_deleted
+ca	ex_swap	ex_swap	0	0
+cb	ex_part	ex_part	0	0
+cc	ex_base	ex_base	0	0
+cd	ex_base	ex_base	0	0
+ex_partp0	ex_base	ex_base	0	0
+ex_partp1	ex_base	ex_base	0	0
+ex_singlep10	ex_single_swap	ex_single_swap	0	0
+ex_singlep20	ex_single	ex_single	0	0
+ex_single_swap	ex_single	ex_single	0	0
+ex_swap	ex_part	ex_part	0	0
+idx/ex_base/ca	ex_swap	ex_swap	1	0
+idx/ex_base/cb	ex_part	ex_part	1	0
+idx/ex_base/cc	ex_base	ex_base	0	0
+idx/ex_base/cd	ex_base	ex_base	0	0
+idx/ex_part/p0	ex_base	ex_base	1	0
+idx/ex_part/p1	ex_base	ex_base	1	0
+idx/ex_single/p10	ex_single_swap	ex_single_swap	1	0
+idx/ex_single/p20	ex_single	ex_single	0	0
+idx/ex_single_swap	ex_single	ex_single	1	0
+idx/ex_swap	ex_part	ex_part	1	0
 DROP TABLE ex_base, ex_swap, ex_part, ex_single, ex_single_swap, ex_saved;
 CREATE TABLE px_base (a INT PRIMARY KEY, b INT DEFAULT 7, c INT, KEY ic(c)) PARTITION BY RANGE(a) (PARTITION lo VALUES LESS THAN(10),PARTITION hi VALUES LESS THAN(MAXVALUE));
 INSERT INTO px_base VALUES(1,7,11),(11,7,21);

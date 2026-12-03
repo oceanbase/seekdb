@@ -361,6 +361,16 @@ ExchangeValueEquality compare_exchange_column_value(const ExchangeCompatibilityC
 int32_t check_exchange_constraint_slot(const ExchangeCompatibilityCatalog &catalog, bool incoming, size_t slot) noexcept;
 bool compare_exchange_constraint(const ExchangeCompatibilityCatalog &catalog, size_t base, size_t incoming) noexcept;
 struct ExchangeTabletCatalog;
+struct ExchangeAuxiliaryTabletCatalog;
+struct ExchangeAuxiliaryPartition;
+struct ExchangeAuxiliaryDataPartition;
+uint64_t read_exchange_auxiliary_table_tablet(const ExchangeAuxiliaryTabletCatalog &catalog, bool incoming) noexcept;
+ExchangeAuxiliaryDataPartition locate_exchange_auxiliary_data_partition(ExchangeAuxiliaryTabletCatalog &catalog,
+    bool incoming, size_t slot, bool child) noexcept;
+ExchangeAuxiliaryPartition read_exchange_auxiliary_parent(ExchangeAuxiliaryTabletCatalog &catalog) noexcept;
+ExchangeAuxiliaryPartition read_exchange_auxiliary_child(const ExchangeAuxiliaryTabletCatalog &catalog) noexcept;
+int32_t append_exchange_auxiliary_tablet_pair(ExchangeAuxiliaryTabletCatalog &catalog,
+    uint64_t base, uint64_t incoming) noexcept;
 struct ExchangePartitionLookup;
 struct ExchangePartitionPair;
 struct ExchangeTabletTarget;

@@ -1462,6 +1462,11 @@ mod ffi {
     struct ExchangeAuxiliaryName<'a> { code: i32, name: &'a [u8] }
     enum ExchangeAuxiliaryStatus { Mapped, InvalidKind, Definitions, Allocation }
     struct ExchangeAuxiliaryResult { code: i32, status: ExchangeAuxiliaryStatus }
+    enum ExchangeAuxiliaryTabletLayout { Table, Partition, Subpartition }
+    enum ExchangeAuxiliaryTabletStatus { Collected, InvalidSource, MissingPartition, DifferentPartition }
+    struct ExchangeAuxiliaryTabletResult { code: i32, status: ExchangeAuxiliaryTabletStatus }
+    struct ExchangeAuxiliaryPartition { code: i32, present: bool, same_bounds: bool, tablet: u64 }
+    struct ExchangeAuxiliaryDataPartition { code: i32, valid_source: bool }
 
     struct PartitionNameFact {
         code: i32,
@@ -3870,6 +3875,16 @@ mod ffi {
         type ExchangeTabletCatalog;
         type ExchangeCompatibilityCatalog;
         type ExchangeAuxiliaryCatalog;
+        type ExchangeAuxiliaryTabletCatalog;
+        fn read_exchange_auxiliary_table_tablet(catalog: &ExchangeAuxiliaryTabletCatalog, incoming: bool) -> u64;
+        fn locate_exchange_auxiliary_data_partition(
+            catalog: Pin<&mut ExchangeAuxiliaryTabletCatalog>, incoming: bool, slot: usize, child: bool,
+        ) -> ExchangeAuxiliaryDataPartition;
+        fn read_exchange_auxiliary_parent(catalog: Pin<&mut ExchangeAuxiliaryTabletCatalog>) -> ExchangeAuxiliaryPartition;
+        fn read_exchange_auxiliary_child(catalog: &ExchangeAuxiliaryTabletCatalog) -> ExchangeAuxiliaryPartition;
+        fn append_exchange_auxiliary_tablet_pair(
+            catalog: Pin<&mut ExchangeAuxiliaryTabletCatalog>, base: u64, incoming: u64,
+        ) -> i32;
         fn read_exchange_auxiliary_member(
             catalog: &ExchangeAuxiliaryCatalog, incoming: bool, slot: usize,
         ) -> ExchangeAuxiliaryMember;
@@ -4869,6 +4884,10 @@ mod ffi {
         fn map_exchange_auxiliary_tables(
             catalog: Pin<&mut ExchangeAuxiliaryCatalog>, base_count: usize, incoming_count: usize,
         ) -> ExchangeAuxiliaryResult;
+        fn collect_exchange_auxiliary_tablets(
+            catalog: Pin<&mut ExchangeAuxiliaryTabletCatalog>, base: ExchangeAuxiliaryTabletLayout,
+            incoming: ExchangeAuxiliaryTabletLayout, count: usize,
+        ) -> ExchangeAuxiliaryTabletResult;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10983,6 +11002,70 @@ fn map_exchange_auxiliary_tables(
         Err(AuxiliaryError::Allocation) => (0, Status::Allocation),
     };
     ffi::ExchangeAuxiliaryResult { code, status }
+}
+
+struct ExchangeAuxiliaryTabletWire<'a>(Pin<&'a mut ffi::ExchangeAuxiliaryTabletCatalog>);
+
+fn exchange_auxiliary_partition(
+    fact: ffi::ExchangeAuxiliaryPartition,
+) -> Result<Option<crate::partition_exchange::AuxiliaryPartition>, i32> {
+    service_result(fact.code)?;
+    Ok(fact.present.then_some(crate::partition_exchange::AuxiliaryPartition {
+        tablet: fact.tablet,
+        same_bounds: fact.same_bounds,
+    }))
+}
+
+impl crate::partition_exchange::AuxiliaryTabletCatalog for ExchangeAuxiliaryTabletWire<'_> {
+    type Error = i32;
+
+    fn table_tablet(&self, incoming: bool) -> u64 {
+        ffi::read_exchange_auxiliary_table_tablet(&self.0, incoming)
+    }
+
+    fn locate_data_partition(&mut self, incoming: bool, slot: usize, child: bool) -> Result<bool, i32> {
+        let fact = ffi::locate_exchange_auxiliary_data_partition(self.0.as_mut(), incoming, slot, child);
+        service_result(fact.code).map(|()| fact.valid_source)
+    }
+
+    fn auxiliary_parent(&mut self) -> Result<Option<crate::partition_exchange::AuxiliaryPartition>, i32> {
+        exchange_auxiliary_partition(ffi::read_exchange_auxiliary_parent(self.0.as_mut()))
+    }
+
+    fn auxiliary_child(&self) -> Result<Option<crate::partition_exchange::AuxiliaryPartition>, i32> {
+        exchange_auxiliary_partition(ffi::read_exchange_auxiliary_child(&self.0))
+    }
+
+    fn append_pair(&mut self, base: u64, incoming: u64) -> Result<(), i32> {
+        service_result(ffi::append_exchange_auxiliary_tablet_pair(self.0.as_mut(), base, incoming))
+    }
+}
+
+fn collect_exchange_auxiliary_tablets(
+    catalog: Pin<&mut ffi::ExchangeAuxiliaryTabletCatalog>, base: ffi::ExchangeAuxiliaryTabletLayout,
+    incoming: ffi::ExchangeAuxiliaryTabletLayout, count: usize,
+) -> ffi::ExchangeAuxiliaryTabletResult {
+    use crate::partition_exchange::{AuxiliaryTabletError, AuxiliaryTabletLayout, collect_auxiliary_tablets};
+    use ffi::{ExchangeAuxiliaryTabletLayout as Wire, ExchangeAuxiliaryTabletStatus as Status};
+    let layout = |value| match value {
+        Wire::Table => Some(AuxiliaryTabletLayout::Table),
+        Wire::Partition => Some(AuxiliaryTabletLayout::Partition),
+        Wire::Subpartition => Some(AuxiliaryTabletLayout::Subpartition),
+        _ => None,
+    };
+    let (Some(base), Some(incoming)) = (layout(base), layout(incoming)) else {
+        return ffi::ExchangeAuxiliaryTabletResult { code: 0, status: Status::InvalidSource };
+    };
+    let (code, status) = match collect_auxiliary_tablets(
+        &mut ExchangeAuxiliaryTabletWire(catalog), base, incoming, count,
+    ) {
+        Ok(()) => (0, Status::Collected),
+        Err(AuxiliaryTabletError::Catalog(code)) => (code, Status::Collected),
+        Err(AuxiliaryTabletError::InvalidSource) => (0, Status::InvalidSource),
+        Err(AuxiliaryTabletError::MissingPartition) => (0, Status::MissingPartition),
+        Err(AuxiliaryTabletError::DifferentPartition) => (0, Status::DifferentPartition),
+    };
+    ffi::ExchangeAuxiliaryTabletResult { code, status }
 }
 
 struct ExchangeTabletWire<'a>(Pin<&'a mut ffi::ExchangeTabletCatalog>);

@@ -290,9 +290,134 @@ pub(crate) fn map_auxiliary_tables<C: AuxiliaryCatalog>(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuxiliaryTabletLayout {
+    Table,
+    Partition,
+    Subpartition,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AuxiliaryTabletError<E> {
+    Catalog(E),
+    InvalidSource,
+    MissingPartition,
+    DifferentPartition,
+}
+
+pub(crate) struct AuxiliaryPartition {
+    pub tablet: u64,
+    pub same_bounds: bool,
+}
+
+pub(crate) trait AuxiliaryTabletCatalog {
+    type Error;
+
+    fn table_tablet(&self, incoming: bool) -> u64;
+    fn locate_data_partition(
+        &mut self, incoming: bool, slot: usize, child: bool,
+    ) -> Result<bool, Self::Error>;
+    fn auxiliary_parent(&mut self) -> Result<Option<AuxiliaryPartition>, Self::Error>;
+    fn auxiliary_child(&self) -> Result<Option<AuxiliaryPartition>, Self::Error>;
+    fn append_pair(&mut self, base: u64, incoming: u64) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn collect_auxiliary_tablets<C: AuxiliaryTabletCatalog>(
+    catalog: &mut C,
+    base: AuxiliaryTabletLayout,
+    incoming: AuxiliaryTabletLayout,
+    count: usize,
+) -> Result<(), AuxiliaryTabletError<C::Error>> {
+    for slot in 0..count {
+        let base = auxiliary_tablet(catalog, false, slot, base)?;
+        let incoming = auxiliary_tablet(catalog, true, slot, incoming)?;
+        catalog.append_pair(base, incoming).map_err(AuxiliaryTabletError::Catalog)?;
+    }
+    Ok(())
+}
+
+fn auxiliary_tablet<C: AuxiliaryTabletCatalog>(
+    catalog: &mut C,
+    incoming: bool,
+    slot: usize,
+    layout: AuxiliaryTabletLayout,
+) -> Result<u64, AuxiliaryTabletError<C::Error>> {
+    use AuxiliaryTabletError::*;
+    if layout == AuxiliaryTabletLayout::Table {
+        return Ok(catalog.table_tablet(incoming));
+    }
+    let child = layout == AuxiliaryTabletLayout::Subpartition;
+    if !catalog.locate_data_partition(incoming, slot, child).map_err(Catalog)? {
+        return Err(InvalidSource);
+    }
+    let parent = catalog.auxiliary_parent().map_err(Catalog)?.ok_or(MissingPartition)?;
+    if !parent.same_bounds {
+        return Err(DifferentPartition);
+    }
+    if child {
+        let leaf = catalog.auxiliary_child().map_err(Catalog)?.ok_or(MissingPartition)?;
+        if !leaf.same_bounds {
+            return Err(DifferentPartition);
+        }
+        Ok(leaf.tablet)
+    } else {
+        Ok(parent.tablet)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auxiliary_tablets_use_the_admitted_depth_and_require_matching_parent_bounds() {
+        use AuxiliaryTabletLayout::*;
+        #[derive(Default)]
+        struct Tablets {
+            offset: u64,
+            mismatched_parent: bool,
+            pairs: Vec<(u64, u64)>,
+        }
+
+        impl AuxiliaryTabletCatalog for Tablets {
+            type Error = ();
+
+            fn table_tablet(&self, _: bool) -> u64 {
+                30
+            }
+
+            fn locate_data_partition(&mut self, incoming: bool, slot: usize, _: bool) -> Result<bool, ()> {
+                self.offset = (if incoming { 20 } else { 10 }) + 2 * slot as u64;
+                Ok(true)
+            }
+
+            fn auxiliary_parent(&mut self) -> Result<Option<AuxiliaryPartition>, ()> {
+                Ok(Some(AuxiliaryPartition { tablet: self.offset, same_bounds: !self.mismatched_parent }))
+            }
+
+            fn auxiliary_child(&self) -> Result<Option<AuxiliaryPartition>, ()> {
+                Ok(Some(AuxiliaryPartition { tablet: self.offset + 1, same_bounds: true }))
+            }
+
+            fn append_pair(&mut self, base: u64, incoming: u64) -> Result<(), ()> {
+                self.pairs.push((base, incoming));
+                Ok(())
+            }
+        }
+
+        let mut catalog = Tablets::default();
+        assert_eq!(collect_auxiliary_tablets(&mut catalog, Partition, Table, 1), Ok(()));
+        assert_eq!(collect_auxiliary_tablets(&mut catalog, Subpartition, Table, 1), Ok(()));
+        assert_eq!(collect_auxiliary_tablets(&mut catalog, Subpartition, Partition, 2), Ok(()));
+        assert_eq!(catalog.pairs, [(10, 30), (11, 30), (11, 20), (13, 22)]);
+        catalog.pairs.clear();
+        catalog.mismatched_parent = true;
+        assert_eq!(
+            collect_auxiliary_tablets(&mut catalog, Subpartition, Table, 1),
+            Err(AuxiliaryTabletError::DifferentPartition)
+        );
+        assert!(catalog.pairs.is_empty());
+    }
 
     struct AuxiliaryTables<'a> {
         base: &'a [(AuxiliaryKind, &'a [u8])],

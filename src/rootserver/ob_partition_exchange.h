@@ -29,6 +29,7 @@ namespace sql::command
 {
 struct ExchangeCompatibilityCatalog;
 struct ExchangeAuxiliaryCatalog;
+struct ExchangeAuxiliaryTabletCatalog;
 }
 
 namespace share
@@ -95,6 +96,7 @@ class ObPartitionExchange
 {
   friend struct sql::command::ExchangeCompatibilityCatalog;
   friend struct sql::command::ExchangeAuxiliaryCatalog;
+  friend struct sql::command::ExchangeAuxiliaryTabletCatalog;
 public:
   explicit ObPartitionExchange(ObDDLService &ddl_service,
                                const bool is_part_id_exchanged = true);
@@ -276,11 +278,6 @@ protected:
                                        const bool is_subpart,
                                        AlterTableSchema &alter_table_schema);
   int add_table_to_tablet_ids_map(const uint64_t table_id, const ObIArray<ObTabletID> &inc_tablet_ids);
-  int get_and_check_aux_tablet_id(const ObTableSchema &data_table_schema,
-                                  const ObTableSchema &aux_table_schema,
-                                  const ObTabletID &data_tablet_id,
-                                  const bool is_subpart,
-                                  ObTabletID &aux_tablet_id);
   int ddl_exchange_table_partitions(const share::schema::ObTableSchema &orig_table_schema,
                                     share::schema::ObTableSchema &inc_table_schema,
                                     share::schema::ObTableSchema &del_table_schema,
