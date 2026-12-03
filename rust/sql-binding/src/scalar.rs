@@ -1157,8 +1157,6 @@ fn string_edit_type(
             })
         }
         StringEditFunction::Repeat => {
-            const REPEAT_VARCHAR_WIDTH: i32 = 512;
-            const MAX_TEXT_LENGTH: i32 = 65_535;
             let null_source = crate::set::is_null_output(source);
             let source_scalar = source.scalar_type().map(|ty| ty.scalar);
             let supported_source = source_scalar.is_some_and(|scalar| match scalar {
@@ -1195,11 +1193,7 @@ fn string_edit_type(
                 }
                 _ => return None,
             };
-            let (scalar, length) = match width {
-                Some(width) if width <= i64::from(REPEAT_VARCHAR_WIDTH) => (ScalarType::Varchar, REPEAT_VARCHAR_WIDTH),
-                Some(width) if width <= i64::from(MAX_TEXT_LENGTH) => (ScalarType::Text, MAX_TEXT_LENGTH / 4),
-                _ => (ScalarType::LongText, MAX_LONG_TEXT_LENGTH / 4),
-            };
+            let (scalar, length) = StringWidthClass::classify(width.unwrap_or(i64::MAX)).result_type();
             Some(ColumnType { scalar, length, ..output })
         }
     }
@@ -1241,7 +1235,35 @@ fn string_result_type(input: &Expression, connection_collation: u16) -> Option<C
 }
 
 const MAX_VARCHAR_LENGTH: i32 = 1_048_576;
+const WIDTH_FOR_VARCHAR_RESULT: i32 = 512;
+const WIDTH_FOR_TEXT_RESULT: i32 = 65_535;
 const MAX_LONG_TEXT_LENGTH: i32 = 512 * 1024 * 1024 - 1;
+
+pub(crate) enum StringWidthClass {
+    Varchar,
+    Text,
+    LongText,
+}
+
+impl StringWidthClass {
+    pub(crate) fn classify(width: i64) -> Self {
+        if width <= i64::from(WIDTH_FOR_VARCHAR_RESULT) {
+            Self::Varchar
+        } else if width <= i64::from(WIDTH_FOR_TEXT_RESULT) {
+            Self::Text
+        } else {
+            Self::LongText
+        }
+    }
+
+    fn result_type(self) -> (ScalarType, i32) {
+        match self {
+            Self::Varchar => (ScalarType::Varchar, WIDTH_FOR_VARCHAR_RESULT),
+            Self::Text => (ScalarType::Text, WIDTH_FOR_TEXT_RESULT / 4),
+            Self::LongText => (ScalarType::LongText, MAX_LONG_TEXT_LENGTH / 4),
+        }
+    }
+}
 
 fn string_collation_rank(operand: &Expression) -> Option<u8> {
     const IMPLICIT: u8 = 2;

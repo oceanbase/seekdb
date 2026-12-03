@@ -18,6 +18,7 @@
 
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "ob_expr_operator.h"
+#include "rust/sql_binding.h"
 #include "sql/engine/expr/ob_expr_result_type_util.h"
 #include "sql/engine/expr/ob_expr_subquery_ref.h"
 #include "sql/engine/expr/ob_expr_null_safe_equal.h"
@@ -2845,147 +2846,12 @@ int ObStringExprOperator::extract_enum_set_collation_for_args(const ObExprResTyp
 
 ObObjType ObStringExprOperator::get_result_type_mysql(int64_t char_length) const
 {
-  /*
-    drop table t1;
-    drop table t2;
-    create table t1 (
-      col_varchar    varchar(1),
-      col_varbinary  varbinary(1),
-      col_char       char(1),
-      col_binary     binary(1),
-      col_tinytext   tinytext,
-      col_tinyblob   tinyblob,
-      col_mediumtext mediumtext,
-      col_mediumblob mediumblob,
-      col_text       text,
-      col_blob       blob,
-      col_count      bigint);
-    create table t2 as
-    select repeat('CJK',   512),
-           repeat('a',    513),
-           repeat('CJK', 21845),
-           repeat('a',  21846),
-           repeat(col_varchar, '512'),
-           repeat(col_varchar, '513'),
-           repeat(col_varchar, 65535),
-           repeat(col_varchar, 65536),
-           repeat(col_varbinary, '512'),
-           repeat(col_varbinary, '513'),
-           repeat(col_varbinary, 65535),
-           repeat(col_varbinary, 65536),
-           repeat(col_char, '512'),
-           repeat(col_char, '513'),
-           repeat(col_char, 65535),
-           repeat(col_char, 65536),
-           repeat(col_binary, '512'),
-           repeat(col_binary, '513'),
-           repeat(col_binary, 65535),
-           repeat(col_binary, 65536),
-           repeat(col_tinytext,   2),
-           repeat(col_tinytext,   3),
-           repeat(col_tinytext, 257),
-           repeat(col_tinytext, 258),
-           repeat(col_tinyblob,   2),
-           repeat(col_tinyblob,   3),
-           repeat(col_tinyblob, 257),
-           repeat(col_tinyblob, 258),
-           repeat(col_mediumtext, 1),
-           repeat(col_mediumblob, 1),
-           repeat(col_text, 1),
-           repeat(col_text, 2),
-           repeat(col_blob, 1),
-           repeat(col_blob, 2),
-           repeat('CJK', col_count),
-           repeat('a', col_count),
-           repeat(col_varchar, col_count),
-           repeat(col_varbinary, col_count),
-           repeat(col_char, col_count),
-           repeat(col_binary, col_count),
-           repeat(col_tinytext, col_count),
-           repeat(col_tinyblob, col_count),
-           repeat(col_mediumtext, col_count),
-           repeat(col_mediumblob, col_count),
-           repeat(col_text, col_count),
-           repeat(col_blob, col_count)
-    from t1;
-    desc t2;
-
-    MySQL [jiuren]> desc t2;
-    +-----------------------------------+----------------+------+-----+---------+-------+
-    | Field                             | Type           | Null | Key | Default | Extra |
-    +-----------------------------------+----------------+------+-----+---------+-------+
-    | repeat('CJK',   512)               | varchar(512)   | YES  |     | NULL    |       |
-    | repeat('a',    513)               | text           | YES  |     | NULL    |       |
-    | repeat('CJK', 21845)               | text           | YES  |     | NULL    |       |
-    | repeat('a',  21846)               | longtext       | YES  |     | NULL    |       |
-    | repeat(col_varchar, '512')        | varchar(512)   | YES  |     | NULL    |       |
-    | repeat(col_varchar, '513')        | text           | YES  |     | NULL    |       |
-    | repeat(col_varchar, 65535)        | text           | YES  |     | NULL    |       |
-    | repeat(col_varchar, 65536)        | longtext       | YES  |     | NULL    |       |
-    | repeat(col_varbinary, '512')      | varbinary(512) | YES  |     | NULL    |       |
-    | repeat(col_varbinary, '513')      | blob           | YES  |     | NULL    |       |
-    | repeat(col_varbinary, 65535)      | blob           | YES  |     | NULL    |       |
-    | repeat(col_varbinary, 65536)      | longblob       | YES  |     | NULL    |       |
-    | repeat(col_char, '512')           | varchar(512)   | YES  |     | NULL    |       |
-    | repeat(col_char, '513')           | text           | YES  |     | NULL    |       |
-    | repeat(col_char, 65535)           | text           | YES  |     | NULL    |       |
-    | repeat(col_char, 65536)           | longtext       | YES  |     | NULL    |       |
-    | repeat(col_binary, '512')         | varbinary(512) | YES  |     | NULL    |       |
-    | repeat(col_binary, '513')         | blob           | YES  |     | NULL    |       |
-    | repeat(col_binary, 65535)         | blob           | YES  |     | NULL    |       |
-    | repeat(col_binary, 65536)         | longblob       | YES  |     | NULL    |       |
-    | repeat(col_tinytext,   2)         | varchar(510)   | YES  |     | NULL    |       |
-    | repeat(col_tinytext,   3)         | text           | YES  |     | NULL    |       |
-    | repeat(col_tinytext, 257)         | text           | YES  |     | NULL    |       |
-    | repeat(col_tinytext, 258)         | longtext       | YES  |     | NULL    |       |
-    | repeat(col_tinyblob,   2)         | varbinary(510) | YES  |     | NULL    |       |
-    | repeat(col_tinyblob,   3)         | blob           | YES  |     | NULL    |       |
-    | repeat(col_tinyblob, 257)         | blob           | YES  |     | NULL    |       |
-    | repeat(col_tinyblob, 258)         | longblob       | YES  |     | NULL    |       |
-    | repeat(col_mediumtext, 1)         | longtext       | YES  |     | NULL    |       |
-    | repeat(col_mediumblob, 1)         | longblob       | YES  |     | NULL    |       |
-    | repeat(col_text, 1)               | text           | YES  |     | NULL    |       |
-    | repeat(col_text, 2)               | longtext       | YES  |     | NULL    |       |
-    | repeat(col_blob, 1)               | blob           | YES  |     | NULL    |       |
-    | repeat(col_blob, 2)               | longblob       | YES  |     | NULL    |       |
-    | repeat('CJK', col_count)           | longtext       | YES  |     | NULL    |       |
-    | repeat('a', col_count)            | longtext       | YES  |     | NULL    |       |
-    | repeat(col_varchar, col_count)    | longtext       | YES  |     | NULL    |       |
-    | repeat(col_varbinary, col_count)  | longblob       | YES  |     | NULL    |       |
-    | repeat(col_char, col_count)       | longtext       | YES  |     | NULL    |       |
-    | repeat(col_binary, col_count)     | longblob       | YES  |     | NULL    |       |
-    | repeat(col_tinytext, col_count)   | longtext       | YES  |     | NULL    |       |
-    | repeat(col_tinyblob, col_count)   | longblob       | YES  |     | NULL    |       |
-    | repeat(col_mediumtext, col_count) | longtext       | YES  |     | NULL    |       |
-    | repeat(col_mediumblob, col_count) | longblob       | YES  |     | NULL    |       |
-    | repeat(col_text, col_count)       | longtext       | YES  |     | NULL    |       |
-    | repeat(col_blob, col_count)       | longblob       | YES  |     | NULL    |       |
-    +-----------------------------------+----------------+------+-----+---------+-------+
-    46 rows in set (0.00 sec)
-
-   * summarize the rules that mysql decide the result type of some string functions,
-   * which mainly depend on the MAX CHAR LENGTH of result:
-   * 1. less than or equal to 512: varchar, otherwise
-   * 2. less than or equal to 65535: text or blob, otherwise
-   * 3. longtext or longblob (including UNKNOWN length when count param is not const).
-   * do not care about the input data type, or whether the input is column or const.
-   *
-   * ATTENTION! we will ignore these exceptions:
-   * 1. repeat('CJK', 21845) => text, repeat('a',  21846) => longtext. we can not
-   *    understand the magic numbers 21845 and 21846.
-   * 2. repeat(col_mediumtext, 1) => longtext, repeat(col_mediumblob, 1) => longblob.
-   *    text or blob is enough, see:
-   *    repeat(col_text, 1) => text, repeat(col_blob, 1) => blob.
-   */
-  ObObjType res_type = ObMaxType;
-  if (char_length <= MAX_CHAR_LENGTH_FOR_VARCAHR_RESULT) {
-    res_type = ObVarcharType;
-  } else if (char_length <= MAX_CHAR_LENGTH_FOR_TEXT_RESULT) {
-    res_type = ObTextType;
-  } else {
-    res_type = ObLongTextType;
+  switch (binding::classify_string_width(char_length)) {
+    case binding::StringWidthClass::Varchar: return ObVarcharType;
+    case binding::StringWidthClass::Text: return ObTextType;
+    case binding::StringWidthClass::LongText: return ObLongTextType;
   }
-  return res_type;
+  return ObMaxType;
 }
 
 // for static_typing_engine

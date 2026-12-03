@@ -717,6 +717,12 @@ mod ffi {
         diagnostic: Diagnostic,
     }
 
+    enum StringWidthClass {
+        Varchar,
+        Text,
+        LongText,
+    }
+
     enum QueryLockMode {
         Absent,
         Wait,
@@ -1353,6 +1359,7 @@ mod ffi {
         unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
+        fn classify_string_width(width: i64) -> StringWidthClass;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
         unsafe fn bind_hybrid_search_argument<'sql>(syntax: &'sql Node) -> HybridSearchArgumentBinding<'sql>;
         type JsonTableDefinition;
@@ -2416,6 +2423,16 @@ fn encode_query_lock(lock: Option<crate::QueryLock>) -> ffi::QueryLockBinding {
 
 fn bind_query_lock(query: &sql_parser::Node) -> ffi::QueryLockBinding {
     encode_query_lock(query.as_query().and_then(crate::lock::bind_query_lock))
+}
+
+fn classify_string_width(width: i64) -> ffi::StringWidthClass {
+    use crate::scalar::StringWidthClass;
+
+    match StringWidthClass::classify(width) {
+        StringWidthClass::Varchar => ffi::StringWidthClass::Varchar,
+        StringWidthClass::Text => ffi::StringWidthClass::Text,
+        StringWidthClass::LongText => ffi::StringWidthClass::LongText,
+    }
 }
 
 fn bind_query_options(syntax: &[sql_parser::Node], allow_found_rows: bool) -> ffi::SelectOptionsResult {
