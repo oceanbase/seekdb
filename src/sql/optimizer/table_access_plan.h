@@ -1106,7 +1106,6 @@ private:
   public:
     ~OwnedArena() override;
     void *alloc(int64_t size) override;
-    void *alloc(int64_t size) override;
     void free(void *) override {}
     void reset() override;
 
