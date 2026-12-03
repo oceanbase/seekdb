@@ -1362,6 +1362,46 @@ fn stored_function_condition_evaluates_only_the_reached_branch() {
 }
 
 #[test]
+fn simple_case_preserves_the_stored_function_type_and_skips_later_operands() {
+    use crate::compiler::compile_routine;
+    use sql_decimal::{Decimal, DecimalType};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"CASE chosen_value() WHEN 7.250 THEN RETURN 1;
+        WHEN skipped_value() THEN RETURN 2; ELSE RETURN 3; END CASE";
+    let result_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let operand_type = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|_, _, operand| {
+            assert_eq!(operand, SqlOperandContext::CaseFunction);
+            Some(SqlArgumentType::Scalar(operand_type))
+        },
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &[], Some(result_type), options).unwrap().unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
+    let selector = run_to_query(&mut runtime, frame);
+    let command = &compiled.sql_commands[selector.command as usize];
+    assert_eq!(command.sql, b"chosen_value()");
+    let amount = Value::Decimal(Arc::new(Decimal::from_sql_text(b"7.250").unwrap()));
+    assert_eq!(runtime.resume(selector.id, SqlReply::Values(vec![amount.clone()]),
+        WarningWindow::default()), Ok(None));
+    let comparison = run_to_query(&mut runtime, frame);
+    assert_eq!(compiled.sql_commands[comparison.command as usize].inputs[0], operand_type);
+    assert_eq!(comparison.bindings, [amount.clone(), amount]);
+    assert_eq!(runtime.resume(comparison.id, SqlReply::Values(vec![Value::Signed(1)]),
+        WarningWindow::default()), Ok(None));
+    let Ok(Event::Complete(Ok(completion))) = runtime.step(frame, 100) else {
+        panic!("expected CASE to return without evaluating another operand");
+    };
+    assert_eq!(completion.returned, Return::Value(Value::Signed(1)));
+}
+
+#[test]
 fn repeat_iterate_reenters_the_sql_predicate_with_the_current_local() {
     use crate::compiler::compile_routine;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

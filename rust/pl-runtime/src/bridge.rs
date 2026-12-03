@@ -175,6 +175,7 @@ mod ffi {
         Query,
         CallExpression,
         StoredFunction,
+        CaseFunction,
     }
 
     enum SettingScope {
@@ -1486,6 +1487,7 @@ fn compile_body(
             SqlOperandContext::Query => ffi::SqlOperandContext::Query,
             SqlOperandContext::CallExpression => ffi::SqlOperandContext::CallExpression,
             SqlOperandContext::StoredFunction => ffi::SqlOperandContext::StoredFunction,
+            SqlOperandContext::CaseFunction => ffi::SqlOperandContext::CaseFunction,
         };
         let ty = ffi::sql_argument_type(context, sql, &inputs, operand);
         if ty.host_only {

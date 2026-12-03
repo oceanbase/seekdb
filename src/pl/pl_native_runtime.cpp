@@ -2179,7 +2179,8 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   // The selected compiler reports diagnostics when it binds the expression.
   ObWarningBufferIgnoreScope discard_type_diagnostics;
   const bool stored_function = operand == SqlOperandContext::StoredFunction;
-  const auto functions = stored_function ? StoredFunctions::Required : StoredFunctions::Allowed;
+  const bool case_function = operand == SqlOperandContext::CaseFunction;
+  const auto functions = stored_function || case_function ? StoredFunctions::Required : StoredFunctions::Allowed;
   if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
                          expression, nullptr, false, functions) != OB_SUCCESS) {
     return {absent, false};
@@ -2188,8 +2189,19 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
     // The body uses the SQL host's conversion for the expression's destination.
     return {absent, true};
   }
+  if (ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS) {
+    return {absent, false};
+  }
+  if (case_function) {
+    const auto &meta = type.get_meta_type();
+    // CASE compares the evaluated value with SQL type information. Fixed
+    // strings would acquire local-variable padding at the scalar boundary.
+    if (meta.is_char() || (meta.is_varchar_or_char() && meta.get_collation_level() != CS_LEVEL_IMPLICIT)) {
+      return {absent, false};
+    }
+    return {to_routine_type(type), false};
+  }
   if (ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
-      || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS
       || type.get_meta_type().is_decimal_int()) {
     return {absent, false};
   }

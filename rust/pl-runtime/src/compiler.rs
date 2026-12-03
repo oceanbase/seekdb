@@ -61,6 +61,7 @@ pub enum SqlOperandContext {
     Query,
     CallExpression,
     StoredFunction,
+    CaseFunction,
 }
 
 pub enum SqlArgumentType {
@@ -1057,7 +1058,7 @@ impl<'a> RoutineValue<'a> {
             let expression = PlSqlExpression::local_scalar(node)?;
             Some(Self::Sql { expression, ty: Some(SqlType::Temporal(TemporalType::Date)) })
         } else {
-            Self::decode(node)
+            Self::decode_with_function(node)
         }
     }
 }
@@ -1636,6 +1637,12 @@ struct BoundSqlExpression {
     sql: Vec<u8>,
     values: Box<[NodeId]>,
     locals: Vec<Binding>,
+}
+
+struct BoundSqlValue {
+    command: crate::SqlId,
+    bindings: Box<[NodeId]>,
+    output: Option<SqlType>,
 }
 
 #[derive(Default)]
@@ -3177,12 +3184,18 @@ impl<'a> Binder<'a> {
     fn eval_sql_value(
         &mut self, expression: &PlSqlExpression<'a>, ty: SqlType, mode: QueryMode, warnings: &mut Vec<Address>,
     ) -> Result<NodeId, CompileError> {
-        let (command, bindings) = self.bind_sql_value(expression, Some(ty), mode)?;
+        let BoundSqlValue { command, bindings, .. } = self.bind_sql_value(expression, Some(ty), mode)?;
+        Ok(self.emit_sql_value(command, bindings, warnings))
+    }
+
+    fn emit_sql_value(
+        &mut self, command: crate::SqlId, bindings: Box<[NodeId]>, warnings: &mut Vec<Address>,
+    ) -> NodeId {
         let slot = self.slots;
         self.slots += 1;
         warnings.push(self.instructions.len());
         self.assign_query(command, bindings, slot);
-        Ok(self.emit_expression(Expr::Input(slot)))
+        self.emit_expression(Expr::Input(slot))
     }
 
     fn finish_sql_warnings(&mut self, start: Address, requests: &[Address]) {
@@ -3697,14 +3710,17 @@ impl<'a> Binder<'a> {
                 Ok((value, ty))
             }
             RoutineValue::Sql { expression, ty } => {
-                let ty = match ty {
-                    Some(ty) => *ty,
+                let output = match ty {
+                    Some(ty) => Some(*ty),
+                    None if expression.requires_function() => None,
                     None => {
                         let text = self.connection_text(CollationCoercibility::Implicit)?;
-                        SqlType::Varchar(CharacterType { max_chars: 0, text })
+                        Some(SqlType::Varchar(CharacterType { max_chars: 0, text }))
                     }
                 };
-                Ok((self.eval_sql_value(expression, ty, mode, warnings)?, ty))
+                let BoundSqlValue { command, bindings, output } = self.bind_sql_value(expression, output, mode)?;
+                let ty = output.ok_or(CompileError::InvalidProgram)?;
+                Ok((self.emit_sql_value(command, bindings, warnings), ty))
             }
         }
     }
@@ -3912,7 +3928,8 @@ impl<'a> Binder<'a> {
                                 self.instructions.push(Instruction::Evaluate(expression));
                             }
                             RoutineValue::Sql { expression: query, .. } => {
-                                let (command, bindings) = self.bind_sql_value(&query, None, QueryMode::Declared)?;
+                                let BoundSqlValue { command, bindings, .. } =
+                                    self.bind_sql_value(&query, None, QueryMode::Declared)?;
                                 if compound {
                                     warnings.push(self.instructions.len());
                                 }
@@ -4159,17 +4176,27 @@ impl<'a> Binder<'a> {
 
     fn bind_sql_value(
         &mut self, expression: &PlSqlExpression<'a>, output: Option<SqlType>, mode: QueryMode,
-    ) -> Result<(crate::SqlId, Box<[NodeId]>), CompileError> {
+    ) -> Result<BoundSqlValue, CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let offset = expression.expression().span().start;
         let inputs = locals.into_iter().map(|binding| binding.ty).collect::<Vec<_>>();
         let requires_function = expression.requires_function();
-        if requires_function {
+        let output = if requires_function {
             // Probing selects the compiler without changing CREATE or first-use diagnostics.
-            (self.options.sql_argument_type)(&sql, &inputs, SqlOperandContext::StoredFunction)
+            let case_operand = matches!(mode, QueryMode::CaseSelector | QueryMode::CaseOperand);
+            let context = if case_operand { SqlOperandContext::CaseFunction } else { SqlOperandContext::StoredFunction };
+            let resolved = (self.options.sql_argument_type)(&sql, &inputs, context)
                 .ok_or(CompileError::Unsupported)?;
             self.mark_bound_package_functions(expression);
-        }
+            if case_operand {
+                let SqlArgumentType::Scalar(ty) = resolved else { return Err(CompileError::Unsupported) };
+                Some(ty)
+            } else {
+                output
+            }
+        } else {
+            output
+        };
         let command = self.add_sql(BoundSql {
             kind: CommandKind::SqlValue {
                 offset, mode, is_query: expression.is_query(), requires_function,
@@ -4180,7 +4207,7 @@ impl<'a> Binder<'a> {
             inputs,
             outputs: output.into_iter().collect(),
         })?;
-        Ok((command, values))
+        Ok(BoundSqlValue { command, bindings: values, output })
     }
 
     fn mark_bound_package_functions(&mut self, expression: &PlSqlExpression<'a>) {
@@ -4201,7 +4228,8 @@ impl<'a> Binder<'a> {
         let (input, syntax) = match value {
             RoutineValue::Scalar { input, syntax } => (input, *syntax),
             RoutineValue::Sql { expression: query, .. } => {
-                let (command, bindings) = self.bind_sql_value(query, Some(target), QueryMode::Declared)?;
+                let BoundSqlValue { command, bindings, .. } =
+                    self.bind_sql_value(query, Some(target), QueryMode::Declared)?;
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
