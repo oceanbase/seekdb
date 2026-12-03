@@ -23,7 +23,6 @@ use crate::{
     BindError, BindingCatalog, BoundQuery, BoundSet, Column, Expression, OutputColumn,
     QueryContext, QueryUse, SetInput, bind_query_block,
     namespace::{QueryScope, defer_host_group_checks},
-    ordinary_identifier,
     set::finish_set,
     sources::query_output_column,
     table_name_matches,
@@ -117,7 +116,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     let mut definitions: Vec<BoundCommonTable<'sql>> = Vec::with_capacity(tables.len());
     for table in tables {
         let name = table.name.as_text();
-        if !ordinary_identifier(name) {
+        if !crate::supported_identifier(name) {
             return Ok(None);
         }
         if definitions
@@ -165,7 +164,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             return Ok(None);
         };
         defer_host_group_checks(&query, frame.deferred_child_checks);
-        let Some(columns) = table_columns(&query, &column_aliases)? else {
+        let Some(columns) = table_columns(&query, &column_aliases, context)? else {
             return Ok(None);
         };
         definitions.push(BoundCommonTable {
@@ -181,10 +180,11 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
 fn table_columns<E>(
     query: &BoundQuery<'_>,
     aliases: &[&[u8]],
+    context: QueryContext<'_>,
 ) -> Result<Option<Vec<Column>>, BindError<E>> {
-    let mut names = HashSet::with_capacity(query.projection.len());
+    let mut names = HashSet::with_capacity(aliases.len());
     for alias in aliases {
-        if !ordinary_identifier(alias) || alias.len() > 128 {
+        if !crate::supported_identifier(alias) || alias.len() > 128 {
             return Ok(None);
         }
         if !names.insert(alias.to_vec()) {
@@ -198,13 +198,16 @@ fn table_columns<E>(
         .grouping
         .as_ref()
         .is_some_and(|grouping| grouping.rollup);
+    let output_names = query.projection.iter().enumerate().map(|(index, output)| {
+        aliases.get(index).copied().unwrap_or(&output.display_name)
+    });
+    let mut implicit_names = crate::sources::OutputNames::new(output_names.clone(), context);
     let mut columns = Vec::with_capacity(query.projection.len());
-    for (index, output) in query.projection.iter().enumerate() {
-        let name = aliases.get(index).copied().unwrap_or(&output.display_name);
-        if !name.is_ascii() {
+    for (index, (output, name)) in query.projection.iter().zip(output_names).enumerate() {
+        if std::str::from_utf8(name).is_err() {
             return Ok(None);
         }
-        if aliases.is_empty() && !names.insert(name.to_ascii_lowercase()) {
+        if aliases.is_empty() && !implicit_names.insert(name) {
             return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
         }
         columns.push(query_output_column(output, index, name, rollup));
@@ -302,12 +305,12 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     defer_host_group_checks(&anchor, frame.deferred_child_checks);
-    let Some(mut working_columns) = table_columns(&anchor, aliases)? else {
+    let Some(mut working_columns) = table_columns(&anchor, aliases, context)? else {
         return Ok(None);
     };
-    let mut names = HashSet::with_capacity(aliases.len());
+    let mut names = crate::sources::OutputNames::new(aliases.iter().copied(), context);
     for alias in aliases {
-        if !names.insert(alias.to_ascii_lowercase()) {
+        if !names.insert(alias) {
             return Err(BindError::DuplicateDerivedColumn(alias.to_vec()));
         }
     }

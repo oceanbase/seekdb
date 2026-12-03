@@ -727,7 +727,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     catalog: &C,
 ) -> Result<Option<RelationId>, BindError<C::Error>> {
     let alias = table.alias.map(Node::as_text);
-    if alias.is_some_and(|name| !ordinary_identifier(name)) {
+    if alias.is_some_and(|name| !crate::supported_identifier(name)) {
         return Ok(None);
     }
     let Some(query) = bind_query_block(
@@ -792,14 +792,16 @@ fn append_derived_table<'sql, E>(
         return Err(BindError::DerivedColumnCount);
     }
     let rollup = query.grouping.as_ref().is_some_and(|grouping| grouping.rollup);
-    let mut names = HashSet::with_capacity(query.projection.len());
+    let output_names = query.projection.iter().enumerate().map(|(index, output)| {
+        aliases.get(index).copied().unwrap_or(&output.display_name)
+    });
+    let mut names = OutputNames::new(output_names.clone(), context);
     let mut columns = Vec::with_capacity(query.projection.len());
-    for (index, output) in query.projection.iter().enumerate() {
-        let name = aliases.get(index).copied().unwrap_or(&output.display_name);
-        if !name.is_ascii() {
+    for (index, (output, name)) in query.projection.iter().zip(output_names).enumerate() {
+        if std::str::from_utf8(name).is_err() {
             return Ok(None);
         }
-        if !names.insert(name.to_ascii_lowercase()) {
+        if !names.insert(name) {
             return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
         }
         columns.push(query_output_column(output, index, name, rollup));
@@ -1067,6 +1069,34 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
         has_triggers: false,
         null_extended: false,
     }))
+}
+
+pub(crate) enum OutputNames<'a> {
+    Ascii(HashSet<Vec<u8>>),
+    Unicode { names: Vec<&'a [u8]>, equal: fn(&[u8], &[u8]) -> bool },
+}
+
+impl<'a> OutputNames<'a> {
+    pub(crate) fn new(mut names: impl Iterator<Item = &'a [u8]>, context: QueryContext<'_>) -> Self {
+        if names.any(|name| !name.is_ascii()) {
+            Self::Unicode { names: Vec::new(), equal: context.identifier_names_equal }
+        } else {
+            Self::Ascii(HashSet::new())
+        }
+    }
+
+    pub(crate) fn insert(&mut self, name: &'a [u8]) -> bool {
+        match self {
+            Self::Ascii(names) => names.insert(name.to_ascii_lowercase()),
+            Self::Unicode { names, equal } => {
+                if names.iter().any(|previous| equal(previous, name)) {
+                    return false;
+                }
+                names.push(name);
+                true
+            }
+        }
+    }
 }
 
 pub(crate) fn query_output_column(
