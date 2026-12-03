@@ -20,7 +20,7 @@ use std::{
 
 use sql_parser::{
     query::{DerivedTable, GeneratorTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
-    JoinKind, Node,
+    JoinKind, LiteralKind, Node, UnaryOperand,
 };
 
 use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, QueryScope, RowColumn};
@@ -29,7 +29,7 @@ use crate::types::ScalarType;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
     table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
-    Expression, OutputColumn, ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable,
+    Expression, OperandInput, OutputColumn, ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable,
     ValueRef,
 };
 
@@ -585,17 +585,12 @@ impl<'sql> SourceInput<'sql> {
                     if rows.is_some() {
                         return Ok(None);
                     }
-                    let Some(input @ (crate::OperandInput::Constant(Expression::SignedInteger { .. }) |
-                                      crate::OperandInput::Parameter(_))) = crate::OperandInput::read(table.argument, context) else {
+                    let Some(input) = generator_argument(table.argument, context) else {
                         return Ok(None);
                     };
                     let Some(argument) = input.bind(&Namespace::from_tables(&[]), context, ColumnScope::From, catalog)? else {
                         return Ok(None);
                     };
-                    if !argument.scalar_type().is_some_and(|ty| matches!(ty.scalar,
-                        ScalarType::Integer(sql_types::IntegerType::Signed(_)))) {
-                        return Ok(None);
-                    }
                     let (alias, generated_id) = if let Some(alias) = table.alias {
                         let alias = alias.as_text();
                         if !ordinary_identifier(alias) {
@@ -797,6 +792,31 @@ pub(crate) fn check_table_alias<E>(
         return Err(BindError::DuplicateTable(name.to_vec()));
     }
     Ok(())
+}
+
+fn generator_argument<'sql>(
+    syntax: &'sql Node,
+    context: QueryContext<'_>,
+) -> Option<OperandInput<'sql>> {
+    if let Some(literal) = syntax.literal() {
+        // A runtime parameter may have any type. The GENERATOR operator owns its integer cast.
+        return match literal.kind {
+            LiteralKind::Integer | LiteralKind::Decimal | LiteralKind::Placeholder => {
+                OperandInput::read(syntax, context)
+            }
+            _ => None,
+        };
+    }
+    let signs = syntax.numeric_signs()?;
+    match signs.operand {
+        UnaryOperand::Resolve(operand) if operand.literal().is_some_and(|literal| {
+            matches!(literal.kind, LiteralKind::Integer | LiteralKind::Decimal)
+        }) => OperandInput::read_array_operand(syntax, context, 0),
+        UnaryOperand::MinimumInteger(_) if signs.negations == 0 => {
+            OperandInput::read_array_operand(syntax, context, 0)
+        }
+        _ => None,
+    }
 }
 
 fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(

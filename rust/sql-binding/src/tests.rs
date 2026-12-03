@@ -944,6 +944,25 @@ fn generator_table_exposes_column_value_through_star_only() {
 }
 
 #[test]
+fn generator_binds_numeric_literals_and_parameters_at_prepare() {
+    let bind_argument = |sql: &[u8]| {
+        let parsed = parse_query(sql);
+        let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+            .unwrap().unwrap();
+        let BoundRelation::Generator { argument, .. } = &query.relations[0] else {
+            panic!("expected a bound generator source");
+        };
+        argument.clone()
+    };
+    let decimal = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(2.50)) g");
+    assert!(matches!(decimal, Expression::Literal(literal) if literal.bytes.as_ref() == b"2.50"));
+    let integer = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(-1)) g");
+    assert!(matches!(integer, Expression::SignedInteger { value: -1, .. }));
+    let parameter = bind_argument(b"SELECT g.* FROM TABLE(GENERATOR(?)) g");
+    assert!(matches!(parameter, Expression::Parameter(BoundParameter::Prepare { index: 0 })));
+}
+
+#[test]
 fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
     let sql = b"SELECT j.pos,j.x+1 FROM JSON_TABLE('[1]','$[*]' COLUMNS(        pos FOR ORDINALITY,NESTED PATH '$' COLUMNS(x INT PATH '$'))) j";
     let parsed = parse_query(sql);
