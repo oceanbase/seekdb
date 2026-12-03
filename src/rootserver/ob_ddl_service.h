@@ -1714,11 +1714,6 @@ private:
                                                 const obcall::ObAlterTableArg &alter_table_arg);
   int check_alter_rename_subpartitions_(const share::schema::ObTableSchema &orig_table_schema,
                                                 const obcall::ObAlterTableArg &alter_table_arg);
-  int check_alter_drop_partitions(const share::schema::ObTableSchema &orig_table_schema,
-                                  const obcall::ObAlterTableArg &alter_table_arg,
-                                  const bool is_truncate);
- int check_alter_drop_subpartitions(const share::schema::ObTableSchema &orig_table_schema,
-      const obcall::ObAlterTableArg &alter_table_arg);
   int check_alter_add_partitions(const share::schema::ObTableSchema &orig_table_schema,
                                  obcall::ObAlterTableArg &alter_table_arg);
   int check_alter_add_subpartitions(const share::schema::ObTableSchema &orig_table_schema,
@@ -1822,7 +1817,6 @@ private:
       const share::schema::ObPartitionSchema &partition_schema,
       const int64_t part_id,
       const share::schema::ObPartition *&part);
-  int check_table_pk(const share::schema::ObTableSchema &orig_table_schema);
 
   int get_obj_privs_ora(const uint64_t obj_id,
                         const uint64_t obj_type,

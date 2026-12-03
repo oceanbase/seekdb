@@ -336,6 +336,12 @@ PrimaryForeignKeyFact read_execution_primary_foreign_key(const PrimaryKeyExecuti
 PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecutionCatalog &catalog,
     size_t foreign_key, size_t column) noexcept;
 struct PrimaryRoutingColumns;
+struct PartitionRemovalCatalog;
+struct CatalogRemovalForeignKey;
+struct CatalogRemovalName;
+CatalogRemovalForeignKey read_removal_foreign_key(const PartitionRemovalCatalog &catalog, size_t index) noexcept;
+CatalogRemovalName read_removal_partition_name(const PartitionRemovalCatalog &catalog,
+                                              bool requested, int64_t index) noexcept;
 struct PrimaryRoutingColumn;
 PrimaryRoutingColumn read_primary_routing_column(const PrimaryRoutingColumns &columns, size_t index) noexcept;
 struct BoundPartitionChange;

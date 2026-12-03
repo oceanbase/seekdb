@@ -24,6 +24,8 @@
 #include "rootserver/ob_dependency_ddl_helper.h"
 #include "share/ob_sys_time_zone_util.h"
 
+#include <optional>
+
 #include "ob_ddl_service.h"
 #include "rootserver/ob_runtime_ddl_service.h"
 #include "query/session/ob_inner_sql_connection_access.h"
@@ -134,6 +136,30 @@ PrimaryKeyCatalogBool read_execution_primary_child_rowkey(const PrimaryKeyExecut
   const auto *child_column = catalog.original.get_column_schema(key.child_column_ids_.at(column));
   return child_column == nullptr ? PrimaryKeyCatalogBool{OB_ERR_UNEXPECTED, false}
                                  : PrimaryKeyCatalogBool{OB_SUCCESS, child_column->is_rowkey_column()};
+}
+
+struct PartitionRemovalCatalog
+{
+  const schema::ObTableSchema &original;
+  const schema::AlterTableSchema &requested;
+};
+
+CatalogRemovalForeignKey read_removal_foreign_key(const PartitionRemovalCatalog &catalog, size_t index) noexcept
+{
+  const auto &key = catalog.original.get_foreign_key_infos().at(index);
+  const auto id = catalog.original.get_table_id();
+  return {key.parent_table_id_ == id, key.child_table_id_ == id};
+}
+
+CatalogRemovalName read_removal_partition_name(const PartitionRemovalCatalog &catalog,
+                                              bool requested, int64_t index) noexcept
+{
+  const auto &schema = requested ? static_cast<const schema::ObPartitionSchema &>(catalog.requested)
+                                 : static_cast<const schema::ObPartitionSchema &>(catalog.original);
+  const auto *parts = schema.get_part_array();
+  const auto *part = parts == nullptr ? nullptr : parts[index];
+  return part == nullptr ? CatalogRemovalName{OB_ERR_UNEXPECTED, {}}
+                         : CatalogRemovalName{OB_SUCCESS, sql_bytes(part->get_part_name())};
 }
 
 struct PrimaryRoutingColumns
@@ -11470,6 +11496,58 @@ int ObDDLService::check_index_valid_for_alter_partition(
   return ret;
 }
 
+static std::optional<sql::command::CatalogRemovalOperation> partition_removal_operation(
+    ObAlterTableArg::AlterPartitionType operation)
+{
+  using Operation = sql::command::CatalogRemovalOperation;
+  switch (operation) {
+    case ObAlterTableArg::DROP_PARTITION: return Operation::Drop;
+    case ObAlterTableArg::TRUNCATE_PARTITION: return Operation::Truncate;
+    case ObAlterTableArg::DROP_SUB_PARTITION: return Operation::DropSubpartition;
+    case ObAlterTableArg::TRUNCATE_SUB_PARTITION: return Operation::TruncateSubpartition;
+    default: return std::nullopt;
+  }
+}
+
+static int check_partition_removal(const ObTableSchema &original, const AlterTableSchema &requested,
+                                  sql::command::CatalogRemovalOperation operation)
+{
+  using Status = sql::command::CatalogRemovalStatus;
+  const auto &parent = original.get_part_option();
+  const auto &child = original.get_sub_part_option();
+  const sql::command::CatalogRemovalFacts facts{
+      original.get_part_level() != PARTITION_LEVEL_ZERO,
+      original.get_part_level() == PARTITION_LEVEL_TWO,
+      parent.is_range_part() || parent.is_list_part(),
+      child.is_range_part() || child.is_list_part(),
+      static_cast<size_t>(original.get_foreign_key_infos().count()),
+      requested.get_part_array() != nullptr,
+      requested.get_part_option().get_part_num(),
+      parent.get_part_num(),
+  };
+  const sql::command::PartitionRemovalCatalog catalog{original, requested};
+  const auto result = sql::command::validate_catalog_partition_removal(operation, facts, catalog);
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  switch (result.status) {
+    case Status::Valid: return OB_SUCCESS;
+    case Status::MissingRequest: return OB_ERR_UNEXPECTED;
+    case Status::NotPartitioned: return OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
+    case Status::RequiresRangeOrList: return OB_ERR_ONLY_ON_RANGE_LIST_PARTITION;
+    case Status::ForeignKey:
+      LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK);
+      return OB_ERR_ATLER_TABLE_ILLEGAL_FK;
+    case Status::LastPartition:
+      LOG_USER_ERROR(OB_ERR_DROP_LAST_PARTITION);
+      return OB_ERR_DROP_LAST_PARTITION;
+    case Status::UnknownPartition:
+      LOG_USER_ERROR(OB_ERR_DROP_PARTITION_NON_EXISTENT);
+      return OB_ERR_DROP_PARTITION_NON_EXISTENT;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
 // Check various conditions of partition management
 int ObDDLService::check_alter_partitions(const ObTableSchema &orig_table_schema,
                                          obcall::ObAlterTableArg &alter_table_arg)
@@ -11477,31 +11555,15 @@ int ObDDLService::check_alter_partitions(const ObTableSchema &orig_table_schema,
   int ret = OB_SUCCESS;
   const obcall::ObAlterTableArg::AlterPartitionType alter_part_type = alter_table_arg.alter_part_type_;
   ObSchemaGetterGuard schema_guard;
-  bool is_drop_or_truncate = false;
+  const auto removal = partition_removal_operation(alter_part_type);
   bool has_local_index = false;
   if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
   } else if (OB_FAIL(orig_table_schema.check_has_index_local_storage(schema_guard, has_local_index))) {
   }
 
   if (OB_FAIL(ret)) {
-  } else if (obcall::ObAlterTableArg::TRUNCATE_PARTITION == alter_part_type) {
-    bool is_truncate = true;
-    if (OB_FAIL(check_alter_drop_partitions(orig_table_schema, alter_table_arg, is_truncate))) {
-    }
-    is_drop_or_truncate = true;
-  } else if (obcall::ObAlterTableArg::TRUNCATE_SUB_PARTITION == alter_part_type) {
-    if (OB_FAIL(check_alter_drop_subpartitions(orig_table_schema, alter_table_arg))) {
-    }
-    is_drop_or_truncate = true;
-  } else if (obcall::ObAlterTableArg::DROP_PARTITION == alter_part_type) {
-    bool is_truncate = false;
-    if (OB_FAIL(check_alter_drop_partitions(orig_table_schema, alter_table_arg, is_truncate))) {
-    }
-    is_drop_or_truncate = true;
-  } else if (obcall::ObAlterTableArg::DROP_SUB_PARTITION == alter_part_type) {
-    if (OB_FAIL(check_alter_drop_subpartitions(orig_table_schema, alter_table_arg))) {
-    }
-    is_drop_or_truncate = true;
+  } else if (removal.has_value()) {
+    ret = check_partition_removal(orig_table_schema, alter_table_arg.alter_table_schema_, *removal);
   } else if (obcall::ObAlterTableArg::RENAME_PARTITION == alter_part_type) {
     if (OB_FAIL(check_alter_rename_partitions_(orig_table_schema, alter_table_arg))) {
     }
@@ -11520,37 +11582,7 @@ int ObDDLService::check_alter_partitions(const ObTableSchema &orig_table_schema,
   if (OB_SUCC(ret)) {
     if (OB_FAIL(check_index_valid_for_alter_partition(orig_table_schema,
                                                       schema_guard,
-                                                      is_drop_or_truncate && alter_table_arg.index_arg_list_.size() != 0))) {
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::check_table_pk(const share::schema::ObTableSchema &orig_table_schema)
-{
-  int ret = OB_SUCCESS;
-    // Check whether table is the parent table of the foreign key constraint
-    // check whether it is partition table
-  if (orig_table_schema.is_parent_table()) {
-    // check whether it is self-referential
-    if (orig_table_schema.is_child_table()) {
-      const ObIArray<ObForeignKeyInfo> &foreign_key_infos = orig_table_schema.get_foreign_key_infos();
-      FOREACH_CNT_X(foreign_key_info, foreign_key_infos, OB_SUCC(ret)) {
-        if (orig_table_schema.get_table_id() != foreign_key_info->child_table_id_) {
-          // If it is not self-referential, there are constraints
-          ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
-          LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK);
-        }
-      }
-    } else {
-      // If it is not self-referential, there are constraints
-      const ObIArray<ObForeignKeyInfo> &foreign_key_infos = orig_table_schema.get_foreign_key_infos();
-      FOREACH_CNT_X(foreign_key_info, foreign_key_infos, OB_SUCC(ret)) {
-        if (orig_table_schema.get_table_id() == foreign_key_info->parent_table_id_) {
-          ret = OB_ERR_ATLER_TABLE_ILLEGAL_FK;
-          LOG_USER_ERROR(OB_ERR_ATLER_TABLE_ILLEGAL_FK);
-        }
-      }
+                                                      removal.has_value() && alter_table_arg.index_arg_list_.size() != 0))) {
     }
   }
   return ret;
@@ -11654,74 +11686,6 @@ int ObDDLService::check_alter_rename_subpartitions_(const share::schema::ObTable
       } else if (OB_FAIL(orig_table_schema.get_subpartition_by_name(origin_partition_name, part, subpart))) {
       }
     }
-  }
-  return ret;
-}
-
-// drop or truncate partition
-//1. is partition table
-//2. Cannot drop all partitions, but truncate does not have this restriction
-//3. Ensure that all operating partitions exist1
-//4. The partition type can only be list or range
-int ObDDLService::check_alter_drop_partitions(const share::schema::ObTableSchema &orig_table_schema,
-                                              const obcall::ObAlterTableArg &alter_table_arg,
-                                              const bool is_truncate)
-{
-  int ret = OB_SUCCESS;
-  const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  const int64_t part_num = alter_table_schema.get_part_option().get_part_num();
-  ObPartition **part_array = alter_table_schema.get_part_array();
-  const ObPartitionLevel part_level = orig_table_schema.get_part_level();
-  const ObPartitionOption &part_option = orig_table_schema.get_part_option();
-  if (OB_ISNULL(part_array)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (PARTITION_LEVEL_ZERO == part_level) {
-    ret = OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
-  } else if (!part_option.is_range_part() && !part_option.is_list_part()) {
-    ret = OB_ERR_ONLY_ON_RANGE_LIST_PARTITION;
-  } else if (OB_FAIL(check_table_pk(orig_table_schema))) {
-  } else if (is_truncate) {
-  } else if (alter_table_schema.get_part_option().get_part_num() >=
-              orig_table_schema.get_part_option().get_part_num()) {
-    ret = OB_ERR_DROP_LAST_PARTITION;
-    LOG_USER_ERROR(OB_ERR_DROP_LAST_PARTITION);
-  }
-  if (OB_SUCC(ret)) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < part_num; ++i) {
-      ObCheckPartitionMode check_partition_mode = CHECK_PARTITION_MODE_NORMAL;
-      ObPartIterator iter(orig_table_schema, check_partition_mode);
-      const ObPartition *part = NULL;
-      while (OB_SUCC(ret) && OB_SUCC(iter.next(part))) {
-        if (OB_ISNULL(part)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (ObCharset::case_insensitive_equal(part->get_part_name(),
-                                                     part_array[i]->get_part_name())) {
-          break;
-        }
-      }
-      if (OB_FAIL(ret)) {
-        if (OB_ITER_END != ret) {
-        } else {
-          ret = OB_ERR_DROP_PARTITION_NON_EXISTENT;
-          LOG_USER_ERROR(OB_ERR_DROP_PARTITION_NON_EXISTENT);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObDDLService::check_alter_drop_subpartitions(const share::schema::ObTableSchema &orig_table_schema,
-                                                 const obcall::ObAlterTableArg &alter_table_arg)
-{
-  int ret = OB_SUCCESS;
-  const ObPartitionLevel part_level = orig_table_schema.get_part_level();
-  const ObSubPartitionOption &subpart_option = orig_table_schema.get_sub_part_option();
-  if (PARTITION_LEVEL_ZERO == part_level || PARTITION_LEVEL_ONE == part_level) {
-    ret = OB_ERR_PARTITION_MGMT_ON_NONPARTITIONED;
-  } else if (!subpart_option.is_range_part() && !subpart_option.is_list_part()) {
-    ret = OB_ERR_ONLY_ON_RANGE_LIST_PARTITION;
-  } else if (OB_FAIL(check_table_pk(orig_table_schema))) {
   }
   return ret;
 }

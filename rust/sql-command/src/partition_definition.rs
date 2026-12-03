@@ -191,6 +191,91 @@ pub enum PartitionRemoval {
     TruncateSubpartition,
 }
 
+pub(crate) struct RemovalCatalogFacts {
+    pub partitioned: bool,
+    pub composite: bool,
+    pub parent_range_or_list: bool,
+    pub child_range_or_list: bool,
+    pub has_requested_partitions: bool,
+    pub requested_count: i64,
+    pub existing_count: i64,
+}
+
+pub(crate) enum RemovalNameSource {
+    Requested,
+    Existing,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CatalogRemovalError<E> {
+    MissingRequest,
+    NotPartitioned,
+    RequiresRangeOrList,
+    ForeignKey,
+    LastPartition,
+    UnknownPartition,
+    Read(E),
+}
+
+pub(crate) fn validate_catalog_removal<'a, E>(
+    operation: PartitionRemoval,
+    facts: RemovalCatalogFacts,
+    foreign_keys: impl Iterator<Item = (bool, bool)>,
+    read_name: impl Fn(RemovalNameSource, i64) -> Result<&'a [u8], E>,
+    equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<(), CatalogRemovalError<E>> {
+    use CatalogRemovalError as Error;
+    use PartitionRemoval::*;
+    let subpartition = matches!(operation, DropSubpartition | TruncateSubpartition);
+    if !subpartition && !facts.has_requested_partitions {
+        return Err(Error::MissingRequest);
+    }
+    let (partitioned, range_or_list) = if subpartition {
+        (facts.composite, facts.child_range_or_list)
+    } else {
+        (facts.partitioned, facts.parent_range_or_list)
+    };
+    if !partitioned {
+        return Err(Error::NotPartitioned);
+    }
+    if !range_or_list {
+        return Err(Error::RequiresRangeOrList);
+    }
+    let mut referenced = false;
+    let mut has_other_child = false;
+    for (parent, child) in foreign_keys {
+        referenced |= parent;
+        has_other_child |= !child;
+        if referenced && has_other_child {
+            return Err(Error::ForeignKey);
+        }
+    }
+    if subpartition {
+        return Ok(());
+    }
+    if matches!(operation, Drop) && facts.requested_count >= facts.existing_count {
+        return Err(Error::LastPartition);
+    }
+    for requested in 0..facts.requested_count {
+        if facts.existing_count <= 0 {
+            return Err(Error::UnknownPartition);
+        }
+        let target = read_name(RemovalNameSource::Requested, requested).map_err(Error::Read)?;
+        let mut found = false;
+        for existing in 0..facts.existing_count {
+            let name = read_name(RemovalNameSource::Existing, existing).map_err(Error::Read)?;
+            if equal(name, target) {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(Error::UnknownPartition);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum RemovalLayout {
     Unpartitioned,
@@ -331,6 +416,42 @@ impl<'a> PartitionDefinition<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_removal_checks_references_and_counts_before_names() {
+        use CatalogRemovalError as Error;
+        use PartitionRemoval::{Drop, DropSubpartition, Truncate};
+        use RemovalNameSource::{Existing, Requested};
+
+        let check = |operation, keys: &[(bool, bool)], requests: &[&[u8]]| {
+            validate_catalog_removal(
+                operation,
+                RemovalCatalogFacts {
+                    partitioned: true,
+                    composite: true,
+                    parent_range_or_list: true,
+                    child_range_or_list: true,
+                    has_requested_partitions: true,
+                    requested_count: requests.len() as i64,
+                    existing_count: 2,
+                },
+                keys.iter().copied(),
+                |source, index| match (source, index) {
+                    (Requested, _) => Ok(requests[index as usize]),
+                    (Existing, 0) => Ok(b"p0".as_slice()),
+                    (Existing, 1) => Ok(b"p1".as_slice()),
+                    _ => Err(()),
+                },
+                <[u8]>::eq_ignore_ascii_case,
+            )
+        };
+        assert_eq!(check(Drop, &[(true, false)], &[b"p0", b"absent"]), Err(Error::ForeignKey));
+        assert_eq!(check(Drop, &[(true, true), (false, false)], &[b"p0"]), Err(Error::ForeignKey));
+        assert_eq!(check(Drop, &[(true, true)], &[b"p0", b"absent"]), Err(Error::LastPartition));
+        assert_eq!(check(Truncate, &[(true, true)], &[b"p0", b"absent"]), Err(Error::UnknownPartition));
+        assert_eq!(check(Truncate, &[], &[b"P0", b"p1"]), Ok(()));
+        assert_eq!(check(DropSubpartition, &[], &[b"child"]), Ok(()));
+    }
 
     #[test]
     fn removal_checks_layout_before_names_and_reports_first_duplicate() {

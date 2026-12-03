@@ -2315,6 +2315,44 @@ mod ffi {
         duplicate: usize,
     }
 
+    enum CatalogRemovalOperation {
+        Drop,
+        Truncate,
+        DropSubpartition,
+        TruncateSubpartition,
+    }
+    struct CatalogRemovalFacts {
+        partitioned: bool,
+        composite: bool,
+        parent_range_or_list: bool,
+        child_range_or_list: bool,
+        foreign_key_count: usize,
+        has_requested_partitions: bool,
+        requested_count: i64,
+        existing_count: i64,
+    }
+    struct CatalogRemovalForeignKey {
+        parent: bool,
+        child: bool,
+    }
+    struct CatalogRemovalName<'a> {
+        code: i32,
+        name: &'a [u8],
+    }
+    enum CatalogRemovalStatus {
+        Valid,
+        MissingRequest,
+        NotPartitioned,
+        RequiresRangeOrList,
+        ForeignKey,
+        LastPartition,
+        UnknownPartition,
+    }
+    struct CatalogRemovalResult {
+        code: i32,
+        status: CatalogRemovalStatus,
+    }
+
     struct BoundPartitionChange<'a> {
         kind: PartitionChangeKind,
         partition: BoundPartition<'a>,
@@ -3602,6 +3640,11 @@ mod ffi {
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
         type PrimaryRoutingColumns;
+        type PartitionRemovalCatalog;
+        fn read_removal_foreign_key(catalog: &PartitionRemovalCatalog, index: usize) -> CatalogRemovalForeignKey;
+        fn read_removal_partition_name(
+            catalog: &PartitionRemovalCatalog, requested: bool, index: i64,
+        ) -> CatalogRemovalName<'_>;
         fn read_primary_routing_column(columns: &PrimaryRoutingColumns, index: usize) -> PrimaryRoutingColumn;
         fn apply_alteration_partition_change(
             ctx: Pin<&mut AlterTableCompileAdapter>,
@@ -4465,6 +4508,9 @@ mod ffi {
             names: &[PartitionNameInput<'_>], subpartition: bool, partitioned: bool,
             composite: bool, parent_hash: bool, child_hash: bool,
         ) -> PartitionRemovalResult;
+        fn validate_catalog_partition_removal(
+            operation: CatalogRemovalOperation, facts: CatalogRemovalFacts, catalog: &PartitionRemovalCatalog,
+        ) -> CatalogRemovalResult;
         fn plan_added_partition_layout(elements: &[BoundPartitionElement<'_>], single_level: bool,
             has_template: bool, template_valid: bool, hash_children: bool) -> AddedPartitionPlan;
         fn write_default_added_subpartition_name(parent: &[u8], buffer: &mut [u8]) -> HashPartitionNameResult;
@@ -10170,6 +10216,53 @@ fn plan_subpartition_elements(
         Plan::RequiresValuesIn => (Action::RequiresValuesIn, 0, 0),
     };
     ffi::SubpartitionElementsPlan { action, count, value_width }
+}
+
+fn validate_catalog_partition_removal(
+    operation: ffi::CatalogRemovalOperation, facts: ffi::CatalogRemovalFacts, catalog: &ffi::PartitionRemovalCatalog,
+) -> ffi::CatalogRemovalResult {
+    use crate::partition_definition::{self, CatalogRemovalError as Error, RemovalCatalogFacts, RemovalNameSource};
+    use ffi::CatalogRemovalOperation as Operation;
+    use ffi::CatalogRemovalStatus as Status;
+    let operation = match operation {
+        Operation::Drop => PartitionRemoval::Drop,
+        Operation::Truncate => PartitionRemoval::Truncate,
+        Operation::DropSubpartition => PartitionRemoval::DropSubpartition,
+        Operation::TruncateSubpartition => PartitionRemoval::TruncateSubpartition,
+        _ => return ffi::CatalogRemovalResult { code: 0, status: Status::MissingRequest },
+    };
+    let result = partition_definition::validate_catalog_removal(
+        operation,
+        RemovalCatalogFacts {
+            partitioned: facts.partitioned,
+            composite: facts.composite,
+            parent_range_or_list: facts.parent_range_or_list,
+            child_range_or_list: facts.child_range_or_list,
+            has_requested_partitions: facts.has_requested_partitions,
+            requested_count: facts.requested_count,
+            existing_count: facts.existing_count,
+        },
+        (0..facts.foreign_key_count).map(|index| {
+            let key = ffi::read_removal_foreign_key(catalog, index);
+            (key.parent, key.child)
+        }),
+        |source, index| {
+            let fact = ffi::read_removal_partition_name(catalog, matches!(source, RemovalNameSource::Requested), index);
+            service_result(fact.code).map(|()| fact.name)
+        },
+        ffi::creation_column_names_equal,
+    );
+    let status = match result {
+        Ok(()) => Status::Valid,
+        Err(Error::Read(code)) => return ffi::CatalogRemovalResult { code, status: Status::Valid },
+        Err(Error::MissingRequest) => Status::MissingRequest,
+        Err(Error::NotPartitioned) => Status::NotPartitioned,
+        Err(Error::RequiresRangeOrList) => Status::RequiresRangeOrList,
+        Err(Error::ForeignKey) => Status::ForeignKey,
+        Err(Error::LastPartition) => Status::LastPartition,
+        Err(Error::UnknownPartition) => Status::UnknownPartition,
+    };
+    ffi::CatalogRemovalResult { code: 0, status }
 }
 
 fn validate_partition_removal(

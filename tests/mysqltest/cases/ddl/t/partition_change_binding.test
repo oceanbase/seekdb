@@ -175,4 +175,57 @@ ALTER TABLE aprs_children TRUNCATE SUBPARTITION c0,other0;
 SELECT a,b FROM aprs_children ORDER BY a,b;
 SHOW CREATE TABLE aprs_children;
 DROP TABLE aprm_plain, aprm_hash, aprm_composite_hash, aprm_range, aprm_range_list, aprs_list, aprs_children;
+CREATE TABLE aprf_parent (id INT PRIMARY KEY) PARTITION BY RANGE(id) (PARTITION low_ids VALUES LESS THAN(10),PARTITION high_ids VALUES LESS THAN(20));
+CREATE TABLE aprf_child (id INT PRIMARY KEY, parent_id INT, CONSTRAINT aprf_ref FOREIGN KEY(parent_id) REFERENCES aprf_parent(id));
+INSERT INTO aprf_parent VALUES(1),(11);
+INSERT INTO aprf_child VALUES(1,11);
+--error 4714
+ALTER TABLE aprf_parent DROP PARTITION absent;
+--error 4714
+ALTER TABLE aprf_parent DROP PARTITION low_ids,absent;
+--error 4714
+ALTER TABLE aprf_parent DROP PARTITION low_ids;
+--error 4714
+ALTER TABLE aprf_parent TRUNCATE PARTITION low_ids;
+SELECT id FROM aprf_parent ORDER BY id;
+DROP TABLE aprf_child;
+--error 1508
+ALTER TABLE aprf_parent DROP PARTITION low_ids,absent;
+--error 1507
+ALTER TABLE aprf_parent DROP PARTITION absent;
+ALTER TABLE aprf_parent TRUNCATE PARTITION low_ids;
+SELECT id FROM aprf_parent ORDER BY id;
+CREATE TABLE aprf_self (id INT PRIMARY KEY, parent_id INT, CONSTRAINT aprf_self_ref FOREIGN KEY(parent_id) REFERENCES aprf_self(id)) PARTITION BY RANGE(id) (PARTITION low_ids VALUES LESS THAN(10),PARTITION high_ids VALUES LESS THAN(20));
+INSERT INTO aprf_self VALUES(1,NULL),(11,NULL);
+ALTER TABLE aprf_self TRUNCATE PARTITION low_ids;
+SELECT id FROM aprf_self ORDER BY id;
+CREATE TABLE aprf_parent_comp (id INT,k INT,PRIMARY KEY(id,k)) PARTITION BY RANGE(id) SUBPARTITION BY LIST(k) (PARTITION first_range VALUES LESS THAN(10) (SUBPARTITION first_key VALUES IN(1),SUBPARTITION other_key VALUES IN(DEFAULT)),PARTITION final_range VALUES LESS THAN(20) (SUBPARTITION final_key VALUES IN(1),SUBPARTITION final_other VALUES IN(DEFAULT)));
+CREATE TABLE aprf_child_comp (id INT PRIMARY KEY, parent_id INT, parent_k INT, CONSTRAINT aprf_comp_ref FOREIGN KEY(parent_id,parent_k) REFERENCES aprf_parent_comp(id,k));
+INSERT INTO aprf_parent_comp VALUES(1,1),(1,2),(11,1),(11,2);
+--error 4714
+ALTER TABLE aprf_parent_comp TRUNCATE SUBPARTITION first_key;
+--error 4714
+ALTER TABLE aprf_parent_comp DROP SUBPARTITION missing;
+SELECT id,k FROM aprf_parent_comp ORDER BY id,k;
+DROP TABLE aprf_child_comp;
+--error 1508
+ALTER TABLE aprf_parent_comp DROP SUBPARTITION first_key,final_key;
+ALTER TABLE aprf_parent_comp TRUNCATE SUBPARTITION first_key,final_key;
+SELECT id,k FROM aprf_parent_comp ORDER BY id,k;
+CREATE TABLE aprf_children (id INT,k INT,PRIMARY KEY(id,k),KEY ik(k)) PARTITION BY RANGE(id) SUBPARTITION BY LIST(k) (PARTITION p0 VALUES LESS THAN(10) (SUBPARTITION c0 VALUES IN(1),SUBPARTITION c2 VALUES IN(2),SUBPARTITION co VALUES IN(DEFAULT)),PARTITION p1 VALUES LESS THAN(20) (SUBPARTITION d0 VALUES IN(1),SUBPARTITION d2 VALUES IN(2),SUBPARTITION do1 VALUES IN(DEFAULT)));
+INSERT INTO aprf_children VALUES(1,1),(1,2),(1,3),(11,1),(11,2),(11,3);
+--error 4251
+ALTER TABLE aprf_children DROP SUBPARTITION c0,d0;
+--error 4225
+ALTER TABLE aprf_children DROP SUBPARTITION c0,missing;
+--error 4225
+ALTER TABLE aprf_children DROP SUBPARTITION missing,c0,co;
+SELECT id,k FROM aprf_children FORCE INDEX(ik) WHERE k=1 ORDER BY id,k;
+ALTER TABLE aprf_children TRUNCATE SUBPARTITION c0,d0;
+SELECT id,k FROM aprf_children ORDER BY id,k;
+INSERT INTO aprf_children VALUES(2,1),(2,2),(12,1);
+ALTER TABLE aprf_children DROP SUBPARTITION c0,c2;
+SELECT id,k FROM aprf_children ORDER BY id,k;
+SHOW CREATE TABLE aprf_children;
+DROP TABLE aprf_parent, aprf_self, aprf_parent_comp, aprf_children;
 DROP DATABASE ddl_partition_binding;
