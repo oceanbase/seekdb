@@ -54,11 +54,18 @@ use sql_scalar::{
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[SqlType], bool) -> Option<SqlArgumentType> + 'a;
+type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[SqlType], SqlOperandContext) -> Option<SqlArgumentType> + 'a;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SqlOperandContext {
+    Query,
+    CallExpression,
+    AssignedFunction,
+}
 
 pub enum SqlArgumentType {
     Scalar(SqlType),
-    /// A SQL value that can go directly from evaluation to CALL conversion.
+    /// A SQL value handled by the host without a Rust operand type.
     HostOnly,
 }
 
@@ -4152,14 +4159,21 @@ impl<'a> Binder<'a> {
     ) -> Result<(crate::SqlId, Box<[NodeId]>), CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let offset = expression.expression().span().start;
+        let inputs = locals.into_iter().map(|binding| binding.ty).collect::<Vec<_>>();
+        let requires_function = expression.requires_function();
+        if requires_function {
+            // Probing selects the compiler without changing CREATE or first-use diagnostics.
+            (self.options.sql_argument_type)(&sql, &inputs, SqlOperandContext::AssignedFunction)
+                .ok_or(CompileError::Unsupported)?;
+        }
         let command = self.add_sql(BoundSql {
             kind: CommandKind::SqlValue {
-                offset, mode, is_query: expression.is_query(), requires_function: expression.requires_function(),
+                offset, mode, is_query: expression.is_query(), requires_function,
             },
             route_position: None,
             route_sql: Vec::new(),
             sql,
-            inputs: locals.into_iter().map(|binding| binding.ty).collect(),
+            inputs,
             outputs: output.into_iter().collect(),
         })?;
         Ok((command, values))
@@ -4364,7 +4378,8 @@ impl<'a> Binder<'a> {
         let inputs = rewritten.bindings.iter().map(|reference| {
             self.sql_input_binding(reference.node).map(|binding| binding.ty)
         }).collect::<Result<Vec<_>, _>>()?;
-        (self.options.sql_argument_type)(&rewritten.sql, &inputs, expression.is_query())
+        let context = if expression.is_query() { SqlOperandContext::Query } else { SqlOperandContext::CallExpression };
+        (self.options.sql_argument_type)(&rewritten.sql, &inputs, context)
             .ok_or(CompileError::Unsupported)
     }
 

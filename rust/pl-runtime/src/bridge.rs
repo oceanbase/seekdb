@@ -44,7 +44,7 @@ mod ffi {
         fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
         fn overload_cast_supported(source: &RoutineType, target: &RoutineType) -> bool;
         fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> RoutineType;
-        fn sql_argument_type(context: &NativeSqlPrepareContext, sql: &[u8], inputs: &[RoutineType], is_query: bool) -> SqlArgumentType;
+        fn sql_argument_type(context: &NativeSqlPrepareContext, sql: &[u8], inputs: &[RoutineType], operand: SqlOperandContext) -> SqlArgumentType;
         fn record_types_compatible(context: &NativeSqlPrepareContext, source: u64, target: u64) -> bool;
         fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
@@ -168,6 +168,13 @@ mod ffi {
     struct SqlArgumentType {
         scalar: RoutineType,
         host_only: bool,
+    }
+
+    #[repr(u8)]
+    enum SqlOperandContext {
+        Query,
+        CallExpression,
+        AssignedFunction,
     }
 
     enum SettingScope {
@@ -1472,9 +1479,15 @@ fn compile_body(
         let ty = ffi::session_argument_type(context, name, encode_variable_argument_scope(scope));
         decode_routine_type(&ty, calendar_dates)
     };
-    let sql_argument_type = |sql: &[u8], inputs: &[SqlType], is_query| {
+    let sql_argument_type = |sql: &[u8], inputs: &[SqlType], operand| {
+        use crate::compiler::SqlOperandContext;
         let inputs: Vec<_> = inputs.iter().map(|&ty| encode_routine_type(ty, calendar_dates)).collect();
-        let ty = ffi::sql_argument_type(context, sql, &inputs, is_query);
+        let operand = match operand {
+            SqlOperandContext::Query => ffi::SqlOperandContext::Query,
+            SqlOperandContext::CallExpression => ffi::SqlOperandContext::CallExpression,
+            SqlOperandContext::AssignedFunction => ffi::SqlOperandContext::AssignedFunction,
+        };
+        let ty = ffi::sql_argument_type(context, sql, &inputs, operand);
         if ty.host_only {
             Some(crate::compiler::SqlArgumentType::HostOnly)
         } else {

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::compiler::{CompileOptions, ParameterDefault, SqlArgumentType};
+use crate::compiler::{CompileOptions, ParameterDefault, SqlArgumentType, SqlOperandContext};
 use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, OverflowPolicy};
 
 const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
@@ -961,8 +961,9 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
     };
     let options = CompileOptions {
         procedure_lookup: &lookup,
-        sql_argument_type: &|sql, inputs, is_query| {
+        sql_argument_type: &|sql, inputs, operand| {
             assert_eq!(inputs, &[integer]);
+            let is_query = operand == SqlOperandContext::Query;
             assert_eq!(sql.starts_with(b"SELECT "), is_query);
             Some(if sql.starts_with(b"REPEAT(@value,") {
                 SqlArgumentType::HostOnly
@@ -1285,8 +1286,14 @@ fn assigned_function_results_use_current_local_values() {
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let parameters = [Parameter { name: b"x", ty, output: false }];
-    let compiled = compile_routine(parsed.root(), source, &parameters, Some(ty), COMPILE_OPTIONS)
-        .unwrap().unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|_, _, operand| {
+            assert_eq!(operand, SqlOperandContext::AssignedFunction);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &parameters, Some(ty), options).unwrap().unwrap();
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Signed(2)]).unwrap();
     for (sql, input, result) in [("read_value(?)", 2, 20), ("read_value(?)+1", 20, 201),

@@ -2143,10 +2143,11 @@ static std::vector<NativeBinding> make_native_bindings(rust::Slice<const runtime
 
 runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContext &context,
                                                     rust::Slice<const std::uint8_t> sql,
-                                                    rust::Slice<const RoutineType> inputs, bool is_query) noexcept
+                                                    rust::Slice<const RoutineType> inputs,
+                                                    SqlOperandContext operand) noexcept
 {
   const RoutineType absent{RoutineTypeKind::Absent, 0, 0, 0, 0, ScalarKind::Null};
-  if (is_query) {
+  if (operand == SqlOperandContext::Query) {
     // A CALL subquery is exposed to PL as text regardless of its projection type.
     ObRawExprResType result;
     if (scalar_query_result_type(context.session_, nullptr, result) != OB_SUCCESS) {
@@ -2158,7 +2159,7 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
     return {to_routine_type(type), false};
   }
 
-  ObArenaAllocator allocator("PLCallExprType");
+  ObArenaAllocator allocator("PLExprType");
   ObPLFunctionAST ast(allocator);
   ast.set_db_name(context.ast_.get_db_name());
   NativeSqlPrepareContext probe{allocator, context.session_, context.schema_guard_, context.runtime_, ast, {},
@@ -2171,9 +2172,17 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   ObDataType type;
   // The selected compiler reports diagnostics when it binds the expression.
   ObWarningBufferIgnoreScope discard_type_diagnostics;
+  const bool assigned = operand == SqlOperandContext::AssignedFunction;
+  const auto functions = assigned ? StoredFunctions::Required : StoredFunctions::Allowed;
   if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
-                         expression, nullptr, false, StoredFunctions::Allowed) != OB_SUCCESS
-      || ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
+                         expression, nullptr, false, functions) != OB_SUCCESS) {
+    return {absent, false};
+  }
+  if (assigned) {
+    // Typed assignment already has a destination type.
+    return {absent, true};
+  }
+  if (ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
       || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS
       || type.get_meta_type().is_decimal_int()) {
     return {absent, false};
