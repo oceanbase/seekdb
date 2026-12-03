@@ -2216,6 +2216,9 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Length: return {T_FUN_SYS_LENGTH, N_LENGTH};
     case Kind::CharLength: return {T_FUN_SYS_CHAR_LENGTH, N_CHAR_LENGTH};
     case Kind::BitLength: return {T_FUN_SYS_BIT_LENGTH, N_BIT_LENGTH};
+    case Kind::Locate: return {T_FUN_SYS_LOCATE, N_LOCATE};
+    case Kind::Instr: return {T_FUN_SYS_INSTR, N_INSTR};
+    case Kind::Position: return {T_FUN_SYS_POSITION, N_POSITION};
     case Kind::Trim: return {T_FUN_SYS_TRIM, N_TRIM};
     case Kind::Ltrim: return {T_FUN_SYS_LTRIM, N_LTRIM};
     case Kind::Rtrim: return {T_FUN_SYS_RTRIM, N_RTRIM};

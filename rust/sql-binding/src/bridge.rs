@@ -292,6 +292,9 @@ mod ffi {
         Length,
         CharLength,
         BitLength,
+        Locate,
+        Instr,
+        Position,
         Trim,
         Ltrim,
         Rtrim,
@@ -3587,6 +3590,7 @@ impl EncodedExpressions {
             value @ (Expression::Numeric { .. } | Expression::Round { .. } | Expression::Power { .. }
                 | Expression::Logarithm { .. }
                 | Expression::Concat { .. } | Expression::CaseConversion { .. } | Expression::StringLength { .. } | Expression::Trim { .. } | Expression::StringEdit { .. }
+                | Expression::StringLocation { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::Numeric { function, name, operands, .. } => {
@@ -3649,6 +3653,15 @@ impl EncodedExpressions {
                             StringLengthKind::Bytes => ffi::OperationKind::Length,
                             StringLengthKind::Characters => ffi::OperationKind::CharLength,
                             StringLengthKind::Bits => ffi::OperationKind::BitLength,
+                        };
+                        (kind, name, operands)
+                    }
+                    Expression::StringLocation { function, name, operands, .. } => {
+                        use sql_parser::expression::StringLocationFunction;
+                        let kind = match function {
+                            StringLocationFunction::Locate => ffi::OperationKind::Locate,
+                            StringLocationFunction::Instr => ffi::OperationKind::Instr,
+                            StringLocationFunction::Position => ffi::OperationKind::Position,
                         };
                         (kind, name, operands)
                     }

@@ -388,6 +388,12 @@ pub enum Expression {
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
+    StringLocation {
+        function: sql_parser::expression::StringLocationFunction,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: Option<ColumnType>,
+    },
     CaseConversion { uppercase: bool, name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Concat { syntax: ConcatSyntax<Box<[u8]>>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },

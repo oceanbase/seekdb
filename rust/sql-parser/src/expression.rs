@@ -68,6 +68,7 @@ pub enum ScalarFunction {
     Concat,
     ConcatWs,
     StringLength(StringLengthKind),
+    StringLocation(StringLocationFunction),
     Trim(TrimFunction),
     StringEdit(StringEditFunction),
     Lower,
@@ -82,6 +83,13 @@ pub enum StringLengthKind {
     Bytes,
     Characters,
     Bits,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StringLocationFunction {
+    Locate,
+    Instr,
+    Position,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -569,6 +577,9 @@ impl Node {
             ("char_length", 1, 1, StringLength(StringLengthKind::Characters)),
             ("character_length", 1, 1, StringLength(StringLengthKind::Characters)),
             ("bit_length", 1, 1, StringLength(StringLengthKind::Bits)),
+            ("locate", 2, 3, StringLocation(StringLocationFunction::Locate)),
+            ("instr", 2, 2, StringLocation(StringLocationFunction::Instr)),
+            ("position", 2, 2, StringLocation(StringLocationFunction::Position)),
             ("trim", 1, 3, Trim(TrimFunction::Trim)),
             ("ltrim", 1, 1, Trim(TrimFunction::Left)),
             ("rtrim", 1, 1, Trim(TrimFunction::Right)),
