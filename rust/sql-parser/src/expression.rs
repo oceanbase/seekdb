@@ -95,6 +95,7 @@ pub enum TrimFunction {
 pub enum StringEditFunction {
     Replace,
     Insert,
+    Repeat,
 }
 
 impl Node {
@@ -566,6 +567,7 @@ impl Node {
             ("rtrim", 1, 1, Trim(TrimFunction::Right)),
             ("replace", 3, 3, StringEdit(StringEditFunction::Replace)),
             ("insert", 4, 4, StringEdit(StringEditFunction::Insert)),
+            ("repeat", 2, 2, StringEdit(StringEditFunction::Repeat)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

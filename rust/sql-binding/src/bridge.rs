@@ -297,6 +297,7 @@ mod ffi {
         Rtrim,
         StringReplace,
         StringInsert,
+        StringRepeat,
         IfNull,
         Coalesce,
         NullIf,
@@ -3591,6 +3592,7 @@ impl EncodedExpressions {
                         let kind = match function {
                             StringEditFunction::Replace => ffi::OperationKind::StringReplace,
                             StringEditFunction::Insert => ffi::OperationKind::StringInsert,
+                            StringEditFunction::Repeat => ffi::OperationKind::StringRepeat,
                         };
                         (kind, name, operands)
                     }

@@ -1148,6 +1148,23 @@ fn string_edit_type(
                 ..output
             })
         }
+        StringEditFunction::Repeat => {
+            const REPEAT_VARCHAR_WIDTH: i32 = 512;
+            let source_is_character = source.scalar_type().is_some_and(|ty| {
+                matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar)
+            });
+            let Expression::SignedInteger { value: count, .. } = operands[1] else {
+                return None;
+            };
+            if !source_is_character && !crate::set::is_null_output(source) {
+                return None;
+            }
+            let width = i64::from(output.length).checked_mul(count)?;
+            (width <= i64::from(REPEAT_VARCHAR_WIDTH)).then_some(ColumnType {
+                length: REPEAT_VARCHAR_WIDTH,
+                ..output
+            })
+        }
     }
 }
 
