@@ -170,15 +170,16 @@ static unsigned __stdcall stack_probe_win(void * /*arg*/)
 {
   void *stackaddr = nullptr;
   size_t stacksize = 0;
-  worker_ret = get_native_stackattr(stackaddr, stacksize);
-  if (OB_FAIL(worker_ret)) {
+  int ret = get_native_stackattr(stackaddr, stacksize);
+  if (OB_FAIL(ret)) {
     fprintf(stderr, "seekdb cannot start: could not query the default worker thread stack (error %d).\n",
-            worker_ret);
+            ret);
   } else if (stacksize < INITIAL_STACK_SIZE) {
-    worker_ret = OB_NOT_SUPPORTED;
+    ret = OB_NOT_SUPPORTED;
     fprintf(stderr, "seekdb cannot start: default worker thread stack has %zu bytes, requires at least %zu bytes.\n",
             stacksize, INITIAL_STACK_SIZE);
   }
+  worker_ret = ret;
   return 0;
 }
 #endif
