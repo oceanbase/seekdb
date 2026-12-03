@@ -39,12 +39,11 @@ ObDDLRedoLogReplayer::~ObDDLRedoLogReplayer()
 int ObDDLRedoLogReplayer::init(ObLS *ls)
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
     LOG_WARN("ObDDLRedoLogReplayer has been inited twice", K(ret));
   } else if (OB_FAIL(allocator_.init(TOTAL_LIMIT, HOLD_LIMIT, OB_MALLOC_NORMAL_BLOCK_SIZE))) {
-  } else if (OB_FAIL(bucket_lock_.init(DEFAULT_HASH_BUCKET_COUNT, ObLatchIds::DEFAULT_BUCKET_LOCK, attr))) {
+  } else if (OB_FAIL(bucket_lock_.init(DEFAULT_HASH_BUCKET_COUNT, ObLatchIds::DEFAULT_BUCKET_LOCK))) {
   } else {
     ls_ = ls;
     is_inited_ = true;

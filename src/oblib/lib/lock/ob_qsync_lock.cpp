@@ -20,9 +20,8 @@ namespace oceanbase
 {
 namespace common
 {
-int ObQSyncLock::init(const lib::ObMemAttr &mem_attr)
+int ObQSyncLock::init()
 {
-  UNUSED(mem_attr);
   return OB_SUCCESS;
 }
 

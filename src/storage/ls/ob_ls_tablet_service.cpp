@@ -490,7 +490,7 @@ int ObLSTabletService::update_tablet_table_store(
     const ObIArray<storage::ObITable *> &tables)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   ObTabletHandle new_tablet_hdl;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
@@ -544,10 +544,9 @@ int ObLSTabletService::update_tablet_table_store(
     ObTabletHandle &handle)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE, ObCtxIds::DEFAULT_CTX_ID);
+  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (share::is_reserve_mode()) {
     // TODO(@DanLing) use LocalArena later
-    allocator.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
   }
   const ObTabletMapKey key(tablet_id);
   ObTabletHandle old_tablet_hdl;
@@ -599,7 +598,7 @@ int ObLSTabletService::update_tablet_to_empty_shell(const common::ObTabletID &ta
 {
   int ret = OB_SUCCESS;
   const ObTabletMapKey key(tablet_id);
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   ObTabletHandle new_tablet_handle;
   ObTabletHandle tmp_tablet_handle;
   ObTabletHandle old_tablet_handle;
@@ -645,7 +644,7 @@ int ObLSTabletService::update_medium_compaction_info(
     ObTabletHandle &handle)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   ObTabletHandle old_tablet_handle;
   ObTimeGuard time_guard("ObLSTabletService::update_medium_compaction_info", 1_s);
   ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
@@ -695,7 +694,7 @@ int ObLSTabletService::build_new_tablet_from_mds_table(
     ObTabletHandle &handle)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   const ObTabletMapKey key(tablet_id);
   ObTabletHandle old_tablet_hdl;
   ObTabletHandle tablet_for_mds_dump_handle;
@@ -925,7 +924,7 @@ int ObLSTabletService::update_tablet_snapshot_version(
     const int64_t snapshot_version)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   ObTabletHandle old_tablet_handle;
   ObTimeGuard time_guard("ObLSTabletService::update_tablet_snapshot_version", 1_s);
   ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
@@ -1028,7 +1027,7 @@ int ObLSTabletService::replay_create_tablet(
   bool b_exist = false;
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
   ObFreezer *freezer = ls_->get_freezer();
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   ObTabletHandle tablet_hdl;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
@@ -1210,7 +1209,7 @@ int ObLSTabletService::create_tablet(
 {
   int ret = OB_SUCCESS;
   UNUSED(data_format_version);
-  common::ObArenaAllocator tmp_allocator(common::ObMemAttr());
+  common::ObArenaAllocator tmp_allocator;
   common::ObArenaAllocator *allocator = nullptr;
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
   const ObTabletMapKey key(tablet_id);
@@ -1254,7 +1253,7 @@ int ObLSTabletService::replace_tablet_for_physical_restore(
   const ObTabletID tablet_id = tablet_meta.tablet_id_;
   const ObTabletMapKey key(tablet_id);
   ObTimeGuard time_guard("PhysicalRestoreTablet", 1_s);
-  ObArenaAllocator allocator(common::ObMemAttr());
+  ObArenaAllocator allocator;
   ObTabletHandle old_tablet_handle;
   ObTabletHandle tmp_tablet_handle;
   ObTabletHandle new_tablet_handle;
@@ -1307,7 +1306,7 @@ int ObLSTabletService::create_inner_tablet(
 {
   int ret = OB_SUCCESS;
   
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
   const ObTabletMapKey key(tablet_id);
   ObTablet *tmp_tablet = nullptr;
@@ -2509,7 +2508,7 @@ int ObLSTabletService::build_tablet_with_batch_tables(
   const ObBatchUpdateTableStoreParam &param)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(common::ObMemAttr());
+  ObArenaAllocator allocator;
   ObMetaDiskAddr disk_addr;
   ObTimeGuard time_guard("ObLSTabletService::build_tablet_with_batch_tables", 1_s);
 
@@ -2644,7 +2643,7 @@ int ObLSTabletService::check_old_row_legitimacy(
   } else if (OB_UNLIKELY(data_table.get_rowkey_column_num() > old_row.count_) || OB_ISNULL(column_ids_ptr)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (is_need_check_old_row) {
-    ObArenaAllocator scan_allocator((common::ObMemAttr()));
+    ObArenaAllocator scan_allocator(());
     ObRowGetter storage_row_getter(scan_allocator, *data_tablet_handle.get_obj());
     ObDatumRow *storage_old_row = nullptr;
     const ObIArray<uint64_t> &column_ids = *column_ids_ptr;
@@ -4143,7 +4142,7 @@ int ObLSTabletService::table_refresh_row(
     blocksstable::ObDatumRow &datum_row)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator scan_allocator((common::ObMemAttr()));
+  ObArenaAllocator scan_allocator(());
   ObRowGetter storage_row_getter(scan_allocator, *data_tablet_handle.get_obj());
 
   int64_t col_cnt = col_descs.count();
@@ -4299,7 +4298,7 @@ void ObLSTabletService::dump_diag_info_for_old_row_loss(
   ObStoreCtx &store_ctx = run_ctx.store_ctx_;
   ObRelativeTable &data_table = run_ctx.relative_table_;
   ObColDescIArray &col_descs = const_cast<ObColDescIArray&>(*run_ctx.col_descs_);
-  ObArenaAllocator allocator(common::ObMemAttr());
+  ObArenaAllocator allocator;
   ObTableAccessParam access_param;
   ObTableAccessContext access_ctx;
   ObSEArray<int32_t, 16> out_col_pros;
@@ -5204,10 +5203,8 @@ int ObLSTabletService::get_conflict_rows_by_multi_get(
 {
   int ret = OB_SUCCESS;
   const int64_t row_count = rows_info.get_rowkey_cnt();
-  ObMemAttr mem_attr;
   ObSEArray<ObDatumRowkey, 2> rowkeys;
-  rowkeys.set_attr(mem_attr);
-  ObArenaAllocator get_allocator(mem_attr);
+  ObArenaAllocator get_allocator();
 
   for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
     const ObDatumRowkey &datum_rowkey = rows_info.get_rowkey(i);

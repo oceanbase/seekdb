@@ -411,7 +411,6 @@ int ObDASUpdateOp::open_op()
   int ret = OB_SUCCESS;
   int64_t affected_rows = 0;
   common::ObSEArray<ObFTDocWordInfo, 4> doc_word_infos;
-  doc_word_infos.set_attr(ObMemAttr());
   ObDASUpdIterator upd_iter(
       upd_ctdef_, write_buffer_, op_alloc_, srs_provider_,
       lob_read_options_);

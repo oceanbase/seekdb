@@ -463,7 +463,6 @@ int ObSMUtils::build_cell_value(const ObObj &obj, MYSQL_PROTOCOL_TYPE type,
       } else if (OB_UNLIKELY(value.length() < 0 || NULL == value.ptr())) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        lib::ObMemAttr mem_attr;
         ObArenaAllocator allocator;
         ObJsonBin json_bin(value.ptr(), value.length(), &allocator);
         ObIJsonBase *json_base = &json_bin;

@@ -41,13 +41,12 @@ template <typename ALLOCATOR>
 int ObThrottleUnit<ALLOCATOR>::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr;
   
   attr.ctx_id_ = ObCtxIds::DEFAULT_CTX_ID;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
     SHARE_LOG(WARN, "init throttle unit failed", KR(ret));
-  } else if (OB_FAIL(throttle_info_map_.init(attr))) {
+  } else if (OB_FAIL(throttle_info_map_.init())) {
   } else {
     (void)ALLOCATOR::init_throttle_config(resource_limit_, throttle_trigger_percentage_, throttle_max_duration_);
     (void)update_decay_factor_();

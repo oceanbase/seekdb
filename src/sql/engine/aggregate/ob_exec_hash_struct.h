@@ -67,7 +67,7 @@ public:
   }
   ~ObExtendHashTable() { destroy(); }
 
-  int init(ObIAllocator *allocator, lib::ObMemAttr &mem_attr,
+  int init(ObIAllocator *allocator,
            int64_t initial_size = INITIAL_SIZE);
   bool is_inited() const { return NULL != buckets_; }
   // return the first item which equal to, NULL for none exist.
@@ -151,7 +151,6 @@ protected:
   DISALLOW_COPY_AND_ASSIGN(ObExtendHashTable);
   int extend();
 protected:
-  lib::ObMemAttr mem_attr_;
   int64_t initial_bucket_num_;
   int64_t size_;
   BucketArray *buckets_;
@@ -162,7 +161,6 @@ protected:
 template <typename Item>
 int ObExtendHashTable<Item>::init(
   ObIAllocator *allocator,
-  lib::ObMemAttr &mem_attr,
   const int64_t initial_size /* INITIAL_SIZE */)
 {
   int ret = common::OB_SUCCESS;
@@ -170,10 +168,9 @@ int ObExtendHashTable<Item>::init(
     ret = common::OB_INVALID_ARGUMENT;
     SQL_ENG_LOG(WARN, "invalid argument", K(ret));
   } else {
-    mem_attr_ = mem_attr;
     allocator_.set_allocator(allocator);
     void *buckets_buf = NULL;
-    if (OB_ISNULL(buckets_buf = allocator_.alloc(sizeof(BucketArray), mem_attr))) {
+    if (OB_ISNULL(buckets_buf = allocator_.alloc(sizeof(BucketArray)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       SQL_ENG_LOG(WARN, "failed to allocate memory", K(ret));
     } else {
@@ -196,7 +193,7 @@ int ObExtendHashTable<Item>::resize(ObIAllocator *allocator, int64_t bucket_num)
   int ret = OB_SUCCESS;
   if (bucket_num < get_bucket_num() / 2) {
     destroy();
-    if (OB_FAIL(init(allocator, mem_attr_, bucket_num))) {
+    if (OB_FAIL(init(allocator, bucket_num))) {
     }
   } else {
     reuse();
@@ -271,7 +268,7 @@ int ObExtendHashTable<Item>::extend()
   } else {
     BucketArray *new_buckets = NULL;
     void *buckets_buf = NULL;
-    if (OB_ISNULL(buckets_buf = allocator_.alloc(sizeof(BucketArray), mem_attr_))) {
+    if (OB_ISNULL(buckets_buf = allocator_.alloc(sizeof(BucketArray)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       SQL_ENG_LOG(WARN, "failed to allocate memory", K(ret));
     } else {

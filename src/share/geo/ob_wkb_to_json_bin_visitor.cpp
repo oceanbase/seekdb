@@ -630,7 +630,7 @@ int ObWkbToJsonBinVisitor::appendBbox(ObGeometry *geo)
       if (OB_FAIL(ObGeoTypeUtil::create_geo_by_type(tmp_allocator, geo->type(), false, true, box_geo, geo->get_srid()))) {
       } else { box_geo->set_data(geo->val()); }
     } else { box_geo = geo; }
-    CREATE_WITH_TEMP_CONTEXT(lib::ContextParam().set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)) {
+    CREATE_WITH_TEMP_CONTEXT(lib::ContextParam()) {
       ObGeoEvalCtx geo_ctx(CURRENT_CONTEXT);
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(geo_ctx.append_geo_arg(box_geo))) {

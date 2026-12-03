@@ -38,15 +38,15 @@ ObVector<T, Allocator>::ObVector(Allocator *alloc)
 
 template <typename T, typename Allocator>
 ObVector<T, Allocator>::ObVector(int64_t size, Allocator *alloc)
-    : ObVector(size, alloc, ObMemAttr()) {}
+    : ObVector(size, alloc) {}
 
 template <typename T, typename Allocator>
-ObVector<T, Allocator>::ObVector(int64_t size, Allocator *alloc, const lib::ObMemAttr &attr)
+ObVector<T, Allocator>::ObVector(int64_t size, Allocator *alloc)
     : mem_begin_(NULL), mem_end_(NULL), mem_end_of_storage_(NULL)
 {
   if (NULL == alloc) {
     pallocator_ = &default_allocator_;
-    pallocator_->set_attr(attr);
+
   } else {
     pallocator_ = alloc;
   }

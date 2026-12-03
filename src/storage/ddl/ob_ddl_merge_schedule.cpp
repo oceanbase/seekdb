@@ -46,7 +46,7 @@ namespace storage
 int ObDDLMergeScheduler::check_need_merge_for_idempotent(ObTablet &tablet, ObArray<ObDDLKVHandle> &ddl_kvs, bool &need_schedule_merge, ObDDLKVType &ddl_kv_type)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena(ObMemAttr());
+  ObArenaAllocator arena;
   ObTabletDDLCompleteMdsUserData user_data;
   if (ddl_kv_type != ObDDLKVType::DDL_KV_INVALID || need_schedule_merge) {
     ret = OB_ERR_UNEXPECTED;
@@ -146,7 +146,7 @@ int ObDDLMergeScheduler::schedule_tablet_ddl_major_merge(
   } else {
     bool has_freezed_ddl_kv = false;
     ObDDLTableMergeDagParam param;
-    ObArenaAllocator arena(ObMemAttr());
+    ObArenaAllocator arena;
     ObTabletDDLCompleteMdsUserData  ddl_complete;
     if (OB_FAIL(ObDDLStorageUtil::is_major_exist(tablet_handle.get_obj()->get_tablet_meta().tablet_id_, is_major_sstable_exist))) {
     } else if (is_major_sstable_exist) {

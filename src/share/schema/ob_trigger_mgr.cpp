@@ -66,21 +66,21 @@ int ObSimpleTriggerSchema::deep_copy(const ObSimpleTriggerSchema &other)
 }
 
 ObTriggerMgr::ObTriggerMgr()
-    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(local_allocator_),
-      trigger_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      trigger_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      trigger_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      trigger_infos_(0, NULL),
+      trigger_id_map_(),
+      trigger_name_map_(),
       is_inited_(false)
 {
 }
 
 ObTriggerMgr::ObTriggerMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(allocator),
-      trigger_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      trigger_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      trigger_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      trigger_infos_(0, NULL),
+      trigger_id_map_(),
+      trigger_name_map_(),
       is_inited_(false)
 {
 }

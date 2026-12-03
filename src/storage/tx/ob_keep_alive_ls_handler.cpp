@@ -52,7 +52,7 @@ int ObKeepAliveLSHandler::init(logservice::ObLogHandler *log_handler_ptr)
   } else if (OB_NOT_NULL(log_handler_ptr_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_ISNULL(submit_buf_ =
-                       static_cast<char *>(ob_malloc(submit_buf_len_, ObMemAttr())))) {
+                       static_cast<char *>(ob_malloc(submit_buf_len_)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     TRANS_LOG(WARN, "[Keep Alive] submit_buf alloc failed", K(ret), KP(submit_buf_),
               K(base_header));

@@ -47,7 +47,6 @@ ObTruncatePartitionFilter::ObTruncatePartitionFilter()
     outer_allocator_(nullptr),
     ref_column_idxs_()
 {
-  ref_column_idxs_.set_attr(ObMemAttr());
 }
 
 ObTruncatePartitionFilter::~ObTruncatePartitionFilter()

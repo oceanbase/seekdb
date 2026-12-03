@@ -204,10 +204,6 @@ ObCopyMacroBlockObProducer::ObCopyMacroBlockObProducer()
     io_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     meta_row_buf_()
 {
-  ObMemAttr attr_tablet_alloc;
-  tablet_allocator_.set_attr(attr_tablet_alloc);
-  ObMemAttr attr_copy_macro_block;
-  allocator_.set_attr(attr_copy_macro_block);
 }
 
 ObCopyMacroBlockObProducer::~ObCopyMacroBlockObProducer()
@@ -623,7 +619,6 @@ int ObCopyTabletsSSTableInfoObProducer::get_next_tablet_sstable_info(
 }
 
 
-
 ObCopySSTableInfoObProducer::ObCopySSTableInfoObProducer()
   : is_inited_(false),
     ls_id_(),
@@ -999,8 +994,6 @@ ObCopySSTableMacroRangeObProducer::ObCopySSTableMacroRangeObProducer()
     allocator_(),
     second_meta_iterator_()
 {
-  ObMemAttr attr;
-  allocator_.set_attr(attr);
 }
 
 int ObCopySSTableMacroRangeObProducer::init(

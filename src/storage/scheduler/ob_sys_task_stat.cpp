@@ -182,7 +182,6 @@ int ObSysTaskStatMgr::alloc_task_node_(
   const int64_t comment_length = std::min(
       static_cast<int64_t>(task.comment_.length()),
       common::OB_MAX_TASK_COMMENT_LENGTH - 1);
-  ObMemAttr attr;
   void *buf = ob_malloc(sizeof(ObSysTaskStatNode) + comment_length);
   if (OB_ISNULL(buf)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;

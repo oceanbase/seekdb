@@ -171,7 +171,6 @@ int mk_wcwidth(ob_wc_t ucs)
 }
 
 
-
 /*
  * The following functions are the same as mk_wcwidth() and
  * mk_wcswidth(), except that spacing characters in the East Asian
@@ -247,7 +246,6 @@ int mk_wcwidth_cjk(wchar_t ucs)
 
   return mk_wcwidth(ucs);
 }
-
 
 
 // END displayed length }}}
@@ -1257,8 +1255,6 @@ ObCharsetType ObCharset::charset_type_by_coll(ObCollationType collation_type)
   }
   return charset_type;
 }
-
-
 
 
 int ObCharset::charset_name_by_coll(const ObString &coll_name, ObString &cs_name)
@@ -2311,7 +2307,6 @@ static void ob_charset_error_reporter(enum loglevel level, unsigned int ecode, .
 // As not every usage of ObCharset has error handling, charset_malloc and charset_realloc cannot return NULL
 static void *charset_malloc(size_t size) {
   void *ptr = NULL;
-  ObMemAttr attr;
 do {
     ptr = ob_malloc(size);
     if (OB_ISNULL(ptr)) {
@@ -2323,9 +2318,8 @@ do {
 
 static void *charset_realloc(void *ptr, size_t size) {
   void *nptr = NULL;
-  ObMemAttr attr;
 do {
-    nptr = ob_realloc(ptr, size, attr);
+    nptr = ob_realloc(ptr, size);
     if (OB_ISNULL(nptr)) {
       ob_usleep(10000, true); // 10ms
     }

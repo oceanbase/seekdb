@@ -44,12 +44,12 @@ ObSessionValMap::ObSessionValMap()
 ObSessionValMap::ObSessionValMap(const int64_t block_size,
                                  const ObWrapperAllocator &block_allocator)
     : block_allocator_(SMALL_BLOCK_SIZE, common::OB_MALLOC_NORMAL_BLOCK_SIZE,
-                       ObMalloc(ObMemAttr())),
+                       ObMalloc()),
     var_name_val_map_allocer_(block_size, block_allocator),
     str_buf1_(),
     str_buf2_(),
     current_buf_index_(0),
-    bucket_allocator_(ObMemAttr()),
+    bucket_allocator_(),
     bucket_allocator_wrapper_(&bucket_allocator_),
     str_buf_free_threshold_(0),
     next_free_mem_point_(str_buf_free_threshold_)

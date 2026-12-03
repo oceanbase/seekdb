@@ -973,7 +973,6 @@ public:
    static int try_get_inner_row_cmp_ret(const int ret_code, int &cmp_ret);
 
 
-
   OB_INLINE static int get_comparator_operands(
                          const ObExpr &expr,
                          ObEvalCtx &ctx,
@@ -1700,9 +1699,8 @@ public:
   }
 
   virtual void *alloc(const int64_t size) override;
-  virtual void* alloc(const int64_t size, const ObMemAttr &attr) override
+  virtual void* alloc(const int64_t size) override
   {
-    UNUSED(attr);
     return alloc(size);
   }
   virtual void free(void *ptr) override

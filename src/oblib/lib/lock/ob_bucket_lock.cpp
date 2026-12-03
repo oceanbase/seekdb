@@ -47,8 +47,7 @@ int ObBucketLock::init(
 
 int ObBucketLock::init(
   const uint64_t bucket_cnt,
-  const uint32_t latch_id,
-  const ObMemAttr &attr)
+  const uint32_t latch_id)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
@@ -59,7 +58,6 @@ int ObBucketLock::init(
     ret = OB_INVALID_ARGUMENT;
     COMMON_LOG(WARN, "Invalid argument, ", K(bucket_cnt), K(latch_id), K(ret));
   } else {
-    attr_ = attr;
     bucket_cnt_ = bucket_cnt;
     latch_cnt_ = bucket_cnt_ / 8 + 1;
     void *buf = NULL;

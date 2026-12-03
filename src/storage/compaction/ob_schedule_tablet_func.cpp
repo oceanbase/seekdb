@@ -34,7 +34,6 @@ ObScheduleTabletFunc::ObScheduleTabletFunc(
     clear_stat_tablets_(),
     merge_reason_(merge_reason)
 {
-  clear_stat_tablets_.set_attr(ObMemAttr());
 }
 
 // when call schedule_tablet, ls status have been checked

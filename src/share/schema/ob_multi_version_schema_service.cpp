@@ -76,7 +76,6 @@ const char *ObMultiVersionSchemaService::print_refresh_schema_mode(const Refresh
 
 ObSchemaConstructTask::ObSchemaConstructTask()
 {
-  schema_tasks_.set_attr(ObMemAttr(ObCtxIds::SCHEMA_SERVICE));
   (void)pthread_mutex_init(&schema_mutex_, NULL);
   (void)pthread_cond_init(&schema_cond_, NULL);
 }
@@ -1071,7 +1070,6 @@ int ObMultiVersionSchemaService::broadcast_runtime_schema(const common::ObIArray
     } else {
     }
   }
-  auto attr = lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE);
   ObArenaAllocator allocator;
   ObArray<ObSimpleTableSchemaV2*> simple_table_schemas(
                   common::OB_MALLOC_NORMAL_BLOCK_SIZE,

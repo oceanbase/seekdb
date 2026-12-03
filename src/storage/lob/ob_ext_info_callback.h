@@ -133,7 +133,7 @@ public:
 
 public:
   ObExtInfoCbRegister():
-      tmp_allocator_(ObMemAttr()),
+      tmp_allocator_(),
       mvcc_ctx_(nullptr),
       header_(),
       ext_info_data_(),

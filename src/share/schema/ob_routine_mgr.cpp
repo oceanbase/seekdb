@@ -77,21 +77,21 @@ int64_t ObSimpleRoutineSchema::get_convert_size() const
 }
 
 ObRoutineMgr::ObRoutineMgr()
-    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(local_allocator_),
-      routine_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      routine_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      routine_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      routine_infos_(0, NULL),
+      routine_id_map_(),
+      routine_name_map_(),
       is_inited_(false)
 {
 }
 
 ObRoutineMgr::ObRoutineMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(allocator),
-      routine_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      routine_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      routine_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      routine_infos_(0, NULL),
+      routine_id_map_(),
+      routine_name_map_(),
       is_inited_(false)
 {
 }

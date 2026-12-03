@@ -229,7 +229,7 @@ ObEncodeBlockGetReader::ObEncodeBlockGetReader()
   : request_cnt_(0),
     column_count_(0),
     block_data_(NULL), block_size_(0),
-    decoder_allocator_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+    decoder_allocator_( OB_MALLOC_NORMAL_BLOCK_SIZE),
     store_id_array_(NULL), default_store_ids_()
 {}
 
@@ -502,7 +502,7 @@ ObMicroBlockDecoder::ObMicroBlockDecoder()
     pax_reader_(),
     columns_(nullptr),
     decoder_allocator_(),
-    buf_allocator_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+    buf_allocator_( OB_MALLOC_NORMAL_BLOCK_SIZE),
     column_buf_(nullptr),
     column_buf_size_(0)
 {

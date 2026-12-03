@@ -105,10 +105,8 @@ int ObTxDataMemtable::init_tx_data_map_(const int64_t buckets_cnt)
 
 void ObTxDataMemtable::init_arena_allocator_()
 {
-  ObMemAttr attr;
   
   attr.ctx_id_ = ObCtxIds::TX_DATA_TABLE;
-  arena_allocator_.set_attr(attr);
   ObSharedMemAllocMgr *manager =
       share::server_service<share::ObSharedMemAllocMgr>();
   if (nullptr != manager) {
@@ -1218,7 +1216,6 @@ void ObTxDataMemtable::DEBUG_print_merged_commit_versions_(ObCommitVersionsArray
   if (OB_FAIL(ret)) {
   }
 }
-
 
 
 // ********************* Derived functions which are not supported *******************

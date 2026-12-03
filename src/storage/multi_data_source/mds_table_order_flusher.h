@@ -42,13 +42,13 @@ struct MdsFlusherModulePageAllocator : public ModulePageAllocator {
   // just forward to parent
   MdsFlusherModulePageAllocator(
                                 int64_t ctx_id = 0)
-  : ModulePageAllocator(ObMemAttr(ctx_id)) {}
-  MdsFlusherModulePageAllocator(const lib::ObMemAttr &attr) : ModulePageAllocator(attr) {}
+  : ModulePageAllocator() {}
+  MdsFlusherModulePageAllocator() : ModulePageAllocator() {}
   explicit MdsFlusherModulePageAllocator(ObIAllocator &allocator)
   : ModulePageAllocator(allocator) {}
   virtual ~MdsFlusherModulePageAllocator() {}
   void *alloc(const int64_t size) { return ModulePageAllocator::alloc(size); }
-  void *alloc(const int64_t size, const ObMemAttr &attr);
+  void *alloc(const int64_t size);
   void free(void *p) {
     (NULL == allocator_) ? share::server_free(p) : allocator_->free(p); p = NULL;
   }

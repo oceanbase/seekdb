@@ -34,11 +34,9 @@ ObDtlChannelMemManager::ObDtlChannelMemManager(ObDtlMemManager &mem_mgr) :
 int ObDtlChannelMemManager::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr;
   if (OB_FAIL(allocator_.init(
                 lib::ObMallocAllocator::get_instance(),
-                OB_MALLOC_NORMAL_BLOCK_SIZE,
-                attr))) {
+                OB_MALLOC_NORMAL_BLOCK_SIZE))) {
   } else if (OB_FAIL(free_queue_.init(MAX_CAPACITY))) {
   } else {
   }

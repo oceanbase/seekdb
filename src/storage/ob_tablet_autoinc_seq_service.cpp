@@ -303,7 +303,7 @@ int ObTabletAutoincSeqService::batch_set_tablet_autoinc_seq_in_trans(
     mds::BufferCtx &ctx)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr());
+  ObArenaAllocator allocator;
   if (OB_UNLIKELY(params.empty())) {
     ret = OB_INVALID_ARGUMENT;
   }

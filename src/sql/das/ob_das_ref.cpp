@@ -438,7 +438,7 @@ void ObDASRef::reuse()
     reuse_alloc_->reset_remain_one_page();
   } else {
     reuse_alloc_ = new(&reuse_alloc_buf_) common::ObArenaAllocator();
-    reuse_alloc_->set_attr(das_alloc_.get_attr());
+
     das_alloc_.set_alloc(reuse_alloc_);
   }
 }

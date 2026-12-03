@@ -850,8 +850,6 @@ inline int ObHashPartInfrastructure<HashCol, HashRowStore>::init_mem_context()
     void *buf = nullptr;
     lib::ContextParam param;
     param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-      .set_mem_attr(
-                    common::ObCtxIds::WORK_AREA)
       .set_malloc_backing(get_workarea_backing_allocator());
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {

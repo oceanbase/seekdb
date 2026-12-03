@@ -329,9 +329,6 @@ public:
     ref_cnt_(0),
     inner_stmt_id_(0)
   {
-    param_types_.set_attr(ObMemAttr());
-    param_type_flags_.set_attr(ObMemAttr());
-    param_type_infos_.set_attr(ObMemAttr());
     param_types_.reserve(num_of_params_);
     param_type_flags_.reserve(num_of_params_);
   }

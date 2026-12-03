@@ -580,9 +580,8 @@ void *TableAccessPlan::OwnedArena::alloc(int64_t size)
   return nullptr == arena_ ? nullptr : arena_->alloc(size);
 }
 
-void *TableAccessPlan::OwnedArena::alloc(int64_t size, const lib::ObMemAttr &attr)
+void *TableAccessPlan::OwnedArena::alloc(int64_t size)
 {
-  UNUSED(attr);
   return alloc(size);
 }
 

@@ -64,7 +64,6 @@ public:
       skipping_filter_nodes_(),
       skip_filter_executor_()
   {
-    skipping_filter_nodes_.set_attr(ObMemAttr());
   }
   ~ObSSTableIndexFilter() = default;
   int init(

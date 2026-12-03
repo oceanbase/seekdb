@@ -72,7 +72,7 @@ int Threads::do_set_thread_count(int64_t n_threads, bool async_recycle)
     } else if (n_threads == n_threads_) {
     } else {
       auto new_threads = reinterpret_cast<Thread**>(
-          ob_malloc(sizeof (Thread*) * n_threads, ObMemAttr(ObCtxIds::DEFAULT_CTX_ID)));
+          ob_malloc(sizeof (Thread*) * n_threads));
       if (new_threads == nullptr) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
@@ -200,7 +200,7 @@ int Threads::start()
     ob_abort();
   } else if (n_threads_ > 0) {
     threads_ = reinterpret_cast<Thread**>(
-      ob_malloc(sizeof (Thread*) * n_threads_, ObMemAttr(ObCtxIds::DEFAULT_CTX_ID)));
+      ob_malloc(sizeof (Thread*) * n_threads_));
     if (threads_ == nullptr) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }
@@ -238,7 +238,7 @@ int Threads::create_thread(Thread *&thread, int64_t idx)
 {
   int ret = OB_SUCCESS;
   thread = nullptr;
-  const auto buf = ob_malloc(sizeof (Thread), ObMemAttr(ObCtxIds::DEFAULT_CTX_ID));
+  const auto buf = ob_malloc(sizeof (Thread));
   if (buf == nullptr) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {

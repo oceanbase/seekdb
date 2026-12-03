@@ -103,7 +103,7 @@ ObSchemaMgrInfo::ObSchemaMgrInfo(const ObSchemaMgrInfo &other)
 }
 
 ObSchemaGetterGuard::ObSchemaGetterGuard()
-  : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+  : local_allocator_(),
     schema_service_(NULL),
     session_id_(0),
     schema_mgr_infos_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(local_allocator_)),
@@ -116,7 +116,7 @@ ObSchemaGetterGuard::ObSchemaGetterGuard()
 }
 
 ObSchemaGetterGuard::ObSchemaGetterGuard(const ObSchemaMgrItem::Mod mod)
-  : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+  : local_allocator_(),
     schema_service_(NULL),
     session_id_(0),
     schema_mgr_infos_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(local_allocator_)),

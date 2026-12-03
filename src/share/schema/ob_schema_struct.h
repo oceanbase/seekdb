@@ -1390,7 +1390,6 @@ struct ObSchemaObjVersion
 };
 
 
-
 struct ObSysParam
 {
   ObSysParam();
@@ -1927,9 +1926,9 @@ public:
     return NULL == allocator_ ? NULL : allocator_->alloc(sz);
   }
 
-  virtual void* alloc(const int64_t sz, const common::ObMemAttr &attr) override
+  virtual void* alloc(const int64_t sz) override
   {
-    return NULL == allocator_ ? NULL : allocator_->alloc(sz, attr);
+    return NULL == allocator_ ? NULL : allocator_->alloc(sz);
   }
 
   virtual void free(void *p) override

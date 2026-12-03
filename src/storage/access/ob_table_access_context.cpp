@@ -357,7 +357,7 @@ int ObTableAccessContext::init_scan_allocator(ObTableScanParam &scan_param)
   } else {
     if (scan_mem_ == nullptr) {
       lib::ContextParam param;
-      param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
+      param
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(scan_mem_, param))) {
       }

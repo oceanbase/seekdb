@@ -32,7 +32,7 @@ int ObSqlMemMgrProcessor::init_work_area_context(
   int ret = OB_SUCCESS;
   if (nullptr == context) {
     lib::ContextParam param;
-    param.set_mem_attr(label, common::ObCtxIds::WORK_AREA)
+    param
         .set_malloc_backing(get_workarea_backing_allocator());
     ret = CURRENT_CONTEXT->CREATE_CONTEXT(context, param);
   }

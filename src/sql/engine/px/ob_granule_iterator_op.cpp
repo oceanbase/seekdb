@@ -1355,9 +1355,8 @@ int ObGranuleIteratorOp::init_rescan_tasks_info()
       // no use optimization if parallelism_ is greater than tablet count.
       rescan_tasks_info_.use_opt_ = false;
     } else {
-      const ObMemAttr attr;
       int64_t bucket_num = tablet_cnt / parallelism_ * 2;
-      if (OB_FAIL(rescan_tasks_info_.rescan_tasks_map_.create(bucket_num, attr))) {
+      if (OB_FAIL(rescan_tasks_info_.rescan_tasks_map_.create(bucket_num))) {
       }
     }
   }

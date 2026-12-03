@@ -80,7 +80,6 @@ private:
   ID_TYPE overflow_limit_;
   Node *array_;
   common::ObFixedQueue<Node> free_list_;
-  ObMemAttr memattr_;
 };
 
 inline int calc_clz(const uint32_t s)
@@ -122,8 +121,7 @@ int ObIDMap<T, ID_TYPE, TSI_HOLD_NUM>::init(const ID_TYPE num)
   } else if (0 >= num) {
     _OB_LOG(WARN, "invalid param num=%" PRIu64 "", (uint64_t)num);
     ret = OB_INVALID_ARGUMENT;
-  } else if (NULL == (array_ = (Node *)common::ob_malloc((num + 1) * sizeof(Node),
-                                                         memattr_))) {
+  } else if (NULL == (array_ = (Node *)common::ob_malloc((num + 1) * sizeof(Node)))) {
     _OB_LOG(WARN, "malloc array fail num=%" PRIu64 "", (uint64_t)(num + 1));
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_SUCCESS != (ret = free_list_.init(num))) {

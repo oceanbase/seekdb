@@ -30,11 +30,10 @@ class DCArrayAlloc: public IAlloc
 public:
   DCArrayAlloc(): attr_() {}
   virtual ~DCArrayAlloc() {}
-  int init(const lib::ObMemAttr &attr)
+  int init()
   {
     int ret = OB_SUCCESS;
     {
-      attr_ = attr;
     }
     return ret;
   }
@@ -60,7 +59,6 @@ public:
 private:
   DISALLOW_COPY_AND_ASSIGN(DCArrayAlloc);
 private:
-  lib::ObMemAttr attr_;
 };
 
 struct RefNode

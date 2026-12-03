@@ -338,7 +338,7 @@ int ObLSDDLLogHandler::flush(SCN &rec_scn)
         } else if (!ddl_kvs_handle.at(0).is_valid()) {
           ret = OB_ERR_UNEXPECTED;
         } else {
-          ObArenaAllocator arena(ObMemAttr());
+          ObArenaAllocator arena;
           ObTabletDDLCompleteMdsUserData  ddl_complete;
           if (OB_FAIL(ls_->get_tablet(ddl_kv_mgr_handle.get_obj()->get_tablet_id(),
                                            tablet_handle, ObTabletCommon::DEFAULT_GET_TABLET_DURATION_US,

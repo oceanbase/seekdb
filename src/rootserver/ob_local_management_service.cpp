@@ -138,12 +138,12 @@ int ObLocalManagementService::init(ObConfigManager &config_mgr,
     need_bootstrap_ = need_bootstrap;
   }
 
-  if (FAILEDx(load_ddl_task_timer_.init("LocalLoadDDL", ObMemAttr()))) {
+  if (FAILEDx(load_ddl_task_timer_.init("LocalLoadDDL"))) {
     FLOG_WARN("init local load ddl task timer failed", KR(ret));
   } else if (OB_FAIL(deadlock_event_clear_task_timer_.init(
-                 "LocalDlkClear", ObMemAttr()))) {
+                 "LocalDlkClear"))) {
     FLOG_WARN("init local deadlock event clear task timer failed", KR(ret));
-  } else if (OB_FAIL(purge_recyclebin_task_timer_.init("LocalRecycle", ObMemAttr()))) {
+  } else if (OB_FAIL(purge_recyclebin_task_timer_.init("LocalRecycle"))) {
     FLOG_WARN("init local purge recyclebin task timer failed", KR(ret));
   } else if (OB_FAIL(root_minor_freeze_.init())) {
     // init root minor freeze
@@ -2653,7 +2653,7 @@ int load_idempotent_ddl_tablet_slice_counts(
 {
   int ret = common::OB_SUCCESS;
   slice_counts.reset();
-  common::ObArenaAllocator allocator(common::ObMemAttr());
+  common::ObArenaAllocator allocator;
   rootserver::ObDDLSliceInfo slice_info;
   bool use_idempotent_mode = false;
   if (task_id <= 0) {

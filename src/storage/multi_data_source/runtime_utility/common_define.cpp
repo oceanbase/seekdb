@@ -26,7 +26,7 @@ namespace mds
 {
 
 OB_WEAK_SYMBOL void *DefaultAllocator::alloc(const int64_t size)  { return ob_malloc(size); }
-void *DefaultAllocator::alloc(const int64_t size, const ObMemAttr &attr) { return ob_malloc(size); }
+void *DefaultAllocator::alloc(const int64_t size) { return ob_malloc(size); }
 OB_WEAK_SYMBOL void DefaultAllocator::free(void *ptr) { ob_free(ptr); }
 DefaultAllocator &DefaultAllocator::get_instance() { static DefaultAllocator alloc; return alloc; }
 int64_t DefaultAllocator::get_alloc_times() { return ATOMIC_LOAD(&get_instance().alloc_times_); }
@@ -41,9 +41,9 @@ OB_WEAK_SYMBOL void *MdsAllocator::alloc(const int64_t size)
   return ptr;
 }
 
-void *MdsAllocator::alloc(const int64_t size, const ObMemAttr &attr)
+void *MdsAllocator::alloc(const int64_t size)
 {
-  return ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>()->mds_allocator().alloc(size, attr);
+  return ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>()->mds_allocator().alloc(size);
 }
 
 OB_WEAK_SYMBOL void MdsAllocator::free(void *ptr) {

@@ -119,7 +119,7 @@ class ObNumber final
   public:
     virtual ~IAllocator() {};
     virtual uint32_t *alloc(const int64_t num) = 0;
-    virtual uint32_t *alloc(const int64_t num, const lib::ObMemAttr &attr) = 0;
+    virtual uint32_t *alloc(const int64_t num) = 0;
   };
   template <class T>
   class TAllocator : public IAllocator
@@ -127,7 +127,7 @@ class ObNumber final
   public:
     explicit TAllocator(T &allocator) : allocator_(allocator) {};
     uint32_t *alloc(const int64_t num) { return (uint32_t *)allocator_.alloc(num); }
-    uint32_t *alloc(const int64_t num, const lib::ObMemAttr &attr) { return (uint32_t *)allocator_.alloc(num, attr); }
+    uint32_t *alloc(const int64_t num) { return (uint32_t *)allocator_.alloc(num); }
   private:
     T &allocator_;
   };
@@ -228,7 +228,7 @@ public:
   template <class T>
   int from_v1(const char *str, const int64_t length, T &allocator, int16_t *precision = NULL, int16_t *scale = NULL);
   template <class T>
-  int from(const char *str, const int64_t length, T &allocator, const lib::ObMemAttr &attr, int16_t *precision = NULL, int16_t *scale = NULL);
+  int from(const char *str, const int64_t length, T &allocator, int16_t *precision = NULL, int16_t *scale = NULL);
   template <class T>
   int from(const int16_t precision, const int16_t scale, const char *str, const int64_t length,
            T &allocator);
@@ -527,7 +527,6 @@ public:
                                      uint32_t *res_digit, Desc &res_desc);
 
 
-
 protected:
   int find_point_range_(const char *str, const int64_t length,
     int64_t &start_idx, int64_t &floating_point, int64_t &end_idx, bool &negative,
@@ -545,19 +544,15 @@ protected:
             int16_t *scale = NULL,
             const bool do_rounding = true);
   int from_v1_(const char *str, const int64_t length, IAllocator &allocator, int &warning,
-            int16_t *precision = NULL, int16_t *scale = NULL,
-            const lib::ObMemAttr *attr = NULL);
+            int16_t *precision = NULL, int16_t *scale = NULL);
   int from_v2_(const char *str, const int64_t length, IAllocator &allocator, int &warning,
-               int16_t *precision = NULL, int16_t *scale = NULL,
-               const lib::ObMemAttr *attr = NULL, const bool do_rounding = true);
+               int16_t *precision = NULL, int16_t *scale = NULL, const bool do_rounding = true);
   int from_v3_(const char *str, const int64_t length, IAllocator &allocator, int &warning,
-               int16_t *precision = NULL, int16_t *scale = NULL,
-               const lib::ObMemAttr *attr = NULL, const bool do_rounding = true);
+               int16_t *precision = NULL, int16_t *scale = NULL, const bool do_rounding = true);
   inline int from_(const char *str, const int64_t length, IAllocator &allocator, int &warning,
-            int16_t *precision = NULL, int16_t *scale = NULL,
-            const lib::ObMemAttr *attr = NULL, const bool do_rounding = true)
+            int16_t *precision = NULL, int16_t *scale = NULL, const bool do_rounding = true)
   {
-    return from_v3_(str, length, allocator, warning, precision, scale, attr, do_rounding);
+    return from_v3_(str, length, allocator, warning, precision, scale, do_rounding);
   }
   int from_v2_(const uint32_t desc, const ObCalcVector &vector, IAllocator &allocator);
   int from_(const ObNumber &other, IAllocator &allocator);
@@ -601,7 +596,7 @@ protected:
   int get_npi_(double n, ObNumber& out, ObIAllocator &alloc, const bool do_rounding = true) const;
   int simple_factorial_for_sincos_(int64_t start, ObIAllocator &allocator, ObNumber &result) const;
 protected:
-  uint32_t *alloc_(IAllocator &allocator, const int64_t num, const lib::ObMemAttr *attr = NULL);
+  uint32_t *alloc_(IAllocator &allocator, const int64_t num);
   int check_precision_(const int64_t precision, const int64_t scale);
   int round_scale_(const int64_t scale, const bool using_floating_scale);
   int round_scale_v2_(const int64_t scale, const bool using_floating_scale,
@@ -679,9 +674,8 @@ public:
     }
     return ret;
   };
-  uint32_t *alloc(const int64_t num, const lib::ObMemAttr &attr)
+  uint32_t *alloc(const int64_t num)
   {
-    UNUSED(attr);
     return alloc(num);
   };
 private:
@@ -1507,7 +1501,6 @@ template <class T>
 int ObNumber::from(const char *str,
                    const int64_t length,
                    T &allocator,
-                   const lib::ObMemAttr &attr,
                    int16_t *precision,
                    int16_t *scale)
 {

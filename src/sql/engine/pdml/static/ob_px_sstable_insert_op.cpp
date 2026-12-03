@@ -123,7 +123,7 @@ int ObPxMultiPartSSTableInsertOp::inner_open()
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(check_need_idempotence())) {
       } else if (OB_FAIL(locate_exprs())) {
-      } else if (is_heap_plan() && OB_FAIL(heap_tablet_writer_map_.create(MAP_HASH_BUCKET_NUM, ObMemAttr()))) {
+      } else if (is_heap_plan() && OB_FAIL(heap_tablet_writer_map_.create(MAP_HASH_BUCKET_NUM))) {
       }
     }
   }

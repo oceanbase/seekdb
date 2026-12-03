@@ -210,12 +210,12 @@ public:
   }
   int init()
   {
-    return init(lib::ObMemAttr());
+    return init();
   }
-  int init(const lib::ObMemAttr &attr)
+  int init()
   {
     int ret = OB_SUCCESS;
-    if (OB_FAIL(array_alloc_.init(attr))) {
+    if (OB_FAIL(array_alloc_.init())) {
     } else {
       magic_code_ = MAGIC_CODE;
     }

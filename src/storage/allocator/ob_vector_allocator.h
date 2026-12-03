@@ -62,7 +62,7 @@ public:
   int init();
   void destroy() { is_inited_ = false; }
   virtual void *alloc(const int64_t size) override { return ObVectorMemContext::alloc(size); }
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr) override;
+  virtual void *alloc(const int64_t size) override;
   virtual void free(void *ptr) override { ObVectorMemContext::free(ptr); }
   int64_t hold();
   int64_t used();

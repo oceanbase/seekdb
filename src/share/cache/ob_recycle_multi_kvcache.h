@@ -150,8 +150,7 @@ struct InnerMockAllocator final : public ObIAllocator
     }
     return alloc_ptr;
   }
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr) override {
-    UNUSED(attr);
+  virtual void *alloc(const int64_t size) override {
     return alloc(size);
   }
   virtual void free(void *ptr) override {

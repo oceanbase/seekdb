@@ -613,8 +613,6 @@ public:
                             const ObDataTypeCastParams &dtc_params);
 
 
-
-
   int calculate_tablet_id_by_row(ObExecContext &exec_ctx,
                                  uint64_t table_id,
                                  const common::ObIArray<uint64_t> &column_ids,
@@ -1108,7 +1106,7 @@ private:
   public:
     ~OwnedArena() override;
     void *alloc(int64_t size) override;
-    void *alloc(int64_t size, const lib::ObMemAttr &attr) override;
+    void *alloc(int64_t size) override;
     void free(void *) override {}
     void reset() override;
 

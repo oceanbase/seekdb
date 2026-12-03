@@ -743,7 +743,7 @@ int ObSortOpImpl::init(
     is_fetch_with_ties_ = is_fetch_with_ties;
     int64_t batch_size = eval_ctx_->max_batch_size_;
     lib::ContextParam param;
-    param.set_mem_attr(ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (NULL == mem_context_ && OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {

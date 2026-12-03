@@ -167,13 +167,11 @@ public:
 
   int init(const IVectorPtrs &vectors,
            const int64_t max_batch_size,
-           const lib::ObMemAttr &mem_attr,
            const int64_t mem_limit,
            const bool enable_dump,
            const common::ObCompressorType compressor_type);
   int init(const common::ObIArray<query::ObSpillColumnDesc> &col_array,
            const int64_t max_batch_size,
-           const lib::ObMemAttr &mem_attr,
            const int64_t mem_limit,
            const bool enable_dump,
            const common::ObCompressorType compressor_type);
@@ -245,7 +243,6 @@ private:
     return common::OB_NOT_SUPPORTED;
   }
 private:
-  lib::ObMemAttr mem_attr_;
   ColumnBlock *cur_blk_;
   int64_t col_cnt_;
   BatchCtx *batch_ctx_;

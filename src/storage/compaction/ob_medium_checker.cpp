@@ -110,11 +110,8 @@ int ObMediumChecker::check_medium_finish_schedule()
   } else {
     DEL_SUSPECT_INFO(MEDIUM_MERGE, UNKNOW_TABLET_ID, ObDiagnoseTabletType::TYPE_MEDIUM_MERGE);
     TabletCheckArray tablet_check_infos;
-    tablet_check_infos.set_attr(ObMemAttr());
     TabletCheckArray batch_tablet_check_infos;
-    batch_tablet_check_infos.set_attr(ObMemAttr());
     TabletCheckArray finish_tablet_check_infos;
-    finish_tablet_check_infos.set_attr(ObMemAttr());
     // copy the tablet check infos from set with lock
     {
       lib::ObMutexGuard guard(lock_);

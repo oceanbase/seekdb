@@ -624,7 +624,7 @@ void ObCSVFormats::init(const ObDataInFileStruct &file_formats)
 ObShuffleTaskHandle::ObShuffleTaskHandle(ObExecContext &main_exec_ctx,
                                          ObDataFragMgr &main_datafrag_mgr,
                                          ObBitSet<> &main_string_values)
-  : allocator(ObMemAttr()),
+  : allocator(),
     exec_ctx(main_exec_ctx),
     data_buffer(NULL),
     escape_buffer(NULL),
@@ -632,7 +632,6 @@ ObShuffleTaskHandle::ObShuffleTaskHandle(ObExecContext &main_exec_ctx,
     datafrag_mgr(main_datafrag_mgr),
     string_values(main_string_values)
 {
-  attr = ObMemAttr();
 }
 
 ObShuffleTaskHandle::~ObShuffleTaskHandle()
@@ -708,12 +707,11 @@ int ObLoadDataSPImpl::exec_shuffle(int64_t task_id, ObShuffleTaskHandle *handle)
       || OB_ISNULL(handle->exec_ctx.get_sql_ctx())) {
     ret = OB_INVALID_ARGUMENT;
 //  } else if (FALSE_IT(handle->exec_ctx.get_allocator().reuse())) {
-  } else if (OB_FAIL(part_buf_mgr.init(ObMemAttr(),
+  } else if (OB_FAIL(part_buf_mgr.init(
                                        handle->datafrag_mgr.get_total_part_cnt()))) {
   } else if (OB_FAIL(insert_values.prepare_allocate(
                        handle->generator.get_insert_exprs().count()))) {
-  } else if (OB_ISNULL(expr_buf = ob_malloc(handle->data_buffer->get_buffer_size() + sizeof(ObLoadFileBuffer),
-                                            ObMemAttr()))) {
+  } else if (OB_ISNULL(expr_buf = ob_malloc(handle->data_buffer->get_buffer_size() + sizeof(ObLoadFileBuffer)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     handle->err_records.reuse();
@@ -864,10 +862,8 @@ int ObLoadDataSPImpl::exec_insert(ObInsertTask &task)
 {
   int ret = OB_SUCCESS;
   int64_t sql_buff_len_init = OB_MALLOC_BIG_BLOCK_SIZE; //2M
-  ObMemAttr attr;
   ObSqlString sql_str;
   ObSEArray<ObString, 1> single_row_values;
-  sql_str.set_attr(attr);
 
   OZ (single_row_values.reserve(task.column_count_));
   OZ (sql_str.extend(sql_buff_len_init));
@@ -1914,8 +1910,7 @@ int ObLoadDataSPImpl::ToolBox::init(ObExecContext &ctx, ObLoadDataStmt &load_stm
     void *buf = NULL;
     num_of_file_column = load_stmt.get_field_or_var_list().count();
     num_of_table_column = insert_infos.count();
-    if (OB_ISNULL(buf = ob_malloc(ObLoadFileBuffer::MAX_BUFFER_SIZE,
-                                         ObMemAttr()))) {
+    if (OB_ISNULL(buf = ob_malloc(ObLoadFileBuffer::MAX_BUFFER_SIZE))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (FALSE_IT(expr_buffer = new(buf) ObLoadFileBuffer(
                           ObLoadFileBuffer::MAX_BUFFER_SIZE - sizeof(ObLoadFileBuffer)))) {
@@ -2043,7 +2038,6 @@ int ObLoadDataSPImpl::ToolBox::init(ObExecContext &ctx, ObLoadDataStmt &load_stm
   if (OB_SUCC(ret)) {
     const int64_t fake_file_size = (file_size > 0) ? file_size : (2 << 30); // use 2G as default in load local mode
     int64_t max_task_count = (fake_file_size / ObLoadFileBuffer::MAX_BUFFER_SIZE + 1) * 2;
-    file_buf_row_num.set_attr(ObMemAttr());
     if (OB_FAIL(file_buf_row_num.reserve(max_task_count))) {
     }
   }

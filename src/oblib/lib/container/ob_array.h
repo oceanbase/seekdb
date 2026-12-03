@@ -80,9 +80,9 @@ public:
     UNUSEDx(sz);
     return nullptr;
   }
-  virtual void *alloc(const int64_t sz, const ObMemAttr &attr) override
+  virtual void *alloc(const int64_t sz) override
   {
-    UNUSEDx(sz, attr);
+    UNUSEDx(sz);
     return nullptr;
   }
 
@@ -298,7 +298,6 @@ public:
 
   // deep copy
   explicit ObSEArrayImpl(const ObSEArrayImpl &other);
-  inline void set_attr(const lib::ObMemAttr &attr) { block_allocator_.set_attr(attr); }
   inline void set_block_size(const int64_t block_size) { block_size_ = block_size; }
   inline int64_t get_block_size() const { return block_size_; }
   inline void set_block_allocator(const BlockAllocatorT &alloc) { block_allocator_ = alloc; }

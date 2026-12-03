@@ -430,7 +430,7 @@ int TriggerHandle::calc_trigger_routine(
   ObArray<int64_t> path;
   trigger_id = ObTriggerInfo::get_trigger_spec_package_id(trigger_id);
   bool old_flag = false;
-  common::ObArenaAllocator tmp_allocator(common::ObMemAttr());
+  common::ObArenaAllocator tmp_allocator;
   CK (OB_NOT_NULL(exec_ctx.get_my_session()));
   OX (old_flag = exec_ctx.get_my_session()->is_for_trigger_package());
   OX (exec_ctx.get_my_session()->set_for_trigger_package(true));

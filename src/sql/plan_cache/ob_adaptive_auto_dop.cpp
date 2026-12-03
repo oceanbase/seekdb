@@ -34,13 +34,12 @@ int ObAdaptiveAutoDop::calculate_table_auto_dop(const ObPhysicalPlan &plan, Auto
   int ret = OB_SUCCESS;
   is_single_part = false;
   int64_t table_dop = -1;
-  ObMemAttr attr;
   const ObOpSpec *root_spec = plan.get_root_op_spec();
   if (OB_ISNULL(root_spec)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (map.created()) {
     map.clear();
-  } else if (OB_FAIL(map.create(common::hash::cal_next_prime(256), attr, attr))) {
+  } else if (OB_FAIL(map.create(common::hash::cal_next_prime(256)))) {
   }
   if (OB_SUCC(ret)
       && OB_FAIL(inner_calculate_table_auto_dop(*root_spec, map, table_dop, is_single_part))) {

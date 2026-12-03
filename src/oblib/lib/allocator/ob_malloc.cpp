@@ -159,14 +159,8 @@ int oceanbase::common::ObMemBuf::ensure_space(const int64_t size)
 
 void *oceanbase::common::ob_malloc_align(const int64_t alignment, const int64_t nbyte)
 {
-  return ob_malloc_align(alignment, nbyte, ObMemAttr());
-}
-
-void *oceanbase::common::ob_malloc_align(const int64_t align, const int64_t nbyte,
-                                         const ObMemAttr &attr)
-{
-  return ObAllocAlign::alloc_align(nbyte, align,
-      [](const int64_t size, const ObMemAttr &attr){ return ob_malloc(size, attr); }, attr);
+  return ObAllocAlign::alloc_align(nbyte, alignment,
+      [](const int64_t size){ return ob_malloc(size); });
 }
 
 void oceanbase::common::ob_free_align(void *ptr)

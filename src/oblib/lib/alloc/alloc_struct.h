@@ -48,15 +48,6 @@ static ssize_t get_page_size()
   return ob_get_page_size();
 }
 
-struct ObMemAttr
-{
-  uint64_t ctx_id_;
-  explicit ObMemAttr(uint64_t ctx_id = 0)
-      : ctx_id_(ctx_id)
-  {}
-  int64_t to_string(char* buf, const int64_t buf_len) const;
-};
-
 // Marks roaring-bitmap allocations that should be charged to the vector index
 // instead of the shared roaring memory pool. jemalloc does not consume labels,
 // so this is an explicit flag rather than a memory-label prefix.

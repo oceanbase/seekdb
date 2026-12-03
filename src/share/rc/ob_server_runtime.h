@@ -209,14 +209,14 @@ inline int check_server_runtime_ready()
   for (int64_t _server_module_loop = 0; _server_module_loop == 0; ++_server_module_loop) \
     if (OB_LIKELY(::oceanbase::share::g_server_modules_ready))
 
-inline void *server_malloc(const int64_t nbyte, const common::ObMemAttr &attr)
+inline void *server_malloc(const int64_t nbyte)
 {
-  return ob_malloc(nbyte, attr);
+  return ob_malloc(nbyte);
 }
 
 inline void *server_malloc(const int64_t nbyte)
 {
-  return server_malloc(nbyte, common::ObMemAttr());
+  return ob_malloc(nbyte);
 }
 
 inline void server_free(void *ptr)
@@ -225,16 +225,9 @@ inline void server_free(void *ptr)
 }
 
 inline void *server_malloc_align(const int64_t alignment,
-                                 const int64_t nbyte,
-                                 const common::ObMemAttr &attr)
-{
-  return ob_malloc_align(alignment, nbyte, attr);
-}
-
-inline void *server_malloc_align(const int64_t alignment,
                                  const int64_t nbyte)
 {
-  return server_malloc_align(alignment, nbyte, common::ObMemAttr());
+  return ob_malloc_align(alignment, nbyte);
 }
 
 inline void server_free_align(void *ptr)

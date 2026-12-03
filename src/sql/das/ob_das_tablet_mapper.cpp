@@ -38,7 +38,7 @@ static int append_unique_partition_ids(ObIArray<Id> &dest, const ObIArray<Id> &s
     ret = append_array_no_dup(dest, src);
   } else {
     hash::ObHashSet<Id, hash::NoPthreadDefendMode> seen;
-    OZ(seen.create(dest.count() + src.count(), ObMemAttr()));
+    OZ(seen.create(dest.count() + src.count()));
     for (int64_t i = 0; OB_SUCC(ret) && i < dest.count(); ++i) {
       if (OB_HASH_EXIST == (ret = seen.set_refactored(dest.at(i), 0 /* no overwrite */))) {
         ret = OB_SUCCESS;

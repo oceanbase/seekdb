@@ -45,7 +45,7 @@ public:
   ~ObDDLRowFile()
   {
     if (is_opened_) {
-      IGNORE_RETURN close();
+      IGNORE_RETURN close;
     }
   }
   int open(const ObIArray<ObColumnSchemaItem>  &all_column_schema_its,
@@ -95,7 +95,6 @@ public:
     sync_chunk_data_(nullptr),
     spool_factory_(nullptr)
   {
-    row_file_arr_.set_attr(ObMemAttr());
   }
   ~ObDDLRowFileGenerator()
   {

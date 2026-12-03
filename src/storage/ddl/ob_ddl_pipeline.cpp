@@ -1384,7 +1384,7 @@ int ObHNSWEmbeddingOperator::init(const ObTabletID &tablet_id)
         embedmgr_ = nullptr;
       } else {
         batch_size_ = 64; // TODO(fanfangyao.ffy): To be tuned
-        void *batch_buf = ob_malloc(sizeof(ObTaskBatchInfo), ObMemAttr());
+        void *batch_buf = ob_malloc(sizeof(ObTaskBatchInfo));
         if (OB_ISNULL(batch_buf)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else {
@@ -1661,7 +1661,7 @@ int ObHNSWEmbeddingOperator::flush_current_batch()
       }
     } else {
       // Create new batch for next round
-      void *batch_buf = ob_malloc(sizeof(ObTaskBatchInfo), ObMemAttr());
+      void *batch_buf = ob_malloc(sizeof(ObTaskBatchInfo));
       if (OB_ISNULL(batch_buf)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {

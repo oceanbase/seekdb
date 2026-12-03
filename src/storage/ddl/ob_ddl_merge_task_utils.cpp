@@ -49,7 +49,7 @@ int ObDDLMergeTaskUtils::check_idempodency(const ObIArray<ObDDLBlockMeta> &input
     write_stat->reset();
   } 
 
-  if (input_metas.count() > 0 && OB_FAIL(id_checksum_map.create(input_metas.count(), ObMemAttr()))) {
+  if (input_metas.count() > 0 && OB_FAIL(id_checksum_map.create(input_metas.count()))) {
     LOG_ERROR("failed to create checksum map", K(ret), K(input_metas.count()));
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < input_metas.count(); ++i) {

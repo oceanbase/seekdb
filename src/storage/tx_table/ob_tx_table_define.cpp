@@ -24,12 +24,11 @@ namespace storage
 
 void *TxDataDefaultAllocator::alloc(const int64_t size)
 {
-  common::ObMemAttr attr;
   
 if (size <= 0) {
     abort();
   }
-  return ob_malloc(size, attr);
+  return ob_malloc(size);
 }
 
 int ObTxCtxTableCommonHeader::serialize(char *buf, const int64_t buf_len, int64_t &pos) const

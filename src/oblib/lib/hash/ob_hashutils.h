@@ -1354,9 +1354,7 @@ public:
       p = NULL;
     }
   }
-  void set_attr(const ObMemAttr &attr) { attr_ = attr; }
 private:
-  ObMemAttr attr_;
 };
 
 template <class T, int64_t NODE_NUM>
@@ -1459,7 +1457,6 @@ public:
     }
   }
   void set_leak_check(const bool check) { leak_check_ = check; }
-  void set_attr(const ObMemAttr &attr) { allocer_.set_attr(attr); }
   int reserve(int64_t node_num)
   {
     int ret = OB_SUCCESS;

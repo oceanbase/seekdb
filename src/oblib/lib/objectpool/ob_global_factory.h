@@ -66,8 +66,7 @@ private:
 inline ObTCBlock *ObTCBlock::new_block(int32_t obj_size)
 {
   ObTCBlock *blk_ret = NULL;
-  ObMemAttr memattr;
-  void *ptr = ob_malloc(BLOCK_SIZE, memattr);
+  void *ptr = ob_malloc(BLOCK_SIZE);
   if (OB_ISNULL(ptr)) {
     LIB_LOG_RET(WARN, common::OB_ALLOCATE_MEMORY_FAILED, "no memory");
   } else {

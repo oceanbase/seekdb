@@ -46,13 +46,12 @@ ObLSReservedSnapshotMgr::~ObLSReservedSnapshotMgr()
 int ObLSReservedSnapshotMgr::init(ObLS *ls, ObLogHandler *log_handler)
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(nullptr == ls || nullptr == log_handler)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObIStorageClogRecorder::init(0/*max_saved_version*/, log_handler))) {
-  } else if (OB_FAIL(dependent_tablet_set_.create(HASH_BUCKET, attr, attr))) {
+  } else if (OB_FAIL(dependent_tablet_set_.create(HASH_BUCKET))) {
   } else {
     ls_ = ls;
     is_inited_ = true;

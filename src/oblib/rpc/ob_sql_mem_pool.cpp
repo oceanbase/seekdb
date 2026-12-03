@@ -44,7 +44,7 @@ struct ObSqlMemPool::Page
   char base_[];
 };
 static void* rpc_mem_pool_direct_alloc(int64_t sz) {
-  return common::ob_malloc(sz, ObMemAttr(common::ObCtxIds::DEFAULT_CTX_ID));
+  return common::ob_malloc(sz);
 }
 static void rpc_mem_pool_direct_free(void* p) { common::ob_free(p); }
 static ObSqlMemPool::Page* rpc_mem_pool_create_page(int64_t sz, int64_t cache_sz = ObSqlMemPool::RPC_POOL_PAGE_SIZE) {

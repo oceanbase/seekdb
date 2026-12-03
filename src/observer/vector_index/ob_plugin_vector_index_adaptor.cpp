@@ -959,8 +959,7 @@ int ObPluginVectorIndexAdaptor::init_hnswsq_mem_data()
     } else if (OB_ISNULL(snap_data_->extra_info_buf_ = OB_NEWx(ObVecExtraInfoBuffer, allocator_))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      snap_data_->vid_array_->set_attr(ObMemAttr());
-      snap_data_->vec_array_->set_attr(ObMemAttr());
+
       snap_data_->set_inited();
     }
     if (OB_FAIL(ret)) {
@@ -2956,7 +2955,7 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
 int ObPluginVectorIndexAdaptor::refresh_bitmap_background()
 {
   INIT_SUCC(ret);
-  common::ObArenaAllocator tmp_alloc(common::ObMemAttr());
+  common::ObArenaAllocator tmp_alloc;
   ObVectorQueryAdaptorResultContext ctx(0, &tmp_alloc, &tmp_alloc);
   ObArray<uint64_t> i_vids;
   share::SCN snapshot_scn;

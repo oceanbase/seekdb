@@ -461,8 +461,7 @@ int ObTempBlockStore::alloc_block(Block *&blk, const int64_t min_size, const boo
 
 void *ObTempBlockStore::alloc_blk_mem(const int64_t size, ObDList<LinkNode> *list)
 {
-  ObMemAttr attr;
-  void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, attr, size, list);
+  void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, size, list);
   if (nullptr != blk) {
     inc_mem_hold(size + sizeof(LinkNode));
     max_block_size_ = MAX(max_block_size_, size);

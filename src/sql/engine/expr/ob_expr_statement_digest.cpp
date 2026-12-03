@@ -87,7 +87,6 @@ int calc_digest_text(ObIAllocator &allocator,
     
     exec_ctx.set_physical_plan_ctx(&phy_plan_ctx);
     exec_ctx.set_my_session(session);
-    exec_ctx.set_mem_attr(ObMemAttr(ObCtxIds::EXECUTE_CTX_ID));
     sql_ctx.session_info_ = session;
     sql_ctx.schema_guard_ = schema_guard;
     ObPlanCacheCtx pc_ctx(sql_str, PC_TEXT_MODE, allocator, sql_ctx, exec_ctx);

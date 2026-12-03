@@ -44,16 +44,16 @@ inline void ob_print_mod_memory_usage(bool print_to_std = false,
   UNUSEDx(print_to_std, print_glibc_malloc_stats);
 }
 
-inline void *ob_malloc(const int64_t nbyte, const ObMemAttr &attr)
+inline void *ob_malloc(const int64_t nbyte)
 {
   void *ptr = NULL;
   auto *allocator = lib::ObMallocAllocator::get_instance();
   if (OB_NOT_NULL(allocator)) {
-    ptr = allocator->alloc(nbyte, attr);
+    ptr = allocator->alloc(nbyte);
   }
   if (OB_ISNULL(ptr)) {
     LIB_LOG_RET(WARN, OB_ALLOCATE_MEMORY_FAILED,
-                "allocate memory fail", K(attr), K(nbyte));
+                "allocate memory fail", K(nbyte));
   }
   return ptr;
 }
@@ -65,16 +65,16 @@ inline void ob_free(void *ptr)
   allocator->free(ptr);
 }
 
-inline void *ob_realloc(void *ptr, const int64_t nbyte, const ObMemAttr &attr)
+inline void *ob_realloc(void *ptr, const int64_t nbyte)
 {
   void *nptr = NULL;
   auto *allocator = lib::ObMallocAllocator::get_instance();
   if (OB_NOT_NULL(allocator)) {
-    nptr = allocator->realloc(ptr, nbyte, attr);
+    nptr = allocator->realloc(ptr, nbyte);
   }
   if (OB_ISNULL(nptr) && nbyte > 0) {
     LIB_LOG_RET(ERROR, OB_ALLOCATE_MEMORY_FAILED,
-                "allocate memory fail", K(attr), K(nbyte));
+                "allocate memory fail", K(nbyte));
   }
   return nptr;
 }
@@ -115,87 +115,49 @@ private:
   std::atomic<int64_t> live_bytes_;
 };
 
-void *ob_malloc_align(
-    const int64_t alignment, const int64_t nbyte,
-    const ObMemAttr &attr);
+void *ob_malloc_align(const int64_t alignment, const int64_t nbyte);
 void ob_free_align(void *ptr);
-
-// Deprecated interface
-inline void *ob_malloc(const int64_t nbyte)
-{
-  return ob_malloc(nbyte, ObMemAttr());
-}
-
-// Deprecated interface
-void *ob_malloc_align(
-    const int64_t alignment,
-    const int64_t nbyte);
 
 ////////////////////////////////////////////////////////////////
 class ObMalloc : public ObIAllocator
 {
 public:
   ObMalloc() {};
-  explicit ObMalloc(ObMemAttr attr)
-    : memattr_(attr)
-  {}
   virtual ~ObMalloc() {};
 public:
-  void set_attr(const ObMemAttr &attr) { memattr_ = attr; }
-  void *alloc(const int64_t sz)
+  void *alloc(const int64_t sz) override
   {
-    return ob_malloc(sz, memattr_);
-  }
-  void *alloc(const int64_t size, const ObMemAttr &attr)
-  {
-    return ob_malloc(size, attr);
-  }
-  void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
-  {
-    return ob_realloc(const_cast<void *>(ptr), size, attr);
+    return ob_malloc(sz);
   }
   void *realloc(void *ptr, const int64_t oldsz, const int64_t newsz) override
   {
     UNUSED(oldsz);
-    return ob_realloc(ptr, newsz, memattr_);
+    return ob_realloc(ptr, newsz);
   }
-  void free(void *ptr) { ob_free(ptr); };
-private:
-  ObMemAttr memattr_;
+  void free(void *ptr) override { ob_free(ptr); };
 };
 typedef ObMalloc ObTCMalloc;
 
 class MemoryContextMalloc final : public ObIAllocator
 {
 public:
-  explicit MemoryContextMalloc(const ObMemAttr &attr, ObIAllocator *backing = nullptr)
-    : attr_(attr),
-      backing_(backing),
+  explicit MemoryContextMalloc(ObIAllocator *backing = nullptr)
+    : backing_(backing),
       live_bytes_(0)
   {}
   ~MemoryContextMalloc() override = default;
 
   void *alloc(const int64_t size) override
   {
-    return alloc(size, attr_);
-  }
-
-  void *alloc(const int64_t size, const ObMemAttr &attr) override
-  {
-    void *ptr = nullptr == backing_ ? ob_malloc(size, attr) : backing_->alloc(size, attr);
+    void *ptr = nullptr == backing_ ? ob_malloc(size) : backing_->alloc(size);
     account_alloc(ptr);
     return ptr;
-  }
-
-  void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
-  {
-    return realloc_with_attr(const_cast<void *>(ptr), size, attr);
   }
 
   void *realloc(void *ptr, const int64_t old_size, const int64_t new_size) override
   {
     UNUSED(old_size);
-    return realloc_with_attr(ptr, new_size, attr_);
+    return realloc_without_attr(ptr, new_size);
   }
 
   void free(void *ptr) override
@@ -215,7 +177,7 @@ public:
   int64_t used() const override { return total(); }
 
 private:
-  void *realloc_with_attr(void *ptr, const int64_t size, const ObMemAttr &attr)
+  void *realloc_without_attr(void *ptr, const int64_t size)
   {
     if (nullptr != ptr && 0 == size) {
       free(ptr);
@@ -223,7 +185,7 @@ private:
     }
     const int64_t old_usable_size = usable_size(ptr);
     void *new_ptr = nullptr == backing_
-        ? ob_realloc(ptr, size, attr) : backing_->realloc(ptr, size, attr);
+        ? ob_realloc(ptr, size) : backing_->realloc(ptr, 0, size);
     if (nullptr != new_ptr) {
       account_realloc(old_usable_size, usable_size(new_ptr));
     }
@@ -248,7 +210,6 @@ private:
   }
 
 private:
-  ObMemAttr attr_;
   ObIAllocator *backing_;
   std::atomic<int64_t> live_bytes_;
 };
@@ -308,11 +269,6 @@ public:
       ptr = mem_buf_;
     }
     return ptr;
-  }
-  virtual void *alloc(int64_t sz, const ObMemAttr &attr) override
-  {
-    UNUSEDx(attr);
-    return alloc(sz);
   }
   virtual void free(void *ptr) override
   {

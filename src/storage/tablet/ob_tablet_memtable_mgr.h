@@ -123,7 +123,7 @@ class ObTabletMemtableMgrPool
 {
 public:
   ObTabletMemtableMgrPool()
-    : allocator_(sizeof(ObTabletMemtableMgr), ObMemAttr()),
+    : allocator_(sizeof(ObTabletMemtableMgr)),
       count_(0) {}
   void destroy()
   {

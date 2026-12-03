@@ -51,7 +51,6 @@ int ObPiece::piece_init(ObSQLSessionInfo &session,
   set_stmt_id(stmt_id);
   set_param_id(param_id);
   param.set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE)
-      .set_mem_attr(ObCtxIds::DEFAULT_CTX_ID);
   if (OB_ISNULL(piece_cache = session.get_piece_cache())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(piece_cache->mem_context_->CREATE_CONTEXT(entity_, param))) {

@@ -15,22 +15,10 @@
  */
 
 #include "lib/alloc/alloc_struct.h"
-#include <inttypes.h>
-#include "lib/utility/ob_print_utils.h"
 
 namespace oceanbase
 {
 namespace lib
 {
-
-int64_t ObMemAttr::to_string(char* buf, const int64_t buf_len) const
-{
-  int64_t pos = 0;
-  (void)common::logdata_printf(
-      buf, buf_len, pos,
-      "ctx_id=%" PRId64, ctx_id_);
-  return pos;
-}
-
 } // end of namespace lib
 } // end of namespace oceanbase

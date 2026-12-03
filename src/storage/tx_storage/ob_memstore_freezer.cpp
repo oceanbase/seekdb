@@ -103,7 +103,7 @@ int ObMemstoreFreezer::init()
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!GCTX.self_addr().is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(freeze_trigger_timer_.init("MemstoreFreezer", ObMemAttr()))) {
+  } else if (OB_FAIL(freeze_trigger_timer_.init("MemstoreFreezer"))) {
   } else {
     is_freezing_tx_data_ = false;
     self_ = GCTX.self_addr();

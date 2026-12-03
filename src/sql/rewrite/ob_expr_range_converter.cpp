@@ -1056,7 +1056,7 @@ int ObExprRangeConverter::get_row_in_range_ndoe(const ObRawExpr &l_expr,
         LOG_WARN("failed to allocate memory for se array");
       } else {
         TmpExprArray *val_exprs = new(ptr)TmpExprArray();
-        val_exprs->set_attr(ObMemAttr());
+
         ret = all_val_exprs.push_back(val_exprs);
       }
     }

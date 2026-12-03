@@ -306,7 +306,6 @@ int ObSubSchemaCtx::init()
   } else if (OB_FAIL(storage->subschema_reverse_map_.create(SUBSCHEMA_BUCKET_NUM))) {
   } else if (OB_FAIL(storage->enum_set_meta_reverse_map_.create(SUBSCHEMA_BUCKET_NUM))) {
   } else {
-    storage->subschema_array_.set_attr(ObMemAttr());
     used_subschema_id_ = MAX_NON_RESERVED_SUBSCHEMA_ID;
     storage_ = storage;
   }

@@ -141,7 +141,7 @@ public:
   virtual ~ObDynamicQSync() { destroy(); }
   bool is_inited() const { return is_inited_; }
 
-  int init(const lib::ObMemAttr& mem_attr)
+  int init()
   {
     int ret = OB_SUCCESS;
     if (OB_UNLIKELY(is_inited_)) {

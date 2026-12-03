@@ -152,8 +152,8 @@ int ObBlockStatIterator::ObBlockStatKeyCmp::cmp(const ObBlockStatIterator::ObBlo
 
 ObBlockStatIterator::ObBlockStatIterator()
   : scan_param_(nullptr),
-    allocator_(ObMemAttr()),
-    merged_endkey_allocator_(ObMemAttr()),
+    allocator_(),
+    merged_endkey_allocator_(),
     stat_collector_(),
     scan_range_(),
     get_table_param_(),

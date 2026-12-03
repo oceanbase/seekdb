@@ -99,7 +99,6 @@ public:
   ObServerCompactionEventHistory()
   : ObInfoRingArray(allocator_)
   {
-    allocator_.set_attr(ObMemAttr());
   }
   ~ObServerCompactionEventHistory() {}
   static int server_module_init(ObServerCompactionEventHistory* &event_history);

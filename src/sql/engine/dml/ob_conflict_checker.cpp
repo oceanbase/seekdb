@@ -236,11 +236,9 @@ int ObConflictChecker::init_conflict_checker(const ObExprFrameInfo *expr_frame_i
   table_access_ = table_access;
   OZ(conflict_map_array_.allocate_array(allocator_, constraint_cnt), constraint_cnt);
   if (OB_SUCC(ret)) {
-    ObMemAttr mem_attr;
     
     das_ref_.set_expr_frame_info(expr_frame_info);
     // Here attention is needed
-    das_ref_.set_mem_attr(mem_attr);
     das_ref_.set_use_snapshot_opt(use_response_snapshot);
   }
   OZ(init_das_scan_rtdef());
@@ -253,7 +251,7 @@ int ObConflictChecker::get_tmp_string_buffer(ObIAllocator *&allocator)
   allocator = nullptr;
   if (OB_ISNULL(tmp_mem_ctx_)) {
     lib::ContextParam param;
-    param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID)
+    param
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(tmp_mem_ctx_, param))) {
     }

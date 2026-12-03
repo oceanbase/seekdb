@@ -68,15 +68,12 @@ void HazptrTLCache::flush()
 }
 
 HazardDomain::HazardDomain()
-    : bit_set_attr_(),
-      hazptr_attr_(),
-      hazptr_allocator_(hazptr_attr_),
+    : hazptr_allocator_(),
       bit_set_(),
       bit_set_mu_(),
       retire_list_(nullptr),
       retired_memory_size_(0)
 {
-  bit_set_.set_attr(bit_set_attr_);
   bit_set_mu_.enable_record_stat(false);
 }
 

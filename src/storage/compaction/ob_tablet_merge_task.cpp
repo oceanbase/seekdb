@@ -494,7 +494,6 @@ int ObTabletMergeExecuteDag::prepare_init(
     tablet_id_ = param.tablet_id_;
     if (OB_FAIL(result_.assign(result))) {
     } else {
-      table_key_array_.set_attr(ObMemAttr(ObCtxIds::MERGE_NORMAL_CTX_ID));
       for (int64_t i = 0; OB_SUCC(ret) && i < result.handle_.get_count(); ++i) {
         if (OB_FAIL(table_key_array_.push_back(result.handle_.get_table(i)->get_key()))) {
         }
@@ -958,7 +957,6 @@ void prepare_allocator(
                        ? ObCtxIds::MERGE_RESERVE_CTX_ID
                        : ObCtxIds::MERGE_NORMAL_CTX_ID;
 
-  allocator.set_attr(lib::ObMemAttr(ctx_id));
 }
 
 } // namespace compaction

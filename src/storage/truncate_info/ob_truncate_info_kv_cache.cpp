@@ -209,7 +209,7 @@ int ObTruncateInfoKVCacheUtil::put_truncate_info_array(
     ObIArray<ObTruncateInfo *> &distinct_array)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator temp_allocator(ObMemAttr());
+  ObArenaAllocator temp_allocator;
   ObTruncateInfoCacheValue cache_value;
   if (OB_UNLIKELY(!cache_key.is_valid() || distinct_array.empty())) {
     ret = OB_INVALID_ARGUMENT;

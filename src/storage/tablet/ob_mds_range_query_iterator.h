@@ -102,7 +102,7 @@ private:
 template <typename K, typename T>
 ObSingleTabletMdsRangeQueryIterator<K, T>::ObSingleTabletMdsRangeQueryIterator()
   : is_inited_(false),
-    allocator_(ObMemAttr()),
+    allocator_(),
     mds_table_iter_(),
     mds_sstable_iter_(),
     mds_table_end_(false),

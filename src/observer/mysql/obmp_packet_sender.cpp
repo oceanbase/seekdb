@@ -162,7 +162,7 @@ encode_row_packet(const OMPKRow &row_packet,
       encode_ret = OB_INVALID_ARGUMENT;
       LOG_WARN("invalid MySQL Row cell count", K(cell_count));
     } else {
-      ObArenaAllocator scratch_allocator(ObMemAttr());
+      ObArenaAllocator scratch_allocator;
       ObSEArray<ObMySQLCellValue, 16> values;
       ObSEArray<oceanbase::nio::NioMysqlCellView, 16> views;
       if (OB_FAIL(values.prepare_allocate(cell_count))) {
@@ -586,7 +586,7 @@ int ObMPPacketSender::send_error_packet(int err,
       }
     }
     if (OB_SUCC(ret)) {
-      ObArenaAllocator allocator(ObMemAttr());
+      ObArenaAllocator allocator;
       ObString new_message = message;
       ObCollationType client_cs_type = CS_TYPE_UTF8MB4_BIN;
 

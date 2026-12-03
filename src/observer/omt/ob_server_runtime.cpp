@@ -56,8 +56,7 @@ int ObPxPools::init()
 {
   static int PX_POOL_COUNT = 128; // 128 groups, generally enough
   int ret = OB_SUCCESS;
-  ObMemAttr attr;
-  if (OB_FAIL(pool_map_.create(PX_POOL_COUNT, attr, attr))) {
+  if (OB_FAIL(pool_map_.create(PX_POOL_COUNT))) {
   }
   return ret;
 }

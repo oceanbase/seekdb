@@ -477,7 +477,7 @@ int ObClusteredIndexBlockWriter::make_clustered_index_micro_block_with_reuse(
   // `ObIndexBlockTreeCursor` (dispatch IO + reuse clustered micro block is worse).
   const int64_t rowkey_column_count = micro_block_header.rowkey_column_count_;
   ObMicroIndexInfo index_info;
-  ObArenaAllocator row_key_allocator(ObMemAttr());
+  ObArenaAllocator row_key_allocator;
   while (OB_SUCC(ret)) {
     row_key_allocator.reuse();
     ObIndexBlockRowDesc clustered_row_desc;

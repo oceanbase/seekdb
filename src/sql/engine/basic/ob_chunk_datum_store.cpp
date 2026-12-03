@@ -561,8 +561,7 @@ void *ObChunkDatumStore::alloc_blk_mem(const int64_t size, const bool for_iterat
   int ret = OB_SUCCESS;
   if (size < 0) {
   } else {
-    ObMemAttr attr(ctx_id_);
-    void *mem = allocator_->alloc(size, attr);
+    void *mem = allocator_->alloc(size);
     if (NULL == mem) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {

@@ -54,7 +54,6 @@ public:
 
   void set_row_mem_attr()
   {
-    allocator_.set_attr(lib::ObMemAttr());
   }
 
   int init(const uint64_t plan_id)

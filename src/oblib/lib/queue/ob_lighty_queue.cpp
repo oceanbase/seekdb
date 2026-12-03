@@ -42,7 +42,6 @@ void ObLightyCond::wait(const uint32_t cmp, const int64_t timeout)
 int ObLightyQueue::init(const uint64_t capacity) {
   int ret = OB_SUCCESS;
   uint64_t n_cond = calc_n_cond(capacity);
-  ObMemAttr attr;
   
   if (is_inited()) {
     ret = OB_INIT_TWICE;
@@ -198,8 +197,7 @@ static int64_t get_us() { return ::oceanbase::common::ObTimeUtility::current_tim
 
 int LightyQueue::init(const uint64_t capacity)
 {
-  ObMemAttr attr;
-  return queue_.init(capacity, global_default_allocator, attr);
+  return queue_.init(capacity, global_default_allocator);
 }
 
 int LightyQueue::push(void *data, const int64_t timeout)

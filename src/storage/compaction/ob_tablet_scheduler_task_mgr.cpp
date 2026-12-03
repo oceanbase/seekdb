@@ -160,14 +160,14 @@ int ObTabletSchedulerTaskMgr::start()
 {
   int ret = OB_SUCCESS;
   const bool repeat = true;
-  if (OB_FAIL(merge_loop_timer_.init("MergeLoop", ObMemAttr()))) {
+  if (OB_FAIL(merge_loop_timer_.init("MergeLoop"))) {
   } else if (OB_FAIL(merge_loop_timer_.schedule(merge_loop_task_, schedule_interval_, repeat))) {
-  } else if (OB_FAIL(sstable_gc_timer_.init("SSTableGC", ObMemAttr()))) {
+  } else if (OB_FAIL(sstable_gc_timer_.init("SSTableGC"))) {
   } else if (OB_FAIL(sstable_gc_timer_.schedule(sstable_gc_task_, SSTABLE_GC_INTERVAL, repeat))) {
-  } else if (OB_FAIL(compaction_refresh_timer_.init("CompRefresh", ObMemAttr()))) {
+  } else if (OB_FAIL(compaction_refresh_timer_.init("CompRefresh"))) {
   } else if (OB_FAIL(compaction_refresh_timer_.schedule(info_pool_resize_task_, INFO_POOL_RESIZE_INTERVAL, repeat))) {
   } else if (OB_FAIL(compaction_refresh_timer_.schedule(tablet_updater_refresh_task_, TABLET_UPDATER_REFRESH_INTERVAL, repeat))) {
-  } else if (OB_FAIL(medium_loop_timer_.init("MediumLoop", ObMemAttr()))) {
+  } else if (OB_FAIL(medium_loop_timer_.init("MediumLoop"))) {
   } else if (OB_FAIL(medium_loop_timer_.schedule(medium_loop_task_, schedule_interval_, repeat))) {
   } else {
     ATOMIC_STORE(&is_active_medium_loop_, false);

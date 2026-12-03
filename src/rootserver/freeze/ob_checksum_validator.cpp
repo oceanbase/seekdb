@@ -41,7 +41,6 @@ int ObChecksumValidator::init(
   } else if (OB_FAIL(local_ckm_items_.init(DEFAULT_TABLET_CNT))) {
   } else {
     is_primary_service_ = is_primary_service;
-    cur_tablet_ids_.set_attr(ObMemAttr());
     sql_proxy_ = &sql_proxy;
     is_inited_ = true;
   }
@@ -588,7 +587,6 @@ int ObChecksumValidator::handle_fts_checksum(
   } else {
     schema_guard_ = &schema_guard;
     ObSEArray<int64_t, 16> finish_table_ids;
-    finish_table_ids.set_attr(ObMemAttr());
     for (int64_t arr_idx = 0; OB_SUCC(ret) && arr_idx < fts_group_array.count(); ++arr_idx) {
       const ObFTSGroup &fts_group = fts_group_array.at(arr_idx);
       if (OB_FAIL(validate_rowkey_doc_indexs(fts_group, finish_table_ids))) {
@@ -613,7 +611,7 @@ int ObChecksumValidator::handle_fts_checksum(
 int ObChecksumValidator::validate_rowkey_doc_indexs(const ObFTSGroup &fts_group, ObIArray<int64_t> &finish_table_ids)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator(ObMemAttr());
+  ObArenaAllocator tmp_allocator;
   ObTableCkmItems* ckm_item[3];
   for (int64_t i = 0; OB_SUCC(ret) && i < 3; ++i) {
     void *buf = nullptr;

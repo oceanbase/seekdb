@@ -242,7 +242,7 @@ ObLinkedMacroBlockItemReader::ObLinkedMacroBlockItemReader()
 {
 }
 
-int ObLinkedMacroBlockItemReader::init(storage_io::BlockOwner &blocks, const MacroBlockId &entry_block, const ObMemAttr &mem_attr)
+int ObLinkedMacroBlockItemReader::init(storage_io::BlockOwner &blocks, const MacroBlockId &entry_block)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
@@ -251,7 +251,6 @@ int ObLinkedMacroBlockItemReader::init(storage_io::BlockOwner &blocks, const Mac
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(block_reader_.init(blocks, entry_block))) {
   } else {
-    allocator_.set_attr(mem_attr);
     is_inited_ = true;
   }
   return ret;

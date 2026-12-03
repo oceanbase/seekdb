@@ -77,23 +77,23 @@ ObBasicSessionInfo::ObBasicSessionInfo()
       cached_runtime_config_version_(0),
       block_allocator_(SMALL_BLOCK_SIZE, common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
                        // Here subtracting 32 is to adapt to the ObMalloc alignment rule, preventing memory allocation exceeding 8k
-                       ObMalloc(lib::ObMemAttr())),
+                       ObMalloc()),
       ps_session_info_allocator_(sizeof(ObPsSessionInfo), common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
                                  // Here subtracting 32 is to adapt to the ObMalloc alignment rule, preventing memory allocation exceeding 8k
-                                 ObMalloc(lib::ObMemAttr())),
+                                 ObMalloc()),
       cursor_info_allocator_(sizeof(pl::ObPLServerCursorInfo), common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
-                             ObMalloc(lib::ObMemAttr())),
+                             ObMalloc()),
       package_info_allocator_(sizeof(pl::ObPLPackageState), common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
-                              ObMalloc(lib::ObMemAttr())),
-      sess_level_name_pool_(lib::ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
-      conn_level_name_pool_(lib::ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+                              ObMalloc()),
+      sess_level_name_pool_( OB_MALLOC_NORMAL_BLOCK_SIZE),
+      conn_level_name_pool_( OB_MALLOC_NORMAL_BLOCK_SIZE),
       json_pl_mngr_(0),
       trans_flags_(),
       sql_scope_flags_(),
       need_reset_package_(false),
-      base_sys_var_alloc_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
-      inc_sys_var_alloc1_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
-      inc_sys_var_alloc2_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      base_sys_var_alloc_( OB_MALLOC_NORMAL_BLOCK_SIZE),
+      inc_sys_var_alloc1_( OB_MALLOC_NORMAL_BLOCK_SIZE),
+      inc_sys_var_alloc2_( OB_MALLOC_NORMAL_BLOCK_SIZE),
       current_buf_index_(0),
       bucket_allocator_wrapper_(&block_allocator_),
       user_var_val_map_(SMALL_BLOCK_SIZE, ObWrapperAllocator(&block_allocator_)),
@@ -120,7 +120,7 @@ ObBasicSessionInfo::ObBasicSessionInfo()
       capability_(),
       changed_sys_vars_(),
       changed_user_vars_(),
-      changed_var_pool_(ObMemAttr(), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      changed_var_pool_( OB_MALLOC_NORMAL_BLOCK_SIZE),
       is_database_changed_(false),
       debug_sync_actions_(),
       debug_sync_broadcaster_(nullptr),
@@ -155,7 +155,6 @@ ObBasicSessionInfo::ObBasicSessionInfo()
   ssl_cipher_buff_[0] = '\0';
   inc_sys_var_alloc_[0] = &inc_sys_var_alloc1_;
   inc_sys_var_alloc_[1] = &inc_sys_var_alloc2_;
-  influence_plan_var_indexs_.set_attr(ObMemAttr());
   thread_name_[0] = '\0';
 }
 
@@ -4106,7 +4105,7 @@ int ObBasicSessionInfo::store_query_string_(const ObString &stmt, int64_t& buf_l
       buf_len = 0;
     }
     int64_t len = MAX(MIN_CUR_QUERY_LEN, truncated_len + 1);
-    char *buf = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr()));
+    char *buf = reinterpret_cast<char*>(ob_malloc(len));
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -4137,7 +4136,7 @@ int ObBasicSessionInfo::store_query_string_(const ObString &stmt)
       thread_data_.cur_query_buf_len_ = 0;
     }
     int64_t len = MAX(MIN_CUR_QUERY_LEN, truncated_len + 1);
-    char *buf = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr()));
+    char *buf = reinterpret_cast<char*>(ob_malloc(len));
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -4422,7 +4421,7 @@ int ObBasicSessionInfo::base_save_session(BaseSavedValue &saved_value, bool skip
       ob_free(saved_value.cur_query_);
     }
     int64_t len = MAX(MIN_CUR_QUERY_LEN, truncated_len + 1);
-    saved_value.cur_query_ = reinterpret_cast<char*>(ob_malloc(len, ObMemAttr()));
+    saved_value.cur_query_ = reinterpret_cast<char*>(ob_malloc(len));
     if (OB_ISNULL(saved_value.cur_query_)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       saved_value.cur_query_buf_len_ = 0;

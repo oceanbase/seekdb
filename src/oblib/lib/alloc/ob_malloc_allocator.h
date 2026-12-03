@@ -36,8 +36,7 @@ public:
   virtual ~ObMallocAllocator();
 
   void *alloc(const int64_t size);
-  void *alloc(const int64_t size, const ObMemAttr &attr);
-  void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr);
+  void *realloc(const void *ptr, const int64_t size);
   void free(void *ptr);
 
   static ObMallocAllocator *get_instance();

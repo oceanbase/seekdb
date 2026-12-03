@@ -242,7 +242,7 @@ public:
       {
         int ret = OB_SUCCESS;
         if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(mem_context_,
-            lib::ContextParam().set_mem_attr()))) {
+            lib::ContextParam()))) {
         } else if (OB_ISNULL(mem_context_)) {
           ret = OB_ERR_UNEXPECTED;
           SQL_ENG_LOG(WARN, "null memory entity returned");

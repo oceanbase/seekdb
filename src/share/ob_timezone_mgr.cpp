@@ -56,7 +56,7 @@ int ObTimezoneMgr::init(ObMySQLProxy &sql_proxy)
   int ret = OB_SUCCESS;
   is_inited_ = true;
   if (OB_FAIL(init_timezone(sql_proxy))) {
-  } else if (OB_FAIL(timer_.init("TimezoneMgr", ObMemAttr()))) {
+  } else if (OB_FAIL(timer_.init("TimezoneMgr"))) {
   }
   return ret;
 }

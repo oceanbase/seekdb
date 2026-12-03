@@ -2288,8 +2288,7 @@ int ObTransformTempTable::evaluate_cte_cost_partially(ObDMLStmt *root_stmt,
     ObTransformerImpl trans(ctx_);
     bool trans_happended = false;
     uint64_t trans_rules = ALL_EXPR_LEVEL_HEURISTICS_RULES;
-    param.set_mem_attr(
-                       ObCtxIds::DEFAULT_CTX_ID)
+    param
        .set_properties(lib::USE_TL_PAGE_OPTIONAL)
        .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);
     if (OB_FAIL(trans.transform_rule_set(root_stmt, 
@@ -2376,8 +2375,7 @@ int ObTransformTempTable::evaluate_cte_cost_globally(ObDMLStmt *origin_root,
     ObTransformerImpl trans(ctx_);
     bool trans_happended = false;
     uint64_t trans_rules = ALL_HEURISTICS_RULES | (1L << TEMP_TABLE_OPTIMIZATION);
-    param.set_mem_attr(
-                       ObCtxIds::DEFAULT_CTX_ID)
+    param
        .set_properties(lib::USE_TL_PAGE_OPTIONAL)
        .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);
     if (OB_FAIL(add_semi_to_inner_hint_if_need(root_stmt, semi_join_stmt_ids))) {

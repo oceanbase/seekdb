@@ -165,7 +165,7 @@ public:
         task_status_(),
         sys_task_id_(),
         in_thread_pool_(false),
-        allocator_(ObMemAttr()), // set after init
+        allocator_(), // set after init
         extra_data_()
   {}
   virtual ~ObVecIndexAsyncTaskCtx();
@@ -220,10 +220,9 @@ public:
   bool is_stop() { return stop_; }
   VecIndexAsyncTaskMap &get_async_task_map() { return task_ctx_map_; }
   ObIAllocator *get_allocator() { return &allocator_; }
-  TO_STRING_KV(K(mem_attr_));
+  TO_STRING_KV(K_(processing_task_cnt), K_(stop));
 
 private:
-  ObMemAttr mem_attr_;
   VecIndexAsyncTaskMap task_ctx_map_;
   ObArenaAllocator allocator_;
   volatile int64_t processing_task_cnt_;
@@ -266,14 +265,14 @@ class ObPluginVectorIndexAdaptor;
 class ObVecIndexIAsyncTask
 {
 public:
-  ObVecIndexIAsyncTask(const ObMemAttr &mem_attr)
+  ObVecIndexIAsyncTask()
       : is_inited_(false),
         task_type_(ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_TASK_TYPE_INVALID),
         ctx_(nullptr),
         vec_idx_mgr_(nullptr),
         old_adapter_(nullptr),
-        mem_attr_(mem_attr),
-        allocator_(ObMemAttr()),
+        mem_attr_(),
+        allocator_(),
         all_finished_(false)
   {}
   virtual ~ObVecIndexIAsyncTask() {}
@@ -294,7 +293,6 @@ protected:
   ObVecIndexAsyncTaskCtx *ctx_;
   ObPluginVectorIndexMgr *vec_idx_mgr_;
   ObPluginVectorIndexAdaptor* old_adapter_;
-  ObMemAttr mem_attr_;
   common::ObArenaAllocator allocator_;
   bool all_finished_;
   DISALLOW_COPY_AND_ASSIGN(ObVecIndexIAsyncTask);
@@ -334,7 +332,7 @@ class ObVecIndexAsyncTask : public ObVecIndexIAsyncTask
 {
 public:
   ObVecIndexAsyncTask() 
-      : ObVecIndexIAsyncTask(ObMemAttr())
+      : ObVecIndexIAsyncTask()
   {
   }
   virtual ~ObVecIndexAsyncTask() {}

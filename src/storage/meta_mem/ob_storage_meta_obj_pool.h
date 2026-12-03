@@ -281,15 +281,13 @@ ObStorageMetaObjPool<T>::ObStorageMetaObjPool(
     const uint64_t ctx_id,
     TryWashTabletFunc *wash_func,
     const bool allow_over_max_free_num)
-  : ObBaseResourcePool<T>(max_free_list_num, &allocator_,
-      lib::ObMemAttr(ctx_id)),
+  : ObBaseResourcePool<T>(max_free_list_num, &allocator_),
       wash_func_(wash_func),
       used_obj_cnt_(0),
       allow_over_max_free_num_(allow_over_max_free_num)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
-      lib::ObMemAttr(ctx_id)))) {
+  if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), common::OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
   }
   abort_unless(OB_SUCCESS == ret);
 }

@@ -294,7 +294,6 @@ public:
                K_(total_free_cnt));
 private:
 
-  common::ObMemAttr attr_;
   int64_t total_part_cnt_;
   volatile int64_t total_alloc_cnt_;
   int64_t total_free_cnt_;
@@ -485,7 +484,6 @@ struct ObShuffleTaskHandle {
   common::ObBitSet<> &string_values;
   ObShuffleResult result;
   ObSEArray<ObParserErrRec, 16> err_records;
-  common::ObMemAttr attr;
   TO_STRING_KV("task_id", result.task_id_);
 };
 

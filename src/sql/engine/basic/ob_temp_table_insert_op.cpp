@@ -68,7 +68,7 @@ int ObTempTableInsertOp::inner_open()
   } else if (OB_ISNULL(mem_context_)) {
     lib::ContextParam param;
     
-    param.set_mem_attr(ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -228,11 +228,8 @@ int ObTempTableInsertOp::init_chunk_row_store(ObDTLIntermResultInfo *&chunk_row_
     ret = OB_ERR_UNEXPECTED;
   } else {
     
-    ObMemAttr mem_attr(ObCtxIds::WORK_AREA);
     dtl::ObDTLIntermResultInfoGuard result_info_guard;
-    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::dtl::ObDTLIntermResultManager>()->create_interm_result_info(
-                                          mem_attr,
-                                          result_info_guard,
+    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::dtl::ObDTLIntermResultManager>()->create_interm_result_info(result_info_guard,
                                           dtl::ObDTLIntermResultMonitorInfo(
                                             MY_INPUT.qc_id_,
                                             MY_INPUT.dfo_id_,

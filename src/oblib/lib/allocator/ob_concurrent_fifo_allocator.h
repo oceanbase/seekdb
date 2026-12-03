@@ -34,15 +34,13 @@ public:
   int init(const int64_t page_size,
            const int64_t total_limit);
   int init(const int64_t page_size,
-           const lib::ObMemAttr &attr,
            const int64_t total_limit);
   void destroy();
   void purge();
 public:
-  void set_attr(const lib::ObMemAttr &attr);
   void set_nway(int nway) { inner_allocator_.set_nway(nway); }
   void *alloc(const int64_t size);
-  void *alloc(const int64_t size, const ObMemAttr &attr);
+  void *alloc(const int64_t size);
   void free(void *ptr);
   int64_t allocated() const;
   int64_t hold() const {return 0;}

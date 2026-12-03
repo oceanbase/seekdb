@@ -271,7 +271,7 @@ int ObCompactionMemPool::init()
 
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(shrink_timer_.init("MergeMemPool", ObMemAttr()))) {
+  } else if (OB_FAIL(shrink_timer_.init("MergeMemPool"))) {
   } else if (OB_FAIL(shrink_timer_.schedule(mem_shrink_task_, CHECK_SHRINK_INTERVAL, repeat))) {
   } else {
 

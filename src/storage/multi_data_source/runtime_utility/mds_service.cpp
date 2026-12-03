@@ -38,10 +38,10 @@ int ObMdsService::server_module_init(ObMdsService *&mds_service)
     ret = OB_INIT_TWICE;
     MDS_LOG(ERROR, "init MDS service twice!", KR(ret), KPC(mds_service));
   } else if (MDS_FAIL(mds_service->recyle_timer_.init(
-      "MdsTRecyle", common::ObMemAttr()))) {
+      "MdsTRecyle"))) {
     MDS_LOG(WARN, "fail to init MdsServiceRecycle timer", K(ret));
   } else if (MDS_FAIL(mds_service->dump_status_timer_.init(
-      "MdsTDump", common::ObMemAttr()))) {
+      "MdsTDump"))) {
     MDS_LOG(WARN, "fail to init MdsServiceDumpStatus timer", K(ret));
   } else {
     mds_service->is_inited_ = true;
@@ -335,7 +335,6 @@ namespace share
 int ObMdsAllocator::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr mem_attr;
   // TODO : @gengli new ctx id?
 
   mem_attr.ctx_id_ = ObCtxIds::MDS_DATA_ID;
@@ -348,8 +347,8 @@ int ObMdsAllocator::init()
   } else if (OB_ISNULL(throttle_tool_)) {
     ret = OB_ERR_UNEXPECTED;
     SHARE_LOG(WARN, "throttle tool is unexpected null", KP(throttle_tool_), KP(share_mem_alloc_mgr));
-  } else if (MDS_FAIL(allocator_.init(OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_, mem_attr))) {
-    MDS_LOG(WARN, "init vslice allocator failed", K(ret), K(OB_MALLOC_NORMAL_BLOCK_SIZE), KP(this), K(mem_attr));
+  } else if (MDS_FAIL(allocator_.init(OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_))) {
+    MDS_LOG(WARN, "init vslice allocator failed", K(ret), K(OB_MALLOC_NORMAL_BLOCK_SIZE), KP(this));
   } else {
     allocator_.set_nway(MDS_ALLOC_CONCURRENCY);
     is_inited_ = true;
@@ -370,7 +369,7 @@ int ObVectorAllocator::init()
   int ret = OB_SUCCESS;
 
   lib::ContextParam param;
-  param.set_mem_attr(ObCtxIds::VECTOR_CTX_ID)
+  param
     .set_properties(lib::ADD_CHILD_THREAD_SAFE | lib::ALLOC_THREAD_SAFE | lib::RETURN_MALLOC_DEFAULT)
     .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE)
   MDS_TG(10_ms);

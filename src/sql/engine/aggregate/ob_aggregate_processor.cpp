@@ -1341,7 +1341,7 @@ ObAggregateProcessor::ObAggregateProcessor(ObEvalCtx &eval_ctx,
       has_extra_(false),
       eval_ctx_(eval_ctx),
       datum_access_ctx_(nullptr),
-      aggr_alloc_(ObMemAttr(ObCtxIds::WORK_AREA),
+      aggr_alloc_(
                   common::OB_MALLOC_MIDDLE_BLOCK_SIZE,
                   &get_workarea_backing_allocator()),
       cur_batch_group_idx_(0),
@@ -1382,7 +1382,6 @@ int ObAggregateProcessor::init()
   removal_info_.reset();
   (void)0;
   
-  group_rows_.set_ctx_id(ObCtxIds::DEFAULT_CTX_ID);
 
   if (OB_ISNULL(eval_ctx_.exec_ctx_.get_my_session())) {
     ret = OB_ERR_UNEXPECTED;
@@ -5920,7 +5919,7 @@ int ObAggregateProcessor::get_wm_concat_result(const ObAggrInfo &aggr_info,
     // Group concat row may be iterated in rollup_process(), rewind here.
   } else if (!extra->is_iterated() && OB_FAIL(extra->finish_add_row())) {
   } else {
-    ObArenaAllocator tmp_alloc(ObMemAttr(ObCtxIds::WORK_AREA),
+    ObArenaAllocator tmp_alloc(
                                common::OB_MALLOC_NORMAL_BLOCK_SIZE,
                                &get_workarea_backing_allocator());
     // Default is comma

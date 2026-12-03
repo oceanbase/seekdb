@@ -206,8 +206,7 @@ inline int create_entity(T_Entity *&entity,
 {
   int ret = common::OB_SUCCESS;
 
-  lib::ObMemAttr attr;
-void *ptr = ROOT_CONTEXT->allocf(sizeof(T_Entity), attr);
+  void *ptr = ROOT_CONTEXT->allocf(sizeof(T_Entity));
   if (OB_ISNULL(ptr)) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
   } else {

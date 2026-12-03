@@ -264,11 +264,10 @@ ObTabletAutoincrementService &ObTabletAutoincrementService::get_instance()
 int ObTabletAutoincrementService::init()
 {
   int ret = OB_SUCCESS;
-  lib::ObMemAttr attr;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(node_allocator_.init(sizeof(ObTabletAutoincMgr)))) {
-  } else if (OB_FAIL(tablet_autoinc_mgr_map_.init(attr))) {
+  } else if (OB_FAIL(tablet_autoinc_mgr_map_.init())) {
   } else if (OB_FAIL(storage::ObTabletAutoincSeqService::get_instance().init())) {
   } else {
     for (int64_t i = 0; i < INIT_NODE_MUTEX_NUM; ++i) {

@@ -77,9 +77,7 @@ public:
   int init_hashmap(const int64_t param_num)
   {
     
-    return hashmap_.create(param_num * 2,
-                           ObMemAttr(ObCtxIds::DEFAULT_CTX_ID),
-                           ObMemAttr(ObCtxIds::DEFAULT_CTX_ID));
+    return hashmap_.create(param_num * 2);
   }
   bool has_hashmap() const { return hashmap_.created(); }
   int init_probe_row(const int64_t cnt);

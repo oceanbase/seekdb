@@ -57,13 +57,11 @@ int ObSrsService::init()
 {
   int ret = OB_SUCCESS;
   sql_proxy_ = GCTX.sql_proxy_;
-  lib::ObMemAttr mem_attr;
   if (inited_) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(allocator_.init(&alloc_, OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
+  } else if (OB_FAIL(allocator_.init(&alloc_, OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
   } else {
     page_allocator_.set_allocator(&allocator_);
-    page_allocator_.set_attr(mem_attr);
     mode_arena_.init(DEFAULT_PAGE_SIZE, page_allocator_);
     inited_ = true;
   }

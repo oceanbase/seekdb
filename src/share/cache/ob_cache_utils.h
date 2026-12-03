@@ -160,7 +160,6 @@ int ObFixedHashMap<Key, Value, HashFunc>::init(int64_t bucket_num,
                                                const int64_t node_num)
 {
   int ret = common::OB_SUCCESS;
-  ObMemAttr attr;
   if (inited_) {
     ret = common::OB_INIT_TWICE;
     SHARE_LOG(WARN, "init twice", K(ret));
@@ -169,10 +168,10 @@ int ObFixedHashMap<Key, Value, HashFunc>::init(int64_t bucket_num,
     SHARE_LOG(WARN, "invalid arguments", K(ret), K(bucket_num), K(node_num));
   } else if (NULL == (buckets_ = static_cast<Node **>(common::ob_malloc(sizeof(Node *) * bucket_num)))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
-    SHARE_LOG(WARN, "allocate memory failed", K(ret), K(bucket_num), K(attr));
+    SHARE_LOG(WARN, "allocate memory failed", K(ret), K(bucket_num));
   } else if (NULL == (nodes_ = static_cast<Node *>(common::ob_malloc(sizeof(Node) * node_num)))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
-    SHARE_LOG(WARN, "allocate memory failed", K(ret), K(node_num), K(attr));
+    SHARE_LOG(WARN, "allocate memory failed", K(ret), K(node_num));
   } else {
     memset(buckets_, 0, sizeof(Node *) * bucket_num);
     bucket_num_ = bucket_num;

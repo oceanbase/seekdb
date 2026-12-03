@@ -1843,7 +1843,7 @@ struct ObNumberDesc
   public: \
     virtual ~IAllocator() {}; \
     virtual void *alloc(const int64_t size) = 0; \
-    virtual void *alloc(const int64_t size, const lib::ObMemAttr &attr) = 0; \
+    virtual void *alloc(const int64_t size) = 0; \
   }; \
   template <class T> \
   class TAllocator : public IAllocator \
@@ -1851,9 +1851,9 @@ struct ObNumberDesc
   public: \
     explicit TAllocator(T &allocator) : allocator_(allocator) {}; \
     void *alloc(const int64_t size)  { return allocator_.alloc(size); }; \
-    void *alloc(const int64_t size, const lib::ObMemAttr &attr) \
+    void *alloc(const int64_t size) \
     {\
-      UNUSED(attr);\
+      UNUSED();\
       return alloc(size);\
     }; \
   private: \

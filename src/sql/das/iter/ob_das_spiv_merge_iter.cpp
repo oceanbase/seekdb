@@ -660,7 +660,6 @@ int ObDASSPIVMergeIter::inner_init(ObDASIterParam &param)
 
     if (OB_ISNULL(mem_context_)) {
       lib::ContextParam param;
-      param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
       }
     }
@@ -674,7 +673,7 @@ int ObDASSPIVMergeIter::inner_init(ObDASIterParam &param)
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FALSE_IT(set_algo())) {
     } else if (vec_aux_ctdef_->is_pre_filter()){
-      if (OB_FAIL(valid_docid_set_.create(16, ObMemAttr()))) {
+      if (OB_FAIL(valid_docid_set_.create(16))) {
       }
     }
 

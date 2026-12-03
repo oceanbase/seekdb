@@ -73,9 +73,8 @@ public:
     }
     return ret;
   }
-  inline virtual void *alloc(const int64_t sz, const lib::ObMemAttr &attr)
+  inline virtual void *alloc(const int64_t sz)
   {
-    UNUSED(attr);
     return alloc(sz);
   }
 

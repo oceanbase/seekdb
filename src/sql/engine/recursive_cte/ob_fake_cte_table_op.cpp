@@ -205,7 +205,7 @@ int ObFakeCTETableOp::inner_open()
     ret = OB_ERR_UNEXPECTED;
   } else {
     lib::ContextParam param;
-    param.set_mem_attr(ObCtxIds::WORK_AREA)
+    param
         .set_malloc_backing(get_workarea_backing_allocator());
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
     } else if (OB_ISNULL(mem_context_)) {

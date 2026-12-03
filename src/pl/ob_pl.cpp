@@ -119,7 +119,7 @@ int ObPL::execute_proc(ObPLExecCtx &ctx,
   } else if (OB_FAIL(ObSPIService::spi_check_early_exit(&ctx))) {
   } else {
     lib::ContextParam param;
-    OX (param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID));
+    OX (param);
     OZ (CURRENT_CONTEXT->CREATE_CONTEXT(mem_context, param));
     CK (OB_NOT_NULL(mem_context));
     CK (OB_NOT_NULL(ctx.get_top_expr_allocator()));
@@ -1003,7 +1003,7 @@ int ObPL::execute(ObExecContext &ctx, ParamStore &params, const sql::ParsedSql &
    */
   observer::ObReqTimeGuard req_timeinfo_guard;
   OZ (ObPLContext::valid_execute_context(ctx));
-  OX (param.set_mem_attr(ObCtxIds::DEFAULT_CTX_ID));
+  OX (param);
   OZ (CURRENT_CONTEXT->CREATE_CONTEXT(mem_context, param));
   CK (OB_NOT_NULL(mem_context));
 

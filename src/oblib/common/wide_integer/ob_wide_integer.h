@@ -29,10 +29,6 @@
 
 namespace oceanbase
 {
-namespace lib
-{
-  struct ObMemAttr;
-} // end namespace lib
 namespace common
 {
 struct ObObj;

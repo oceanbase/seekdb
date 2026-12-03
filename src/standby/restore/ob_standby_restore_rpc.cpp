@@ -26,7 +26,6 @@ namespace blocksstable
 ObMigrationSSTableParam::ObMigrationSSTableParam()
   : allocator_(), basic_meta_(), column_checksums_(), table_key_(), is_small_sstable_(false)
 {
-  column_checksums_.set_attr(ObMemAttr());
 }
 
 ObMigrationSSTableParam::~ObMigrationSSTableParam() { reset(); }
@@ -321,7 +320,6 @@ OB_SERIALIZE_MEMBER(ObCopyMacroRangeInfo, start_macro_block_id_, end_macro_block
 ObCopySSTableMacroRangeInfo::ObCopySSTableMacroRangeInfo()
   : copy_table_key_(), copy_macro_range_array_()
 {
-  copy_macro_range_array_.set_attr(ObMemAttr());
 }
 
 bool ObCopySSTableMacroRangeInfo::is_valid() const

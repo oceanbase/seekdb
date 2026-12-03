@@ -399,13 +399,6 @@ public:
   template<typename _callback>
   int foreach_alloc_cache_obj(_callback &callback) const;
 
-  common::ObMemAttr get_mem_attr() {
-    common::ObMemAttr attr;
-    
-    attr.ctx_id_ = ObCtxIds::PLAN_CACHE_CTX_ID;
-    return attr;
-  }
-
   TO_STRING_KV(
                K_(mem_limit_pct),
                K_(mem_high_pct),

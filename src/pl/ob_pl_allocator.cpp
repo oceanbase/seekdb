@@ -46,20 +46,9 @@ int ObPLAllocator1::init(ObIAllocator *alloc)
       allocator_ = reinterpret_cast<ObVSliceAlloc *>(parent_allocator_->alloc(sizeof(ObVSliceAlloc)));
       if (OB_ISNULL(allocator_)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (typeid(*parent_allocator_) == typeid(ObPLAllocator1)) {
-        ObPLAllocator1 *pl_allocator = static_cast<ObPLAllocator1 *>(parent_allocator_);
-        CK (OB_NOT_NULL(pl_allocator));
-        OX (memattr_ = pl_allocator->get_attr());
-      } else if (typeid(*parent_allocator_) == typeid(ObWrapperAllocatorWithAttr)) {
-        ObWrapperAllocatorWithAttr *wrapper_allocator = static_cast<ObWrapperAllocatorWithAttr *>(parent_allocator_);
-        CK (OB_NOT_NULL(wrapper_allocator));
-        OX (memattr_ = wrapper_allocator->get_attr());
-      } else if (typeid(*parent_allocator_) == typeid(ObArenaAllocator)) {
-        ObArenaAllocator *arena_allocator = static_cast<ObArenaAllocator *>(parent_allocator_);
-        CK (OB_NOT_NULL(arena_allocator));
-        OX (memattr_ = arena_allocator->get_arena().get_page_allocator().get_attr());
+      } else {
+        new (allocator_) ObVSliceAlloc(BLOCK_SIZE, alloc_mgr_);
       }
-      OX (new (allocator_)ObVSliceAlloc(memattr_, BLOCK_SIZE, alloc_mgr_));
     }
     OX (use_malloc_ = (-EVENT_CALL(EventTable::EN_PL_MEMORY_ALLOCA_SWITCH)) > 0);
     OX (is_inited_ = true);
@@ -69,7 +58,7 @@ int ObPLAllocator1::init(ObIAllocator *alloc)
 }
 
 
-void* ObPLAllocator1::alloc(const int64_t size, const ObMemAttr &attr)
+void* ObPLAllocator1::alloc(const int64_t size)
 {
   int ret = OB_SUCCESS;
   void *ptr = NULL;
@@ -82,9 +71,9 @@ void* ObPLAllocator1::alloc(const int64_t size, const ObMemAttr &attr)
       // do nothing
     } else {
       if (use_malloc_) {
-        ptr = ob_malloc(size, attr);
+        ptr = ob_malloc(size);
       } else {
-        SMART_CALL(OB_NOT_NULL(ptr = allocator_->alloc(size, attr)));
+        SMART_CALL(OB_NOT_NULL(ptr = allocator_->alloc(size)));
         int64_t addr = int64_t(ptr);
         //LOG_ERROR("===henry:alloc ptr===", K(addr));
       }
@@ -93,10 +82,11 @@ void* ObPLAllocator1::alloc(const int64_t size, const ObMemAttr &attr)
   return ptr;
 }
 
-void* ObPLAllocator1::realloc(const void *ptr, const int64_t size, const ObMemAttr &attr)
+void* ObPLAllocator1::realloc(void *ptr, const int64_t oldsz, const int64_t newsz)
 {
   int ret = OB_SUCCESS;
   void *newptr = NULL;
+  UNUSED(oldsz);
   if (!is_inited_ || OB_ISNULL(allocator_)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("must be init ObPLAllocator1, before using it to alloc", K(ret));
@@ -106,9 +96,9 @@ void* ObPLAllocator1::realloc(const void *ptr, const int64_t size, const ObMemAt
       // do nothing
     } else {
       if (use_malloc_) {
-        newptr = ob_realloc(const_cast<void *>(ptr), size, attr);
+        newptr = ob_realloc(ptr, newsz);
       } else {
-        SMART_CALL(OB_NOT_NULL(newptr = allocator_->realloc(ptr, size, attr)));
+        SMART_CALL(OB_NOT_NULL(newptr = allocator_->realloc(ptr, oldsz, newsz)));
       }
     }
   }

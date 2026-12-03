@@ -89,8 +89,7 @@ int ObNestedLoopJoinOp::inner_open()
       
       lib::ContextParam param;
       const int64_t mem_limit = 8 * 1024 * 1024; //8M;
-      param.set_mem_attr(
-                         ObCtxIds::WORK_AREA)
+      param
         .set_malloc_backing(get_workarea_backing_allocator())
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(batch_mem_ctx_, param))) {
@@ -444,8 +443,7 @@ int ObNestedLoopJoinOp::group_read_left_operate()
           ObSQLSessionInfo *session = ctx_.get_my_session();
           
           lib::ContextParam param;
-          param.set_mem_attr(
-                             ObCtxIds::WORK_AREA)
+          param
             .set_malloc_backing(get_workarea_backing_allocator())
             .set_properties(lib::USE_TL_PAGE_OPTIONAL);
           if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -661,8 +659,7 @@ int ObNestedLoopJoinOp::group_get_left_batch(const ObBatchRows *&group_left_brs)
           ObSQLSessionInfo *session = ctx_.get_my_session();
           
           lib::ContextParam param;
-          param.set_mem_attr(
-                             ObCtxIds::WORK_AREA)
+          param
             .set_malloc_backing(get_workarea_backing_allocator())
             .set_properties(lib::USE_TL_PAGE_OPTIONAL);
           if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {

@@ -105,7 +105,7 @@ int ObSSTableRebuildMicroBlockIter::get_next_micro_block(
  * ---------------------------------------------------------ObSSTableBuilder--------------------------------------------------------------
  */
 ObSSTableBuilder::ObSSTableBuilder()
-  : allocator_(ObMemAttr()),
+  : allocator_(),
     index_builder_(false /* not use buffer*/),
     data_store_desc_(),
     index_read_info_(NULL),
@@ -207,7 +207,6 @@ int ObSSTableRebuilder::build_res_with_rewrite_macros(
 {
   int ret = OB_SUCCESS;
   ObSEArray<MacroBlockId, DEFAULT_MACRO_ID_COUNT> macro_id_array;
-  macro_id_array.set_attr(ObMemAttr(ObCtxIds::MERGE_NORMAL_CTX_ID));
   ObLocalArena local_arena;
   blocksstable::ObSSTableIndexBuilder::ObMacroMetaIter iter;
   int64_t multiplexed_macro_block_count = 0;

@@ -84,7 +84,7 @@ int ObPDMLOpBatchRowCache::init(int64_t part_cnt, bool with_barrier, const ObTab
 
   if (OB_ISNULL(mem_context_)) {
     lib::ContextParam param;
-    param.set_mem_attr(ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -105,9 +105,7 @@ int ObPDMLOpBatchRowCache::init(int64_t part_cnt, bool with_barrier, const ObTab
   }
 
   if (OB_SUCC(ret)) {
-    ObMemAttr bucket_attr;
-    ObMemAttr node_attr;
-    if (OB_FAIL(pstore_map_.create(part_cnt * 2, bucket_attr, node_attr))) {
+    if (OB_FAIL(pstore_map_.create(part_cnt * 2))) {
     }
   }
   return ret;

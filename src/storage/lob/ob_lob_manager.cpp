@@ -68,7 +68,6 @@ static int is_store_char_len(ObLobAccessParam& param, int64_t store_chunk_size, 
 int ObLobManager::server_module_new(ObLobManager *&m) {
   int ret = OB_SUCCESS;
   
-  auto attr = ObMemAttr();
   m = OB_NEW(ObLobManager);
   if (OB_ISNULL(m)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -77,19 +76,16 @@ int ObLobManager::server_module_new(ObLobManager *&m) {
 }
 
 
-
 int ObLobManager::init()
 {
   int ret = OB_SUCCESS;
   
-  lib::ObMemAttr mem_attr(ObCtxIds::LOB_CTX_ID);
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
+  } else if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(), OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
   } else if (OB_FAIL(ext_info_log_allocator_.init(
       lib::ObMallocAllocator::get_instance(),
-      OB_MALLOC_NORMAL_BLOCK_SIZE,
-      ObMemAttr(ObCtxIds::LOB_CTX_ID)))) {
+      OB_MALLOC_NORMAL_BLOCK_SIZE))) {
   } else {
     OB_ASSERT(sizeof(ObLobCommon) == sizeof(uint32));
     lob_ctx_.lob_meta_mngr_ = &meta_manager_;

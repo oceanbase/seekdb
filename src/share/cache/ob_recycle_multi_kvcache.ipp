@@ -174,7 +174,7 @@ int ObRecycleMultiKVCache<K, V>::init(ObIAllocator &alloc,
   } else if (OB_NOT_NULL(buffer_)) {
     ret = OB_INIT_TWICE;
     OCCAM_LOG(WARN, "init twice", PRINT_WRAPPER);
-  } else if (nullptr == (p_buffer = (char *)alloc.alloc(total_size, ObMemAttr()))) {
+  } else if (nullptr == (p_buffer = (char *)alloc.alloc(total_size))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     OCCAM_LOG(WARN, "fail to alloc memory", PRINT_WRAPPER);
   } else {

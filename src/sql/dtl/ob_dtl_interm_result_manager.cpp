@@ -127,16 +127,12 @@ int ObDTLIntermResultManager::init()
   int ret = OB_SUCCESS;
   
   int64_t bucket_num = common::calculate_scaled_value_by_memory(BUCKET_NUM_LOWER_LIMIT, DEFAULT_BUCKET_NUM);
-  ObMemAttr interm_res_hash_buck_attr;
-  ObMemAttr mem_profile_hash_buck_attr;
   int64_t cpu_quota_concurrency = config::cpu_quota_concurrency();
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(interm_res_map_.create(bucket_num,
-                                 interm_res_hash_buck_attr, interm_res_hash_buck_attr))) {
+  } else if (OB_FAIL(interm_res_map_.create(bucket_num))) {
   } else if (OB_FAIL(mem_profile_map_.create(
-                        static_cast<int64_t>(share::server_cpu_count() * cpu_quota_concurrency * 2),
-                        mem_profile_hash_buck_attr, mem_profile_hash_buck_attr))) {
+                        static_cast<int64_t>(share::server_cpu_count() * cpu_quota_concurrency * 2)))) {
   } else {
     is_inited_ = true;
   }
@@ -214,7 +210,7 @@ int ObDTLIntermResultManager::get_interm_result_info(ObDTLIntermResultKey &key,
   return ret;
 }
 
-int ObDTLIntermResultManager::create_interm_result_info(ObMemAttr &attr,
+int ObDTLIntermResultManager::create_interm_result_info(
     ObDTLIntermResultInfoGuard &result_info_guard,
     const ObDTLIntermResultMonitorInfo &monitor_info)
 {
@@ -475,15 +471,13 @@ int ObDTLIntermResultManager::process_interm_result_inner(ObDtlLinkedBuffer &buf
   if (OB_FAIL(get_interm_result_info(interm_res_key, interm_res_info))) {
     if (OB_HASH_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
-      ObMemAttr attr(common::ObCtxIds::EXECUTE_CTX_ID);
       interm_res_key.start_time_ = oceanbase::common::ObTimeUtility::current_time();
       if (buffer.msg_type() != PX_DATUM_ROW) {
         ret = OB_ERR_UNEXPECTED;
         LOG_WARN("Unexpected buffer msg_type", K(ret), K(buffer.msg_type()));
       }
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(create_interm_result_info(attr,
-            result_info_guard,
+      } else if (OB_FAIL(create_interm_result_info(result_info_guard,
             ObDTLIntermResultMonitorInfo(buffer.get_dfo_key().qc_id_,
                 buffer.get_dfo_id(), buffer.get_sqc_id())))) {
       } else if (OB_FAIL(ObDTLIntermResultManager::init_result_info_store(result_info_guard, buffer))) {
@@ -743,20 +737,17 @@ int ObDTLIntermResultManager::init_mem_profile(const ObDTLMemProfileKey &key,
     } else if (ret == OB_HASH_NOT_EXIST) {
       ret = OB_SUCCESS;
       void *info_buf = nullptr;
-      ObMemAttr mem_info_attr(common::ObCtxIds::EXECUTE_CTX_ID);
-      ObMemAttr allocator_attr(common::ObCtxIds::WORK_AREA);
       int64_t cache_size = buffer.get_input_rows() * buffer.get_input_width();
       if (cache_size <= 0 || cache_size > ObDTLMemProfileInfo::CACHE_SIZE) {
         cache_size = ObDTLMemProfileInfo::CACHE_SIZE;
       }
-      if (OB_ISNULL(info_buf = ob_malloc(sizeof(ObDTLMemProfileInfo), mem_info_attr))) {
+      if (OB_ISNULL(info_buf = ob_malloc(sizeof(ObDTLMemProfileInfo)))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
         info = new(info_buf) ObDTLMemProfileInfo{};
         if (OB_FAIL(info->allocator_.init(
                     &get_workarea_backing_allocator(),
-                    OB_MALLOC_NORMAL_BLOCK_SIZE,
-                    allocator_attr))) {
+                    OB_MALLOC_NORMAL_BLOCK_SIZE))) {
           info->allocator_.reset();
           ob_free(info);
           info = NULL;

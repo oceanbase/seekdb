@@ -2455,7 +2455,7 @@ int ObDDLTaskRecordOperator::update_schedule_info(
     ObSqlString schedule_info_hex;
     ObSqlString sql_string;
     int64_t affected_rows = 0;
-    ObArenaAllocator arena(ObMemAttr());
+    ObArenaAllocator arena;
     if (OB_ISNULL(buf = static_cast<char *>(arena.alloc(buf_len)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(ddl_slice_info.serialize(buf, buf_len, pos))) {
@@ -2478,7 +2478,7 @@ int ObDDLTaskRecordOperator::get_or_insert_schedule_info(const int64_t task_id,
     bool &is_idempotent_mode)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena(ObMemAttr());
+  ObArenaAllocator arena;
   ObDDLSliceInfo persistent_slice_info;
   ObMySQLTransaction trans;
   is_idempotent_mode = false;
@@ -2490,7 +2490,7 @@ int ObDDLTaskRecordOperator::get_or_insert_schedule_info(const int64_t task_id,
   }
   if (OB_SUCC(ret) && is_idempotent_mode) {
     // merge slice info from input params and the persistent one
-    ObArenaAllocator arena(ObMemAttr());
+    ObArenaAllocator arena;
     ObDDLSliceInfo copied_input_slice_info;
     ObDDLSliceInfo output_slice_info;
     ObDDLSliceInfo total_slice_info;

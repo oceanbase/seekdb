@@ -102,8 +102,6 @@ int ObPxBloomFilter::assign(const ObPxBloomFilter &filter)
 
 void ObPxBloomFilter::set_allocator_attr()
 {
-  ObMemAttr attr(ObCtxIds::DEFAULT_CTX_ID);
-  allocator_.set_attr(attr);
 }
 
 void ObPxBloomFilter::reset_filter()

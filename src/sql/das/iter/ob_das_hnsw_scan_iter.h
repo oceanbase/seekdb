@@ -319,7 +319,6 @@ public:
       is_hybrid_(false),
       distance_threshold_(FLT_MAX),
       skip_delta_buffer_(false) {
-        extra_in_rowkey_idxs_.set_attr(ObMemAttr());
       }
   
   virtual ~ObDASHNSWScanIter() {}

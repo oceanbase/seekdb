@@ -154,7 +154,7 @@ void PxWorkerFunctor::operator ()(bool need_exec)
     SERVER_MODULE_SCOPE {
       CREATE_WITH_TEMP_ENTITY(RESOURCE_OWNER, PROCESS_OWNER_ID) {
         if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(mem_context,
-            lib::ContextParam().set_mem_attr()))) {
+            lib::ContextParam()))) {
         } else {
           WITH_CONTEXT(mem_context) {
             lib::ContextTLOptGuard guard(true);

@@ -230,7 +230,6 @@ int ObPxReceiveOp::link_ch_sets(ObPxTaskChSet &ch_set,
   } else if (OB_FAIL(channels.reserve(ch_set.count()))) {
   } else if (OB_FAIL(dfc->reserve(ch_set.count()))) {
   } else if (ch_set.count() > 0) {
-    ObMemAttr attr;
     void *buf = oceanbase::common::ob_malloc(DTL_CHANNEL_SIZE * ch_set.count());
     if (nullptr == buf) {
       ret = OB_ALLOCATE_MEMORY_FAILED;

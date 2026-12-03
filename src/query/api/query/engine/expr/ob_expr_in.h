@@ -119,8 +119,7 @@ const static int HASH_CMP_UNKNOWN = 1;
   }
   int create(int param_num)
   {
-    ObMemAttr attr;
-    return map_.create(param_num * 2, attr);
+    return map_.create(param_num * 2);
   }
   int set_refactored(const Row<T> &row);
   int exist_refactored(const Row<T> &row, int &exist_ret);

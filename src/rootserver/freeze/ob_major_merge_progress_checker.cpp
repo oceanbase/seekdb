@@ -62,8 +62,6 @@ int ObMajorMergeProgressChecker::init(
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(ckm_validator_.init(is_primary_service, sql_proxy))) {
   } else {
-    idx_ckm_validate_array_.set_attr(ObMemAttr());
-    finish_tablet_ids_.set_attr(ObMemAttr());
     sql_proxy_ = &sql_proxy;
     schema_service_ = &schema_service;
     merge_info_mgr_ = &merge_info_mgr;
@@ -480,7 +478,6 @@ int ObMajorMergeProgressChecker::check_progress()
   } else {
     SMART_VAR(ObArray<uint64_t>, unfinish_table_id_array) {
       int64_t runtime_schema_version = 0;
-      unfinish_table_id_array.set_attr(ObMemAttr());
       if (OB_FAIL(unfinish_table_id_array.reserve(DEFAULT_ARRAY_CNT))) {
       } else if (exist_uncompacted_table && OB_FAIL(generate_tablet_status_map())) {
       } else {

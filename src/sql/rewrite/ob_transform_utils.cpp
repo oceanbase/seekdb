@@ -2919,7 +2919,7 @@ int ObTransformUtils::check_index_extract_query_range(const ObDMLStmt *stmt,
   int ret = OB_SUCCESS;
   ObArray<ColumnItem> range_columns;
   ObRawExpr *condition_expr = NULL;
-  ObArenaAllocator alloc(ObMemAttr());
+  ObArenaAllocator alloc;
   void *tmp_ptr = NULL;
   const ParamStore *params = NULL;
   ObQueryCtx *query_ctx = NULL;
@@ -3547,8 +3547,7 @@ int ObTransformUtils::check_exprs_unique_on_table_items(const ObDMLStmt *stmt,
   if (OB_ISNULL(session_info)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                           ObCtxIds::DEFAULT_CTX_ID);
+    ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObFdItemFactory fd_item_factory(alloc);
     ObRawExprFactory expr_factory(alloc);
     UniqueCheckHelper check_helper;
@@ -3653,8 +3652,7 @@ int ObTransformUtils::check_stmt_unique(const ObSelectStmt *stmt,
   if (OB_FAIL(ret) || is_unique || !need_check) {
     /*do nothing*/
   } else {
-    ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                           ObCtxIds::DEFAULT_CTX_ID);
+    ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObFdItemFactory fd_item_factory(alloc);
     ObRawExprFactory expr_factory(alloc);
     UniqueCheckHelper check_helper;

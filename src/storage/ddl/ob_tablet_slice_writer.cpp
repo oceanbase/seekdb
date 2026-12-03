@@ -37,7 +37,7 @@ using namespace oceanbase::blocksstable;
 using namespace oceanbase::sql;
 
 ObTabletSliceWriter::ObTabletSliceWriter()
-  : is_inited_(false), allocator_(ObMemAttr()), slice_idx_(-1), storage_column_count_(0), macro_block_writer_(nullptr), row_count_(0), unique_index_id_(0)
+  : is_inited_(false), allocator_(), slice_idx_(-1), storage_column_count_(0), macro_block_writer_(nullptr), row_count_(0), unique_index_id_(0)
 {
 
 }
@@ -119,7 +119,7 @@ int ObTabletSliceWriter::report_unique_key_duplicated(
     LOG_WARN("table not exist", K(ret), K(table_id));
   } else {
     const int64_t rowkey_column_num = table_schema->get_rowkey_column_num();
-    ObArenaAllocator allocator(ObMemAttr());
+    ObArenaAllocator allocator;
     ObArray<ObColDesc> col_descs;
     ObStorageDatumUtils datum_utils;
     ObStorageDatumBuffer datum_buffer1(&allocator);
@@ -294,7 +294,7 @@ int ObTabletSliceWriter::close()
 
 ObRsSliceWriter::ObRsSliceWriter()
   : is_inited_(false), rowkey_column_count_(0), sql_column_count_(0), lob_writer_(nullptr), storage_slice_writer_(nullptr),
-    row_arena_(ObMemAttr()), current_row_()
+    row_arena_(), current_row_()
 {
 
 }
@@ -636,9 +636,9 @@ void ObTabletSliceBufferTempFileWriter::reset()
  */
 
 ObBatchSliceWriter::ObBatchSliceWriter()
-  : arena_(ObMemAttr()),
+  : arena_(),
     need_convert_storage_value_(false), direct_write_macro_block_(false), row_buffer_size_(256),
-    need_check_rowkey_order_(true), rowkey_arena_(ObMemAttr())
+    need_check_rowkey_order_(true), rowkey_arena_()
 {
 
 }
@@ -899,7 +899,7 @@ int ObBatchSliceWriter::init_last_rowkey()
     }
   }
   if (OB_SUCC(ret)) {
-    void *buf = ob_malloc(sizeof(ObStorageDatum) * rowkey_column_count_, ObMemAttr());
+    void *buf = ob_malloc(sizeof(ObStorageDatum) * rowkey_column_count_);
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {

@@ -92,8 +92,6 @@ void HazardPointer::set_next_atomic(HazardPointer* next)
   ATOMIC_STORE_RLX(&this->next_, next);
 }
 
-ObMemAttr SharedHazptr::attr_;
-
 int SharedHazptr::make(HazardPointer& hazptr, SharedHazptr& shared_hazptr)
 {
   INIT_SUCC(ret);

@@ -413,8 +413,7 @@ int ObRADatumStore::link_idx_block(IndexBlock *idx_blk)
 
 void *ObRADatumStore::alloc_blk_mem(const int64_t size, const bool link_mem_list)
 {
-  ObMemAttr attr;
-  void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, attr, size, link_mem_list ? &blk_mem_list_ : nullptr);
+  void *blk = ObChunkStoreUtil::allocate_linked_block<LinkNode>(allocator_, size, link_mem_list ? &blk_mem_list_ : nullptr);
   if (nullptr != blk) {
     inc_mem_hold(size + sizeof(LinkNode));
   }

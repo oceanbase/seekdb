@@ -58,21 +58,21 @@ int64_t ObSimplePackageSchema::get_convert_size() const
 }
 
 ObPackageMgr::ObPackageMgr()
-    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(local_allocator_),
-      package_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      package_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      package_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      package_infos_(0, NULL),
+      package_id_map_(),
+      package_name_map_(),
       is_inited_(false)
 {
 }
 
 ObPackageMgr::ObPackageMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(allocator),
-      package_infos_(0, NULL, lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      package_id_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
-      package_name_map_(lib::ObMemAttr(ObCtxIds::SCHEMA_SERVICE)),
+      package_infos_(0, NULL),
+      package_id_map_(),
+      package_name_map_(),
       is_inited_(false)
 {
 }
