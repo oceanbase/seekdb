@@ -21,8 +21,9 @@ use sql_parser::{
 
 use crate::{
     BindError, BindingCatalog, BoundQuery, BoundSet, Column, Expression, OutputColumn,
-    QueryContext, QueryUse, SetInput, bind_query_block,
+    OutputTarget, QueryContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
     namespace::{QueryScope, defer_host_group_checks},
+    output::bind_target,
     set::finish_set,
     sources::query_output_column,
     table_name_matches,
@@ -147,7 +148,16 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             };
             bind_recursive_table(table, &column_aliases, frame, context, catalog)?
         } else {
-            bind_query_block(
+            let output = if context.allow_into && syntax.has_into() && syntax.set_query().is_none() {
+                let Some(Some(target @ OutputTarget::Variables(_))) = bind_target(table.query, context)
+                else {
+                    return Ok(None);
+                };
+                Some(target)
+            } else {
+                None
+            };
+            bind_query_with_output(
                 table.query,
                 frame.original_sql,
                 context,
@@ -158,11 +168,23 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 ctes,
                 frame.view,
                 QueryUse::Select,
+                None,
+                output,
             )?
         };
         let Some(query) = query else {
             return Ok(None);
         };
+        if query.output_target.is_some() && query.projection.iter().any(|column| {
+            column.expression.scalar_type().is_none_or(|ty| matches!(
+                ty.scalar,
+                ScalarType::DateTime | ScalarType::Timestamp | ScalarType::Date | ScalarType::Time
+                    | ScalarType::Year | ScalarType::MysqlDate | ScalarType::MysqlDateTime
+            ))
+        }) {
+            // A cast applied while materializing INTO can change downstream column types.
+            return Ok(None);
+        }
         defer_host_group_checks(&query, frame.deferred_child_checks);
         let Some(columns) = table_columns(&query, &column_aliases, context)? else {
             return Ok(None);
