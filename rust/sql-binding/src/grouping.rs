@@ -19,9 +19,9 @@ use sql_parser::{
     LiteralKind, Node,
 };
 
-use crate::namespace::bind_column;
+use crate::namespace::bind_catalog_column;
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::tail::{output_column, OutputReference};
+use crate::tail::{catalog_output_column, OutputReference};
 use crate::{
     matches_qualifiers, qualified_name, BindError, BoundOrder, ColumnScope, Expression, Namespace,
     OutputColumn, QueryContext, ValueRef,
@@ -154,6 +154,7 @@ pub(crate) fn bind_column_reference<E>(
     scope: &Namespace<'_, '_>,
     context: QueryContext<'_>,
     location: ColumnScope,
+    catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Result<Option<Expression>, BindError<E>> {
     let [qualifier @ .., name] = path else {
         unreachable!("nonempty column path")
@@ -165,7 +166,7 @@ pub(crate) fn bind_column_reference<E>(
             .grouping
             .into_iter()
             .flat_map(|grouping| grouping.keys)
-            .filter_map(|key| matched_column(&key.expression, path, scope, context));
+            .filter_map(|key| matched_column(&key.expression, path, scope, context, catalog));
         let value = values.next();
         if value.is_some() && values.any(|other| Some(other) != value) {
             return Err(BindError::AmbiguousColumn(
@@ -175,7 +176,7 @@ pub(crate) fn bind_column_reference<E>(
         }
         value.ok_or_else(unknown)
     } else {
-        bind_column(path, scope, context, location)
+        bind_catalog_column(path, scope, context, location, catalog)
     };
     if matches!(&table_value, Err(BindError::QualifiedUsingColumn)) {
         return table_value.map(|value| Some(Expression::Column(value)));
@@ -184,14 +185,14 @@ pub(crate) fn bind_column_reference<E>(
         return table_value.map(|value| Some(Expression::Column(value)));
     }
     let alias = if qualifier.is_empty() {
-        output_column(scope, name, location)?
+        catalog_output_column(scope, name, location, catalog)?
     } else {
         let found = scope
             .output
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .find(|(_, column)| matched_column(&column.expression, path, scope, context).is_some());
+            .find(|(_, column)| matched_column(&column.expression, path, scope, context, catalog).is_some());
         found.map_or(OutputReference::Missing, |(index, column)| {
             OutputReference::Found(output(index, column))
         })
@@ -236,11 +237,12 @@ pub(crate) fn bind_column_reference<E>(
     }
 }
 
-fn matched_column(
+fn matched_column<E>(
     expression: &Expression,
     path: &[Node],
     scope: &Namespace<'_, '_>,
     context: QueryContext<'_>,
+    catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Option<ValueRef> {
     let Expression::Column(value) = scope.target(expression) else {
         return None;
@@ -251,12 +253,13 @@ fn matched_column(
     match *value {
         ValueRef::Column(reference) => {
             let table = &scope.tables[reference.relation.0];
-            let column = crate::column_named(&table.columns, name.as_text())?;
+            let column = table.columns.iter()
+                .find(|column| catalog.identifier_names_equal(&column.name, name.as_text()))?;
             (column.id == reference.id && matches_qualifiers(qualifier, &table.relation, context))
                 .then_some(*value)
         }
         ValueRef::Coalesced { .. } => {
-            (bind_column::<()>(path, scope, context, ColumnScope::Having).ok() == Some(*value))
+            (bind_catalog_column(path, scope, context, ColumnScope::Having, catalog).ok() == Some(*value))
                 .then_some(*value)
         }
     }

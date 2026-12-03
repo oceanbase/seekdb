@@ -23,7 +23,7 @@ use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_catalog_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
 use crate::predicate::PredicateInput;
-use crate::tail::{order_output_column, OutputReference};
+use crate::tail::{catalog_output_column, OutputReference};
 use crate::types::{ColumnType, ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
 use crate::window::WindowInput;
 use crate::{
@@ -458,7 +458,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(path) if matches!(
                 location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
             ) => {
-                return match bind_column_reference(path, scope, context, location) {
+                return match bind_column_reference(path, scope, context, location, parameters) {
                     Err(error @ BindError::UnknownColumn(..)) => {
                         bind_outer_column(path, scope, context, location, error, parameters)
                     }
@@ -478,7 +478,7 @@ impl<'sql> OperandInput<'sql> {
                     Ok(column) => Expression::Column(column),
                     Err(error @ BindError::UnknownColumn(..)) => {
                         if let (ColumnScope::Order, [name]) = (location, *path) {
-                            match order_output_column(scope, name.as_text(), parameters)? {
+                            match catalog_output_column(scope, name.as_text(), location, parameters)? {
                                 OutputReference::Found(expression) => return Ok(Some(expression)),
                                 OutputReference::NeedsParameterEquality => return Ok(None),
                                 OutputReference::Missing => (),

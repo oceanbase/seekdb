@@ -168,7 +168,7 @@ impl<'sql> TailInput<'sql> {
                 }
                 OrderInput::Expression(operand) => {
                     let preferred = if let OperandInput::Column([name]) = operand {
-                        order_output_column(scope, name.as_text(), parameters)?
+                        catalog_output_column(scope, name.as_text(), ColumnScope::Order, parameters)?
                     } else {
                         OutputReference::Missing
                     };
@@ -238,12 +238,13 @@ pub(crate) fn output_column<E>(
     find_output_column(scope, name, location, <[u8]>::eq_ignore_ascii_case)
 }
 
-pub(crate) fn order_output_column<E>(
+pub(crate) fn catalog_output_column<E>(
     scope: &Namespace<'_, '_>,
     name: &[u8],
+    location: ColumnScope,
     catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Result<OutputReference, BindError<E>> {
-    find_output_column(scope, name, ColumnScope::Order, |left, right| {
+    find_output_column(scope, name, location, |left, right| {
         catalog.identifier_names_equal(left, right)
     })
 }

@@ -671,7 +671,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let allow_found_rows = context.allow_found_rows;
     let context = QueryContext {
         allow_found_rows: false,
-        unicode_column_names: query.grouping().is_none() && query.having().is_none(),
+        unicode_column_names: true,
         hidden_rowid_visible: context.hidden_rowid_visible || hints.enable_hidden_rowid,
         ..context
     };
@@ -883,11 +883,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             explicit_alias: names.has_alias,
             parameter_template,
         });
-    }
-    if (grouping.is_some() || query.having().is_some())
-        && projection.iter().any(|column| !column.display_name.is_ascii())
-    {
-        return Ok(None);
     }
     let warnings = RefCell::new(Vec::new());
     let output = Namespace {
