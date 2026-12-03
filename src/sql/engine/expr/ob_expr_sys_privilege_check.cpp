@@ -88,10 +88,11 @@ int ObExprSysPrivilegeCheck::check_show_priv(bool &allow_show,
   if (OB_SUCC(ret)) {
     if (OB_FAIL(exec_ctx.get_my_session()->get_session_priv_info(session_priv))) {
     } else if (0 == level_str.case_compare("db_acc")) {
+      // SHOW DATABASES is sufficient for database-name visibility.
       if (OB_FAIL(const_cast<share::schema::ObSchemaGetterGuard *>(schema_guard)->check_db_show(
                   session_priv, enable_role_id_array, db_name, allow_show))) {
       }
-    } else if (0 == level_str.case_compare("db_access")) {
+    } else if (0 == level_str.case_compare("use_database")) {
       ObPrivSet db_priv = OB_PRIV_SET_EMPTY;
       if (OB_FAIL(const_cast<share::schema::ObSchemaGetterGuard *>(schema_guard)->check_db_access(
                   session_priv, enable_role_id_array, db_name, db_priv, false))) {

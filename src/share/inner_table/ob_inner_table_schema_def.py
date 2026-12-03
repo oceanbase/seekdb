@@ -13429,7 +13429,7 @@ WITH graph_catalog AS (
          CAST(g.definition AS CHAR CHARACTER SET utf8mb4) AS definition
   FROM oceanbase.__all_property_graph g
   JOIN oceanbase.__all_database d ON d.database_id = g.database_id
-  WHERE sys_privilege_check('db_access', d.database_name) = 0
+  WHERE sys_privilege_check('use_database', d.database_name) = 0
 )
 """
 
