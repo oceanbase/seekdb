@@ -1737,12 +1737,6 @@ private:
   int check_has_multi_autoinc(share::schema::ObTableSchema &table_schema);
 
 private:
-  int gen_inc_table_schema_for_add_part(
-      const share::schema::ObTableSchema &orig_table_schema,
-      share::schema::AlterTableSchema &inc_table_schema);
-  int gen_inc_table_schema_for_add_subpart(
-      const share::schema::ObTableSchema &orig_table_schema,
-      share::schema::AlterTableSchema &inc_table_schema);
   int gen_inc_table_schema_for_drop_subpart(
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::AlterTableSchema &inc_table_schema);

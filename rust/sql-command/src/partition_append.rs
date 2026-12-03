@@ -53,6 +53,28 @@ pub(crate) trait Catalog {
     fn list_values(&self, group: Group) -> Result<(), Self::Error>;
 }
 
+pub(crate) trait IndexCatalog: Catalog {
+    fn max_parent_index(&self) -> Result<i64, Self::Error>;
+    fn existing_parent_indexes(&self, slot: i64) -> Result<ExistingParent, Self::Error>;
+    fn proposed_child_index(&self, parent: i64, child: i64) -> Result<i64, Self::Error>;
+}
+
+pub(crate) struct ExistingParent {
+    pub id: i64,
+    pub max_child_index: i64,
+}
+
+pub(crate) enum IndexLayout {
+    NewParents { requests: i64, composite: bool },
+    ExistingParents { requests: i64, existing: i64 },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct IndexAssignment {
+    pub parent: i64,
+    pub children: Vec<i64>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error<E> {
     Catalog(E),
@@ -64,6 +86,61 @@ pub(crate) enum Error<E> {
     DuplicateChild(Vec<u8>),
     UnknownParent,
     RangeOrder,
+}
+
+pub(crate) fn plan_indexes<C: IndexCatalog>(
+    catalog: &C, layout: IndexLayout, equal: impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<Vec<IndexAssignment>, Error<C::Error>> {
+    use crate::partition_definition::{visit_catalog_partition_targets, CatalogRemovalError, RemovalNameSource};
+
+    let mut assignments = Vec::new();
+    match layout {
+        IndexLayout::NewParents { requests, composite } => {
+            let max = catalog.max_parent_index().map_err(Error::Catalog)?;
+            for slot in 0..requests {
+                let parent = catalog.parent(true, slot).map_err(Error::Catalog)?;
+                let mut children = Vec::new();
+                if composite {
+                    for child in 0..parent.child_count {
+                        let index = catalog.proposed_child_index(slot, child).map_err(Error::Catalog)?;
+                        if index >= 0 && index != child {
+                            return Err(Error::InvalidLayout);
+                        }
+                        children.push(child);
+                    }
+                }
+                let parent = next_index(max, slot).ok_or(Error::InvalidLayout)?;
+                assignments.push(IndexAssignment { parent, children });
+            }
+        }
+        IndexLayout::ExistingParents { requests, existing } => {
+            let mut parents = Vec::new();
+            visit_catalog_partition_targets(
+                requests, existing,
+                |source, slot| catalog.parent(matches!(source, RemovalNameSource::Requested), slot).map(|parent| parent.name),
+                equal, |slot| parents.push(slot),
+            ).map_err(|error| match error {
+                CatalogRemovalError::Read(error) => Error::Catalog(error),
+                CatalogRemovalError::UnknownPartition => Error::UnknownParent,
+                _ => Error::InvalidLayout,
+            })?;
+            for (slot, existing) in (0..requests).zip(parents) {
+                let parent = catalog.existing_parent_indexes(existing).map_err(Error::Catalog)?;
+                let count = catalog.parent(true, slot).map_err(Error::Catalog)?.child_count;
+                let mut children = Vec::new();
+                for child in 0..count {
+                    catalog.proposed_child_index(slot, child).map_err(Error::Catalog)?;
+                    children.push(next_index(parent.max_child_index, child).ok_or(Error::InvalidLayout)?);
+                }
+                assignments.push(IndexAssignment { parent: parent.id, children });
+            }
+        }
+    }
+    Ok(assignments)
+}
+
+fn next_index(max: i64, slot: i64) -> Option<i64> {
+    max.checked_add(slot)?.checked_add(1)
 }
 
 pub(crate) fn validate<C: Catalog>(
@@ -170,6 +247,43 @@ fn check_bounds<C: Catalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_indexes_advance_from_catalog_maxima_and_keep_explicit_child_positions() {
+        struct Indexes { child: i64 }
+        impl Catalog for Indexes {
+            type Error = ();
+
+            fn parent(&self, proposed: bool, slot: i64) -> Result<Parent<'_>, ()> {
+                let names: [&[u8]; 2] = [b"p0", b"p1"];
+                Ok(Parent { name: names[slot as usize], child_count: if proposed { 2 } else { 4 }, has_children: true })
+            }
+            fn child(&self, _: bool, _: i64, _: i64) -> Result<&[u8], ()> { Err(()) }
+            fn range_pair(&self, _: Group, _: bool, _: i64, _: i64) -> Result<bool, ()> { Err(()) }
+            fn list_values(&self, _: Group) -> Result<(), ()> { Err(()) }
+        }
+        impl IndexCatalog for Indexes {
+            fn max_parent_index(&self) -> Result<i64, ()> { Ok(8) }
+            fn existing_parent_indexes(&self, slot: i64) -> Result<ExistingParent, ()> {
+                Ok(ExistingParent { id: 101 + slot, max_child_index: 11 + slot })
+            }
+            fn proposed_child_index(&self, _: i64, child: i64) -> Result<i64, ()> {
+                Ok(if child == 0 { self.child } else { 1 })
+            }
+        }
+        let new_parents = IndexLayout::NewParents { requests: 2, composite: true };
+        assert_eq!(plan_indexes(&Indexes { child: -1 }, new_parents, <[u8]>::eq_ignore_ascii_case), Ok(vec![
+            IndexAssignment { parent: 9, children: vec![0, 1] },
+            IndexAssignment { parent: 10, children: vec![0, 1] },
+        ]));
+        let existing = IndexLayout::ExistingParents { requests: 2, existing: 2 };
+        assert_eq!(plan_indexes(&Indexes { child: -1 }, existing, <[u8]>::eq_ignore_ascii_case), Ok(vec![
+            IndexAssignment { parent: 101, children: vec![12, 13] },
+            IndexAssignment { parent: 102, children: vec![13, 14] },
+        ]));
+        let new_parent = IndexLayout::NewParents { requests: 1, composite: true };
+        assert_eq!(plan_indexes(&Indexes { child: 1 }, new_parent, <[u8]>::eq_ignore_ascii_case), Err(Error::InvalidLayout));
+    }
 
     struct RangeCatalog<'a> {
         existing: &'a [(&'a [u8], i32)],

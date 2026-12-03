@@ -341,6 +341,8 @@ struct PartitionAppendCatalog;
 struct CatalogAppendParent;
 struct CatalogAppendGroup;
 struct CatalogAppendRangeResult;
+struct CatalogAppendIndex;
+struct CatalogAppendExistingParent;
 struct CatalogRemovalName;
 CatalogAppendParent read_append_parent(const PartitionAppendCatalog &catalog, bool proposed, int64_t slot) noexcept;
 CatalogRemovalName read_append_child(const PartitionAppendCatalog &catalog, bool proposed,
@@ -348,6 +350,11 @@ CatalogRemovalName read_append_child(const PartitionAppendCatalog &catalog, bool
 CatalogAppendRangeResult compare_append_range(const PartitionAppendCatalog &catalog,
     CatalogAppendGroup group, bool previous_proposed, int64_t previous, int64_t next) noexcept;
 int32_t check_append_list(const PartitionAppendCatalog &catalog, CatalogAppendGroup group) noexcept;
+CatalogAppendIndex read_append_max_parent_index(const PartitionAppendCatalog &catalog) noexcept;
+CatalogAppendExistingParent read_append_existing_parent_indexes(const PartitionAppendCatalog &catalog,
+                                                                 int64_t slot) noexcept;
+CatalogAppendIndex read_append_proposed_child_index(const PartitionAppendCatalog &catalog,
+                                                    int64_t parent, int64_t child) noexcept;
 struct LocalIndexPartitionCatalog;
 struct LocalIndexPartitionPair;
 struct LocalIndexPartitionEquality;

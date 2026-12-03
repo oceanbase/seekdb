@@ -2385,6 +2385,14 @@ mod ffi {
         status: CatalogAppendStatus,
         name: Vec<u8>,
     }
+    struct CatalogAppendIndex { code: i32, index: i64 }
+    struct CatalogAppendExistingParent { code: i32, id: i64, max_child_index: i64 }
+    struct CatalogAppendAssignment { parent: i64, children: Vec<i64> }
+    struct CatalogAppendIndexPlan {
+        code: i32,
+        status: CatalogAppendStatus,
+        assignments: Vec<CatalogAppendAssignment>,
+    }
     struct CatalogPartitionRoutingResult {
         check: CatalogRemovalResult,
         slots: Vec<i64>,
@@ -3746,6 +3754,13 @@ mod ffi {
             previous_proposed: bool, previous: i64, next: i64,
         ) -> CatalogAppendRangeResult;
         fn check_append_list(catalog: &PartitionAppendCatalog, group: CatalogAppendGroup) -> i32;
+        fn read_append_max_parent_index(catalog: &PartitionAppendCatalog) -> CatalogAppendIndex;
+        fn read_append_existing_parent_indexes(
+            catalog: &PartitionAppendCatalog, slot: i64,
+        ) -> CatalogAppendExistingParent;
+        fn read_append_proposed_child_index(
+            catalog: &PartitionAppendCatalog, parent: i64, child: i64,
+        ) -> CatalogAppendIndex;
         type LocalIndexPartitionCatalog;
         fn local_index_partition_child_count(catalog: &LocalIndexPartitionCatalog, parent: usize) -> PartitionNameCount;
         fn select_local_index_parent(
@@ -4642,6 +4657,9 @@ mod ffi {
         fn validate_catalog_partition_append(
             catalog: &PartitionAppendCatalog, facts: CatalogAppendFacts, subpartition: bool,
         ) -> CatalogAppendResult;
+        fn plan_catalog_partition_append_indexes(
+            catalog: &PartitionAppendCatalog, subpartition: bool, composite: bool, requests: i64, existing: i64,
+        ) -> CatalogAppendIndexPlan;
         fn map_local_index_partition_names(
             catalog: Pin<&mut LocalIndexPartitionCatalog>, context: LocalIndexPartitionContext, subpartition: bool,
         ) -> LocalIndexPartitionResult;
@@ -10513,6 +10531,47 @@ impl crate::partition_append::Catalog for ffi::PartitionAppendCatalog {
     fn list_values(&self, group: crate::partition_append::Group) -> Result<(), i32> {
         service_result(ffi::check_append_list(self, append_group_wire(group)))
     }
+}
+
+impl crate::partition_append::IndexCatalog for ffi::PartitionAppendCatalog {
+    fn max_parent_index(&self) -> Result<i64, i32> {
+        let fact = ffi::read_append_max_parent_index(self);
+        service_result(fact.code).map(|()| fact.index)
+    }
+
+    fn existing_parent_indexes(&self, slot: i64) -> Result<crate::partition_append::ExistingParent, i32> {
+        let fact = ffi::read_append_existing_parent_indexes(self, slot);
+        service_result(fact.code)?;
+        Ok(crate::partition_append::ExistingParent { id: fact.id, max_child_index: fact.max_child_index })
+    }
+
+    fn proposed_child_index(&self, parent: i64, child: i64) -> Result<i64, i32> {
+        let fact = ffi::read_append_proposed_child_index(self, parent, child);
+        service_result(fact.code).map(|()| fact.index)
+    }
+}
+
+fn plan_catalog_partition_append_indexes(
+    catalog: &ffi::PartitionAppendCatalog, subpartition: bool, composite: bool, requests: i64, existing: i64,
+) -> ffi::CatalogAppendIndexPlan {
+    use crate::partition_append::{self, Error, IndexLayout};
+    use ffi::CatalogAppendStatus as Status;
+    let layout = if subpartition {
+        IndexLayout::ExistingParents { requests, existing }
+    } else {
+        IndexLayout::NewParents { requests, composite }
+    };
+    let result = partition_append::plan_indexes(catalog, layout, ffi::creation_column_names_equal);
+    let (code, status, assignments) = match result {
+        Ok(assignments) => (0, Status::Valid, assignments.into_iter().map(|assignment| ffi::CatalogAppendAssignment {
+            parent: assignment.parent,
+            children: assignment.children,
+        }).collect()),
+        Err(Error::Catalog(code)) => (code, Status::Valid, Vec::new()),
+        Err(Error::UnknownParent) => (0, Status::UnknownParent, Vec::new()),
+        Err(_) => (0, Status::InvalidLayout, Vec::new()),
+    };
+    ffi::CatalogAppendIndexPlan { code, status, assignments }
 }
 
 fn validate_catalog_partition_append(
