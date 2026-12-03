@@ -1121,6 +1121,11 @@ fn string_edit_type(
         return None;
     }
     let source = &operands[0];
+    if function == StringEditFunction::Reverse {
+        if let Some(ColumnType { scalar: ScalarType::Array { element, depth }, nullable, .. }) = source.scalar_type() {
+            return Some(crate::array::collection_type(element, depth, nullable));
+        }
+    }
     let connection_collation = context.connection_collation;
     let output = string_result_type(source, connection_collation)?;
     match function {
