@@ -36,6 +36,7 @@ pub enum CollectionChildren<'a> {
 
 #[derive(Clone, Copy)]
 pub enum ScalarFunction {
+    Abs,
     Round,
     IfNull,
     Coalesce,
@@ -466,7 +467,9 @@ impl Node {
 
     pub fn scalar_function(&self) -> Option<(ScalarFunction, &str, &[Node])> {
         let (name, arguments) = self.unqualified_function()?;
-        let function = if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
+        let function = if name.eq_ignore_ascii_case("abs") && arguments.len() == 1 {
+            ScalarFunction::Abs
+        } else if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
             ScalarFunction::Round
         } else if name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2 {
             ScalarFunction::IfNull

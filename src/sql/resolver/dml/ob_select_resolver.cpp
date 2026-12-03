@@ -2136,6 +2136,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
   using Kind = binding::OperationKind;
   switch (kind) {
     case Kind::Substring: return {T_FUN_SYS_SUBSTR, N_SUBSTR};
+    case Kind::Abs: return {T_OP_ABS, N_ABS};
     case Kind::Round: return {T_FUN_SYS_ROUND, N_ROUND};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};

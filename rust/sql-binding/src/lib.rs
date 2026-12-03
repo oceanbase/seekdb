@@ -328,6 +328,7 @@ pub enum Expression {
     LambdaParameter(usize),
     ArrayLambda { function: LambdaFunction, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Substring { operands: Box<[Expression]>, ty: ColumnType },
+    Abs { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Round { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Coalesce { operands: Box<[Expression]>, ty: Option<ColumnType> },

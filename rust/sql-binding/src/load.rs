@@ -95,6 +95,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let operands = operands.into_boxed_slice();
         // The LOAD executor supplies the file variable types after resolution.
         return Ok(Some(match function {
+            ScalarFunction::Abs => Expression::Abs { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Round => Expression::Round { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::IfNull => Expression::IfNull { name: name.as_bytes().into(), operands, ty: None },
             ScalarFunction::Coalesce => Expression::Coalesce { operands, ty: None },
