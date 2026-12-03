@@ -37,9 +37,10 @@ public:
   int init(ObLSService *ls_service, ObMemstoreFreezer *memstore_freezer);
   void destroy();
 
-  int replay(logservice::ObLogReplayTask *replay_task) override;
+  int replay(int16_t type, const char *payload, int64_t size,
+             const wal::LSN &lsn, const share::SCN &scn) override;
   int wait_append_sync() override;
-  bool is_replay_pending_log_too_large(int64_t pending_size) override;
+  int64_t replay_memstore_headroom() override;
   int get_log_handler(logservice::ObLogHandler *&log_handler) override;
   int get_unrecyclable_log_disk_size(
       int64_t &unrecyclable_log_disk_size) override;
@@ -49,8 +50,7 @@ private:
       100 * 1000; // 100 ms
   static constexpr int64_t MAX_SINGLE_REPLAY_ERROR_TIME_THRESHOLD =
       2 * 1000 * 1000; // 2 s
-  static constexpr int64_t MAX_SINGLE_RETRY_WARNING_TIME_THRESHOLD =
-      5 * 1000 * 1000; // 5 s
+// 5 s
 
   bool is_inited_;
   ObLSService *ls_service_;

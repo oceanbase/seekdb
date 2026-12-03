@@ -108,7 +108,8 @@ public:
       ObIAllocator &io_allocator);
   int get_next_row(ObMicroIndexInfo &index_row);
   int prefetch_root_block(ObSSTable &sstable);
-  int prefetch_next_index_block(ObSSTableIndexBlockLevelScanner &parent_scanner);
+  int prefetch_next_index_block(storage_io::BlockOwner &block_file,
+      ObSSTableIndexBlockLevelScanner &parent_scanner);
   int advance_to(const ObDatumRowkey &rowkey, const bool inclusive);
   bool can_prefetch_next_block() const { return prefetch_idx_ - read_idx_ < prefetch_depth_ - 1; }
   bool is_iter_end() const { return iter_end_; }

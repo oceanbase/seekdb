@@ -27,7 +27,6 @@ namespace sql
 ObExprOr::ObExprOr(ObIAllocator &alloc)
     : ObLogicalExprOperator(alloc, T_OP_OR, N_OR, PARAM_NUM_UNKNOWN, NOT_ROW_DIMENSION)
 {
-  param_lazy_eval_ = true;
 }
 
 int ObExprOr::calc_result_typeN(ObExprResType &type,

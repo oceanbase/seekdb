@@ -132,6 +132,8 @@ bool ObBlockMaxScoreIterParam::is_valid() const
 
 ObMaxScoreTuple::ObMaxScoreTuple()
   : max_score_(0),
+    reference_token_frequency_(0),
+    reference_document_length_(0),
     min_domain_id_(nullptr),
     max_domain_id_(nullptr)
 {
@@ -140,6 +142,8 @@ ObMaxScoreTuple::ObMaxScoreTuple()
 void ObMaxScoreTuple::reset()
 {
   max_score_ = 0;
+  reference_token_frequency_ = 0;
+  reference_document_length_ = 0;
   min_domain_id_ = nullptr;
   max_domain_id_ = nullptr;
 }
@@ -153,9 +157,7 @@ ObBlockMaxScoreIterator::ObBlockMaxScoreIterator()
     block_stat_scan_param_(),
     domain_id_cmp_(),
     dim_cmp_(nullptr),
-    scorer_buf_(),
-    scorer_(nullptr),
-    calc_max_score_(nullptr),
+    ip_ranking_(),
     scan_dim_datum_(),
     has_been_advanced_(false),
     is_inited_(false)
@@ -172,20 +174,41 @@ void ObBlockMaxScoreIterator::reset()
   block_stat_scan_param_.reset();
   domain_id_cmp_.reset();
   dim_cmp_ = nullptr;
-  if (nullptr != scorer_) {
-    scorer_->~ObIBlockMaxScoreCalc();
-    scorer_ = nullptr;
-  }
-  calc_max_score_ = nullptr;
   scan_dim_datum_.reuse();
   has_been_advanced_ = false;
   is_inited_ = false;
 }
 
-void ObBlockMaxScoreIterator::reuse()
+int ObBlockMaxScoreIterator::init(
+    const ObBlockMaxIPRankingParam &ranking,
+    const ObBlockMaxScoreIterParam &param,
+    ObTableScanParam &scan_param)
 {
-  reset();
-  // TODO: reuse and rescan
+  int ret = OB_SUCCESS;
+  if (param.ranking_type_ != OB_MAX_SCORE_INNER_PRODUCT
+      || ranking.score_col_idx_ < 0 || ranking.score_col_idx_ >= param.stat_cols_.count()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(inner_init(param, scan_param))) {
+  } else {
+    ip_ranking_ = ranking;
+    is_inited_ = true;
+  }
+  return ret;
+}
+
+int ObBlockMaxScoreIterator::init_text_stats(
+    const ObBlockMaxScoreIterParam &param, ObTableScanParam &scan_param)
+{
+  int ret = OB_SUCCESS;
+  if (param.ranking_type_ != OB_MAX_SCORE_BM_25
+      || param.token_freq_col_idx_ < 0 || param.token_freq_col_idx_ >= param.stat_cols_.count()
+      || param.doc_length_col_idx_ < 0 || param.doc_length_col_idx_ >= param.stat_cols_.count()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(inner_init(param, scan_param))) {
+  } else {
+    is_inited_ = true;
+  }
+  return ret;
 }
 
 int ObBlockMaxScoreIterator::get_next(const ObMaxScoreTuple *&max_score_tuple)
@@ -203,8 +226,24 @@ int ObBlockMaxScoreIterator::get_next(const ObMaxScoreTuple *&max_score_tuple)
       || OB_UNLIKELY(agg_row->get_column_count() != block_max_scan_param_->stat_cols_.count())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(calc_domain_id_range(*agg_row, *endkey))) {
-  } else if (OB_FAIL(calc_max_score_(*agg_row, *scorer_, max_score_tuple_.max_score_))) {
+  } else if (block_max_scan_param_->ranking_type_ == OB_MAX_SCORE_INNER_PRODUCT) {
+    const ObStorageDatum &score = agg_row->storage_datums_[ip_ranking_.score_col_idx_];
+    if (score.is_null()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      max_score_tuple_.max_score_ = score.get_float() * ip_ranking_.query_value_;
+    }
   } else {
+    const ObStorageDatum &frequency = agg_row->storage_datums_[block_max_scan_param_->token_freq_col_idx_];
+    const ObStorageDatum &length = agg_row->storage_datums_[block_max_scan_param_->doc_length_col_idx_];
+    if (frequency.is_null() || length.is_null()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      max_score_tuple_.reference_token_frequency_ = frequency.get_uint();
+      max_score_tuple_.reference_document_length_ = length.get_uint();
+    }
+  }
+  if (OB_SUCC(ret)) {
     max_score_tuple = &max_score_tuple_;
   }
   return ret;
@@ -280,19 +319,7 @@ int ObBlockMaxScoreIterator::inner_init(
     const int64_t dim_rowkey_idx = block_max_scan_param.dim_col_idx_in_rowkey_;
     const ObObj &scan_dim_obj = block_stat_scan_param_.get_scan_param()->key_ranges_.at(0).end_key_.get_obj_ptr()[dim_rowkey_idx];
     scan_dim_datum_.reuse();
-    if (OB_FAIL(scan_dim_datum_.from_obj(scan_dim_obj))) {
-    } else {
-      switch (block_max_scan_param.ranking_type_) {
-      case OB_MAX_SCORE_BM_25:
-        calc_max_score_ = calc_max_score_bm25;
-        break;
-      case OB_MAX_SCORE_INNER_PRODUCT:
-        calc_max_score_ = calc_max_score_inner_product;
-        break;
-      default:
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
+    ret = scan_dim_datum_.from_obj(scan_dim_obj);
   }
 
   if (OB_SUCC(ret)) {

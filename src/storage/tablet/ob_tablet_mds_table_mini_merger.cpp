@@ -312,7 +312,7 @@ int ObMdsTableMiniMerger::init(compaction::ObTabletMergeCtx &ctx, ObMdsMiniMerge
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_UNLIKELY(!storage_schema->is_valid())) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(data_desc_.init(false/*is ddl*/, *storage_schema, tablet_id,
+    } else if (OB_FAIL(data_desc_.init(ctx.get_tablet()->block_file(), false/*is ddl*/, *storage_schema, tablet_id,
         ctx.get_merge_type(), ctx.get_snapshot(), data_version, ctx.static_desc_.micro_index_clustered_,
         ctx.get_concurrent_cnt(), ctx.static_param_.scn_range_.end_scn_))) {
     } else if (OB_FAIL(macro_start_seq.set_parallel_degree(0))) {
@@ -349,7 +349,7 @@ int ObMdsTableMiniMerger::generate_mds_mini_sstable(
       } else if (OB_FAIL(sstable_builder_.close(res))) {
       } else if (CLICK_FAIL(param.init_for_mds(*ctx_, res, *storage_schema_))) {
         LOG_ERROR("fail to create sstable param for mds", K(ret));
-      } else if (CLICK_FAIL(ObTabletCreateDeleteHelper::create_sstable(param, allocator, table_handle))) {
+      } else if (CLICK_FAIL(ObTabletCreateDeleteHelper::create_sstable(ctx_->get_tablet()->block_file(), param, allocator, table_handle))) {
         LOG_ERROR("fail to create sstable", K(ret), K(param));
         CTX_SET_DIAGNOSE_LOCATION(*ctx_);
       } else {

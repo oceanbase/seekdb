@@ -89,7 +89,6 @@ public:
   common::ObIAllocator &allocator_;
   const blocksstable::ObDmlFlag dml_flag_;
   ObRelativeTable relative_table_;
-  const share::schema::ColumnMap *col_map_;
   const ObColDescIArray *col_descs_;
   const common::ObIArray<uint64_t> *column_ids_;
   blocksstable::ObDatumRow datum_row_;

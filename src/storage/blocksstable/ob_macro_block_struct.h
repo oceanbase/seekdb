@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "storage/blocksstable/ob_storage_object_handle.h"
 #include "storage/blocksstable/ob_block_sstable_struct.h"
 
 #ifndef OB_MACRO_BLOCK_STRUCT_H_
@@ -34,8 +35,13 @@ public:
   void clear();
   int set(ObMacroBlocksWriteCtx &src);
   int deep_copy(ObMacroBlocksWriteCtx *&dst, ObIAllocator &allocator);
-  int get_macro_id_array(common::ObIArray<blocksstable::MacroBlockId> &block_ids);
-  int add_macro_block_id(const blocksstable::MacroBlockId &macro_block_id);
+  int append_blocks(common::ObIArray<MacroBlockId> &ids, common::ObIArray<BlockHold> &holds) const;
+  int add_macro_block_id(const MacroBlockId &id, const BlockHold &hold);
+  int add_macro_block_id(storage_io::BlockOwner &blocks, const MacroBlockId &id);
+  int add_macro_block(const ObStorageObjectHandle &handle)
+  {
+    return add_macro_block_id(handle.get_macro_id(), handle.block_hold());
+  }
   int pop_macro_block_id(blocksstable::MacroBlockId &macro_block_id);
   OB_INLINE void increment_old_block_count() { ++use_old_macro_block_count_; }
   OB_INLINE int64_t get_macro_block_count() const { return macro_block_list_.count(); }
@@ -46,6 +52,8 @@ public:
   common::ObSEArray<blocksstable::MacroBlockId, DEFAULT_READ_BLOCK_NUM> macro_block_list_;
   int64_t use_old_macro_block_count_;
   DISALLOW_COPY_AND_ASSIGN(ObMacroBlocksWriteCtx);
+private:
+  common::ObSEArray<BlockHold, DEFAULT_READ_BLOCK_NUM> holds_;
 };
 
 } // end namespace blocksstable

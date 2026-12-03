@@ -25,26 +25,7 @@ using namespace common;
 namespace sql
 {
 
-#include "sql/engine/expr/ob_expr_div_promotion.map"
 #include "sql/engine/expr/ob_expr_nvl_promotion.map"
-
-struct MyIntegrityChecker3
-{
-  MyIntegrityChecker3()
-  {
-    for (int tc1 = ObNullTC; tc1 < ObMaxTC; tc1++) {
-      for (int tc2 = ObNullTC; tc2 < tc1; tc2++) {
-        if (DIV_TYPE_PROMOTION[tc1][tc2] != DIV_TYPE_PROMOTION[tc2][tc1]) {
-          LOG_ERROR_RET(OB_ERR_UNEXPECTED, "DIV_TYPE_PROMOTION is wrong", "ret", OB_ERR_UNEXPECTED,
-                    K(tc1), K(tc2),
-                    "tc1 => tc2", DIV_TYPE_PROMOTION[tc1][tc2],
-                    "tc2 => tc1", DIV_TYPE_PROMOTION[tc2][tc1]);
-        }
-      }
-    }
-  }
-} MY_DIV_TYPE_PROMOTION_CHECKER;
-
 
 int ObExprPromotionUtil::get_nvl_type(ObExprResType &type, const ObExprResType &type1,
                                       const ObExprResType &type2)

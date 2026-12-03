@@ -29,32 +29,136 @@ using namespace transaction;
 namespace sql
 {
 
-OB_SERIALIZE_MEMBER(ObDASScanCtDef,
-                    ref_table_id_,
-                    access_column_ids_,
-                    schema_version_,
-                    table_param_,
-                    pd_expr_spec_,
-                    aggregate_column_ids_,
-                    group_id_expr_,
-                    result_output_,
-                    is_get_,
-                    trans_info_expr_,
-                    group_by_column_ids_,
-                    ir_scan_type_,
-                    rowkey_exprs_,
-                    table_scan_opt_,
-                    doc_id_idx_,
-                    vec_vid_idx_,
-                    multivalue_idx_,
-                    multivalue_type_,
-                    index_merge_idx_,
-                    flags_,
-                    domain_id_idxs_,
-                    domain_types_,
-                    domain_tids_,
-                    pre_range_graph_,
-                    semantic_index_info_);
+#define DAS_SCAN_CTDEF_FIELDS ref_table_id_, access_column_ids_, schema_version_, \
+  table_param_, pd_expr_spec_, \
+  group_id_expr_, result_output_, is_get_, \
+  trans_info_expr_, ir_scan_type_, \
+  rowkey_exprs_, table_scan_opt_, doc_id_idx_, \
+  vec_vid_idx_, multivalue_idx_, multivalue_type_, \
+  index_merge_idx_, flags_, semantic_index_info_
+
+OB_SERIALIZE_MEMBER(DASScanDomainInfo, id_idxs_, types_, tids_)
+
+OB_DEF_SERIALIZE(ObDASScanCtDef)
+{
+  int ret = OB_SUCCESS;
+  LST_DO_CODE(OB_UNIS_ENCODE, DAS_SCAN_CTDEF_FIELDS);
+  const bool has_range = nullptr != pre_range_graph_;
+  OB_UNIS_ENCODE(has_range);
+  if (has_range) {
+    OB_UNIS_ENCODE(*pre_range_graph_);
+  }
+  const bool has_domain_info = nullptr != domain_info_;
+  OB_UNIS_ENCODE(has_domain_info);
+  if (has_domain_info) {
+    OB_UNIS_ENCODE(*domain_info_);
+  }
+  return ret;
+}
+
+OB_DEF_DESERIALIZE(ObDASScanCtDef)
+{
+  int ret = OB_SUCCESS;
+  release_pre_range_graph();
+  release_domain_info();
+  LST_DO_CODE(OB_UNIS_DECODE, DAS_SCAN_CTDEF_FIELDS);
+  bool has_range = false;
+  OB_UNIS_DECODE(has_range);
+  if (OB_SUCC(ret) && has_range) {
+    if (OB_FAIL(allocate_pre_range_graph())) {
+    } else if (OB_FAIL(pre_range_graph_->deserialize(buf, data_len, pos))) {
+      release_pre_range_graph();
+    }
+  }
+  bool has_domain_info = false;
+  OB_UNIS_DECODE(has_domain_info);
+  if (OB_SUCC(ret) && has_domain_info) {
+    DASScanDomainInfo *info = nullptr;
+    if (OB_FAIL(init_domain_info(info))) {
+    } else if (OB_FAIL(info->deserialize(buf, data_len, pos))) {
+      release_domain_info();
+    }
+  }
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObDASScanCtDef)
+{
+  int64_t len = 0;
+  LST_DO_CODE(OB_UNIS_ADD_LEN, DAS_SCAN_CTDEF_FIELDS);
+  const bool has_range = nullptr != pre_range_graph_;
+  OB_UNIS_ADD_LEN(has_range);
+  if (has_range) {
+    OB_UNIS_ADD_LEN(*pre_range_graph_);
+  }
+  const bool has_domain_info = nullptr != domain_info_;
+  OB_UNIS_ADD_LEN(has_domain_info);
+  if (has_domain_info) {
+    OB_UNIS_ADD_LEN(*domain_info_);
+  }
+  return len;
+}
+
+#undef DAS_SCAN_CTDEF_FIELDS
+
+ObDASScanCtDef::~ObDASScanCtDef()
+{
+  release_pre_range_graph();
+  release_domain_info();
+}
+
+int ObDASScanCtDef::init_domain_info(DASScanDomainInfo *&info)
+{
+  int ret = OB_SUCCESS;
+  ObIAllocator *allocator = access_column_ids_.get_allocator();
+  if (nullptr == domain_info_
+      && OB_ISNULL(domain_info_ = OB_NEWx(DASScanDomainInfo, allocator, *allocator))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  info = domain_info_;
+  return ret;
+}
+
+void ObDASScanCtDef::release_domain_info()
+{
+  if (nullptr != domain_info_) {
+    domain_info_->~DASScanDomainInfo();
+    access_column_ids_.get_allocator()->free(domain_info_);
+    domain_info_ = nullptr;
+  }
+}
+
+int ObDASScanCtDef::allocate_pre_range_graph()
+{
+  int ret = OB_SUCCESS;
+  ObIAllocator *allocator = access_column_ids_.get_allocator();
+  if (OB_ISNULL(allocator)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(pre_range_graph_ = OB_NEWx(ObPreRangeGraph, allocator, *allocator))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  return ret;
+}
+
+void ObDASScanCtDef::release_pre_range_graph()
+{
+  if (nullptr != pre_range_graph_) {
+    pre_range_graph_->~ObPreRangeGraph();
+    access_column_ids_.get_allocator()->free(pre_range_graph_);
+    pre_range_graph_ = nullptr;
+  }
+}
+
+int ObDASScanCtDef::copy_pre_range_graph(const ObPreRangeGraph &graph)
+{
+  int ret = OB_SUCCESS;
+  release_pre_range_graph();
+  if (OB_FAIL(allocate_pre_range_graph())) {
+  } else if (OB_FAIL(pre_range_graph_->copy_for_execution(graph))) {
+    release_pre_range_graph();
+  }
+  return ret;
+}
 
 ObDASScanRtDef::~ObDASScanRtDef()
 {

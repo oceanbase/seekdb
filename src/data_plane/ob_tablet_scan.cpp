@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "data_plane/access/ob_tablet_scan.h"
+#include "lib/allocator/ob_malloc.h"
 
 namespace oceanbase
 {
@@ -25,6 +26,26 @@ namespace common
 OB_SERIALIZE_MEMBER(ObLimitParam, offset_, limit_);
 OB_SERIALIZE_MEMBER(SampleInfo, table_id_, method_, scope_, percent_, seed_, force_block_);
 OB_SERIALIZE_MEMBER(ObTableScanOption, io_read_batch_size_, io_read_gap_size_, storage_rowsets_size_);
+
+int ObVTableScanParam::ensure_schema_guard(share::schema::ObSchemaGetterGuard *&schema_guard)
+{
+  int ret = OB_SUCCESS;
+  using share::schema::ObSchemaGetterGuard;
+  if (nullptr == schema_guard_) {
+    schema_guard_ = OB_NEW(ObSchemaGetterGuard, ObMemAttr("VTableSchema"),
+                         share::schema::ObSchemaMgrItem::MOD_VTABLE_SCAN_PARAM);
+    if (OB_ISNULL(schema_guard_)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  schema_guard = schema_guard_;
+  return ret;
+}
+
+void ObVTableScanParam::destroy_schema_guard()
+{
+  ob_delete(schema_guard_);
+}
 
 DEF_TO_STRING(ObVTableScanParam)
 {

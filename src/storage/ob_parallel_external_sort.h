@@ -18,7 +18,6 @@
 #define OCEANBASE_STORAGE_OB_PARALLEL_EXTERNAL_SORT_H_
 
 #include "rust/config.h"
-#include "blocksstable/ob_block_manager.h"
 #include "share/ob_define.h"
 #include "share/rc/ob_server_runtime.h"
 #include "lib/container/ob_array.h"
@@ -28,7 +27,7 @@
 #include "share/io_request.h"
 #include "data_plane/scheduler/ob_dag_scheduler.h"
 #include "blocksstable/ob_block_sstable_struct.h"
-#include "tmp_file/ob_tmp_file_manager.h"
+#include "data_plane/tmp_file/ob_tmp_file.h"
 #include "share/config/ob_server_config.h"
 
 
@@ -195,7 +194,6 @@ private:
   ObMacroBufferWriter<T> macro_buffer_writer_;
   bool has_sample_item_;
   T sample_item_;
-  tmp_file::ObTmpFileIOHandle file_io_handle_;
   int64_t fd_;
   int64_t dir_id_;
   
@@ -207,7 +205,7 @@ ObFragmentWriterV2<T>::ObFragmentWriterV2()
   : is_inited_(false), buf_(NULL), buf_size_(0), expire_timestamp_(0),
     allocator_(common::ObNewModIds::OB_ASYNC_EXTERNAL_SORTER, common::OB_MALLOC_BIG_BLOCK_SIZE),
     macro_buffer_writer_(), has_sample_item_(false), sample_item_(),
-    file_io_handle_(), fd_(-1), dir_id_(-1)
+    fd_(-1), dir_id_(-1)
 {
 }
 
@@ -224,18 +222,18 @@ int ObFragmentWriterV2<T>::open(const int64_t buf_size, const int64_t expire_tim
   if (OB_UNLIKELY(is_inited_)) {
     ret = common::OB_INIT_TWICE;
     STORAGE_LOG(WARN, "ObFragmentWriter has already been inited", K(ret));
-  } else if (buf_size <OB_STORAGE_OBJECT_MGR.get_macro_block_size()
+  } else if (buf_size <OB_DEFAULT_MACRO_BLOCK_SIZE
       || buf_size % DIO_ALIGN_SIZE != 0
       || expire_timestamp < 0) {
     ret = common::OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid argument", K(ret), K(buf_size), K(expire_timestamp));
   } else {
     dir_id_ = dir_id;
-    const int64_t align_buf_size = common::lower_align(buf_size,OB_STORAGE_OBJECT_MGR.get_macro_block_size());
+    const int64_t align_buf_size = common::lower_align(buf_size,OB_DEFAULT_MACRO_BLOCK_SIZE);
     if (NULL == (buf_ = static_cast<char *>(allocator_.alloc(align_buf_size)))) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
       STORAGE_LOG(WARN, "fail to allocate buffer", K(ret), K(align_buf_size));
-    } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->open(fd_, dir_id_))) {
+    } else if (OB_FAIL(data_plane::tmp_file_open(fd_, dir_id_))) {
     } else {
       buf_size_ = align_buf_size;
       expire_timestamp_ = expire_timestamp;
@@ -308,13 +306,13 @@ int ObFragmentWriterV2<T>::flush_buffer()
   } else if (OB_FAIL(macro_buffer_writer_.serialize_header())) {
     STORAGE_LOG(WARN, "fail to serialize header", K(ret));
   } else {
-    tmp_file::ObTmpFileIOInfo io_info;
+    data_plane::ObTmpFileIOInfo io_info;
     io_info.fd_ = fd_;
     io_info.dir_id_ = dir_id_;
     io_info.size_ = buf_size_;
     io_info.buf_ = buf_;
     io_info.io_timeout_ms_ = timeout_ms;
-    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->aio_write(io_info, file_io_handle_))) {
+    if (OB_FAIL(data_plane::tmp_file_write(io_info))) {
     } else {
       macro_buffer_writer_.assign(ObExternalSortConstant::BUF_HEADER_LENGTH, buf_size_, buf_);
     }
@@ -349,7 +347,6 @@ void ObFragmentWriterV2<T>::reset()
   allocator_.reuse();
   macro_buffer_writer_.assign(0, 0, NULL);
   has_sample_item_ = false;
-  file_io_handle_.reset();
   fd_ = -1;
   dir_id_ = -1;
   
@@ -449,7 +446,7 @@ private:
   int64_t fd_;
   int64_t dir_id_;
   T curr_item_;
-  tmp_file::ObTmpFileIOHandle file_io_handles_[MAX_HANDLE_COUNT];
+  data_plane::ObTmpFileIOHandle file_io_handles_[MAX_HANDLE_COUNT];
   int64_t handle_cursor_;
   char *buf_[MAX_HANDLE_COUNT];
   
@@ -508,7 +505,7 @@ int ObFragmentReaderV2<T>::init(const int64_t fd, const int64_t dir_id, const in
       dir_id_ = dir_id;
       
       is_first_prefetch_ = true;
-      buf_size_ = common::lower_align(buf_size,OB_STORAGE_OBJECT_MGR.get_macro_block_size());
+      buf_size_ = common::lower_align(buf_size,OB_DEFAULT_MACRO_BLOCK_SIZE);
       is_inited_ = true;
     }
   }
@@ -544,14 +541,13 @@ int ObFragmentReaderV2<T>::prefetch()
       }
     }
     if (OB_SUCC(ret)) {
-      tmp_file::ObTmpFileIOInfo io_info;
+      data_plane::ObTmpFileIOInfo io_info;
       io_info.fd_ = fd_;
       io_info.dir_id_ = dir_id_;
       io_info.size_ = buf_size_;
       io_info.buf_ = buf_[handle_index];
-      io_info.disable_page_cache_ = true;
       if (OB_FAIL(ObExternalSortConstant::get_io_timeout_ms(expire_timestamp_, io_info.io_timeout_ms_))) {
-      } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->aio_read(io_info, file_io_handles_[handle_index]))) {
+      } else if (OB_FAIL(data_plane::tmp_file_aio_read(io_info, file_io_handles_[handle_index]))) {
         if (common::OB_ITER_END != ret) {
           STORAGE_LOG(WARN, "fail to do aio read from macro file", K(ret), K(fd_), K(io_info));
         } else {
@@ -669,7 +665,7 @@ int ObFragmentReaderV2<T>::clean_up()
     for (int64_t i = 0; i < MAX_HANDLE_COUNT; ++i) {
       file_io_handles_[i].reset();
     }
-    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->remove(fd_))) {
+    if (OB_FAIL(data_plane::tmp_file_remove(fd_))) {
     }
     reset();
   }
@@ -1048,7 +1044,7 @@ int ObExternalSortRound<T, Compare>::init(
     ret = common::OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid argument", K(ret), K(merge_count), K(file_buf_size),
         KP(compare));
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::tmp_file::ObTmpFileManager>()->alloc_dir(dir_id_))) {
+  } else if (OB_FAIL(data_plane::tmp_file_alloc_dir(dir_id_))) {
   } else {
     is_inited_ = true;
     merge_count_ = merge_count;
@@ -1745,7 +1741,7 @@ int ObExternalSort<T, Compare>::init(
     const int64_t mem_limit, const int64_t file_buf_size, const int64_t expire_timestamp, Compare *compare)
 {
   int ret = common::OB_SUCCESS;
-  int64_t macro_block_size = OB_STORAGE_OBJECT_MGR.get_macro_block_size();
+  int64_t macro_block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
   if (OB_UNLIKELY(is_inited_)) {
     ret = common::OB_INIT_TWICE;
     STORAGE_LOG(WARN, "ObExternalSort has already been inited", K(ret));

@@ -121,9 +121,9 @@ int ObTableUpdateOp::check_need_exec_single_row()
       const ObTableUpdateSpec::UpdCtDefArray &ctdefs = MY_SPEC.upd_ctdefs_.at(i);
       const ObUpdCtDef &upd_ctdef = *ctdefs.at(0);
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef.trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef.get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = upd_ctdef.trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = upd_ctdef.get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
     }

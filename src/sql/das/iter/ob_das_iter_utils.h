@@ -25,8 +25,6 @@
 #include "sql/das/iter/ob_das_global_lookup_iter.h"
 #include "sql/das/iter/ob_das_group_fold_iter.h"
 #include "sql/das/iter/ob_das_sort_iter.h"
-#include "sql/das/iter/ob_das_text_retrieval_iter.h"
-#include "sql/das/iter/ob_das_text_retrieval_merge_iter.h"
 #include "sql/das/iter/ob_das_index_merge_iter.h"
 #include "sql/das/iter/ob_das_func_data_iter.h"
 #include "sql/das/iter/ob_das_functional_lookup_iter.h"

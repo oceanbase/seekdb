@@ -17,7 +17,8 @@
 #define USING_LOG_PREFIX SQL_DAS
 #include "sql/das/iter/ob_das_iter_utils.h"
 #include "sql/engine/ob_physical_plan.h"
-#include "sql/das/iter/ob_das_text_retrieval_eval_node.h"
+#include "sql/das/ob_das_ir_define.h"
+#include "sql/das/ob_domain_id.h"
 #include "sql/das/iter/ob_das_hnsw_scan_iter.h"
 #include "sql/das/iter/ob_das_ivf_scan_iter.h"
 #include "sql/das/iter/ob_das_spiv_merge_iter.h"
@@ -29,6 +30,7 @@ namespace oceanbase
 {
 namespace sql
 {
+
 /***************** PUBLIC BEGIN *****************/
 void ObDASIterUtils::init_scan_iter_param(ObDASScanIterParam &param, const ObDASScanCtDef *scan_ctdef, ObDASBaseRtDef *scan_rtdef)
 {
@@ -1430,26 +1432,31 @@ int ObDASIterUtils::create_text_retrieval_sub_tree(
   if (OB_FAIL(ObDASTRMergeIter::build_query_tokens(ir_scan_ctdef, ir_scan_rtdef, alloc,
                                                    merge_iter_param.query_tokens_,
                                                    merge_iter_param.dim_weights_,
-                                                   merge_iter_param.boolean_compute_node_,
+                                                   merge_iter_param.boolean_program_,
                                                    has_duplicate_boolean_tokens))) {
-  } else if (OB_UNLIKELY(is_func_lookup && !ir_scan_ctdef->need_proj_relevance_score())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(is_func_lookup && ir_scan_ctdef->has_pushdown_topk())) {
-    ret = OB_ERR_UNEXPECTED;
   } else {
-    merge_iter_param.function_lookup_mode_ = is_func_lookup ? 1 : 0;
-    if (ir_scan_ctdef->has_pushdown_topk() && !has_duplicate_boolean_tokens) {
-      merge_iter_param.topk_mode_ = 1;
-      merge_iter_param.daat_mode_ = 1;
-    } else if (merge_iter_param.query_tokens_.count() > OB_MAX_TEXT_RETRIEVAL_TOKEN_CNT
-        || (!is_func_lookup && !ir_scan_ctdef->need_proj_relevance_score())) {
-      if (BOOLEAN_MODE == ir_scan_ctdef->mode_flag_) {
+    const auto mode = fulltext::query_scan_mode(
+        merge_iter_param.query_tokens_.count(),
+        BOOLEAN_MODE == ir_scan_ctdef->mode_flag_,
+        has_duplicate_boolean_tokens, ir_scan_ctdef->need_proj_relevance_score(),
+        ir_scan_ctdef->has_pushdown_topk(), is_func_lookup);
+    merge_iter_param.function_lookup_mode_ = is_func_lookup;
+    switch (mode) {
+      case fulltext::QueryScanMode::TopK:
+        merge_iter_param.topk_mode_ = 1;
+        break;
+      case fulltext::QueryScanMode::Ordered:
+        break;
+      case fulltext::QueryScanMode::Accumulate:
+        merge_iter_param.taat_mode_ = 1;
+        break;
+      case fulltext::QueryScanMode::UnsupportedBoolean:
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "Boolean mode with more than 256 tokens is");
-      }
-      merge_iter_param.taat_mode_ = 1;
-    } else {
-      merge_iter_param.daat_mode_ = 1;
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
     if (OB_SUCC(ret) && ir_scan_ctdef->has_pushdown_topk() && has_duplicate_boolean_tokens) {
       FLOG_INFO("disable pushdown topk since boolean query has duplicate tokens", K(merge_iter_param.topk_mode_));
@@ -1503,9 +1510,6 @@ int ObDASIterUtils::create_text_retrieval_sub_tree(
     retrieval_result = tr_merge_iter;
   }
 
-  if (OB_FAIL(ret) && OB_NOT_NULL(merge_iter_param.boolean_compute_node_)) {
-    merge_iter_param.boolean_compute_node_->release();
-  }
   return ret;
 }
 
@@ -1513,7 +1517,7 @@ int ObDASIterUtils::create_single_domain_scan_sub_tree(
     common::ObIAllocator &alloc,
     const ObDASAttachCtDef *merge_ctdef,
     ObDASAttachRtDef *merge_rtdef,
-    ObDomainIdUtils::ObDomainIDType domain_type,
+    share::ObDomainIdUtils::ObDomainIDType domain_type,
     const ObDASRelatedTabletID &related_tablet_ids,
     transaction::ObTxDesc *trans_desc,
     transaction::ObTxReadSnapshot *snapshot,
@@ -1540,41 +1544,23 @@ int ObDASIterUtils::create_single_domain_scan_sub_tree(
     } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_rtdefs_.push_back(domain_rtdef))) {
     } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_tablet_ids_.push_back(related_tablet_ids.domain_tablet_ids_.at(0)))) {
     } else {
-      DomainIdxs domain_idx;
-      // build domain info for data ctdef
-      if (data_ctdef->domain_types_.count() != data_ctdef->domain_tids_.count() ||
-          data_ctdef->domain_types_.count() != data_ctdef->domain_id_idxs_.count()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (data_ctdef->domain_types_.count() > 0) {
-        if (data_ctdef->domain_types_.count() != 1) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      } else if (OB_FAIL(data_ctdef->domain_tids_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_types_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_id_idxs_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_tids_.push_back(domain_id_merge_param.rowkey_domain_ctdefs_.at(0)->ref_table_id_))) {
-      } else if (OB_FAIL(data_ctdef->domain_types_.push_back(domain_type))) {
-      } else if (OB_FAIL(domain_idx.push_back(domain_type == ObDomainIdUtils::ObDomainIDType::DOC_ID
-                                                 ? data_ctdef->doc_id_idx_ : data_ctdef->vec_vid_idx_))) {
-      } else if (OB_FAIL(data_ctdef->domain_id_idxs_.push_back(domain_idx))) {
-      }
-      if (OB_FAIL(ret)) {
+      domain_id_merge_param.data_table_iter_     = data_table_iter;
+      domain_id_merge_param.data_table_ctdef_    = data_ctdef;
+      domain_id_merge_param.fallback_domain_type_ = domain_type;
+      domain_id_merge_param.fallback_column_idx_ = domain_type == share::ObDomainIdUtils::ObDomainIDType::DOC_ID
+          ? data_ctdef->doc_id_idx_ : data_ctdef->vec_vid_idx_;
+      domain_id_merge_param.data_table_rtdef_    = data_rtdef;
+      domain_id_merge_param.trans_desc_          = trans_desc;
+      domain_id_merge_param.snapshot_            = snapshot;
+      if (OB_FAIL(create_das_iter(alloc, domain_id_merge_param, domain_id_merge_iter))) {
+      } else if (OB_FAIL(create_iter_children_array(merge_ctdef->children_cnt_, alloc, domain_id_merge_iter))) {
       } else {
-        domain_id_merge_param.data_table_iter_     = data_table_iter;
-        domain_id_merge_param.data_table_ctdef_    = data_ctdef;
-        domain_id_merge_param.data_table_rtdef_    = data_rtdef;
-        domain_id_merge_param.trans_desc_          = trans_desc;
-        domain_id_merge_param.snapshot_            = snapshot;
-        if (OB_FAIL(create_das_iter(alloc, domain_id_merge_param, domain_id_merge_iter))) {
-        } else if (OB_FAIL(create_iter_children_array(merge_ctdef->children_cnt_, alloc, domain_id_merge_iter))) {
-        } else {
-          domain_id_merge_iter->get_children()[0] = data_table_iter;
-          for (int64_t i = 1; i < merge_ctdef->children_cnt_; i++) {
-            domain_id_merge_iter->get_children()[i] = domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1);
-            domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1)->set_scan_param(domain_id_merge_iter->get_rowkey_domain_scan_param(i - 1));
-          }
-          iter_tree = domain_id_merge_iter;
+        domain_id_merge_iter->get_children()[0] = data_table_iter;
+        for (int64_t i = 1; i < merge_ctdef->children_cnt_; i++) {
+          domain_id_merge_iter->get_children()[i] = domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1);
+          domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1)->set_scan_param(domain_id_merge_iter->get_rowkey_domain_scan_param(i - 1));
         }
+        iter_tree = domain_id_merge_iter;
       }
     }
   }
@@ -1594,7 +1580,7 @@ int ObDASIterUtils::create_doc_id_scan_sub_tree(
     ObDASIter *&iter_tree)
 {
   return create_single_domain_scan_sub_tree(
-      alloc, merge_ctdef, merge_rtdef, ObDomainIdUtils::ObDomainIDType::DOC_ID,
+      alloc, merge_ctdef, merge_rtdef, share::ObDomainIdUtils::ObDomainIDType::DOC_ID,
       related_tablet_ids, trans_desc, snapshot, data_table_iter, iter_tree);
 }
 
@@ -1610,7 +1596,7 @@ int ObDASIterUtils::create_vid_scan_sub_tree(
     ObDASIter *&iter_tree)
 {
   return create_single_domain_scan_sub_tree(
-      alloc, merge_ctdef, merge_rtdef, ObDomainIdUtils::ObDomainIDType::VID,
+      alloc, merge_ctdef, merge_rtdef, share::ObDomainIdUtils::ObDomainIDType::VID,
       related_tablet_ids, trans_desc, snapshot, data_table_iter, iter_tree);
 }
 

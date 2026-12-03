@@ -903,7 +903,7 @@ int ObPlanCacheValue::add_plan(ObPlanCacheObject &plan,
   if (OB_SUCC(ret)) {
     DLIST_FOREACH(cur_plan_set, plan_sets_) {
       bool is_same = false;
-      if (OB_FAIL(cur_plan_set->match_params_info(plan.get_params_info(),
+      if (OB_FAIL(cur_plan_set->match_params_info(pc_ctx.compiled_param_infos_,
                                                   pc_ctx,
                                                   is_same))) {
       } else if (false == is_same) { //do nothing
@@ -1135,11 +1135,11 @@ int ObPlanCacheValue::get_outline_version(ObSchemaGetterGuard &schema_guard,
   uint64_t database_id = OB_INVALID_ID;
   if (OB_ISNULL(pcv_set_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_INVALID_ID == (database_id = pcv_set_->get_plan_cache_key().db_id_)
-             || ObLibCacheNameSpace::NS_PRCR == pcv_set_->get_plan_cache_key().namespace_
-             || ObLibCacheNameSpace::NS_SFC == pcv_set_->get_plan_cache_key().namespace_
-             || ObLibCacheNameSpace::NS_PKG == pcv_set_->get_plan_cache_key().namespace_
-             || ObLibCacheNameSpace::NS_ANON == pcv_set_->get_plan_cache_key().namespace_) {
+  } else if (OB_INVALID_ID == (database_id = pcv_set_->get_key_db_id())
+             || ObLibCacheNameSpace::NS_PRCR == pcv_set_->get_key_namespace()
+             || ObLibCacheNameSpace::NS_SFC == pcv_set_->get_key_namespace()
+             || ObLibCacheNameSpace::NS_PKG == pcv_set_->get_key_namespace()
+             || ObLibCacheNameSpace::NS_ANON == pcv_set_->get_key_namespace()) {
     //do nothing
   } else {
     const ObString &signature = outline_signature_;

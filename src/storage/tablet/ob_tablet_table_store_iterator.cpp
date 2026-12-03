@@ -210,7 +210,7 @@ int ObTableStoreIterator::get_table_ptr_with_meta_handle(
   ObStorageMetaHandle sstable_meta_hdl;
   ObSSTable *sstable = nullptr;
 
-  if (OB_FAIL(ObCacheSSTableHelper::load_sstable(table->get_addr(), sstable_meta_hdl))) {
+  if (OB_FAIL(ObCacheSSTableHelper::load_sstable(table->block_file(), table->get_addr(), sstable_meta_hdl))) {
   } else if (OB_FAIL(sstable_handle_array_.push_back(sstable_meta_hdl))) {
   } else if (OB_FAIL(sstable_meta_hdl.get_sstable(sstable))) {
   } else {

@@ -11,8 +11,21 @@ MODULES = {
         "deps": [":file_io_headers"],
         "features": IO_FEATURES,
     },
+    "tmp-file": {"bridge": "src/bridge.rs"},
+    "fulltext-analysis": {"bridge": "src/bridge.rs", "headers": ["include/charset.h"]},
     "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
     "mvt": {"bridge": "src/bridge.rs"},
+    "fulltext": {"bridge": "src/bridge.rs"},
+    "fulltext-ranking": {
+        "crate_dir": "fulltext",
+        "bridge": "src/rank_bridge.rs",
+        "headers": ["include/posting_source.h"],
+        "deps": [":fulltext_headers"],
+    },
+    "micro-block": {
+        "bridge": "src/bridge.rs",
+        "headers": ["include/rowkey_callbacks.h"],
+    },
     "standby-rpc": {
         "bridge": "src/bridge.rs",
         "headers": ["include/service.h"],

@@ -202,9 +202,6 @@ OB_DEF_DESERIALIZE(ObExpr)
                                                 obj_meta_.has_lob_header(), datum_meta_.precision_);
     CK(NULL != basic_funcs_);
   }
-  if (is_batch_result()) {
-    batch_idx_mask_ = UINT64_MAX;
-  }
   OB_UNIS_DECODE(dyn_buf_header_offset_);
   OB_UNIS_DECODE(local_session_var_id_);
   return ret;
@@ -251,8 +248,7 @@ OB_DEF_SERIALIZE_SIZE(ObExpr)
 }
 
 ObExpr::ObExpr()
-    : magic_(MAGIC_NUM),
-    type_(T_INVALID),
+    : type_(T_INVALID),
     datum_meta_(),
     obj_meta_(),
     max_length_(UINT32_MAX),
@@ -261,10 +257,10 @@ ObExpr::ObExpr()
     eval_func_(NULL),
     eval_batch_func_(NULL),
     inner_functions_(NULL),
-    inner_func_cnt_(0),
     args_(NULL),
-    arg_cnt_(0),
     parents_(NULL),
+    inner_func_cnt_(0),
+    arg_cnt_(0),
     parent_cnt_(0),
     frame_idx_(0),
     datum_off_(0),
@@ -277,7 +273,6 @@ ObExpr::ObExpr()
     expr_ctx_id_(INVALID_EXP_CTX_ID),
     extra_(0),
     basic_funcs_(NULL),
-    batch_idx_mask_(0),
     extra_info_(NULL),
     local_session_var_id_(OB_INVALID_INDEX_INT64)
 {
@@ -604,7 +599,7 @@ void ObExpr::reset_datum_ptr(char *frame, const int64_t size, const int64_t idx)
 {
   ObDatum *datum = reinterpret_cast<ObDatum *>(frame + datum_off_);
   datum += idx;
-  char *ptr = frame + res_buf_off_ + (batch_idx_mask_ & idx) * res_buf_len_;
+  char *ptr = frame + res_buf_off_ + get_datum_idx(idx) * res_buf_len_;
   if (datum->ptr_ != ptr && idx < size) {
     datum->ptr_ = ptr;
   }
@@ -734,9 +729,11 @@ int expr_default_eval_batch_func(const ObExpr &expr,
 
       if (OB_FAIL(ret) && ctx.exec_ctx_.get_my_session()->is_diagnosis_enabled()) {
         // overwrite ret on diagnosis node
-        if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager().add_warning_info(ret, i))) {
-        } else if (OB_FAIL(ObExprColumnConv::calc_column_name_for_diagnosis(expr, ctx,
-                                                          ctx.exec_ctx_.get_diagnosis_manager()))) {
+        const int warning = ret;
+        ObDiagnosisManager *manager = nullptr;
+        if (OB_FAIL(ctx.exec_ctx_.get_diagnosis_manager(manager))) {
+        } else if (OB_FAIL(manager->add_warning_info(warning, i))) {
+        } else if (OB_FAIL(ObExprColumnConv::calc_column_name_for_diagnosis(expr, ctx, *manager))) {
         } else {
           // set null to avoid accessing invalid data before setting skip
           // in ObTableScanOp::do_diagnosis

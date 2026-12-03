@@ -121,12 +121,12 @@ int ObTableDeleteOp::check_need_exec_single_row()
       const ObTableDeleteSpec::DelCtDefArray &ctdefs = MY_SPEC.del_ctdefs_.at(i);
       const ObDelCtDef &del_ctdef = *ctdefs.at(0);
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < del_ctdef.trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < del_ctdef.get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = del_ctdef.trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = del_ctdef.get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
-      const ObForeignKeyArgArray &fk_args = del_ctdef.fk_args_;
+      const ObForeignKeyArgArray &fk_args = del_ctdef.get_constraint_checks().foreign_keys_;
       for (int j = 0; OB_SUCC(ret) && j < fk_args.count() && !execute_single_row_; j++) {
         if (fk_args.at(j).is_self_ref_ && fk_args.at(j).ref_action_ == ACTION_CASCADE) {
           execute_single_row_ = true;

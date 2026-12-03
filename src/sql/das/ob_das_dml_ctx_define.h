@@ -99,7 +99,8 @@ public:
     };
   };
 protected:
-  ObDASDMLBaseCtDef(common::ObIAllocator &alloc, ObDASOpType op_type)
+  ObDASDMLBaseCtDef(common::ObIAllocator &alloc, ObDASOpType op_type,
+                    const data_plane::ObDmlTablePlan *schema_source = nullptr)
     : ObDASBaseCtDef(op_type),
       table_id_(common::OB_INVALID_ID),
       index_tid_(common::OB_INVALID_ID),
@@ -112,7 +113,7 @@ protected:
       old_row_projector_(alloc),
       new_row_projector_(alloc),
       tz_info_(),
-      table_param_(alloc),
+      table_param_(alloc, DAS_OP_TABLE_UPDATE == op_type, schema_source),
       flags_(0)
   {}
 };
@@ -244,8 +245,8 @@ struct ObDASLockCtDef : ObDASDMLBaseCtDef
 {
   OB_UNIS_VERSION(1);
 public:
-  ObDASLockCtDef(common::ObIAllocator &alloc)
-    : ObDASDMLBaseCtDef(alloc, DAS_OP_TABLE_LOCK),
+  explicit ObDASLockCtDef(common::ObIAllocator &alloc, const data_plane::ObDmlTablePlan *schema_source = nullptr)
+    : ObDASDMLBaseCtDef(alloc, DAS_OP_TABLE_LOCK, schema_source),
       lock_flag_(data_plane::LF_NONE)
   { }
 

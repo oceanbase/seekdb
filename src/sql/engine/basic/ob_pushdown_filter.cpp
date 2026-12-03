@@ -2698,7 +2698,6 @@ int ObPushdownOperator::init_pushdown_storage_filter()
     int agg_ret = create_pushdown_aggregate_plan(
         eval_ctx_,
         expr_spec_.pd_storage_aggregate_output_,
-        false,
         eval_ctx_.exec_ctx_.get_allocator(),
         pd_aggregate_plan_);
     if (OB_NOT_SUPPORTED == agg_ret) {

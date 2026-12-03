@@ -31,6 +31,7 @@ class ObBloomFilterBuildTask: public common::IObDedupTask
 {
 public:
   ObBloomFilterBuildTask(
+      storage_io::BlockOwner &blocks,
       const uint64_t table_id,
       const blocksstable::MacroBlockId &macro_id,
       const int64_t prefix_len);
@@ -44,6 +45,7 @@ public:
 private:
   int build_bloom_filter();
 
+  storage_io::BlockOwner &blocks_;
   uint64_t table_id_;
   blocksstable::MacroBlockId macro_id_;
   blocksstable::ObStorageObjectHandle macro_handle_;

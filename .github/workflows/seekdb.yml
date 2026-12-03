@@ -158,14 +158,22 @@ jobs:
           RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/sqltest.XXXXXX")
           TEST_ROOT="$GITHUB_WORKSPACE/tests/mysqltest"
           RESULT=0
-          SUMMARY=$(
-            "$GITHUB_WORKSPACE/tools/sqltest/bin/linux-amd64/sqltest" --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
-              --test-root "$TEST_ROOT" --run-dir "$RUN_DIR" -j 24 --case-timeout 1h \
-              2>&1 | awk '/^\[SUMMARY\] / { summary = $0 } END { if (summary != "") print summary }'
-          ) || RESULT=$?
-          if [[ -z "$SUMMARY" ]]; then
-            SUMMARY="No mysqltest summary was produced (exit code $RESULT)."
+          "$GITHUB_WORKSPACE/tools/sqltest/bin/linux-amd64/sqltest" --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
+            --test-root "$TEST_ROOT" --run-dir "$RUN_DIR" -j 24 --case-timeout 1h \
+            2>&1 | awk -v summary_file="$GITHUB_STEP_SUMMARY" '
+              { print; fflush() }
+              /^\[SUMMARY\] / { summary = $0 }
+              /^FAILS: / { fails = $0 }
+              END {
+                if (summary != "") {
+                  print "### mysqltest\n\n" summary >> summary_file
+                  if (fails != "") {
+                    print "\n" fails >> summary_file
+                  }
+                }
+              }
+            ' || RESULT=$?
+          if ! grep -q '^### mysqltest$' "$GITHUB_STEP_SUMMARY" 2>/dev/null; then
+            printf '### mysqltest\n\nNo mysqltest summary was produced (exit code %s).\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
           fi
-          printf '%s\n' "$SUMMARY"
-          printf '### mysqltest\n\n%s\n' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
           exit "$RESULT"

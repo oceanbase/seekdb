@@ -13,7 +13,10 @@ native-network = ["sql-nio/native-network"]
 native-http = ["dep:http-client"]
 
 [dependencies]
+tmp-file = { path = "../tmp-file", features = ["cxx"] }
+fulltext-analysis = { path = "../fulltext-analysis", features = ["cxx"] }
 wal = { path = "../wal" }
+fulltext = { path = "../fulltext", features = ["cxx"] }
 mvt = { path = "../mvt" }
 file-io = { path = "../file-io", features = ["cxx"] }
 storage-io = { path = "../storage-io", features = ["cxx"] }
@@ -38,3 +41,4 @@ standby-rpc = { path = "../standby-rpc" }
 math = { path = "../math" }
 vector-kernels = { path = "../vector-kernels" }
 path-utils = { path = "../path-utils" }
+micro-block = { path = "../micro-block" }

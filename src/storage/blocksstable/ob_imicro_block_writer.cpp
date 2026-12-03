@@ -15,7 +15,7 @@
  */
 
 #include "ob_imicro_block_writer.h"
-#include  "ob_row_writer.h"
+#include "rust/micro_block.h"
 #include "storage/blocksstable/index_block/ob_index_block_aggregator.h"
 namespace oceanbase
 {
@@ -38,7 +38,9 @@ void ObMicroBlockDesc::reset()
 {
   last_rowkey_.reset();
   buf_ = NULL;
-  header_ = NULL;
+  header_ = nullptr;
+  header_storage_.reset();
+  pending_ = nullptr;
   aggregated_row_ = NULL;
   buf_size_ = 0;
   data_size_ = 0;
@@ -58,23 +60,89 @@ void ObMicroBlockDesc::reset()
   is_last_row_last_flag_ = false;
 }
 
-/**
- * Check if the header in ObMicroBlockDesc points to a complete micro block memory
- * @param micro_block_desc The micro block descriptor to check
- * @return true if the header points to complete micro block memory, false otherwise
- */
 bool ObMicroBlockDesc::is_complete_micro_block_memory() const
 {
-  bool is_complete = false;
-  const char *header_buf = get_block_buf();
-  const char *micro_data_buf = nullptr;
-  if (OB_ISNULL(header_buf) || OB_ISNULL(buf_)) {
-    is_complete = false;
-  } else if (FALSE_IT(micro_data_buf = header_buf + header_->header_size_)) {
-  } else if (micro_data_buf == buf_) {
-    is_complete = true;
+  return nullptr != header_ && nullptr != get_block_buf()
+      && get_block_buf() + header_->header_size_ == buf_;
+}
+
+void ObMicroBlockDesc::set_header(const ObMicroBlockHeader &header, const char *serialized_header)
+{
+  header_storage_ = header;
+  header_ = &header_storage_;
+  header_storage_.rebind_prefix(serialized_header);
+  pending_ = nullptr;
+}
+
+void ObMicroBlockDesc::set_pending_record(
+    micro_block::PendingRecord &record, const char *payload, const micro_block::RecordMetadata &metadata)
+{
+  header_storage_.set_record(metadata, nullptr);
+  header_ = &header_storage_;
+  pending_ = &record;
+  buf_ = payload;
+  buf_size_ = metadata.data_length;
+  data_size_ = metadata.data_length;
+  original_size_ = metadata.original_length;
+  row_count_ = metadata.row_count;
+  column_count_ = metadata.column_count;
+}
+
+int ObMicroBlockDesc::seal_original()
+{
+  return nullptr != pending_ ? seal_pending(buf_, buf_size_)
+      : nullptr != get_block_buf() ? OB_SUCCESS : OB_INVALID_ARGUMENT;
+}
+
+int ObMicroBlockDesc::seal_pending(const char *payload, const int64_t size)
+{
+  int ret = OB_SUCCESS;
+  const bool original = payload == buf_;
+  if (OB_UNLIKELY(nullptr == payload || size <= 0 || (original && size != buf_size_))) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    const auto input = original ? rust::Slice<const uint8_t>()
+        : rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(payload), size);
+    const auto result = micro_block::seal_record(pending_, {}, {}, input);
+    if (OB_FAIL(record_status(result.code))) {
+    } else {
+      const char *prefix = reinterpret_cast<const char *>(result.bytes.data());
+      header_storage_.set_record(result.metadata, prefix);
+      pending_ = nullptr;
+      buf_ = payload;
+      buf_size_ = result.metadata.data_zlength;
+    }
   }
-  return is_complete;
+  return ret;
+}
+
+int ObMicroBlockDesc::seal(const char *payload, const int64_t size, common::ObIAllocator &allocator)
+{
+  int ret = OB_SUCCESS;
+  if (nullptr != pending_) {
+    ret = seal_pending(payload, size);
+  } else if (OB_UNLIKELY(nullptr == get_block_buf() || nullptr == payload || size <= 0)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (payload != buf_ || size != header_storage_.data_zlength_) {
+    const size_t prefix_size = header_storage_.header_size_;
+    auto *prefix = static_cast<uint8_t *>(allocator.alloc(prefix_size));
+    if (OB_ISNULL(prefix)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      const auto result = micro_block::seal_record(nullptr,
+          rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(get_block_buf()), prefix_size),
+          rust::Slice<uint8_t>(prefix, prefix_size),
+          rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(payload), size));
+      if (OB_FAIL(record_status(result.code))) {
+      } else {
+        const char *serialized = reinterpret_cast<const char *>(prefix);
+        header_storage_.set_record(result.metadata, serialized);
+        buf_ = payload;
+        buf_size_ = result.metadata.data_zlength;
+      }
+    }
+  }
+  return ret;
 }
 
 int ObMicroBlockDesc::deep_copy(
@@ -85,7 +153,6 @@ int ObMicroBlockDesc::deep_copy(
   if (this != &dst) {
     dst.reset();
     char * block_buffer = nullptr;
-    ObMicroBlockHeader *micro_header = nullptr;
     void * row_buffer = nullptr;
     ObSkipIndexAggResult *agg_row = nullptr;
 
@@ -102,15 +169,11 @@ int ObMicroBlockDesc::deep_copy(
       } else if (OB_ISNULL(block_buffer = (char *)allocator.alloc(block_size))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         STORAGE_LOG(WARN, "failed to alloc micro block buf", K(ret));
-      } else if (FALSE_IT(micro_header = reinterpret_cast<ObMicroBlockHeader *>(block_buffer))) {
-      } else if (OB_FAIL(header_->deep_copy(block_buffer, block_size, pos, micro_header))) {
-      } else if (OB_UNLIKELY(pos != micro_header->header_size_)) {
-        ret = OB_ERR_UNEXPECTED;
-        STORAGE_LOG(WARN, "header deep copy size mismatch", K(ret), K(*micro_header), K(pos));
+      } else if (OB_FAIL(header_->copy_prefix(block_buffer, block_size, pos))) {
       } else {
+        dst.set_header(*header_, block_buffer);
         MEMCPY(block_buffer + pos, buf_, buf_size_);
         dst.buf_ = block_buffer + pos;
-        dst.header_ = micro_header;
         dst.buf_size_ = buf_size_;
         dst.data_size_ = data_size_;
         dst.original_size_ = original_size_;
@@ -159,78 +222,23 @@ int ObMicroBlockDesc::deep_copy(
 }
 
  /**
- * -------------------------------------------------------------------ObMicroBufferWriter-------------------------------------------------------------------
- */
-int ObMicroBufferWriter::write_row(const ObDatumRow &row, const int64_t rowkey_cnt, int64_t &size)
-{
-  int ret = OB_SUCCESS;
-  ObRowWriter row_writer;
-
-  if (remain_buffer_size() <= 0 && OB_FAIL(expand(ObCompactionBuffer::size()))) {
-    STORAGE_LOG(WARN, "failed to reserve", K(ret));
-  }
-
-  while (OB_SUCC(ret)) {
-    if (OB_SUCC(row_writer.write(rowkey_cnt, row, current(), remain_buffer_size(), size))) {
-      break;
-    } else {
-      if (OB_UNLIKELY(ret != OB_BUF_NOT_ENOUGH)) {
-        STORAGE_LOG(WARN, "failed to write row", K(ret), KPC(this));
-      } else if (!check_could_expand()) { //break
-      } else if (OB_FAIL(expand(ObCompactionBuffer::size()))) {
-      }
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    write_nop(size);
-  }
-  return ret;
-}
-
- /**
  * -------------------------------------------------------------------ObIMicroBlockWriter-------------------------------------------------------------------
  */
 int ObIMicroBlockWriter::build_micro_block_desc(ObMicroBlockDesc &micro_block_desc)
 {
   int ret = OB_SUCCESS;
   micro_block_desc.reset();
-
-  char *block_buffer = NULL;
-  int64_t block_size = 0;
-  if (OB_FAIL(build_block(block_buffer, block_size))) {
+  if (OB_FAIL(build_block(micro_block_desc))) {
   } else {
-    ObMicroBlockHeader *micro_header = reinterpret_cast<ObMicroBlockHeader *>(block_buffer);
-    micro_block_desc.header_ = micro_header;
-    micro_block_desc.buf_ = block_buffer + micro_block_desc.header_->header_size_;
-    micro_block_desc.buf_size_ = block_size - micro_block_desc.header_->header_size_;
-    micro_block_desc.data_size_ = micro_block_desc.buf_size_;
-    micro_block_desc.row_count_ = get_row_count();
-    micro_block_desc.column_count_ = get_column_count();
     micro_block_desc.row_count_delta_ = get_row_count_delta();
     micro_block_desc.max_merged_trans_version_ = get_max_merged_trans_version();
     micro_block_desc.contain_uncommitted_row_ = is_contain_uncommitted_row();
     micro_block_desc.block_checksum_ = get_micro_block_checksum();
     micro_block_desc.has_string_out_row_ = has_string_out_row_;
     micro_block_desc.has_lob_out_row_ = has_lob_out_row_;
-    micro_block_desc.original_size_ = get_original_size();
     micro_block_desc.is_last_row_last_flag_ = is_last_row_last_flag();
-    // fill micro header for bugfix on micro block that bypasses compression
-    // since these fields will be only filled on compression in current implementation
-    micro_header->data_length_ = micro_block_desc.buf_size_;
-    micro_header->data_zlength_ = micro_block_desc.buf_size_;
-    micro_header->data_checksum_ = ob_crc64_sse42(0, micro_block_desc.buf_, micro_block_desc.buf_size_);
-    micro_header->original_length_ = micro_block_desc.original_size_;
-    micro_header->set_header_checksum();
   }
   // do not reuse micro writer here
-  return ret;
-}
-
-int ObIMicroBlockWriter::get_pre_agg_param(const int64_t col_idx, ObMicroDataPreAggParam &pre_agg_param) const
-{
-  int ret = OB_NOT_SUPPORTED;
-  STORAGE_LOG(WARN, "unsupported get data from micro writer", K(ret));
   return ret;
 }
 

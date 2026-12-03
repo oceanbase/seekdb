@@ -17,7 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/expr/ob_expr_bm25.h"
 #include "sql/resolver/expr/ob_raw_expr.h"
-#include "share/ob_math_compat.h"
+#include "rust/fulltext.h"
 
 namespace oceanbase
 {
@@ -84,16 +84,11 @@ int ObExprBM25::eval_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ctx, ObD
       || avg_doc_token_cnt_datum->is_null() || related_token_cnt_datum->is_null())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    const int64_t token_doc_cnt = token_doc_cnt_datum->get_int();
-    const int64_t total_doc_cnt = total_doc_cnt_datum->get_int();
     const int64_t related_token_cnt = related_token_cnt_datum->get_uint();
     const int64_t doc_token_cnt = doc_length_datum->get_uint();
     const double avg_doc_token_cnt = avg_doc_token_cnt_datum->get_double();
-    const double norm_len = doc_token_cnt / avg_doc_token_cnt;
-    const double token_weight = token_weight_datum->get_double();
-    const double doc_weight = doc_token_weight(related_token_cnt, norm_len);
-    const double relevance = token_weight * doc_weight;
-    res_datum.set_double(relevance);
+    res_datum.set_double(fulltext::bm25_weighted_score(
+        token_weight_datum->get_double(), related_token_cnt, doc_token_cnt, avg_doc_token_cnt));
   }
   return ret;
 }
@@ -121,8 +116,6 @@ int ObExprBM25::eval_batch_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ct
       || token_weight_datum.at(0)->is_null() || avg_doc_token_cnt_datum.at(0)->is_null())) {
       ret = OB_ERR_UNEXPECTED;
   } else {
-    const int64_t token_doc_cnt = token_doc_cnt_datum.at(0)->get_int();
-    const int64_t total_doc_cnt = total_doc_cnt_datum.at(0)->get_int();
     const double token_weight = token_weight_datum.at(0)->get_double();
     const double avg_doc_token_cnt = avg_doc_token_cnt_datum.at(0)->get_double();
     ObDatum *res_datum = expr.locate_batch_datums(ctx);
@@ -133,34 +126,14 @@ int ObExprBM25::eval_batch_bm25_relevance_expr(const ObExpr &expr, ObEvalCtx &ct
       } else if (!skip.contain(i) && !eval_flags.at(i)) {
         const int64_t related_token_cnt = related_token_cnt_datum.at(i)->get_uint();
         const uint64_t doc_token_cnt = doc_length_datum.at(i)->get_uint();
-        const double norm_len = doc_token_cnt / avg_doc_token_cnt;
-        const double doc_weight = doc_token_weight(related_token_cnt, norm_len);
-        const double relevance = token_weight * doc_weight;
-        res_datum[i].set_double(relevance);
+        res_datum[i].set_double(fulltext::bm25_weighted_score(
+            token_weight, related_token_cnt, doc_token_cnt, avg_doc_token_cnt));
         eval_flags.set(i);
       }
     }
   }
   return ret;
 }
-
-double ObExprBM25::doc_token_weight(const int64_t token_freq, const double norm_len)
-{
-  const double tf = static_cast<double>(token_freq);
-  return tf / (tf + p_k1 * (1.0 - p_b + p_b * norm_len));
-}
-
-double ObExprBM25::query_token_weight(const int64_t doc_freq, const int64_t doc_cnt)
-{
-  const double df = static_cast<double>(doc_freq);
-  const double len = static_cast<double>(doc_cnt);
-  // Since we might use approximate count statistic for total doc cnt, possibilities there are
-  //   document frequencies larger than total doc cnt
-  const double diff = (len - df) > 0 ? (len - df) : 0;
-  const double idf = math_compat::log((diff + 0.5) / (df + 0.5));
-  return MAX(p_epsilon, idf) * (1.0 + p_k1);
-}
-
 
 } // namespace sql
 } // namespace oceanbase

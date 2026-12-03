@@ -1412,8 +1412,7 @@ int ObDDLService::create_tables_in_trans(const bool if_not_exist,
 
       for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas.count(); i++) {
         ObTableSchema &table_schema = table_schemas.at(i);
-        if (OB_FAIL(ObFtsIndexBuilderUtil::try_load_and_lock_dictionary_tables(table_schema, trans))) {
-        } else if (OB_FAIL(ddl_operator.create_table(table_schema,
+        if (OB_FAIL(ddl_operator.create_table(table_schema,
                                                      trans,
                                                      0 == i ? &tmp_ddl_stmt_str : NULL,
                                                      i == table_schemas.count() - 1))) {

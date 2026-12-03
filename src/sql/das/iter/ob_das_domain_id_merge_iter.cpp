@@ -35,6 +35,8 @@ ObDASDomainIdMergeIterParam::ObDASDomainIdMergeIterParam()
     rowkey_domain_tablet_ids_(),
     data_table_iter_(nullptr),
     data_table_ctdef_(nullptr),
+    fallback_domain_type_(-1),
+    fallback_column_idx_(-1),
     data_table_rtdef_(nullptr),
     rowkey_domain_table_iters_(),
     rowkey_domain_ctdefs_(),
@@ -74,6 +76,7 @@ ObDASDomainIdMergeIter::ObDASDomainIdMergeIter()
     data_table_iter_(nullptr),
     rowkey_domain_ctdefs_(),
     data_table_ctdef_(nullptr),
+    domain_info_(nullptr),
     rowkey_domain_rtdefs_(),
     data_table_rtdef_(nullptr),
     rowkey_domain_tablet_ids_(),
@@ -147,6 +150,29 @@ int ObDASDomainIdMergeIter::set_scan_rowkey(ObEvalCtx *eval_ctx,
   return ret;
 }
 
+int ObDASDomainIdMergeIter::init_fallback_domain_info(ObIAllocator &alloc,
+                                                          uint64_t table_id,
+                                                          int64_t domain_type,
+                                                          int64_t column_idx)
+{
+  int ret = OB_SUCCESS;
+  DASScanDomainInfo *info = OB_NEWx(DASScanDomainInfo, &alloc, alloc);
+  DomainIdxs column_idxs;
+  if (OB_ISNULL(info)) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(info->tids_.init(1))) {
+  } else if (OB_FAIL(info->types_.init(1))) {
+  } else if (OB_FAIL(info->id_idxs_.init(1))) {
+  } else if (OB_FAIL(info->tids_.push_back(table_id))) {
+  } else if (OB_FAIL(info->types_.push_back(domain_type))) {
+  } else if (OB_FAIL(column_idxs.push_back(column_idx))) {
+  } else if (OB_FAIL(info->id_idxs_.push_back(column_idxs))) {
+  } else {
+    domain_info_ = info;
+  }
+  return ret;
+}
+
 int ObDASDomainIdMergeIter::inner_init(ObDASIterParam &param)
 {
   int ret = OB_SUCCESS;
@@ -171,6 +197,23 @@ int ObDASDomainIdMergeIter::inner_init(ObDASIterParam &param)
             *rowkey_scan_param))) {
         } else if (OB_FAIL(rowkey_domain_scan_params_.push_back(rowkey_scan_param))) {
         }
+      }
+    }
+    if (OB_SUCC(ret)) {
+      domain_info_ = merge_param.data_table_ctdef_->get_domain_info();
+      const int64_t domain_count = merge_param.rowkey_domain_ctdefs_.count();
+      if (nullptr != domain_info_) {
+        const int64_t count = domain_info_->tids_.count();
+        if (count != domain_info_->types_.count()
+            || count != domain_info_->id_idxs_.count()
+            || (merge_param.fallback_domain_type_ >= 0 && count != 1)) {
+          ret = OB_ERR_UNEXPECTED;
+        }
+      } else if (1 != domain_count || merge_param.fallback_domain_type_ < 0) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(init_fallback_domain_info(get_arena_allocator(),
+                         merge_param.rowkey_domain_ctdefs_.at(0)->ref_table_id_,
+                         merge_param.fallback_domain_type_, merge_param.fallback_column_idx_))) {
       }
     }
     if (OB_FAIL(ret)) {
@@ -245,6 +288,7 @@ int ObDASDomainIdMergeIter::inner_release()
   rowkey_domain_ctdefs_.reset();
   rowkey_domain_rtdefs_.reset();
   rowkey_domain_tablet_ids_.reset();
+  domain_info_ = nullptr;
   data_table_iter_ = nullptr;
   need_filter_rowkey_domain_ = true;
   is_no_sample_ = true;
@@ -258,11 +302,11 @@ int ObDASDomainIdMergeIter::get_domain_id_count(const ObDASScanCtDef *ctdef, int
   domain_id_count = 0;
   if (OB_ISNULL(ctdef)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (!has_exist_in_array(data_table_ctdef_->domain_tids_, ctdef->ref_table_id_, &idx)) {
+  } else if (!has_exist_in_array(domain_info_->tids_, ctdef->ref_table_id_, &idx)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (idx < 0 || idx > data_table_ctdef_->domain_id_idxs_.count()) {
+  } else if (idx < 0 || idx >= domain_info_->id_idxs_.count()) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (FALSE_IT(domain_id_count = data_table_ctdef_->domain_id_idxs_.at(idx).count())) {
+  } else if (FALSE_IT(domain_id_count = domain_info_->id_idxs_.at(idx).count())) {
   }
   return ret;
 }
@@ -814,11 +858,11 @@ int ObDASDomainIdMergeIter::get_domain_id(
     ret = OB_INVALID_ARGUMENT;
   } else {
     int64_t idx = OB_INVALID_ID;
-    if (!has_exist_in_array(data_table_ctdef_->domain_tids_, ctdef->ref_table_id_, &idx)) {
+    if (!has_exist_in_array(domain_info_->tids_, ctdef->ref_table_id_, &idx)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (idx < 0 || idx > data_table_ctdef_->domain_id_idxs_.count()) {
+    } else if (idx < 0 || idx >= domain_info_->id_idxs_.count()) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(domain_type = data_table_ctdef_->domain_types_.at(idx))) {
+    } else if (FALSE_IT(domain_type = domain_info_->types_.at(idx))) {
     }
   }
   if (OB_SUCC(ret)) {
@@ -880,12 +924,12 @@ int ObDASDomainIdMergeIter::get_and_fill_domain_id_in_data_table(
       int64_t idx = OB_INVALID_ID;
       ObExpr *domain_id_expr = nullptr;
 
-      if (!has_exist_in_array(data_table_ctdef_->domain_tids_, ctdef->ref_table_id_, &idx)) {
+      if (!has_exist_in_array(domain_info_->tids_, ctdef->ref_table_id_, &idx)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (idx < 0 || idx > data_table_ctdef_->domain_id_idxs_.count()) {
+      } else if (idx < 0 || idx >= domain_info_->id_idxs_.count()) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (FALSE_IT(domain_type = data_table_ctdef_->domain_types_.at(idx))) {
-      } else if (FALSE_IT(domain_id_idxs = data_table_ctdef_->domain_id_idxs_.at(idx))) {
+      } else if (FALSE_IT(domain_type = domain_info_->types_.at(idx))) {
+      } else if (FALSE_IT(domain_id_idxs = domain_info_->id_idxs_.at(idx))) {
       } else if (is_no_sample_ && domain_id.count() != domain_id_idxs.count()) {
         ret = OB_ERR_UNEXPECTED;
       } else {
@@ -946,12 +990,12 @@ int ObDASDomainIdMergeIter::fill_domain_ids_in_data_table(
     DomainIdxs domain_id_idxs;
     int64_t idx = OB_INVALID_ID;
 
-    if (!has_exist_in_array(data_table_ctdef_->domain_tids_, domain_tid, &idx)) {
+    if (!has_exist_in_array(domain_info_->tids_, domain_tid, &idx)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (idx < 0 || idx > data_table_ctdef_->domain_id_idxs_.count()) {
+    } else if (idx < 0 || idx >= domain_info_->id_idxs_.count()) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(domain_type = data_table_ctdef_->domain_types_.at(idx))) {
-    } else if (FALSE_IT(domain_id_idxs = data_table_ctdef_->domain_id_idxs_.at(idx))) {
+    } else if (FALSE_IT(domain_type = domain_info_->types_.at(idx))) {
+    } else if (FALSE_IT(domain_id_idxs = domain_info_->id_idxs_.at(idx))) {
     } else if (domain_ids.at(0).count() != domain_id_idxs.count()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -1203,10 +1247,10 @@ int ObDASDomainIdMergeIter::check_is_emb_vec_domain(int64_t iter_idx, bool &is_e
     ret = OB_ERR_UNEXPECTED;
   } else {
     const uint64_t current_domain_tid = rowkey_domain_ctdefs_.at(iter_idx)->ref_table_id_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < data_table_ctdef_->domain_tids_.count(); i++) {
-      if (data_table_ctdef_->domain_tids_.at(i) == current_domain_tid) {
-        if (i < data_table_ctdef_->domain_types_.count()) {
-          is_emb_vec = (data_table_ctdef_->domain_types_.at(i) == ObDomainIdUtils::ObDomainIDType::EMB_VEC);
+    for (int64_t i = 0; OB_SUCC(ret) && i < domain_info_->tids_.count(); i++) {
+      if (domain_info_->tids_.at(i) == current_domain_tid) {
+        if (i < domain_info_->types_.count()) {
+          is_emb_vec = (domain_info_->types_.at(i) == ObDomainIdUtils::ObDomainIDType::EMB_VEC);
         }
         break;
       }
@@ -1230,12 +1274,12 @@ int ObDASDomainIdMergeIter::fill_null_domain_id_in_data_table(
     int64_t idx = OB_INVALID_ID;
     ObExpr *domain_id_expr = nullptr;
 
-    if (!has_exist_in_array(data_table_ctdef_->domain_tids_, ctdef->ref_table_id_, &idx)) {
+    if (!has_exist_in_array(domain_info_->tids_, ctdef->ref_table_id_, &idx)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (idx < 0 || idx > data_table_ctdef_->domain_id_idxs_.count()) {
+    } else if (idx < 0 || idx >= domain_info_->id_idxs_.count()) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(domain_type = data_table_ctdef_->domain_types_.at(idx))) {
-    } else if (FALSE_IT(domain_id_idxs = data_table_ctdef_->domain_id_idxs_.at(idx))) {
+    } else if (FALSE_IT(domain_type = domain_info_->types_.at(idx))) {
+    } else if (FALSE_IT(domain_id_idxs = domain_info_->id_idxs_.at(idx))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < domain_id_idxs.count(); ++i) {
         const int64_t domain_id_idx = domain_id_idxs.at(i);

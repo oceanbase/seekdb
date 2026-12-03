@@ -45,7 +45,7 @@ ObTabletPointer::ObTabletPointer()
     attr_()
 {
 #if defined(__x86_64__)
-  static_assert(sizeof(ObTabletPointer) == 320, "The size of ObTabletPointer will affect the meta memory manager, and the necessity of adding new fields needs to be considered.");
+  static_assert(sizeof(ObTabletPointer) == 328, "The size of ObTabletPointer will affect the meta memory manager, and the necessity of adding new fields needs to be considered.");
 #endif
 }
 
@@ -84,6 +84,7 @@ void ObTabletPointer::reset()
   old_version_chain_ = nullptr;
   reset_obj();
   phy_addr_.reset();
+  block_group_.reset();
   ls_ = nullptr;
   flying_ = false;
 }
@@ -336,6 +337,7 @@ int ObTabletPointer::deep_copy(char *buf, const int64_t buf_len, ObTabletPointer
   } else {
     ObTabletPointer *pvalue = new (buf) ObTabletPointer();
     pvalue->phy_addr_ = phy_addr_;
+    pvalue->block_group_ = block_group_;
     pvalue->obj_.pool_ = obj_.pool_;
     pvalue->obj_.ptr_  = obj_.ptr_;
     pvalue->obj_.allocator_ = obj_.allocator_;

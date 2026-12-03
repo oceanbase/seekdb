@@ -36,6 +36,53 @@ namespace oceanbase
 namespace sql
 {
 
+int ObPlanCacheEnvironment::create(ObPlanCache &cache, const ObString &sys_vars,
+                                   const ObString &config, ObPlanCacheEnvironment *&env)
+{
+  int ret = OB_SUCCESS;
+  env = nullptr;
+  if (!sys_vars.empty() || !config.empty()) {
+    const int64_t bytes = sizeof(ObPlanCacheEnvironment) +
+                         static_cast<int64_t>(sys_vars.length()) + config.length();
+    void *buffer = ob_malloc(bytes, cache.get_mem_attr());
+    if (OB_ISNULL(buffer)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      env = new (buffer) ObPlanCacheEnvironment(cache, sys_vars.length(), config.length());
+      char *data = reinterpret_cast<char *>(env + 1);
+      if (!sys_vars.empty()) {
+        MEMCPY(data, sys_vars.ptr(), sys_vars.length());
+      }
+      if (!config.empty()) {
+        MEMCPY(data + sys_vars.length(), config.ptr(), config.length());
+      }
+      cache.inc_managed_used(bytes);
+    }
+  }
+  return ret;
+}
+
+void ObPlanCacheEnvironment::release()
+{
+  if (0 == ATOMIC_SAF(&ref_count_, 1)) {
+    const int64_t bytes = sizeof(*this) + static_cast<int64_t>(sys_vars_len_) + config_len_;
+    cache_.dec_managed_used(bytes);
+    this->~ObPlanCacheEnvironment();
+    ob_free(this);
+  }
+}
+
+static int copy_cache_node_key(ObILibCacheNode &node, const ObILibCacheKey &source, ObILibCacheKey &dest)
+{
+  if (source.namespace_ == NS_CRSR) {
+    const auto &pcv_set = static_cast<const ObPCVSet &>(node);
+    return static_cast<ObPlanCacheKey &>(dest).deep_copy(
+        node.get_allocator_ref(), static_cast<const ObPlanCacheKey &>(source),
+        pcv_set.get_cache_environment());
+  }
+  return dest.deep_copy(node.get_allocator_ref(), source);
+}
+
 struct ObGetKVEntryByNsOp : public ObKVEntryTraverseOp
 {
   explicit ObGetKVEntryByNsOp(const ObLibCacheNameSpace ns,
@@ -892,8 +939,7 @@ int ObPlanCache::add_cache_obj(ObILibCacheCtx &ctx,
                                                         cache_key))) {
       cache_node->dec_ref_count();//cache node dec ref in alloc
       SQL_PC_LOG(WARN, "failed to create lib cache key", K(ret));
-    } else if (OB_FAIL(cache_key->deep_copy(cache_node->get_allocator_ref(),
-                                            static_cast<ObILibCacheKey&>(*key)))) {
+    } else if (OB_FAIL(copy_cache_node_key(*cache_node, *key, *cache_key))) {
       cache_node->dec_ref_count();//cache node dec ref in alloc
       SQL_PC_LOG(WARN, "failed to deep copy cache key", K(ret), KPC(key));
     }
@@ -932,7 +978,7 @@ int ObPlanCache::add_cache_obj(ObILibCacheCtx &ctx,
          * is still cached in the lib cache.
          *
          */
-        if (OB_FAIL(add_stat_for_cache_obj(ctx, cache_obj))) {
+        if (OB_FAIL(add_stat_for_cache_obj(ctx, cache_obj, *cache_node))) {
           ObILibCacheNode *del_node = NULL;
           int tmp_ret = cache_key_node_map_.erase_refactored(cache_key, &del_node);
           if (OB_UNLIKELY(tmp_ret != OB_SUCCESS)
@@ -971,7 +1017,7 @@ int ObPlanCache::add_cache_obj(ObILibCacheCtx &ctx,
       ctx.need_destroy_node_ = true;
     } else if (OB_FAIL(cache_node->add_cache_obj(ctx, key, cache_obj))) {
     } else if (OB_FAIL(cache_node->update_node_stat(ctx))) {
-    } else if (OB_FAIL(add_stat_for_cache_obj(ctx, cache_obj))) {
+    } else if (OB_FAIL(add_stat_for_cache_obj(ctx, cache_obj, *cache_node))) {
     }
     if (OB_FAIL(ret)) {
       if (!ctx.need_destroy_node_ && ret != OB_SQL_PC_PLAN_DUPLICATE) {
@@ -1694,14 +1740,20 @@ OB_INLINE int ObPlanCache::construct_plan_cache_key(ObSQLSessionInfo &session,
   return ret;
 }
 
-int ObPlanCache::add_stat_for_cache_obj(ObILibCacheCtx &ctx, ObILibCacheObject *cache_obj)
+int ObPlanCache::add_stat_for_cache_obj(ObILibCacheCtx &ctx, ObILibCacheObject *cache_obj,
+                                           const ObILibCacheNode &cache_node)
 {
   int ret = OB_SUCCESS;
   bool need_real_add = true;
   if (OB_ISNULL(cache_obj)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(cache_obj->check_need_add_cache_obj_stat(ctx, need_real_add))) {
-  } else if (need_real_add && OB_FAIL(add_cache_obj_stat(ctx, cache_obj))) {
+  } else if (need_real_add) {
+    if (cache_obj->is_sql_crsr()) {
+      const auto &pcv_set = static_cast<const ObPCVSet &>(cache_node);
+      static_cast<ObPhysicalPlan *>(cache_obj)->set_cache_environment(pcv_set.get_cache_environment());
+    }
+    ret = add_cache_obj_stat(ctx, cache_obj);
   }
   return ret;
 }

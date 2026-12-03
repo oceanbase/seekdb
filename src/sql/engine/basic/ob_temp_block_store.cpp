@@ -48,8 +48,7 @@ int ObTempBlockStore::init(int64_t mem_limit,
                            int64_t mem_ctx_id,
                            const char *label,
                            common::ObCompressorType compress_type,
-                           const bool enable_trunc,
-                           const bool sequential_read)
+                           const bool enable_trunc)
 {
   int ret = OB_SUCCESS;
   mem_limit_ = mem_limit;
@@ -65,7 +64,6 @@ int ObTempBlockStore::init(int64_t mem_limit,
   inited_ = true;
   compressor_.init(compress_type);
   enable_trunc_ = enable_trunc;
-  sequential_read_ = sequential_read;
   return ret;
 }
 
@@ -177,9 +175,9 @@ int ObTempBlockStore::finish_add_row(bool need_dump /*true*/)
     } else {
       int64_t timeout_ms = 0;
       const uint64_t begin_io_dump_time = rdtsc();
-      if (OB_FAIL(get_timeout(timeout_ms))) {
-      } else if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
-      } else if (OB_FAIL(data_plane::tmp_file_seal(io_.fd_))) {
+      if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
+      } else if (OB_FAIL(get_timeout(timeout_ms))) {
+      } else if (OB_FAIL(data_plane::tmp_file_seal(io_.fd_, timeout_ms))) {
       }
       if (OB_LIKELY(nullptr != io_observer_)) {
         io_observer_->on_write_io(rdtsc() - begin_io_dump_time);
@@ -682,13 +680,13 @@ int ObTempBlockStore::load_block(BlockReader &reader, const int64_t block_id,
                                          bi->length_))) {
         } else if (OB_FAIL(reader.get_read_io_handler(read_io_handler_ptr))) {
         } else if (OB_FAIL(read_file(reader.aio_buf_[aio_buf_idx].data(), bi->length_, bi->offset_,
-                            *read_io_handler_ptr, reader.is_async(), sequential_read_))) {
+                            *read_io_handler_ptr, reader.is_async()))) {
         }
       } else {
         if (OB_FAIL(ensure_reader_buffer(reader, reader.buf_, bi->length_))) {
         } else if (OB_FAIL(reader.get_read_io_handler(read_io_handler_ptr))) {
         } else if (OB_FAIL(read_file(reader.buf_.data(), bi->length_, bi->offset_,
-                            *read_io_handler_ptr, reader.is_async(), sequential_read_))) {
+                            *read_io_handler_ptr, reader.is_async()))) {
         }
       }
     }
@@ -793,7 +791,7 @@ int ObTempBlockStore::load_idx_block(BlockReader &reader, IndexBlock *&ib, const
           reader, reader.idx_buf_, IndexBlock::INDEX_BLOCK_SIZE))) {
       } else if (OB_FAIL(reader.get_read_io_handler(read_io_handler_ptr))) {
       } else if (OB_FAIL(read_file(
-          reader.idx_buf_.data(), bi.length_, bi.offset_, *read_io_handler_ptr, false, false/*prefetch*/))) {
+          reader.idx_buf_.data(), bi.length_, bi.offset_, *read_io_handler_ptr, false))) {
       } else {
         ib = reinterpret_cast<IndexBlock *>(reader.idx_buf_.data());
       }
@@ -909,7 +907,6 @@ int ObTempBlockStore::write_file(BlockIndex &bi, void *buf, int64_t size)
       } else if (OB_FAIL(data_plane::tmp_file_open(io_.fd_, io_.dir_id_))) {
       } else {
         file_size_ = 0;
-        io_.io_timeout_ms_ = timeout_ms;
         LOG_INFO("open file success", K_(io_.fd), K_(io_.dir_id), K(get_compressor_type()));
       }
     }
@@ -918,6 +915,7 @@ int ObTempBlockStore::write_file(BlockIndex &bi, void *buf, int64_t size)
   if (OB_SUCC(ret) && size > 0) {
     io_.buf_ = static_cast<char *>(buf);
     io_.size_ = size;
+    io_.io_timeout_ms_ = timeout_ms;
     const uint64_t start = rdtsc();
     if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
     } else if (OB_FAIL(data_plane::tmp_file_aio_write(io_, write_io_handle_))) {
@@ -938,19 +936,18 @@ int ObTempBlockStore::write_file(BlockIndex &bi, void *buf, int64_t size)
 }
 
 int ObTempBlockStore::read_file(void *buf, const int64_t size, const int64_t offset,
-                                data_plane::ObTmpFileIOHandle &handle, const bool is_async, const bool prefetch)
+                                data_plane::ObTmpFileIOHandle &handle, const bool is_async)
 {
   int ret = OB_SUCCESS;
   int64_t timeout_ms = 0;
   if (OB_UNLIKELY(offset < 0) || OB_UNLIKELY(size < 0) || OB_UNLIKELY(size > 0 && NULL == buf)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(get_timeout(timeout_ms))) {
-  } else if (!handle.is_valid() && write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
+  } else if (write_io_handle_.is_valid() && OB_FAIL(write_io_handle_.wait())) {
   }
 
   if (OB_SUCC(ret) && size > 0) {
     data_plane::ObTmpFileIOInfo tmp_read_id = io_;
-    tmp_read_id.prefetch_ = prefetch;
     tmp_read_id.buf_ = static_cast<char *>(buf);
     tmp_read_id.size_ = size;
     tmp_read_id.io_timeout_ms_ = timeout_ms;

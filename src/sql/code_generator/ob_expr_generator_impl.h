@@ -77,8 +77,6 @@ public:
                                           RowDesc &row_desc,
                                           const ObRawExpr *raw_expr,
                                           T *&expression);
-  int gen_fast_column_conv_expr(ObRawExpr &raw_expr);
-  int gen_fast_expr(ObRawExpr &raw_expr);
 private:
     /// interface of ObRawExprVisitor
   virtual int visit(ObConstRawExpr &expr);
@@ -138,8 +136,6 @@ private:
   int infix_visit_child(ObRawExpr &raw_expr, common::ObIArray<ObRawExpr *> &visited_exprs);
 private:
   int set_need_cast(ObNonTerminalRawExpr &expr, bool &need_cast);
-  int generate_top_fre_hist_expr_operator(ObAggFunRawExpr &expr);
-  int generate_hybrid_hist_expr_operator(ObAggFunRawExpr &expr);
 private:
     // data members
   ObSqlExpression *sql_expr_;  // generated postfix expression

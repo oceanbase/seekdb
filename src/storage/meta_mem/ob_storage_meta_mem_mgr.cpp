@@ -148,12 +148,13 @@ int ObStorageMetaMemMgr::TabletGCQueue::push(ObTablet *tablet)
   return ret;
 }
 
-ObStorageMetaMemMgr::ObStorageMetaMemMgr()
+ObStorageMetaMemMgr::ObStorageMetaMemMgr(storage_io::BlockOwner &block_file)
   : wash_lock_(common::ObLatchIds::STORAGE_META_MEM_MGR_LOCK),
     wash_func_(*this),
     bucket_lock_(),
-    full_tablet_creator_(),
-    tablet_map_(),
+    block_file_(block_file),
+    full_tablet_creator_(*this),
+    tablet_map_(*this),
     flying_tablet_map_(FLYING_TABLET_THRESHOLD),
     external_tablet_cnt_map_(),
     gc_timer_(),
@@ -186,12 +187,13 @@ ObStorageMetaMemMgr::~ObStorageMetaMemMgr()
   destroy();
 }
 
-int ObStorageMetaMemMgr::server_module_new(ObStorageMetaMemMgr *&meta_mem_mgr)
+int ObStorageMetaMemMgr::server_module_new(
+    storage_io::BlockOwner &block_file, ObStorageMetaMemMgr *&meta_mem_mgr)
 {
   int ret = OB_SUCCESS;
 
 
-  meta_mem_mgr = OB_NEW(ObStorageMetaMemMgr, ObMemAttr("MetaMemMgr"));
+  meta_mem_mgr = OB_NEW(ObStorageMetaMemMgr, ObMemAttr("MetaMemMgr"), block_file);
   if (OB_ISNULL(meta_mem_mgr)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   }
@@ -710,7 +712,6 @@ int ObStorageMetaMemMgr::gc_tablets_in_queue(bool &all_tablet_cleaned)
 void *ObStorageMetaMemMgr::release_tablet(ObTablet *tablet, const bool return_buf_ptr_after_release)
 {
   void *free_obj = nullptr;
-  tablet->dec_macro_ref_cnt();
   ObIAllocator *allocator = tablet->get_allocator();
   if (OB_ISNULL(allocator)) {
     if (return_buf_ptr_after_release) {
@@ -1113,6 +1114,7 @@ int ObStorageMetaMemMgr::create_tmp_tablet(
     STORAGE_LOG(WARN, "fail to allocate memory", K(ret), KP(buf));
   } else {
     tablet_handle.set_obj(new (buf) ObTablet(), &allocator, this);
+    tablet_handle.get_obj()->bind_block_file(block_file_);
     tablet_handle.set_wash_priority(priority);
     tablet_handle.get_obj()->set_allocator(&allocator);
     tablet_handle.disallow_copy_and_assign();
@@ -1190,6 +1192,7 @@ int ObStorageMetaMemMgr::acquire_tablet(
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObMetaObjBufferHelper::new_meta_obj(buf, meta_obj.ptr_);
+    meta_obj.ptr_->bind_block_file(block_file_);
     tablet_handle.set_obj(meta_obj);
     SpinWLockGuard guard(wash_lock_);
     if (OB_UNLIKELY(!header->add_last(static_cast<ObMetaObjBufferNode *>(buf)))) {
@@ -1219,6 +1222,7 @@ int ObStorageMetaMemMgr::acquire_tablet(ObIStorageMetaObjPool *pool, ObTablet *&
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObMetaObjBufferHelper::new_meta_obj(buf, tablet);
+    tablet->bind_block_file(block_file_);
     SpinWLockGuard guard(wash_lock_);
     if (OB_UNLIKELY(!header->add_last(static_cast<ObMetaObjBufferNode *>(buf)))) {
       ret = OB_ERR_UNEXPECTED;
@@ -1246,6 +1250,7 @@ int ObStorageMetaMemMgr::acquire_tmp_tablet(
     STORAGE_LOG(WARN, "fail to allocate memory", K(ret), KP(buf));
   } else {
     tablet_handle.set_obj(new (buf) ObTablet(), &allocator, this);
+    tablet_handle.get_obj()->bind_block_file(block_file_);
     tablet_handle.set_wash_priority(priority);
     tablet_handle.get_obj()->set_allocator(&allocator);
     tablet_handle.disallow_copy_and_assign();
@@ -1712,7 +1717,8 @@ int ObStorageMetaMemMgr::compare_and_swap_tablet(
     const ObMetaDiskAddr &old_addr,
     const ObMetaDiskAddr &new_addr,
     const ObTabletPoolType &pool_type,
-    const bool set_pool /* whether to set tablet pool */)
+    const bool set_pool,
+    const std::shared_ptr<TabletBlockGroup> &block_group)
 {
   int ret = OB_SUCCESS;
   bool is_exist = false;
@@ -1742,7 +1748,8 @@ int ObStorageMetaMemMgr::compare_and_swap_tablet(
                                                                            old_addr,
                                                                            new_addr,
                                                                            set_pool,
-                                                                           pool))) {
+                                                                           pool,
+                                                                           block_group))) {
     }
   }
   LOG_DEBUG("compare and swap object", K(ret), K(old_addr), K(new_addr), K(lbt()));

@@ -22,7 +22,7 @@ use statistics::{
 };
 mod requests;
 use crate::Request;
-use blocks::{new_block_owner, BlockOwner};
+use blocks::{new_block_group, new_block_owner, BlockGroupHandle, BlockOwner};
 pub use ffi::RequestOptions;
 use file_io::toggle_worker_fault_delay;
 pub use requests::{new_service_handle, ServiceHandle};
@@ -75,6 +75,8 @@ pub mod ffi {
         InvalidHeader,
         ChecksumMismatch,
         NotAllocated,
+        StaleBlock,
+        GenerationExhausted,
         MarkingAborted,
         Exhausted,
         IoError,
@@ -97,11 +99,41 @@ pub mod ffi {
         punch_holes: bool,
     }
 
+    #[derive(Clone, Copy)]
+    struct BlockAddress {
+        index: u64,
+        generation: u64,
+    }
+
+    enum BlockKind {
+        Metadata,
+        Data,
+    }
+
+    struct BlockMember {
+        address: BlockAddress,
+        kind: BlockKind,
+    }
+
+    #[derive(Clone)]
+    struct BlockFailure {
+        address: BlockAddress,
+        third_id: i64,
+        error_type: i64,
+        observed_us: i64,
+        file: Vec<u8>,
+        message: Vec<u8>,
+    }
+
+    struct BlockRead {
+        request: Box<Request>,
+        hold: Box<BlockGroupHandle>,
+    }
+
     struct BlockGrowth {
         max_bytes: u64,
         next_bytes: u64,
         reserved_bytes: u64,
-        usage_upper_percent: u8,
     }
 
     struct BlockOpenResult {
@@ -115,20 +147,22 @@ pub mod ffi {
         directory_summary: DirectorySyncSummary,
     }
 
-    struct BlockRelease {
+    struct BlockAllocation {
         status: BlockStatus,
-        pending: bool,
-        reclamation_error: i32,
-        reclamation_os_error: i32,
+        address: BlockAddress,
+        hold: Box<BlockGroupHandle>,
     }
 
     struct BlockStats {
+        ready: bool,
         block_size: u64,
         capacity: u64,
         total_blocks: u64,
         free_blocks: u64,
         pending_release_blocks: u64,
         reclamation_failures: u64,
+        published_data_blocks: u64,
+        published_metadata_blocks: u64,
     }
 
     enum RequestMode {
@@ -293,6 +327,9 @@ pub mod ffi {
         ) -> Box<Request>;
         fn read_named(self: &NamedFile, bytes: &mut [u8], offset: u64) -> IoResult;
         fn resize_named(self: &NamedFile, length: u64) -> i32;
+        type BlockGroupHandle;
+        fn new_block_group() -> Box<BlockGroupHandle>;
+        fn set_published(self: &BlockGroupHandle, published: bool);
         type BlockOwner;
         fn new_block_owner() -> Box<BlockOwner>;
         fn open_blocks(self: &BlockOwner, path: &[u8], options: &BlockOptions) -> BlockOpenResult;
@@ -306,18 +343,28 @@ pub mod ffi {
         fn validate_block_workers(self: &BlockOwner, configured: usize) -> i32;
         fn submit_block(
             self: &BlockOwner,
-            index: u64,
+            id: BlockAddress,
             options: &RequestOptions,
             bytes: &[u8],
             callback: UniquePtr<CallbackAdapter>,
         ) -> Box<Request>;
-        fn mark_blocks(self: &BlockOwner, indices: &[u64]) -> BlockStatus;
-        fn restart_marking(self: &BlockOwner) -> BlockStatus;
+        fn submit_block_read(
+            self: &BlockOwner,
+            id: BlockAddress,
+            options: &RequestOptions,
+            callback: UniquePtr<CallbackAdapter>,
+        ) -> BlockRead;
+        fn hold_blocks(
+            self: &BlockOwner,
+            members: &[BlockMember],
+            out: &mut BlockGroupHandle,
+        ) -> BlockStatus;
+        fn allocate_held_block(self: &BlockOwner, policy: &BlockGrowth) -> BlockAllocation;
+        fn block_live(self: &BlockOwner, address: BlockAddress) -> bool;
+        fn record_block_failure(self: &BlockOwner, failure: BlockFailure) -> BlockStatus;
+        fn block_failures(self: &BlockOwner) -> Vec<BlockFailure>;
         fn finish_marking(self: &BlockOwner) -> BlockStatus;
-        fn allocate_block(self: &BlockOwner, policy: &BlockGrowth, out: &mut u64) -> BlockStatus;
-        fn release_block(self: &BlockOwner, index: u64) -> BlockRelease;
         fn sync_blocks(self: &BlockOwner) -> BlockStatus;
-        fn extend_blocks(self: &BlockOwner, policy: &BlockGrowth) -> BlockStatus;
         fn resize_blocks(
             self: &BlockOwner,
             bytes: u64,

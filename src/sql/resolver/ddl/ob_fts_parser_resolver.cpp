@@ -47,102 +47,30 @@ int ObFTParserResolverHelper::resolve_fts_index_parser_properties(
 {
   int ret = OB_SUCCESS;
   switch (node.kind()) {
-    case peg::NodeKind::ParserMinTokenSize: {
-      const int64_t value = peg::table_option_number(node);
-      if (!property.is_valid_min_token_size(value)) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::MIN_TOKEN_SIZE_SCOPE_STR);
-      } else {
-        OZ(property.config_set_min_token_size(value));
-      }
+    case peg::NodeKind::ParserMinTokenSize:
+      ret = property.set_integer_property(storage::ObFTSLiteral::CONFIG_NAME_MIN_TOKEN_SIZE,
+                                          peg::table_option_number(node));
       break;
-    }
-    case peg::NodeKind::ParserMaxTokenSize: {
-      const int64_t value = peg::table_option_number(node);
-      if (!property.is_valid_max_token_size(value)) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::MAX_TOKEN_SIZE_SCOPE_STR);
-      } else {
-        OZ(property.config_set_max_token_size(value));
-      }
+    case peg::NodeKind::ParserMaxTokenSize:
+      ret = property.set_integer_property(storage::ObFTSLiteral::CONFIG_NAME_MAX_TOKEN_SIZE,
+                                          peg::table_option_number(node));
       break;
-    }
-    case peg::NodeKind::ParserNgramTokenSize: {
-      const int64_t value = peg::table_option_number(node);
-      if (!property.is_valid_ngram_token_size(value)) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::NGRAM_TOKEN_SIZE_SCOPE_STR);
-      } else {
-        OZ(property.config_set_ngram_token_size(value));
-      }
+    case peg::NodeKind::ParserNgramTokenSize:
+      ret = property.set_integer_property(storage::ObFTSLiteral::CONFIG_NAME_NGRAM_TOKEN_SIZE,
+                                          peg::table_option_number(node));
       break;
-    }
-    case peg::NodeKind::ParserMinNgramSize: {
-      const int64_t value = peg::table_option_number(node);
-      if (!property.is_valid_min_ngram_token_size(value)) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::MIN_NGRAM_SIZE_SCOPE_STR);
-      } else {
-        OZ(property.config_set_min_ngram_token_size(value));
-      }
+    case peg::NodeKind::ParserMinNgramSize:
+      ret = property.set_integer_property(storage::ObFTSLiteral::CONFIG_NAME_MIN_NGRAM_SIZE,
+                                          peg::table_option_number(node));
       break;
-    }
-    case peg::NodeKind::ParserMaxNgramSize: {
-      const int64_t value = peg::table_option_number(node);
-      if (!property.is_valid_max_ngram_token_size(value)) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::MAX_NGRAM_SIZE_SCOPE_STR);
-      } else {
-        OZ(property.config_set_max_ngram_token_size(value));
-      }
+    case peg::NodeKind::ParserMaxNgramSize:
+      ret = property.set_integer_property(storage::ObFTSLiteral::CONFIG_NAME_MAX_NGRAM_SIZE,
+                                          peg::table_option_number(node));
       break;
-    }
-    case peg::NodeKind::ParserStopwordTable: {
-      const auto text = peg::table_option_text(node);
-      if (text.empty()) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "the stopword table is empty");
-      } else {
-        OZ(property.config_set_stopword_table(syntax_text(text)));
-      }
+    case peg::NodeKind::ParserIkMode:
+      ret = property.set_string_property(storage::ObFTSLiteral::CONFIG_NAME_IK_MODE,
+                                         syntax_text(peg::table_option_text(node)));
       break;
-    }
-    case peg::NodeKind::ParserDictTable: {
-      const auto text = peg::table_option_text(node);
-      if (text.empty()) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "the dict table is empty");
-      } else {
-        OZ(property.config_set_dict_table(syntax_text(text)));
-      }
-      break;
-    }
-    case peg::NodeKind::ParserQuantifierTable: {
-      const auto text = peg::table_option_text(node);
-      if (text.empty()) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "the quanitfier table is empty");
-      } else {
-        OZ(property.config_set_quantifier_table(syntax_text(text)));
-      }
-      break;
-    }
-    case peg::NodeKind::ParserIkMode: {
-      const auto text = peg::table_option_text(node);
-      const ObString mode(syntax_text(text));
-      if (mode.empty()) {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, "the mode str is empty");
-      } else if (0 == mode.case_compare(storage::ObFTSLiteral::FT_IK_MODE_MAX_WORD)) {
-        OZ(property.config_set_ik_mode(storage::ObFTSLiteral::FT_IK_MODE_MAX_WORD));
-      } else if (0 == mode.case_compare(storage::ObFTSLiteral::FT_IK_MODE_SMART)) {
-        OZ(property.config_set_ik_mode(storage::ObFTSLiteral::FT_IK_MODE_SMART));
-      } else {
-        ret = OB_INVALID_ARGUMENT;
-        LOG_USER_ERROR(OB_INVALID_ARGUMENT, storage::ObFTSLiteral::IK_MODE_SCOPE_STR);
-      }
-      break;
-    }
     default: {
       ret = OB_INVALID_ARGUMENT;
       break;

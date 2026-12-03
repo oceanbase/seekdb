@@ -115,6 +115,7 @@ public:
 
   ObRawExprUniqueSet(bool need_unique)
     : need_unique_(need_unique),
+      runtime_args_only_(false),
       expr_factory_(NULL),
       session_info_(NULL)
   {}
@@ -137,6 +138,7 @@ public:
                                   = [](ObRawExpr *e){ return NULL != e;});
 
   int flatten_temp_expr(ObRawExpr *raw_expr);
+  void set_runtime_args_only() { runtime_args_only_ = true; }
   void set_expr_factory(ObRawExprFactory *expr_factory)
   {
     expr_factory_ = expr_factory;
@@ -156,6 +158,7 @@ private:
 private:
   ObSEArray<ObRawExpr *, 16, common::ModulePageAllocator, true> expr_array_;
   bool need_unique_;
+  bool runtime_args_only_;
   ObRawExprFactory *expr_factory_;
   ObSQLSessionInfo *session_info_;
 };
@@ -1051,15 +1054,6 @@ public:
   static int check_is_valid_generated_col(ObRawExpr *expr, ObIAllocator &allocator);
 
   static bool is_column_ref_skip_implicit_cast(const ObRawExpr *expr);
-  static int build_bm25_expr(ObRawExprFactory &expr_factory,
-                             ObRawExpr *related_doc_cnt,
-                             ObRawExpr *related_token_cnt,
-                             ObRawExpr *total_doc_cnt,
-                             ObRawExpr *doc_length,
-                             ObRawExpr *avg_doc_token_cnt,
-                             ObOpRawExpr *&bm25,
-                             const bool use_avg_doc_token_cnt_pseudo_column,
-                             const ObSQLSessionInfo *session);
   static int extract_match_against_filters(const ObIArray<ObRawExpr *> &filters,
                                            ObIArray<ObRawExpr *> &other_filters,
                                            ObIArray<ObRawExpr *> &match_filters);

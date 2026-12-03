@@ -201,13 +201,6 @@ int ObMicroBlockCacheValue::deep_copy(char *buf, const int64_t buf_len, ObIKVCac
       switch (block_data_.type_) {
       case ObMicroBlockData::Type::DATA_BLOCK: {
         MEMCPY(new_buf + block_data_.get_buf_size(), block_data_.get_extra_buf(), block_data_.get_extra_size());
-        if (OB_FAIL(ObMicroBlockDecoder::update_cached_decoders(
-            new_buf + block_data_.get_buf_size(),
-            block_data_.get_extra_size(),
-            block_data_.get_buf(),
-            new_buf,
-            block_data_.get_buf_size()))) {
-        }
         break;
       }
       case ObMicroBlockData::Type::INDEX_BLOCK: {
@@ -233,6 +226,12 @@ int ObMicroBlockCacheValue::deep_copy(char *buf, const int64_t buf_len, ObIKVCac
     } else {
       pvalue = new (buf) ObMicroBlockCacheValue(new_buf, block_data_.get_buf_size(),
           nullptr, 0, block_data_.type_);
+    }
+    if (nullptr != pvalue && block_data_.has_admitted_layout()) {
+      pvalue->block_data_.layout_ = block_data_.layout_;
+      pvalue->block_data_.row_store_type_ = block_data_.row_store_type_;
+      pvalue->block_data_.admitted_buf_ = new_buf;
+      pvalue->block_data_.admitted_size_ = block_data_.size_;
     }
     value = pvalue;
   }
@@ -393,18 +392,13 @@ int ObIMicroBlockIOCallback::process_block(
   int ret = OB_SUCCESS;
   ObMicroBlockData block_data;
   ObMicroBlockHeader header;
-  int64_t pos = 0;
-  int64_t payload_size = 0;
-  const char *payload_buf = nullptr;
   if (OB_UNLIKELY(NULL == reader || NULL == buffer || offset < 0 || size < 0)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(header.deserialize(buffer, size, pos))) {
-  } else if (OB_FAIL(header.check_and_get_record(
-        buffer, size, MICRO_BLOCK_HEADER_MAGIC, payload_buf, payload_size))) {
+  } else if (OB_FAIL(header.deserialize_and_check_record(buffer, size))) {
   } else {
     if (OB_UNLIKELY(!use_block_cache_)) {
       // Won't put in cache
-      if (OB_FAIL(read_block_and_copy(header, *reader, buffer, size, block_data, micro_block, cache_handle))) {
+      if (OB_FAIL(read_block_and_copy(header, *reader, block_data, micro_block, cache_handle))) {
       }
     } else {
       ObIMicroBlockCache::BaseBlockCache *kvcache = nullptr;
@@ -415,7 +409,7 @@ int ObIMicroBlockIOCallback::process_block(
       } else if (OB_UNLIKELY(OB_SUCCESS == (ret = kvcache->get(key, micro_block, cache_handle)))) {
         // entry exist, no need to put
       } else if (OB_FAIL(cache_->put_cache_block(
-          block_des_meta_, buffer, size, key, *reader, *allocator_, micro_block, cache_handle, table_read_info_))) {
+          block_des_meta_, header, key, *reader, *allocator_, micro_block, cache_handle, table_read_info_))) {
       }
     }
 
@@ -449,8 +443,6 @@ int ObIMicroBlockIOCallback::get_macro_block_reader(
 int ObIMicroBlockIOCallback::read_block_and_copy(
     const ObMicroBlockHeader &header,
     ObMacroBlockReader &reader,
-    const char *buffer,
-    const int64_t size,
     ObMicroBlockData &block_data,
     const ObMicroBlockCacheValue *&micro_block,
     ObKVCacheHandle &handle)
@@ -458,15 +450,14 @@ int ObIMicroBlockIOCallback::read_block_and_copy(
   int ret = OB_SUCCESS;
   block_data.type_ = cache_->get_type();
   bool is_compressed = false;
-  if (OB_FAIL(reader.do_decompress_data(
-        header, block_des_meta_, buffer, size,
+  if (OB_FAIL(reader.expand_record(
+        header, block_des_meta_.compressor_type_,
         block_data.get_buf(), block_data.get_buf_size(),
         is_compressed, false/*need deep copy*/, nullptr))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    ObMicroBlockCacheValue value(
-        block_data.get_buf(), block_data.get_buf_size(), nullptr, 0, block_data.type_);
+  } else if (OB_FAIL(block_data.admit_expanded_layout(header))) {
+  } else {
+    ObMicroBlockCacheValue value;
+    value.get_block_data() = block_data;
     char *buf = nullptr;
     const int64_t buf_len = value.size();
     handle.reset();
@@ -742,15 +733,12 @@ int ObSyncSingleMicroBLockIOCallback::process(const char *data_buffer, const int
     if (OB_UNLIKELY(nullptr == macro_reader_ || nullptr == block_data_ || nullptr == allocator_)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      const char *src_block_buf = data_buffer;
-      const int64_t src_buf_size = size;
       ObMicroBlockHeader header;
-      if (OB_FAIL(header.deserialize_and_check_header(src_block_buf, src_buf_size))) {
-      } else {
-        if (OB_FAIL(macro_reader_->do_decompress_data(
-            header, block_des_meta_, src_block_buf, src_buf_size, block_data_->get_buf(),
-            block_data_->get_buf_size(), is_compressed, true /* need_deep_copy */, allocator_))) {
-        }
+      if (OB_FAIL(header.deserialize_and_check_record(data_buffer, size))) {
+      } else if (OB_FAIL(macro_reader_->expand_record(
+          header, block_des_meta_.compressor_type_, block_data_->get_buf(),
+          block_data_->get_buf_size(), is_compressed, true /* need_deep_copy */, allocator_))) {
+      } else if (OB_FAIL(block_data_->admit_expanded_layout(header))) {
       }
     }
   }
@@ -787,6 +775,7 @@ int ObIMicroBlockCache::get_cache_block(
 }
 
 int ObIMicroBlockCache::prefetch(
+    storage_io::BlockOwner &block_file,
     const MacroBlockId &macro_id,
     const ObMicroIndexInfo& idx_row,
     const bool use_cache,
@@ -808,7 +797,7 @@ int ObIMicroBlockCache::prefetch(
       callback = new (buf) ObAsyncSingleMicroBlockIOCallback;
       callback->allocator_ = allocator;
       callback->use_block_cache_ = use_cache;
-      if (OB_FAIL(prefetch(macro_id, idx_row, macro_handle, *callback))) {
+      if (OB_FAIL(prefetch(block_file, macro_id, idx_row, macro_handle, *callback))) {
       }
     }
   }
@@ -816,6 +805,7 @@ int ObIMicroBlockCache::prefetch(
 }
 
 int ObIMicroBlockCache::prefetch(
+    storage_io::BlockOwner &block_file,
     const MacroBlockId &macro_id,
     const ObMicroIndexInfo& idx_row,
     ObStorageObjectHandle &macro_handle,
@@ -844,7 +834,7 @@ int ObIMicroBlockCache::prefetch(
     read_info.size_ = idx_row.get_block_size();
     read_info.io_timeout_ms_ = max(THIS_WORKER.get_timeout_remain() / 1000, 0);
 
-    if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_handle, std::move(owner)))) {
+    if (OB_FAIL(macro_handle.async_read(block_file, read_info, std::move(owner)))) {
       STORAGE_LOG(WARN, "Fail to async read block, ", K(ret), K(read_info));
     } else {
     }
@@ -853,6 +843,7 @@ int ObIMicroBlockCache::prefetch(
 }
 
 int ObIMicroBlockCache::prefetch(
+    storage_io::BlockOwner &block_file,
     const MacroBlockId &macro_id,
     const ObMultiBlockIOParam &io_param,
     const bool use_cache,
@@ -880,7 +871,7 @@ int ObIMicroBlockCache::prefetch(
   read_info.size_ = size;
   read_info.io_timeout_ms_ = max(THIS_WORKER.get_timeout_remain() / 1000, 0);
 
-  if (OB_FAIL(ObObjectManager::async_read_object(read_info, macro_handle, std::move(owner)))) {
+  if (OB_FAIL(macro_handle.async_read(block_file, read_info, std::move(owner)))) {
     STORAGE_LOG(WARN, "Fail to async read block, ", K(ret), K(read_info));
   } else {
   }
@@ -891,62 +882,6 @@ int ObIMicroBlockCache::add_put_size(const int64_t put_size)
 {
   UNUSED(put_size);
   return OB_SUCCESS;
-}
-
-/*-----------------------------------ObMicroBlockBufTranformer-----------------------------------*/
-ObMicroBlockBufTransformer::ObMicroBlockBufTransformer(
-                                        const ObMicroBlockDesMeta &block_des_meta,
-                                        ObMacroBlockReader *reader,
-                                        ObMicroBlockHeader &header,
-                                        const char *buf,
-                                        const int64_t buf_size)
-  : is_inited_(false),
-    block_des_meta_(block_des_meta),
-    reader_(reader), header_(header),
-    payload_buf_(buf + header.header_size_),
-    payload_size_(buf_size - header.header_size_)
-{
-}
-
-int ObMicroBlockBufTransformer::init()
-{
-  is_inited_ = true;
-  return OB_SUCCESS;
-}
-
-int ObMicroBlockBufTransformer::get_buf_size(int64_t &buf_size) const
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else {
-    buf_size = header_.header_size_ + header_.data_length_;
-  }
-  return ret;
-}
-
-int ObMicroBlockBufTransformer::transfrom(char *block_buf, const int64_t buf_size)
-{
-  int ret = OB_SUCCESS;
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(nullptr == block_buf || buf_size <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObMicroBlockHeader *micro_header = nullptr;
-    int64_t pos = 0;
-    if (OB_FAIL(header_.deep_copy(block_buf, buf_size, pos, micro_header))) {
-    } else {
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(reader_->decompress_data_with_prealloc_buf(
-            block_des_meta_.compressor_type_, payload_buf_, payload_size_,
-            block_buf + pos, buf_size - pos))) {
-        }
-      }
-    }
-  }
-
-  return ret;
 }
 
 /*-------------------------------------ObDataMicroBlockCache--------------------------------------*/
@@ -969,7 +904,7 @@ void ObDataMicroBlockCache::destroy()
   allocator_.destroy();
 }
 
-int ObDataMicroBlockCache::prefetch_multi_block(const MacroBlockId &macro_id,
+int ObDataMicroBlockCache::prefetch_multi_block(storage_io::BlockOwner &block_file, const MacroBlockId &macro_id,
     const ObMultiBlockIOParam &io_param,
     const bool use_cache,
     ObStorageObjectHandle &macro_handle)
@@ -993,6 +928,7 @@ int ObDataMicroBlockCache::prefetch_multi_block(const MacroBlockId &macro_id,
           allocator->free(callback);
         }
       } else if (OB_FAIL(ObIMicroBlockCache::prefetch(
+          block_file,
           macro_id, io_param, use_cache, macro_handle, *callback))) {
       }
     }
@@ -1001,6 +937,7 @@ int ObDataMicroBlockCache::prefetch_multi_block(const MacroBlockId &macro_id,
 }
 
 int ObDataMicroBlockCache::load_block(
+    storage_io::BlockOwner &block_file,
     const ObMicroBlockId &micro_block_id,
     const ObMicroBlockDesMeta &des_meta,
     const ObLogicMicroBlockId &logic_micro_id,
@@ -1040,7 +977,7 @@ int ObDataMicroBlockCache::load_block(
 
       auto owner = storage_io::adopt_callback(callback);
       if (!owner) { ret = OB_ALLOCATE_MEMORY_FAILED; }
-      else if (OB_FAIL(ObObjectManager::async_read_object(macro_read_info, macro_handle, std::move(owner)))) {
+      else if (OB_FAIL(macro_handle.async_read(block_file, macro_read_info, std::move(owner)))) {
         LOG_WARN("Fail to async read block", K(ret), K(macro_read_info));
       } else if (OB_FAIL(macro_handle.wait())) {
       } else {
@@ -1065,44 +1002,14 @@ int ObDataMicroBlockCache::get_allocator(common::ObIAllocator *&allocator)
   return ret;
 }
 
-int64_t ObDataMicroBlockCache::calc_value_size(const int64_t data_length,
-                                               const ObRowStoreType &type,
-                                               bool &need_decoder)
+int64_t ObDataMicroBlockCache::calc_value_size(const int64_t data_length)
 {
-  need_decoder = false;
-  int64_t value_size = sizeof(ObMicroBlockCacheValue) + data_length;
-  if (ObStoreFormat::is_row_store_type_with_encoding(type)) {
-    need_decoder = true;
-    value_size += ObMicroBlockDecoder::MAX_CACHED_DECODER_BUF_SIZE;
-  }
-  return value_size;
-}
-
-int ObDataMicroBlockCache::write_extra_buf(const ObRowStoreType row_store_type,
-                                           const char *block_buf,
-                                           const int64_t block_size,
-                                           char *extra_buf,
-                                           ObMicroBlockData &micro_data)
-{
-  int ret = OB_SUCCESS;
-  int64_t decoder_size = 0;
-
-  if (OB_FAIL(ObMicroBlockDecoder::get_decoder_cache_size(block_buf, block_size, decoder_size))) {
-  } else if (OB_FAIL(ObMicroBlockDecoder::cache_decoders(extra_buf, decoder_size, block_buf, block_size))) {
-  }
-  if (OB_FAIL(ret)) {
-  } else {
-    micro_data.get_extra_buf() = extra_buf;
-    micro_data.get_extra_size() = decoder_size;
-  }
-
-  return ret;
+  return sizeof(ObMicroBlockCacheValue) + data_length;
 }
 
 int ObDataMicroBlockCache::put_cache_block(
     const ObMicroBlockDesMeta &des_meta,
-    const char *raw_block_buf,
-    const int64_t buf_size,
+    const ObMicroBlockHeader &record,
     const ObMicroBlockCacheKey &key,
     ObMacroBlockReader &reader,
     ObIAllocator &allocator,
@@ -1112,29 +1019,16 @@ int ObDataMicroBlockCache::put_cache_block(
 {
   UNUSED(allocator);
   int ret = OB_SUCCESS;
-  ObMicroBlockHeader header;
-  int64_t pos = 0;
-  int64_t payload_size = 0;
-  const char *payload_buf = nullptr;
   ObIMicroBlockCache::BaseBlockCache *kvcache = nullptr;
-  if (OB_UNLIKELY(!des_meta.is_valid() || !key.is_valid()) || OB_ISNULL(raw_block_buf)) {
+  if (OB_UNLIKELY(!des_meta.is_valid() || !key.is_valid() || !record.has_checked_stored_record())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(header.deserialize(raw_block_buf, buf_size, pos))) {
-  } else if (OB_FAIL(header.check_and_get_record(
-        raw_block_buf, buf_size, MICRO_BLOCK_HEADER_MAGIC, payload_buf, payload_size))) {
   } else if (OB_FAIL(get_cache(kvcache))) {
   } else {
     ObKVCacheInstHandle inst_handle;
     ObKVCachePair *kvpair = nullptr;
-    int64_t block_size = 0;
-    int64_t value_size = 0;
-    int64_t extra_size = 0;
-    bool need_decoder = false;
-    ObMicroBlockBufTransformer buf_transformer(des_meta, &reader, header, payload_buf, payload_size);
-    if (OB_FAIL(buf_transformer.init())) {
-    } else if (OB_FAIL(buf_transformer.get_buf_size(block_size))) {
-    } else if (FALSE_IT(value_size = calc_value_size(block_size, des_meta.row_store_type_, need_decoder))) {
-    } else if (OB_FAIL(alloc(
+    const int64_t block_size = record.get_expanded_size();
+    const int64_t value_size = calc_value_size(block_size);
+    if (OB_FAIL(alloc(
         sizeof(ObMicroBlockCacheKey), value_size, kvpair, cache_handle, inst_handle))) {
     } else {
       char *block_buf = reinterpret_cast<char *>(kvpair->value_) + sizeof(ObMicroBlockCacheValue);
@@ -1142,9 +1036,8 @@ int ObDataMicroBlockCache::put_cache_block(
       ObMicroBlockCacheValue *cache_value = new (kvpair->value_) ObMicroBlockCacheValue(block_buf, block_size);
       ObMicroBlockData &micro_data = cache_value->get_block_data();
       micro_data.type_ = get_type();
-      if (OB_FAIL(buf_transformer.transfrom(block_buf, block_size))) {
-      } else if (need_decoder && OB_FAIL(write_extra_buf(
-          des_meta.row_store_type_, block_buf, block_size, block_buf + block_size, micro_data))) {
+      if (OB_FAIL(reader.expand_record_into(record, des_meta.compressor_type_, block_buf, block_size))) {
+      } else if (OB_FAIL(micro_data.admit_expanded_layout(record))) {
       } else if (FALSE_IT(micro_block = cache_value)) {
       } else if (OB_FAIL(put_kvpair(inst_handle, kvpair, cache_handle, false /* overwrite */))) {
         if (OB_ENTRY_EXIST != ret) {
@@ -1166,53 +1059,34 @@ int ObDataMicroBlockCache::put_cache_block(
 }
 
 int ObDataMicroBlockCache::reserve_kvpair(
-    const ObMicroBlockDesc &micro_block_desc,
+    const ObMicroBlockData &expanded_block,
     ObKVCacheInstHandle &inst_handle,
     ObKVCacheHandle &cache_handle,
     ObKVCachePair *&kvpair,
     int64_t &kvpair_size)
 {
   int ret = OB_SUCCESS;
-
   kvpair_size = 0;
-  int64_t block_size = 0;
-  int64_t extra_size = 0;
-  int64_t value_size = 0;
-  bool need_decoder = false;
-  const int64_t key_size = sizeof(ObMicroBlockCacheKey);
-  const ObRowStoreType row_store_type = static_cast<ObRowStoreType>(micro_block_desc.header_->row_store_type_);
-  if (OB_UNLIKELY(!micro_block_desc.is_valid() || inst_handle.is_valid()
-                  || cache_handle.is_valid() || nullptr != kvpair)) {
+  if (OB_UNLIKELY(!expanded_block.is_valid() || !expanded_block.has_admitted_layout()
+                  || inst_handle.is_valid() || cache_handle.is_valid() || nullptr != kvpair)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    block_size = micro_block_desc.header_->header_size_ + micro_block_desc.data_size_;
-  }
-
-  if (OB_SUCC(ret)) {
-    value_size = calc_value_size(block_size, row_store_type, need_decoder);
+    ObMicroBlockCacheValue value;
+    value.get_block_data() = expanded_block;
+    value.get_block_data().type_ = get_type();
+    const int64_t key_size = sizeof(ObMicroBlockCacheKey);
+    const int64_t value_size = value.size();
     BaseBlockCache *kvcache = nullptr;
+    ObIKVCacheValue *copy = nullptr;
     if (OB_FAIL(get_cache(kvcache))) {
     } else if (OB_FAIL(kvcache->alloc(key_size, value_size, kvpair, cache_handle, inst_handle))) {
+    } else if (OB_FAIL(value.deep_copy(reinterpret_cast<char *>(kvpair->value_), value_size, copy))) {
     } else {
-      char *block_buf = reinterpret_cast<char *>(kvpair->value_) + sizeof(ObMicroBlockCacheValue);
       kvpair->key_ = new (kvpair->key_) ObMicroBlockCacheKey();
-      ObMicroBlockCacheValue *cache_value = new (kvpair->value_) ObMicroBlockCacheValue(block_buf, block_size);
-      MEMCPY(block_buf, micro_block_desc.header_, micro_block_desc.header_->header_size_);
-      MEMCPY(block_buf + micro_block_desc.header_->header_size_, micro_block_desc.buf_, micro_block_desc.buf_size_);
+      kvpair->value_ = copy;
+      kvpair_size = key_size + value_size;
     }
   }
-
-  if (OB_FAIL(ret)) {
-  } else if (need_decoder && OB_FAIL(write_extra_buf(
-      static_cast<ObRowStoreType>(micro_block_desc.header_->row_store_type_),
-      reinterpret_cast<char *>(kvpair->value_) + sizeof(ObMicroBlockCacheValue),
-      block_size,
-      reinterpret_cast<char *>(kvpair->value_) + sizeof(ObMicroBlockCacheValue) + block_size,
-      static_cast<ObMicroBlockCacheValue *>(kvpair->value_)->get_block_data()))) {
-  } else {
-    kvpair_size = sizeof(ObMicroBlockCacheKey) + value_size;
-  }
-
   return ret;
 }
 
@@ -1251,6 +1125,7 @@ int ObIndexMicroBlockCache::init(const char *cache_name)
 }
 
 int ObIndexMicroBlockCache::load_block(
+    storage_io::BlockOwner &block_file,
     const ObMicroBlockId &micro_block_id,
     const ObMicroBlockDesMeta &des_meta,
     const ObLogicMicroBlockId &logic_micro_id,
@@ -1296,7 +1171,7 @@ int ObIndexMicroBlockCache::load_block(
       char *raw_idx_block_buf = nullptr;
       auto owner = storage_io::adopt_callback(callback);
       if (!owner) { ret = OB_ALLOCATE_MEMORY_FAILED; }
-      else if (OB_FAIL(ObObjectManager::async_read_object(macro_read_info, macro_handle, std::move(owner)))) {
+      else if (OB_FAIL(macro_handle.async_read(block_file, macro_read_info, std::move(owner)))) {
         LOG_WARN("Fail to async read block", K(ret), K(macro_read_info));
       } else if (OB_FAIL(macro_handle.wait())) {
       }
@@ -1322,8 +1197,7 @@ int ObIndexMicroBlockCache::load_block(
 
 int ObIndexMicroBlockCache::put_cache_block(
     const ObMicroBlockDesMeta &des_meta,
-    const char *raw_block_buf,
-    const int64_t buf_size,
+    const ObMicroBlockHeader &record,
     const ObMicroBlockCacheKey &key,
     ObMacroBlockReader &reader,
     ObIAllocator &allocator,
@@ -1332,34 +1206,24 @@ int ObIndexMicroBlockCache::put_cache_block(
     const ObITableReadInfo *table_read_info)
 {
   int ret = OB_SUCCESS;
-  ObMicroBlockHeader header;
-  int64_t pos = 0;
-  int64_t payload_size = 0;
-  const char *payload_buf = nullptr;
   ObIMicroBlockCache::BaseBlockCache *kvcache = nullptr;
-  if (OB_UNLIKELY(!des_meta.is_valid() || !key.is_valid()) || OB_ISNULL(raw_block_buf)) {
+  if (OB_UNLIKELY(!des_meta.is_valid() || !key.is_valid() || !record.has_checked_stored_record())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(header.deserialize(raw_block_buf, buf_size, pos))) {
-  } else if (OB_FAIL(header.check_and_get_record(
-        raw_block_buf, buf_size, MICRO_BLOCK_HEADER_MAGIC, payload_buf, payload_size))) {
   } else if (OB_FAIL(get_cache(kvcache))) {
   } else {
-    int64_t block_size = 0;
-    int64_t value_size = 0;
+    const int64_t block_size = record.get_expanded_size();
     char *block_buf = nullptr;
-    ObMicroBlockBufTransformer buf_transformer(des_meta, &reader, header, payload_buf, payload_size);
     ObIndexBlockDataTransformer idx_transformer;
-    if (OB_FAIL(buf_transformer.init())) {
-    } else if (OB_FAIL(buf_transformer.get_buf_size(block_size))) {
-    } else if (OB_ISNULL(block_buf = static_cast<char *>(allocator.alloc(block_size)))) {
+    if (OB_ISNULL(block_buf = static_cast<char *>(allocator.alloc(block_size)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(buf_transformer.transfrom(block_buf, block_size))) {
+    } else if (OB_FAIL(reader.expand_record_into(record, des_meta.compressor_type_, block_buf, block_size))) {
     } else {
       ObMicroBlockCacheValue cache_value(block_buf, block_size);
       ObMicroBlockData &block_data = cache_value.get_block_data();
       block_data.type_ = get_type();
       char *allocated_buf = nullptr;
-      if (OB_FAIL(idx_transformer.transform(block_data, block_data, allocator, allocated_buf, table_read_info))) {
+      if (OB_FAIL(block_data.admit_expanded_layout(record))) {
+      } else if (OB_FAIL(idx_transformer.transform(block_data, block_data, allocator, allocated_buf, table_read_info))) {
       } else if (OB_FAIL(put_and_fetch(key, cache_value, micro_block, cache_handle, false /* overwrite */))) {
         if (OB_ENTRY_EXIST != ret) {
         } else {

@@ -23,9 +23,10 @@
 #include "storage/meta_store/ob_server_runtime_meta.h"
 #include "storage/meta_store/tablet_loader.h"
 #include "storage/ob_file_system_router.h"
-#include "storage/blocksstable/ob_block_manager.h"
+#include "share/io_request.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/ls/ob_ls.h"
+#include "storage/tablet/ob_tablet.h"
 #include "lib/checksum/ob_crc64.h"
 
 namespace oceanbase { namespace storage {
@@ -75,7 +76,8 @@ StorageMetaService &StorageMetaService::get_instance()
   return service;
 }
 
-int StorageMetaService::init(ObIServerRuntime &runtime, LocalStore &store)
+int StorageMetaService::init(ObIServerRuntime &runtime, LocalStore &store,
+    storage_io::BlockOwner &blocks)
 {
   int ret = OB_SUCCESS;
   if (store_ != nullptr) {
@@ -95,6 +97,7 @@ int StorageMetaService::init(ObIServerRuntime &runtime, LocalStore &store)
     if (OB_SUCC(ret)) {
       store_ = &store;
       runtime_ = &runtime;
+      blocks_ = &blocks;
     }
   }
   return ret;
@@ -122,8 +125,13 @@ int StorageMetaService::start(bool bootstrap)
 void StorageMetaService::destroy()
 {
   stop();
+  for (const auto &entry : tablet_roots_) {
+    ObTablet::set_group_published(entry.second, false);
+  }
+  tablet_roots_.clear();
   store_ = nullptr;
   runtime_ = nullptr;
+  blocks_ = nullptr;
   need_reserved_ = false;
 }
 
@@ -208,16 +216,76 @@ int StorageMetaService::write_tablet(const ObTabletID &id, int64_t kind, const L
           .set(Kind, kind).set(Payload, payload)));
 }
 
-int StorageMetaService::update_tablet(const ObTabletID &id, const ObMetaDiskAddr &addr)
+// Tablet updates are serialized by the Tablet service across the local-store commit.
+int StorageMetaService::stage_tablet_root(uint64_t id, bool &inserted)
+{
+  std::lock_guard lock(roots_mutex_);
+  try {
+    inserted = tablet_roots_.try_emplace(id).second;
+  } catch (const std::bad_alloc &) {
+    return OB_ALLOCATE_MEMORY_FAILED;
+  }
+  return OB_SUCCESS;
+}
+
+void StorageMetaService::set_tablet_root(uint64_t id, const std::shared_ptr<TabletBlockGroup> &group)
+{
+  std::shared_ptr<TabletBlockGroup> previous;
+  {
+    std::lock_guard lock(roots_mutex_);
+    const auto pos = tablet_roots_.find(id);
+    if (pos == tablet_roots_.end()) {
+      abort_unless(!group);
+    } else if (pos->second != group) {
+      ObTablet::set_group_published(group, true);
+      ObTablet::set_group_published(pos->second, false);
+      previous = std::move(pos->second);
+      if (group) {
+        pos->second = group;
+      } else {
+        tablet_roots_.erase(pos);
+      }
+    }
+  }
+}
+
+void StorageMetaService::discard_tablet_root(uint64_t id)
+{
+  std::lock_guard lock(roots_mutex_);
+  const auto pos = tablet_roots_.find(id);
+  abort_unless(pos != tablet_roots_.end() && !pos->second);
+  tablet_roots_.erase(pos);
+}
+
+int StorageMetaService::register_recovered_tablet(const ObTablet &tablet)
+{
+  if (!tablet.block_group_) { return OB_SUCCESS; }
+  const uint64_t id = tablet.get_tablet_id().id();
+  bool inserted = false;
+  const int ret = stage_tablet_root(id, inserted);
+  if (OB_SUCCESS == ret) {
+    set_tablet_root(id, tablet.block_group_);
+  }
+  return ret;
+}
+
+int StorageMetaService::update_tablet(const ObTablet &tablet, const ObMetaDiskAddr &addr)
 {
   int ret = OB_SUCCESS;
+  const ObTabletID &id = tablet.get_tablet_id();
   LocalValue payload;
-  if (!id.is_valid() || !addr.is_valid() || !addr.is_block()) {
+  bool inserted = false;
+  if (!id.is_valid() || !addr.is_block() || addr != tablet.get_tablet_addr() || !tablet.block_group_) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(encode_record(addr, payload))) {
-  } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.fsync_block())) {
+  } else if (OB_FAIL(stage_tablet_root(id.id(), inserted))) {
+  } else if (OB_FAIL(common::convert_block_status(blocks_->sync_blocks()))) {
+  } else if (OB_FAIL(write_tablet(id, NORMAL_TABLET, payload))) {
   } else {
-    ret = write_tablet(id, NORMAL_TABLET, payload);
+    set_tablet_root(id.id(), tablet.block_group_);
+  }
+  if (OB_FAIL(ret) && inserted) {
+    discard_tablet_root(id.id());
   }
   return ret;
 }
@@ -231,8 +299,9 @@ int StorageMetaService::write_empty_shell_tablet(ObTablet *tablet, ObMetaDiskAdd
   } else if (OB_FAIL(encode_record(*tablet, payload))) {
   } else if (OB_FAIL(addr.set_local_addr(tablet->get_tablet_meta().tablet_id_.id(),
       payload.bytes.size(), ob_crc64(payload.bytes.data(), payload.bytes.size())))) {
+  } else if (OB_FAIL(write_tablet(tablet->get_tablet_meta().tablet_id_, EMPTY_TABLET, payload))) {
   } else {
-    ret = write_tablet(tablet->get_tablet_meta().tablet_id_, EMPTY_TABLET, payload);
+    set_tablet_root(tablet->get_tablet_meta().tablet_id_.id(), nullptr);
   }
   return ret;
 }
@@ -245,9 +314,10 @@ int StorageMetaService::remove_tablet(const ObTabletID &id)
     ret = OB_NOT_INIT;
   } else if (!id.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(check_commit(store_->execute(LocalRequest::erase(storage_tablet::schema())
+        .eq(TabletId, static_cast<int64_t>(id.id())))))) {
   } else {
-    ret = check_commit(store_->execute(LocalRequest::erase(storage_tablet::schema())
-        .eq(TabletId, static_cast<int64_t>(id.id()))));
+    set_tablet_root(id.id(), nullptr);
   }
   return ret;
 }
@@ -285,6 +355,18 @@ int StorageMetaService::read_empty_shell(const ObMetaDiskAddr &addr, ObArenaAllo
   return ret;
 }
 
+int StorageMetaService::finish_block_recovery()
+{
+  const int ret = common::convert_block_status(blocks_->finish_marking());
+  storage_io::BlockStats stats{};
+  if (ret == OB_SUCCESS &&
+      common::convert_block_status(blocks_->block_stats(stats)) == OB_SUCCESS &&
+      stats.reclamation_failures > 0) {
+    LOG_WARN("block reclamation failed during recovery", "failures", stats.reclamation_failures);
+  }
+  return ret;
+}
+
 int StorageMetaService::recover(bool bootstrap)
 {
   int ret = OB_SUCCESS;
@@ -302,7 +384,7 @@ int StorageMetaService::recover(bool bootstrap)
             [](LocalRowReader &) { return OB_SUCCESS; });
         if (OB_ENTRY_NOT_EXIST != found) { ret = OB_SUCCESS == found ? OB_STATE_NOT_MATCH : found; break; }
       }
-      if (OB_SUCC(ret)) { ret = OB_SERVER_BLOCK_MGR.first_mark_device(); }
+      if (OB_SUCC(ret)) { ret = finish_block_recovery(); }
     } else if (OB_SUCCESS == ret) {
       ret = OB_STATE_NOT_MATCH;
     }
@@ -342,11 +424,11 @@ int StorageMetaService::recover(bool bootstrap)
       });
       if (OB_ENTRY_NOT_EXIST == ret) { ret = OB_SUCCESS; }
     }
-    TabletLoader loader(tablets);
+    TabletLoader loader(tablets, *blocks_);
     ObLS *ls = nullptr;
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(loader.load(server_service<ObStartupAccelTaskHandler>()))) {
-    } else if (OB_FAIL(OB_SERVER_BLOCK_MGR.first_mark_device())) {
+    } else if (OB_FAIL(finish_block_recovery())) {
     } else if (OB_FAIL(server_service<ObLSService>()->get_ls(ls))) {
     } else if (OB_FAIL(ls->finish_storage_meta_replay())) {
     } else if (OB_FAIL(server_service<ObLSService>()->finish_ls_recovery())) {

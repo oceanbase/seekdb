@@ -356,6 +356,7 @@ private:
   int init_server_runtime();
   int init_sql_proxy();
   int init_io();
+  int start_block_file(int64_t reserved_size);
   int init_schema();
   int init_autoincrement_service();
   int init_tablet_autoincrement_service();
@@ -384,7 +385,6 @@ private:
   int check_if_schema_ready();
   int check_if_timezone_usable();
   int parse_mode();
-  void deinit_fts();
 
 public:
 public:
@@ -417,6 +417,8 @@ private:
 
   common::ObMySQLProxy sql_proxy_;
   common::ObMySQLProxy ddl_sql_proxy_;
+
+  rust::Box<storage_io::BlockOwner> block_file_ = storage_io::new_block_owner();
 
   // The OceanBase configuration relating to.
   ObServerReloadConfig reload_config_;

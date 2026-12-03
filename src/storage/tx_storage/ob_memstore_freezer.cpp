@@ -806,10 +806,10 @@ int ObMemstoreFreezer::set_memory_limit(const int64_t lower_limit,
   return ret;
 }
 
-bool ObMemstoreFreezer::is_replay_pending_log_too_large(const int64_t pending_size)
+int64_t ObMemstoreFreezer::replay_memstore_headroom()
 {
   int ret = OB_SUCCESS;
-  bool bool_ret = true;
+  int64_t headroom = 0;
   int64_t memstore_quota_used = 0;
   int64_t memstore_limit = 0;
   int64_t unused = 0;
@@ -822,15 +822,10 @@ bool ObMemstoreFreezer::is_replay_pending_log_too_large(const int64_t pending_si
                                               unused,
                                               false/* not force refresh */))) {
   } else {
-    int64_t memstore_left = memstore_limit - memstore_quota_used - REPLAY_RESERVE_MEMSTORE_BYTES;
-    memstore_left = (memstore_left > 0 ? memstore_left : 0);
-    memstore_left >>= 5; // Estimate the size of memstore based on 32 times expansion.
-                         // 16 times for replay and 16 times for replay
-    bool_ret = (pending_size >= memstore_left);
+    headroom = std::max<int64_t>(0, memstore_limit - memstore_quota_used - REPLAY_RESERVE_MEMSTORE_BYTES);
   }
-  return bool_ret;
+  return headroom;
 }
-
 
 int ObMemstoreFreezer::get_memstore_condition(int64_t &active_memstore_used,
                                               int64_t &total_memstore_used,

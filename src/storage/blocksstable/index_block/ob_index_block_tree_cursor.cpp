@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/blocksstable/ob_storage_object_rw_info.h"
 #include "rust/config.h"
 #include "ob_index_block_tree_cursor.h"
 
@@ -290,6 +291,7 @@ void ObIndexBlockTreeCursor::reset()
     micro_reader_helper_.reset();
     reader_ = nullptr;
     read_info_ = nullptr;
+    blocks_ = nullptr;
     sstable_meta_handle_.reset();
     is_inited_ = false;
   }
@@ -320,6 +322,7 @@ int ObIndexBlockTreeCursor::init(
         = static_cast<ObRowStoreType>(sstable_meta_handle_.get_sstable_meta().get_basic_meta().root_row_store_type_);
     curr_path_item_->row_store_type_ = root_row_store_type;
     read_info_ = read_info;
+    blocks_ = &sstable.block_file();
     rowkey_column_cnt_ = read_info_->get_rowkey_count();
     tree_type_ = tree_type;
     switch (tree_type) {
@@ -1136,26 +1139,14 @@ int ObIndexBlockTreeCursor::load_micro_block_data(const MacroBlockId &macro_bloc
   
 
   idx_row_header.fill_deserialize_meta(block_des_meta);
-  if (OB_FAIL(ObObjectManager::read_object(read_info, macro_handle))) {
+  bool is_compressed = false;
+  if (OB_FAIL(macro_handle.read(*blocks_, read_info))) {
+  } else if (OB_FAIL(macro_reader.decompress_data(
+      block_des_meta, macro_handle.get_buffer(), idx_row_header.get_block_size(),
+      curr_path_item_->block_data_.get_buf(), curr_path_item_->block_data_.get_buf_size(),
+      is_compressed, true, cursor_path_.get_allocator()))) {
   } else {
-    const char *src_block_buf = macro_handle.get_buffer();
-    const int64_t src_buf_size = idx_row_header.get_block_size();
-    ObMicroBlockHeader header;
-    if (OB_FAIL(header.deserialize_and_check_header(src_block_buf, src_buf_size))) {
-    } else {
-      bool is_compressed = false;
-      if (OB_FAIL(macro_reader.do_decompress_data(
-          header, block_des_meta,
-          src_block_buf, src_buf_size,
-          curr_path_item_->block_data_.get_buf(),
-          curr_path_item_->block_data_.get_buf_size(),
-          is_compressed,
-          true, /* need deep copy */
-          cursor_path_.get_allocator()))) {
-      } else {
-        curr_path_item_->is_block_allocated_ = true;
-      }
-    }
+    curr_path_item_->is_block_allocated_ = true;
   }
 
   macro_handle.reset();

@@ -20,6 +20,8 @@
 #include "lib/task/ob_timer.h"
 #include "share/scn.h"
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace concurrency_control
@@ -52,9 +54,8 @@ class ObMultiVersionGarbageCollector
 public:
   ObMultiVersionGarbageCollector();
   ~ObMultiVersionGarbageCollector();
-  static int server_module_init(ObMultiVersionGarbageCollector *&p_garbage_colloector);
 public:
-  int init();
+  int init(storage_io::BlockOwner &blocks);
   int start();
   int stop();
   void wait();
@@ -134,6 +135,7 @@ private:
   bool gc_is_disabled_;
   // Last complete local safety-watermark sample for active transactions.
   share::SCN local_reserved_snapshot_;
+  storage_io::BlockOwner *blocks_ = nullptr;
   bool is_inited_;
 };
 

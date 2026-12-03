@@ -22,6 +22,8 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/oblog/ob_log.h"
 
+namespace oceanbase::storage_io { struct BlockOwner; }
+
 namespace oceanbase
 {
 namespace common
@@ -43,6 +45,7 @@ public:
   static void free(common::ObIAllocator &allocator, T *&ptr);
 
   static int read_from_addr(
+    storage_io::BlockOwner &block_file,
     common::ObArenaAllocator &allocator,
     const ObMetaDiskAddr &meta_addr,
     char *&buf,

@@ -150,7 +150,7 @@ int ObResultSet::check_ai_column_tasks_complete(ObPhysicalPlan *physical_plan)
   if (OB_ISNULL(physical_plan)) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("physical plan is null for AI strict read", K(ret));
-  } else if (physical_plan->is_inner_sql()
+  } else if (my_session_.is_inner()
              || physical_plan->get_ai_column_refs().empty()) {
     // Internal maintenance SQL and statements that do not read AI columns do
     // not need a completeness lookup.
@@ -812,7 +812,8 @@ int ObResultSet::deal_feedback_info(ObPhysicalPlan *physical_plan, bool is_rollb
 {
   int ret = OB_SUCCESS;
   ObPhysicalPlanCtx *physical_ctx = get_exec_context().get_physical_plan_ctx();
-  if (ctx.get_feedback_info().is_valid() && physical_plan->get_logical_plan().is_valid()) {
+  const ObLogicalPlanRawData *logical_plan = physical_plan->get_logical_plan();
+  if (ctx.get_feedback_info().is_valid() && nullptr != logical_plan && logical_plan->is_valid()) {
     if (physical_ctx != nullptr && !is_rollback && physical_ctx->get_check_pdml_affected_rows()) {
       if (OB_FAIL(physical_plan->check_pdml_affected_rows(ctx))) {
       }
@@ -1145,9 +1146,13 @@ int ObResultSet::to_plan(const PlanCacheMode mode, ObPhysicalPlan *phy_plan)
     LOG_ERROR("invalid argument", K(phy_plan));
     ret = OB_INVALID_ARGUMENT;
   } else {
+    // Ordinary PS parameters are generated as the same INT field named "?". PL
+    // statements can carry argument directions and their own metadata.
+    const bool ordinary_ps = PC_PS_MODE == mode
+        && stmt_type_ != stmt::T_ANONYMOUS_BLOCK && stmt_type_ != stmt::T_CALL_PROCEDURE;
     if (OB_FAIL(phy_plan->set_field_columns(field_columns_))) {
     } else if ((PC_PS_MODE == mode || PC_PL_MODE == mode)
-               && OB_FAIL(phy_plan->set_param_fields(param_columns_))) {
+               && OB_FAIL(phy_plan->set_param_fields(param_columns_, ordinary_ps))) {
       // param fields is only needed ps mode
     }
   }
@@ -1400,10 +1405,9 @@ int ObResultSet::construct_field_name(const common::ObIArray<ObPCParam *> &raw_p
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < field_columns_.count(); i++) {
-    if (OB_FAIL(construct_display_field_name(field_columns_.at(i), 
-                                             raw_params, 
-                                             is_first_parse, 
-                                             session_info))) {
+    ObField &field = field_columns_.at(i);
+    if (field.is_paramed_select_item_
+        && OB_FAIL(construct_display_field_name(field, raw_params, is_first_parse, session_info))) {
     } else {
       // do nothing
     }

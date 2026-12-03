@@ -24,7 +24,6 @@ pub enum FileSize {
 pub struct GrowthPolicy {
     pub max_bytes: u64,
     pub next_bytes: u64,
-    pub usage_upper_percent: u8,
 }
 
 impl FileSize {
@@ -65,17 +64,10 @@ impl GrowthPolicy {
     pub(crate) fn validate(self) -> Result<(), BlockError> {
         if self.max_bytes > i64::MAX as u64
             || self.next_bytes > i64::MAX as u64
-            || !(1..100).contains(&self.usage_upper_percent)
         {
             return Err(BlockError::InvalidInput("invalid datafile growth policy"));
         }
         Ok(())
-    }
-
-    pub(crate) fn needs_growth(self, total: u64, free: u64) -> bool {
-        let threshold =
-            total - (u128::from(total) * u128::from(self.usage_upper_percent) / 100) as u64;
-        free <= threshold || free <= 8
     }
 
     pub(crate) fn target(self, current: u64, block_size: u64) -> Result<u64, BlockError> {

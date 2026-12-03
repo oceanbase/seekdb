@@ -415,6 +415,7 @@ int ObTabletCreateDeleteHelper::acquire_tablet_from_pool(
 }
 
 int ObTabletCreateDeleteHelper::create_empty_sstable(
+    storage_io::BlockOwner &block_file,
     common::ObArenaAllocator &allocator,
     const ObStorageSchema &storage_schema,
     const common::ObTabletID &tablet_id,
@@ -428,7 +429,7 @@ int ObTabletCreateDeleteHelper::create_empty_sstable(
   if (OB_UNLIKELY(!storage_schema.is_valid() || snapshot_version < 0)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(param.init_for_empty_major_sstable(tablet_id, storage_schema, snapshot_version))) {
-  } else if (OB_FAIL(create_sstable(param, allocator, table_handle))) {
+  } else if (OB_FAIL(create_sstable(block_file, param, allocator, table_handle))) {
   }
 
   if (OB_FAIL(ret)) {

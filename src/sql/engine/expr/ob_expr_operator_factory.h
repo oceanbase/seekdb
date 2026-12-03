@@ -29,9 +29,6 @@ public:
   ~ObExprOperatorFactory() {}
   int alloc(ObExprOperatorType type, ObExprOperator *&phy_op);
   template <typename T>
-  int create_fast_expr(ObExprOperatorType type, T *&fast_op);
-  int alloc_fast_expr(ObExprOperatorType type, ObFastExprOperator *&fast_op);
-  template <typename T>
   inline int alloc(ObExprOperatorType type, T *&phy_op);
   void set_next_expr_id(uint32_t *next_expr_id) { next_expr_id_ = next_expr_id; }
   //int free(ObExprOperator *&phy_op);
@@ -78,16 +75,6 @@ inline int ObExprOperatorFactory::alloc(ObExprOperatorType type, T *&phy_op)
   return ret;
 }
 
-template <typename T>
-inline int ObExprOperatorFactory::create_fast_expr(ObExprOperatorType type, T *&fast_op)
-{
-  int ret = common::OB_SUCCESS;
-  ObFastExprOperator *op = NULL;
-  if (OB_SUCC(alloc_fast_expr(type, op))) {
-    fast_op = static_cast<T *>(op);
-  }
-  return ret;
-}
 }
 }
 #endif //OCEANBASE_SQL_OB_EXPR_OPERATOR_FACTORY_H

@@ -132,7 +132,7 @@ int ObHashUnionOp::inner_get_next_row()
       }
     } else if (OB_FAIL(ret)) {
     } else if (OB_FAIL(hp_infras_.insert_row(
-        has_got_part_ ? MY_SPEC.set_exprs_ : cur_child_op_->get_spec().output_,
+        has_got_part_ ? static_cast<const ObExprPtrIArray &>(MY_SPEC.set_exprs_) : cur_child_op_->get_spec().output_,
         has_exists, inserted))) {
     } else if (has_exists) {
       //Already in hash map, do nothing

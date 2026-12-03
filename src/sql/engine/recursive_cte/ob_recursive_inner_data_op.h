@@ -50,7 +50,7 @@ public:
 public:
   explicit ObRecursiveInnerDataOp(ObEvalCtx &eval_ctx,
                                   ObExecContext &exec_ctx,
-                                  const ExprFixedArray &left_output,
+                                  const ObExprPtrIArray &left_output,
                                   const common::ObIArray<ObExpr *> &output_union_exprs) :
       state_(RecursiveUnionState::R_UNION_READ_LEFT),
       stored_row_buf_(lib::ObMemAttr(ObModIds::OB_SQL_CTE_ROW, ObCtxIds::WORK_AREA),

@@ -50,6 +50,7 @@ bool ObStandbyBootstrapParam::is_valid() const
 
 int ObStandbyBootstrapService::bootstrap(
     const ObStandbyBootstrapParam &param,
+    const IStandbyHost &host,
     share::SCN &source_end_scn)
 {
   int ret = OB_SUCCESS;
@@ -70,7 +71,7 @@ int ObStandbyBootstrapService::bootstrap(
           primary_addr, param.bandwidth_throttle_, *param.restore_config_))) {
         LOG_WARN("failed to init standby sstable copier", KR(ret), K(primary_addr));
       } else if (OB_FAIL(copier.prepare_replay_base(
-                     restore_checkpoint_scn, wal_base_info, source_end_scn))) {
+                     host, restore_checkpoint_scn, wal_base_info, source_end_scn))) {
         LOG_WARN("failed to prepare standby replay base", KR(ret), K(primary_addr));
       } else if (OB_FAIL(create_sys_ls_(param, wal_base_info, restore_checkpoint_scn))) {
         LOG_WARN("failed to create standby restore sys ls", KR(ret));

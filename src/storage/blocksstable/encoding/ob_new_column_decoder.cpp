@@ -18,8 +18,6 @@
 
 #include "ob_new_column_decoder.h"
 #include "data_plane/lob/ob_lob_value.h"
-#include "storage/access/ob_aggregate_base.h"
-#include "storage/lob/ob_lob_manager.h"
 
 namespace oceanbase
 {
@@ -65,38 +63,6 @@ int ObNewColumnCommonDecoder::batch_decode(
   return ret;
 }
 
-int ObNewColumnCommonDecoder::pushdown_operator(
-    const sql::ObWhiteFilterExecutor &filter,
-    ObBitmap &result_bitmap) const
-{
-  int ret = OB_SUCCESS;
-  bool filtered = false;
-  ObStorageDatum *default_datum = const_cast<ObStorageDatum *>(&filter.get_default_datums().at(0));
-  if (OB_FAIL(filter.filter_datum(*default_datum, filtered))) {
-  } else if (!filtered) {
-    result_bitmap.bit_not();
-  }
-  LOG_DEBUG("[NEW_COLUMN_DECODE] pushdown white filter", KPC(default_datum), K(filtered), K(lbt()));
-  return ret;
-}
-
-int ObNewColumnCommonDecoder::pushdown_operator(
-    sql::ObBlackFilterExecutor &filter,
-    sql::PushdownFilterInfo &pd_filter_info,
-    ObBitmap &result_bitmap) const
-{
-  int ret = OB_SUCCESS;
-  bool filtered = false;
-  sql::ObPhysicalFilterExecutor *black_filter = static_cast<sql::ObPhysicalFilterExecutor *>(&filter);
-  ObStorageDatum *default_datum = const_cast<ObStorageDatum *>(&filter.get_default_datums().at(0));
-  if (OB_FAIL(black_filter->filter(default_datum, black_filter->get_col_count(), *pd_filter_info.skip_bit_, filtered))) {
-  } else if (!filtered) {
-    result_bitmap.bit_not();
-  }
-  LOG_DEBUG("[NEW_COLUMN_DECODE] pushdown black filter", KPC(default_datum), K(filtered), K(lbt()));
-  return ret;
-}
-
 int ObNewColumnCommonDecoder::get_null_count(
     const ObColumnParam *col_param,
     const int64_t row_cap,
@@ -109,32 +75,6 @@ int ObNewColumnCommonDecoder::get_null_count(
     null_count = 0;
   }
   LOG_DEBUG("[NEW_COLUMN_DECODE] get null count", K(col_param->get_orig_default_value()), K(null_count), K(lbt()));
-  return ret;
-}
-
-int ObNewColumnCommonDecoder::read_distinct(
-    const ObColumnParam *col_param,
-    storage::ObGroupByCellBase &group_by_cell) const
-{
-  int ret = OB_SUCCESS;
-  common::ObDatum *datums = group_by_cell.get_group_by_col_datums_to_fill();
-  if (OB_FAIL(datums[0].from_obj(col_param->get_orig_default_value(), ObDatum::get_obj_datum_map_type(col_param->get_orig_default_value().get_type())))) {
-  } else {
-    group_by_cell.set_distinct_cnt(1);
-  }
-  LOG_DEBUG("[NEW_COLUMN_DECODE] read distinct", K(group_by_cell.get_group_by_col_offset()), KPC(datums), K(lbt()));
-  return ret;
-}    
-
-int ObNewColumnCommonDecoder::read_reference(
-    const int64_t row_cap,
-    storage::ObGroupByCellBase &group_by_cell) const
-{
-  int ret = OB_SUCCESS;
-  uint32_t *ref_buf = group_by_cell.get_refs_buf();
-  MEMSET(ref_buf, 0, sizeof(uint32_t) * row_cap);
-  group_by_cell.set_ref_cnt(row_cap);
-  LOG_DEBUG("[NEW_COLUMN_DECODE] read refrence", K(row_cap), K(group_by_cell.get_group_by_col_offset()), K(lbt()));
   return ret;
 }
 

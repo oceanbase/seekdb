@@ -155,10 +155,10 @@ bool ObAllVirtualSqlStatIter::operator()(sql::ObSQLSessionMgr::Key key, ObSQLSes
 
         if (OB_ISNULL(allocator_)) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(ObExecutedSqlStatRecord), ObMemAttr("TmpSqlStatMgr")))) {
+        } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(OwnedSqlStatRecord), ObMemAttr("TmpSqlStatMgr")))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (FALSE_IT(value = new(buf) ObExecutedSqlStatRecord())) {
-        } else if (OB_FAIL(value->get_sql_stat_info().init(key, *sess_info, sql, nullptr /*phy_plan*/))) {
+        } else if (FALSE_IT(value = new(buf) OwnedSqlStatRecord())) {
+        } else if (OB_FAIL(value->get_sql_stat_info().init(key, *sess_info, sql))) {
         } else if (OB_FAIL(value->sum_stat_value(executing_sql_stat_record))) {
         } else if (OB_FAIL(tmp_sql_stat_map_.set_refactored(key, value))) {
         }
@@ -201,44 +201,28 @@ int ObAllVirtualSqlStatIter::get_next_sql_stat (
           } else if (OB_ISNULL(guard.get_cache_obj())) {
             ret = OB_ERR_UNEXPECTED;
           } else {
-            bool is_succ_get_stat_value = false;
-            const ObExecutedSqlStatRecord *tmp_sql_stat_value = nullptr;
+            bool have_snapshot = false;
             if (ObLibCacheNameSpace::NS_SQLSTAT == guard.get_cache_obj()->get_ns()) {
-              ObSqlStatRecordObj *cache_obj = static_cast<ObSqlStatRecordObj *>(guard.get_cache_obj());
-              if (OB_NOT_NULL(cache_obj) && OB_NOT_NULL(cache_obj->get_record_value()) && 
-                  cache_obj->get_record_value()->get_key().is_valid()) {
-                tmp_sql_stat_value = cache_obj->get_record_value();
-                is_succ_get_stat_value = true;
-              } 
+              const auto *cache_obj = static_cast<const ObSqlStatRecordObj *>(guard.get_cache_obj());
+              if (cache_obj->get_record_value()->get_key().is_valid()
+                  && OB_SUCC(ret = sql_stat_value.assign(*cache_obj->get_record_value()))) {
+                have_snapshot = true;
+              }
             } else if (ObLibCacheNameSpace::NS_CRSR == guard.get_cache_obj()->get_ns()) {
-              ObPhysicalPlan *plan = static_cast<ObPhysicalPlan *>(guard.get_cache_obj());
-              if (OB_NOT_NULL(plan) && plan->sql_stat_record_value_.get_key().is_valid()) {
-                tmp_sql_stat_value = &(plan->sql_stat_record_value_);
-                is_succ_get_stat_value = true;
-              } 
-            } 
-            if (OB_SUCC(ret) && is_succ_get_stat_value) {
-              if (OB_ISNULL(tmp_sql_stat_value)) {
-                // continue, do nothing
-              } else {
-                ObExecutedSqlStatRecord *value = nullptr;
-                if (OB_FAIL(sql_stat_value.assign(*(tmp_sql_stat_value)))) {
-                } else {
-                  int tmp_ret = tmp_sql_stat_map_.get_refactored(sql_stat_value.get_key(), value);
-                  if (OB_HASH_NOT_EXIST == tmp_ret) {
-                    // do nothing
-                  } else if (OB_SUCCESS == tmp_ret) {
-                    if (OB_FAIL(sql_stat_value.sum_stat_value(*value))) {
-                    } else if (OB_FAIL(tmp_sql_stat_map_.erase_refactored(sql_stat_value.get_key()))) {
-                    }
-                  } else {
-                    ret = OB_ERR_UNEXPECTED;
-                    LOG_WARN("fail to get from refactored", KR(ret), KR(tmp_ret));
-                  }
-                }
+              const auto *plan = static_cast<const ObPhysicalPlan *>(guard.get_cache_obj());
+              have_snapshot = plan->sql_stat_record_value_.copy_to(*plan, sql_stat_value);
+            }
+            if (OB_SUCC(ret) && have_snapshot) {
+              ObExecutedSqlStatRecord *value = nullptr;
+              const int lookup_ret = tmp_sql_stat_map_.get_refactored(sql_stat_value.get_key(), value);
+              if (OB_HASH_NOT_EXIST == lookup_ret) {
+              } else if (OB_SUCCESS != lookup_ret) {
+                ret = OB_ERR_UNEXPECTED;
+                LOG_WARN("fail to get from refactored", KR(ret), KR(lookup_ret));
+              } else if (OB_FAIL(sql_stat_value.sum_stat_value(*value))) {
+              } else if (OB_FAIL(tmp_sql_stat_map_.erase_refactored(sql_stat_value.get_key()))) {
               }
             }
-
           }
         }
       } else if (!tmp_sql_stat_map_.empty()) {
@@ -355,20 +339,14 @@ int ObAllVirtualSqlStat::fill_row(
         cells[cell_idx].set_int(sql_stat_record->get_executions_delta());
         break;
       }
-      case DISK_READS_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_disk_reads_total());
-        break;
-      }
+      case DISK_READS_TOTAL:
       case DISK_READS_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_disk_reads_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case BUFFER_GETS_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_buffer_gets_total());
-        break;
-      }
+      case BUFFER_GETS_TOTAL:
       case BUFFER_GETS_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_buffer_gets_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
       case ELAPSED_TIME_TOTAL: {
@@ -379,60 +357,39 @@ int ObAllVirtualSqlStat::fill_row(
         cells[cell_idx].set_int(sql_stat_record->get_elapsed_time_delta());
         break;
       }
-      case CPU_TIME_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_cpu_time_total());
-        break;
-      }
+      case CPU_TIME_TOTAL:
       case CPU_TIME_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_cpu_time_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case CCWAIT_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_ccwait_total());
-        break;
-      }
+      case CCWAIT_TOTAL:
       case CCWAIT_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_ccwait_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case USERIO_WAIT_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_userio_wait_total());
-        break;
-      }
+      case USERIO_WAIT_TOTAL:
       case USERIO_WAIT_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_userio_wait_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case APWAIT_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_apwait_total());
-        break;
-      }
+      case APWAIT_TOTAL:
       case APWAIT_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_apwait_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case PHYSICAL_READ_REQUESTS_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_physical_read_requests_total());
-        break;
-      }
+      case PHYSICAL_READ_REQUESTS_TOTAL:
       case PHYSICAL_READ_REQUESTS_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_physical_read_requests_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case PHYSICAL_READ_BYTES_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_physical_read_bytes_total());
-        break;
-      }
+      case PHYSICAL_READ_BYTES_TOTAL:
       case PHYSICAL_READ_BYTES_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_physical_read_bytes_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case WRITE_THROTTLE_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_write_throttle_total());
-        break;
-      }
+      case WRITE_THROTTLE_TOTAL:
       case WRITE_THROTTLE_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_write_throttle_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
       case ROWS_PROCESSED_TOTAL: {
@@ -443,36 +400,24 @@ int ObAllVirtualSqlStat::fill_row(
         cells[cell_idx].set_int(sql_stat_record->get_rows_processed_delta());
         break;
       }
-      case MEMSTORE_READ_ROWS_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_memstore_read_rows_total());
-        break;
-      }
+      case MEMSTORE_READ_ROWS_TOTAL:
       case MEMSTORE_READ_ROWS_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_memstore_read_rows_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case MINOR_SSSTORE_READ_ROWS_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_minor_ssstore_read_rows_total());
-        break;
-      }
+      case MINOR_SSSTORE_READ_ROWS_TOTAL:
       case MINOR_SSSTORE_READ_ROWS_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_minor_ssstore_read_rows_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case MAJOR_SSSTORE_READ_ROWS_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_major_ssstore_read_rows_total());
-        break;
-      }
+      case MAJOR_SSSTORE_READ_ROWS_TOTAL:
       case MAJOR_SSSTORE_READ_ROWS_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_major_ssstore_read_rows_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
-      case RPC_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_rpc_total());
-        break;
-      }
+      case RPC_TOTAL:
       case RPC_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_rpc_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
       case FETCHES_TOTAL: {
@@ -499,12 +444,9 @@ int ObAllVirtualSqlStat::fill_row(
         cells[cell_idx].set_int(sql_stat_record->get_partition_delta());
         break;
       }
-      case NESTED_SQL_TOTAL: {
-        cells[cell_idx].set_int(sql_stat_record->get_nested_sql_total());
-        break;
-      }
+      case NESTED_SQL_TOTAL:
       case NESTED_SQL_DELTA: {
-        cells[cell_idx].set_int(sql_stat_record->get_nested_sql_delta());
+        cells[cell_idx].set_int(0);
         break;
       }
       case SOURCE_IP: {
@@ -580,19 +522,19 @@ int ObAllVirtualSqlStat::inner_get_next_row(common::ObNewRow *&row)
     } else if (OB_ISNULL(last_sql_stat_record_)) {
       // is nullptr , do nothing
     } else {
-      last_sql_stat_record_->~ObExecutedSqlStatRecord();
+      last_sql_stat_record_->~OwnedSqlStatRecord();
       allocator_->free(last_sql_stat_record_);
     }
   }
 
   if (OB_SUCC(ret)) {
-    ObExecutedSqlStatRecord *sql_stat_record = nullptr;
+    OwnedSqlStatRecord *sql_stat_record = nullptr;
     void *buf = nullptr;
     if (OB_ISNULL(allocator_)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(ObExecutedSqlStatRecord), ObMemAttr("TmpSqlStat")))) {
+    } else if (OB_ISNULL(buf = allocator_->alloc(sizeof(OwnedSqlStatRecord), ObMemAttr("TmpSqlStat")))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (FALSE_IT(sql_stat_record = new(buf) ObExecutedSqlStatRecord())) {
+    } else if (FALSE_IT(sql_stat_record = new(buf) OwnedSqlStatRecord())) {
     } else {
       while (OB_SUCC(ret) && !sql_stat_record->get_key().is_valid()) {
         if (OB_FAIL(iter_.get_next_sql_stat(*sql_stat_record))) {

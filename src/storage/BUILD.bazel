@@ -2,14 +2,12 @@ load("//bazel:compile_config.bzl", "RELEASE_LOCAL_DEFINES")
 load(
     "//bazel:defs.bzl",
     "MODULE_CXX_COPTS",
-    "X86_SIMD_COPTS",
     "unity_cc_library",
     "grouped_unity_cc_library",
     "cc_library",
 )
 load(
     ":storage_source_inventory.bzl",
-    "STORAGE_SIMD_UNITY_GROUPS",
     "STORAGE_TABLET_AUTOINCREMENT_STATE_SOURCES",
     "STORAGE_UNITY_GROUPS",
 )
@@ -228,7 +226,6 @@ _STORAGE_RUNTIME_NATIVE_DEPS = [
     "//src/share:tablet_replica_types",
     "//src/share:task_control",
     "//src/share:tenant_runtime",
-    "//src/share:text_analysis",
     "//src/share:thread_pool_interface",
     "//src/share:time_wheel",
     "//src/share:timezone_runtime",
@@ -274,7 +271,6 @@ _STORAGE_PRIVATE_HEADER_SHARE_DEPS = [
     "//src/share:sql_persistence_support",
     "//src/share:tablet_autoincrement_admin_interface",
     "//src/share:tablet_autoincrement_interface",
-    "//src/share:text_analysis",
 ]
 
 # Logservice consumes Storage's public headers. Keep that implementation edge
@@ -350,6 +346,7 @@ _STORAGE_EXACT_HEADER_DEPS = [
     ":tablet_autoincrement_service_internal",
     ":tablet_autoincrement_state",
     "//rust:vector_kernels_headers",
+    "//rust:micro_block_headers",
     "//src/data_plane:lock_wait_service",
     "//src/query:ai_endpoint_resolver",
     "//src/query:change_stream_service",
@@ -420,6 +417,9 @@ grouped_unity_cc_library(
         ":storage_runtime_interface",
         ":storage_runtime_internal_headers",
         "//rust:config_headers",
+        "//rust:tmp_file_headers",
+        "//rust:fulltext_headers",
+        "//rust:fulltext_analysis_headers",
     ] + _STORAGE_EXACT_HEADER_DEPS + _STORAGE_RUNTIME_NON_SHARE_DEPS + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",
@@ -488,7 +488,6 @@ grouped_unity_cc_library(
         "//src/share:tablet_replica_types",
         "//src/share:task_control",
         "//src/share:tenant_runtime",
-        "//src/share:text_analysis",
         "//src/share:thread_pool_interface",
         "//src/share:time_wheel",
         "//src/share:timezone_runtime",
@@ -501,36 +500,10 @@ grouped_unity_cc_library(
     tags = ["manual"],
 )
 
-grouped_unity_cc_library(
-    name = "storage_runtime_simd",
-    unity_groups = STORAGE_SIMD_UNITY_GROUPS,
-    split_unity_groups = True,
-    implementation_deps = [
-        ":storage_runtime_interface",
-        ":storage_runtime_internal_headers",
-    ] + _STORAGE_EXACT_HEADER_DEPS + _STORAGE_RUNTIME_NON_OBLIB_DEPS + [
-        "//src/oblib:common_sql_mode",
-        "//src/oblib:oblib_base",
-        "//src/oblib:oblib_collections_primitives",
-        "//src/oblib:oblib_common",
-        "//src/oblib:oblib_compression",
-        "//src/oblib:oblib_concurrency_primitives",
-        "//src/oblib:oblib_db_meta",
-        "//src/oblib:oblib_foundation",
-    ],
-    copts = select({
-        "@platforms//cpu:x86_64": X86_SIMD_COPTS,
-        "//conditions:default": [],
-    }) + MODULE_CXX_COPTS,
-    features = ["layering_check"],
-    tags = ["manual"],
-)
-
 cc_library(
     name = "storage_static",
     implementation_deps = [
         ":storage_runtime",
-        ":storage_runtime_simd",
         ":tablet_autoincrement_state",
     ],
     tags = ["manual"],

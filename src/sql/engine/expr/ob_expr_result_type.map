@@ -1,0 +1,1519 @@
+/*
+ * Copyright (c) 2025 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+namespace
+{
+
+// Equal rows share one definition. Related rows override a base row for the same operation.
+static_assert(ObMaxType == 43);
+
+struct ResultTypeMatrix
+{
+  ObObjType cells[ObMaxType][ObMaxType]{};
+  constexpr const ObObjType (&operator[](unsigned i) const)[ObMaxType]
+  {
+    return cells[i];
+  }
+};
+
+struct ResultTypeRow
+{
+  ObObjType cells[ObMaxType]{};
+};
+
+// Specify one input type or an inclusive range of input types.
+struct ResultTypeOverride
+{
+  constexpr ResultTypeOverride(ObObjType input, ObObjType result)
+      : ResultTypeOverride(input, input, result) {}
+  constexpr ResultTypeOverride(ObObjType first, ObObjType last, ObObjType result)
+      : first(first), last(last), result(result) {}
+
+  ObObjType first;
+  ObObjType last;
+  ObObjType result;
+};
+
+consteval ResultTypeRow with_result_types(
+    ResultTypeRow row, std::initializer_list<ResultTypeOverride> overrides)
+{
+  for (const auto &rule : overrides) {
+    for (unsigned i = rule.first; i <= rule.last; ++i) {
+      row.cells[i] = rule.result;
+    }
+  }
+  return row;
+}
+
+consteval ResultTypeRow with_result_types(
+    ObObjType default_type, std::initializer_list<ResultTypeOverride> overrides)
+{
+  ResultTypeRow row;
+  for (auto &cell : row.cells) {
+    cell = default_type;
+  }
+  return with_result_types(row, overrides);
+}
+
+consteval ResultTypeMatrix make_result_type_matrix(
+    const ResultTypeRow *const (&rows)[ObMaxType])
+{
+  ResultTypeMatrix matrix;
+  for (unsigned i = 0; i < ObMaxType; ++i) {
+    for (unsigned j = 0; j < ObMaxType; ++j) {
+      matrix.cells[i][j] = rows[i]->cells[j];
+    }
+  }
+  return matrix;
+}
+
+static constexpr ResultTypeRow ArithObNumberType = with_result_types(ObNumberType, {
+  {ObNullType, ObDoubleType},
+  {ObFloatType, ObUDoubleType, ObDoubleType},
+  {ObVarcharType, ObHexStringType, ObDoubleType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObLongTextType, ObDoubleType},
+  {ObEnumType, ObSetType, ObDoubleType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObDoubleType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow ArithObNullType = with_result_types(ObDoubleType, {
+  {ObExtendType, ObMaxType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+});
+
+static constexpr ResultTypeRow ArithObTinyIntType = with_result_types(ObDoubleType, {
+  {ObTinyIntType, ObIntType, ObIntType},
+  {ObUTinyIntType, ObUInt64Type, ObUInt64Type},
+  {ObNumberType, ObTimestampType, ObNumberType},
+  {ObDateType, ObIntType},
+  {ObTimeType, ObNumberType},
+  {ObYearType, ObUInt64Type},
+  {ObExtendType, ObMaxType},
+  {ObBitType, ObUInt64Type},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObMaxType},
+  {ObMySQLDateType, ObIntType},
+  {ObMySQLDateTimeType, ObNumberType},
+});
+
+static constexpr ResultTypeRow ArithObUTinyIntType = with_result_types(ArithObTinyIntType, {
+  {ObTinyIntType, ObIntType, ObUInt64Type},
+  {ObUNumberType, ObUNumberType},
+  {ObDateType, ObUInt64Type},
+  {ObMySQLDateType, ObUInt64Type},
+});
+
+static constexpr ResultTypeRow ArithObFloatType = with_result_types(ArithObNullType, {
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow ArithObUNumberType = with_result_types(ArithObNumberType, {
+  {ObUTinyIntType, ObUInt64Type, ObUNumberType},
+  {ObUNumberType, ObUNumberType},
+  {ObYearType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow ArithObDateType = with_result_types(ArithObTinyIntType, {
+  {ObDecimalIntType, ObNumberType},
+});
+
+static constexpr ResultTypeRow ArithObYearType = with_result_types(ArithObTinyIntType, {
+  {ObTinyIntType, ObIntType, ObUInt64Type},
+  {ObUNumberType, ObUNumberType},
+  {ObDateType, ObUInt64Type},
+  {ObDecimalIntType, ObNumberType},
+  {ObMySQLDateType, ObUInt64Type},
+});
+
+static constexpr ResultTypeRow ArithObExtendType = with_result_types(ObMaxType, {});
+
+static constexpr ResultTypeRow ArithObDecimalIntType = with_result_types(ArithObNumberType, {
+  {ObTinyIntType, ObUInt64Type, ObDecimalIntType},
+  {ObDecimalIntType, ObDecimalIntType},
+});
+
+static constexpr ResultTypeRow ArithObCollectionSQLType = with_result_types(ObMaxType, {
+  {ObNullType, ObCollectionSQLType},
+  {ObVarcharType, ObCollectionSQLType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+});
+
+static constexpr ResultTypeRow DivObNumberType = with_result_types(ObNumberType, {
+  {ObNullType, ObDoubleType},
+  {ObFloatType, ObUDoubleType, ObDoubleType},
+  {ObVarcharType, ObCharType, ObDoubleType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObLongTextType, ObDoubleType},
+  {ObEnumType, ObSetType, ObDoubleType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObDoubleType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow DivObTinyIntType = with_result_types(DivObNumberType, {
+  {ObDecimalIntType, ObDecimalIntType},
+});
+
+static constexpr ResultTypeRow DivObUTinyIntType = with_result_types(DivObNumberType, {
+  {ObUTinyIntType, ObUInt64Type, ObUNumberType},
+  {ObUNumberType, ObUNumberType},
+  {ObYearType, ObUNumberType},
+  {ObHexStringType, ObUNumberType},
+  {ObBitType, ObUNumberType},
+  {ObDecimalIntType, ObDecimalIntType},
+});
+
+static constexpr ResultTypeRow DivObUNumberType = with_result_types(DivObNumberType, {
+  {ObUTinyIntType, ObUInt64Type, ObUNumberType},
+  {ObUNumberType, ObUNumberType},
+  {ObYearType, ObUNumberType},
+  {ObHexStringType, ObUNumberType},
+  {ObBitType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow DivObHexStringType = with_result_types(DivObNumberType, {
+  {ObNullType, ObNumberType},
+  {ObUTinyIntType, ObUInt64Type, ObUNumberType},
+  {ObUNumberType, ObUNumberType},
+  {ObYearType, ObUNumberType},
+  {ObUnknownType, ObNumberType},
+  {ObBitType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow DivObUnknownType = with_result_types(ObDoubleType, {
+  {ObHexStringType, ObNumberType},
+  {ObExtendType, ObMaxType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow DivObDecimalIntType = with_result_types(DivObNumberType, {
+  {ObTinyIntType, ObUInt64Type, ObDecimalIntType},
+  {ObJsonType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+});
+
+static constexpr ResultTypeRow DivObCollectionSQLType = with_result_types(ObMaxType, {
+  {ObIntType, ObCollectionSQLType},
+  {ObFloatType, ObCollectionSQLType},
+  {ObDecimalIntType, ObDecimalIntType},
+});
+
+static constexpr ResultTypeRow IntDivObUTinyIntType = with_result_types(ObUInt64Type, {
+  {ObExtendType, ObMaxType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow IntDivObNullType = with_result_types(IntDivObUTinyIntType, {
+  {ObNullType, ObIntType, ObIntType},
+  {ObFloatType, ObDoubleType, ObIntType},
+  {ObNumberType, ObIntType},
+  {ObDateTimeType, ObTimeType, ObIntType},
+  {ObVarcharType, ObCharType, ObIntType},
+  {ObUnknownType, ObLongTextType, ObIntType},
+  {ObJsonType, ObIntType},
+  {ObDecimalIntType, ObIntType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObIntType},
+});
+
+static constexpr ResultTypeRow MergeObInt32Type = with_result_types(ObVarcharType, {
+  {ObNullType, ObInt32Type, ObInt32Type},
+  {ObIntType, ObIntType},
+  {ObUTinyIntType, ObUMediumIntType, ObInt32Type},
+  {ObUInt32Type, ObIntType},
+  {ObUInt64Type, ObNumberType},
+  {ObFloatType, ObUDoubleType, ObDoubleType},
+  {ObNumberType, ObUNumberType, ObNumberType},
+  {ObYearType, ObInt32Type},
+  {ObCharType, ObCharType},
+  {ObExtendType, ObMaxType},
+  {ObTinyTextType, ObTinyTextType},
+  {ObTextType, ObTextType},
+  {ObMediumTextType, ObMediumTextType},
+  {ObLongTextType, ObLongTextType},
+  {ObBitType, ObNumberType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObLongTextType},
+  {ObGeometryType, ObGeometryType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow MergeObDateTimeType = with_result_types(ObVarcharType, {
+  {ObNullType, ObDateTimeType},
+  {ObDateTimeType, ObTimeType, ObDateTimeType},
+  {ObCharType, ObCharType},
+  {ObExtendType, ObMaxType},
+  {ObTinyTextType, ObTinyTextType},
+  {ObTextType, ObTextType},
+  {ObMediumTextType, ObMediumTextType},
+  {ObLongTextType, ObLongTextType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObLongTextType},
+  {ObGeometryType, ObGeometryType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow MergeObUTinyIntType = with_result_types(ObVarcharType, {
+  {ObNullType, ObUInt32Type},
+  {ObTinyIntType, ObInt32Type, ObInt32Type},
+  {ObIntType, ObIntType},
+  {ObUTinyIntType, ObUInt32Type, ObUInt32Type},
+  {ObUInt64Type, ObUInt64Type},
+  {ObFloatType, ObFloatType},
+  {ObDoubleType, ObDoubleType},
+  {ObUFloatType, ObFloatType},
+  {ObUDoubleType, ObDoubleType},
+  {ObNumberType, ObNumberType},
+  {ObUNumberType, ObUNumberType},
+  {ObYearType, ObUTinyIntType},
+  {ObCharType, ObCharType},
+  {ObExtendType, ObMaxType},
+  {ObTinyTextType, ObTinyTextType},
+  {ObTextType, ObTextType},
+  {ObMediumTextType, ObMediumTextType},
+  {ObLongTextType, ObLongTextType},
+  {ObBitType, ObUInt64Type},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObLongTextType},
+  {ObGeometryType, ObGeometryType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow MergeObEnumType = with_result_types(ObVarcharType, {
+  {ObExtendType, ObMaxType},
+  {ObTinyTextType, ObLongTextType, ObLongTextType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow MergeObLongTextType = with_result_types(ObLongTextType, {
+  {ObExtendType, ObMaxType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObGeometryType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow MergeObDoubleType = with_result_types(ObDoubleType, {
+  {ObDateTimeType, ObTimeType, ObVarcharType},
+  {ObVarcharType, ObVarcharType},
+  {ObCharType, ObCharType},
+  {ObHexStringType, ObVarcharType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObVarcharType},
+  {ObTinyTextType, ObTinyTextType},
+  {ObTextType, ObTextType},
+  {ObMediumTextType, ObMediumTextType},
+  {ObLongTextType, ObLongTextType},
+  {ObEnumType, ObSetType, ObVarcharType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObLongTextType},
+  {ObGeometryType, ObGeometryType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObVarcharType},
+});
+
+static constexpr ResultTypeRow MergeObUserDefinedSQLType = with_result_types(ObMaxType, {
+  {ObNullType, ObUserDefinedSQLType},
+  {ObExtendType, ObUserDefinedSQLType},
+  {ObUserDefinedSQLType, ObUserDefinedSQLType},
+});
+
+static constexpr ResultTypeRow MergeObNullType = with_result_types(MergeObUTinyIntType, {
+  {ObNullType, ObNullType},
+  {ObUFloatType, ObUFloatType},
+  {ObUDoubleType, ObUDoubleType},
+  {ObDateTimeType, ObDateTimeType},
+  {ObTimestampType, ObTimestampType},
+  {ObDateType, ObDateType},
+  {ObTimeType, ObTimeType},
+  {ObYearType, ObYearType},
+  {ObExtendType, ObExtendType},
+  {ObBitType, ObBitType},
+  {ObUserDefinedSQLType, ObUserDefinedSQLType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+  {ObMySQLDateType, ObMySQLDateType},
+  {ObMySQLDateTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow MergeObTinyIntType = with_result_types(MergeObInt32Type, {
+  {ObFloatType, ObFloatType},
+  {ObUFloatType, ObFloatType},
+  {ObYearType, ObTinyIntType},
+});
+
+static constexpr ResultTypeRow MergeObSmallIntType = with_result_types(MergeObInt32Type, {
+  {ObFloatType, ObFloatType},
+  {ObUFloatType, ObFloatType},
+  {ObYearType, ObSmallIntType},
+});
+
+static constexpr ResultTypeRow MergeObMediumIntType = with_result_types(MergeObInt32Type, {
+  {ObFloatType, ObFloatType},
+  {ObUFloatType, ObFloatType},
+  {ObYearType, ObMediumIntType},
+});
+
+static constexpr ResultTypeRow MergeObIntType = with_result_types(MergeObInt32Type, {
+  {ObNullType, ObInt32Type, ObIntType},
+  {ObUTinyIntType, ObUMediumIntType, ObIntType},
+  {ObYearType, ObIntType},
+});
+
+static constexpr ResultTypeRow MergeObUSmallIntType = with_result_types(MergeObUTinyIntType, {
+  {ObYearType, ObUSmallIntType},
+});
+
+static constexpr ResultTypeRow MergeObUMediumIntType = with_result_types(MergeObUTinyIntType, {
+  {ObYearType, ObUMediumIntType},
+});
+
+static constexpr ResultTypeRow MergeObUInt32Type = with_result_types(MergeObUTinyIntType, {
+  {ObTinyIntType, ObInt32Type, ObIntType},
+  {ObFloatType, ObDoubleType},
+  {ObUFloatType, ObDoubleType},
+  {ObYearType, ObUInt32Type},
+});
+
+static constexpr ResultTypeRow MergeObUInt64Type = with_result_types(MergeObInt32Type, {
+  {ObNullType, ObUInt64Type},
+  {ObTinyIntType, ObIntType, ObNumberType},
+  {ObUTinyIntType, ObUInt64Type, ObUInt64Type},
+  {ObUNumberType, ObUNumberType},
+  {ObYearType, ObUInt64Type},
+  {ObBitType, ObUInt64Type},
+});
+
+static constexpr ResultTypeRow MergeObFloatType = with_result_types(MergeObDoubleType, {
+  {ObNullType, ObMediumIntType, ObFloatType},
+  {ObIntType, ObUMediumIntType, ObFloatType},
+  {ObUInt64Type, ObFloatType, ObFloatType},
+  {ObUFloatType, ObFloatType},
+  {ObYearType, ObFloatType},
+});
+
+static constexpr ResultTypeRow MergeObUFloatType = with_result_types(MergeObDoubleType, {
+  {ObNullType, ObUFloatType},
+  {ObTinyIntType, ObMediumIntType, ObFloatType},
+  {ObIntType, ObUMediumIntType, ObFloatType},
+  {ObUInt64Type, ObFloatType, ObFloatType},
+  {ObUFloatType, ObFloatType},
+  {ObYearType, ObFloatType},
+});
+
+static constexpr ResultTypeRow MergeObUDoubleType = with_result_types(MergeObDoubleType, {
+  {ObNullType, ObUDoubleType},
+});
+
+static constexpr ResultTypeRow MergeObNumberType = with_result_types(MergeObInt32Type, {
+  {ObNullType, ObUInt32Type, ObNumberType},
+  {ObYearType, ObNumberType},
+  {ObDecimalIntType, ObNumberType},
+});
+
+static constexpr ResultTypeRow MergeObUNumberType = with_result_types(MergeObInt32Type, {
+  {ObNullType, ObUNumberType},
+  {ObTinyIntType, ObIntType, ObNumberType},
+  {ObUTinyIntType, ObUInt64Type, ObUNumberType},
+  {ObUNumberType, ObUNumberType},
+  {ObYearType, ObUNumberType},
+  {ObBitType, ObUNumberType},
+  {ObDecimalIntType, ObNumberType},
+});
+
+static constexpr ResultTypeRow MergeObTimestampType = with_result_types(MergeObDateTimeType, {
+  {ObNullType, ObTimestampType},
+  {ObTimestampType, ObTimestampType},
+});
+
+static constexpr ResultTypeRow MergeObDateType = with_result_types(MergeObDateTimeType, {
+  {ObNullType, ObDateType},
+  {ObDateType, ObDateType},
+  {ObMySQLDateType, ObMySQLDateType},
+});
+
+static constexpr ResultTypeRow MergeObTimeType = with_result_types(MergeObDateTimeType, {
+  {ObNullType, ObTimeType},
+  {ObTimeType, ObTimeType},
+});
+
+static constexpr ResultTypeRow MergeObYearType = with_result_types(MergeObUTinyIntType, {
+  {ObNullType, ObYearType},
+  {ObTinyIntType, ObTinyIntType},
+  {ObSmallIntType, ObSmallIntType},
+  {ObMediumIntType, ObMediumIntType},
+  {ObUTinyIntType, ObUTinyIntType},
+  {ObUSmallIntType, ObUSmallIntType},
+  {ObUMediumIntType, ObUMediumIntType},
+  {ObYearType, ObYearType},
+});
+
+static constexpr ResultTypeRow MergeObVarcharType = with_result_types(MergeObEnumType, {
+  {ObJsonType, ObLongTextType},
+  {ObGeometryType, ObGeometryType},
+});
+
+static constexpr ResultTypeRow MergeObCharType = with_result_types(MergeObDateTimeType, {
+  {ObNullType, ObYearType, ObCharType},
+  {ObTinyTextType, ObMediumTextType, ObLongTextType},
+  {ObDecimalIntType, ObCharType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObCharType},
+});
+
+static constexpr ResultTypeRow MergeObHexStringType = with_result_types(MergeObDateTimeType, {
+  {ObNullType, ObVarcharType},
+  {ObDateTimeType, ObTimeType, ObVarcharType},
+  {ObCharType, ObVarcharType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObVarcharType},
+});
+
+static constexpr ResultTypeRow MergeObExtendType = with_result_types(MergeObUserDefinedSQLType, {
+  {ObNullType, ObExtendType},
+  {ObExtendType, ObExtendType},
+  {ObGeometryType, ObGeometryType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+});
+
+static constexpr ResultTypeRow MergeObUnknownType = with_result_types(MergeObDateTimeType, {
+  {ObNullType, ObVarcharType},
+  {ObDateTimeType, ObTimeType, ObVarcharType},
+  {ObCharType, ObVarcharType},
+  {ObJsonType, ObJsonType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObVarcharType},
+});
+
+static constexpr ResultTypeRow MergeObTinyTextType = with_result_types(MergeObInt32Type, {
+  {ObNullType, ObYearType, ObTinyTextType},
+  {ObVarcharType, ObCharType, ObLongTextType},
+  {ObHexStringType, ObTinyTextType},
+  {ObUnknownType, ObTinyTextType},
+  {ObBitType, ObSetType, ObLongTextType},
+  {ObDecimalIntType, ObTinyTextType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObTinyTextType},
+});
+
+static constexpr ResultTypeRow MergeObTextType = with_result_types(MergeObLongTextType, {
+  {ObNullType, ObYearType, ObTextType},
+  {ObHexStringType, ObTextType},
+  {ObUnknownType, ObTextType, ObTextType},
+  {ObMediumTextType, ObMediumTextType},
+  {ObDecimalIntType, ObTextType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObTextType},
+});
+
+static constexpr ResultTypeRow MergeObMediumTextType = with_result_types(MergeObLongTextType, {
+  {ObNullType, ObYearType, ObMediumTextType},
+  {ObHexStringType, ObMediumTextType},
+  {ObUnknownType, ObMediumTextType, ObMediumTextType},
+  {ObDecimalIntType, ObMediumTextType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObMediumTextType},
+});
+
+static constexpr ResultTypeRow MergeObBitType = with_result_types(MergeObInt32Type, {
+  {ObNullType, ObVarcharType},
+  {ObTinyIntType, ObIntType, ObNumberType},
+  {ObUTinyIntType, ObUInt64Type, ObUInt64Type},
+  {ObUNumberType, ObUNumberType},
+  {ObYearType, ObUInt64Type},
+  {ObCharType, ObVarcharType},
+  {ObTinyTextType, ObMediumTextType, ObLongTextType},
+  {ObBitType, ObBitType},
+});
+
+static constexpr ResultTypeRow MergeObEnumInnerType = with_result_types(MergeObEnumType, {
+  {ObCharType, ObCharType},
+  {ObTinyTextType, ObTextType},
+  {ObTextType, ObMediumTextType},
+});
+
+static constexpr ResultTypeRow MergeObJsonType = with_result_types(MergeObLongTextType, {
+  {ObNullType, ObJsonType},
+  {ObUnknownType, ObJsonType},
+  {ObEnumType, ObSetInnerType, ObVarcharType},
+  {ObJsonType, ObJsonType},
+  {ObGeometryType, ObMaxType},
+  {ObDecimalIntType, ObJsonType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObJsonType},
+});
+
+static constexpr ResultTypeRow MergeObGeometryType = with_result_types(ObGeometryType, {
+  {ObExtendType, ObMaxType},
+  {ObEnumType, ObJsonType, ObMaxType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow MergeObDecimalIntType = with_result_types(MergeObInt32Type, {
+  {ObNullType, ObUInt64Type, ObDecimalIntType},
+  {ObYearType, ObDecimalIntType},
+  {ObBitType, ObDecimalIntType},
+  {ObEnumInnerType, ObSetInnerType, ObVarcharType},
+});
+
+static constexpr ResultTypeRow MergeObCollectionSQLType = with_result_types(ObMaxType, {
+  {ObNullType, ObCollectionSQLType},
+  {ObExtendType, ObCollectionSQLType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+});
+
+static constexpr ResultTypeRow MergeObMySQLDateType = with_result_types(MergeObDateTimeType, {
+  {ObNullType, ObMySQLDateType},
+  {ObDateTimeType, ObTimestampType, ObMySQLDateTimeType},
+  {ObDateType, ObMySQLDateType},
+  {ObTimeType, ObMySQLDateTimeType},
+  {ObMySQLDateType, ObMySQLDateType},
+});
+
+static constexpr ResultTypeRow MergeObMySQLDateTimeType = with_result_types(MergeObDateTimeType, {
+  {ObNullType, ObMySQLDateTimeType},
+  {ObDateTimeType, ObTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow ModObDecimalIntType = with_result_types(ObDoubleType, {
+  {ObTinyIntType, ObUInt64Type, ObDecimalIntType},
+  {ObNumberType, ObYearType, ObNumberType},
+  {ObExtendType, ObMaxType},
+  {ObBitType, ObUNumberType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObMaxType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObNumberType},
+});
+
+static constexpr ResultTypeRow ModObHexStringType = with_result_types(ObUDoubleType, {
+  {ObExtendType, ObMaxType},
+  {ObEnumType, ObSetType, ObDoubleType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow ModObUTinyIntType = with_result_types(ObUInt64Type, {
+  {ObNullType, ObUDoubleType},
+  {ObFloatType, ObUDoubleType, ObUDoubleType},
+  {ObNumberType, ObTimestampType, ObUNumberType},
+  {ObTimeType, ObUNumberType},
+  {ObVarcharType, ObHexStringType, ObUDoubleType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObLongTextType, ObUDoubleType},
+  {ObEnumType, ObSetType, ObDoubleType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObDoubleType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObMaxType},
+  {ObMySQLDateTimeType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow ModObTinyIntType = with_result_types(ModObDecimalIntType, {
+  {ObTinyIntType, ObUInt64Type, ObIntType},
+  {ObDateType, ObIntType},
+  {ObYearType, ObIntType},
+  {ObBitType, ObUInt64Type},
+  {ObMySQLDateType, ObIntType},
+});
+
+static constexpr ResultTypeRow ModObFloatType = with_result_types(ObDoubleType, {
+  {ObExtendType, ObMaxType},
+  {ObBitType, ObUDoubleType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow ModObUFloatType = with_result_types(ModObHexStringType, {
+  {ObDecimalIntType, ObUDoubleType},
+});
+
+static constexpr ResultTypeRow ModObNumberType = with_result_types(ModObDecimalIntType, {
+  {ObTinyIntType, ObUInt64Type, ObNumberType},
+  {ObDecimalIntType, ObNumberType},
+});
+
+static constexpr ResultTypeRow ModObUNumberType = with_result_types(ModObHexStringType, {
+  {ObTinyIntType, ObUInt64Type, ObUNumberType},
+  {ObNumberType, ObYearType, ObUNumberType},
+  {ObBitType, ObUNumberType},
+  {ObDecimalIntType, ObUNumberType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow ModObDateType = with_result_types(ModObDecimalIntType, {
+  {ObTinyIntType, ObUInt64Type, ObIntType},
+  {ObDateType, ObIntType},
+  {ObYearType, ObIntType},
+  {ObBitType, ObIntType},
+  {ObDecimalIntType, ObNumberType},
+  {ObMySQLDateType, ObIntType},
+});
+
+static constexpr ResultTypeRow ModObYearType = with_result_types(ModObUTinyIntType, {
+  {ObJsonType, ObUDoubleType},
+  {ObDecimalIntType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObTinyIntType = with_result_types(ObNumberType, {
+  {ObTinyIntType, ObTinyIntType},
+  {ObFloatType, ObUDoubleType, ObDoubleType},
+  {ObDateTimeType, ObDateTimeType},
+  {ObTimestampType, ObTimestampType},
+  {ObDateType, ObDateType},
+  {ObTimeType, ObTimeType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObIntType},
+  {ObJsonType, ObJsonType},
+  {ObGeometryType, ObDoubleType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+  {ObMySQLDateType, ObMySQLDateType},
+  {ObMySQLDateTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObVarcharType = with_result_types(ObNumberType, {
+  {ObNullType, ObVarcharType},
+  {ObFloatType, ObUDoubleType, ObDoubleType},
+  {ObDateTimeType, ObDateTimeType},
+  {ObTimestampType, ObTimestampType},
+  {ObDateType, ObDateTimeType},
+  {ObTimeType, ObTimeType},
+  {ObVarcharType, ObHexStringType, ObVarcharType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObIntType},
+  {ObTinyTextType, ObMediumTextType, ObMediumTextType},
+  {ObLongTextType, ObLongTextType},
+  {ObEnumType, ObSetInnerType, ObVarcharType},
+  {ObJsonType, ObJsonType},
+  {ObGeometryType, ObHexStringType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObMySQLDateTimeType = with_result_types(ObMySQLDateTimeType, {
+  {ObYearType, ObVarcharType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObIntType},
+  {ObBitType, ObNumberType},
+  {ObJsonType, ObJsonType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObDoubleType = with_result_types(ObDoubleType, {
+  {ObDateTimeType, ObDateTimeType},
+  {ObTimestampType, ObTimestampType},
+  {ObDateType, ObDateType},
+  {ObTimeType, ObTimeType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObIntType},
+  {ObJsonType, ObJsonType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+  {ObMySQLDateType, ObMySQLDateType},
+  {ObMySQLDateTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObDateTimeType = with_result_types(ObDateTimeType, {
+  {ObYearType, ObVarcharType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObIntType},
+  {ObBitType, ObNumberType},
+  {ObJsonType, ObJsonType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObNullType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObNullType},
+  {ObFloatType, ObFloatType},
+  {ObUFloatType, ObUFloatType},
+  {ObUDoubleType, ObUDoubleType},
+  {ObUNumberType, ObUNumberType},
+  {ObDateType, ObDateType},
+  {ObCharType, ObCharType},
+  {ObHexStringType, ObHexStringType},
+  {ObUnknownType, ObMaxType},
+  {ObTinyTextType, ObTinyTextType},
+  {ObTextType, ObTextType},
+  {ObEnumType, ObSetInnerType, ObNumberType},
+  {ObMySQLDateType, ObMySQLDateType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObSmallIntType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObSmallIntType, ObSmallIntType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObMediumIntType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObMediumIntType, ObMediumIntType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObInt32Type = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObInt32Type, ObInt32Type},
+});
+
+static constexpr ResultTypeRow RelationalCmpObIntType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObIntType, ObIntType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUTinyIntType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObUTinyIntType, ObUTinyIntType},
+  {ObUNumberType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUSmallIntType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObUSmallIntType, ObUSmallIntType},
+  {ObUNumberType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUMediumIntType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObUMediumIntType, ObUMediumIntType},
+  {ObUNumberType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUInt32Type = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObUInt32Type, ObUInt32Type},
+  {ObUNumberType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUInt64Type = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObUInt64Type, ObUInt64Type},
+  {ObUNumberType, ObUNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObFloatType = with_result_types(RelationalCmpObDoubleType, {
+  {ObNullType, ObFloatType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUFloatType = with_result_types(RelationalCmpObDoubleType, {
+  {ObNullType, ObUFloatType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUDoubleType = with_result_types(RelationalCmpObDoubleType, {
+  {ObNullType, ObUDoubleType},
+  {ObUDoubleType, ObUDoubleType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObNumberType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObEnumType, ObSetType, ObDoubleType},
+  {ObGeometryType, ObNumberType},
+  {ObDecimalIntType, ObNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUNumberType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObNullType, ObUNumberType},
+  {ObTinyIntType, ObNumberType},
+  {ObUTinyIntType, ObUInt64Type, ObUNumberType},
+  {ObUNumberType, ObUNumberType},
+  {ObEnumType, ObSetType, ObDoubleType},
+  {ObGeometryType, ObNumberType},
+  {ObDecimalIntType, ObNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObTimestampType = with_result_types(RelationalCmpObDateTimeType, {
+  {ObNullType, ObUNumberType, ObTimestampType},
+  {ObTimestampType, ObTimeType, ObTimestampType},
+  {ObVarcharType, ObHexStringType, ObTimestampType},
+  {ObTinyTextType, ObLongTextType, ObTimestampType},
+  {ObEnumType, ObSetInnerType, ObTimestampType},
+  {ObDecimalIntType, ObTimestampType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObDateType = with_result_types(RelationalCmpObDateTimeType, {
+  {ObNullType, ObUNumberType, ObDateType},
+  {ObTimestampType, ObTimestampType},
+  {ObDateType, ObDateType},
+  {ObDecimalIntType, ObDateType},
+  {ObMySQLDateType, ObMySQLDateType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObTimeType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObUNumberType, ObTimeType},
+  {ObVarcharType, ObHexStringType, ObTimeType},
+  {ObTinyTextType, ObLongTextType, ObTimeType},
+  {ObEnumType, ObSetInnerType, ObTimeType},
+  {ObDecimalIntType, ObTimeType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObYearType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObDateTimeType, ObDateType, ObVarcharType},
+  {ObTimeType, ObNumberType},
+  {ObYearType, ObYearType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObVarcharType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObCharType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObCharType},
+  {ObCharType, ObCharType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObHexStringType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObHexStringType},
+  {ObHexStringType, ObHexStringType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObUnknownType = with_result_types(ObIntType, {
+  {ObNullType, ObMaxType},
+  {ObExtendType, ObMaxType},
+  {ObEnumType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObTinyTextType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObTinyTextType},
+  {ObVarcharType, ObHexStringType, ObMediumTextType},
+  {ObTinyTextType, ObTinyTextType},
+  {ObTextType, ObTextType},
+  {ObEnumType, ObSetInnerType, ObMediumTextType},
+  {ObGeometryType, ObMaxType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObTextType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObTextType},
+  {ObVarcharType, ObHexStringType, ObMediumTextType},
+  {ObTinyTextType, ObTextType, ObTextType},
+  {ObEnumType, ObSetInnerType, ObMediumTextType},
+  {ObGeometryType, ObMaxType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObMediumTextType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObMediumTextType},
+  {ObVarcharType, ObHexStringType, ObMediumTextType},
+  {ObEnumType, ObSetInnerType, ObMediumTextType},
+  {ObGeometryType, ObMaxType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObLongTextType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObLongTextType},
+  {ObVarcharType, ObHexStringType, ObLongTextType},
+  {ObTinyTextType, ObMediumTextType, ObLongTextType},
+  {ObEnumType, ObSetInnerType, ObLongTextType},
+  {ObGeometryType, ObMaxType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObBitType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObTinyIntType, ObNumberType},
+  {ObDateTimeType, ObTimeType, ObNumberType},
+  {ObBitType, ObBitType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObNumberType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObEnumType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObNumberType},
+  {ObNumberType, ObUNumberType, ObDoubleType},
+  {ObUnknownType, ObMaxType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObNumberType},
+  {ObGeometryType, ObMaxType},
+  {ObDecimalIntType, ObDoubleType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObEnumInnerType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObNumberType},
+  {ObUnknownType, ObMaxType},
+  {ObEnumType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObNumberType},
+  {ObGeometryType, ObMaxType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObJsonType = with_result_types(ObJsonType, {
+  {ObExtendType, ObUnknownType, ObMaxType},
+  {ObEnumType, ObSetInnerType, ObNumberType},
+  {ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObCollectionSQLType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObGeometryType = with_result_types(RelationalCmpObVarcharType, {
+  {ObNullType, ObHexStringType},
+  {ObTinyIntType, ObUInt64Type, ObDoubleType},
+  {ObDateTimeType, ObDateType, ObMaxType},
+  {ObTimeType, ObHexStringType},
+  {ObYearType, ObDoubleType},
+  {ObVarcharType, ObHexStringType, ObHexStringType},
+  {ObUnknownType, ObLongTextType, ObMaxType},
+  {ObBitType, ObDoubleType},
+  {ObEnumType, ObSetInnerType, ObMaxType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObMaxType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObDecimalIntType = with_result_types(RelationalCmpObTinyIntType, {
+  {ObNullType, ObUInt64Type, ObDecimalIntType},
+  {ObYearType, ObHexStringType, ObDecimalIntType},
+  {ObTinyTextType, ObBitType, ObDecimalIntType},
+  {ObEnumType, ObSetType, ObDoubleType},
+  {ObEnumInnerType, ObSetInnerType, ObDecimalIntType},
+  {ObGeometryType, ObDecimalIntType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObCollectionSQLType = with_result_types(ObCollectionSQLType, {
+  {ObExtendType, ObUnknownType, ObMaxType},
+  {ObUserDefinedSQLType, ObMaxType},
+});
+
+static constexpr ResultTypeRow RelationalCmpObMySQLDateType = with_result_types(RelationalCmpObMySQLDateTimeType, {
+  {ObNullType, ObUNumberType, ObMySQLDateType},
+  {ObDateType, ObMySQLDateType},
+  {ObDecimalIntType, ObMySQLDateType},
+  {ObMySQLDateType, ObMySQLDateType},
+});
+
+static constexpr ResultTypeRow RelationalResultObInt32Type = with_result_types(ObDoubleType, {
+  {ObTinyIntType, ObUInt32Type, ObIntType},
+  {ObUInt64Type, ObNumberType},
+  {ObNumberType, ObUNumberType, ObNumberType},
+  {ObDateTimeType, ObTimestampType, ObIntType},
+  {ObDateType, ObInt32Type},
+  {ObYearType, ObIntType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObVarcharType},
+  {ObBitType, ObIntType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObMaxType},
+  {ObMySQLDateType, ObInt32Type},
+  {ObMySQLDateTimeType, ObIntType},
+});
+
+static constexpr ResultTypeRow RelationalResultObDateTimeType = with_result_types(ObIntType, {
+  {ObNullType, ObDateTimeType},
+  {ObFloatType, ObUDoubleType, ObDoubleType},
+  {ObNumberType, ObUNumberType, ObNumberType},
+  {ObDateTimeType, ObTimeType, ObDateTimeType},
+  {ObVarcharType, ObHexStringType, ObVarcharType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObVarcharType},
+  {ObTinyTextType, ObLongTextType, ObLongTextType},
+  {ObEnumType, ObSetType, ObVarcharType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObVarcharType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObDecimalIntType, ObDecimalIntType},
+  {ObCollectionSQLType, ObMaxType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow RelationalResultObVarcharType = with_result_types(ObDoubleType, {
+  {ObNullType, ObVarcharType},
+  {ObDateTimeType, ObTimeType, ObVarcharType},
+  {ObVarcharType, ObHexStringType, ObVarcharType},
+  {ObExtendType, ObMaxType},
+  {ObUnknownType, ObVarcharType},
+  {ObTinyTextType, ObLongTextType, ObLongTextType},
+  {ObEnumType, ObSetType, ObVarcharType},
+  {ObEnumInnerType, ObSetInnerType, ObMaxType},
+  {ObJsonType, ObVarcharType},
+  {ObGeometryType, ObUserDefinedSQLType, ObMaxType},
+  {ObCollectionSQLType, ObMaxType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObVarcharType},
+});
+
+static constexpr ResultTypeRow RelationalResultObNullType = with_result_types(RelationalResultObDateTimeType, {
+  {ObNullType, ObNullType},
+  {ObTinyIntType, ObTinyIntType},
+  {ObSmallIntType, ObSmallIntType},
+  {ObInt32Type, ObInt32Type},
+  {ObUTinyIntType, ObTinyIntType},
+  {ObUSmallIntType, ObSmallIntType},
+  {ObUInt32Type, ObInt32Type},
+  {ObFloatType, ObFloatType},
+  {ObUFloatType, ObFloatType},
+  {ObTimestampType, ObTimestampType},
+  {ObDateType, ObDateType},
+  {ObTimeType, ObTimeType},
+  {ObYearType, ObYearType},
+  {ObCharType, ObCharType},
+  {ObTinyTextType, ObTinyTextType},
+  {ObTextType, ObTextType},
+  {ObMediumTextType, ObMediumTextType},
+  {ObBitType, ObBitType},
+  {ObJsonType, ObJsonType},
+  {ObMySQLDateType, ObMySQLDateType},
+});
+
+static constexpr ResultTypeRow RelationalResultObTinyIntType = with_result_types(RelationalResultObInt32Type, {
+  {ObTinyIntType, ObMediumIntType, ObInt32Type},
+  {ObUTinyIntType, ObUMediumIntType, ObInt32Type},
+});
+
+static constexpr ResultTypeRow RelationalResultObIntType = with_result_types(RelationalResultObInt32Type, {
+  {ObDateType, ObIntType},
+  {ObMySQLDateType, ObIntType},
+});
+
+static constexpr ResultTypeRow RelationalResultObUTinyIntType = with_result_types(RelationalResultObInt32Type, {
+  {ObTinyIntType, ObMediumIntType, ObInt32Type},
+  {ObUTinyIntType, ObUMediumIntType, ObUInt32Type},
+  {ObUInt32Type, ObUInt64Type, ObUInt64Type},
+});
+
+static constexpr ResultTypeRow RelationalResultObUInt32Type = with_result_types(RelationalResultObInt32Type, {
+  {ObUTinyIntType, ObUInt64Type, ObUInt64Type},
+});
+
+static constexpr ResultTypeRow RelationalResultObUInt64Type = with_result_types(RelationalResultObInt32Type, {
+  {ObTinyIntType, ObIntType, ObNumberType},
+  {ObUTinyIntType, ObUInt64Type, ObUInt64Type},
+  {ObDateType, ObIntType},
+  {ObMySQLDateType, ObIntType},
+});
+
+static constexpr ResultTypeRow RelationalResultObNumberType = with_result_types(RelationalResultObInt32Type, {
+  {ObNullType, ObUInt32Type, ObNumberType},
+  {ObDateTimeType, ObDateType, ObNumberType},
+  {ObYearType, ObNumberType},
+  {ObUnknownType, ObDoubleType},
+  {ObBitType, ObNumberType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObNumberType},
+});
+
+static constexpr ResultTypeRow RelationalResultObTimestampType = with_result_types(RelationalResultObDateTimeType, {
+  {ObNullType, ObTimestampType},
+});
+
+static constexpr ResultTypeRow RelationalResultObDateType = with_result_types(RelationalResultObDateTimeType, {
+  {ObNullType, ObDateType},
+  {ObTinyIntType, ObInt32Type, ObInt32Type},
+  {ObUTinyIntType, ObUInt32Type, ObInt32Type},
+  {ObDateType, ObDateType},
+  {ObYearType, ObInt32Type},
+  {ObBitType, ObInt32Type},
+  {ObMySQLDateType, ObMySQLDateType},
+});
+
+static constexpr ResultTypeRow RelationalResultObTimeType = with_result_types(RelationalResultObVarcharType, {
+  {ObNullType, ObTimeType},
+  {ObDateTimeType, ObDateType, ObDateTimeType},
+  {ObTimeType, ObTimeType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeRow RelationalResultObYearType = with_result_types(RelationalResultObInt32Type, {
+  {ObTinyIntType, ObInt32Type, ObInt32Type},
+  {ObUTinyIntType, ObUInt32Type, ObInt32Type},
+  {ObUInt64Type, ObIntType},
+  {ObYearType, ObInt32Type},
+  {ObUnknownType, ObDoubleType},
+  {ObBitType, ObInt32Type},
+});
+
+static constexpr ResultTypeRow RelationalResultObUnknownType = with_result_types(RelationalResultObDateTimeType, {
+  {ObNullType, ObYearType, ObVarcharType},
+  {ObTinyTextType, ObTinyTextType},
+  {ObTextType, ObTextType},
+  {ObMediumTextType, ObMediumTextType},
+  {ObBitType, ObVarcharType},
+  {ObDecimalIntType, ObVarcharType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObVarcharType},
+});
+
+static constexpr ResultTypeRow RelationalResultObTinyTextType = with_result_types(RelationalResultObVarcharType, {
+  {ObNullType, ObLongTextType},
+  {ObDateTimeType, ObTimeType, ObLongTextType},
+  {ObVarcharType, ObHexStringType, ObLongTextType},
+  {ObUnknownType, ObLongTextType},
+  {ObEnumType, ObSetType, ObLongTextType},
+  {ObJsonType, ObLongTextType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObLongTextType},
+});
+
+static constexpr ResultTypeRow RelationalResultObJsonType = with_result_types(RelationalResultObVarcharType, {
+  {ObJsonType, ObJsonType},
+});
+
+static constexpr ResultTypeRow RelationalResultObDecimalIntType = with_result_types(RelationalResultObInt32Type, {
+  {ObNullType, ObUInt64Type, ObDecimalIntType},
+  {ObNumberType, ObDateType, ObDecimalIntType},
+  {ObYearType, ObDecimalIntType},
+  {ObUnknownType, ObDoubleType},
+  {ObBitType, ObDecimalIntType},
+  {ObMySQLDateType, ObMySQLDateTimeType, ObDecimalIntType},
+});
+
+static constexpr ResultTypeRow RelationalResultObMySQLDateType = with_result_types(RelationalResultObDateTimeType, {
+  {ObNullType, ObMySQLDateType},
+  {ObTinyIntType, ObInt32Type, ObInt32Type},
+  {ObUTinyIntType, ObUInt32Type, ObInt32Type},
+  {ObDateTimeType, ObTimestampType, ObMySQLDateTimeType},
+  {ObDateType, ObMySQLDateType},
+  {ObTimeType, ObMySQLDateTimeType},
+  {ObYearType, ObInt32Type},
+  {ObBitType, ObInt32Type},
+  {ObMySQLDateType, ObMySQLDateType},
+});
+
+static constexpr ResultTypeRow RelationalResultObMySQLDateTimeType = with_result_types(RelationalResultObDateTimeType, {
+  {ObNullType, ObMySQLDateTimeType},
+  {ObDateTimeType, ObTimeType, ObMySQLDateTimeType},
+});
+
+static constexpr ResultTypeMatrix ARITH_RESULT_TYPE = make_result_type_matrix({
+  &ArithObNullType, // ObNullType
+  &ArithObTinyIntType, // ObTinyIntType
+  &ArithObTinyIntType, // ObSmallIntType
+  &ArithObTinyIntType, // ObMediumIntType
+  &ArithObTinyIntType, // ObInt32Type
+  &ArithObTinyIntType, // ObIntType
+  &ArithObUTinyIntType, // ObUTinyIntType
+  &ArithObUTinyIntType, // ObUSmallIntType
+  &ArithObUTinyIntType, // ObUMediumIntType
+  &ArithObUTinyIntType, // ObUInt32Type
+  &ArithObUTinyIntType, // ObUInt64Type
+  &ArithObFloatType, // ObFloatType
+  &ArithObFloatType, // ObDoubleType
+  &ArithObFloatType, // ObUFloatType
+  &ArithObFloatType, // ObUDoubleType
+  &ArithObNumberType, // ObNumberType
+  &ArithObUNumberType, // ObUNumberType
+  &ArithObNumberType, // ObDateTimeType
+  &ArithObNumberType, // ObTimestampType
+  &ArithObDateType, // ObDateType
+  &ArithObNumberType, // ObTimeType
+  &ArithObYearType, // ObYearType
+  &ArithObNullType, // ObVarcharType
+  &ArithObFloatType, // ObCharType
+  &ArithObFloatType, // ObHexStringType
+  &ArithObExtendType, // ObExtendType
+  &ArithObFloatType, // ObUnknownType
+  &ArithObFloatType, // ObTinyTextType
+  &ArithObFloatType, // ObTextType
+  &ArithObFloatType, // ObMediumTextType
+  &ArithObFloatType, // ObLongTextType
+  &ArithObYearType, // ObBitType
+  &ArithObFloatType, // ObEnumType
+  &ArithObFloatType, // ObSetType
+  &ArithObExtendType, // ObEnumInnerType
+  &ArithObExtendType, // ObSetInnerType
+  &ArithObFloatType, // ObJsonType
+  &ArithObExtendType, // ObGeometryType
+  &ArithObExtendType, // ObUserDefinedSQLType
+  &ArithObDecimalIntType, // ObDecimalIntType
+  &ArithObCollectionSQLType, // ObCollectionSQLType
+  &ArithObDateType, // ObMySQLDateType
+  &ArithObNumberType, // ObMySQLDateTimeType
+});
+
+static constexpr ResultTypeMatrix DIV_RESULT_TYPE = make_result_type_matrix({
+  &ArithObFloatType, // ObNullType
+  &DivObTinyIntType, // ObTinyIntType
+  &DivObTinyIntType, // ObSmallIntType
+  &DivObTinyIntType, // ObMediumIntType
+  &DivObTinyIntType, // ObInt32Type
+  &DivObTinyIntType, // ObIntType
+  &DivObUTinyIntType, // ObUTinyIntType
+  &DivObUTinyIntType, // ObUSmallIntType
+  &DivObUTinyIntType, // ObUMediumIntType
+  &DivObUTinyIntType, // ObUInt32Type
+  &DivObUTinyIntType, // ObUInt64Type
+  &ArithObFloatType, // ObFloatType
+  &ArithObFloatType, // ObDoubleType
+  &ArithObFloatType, // ObUFloatType
+  &ArithObFloatType, // ObUDoubleType
+  &DivObNumberType, // ObNumberType
+  &DivObUNumberType, // ObUNumberType
+  &DivObNumberType, // ObDateTimeType
+  &DivObNumberType, // ObTimestampType
+  &DivObNumberType, // ObDateType
+  &DivObNumberType, // ObTimeType
+  &DivObUNumberType, // ObYearType
+  &ArithObFloatType, // ObVarcharType
+  &ArithObFloatType, // ObCharType
+  &DivObHexStringType, // ObHexStringType
+  &ArithObExtendType, // ObExtendType
+  &DivObUnknownType, // ObUnknownType
+  &ArithObFloatType, // ObTinyTextType
+  &ArithObFloatType, // ObTextType
+  &ArithObFloatType, // ObMediumTextType
+  &ArithObFloatType, // ObLongTextType
+  &DivObUNumberType, // ObBitType
+  &ArithObFloatType, // ObEnumType
+  &ArithObFloatType, // ObSetType
+  &ArithObExtendType, // ObEnumInnerType
+  &ArithObExtendType, // ObSetInnerType
+  &ArithObFloatType, // ObJsonType
+  &ArithObExtendType, // ObGeometryType
+  &ArithObExtendType, // ObUserDefinedSQLType
+  &DivObDecimalIntType, // ObDecimalIntType
+  &DivObCollectionSQLType, // ObCollectionSQLType
+  &DivObNumberType, // ObMySQLDateType
+  &DivObNumberType, // ObMySQLDateTimeType
+});
+
+static constexpr ResultTypeMatrix INT_DIV_RESULT_TYPE = make_result_type_matrix({
+  &IntDivObNullType, // ObNullType
+  &IntDivObNullType, // ObTinyIntType
+  &IntDivObNullType, // ObSmallIntType
+  &IntDivObNullType, // ObMediumIntType
+  &IntDivObNullType, // ObInt32Type
+  &IntDivObNullType, // ObIntType
+  &IntDivObUTinyIntType, // ObUTinyIntType
+  &IntDivObUTinyIntType, // ObUSmallIntType
+  &IntDivObUTinyIntType, // ObUMediumIntType
+  &IntDivObUTinyIntType, // ObUInt32Type
+  &IntDivObUTinyIntType, // ObUInt64Type
+  &IntDivObNullType, // ObFloatType
+  &IntDivObNullType, // ObDoubleType
+  &IntDivObUTinyIntType, // ObUFloatType
+  &IntDivObUTinyIntType, // ObUDoubleType
+  &IntDivObNullType, // ObNumberType
+  &IntDivObUTinyIntType, // ObUNumberType
+  &IntDivObNullType, // ObDateTimeType
+  &IntDivObNullType, // ObTimestampType
+  &IntDivObNullType, // ObDateType
+  &IntDivObNullType, // ObTimeType
+  &IntDivObUTinyIntType, // ObYearType
+  &IntDivObNullType, // ObVarcharType
+  &IntDivObNullType, // ObCharType
+  &IntDivObUTinyIntType, // ObHexStringType
+  &ArithObExtendType, // ObExtendType
+  &IntDivObNullType, // ObUnknownType
+  &IntDivObNullType, // ObTinyTextType
+  &IntDivObNullType, // ObTextType
+  &IntDivObNullType, // ObMediumTextType
+  &IntDivObNullType, // ObLongTextType
+  &IntDivObUTinyIntType, // ObBitType
+  &IntDivObUTinyIntType, // ObEnumType
+  &IntDivObUTinyIntType, // ObSetType
+  &ArithObExtendType, // ObEnumInnerType
+  &ArithObExtendType, // ObSetInnerType
+  &IntDivObNullType, // ObJsonType
+  &ArithObExtendType, // ObGeometryType
+  &ArithObExtendType, // ObUserDefinedSQLType
+  &IntDivObNullType, // ObDecimalIntType
+  &ArithObExtendType, // ObCollectionSQLType
+  &IntDivObNullType, // ObMySQLDateType
+  &IntDivObNullType, // ObMySQLDateTimeType
+});
+
+static constexpr ResultTypeMatrix MERGE_RESULT_TYPE = make_result_type_matrix({
+  &MergeObNullType, // ObNullType
+  &MergeObTinyIntType, // ObTinyIntType
+  &MergeObSmallIntType, // ObSmallIntType
+  &MergeObMediumIntType, // ObMediumIntType
+  &MergeObInt32Type, // ObInt32Type
+  &MergeObIntType, // ObIntType
+  &MergeObUTinyIntType, // ObUTinyIntType
+  &MergeObUSmallIntType, // ObUSmallIntType
+  &MergeObUMediumIntType, // ObUMediumIntType
+  &MergeObUInt32Type, // ObUInt32Type
+  &MergeObUInt64Type, // ObUInt64Type
+  &MergeObFloatType, // ObFloatType
+  &MergeObDoubleType, // ObDoubleType
+  &MergeObUFloatType, // ObUFloatType
+  &MergeObUDoubleType, // ObUDoubleType
+  &MergeObNumberType, // ObNumberType
+  &MergeObUNumberType, // ObUNumberType
+  &MergeObDateTimeType, // ObDateTimeType
+  &MergeObTimestampType, // ObTimestampType
+  &MergeObDateType, // ObDateType
+  &MergeObTimeType, // ObTimeType
+  &MergeObYearType, // ObYearType
+  &MergeObVarcharType, // ObVarcharType
+  &MergeObCharType, // ObCharType
+  &MergeObHexStringType, // ObHexStringType
+  &MergeObExtendType, // ObExtendType
+  &MergeObUnknownType, // ObUnknownType
+  &MergeObTinyTextType, // ObTinyTextType
+  &MergeObTextType, // ObTextType
+  &MergeObMediumTextType, // ObMediumTextType
+  &MergeObLongTextType, // ObLongTextType
+  &MergeObBitType, // ObBitType
+  &MergeObEnumType, // ObEnumType
+  &MergeObEnumType, // ObSetType
+  &MergeObEnumInnerType, // ObEnumInnerType
+  &MergeObEnumInnerType, // ObSetInnerType
+  &MergeObJsonType, // ObJsonType
+  &MergeObGeometryType, // ObGeometryType
+  &MergeObUserDefinedSQLType, // ObUserDefinedSQLType
+  &MergeObDecimalIntType, // ObDecimalIntType
+  &MergeObCollectionSQLType, // ObCollectionSQLType
+  &MergeObMySQLDateType, // ObMySQLDateType
+  &MergeObMySQLDateTimeType, // ObMySQLDateTimeType
+});
+
+static constexpr ResultTypeMatrix MOD_RESULT_TYPE = make_result_type_matrix({
+  &ArithObFloatType, // ObNullType
+  &ModObTinyIntType, // ObTinyIntType
+  &ModObTinyIntType, // ObSmallIntType
+  &ModObTinyIntType, // ObMediumIntType
+  &ModObTinyIntType, // ObInt32Type
+  &ModObTinyIntType, // ObIntType
+  &ModObUTinyIntType, // ObUTinyIntType
+  &ModObUTinyIntType, // ObUSmallIntType
+  &ModObUTinyIntType, // ObUMediumIntType
+  &ModObUTinyIntType, // ObUInt32Type
+  &ModObUTinyIntType, // ObUInt64Type
+  &ModObFloatType, // ObFloatType
+  &ModObFloatType, // ObDoubleType
+  &ModObUFloatType, // ObUFloatType
+  &ModObUFloatType, // ObUDoubleType
+  &ModObNumberType, // ObNumberType
+  &ModObUNumberType, // ObUNumberType
+  &ArithObNumberType, // ObDateTimeType
+  &ModObNumberType, // ObTimestampType
+  &ModObDateType, // ObDateType
+  &ArithObNumberType, // ObTimeType
+  &ModObYearType, // ObYearType
+  &ModObFloatType, // ObVarcharType
+  &ModObFloatType, // ObCharType
+  &ModObHexStringType, // ObHexStringType
+  &ArithObExtendType, // ObExtendType
+  &ArithObFloatType, // ObUnknownType
+  &ModObFloatType, // ObTinyTextType
+  &ModObFloatType, // ObTextType
+  &ModObFloatType, // ObMediumTextType
+  &ModObFloatType, // ObLongTextType
+  &ModObYearType, // ObBitType
+  &ModObFloatType, // ObEnumType
+  &ModObFloatType, // ObSetType
+  &ArithObExtendType, // ObEnumInnerType
+  &ArithObExtendType, // ObSetInnerType
+  &ModObFloatType, // ObJsonType
+  &ArithObExtendType, // ObGeometryType
+  &ArithObExtendType, // ObUserDefinedSQLType
+  &ModObDecimalIntType, // ObDecimalIntType
+  &ArithObExtendType, // ObCollectionSQLType
+  &ModObDateType, // ObMySQLDateType
+  &ArithObNumberType, // ObMySQLDateTimeType
+});
+
+static constexpr ResultTypeMatrix RELATIONAL_CMP_TYPE = make_result_type_matrix({
+  &RelationalCmpObNullType, // ObNullType
+  &RelationalCmpObTinyIntType, // ObTinyIntType
+  &RelationalCmpObSmallIntType, // ObSmallIntType
+  &RelationalCmpObMediumIntType, // ObMediumIntType
+  &RelationalCmpObInt32Type, // ObInt32Type
+  &RelationalCmpObIntType, // ObIntType
+  &RelationalCmpObUTinyIntType, // ObUTinyIntType
+  &RelationalCmpObUSmallIntType, // ObUSmallIntType
+  &RelationalCmpObUMediumIntType, // ObUMediumIntType
+  &RelationalCmpObUInt32Type, // ObUInt32Type
+  &RelationalCmpObUInt64Type, // ObUInt64Type
+  &RelationalCmpObFloatType, // ObFloatType
+  &RelationalCmpObDoubleType, // ObDoubleType
+  &RelationalCmpObUFloatType, // ObUFloatType
+  &RelationalCmpObUDoubleType, // ObUDoubleType
+  &RelationalCmpObNumberType, // ObNumberType
+  &RelationalCmpObUNumberType, // ObUNumberType
+  &RelationalCmpObDateTimeType, // ObDateTimeType
+  &RelationalCmpObTimestampType, // ObTimestampType
+  &RelationalCmpObDateType, // ObDateType
+  &RelationalCmpObTimeType, // ObTimeType
+  &RelationalCmpObYearType, // ObYearType
+  &RelationalCmpObVarcharType, // ObVarcharType
+  &RelationalCmpObCharType, // ObCharType
+  &RelationalCmpObHexStringType, // ObHexStringType
+  &ArithObExtendType, // ObExtendType
+  &RelationalCmpObUnknownType, // ObUnknownType
+  &RelationalCmpObTinyTextType, // ObTinyTextType
+  &RelationalCmpObTextType, // ObTextType
+  &RelationalCmpObMediumTextType, // ObMediumTextType
+  &RelationalCmpObLongTextType, // ObLongTextType
+  &RelationalCmpObBitType, // ObBitType
+  &RelationalCmpObEnumType, // ObEnumType
+  &RelationalCmpObEnumType, // ObSetType
+  &RelationalCmpObEnumInnerType, // ObEnumInnerType
+  &RelationalCmpObEnumInnerType, // ObSetInnerType
+  &RelationalCmpObJsonType, // ObJsonType
+  &RelationalCmpObGeometryType, // ObGeometryType
+  &ArithObExtendType, // ObUserDefinedSQLType
+  &RelationalCmpObDecimalIntType, // ObDecimalIntType
+  &RelationalCmpObCollectionSQLType, // ObCollectionSQLType
+  &RelationalCmpObMySQLDateType, // ObMySQLDateType
+  &RelationalCmpObMySQLDateTimeType, // ObMySQLDateTimeType
+});
+
+static constexpr ResultTypeMatrix RELATIONAL_RESULT_TYPE = make_result_type_matrix({
+  &RelationalResultObNullType, // ObNullType
+  &RelationalResultObTinyIntType, // ObTinyIntType
+  &RelationalResultObTinyIntType, // ObSmallIntType
+  &RelationalResultObTinyIntType, // ObMediumIntType
+  &RelationalResultObInt32Type, // ObInt32Type
+  &RelationalResultObIntType, // ObIntType
+  &RelationalResultObUTinyIntType, // ObUTinyIntType
+  &RelationalResultObUTinyIntType, // ObUSmallIntType
+  &RelationalResultObUTinyIntType, // ObUMediumIntType
+  &RelationalResultObUInt32Type, // ObUInt32Type
+  &RelationalResultObUInt64Type, // ObUInt64Type
+  &ArithObFloatType, // ObFloatType
+  &ArithObFloatType, // ObDoubleType
+  &ArithObFloatType, // ObUFloatType
+  &ArithObFloatType, // ObUDoubleType
+  &RelationalResultObNumberType, // ObNumberType
+  &RelationalResultObNumberType, // ObUNumberType
+  &RelationalResultObDateTimeType, // ObDateTimeType
+  &RelationalResultObTimestampType, // ObTimestampType
+  &RelationalResultObDateType, // ObDateType
+  &RelationalResultObTimeType, // ObTimeType
+  &RelationalResultObYearType, // ObYearType
+  &RelationalResultObVarcharType, // ObVarcharType
+  &RelationalResultObVarcharType, // ObCharType
+  &RelationalResultObVarcharType, // ObHexStringType
+  &ArithObExtendType, // ObExtendType
+  &RelationalResultObUnknownType, // ObUnknownType
+  &RelationalResultObTinyTextType, // ObTinyTextType
+  &RelationalResultObTinyTextType, // ObTextType
+  &RelationalResultObTinyTextType, // ObMediumTextType
+  &RelationalResultObTinyTextType, // ObLongTextType
+  &RelationalResultObYearType, // ObBitType
+  &RelationalResultObVarcharType, // ObEnumType
+  &RelationalResultObVarcharType, // ObSetType
+  &ArithObExtendType, // ObEnumInnerType
+  &ArithObExtendType, // ObSetInnerType
+  &RelationalResultObJsonType, // ObJsonType
+  &ArithObExtendType, // ObGeometryType
+  &ArithObExtendType, // ObUserDefinedSQLType
+  &RelationalResultObDecimalIntType, // ObDecimalIntType
+  &ArithObExtendType, // ObCollectionSQLType
+  &RelationalResultObMySQLDateType, // ObMySQLDateType
+  &RelationalResultObMySQLDateTimeType, // ObMySQLDateTimeType
+});
+
+
+} // namespace

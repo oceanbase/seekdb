@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::{BlockError, BlockFile, BlockIndex};
+use crate::{BlockError, BlockFile, BlockId};
 use std::path::Path;
 
 fn config() -> BlockConfig {
@@ -42,7 +42,7 @@ fn assert_claimed(path: &Path) {
     }
 }
 
-fn write(owner: &BlockFile, block: BlockIndex) -> RequestSpec {
+fn write(owner: &BlockFile, block: BlockId) -> RequestSpec {
     RequestSpec::new(
         DEVICE,
         Target::Block(owner.region(block, 0..4096).unwrap()),
@@ -135,7 +135,7 @@ fn lease_witness_observes_a_region_clone_after_lifetime_release() {
     assert!(unavailable);
     assert!(witness.finished());
     assert!(!witness.timed_out());
-    assert_eq!(owner.allocate().unwrap(), block);
+    assert_eq!(owner.allocate().unwrap().index(), block.index());
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn retired_block_can_be_reused_while_completion_keeps_file_claim() {
     assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
     engine.retired(id, retired);
     engine.flush_test();
-    assert_eq!(owner.allocate().unwrap(), block);
+    assert_eq!(owner.allocate().unwrap().index(), block.index());
     drop(owner);
     assert_claimed(&path);
     let completion = results.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -365,11 +365,12 @@ fn subregion_and_retained_clone_span_cancelled_physical_retirement() {
             assert_eq!(&bytes, b"late");
             drop(retained);
         }
-        assert_eq!(owner.allocate().unwrap(), block);
+        let replacement = owner.allocate().unwrap();
+        assert_eq!(replacement.index(), block.index());
         assert!(matches!(owner.allocate(), Err(BlockError::Exhausted)));
         let mut bytes = [0; 4];
         owner
-            .region(block, 12..16)
+            .region(replacement, 12..16)
             .unwrap()
             .read_at(&mut bytes, 0)
             .result
@@ -410,12 +411,7 @@ fn named_timeout_retains_unlinked_charge_until_physical_retirement() {
         },
         4096,
     );
-    let (request_id, results) = enqueue(
-        &mut engine,
-        request,
-        Direction::Write,
-        &[0x57; 4096],
-    );
+    let (request_id, results) = enqueue(&mut engine, request, Direction::Write, &[0x57; 4096]);
     dispatch(&mut engine);
     drop(binding);
     owner.remove(parent, name()).unwrap();

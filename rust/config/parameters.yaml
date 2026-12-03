@@ -45,14 +45,6 @@
   edit_level: DYNAMIC_EFFECTIVE
   description: "the percentage of disk space used by the data files. Range: [0,99] in integer"
 
-- name: _datafile_usage_upper_bound_percentage
-  type: INT
-  default: "90"
-  range: "[5,99]"
-  section: SSTABLE
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "the percentage of disk space usage upper bound to trigger datafile extend. Range: [5,99] in integer"
-
 - name: enable_rpc_service
   type: BOOL
   default: "False"
@@ -1052,14 +1044,6 @@
   edit_level: DYNAMIC_EFFECTIVE
   description: "default tablet size, has to be a multiple of 2M"
   checker: "common::ObConfigTabletSizeChecker"
-
-- name: builtin_db_data_verify_cycle
-  type: INT
-  default: "20"
-  range: "[0, 360]"
-  section: OBSERVER
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "check cycle of db data. Range: [0, 360] in integer. Unit: day. 0: check nothing. 1-360: check all data every specified days. The default value is 20. The real check cycle maybe longer than the specified value for insuring performance."
 
 - name: micro_block_merge_verify_level
   type: INT

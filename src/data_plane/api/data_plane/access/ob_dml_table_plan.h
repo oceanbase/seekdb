@@ -167,11 +167,15 @@ private:
 class ObDmlTablePlan
 {
 public:
-  explicit ObDmlTablePlan(common::ObIAllocator &allocator);
+  // UPDATE reconstructs its column-to-projection map from the decoded column descriptors.
+  // A schema source must be fully built and live for the same plan as this object.
+  explicit ObDmlTablePlan(common::ObIAllocator &allocator, bool needs_update_col_map = false,
+                          const ObDmlTablePlan *schema_source = nullptr);
   ~ObDmlTablePlan();
 
   void reset();
   bool is_valid() const;
+  int build_shared_projection(const common::ObIArray<uint64_t> &column_ids);
   int build(const share::schema::ObTableSchema *table_schema,
             const int64_t tenant_schema_version,
             const common::ObIArray<uint64_t> &column_ids);

@@ -18,6 +18,7 @@
 #define OB_DAS_IR_DEFINE_H_
 
 #include "data_plane/blocksstable/ob_index_block_util.h"
+#include "data_plane/fts/ob_fts_parser_config.h"
 #include "query/das/ob_das_id_protocol.h"
 #include "ob_das_attach_define.h"
 
@@ -71,10 +72,9 @@ public:
       search_text_(nullptr),
       inv_scan_domain_id_col_(nullptr),
       inv_scan_doc_length_col_(nullptr),
+      inv_scan_token_frequency_col_(nullptr),
       match_filter_(nullptr),
-      relevance_expr_(nullptr),
       relevance_proj_col_(nullptr),
-      avg_doc_token_cnt_expr_(nullptr),
       estimated_total_doc_cnt_(0),
       topk_limit_expr_(nullptr),
       topk_offset_expr_(nullptr),
@@ -84,6 +84,7 @@ public:
       mode_flag_(NATURAL_LANGUAGE_MODE),
       flags_(0),
       field_boost_expr_(nullptr) {}
+  ~ObDASIRScanCtDef() override;
   int build_inv_idx_token_range(
       common::ObArenaAllocator &ctx_alloc,
       const common::ObString &query_token,
@@ -93,11 +94,11 @@ public:
       const common::ObString &query_token,
       const ObDocIdExt &doc_id,
       common::ObNewRange &scan_range) const;
-  bool need_calc_relevance() const { return nullptr != relevance_expr_; }
+  bool need_calc_relevance() const { return has_inv_agg_; }
   bool need_proj_relevance_score() const { return nullptr != relevance_proj_col_; }
-  bool need_inv_idx_agg() const { return has_inv_agg_ && need_calc_relevance(); }
+  bool need_inv_idx_agg() const { return has_inv_agg_; }
   bool need_block_max_scan() const { return has_block_max_scan_; }
-  bool need_avg_doc_len_est() const { return has_avg_doc_len_est_ && nullptr != avg_doc_token_cnt_expr_; }
+  bool need_avg_doc_len_est() const { return has_avg_doc_len_est_; }
   bool has_pushdown_topk() const { return nullptr != topk_limit_expr_; }
   bool is_block_scan_valid() const
   {
@@ -164,10 +165,9 @@ public:
                        KPC_(search_text),
                        KPC_(inv_scan_domain_id_col),
                        KPC_(inv_scan_doc_length_col),
+                       KPC_(inv_scan_token_frequency_col),
                        KPC_(match_filter),
-                       KPC_(relevance_expr),
                        KPC_(relevance_proj_col),
-                       KPC_(avg_doc_token_cnt_expr),
                        K_(estimated_total_doc_cnt),
                        KPC_(topk_limit_expr),
                        KPC_(topk_offset_expr),
@@ -179,10 +179,9 @@ public:
   ObExpr *search_text_;
   ObExpr *inv_scan_domain_id_col_;
   ObExpr *inv_scan_doc_length_col_;
+  ObExpr *inv_scan_token_frequency_col_;
   ObExpr *match_filter_;
-  ObExpr *relevance_expr_;
   ObExpr *relevance_proj_col_;
-  ObExpr *avg_doc_token_cnt_expr_;
   int64_t estimated_total_doc_cnt_;
   ObExpr *topk_limit_expr_;
   ObExpr *topk_offset_expr_;
@@ -204,6 +203,7 @@ public:
     };
   };
   ObExpr *field_boost_expr_;
+  storage::FtsParserConfig parser_config_;
 };
 
 struct ObDASIRScanRtDef : ObDASAttachRtDef

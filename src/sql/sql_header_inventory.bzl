@@ -194,7 +194,6 @@ SQL_INTERFACE_CLOSURE_HEADERS = [
     "engine/basic/chunk_store/ob_compact_store.h",
     "engine/basic/ob_batch_result_holder.h",
     "engine/basic/ob_chunk_datum_store.h",
-    "engine/basic/ob_chunk_row_store.h",
     "engine/basic/ob_chunk_store_util.h",
     "engine/basic/ob_pushdown_filter.h",
     "engine/basic/ob_ra_row_store.h",
@@ -295,7 +294,6 @@ SQL_INTERFACE_CLOSURE_HEADERS = [
     "hybrid_search/ob_query_request.h",
     "hybrid_search/ob_request_base.h",
     "monitor/ob_exec_stat_collector.h",
-    "monitor/ob_phy_operator_stats.h",
     "monitor/ob_sql_plan.h",
     "ob_end_trans_callback.h",
     "ob_end_trans_cb_packet_param.h",
@@ -419,5 +417,4 @@ SQL_INTERFACE_CLOSURE_HEADERS = [
 
 SQL_COMPOSITION_HEADERS = [
     "das/iter/ob_das_scan_iter.h",
-    "das/iter/ob_das_text_retrieval_eval_node.h",
 ]

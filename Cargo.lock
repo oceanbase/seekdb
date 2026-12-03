@@ -588,6 +588,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "fulltext"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "libm",
+ "sql-parser",
+]
+
+[[package]]
+name = "fulltext-analysis"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "serde_json",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1061,6 +1078,14 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "micro-block"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "smallvec",
+]
 
 [[package]]
 name = "miette"
@@ -1652,12 +1677,15 @@ dependencies = [
  "config",
  "crypto",
  "file-io",
+ "fulltext",
+ "fulltext-analysis",
  "http-client",
  "in-process",
  "json",
  "local",
  "logger",
  "math",
+ "micro-block",
  "mvt",
  "number-parser",
  "path-utils",
@@ -1667,6 +1695,7 @@ dependencies = [
  "sql-parser",
  "standby-rpc",
  "storage-io",
+ "tmp-file",
  "uuid-generator",
  "vector-kernels",
  "wal",
@@ -2076,6 +2105,15 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "tmp-file"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "file-io",
+ "tokio",
 ]
 
 [[package]]

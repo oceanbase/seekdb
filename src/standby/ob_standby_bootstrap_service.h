@@ -30,6 +30,7 @@ class ObInOutBandwidthThrottle;
 namespace standby
 {
 
+class IStandbyHost;
 struct StandbyConfig;
 
 struct ObStandbyBootstrapParam final
@@ -48,6 +49,7 @@ class ObStandbyBootstrapService final
 public:
   static int bootstrap(
       const ObStandbyBootstrapParam &param,
+      const IStandbyHost &host,
       share::SCN &source_end_scn);
   static int check_bootstrap_source(
       const ObStandbyBootstrapParam &param,

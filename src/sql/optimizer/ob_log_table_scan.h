@@ -59,8 +59,6 @@ struct ObTextRetrievalInfo
     related_doc_cnt_(NULL),
     total_doc_cnt_(NULL),
     doc_token_cnt_(NULL),
-    avg_doc_token_cnt_(NULL),
-    relevance_expr_(NULL),
     column_boost_idx_(-1)
   { }
   ~ObTextRetrievalInfo() {}
@@ -91,8 +89,6 @@ struct ObTextRetrievalInfo
   ObAggFunRawExpr *related_doc_cnt_;  // count(token_cnt_column)
   ObAggFunRawExpr *total_doc_cnt_;  // count(doc_id_column) or count(data_table_rows)
   ObAggFunRawExpr *doc_token_cnt_;  // sum(token_cnt_column) or the number of doc_length_column_
-  ObRawExpr *avg_doc_token_cnt_; // avg(token_cnt_column) group by doc_id, average doc length
-  ObRawExpr *relevance_expr_; // BM25
   int column_boost_idx_;
 };
 
@@ -1034,6 +1030,7 @@ private: // member functions
   int print_limit_offset_annotation(char *buf, int64_t buf_len, int64_t &pos, ExplainType type);
   int print_ranges(char *buf, int64_t buf_len, int64_t &pos, const ObIArray<ObNewRange> &ranges);
   virtual int explain_index_selection_info(char *buf, int64_t &buf_len, int64_t &pos);
+  int explain_storage_estimates(char *buf, int64_t buf_len, int64_t &pos) const;
   int generate_necessary_rowkey_and_partkey_exprs();
   int generate_necessary_domain_exprs();
   int add_mapping_columns_for_vt(ObIArray<ObRawExpr*> &access_exprs);

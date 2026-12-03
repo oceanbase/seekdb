@@ -169,7 +169,7 @@ cc_library(
     deps = [
         ":sql_runtime_interface",
         "//src/sql/optimizer:optimizer_internal_headers",
-        "//rust:sql_parser_headers",
+        "//rust:fulltext_headers",
     ],
     tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
@@ -351,6 +351,7 @@ grouped_unity_cc_library(
         "//src/share:lob_runtime",
         "//src/share:memory_support",
         "//src/share:object_cast",
+        "//src/share:object_cast_routes",
         "//src/share:object_cast_runtime_interface",
         "//src/share:pl_integer_type",
         "//src/share:rpc_dispatch",

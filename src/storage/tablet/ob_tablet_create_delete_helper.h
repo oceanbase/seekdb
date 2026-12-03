@@ -128,6 +128,7 @@ public:
       ObTabletHandle &handle);
   // Attention !!! only used when first creating tablet
   static int create_empty_sstable(
+      storage_io::BlockOwner &block_file,
       common::ObArenaAllocator &allocator,
       const ObStorageSchema &storage_schema,
       const common::ObTabletID &tablet_id,
@@ -136,11 +137,13 @@ public:
 
   template <typename T = blocksstable::ObSSTable>
   static int create_sstable(
+      storage_io::BlockOwner &block_file,
       const ObTabletCreateSSTableParam &param,
       common::ObArenaAllocator &allocator,
       ObTableHandleV2 &table_handle);
   template<typename T = blocksstable::ObSSTable>
   static int create_sstable(
+      storage_io::BlockOwner &block_file,
       const ObTabletCreateSSTableParam &param,
       common::ObArenaAllocator &allocator,
       T &sstable);
@@ -157,6 +160,7 @@ private:
 
 template <typename T>
 int ObTabletCreateDeleteHelper::create_sstable(
+    storage_io::BlockOwner &block_file,
     const ObTabletCreateSSTableParam &param,
     common::ObArenaAllocator &allocator,
     ObTableHandleV2 &table_handle)
@@ -168,7 +172,7 @@ int ObTabletCreateDeleteHelper::create_sstable(
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
     STORAGE_LOG(WARN, "fail to allocate sstable memory", K(ret));
   } else if (FALSE_IT(sstable = new (buf) T())) {
-  } else if (OB_FAIL(create_sstable(param, allocator, *sstable))) {
+  } else if (OB_FAIL(create_sstable(block_file, param, allocator, *sstable))) {
   } else if (OB_FAIL(table_handle.set_sstable(sstable, &allocator))) {
   }
   return ret;
@@ -176,6 +180,7 @@ int ObTabletCreateDeleteHelper::create_sstable(
 
 template <typename T>
 int ObTabletCreateDeleteHelper::create_sstable(
+    storage_io::BlockOwner &block_file,
     const ObTabletCreateSSTableParam &param,
     common::ObArenaAllocator &allocator,
     T &sstable)
@@ -184,7 +189,9 @@ int ObTabletCreateDeleteHelper::create_sstable(
   if (OB_UNLIKELY(!param.is_valid())) {
     ret = common::OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "invalid args", K(ret), K(param));
-  } else if (OB_FAIL(sstable.init(param, &allocator))) {
+  } else {
+    sstable.bind_block_file(block_file);
+    ret = sstable.init(param, &allocator);
   }
   return ret;
 }

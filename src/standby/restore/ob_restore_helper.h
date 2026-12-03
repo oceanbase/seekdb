@@ -30,6 +30,7 @@ namespace oceanbase
 {
 namespace standby
 {
+class IStandbyHost;
 struct StandbyConfig;
 }
 namespace storage
@@ -52,7 +53,7 @@ public:
       common::ObInOutBandwidthThrottle *bandwidth_throttle,
       const standby::StandbyConfig &config);
   const standby::StandbyConfig &get_config() const { return *config_; }
-  int check_restore_precondition();
+  int check_restore_precondition(const standby::IStandbyHost &host);
   int init_for_ls_view();
   int fetch_next_tablet_info(obcall::ObCopyTabletInfo &tablet_info);
   int fetch_ls_meta(storage::ObLSMeta &ls_meta, share::SCN &physical_checkpoint_scn);

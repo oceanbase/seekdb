@@ -21,7 +21,6 @@
 #include "sql/engine/px/datahub/ob_dh_dtl_proc.h"
 #include "sql/engine/px/datahub/ob_dh_msg_ctx.h"
 #include "sql/engine/px/datahub/ob_dh_msg_provider.h"
-#include "sql/engine/basic/ob_chunk_row_store.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
 
 namespace oceanbase
@@ -47,8 +46,8 @@ public:
   using PieceMsgListener = ObWinbufPieceMsgListener;
   using PieceMsgCtx = ObWinbufPieceMsgCtx;
 public:
-  ObWinbufPieceMsg() : is_end_(false), is_datum_(false), col_count_(0),
-      row_(), datum_row_(NULL), row_size_(0), payload_len_(0), deseria_allocator_() {}
+  ObWinbufPieceMsg() : is_end_(false), col_count_(0),
+      datum_row_(NULL), row_size_(0), payload_len_(0), deseria_allocator_() {}
   ~ObWinbufPieceMsg() = default;
   void reset() { deseria_allocator_.reset(); }
   INHERIT_TO_STRING_KV("meta", ObDatahubPieceMsg<dtl::ObDtlMsgType::DH_WINBUF_PIECE_MSG>,
@@ -61,9 +60,7 @@ public:
   // Because there is only one group, therefore each received piece msg has only one line which is the aggregated result
 
   bool is_end_;     // Mark this piece has no win buf data.
-  bool is_datum_;  // data is ObNewRow or datum array (static engine) format.
   int64_t col_count_;
-  ObNewRow row_;
   ObChunkDatumStore::StoredRow *datum_row_;
   uint32_t row_size_;  // for datum row use
   int64_t payload_len_; //for datum row use
@@ -81,23 +78,17 @@ public:
 public:
   ObWinbufWholeMsg();
   ~ObWinbufWholeMsg() = default;
-  int assign(const ObWinbufWholeMsg &other, common::ObIAllocator *allocator = NULL);
+  int assign(const ObWinbufWholeMsg &other);
   void reset()
   {
     ready_state_ = 0;
     is_empty_ = true;
-    is_datum_ = false;
-    row_store_.reset();
     datum_store_.reset();
-    assign_allocator_.reset();
   }
   VIRTUAL_TO_STRING_KV(K_(ready_state));
   int ready_state_; // placeholder, not actually used
   bool is_empty_; // There is no data at all, so there is no need to serialize the store
-  bool is_datum_; // data is ObNewRow or datum array (static engine) format.
-  sql::ObChunkRowStore row_store_;
   sql::ObChunkDatumStore datum_store_;
-  common::ObArenaAllocator assign_allocator_;
 };
 
 class ObWinbufPieceMsgCtx : public ObPieceMsgCtx
