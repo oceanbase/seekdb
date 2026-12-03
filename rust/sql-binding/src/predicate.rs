@@ -587,6 +587,8 @@ fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
     };
     same_comparison_type(left, right)
         || (left.scalar.is_numeric() && right.scalar.is_numeric())
+        || (left.scalar == right.scalar && left.collation == right.collation
+            && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character))
         || (left.scalar == right.scalar
             && matches!(left.scalar, ScalarType::Time | ScalarType::DateTime | ScalarType::MysqlDateTime | ScalarType::Timestamp))
         || (left.collation == crate::types::BINARY_COLLATION && right.collation == crate::types::BINARY_COLLATION && matches!(

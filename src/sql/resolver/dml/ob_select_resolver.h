@@ -88,6 +88,7 @@ public:
   void set_in_set_query(bool in_set_query) { in_set_query_ = in_set_query; }
   bool is_in_set_query() const { return in_set_query_; }
   void set_is_sub_stmt(bool in_subquery) { is_sub_stmt_ = in_subquery; }
+  void set_hybrid_search_subquery(bool generated) { is_hybrid_search_subquery_ = generated; }
   bool is_substmt() const { return is_sub_stmt_; }
   void set_in_exists_subquery(bool in_exists_subquery) { in_exists_subquery_ = in_exists_subquery; }
   bool is_in_exists_subquery() const { return in_exists_subquery_; }
@@ -290,6 +291,7 @@ protected:
   bool in_set_query_;
   // Used to indicate whether the current query is a subquery.
   bool is_sub_stmt_;
+  bool is_hybrid_search_subquery_;
   // query is subquery in exists
   bool in_exists_subquery_;
   ObStandardGroupChecker standard_group_checker_;

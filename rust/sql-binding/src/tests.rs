@@ -39,6 +39,46 @@ fn bound_table_retains_selected_leaf_ids_and_name_order() {
 }
 
 #[test]
+fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
+    struct Heap;
+    impl CatalogSnapshot for Heap {
+        type Error = Infallible;
+
+        fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, Self::Error>> {
+            names.iter().map(|&name| {
+                let RelationLookup::Table(mut table) = test_table(name) else {
+                    return Ok(RelationLookup::Missing);
+                };
+                let mut body = table.columns[0].clone();
+                body.id = 21;
+                body.name = b"body".to_vec();
+                body.ty.scalar = ScalarType::Varchar;
+                body.ty.collation = 45;
+                table.columns.push(body);
+                table.columns[1].name = b"__pk_increment".to_vec();
+                table.columns[1].visibility = ColumnVisibility::Hidden;
+                Ok(RelationLookup::Table(table))
+            }).collect()
+        }
+    }
+    impl ParameterFacts for Heap {
+        fn parameter(&self, index: usize) -> ParameterLookup { TestCatalog.parameter(index) }
+        fn projection_template(&self, _: &Node) -> Option<ProjectionTemplate> { None }
+    }
+    let sql = b"SELECT /*+ opt_param('hidden_column_visible', 'true') */`Id`, `body`, (`body` = _utf8mb4 X'7365636F6E64') as `_score` FROM `db`.`tab` WHERE `body` = _utf8mb4 X'7365636F6E64' ORDER BY `_score` DESC, `__pk_increment` LIMIT 10";
+    let parsed = parse_query(sql);
+    let bind = |hidden_rowid_visible| {
+        bind_query(
+            parsed.root(), sql,
+            QueryContext { hidden_rowid_visible, ..QueryContext::default() },
+            &Heap,
+        ).unwrap()
+    };
+    assert!(bind(false).is_none());
+    assert!(bind(true).is_some());
+}
+
+#[test]
 fn snapshot_binding_keeps_each_explicit_source_expression() {
     let sql = b"SELECT v.id FROM (SELECT id FROM tab AS OF SNAPSHOT (@inner_scn + 1)) AS OF SNAPSHOT @outer_scn v";
     let parsed = parse_query(sql);

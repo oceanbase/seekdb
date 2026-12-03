@@ -59,7 +59,7 @@ impl<'sql> AssignmentInput<'sql> {
         context: QueryContext<'_>,
     ) -> Option<Self> {
         Some(Self {
-            target: ordinary_column_path(target)?,
+            target: ordinary_column_path(target, false)?,
             value: if value.kind() == NodeKind::Default {
                 None
             } else {

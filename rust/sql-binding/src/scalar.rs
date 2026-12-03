@@ -219,12 +219,12 @@ impl<'sql> OperandInput<'sql> {
             )
             .map(Self::Constant);
         }
-        if let Some(path) = ordinary_column_path(node) {
+        if let Some(path) = ordinary_column_path(node, context.hidden_rowid_visible) {
             return Some(Self::Column(path));
         }
         if context.allow_inserted_values {
             if let Some(column) = node.inserted_value_column() {
-                return ordinary_column_path(column).map(Self::InsertedColumn);
+                return ordinary_column_path(column, false).map(Self::InsertedColumn);
             }
         }
         if let Some(query) = node.scalar_query() {

@@ -2395,6 +2395,7 @@ int ObDMLResolver::resolve_generated_query(const peg::Node &query,
   bool is_with_cte = false;
   ObDMLStmt *stmt = get_stmt();
   ObSelectResolver select_resolver(params_);
+  select_resolver.set_hybrid_search_subquery(peg::table_source(table_node).kind() == peg::NodeKind::HybridSearchTable);
   // from subquery and current query belong to the same level, therefore current level and current remain consistent
   select_resolver.set_current_level(current_level_);
   select_resolver.set_current_view_level(current_view_level_);

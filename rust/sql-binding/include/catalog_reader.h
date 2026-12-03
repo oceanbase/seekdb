@@ -59,11 +59,13 @@ class CatalogReader {
 public:
   CatalogReader(ObResolverParams &params,
                 common::ObIArray<const share::schema::ObTableSchema *> &tables,
-                CatalogUse use = CatalogUse::Query, bool allow_views = false)
+                CatalogUse use = CatalogUse::Query, bool allow_views = false,
+                bool include_hidden_rowid = false)
       : params_(params), tables_(tables),
-        use_(use), allow_views_(allow_views) {}
+        use_(use), allow_views_(allow_views), include_hidden_rowid_(include_hidden_rowid) {}
   rust::Vec<TableFacts> read_tables(rust::Slice<const TableRequest> names, bool persistent_only);
   bool allow_views() const { return allow_views_; }
+  bool includes_hidden_rowid() const { return include_hidden_rowid_; }
   TableFacts write_target_facts() const;
   ParameterFact read_parameter(size_t index) const;
   ProjectionTemplateBinding read_projection_template(const peg::Node &projection) const;
@@ -79,6 +81,7 @@ private:
   common::ObIArray<const share::schema::ObTableSchema *> &tables_;
   CatalogUse use_;
   bool allow_views_;
+  bool include_hidden_rowid_;
 };
 
 } // namespace binding

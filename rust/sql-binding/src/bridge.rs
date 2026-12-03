@@ -1015,6 +1015,7 @@ mod ffi {
         mysql_dates: bool,
         cast_default_collation: u16,
         view_definition: bool,
+        hidden_rowid_visible: bool,
         sql_mode: u64,
     }
 
@@ -2198,6 +2199,7 @@ unsafe fn bind_statement(
             allow_into: modes.allow_into,
             allow_found_rows: modes.allow_found_rows,
             view_definition: modes.view_definition,
+            hidden_rowid_visible: modes.hidden_rowid_visible,
             values_target: &values_target,
             connection_collation: modes.connection_collation,
             cast_default_collation: modes.cast_default_collation,

@@ -163,6 +163,13 @@ pub enum JoinConstraint<'a> {
 }
 
 impl Node {
+    pub fn optimizer_parameter(&self) -> Option<(&[u8], &Node)> {
+        if self.kind != Kind::OptParam {
+            return None;
+        }
+        Some((hint_parameter_name(self).literal()?.text, hint_parameter_value(self)))
+    }
+
     pub fn table_relation(&self) -> Option<RelationName<'_>> {
         let source = self.children.first()?;
         (self.kind == Kind::Table && source.kind == Kind::Relation)

@@ -167,11 +167,18 @@ pub(crate) fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> Optio
     Some(bound)
 }
 
-pub(crate) fn bind_query_hints(hints: &[Node], maximum_length: usize) -> Option<QueryHints<'_>> {
+pub(crate) fn bind_query_hints(
+    hints: &[Node], maximum_length: usize, hidden_rowid_visible: bool,
+) -> Option<QueryHints<'_>> {
     let mut items = Vec::new();
     for hint in hints {
         match hint.kind() {
             NodeKind::QbName => {}
+            NodeKind::OptParam
+                if hidden_rowid_visible && hint.optimizer_parameter().is_some_and(|(name, value)| {
+                    name.eq_ignore_ascii_case(b"hidden_column_visible")
+                        && value.literal().is_some_and(|value| value.text.eq_ignore_ascii_case(b"true"))
+                }) => {}
             NodeKind::QueryTimeout => items.push(QueryHint::Timeout(
                 sql_parser::expression::integer_literal_value(query::hint_timeout(hint)) as i64,
             )),

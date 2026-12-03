@@ -126,6 +126,7 @@ int ObViewTableResolver::resolve_generated_query(const peg::Node &query, const p
 {
   int ret = OB_SUCCESS;
   ObViewTableResolver view_table_resolver(params_, view_db_name_, view_name_);
+  view_table_resolver.set_hybrid_search_subquery(peg::table_source(table_node).kind() == peg::NodeKind::HybridSearchTable);
   // from subquery and current query belong to the same level, therefore current level and current remain consistent
   view_table_resolver.set_current_level(current_level_);
   view_table_resolver.set_current_view_level(current_view_level_);

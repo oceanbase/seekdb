@@ -131,6 +131,8 @@ pub struct QueryContext<'a> {
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
     pub view_definition: bool,
+    /// The caller has installed the hidden-rowid option for this generated query.
+    pub hidden_rowid_visible: bool,
     /// The resolved target of the enclosing CREATE VIEW, including during stored view expansion.
     pub creating_view: Option<TableName<'a>>,
     pub values_target: &'a [ValuesTargetColumn<'a>],
@@ -164,6 +166,7 @@ impl Default for QueryContext<'_> {
             allow_into: true,
             allow_found_rows: true,
             view_definition: false,
+            hidden_rowid_visible: false,
             creating_view: None,
             values_target: &[],
             connection_collation: 45,
@@ -582,7 +585,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             })
         });
     }
-    let Some(hints) = options::bind_query_hints(query.hints(), context.max_query_block_name_len) else {
+    let Some(hints) = options::bind_query_hints(
+        query.hints(), context.max_query_block_name_len, context.hidden_rowid_visible,
+    ) else {
         return Ok(None);
     };
     if !hints.items.is_empty() {
@@ -1202,13 +1207,13 @@ enum ProjectionInput<'a> {
     ExistsStar,
 }
 
-fn ordinary_column_path(node: &Node) -> Option<&[Node]> {
+fn ordinary_column_path(node: &Node, hidden_rowid_visible: bool) -> Option<&[Node]> {
     node.column_path().filter(|path| {
         (1..=3).contains(&path.len())
             && path.iter().all(|part| ordinary_identifier(part.as_text()))
             && path.last().is_some_and(|name| {
                 !name.as_text().eq_ignore_ascii_case(b"ora_rowscn")
-                    && !name.as_text().eq_ignore_ascii_case(b"__pk_increment")
+                    && (hidden_rowid_visible || !name.as_text().eq_ignore_ascii_case(b"__pk_increment"))
             })
     })
 }

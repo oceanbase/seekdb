@@ -53,6 +53,7 @@ ObSelectResolver::ObSelectResolver(ObResolverParams &params)
     has_top_limit_(false),
     in_set_query_(false),
     is_sub_stmt_(false),
+    is_hybrid_search_subquery_(false),
     in_exists_subquery_(false),
     standard_group_checker_(),
     is_left_child_(false),
@@ -1016,7 +1017,9 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
     }
     const bool index_expression = use_ != CatalogUse::Write &&
         (column->is_prefix_column() || column->is_func_idx_column());
-    if ((!column->is_hidden() || index_expression) && !column->is_shadow_column()) {
+    const bool hidden_rowid = include_hidden_rowid_
+        && column->get_column_id() == OB_HIDDEN_PK_INCREMENT_COLUMN_ID;
+    if ((!column->is_hidden() || index_expression || hidden_rowid) && !column->is_shadow_column()) {
       auto scalar = catalog_scalar(column->get_data_type());
       uint32_t collection_width = 0;
       uint8_t array_depth = 0;
@@ -1138,7 +1141,7 @@ static const peg::Node *binding_root(const ObResolverParams &params)
 }
 
 bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &params,
-                           bool allow_insert_source)
+                           bool allow_insert_source, bool generated_hybrid_query)
 {
   const ObSQLSessionInfo *session = params.session_info_;
   const peg::Node *statement = binding_root(params);
@@ -1155,9 +1158,10 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
       && &peg::view_definition(*statement).query == &syntax;
   const bool direct = (statement == &syntax || insert_source)
       && !params.is_from_create_table_ && !params.is_from_create_view_;
+  const bool generated = generated_hybrid_query && statement == &syntax && !params.is_in_sys_view_;
   // User SQL executed via SPI keeps the caller session and the ordinary SQL namespace.
   const bool user_pl = params.is_from_pl_ && session->is_user_session();
-  return (direct || create_table || create_view)
+  return (direct || create_table || create_view || generated)
       && params.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
       && !params.syntax_->metadata().pl_context_
       && params.secondary_namespace_ == nullptr
@@ -1169,7 +1173,7 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
 int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
                   bool safe_updates, CatalogReader &catalog, StatementBinding &result,
                   rust::Slice<const ValuesTargetColumn> values_target, const InsertSelectUpdate *insert,
-                  bool allow_found_rows, TableRequest creating_view)
+                  bool allow_found_rows, TableRequest creating_view, bool generated_hybrid_query)
 {
   int ret = OB_SUCCESS;
   bool decimal_literals = false;
@@ -1187,7 +1191,8 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
     OZ(params.query_ctx_->get_global_hint().opt_params_.get_integer_opt_param(
         ObOptParamHint::INLIST_REWRITE_THRESHOLD, inlist_threshold));
   }
-  const auto *effects = params.parameterization_ != nullptr ? params.parameterization_->effects() : nullptr;
+  const auto *effects = !generated_hybrid_query && params.parameterization_ != nullptr
+      ? params.parameterization_->effects() : nullptr;
   const stmt::StmtType statement_type = params.session_info_->get_stmt_type();
   const bool infer_decimal_integer = decimal_literals
       && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
@@ -1202,13 +1207,14 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       static_cast<size_t>(OB_MAX_QB_NAME_LENGTH),
       binding_root(params) != nullptr && binding_root(params)->kind() != peg::NodeKind::Insert
           ? static_cast<size_t>(common::OB_USER_ROW_MAX_COLUMNS_COUNT) : 0,
-      binding_root(params) == &syntax, allow_found_rows,
+      binding_root(params) == &syntax && !generated_hybrid_query, allow_found_rows,
       static_cast<uint16_t>(collation), ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
       !params.is_prepare_protocol_ ? OrderParameterMode::Unsupported
           : params.is_prepare_stage_ ? OrderParameterMode::Prepare : OrderParameterMode::Constant,
       mysql_dates,
       static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation),
       params.is_from_create_view_,
+      catalog.includes_hidden_rowid(),
       params.session_info_->get_sql_mode()};
   peg::StackBounds view_stack{};
   if (catalog.allow_views()) {
@@ -3898,16 +3904,21 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
   const bool stored_view = params_.is_in_view_ && !params_.is_in_sys_view_
       && get_view_ref_id() != OB_INVALID_ID && session_info_ != nullptr
       && !session_info_->is_table_name_hidden();
-  if (OB_SUCC(ret) && (has_top_limit_ || insert_source || stored_view
+  if (OB_SUCC(ret) && (has_top_limit_ || insert_source || stored_view || is_hybrid_search_subquery_
                       || params_.is_from_create_table_ || params_.is_from_create_view_)
-      && binding::is_candidate(parse_tree, params_, insert_source)) {
+      && binding::is_candidate(parse_tree, params_, insert_source, is_hybrid_search_subquery_)) {
     ObSEArray<const ObTableSchema *, 4> schemas;
     const binding::TableRequest creating_view = params_.is_from_create_view_
         ? binding::TableRequest{sql_bytes(get_view_db_name()), sql_bytes(get_view_name())}
         : binding::TableRequest{};
     const bool allow_views = (!params_.is_from_create_view_ || !creating_view.name.empty()) && !params_.is_in_view_
         && !session_info_->is_table_name_hidden();
-    binding::CatalogReader catalog(params_, schemas, binding::CatalogUse::Query, allow_views);
+    bool hidden_rowid = false;
+    if (is_hybrid_search_subquery_) {
+      OZ(get_stmt()->get_query_ctx()->get_global_hint().opt_params_.has_enable_opt_param(
+          ObOptParamHint::OptParamType::HIDDEN_COLUMN_VISIBLE, hidden_rowid));
+    }
+    binding::CatalogReader catalog(params_, schemas, binding::CatalogUse::Query, allow_views, hidden_rowid);
     binding::StatementBinding result;
     ObSEArray<binding::ValuesTargetColumn, 4> values_target;
     const auto operation = peg::query_set_operator(parse_tree);
@@ -3937,7 +3948,7 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
     OZ(binding::bind(parse_tree, params_, false, catalog, result,
         rust::Slice<const binding::ValuesTargetColumn>(
             values_target.get_data(), static_cast<size_t>(values_target.count())),
-        insert_update, has_calc_found_rows_, creating_view));
+        insert_update, has_calc_found_rows_, creating_view, is_hybrid_search_subquery_));
     if (OB_FAIL(ret)) {
       return ret;
     }
@@ -3947,7 +3958,7 @@ int ObSelectResolver::try_bind_query(const peg::Node &parse_tree, bool &handled,
       if (OB_SUCC(ret) && insert_update != nullptr && !result.insert_source.empty()) {
         insert_update->binding.emplace(std::move(result));
       }
-    } else if (result.diagnostic.status != binding::BindStatus::Unsupported) {
+    } else if (result.diagnostic.status != binding::BindStatus::Unsupported && !is_hybrid_search_subquery_) {
       return binding::report_error(result.diagnostic);
     }
   }

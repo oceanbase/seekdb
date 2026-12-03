@@ -57,12 +57,12 @@ struct InsertSelectUpdate {
 };
 
 bool is_candidate(const peg::Node &syntax, const ObResolverParams &params,
-                  bool allow_insert_source = false);
+                  bool allow_insert_source = false, bool generated_hybrid_query = false);
 int bind(const peg::Node &syntax, const ObResolverParams &params,
          bool safe_updates, CatalogReader &catalog, StatementBinding &result,
          rust::Slice<const ValuesTargetColumn> values_target = {},
          const InsertSelectUpdate *insert = nullptr, bool allow_found_rows = false,
-         TableRequest creating_view = {});
+         TableRequest creating_view = {}, bool generated_hybrid_query = false);
 int lower_partitions(rust::Slice<const peg::Node> nodes, const share::schema::ObTableSchema &schema,
                      common::ObIAllocator &allocator, common::ObIArray<uint64_t> &ids,
                      common::ObIArray<common::ObString> &names);
