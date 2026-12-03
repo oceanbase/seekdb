@@ -991,6 +991,7 @@ pub(crate) mod ffi {
         diagnostic: ParseDiagnostic,
         error_kind: ParseErrorKind,
     }
+    enum ExpressionRootFunction { JsonQuery, Builtin, Other }
 
     struct StatementSplits {
         ends: Vec<usize>,
@@ -2182,6 +2183,7 @@ pub(crate) mod ffi {
         fn error(self: &SearchTree) -> &str;
         fn parse_search_query(input: &[u8]) -> Box<SearchTree>;
         fn inspect_expression(sql: &[u8], mode: SqlMode, bounds: StackBounds) -> ExpressionInfo;
+        fn expression_root_function(info: &ExpressionInfo) -> ExpressionRootFunction;
 
         fn transaction_options(node: &Node) -> TransactionOptions;
         fn prepared_source(node: &Node) -> &Node;
@@ -2436,7 +2438,7 @@ use crate::access::{
 use crate::load_data::load_data_definition;
 use crate::select_into::query_into_kind;
 use crate::fts::{parse_search_query, SearchNode, SearchTree};
-use crate::inspect::inspect_expression;
+use crate::inspect::{expression_root_function, inspect_expression};
 use crate::scan::scan_sql;
 
 pub struct ParseTree(Result<crate::parser::Parsed, crate::ParseFailure>);

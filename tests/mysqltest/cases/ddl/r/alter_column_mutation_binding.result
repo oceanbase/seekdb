@@ -87,4 +87,15 @@ id	d	CAST(t AS CHAR)	dt
 2	NULL	NULL	NULL
 DROP TABLE default_mutation;
 SET sql_mode = @mutation_saved_mode;
+CREATE TABLE pg_drop_last (id INT PRIMARY KEY,a INT,b INT,c INT);
+CREATE TABLE pg_literal (id INT PRIMARY KEY,a INT,b INT,c INT);
+CREATE TABLE pg_existing (id INT PRIMARY KEY,a INT,b INT,g INT GENERATED ALWAYS AS(a+b) STORED);
+ALTER TABLE pg_drop_last ADD COLUMN g INT GENERATED ALWAYS AS (ABS(a)+b) STORED, DROP COLUMN b;
+ERROR 42S22: Unknown column 'b' in 'generated column function'
+ALTER TABLE pg_drop_last ADD COLUMN g INT GENERATED ALWAYS AS (a+b+c) VIRTUAL, DROP COLUMN c, DROP COLUMN b;
+ERROR 42S22: Unknown column 'c' in 'generated column function'
+ALTER TABLE pg_literal ADD COLUMN g VARCHAR(16) GENERATED ALWAYS AS (CONCAT('c',a)) STORED, DROP COLUMN c;
+ALTER TABLE pg_existing DROP COLUMN b;
+ERROR HY000: Column 'b' has a generated column dependency
+DROP TABLE pg_drop_last, pg_literal, pg_existing;
 DROP DATABASE alter_column_mutation_binding_db;

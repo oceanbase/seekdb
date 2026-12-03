@@ -51,4 +51,15 @@ INSERT INTO default_mutation(id) VALUES (2);
 SELECT id, d, CAST(t AS CHAR), dt FROM default_mutation ORDER BY id;
 DROP TABLE default_mutation;
 SET sql_mode = @mutation_saved_mode;
+CREATE TABLE pg_drop_last (id INT PRIMARY KEY,a INT,b INT,c INT);
+CREATE TABLE pg_literal (id INT PRIMARY KEY,a INT,b INT,c INT);
+CREATE TABLE pg_existing (id INT PRIMARY KEY,a INT,b INT,g INT GENERATED ALWAYS AS(a+b) STORED);
+--error 1054
+ALTER TABLE pg_drop_last ADD COLUMN g INT GENERATED ALWAYS AS (ABS(a)+b) STORED, DROP COLUMN b;
+--error 1054
+ALTER TABLE pg_drop_last ADD COLUMN g INT GENERATED ALWAYS AS (a+b+c) VIRTUAL, DROP COLUMN c, DROP COLUMN b;
+ALTER TABLE pg_literal ADD COLUMN g VARCHAR(16) GENERATED ALWAYS AS (CONCAT('c',a)) STORED, DROP COLUMN c;
+--error 3108
+ALTER TABLE pg_existing DROP COLUMN b;
+DROP TABLE pg_drop_last, pg_literal, pg_existing;
 DROP DATABASE alter_column_mutation_binding_db;

@@ -14,7 +14,7 @@
 
 use crate::bridge::{
     self,
-    ffi::{ColumnReference, ExpressionInfo, ParseMode},
+    ffi::{ColumnReference, ExpressionInfo, ExpressionRootFunction, ParseMode},
 };
 use crate::node::{Kind, Node};
 use crate::{ParseErrorKind, SqlMode, StackBounds};
@@ -52,6 +52,17 @@ pub(crate) fn inspect_expression(sql: &[u8], mode: SqlMode, bounds: StackBounds)
         error: String::new(),
         diagnostic: Default::default(),
         error_kind: ParseErrorKind::Syntax,
+    }
+}
+
+pub fn expression_root_function(info: &ExpressionInfo) -> ExpressionRootFunction {
+    match info.root_kind {
+        Kind::JsonQuery => ExpressionRootFunction::JsonQuery,
+        Kind::Cast if info.cast_array => ExpressionRootFunction::JsonQuery,
+        Kind::Function | Kind::StringConcat | Kind::Cast if !info.qualified_function => {
+            ExpressionRootFunction::Builtin
+        }
+        _ => ExpressionRootFunction::Other,
     }
 }
 

@@ -169,7 +169,6 @@ private:
   int rebind_alter_partition_key(const share::schema::ObTableSchema &table_schema,
       const share::schema::ObColumnSchemaV2 &src_col_schema, const share::schema::ObColumnSchemaV2 &dst_col_schema,
       command::AlterKeyLevel level);
-  int check_alter_column_schemas_valid(ObAlterTableStmt &stmt);
 
   int check_mysql_rename_column(const share::schema::AlterColumnSchema &alter_column_schema,
                                 const share::schema::ObTableSchema &orign_table_schema,

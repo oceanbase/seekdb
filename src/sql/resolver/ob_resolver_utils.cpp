@@ -3078,25 +3078,15 @@ int ObResolverUtils::resolve_generated_column_info(const ObString &expr_str,
       if (OB_FAIL(ret)) break;
     }
     if (OB_SUCC(ret)) {
-      switch (info.root_kind) {
-        case peg::NodeKind::JsonQuery:
+      switch (peg::expression_root_function(info)) {
+        case peg::ExpressionRootFunction::JsonQuery:
           root_function_type = T_FUN_SYS_JSON_QUERY;
           break;
-        case peg::NodeKind::Cast:
-          if (info.cast_array) {
-            root_function_type = T_FUN_SYS_JSON_QUERY;
-            break;
-          }
-          [[fallthrough]];
-        case peg::NodeKind::Function:
-        case peg::NodeKind::StringConcat:
-          if (!info.qualified_function) {
-            root_function_type = ObExprOperatorFactory::get_type_by_name(
-                syntax_text(info.function_name));
-            if (root_function_type == T_INVALID) ret = OB_ERR_FUNCTION_UNKNOWN;
-          }
+        case peg::ExpressionRootFunction::Builtin:
+          root_function_type = ObExprOperatorFactory::get_type_by_name(syntax_text(info.function_name));
+          if (root_function_type == T_INVALID) ret = OB_ERR_FUNCTION_UNKNOWN;
           break;
-        default:
+        case peg::ExpressionRootFunction::Other:
           break;
       }
     }

@@ -22,6 +22,7 @@
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
+#include "sql/engine/expr/ob_expr_operator_factory.h"
 #include "sql/session/ob_local_session_var.h"
 #include "query/command/ob_root_command_service.h"
 #include "query/vector/ob_vector_index_util.h"
@@ -558,9 +559,26 @@ struct AlterTableCompileAdapter
     return {statement.get_foreign_key_arg_list().count() != 0, resolver.add_or_modify_check_cst_times_ != 0};
   }
 
-  int check_columns()
+  AlterDependencyCount dependency_count() const
   {
-    return resolver.check_alter_column_schemas_valid(statement);
+    if (resolver.table_schema_ == nullptr) {
+      return {OB_ERR_UNEXPECTED, 0};
+    }
+    const auto &request = statement.get_alter_table_arg();
+    const auto &schema = request.alter_table_schema_;
+    return {OB_SUCCESS, request.is_alter_columns_ && schema.column_begin() != nullptr
+        ? static_cast<size_t>(schema.get_column_count()) : 0};
+  }
+
+  AlterGeneratedInspection inspect_generated_expression(const ObString &text) const
+  {
+    AlterGeneratedInspection result{};
+    ObParser parser(*resolver.allocator_, 0);
+    result.code = parser.inspect_expression(text, result.info);
+    if (result.code == OB_SUCCESS && !result.info.error.empty()) {
+      result.code = report_parse_error(text, result.info.diagnostic);
+    }
+    return result;
   }
 
   AlterOptionsFact table_options()
@@ -1027,9 +1045,53 @@ AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdap
   return ctx.changes();
 }
 
-int32_t check_alteration_columns(AlterTableCompileAdapter &ctx) noexcept
+AlterDependencyCount read_alter_dependency_count(const AlterTableCompileAdapter &ctx) noexcept
 {
-  return ctx.check_columns();
+  return ctx.dependency_count();
+}
+
+AlterDependencyColumn read_alter_dependency_column(const AlterTableCompileAdapter &ctx, size_t slot) noexcept
+{
+  using Kind = AlterDependencyKind;
+  const auto &schema = ctx.statement.get_alter_table_arg().alter_table_schema_;
+  const auto *column = static_cast<const AlterColumnSchema *>(schema.column_begin()[slot]);
+  if (column == nullptr) {
+    return {OB_ERR_UNEXPECTED, Kind::Other, {}};
+  } else if (column->alter_type_ == OB_DDL_DROP_COLUMN) {
+    return {OB_SUCCESS, Kind::Drop, sql_bytes(column->get_origin_column_name())};
+  } else if (column->alter_type_ == OB_DDL_ADD_COLUMN && column->is_generated_column()) {
+    ObString text;
+    const int ret = column->get_cur_default_value().get_string(text);
+    return {ret, Kind::Generated, sql_bytes(text)};
+  }
+  return {OB_SUCCESS, Kind::Other, {}};
+}
+
+AlterGeneratedInspection inspect_alter_generated_expression(const AlterTableCompileAdapter &ctx,
+    rust::Slice<const uint8_t> source) noexcept
+{
+  return ctx.inspect_generated_expression(syntax_text(source));
+}
+
+bool alter_generated_builtin_exists(rust::Slice<const uint8_t> name) noexcept
+{
+  return ObExprOperatorFactory::get_type_by_name(syntax_text(name)) != T_INVALID;
+}
+
+int32_t report_alter_dependency_error(AlterDependencyDiagnostic error, rust::Slice<const uint8_t> name) noexcept
+{
+  switch (error) {
+    case AlterDependencyDiagnostic::Unexpected: return OB_ERR_UNEXPECTED;
+    case AlterDependencyDiagnostic::MissingColumnName: return OB_INVALID_ARGUMENT;
+    case AlterDependencyDiagnostic::UnknownBuiltin: return OB_ERR_FUNCTION_UNKNOWN;
+    case AlterDependencyDiagnostic::DroppedColumn: {
+      const ObString column = syntax_text(name);
+      const ObString scope("generated column function");
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, column.length(), column.ptr(), scope.length(), scope.ptr());
+      return OB_ERR_BAD_FIELD_ERROR;
+    }
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 void use_alteration_inplace_algorithm(AlterTableCompileAdapter &ctx) noexcept
@@ -1194,60 +1256,6 @@ int ObAlterTableResolver::set_table_options()
       alter_table_schema.reset();
       SQL_RESV_LOG(WARN, "Set table options error!", K(ret));
     } else {
-    }
-  }
-  return ret;
-}
-
-// bug: 48644348
-int ObAlterTableResolver::check_alter_column_schemas_valid(ObAlterTableStmt &stmt)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(table_schema_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (stmt.get_alter_table_arg().is_alter_columns_) {
-    const AlterTableSchema &alter_table_schema = stmt.get_alter_table_arg().alter_table_schema_;
-    ObTableSchema::const_column_iterator it_begin = alter_table_schema.column_begin();
-    ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
-    ObSEArray<ObString, 2> dependent_columns;
-    ObSEArray<ObString, 2> drop_columns;
-    const ObColumnSchemaV2 *col_schema = NULL;
-    AlterColumnSchema *alter_column_schema = NULL;
-    ObString alter_column_name;
-    for (; OB_SUCC(ret) && it_begin != it_end; it_begin++) {
-      if (OB_ISNULL(alter_column_schema = static_cast<AlterColumnSchema *>(*it_begin))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_DDL_DROP_COLUMN == alter_column_schema->alter_type_) {
-        alter_column_name = alter_column_schema->get_origin_column_name();
-        if (OB_FAIL(drop_columns.push_back(alter_column_name))) {
-        }
-      } else if (OB_DDL_ADD_COLUMN == alter_column_schema->alter_type_ &&
-                 alter_column_schema->is_generated_column()) {
-        ObSEArray<ObString, 2> columns_names;
-        ObItemType root_expr_type = T_INVALID;
-        if (OB_FAIL(alter_column_schema->get_cur_default_value().get_string(alter_column_name))) {
-        } else if (OB_UNLIKELY(alter_column_name.empty())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObResolverUtils::resolve_generated_column_info(alter_column_name,
-                                                                          *allocator_,
-                                                                          root_expr_type,
-                                                                          columns_names))) {
-        } else if (OB_FAIL(append(dependent_columns, columns_names))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret) && !drop_columns.empty() && !dependent_columns.empty()) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < drop_columns.count(); ++i) {
-        for (int64_t j = 0; OB_SUCC(ret) && j < dependent_columns.count(); ++j) {
-          if (0 == drop_columns.at(i).compare(dependent_columns.at(j))) {
-            const ObString &column_name = drop_columns.at(i);
-            ObString scope_name = "generated column function";
-            ret = OB_ERR_BAD_FIELD_ERROR;
-            LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, column_name.length(), column_name.ptr(),
-                          scope_name.length(), scope_name.ptr());
-          }
-        }
-      }
     }
   }
   return ret;

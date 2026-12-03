@@ -1968,6 +1968,11 @@ mod ffi {
         foreign_keys: bool,
         checks_added_or_modified: bool,
     }
+    struct AlterDependencyCount { code: i32, count: usize }
+    enum AlterDependencyKind { Other, Drop, Generated }
+    struct AlterDependencyColumn<'a> { code: i32, kind: AlterDependencyKind, text: &'a [u8] }
+    struct AlterGeneratedInspection { code: i32, info: ExpressionInfo }
+    enum AlterDependencyDiagnostic { Unexpected, MissingColumnName, UnknownBuiltin, DroppedColumn }
 
     struct AlterOptionsFact {
         code: i32,
@@ -3524,6 +3529,8 @@ mod ffi {
         type Privilege = sql_parser::Privilege;
         #[namespace = "oceanbase::sql::peg"]
         type PrivilegeObject = sql_parser::PrivilegeObject;
+        #[namespace = "oceanbase::sql::peg"]
+        type ExpressionInfo = sql_parser::ExpressionInfo;
 
         #[namespace = "oceanbase::sql"]
         type ObExecContext;
@@ -4218,7 +4225,11 @@ mod ffi {
         fn alteration_column_visibility(ctx: Pin<&mut AlterTableCompileAdapter>)
             -> AlterVisibility;
         fn alteration_constraint_changes(ctx: &AlterTableCompileAdapter) -> AlterConstraintChanges;
-        fn check_alteration_columns(ctx: Pin<&mut AlterTableCompileAdapter>) -> i32;
+        fn read_alter_dependency_count(ctx: &AlterTableCompileAdapter) -> AlterDependencyCount;
+        fn read_alter_dependency_column<'a>(ctx: &'a AlterTableCompileAdapter, slot: usize) -> AlterDependencyColumn<'a>;
+        fn inspect_alter_generated_expression(ctx: &AlterTableCompileAdapter, source: &[u8]) -> AlterGeneratedInspection;
+        fn alter_generated_builtin_exists(name: &[u8]) -> bool;
+        fn report_alter_dependency_error(error: AlterDependencyDiagnostic, name: &[u8]) -> i32;
         fn use_alteration_inplace_algorithm(ctx: Pin<&mut AlterTableCompileAdapter>);
         fn finalize_alteration_options(ctx: Pin<&mut AlterTableCompileAdapter>)
             -> AlterOptionsFact;
@@ -9417,7 +9428,18 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
     }
 
     fn check_columns(&mut self) -> Result<(), i32> {
-        service_result(ffi::check_alteration_columns(self.0.as_mut()))
+        use crate::table_alteration::{AlterDependencyError as Error, check_altered_generated_dependencies};
+        use ffi::AlterDependencyDiagnostic as Diagnostic;
+
+        let (diagnostic, name) = match check_altered_generated_dependencies(self) {
+            Ok(()) => return Ok(()),
+            Err(Error::Catalog(code)) => return Err(code),
+            Err(Error::InvalidExpression | Error::QualifiedColumn) => (Diagnostic::Unexpected, &[][..]),
+            Err(Error::MissingColumnName) => (Diagnostic::MissingColumnName, &[][..]),
+            Err(Error::UnknownBuiltin) => (Diagnostic::UnknownBuiltin, &[][..]),
+            Err(Error::DroppedColumn(name)) => (Diagnostic::DroppedColumn, name),
+        };
+        service_result(ffi::report_alter_dependency_error(diagnostic, name))
     }
 
     fn use_inplace_algorithm(&mut self) {
@@ -9440,6 +9462,37 @@ impl AlterDefinitionCompiler for AlterDefinitionWire<'_> {
 
     fn finish_definition(&mut self) -> Result<(), i32> {
         service_result(ffi::finish_alteration_definition(self.0.as_mut()))
+    }
+}
+
+impl crate::table_alteration::AlterDependencyCatalog for AlterDefinitionWire<'_> {
+    type Error = i32;
+
+    fn count(&self) -> Result<usize, i32> {
+        let facts = ffi::read_alter_dependency_count(self.0.as_ref().get_ref());
+        service_result(facts.code).map(|()| facts.count)
+    }
+
+    fn column(&self, slot: usize) -> Result<crate::table_alteration::AlterDependencyColumn<'_>, i32> {
+        use crate::table_alteration::AlterDependencyColumn;
+        use ffi::AlterDependencyKind as Kind;
+
+        let column = ffi::read_alter_dependency_column(self.0.as_ref().get_ref(), slot);
+        service_result(column.code)?;
+        Ok(match column.kind {
+            Kind::Drop => AlterDependencyColumn::Drop(column.text),
+            Kind::Generated => AlterDependencyColumn::Generated(column.text),
+            _ => AlterDependencyColumn::Other,
+        })
+    }
+
+    fn inspect(&self, source: &[u8]) -> Result<sql_parser::ExpressionInfo, i32> {
+        let inspected = ffi::inspect_alter_generated_expression(self.0.as_ref().get_ref(), source);
+        service_result(inspected.code).map(|()| inspected.info)
+    }
+
+    fn builtin_exists(&self, name: &[u8]) -> bool {
+        ffi::alter_generated_builtin_exists(name)
     }
 }
 

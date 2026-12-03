@@ -21,8 +21,76 @@ use crate::{scalar_table_option, storage_chunk};
 use crate::table_copy::TableName;
 use sql_parser::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
-    AlterTableOptionSyntax, DatabaseOption, Node, NodeKind, TableIndexSyntax, TableNameSyntax,
+    AlterTableOptionSyntax, DatabaseOption, ExpressionInfo, ExpressionRootFunction, Node, NodeKind,
+    TableIndexSyntax, TableNameSyntax, expression_root_function,
 };
+
+pub(crate) enum AlterDependencyColumn<'a> {
+    Other,
+    Drop(&'a [u8]),
+    Generated(&'a [u8]),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AlterDependencyError<'a, E> {
+    Catalog(E),
+    InvalidExpression,
+    QualifiedColumn,
+    MissingColumnName,
+    UnknownBuiltin,
+    DroppedColumn(&'a [u8]),
+}
+
+pub(crate) trait AlterDependencyCatalog {
+    type Error;
+
+    fn count(&self) -> Result<usize, Self::Error>;
+    fn column(&self, slot: usize) -> Result<AlterDependencyColumn<'_>, Self::Error>;
+    fn inspect(&self, source: &[u8]) -> Result<ExpressionInfo, Self::Error>;
+    fn builtin_exists(&self, name: &[u8]) -> bool;
+}
+
+pub(crate) fn check_altered_generated_dependencies<C: AlterDependencyCatalog>(
+    catalog: &C,
+) -> Result<(), AlterDependencyError<'_, C::Error>> {
+    use AlterDependencyError::*;
+
+    let mut dropped = Vec::new();
+    let mut dependencies = Vec::new();
+    for slot in 0..catalog.count().map_err(Catalog)? {
+        match catalog.column(slot).map_err(Catalog)? {
+            AlterDependencyColumn::Other => (),
+            AlterDependencyColumn::Drop(name) => dropped.push(name),
+            AlterDependencyColumn::Generated(source) => {
+                if source.is_empty() {
+                    return Err(InvalidExpression);
+                }
+                let info = catalog.inspect(source).map_err(Catalog)?;
+                let root = expression_root_function(&info);
+                for column in info.columns {
+                    if column.parts.len() > 1 || (column.wildcard && !column.parts.is_empty()) {
+                        return Err(QualifiedColumn);
+                    }
+                    let Some(name) = column.parts.into_iter().next() else {
+                        return Err(MissingColumnName);
+                    };
+                    dependencies.push(name);
+                }
+                if root == ExpressionRootFunction::Builtin
+                    && !catalog.builtin_exists(info.function_name.as_bytes())
+                {
+                    return Err(UnknownBuiltin);
+                }
+            }
+        }
+    }
+    if let Some(name) = dropped.into_iter().find(|name| {
+        dependencies.iter().any(|dependency| *name == dependency.as_bytes())
+    }) {
+        return Err(DroppedColumn(name));
+    }
+    Ok(())
+}
 
 pub struct TableAlteration {
     pub name: TableName,
@@ -603,5 +671,68 @@ impl TableAlteration {
             name,
             exchange_partition,
         }))
+    }
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+    use sql_parser::{ColumnReference, ParseDiagnostic, ParseErrorKind};
+
+    struct Catalog {
+        bad_builtin: bool,
+    }
+
+    impl AlterDependencyCatalog for Catalog {
+        type Error = ();
+
+        fn count(&self) -> Result<usize, ()> {
+            Ok(4)
+        }
+
+        fn column(&self, slot: usize) -> Result<AlterDependencyColumn<'_>, ()> {
+            use AlterDependencyColumn::{Drop, Generated};
+
+            Ok(match slot {
+                0 => Generated(b"a+b+c"),
+                1 => Drop(b"c"),
+                2 => Drop(b"b"),
+                _ => Generated(b"abs(a)"),
+            })
+        }
+
+        fn inspect(&self, source: &[u8]) -> Result<ExpressionInfo, ()> {
+            let trailing = source == b"abs(a)";
+            let columns: &[&str] = if trailing { &["a"] } else { &["a", "b", "c"] };
+            Ok(ExpressionInfo {
+                root_kind: if trailing { NodeKind::Function } else { NodeKind::Column },
+                cast_array: false,
+                function_name: if trailing { "abs".into() } else { String::new() },
+                qualified_function: false,
+                columns: columns.iter().map(|name| ColumnReference {
+                    parts: vec![(*name).into()],
+                    wildcard: false,
+                }).collect(),
+                error: String::new(),
+                diagnostic: ParseDiagnostic::default(),
+                error_kind: ParseErrorKind::Syntax,
+            })
+        }
+
+        fn builtin_exists(&self, _: &[u8]) -> bool {
+            !self.bad_builtin
+        }
+    }
+
+    #[test]
+    fn generated_dependencies_check_all_sources_before_reporting_the_first_drop() {
+        assert_eq!(
+            check_altered_generated_dependencies(&Catalog { bad_builtin: false }),
+            Err(AlterDependencyError::DroppedColumn(b"c")),
+        );
+        assert_eq!(
+            check_altered_generated_dependencies(&Catalog { bad_builtin: true }),
+            Err(AlterDependencyError::UnknownBuiltin),
+        );
     }
 }

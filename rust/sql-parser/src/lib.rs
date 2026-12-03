@@ -44,7 +44,7 @@ mod statistics;
 pub use bridge::ffi::{
     SqlMode, ScanOptions, LiteralKind, Literal, ValuesPosition,
     ScanResult, NodeKind, Span, ParseDiagnostic, TransactionAccess, TransactionOptions,
-    ColumnReference, ExpressionInfo, StatementSplits, StackBounds, ParseMode, ParseErrorKind, SearchOccurrence,
+    ColumnReference, ExpressionInfo, ExpressionRootFunction, StatementSplits, StackBounds, ParseMode, ParseErrorKind, SearchOccurrence,
     AccountKind, AccountNameForm, AccountIdentity,
     AnalyzeAction, AnalyzeDefinition, AuthenticationKind, AccountLimits, TlsField, TlsMode, TlsRequirement, RoleSelection, Privilege, PrivilegeScope, PrivilegeObject, AccessOptions,
     PrivilegeTarget, ExplainFormat, ExplainDisplay, SetOperator, AliasForm,
@@ -86,7 +86,7 @@ pub use select_into::{
 };
 pub use parser::{parse, Parsed};
 pub use diagnostic::ParseFailure;
-pub use inspect::syntax_literals;
+pub use inspect::{expression_root_function, syntax_literals};
 pub use batch::{compress_insert, compress_values, restore_parameter_sql};
 pub use prefix::{classify_statement, explain_body_offset, normalized_sql_length, is_single_statement, split_sql, fast_parameterization_allowed, transaction_command, insert_outline_hint};
 pub use parameterize::{projection_names, resolve_unary, UnaryOperand, UnaryResolution, ParameterEffects, parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};

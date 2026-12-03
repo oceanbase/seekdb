@@ -561,7 +561,16 @@ int32_t apply_alteration_drop_column(AlterTableCompileAdapter &ctx, const BoundC
 int32_t compile_alteration_add_index(AlterTableCompileAdapter &ctx, const BoundAlterIndex &index) noexcept;
 AlterVisibility alteration_column_visibility(AlterTableCompileAdapter &ctx) noexcept;
 AlterConstraintChanges alteration_constraint_changes(const AlterTableCompileAdapter &ctx) noexcept;
-int32_t check_alteration_columns(AlterTableCompileAdapter &ctx) noexcept;
+struct AlterDependencyCount;
+struct AlterDependencyColumn;
+struct AlterGeneratedInspection;
+enum class AlterDependencyDiagnostic : uint8_t;
+AlterDependencyCount read_alter_dependency_count(const AlterTableCompileAdapter &ctx) noexcept;
+AlterDependencyColumn read_alter_dependency_column(const AlterTableCompileAdapter &ctx, size_t slot) noexcept;
+AlterGeneratedInspection inspect_alter_generated_expression(const AlterTableCompileAdapter &ctx,
+    rust::Slice<const uint8_t> source) noexcept;
+bool alter_generated_builtin_exists(rust::Slice<const uint8_t> name) noexcept;
+int32_t report_alter_dependency_error(AlterDependencyDiagnostic error, rust::Slice<const uint8_t> name) noexcept;
 void use_alteration_inplace_algorithm(AlterTableCompileAdapter &ctx) noexcept;
 AlterOptionsFact finalize_alteration_options(AlterTableCompileAdapter &ctx) noexcept;
 int32_t pin_alteration_dependencies(AlterTableCompileAdapter &ctx) noexcept;
