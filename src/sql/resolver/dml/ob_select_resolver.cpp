@@ -1132,13 +1132,13 @@ bool binding::is_candidate(const peg::Node &syntax, const ObResolverParams &para
       && &peg::view_definition(*statement).query == &syntax;
   const bool direct = (statement == &syntax || insert_source)
       && !params.is_from_create_table_ && !params.is_from_create_view_;
-  // SPI rewrites PL locals to parameters before executing a static statement.
-  const bool static_pl = params.is_from_pl_ && !params.is_dynamic_sql_ && session->is_user_session();
+  // User SQL executed via SPI keeps the caller session and the ordinary SQL namespace.
+  const bool user_pl = params.is_from_pl_ && session->is_user_session();
   return (direct || create_table || create_view)
       && params.syntax_->metadata().parse_mode_ == peg::ParseMode::Sql
       && !params.syntax_->metadata().pl_context_
       && params.secondary_namespace_ == nullptr
-      && (!session->is_inner() || static_pl) && !params.is_restore_
+      && (!session->is_inner() || user_pl) && !params.is_restore_
       && !session->get_ddl_info().is_ddl()
       && !session->get_ddl_info().is_dummy_ddl_for_inner_visibility();
 }
