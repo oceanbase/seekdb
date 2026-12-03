@@ -195,11 +195,24 @@ impl<'a> PlSqlExpression<'a> {
     /// Function expressions that need validation in the SQL host.
     pub fn function(expression: &'a Node) -> Option<Self> {
         let mut has_function = false;
-        pl_scalar_syntax(expression, true, |_, _| {
+        pl_scalar_syntax(expression, true, PlScalarScope::Routine, |_, _| {
             has_function = true;
             true
         })?;
         has_function.then_some(Self { expression, is_query: false, requires_function: true })
+    }
+
+    /// A package parameter default that can be prepared without a PL scope.
+    pub fn parameter_default(expression: &'a Node) -> Option<Self> {
+        let root = expression.unparenthesized();
+        if !matches!(root.kind, Kind::Binary | Kind::Case | Kind::If | Kind::IsNull
+            | Kind::CurrentTimestamp | Kind::CurrentTime | Kind::CurrentDate
+            | Kind::Cast | Kind::Is | Kind::In | Kind::Between)
+        {
+            return None;
+        }
+        pl_scalar_syntax(root, false, PlScalarScope::ParameterDefault, |_, _| false)?;
+        Some(Self { expression, is_query: false, requires_function: false })
     }
 
     pub fn expression(&self) -> &'a Node {
@@ -231,13 +244,22 @@ impl<'a> PlSqlExpression<'a> {
 }
 
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
-    pl_scalar_syntax(expression, false, |node, name| {
+    pl_scalar_syntax(expression, false, PlScalarScope::Routine, |node, name| {
         crate::expression::call_qualifiers(node).is_empty() && is_scalar_call_function(name)
     })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum PlScalarScope {
+    Routine,
+    ParameterDefault,
+}
+
 fn pl_scalar_syntax(
-    expression: &Node, explicit_collation: bool, mut accepts_function: impl FnMut(&Node, &str) -> bool,
+    expression: &Node,
+    explicit_collation: bool,
+    scope: PlScalarScope,
+    mut accepts_function: impl FnMut(&Node, &str) -> bool,
 ) -> Option<bool> {
     use crate::bridge::ffi::BinaryOperator;
     use crate::expression::{call_arguments, call_name, call_qualifiers, is_literal};
@@ -245,19 +267,20 @@ fn pl_scalar_syntax(
     let root = expression.unparenthesized();
     let mut pending = vec![root];
     let mut reads_session = false;
+    let in_routine = scope == PlScalarScope::Routine;
     while let Some(node) = pending.pop() {
         match node.kind {
-            Kind::GetUserVariable | Kind::UserVariable | Kind::SystemVariable => reads_session = true,
-            Kind::Column if !name_is_wildcard(node) && name_parts(node).len() == 1 => {}
+            Kind::GetUserVariable | Kind::UserVariable | Kind::SystemVariable if in_routine => reads_session = true,
+            Kind::Column if in_routine && !name_is_wildcard(node) && name_parts(node).len() == 1 => {}
             Kind::Parenthesized | Kind::Unary | Kind::Between | Kind::In | Kind::Is
             | Kind::ExprList | Kind::Case | Kind::WhenList | Kind::When => {
                 pending.extend(&node.children);
             }
             Kind::Missing => {}
             Kind::SetCollation if explicit_collation => pending.push(node.explicit_collation()?.0),
-            // A parent operator can re-deduce a decimal quotient with a
-            // different SQL result scale. Keep that path on the PL resolver.
-            Kind::Binary if std::ptr::eq(node, root) && node.as_binary()
+            // Parameter defaults prepare the entire expression with its SQL
+            // assignment. Other scalar operands can be retyped by the caller.
+            Kind::Binary if (!in_routine || std::ptr::eq(node, root)) && node.as_binary()
                 .is_some_and(|binary| binary.operator() == BinaryOperator::Divide) => {
                 pending.extend(&node.children);
             }
@@ -276,6 +299,14 @@ fn pl_scalar_syntax(
                 pending.push(argument);
             }
             Kind::If | Kind::IsNull => pending.extend(call_arguments(node)),
+            Kind::CurrentDate if !in_routine && call_arguments(node).is_empty() => {}
+            Kind::CurrentTimestamp | Kind::CurrentTime if !in_routine => match call_arguments(node) {
+                [] => {}
+                [precision] if precision.as_literal().is_some_and(|literal| {
+                    literal.kind == crate::LiteralKind::Integer && literal.integer <= 6
+                }) => {}
+                _ => return None,
+            },
             Kind::Function => {
                 let (name, arguments) = if node.children.len() == 2 && matches!(call_qualifiers(node).len(), 1 | 2) {
                     (call_name(node), call_arguments(node))

@@ -188,9 +188,44 @@ fn timestamp_parameter_defaults_keep_the_callers_time_zone() {
         assert_eq!(bind(source, true), Some(CompiledParameterDefault::SqlExpression));
     }
     assert_eq!(bind(b"'2023-02-29 00:00:00.000'", true), None);
-    assert_eq!(bind(b"CURRENT_TIMESTAMP(3)", true), None);
+    assert_eq!(bind(b"CURRENT_TIMESTAMP(3)", true), Some(CompiledParameterDefault::SqlExpression));
     assert_eq!(bind(b"'2024-02-29 23:59:59.123'", false), None);
     assert_eq!(bind(b"NULL", true), Some(CompiledParameterDefault::Constant(Value::Null)));
+}
+
+#[test]
+fn package_default_expressions_resolve_without_a_pl_scope() {
+    use crate::compiler::{CompiledParameterDefault, compile_parameter_default};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{DateRepresentation, IntegerType, IntegerWidth, SqlType};
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let bind = |source: &str| {
+        let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        compile_parameter_default(parsed.root(), integer, true, DateRepresentation::Epoch)
+    };
+    for source in [
+        "2 + 3 * 4",
+        "IF(1, 17, 1 / 0)",
+        "CASE WHEN 1 > 0 THEN (7 / 8) + 1 ELSE 2 END",
+        "CURRENT_TIMESTAMP(3)",
+        "CURRENT_DATE",
+        "CURRENT_TIME(2)",
+    ] {
+        assert_eq!(bind(source), Some(CompiledParameterDefault::SqlExpression), "{source}");
+    }
+    for source in [
+        "v + 1",
+        "@v + 1",
+        "@@sql_mode + 1",
+        "IF(1, 17, @v)",
+        "user_package.f(1)",
+        "local_fn(3) + 1",
+        "'x'",
+    ] {
+        assert_eq!(bind(source), None, "{source}");
+    }
 }
 
 #[test]

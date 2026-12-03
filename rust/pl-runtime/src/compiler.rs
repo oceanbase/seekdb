@@ -5202,7 +5202,8 @@ pub fn compile_parameter_default(
             Some(CompiledParameterDefault::SqlExpression)
         }
         _ => compile_constant_parameter_default(syntax, target, source_is_utf8, dates)
-            .map(CompiledParameterDefault::Constant),
+            .map(CompiledParameterDefault::Constant)
+            .or_else(|| PlSqlExpression::parameter_default(syntax).map(|_| CompiledParameterDefault::SqlExpression)),
     }
 }
 
