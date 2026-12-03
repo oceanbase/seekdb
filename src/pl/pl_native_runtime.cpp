@@ -18,6 +18,7 @@
 
 #include "pl_native_program.h"
 #include "ob_pl_dependency_util.h"
+#include "ob_pl_resolver.h"
 #include "ob_pl_stmt.h"
 #include "pl_source_location.h"
 #include "common/timezone/ob_time_convert.h"
@@ -1283,6 +1284,37 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
   return result;
 }
 
+static bool compatible_trigger_records(const NativeSqlPrepareContext &context, const ObTableSchema &table,
+                                       bool &accepts_old, bool &accepts_new)
+{
+  const auto &rows = context.trigger_rows_;
+  const auto same_table = [&](const ObRecordType *row) {
+    return row != nullptr && row->get_user_type_id() == table.get_table_id();
+  };
+  accepts_old = same_table(rows[0]);
+  accepts_new = same_table(rows[1]);
+  if ((rows[0] == nullptr || accepts_old) && (rows[1] == nullptr || accepts_new)) {
+    return accepts_old || accepts_new;
+  }
+
+  ObArenaAllocator allocator("PlCallRowtype");
+  ObPLEnumSetCtx enum_set_ctx(allocator);
+  ObPLPackageGuard package_guard{};
+  ObMySQLProxy sql_proxy;
+  ObPLResolveCtx resolve_ctx(allocator, context.session_, context.schema_guard_, package_guard, sql_proxy, false);
+  resolve_ctx.enum_set_ctx_ = &enum_set_ctx;
+  ObRecordType *formal = nullptr;
+  const int code = ObPLResolver::build_record_type_by_schema(resolve_ctx, &table, formal);
+  DEFER(if (formal != nullptr) { formal->~ObRecordType(); });
+  if (code != OB_SUCCESS || formal == nullptr) {
+    return false;
+  }
+  const auto check_row = [&](const ObRecordType *row, bool &matched) {
+    return matched || row == nullptr || row->is_compatble(*formal, matched) == OB_SUCCESS;
+  };
+  return check_row(rows[0], accepts_old) && check_row(rows[1], accepts_new) && (accepts_old || accepts_new);
+}
+
 static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlPrepareContext &context,
                                                                  const share::schema::ObRoutineInfo &routine,
                                                                  const share::schema::ObPackageInfo *package)
@@ -1309,15 +1341,7 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlP
           || (context.trigger_rows_[0] == nullptr && context.trigger_rows_[1] == nullptr)
           || context.schema_guard_.get_table_schema(parameter->get_type_owner(), parameter->get_type_name(),
                                                     false, table) != OB_SUCCESS
-          || table == nullptr) {
-        return result;
-      }
-      const auto matches_table = [&](const ObRecordType *row) {
-        return row != nullptr && row->get_user_type_id() == table->get_table_id();
-      };
-      accepts_old = matches_table(context.trigger_rows_[0]);
-      accepts_new = matches_table(context.trigger_rows_[1]);
-      if (!accepts_old && !accepts_new) {
+          || table == nullptr || !compatible_trigger_records(context, *table, accepts_old, accepts_new)) {
         return result;
       }
     }
