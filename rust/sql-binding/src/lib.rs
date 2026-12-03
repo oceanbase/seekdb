@@ -551,6 +551,7 @@ pub enum BindError<CatalogError> {
     DuplicateStar,
     UnknownStarTable(Vec<u8>),
     QualifiedUsingColumn,
+    UnsupportedNaturalJoinSource,
     InvalidAggregate,
     DistinctNotAllowed,
     DuplicateLambdaParameter,

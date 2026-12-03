@@ -2084,8 +2084,9 @@ int ObDMLResolver::collect_table_column_names(const TableItem &table_item, ObIAr
       }
     }
   } else {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "current table item");
+    binding::Diagnostic diagnostic;
+    diagnostic.status = binding::BindStatus::UnsupportedNaturalJoinSource;
+    ret = binding::report_error(diagnostic);
   }
   return ret;
 }

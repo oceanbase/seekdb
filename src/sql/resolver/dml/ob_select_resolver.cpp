@@ -1391,6 +1391,9 @@ int binding::report_error(const Diagnostic &result)
       return OB_ERR_VIEW_SELECT_CONTAIN_INTO;
     case Status::QualifiedUsingColumn:
       return OB_ERR_QUALIFIER_EXISTS_FOR_USING_COLUMN;
+    case Status::UnsupportedNaturalJoinSource:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "current table item");
+      return OB_NOT_SUPPORTED;
     case Status::DistinctNotAllowed: return OB_DISTINCT_NOT_ALLOWED;
     case Status::DuplicateLambdaParameter: return OB_ERR_PARAM_DUPLICATE;
     case Status::UnnestColumnCount:

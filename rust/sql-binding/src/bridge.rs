@@ -121,6 +121,7 @@ mod ffi {
         DuplicateStar,
         UnknownStarTable,
         QualifiedUsingColumn,
+        UnsupportedNaturalJoinSource,
         InvalidAggregate,
         DistinctNotAllowed,
         DuplicateLambdaParameter,
@@ -2119,6 +2120,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
             BindStatus::UnknownStarTable
         }
         BindError::QualifiedUsingColumn => BindStatus::QualifiedUsingColumn,
+        BindError::UnsupportedNaturalJoinSource => BindStatus::UnsupportedNaturalJoinSource,
         BindError::InvalidAggregate => BindStatus::InvalidAggregate,
         BindError::DistinctNotAllowed => BindStatus::DistinctNotAllowed,
         BindError::DuplicateLambdaParameter => BindStatus::DuplicateLambdaParameter,

@@ -1231,7 +1231,7 @@ impl<'sql> JoinInput<'sql> {
                 matches!(source.relation, BoundRelation::Derived { lateral: true, .. })
             })
         {
-            return Ok(None);
+            return Err(BindError::UnsupportedNaturalJoinSource);
         }
         let (conditions, keys) = if let Some(rows) = rows {
             let mut left_row = rows.rows[left.0].take().expect("left output");
