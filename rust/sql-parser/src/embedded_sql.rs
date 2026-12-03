@@ -73,7 +73,7 @@ pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
     match statement.kind {
         Kind::Select => {
             let targets = crate::query::query_into_variables(statement);
-            (!targets.is_empty()).then_some(targets)
+            (!targets.is_empty() || crate::query::into(statement).is_none()).then_some(targets)
         }
         Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete
         | Kind::Begin | Kind::Commit | Kind::Rollback | Kind::Savepoint

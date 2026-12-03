@@ -1756,6 +1756,15 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     const bool controls_transaction = ObStmt::is_tcl_stmt(sql.kind_);
     const bool modifies_data = ObStmt::is_dml_write_stmt(sql.kind_)
         || controls_transaction || ObStmt::is_savepoint_stmt(sql.kind_);
+    if (OB_SUCC(ret) && sql.kind_ == stmt::T_SELECT && sql.outputs_.types_.empty() && !opens_cursor) {
+      const bool in_trigger = context.session_.is_for_trigger_package();
+      if (context.ast_.is_function() || in_trigger) {
+        ret = OB_ER_SP_NO_RETSET;
+        LOG_USER_ERROR(OB_ER_SP_NO_RETSET, in_trigger ? "trigger" : "function");
+      } else {
+        context.ast_.set_multi_results();
+      }
+    }
     if (OB_SUCC(ret) && sql.kind_ == stmt::T_DIAGNOSTICS) {
       CK (!opens_cursor && command.outputs.empty() && command.diagnostic_slots.size() == command.inputs.size());
       if (OB_SUCC(ret)) {
@@ -1763,7 +1772,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         sql.stacked_diagnostics_ = command.stacked_diagnostics;
       }
     } else {
-      CK ((opens_cursor || !sql.outputs_.types_.empty()) ? sql.kind_ == stmt::T_SELECT : modifies_data);
+      CK (sql.kind_ == stmt::T_SELECT || (!opens_cursor && sql.outputs_.types_.empty() && modifies_data));
     }
     if (OB_SUCC(ret) && controls_transaction) {
       if (context.ast_.is_function() || context.session_.is_for_trigger_package()) {
