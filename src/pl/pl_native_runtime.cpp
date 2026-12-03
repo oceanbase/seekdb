@@ -727,9 +727,9 @@ int convert_signal_inputs(ObPLExecCtx &ctx, const NativeRoutine &routine, const 
   return ret;
 }
 
-int convert_trigger_field(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeTriggerAssignment &request,
-                          const ParamStore &bindings, ObIAllocator &allocator, ParamStore &outputs,
-                          std::optional<int> &diagnostic_code)
+int convert_assignment(ObPLExecCtx &ctx, const NativeRoutine &routine, const NativeTypedAssignment &request,
+                       const ParamStore &bindings, ObIAllocator &allocator, ParamStore &outputs,
+                       std::optional<int> &diagnostic_code)
 {
   int ret = OB_SUCCESS;
   ObObjParam source;
@@ -749,7 +749,7 @@ int convert_trigger_field(ObPLExecCtx &ctx, const NativeRoutine &routine, const 
     }
     OZ (outputs.push_back(converted));
   }
-  if (OB_FAIL(ret)) {
+  if (OB_FAIL(ret) && request.uses_trigger_diagnostics_) {
     if (const auto *warnings = ob_get_tsi_warning_buffer(); warnings != nullptr) {
       diagnostic_code = warnings->get_err_code();
     }
@@ -1946,6 +1946,11 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       const auto type = from_routine_type(input);
       bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
     }
+    if (command.op == Op::ConvertAssignment) {
+      CK (bindings.size() == 1 && outputs.types_.size() == 1);
+      OX (commands.push_back({NativeTypedAssignment{outputs.types_.front(), false, std::nullopt}, std::move(bindings)}));
+      continue;
+    }
     if (command.package_access != runtime::PackageAccess::None) {
       const bool write = command.package_access == runtime::PackageAccess::Write;
       CK (command.op == Op::Sql);
@@ -2714,9 +2719,9 @@ int ObPLExecState::execute()
           } else if (const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
                      assignment != nullptr) {
             code = assign_session_variable(ctx, *routine, *assignment, bindings);
-          } else if (const auto *assignment = std::get_if<NativeTriggerAssignment>(&command.operation_);
+          } else if (const auto *assignment = std::get_if<NativeTypedAssignment>(&command.operation_);
                      assignment != nullptr) {
-            code = convert_trigger_field(ctx, *routine, *assignment, bindings, bind_allocator, values, diagnostic_code);
+            code = convert_assignment(ctx, *routine, *assignment, bindings, bind_allocator, values, diagnostic_code);
           } else if (const auto *signal = std::get_if<NativeSignalInputs>(&command.operation_); signal != nullptr) {
             code = convert_signal_inputs(ctx, *routine, *signal, bindings, values);
           } else if (const auto *read = std::get_if<NativeSessionRead>(&command.operation_); read != nullptr) {

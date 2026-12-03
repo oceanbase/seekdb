@@ -169,6 +169,7 @@ pub enum FirstUseError {
 
 pub enum CommandKind {
     Sql { user_outputs: Vec<UserVariableOutput> },
+    ConvertAssignment,
     ScalarQuery { offset: usize, mode: QueryMode },
     CaseCompare,
     Diagnostics { stacked: bool, slots: Vec<Slot> },
@@ -1462,6 +1463,11 @@ impl<'a> Predicate<'a> {
 struct Binding {
     slot: Slot,
     ty: SqlType,
+}
+
+enum BoundAssignment {
+    Scalar(NodeId),
+    Host(crate::SqlId, Box<[NodeId]>),
 }
 
 struct TriggerBinding {
@@ -2781,25 +2787,13 @@ impl<'a> Binder<'a> {
                 });
             }
         };
-        match declaration.default {
-            Some(RoutineValue::Query(query)) => {
-                let (command, bindings) = self.bind_scalar_query(&query, Some(ty), QueryMode::Declared)?;
-                for name in declaration.names {
-                    let binding = self.declare(name, ty)?;
-                    self.assign_query(command, bindings.clone(), binding.slot);
-                }
-            }
-            default => {
-                let expression = match default {
-                    Some(RoutineValue::Scalar(input)) => self.bind_assignment(&input, ty)?,
-                    None => self.emit_expression(Expr::Constant(Value::Null)),
-                    Some(RoutineValue::Query(_)) => unreachable!(),
-                };
-                for name in declaration.names {
-                    let binding = self.declare(name, ty)?;
-                    self.instructions.push(Instruction::Assign { slot: binding.slot, expression });
-                }
-            }
+        let assignment = match &declaration.default {
+            Some(value) => self.bind_assignment_value(value, ty)?,
+            None => BoundAssignment::Scalar(self.emit_expression(Expr::Constant(Value::Null))),
+        };
+        for name in declaration.names {
+            let binding = self.declare(name, ty)?;
+            self.emit_assignment(&assignment, binding.slot);
         }
         let after = self.instructions.len();
         if after - before > 1 {
@@ -3967,17 +3961,47 @@ impl<'a> Binder<'a> {
         self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::new([destination]) });
     }
 
-    fn assign_value(&mut self, target: Binding, value: &RoutineValue<'a>) -> Result<(), CompileError> {
-        match value {
-            RoutineValue::Scalar(input) => {
-                let expression = self.bind_assignment_with_package_reads(input, target.ty)?;
-                self.instructions.push(Instruction::Assign { slot: target.slot, expression });
-            }
+    fn bind_assignment_value(&mut self, value: &RoutineValue<'a>, target: SqlType) -> Result<BoundAssignment, CompileError> {
+        let input = match value {
+            RoutineValue::Scalar(input) => input,
             RoutineValue::Query(query) => {
-                let (command, bindings) = self.bind_scalar_query(query, Some(target.ty), QueryMode::Declared)?;
-                self.assign_query(command, bindings, target.slot);
+                let (command, bindings) = self.bind_scalar_query(query, Some(target), QueryMode::Declared)?;
+                return Ok(BoundAssignment::Host(command, bindings));
+            }
+        };
+        if matches!(target, SqlType::Temporal(_)) {
+            if let Some(source @ (SqlType::Char(_) | SqlType::Varchar(_))) = self.input_type(input)? {
+                let value = self.bind_input(input, Some(source))?;
+                let command = self.add_sql(BoundSql {
+                    kind: CommandKind::ConvertAssignment,
+                    route_position: None,
+                    route_sql: Vec::new(),
+                    sql: Vec::new(),
+                    inputs: vec![source],
+                    outputs: vec![target],
+                })?;
+                return Ok(BoundAssignment::Host(command, Box::new([value])));
             }
         }
+        self.bind_assignment(input, target).map(BoundAssignment::Scalar)
+    }
+
+    fn emit_assignment(&mut self, assignment: &BoundAssignment, slot: Slot) {
+        match assignment {
+            BoundAssignment::Scalar(expression) => {
+                self.instructions.push(Instruction::Assign { slot, expression: *expression });
+            }
+            BoundAssignment::Host(command, bindings) => self.assign_query(*command, bindings.clone(), slot),
+        }
+    }
+
+    fn assign_value(&mut self, target: Binding, value: &RoutineValue<'a>) -> Result<(), CompileError> {
+        if let (Some(scope), RoutineValue::Scalar(input)) = (self.options.package_scope, value) {
+            self.load_package_operands(input, scope)?;
+        }
+        let assignment = self.bind_assignment_value(value, target.ty);
+        self.package_reads.clear();
+        self.emit_assignment(&assignment?, target.slot);
         Ok(())
     }
 

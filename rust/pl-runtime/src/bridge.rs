@@ -494,6 +494,7 @@ mod ffi {
         Raise,
         Signal,
         Resignal,
+        ConvertAssignment,
     }
 
     struct StatementSpec {
@@ -1497,6 +1498,7 @@ fn compile_body(
                         (Op::ScalarQuery, 0, Vec::new(), false)
                     }
                     CommandKind::CaseCompare => (Op::CaseCompare, 0, Vec::new(), false),
+                    CommandKind::ConvertAssignment => (Op::ConvertAssignment, 0, Vec::new(), false),
                     CommandKind::Setting { name, scope, is_default } => {
                         setting = ffi::VariableSetting {
                             scope: match scope {

@@ -183,7 +183,7 @@ public:
     const bool uses_sql_expressions = std::any_of(commands_.begin(), commands_.end(), [](const NativeCommand &command) {
       const auto *call = std::get_if<NativeCall>(&command.operation_);
       const auto *assignment = std::get_if<NativeSessionAssignment>(&command.operation_);
-      const auto *trigger_assignment = std::get_if<NativeTriggerAssignment>(&command.operation_);
+      const auto *trigger_assignment = std::get_if<NativeTypedAssignment>(&command.operation_);
       const auto *cursor = std::get_if<NativeCursor>(&command.operation_);
       return std::holds_alternative<NativeSqlScalar>(command.operation_)
           || std::holds_alternative<NativeDynamicSql>(command.operation_)
@@ -1800,11 +1800,11 @@ private:
       return false;
     }
     const auto &type = field.get_orig_access_idxs().at(1).elem_type_;
-    NativeCommand command{NativeTriggerAssignment{*type.get_data_type(), type.get_not_null(), std::nullopt}, {}};
+    NativeCommand command{NativeTypedAssignment{*type.get_data_type(), type.get_not_null(), std::nullopt, true}, {}};
     runtime::StatementSpec spec{};
     const auto *source = assignment.get_value_expr(index);
     if (!bind(source, command, spec)) {
-      auto &expression = std::get<NativeTriggerAssignment>(command.operation_).sql_value_;
+      auto &expression = std::get<NativeTypedAssignment>(command.operation_).sql_value_;
       expression.emplace(NativeSqlScalar{assignment.get_value_index(index), {}, true});
       if (!bind_sql_scalar(source, command, spec, expression->input_slots_)) {
         return false;

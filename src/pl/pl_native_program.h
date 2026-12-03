@@ -150,11 +150,12 @@ struct NativeSessionRead
   common::ObString variable_;
 };
 
-struct NativeTriggerAssignment
+struct NativeTypedAssignment
 {
   common::ObDataType type_;
   bool not_null_;
   std::optional<NativeSqlScalar> sql_value_;
+  bool uses_trigger_diagnostics_ = false;
 };
 
 struct NativeSignalInputs
@@ -191,7 +192,7 @@ struct NativeCommand
 {
   std::variant<NativeSql, NativeCall, NativeInterface, NativeCursor,
       NativeSessionAssignment, NativeSessionRead, NativeSqlScalar, NativeDynamicSql,
-      NativeTriggerAssignment, NativeSignalInputs> operation_;
+      NativeTypedAssignment, NativeSignalInputs> operation_;
   std::vector<NativeBinding> bind_types_;
 };
 
