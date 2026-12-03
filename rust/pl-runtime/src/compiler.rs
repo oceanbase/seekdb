@@ -5174,8 +5174,40 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// Bind a literal parameter default with the routine assignment rules.
+#[derive(Debug, PartialEq)]
+pub enum CompiledParameterDefault {
+    Constant(Value),
+    SqlExpression,
+}
+
 pub fn compile_parameter_default(
+    syntax: &Node,
+    target: SqlType,
+    source_is_utf8: bool,
+    dates: DateRepresentation,
+) -> Option<CompiledParameterDefault> {
+    let literal = strip_parentheses(syntax);
+    match (target, literal.kind()) {
+        (SqlType::Temporal(TemporalType::Timestamp(precision)), NodeKind::String | NodeKind::TimestampLiteral)
+            if source_is_utf8 =>
+        {
+            let literal = literal.as_literal()?;
+            if literal.concatenated {
+                return None;
+            }
+            Temporal::parse_canonical_literal(
+                literal.text, TemporalType::DateTime(precision), dates, FractionalSecondsMode::Round,
+            )?;
+            // The prepared SQL expression reads the caller's time zone at execution.
+            Some(CompiledParameterDefault::SqlExpression)
+        }
+        _ => compile_constant_parameter_default(syntax, target, source_is_utf8, dates)
+            .map(CompiledParameterDefault::Constant),
+    }
+}
+
+/// Bind a literal parameter default with the routine assignment rules.
+pub(crate) fn compile_constant_parameter_default(
     syntax: &Node,
     target: SqlType,
     source_is_utf8: bool,

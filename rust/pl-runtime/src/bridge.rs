@@ -166,8 +166,14 @@ mod ffi {
         text_collation: ScalarKind,
     }
 
+    enum ParameterDefaultKind {
+        Unsupported,
+        Constant,
+        SqlExpression,
+    }
+
     struct CompiledParameterDefault {
-        supported: bool,
+        kind: ParameterDefaultKind,
         value: Scalar,
     }
 
@@ -1375,6 +1381,8 @@ fn compile_parameter_default(
     target: ffi::RoutineType,
     source_collation: ffi::ScalarKind,
 ) -> ffi::CompiledParameterDefault {
+    use crate::compiler::CompiledParameterDefault as Default;
+    use ffi::ParameterDefaultKind;
     use ffi::RoutineTypeKind as Kind;
     use sql_scalar::DateRepresentation;
     let calendar_dates = matches!(target.kind, Kind::CalendarDate | Kind::CalendarDateTime);
@@ -1382,10 +1390,12 @@ fn compile_parameter_default(
     let value = decode_routine_type(&target, calendar_dates).and_then(|ty| {
         crate::compiler::compile_parameter_default(syntax, ty, native_collation(source_collation).is_some(), dates)
     });
-    ffi::CompiledParameterDefault {
-        supported: value.is_some(),
-        value: value.unwrap_or(Value::Null).into(),
-    }
+    let (kind, value) = match value {
+        Some(Default::Constant(value)) => (ParameterDefaultKind::Constant, value),
+        Some(Default::SqlExpression) => (ParameterDefaultKind::SqlExpression, Value::Null),
+        None => (ParameterDefaultKind::Unsupported, Value::Null),
+    };
+    ffi::CompiledParameterDefault { kind, value: value.into() }
 }
 
 fn compile_body(

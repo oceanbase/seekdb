@@ -48,7 +48,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
 
 #[test]
 fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
-    use crate::compiler::compile_parameter_default;
+    use crate::compiler::compile_constant_parameter_default;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{DecimalType, IntegerType, IntegerWidth, SqlType};
 
@@ -58,7 +58,7 @@ fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
     let bind = |source: &[u8], ty| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), ty, false, sql_scalar::DateRepresentation::Epoch)
+        compile_constant_parameter_default(parsed.root(), ty, false, sql_scalar::DateRepresentation::Epoch)
     };
 
     assert_eq!(bind(b"-128", signed), Some(Value::Signed(-128)));
@@ -74,7 +74,7 @@ fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
 
 #[test]
 fn floating_and_bit_parameter_defaults_use_the_declared_assignment() {
-    use crate::compiler::compile_parameter_default;
+    use crate::compiler::compile_constant_parameter_default;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{BitType, FloatingType, FloatingWidth, SqlType};
 
@@ -88,7 +88,7 @@ fn floating_and_bit_parameter_defaults_use_the_declared_assignment() {
     let bind = |source: &[u8], ty| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), ty, false, sql_scalar::DateRepresentation::Epoch)
+        compile_constant_parameter_default(parsed.root(), ty, false, sql_scalar::DateRepresentation::Epoch)
     };
 
     assert_eq!(bind(b"1.23456789e0", single), Some(Value::Float32(1.2345679)));
@@ -107,7 +107,7 @@ fn floating_and_bit_parameter_defaults_use_the_declared_assignment() {
 
 #[test]
 fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes() {
-    use crate::compiler::compile_parameter_default;
+    use crate::compiler::compile_constant_parameter_default;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{BinaryStringType, CharacterType, CollationCoercibility, SqlType, TextCollation, TextType};
 
@@ -117,7 +117,7 @@ fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes(
     let bind = |source: &str, ty, source_is_utf8| {
         let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), ty, source_is_utf8, sql_scalar::DateRepresentation::Epoch)
+        compile_constant_parameter_default(parsed.root(), ty, source_is_utf8, sql_scalar::DateRepresentation::Epoch)
     };
 
     assert_eq!(bind("'é猫x'", SqlType::Varchar(chars), true), Some(Value::Text(Arc::from("é猫x".as_bytes()), text)));
@@ -134,7 +134,7 @@ fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes(
 
 #[test]
 fn temporal_parameter_defaults_round_and_keep_the_declared_date_representation() {
-    use crate::compiler::compile_parameter_default;
+    use crate::compiler::compile_constant_parameter_default;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
     use sql_scalar::{
         CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision, SqlType,
@@ -144,7 +144,7 @@ fn temporal_parameter_defaults_round_and_keep_the_declared_date_representation()
     let bind = |source: &[u8], ty, dates| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), SqlType::Temporal(ty), true, dates)
+        compile_constant_parameter_default(parsed.root(), SqlType::Temporal(ty), true, dates)
     };
     let calendar = DateRepresentation::Calendar;
     let epoch = DateRepresentation::Epoch;
@@ -164,9 +164,33 @@ fn temporal_parameter_defaults_round_and_keep_the_declared_date_representation()
     assert_eq!(bind(b"'9999-12-31 23:59:59.9995'", TemporalType::DateTime(millis), calendar), None);
     assert_eq!(bind(b"'-01:02:03.4565'", TemporalType::Time(millis), epoch), Some(Value::Temporal(Temporal::Time(-3_723_456_000))));
     assert_eq!(bind(b"'839:00:00'", TemporalType::Time(millis), epoch), None);
-    assert_eq!(bind(b"'2024-02-29 23:59:59.123'", TemporalType::Timestamp(millis), calendar), None);
     assert_eq!(bind(b"2024", TemporalType::Year, epoch), Some(Value::Temporal(Temporal::Year(2024))));
     assert_eq!(bind(b"2156", TemporalType::Year, epoch), None);
+}
+
+#[test]
+fn timestamp_parameter_defaults_keep_the_callers_time_zone() {
+    use crate::compiler::{CompiledParameterDefault, compile_parameter_default};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{DateRepresentation, FractionalSecondsPrecision, SqlType, TemporalType};
+
+    let timestamp = SqlType::Temporal(TemporalType::Timestamp(FractionalSecondsPrecision::new(3).unwrap()));
+    let bind = |source: &[u8], source_is_utf8| {
+        let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        compile_parameter_default(parsed.root(), timestamp, source_is_utf8, DateRepresentation::Epoch)
+    };
+    for source in [
+        b"'2024-02-29 23:59:59.123'".as_slice(),
+        b"(TIMESTAMP '2024-02-29 23:59:59.123')",
+        b"'9999-01-01 00:00:00.000'",
+    ] {
+        assert_eq!(bind(source, true), Some(CompiledParameterDefault::SqlExpression));
+    }
+    assert_eq!(bind(b"'2023-02-29 00:00:00.000'", true), None);
+    assert_eq!(bind(b"CURRENT_TIMESTAMP(3)", true), None);
+    assert_eq!(bind(b"'2024-02-29 23:59:59.123'", false), None);
+    assert_eq!(bind(b"NULL", true), Some(CompiledParameterDefault::Constant(Value::Null)));
 }
 
 #[test]

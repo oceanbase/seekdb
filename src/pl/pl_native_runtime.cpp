@@ -2038,17 +2038,13 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
 enum class StoredFunctions { Disallowed, Allowed, Required };
 
 // Resolve the host scalar with the types of the Rust-bound local operands.
-static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &text,
+static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ParsedSql &parsed,
                                const std::vector<NativeBinding> &bindings, size_t start,
                                size_t count, size_t offset, bool control_cast_warnings, ObRawExpr *&expression,
-                               const ObDataType *assignment_type = nullptr, bool report_location = true,
-                               StoredFunctions functions_mode = StoredFunctions::Disallowed,
-                               bool predicate = false)
+                               const ObDataType *assignment_type, bool report_location,
+                               StoredFunctions functions_mode, bool predicate)
 {
   int ret = OB_SUCCESS;
-  ObParser parser(context.allocator_, context.session_.get_sql_mode());
-  ParsedSql parsed;
-  OZ (parser.parse_pl_expression(text, parsed));
   CK (OB_NOT_NULL(parsed.statement()));
   if (OB_SUCC(ret) && functions_mode != StoredFunctions::Disallowed && context.package_body_ != nullptr) {
     for (const auto &reference : peg::embedded_sql_references(*parsed.statement())) {
@@ -2127,6 +2123,26 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
     record_pl_error_location(context.session_, pl_source_location(context.source_, offset),
                              context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
   }
+  return ret;
+}
+
+static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &text,
+                               const std::vector<NativeBinding> &bindings, size_t start,
+                               size_t count, size_t offset, bool control_cast_warnings, ObRawExpr *&expression,
+                               const ObDataType *assignment_type = nullptr, bool report_location = true,
+                               StoredFunctions functions_mode = StoredFunctions::Disallowed,
+                               bool predicate = false)
+{
+  int ret = OB_SUCCESS;
+  ObParser parser(context.allocator_, context.session_.get_sql_mode());
+  ParsedSql parsed;
+  OZ (parser.parse_pl_expression(text, parsed));
+  if (OB_FAIL(ret) && report_location) {
+    record_pl_error_location(context.session_, pl_source_location(context.source_, offset),
+                             context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
+  }
+  OZ (prepare_sql_scalar(context, parsed, bindings, start, count, offset, control_cast_warnings,
+                         expression, assignment_type, report_location, functions_mode, predicate));
   return ret;
 }
 
@@ -2877,8 +2893,13 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
         if (OB_SUCC(ret)) {
           auto compiled = runtime::compile_parameter_default(
               *parsed.statement(), to_routine_type(*type), native_text_kind(dtc_params.connection_collation_));
-          supported = compiled.supported;
-          if (supported) {
+          using Kind = runtime::ParameterDefaultKind;
+          supported = compiled.kind != Kind::Unsupported;
+          ObRawExpr *raw_expression = nullptr;
+          if (compiled.kind == Kind::SqlExpression) {
+            OZ (prepare_sql_scalar(context, parsed, {}, 0, 0, 0, false, raw_expression,
+                                   type, false, StoredFunctions::Disallowed, false));
+          } else if (compiled.kind == Kind::Constant) {
             ObObj value;
             ObConstRawExpr *expression = nullptr;
             OZ (write_scalar(compiled.value, type->get_meta_type(), type->get_accuracy(), context.allocator_, value));
@@ -2895,8 +2916,10 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
             context.session_.set_stmt_type(stmt::T_NONE);
             OZ (expression->formalize(&context.session_));
             context.session_.set_stmt_type(statement);
-            ObRawExpr *raw_expression = expression;
+            raw_expression = expression;
             OZ (ObRawExprUtils::set_call_in_pl(raw_expression));
+          }
+          if (supported) {
             OX (defaults.push_back({parameter, body_default.empty() ? effective : ObString(), raw_expression, slot}));
           }
         }
