@@ -20,7 +20,7 @@ use std::{
 
 use sql_parser::{
     query::{DerivedTable, GeneratorTable, JoinConstraint, JsonTable, NamedTable, UnnestTable},
-    JoinKind, LiteralKind, Node, UnaryOperand,
+    JoinKind, LiteralKind, Node, NodeKind, UnaryOperand,
 };
 
 use crate::namespace::{defer_host_group_checks, unique, FullJoinKeys, Namespace, QueryScope, RowColumn};
@@ -792,6 +792,34 @@ pub(crate) fn check_table_alias<E>(
         return Err(BindError::DuplicateTable(name.to_vec()));
     }
     Ok(())
+}
+
+pub(crate) enum HybridSearchArgument<'sql> {
+    Text(&'sql [u8]),
+    NumericText(&'sql [u8]),
+    UserVariable(&'sql [u8]),
+    Null,
+    InvalidType,
+    Constant,
+}
+
+pub(crate) fn bind_hybrid_search_argument(syntax: &Node) -> HybridSearchArgument<'_> {
+    use HybridSearchArgument::*;
+    if syntax.kind() == NodeKind::UserVariable {
+        return UserVariable(syntax.as_text());
+    }
+    let Some(literal) = syntax.literal() else {
+        return Constant;
+    };
+    match literal.kind {
+        LiteralKind::String if literal.charset.is_empty() && !literal.concatenated => Text(literal.text),
+        LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Decimal | LiteralKind::Float => {
+            NumericText(literal.text)
+        }
+        LiteralKind::Null => Null,
+        LiteralKind::Boolean => InvalidType,
+        _ => Constant,
+    }
 }
 
 fn generator_argument<'sql>(

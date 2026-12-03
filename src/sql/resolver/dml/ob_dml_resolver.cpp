@@ -2572,27 +2572,49 @@ int ObDMLResolver::resolve_hybrid_search_item(const peg::Node &table_node, Table
   const ParamStore &parameters = params_.param_list_ == nullptr ? empty_parameters : *params_.param_list_;
   const auto argument_text = [&](const peg::Node &node, ObString &text, const char *type_requirement) {
     int ret = OB_SUCCESS;
+    const auto bound = binding::bind_hybrid_search_argument(node);
+    using Kind = binding::HybridSearchArgumentKind;
     ObRawExpr *expression = nullptr;
     ObObj value;
-    if (node.kind() == peg::NodeKind::UserVariable) {
-      const auto name = peg::variable_name(node);
-      ObString variable_name;
-      ObSessionVariable variable;
-      OZ(ob_write_string(*allocator_, syntax_text(name), variable_name));
-      if (OB_SUCC(ret)) {
-        ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, variable_name);
-        OZ(session_info_->get_user_variable(variable_name, variable));
-        OX(value = variable.value_);
+    switch (bound.kind) {
+      case Kind::Text: {
+        ObCollationType collation = CS_TYPE_INVALID;
+        ObObjParam literal;
+        OZ(session_info_->get_collation_connection(collation));
+        OZ(ObResolverUtils::resolve_string_literal(syntax_text(bound.bytes), ObVarcharType, collation,
+                                                   nullptr, false, *allocator_, literal));
+        OX(value = literal);
+        break;
       }
-    } else if (node.kind() == peg::NodeKind::Int || node.kind() == peg::NodeKind::Uint
-               || node.kind() == peg::NodeKind::Number || node.kind() == peg::NodeKind::Double) {
-      const auto literal = peg::expression_literal(node);
-      text.assign_ptr(syntax_text(literal.text).ptr(), static_cast<int64_t>(literal.text.size()));
-      return ret;
-    } else {
-      OZ(ObResolverUtils::resolve_const_expr(params_, node, expression, nullptr));
-      OZ(ObSQLUtils::calc_const_expr(session_info_, *expression, value, *allocator_, parameters,
-                                   session_info_->get_cur_exec_ctx()));
+      case Kind::NumericText:
+        text = syntax_text(bound.bytes);
+        return ret;
+      case Kind::UserVariable: {
+        ObString variable_name;
+        ObSessionVariable variable;
+        OZ(ob_write_string(*allocator_, syntax_text(bound.bytes), variable_name));
+        if (OB_SUCC(ret)) {
+          ObCharset::casedn(CS_TYPE_UTF8MB4_GENERAL_CI, variable_name);
+          OZ(session_info_->get_user_variable(variable_name, variable));
+          OX(value = variable.value_);
+        }
+        break;
+      }
+      case Kind::Null:
+        value.set_null();
+        break;
+      case Kind::InvalidType:
+        ret = OB_INVALID_ARGUMENT;
+        LOG_USER_ERROR(OB_INVALID_ARGUMENT, type_requirement);
+        break;
+      case Kind::Constant:
+        OZ(ObResolverUtils::resolve_const_expr(params_, node, expression, nullptr));
+        OZ(ObSQLUtils::calc_const_expr(session_info_, *expression, value, *allocator_, parameters,
+                                     session_info_->get_cur_exec_ctx()));
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
     if (OB_SUCC(ret) && !value.is_null() && !value.is_string_type()) {
       ret = OB_INVALID_ARGUMENT;

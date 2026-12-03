@@ -551,6 +551,20 @@ mod ffi {
         columns: Vec<UnnestColumn<'sql>>,
     }
 
+    enum HybridSearchArgumentKind {
+        Text,
+        NumericText,
+        UserVariable,
+        Null,
+        InvalidType,
+        Constant,
+    }
+
+    struct HybridSearchArgumentBinding<'sql> {
+        kind: HybridSearchArgumentKind,
+        bytes: &'sql [u8],
+    }
+
     enum JsonTableName {
         Valid,
         Missing,
@@ -1260,6 +1274,7 @@ mod ffi {
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
+        unsafe fn bind_hybrid_search_argument<'sql>(syntax: &'sql Node) -> HybridSearchArgumentBinding<'sql>;
         type JsonTableDefinition;
         fn bound_json_table_path(definition: &JsonTableDefinition) -> &Node;
         unsafe fn bound_json_table_columns<'sql>(definition: &'sql JsonTableDefinition) -> Vec<JsonTableColumnBinding<'sql>>;
@@ -1405,6 +1420,20 @@ fn bind_unnest(node: &sql_parser::Node) -> ffi::UnnestBinding<'_> {
         }
     }
     result
+}
+
+fn bind_hybrid_search_argument(node: &sql_parser::Node) -> ffi::HybridSearchArgumentBinding<'_> {
+    use crate::sources::HybridSearchArgument;
+    use ffi::HybridSearchArgumentKind as Kind;
+    let (kind, bytes) = match crate::sources::bind_hybrid_search_argument(node) {
+        HybridSearchArgument::Text(bytes) => (Kind::Text, bytes),
+        HybridSearchArgument::NumericText(bytes) => (Kind::NumericText, bytes),
+        HybridSearchArgument::UserVariable(bytes) => (Kind::UserVariable, bytes),
+        HybridSearchArgument::Null => (Kind::Null, &[][..]),
+        HybridSearchArgument::InvalidType => (Kind::InvalidType, &[][..]),
+        HybridSearchArgument::Constant => (Kind::Constant, &[][..]),
+    };
+    ffi::HybridSearchArgumentBinding { kind, bytes }
 }
 
 fn bind_partitions(nodes: &[sql_parser::Node], table: &ffi::TableSchemaReader) -> ffi::PartitionBinding {
