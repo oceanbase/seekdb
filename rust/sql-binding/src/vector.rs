@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use sql_parser::{Node, VectorMetric};
+use sql_types::{IntegerType::Signed, IntegerWidth::Bits64};
 
 use crate::{BoundOrder, Expression, OutputColumn, ValueRef, VectorQueryOptionError, VectorQueryOptions};
 use crate::types::{BINARY_COLLATION, ColumnType, ScalarType};
@@ -31,6 +32,8 @@ pub enum VectorFunction {
     InnerProductSimilarity,
     Distance,
     Similarity,
+    Dimensions,
+    Norm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,34 +167,23 @@ impl VectorFunction {
             return Some((function, arguments, metric));
         }
         let (name, arguments) = node.unqualified_function()?;
-        if arguments.len() != 2 {
-            return None;
-        }
         [
-            ("l1_distance", Self::L1Distance),
-            ("l2_distance", Self::L2Distance),
-            ("l2_squared", Self::L2Squared),
-            ("cosine_distance", Self::CosineDistance),
-            ("inner_product", Self::InnerProduct),
-            ("negative_inner_product", Self::NegativeInnerProduct),
-            ("l2_similarity", Self::L2Similarity),
-            ("cosine_similarity", Self::CosineSimilarity),
-            ("inner_product_similarity", Self::InnerProductSimilarity),
-        ].into_iter().find_map(|(builtin, function)| name.eq_ignore_ascii_case(builtin)
-            .then_some((function, arguments, VectorMetric::Unspecified)))
+            ("vector_dims", Self::Dimensions, 1),
+            ("vector_norm", Self::Norm, 1),
+            ("l1_distance", Self::L1Distance, 2),
+            ("l2_distance", Self::L2Distance, 2),
+            ("l2_squared", Self::L2Squared, 2),
+            ("cosine_distance", Self::CosineDistance, 2),
+            ("inner_product", Self::InnerProduct, 2),
+            ("negative_inner_product", Self::NegativeInnerProduct, 2),
+            ("l2_similarity", Self::L2Similarity, 2),
+            ("cosine_similarity", Self::CosineSimilarity, 2),
+            ("inner_product_similarity", Self::InnerProductSimilarity, 2),
+        ].into_iter().find_map(|(builtin, function, arity)| {
+            (arguments.len() == arity && name.eq_ignore_ascii_case(builtin))
+                .then_some((function, arguments, VectorMetric::Unspecified))
+        })
     }
-}
-
-pub(crate) fn vector_column_type(type_name: &[u8]) -> Option<ScalarType> {
-    if type_name == b"SPARSEVECTOR" {
-        return Some(ScalarType::SparseVector);
-    }
-    let dimension = type_name.strip_prefix(b"VECTOR(")?.strip_suffix(b")")?;
-    if dimension.is_empty() || !dimension.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let dimension = str::from_utf8(dimension).ok()?.parse::<u16>().ok()?;
-    (1..=16_000).contains(&dimension).then_some(ScalarType::DenseVector(dimension))
 }
 
 pub(crate) fn bind_vector_call(
@@ -211,12 +203,17 @@ pub(crate) fn bind_vector_call(
         if let Some(metric) = metric_code(metric) {
             operands.push(Expression::SignedInteger { value: metric, length: 1, precision: 1 });
         }
+        let (scalar, precision, scale, length) = if function == VectorFunction::Dimensions {
+            (ScalarType::Integer(Signed(Bits64)), 20, 0, 20)
+        } else {
+            (ScalarType::Float64, -1, -1, -1)
+        };
         Some(ColumnType {
-            scalar: ScalarType::Float64,
+            scalar,
             nullable: true,
-            precision: -1,
-            scale: -1,
-            length: -1,
+            precision,
+            scale,
+            length,
             length_in_characters: false,
             collation: BINARY_COLLATION,
         })
@@ -236,7 +233,7 @@ fn is_vector_operand(expression: &Expression) -> bool {
     match expression {
         Expression::Null | Expression::Parameter(_) | Expression::VectorCall { function: VectorFunction::Array, .. } => true,
         _ => expression.scalar_type().is_some_and(|ty| {
-            matches!(ty.scalar, ScalarType::DenseVector(_) | ScalarType::SparseVector
+            matches!(ty.scalar, ScalarType::DenseVector(_) | ScalarType::SparseVector | ScalarType::NumericArray(_)
                 | ScalarType::Character | ScalarType::Varchar | ScalarType::TinyText
                 | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText)
         }),

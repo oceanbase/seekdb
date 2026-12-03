@@ -60,6 +60,47 @@ pub enum ScalarType {
     HexString,
     DenseVector(u16),
     SparseVector,
+    NumericArray(ArrayElement),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ArrayElement {
+    Integer(IntegerType),
+    Float32,
+    Float64,
+    UnsignedFloat32,
+    UnsignedFloat64,
+}
+
+pub(crate) fn collection_column_type(type_name: &[u8]) -> Option<ScalarType> {
+    if type_name == b"SPARSEVECTOR" {
+        return Some(ScalarType::SparseVector);
+    }
+    if let Some(element) = type_name.strip_prefix(b"ARRAY(").and_then(|name| name.strip_suffix(b")")) {
+        use ArrayElement as Element;
+        let element_type = match element {
+            b"TINYINT" => Element::Integer(Signed(Bits8)),
+            b"SMALLINT" => Element::Integer(Signed(Bits16)),
+            b"INT" => Element::Integer(Signed(Bits32)),
+            b"BIGINT" => Element::Integer(Signed(Bits64)),
+            b"TINYINT UNSIGNED" => Element::Integer(Unsigned(Bits8)),
+            b"SMALLINT UNSIGNED" => Element::Integer(Unsigned(Bits16)),
+            b"INT UNSIGNED" => Element::Integer(Unsigned(Bits32)),
+            b"BIGINT UNSIGNED" => Element::Integer(Unsigned(Bits64)),
+            b"FLOAT" => Element::Float32,
+            b"DOUBLE" => Element::Float64,
+            b"FLOAT UNSIGNED" => Element::UnsignedFloat32,
+            b"DOUBLE UNSIGNED" => Element::UnsignedFloat64,
+            _ => return None,
+        };
+        return Some(ScalarType::NumericArray(element_type));
+    }
+    let dimension = type_name.strip_prefix(b"VECTOR(")?.strip_suffix(b")")?;
+    if dimension.is_empty() || !dimension.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let dimension = str::from_utf8(dimension).ok()?.parse::<u16>().ok()?;
+    (1..=16_000).contains(&dimension).then_some(ScalarType::DenseVector(dimension))
 }
 
 impl ScalarType {

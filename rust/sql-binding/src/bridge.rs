@@ -250,6 +250,8 @@ mod ffi {
         VectorInnerProductSimilarity,
         VectorDistance,
         VectorSimilarity,
+        VectorDimensions,
+        VectorNorm,
         CastSigned,
         CastUnsigned,
         CastDecimal,
@@ -307,17 +309,13 @@ mod ffi {
         HexString,
         DenseVector,
         SparseVector,
-    }
-
-    enum VectorColumnKind {
         Unsupported,
-        Dense,
-        Sparse,
     }
 
-    struct VectorColumnType {
-        kind: VectorColumnKind,
-        dimensions: u16,
+    struct CollectionColumnType {
+        scalar: CatalogScalar,
+        vector_dimensions: u16,
+        is_numeric_array: bool,
     }
 
     struct CatalogColumn {
@@ -339,6 +337,7 @@ mod ffi {
         length_in_characters: bool,
         collation: u16,
         vector_dimensions: u16,
+        is_numeric_array: bool,
     }
 
     enum ParameterStatus {
@@ -1189,7 +1188,7 @@ mod ffi {
         fn classify_resolved_approximate_sort(
             order_count: usize, function: ApproximateFunction, operands: &[ApproximateOperand],
         ) -> ApproximateSortBinding;
-        fn classify_vector_column(type_name: &[u8]) -> VectorColumnType;
+        fn classify_collection_column(type_name: &[u8]) -> CollectionColumnType;
         fn vector_metric_code(syntax: &Node) -> i64;
         unsafe fn bind_query_block_name<'sql>(hints: &'sql [Node], maximum_length: usize) -> &'sql [u8];
         fn bind_access_path_hint(hint: &Node, maximum_length: usize) -> AccessPathHint;
@@ -1663,45 +1662,60 @@ fn table_lookup(facts: ffi::TableFacts) -> Result<RelationLookup, i32> {
 }
 
 fn column_type(fact: ffi::TypeFacts) -> ColumnType {
+    use crate::types::ArrayElement;
+    let scalar = match fact.scalar {
+        ffi::CatalogScalar::Signed8 => ScalarType::Integer(Signed(Bits8)),
+        ffi::CatalogScalar::Signed16 => ScalarType::Integer(Signed(Bits16)),
+        ffi::CatalogScalar::Signed24 => ScalarType::Integer(Signed(Bits24)),
+        ffi::CatalogScalar::Signed32 => ScalarType::Integer(Signed(Bits32)),
+        ffi::CatalogScalar::Signed64 => ScalarType::Integer(Signed(Bits64)),
+        ffi::CatalogScalar::Unsigned8 => ScalarType::Integer(Unsigned(Bits8)),
+        ffi::CatalogScalar::Unsigned16 => ScalarType::Integer(Unsigned(Bits16)),
+        ffi::CatalogScalar::Unsigned24 => ScalarType::Integer(Unsigned(Bits24)),
+        ffi::CatalogScalar::Unsigned32 => ScalarType::Integer(Unsigned(Bits32)),
+        ffi::CatalogScalar::Unsigned64 => ScalarType::Integer(Unsigned(Bits64)),
+        ffi::CatalogScalar::Float32 => ScalarType::Float32,
+        ffi::CatalogScalar::Float64 => ScalarType::Float64,
+        ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
+        ffi::CatalogScalar::UnsignedFloat64 => ScalarType::UnsignedFloat64,
+        ffi::CatalogScalar::Decimal => ScalarType::Decimal,
+        ffi::CatalogScalar::UnsignedDecimal => ScalarType::UnsignedDecimal,
+        ffi::CatalogScalar::CompactDecimal => ScalarType::CompactDecimal,
+        ffi::CatalogScalar::DateTime => ScalarType::DateTime,
+        ffi::CatalogScalar::Timestamp => ScalarType::Timestamp,
+        ffi::CatalogScalar::Date => ScalarType::Date,
+        ffi::CatalogScalar::Time => ScalarType::Time,
+        ffi::CatalogScalar::Year => ScalarType::Year,
+        ffi::CatalogScalar::MysqlDate => ScalarType::MysqlDate,
+        ffi::CatalogScalar::MysqlDateTime => ScalarType::MysqlDateTime,
+        ffi::CatalogScalar::Character => ScalarType::Character,
+        ffi::CatalogScalar::Varchar => ScalarType::Varchar,
+        ffi::CatalogScalar::TinyText => ScalarType::TinyText,
+        ffi::CatalogScalar::Text => ScalarType::Text,
+        ffi::CatalogScalar::MediumText => ScalarType::MediumText,
+        ffi::CatalogScalar::LongText => ScalarType::LongText,
+        ffi::CatalogScalar::Bit => ScalarType::Bit,
+        ffi::CatalogScalar::Json => ScalarType::Json,
+        ffi::CatalogScalar::HexString => ScalarType::HexString,
+        ffi::CatalogScalar::DenseVector => ScalarType::DenseVector(fact.vector_dimensions),
+        ffi::CatalogScalar::SparseVector => ScalarType::SparseVector,
+        _ => unreachable!("catalog reader emits a supported scalar type"),
+    };
+    let scalar = if fact.is_numeric_array {
+        let element = match scalar {
+            ScalarType::Integer(kind) => ArrayElement::Integer(kind),
+            ScalarType::Float32 => ArrayElement::Float32,
+            ScalarType::Float64 => ArrayElement::Float64,
+            ScalarType::UnsignedFloat32 => ArrayElement::UnsignedFloat32,
+            ScalarType::UnsignedFloat64 => ArrayElement::UnsignedFloat64,
+            _ => unreachable!("catalog reader emits a supported numeric array element"),
+        };
+        ScalarType::NumericArray(element)
+    } else {
+        scalar
+    };
     ColumnType {
-        scalar: match fact.scalar {
-            ffi::CatalogScalar::Signed8 => ScalarType::Integer(Signed(Bits8)),
-            ffi::CatalogScalar::Signed16 => ScalarType::Integer(Signed(Bits16)),
-            ffi::CatalogScalar::Signed24 => ScalarType::Integer(Signed(Bits24)),
-            ffi::CatalogScalar::Signed32 => ScalarType::Integer(Signed(Bits32)),
-            ffi::CatalogScalar::Signed64 => ScalarType::Integer(Signed(Bits64)),
-            ffi::CatalogScalar::Unsigned8 => ScalarType::Integer(Unsigned(Bits8)),
-            ffi::CatalogScalar::Unsigned16 => ScalarType::Integer(Unsigned(Bits16)),
-            ffi::CatalogScalar::Unsigned24 => ScalarType::Integer(Unsigned(Bits24)),
-            ffi::CatalogScalar::Unsigned32 => ScalarType::Integer(Unsigned(Bits32)),
-            ffi::CatalogScalar::Unsigned64 => ScalarType::Integer(Unsigned(Bits64)),
-            ffi::CatalogScalar::Float32 => ScalarType::Float32,
-            ffi::CatalogScalar::Float64 => ScalarType::Float64,
-            ffi::CatalogScalar::UnsignedFloat32 => ScalarType::UnsignedFloat32,
-            ffi::CatalogScalar::UnsignedFloat64 => ScalarType::UnsignedFloat64,
-            ffi::CatalogScalar::Decimal => ScalarType::Decimal,
-            ffi::CatalogScalar::UnsignedDecimal => ScalarType::UnsignedDecimal,
-            ffi::CatalogScalar::CompactDecimal => ScalarType::CompactDecimal,
-            ffi::CatalogScalar::DateTime => ScalarType::DateTime,
-            ffi::CatalogScalar::Timestamp => ScalarType::Timestamp,
-            ffi::CatalogScalar::Date => ScalarType::Date,
-            ffi::CatalogScalar::Time => ScalarType::Time,
-            ffi::CatalogScalar::Year => ScalarType::Year,
-            ffi::CatalogScalar::MysqlDate => ScalarType::MysqlDate,
-            ffi::CatalogScalar::MysqlDateTime => ScalarType::MysqlDateTime,
-            ffi::CatalogScalar::Character => ScalarType::Character,
-            ffi::CatalogScalar::Varchar => ScalarType::Varchar,
-            ffi::CatalogScalar::TinyText => ScalarType::TinyText,
-            ffi::CatalogScalar::Text => ScalarType::Text,
-            ffi::CatalogScalar::MediumText => ScalarType::MediumText,
-            ffi::CatalogScalar::LongText => ScalarType::LongText,
-            ffi::CatalogScalar::Bit => ScalarType::Bit,
-            ffi::CatalogScalar::Json => ScalarType::Json,
-            ffi::CatalogScalar::HexString => ScalarType::HexString,
-            ffi::CatalogScalar::DenseVector => ScalarType::DenseVector(fact.vector_dimensions),
-            ffi::CatalogScalar::SparseVector => ScalarType::SparseVector,
-            _ => unreachable!("catalog reader emits a supported scalar type"),
-        },
+        scalar,
         nullable: fact.nullable,
         precision: fact.precision,
         scale: fact.scale,
@@ -2204,13 +2218,34 @@ fn approximate_query_has_valid_shape(syntax: &sql_parser::Node) -> bool {
     syntax.as_query().is_none_or(crate::approximate_query_has_valid_shape)
 }
 
-fn classify_vector_column(type_name: &[u8]) -> ffi::VectorColumnType {
-    let (kind, dimensions) = match crate::vector::vector_column_type(type_name) {
-        Some(ScalarType::DenseVector(dimensions)) => (ffi::VectorColumnKind::Dense, dimensions),
-        Some(ScalarType::SparseVector) => (ffi::VectorColumnKind::Sparse, 0),
-        _ => (ffi::VectorColumnKind::Unsupported, 0),
+fn classify_collection_column(type_name: &[u8]) -> ffi::CollectionColumnType {
+    use crate::types::ArrayElement;
+    use ffi::CatalogScalar as Scalar;
+    let (scalar, vector_dimensions, is_numeric_array) = match crate::types::collection_column_type(type_name) {
+        Some(ScalarType::DenseVector(dimensions)) => (Scalar::DenseVector, dimensions, false),
+        Some(ScalarType::SparseVector) => (Scalar::SparseVector, 0, false),
+        Some(ScalarType::NumericArray(element)) => {
+            let scalar = match element {
+                ArrayElement::Integer(Signed(Bits8)) => Scalar::Signed8,
+                ArrayElement::Integer(Signed(Bits16)) => Scalar::Signed16,
+                ArrayElement::Integer(Signed(Bits24)) => Scalar::Signed24,
+                ArrayElement::Integer(Signed(Bits32)) => Scalar::Signed32,
+                ArrayElement::Integer(Signed(Bits64)) => Scalar::Signed64,
+                ArrayElement::Integer(Unsigned(Bits8)) => Scalar::Unsigned8,
+                ArrayElement::Integer(Unsigned(Bits16)) => Scalar::Unsigned16,
+                ArrayElement::Integer(Unsigned(Bits24)) => Scalar::Unsigned24,
+                ArrayElement::Integer(Unsigned(Bits32)) => Scalar::Unsigned32,
+                ArrayElement::Integer(Unsigned(Bits64)) => Scalar::Unsigned64,
+                ArrayElement::Float32 => Scalar::Float32,
+                ArrayElement::Float64 => Scalar::Float64,
+                ArrayElement::UnsignedFloat32 => Scalar::UnsignedFloat32,
+                ArrayElement::UnsignedFloat64 => Scalar::UnsignedFloat64,
+            };
+            (scalar, 0, true)
+        }
+        _ => (Scalar::Unsupported, 0, false),
     };
-    ffi::VectorColumnType { kind, dimensions }
+    ffi::CollectionColumnType { scalar, vector_dimensions, is_numeric_array }
 }
 
 fn vector_metric_code(syntax: &sql_parser::Node) -> i64 {
@@ -3189,6 +3224,8 @@ impl EncodedExpressions {
                     Function::InnerProductSimilarity => Kind::VectorInnerProductSimilarity,
                     Function::Distance => Kind::VectorDistance,
                     Function::Similarity => Kind::VectorSimilarity,
+                    Function::Dimensions => Kind::VectorDimensions,
+                    Function::Norm => Kind::VectorNorm,
                 };
                 let bound = self.operation(kind, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(bound);

@@ -123,6 +123,29 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 }
 
 #[test]
+fn vector_properties_preserve_numeric_array_elements_and_result_types() {
+    use crate::types::ArrayElement;
+    use crate::types::collection_column_type;
+
+    let signed = collection_column_type(b"ARRAY(INT)");
+    let unsigned = collection_column_type(b"ARRAY(INT UNSIGNED)");
+    assert!(matches!(signed, Some(ScalarType::NumericArray(ArrayElement::Integer(Signed(Bits32))))));
+    assert!(matches!(unsigned, Some(ScalarType::NumericArray(ArrayElement::Integer(Unsigned(Bits32))))));
+    assert!(signed != unsigned);
+    assert!(collection_column_type(b"ARRAY(ARRAY(FLOAT))").is_none());
+
+    let sql = b"SELECT vector_dims(a) AS d,vector_norm(a) AS n FROM array_tab";
+    let parsed = parse_query(sql);
+    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
+    let dims = bound.projection[0].expression.scalar_type().unwrap();
+    assert!(matches!(dims.scalar, ScalarType::Integer(Signed(Bits64))));
+    assert_eq!((dims.nullable, dims.precision, dims.scale), (true, 20, 0));
+    let norm = bound.projection[1].expression.scalar_type().unwrap();
+    assert!(matches!(norm.scalar, ScalarType::Float64) && norm.nullable);
+}
+
+#[test]
 fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
     let sql = b"SELECT vector_distance(t.v,[1,-2,0],MANHATTAN) AS d FROM vector_tab t ORDER BY d";
     let parsed = parse_query(sql);
@@ -989,6 +1012,11 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 })
                 .collect(),
         })
+    } else if name.database == b"db" && name.name == b"array_tab" {
+        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
+        table.columns[0].ty.scalar = ScalarType::NumericArray(crate::types::ArrayElement::Float32);
+        table.columns[0].name = b"a".to_vec();
+        RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"vector_tab" {
         let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
         table.columns[0].ty.scalar = ScalarType::DenseVector(3);

@@ -1019,13 +1019,13 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
     if ((!column->is_hidden() || index_expression) && !column->is_shadow_column()) {
       auto scalar = catalog_scalar(column->get_data_type());
       uint16_t vector_dimensions = 0;
+      bool is_numeric_array = false;
       if (column->is_collection() && column->get_extended_type_info().count() == 1) {
-        const auto vector = classify_vector_column(sql_bytes(column->get_extended_type_info().at(0)));
-        if (vector.kind == VectorColumnKind::Dense) {
-          scalar = CatalogScalar::DenseVector;
-          vector_dimensions = vector.dimensions;
-        } else if (vector.kind == VectorColumnKind::Sparse) {
-          scalar = CatalogScalar::SparseVector;
+        const auto collection = classify_collection_column(sql_bytes(column->get_extended_type_info().at(0)));
+        if (collection.scalar != CatalogScalar::Unsupported) {
+          scalar = collection.scalar;
+          vector_dimensions = collection.vector_dimensions;
+          is_numeric_array = collection.is_numeric_array;
         }
       }
       if (!scalar || (use_ == CatalogUse::Delete && column->is_default_expr_v2_column())) {
@@ -1034,7 +1034,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
       const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
           column->get_accuracy().get_scale(), column->get_accuracy().get_length(),
           column->get_accuracy().get_length_semantics() == LS_CHAR,
-          static_cast<uint16_t>(column->get_collation_type()), vector_dimensions};
+          static_cast<uint16_t>(column->get_collation_type()), vector_dimensions, is_numeric_array};
       facts.columns.push_back(CatalogColumn{column->get_column_id(),
           copy_name(column->get_column_name_str()), column->is_hidden(), column->is_invisible_column(), column->is_not_null_for_read(),
           column->is_generated_column(), type});
@@ -1076,7 +1076,7 @@ binding::ParameterFact binding::CatalogReader::read_parameter(size_t index) cons
         result.ty = TypeFacts{*scalar, (param.get_result_flag() & NOT_NULL_FLAG) == 0,
             param.get_accuracy().get_precision(), param.get_accuracy().get_scale(),
             param.get_accuracy().get_length(), param.get_accuracy().get_length_semantics() == LS_CHAR,
-            static_cast<uint16_t>(meta.get_collation_type()), 0};
+            static_cast<uint16_t>(meta.get_collation_type()), 0, false};
       }
     }
   }
@@ -2021,6 +2021,8 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::VectorInnerProductSimilarity: return {T_FUN_SYS_VECTOR_IP_SIMILARITY, N_VECTOR_INNER_PRODUCT_SIMILARITY};
     case Kind::VectorDistance: return {T_FUN_SYS_VECTOR_DISTANCE, N_VECTOR_DISTANCE};
     case Kind::VectorSimilarity: return {T_FUN_SYS_VECTOR_SIMILARITY, N_VECTOR_SIMILARITY};
+    case Kind::VectorDimensions: return {T_FUN_SYS_VECTOR_DIMS, N_VECTOR_DIMS};
+    case Kind::VectorNorm: return {T_FUN_SYS_VECTOR_NORM, N_VECTOR_NORM};
     default: return {T_INVALID, nullptr};
   }
 }

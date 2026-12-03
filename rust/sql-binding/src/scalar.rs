@@ -836,7 +836,7 @@ fn inferred_string_cast_length(
         Varchar | Character | TinyText | Text | MediumText | LongText | Json | HexString => {
             return Some((ty.length, ty.length_in_characters));
         }
-        Untyped | DenseVector(_) | SparseVector => return None,
+        Untyped | DenseVector(_) | SparseVector | NumericArray(_) => return None,
     };
     Some((length, false))
 }
