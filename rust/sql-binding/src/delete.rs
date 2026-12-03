@@ -37,6 +37,10 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(delete) = syntax.as_delete() else {
         return Ok(None);
     };
+    let context = StatementContext {
+        query: QueryContext { unicode_column_names: true, ..context.query },
+        ..context
+    };
     let filter = Conditions::read(delete.filter(), context.query);
     let tail = TailInput::read(
         delete.order(),

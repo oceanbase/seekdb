@@ -14,12 +14,12 @@
 
 use sql_parser::{Node, NodeKind};
 
-use crate::namespace::bind_column;
+use crate::namespace::{bind_catalog_column, bind_column};
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
     BindError, BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions, Expression,
     Namespace, OperandInput, ParameterFacts, Predicate, QueryContext, ValueRef, WriteScope,
-    bind_write_from, bound_write_target, ordinary_column_path,
+    bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
 pub struct BoundUpdate<'sql, E> {
@@ -59,7 +59,8 @@ impl<'sql> AssignmentInput<'sql> {
         context: QueryContext<'_>,
     ) -> Option<Self> {
         Some(Self {
-            target: ordinary_column_path(target, false)?,
+            target: ordinary_column_path(target, false)
+                .or_else(|| context.unicode_column_names.then(|| unicode_column_path(target)).flatten())?,
             value: if value.kind() == NodeKind::Default {
                 None
             } else {
@@ -74,9 +75,12 @@ impl<'sql> AssignmentInput<'sql> {
         context: QueryContext<'_>,
         catalog: &C,
     ) -> Result<Option<BoundAssignment>, BindError<C::Error>> {
-        let ValueRef::Column(target) =
-            bind_column(self.target, scope, context, ColumnScope::FieldList)?
-        else {
+        let target = if context.unicode_column_names {
+            bind_catalog_column(self.target, scope, context, ColumnScope::FieldList, catalog)
+        } else {
+            bind_column(self.target, scope, context, ColumnScope::FieldList)
+        };
+        let ValueRef::Column(target) = target? else {
             return Ok(None);
         };
         let value = if let Some(value) = &self.value {
@@ -101,6 +105,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(update) = syntax.as_update() else {
         return Ok(None);
     };
+    let context = QueryContext { unicode_column_names: true, ..context };
     let Some(inputs) = update
         .assignments()
         .map(|(target, value)| AssignmentInput::read(target, value, context))
