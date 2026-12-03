@@ -280,7 +280,8 @@ impl<'sql> OperandInput<'sql> {
             let operands = arguments.iter()
                 .map(|arg| match function {
                     ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
-                    ScalarFunction::StringEdit(StringEditFunction::Repeat | StringEditFunction::Space)
+                    ScalarFunction::StringEdit(StringEditFunction::Repeat | StringEditFunction::Space
+                        | StringEditFunction::Left | StringEditFunction::Right)
                         if arg.as_unary().is_some_and(|unary| {
                             let operand = unary.operand();
                             operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
@@ -1230,6 +1231,23 @@ fn string_edit_type(
                 scalar, length, collation,
                 length_in_characters: collation != BINARY_COLLATION, ..output
             })
+        }
+        StringEditFunction::Left => {
+            if matches!(context.order_parameter, crate::OrderParameter::Prepare) {
+                return None;
+            }
+            let (scalar, length) = match integer_width_input(&operands[1])? {
+                WidthInput::Literal(count) if count > 0 => (ScalarType::Varchar, i32::try_from(count).ok()?),
+                WidthInput::Literal(_) | WidthInput::Null | WidthInput::Dynamic => (ScalarType::Character, 0),
+            };
+            Some(ColumnType { scalar, length, ..output })
+        }
+        StringEditFunction::Right => {
+            integer_width_input(&operands[1])?;
+            if source.scalar_type().is_some_and(|ty| ty.scalar == ScalarType::UnsignedDecimal) {
+                return None;
+            }
+            Some(ColumnType { scalar: ScalarType::Varchar, ..output })
         }
     }
 }

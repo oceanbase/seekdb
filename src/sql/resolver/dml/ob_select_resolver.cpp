@@ -2225,6 +2225,8 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::StringSpace: return {T_FUN_SYS_SPACE, N_SPACE};
     case Kind::Lpad: return {T_FUN_SYS_LPAD, N_LPAD};
     case Kind::Rpad: return {T_FUN_SYS_RPAD, N_RPAD};
+    case Kind::StringLeft: return {T_FUN_SYS_LEFT, "left"};
+    case Kind::StringRight: return {T_FUN_SYS_RIGHT, "right"};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};

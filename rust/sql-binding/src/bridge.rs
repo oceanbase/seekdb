@@ -301,6 +301,8 @@ mod ffi {
         StringSpace,
         Lpad,
         Rpad,
+        StringLeft,
+        StringRight,
         IfNull,
         Coalesce,
         NullIf,
@@ -3623,6 +3625,8 @@ impl EncodedExpressions {
                             StringEditFunction::Space => ffi::OperationKind::StringSpace,
                             StringEditFunction::LeftPad => ffi::OperationKind::Lpad,
                             StringEditFunction::RightPad => ffi::OperationKind::Rpad,
+                            StringEditFunction::Left => ffi::OperationKind::StringLeft,
+                            StringEditFunction::Right => ffi::OperationKind::StringRight,
                         };
                         (kind, name, operands)
                     }
