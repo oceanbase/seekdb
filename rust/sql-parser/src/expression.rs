@@ -39,6 +39,7 @@ pub enum ScalarFunction {
     Round,
     IfNull,
     Coalesce,
+    NullIf,
 }
 
 impl Node {
@@ -471,6 +472,8 @@ impl Node {
             ScalarFunction::IfNull
         } else if name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty() {
             ScalarFunction::Coalesce
+        } else if name.eq_ignore_ascii_case("nullif") && arguments.len() == 2 {
+            ScalarFunction::NullIf
         } else {
             return None;
         };

@@ -2137,6 +2137,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Round: return {T_FUN_SYS_ROUND, N_ROUND};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
+    case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};
     case Kind::ArrayConstruct: return {T_FUN_SYS_ARRAY, N_ARRAY};
     case Kind::MapConstruct: return {T_FUN_SYS_MAP, N_MAP};
     case Kind::MapKeys: return {T_FUN_SYS_MAP_KEYS, N_MAP_KEYS};

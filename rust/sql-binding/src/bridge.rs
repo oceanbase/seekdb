@@ -250,6 +250,7 @@ mod ffi {
         Round,
         IfNull,
         Coalesce,
+        NullIf,
         ArrayAgg,
         ArrayMap,
         ArrayFilter,
@@ -3433,10 +3434,11 @@ impl EncodedExpressions {
                 let binding = self.operation(ffi::OperationKind::Coalesce, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
-            value @ (Expression::Round { .. } | Expression::IfNull { .. }) => {
+            value @ (Expression::Round { .. } | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::Round { name, operands, .. } => (ffi::OperationKind::Round, name, operands),
                     Expression::IfNull { name, operands, .. } => (ffi::OperationKind::IfNull, name, operands),
+                    Expression::NullIf { name, operands, .. } => (ffi::OperationKind::NullIf, name, operands),
                     _ => unreachable!(),
                 };
                 let mut binding = self.operation(kind, Expression::Null, Expression::Null, operands.into_vec());
