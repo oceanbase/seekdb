@@ -239,6 +239,7 @@ pub struct BoundQuery<'sql> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QueryUse {
     Select,
+    Derived,
     SetBranch,
     Scalar,
     Set,

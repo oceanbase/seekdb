@@ -732,7 +732,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
     let Some(query) = bind_query_block(
         table.query, frame.original_sql, context, catalog, frame.depth + 1,
-        frame.deferred_child_checks, frame.parent, frame.ctes, frame.view, QueryUse::Select,
+        frame.deferred_child_checks, frame.parent, frame.ctes, frame.view, QueryUse::Derived,
     )? else {
         return Ok(None);
     };
