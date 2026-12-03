@@ -47,6 +47,7 @@ pub enum UnaryNumericFunction {
 pub enum ScalarFunction {
     UnaryNumeric(UnaryNumericFunction),
     Round,
+    Truncate,
     IfNull,
     Coalesce,
     NullIf,
@@ -488,6 +489,8 @@ impl Node {
             ScalarFunction::UnaryNumeric(UnaryNumericFunction::Floor)
         } else if name.eq_ignore_ascii_case("round") && matches!(arguments.len(), 1 | 2) {
             ScalarFunction::Round
+        } else if name.eq_ignore_ascii_case("truncate") && arguments.len() == 2 {
+            ScalarFunction::Truncate
         } else if name.eq_ignore_ascii_case("ifnull") && arguments.len() == 2 {
             ScalarFunction::IfNull
         } else if name.eq_ignore_ascii_case("coalesce") && !arguments.is_empty() {

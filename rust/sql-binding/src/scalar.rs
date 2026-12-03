@@ -88,6 +88,7 @@ pub(crate) enum OperandInput<'sql> {
     Substring(Box<[Self]>),
     UnaryNumeric(UnaryNumericFunction, &'sql str, Box<[Self]>),
     Round(&'sql str, Box<[Self]>),
+    Truncate(Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
     Coalesce(Box<[Self]>),
     NullIf(&'sql str, Box<[Self]>),
@@ -274,6 +275,7 @@ impl<'sql> OperandInput<'sql> {
             return Some(match function {
                 ScalarFunction::UnaryNumeric(function) => Self::UnaryNumeric(function, name, operands),
                 ScalarFunction::Round => Self::Round(name, operands),
+                ScalarFunction::Truncate => Self::Truncate(operands),
                 ScalarFunction::IfNull => Self::IfNull(name, operands),
                 ScalarFunction::Coalesce => Self::Coalesce(operands),
                 ScalarFunction::NullIf => Self::NullIf(name, operands),
@@ -385,7 +387,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Bitwise(_, operands) | Self::Substring(operands) | Self::UnaryNumeric(_, _, operands)
-            | Self::Round(_, operands) | Self::IfNull(_, operands) | Self::Coalesce(operands)
+            | Self::Round(_, operands) | Self::Truncate(operands) | Self::IfNull(_, operands) | Self::Coalesce(operands)
             | Self::NullIf(_, operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands)
             | Self::VectorCall(_, _, operands) =>
                 operands.iter().any(Self::references_column),
@@ -577,7 +579,8 @@ impl<'sql> OperandInput<'sql> {
                     }),
                 }
             }
-            Self::Substring(operands) | Self::UnaryNumeric(_, _, operands) | Self::Round(_, operands) | Self::IfNull(_, operands)
+            Self::Substring(operands) | Self::UnaryNumeric(_, _, operands) | Self::Round(_, operands)
+            | Self::Truncate(operands) | Self::IfNull(_, operands)
             | Self::Coalesce(operands) | Self::NullIf(_, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
@@ -602,6 +605,10 @@ impl<'sql> OperandInput<'sql> {
                     Self::Round(name, _) => {
                         let Some(ty) = round_type(&values) else { return Ok(None) };
                         Expression::Round { name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty: Some(ty) }
+                    }
+                    Self::Truncate(_) => {
+                        let Some(ty) = truncate_type(&values) else { return Ok(None) };
+                        Expression::Truncate { operands: values.into_boxed_slice(), ty }
                     }
                     Self::IfNull(name, _) => {
                         let Some(ty) = ifnull_type(&values) else { return Ok(None) };
@@ -799,7 +806,12 @@ impl Expression {
                 expression.left.uses_parameter() || expression.right.uses_parameter()
             }
             Self::Case(case) => case.expressions().any(Self::uses_parameter),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
+            | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Truncate { operands, .. } | Self::IfNull { operands, .. }
+            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
+            | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
+            | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(Self::uses_parameter),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter()
@@ -818,7 +830,12 @@ impl Expression {
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
+            | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Truncate { operands, .. } | Self::IfNull { operands, .. }
+            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
+            | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
+            | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
@@ -836,7 +853,12 @@ impl Expression {
                 expression.left.has_aggregate(scope) || expression.right.has_aggregate(scope)
             }
             Self::Case(case) => case.expressions().any(|value| value.has_aggregate(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
+            | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Truncate { operands, .. } | Self::IfNull { operands, .. }
+            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
+            | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
+            | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
@@ -850,7 +872,12 @@ impl Expression {
             Self::Window(_) => true,
             Self::Arithmetic(value) => value.left.has_window(scope) || value.right.has_window(scope),
             Self::Case(case) => case.expressions().any(|value| value.has_window(scope)),
-            Self::Bitwise { operands, .. } | Self::Substring { operands, .. } | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. } | Self::IfNull { operands, .. } | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. } | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. } | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
+            Self::Bitwise { operands, .. } | Self::Substring { operands, .. }
+            | Self::UnaryNumeric { operands, .. } | Self::Round { operands, .. }
+            | Self::Truncate { operands, .. } | Self::IfNull { operands, .. }
+            | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
+            | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
+            | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_window(scope)),
             Self::Negate(value) | Self::Cast { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
@@ -881,7 +908,7 @@ impl Expression {
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Substring { ty, .. } => return Some(*ty),
             Self::UnaryNumeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
-            | Self::NullIf { ty, .. } => return *ty,
+            | Self::Truncate { ty, .. } | Self::NullIf { ty, .. } => return *ty,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
                 scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
                 length_in_characters: false, collation: BINARY_COLLATION,
@@ -1118,6 +1145,51 @@ fn ceil_floor_type(input: &Expression) -> Option<ColumnType> {
         ty.length = 17;
     }
     Some(ty)
+}
+
+fn truncate_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
+    use ScalarType::*;
+
+    let [input, places] = operands else { return None; };
+    if crate::set::is_null_output(input) || crate::set::is_null_output(places) {
+        return Some(None);
+    }
+    let source = input.scalar_type()?;
+    if matches!(source.scalar, Untyped | Array { .. } | Map { .. } | DenseVector(_) | SparseVector) {
+        return None;
+    }
+    let places_type = places.scalar_type();
+    let scale = match places {
+        Expression::SignedInteger { value, .. } => Some((*value).clamp(-1, 30) as i16),
+        Expression::UnsignedInteger { value, .. } => Some((*value).min(30) as i16),
+        Expression::Negate(value) if matches!(value.as_ref(), Expression::UnsignedInteger { value: 1.., .. }) => Some(-1),
+        Expression::Literal(_) | Expression::Boolean(_) | Expression::Parameter(_) => return None,
+        _ if source.scalar.is_numeric() && places_type.is_some_and(|ty| ty.scalar.is_numeric()) => None,
+        _ => return None,
+    };
+    let scalar = match source.scalar {
+        scalar @ (Decimal | UnsignedDecimal | CompactDecimal) => scalar,
+        Integer(Signed(_)) if scale.is_some() => Integer(Signed(Bits64)),
+        Integer(Unsigned(_)) | Bit | Year if scale.is_some() => Integer(Unsigned(Bits64)),
+        Integer(Unsigned(_)) | Bit | Year | UnsignedFloat32 | UnsignedFloat64 => UnsignedFloat64,
+        _ => Float64,
+    };
+    let (precision, scale) = match (scalar, scale) {
+        (_, Some(-1)) => (source.precision - source.scale, 0),
+        (Integer(_), _) => (source.precision, source.scale),
+        (Float64 | UnsignedFloat64, Some(_)) => (-1, -1),
+        (Decimal | UnsignedDecimal | CompactDecimal, Some(scale)) => {
+            let precision = source.precision - source.scale + scale;
+            (if precision == 0 { 1 } else { precision }, scale)
+        }
+        (_, None) => (source.precision, source.scale),
+        (_, Some(_)) => return None,
+    };
+    Some(Some(ColumnType {
+        scalar, precision, scale,
+        nullable: source.nullable || places_type.is_none_or(|ty| ty.nullable),
+        length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
+    }))
 }
 
 fn round_type(operands: &[Expression]) -> Option<ColumnType> {

@@ -335,6 +335,7 @@ pub enum Expression {
         ty: Option<ColumnType>,
     },
     Round { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
+    Truncate { operands: Box<[Expression]>, ty: Option<ColumnType> },
     IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Coalesce { operands: Box<[Expression]>, ty: Option<ColumnType> },
     NullIf { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },

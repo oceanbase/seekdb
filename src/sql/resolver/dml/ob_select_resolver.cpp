@@ -2142,6 +2142,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Ceiling: return {T_FUN_SYS_CEILING, "ceiling"};
     case Kind::Floor: return {T_FUN_SYS_FLOOR, "floor"};
     case Kind::Round: return {T_FUN_SYS_ROUND, N_ROUND};
+    case Kind::Truncate: return {T_FUN_SYS_TRUNCATE, N_TRUNCATE};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};

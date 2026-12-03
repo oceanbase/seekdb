@@ -263,6 +263,7 @@ pub(crate) fn is_null_output(expression: &Expression) -> bool {
         Expression::Null
             | Expression::IfNull { ty: None, .. }
             | Expression::Coalesce { ty: None, .. }
+            | Expression::Truncate { ty: None, .. }
             | Expression::Parameter(BoundParameter::Value {
                 ty: ParameterType::Null,
                 ..

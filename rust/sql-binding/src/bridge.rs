@@ -255,6 +255,7 @@ mod ffi {
         Ceiling,
         Floor,
         Round,
+        Truncate,
         IfNull,
         Coalesce,
         NullIf,
@@ -3443,6 +3444,10 @@ impl EncodedExpressions {
             }
             Expression::Coalesce { operands, .. } => {
                 let binding = self.operation(ffi::OperationKind::Coalesce, Expression::Null, Expression::Null, operands.into_vec());
+                return self.push_operation(binding);
+            }
+            Expression::Truncate { operands, .. } => {
+                let binding = self.operation(ffi::OperationKind::Truncate, Expression::Null, Expression::Null, operands.into_vec());
                 return self.push_operation(binding);
             }
             value @ (Expression::UnaryNumeric { .. } | Expression::Round { .. }
