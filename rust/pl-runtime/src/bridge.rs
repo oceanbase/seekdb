@@ -74,7 +74,7 @@ mod ffi {
         name: Vec<u8>,
         ty: RoutineType,
         output: bool,
-        host_record: bool,
+        record_table_id: u64,
     }
 
     enum TriggerRow {
@@ -195,6 +195,7 @@ mod ffi {
         defaulted: bool,
         accepts_old_record: bool,
         accepts_new_record: bool,
+        record_table_id: u64,
     }
 
     enum CallTarget {
@@ -233,7 +234,7 @@ mod ffi {
 
     struct RecordArgument {
         index: usize,
-        row: TriggerRow,
+        parameter: usize,
     }
 
     struct PackageArgument {
@@ -1350,11 +1351,13 @@ fn compile_body(
     let mut record_parameters = Vec::new();
     let mut scalar_parameters = Vec::new();
     for (position, parameter) in parameters.iter().enumerate() {
-        if parameter.host_record {
+        if parameter.record_table_id != 0 {
             if !options.in_package || options.anonymous || parameter.output {
                 return result;
             }
-            record_parameters.push(RecordParameter { position, name: &parameter.name });
+            record_parameters.push(RecordParameter {
+                position, name: &parameter.name, table_id: parameter.record_table_id,
+            });
         } else {
             let Some(ty) = decode_routine_type(&parameter.ty, calendar_dates) else { return result };
             scalar_parameters.push(Parameter { name: &parameter.name, ty, output: parameter.output });
@@ -1387,6 +1390,8 @@ fn compile_body(
                     ProcedureParameterType::TriggerRecord {
                         old: parameter.accepts_old_record, new: parameter.accepts_new_record,
                     }
+                } else if parameter.record_table_id != 0 {
+                    ProcedureParameterType::PackageRecord { table_id: parameter.record_table_id }
                 } else {
                     ProcedureParameterType::Scalar(decode_routine_type(&parameter.ty, calendar_dates)?)
                 };
@@ -1609,10 +1614,7 @@ fn compile_body(
                                 }).collect();
                                 call.record_arguments = record_arguments.into_iter().map(|argument| ffi::RecordArgument {
                                     index: argument.index,
-                                    row: match argument.row {
-                                        sql_parser::query::TriggerRow::Old => ffi::TriggerRow::Old,
-                                        sql_parser::query::TriggerRow::New => ffi::TriggerRow::New,
-                                    },
+                                    parameter: argument.parameter,
                                 }).collect();
                                 call.host_defaults = host_defaults;
                             }

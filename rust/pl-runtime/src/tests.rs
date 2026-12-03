@@ -494,8 +494,8 @@ fn unused_record_arguments_preserve_the_positions_of_scalar_parameters() {
         Parameter { name: b"amount", ty, output: true },
     ];
     let records = [
-        RecordParameter { position: 1, name: b"incoming" },
-        RecordParameter { position: 3, name: b"prior" },
+        RecordParameter { position: 1, name: b"incoming", table_id: 41 },
+        RecordParameter { position: 3, name: b"prior", table_id: 41 },
     ];
     let options = CompileOptions { record_parameters: &records, ..COMPILE_OPTIONS };
     let parse_body = |source| {
@@ -525,7 +525,6 @@ fn trigger_call_binds_a_whole_row_by_formal_position() {
         ProcedureParameterType, ProcedureTarget,
     };
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
-    use sql_parser::query::TriggerRow;
     use sql_scalar::{IntegerType, IntegerWidth, SqlType};
 
     let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
@@ -553,8 +552,50 @@ fn trigger_call_binds_a_whole_row_by_formal_position() {
             let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
             assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
                 record_arguments, variable_arguments, ..
-            }) if matches!(record_arguments.as_slice(), [argument] if argument.index == 0 && argument.row == TriggerRow::New)
+            }) if matches!(record_arguments.as_slice(), [argument] if argument.index == 0 && argument.parameter == 1)
                 && matches!(variable_arguments.as_slice(), [argument] if argument.index == 1 && argument.write_back)));
+        } else {
+            assert!(compiled.is_none());
+        }
+    }
+}
+
+#[test]
+fn package_call_forwards_a_record_parameter_by_its_own_slot() {
+    use crate::compiler::{
+        compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
+        ProcedureParameter, ProcedureParameterType, ProcedureTarget, RecordParameter,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"CALL receive(answer=>amount, incoming=>incoming)";
+    let syntax = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
+        .unwrap();
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let parameters = [Parameter { name: b"amount", ty, output: true }];
+    let records = [RecordParameter { position: 1, name: b"incoming", table_id: 31 }];
+    for table_id in [31, 97] {
+        let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+            procedure: ProcedureTarget::PackageMember { slot: 3 },
+            parameters: vec![
+                ProcedureParameter {
+                    name: b"incoming".to_vec(), mode: ProcedureMode::In, defaulted: false,
+                    ty: ProcedureParameterType::PackageRecord { table_id },
+                },
+                ProcedureParameter {
+                    name: b"answer".to_vec(), mode: ProcedureMode::Out, defaulted: false,
+                    ty: ProcedureParameterType::Scalar(ty),
+                },
+            ],
+        };
+        let options = CompileOptions { procedure_lookup: &lookup, record_parameters: &records, ..COMPILE_OPTIONS };
+        let compiled = compile_routine(syntax.root(), source, &parameters, None, options).unwrap();
+        if table_id == 31 {
+            let body = compiled.unwrap();
+            let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
+            assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke { record_arguments, .. })
+                if matches!(record_arguments.as_slice(), [argument] if argument.index == 0 && argument.parameter == 1)));
         } else {
             assert!(compiled.is_none());
         }

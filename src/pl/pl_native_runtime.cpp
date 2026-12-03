@@ -1214,6 +1214,13 @@ static rust::Vec<uint8_t> copy_identifier(const ObString &name)
   return result;
 }
 
+static uint64_t package_record_parameter_table(const ObPLRoutineParam &parameter)
+{
+  const auto &type = parameter.get_type();
+  return type.is_record_type() && type.is_rowtype_type() && parameter.is_in_param()
+         && type.get_user_type_id() != OB_INVALID_ID ? type.get_user_type_id() : 0;
+}
+
 static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(const NativeSqlPrepareContext &context,
                                                                             const ObString &name)
 {
@@ -1258,12 +1265,15 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
           || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
         return result;
       }
+      const uint64_t record_table_id = candidates.size() == 1 ? package_record_parameter_table(*parameter) : 0;
       const auto *data_type = parameter->get_type().get_data_type();
-      if (data_type == nullptr) {
+      if (record_table_id == 0 && data_type == nullptr) {
         return result;
       }
-      const auto type = to_routine_type(*data_type);
-      if (type.kind == RoutineTypeKind::Absent
+      const auto type = record_table_id != 0
+          ? runtime::RoutineType{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null}
+          : to_routine_type(*data_type);
+      if ((record_table_id == 0 && type.kind == RoutineTypeKind::Absent)
           || (candidates.size() > 1 && type.kind == RoutineTypeKind::Decimal && data_type->get_obj_type() != ObNumberType)) {
         return result;
       }
@@ -1274,7 +1284,8 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
           && type.kind != RoutineTypeKind::Unsigned && type.kind != RoutineTypeKind::Decimal))) {
         return result;
       }
-      signature.parameters.push_back({copy_identifier(parameter->get_name()), mode, type, defaulted, false, false});
+      signature.parameters.push_back({copy_identifier(parameter->get_name()), mode, type, defaulted,
+                                      false, false, record_table_id});
     }
     signature.id = candidate->get_routine_id();
     signature.target = runtime::CallTarget::CurrentPackage;
@@ -1346,7 +1357,7 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlP
       }
     }
     signature.parameters.push_back({copy_identifier(parameter->get_param_name()), mode, type,
-                                    false, accepts_old, accepts_new});
+                                    false, accepts_old, accepts_new, 0});
   }
   result.state = runtime::CallState::Resolved;
   if (package != nullptr) {
@@ -1549,7 +1560,7 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
       continue;
     }
     parameters.push_back({copy_identifier(param->get_param_name()), type,
-                          param->is_out_sp_param() || param->is_inout_sp_param(), false});
+                          param->is_out_sp_param() || param->is_inout_sp_param(), 0});
   }
   if (is_function != (result_type.kind != RoutineTypeKind::Absent)) {
     return OB_ERR_UNEXPECTED;
@@ -1919,10 +1930,9 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
   }
   call.expression_input_start_ = argument_count;
   for (const auto &record : procedure.record_arguments) {
-    const size_t parameter = record.row == runtime::TriggerRow::Old ? 0 : 1;
     CK (record.index < argument_count);
-    CK (context.trigger_rows_[parameter] != nullptr);
-    OX (call.record_inputs_.push_back({record.index, parameter}));
+    CK (record.parameter < static_cast<size_t>(context.ast_.get_arg_count()));
+    OX (call.record_inputs_.push_back({record.index, record.parameter}));
   }
   for (size_t index = 0; OB_SUCC(ret) && index < outputs.types_.size(); ++index) {
     const auto &argument = procedure.output_arguments[index];
@@ -2324,7 +2334,7 @@ static int compile_anonymous_body(const ParsedSql &syntax, const NativeSqlPrepar
     if (type.kind == RoutineTypeKind::Absent) {
       return OB_SUCCESS;
     }
-    parameters.push_back({{}, type, false, false});
+    parameters.push_back({{}, type, false, 0});
   }
   const runtime::RoutineType no_result{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
   return compile_body(*syntax.statement(), context, {parameters.data(), parameters.size()}, no_result, true, compilation);
@@ -2363,19 +2373,18 @@ int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContex
     if (parameter == nullptr || parameter->get_type().is_pl_integer_type() || parameter->get_type().is_not_null()) {
       return OB_SUCCESS;
     }
-    const bool host_record = parameter->get_type().is_record_type()
-        && parameter->get_type().is_rowtype_type() && parameter->is_in_param();
+    const uint64_t record_table_id = package_record_parameter_table(*parameter);
     const auto *data_type = parameter->get_type().get_data_type();
-    if (!host_record && data_type == nullptr) {
+    if (record_table_id == 0 && data_type == nullptr) {
       return OB_SUCCESS;
     }
-    const auto type = host_record
+    const auto type = record_table_id != 0
         ? runtime::RoutineType{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null}
         : to_routine_type(*data_type);
-    if (!host_record && type.kind == RoutineTypeKind::Absent) {
+    if (record_table_id == 0 && type.kind == RoutineTypeKind::Absent) {
       return OB_SUCCESS;
     }
-    parameters.push_back({copy_identifier(parameter->get_name()), type, !parameter->is_in_param(), host_record});
+    parameters.push_back({copy_identifier(parameter->get_name()), type, !parameter->is_in_param(), record_table_id});
   }
   runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
   if (routine.is_function()) {

@@ -428,9 +428,26 @@ pub fn routine_body(node: &Node) -> &Node {
     node.children.last().unwrap()
 }
 
-pub fn routine_mentions_identifier(root: &Node, identifier: &[u8]) -> bool {
+pub fn routine_uses_identifier_outside_call_operand(root: &Node, identifier: &[u8]) -> bool {
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
+        if node.kind == Kind::PlCall {
+            pending.extend(routine_call_names(node));
+            for argument in routine_call_arguments(node) {
+                let value = if argument.kind == Kind::PlNamedArgument {
+                    crate::expression::named_argument_value(argument)
+                } else {
+                    argument
+                }.unparenthesized();
+                if matches!(value.kind, Kind::Ident | Kind::Column)
+                    && matches!(crate::query::name_parts(value), [name] if name.as_text().eq_ignore_ascii_case(identifier))
+                {
+                    continue;
+                }
+                pending.push(value);
+            }
+            continue;
+        }
         if node.kind == Kind::Ident && node.as_text().eq_ignore_ascii_case(identifier) {
             return true;
         }

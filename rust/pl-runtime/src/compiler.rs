@@ -37,7 +37,8 @@ use sql_parser::{
         control_has_alternative, cursor_fetch_targets, cursor_name, cursor_query,
         declaration_default, declaration_has_default, declaration_names, declaration_type, do_expressions,
         handler_body, handler_conditions, handler_continues, labeled_body, loop_target,
-        return_expression, routine_call_arguments, routine_mentions_identifier, routine_sql_statement, signal_condition,
+        return_expression, routine_call_arguments, routine_sql_statement, routine_uses_identifier_outside_call_operand,
+        signal_condition,
         signal_has_condition, signal_item_expression, signal_item_name, signal_items,
     },
     routine_sql_targets, setting_assignments, setting_scope, BinaryOperator, EmbeddedSql, IntegerDeclaration,
@@ -74,6 +75,7 @@ pub struct CompileOptions<'a> {
 pub struct RecordParameter<'a> {
     pub position: usize,
     pub name: &'a [u8],
+    pub table_id: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -217,6 +219,7 @@ pub struct ProcedureParameter {
 pub enum ProcedureParameterType {
     Scalar(SqlType),
     TriggerRecord { old: bool, new: bool },
+    PackageRecord { table_id: u64 },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -341,7 +344,13 @@ pub struct PackageArgument {
 
 pub struct RecordArgument {
     pub index: usize,
-    pub row: TriggerRow,
+    pub parameter: usize,
+}
+
+#[derive(Clone, Copy)]
+enum RecordOperand<'a> {
+    Trigger(TriggerRow),
+    Parameter(&'a RecordParameter<'a>),
 }
 
 pub struct VariableArgument {
@@ -4293,7 +4302,7 @@ impl<'a> Binder<'a> {
             };
             let types = candidate.parameters.iter().map(|formal| match formal.ty {
                 ProcedureParameterType::Scalar(ty) => Ok(ty),
-                ProcedureParameterType::TriggerRecord { .. } => Err(CompileError::Unsupported),
+                _ => Err(CompileError::Unsupported),
             }).collect::<Result<Vec<_>, _>>()?;
             let classes = types.iter().copied().map(classify).collect::<Vec<_>>();
             let Some(quality) = association.into_iter().zip(types.into_iter().zip(classes.iter().copied()))
@@ -4347,15 +4356,25 @@ impl<'a> Binder<'a> {
             return Err(CompileError::Unsupported);
         }
         let package_scope = self.options.package_scope;
-        let trigger_records = arguments.iter().map(|argument| match &argument.operand {
-            CallOperand::Scalar(Input::Variable(name)) if self.options.in_trigger && self.lookup(name).is_none() => {
-                if name.eq_ignore_ascii_case(b"old") { Some(TriggerRow::Old) }
-                else if name.eq_ignore_ascii_case(b"new") { Some(TriggerRow::New) }
-                else { None }
+        let record_operands = arguments.iter().map(|argument| match &argument.operand {
+            CallOperand::Scalar(Input::Variable(name)) if self.lookup(name).is_none() => {
+                if self.options.in_trigger && name.eq_ignore_ascii_case(b"old") {
+                    Some(RecordOperand::Trigger(TriggerRow::Old))
+                } else if self.options.in_trigger && name.eq_ignore_ascii_case(b"new") {
+                    Some(RecordOperand::Trigger(TriggerRow::New))
+                } else {
+                    self.options.record_parameters.iter().find(|parameter| parameter.name.eq_ignore_ascii_case(name))
+                        .map(RecordOperand::Parameter)
+                }
             }
             _ => None,
         }).collect::<Vec<_>>();
-        let actuals = arguments.iter().zip(&trigger_records).map(|(argument, record)| match &argument.operand {
+        if matches!(lookup, ProcedureLookup::Missing)
+            && record_operands.iter().any(|record| matches!(record, Some(RecordOperand::Parameter(_))))
+        {
+            return Err(CompileError::Unsupported);
+        }
+        let actuals = arguments.iter().zip(&record_operands).map(|(argument, record)| match &argument.operand {
             _ if record.is_some() => Ok((None, None)),
             CallOperand::Scalar(input) => {
                 if let (Some(scope), Input::Variable(name)) = (package_scope, input) {
@@ -4460,18 +4479,22 @@ impl<'a> Binder<'a> {
                             };
                             let (actual_type, package_variable) = actuals[actual];
                             let operand = &arguments[actual].operand;
-                            let formal_type = match formal.ty {
-                                ProcedureParameterType::Scalar(ty) => ty,
-                                ProcedureParameterType::TriggerRecord { old, new } => {
-                                    let row = match trigger_records[actual] {
-                                        Some(TriggerRow::Old) if old => TriggerRow::Old,
-                                        Some(TriggerRow::New) if new => TriggerRow::New,
+                            let formal_type = match (formal.ty, record_operands[actual]) {
+                                (ProcedureParameterType::Scalar(ty), None) => ty,
+                                (record_type, operand) => {
+                                    let parameter = match (record_type, operand) {
+                                        (ProcedureParameterType::TriggerRecord { old: true, .. },
+                                            Some(RecordOperand::Trigger(TriggerRow::Old))) => 0,
+                                        (ProcedureParameterType::TriggerRecord { new: true, .. },
+                                            Some(RecordOperand::Trigger(TriggerRow::New))) => 1,
+                                        (ProcedureParameterType::PackageRecord { table_id },
+                                            Some(RecordOperand::Parameter(source))) if table_id == source.table_id => source.position,
                                         _ => return Err(CompileError::Unsupported),
                                     };
                                     if formal.mode != ProcedureMode::In {
                                         return Err(CompileError::Unsupported);
                                     }
-                                    record_arguments.push(RecordArgument { index, row });
+                                    record_arguments.push(RecordArgument { index, parameter });
                                     // The host replaces the empty scalar slot with its current record.
                                     inputs.push(SIGNED_BIGINT);
                                     bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
@@ -4783,9 +4806,10 @@ pub fn compile_routine(
     return_type: Option<SqlType>,
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
-    // Records live in the host argument store. Only scalar operands can enter this body.
+    // Whole-record CALL operands reference the host store. Other uses need composite expressions.
     if options.record_parameters.iter().any(|record| {
-        record.name.is_empty() || !record.name.is_ascii() || routine_mentions_identifier(syntax, record.name)
+        record.name.is_empty() || !record.name.is_ascii()
+            || routine_uses_identifier_outside_call_operand(syntax, record.name)
     }) {
         return Ok(None);
     }
