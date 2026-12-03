@@ -116,8 +116,8 @@
         "sha256": "4ed1c5b31af2ac66b0fae861f7520e840297b58845b2d7e500b52d948bbdc9ed"
       },
       "vsag": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/vsag-0.16.20/vsag-0.16.20-bin-linux-aarch64-glibc217-20261116T070344%2B0000-97588f036a3a.tar.gz",
-        "sha256": "e30183e23d29f477936c1ee5f3ef92467003ee62e0ce42195e082e3744b0033c"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/vsag-0.16.20/vsag-0.16.20-bin-linux-aarch64-glibc217-20261203T132717%2B0000-51e4aae9f802.tar.gz",
+        "sha256": "ed3bbb9b9f7cc198f368351e00149fadee36a542535bf434b0fa75ca8677587e"
       }
     },
     "linux-x86_64-glibc217": {
@@ -166,8 +166,8 @@
         "sha256": "dc2b745ce912ccff3359c1beb3418111acfcd19d696d4cf269b5965e7cd43d6e"
       },
       "vsag": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/vsag-0.16.20/vsag-0.16.20-bin-linux-x86_64-glibc217-20261116T070344%2B0000-97588f036a3a.tar.gz",
-        "sha256": "d9b9d2d7f6122d6e4a2e60c46afa2ec7d3e3858db42c194687d234fd4f086a53"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/vsag-0.16.20/vsag-0.16.20-bin-linux-x86_64-glibc217-20261203T132717%2B0000-51e4aae9f802.tar.gz",
+        "sha256": "dde7260a0dc12ecd143ee14ff898fbce321e89874d8a7059c846b541f27e3104"
       }
     },
     "macos-arm64-min13": {
@@ -196,8 +196,8 @@
         "sha256": "16ef56becc490a61ed545d9c1d50493254753c5a91fedbaebf0306c113637ae3"
       },
       "vsag": {
-        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/vsag-0.16.20/vsag-0.16.20-bin-macos-arm64-min13-20261116T070344%2B0000-97588f036a3a.tar.gz",
-        "sha256": "8dc91f3b7618656e1b9bcd58bab694bcf2995e54a0eba704ca9e9f4477508b8c"
+        "url": "https://github.com/oceanbase/seekdb-deps/releases/download/vsag-0.16.20/vsag-0.16.20-bin-macos-arm64-min13-20261203T132717%2B0000-51e4aae9f802.tar.gz",
+        "sha256": "0a2b6c78cf3a37d3253a1d7067977c41975f577c1f4830c6471045402e39f94d"
       }
     },
     "wasm32-emscripten": {
