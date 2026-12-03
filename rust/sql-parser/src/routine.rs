@@ -207,6 +207,19 @@ pub fn routine_call_arguments(node: &Node) -> &[Node] {
     &node.children[1].children
 }
 
+pub fn routine_calls(root: &Node) -> Vec<&Node> {
+    let mut calls = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.kind == Kind::PlCall {
+            calls.push(node);
+        } else {
+            pending.extend(&node.children);
+        }
+    }
+    calls
+}
+
 pub(crate) fn contains_sensitive_routine_call(root: &Node) -> bool {
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {

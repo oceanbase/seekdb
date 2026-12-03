@@ -870,7 +870,7 @@ fn package_call_binds_session_arguments_with_and_without_defaults() {
 #[test]
 fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
     use crate::compiler::{
-        compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
+        compile_routine, CommandKind, PackageScope, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
         ProcedureParameter, ProcedureParameterType, ProcedureTarget,
     };
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
@@ -889,6 +889,11 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
     };
     let options = CompileOptions {
         procedure_lookup: &lookup,
+        package_scope: Some(PackageScope {
+            name_exists: &|name| name == b"sql_adjust",
+            variable: &|_| None,
+            can_cast: &|_, _| true,
+        }),
         sql_argument_type: &|sql, _, _| {
             if sql.starts_with(b"REPEAT(") {
                 Some(SqlArgumentType::HostOnly)

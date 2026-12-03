@@ -35,6 +35,7 @@
 #include "share/system_variable/ob_sys_var_meta.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
+#include "sql/engine/expr/ob_expr_operator_factory.h"
 #include "sql/ob_sql_utils.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_schema_checker.h"
@@ -1513,9 +1514,8 @@ runtime::ProcedureSignatures runtime::lookup_procedure(const NativeSqlPrepareCon
   return catalog_procedure_signature(context, *routine, nullptr);
 }
 
-bool runtime::package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept
+static bool package_has_name(const NativeSqlPrepareContext &context, const ObString &spelling)
 {
-  const ObString spelling(name.size(), reinterpret_cast<const char *>(name.data()));
   for (const auto *scope : {context.package_body_, context.package_spec_}) {
     if (scope == nullptr) {
       continue;
@@ -1539,6 +1539,11 @@ bool runtime::package_name_exists(const NativeSqlPrepareContext &context, rust::
     }
   }
   return false;
+}
+
+bool runtime::package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept
+{
+  return package_has_name(context, ObString(name.size(), reinterpret_cast<const char *>(name.data())));
 }
 
 runtime::PackageVariable runtime::lookup_package_variable(const NativeSqlPrepareContext &context,
@@ -1793,7 +1798,30 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
   }
 }
 
-static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaChecker &checker,
+static int lookup_local_function(const NativeSqlPrepareContext &context, const ObString &name,
+                                 const ObPLRoutineInfo *&member)
+{
+  int ret = OB_SUCCESS;
+  for (const auto *scope : {context.package_body_, context.package_spec_}) {
+    if (scope == nullptr) {
+      continue;
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < scope->get_routines().count(); ++i) {
+      const ObPLRoutineInfo *routine = nullptr;
+      OZ (scope->get_routine_info(scope->get_routines().at(i), routine));
+      if (OB_SUCC(ret) && routine != nullptr && routine->is_function()
+          && ObCharset::case_insensitive_equal(name, routine->get_name())) {
+        OV (member == nullptr || member->get_routine_id() == routine->get_routine_id(), OB_NOT_SUPPORTED);
+        if (member == nullptr) {
+          OX (member = routine);
+        }
+      }
+    }
+  }
+  return ret;
+}
+
+static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &checker,
                                     ObIArray<ObQualifiedName> &names, const ObIArray<ObRawExpr *> &bound,
                                     ObRawExpr *&expression)
 {
@@ -1807,11 +1835,22 @@ static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaCh
     const auto &caller_db = context.ast_.get_db_name();
     uint64_t database = OB_INVALID_ID;
     ObString function_db;
-    const ObRoutineInfo *routine = nullptr;
-    OZ (checker.get_database_id(caller_db.empty() ? context.session_.get_database_name() : caller_db, database));
-    if (OB_SUCC(ret) && parts == 2) {
+    const ObRoutineInfo *standalone = nullptr;
+    const ObPLRoutineInfo *member = nullptr;
+    const auto *scope = context.package_body_;
+    const bool own_package = scope != nullptr && (parts == 1
+        || ObCharset::case_insensitive_equal(name.access_idents_.at(0).access_name_, scope->get_package_name()));
+    if (own_package) {
+      OZ (lookup_local_function(context, udf.udf_name_, member));
+      OV (member != nullptr || (parts == 1 && !package_has_name(context, udf.udf_name_)), OB_NOT_SUPPORTED);
+    }
+    if (OB_SUCC(ret) && member == nullptr) {
+      OZ (checker.get_database_id(caller_db.empty() ? context.session_.get_database_name() : caller_db, database));
+    }
+    if (OB_SUCC(ret) && member == nullptr && parts == 2) {
       // PL checks the caller's package namespaces before treating a qualifier as a database.
       const auto &qualifier = name.access_idents_.at(0).access_name_;
+      OV (!package_has_name(context, qualifier), OB_NOT_SUPPORTED);
       bool package_exists = false;
       OZ (context.schema_guard_.check_package_exist(database, qualifier, share::schema::PACKAGE_TYPE, package_exists));
       if (OB_SUCC(ret) && !package_exists && database != OB_SYS_DATABASE_ID) {
@@ -1826,15 +1865,27 @@ static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaCh
           CS_TYPE_UTF8MB4_GENERAL_CI, case_mode != OB_LOWERCASE_AND_INSENSITIVE, function_db));
       OZ (checker.get_database_id(function_db, database));
     }
-    OZ (checker.get_standalone_function_info(database, udf.udf_name_, routine));
-    OV (OB_NOT_NULL(routine) && !routine->has_accessible_by_clause() && !routine->is_aggregate()
+    if (OB_SUCC(ret) && member == nullptr) {
+      OZ (checker.get_standalone_function_info(database, udf.udf_name_, standalone));
+    }
+    const ObIRoutineInfo *routine = member != nullptr ? static_cast<const ObIRoutineInfo *>(member) : standalone;
+    OV (OB_NOT_NULL(routine) && !routine->has_accessible_by_clause()
+        && (standalone == nullptr || !standalone->is_aggregate())
         && udf.param_names_.empty() && udf.udf_param_num_ == routine->get_param_count(), OB_NOT_SUPPORTED);
-    const auto supports_type = [](const ObRoutineParam *param) {
-      return param != nullptr && to_routine_type(param->get_param_type()).kind != RoutineTypeKind::Absent;
+    const auto supports_type = [](const ObIRoutineParam *param) {
+      if (param == nullptr) {
+        return false;
+      }
+      if (param->is_schema_routine_param()) {
+        return to_routine_type(static_cast<const ObRoutineParam *>(param)->get_param_type()).kind != RoutineTypeKind::Absent;
+      }
+      const auto &type = static_cast<const ObPLRoutineParam *>(param)->get_type();
+      return type.get_data_type() != nullptr && !type.is_pl_integer_type() && !type.is_not_null()
+          && to_routine_type(*type.get_data_type()).kind != RoutineTypeKind::Absent;
     };
-    OV (supports_type(static_cast<const ObRoutineParam *>(routine->get_ret_info())), OB_NOT_SUPPORTED);
+    OV (supports_type(routine->get_ret_info()), OB_NOT_SUPPORTED);
     for (int64_t index = 0; OB_SUCC(ret) && index < routine->get_param_count(); ++index) {
-      ObRoutineParam *parameter = nullptr;
+      ObIRoutineParam *parameter = nullptr;
       OZ (routine->get_routine_param(index, parameter));
       OV (supports_type(parameter) && !parameter->is_out_param() && !parameter->is_inout_param(), OB_NOT_SUPPORTED);
     }
@@ -1852,14 +1903,22 @@ static int bind_standalone_function(NativeSqlPrepareContext &context, ObSchemaCh
     for (int64_t i = 0; OB_SUCC(ret) && i < bound.count(); ++i) {
       OZ (ObRawExprUtils::replace_ref_column(expression, names.at(i).ref_expr_, bound.at(i)));
     }
-    OZ (ObRawExprUtils::resolve_udf_common_info(function_db, udf.udf_package_, routine->get_routine_id(),
-        OB_INVALID_ID, ObSEArray<int64_t, 1>{}, routine->get_schema_version(), OB_INVALID_VERSION,
-        routine->is_deterministic(), false, false, routine->get_type_id(), udf));
+    if (OB_SUCC(ret) && member != nullptr) {
+      OZ (ObRawExprUtils::resolve_udf_common_info(function_db, scope->get_package_name(), member->get_routine_id(),
+          member->get_package_id(), member->get_subprogram_path(), OB_INVALID_VERSION, scope->get_package_version(),
+          member->is_deterministic(), true, false, OB_INVALID_ID, udf));
+    } else if (OB_SUCC(ret)) {
+      OZ (ObRawExprUtils::resolve_udf_common_info(function_db, udf.udf_package_, standalone->get_routine_id(),
+          OB_INVALID_ID, ObSEArray<int64_t, 1>{}, standalone->get_schema_version(), OB_INVALID_VERSION,
+          standalone->is_deterministic(), false, false, standalone->get_type_id(), udf));
+    }
     OZ (ObRawExprUtils::resolve_udf_param_types(routine, context.schema_guard_, context.session_,
         context.allocator_, *sql_proxy, udf, enum_set));
     OZ (ObRawExprUtils::resolve_udf_param_exprs(params, routine, udf, enum_set));
-    OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
-        ObSchemaObjVersion(routine->get_routine_id(), routine->get_schema_version(), DEPENDENCY_FUNCTION)));
+    if (OB_SUCC(ret) && standalone != nullptr) {
+      OZ (ObPLDependencyUtil::add_dependency_object_impl(context.ast_.get_dependency_table(),
+          ObSchemaObjVersion(standalone->get_routine_id(), standalone->get_schema_version(), DEPENDENCY_FUNCTION)));
+    }
   }
   return ret;
 }
@@ -1876,6 +1935,16 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
   ParsedSql parsed;
   OZ (parser.parse_pl_expression(text, parsed));
   CK (OB_NOT_NULL(parsed.statement()));
+  if (OB_SUCC(ret) && allow_stored_function && context.package_body_ != nullptr) {
+    for (const auto &reference : peg::embedded_sql_references(*parsed.statement())) {
+      if (reference.kind == peg::SqlReferenceKind::Function && peg::call_qualifiers(reference.node).empty()) {
+        const auto spelling = syntax_text(peg::call_name(reference.node));
+        const bool builtin = IS_FUN_SYS_TYPE(ObExprOperatorFactory::get_type_by_name(spelling))
+            || spelling.case_compare("SQLERRM") == 0 || spelling.case_compare("SQLCODE") == 0;
+        OV (!builtin || !package_has_name(context, spelling), OB_NOT_SUPPORTED);
+      }
+    }
+  }
   ParamStore parameters{ObWrapperAllocator(context.allocator_)};
   for (size_t slot = 0; OB_SUCC(ret) && slot < count; ++slot) {
     const auto &binding = bindings.at(start + slot);
@@ -1905,7 +1974,7 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ObString &
   ObSEArray<ObRawExpr *, 2> bound;
   for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
     ObRawExpr *function = nullptr;
-    OZ (bind_standalone_function(context, checker, columns, bound, function));
+    OZ (bind_pl_function(context, checker, columns, bound, function));
     OZ (ObRawExprUtils::replace_ref_column(expression, columns.at(i).ref_expr_, function));
     OZ (bound.push_back(function));
   }
@@ -1990,7 +2059,8 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   ObArenaAllocator allocator("PLCallExprType");
   ObPLFunctionAST ast(allocator);
   ast.set_db_name(context.ast_.get_db_name());
-  NativeSqlPrepareContext probe{allocator, context.session_, context.schema_guard_, context.runtime_, ast, {}};
+  NativeSqlPrepareContext probe{allocator, context.session_, context.schema_guard_, context.runtime_, ast, {},
+                                context.package_body_, context.package_spec_};
   const auto bindings = make_native_bindings(inputs);
   const ObString text(sql.size(), reinterpret_cast<const char *>(sql.data()));
   ObRawExpr *expression = nullptr;

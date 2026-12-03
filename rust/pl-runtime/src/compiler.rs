@@ -96,6 +96,13 @@ pub struct PackageScope<'a> {
     pub can_cast: &'a dyn Fn(SqlType, SqlType) -> bool,
 }
 
+fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
+    use sql_parser::expression::{call_name, call_qualifiers};
+    node.kind() == NodeKind::Function
+        && ((scope.name_exists)(call_name(node).as_bytes())
+            || call_qualifiers(node).iter().any(|qualifier| (scope.name_exists)(qualifier.as_text())))
+}
+
 #[derive(Clone, Copy)]
 pub struct PackageVariable {
     pub index: usize,
@@ -4646,7 +4653,11 @@ impl<'a> Binder<'a> {
                                 if formal.mode != ProcedureMode::In {
                                     return Err(CompileError::Unsupported);
                                 }
-                                if arguments[actual].check_sql_type && !selected_overload {
+                                let package_operand = !expression.is_query() && package_scope.is_some_and(|scope| {
+                                    sql_parser::embedded_sql_references(expression.expression()).iter()
+                                        .any(|reference| refers_to_package_function(reference.node, scope))
+                                });
+                                if !selected_overload && (arguments[actual].check_sql_type || package_operand) {
                                     self.sql_expression_argument_type(expression)?;
                                 }
                                 let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
@@ -4936,11 +4947,20 @@ pub fn compile_routine(
         return Ok(None);
     }
     if let Some(scope) = options.package_scope {
-        use sql_parser::expression::{call_name, call_qualifiers};
+        let sql_call_functions: std::collections::HashSet<_> = sql_parser::routine::routine_calls(syntax)
+            .into_iter().flat_map(routine_call_arguments)
+            .filter_map(CallArgument::decode)
+            .filter_map(|argument| match argument.operand {
+                CallOperand::SqlExpression(expression) if !expression.is_query() => Some(expression),
+                _ => None,
+            })
+            .flat_map(|expression| sql_parser::embedded_sql_references(expression.expression()))
+            .filter(|reference| reference.kind == sql_parser::SqlReferenceKind::Function)
+            .map(|reference| reference.node as *const Node)
+            .collect();
         let refers_to_package = sql_parser::embedded_sql_references(syntax).into_iter().any(|reference| {
-            reference.kind == sql_parser::SqlReferenceKind::Function
-                && ((scope.name_exists)(call_name(reference.node).as_bytes())
-                    || call_qualifiers(reference.node).iter().any(|qualifier| (scope.name_exists)(qualifier.as_text())))
+            refers_to_package_function(reference.node, scope)
+                && !sql_call_functions.contains(&(reference.node as *const Node))
         });
         if refers_to_package {
             return Ok(None);
