@@ -27,6 +27,7 @@ mod row_width;
 mod alter_column_admission;
 mod alter_column_dependencies;
 mod alter_column_rewrite;
+mod alter_column_route;
 mod column_storage_type;
 mod schema_columns;
 mod storage_chunk;

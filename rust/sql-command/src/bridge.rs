@@ -1538,6 +1538,62 @@ mod ffi {
         status: AlterDependencyStatus,
     }
 
+    enum ColumnRouteOperation {
+        Add,
+        Move,
+        Other,
+    }
+
+    struct ColumnRoutePlacement {
+        operation: ColumnRouteOperation,
+        first: bool,
+        before: bool,
+        after: bool,
+        before_is_source: bool,
+        after_is_source: bool,
+    }
+
+    struct ColumnRoutePosition {
+        code: i32,
+        end: bool,
+        hidden: bool,
+        source: bool,
+        before: bool,
+        after: bool,
+    }
+
+    struct ColumnRouteFacts {
+        heap: bool,
+        heap_primary_key_column: bool,
+        declare_primary_key: bool,
+        has_no_primary_key: bool,
+        nullable: bool,
+        rowkey: bool,
+        old_length: i32,
+        new_length: i32,
+    }
+
+    struct ColumnRouteBool {
+        code: i32,
+        value: bool,
+    }
+
+    struct ColumnRouteIndexCount {
+        code: i32,
+        count: usize,
+    }
+
+    struct ColumnRouteVectorSize {
+        code: i32,
+        bytes: i64,
+    }
+
+    struct ColumnRouteResult {
+        code: i32,
+        offline: bool,
+        heap_primary_key_error: bool,
+    }
+
     enum AlterColumnStatus {
         InvalidArgument,
         InvalidSchema,
@@ -4940,6 +4996,16 @@ mod ffi {
         type ColumnTypeReader;
         fn compare_column_member(reader: &ColumnTypeReader, position: usize) -> bool;
         fn compare_collection_type(reader: &ColumnTypeReader) -> ColumnTypeComparison;
+        type ColumnOrderReader;
+        fn read_next_column_position(reader: Pin<&mut ColumnOrderReader>) -> ColumnRoutePosition;
+        fn column_order_after_is_tail(reader: &ColumnOrderReader) -> bool;
+        type AlterColumnRouteReader;
+        fn alter_route_order_reader(reader: Pin<&mut AlterColumnRouteReader>) -> Pin<&mut ColumnOrderReader>;
+        fn read_alter_route_schema_rewrite(reader: Pin<&mut AlterColumnRouteReader>) -> ColumnRouteBool;
+        fn read_alter_route_has_vector(reader: &AlterColumnRouteReader) -> ColumnRouteBool;
+        fn read_alter_route_index_count(reader: Pin<&mut AlterColumnRouteReader>) -> ColumnRouteIndexCount;
+        fn load_alter_route_vector_index(reader: Pin<&mut AlterColumnRouteReader>, slot: usize) -> ColumnRouteBool;
+        fn read_alter_route_vector_size(reader: &AlterColumnRouteReader) -> ColumnRouteVectorSize;
         type AlterDependencyReader;
         fn alter_dependency_types(reader: &AlterDependencyReader) -> &ColumnTypeReader;
         fn refresh_alter_dependency_indexes(reader: Pin<&mut AlterDependencyReader>) -> AlterDependencyIndexes;
@@ -5658,6 +5724,13 @@ mod ffi {
         fn check_heap_index_coverage(
             reader: &HeapIndexCoverageReader, facts: HeapIndexCoverageFacts,
         ) -> HeapIndexCoverageResult;
+        fn check_alter_column_order(
+            reader: Pin<&mut ColumnOrderReader>, placement: &ColumnRoutePlacement, changed: bool,
+        ) -> ColumnRouteBool;
+        fn select_alter_column_route(
+            reader: Pin<&mut AlterColumnRouteReader>, placement: &ColumnRoutePlacement,
+            facts: &ColumnRouteFacts, offline: bool,
+        ) -> ColumnRouteResult;
         fn validate_alter_column_dependencies(
             reader: Pin<&mut AlterDependencyReader>, facts: &AlterDependencyChange, offline: bool,
         ) -> AlterDependencyResult;
@@ -14695,6 +14768,131 @@ fn check_same_column_storage_type(
         Err(code) => (code, false),
     };
     ffi::ColumnTypeComparison { code, same }
+}
+
+struct ColumnOrderCatalog<'a>(Pin<&'a mut ffi::ColumnOrderReader>);
+
+impl crate::alter_column_route::ColumnOrder for ColumnOrderCatalog<'_> {
+    type Error = i32;
+
+    fn next_column(&mut self) -> Result<Option<crate::alter_column_route::Column>, i32> {
+        let result = ffi::read_next_column_position(self.0.as_mut());
+        service_result(result.code)?;
+        Ok((!result.end).then_some(crate::alter_column_route::Column {
+            hidden: result.hidden,
+            source: result.source,
+            before: result.before,
+            after: result.after,
+        }))
+    }
+
+    fn after_is_tail(&self) -> bool {
+        ffi::column_order_after_is_tail(&self.0)
+    }
+}
+
+fn route_placement(placement: &ffi::ColumnRoutePlacement) -> crate::alter_column_route::Placement {
+    use crate::alter_column_route::{Operation, Placement};
+    use ffi::ColumnRouteOperation as Wire;
+
+    Placement {
+        operation: match placement.operation {
+            Wire::Add => Operation::Add,
+            Wire::Move => Operation::Move,
+            _ => Operation::Other,
+        },
+        first: placement.first,
+        before: placement.before,
+        after: placement.after,
+        before_is_source: placement.before_is_source,
+        after_is_source: placement.after_is_source,
+    }
+}
+
+fn check_alter_column_order(
+    reader: Pin<&mut ffi::ColumnOrderReader>,
+    placement: &ffi::ColumnRoutePlacement,
+    mut changed: bool,
+) -> ffi::ColumnRouteBool {
+    use crate::alter_column_route::{self, Error};
+
+    let code = match alter_column_route::changes_order(
+        &mut ColumnOrderCatalog(reader), &route_placement(placement), &mut changed,
+    ) {
+        Ok(()) => 0,
+        Err(Error::Catalog(code)) => code,
+        Err(_) => ERR_UNEXPECTED,
+    };
+    ffi::ColumnRouteBool { code, value: changed }
+}
+
+struct AlterRouteCatalog<'a> {
+    reader: Pin<&'a mut ffi::AlterColumnRouteReader>,
+    placement: crate::alter_column_route::Placement,
+}
+
+impl crate::alter_column_route::Catalog for AlterRouteCatalog<'_> {
+    type Error = i32;
+
+    fn changes_order(&mut self) -> Result<bool, crate::alter_column_route::Error<i32>> {
+        let reader = ffi::alter_route_order_reader(self.reader.as_mut());
+        let mut changed = false;
+        crate::alter_column_route::changes_order(&mut ColumnOrderCatalog(reader), &self.placement, &mut changed)?;
+        Ok(changed)
+    }
+
+    fn schema_rewrites(&mut self) -> Result<bool, i32> {
+        let result = ffi::read_alter_route_schema_rewrite(self.reader.as_mut());
+        service_result(result.code).map(|()| result.value)
+    }
+
+    fn has_vector_index(&self) -> Result<bool, i32> {
+        let result = ffi::read_alter_route_has_vector(&self.reader);
+        service_result(result.code).map(|()| result.value)
+    }
+
+    fn vector_indexes(&mut self) -> Result<usize, i32> {
+        let result = ffi::read_alter_route_index_count(self.reader.as_mut());
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn load_vector_index(&mut self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::load_alter_route_vector_index(self.reader.as_mut(), slot);
+        service_result(result.code).map(|()| result.value)
+    }
+
+    fn vector_extra_size(&self) -> Result<i64, i32> {
+        let result = ffi::read_alter_route_vector_size(&self.reader);
+        service_result(result.code).map(|()| result.bytes)
+    }
+}
+
+fn select_alter_column_route(
+    reader: Pin<&mut ffi::AlterColumnRouteReader>,
+    placement: &ffi::ColumnRoutePlacement,
+    facts: &ffi::ColumnRouteFacts,
+    mut offline: bool,
+) -> ffi::ColumnRouteResult {
+    use crate::alter_column_route::{self, Error, Route};
+
+    let route = Route {
+        heap: facts.heap,
+        heap_primary_key_column: facts.heap_primary_key_column,
+        declare_primary_key: facts.declare_primary_key,
+        has_no_primary_key: facts.has_no_primary_key,
+        nullable: facts.nullable,
+        rowkey: facts.rowkey,
+        old_length: facts.old_length,
+        new_length: facts.new_length,
+    };
+    let mut catalog = AlterRouteCatalog { reader, placement: route_placement(placement) };
+    let (code, heap_primary_key_error) = match alter_column_route::select(&mut catalog, &route, &mut offline) {
+        Ok(()) => (0, false),
+        Err(Error::Catalog(code)) => (code, false),
+        Err(Error::InvalidPlacement) => (ERR_UNEXPECTED, false),
+        Err(Error::HeapPrimaryKey) => (0, true),
+    };
+    ffi::ColumnRouteResult { code, offline, heap_primary_key_error }
 }
 
 struct AlterDependencyCatalog<'a>(Pin<&'a mut ffi::AlterDependencyReader>);

@@ -182,12 +182,6 @@ public:
       ObVectorIndexParam &index_param,
       ObTableSchema &index_schema);
   static void add_skip_index_for_spiv_column(schema::ObColumnSchemaV2 &column_schema);
-  static int check_alter_column_is_offline(
-      const ObTableSchema &orig_table_schema,
-      const ObColumnSchemaV2 *src_column,
-      ObColumnSchemaV2 *dst_column,
-      ObSchemaGetterGuard &schema_guard,
-      bool &is_offline);
 
 private:
   static int append_vec_hnsw_args(

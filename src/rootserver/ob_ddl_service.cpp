@@ -29,6 +29,7 @@
 #include "ob_ddl_service.h"
 #include "rootserver/ob_runtime_ddl_service.h"
 #include "query/session/ob_inner_sql_connection_access.h"
+#include "query/vector/ob_vector_index_util.h"
 #include "share/ob_ddl_common.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "sql/printer/ob_schema_printer.h"
@@ -753,6 +754,118 @@ int32_t persist_renamed_check(const CheckRenameWriter &writer, size_t slot) noex
   return writer.ddl_operator->update_check_constraint_state(
       *writer.transaction, writer.table, *writer.table.constraint_begin()[slot]);
 }
+struct ColumnOrderReader
+{
+  const schema::ObTableSchema &table;
+  const schema::AlterColumnSchema &altered;
+  schema::ObColumnIterByPrevNextID columns;
+
+  ColumnOrderReader(const schema::ObTableSchema &table, const schema::AlterColumnSchema &altered)
+    : table(table), altered(altered), columns(table)
+  {}
+};
+
+static ColumnRoutePlacement column_route_placement(const schema::AlterColumnSchema &altered)
+{
+  auto operation = ColumnRouteOperation::Other;
+  switch (altered.alter_type_) {
+    case schema::OB_DDL_ADD_COLUMN:
+      operation = ColumnRouteOperation::Add;
+      break;
+    case schema::OB_DDL_CHANGE_COLUMN:
+    case schema::OB_DDL_MODIFY_COLUMN:
+      operation = ColumnRouteOperation::Move;
+      break;
+    default:
+      break;
+  }
+  const auto &source = altered.get_origin_column_name();
+  const auto &before = altered.get_next_column_name();
+  const auto &after = altered.get_prev_column_name();
+  return {operation, altered.is_first_, !before.empty(), !after.empty(),
+          before == source, after == source};
+}
+
+ColumnRoutePosition read_next_column_position(ColumnOrderReader &reader) noexcept
+{
+  const schema::ObColumnSchemaV2 *column = nullptr;
+  const int ret = reader.columns.next(column);
+  if (ret == OB_ITER_END) {
+    return {OB_SUCCESS, true, false, false, false, false};
+  } else if (ret != OB_SUCCESS || column == nullptr) {
+    return {ret == OB_SUCCESS ? OB_ERR_UNEXPECTED : ret, false, false, false, false, false};
+  }
+  const auto &name = column->get_column_name_str();
+  return {ret, false, column->is_hidden() || column->is_shadow_column(),
+          reader.altered.get_origin_column_name().case_compare(name) == 0,
+          reader.altered.get_next_column_name().case_compare(name) == 0,
+          reader.altered.get_prev_column_name().case_compare(name) == 0};
+}
+
+bool column_order_after_is_tail(const ColumnOrderReader &reader) noexcept
+{
+  const auto *column = reader.table.get_column_schema(reader.altered.get_prev_column_name());
+  return column != nullptr && column->get_next_column_id() == BORDER_COLUMN_ID;
+}
+
+struct AlterColumnRouteReader
+{
+  ColumnOrderReader order;
+  schema::ObSchemaGetterGuard &guard;
+  const schema::ObColumnSchemaV2 &original;
+  schema::AlterColumnSchema &altered;
+  ObSEArray<schema::ObAuxTableMetaInfo, 16> vector_indexes;
+  const schema::ObTableSchema *index = nullptr;
+};
+
+ColumnOrderReader &alter_route_order_reader(AlterColumnRouteReader &reader) noexcept
+{
+  return reader.order;
+}
+
+ColumnRouteBool read_alter_route_schema_rewrite(AlterColumnRouteReader &reader) noexcept
+{
+  bool rewrites = false;
+  const int ret = reader.order.table.check_alter_column_is_offline(
+      &reader.original, &reader.altered, reader.guard, rewrites);
+  return {ret, rewrites};
+}
+
+ColumnRouteBool read_alter_route_has_vector(const AlterColumnRouteReader &reader) noexcept
+{
+  bool present = false;
+  const int ret = reader.order.table.check_has_vec_domain_index(reader.guard, present);
+  return {ret, present};
+}
+
+ColumnRouteIndexCount read_alter_route_index_count(AlterColumnRouteReader &reader) noexcept
+{
+  const int ret = reader.order.table.get_simple_index_infos(reader.vector_indexes);
+  return {ret, static_cast<size_t>(reader.vector_indexes.count())};
+}
+
+ColumnRouteBool load_alter_route_vector_index(AlterColumnRouteReader &reader, size_t slot) noexcept
+{
+  reader.index = nullptr;
+  const int ret = reader.guard.get_table_schema(reader.vector_indexes.at(slot).table_id_, reader.index);
+  if (ret != OB_SUCCESS || reader.index == nullptr) {
+    return {ret == OB_SUCCESS ? OB_ERR_UNEXPECTED : ret, false};
+  }
+  return {ret, reader.index->is_vec_delta_buffer_type()};
+}
+
+ColumnRouteVectorSize read_alter_route_vector_size(const AlterColumnRouteReader &reader) noexcept
+{
+  const auto &encoded = reader.index->get_index_params();
+  if (encoded.empty()) {
+    return {OB_ERR_UNEXPECTED, 0};
+  }
+  ObVectorIndexParam parameters;
+  const int ret = ObVectorIndexUtil::parser_params_from_string(
+      encoded, ObVectorIndexType::VIT_HNSW_INDEX, parameters);
+  return {ret, ret == OB_SUCCESS ? parameters.extra_info_actual_size_ : 0};
+}
+
 } // namespace sql::command
 
 namespace rootserver
@@ -2487,74 +2600,12 @@ int ObDDLService::check_is_change_column_order(
     const AlterColumnSchema &alter_column_schema,
     bool &is_change_column_order) const
 {
-  int ret = OB_SUCCESS;
-  const ObString &this_name = alter_column_schema.get_origin_column_name();
-  const ObString &next_name = alter_column_schema.get_next_column_name();
-  const ObString &prev_name = alter_column_schema.get_prev_column_name();
-  const bool is_first = alter_column_schema.is_first_;
-  const bool is_before = !next_name.empty();
-  const bool is_after = !prev_name.empty();
-  const int flag_cnt = static_cast<int>(is_first) + static_cast<int>(is_before) + static_cast<int>(is_after);
-  const ObSchemaOperationType op_type = alter_column_schema.alter_type_;
-  if (OB_UNLIKELY(1 < flag_cnt)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    is_change_column_order = 0 != flag_cnt;
-  }
-  if (OB_SUCC(ret) && is_change_column_order) {
-
-    if (OB_DDL_CHANGE_COLUMN == op_type || OB_DDL_MODIFY_COLUMN == op_type) {
-      // same order iff no non-hidden column exists in (left, right)
-      const ObString &left_name = is_before ? this_name : prev_name;
-      const ObString &right_name = is_before ? next_name : this_name;
-      bool same_order = false;
-      ObColumnIterByPrevNextID iter(table_schema);
-      const ObColumnSchemaV2 *column = nullptr;
-      // iter to left column, for is_first the left column is just iter start
-      while (OB_SUCC(ret) && !same_order && !is_first) {
-        if (OB_FAIL(iter.next(column))) {
-        } else if (OB_ISNULL(column)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (0 == left_name.case_compare(column->get_column_name_str())) {
-          if (left_name == right_name) {
-            same_order = true;
-          }
-          break;
-        }
-      }
-      // iter from left to first non-shadow non-hidden column
-      while (OB_SUCC(ret) && !same_order) {
-        if (OB_FAIL(iter.next(column))) {
-        } else if (OB_ISNULL(column)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (column->is_shadow_column() || column->is_hidden()) {
-          // skip
-        } else {
-          if (0 == right_name.case_compare(column->get_column_name_str())) {
-            same_order = true;
-          }
-          break;
-        }
-      }
-      if (same_order) {
-        is_change_column_order = false;
-      }
-      if (OB_FAIL(ret)) {
-        if (ret == OB_ITER_END) {
-          ret = OB_SUCCESS;
-        } else {
-        }
-      }
-    } else if (OB_DDL_ADD_COLUMN == op_type) {
-      const ObColumnSchemaV2 *column = nullptr;
-      if (is_after && nullptr != (column = table_schema.get_column_schema(prev_name))
-          && column->get_next_column_id() == BORDER_COLUMN_ID) {
-        // add trailing column won't affect the order of old columns
-        is_change_column_order = false;
-      }
-    }
-  }
-  return ret;
+  using namespace sql::command;
+  ColumnOrderReader reader(table_schema, alter_column_schema);
+  const auto result = check_alter_column_order(
+      reader, column_route_placement(alter_column_schema), is_change_column_order);
+  is_change_column_order = result.value;
+  return result.code;
 }
 
 int ObDDLService::check_alter_column_is_offline(
@@ -2564,33 +2615,23 @@ int ObDDLService::check_alter_column_is_offline(
     AlterColumnSchema &alter_column_schema,
     bool &is_offline) const
 {
-  int ret = OB_SUCCESS;
-  bool is_change_column_order = false;
-  bool need_rewrite_data = false;
-  bool add_pk = false;
-  if (OB_FAIL(check_is_change_column_order(orig_table_schema, alter_column_schema, is_change_column_order))) {
-  } else if (OB_FAIL(orig_table_schema.check_alter_column_is_offline(
-      &orig_column_schema, &alter_column_schema, schema_guard, need_rewrite_data))) {
-  } else {
-    //check_alter_column_is_offline will check whether the column type, precision, type is changed,
-    if ((orig_table_schema.is_heap_organized_table() && need_rewrite_data && orig_column_schema.is_heap_table_primary_key_column())
-     || (orig_table_schema.is_heap_organized_table() && alter_column_schema.is_primary_key_)
-     || (orig_table_schema.is_heap_organized_table() && orig_column_schema.is_heap_table_primary_key_column() && alter_column_schema.is_nullable())) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "performing offline DDL operations on primary key columns or changing primary key columns to be NOT NULL in a heap table is");
-    }
-    add_pk = orig_table_schema.is_table_without_pk() && alter_column_schema.is_primary_key_;
-    is_offline = is_change_column_order || need_rewrite_data || add_pk;
-
-    bool has_vector_index = false;
-    if (OB_FAIL(ret) || is_offline) {
-    } else if (OB_FAIL(orig_table_schema.check_has_vec_domain_index(schema_guard, has_vector_index))) {
-    } else if (has_vector_index &&
-               OB_FAIL(ObVecIndexBuilderUtil::check_alter_column_is_offline(
-                   orig_table_schema, &orig_column_schema, &alter_column_schema, schema_guard, is_offline))) {
-    }
+  using namespace sql::command;
+  AlterColumnRouteReader reader{{orig_table_schema, alter_column_schema},
+      schema_guard, orig_column_schema, alter_column_schema, {}};
+  const ColumnRouteFacts facts{
+      orig_table_schema.is_heap_organized_table(), orig_column_schema.is_heap_table_primary_key_column(),
+      alter_column_schema.is_primary_key_, orig_table_schema.is_table_without_pk(),
+      alter_column_schema.is_nullable(), orig_column_schema.is_rowkey_column(),
+      orig_column_schema.get_data_length(), alter_column_schema.get_data_length()};
+  const auto result = select_alter_column_route(
+      reader, column_route_placement(alter_column_schema), facts, is_offline);
+  is_offline = result.offline;
+  if (result.heap_primary_key_error) {
+    LOG_USER_ERROR(OB_NOT_SUPPORTED,
+        "performing offline DDL operations on primary key columns or changing primary key columns to be NOT NULL in a heap table is");
+    return OB_NOT_SUPPORTED;
   }
-  return ret;
+  return result.code;
 }
 
 // check wheter the hidden table of offline ddl contains stored generated column.
