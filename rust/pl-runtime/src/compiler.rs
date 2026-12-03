@@ -3746,17 +3746,12 @@ impl<'a> Binder<'a> {
                     let target = self
                         .return_type
                         .ok_or(CompileError::ReturnOutsideFunction)?;
-                    let result = match input {
-                        RoutineValue::Scalar(input) => self.bind_assignment_with_package_reads(&input, target)?,
-                        RoutineValue::Query(query) => {
-                            let (command, bindings) = self.bind_scalar_query(&query, Some(target), QueryMode::Declared)?;
-                            let slot = self.slots;
-                            self.slots += 1;
-                            self.assign_query(command, bindings, slot);
-                            self.warning_scopes.push(WarningScope { request: start, start, end: start + 1 });
-                            self.emit_expression(Expr::Input(slot))
-                        }
-                    };
+                    let assignment = self.bind_assignment_with_package_reads(&input, target, false)?;
+                    let request = self.instructions.len();
+                    let result = self.assignment_expression(assignment);
+                    if self.instructions.len() > request {
+                        self.warning_scopes.push(WarningScope { request, start, end: request + 1 });
+                    }
                     self.instructions.push(Instruction::Return(Some(result)));
                 }
                 Statement::Set(assignments) => {
@@ -3766,7 +3761,7 @@ impl<'a> Binder<'a> {
                         self.instructions.push(Instruction::ClearDiagnostics);
                     }
                     let first = self.instructions.len();
-                    let compound = assignments.len() > 1;
+                    let mut defer_warnings = assignments.len() > 1;
                     for assignment in assignments {
                         match assignment {
                             Assignment::Unqualified { name, value } => {
@@ -3776,10 +3771,13 @@ impl<'a> Binder<'a> {
                                     if let Some(scope) = self.options.package_scope {
                                         let variable = (scope.variable)(name).filter(|var| var.writable)
                                             .ok_or(CompileError::Unsupported)?;
-                                        let Some(RoutineValue::Scalar(input)) = &value else {
+                                        let Some(value @ RoutineValue::Scalar(_)) = &value else {
                                             return Err(CompileError::Unsupported);
                                         };
-                                        let expression = self.bind_assignment_with_package_reads(input, variable.ty)?;
+                                        let assignment = self.bind_assignment_with_package_reads(value, variable.ty, false)?;
+                                        // Publish conversion warnings after writing the package slot.
+                                        defer_warnings |= matches!(assignment, BoundAssignment::Host(..));
+                                        let expression = self.assignment_expression(assignment);
                                         let command = self.add_sql(BoundSql {
                                             kind: CommandKind::WritePackageVariable(variable),
                                             route_position: None, route_sql: Vec::new(), sql: Vec::new(),
@@ -3807,7 +3805,7 @@ impl<'a> Binder<'a> {
                             }
                         }
                     }
-                    if compound {
+                    if defer_warnings {
                         let end = self.instructions.len();
                         let requests = (first..end).filter(|&index| matches!(self.instructions[index], Instruction::Sql { .. }))
                             .collect::<Vec<_>>();
@@ -3998,22 +3996,32 @@ impl<'a> Binder<'a> {
     }
 
     fn assign_value(&mut self, target: Binding, value: &RoutineValue<'a>, trigger_field: bool) -> Result<(), CompileError> {
-        if let (Some(scope), RoutineValue::Scalar(input)) = (self.options.package_scope, value) {
-            self.load_package_operands(input, scope)?;
-        }
-        let assignment = self.bind_assignment_value(value, target.ty, trigger_field);
-        self.package_reads.clear();
-        self.emit_assignment(&assignment?, target.slot);
+        let assignment = self.bind_assignment_with_package_reads(value, target.ty, trigger_field)?;
+        self.emit_assignment(&assignment, target.slot);
         Ok(())
     }
 
-    fn bind_assignment_with_package_reads(&mut self, input: &Input<'_>, target: SqlType) -> Result<NodeId, CompileError> {
-        if let Some(scope) = self.options.package_scope {
+    fn bind_assignment_with_package_reads(
+        &mut self, value: &RoutineValue<'a>, target: SqlType, trigger_field: bool,
+    ) -> Result<BoundAssignment, CompileError> {
+        if let (Some(scope), RoutineValue::Scalar(input)) = (self.options.package_scope, value) {
             self.load_package_operands(input, scope)?;
         }
-        let result = self.bind_assignment(input, target);
+        let result = self.bind_assignment_value(value, target, trigger_field);
         self.package_reads.clear();
         result
+    }
+
+    fn assignment_expression(&mut self, assignment: BoundAssignment) -> NodeId {
+        match assignment {
+            BoundAssignment::Scalar(expression) => expression,
+            BoundAssignment::Host(command, bindings) => {
+                let slot = self.slots;
+                self.slots += 1;
+                self.assign_query(command, bindings, slot);
+                self.emit_expression(Expr::Input(slot))
+            }
+        }
     }
 
     fn load_package_operands(&mut self, input: &Input<'_>, scope: PackageScope<'_>) -> Result<(), CompileError> {
