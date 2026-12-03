@@ -5174,7 +5174,7 @@ impl<'a> Binder<'a> {
     }
 }
 
-/// Bind a literal parameter default whose conversion is exact.
+/// Bind a literal parameter default with the routine assignment rules.
 pub fn compile_parameter_default(syntax: &Node, target: SqlType, source_is_utf8: bool) -> Option<Value> {
     use sql_decimal::{AssignmentContext, AssignmentMode, assign_decimal};
 
@@ -5203,6 +5203,23 @@ pub fn compile_parameter_default(syntax: &Node, target: SqlType, source_is_utf8:
         }
         (Input::Integer(value), SqlType::Integer(IntegerType::Unsigned(width))) => {
             (0..=i128::from(width.unsigned_max())).contains(&value).then_some(Value::Unsigned(value as u64))
+        }
+        (input, SqlType::Floating(_) | SqlType::Bit(_)) => {
+            let value = match (input, target) {
+                (Input::Integer(value), SqlType::Bit(_)) => Value::Unsigned(u64::try_from(value).ok()?),
+                (Input::Literal(Value::Binary(bytes)), SqlType::Bit(_)) => Value::Binary(bytes),
+                (Input::Integer(value), SqlType::Floating(_)) => {
+                    if let Ok(value) = i64::try_from(value) {
+                        Value::Signed(value)
+                    } else {
+                        Value::Unsigned(u64::try_from(value).ok()?)
+                    }
+                }
+                (Input::Literal(value @ (Value::Decimal(_) | Value::Float64(_))), SqlType::Floating(_)) => value,
+                _ => return None,
+            };
+            Expressions::prepare(vec![Expr::Constant(value), Expr::assignment(0, target, OverflowPolicy::Error)])
+                .ok()?.evaluate(1, &[]).ok()
         }
         (input, SqlType::Decimal(target)) => {
             let exact = match input {

@@ -73,6 +73,39 @@ fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
 }
 
 #[test]
+fn floating_and_bit_parameter_defaults_use_the_declared_assignment() {
+    use crate::compiler::compile_parameter_default;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{BitType, FloatingType, FloatingWidth, SqlType};
+
+    let single = SqlType::Floating(FloatingType::SINGLE);
+    let double = SqlType::Floating(FloatingType::DOUBLE);
+    let fixed = SqlType::Floating(FloatingType::declare(FloatingWidth::Double, false, 6, Some(2)).unwrap());
+    let fixed_single = SqlType::Floating(FloatingType::declare(FloatingWidth::Single, false, 6, Some(2)).unwrap());
+    let unsigned = SqlType::Floating(FloatingType::unscaled(FloatingWidth::Double, true));
+    let bit8 = SqlType::Bit(BitType::declare(8).unwrap());
+    let bit64 = SqlType::Bit(BitType::declare(64).unwrap());
+    let bind = |source: &[u8], ty| {
+        let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        compile_parameter_default(parsed.root(), ty, false)
+    };
+
+    assert_eq!(bind(b"1.23456789e0", single), Some(Value::Float32(1.2345679)));
+    assert_eq!(bind(b"16777217", single), Some(Value::Float32(16_777_216.0)));
+    assert_eq!(bind(b"2.3", double), Some(Value::Float64(2.3)));
+    assert_eq!(bind(b"4.255e0", fixed), Some(Value::Float64(4.25)));
+    assert_eq!(bind(b"4.255e0", fixed_single), Some(Value::Float32(4.26)));
+    assert_eq!(bind(b"1e39", single), None);
+    assert_eq!(bind(b"-1.5e0", unsigned), None);
+    assert_eq!(bind(b"b'10000001'", bit8), Some(Value::Bit(129)));
+    assert_eq!(bind(b"X'00FE'", bit8), Some(Value::Bit(254)));
+    assert_eq!(bind(b"18446744073709551615", bit64), Some(Value::Bit(u64::MAX)));
+    assert_eq!(bind(b"256", bit8), None);
+    assert_eq!(bind(b"-1", bit64), None);
+}
+
+#[test]
 fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes() {
     use crate::compiler::compile_parameter_default;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
