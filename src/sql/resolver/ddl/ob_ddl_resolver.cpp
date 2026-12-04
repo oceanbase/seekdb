@@ -3707,22 +3707,7 @@ int ObDDLResolver::apply_foreign_key(const command::BoundForeignKey &key,
   const ObString name = syntax_text(key.name);
   OZ(resolve_foreign_key_name(key.has_name ? &name : nullptr,
       arg.foreign_key_name_, arg.name_generated_type_));
-  OZ(check_foreign_key_reference(arg, is_alter_table, nullptr));
-
-  if (OB_SUCC(ret) && !arg.is_parent_table_mock_) {
-    if (0 == arg.parent_table_.case_compare(table_name_) &&
-        0 == arg.parent_database_.case_compare(database_name_)) {
-        // self-reference, do nothing
-    } else if (OB_ISNULL(schema_checker_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const ObTableSchema *tbl_schema = NULL;
-      if (OB_FAIL(schema_checker_->get_table_schema(arg.parent_database_, arg.parent_table_, false, tbl_schema))) {
-      } else if (OB_ISNULL(tbl_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
+  OZ(bind_foreign_key_parent(arg, is_alter_table));
 
   return ret;
 }
@@ -3753,154 +3738,158 @@ int ObDDLResolver::resolve_foreign_key_name(const ObString *name,
 }
 
 
-int ObDDLResolver::check_foreign_key_reference(
-    obcall::ObCreateForeignKeyArg &arg,
-    bool is_alter_table,
-    const ObColumnSchemaV2 *column)
+namespace command
+{
+struct ForeignKeyBindingCatalog
+{
+  const ObSQLSessionInfo &session;
+  ObSchemaChecker &checker;
+  ObCreateForeignKeyArg &argument;
+  const ObTableSchema &child;
+  const ObSArray<ObCreateIndexArg> *declared_indexes;
+  ObIArray<ObBasedSchemaObjectInfo> &dependencies;
+  const ObTableSchema *parent = nullptr;
+};
+
+int32_t bind_self_foreign_key_parent(ForeignKeyBindingCatalog &catalog) noexcept
+{
+  catalog.parent = &catalog.child;
+  return ObResolverUtils::check_self_reference_fk_columns_satisfy(catalog.argument);
+}
+
+ForeignKeyParentLookup lookup_foreign_key_parent(ForeignKeyBindingCatalog &catalog) noexcept
+{
+  catalog.parent = nullptr;
+  const int code = catalog.checker.get_table_schema(
+      catalog.argument.parent_database_, catalog.argument.parent_table_, false, catalog.parent);
+  if (code == OB_SUCCESS && catalog.parent == nullptr) {
+    return {OB_ERR_UNEXPECTED, false};
+  }
+  return {code, code == OB_TABLE_NOT_EXIST};
+}
+
+bool read_foreign_key_checks(const ForeignKeyBindingCatalog &catalog) noexcept
+{
+  int64_t enabled = true;
+  catalog.session.get_foreign_key_checks(enabled);
+  return enabled;
+}
+
+void mark_foreign_key_mock_parent(ForeignKeyBindingCatalog &catalog) noexcept
+{
+  auto &arg = catalog.argument;
+  arg.is_parent_table_mock_ = true;
+  arg.need_validate_data_ = false;
+  LOG_INFO("parent_table is not exist and foreign_key_checks is off", K(arg.parent_database_), K(arg.parent_table_));
+}
+
+bool foreign_key_child_is_user_table(const ForeignKeyBindingCatalog &catalog) noexcept
+{
+  return catalog.child.is_user_table();
+}
+
+bool foreign_key_parent_is_user_table(const ForeignKeyBindingCatalog &catalog) noexcept
+{
+  return catalog.parent->is_user_table();
+}
+
+int32_t track_foreign_key_mock_parent(ForeignKeyBindingCatalog &catalog) noexcept
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(session_info_)) {
-    ret = OB_ERR_UNEXPECTED;
-    SQL_RESV_LOG(WARN, "session_info_ is null.", K(ret));
-  } else {
-    ObCreateTableStmt *create_table_stmt = NULL;
-    ObAlterTableStmt *alter_table_stmt = NULL;
-    const ObTableSchema *child_table_schema = NULL;
-    const ObTableSchema *parent_table_schema = NULL;
-    ObString &database_name = arg.parent_database_;
-    ObString &parent_table_name = arg.parent_table_;
-    bool is_self_reference = false;
-    if (!is_alter_table) {
-      create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-      if (OB_ISNULL(create_table_stmt)) {
-        ret = OB_NOT_INIT;
-        SQL_RESV_LOG(WARN, "stmt_ is null.", K(ret));
-      } else {
-        child_table_schema = &create_table_stmt->get_create_table_arg().schema_;
-      }
-    } else { // is alter table
-      alter_table_stmt = static_cast<ObAlterTableStmt*>(stmt_);
-      if (OB_FAIL(schema_checker_->get_table_schema(alter_table_stmt->get_org_database_name(),
-                                                    alter_table_stmt->get_org_table_name(),
-                                                    false,
-                                                    child_table_schema))) {
-      } else if (OB_ISNULL(child_table_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      // Determine if the foreign key constraint is a self-reference
-      if (0 == parent_table_name.case_compare(table_name_) &&
-          0 == database_name.case_compare(database_name_)) {
-        is_self_reference = true;
-        parent_table_schema = child_table_schema;
-        // If it is a self-reference, then the reference columns must all be different
-        if (OB_FAIL(ObResolverUtils::check_self_reference_fk_columns_satisfy(arg))) {
-        }
-      } else if (OB_FAIL(schema_checker_->get_table_schema(
-                         database_name, parent_table_name, false, parent_table_schema))) {
-        if (OB_TABLE_NOT_EXIST == ret) {
-          int64_t foreign_key_checks = true;
-          session_info_->get_foreign_key_checks(foreign_key_checks);
-          if (!foreign_key_checks) {
-            if (0 != database_name.case_compare(database_name_)) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "parent table and child table in foreign key belong to different databases");
-            } else {
-              ret = OB_SUCCESS;
-              arg.is_parent_table_mock_ = true;
-              arg.need_validate_data_ = false;
-              LOG_INFO("parent_table is not exist and foreign_key_checks is off", K(ret),
-                       K(database_name), K(parent_table_name));
-            }
-          } else {
-          }
-        }
-      } else if (OB_ISNULL(parent_table_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (!child_table_schema->is_user_table()) {
-        ret = OB_ERR_CANNOT_ADD_FOREIGN;
-      } else if (arg.is_parent_table_mock_) {
-        // skip checking parent table
-        uint64_t database_id = session_info_->get_database_id();
-        const ObMockFKParentTableSchema *mock_fk_parent_table_schema = NULL;
-        if (!arg.database_name_.empty()
-            && OB_FAIL(schema_checker_->get_database_id(
-               arg.database_name_, database_id))) {
-        } else if (OB_FAIL(schema_checker_->get_mock_fk_parent_table_with_name(
-                           database_id, arg.foreign_key_name_, mock_fk_parent_table_schema))) {
-        } else if (OB_NOT_NULL(mock_fk_parent_table_schema)) {
-          if (is_alter_table
-              && OB_FAIL(alter_table_stmt->get_alter_table_arg().based_schema_object_infos_.push_back(
-                 ObBasedSchemaObjectInfo(
-                     mock_fk_parent_table_schema->get_mock_fk_parent_table_id(),
-                     MOCK_FK_PARENT_TABLE_SCHEMA,
-                     mock_fk_parent_table_schema->get_schema_version())))) {
-          } else if (!is_alter_table
-                     && OB_FAIL(create_table_stmt->get_create_table_arg().based_schema_object_infos_.push_back(
-                     ObBasedSchemaObjectInfo(
-                         mock_fk_parent_table_schema->get_mock_fk_parent_table_id(),
-                         MOCK_FK_PARENT_TABLE_SCHEMA,
-                         mock_fk_parent_table_schema->get_schema_version())))) {
-          }
-        }
-      } else if (!parent_table_schema->is_user_table()) {
-        ret = OB_ERR_CANNOT_ADD_FOREIGN;
-      } else {
-        ObSEArray<ObString, 8> &child_columns = arg.child_columns_;
-        ObSEArray<ObString, 8> &parent_columns = arg.parent_columns_;
-        if (OB_FAIL(ObResolverUtils::check_foreign_key_columns_type(
-                    *child_table_schema,
-                    *parent_table_schema,
-                    child_columns,
-                    parent_columns,
-                    column))) {
-        } else {
-          bool is_matched = false;
-          ObSArray<ObCreateIndexArg> index_arg_list;
-          if (!is_alter_table) {
-            if (parent_table_schema->get_table_id() == child_table_schema->get_table_id()) {
-              // Only when self-referencing, index_arg_list will have the index information of the sub-table
-              index_arg_list.assign(create_table_stmt->get_index_arg_list());
-            }
-          }
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(ObResolverUtils::foreign_key_column_match_index_column(
-              *parent_table_schema, *schema_checker_, parent_columns, index_arg_list,
-              arg.fk_ref_type_, arg.ref_cst_id_, is_matched))) {
-          } else if (!is_matched) {
-            ret = OB_ERR_CANNOT_ADD_FOREIGN;
-          } else { } // do-nothing
-        }
-        if (OB_SUCC(ret) && !is_self_reference) {
-          // add parent table info to based_schema_object_infos_
-          if (is_alter_table
-              && OB_FAIL(alter_table_stmt->get_alter_table_arg().based_schema_object_infos_.push_back(
-                 ObBasedSchemaObjectInfo(parent_table_schema->get_table_id(),
-                                         TABLE_SCHEMA,
-                                         parent_table_schema->get_schema_version())))) {
-          } else if (!is_alter_table
-                     && OB_FAIL(create_table_stmt->get_create_table_arg().based_schema_object_infos_.push_back(
-                     ObBasedSchemaObjectInfo(parent_table_schema->get_table_id(),
-                                             TABLE_SCHEMA,
-                                             parent_table_schema->get_schema_version())))) {
-          }
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(ObResolverUtils::check_foreign_key_set_null_satisfy(arg, *child_table_schema))) {
-      }
-    }
+  const auto &arg = catalog.argument;
+  uint64_t database = catalog.session.get_database_id();
+  const ObMockFKParentTableSchema *mock = nullptr;
+  if (!arg.database_name_.empty() && OB_FAIL(catalog.checker.get_database_id(arg.database_name_, database))) {
+  } else if (OB_FAIL(catalog.checker.get_mock_fk_parent_table_with_name(database, arg.foreign_key_name_, mock))) {
+  } else if (mock != nullptr) {
+    ret = catalog.dependencies.push_back(ObBasedSchemaObjectInfo(mock->get_mock_fk_parent_table_id(),
+        MOCK_FK_PARENT_TABLE_SCHEMA, mock->get_schema_version()));
   }
-
   return ret;
 }
 
+int32_t validate_bound_foreign_key_types(const ForeignKeyBindingCatalog &catalog) noexcept
+{
+  const auto &arg = catalog.argument;
+  return ObResolverUtils::check_foreign_key_columns_type(
+      catalog.child, *catalog.parent, arg.child_columns_, arg.parent_columns_, nullptr);
+}
 
+ForeignKeyParentIndex select_bound_foreign_key_index(ForeignKeyBindingCatalog &catalog) noexcept
+{
+  auto &arg = catalog.argument;
+  const ObSArray<ObCreateIndexArg> empty;
+  const auto &indexes = catalog.declared_indexes != nullptr
+                        && catalog.parent->get_table_id() == catalog.child.get_table_id()
+      ? *catalog.declared_indexes : empty;
+  bool matched = false;
+  const int code = ObResolverUtils::foreign_key_column_match_index_column(
+      *catalog.parent, catalog.checker, arg.parent_columns_, indexes, arg.fk_ref_type_, arg.ref_cst_id_, matched);
+  return {code, matched};
+}
+
+int32_t track_foreign_key_named_parent(ForeignKeyBindingCatalog &catalog) noexcept
+{
+  const auto &parent = *catalog.parent;
+  return catalog.dependencies.push_back(
+      ObBasedSchemaObjectInfo(parent.get_table_id(), TABLE_SCHEMA, parent.get_schema_version()));
+}
+
+int32_t validate_bound_foreign_key_actions(const ForeignKeyBindingCatalog &catalog) noexcept
+{
+  return ObResolverUtils::check_foreign_key_set_null_satisfy(catalog.argument, catalog.child);
+}
+} // namespace command
+
+int ObDDLResolver::bind_foreign_key_parent(ObCreateForeignKeyArg &arg, bool is_alter_table)
+{
+  int ret = OB_SUCCESS;
+  const ObTableSchema *child = nullptr;
+  const ObSArray<ObCreateIndexArg> *indexes = nullptr;
+  ObIArray<ObBasedSchemaObjectInfo> *dependencies = nullptr;
+  if (OB_ISNULL(session_info_)) {
+    ret = OB_ERR_UNEXPECTED;
+    SQL_RESV_LOG(WARN, "session_info_ is null.", K(ret));
+  } else if (is_alter_table) {
+    auto &stmt = *static_cast<ObAlterTableStmt *>(stmt_);
+    if (OB_FAIL(schema_checker_->get_table_schema(
+        stmt.get_org_database_name(), stmt.get_org_table_name(), false, child))) {
+    } else if (child == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      dependencies = &stmt.get_alter_table_arg().based_schema_object_infos_;
+    }
+  } else if (auto *stmt = static_cast<ObCreateTableStmt *>(stmt_); stmt == nullptr) {
+    ret = OB_NOT_INIT;
+    SQL_RESV_LOG(WARN, "stmt_ is null.", K(ret));
+  } else {
+    child = &stmt->get_create_table_arg().schema_;
+    indexes = &stmt->get_index_arg_list();
+    dependencies = &stmt->get_create_table_arg().based_schema_object_infos_;
+  }
+
+  if (OB_SUCC(ret)) {
+    command::ForeignKeyBindingCatalog catalog{*session_info_, *schema_checker_, arg, *child, indexes, *dependencies};
+    const auto result = command::bind_foreign_key_parent(catalog,
+        0 == arg.parent_database_.case_compare(database_name_),
+        0 == arg.parent_table_.case_compare(table_name_), arg.is_parent_table_mock_);
+    using Diagnostic = command::ForeignKeyParentDiagnostic;
+    if (result.code != OB_SUCCESS) {
+      ret = result.code;
+    } else {
+      switch (result.diagnostic) {
+        case Diagnostic::Bound: break;
+        case Diagnostic::CrossDatabaseMock:
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "parent table and child table in foreign key belong to different databases");
+          break;
+        case Diagnostic::CannotAdd: ret = OB_ERR_CANNOT_ADD_FOREIGN; break;
+        default: ret = OB_ERR_UNEXPECTED; break;
+      }
+    }
+  }
+  return ret;
+}
 
 int ObDDLResolver::create_fk_cons_name_automatically(ObString &foreign_key_name) {
   int ret = OB_SUCCESS;

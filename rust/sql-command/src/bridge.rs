@@ -344,6 +344,27 @@ mod ffi {
         slot: usize,
     }
 
+    enum ForeignKeyParentDiagnostic {
+        Bound,
+        CrossDatabaseMock,
+        CannotAdd,
+    }
+
+    struct ForeignKeyParentResult {
+        code: i32,
+        diagnostic: ForeignKeyParentDiagnostic,
+    }
+
+    struct ForeignKeyParentLookup {
+        code: i32,
+        missing: bool,
+    }
+
+    struct ForeignKeyParentIndex {
+        code: i32,
+        matched: bool,
+    }
+
     enum ForeignKeyIndexBinding {
         Resolver,
         SelfUnique,
@@ -5332,6 +5353,18 @@ mod ffi {
         fn read_foreign_key_column_pair(
             reader: Pin<&mut ForeignKeyColumnReader>, slot: usize,
         ) -> ForeignKeyStoragePair;
+        type ForeignKeyBindingCatalog;
+        fn bind_self_foreign_key_parent(catalog: Pin<&mut ForeignKeyBindingCatalog>) -> i32;
+        fn lookup_foreign_key_parent(catalog: Pin<&mut ForeignKeyBindingCatalog>) -> ForeignKeyParentLookup;
+        fn read_foreign_key_checks(catalog: &ForeignKeyBindingCatalog) -> bool;
+        fn mark_foreign_key_mock_parent(catalog: Pin<&mut ForeignKeyBindingCatalog>);
+        fn foreign_key_child_is_user_table(catalog: &ForeignKeyBindingCatalog) -> bool;
+        fn foreign_key_parent_is_user_table(catalog: &ForeignKeyBindingCatalog) -> bool;
+        fn track_foreign_key_mock_parent(catalog: Pin<&mut ForeignKeyBindingCatalog>) -> i32;
+        fn validate_bound_foreign_key_types(catalog: &ForeignKeyBindingCatalog) -> i32;
+        fn select_bound_foreign_key_index(catalog: Pin<&mut ForeignKeyBindingCatalog>) -> ForeignKeyParentIndex;
+        fn track_foreign_key_named_parent(catalog: Pin<&mut ForeignKeyBindingCatalog>) -> i32;
+        fn validate_bound_foreign_key_actions(catalog: &ForeignKeyBindingCatalog) -> i32;
         type ForeignKeyIndexCatalog;
         fn read_foreign_key_primary_key(catalog: Pin<&mut ForeignKeyIndexCatalog>) -> ForeignKeyIndexFacts;
         fn count_foreign_key_indexes(catalog: Pin<&mut ForeignKeyIndexCatalog>) -> ForeignKeyIndexCount;
@@ -6550,6 +6583,9 @@ mod ffi {
             reader: Pin<&mut ForeignKeyColumnReader>, child_count: usize, parent_count: usize,
             max_columns: usize, same_table: bool,
         ) -> ForeignKeyColumnDiagnostic;
+        fn bind_foreign_key_parent(
+            catalog: Pin<&mut ForeignKeyBindingCatalog>, same_database: bool, same_table_name: bool, mock: bool,
+        ) -> ForeignKeyParentResult;
         fn bind_foreign_key_reference_index(
             catalog: Pin<&mut ForeignKeyIndexCatalog>, mode: ForeignKeyIndexBinding,
             referenced: &[IndexColumnName<'_>],
@@ -9550,6 +9586,84 @@ fn validate_foreign_key_column_types(
         Err(ColumnError::Incompatible) => Wire::Incompatible,
         Err(ColumnError::ShortChildColumn) => Wire::ShortChildColumn,
     }
+}
+
+struct ForeignKeyParents<'a>(Pin<&'a mut ffi::ForeignKeyBindingCatalog>);
+
+impl crate::foreign_key::ParentCatalog for ForeignKeyParents<'_> {
+    type Error = i32;
+
+    fn bind_self_parent(&mut self) -> Result<(), i32> {
+        service_result(ffi::bind_self_foreign_key_parent(self.0.as_mut()))
+    }
+
+    fn lookup_named_parent(&mut self) -> Result<(), crate::foreign_key::ParentLookupError<i32>> {
+        use crate::foreign_key::ParentLookupError;
+        let result = ffi::lookup_foreign_key_parent(self.0.as_mut());
+        service_result(result.code).map_err(|code| {
+            if result.missing {
+                ParentLookupError::Missing(code)
+            } else {
+                ParentLookupError::Catalog(code)
+            }
+        })
+    }
+
+    fn foreign_key_checks(&self) -> bool {
+        ffi::read_foreign_key_checks(&self.0)
+    }
+
+    fn mark_mock_parent(&mut self) {
+        ffi::mark_foreign_key_mock_parent(self.0.as_mut());
+    }
+
+    fn child_is_user_table(&self) -> bool {
+        ffi::foreign_key_child_is_user_table(&self.0)
+    }
+
+    fn parent_is_user_table(&self) -> bool {
+        ffi::foreign_key_parent_is_user_table(&self.0)
+    }
+
+    fn track_mock_parent(&mut self) -> Result<(), i32> {
+        service_result(ffi::track_foreign_key_mock_parent(self.0.as_mut()))
+    }
+
+    fn validate_column_types(&mut self) -> Result<(), i32> {
+        service_result(ffi::validate_bound_foreign_key_types(&self.0))
+    }
+
+    fn bind_parent_index(&mut self) -> Result<bool, i32> {
+        let result = ffi::select_bound_foreign_key_index(self.0.as_mut());
+        service_result(result.code).map(|()| result.matched)
+    }
+
+    fn track_named_parent(&mut self) -> Result<(), i32> {
+        service_result(ffi::track_foreign_key_named_parent(self.0.as_mut()))
+    }
+
+    fn validate_referential_action(&self) -> Result<(), i32> {
+        service_result(ffi::validate_bound_foreign_key_actions(&self.0))
+    }
+}
+
+fn bind_foreign_key_parent(
+    catalog: Pin<&mut ffi::ForeignKeyBindingCatalog>,
+    same_database: bool,
+    same_table_name: bool,
+    mock: bool,
+) -> ffi::ForeignKeyParentResult {
+    use crate::foreign_key::{self, ParentBindingError};
+    use ffi::ForeignKeyParentDiagnostic as Diagnostic;
+    let (code, diagnostic) = match foreign_key::bind_parent(
+        &mut ForeignKeyParents(catalog), same_database, same_table_name, mock,
+    ) {
+        Ok(()) => (0, Diagnostic::Bound),
+        Err(ParentBindingError::Catalog(code)) => (code, Diagnostic::Bound),
+        Err(ParentBindingError::CrossDatabaseMock) => (0, Diagnostic::CrossDatabaseMock),
+        Err(ParentBindingError::CannotAdd) => (0, Diagnostic::CannotAdd),
+    };
+    ffi::ForeignKeyParentResult { code, diagnostic }
 }
 
 struct ForeignKeyIndexes<'a>(Pin<&'a mut ffi::ForeignKeyIndexCatalog>);

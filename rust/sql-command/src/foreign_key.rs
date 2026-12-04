@@ -223,6 +223,87 @@ pub(crate) fn validate_set_null<C: ActionCatalog>(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ParentLookupError<E> {
+    Missing(E),
+    Catalog(E),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ParentBindingError<E> {
+    Catalog(E),
+    CrossDatabaseMock,
+    CannotAdd,
+}
+
+pub(crate) trait ParentCatalog {
+    type Error;
+
+    fn bind_self_parent(&mut self) -> Result<(), Self::Error>;
+    fn lookup_named_parent(&mut self) -> Result<(), ParentLookupError<Self::Error>>;
+    fn foreign_key_checks(&self) -> bool;
+    fn mark_mock_parent(&mut self);
+    fn child_is_user_table(&self) -> bool;
+    fn parent_is_user_table(&self) -> bool;
+    fn track_mock_parent(&mut self) -> Result<(), Self::Error>;
+    fn validate_column_types(&mut self) -> Result<(), Self::Error>;
+    fn bind_parent_index(&mut self) -> Result<bool, Self::Error>;
+    fn track_named_parent(&mut self) -> Result<(), Self::Error>;
+    fn validate_referential_action(&self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn bind_parent<C: ParentCatalog>(
+    catalog: &mut C,
+    same_database: bool,
+    same_table_name: bool,
+    mut mock: bool,
+) -> Result<(), ParentBindingError<C::Error>> {
+    use ParentBindingError::*;
+
+    let self_reference = same_database && same_table_name;
+    if self_reference {
+        catalog.bind_self_parent().map_err(Catalog)?;
+    } else if let Err(error) = catalog.lookup_named_parent() {
+        match error {
+            ParentLookupError::Missing(_) if !catalog.foreign_key_checks() => {
+                if !same_database {
+                    return Err(CrossDatabaseMock);
+                }
+                catalog.mark_mock_parent();
+                mock = true;
+            }
+            ParentLookupError::Missing(code) | ParentLookupError::Catalog(code) => {
+                return Err(Catalog(code));
+            }
+        }
+    }
+
+    if !catalog.child_is_user_table() {
+        return Err(CannotAdd);
+    }
+    if mock {
+        catalog.track_mock_parent().map_err(Catalog)?;
+    } else {
+        if !catalog.parent_is_user_table() {
+            return Err(CannotAdd);
+        }
+        catalog.validate_column_types().map_err(Catalog)?;
+        if !catalog.bind_parent_index().map_err(Catalog)? {
+            return Err(CannotAdd);
+        }
+        if !self_reference {
+            catalog.track_named_parent().map_err(Catalog)?;
+        }
+    }
+    catalog.validate_referential_action().map_err(Catalog)?;
+    if !self_reference && !mock {
+        catalog.lookup_named_parent().map_err(|error| match error {
+            ParentLookupError::Missing(code) | ParentLookupError::Catalog(code) => Catalog(code),
+        })?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexBinding {
     Resolver,
@@ -309,6 +390,121 @@ pub(crate) fn bind_reference_index<C: IndexCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Parents {
+        steps: std::cell::RefCell<Vec<&'static str>>,
+        lookup: std::collections::VecDeque<Result<(), ParentLookupError<i32>>>,
+        checks: bool,
+        action_error: Option<i32>,
+    }
+
+    impl Parents {
+        fn record(&self, step: &'static str) {
+            self.steps.borrow_mut().push(step);
+        }
+    }
+
+    impl ParentCatalog for Parents {
+        type Error = i32;
+
+        fn bind_self_parent(&mut self) -> Result<(), i32> {
+            self.record("self");
+            Ok(())
+        }
+
+        fn lookup_named_parent(&mut self) -> Result<(), ParentLookupError<i32>> {
+            self.record("lookup");
+            self.lookup.pop_front().unwrap()
+        }
+
+        fn foreign_key_checks(&self) -> bool {
+            self.record("checks");
+            self.checks
+        }
+
+        fn mark_mock_parent(&mut self) {
+            self.record("mark mock");
+        }
+
+        fn child_is_user_table(&self) -> bool {
+            self.record("child kind");
+            true
+        }
+
+        fn parent_is_user_table(&self) -> bool {
+            self.record("parent kind");
+            true
+        }
+
+        fn track_mock_parent(&mut self) -> Result<(), i32> {
+            self.record("mock dependency");
+            Ok(())
+        }
+
+        fn validate_column_types(&mut self) -> Result<(), i32> {
+            self.record("types");
+            Ok(())
+        }
+
+        fn bind_parent_index(&mut self) -> Result<bool, i32> {
+            self.record("index");
+            Ok(true)
+        }
+
+        fn track_named_parent(&mut self) -> Result<(), i32> {
+            self.record("table dependency");
+            Ok(())
+        }
+
+        fn validate_referential_action(&self) -> Result<(), i32> {
+            self.record("action");
+            self.action_error.map_or(Ok(()), Err)
+        }
+    }
+
+    #[test]
+    fn missing_parent_checks_precede_mock_binding_and_referential_action() {
+        use ParentBindingError::*;
+        let mut catalog = Parents {
+            lookup: [Err(ParentLookupError::Missing(-1))].into(),
+            checks: true,
+            action_error: Some(-2),
+            ..Parents::default()
+        };
+        assert_eq!(bind_parent(&mut catalog, true, false, false), Err(Catalog(-1)));
+        assert_eq!(*catalog.steps.borrow(), ["lookup", "checks"]);
+
+        catalog.steps.get_mut().clear();
+        catalog.lookup = [Err(ParentLookupError::Missing(-1))].into();
+        catalog.checks = false;
+        assert_eq!(bind_parent(&mut catalog, false, false, false), Err(CrossDatabaseMock));
+        assert_eq!(*catalog.steps.borrow(), ["lookup", "checks"]);
+
+        catalog.steps.get_mut().clear();
+        catalog.lookup = [Err(ParentLookupError::Missing(-1))].into();
+        assert_eq!(bind_parent(&mut catalog, true, false, false), Err(Catalog(-2)));
+        assert_eq!(*catalog.steps.borrow(), [
+            "lookup", "checks", "mark mock", "child kind", "mock dependency", "action",
+        ]);
+    }
+
+    #[test]
+    fn self_reference_skips_named_dependencies_and_cross_database_homonym_rechecks_after_action() {
+        let mut catalog = Parents::default();
+        assert_eq!(bind_parent(&mut catalog, true, true, false), Ok(()));
+        assert_eq!(*catalog.steps.borrow(), ["self", "child kind", "parent kind", "types", "index", "action"]);
+
+        catalog.steps.get_mut().clear();
+        catalog.lookup = [Ok(()), Err(ParentLookupError::Catalog(-3))].into();
+        assert_eq!(
+            bind_parent(&mut catalog, false, true, false),
+            Err(ParentBindingError::Catalog(-3))
+        );
+        assert_eq!(*catalog.steps.borrow(), [
+            "lookup", "child kind", "parent kind", "types", "index", "table dependency", "action", "lookup",
+        ]);
+    }
 
     struct ActionColumns {
         generated: bool,

@@ -519,10 +519,7 @@ protected:
   int resolve_foreign_key_name(const common::ObString *name,
                                common::ObString &foreign_key_name,
                                ObNameGeneratedType &name_generated_type);
-  int check_foreign_key_reference(
-      obcall::ObCreateForeignKeyArg &arg,
-      bool is_alter_table = false,
-      const share::schema::ObColumnSchemaV2 *column = NULL);
+  int bind_foreign_key_parent(obcall::ObCreateForeignKeyArg &arg, bool is_alter_table);
   int create_fk_cons_name_automatically(ObString &foreign_key_name);
   int resolve_not_null_constraint_node(share::schema::ObColumnSchemaV2 &column);
   static int add_not_null_constraint(share::schema::ObColumnSchemaV2 &column,
