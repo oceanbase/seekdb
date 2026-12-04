@@ -549,12 +549,14 @@ impl<'sql> OperandInput<'sql> {
         let value = match self {
             Self::DefaultColumn(path) => {
                 if !context.default_column_scope.allows_binding()
-                    || scope.duplicate_key.is_some() || scope.set_output || context.view_definition
+                    || scope.set_output || context.view_definition
                     || !matches!(location, ColumnScope::FieldList | ColumnScope::Where | ColumnScope::On)
                 {
                     return Ok(None);
                 }
-                let column = if context.unicode_column_names {
+                let column = if let Some(duplicate) = scope.duplicate_key {
+                    duplicate.bind_target_column(path, scope, context, false, parameters)
+                } else if context.unicode_column_names {
                     bind_catalog_column(path, scope, context, location, parameters)
                 } else {
                     bind_column(path, scope, context, location)

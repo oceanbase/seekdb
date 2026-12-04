@@ -110,7 +110,7 @@ impl DuplicateKeyScope<'_, '_> {
         })
     }
 
-    fn bind_target_column<E>(
+    pub(crate) fn bind_target_column<E>(
         &self,
         path: &[Node],
         scope: &Namespace<'_, '_>,
