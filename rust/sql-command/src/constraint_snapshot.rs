@@ -38,7 +38,6 @@ pub(crate) trait SnapshotHold: TabletCatalog {
     fn convert_version(&mut self, version: i64) -> Result<(), SnapshotError<Self::Error>>;
     fn service_ready(&self) -> bool;
     fn acquire(&mut self) -> Result<(), SnapshotError<Self::Error>>;
-    fn record_version(&mut self, version: i64);
 }
 
 pub(crate) trait SnapshotRelease: TabletCatalog {
@@ -87,9 +86,7 @@ pub(crate) fn hold_snapshot<H: SnapshotHold>(
     if !snapshot.service_ready() {
         return Err(SnapshotError::NotInitialized);
     }
-    snapshot.acquire()?;
-    snapshot.record_version(version);
-    Ok(())
+    snapshot.acquire()
 }
 
 pub(crate) fn release_snapshot<R: SnapshotRelease>(
@@ -104,6 +101,86 @@ pub(crate) fn release_snapshot<R: SnapshotRelease>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SnapshotPhase {
+    Waiting,
+    Validate,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SnapshotWaitError<E> {
+    NotInitialized,
+    Discarded,
+    Engine(E),
+}
+
+pub(crate) trait SnapshotWait {
+    type Error;
+
+    fn wait_context_ready(&self) -> bool;
+    fn init_wait_context(&mut self) -> Result<(), SnapshotWaitError<Self::Error>>;
+    fn poll_snapshot(&mut self) -> Result<i64, SnapshotWaitError<Self::Error>>;
+    fn after_wait(&mut self);
+    fn begin(&mut self) -> Result<(), SnapshotWaitError<Self::Error>>;
+    fn persist_if_absent(&mut self, version: i64) -> Result<i64, SnapshotWaitError<Self::Error>>;
+    fn hold(&mut self, version: i64) -> Result<(), SnapshotWaitError<Self::Error>>;
+    fn reset_wait_context(&mut self);
+    fn finish(&mut self, commit: bool) -> Result<(), SnapshotWaitError<Self::Error>>;
+    fn record_version(&mut self, version: i64);
+    fn transition(
+        &mut self, phase: SnapshotPhase, outcome: Result<(), SnapshotWaitError<Self::Error>>,
+    ) -> Result<(), Self::Error>;
+}
+
+fn persist_snapshot<W: SnapshotWait>(
+    wait: &mut W, fetched: i64,
+) -> Result<(), SnapshotWaitError<W::Error>> {
+    wait.begin()?;
+    let selected = wait.persist_if_absent(fetched).and_then(|persisted| {
+        if persisted > 0 {
+            return Ok(persisted);
+        }
+        let held = wait.hold(fetched);
+        if matches!(held, Err(SnapshotWaitError::Discarded)) {
+            wait.reset_wait_context();
+        }
+        held?;
+        // Preserve the in-memory version assigned on acquisition even if commit fails.
+        wait.record_version(fetched);
+        Ok(fetched)
+    });
+    let finish = wait.finish(selected.is_ok());
+    let selected = selected?;
+    finish?;
+    wait.record_version(selected);
+    Ok(())
+}
+
+pub(crate) fn wait_for_snapshot<W: SnapshotWait>(
+    wait: &mut W, initialized: bool, existing_version: i64,
+) -> Result<(), W::Error> {
+    let fetched = if !initialized {
+        Err(SnapshotWaitError::NotInitialized)
+    } else if existing_version > 0 {
+        Ok(None)
+    } else {
+        let init = if wait.wait_context_ready() { Ok(()) } else { wait.init_wait_context() };
+        init.and_then(|()| wait.poll_snapshot()).map(|version| (version > 0).then_some(version))
+    };
+    wait.after_wait();
+
+    let (phase, outcome) = match fetched {
+        Ok(Some(version)) => match persist_snapshot(wait, version) {
+            Ok(()) => (SnapshotPhase::Validate, Ok(())),
+            Err(SnapshotWaitError::Discarded) => (SnapshotPhase::Waiting, Ok(())),
+            Err(error) => (SnapshotPhase::Waiting, Err(error)),
+        },
+        Ok(None) if existing_version > 0 => (SnapshotPhase::Validate, Ok(())),
+        result => (SnapshotPhase::Waiting, result.map(|_| ())),
+    };
+    wait.transition(phase, outcome)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,7 +192,6 @@ mod tests {
         Table(u64),
         Append(u64),
         Acquire,
-        Record(i64),
         Release(i64),
     }
 
@@ -177,9 +253,6 @@ mod tests {
             self.visit(Step::Acquire)
         }
 
-        fn record_version(&mut self, version: i64) {
-            self.steps.push(Step::Record(version));
-        }
     }
 
     impl SnapshotRelease for Snapshot {
@@ -194,7 +267,7 @@ mod tests {
 
         let mut snapshot = Snapshot::default();
         assert_eq!(hold_snapshot(&mut snapshot, 1, 123, true, true), Ok(()));
-        assert_eq!(snapshot.steps, [Convert(123), Open, Table(1), Append(1), Append(2), Append(3), Acquire, Record(123)]);
+        assert_eq!(snapshot.steps, [Convert(123), Open, Table(1), Append(1), Append(2), Append(3), Acquire]);
 
         snapshot.steps.clear();
         assert_eq!(release_snapshot(&mut snapshot, 1, 123, true), Ok(()));
@@ -232,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn records_the_version_after_a_successful_acquire() {
+    fn reports_preparation_and_acquisition_failures() {
         use SnapshotError::*;
         use Step::*;
 
@@ -247,5 +320,176 @@ mod tests {
         snapshot.failure = Some((Acquire, Engine(-7)));
         assert_eq!(hold_snapshot(&mut snapshot, 1, 123, true, true), Err(Engine(-7)));
         assert_eq!(snapshot.steps.last(), Some(&Acquire));
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use SnapshotPhase::{Validate, Waiting};
+    use SnapshotWaitError::{Discarded, Engine, NotInitialized};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Step {
+        Init,
+        Poll,
+        Sync,
+        Begin,
+        Persist(i64),
+        Hold(i64),
+        Reset,
+        Finish(bool),
+        Record(i64),
+        Transition(SnapshotPhase, Result<(), SnapshotWaitError<i32>>),
+    }
+
+    type WaitResult<T> = Result<T, SnapshotWaitError<i32>>;
+
+    struct Wait {
+        ready: bool,
+        fetched: WaitResult<i64>,
+        persisted: WaitResult<i64>,
+        begin: WaitResult<()>,
+        hold: WaitResult<()>,
+        finish: WaitResult<()>,
+        transition: Result<(), i32>,
+        steps: Vec<Step>,
+    }
+
+    impl Default for Wait {
+        fn default() -> Self {
+            Self {
+                ready: true,
+                fetched: Ok(20),
+                persisted: Ok(0),
+                begin: Ok(()),
+                hold: Ok(()),
+                finish: Ok(()),
+                transition: Ok(()),
+                steps: Default::default(),
+            }
+        }
+    }
+
+    impl SnapshotWait for Wait {
+        type Error = i32;
+
+        fn wait_context_ready(&self) -> bool {
+            self.ready
+        }
+
+        fn init_wait_context(&mut self) -> WaitResult<()> {
+            self.steps.push(Step::Init);
+            Ok(())
+        }
+
+        fn poll_snapshot(&mut self) -> WaitResult<i64> {
+            self.steps.push(Step::Poll);
+            std::mem::replace(&mut self.fetched, Ok(0))
+        }
+
+        fn after_wait(&mut self) {
+            self.steps.push(Step::Sync);
+        }
+
+        fn begin(&mut self) -> WaitResult<()> {
+            self.steps.push(Step::Begin);
+            std::mem::replace(&mut self.begin, Ok(()))
+        }
+
+        fn persist_if_absent(&mut self, version: i64) -> WaitResult<i64> {
+            self.steps.push(Step::Persist(version));
+            std::mem::replace(&mut self.persisted, Ok(0))
+        }
+
+        fn hold(&mut self, version: i64) -> WaitResult<()> {
+            self.steps.push(Step::Hold(version));
+            std::mem::replace(&mut self.hold, Ok(()))
+        }
+
+        fn reset_wait_context(&mut self) {
+            self.steps.push(Step::Reset);
+        }
+
+        fn finish(&mut self, commit: bool) -> WaitResult<()> {
+            self.steps.push(Step::Finish(commit));
+            std::mem::replace(&mut self.finish, Ok(()))
+        }
+
+        fn record_version(&mut self, version: i64) {
+            self.steps.push(Step::Record(version));
+        }
+
+        fn transition(&mut self, phase: SnapshotPhase, outcome: WaitResult<()>) -> Result<(), i32> {
+            self.steps.push(Step::Transition(phase, outcome));
+            self.transition
+        }
+    }
+
+    #[test]
+    fn switches_to_validation_only_for_existing_or_committed_snapshots() {
+        use Step::*;
+
+        let mut wait = Wait { ready: false, ..Wait::default() };
+        assert_eq!(wait_for_snapshot(&mut wait, true, 0), Ok(()));
+        assert_eq!(wait.steps, [
+            Init, Poll, Sync, Begin, Persist(20), Hold(20), Record(20), Finish(true),
+            Record(20), Transition(Validate, Ok(())),
+        ]);
+
+        let mut wait = Wait { persisted: Ok(11), ..Wait::default() };
+        assert_eq!(wait_for_snapshot(&mut wait, true, -1), Ok(()));
+        assert_eq!(wait.steps, [
+            Poll, Sync, Begin, Persist(20), Finish(true), Record(11), Transition(Validate, Ok(())),
+        ]);
+
+        let mut wait = Wait::default();
+        assert_eq!(wait_for_snapshot(&mut wait, true, 19), Ok(()));
+        assert_eq!(wait.steps, [Sync, Transition(Validate, Ok(()))]);
+
+        let mut wait = Wait { fetched: Ok(-1), ..Wait::default() };
+        assert_eq!(wait_for_snapshot(&mut wait, true, 0), Ok(()));
+        assert_eq!(wait.steps, [Poll, Sync, Transition(Waiting, Ok(()))]);
+    }
+
+    #[test]
+    fn rolls_back_before_retrying_a_discarded_hold() {
+        use Step::*;
+
+        let mut wait = Wait { hold: Err(Discarded), finish: Err(Engine(-6)), ..Wait::default() };
+        assert_eq!(wait_for_snapshot(&mut wait, true, 0), Ok(()));
+        assert_eq!(wait.steps, [
+            Poll, Sync, Begin, Persist(20), Hold(20), Reset, Finish(false), Transition(Waiting, Ok(())),
+        ]);
+
+        let mut wait = Wait { fetched: Err(Discarded), ..Wait::default() };
+        assert_eq!(wait_for_snapshot(&mut wait, true, 0), Ok(()));
+        assert_eq!(wait.steps, [Poll, Sync, Transition(Waiting, Err(Discarded))]);
+    }
+
+    #[test]
+    fn preserves_stage_errors_and_leaves_failed_commit_in_waiting() {
+        use Step::*;
+
+        let mut wait = Wait { finish: Err(Engine(-7)), transition: Err(-8), ..Wait::default() };
+        assert_eq!(wait_for_snapshot(&mut wait, true, 0), Err(-8));
+        assert_eq!(wait.steps, [
+            Poll, Sync, Begin, Persist(20), Hold(20), Record(20), Finish(true),
+            Transition(Waiting, Err(Engine(-7))),
+        ]);
+
+        let mut wait = Wait { persisted: Err(Engine(-9)), finish: Err(Engine(-10)), ..Wait::default() };
+        assert_eq!(wait_for_snapshot(&mut wait, true, 0), Ok(()));
+        assert_eq!(wait.steps, [
+            Poll, Sync, Begin, Persist(20), Finish(false), Transition(Waiting, Err(Engine(-9))),
+        ]);
+
+        let mut wait = Wait { begin: Err(Engine(-11)), ..Wait::default() };
+        assert_eq!(wait_for_snapshot(&mut wait, true, 0), Ok(()));
+        assert_eq!(wait.steps, [Poll, Sync, Begin, Transition(Waiting, Err(Engine(-11)))]);
+
+        let mut wait = Wait::default();
+        assert_eq!(wait_for_snapshot(&mut wait, false, 19), Ok(()));
+        assert_eq!(wait.steps, [Sync, Transition(Waiting, Err(NotInitialized))]);
     }
 }

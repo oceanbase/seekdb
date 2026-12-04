@@ -541,7 +541,6 @@ struct ConstraintSnapshot
   ObMySQLTransaction *trans;
   ObLocalManagementService *service;
   int64_t schema_version;
-  int64_t &held_version;
   ObSEArray<ObTabletID, 1> tablets{};
   SCN scn{};
   ObSchemaGetterGuard guard{};
@@ -588,11 +587,6 @@ int32_t acquire_constraint_snapshot(ConstraintSnapshot &snapshot) noexcept
       *snapshot.trans, SNAPSHOT_FOR_DDL, snapshot.schema_version, snapshot.scn, nullptr, snapshot.tablets);
 }
 
-void record_constraint_snapshot_version(ConstraintSnapshot &snapshot, int64_t version) noexcept
-{
-  snapshot.held_version = version;
-}
-
 int32_t release_constraint_snapshot_tablets(ConstraintSnapshot &snapshot, int64_t version) noexcept
 {
   return snapshot.task.batch_release_snapshot(version, snapshot.tablets);
@@ -617,7 +611,7 @@ int ObConstraintTask::hold_snapshot(ObMySQLTransaction &trans, int64_t snapshot_
 {
   using namespace oceanbase::sql::command;
   auto *service = ::oceanbase::share::server_service<ObLocalManagementService>();
-  ConstraintSnapshot snapshot{*this, &trans, service, schema_version_, snapshot_version_};
+  ConstraintSnapshot snapshot{*this, &trans, service, schema_version_};
   const ConstraintSnapshotCodes codes{OB_TABLE_NOT_EXIST, OB_RUNTIME_SCHEMA_NOT_READY};
   return snapshot_result(execute_constraint_snapshot(snapshot, ConstraintSnapshotAction::Hold,
       object_id_, snapshot_version, is_inited_, service != nullptr, codes));
@@ -626,72 +620,152 @@ int ObConstraintTask::hold_snapshot(ObMySQLTransaction &trans, int64_t snapshot_
 int ObConstraintTask::release_snapshot(int64_t snapshot_version)
 {
   using namespace oceanbase::sql::command;
-  ConstraintSnapshot snapshot{*this, nullptr, nullptr, schema_version_, snapshot_version_};
+  ConstraintSnapshot snapshot{*this, nullptr, nullptr, schema_version_};
   const ConstraintSnapshotCodes codes{OB_TABLE_NOT_EXIST, OB_RUNTIME_SCHEMA_NOT_READY};
   return snapshot_result(execute_constraint_snapshot(snapshot, ConstraintSnapshotAction::Release,
       object_id_, snapshot_version, is_inited_, false, codes));
 }
 
+namespace oceanbase::sql::command
+{
+struct ConstraintSnapshotWait
+{
+  ObConstraintTask &task;
+  std::optional<ObMySQLTransaction> trans{};
+
+  bool ready() const
+  {
+    return task.wait_trans_ctx_.is_inited();
+  }
+
+  int init()
+  {
+    return task.wait_trans_ctx_.init(task.task_id_, task.task_status_, task.object_id_,
+        ObDDLWaitTransEndCtx::WaitTransType::WAIT_SCHEMA_TRANS, task.schema_version_);
+  }
+
+  ConstraintSnapshotVersion poll()
+  {
+    bool is_trans_end = false;
+    int64_t version = 0;
+    const int ret = task.wait_trans_ctx_.try_wait(is_trans_end, version);
+    return {ret, version};
+  }
+
+  int begin()
+  {
+    auto *proxy = GCTX.sql_proxy_;
+    if (proxy == nullptr) {
+      return OB_INVALID_ARGUMENT;
+    }
+    const int ret = trans.emplace().start(proxy);
+    if (ret != OB_SUCCESS) {
+      trans.reset();
+    }
+    return ret;
+  }
+
+  ConstraintSnapshotVersion persist(int64_t version)
+  {
+    int64_t persisted = 0;
+    const int ret = ObDDLTaskRecordOperator::update_snapshot_version_if_not_exist(
+        *trans, task.task_id_, version, persisted);
+    if (ret == OB_SUCCESS && persisted > 0) {
+      FLOG_INFO("found a persisted snapshot in inner table", "task_id", task.task_id_,
+          "persisted_snapshot", persisted, "new_fetched_snapshot", version);
+    }
+    return {ret, persisted};
+  }
+
+  int hold(int64_t version)
+  {
+    return task.hold_snapshot(*trans, version);
+  }
+
+  void reset()
+  {
+    task.wait_trans_ctx_.reset();
+  }
+
+  void record(int64_t version)
+  {
+    task.snapshot_version_ = version;
+  }
+
+  int finish(bool commit)
+  {
+    const int ret = trans->end(commit);
+    trans.reset();
+    return ret;
+  }
+
+  int transition(bool validate, int32_t code)
+  {
+    return task.switch_status(validate ? CHECK_CONSTRAINT_VALID : WAIT_TRANS_END, true, code);
+  }
+};
+
+bool constraint_snapshot_wait_ready(const ConstraintSnapshotWait &wait) noexcept
+{
+  return wait.ready();
+}
+
+int32_t init_constraint_snapshot_wait(ConstraintSnapshotWait &wait) noexcept
+{
+  return wait.init();
+}
+
+ConstraintSnapshotVersion poll_constraint_snapshot(ConstraintSnapshotWait &wait) noexcept
+{
+  return wait.poll();
+}
+
+void after_constraint_snapshot_wait(const ConstraintSnapshotWait &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_WAIT_TRANS_END);
+}
+
+int32_t begin_constraint_snapshot_wait(ConstraintSnapshotWait &wait) noexcept
+{
+  return wait.begin();
+}
+
+ConstraintSnapshotVersion persist_constraint_snapshot(ConstraintSnapshotWait &wait, int64_t version) noexcept
+{
+  return wait.persist(version);
+}
+
+int32_t hold_waited_constraint_snapshot(ConstraintSnapshotWait &wait, int64_t version) noexcept
+{
+  return wait.hold(version);
+}
+
+void reset_constraint_snapshot_wait(ConstraintSnapshotWait &wait) noexcept
+{
+  wait.reset();
+}
+
+int32_t finish_constraint_snapshot_wait(ConstraintSnapshotWait &wait, bool commit) noexcept
+{
+  return wait.finish(commit);
+}
+
+void record_waited_constraint_snapshot(ConstraintSnapshotWait &wait, int64_t version) noexcept
+{
+  wait.record(version);
+}
+
+int32_t transition_constraint_snapshot_wait(ConstraintSnapshotWait &wait, bool validate, int32_t code) noexcept
+{
+  return wait.transition(validate, code);
+}
+} // namespace oceanbase::sql::command
+
 int ObConstraintTask::wait_trans_end()
 {
-  int ret = OB_SUCCESS;
-  ObDDLTaskStatus new_status = WAIT_TRANS_END;
-  int64_t new_fetched_snapshot = 0;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (snapshot_version_ > 0) {
-    new_status = CHECK_CONSTRAINT_VALID;
-  }
-
-  if (OB_SUCC(ret) && snapshot_version_ <= 0 && !wait_trans_ctx_.is_inited()) {
-    if (OB_FAIL(wait_trans_ctx_.init(task_id_, task_status_, object_id_, ObDDLWaitTransEndCtx::WaitTransType::WAIT_SCHEMA_TRANS, schema_version_))) {
-    }
-  }
-
-  if (OB_SUCC(ret) && snapshot_version_ <= 0) {
-    bool is_trans_end = false;
-    if (OB_FAIL(wait_trans_ctx_.try_wait(is_trans_end, new_fetched_snapshot))) {
-    }
-  }
-
-  DEBUG_SYNC(CONSTRAINT_WAIT_TRANS_END);
-
-  if (OB_SUCC(ret) && snapshot_version_ <= 0 && new_fetched_snapshot > 0) {
-    ObMySQLTransaction trans;
-    int64_t persisted_snapshot = 0;
-    if (OB_ISNULL(GCTX.sql_proxy_)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-    } else if (OB_FAIL(ObDDLTaskRecordOperator::update_snapshot_version_if_not_exist(trans,
-                                                                 task_id_,
-                                                                 new_fetched_snapshot,
-                                                                 persisted_snapshot))) {
-    } else if (persisted_snapshot > 0) {
-      // a persisted snapshot found, do not hold the new one repeatedly.
-      FLOG_INFO("found a persisted snapshot in inner table", K(task_id_), K(persisted_snapshot), K(new_fetched_snapshot));
-    } else if (OB_FAIL(hold_snapshot(trans, new_fetched_snapshot))) {
-      if (OB_SNAPSHOT_DISCARDED == ret) {
-        wait_trans_ctx_.reset();
-      } else {
-      }
-    }
-    if (trans.is_started()) {
-      const bool need_commit = (ret == OB_SUCCESS);
-      const int tmp_ret = trans.end(need_commit);
-      if (OB_SUCCESS != tmp_ret) {
-      } else if (need_commit) {
-        // update when commit succ.
-        new_status = CHECK_CONSTRAINT_VALID;
-        snapshot_version_ = persisted_snapshot > 0 ? persisted_snapshot : new_fetched_snapshot;
-      }
-      ret = OB_SUCC(ret) ? tmp_ret : ret;
-    }
-    ret = OB_SNAPSHOT_DISCARDED == ret ? OB_SUCCESS : ret;
-  }
-
-  if (OB_FAIL(switch_status(new_status, true, ret))) {
-  }
-  return ret;
+  using namespace oceanbase::sql::command;
+  ConstraintSnapshotWait wait{*this};
+  return wait_for_constraint_snapshot(wait, is_inited_, snapshot_version_, OB_NOT_INIT, OB_SNAPSHOT_DISCARDED);
 }
 
 namespace oceanbase::sql::command

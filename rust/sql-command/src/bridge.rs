@@ -28,6 +28,7 @@ use crate::configuration::{
     self, Configuration, ConfigurationService, ConfigurationValues, Parameter, ParameterUpdate,
     ResolvedSetting,
 };
+use crate::constraint_snapshot::{self, SnapshotPhase, SnapshotWaitError};
 use crate::database::{
     BindError, DatabaseBindError, DatabaseCommand, DatabaseOutcome, DropDatabaseCatalog,
     DropDatabaseFacts, DropDatabaseService, ForkDatabaseNames, ForkDatabaseService, ForkNameRules,
@@ -4311,6 +4312,11 @@ mod ffi {
         lob_pieces: u64,
     }
 
+    struct ConstraintSnapshotVersion {
+        code: i32,
+        version: i64,
+    }
+
     enum CheckValidationStatus {
         Valid,
         EngineError,
@@ -6735,8 +6741,23 @@ mod ffi {
         fn convert_constraint_snapshot_version(snapshot: Pin<&mut ConstraintSnapshot>, version: i64) -> i32;
         fn constraint_snapshot_service_ready(snapshot: &ConstraintSnapshot) -> bool;
         fn acquire_constraint_snapshot(snapshot: Pin<&mut ConstraintSnapshot>) -> i32;
-        fn record_constraint_snapshot_version(snapshot: Pin<&mut ConstraintSnapshot>, version: i64);
         fn release_constraint_snapshot_tablets(snapshot: Pin<&mut ConstraintSnapshot>, version: i64) -> i32;
+        type ConstraintSnapshotWait;
+        fn constraint_snapshot_wait_ready(wait: &ConstraintSnapshotWait) -> bool;
+        fn init_constraint_snapshot_wait(wait: Pin<&mut ConstraintSnapshotWait>) -> i32;
+        fn poll_constraint_snapshot(wait: Pin<&mut ConstraintSnapshotWait>) -> ConstraintSnapshotVersion;
+        fn after_constraint_snapshot_wait(wait: &ConstraintSnapshotWait);
+        fn begin_constraint_snapshot_wait(wait: Pin<&mut ConstraintSnapshotWait>) -> i32;
+        fn persist_constraint_snapshot(
+            wait: Pin<&mut ConstraintSnapshotWait>, version: i64,
+        ) -> ConstraintSnapshotVersion;
+        fn hold_waited_constraint_snapshot(wait: Pin<&mut ConstraintSnapshotWait>, version: i64) -> i32;
+        fn reset_constraint_snapshot_wait(wait: Pin<&mut ConstraintSnapshotWait>);
+        fn finish_constraint_snapshot_wait(wait: Pin<&mut ConstraintSnapshotWait>, commit: bool) -> i32;
+        fn record_waited_constraint_snapshot(wait: Pin<&mut ConstraintSnapshotWait>, version: i64);
+        fn transition_constraint_snapshot_wait(
+            wait: Pin<&mut ConstraintSnapshotWait>, validate: bool, code: i32,
+        ) -> i32;
         type ForeignKeyValidationCatalog;
         fn read_foreign_key_validation_table(
             catalog: Pin<&mut ForeignKeyValidationCatalog>, side: ForeignKeyValidationSide, id: u64,
@@ -8102,6 +8123,10 @@ mod ffi {
             table_id: u64, version: i64, initialized: bool, service_available: bool,
             codes: &ConstraintSnapshotCodes,
         ) -> ConstraintSnapshotResult;
+        fn wait_for_constraint_snapshot(
+            wait: Pin<&mut ConstraintSnapshotWait>, initialized: bool, version: i64,
+            not_initialized: i32, discarded: i32,
+        ) -> i32;
         fn build_foreign_key_validation_query(
             child: &ForeignKeyValidationSource<'_>, child_columns: &[IndexColumnName<'_>],
             parent: &ForeignKeyValidationSource<'_>, parent_columns: &[IndexColumnName<'_>],
@@ -15731,9 +15756,6 @@ impl crate::constraint_snapshot::SnapshotHold for ConstraintSnapshotWire<'_> {
         self.status(code)
     }
 
-    fn record_version(&mut self, version: i64) {
-        ffi::record_constraint_snapshot_version(self.snapshot.as_mut(), version);
-    }
 }
 
 impl crate::constraint_snapshot::SnapshotRelease for ConstraintSnapshotWire<'_> {
@@ -15766,6 +15788,108 @@ fn execute_constraint_snapshot(
         Err(Error::Engine(code)) => (Status::Engine, code),
     };
     ffi::ConstraintSnapshotResult { status, code }
+}
+
+struct ConstraintSnapshotWaitWire<'a> {
+    wait: Pin<&'a mut ffi::ConstraintSnapshotWait>,
+    not_initialized: i32,
+    discarded: i32,
+}
+
+impl ConstraintSnapshotWaitWire<'_> {
+    fn status(&self, code: i32) -> Result<(), SnapshotWaitError<i32>> {
+        use constraint_snapshot::SnapshotWaitError::{Discarded, Engine};
+        if code == 0 {
+            Ok(())
+        } else if code == self.discarded {
+            Err(Discarded)
+        } else {
+            Err(Engine(code))
+        }
+    }
+
+    fn version(&self, reply: ffi::ConstraintSnapshotVersion)
+        -> Result<i64, SnapshotWaitError<i32>>
+    {
+        self.status(reply.code)?;
+        Ok(reply.version)
+    }
+}
+
+impl constraint_snapshot::SnapshotWait for ConstraintSnapshotWaitWire<'_> {
+    type Error = i32;
+
+    fn wait_context_ready(&self) -> bool {
+        ffi::constraint_snapshot_wait_ready(&self.wait)
+    }
+
+    fn init_wait_context(&mut self) -> Result<(), SnapshotWaitError<i32>> {
+        let code = ffi::init_constraint_snapshot_wait(self.wait.as_mut());
+        self.status(code)
+    }
+
+    fn poll_snapshot(&mut self) -> Result<i64, SnapshotWaitError<i32>> {
+        let reply = ffi::poll_constraint_snapshot(self.wait.as_mut());
+        self.version(reply)
+    }
+
+    fn after_wait(&mut self) {
+        ffi::after_constraint_snapshot_wait(&self.wait);
+    }
+
+    fn begin(&mut self) -> Result<(), SnapshotWaitError<i32>> {
+        let code = ffi::begin_constraint_snapshot_wait(self.wait.as_mut());
+        self.status(code)
+    }
+
+    fn persist_if_absent(&mut self, version: i64)
+        -> Result<i64, SnapshotWaitError<i32>>
+    {
+        let reply = ffi::persist_constraint_snapshot(self.wait.as_mut(), version);
+        self.version(reply)
+    }
+
+    fn hold(&mut self, version: i64) -> Result<(), SnapshotWaitError<i32>> {
+        let code = ffi::hold_waited_constraint_snapshot(self.wait.as_mut(), version);
+        self.status(code)
+    }
+
+    fn reset_wait_context(&mut self) {
+        ffi::reset_constraint_snapshot_wait(self.wait.as_mut());
+    }
+
+    fn finish(&mut self, commit: bool) -> Result<(), SnapshotWaitError<i32>> {
+        let code = ffi::finish_constraint_snapshot_wait(self.wait.as_mut(), commit);
+        self.status(code)
+    }
+
+    fn record_version(&mut self, version: i64) {
+        ffi::record_waited_constraint_snapshot(self.wait.as_mut(), version);
+    }
+
+    fn transition(
+        &mut self, phase: SnapshotPhase,
+        outcome: Result<(), SnapshotWaitError<i32>>,
+    ) -> Result<(), i32> {
+        let code = match outcome {
+            Ok(()) => 0,
+            Err(SnapshotWaitError::NotInitialized) => self.not_initialized,
+            Err(SnapshotWaitError::Discarded) => self.discarded,
+            Err(SnapshotWaitError::Engine(code)) => code,
+        };
+        match ffi::transition_constraint_snapshot_wait(self.wait.as_mut(), phase == SnapshotPhase::Validate, code) {
+            0 => Ok(()),
+            code => Err(code),
+        }
+    }
+}
+
+fn wait_for_constraint_snapshot(
+    wait: Pin<&mut ffi::ConstraintSnapshotWait>, initialized: bool, version: i64,
+    not_initialized: i32, discarded: i32,
+) -> i32 {
+    let mut wire = ConstraintSnapshotWaitWire { wait, not_initialized, discarded };
+    constraint_snapshot::wait_for_snapshot(&mut wire, initialized, version).err().unwrap_or(0)
 }
 
 struct CheckPublicationWire<'a>(Pin<&'a mut ffi::CheckValidationPublisher>);

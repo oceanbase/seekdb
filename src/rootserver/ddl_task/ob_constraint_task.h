@@ -22,6 +22,7 @@
 namespace oceanbase::sql::command
 {
 struct CheckRollbackWriter;
+struct ConstraintSnapshotWait;
 struct ConstraintValidationProgress;
 }
 
@@ -89,6 +90,7 @@ private:
 class ObConstraintTask : public ObDDLTask
 {
   friend struct sql::command::CheckRollbackWriter;
+  friend struct sql::command::ConstraintSnapshotWait;
   friend struct sql::command::ConstraintValidationProgress;
 public:
   ObConstraintTask();
