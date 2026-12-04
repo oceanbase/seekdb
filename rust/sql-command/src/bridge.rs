@@ -479,6 +479,73 @@ mod ffi {
         code: i32,
     }
 
+    struct DdlDatabaseEntry {
+        code: i32,
+        present: bool,
+        id: u64,
+        recycle_bin: bool,
+    }
+
+    struct DdlDatabaseState {
+        code: i32,
+        present: bool,
+        recycled: bool,
+    }
+
+    enum ActiveDdlDatabaseStatus {
+        Found,
+        ServiceError,
+        Missing,
+        Recycled,
+    }
+
+    struct ActiveDdlDatabaseResult {
+        status: ActiveDdlDatabaseStatus,
+        code: i32,
+        id: u64,
+    }
+
+    enum CreateLikeSide {
+        Source,
+        Destination,
+    }
+
+    struct CreateLikeTable {
+        code: i32,
+        present: bool,
+        id: u64,
+        version: i64,
+    }
+
+    struct CreateLikeSource {
+        code: i32,
+        present: bool,
+        recycled: bool,
+        base_table: bool,
+        internal: bool,
+    }
+
+    enum CreateLikeStatus {
+        Ready,
+        ServiceError,
+        MissingDatabase,
+        Recycled,
+        MissingSource,
+        InconsistentSource,
+        WrongSource,
+        Occupied,
+    }
+
+    struct CreateLikeResult {
+        status: CreateLikeStatus,
+        code: i32,
+        side: CreateLikeSide,
+        database: u64,
+        has_existing: bool,
+        existing_id: u64,
+        existing_version: i64,
+    }
+
     struct PrefetchDatabaseId {
         code: i32,
         present: bool,
@@ -5839,6 +5906,17 @@ mod ffi {
         fn read_create_foreign_key_parent(catalog: &SchemaDependencyCatalog, slot: usize) -> CreateForeignKeyParent;
         fn load_replaced_mock_children(catalog: Pin<&mut SchemaDependencyCatalog>, id: u64) -> ReplacedMockChildren;
         fn read_replaced_mock_child(catalog: Pin<&mut SchemaDependencyCatalog>, slot: usize) -> MockChildPresence;
+        type ActiveDdlDatabaseCatalog;
+        fn lookup_active_ddl_database(catalog: Pin<&mut ActiveDdlDatabaseCatalog>) -> DdlDatabaseEntry;
+        fn read_active_ddl_database(catalog: Pin<&mut ActiveDdlDatabaseCatalog>, id: u64) -> DdlDatabaseState;
+        type CreateLikeCatalog;
+        fn create_like_database_catalog(
+            catalog: Pin<&mut CreateLikeCatalog>, side: CreateLikeSide,
+        ) -> Pin<&mut ActiveDdlDatabaseCatalog>;
+        fn lookup_create_like_table(
+            catalog: Pin<&mut CreateLikeCatalog>, side: CreateLikeSide, database: u64,
+        ) -> CreateLikeTable;
+        fn read_create_like_source(catalog: Pin<&mut CreateLikeCatalog>, id: u64) -> CreateLikeSource;
         type CreatePrefetchCatalog;
         fn read_prefetch_database_id(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize) -> PrefetchDatabaseId;
         fn read_prefetch_database_state(catalog: Pin<&mut CreatePrefetchCatalog>, database: u64) -> PrefetchDatabaseState;
@@ -7249,6 +7327,8 @@ mod ffi {
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, foreign_keys: usize,
             replace_mock: bool, replacement_id: u64,
         ) -> SchemaDependencyResult;
+        fn resolve_active_ddl_database(catalog: Pin<&mut ActiveDdlDatabaseCatalog>) -> ActiveDdlDatabaseResult;
+        fn admit_create_like(catalog: Pin<&mut CreateLikeCatalog>, if_not_exists: bool) -> CreateLikeResult;
         fn prefetch_create_catalog(
             catalog: Pin<&mut CreatePrefetchCatalog>, temporary: bool, inner: bool, parents: usize,
         ) -> PrefetchResult;
@@ -13296,6 +13376,107 @@ fn check_create_table_dependencies(
         &mut SchemaDependencyWire(catalog), dependencies, foreign_keys,
         replace_mock.then_some(replacement_id),
     ))
+}
+
+struct ActiveDatabaseWire<'a>(Pin<&'a mut ffi::ActiveDdlDatabaseCatalog>);
+
+impl crate::create_catalog::ActiveDatabase for ActiveDatabaseWire<'_> {
+    type Error = i32;
+
+    fn lookup(&mut self) -> Result<Option<crate::create_catalog::DatabaseEntry>, i32> {
+        let entry = ffi::lookup_active_ddl_database(self.0.as_mut());
+        service_result(entry.code)?;
+        Ok(entry.present.then_some(crate::create_catalog::DatabaseEntry {
+            id: entry.id, recycle_bin: entry.recycle_bin,
+        }))
+    }
+
+    fn recycled(&mut self, id: u64) -> Result<Option<bool>, i32> {
+        let state = ffi::read_active_ddl_database(self.0.as_mut(), id);
+        service_result(state.code).map(|()| state.present.then_some(state.recycled))
+    }
+}
+
+fn resolve_active_ddl_database(catalog: Pin<&mut ffi::ActiveDdlDatabaseCatalog>) -> ffi::ActiveDdlDatabaseResult {
+    use crate::create_catalog::{active_database, DatabaseError};
+    use ffi::ActiveDdlDatabaseStatus as Status;
+    let (status, code, id) = match active_database(&mut ActiveDatabaseWire(catalog)) {
+        Ok(id) => (Status::Found, 0, id),
+        Err(DatabaseError::Service(code)) => (Status::ServiceError, code, 0),
+        Err(DatabaseError::Missing) => (Status::Missing, 0, 0),
+        Err(DatabaseError::Recycled) => (Status::Recycled, 0, 0),
+    };
+    ffi::ActiveDdlDatabaseResult { status, code, id }
+}
+
+impl From<crate::create_catalog::CopySide> for ffi::CreateLikeSide {
+    fn from(side: crate::create_catalog::CopySide) -> Self {
+        match side {
+            crate::create_catalog::CopySide::Source => Self::Source,
+            crate::create_catalog::CopySide::Destination => Self::Destination,
+        }
+    }
+}
+
+struct LikeCatalogWire<'a>(Pin<&'a mut ffi::CreateLikeCatalog>);
+
+impl crate::create_catalog::CopyCatalog for LikeCatalogWire<'_> {
+    type Error = i32;
+
+    fn database(&mut self, side: crate::create_catalog::CopySide) -> Result<u64, crate::create_catalog::DatabaseError<i32>> {
+        let catalog = ffi::create_like_database_catalog(self.0.as_mut(), side.into());
+        crate::create_catalog::active_database(&mut ActiveDatabaseWire(catalog))
+    }
+
+    fn table(&mut self, side: crate::create_catalog::CopySide, database: u64) -> Result<Option<crate::create_catalog::OccupiedTable>, i32> {
+        let table = ffi::lookup_create_like_table(self.0.as_mut(), side.into(), database);
+        service_result(table.code)?;
+        Ok(table.present.then_some(crate::create_catalog::OccupiedTable { id: table.id, version: table.version }))
+    }
+
+    fn source(&mut self, id: u64) -> Result<Option<crate::create_catalog::CopySource>, i32> {
+        let source = ffi::read_create_like_source(self.0.as_mut(), id);
+        service_result(source.code)?;
+        Ok(source.present.then_some(crate::create_catalog::CopySource {
+            recycled: source.recycled, base_table: source.base_table, internal: source.internal,
+        }))
+    }
+}
+
+fn admit_create_like(catalog: Pin<&mut ffi::CreateLikeCatalog>, if_not_exists: bool) -> ffi::CreateLikeResult {
+    use crate::create_catalog::{admit_copy, CopyError, DatabaseError};
+    use ffi::{CreateLikeSide, CreateLikeStatus as Status};
+    let mut result = ffi::CreateLikeResult {
+        status: Status::Ready, code: 0, side: CreateLikeSide::Source,
+        database: 0, has_existing: false, existing_id: 0, existing_version: 0,
+    };
+    result.status = match admit_copy(&mut LikeCatalogWire(catalog), if_not_exists) {
+        Ok(id) => {
+            result.database = id;
+            Status::Ready
+        }
+        Err(CopyError::Service(code) | CopyError::Database(_, DatabaseError::Service(code))) => {
+            result.code = code;
+            Status::ServiceError
+        }
+        Err(CopyError::Database(side, DatabaseError::Missing)) => {
+            result.side = side.into();
+            Status::MissingDatabase
+        }
+        Err(CopyError::Database(_, DatabaseError::Recycled) | CopyError::RecycledSource) => Status::Recycled,
+        Err(CopyError::MissingSource) => Status::MissingSource,
+        Err(CopyError::InconsistentSource) => Status::InconsistentSource,
+        Err(CopyError::WrongSourceType) => Status::WrongSource,
+        Err(CopyError::Occupied(table)) => {
+            if let Some(table) = table {
+                result.has_existing = true;
+                result.existing_id = table.id;
+                result.existing_version = table.version;
+            }
+            Status::Occupied
+        }
+    };
+    result
 }
 
 fn prefetch_slot(subject: crate::create_catalog::Subject) -> usize {

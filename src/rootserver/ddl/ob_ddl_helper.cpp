@@ -323,26 +323,45 @@ int ObDDLHelper::gen_partition_object_and_tablet_ids_(
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+DdlDatabaseEntry lookup_active_ddl_database(ActiveDdlDatabaseCatalog &catalog) noexcept
+{
+  uint64_t id = OB_INVALID_ID;
+  const int code = catalog.guard.get_database_id(catalog.name, id);
+  return {code, id != OB_INVALID_ID, id, id == OB_RECYCLEBIN_SCHEMA_ID};
+}
+
+DdlDatabaseState read_active_ddl_database(ActiveDdlDatabaseCatalog &catalog, uint64_t id) noexcept
+{
+  const ObDatabaseSchema *schema = nullptr;
+  const int code = catalog.guard.get_database_schema(id, schema);
+  return {code, schema != nullptr, code == OB_SUCCESS && schema != nullptr && schema->is_in_recyclebin()};
+}
+} // namespace oceanbase::sql::command
+
 int ObDDLHelper::check_database_legitimacy_(const ObString &database_name, uint64_t &database_id)
 {
-  int ret = OB_SUCCESS;
-  const ObDatabaseSchema *database_schema = NULL;
   database_id = OB_INVALID_ID;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(schema_guard_wrapper_.get_database_id(database_name, database_id))) {
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id)) {
-    ret = OB_ERR_BAD_DATABASE;
-    LOG_USER_ERROR(OB_ERR_BAD_DATABASE, database_name.length(), database_name.ptr());
-  } else if (OB_UNLIKELY(OB_RECYCLEBIN_SCHEMA_ID == database_id)) {
-    ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-  } else if (OB_FAIL(schema_guard_wrapper_.get_database_schema(database_id, database_schema))) {
-  } else if (OB_ISNULL(database_schema)) {
-    ret = OB_ERR_BAD_DATABASE;
-    LOG_USER_ERROR(OB_ERR_BAD_DATABASE, database_name.length(), database_name.ptr());
-  } else if (OB_UNLIKELY(database_schema->is_in_recyclebin())) {
-    ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+  if (const int code = check_inner_stat_(); code != OB_SUCCESS) {
+    return code;
   }
-  return ret;
+  using namespace oceanbase::sql::command;
+  ActiveDdlDatabaseCatalog catalog{schema_guard_wrapper_, database_name};
+  const auto result = resolve_active_ddl_database(catalog);
+  switch (result.status) {
+    case ActiveDdlDatabaseStatus::Found:
+      database_id = result.id;
+      return OB_SUCCESS;
+    case ActiveDdlDatabaseStatus::ServiceError:
+      return result.code;
+    case ActiveDdlDatabaseStatus::Missing:
+      LOG_USER_ERROR(OB_ERR_BAD_DATABASE, database_name.length(), database_name.ptr());
+      return OB_ERR_BAD_DATABASE;
+    case ActiveDdlDatabaseStatus::Recycled:
+      return OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObDDLHelper::check_based_schema_objects_(const common::ObIArray<share::schema::ObBasedSchemaObjectInfo> &based_schema_object_infos)

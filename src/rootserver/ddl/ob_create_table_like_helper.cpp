@@ -18,6 +18,7 @@
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
 #include "rootserver/ddl/ob_create_table_like_helper.h"
+#include "rust/sql_command.h"
 #include "share/ob_debug_sync_point.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "rootserver/ob_domain_index_builder_util.h"
@@ -47,52 +48,94 @@ ObCreateTableLikeHelper::~ObCreateTableLikeHelper()
 }
 
 
+namespace oceanbase::sql::command
+{
+struct CreateLikeCatalog
+{
+  ActiveDdlDatabaseCatalog source_database;
+  ActiveDdlDatabaseCatalog destination_database;
+  const obcall::ObCreateTableLikeArg &argument;
+  uint64_t &source_id;
+  const ObTableSchema *&source;
+};
+
+ActiveDdlDatabaseCatalog &create_like_database_catalog(CreateLikeCatalog &catalog, CreateLikeSide side) noexcept
+{
+  return side == CreateLikeSide::Source ? catalog.source_database : catalog.destination_database;
+}
+
+CreateLikeTable lookup_create_like_table(CreateLikeCatalog &catalog, CreateLikeSide side, uint64_t database) noexcept
+{
+  const bool source = side == CreateLikeSide::Source;
+  const auto &argument = catalog.argument;
+  uint64_t destination_id = OB_INVALID_ID;
+  auto &id = source ? catalog.source_id : destination_id;
+  ObTableType type = MAX_TABLE_TYPE;
+  int64_t version = OB_INVALID_VERSION;
+  const int code = catalog.source_database.guard.get_table_id(database, argument.session_id_,
+      source ? argument.origin_table_name_ : argument.new_table_name_, id, type, version);
+  return {code, id != OB_INVALID_ID, id, version};
+}
+
+CreateLikeSource read_create_like_source(CreateLikeCatalog &catalog, uint64_t id) noexcept
+{
+  const int code = catalog.source_database.guard.get_table_schema(id, catalog.source);
+  const auto *source = catalog.source;
+  if (code != OB_SUCCESS || source == nullptr) {
+    return {code, false, false, false, false};
+  }
+  return {code, true, source->is_in_recyclebin(), source->is_user_table() || source->is_sys_table(),
+      is_inner_table(source->get_table_id())};
+}
+} // namespace oceanbase::sql::command
+
 int ObCreateTableLikeHelper::check_schema_valid_(const ObTableSchema *&orig_table_schema, uint64_t &new_database_id)
 {
-  int ret = OB_SUCCESS;
   orig_table_schema = nullptr;
   new_database_id = OB_INVALID_ID;
   orig_table_id_ = OB_INVALID_ID;
-  ObTableType table_type = MAX_TABLE_TYPE;
-  int64_t orig_schema_version = OB_INVALID_VERSION;
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  uint64_t new_table_id = OB_INVALID_ID;
-  uint64_t orig_database_id = OB_INVALID_ID;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(check_database_legitimacy_(arg_.origin_db_name_, orig_database_id))) {
-  } else if (OB_FAIL(schema_guard_wrapper_.get_table_id(orig_database_id, arg_.session_id_, arg_.origin_table_name_, orig_table_id_, table_type, orig_schema_version))) {
-  } else if (OB_INVALID_ID == orig_table_id_) {
-    ret = OB_TABLE_NOT_EXIST;
-    ObCStringHelper helper;
-    LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(arg_.origin_db_name_),
-                                       helper.convert(arg_.origin_table_name_));
-  } else if (OB_FAIL(schema_guard_wrapper_.get_table_schema(orig_table_id_, orig_table_schema))) {
-  } else if (OB_ISNULL(orig_table_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (orig_table_schema->is_in_recyclebin()) {
-    ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-  } else if (!orig_table_schema->is_user_table() && !orig_table_schema->is_sys_table()) {
-    ret = OB_ERR_WRONG_OBJECT;
-    ObCStringHelper helper;
-    LOG_USER_ERROR(OB_ERR_WRONG_OBJECT, helper.convert(arg_.origin_db_name_),
-                                        helper.convert(arg_.origin_table_name_),
-                   "BASE TABLE");
-  } else if (is_inner_table(orig_table_schema->get_table_id())) {
-    ret = OB_ERR_WRONG_OBJECT;
-    ObCStringHelper helper;
-    LOG_USER_ERROR(OB_ERR_WRONG_OBJECT, helper.convert(arg_.origin_db_name_),
-                                        helper.convert(arg_.origin_table_name_),
-                   "BASE TABLE");
-  } else if (OB_FAIL(check_database_legitimacy_(arg_.new_db_name_, new_database_id))) {
-  } else if (OB_FAIL(schema_guard_wrapper_.get_table_id(new_database_id, arg_.session_id_, arg_.new_table_name_, new_table_id, table_type, new_schema_version))) {
-  } else if (OB_INVALID_ID != new_table_id) {
-    ret = OB_ERR_TABLE_EXIST;
-    if (arg_.if_not_exist_) {
-      res_.table_id_ = new_table_id;
-      res_.schema_version_ = new_schema_version;
-    }
+  if (const int code = check_inner_stat_(); code != OB_SUCCESS) {
+    return code;
   }
-  return ret;
+  using namespace oceanbase::sql::command;
+  CreateLikeCatalog catalog{
+      {schema_guard_wrapper_, arg_.origin_db_name_}, {schema_guard_wrapper_, arg_.new_db_name_},
+      arg_, orig_table_id_, orig_table_schema};
+  const auto result = admit_create_like(catalog, arg_.if_not_exist_);
+  switch (result.status) {
+    case CreateLikeStatus::Ready:
+      new_database_id = result.database;
+      return OB_SUCCESS;
+    case CreateLikeStatus::ServiceError:
+      return result.code;
+    case CreateLikeStatus::MissingDatabase: {
+      const auto &name = create_like_database_catalog(catalog, result.side).name;
+      LOG_USER_ERROR(OB_ERR_BAD_DATABASE, name.length(), name.ptr());
+      return OB_ERR_BAD_DATABASE;
+    }
+    case CreateLikeStatus::Recycled:
+      return OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+    case CreateLikeStatus::MissingSource: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(arg_.origin_db_name_), helper.convert(arg_.origin_table_name_));
+      return OB_TABLE_NOT_EXIST;
+    }
+    case CreateLikeStatus::InconsistentSource:
+      return OB_ERR_UNEXPECTED;
+    case CreateLikeStatus::WrongSource: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_ERR_WRONG_OBJECT, helper.convert(arg_.origin_db_name_), helper.convert(arg_.origin_table_name_),
+          "BASE TABLE");
+      return OB_ERR_WRONG_OBJECT;
+    }
+    case CreateLikeStatus::Occupied:
+      if (result.has_existing) {
+        res_.table_id_ = result.existing_id;
+        res_.schema_version_ = result.existing_version;
+      }
+      return OB_ERR_TABLE_EXIST;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObCreateTableLikeHelper::generate_table_schema_()

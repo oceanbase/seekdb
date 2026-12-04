@@ -20,6 +20,14 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct ActiveDdlDatabaseCatalog
+{
+  share::schema::ObSchemaGuardWrapper &guard;
+  const common::ObString &name;
+};
+}
 namespace common
 {
 class ObMySQLProxy;

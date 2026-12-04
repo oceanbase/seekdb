@@ -97,6 +97,18 @@ CreateForeignKeyParent read_create_foreign_key_parent(const SchemaDependencyCata
 ReplacedMockChildren load_replaced_mock_children(SchemaDependencyCatalog &catalog, uint64_t id) noexcept;
 MockChildPresence read_replaced_mock_child(SchemaDependencyCatalog &catalog, size_t slot) noexcept;
 struct CreatePrefetchCatalog;
+struct ActiveDdlDatabaseCatalog;
+struct DdlDatabaseEntry;
+struct DdlDatabaseState;
+DdlDatabaseEntry lookup_active_ddl_database(ActiveDdlDatabaseCatalog &catalog) noexcept;
+DdlDatabaseState read_active_ddl_database(ActiveDdlDatabaseCatalog &catalog, uint64_t id) noexcept;
+struct CreateLikeCatalog;
+enum class CreateLikeSide : uint8_t;
+struct CreateLikeTable;
+struct CreateLikeSource;
+ActiveDdlDatabaseCatalog &create_like_database_catalog(CreateLikeCatalog &catalog, CreateLikeSide side) noexcept;
+CreateLikeTable lookup_create_like_table(CreateLikeCatalog &catalog, CreateLikeSide side, uint64_t database) noexcept;
+CreateLikeSource read_create_like_source(CreateLikeCatalog &catalog, uint64_t id) noexcept;
 struct PrefetchDatabaseId;
 struct PrefetchDatabaseState;
 struct PrefetchTable;

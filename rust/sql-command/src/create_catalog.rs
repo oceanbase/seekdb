@@ -31,6 +31,99 @@ pub(crate) struct Parent {
     pub mock: bool,
 }
 
+pub(crate) struct DatabaseEntry {
+    pub id: u64,
+    pub recycle_bin: bool,
+}
+
+pub(crate) trait ActiveDatabase {
+    type Error;
+
+    fn lookup(&mut self) -> Result<Option<DatabaseEntry>, Self::Error>;
+    fn recycled(&mut self, id: u64) -> Result<Option<bool>, Self::Error>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DatabaseError<E> {
+    Service(E),
+    Missing,
+    Recycled,
+}
+
+pub(crate) fn active_database<C: ActiveDatabase>(catalog: &mut C) -> Result<u64, DatabaseError<C::Error>> {
+    use DatabaseError::*;
+
+    let database = catalog.lookup().map_err(Service)?.ok_or(Missing)?;
+    if database.recycle_bin {
+        return Err(Recycled);
+    }
+    match catalog.recycled(database.id).map_err(Service)? {
+        Some(true) => Err(Recycled),
+        Some(false) => Ok(database.id),
+        None => Err(Missing),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CopySide {
+    Source,
+    Destination,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct OccupiedTable {
+    pub id: u64,
+    pub version: i64,
+}
+
+pub(crate) struct CopySource {
+    pub recycled: bool,
+    pub base_table: bool,
+    pub internal: bool,
+}
+
+pub(crate) trait CopyCatalog {
+    type Error;
+
+    fn database(&mut self, side: CopySide) -> Result<u64, DatabaseError<Self::Error>>;
+    fn table(&mut self, side: CopySide, database: u64) -> Result<Option<OccupiedTable>, Self::Error>;
+    fn source(&mut self, id: u64) -> Result<Option<CopySource>, Self::Error>;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum CopyError<E> {
+    Database(CopySide, DatabaseError<E>),
+    Service(E),
+    MissingSource,
+    InconsistentSource,
+    RecycledSource,
+    WrongSourceType,
+    Occupied(Option<OccupiedTable>),
+}
+
+pub(crate) fn admit_copy<C: CopyCatalog>(
+    catalog: &mut C,
+    if_not_exists: bool,
+) -> Result<u64, CopyError<C::Error>> {
+    use CopyError::*;
+    use CopySide::*;
+
+    let database = catalog.database(Source).map_err(|error| Database(Source, error))?;
+    let identity = catalog.table(Source, database).map_err(Service)?.ok_or(MissingSource)?;
+    let source = catalog.source(identity.id).map_err(Service)?.ok_or(InconsistentSource)?;
+    if source.recycled {
+        return Err(RecycledSource);
+    }
+    if !source.base_table || source.internal {
+        return Err(WrongSourceType);
+    }
+    let destination = catalog.database(Destination).map_err(|error| Database(Destination, error))?;
+    if let Some(table) = catalog.table(Destination, destination).map_err(Service)? {
+        return Err(Occupied(if_not_exists.then_some(table)));
+    }
+    Ok(destination)
+}
+
 pub(crate) trait CatalogPrefetch {
     type Error;
 
@@ -117,6 +210,77 @@ pub(crate) fn prefetch<C: CatalogPrefetch>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Like {
+        source: Option<CopySource>,
+        calls: Vec<CopySide>,
+    }
+
+    impl CopyCatalog for Like {
+        type Error = ();
+
+        fn database(&mut self, side: CopySide) -> Result<u64, DatabaseError<()>> {
+            self.calls.push(side);
+            Ok(11)
+        }
+
+        fn table(&mut self, _: CopySide, _: u64) -> Result<Option<OccupiedTable>, ()> {
+            Ok(Some(OccupiedTable { id: 12, version: 23 }))
+        }
+
+        fn source(&mut self, _: u64) -> Result<Option<CopySource>, ()> {
+            Ok(self.source.take())
+        }
+    }
+
+    #[test]
+    fn like_admits_source_before_considering_destination_occupancy() {
+        let mut catalog = Like { source: None, calls: vec![] };
+        assert_eq!(admit_copy(&mut catalog, true), Err(CopyError::InconsistentSource));
+        assert_eq!(catalog.calls, [CopySide::Source]);
+
+        for (if_not_exists, expected) in [
+            (false, None),
+            (true, Some(OccupiedTable { id: 12, version: 23 })),
+        ] {
+            let mut catalog = Like {
+                source: Some(CopySource { recycled: false, base_table: true, internal: false }),
+                calls: vec![],
+            };
+            assert_eq!(admit_copy(&mut catalog, if_not_exists), Err(CopyError::Occupied(expected)));
+            assert_eq!(catalog.calls, [CopySide::Source, CopySide::Destination]);
+        }
+    }
+
+    struct Database {
+        reserved: bool,
+        state: Option<bool>,
+        reads: usize,
+    }
+
+    impl ActiveDatabase for Database {
+        type Error = ();
+
+        fn lookup(&mut self) -> Result<Option<DatabaseEntry>, ()> {
+            Ok(Some(DatabaseEntry { id: 9, recycle_bin: self.reserved }))
+        }
+
+        fn recycled(&mut self, id: u64) -> Result<Option<bool>, ()> {
+            assert_eq!(id, 9);
+            self.reads += 1;
+            Ok(self.state)
+        }
+    }
+
+    #[test]
+    fn reserved_recycle_bin_is_rejected_before_reading_database_state() {
+        let mut catalog = Database { reserved: true, state: None, reads: 0 };
+        assert_eq!(active_database(&mut catalog), Err(DatabaseError::Recycled));
+        assert_eq!(catalog.reads, 0);
+        catalog.reserved = false;
+        assert_eq!(active_database(&mut catalog), Err(DatabaseError::Missing));
+        assert_eq!(catalog.reads, 1);
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     enum Call {
