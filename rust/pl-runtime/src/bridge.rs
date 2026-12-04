@@ -380,6 +380,7 @@ mod ffi {
         sql: Vec<u8>,
         inputs: Vec<RoutineType>,
         outputs: Vec<RoutineType>,
+        enum_outputs: Vec<EnumSetOutput>,
         user_outputs: Vec<UserVariableOutput>,
         diagnostic_slots: Vec<usize>,
         stacked_diagnostics: bool,
@@ -494,6 +495,11 @@ mod ffi {
         kind: ScalarKind,
         collation: ScalarKind,
         labels: Vec<EnumSetLabel>,
+    }
+
+    struct EnumSetOutput {
+        column: usize,
+        definition: EnumSetDefinition,
     }
 
     enum ExpressionOp {
@@ -1409,12 +1415,17 @@ fn absent_routine_type() -> ffi::RoutineType {
 }
 
 fn encode_routine_text_collation(text: TextType) -> ffi::ScalarKind {
-    use ffi::ScalarKind;
     match text.collation {
-        SqlCollation::Native(TextCollation::Utf8mb4Bin) => ScalarKind::Utf8mb4Bin,
-        SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ScalarKind::Utf8mb4GeneralCi,
-        SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi) => ScalarKind::Utf8mb4UnicodeCi,
-        SqlCollation::Other(_) => ScalarKind::Null,
+        SqlCollation::Native(collation) => encode_native_text_collation(collation),
+        SqlCollation::Other(_) => ffi::ScalarKind::Null,
+    }
+}
+
+fn encode_native_text_collation(collation: TextCollation) -> ffi::ScalarKind {
+    match collation {
+        TextCollation::Utf8mb4Bin => ffi::ScalarKind::Utf8mb4Bin,
+        TextCollation::Utf8mb4GeneralCi => ffi::ScalarKind::Utf8mb4GeneralCi,
+        TextCollation::Utf8mb4UnicodeCi => ffi::ScalarKind::Utf8mb4UnicodeCi,
     }
 }
 
@@ -2003,6 +2014,24 @@ fn compile_body(
                         (op, slot, Vec::new(), false)
                     }
                 };
+                let enum_outputs = query.outputs.iter().enumerate().filter_map(|(column, ty)| {
+                    let SqlType::EnumSet(id) = *ty else { return None };
+                    // add_sql checks that every enum output has a resolved domain.
+                    let domain = &body.enum_sets[id.0];
+                    Some(ffi::EnumSetOutput {
+                        column,
+                        definition: ffi::EnumSetDefinition {
+                            kind: match domain.kind() {
+                                EnumSetKind::Enum => ffi::ScalarKind::Enum,
+                                EnumSetKind::Set => ffi::ScalarKind::Set,
+                            },
+                            collation: encode_native_text_collation(domain.collation()),
+                            labels: domain.labels().iter().map(|label| ffi::EnumSetLabel {
+                                bytes: label.to_vec(),
+                            }).collect(),
+                        },
+                    })
+                }).collect();
                 ffi::BoundSql {
                     op, assignment_to_trigger_field, cursor, cursor_scope,
                     route_position: query.route_position.unwrap_or(usize::MAX),
@@ -2010,6 +2039,7 @@ fn compile_body(
                     signal_value, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
+                    enum_outputs,
                     user_outputs,
                     diagnostic_slots,
                     stacked_diagnostics,

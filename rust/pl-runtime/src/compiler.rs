@@ -246,6 +246,7 @@ pub struct CompiledBody {
     pub references_package_state: bool,
     pub references_session_state: bool,
     pub sql_commands: Vec<BoundSql>,
+    pub enum_sets: Vec<EnumSetType>,
     pub cursor_slots: usize,
     pub trigger_fields: Vec<BoundTriggerField>,
 }
@@ -4832,8 +4833,19 @@ impl<'a> Binder<'a> {
     }
 
     fn add_sql(&mut self, sql: BoundSql) -> Result<crate::SqlId, CompileError> {
-        if sql.inputs.iter().chain(&sql.outputs).any(|ty| matches!(ty, SqlType::EnumSet(_))) {
+        if sql.inputs.iter().any(|ty| matches!(ty, SqlType::EnumSet(_))) {
             return Err(CompileError::Unsupported);
+        }
+        for ty in &sql.outputs {
+            if let SqlType::EnumSet(id) = *ty {
+                if !matches!(&sql.kind, CommandKind::Sql { .. }
+                    | CommandKind::Cursor(CursorAction::Fetch, _)
+                    | CommandKind::PackageCursor(CursorAction::Fetch, _))
+                {
+                    return Err(CompileError::Unsupported);
+                }
+                self.enum_set(id)?;
+            }
         }
         let command = self
             .sql_commands
@@ -5895,6 +5907,7 @@ fn compile_body(
         references_package_state: binder.references_package_state,
         references_session_state: binder.references_session_state,
         sql_commands: binder.sql_commands,
+        enum_sets: binder.enum_sets,
         cursor_slots,
         trigger_fields: binder.trigger.fields,
     }))

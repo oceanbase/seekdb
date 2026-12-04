@@ -38,6 +38,7 @@
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/expr/ob_expr_operator_factory.h"
 #include "sql/ob_sql_utils.h"
+#include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_schema_checker.h"
@@ -2700,6 +2701,44 @@ static int prepare_package_cursor(NativeSqlPrepareContext &context, const runtim
   return ret;
 }
 
+int prepare_enum_output(NativeSqlPrepareContext &context, const runtime::EnumSetDefinition &definition,
+                        ObDataType &output, const ObIArray<ObString> *&output_labels)
+{
+  int ret = OB_SUCCESS;
+  using Kind = runtime::ScalarKind;
+  const auto kind = definition.kind == Kind::Enum ? ObEnumType : ObSetType;
+  const auto collation = definition.collation == Kind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
+      : definition.collation == Kind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
+      : definition.collation == Kind::Utf8mb4UnicodeCi ? CS_TYPE_UTF8MB4_UNICODE_CI : CS_TYPE_INVALID;
+  CK ((definition.kind == Kind::Enum || definition.kind == Kind::Set) && collation != CS_TYPE_INVALID);
+  CK (!definition.labels.empty());
+  ObSEArray<ObString, 8> labels;
+  for (const auto &label : definition.labels) {
+    OZ (labels.push_back(ObString(label.bytes.size(), reinterpret_cast<const char *>(label.bytes.data()))));
+  }
+  ObPLDataType domain(kind);
+  domain.set_enum_set_ctx(&context.ast_.get_enum_set_ctx());
+  ObIArray<ObString> *stored_labels = nullptr;
+  int32_t length = 0;
+  OZ (domain.set_type_info(labels));
+  OZ (domain.get_type_info(stored_labels));
+  CK (OB_NOT_NULL(stored_labels));
+  OZ (ObDDLResolver::calc_enum_or_set_data_length(labels, collation, kind, length));
+  if (OB_SUCC(ret)) {
+    ObObjMeta meta;
+    meta.set_type(kind);
+    meta.set_collation_type(collation);
+    meta.set_collation_level(CS_LEVEL_IMPLICIT);
+    output.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[kind]);
+    output.set_charset_type(ObCharset::charset_type_by_coll(collation));
+    output.set_length(length);
+    meta.set_scale(output.get_scale());
+    output.set_meta_type(meta);
+    output_labels = stored_labels;
+  }
+  return ret;
+}
+
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,
@@ -2723,6 +2762,14 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     for (const auto &output : command.outputs) {
       outputs.types_.push_back(from_routine_type(output));
       outputs.enum_labels_.push_back(nullptr);
+    }
+    for (const auto &output : command.enum_outputs) {
+      CK (output.column < outputs.types_.size());
+      OZ (prepare_enum_output(context, output.definition, outputs.types_[output.column],
+                              outputs.enum_labels_[output.column]));
+    }
+    if (OB_FAIL(ret)) {
+      break;
     }
     if (command.cursor_scope != runtime::CursorScope::Local) {
       NativeCursor cursor{0, command.op, {}, {}, false, false, std::move(outputs)};
