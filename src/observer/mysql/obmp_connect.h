@@ -77,6 +77,8 @@ private:
   int init_connect_process(common::ObString &init_sql,
                            sql::ObSQLSessionInfo &session) const;
   int verify_connection() const;
+  bool select_native_connection() const;
+  int process_native_login(ObSMConnection &conn);
   int verify_identify(ObSMConnection &conn, sql::ObSQLSessionInfo &session);
   int verify_ip_white_list() const;
 

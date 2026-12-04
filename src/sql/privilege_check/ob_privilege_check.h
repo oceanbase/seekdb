@@ -66,6 +66,8 @@ public:
   static int check_password_expired_on_connection(const uint64_t user_id,
                                                   share::schema::ObSchemaGetterGuard &schema_guard,
                                                   sql::ObSQLSessionInfo &session);
+  static bool check_password_expired_time(int64_t password_last_changed_ts,
+                                          int64_t password_life_time);
   ///Get all privilege info needed by a stmt, including sub-queries.
   ///called by generate_physical_plan
   ///@param session_priv[in]      session privileges
@@ -114,8 +116,6 @@ private:
                                             share::schema::ObSchemaGetterGuard &schema_guard,
                                             sql::ObSQLSessionInfo &session);
   enum ObPasswordLifeTime { FOREVER = 0, LIMIT};
-  static bool check_password_expired_time(int64_t password_last_changed_ts,
-                                          int64_t password_life_time);
 
 };
 

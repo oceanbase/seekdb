@@ -32,11 +32,18 @@ pub enum ExecutionError {
 
 pub struct Transaction<'session> {
     session: &'session mut Session,
+    active: ActiveTransaction,
+}
+
+// Connection-owned transaction state. A statement borrows this handle and the
+// session separately, so the connection never stores a borrow of itself.
+pub(crate) struct ActiveTransaction {
     inner: UniquePtr<NativeTransaction>,
 }
 
 pub struct Statement<'txn, 'session> {
-    transaction: &'txn mut Transaction<'session>,
+    transaction: &'txn mut ActiveTransaction,
+    session: &'session Session,
     failed: bool,
     closed: bool,
 }
@@ -49,31 +56,52 @@ pub struct Row<'statement> {
 
 impl Session {
     pub fn begin(&mut self, timeout: Duration) -> Result<Transaction<'_>, ExecutionError> {
+        let active = ActiveTransaction::begin(self, timeout)?;
+        Ok(Transaction { session: self, active })
+    }
+}
+
+impl<'session> Transaction<'session> {
+    pub fn statement(&mut self) -> Result<Statement<'_, '_>, ExecutionError> {
+        self.active.statement(self.session)
+    }
+
+    pub fn commit(self) -> Result<(), ExecutionError> {
+        self.active.commit()
+    }
+
+    pub fn rollback(self) -> Result<(), ExecutionError> {
+        self.active.rollback()
+    }
+}
+
+impl ActiveTransaction {
+    pub(crate) fn begin(session: &Session, timeout: Duration) -> Result<Self, ExecutionError> {
         let timeout_us = i64::try_from(timeout.as_micros()).map_err(|_| ExecutionError::InvalidTimeout)?;
         if timeout_us == 0 {
             return Err(ExecutionError::InvalidTimeout);
         }
         let mut code = 0;
-        let inner = start_native_transaction(self.connection_id(), timeout_us, &mut code);
+        let inner = start_native_transaction(session.connection_id(), timeout_us, &mut code);
         check_code(code)?;
         if inner.is_null() {
             return Err(ExecutionError::InvalidHandle);
         }
-        Ok(Transaction { session: self, inner })
+        Ok(Self { inner })
     }
-}
 
-impl<'session> Transaction<'session> {
-    pub fn statement(&mut self) -> Result<Statement<'_, 'session>, ExecutionError> {
+    pub(crate) fn statement<'txn, 'session>(
+        &'txn mut self, session: &'session Session,
+    ) -> Result<Statement<'txn, 'session>, ExecutionError> {
         check_code(self.inner.pin_mut().start_statement())?;
-        Ok(Statement { transaction: self, failed: false, closed: false })
+        Ok(Statement { transaction: self, session, failed: false, closed: false })
     }
 
-    pub fn commit(mut self) -> Result<(), ExecutionError> {
+    pub(crate) fn commit(mut self) -> Result<(), ExecutionError> {
         check_code(self.inner.pin_mut().commit())
     }
 
-    pub fn rollback(mut self) -> Result<(), ExecutionError> {
+    pub(crate) fn rollback(mut self) -> Result<(), ExecutionError> {
         check_code(self.inner.pin_mut().rollback())
     }
 }
@@ -109,7 +137,7 @@ impl Statement<'_, '_> {
         if self.failed {
             return Err(ExecutionError::StatementFailed);
         }
-        let result = self.transaction.session.catalog().and_then(|mut catalog| catalog.validate(table, access));
+        let result = self.session.catalog().and_then(|mut catalog| catalog.validate(table, access));
         self.failed |= result.is_err();
         result.map_err(ExecutionError::Catalog)
     }

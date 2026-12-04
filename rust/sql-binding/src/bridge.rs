@@ -15,6 +15,7 @@
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
 use crate::types::ScalarType;
+use crate::native_connection::{NativeConnection, new_native_connection};
 use crate::values::values_column_name;
 use crate::{
     bind_statement as bind_native_statement,
@@ -28,6 +29,38 @@ use crate::{
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
 pub(crate) mod ffi {
+    enum NativeConnectionCode {
+        Ok,
+        AccessDenied,
+        UnknownDatabase,
+        CatalogChanged,
+        Syntax,
+        Unsupported,
+        TooManyStatements,
+        UnknownStatement,
+        Internal,
+        Engine,
+    }
+
+    struct NativeConnectionResult {
+        code: NativeConnectionCode,
+        engine_error: i32,
+        statement_id: u32,
+        count: u16,
+    }
+
+    extern "Rust" {
+        type NativeConnection;
+        fn new_native_connection(tenant: u64, connection: u32, user: u64, roles: &[u64]) -> Box<NativeConnection>;
+        fn native_in_transaction(self: &NativeConnection) -> bool;
+        fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
+        fn native_transaction_command(self: &mut NativeConnection, sql: &[u8], timeout_us: u64) -> NativeConnectionResult;
+        fn native_prepare(self: &mut NativeConnection, sql: &[u8], low: usize, high: usize) -> NativeConnectionResult;
+        fn native_execute_status(self: &NativeConnection, id: u32) -> NativeConnectionResult;
+        fn native_close_statement(self: &mut NativeConnection, id: u32);
+        fn native_disconnect(self: &mut NativeConnection) -> NativeConnectionResult;
+    }
+
     struct NativeCatalogStamp {
         tenant_id: u64,
         version: i64,

@@ -56,6 +56,20 @@ impl Session {
         self.identity.connection_id
     }
 
+    pub fn use_database(&mut self, name: &[u8]) -> Result<(), CatalogError> {
+        let database = {
+            let mut catalog = self.catalog()?;
+            let database = catalog.database(Some(name))?;
+            if catalog.permissions(&database.name, None)? == 0 {
+                return Err(CatalogError::AccessDenied);
+            }
+            catalog.ensure_current()?;
+            database.name
+        };
+        self.database = Some(database);
+        Ok(())
+    }
+
     pub fn catalog(&self) -> Result<Catalog<'_>, CatalogError> {
         self.catalog_from(EngineSnapshot::open()?)
     }
@@ -218,17 +232,11 @@ impl<S: SnapshotSource> Catalog<'_, S> {
     pub fn resolve(
         &mut self, database: Option<&[u8]>, table: &[u8], access: Access,
     ) -> Result<Table, CatalogError> {
-        let database = database.or(self.session.database.as_deref()).ok_or(CatalogError::NoDatabase)?;
-        if !valid_identifier(database) || !valid_identifier(table) {
+        if !valid_identifier(table) {
             return Err(CatalogError::InvalidIdentifier);
         }
-        self.ensure_current()?;
+        let db = self.database(database)?;
         let sensitive = self.stamp.case_sensitive;
-        let db = one_match(
-            self.snapshot.databases()?.into_iter()
-                .filter(|fact| !fact.recycled && name_matches(sensitive, database, &fact.name)),
-            CatalogError::UnknownDatabase,
-        )?;
         let table = one_match(
             self.snapshot.tables(db.id)?.into_iter().filter(|fact| {
                 !fact.hidden && !fact.recycled && !fact.index && name_matches(sensitive, table, &fact.name)
@@ -238,7 +246,7 @@ impl<S: SnapshotSource> Catalog<'_, S> {
         if !table.ordinary {
             return Err(CatalogError::UnsupportedTable);
         }
-        let permission = self.permissions(&db.name, &table.name)?;
+        let permission = self.permissions(&db.name, Some(&table.name))?;
         if (permission & access.mask()) == 0 {
             return Err(CatalogError::AccessDenied);
         }
@@ -255,6 +263,20 @@ impl<S: SnapshotSource> Catalog<'_, S> {
         })
     }
 
+    fn database(&mut self, name: Option<&[u8]>) -> Result<DatabaseDefinition, CatalogError> {
+        let database = name.or(self.session.database.as_deref()).ok_or(CatalogError::NoDatabase)?;
+        if !valid_identifier(database) {
+            return Err(CatalogError::InvalidIdentifier);
+        }
+        self.ensure_current()?;
+        let sensitive = self.stamp.case_sensitive;
+        one_match(
+            self.snapshot.databases()?.into_iter()
+                .filter(|fact| !fact.recycled && name_matches(sensitive, database, &fact.name)),
+            CatalogError::UnknownDatabase,
+        )
+    }
+
     fn ensure_current(&self) -> Result<(), CatalogError> {
         if self.snapshot.current_stamp()? != self.stamp {
             return Err(CatalogError::StaleCatalog);
@@ -262,7 +284,7 @@ impl<S: SnapshotSource> Catalog<'_, S> {
         Ok(())
     }
 
-    fn permissions(&mut self, database: &[u8], table: &[u8]) -> Result<u8, CatalogError> {
+    fn permissions(&mut self, database: &[u8], table: Option<&[u8]>) -> Result<u8, CatalogError> {
         let identity = &self.session.identity;
         let user = self.snapshot.principal(identity.user_id)?.filter(|user| !user.locked && !user.is_role)
             .ok_or(CatalogError::AccessDenied)?;
@@ -282,10 +304,13 @@ impl<S: SnapshotSource> Catalog<'_, S> {
     }
 }
 
-fn privileges_for(principal: &Principal, database: &[u8], table: &[u8]) -> u8 {
+fn privileges_for(principal: &Principal, database: &[u8], table: Option<&[u8]>) -> u8 {
     let db = principal.grants.iter().find(|grant| grant.table.is_empty() && database_matches(database, &grant.database));
-    let exact = principal.grants.iter().find(|grant| grant.table == table && grant.database == database);
-    principal.privileges | db.map_or(0, |grant| grant.privileges) | exact.map_or(0, |grant| grant.privileges)
+    let table_mask = principal.grants.iter()
+        .filter(|grant| !grant.table.is_empty() && grant.database == database
+            && table.is_none_or(|name| grant.table == name))
+        .fold(0, |mask, grant| mask | grant.privileges);
+    principal.privileges | db.map_or(0, |grant| grant.privileges) | table_mask
 }
 
 fn database_matches(database: &[u8], pattern: &[u8]) -> bool {

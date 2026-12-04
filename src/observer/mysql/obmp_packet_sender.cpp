@@ -565,6 +565,7 @@ int ObMPPacketSender::send_error_packet(int err,
   } else if (!is_conn_valid()) {
     ret = OB_CONNECT_ERROR;
   } else {
+    const bool has_legacy_session = conn_->is_sess_alloc_.load(std::memory_order_acquire);
     // error message
     ObString message;
     const int32_t MAX_MSG_BUF_SIZE = 512;
@@ -590,7 +591,7 @@ int ObMPPacketSender::send_error_packet(int err,
       ObString new_message = message;
       ObCollationType client_cs_type = CS_TYPE_UTF8MB4_BIN;
 
-      if (OB_UNLIKELY(OB_SUCCESS != get_session(session))) {
+      if (!has_legacy_session || OB_UNLIKELY(OB_SUCCESS != get_session(session))) {
         session = NULL;
       } else {
         client_cs_type = session->get_local_collation_connection();
@@ -672,7 +673,7 @@ int ObMPPacketSender::send_error_packet(int err,
     if (OB_FAIL(ret)) {
     } else {
       if (OB_FAIL(fin_msg.append(message))) {
-      } else if (has_pl()) {
+      } else if (has_legacy_session && has_pl()) {
         if (NULL == session && OB_FAIL(get_session(session))) {
         } else if (OB_ISNULL(session)) {
           ret = OB_ERR_UNEXPECTED;
@@ -885,14 +886,16 @@ void ObMPPacketSender::disconnect()
         LOG_WARN_RET(OB_SUCCESS, "server close connection",
                  "sessid", conn->sessid_,
                  "stack", lbt());
-        sql::ObSQLSessionInfo *session = NULL;
-        get_session(session);
-        if (OB_ISNULL(session)) {
-          LOG_WARN_RET(OB_ERR_UNEXPECTED, "session is null");
-        } else {
-          // set SERVER_FORCE_DISCONNECT state.
-          session->set_disconnect_state(SERVER_FORCE_DISCONNECT);
-          revert_session(session);
+        if (conn->is_sess_alloc_.load(std::memory_order_acquire)) {
+          sql::ObSQLSessionInfo *session = NULL;
+          get_session(session);
+          if (OB_ISNULL(session)) {
+            LOG_WARN_RET(OB_ERR_UNEXPECTED, "session is null");
+          } else {
+            // set SERVER_FORCE_DISCONNECT state.
+            session->set_disconnect_state(SERVER_FORCE_DISCONNECT);
+            revert_session(session);
+          }
         }
       } else {
         LOG_WARN_RET(OB_ERR_UNEXPECTED, "connection is null");

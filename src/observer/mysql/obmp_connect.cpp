@@ -19,6 +19,10 @@
 #include "observer/ob_server_runtime_access.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/mysql/obmp_connect.h"
+#include "observer/mysql/obmp_native.h"
+#include "rpc/obmysql/packet/ompk_ok.h"
+#include "share/schema/ob_schema_utils.h"
+#include <cstdlib>
 #include "rpc/ob_sql_request_operator.h"
 #include "observer/ob_server.h"
 #include "observer/omt/ob_server_runtime.h"
@@ -220,6 +224,8 @@ int ObMPConnect::process()
     } else if (OB_FAIL(share::check_server_runtime_ready())) {
     } else if (OB_FAIL(check_client_property(*conn))) {
     } else if (OB_FAIL(verify_connection())) {
+    } else if (select_native_connection()) {
+      return process_native_login(*conn);
     } else if (OB_FAIL(create_session(conn, session))) {
     } else if (OB_ISNULL(session)) {
       ret = OB_ERR_UNEXPECTED;
@@ -305,6 +311,97 @@ int ObMPConnect::process()
 }
 
 const char *AUTH_PLUGIN_MYSQL_NATIVE_PASSWORD = "mysql_native_password";
+
+bool ObMPConnect::select_native_connection() const
+{
+  const char *user = std::getenv("SEEKDB_NATIVE_SQL_TEST_USER");
+  return nullptr != user && '\0' != *user && 0 == user_name_.compare(user)
+      && (0 == client_ip_.compare("127.0.0.1") || 0 == client_ip_.compare("::1"));
+}
+
+int ObMPConnect::process_native_login(ObSMConnection &conn)
+{
+  int ret = OB_SUCCESS;
+  ObSchemaGetterGuard guard;
+  ObSessionPrivInfo authenticated;
+  EnableRoleIdArray roles;
+  ObSqlTlsInfo tls;
+  const ObUserInfo *user = nullptr;
+  ObString init_connect;
+  const ObSysVarSchema *password_policy = nullptr;
+  ObObj policy_value;
+  uint64_t password_lifetime = 0;
+
+  ObUserLoginInfo login;
+  login.user_name_ = user_name_;
+  login.client_ip_ = client_ip_;
+  login.passwd_ = hsr_.get_auth_response();
+  login.scramble_str_.assign_ptr(conn.scramble_buf_, sizeof(conn.scramble_buf_));
+  if (conn.autocommit_snapshot_ != 1 ||
+      0 != hsr_.get_auth_plugin_name().compare(AUTH_PLUGIN_MYSQL_NATIVE_PASSWORD)) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (OB_ISNULL(gctx_.schema_service_)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(gctx_.schema_service_->get_runtime_schema_guard(guard))) {
+  } else if (OB_FAIL(SQL_REQ_OP.get_sql_tls_info(req_, tls))) {
+  } else if (OB_FAIL(guard.check_user_access(login, authenticated, roles, &tls, user))) {
+  } else if (OB_ISNULL(user)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObSchemaUtils::get_runtime_varchar_variable(
+      *gctx_.schema_service_, SYS_VAR_INIT_CONNECT, allocator_, init_connect))) {
+  } else if (!init_connect.empty()) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (OB_FAIL(guard.get_system_variable(SYS_VAR_DEFAULT_PASSWORD_LIFETIME, password_policy))) {
+  } else if (OB_ISNULL(password_policy)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(password_policy->get_value(nullptr, nullptr, policy_value))) {
+  } else if (OB_FAIL(policy_value.get_uint64(password_lifetime))) {
+  } else if (password_lifetime != 0 && ObPrivilegeCheck::check_password_expired_time(
+      user->get_password_last_changed(), password_lifetime)) {
+    ret = OB_ERR_MUST_CHANGE_PASSWORD;
+  } else {
+    rust::Vec<uint64_t> role_ids;
+    for (int64_t i = 0; i < roles.count(); ++i) {
+      role_ids.push_back(roles.at(i));
+    }
+    auto connection = sql::binding::new_native_connection(
+        OB_SERVER_RUNTIME_ID, conn.sessid_, authenticated.user_id_,
+        rust::Slice<const uint64_t>(role_ids.data(), role_ids.size()));
+    if (!db_name_.empty()) {
+      ret = native_connection_error(connection->native_use_database(
+          rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(db_name_.ptr()),
+                                     db_name_.length())));
+    }
+    auto *controller = share::server_service<omt::ObServerRuntimeController>();
+    if (OB_FAIL(ret)) {
+    } else if (OB_ISNULL(controller)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(controller->lock_runtime(conn.runtime_))) {
+    } else if (OB_ISNULL(conn.runtime_)) {
+      ret = OB_SERVER_RUNTIME_NOT_READY;
+    } else if (FALSE_IT(conn.is_runtime_locked_ = true)) {
+    } else if (conn.runtime_->has_stopped()) {
+      ret = OB_SERVER_RUNTIME_NOT_READY;
+    } else {
+      conn.native_connection_ = ObSMConnection::NativeConnectionOwner(
+          connection.into_raw(), [](sql::binding::NativeConnection *ptr) {
+            (void)rust::Box<sql::binding::NativeConnection>::from_raw(ptr);
+          });
+      conn.set_auth_phase();
+      conn.set_logined(true);
+      OMPKOK ok;
+      ok.set_capability(conn.cap_flags_);
+      ok.set_server_status(native_connection_status(*conn.native_connection_));
+      ret = response_packet(ok);
+    }
+  }
+  if (OB_FAIL(ret)) {
+    (void)send_error_packet(ret, nullptr);
+    disconnect();
+  }
+  LOG_INFO("native MySQL login", K(conn.sessid_), "user_id", authenticated.user_id_, K(ret));
+  return ret;
+}
 int ObMPConnect::load_privilege_info(ObSQLSessionInfo &session)
 {
   int ret = OB_SUCCESS;

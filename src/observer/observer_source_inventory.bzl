@@ -76,6 +76,7 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/mysql/obmp_connect.cpp",
             "src/observer/mysql/obmp_disconnect.cpp",
             "src/observer/mysql/obmp_init_db.cpp",
+            "src/observer/mysql/obmp_native.cpp",
             "src/observer/mysql/obmp_packet_sender.cpp",
             "src/observer/mysql/obmp_ping.cpp",
             "src/observer/mysql/obmp_query.cpp",

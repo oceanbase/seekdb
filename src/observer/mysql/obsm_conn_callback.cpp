@@ -16,12 +16,15 @@
 
 #define USING_LOG_PREFIX RPC_OBMYSQL
 #include "observer/mysql/obsm_conn_callback.h"
+#include "observer/mysql/obmp_native.h"
 #include "share/rc/ob_server_runtime.h"
 #include "rpc/obmysql/ob_sql_sock_session.h"
 #include "lib/random/ob_mysql_random.h"
 #include "observer/omt/ob_server_runtime.h"
 #include "observer/ob_srv_task.h"
 #include "share/schema/ob_schema_utils.h"
+
+void request_finish_callback();
 
 namespace oceanbase
 {
@@ -91,6 +94,29 @@ int ObSMConnectionCallback::init(ObSqlSockSession& sess, ObSMConnection& conn)
   return ret;
 }
 
+namespace
+{
+class NativeDisconnectTask final : public rpc::ObSrvTask, public rpc::frame::ObReqProcessor
+{
+public:
+  explicit NativeDisconnectTask(ObSMConnection::NativeConnectionOwner connection)
+      : connection_(std::move(connection))
+  {}
+
+  rpc::frame::ObReqProcessor &get_processor() override { return *this; }
+
+  int run() override
+  {
+    const int ret = native_connection_error(connection_->native_disconnect());
+    request_finish_callback();
+    return ret;
+  }
+
+private:
+  ObSMConnection::NativeConnectionOwner connection_;
+};
+} // namespace
+
 static void sm_conn_unlock_runtime(ObSMConnection& conn)
 {
   if (NULL != conn.runtime_ && conn.is_runtime_locked_) {
@@ -106,7 +132,24 @@ void ObSMConnectionCallback::destroy(ObSMConnection& conn)
   int ret = OB_SUCCESS;
   sql::ObDisconnectState disconnect_state = sql::ObDisconnectState::DIS_INIT;
   ObCurTraceId::TraceId trace_id;
-  if (conn.is_sess_alloc_.load(std::memory_order_acquire)) {
+  if (conn.native_connection_) {
+    // The reactor only calls destroy after the active request releases the
+    // connection. Move the exclusive owner to the runtime cleanup worker.
+    if (conn.native_connection_->native_in_transaction()) {
+      auto *task = OB_NEW(NativeDisconnectTask, ObModIds::OB_SQL_REQUEST,
+                          std::move(conn.native_connection_));
+      if (nullptr == task) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else {
+        ret = nullptr == conn.runtime_ ? OB_SERVER_RUNTIME_NOT_READY : conn.runtime_->recv_request(*task);
+        if (OB_FAIL(ret)) {
+          // Destruction still releases the descriptor if the runtime cannot
+          // accept the cleanup task.
+          ob_delete(task);
+        }
+      }
+    }
+  } else if (conn.is_sess_alloc_.load(std::memory_order_acquire)) {
     if (!conn.is_sess_free_.load(std::memory_order_acquire)) {
       {
         int tmp_ret = OB_SUCCESS;

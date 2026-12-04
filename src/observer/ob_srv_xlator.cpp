@@ -25,6 +25,7 @@
 #include "observer/mysql/obmp_default.h"
 #include "observer/mysql/obmp_error.h"
 #include "observer/mysql/obmp_init_db.h"
+#include "observer/mysql/obmp_native.h"
 #include "observer/mysql/obmp_ping.h"
 #include "observer/mysql/obmp_process_info.h"
 #include "observer/mysql/obmp_process_kill.h"
@@ -130,7 +131,10 @@ int ObSrvMySQLXlator::translate(rpc::ObRequest &req, ObReqProcessor *&processor)
       ret = get_mp_connect_processor(processor);
     } else {
       const ObMySQLRawPacket &pkt = reinterpret_cast<const ObMySQLRawPacket &>(req.get_packet());
-      if (pkt.get_cmd() == obmysql::COM_QUERY) {
+      ObSMConnection *connection = SQL_REQ_OP.get_sql_session(&req);
+      if (nullptr != connection && connection->native_connection_) {
+        NEW_MYSQL_PROCESSOR(MPNative, gctx_);
+      } else if (pkt.get_cmd() == obmysql::COM_QUERY) {
         char *buf = (&co_ep_callp_buf)->obmp_query_buffer_;
         ObMPQuery *p = new (buf) ObMPQuery(gctx_);
         OB_ASSERT(p != nullptr);

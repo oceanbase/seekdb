@@ -18,6 +18,7 @@
 #define OCEANBASE_OBSERVER_MYSQL_OBSM_STRUCT_H_
 
 #include <atomic>
+#include <memory>
 #include <stdint.h>
 #include "rpc/obmysql/ob_mysql_packet.h"
 #include "rpc/ob_packet.h"
@@ -28,6 +29,7 @@ namespace oceanbase
 namespace sql
 {
 class ObSQLSessionInfo;
+namespace binding { struct NativeConnection; }
 }
 namespace omt
 {
@@ -89,6 +91,9 @@ public:
   inline bool is_logined() const { return logined_; }
   inline void set_logined(bool logined) { logined_ = logined; }
 public:
+  using NativeConnectionOwner = std::unique_ptr<
+      sql::binding::NativeConnection, void (*)(sql::binding::NativeConnection *)>;
+  NativeConnectionOwner native_connection_{nullptr, nullptr};
   obmysql::ObMySQLCapabilityFlags cap_flags_;
   int64_t autocommit_snapshot_; // global value advertised by the initial handshake
   std::atomic<bool> is_sess_alloc_;
