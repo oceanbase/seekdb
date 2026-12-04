@@ -28,7 +28,13 @@ struct StoredDefinition {
     parsed: Parsed,
 }
 
-pub(crate) fn has_write_sources(query: &BoundQuery<'_>) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteTargetMode {
+    AssignColumns,
+    DeleteRows,
+}
+
+pub(crate) fn has_write_sources(query: &BoundQuery<'_>, mode: WriteTargetMode) -> bool {
     let output = Namespace { output: Some(&query.projection), ..Namespace::from_tables(&[]) };
     !query.options.distinct
         && query.grouping.is_none()
@@ -41,14 +47,16 @@ pub(crate) fn has_write_sources(query: &BoundQuery<'_>) -> bool {
         && query.common_tables.is_empty()
         && query.named_window_columns.is_empty()
         && query.projection.iter().all(|column| match &column.expression {
-            Expression::Column(ValueRef::Column(reference)) => !reference.generated,
+            Expression::Column(ValueRef::Column(reference)) => {
+                mode == WriteTargetMode::DeleteRows || !reference.generated
+            }
             Expression::Column(ValueRef::Coalesced { .. }) => false,
             expression => !expression.has_aggregate(&output) && !expression.has_window(&output),
         })
         && !query.relations.is_empty()
         && query.relations.iter().all(|relation| match relation {
             BoundRelation::Table(_) => true,
-            BoundRelation::View { query, .. } => has_write_sources(query),
+            BoundRelation::View { query, .. } => has_write_sources(query, mode),
             _ => false,
         })
 }

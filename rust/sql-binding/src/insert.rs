@@ -209,7 +209,7 @@ impl<'sql, E> InsertSelect<'sql, E> {
         let (target, _) = self.syntax.simple_insert_target()?;
         let target = bind_catalog_write_target(
             source_names(target, context)?, Ok(self.target.take()?),
-            frame.original_sql, frame.view, context, catalog,
+            frame.original_sql, frame.view, context, crate::view::WriteTargetMode::AssignColumns, catalog,
         ).ok()??;
         let select = SelectScope { namespace, columns: RefCell::new(Vec::new()) };
         let duplicate = DuplicateKeyScope { alias: None, select: Some(&select) };
@@ -280,7 +280,9 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    let Some(table) = bind_write_target(target, original_sql, context, catalog)? else {
+    let Some(table) = bind_write_target(
+        target, original_sql, context, crate::view::WriteTargetMode::AssignColumns, catalog,
+    )? else {
         return Ok(None);
     };
     if table.has_triggers {

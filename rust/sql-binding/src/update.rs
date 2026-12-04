@@ -122,7 +122,8 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     if !common_tables.is_empty() {
         frame.ctes = Some(&ctes);
     }
-    let Some(from) = bind_write_from(update.sources(), frame, context, catalog)? else {
+    let mode = crate::view::WriteTargetMode::AssignColumns;
+    let Some(from) = bind_write_from(update.sources(), frame, context, mode, catalog)? else {
         return Ok(None);
     };
     if let [table] = from.scope.as_slice() {
@@ -142,7 +143,7 @@ pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
         let Some(assignment) = assignment? else {
             return Ok(None);
         };
-        if !bound_write_target(&from.scope[assignment.target.relation.0].relation) {
+        if !bound_write_target(&from.scope[assignment.target.relation.0].relation, mode) {
             return Ok(None);
         }
         assignments.push(assignment);

@@ -1136,6 +1136,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     sources: &'sql [Node],
     frame: namespace::QueryScope<'_, 'sql>,
     context: QueryContext<'sql>,
+    mode: view::WriteTargetMode,
     catalog: &C,
 ) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
     let named = match sources {
@@ -1143,7 +1144,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
         _ => None,
     };
     if let Some(target) = named.filter(|_| frame.ctes.is_none()) {
-        return Ok(bind_write_target(target, frame.original_sql, context, catalog)?
+        return Ok(bind_write_target(target, frame.original_sql, context, mode, catalog)?
             .filter(|table| !table.has_triggers)
             .map(|table| BoundFrom {
                 scope: vec![table],
@@ -1165,10 +1166,10 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     }))
 }
 
-fn bound_write_target(relation: &BoundRelation<'_>) -> bool {
+fn bound_write_target(relation: &BoundRelation<'_>, mode: view::WriteTargetMode) -> bool {
     match relation {
         BoundRelation::Table(_) => true,
-        BoundRelation::View { query, .. } => view::has_write_sources(query),
+        BoundRelation::View { query, .. } => view::has_write_sources(query, mode),
         _ => false,
     }
 }
@@ -1177,6 +1178,7 @@ fn bind_write_target<'sql, C: BindingCatalog>(
     target: NamedTable<'sql>,
     original_sql: &'sql [u8],
     context: QueryContext<'sql>,
+    mode: view::WriteTargetMode,
     catalog: &C,
 ) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
     let Some(source) = source_names(target, context) else {
@@ -1184,7 +1186,7 @@ fn bind_write_target<'sql, C: BindingCatalog>(
     };
     let lookup = read_catalog_tables([&source], catalog, false, false).pop().expect("one write target");
     let Some(mut table) = bind_catalog_write_target(
-        source, lookup, original_sql, ViewScope::root(context.view_definitions), context, catalog,
+        source, lookup, original_sql, ViewScope::root(context.view_definitions), context, mode, catalog,
     )? else {
         return Ok(None);
     };
@@ -1217,6 +1219,7 @@ fn bind_catalog_write_target<'sql, C: BindingCatalog>(
     original_sql: &'sql [u8],
     view_scope: ViewScope<'_, 'sql>,
     context: QueryContext<'_>,
+    mode: view::WriteTargetMode,
     catalog: &C,
 ) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
     let mut tables = Vec::with_capacity(1);
@@ -1241,7 +1244,7 @@ fn bind_catalog_write_target<'sql, C: BindingCatalog>(
                 return Ok(None);
             }
             Ok(tables.pop().filter(|table| {
-                matches!(&table.relation, BoundRelation::View { query, .. } if view::has_write_sources(query))
+                matches!(&table.relation, BoundRelation::View { query, .. } if view::has_write_sources(query, mode))
             }))
         }
         lookup => {

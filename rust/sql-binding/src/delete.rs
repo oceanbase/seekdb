@@ -17,6 +17,7 @@ use sql_parser::{query::RelationName, Node};
 use crate::{
     bind_write_from, bound_write_target, supported_identifier, table_name_matches,
     tail::{BoundTail, TailInput, TailScope},
+    view::WriteTargetMode,
     BindError, BoundRelation, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
     ParameterFacts, Predicate, QueryContext, RelationId, Scope, StatementContext, WriteScope,
 };
@@ -61,7 +62,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     if !common_tables.is_empty() {
         frame.ctes = Some(&ctes);
     }
-    let Some(from) = bind_write_from(delete.sources(), frame, context.query, catalog)? else {
+    let Some(from) = bind_write_from(delete.sources(), frame, context.query, WriteTargetMode::DeleteRows, catalog)? else {
         return Ok(None);
     };
     let Some(targets) = delete_write_targets(delete.targets(), &from.scope, context.query)? else {
@@ -92,7 +93,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
         let [target] = from.scope.as_slice() else {
             return Ok(None);
         };
-        if !bound_write_target(&target.relation) {
+        if !bound_write_target(&target.relation, WriteTargetMode::DeleteRows) {
             return Ok(None);
         }
         if matches!(target.relation, BoundRelation::Table(_)) {
@@ -199,7 +200,7 @@ fn delete_write_targets<'sql, E>(
         };
         let (base_name, has_alias) = match &selected.relation {
             BoundRelation::CommonTable { name, alias, .. } => (*name, alias.is_some()),
-            relation if bound_write_target(relation) => {
+            relation if bound_write_target(relation, WriteTargetMode::DeleteRows) => {
                 let Some(table) = relation.named_table() else { return Ok(None) };
                 (table.name.as_slice(), table.alias.is_some())
             }
