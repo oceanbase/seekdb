@@ -467,6 +467,46 @@ pub(crate) struct StoredColumnLayout {
     pub same_table: bool,
 }
 
+pub(crate) trait CreateGeneration {
+    type Error;
+
+    fn reserve_keys(&mut self, count: usize) -> Result<(), Self::Error>;
+    fn admit(&mut self, slot: usize) -> Result<bool, Self::Error>;
+    fn stage_mock(&mut self) -> Result<(), Self::Error>;
+    fn bind_columns(&mut self) -> Result<(), Self::Error>;
+    fn append_child_key(&mut self) -> Result<(), Self::Error>;
+    fn append_mock_key(&mut self) -> Result<(), Self::Error>;
+    fn collect_mock_parents(&mut self) -> Result<(), Self::Error>;
+    fn prepare_replacement(&mut self, id: u64) -> Result<bool, Self::Error>;
+    fn append_replacement(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn generate_create_keys<C: CreateGeneration>(
+    catalog: &mut C,
+    count: usize,
+    replacement: Option<u64>,
+) -> Result<(), C::Error> {
+    catalog.reserve_keys(count)?;
+    for slot in 0..count {
+        let uses_mock = catalog.admit(slot)?;
+        if uses_mock {
+            catalog.stage_mock()?;
+        }
+        catalog.bind_columns()?;
+        catalog.append_child_key()?;
+        if uses_mock {
+            catalog.append_mock_key()?;
+        }
+    }
+    catalog.collect_mock_parents()?;
+    if let Some(id) = replacement {
+        if catalog.prepare_replacement(id)? {
+            catalog.append_replacement()?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) trait ReplacementColumnCatalog: ColumnCatalog {
     type Error;
 
@@ -1279,6 +1319,79 @@ mod tests {
         column: Columns,
         parent_name: bool,
         reads: Vec<usize>,
+    }
+
+    #[derive(Default)]
+    struct CreateKeys {
+        calls: Vec<&'static str>,
+        reject_replacement: bool,
+    }
+
+    impl CreateGeneration for CreateKeys {
+        type Error = &'static str;
+
+        fn reserve_keys(&mut self, count: usize) -> Result<(), Self::Error> {
+            assert_eq!(count, 2);
+            self.calls.push("reserve");
+            Ok(())
+        }
+
+        fn admit(&mut self, slot: usize) -> Result<bool, Self::Error> {
+            self.calls.push("admit");
+            Ok(slot == 0)
+        }
+
+        fn stage_mock(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("stage mock");
+            Ok(())
+        }
+
+        fn bind_columns(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("bind");
+            Ok(())
+        }
+
+        fn append_child_key(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("child key");
+            Ok(())
+        }
+
+        fn append_mock_key(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("mock key");
+            Ok(())
+        }
+
+        fn collect_mock_parents(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("collect");
+            Ok(())
+        }
+
+        fn prepare_replacement(&mut self, id: u64) -> Result<bool, Self::Error> {
+            assert_eq!(id, 9);
+            self.calls.push("replace");
+            if self.reject_replacement {
+                return Err("missing unique key");
+            }
+            Ok(true)
+        }
+
+        fn append_replacement(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("append replacement");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn create_keys_bind_and_append_in_order_before_preparing_replacement() {
+        let order = ["reserve", "admit", "stage mock", "bind", "child key", "mock key",
+            "admit", "bind", "child key", "collect", "replace"];
+        let mut catalog = CreateKeys { reject_replacement: true, ..CreateKeys::default() };
+        assert_eq!(generate_create_keys(&mut catalog, 2, Some(9)), Err("missing unique key"));
+        assert_eq!(catalog.calls, order);
+
+        let mut catalog = CreateKeys::default();
+        assert_eq!(generate_create_keys(&mut catalog, 2, Some(9)), Ok(()));
+        assert_eq!(catalog.calls, [order.as_slice(), &["append replacement"]].concat());
     }
 
     impl ColumnCatalog for Replacement {

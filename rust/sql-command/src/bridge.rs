@@ -3482,6 +3482,11 @@ mod ffi {
         columns: Vec<u64>,
     }
 
+    struct CreateKeyAdmission {
+        code: i32,
+        mock: bool,
+    }
+
     struct MockStagingPresence {
         code: i32,
         found: bool,
@@ -5560,6 +5565,16 @@ mod ffi {
         fn add_mock_parent_drop_key(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> i32;
         fn read_mock_parent_drop_columns(writer: &MockParentDropWriter, slot: usize) -> Vec<u64>;
         fn add_mock_parent_drop_column(writer: Pin<&mut MockParentDropWriter>, column: u64) -> i32;
+        type CreateForeignKeyGenerator;
+        fn reserve_created_foreign_keys(generator: Pin<&mut CreateForeignKeyGenerator>, count: usize) -> i32;
+        fn admit_created_foreign_key_slot(generator: Pin<&mut CreateForeignKeyGenerator>, slot: usize) -> CreateKeyAdmission;
+        fn stage_created_foreign_key_mock(generator: Pin<&mut CreateForeignKeyGenerator>) -> i32;
+        fn bind_created_foreign_key_columns(generator: Pin<&mut CreateForeignKeyGenerator>) -> i32;
+        fn append_created_child_key(generator: Pin<&mut CreateForeignKeyGenerator>) -> i32;
+        fn append_created_mock_key(generator: Pin<&mut CreateForeignKeyGenerator>) -> i32;
+        fn collect_created_mock_parents(generator: Pin<&mut CreateForeignKeyGenerator>) -> i32;
+        fn replace_created_mock_parent(generator: Pin<&mut CreateForeignKeyGenerator>, id: u64) -> CreateKeyAdmission;
+        fn append_created_mock_replacement(generator: Pin<&mut CreateForeignKeyGenerator>) -> i32;
         type CreateMockStagingCatalog;
         fn read_previous_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>, id: u64) -> MockStagingPresence;
         fn find_staged_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>) -> MockStagingPresence;
@@ -7032,6 +7047,8 @@ mod ffi {
             writer: Pin<&mut MockParentDropWriter>, count: usize, is_child: bool,
             foreign_key_checks: bool, multiple_tables: bool,
         ) -> MockParentDropResult;
+        fn generate_created_foreign_keys(generator: Pin<&mut CreateForeignKeyGenerator>, count: usize,
+            has_replacement: bool, replacement: u64) -> i32;
         fn stage_create_mock_parent(
             catalog: Pin<&mut CreateMockStagingCatalog>, is_mock: bool, had_previous: bool, previous: u64,
         ) -> MockStagingResult;
@@ -10028,6 +10045,57 @@ impl crate::mock_fk_parent::ReplacementCatalog for MockParentReplacement<'_> {
             self.0.as_mut(), slot, columns, unique, index_id,
         ))
     }
+}
+
+struct CreateForeignKeys<'a>(Pin<&'a mut ffi::CreateForeignKeyGenerator>);
+
+impl crate::foreign_key::CreateGeneration for CreateForeignKeys<'_> {
+    type Error = i32;
+
+    fn reserve_keys(&mut self, count: usize) -> Result<(), i32> {
+        service_result(ffi::reserve_created_foreign_keys(self.0.as_mut(), count))
+    }
+
+    fn admit(&mut self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::admit_created_foreign_key_slot(self.0.as_mut(), slot);
+        service_result(result.code).map(|()| result.mock)
+    }
+
+    fn stage_mock(&mut self) -> Result<(), i32> {
+        service_result(ffi::stage_created_foreign_key_mock(self.0.as_mut()))
+    }
+
+    fn bind_columns(&mut self) -> Result<(), i32> {
+        service_result(ffi::bind_created_foreign_key_columns(self.0.as_mut()))
+    }
+
+    fn append_child_key(&mut self) -> Result<(), i32> {
+        service_result(ffi::append_created_child_key(self.0.as_mut()))
+    }
+
+    fn append_mock_key(&mut self) -> Result<(), i32> {
+        service_result(ffi::append_created_mock_key(self.0.as_mut()))
+    }
+
+    fn collect_mock_parents(&mut self) -> Result<(), i32> {
+        service_result(ffi::collect_created_mock_parents(self.0.as_mut()))
+    }
+
+    fn prepare_replacement(&mut self, id: u64) -> Result<bool, i32> {
+        let result = ffi::replace_created_mock_parent(self.0.as_mut(), id);
+        service_result(result.code).map(|()| result.mock)
+    }
+
+    fn append_replacement(&mut self) -> Result<(), i32> {
+        service_result(ffi::append_created_mock_replacement(self.0.as_mut()))
+    }
+}
+
+fn generate_created_foreign_keys(generator: Pin<&mut ffi::CreateForeignKeyGenerator>, count: usize,
+    has_replacement: bool, replacement: u64) -> i32 {
+    crate::foreign_key::generate_create_keys(
+        &mut CreateForeignKeys(generator), count, has_replacement.then_some(replacement),
+    ).err().unwrap_or(0)
 }
 
 struct MockStaging<'a>(Pin<&'a mut ffi::CreateMockStagingCatalog>);

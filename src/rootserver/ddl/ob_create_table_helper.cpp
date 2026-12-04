@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <optional>
+
 #define USING_LOG_PREFIX RS
 #include "rootserver/ddl/ob_create_table_helper.h"
 #include "rust/sql_command.h"
@@ -290,68 +292,136 @@ int ObCreateTableHelper::generate_aux_table_schemas_()
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+struct CreateForeignKeyGenerator
+{
+  ObCreateTableHelper &helper;
+  ObTableSchema &child;
+  ObIDGenerator ids;
+  const obcall::ObCreateForeignKeyArg *argument = nullptr;
+  std::optional<ObForeignKeyInfo> key;
+  const ObTableSchema *parent = nullptr;
+  ObMockFKParentTableSchema *mock = nullptr;
+
+  int reserve(size_t count)
+  {
+    return helper.gen_object_ids_(count, ids);
+  }
+
+  CreateKeyAdmission admit(size_t slot)
+  {
+    argument = &helper.arg_.foreign_key_arg_list_.at(slot);
+    key.emplace();
+    parent = nullptr;
+    mock = nullptr;
+    bool uses_mock = false;
+    const int code = ObDDLService::admit_created_foreign_key(
+        helper.schema_guard_wrapper_, helper.new_tables_, child, helper.arg_, *argument, *key, parent, uses_mock);
+    return {code, uses_mock};
+  }
+
+  int stage_mock()
+  {
+    return helper.get_mock_fk_parent_table_info_(*argument, *key, mock);
+  }
+
+  int collect_mocks()
+  {
+    key.reset();
+    int ret = OB_SUCCESS;
+    FOREACH_X(iter, helper.new_mock_fk_parent_table_map_, OB_SUCC(ret)) {
+      auto *entry = iter->second;
+      if (entry == nullptr) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        ret = helper.new_mock_fk_parent_tables_.push_back(entry);
+      }
+    }
+    return ret;
+  }
+
+  CreateKeyAdmission replace_mock(uint64_t id)
+  {
+    const int code = helper.try_replace_mock_fk_parent_table_(id, mock);
+    return {code, mock != nullptr};
+  }
+
+  int append_replacement()
+  {
+    return helper.new_mock_fk_parent_tables_.push_back(mock);
+  }
+};
+
+int32_t reserve_created_foreign_keys(CreateForeignKeyGenerator &generator, size_t count) noexcept
+{
+  return generator.reserve(count);
+}
+
+CreateKeyAdmission admit_created_foreign_key_slot(CreateForeignKeyGenerator &generator, size_t slot) noexcept
+{
+  return generator.admit(slot);
+}
+
+int32_t stage_created_foreign_key_mock(CreateForeignKeyGenerator &generator) noexcept
+{
+  return generator.stage_mock();
+}
+
+int32_t bind_created_foreign_key_columns(CreateForeignKeyGenerator &generator) noexcept
+{
+  return ObDDLService::bind_foreign_key_catalog_columns(
+      *generator.argument, generator.child, generator.parent, generator.mock, false, *generator.key);
+}
+
+int32_t append_created_child_key(CreateForeignKeyGenerator &generator) noexcept
+{
+  auto &key = *generator.key;
+  const auto &argument = *generator.argument;
+  key.update_action_ = argument.update_action_;
+  key.delete_action_ = argument.delete_action_;
+  key.foreign_key_name_ = argument.foreign_key_name_;
+  key.enable_flag_ = argument.enable_flag_;
+  key.validate_flag_ = argument.validate_flag_;
+  key.rely_flag_ = argument.rely_flag_;
+  key.is_parent_table_mock_ = argument.is_parent_table_mock_;
+  key.name_generated_type_ = argument.name_generated_type_;
+  const int code = generator.ids.next(key.foreign_key_id_);
+  return code != OB_SUCCESS ? code : generator.child.add_foreign_key_info(key);
+}
+
+int32_t append_created_mock_key(CreateForeignKeyGenerator &generator) noexcept
+{
+  return generator.mock->add_foreign_key_info(*generator.key);
+}
+
+int32_t collect_created_mock_parents(CreateForeignKeyGenerator &generator) noexcept
+{
+  return generator.collect_mocks();
+}
+
+CreateKeyAdmission replace_created_mock_parent(CreateForeignKeyGenerator &generator, uint64_t id) noexcept
+{
+  return generator.replace_mock(id);
+}
+
+int32_t append_created_mock_replacement(CreateForeignKeyGenerator &generator) noexcept
+{
+  return generator.append_replacement();
+}
+} // namespace oceanbase::sql::command
+
 int ObCreateTableHelper::generate_foreign_keys_()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_UNLIKELY(new_tables_.count() <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObTableSchema &data_table = new_tables_.at(0);
-    ObIDGenerator id_generator; // for foreign key
-    const uint64_t object_cnt = arg_.foreign_key_arg_list_.count();
-    if (OB_FAIL(gen_object_ids_(object_cnt, id_generator))) {
-    }
-    // genernate foreign keys
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg_.foreign_key_arg_list_.count(); i++) {
-      const obcall::ObCreateForeignKeyArg &foreign_key_arg = arg_.foreign_key_arg_list_.at(i);
-      const ObTableSchema *parent_table = nullptr;
-      ObMockFKParentTableSchema *new_mock_fk_parent_table = nullptr;
-      ObForeignKeyInfo foreign_key_info;
-      bool prepare_mock = false;
-      if (OB_FAIL(ObDDLService::admit_created_foreign_key(
-          schema_guard_wrapper_, new_tables_, data_table, arg_, foreign_key_arg,
-          foreign_key_info, parent_table, prepare_mock))) {
-      } else if (prepare_mock && OB_FAIL(
-          get_mock_fk_parent_table_info_(foreign_key_arg, foreign_key_info, new_mock_fk_parent_table))) {
-      } else if (OB_FAIL(ObDDLService::bind_foreign_key_catalog_columns(
-          foreign_key_arg, data_table, parent_table, new_mock_fk_parent_table, false, foreign_key_info))) {
-      } else {
-        foreign_key_info.update_action_ = foreign_key_arg.update_action_;
-        foreign_key_info.delete_action_ = foreign_key_arg.delete_action_;
-        foreign_key_info.foreign_key_name_ = foreign_key_arg.foreign_key_name_;
-        foreign_key_info.enable_flag_ = foreign_key_arg.enable_flag_;
-        foreign_key_info.validate_flag_ = foreign_key_arg.validate_flag_;
-        foreign_key_info.rely_flag_ = foreign_key_arg.rely_flag_;
-        foreign_key_info.is_parent_table_mock_ = foreign_key_arg.is_parent_table_mock_;
-        foreign_key_info.name_generated_type_ = foreign_key_arg.name_generated_type_;
-
-        if (OB_FAIL(id_generator.next(foreign_key_info.foreign_key_id_))) {
-        } else if (OB_FAIL(data_table.add_foreign_key_info(foreign_key_info))) {
-        } else if (prepare_mock) {
-          ret = new_mock_fk_parent_table->add_foreign_key_info(foreign_key_info);
-        }
-      }
-    } // end for
-
-    FOREACH_X(iter, new_mock_fk_parent_table_map_, OB_SUCC(ret)) {
-      ObMockFKParentTableSchema *&new_mock_fk_parent_table = iter->second;
-      if (OB_ISNULL(new_mock_fk_parent_table)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(new_mock_fk_parent_tables_.push_back(new_mock_fk_parent_table))) {
-      }
-    } // end foreach
-
-    // check & replace existed mock fk parent table with data table
-    if (OB_SUCC(ret)) {
-      ObMockFKParentTableSchema *new_mock_fk_parent_table = NULL;
-      if (OB_FAIL(try_replace_mock_fk_parent_table_(replace_mock_fk_parent_table_id_, new_mock_fk_parent_table))) {
-      } else if (OB_NOT_NULL(new_mock_fk_parent_table)
-                 && OB_FAIL(new_mock_fk_parent_tables_.push_back(new_mock_fk_parent_table))) {
-      }
-    }
+  if (const int code = check_inner_stat_(); code != OB_SUCCESS) {
+    return code;
+  } else if (new_tables_.empty()) {
+    return OB_ERR_UNEXPECTED;
   }
-  return ret;
+  using namespace oceanbase::sql::command;
+  CreateForeignKeyGenerator generator{*this, new_tables_.at(0), {}, nullptr, std::nullopt};
+  return generate_created_foreign_keys(generator, arg_.foreign_key_arg_list_.count(),
+      replace_mock_fk_parent_table_id_ != OB_INVALID_ID, replace_mock_fk_parent_table_id_);
 }
 
 namespace oceanbase::sql::command
