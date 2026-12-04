@@ -6392,8 +6392,7 @@ int ObDMLResolver::generate_check_constraint_exprs(const TableItem *table_item,
 {
   int ret = OB_SUCCESS;
   ParsedSql expression;
-  ObDMLStmt *dml_stmt = static_cast<ObDMLStmt*>(stmt_);
-  bool resolve_check_for_optimizer = (check_flags != NULL);
+  const bool resolve_check_for_optimizer = check_flags != nullptr;
   ObSEArray<ObRawExpr *,4> tmp_check_constraint_exprs;
 
   if (OB_ISNULL(params_.session_info_) || OB_ISNULL(params_.allocator_)) {
@@ -6406,12 +6405,18 @@ int ObDMLResolver::generate_check_constraint_exprs(const TableItem *table_item,
       ObSEArray<ObQualifiedName, 1> columns;
       ObString constraint_str;
       bool has_default;
-      if ((*iter)->get_constraint_type() != CONSTRAINT_TYPE_CHECK
-          && (*iter)->get_constraint_type() != CONSTRAINT_TYPE_NOT_NULL) {
+      using Kind = binding::CheckConstraintKind;
+      using Validation = binding::CheckConstraintValidation;
+      using Action = binding::CheckConstraintAction;
+      const auto kind = (*iter)->get_constraint_type() == CONSTRAINT_TYPE_CHECK ? Kind::Expression
+          : (*iter)->get_constraint_type() == CONSTRAINT_TYPE_NOT_NULL ? Kind::NotNull : Kind::Other;
+      const auto validation = (*iter)->is_validated() ? Validation::Validated
+          : (*iter)->is_no_validate() ? Validation::Unvalidated : Validation::Other;
+      const auto plan = binding::plan_check_constraint(kind, (*iter)->get_enable_flag(), validation,
+                                                        (*iter)->get_rely_flag(), resolve_check_for_optimizer);
+      if (plan.action == Action::Skip) {
         continue;
-      } else if (!(*iter)->get_enable_flag() &&
-                 (*iter)->is_validated() &&
-                 !resolve_check_for_optimizer) {
+      } else if (plan.action == Action::DisabledValidated) {
         const ObSimpleDatabaseSchema *database_schema = NULL;
         if (OB_ISNULL(params_.schema_checker_->get_schema_guard())) {
           ret = OB_ERR_UNEXPECTED;
@@ -6429,12 +6434,6 @@ int ObDMLResolver::generate_check_constraint_exprs(const TableItem *table_item,
                            (*iter)->get_constraint_name_str().length(), (*iter)->get_constraint_name_str().ptr());
           }
         }
-      } else if ((*iter)->get_constraint_type() == CONSTRAINT_TYPE_NOT_NULL) {
-        continue;
-      } else if (!(*iter)->get_enable_flag() &&
-                 (*iter)->is_no_validate() &&
-                 (!resolve_check_for_optimizer || !(*iter)->get_rely_flag())) {
-        continue;
       } else if (OB_FAIL(ob_write_string(*params_.allocator_, (*iter)->get_check_expr_str(), constraint_str))) {
       } else if (OB_FAIL(ObSQLUtils::convert_sql_text_from_schema_for_resolve(
                  *params_.allocator_, params_.session_info_->get_dtc_params(), constraint_str))) {
@@ -6450,17 +6449,7 @@ int ObDMLResolver::generate_check_constraint_exprs(const TableItem *table_item,
                                                             false))) {
       } else if (OB_FAIL(tmp_check_constraint_exprs.push_back(check_constraint_expr))) {
       } else if (resolve_check_for_optimizer) {
-        int64_t check_flag = 0;
-        if ((*iter)->get_enable_flag()) {
-          check_flag |= CheckConstraintFlag::IS_ENABLE_CHECK;
-        }
-        if ((*iter)->is_validated()) {
-          check_flag |= CheckConstraintFlag::IS_VALIDATE_CHECK;
-        }
-        if ((*iter)->get_rely_flag()) {
-          check_flag |= CheckConstraintFlag::IS_RELY_CHECK;
-        }
-        if (OB_FAIL(check_flags->push_back(check_flag))) {
+        if (OB_FAIL(check_flags->push_back(plan.optimizer_flags))) {
         }
       }
     }

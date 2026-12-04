@@ -17,6 +17,7 @@ mod arithmetic;
 mod array;
 mod bridge;
 mod case;
+mod constraint;
 pub mod catalog;
 mod cte;
 mod delete;

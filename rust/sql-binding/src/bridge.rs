@@ -1281,6 +1281,29 @@ mod ffi {
         BinaryLevels,
     }
 
+    enum CheckConstraintKind {
+        Expression,
+        NotNull,
+        Other,
+    }
+
+    enum CheckConstraintValidation {
+        Unvalidated,
+        Validated,
+        Other,
+    }
+
+    enum CheckConstraintAction {
+        Skip,
+        DisabledValidated,
+        Bind,
+    }
+
+    struct CheckConstraintBinding {
+        action: CheckConstraintAction,
+        optimizer_flags: u8,
+    }
+
     struct WeightOptionsBinding {
         status: WeightOptionsStatus,
         weights: u64,
@@ -1360,6 +1383,10 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn plan_check_constraint(
+            kind: CheckConstraintKind, enabled: bool, validation: CheckConstraintValidation,
+            rely: bool, for_optimizer: bool,
+        ) -> CheckConstraintBinding;
         fn plan_weight_string_options(node: &Node) -> WeightOptionsBinding;
         fn plan_name_case_collation(
             name: &[u8], known_case_mode: bool, case_sensitive: bool, system_view: bool,
@@ -1474,6 +1501,33 @@ mod ffi {
             reader: Pin<&mut CatalogReader>,
         ) -> LoadValueBinding;
     }
+}
+
+fn plan_check_constraint(
+    kind: ffi::CheckConstraintKind,
+    enabled: bool,
+    validation: ffi::CheckConstraintValidation,
+    rely: bool,
+    for_optimizer: bool,
+) -> ffi::CheckConstraintBinding {
+    use crate::constraint::{CheckKind, CheckPlan, Validation};
+    let kind = match kind {
+        ffi::CheckConstraintKind::Expression => CheckKind::Expression,
+        ffi::CheckConstraintKind::NotNull => CheckKind::NotNull,
+        _ => CheckKind::Other,
+    };
+    let validation = match validation {
+        ffi::CheckConstraintValidation::Unvalidated => Validation::Unvalidated,
+        ffi::CheckConstraintValidation::Validated => Validation::Validated,
+        _ => Validation::Other,
+    };
+    use ffi::CheckConstraintAction as Action;
+    let (action, optimizer_flags) = match crate::constraint::plan_check(kind, enabled, validation, rely, for_optimizer) {
+        CheckPlan::Skip => (Action::Skip, 0),
+        CheckPlan::DisabledValidated => (Action::DisabledValidated, 0),
+        CheckPlan::Bind { optimizer_flags } => (Action::Bind, optimizer_flags),
+    };
+    ffi::CheckConstraintBinding { action, optimizer_flags }
 }
 
 fn plan_weight_string_options(node: &sql_parser::Node) -> ffi::WeightOptionsBinding {
