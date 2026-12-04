@@ -329,9 +329,177 @@ pub(crate) fn rewrite_renamed_checks<C: RenameChecks>(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogOperation {
+    Add,
+    Drop,
+    ChangeState,
+    Other,
+}
+
+pub(crate) struct CatalogConstraint<'a> {
+    pub name: &'a [u8],
+    pub id: Option<u64>,
+    pub primary: bool,
+    pub check_columns: &'a [u64],
+}
+
+pub(crate) trait AlterCatalog {
+    type Error;
+
+    fn pending(&self, slot: usize) -> CatalogConstraint<'_>;
+    fn stored(&self, slot: usize) -> CatalogConstraint<'_>;
+    fn names_equal(&self, left: &[u8], right: &[u8]) -> bool;
+    fn database_name_exists(&mut self, slot: usize) -> Result<bool, Self::Error>;
+    fn bind_existing(&mut self, pending: usize, stored: usize);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AlterCatalogError<E> {
+    Service(E),
+    Duplicate(usize),
+    Missing,
+    DropPrimary,
+    ChangePrimaryState,
+}
+
+pub(crate) fn admit_alter_constraints<C: AlterCatalog>(
+    catalog: &mut C,
+    operation: CatalogOperation,
+    pending_count: usize,
+    stored_count: usize,
+) -> Result<(), AlterCatalogError<C::Error>> {
+    use AlterCatalogError::*;
+    for slot in 0..pending_count {
+        if operation == CatalogOperation::Add && catalog.database_name_exists(slot).map_err(Service)? {
+            return Err(Duplicate(slot));
+        }
+        let pending = catalog.pending(slot);
+        if (slot + 1..pending_count).any(|other| {
+            catalog.names_equal(pending.name, catalog.pending(other).name)
+        }) {
+            return Err(Duplicate(slot));
+        }
+
+        let stored_slot = (0..stored_count)
+            .find(|&index| catalog.names_equal(pending.name, catalog.stored(index).name));
+        match operation {
+            CatalogOperation::Add if stored_slot.is_some() => return Err(Duplicate(slot)),
+            CatalogOperation::Drop | CatalogOperation::ChangeState => {
+                let stored_slot = stored_slot.ok_or(Missing)?;
+                let stored = catalog.stored(stored_slot);
+                if pending.id.is_some() && pending.id != stored.id {
+                    return Err(Missing);
+                }
+                if stored.primary {
+                    return Err(if operation == CatalogOperation::Drop { DropPrimary } else { ChangePrimaryState });
+                }
+                catalog.bind_existing(slot, stored_slot);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn retained_check_for_drop(
+    catalog: &impl AlterCatalog,
+    columns: impl IntoIterator<Item = u64>,
+    pending_count: usize,
+    stored_count: usize,
+) -> Option<(usize, u64)> {
+    for column in columns {
+        for slot in 0..stored_count {
+            let stored = catalog.stored(slot);
+            if stored.check_columns.contains(&column)
+                && !(0..pending_count).any(|pending| {
+                    catalog.names_equal(stored.name, catalog.pending(pending).name)
+                })
+            {
+                return Some((slot, column));
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct AlterFixture {
+        pending: Vec<(&'static [u8], Option<u64>)>,
+        stored: Vec<(&'static [u8], u64, bool, &'static [u64])>,
+        database: Result<bool, i32>,
+        bindings: Vec<(usize, usize)>,
+    }
+
+    impl AlterCatalog for AlterFixture {
+        type Error = i32;
+
+        fn pending(&self, slot: usize) -> CatalogConstraint<'_> {
+            let (name, id) = self.pending[slot];
+            CatalogConstraint { name, id, primary: false, check_columns: &[] }
+        }
+
+        fn stored(&self, slot: usize) -> CatalogConstraint<'_> {
+            let (name, id, primary, check_columns) = self.stored[slot];
+            CatalogConstraint { name, id: Some(id), primary, check_columns }
+        }
+
+        fn names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+            left.eq_ignore_ascii_case(right)
+        }
+
+        fn database_name_exists(&mut self, _: usize) -> Result<bool, i32> {
+            self.database
+        }
+
+        fn bind_existing(&mut self, pending: usize, stored: usize) {
+            self.bindings.push((pending, stored));
+        }
+    }
+
+    #[test]
+    fn alter_constraint_admission_preserves_errors_and_catalog_identity() {
+        let mut catalog = AlterFixture {
+            pending: vec![(b"CHECK_A", Some(8)), (b"primary", Some(7))],
+            stored: vec![(b"check_a", 8, false, &[40]), (b"PRIMARY", 7, true, &[])],
+            database: Err(-8),
+            bindings: vec![],
+        };
+        assert_eq!(
+            admit_alter_constraints(&mut catalog, CatalogOperation::Add, 2, 2),
+            Err(AlterCatalogError::Service(-8))
+        );
+        assert_eq!(
+            admit_alter_constraints(&mut catalog, CatalogOperation::Drop, 2, 2),
+            Err(AlterCatalogError::DropPrimary)
+        );
+        assert_eq!(catalog.bindings, [(0, 0)]);
+        catalog.pending[0].1 = Some(7);
+        assert_eq!(
+            admit_alter_constraints(&mut catalog, CatalogOperation::ChangeState, 2, 2),
+            Err(AlterCatalogError::Missing)
+        );
+    }
+
+    #[test]
+    fn dropping_columns_reports_the_first_retained_check_in_catalog_order() {
+        let catalog = AlterFixture {
+            pending: vec![(b"FIRST", Some(1))],
+            stored: vec![
+                (b"first", 1, false, &[40]),
+                (b"second", 2, false, &[40, 41]),
+                (b"third", 3, false, &[40]),
+            ],
+            database: Ok(false),
+            bindings: vec![],
+        };
+        assert_eq!(retained_check_for_drop(&catalog, [99, 40, 41], 1, 3), Some((1, 40)));
+        assert_eq!(retained_check_for_drop(&catalog, [99], 1, 3), None);
+    }
+
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
 
     #[test]

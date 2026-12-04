@@ -224,7 +224,7 @@ uint64_t read_foreign_key_dropped_column(const ForeignKeyDropReader &reader, siz
   return reader.columns->at(slot);
 }
 
-bool foreign_key_drop_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept
+bool catalog_constraint_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept
 {
   return 0 == syntax_text(left).case_compare(syntax_text(right));
 }
@@ -1086,6 +1086,51 @@ int32_t apply_local_index_partition_name(LocalIndexPartitionCatalog &catalog, bo
 {
   return catalog.requested->set_part_name(child ? catalog.index_child->get_part_name()
                                                : catalog.index_parent->get_part_name());
+}
+
+struct AlterConstraintCatalog
+{
+  rootserver::ObDDLService &service;
+  schema::ObSchemaGetterGuard &guard;
+  const schema::ObTableSchema &original;
+  const schema::ObTableSchema &pending;
+  const ObIArray<uint64_t> *columns = nullptr;
+};
+
+CatalogConstraintEntry read_alter_constraint_entry(
+    const AlterConstraintCatalog &catalog, bool pending, size_t slot) noexcept
+{
+  const auto &table = pending ? catalog.pending : catalog.original;
+  const auto &entry = *table.constraint_begin()[slot];
+  rust::Slice<const uint64_t> check_columns;
+  if (entry.get_constraint_type() == schema::CONSTRAINT_TYPE_CHECK && entry.cst_col_begin() != nullptr) {
+    check_columns = {entry.cst_col_begin(), static_cast<size_t>(entry.get_column_cnt())};
+  }
+  const auto id = entry.get_constraint_id();
+  return {sql_bytes(entry.get_constraint_name_str()), id != OB_INVALID_ID, id,
+          entry.get_constraint_type() == schema::CONSTRAINT_TYPE_PRIMARY_KEY, check_columns};
+}
+
+uint64_t read_dropped_check_column(const AlterConstraintCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.columns->at(slot);
+}
+
+CatalogConstraintLookup lookup_alter_constraint_name(AlterConstraintCatalog &catalog, size_t slot) noexcept
+{
+  const auto &name = catalog.pending.constraint_begin()[slot]->get_constraint_name_str();
+  bool exists = false;
+  const int code = catalog.service.check_constraint_name_is_exist(
+      catalog.guard, catalog.original, name, false, exists);
+  return {code, exists};
+}
+
+void apply_alter_constraint_identity(AlterConstraintCatalog &catalog, size_t pending, size_t stored) noexcept
+{
+  const auto &from = *catalog.original.constraint_begin()[stored];
+  auto &to = *catalog.pending.constraint_begin()[pending];
+  to.set_constraint_id(from.get_constraint_id());
+  to.set_constraint_type(from.get_constraint_type());
 }
 
 struct CheckRefillCatalog
@@ -5501,34 +5546,19 @@ int ObDDLService::check_drop_column_with_drop_constraint(
 {
   int ret = OB_SUCCESS;
 
-  const AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  const ObAlterTableArg::AlterConstraintType type = alter_table_arg.alter_constraint_type_;
-  if (OB_FAIL(check_can_alter_table_constraints(type, schema_guard, orig_table_schema, alter_table_schema))) {
+  const auto &pending = alter_table_arg.alter_table_schema_;
+  if (OB_FAIL(check_can_alter_table_constraints(
+      alter_table_arg.alter_constraint_type_, schema_guard, orig_table_schema, pending))) {
   } else {
-    FOREACH_CNT_X(dropped_col, drop_cols_id_arr, OB_SUCC(ret)) {
-      for (ObTableSchema::const_constraint_iterator iter = orig_table_schema.constraint_begin(); OB_SUCC(ret) &&
-        iter != orig_table_schema.constraint_end(); iter++) {
-        if (CONSTRAINT_TYPE_CHECK != (*iter)->get_constraint_type()) {
-        } else if (0 == (*iter)->get_column_cnt()) {
-        } else {
-          const ObString &cst_name = (*iter)->get_constraint_name_str();
-          for (ObConstraint::const_cst_col_iterator cst_col_iter = (*iter)->cst_col_begin();
-            OB_SUCC(ret) && (cst_col_iter != (*iter)->cst_col_end()); ++cst_col_iter) {
-            if (*cst_col_iter == *dropped_col) {
-              // the dropped column is related to check constraint.
-              const ObString &dropped_column_name = orig_table_schema.get_column_schema(*dropped_col)->get_column_name_str();
-              ObConstraint* const* res = std::find_if(alter_table_schema.constraint_begin(), alter_table_schema.constraint_end(), [&cst_name](const ObConstraint* cst)
-                             { return 0 == cst_name.case_compare(cst->get_constraint_name_str()); });
-              if (alter_table_schema.constraint_end() == res) {
-                  ret = OB_ERR_DROP_COL_REFERENCED_MULTI_COLS_CONSTRAINT;
-                  LOG_USER_ERROR(OB_ERR_DROP_COL_REFERENCED_MULTI_COLS_CONSTRAINT,
-                                 cst_name.length(), cst_name.ptr(), dropped_column_name.length(),
-                                 dropped_column_name.ptr());
-              }
-            }
-          }
-        }
-      }
+    sql::command::AlterConstraintCatalog catalog{*this, schema_guard, orig_table_schema, pending, &drop_cols_id_arr};
+    const auto result = sql::command::find_retained_check_for_drop(
+        catalog, drop_cols_id_arr.count(), pending.get_constraint_count(), orig_table_schema.get_constraint_count());
+    if (result.found) {
+      const auto &constraint = orig_table_schema.constraint_begin()[result.slot]->get_constraint_name_str();
+      const auto &column = orig_table_schema.get_column_schema(result.column)->get_column_name_str();
+      ret = OB_ERR_DROP_COL_REFERENCED_MULTI_COLS_CONSTRAINT;
+      LOG_USER_ERROR(OB_ERR_DROP_COL_REFERENCED_MULTI_COLS_CONSTRAINT,
+                     constraint.length(), constraint.ptr(), column.length(), column.ptr());
     }
   }
   return ret;
@@ -9898,71 +9928,38 @@ int ObDDLService::check_can_alter_table_constraints(
   const ObTableSchema &orig_table_schema,
   const AlterTableSchema &inc_table_schema)
 {
-  int ret = OB_SUCCESS;
-
-
-  {
-    for (ObTableSchema::const_constraint_iterator iter = inc_table_schema.constraint_begin(); OB_SUCC(ret) &&
-      iter != inc_table_schema.constraint_end(); iter ++) {
-      const ObString &cst_name = (*iter)->get_constraint_name_str();
-      if (ObAlterTableArg::AlterConstraintType::ADD_CONSTRAINT == op_type) {
-        bool is_check_constraint_name_exist = true;
-        if (OB_FAIL(check_constraint_name_is_exist(schema_guard,
-                                                   orig_table_schema,
-                                                   cst_name,
-                                                   false,
-                                                   is_check_constraint_name_exist))) {
-        } else if (is_check_constraint_name_exist) {
-          ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-            LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, cst_name.length(), cst_name.ptr());
-        }
-      }
-      for (ObTableSchema::const_constraint_iterator iter_r = iter + 1; OB_SUCC(ret) &&
-        iter_r != inc_table_schema.constraint_end(); iter_r ++) {
-        if (0 == cst_name.case_compare((*iter_r)->get_constraint_name_str())) {
-          ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-          LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, cst_name.length(), cst_name.ptr());
-        }
-      }
-      if (OB_SUCC(ret)) {
-        ObConstraint* const* res = nullptr;
-          res = std::find_if(orig_table_schema.constraint_begin(), orig_table_schema.constraint_end(), [&cst_name](const ObConstraint* cst)
-                             { return 0 == cst_name.case_compare(cst->get_constraint_name_str()); });
-        if (orig_table_schema.constraint_end() == res) {
-          if (obcall::ObAlterTableArg::DROP_CONSTRAINT == op_type
-              || obcall::ObAlterTableArg::ALTER_CONSTRAINT_STATE == op_type) {
-            ret = OB_ERR_CONTRAINT_NOT_FOUND;
-          }
-        } else {
-          if (obcall::ObAlterTableArg::ADD_CONSTRAINT == op_type) {
-            ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-              LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, cst_name.length(), cst_name.ptr());
-          } else if (obcall::ObAlterTableArg::DROP_CONSTRAINT == op_type
-                     || obcall::ObAlterTableArg::ALTER_CONSTRAINT_STATE == op_type) {
-            // drop or modify state
-            if ((*iter)->get_constraint_id() != OB_INVALID_ID) {
-              if ((*iter)->get_constraint_id() != (*res)->get_constraint_id()) {
-                ret = OB_ERR_CONTRAINT_NOT_FOUND;
-              }
-            }
-            if (OB_FAIL(ret)) {
-            } else if (CONSTRAINT_TYPE_PRIMARY_KEY == (*res)->get_constraint_type()) {
-              if (obcall::ObAlterTableArg::DROP_CONSTRAINT == op_type) {
-                ret = OB_ERR_UNEXPECTED;
-              } else {
-                ret = OB_NOT_SUPPORTED;
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "alter state of primary key constraint");
-              }
-            } else {
-              const_cast<ObConstraint *>(*iter)->set_constraint_id((*res)->get_constraint_id());
-              const_cast<ObConstraint *>(*iter)->set_constraint_type((*res)->get_constraint_type());
-            }
-          }
-        }
-      }
-    }
+  using namespace sql::command;
+  using Operation = CatalogConstraintOperation;
+  using Status = CatalogConstraintStatus;
+  auto operation = Operation::Other;
+  switch (op_type) {
+    case ObAlterTableArg::ADD_CONSTRAINT: operation = Operation::Add; break;
+    case ObAlterTableArg::DROP_CONSTRAINT: operation = Operation::Drop; break;
+    case ObAlterTableArg::ALTER_CONSTRAINT_STATE: operation = Operation::ChangeState; break;
+    case ObAlterTableArg::CONSTRAINT_NO_OPERATION: break;
   }
-  return ret;
+  AlterConstraintCatalog catalog{*this, schema_guard, orig_table_schema, inc_table_schema};
+  const auto result = admit_alter_catalog_constraints(
+      catalog, operation, inc_table_schema.get_constraint_count(), orig_table_schema.get_constraint_count());
+  switch (result.status) {
+    case Status::Allowed:
+      return OB_SUCCESS;
+    case Status::ServiceError:
+      return result.code;
+    case Status::Duplicate: {
+      const auto &name = inc_table_schema.constraint_begin()[result.slot]->get_constraint_name_str();
+      LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_CONSTRAINT_NAME_DUPLICATE;
+    }
+    case Status::Missing:
+      return OB_ERR_CONTRAINT_NOT_FOUND;
+    case Status::ChangePrimaryState:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "alter state of primary key constraint");
+      return OB_NOT_SUPPORTED;
+    case Status::DropPrimary:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 static int materialize_partition_append(const ObTableSchema &original, AlterTableSchema &increment,

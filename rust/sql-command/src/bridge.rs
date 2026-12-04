@@ -3483,6 +3483,47 @@ mod ffi {
         original_column_present: bool,
     }
 
+    enum CatalogConstraintOperation {
+        Add,
+        Drop,
+        ChangeState,
+        Other,
+    }
+
+    struct CatalogConstraintEntry<'a> {
+        name: &'a [u8],
+        has_id: bool,
+        id: u64,
+        primary: bool,
+        check_columns: &'a [u64],
+    }
+
+    struct CatalogConstraintLookup {
+        code: i32,
+        exists: bool,
+    }
+
+    enum CatalogConstraintStatus {
+        Allowed,
+        ServiceError,
+        Duplicate,
+        Missing,
+        DropPrimary,
+        ChangePrimaryState,
+    }
+
+    struct CatalogConstraintAdmission {
+        status: CatalogConstraintStatus,
+        code: i32,
+        slot: usize,
+    }
+
+    struct RetainedCheckForDrop {
+        found: bool,
+        slot: usize,
+        column: u64,
+    }
+
     struct CheckRefillPlan {
         code: i32,
         slots: Vec<usize>,
@@ -5491,7 +5532,7 @@ mod ffi {
         fn read_foreign_key_drop_child_column(reader: &ForeignKeyDropReader, key: usize, slot: usize) -> u64;
         fn read_foreign_key_drop_action(reader: &ForeignKeyDropReader, slot: usize) -> ForeignKeyDropAction<'_>;
         fn read_foreign_key_dropped_column(reader: &ForeignKeyDropReader, slot: usize) -> u64;
-        fn foreign_key_drop_names_equal(left: &[u8], right: &[u8]) -> bool;
+        fn catalog_constraint_names_equal(left: &[u8], right: &[u8]) -> bool;
         type ForeignKeyProjectionCatalog;
         fn read_foreign_key_projection_column(
             catalog: &ForeignKeyProjectionCatalog, side: ForeignKeyProjectionSide, slot: usize,
@@ -5571,6 +5612,17 @@ mod ffi {
         fn read_execution_primary_child_rowkey(
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
+        type AlterConstraintCatalog;
+        fn read_alter_constraint_entry(
+            catalog: &AlterConstraintCatalog, pending: bool, slot: usize,
+        ) -> CatalogConstraintEntry<'_>;
+        fn read_dropped_check_column(catalog: &AlterConstraintCatalog, slot: usize) -> u64;
+        fn lookup_alter_constraint_name(
+            catalog: Pin<&mut AlterConstraintCatalog>, slot: usize,
+        ) -> CatalogConstraintLookup;
+        fn apply_alter_constraint_identity(
+            catalog: Pin<&mut AlterConstraintCatalog>, pending: usize, stored: usize,
+        );
         type CheckRefillCatalog;
         type CheckRefillWriter;
         fn read_stored_check(catalog: &CheckRefillCatalog, slot: usize) -> StoredCheckFact;
@@ -6837,6 +6889,14 @@ mod ffi {
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
+        fn admit_alter_catalog_constraints(
+            catalog: Pin<&mut AlterConstraintCatalog>, operation: CatalogConstraintOperation,
+            pending_count: usize, stored_count: usize,
+        ) -> CatalogConstraintAdmission;
+        fn find_retained_check_for_drop(
+            catalog: Pin<&mut AlterConstraintCatalog>, column_count: usize,
+            pending_count: usize, stored_count: usize,
+        ) -> RetainedCheckForDrop;
         fn plan_new_column_checks(catalog: &CheckRefillCatalog, count: usize) -> CheckRefillPlan;
         fn refill_new_column_checks(writer: Pin<&mut CheckRefillWriter>, slots: &[usize], column_id: u64) -> i32;
         fn refill_table_checks(writer: Pin<&mut CheckRefillWriter>, count: usize) -> i32;
@@ -9867,7 +9927,7 @@ impl crate::foreign_key::DropCatalog for ffi::ForeignKeyDropReader {
     }
 
     fn names_equal(&self, left: &[u8], right: &[u8]) -> bool {
-        ffi::foreign_key_drop_names_equal(left, right)
+        ffi::catalog_constraint_names_equal(left, right)
     }
 }
 
@@ -12376,6 +12436,86 @@ fn native_stored_check_kind(kind: ffi::StoredCheckKind) -> Option<crate::check_c
         ffi::StoredCheckKind::NotNull => Some(StoredKind::NotNull),
         ffi::StoredCheckKind::Other => Some(StoredKind::Other),
         _ => None,
+    }
+}
+
+struct AlterConstraintWire<'a>(Pin<&'a mut ffi::AlterConstraintCatalog>);
+
+impl<'a> From<ffi::CatalogConstraintEntry<'a>> for crate::check_constraint::CatalogConstraint<'a> {
+    fn from(entry: ffi::CatalogConstraintEntry<'a>) -> Self {
+        Self {
+            name: entry.name,
+            id: entry.has_id.then_some(entry.id),
+            primary: entry.primary,
+            check_columns: entry.check_columns,
+        }
+    }
+}
+
+impl crate::check_constraint::AlterCatalog for AlterConstraintWire<'_> {
+    type Error = i32;
+
+    fn pending(&self, slot: usize) -> crate::check_constraint::CatalogConstraint<'_> {
+        ffi::read_alter_constraint_entry(&self.0, true, slot).into()
+    }
+
+    fn stored(&self, slot: usize) -> crate::check_constraint::CatalogConstraint<'_> {
+        ffi::read_alter_constraint_entry(&self.0, false, slot).into()
+    }
+
+    fn names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+        ffi::catalog_constraint_names_equal(left, right)
+    }
+
+    fn database_name_exists(&mut self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::lookup_alter_constraint_name(self.0.as_mut(), slot);
+        service_result(result.code).map(|()| result.exists)
+    }
+
+    fn bind_existing(&mut self, pending: usize, stored: usize) {
+        ffi::apply_alter_constraint_identity(self.0.as_mut(), pending, stored);
+    }
+}
+
+fn admit_alter_catalog_constraints(
+    catalog: Pin<&mut ffi::AlterConstraintCatalog>,
+    operation: ffi::CatalogConstraintOperation,
+    pending_count: usize,
+    stored_count: usize,
+) -> ffi::CatalogConstraintAdmission {
+    use crate::check_constraint::{admit_alter_constraints, AlterCatalogError, CatalogOperation};
+    use ffi::{CatalogConstraintOperation as Operation, CatalogConstraintStatus as Status};
+
+    let operation = match operation {
+        Operation::Add => CatalogOperation::Add,
+        Operation::Drop => CatalogOperation::Drop,
+        Operation::ChangeState => CatalogOperation::ChangeState,
+        _ => CatalogOperation::Other,
+    };
+    let (status, code, slot) = match admit_alter_constraints(
+        &mut AlterConstraintWire(catalog), operation, pending_count, stored_count,
+    ) {
+        Ok(()) => (Status::Allowed, 0, 0),
+        Err(AlterCatalogError::Service(code)) => (Status::ServiceError, code, 0),
+        Err(AlterCatalogError::Duplicate(slot)) => (Status::Duplicate, 0, slot),
+        Err(AlterCatalogError::Missing) => (Status::Missing, 0, 0),
+        Err(AlterCatalogError::DropPrimary) => (Status::DropPrimary, 0, 0),
+        Err(AlterCatalogError::ChangePrimaryState) => (Status::ChangePrimaryState, 0, 0),
+    };
+    ffi::CatalogConstraintAdmission { status, code, slot }
+}
+
+fn find_retained_check_for_drop(
+    catalog: Pin<&mut ffi::AlterConstraintCatalog>,
+    column_count: usize,
+    pending_count: usize,
+    stored_count: usize,
+) -> ffi::RetainedCheckForDrop {
+    let wire = AlterConstraintWire(catalog);
+    let columns = (0..column_count).map(|slot| ffi::read_dropped_check_column(&wire.0, slot));
+    match crate::check_constraint::retained_check_for_drop(&wire, columns, pending_count, stored_count) {
+        Some((slot, column)) => ffi::RetainedCheckForDrop { found: true, slot, column },
+        None => ffi::RetainedCheckForDrop { found: false, slot: 0, column: 0 },
     }
 }
 
