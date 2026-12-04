@@ -4277,6 +4277,18 @@ mod ffi {
         now: i64,
     }
 
+    enum ConstraintLockTarget { Table, Peer }
+
+    struct ConstraintLockTable {
+        code: i32,
+        partitions: i64,
+    }
+
+    struct ConstraintLockDependency {
+        is_table: bool,
+        id: u64,
+    }
+
     enum CheckValidationStatus {
         Valid,
         EngineError,
@@ -6680,6 +6692,18 @@ mod ffi {
         fn persist_constraint_validation_transition(
             progress: Pin<&mut ConstraintValidationProgress>, transition: ConstraintValidationTransition, code: i32,
         ) -> i32;
+        type ConstraintLockRelease;
+        fn open_constraint_lock_catalog(release: Pin<&mut ConstraintLockRelease>) -> i32;
+        fn read_constraint_lock_table(
+            release: Pin<&mut ConstraintLockRelease>, target: ConstraintLockTarget, id: u64,
+        ) -> ConstraintLockTable;
+        fn count_constraint_lock_dependencies(release: &ConstraintLockRelease) -> usize;
+        fn read_constraint_lock_dependency(release: &ConstraintLockRelease, slot: usize) -> ConstraintLockDependency;
+        fn prepare_constraint_lock_timeout(release: Pin<&mut ConstraintLockRelease>, partition_count: i64) -> i32;
+        fn begin_constraint_lock_release(release: Pin<&mut ConstraintLockRelease>) -> i32;
+        fn prepare_constraint_lock_owner(release: Pin<&mut ConstraintLockRelease>) -> i32;
+        fn unlock_constraint_table(release: Pin<&mut ConstraintLockRelease>, target: ConstraintLockTarget) -> i32;
+        fn end_constraint_lock_release(release: Pin<&mut ConstraintLockRelease>, commit: bool) -> i32;
         type ForeignKeyValidationCatalog;
         fn read_foreign_key_validation_table(
             catalog: Pin<&mut ForeignKeyValidationCatalog>, side: ForeignKeyValidationSide, id: u64,
@@ -8036,6 +8060,9 @@ mod ffi {
         fn advance_constraint_validation(
             progress: Pin<&mut ConstraintValidationProgress>, request: ConstraintValidationRequest,
             initialized: bool, snapshot_version: i64,
+        ) -> i32;
+        fn release_constraint_locks(
+            release: Pin<&mut ConstraintLockRelease>, table_id: u64, foreign_key: bool, table_missing_code: i32,
         ) -> i32;
         fn build_foreign_key_validation_query(
             child: &ForeignKeyValidationSource<'_>, child_columns: &[IndexColumnName<'_>],
@@ -15519,6 +15546,92 @@ fn advance_constraint_validation(
     };
     advance(&mut ConstraintValidationWire(progress), request, initialized, snapshot_version)
         .map_or_else(|code| code, |()| 0)
+}
+
+struct ConstraintLockWire<'a> {
+    release: Pin<&'a mut ffi::ConstraintLockRelease>,
+    table_missing_code: i32,
+}
+
+impl ConstraintLockWire<'_> {
+    fn status(&self, code: i32) -> Result<(), crate::constraint_cleanup::LockError<i32>> {
+        use crate::constraint_cleanup::LockError::{Engine, TableMissing};
+        service_result(code).map_err(|code| {
+            if code == self.table_missing_code { TableMissing } else { Engine(code) }
+        })
+    }
+}
+
+impl From<crate::constraint_cleanup::LockTarget> for ffi::ConstraintLockTarget {
+    fn from(target: crate::constraint_cleanup::LockTarget) -> Self {
+        use crate::constraint_cleanup::LockTarget;
+        match target {
+            LockTarget::Table => Self::Table,
+            LockTarget::Peer => Self::Peer,
+        }
+    }
+}
+
+impl crate::constraint_cleanup::LockRelease for ConstraintLockWire<'_> {
+    type Error = i32;
+
+    fn open_catalog(&mut self) -> Result<(), crate::constraint_cleanup::LockError<i32>> {
+        let code = ffi::open_constraint_lock_catalog(self.release.as_mut());
+        self.status(code)
+    }
+
+    fn read_table(
+        &mut self, target: crate::constraint_cleanup::LockTarget, id: u64,
+    ) -> Result<i64, crate::constraint_cleanup::LockError<i32>> {
+        let table = ffi::read_constraint_lock_table(self.release.as_mut(), target.into(), id);
+        self.status(table.code)?;
+        Ok(table.partitions)
+    }
+
+    fn dependency_count(&self) -> usize {
+        ffi::count_constraint_lock_dependencies(&self.release)
+    }
+
+    fn table_dependency(&self, slot: usize) -> Option<u64> {
+        let dependency = ffi::read_constraint_lock_dependency(&self.release, slot);
+        dependency.is_table.then_some(dependency.id)
+    }
+
+    fn prepare_timeout(&mut self, partition_count: i64) -> Result<(), crate::constraint_cleanup::LockError<i32>> {
+        let code = ffi::prepare_constraint_lock_timeout(self.release.as_mut(), partition_count);
+        self.status(code)
+    }
+
+    fn begin(&mut self) -> Result<(), crate::constraint_cleanup::LockError<i32>> {
+        let code = ffi::begin_constraint_lock_release(self.release.as_mut());
+        self.status(code)
+    }
+
+    fn prepare_owner(&mut self) -> Result<(), crate::constraint_cleanup::LockError<i32>> {
+        let code = ffi::prepare_constraint_lock_owner(self.release.as_mut());
+        self.status(code)
+    }
+
+    fn unlock(&mut self, target: crate::constraint_cleanup::LockTarget) -> Result<(), crate::constraint_cleanup::LockError<i32>> {
+        let code = ffi::unlock_constraint_table(self.release.as_mut(), target.into());
+        self.status(code)
+    }
+
+    fn end(&mut self, commit: bool) -> Result<(), crate::constraint_cleanup::LockError<i32>> {
+        let code = ffi::end_constraint_lock_release(self.release.as_mut(), commit);
+        self.status(code)
+    }
+}
+
+fn release_constraint_locks(
+    release: Pin<&mut ffi::ConstraintLockRelease>, table_id: u64, foreign_key: bool, table_missing_code: i32,
+) -> i32 {
+    use crate::constraint_cleanup::{release_locks, LockError};
+    match release_locks(&mut ConstraintLockWire { release, table_missing_code }, table_id, foreign_key) {
+        Ok(()) => 0,
+        Err(LockError::Engine(code)) => code,
+        Err(LockError::TableMissing) => table_missing_code,
+    }
 }
 
 struct CheckPublicationWire<'a>(Pin<&'a mut ffi::CheckValidationPublisher>);

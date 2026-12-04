@@ -360,6 +360,19 @@ int32_t submit_constraint_validation_request(
 void after_constraint_validation_submit(const ConstraintValidationProgress &progress) noexcept;
 int32_t persist_constraint_validation_transition(
     ConstraintValidationProgress &progress, ConstraintValidationTransition transition, int32_t code) noexcept;
+struct ConstraintLockRelease;
+struct ConstraintLockTable;
+struct ConstraintLockDependency;
+enum class ConstraintLockTarget : uint8_t;
+int32_t open_constraint_lock_catalog(ConstraintLockRelease &release) noexcept;
+ConstraintLockTable read_constraint_lock_table(ConstraintLockRelease &release, ConstraintLockTarget target, uint64_t id) noexcept;
+size_t count_constraint_lock_dependencies(const ConstraintLockRelease &release) noexcept;
+ConstraintLockDependency read_constraint_lock_dependency(const ConstraintLockRelease &release, size_t slot) noexcept;
+int32_t prepare_constraint_lock_timeout(ConstraintLockRelease &release, int64_t partition_count) noexcept;
+int32_t begin_constraint_lock_release(ConstraintLockRelease &release) noexcept;
+int32_t prepare_constraint_lock_owner(ConstraintLockRelease &release) noexcept;
+int32_t unlock_constraint_table(ConstraintLockRelease &release, ConstraintLockTarget target) noexcept;
+int32_t end_constraint_lock_release(ConstraintLockRelease &release, bool commit) noexcept;
 struct CheckDefinitionExpression;
 struct BoundCheckFlags;
 int32_t initialize_check_definition(CheckDefinitionInstaller &installer, rust::Slice<const uint8_t> name) noexcept;

@@ -20,6 +20,7 @@
 #include "sql/syntax.h"
 #include <array>
 #include <inttypes.h>
+#include <optional>
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
 #include "share/ob_ddl_error_message_table_operator.h"
@@ -833,71 +834,87 @@ int ObConstraintTask::send_fk_constraint_request()
   return ret;
 }
 
-int ObConstraintTask::release_ddl_locks()
+namespace oceanbase::sql::command
 {
+struct ConstraintLockRelease
+{
+  const ObIArray<ObBasedSchemaObjectInfo> &dependencies;
+  int64_t task_id;
+  ObSchemaGetterGuard guard{};
+  std::array<const ObTableSchema *, 2> tables{};
+  std::optional<ObTimeoutCtx> timeout{};
+  ObMySQLTransaction trans{};
+  transaction::tablelock::ObTableLockOwnerID owner_id{};
+};
+
+int32_t open_constraint_lock_catalog(ConstraintLockRelease &release) noexcept
+{
+  return ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(release.guard);
+}
+
+ConstraintLockTable read_constraint_lock_table(ConstraintLockRelease &release, ConstraintLockTarget target, uint64_t id) noexcept
+{
+  auto &table = release.tables[static_cast<size_t>(target)];
+  const int ret = release.guard.get_table_schema(id, table);
+  if (ret != OB_SUCCESS) {
+    return {ret, 0};
+  }
+  return table == nullptr ? ConstraintLockTable{OB_TABLE_NOT_EXIST, 0}
+                          : ConstraintLockTable{OB_SUCCESS, table->get_all_part_num()};
+}
+
+size_t count_constraint_lock_dependencies(const ConstraintLockRelease &release) noexcept
+{
+  return release.dependencies.count();
+}
+
+ConstraintLockDependency read_constraint_lock_dependency(const ConstraintLockRelease &release, size_t slot) noexcept
+{
+  const auto &dependency = release.dependencies.at(slot);
+  return {dependency.schema_type_ == TABLE_SCHEMA, dependency.schema_id_};
+}
+
+int32_t prepare_constraint_lock_timeout(ConstraintLockRelease &release, int64_t partition_count) noexcept
+{
+  auto &timeout = release.timeout.emplace();
+  int64_t duration = 0;
   int ret = OB_SUCCESS;
-  int64_t total_tablet_cnt = 0;
-  share::schema::ObSchemaGetterGuard schema_guard;
-  const share::schema::ObTableSchema *table_schema = nullptr;
-  const ObTableSchema *another_table_schema = nullptr;
-  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
-      schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( object_id_, table_schema))) {
-  } else if (OB_ISNULL(table_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FALSE_IT(total_tablet_cnt += table_schema->get_all_part_num())) {
-  } else if (ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT == task_type_) {
-    const ObIArray<ObBasedSchemaObjectInfo> &obj_infos = alter_table_arg_.based_schema_object_infos_;
-    for (int64_t i = 0; OB_SUCC(ret) && i < obj_infos.count(); i++) {
-      const ObBasedSchemaObjectInfo &obj_info = obj_infos.at(i);
-      if (TABLE_SCHEMA == obj_info.schema_type_ && object_id_ != obj_info.schema_id_) {
-        const uint64_t another_table_id = obj_info.schema_id_;
-        if (OB_FAIL(schema_guard.get_table_schema( another_table_id, another_table_schema))) {
-        } else if (OB_ISNULL(another_table_schema)) {
-          ret = OB_TABLE_NOT_EXIST;
-        } else {
-          total_tablet_cnt += another_table_schema->get_all_part_num();
-          break;
-        }
-      }
-    }
-  }
-
-  ObTimeoutCtx timeout_ctx;
-  int64_t ddl_tx_timeout = 0;
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObDDLUtil::get_ddl_tx_timeout(total_tablet_cnt, ddl_tx_timeout))) {
-  } else if (OB_FAIL(timeout_ctx.set_trx_timeout_us(ddl_tx_timeout))) {
-  } else if (OB_FAIL(timeout_ctx.set_timeout(ddl_tx_timeout))) {
-  }
-
-  ObMySQLTransaction trans;
-  transaction::tablelock::ObTableLockOwnerID owner_id;
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-  } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
-                                                 task_id_))) {
-  } else if (OB_FAIL(ObDDLLock::unlock_for_common_ddl(*table_schema,
-                                                      owner_id,
-                                                      trans))) {
-  } else if (nullptr != another_table_schema) {
-    if (OB_FAIL(ObDDLLock::unlock_for_common_ddl(*another_table_schema,
-                                                 owner_id,
-                                                 trans))) {
-    }
-  }
-
-  bool commit = (OB_SUCCESS == ret);
-  int tmp_ret = trans.end(commit);
-  if (OB_SUCCESS != tmp_ret) {
-    ret = (OB_SUCCESS == ret) ? tmp_ret : ret;
-  }
-  if (OB_TABLE_NOT_EXIST == ret) {
-    ret = OB_SUCCESS;
+  if (OB_FAIL(ObDDLUtil::get_ddl_tx_timeout(partition_count, duration))) {
+  } else if (OB_FAIL(timeout.set_trx_timeout_us(duration))) {
+  } else if (OB_FAIL(timeout.set_timeout(duration))) {
   }
   return ret;
+}
+
+int32_t begin_constraint_lock_release(ConstraintLockRelease &release) noexcept
+{
+  return GCTX.sql_proxy_ == nullptr ? OB_INVALID_ARGUMENT : release.trans.start(GCTX.sql_proxy_);
+}
+
+int32_t prepare_constraint_lock_owner(ConstraintLockRelease &release) noexcept
+{
+  return release.owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE, release.task_id);
+}
+
+int32_t unlock_constraint_table(ConstraintLockRelease &release, ConstraintLockTarget target) noexcept
+{
+  return ObDDLLock::unlock_for_common_ddl(*release.tables[static_cast<size_t>(target)], release.owner_id, release.trans);
+}
+
+int32_t end_constraint_lock_release(ConstraintLockRelease &release, bool commit) noexcept
+{
+  if (!release.timeout) {
+    release.timeout.emplace();
+  }
+  return release.trans.end(commit);
+}
+} // namespace oceanbase::sql::command
+
+int ObConstraintTask::release_ddl_locks()
+{
+  using namespace oceanbase::sql::command;
+  ConstraintLockRelease release{alter_table_arg_.based_schema_object_infos_, task_id_};
+  return release_constraint_locks(release, object_id_, task_type_ == ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT, OB_TABLE_NOT_EXIST);
 }
 
 int ObConstraintTask::cleanup_impl()

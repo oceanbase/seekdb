@@ -18,6 +18,7 @@ mod bridge;
 pub mod analyze_table;
 pub mod cache;
 pub mod check_constraint;
+mod constraint_cleanup;
 mod constraint_diagnostic;
 mod constraint_validation_task;
 mod create_catalog;
