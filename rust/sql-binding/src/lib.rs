@@ -418,6 +418,7 @@ pub enum Expression {
         target: CastTarget,
         output: CastOutput,
     },
+    Collate { value: Box<Expression>, collation: u16, ty: Option<ColumnType> },
     Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),
     Window(Box<Window>),

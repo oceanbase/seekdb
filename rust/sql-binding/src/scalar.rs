@@ -36,6 +36,7 @@ use crate::{
 };
 
 const UTF8MB4_BIN_COLLATION: u16 = 46;
+const UTF8MB4_UNICODE_CI: u16 = 224;
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -111,6 +112,7 @@ pub(crate) enum OperandInput<'sql> {
     ArrayCall(crate::ArrayFunction, Box<[Self]>),
     VectorCall(crate::VectorFunction, sql_parser::VectorMetric, Box<[Self]>),
     Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
+    Collate { value: Box<Self>, name: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
     Window(WindowInput<'sql>),
@@ -337,6 +339,10 @@ impl<'sql> OperandInput<'sql> {
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::VectorCall(function, metric, operands));
         }
+        if let Some((value, name)) = node.explicit_collation() {
+            let value = Self::read_nested(value, context, false, depth + 1)?;
+            return Some(Self::Collate { value: Box::new(value), name });
+        }
         if let Some(cast) = node.scalar_cast() {
             let value = Self::read_nested(cast.value, context, false, depth + 1)?;
             return Some(Self::Cast {
@@ -416,7 +422,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Constant(_) | Self::TemporalLiteral(..) | Self::Parameter(_) => true,
             Self::Arithmetic(_, operands) => operands.iter().all(Self::is_constant),
             Self::Bitwise(_, operands) => operands.iter().all(Self::is_constant),
-            Self::NumericSigns(operand, _) => operand.is_constant(),
+            Self::NumericSigns(operand, _) | Self::Collate { value: operand, .. } => operand.is_constant(),
             _ => false,
         }
     }
@@ -434,7 +440,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::VectorCall(_, _, operands) =>
                 operands.iter().any(Self::references_column),
             Self::ArrayLambda(lambda) => lambda.references_column(),
-            Self::Cast { value, .. } => value.references_column(),
+            Self::Cast { value, .. } | Self::Collate { value, .. } => value.references_column(),
             Self::NumericSigns(value, _) => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
@@ -792,6 +798,38 @@ impl<'sql> OperandInput<'sql> {
             Self::Aggregate(aggregate) => return aggregate.bind(scope, context, location, parameters),
             Self::Window(window) => return window.bind(scope, context, location, parameters),
             Self::Case(case) => return case.bind(scope, context, location, parameters),
+            Self::Collate { value, name } => {
+                let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
+                let mut ty = if crate::set::is_null_output(&value) {
+                    ColumnType {
+                        scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
+                        length: 0, length_in_characters: true, collation: 0,
+                    }
+                } else {
+                    let Some(mut ty) = value.scalar_type() else { return Ok(None) };
+                    match ty.scalar {
+                        ScalarType::Character | ScalarType::Varchar
+                        | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText => {}
+                        ScalarType::Integer(_) => {
+                            let Some(length) = encoding_input_width(&value, context.connection_collation) else {
+                                return Ok(None);
+                            };
+                            ty.length = length;
+                            ty.collation = 0;
+                        }
+                        _ => return Ok(None),
+                    }
+                    ty
+                };
+                let Some(collation) = parameters.explicit_collation(name, ty.collation) else { return Ok(None) };
+                if !matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar) {
+                    ty.length_in_characters = collation != BINARY_COLLATION;
+                }
+                ty.scalar = ScalarType::Varchar;
+                ty.collation = collation;
+                ty.nullable = true;
+                Expression::Collate { value: Box::new(value), collation, ty: Some(ty) }
+            }
             Self::Cast { value, target, charset } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {
                     return Ok(None);
@@ -938,7 +976,7 @@ impl Expression {
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(Self::uses_parameter),
-            Self::Negate(value) | Self::Cast { value, .. } => value.uses_parameter(),
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.uses_parameter(),
             Self::Aggregate(aggregate) => aggregate.arguments.iter()
                 .chain(aggregate.order.iter().map(|key| &key.expression))
                 .any(Expression::uses_parameter),
@@ -963,7 +1001,7 @@ impl Expression {
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.uses_query_scope(scope)),
-            Self::Negate(value) | Self::Cast { value, .. } => value.uses_query_scope(scope),
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.uses_query_scope(scope),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
             Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
@@ -987,7 +1025,7 @@ impl Expression {
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_aggregate(scope)),
-            Self::Negate(value) | Self::Cast { value, .. } => value.has_aggregate(scope),
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.has_aggregate(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
             _ => false,
@@ -1007,7 +1045,7 @@ impl Expression {
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
                 operands.iter().any(|value| value.has_window(scope)),
-            Self::Negate(value) | Self::Cast { value, .. } => value.has_window(scope),
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => value.has_window(scope),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
             _ => false,
@@ -1034,6 +1072,7 @@ impl Expression {
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
+            Self::Collate { ty, .. } => return *ty,
             Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
             | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
             | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } | Self::StringInteger { ty, .. } | Self::Trim { ty, .. } | Self::StringEdit { ty, .. } => return *ty,
@@ -1695,9 +1734,13 @@ impl StringWidthClass {
 }
 
 fn string_collation_rank(operand: &Expression) -> Option<u8> {
+    const EXPLICIT: u8 = 0;
     const IMPLICIT: u8 = 2;
     const COERCIBLE: u8 = 4;
     const NUMERIC: u8 = 5;
+    if matches!(operand, Expression::Collate { .. }) {
+        return Some(EXPLICIT);
+    }
     if matches!(operand.scalar_type()?.scalar, ScalarType::Integer(_) | ScalarType::Decimal
         | ScalarType::CompactDecimal | ScalarType::UnsignedDecimal)
     {
@@ -1784,6 +1827,11 @@ fn concat_type(
     })
 }
 
+pub(crate) fn same_utf8mb4_charset(left: u16, right: u16) -> bool {
+    let utf8mb4 = |collation| matches!(collation, UTF8MB4_GENERAL_CI | UTF8MB4_BIN_COLLATION | UTF8MB4_UNICODE_CI);
+    utf8mb4(left) && utf8mb4(right)
+}
+
 fn merge_string_collation(left: (u16, Option<u8>), right: (u16, Option<u8>)) -> Option<(u16, Option<u8>)> {
     let (left_id, left_rank) = left;
     let (right_id, right_rank) = right;
@@ -1793,12 +1841,20 @@ fn merge_string_collation(left: (u16, Option<u8>), right: (u16, Option<u8>)) -> 
     // The binary charset can participate with any charset. For two text collations,
     // only the known binary and general collations of the same charset can be compared here.
     let binary = left_id == BINARY_COLLATION || right_id == BINARY_COLLATION;
-    if !binary && !matches!((left_id, right_id), (UTF8MB4_BIN_COLLATION, UTF8MB4_GENERAL_CI)
-        | (UTF8MB4_GENERAL_CI, UTF8MB4_BIN_COLLATION))
-    {
+    let explicit = left_rank == Some(0) || right_rank == Some(0);
+    let same_charset = if explicit {
+        same_utf8mb4_charset(left_id, right_id)
+    } else {
+        matches!((left_id, right_id), (UTF8MB4_BIN_COLLATION, UTF8MB4_GENERAL_CI)
+            | (UTF8MB4_GENERAL_CI, UTF8MB4_BIN_COLLATION))
+    };
+    if !binary && !same_charset {
         return None;
     }
     let (left_rank, right_rank) = (left_rank?, right_rank?);
+    if left_rank == 0 && right_rank == 0 {
+        return None;
+    }
     if left_rank < right_rank || (left_rank == right_rank
         && matches!(left_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION))
     {

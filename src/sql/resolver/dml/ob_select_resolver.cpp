@@ -2427,7 +2427,7 @@ static int lower_scalar_cast(const OperationBinding &operation, ObResolverParams
   ObCollationType collation = CS_TYPE_INVALID;
   const bool string_target = operation.kind == Kind::CastString || operation.kind == Kind::CastBinaryOperator;
   if (string_target) {
-    collation = static_cast<ObCollationType>(operation.cast_collation);
+    collation = static_cast<ObCollationType>(operation.target_collation);
   } else if (params.is_in_sys_view_) {
     collation = ObCharset::get_system_collation();
   } else {
@@ -2451,6 +2451,39 @@ static int lower_scalar_cast(const OperationBinding &operation, ObResolverParams
   OZ(cast->set_param_exprs(value, descriptor));
   OZ(cast->check_param_num());
   OX(expr = cast);
+  return ret;
+}
+
+int binding::lower_collation_literal(ObRawExprFactory &factory, ObCollationType collation, ObRawExpr *&expression)
+{
+  int ret = OB_SUCCESS;
+  ObConstRawExpr *constant = nullptr;
+  ObObj value;
+  value.set_int(static_cast<int64_t>(collation));
+  value.set_collation_type(collation);
+  value.set_collation_level(CS_LEVEL_IGNORABLE);
+  OZ(factory.create_raw_expr(T_INT, constant));
+  CK(OB_NOT_NULL(constant));
+  OX(constant->set_value(value));
+  OX(expression = constant);
+  return ret;
+}
+
+template <typename LowerValue>
+static int lower_explicit_collation(const OperationBinding &operation, ObRawExprFactory &factory,
+                                    const LowerValue &lower_value, ObRawExpr *&expression)
+{
+  int ret = OB_SUCCESS;
+  ObRawExpr *value = nullptr;
+  ObRawExpr *collation = nullptr;
+  ObSysFunRawExpr *function = nullptr;
+  const auto target_collation = static_cast<ObCollationType>(operation.target_collation);
+  OZ(lower_value(operation.left, value));
+  OZ(binding::lower_collation_literal(factory, target_collation, collation));
+  OZ(factory.create_raw_expr(T_FUN_SYS_SET_COLLATION, function));
+  OX(function->set_func_name(ObString::make_string(N_SET_COLLATION)));
+  OZ(function->set_param_exprs(value, collation));
+  OX(expression = function);
   return ret;
 }
 
@@ -2663,6 +2696,8 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(ObRawExprUtils::build_match_score(*params.expr_factory_, &stmt.get_match_exprs(), expr));
   } else if (type == T_FUN_SYS_CAST) {
     OZ(lower_scalar_cast(operation, params, lower_value, expr));
+  } else if (kind == Kind::SetCollation) {
+    OZ(lower_explicit_collation(operation, *params.expr_factory_, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
   } else if (const auto function_spec = bound_system_function(kind); function_spec.second != nullptr) {
@@ -2736,6 +2771,8 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
     const Kind kind = operation.kind;
     if (type == T_FUN_SYS_CAST) {
       OZ(lower_scalar_cast(operation, params, lower_value, expression));
+    } else if (kind == Kind::SetCollation) {
+      OZ(lower_explicit_collation(operation, *params.expr_factory_, lower_value, expression));
     } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
       OZ(lower_case_operation(operation, program.operands, type,
                               *params.expr_factory_, lower_value, expression));
@@ -5797,6 +5834,16 @@ uint16_t binding::charset_collation(rust::Slice<const uint8_t> name)
   ObString charset_name = syntax_text(name);
   const ObCharsetType charset = ObCharset::charset_type(charset_name.trim());
   return charset == CHARSET_INVALID ? CS_TYPE_INVALID : ObCharset::get_default_collation(charset);
+}
+
+uint16_t binding::explicit_collation(rust::Slice<const uint8_t> name, uint16_t source_collation)
+{
+  const ObCollationType target = ObCharset::collation_type(syntax_text(name));
+  if (target == CS_TYPE_INVALID || source_collation == CS_TYPE_INVALID) {
+    return target;
+  }
+  const auto source_charset = ObCharset::charset_type_by_coll(static_cast<ObCollationType>(source_collation));
+  return ObCharset::is_valid_collation(source_charset, target) ? target : CS_TYPE_INVALID;
 }
 
 int ObSelectResolver::resolve_named_windows_clause(rust::Slice<const peg::Node> windows)

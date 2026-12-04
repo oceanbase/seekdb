@@ -598,10 +598,16 @@ fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
 }
 
 fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
+    let left_explicit = matches!(left, Expression::Collate { .. });
+    let right_explicit = matches!(right, Expression::Collate { .. });
     let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
         return true;
     };
     same_comparison_type(left, right)
+        || (left_explicit != right_explicit
+            && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character)
+            && matches!(right.scalar, ScalarType::Varchar | ScalarType::Character)
+            && crate::scalar::same_utf8mb4_charset(left.collation, right.collation))
         || (left.scalar.is_numeric() && right.scalar.is_numeric())
         || (left.scalar == right.scalar && left.collation == right.collation
             && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character))

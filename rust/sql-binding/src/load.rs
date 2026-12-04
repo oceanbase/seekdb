@@ -174,6 +174,11 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let predicate = Predicate::membership(subject, operands, negated);
         return Ok(Some(Expression::Predicate(Box::new(predicate))));
     }
+    if let Some((value, name)) = input.explicit_collation() {
+        let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
+        let Some(collation) = catalog.explicit_collation(name, 0) else { return Ok(None) };
+        return Ok(Some(Expression::Collate { value: Box::new(value), collation, ty: None }));
+    }
     if let Some(cast) = input.scalar_cast() {
         let Some(value) = bind_set_value(cast.value, context, catalog, depth + 1)? else {
             return Ok(None);

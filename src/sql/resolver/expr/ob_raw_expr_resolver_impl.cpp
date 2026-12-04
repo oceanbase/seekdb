@@ -2630,7 +2630,6 @@ int ObRawExprResolverImpl::process_collation_node(const peg::Node &node, ObRawEx
 {
   int ret = OB_SUCCESS;
   {
-    ObConstRawExpr *c_expr = NULL;
     const auto node_text = node.text();
     ObString collation(syntax_text(node_text));
     ObCollationType collation_type = CS_TYPE_INVALID;
@@ -2647,16 +2646,8 @@ int ObRawExprResolverImpl::process_collation_node(const peg::Node &node, ObRawEx
     if (CS_TYPE_INVALID == collation_type) {
       ret = OB_ERR_UNKNOWN_COLLATION;
       LOG_USER_ERROR(OB_ERR_UNKNOWN_COLLATION, int(node_text.size()), syntax_text(node_text).ptr());
-    } else if (OB_FAIL(ctx_.expr_factory_.create_raw_expr(T_INT, c_expr))) {
-    } else if (OB_ISNULL(c_expr)) {
-      ret = OB_ERR_UNEXPECTED;
     } else {
-      ObObj val;
-      val.set_int(static_cast<int64_t>(collation_type));
-      val.set_collation_type(collation_type);
-      val.set_collation_level(CS_LEVEL_IGNORABLE);
-      c_expr->set_value(val);
-      expr = c_expr;
+      ret = binding::lower_collation_literal(ctx_.expr_factory_, collation_type, expr);
     }
   }
   return ret;

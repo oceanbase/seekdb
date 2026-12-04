@@ -652,7 +652,7 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<ValueRef>
                     collect(value, columns);
                 }
             }
-            Expression::Negate(value) | Expression::Cast { value, .. } => collect(value, columns),
+            Expression::Negate(value) | Expression::Cast { value, .. } | Expression::Collate { value, .. } => collect(value, columns),
             Expression::Predicate(predicate) => {
                 predicate.any_operand(|operand| {
                     collect(operand, columns);

@@ -324,6 +324,7 @@ mod ffi {
         FromBase64,
         Charset,
         CollationName,
+        SetCollation,
         IfNull,
         Coalesce,
         NullIf,
@@ -1078,7 +1079,7 @@ mod ffi {
     struct OperationBinding {
         kind: OperationKind,
         aggregation: Aggregation,
-        cast_collation: u16,
+        target_collation: u16,
         cast_accuracy: u32,
         function_name_offset: usize,
         function_name_length: usize,
@@ -1309,6 +1310,7 @@ mod ffi {
         fn load_qualifier_matches(qualifier: &[u8], database: &[u8]) -> bool;
         fn identifier_names_equal(left: &[u8], right: &[u8]) -> bool;
         fn charset_collation(name: &[u8]) -> u16;
+        fn explicit_collation(name: &[u8], source_collation: u16) -> u16;
         fn read_tables(
             self: Pin<&mut CatalogReader>,
             names: &[TableRequest<'_>],
@@ -1843,6 +1845,11 @@ impl CatalogSnapshot for Catalog<'_> {
 
     fn charset_collation(&self, name: &[u8]) -> Option<u16> {
         let collation = ffi::charset_collation(name);
+        (collation != 0).then_some(collation)
+    }
+
+    fn explicit_collation(&self, name: &[u8], source_collation: u16) -> Option<u16> {
+        let collation = ffi::explicit_collation(name, source_collation);
         (collation != 0).then_some(collation)
     }
 
@@ -3874,6 +3881,11 @@ impl EncodedExpressions {
                 let binding = self.operation(kind, left, right, Vec::new());
                 return self.push_operation(binding);
             }
+            Expression::Collate { value, collation, .. } => {
+                let mut binding = self.operation(ffi::OperationKind::SetCollation, *value, Expression::Null, Vec::new());
+                binding.target_collation = collation;
+                return self.push_operation(binding);
+            }
             Expression::Cast { value, target, output } => {
                 use ffi::OperationKind as Kind;
                 let numeric_accuracy = |kind, precision: i16, scale: i16| {
@@ -3908,7 +3920,7 @@ impl EncodedExpressions {
                 };
                 let mut binding = self.operation(kind, *value, Expression::Null, Vec::new());
                 binding.cast_accuracy = accuracy;
-                binding.cast_collation = collation;
+                binding.target_collation = collation;
                 return self.push_operation(binding);
             }
             Expression::Aggregate(aggregate) => {
@@ -4022,7 +4034,7 @@ impl EncodedExpressions {
         ffi::OperationBinding {
             kind,
             aggregation: ffi::Aggregation::None,
-            cast_collation: 0,
+            target_collation: 0,
             cast_accuracy: 0,
             function_name_offset: 0,
             function_name_length: 0,

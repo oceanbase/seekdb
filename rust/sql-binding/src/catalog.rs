@@ -57,6 +57,10 @@ pub trait CatalogSnapshot {
         None
     }
 
+    fn explicit_collation(&self, _name: &[u8], _source_collation: u16) -> Option<u16> {
+        None
+    }
+
     fn fold_partition_name(&self, name: &[u8]) -> Vec<u8> {
         name.to_ascii_lowercase()
     }

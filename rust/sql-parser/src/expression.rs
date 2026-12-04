@@ -171,7 +171,8 @@ impl Node {
     }
 
     pub fn explicit_collation(&self) -> Option<(&Node, &[u8])> {
-        (self.kind == Kind::SetCollation).then(|| (collation_argument(self), collation_name(self)))
+        let node = self.unparenthesized();
+        (node.kind == Kind::SetCollation).then(|| (collation_argument(node), collation_name(node)))
     }
 
     pub fn as_literal(&self) -> Option<ExpressionLiteral<'_>> {
