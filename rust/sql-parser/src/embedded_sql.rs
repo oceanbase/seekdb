@@ -203,15 +203,21 @@ impl<'a> PlSqlExpression<'a> {
     }
 
     /// A package parameter default that can be prepared without a PL scope.
-    pub fn parameter_default(expression: &'a Node) -> Option<Self> {
+    pub fn parameter_default(expression: &'a Node, system_variable_exists: &dyn Fn(&str) -> bool) -> Option<Self> {
         let root = expression.unparenthesized();
-        if !matches!(root.kind, Kind::Binary | Kind::Case | Kind::If | Kind::IsNull
+        if !matches!(root.kind, Kind::Binary | Kind::Unary | Kind::Case | Kind::If | Kind::IsNull
+            | Kind::GetUserVariable | Kind::SystemVariable
             | Kind::CurrentTimestamp | Kind::CurrentTime | Kind::CurrentDate
             | Kind::Cast | Kind::Is | Kind::In | Kind::Between)
         {
             return None;
         }
-        pl_scalar_syntax(root, false, PlScalarScope::ParameterDefault, |_, _| false)?;
+        let reads_session = pl_scalar_syntax(
+            root, false, PlScalarScope::ParameterDefault(system_variable_exists), |_, _| false,
+        )?;
+        if root.kind == Kind::Unary && !reads_session {
+            return None;
+        }
         Some(Self { expression, is_query: false, requires_function: false })
     }
 
@@ -249,16 +255,16 @@ fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum PlScalarScope {
+#[derive(Clone, Copy)]
+enum PlScalarScope<'a> {
     Routine,
-    ParameterDefault,
+    ParameterDefault(&'a dyn Fn(&str) -> bool),
 }
 
 fn pl_scalar_syntax(
     expression: &Node,
     explicit_collation: bool,
-    scope: PlScalarScope,
+    scope: PlScalarScope<'_>,
     mut accepts_function: impl FnMut(&Node, &str) -> bool,
 ) -> Option<bool> {
     use crate::bridge::ffi::BinaryOperator;
@@ -267,10 +273,16 @@ fn pl_scalar_syntax(
     let root = expression.unparenthesized();
     let mut pending = vec![root];
     let mut reads_session = false;
-    let in_routine = scope == PlScalarScope::Routine;
+    let in_routine = matches!(scope, PlScalarScope::Routine);
     while let Some(node) = pending.pop() {
         match node.kind {
-            Kind::GetUserVariable | Kind::UserVariable | Kind::SystemVariable if in_routine => reads_session = true,
+            Kind::GetUserVariable => reads_session = true,
+            Kind::UserVariable if in_routine => reads_session = true,
+            Kind::SystemVariable => match scope {
+                PlScalarScope::ParameterDefault(exists)
+                    if !exists(crate::expression::variable_name(node)) => return None,
+                _ => reads_session = true,
+            },
             Kind::Column if in_routine && !name_is_wildcard(node) && name_parts(node).len() == 1 => {}
             Kind::Parenthesized | Kind::Unary | Kind::Between | Kind::In | Kind::Is
             | Kind::ExprList | Kind::Case | Kind::WhenList | Kind::When => {

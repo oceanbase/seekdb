@@ -5202,6 +5202,7 @@ pub fn compile_parameter_default(
     target: SqlType,
     source_is_utf8: bool,
     dates: DateRepresentation,
+    system_variable_exists: &dyn Fn(&str) -> bool,
 ) -> Option<CompiledParameterDefault> {
     let literal = strip_parentheses(syntax);
     match (target, literal.kind()) {
@@ -5220,7 +5221,8 @@ pub fn compile_parameter_default(
         }
         _ => compile_constant_parameter_default(syntax, target, source_is_utf8, dates)
             .map(CompiledParameterDefault::Constant)
-            .or_else(|| PlSqlExpression::parameter_default(syntax).map(|_| CompiledParameterDefault::SqlExpression)),
+            .or_else(|| PlSqlExpression::parameter_default(syntax, system_variable_exists)
+                .map(|_| CompiledParameterDefault::SqlExpression)),
     }
 }
 

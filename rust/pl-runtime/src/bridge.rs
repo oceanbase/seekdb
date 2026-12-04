@@ -1389,7 +1389,10 @@ fn compile_parameter_default(
     let calendar_dates = matches!(target.kind, Kind::CalendarDate | Kind::CalendarDateTime);
     let dates = if calendar_dates { DateRepresentation::Calendar } else { DateRepresentation::Epoch };
     let value = decode_routine_type(&target, calendar_dates).and_then(|ty| {
-        crate::compiler::compile_parameter_default(syntax, ty, native_collation(source_collation).is_some(), dates)
+        crate::compiler::compile_parameter_default(
+            syntax, ty, native_collation(source_collation).is_some(), dates,
+            &|name| ffi::system_variable_exists(name.as_bytes()),
+        )
     });
     let (kind, value) = match value {
         Some(Default::Constant(value)) => (ParameterDefaultKind::Constant, value),

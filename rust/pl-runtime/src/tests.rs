@@ -178,7 +178,7 @@ fn timestamp_parameter_defaults_keep_the_callers_time_zone() {
     let bind = |source: &[u8], source_is_utf8| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), timestamp, source_is_utf8, DateRepresentation::Epoch)
+        compile_parameter_default(parsed.root(), timestamp, source_is_utf8, DateRepresentation::Epoch, &|_| false)
     };
     for source in [
         b"'2024-02-29 23:59:59.123'".as_slice(),
@@ -203,7 +203,8 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
     let bind = |source: &str| {
         let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), integer, true, DateRepresentation::Epoch)
+        compile_parameter_default(parsed.root(), integer, true, DateRepresentation::Epoch,
+            &|name| name.eq_ignore_ascii_case("auto_increment_increment"))
     };
     for source in [
         "2 + 3 * 4",
@@ -212,14 +213,21 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
         "CURRENT_TIMESTAMP(3)",
         "CURRENT_DATE",
         "CURRENT_TIME(2)",
+        "@v + 1",
+        "IF(1, 17, @v)",
+        "@v",
+        "-(@v)",
+        "@@auto_increment_increment",
+        "@@LOCAL.auto_increment_increment",
+        "@@GLOBAL.auto_increment_increment",
     ] {
         assert_eq!(bind(source), Some(CompiledParameterDefault::SqlExpression), "{source}");
     }
     for source in [
         "v + 1",
-        "@v + 1",
-        "@@sql_mode + 1",
-        "IF(1, 17, @v)",
+        "@@unknown_pl_session_setting + 1",
+        "(@v := 1)",
+        "IF(1, 17, v)",
         "user_package.f(1)",
         "local_fn(3) + 1",
         "'x'",
