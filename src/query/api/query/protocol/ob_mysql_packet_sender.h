@@ -122,6 +122,7 @@ public:
       const common::ObIArray<obmysql::ObMySQLField> &fields,
       bool include_result_header, uint8_t eof_field_count, uint16_t warnings,
       uint16_t status_flags) override;
+  int response_binary_value(const common::ObString &value, bool is_null);
   virtual int send_error_packet(int err,
                                 const char* errmsg,
                                 void *extra_err_info = NULL) override;

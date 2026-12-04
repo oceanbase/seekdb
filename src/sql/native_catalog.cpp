@@ -15,6 +15,7 @@
 #include "rust/sql_binding.h"
 
 #include <new>
+#include "share/schema/ob_column_schema.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_struct.h"
@@ -116,7 +117,7 @@ int32_t NativeCatalog::databases(rust::Vec<NativeDatabaseDefinition> &out) noexc
 int32_t NativeCatalog::tables(uint64_t database_id, rust::Vec<NativeTableDefinition> &out) noexcept
 {
   int ret = OB_SUCCESS;
-  ObSEArray<const ObTableSchema *, 32> tables;
+  ObSEArray<const ObSimpleTableSchemaV2 *, 32> tables;
   if (OB_FAIL(state_->guard.get_table_schemas_in_database(database_id, tables))) {
   } else {
     out.reserve(tables.count());
@@ -127,6 +128,40 @@ int32_t NativeCatalog::tables(uint64_t database_id, rust::Vec<NativeTableDefinit
       out.push_back({table->get_table_id(), table->get_schema_version(),
           copy_name(table->get_table_name_str()), table->is_user_table(), table->is_user_hidden_table(),
           table->is_in_recyclebin(), table->is_index_table()});
+    }
+  }
+  return ret;
+}
+
+int32_t NativeCatalog::columns(uint64_t table_id, rust::Vec<NativeColumnDefinition> &out) noexcept
+{
+  const ObTableSchema *table = nullptr;
+  int ret = state_->guard.get_table_schema(table_id, table);
+  if (OB_SUCC(ret) && nullptr == table) {
+    ret = OB_TABLE_NOT_EXIST;
+  }
+  if (OB_SUCC(ret)) {
+    out.reserve(table->get_column_count());
+    for (int64_t i = 0; i < table->get_column_count(); ++i) {
+      const auto *column = table->get_column_schema_by_idx(i);
+      if (nullptr == column) {
+        return OB_ERR_UNEXPECTED;
+      }
+      NativeColumnType type = NativeColumnType::Other;
+      switch (column->get_data_type()) {
+        case ObInt32Type: type = NativeColumnType::Signed32; break;
+        case ObIntType: type = NativeColumnType::Signed64; break;
+        case ObVarcharType:
+          if (column->get_collation_type() == CS_TYPE_BINARY) {
+            type = NativeColumnType::Varbinary;
+          }
+          break;
+        default: break;
+      }
+      const auto size = column->get_data_length();
+      out.push_back({copy_name(column->get_column_name_str()), type,
+          size > 0 ? static_cast<uint32_t>(size) : 0U, column->get_rowkey_position(),
+          column->is_nullable(), column->is_user_visible_column(), column->is_generated_column()});
     }
   }
   return ret;

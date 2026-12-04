@@ -17,16 +17,28 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use sql_parser::{LiteralKind, ParseMode, Parsed, SqlMode, StackBounds, TransactionCommand};
+use sql_parser::{LiteralKind, ParseMode, SqlMode, StackBounds, TransactionCommand};
 
-use crate::bridge::ffi::{NativeConnectionCode as Code, NativeConnectionResult as Reply};
-use crate::native_catalog::{CatalogError, Session, SessionIdentity};
+use crate::bridge::ffi::{
+    NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
+    NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow,
+};
+use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
+use crate::native_select::{PointBindError, PointSelect, bind_point_select};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
+
+enum PreparedStatement {
+    Projection,
+    Point {
+        plan: PointSelect,
+        parameter: NativePointParameter,
+    },
+}
 
 pub struct NativeConnection {
     session: Session,
     transaction: Option<ActiveTransaction>,
-    prepared: BTreeMap<u32, Parsed>,
+    prepared: BTreeMap<u32, PreparedStatement>,
     next_statement: u32,
 }
 
@@ -90,7 +102,9 @@ impl NativeConnection {
         }
     }
 
-    pub fn native_prepare(&mut self, sql: &[u8], low: usize, high: usize) -> Reply {
+    pub fn native_prepare(
+        &mut self, sql: &[u8], low: usize, high: usize, columns: &mut Vec<NativePointColumn>,
+    ) -> Reply {
         let Ok(parsed) = sql_parser::parse(
             sql, SqlMode::default(), ParseMode::Sql, StackBounds { low, high },
         ) else {
@@ -99,20 +113,6 @@ impl NativeConnection {
         let Some(query) = parsed.root().as_query() else {
             return reply(Code::Unsupported);
         };
-        // At this stage the only prepare shape has no catalog-dependent
-        // result metadata. Table and projection binding enter with execution.
-        if query.projections().len() == 0
-            || query.projections().any(|projection| {
-                projection.alias().is_some() || projection.expression().literal()
-                    .is_none_or(|literal| literal.kind != LiteralKind::Placeholder)
-            })
-            || query.projections().len() != parsed.parameters()
-            || parsed.named_parameters()
-            || !query.sources().is_empty()
-            || query.has_into()
-        {
-            return reply(Code::Unsupported);
-        }
         let Ok(count) = u16::try_from(parsed.parameters()) else {
             return reply(Code::TooManyStatements);
         };
@@ -120,13 +120,77 @@ impl NativeConnection {
         let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
             return reply(Code::TooManyStatements);
         };
+        let prepared = if query.sources().is_empty() {
+            if count == 0 || query.projections().len() != usize::from(count)
+                || parsed.named_parameters() || !query.has_only_projection_source_filter()
+                || query.projections().any(|p| p.alias().is_some() || p.expression().literal()
+                    .is_none_or(|literal| literal.kind != LiteralKind::Placeholder))
+            {
+                return reply(Code::Unsupported);
+            }
+            PreparedStatement::Projection
+        } else {
+            match bind_point_select(&self.session, &parsed) {
+                Ok(plan) => {
+                    columns.push(plan.column.clone());
+                    PreparedStatement::Point { plan, parameter: NativePointParameter::default() }
+                }
+                Err(PointBindError::Catalog(error)) => return query_catalog_error(error),
+                Err(PointBindError::UnknownColumn) => return reply(Code::UnknownColumn),
+                Err(PointBindError::Unsupported) => return reply(Code::Unsupported),
+            }
+        };
         self.next_statement = next;
-        self.prepared.insert(id, parsed);
+        self.prepared.insert(id, prepared);
         Reply { statement_id: id, count, ..reply(Code::Ok) }
     }
 
-    pub fn native_execute_status(&self, id: u32) -> Reply {
-        reply(if self.prepared.contains_key(&id) { Code::Unsupported } else { Code::UnknownStatement })
+    pub fn native_point_parameter(&self, id: u32, meta: &mut NativePointParameter) -> Reply {
+        match self.prepared.get(&id) {
+            Some(PreparedStatement::Point { parameter, .. }) => {
+                *meta = *parameter;
+                reply(Code::Ok)
+            }
+            Some(PreparedStatement::Projection) => reply(Code::Unsupported),
+            None => reply(Code::UnknownStatement),
+        }
+    }
+
+    pub fn native_point_select(
+        &mut self, id: u32, key: NativeKeyValue, meta: NativePointParameter,
+        columns: &mut Vec<NativePointColumn>, row: &mut NativePointRow,
+    ) -> Reply {
+        let Some(PreparedStatement::Point { plan, parameter }) = self.prepared.get_mut(&id) else {
+            return reply(Code::UnknownStatement);
+        };
+        *parameter = meta;
+        let key = match key.kind {
+            NativeKeyKind::Null => None,
+            NativeKeyKind::Signed => Some(key.value as i64),
+            NativeKeyKind::Unsigned => i64::try_from(key.value).ok(),
+            _ => return reply(Code::Internal),
+        };
+        let key = key.filter(|value| plan.key_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
+        if let Some(key) = key {
+            let result = if let Some(active) = &mut self.transaction {
+                point_read(&self.session, active, plan, key, row)
+            } else {
+                ActiveTransaction::begin(&self.session, Duration::from_secs(60))
+                    .and_then(|mut transaction| {
+                        point_read(&self.session, &mut transaction, plan, key, row)?;
+                        transaction.commit()
+                    })
+            };
+            if let Err(error) = result {
+                return execution_error(error);
+            }
+        } else if let Err(error) = self.session.catalog().and_then(|mut catalog| {
+            catalog.validate(&plan.table, Access::Select)
+        }) {
+            return query_catalog_error(error);
+        }
+        columns.push(plan.column.clone());
+        reply(Code::Ok)
     }
 
     pub fn native_close_statement(&mut self, id: u32) {
@@ -153,6 +217,37 @@ fn finish(result: Result<(), ExecutionError>) -> Reply {
 fn execution_error(error: ExecutionError) -> Reply {
     match error {
         ExecutionError::Engine(code) => Reply { engine_error: code, ..reply(Code::Engine) },
+        ExecutionError::Catalog(error) => query_catalog_error(error),
         _ => reply(Code::Internal),
     }
+}
+
+fn query_catalog_error(error: CatalogError) -> Reply {
+    match error {
+        CatalogError::NoDatabase => reply(Code::NoDatabase),
+        CatalogError::UnknownDatabase => reply(Code::UnknownDatabase),
+        CatalogError::UnknownTable => reply(Code::UnknownTable),
+        CatalogError::AccessDenied => reply(Code::TableAccessDenied),
+        CatalogError::UnsupportedTable => reply(Code::Unsupported),
+        CatalogError::Engine(code) => Reply { engine_error: code, ..reply(Code::Engine) },
+        _ => reply(Code::CatalogChanged),
+    }
+}
+
+fn point_read(
+    session: &Session, transaction: &mut ActiveTransaction, plan: &PointSelect,
+    key: i64, out: &mut NativePointRow,
+) -> Result<(), ExecutionError> {
+    let mut statement = transaction.statement(session)?;
+    let result = statement.get(&plan.table, key).map(|row| {
+        if let Some(row) = row {
+            out.found = true;
+            if let Some(payload) = row.payload() {
+                out.payload.extend_from_slice(payload);
+            } else {
+                out.is_null = true;
+            }
+        }
+    });
+    result.and(statement.finish())
 }

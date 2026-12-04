@@ -34,7 +34,10 @@ protected:
 
 private:
   int reply_to_prepare(uint32_t statement_id, uint16_t count,
+                       const rust::Vec<sql::binding::NativePointColumn> &columns,
                        const obmysql::ObServerStatusFlags &status);
+  int execute_point(sql::binding::NativeConnection &connection,
+                    const obmysql::ObMySQLRawPacket &packet);
 };
 
 } // namespace oceanbase::observer

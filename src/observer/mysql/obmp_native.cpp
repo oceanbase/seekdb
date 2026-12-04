@@ -20,6 +20,8 @@
 #include "rpc/obmysql/packet/ompk_field.h"
 #include "rpc/obmysql/packet/ompk_ok.h"
 #include "rpc/obmysql/packet/ompk_prepare.h"
+#include "rpc/obmysql/packet/ompk_resheader.h"
+#include "rust/sql_nio.h"
 
 namespace oceanbase::observer
 {
@@ -28,6 +30,34 @@ using namespace obmysql;
 using sql::binding::NativeConnection;
 using sql::binding::NativeConnectionCode;
 using sql::binding::NativeConnectionResult;
+using sql::binding::NativeKeyKind;
+using sql::binding::NativeKeyValue;
+using sql::binding::NativePointColumn;
+using sql::binding::NativePointParameter;
+using sql::binding::NativePointRow;
+
+namespace
+{
+ObString point_bytes(const rust::Vec<uint8_t> &bytes)
+{
+  return ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data()));
+}
+
+ObMySQLField point_field(const NativePointColumn &column)
+{
+  ObMySQLField field;
+  field.dname_ = point_bytes(column.database);
+  field.tname_ = point_bytes(column.table);
+  field.org_tname_ = point_bytes(column.original_table);
+  field.cname_ = point_bytes(column.name);
+  field.org_cname_ = point_bytes(column.original_name);
+  field.charsetnr_ = CS_TYPE_BINARY;
+  field.length_ = column.size;
+  field.type_ = MYSQL_TYPE_VAR_STRING;
+  field.flags_ = BINARY_FLAG | (column.nullable ? 0 : NOT_NULL_FLAG);
+  return field;
+}
+} // namespace
 
 int native_connection_error(const NativeConnectionResult &result)
 {
@@ -38,6 +68,10 @@ int native_connection_error(const NativeConnectionResult &result)
     case NativeConnectionCode::CatalogChanged: return OB_SCHEMA_EAGAIN;
     case NativeConnectionCode::Syntax: return OB_ERR_PARSE_SQL;
     case NativeConnectionCode::Unsupported: return OB_NOT_SUPPORTED;
+    case NativeConnectionCode::NoDatabase: return OB_ERR_NO_DB_SELECTED;
+    case NativeConnectionCode::UnknownTable: return OB_TABLE_NOT_EXIST;
+    case NativeConnectionCode::UnknownColumn: return OB_ERR_BAD_FIELD_ERROR;
+    case NativeConnectionCode::TableAccessDenied: return OB_ERR_NO_TABLE_PRIVILEGE;
     case NativeConnectionCode::TooManyStatements: return OB_ERR_TOO_MANY_PS;
     case NativeConnectionCode::UnknownStatement: return OB_EER_UNKNOWN_STMT_HANDLER;
     case NativeConnectionCode::Engine: return result.engine_error;
@@ -86,9 +120,10 @@ int MPNative::process()
         ret = OB_ERR_UNEXPECTED;
         break;
       }
-      result = connection.native_prepare(data, low, low + size);
+      rust::Vec<NativePointColumn> columns;
+      result = connection.native_prepare(data, low, low + size, columns);
       if (NativeConnectionCode::Ok == result.code) {
-        return reply_to_prepare(result.statement_id, result.count,
+        return reply_to_prepare(result.statement_id, result.count, columns,
                                 native_connection_status(connection));
       }
       break;
@@ -97,8 +132,7 @@ int MPNative::process()
       connection.native_close_statement(static_cast<uint32_t>(packet.get_command_scalar0()));
       return OB_SUCCESS;
     case COM_STMT_EXECUTE:
-      result = connection.native_execute_status(static_cast<uint32_t>(packet.get_command_scalar0()));
-      break;
+      return execute_point(connection, packet);
     case COM_PING:
       break;
     case COM_QUIT:
@@ -123,31 +157,98 @@ int MPNative::process()
 }
 
 int MPNative::reply_to_prepare(uint32_t statement_id, uint16_t count,
+                               const rust::Vec<NativePointColumn> &columns,
                                const ObServerStatusFlags &status)
 {
   int ret = OB_SUCCESS;
   OMPKPrepare prepare;
   prepare.set_statement_id(statement_id);
-  prepare.set_column_num(count);
+  prepare.set_column_num(columns.empty() ? count : columns.size());
   prepare.set_param_num(count);
   if (OB_FAIL(response_packet(prepare))) {
   } else {
     ObMySQLField field;
     field.cname_ = ObString("?");
-    field.type_ = MYSQL_TYPE_VAR_STRING;
+    field.type_ = columns.empty() ? MYSQL_TYPE_VAR_STRING : MYSQL_TYPE_LONGLONG;
     field.charsetnr_ = CS_TYPE_UTF8MB4_GENERAL_CI;
     field.length_ = UINT16_MAX;
     OMPKEOF eof;
     eof.set_server_status(status);
     for (int group = 0; OB_SUCC(ret) && group < 2; ++group) {
-      for (uint16_t i = 0; OB_SUCC(ret) && i < count; ++i) {
-        OMPKField packet(field);
+      const bool result_fields = group == 1 && !columns.empty();
+      const size_t group_size = result_fields ? columns.size() : count;
+      for (size_t i = 0; OB_SUCC(ret) && i < group_size; ++i) {
+        const ObMySQLField metadata = result_fields ? point_field(columns[i]) : field;
+        OMPKField packet(metadata);
         ret = response_packet(packet);
       }
       if (OB_SUCC(ret) && !get_conn()->cap_flags_.cap_flags_.OB_CLIENT_DEPRECATE_EOF) {
         ret = response_packet(eof);
       }
     }
+  }
+  return ret;
+}
+
+int MPNative::execute_point(NativeConnection &connection, const ObMySQLRawPacket &packet)
+{
+  const auto id = static_cast<uint32_t>(packet.get_command_scalar0());
+  NativePointParameter parameter{};
+  int ret = native_connection_error(connection.native_point_parameter(id, parameter));
+  if (OB_FAIL(ret)) {
+    return send_error_packet(ret, nullptr);
+  }
+  ObString tail;
+  if (packet.get_command_scalar2() != 0 || packet.get_command_scalar1() != 1) {
+    return send_error_packet(OB_NOT_SUPPORTED, nullptr);
+  }
+  if (OB_FAIL(packet.get_command_field(0, tail))) {
+    return send_error_packet(ret, nullptr);
+  }
+
+  const nio::NioMysqlExecuteParamMeta cached{parameter.mysql_type, parameter.type_flags, 0};
+  nio::NioMysqlExecuteParam value{};
+  nio::NioMysqlExecuteParseResult parsed{};
+  const auto parse = static_cast<nio::ExecuteStatus>(nio::parse_mysql_execute_params(
+      tail.ptr(), tail.length(), 1, &cached, parameter.present ? 1 : 0,
+      nullptr, 0, &value, 1, &parsed));
+  if (parse != nio::ExecuteStatus::Ok) {
+    return send_error_packet(parse == nio::ExecuteStatus::Unsupported
+        ? OB_NOT_SUPPORTED : OB_ERR_MALFORMED_PS_PACKET, nullptr);
+  }
+
+  NativeKeyValue key{NativeKeyKind::Null, value.value};
+  switch (static_cast<nio::ExecuteKind>(value.kind)) {
+    case nio::ExecuteKind::Null: break;
+    case nio::ExecuteKind::I64: key.kind = NativeKeyKind::Signed; break;
+    case nio::ExecuteKind::U64: key.kind = NativeKeyKind::Unsigned; break;
+    default: return send_error_packet(OB_NOT_SUPPORTED, nullptr);
+  }
+  NativePointRow row{};
+  rust::Vec<NativePointColumn> columns;
+  const NativePointParameter new_parameter{value.mysql_type, value.type_flags, true};
+  ret = native_connection_error(connection.native_point_select(id, key, new_parameter, columns, row));
+  if (OB_FAIL(ret)) {
+    return send_error_packet(ret, nullptr);
+  }
+  if (columns.size() != 1) {
+    return send_error_packet(OB_ERR_UNEXPECTED, nullptr);
+  }
+
+  OMPKResheader header;
+  header.set_field_count(1);
+  const ObMySQLField metadata = point_field(columns[0]);
+  OMPKField field(metadata);
+  OMPKEOF eof;
+  eof.set_server_status(native_connection_status(connection));
+  if (OB_FAIL(response_packet(header)) || OB_FAIL(response_packet(field))
+      || OB_FAIL(response_packet(eof))) {
+  } else if (row.found && OB_FAIL(packet_sender_.response_binary_value(
+      point_bytes(row.payload), row.is_null))) {
+  } else if (OB_FAIL(response_packet(eof))) {
+  }
+  if (OB_FAIL(ret)) {
+    force_disconnect();
   }
   return ret;
 }

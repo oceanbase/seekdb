@@ -20,7 +20,8 @@ use cxx::UniquePtr;
 use sql_types::TextCollation;
 
 use crate::bridge::ffi::{
-    NativeCatalog, NativeCatalogStamp, NativePrincipal, native_catalog_stamp, open_native_catalog,
+    NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativePrincipal,
+    native_catalog_stamp, open_native_catalog,
 };
 
 /// Authenticated identity supplied by the trusted connection boundary.
@@ -203,6 +204,19 @@ impl Table {
     pub fn version(&self) -> i64 {
         self.table_version
     }
+
+    pub(crate) fn names(&self) -> (&[u8], &[u8]) {
+        (&self.database_name, &self.table_name)
+    }
+}
+
+impl Catalog<'_, EngineSnapshot> {
+    pub(crate) fn columns(&mut self, table: &Table) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
+        self.ensure_current()?;
+        let mut columns = Vec::new();
+        check_code(self.snapshot.handle.pin_mut().columns(table.id(), &mut columns))?;
+        Ok(columns)
+    }
 }
 
 impl<S: SnapshotSource> Catalog<'_, S> {
@@ -340,7 +354,7 @@ fn database_matches(database: &[u8], pattern: &[u8]) -> bool {
     matches[database.len()]
 }
 
-fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
+pub(crate) fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
     if sensitive {
         name == other
     } else {

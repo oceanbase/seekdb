@@ -36,6 +36,10 @@ pub(crate) mod ffi {
         CatalogChanged,
         Syntax,
         Unsupported,
+        NoDatabase,
+        UnknownTable,
+        UnknownColumn,
+        TableAccessDenied,
         TooManyStatements,
         UnknownStatement,
         Internal,
@@ -49,14 +53,57 @@ pub(crate) mod ffi {
         count: u16,
     }
 
+    #[derive(Clone)]
+    struct NativePointColumn {
+        database: Vec<u8>,
+        table: Vec<u8>,
+        original_table: Vec<u8>,
+        name: Vec<u8>,
+        original_name: Vec<u8>,
+        size: u32,
+        nullable: bool,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct NativePointParameter {
+        mysql_type: u16,
+        type_flags: u8,
+        present: bool,
+    }
+
+    enum NativeKeyKind {
+        Null,
+        Signed,
+        Unsigned,
+    }
+
+    struct NativeKeyValue {
+        kind: NativeKeyKind,
+        value: u64,
+    }
+
+    struct NativePointRow {
+        found: bool,
+        is_null: bool,
+        payload: Vec<u8>,
+    }
+
     extern "Rust" {
         type NativeConnection;
         fn new_native_connection(tenant: u64, connection: u32, user: u64, roles: &[u64]) -> Box<NativeConnection>;
         fn native_in_transaction(self: &NativeConnection) -> bool;
         fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
         fn native_transaction_command(self: &mut NativeConnection, sql: &[u8], timeout_us: u64) -> NativeConnectionResult;
-        fn native_prepare(self: &mut NativeConnection, sql: &[u8], low: usize, high: usize) -> NativeConnectionResult;
-        fn native_execute_status(self: &NativeConnection, id: u32) -> NativeConnectionResult;
+        fn native_prepare(
+            self: &mut NativeConnection, sql: &[u8], low: usize, high: usize,
+            columns: &mut Vec<NativePointColumn>,
+        ) -> NativeConnectionResult;
+        fn native_point_parameter(self: &NativeConnection, id: u32, meta: &mut NativePointParameter)
+            -> NativeConnectionResult;
+        fn native_point_select(
+            self: &mut NativeConnection, id: u32, key: NativeKeyValue,
+            meta: NativePointParameter, columns: &mut Vec<NativePointColumn>, row: &mut NativePointRow,
+        ) -> NativeConnectionResult;
         fn native_close_statement(self: &mut NativeConnection, id: u32);
         fn native_disconnect(self: &mut NativeConnection) -> NativeConnectionResult;
     }
@@ -82,6 +129,25 @@ pub(crate) mod ffi {
         hidden: bool,
         recycled: bool,
         index: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum NativeColumnType {
+        Other,
+        Signed32,
+        Signed64,
+        Varbinary,
+    }
+
+    #[derive(Clone)]
+    struct NativeColumnDefinition {
+        name: Vec<u8>,
+        data_type: NativeColumnType,
+        size: u32,
+        key_position: i64,
+        nullable: bool,
+        visible: bool,
+        generated: bool,
     }
 
     struct NativeGrant {
@@ -110,6 +176,11 @@ pub(crate) mod ffi {
             self: Pin<&mut NativeCatalog>,
             database_id: u64,
             out: &mut Vec<NativeTableDefinition>,
+        ) -> i32;
+        fn columns(
+            self: Pin<&mut NativeCatalog>,
+            table_id: u64,
+            out: &mut Vec<NativeColumnDefinition>,
         ) -> i32;
         fn principal(self: Pin<&mut NativeCatalog>, id: u64, out: &mut NativePrincipal) -> i32;
     }
