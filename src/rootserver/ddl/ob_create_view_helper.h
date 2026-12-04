@@ -19,6 +19,10 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct ViewGenerationCatalog;
+}
 namespace share
 {
 namespace schema
@@ -75,6 +79,7 @@ protected:
   ObArray<ObObjPriv> obj_privs_;
   ObArray<std::pair<ObRawObjPrivArray, ObRawObjPrivArray>> raw_obj_privs_;
 private:
+  friend struct sql::command::ViewGenerationCatalog;
   DISALLOW_COPY_AND_ASSIGN(ObCreateViewHelper);
 };
 

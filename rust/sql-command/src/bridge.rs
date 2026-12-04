@@ -592,6 +592,55 @@ mod ffi {
         id: u64,
     }
 
+    struct ViewGenerationId {
+        code: i32,
+        id: u64,
+    }
+
+    struct ViewGenerationCount {
+        code: i32,
+        count: usize,
+    }
+
+    enum ViewTriggerState {
+        Missing,
+        Recycled,
+        Live,
+    }
+
+    struct ViewTriggerLookup {
+        code: i32,
+        state: ViewTriggerState,
+    }
+
+    struct ViewDependentId {
+        present: bool,
+        id: u64,
+    }
+
+    enum ViewDependentState {
+        Missing,
+        Invalid,
+        Live,
+    }
+
+    struct ViewDependentLookup {
+        code: i32,
+        state: ViewDependentState,
+    }
+
+    enum ViewGenerationStatus {
+        Ready,
+        ServiceError,
+        Conflict,
+        RecycledTrigger,
+    }
+
+    struct ViewGenerationResult {
+        status: ViewGenerationStatus,
+        code: i32,
+    }
+
     struct PrefetchDatabaseId {
         code: i32,
         present: bool,
@@ -6040,6 +6089,19 @@ mod ffi {
         fn lookup_view_mock_parent(catalog: Pin<&mut ViewNameCatalog>) -> ViewMockParent;
         fn lookup_view_target(catalog: Pin<&mut ViewNameCatalog>) -> ViewTargetLookup;
         fn may_replace_system_view(catalog: &ViewNameCatalog) -> bool;
+        type ViewGenerationCatalog;
+        fn allocate_view_identity(catalog: Pin<&mut ViewGenerationCatalog>) -> ViewGenerationId;
+        fn stage_view_schema(catalog: Pin<&mut ViewGenerationCatalog>, id: u64) -> i32;
+        fn expand_view_definition(catalog: Pin<&mut ViewGenerationCatalog>) -> i32;
+        fn load_view_privileges(catalog: Pin<&mut ViewGenerationCatalog>, id: u64) -> ViewGenerationCount;
+        fn stage_view_privilege(catalog: Pin<&mut ViewGenerationCatalog>, slot: usize) -> i32;
+        fn view_trigger_count(catalog: &ViewGenerationCatalog) -> usize;
+        fn load_view_trigger(catalog: Pin<&mut ViewGenerationCatalog>, slot: usize) -> ViewTriggerLookup;
+        fn stage_view_trigger(catalog: Pin<&mut ViewGenerationCatalog>) -> i32;
+        fn view_dependent_count(catalog: &ViewGenerationCatalog) -> usize;
+        fn view_dependent_id(catalog: &ViewGenerationCatalog, slot: usize) -> ViewDependentId;
+        fn load_dependent_view(catalog: Pin<&mut ViewGenerationCatalog>, id: u64) -> ViewDependentLookup;
+        fn stage_dependent_view(catalog: Pin<&mut ViewGenerationCatalog>) -> i32;
         type CreatePrefetchCatalog;
         fn read_prefetch_database_id(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize) -> PrefetchDatabaseId;
         fn read_prefetch_database_state(catalog: Pin<&mut CreatePrefetchCatalog>, database: u64) -> PrefetchDatabaseState;
@@ -7460,6 +7522,9 @@ mod ffi {
         fn admit_create_view_name(
             catalog: Pin<&mut ViewNameCatalog>, allow_replacement: bool, require_existing: bool,
         ) -> ViewNameResult;
+        fn generate_view_schema(
+            catalog: Pin<&mut ViewGenerationCatalog>, replacing: bool, original_id: u64,
+        ) -> ViewGenerationResult;
         fn prefetch_create_catalog(
             catalog: Pin<&mut CreatePrefetchCatalog>, temporary: bool, inner: bool, parents: usize,
         ) -> PrefetchResult;
@@ -13816,6 +13881,99 @@ fn admit_create_view_name(
         has_existing: existing.is_some(),
         id: existing.unwrap_or_default(),
     }
+}
+
+struct ViewGenerationWire<'a>(Pin<&'a mut ffi::ViewGenerationCatalog>);
+
+impl crate::view_generation::ViewGenerationCatalog for ViewGenerationWire<'_> {
+    type Error = i32;
+
+    fn allocate_identity(&mut self) -> Result<u64, i32> {
+        let identity = ffi::allocate_view_identity(self.0.as_mut());
+        service_result(identity.code).map(|()| identity.id)
+    }
+
+    fn stage_view(&mut self, id: u64) -> Result<(), i32> {
+        service_result(ffi::stage_view_schema(self.0.as_mut(), id))
+    }
+
+    fn expand_definition(&mut self) -> Result<(), i32> {
+        service_result(ffi::expand_view_definition(self.0.as_mut()))
+    }
+
+    fn load_privileges(&mut self, original: u64) -> Result<usize, i32> {
+        let privileges = ffi::load_view_privileges(self.0.as_mut(), original);
+        service_result(privileges.code).map(|()| privileges.count)
+    }
+
+    fn stage_privilege(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::stage_view_privilege(self.0.as_mut(), slot))
+    }
+
+    fn trigger_count(&self) -> usize {
+        ffi::view_trigger_count(&self.0)
+    }
+
+    fn load_trigger(&mut self, slot: usize) -> Result<crate::view_generation::ReplacementTrigger, i32> {
+        use crate::view_generation::ReplacementTrigger as State;
+        use ffi::ViewTriggerState as Wire;
+
+        let trigger = ffi::load_view_trigger(self.0.as_mut(), slot);
+        service_result(trigger.code)?;
+        Ok(match trigger.state {
+            Wire::Live => State::Live,
+            Wire::Recycled => State::Recycled,
+            _ => State::Missing,
+        })
+    }
+
+    fn stage_trigger(&mut self) -> Result<(), i32> {
+        service_result(ffi::stage_view_trigger(self.0.as_mut()))
+    }
+
+    fn dependent_count(&self) -> usize {
+        ffi::view_dependent_count(&self.0)
+    }
+
+    fn dependent_view_id(&self, slot: usize) -> Option<u64> {
+        let dependent = ffi::view_dependent_id(&self.0, slot);
+        dependent.present.then_some(dependent.id)
+    }
+
+    fn load_dependent_view(&mut self, id: u64) -> Result<crate::view_generation::DependentView, i32> {
+        use crate::view_generation::DependentView as State;
+        use ffi::ViewDependentState as Wire;
+
+        let view = ffi::load_dependent_view(self.0.as_mut(), id);
+        service_result(view.code)?;
+        Ok(match view.state {
+            Wire::Live => State::Live,
+            Wire::Invalid => State::Invalid,
+            _ => State::Missing,
+        })
+    }
+
+    fn stage_dependent_view(&mut self) -> Result<(), i32> {
+        service_result(ffi::stage_dependent_view(self.0.as_mut()))
+    }
+}
+
+fn generate_view_schema(
+    catalog: Pin<&mut ffi::ViewGenerationCatalog>, replacing: bool, original_id: u64,
+) -> ffi::ViewGenerationResult {
+    use crate::view_generation::{generate_view, ViewGenerationError as Error};
+    use ffi::ViewGenerationStatus as Status;
+
+    let (status, code) = match generate_view(
+        &mut ViewGenerationWire(catalog),
+        replacing.then_some(original_id),
+    ) {
+        Ok(()) => (Status::Ready, 0),
+        Err(Error::Service(code)) => (Status::ServiceError, code),
+        Err(Error::Conflict) => (Status::Conflict, 0),
+        Err(Error::RecycledTrigger) => (Status::RecycledTrigger, 0),
+    };
+    ffi::ViewGenerationResult { status, code }
 }
 
 fn prefetch_slot(subject: crate::create_catalog::Subject) -> usize {

@@ -177,58 +177,191 @@ int ObCreateViewHelper::fetch_view_dependencies_()
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+struct ViewGenerationCatalog
+{
+  ObCreateViewHelper &helper;
+  // Catalog pointers remain valid under the helper's schema guard for this call.
+  const ObTriggerInfo *trigger = nullptr;
+  const ObTableSchema *dependent_view = nullptr;
+
+  ViewGenerationId allocate_identity()
+  {
+    ObIDGenerator generator;
+    uint64_t id = OB_INVALID_ID;
+    const int code = helper.gen_object_ids_(1, generator);
+    return {code == OB_SUCCESS ? generator.next(id) : code, id};
+  }
+
+  int stage_view(uint64_t id)
+  {
+    int ret = OB_SUCCESS;
+    auto &schema = helper.new_view_schema_;
+    if (OB_FAIL(ObSchemaUtils::alloc_schema(helper.allocator_, helper.arg_.schema_, schema))) {
+    } else if (schema == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      schema->set_table_id(id);
+    }
+    return ret;
+  }
+
+  int expand_definition()
+  {
+    return helper.print_view_expanded_definition_();
+  }
+
+  ViewGenerationCount load_privileges(uint64_t id)
+  {
+    auto &privileges = helper.obj_privs_;
+    const int code = helper.schema_guard_wrapper_.get_obj_privs(id, ObObjectType::TABLE, privileges);
+    return {code, static_cast<size_t>(privileges.count())};
+  }
+
+  int stage_privilege(size_t slot)
+  {
+    int ret = OB_SUCCESS;
+    std::pair<ObRawObjPrivArray, ObRawObjPrivArray> unpacked;
+    const auto &privilege = helper.obj_privs_.at(slot);
+    if (OB_FAIL(ObPrivPacker::raw_option_obj_priv_from_pack(privilege.get_obj_privs(), unpacked.first))) {
+    } else if (OB_FAIL(ObPrivPacker::raw_no_option_obj_priv_from_pack(privilege.get_obj_privs(), unpacked.second))) {
+    } else {
+      ret = helper.raw_obj_privs_.push_back(unpacked);
+    }
+    return ret;
+  }
+
+  const ObIArray<uint64_t> &triggers() const
+  {
+    return helper.orig_table_schema_->get_trigger_list();
+  }
+
+  ViewTriggerLookup load_trigger(size_t slot)
+  {
+    trigger = nullptr;
+    const int code = helper.schema_guard_wrapper_.get_trigger_info(triggers().at(slot), trigger);
+    if (code != OB_SUCCESS || trigger == nullptr) {
+      return {code, ViewTriggerState::Missing};
+    }
+    return {code, trigger->is_in_recyclebin() ? ViewTriggerState::Recycled : ViewTriggerState::Live};
+  }
+
+  int stage_trigger()
+  {
+    return helper.trigger_infos_.push_back(trigger);
+  }
+
+  size_t dependent_count() const
+  {
+    return helper.dep_objs_.count();
+  }
+
+  ViewDependentId dependent_id(size_t slot) const
+  {
+    const auto &entry = helper.dep_objs_.at(slot);
+    return {entry.second == ObObjectType::VIEW, entry.first};
+  }
+
+  ViewDependentLookup load_dependent_view(uint64_t id)
+  {
+    dependent_view = nullptr;
+    const int code = helper.schema_guard_wrapper_.get_table_schema(id, dependent_view);
+    if (code != OB_SUCCESS || dependent_view == nullptr) {
+      return {code, ViewDependentState::Missing};
+    }
+    const bool invalid = dependent_view->get_object_status() == ObObjectStatus::INVALID;
+    return {code, invalid ? ViewDependentState::Invalid : ViewDependentState::Live};
+  }
+
+  int stage_dependent_view()
+  {
+    return helper.dep_views_.push_back(dependent_view);
+  }
+};
+
+ViewGenerationId allocate_view_identity(ViewGenerationCatalog &catalog) noexcept
+{
+  return catalog.allocate_identity();
+}
+
+int32_t stage_view_schema(ViewGenerationCatalog &catalog, uint64_t id) noexcept
+{
+  return catalog.stage_view(id);
+}
+
+int32_t expand_view_definition(ViewGenerationCatalog &catalog) noexcept
+{
+  return catalog.expand_definition();
+}
+
+ViewGenerationCount load_view_privileges(ViewGenerationCatalog &catalog, uint64_t id) noexcept
+{
+  return catalog.load_privileges(id);
+}
+
+int32_t stage_view_privilege(ViewGenerationCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.stage_privilege(slot);
+}
+
+size_t view_trigger_count(const ViewGenerationCatalog &catalog) noexcept
+{
+  return catalog.triggers().count();
+}
+
+ViewTriggerLookup load_view_trigger(ViewGenerationCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.load_trigger(slot);
+}
+
+int32_t stage_view_trigger(ViewGenerationCatalog &catalog) noexcept
+{
+  return catalog.stage_trigger();
+}
+
+size_t view_dependent_count(const ViewGenerationCatalog &catalog) noexcept
+{
+  return catalog.dependent_count();
+}
+
+ViewDependentId view_dependent_id(const ViewGenerationCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.dependent_id(slot);
+}
+
+ViewDependentLookup load_dependent_view(ViewGenerationCatalog &catalog, uint64_t id) noexcept
+{
+  return catalog.load_dependent_view(id);
+}
+
+int32_t stage_dependent_view(ViewGenerationCatalog &catalog) noexcept
+{
+  return catalog.stage_dependent_view();
+}
+} // namespace oceanbase::sql::command
+
 int ObCreateViewHelper::generate_schemas_()
 {
-  int ret = OB_SUCCESS;
-  ObIDGenerator id_generator;
-  const uint64_t object_cnt = 1;
-  uint64_t object_id = OB_INVALID_ID;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(gen_object_ids_(object_cnt, id_generator))) {
-  } else if (OB_FAIL(id_generator.next(object_id))) {
-  } else if (OB_FAIL(ObSchemaUtils::alloc_schema(allocator_, arg_.schema_, new_view_schema_))) {
-  } else if (OB_UNLIKELY(OB_ISNULL(new_view_schema_))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    new_view_schema_->set_table_id(object_id);
-  }
-  if (FAILEDx(print_view_expanded_definition_())) {
-  }
-  if (OB_SUCC(ret) && OB_NOT_NULL(orig_table_schema_)) {
-    const uint64_t orig_table_id = orig_table_schema_->get_table_id();
-    if (OB_FAIL(schema_guard_wrapper_.get_obj_privs(orig_table_id, ObObjectType::TABLE, obj_privs_))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < obj_privs_.count(); ++i) {
-        std::pair<ObRawObjPrivArray, ObRawObjPrivArray> raw_obj_priv;
-        ObObjPriv &obj_priv = obj_privs_.at(i);
-        if (OB_FAIL(ObPrivPacker::raw_option_obj_priv_from_pack(obj_priv.get_obj_privs(), raw_obj_priv.first))) {
-        } else if (OB_FAIL(ObPrivPacker::raw_no_option_obj_priv_from_pack(obj_priv.get_obj_privs(), raw_obj_priv.second))) {
-        } else if (OB_FAIL(raw_obj_privs_.push_back(raw_obj_priv))) {
-        }
-      }
-    }
-    const ObIArray<uint64_t> &trigger_list = orig_table_schema_->get_trigger_list();
-    for (int64_t i = 0; OB_SUCC(ret) && i < trigger_list.count(); ++i) {
-      const ObTriggerInfo* trigger_info = nullptr;
-      if (OB_FAIL(schema_guard_wrapper_.get_trigger_info(trigger_list.at(i), trigger_info))) {
-      } else if (OB_ISNULL(trigger_info)) {
+  using namespace oceanbase::sql::command;
+  int ret = check_inner_stat_();
+  if (OB_SUCC(ret)) {
+    ViewGenerationCatalog catalog{*this};
+    const bool replacing = orig_table_schema_ != nullptr;
+    const auto result = generate_view_schema(catalog, replacing,
+        replacing ? orig_table_schema_->get_table_id() : OB_INVALID_ID);
+    switch (result.status) {
+      case ViewGenerationStatus::Ready:
+        break;
+      case ViewGenerationStatus::ServiceError:
+        ret = result.code;
+        break;
+      case ViewGenerationStatus::Conflict:
         ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-      } else if (OB_UNLIKELY(trigger_info->is_in_recyclebin())) {
+        break;
+      case ViewGenerationStatus::RecycledTrigger:
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(trigger_infos_.push_back(trigger_info))) {
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < dep_objs_.count(); ++i) {
-      if (ObObjectType::VIEW == dep_objs_.at(i).second) {
-        const ObTableSchema* view_schema = nullptr;
-        if (OB_FAIL(schema_guard_wrapper_.get_table_schema(dep_objs_.at(i).first, view_schema))) {
-        } else if (OB_ISNULL(view_schema)) {
-          ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-        } else if (ObObjectStatus::INVALID == view_schema->get_object_status()) {
-          // do nothing
-        } else if (OB_FAIL(dep_views_.push_back(view_schema))) {
-        }
-      }
+        break;
     }
   }
   RS_TRACE(generate_schemas);
