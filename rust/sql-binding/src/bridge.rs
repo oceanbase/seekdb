@@ -1314,6 +1314,7 @@ mod ffi {
     enum StoredExpressionKind {
         Check,
         GeneratedInteger,
+        GeneratedText,
     }
 
     struct StoredExpressionContext {
@@ -1629,6 +1630,7 @@ fn bind_stored_expression(
     let kind = match mode.kind {
         ffi::StoredExpressionKind::Check => Some(StoredExpression::Check),
         ffi::StoredExpressionKind::GeneratedInteger => Some(StoredExpression::GeneratedInteger),
+        ffi::StoredExpressionKind::GeneratedText => Some(StoredExpression::GeneratedText),
         _ => None,
     };
     let expression = match (kind, table_lookup(table)) {

@@ -5010,14 +5010,18 @@ int ObDMLResolver::resolve_generated_column_expr(const ObString &expr_str,
   OZ(ObRawExprUtils::parse_expr_node_from_str(expr_str, expr_factory->get_allocator(), parsed, sql_mode));
   CK(OB_NOT_NULL(parsed.statement()));
   if (OB_SUCC(ret) && used_for_generated_column && stmt != nullptr && table_schema != nullptr
-      && column_schema != nullptr && !column_schema->is_hidden()
-      && ob_is_integer_type(column_schema->get_data_type())) {
-    binding::StoredExpressionContext mode{};
-    mode.kind = binding::StoredExpressionKind::GeneratedInteger;
-    mode.no_unsigned_subtraction = is_no_unsigned_subtraction(sql_mode);
-    mode.collation = static_cast<uint16_t>(cs_type);
-    OZ(try_lower_stored_expression(*parsed.statement(), table_item, *table_schema, *stmt,
-                                   mode, ref_expr, handled));
+      && column_schema != nullptr && !column_schema->is_hidden()) {
+    const ObObjType column_type = column_schema->get_data_type();
+    const bool integer = ob_is_integer_type(column_type);
+    if (integer || column_type == ObCharType || column_type == ObVarcharType) {
+      binding::StoredExpressionContext mode{};
+      mode.kind = integer ? binding::StoredExpressionKind::GeneratedInteger
+                          : binding::StoredExpressionKind::GeneratedText;
+      mode.no_unsigned_subtraction = is_no_unsigned_subtraction(sql_mode);
+      mode.collation = static_cast<uint16_t>(cs_type);
+      OZ(try_lower_stored_expression(*parsed.statement(), table_item, *table_schema, *stmt,
+                                     mode, ref_expr, handled));
+    }
   }
   if (OB_SUCC(ret) && !handled) {
     OZ(ObRawExprUtils::build_generated_column_expr(*expr_factory, *session_info, *parsed.statement(),

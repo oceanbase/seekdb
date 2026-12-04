@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    BindingCatalog, BoundRelation, BoundTable, ColumnScope, Expression, QueryContext, RelationId,
+    BindingCatalog, BoundRelation, BoundTable, ColumnScope, ConcatSyntax, Expression, QueryContext, RelationId,
     ScopedTable, catalog::{ColumnVisibility, Table}, namespace::Namespace, scalar::OperandInput,
     types::ScalarType,
 };
@@ -66,6 +66,7 @@ pub(crate) fn plan_check(
 pub(crate) enum StoredExpression {
     Check,
     GeneratedInteger,
+    GeneratedText,
 }
 
 pub(crate) fn bind_stored_expression(
@@ -74,7 +75,7 @@ pub(crate) fn bind_stored_expression(
 ) -> Option<Expression> {
     table.columns.retain(|column| {
         column.visibility != ColumnVisibility::Hidden && !column.auto_increment
-            && (kind != StoredExpression::GeneratedInteger || !column.generated)
+            && (kind == StoredExpression::Check || !column.generated)
     });
     let tables = [ScopedTable {
         id: RelationId(relation),
@@ -95,8 +96,30 @@ pub(crate) fn bind_stored_expression(
             && supported_operand(&bound),
         StoredExpression::GeneratedInteger => matches!(bound, Expression::Arithmetic(_))
             && is_integer_expression(&bound),
+        StoredExpression::GeneratedText => matches!(bound,
+            Expression::CaseConversion { .. } | Expression::Concat { .. } | Expression::StringEdit { .. })
+            && is_text(&bound) && is_text_expression(&bound),
     };
     supported.then_some(bound)
+}
+
+fn is_text_expression(expression: &Expression) -> bool {
+    use sql_parser::expression::StringEditFunction::{Left, Right, Substring};
+
+    match expression {
+        Expression::Null => true,
+        Expression::Column(_) | Expression::Literal(_) => is_text(expression),
+        Expression::CaseConversion { operands, .. }
+        | Expression::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
+            operands.iter().all(is_text_expression)
+        }
+        Expression::StringEdit { function: Left | Right | Substring, operands, .. } => {
+            operands.split_first().is_some_and(|(value, positions)| {
+                is_text_expression(value) && positions.iter().all(is_integer_expression)
+            })
+        }
+        _ => false,
+    }
 }
 
 fn is_integer_expression(expression: &Expression) -> bool {
