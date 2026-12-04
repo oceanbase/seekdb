@@ -3551,6 +3551,28 @@ mod ffi {
         sql: Vec<u8>,
     }
 
+    enum ForeignKeyValidationSide { Source, Parent, Child }
+
+    struct ForeignKeyValidationObject {
+        code: i32,
+        found: bool,
+        recycled: bool,
+        database_id: u64,
+    }
+
+    struct ForeignKeyValidationKey {
+        found: bool,
+        parent_id: u64,
+        child_id: u64,
+    }
+
+    enum ForeignKeyValidationCatalogStatus { Ready, CatalogError, TableUnavailable, ForeignKeyMissing, DatabaseMissing }
+
+    struct ForeignKeyValidationBinding {
+        code: i32,
+        status: ForeignKeyValidationCatalogStatus,
+    }
+
     enum IndexNameStatus {
         Ok,
         Invalid,
@@ -6537,6 +6559,16 @@ mod ffi {
         fn prepare_check_validation(reader: Pin<&mut CheckValidationReader>, predicate: &[u8]) -> i32;
         fn before_check_validation_query(reader: Pin<&mut CheckValidationReader>);
         fn query_check_validation(reader: Pin<&mut CheckValidationReader>) -> CheckValidationRow;
+        type ForeignKeyValidationCatalog;
+        fn read_foreign_key_validation_table(
+            catalog: Pin<&mut ForeignKeyValidationCatalog>, side: ForeignKeyValidationSide, id: u64,
+        ) -> ForeignKeyValidationObject;
+        fn read_foreign_key_validation_database(
+            catalog: Pin<&mut ForeignKeyValidationCatalog>, side: ForeignKeyValidationSide, id: u64,
+        ) -> ForeignKeyValidationObject;
+        fn read_foreign_key_validation_key(
+            catalog: Pin<&mut ForeignKeyValidationCatalog>, id: i64,
+        ) -> ForeignKeyValidationKey;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
         fn link_check_function_argument(binder: Pin<&mut CheckExpressionBinder>, previous: usize) -> i32;
@@ -7851,6 +7883,9 @@ mod ffi {
             child: &ForeignKeyValidationSource<'_>, child_columns: &[IndexColumnName<'_>],
             parent: &ForeignKeyValidationSource<'_>, parent_columns: &[IndexColumnName<'_>],
         ) -> ForeignKeyValidationQuery;
+        fn bind_foreign_key_validation_catalog(
+            catalog: Pin<&mut ForeignKeyValidationCatalog>, source_id: u64, foreign_key_id: i64,
+        ) -> ForeignKeyValidationBinding;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
@@ -15216,6 +15251,64 @@ impl AsRef<[u8]> for ffi::IndexColumnName<'_> {
     fn as_ref(&self) -> &[u8] {
         self.text
     }
+}
+
+impl From<crate::foreign_key::ValidationSide> for ffi::ForeignKeyValidationSide {
+    fn from(side: crate::foreign_key::ValidationSide) -> Self {
+        use crate::foreign_key::ValidationSide;
+        match side {
+            ValidationSide::Source => Self::Source,
+            ValidationSide::Parent => Self::Parent,
+            ValidationSide::Child => Self::Child,
+        }
+    }
+}
+
+struct ForeignKeyValidationWire<'a>(Pin<&'a mut ffi::ForeignKeyValidationCatalog>);
+
+impl crate::foreign_key::ValidationCatalog for ForeignKeyValidationWire<'_> {
+    type Error = i32;
+
+    fn table(
+        &mut self, side: crate::foreign_key::ValidationSide, id: u64,
+    ) -> Result<Option<crate::foreign_key::ValidationTable>, i32> {
+        let fact = ffi::read_foreign_key_validation_table(self.0.as_mut(), side.into(), id);
+        service_result(fact.code)?;
+        Ok(fact.found.then_some(crate::foreign_key::ValidationTable {
+            database_id: fact.database_id,
+            recycled: fact.recycled,
+        }))
+    }
+
+    fn database(&mut self, side: crate::foreign_key::ValidationSide, id: u64) -> Result<Option<bool>, i32> {
+        let fact = ffi::read_foreign_key_validation_database(self.0.as_mut(), side.into(), id);
+        service_result(fact.code)?;
+        Ok(fact.found.then_some(fact.recycled))
+    }
+
+    fn foreign_key(&mut self, id: i64) -> Result<Option<crate::foreign_key::ValidationEndpoints>, i32> {
+        let fact = ffi::read_foreign_key_validation_key(self.0.as_mut(), id);
+        Ok(fact.found.then_some(crate::foreign_key::ValidationEndpoints {
+            parent_id: fact.parent_id,
+            child_id: fact.child_id,
+        }))
+    }
+}
+
+fn bind_foreign_key_validation_catalog(
+    catalog: Pin<&mut ffi::ForeignKeyValidationCatalog>, source_id: u64, foreign_key_id: i64,
+) -> ffi::ForeignKeyValidationBinding {
+    use crate::foreign_key::{bind_validation_catalog, ValidationCatalogError as Error};
+    use ffi::ForeignKeyValidationCatalogStatus as Status;
+
+    let (status, code) = match bind_validation_catalog(&mut ForeignKeyValidationWire(catalog), source_id, foreign_key_id) {
+        Ok(()) => (Status::Ready, 0),
+        Err(Error::Catalog(code)) => (Status::CatalogError, code),
+        Err(Error::TableUnavailable) => (Status::TableUnavailable, 0),
+        Err(Error::ForeignKeyMissing) => (Status::ForeignKeyMissing, 0),
+        Err(Error::DatabaseMissing) => (Status::DatabaseMissing, 0),
+    };
+    ffi::ForeignKeyValidationBinding { code, status }
 }
 
 fn build_foreign_key_validation_query(

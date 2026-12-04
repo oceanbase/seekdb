@@ -18,6 +18,7 @@
 #include "ob_constraint_task.h"
 #include "rust/sql_command.h"
 #include "sql/syntax.h"
+#include <array>
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
@@ -233,67 +234,80 @@ int ObForeignKeyConstraintValidationTask::process()
   return ret;
 }
 
-int ObForeignKeyConstraintValidationTask::check_fk_by_send_sql() const
+namespace oceanbase::sql::command
 {
-  int ret = OB_SUCCESS;
-  ObTraceIdGuard trace_id_guard(trace_id_);
-  const ObConstraint *constraint = nullptr;
-  ObSchemaGetterGuard schema_guard;
-  // notice that data_table_id_ may be parent_table_id or child_table_id,
-  // for example: data_table_id will be parent_table_id when altering non-ref column type of parent table.
-  //
-  const ObTableSchema *data_table_schema = nullptr;
-  const ObDatabaseSchema *data_database_schema = nullptr;
-  const ObTableSchema *child_table_schema = nullptr;
-  const ObDatabaseSchema *child_database_schema = nullptr;
-  const ObTableSchema *parent_table_schema = nullptr;
-  const ObDatabaseSchema *parent_database_schema = nullptr;
-  ObForeignKeyInfo fk_info;
-  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( data_table_id_, data_table_schema))) {
-  } else if (OB_ISNULL(data_table_schema) || data_table_schema->is_in_recyclebin()) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(schema_guard.get_database_schema( data_table_schema->get_database_id(), data_database_schema))) {
-  } else if (OB_ISNULL(data_database_schema) || data_database_schema->is_in_recyclebin()) {
-    // ob drop database to recyclebin won't drop its tables to recyclebin, but will drop fk of its tables directly.
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(get_foreign_key_info(data_table_schema, foregin_key_id_, fk_info))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( fk_info.parent_table_id_, parent_table_schema))) {
-  } else if (OB_ISNULL(parent_table_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(schema_guard.get_table_schema( fk_info.child_table_id_, child_table_schema))) {
-  } else if (OB_ISNULL(child_table_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(schema_guard.get_database_schema( child_table_schema->get_database_id(), child_database_schema))) {
-  } else if (OB_ISNULL(child_database_schema)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(schema_guard.get_database_schema( parent_table_schema->get_database_id(), parent_database_schema))) {
-  } else if (OB_ISNULL(parent_database_schema)) {
-    ret = OB_ERR_SYS;
-  } else if (OB_FAIL(check_fk_constraint_data_valid(*child_table_schema, *child_database_schema, *parent_table_schema, *parent_database_schema, fk_info))) {
-  }
-  return ret;
+struct ForeignKeyValidationCatalog
+{
+  ObSchemaGetterGuard &guard;
+  // The guard keeps these catalog objects alive through the validation scan.
+  std::array<const ObTableSchema *, 3> tables{};
+  std::array<const ObDatabaseSchema *, 3> databases{};
+  const ObForeignKeyInfo *foreign_key{};
+};
+
+ForeignKeyValidationObject read_foreign_key_validation_table(
+    ForeignKeyValidationCatalog &catalog, ForeignKeyValidationSide side, uint64_t id) noexcept
+{
+  auto &table = catalog.tables[static_cast<size_t>(side)];
+  const int ret = catalog.guard.get_table_schema(id, table);
+  const bool found = ret == OB_SUCCESS && table != nullptr;
+  return {ret, found, found && table->is_in_recyclebin(), found ? table->get_database_id() : 0};
 }
 
-int ObForeignKeyConstraintValidationTask::get_foreign_key_info(const ObTableSchema *table_schema, const int64_t foreign_key_id, ObForeignKeyInfo &fk_info)
+ForeignKeyValidationObject read_foreign_key_validation_database(
+    ForeignKeyValidationCatalog &catalog, ForeignKeyValidationSide side, uint64_t id) noexcept
 {
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(table_schema)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const ObIArray<ObForeignKeyInfo> &fk_infos = table_schema->get_foreign_key_infos();
-    bool found = false;
-    for (int64_t i = 0; OB_SUCC(ret) && i < fk_infos.count() && !found; ++i) {
-      if (foreign_key_id == fk_infos.at(i).foreign_key_id_) {
-        fk_info = fk_infos.at(i);
-        found = true;
-      }
-    }
-    if (!found) {
-      ret = OB_ENTRY_NOT_EXIST;
+  auto &database = catalog.databases[static_cast<size_t>(side)];
+  const int ret = catalog.guard.get_database_schema(id, database);
+  const bool found = ret == OB_SUCCESS && database != nullptr;
+  return {ret, found, found && database->is_in_recyclebin(), 0};
+}
+
+ForeignKeyValidationKey read_foreign_key_validation_key(ForeignKeyValidationCatalog &catalog, int64_t id) noexcept
+{
+  const auto *source = catalog.tables[static_cast<size_t>(ForeignKeyValidationSide::Source)];
+  const auto &keys = source->get_foreign_key_infos();
+  for (int64_t index = 0; index < keys.count(); ++index) {
+    const auto &key = keys.at(index);
+    if (id == key.foreign_key_id_) {
+      catalog.foreign_key = &key;
+      return {true, key.parent_table_id_, key.child_table_id_};
     }
   }
-  return ret;
+  return {false, 0, 0};
+}
+} // namespace oceanbase::sql::command
+
+int ObForeignKeyConstraintValidationTask::check_fk_by_send_sql() const
+{
+  using namespace oceanbase::sql::command;
+  ObTraceIdGuard trace_id_guard(trace_id_);
+  ObSchemaGetterGuard guard;
+  const int ret = ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+
+  // The task source can be either endpoint of the foreign key.
+  ForeignKeyValidationCatalog catalog{guard};
+  const auto binding = bind_foreign_key_validation_catalog(catalog, data_table_id_, foregin_key_id_);
+  switch (binding.status) {
+    case ForeignKeyValidationCatalogStatus::Ready: {
+      const auto child = static_cast<size_t>(ForeignKeyValidationSide::Child);
+      const auto parent = static_cast<size_t>(ForeignKeyValidationSide::Parent);
+      return check_fk_constraint_data_valid(*catalog.tables[child], *catalog.databases[child],
+          *catalog.tables[parent], *catalog.databases[parent], *catalog.foreign_key);
+    }
+    case ForeignKeyValidationCatalogStatus::CatalogError:
+      return binding.code;
+    case ForeignKeyValidationCatalogStatus::TableUnavailable:
+      return OB_TABLE_NOT_EXIST;
+    case ForeignKeyValidationCatalogStatus::ForeignKeyMissing:
+      return OB_ENTRY_NOT_EXIST;
+    case ForeignKeyValidationCatalogStatus::DatabaseMissing:
+      return OB_ERR_SYS;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 namespace

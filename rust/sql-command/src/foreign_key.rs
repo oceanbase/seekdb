@@ -1480,6 +1480,67 @@ pub(crate) struct ValidationRelation<'a, C> {
     pub columns: &'a [C],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValidationSide {
+    Source,
+    Parent,
+    Child,
+}
+
+pub(crate) struct ValidationTable {
+    pub database_id: u64,
+    pub recycled: bool,
+}
+
+pub(crate) struct ValidationEndpoints {
+    pub parent_id: u64,
+    pub child_id: u64,
+}
+
+pub(crate) trait ValidationCatalog {
+    type Error;
+
+    fn table(&mut self, side: ValidationSide, id: u64) -> Result<Option<ValidationTable>, Self::Error>;
+
+    /// Returns the database's recycle-bin status if it exists.
+    fn database(&mut self, side: ValidationSide, id: u64) -> Result<Option<bool>, Self::Error>;
+
+    fn foreign_key(&mut self, id: i64) -> Result<Option<ValidationEndpoints>, Self::Error>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ValidationCatalogError<E> {
+    Catalog(E),
+    TableUnavailable,
+    ForeignKeyMissing,
+    DatabaseMissing,
+}
+
+pub(crate) fn bind_validation_catalog<C: ValidationCatalog>(
+    catalog: &mut C, source_id: u64, foreign_key_id: i64,
+) -> Result<(), ValidationCatalogError<C::Error>> {
+    use ValidationCatalogError as Error;
+    use ValidationSide::{Child, Parent, Source};
+
+    let source = catalog.table(Source, source_id).map_err(Error::Catalog)?
+        .filter(|table| !table.recycled).ok_or(Error::TableUnavailable)?;
+    // Recycling a database can leave its table visible after removing its foreign keys.
+    if catalog.database(Source, source.database_id).map_err(Error::Catalog)? != Some(false) {
+        return Err(Error::TableUnavailable);
+    }
+    let endpoints = catalog.foreign_key(foreign_key_id).map_err(Error::Catalog)?
+        .ok_or(Error::ForeignKeyMissing)?;
+    let parent = catalog.table(Parent, endpoints.parent_id).map_err(Error::Catalog)?
+        .ok_or(Error::TableUnavailable)?;
+    let child = catalog.table(Child, endpoints.child_id).map_err(Error::Catalog)?
+        .ok_or(Error::TableUnavailable)?;
+    catalog.database(Child, child.database_id).map_err(Error::Catalog)?
+        .ok_or(Error::DatabaseMissing)?;
+    catalog.database(Parent, parent.database_id).map_err(Error::Catalog)?
+        .ok_or(Error::DatabaseMissing)?;
+    Ok(())
+}
+
 fn push_validation_projection<C: AsRef<[u8]>>(sql: &mut Vec<u8>, source: &ValidationRelation<'_, C>) {
     for (index, column) in source.columns.iter().enumerate() {
         if index != 0 {
@@ -1540,6 +1601,92 @@ pub(crate) fn foreign_key_validation_query<C: AsRef<[u8]>>(
 #[cfg(test)]
 mod validation_query_tests {
     use super::*;
+    use ValidationSide::{Child, Parent, Source};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Read {
+        Table(ValidationSide, u64),
+        Database(ValidationSide, u64),
+        Key(i64),
+    }
+
+    #[derive(Default)]
+    struct TestCatalog {
+        reads: Vec<Read>,
+        absent: Option<Read>,
+        failed: Option<Read>,
+        recycled: Option<Read>,
+    }
+
+    impl TestCatalog {
+        fn record(&mut self, read: Read) -> Result<bool, i32> {
+            self.reads.push(read);
+            if self.failed == Some(read) {
+                return Err(-1);
+            }
+            Ok(self.absent != Some(read))
+        }
+    }
+
+    impl ValidationCatalog for TestCatalog {
+        type Error = i32;
+
+        fn table(&mut self, side: ValidationSide, id: u64) -> Result<Option<ValidationTable>, i32> {
+            let read = Read::Table(side, id);
+            Ok(self.record(read)?.then_some(ValidationTable {
+                database_id: id + 100,
+                recycled: self.recycled == Some(read),
+            }))
+        }
+
+        fn database(&mut self, side: ValidationSide, id: u64) -> Result<Option<bool>, i32> {
+            let read = Read::Database(side, id);
+            Ok(self.record(read)?.then_some(self.recycled == Some(read)))
+        }
+
+        fn foreign_key(&mut self, id: i64) -> Result<Option<ValidationEndpoints>, i32> {
+            Ok(self.record(Read::Key(id))?.then_some(ValidationEndpoints { parent_id: 20, child_id: 30 }))
+        }
+    }
+
+    #[test]
+    fn resolves_tables_then_databases_with_distinct_missing_diagnostics() {
+        use Read::*;
+        use ValidationCatalogError::*;
+        let reads = [
+            Table(Source, 20), Database(Source, 120), Key(9), Table(Parent, 20),
+            Table(Child, 30), Database(Child, 130), Database(Parent, 120),
+        ];
+        let mut catalog = TestCatalog::default();
+        assert_eq!(bind_validation_catalog(&mut catalog, 20, 9), Ok(()));
+        assert_eq!(catalog.reads, reads);
+
+        for (index, expected) in [
+            TableUnavailable, TableUnavailable, ForeignKeyMissing, TableUnavailable,
+            TableUnavailable, DatabaseMissing, DatabaseMissing,
+        ].into_iter().enumerate() {
+            let mut catalog = TestCatalog { absent: Some(reads[index]), ..TestCatalog::default() };
+            assert_eq!(bind_validation_catalog(&mut catalog, 20, 9), Err(expected));
+            assert_eq!(catalog.reads, reads[..=index]);
+        }
+        let mut catalog = TestCatalog { failed: Some(Table(Parent, 20)), ..TestCatalog::default() };
+        assert_eq!(bind_validation_catalog(&mut catalog, 20, 9), Err(Catalog(-1)));
+        assert_eq!(catalog.reads, reads[..4]);
+    }
+
+    #[test]
+    fn checks_source_recycling_before_looking_up_its_foreign_key() {
+        for (recycled, len) in [(Read::Table(Source, 20), 1), (Read::Database(Source, 120), 2)] {
+            let mut catalog = TestCatalog { recycled: Some(recycled), ..TestCatalog::default() };
+            assert_eq!(
+                bind_validation_catalog(&mut catalog, 20, 9),
+                Err(ValidationCatalogError::TableUnavailable),
+            );
+            assert_eq!(catalog.reads.len(), len);
+        }
+        let mut catalog = TestCatalog { recycled: Some(Read::Database(Child, 130)), ..TestCatalog::default() };
+        assert_eq!(bind_validation_catalog(&mut catalog, 20, 9), Ok(()));
+    }
 
     #[test]
     fn validation_preserves_key_order_and_ignores_partial_null_child_keys() {

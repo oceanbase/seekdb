@@ -283,6 +283,15 @@ int32_t restore_check_rollback(
     CheckRollbackWriter &writer, CheckRollbackFlag enabled, CheckRollbackFlag relied, CheckRollbackFlag validated) noexcept;
 void before_submit_check_rollback(CheckRollbackWriter &writer) noexcept;
 int32_t submit_check_rollback(CheckRollbackWriter &writer) noexcept;
+struct ForeignKeyValidationCatalog;
+enum class ForeignKeyValidationSide : uint8_t;
+struct ForeignKeyValidationObject;
+struct ForeignKeyValidationKey;
+ForeignKeyValidationObject read_foreign_key_validation_table(
+    ForeignKeyValidationCatalog &catalog, ForeignKeyValidationSide side, uint64_t id) noexcept;
+ForeignKeyValidationObject read_foreign_key_validation_database(
+    ForeignKeyValidationCatalog &catalog, ForeignKeyValidationSide side, uint64_t id) noexcept;
+ForeignKeyValidationKey read_foreign_key_validation_key(ForeignKeyValidationCatalog &catalog, int64_t id) noexcept;
 struct CheckValidationReader;
 struct CheckValidationRow;
 int32_t prepare_check_validation(CheckValidationReader &reader, rust::Slice<const uint8_t> predicate) noexcept;
