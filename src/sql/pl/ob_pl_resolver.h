@@ -591,7 +591,7 @@ private:
                               const common::ObIArray<share::schema::ObRoutineParam *> &param_list,
                               ObPLCallStmt *stmt,
                               ObPLFunctionAST &func);
-  int resolve_declare_cursor(const peg::Node *parse_tree, ObPLPackageAST &func);
+  int bind_package_cursor(const peg::Node &syntax, ObPLPackageAST &func);
   int resolve_declare_cursor(const peg::Node *parse_tree,
                              ObPLDeclareCursorStmt *stmt,
                              ObPLAstUnit &func);

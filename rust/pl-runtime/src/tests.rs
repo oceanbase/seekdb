@@ -2774,7 +2774,7 @@ fn cursor_declaration_binds_the_name_and_preserves_the_query() {
     let [syntax] = block_declarations(parsed.root()) else {
         panic!("expected one cursor declaration");
     };
-    match bind_package_cursor_declaration(syntax, |_| false) {
+    match bind_package_cursor_declaration(syntax, 64, |_| false) {
         PackageCursorDeclaration::Bound { name, query } => {
             assert_eq!(name, b"LiveRows");
             let span = query.span();
@@ -2783,8 +2783,23 @@ fn cursor_declaration_binds_the_name_and_preserves_the_query() {
         _ => panic!("expected a bound cursor declaration"),
     }
     assert!(matches!(
-        bind_package_cursor_declaration(syntax, |name| name.eq_ignore_ascii_case(b"liverows")),
+        bind_package_cursor_declaration(syntax, 64, |name| name.eq_ignore_ascii_case(b"liverows")),
         PackageCursorDeclaration::Duplicate(b"LiveRows"),
+    ));
+    assert!(matches!(
+        bind_package_cursor_declaration(syntax, 7, |_| panic!("overlong names must not reach the catalog")),
+        PackageCursorDeclaration::NameTooLong(b"LiveRows"),
+    ));
+
+    let source = "PROCEDURE p() BEGIN DECLARE `游标` CURSOR FOR SELECT 1; END".as_bytes();
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let [syntax] = block_declarations(parsed.root()) else {
+        panic!("expected one cursor declaration");
+    };
+    assert!(matches!(
+        bind_package_cursor_declaration(syntax, 64, |_| false),
+        PackageCursorDeclaration::Bound { name, .. } if name == "游标".as_bytes(),
     ));
 }
 

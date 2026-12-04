@@ -696,7 +696,7 @@ int ObPLResolver::resolve(const peg::Node *parse_tree, ObPLPackageAST &package_a
       OZ (resolve_interface_pragma(parse_tree, package_ast));
       break;
     case peg::NodeKind::PlCursor:
-      OZ (resolve_declare_cursor(parse_tree, package_ast));
+      OZ (bind_package_cursor(*parse_tree, package_ast));
       if (OB_SUCC(ret) && !package_ast.is_modifies_sql_data()) { package_ast.set_reads_sql_data(); }
       break;
     default:
@@ -3650,26 +3650,33 @@ int ObPLResolver::prepare_cursor_declaration(const ObString &cursor_name,
   return ret;
 }
 
-int ObPLResolver::resolve_declare_cursor(const peg::Node *parse_tree, ObPLPackageAST &func)
+int ObPLResolver::bind_package_cursor(const peg::Node &syntax, ObPLPackageAST &func)
 {
   int ret = OB_SUCCESS;
   auto &scope = current_block_->get_namespace();
-  const auto declaration = runtime::bind_package_cursor_declaration(*parse_tree, scope);
+  const auto declaration = runtime::bind_package_cursor_declaration(syntax, scope, OB_MAX_MYSQL_PL_IDENT_LENGTH);
   using Status = runtime::PackageCursorDeclarationStatus;
-  if (declaration.status == Status::Unsupported) {
-    OZ (resolve_declare_cursor(parse_tree, nullptr, func));
-  } else {
-    const ObString spelling(declaration.name.size(), reinterpret_cast<const char *>(declaration.name.data()));
-    if (declaration.status == Status::Duplicate) {
+  const ObString spelling(declaration.name.size(), reinterpret_cast<const char *>(declaration.name.data()));
+  switch (declaration.status) {
+    case Status::NameTooLong:
+      ret = OB_ERR_IDENTIFIER_TOO_LONG;
+      LOG_USER_ERROR(OB_ERR_IDENTIFIER_TOO_LONG, spelling.length(), spelling.ptr());
+      break;
+    case Status::Duplicate:
       ret = OB_ERR_SP_DUP_CURSOR;
       LOG_USER_ERROR(OB_ERR_SP_DUP_CURSOR, spelling.length(), spelling.ptr());
-    } else {
+      break;
+    case Status::Bound: {
       ObString name;
       int64_t index = OB_INVALID_INDEX;
       OZ (ob_write_string(resolve_ctx_.allocator_, spelling, name));
       OZ (prepare_cursor_declaration(name, declaration.query, scope, func, index));
       LOG_TRACE("bound package cursor declaration in Rust", "package", func.get_name(), "cursor", name, K(ret));
+      break;
     }
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
   }
   return ret;
 }

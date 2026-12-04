@@ -340,7 +340,8 @@ mod ffi {
     }
 
     enum PackageCursorDeclarationStatus {
-        Unsupported,
+        Invalid,
+        NameTooLong,
         Duplicate,
         Bound,
     }
@@ -730,7 +731,9 @@ mod ffi {
             context: &NativeSqlPrepareContext,
         ) -> BodyCompilation;
         // C++ consumes the borrowed syntax and name while the parsed statement is live.
-        unsafe fn bind_package_cursor_declaration<'a>(syntax: &'a SyntaxNode, scope: &ObPLBlockNS)
+        unsafe fn bind_package_cursor_declaration<'a>(
+            syntax: &'a SyntaxNode, scope: &ObPLBlockNS, max_name_bytes: usize,
+        )
             -> PackageCursorDeclaration<'a>;
         fn compile_parameter_default(
             syntax: &SyntaxNode,
@@ -790,14 +793,16 @@ mod ffi {
 fn bind_package_cursor_declaration<'a>(
     syntax: &'a sql_parser::Node,
     scope: &ffi::ObPLBlockNS,
+    max_name_bytes: usize,
 ) -> ffi::PackageCursorDeclaration<'a> {
     use crate::compiler::PackageCursorDeclaration as Declaration;
     use ffi::PackageCursorDeclarationStatus as Status;
 
     let (status, name, query) = match crate::compiler::bind_package_cursor_declaration(
-        syntax, |name| ffi::package_cursor_declared(scope, name),
+        syntax, max_name_bytes, |name| ffi::package_cursor_declared(scope, name),
     ) {
-        Declaration::Unsupported => (Status::Unsupported, &[][..], syntax),
+        Declaration::Invalid => (Status::Invalid, &[][..], syntax),
+        Declaration::NameTooLong(name) => (Status::NameTooLong, name, syntax),
         Declaration::Duplicate(name) => (Status::Duplicate, name, syntax),
         Declaration::Bound { name, query } => (Status::Bound, name, query),
     };

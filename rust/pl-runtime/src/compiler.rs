@@ -124,19 +124,23 @@ pub enum PackageCursorLookup {
 }
 
 pub(crate) enum PackageCursorDeclaration<'a> {
-    Unsupported,
+    Invalid,
+    NameTooLong(&'a [u8]),
     Duplicate(&'a [u8]),
     Bound { name: &'a [u8], query: &'a Node },
 }
 
 pub(crate) fn bind_package_cursor_declaration<'a>(
     syntax: &'a Node,
+    max_name_bytes: usize,
     exists: impl FnOnce(&[u8]) -> bool,
 ) -> PackageCursorDeclaration<'a> {
     let Some((name, query)) = cursor_declaration(syntax) else {
-        return PackageCursorDeclaration::Unsupported;
+        return PackageCursorDeclaration::Invalid;
     };
-    if exists(name) {
+    if name.len() > max_name_bytes {
+        PackageCursorDeclaration::NameTooLong(name)
+    } else if exists(name) {
         PackageCursorDeclaration::Duplicate(name)
     } else {
         PackageCursorDeclaration::Bound { name, query }
@@ -147,7 +151,8 @@ fn cursor_declaration(node: &Node) -> Option<(&[u8], &Node)> {
     if node.kind() != NodeKind::PlCursor {
         return None;
     }
-    Some((identifier(cursor_name(node))?, cursor_query(node)))
+    let name = cursor_name(node);
+    (name.kind() == NodeKind::Ident).then(|| (name.as_text(), cursor_query(node)))
 }
 
 fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
@@ -1155,7 +1160,8 @@ impl<'a> Block<'a> {
                 }
                 NodeKind::PlCursor => {
                     let (name, query) = cursor_declaration(node)?;
-                    is_supported_cursor_query(query).then_some(BlockDeclaration::Cursor(name, query))
+                    is_supported_cursor_query(query)
+                        .then_some(BlockDeclaration::Cursor(scoped_identifier(name)?, query))
                 }
                 NodeKind::PlConditionDeclaration => Some(BlockDeclaration::Condition(
                     identifier(condition_name(node))?,
@@ -1377,7 +1383,10 @@ fn identifier(node: &Node) -> Option<&[u8]> {
     let [name] = name_parts(node) else {
         return None;
     };
-    let name = name.as_text();
+    scoped_identifier(name.as_text())
+}
+
+fn scoped_identifier(name: &[u8]) -> Option<&[u8]> {
     // Longer PL identifiers belong to the existing identifier diagnostic path.
     (!name.is_empty() && name.len() <= 64 && name.is_ascii()).then_some(name)
 }
