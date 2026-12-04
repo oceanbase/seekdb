@@ -105,8 +105,8 @@ int load_row_schema(
   } else if (OB_FAIL(guard.get_table_schema(table_id, out.table))) {
   } else if (nullptr == out.table || out.table->get_schema_version() != table_version) {
     ret = OB_SCHEMA_EAGAIN;
-  } else if (!out.table->is_user_table() || out.table->is_heap_organized_table()
-      || out.table->has_partition() || out.table->get_rowkey_column_num() != 1
+  } else if (!out.table->is_user_table() || !out.table->is_index_organized_table()
+      || out.table->get_part_level() != PARTITION_LEVEL_ZERO || out.table->get_rowkey_column_num() != 1
       || out.table->get_column_count() != 2 || out.table->get_constraint_count() != 0
       || !out.table->get_trigger_list().empty() || !out.table->get_foreign_key_infos().empty()
       || !out.table->get_simple_index_infos().empty()) {
@@ -221,14 +221,29 @@ int32_t NativeTransaction::finish_statement(bool succeeded) noexcept
   return ret;
 }
 
+int32_t NativeTransaction::commit() noexcept
+{
+  auto &tx = *state_;
+  if (!tx.started || tx.unusable || tx.statement) {
+    return OB_STATE_NOT_MATCH;
+  }
+  return finish(true);
+}
+
 int32_t NativeTransaction::rollback() noexcept
+{
+  return finish(false);
+}
+
+int32_t NativeTransaction::finish(bool commit) noexcept
 {
   auto &tx = *state_;
   tx.statement.reset();
   int ret = OB_SUCCESS;
   if (nullptr != tx.descriptor) {
     if (tx.started) {
-      ret = tx.service->rollback_tx(*tx.descriptor, tx.deadline);
+      ret = commit ? tx.service->commit_tx(*tx.descriptor, tx.deadline)
+                   : tx.service->rollback_tx(*tx.descriptor, tx.deadline);
     }
     const int released = tx.service->release_tx(*tx.descriptor);
     if (OB_SUCCESS == ret) {

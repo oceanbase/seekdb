@@ -42,6 +42,7 @@ public:
   ~NativeTransaction();
   int32_t start_statement() noexcept;
   int32_t finish_statement(bool succeeded) noexcept;
+  int32_t commit() noexcept;
   int32_t rollback() noexcept;
   int32_t insert(uint64_t table_id, int64_t catalog_version, int64_t table_version,
                  int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept;
@@ -51,6 +52,7 @@ public:
 private:
   struct State;
   explicit NativeTransaction(std::unique_ptr<State> state) noexcept;
+  int32_t finish(bool commit) noexcept;
   std::unique_ptr<State> state_;
 
   friend std::unique_ptr<NativeTransaction> start_native_transaction(

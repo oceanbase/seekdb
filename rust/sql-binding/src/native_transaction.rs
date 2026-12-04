@@ -69,6 +69,10 @@ impl<'session> Transaction<'session> {
         Ok(Statement { transaction: self, failed: false, closed: false })
     }
 
+    pub fn commit(mut self) -> Result<(), ExecutionError> {
+        check_code(self.inner.pin_mut().commit())
+    }
+
     pub fn rollback(mut self) -> Result<(), ExecutionError> {
         check_code(self.inner.pin_mut().rollback())
     }

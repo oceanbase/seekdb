@@ -93,6 +93,7 @@ pub(crate) mod ffi {
         ) -> UniquePtr<NativeTransaction>;
         fn start_statement(self: Pin<&mut NativeTransaction>) -> i32;
         fn finish_statement(self: Pin<&mut NativeTransaction>, succeeded: bool) -> i32;
+        fn commit(self: Pin<&mut NativeTransaction>) -> i32;
         fn rollback(self: Pin<&mut NativeTransaction>) -> i32;
         fn insert(
             self: Pin<&mut NativeTransaction>,
