@@ -4342,8 +4342,11 @@ int ObSelectResolver::lower_bound_query(const binding::StatementBinding &result,
   }
   if (!grouped) {
     if (!result.approximate.enabled) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_order_items().count(); ++i) {
-        OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
+      for (size_t i = 0; OB_SUCC(ret) && i < result.order.size(); ++i) {
+        // An output reference shares the projection, whose implicit casts are already installed.
+        if (result.order[i].expression.kind != binding::ExpressionKind::OutputColumn) {
+          OZ(select_stmt->get_order_items().at(i).expr_->formalize(session_info_));
+        }
       }
     }
     OZ(select_stmt->formalize_stmt(session_info_, false));
