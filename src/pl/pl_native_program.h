@@ -149,6 +149,7 @@ struct NativeSessionAssignment
   std::variant<int64_t, NativeVariableTarget> target_;
   bool is_default_;
   std::optional<NativeSqlScalar> sql_value_;
+  bool decimal_arithmetic_ = false;
 };
 
 struct NativeSessionRead

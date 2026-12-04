@@ -2859,7 +2859,8 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         }
       }
       if (OB_SUCC(ret)) {
-        commands.push_back({NativeSessionAssignment{target, setting.is_default, std::move(scalar)}, std::move(bindings)});
+        commands.push_back({NativeSessionAssignment{target, setting.is_default, std::move(scalar),
+                                                    setting.decimal_arithmetic}, std::move(bindings)});
       }
       continue;
     }
@@ -3589,8 +3590,12 @@ int ObPLExecState::execute()
         OX (binding.set_accuracy(command.bind_types_[index].accuracy_));
         if (OB_SUCC(ret) && setting != nullptr && std::holds_alternative<NativeVariableTarget>(setting->target_)
             && value.kind == runtime::ScalarKind::Decimal && !value.has_decimal_display_scale) {
-          // A Rust-initialized DECIMAL local uses its declared scale when printed by SET.
-          binding.set_scale(binding.get_accuracy().get_scale());
+          if (setting->decimal_arithmetic_) {
+            // SET publishes the display scale of a computed Number independently of its arithmetic type.
+            binding.ObObj::set_scale(OB_MAX_DECIMAL_SCALE);
+          } else {
+            binding.set_scale(binding.get_accuracy().get_scale());
+          }
         }
         if (command.bind_types_[index].read_local_) {
           OZ (normalize_local_binding(*ctx.exec_ctx_->get_my_session(), bind_allocator, binding));

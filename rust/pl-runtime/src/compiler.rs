@@ -272,7 +272,7 @@ pub enum CommandKind {
     CaseCompare { host_results: [Option<crate::SqlId>; 2] },
     SignalValue { kind: SignalValueKind, offset: usize, package: Option<PackageVariable>, requires_function: bool },
     Diagnostics { stacked: bool, slots: Vec<Slot> },
-    Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
+    Setting { name: Vec<u8>, scope: SettingScope, is_default: bool, decimal_arithmetic: bool },
     SetUserVariableFromQuery { name: Vec<u8>, offset: usize },
     SetVariableFromExpression { name: Vec<u8>, scope: SettingScope, offset: usize, is_query: bool },
     Call(ProcedureCall),
@@ -5082,13 +5082,19 @@ impl<'a> Binder<'a> {
                 return Err(CompileError::RestrictedAutocommit);
             }
         }
+        let mut decimal_arithmetic = false;
         let value = match value {
-            Some(RoutineValue::Scalar { input: Input::Arithmetic(..) | Input::Quotient(..), syntax }) => {
-                // External variables use the SQL expression's type and display scale.
-                let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
-                return self.bind_setting_expression(name, scope, &expression);
+            Some(RoutineValue::Scalar { input, syntax }) => {
+                if matches!(input, Input::Arithmetic(..) | Input::Quotient(..)) {
+                    decimal_arithmetic = matches!(input, Input::Arithmetic(..))
+                        && self.setting_decimal_operands(input);
+                    if !decimal_arithmetic {
+                        let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
+                        return self.bind_setting_expression(name, scope, &expression);
+                    }
+                }
+                Some(input)
             }
-            Some(RoutineValue::Scalar { input, .. }) => Some(input),
             Some(RoutineValue::Sql { expression, .. }) => {
                 return self.bind_setting_expression(name, scope, expression);
             }
@@ -5104,8 +5110,7 @@ impl<'a> Binder<'a> {
             }
             Some(value) => {
                 let ty = self.scalar_argument_type(value)?;
-                // Computed DECIMALs can have a SQL display scale different from their calculation type.
-                if matches!(ty, SqlType::Decimal(_)) && !matches!(value, Input::Variable(_)) {
+                if matches!(ty, SqlType::Decimal(_)) && !decimal_arithmetic && !matches!(value, Input::Variable(_)) {
                     return Err(CompileError::Unsupported);
                 }
                 let input = self.bind_input(value, Some(ty))?;
@@ -5113,7 +5118,7 @@ impl<'a> Binder<'a> {
             }
         };
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::Setting { name: name.to_vec(), scope, is_default: value.is_none() },
+            kind: CommandKind::Setting { name: name.to_vec(), scope, is_default: value.is_none(), decimal_arithmetic },
             route_position: None,
             route_sql: Vec::new(),
             sql: Vec::new(),
@@ -5122,6 +5127,19 @@ impl<'a> Binder<'a> {
         })?;
         self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::default() });
         Ok(())
+    }
+
+    fn setting_decimal_operands(&self, input: &Input<'_>) -> bool {
+        match input {
+            Input::Arithmetic(IntegerOperation::Add | IntegerOperation::Sub | IntegerOperation::Mul, operands) => {
+                operands.iter().all(|operand| self.setting_decimal_operands(operand))
+            }
+            Input::Literal(Value::Decimal(value)) => value.exact_type().scale() <= sql_decimal::MAX_SCALE,
+            Input::Variable(_) | Input::Positional(_) | Input::TriggerField(..) => {
+                matches!(self.input_type(input), Ok(Some(SqlType::Decimal(_))))
+            }
+            _ => false,
+        }
     }
 
     fn bind_user_variable_query(&mut self, name: &[u8], query: &PlSqlExpression<'a>) -> Result<(), CompileError> {

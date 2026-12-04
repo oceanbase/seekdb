@@ -1702,6 +1702,34 @@ fn setting_expressions_keep_sql_values_and_bindings_in_order() {
 }
 
 #[test]
+fn setting_publishes_a_native_decimal_computation() {
+    use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
+    use sql_decimal::{Decimal, DecimalType};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::SqlType;
+
+    let source = b"BEGIN SET @total=(amount+0.250)*1.00; END";
+    let ty = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let parameters = [Parameter { name: b"amount", ty, output: false }];
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|_, _, _| panic!("exact DECIMAL arithmetic must bind locally"),
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, options).unwrap().unwrap();
+    let decimal = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![decimal(b"8.005")]).unwrap();
+    assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
+    let request = run_to_query(&mut runtime, frame);
+    let command = &compiled.sql_commands[request.command as usize];
+    assert!(matches!(&command.kind, CommandKind::Setting {
+        name, scope: SettingScope::User, decimal_arithmetic: true, .. } if name == b"total"));
+    assert_eq!(request.bindings, [decimal(b"8.25500")]);
+}
+
+#[test]
 fn system_variable_case_uses_the_host_unsigned_type() {
     use crate::compiler::{compile_routine, CommandKind};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
@@ -1963,9 +1991,9 @@ fn bare_set_prefers_the_local_scope_and_can_use_a_runtime_value() {
     let [set, reset] = body.sql_commands.as_slice() else {
         panic!("only the two session assignments should issue host requests");
     };
-    assert!(matches!(&set.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: false }
+    assert!(matches!(&set.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: false, .. }
         if name == b"time_zone"));
-    assert!(matches!(&reset.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true }
+    assert!(matches!(&reset.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true, .. }
         if name.eq_ignore_ascii_case(b"time_zone")));
 
     let mut runtime = Runtime::default();
@@ -2030,7 +2058,7 @@ fn named_set_binds_numeric_literals_with_their_sql_types() {
         panic!("each assignment should have one host command");
     };
     let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-    assert!(matches!(&global.kind, CommandKind::Setting { name, scope: SettingScope::Global, is_default: false }
+    assert!(matches!(&global.kind, CommandKind::Setting { name, scope: SettingScope::Global, is_default: false, .. }
         if name == b"sql_select_limit"));
     assert_eq!(global.inputs, [signed]);
     assert_eq!(negative.inputs, [signed]);
@@ -2054,12 +2082,6 @@ fn named_set_binds_numeric_literals_with_their_sql_types() {
         }
         runtime.resume(request.id, SqlReply::Values(vec![]), crate::WarningWindow::default()).unwrap();
     }
-
-    let computed = b"SET @fraction=123.40+0.00";
-    let parsed = parse(
-        computed, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
-    ).unwrap();
-    assert!(compile_routine(parsed.root(), computed, &[], None, COMPILE_OPTIONS).unwrap().is_none());
 }
 
 #[test]
@@ -2088,11 +2110,11 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
     let [session, user, default] = body.sql_commands.as_slice() else {
         panic!("each nonlocal assignment should have one host command");
     };
-    assert!(matches!(&session.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: false }
+    assert!(matches!(&session.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: false, .. }
         if name == b"time_zone"));
-    assert!(matches!(&user.kind, CommandKind::Setting { name, scope: SettingScope::User, is_default: false }
+    assert!(matches!(&user.kind, CommandKind::Setting { name, scope: SettingScope::User, is_default: false, .. }
         if name == b"seen"));
-    assert!(matches!(&default.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true }
+    assert!(matches!(&default.kind, CommandKind::Setting { name, scope: SettingScope::Session, is_default: true, .. }
         if name == b"time_zone"));
     let program = Arc::new(body.program.unwrap());
     for (fail, warn) in [(false, false), (true, false), (false, true)] {

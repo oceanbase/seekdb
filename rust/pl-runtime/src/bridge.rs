@@ -212,6 +212,7 @@ mod ffi {
         scope: SettingScope,
         name: Vec<u8>,
         is_default: bool,
+        decimal_arithmetic: bool,
     }
 
     enum CallState {
@@ -1719,7 +1720,7 @@ fn compile_body(
                 use crate::compiler::SettingScope;
                 use ffi::StatementOp as Op;
                 let mut setting = ffi::VariableSetting {
-                    scope: ffi::SettingScope::None, name: Vec::new(), is_default: false,
+                    scope: ffi::SettingScope::None, name: Vec::new(), is_default: false, decimal_arithmetic: false,
                 };
                 let mut call = ffi::ProcedureCall {
                     state: ffi::CallState::None, id: 0, version: 0, output_arguments: Vec::new(),
@@ -1801,7 +1802,7 @@ fn compile_body(
                         source_offset = expression_offset;
                         (Op::ConvertAssignment, 0, Vec::new(), false)
                     }
-                    CommandKind::Setting { name, scope, is_default } => {
+                    CommandKind::Setting { name, scope, is_default, decimal_arithmetic } => {
                         setting = ffi::VariableSetting {
                             scope: match scope {
                                 SettingScope::User => ffi::SettingScope::User,
@@ -1810,11 +1811,13 @@ fn compile_body(
                             },
                             name,
                             is_default,
+                            decimal_arithmetic,
                         };
                         (Op::Sql, 0, Vec::new(), false)
                     }
                     CommandKind::SetUserVariableFromQuery { name, offset } => {
-                        setting = ffi::VariableSetting { scope: ffi::SettingScope::User, name, is_default: false };
+                        setting.scope = ffi::SettingScope::User;
+                        setting.name = name;
                         source_offset = offset;
                         (Op::SetUserVariableFromQuery, 0, Vec::new(), false)
                     }
@@ -1824,7 +1827,8 @@ fn compile_body(
                             SettingScope::Session => ffi::SettingScope::Session,
                             SettingScope::Global => ffi::SettingScope::Global,
                         };
-                        setting = ffi::VariableSetting { scope, name, is_default: false };
+                        setting.scope = scope;
+                        setting.name = name;
                         source_offset = offset;
                         (if is_query { Op::SetSystemVariableFromQuery } else { Op::SetVariableFromScalar },
                          0, Vec::new(), false)
