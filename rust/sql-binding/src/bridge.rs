@@ -325,6 +325,7 @@ mod ffi {
         Charset,
         CollationName,
         CharacterCodes,
+        ConvertCharset,
         SetCollation,
         IfNull,
         Coalesce,
@@ -3739,6 +3740,7 @@ impl EncodedExpressions {
                             StringEditFunction::Charset => ffi::OperationKind::Charset,
                             StringEditFunction::CollationName => ffi::OperationKind::CollationName,
                             StringEditFunction::CharacterCodes => ffi::OperationKind::CharacterCodes,
+                            StringEditFunction::ConvertCharset => ffi::OperationKind::ConvertCharset,
                         };
                         (kind, name, operands)
                     }

@@ -129,6 +129,7 @@ pub enum StringEditFunction {
     Charset,
     CollationName,
     CharacterCodes,
+    ConvertCharset,
 }
 
 impl Node {
@@ -545,10 +546,17 @@ impl Node {
             .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
     }
 
-    pub fn character_constructor(&self) -> Option<(&[Node], &Node)> {
+    pub fn charset_function(&self) -> Option<(StringEditFunction, &[Node], &Node)> {
         let (name, arguments) = self.unqualified_function()?;
         let (charset, values) = arguments.split_last()?;
-        (name.eq_ignore_ascii_case("char") && !values.is_empty()).then_some((values, charset))
+        let function = if name.eq_ignore_ascii_case("char") && !values.is_empty() {
+            StringEditFunction::CharacterCodes
+        } else if name.eq_ignore_ascii_case("convert") && values.len() == 1 {
+            StringEditFunction::ConvertCharset
+        } else {
+            return None;
+        };
+        Some((function, values, charset))
     }
 
     pub fn function_charset(&self) -> Option<&[u8]> {
