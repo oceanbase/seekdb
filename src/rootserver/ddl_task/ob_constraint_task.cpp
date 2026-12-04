@@ -296,26 +296,27 @@ int ObForeignKeyConstraintValidationTask::get_foreign_key_info(const ObTableSche
   return ret;
 }
 
-int ObForeignKeyConstraintValidationTask::get_column_names(
-    const ObTableSchema &table_schema,
-    const ObIArray<uint64_t> &column_ids,
-    ObIArray<ObString> &column_name_str) const
+namespace
+{
+int read_foreign_key_validation_columns(
+    const ObTableSchema &schema, const ObIArray<uint64_t> &column_ids,
+    ObIArray<oceanbase::sql::command::IndexColumnName> &columns)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!table_schema.is_valid() || column_ids.count() <= 0)) {
+  if (OB_UNLIKELY(!schema.is_valid() || column_ids.empty())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
-      const uint64_t column_id = column_ids.at(i);
-      const ObColumnSchemaV2 *column_schema = nullptr;
-      if (OB_ISNULL(column_schema = table_schema.get_column_schema(column_id))) {
+      const auto *column = schema.get_column_schema(column_ids.at(i));
+      if (OB_ISNULL(column)) {
         ret = OB_ERR_SYS;
-      } else if (OB_FAIL(column_name_str.push_back(column_schema->get_column_name_str()))) {
+      } else if (OB_FAIL(columns.push_back({oceanbase::sql::sql_bytes(column->get_column_name_str())}))) {
       }
     }
   }
   return ret;
 }
+} // namespace
 
 int ObForeignKeyConstraintValidationTask::check_fk_constraint_data_valid(
     const ObTableSchema &child_table_schema,
@@ -325,13 +326,14 @@ int ObForeignKeyConstraintValidationTask::check_fk_constraint_data_valid(
     const ObForeignKeyInfo &fk_info) const
 {
   int ret = OB_SUCCESS;
-  ObArray<ObString> child_column_names;
-  ObArray<ObString> parent_column_names;
+  using namespace oceanbase::sql;
+  ObSEArray<command::IndexColumnName, 4> child_column_names;
+  ObSEArray<command::IndexColumnName, 4> parent_column_names;
   ObSqlString sql_string;
   if (OB_UNLIKELY(!child_table_schema.is_valid() || !child_database_schema.is_valid() || !parent_table_schema.is_valid() || !parent_database_schema.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_column_names(child_table_schema, fk_info.child_column_ids_, child_column_names))) {
-  } else if (OB_FAIL(get_column_names(parent_table_schema, fk_info.parent_column_ids_, parent_column_names))) {
+  } else if (OB_FAIL(read_foreign_key_validation_columns(child_table_schema, fk_info.child_column_ids_, child_column_names))) {
+  } else if (OB_FAIL(read_foreign_key_validation_columns(parent_table_schema, fk_info.parent_column_ids_, parent_column_names))) {
   } else {
     ObTabletID unused_tablet_id;
     int tmp_ret = OB_SUCCESS;
@@ -343,7 +345,6 @@ int ObForeignKeyConstraintValidationTask::check_fk_constraint_data_valid(
     session_param.ddl_info_.set_source_table_hidden(child_table_schema.is_user_hidden_table());
     session_param.ddl_info_.set_dest_table_hidden(parent_table_schema.is_user_hidden_table());
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      int64_t i = 0;
       common::sqlclient::ObMySQLResult *result = NULL;
       ObSqlString child_ddl_schema_hint_str;
       ObSqlString parent_ddl_schema_hint_str;
@@ -365,59 +366,24 @@ int ObForeignKeyConstraintValidationTask::check_fk_constraint_data_valid(
             parent_table_schema.get_table_name_str().ptr()))) {
       }
       if (OB_SUCC(ret)) {
-        // print "select "
-        if (OB_FAIL(sql_string.assign_fmt("SELECT /*+ %.*s */",
-            static_cast<int>(child_ddl_schema_hint_str.length()), child_ddl_schema_hint_str.ptr()))) {
-        }
-        // print "c1, "
-        for (i = 0; OB_SUCC(ret) && i < child_column_names.count() - 1; ++i) {
-          if (OB_FAIL(sql_string.append_fmt("`%.*s`, ",
-                  static_cast<int>(child_column_names.at(i).length()),
-                  child_column_names.at(i).ptr()))) {
-          }
-        }
-        // print "c2 from db.t2 where "
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(sql_string.append_fmt("`%.*s` FROM `%.*s`.`%.*s` WHERE ",
-                  static_cast<int>(child_column_names.at(i).length()),
-                  child_column_names.at(i).ptr(),
-                  static_cast<int>(child_database_schema.get_database_name_str().length()),
-                  child_database_schema.get_database_name_str().ptr(),
-                  static_cast<int>(child_table_schema.get_table_name_str().length()),
-                  child_table_schema.get_table_name_str().ptr()))) {
-          }
-        }
-        // print "c1 is not null and "
-        for (i = 0; OB_SUCC(ret) && i < child_column_names.count() - 1; ++i) {
-          if (OB_FAIL(sql_string.append_fmt("`%.*s` IS NOT NULL AND ",
-                  static_cast<int>(child_column_names.at(i).length()),
-                  child_column_names.at(i).ptr()))) {
-          }
-        }
-        // print "c2 is not null minus select "
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(sql_string.append_fmt("`%.*s` IS NOT NULL MINUS SELECT /*+ %.*s */ ",
-                  static_cast<int>(child_column_names.at(i).length()), child_column_names.at(i).ptr(),
-                  static_cast<int>(parent_ddl_schema_hint_str.length()), parent_ddl_schema_hint_str.ptr()))) {
-          }
-        }
-        // print "c3, "
-        for (i = 0; OB_SUCC(ret) && i < parent_column_names.count() - 1; ++i) {
-          if (OB_FAIL(sql_string.append_fmt("`%.*s`, ",
-                  static_cast<int>(parent_column_names.at(i).length()),
-                  parent_column_names.at(i).ptr()))) {
-          }
-        }
-        // print "c4 from db.t1"
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(sql_string.append_fmt("`%.*s` FROM `%.*s`.`%.*s`",
-                  static_cast<int>(parent_column_names.at(i).length()),
-                  parent_column_names.at(i).ptr(),
-                  static_cast<int>(parent_database_schema.get_database_name_str().length()),
-                  parent_database_schema.get_database_name_str().ptr(),
-                  static_cast<int>(parent_table_schema.get_table_name_str().length()),
-                  parent_table_schema.get_table_name_str().ptr()))) {
-          }
+        const command::ForeignKeyValidationSource child{sql_bytes(child_database_schema.get_database_name_str()),
+            sql_bytes(child_table_schema.get_table_name_str()), sql_bytes(child_ddl_schema_hint_str.string())};
+        const command::ForeignKeyValidationSource parent{sql_bytes(parent_database_schema.get_database_name_str()),
+            sql_bytes(parent_table_schema.get_table_name_str()), sql_bytes(parent_ddl_schema_hint_str.string())};
+        const auto query = command::build_foreign_key_validation_query(
+            child, {&child_column_names.at(0), static_cast<size_t>(child_column_names.count())},
+            parent, {&parent_column_names.at(0), static_cast<size_t>(parent_column_names.count())});
+        switch (query.status) {
+          case command::ForeignKeyValidationStatus::Ready:
+            ret = sql_string.assign(reinterpret_cast<const char *>(query.sql.data()),
+                static_cast<int64_t>(query.sql.size()));
+            break;
+          case command::ForeignKeyValidationStatus::EmptyProjection:
+            ret = OB_INVALID_ARGUMENT;
+            break;
+          case command::ForeignKeyValidationStatus::Allocation:
+            ret = OB_ALLOCATE_MEMORY_FAILED;
+            break;
         }
       }
       // check data valid

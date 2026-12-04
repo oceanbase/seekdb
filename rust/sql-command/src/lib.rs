@@ -84,6 +84,7 @@ pub mod routine_mutation;
 pub mod session_management;
 pub mod storage_admin;
 pub mod system_variables;
+mod sql_text;
 pub mod table_comparison;
 pub mod table_copy;
 pub mod table_alteration;

@@ -3534,6 +3534,23 @@ mod ffi {
         text: &'a [u8],
     }
 
+    struct ForeignKeyValidationSource<'a> {
+        database: &'a [u8],
+        table: &'a [u8],
+        hint: &'a [u8],
+    }
+
+    enum ForeignKeyValidationStatus {
+        Ready,
+        EmptyProjection,
+        Allocation,
+    }
+
+    struct ForeignKeyValidationQuery {
+        status: ForeignKeyValidationStatus,
+        sql: Vec<u8>,
+    }
+
     enum IndexNameStatus {
         Ok,
         Invalid,
@@ -7830,6 +7847,10 @@ mod ffi {
             reader: Pin<&mut CheckValidationReader>, predicate: &[u8],
             empty_table: bool, check: bool, alter_state: bool,
         ) -> CheckValidationResult;
+        fn build_foreign_key_validation_query(
+            child: &ForeignKeyValidationSource<'_>, child_columns: &[IndexColumnName<'_>],
+            parent: &ForeignKeyValidationSource<'_>, parent_columns: &[IndexColumnName<'_>],
+        ) -> ForeignKeyValidationQuery;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
@@ -15189,6 +15210,30 @@ fn validate_check_scan(
         Err(ValidationError::InvalidNull) => (Status::InvalidNull, 0),
     };
     ffi::CheckValidationResult { code, status }
+}
+
+impl AsRef<[u8]> for ffi::IndexColumnName<'_> {
+    fn as_ref(&self) -> &[u8] {
+        self.text
+    }
+}
+
+fn build_foreign_key_validation_query(
+    child: &ffi::ForeignKeyValidationSource<'_>, child_columns: &[ffi::IndexColumnName<'_>],
+    parent: &ffi::ForeignKeyValidationSource<'_>, parent_columns: &[ffi::IndexColumnName<'_>],
+) -> ffi::ForeignKeyValidationQuery {
+    use crate::foreign_key::{foreign_key_validation_query, ValidationQueryError, ValidationRelation};
+    use ffi::ForeignKeyValidationStatus as Status;
+
+    let (status, sql) = match foreign_key_validation_query(
+        &ValidationRelation { database: child.database, table: child.table, hint: child.hint, columns: child_columns },
+        &ValidationRelation { database: parent.database, table: parent.table, hint: parent.hint, columns: parent_columns },
+    ) {
+        Ok(sql) => (Status::Ready, sql),
+        Err(ValidationQueryError::EmptyProjection) => (Status::EmptyProjection, Vec::new()),
+        Err(ValidationQueryError::Allocation) => (Status::Allocation, Vec::new()),
+    };
+    ffi::ForeignKeyValidationQuery { status, sql }
 }
 
 fn bind_check_expression(binder: Pin<&mut ffi::CheckExpressionBinder>, count: usize, column_level: bool) -> i32 {

@@ -72,9 +72,6 @@ public:
   static int get_foreign_key_info(const share::schema::ObTableSchema *table_schema, const int64_t foreign_key_id, share::schema::ObForeignKeyInfo &fk_info);
 private:
   int check_fk_by_send_sql() const;
-  int get_column_names(const share::schema::ObTableSchema &table_schema,
-      const common::ObIArray<uint64_t> &column_ids,
-      common::ObIArray<ObString> &column_name_str) const;
   int check_fk_constraint_data_valid(
       const share::schema::ObTableSchema &child_table_schema,
       const share::schema::ObDatabaseSchema &child_database_schema,

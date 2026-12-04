@@ -297,14 +297,7 @@ impl Sql {
     }
 
     fn identifier(&mut self, name: &[u8]) {
-        self.0.push(b'`');
-        for &byte in name {
-            if byte == b'`' {
-                self.0.push(byte);
-            }
-            self.0.push(byte);
-        }
-        self.0.push(b'`');
+        crate::sql_text::append_quoted_identifier(&mut self.0, name);
     }
 
     fn table(&mut self, table: &TableName) {

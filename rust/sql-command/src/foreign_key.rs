@@ -1472,3 +1472,84 @@ mod tests {
         }
     }
 }
+
+pub(crate) struct ValidationRelation<'a, C> {
+    pub database: &'a [u8],
+    pub table: &'a [u8],
+    pub hint: &'a [u8],
+    pub columns: &'a [C],
+}
+
+fn push_validation_projection<C: AsRef<[u8]>>(sql: &mut Vec<u8>, source: &ValidationRelation<'_, C>) {
+    for (index, column) in source.columns.iter().enumerate() {
+        if index != 0 {
+            sql.extend_from_slice(b", ");
+        }
+        crate::sql_text::append_quoted_identifier(sql, column.as_ref());
+    }
+    sql.extend_from_slice(b" FROM ");
+    crate::sql_text::append_quoted_identifier(sql, source.database);
+    sql.push(b'.');
+    crate::sql_text::append_quoted_identifier(sql, source.table);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ValidationQueryError {
+    EmptyProjection,
+    Allocation,
+}
+
+pub(crate) fn foreign_key_validation_query<C: AsRef<[u8]>>(
+    child: &ValidationRelation<'_, C>, parent: &ValidationRelation<'_, C>,
+) -> Result<Vec<u8>, ValidationQueryError> {
+    if child.columns.is_empty() || parent.columns.is_empty() {
+        return Err(ValidationQueryError::EmptyProjection);
+    }
+
+    // Each child column occurs twice and quoting can double identifier length.
+    // Reserve space for all tokens before emitting SQL.
+    let capacity = [child, parent].into_iter().fold(128usize, |size, source| {
+        source.columns.iter().fold(
+            size.saturating_add(source.database.len().saturating_mul(2))
+                .saturating_add(source.table.len().saturating_mul(2))
+                .saturating_add(source.hint.len()),
+            |size, column| size.saturating_add(column.as_ref().len().saturating_mul(4)).saturating_add(32),
+        )
+    });
+    let mut sql = Vec::new();
+    sql.try_reserve_exact(capacity).map_err(|_| ValidationQueryError::Allocation)?;
+    sql.extend_from_slice(b"SELECT /*+ ");
+    sql.extend_from_slice(child.hint);
+    sql.extend_from_slice(b" */");
+    push_validation_projection(&mut sql, child);
+    sql.extend_from_slice(b" WHERE ");
+    for (index, column) in child.columns.iter().enumerate() {
+        if index != 0 {
+            sql.extend_from_slice(b" AND ");
+        }
+        crate::sql_text::append_quoted_identifier(&mut sql, column.as_ref());
+        sql.extend_from_slice(b" IS NOT NULL");
+    }
+    sql.extend_from_slice(b" MINUS SELECT /*+ ");
+    sql.extend_from_slice(parent.hint);
+    sql.extend_from_slice(b" */ ");
+    push_validation_projection(&mut sql, parent);
+    Ok(sql)
+}
+
+#[cfg(test)]
+mod validation_query_tests {
+    use super::*;
+
+    #[test]
+    fn validation_preserves_key_order_and_ignores_partial_null_child_keys() {
+        let child = ValidationRelation {
+            database: b"child_db", table: b"child rows", hint: b"CHILD_HINT", columns: &[b"f key".as_slice(), b"s key"],
+        };
+        let parent = ValidationRelation {
+            database: b"parent_db", table: b"parent keys", hint: b"PARENT_HINT", columns: &[b"first key".as_slice(), b"second key"],
+        };
+        let sql = foreign_key_validation_query(&child, &parent).unwrap();
+        assert_eq!(sql, b"SELECT /*+ CHILD_HINT */\x60f key\x60, \x60s key\x60 FROM \x60child_db\x60.\x60child rows\x60 WHERE \x60f key\x60 IS NOT NULL AND \x60s key\x60 IS NOT NULL MINUS SELECT /*+ PARENT_HINT */ \x60first key\x60, \x60second key\x60 FROM \x60parent_db\x60.\x60parent keys\x60");
+    }
+}
