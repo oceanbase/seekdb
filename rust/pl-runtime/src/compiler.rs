@@ -1095,7 +1095,11 @@ impl<'a> RoutineValue<'a> {
 
     fn decode_with_function(node: &'a Node) -> Option<Self> {
         Self::decode(node).or_else(|| {
-            let expression = PlSqlExpression::function(node)?;
+            let expression = if node.kind() == NodeKind::SystemVariable {
+                PlSqlExpression::new(node)?
+            } else {
+                PlSqlExpression::function(node)?
+            };
             Some(Self::Sql { expression, ty: None })
         })
     }
@@ -4397,8 +4401,14 @@ impl<'a> Binder<'a> {
     fn bind_sql_value(
         &mut self, expression: &PlSqlExpression<'a>, output: Option<SqlType>, mode: QueryMode,
     ) -> Result<BoundSqlValue, CompileError> {
+        let syntax = expression.expression();
+        if syntax.kind() == NodeKind::SystemVariable
+            && !(self.options.system_variable_exists)(variable_name(syntax).as_bytes())
+        {
+            return Err(CompileError::Unsupported);
+        }
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
-        let offset = expression.expression().span().start;
+        let offset = syntax.span().start;
         let inputs = locals.into_iter().map(|binding| binding.ty).collect::<Vec<_>>();
         let requires_function = expression.requires_function();
         let output = if requires_function {

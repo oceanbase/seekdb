@@ -1631,6 +1631,43 @@ fn builtin_variable_assignment_preserves_scope_and_keeps_sql_value_on_the_host()
 }
 
 #[test]
+fn system_variable_read_after_function_assignment_uses_the_sql_host() {
+    use crate::compiler::{compile_routine, CommandKind, QueryMode};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{FloatingType, SqlType};
+
+    let source = b"BEGIN SET SESSION sql_select_limit=ABS(-5); RETURN @@session.sql_select_limit; END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|sql, operands, context| {
+            assert_eq!(sql, b"ABS(-5)");
+            assert!(operands.is_empty());
+            assert_eq!(context, SqlOperandContext::ScalarFunction);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    let ty = SqlType::Floating(FloatingType::DOUBLE);
+    let compiled = compile_routine(parsed.root(), source, &[], Some(ty), options).unwrap().unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
+    let write = run_to_query(&mut runtime, frame);
+    assert!(matches!(&compiled.sql_commands[write.command as usize].kind,
+        CommandKind::SetVariableFromFunction { name, .. } if name == b"sql_select_limit"));
+    assert_eq!(runtime.resume(write.id, SqlReply::Values(vec![]), WarningWindow::default()), Ok(None));
+    let read = run_to_query(&mut runtime, frame);
+    let command = &compiled.sql_commands[read.command as usize];
+    assert!(matches!(command.kind, CommandKind::SqlValue { mode: QueryMode::Declared, .. }));
+    assert_eq!(command.sql, b"@@session.sql_select_limit");
+    assert_eq!(runtime.resume(read.id, SqlReply::Values(vec![Value::Float64(5.0)]),
+        WarningWindow::default()), Ok(None));
+    assert!(matches!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion {
+        returned: Return::Value(Value::Float64(5.0)), ..
+    })))));
+}
+
+#[test]
 fn stored_function_condition_evaluates_only_the_reached_branch() {
     use crate::compiler::{compile_routine, CommandKind, QueryMode};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
