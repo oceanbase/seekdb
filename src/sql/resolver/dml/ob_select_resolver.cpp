@@ -2761,7 +2761,7 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
   return ret;
 }
 
-static int lower_load_value(const ExpressionBinding &value, const LoadValueBinding &program,
+static int lower_load_value(const ExpressionBinding &value, const ScalarBinding &program,
                             ObResolverParams &params, ObRawExpr *&expression)
 {
   if (value.kind != ExpressionKind::Operation) {
@@ -3520,6 +3520,47 @@ const binding::StatementBinding *binding::view_definition(const StatementBinding
   const auto &table = bound.relations[relation];
   return table.view && table.derived_index > 0 && table.derived_index <= bound.derived.size()
       ? &bound.derived[table.derived_index - 1].query : nullptr;
+}
+
+int ObDMLResolver::try_lower_stored_check(const peg::Node &node, const TableItem &table,
+                                         const ObTableSchema &schema, ObRawExpr *&expr, bool &handled)
+{
+  int ret = OB_SUCCESS;
+  handled = false;
+  ObDMLStmt *stmt = get_stmt();
+  if (stmt == nullptr || !table.is_basic_table()) {
+    return ret;
+  }
+  int64_t index = 0;
+  while (index < stmt->get_table_size() && stmt->get_table_item(index) != &table) {
+    ++index;
+  }
+  if (index == stmt->get_table_size()) {
+    return ret;
+  }
+  bool decimal_literals = false;
+  OZ(ObSQLUtils::check_enable_decimalint(params_.session_info_, decimal_literals));
+  ObSEArray<const ObTableSchema *, 1> tables;
+  OZ(tables.push_back(&schema));
+  if (OB_SUCC(ret)) {
+    binding::CatalogReader catalog(params_, tables);
+    const auto *session = params_.session_info_;
+    const binding::StoredCheckContext mode{static_cast<size_t>(index), decimal_literals,
+        session->get_min_const_integer_precision(), is_no_unsigned_subtraction(session->get_sql_mode())};
+    auto value = binding::bind_stored_check_condition(node, catalog.write_target_facts(), mode, catalog);
+    if (value.diagnostic.status == binding::BindStatus::Bound) {
+      binding::StatementBinding bound;
+      bound.operations = std::move(value.operations);
+      bound.operands = std::move(value.operands);
+      bound.literal_bytes = std::move(value.literal_bytes);
+      binding::BoundExpressions expressions{catalog, *stmt, params_, bound, *this, {}};
+      OZ(expressions.lower(value.expression, expr));
+      CK(OB_NOT_NULL(expr));
+      OZ(expr->formalize(session_info_));
+      OX(handled = true);
+    }
+  }
+  return ret;
 }
 
 int binding::lower_write_relation(const StatementBinding &bound, const CatalogReader &catalog,

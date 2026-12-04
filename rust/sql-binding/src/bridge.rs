@@ -1311,7 +1311,14 @@ mod ffi {
         binary: u64,
     }
 
-    struct LoadValueBinding {
+    struct StoredCheckContext {
+        relation: usize,
+        decimal_literals: bool,
+        min_integer_precision: i16,
+        no_unsigned_subtraction: bool,
+    }
+
+    struct ScalarBinding {
         diagnostic: Diagnostic,
         expression: ExpressionBinding,
         operations: Vec<OperationBinding>,
@@ -1499,7 +1506,10 @@ mod ffi {
             value: &Node,
             mode: LoadValueContext,
             reader: Pin<&mut CatalogReader>,
-        ) -> LoadValueBinding;
+        ) -> ScalarBinding;
+        fn bind_stored_check_condition(
+            value: &Node, table: TableFacts, mode: StoredCheckContext, reader: Pin<&mut CatalogReader>,
+        ) -> ScalarBinding;
     }
 }
 
@@ -1564,7 +1574,7 @@ fn bind_load_rhs(
     value: &sql_parser::Node,
     mode: ffi::LoadValueContext,
     reader: core::pin::Pin<&mut ffi::CatalogReader>,
-) -> ffi::LoadValueBinding {
+) -> ffi::ScalarBinding {
     let converter = RuntimeTemporalConverter::new(mode.sql_mode);
     let context = QueryContext {
         decimal_literals: mode.decimal_literals,
@@ -1584,9 +1594,40 @@ fn bind_load_rhs(
         Ok(None) => (empty_diagnostic(ffi::BindStatus::Unsupported), Expression::Null),
         Err(error) => (diagnostic(error), Expression::Null),
     };
+    encode_scalar_binding(diagnostic, expression)
+}
+
+fn bind_stored_check_condition(
+    value: &sql_parser::Node,
+    table: ffi::TableFacts,
+    mode: ffi::StoredCheckContext,
+    reader: core::pin::Pin<&mut ffi::CatalogReader>,
+) -> ffi::ScalarBinding {
+    let context = QueryContext {
+        decimal_literals: mode.decimal_literals,
+        min_integer_precision: mode.min_integer_precision,
+        no_unsigned_subtraction: mode.no_unsigned_subtraction,
+        unicode_column_names: true,
+        identifier_names_equal,
+        ..QueryContext::default()
+    };
+    let catalog = Catalog(std::cell::RefCell::new(reader));
+    let expression = match table_lookup(table) {
+        Ok(RelationLookup::Table(table)) => {
+            crate::constraint::bind_stored_check(value, table, mode.relation, context, &catalog)
+        }
+        _ => None,
+    };
+    match expression {
+        Some(expression) => encode_scalar_binding(empty_diagnostic(ffi::BindStatus::Bound), expression),
+        None => encode_scalar_binding(empty_diagnostic(ffi::BindStatus::Unsupported), Expression::Null),
+    }
+}
+
+fn encode_scalar_binding(diagnostic: ffi::Diagnostic, expression: Expression) -> ffi::ScalarBinding {
     let mut program = EncodedExpressions::default();
     let expression = program.expression(expression);
-    ffi::LoadValueBinding {
+    ffi::ScalarBinding {
         diagnostic,
         expression,
         operations: program.operations,

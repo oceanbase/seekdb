@@ -6405,6 +6405,7 @@ int ObDMLResolver::generate_check_constraint_exprs(const TableItem *table_item,
       ObSEArray<ObQualifiedName, 1> columns;
       ObString constraint_str;
       bool has_default;
+      bool bound_in_rust = false;
       using Kind = binding::CheckConstraintKind;
       using Validation = binding::CheckConstraintValidation;
       using Action = binding::CheckConstraintAction;
@@ -6439,10 +6440,12 @@ int ObDMLResolver::generate_check_constraint_exprs(const TableItem *table_item,
                  *params_.allocator_, params_.session_info_->get_dtc_params(), constraint_str))) {
       } else if (OB_FAIL(ObRawExprUtils::parse_bool_expr_node_from_str(
                  constraint_str, *(params_.allocator_), expression))) {
-      } else if (OB_FAIL(ObResolverUtils::resolve_check_constraint_expr(
+      } else if (OB_FAIL(try_lower_stored_check(*expression.statement(), *table_item, *table_schema,
+                                               check_constraint_expr, bound_in_rust))) {
+      } else if (!bound_in_rust && OB_FAIL(ObResolverUtils::resolve_check_constraint_expr(
                  params_, *expression.statement(), expression.source(), *table_schema, tmp_constraint, check_constraint_expr, NULL, &columns))) {
-      } else if (OB_FAIL(resolve_special_expr_static(table_schema, *params_.session_info_, *params_.expr_factory_, check_constraint_expr, has_default, ObResolverUtils::PureFunctionCheckStatus::DISABLE_CHECK))) {
-      } else if (table_item->is_basic_table() &&
+      } else if (!bound_in_rust && OB_FAIL(resolve_special_expr_static(table_schema, *params_.session_info_, *params_.expr_factory_, check_constraint_expr, has_default, ObResolverUtils::PureFunctionCheckStatus::DISABLE_CHECK))) {
+      } else if (!bound_in_rust && table_item->is_basic_table() &&
                  OB_FAIL(resolve_columns_for_partition_expr(check_constraint_expr,
                                                             columns,
                                                             *table_item,

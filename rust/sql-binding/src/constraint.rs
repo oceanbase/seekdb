@@ -12,6 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::{
+    BindingCatalog, BoundRelation, BoundTable, ColumnScope, Expression, QueryContext, RelationId,
+    ScopedTable, catalog::{ColumnVisibility, Table}, namespace::Namespace, scalar::OperandInput,
+    types::ScalarType,
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CheckKind {
     Expression,
@@ -54,6 +60,42 @@ pub(crate) fn plan_check(
         0
     };
     CheckPlan::Bind { optimizer_flags }
+}
+
+pub(crate) fn bind_stored_check(
+    node: &sql_parser::Node, mut table: Table, relation: usize, context: QueryContext<'_>,
+    catalog: &impl BindingCatalog,
+) -> Option<Expression> {
+    table.columns.retain(|column| column.visibility != ColumnVisibility::Hidden && !column.auto_increment);
+    let tables = [ScopedTable {
+        id: RelationId(relation),
+        relation: BoundRelation::Table(BoundTable {
+            id: table.id, version: table.version, database: Vec::new(), name: Vec::new(), alias: None,
+            database_explicit: false, index_hints: None, sampling: None, snapshot: None, partitions: None,
+        }),
+        columns: table.columns,
+        has_triggers: table.has_triggers,
+        null_extended: false,
+    }];
+    let scope = Namespace::from_tables(&tables);
+    let input = OperandInput::read(node, context)?;
+    let bound = input.bind(&scope, context, ColumnScope::FieldList, catalog).ok()??;
+    let boolean = matches!(bound,
+        Expression::Predicate(_) | Expression::Boolean(_) | Expression::SignedInteger { .. });
+    (boolean && supported_operand(&bound)).then_some(bound)
+}
+
+fn supported_operand(expression: &Expression) -> bool {
+    match expression {
+        Expression::Null | Expression::Boolean(_)
+        | Expression::SignedInteger { .. } | Expression::UnsignedInteger { .. } => true,
+        Expression::Column(_) => expression.scalar_type()
+            .is_some_and(|column| matches!(column.scalar, ScalarType::Integer(_))),
+        Expression::Arithmetic(arithmetic) => supported_operand(&arithmetic.left)
+            && supported_operand(&arithmetic.right),
+        Expression::Predicate(predicate) => !predicate.any_operand(|operand| !supported_operand(operand)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
