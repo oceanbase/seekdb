@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::index_definition::IndexFlavor;
+use sql_parser::IndexColumnSyntax;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Diagnostic {
@@ -195,6 +196,94 @@ pub(crate) fn build_inline_keys<W: InlineKeyWriter>(
     Ok(functional)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StandaloneKeyDiagnostic {
+    Collection,
+    ZeroPrefix,
+    MultivalueDisabled,
+    FunctionalVector,
+}
+
+pub(crate) struct StandaloneKeyStart {
+    pub flavor: IndexFlavor,
+    pub multivalue_expression: bool,
+    pub collection: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StandaloneKeyDomain {
+    Fulltext,
+    Vector { has_parameters: bool },
+    Spatial { count: usize, has_prefix: bool },
+}
+
+pub(crate) trait StandaloneKeyWriter {
+    type Error;
+
+    fn begin(&mut self, part: &IndexColumnSyntax<'_>) -> Result<StandaloneKeyStart, Self::Error>;
+    fn set_multivalue_storage(&mut self);
+    fn validate_vector_type(&mut self) -> Result<(), Self::Error>;
+    fn check_catalog(&mut self) -> Result<(), Self::Error>;
+    fn multivalue_enabled(&self) -> bool;
+    fn check_domain(
+        &mut self, part: &IndexColumnSyntax<'_>, declared: IndexFlavor, domain: StandaloneKeyDomain,
+    ) -> Result<(), Self::Error>;
+    fn append(&mut self, prefix: i32) -> Result<(), Self::Error>;
+    fn finish_vector(&mut self) -> Result<(), Self::Error>;
+    fn diagnose(&self, diagnostic: StandaloneKeyDiagnostic) -> Self::Error;
+}
+
+pub(crate) fn build_standalone_keys<'a, W: StandaloneKeyWriter>(
+    writer: &mut W,
+    declared: IndexFlavor,
+    parts: impl ExactSizeIterator<Item = IndexColumnSyntax<'a>>,
+    has_vector_parameters: bool,
+) -> Result<(), W::Error> {
+    use StandaloneKeyDiagnostic::*;
+    let count = parts.len();
+    let mut has_prefix = false;
+    for part in parts {
+        let key = writer.begin(&part)?;
+        if key.multivalue_expression && key.flavor == IndexFlavor::Multivalue {
+            writer.set_multivalue_storage();
+        }
+        if key.collection {
+            if key.flavor != IndexFlavor::Vector {
+                return Err(writer.diagnose(Collection));
+            }
+            writer.validate_vector_type()?;
+        }
+        let prefix = part.prefix.unwrap_or_default() as i32;
+        if part.prefix.is_some() && prefix == 0 {
+            return Err(writer.diagnose(ZeroPrefix));
+        }
+        has_prefix |= prefix != 0;
+
+        writer.check_catalog()?;
+        match key.flavor {
+            IndexFlavor::Multivalue | IndexFlavor::UniqueMultivalue => {
+                if !writer.multivalue_enabled() {
+                    return Err(writer.diagnose(MultivalueDisabled));
+                }
+            }
+            IndexFlavor::Fulltext => writer.check_domain(&part, declared, StandaloneKeyDomain::Fulltext)?,
+            IndexFlavor::Vector => {
+                if part.plain_name.is_none() {
+                    return Err(writer.diagnose(FunctionalVector));
+                }
+                let domain = StandaloneKeyDomain::Vector { has_parameters: has_vector_parameters };
+                writer.check_domain(&part, declared, domain)?;
+            }
+            _ => writer.check_domain(&part, declared, StandaloneKeyDomain::Spatial { count, has_prefix })?,
+        }
+        writer.append(prefix)?;
+    }
+    if declared == IndexFlavor::Vector && count != 0 {
+        writer.finish_vector()?;
+    }
+    Ok(())
+}
+
 pub(crate) struct KeyMember {
     pub id_matches: bool,
     pub prefix: i32,
@@ -291,6 +380,102 @@ pub(crate) fn validate_key<C: KeyCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    struct StandaloneWriter {
+        steps: Vec<(&'static str, i32)>,
+        flavor: IndexFlavor,
+        collection: bool,
+    }
+
+    impl StandaloneKeyWriter for StandaloneWriter {
+        type Error = StandaloneKeyDiagnostic;
+
+        fn begin(&mut self, _: &IndexColumnSyntax<'_>) -> Result<StandaloneKeyStart, Self::Error> {
+            self.steps.push(("begin", 0));
+            Ok(StandaloneKeyStart { flavor: self.flavor, multivalue_expression: false, collection: self.collection })
+        }
+
+        fn set_multivalue_storage(&mut self) {
+            self.steps.push(("multivalue", 0));
+        }
+
+        fn validate_vector_type(&mut self) -> Result<(), Self::Error> {
+            self.steps.push(("vector type", 0));
+            Ok(())
+        }
+
+        fn check_catalog(&mut self) -> Result<(), Self::Error> {
+            self.steps.push(("catalog", 0));
+            Ok(())
+        }
+
+        fn multivalue_enabled(&self) -> bool {
+            false
+        }
+
+        fn check_domain(
+            &mut self, _: &IndexColumnSyntax<'_>, _: IndexFlavor, domain: StandaloneKeyDomain,
+        ) -> Result<(), Self::Error> {
+            self.steps.push(match domain {
+                StandaloneKeyDomain::Spatial { has_prefix, .. } => ("spatial", i32::from(has_prefix)),
+                StandaloneKeyDomain::Fulltext => ("fulltext", 0),
+                StandaloneKeyDomain::Vector { has_parameters } => ("vector", i32::from(has_parameters)),
+            });
+            Ok(())
+        }
+
+        fn append(&mut self, prefix: i32) -> Result<(), Self::Error> {
+            self.steps.push(("append", prefix));
+            Ok(())
+        }
+
+        fn finish_vector(&mut self) -> Result<(), Self::Error> {
+            self.steps.push(("finish vector", 0));
+            Ok(())
+        }
+
+        fn diagnose(&self, diagnostic: StandaloneKeyDiagnostic) -> Self::Error {
+            diagnostic
+        }
+    }
+
+    fn bind_standalone(writer: &mut StandaloneWriter, sql: &[u8]) -> Result<(), StandaloneKeyDiagnostic> {
+        let parsed = parse(sql, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
+            .ok().unwrap();
+        let syntax = parsed.root().create_index().unwrap();
+        let declared = writer.flavor;
+        build_standalone_keys(writer, declared, syntax.columns(), true)
+    }
+
+    #[test]
+    fn standalone_rejects_collection_before_zero_prefix_and_catalog_access() {
+        let mut writer = StandaloneWriter { steps: Vec::new(), flavor: IndexFlavor::Normal, collection: true };
+        let sql = b"CREATE INDEX ix ON t(a(0))";
+        assert_eq!(bind_standalone(&mut writer, sql), Err(StandaloneKeyDiagnostic::Collection));
+        assert_eq!(writer.steps, [("begin", 0)]);
+        writer.steps.clear();
+        writer.collection = false;
+        assert_eq!(bind_standalone(&mut writer, sql), Err(StandaloneKeyDiagnostic::ZeroPrefix));
+        assert_eq!(writer.steps, [("begin", 0)]);
+    }
+
+    #[test]
+    fn standalone_uses_prior_prefix_and_finishes_vector_after_append() {
+        let mut writer = StandaloneWriter { steps: Vec::new(), flavor: IndexFlavor::Normal, collection: false };
+        bind_standalone(&mut writer, b"CREATE INDEX ix ON t(a(4),b)").unwrap();
+        assert_eq!(writer.steps, [
+            ("begin", 0), ("catalog", 0), ("spatial", 1), ("append", 4),
+            ("begin", 0), ("catalog", 0), ("spatial", 1), ("append", 0),
+        ]);
+        writer.steps.clear();
+        writer.flavor = IndexFlavor::Vector;
+        writer.collection = true;
+        bind_standalone(&mut writer, b"CREATE VECTOR INDEX ix ON t(v)").unwrap();
+        assert_eq!(writer.steps, [
+            ("begin", 0), ("vector type", 0), ("catalog", 0), ("vector", 1), ("append", 0), ("finish vector", 0),
+        ]);
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     enum InlineStep {

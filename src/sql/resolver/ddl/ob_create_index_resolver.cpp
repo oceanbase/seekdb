@@ -47,12 +47,18 @@ struct IndexDefinitionAdapter
   ObCreateIndexStmt *stmt = nullptr;
   const ObTableSchema *table = nullptr;
   const ObTableSchema *global_table = nullptr;
+  ObColumnSortItem key;
+  const ObColumnSchemaV2 *key_column = nullptr;
 
   IndexTableResult load_target(TableNameInput input, IndexForm form);
   IndexQualifierResult compare_qualifier(rust::Slice<const uint8_t> qualifier) const;
   int lower_name(rust::Slice<const uint8_t> input);
-  IndexOptionsResult lower_columns_and_options(rust::Slice<const IndexColumnInput> columns,
-      const BoundIndexOptions &options, bool use_hash);
+  StandaloneIndexKeyStart begin_key(const IndexColumnInput &column);
+  int check_key_catalog() const;
+  int check_key_domain(const IndexColumnInput &column, StandaloneIndexDomainCheck input);
+  int append_key(int32_t prefix);
+  int finish_vector_key();
+  IndexOptionsResult lower_options(const BoundIndexOptions &options, bool use_hash);
   int apply_layout(const IndexBuildLayout &layout);
   GlobalIndexTargetResult lookup_global_target();
   int build_global_schema();
@@ -151,19 +157,89 @@ int IndexDefinitionAdapter::lower_name(rust::Slice<const uint8_t> input)
   return ret;
 }
 
-IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(rust::Slice<const IndexColumnInput> columns,
-    const BoundIndexOptions &options, bool use_hash)
+StandaloneIndexKeyStart IndexDefinitionAdapter::begin_key(const IndexColumnInput &column)
 {
   int ret = OB_SUCCESS;
-  IndexOptionsResult result{};
-  if (OB_FAIL(resolver.resolve_index_columns(columns, resolver.index_keyname_,
-      options.has_vector_parameters, stmt, table))) {
-  } else if (FALSE_IT(stmt->set_index_using_type(use_hash ? USING_HASH : USING_BTREE))) {
-  } else if (OB_FAIL(resolver.apply_index_definition_options(options, *stmt))) {
+  StandaloneIndexKeyStart result{};
+  key.reset();
+  key_column = nullptr;
+  if (OB_ISNULL(stmt) || OB_ISNULL(table) || OB_ISNULL(resolver.params_.syntax_)) {
+    ret = OB_INVALID_ARGUMENT;
   } else {
-    ret = resolver.index_form(resolver.index_keyname_, result.form);
+    key.is_func_index_ = column.functional;
+    const ObString spelling = column.functional ? resolver.params_.syntax_->source(column.expression)
+        : index_definition_text(column.name);
+    if (OB_FAIL(ob_write_string(*resolver.allocator_, spelling, key.column_name_))) {
+    } else if (OB_FAIL(resolver.bind_index_key_expression(
+        key.column_name_, column.explicit_direction, result.multivalue_expression))) {
+    } else if (OB_FAIL(resolver.index_form(resolver.index_keyname_, result.form))) {
+    } else {
+      key_column = table->get_column_schema(key.column_name_);
+      result.collection = key_column != nullptr && ob_is_collection_sql_type(key_column->get_data_type());
+    }
   }
   result.code = ret;
+  return result;
+}
+
+int IndexDefinitionAdapter::check_key_catalog() const
+{
+  int ret = OB_SUCCESS;
+  bool has_fts_index = false;
+  bool has_vec_index = false;
+  if (OB_ISNULL(resolver.session_info_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    ret = share::ObVectorIndexUtil::check_table_has_vector_of_fts_index(
+        *table, *resolver.schema_checker_->get_schema_guard(), has_fts_index, has_vec_index);
+  }
+  return ret;
+}
+
+int IndexDefinitionAdapter::check_key_domain(const IndexColumnInput &column, StandaloneIndexDomainCheck input)
+{
+  int ret = OB_SUCCESS;
+  const auto declared = resolver.index_keyname(input.declared);
+  switch (input.domain) {
+    case StandaloneIndexKeyDomain::Fulltext:
+      ret = resolver.resolve_fts_index_constraint(*table, key.column_name_, declared);
+      break;
+    case StandaloneIndexKeyDomain::Vector:
+      ret = resolver.resolve_vec_index_constraint(*table, *resolver.schema_checker_,
+          key.column_name_, declared, input.has_vector_parameters);
+      break;
+    case StandaloneIndexKeyDomain::Spatial:
+      ret = resolver.resolve_spatial_index_constraint(*table, key.column_name_, input.count, declared,
+          column.explicit_direction, column.functional ? &column.expression : nullptr, nullptr, input.has_prefix);
+      break;
+  }
+  return ret;
+}
+
+int IndexDefinitionAdapter::append_key(int32_t prefix)
+{
+  key.prefix_len_ = prefix;
+  return resolver.add_sort_column(key);
+}
+
+int IndexDefinitionAdapter::finish_vector_key()
+{
+  int ret = OB_SUCCESS;
+  const auto &columns = stmt->get_create_index_arg().index_columns_;
+  if (OB_FAIL(resolver.set_vec_column_name(columns.at(0).column_name_))) {
+  } else if (OB_FAIL(resolver.set_table_name(table->get_table_name()))) {
+  }
+  return ret;
+}
+
+IndexOptionsResult IndexDefinitionAdapter::lower_options(const BoundIndexOptions &options, bool use_hash)
+{
+  IndexOptionsResult result{};
+  stmt->set_index_using_type(use_hash ? USING_HASH : USING_BTREE);
+  result.code = resolver.apply_index_definition_options(options, *stmt);
+  if (OB_SUCCESS == result.code) {
+    result.code = resolver.index_form(resolver.index_keyname_, result.form);
+  }
   return result;
 }
 
@@ -325,10 +401,71 @@ int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t>
   return ctx.lower_name(name);
 }
 
-IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
-    rust::Slice<const IndexColumnInput> columns, const BoundIndexOptions &options, bool use_hash) noexcept
+StandaloneIndexKeyStart begin_standalone_index_key(IndexDefinitionAdapter &ctx, const IndexColumnInput &column) noexcept
 {
-  return ctx.lower_columns_and_options(columns, options, use_hash);
+  return ctx.begin_key(column);
+}
+
+void set_standalone_multivalue_storage(IndexDefinitionAdapter &ctx) noexcept
+{
+  ctx.stmt->get_create_index_arg().index_type_ = INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL;
+}
+
+int32_t validate_standalone_vector_type(const IndexDefinitionAdapter &ctx) noexcept
+{
+  bool is_sparse = false;
+  return share::ObVectorIndexUtil::is_sparse_vec_col(ctx.key_column->get_extended_type_info(), is_sparse);
+}
+
+int32_t check_standalone_index_key_catalog(const IndexDefinitionAdapter &ctx) noexcept
+{
+  return ctx.check_key_catalog();
+}
+
+bool standalone_multivalue_enabled() noexcept
+{
+  return config::_enable_add_fulltext_index_to_existing_table();
+}
+
+int32_t check_standalone_index_key_domain(IndexDefinitionAdapter &ctx, const IndexColumnInput &column,
+    StandaloneIndexDomainCheck input) noexcept
+{
+  return ctx.check_key_domain(column, input);
+}
+
+int32_t append_standalone_index_key(IndexDefinitionAdapter &ctx, int32_t prefix) noexcept
+{
+  return ctx.append_key(prefix);
+}
+
+int32_t finish_standalone_vector_key(IndexDefinitionAdapter &ctx) noexcept
+{
+  return ctx.finish_vector_key();
+}
+
+int32_t report_standalone_index_key_error(const IndexDefinitionAdapter &ctx,
+    StandaloneIndexKeyDiagnostic diagnostic) noexcept
+{
+  switch (diagnostic) {
+    case StandaloneIndexKeyDiagnostic::Collection:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "create index on vector or array column is");
+      return OB_NOT_SUPPORTED;
+    case StandaloneIndexKeyDiagnostic::ZeroPrefix:
+      LOG_USER_ERROR(OB_KEY_PART_0, ctx.key.column_name_.length(), ctx.key.column_name_.ptr());
+      return OB_KEY_PART_0;
+    case StandaloneIndexKeyDiagnostic::MultivalueDisabled:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "build multivalue index afterward");
+      return OB_NOT_SUPPORTED;
+    case StandaloneIndexKeyDiagnostic::FunctionalVector:
+      return OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+IndexOptionsResult lower_index_definition_options(IndexDefinitionAdapter &ctx,
+    const BoundIndexOptions &options, bool use_hash) noexcept
+{
+  return ctx.lower_options(options, use_hash);
 }
 
 int32_t apply_index_build_layout(IndexDefinitionAdapter &ctx, IndexBuildLayout layout) noexcept
@@ -426,122 +563,6 @@ int ObCreateIndexResolver::resolve(const peg::Node &statement)
   }
   if (adapter.stmt != nullptr) {
     DEBUG_SYNC(HANG_BEFORE_RESOLVER_FINISH);
-  }
-  return ret;
-}
-
-int ObCreateIndexResolver::resolve_index_columns(
-    rust::Slice<const command::IndexColumnInput> columns,
-    const int64_t index_keyname_value,
-    bool has_vector_parameters,
-    ObCreateIndexStmt *crt_idx_stmt,
-    const ObTableSchema *tbl_schema)
-{
-  int ret = OB_SUCCESS;
-  bool is_prefix_index = false;
-  if (OB_ISNULL(crt_idx_stmt) || OB_ISNULL(tbl_schema) || OB_ISNULL(params_.syntax_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const bool is_vec_index = (index_keyname_ == INDEX_KEYNAME::VEC_KEY);
-    for (int32_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
-      const auto &column = columns[i];
-      const auto &expression = column.expression;
-      ObColumnSortItem sort_item;
-      {
-        sort_item.is_func_index_ = column.functional;
-        const ObString spelling = column.functional ? params_.syntax_->source(expression)
-            : command::index_definition_text(column.name);
-        bool is_multi_value_index = false;
-        if (OB_FAIL(ob_write_string(*allocator_, spelling, sort_item.column_name_))) {
-        } else if (OB_FAIL(bind_index_key_expression(sort_item.column_name_, column.explicit_direction,
-                                                     is_multi_value_index))) {
-        } else if (is_multi_value_index) {
-          ObCreateIndexArg &index_arg =crt_idx_stmt->get_create_index_arg();
-          if (index_keyname_ == MULTI_KEY) {
-            index_arg.index_type_ = INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL;
-          }
-        }
-        if (OB_SUCC(ret)) {
-          const ObColumnSchemaV2 *column_schema = NULL;
-          if (OB_NOT_NULL(column_schema = tbl_schema->get_column_schema(sort_item.column_name_))) {
-            if (ob_is_collection_sql_type(column_schema->get_data_type())) {
-              bool is_sparse_vec_col = false;
-              if (index_keyname_ != INDEX_KEYNAME::VEC_KEY) {
-                ret = OB_NOT_SUPPORTED;
-                LOG_USER_ERROR(OB_NOT_SUPPORTED, "create index on vector or array column is");
-              } else if (OB_FAIL(share::ObVectorIndexUtil::is_sparse_vec_col(column_schema->get_extended_type_info(), is_sparse_vec_col))) {
-              }
-            }
-          }
-        }
-      }
-      // Prefix index prefix length
-      if (OB_FAIL(ret)) {
-      } else if (column.zero_prefix) {
-        ret = OB_KEY_PART_0;
-        LOG_USER_ERROR(OB_KEY_PART_0, sort_item.column_name_.length(), sort_item.column_name_.ptr());
-      } else {
-        sort_item.prefix_len_ = column.prefix;
-        is_prefix_index |= column.prefix != 0;
-      }
-      // not support fts or vec index in same table
-      if (OB_SUCC(ret)) {
-        bool has_fts_index = false;
-        bool has_vec_index = false;
-        if (OB_ISNULL(session_info_)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(share::ObVectorIndexUtil::check_table_has_vector_of_fts_index(
-            *tbl_schema, *(schema_checker_->get_schema_guard()), has_fts_index, has_vec_index))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
-        // do nothing
-      } else if (index_keyname_ == MULTI_KEY || index_keyname_ == MULTI_UNIQUE_KEY) {
-        if (!config::_enable_add_fulltext_index_to_existing_table()) {
-          ret = OB_NOT_SUPPORTED;
-          LOG_USER_ERROR(OB_NOT_SUPPORTED, "build multivalue index afterward");
-        }
-      } else if (index_keyname_ == FTS_KEY) {
-        if (OB_ISNULL(session_info_)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(resolve_fts_index_constraint(*tbl_schema,
-                                                        sort_item.column_name_,
-                                                        index_keyname_value))) {
-        }
-      } else if (index_keyname_ == INDEX_KEYNAME::VEC_KEY) {
-        if (sort_item.is_func_index_) {
-          ret = OB_ERR_FUNCTIONAL_INDEX_ON_FIELD;
-        } else if (OB_FAIL(resolve_vec_index_constraint(*tbl_schema,
-                                                        *schema_checker_,
-                                                        sort_item.column_name_,
-                                                        index_keyname_value,
-                                                        has_vector_parameters))) {
-        }
-      } else { // spatial index, NOTE resolve_spatial_index_constraint() will set index_keyname
-        const bool is_explicit_order = column.explicit_direction;
-        if (OB_FAIL(resolve_spatial_index_constraint(*tbl_schema, sort_item.column_name_,
-            columns.size(), index_keyname_value, is_explicit_order, sort_item.is_func_index_ ? &expression : nullptr, NULL, is_prefix_index))) {
-        }
-      }
-      // Index sorting method
-      if (OB_FAIL(ret)) {
-      } else {
-        sort_item.order_type_ = common::ObOrderType::ASC;
-      }
-
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(add_sort_column(sort_item))) {
-      } else { /*do nothing*/ }
-    }
-    ObCreateIndexArg &index_arg = crt_idx_stmt->get_create_index_arg();
-    if (OB_SUCC(ret) && is_vec_index && index_arg.index_columns_.count() > 0) {
-      const ObColumnSortItem &sort_item = index_arg.index_columns_.at(0);
-      if (OB_FAIL(set_vec_column_name(sort_item.column_name_))) {
-      } else if (OB_FAIL(set_table_name(tbl_schema->get_table_name()))) {
-      }
-    }
-
-    // Check whether the new index is on the same columns as old indexes.
   }
   return ret;
 }

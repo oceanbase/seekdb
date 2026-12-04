@@ -648,8 +648,22 @@ IndexTableResult load_index_table(IndexDefinitionAdapter &ctx, TableNameInput ta
 IndexQualifierResult compare_index_qualifier(const IndexDefinitionAdapter &ctx,
     rust::Slice<const uint8_t> qualifier) noexcept;
 int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
-IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
-    rust::Slice<const IndexColumnInput> columns, const BoundIndexOptions &options, bool use_hash) noexcept;
+struct StandaloneIndexKeyStart;
+struct StandaloneIndexDomainCheck;
+enum class StandaloneIndexKeyDiagnostic : uint8_t;
+StandaloneIndexKeyStart begin_standalone_index_key(IndexDefinitionAdapter &ctx, const IndexColumnInput &column) noexcept;
+void set_standalone_multivalue_storage(IndexDefinitionAdapter &ctx) noexcept;
+int32_t validate_standalone_vector_type(const IndexDefinitionAdapter &ctx) noexcept;
+int32_t check_standalone_index_key_catalog(const IndexDefinitionAdapter &ctx) noexcept;
+bool standalone_multivalue_enabled() noexcept;
+int32_t check_standalone_index_key_domain(IndexDefinitionAdapter &ctx, const IndexColumnInput &column,
+    StandaloneIndexDomainCheck input) noexcept;
+int32_t append_standalone_index_key(IndexDefinitionAdapter &ctx, int32_t prefix) noexcept;
+int32_t finish_standalone_vector_key(IndexDefinitionAdapter &ctx) noexcept;
+int32_t report_standalone_index_key_error(const IndexDefinitionAdapter &ctx,
+    StandaloneIndexKeyDiagnostic diagnostic) noexcept;
+IndexOptionsResult lower_index_definition_options(IndexDefinitionAdapter &ctx,
+    const BoundIndexOptions &options, bool use_hash) noexcept;
 int32_t apply_index_build_layout(IndexDefinitionAdapter &ctx, IndexBuildLayout layout) noexcept;
 GlobalIndexTargetResult lookup_global_index_target(IndexDefinitionAdapter &ctx) noexcept;
 int32_t with_global_index_schema(IndexDefinitionAdapter &ctx) noexcept;

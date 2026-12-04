@@ -1654,6 +1654,34 @@ mod ffi {
         form: IndexForm,
     }
 
+    struct StandaloneIndexKeyStart {
+        code: i32,
+        form: IndexForm,
+        multivalue_expression: bool,
+        collection: bool,
+    }
+
+    enum StandaloneIndexKeyDiagnostic {
+        Collection,
+        ZeroPrefix,
+        MultivalueDisabled,
+        FunctionalVector,
+    }
+
+    enum StandaloneIndexKeyDomain {
+        Fulltext,
+        Vector,
+        Spatial,
+    }
+
+    struct StandaloneIndexDomainCheck {
+        declared: IndexForm,
+        domain: StandaloneIndexKeyDomain,
+        has_vector_parameters: bool,
+        count: usize,
+        has_prefix: bool,
+    }
+
     struct DdlParallelHint {
         degree: u64,
         has_explicit: bool,
@@ -6386,9 +6414,26 @@ mod ffi {
             writer: Pin<&mut MockParentReplacementWriter>, slot: usize,
             columns: &[u64], unique: bool, index_id: u64,
         ) -> i32;
-        fn lower_index_columns_and_options(
+        fn begin_standalone_index_key(
             ctx: Pin<&mut IndexDefinitionAdapter>,
-            columns: &[IndexColumnInput<'_>],
+            column: &IndexColumnInput<'_>,
+        ) -> StandaloneIndexKeyStart;
+        fn set_standalone_multivalue_storage(ctx: Pin<&mut IndexDefinitionAdapter>);
+        fn validate_standalone_vector_type(ctx: &IndexDefinitionAdapter) -> i32;
+        fn check_standalone_index_key_catalog(ctx: &IndexDefinitionAdapter) -> i32;
+        fn standalone_multivalue_enabled() -> bool;
+        fn check_standalone_index_key_domain(
+            ctx: Pin<&mut IndexDefinitionAdapter>,
+            column: &IndexColumnInput<'_>,
+            input: StandaloneIndexDomainCheck,
+        ) -> i32;
+        fn append_standalone_index_key(ctx: Pin<&mut IndexDefinitionAdapter>, prefix: i32) -> i32;
+        fn finish_standalone_vector_key(ctx: Pin<&mut IndexDefinitionAdapter>) -> i32;
+        fn report_standalone_index_key_error(
+            ctx: &IndexDefinitionAdapter, diagnostic: StandaloneIndexKeyDiagnostic,
+        ) -> i32;
+        fn lower_index_definition_options(
+            ctx: Pin<&mut IndexDefinitionAdapter>,
             options: &BoundIndexOptions<'_>,
             use_hash: bool,
         ) -> IndexOptionsResult;
@@ -12573,6 +12618,78 @@ struct IndexDefinitionCapability<'a, 'syntax> {
     syntax: &'a CreateIndexSyntax<'syntax>,
 }
 
+impl crate::index_key::StandaloneKeyWriter for IndexDefinitionCapability<'_, '_> {
+    type Error = i32;
+
+    fn begin(&mut self, part: &IndexColumnSyntax<'_>) -> Result<crate::index_key::StandaloneKeyStart, i32> {
+        let start = ffi::begin_standalone_index_key(self.ctx.as_mut(), &index_column_input(part));
+        service_result(start.code)?;
+        Ok(crate::index_key::StandaloneKeyStart {
+            flavor: index_flavor(start.form).expect("standalone key capability validates form"),
+            multivalue_expression: start.multivalue_expression,
+            collection: start.collection,
+        })
+    }
+
+    fn set_multivalue_storage(&mut self) {
+        ffi::set_standalone_multivalue_storage(self.ctx.as_mut());
+    }
+
+    fn validate_vector_type(&mut self) -> Result<(), i32> {
+        service_result(ffi::validate_standalone_vector_type(&self.ctx))
+    }
+
+    fn check_catalog(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_standalone_index_key_catalog(&self.ctx))
+    }
+
+    fn multivalue_enabled(&self) -> bool {
+        ffi::standalone_multivalue_enabled()
+    }
+
+    fn check_domain(
+        &mut self,
+        part: &IndexColumnSyntax<'_>,
+        declared: IndexFlavor,
+        domain: crate::index_key::StandaloneKeyDomain,
+    ) -> Result<(), i32> {
+        use crate::index_key::StandaloneKeyDomain;
+        use ffi::StandaloneIndexKeyDomain as Domain;
+        let (domain, has_vector_parameters, count, has_prefix) = match domain {
+            StandaloneKeyDomain::Fulltext => (Domain::Fulltext, false, 0, false),
+            StandaloneKeyDomain::Vector { has_parameters } => (Domain::Vector, has_parameters, 0, false),
+            StandaloneKeyDomain::Spatial { count, has_prefix } => (Domain::Spatial, false, count, has_prefix),
+        };
+        service_result(ffi::check_standalone_index_key_domain(
+            self.ctx.as_mut(),
+            &index_column_input(part),
+            ffi::StandaloneIndexDomainCheck {
+                declared: declared.into(), domain, has_vector_parameters, count, has_prefix,
+            },
+        ))
+    }
+
+    fn append(&mut self, prefix: i32) -> Result<(), i32> {
+        service_result(ffi::append_standalone_index_key(self.ctx.as_mut(), prefix))
+    }
+
+    fn finish_vector(&mut self) -> Result<(), i32> {
+        service_result(ffi::finish_standalone_vector_key(self.ctx.as_mut()))
+    }
+
+    fn diagnose(&self, diagnostic: crate::index_key::StandaloneKeyDiagnostic) -> i32 {
+        use crate::index_key::StandaloneKeyDiagnostic;
+        use ffi::StandaloneIndexKeyDiagnostic as Diagnostic;
+        let diagnostic = match diagnostic {
+            StandaloneKeyDiagnostic::Collection => Diagnostic::Collection,
+            StandaloneKeyDiagnostic::ZeroPrefix => Diagnostic::ZeroPrefix,
+            StandaloneKeyDiagnostic::MultivalueDisabled => Diagnostic::MultivalueDisabled,
+            StandaloneKeyDiagnostic::FunctionalVector => Diagnostic::FunctionalVector,
+        };
+        ffi::report_standalone_index_key_error(&self.ctx, diagnostic)
+    }
+}
+
 impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
     type Error = i32;
 
@@ -12601,17 +12718,14 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
     }
 
     fn columns_and_options(&mut self) -> Result<IndexFlavor, Self::Error> {
-        let columns: Vec<_> = self
-            .syntax
-            .columns()
-            .map(|column| index_column_input(&column))
-            .collect();
-        let options = encode_index_options(crate::index_options::IndexOptions::bind(self.syntax.options(), false));
-        let result = ffi::lower_index_columns_and_options(
+        let syntax = self.syntax;
+        let declared = index_flavor(index_form(syntax.kind)).expect("CREATE INDEX syntax has an index form");
+        let options = encode_index_options(crate::index_options::IndexOptions::bind(syntax.options(), false));
+        crate::index_key::build_standalone_keys(self, declared, syntax.columns(), options.has_vector_parameters)?;
+        let result = ffi::lower_index_definition_options(
             self.ctx.as_mut(),
-            &columns,
             &options,
-            self.syntax.method == IndexMethod::Hash,
+            syntax.method == IndexMethod::Hash,
         );
         service_result(result.code)?;
         Ok(index_flavor(result.form).expect("index layout capability validates form"))

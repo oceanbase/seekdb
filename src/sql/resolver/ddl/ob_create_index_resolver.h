@@ -30,7 +30,6 @@ class ObCreateIndexStmt;
 namespace command
 {
 struct IndexDefinitionAdapter;
-struct IndexColumnInput;
 struct IndexBuildLayout;
 } // namespace command
 class ObCreateIndexResolver : public ObDDLResolver
@@ -42,12 +41,6 @@ public:
   virtual int resolve(const peg::Node &statement);
   ObCreateIndexStmt *get_create_index_stmt() { return static_cast<ObCreateIndexStmt*>(stmt_); };
 protected:
-  int resolve_index_columns(
-      rust::Slice<const command::IndexColumnInput> columns,
-      const int64_t index_keyname_value,
-      bool has_vector_parameters,
-      ObCreateIndexStmt *crt_idx_stmt,
-      const share::schema::ObTableSchema *tbl_schema);
   int apply_index_definition_options(const command::BoundIndexOptions &options, ObCreateIndexStmt &stmt);
   int apply_index_layout(const share::schema::ObTableSchema &table,
       const command::IndexBuildLayout &layout);
