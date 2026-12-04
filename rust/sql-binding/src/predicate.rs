@@ -599,6 +599,16 @@ fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
         && left.length_in_characters == right.length_in_characters
 }
 
+fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {
+    // Explicit predicates use the operator's coercion of labels or numeric values.
+    let comparable = |other: ScalarType| {
+        other.is_enum_or_set()
+            || other.is_numeric()
+            || matches!(other, ScalarType::Character | ScalarType::Varchar)
+    };
+    (left.is_enum_or_set() && comparable(right)) || (right.is_enum_or_set() && comparable(left))
+}
+
 fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
     let left_explicit = matches!(left, Expression::Collate { .. });
     let right_explicit = matches!(right, Expression::Collate { .. });
@@ -606,6 +616,7 @@ fn comparable_expressions(left: &Expression, right: &Expression) -> bool {
         return true;
     };
     same_comparison_type(left, right)
+        || enum_set_comparison(left.scalar, right.scalar)
         || (left_explicit != right_explicit
             && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character)
             && matches!(right.scalar, ScalarType::Varchar | ScalarType::Character)
