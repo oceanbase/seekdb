@@ -19,9 +19,6 @@
 #define USING_LOG_PREFIX RS
 #include "rootserver/ddl/ob_create_table_helper.h"
 #include "rust/sql_command.h"
-#include "rootserver/ob_index_builder.h"
-#include "rootserver/ob_lob_meta_builder.h"
-#include "rootserver/ob_lob_piece_builder.h"
 #include "rootserver/ob_table_creator.h"
 #include "rootserver/freeze/ob_major_freeze_helper.h"
 #include "sql/resolver/ddl/ob_index_builder_util.h"
@@ -248,48 +245,7 @@ int ObCreateTableHelper::generate_table_schema_()
 
 int ObCreateTableHelper::generate_aux_table_schemas_()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_UNLIKELY(new_tables_.count() <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(inner_generate_aux_table_schema_(arg_))) {
-  } else if (OB_UNLIKELY(new_tables_.count() <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObTableSchema &data_table = new_tables_.at(0);
-    // After index processing (e.g., hybrid vec index), the data table may have gained
-    // LOB columns that were not present when has_lob_column was checked in
-    // inner_generate_aux_table_schema_. Check again and create LOB aux tables if needed.
-    if (!data_table.has_lob_aux_table()
-        && data_table.has_lob_column(true)) {
-      HEAP_VARS_2((ObTableSchema, lob_meta_schema), (ObTableSchema, lob_piece_schema)) {
-        ObLobMetaBuilder lob_meta_builder(*ddl_service_);
-        ObLobPieceBuilder lob_piece_builder(*ddl_service_);
-        ObIDGenerator id_generator;
-        uint64_t object_id = OB_INVALID_ID;
-        if (OB_FAIL(gen_object_ids_(2, id_generator))) {
-        } else if (OB_FAIL(id_generator.next(object_id))) {
-        } else if (OB_FAIL(lob_meta_builder.generate_aux_lob_meta_schema(
-                     schema_service_->get_schema_service(), data_table, object_id,
-                     lob_meta_schema, true))) {
-        } else if (OB_FAIL(id_generator.next(object_id))) {
-        } else if (OB_FAIL(lob_piece_builder.generate_aux_lob_piece_schema(
-                     schema_service_->get_schema_service(), data_table, object_id,
-                     lob_piece_schema, true))) {
-        } else if (OB_FAIL(new_tables_.push_back(lob_meta_schema))) {
-        } else if (OB_FAIL(new_tables_.push_back(lob_piece_schema))) {
-        } else {
-          data_table.set_aux_lob_meta_tid(lob_meta_schema.get_table_id());
-          data_table.set_aux_lob_piece_tid(lob_piece_schema.get_table_id());
-          LOG_INFO("create lob aux tables for hybrid vector index",
-                   K(data_table.get_table_name_str()),
-                   K(lob_meta_schema.get_table_id()),
-                   K(lob_piece_schema.get_table_id()));
-        }
-      }
-    }
-  }
-  return ret;
+  return generate_create_auxiliaries_(arg_);
 }
 
 namespace oceanbase::sql::command

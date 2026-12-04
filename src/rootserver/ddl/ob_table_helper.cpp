@@ -463,110 +463,162 @@ int ObTableHelper::inner_generate_table_schema_(const ObCreateTableArg &arg, ObT
   return ret;
 }
 
-int ObTableHelper::inner_generate_aux_table_schema_(const ObCreateTableArg &arg)
+namespace oceanbase::sql::command
 {
-  int ret = OB_SUCCESS;
-  HEAP_VAR(ObTableSchema, index_schema) {
-  ObTableSchema *data_table = nullptr;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_UNLIKELY(new_tables_.count() <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("table cnt not match", KR(ret), "table_cnt", new_tables_.count());
-  } else {
-    ObTableSchema *data_table = &(new_tables_.at(0));
-    OB_ASSERT(data_table != nullptr);
-    if (OB_SUCC(ret)) {
-      data_table = &(new_tables_.at(0));
-      // 0. fetch object_ids
-      ObIDGenerator id_generator;
-      int64_t object_cnt = arg.index_arg_list_.size();
-      bool has_lob_table = false;
-      uint64_t object_id = OB_INVALID_ID;
-      has_lob_table = data_table->has_lob_column(true/*ignore_unused_column*/);
-      if (has_lob_table) {
-        object_cnt += 2;
-      }
-      if (FAILEDx(gen_object_ids_(object_cnt, id_generator))) {
-      }
-  
-      // 1. build index table
-      ObIndexBuilder index_builder(*ddl_service_);
-      for (int64_t i = 0; OB_SUCC(ret) && i < arg.index_arg_list_.size(); ++i) {
-        index_schema.reset();
-        obcall::ObCreateIndexArg &index_arg = const_cast<obcall::ObCreateIndexArg&>(arg.index_arg_list_.at(i));
-        if (!index_arg.index_schema_.is_partitioned_table()
-            && !data_table->is_partitioned_table()) {
-          if (INDEX_TYPE_NORMAL_GLOBAL == index_arg.index_type_) {
-            index_arg.index_type_ = INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE;
-          } else if (INDEX_TYPE_UNIQUE_GLOBAL == index_arg.index_type_) {
-            index_arg.index_type_ = INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE;
-          } else if (INDEX_TYPE_SPATIAL_GLOBAL == index_arg.index_type_) {
-            index_arg.index_type_ = INDEX_TYPE_SPATIAL_GLOBAL_LOCAL_STORAGE;
-          } else if (is_global_fts_index(index_arg.index_type_)) {
-            if (index_arg.index_type_ == INDEX_TYPE_DOC_ID_ROWKEY_GLOBAL) {
-              index_arg.index_type_ = INDEX_TYPE_DOC_ID_ROWKEY_GLOBAL_LOCAL_STORAGE;
-            } else if (index_arg.index_type_ == INDEX_TYPE_FTS_INDEX_GLOBAL) {
-              index_arg.index_type_ = INDEX_TYPE_FTS_INDEX_GLOBAL_LOCAL_STORAGE;
-            } else if (index_arg.index_type_ == INDEX_TYPE_FTS_DOC_WORD_GLOBAL) {
-              index_arg.index_type_ = INDEX_TYPE_FTS_DOC_WORD_GLOBAL_LOCAL_STORAGE;
-            }
-          }
-        }
-        // the global index has generated column schema during resolve, RS no need to generate index schema,
-        // just assign column schema
-        if (INDEX_TYPE_NORMAL_GLOBAL == index_arg.index_type_
-            || INDEX_TYPE_UNIQUE_GLOBAL == index_arg.index_type_
-            || INDEX_TYPE_SPATIAL_GLOBAL == index_arg.index_type_) {
-          if (OB_FAIL(index_schema.assign(index_arg.index_schema_))) {
-          }
-        }
-        const bool global_index_without_column_info = false;
-        ObSEArray<ObColumnSchemaV2 *, 1> gen_columns;
-        ObIAllocator *allocator = index_arg.index_schema_.get_allocator();
-        if (OB_FAIL(ret)) {
-        } else if (OB_ISNULL(allocator)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObIndexBuilderUtil::adjust_expr_index_args(
-                   index_arg, *data_table, *allocator, gen_columns))) {
-        } else if (OB_FAIL(index_builder.generate_schema(index_arg,
-                                                         *data_table,
-                                                         global_index_without_column_info,
-                                                         false, /*generate_id*/
-                                                         index_schema))) {
-        } else if (OB_FAIL(id_generator.next(object_id))) {
-        } else if (FALSE_IT(index_schema.set_table_id(object_id))) {
-        } else if (OB_FAIL(index_schema.generate_origin_index_name())) {
-        } else if (OB_FAIL(new_tables_.push_back(index_schema))) {
-        } else {
-          data_table = &(new_tables_.at(0)); // memory of data table may change after add table to new_tables_
-        }
-      } // end for
-  
-      // 2. build lob table
-      if (OB_SUCC(ret) && has_lob_table) {
-        HEAP_VARS_2((ObTableSchema, lob_meta_schema), (ObTableSchema, lob_piece_schema)) {
-        ObLobMetaBuilder lob_meta_builder(*ddl_service_);
-        ObLobPieceBuilder lob_piece_builder(*ddl_service_);
-        bool need_object_id = false;
-        if (OB_FAIL(id_generator.next(object_id))) {
-        } else if (OB_FAIL(lob_meta_builder.generate_aux_lob_meta_schema(
-          schema_service_->get_schema_service(), *data_table, object_id, lob_meta_schema, need_object_id))) {
-        } else if (OB_FAIL(id_generator.next(object_id))) {
-        } else if (OB_FAIL(lob_piece_builder.generate_aux_lob_piece_schema(
-          schema_service_->get_schema_service(), *data_table, object_id, lob_piece_schema, need_object_id))) {
-        } else if (OB_FAIL(new_tables_.push_back(lob_meta_schema))) {
-        } else if (OB_FAIL(new_tables_.push_back(lob_piece_schema))) {
-        } else {
-          data_table = &(new_tables_.at(0)); // memory of data table may change after add table to new_tables_
-          data_table->set_aux_lob_meta_tid(lob_meta_schema.get_table_id());
-          data_table->set_aux_lob_piece_tid(lob_piece_schema.get_table_id());
-        }
-  
-        } // end HEAP_VARS_2
-      }
+struct GlobalIndexStorage
+{
+  ObIndexType global;
+  ObIndexType local;
+  CreateGlobalIndexFamily family;
+};
+
+static const GlobalIndexStorage *find_create_global_index_storage(ObIndexType type)
+{
+  using Family = CreateGlobalIndexFamily;
+  static constexpr GlobalIndexStorage entries[] = {
+      {INDEX_TYPE_NORMAL_GLOBAL, INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE, Family::Ordinary},
+      {INDEX_TYPE_UNIQUE_GLOBAL, INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE, Family::Ordinary},
+      {INDEX_TYPE_SPATIAL_GLOBAL, INDEX_TYPE_SPATIAL_GLOBAL_LOCAL_STORAGE, Family::Ordinary},
+      {INDEX_TYPE_DOC_ID_ROWKEY_GLOBAL, INDEX_TYPE_DOC_ID_ROWKEY_GLOBAL_LOCAL_STORAGE, Family::FullText},
+      {INDEX_TYPE_FTS_INDEX_GLOBAL, INDEX_TYPE_FTS_INDEX_GLOBAL_LOCAL_STORAGE, Family::FullText},
+      {INDEX_TYPE_FTS_DOC_WORD_GLOBAL, INDEX_TYPE_FTS_DOC_WORD_GLOBAL_LOCAL_STORAGE, Family::FullText},
+  };
+  for (const auto &entry : entries) {
+    if (entry.global == type) {
+      return &entry;
     }
   }
+  return nullptr;
+}
 
-  } // end HEAP_VAR
+struct CreateAuxiliaryCatalog
+{
+  ObTableHelper &helper;
+  const ObCreateTableArg &argument;
+  ObTableSchema &index;
+  ObIndexBuilder &index_builder;
+  ObIDGenerator ids;
+
+  CreateAuxLobFacts lob_facts() const
+  {
+    if (helper.new_tables_.empty()) {
+      return {OB_ERR_UNEXPECTED, false, false};
+    }
+    const auto &table = helper.new_tables_.at(0);
+    return {OB_SUCCESS, table.has_lob_column(true), table.has_lob_aux_table()};
+  }
+
+  int reserve(size_t count)
+  {
+    ids.reset();
+    return helper.gen_object_ids_(count, ids);
+  }
+
+  CreateAuxIndexFacts index_facts(size_t slot) const
+  {
+    const auto &arg = argument.index_arg_list_.at(slot);
+    const auto *global = find_create_global_index_storage(arg.index_type_);
+    return {global == nullptr ? CreateGlobalIndexFamily::Other : global->family,
+        helper.new_tables_.at(0).is_partitioned_table(), arg.index_schema_.is_partitioned_table()};
+  }
+
+  int build_index(size_t slot, CreateAuxIndexLayout layout)
+  {
+    auto &arg = const_cast<obcall::ObCreateIndexArg &>(argument.index_arg_list_.at(slot));
+    auto &table = helper.new_tables_.at(0);
+    int ret = OB_SUCCESS;
+    index.reset();
+    if (layout == CreateAuxIndexLayout::BuildLocalStorage) {
+      const auto *global = find_create_global_index_storage(arg.index_type_);
+      if (global == nullptr) {
+        return OB_ERR_UNEXPECTED;
+      }
+      arg.index_type_ = global->local;
+    } else if (layout == CreateAuxIndexLayout::UseResolvedColumns) {
+      ret = index.assign(arg.index_schema_);
+    }
+    ObSEArray<ObColumnSchemaV2 *, 1> generated;
+    ObIAllocator *allocator = arg.index_schema_.get_allocator();
+    uint64_t id = OB_INVALID_ID;
+    if (OB_FAIL(ret)) {
+    } else if (OB_ISNULL(allocator)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ObIndexBuilderUtil::adjust_expr_index_args(arg, table, *allocator, generated))) {
+    } else if (OB_FAIL(index_builder.generate_schema(arg, table, false, false, index))) {
+    } else if (OB_FAIL(ids.next(id))) {
+    } else if (FALSE_IT(index.set_table_id(id))) {
+    } else if (OB_FAIL(index.generate_origin_index_name())) {
+    } else {
+      ret = helper.new_tables_.push_back(index);
+    }
+    return ret;
+  }
+
+  int build_lob(bool from_index)
+  {
+    int ret = OB_SUCCESS;
+    HEAP_VARS_2((ObTableSchema, meta), (ObTableSchema, piece)) {
+      const auto &table = helper.new_tables_.at(0);
+      auto *schema_service = helper.schema_service_->get_schema_service();
+      ObLobMetaBuilder meta_builder(*helper.ddl_service_);
+      ObLobPieceBuilder piece_builder(*helper.ddl_service_);
+      uint64_t id = OB_INVALID_ID;
+      if (OB_FAIL(ids.next(id))) {
+      } else if (OB_FAIL(meta_builder.generate_aux_lob_meta_schema(schema_service, table, id, meta, from_index))) {
+      } else if (OB_FAIL(ids.next(id))) {
+      } else if (OB_FAIL(piece_builder.generate_aux_lob_piece_schema(schema_service, table, id, piece, from_index))) {
+      } else if (OB_FAIL(helper.new_tables_.push_back(meta))) {
+      } else if (OB_FAIL(helper.new_tables_.push_back(piece))) {
+      } else {
+        auto &data_table = helper.new_tables_.at(0);
+        data_table.set_aux_lob_meta_tid(meta.get_table_id());
+        data_table.set_aux_lob_piece_tid(piece.get_table_id());
+        if (from_index) {
+          LOG_INFO("create lob aux tables for hybrid vector index",
+              K(data_table.get_table_name_str()), K(meta.get_table_id()), K(piece.get_table_id()));
+        }
+      }
+    }
+    return ret;
+  }
+};
+
+CreateAuxLobFacts read_create_aux_lob(const CreateAuxiliaryCatalog &catalog) noexcept
+{
+  return catalog.lob_facts();
+}
+
+int32_t reserve_create_aux_ids(CreateAuxiliaryCatalog &catalog, size_t count) noexcept
+{
+  return catalog.reserve(count);
+}
+
+CreateAuxIndexFacts read_create_aux_index(const CreateAuxiliaryCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.index_facts(slot);
+}
+
+int32_t build_create_aux_index(CreateAuxiliaryCatalog &catalog, size_t slot, CreateAuxIndexLayout layout) noexcept
+{
+  return catalog.build_index(slot, layout);
+}
+
+int32_t build_create_aux_lob(CreateAuxiliaryCatalog &catalog, bool from_index) noexcept
+{
+  return catalog.build_lob(from_index);
+}
+} // namespace oceanbase::sql::command
+
+int ObTableHelper::generate_create_auxiliaries_(const ObCreateTableArg &arg)
+{
+  int ret = check_inner_stat_();
+  if (OB_SUCC(ret)) {
+    HEAP_VAR(ObTableSchema, index) {
+      using namespace oceanbase::sql::command;
+      ObIndexBuilder builder(*ddl_service_);
+      CreateAuxiliaryCatalog catalog{*this, arg, index, builder, {}};
+      ret = generate_create_auxiliary_schemas(catalog, arg.index_arg_list_.size());
+    }
+  }
   return ret;
 }

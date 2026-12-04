@@ -20,6 +20,10 @@
 
 namespace oceanbase
 {
+namespace sql::command
+{
+struct CreateAuxiliaryCatalog;
+}
 namespace share
 {
 namespace schema
@@ -51,7 +55,7 @@ protected:
   int create_schemas_(const ObString *ddl_stmt_str,
                       const uint64_t replace_mock_fk_parent_table_id);
   int create_tables_(const ObString *ddl_stmt_str);
-  int inner_generate_aux_table_schema_(const ObCreateTableArg &arg);
+  int generate_create_auxiliaries_(const ObCreateTableArg &arg);
   int deal_with_mock_fk_parent_tables_(
       const uint64_t replace_mock_fk_parent_table_id);
   int create_tablets_();
@@ -61,6 +65,7 @@ protected:
   common::ObArray<ObTableSchema> new_tables_;
   common::ObArray<ObMockFKParentTableSchema *> new_mock_fk_parent_tables_;
 private:
+  friend struct sql::command::CreateAuxiliaryCatalog;
   DISALLOW_COPY_AND_ASSIGN(ObTableHelper);
 };
 

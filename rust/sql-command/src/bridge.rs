@@ -3482,6 +3482,30 @@ mod ffi {
         columns: Vec<u64>,
     }
 
+    enum CreateGlobalIndexFamily {
+        Ordinary,
+        FullText,
+        Other,
+    }
+
+    struct CreateAuxIndexFacts {
+        family: CreateGlobalIndexFamily,
+        table_partitioned: bool,
+        index_partitioned: bool,
+    }
+
+    enum CreateAuxIndexLayout {
+        Build,
+        BuildLocalStorage,
+        UseResolvedColumns,
+    }
+
+    struct CreateAuxLobFacts {
+        code: i32,
+        has_columns: bool,
+        has_auxiliary: bool,
+    }
+
     struct CreateKeyAdmission {
         code: i32,
         mock: bool,
@@ -5573,6 +5597,12 @@ mod ffi {
         fn add_mock_parent_drop_key(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> i32;
         fn read_mock_parent_drop_columns(writer: &MockParentDropWriter, slot: usize) -> Vec<u64>;
         fn add_mock_parent_drop_column(writer: Pin<&mut MockParentDropWriter>, column: u64) -> i32;
+        type CreateAuxiliaryCatalog;
+        fn read_create_aux_lob(catalog: &CreateAuxiliaryCatalog) -> CreateAuxLobFacts;
+        fn reserve_create_aux_ids(catalog: Pin<&mut CreateAuxiliaryCatalog>, count: usize) -> i32;
+        fn read_create_aux_index(catalog: &CreateAuxiliaryCatalog, slot: usize) -> CreateAuxIndexFacts;
+        fn build_create_aux_index(catalog: Pin<&mut CreateAuxiliaryCatalog>, slot: usize, layout: CreateAuxIndexLayout) -> i32;
+        fn build_create_aux_lob(catalog: Pin<&mut CreateAuxiliaryCatalog>, from_index: bool) -> i32;
         type CreateForeignKeyGenerator;
         fn reserve_created_foreign_keys(generator: Pin<&mut CreateForeignKeyGenerator>, count: usize) -> i32;
         fn admit_created_foreign_key_slot(generator: Pin<&mut CreateForeignKeyGenerator>, slot: usize) -> CreateKeyAdmission;
@@ -7057,6 +7087,7 @@ mod ffi {
             writer: Pin<&mut MockParentDropWriter>, count: usize, is_child: bool,
             foreign_key_checks: bool, multiple_tables: bool,
         ) -> MockParentDropResult;
+        fn generate_create_auxiliary_schemas(catalog: Pin<&mut CreateAuxiliaryCatalog>, indexes: usize) -> i32;
         fn generate_created_foreign_keys(generator: Pin<&mut CreateForeignKeyGenerator>, count: usize,
             has_replacement: bool, replacement: u64) -> i32;
         fn stage_create_mock_parent(
@@ -10055,6 +10086,61 @@ impl crate::mock_fk_parent::ReplacementCatalog for MockParentReplacement<'_> {
             self.0.as_mut(), slot, columns, unique, index_id,
         ))
     }
+}
+
+struct CreateAuxiliaries<'a>(Pin<&'a mut ffi::CreateAuxiliaryCatalog>);
+
+impl crate::create_auxiliary::Catalog for CreateAuxiliaries<'_> {
+    type Error = i32;
+
+    fn lob_facts(&self) -> Result<crate::create_auxiliary::LobFacts, i32> {
+        let facts = ffi::read_create_aux_lob(&self.0);
+        service_result(facts.code)?;
+        Ok(crate::create_auxiliary::LobFacts {
+            has_columns: facts.has_columns,
+            has_auxiliary: facts.has_auxiliary,
+        })
+    }
+
+    fn reserve_ids(&mut self, count: usize) -> Result<(), i32> {
+        service_result(ffi::reserve_create_aux_ids(self.0.as_mut(), count))
+    }
+
+    fn index_facts(&self, slot: usize) -> crate::create_auxiliary::IndexFacts {
+        use crate::create_auxiliary::{GlobalIndexFamily, IndexFacts};
+        use ffi::CreateGlobalIndexFamily as Wire;
+        let facts = ffi::read_create_aux_index(&self.0, slot);
+        IndexFacts {
+            family: match facts.family {
+                Wire::Ordinary => GlobalIndexFamily::Ordinary,
+                Wire::FullText => GlobalIndexFamily::FullText,
+                _ => GlobalIndexFamily::Other,
+            },
+            table_partitioned: facts.table_partitioned,
+            index_partitioned: facts.index_partitioned,
+        }
+    }
+
+    fn build_index(&mut self, slot: usize, layout: crate::create_auxiliary::IndexLayout) -> Result<(), i32> {
+        use crate::create_auxiliary::IndexLayout;
+        use ffi::CreateAuxIndexLayout as Wire;
+        let layout = match layout {
+            IndexLayout::Build => Wire::Build,
+            IndexLayout::BuildLocalStorage => Wire::BuildLocalStorage,
+            IndexLayout::UseResolvedColumns => Wire::UseResolvedColumns,
+        };
+        service_result(ffi::build_create_aux_index(self.0.as_mut(), slot, layout))
+    }
+
+    fn build_lob(&mut self, build: crate::create_auxiliary::LobBuild) -> Result<(), i32> {
+        service_result(ffi::build_create_aux_lob(
+            self.0.as_mut(), build == crate::create_auxiliary::LobBuild::Discovered,
+        ))
+    }
+}
+
+fn generate_create_auxiliary_schemas(catalog: Pin<&mut ffi::CreateAuxiliaryCatalog>, indexes: usize) -> i32 {
+    crate::create_auxiliary::generate(&mut CreateAuxiliaries(catalog), indexes).err().unwrap_or(0)
 }
 
 struct CreateForeignKeys<'a>(Pin<&'a mut ffi::CreateForeignKeyGenerator>);

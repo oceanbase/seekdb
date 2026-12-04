@@ -83,6 +83,7 @@ pub mod system_variables;
 pub mod table_comparison;
 pub mod table_copy;
 pub mod table_alteration;
+mod create_auxiliary;
 pub mod table_creation;
 mod table_elements;
 mod table_storage;
