@@ -4670,6 +4670,24 @@ impl<'a> Binder<'a> {
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
+        if let (SqlType::Integer(integer), Input::Arithmetic(IntegerOperation::Add, operands)) = (target, input) {
+            let binding = match operands.as_ref() {
+                [Input::Integer(0), Input::Variable(name)] | [Input::Variable(name), Input::Integer(0)] => self.lookup(name),
+                _ => None,
+            };
+            if let Some(Binding { slot, ty: SqlType::EnumSet(domain) }) = binding {
+                if integer != IntegerType::Signed(IntegerWidth::Bits64)
+                    || self.enum_set(domain)?.kind() == sql_scalar::EnumSetKind::Enum
+                {
+                    // SQL adds zero to ENUM/SET as DOUBLE, including rounding of a wide SET mask.
+                    let input = self.emit_expression(Expr::Input(slot));
+                    let input = self.emit_expression(Expr::ToDouble(input));
+                    return Ok(BoundAssignment::Scalar(self.emit_expression(Expr::CastInteger {
+                        input, target: integer, overflow: self.options.overflow,
+                    })));
+                }
+            }
+        }
         if matches!(target, SqlType::Integer(_))
             && matches!(input, Input::Arithmetic(..) | Input::Quotient(_) | Input::Choice(_))
             && matches!(self.input_type(input), Err(CompileError::Unsupported))

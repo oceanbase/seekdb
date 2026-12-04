@@ -208,7 +208,8 @@ impl ValueRef<'_> {
     fn to_double(self) -> Result<f64, Error> {
         match self {
             Self::Signed(value) => Ok(value as f64),
-            Self::Unsigned(value) | Self::Bit(value) => Ok(value as f64),
+            Self::Unsigned(value) | Self::Bit(value) | Self::Set(value) => Ok(value as f64),
+            Self::Enum(value) => Ok(f64::from(value)),
             Self::Float32(value) => Ok(f64::from(value)),
             Self::Float64(value) => Ok(value),
             Self::Decimal(value) => value.to_sql_text().parse().map_err(|_| Error::FloatOutOfRange),

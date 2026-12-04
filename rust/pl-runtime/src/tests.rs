@@ -3066,6 +3066,43 @@ fn compiled_enum_set_locals_preserve_labels_across_domains_and_sql() {
 }
 
 #[test]
+fn zero_addition_uses_enum_ordinals_and_rounded_set_masks_locally() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+
+    let text = TextCollation::Utf8mb4GeneralCi;
+    let domains = [
+        EnumSetType::new(EnumSetKind::Enum, [b"9", b"0"].map(|label| Arc::from(label.as_slice())).to_vec(), text).unwrap(),
+        EnumSetType::new(EnumSetKind::Set, (1..=64).map(|i: u8| Arc::from([i])).collect(), text).unwrap(),
+    ];
+    let params = [
+        Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false },
+        Parameter { name: b"members", ty: SqlType::EnumSet(EnumSetId(1)), output: false },
+        Parameter { name: b"ordinal", ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)), output: true },
+        Parameter { name: b"mask_value", ty: SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)), output: true },
+    ];
+    let source = b"BEGIN SET ordinal=0+category; SET mask_value=members+0; END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    for (category, members, overflow, expected) in [
+        (Value::Enum(2), Value::Set(1), OverflowPolicy::Error, [Value::Signed(2), Value::Unsigned(1)]),
+        (Value::Enum(0), Value::Set((1 << 63) + 1), OverflowPolicy::Error, [Value::Signed(0), Value::Unsigned(1 << 63)]),
+        (Value::Null, Value::Null, OverflowPolicy::Error, [Value::Null, Value::Null]),
+        (Value::Enum(1), Value::Set(u64::MAX), OverflowPolicy::Clamp, [Value::Signed(1), Value::Unsigned(u64::MAX)]),
+    ] {
+        let compiled = compile_routine(parsed.root(), source, &params, None, CompileOptions {
+            signature_enum_sets: &domains, overflow, ..COMPILE_OPTIONS
+        }).unwrap().unwrap();
+        assert!(compiled.sql_commands.is_empty());
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![category, members, Value::Null, Value::Null]).unwrap();
+        assert!(matches!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion { outputs, .. })))
+            if outputs == expected));
+    }
+}
+
+#[test]
 fn enum_set_arithmetic_assignment_keeps_the_sql_operand_domains() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, QueryMode};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
