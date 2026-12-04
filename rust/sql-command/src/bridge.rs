@@ -3482,6 +3482,44 @@ mod ffi {
         columns: Vec<u64>,
     }
 
+    enum MockPublicationOperation {
+        Insert,
+        Alter,
+        Replace,
+        Unsupported,
+    }
+
+    struct MockPublicationEntry {
+        code: i32,
+        present: bool,
+        operation: MockPublicationOperation,
+    }
+
+    struct MockPublicationChildren {
+        code: i32,
+        present: bool,
+        count: usize,
+    }
+
+    struct MockPublicationVersionTarget {
+        code: i32,
+        present: bool,
+        id: u64,
+        offline_ddl_allowed: bool,
+    }
+
+    enum MockPublicationStatus {
+        Valid,
+        ServiceError,
+        MissingSchema,
+        Unsupported,
+    }
+
+    struct MockPublicationResult {
+        code: i32,
+        status: MockPublicationStatus,
+    }
+
     struct MockParentReplacementResult {
         code: i32,
         missing_key: bool,
@@ -5504,6 +5542,19 @@ mod ffi {
         fn add_mock_parent_drop_key(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> i32;
         fn read_mock_parent_drop_columns(writer: &MockParentDropWriter, slot: usize) -> Vec<u64>;
         fn add_mock_parent_drop_column(writer: Pin<&mut MockParentDropWriter>, column: u64) -> i32;
+        type MockPublicationCatalog;
+        fn prepare_mock_publication(catalog: Pin<&mut MockPublicationCatalog>, slot: usize) -> MockPublicationEntry;
+        fn insert_published_mock(catalog: Pin<&mut MockPublicationCatalog>, slot: usize) -> i32;
+        fn alter_published_mock(catalog: Pin<&mut MockPublicationCatalog>, slot: usize) -> i32;
+        fn replace_published_mock(
+            catalog: Pin<&mut MockPublicationCatalog>, slot: usize, previous: u64,
+        ) -> MockPublicationChildren;
+        fn read_mock_publication_child(
+            catalog: Pin<&mut MockPublicationCatalog>, slot: usize, child: usize,
+        ) -> MockPublicationVersionTarget;
+        fn refresh_mock_publication_version(
+            catalog: Pin<&mut MockPublicationCatalog>, id: u64, offline_ddl_allowed: bool,
+        ) -> i32;
         type MockParentReplacementWriter;
         fn read_replacement_foreign_key(
             writer: &MockParentReplacementWriter, slot: usize,
@@ -6955,6 +7006,10 @@ mod ffi {
             writer: Pin<&mut MockParentDropWriter>, count: usize, is_child: bool,
             foreign_key_checks: bool, multiple_tables: bool,
         ) -> MockParentDropResult;
+        fn publish_created_mock_parents(
+            catalog: Pin<&mut MockPublicationCatalog>, count: usize, has_replacement: bool,
+            replacement: u64, parent: u64,
+        ) -> MockPublicationResult;
         fn bind_mock_parent_replacement(
             writer: Pin<&mut MockParentReplacementWriter>, key_count: usize, index_count: usize,
         ) -> MockParentReplacementResult;
@@ -9944,6 +9999,69 @@ impl crate::mock_fk_parent::ReplacementCatalog for MockParentReplacement<'_> {
             self.0.as_mut(), slot, columns, unique, index_id,
         ))
     }
+}
+
+struct MockPublication<'a>(Pin<&'a mut ffi::MockPublicationCatalog>);
+
+impl crate::mock_fk_parent::PublicationCatalog for MockPublication<'_> {
+    type Error = i32;
+
+    fn prepare(&mut self, slot: usize) -> Result<Option<crate::mock_fk_parent::PublicationOperation>, i32> {
+        use crate::mock_fk_parent::PublicationOperation;
+        use ffi::MockPublicationOperation as Wire;
+        let entry = ffi::prepare_mock_publication(self.0.as_mut(), slot);
+        service_result(entry.code)?;
+        Ok(entry.present.then_some(match entry.operation {
+            Wire::Insert => PublicationOperation::Insert,
+            Wire::Alter => PublicationOperation::Alter,
+            Wire::Replace => PublicationOperation::Replace,
+            _ => PublicationOperation::Unsupported,
+        }))
+    }
+
+    fn insert(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::insert_published_mock(self.0.as_mut(), slot))
+    }
+
+    fn alter(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::alter_published_mock(self.0.as_mut(), slot))
+    }
+
+    fn replace(&mut self, slot: usize, previous: u64) -> Result<Option<usize>, i32> {
+        let replaced = ffi::replace_published_mock(self.0.as_mut(), slot, previous);
+        service_result(replaced.code).map(|()| replaced.present.then_some(replaced.count))
+    }
+
+    fn child_version(&mut self, slot: usize, child: usize) -> Result<Option<crate::mock_fk_parent::VersionTarget>, i32> {
+        let target = ffi::read_mock_publication_child(self.0.as_mut(), slot, child);
+        service_result(target.code)?;
+        Ok(target.present.then_some(crate::mock_fk_parent::VersionTarget {
+            id: target.id, offline_ddl_allowed: target.offline_ddl_allowed,
+        }))
+    }
+
+    fn refresh_version(&mut self, table: crate::mock_fk_parent::VersionTarget) -> Result<(), i32> {
+        service_result(ffi::refresh_mock_publication_version(
+            self.0.as_mut(), table.id, table.offline_ddl_allowed,
+        ))
+    }
+}
+
+fn publish_created_mock_parents(
+    catalog: Pin<&mut ffi::MockPublicationCatalog>, count: usize, has_replacement: bool,
+    replacement: u64, parent: u64,
+) -> ffi::MockPublicationResult {
+    use crate::mock_fk_parent::{publish, PublicationError};
+    use ffi::MockPublicationStatus as Status;
+    let (status, code) = match publish(
+        &mut MockPublication(catalog), count, has_replacement.then_some(replacement), parent,
+    ) {
+        Ok(()) => (Status::Valid, 0),
+        Err(PublicationError::Catalog(code)) => (Status::ServiceError, code),
+        Err(PublicationError::MissingSchema) => (Status::MissingSchema, 0),
+        Err(PublicationError::Unsupported) => (Status::Unsupported, 0),
+    };
+    ffi::MockPublicationResult { code, status }
 }
 
 fn bind_mock_parent_replacement(

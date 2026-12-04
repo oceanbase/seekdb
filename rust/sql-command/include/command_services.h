@@ -296,6 +296,17 @@ int32_t begin_mock_parent_for_drop(MockParentDropWriter &writer) noexcept;
 int32_t add_mock_parent_drop_key(MockParentDropWriter &writer, size_t slot) noexcept;
 rust::Vec<uint64_t> read_mock_parent_drop_columns(const MockParentDropWriter &writer, size_t slot) noexcept;
 int32_t add_mock_parent_drop_column(MockParentDropWriter &writer, uint64_t column) noexcept;
+struct MockPublicationCatalog;
+struct MockPublicationEntry;
+struct MockPublicationChildren;
+struct MockPublicationVersionTarget;
+MockPublicationEntry prepare_mock_publication(MockPublicationCatalog &catalog, size_t slot) noexcept;
+int32_t insert_published_mock(MockPublicationCatalog &catalog, size_t slot) noexcept;
+int32_t alter_published_mock(MockPublicationCatalog &catalog, size_t slot) noexcept;
+MockPublicationChildren replace_published_mock(MockPublicationCatalog &catalog, size_t slot, uint64_t previous) noexcept;
+MockPublicationVersionTarget read_mock_publication_child(
+    MockPublicationCatalog &catalog, size_t slot, size_t child) noexcept;
+int32_t refresh_mock_publication_version(MockPublicationCatalog &catalog, uint64_t id, bool offline_ddl_allowed) noexcept;
 struct MockParentReplacementWriter;
 struct MockParentReplacementColumn;
 struct MockParentReplacementColumns;

@@ -198,79 +198,107 @@ int ObTableHelper::create_tables_(const ObString *ddl_stmt_str)
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+struct MockPublicationCatalog
+{
+  ObMultiVersionSchemaService &versions;
+  ObSchemaGuardWrapper &guard;
+  ObTableSqlService &tables;
+  ObDDLSQLTransaction &transaction;
+  const ObIArray<ObMockFKParentTableSchema *> &entries;
+};
+
+MockPublicationEntry prepare_mock_publication(MockPublicationCatalog &catalog, size_t slot) noexcept
+{
+  auto *mock = catalog.entries.at(slot);
+  using Operation = MockPublicationOperation;
+  if (mock == nullptr) {
+    return {OB_SUCCESS, false, Operation::Unsupported};
+  }
+  int64_t version = OB_INVALID_VERSION;
+  const int code = catalog.versions.gen_new_schema_version(version);
+  if (code != OB_SUCCESS) {
+    return {code, true, Operation::Unsupported};
+  }
+  mock->set_schema_version(version);
+  switch (mock->get_operation_type()) {
+    case MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE:
+      return {OB_SUCCESS, true, Operation::Insert};
+    case MOCK_FK_PARENT_TABLE_OP_UPDATE_SCHEMA_VERSION:
+    case MOCK_FK_PARENT_TABLE_OP_ADD_COLUMN:
+      return {OB_SUCCESS, true, Operation::Alter};
+    case MOCK_FK_PARENT_TABLE_OP_REPLACED_BY_REAL_PREANT_TABLE:
+      return {OB_SUCCESS, true, Operation::Replace};
+    default:
+      return {OB_SUCCESS, true, Operation::Unsupported};
+  }
+}
+
+int32_t insert_published_mock(MockPublicationCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.tables.add_mock_fk_parent_table(&catalog.transaction, *catalog.entries.at(slot), false);
+}
+
+int32_t alter_published_mock(MockPublicationCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.tables.alter_mock_fk_parent_table(&catalog.transaction, *catalog.entries.at(slot));
+}
+
+MockPublicationChildren replace_published_mock(MockPublicationCatalog &catalog, size_t slot, uint64_t previous) noexcept
+{
+  const ObMockFKParentTableSchema *source = nullptr;
+  int code = catalog.guard.get_mock_fk_parent_table_schema(previous, source);
+  if (code != OB_SUCCESS || source == nullptr) {
+    return {code, false, 0};
+  }
+  const auto &mock = *catalog.entries.at(slot);
+  code = catalog.tables.replace_mock_fk_parent_table(&catalog.transaction, mock, source);
+  return {code, true, static_cast<size_t>(mock.get_foreign_key_infos().count())};
+}
+
+MockPublicationVersionTarget read_mock_publication_child(
+    MockPublicationCatalog &catalog, size_t slot, size_t child) noexcept
+{
+  const uint64_t table_id = catalog.entries.at(slot)->get_foreign_key_infos().at(child).child_table_id_;
+  const ObTableSchema *table = nullptr;
+  const int code = catalog.guard.get_table_schema(table_id, table);
+  const bool present = code == OB_SUCCESS && table != nullptr;
+  return {code, present, table_id, present && table->get_in_offline_ddl_white_list()};
+}
+
+int32_t refresh_mock_publication_version(MockPublicationCatalog &catalog, uint64_t id, bool offline_ddl_allowed) noexcept
+{
+  return catalog.tables.update_data_table_schema_version(catalog.transaction, id, offline_ddl_allowed);
+}
+} // namespace oceanbase::sql::command
+
 int ObTableHelper::deal_with_mock_fk_parent_tables_(const uint64_t replace_mock_fk_parent_table_id)
 {
-  int ret = OB_SUCCESS;
-  ObSchemaService *schema_service_impl = NULL;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_ISNULL(schema_service_impl = schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(new_tables_.count() <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const ObTableSchema &data_table = new_tables_.at(0);
-    const uint64_t data_table_id = data_table.get_table_id();
-    int64_t new_schema_version = OB_INVALID_VERSION;
-    for (int64_t i = 0; OB_SUCC(ret) && i < new_mock_fk_parent_tables_.count(); i++) {
-      ObMockFKParentTableSchema *new_mock_fk_parent_table = new_mock_fk_parent_tables_.at(i);
-      if (OB_ISNULL(new_mock_fk_parent_table)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
-      } else {
-        new_mock_fk_parent_table->set_schema_version(new_schema_version);
-        ObMockFKParentTableOperationType operation_type = new_mock_fk_parent_table->get_operation_type();
-        if (MOCK_FK_PARENT_TABLE_OP_CREATE_TABLE_BY_ADD_FK_IN_CHILD_TBALE == operation_type) {
-          // 1. create table: mock fk parent table doesn't exist.
-          if (OB_FAIL(schema_service_impl->get_table_sql_service().add_mock_fk_parent_table(
-              &get_trans_(), *new_mock_fk_parent_table, false /*need_update_foreign_key*/))) {
-          }
-        } else if (MOCK_FK_PARENT_TABLE_OP_UPDATE_SCHEMA_VERSION == operation_type
-                   || MOCK_FK_PARENT_TABLE_OP_ADD_COLUMN == operation_type) {
-          // 2. alter table: mock fk parent table has new child table.
-          if (OB_FAIL(schema_service_impl->get_table_sql_service().alter_mock_fk_parent_table(
-                      &get_trans_(), *new_mock_fk_parent_table))) {
-          }
-        } else if (MOCK_FK_PARENT_TABLE_OP_REPLACED_BY_REAL_PREANT_TABLE == operation_type) {
-          // 3. replace table: replace existed mock fk parent table with data table
-          const ObMockFKParentTableSchema *ori_mock_fk_parent_table = NULL;
-          if (OB_UNLIKELY(OB_INVALID_ID == replace_mock_fk_parent_table_id)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_schema(
-            replace_mock_fk_parent_table_id, ori_mock_fk_parent_table))) {
-          } else if (OB_ISNULL(ori_mock_fk_parent_table)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            // 3.1. drop mock fk parent table.
-            // 3.2. update foreign keys from mock fk parent table.
-            if (OB_FAIL(schema_service_impl->get_table_sql_service().replace_mock_fk_parent_table(
-                        &get_trans_(), *new_mock_fk_parent_table, ori_mock_fk_parent_table))) {
-            }
-
-            // 3.3. update child new_tables_' schema version.
-            for (int64_t j = 0; OB_SUCC(ret) && j < new_mock_fk_parent_table->get_foreign_key_infos().count(); j++) {
-              const ObForeignKeyInfo &foreign_key = new_mock_fk_parent_table->get_foreign_key_infos().at(j);
-              const uint64_t child_table_id = foreign_key.child_table_id_;
-              const ObTableSchema *child_table = NULL;
-              if (OB_FAIL(schema_guard_wrapper_.get_table_schema(child_table_id, child_table))) {
-              } else if (OB_ISNULL(child_table)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (OB_FAIL(schema_service_impl->get_table_sql_service().update_data_table_schema_version(
-                                 get_trans_(), child_table_id, child_table->get_in_offline_ddl_white_list()))) {
-              }
-            } // end for
-
-            // 3.4. update data table's schema version at last.
-            if (FAILEDx(schema_service_impl->get_table_sql_service().update_data_table_schema_version(
-                        get_trans_(), data_table_id, false/*in_offline_ddl_white_list*/))) {
-            }
-          }
-        } else {
-          ret = OB_NOT_SUPPORTED;
-        }
-      }
-    } // end for
+  int ret = check_inner_stat_();
+  ObSchemaService *service = nullptr;
+  if (OB_FAIL(ret)) {
+    return ret;
+  } else if (OB_ISNULL(service = schema_service_->get_schema_service()) || new_tables_.empty()) {
+    return OB_ERR_UNEXPECTED;
   }
-  return ret;
+  using namespace oceanbase::sql::command;
+  MockPublicationCatalog catalog{*schema_service_, schema_guard_wrapper_, service->get_table_sql_service(),
+      get_trans_(), new_mock_fk_parent_tables_};
+  const auto result = publish_created_mock_parents(catalog, new_mock_fk_parent_tables_.count(),
+      replace_mock_fk_parent_table_id != OB_INVALID_ID,
+      replace_mock_fk_parent_table_id, new_tables_.at(0).get_table_id());
+  switch (result.status) {
+    case MockPublicationStatus::Valid:
+      return OB_SUCCESS;
+    case MockPublicationStatus::ServiceError:
+      return result.code;
+    case MockPublicationStatus::MissingSchema:
+      return OB_ERR_UNEXPECTED;
+    case MockPublicationStatus::Unsupported:
+      return OB_NOT_SUPPORTED;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObTableHelper::create_tablets_()

@@ -128,6 +128,65 @@ pub(crate) struct RemovedKey {
     pub id: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PublicationOperation {
+    Insert,
+    Alter,
+    Replace,
+    Unsupported,
+}
+
+pub(crate) struct VersionTarget {
+    pub id: u64,
+    pub offline_ddl_allowed: bool,
+}
+
+pub(crate) trait PublicationCatalog {
+    type Error;
+
+    fn prepare(&mut self, slot: usize) -> Result<Option<PublicationOperation>, Self::Error>;
+    fn insert(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn alter(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn replace(&mut self, slot: usize, previous: u64) -> Result<Option<usize>, Self::Error>;
+    fn child_version(&mut self, slot: usize, child: usize) -> Result<Option<VersionTarget>, Self::Error>;
+    fn refresh_version(&mut self, table: VersionTarget) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum PublicationError<E> {
+    Catalog(E),
+    MissingSchema,
+    Unsupported,
+}
+
+pub(crate) fn publish<C: PublicationCatalog>(
+    catalog: &mut C,
+    count: usize,
+    replacement: Option<u64>,
+    parent: u64,
+) -> Result<(), PublicationError<C::Error>> {
+    use PublicationError::{Catalog, MissingSchema, Unsupported};
+    use PublicationOperation::*;
+
+    for slot in 0..count {
+        match catalog.prepare(slot).map_err(Catalog)?.ok_or(MissingSchema)? {
+            Insert => catalog.insert(slot).map_err(Catalog)?,
+            Alter => catalog.alter(slot).map_err(Catalog)?,
+            Replace => {
+                let previous = replacement.ok_or(MissingSchema)?;
+                let children = catalog.replace(slot, previous).map_err(Catalog)?.ok_or(MissingSchema)?;
+                for child in 0..children {
+                    let child = catalog.child_version(slot, child).map_err(Catalog)?.ok_or(MissingSchema)?;
+                    catalog.refresh_version(child).map_err(Catalog)?;
+                }
+                catalog.refresh_version(VersionTarget { id: parent, offline_ddl_allowed: false }).map_err(Catalog)?;
+            }
+            PublicationOperation::Unsupported => return Err(Unsupported),
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Update {
     Version(Vec<usize>),
@@ -372,6 +431,74 @@ pub(crate) fn bind_replacement<C: ReplacementCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum PublicationCall {
+        Prepare(usize),
+        Insert(usize),
+        Alter(usize),
+        Replace(usize, u64),
+        Child(usize, usize),
+        Refresh(u64, bool),
+    }
+
+    #[derive(Default)]
+    struct Publication {
+        calls: Vec<PublicationCall>,
+        fail_refresh: bool,
+    }
+
+    impl PublicationCatalog for Publication {
+        type Error = &'static str;
+
+        fn prepare(&mut self, slot: usize) -> Result<Option<PublicationOperation>, Self::Error> {
+            self.calls.push(PublicationCall::Prepare(slot));
+            Ok(Some([PublicationOperation::Insert, PublicationOperation::Replace, PublicationOperation::Alter][slot]))
+        }
+
+        fn insert(&mut self, slot: usize) -> Result<(), Self::Error> {
+            self.calls.push(PublicationCall::Insert(slot));
+            Ok(())
+        }
+
+        fn alter(&mut self, slot: usize) -> Result<(), Self::Error> {
+            self.calls.push(PublicationCall::Alter(slot));
+            Ok(())
+        }
+
+        fn replace(&mut self, slot: usize, previous: u64) -> Result<Option<usize>, Self::Error> {
+            self.calls.push(PublicationCall::Replace(slot, previous));
+            Ok(Some(2))
+        }
+
+        fn child_version(&mut self, slot: usize, child: usize) -> Result<Option<VersionTarget>, Self::Error> {
+            self.calls.push(PublicationCall::Child(slot, child));
+            Ok(Some(VersionTarget { id: 7, offline_ddl_allowed: true }))
+        }
+
+        fn refresh_version(&mut self, table: VersionTarget) -> Result<(), Self::Error> {
+            self.calls.push(PublicationCall::Refresh(table.id, table.offline_ddl_allowed));
+            if self.fail_refresh {
+                return Err("version");
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn publication_preserves_staged_and_child_order_and_refreshes_parent_last() {
+        use PublicationCall::*;
+        let mut catalog = Publication::default();
+        assert_eq!(publish(&mut catalog, 3, Some(9), 8), Ok(()));
+        assert_eq!(catalog.calls, [
+            Prepare(0), Insert(0), Prepare(1), Replace(1, 9), Child(1, 0), Refresh(7, true),
+            Child(1, 1), Refresh(7, true), Refresh(8, false), Prepare(2), Alter(2),
+        ]);
+
+        let mut catalog = Publication { fail_refresh: true, ..Publication::default() };
+        assert_eq!(publish(&mut catalog, 3, Some(9), 8), Err(PublicationError::Catalog("version")));
+        assert_eq!(catalog.calls, [Prepare(0), Insert(0), Prepare(1), Replace(1, 9), Child(1, 0), Refresh(7, true)]);
+    }
 
     #[derive(Default)]
     struct Replacement {
