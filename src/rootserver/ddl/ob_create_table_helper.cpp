@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 #include "rootserver/ddl/ob_create_table_helper.h"
+#include "rust/sql_command.h"
 #include "rootserver/ob_index_builder.h"
 #include "rootserver/ob_lob_meta_builder.h"
 #include "rootserver/ob_lob_piece_builder.h"
@@ -152,144 +153,130 @@ int ObCreateTableHelper::check_ddl_conflict_()
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+struct CreatePrefetchCatalog
+{
+  ObSchemaGuardWrapper &guard;
+  const obcall::ObCreateTableArg &arg;
+  obcall::ObCreateTableRes &result;
+
+  const ObString &database_name(size_t slot) const
+  {
+    return slot == SIZE_MAX ? arg.db_name_ : arg.foreign_key_arg_list_.at(slot).parent_database_;
+  }
+
+  const ObString &table_name(size_t slot) const
+  {
+    return slot == SIZE_MAX ? arg.schema_.get_table_name() : arg.foreign_key_arg_list_.at(slot).parent_table_;
+  }
+};
+
+PrefetchDatabaseId read_prefetch_database_id(CreatePrefetchCatalog &catalog, size_t slot) noexcept
+{
+  uint64_t database = OB_INVALID_ID;
+  const int code = catalog.guard.get_database_id(catalog.database_name(slot), database);
+  return {code, database != OB_INVALID_ID, database};
+}
+
+PrefetchDatabaseState read_prefetch_database_state(CreatePrefetchCatalog &catalog, uint64_t database) noexcept
+{
+  const ObDatabaseSchema *schema = nullptr;
+  const int code = catalog.guard.get_database_schema(database, schema);
+  return {code, schema != nullptr, schema != nullptr && schema->is_in_recyclebin()};
+}
+
+PrefetchTable read_prefetch_table(CreatePrefetchCatalog &catalog, size_t slot, uint64_t database) noexcept
+{
+  uint64_t id = OB_INVALID_ID;
+  ObTableType type = MAX_TABLE_TYPE;
+  int64_t version = OB_INVALID_VERSION;
+  const int code = catalog.guard.get_table_id(
+      database, catalog.arg.schema_.get_session_id(), catalog.table_name(slot), id, type, version);
+  return {code, id != OB_INVALID_ID, id, version, id != OB_INVALID_ID && is_inner_table(id),
+          is_mysql_tmp_table(type)};
+}
+
+PrefetchDatabaseId read_prefetch_mock_parent(CreatePrefetchCatalog &catalog, size_t slot, uint64_t database) noexcept
+{
+  uint64_t id = OB_INVALID_ID;
+  const ObString &name = catalog.table_name(slot);
+  const int ret = catalog.guard.get_mock_fk_parent_table_id(database, name, id);
+  if (ret == OB_SUCCESS && id == OB_INVALID_ID) {
+    LOG_INFO("mock fk parent table not exist", K(database), K(name));
+  }
+  return {ret, id != OB_INVALID_ID, id};
+}
+
+PrefetchParent read_prefetch_parent(const CreatePrefetchCatalog &catalog, size_t slot) noexcept
+{
+  const auto &key = catalog.arg.foreign_key_arg_list_.at(slot);
+  return {0 == key.parent_database_.case_compare(catalog.arg.db_name_),
+          0 == key.parent_table_.case_compare(catalog.arg.schema_.get_table_name()), key.is_parent_table_mock_};
+}
+
+void set_prefetch_child_database(CreatePrefetchCatalog &catalog, uint64_t database) noexcept
+{
+  (void) const_cast<ObTableSchema &>(catalog.arg.schema_).set_database_id(database);
+}
+
+void set_prefetch_existing_table(CreatePrefetchCatalog &catalog, uint64_t table, int64_t version) noexcept
+{
+  catalog.result.table_id_ = table;
+  catalog.result.schema_version_ = version;
+}
+
+void set_prefetch_parent(
+    CreatePrefetchCatalog &catalog, size_t slot, uint64_t database, bool has_table, uint64_t table) noexcept
+{
+  auto &key = const_cast<obcall::ObCreateForeignKeyArg &>(catalog.arg.foreign_key_arg_list_.at(slot));
+  key.parent_database_id_ = database;
+  key.parent_table_id_ = has_table ? table : OB_INVALID_ID;
+}
+
+static int apply_prefetch_result(const CreatePrefetchCatalog &catalog, const PrefetchResult &result)
+{
+  switch (result.status) {
+    case PrefetchStatus::Ready:
+      return OB_SUCCESS;
+    case PrefetchStatus::ServiceError:
+      return result.code;
+    case PrefetchStatus::MissingDatabase: {
+      const auto &name = catalog.database_name(result.slot);
+      LOG_USER_ERROR(OB_ERR_BAD_DATABASE, name.length(), name.ptr());
+      return OB_ERR_BAD_DATABASE;
+    }
+    case PrefetchStatus::InconsistentDatabase:
+      return OB_ERR_UNEXPECTED;
+    case PrefetchStatus::RecycledDatabase:
+      return OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+    case PrefetchStatus::TableExists:
+      return OB_ERR_TABLE_EXIST;
+    case PrefetchStatus::MissingParent: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(catalog.database_name(result.slot)),
+                     helper.convert(catalog.table_name(result.slot)));
+      return OB_TABLE_NOT_EXIST;
+    }
+    case PrefetchStatus::ConcurrentParent:
+      return OB_ERR_PARALLEL_DDL_CONFLICT;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace oceanbase::sql::command
+
 int ObCreateTableHelper::prefetch_schemas_()
 {
-  int ret = OB_SUCCESS;
-  const int64_t start_ts =  ObTimeUtility::current_time();
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(check_and_set_database_id_())) {
-  } else if (OB_FAIL(check_table_name_())) {
-  } else if (OB_FAIL(check_and_set_parent_table_id_())) {
+  const int64_t start_ts = ObTimeUtility::current_time();
+  int ret = check_inner_stat_();
+  if (OB_SUCC(ret)) {
+    oceanbase::sql::command::CreatePrefetchCatalog catalog{schema_guard_wrapper_, arg_, res_};
+    const auto result = oceanbase::sql::command::prefetch_create_catalog(
+        catalog, arg_.schema_.is_mysql_tmp_table(), arg_.is_inner_, arg_.foreign_key_arg_list_.count());
+    ret = oceanbase::sql::command::apply_prefetch_result(catalog, result);
   }
   const int64_t cost_ts = ObTimeUtility::current_time() - start_ts;
   LOG_INFO("prefetch schemas", KR(ret), K(cost_ts));
-  return ret;
-}
-
-int ObCreateTableHelper::check_and_set_database_id_()
-{
-  int ret = OB_SUCCESS;
-  const ObString &database_name = arg_.db_name_;
-  uint64_t database_id = OB_INVALID_ID;
-  const ObDatabaseSchema *database_schema = NULL;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(schema_guard_wrapper_.get_database_id(database_name, database_id))) {
-  } else if (OB_UNLIKELY(OB_INVALID_ID == database_id)) {
-    ret = OB_ERR_BAD_DATABASE;
-    LOG_USER_ERROR(OB_ERR_BAD_DATABASE, database_name.length(), database_name.ptr());
-  } else if (OB_FAIL(schema_guard_wrapper_.get_database_schema(database_id, database_schema))) {
-  } else if (OB_ISNULL(database_schema)) {
-    ret = OB_ERR_BAD_DATABASE;
-    LOG_USER_ERROR(OB_ERR_BAD_DATABASE, database_name.length(), database_name.ptr());
-  } else if (!arg_.is_inner_ && database_schema->is_in_recyclebin()) {
-    ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-  } else {
-    (void) const_cast<ObTableSchema&>(arg_.schema_).set_database_id(database_id);
-  }
-  return ret;
-}
-
-int ObCreateTableHelper::check_table_name_()
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema &table = arg_.schema_;
-  const uint64_t database_id = table.get_database_id();
-  const ObString &table_name = table.get_table_name();
-  // session_id is > 0 when table is mysql tmp table or creating ctas table.
-  const uint64_t session_id = table.get_session_id();
-  bool if_not_exist = arg_.if_not_exist_;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else {
-    uint64_t table_id = OB_INVALID_ID;
-    ObTableType table_type = MAX_TABLE_TYPE;
-    int64_t schema_version = OB_INVALID_VERSION;
-    if (OB_FAIL(schema_guard_wrapper_.get_table_id(
-                database_id, session_id, table_name, table_id, table_type, schema_version))) {
-    } else if (OB_UNLIKELY(OB_INVALID_ID != table_id)) {
-      if (table.is_mysql_tmp_table()
-          && !(is_inner_table(table_id) || is_mysql_tmp_table(table_type))) {
-        // mysql tmp table name is only duplicated in the same session.
-      } else {
-        // Raise error here to skip the following steps,
-        // ret will be overwrite if if_not_exist_ is true before rpc returns.
-        ret = OB_ERR_TABLE_EXIST;
-        res_.table_id_ = table_id;
-        res_.schema_version_ = schema_version;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObCreateTableHelper::check_and_set_parent_table_id_()
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchema &table = arg_.schema_;
-  const ObString &database_name = arg_.db_name_;
-  const ObString &table_name = table.get_table_name();
-  const uint64_t session_id = table.get_session_id();
-  if (OB_FAIL(check_inner_stat_())) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg_.foreign_key_arg_list_.count(); i++) {
-      const obcall::ObCreateForeignKeyArg &foreign_key_arg = arg_.foreign_key_arg_list_.at(i);
-      const ObString &parent_database_name = foreign_key_arg.parent_database_;
-      const ObString &parent_table_name = foreign_key_arg.parent_table_;
-      if (0 == parent_database_name.case_compare(database_name)
-          && 0 == parent_table_name.case_compare(table_name)) {
-        // self reference
-      } else {
-        uint64_t parent_database_id = OB_INVALID_ID;
-        const ObDatabaseSchema *parent_database = NULL;
-        if (0 == parent_database_name.case_compare(database_name)) {
-          parent_database_id = table.get_database_id();
-        } else if (OB_FAIL(schema_guard_wrapper_.get_database_id(parent_database_name, parent_database_id))) {
-        } else if (OB_UNLIKELY(OB_INVALID_ID == parent_database_id)) {
-          ret = OB_ERR_BAD_DATABASE;
-          LOG_USER_ERROR(OB_ERR_BAD_DATABASE, parent_database_name.length(), parent_database_name.ptr());
-        } else if (OB_FAIL(schema_guard_wrapper_.get_database_schema(parent_database_id, parent_database))) {
-        } else if (OB_ISNULL(parent_database)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (parent_database->is_in_recyclebin()) {
-          ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-        }
-
-        uint64_t parent_table_id = OB_INVALID_ID;
-        ObTableType parent_table_type = ObTableType::MAX_TABLE_TYPE;
-        int64_t parent_table_schema_version = OB_INVALID_VERSION; // not used
-        if (FAILEDx(schema_guard_wrapper_.get_table_id(
-            parent_database_id, session_id, parent_table_name,
-            parent_table_id, parent_table_type, parent_table_schema_version))) {
-        } else if (OB_UNLIKELY(OB_INVALID_ID == parent_table_id)) {
-          if (!foreign_key_arg.is_parent_table_mock_) {
-            ret = OB_TABLE_NOT_EXIST;
-            ObCStringHelper helper;
-            LOG_USER_ERROR(OB_TABLE_NOT_EXIST,
-                           helper.convert(parent_database_name),
-                           helper.convert(parent_table_name));
-          } else {
-            //TODO(yanmu.ztl): this interface has poor performance.
-            if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_id(
-                parent_database_id, parent_table_name, parent_table_id))) {
-            } else if (OB_UNLIKELY(OB_INVALID_ID == parent_table_id)) {
-              LOG_INFO("mock fk parent table not exist", KR(ret),
-                       K(parent_database_id), K(parent_table_name));
-            }
-          }
-        } else {
-          if (foreign_key_arg.is_parent_table_mock_) {
-            ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-          }
-        }
-        // parent_table_id will be OB_INVALID_ID in the following cases:
-        // 1. foreign key is self reference.
-        // 2. mock fk parent table doesn't exist.
-        if (OB_SUCC(ret)) {
-          const_cast<obcall::ObCreateForeignKeyArg&>(foreign_key_arg).parent_database_id_ = parent_database_id;
-          const_cast<obcall::ObCreateForeignKeyArg&>(foreign_key_arg).parent_table_id_ = parent_table_id;
-        }
-      }
-    } // end for
-  }
   return ret;
 }
 

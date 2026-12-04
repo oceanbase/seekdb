@@ -18,6 +18,7 @@ mod bridge;
 pub mod analyze_table;
 pub mod cache;
 pub mod check_constraint;
+mod create_catalog;
 pub mod column_definition;
 mod column_default;
 mod column_attributes;

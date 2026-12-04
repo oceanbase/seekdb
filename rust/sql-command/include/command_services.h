@@ -67,6 +67,19 @@ int32_t bind_foreign_key_catalog_reference(
     StoredForeignKeyCatalog &catalog, ForeignKeyCatalogReference reference) noexcept;
 ForeignKeyCatalogParent lookup_foreign_key_catalog_parent(
     StoredForeignKeyCatalog &catalog, ForeignKeyCatalogLookup lookup) noexcept;
+struct CreatePrefetchCatalog;
+struct PrefetchDatabaseId;
+struct PrefetchDatabaseState;
+struct PrefetchTable;
+struct PrefetchParent;
+PrefetchDatabaseId read_prefetch_database_id(CreatePrefetchCatalog &catalog, size_t slot) noexcept;
+PrefetchDatabaseState read_prefetch_database_state(CreatePrefetchCatalog &catalog, uint64_t database) noexcept;
+PrefetchTable read_prefetch_table(CreatePrefetchCatalog &catalog, size_t slot, uint64_t database) noexcept;
+PrefetchDatabaseId read_prefetch_mock_parent(CreatePrefetchCatalog &catalog, size_t slot, uint64_t database) noexcept;
+PrefetchParent read_prefetch_parent(const CreatePrefetchCatalog &catalog, size_t slot) noexcept;
+void set_prefetch_child_database(CreatePrefetchCatalog &catalog, uint64_t database) noexcept;
+void set_prefetch_existing_table(CreatePrefetchCatalog &catalog, uint64_t table, int64_t version) noexcept;
+void set_prefetch_parent(CreatePrefetchCatalog &catalog, size_t slot, uint64_t database, bool has_table, uint64_t table) noexcept;
 struct ForeignKeyDropReader;
 struct ForeignKeyDropEntry;
 struct ForeignKeyDropAction;

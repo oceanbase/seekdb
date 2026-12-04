@@ -405,6 +405,50 @@ mod ffi {
         status: ForeignKeyCatalogStatus,
     }
 
+    struct PrefetchDatabaseId {
+        code: i32,
+        present: bool,
+        id: u64,
+    }
+
+    struct PrefetchDatabaseState {
+        code: i32,
+        present: bool,
+        recycled: bool,
+    }
+
+    struct PrefetchTable {
+        code: i32,
+        present: bool,
+        id: u64,
+        version: i64,
+        internal: bool,
+        temporary: bool,
+    }
+
+    struct PrefetchParent {
+        same_database: bool,
+        same_table: bool,
+        mock: bool,
+    }
+
+    enum PrefetchStatus {
+        Ready,
+        ServiceError,
+        MissingDatabase,
+        InconsistentDatabase,
+        RecycledDatabase,
+        TableExists,
+        MissingParent,
+        ConcurrentParent,
+    }
+
+    struct PrefetchResult {
+        status: PrefetchStatus,
+        code: i32,
+        slot: usize,
+    }
+
     struct ForeignKeyDropEntry<'a> {
         name: &'a [u8],
         child: u64,
@@ -5540,6 +5584,15 @@ mod ffi {
         fn lookup_foreign_key_catalog_parent(
             catalog: Pin<&mut StoredForeignKeyCatalog>, lookup: ForeignKeyCatalogLookup,
         ) -> ForeignKeyCatalogParent;
+        type CreatePrefetchCatalog;
+        fn read_prefetch_database_id(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize) -> PrefetchDatabaseId;
+        fn read_prefetch_database_state(catalog: Pin<&mut CreatePrefetchCatalog>, database: u64) -> PrefetchDatabaseState;
+        fn read_prefetch_table(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize, database: u64) -> PrefetchTable;
+        fn read_prefetch_mock_parent(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize, database: u64) -> PrefetchDatabaseId;
+        fn read_prefetch_parent(catalog: &CreatePrefetchCatalog, slot: usize) -> PrefetchParent;
+        fn set_prefetch_child_database(catalog: Pin<&mut CreatePrefetchCatalog>, database: u64);
+        fn set_prefetch_existing_table(catalog: Pin<&mut CreatePrefetchCatalog>, id: u64, version: i64);
+        fn set_prefetch_parent(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize, database: u64, has_table: bool, table: u64);
         type ForeignKeyDropReader;
         fn read_foreign_key_drop_entry(reader: &ForeignKeyDropReader, slot: usize) -> ForeignKeyDropEntry<'_>;
         fn read_foreign_key_drop_child_column(reader: &ForeignKeyDropReader, key: usize, slot: usize) -> u64;
@@ -6916,6 +6969,9 @@ mod ffi {
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
+        fn prefetch_create_catalog(
+            catalog: Pin<&mut CreatePrefetchCatalog>, temporary: bool, inner: bool, parents: usize,
+        ) -> PrefetchResult;
         fn admit_moved_catalog_constraints(
             catalog: Pin<&mut MovedConstraintCatalog>, same_database: bool, temporary: bool,
             checks: usize, foreign_keys: usize,
@@ -12474,6 +12530,87 @@ fn native_stored_check_kind(kind: ffi::StoredCheckKind) -> Option<crate::check_c
         ffi::StoredCheckKind::Other => Some(StoredKind::Other),
         _ => None,
     }
+}
+
+fn prefetch_slot(subject: crate::create_catalog::Subject) -> usize {
+    use crate::create_catalog::Subject;
+    match subject {
+        Subject::Child => usize::MAX,
+        Subject::Parent(slot) => slot,
+    }
+}
+
+struct CreatePrefetchWire<'a>(Pin<&'a mut ffi::CreatePrefetchCatalog>);
+
+impl crate::create_catalog::CatalogPrefetch for CreatePrefetchWire<'_> {
+    type Error = i32;
+
+    fn database_id(&mut self, subject: crate::create_catalog::Subject) -> Result<Option<u64>, i32> {
+        let result = ffi::read_prefetch_database_id(self.0.as_mut(), prefetch_slot(subject));
+        service_result(result.code).map(|()| result.present.then_some(result.id))
+    }
+
+    fn database_recycled(&mut self, database: u64) -> Result<Option<bool>, i32> {
+        let result = ffi::read_prefetch_database_state(self.0.as_mut(), database);
+        service_result(result.code).map(|()| result.present.then_some(result.recycled))
+    }
+
+    fn table(&mut self, subject: crate::create_catalog::Subject, database: u64)
+        -> Result<Option<crate::create_catalog::Table>, i32>
+    {
+        let result = ffi::read_prefetch_table(self.0.as_mut(), prefetch_slot(subject), database);
+        service_result(result.code).map(|()| result.present.then_some(crate::create_catalog::Table {
+            id: result.id,
+            version: result.version,
+            internal: result.internal,
+            temporary: result.temporary,
+        }))
+    }
+
+    fn mock_parent(&mut self, slot: usize, database: u64) -> Result<Option<u64>, i32> {
+        let result = ffi::read_prefetch_mock_parent(self.0.as_mut(), slot, database);
+        service_result(result.code).map(|()| result.present.then_some(result.id))
+    }
+
+    fn parent_request(&self, slot: usize) -> crate::create_catalog::Parent {
+        let result = ffi::read_prefetch_parent(&self.0, slot);
+        crate::create_catalog::Parent {
+            same_database: result.same_database,
+            same_table: result.same_table,
+            mock: result.mock,
+        }
+    }
+
+    fn set_child_database(&mut self, database: u64) {
+        ffi::set_prefetch_child_database(self.0.as_mut(), database);
+    }
+
+    fn set_existing_table(&mut self, table: crate::create_catalog::Table) {
+        ffi::set_prefetch_existing_table(self.0.as_mut(), table.id, table.version);
+    }
+
+    fn set_parent(&mut self, slot: usize, database: u64, table: Option<u64>) {
+        ffi::set_prefetch_parent(self.0.as_mut(), slot, database, table.is_some(), table.unwrap_or(0));
+    }
+}
+
+fn prefetch_create_catalog(
+    catalog: Pin<&mut ffi::CreatePrefetchCatalog>, temporary: bool, inner: bool, parents: usize,
+) -> ffi::PrefetchResult {
+    use crate::create_catalog::{prefetch, PrefetchError};
+    use ffi::PrefetchStatus as Status;
+
+    let (status, code, slot) = match prefetch(&mut CreatePrefetchWire(catalog), temporary, inner, parents) {
+        Ok(()) => (Status::Ready, 0, 0),
+        Err(PrefetchError::Service(code)) => (Status::ServiceError, code, 0),
+        Err(PrefetchError::MissingDatabase(subject)) => (Status::MissingDatabase, 0, prefetch_slot(subject)),
+        Err(PrefetchError::InconsistentDatabase) => (Status::InconsistentDatabase, 0, 0),
+        Err(PrefetchError::RecycledDatabase) => (Status::RecycledDatabase, 0, 0),
+        Err(PrefetchError::TableExists) => (Status::TableExists, 0, 0),
+        Err(PrefetchError::MissingParent(slot)) => (Status::MissingParent, 0, slot),
+        Err(PrefetchError::ConcurrentParent) => (Status::ConcurrentParent, 0, 0),
+    };
+    ffi::PrefetchResult { status, code, slot }
 }
 
 fn admit_moved_catalog_constraints(
