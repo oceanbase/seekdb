@@ -108,6 +108,7 @@ pub enum JsonDocumentFunction {
     MergePatch,
     MergePreserve,
     Search,
+    Query,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

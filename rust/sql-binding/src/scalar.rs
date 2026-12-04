@@ -355,6 +355,14 @@ impl<'sql> OperandInput<'sql> {
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::CharsetFunction { function, values, charset });
         }
+        if let Some((document, path, arguments)) = json_query_input(node) {
+            let mut operands = vec![
+                Self::read_nested(document, context, false, depth + 1)?,
+                Self::read_nested(path, context, false, depth + 1)?,
+            ];
+            operands.extend(arguments.map(Self::Constant));
+            return Some(Self::JsonDocument(JsonDocumentFunction::Query, "json_query", operands.into_boxed_slice()));
+        }
         if let Some((function, name, arguments)) = node.scalar_function() {
             let operands = arguments.iter()
                 .map(|arg| match function {
@@ -862,7 +870,8 @@ impl<'sql> OperandInput<'sql> {
                                 | JsonDocumentFunction::StorageSize | JsonDocumentFunction::StorageFree
                                 | JsonDocumentFunction::Pretty | JsonDocumentFunction::Quote
                                 | JsonDocumentFunction::Merge | JsonDocumentFunction::MergePatch
-                                | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search, ..))
+                                | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search
+                                | JsonDocumentFunction::Query, ..))
                                 && parameters.has_stored_function(context.default_database, name) =>
                         {
                             // The compatibility resolver can bind a stored function used without parentheses.
@@ -1473,6 +1482,32 @@ pub(crate) fn json_value_options(node: &sql_parser::Node) -> ([u64; 6], bool) {
       response(options.on_error), 3, 3], default_null)
 }
 
+pub(crate) fn json_query_input(node: &Node) -> Option<(&Node, &Node, [Expression; 10])> {
+    use sql_parser::expression::{json_query_source, type_syntax};
+    if node.kind() != NodeKind::JsonQuery {
+        return None;
+    }
+    let source = json_query_source(node);
+    if source.target.kind() != NodeKind::CastType {
+        return None;
+    }
+    let syntax = type_syntax(source.target);
+    if syntax.name != sql_parser::TypeName::Json || !syntax.parameters.is_empty()
+        || syntax.has_charset || syntax.has_collation
+    {
+        return None;
+    }
+    let path = source.path?;
+    let text = path.as_literal()?.text;
+    if !text.is_empty() && json::Path::parse_mysql(text).is_err() {
+        return None;
+    }
+    let arguments = json_query_options(node).map(|value| {
+        Expression::SignedInteger { value: value as i64, length: 1, precision: 1 }
+    });
+    Some((source.document?, path, arguments))
+}
+
 pub(crate) fn json_document(
     function: JsonDocumentFunction, name: &str, operands: Box<[Expression]>,
 ) -> Option<Expression> {
@@ -1508,7 +1543,8 @@ pub(crate) fn json_document(
         | JsonDocumentFunction::Keys | JsonDocumentFunction::Array | JsonDocumentFunction::Object
         | JsonDocumentFunction::ArrayAppend | JsonDocumentFunction::ArrayInsert
         | JsonDocumentFunction::Merge | JsonDocumentFunction::MergePatch
-        | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search => Some(ColumnType {
+        | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search
+        | JsonDocumentFunction::Query => Some(ColumnType {
             scalar: ScalarType::Json,
             nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
             length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,

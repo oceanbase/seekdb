@@ -15,6 +15,7 @@ rust_library(
     edition = crate_edition(),
     version = "0.1.0",
     deps = all_crate_deps(normal = True) + [
+        "//rust/json",
         "//rust/logger",
         "//rust/sql-parser:sql_parser",
         "//rust/sql-decimal:sql_decimal",

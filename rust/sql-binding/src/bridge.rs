@@ -330,6 +330,7 @@ mod ffi {
         JsonMergePatch,
         JsonMergePreserve,
         JsonSearch,
+        JsonQuery,
         Trim,
         Ltrim,
         Rtrim,
@@ -4216,6 +4217,7 @@ impl EncodedExpressions {
                             JsonDocumentFunction::MergePatch => ffi::OperationKind::JsonMergePatch,
                             JsonDocumentFunction::MergePreserve => ffi::OperationKind::JsonMergePreserve,
                             JsonDocumentFunction::Search => ffi::OperationKind::JsonSearch,
+                            JsonDocumentFunction::Query => ffi::OperationKind::JsonQuery,
                         };
                         (kind, name, operands)
                     }
@@ -4232,6 +4234,13 @@ impl EncodedExpressions {
                     Expression::NullIf { name, operands, .. } => (ffi::OperationKind::NullIf, name, operands),
                     _ => unreachable!(),
                 };
+                if kind == ffi::OperationKind::JsonQuery {
+                    let mut operands = operands.into_vec().into_iter();
+                    let document = operands.next().expect("bound JSON_QUERY document");
+                    let path = operands.next().expect("bound JSON_QUERY path");
+                    let binding = self.operation(kind, document, path, operands.collect());
+                    return self.push_operation(binding);
+                }
                 let mut binding = self.operation(kind, Expression::Null, Expression::Null, operands.into_vec());
                 binding.function_name_offset = self.literal_bytes.len();
                 binding.function_name_length = name.len();

@@ -2579,6 +2579,44 @@ static int lower_nary_operation(const OperationBinding &operation,
 }
 
 template <typename LowerValue>
+static int lower_json_query(const OperationBinding &operation,
+                            const rust::Vec<ExpressionBinding> &operands, ObResolverParams &params,
+                            const LowerValue &lower_value, ObRawExpr *&expr)
+{
+  int ret = OB_SUCCESS;
+  ObRawExpr *document = nullptr;
+  ObRawExpr *path = nullptr;
+  ObConstRawExpr *returning = nullptr;
+  ObSysFunRawExpr *function = nullptr;
+  auto &factory = *params.expr_factory_;
+  ObCollationType collation = ObCharset::get_system_collation();
+  if (!params.is_in_sys_view_) {
+    OZ(params.session_info_->get_collation_connection(collation));
+  }
+  CK(operation.operand_count == 10);
+  OZ(lower_value(operation.left, document));
+  OZ(lower_value(operation.right, path));
+  OZ(factory.create_raw_expr(T_INT, returning));
+  if (OB_SUCC(ret)) {
+    CastTypeDescriptor descriptor;
+    descriptor.set_type(ObJsonType);
+    descriptor.set_collation(collation);
+    ObObj value;
+    value.set_int(descriptor.value());
+    returning->set_value(value);
+  }
+  OZ(factory.create_raw_expr(T_FUN_SYS_JSON_QUERY, function));
+  OX(function->set_func_name(ObString::make_string("json_query")));
+  OZ(function->init_param_exprs(13));
+  OZ(function->add_param_expr(document));
+  OZ(function->add_param_expr(path));
+  OZ(function->add_param_expr(returning));
+  OZ(append_operation_operands(operation, operands, lower_value, *function));
+  OX(expr = function);
+  return ret;
+}
+
+template <typename LowerValue>
 static int lower_system_function(const OperationBinding &operation,
                                  const rust::Vec<ExpressionBinding> &operands,
                                  const rust::Vec<uint8_t> &literal_bytes,
@@ -2754,6 +2792,8 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(lower_explicit_collation(operation, *params.expr_factory_, lower_value, expr));
   } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
     OZ(lower_case_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
+  } else if (kind == Kind::JsonQuery) {
+    OZ(lower_json_query(operation, bound.operands, params, lower_value, expr));
   } else if (const auto function_spec = bound_system_function(kind); function_spec.second != nullptr) {
     OZ(lower_system_function(operation, bound.operands, bound.literal_bytes, function_spec,
                              *params.expr_factory_, lower_value, expr));
@@ -2845,6 +2885,8 @@ static int lower_load_value(const ExpressionBinding &value, const ScalarBinding 
     } else if (kind == Kind::Case || kind == Kind::ArgumentCase) {
       OZ(lower_case_operation(operation, program.operands, type,
                               *params.expr_factory_, lower_value, expression));
+    } else if (kind == Kind::JsonQuery) {
+      OZ(lower_json_query(operation, program.operands, params, lower_value, expression));
     } else if (const auto function_spec = bound_system_function(kind); function_spec.second != nullptr) {
       OZ(lower_system_function(operation, program.operands, program.literal_bytes, function_spec,
                                *params.expr_factory_, lower_value, expression));
