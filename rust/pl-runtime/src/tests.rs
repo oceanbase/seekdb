@@ -1503,6 +1503,48 @@ fn computed_enum_call_preserves_scalar_and_enum_default_markers() {
 }
 
 #[test]
+fn computed_enum_overload_with_omission_requires_a_unique_exact_match() {
+    use crate::compiler::{compile_routine, CommandKind, PackageScope, Parameter, ProcedureCall,
+        ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureSignature, ProcedureTarget};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{EnumSetId, EnumSetKind, EnumSetType, FloatingType, IntegerType, IntegerWidth, SqlType, TextCollation};
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let double = SqlType::Floating(FloatingType::DOUBLE);
+    let single = SqlType::Floating(FloatingType::SINGLE);
+    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let source = b"BEGIN CALL choose(amount=>category+4); END";
+    let params = [Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false }];
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    for (types, expected) in [([integer, double], Some(2)), ([double, double], None), ([integer, single], None)] {
+        let lookup = |_: &sql_parser::Node| ProcedureLookup::Overloads(types.into_iter().enumerate().map(|(i, ty)| {
+            let parameters = [(b"amount".as_slice(), ty, ParameterDefault::None),
+                (b"increment", integer, ParameterDefault::Exact)].into_iter().map(|(name, ty, default_argument)| {
+                ProcedureParameter { name: name.to_vec(), mode: ProcedureMode::In,
+                    ty: ProcedureParameterType::Scalar(ty), default_argument }
+            }).collect();
+            ProcedureSignature { name: b"choose".to_vec(), target: ProcedureTarget::PackageMember { slot: i as u64 + 1 }, parameters }
+        }).collect());
+        let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
+            signature_enum_sets: &domains, procedure_lookup: &lookup,
+            package_scope: Some(PackageScope {
+                name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
+            }), ..COMPILE_OPTIONS
+        }).unwrap();
+        if let Some(slot) = expected {
+            let body = body.unwrap();
+            assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(ProcedureCall::Invoke {
+                procedure: ProcedureTarget::PackageMember { slot: selected }, host_defaults, ..
+            }) if *selected == slot && host_defaults == &[1]));
+        } else {
+            assert!(body.is_none());
+        }
+    }
+}
+
+#[test]
 fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,

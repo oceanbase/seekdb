@@ -5122,11 +5122,8 @@ impl<'a> Binder<'a> {
         {
             return Err(CompileError::Unsupported);
         }
-        let allow_computed = match &lookup {
-            ProcedureLookup::Found { .. } => true,
-            ProcedureLookup::Overloads(candidates) => candidates.iter().all(|candidate| candidate.parameters.len() == arguments.len()),
-            _ => false,
-        }
+        // Overload association checks omitted formals against each signature's defaults.
+        let allow_computed = matches!(&lookup, ProcedureLookup::Found { .. } | ProcedureLookup::Overloads(_))
             && arguments.iter().all(|argument| matches!(argument.operand, CallOperand::Scalar(_)));
         let computed = arguments.iter().map(|argument| {
             let CallOperand::Scalar(input) = &argument.operand else { return None };
