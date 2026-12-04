@@ -20,6 +20,7 @@ mod case;
 mod constraint;
 pub mod catalog;
 pub mod native_catalog;
+pub mod native_transaction;
 mod cte;
 mod defaults;
 mod delete;

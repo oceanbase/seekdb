@@ -1,0 +1,134 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Native execution handles for one local transaction.
+
+use std::time::Duration;
+
+use cxx::UniquePtr;
+
+use crate::bridge::ffi::{NativeScanRow, NativeTransaction, start_native_transaction};
+use crate::native_catalog::{Access, CatalogError, Session, Table};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExecutionError {
+    Catalog(CatalogError),
+    InvalidTimeout,
+    StatementFailed,
+    Engine(i32),
+    InvalidHandle,
+}
+
+pub struct Transaction<'session> {
+    session: &'session mut Session,
+    inner: UniquePtr<NativeTransaction>,
+}
+
+pub struct Statement<'txn, 'session> {
+    transaction: &'txn mut Transaction<'session>,
+    failed: bool,
+    closed: bool,
+}
+
+pub struct Row<'statement> {
+    inner: UniquePtr<NativeScanRow>,
+    // The scan holds an MVCC read context owned by its transaction.
+    _statement: std::marker::PhantomData<&'statement mut ()>,
+}
+
+impl Session {
+    pub fn begin(&mut self, timeout: Duration) -> Result<Transaction<'_>, ExecutionError> {
+        let timeout_us = i64::try_from(timeout.as_micros()).map_err(|_| ExecutionError::InvalidTimeout)?;
+        if timeout_us == 0 {
+            return Err(ExecutionError::InvalidTimeout);
+        }
+        let mut code = 0;
+        let inner = start_native_transaction(self.connection_id(), timeout_us, &mut code);
+        check_code(code)?;
+        if inner.is_null() {
+            return Err(ExecutionError::InvalidHandle);
+        }
+        Ok(Transaction { session: self, inner })
+    }
+}
+
+impl<'session> Transaction<'session> {
+    pub fn statement(&mut self) -> Result<Statement<'_, 'session>, ExecutionError> {
+        check_code(self.inner.pin_mut().start_statement())?;
+        Ok(Statement { transaction: self, failed: false, closed: false })
+    }
+
+    pub fn rollback(mut self) -> Result<(), ExecutionError> {
+        check_code(self.inner.pin_mut().rollback())
+    }
+}
+
+impl Statement<'_, '_> {
+    pub fn insert(&mut self, table: &Table, key: i64, payload: Option<&[u8]>) -> Result<(), ExecutionError> {
+        self.validate(table, Access::Insert)?;
+        let code = self.transaction.inner.pin_mut().insert(
+            table.id(), table.catalog_version(), table.version(), key,
+            payload.is_some(), payload.unwrap_or_default(),
+        );
+        self.failed |= code != 0;
+        check_code(code)
+    }
+
+    pub fn get(&mut self, table: &Table, key: i64) -> Result<Option<Row<'_>>, ExecutionError> {
+        self.validate(table, Access::Select)?;
+        let mut code = 0;
+        let inner = self.transaction.inner.pin_mut().get(
+            table.id(), table.catalog_version(), table.version(), key, &mut code,
+        );
+        self.failed |= code != 0;
+        check_code(code)?;
+        Ok((!inner.is_null()).then_some(Row { inner, _statement: std::marker::PhantomData }))
+    }
+
+    pub fn finish(mut self) -> Result<(), ExecutionError> {
+        self.closed = true;
+        check_code(self.transaction.inner.pin_mut().finish_statement(!self.failed))
+    }
+
+    fn validate(&mut self, table: &Table, access: Access) -> Result<(), ExecutionError> {
+        if self.failed {
+            return Err(ExecutionError::StatementFailed);
+        }
+        let result = self.transaction.session.catalog().and_then(|catalog| catalog.validate(table, access));
+        self.failed |= result.is_err();
+        result.map_err(ExecutionError::Catalog)
+    }
+}
+
+impl Drop for Statement<'_, '_> {
+    fn drop(&mut self) {
+        if !self.closed {
+            let _ = self.transaction.inner.pin_mut().finish_statement(false);
+        }
+    }
+}
+
+impl Row<'_> {
+    pub fn key(&self) -> i64 {
+        self.inner.key()
+    }
+
+    pub fn payload(&self) -> Option<&[u8]> {
+        (!self.inner.payload_is_null()).then(|| self.inner.payload())
+    }
+}
+
+fn check_code(code: i32) -> Result<(), ExecutionError> {
+    if code == 0 { Ok(()) } else { Err(ExecutionError::Engine(code)) }
+}

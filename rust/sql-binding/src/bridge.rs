@@ -54,6 +54,41 @@ pub(crate) mod ffi {
         ) -> NativeTableFacts;
     }
 
+    unsafe extern "C++" {
+        include!("rust/sql-binding/include/native_transaction.h");
+
+        type NativeTransaction;
+        type NativeScanRow;
+        fn start_native_transaction(
+            connection_id: u32,
+            timeout_us: i64,
+            code: &mut i32,
+        ) -> UniquePtr<NativeTransaction>;
+        fn start_statement(self: Pin<&mut NativeTransaction>) -> i32;
+        fn finish_statement(self: Pin<&mut NativeTransaction>, succeeded: bool) -> i32;
+        fn rollback(self: Pin<&mut NativeTransaction>) -> i32;
+        fn insert(
+            self: Pin<&mut NativeTransaction>,
+            table_id: u64,
+            catalog_version: i64,
+            table_version: i64,
+            key: i64,
+            has_payload: bool,
+            payload: &[u8],
+        ) -> i32;
+        fn get(
+            self: Pin<&mut NativeTransaction>,
+            table_id: u64,
+            catalog_version: i64,
+            table_version: i64,
+            key: i64,
+            code: &mut i32,
+        ) -> UniquePtr<NativeScanRow>;
+        fn key(self: &NativeScanRow) -> i64;
+        fn payload_is_null(self: &NativeScanRow) -> bool;
+        fn payload(self: &NativeScanRow) -> &[u8];
+    }
+
     enum ExpressionKind {
         Null,
         Default,

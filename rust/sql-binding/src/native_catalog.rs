@@ -41,6 +41,10 @@ impl Session {
         Self { identity, database }
     }
 
+    pub(crate) fn connection_id(&self) -> u32 {
+        self.identity.connection_id
+    }
+
     pub fn catalog(&self) -> Result<Catalog<'_>, CatalogError> {
         let (guard, version) = current_catalog()?;
         Ok(Catalog { session: self, guard, version })
@@ -80,6 +84,10 @@ pub struct Table {
 }
 
 impl Table {
+    pub(crate) fn catalog_version(&self) -> i64 {
+        self.catalog_version
+    }
+
     pub fn database_id(&self) -> u64 {
         self.database_id
     }
