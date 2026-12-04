@@ -989,42 +989,79 @@ int ObConstraintTask::report_foreign_key_constraint_error_code()
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+struct ForeignKeyValidationPublisher
+{
+  const ObAlterTableArg &source;
+  ObAlterTableArg &argument;
+  ObIAllocator &allocator;
+  uint64_t object_id;
+  uint64_t foreign_key_id;
+};
+
+ForeignKeyPublicationPreparation prepare_foreign_key_publication(ForeignKeyValidationPublisher &publisher) noexcept
+{
+  const int ret = ObConstraintTask::deep_copy_table_arg(publisher.allocator, publisher.source, publisher.argument);
+  return {ret, ret == OB_SUCCESS ? static_cast<size_t>(publisher.argument.foreign_key_arg_list_.count()) : 0};
+}
+
+int32_t prepare_foreign_key_publication_timeout(const ForeignKeyValidationPublisher &publisher) noexcept
+{
+  int64_t timeout = 0;
+  return ObDDLUtil::get_ddl_rpc_timeout_by_table(*GCTX.schema_service_, publisher.object_id, timeout);
+}
+
+void before_foreign_key_publication(const ForeignKeyValidationPublisher &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_BEFORE_SET_FK_VALIDATED_BEFORE_ALTER_TABLE);
+}
+
+void mark_foreign_key_validated(ForeignKeyValidationPublisher &publisher) noexcept
+{
+  auto &argument = publisher.argument;
+  auto &key = argument.foreign_key_arg_list_.at(0);
+  key.is_modify_fk_state_ = true;
+  key.is_modify_validate_flag_ = true;
+  key.validate_flag_ = CST_FK_VALIDATED;
+  key.need_validate_data_ = false;
+  argument.based_schema_object_infos_.reset();
+}
+
+int32_t refresh_foreign_key_publication_name(ForeignKeyValidationPublisher &publisher) noexcept
+{
+  return ObDDLUtil::refresh_alter_table_arg(
+      *GCTX.schema_service_, publisher.object_id, publisher.foreign_key_id, publisher.argument);
+}
+
+int32_t publish_named_foreign_key_validation(ForeignKeyValidationPublisher &publisher) noexcept
+{
+  obcall::ObAlterTableRes result;
+  return share::local_ddl_serial_call([&] {
+    return ::oceanbase::share::server_service<ObLocalManagementService>()->alter_table(publisher.argument, result);
+  });
+}
+
+int32_t publish_hidden_foreign_key_validation(ForeignKeyValidationPublisher &publisher) noexcept
+{
+  ObSArray<uint64_t> unused_ids;
+  publisher.argument.ddl_task_type_ = share::MODIFY_FOREIGN_KEY_STATE_TASK;
+  publisher.argument.hidden_table_id_ = publisher.object_id;
+  return share::local_ddl_serial_call([&] {
+    return ::oceanbase::share::server_service<ObLocalManagementService>()->execute_ddl_task(publisher.argument, unused_ids);
+  });
+}
+} // namespace oceanbase::sql::command
+
 int ObConstraintTask::set_foreign_key_constraint_validated()
 {
+  using namespace oceanbase::sql::command;
   int ret = OB_SUCCESS;
-  int64_t rpc_timeout = 0;
-  int64_t tablet_count = 0;
-  obcall::ObAlterTableRes res;
   ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
-    if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
-    } else if (alter_table_arg.foreign_key_arg_list_.count() != 1) {
-      ret = OB_ERR_UNEXPECTED;
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(*GCTX.schema_service_, object_id_, rpc_timeout))) {
-    } else {
-      DEBUG_SYNC(CONSTRAINT_BEFORE_SET_FK_VALIDATED_BEFORE_ALTER_TABLE);
-      ObCreateForeignKeyArg &fk_arg = alter_table_arg.foreign_key_arg_list_.at(0);
-      fk_arg.is_modify_fk_state_ = true;
-      fk_arg.is_modify_validate_flag_ = true;
-      fk_arg.validate_flag_ = CST_FK_VALIDATED;
-      fk_arg.need_validate_data_ = false;
-
-      alter_table_arg.based_schema_object_infos_.reset();
-
-      if (is_table_hidden_) {
-        ObSArray<uint64_t> unused_ids;
-        alter_table_arg.ddl_task_type_ = share::MODIFY_FOREIGN_KEY_STATE_TASK;
-        alter_table_arg.hidden_table_id_ = object_id_;
-        if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->              execute_ddl_task(alter_table_arg, unused_ids); }))) {
-        }
-      } else {
-        if (OB_FAIL(ObDDLUtil::refresh_alter_table_arg(
-                *GCTX.schema_service_, object_id_, target_object_id_, alter_table_arg))) {
-        } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->            alter_table(alter_table_arg, res); }))) {
-        }
-      }
-    }
+    ForeignKeyValidationPublisher publisher{alter_table_arg_, alter_table_arg, allocator, object_id_, target_object_id_};
+    const auto result = publish_foreign_key_validation(publisher, is_table_hidden_);
+    ret = result.invalid_key_count ? OB_INVALID_ARGUMENT : result.code;
   }
   return ret;
 }

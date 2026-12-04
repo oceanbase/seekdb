@@ -1541,6 +1541,43 @@ pub(crate) fn bind_validation_catalog<C: ValidationCatalog>(
     Ok(())
 }
 
+pub(crate) trait ValidationPublisher {
+    type Error;
+
+    fn prepare(&mut self) -> Result<usize, Self::Error>;
+    fn prepare_timeout(&mut self) -> Result<(), Self::Error>;
+    fn before_update(&mut self);
+    fn mark_validated(&mut self);
+    fn refresh_table_name(&mut self) -> Result<(), Self::Error>;
+    fn publish_named(&mut self) -> Result<(), Self::Error>;
+    fn publish_hidden(&mut self) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ValidationPublicationError<E> {
+    InvalidKeyCount,
+    Service(E),
+}
+
+pub(crate) fn publish_validation<P: ValidationPublisher>(
+    publisher: &mut P, hidden_table: bool,
+) -> Result<(), ValidationPublicationError<P::Error>> {
+    use ValidationPublicationError::{InvalidKeyCount, Service};
+
+    if publisher.prepare().map_err(Service)? != 1 {
+        return Err(InvalidKeyCount);
+    }
+    publisher.prepare_timeout().map_err(Service)?;
+    publisher.before_update();
+    publisher.mark_validated();
+    if hidden_table {
+        publisher.publish_hidden().map_err(Service)
+    } else {
+        publisher.refresh_table_name().map_err(Service)?;
+        publisher.publish_named().map_err(Service)
+    }
+}
+
 fn push_validation_projection<C: AsRef<[u8]>>(sql: &mut Vec<u8>, source: &ValidationRelation<'_, C>) {
     for (index, column) in source.columns.iter().enumerate() {
         if index != 0 {
@@ -1698,5 +1735,97 @@ mod validation_query_tests {
         };
         let sql = foreign_key_validation_query(&child, &parent).unwrap();
         assert_eq!(sql, b"SELECT /*+ CHILD_HINT */\x60f key\x60, \x60s key\x60 FROM \x60child_db\x60.\x60child rows\x60 WHERE \x60f key\x60 IS NOT NULL AND \x60s key\x60 IS NOT NULL MINUS SELECT /*+ PARENT_HINT */ \x60first key\x60, \x60second key\x60 FROM \x60parent_db\x60.\x60parent keys\x60");
+    }
+}
+
+#[cfg(test)]
+mod validation_publication_tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Step {
+        Prepare,
+        Timeout,
+        BeforeUpdate,
+        MarkValidated,
+        Refresh,
+        PublishNamed,
+        PublishHidden,
+    }
+
+    struct TestPublisher {
+        count: usize,
+        fail_at: Option<Step>,
+        steps: Vec<Step>,
+    }
+
+    impl TestPublisher {
+        fn record(&mut self, step: Step) -> Result<(), Step> {
+            self.steps.push(step);
+            if self.fail_at == Some(step) { Err(step) } else { Ok(()) }
+        }
+    }
+
+    impl ValidationPublisher for TestPublisher {
+        type Error = Step;
+
+        fn prepare(&mut self) -> Result<usize, Step> {
+            self.record(Step::Prepare)?;
+            Ok(self.count)
+        }
+
+        fn prepare_timeout(&mut self) -> Result<(), Step> {
+            self.record(Step::Timeout)
+        }
+
+        fn before_update(&mut self) {
+            self.steps.push(Step::BeforeUpdate);
+        }
+
+        fn mark_validated(&mut self) {
+            self.steps.push(Step::MarkValidated);
+        }
+
+        fn refresh_table_name(&mut self) -> Result<(), Step> {
+            self.record(Step::Refresh)
+        }
+
+        fn publish_named(&mut self) -> Result<(), Step> {
+            self.record(Step::PublishNamed)
+        }
+
+        fn publish_hidden(&mut self) -> Result<(), Step> {
+            self.record(Step::PublishHidden)
+        }
+    }
+
+    #[test]
+    fn publishes_validated_state_by_name_or_hidden_table_id() {
+        use Step::*;
+        for (hidden, route) in [(false, &[Refresh, PublishNamed][..]), (true, &[PublishHidden][..])] {
+            let mut publisher = TestPublisher { count: 1, fail_at: None, steps: Vec::new() };
+            assert_eq!(publish_validation(&mut publisher, hidden), Ok(()));
+            assert_eq!(publisher.steps, [&[Prepare, Timeout, BeforeUpdate, MarkValidated], route].concat());
+        }
+    }
+
+    #[test]
+    fn invalid_keys_and_failed_operations_do_not_publish_state() {
+        use Step::*;
+        use ValidationPublicationError::*;
+        for count in [0, 2] {
+            let mut publisher = TestPublisher { count, fail_at: None, steps: Vec::new() };
+            assert_eq!(publish_validation(&mut publisher, false), Err(InvalidKeyCount));
+            assert_eq!(publisher.steps, [Prepare]);
+        }
+        let named = [Prepare, Timeout, BeforeUpdate, MarkValidated, Refresh, PublishNamed];
+        for index in [0, 1, 4, 5] {
+            let mut publisher = TestPublisher { count: 1, fail_at: Some(named[index]), steps: Vec::new() };
+            assert_eq!(publish_validation(&mut publisher, false), Err(Service(named[index])));
+            assert_eq!(publisher.steps, named[..=index]);
+        }
+        let mut publisher = TestPublisher { count: 1, fail_at: Some(PublishHidden), steps: Vec::new() };
+        assert_eq!(publish_validation(&mut publisher, true), Err(Service(PublishHidden)));
+        assert_eq!(publisher.steps, [Prepare, Timeout, BeforeUpdate, MarkValidated, PublishHidden]);
     }
 }

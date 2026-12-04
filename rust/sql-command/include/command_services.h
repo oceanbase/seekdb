@@ -292,6 +292,15 @@ ForeignKeyValidationObject read_foreign_key_validation_table(
 ForeignKeyValidationObject read_foreign_key_validation_database(
     ForeignKeyValidationCatalog &catalog, ForeignKeyValidationSide side, uint64_t id) noexcept;
 ForeignKeyValidationKey read_foreign_key_validation_key(ForeignKeyValidationCatalog &catalog, int64_t id) noexcept;
+struct ForeignKeyValidationPublisher;
+struct ForeignKeyPublicationPreparation;
+ForeignKeyPublicationPreparation prepare_foreign_key_publication(ForeignKeyValidationPublisher &publisher) noexcept;
+int32_t prepare_foreign_key_publication_timeout(const ForeignKeyValidationPublisher &publisher) noexcept;
+void before_foreign_key_publication(const ForeignKeyValidationPublisher &publisher) noexcept;
+void mark_foreign_key_validated(ForeignKeyValidationPublisher &publisher) noexcept;
+int32_t refresh_foreign_key_publication_name(ForeignKeyValidationPublisher &publisher) noexcept;
+int32_t publish_named_foreign_key_validation(ForeignKeyValidationPublisher &publisher) noexcept;
+int32_t publish_hidden_foreign_key_validation(ForeignKeyValidationPublisher &publisher) noexcept;
 struct CheckValidationReader;
 struct CheckValidationRow;
 int32_t prepare_check_validation(CheckValidationReader &reader, rust::Slice<const uint8_t> predicate) noexcept;

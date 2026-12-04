@@ -3573,6 +3573,16 @@ mod ffi {
         status: ForeignKeyValidationCatalogStatus,
     }
 
+    struct ForeignKeyPublicationPreparation {
+        code: i32,
+        key_count: usize,
+    }
+
+    struct ForeignKeyPublicationResult {
+        code: i32,
+        invalid_key_count: bool,
+    }
+
     enum IndexNameStatus {
         Ok,
         Invalid,
@@ -6569,6 +6579,16 @@ mod ffi {
         fn read_foreign_key_validation_key(
             catalog: Pin<&mut ForeignKeyValidationCatalog>, id: i64,
         ) -> ForeignKeyValidationKey;
+        type ForeignKeyValidationPublisher;
+        fn prepare_foreign_key_publication(
+            publisher: Pin<&mut ForeignKeyValidationPublisher>,
+        ) -> ForeignKeyPublicationPreparation;
+        fn prepare_foreign_key_publication_timeout(publisher: &ForeignKeyValidationPublisher) -> i32;
+        fn before_foreign_key_publication(publisher: &ForeignKeyValidationPublisher);
+        fn mark_foreign_key_validated(publisher: Pin<&mut ForeignKeyValidationPublisher>);
+        fn refresh_foreign_key_publication_name(publisher: Pin<&mut ForeignKeyValidationPublisher>) -> i32;
+        fn publish_named_foreign_key_validation(publisher: Pin<&mut ForeignKeyValidationPublisher>) -> i32;
+        fn publish_hidden_foreign_key_validation(publisher: Pin<&mut ForeignKeyValidationPublisher>) -> i32;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
         fn link_check_function_argument(binder: Pin<&mut CheckExpressionBinder>, previous: usize) -> i32;
@@ -7886,6 +7906,9 @@ mod ffi {
         fn bind_foreign_key_validation_catalog(
             catalog: Pin<&mut ForeignKeyValidationCatalog>, source_id: u64, foreign_key_id: i64,
         ) -> ForeignKeyValidationBinding;
+        fn publish_foreign_key_validation(
+            publisher: Pin<&mut ForeignKeyValidationPublisher>, hidden_table: bool,
+        ) -> ForeignKeyPublicationResult;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
@@ -15309,6 +15332,55 @@ fn bind_foreign_key_validation_catalog(
         Err(Error::DatabaseMissing) => (Status::DatabaseMissing, 0),
     };
     ffi::ForeignKeyValidationBinding { code, status }
+}
+
+struct ForeignKeyPublicationWire<'a>(Pin<&'a mut ffi::ForeignKeyValidationPublisher>);
+
+impl crate::foreign_key::ValidationPublisher for ForeignKeyPublicationWire<'_> {
+    type Error = i32;
+
+    fn prepare(&mut self) -> Result<usize, i32> {
+        let prepared = ffi::prepare_foreign_key_publication(self.0.as_mut());
+        service_result(prepared.code)?;
+        Ok(prepared.key_count)
+    }
+
+    fn prepare_timeout(&mut self) -> Result<(), i32> {
+        service_result(ffi::prepare_foreign_key_publication_timeout(&self.0))
+    }
+
+    fn before_update(&mut self) {
+        ffi::before_foreign_key_publication(&self.0);
+    }
+
+    fn mark_validated(&mut self) {
+        ffi::mark_foreign_key_validated(self.0.as_mut());
+    }
+
+    fn refresh_table_name(&mut self) -> Result<(), i32> {
+        service_result(ffi::refresh_foreign_key_publication_name(self.0.as_mut()))
+    }
+
+    fn publish_named(&mut self) -> Result<(), i32> {
+        service_result(ffi::publish_named_foreign_key_validation(self.0.as_mut()))
+    }
+
+    fn publish_hidden(&mut self) -> Result<(), i32> {
+        service_result(ffi::publish_hidden_foreign_key_validation(self.0.as_mut()))
+    }
+}
+
+fn publish_foreign_key_validation(
+    publisher: Pin<&mut ffi::ForeignKeyValidationPublisher>, hidden_table: bool,
+) -> ffi::ForeignKeyPublicationResult {
+    use crate::foreign_key::{publish_validation, ValidationPublicationError};
+
+    let (code, invalid_key_count) = match publish_validation(&mut ForeignKeyPublicationWire(publisher), hidden_table) {
+        Ok(()) => (0, false),
+        Err(ValidationPublicationError::InvalidKeyCount) => (0, true),
+        Err(ValidationPublicationError::Service(code)) => (code, false),
+    };
+    ffi::ForeignKeyPublicationResult { code, invalid_key_count }
 }
 
 fn build_foreign_key_validation_query(
