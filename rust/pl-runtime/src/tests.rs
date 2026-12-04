@@ -238,6 +238,8 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
         ("catalog_fn(3)", 1, false),
         ("catalog_database.catalog_fn(ABS(-7))", 1, false),
         ("user_package.f(1)", 1, false),
+        ("catalog_database.user_package.f()", 1, false),
+        ("catalog_database.user_package.f(NULL)", 1, false),
         ("catalog_fn(3) + 1", 1, false),
         ("catalog_fn(@v)", 1, true),
         ("catalog_fn(@@LOCAL.auto_increment_increment)", 1, true),
@@ -265,6 +267,7 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
     assert_eq!(bind_with_shadow("ROUND(ABS(-7), 1)", Some("abs")), None);
     assert_eq!(bind_with_shadow("local_fn(3)", Some("local_fn")), None);
     assert_eq!(bind_with_shadow("user_package.f(1)", Some("user_package")), None);
+    assert_eq!(bind_with_shadow("catalog_database.user_package.f()", Some("catalog_database")), None);
 }
 
 #[test]

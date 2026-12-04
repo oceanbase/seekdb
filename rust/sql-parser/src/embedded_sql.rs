@@ -228,10 +228,13 @@ impl<'a> PlSqlExpression<'a> {
                     if let Some(arity) = scalar_call_arity(name) {
                         return arity.contains(&arguments.len());
                     }
-                } else if !matches!(call_qualifiers(node), [qualifier]
-                    if qualifier.value == 0 && !package_name_exists(qualifier.text.as_str()))
-                {
-                    return false;
+                } else {
+                    match call_qualifiers(node) {
+                        [first, rest @ ..] if first.value == 0
+                            && !package_name_exists(first.text.as_str())
+                            && rest.iter().all(|qualifier| qualifier.value == 0) => {}
+                        _ => return false,
+                    }
                 }
                 // The host must resolve every candidate as an external stored function.
                 stored_function_count += 1;

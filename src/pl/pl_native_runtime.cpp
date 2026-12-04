@@ -1939,6 +1939,7 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
     if (OB_SUCC(ret) && candidates.empty()) {
       OZ (checker.get_database_id(caller_db.empty() ? context.session_.get_database_name() : caller_db, database));
     }
+    const uint64_t caller_database = database;
     if (OB_SUCC(ret) && parts == 3) {
       const auto &qualifier = name.access_idents_.at(0).access_name_;
       OV (!package_has_name(context, qualifier), OB_NOT_SUPPORTED);
@@ -1955,6 +1956,9 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
       // PL checks the caller's package namespaces before treating a qualifier as a database.
       const auto &qualifier = name.access_idents_.at(parts - 2).access_name_;
       OV (parts == 3 || !package_has_name(context, qualifier), OB_NOT_SUPPORTED);
+      // CREATE cannot resolve the package body through its own published signature.
+      OV (!external_default || scope == nullptr || database != caller_database
+          || !ObCharset::case_insensitive_equal(qualifier, scope->get_package_name()), OB_NOT_SUPPORTED);
       if (OB_SUCC(ret)) {
         uint64_t package_id = OB_INVALID_ID;
         const int package_status = checker.get_package_id(database, qualifier, package_id);
@@ -2000,7 +2004,6 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
       OX (routine = candidates.at(0));
     } else if (OB_SUCC(ret)) {
       // Even a single package signature needs matching when an argument is omitted.
-      OV (!external_default, OB_NOT_SUPPORTED);
       OZ (pick_package_function(context, parameters, *sql_proxy, udf, candidates, routine));
     }
     OZ (check_scalar_function(routine));
