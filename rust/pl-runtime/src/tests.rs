@@ -2736,13 +2736,13 @@ fn compiled_cursor_captures_its_binding_at_open() {
     use crate::compiler::compile_routine;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
 
-    let source = b"PROCEDURE p() BEGIN
+    let source = "PROCEDURE p() BEGIN
         DECLARE minimum INT DEFAULT 1;
-        DECLARE cur CURSOR FOR SELECT n FROM figures WHERE n >= minimum;
+        DECLARE `游A` CURSOR FOR SELECT n FROM figures WHERE n >= minimum;
         SET minimum = 3;
-        OPEN cur;
-        CLOSE cur;
-    END";
+        OPEN `游a`;
+        CLOSE `游A`;
+    END".as_bytes();
     let parsed = parse(
         source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX },
@@ -2808,12 +2808,12 @@ fn package_cursor_requests_do_not_use_routine_cursor_state() {
     use crate::compiler::{CommandKind, PackageCursor, PackageScope, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
 
-    let source = b"PROCEDURE p() BEGIN
+    let source = "PROCEDURE p() BEGIN
         DECLARE observed INT;
-        OPEN rows_cursor;
-        FETCH rows_cursor INTO observed;
-        CLOSE rows_cursor;
-    END";
+        OPEN `游标`;
+        FETCH `游标` INTO observed;
+        CLOSE `游标`;
+    END".as_bytes();
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -2821,7 +2821,7 @@ fn package_cursor_requests_do_not_use_routine_cursor_state() {
             name_exists: &|_| false,
             variable: &|_| None,
             cursor: &|name| {
-                assert_eq!(name, b"rows_cursor");
+                assert_eq!(name, "游标".as_bytes());
                 PackageCursorLookup::Found(PackageCursor { index: 8, in_body: true })
             },
             can_cast: &|_, _| false,

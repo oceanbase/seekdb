@@ -151,8 +151,17 @@ fn cursor_declaration(node: &Node) -> Option<(&[u8], &Node)> {
     if node.kind() != NodeKind::PlCursor {
         return None;
     }
+    Some((cursor_identifier(node)?, cursor_query(node)))
+}
+
+fn cursor_identifier(node: &Node) -> Option<&[u8]> {
     let name = cursor_name(node);
-    (name.kind() == NodeKind::Ident).then(|| (name.as_text(), cursor_query(node)))
+    (name.kind() == NodeKind::Ident).then(|| name.as_text())
+}
+
+fn scoped_cursor_name(name: &[u8]) -> Option<&[u8]> {
+    // Cursor lookup in the server's C locale folds only ASCII bytes.
+    (!name.is_empty() && name.len() <= 64 && !name.contains(&0)).then_some(name)
 }
 
 fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
@@ -1161,7 +1170,7 @@ impl<'a> Block<'a> {
                 NodeKind::PlCursor => {
                     let (name, query) = cursor_declaration(node)?;
                     is_supported_cursor_query(query)
-                        .then_some(BlockDeclaration::Cursor(scoped_identifier(name)?, query))
+                        .then_some(BlockDeclaration::Cursor(scoped_cursor_name(name)?, query))
                 }
                 NodeKind::PlConditionDeclaration => Some(BlockDeclaration::Condition(
                     identifier(condition_name(node))?,
@@ -1249,7 +1258,7 @@ impl<'a> Statement<'a> {
                     ),
                 };
                 Some(Self::Cursor {
-                    name: identifier(cursor_name(statement))?,
+                    name: scoped_cursor_name(cursor_identifier(statement)?)?,
                     action,
                     targets,
                 })
