@@ -39,26 +39,100 @@ bool ObIndexBuilderUtil::is_do_create_dense_vec_index(const ObIndexType index_ty
   return share::schema::is_vec_index(index_type) && !share::schema::is_built_in_vec_spiv_index(index_type);
 }
 
+static sql::command::IndexGeneratedColumnFacts read_index_generated_column_facts(const ObColumnSchemaV2 &column)
+{
+  return {
+      column.is_generated_column(),
+      column.is_virtual_generated_column(),
+      column.is_stored_generated_column(),
+      column.is_fulltext_column(),
+      column.is_vec_index_column(),
+      column.is_spatial_generated_column(),
+      column.is_multivalue_generated_column(),
+      column.is_multivalue_generated_array_column(),
+  };
+}
+
+static void apply_index_column_default_cleanup(
+    ObColumnSchemaV2 &column, sql::command::IndexColumnDefaultCleanup cleanup)
+{
+  using Cleanup = sql::command::IndexColumnDefaultCleanup;
+  switch (cleanup) {
+    case Cleanup::Preserve:
+      return;
+    case Cleanup::ClearVirtual:
+      column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
+      break;
+    case Cleanup::ClearStored:
+      column.del_column_flag(STORED_GENERATED_COLUMN_FLAG);
+      break;
+    case Cleanup::ClearValue:
+      break;
+  }
+  ObObj value;
+  value.set_null();
+  column.set_cur_default_value(value, column.is_default_expr_v2_column());
+  column.set_orig_default_value(value);
+}
+
 void ObIndexBuilderUtil::del_column_flags_and_default_value(ObColumnSchemaV2 &column)
 {
-  if ((column.is_generated_column() && 
-       !column.is_fulltext_column() &&
-       !column.is_vec_index_column() &&
-       !column.is_spatial_generated_column() && 
-       !column.is_multivalue_generated_column() &&
-       !column.is_multivalue_generated_array_column() &&
-       !column.is_vec_index_column())) {
-    if (column.is_virtual_generated_column()) {
-      column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
-    } else if (column.is_stored_generated_column()) {
-      column.del_column_flag(STORED_GENERATED_COLUMN_FLAG);
-    }
-    ObObj obj;
-    obj.set_null();
-    column.set_cur_default_value(obj, column.is_default_expr_v2_column());
-    column.set_orig_default_value(obj);
+  apply_index_column_default_cleanup(column,
+      sql::command::choose_index_column_default_cleanup(read_index_generated_column_facts(column)));
+}
+
+static int normalize_index_column_default(ObColumnSchemaV2 &column)
+{
+  int ret = OB_SUCCESS;
+  ObObj value;
+  if (OB_FAIL(column.set_orig_default_value(value))) {
+  } else if (OB_FAIL(column.set_cur_default_value(value, column.is_default_expr_v2_column()))) {
   }
-  return;
+  return ret;
+}
+
+static int apply_physical_index_column_plan(
+    ObColumnSchemaV2 &column, const ObColumnSchemaV2 &source, ObOrderType order_type,
+    const sql::command::IndexColumnWritePlan &plan)
+{
+  int ret = OB_SUCCESS;
+  column.set_table_id(OB_INVALID_ID);
+  column.set_autoincrement(false);
+  column.set_tbl_part_key_pos(0);
+  column.set_prev_column_id(UINT64_MAX);
+  column.set_next_column_id(UINT64_MAX);
+  if (plan.set_hidden) {
+    column.set_is_hidden(true);
+  }
+
+  apply_index_column_default_cleanup(column, plan.cleanup);
+  column.set_rowkey_position(plan.rowkey_position);
+  column.set_index_position(plan.index_position);
+  if (plan.set_order) {
+    column.set_order_in_rowkey(order_type);
+  }
+  if (plan.mark_storing) {
+    column.add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
+  }
+  if (plan.copy_spatial_id) {
+    column.set_geo_col_id(source.get_geo_col_id());
+  }
+  if (plan.normalize_auxiliary) {
+    column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
+    if (plan.set_word_length) {
+      column.set_data_length(plan.word_length);
+    }
+    column.set_is_hidden(false);
+    ret = normalize_index_column_default(column);
+  }
+  if (plan.normalize_vector) {
+    column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
+    column.set_is_hidden(false);
+    if (OB_SUCC(ret)) {
+      ret = normalize_index_column_default(column);
+    }
+  }
+  return ret;
 }
 
 int ObIndexBuilderUtil::add_column(
@@ -71,90 +145,55 @@ int ObIndexBuilderUtil::add_column(
     const bool is_hidden,
     const bool is_specified_storing_col)
 {
-  int ret = OB_SUCCESS;
-  if (NULL == data_column) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_INVALID_INDEX != row_desc.get_idx(
-        data_column->get_table_id(), data_column->get_column_id())) {
-    if (is_index) {
-      ret = OB_ERR_COLUMN_DUPLICATE;
-      const ObString &column_name = data_column->get_column_name_str();
-      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, column_name.length(), column_name.ptr());
-    } else if (is_specified_storing_col) {
-      // is stroing column, and is also user specified.
-      ObColumnSchemaV2 *store_column_schema = table_schema.get_column_schema(data_column->get_column_id());
-      if (OB_ISNULL(store_column_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        store_column_schema->add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
-      }
+  using Action = sql::command::IndexColumnWriteAction;
+  const bool registered = data_column != nullptr
+      && OB_INVALID_INDEX != row_desc.get_idx(data_column->get_table_id(), data_column->get_column_id());
+  const auto action = sql::command::choose_index_column_write(
+      data_column != nullptr, registered, is_index, is_specified_storing_col);
+  switch (action) {
+    case Action::InvalidColumn:
+      return OB_INVALID_ARGUMENT;
+    case Action::DuplicateKey: {
+      const ObString &name = data_column->get_column_name_str();
+      LOG_USER_ERROR(OB_ERR_COLUMN_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_COLUMN_DUPLICATE;
     }
-  } else if (OB_FAIL(row_desc.add_column_desc(
-          data_column->get_table_id(), data_column->get_column_id()))) {
+    case Action::MarkStoring: {
+      auto *column = table_schema.get_column_schema(data_column->get_column_id());
+      if (column == nullptr) {
+        return OB_ERR_UNEXPECTED;
+      }
+      column->add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
+      return OB_SUCCESS;
+    }
+    case Action::KeepExisting:
+      return OB_SUCCESS;
+    case Action::Insert:
+      break;
+  }
+
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(row_desc.add_column_desc(data_column->get_table_id(), data_column->get_column_id()))) {
   } else {
     ObColumnSchemaV2 column;
     if (OB_FAIL(column.assign(*data_column))) {
     } else {
-      column.set_table_id(OB_INVALID_ID);
-      column.set_autoincrement(false);
-      column.set_tbl_part_key_pos(0);
-      column.set_prev_column_id(UINT64_MAX);
-      column.set_next_column_id(UINT64_MAX);
-      if (is_hidden) {
-        column.set_is_hidden(is_hidden);
-      }
-
-      // Generated column of index table's value is generated by data table. Default value
-      // (generated column expression) is not needed, and it introduce failure on global index
-      // partition target lookup (refer columns not exist in index table).
-      // Fulltext column's default value is needed, because we need to set GENERATED_CTXCAT_CASCADE_FLAG
-      // spatial column's default value is needed, because we need to set SPATIAL_INDEX_GENERATED_COLUMN_FLAG
-      // flag by parsing the default value.
-      del_column_flags_and_default_value(column);
-      if (is_rowkey) {
-        column.set_rowkey_position(row_desc.get_column_num());
-        column.set_order_in_rowkey(order_type);
-      } else {
-        column.set_rowkey_position(0);
-      }
-
-      if (is_index) {
-        column.set_index_position(row_desc.get_column_num());
-        column.set_order_in_rowkey(order_type);
-      } else {
-        column.set_index_position(0);
-      }
-      // user specified storing column.
-      if (is_specified_storing_col) {
-        column.add_column_flag(USER_SPECIFIED_STORING_COLUMN_FLAG);
-      }
-      //index column are not auto increment
-      column.set_autoincrement(false);
-
-      if (column.is_spatial_generated_column()) {
-        column.set_geo_col_id(data_column->get_geo_col_id());
-      }
-      if (table_schema.is_fts_index() || (table_schema.is_multivalue_index()) || (table_schema.is_vec_spiv_index())) {
-        ObObj default_value;
-        column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
-        if (column.is_word_segment_column()) {
-          const int64_t data_length = MIN(column.get_data_length(), MIN(OB_MAX_ROW_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH));
-          column.set_data_length(data_length);
-        }
-        column.set_is_hidden(false);
-        if (FAILEDx(column.set_orig_default_value(default_value))) {
-        } else if (OB_FAIL(column.set_cur_default_value(default_value, column.is_default_expr_v2_column()))) {
-        }
-      }
-      if (column.is_vec_index_column()) {
-        ObObj default_value;
-        column.del_column_flag(VIRTUAL_GENERATED_COLUMN_FLAG);
-        column.set_is_hidden(false);
-        if (FAILEDx(column.set_orig_default_value(default_value))) {
-        } else if (OB_FAIL(column.set_cur_default_value(default_value, column.is_default_expr_v2_column()))) {
-        }
-      }
-      if (OB_FAIL(ret)) {
+      // The write plan owns scalar attributes only. The clone remains local until add_column.
+      const auto plan = sql::command::plan_physical_index_column_write({
+          read_index_generated_column_facts(column),
+          is_index,
+          is_rowkey,
+          is_hidden,
+          is_specified_storing_col,
+          row_desc.get_column_num(),
+          table_schema.is_fts_index(),
+          table_schema.is_multivalue_index(),
+          table_schema.is_vec_spiv_index(),
+          column.is_word_segment_column(),
+          column.get_data_length(),
+          MIN(OB_MAX_ROW_KEY_LENGTH, OB_MAX_USER_ROW_KEY_LENGTH),
+      });
+      if (OB_FAIL(apply_physical_index_column_plan(column, *data_column, order_type, plan))) {
       } else if (OB_FAIL(table_schema.add_column(column))) {
       }
     }

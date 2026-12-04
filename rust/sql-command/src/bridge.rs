@@ -1785,6 +1785,61 @@ mod ffi {
         hidden_storing_count: usize,
     }
 
+    enum IndexColumnWriteAction {
+        InvalidColumn,
+        DuplicateKey,
+        MarkStoring,
+        KeepExisting,
+        Insert,
+    }
+
+    struct IndexGeneratedColumnFacts {
+        generated: bool,
+        virtual_generated: bool,
+        stored_generated: bool,
+        fulltext: bool,
+        vector: bool,
+        spatial: bool,
+        multivalue: bool,
+        multivalue_array: bool,
+    }
+
+    enum IndexColumnDefaultCleanup {
+        Preserve,
+        ClearVirtual,
+        ClearStored,
+        ClearValue,
+    }
+
+    struct IndexColumnWriteFacts {
+        source: IndexGeneratedColumnFacts,
+        key: bool,
+        rowkey: bool,
+        hidden: bool,
+        storing: bool,
+        position: i64,
+        fulltext_table: bool,
+        multivalue_table: bool,
+        vector_spiv_table: bool,
+        word_segment: bool,
+        length: i64,
+        word_limit: i64,
+    }
+
+    struct IndexColumnWritePlan {
+        cleanup: IndexColumnDefaultCleanup,
+        rowkey_position: i64,
+        index_position: i64,
+        set_order: bool,
+        set_hidden: bool,
+        mark_storing: bool,
+        copy_spatial_id: bool,
+        normalize_auxiliary: bool,
+        normalize_vector: bool,
+        set_word_length: bool,
+        word_length: i64,
+    }
+
     struct OrdinaryIndexExpression {
         column_reference: bool,
         geometry: bool,
@@ -8180,6 +8235,9 @@ mod ffi {
         fn assemble_ordinary_index_columns(
             ctx: Pin<&mut IndexTableColumnWriter>, layout: OrdinaryIndexColumnLayout,
         ) -> i32;
+        fn choose_index_column_write(present: bool, registered: bool, key: bool, storing: bool) -> IndexColumnWriteAction;
+        fn choose_index_column_default_cleanup(facts: IndexGeneratedColumnFacts) -> IndexColumnDefaultCleanup;
+        fn plan_physical_index_column_write(facts: IndexColumnWriteFacts) -> IndexColumnWritePlan;
         fn validate_ordinary_index_expression(facts: OrdinaryIndexExpression) -> OrdinaryIndexExpressionStatus;
         fn index_definition_code(self: &CreateIndexBinding) -> i32;
         fn index_database(self: &CreateIndexBinding) -> &[u8];
@@ -13122,6 +13180,79 @@ fn assemble_ordinary_index_columns(mut ctx: Pin<&mut ffi::IndexTableColumnWriter
         storing_count: layout.storing_count,
         hidden_storing_count: layout.hidden_storing_count,
     }).err().unwrap_or(0)
+}
+
+fn choose_index_column_write(present: bool, registered: bool, key: bool, storing: bool) -> ffi::IndexColumnWriteAction {
+    use crate::index_columns::WriteAction::*;
+    use ffi::IndexColumnWriteAction as Action;
+    match crate::index_columns::write_action(present, registered, key, storing) {
+        InvalidColumn => Action::InvalidColumn,
+        DuplicateKey => Action::DuplicateKey,
+        MarkStoring => Action::MarkStoring,
+        KeepExisting => Action::KeepExisting,
+        Insert => Action::Insert,
+    }
+}
+
+impl From<ffi::IndexGeneratedColumnFacts> for crate::index_columns::GeneratedColumnFacts {
+    fn from(facts: ffi::IndexGeneratedColumnFacts) -> Self {
+        Self {
+            generated: facts.generated,
+            virtual_generated: facts.virtual_generated,
+            stored_generated: facts.stored_generated,
+            fulltext: facts.fulltext,
+            vector: facts.vector,
+            spatial: facts.spatial,
+            multivalue: facts.multivalue,
+            multivalue_array: facts.multivalue_array,
+        }
+    }
+}
+
+impl From<crate::index_columns::DefaultCleanup> for ffi::IndexColumnDefaultCleanup {
+    fn from(cleanup: crate::index_columns::DefaultCleanup) -> Self {
+        use crate::index_columns::DefaultCleanup::*;
+        match cleanup {
+            Preserve => Self::Preserve,
+            ClearVirtual => Self::ClearVirtual,
+            ClearStored => Self::ClearStored,
+            ClearValue => Self::ClearValue,
+        }
+    }
+}
+
+fn choose_index_column_default_cleanup(facts: ffi::IndexGeneratedColumnFacts) -> ffi::IndexColumnDefaultCleanup {
+    crate::index_columns::default_cleanup(&facts.into()).into()
+}
+
+fn plan_physical_index_column_write(facts: ffi::IndexColumnWriteFacts) -> ffi::IndexColumnWritePlan {
+    let plan = crate::index_columns::plan_column_write(crate::index_columns::ColumnWriteFacts {
+        source: facts.source.into(),
+        key: facts.key,
+        rowkey: facts.rowkey,
+        hidden: facts.hidden,
+        storing: facts.storing,
+        position: facts.position,
+        fulltext_table: facts.fulltext_table,
+        multivalue_table: facts.multivalue_table,
+        vector_spiv_table: facts.vector_spiv_table,
+        word_segment: facts.word_segment,
+        length: facts.length,
+        word_limit: facts.word_limit,
+    });
+    ffi::IndexColumnWritePlan {
+        cleanup: plan.cleanup.into(),
+        rowkey_position: plan.rowkey_position,
+        index_position: plan.index_position,
+        set_order: plan.set_order,
+        set_hidden: plan.set_hidden,
+        mark_storing: plan.mark_storing,
+        copy_spatial_id: plan.copy_spatial_id,
+        normalize_auxiliary: plan.normalize_auxiliary,
+        normalize_vector: plan.normalize_vector,
+        set_word_length: plan.word_length.is_some(),
+        word_length: plan.word_length.unwrap_or_default(),
+    }
 }
 
 fn validate_ordinary_index_expression(facts: ffi::OrdinaryIndexExpression) -> ffi::OrdinaryIndexExpressionStatus {

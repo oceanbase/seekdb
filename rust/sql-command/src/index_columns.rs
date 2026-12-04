@@ -169,9 +169,144 @@ pub(crate) fn assemble<W: ColumnWriter>(
     writer.finalize(SortById)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriteAction {
+    InvalidColumn,
+    DuplicateKey,
+    MarkStoring,
+    KeepExisting,
+    Insert,
+}
+
+pub(crate) fn write_action(present: bool, registered: bool, key: bool, storing: bool) -> WriteAction {
+    use WriteAction::*;
+    match (present, registered, key, storing) {
+        (false, _, _, _) => InvalidColumn,
+        (true, false, _, _) => Insert,
+        (true, true, true, _) => DuplicateKey,
+        (true, true, false, true) => MarkStoring,
+        (true, true, false, false) => KeepExisting,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct GeneratedColumnFacts {
+    pub generated: bool,
+    pub virtual_generated: bool,
+    pub stored_generated: bool,
+    pub fulltext: bool,
+    pub vector: bool,
+    pub spatial: bool,
+    pub multivalue: bool,
+    pub multivalue_array: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DefaultCleanup {
+    Preserve,
+    ClearVirtual,
+    ClearStored,
+    ClearValue,
+}
+
+pub(crate) fn default_cleanup(facts: &GeneratedColumnFacts) -> DefaultCleanup {
+    use DefaultCleanup::*;
+    if !facts.generated || facts.fulltext || facts.vector || facts.spatial || facts.multivalue || facts.multivalue_array {
+        Preserve
+    } else if facts.virtual_generated {
+        ClearVirtual
+    } else if facts.stored_generated {
+        ClearStored
+    } else {
+        ClearValue
+    }
+}
+
+pub(crate) struct ColumnWriteFacts {
+    pub source: GeneratedColumnFacts,
+    pub key: bool,
+    pub rowkey: bool,
+    pub hidden: bool,
+    pub storing: bool,
+    pub position: i64,
+    pub fulltext_table: bool,
+    pub multivalue_table: bool,
+    pub vector_spiv_table: bool,
+    pub word_segment: bool,
+    pub length: i64,
+    pub word_limit: i64,
+}
+
+pub(crate) struct ColumnWritePlan {
+    pub cleanup: DefaultCleanup,
+    pub rowkey_position: i64,
+    pub index_position: i64,
+    pub set_order: bool,
+    pub set_hidden: bool,
+    pub mark_storing: bool,
+    pub copy_spatial_id: bool,
+    pub normalize_auxiliary: bool,
+    pub normalize_vector: bool,
+    pub word_length: Option<i64>,
+}
+
+pub(crate) fn plan_column_write(facts: ColumnWriteFacts) -> ColumnWritePlan {
+    let normalize_auxiliary = facts.fulltext_table || facts.multivalue_table || facts.vector_spiv_table;
+    ColumnWritePlan {
+        cleanup: default_cleanup(&facts.source),
+        rowkey_position: if facts.rowkey { facts.position } else { 0 },
+        index_position: if facts.key { facts.position } else { 0 },
+        set_order: facts.rowkey || facts.key,
+        set_hidden: facts.hidden,
+        mark_storing: facts.storing,
+        copy_spatial_id: facts.source.spatial,
+        normalize_auxiliary,
+        normalize_vector: facts.source.vector,
+        word_length: (normalize_auxiliary && facts.word_segment).then_some(facts.length.min(facts.word_limit)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registered_index_key_is_rejected_before_storing_can_mark_it() {
+        use WriteAction::*;
+        assert_eq!(write_action(false, true, true, true), InvalidColumn);
+        assert_eq!(write_action(true, true, true, true), DuplicateKey);
+        assert_eq!(write_action(true, true, false, true), MarkStoring);
+        assert_eq!(write_action(true, true, false, false), KeepExisting);
+        assert_eq!(write_action(true, false, true, true), Insert);
+    }
+
+    #[test]
+    fn copy_clears_ordinary_defaults_and_preserves_special_generated_defaults() {
+        let mut facts = ColumnWriteFacts {
+            source: GeneratedColumnFacts { generated: true, stored_generated: true, ..Default::default() },
+            key: true,
+            rowkey: false,
+            hidden: true,
+            storing: false,
+            position: 3,
+            fulltext_table: false,
+            multivalue_table: false,
+            vector_spiv_table: false,
+            word_segment: true,
+            length: 120,
+            word_limit: 100,
+        };
+        assert_eq!(default_cleanup(&facts.source), DefaultCleanup::ClearStored);
+        facts.source.vector = true;
+        facts.fulltext_table = true;
+        let plan = plan_column_write(facts);
+        assert_eq!(plan.cleanup, DefaultCleanup::Preserve);
+        assert_eq!(plan.rowkey_position, 0);
+        assert_eq!(plan.index_position, 3);
+        assert!(plan.set_order && plan.set_hidden);
+        assert!(plan.normalize_auxiliary && plan.normalize_vector);
+        assert_eq!(plan.word_length, Some(100));
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     enum Event {
