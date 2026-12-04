@@ -109,7 +109,7 @@ pub enum JsonDocumentFunction {
     MergePreserve,
     Search,
     Query,
-    Value,
+    Value(CastTarget),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -965,62 +965,9 @@ impl Node {
     }
 
     pub fn scalar_cast(&self) -> Option<CastSyntax<'_>> {
-        use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64};
-
         let (value, syntax) = self.cast_parts()?;
-        if matches!(syntax.name, TypeName::Char | TypeName::Binary | TypeName::VarBinary) {
-            let length = match syntax.parameters.first() {
-                None => -1,
-                Some(parameter) if matches!(parameter.kind, Kind::Int | Kind::Uint) => {
-                    i32::try_from(parameter.value).ok()?
-                }
-                Some(parameter) if parameter.kind == Kind::Number => {
-                    let whole = parameter.text.as_str().split_once('.')?.0;
-                    if whole.is_empty() { 0 } else { whole.parse().ok()? }
-                }
-                Some(_) => return None,
-            };
-            let kind = match syntax.name {
-                TypeName::Char => StringCastKind::Char,
-                TypeName::Binary => StringCastKind::Binary,
-                _ => StringCastKind::BinaryOperator,
-            };
-            return Some(CastSyntax {
-                value,
-                target: CastTarget::String { length, kind },
-                charset: syntax.charset,
-            });
-        }
-        if syntax.parameters.iter().any(|parameter| !matches!(parameter.kind, Kind::Int | Kind::Uint)) {
-            return None;
-        }
-        let temporal = |kind, scale: u64| CastTarget::Temporal { kind, scale: scale.min(i16::MAX as u64) as i16 };
-        let target = match syntax.name {
-            TypeName::Signed => CastTarget::Integer(IntegerType::Signed(Bits64)),
-            TypeName::Unsigned => CastTarget::Integer(IntegerType::Unsigned(Bits64)),
-            TypeName::Decimal => {
-                let precision = if syntax.has_precision { syntax.precision } else { 10 };
-                let scale = if syntax.has_scale { syntax.scale } else { 0 };
-                if precision == 0 && scale != 0 {
-                    return None;
-                }
-                let zero_precision = precision == 0;
-                let precision = if zero_precision { 10 } else { precision };
-                let ty = DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
-                CastTarget::Decimal { ty, zero_precision }
-            }
-            TypeName::Float if syntax.precision <= u64::from(f64::MANTISSA_DIGITS) => {
-                CastTarget::Float { precision: syntax.precision as u8 }
-            }
-            TypeName::Double => CastTarget::Double,
-            TypeName::Json => CastTarget::Json,
-            TypeName::Date => temporal(TemporalCastKind::Date, syntax.length),
-            TypeName::DateTime if syntax.scale <= 6 => temporal(TemporalCastKind::DateTime, syntax.scale),
-            TypeName::Time if syntax.scale <= 6 => temporal(TemporalCastKind::Time, syntax.scale),
-            TypeName::Year => temporal(TemporalCastKind::Year, syntax.length),
-            _ => return None,
-        };
-        Some(CastSyntax { value, target, charset: &[] })
+        let (target, charset) = scalar_cast_syntax(syntax)?;
+        Some(CastSyntax { value, target, charset })
     }
 
     fn cast_parts(&self) -> Option<(&Node, TypeSyntax<'_>)> {
@@ -1057,6 +1004,64 @@ impl Node {
         let ty = crate::bind_temporal_declaration(&target).ok().flatten()?;
         Some((argument, ty))
     }
+}
+
+pub fn scalar_cast_type(target: &Node) -> Option<(CastTarget, &[u8])> {
+    (target.kind == Kind::CastType).then(|| type_syntax(target)).and_then(scalar_cast_syntax)
+}
+
+fn scalar_cast_syntax(syntax: TypeSyntax<'_>) -> Option<(CastTarget, &[u8])> {
+    use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64};
+
+    if matches!(syntax.name, TypeName::Char | TypeName::Binary | TypeName::VarBinary) {
+        let length = match syntax.parameters.first() {
+            None => -1,
+            Some(parameter) if matches!(parameter.kind, Kind::Int | Kind::Uint) => {
+                i32::try_from(parameter.value).ok()?
+            }
+            Some(parameter) if parameter.kind == Kind::Number => {
+                let whole = parameter.text.as_str().split_once('.')?.0;
+                if whole.is_empty() { 0 } else { whole.parse().ok()? }
+            }
+            Some(_) => return None,
+        };
+        let kind = match syntax.name {
+            TypeName::Char => StringCastKind::Char,
+            TypeName::Binary => StringCastKind::Binary,
+            _ => StringCastKind::BinaryOperator,
+        };
+        return Some((CastTarget::String { length, kind }, syntax.charset));
+    }
+    if syntax.parameters.iter().any(|parameter| !matches!(parameter.kind, Kind::Int | Kind::Uint)) {
+        return None;
+    }
+    let temporal = |kind, scale: u64| CastTarget::Temporal { kind, scale: scale.min(i16::MAX as u64) as i16 };
+    let target = match syntax.name {
+        TypeName::Signed => CastTarget::Integer(IntegerType::Signed(Bits64)),
+        TypeName::Unsigned => CastTarget::Integer(IntegerType::Unsigned(Bits64)),
+        TypeName::Decimal => {
+            let precision = if syntax.has_precision { syntax.precision } else { 10 };
+            let scale = if syntax.has_scale { syntax.scale } else { 0 };
+            if precision == 0 && scale != 0 {
+                return None;
+            }
+            let zero_precision = precision == 0;
+            let precision = if zero_precision { 10 } else { precision };
+            let ty = DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
+            CastTarget::Decimal { ty, zero_precision }
+        }
+        TypeName::Float if syntax.precision <= u64::from(f64::MANTISSA_DIGITS) => {
+            CastTarget::Float { precision: syntax.precision as u8 }
+        }
+        TypeName::Double => CastTarget::Double,
+        TypeName::Json => CastTarget::Json,
+        TypeName::Date => temporal(TemporalCastKind::Date, syntax.length),
+        TypeName::DateTime if syntax.scale <= 6 => temporal(TemporalCastKind::DateTime, syntax.scale),
+        TypeName::Time if syntax.scale <= 6 => temporal(TemporalCastKind::Time, syntax.scale),
+        TypeName::Year => temporal(TemporalCastKind::Year, syntax.length),
+        _ => return None,
+    };
+    Some((target, &[]))
 }
 
 pub(crate) fn collation_argument(expression: &Node) -> &Node {

@@ -1117,6 +1117,7 @@ mod ffi {
         aggregation: Aggregation,
         target_collation: u16,
         cast_accuracy: u32,
+        cast_target_kind: OperationKind,
         function_name_offset: usize,
         function_name_length: usize,
         left: ExpressionBinding,
@@ -1779,6 +1780,40 @@ fn plan_implicit_like_escape(node: &sql_parser::Node, no_backslash_escapes: bool
     let binary_pattern = node.like_expression().is_some_and(|like| like.binary_pattern);
     let plan = crate::predicate::implicit_like_escape(no_backslash_escapes, binary_pattern);
     ffi::LikeEscapePlan { text: plan.text, replace_with: plan.replace_with.unwrap_or_default() }
+}
+
+fn cast_descriptor(target: CastTarget, collation: u16) -> (ffi::OperationKind, u32, u16) {
+    use ffi::OperationKind as Kind;
+    let numeric_accuracy = |kind, precision: i16, scale: i16| {
+        let accuracy = u32::from(precision as u16) | (u32::from(scale as u16) << 16);
+        (kind, accuracy, 0)
+    };
+    match target {
+        CastTarget::Integer(Signed(_)) => numeric_accuracy(Kind::CastSigned, 0, 0),
+        CastTarget::Integer(Unsigned(_)) => numeric_accuracy(Kind::CastUnsigned, 0, 0),
+        CastTarget::Decimal { ty: decimal, zero_precision } => numeric_accuracy(
+            Kind::CastDecimal,
+            if zero_precision { 0 } else { i16::from(decimal.precision()) },
+            i16::from(decimal.scale()),
+        ),
+        CastTarget::Float { precision } => numeric_accuracy(Kind::CastFloat, i16::from(precision), -1),
+        CastTarget::Double => numeric_accuracy(Kind::CastDouble, -1, -1),
+        CastTarget::Json => numeric_accuracy(Kind::CastJson, 0, 0),
+        CastTarget::Temporal { kind, scale } => {
+            let kind = match kind {
+                TemporalCastKind::Date => Kind::CastDate,
+                TemporalCastKind::DateTime => Kind::CastDateTime,
+                TemporalCastKind::Time => Kind::CastTime,
+                TemporalCastKind::Year => Kind::CastYear,
+            };
+            numeric_accuracy(kind, 0, scale)
+        }
+        CastTarget::String { length, kind } => (
+            if kind == StringCastKind::BinaryOperator { Kind::CastBinaryOperator } else { Kind::CastString },
+            length as u32,
+            collation,
+        ),
+    }
 }
 
 fn plan_json_query(node: &sql_parser::Node) -> ffi::JsonQueryPlan<'_> {
@@ -4095,6 +4130,7 @@ impl EncodedExpressions {
                 | Expression::StringInteger { .. }
                 | Expression::JsonDocument { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
+                let mut returning = None;
                 let (kind, name, operands) = match value {
                     Expression::Numeric { function, name, operands, .. } => {
                         use sql_parser::expression::NumericFunction;
@@ -4188,7 +4224,7 @@ impl EncodedExpressions {
                         };
                         (kind, name, operands)
                     }
-                    Expression::JsonDocument { function, name, operands, .. } => {
+                    Expression::JsonDocument { function, name, operands, ty } => {
                         use sql_parser::expression::JsonDocumentFunction;
                         let kind = match function {
                             JsonDocumentFunction::Valid => ffi::OperationKind::JsonValid,
@@ -4218,8 +4254,14 @@ impl EncodedExpressions {
                             JsonDocumentFunction::MergePatch => ffi::OperationKind::JsonMergePatch,
                             JsonDocumentFunction::MergePreserve => ffi::OperationKind::JsonMergePreserve,
                             JsonDocumentFunction::Search => ffi::OperationKind::JsonSearch,
-                            JsonDocumentFunction::Query => ffi::OperationKind::JsonQuery,
-                            JsonDocumentFunction::Value => ffi::OperationKind::JsonValue,
+                            JsonDocumentFunction::Query => {
+                                returning = Some((CastTarget::Json, 0));
+                                ffi::OperationKind::JsonQuery
+                            }
+                            JsonDocumentFunction::Value(target) => {
+                                returning = Some((target, ty.map_or(0, |ty| ty.collation)));
+                                ffi::OperationKind::JsonValue
+                            }
                         };
                         (kind, name, operands)
                     }
@@ -4236,11 +4278,13 @@ impl EncodedExpressions {
                     Expression::NullIf { name, operands, .. } => (ffi::OperationKind::NullIf, name, operands),
                     _ => unreachable!(),
                 };
-                if matches!(kind, ffi::OperationKind::JsonQuery | ffi::OperationKind::JsonValue) {
+                if let Some((target, collation)) = returning {
                     let mut operands = operands.into_vec().into_iter();
                     let document = operands.next().expect("bound JSON document");
                     let path = operands.next().expect("bound JSON path");
-                    let binding = self.operation(kind, document, path, operands.collect());
+                    let mut binding = self.operation(kind, document, path, operands.collect());
+                    (binding.cast_target_kind, binding.cast_accuracy, binding.target_collation) =
+                        cast_descriptor(target, collation);
                     return self.push_operation(binding);
                 }
                 let mut binding = self.operation(kind, Expression::Null, Expression::Null, operands.into_vec());
@@ -4380,37 +4424,7 @@ impl EncodedExpressions {
                 return self.push_operation(binding);
             }
             Expression::Cast { value, target, output } => {
-                use ffi::OperationKind as Kind;
-                let numeric_accuracy = |kind, precision: i16, scale: i16| {
-                    let accuracy = u32::from(precision as u16) | (u32::from(scale as u16) << 16);
-                    (kind, accuracy, 0)
-                };
-                let (kind, accuracy, collation) = match target {
-                    CastTarget::Integer(Signed(_)) => numeric_accuracy(Kind::CastSigned, 0, 0),
-                    CastTarget::Integer(Unsigned(_)) => numeric_accuracy(Kind::CastUnsigned, 0, 0),
-                    CastTarget::Decimal { ty: decimal, zero_precision } => numeric_accuracy(
-                        Kind::CastDecimal,
-                        if zero_precision { 0 } else { i16::from(decimal.precision()) },
-                        i16::from(decimal.scale()),
-                    ),
-                    CastTarget::Float { precision } => numeric_accuracy(Kind::CastFloat, i16::from(precision), -1),
-                    CastTarget::Double => numeric_accuracy(Kind::CastDouble, -1, -1),
-                    CastTarget::Json => numeric_accuracy(Kind::CastJson, 0, 0),
-                    CastTarget::Temporal { kind, scale } => {
-                        let kind = match kind {
-                            TemporalCastKind::Date => Kind::CastDate,
-                            TemporalCastKind::DateTime => Kind::CastDateTime,
-                            TemporalCastKind::Time => Kind::CastTime,
-                            TemporalCastKind::Year => Kind::CastYear,
-                        };
-                        numeric_accuracy(kind, 0, scale)
-                    }
-                    CastTarget::String { length, kind } => (
-                        if kind == StringCastKind::BinaryOperator { Kind::CastBinaryOperator } else { Kind::CastString },
-                        length as u32,
-                        output.collation(),
-                    ),
-                };
+                let (kind, accuracy, collation) = cast_descriptor(target, output.collation());
                 let mut binding = self.operation(kind, *value, Expression::Null, Vec::new());
                 binding.cast_accuracy = accuracy;
                 binding.target_collation = collation;
@@ -4529,6 +4543,7 @@ impl EncodedExpressions {
             aggregation: ffi::Aggregation::None,
             target_collation: 0,
             cast_accuracy: 0,
+            cast_target_kind: kind,
             function_name_offset: 0,
             function_name_length: 0,
             left,

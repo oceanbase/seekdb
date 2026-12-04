@@ -2453,28 +2453,34 @@ static int append_operation_operands(const OperationBinding &operation,
   return ret;
 }
 
+static ObObjType bound_cast_target(OperationKind kind)
+{
+  using Kind = OperationKind;
+  switch (kind) {
+    case Kind::CastSigned: return ObIntType;
+    case Kind::CastUnsigned: return ObUInt64Type;
+    case Kind::CastDecimal: return ObNumberType;
+    case Kind::CastDate: return ObDateType;
+    case Kind::CastDateTime: return ObDateTimeType;
+    case Kind::CastTime: return ObTimeType;
+    case Kind::CastYear: return ObYearType;
+    case Kind::CastFloat: return ObFloatType;
+    case Kind::CastDouble: return ObDoubleType;
+    case Kind::CastString: return ObCharType;
+    case Kind::CastBinaryOperator: return ObVarcharType;
+    case Kind::CastJson: return ObJsonType;
+    default: return ObMaxType;
+  }
+}
+
 template <typename LowerValue>
 static int lower_scalar_cast(const OperationBinding &operation, ObResolverParams &params,
                              LowerValue lower_value, ObRawExpr *&expr)
 {
   using Kind = binding::OperationKind;
   int ret = OB_SUCCESS;
-  ObObjType type = ObMaxType;
-  switch (operation.kind) {
-    case Kind::CastSigned: type = ObIntType; break;
-    case Kind::CastUnsigned: type = ObUInt64Type; break;
-    case Kind::CastDecimal: type = ObNumberType; break;
-    case Kind::CastDate: type = ObDateType; break;
-    case Kind::CastDateTime: type = ObDateTimeType; break;
-    case Kind::CastTime: type = ObTimeType; break;
-    case Kind::CastYear: type = ObYearType; break;
-    case Kind::CastFloat: type = ObFloatType; break;
-    case Kind::CastDouble: type = ObDoubleType; break;
-    case Kind::CastString: type = ObCharType; break;
-    case Kind::CastBinaryOperator: type = ObVarcharType; break;
-    case Kind::CastJson: type = ObJsonType; break;
-    default: ret = OB_ERR_UNEXPECTED; break;
-  }
+  const ObObjType type = bound_cast_target(operation.kind);
+  CK(type != ObMaxType);
   ObRawExpr *value = nullptr;
   ObConstRawExpr *descriptor = nullptr;
   ObSysFunRawExpr *cast = nullptr;
@@ -2591,18 +2597,29 @@ static int lower_json_returning(const OperationBinding &operation,
   auto &factory = *params.expr_factory_;
   const bool query = operation.kind == binding::OperationKind::JsonQuery;
   const int64_t argument_count = query ? 13 : 11;
+  const ObObjType type = bound_cast_target(operation.cast_target_kind);
+  const bool string_target = operation.cast_target_kind == OperationKind::CastString;
   ObCollationType collation = ObCharset::get_system_collation();
-  if (!params.is_in_sys_view_) {
+  if (string_target) {
+    collation = static_cast<ObCollationType>(operation.target_collation);
+  } else if (!params.is_in_sys_view_) {
     OZ(params.session_info_->get_collation_connection(collation));
   }
-  CK(operation.operand_count == static_cast<size_t>(argument_count - 3));
+  CK(type != ObMaxType, operation.operand_count == static_cast<size_t>(argument_count - 3));
   OZ(lower_value(operation.left, document));
   OZ(lower_value(operation.right, path));
   OZ(factory.create_raw_expr(T_INT, returning));
   if (OB_SUCC(ret)) {
     CastTypeDescriptor descriptor;
-    descriptor.set_type(ObJsonType);
+    descriptor.set_type(type);
     descriptor.set_collation(collation);
+    const CastTypeDescriptor accuracy(static_cast<int64_t>(uint64_t{operation.cast_accuracy} << 32));
+    if (string_target) {
+      descriptor.set_length(accuracy.length());
+    } else {
+      descriptor.set_precision(accuracy.precision());
+      descriptor.set_scale(accuracy.scale());
+    }
     ObObj value;
     value.set_int(descriptor.value());
     returning->set_value(value);

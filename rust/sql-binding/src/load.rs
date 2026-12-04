@@ -106,7 +106,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             sql_parser::expression::JsonDocumentFunction::Query, "json_query", operands.into_boxed_slice(),
         ));
     }
-    if let Some(arguments) = crate::scalar::json_value_input(input) {
+    if let Some((target, arguments)) = crate::scalar::json_value_input(input) {
         use crate::scalar::JsonValueArgument;
         let mut operands = Vec::with_capacity(arguments.len());
         for argument in arguments {
@@ -117,9 +117,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             let Some(value) = value else { return Ok(None) };
             operands.push(value);
         }
-        return Ok(crate::scalar::json_document(
-            sql_parser::expression::JsonDocumentFunction::Value, "json_value", operands.into_boxed_slice(),
-        ));
+        return Ok(crate::scalar::json_value(target, operands.into_boxed_slice(), context));
     }
     if let Some((function, name, arguments)) = input.scalar_function() {
         use sql_parser::expression::ScalarFunction;
