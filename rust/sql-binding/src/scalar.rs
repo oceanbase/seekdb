@@ -849,8 +849,21 @@ impl<'sql> OperandInput<'sql> {
             | Self::JsonDocument(_, _, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
-                    let Some(value) = operand.bind(scope, context, location, parameters)? else { return Ok(None) };
-                    values.push(value);
+                    match operand.bind(scope, context, location, parameters) {
+                        Ok(Some(value)) => values.push(value),
+                        Ok(None) => return Ok(None),
+                        Err(BindError::UnknownColumn(ref name, _))
+                            if matches!(self, Self::JsonDocument(
+                                JsonDocumentFunction::Contains | JsonDocumentFunction::ContainsPath
+                                | JsonDocumentFunction::Keys | JsonDocumentFunction::Overlaps
+                                | JsonDocumentFunction::MemberOf, ..))
+                                && parameters.has_stored_function(context.default_database, name) =>
+                        {
+                            // The compatibility resolver can bind a stored function used without parentheses.
+                            return Ok(None);
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 match self {
                     Self::Numeric(function, name, _) => {

@@ -1443,6 +1443,7 @@ mod ffi {
 
         include!("rust/sql-binding/include/catalog_reader.h");
         type CatalogReader;
+        fn has_stored_function(self: &CatalogReader, database: &[u8], name: &[u8]) -> bool;
         fn read_table_partition_ids(self: &CatalogReader, id: u64, name: &[u8], ids: &mut Vec<u64>) -> i32;
         type TableSchemaReader;
         fn find_column(self: &TableSchemaReader, name: &[u8]) -> LoadColumnLookup;
@@ -2207,6 +2208,10 @@ impl TemporalConverter for RuntimeTemporalConverter {
 
 impl CatalogSnapshot for Catalog<'_> {
     type Error = i32;
+
+    fn has_stored_function(&self, database: &[u8], name: &[u8]) -> bool {
+        self.0.borrow().has_stored_function(database, name)
+    }
 
     fn identifier_names_equal(&self, left: &[u8], right: &[u8]) -> bool {
         identifier_names_equal(left, right)

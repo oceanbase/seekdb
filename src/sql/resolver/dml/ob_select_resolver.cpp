@@ -871,6 +871,17 @@ const ObTableSchema *binding::CatalogReader::table_by_id(uint64_t id, size_t loc
   return nullptr;
 }
 
+bool binding::CatalogReader::has_stored_function(rust::Slice<const uint8_t> database,
+                                                  rust::Slice<const uint8_t> name) const
+{
+  bool exists = false;
+  return params_.schema_checker_ != nullptr && params_.session_info_ != nullptr
+      && OB_SUCCESS == ObResolverUtils::check_routine_exists(
+          *params_.schema_checker_, *params_.session_info_, syntax_text(database), ObString(),
+          syntax_text(name), share::schema::ROUTINE_FUNCTION_TYPE, exists)
+      && exists;
+}
+
 int32_t binding::CatalogReader::read_table_partition_ids(uint64_t id, rust::Slice<const uint8_t> name,
                                                          rust::Vec<uint64_t> &ids) const
 {
