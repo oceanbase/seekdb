@@ -516,11 +516,9 @@ protected:
       common::ObIArray<share::schema::ObConstraint> &constraints, const share::schema::ObColumnSchemaV2 *column);
   int apply_foreign_key(const command::BoundForeignKey &key,
                         obcall::ObCreateForeignKeyArg &arg, bool is_alter_table);
-  int resolve_foreign_key_name(const common::ObString *name,
-                               common::ObString &foreign_key_name,
-                               ObNameGeneratedType &name_generated_type);
+  int bind_foreign_key_name(const command::BoundForeignKey &key,
+                            obcall::ObCreateForeignKeyArg &arg);
   int bind_foreign_key_parent(obcall::ObCreateForeignKeyArg &arg, bool is_alter_table);
-  int create_fk_cons_name_automatically(ObString &foreign_key_name);
   int resolve_not_null_constraint_node(share::schema::ObColumnSchemaV2 &column);
   static int add_not_null_constraint(share::schema::ObColumnSchemaV2 &column,
                               const common::ObString &cst_name,

@@ -14,6 +14,69 @@
 
 use sql_parser::{ForeignKeySyntax, ReferenceAction, ReferenceEvent, TableNameSyntax};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NameReservation {
+    Published,
+    Previous,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NameBindingError<E> {
+    Empty,
+    Duplicate,
+    Catalog(E),
+}
+
+pub(crate) trait NameCatalog {
+    type Error;
+
+    fn timestamp(&mut self) -> i64;
+    fn publish_and_reserve(
+        &mut self,
+        candidate: &[u8],
+        reservation: NameReservation,
+    ) -> Result<bool, Self::Error>;
+}
+
+pub(crate) fn bind_name<C: NameCatalog>(
+    catalog: &mut C,
+    explicit: Option<&[u8]>,
+    table: &[u8],
+    stem_limit: usize,
+) -> Result<(), NameBindingError<C::Error>> {
+    if let Some(name) = explicit {
+        if name.is_empty() {
+            return Err(NameBindingError::Empty);
+        }
+        let occupied = catalog
+            .publish_and_reserve(name, NameReservation::Published)
+            .map_err(NameBindingError::Catalog)?;
+        return if occupied {
+            Err(NameBindingError::Duplicate)
+        } else {
+            Ok(())
+        };
+    }
+
+    let stem = &table[..table.len().min(stem_limit)];
+    let stem = stem.split(|byte| *byte == 0).next().unwrap_or_default();
+    let mut candidate = stem.to_vec();
+    candidate.extend_from_slice(b"_OBFK_");
+    let timestamp_start = candidate.len();
+    loop {
+        candidate.truncate(timestamp_start);
+        candidate.extend_from_slice(catalog.timestamp().to_string().as_bytes());
+        // Generated names reserve the previously published name, including
+        // the empty slot on the first attempt.
+        let occupied = catalog
+            .publish_and_reserve(&candidate, NameReservation::Previous)
+            .map_err(NameBindingError::Catalog)?;
+        if !occupied {
+            return Ok(());
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Action {
     Restrict,
@@ -390,6 +453,68 @@ pub(crate) fn bind_reference_index<C: IndexCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Names {
+        timestamp: i64,
+        published: Vec<u8>,
+        reserved: Vec<Vec<u8>>,
+    }
+
+    impl NameCatalog for Names {
+        type Error = ();
+
+        fn timestamp(&mut self) -> i64 {
+            self.timestamp += 1;
+            self.timestamp
+        }
+
+        fn publish_and_reserve(
+            &mut self,
+            candidate: &[u8],
+            reservation: NameReservation,
+        ) -> Result<bool, Self::Error> {
+            let previous = std::mem::replace(&mut self.published, candidate.to_vec());
+            let name = match reservation {
+                NameReservation::Published => self.published.clone(),
+                NameReservation::Previous => previous,
+            };
+            if self.reserved.contains(&name) {
+                Ok(true)
+            } else {
+                self.reserved.push(name);
+                Ok(false)
+            }
+        }
+    }
+
+    #[test]
+    fn generated_foreign_key_name_retries_a_reserved_previous_name() {
+        let mut names = Names::default();
+        assert_eq!(bind_name(&mut names, None, b"abcdef", 3), Ok(()));
+        assert_eq!(names.published, b"abc_OBFK_1");
+        assert_eq!(names.reserved, [b"".to_vec()]);
+
+        names.published.clear();
+        assert_eq!(bind_name(&mut names, None, b"ab\0def", 6), Ok(()));
+        assert_eq!(names.published, b"ab_OBFK_3");
+        assert_eq!(names.reserved, [b"".to_vec(), b"ab_OBFK_2".to_vec()]);
+    }
+
+    #[test]
+    fn explicit_foreign_key_names_require_a_nonempty_unreserved_name() {
+        let mut names = Names::default();
+        assert_eq!(
+            bind_name(&mut names, Some(b""), b"t", 60),
+            Err(NameBindingError::Empty)
+        );
+        assert_eq!(bind_name(&mut names, Some(b"keep"), b"t", 60), Ok(()));
+        assert_eq!(
+            bind_name(&mut names, Some(b"keep"), b"t", 60),
+            Err(NameBindingError::Duplicate)
+        );
+        assert_eq!(names.timestamp, 0);
+    }
 
     #[derive(Default)]
     struct Parents {

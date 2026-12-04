@@ -344,6 +344,27 @@ mod ffi {
         slot: usize,
     }
 
+    enum ForeignKeyNameReservation {
+        Published,
+        Previous,
+    }
+
+    enum ForeignKeyNameDiagnostic {
+        Bound,
+        Empty,
+        Duplicate,
+    }
+
+    struct ForeignKeyNameResult {
+        code: i32,
+        diagnostic: ForeignKeyNameDiagnostic,
+    }
+
+    struct ForeignKeyNameReservationResult {
+        code: i32,
+        occupied: bool,
+    }
+
     enum ForeignKeyParentDiagnostic {
         Bound,
         CrossDatabaseMock,
@@ -5353,6 +5374,12 @@ mod ffi {
         fn read_foreign_key_column_pair(
             reader: Pin<&mut ForeignKeyColumnReader>, slot: usize,
         ) -> ForeignKeyStoragePair;
+        type ForeignKeyNameCatalog;
+        fn foreign_key_name_timestamp() -> i64;
+        fn publish_and_reserve_foreign_key_name(
+            catalog: Pin<&mut ForeignKeyNameCatalog>,
+            name: &[u8], reservation: ForeignKeyNameReservation,
+        ) -> ForeignKeyNameReservationResult;
         type ForeignKeyBindingCatalog;
         fn bind_self_foreign_key_parent(catalog: Pin<&mut ForeignKeyBindingCatalog>) -> i32;
         fn lookup_foreign_key_parent(catalog: Pin<&mut ForeignKeyBindingCatalog>) -> ForeignKeyParentLookup;
@@ -6583,6 +6610,10 @@ mod ffi {
             reader: Pin<&mut ForeignKeyColumnReader>, child_count: usize, parent_count: usize,
             max_columns: usize, same_table: bool,
         ) -> ForeignKeyColumnDiagnostic;
+        fn bind_foreign_key_name(
+            catalog: Pin<&mut ForeignKeyNameCatalog>, has_name: bool,
+            name: &[u8], table: &[u8], stem_limit: usize,
+        ) -> ForeignKeyNameResult;
         fn bind_foreign_key_parent(
             catalog: Pin<&mut ForeignKeyBindingCatalog>, same_database: bool, same_table_name: bool, mock: bool,
         ) -> ForeignKeyParentResult;
@@ -9586,6 +9617,50 @@ fn validate_foreign_key_column_types(
         Err(ColumnError::Incompatible) => Wire::Incompatible,
         Err(ColumnError::ShortChildColumn) => Wire::ShortChildColumn,
     }
+}
+
+struct ForeignKeyNames<'a>(Pin<&'a mut ffi::ForeignKeyNameCatalog>);
+
+impl crate::foreign_key::NameCatalog for ForeignKeyNames<'_> {
+    type Error = i32;
+
+    fn timestamp(&mut self) -> i64 {
+        ffi::foreign_key_name_timestamp()
+    }
+
+    fn publish_and_reserve(
+        &mut self,
+        candidate: &[u8],
+        reservation: crate::foreign_key::NameReservation,
+    ) -> Result<bool, i32> {
+        use crate::foreign_key::NameReservation;
+        let reservation = match reservation {
+            NameReservation::Published => ffi::ForeignKeyNameReservation::Published,
+            NameReservation::Previous => ffi::ForeignKeyNameReservation::Previous,
+        };
+        let result = ffi::publish_and_reserve_foreign_key_name(self.0.as_mut(), candidate, reservation);
+        service_result(result.code).map(|()| result.occupied)
+    }
+}
+
+fn bind_foreign_key_name(
+    catalog: Pin<&mut ffi::ForeignKeyNameCatalog>,
+    has_name: bool,
+    name: &[u8],
+    table: &[u8],
+    stem_limit: usize,
+) -> ffi::ForeignKeyNameResult {
+    use crate::foreign_key::NameBindingError;
+    use ffi::ForeignKeyNameDiagnostic as Diagnostic;
+    let (code, diagnostic) = match crate::foreign_key::bind_name(
+        &mut ForeignKeyNames(catalog), has_name.then_some(name), table, stem_limit,
+    ) {
+        Ok(()) => (0, Diagnostic::Bound),
+        Err(NameBindingError::Empty) => (0, Diagnostic::Empty),
+        Err(NameBindingError::Duplicate) => (0, Diagnostic::Duplicate),
+        Err(NameBindingError::Catalog(code)) => (code, Diagnostic::Bound),
+    };
+    ffi::ForeignKeyNameResult { code, diagnostic }
 }
 
 struct ForeignKeyParents<'a>(Pin<&'a mut ffi::ForeignKeyBindingCatalog>);

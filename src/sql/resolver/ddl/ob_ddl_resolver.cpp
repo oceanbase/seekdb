@@ -3704,39 +3704,68 @@ int ObDDLResolver::apply_foreign_key(const command::BoundForeignKey &key,
         break;
     }
   }
-  const ObString name = syntax_text(key.name);
-  OZ(resolve_foreign_key_name(key.has_name ? &name : nullptr,
-      arg.foreign_key_name_, arg.name_generated_type_));
+  OZ(bind_foreign_key_name(key, arg));
   OZ(bind_foreign_key_parent(arg, is_alter_table));
 
   return ret;
 }
-int ObDDLResolver::resolve_foreign_key_name(const ObString *name,
-                                            ObString &foreign_key_name,
-                                            ObNameGeneratedType &name_generated_type)
+namespace command
+{
+struct ForeignKeyNameCatalog
+{
+  ObIAllocator &allocator;
+  ObString &name;
+  common::hash::ObPlacementHashSet<ObForeignKeyNameHashWrapper, OB_MAX_AUX_TABLE_PER_MAIN_TABLE> &names;
+};
+
+int64_t foreign_key_name_timestamp() noexcept
+{
+  return ObTimeUtility::current_time();
+}
+
+ForeignKeyNameReservationResult publish_and_reserve_foreign_key_name(
+    ForeignKeyNameCatalog &catalog, rust::Slice<const uint8_t> name, ForeignKeyNameReservation reservation) noexcept
 {
   int ret = OB_SUCCESS;
-  foreign_key_name.reset();
-  name_generated_type = GENERATED_TYPE_USER;
-  if (nullptr == name) {
-    OZ(create_fk_cons_name_automatically(foreign_key_name));
-    if (OB_SUCC(ret)) { name_generated_type = GENERATED_TYPE_SYSTEM; }
-  } else if (name->empty()) {
-    ret = OB_ERR_ZERO_LENGTH_IDENTIFIER;
-  } else {
-    OZ(ob_write_string(*allocator_, *name, foreign_key_name));
-    if (OB_SUCC(ret)) {
-      ObForeignKeyNameHashWrapper key(foreign_key_name);
-      if (OB_HASH_EXIST == current_foreign_key_name_set_.exist_refactored(key)) {
+  bool occupied = false;
+  const ObString previous = catalog.name;
+  ret = ob_write_string(catalog.allocator, syntax_text(name), catalog.name);
+  if (OB_SUCC(ret)) {
+    const ObForeignKeyNameHashWrapper key(
+        reservation == ForeignKeyNameReservation::Previous ? previous : catalog.name);
+    occupied = OB_HASH_EXIST == catalog.names.exist_refactored(key);
+    if (!occupied) {
+      ret = catalog.names.set_refactored(key);
+    }
+  }
+  return {ret, occupied};
+}
+} // namespace command
+
+int ObDDLResolver::bind_foreign_key_name(const command::BoundForeignKey &key, ObCreateForeignKeyArg &arg)
+{
+  arg.foreign_key_name_.reset();
+  arg.name_generated_type_ = GENERATED_TYPE_USER;
+  command::ForeignKeyNameCatalog catalog{*allocator_, arg.foreign_key_name_, current_foreign_key_name_set_};
+  const auto result = command::bind_foreign_key_name(
+      catalog, key.has_name, key.name, sql_bytes(table_name_), OB_CONS_OR_IDX_CUTTED_NAME_LEN);
+  int ret = result.code;
+  if (OB_SUCC(ret)) {
+    using Diagnostic = command::ForeignKeyNameDiagnostic;
+    switch (result.diagnostic) {
+      case Diagnostic::Bound:
+        arg.name_generated_type_ = key.has_name ? GENERATED_TYPE_USER : GENERATED_TYPE_SYSTEM;
+        break;
+      case Diagnostic::Empty:
+        ret = OB_ERR_ZERO_LENGTH_IDENTIFIER;
+        break;
+      case Diagnostic::Duplicate:
         ret = OB_ERR_CANNOT_ADD_FOREIGN;
-      } else {
-        OZ(current_foreign_key_name_set_.set_refactored(key));
-      }
+        break;
     }
   }
   return ret;
 }
-
 
 namespace command
 {
@@ -3888,47 +3917,6 @@ int ObDDLResolver::bind_foreign_key_parent(ObCreateForeignKeyArg &arg, bool is_a
       }
     }
   }
-  return ret;
-}
-
-int ObDDLResolver::create_fk_cons_name_automatically(ObString &foreign_key_name) {
-  int ret = OB_SUCCESS;
-  char temp_str_buf[number::ObNumber::MAX_PRINTABLE_SIZE];
-  ObString cons_name_str;
-  bool is_exist = false;
-  ObString tmp_table_name;
-
-  if (table_name_.length() > OB_CONS_OR_IDX_CUTTED_NAME_LEN) {
-    if (OB_FAIL(ob_sub_str(*allocator_, table_name_, 0, OB_CONS_OR_IDX_CUTTED_NAME_LEN - 1, tmp_table_name))) {
-    }
-  } else {
-    tmp_table_name = table_name_;
-  }
-  if (OB_SUCC(ret)) {
-    // The purpose of using a timestamp is to ensure the uniqueness of the foreign key name while avoiding conflicts between user-declared foreign key constraint names and system-generated constraint names
-    if (snprintf(temp_str_buf, sizeof(temp_str_buf), "%.*s_OBFK_%" PRId64, tmp_table_name.length(), tmp_table_name.ptr(),
-                 ObTimeUtility::current_time()) < 0) {
-      ret = OB_SIZE_OVERFLOW;
-      SQL_RESV_LOG(WARN, "failed to generate buffer for temp_str_buf", K(ret));
-    } else if (OB_FAIL(ob_write_string(*allocator_, ObString::make_string(temp_str_buf), cons_name_str))) {
-    } else {
-      int hash_ret = OB_HASH_NOT_EXIST;
-      ObForeignKeyNameHashWrapper fk_key(foreign_key_name);
-      foreign_key_name.assign_ptr(cons_name_str.ptr(), cons_name_str.length());
-      // Check if the automatically generated foreign key name will duplicate the user-created foreign key name, if it duplicates then regenerate automatically
-      if (OB_HASH_EXIST == (hash_ret = current_foreign_key_name_set_.exist_refactored(fk_key))) {
-        is_exist = true;
-      }
-      if (true == is_exist) {
-        if (OB_FAIL(create_fk_cons_name_automatically(foreign_key_name))) {
-        }
-      } else {
-        if (OB_FAIL(current_foreign_key_name_set_.set_refactored(fk_key))) {
-        }
-      }
-    }
-  }
-
   return ret;
 }
 
