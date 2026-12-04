@@ -202,12 +202,14 @@ impl<'a> PlSqlExpression<'a> {
         has_function.then_some(Self { expression, is_query: false, requires_function: true })
     }
 
-    /// Whether a package default that needs no PL scope reads user or system variables.
-    pub fn parameter_default_reads_variables(
+    /// Classify a package default that needs no PL scope.
+    pub fn parameter_default_expression(
         expression: &Node,
         system_variable_exists: &dyn Fn(&str) -> bool,
         package_name_exists: &dyn Fn(&str) -> bool,
-    ) -> Option<bool> {
+    ) -> Option<ParameterDefaultExpression> {
+        use crate::expression::call_qualifiers;
+
         let root = expression.unparenthesized();
         if !matches!(root.kind, Kind::Binary | Kind::Unary | Kind::Case | Kind::If | Kind::IsNull
             | Kind::GetUserVariable | Kind::SystemVariable
@@ -216,18 +218,34 @@ impl<'a> PlSqlExpression<'a> {
         {
             return None;
         }
+        let mut stored_function = false;
         let reads_session = pl_scalar_syntax(
             root, false, PlScalarScope::ParameterDefault(system_variable_exists), |node, _| {
-                node.unqualified_call().is_some_and(|(name, arguments)| {
-                    scalar_call_arity(name).is_some_and(|arity| arity.contains(&arguments.len()))
-                        && !package_name_exists(name)
-                })
+                if let Some((name, arguments)) = node.unqualified_call() {
+                    if package_name_exists(name) {
+                        return false;
+                    }
+                    if let Some(arity) = scalar_call_arity(name) {
+                        return arity.contains(&arguments.len());
+                    }
+                } else if !matches!(call_qualifiers(node), [qualifier]
+                    if qualifier.value == 0 && !package_name_exists(qualifier.text.as_str()))
+                {
+                    return false;
+                }
+                // The catalog must confirm this is an external stored function.
+                // Limit host probing to a direct call with scalar inputs.
+                stored_function = std::ptr::eq(node, root);
+                stored_function
             },
         )?;
-        if root.kind == Kind::Unary && !reads_session {
-            return None;
+        match (stored_function, reads_session) {
+            (true, false) => Some(ParameterDefaultExpression::StoredFunction),
+            (true, true) => None,
+            (false, true) => Some(ParameterDefaultExpression::Variable),
+            (false, false) if root.kind != Kind::Unary => Some(ParameterDefaultExpression::Scalar),
+            (false, false) => None,
         }
-        Some(reads_session)
     }
 
     pub fn expression(&self) -> &'a Node {
@@ -256,6 +274,13 @@ impl<'a> PlSqlExpression<'a> {
         }
         Some(rewritten)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParameterDefaultExpression {
+    Scalar,
+    Variable,
+    StoredFunction,
 }
 
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {

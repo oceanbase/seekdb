@@ -235,20 +235,29 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
         assert_eq!(bind(source), Some(CompiledParameterDefault::VariableExpression), "{source}");
     }
     for source in [
+        "catalog_fn(3)",
+        "catalog_database.catalog_fn(ABS(-7))",
+        "user_package.f(1)",
+    ] {
+        assert_eq!(bind(source), Some(CompiledParameterDefault::StoredFunctionExpression), "{source}");
+    }
+    for source in [
         "v + 1",
         "@@unknown_pl_session_setting + 1",
         "(@v := 1)",
         "IF(1, 17, v)",
-        "user_package.f(1)",
         "local_fn(3) + 1",
+        "catalog_fn(@v)",
+        "catalog_fn(other_fn(1))",
         "ABS(1, 2)",
         "ROUND()",
-        "pkg.ABS(-7)",
         "'x'",
     ] {
         assert_eq!(bind(source), None, "{source}");
     }
     assert_eq!(bind_with_shadow("ROUND(ABS(-7), 1)", Some("abs")), None);
+    assert_eq!(bind_with_shadow("local_fn(3)", Some("local_fn")), None);
+    assert_eq!(bind_with_shadow("user_package.f(1)", Some("user_package")), None);
 }
 
 #[test]

@@ -5179,6 +5179,7 @@ pub enum CompiledParameterDefault {
     Constant(Value),
     SqlExpression,
     VariableExpression,
+    StoredFunctionExpression,
 }
 
 /// Recognize equivalent declarations without evaluating their SQL expressions.
@@ -5223,13 +5224,13 @@ pub fn compile_parameter_default(
         }
         _ => compile_constant_parameter_default(syntax, target, source_is_utf8, dates)
             .map(CompiledParameterDefault::Constant)
-            .or_else(|| PlSqlExpression::parameter_default_reads_variables(
+            .or_else(|| PlSqlExpression::parameter_default_expression(
                 syntax, system_variable_exists, package_name_exists,
             )
-                .map(|reads_session| if reads_session {
-                    CompiledParameterDefault::VariableExpression
-                } else {
-                    CompiledParameterDefault::SqlExpression
+                .map(|expression| match expression {
+                    sql_parser::ParameterDefaultExpression::Scalar => CompiledParameterDefault::SqlExpression,
+                    sql_parser::ParameterDefaultExpression::Variable => CompiledParameterDefault::VariableExpression,
+                    sql_parser::ParameterDefaultExpression::StoredFunction => CompiledParameterDefault::StoredFunctionExpression,
                 })),
     }
 }

@@ -1914,8 +1914,8 @@ static int pick_package_function(NativeSqlPrepareContext &context, const ParamSt
 }
 
 static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &checker,
-                                    ObIArray<ObQualifiedName> &names, const ObIArray<ObRawExpr *> &bound,
-                                    const ParamStore &parameters, ObRawExpr *&expression)
+                            ObIArray<ObQualifiedName> &names, const ObIArray<ObRawExpr *> &bound,
+                            const ParamStore &parameters, bool external_default, ObRawExpr *&expression)
 {
   using namespace share::schema;
   int ret = OB_SUCCESS;
@@ -1991,6 +1991,7 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
     const ObIRoutineInfo *routine = nullptr;
     const ObRoutineInfo *catalog = nullptr;
     const bool local = !candidates.empty() && package == nullptr;
+    OV (!external_default || !local, OB_NOT_SUPPORTED);
     if (OB_SUCC(ret) && candidates.empty()) {
       OZ (checker.get_standalone_function_info(database, udf.udf_name_, catalog));
       OX (routine = catalog);
@@ -1999,6 +2000,7 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
       OX (routine = candidates.at(0));
     } else if (OB_SUCC(ret)) {
       // Even a single package signature needs matching when an argument is omitted.
+      OV (!external_default, OB_NOT_SUPPORTED);
       OZ (pick_package_function(context, parameters, *sql_proxy, udf, candidates, routine));
     }
     OZ (check_scalar_function(routine));
@@ -2035,7 +2037,7 @@ static int bind_pl_function(NativeSqlPrepareContext &context, ObSchemaChecker &c
   return ret;
 }
 
-enum class StoredFunctions { Disallowed, Allowed, Required };
+enum class StoredFunctions { Disallowed, Allowed, Required, ExternalDefault };
 
 // Resolve the host scalar with the types of the Rust-bound local operands.
 static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ParsedSql &parsed,
@@ -2082,11 +2084,13 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ParsedSql 
   CK (OB_NOT_NULL(expression));
   CK ((functions_mode != StoredFunctions::Disallowed || columns.empty())
       && aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
-  OV (functions_mode != StoredFunctions::Required || !columns.empty(), OB_NOT_SUPPORTED);
+  OV ((functions_mode != StoredFunctions::Required && functions_mode != StoredFunctions::ExternalDefault)
+      || !columns.empty(), OB_NOT_SUPPORTED);
   ObSEArray<ObRawExpr *, 2> bound;
   for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
     ObRawExpr *function = nullptr;
-    OZ (bind_pl_function(context, checker, columns, bound, parameters, function));
+    OZ (bind_pl_function(context, checker, columns, bound, parameters,
+                         functions_mode == StoredFunctions::ExternalDefault, function));
     OZ (ObRawExprUtils::replace_ref_column(expression, columns.at(i).ref_expr_, function));
     OZ (bound.push_back(function));
   }
@@ -2869,6 +2873,20 @@ static int parse_package_default(ObIAllocator &allocator, const ObDataTypeCastPa
   return ret;
 }
 
+static bool can_prepare_function_default(const NativeSqlPrepareContext &context, const ParsedSql &parsed,
+                                         const ObDataType &assignment_type)
+{
+  ObArenaAllocator allocator("PLDefaultType");
+  ObPLFunctionAST ast(allocator);
+  ast.set_db_name(context.ast_.get_db_name());
+  NativeSqlPrepareContext probe{allocator, context.session_, context.schema_guard_, context.runtime_, ast, {},
+                                context.package_body_, context.package_spec_};
+  ObRawExpr *expression = nullptr;
+  ObWarningBufferIgnoreScope discard_probe_diagnostics;
+  return prepare_sql_scalar(probe, parsed, {}, 0, 0, 0, false, expression, &assignment_type,
+                            false, StoredFunctions::ExternalDefault, false) == OB_SUCCESS;
+}
+
 static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPLRoutineInfo &routine,
                                     const ObPLRoutineInfo *header, std::vector<NativeParameterDefault> &defaults,
                                     bool &supported)
@@ -2900,19 +2918,25 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
           auto compiled = runtime::compile_parameter_default(
               *parsed.statement(), target, native_text_kind(dtc_params.connection_collation_), context);
           using Kind = runtime::ParameterDefaultKind;
-          // Variable reads require the existing declaration comparison when
-          // the specification and the body both supply a default.
+          const bool stored_function = compiled.kind == Kind::StoredFunctionExpression;
+          // The legacy comparison resolves both declarations independently
+          // when the default reads a variable or refers to a stored function.
+          const bool compare_resolved = compiled.kind == Kind::VariableExpression || stored_function;
           supported = compiled.kind != Kind::Unsupported
-              && (compiled.kind != Kind::VariableExpression || declaration == nullptr || body_default.empty());
+              && (!compare_resolved || declaration == nullptr || body_default.empty());
           if (supported && !body_default.empty() && body_default != effective) {
             ParsedSql body;
             OZ (parse_package_default(context.allocator_, dtc_params, body_default, body));
             OX (supported = runtime::equivalent_parameter_defaults(*parsed.statement(), *body.statement(), target));
           }
           ObRawExpr *raw_expression = nullptr;
-          if (supported && (compiled.kind == Kind::SqlExpression || compiled.kind == Kind::VariableExpression)) {
+          if (supported && stored_function) {
+            supported = can_prepare_function_default(context, parsed, *type);
+          }
+          if (supported && (compiled.kind == Kind::SqlExpression || compare_resolved)) {
+            const auto functions = stored_function ? StoredFunctions::ExternalDefault : StoredFunctions::Disallowed;
             OZ (prepare_sql_scalar(context, parsed, {}, 0, 0, 0, false, raw_expression,
-                                   type, false, StoredFunctions::Disallowed, false));
+                                   type, false, functions, false));
           } else if (supported && compiled.kind == Kind::Constant) {
             ObObj value;
             ObConstRawExpr *expression = nullptr;

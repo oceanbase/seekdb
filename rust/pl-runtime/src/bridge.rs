@@ -171,6 +171,7 @@ mod ffi {
         Constant,
         SqlExpression,
         VariableExpression,
+        StoredFunctionExpression,
     }
 
     struct CompiledParameterDefault {
@@ -1402,6 +1403,7 @@ fn compile_parameter_default(
         Some(Default::Constant(value)) => (ParameterDefaultKind::Constant, value),
         Some(Default::SqlExpression) => (ParameterDefaultKind::SqlExpression, Value::Null),
         Some(Default::VariableExpression) => (ParameterDefaultKind::VariableExpression, Value::Null),
+        Some(Default::StoredFunctionExpression) => (ParameterDefaultKind::StoredFunctionExpression, Value::Null),
         None => (ParameterDefaultKind::Unsupported, Value::Null),
     };
     ffi::CompiledParameterDefault { kind, value: value.into() }
