@@ -19,6 +19,7 @@ mod bridge;
 mod case;
 mod constraint;
 pub mod catalog;
+pub mod native_catalog;
 mod cte;
 mod defaults;
 mod delete;

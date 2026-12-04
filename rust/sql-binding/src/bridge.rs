@@ -27,7 +27,33 @@ use crate::{
 };
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
-mod ffi {
+pub(crate) mod ffi {
+    enum NativeCatalogAccess {
+        Select,
+        Insert,
+    }
+
+    struct NativeTableFacts {
+        code: i32,
+        database_id: u64,
+        table_id: u64,
+        table_version: i64,
+    }
+
+    unsafe extern "C++" {
+        include!("rust/sql-binding/include/native_catalog.h");
+
+        type NativeCatalog;
+        fn open_native_catalog(version: &mut i64, code: &mut i32) -> UniquePtr<NativeCatalog>;
+        fn resolve(
+            self: Pin<&mut NativeCatalog>,
+            user_id: u64,
+            database: &[u8],
+            table: &[u8],
+            access: NativeCatalogAccess,
+        ) -> NativeTableFacts;
+    }
+
     enum ExpressionKind {
         Null,
         Default,
