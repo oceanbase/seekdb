@@ -4289,6 +4289,28 @@ mod ffi {
         id: u64,
     }
 
+    enum ConstraintSnapshotAction { Hold, Release }
+    enum ConstraintSnapshotStatus { Done, NotInitialized, InvalidArgument, Engine }
+
+    struct ConstraintSnapshotCodes {
+        table_missing: i32,
+        schema_not_ready: i32,
+    }
+
+    struct ConstraintSnapshotResult {
+        code: i32,
+        status: ConstraintSnapshotStatus,
+    }
+
+    struct ConstraintSnapshotTable {
+        code: i32,
+        found: bool,
+        has_lob_metadata: bool,
+        lob_metadata: u64,
+        has_lob_pieces: bool,
+        lob_pieces: u64,
+    }
+
     enum CheckValidationStatus {
         Valid,
         EngineError,
@@ -6704,6 +6726,17 @@ mod ffi {
         fn prepare_constraint_lock_owner(release: Pin<&mut ConstraintLockRelease>) -> i32;
         fn unlock_constraint_table(release: Pin<&mut ConstraintLockRelease>, target: ConstraintLockTarget) -> i32;
         fn end_constraint_lock_release(release: Pin<&mut ConstraintLockRelease>, commit: bool) -> i32;
+        type ConstraintSnapshot;
+        fn open_constraint_snapshot_catalog(snapshot: Pin<&mut ConstraintSnapshot>) -> i32;
+        fn read_constraint_snapshot_table(
+            snapshot: Pin<&mut ConstraintSnapshot>, table_id: u64,
+        ) -> ConstraintSnapshotTable;
+        fn append_constraint_snapshot_tablets(snapshot: Pin<&mut ConstraintSnapshot>, table_id: u64) -> i32;
+        fn convert_constraint_snapshot_version(snapshot: Pin<&mut ConstraintSnapshot>, version: i64) -> i32;
+        fn constraint_snapshot_service_ready(snapshot: &ConstraintSnapshot) -> bool;
+        fn acquire_constraint_snapshot(snapshot: Pin<&mut ConstraintSnapshot>) -> i32;
+        fn record_constraint_snapshot_version(snapshot: Pin<&mut ConstraintSnapshot>, version: i64);
+        fn release_constraint_snapshot_tablets(snapshot: Pin<&mut ConstraintSnapshot>, version: i64) -> i32;
         type ForeignKeyValidationCatalog;
         fn read_foreign_key_validation_table(
             catalog: Pin<&mut ForeignKeyValidationCatalog>, side: ForeignKeyValidationSide, id: u64,
@@ -8064,6 +8097,11 @@ mod ffi {
         fn release_constraint_locks(
             release: Pin<&mut ConstraintLockRelease>, table_id: u64, foreign_key: bool, table_missing_code: i32,
         ) -> i32;
+        fn execute_constraint_snapshot(
+            snapshot: Pin<&mut ConstraintSnapshot>, action: ConstraintSnapshotAction,
+            table_id: u64, version: i64, initialized: bool, service_available: bool,
+            codes: &ConstraintSnapshotCodes,
+        ) -> ConstraintSnapshotResult;
         fn build_foreign_key_validation_query(
             child: &ForeignKeyValidationSource<'_>, child_columns: &[IndexColumnName<'_>],
             parent: &ForeignKeyValidationSource<'_>, parent_columns: &[IndexColumnName<'_>],
@@ -15632,6 +15670,102 @@ fn release_constraint_locks(
         Err(LockError::Engine(code)) => code,
         Err(LockError::TableMissing) => table_missing_code,
     }
+}
+
+struct ConstraintSnapshotWire<'a> {
+    snapshot: Pin<&'a mut ffi::ConstraintSnapshot>,
+    codes: &'a ffi::ConstraintSnapshotCodes,
+}
+
+impl ConstraintSnapshotWire<'_> {
+    fn status(&self, code: i32) -> Result<(), crate::constraint_snapshot::SnapshotError<i32>> {
+        use crate::constraint_snapshot::SnapshotError::{Engine, SchemaNotReady, TableMissing};
+
+        service_result(code).map_err(|code| {
+            if code == self.codes.table_missing {
+                TableMissing
+            } else if code == self.codes.schema_not_ready {
+                SchemaNotReady
+            } else {
+                Engine(code)
+            }
+        })
+    }
+}
+
+impl crate::constraint_snapshot::TabletCatalog for ConstraintSnapshotWire<'_> {
+    type Error = i32;
+
+    fn open_catalog(&mut self) -> Result<(), crate::constraint_snapshot::SnapshotError<i32>> {
+        let code = ffi::open_constraint_snapshot_catalog(self.snapshot.as_mut());
+        self.status(code)
+    }
+
+    fn table(&mut self, id: u64) -> Result<Option<crate::constraint_snapshot::LobTables>, crate::constraint_snapshot::SnapshotError<i32>> {
+        let table = ffi::read_constraint_snapshot_table(self.snapshot.as_mut(), id);
+        self.status(table.code)?;
+        Ok(table.found.then_some(crate::constraint_snapshot::LobTables {
+            metadata: table.has_lob_metadata.then_some(table.lob_metadata),
+            pieces: table.has_lob_pieces.then_some(table.lob_pieces),
+        }))
+    }
+
+    fn append_tablets(&mut self, id: u64) -> Result<(), crate::constraint_snapshot::SnapshotError<i32>> {
+        let code = ffi::append_constraint_snapshot_tablets(self.snapshot.as_mut(), id);
+        self.status(code)
+    }
+}
+
+impl crate::constraint_snapshot::SnapshotHold for ConstraintSnapshotWire<'_> {
+    fn convert_version(&mut self, version: i64) -> Result<(), crate::constraint_snapshot::SnapshotError<i32>> {
+        let code = ffi::convert_constraint_snapshot_version(self.snapshot.as_mut(), version);
+        self.status(code)
+    }
+
+    fn service_ready(&self) -> bool {
+        ffi::constraint_snapshot_service_ready(&self.snapshot)
+    }
+
+    fn acquire(&mut self) -> Result<(), crate::constraint_snapshot::SnapshotError<i32>> {
+        let code = ffi::acquire_constraint_snapshot(self.snapshot.as_mut());
+        self.status(code)
+    }
+
+    fn record_version(&mut self, version: i64) {
+        ffi::record_constraint_snapshot_version(self.snapshot.as_mut(), version);
+    }
+}
+
+impl crate::constraint_snapshot::SnapshotRelease for ConstraintSnapshotWire<'_> {
+    fn release(&mut self, version: i64) -> Result<(), crate::constraint_snapshot::SnapshotError<i32>> {
+        let code = ffi::release_constraint_snapshot_tablets(self.snapshot.as_mut(), version);
+        self.status(code)
+    }
+}
+
+fn execute_constraint_snapshot(
+    snapshot: Pin<&mut ffi::ConstraintSnapshot>, action: ffi::ConstraintSnapshotAction,
+    table_id: u64, version: i64, initialized: bool, service_available: bool,
+    codes: &ffi::ConstraintSnapshotCodes,
+) -> ffi::ConstraintSnapshotResult {
+    use crate::constraint_snapshot::{hold_snapshot, release_snapshot, SnapshotError as Error};
+    use ffi::{ConstraintSnapshotAction as Action, ConstraintSnapshotStatus as Status};
+
+    let mut wire = ConstraintSnapshotWire { snapshot, codes };
+    let result = match action {
+        Action::Hold => hold_snapshot(&mut wire, table_id, version, initialized, service_available),
+        Action::Release => release_snapshot(&mut wire, table_id, version, initialized),
+        _ => Err(Error::InvalidArgument),
+    };
+    let (status, code) = match result {
+        Ok(()) => (Status::Done, 0),
+        Err(Error::NotInitialized) => (Status::NotInitialized, 0),
+        Err(Error::InvalidArgument) => (Status::InvalidArgument, 0),
+        Err(Error::TableMissing) => (Status::Engine, codes.table_missing),
+        Err(Error::SchemaNotReady) => (Status::Engine, codes.schema_not_ready),
+        Err(Error::Engine(code)) => (Status::Engine, code),
+    };
+    ffi::ConstraintSnapshotResult { status, code }
 }
 
 struct CheckPublicationWire<'a>(Pin<&'a mut ffi::CheckValidationPublisher>);

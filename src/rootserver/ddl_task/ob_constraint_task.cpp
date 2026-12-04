@@ -533,75 +533,103 @@ int ObConstraintTask::init(const ObDDLTaskRecord &task_record)
   return ret;
 }
 
-int ObConstraintTask::hold_snapshot(
-    common::ObMySQLTransaction &trans,
-    const int64_t snapshot_version)
+namespace oceanbase::sql::command
 {
-  int ret = OB_SUCCESS;
-  ObSEArray<ObTabletID, 1> tablet_ids;
-  SCN snapshot_scn;
-  ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *table_schema = nullptr;
-  ObMultiVersionSchemaService &schema_service = ObMultiVersionSchemaService::get_instance();
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(snapshot_version < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(snapshot_scn.convert_for_tx(snapshot_version))) {
-  } else if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( object_id_, table_schema))) {
-  } else if (OB_ISNULL(table_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(ObDDLUtil::get_tablets(
-                 *GCTX.schema_service_, object_id_, tablet_ids))) {
-  } else if (table_schema->get_aux_lob_meta_tid() != OB_INVALID_ID &&
-             OB_FAIL(ObDDLUtil::get_tablets(
-                 *GCTX.schema_service_, table_schema->get_aux_lob_meta_tid(), tablet_ids))) {
-  } else if (table_schema->get_aux_lob_piece_tid() != OB_INVALID_ID &&
-             OB_FAIL(ObDDLUtil::get_tablets(
-                 *GCTX.schema_service_, table_schema->get_aux_lob_piece_tid(), tablet_ids))) {
-  } else if (OB_UNLIKELY(!::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->get_ddl_service().is_inited())) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->get_ddl_service().get_snapshot_mgr().batch_acquire_snapshot(
-          trans, SNAPSHOT_FOR_DDL, schema_version_, snapshot_scn, nullptr, tablet_ids))) {
-  } else {
-    snapshot_version_ = snapshot_version;
-  }
-  return ret;
+struct ConstraintSnapshot
+{
+  ObConstraintTask &task;
+  ObMySQLTransaction *trans;
+  ObLocalManagementService *service;
+  int64_t schema_version;
+  int64_t &held_version;
+  ObSEArray<ObTabletID, 1> tablets{};
+  SCN scn{};
+  ObSchemaGetterGuard guard{};
+};
+
+int32_t open_constraint_snapshot_catalog(ConstraintSnapshot &snapshot) noexcept
+{
+  return ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(snapshot.guard);
 }
 
-int ObConstraintTask::release_snapshot(const int64_t snapshot_version)
+ConstraintSnapshotTable read_constraint_snapshot_table(ConstraintSnapshot &snapshot, uint64_t table_id) noexcept
 {
-  int ret = OB_SUCCESS;
-  ObDDLService &ddl_service = local_management_service_->get_ddl_service();
-  ObSEArray<ObTabletID, 1> tablet_ids;
-  ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *table_schema = nullptr;
-  ObMultiVersionSchemaService &schema_service = ObMultiVersionSchemaService::get_instance();
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( object_id_, table_schema))) {
-  } else if (OB_ISNULL(table_schema)) {
-    // ignore ret
-    LOG_INFO("table not exist", K(ret), K(object_id_), K(target_object_id_));
-  } else if (OB_FAIL(ObDDLUtil::get_tablets(
-                 *GCTX.schema_service_, object_id_, tablet_ids))) {
-    if (OB_TABLE_NOT_EXIST == ret || OB_RUNTIME_SCHEMA_NOT_READY == ret) {
-      ret = OB_SUCCESS;
-    } else {
+  const ObTableSchema *table = nullptr;
+  const int ret = snapshot.guard.get_table_schema(table_id, table);
+  if (ret != OB_SUCCESS || table == nullptr) {
+    if (ret == OB_SUCCESS && snapshot.trans == nullptr) {
+      LOG_INFO("table not exist", K(ret), K(table_id), "target_object_id", snapshot.task.get_target_object_id());
     }
-  } else if (table_schema->get_aux_lob_meta_tid() != OB_INVALID_ID &&
-             OB_FAIL(ObDDLUtil::get_tablets(
-                 *GCTX.schema_service_, table_schema->get_aux_lob_meta_tid(), tablet_ids))) {
-  } else if (table_schema->get_aux_lob_piece_tid() != OB_INVALID_ID &&
-             OB_FAIL(ObDDLUtil::get_tablets(
-                 *GCTX.schema_service_, table_schema->get_aux_lob_piece_tid(), tablet_ids))) {
-  } else if (OB_FAIL(batch_release_snapshot(snapshot_version, tablet_ids))) {
+    return {ret, false, false, 0, false, 0};
   }
-  return ret;
+  const auto metadata = table->get_aux_lob_meta_tid();
+  const auto pieces = table->get_aux_lob_piece_tid();
+  return {OB_SUCCESS, true, metadata != OB_INVALID_ID, metadata, pieces != OB_INVALID_ID, pieces};
+}
+
+int32_t append_constraint_snapshot_tablets(ConstraintSnapshot &snapshot, uint64_t table_id) noexcept
+{
+  return ObDDLUtil::get_tablets(*GCTX.schema_service_, table_id, snapshot.tablets);
+}
+
+int32_t convert_constraint_snapshot_version(ConstraintSnapshot &snapshot, int64_t version) noexcept
+{
+  return snapshot.scn.convert_for_tx(version);
+}
+
+bool constraint_snapshot_service_ready(const ConstraintSnapshot &snapshot) noexcept
+{
+  return snapshot.service->get_ddl_service().is_inited();
+}
+
+int32_t acquire_constraint_snapshot(ConstraintSnapshot &snapshot) noexcept
+{
+  return snapshot.service->get_ddl_service().get_snapshot_mgr().batch_acquire_snapshot(
+      *snapshot.trans, SNAPSHOT_FOR_DDL, snapshot.schema_version, snapshot.scn, nullptr, snapshot.tablets);
+}
+
+void record_constraint_snapshot_version(ConstraintSnapshot &snapshot, int64_t version) noexcept
+{
+  snapshot.held_version = version;
+}
+
+int32_t release_constraint_snapshot_tablets(ConstraintSnapshot &snapshot, int64_t version) noexcept
+{
+  return snapshot.task.batch_release_snapshot(version, snapshot.tablets);
+}
+
+static int snapshot_result(const ConstraintSnapshotResult &result)
+{
+  switch (result.status) {
+    case ConstraintSnapshotStatus::Done:
+    case ConstraintSnapshotStatus::Engine:
+      return result.code;
+    case ConstraintSnapshotStatus::NotInitialized:
+      return OB_NOT_INIT;
+    case ConstraintSnapshotStatus::InvalidArgument:
+      return OB_INVALID_ARGUMENT;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace oceanbase::sql::command
+
+int ObConstraintTask::hold_snapshot(ObMySQLTransaction &trans, int64_t snapshot_version)
+{
+  using namespace oceanbase::sql::command;
+  auto *service = ::oceanbase::share::server_service<ObLocalManagementService>();
+  ConstraintSnapshot snapshot{*this, &trans, service, schema_version_, snapshot_version_};
+  const ConstraintSnapshotCodes codes{OB_TABLE_NOT_EXIST, OB_RUNTIME_SCHEMA_NOT_READY};
+  return snapshot_result(execute_constraint_snapshot(snapshot, ConstraintSnapshotAction::Hold,
+      object_id_, snapshot_version, is_inited_, service != nullptr, codes));
+}
+
+int ObConstraintTask::release_snapshot(int64_t snapshot_version)
+{
+  using namespace oceanbase::sql::command;
+  ConstraintSnapshot snapshot{*this, nullptr, nullptr, schema_version_, snapshot_version_};
+  const ConstraintSnapshotCodes codes{OB_TABLE_NOT_EXIST, OB_RUNTIME_SCHEMA_NOT_READY};
+  return snapshot_result(execute_constraint_snapshot(snapshot, ConstraintSnapshotAction::Release,
+      object_id_, snapshot_version, is_inited_, false, codes));
 }
 
 int ObConstraintTask::wait_trans_end()
