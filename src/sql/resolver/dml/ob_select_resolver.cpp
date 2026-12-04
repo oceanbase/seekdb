@@ -1067,7 +1067,8 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
       // DELETE's host materializer computes internal full-text index keys.
       const bool fulltext_key = column->is_hidden() && column->is_fulltext_column()
           && column->is_virtual_generated_column();
-      if (column->is_generated_column() && !column->is_prefix_column() && !fulltext_key) {
+      if (column->is_generated_column() && column->is_hidden()
+          && !column->is_prefix_column() && !fulltext_key) {
         return facts;
       }
     }
