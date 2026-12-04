@@ -118,6 +118,18 @@ pub enum Predicate {
     Truth(Expression),
 }
 
+pub(crate) struct ImplicitLikeEscape {
+    pub(crate) text: &'static [u8],
+    pub(crate) replace_with: Option<&'static [u8]>,
+}
+
+pub(crate) fn implicit_like_escape(no_backslash_escapes: bool, binary_pattern: bool) -> ImplicitLikeEscape {
+    let text = if no_backslash_escapes { b"".as_slice() } else { b"\\".as_slice() };
+    // An omitted ESCAPE in this mode needs the binary-pattern rewrite as well.
+    let replace_with = (no_backslash_escapes && binary_pattern).then_some(b"\\\\".as_slice());
+    ImplicitLikeEscape { text, replace_with }
+}
+
 impl Predicate {
     pub(crate) fn like(
         [subject, mut pattern]: [Expression; 2],
@@ -132,20 +144,18 @@ impl Predicate {
         };
         let escape = if let Some(escape) = escape {
             escape
-        } else if context.no_backslash_escapes {
-            let empty = literal(b"")?;
-            if binary_pattern {
-                // Keep the binary-pattern rewrite used with an omitted ESCAPE.
+        } else {
+            let ImplicitLikeEscape { text, replace_with } = implicit_like_escape(context.no_backslash_escapes, binary_pattern);
+            let escape = literal(text)?;
+            if let Some(replacement) = replace_with {
                 pattern = Expression::StringEdit {
                     function: sql_parser::expression::StringEditFunction::Replace,
                     name: b"replace".as_slice().into(),
-                    operands: Box::new([pattern, empty.clone(), literal(b"\\\\")?]),
+                    operands: Box::new([pattern, escape.clone(), literal(replacement)?]),
                     ty: None,
                 };
             }
-            empty
-        } else {
-            literal(b"\\")?
+            escape
         };
         if [&subject, &pattern, &escape].iter().any(|value| value.value_width() != 1) {
             return None;

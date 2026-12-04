@@ -2164,58 +2164,27 @@ int ObRawExprResolverImpl::process_like_node(const peg::Node &node, ObRawExpr *&
       OZ(t_expr->extend_param_exprs(3));
       OZ(t_expr->add_param_expr(escape));
     }
-    // If there are two child_, it means the escape parameter for like or not like was not explicitly given, here we set the default value '\\'
     if (OB_SUCC(ret) && !peg::like_has_escape(node)) {
-      ObRawExpr *escape_expr = NULL;
-      ObString escape_text = ObString::make_string("\\");
-
-      // when sql_mode = 'NO_BACKSLASH_ESCAPES', Remove the default value '\'.
-      // otherwise, it is not possible to determine whether ESCAPE is explicitly specified.
       bool is_no_backslash_escapes = false;
       IS_NO_BACKSLASH_ESCAPES(ctx_.session_info_->get_sql_mode(), is_no_backslash_escapes);
-      if (is_no_backslash_escapes) {
-        escape_text = ObString::make_string("");
-      }
-      /*
-      bugfix:https://work.aone.alibaba-inc.com/issue/36691548
-      in NO_BACKSLASH_ESCAPES mode, 'like BINARY xxx' stmt should also set the escapes as null, instead of '\'
-      */
-      bool no_escapes = false;
-      const auto &pattern_syntax = peg::binary_right(node);
-      if (pattern_syntax.kind() == peg::NodeKind::Cast) {
-        const auto target = peg::type_syntax(peg::cast_target(pattern_syntax));
-        no_escapes = is_no_backslash_escapes && target.name == peg::TypeName::VarBinary;
-      }
-      if (OB_FAIL(build_implicit_literal({peg::LiteralKind::String, 0, escape_text, {}, false, 0}, escape_expr))) {
-      } else if (OB_FAIL(t_expr->extend_param_exprs(3))) {
-      } else if (OB_FAIL(t_expr->add_param_expr(escape_expr))) {
-      } else if (no_escapes) {
-        // The LIKE implementation must contain an escape expression, so rewrite
-        // LIKE without escape.
-        // c1 like '%x\x%' --> c1 like replace('%x\x%', '\','\\') escape '\' -> c1 like '%x\\x%' escape '\'
-        ObRawExpr *replace_expr1 = NULL;
-        ObRawExpr *replace_expr2 = NULL;
-        ObSysFunRawExpr *replace_expr = NULL;
-        if (3 != t_expr->get_param_count()) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("like expr with escape must contain 3 arguments");
-        } else {
-          if (OB_FAIL(build_implicit_literal({peg::LiteralKind::String, 0, escape_text, {}, false, 0}, replace_expr1))) {
-          } else if (OB_FAIL(build_implicit_literal({peg::LiteralKind::String, 0, ObString::make_string("\\\\"), {}, false, 0}, replace_expr2))) {
-          } else if (OB_FAIL(ctx_.expr_factory_.create_raw_expr(T_FUN_SYS, replace_expr))) {
-          } else if (OB_ISNULL(replace_expr)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(replace_expr->set_param_exprs(t_expr->get_param_expr(1),
-                                                           replace_expr1,
-                                                           replace_expr2))) {
-          } else {
-            replace_expr->set_func_name(N_REPLACE);
-            if (OB_FAIL(t_expr->replace_param_expr(1, replace_expr))) {
-            }
-          }
-        }
-      } else {
-        //do nothing
+      const auto plan = binding::plan_implicit_like_escape(node, is_no_backslash_escapes);
+      const ObString escape_text(plan.text.size(), reinterpret_cast<const char *>(plan.text.data()));
+      ObRawExpr *escape = nullptr;
+      OZ(build_implicit_literal({peg::LiteralKind::String, 0, escape_text, {}, false, 0}, escape));
+      OZ(t_expr->extend_param_exprs(3));
+      OZ(t_expr->add_param_expr(escape));
+      if (OB_SUCC(ret) && !plan.replace_with.empty()) {
+        const ObString replacement(plan.replace_with.size(), reinterpret_cast<const char *>(plan.replace_with.data()));
+        ObRawExpr *from = nullptr;
+        ObRawExpr *to = nullptr;
+        ObSysFunRawExpr *replace = nullptr;
+        OZ(build_implicit_literal({peg::LiteralKind::String, 0, escape_text, {}, false, 0}, from));
+        OZ(build_implicit_literal({peg::LiteralKind::String, 0, replacement, {}, false, 0}, to));
+        OZ(ctx_.expr_factory_.create_raw_expr(T_FUN_SYS, replace));
+        CK(OB_NOT_NULL(replace));
+        OZ(replace->set_param_exprs(t_expr->get_param_expr(1), from, to));
+        OX(replace->set_func_name(N_REPLACE));
+        OZ(t_expr->replace_param_expr(1, replace));
       }
     }
     // convert `A not like B' to `NOT A like B'

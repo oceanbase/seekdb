@@ -1272,6 +1272,11 @@ mod ffi {
         no_backslash_escapes: bool,
     }
 
+    struct LikeEscapePlan<'a> {
+        text: &'a [u8],
+        replace_with: &'a [u8],
+    }
+
     enum NameCaseCollation {
         Catalog,
         Unknown,
@@ -1477,6 +1482,7 @@ mod ffi {
             rely: bool, for_optimizer: bool,
         ) -> CheckConstraintBinding;
         fn plan_weight_string_options(node: &Node) -> WeightOptionsBinding;
+        unsafe fn plan_implicit_like_escape<'a>(node: &'a Node, no_backslash_escapes: bool) -> LikeEscapePlan<'a>;
         fn plan_name_case_collation(
             name: &[u8], known_case_mode: bool, case_sensitive: bool, system_view: bool,
         ) -> NameCaseCollation;
@@ -1717,6 +1723,12 @@ fn plan_weight_string_options(node: &sql_parser::Node) -> ffi::WeightOptionsBind
         Err(WeightOptionError::BinaryLevels) => Status::BinaryLevels,
     };
     ffi::WeightOptionsBinding { status, weights: 0, flags: 0, binary: 0 }
+}
+
+fn plan_implicit_like_escape(node: &sql_parser::Node, no_backslash_escapes: bool) -> ffi::LikeEscapePlan<'_> {
+    let binary_pattern = node.like_expression().is_some_and(|like| like.binary_pattern);
+    let plan = crate::predicate::implicit_like_escape(no_backslash_escapes, binary_pattern);
+    ffi::LikeEscapePlan { text: plan.text, replace_with: plan.replace_with.unwrap_or_default() }
 }
 
 fn plan_name_case_collation(
