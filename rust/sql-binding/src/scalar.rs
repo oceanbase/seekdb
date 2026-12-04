@@ -856,7 +856,8 @@ impl<'sql> OperandInput<'sql> {
                             if matches!(self, Self::JsonDocument(
                                 JsonDocumentFunction::Contains | JsonDocumentFunction::ContainsPath
                                 | JsonDocumentFunction::Keys | JsonDocumentFunction::Overlaps
-                                | JsonDocumentFunction::MemberOf, ..))
+                                | JsonDocumentFunction::MemberOf | JsonDocumentFunction::Array
+                                | JsonDocumentFunction::Object, ..))
                                 && parameters.has_stored_function(context.default_database, name) =>
                         {
                             // The compatibility resolver can bind a stored function used without parentheses.
@@ -1428,7 +1429,7 @@ pub(crate) fn json_document(
         }),
         JsonDocumentFunction::Unquote | JsonDocumentFunction::Extract | JsonDocumentFunction::Set
         | JsonDocumentFunction::Insert | JsonDocumentFunction::Replace | JsonDocumentFunction::Remove
-        | JsonDocumentFunction::Keys => Some(ColumnType {
+        | JsonDocumentFunction::Keys | JsonDocumentFunction::Array | JsonDocumentFunction::Object => Some(ColumnType {
             scalar: if function == JsonDocumentFunction::Unquote { ScalarType::LongText } else { ScalarType::Json },
             nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
             length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,

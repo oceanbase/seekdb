@@ -95,6 +95,8 @@ pub enum JsonDocumentFunction {
     Keys,
     Overlaps,
     MemberOf,
+    Array,
+    Object,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -716,6 +718,8 @@ impl Node {
             ("json_keys", 1, 2, JsonDocument(JsonDocumentFunction::Keys)),
             ("json_overlaps", 2, 2, JsonDocument(JsonDocumentFunction::Overlaps)),
             ("json_member_of", 2, 2, JsonDocument(JsonDocumentFunction::MemberOf)),
+            ("json_array", 0, usize::MAX, JsonDocument(JsonDocumentFunction::Array)),
+            ("json_object", 0, usize::MAX, JsonDocument(JsonDocumentFunction::Object)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),
@@ -734,7 +738,9 @@ impl Node {
         FUNCTIONS.iter().find_map(|&(spelling, min, max, function)| {
             let valid_trim = !matches!(function, Trim(TrimFunction::Trim)) || arguments.len() <= 1
                 || arguments[0].kind == Kind::DefaultInt;
-            (name.eq_ignore_ascii_case(spelling) && (min..=max).contains(&arguments.len()) && valid_trim)
+            let valid_object = !matches!(function, JsonDocument(JsonDocumentFunction::Object))
+                || arguments.len() % 2 == 0;
+            (name.eq_ignore_ascii_case(spelling) && (min..=max).contains(&arguments.len()) && valid_trim && valid_object)
                 .then_some((function, name, arguments))
         })
     }

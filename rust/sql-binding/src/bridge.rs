@@ -317,6 +317,8 @@ mod ffi {
         JsonKeys,
         JsonOverlaps,
         JsonMemberOf,
+        JsonArray,
+        JsonObject,
         Trim,
         Ltrim,
         Rtrim,
@@ -4150,6 +4152,8 @@ impl EncodedExpressions {
                             JsonDocumentFunction::Keys => ffi::OperationKind::JsonKeys,
                             JsonDocumentFunction::Overlaps => ffi::OperationKind::JsonOverlaps,
                             JsonDocumentFunction::MemberOf => ffi::OperationKind::JsonMemberOf,
+                            JsonDocumentFunction::Array => ffi::OperationKind::JsonArray,
+                            JsonDocumentFunction::Object => ffi::OperationKind::JsonObject,
                         };
                         (kind, name, operands)
                     }
