@@ -88,7 +88,7 @@ int ObExprToType::calc_result_type_for_literal(ObExprResType &type, ObExprResTyp
   if (OB_ISNULL(type_ctx.get_session())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObArenaAllocator oballocator(ObModIds::OB_SQL_RES_TYPE);
+    ObArenaAllocator oballocator;
     const ObObj &in = type1.get_param();
     ObCollationType cast_coll_type = CS_TYPE_INVALID;
     bool nonstring_to_string = false;

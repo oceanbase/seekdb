@@ -92,14 +92,12 @@ void HazardPointer::set_next_atomic(HazardPointer* next)
   ATOMIC_STORE_RLX(&this->next_, next);
 }
 
-ObMemAttr SharedHazptr::attr_("shr_hazptr");
-
 int SharedHazptr::make(HazardPointer& hazptr, SharedHazptr& shared_hazptr)
 {
   INIT_SUCC(ret);
   shared_hazptr.reset();
   if (OB_ISNULL(shared_hazptr.ctrl_ptr_ =
-                           (typeof(shared_hazptr.ctrl_ptr_))ob_malloc(sizeof(*shared_hazptr.ctrl_ptr_), attr_))) {
+                           (typeof(shared_hazptr.ctrl_ptr_))ob_malloc(sizeof(*shared_hazptr.ctrl_ptr_)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     COMMON_LOG(WARN, "failed to allocate memory for ctrl_ptr");
   } else {

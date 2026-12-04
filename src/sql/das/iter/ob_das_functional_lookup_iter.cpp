@@ -50,7 +50,7 @@ int ObDASFuncLookupIter::inner_init(ObDASIterParam &param)
     trans_desc_ = lookup_param.trans_desc_;
     snapshot_ = lookup_param.snapshot_;
     lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_SQL_TABLE_LOOKUP, ObCtxIds::DEFAULT_CTX_ID)
+    param
          .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(lookup_memctx_, param))) {
     } else if (OB_FAIL(rowkey_exprs_.push_back(lookup_param.doc_id_expr_))) {

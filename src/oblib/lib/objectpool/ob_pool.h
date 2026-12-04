@@ -37,13 +37,11 @@ class ObPool
 {
 public:
   ObPool(int64_t obj_size, int64_t block_size = common::OB_MALLOC_NORMAL_BLOCK_SIZE,
-         const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_POOL));
+         const BlockAllocatorT &alloc = BlockAllocatorT());
   virtual ~ObPool();
   void reset();
   void *alloc();
   void free(void *obj);
-  void set_label(const lib::ObLabel &label) { block_allocator_.set_label(label); }
-  void set_attr(const lib::ObMemAttr &attr) { block_allocator_.set_attr(attr); }
 
   uint64_t get_free_count() const;
   uint64_t get_in_use_count() const;
@@ -108,7 +106,7 @@ class ObSmallBlockAllocator : public ObIAllocator
 {
 public:
   ObSmallBlockAllocator(int64_t small_block_size, int64_t block_size,
-                        const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_POOL))
+                        const BlockAllocatorT &alloc = BlockAllocatorT())
       : block_pool_(small_block_size, block_size, alloc)
   {
   }
@@ -130,14 +128,11 @@ public:
     }
     return ptr_ret;
   }
-  virtual void *alloc(int64_t sz, const ObMemAttr &attr)
+  virtual void *alloc(int64_t sz)
   {
-    UNUSED(attr);
     return alloc(sz);
   }
   virtual void free(void *ptr) { block_pool_.free(ptr);};
-  void set_label(const lib::ObLabel &label) {block_pool_.set_label(label);};
-  void set_attr(const lib::ObMemAttr &attr) { block_pool_.set_attr(attr); }
   int64_t get_total_mem_size() const { return block_pool_.get_total_obj_size(); }
   int mprotect_small_allocator(int prot) { return block_pool_.mprotect_mem_pool(prot); }
   void reset() override { block_pool_.reset(); }

@@ -65,7 +65,7 @@ int ObCreateTableExecutor::prepare_stmt(ObCreateTableStmt &stmt,
                                         ObString &create_table_name)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("CreateTableExec");
+  ObArenaAllocator allocator;
   const int64_t buf_len = OB_MAX_SQL_LENGTH;
   char *buf = static_cast<char*>(allocator.alloc(buf_len));
   int64_t pos = 0;
@@ -172,7 +172,7 @@ int ObCreateTableExecutor::prepare_ins_arg(ObCreateTableStmt &stmt,
                                            ObSqlString &ins_sql) // out, final query insert statement
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("CreateTableExec");
+  ObArenaAllocator allocator;
   char *buf = static_cast<char*>(allocator.alloc(OB_MAX_SQL_LENGTH));
   int64_t buf_len = OB_MAX_SQL_LENGTH;
   int64_t pos1 = 0;
@@ -282,7 +282,7 @@ int ObCreateTableExecutor::execute_ctas(ObExecContext &ctx,
   ObMySQLProxy *sql_proxy = ctx.get_sql_proxy();
   ObSQLSessionInfo *my_session = ctx.get_my_session();
   ObPhysicalPlanCtx *plan_ctx = ctx.get_physical_plan_ctx();
-  ObArenaAllocator allocator("CreateTableExec");
+  ObArenaAllocator allocator;
   HEAP_VAR(obcall::ObAlterTableArg, alter_table_arg) {
     obcall::ObDropTableArg drop_table_arg;
     obcall::ObTableItem table_item;
@@ -676,7 +676,6 @@ int ObAlterTableExecutor::alter_table_rpc_v2(
             obcall::ObDropIndexRes drop_index_res;
             obcall::ObCreateIndexArg *create_index_arg = static_cast<obcall::ObCreateIndexArg *>(add_index_arg_list.at(i));
 
-
             drop_index_arg.index_table_id_ = res.res_arg_array_.at(i).schema_id_;
             drop_index_arg.session_id_ = create_index_arg->session_id_;
             drop_index_arg.index_name_ = create_index_arg->index_name_;
@@ -746,7 +745,7 @@ int ObAlterTableExecutor::execute(ObExecContext &ctx, ObAlterTableStmt &stmt)
     bool need_modify_fk_validate = false;
     bool need_check = false;
     bool need_modify_notnull_validate = false;
-    ObArenaAllocator allocator(ObModIds::OB_SQL_EXECUTOR);
+    ObArenaAllocator allocator;
     if (OB_FAIL(stmt.get_first_stmt(first_stmt))) {
     } else {
       alter_table_arg.ddl_stmt_str_ = first_stmt;
@@ -888,7 +887,6 @@ int ObAlterTableExecutor::need_check_constraint_validity(obcall::ObAlterTableArg
   }
   return ret;
 }
-
 
 int ObAlterTableExecutor::resolve_alter_column_partition_expr(
     const share::schema::ObColumnSchemaV2 &col_schema,

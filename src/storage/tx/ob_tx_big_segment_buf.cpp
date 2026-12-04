@@ -239,7 +239,7 @@ int ObTxBigSegmentBuf::basic_init_(const int64_t segment_len, bool for_serialize
     ret = OB_INVALID_ARGUMENT;
     TRANS_LOG(WARN, "invalid serialize size", K(ret), KPC(this), K(segment_len));
   } else if (OB_ISNULL(segment_buf_ =
-                           static_cast<char *>(share::server_malloc(segment_len, "BigSegment")))) {
+                           static_cast<char *>(share::server_malloc(segment_len)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     TRANS_LOG(WARN, "alloc memory for big segment", K(ret), KPC(this), K(segment_len));
   } else {

@@ -56,7 +56,6 @@ class ObILibCacheObject;
 class ObPhysicalPlan;
 class ObLibCacheAtomicOp;
 
-
 struct ObKVEntryTraverseOp
 {
   typedef common::hash::HashMapPair<ObILibCacheKey *, ObILibCacheNode *> LibCacheKVEntry;
@@ -97,7 +96,6 @@ struct ObKVEntryTraverseOp
   int64_t total_mem_used_;
   LCKeyValueArray *key_value_list_;
 };
-
 
 struct ObDumpAllCacheObjOp
 {
@@ -400,14 +398,6 @@ public:
   int foreach_cache_obj(_callback &callback) const;
   template<typename _callback>
   int foreach_alloc_cache_obj(_callback &callback) const;
-
-  common::ObMemAttr get_mem_attr() {
-    common::ObMemAttr attr;
-    attr.label_ = ObNewModIds::OB_SQL_PLAN_CACHE;
-    
-    attr.ctx_id_ = ObCtxIds::PLAN_CACHE_CTX_ID;
-    return attr;
-  }
 
   TO_STRING_KV(
                K_(mem_limit_pct),

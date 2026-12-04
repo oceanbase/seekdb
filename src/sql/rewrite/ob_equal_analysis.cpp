@@ -31,8 +31,7 @@ ObEqualAnalysis::ObEqualAnalysis()
 int ObEqualAnalysis::init()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(expr_idx_map_.create(128, ObModIds::OB_SQL_OPTIMIZER_EQUAL_SETS,
-                                   ObModIds::OB_SQL_OPTIMIZER_EQUAL_SETS))) {
+  if (OB_FAIL(expr_idx_map_.create(128))) {
   }
   return ret;
 }

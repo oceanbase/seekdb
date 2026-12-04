@@ -28,13 +28,12 @@ namespace common
 class DCArrayAlloc: public IAlloc
 {
 public:
-  DCArrayAlloc(): attr_(ObModIds::OB_CONCURRENT_HASH_MAP) {}
+  DCArrayAlloc(): attr_() {}
   virtual ~DCArrayAlloc() {}
-  int init(const lib::ObMemAttr &attr)
+  int init()
   {
     int ret = OB_SUCCESS;
     {
-      attr_ = attr;
     }
     return ret;
   }
@@ -45,7 +44,7 @@ public:
     if (sz <= 0) {
       COMMON_LOG_RET(WARN, common::OB_INVALID_ARGUMENT, "invalid argument", K(sz));
     } else {
-      ptr = ob_malloc(sz, attr_);
+      ptr = ob_malloc(sz);
     }
     return ptr;
   }
@@ -60,7 +59,6 @@ public:
 private:
   DISALLOW_COPY_AND_ASSIGN(DCArrayAlloc);
 private:
-  lib::ObMemAttr attr_;
 };
 
 struct RefNode

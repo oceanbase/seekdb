@@ -57,9 +57,9 @@ template<typename T>
 class ObArrayData {
 public :
     ObArrayData(ObIAllocator &allocator)
-    : raw_data_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "ARRAYModule")),
-      null_bitmaps_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "ARRAYModule")),
-      offsets_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "ARRAYModule")) {}
+    : raw_data_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      null_bitmaps_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      offsets_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)) {}
 
   using Container = common::ObArray<T, ModulePageAllocator, false>;
   using NullContainer = common::ObArray<uint8_t, ModulePageAllocator, false>;

@@ -87,7 +87,7 @@ int ObCSFetcher::init(
     ret = common::OB_INIT_TWICE;
   } else if (OB_ISNULL(dispatcher)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(tx_info_.create(CS_FETCHER_TX_INFO_BUCKET_CNT, "CSFetcherTx"))) {
+  } else if (OB_FAIL(tx_info_.create(CS_FETCHER_TX_INFO_BUCKET_CNT))) {
     LOG_WARN("CSFetcher: fail to create tx_info map", KR(ret));
   } else if (FALSE_IT(ObThreadPool::set_run_wrapper(run_wrapper))) {
   } else if (OB_FAIL(ObThreadPool::init())) {
@@ -323,7 +323,7 @@ void ObCSFetcher::destroy()
          it != tx_info_.end(); ++it) {
       if (OB_NOT_NULL(it->second)) {
         it->second->destroy();
-        OB_DELETE(ObCSTxInfo, "CSTxInfo", it->second);
+        OB_DELETE(ObCSTxInfo, it->second);
       }
     }
     tx_info_.destroy();
@@ -643,7 +643,7 @@ int ObCSFetcher::drain_to_idle_(const int64_t schema_version)
                KR(ret), "tx_id", stale_tx_ids.at(i));
     } else if (OB_NOT_NULL(tx)) {
       tx->destroy();
-      OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
+      OB_DELETE(ObCSTxInfo, tx);
     }
   }
 
@@ -779,7 +779,7 @@ int ObCSFetcher::release_committed_tx(int64_t tx_id)
     LOG_WARN("CSFetcher: fail to release_committed_tx erase", KR(ret), K(tx_id));
   } else if (OB_NOT_NULL(tx)) {
     tx->destroy();
-    OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
+    OB_DELETE(ObCSTxInfo, tx);
   }
   return ret;
 }
@@ -853,7 +853,7 @@ int ObCSFetcher::get_or_create_tx_info_(int64_t tid, const wal::LSN &lsn, ObCSTx
   if (OB_FAIL(tx_info_.get_refactored(tid, tx))) {
     if (OB_HASH_NOT_EXIST == ret) {
       ret = OB_SUCCESS;
-      tx = OB_NEW(ObCSTxInfo, "CSTxInfo");
+      tx = OB_NEW(ObCSTxInfo);
       if (OB_ISNULL(tx)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
@@ -861,7 +861,7 @@ int ObCSFetcher::get_or_create_tx_info_(int64_t tid, const wal::LSN &lsn, ObCSTx
         tx->start_lsn_ = lsn;
         if (OB_FAIL(tx_info_.set_refactored(tid, tx))) {
           tx->destroy();
-          OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
+          OB_DELETE(ObCSTxInfo, tx);
           tx = nullptr;
         }
       }
@@ -893,7 +893,7 @@ int ObCSFetcher::handle_redo_log_(
   if (OB_FAIL(get_or_create_tx_info_(tid, lsn, tx))) {
     // error already logged
   } else if (OB_NOT_NULL(tx)) {
-    char *buf = static_cast<char *>(common::ob_malloc(mutator_size, "CSRedoBuf"));
+    char *buf = static_cast<char *>(common::ob_malloc(mutator_size));
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       LOG_WARN("CSFetcher: fail to alloc redo buf", KR(ret), K(mutator_size));
@@ -941,7 +941,7 @@ int ObCSFetcher::handle_commit_log_(
       }
       tx_info_.erase_refactored(tid);
       tx->destroy();
-      OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
+      OB_DELETE(ObCSTxInfo, tx);
       total_tx_committed_++;
     } else {
       // DML transaction: assign current schema_version and push to Dispatcher.
@@ -978,7 +978,7 @@ int ObCSFetcher::handle_abort_log_(const transaction::ObTransID &tx_id)
     }
   } else if (OB_NOT_NULL(tx)) {
     tx->destroy();
-    OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
+    OB_DELETE(ObCSTxInfo, tx);
   }
   return ret;
 }

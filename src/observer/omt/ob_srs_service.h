@@ -49,9 +49,9 @@ class ObSrsCacheSnapShot final : public common::ObISrsSnapshot
 public:
   static const uint32_t SRS_ITEM_BUCKET_NUM = 6144;
   explicit ObSrsCacheSnapShot()
-    : allocator_("SrsSnapShot", OB_MALLOC_NORMAL_BLOCK_SIZE), ref_count_(0) {}
+    : allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE), ref_count_(0) {}
   virtual ~ObSrsCacheSnapShot() { srs_item_map_.destroy(); }
-  int init() { return srs_item_map_.create(SRS_ITEM_BUCKET_NUM, "SrsSnapShot", "SrsSnapShot"); }
+  int init() { return srs_item_map_.create(SRS_ITEM_BUCKET_NUM); }
   int add_srs_item(uint64_t srid, const common::ObSrsItem* srs_item) { return srs_item_map_.set_refactored(srid, srs_item); }
   int get_srs_item(
       uint64_t srid,
@@ -82,9 +82,9 @@ public:
   static const uint32_t MAX_WKT_LEN = 4096;
 
   explicit ObSrsService()
-    : alloc_("SrsService"), sql_proxy_(nullptr), inited_(false),
+    : alloc_(), sql_proxy_(nullptr), inited_(false),
       last_sys_snapshot_(nullptr),
-      srs_old_snapshots_(&mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+      srs_old_snapshots_(&mode_arena_),
       srs_stale_(true), infinite_plane_() {}
   virtual ~ObSrsService() {};
   int init();

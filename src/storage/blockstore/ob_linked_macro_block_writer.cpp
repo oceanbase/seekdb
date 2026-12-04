@@ -155,18 +155,18 @@ ObLinkedMacroBlockItemWriter::ObLinkedMacroBlockItemWriter()
 {
 }
 
-int ObLinkedMacroBlockItemWriter::init(storage_io::BlockOwner &blocks, const bool need_disk_addr, const ObMemAttr &mem_attr)
+int ObLinkedMacroBlockItemWriter::init(storage_io::BlockOwner &blocks, const bool need_disk_addr)
 {
   int ret = OB_SUCCESS;
   const int64_t macro_block_size = OB_DEFAULT_MACRO_BLOCK_SIZE;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
-  } else if (FALSE_IT(allocator_.set_attr(mem_attr))) {
+  } else if (FALSE_IT(allocator_)) {
   } else if (OB_FAIL(block_writer_.init(blocks))) {
   } else if (OB_ISNULL(io_buf_ = static_cast<char *>(allocator_.alloc(macro_block_size)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(MEMSET(io_buf_, 0, macro_block_size))) {
-  } else if (OB_FAIL(common_header_.set_attr(ObMacroBlockCommonHeader::LinkedBlock))) {
+  } else if (OB_FAIL(common_header_)) {
   } else {
     need_disk_addr_ = need_disk_addr;
     io_buf_size_ = macro_block_size;

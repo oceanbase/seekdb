@@ -177,7 +177,7 @@ int ObOptStatService::batch_load_table_stats_and_put_cache(ObIArray<const ObOptT
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObOptTableStat*, 4> all_part_stats;
-  ObArenaAllocator arena("ObOptTblStatGet", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
 
   bool added = false;
   if (!inited_) {
@@ -213,7 +213,7 @@ int ObOptStatService::load_column_stat_and_put_cache(ObIArray<const ObOptColumnS
                                                      ObIArray<ObOptColumnStatHandle> &handles)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena("ObOptColStatGet", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSEArray<ObOptKeyColumnStat, 4> key_column_stats;
   // generate new entrys and load from global statistics table and store it in cache.
   if (!inited_) {

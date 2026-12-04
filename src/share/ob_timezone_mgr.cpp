@@ -56,7 +56,7 @@ int ObTimezoneMgr::init(ObMySQLProxy &sql_proxy)
   int ret = OB_SUCCESS;
   is_inited_ = true;
   if (OB_FAIL(init_timezone(sql_proxy))) {
-  } else if (OB_FAIL(timer_.init("TimezoneMgr", ObMemAttr("TimezoneMgr")))) {
+  } else if (OB_FAIL(timer_.init("TimezoneMgr"))) {
   }
   return ret;
 }
@@ -97,7 +97,7 @@ int ObTimezoneMgr::init_timezone(ObMySQLProxy &sql_proxy)
   } else if (OB_NOT_NULL(tz_info_mgr_)) {
     ret = OB_INIT_TWICE;
   } else {
-    tz_info_mgr_ = OB_NEW(ObTimeZoneInfoManager, "Timezone", sql_proxy);
+    tz_info_mgr_ = OB_NEW(ObTimeZoneInfoManager, sql_proxy);
     if (OB_ISNULL(tz_info_mgr_)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(tz_info_mgr_->init())) {

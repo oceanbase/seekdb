@@ -80,7 +80,7 @@ int ObMultiVersionGarbageCollector::start()
   if(!is_inited_) {
     ret = OB_NOT_INIT;
     MVCC_LOG(ERROR, "has not been inited", KR(ret));
-  } else if (OB_FAIL(timer_.init("MultiVersionGC", ObMemAttr("MultiVersionGC")))) {
+  } else if (OB_FAIL(timer_.init("MultiVersionGC"))) {
   } else if (OB_FAIL(timer_.schedule(timer_task_,
                                      GARBAGE_COLLECT_RETRY_INTERVAL, true/*repeat*/, false/*immediate*/))) {
   } else {

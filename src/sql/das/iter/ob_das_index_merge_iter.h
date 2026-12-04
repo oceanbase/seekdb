@@ -135,7 +135,7 @@ public:
       : exprs_(nullptr),
         eval_ctx_(nullptr),
         max_size_(1),
-        result_store_("DASIndexMerge"),
+        result_store_(),
         result_store_iter_()
     {}
     int init(int64_t max_size, ObEvalCtx *eval_ctx, const common::ObIArray<ObExpr*> *exprs, common::ObIAllocator &alloc);

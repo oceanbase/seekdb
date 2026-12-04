@@ -524,7 +524,6 @@ int ObPlanSet::init_new_set(const ObPlanCacheCtx &pc_ctx,
     ret = OB_INVALID_ARGUMENT;
   } else {
     
-    alloc_.set_ctx_id(ObCtxIds::PLAN_CACHE_CTX_ID);
   }
   if (OB_SUCC(ret)) {
     char *buf = NULL;

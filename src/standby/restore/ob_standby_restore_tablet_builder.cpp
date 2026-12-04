@@ -32,7 +32,7 @@ ObStandbyRestoreTableInfoMgr::ObStandbyRestoreTabletTableInfoMgr::ObStandbyResto
   : is_inited_(false),
     tablet_id_(),
     status_(ObCopyTabletStatus::MAX_STATUS),
-    allocator_("StandbyTable", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     copy_table_info_array_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator_)),
     tablet_meta_()
 {
@@ -196,7 +196,7 @@ int ObStandbyRestoreTableInfoMgr::init()
   if (is_inited_) {
     ret = OB_INIT_TWICE;
     LOG_WARN("storage ha table info mgr init twice", K(ret));
-  } else if (OB_FAIL(table_info_mgr_map_.create(MAX_BUCEKT_NUM, "StandbyTableMgr"))) {
+  } else if (OB_FAIL(table_info_mgr_map_.create(MAX_BUCEKT_NUM))) {
     LOG_WARN("failed to create tablet table key mgr", K(ret));
   } else {
     is_inited_ = true;
@@ -322,7 +322,7 @@ int ObStandbyRestoreTableInfoMgr::init_tablet_info(
       void *buf = NULL;
       tablet_table_info_mgr = nullptr;
 
-      if (FALSE_IT(buf = ob_malloc(sizeof(ObStandbyRestoreTabletTableInfoMgr), "StandbyTablet"))) {
+      if (FALSE_IT(buf = ob_malloc(sizeof(ObStandbyRestoreTabletTableInfoMgr)))) {
       } else if (OB_ISNULL(buf)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         LOG_WARN("failed to alloc memory", K(ret), KP(buf));
@@ -455,7 +455,7 @@ int ObStandbyRestoreCopySSTableParam::assign(const ObStandbyRestoreCopySSTablePa
 ObStandbyRestoreCopySSTableInfoMgr::ObStandbyRestoreCopySSTableInfoMgr()
   : is_inited_(false),
     param_(),
-    allocator_("StandbySSTMgr"),
+    allocator_(),
     macro_range_info_map_(),
     status_(ObCopyTabletStatus::TABLET_EXIST)
 {
@@ -491,7 +491,7 @@ int ObStandbyRestoreCopySSTableInfoMgr::init(const ObStandbyRestoreCopySSTablePa
   } else if (OB_FAIL(param_.assign(param))) {
     LOG_WARN("failed to assign copy sstable info param", K(ret), K(param));
   } else if (FALSE_IT(bucket_num = std::max(MAX_BUECKT_NUM, param_.copy_table_key_array_.count()))) {
-  } else if (OB_FAIL(macro_range_info_map_.create(bucket_num, "MacroRangeMap"))) {
+  } else if (OB_FAIL(macro_range_info_map_.create(bucket_num))) {
     LOG_WARN("failed to create macro range info map", K(ret), K(param_));
   } else if (OB_FAIL(build_sstable_macro_range_info_map_())) {
     LOG_WARN("failed to build sstable macro range info map", K(ret), K(param_));
@@ -513,7 +513,7 @@ int ObStandbyRestoreCopySSTableInfoMgr::build_sstable_macro_range_info_map_()
     ObCopySSTableMacroRangeInfo sstable_macro_range_info;
     void *buf = nullptr;
     ObCopySSTableMacroRangeInfo *sstable_macro_range_info_ptr = nullptr;
-    ObArenaAllocator allocator("CopySStable");
+    ObArenaAllocator allocator;
     restore::ObStandbyRestoreHelper *helper = nullptr;
     if (OB_FAIL(param_.helper_->copy_for_task(allocator, helper))) {
       LOG_WARN("failed to copy helper", K(ret), K(param_));

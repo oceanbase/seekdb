@@ -174,7 +174,7 @@ int ObDbmsStatsUtils::cast_number_to_double(const number::ObNumber &src_val, dou
   ObObj src_obj;
   ObObj dest_obj;
   src_obj.set_number(src_val);
-  ObArenaAllocator calc_buf("ObDbmsStatsUtil", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator calc_buf(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
   if (OB_FAIL(ObObjCaster::to_type(ObDoubleType, cast_ctx, src_obj, dest_obj))) {
   } else if (OB_FAIL(dest_obj.get_double(dst_val))) {
@@ -1295,9 +1295,7 @@ int ObDbmsStatsUtils::scale_col_stats(const common::ObIArray<ObOptTableStat*> &t
   TabStatIndMap table_stats;
   ObOptTableStat* table_stat = NULL;
   ObOptColumnStat* col_stat = NULL;
-  if (OB_FAIL(table_stats.create(512,
-                                 "TabStatBkt",
-                                 "TabStatNode"))) {
+  if (OB_FAIL(table_stats.create(512))) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < tab_stats.count(); ++i) {
     if (OB_ISNULL(table_stat = tab_stats.at(i))) {
@@ -1361,7 +1359,7 @@ int ObDbmsStatsUtils::get_sys_online_estimate_percent(sql::ObExecContext &ctx,
 {
   int ret = OB_SUCCESS;
   ObTableStatParam stat_param;
-  ObArenaAllocator tmp_alloc("ObDbmsStatsUtil", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSEArray<ObStatPrefs*, 4> stat_prefs;
   ObOnlineEstimatePercentPrefs *tmp_pref = NULL;
   stat_param.allocator_ = &tmp_alloc;
@@ -1498,7 +1496,7 @@ int ObDbmsStatsUtils::deduce_index_column_stat_to_table(share::schema::ObSchemaG
     }
   } else {
     common::hash::ObHashMap<ObObjectID, ObObjectID> part_ids;
-    if (OB_FAIL(part_ids.create(128, "DbmsStatsParts"))) {
+    if (OB_FAIL(part_ids.create(128))) {
     } else if (OB_FAIL(build_index_part_to_table_part_maps(schema_guard,
                                                            index_table_id,
                                                            part_ids))) {
@@ -1535,7 +1533,7 @@ int ObDbmsStatsUtils::cancel_async_gather_stats(sql::ObExecContext &ctx)
   } else {
     ObSEArray<ObString, 1> task_ids;
     
-    ObArenaAllocator allocator("CancelAsyGather", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     if (OB_FAIL(fetch_need_cancel_async_gather_stats_task(allocator, ctx, task_ids))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < task_ids.count(); ++i) {
@@ -1660,7 +1658,7 @@ int ObDbmsStatsUtils::get_all_prefix_index_text_pairs(const share::schema::ObTab
   ObSEArray<uint64_t, 4> ref_column_ids;
   int64_t prefix_length = 0;
   common::hash::ObHashMap<uint64_t, int64_t> prefix_columns;
-  if (OB_FAIL(prefix_columns.create(64, "DbmsStatsPrefix"))) {
+  if (OB_FAIL(prefix_columns.create(64))) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < table_schema.get_column_count(); ++i) {
     const share::schema::ObColumnSchemaV2 *col = table_schema.get_column_schema_by_idx(i);

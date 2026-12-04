@@ -66,7 +66,7 @@ int ObDailyMajorFreezeLauncher::init(
     sql_proxy_ = &proxy;
     already_launch_ = false;
     stop_ = false;
-    if (OB_FAIL(timer_.init("MFLaunchTimer", ObMemAttr("MFLaunch")))) {
+    if (OB_FAIL(timer_.init("MFLaunchTimer"))) {
     } else {
       is_inited_ = true;
     }

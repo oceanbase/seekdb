@@ -584,7 +584,6 @@ template <>
    return len;                                                          \
    }
 
-
 // general generator for numeric types
 #define DEF_NUMERIC_FUNCS(OBJTYPE, TYPE, VTYPE, SQL_FORMAT, STR_FORMAT, HTYPE) \
   DEF_CS_FUNCS(OBJTYPE, TYPE, VTYPE, HTYPE);                                  \
@@ -632,8 +631,6 @@ DEF_DOUBLE_FUNCS(ObDoubleType, double, double, double);
 DEF_FLOAT_FUNCS(ObUFloatType, ufloat, float, double);
 // ObUDoubleType=14,           // unsigned double-precision floating point
 DEF_DOUBLE_FUNCS(ObUDoubleType, udouble, double, double);
-
-
 
 #define DEF_BIT_PRINT_FUNCS                            \
   template <>                                                           \
@@ -709,7 +706,6 @@ DEF_BIT_FUNCS(ObBitType, bit, uint64_t);
 //TODO(yts):print function is not accurate
 DEF_NUMERIC_FUNCS(ObEnumType, enum, uint64_t, "%" PRIu64, "'%" PRIu64 "'", uint64_t);
 DEF_NUMERIC_FUNCS(ObSetType, set, uint64_t, "%" PRIu64, "'%" PRIu64 "'", uint64_t);
-
 
 ////////////////
 // ObNumberType=15, // aka decimal/numeric
@@ -1137,7 +1133,6 @@ inline int obj_print_plain_str<ObHexStringType>(const ObObj &obj, char *buffer,
                                                 int64_t length, int64_t &pos,
                                                 const ObObjPrintParams &params);
 
-
 #define DEF_VARCHAR_PRINT_FUNCS(OBJTYPE)                                \
   template <>                                                           \
   inline int obj_print_sql<OBJTYPE>(const ObObj &obj, char *buffer, int64_t length, int64_t &pos,\
@@ -1428,7 +1423,7 @@ DEF_ENUMSET_INNER_FUNCS(ObSetInnerType, set_inner, ObString);
     int ret = OB_SUCCESS;                                        \
     ObString str;                                                \
     ObString data;                                               \
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);  \
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);  \
     if (OB_FAIL(obj.read_lob_data(tmp_allocator, data))) {                                        \
       COMMON_LOG(WARN, "read_lob_data fail", K(ret), K(obj));                                     \
     } else if (OB_FALSE_IT(str.assign_ptr(data.ptr(), MIN(data.length(), length - pos)))) {       \
@@ -1495,7 +1490,6 @@ DEF_ENUMSET_INNER_FUNCS(ObSetInnerType, set_inner, ObString);
 #define DEF_TEXT_SERIALIZE_FUNCS(OBJTYPE, TYPE, VTYPE)                       \
   DEF_SERIALIZE_FUNCS(OBJTYPE, TYPE, VTYPE)
 
-
 // Notice: Keep same as DEF_STRING_CS_FUNCS except ObjHashCalculator
 #define DEF_TEXT_CS_FUNCS(OBJTYPE)                                      \
   template <>                                                           \
@@ -1534,7 +1528,7 @@ DEF_ENUMSET_INNER_FUNCS(ObSetInnerType, set_inner, ObString);
   {                                                                                                 \
     static int calc_hash_value(const ObObj &obj, const uint64_t hash, uint64_t &res) {              \
       int ret = OB_SUCCESS;                                                                         \
-      ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);  \
+      ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);  \
       ObString data;                                                                                \
       if (OB_FAIL(obj.read_lob_data(tmp_allocator, data))) {                                        \
         COMMON_LOG(ERROR, "read_lob_data fail", K(ret), K(obj));                                            \
@@ -1568,7 +1562,6 @@ DEF_TEXT_FUNCS(ObTinyTextType, string, ObString);
 DEF_TEXT_FUNCS(ObTextType, string, ObString);
 DEF_TEXT_FUNCS(ObMediumTextType, string, ObString);
 DEF_TEXT_FUNCS(ObLongTextType, string, ObString);
-
 
 #define DEF_GEO_CS_FUNCS(OBJTYPE)                                    \
   template <>                                                           \
@@ -1799,7 +1792,6 @@ inline int obj_print_json<ObJsonType>(const ObObj &obj, char *buf, int64_t buf_l
   }
   return ret;
 }
-
 
 // ObHexStringType=24,
 #define DEF_HEX_STRING_PRINT_FUNCS(OBJTYPE)                             \

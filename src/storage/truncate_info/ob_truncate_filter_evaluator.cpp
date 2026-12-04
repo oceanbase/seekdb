@@ -102,8 +102,6 @@ struct ObTruncateFilterEvaluator::Impl
       referenced_columns_(),
       infos_()
   {
-    referenced_columns_.set_attr(ObMemAttr("TruncRefCols"));
-    infos_.set_attr(ObMemAttr("TruncFilters"));
   }
 
   template <typename T>
@@ -476,7 +474,7 @@ struct ObTruncateFilterEvaluator::Impl
 };
 
 ObTruncateFilterEvaluator::ObTruncateFilterEvaluator()
-  : allocator_("TruncateEval", OB_MALLOC_NORMAL_BLOCK_SIZE),
+  : allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     impl_(nullptr)
 {}
 

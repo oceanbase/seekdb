@@ -92,7 +92,7 @@ int ObExprTruncate::calc_result_type2(ObExprResType &type,
         }
       }
       const ObObj& obj2 = type2.get_param();
-      ObArenaAllocator oballocator(ObModIds::BLOCK_ALLOC);
+      ObArenaAllocator oballocator;
       ObCastMode cast_mode = CM_NONE;
       ObCollationType cast_coll_type = type_ctx.get_coll_type();
       const ObDataTypeCastParams dtc_params = type_ctx.get_dtc_params();

@@ -66,7 +66,7 @@ int ObMySQLTransaction::start(
   int ret = OB_SUCCESS;
   start_time_ = ::oceanbase::common::ObTimeUtility::current_time();
   if (OB_FAIL(connect(group_id, sql_client))) {
-  } else if (enable_query_stash_ && OB_FAIL(query_stash_desc_.create(1024, "BucketQueryS", "NodeQueryS"))) {
+  } else if (enable_query_stash_ && OB_FAIL(query_stash_desc_.create(1024))) {
   } else {
     if (OB_FAIL(start_transaction(with_snapshot))) {
       set_errno(ret);
@@ -151,7 +151,7 @@ int ObMySQLTransaction::get_stash_query(const char *table_name, ObSqlTransQueryS
   if (OB_FAIL(ret) && ret != OB_HASH_NOT_EXIST) {
   } else if (ret == OB_HASH_NOT_EXIST) {
     ret = OB_SUCCESS;
-    void *ptr = ob_malloc(sizeof(ObSqlTransQueryStashDesc), "QueryStash");
+    void *ptr = ob_malloc(sizeof(ObSqlTransQueryStashDesc));
     if (OB_ISNULL(ptr)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {

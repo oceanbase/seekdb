@@ -758,7 +758,7 @@ int ObQueryRetryCtrl::init()
 {
   int ret = OB_SUCCESS;
 
-  OX(map_.create(8192, "RetryCtrl", "RetryCtrl"));
+  OX(map_.create(8192));
 
   // Macro parameters:
   //  tag: unused, just for organization

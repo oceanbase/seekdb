@@ -28,7 +28,7 @@ class DtlVirtualTableScanner : public common::ObVirtualTableScannerIterator
 {
 public:
   DtlVirtualTableScanner()
-    : ipstr_(), port_(0), arena_allocator_(common::ObModIds::OB_SQL_DTL), iter_(&arena_allocator_)
+    : ipstr_(), port_(0), arena_allocator_(), iter_(&arena_allocator_)
   {}
 
   ~DtlVirtualTableScanner() override { destroy(); }

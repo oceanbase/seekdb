@@ -63,8 +63,8 @@ ObSysTaskStat::ObSysTaskStat()
 
 ObSysStatMgrIter::ObSysStatMgrIter()
   : is_ready_(false),
-    allocator_(ObModIds::OB_SYS_TASK_STATUS),
-    item_arr_(ObModIds::OB_SYS_TASK_STATUS, OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(),
+    item_arr_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     it_()
 {
 }
@@ -182,8 +182,7 @@ int ObSysTaskStatMgr::alloc_task_node_(
   const int64_t comment_length = std::min(
       static_cast<int64_t>(task.comment_.length()),
       common::OB_MAX_TASK_COMMENT_LENGTH - 1);
-  ObMemAttr attr(ObModIds::OB_SYS_TASK_STATUS);
-  void *buf = ob_malloc(sizeof(ObSysTaskStatNode) + comment_length, attr);
+  void *buf = ob_malloc(sizeof(ObSysTaskStatNode) + comment_length);
   if (OB_ISNULL(buf)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     SERVER_LOG(WARN, "failed to allocate sys task status node", K(ret));
@@ -316,7 +315,6 @@ int ObSysTaskStatMgr::del_task(const ObTaskId &task_id)
 
   return ret;
 }
-
 
 int ObSysTaskStatMgr::set_self_addr(const ObAddr addr)
 {

@@ -170,8 +170,8 @@ public:
       sql_mode_(SMO_DEFAULT),
       scan_flag_(),
       pd_storage_flag_(false),
-      stmt_allocator_("StmtScanAlloc"),
-      scan_allocator_("TableScanAlloc"),
+      stmt_allocator_(),
+      scan_allocator_(),
       sample_info_(nullptr),
       is_for_foreign_check_(false),
       tsc_monitor_info_(nullptr),
@@ -320,11 +320,9 @@ protected:
   void init_retry_alloc()
   {
     if (nullptr == retry_alloc_) {
-      ObMemAttr attr;
       
-      attr.label_ = "RetryDASCtx";
-      retry_alloc_ = new(&retry_alloc_buf_) common::ObArenaAllocator();
-      retry_alloc_->set_attr(attr);
+retry_alloc_ = new(&retry_alloc_buf_) common::ObArenaAllocator();
+
     }
   }
   // For DASScanOp, essentially it is a wrapper for the PartitionService's table_scan() interface,

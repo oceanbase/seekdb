@@ -42,7 +42,6 @@ static const int64_t OB_MAX_MYSQL_PL_IDENT_LENGTH = 64;
 static const ObString PL_IMPLICIT_SAVEPOINT = "PL/SQL@IMPLICIT_SAVEPOINT";
 static const ObString PL_INNER_EXPR_SAVEPOINT = "PL/SQL@EXPR_SAVEPOINT";
 
-
 enum ObBlockNSScope {
   PL_NS_PACKAGE_SPEC,
   PL_NS_PACKAGE_BODY,
@@ -281,7 +280,6 @@ private:
   common::ObSEArray<const ObUserDefinedType *, 4> external_user_types_;
 };
 
-
 enum ObPLConditionType //priority order from high to low
 {
   INVALID_TYPE = -1,
@@ -426,7 +424,6 @@ public:
   inline const ObRecordType *get_row_desc() const { return row_desc_; }
   inline uint64_t get_rowid_table_id() const { return rowid_table_id_; }
   inline void set_rowid_table_id(uint64 table_id) { rowid_table_id_ = table_id; }
-
 
   inline void set_skip_locked(bool is_skip_locked) { is_skip_locked_ = is_skip_locked; }
   inline bool is_skip_locked() const { return is_skip_locked_; }
@@ -835,7 +832,6 @@ public:
 
   virtual const ObString& get_routine_name() const { return get_name(); }
 
-
   bool has_generic_type() const;
 
   TO_STRING_KV(K_(db_id),
@@ -1198,7 +1194,6 @@ public:
   int resolve_local_label(const common::ObString &name,
                           ObPLExternalNS::ExternalType &type,
                           int64_t &var_idx) const;
-
 
   int get_package_var(const ObPLResolveCtx &resolve_ctx, uint64_t package_id,
                       int64_t var_idx, const ObPLVar *&var) const;
@@ -2335,7 +2330,7 @@ public:
   inline void set_is_signal_null() { is_signal_null_ = true; }
   inline bool is_signal_null() const { return is_signal_null_; }
   inline int create_item_to_expr_idx(int64_t capacity) {
-    return item_to_expr_idx_.create(capacity, "PlStmtHashMap", ObModIds::OB_HASH_NODE);
+    return item_to_expr_idx_.create(capacity);
   }
   inline const int64_t *get_expr_idx(const int64_t item) const { return item_to_expr_idx_.get(item); }
   inline const hash::ObHashMap<int64_t, int64_t>& get_item_to_expr_idx() const

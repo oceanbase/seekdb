@@ -25,7 +25,6 @@ namespace oceanbase
 namespace storage
 {
 
-
 class ObLobMetaIterator;
 
 struct ObPersistLobReaderCacheKey
@@ -65,7 +64,7 @@ public:
 
 public:
   ObPersistLobReaderCache(int32_t cap = DEFAULT_CAP):
-    allocator_(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     cap_(cap) 
   {}
   ~ObPersistLobReaderCache();
@@ -85,7 +84,6 @@ private:
   ObDList<ObPersistLobReaderCacheNode> list_;
 };
 
-
 struct ObLobAccessCtx : public common::ObILobAccessContext
 {
   ObLobAccessCtx():
@@ -93,7 +91,6 @@ struct ObLobAccessCtx : public common::ObILobAccessContext
   {}
   ObPersistLobReaderCache reader_cache_;
 };
-
 
 } // storage
 } // oceanbase

@@ -290,7 +290,6 @@ struct TypeInfo {
       is_elem_type_(is_elem_type),
       is_basic_type_(is_basic_type) {}
 
-
   common::ObString relation_name_;
   common::ObString package_name_;
   common::ObString type_name_;
@@ -330,13 +329,10 @@ public:
     ref_cnt_(0),
     inner_stmt_id_(0)
   {
-    param_types_.set_attr(ObMemAttr("ParamTypes"));
-    param_type_flags_.set_attr(ObMemAttr("ParamTypeFlags"));
-    param_type_infos_.set_attr(ObMemAttr("ParamTypesInfo"));
     param_types_.reserve(num_of_params_);
     param_type_flags_.reserve(num_of_params_);
   }
-  //{ param_types_.set_label(common::ObModIds::OB_PS_SESSION_INFO_ARRAY); }
+  //{ }
   virtual ~ObPsSessionInfo() {}
 
   int fill_param_types_with_null_type();
@@ -403,7 +399,6 @@ public:
   inline void set_ps_stmt_id(const ObPsStmtId ps_stmt_id) { stmt_id_ = ps_stmt_id; }
   inline ObPsStmtInfo *get_stmt_info() { return stmt_info_; }
 
-
 private:
   ObPsCache *ps_cache_;
   ObPsStmtInfo *stmt_info_;
@@ -425,7 +420,6 @@ struct PsCacheInfoCtx
     raw_params_(NULL),
     fixed_param_idx_(NULL),
     stmt_type_(stmt::T_NONE) {}
-
 
   TO_STRING_KV(K_(param_cnt),
                K_(is_inner_sql),

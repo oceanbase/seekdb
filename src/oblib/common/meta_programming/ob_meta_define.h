@@ -27,7 +27,7 @@ namespace meta
 struct DummyAllocator : public ObIAllocator
 {
 virtual void *alloc(const int64_t) override { return nullptr; }
-virtual void* alloc(const int64_t, const ObMemAttr &) { return nullptr; }
+virtual void* alloc(const int64_t) { return nullptr; }
 virtual void free(void *ptr) override {}
 static DummyAllocator &get_instance() { static DummyAllocator alloc; return alloc; }
 };

@@ -132,7 +132,7 @@ public:
   static const int64_t MIN_BUCKET_COUNT = 1L << 1;  //2;
   static const int64_t MAX_BUCKET_COUNT = 1L << 19; //524288;
   ObHashPartInfrastructureMgr()
-    : arena_alloc_("HPInfrasGroup", OB_MALLOC_NORMAL_BLOCK_SIZE), inited_(false), enable_sql_dumped_(false), est_rows_(0), width_(0),
+    : arena_alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE), inited_(false), enable_sql_dumped_(false), est_rows_(0), width_(0),
       unique_(false), ways_(1), eval_ctx_(nullptr), sql_mem_processor_(nullptr),
       io_event_observer_(nullptr), hp_infras_group_(arena_alloc_)
   {

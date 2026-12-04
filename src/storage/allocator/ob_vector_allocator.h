@@ -62,7 +62,7 @@ public:
   int init();
   void destroy() { is_inited_ = false; }
   virtual void *alloc(const int64_t size) override { return ObVectorMemContext::alloc(size); }
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr) override;
+  virtual void *alloc(const int64_t size) override;
   virtual void free(void *ptr) override { ObVectorMemContext::free(ptr); }
   int64_t hold();
   int64_t used();
@@ -115,7 +115,7 @@ public:
     : all_vsag_use_mem_(all_vsag_use_mem),
       mem_context_(nullptr) {};
   ~ObIvfMemContext() { lib::destroy_and_reset_context(mem_context_); }
-  int init(lib::MemoryContext &parent_mem_context, uint64_t *all_vsag_use_mem, const char *label = IVF_CACHE_LABEL);
+  int init(lib::MemoryContext &parent_mem_context, uint64_t *all_vsag_use_mem);
   bool is_inited() { return OB_NOT_NULL(mem_context_); }
   void* Allocate(size_t size);
   void Deallocate(void* p);
@@ -128,9 +128,6 @@ public:
   inline uint64_t * get_all_vsag_use_mem() { return all_vsag_use_mem_; }
   inline uint64_t get_all_vsag_use_mem_byte() { return ATOMIC_LOAD(all_vsag_use_mem_); }
   inline lib::MemoryContext &get_mem_context() { return mem_context_;}
-public:
-  static const char* IVF_CACHE_LABEL;
-  static const char* IVF_BUILD_LABEL;
 private:
   uint64_t *all_vsag_use_mem_;
   lib::MemoryContext mem_context_;

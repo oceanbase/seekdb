@@ -27,7 +27,7 @@ ObFIFOAllocator::ObFIFOAllocator( /*= OB_SERVER_RUNTIME_ID */)
     : is_inited_(false),
       allocator_(nullptr),
       page_size_(0),
-      attr_(ObModIds::OB_FIFO_ALLOC),
+      attr_(),
       idle_size_(0),
       max_size_(0),
       current_using_(nullptr),
@@ -46,7 +46,6 @@ ObFIFOAllocator::~ObFIFOAllocator()
 
 int ObFIFOAllocator::init(ObIAllocator *allocator,
          const int64_t page_size,
-         const ObMemAttr &attr,
          const int64_t init_size,
          const int64_t idle_size,
          const int64_t max_size)
@@ -70,7 +69,6 @@ int ObFIFOAllocator::init(ObIAllocator *allocator,
       allocator_ = allocator;
     }
     page_size_ = page_size;
-    attr_ = attr;
     // reserve
     if (init_size > 0) {
       if (OB_FAIL(sync_idle(init_size, max_size))) {
@@ -147,7 +145,6 @@ int ObFIFOAllocator::sync_idle(const int64_t idle_size, const int64_t max_size)
   }
   return ret;
 }
-
 
 int ObFIFOAllocator::set_max(const int64_t max_size, const bool sync)
 {
@@ -244,7 +241,6 @@ bool ObFIFOAllocator::check_param(const int64_t size, const int64_t align)
   return bool_ret;
 }
 
-
 bool ObFIFOAllocator::check_magic(void *p, int64_t &size)
 {
   bool bool_ret = true;
@@ -269,15 +265,13 @@ bool ObFIFOAllocator::check_magic(void *p, int64_t &size)
   return bool_ret;
 }
 
-
 void *ObFIFOAllocator::alloc(const int64_t size)
 {
   return inner_alloc_align(size, 16);
 }
 
-void *ObFIFOAllocator::alloc(const int64_t size, const ObMemAttr &attr)
+void *ObFIFOAllocator::alloc(const int64_t size)
 {
-  UNUSED(attr);
   return inner_alloc_align(size, 16);
 }
 

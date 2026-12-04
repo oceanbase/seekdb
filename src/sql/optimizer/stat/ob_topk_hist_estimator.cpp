@@ -145,7 +145,7 @@ int ObTopKFrequencyHistograms::merge_distribute_top_k_fre_items(const ObObj &obj
   } else {
     if (OB_UNLIKELY(!topk_map_.created())) {
       int64_t hash_map_size = window_size_ + get_max_reserved_item_size();
-      if (OB_FAIL(topk_map_.create(hash_map_size, "TopkMap", "TopkNode"))) {
+      if (OB_FAIL(topk_map_.create(hash_map_size))) {
       } else {
         set_the_obj_memory_use_limit();
       }
@@ -191,7 +191,7 @@ int ObTopKFrequencyHistograms::add_top_k_frequency_item(uint64_t datum_hash, con
   } else if (!datum.is_null()) {
     if (OB_UNLIKELY(!topk_map_.created())) {
       int64_t hash_map_size = window_size_ + get_max_reserved_item_size();
-      if (OB_FAIL(topk_map_.create(hash_map_size, "TopkMap", "TopkNode"))) {
+      if (OB_FAIL(topk_map_.create(hash_map_size))) {
       } else {
         set_the_obj_memory_use_limit();
       }
@@ -227,7 +227,7 @@ int ObTopKFrequencyHistograms::add_top_k_frequency_item(const ObObj &obj, int64_
   } else if (!obj.is_null()) {
     if (OB_UNLIKELY(!topk_map_.created())) {
       int64_t hash_map_size = window_size_ + get_max_reserved_item_size();
-      if (OB_FAIL(topk_map_.create(hash_map_size, "TopkMap", "TopkNode"))) {
+      if (OB_FAIL(topk_map_.create(hash_map_size))) {
       } else {
         set_the_obj_memory_use_limit();
       }
@@ -569,7 +569,7 @@ int ObTopkHistEstimator::estimate(const ObOptStatGatherParam &param,
                                   ObOptStat &opt_stat)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("ObTopkHistEst", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSqlString raw_sql;
   int64_t duration_time = -1;
   ObSEArray<ObOptStat, 1> tmp_opt_stats;

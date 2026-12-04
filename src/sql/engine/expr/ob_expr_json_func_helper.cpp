@@ -261,7 +261,6 @@ int ObJsonExprHelper::get_json_or_str_data(ObExpr *expr, ObEvalCtx &ctx,
   return ret;
 }
 
-
 int ObJsonExprHelper::get_json_schema(const ObExpr &expr, ObEvalCtx &ctx,
                                       MultimodeAlloctor &allocator,
                                       uint16_t index, ObJsonSchemaCache*& j_schema,
@@ -356,7 +355,6 @@ int ObJsonExprHelper::eval_json_merge(const ObExpr &expr, ObEvalCtx &ctx,
   INIT_SUCC(ret);
   ObEvalCtx::TempAllocGuard allocation_scope(ctx);
   MultimodeAlloctor allocator(allocation_scope.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_scope(lib::ObMemAttr("JSONModule"));
   rust::Box<BinaryMerge> merger = common::json::new_merge_accumulator(patch ? 1 : 0);
   if (expr.datum_meta_.cs_type_ != CS_TYPE_UTF8MB4_BIN) {
     ret = OB_ERR_INVALID_JSON_CHARSET;
@@ -385,7 +383,6 @@ int ObJsonExprHelper::eval_json_mutation(const ObExpr &expr, ObEvalCtx &ctx,
   INIT_SUCC(ret);
   ObEvalCtx::TempAllocGuard allocation_scope(ctx);
   MultimodeAlloctor allocator(allocation_scope.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_scope(lib::ObMemAttr("JSONModule"));
   ObIJsonBase *partial_document = nullptr;
   DEFER(if (partial_document != nullptr) { partial_document->reset(); });
   std::optional<rust::Box<common::json::SqlEditor>> editor;
@@ -716,9 +713,6 @@ int ObJsonExprHelper::refine_range_json_value_const(
   return ret;
 }
 
-
-
-
 int ObJsonExprHelper::cast_to_res(ObIAllocator &allocator, 
                                   ObDatum &src_datum, 
                                   const ObExpr &expr, 
@@ -1032,11 +1026,6 @@ int ObJsonExprHelper::append_json_value(const ObExpr &expr, ObEvalCtx &ctx,
   return converted.append(builder, key);
 }
 
-
-
-
-
-
 int ObJsonExprHelper::convert_string_collation_type(ObCollationType in_cs_type, 
                                                     ObCollationType dst_cs_type,
                                                     ObIAllocator* allocator,
@@ -1097,8 +1086,6 @@ int ObJsonExprHelper::convert_string_collation_type(ObCollationType in_cs_type,
 
   return ret;
 }
-
-
 
 // get json expr param cache context, if not exists cache context do nothing
 ObJsonParamCacheCtx* ObJsonExprHelper::get_param_cache_ctx(const uint64_t& id, ObExecContext *exec_ctx)
@@ -1383,9 +1370,6 @@ int ObJsonExprHelper::is_json_zero(const ObString& data, int& result)
   return ret;
 }
 
-
-
-
 #define PRINT_OB_DATETIME(ob_time, value, j_buf) \
   const int64_t tmp_buf_len = DATETIME_MAX_LENGTH + 1; \
   char tmp_buf[tmp_buf_len] = {0}; \
@@ -1424,9 +1408,6 @@ struct ObFindDoubleEscapeFunc {
   ObFindDoubleEscapeFunc() {}
 
 };
-
-
-
 
 int ObJsonExprHelper::get_sql_scalar_type(
   ObEvalCtx& ctx,
@@ -1630,7 +1611,6 @@ int ObJsonExprHelper::get_cast_inttc_len(ObExprResType &type1,
   return ret;
 }
 
-
 int ObJsonExprHelper::get_clause_opt(ObExpr *expr,
                                     ObEvalCtx &ctx,
                                     int8_t &type)
@@ -1719,7 +1699,7 @@ int ObJsonExprHelper::get_cast_string_len(ObExprResType &type1,
   } else if (OB_ISNULL(type_ctx.get_session())) {
     // calc type don't set ret, just print the log. by design.
   } else { // literal
-    ObArenaAllocator oballocator(ObModIds::BLOCK_ALLOC);
+    ObArenaAllocator oballocator;
     ObCastMode cast_mode = CM_NONE;
     ObCollationType cast_coll_type = (CS_TYPE_INVALID != type2.get_collation_type())
         ? type2.get_collation_type()
@@ -2058,7 +2038,6 @@ int ObJsonExprHelper::pack_json_res(
   return ret;
 }
 
-
 int ObJsonExprHelper::is_allow_partial_update(
     const ObExpr &expr, 
     ObEvalCtx &ctx,
@@ -2086,7 +2065,6 @@ bool ObJsonExprHelper::is_json_partial_update_mode(const ObExpr &expr)
 {
   return (expr.extra_ & OB_JSON_PARTIAL_UPDATE_ALLOW) != 0;
 }
-
 
 int ObJsonExprHelper::init_json_expr_extra_info(
     ObIAllocator *allocator,
@@ -2214,7 +2192,6 @@ int ObJsonExprHelper::get_sub_column_path_from_json_expr(ObIAllocator& allocator
 }
 
 /********** ObJsonExprHelper for json partial update  ****************/
-
 
 /********** ObJsonDeltaLob ****************/
 

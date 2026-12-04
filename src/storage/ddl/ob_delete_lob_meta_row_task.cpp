@@ -261,7 +261,6 @@ int ObDeleteLobMetaRowTask::init_scan_param(ObTableScanParam& scan_param)
                             false // read_latest
                           );
       scan_param.scan_flag_.flag_ = query_flag.flag_;
-      scan_param.key_ranges_.set_attr(ObMemAttr("ScanParamKR"));
       scan_param.index_id_ = 0;
       for (uint32_t i = 0; OB_SUCC(ret) && i < table_schema->get_column_count(); i++) {
         const ObColumnSchemaV2 *column_schema = table_schema->get_column_schema_by_idx(i);

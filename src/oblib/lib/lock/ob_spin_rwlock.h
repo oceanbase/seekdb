@@ -39,9 +39,8 @@ public:
   ~SpinRWLock()
   {
   }
-  int init(const lib::ObMemAttr &mem_attr)
+  int init()
   {
-    UNUSED(mem_attr);
     return OB_SUCCESS;
   }
   void destroy() {}

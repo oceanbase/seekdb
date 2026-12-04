@@ -272,7 +272,6 @@ int ObParallelMergeCtx::init_parallel_mini_merge(compaction::ObBasicTabletMergeC
 
 
     ObArray<ObStoreRange> store_ranges;
-    store_ranges.set_attr(lib::ObMemAttr("TmpMiniRanges", ObCtxIds::MERGE_NORMAL_CTX_ID));
 
     ObStoreRange input_range;
     input_range.set_whole_range();

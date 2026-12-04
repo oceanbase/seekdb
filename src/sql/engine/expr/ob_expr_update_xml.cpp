@@ -21,7 +21,6 @@
 #include "sql/engine/ob_exec_context.h"
 #define USING_LOG_PREFIX SQL_ENG
 
-
 using namespace oceanbase::common;
 
 namespace oceanbase
@@ -75,7 +74,6 @@ int ObExprUpdateXml::eval_mysql_update_xml(const ObExpr &expr, ObEvalCtx &ctx, O
   ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
   
   MultimodeAlloctor allocator(tmp_alloc_g.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("XMLModule"));
   int64_t num_child = expr.arg_cnt_;
   ObString xml_target;
   ObString xpath_expr;

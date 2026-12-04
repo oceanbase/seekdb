@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 
-
 #include "share/rc/ob_server_runtime.h"
 #include "rust/config.h"
 #include "ob_schema_getter_guard.h"
@@ -104,7 +103,7 @@ ObSchemaMgrInfo::ObSchemaMgrInfo(const ObSchemaMgrInfo &other)
 }
 
 ObSchemaGetterGuard::ObSchemaGetterGuard()
-  : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_MGR_INFO_ARRAY, ObCtxIds::SCHEMA_SERVICE)),
+  : local_allocator_(),
     schema_service_(NULL),
     session_id_(0),
     schema_mgr_infos_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(local_allocator_)),
@@ -117,7 +116,7 @@ ObSchemaGetterGuard::ObSchemaGetterGuard()
 }
 
 ObSchemaGetterGuard::ObSchemaGetterGuard(const ObSchemaMgrItem::Mod mod)
-  : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_MGR_INFO_ARRAY, ObCtxIds::SCHEMA_SERVICE)),
+  : local_allocator_(),
     schema_service_(NULL),
     session_id_(0),
     schema_mgr_infos_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(local_allocator_)),
@@ -173,7 +172,6 @@ int ObSchemaGetterGuard::reset()
   is_inited_ = false;
   return ret;
 }
-
 
 int ObSchemaGetterGuard::get_schema_version(int64_t &schema_version) const
 {
@@ -273,9 +271,6 @@ int ObSchemaGetterGuard::check_has_local_unique_index(const uint64_t table_id,
   }
   return ret;
 }
-
-
-
 
 int ObSchemaGetterGuard::get_sys_variable_schema(
                                                  const ObSysVariableSchema *&sys_variable_schema)
@@ -772,7 +767,6 @@ int ObSchemaGetterGuard::get_user_info(const uint64_t user_id,
   int ret = OB_SUCCESS;
   user_info = NULL;
 
-
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_INVALID_ID == user_id) {
@@ -811,7 +805,6 @@ int ObSchemaGetterGuard::get_database_schema(
   int ret = OB_SUCCESS;
   const ObSchemaMgr *mgr = NULL;
   database_schema = NULL;
-
 
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
@@ -1132,7 +1125,6 @@ int ObSchemaGetterGuard::get_column_schema(
   return ret;
 }
 
-
 // for readonly
 int ObSchemaGetterGuard::verify_read_only(const ObStmtNeedPrivs &stmt_need_privs)
 {
@@ -1253,7 +1245,7 @@ int ObSchemaGetterGuard::check_activate_all_role_var(bool &activate_all_role) {
   int ret = OB_SUCCESS;
   const ObSysVarSchema *session_var = NULL;
   ObObj session_obj;
-  ObArenaAllocator alloc(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator alloc;
   activate_all_role = false;
   if (OB_FAIL(get_system_variable(SYS_VAR_ACTIVATE_ALL_ROLES_ON_LOGIN,
                                          session_var))) {
@@ -1530,7 +1522,6 @@ int ObSchemaGetterGuard::check_ssl_access(
   return ret;
 }
 
-
 int ObSchemaGetterGuard::check_ssl_invited_cn(
     const common::ObSqlTlsInfo *tls_info)
 {
@@ -1564,7 +1555,6 @@ int ObSchemaGetterGuard::check_ssl_invited_cn(
   }
   return ret;
 }
-
 
 int ObSchemaGetterGuard::check_db_access(ObSessionPrivInfo &s_priv,
                                          const common::ObIArray<uint64_t> &enable_role_id_array,
@@ -2052,7 +2042,6 @@ int ObSchemaGetterGuard::get_obj_priv_with_obj_id(
   return ret;
 }
 
-
 int ObSchemaGetterGuard::get_obj_privs_in_grantor_ur_obj_id(const ObObjPrivSortKey &obj_key,
     common::ObIArray<const ObObjPriv *> &obj_privs)
 {
@@ -2299,7 +2288,6 @@ int ObSchemaGetterGuard::put_to_local_cache(
   return ret;
 }
 
-
 template<typename T>
 int ObSchemaGetterGuard::get_schema(
     const ObSchemaType schema_type,
@@ -2391,7 +2379,6 @@ const ObUserInfo *ObSchemaGetterGuard::get_user_info(const uint64_t user_id)
   int ret = get_user_info(user_id, user_info);
   return OB_SUCC(ret) ? user_info : NULL;
 }
-
 
 const ObColumnSchemaV2 *ObSchemaGetterGuard::get_column_schema(
       const uint64_t table_id,
@@ -2521,7 +2508,6 @@ int ObSchemaGetterGuard::get_outline_infos_in_runtime(common::ObIArray<const ObO
 {
   return get_outline_schemas_in_runtime(table_schemas);
 }
-
 
 int ObSchemaGetterGuard::get_routine_infos_in_runtime(common::ObIArray<const ObRoutineInfo *> &routine_infos)
 {
@@ -3318,7 +3304,6 @@ int ObSchemaGetterGuard::get_package_info_from_trigger(const uint64_t package_id
   return ret;
 }
 
-
 int ObSchemaGetterGuard::get_outline_info_with_sql_id(const uint64_t database_id,
     const common::ObString &sql_id,
     const bool is_format,
@@ -3584,7 +3569,6 @@ int ObSchemaGetterGuard::get_simple_table_schema(
   return ret;
 }
 
-
 int ObSchemaGetterGuard::get_schema_count(int64_t &schema_count)
 {
   int ret = OB_SUCCESS;
@@ -3611,14 +3595,11 @@ int ObSchemaGetterGuard::get_schema_size(int64_t &schema_size)
   return ret;
 }
 
-
 // This function return indexes which are in unavaliable status
 // It's used in the following scenes:
 // 1. Schedule unavaliable indexes build tasks in primary cluster.
 // 2. Drop unavaliable indexes when cluster switchover.
 // 3. Rebuild unavaliable indexes in physical restore.
-
-
 
 // mock_fk_parent_table begin
 int ObSchemaGetterGuard::get_mock_fk_parent_table_ids_in_database(const uint64_t database_id,
@@ -3709,8 +3690,6 @@ int ObSchemaGetterGuard::get_mock_fk_parent_table_schema_with_id(const uint64_t 
   }
   return ret;
 }
-
-
 
 int ObSchemaGetterGuard::get_idx_schema_by_origin_idx_name(uint64_t database_id,
                                                            const common::ObString &index_name,
@@ -3807,7 +3786,6 @@ int ObSchemaGetterGuard::check_formal_guard() const
   }
   return ret;
 }
-
 
 int ObSchemaGetterGuard::get_sys_priv_with_grantee_id(const uint64_t grantee_id,
     ObSysPriv *&sys_priv)

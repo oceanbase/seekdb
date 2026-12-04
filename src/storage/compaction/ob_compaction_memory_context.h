@@ -29,7 +29,6 @@
 #include "lib/list/ob_dlist.h"
 #include "share/ob_delegate.h"
 
-
 #define DELEGATE_WITH_SPIN_LOCK(delegate_obj, lock_obj, func_name, ret) \
   template <typename ...Args>                                           \
     ret func_name(Args &&...args) {                                     \
@@ -48,7 +47,6 @@
       ATOMIC_FAAx(&mem_monitor_. var_name##_, val, 0); \
     }
 
-
 namespace oceanbase
 {
 
@@ -56,7 +54,6 @@ namespace compaction
 {
 struct ObTabletMergeDagParam;
 class ObCompactionMemoryContext;
-
 
 struct ObCompactionMemMonitor
 {
@@ -72,7 +69,6 @@ public:
   int64_t local_hold_mem_;
   int64_t local_free_mem_;
 };
-
 
 class ObCompactionMemoryContext
 {
@@ -121,18 +117,16 @@ class ObLocalAllocator : public common::ObIAllocator
 {
 public:
   ObLocalAllocator(
-      const lib::ObLabel &label,
       const int64_t page_size)
     : ref_mem_ctx_(nullptr),
-      allocator_(label, page_size, ObCtxIds::DEFAULT_CTX_ID),
+      allocator_(page_size, ObCtxIds::DEFAULT_CTX_ID),
       hist_mem_hold_(0)
   {
     bind_current_mem_ctx();
   }
-  ObLocalAllocator(
-      const lib::ObLabel &label)
+  ObLocalAllocator()
     : ref_mem_ctx_(nullptr),
-      allocator_(label),
+      allocator_(),
       hist_mem_hold_(0)
   {
     bind_current_mem_ctx();
@@ -140,10 +134,9 @@ public:
 
   ObLocalAllocator(
       ObCompactionMemoryContext &mem_ctx,
-      const lib::ObLabel &label,
       const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
     : ref_mem_ctx_(nullptr),
-      allocator_(label, page_size, ObCtxIds::DEFAULT_CTX_ID),
+      allocator_(page_size, ObCtxIds::DEFAULT_CTX_ID),
       hist_mem_hold_(0)
   {
     bind_mem_ctx(mem_ctx);
@@ -160,7 +153,6 @@ public:
     if (NULL == ref_mem_ctx_) {
       ref_mem_ctx_ = &mem_ctx;
     }
-    allocator_.set_ctx_id(ref_mem_ctx_->get_ctx_id());
   }  
   void unbind_mem_ctx() { ref_mem_ctx_ = nullptr; }
   common::ObArenaAllocator &get_arena_allocator() { return allocator_; }
@@ -173,9 +165,9 @@ public:
     }
     return buf;
   }
-  virtual void* alloc(const int64_t size, const ObMemAttr &attr) override
+  virtual void* alloc(const int64_t size) override
   {
-    void *buf = allocator_.alloc(size, attr);
+    void *buf = allocator_.alloc(size);
     if (OB_NOT_NULL(buf)) {
       update_mem_monitor();
     }
@@ -199,11 +191,10 @@ public:
   DELEGATE_WITH_RET(allocator_, realloc, void*);
   DELEGATE_WITHOUT_RET(allocator_, reset_remain_one_page);
   DELEGATE_WITHOUT_RET(allocator_, reuse);
-  DELEGATE_WITHOUT_RET(allocator_, set_label);
   DELEGATE_WITH_RET(allocator_, set_tracer, bool);
   DELEGATE_WITH_RET(allocator_, revert_tracer, bool);
-  DELEGATE_WITHOUT_RET(allocator_, set_ctx_id);
-  DELEGATE_WITHOUT_RET(allocator_, set_attr);
+
+
   DELEGATE_WITH_RET(allocator_, get_arena, ModuleArena&);
   DELEGATE_WITH_RET(allocator_, mprotect_arena_allocator, int);
   CONST_DELEGATE_WITH_RET(allocator_, used, int64_t);
@@ -245,18 +236,18 @@ using ObLocalArena=ObLocalAllocator<common::ObArenaAllocator>;
 class ObLocalSafeArena final : public ObLocalArena
 {
 public:
-  ObLocalSafeArena(const lib::ObLabel &label, const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
-    : ObLocalArena(label, page_size), lock_() {}
+  ObLocalSafeArena(const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
+    : ObLocalArena(page_size), lock_() {}
   virtual ~ObLocalSafeArena() {}
   virtual void *alloc(const int64_t sz) override
   {
     ObSpinLockGuard guard(lock_);
     return allocator_.alloc(sz);
   }
-  virtual void* alloc(const int64_t size, const ObMemAttr &attr) override
+  virtual void* alloc(const int64_t size) override
   {
     ObSpinLockGuard guard(lock_);
-    return allocator_.alloc(size, attr);
+    return allocator_.alloc(size);
   }
   DELEGATE_WITH_SPIN_LOCK(allocator_, lock_, clear, void);
   DELEGATE_WITH_SPIN_LOCK(allocator_, lock_, reuse, void);
@@ -268,8 +259,8 @@ private:
 class ObCompactionBuffer
 {
 public:
-  ObCompactionBuffer(const lib::ObLabel &label = "compaction_buf", const int64_t page_size = DEFAULT_MIDDLE_BLOCK_SIZE)
-    : allocator_(label),
+  ObCompactionBuffer(const int64_t page_size = DEFAULT_MIDDLE_BLOCK_SIZE)
+    : allocator_(),
       is_inited_(false),
       capacity_(0),
       buffer_size_(0),

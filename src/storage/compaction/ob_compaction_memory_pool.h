@@ -177,7 +177,6 @@ public:
 
 public:
   ObCompactionBufferWriter(
-      const char *label,
       const int64_t size = 0,
       const bool use_mem_pool = false);
   virtual ~ObCompactionBufferWriter();
@@ -191,7 +190,6 @@ private:
   int alloc_block(const int64_t size, ObCompactionBufferBlock &block);
   void free_block();
 private:
-  const char *label_;
   bool use_mem_pool_;
   compaction::ObCompactionMemoryContext *ref_mem_ctx_;
   ObCompactionBufferBlock block_; // when block is valid, the buffer mem came from pool.

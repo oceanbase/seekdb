@@ -438,7 +438,6 @@ static int convert_string_collation(const ObString &in,
 #define SET_RES_OTIMESTAMP(res)   SET_RES_OBJ(res, otimestamp_value, expect_type, COMMA, value, ObOTimestampData())
 //Here the macro corresponding to SET_RES_XXXTYPE has been added and needs to be included in the ObObjCaster::get_zero_value() interface to obtain the zero value for the corresponding type
 
-
 #define SET_RES_ACCURACY(res_precision, res_scale, res_length) \
   if (params.res_accuracy_ != NULL && OB_SUCCESS == ret) {\
     params.res_accuracy_->set_scale(res_scale);\
@@ -458,7 +457,6 @@ static int convert_string_collation(const ObString &in,
   }
 ////////////////////////////////////////////////////////////////
 // range check function templates.
-
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -1291,7 +1289,6 @@ static int int_enum(const ObExpectType &expect_type, ObObjCastParams &params, co
   }
   return ret;
 }
-
 
 static int uint_set(const ObExpectType &expect_type, ObObjCastParams &params,
                     const ObObj &in, ObObj &out);
@@ -3589,7 +3586,6 @@ static int datetime_mdatetime(const ObObjType expect_type, ObObjCastParams &para
   return ret;
 }
 
-
 static int datetime_date(const ObObjType expect_type, ObObjCastParams &params,
                          const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
@@ -3656,7 +3652,6 @@ static int mdatetime_date(const ObObjType expect_type, ObObjCastParams &params,
   UNUSED(cast_mode);
   return ret;
 }
-
 
 static int mdatetime_mdate(const ObObjType expect_type, ObObjCastParams &params,
                                const ObObj &in, ObObj &out, const ObCastMode cast_mode)
@@ -3765,7 +3760,6 @@ static int mdatetime_year(const ObObjType expect_type, ObObjCastParams &params,
   UNUSED(cast_mode);
   return ret;
 }
-
 
 // datetime/mdatetime/timestamp -> string
 static int datetime_string(const ObObjType expect_type, ObObjCastParams &params,
@@ -4100,7 +4094,6 @@ static int mdate_uint(const ObObjType expect_type, ObObjCastParams &params,
   return ret;
 }
 
-
 static int date_float(const ObObjType expect_type, ObObjCastParams &params,
                       const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
@@ -4277,7 +4270,6 @@ static int date_mdatetime(const ObObjType expect_type, ObObjCastParams &params,
   UNUSED(cast_mode);
   return ret;
 }
-
 
 static int mdate_mdatetime(const ObObjType expect_type, ObObjCastParams &params,
                          const ObObj &in, ObObj &out, const ObCastMode cast_mode)
@@ -5153,7 +5145,6 @@ static int year_mdatetime(const ObObjType expect_type, ObObjCastParams &params,
   }
   return ret;
 }
-
 
 static int year_date(const ObObjType expect_type, ObObjCastParams &params,
                        const ObObj &in, ObObj &out, const ObCastMode cast_mode)
@@ -6591,7 +6582,6 @@ static int bit_float(const ObObjType expect_type, ObObjCastParams &params,
   return ret;
 }
 
-
 static int bit_double(const ObObjType expect_type, ObObjCastParams &params,
                       const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
@@ -6869,7 +6859,6 @@ static int bit_bit(const ObObjType expect_type, ObObjCastParams &params,
   return ret;
 
 }
-
 
 static int bit_enum(const ObExpectType &expect_type, ObObjCastParams &params,
                        const ObObj &in, ObObj &out)
@@ -7627,7 +7616,6 @@ static int enumset_inner_number(const ObObjType expect_type, ObObjCastParams &pa
   return ret;
 }
 
-
 static int enumset_inner_year(const ObObjType expect_type, ObObjCastParams &params,
                            const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
@@ -7678,7 +7666,6 @@ static int enumset_inner_datetime(const ObObjType expect_type, ObObjCastParams &
   return ret;
 }
 
-
 static int enumset_inner_date(const ObObjType expect_type, ObObjCastParams &params,
                            const ObObj &in, ObObj &out, const ObCastMode cast_mode)
 {
@@ -7694,7 +7681,6 @@ static int enumset_inner_date(const ObObjType expect_type, ObObjCastParams &para
   } else {/*do nothing*/}
   return ret;
 }
-
 
 static int enumset_inner_mdate(const ObObjType expect_type, ObObjCastParams &params,
                            const ObObj &in, ObObj &out, const ObCastMode cast_mode)
@@ -7797,7 +7783,6 @@ CAST_TEXT_TO_OTHER_TYPE(time, ObTimeTC);
 CAST_TEXT_TO_OTHER_TYPE(year, ObYearTC);
 CAST_TEXT_TO_OTHER_TYPE(bit, ObBitTC);
 CAST_TEXT_TO_OTHER_TYPE(decimalint, ObDecimalIntTC);
-
 
 ////////////////////////////////////////////////////////////
 // Lob -> XXX
@@ -9827,7 +9812,6 @@ int number_range_check(ObObjCastParams &params, const ObAccuracy &accuracy,
   return ret;
 }
 
-
 int number_range_check_v2(ObObjCastParams &params, const ObAccuracy &accuracy,
                           const ObObj &obj, ObObj &buf_obj, const ObObj *&res_obj,
                           const ObCastMode cast_mode)
@@ -10019,7 +10003,6 @@ int mdatetime_scale_check(ObObjCastParams &params, const ObAccuracy &accuracy,
   UNUSED(params);
   return ret;
 }
-
 
 int otimestamp_scale_check(ObObjCastParams &params, const ObAccuracy &accuracy, const ObObj &obj,
                              ObObj &buf_obj, const ObObj *&res_obj, const ObCastMode cast_mode)
@@ -10548,7 +10531,6 @@ int ob_obj_accuracy_check_only(const ObAccuracy &accuracy, const ObCollationType
   return ret;
 }
 
-
 int ObObjCaster::to_type(const ObObjType expect_type, ObCastCtx &cast_ctx,
                          const ObObj &in_obj, ObObj &buf_obj, const ObObj *&res_obj)
 {
@@ -10649,7 +10631,6 @@ int ObObjCaster::to_type(const ObExpectType &expect_type, ObCastCtx &cast_ctx,
   return ret;
 }
 
-
 int ObObjCaster::to_type(const ObObjType expect_type,
                          ObCastCtx &cast_ctx,
                          const ObObj &in_obj,
@@ -10715,7 +10696,6 @@ int ObObjCaster::bool_to_json(const ObObjType expect_type,
   SET_RES_ACCURACY(DEFAULT_PRECISION_FOR_STRING, DEFAULT_SCALE_FOR_TEXT, res_length);
   return ret;
 }
-
 
 int ObObjCaster::to_type(const ObObjType expect_type,
                          ObCollationType expect_cs_type,
@@ -10784,8 +10764,6 @@ int ObObjCaster::to_type(const ObExpectType &expect_type,
 }
 
 const ObJsonZeroVal OB_JSON_ZERO = ObJsonZeroVal(); // binary json null
-
-
 
 /**
  * Monotonic means that:
@@ -10908,8 +10886,6 @@ int ObObjCaster::is_const_consistent(const ObObjMeta &const_mt,
  *
  * doc:  
  */
-
-
 
 /**
  * @brief ObObjCaster::get_obj_param_text
@@ -12842,7 +12818,7 @@ int ObObjEvaluator::is_true(const ObObj &obj, ObCastMode cast_mode, bool &result
   } else if (obj.is_numeric_type()) {
     result = !obj.is_zero();
   } else {
-    ObArenaAllocator allocator(ObModIds::BLOCK_ALLOC);
+    ObArenaAllocator allocator;
     ObCastCtx cast_ctx(&allocator, NULL, cast_mode, CS_TYPE_INVALID);
     ObObj buf_obj;
     const ObObj *res_obj = NULL;

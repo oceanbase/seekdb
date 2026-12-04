@@ -717,7 +717,7 @@ int ObLS::init_vector_idx_scheduler_()
              OB_NOT_NULL(vector_idx_scheduler_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(vector_idx_scheduler_timer_.init(
-      "VecIdxSched", common::ObMemAttr("VecIdxSched")))) {
+      "VecIdxSched"))) {
   } else if (OB_FAIL(adapter->create_vector_index_scheduler(
                  *this, vector_idx_scheduler_timer_, vector_idx_scheduler_))) {
   }

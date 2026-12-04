@@ -47,7 +47,7 @@ int ObExprSubstr::calc_result_length(ObExprResType *types_array,
   int64_t result_len = types_array[0].get_length(); // maximum length
   int64_t substr_len = result_len;
   ObExprCtx expr_ctx;
-  ObArenaAllocator allocator(common::ObModIds::OB_SQL_EXPR_CALC);
+  ObArenaAllocator allocator;
   expr_ctx.calc_buf_ = &allocator;
   res_len = result_len;
   if (OB_UNLIKELY(2 != param_num && 3 != param_num)) {
@@ -110,7 +110,6 @@ int ObExprSubstr::calc_result_length(ObExprResType *types_array,
   }
   return ret;
 }
-
 
 int ObExprSubstr::calc_result_typeN(ObExprResType &type,
                                     ObExprResType *types_array,

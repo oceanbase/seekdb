@@ -69,8 +69,6 @@ int ObExprUtil::get_round_int64(const ObObj &obj, ObExprCtx &expr_ctx, int64_t &
   return get_int64_from_obj(obj, expr_ctx, false, out);
 }
 
-
-
 int ObExprUtil::get_int64_from_num(number::ObNumber &nmb,
                                    ObExprCtx &expr_ctx,
                                    const bool is_trunc, //true: trunc; false: round
@@ -192,7 +190,6 @@ int ObExprUtil::round_num2int64(const common::number::ObNumber &nmb, int64_t &v)
   }
   return ret;
 }
-
 
 int ObExprUtil::get_int_param_val(ObDatum *datum, bool is_decint, int64_t &int_val)
 {
@@ -472,7 +469,7 @@ int ObExprUtil::set_expr_ascii_result(const ObExpr &expr, ObEvalCtx &ctx, ObDatu
       }
     }
   } else { // text tc
-    ObArenaAllocator temp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator temp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObString out;
     char *buf = NULL;
     ObTextStringDatumResult res(expr.datum_meta_.type_, &expr, &ctx, &expr_datum);
@@ -526,7 +523,6 @@ int ObExprUtil::need_convert_string_collation(const ObCollationType &in_collatio
   }
   return ret;
 }
-
 
 int ObExprUtil::convert_string_collation(const ObString &in_str,
                                          const ObCollationType &in_collation,
@@ -701,7 +697,6 @@ int ObSolidifiedVarsGetter::get_local_var(ObSysVarClassType var_type, ObSessionS
   }
   return ret;
 }
-
 
 int ObSolidifiedVarsGetter::get_max_allowed_packet(int64_t &max_size)
 {

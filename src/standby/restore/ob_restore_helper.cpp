@@ -54,7 +54,7 @@ ObStandbyRestoreHelper::ObStandbyRestoreHelper()
     bandwidth_throttle_(nullptr),
     config_(nullptr),
     ctx_(nullptr),
-    ctx_allocator_("HaHelperCtx")
+    ctx_allocator_()
 {
 }
 

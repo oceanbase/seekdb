@@ -459,7 +459,7 @@ OB_DEF_DESERIALIZE(ObLobPartialData)
 int ObLobPartialData::init()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(search_map_.create(10, "LobPartial"))) {
+  if (OB_FAIL(search_map_.create(10))) {
   }
   return ret;
 }

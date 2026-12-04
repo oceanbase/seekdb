@@ -436,7 +436,7 @@ int ObDbmsStatsCopyTableStats::get_dst_part_infos(const ObTableStatParam &table_
     ret = OB_ERR_UNEXPECTED;
   } else if (!table_schema->is_partitioned_table()) {
     // do nothing
-  } else if (OB_FAIL(helper.dst_part_map_.create(7, "DstPartBucket", "DstPartNode"))) {
+  } else if (OB_FAIL(helper.dst_part_map_.create(7))) {
   } else if (copy_level == CopyOnePartLevel) {
     const ObPartition *part = NULL;
     const ObPartition *pre_part = NULL;

@@ -185,7 +185,7 @@ int ObDDLVectorUtils::check_rowkey_length(const ObDDLBatchRows &batch_rows,
     int64_t *rowkey_len = nullptr;
     const int64_t row_count = batch_rows.size();
     if (OB_ISNULL(rowkey_len = static_cast<int64_t *>(
-                    ob_malloc(sizeof(int64_t) * row_count, "DDL_CheckRK")))) {
+                    ob_malloc(sizeof(int64_t) * row_count)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       memset(rowkey_len, 0, sizeof(int64_t) * row_count);

@@ -80,14 +80,13 @@ int calc_digest_text(ObIAllocator &allocator,
 {
   int ret = OB_SUCCESS;
   const bool preserve_case = input_collation == CS_TYPE_BINARY;
-  ObArenaAllocator temp_allocator(ObModIds::OB_SQL_EXPR_CALC);
+  ObArenaAllocator temp_allocator;
   HEAP_VARS_3((ObExecContext, exec_ctx, temp_allocator),
               (ObPhysicalPlanCtx, phy_plan_ctx, allocator), (ObSqlCtx, sql_ctx))
   {
     
     exec_ctx.set_physical_plan_ctx(&phy_plan_ctx);
     exec_ctx.set_my_session(session);
-    exec_ctx.set_mem_attr(ObMemAttr(ObModIds::OB_SQL_EXEC_CONTEXT, ObCtxIds::EXECUTE_CTX_ID));
     sql_ctx.session_info_ = session;
     sql_ctx.schema_guard_ = schema_guard;
     ObPlanCacheCtx pc_ctx(sql_str, PC_TEXT_MODE, allocator, sql_ctx, exec_ctx);

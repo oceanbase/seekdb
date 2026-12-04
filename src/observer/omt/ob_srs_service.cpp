@@ -57,13 +57,11 @@ int ObSrsService::init()
 {
   int ret = OB_SUCCESS;
   sql_proxy_ = GCTX.sql_proxy_;
-  lib::ObMemAttr mem_attr("SrsService");
   if (inited_) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(allocator_.init(&alloc_, OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
+  } else if (OB_FAIL(allocator_.init(&alloc_, OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
   } else {
     page_allocator_.set_allocator(&allocator_);
-    page_allocator_.set_attr(mem_attr);
     mode_arena_.init(DEFAULT_PAGE_SIZE, page_allocator_);
     inited_ = true;
   }
@@ -323,7 +321,6 @@ int ObSrsCacheSnapShot::parse_srs_item(ObMySQLResult *result, const ObSrsItem *&
   double max_x = NAN;
   double max_y = NAN;
   ObSpatialReferenceSystemBase *srs_info = NULL;
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("SRSWKTParser"));
 
   EXTRACT_UINT_FIELD_MYSQL(*result, "srs_id", srs_id, uint64_t);
   EXTRACT_VARCHAR_FIELD_MYSQL(*result, "srs_name", srs_name);
@@ -359,7 +356,6 @@ int ObSrsCacheSnapShot::add_pg_reserved_srs_item(const ObString &pg_wkt, const u
   int ret = OB_SUCCESS;
   ObString proj4text;
   ObSpatialReferenceSystemBase *srs_info = NULL;
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("SRSWKTParser"));
 
   if (OB_FAIL(ObSrsWktParser::parse_srs_wkt(allocator_, srs_id, pg_wkt, srs_info))) {
   } else {

@@ -197,7 +197,6 @@ int build_hashmap(ObEvalCtx &ctx,
   int64_t str_list_pos = 0;
   int64_t comma_pos = 0;
   ObString comma_str = ObCharsetUtils::get_const_str(cs_type, ',');
-  ObMemAttr mem_attr("HashMap");
   ObArray<ObString> sortkeys;
 
   OZ (sortkeys.reserve(16));
@@ -230,7 +229,7 @@ int build_hashmap(ObEvalCtx &ctx,
     ObSQLUtils::check_well_formed_str(str_list, cs_type, temp_str, is_null, true); //generate warning
   }
 
-  OZ (cached_value.get_hashmap().create(MAX(16, sortkeys.count() * 2), mem_attr, mem_attr));
+  OZ (cached_value.get_hashmap().create(MAX(16, sortkeys.count() * 2)));
   for (int i = 0; OB_SUCC(ret) && i < sortkeys.count(); i++) {
     OZ (add_to_hashmap(cached_value, sortkeys.at(i), i + 1));
   }

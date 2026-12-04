@@ -380,8 +380,7 @@ int ObInSelEstimator::get_in_sel(const OptTableMetas &table_metas,
     const ObColumnRefRawExpr *col = static_cast<const ObColumnRefRawExpr *>(left_expr);
     hash::ObHashSet<ObObj> obj_set;
     ObHistEqualSelHelper helper;
-    if (OB_FAIL(obj_set.create(hash::cal_next_prime(right_expr->get_param_count()), 
-                               "OptSelHashSet", "OptSelHashSet"))) {
+    if (OB_FAIL(obj_set.create(hash::cal_next_prime(right_expr->get_param_count())))) {
     } else if (OB_FAIL(ObOptSelectivity::get_column_basic_sel(table_metas, ctx, *left_expr, &distinct_sel, &null_sel))) {
     } else if (OB_FAIL(helper.init(table_metas, ctx, *col))) {
     } else {

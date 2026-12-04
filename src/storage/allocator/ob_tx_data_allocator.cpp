@@ -72,10 +72,8 @@ ObTxDataThrottleGuard::ObTxDataThrottleGuard(const bool for_replay,
 int ObTxDataOpAllocator::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr mem_attr;
   mem_attr.ctx_id_ = ObCtxIds::TX_DATA_TABLE;
-  mem_attr.label_ = "TX_OP";
-  ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
+ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
   throttle_tool_ = &(share_mem_alloc_mgr->share_resource_throttle_tool());
   if (IS_INIT){
     ret = OB_INIT_TWICE;
@@ -83,7 +81,7 @@ int ObTxDataOpAllocator::init()
   } else if (OB_ISNULL(throttle_tool_)) {
     ret = OB_ERR_UNEXPECTED;
     SHARE_LOG(WARN, "throttle tool is unexpected null", KP(throttle_tool_), KP(share_mem_alloc_mgr));
-  } else if (OB_FAIL(allocator_.init(OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_, mem_attr))) {
+  } else if (OB_FAIL(allocator_.init(OB_MALLOC_NORMAL_BLOCK_SIZE, block_alloc_))) {
   } else {
     allocator_.set_nway(MDS_ALLOC_CONCURRENCY);
     is_inited_ = true;
@@ -101,9 +99,8 @@ void *ObTxDataOpAllocator::alloc(const int64_t size)
   return buf;
 }
 
-void *ObTxDataOpAllocator::alloc(const int64_t size, const ObMemAttr &attr)
+void *ObTxDataOpAllocator::alloc(const int64_t size)
 {
-  UNUSED(attr);
   void *obj = alloc(size);
   return obj;
 }
@@ -120,7 +117,6 @@ void ObTxDataOpAllocator::free(void *ptr)
   allocator_.free(ptr);
 }
 
-void ObTxDataOpAllocator::set_attr(const ObMemAttr &attr) { allocator_.set_attr(attr); }
 
 }  // namespace share
 }  // namespace oceanbase

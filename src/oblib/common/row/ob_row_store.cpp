@@ -262,7 +262,6 @@ ObRowStore::Iterator::Iterator(const ObRowStore *row_store)
 {
 }
 
-
 //Why not reset row_store_, which does not satisfy the semantics of reset, and renamed to reuse?
 void ObRowStore::Iterator::reset()
 {
@@ -270,7 +269,6 @@ void ObRowStore::Iterator::reset()
   cur_iter_block_ = NULL;
   cur_iter_pos_ = 0;
 }
-
 
 int ObRowStore::Iterator::get_next_stored_row(StoredRow *&stored_row)
 {
@@ -380,10 +378,8 @@ int ObRowStore::Iterator::next_iter_pos(const BlockInfo *&iter_block, int64_t &i
   return ret;
 }
 
-
 ////////////////////////////////////////////////////////////////
 ObRowStore::ObRowStore(ObIAllocator &alloc,
-                       const lib::ObLabel &label,
                        bool use_compact_row /*= true*/)
 :   inner_alloc_(),
     reserved_columns_(alloc),
@@ -394,8 +390,6 @@ ObRowStore::ObRowStore(ObIAllocator &alloc,
     col_count_(0),
     last_last_row_size_(-1),
     last_row_size_(-1),
-    label_(label),
-    ctx_id_(ObCtxIds::DEFAULT_CTX_ID),
     is_read_only_(false),
     has_big_block_(false),
     use_compact_row_(use_compact_row),
@@ -403,9 +397,8 @@ ObRowStore::ObRowStore(ObIAllocator &alloc,
     pre_project_buf_(NULL),
     pre_alloc_block_(false)
 {
-  inner_alloc_.set_label(label);
 }
-ObRowStore::ObRowStore(const lib::ObLabel &label,
+ObRowStore::ObRowStore(
                        bool use_compact_row /*= true*/)
 :   inner_alloc_(),
     reserved_columns_(inner_alloc_),
@@ -416,8 +409,6 @@ ObRowStore::ObRowStore(const lib::ObLabel &label,
     col_count_(0),
     last_last_row_size_(-1),
     last_row_size_(-1),
-    label_(label),
-    ctx_id_(ObCtxIds::DEFAULT_CTX_ID),
     is_read_only_(false),
     has_big_block_(false),
     use_compact_row_(use_compact_row),
@@ -425,15 +416,12 @@ ObRowStore::ObRowStore(const lib::ObLabel &label,
     pre_project_buf_(NULL),
     pre_alloc_block_(false)
 {
-  inner_alloc_.set_label(label);
 }
-
 
 ObRowStore::~ObRowStore()
 {
   clear_rows();
 }
-
 
 void ObRowStore::reset()
 {
@@ -472,14 +460,12 @@ void ObRowStore::clear_rows()
  * This function retains the most recently allocated block and deletes other blocks, similar to reuse
 */
 
-
 ObRowStore::BlockInfo* ObRowStore::new_block(int64_t block_size)
 {
   BlockInfo *block = NULL;
   block_size = common::ObRowUtil::normalize_store_block_size(block_size);
   // Make sure all memory is allocated under the active runtime context.
-  ObMemAttr attr(label_, ctx_id_);
-  block = static_cast<BlockInfo *>(alloc_.alloc(block_size, attr));
+  block = static_cast<BlockInfo *>(alloc_.alloc(block_size));
   if (OB_ISNULL(block)) {
     OB_LOG_RET(WARN, common::OB_ERR_UNEXPECTED, "no memory");
   } else {
@@ -650,9 +636,8 @@ int ObRowStore::init_pre_project_row(int64_t count)
       ret = OB_INVALID_ARGUMENT;
       OB_LOG(WARN, "invalid count", K(count), K(ret));
     } else {
-      ObMemAttr attr(label_, ctx_id_);
       pre_project_buf_ = static_cast<ObObj *>(
-          alloc_.alloc(count * sizeof(ObObj), attr));
+          alloc_.alloc(count * sizeof(ObObj)));
       if (OB_UNLIKELY(NULL == pre_project_buf_)) {
         ret = OB_ERR_UNEXPECTED;
         OB_LOG(WARN, "invalid count", K(count), K(ret));
@@ -714,7 +699,6 @@ int ObRowStore::rollback_last_row()
   return ret;
 }
 
-
 ObRowStore::Iterator ObRowStore::begin() const
 {
   return Iterator(this);
@@ -730,8 +714,7 @@ void ObRowStore::dump() const
   row.cells_ = inline_objs;
   char *buf = NULL;
   if (INLINE_OBJS_SIZE < col_count_) {
-    ObMemAttr attr(label_);
-    buf = static_cast<char *>(ob_malloc(sizeof(ObObj) * col_count_, attr));
+    buf = static_cast<char *>(ob_malloc(sizeof(ObObj) * col_count_));
     if (OB_ISNULL(buf)) {
       OB_LOG(WARN, "failed to alloc memory for objs");
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -751,7 +734,6 @@ void ObRowStore::dump() const
     ob_free(buf);
   }
 }
-
 
 // @todo improve performance, copy by block
 int ObRowStore::assign(const ObRowStore &other_store)
@@ -853,7 +835,6 @@ DEFINE_SERIALIZE(ObRowStore)
   OB_UNIS_ENCODE(use_compact_row_);
   return ret;
 }
-
 
 DEFINE_DESERIALIZE(ObRowStore)
 {

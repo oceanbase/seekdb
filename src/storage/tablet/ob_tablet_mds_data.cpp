@@ -456,7 +456,7 @@ int ObTabletMdsData::load_mds_dump_kv(
     }
   } else if (complex_addr.is_disk_object()) {
     const ObMetaDiskAddr &addr = complex_addr.addr_;
-    ObArenaAllocator arena_allocator("dump_kv_reader");
+    ObArenaAllocator arena_allocator;
     char *buf = nullptr;
     int64_t len = 0;
     int64_t pos = 0;
@@ -558,7 +558,7 @@ int ObTabletMdsData::load_auto_inc_seq(
     } else if (OB_FAIL(ptr->assign(allocator, *src_auto_inc_seq))) {
     }
   } else if (complex_addr.is_disk_object()) {
-    ObArenaAllocator io_allocator(common::ObMemAttr("TmpIO"));
+    ObArenaAllocator io_allocator;
     char *io_buf = nullptr;
     int64_t buf_len = -1;
     int64_t io_pos = 0;

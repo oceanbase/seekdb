@@ -67,7 +67,7 @@ public:
     row_store_type_(common::ENCODING_ROW_STORE), orig_schema_version_(0), dest_schema_version_(0),
     snapshot_version_(0), task_id_(0), execution_id_(-1), tablet_task_id_(0), data_format_version_(0),
     orig_schema_tablet_size_(0), user_parallelism_(0), concurrent_cnt_(0), ranges_(),
-    dest_lob_meta_tablet_id_(), allocator_("CompleteDataPar", OB_MALLOC_NORMAL_BLOCK_SIZE)
+    dest_lob_meta_tablet_id_(), allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
   {}
   ~ObComplementDataParam() { destroy(); }
   int init(const obcall::ObDDLLocalBuildArg &arg);
@@ -163,7 +163,7 @@ struct ObComplementDataContext final
 {
 public:
   ObComplementDataContext():
-    allocator_("DDL_COMPL_CTX", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     is_inited_(false), is_major_sstable_exist_(false), complement_data_ret_(common::OB_SUCCESS),
     lock_(ObLatchIds::COMPLEMENT_DATA_CONTEXT_LOCK), concurrent_cnt_(0),
     physical_row_count_(0), row_scanned_(0), row_inserted_(0), total_slice_cnt_(-1),

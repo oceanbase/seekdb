@@ -36,7 +36,7 @@ int alloc_log_cb(ObTxCtx *tx_ctx, ObTxLogCb *&log_cb)
     ret = OB_INVALID_ARGUMENT;
     TRANS_LOG(WARN, "invalid argument for allocating log callback", K(ret), KPC(tx_ctx),
               KPC(log_cb));
-  } else if (OB_ISNULL(new_log_cb = OB_NEW(ObTxLogCb, "TxLogCb"))) {
+  } else if (OB_ISNULL(new_log_cb = OB_NEW(ObTxLogCb))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     TRANS_LOG(WARN, "allocate log callback failed", K(ret), KPC(tx_ctx));
   } else if (OB_FAIL(new_log_cb->init(tx_ctx))) {
@@ -47,7 +47,7 @@ int alloc_log_cb(ObTxCtx *tx_ctx, ObTxLogCb *&log_cb)
   }
 
   if (OB_NOT_NULL(new_log_cb)) {
-    OB_DELETE(ObTxLogCb, "TxLogCb", new_log_cb);
+    OB_DELETE(ObTxLogCb, new_log_cb);
   }
 
   return ret;
@@ -56,7 +56,7 @@ int alloc_log_cb(ObTxCtx *tx_ctx, ObTxLogCb *&log_cb)
 void free_log_cb(ObTxLogCb *&log_cb)
 {
   if (OB_NOT_NULL(log_cb)) {
-    OB_DELETE(ObTxLogCb, "TxLogCb", log_cb);
+    OB_DELETE(ObTxLogCb, log_cb);
     log_cb = nullptr;
   }
 }

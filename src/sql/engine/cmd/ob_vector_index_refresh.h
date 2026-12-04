@@ -29,7 +29,7 @@ namespace sql {
 struct ObVectorRefreshIndexCtx {
 public:
   ObVectorRefreshIndexCtx()
-      : allocator_("VecRefCtx"),
+      : allocator_(),
         base_tb_id_(OB_INVALID_ID), domain_tb_id_(OB_INVALID_ID),
         index_id_tb_id_(OB_INVALID_ID), trans_(nullptr),
         refresh_method_(share::schema::ObVectorRefreshMethod::MAX) {}

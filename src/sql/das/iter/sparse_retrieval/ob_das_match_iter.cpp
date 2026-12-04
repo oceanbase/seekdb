@@ -129,7 +129,7 @@ private:
 ObDASMatchIter::ObDASMatchIter()
   : ObDASIter(ObDASIterType::DAS_ITER_ES_MATCH),
     mem_context_(nullptr),
-    myself_allocator_(lib::ObMemAttr("MatchIterSelf"), OB_MALLOC_NORMAL_BLOCK_SIZE),
+    myself_allocator_( OB_MALLOC_NORMAL_BLOCK_SIZE),
     ir_match_part_score_ctdef_(nullptr),
     ir_match_part_score_rtdef_(nullptr),
     eval_ctx_(nullptr),
@@ -165,7 +165,6 @@ int ObDASMatchIter::inner_init(ObDASIterParam &param)
     // do nothing
   } else {
     lib::ContextParam mem_param;
-    mem_param.set_mem_attr("DasMatchIter", ObCtxIds::DEFAULT_CTX_ID);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, mem_param))) {
     }
     ir_match_part_score_ctdef_ = match_param.ir_match_part_score_ctdef_;

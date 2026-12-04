@@ -391,7 +391,6 @@ public:
 
   int init(common::ObIAllocator &das_alloc,
            uint32_t row_extend_size = 0,
-           const char *label = "DasWriteBuffer",
            int64_t mem_ctx_id = common::ObCtxIds::DEFAULT_CTX_ID);
   OB_INLINE bool is_inited() const { return das_alloc_ != nullptr; }
   inline int64_t get_mem_used() const
@@ -454,7 +453,6 @@ private:
   static const int64_t DAS_WRITE_ROW_LIST_LEN = 128;
 private:
   common::ObIAllocator *das_alloc_;
-  common::ObMemAttr mem_attr_;
   BufferList buffer_list_;
   ObChunkDatumStore *datum_store_;
   DmlShadowRow *dml_shadow_row_;

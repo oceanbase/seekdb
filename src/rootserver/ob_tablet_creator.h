@@ -122,7 +122,7 @@ const static int64_t BATCH_ARG_SIZE = 1024 * 1024;  // 1M
       const share::SCN &major_frozen_scn,
       ObMySQLTransaction &trans)
                 : major_frozen_scn_(major_frozen_scn),
-                  allocator_("TbtCret"),
+                  allocator_(),
                   single_batch_arg_(NULL),
                   trans_(trans),
                   need_check_tablet_cnt_(false),

@@ -47,7 +47,6 @@ ObSimplePackageSchema &ObSimplePackageSchema::operator =(const ObSimplePackageSc
   return *this;
 }
 
-
 int64_t ObSimplePackageSchema::get_convert_size() const
 {
   int64_t convert_size = 0;
@@ -59,25 +58,24 @@ int64_t ObSimplePackageSchema::get_convert_size() const
 }
 
 ObPackageMgr::ObPackageMgr()
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(local_allocator_),
-      package_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PACKAGE_INFO_VECTOR, ObCtxIds::SCHEMA_SERVICE)),
-      package_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_PACKAGE_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      package_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_PACKAGE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      package_infos_(0, NULL),
+      package_id_map_(),
+      package_name_map_(),
       is_inited_(false)
 {
 }
 
 ObPackageMgr::ObPackageMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(allocator),
-      package_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_PACKAGE_INFO_VECTOR, ObCtxIds::SCHEMA_SERVICE)),
-      package_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_PACKAGE_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      package_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_PACKAGE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      package_infos_(0, NULL),
+      package_id_map_(),
+      package_name_map_(),
       is_inited_(false)
 {
 }
-
 
 int ObPackageMgr::init()
 {
@@ -105,7 +103,6 @@ void ObPackageMgr::reset()
     package_name_map_.clear();
   }
 }
-
 
 int ObPackageMgr::assign(const ObPackageMgr &other)
 {
@@ -185,7 +182,6 @@ int ObPackageMgr::add_packages(const ObIArray<ObSimplePackageSchema> &package_sc
   }
   return ret;
 }
-
 
 int ObPackageMgr::add_package(const ObSimplePackageSchema &package_schema)
 {
@@ -355,7 +351,6 @@ int ObPackageMgr::get_package_schemas_in_database(uint64_t database_id,
 
   return ret;
 }
-
 
 int ObPackageMgr::get_package_schema_count(int64_t &package_schema_count) const
 {

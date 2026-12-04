@@ -47,8 +47,8 @@ ObMicroBlockBufferHelper::ObMicroBlockBufferHelper()
     check_reader_helper_(),
     checksum_helper_(),
     check_datum_row_(),
-    allocator_("BlockBufHelper"),
-    seal_allocator_("BlockSeal")
+    allocator_(),
+    seal_allocator_()
 {
 }
 
@@ -481,9 +481,9 @@ ObMacroBlockWriter::ObMacroBlockWriter(const bool is_need_macro_buffer)
     is_need_macro_buffer_(is_need_macro_buffer),
     is_try_full_fill_macro_block_(true),
     curr_micro_column_checksum_(NULL),
-    allocator_("MaBlkWriter"),
-    index_builder_allocator_("MaBlkWriterIdx"),
-    rowkey_allocator_("MaBlkWriterRow"),
+    allocator_(),
+    index_builder_allocator_(),
+    rowkey_allocator_(),
     macro_reader_(),
     micro_rowkey_hashs_(),
     datum_row_(),
@@ -1572,7 +1572,7 @@ int ObMacroBlockWriter::prewarm_and_cluster_micro_blocks(const ObMacroBlock &mac
 {
   int ret = OB_SUCCESS;
   ObMicroBlockBareIterator micro_block_iter;
-  compaction::ObLocalArena iter_allocator_temp("MaBlkWriter");
+  compaction::ObLocalArena iter_allocator_temp;
   const bool need_pre_warm = macro_block.need_pre_warm();
   const bool need_clustered_micro_blocks = micro_index_clustered();
   if (!macro_block_id.is_valid()) {

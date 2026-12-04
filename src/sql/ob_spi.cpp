@@ -100,8 +100,7 @@ int ObSPIService::PLPrepareResult::init(
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr(ObModIds::OB_PL_TEMP,
-                    ObCtxIds::DEFAULT_CTX_ID)
+  param
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
     .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE);
   if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -119,8 +118,7 @@ int ObSPIResultSet::init(
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr(ObModIds::OB_RESULT_SET,
-                    ObCtxIds::DEFAULT_CTX_ID)
+  param
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
     .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE);
   if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -247,7 +245,7 @@ int ObSPIResultSet::is_set_global_var(ObSQLSessionInfo &session,
   int ret = OB_SUCCESS;
   has_global_variable = false;
   has_sys_var = false;
-  ObArenaAllocator allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_SET_VAR), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ParsedSql parsed;
   ObParser parser(allocator, session.get_sql_mode());
   if (sql.empty()) {
@@ -331,7 +329,6 @@ int ObSPIResultSet::check_nested_stmt_legal(ObExecContext &exec_ctx, const ObStr
   }
   return ret;
 }
-
 
 int ObSPIResultSet::set_cursor_env(ObSQLSessionInfo &session)
 {
@@ -447,8 +444,6 @@ void ObSPIResultSet::end_nested_stmt_if_need(ObPLExecCtx *pl_ctx, int &result)
   }
   return;
 }
-
-
 
 int ObSPIService::calc_obj_access_expr(ObPLExecCtx *ctx,
                                        const ObSqlExpression &expr,
@@ -732,7 +727,7 @@ int ObSPIService::spi_convert_objparam(ObPLExecCtx *ctx,
 {
   int ret = OB_SUCCESS;
   const ObPLDataType *expected_type;
-  ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   CK (OB_NOT_NULL(ctx));
   CK (OB_NOT_NULL(ctx->func_));
   CK (OB_NOT_NULL(ctx->exec_ctx_));
@@ -1287,7 +1282,7 @@ int ObSPIService::set_variable(ObPLExecCtx *ctx,
     ret = OB_INVALID_ARGUMENT;
   } else {
     ObSQLSessionInfo *session = ctx->exec_ctx_->get_my_session();
-    ObArenaAllocator allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_SET_VAR), OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     if (OB_ISNULL(session)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
@@ -1384,7 +1379,6 @@ int ObSPIService::set_variable(ObPLExecCtx *ctx,
   }
   return ret;
 }
-
 
 int ObSPIService::recreate_implicit_savapoint_if_need(pl::ObPLExecCtx *ctx, int &result)
 {
@@ -1508,7 +1502,7 @@ int ObSPIService::spi_inner_execute(ObPLExecCtx *ctx,
 
           bool can_retry = true;
           int64_t row_count = 0;
-          ObArenaAllocator allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_STATIC_SQL_EXEC), OB_MALLOC_NORMAL_BLOCK_SIZE);
+          ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
           {
             ObPLSPITraceIdGuard trace_id_guard(sql, ps_sql, *session, ret);
             ObPLSubPLSqlTimeGuard guard(ctx);
@@ -1626,7 +1620,7 @@ int ObSPIService::spi_query_into_expr_idx(ObPLExecCtx *ctx,
 {
   int ret = OB_SUCCESS;
 
-  ObArenaAllocator alloc("SpiTemp", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const ObSqlExpression **into_exprs = nullptr;
 
   MAKE_EXPR_BUFFER(alloc, into_exprs_idx, into_count, into_exprs);
@@ -1677,7 +1671,7 @@ int ObSPIService::spi_execute_with_expr_idx(ObPLExecCtx *ctx,
 {
   int ret = OB_SUCCESS;
 
-  ObArenaAllocator alloc("SpiTemp", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const ObSqlExpression **param_exprs = nullptr;
   const ObSqlExpression **into_exprs = nullptr;
 
@@ -1805,7 +1799,6 @@ int ObSPIService::spi_parse_prepare(common::ObIAllocator &allocator,
           prepare_result.route_sql_, pl_prepare_ctx, pl_prepare_result), K(sql));
         CK (OB_NOT_NULL(pl_prepare_result.result_set_));
 
-
         if (OB_SUCC(ret)) {
           OZ (ob_write_string(allocator, pl_prepare_result.result_set_->get_stmt_ps_sql(), prepare_result.ps_sql_));
           prepare_result.type_ = pl_prepare_result.result_set_->get_stmt_type();
@@ -1853,7 +1846,7 @@ int ObSPIService::calc_dynamic_sqlstr(
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "Dynamic sql is not a string");
   } else {
-    ObArenaAllocator temp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_DYNAMIC_SQL_EXEC), OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator temp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObString tmp_sql;
     ObString user_sql;
     ObCharsetType client_cs_type = CHARSET_INVALID;
@@ -1985,7 +1978,6 @@ int ObSPIService::dynamic_out_params(
   return ret;
 }
 
-
 int ObSPIService::check_dynamic_sql_legal(ObIAllocator &alloc,
                                           ObSqlString &sql_str,
                                           stmt::StmtType stmt_type,
@@ -2096,7 +2088,7 @@ int ObSPIService::spi_execute_immediate(ObPLExecCtx *ctx,
   const ObSqlExpression *sql = nullptr;
   const ObSqlExpression **into_exprs = nullptr;
 
-  ObArenaAllocator allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_DYNAMIC_SQL_EXEC), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
 
   stmt::StmtType stmt_type = stmt::T_NONE;
   ObString ps_sql;
@@ -2439,7 +2431,7 @@ int ObSPIService::spi_cursor_open_with_param_idx(ObPLExecCtx *ctx,
 
   const ObSqlExpression **sql_param_exprs = nullptr;
   const ObSqlExpression **actual_param_exprs = nullptr;
-  ObArenaAllocator alloc("SpiTemp", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
 
   MAKE_EXPR_BUFFER(alloc, sql_param_idx, sql_param_count, sql_param_exprs);
   MAKE_EXPR_BUFFER(alloc, actual_param_idx, cursor_param_count,
@@ -3029,7 +3021,7 @@ int ObSPIService::spi_cursor_fetch(ObPLExecCtx *ctx,
   ObPLCursorInfo *cursor = NULL;
   ObObjParam cur_var;
   ObCusorDeclareLoc loc;
-  ObArenaAllocator alloc("SpiTemp", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const ObSqlExpression **into_exprs = nullptr;
   MAKE_EXPR_BUFFER(alloc, into_exprs_idx, into_count, into_exprs);
   OZ (spi_get_cursor_info(ctx, package_id, routine_id, cursor_index, cursor, cur_var, loc));
@@ -3146,7 +3138,6 @@ int ObSPIService::spi_set_pl_exception_code(
     OX (sqlcode_info->get_stack_warning_buf().pop_back());
     OX (ctx->exec_ctx_->get_my_session()->set_show_warnings_buf(OB_SUCCESS));
   }
-
 
   return ret;
 }
@@ -3399,7 +3390,6 @@ int ObSPIService::spi_process_resignal(pl::ObPLExecCtx *ctx,
 
 #undef GET_INTEGER_FROM_OBJ
 
-
 int ObSPIService::spi_set_collection(const ObPLINS *ns,
                                        ObPLCollection &coll,
                                        int64_t n,
@@ -3470,7 +3460,7 @@ int ObSPIService::spi_copy_datum(ObPLExecCtx *ctx,
   ObIAllocator *copy_allocator = NULL;
   ObObjParam result;
   ObObjParam src_tmp;
-  ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   CK (OB_NOT_NULL(src));
   CK (OB_NOT_NULL(dest));
   if (OB_SUCC(ret)) {
@@ -3716,7 +3706,7 @@ int ObSPIService::construct_exec_params(ObPLExecCtx *ctx,
 {
   int ret = OB_SUCCESS;
   ObObjParam result;
-  ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   CK (OB_NOT_NULL(ctx));
   for (int64_t i = 0; OB_SUCC(ret) && i < param_count; ++i) {
     const ObSqlExpression *expr = static_cast<const ObSqlExpression*>(param_exprs[i]);
@@ -4245,7 +4235,6 @@ int ObSPIService::store_into_result(ObPLExecCtx *ctx,
   return ret;
 }
 
-
 int ObSPIService::get_package_var_info_by_expr(const ObSqlExpression *expr,
                                               uint64_t &package_id,
                                               uint64_t &var_idx)
@@ -4296,7 +4285,7 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
                              bool is_type_record)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObIAllocator *allocator = ctx->allocator_;
   ObExecContext *exec_ctx = ctx->exec_ctx_;
   ObPLCursorInfo *implicit_cursor = NULL;
@@ -4533,7 +4522,6 @@ int ObSPIService::get_result(ObPLExecCtx *ctx,
   return ret;
 }
 
-
 int ObSPIService::convert_obj(ObPLExecCtx *ctx,
                               ObCastCtx &cast_ctx,
                               bool is_strict,
@@ -4711,7 +4699,7 @@ int ObSPIService::store_result(ObPLExecCtx *ctx,
                                bool is_type_record)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_alloc(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   bool need_convert_type = true;
   ObSEArray<ObObj, OB_DEFAULT_SE_ARRAY_COUNT> tmp_obj_array;
   ObSEArray<ObObj, OB_DEFAULT_SE_ARRAY_COUNT> tmp_obj_array1;
@@ -5205,7 +5193,6 @@ int ObSPIService::get_result_type(ObPLExecCtx &ctx, const ObSqlExpression &expr,
   }
   return ret;
 }
-
 
 const ObInfixExprItem &ObSPIService::get_first_expr_item(const ObSqlExpression &expr)
 {

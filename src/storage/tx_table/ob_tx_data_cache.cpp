@@ -39,7 +39,7 @@ int ObTxDataCacheValue::init(const ObTxData &tx_data)
     if (TX_DATA_SLICE_SIZE == size) {
       // this tx data do not have undo actions, use reserved memory
       tx_data_buf = &reserved_buf_;
-    } else if (OB_ISNULL(tx_data_buf = server_malloc(size, "TX_DATA_CACHE"))) {
+    } else if (OB_ISNULL(tx_data_buf = server_malloc(size))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       STORAGE_LOG(WARN, "allocate memory for tx data cache value failed", KR(ret));
     } else {

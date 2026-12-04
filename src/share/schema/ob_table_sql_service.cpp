@@ -1107,7 +1107,6 @@ int ObTableSqlService::batch_add_columns_for_create_table(common::ObISQLClient &
   return ret;
 }
 
-
 int ObTableSqlService::add_columns_for_not_core(ObISQLClient &sql_client,
                                                 const ObTableSchema &table)
 {
@@ -1250,7 +1249,7 @@ int ObTableSqlService::rename_csts_in_inner_table(common::ObISQLClient &sql_clie
   
   
   ObTableSchema::const_constraint_iterator iter = table_schema.constraint_begin();
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA);
+  ObArenaAllocator allocator;
   ObDMLSqlSplicer dml_for_update;
   ObDMLSqlSplicer dml_for_insert;
   if (OB_FAIL(check_ddl_allowed(table_schema))) {
@@ -2205,7 +2204,6 @@ int ObTableSqlService::update_index_status(
   return ret;
 }
 
-
 int ObTableSqlService::update_index_type(const ObTableSchema &data_table_schema,
                                          const uint64_t index_table_id,
                                          const ObIndexType index_type,
@@ -2281,7 +2279,7 @@ int ObTableSqlService::gen_table_dml_without_check(
   const int64_t sub_part_num = sub_part_option.get_part_num();
   ObString index_params = table.get_index_params().empty() ? empty_str : table.get_index_params();
   const ObString parser_properties = table.get_parser_property_str().empty() ? empty_str : table.get_parser_property_str();
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA);
+  ObArenaAllocator allocator;
   if (OB_FAIL(dml.add_pk_column("table_id", ObSchemaUtils::get_extract_schema_id(
             table.get_table_id())))
       || OB_FAIL(dml.add_column("table_name", ObHexEscapeSqlStr(table.get_table_name())))
@@ -3006,7 +3004,6 @@ int ObTableSqlService::sync_aux_schema_version_for_history(
   return ret;
 }
 
-
 int ObTableSqlService::sync_schema_version_for_history(
   ObISQLClient &sql_client,
   ObTableSchema &schema,
@@ -3059,7 +3056,7 @@ int ObTableSqlService::gen_column_dml_without_check(
   int ret = OB_SUCCESS;
   ObString orig_default_value;
   ObString cur_default_value;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA);
+  ObArenaAllocator allocator;
   char *extended_type_info_buf = NULL;
   if (column.is_generated_column() ||
       ob_is_string_type(column.get_data_type()) ||

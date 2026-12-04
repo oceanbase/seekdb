@@ -110,7 +110,7 @@ int ObSharedExprResolver::add_new_instance(ObRawExprEntry &entry)
   SharedExprs *shared_exprs = NULL;
   void *ptr = NULL;
   if (OB_UNLIKELY(!shared_expr_map_.created()) &&
-      OB_FAIL(shared_expr_map_.create(128, "MergeSharedExpr"))) {
+      OB_FAIL(shared_expr_map_.create(128))) {
   } else if (OB_FAIL(shared_expr_map_.get_refactored(entry.hash_code_,
                                                      shared_exprs))) {
     if (OB_UNLIKELY(OB_HASH_NOT_EXIST != ret)) {

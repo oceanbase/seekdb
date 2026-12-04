@@ -539,8 +539,6 @@ int ObRangeGenerator::generate_complex_ranges(const ObRangeNode *node)
   return ret;
 }
 
-
-
 int ObRangeGenerator::formalize_complex_range(const ObRangeNode *node)
 {
   int ret = OB_SUCCESS;
@@ -1591,7 +1589,7 @@ int ObRangeGenerator::generate_tmp_geo_param(const ObRangeNode &node,
   ObString wkb_str;
   double distance = NAN;
   bool is_valid = false;
-  ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObDomainOpType op_type = GET_RANGE_NODE_DOMAIN_TYPE(&node);
   if (OB_UNLIKELY(!node.is_domain_node_ ||
                   node.node_id_ < 0 ||
@@ -1665,7 +1663,7 @@ int ObRangeGenerator::get_intersects_tmp_geo_param(uint32_t input_srid,
                                                    ObTmpGeoParam *geo_param)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator tmp_alloc(lib::ObLabel("GisIndex"), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSpatialCovering covering;
   const ObSrsItem *srs_item = NULL;
   common::ObSrsCacheGuard srs_guard;
@@ -1700,7 +1698,6 @@ int ObRangeGenerator::get_intersects_tmp_geo_param(uint32_t input_srid,
   }
 
   if (OB_SUCC(ret)) {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("SpatialCovering"));
     if (OB_FAIL(build_spatial_covering(buffer_geo.empty() ? wkb_str : buffer_geo,
                                        input_srid != 0 ? srs_item->is_geographical_srs() : false,
                                        srs_bound,
@@ -1770,7 +1767,6 @@ int ObRangeGenerator::get_coveredby_tmp_geo_param(uint32_t input_srid,
              OB_FAIL(srs_provider->get_srs_bounds(input_srid, srs_item, srs_bound))) {
   }
   if (OB_SUCC(ret)) {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("SpatialCovering"));
     if (OB_FAIL(build_spatial_covering(wkb_str,
                                        input_srid != 0 ? srs_item->is_geographical_srs() : false,
                                        srs_bound,
@@ -2004,7 +2000,7 @@ int ObRangeGenerator::get_spatial_relationship_by_mask(const ObObj& extra, ObDom
     op_type = ObDomainOpType::T_DOMAIN_OP_END;
   } else {
     ObString mask_str(extra.get_string());
-    common::ObArenaAllocator temp_allocator(lib::ObLabel("GisIndex"), OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator temp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObString upper_str;
     void* ptr = NULL;
     char *cmp_str = NULL;

@@ -909,7 +909,7 @@ int ObReferenceObjTable::get_or_add_def_obj_item(const uint64_t dep_obj_id,
   int ret = OB_SUCCESS;
   dep_obj_item = nullptr;
   if (!inited_) {
-    if (OB_FAIL(ref_obj_version_table_.create(32, "HashBucRefObj"))) {
+    if (OB_FAIL(ref_obj_version_table_.create(32))) {
     } else {
       inited_ = true;
     }

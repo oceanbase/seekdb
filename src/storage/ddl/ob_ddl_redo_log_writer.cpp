@@ -407,7 +407,7 @@ int ObDDLRedoLogWriter::write_auto_fork_log(
 {
   int ret = OB_SUCCESS;
   scn = SCN::min_scn();
-  ObArenaAllocator tmp_arena("ForkLogBuf", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
   logservice::ObLogBaseHeader base_header(logservice::ObLogBaseType::DDL_LOG_BASE_TYPE,
                                           replay_barrier_type);
   ObDDLClogHeader ddl_header(clog_type);
@@ -547,7 +547,6 @@ int ObDDLRedoLogHandle::wait(const int64_t timeout)
 ObDDLRedoLogWriter::ObDDLRedoLogWriter()
   : is_inited_(false), tablet_id_(), ddl_redo_handle_array_(), buffer_(nullptr)
 {
-  ddl_redo_handle_array_.set_attr(lib::ObMemAttr("DdlWriteHdl"));
 }
 
 int ObDDLRedoLogWriter::init(const ObTabletID &tablet_id)
@@ -586,7 +585,7 @@ int ObDDLRedoLogWriter::write_macro_block_log(
   } else if (OB_UNLIKELY(!redo_info.is_valid() || 0 == task_id)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObLSService>()->get_ls(ls))) {
-  } else if (nullptr == buffer_ && OB_ISNULL(buffer_ = static_cast<char *>(ob_malloc(BUF_SIZE, ObMemAttr("DDL_REDO_LOG"))))) {
+  } else if (nullptr == buffer_ && OB_ISNULL(buffer_ = static_cast<char *>(ob_malloc(BUF_SIZE)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(ddl_redo_handle_array_.push_back(ObDDLRedoLogHandle()))) {
   } else if (OB_FAIL(local_write_ddl_macro_redo(redo_info, task_id,
@@ -679,8 +678,6 @@ ObDDLRedoLogWriterCallback::ObDDLRedoLogWriterCallback()
   : is_inited_(false), param_(), ddl_writer_(), kv_mgr_handle_(), allocator_(),
     redo_info_array_(), macro_block_id_array_()
 {
-  redo_info_array_.set_attr(lib::ObMemAttr("DdlRedoInfo"));
-  macro_block_id_array_.set_attr(lib::ObMemAttr("DdlMacroIds"));
 }
 
 ObDDLRedoLogWriterCallback::~ObDDLRedoLogWriterCallback()

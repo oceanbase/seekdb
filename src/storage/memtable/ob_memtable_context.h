@@ -131,18 +131,16 @@ public:
   }
 };
 
-inline int init_memtable_fifo_allocator(ObFIFOAllocator &allocator, bool &is_inited,
-                                       const ObMemAttr &attr)
+inline int init_memtable_fifo_allocator(ObFIFOAllocator &allocator, bool &is_inited)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited)) {
-    if (OB_FAIL(allocator.init(NULL, common::OB_MALLOC_NORMAL_BLOCK_SIZE, attr))) {
+    if (OB_FAIL(allocator.init(NULL, common::OB_MALLOC_NORMAL_BLOCK_SIZE))) {
     } else {
       ATOMIC_STORE(&is_inited, true);
     }
   }
   if (OB_SUCC(ret)) {
-    allocator.set_attr(attr);
   }
   return ret;
 }
@@ -181,11 +179,10 @@ public:
   int init()
   {
     int ret = OB_SUCCESS;
-    ObMemAttr attr(ObModIds::OB_QUERY_ALLOCATOR);
     if (OB_UNLIKELY(free_count_ != alloc_count_)) {
       TRANS_LOG(ERROR, "query allocator leak found", K(alloc_count_), K(free_count_), K(alloc_size_));
     }
-    ret = init_memtable_fifo_allocator(allocator_, is_inited_, attr);
+    ret = init_memtable_fifo_allocator(allocator_, is_inited_);
     reset_memtable_allocator_stats(alloc_count_, free_count_, alloc_size_);
     return ret;
   }
@@ -213,9 +210,8 @@ public:
     }
     return ret;
   }
-  void* alloc(const int64_t size, const ObMemAttr &attr) override
+  void* alloc(const int64_t size) override
   {
-    UNUSED(attr);
     return alloc(size);
   }
   void free(void *ptr) override
@@ -251,11 +247,10 @@ public:
   int init()
   {
     int ret = OB_SUCCESS;
-    ObMemAttr attr(ObModIds::OB_MEMTABLE_CALLBACK, ObCtxIds::TX_CALLBACK_CTX_ID);
     if (OB_UNLIKELY(free_count_ != alloc_count_)) {
       TRANS_LOG(ERROR, "callback memory leak found", K(alloc_count_), K(free_count_), K(alloc_size_));
     }
-    ret = init_memtable_fifo_allocator(allocator_, is_inited_, attr);
+    ret = init_memtable_fifo_allocator(allocator_, is_inited_);
     reset_memtable_allocator_stats(alloc_count_, free_count_, alloc_size_);
     return ret;
   }
@@ -283,9 +278,8 @@ public:
     }
     return ret;
   }
-  void* alloc(const int64_t size, const ObMemAttr &attr) override
+  void* alloc(const int64_t size) override
   {
-    UNUSED(attr);
     return alloc(size);
   }
   void free(void *ptr) override

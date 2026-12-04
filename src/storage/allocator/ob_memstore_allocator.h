@@ -101,9 +101,8 @@ public:
     void* alloc(const int64_t size) {
       return NULL == host_? NULL: host_->alloc(*this, size);
     }
-    void* alloc(const int64_t size, const ObMemAttr &attr)
+    void* alloc(const int64_t size)
     {
-      UNUSEDx(attr);
       return alloc(size);
     }
     void free(void* ptr) {

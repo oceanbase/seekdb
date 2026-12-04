@@ -45,12 +45,11 @@ ObDiskUsageReportTask::ObDiskUsageReportTask()
 int ObDiskUsageReportTask::init(ObMySQLProxy &sql_proxy)
 {
   int ret = OB_SUCCESS;
-  lib::ObMemAttr mem_attr("DiskReport");
   if (is_inited_) {
     ret = OB_INIT_TWICE;
     STORAGE_LOG(WARN, "init twice", K(ret));
   } else if (OB_FAIL(result_map_.create(
-      static_cast<int64_t>(ObDiskReportFileType::TYPE_MAX) * 5, lib::ObMemAttr("OB_DISK_REP")))) {
+      static_cast<int64_t>(ObDiskReportFileType::TYPE_MAX) * 5))) {
   } else {
     sql_proxy_ = &sql_proxy;
     is_inited_ = true;

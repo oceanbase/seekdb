@@ -92,11 +92,9 @@ public:
   typedef typename ob_vector_traits<T>::const_iterator const_iterator;
   typedef typename ob_vector_traits<T>::difference_type difference_type;
 public:
-  explicit ObVector(Allocator *alloc = NULL, const lib::ObLabel &label = ObModIds::OB_MOD_DO_NOT_USE_ME);
-  explicit ObVector(int64_t size, Allocator *alloc = NULL,
-                    const lib::ObLabel &label = ObModIds::OB_MOD_DO_NOT_USE_ME);
-  explicit ObVector(int64_t size, Allocator *alloc,
-                    const lib::ObMemAttr &attr);
+  explicit ObVector(Allocator *alloc = NULL);
+  explicit ObVector(int64_t size, Allocator *alloc = NULL);
+  explicit ObVector(int64_t size, Allocator *alloc);
   virtual ~ObVector();
   int assign(const ObVector &other);
   ObVector<T, Allocator> &operator=(const ObVector<T, Allocator> &other);
@@ -111,9 +109,6 @@ public:
   iterator last() const { return mem_end_ - 1; }
   Allocator &get_allocator() const { return *pallocator_; }
   void set_allocator(Allocator &allc) { pallocator_ = &allc; }
-  void set_label(const lib::ObLabel &label) { pallocator_->set_label(label); }
-
-
   inline bool at(const int64_t index, value_type &v) const
   {
     bool bret = false;
@@ -187,12 +182,10 @@ public:
 
 public:
   ObSortedVector() {}
-  explicit ObSortedVector(int64_t size, Allocator *alloc = NULL,
-                          const lib::ObLabel &label = ObModIds::OB_MOD_DO_NOT_USE_ME)
-      : vector_(size, alloc, label) {}
-  ObSortedVector(int64_t size, Allocator *alloc,
-                 const lib::ObMemAttr &attr)
-      : vector_(size, alloc, attr) {}
+  explicit ObSortedVector(int64_t size, Allocator *alloc = NULL)
+      : vector_(size, alloc) {}
+  ObSortedVector(int64_t size, Allocator *alloc)
+      : vector_(size, alloc) {}
   virtual ~ObSortedVector() {}
   int assign(const ObSortedVector &other)
   {
@@ -293,6 +286,5 @@ private:
 } // end namespace oceanbase
 
 #include "ob_vector.ipp"
-
 
 #endif //OCEANBASE_ROOTSERVER_ROOTMETA_H_

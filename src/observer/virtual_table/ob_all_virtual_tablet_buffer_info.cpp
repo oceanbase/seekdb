@@ -61,8 +61,6 @@ int ObAllVirtualTabletBufferInfo::init(common::ObAddr &addr)
 int ObAllVirtualTabletBufferInfo::get_tablet_pool_infos()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr("TabletBuffer");
-  buffer_infos_.set_attr(attr);
   if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>()->get_tablet_buffer_infos(buffer_infos_))) {
   }
   return ret;

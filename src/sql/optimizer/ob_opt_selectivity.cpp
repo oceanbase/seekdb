@@ -1528,7 +1528,7 @@ int ObOptSelectivity::get_column_range_sel(const OptTableMetas &table_metas,
   const ObDMLStmt *stmt = ctx.get_stmt();
   uint64_t tid = col_expr.get_table_id();
   uint64_t cid = col_expr.get_column_id();
-  ObArenaAllocator allocator("ObSelRange", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObQueryRangeArray ranges;
   ObSEArray<ColumnItem, 1> column_items;
   bool use_hist = false;
@@ -1599,7 +1599,7 @@ int ObOptSelectivity::get_column_range_min_max(const OptSelectivityCtx &ctx,
   const ObDMLStmt *stmt = ctx.get_stmt();
   uint64_t tid = 0;
   uint64_t cid = 0;
-  ObArenaAllocator allocator("ObSelRange", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObQueryRangeArray ranges;
   ObSEArray<ColumnItem, 1> column_items;
   if (OB_ISNULL(stmt) || OB_ISNULL(col_expr) ||
@@ -1722,7 +1722,7 @@ int ObOptSelectivity::calc_column_range_selectivity(const OptTableMetas &table_m
     ObObj *new_start_obj = NULL;
     ObObj *new_end_obj = NULL;
     const ObDatumAccessContext *datum_access_ctx = NULL;
-    ObArenaAllocator tmp_alloc("ObOptSel");
+    ObArenaAllocator tmp_alloc;
     bool convert2sortkey = true;
     if (OB_FAIL(get_opt_selectivity_datum_access_ctx(ctx, datum_access_ctx))) {
     } else if (OB_FAIL(ObDbmsStatsUtils::truncate_string_for_opt_stats(
@@ -1947,7 +1947,7 @@ int ObOptSelectivity::get_single_range_out_of_bounds_sel(const ObObj &min_val,
   ObObj max_scalar;
   ObObj start_scalar;
   ObObj end_scalar;
-  ObArenaAllocator tmp_alloc("ObOptSel");
+  ObArenaAllocator tmp_alloc;
   selectivity = 0.0;
   if (OB_FAIL(ObDbmsStatsUtils::truncate_string_for_opt_stats(
           &start_val, tmp_alloc, new_start, datum_access_ctx)) ||
@@ -2364,7 +2364,7 @@ int ObOptSelectivity::get_range_sel_by_histogram(const OptSelectivityCtx &ctx,
         const ObObj *endobj = &endkey.get_obj_ptr()[0];
         ObObj *new_startobj = NULL;
         ObObj *new_endobj = NULL;
-        ObArenaAllocator tmp_alloc("ObOptSel");
+        ObArenaAllocator tmp_alloc;
         if (OB_FAIL(ObDbmsStatsUtils::truncate_string_for_opt_stats(
                 startobj, tmp_alloc, new_startobj, datum_access_ctx)) ||
             OB_FAIL(ObDbmsStatsUtils::truncate_string_for_opt_stats(
@@ -4306,7 +4306,7 @@ int ObHistEqualSelHelper::inner_get_sel(const OptSelectivityCtx &ctx,
   bool is_equal = false;
   ObObj *new_value = NULL;
   const ObDatumAccessContext *datum_access_ctx = NULL;
-  ObArenaAllocator tmp_alloc("ObOptSel");
+  ObArenaAllocator tmp_alloc;
   if (OB_FAIL(get_opt_selectivity_datum_access_ctx(ctx, datum_access_ctx))) {
   } else if (OB_FAIL(ObDbmsStatsUtils::truncate_string_for_opt_stats(
                  &compare_value_, tmp_alloc, new_value, datum_access_ctx))) {

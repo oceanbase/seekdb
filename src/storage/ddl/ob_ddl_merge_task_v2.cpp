@@ -269,7 +269,7 @@ int ObDDLMergeSliceTask::process()
 {
   int ret = OB_SUCCESS;
   ObIDag *dag = get_dag();
-  ObArenaAllocator allocator("MergeSlice");
+  ObArenaAllocator allocator;
   ObIDDLMergeHelper *merge_helper = nullptr;
   
   if (OB_ISNULL(dag)) {
@@ -321,7 +321,7 @@ int ObDDLMergeAssembleTask::process()
 {
   int ret = OB_SUCCESS;
   ObIDDLMergeHelper *merge_helper = nullptr;
-  ObArenaAllocator allocator(ObMemAttr("Ddl_Assm_Task"));
+  ObArenaAllocator allocator;
   ObTabletID target_tablet_id;
   ObWriteTabletParam *tablet_param = nullptr;
   ObTabletHandle tablet_handle;

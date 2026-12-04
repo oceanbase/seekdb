@@ -1081,7 +1081,7 @@ int ObSelectIntoOp::into_varlist()
   int ret = OB_SUCCESS;
   const ObIArray<ObExpr*> &select_exprs = MY_SPEC.select_exprs_;
   const ObIArray<ObString> &user_vars = MY_SPEC.user_vars_;
-  ObArenaAllocator lob_tmp_allocator("LobTmp", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator lob_tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const common::ObLobReadOptions *lob_read_options = nullptr;
   if (select_exprs.count() != user_vars.count()) {
     ret = OB_ERR_COLUMN_SIZE;

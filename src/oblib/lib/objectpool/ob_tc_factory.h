@@ -106,7 +106,6 @@ void ob_tc_factory_callback_on_put(T *obj, BoolType<false>)
 // T should be a derived class of common::DLink
 template < typename T,
            int64_t MAX_CLASS_NUM,
-           const char *LABEL,
            int64_t MEM_LIMIT = 1 << 24/*16MB*/,
            int32_t MAX_FREE_LIST_LENGTH = 1024 >
 class ObTCFactory
@@ -125,8 +124,8 @@ public:
   virtual ~ObTCFactory() {}
 private:
   // types and constants
-  typedef ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH> self_t;
-  typedef ObGlobalFactory<T, MAX_CLASS_NUM, LABEL> global_factory_t;
+  typedef ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH> self_t;
+  typedef ObGlobalFactory<T, MAX_CLASS_NUM> global_factory_t;
   typedef ObTCFreeList<T> freelist_t;
   static const int32_t MAX_OVERLIMIT_TIMES = 3;
 private:
@@ -147,14 +146,14 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObTCFactory);
 };
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
          int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-volatile ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>
-*ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::TC_FACTORY_LIST_HEAD = NULL;
+volatile ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>
+*ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::TC_FACTORY_LIST_HEAD = NULL;
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
 int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::ObTCFactory()
+ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::ObTCFactory()
   : freelists_(),
     mem_size_(0),
     get_count_(),
@@ -166,10 +165,10 @@ ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::ObTCFacto
   memset(put_count_, 0, sizeof(put_count_));
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
          int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>
-*ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::get_instance()
+ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>
+*ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::get_instance()
 {
   auto *instance = GET_TSI(self_t);
   if (OB_ISNULL(instance)) {
@@ -188,9 +187,9 @@ ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>
   return instance;
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
 int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-T *ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::get(
+T *ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::get(
     int32_t type_id)
 {
   T *ptr_ret = NULL;
@@ -218,9 +217,9 @@ T *ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::get(
   return ptr_ret;
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
          int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-         T *ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::get_from_global_factory(
+         T *ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::get_from_global_factory(
              int32_t type_id, int32_t obj_size)
 {
   T *ptr_ret = NULL;
@@ -266,9 +265,9 @@ template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
   return ptr_ret;
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
 int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-void ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::put(
+void ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::put(
     T *ptr)
 {
   if (OB_LIKELY(NULL != ptr)) {
@@ -296,9 +295,9 @@ void ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::put(
   }
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
          int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-void ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::list_too_long(
+void ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::list_too_long(
     freelist_t &list, int32_t type_id, int32_t obj_size)
 {
   global_factory_t *gfactory = global_factory_t::get_instance();
@@ -325,9 +324,9 @@ void ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::list
   }
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
 int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-void ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::garbage_collect()
+void ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::garbage_collect()
 {
   int ret = OB_SUCCESS;
   global_factory_t *gfactory = global_factory_t::get_instance();
@@ -364,9 +363,9 @@ void ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::garb
   }
 }
 
-template <typename T, int64_t MAX_CLASS_NUM, const char *LABEL,
+template <typename T, int64_t MAX_CLASS_NUM,
 int64_t MEM_LIMIT, int32_t MAX_FREE_LIST_LENGTH>
-void ObTCFactory<T, MAX_CLASS_NUM, LABEL, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::stat()
+void ObTCFactory<T, MAX_CLASS_NUM, MEM_LIMIT, MAX_FREE_LIST_LENGTH>::stat()
 {
   int ret = OB_SUCCESS;
   self_t *tc_factory = const_cast<self_t *>(TC_FACTORY_LIST_HEAD);

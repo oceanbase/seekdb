@@ -21,7 +21,7 @@ namespace oceanbase
 namespace storage
 {
 ObEmptyReadBucket::ObEmptyReadBucket()
-  : allocator_(ObModIds::OB_BLOOM_FILTER, OB_MALLOC_NORMAL_BLOCK_SIZE),
+  : allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     buckets_(NULL),
     bucket_size_(0)
 {

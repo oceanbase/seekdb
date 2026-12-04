@@ -39,18 +39,15 @@ ObBucketLock::~ObBucketLock()
 
 int ObBucketLock::init(
   const uint64_t bucket_cnt,
-  const uint32_t latch_id,
-  const lib::ObLabel &label)
+  const uint32_t latch_id)
 {
-  attr_.label_ = label;
   
   return init(bucket_cnt, latch_id, attr_);
 }
 
 int ObBucketLock::init(
   const uint64_t bucket_cnt,
-  const uint32_t latch_id,
-  const ObMemAttr &attr)
+  const uint32_t latch_id)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
@@ -61,11 +58,10 @@ int ObBucketLock::init(
     ret = OB_INVALID_ARGUMENT;
     COMMON_LOG(WARN, "Invalid argument, ", K(bucket_cnt), K(latch_id), K(ret));
   } else {
-    attr_ = attr;
     bucket_cnt_ = bucket_cnt;
     latch_cnt_ = bucket_cnt_ / 8 + 1;
     void *buf = NULL;
-    if (OB_UNLIKELY(NULL == (buf = ob_malloc(latch_cnt_ * sizeof(ObLatch), attr_)))) {
+    if (OB_UNLIKELY(NULL == (buf = ob_malloc(latch_cnt_ * sizeof(ObLatch))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       COMMON_LOG(ERROR, "Fail to allocate memory, ", K_(latch_cnt), K(ret));
     } else {

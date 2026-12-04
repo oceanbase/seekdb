@@ -70,7 +70,7 @@ ObICopyMacroBlockReader::CopyMacroBlockReadData::CopyMacroBlockReadData()
     macro_data_(),
     macro_meta_(nullptr),
     macro_block_id_(),
-    allocator_("CopyMacroRead")
+    allocator_()
 {
 }
 
@@ -150,7 +150,7 @@ void ObICopyMacroBlockReader::CopyMacroBlockReadData::set_macro_block_id(const M
 ObCopyMacroBlockHandle::ObCopyMacroBlockHandle()
   : is_reuse_macro_block_(false),
     read_handle_(),
-    allocator_("CMacBlockHandle"),
+    allocator_(),
     macro_meta_(nullptr)
 {
 }
@@ -201,13 +201,9 @@ ObCopyMacroBlockObProducer::ObCopyMacroBlockObProducer()
     datum_range_(),
     allocator_(),
     second_meta_iterator_(),
-    io_allocator_("CMBP_IOUB", OB_MALLOC_NORMAL_BLOCK_SIZE),
-    meta_row_buf_("CopyMacroMetaRow")
+    io_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
+    meta_row_buf_()
 {
-  ObMemAttr attr_tablet_alloc("HaTabletHdl");
-  tablet_allocator_.set_attr(attr_tablet_alloc);
-  ObMemAttr attr_copy_macro_block("CopyMacroBlock");
-  allocator_.set_attr(attr_copy_macro_block);
 }
 
 ObCopyMacroBlockObProducer::~ObCopyMacroBlockObProducer()
@@ -623,7 +619,6 @@ int ObCopyTabletsSSTableInfoObProducer::get_next_tablet_sstable_info(
 }
 
 
-
 ObCopySSTableInfoObProducer::ObCopySSTableInfoObProducer()
   : is_inited_(false),
     ls_id_(),
@@ -999,8 +994,6 @@ ObCopySSTableMacroRangeObProducer::ObCopySSTableMacroRangeObProducer()
     allocator_(),
     second_meta_iterator_()
 {
-  ObMemAttr attr("CopySSTMacro");
-  allocator_.set_attr(attr);
 }
 
 int ObCopySSTableMacroRangeObProducer::init(

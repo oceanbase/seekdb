@@ -35,11 +35,9 @@ public:
 public:
   int init(const int64_t max_num, char *buf);
   int init(const int64_t max_num,
-           ObIAllocator *allocator = global_default_allocator,
-           const lib::ObLabel &label = ObModIds::OB_FIXED_QUEUE);
+           ObIAllocator *allocator = global_default_allocator);
   int init(const int64_t max_num,
-           ObIAllocator *allocator,
-           const lib::ObMemAttr &attr);
+           ObIAllocator *allocator);
   void destroy();
 public:
   int push(T *ptr);
@@ -86,15 +84,13 @@ ObFixedQueue<T>::~ObFixedQueue()
 }
 
 template <typename T>
-int ObFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator, const lib::ObLabel &label)
+int ObFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator)
 {
-  lib::ObMemAttr attr;
-  attr.label_ = label;
-  return init(max_num, allocator, attr);
+  return init(max_num, allocator);
 }
 
 template <typename T>
-int ObFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator, const lib::ObMemAttr &attr)
+int ObFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator)
 {
   int ret = common::OB_SUCCESS;
   if (NULL == allocator || 0 >= max_num) {
@@ -102,7 +98,7 @@ int ObFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator, const 
   } else if (is_inited_) {
     ret = common::OB_INIT_TWICE;
   } else if (NULL == (array_ = static_cast<ArrayItem *>(allocator->alloc(
-                                                            sizeof(ArrayItem) * max_num, attr)))) {
+                                                            sizeof(ArrayItem) * max_num)))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
   } else {
     memset(array_, 0, sizeof(ArrayItem) * max_num);
@@ -272,9 +268,8 @@ public:
   }
 public:
   int init(const int64_t max_num,
-           ObIAllocator *allocator = global_default_allocator,
-           const lib::ObLabel &label = ObModIds::OB_FIXED_QUEUE);
-  int init(const int64_t max_num, ObIAllocator *allocator, const lib::ObMemAttr &attr);
+           ObIAllocator *allocator = global_default_allocator);
+  int init(const int64_t max_num, ObIAllocator *allocator);
   void destroy();
 public:
   int push(T *ptr);
@@ -302,14 +297,12 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObOrderedFixedQueue);
 };
 template <typename T>
-int ObOrderedFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator, const lib::ObLabel &label)
+int ObOrderedFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator)
 {
-  lib::ObMemAttr attr;
-  attr.label_ = label;
-  return init(max_num, allocator, attr);
+  return init(max_num, allocator);
 }
 template <typename T>
-int ObOrderedFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator, const lib::ObMemAttr &attr)
+int ObOrderedFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator)
 {
   int ret = common::OB_SUCCESS;
   if (NULL == allocator || 0 >= max_num) {
@@ -317,7 +310,7 @@ int ObOrderedFixedQueue<T>::init(const int64_t max_num, ObIAllocator *allocator,
   } else if (is_inited_) {
     ret = common::OB_INIT_TWICE;
   } else if (NULL == (array_ = static_cast<ArrayItem *>(allocator->alloc(
-                                                            sizeof(ArrayItem) * max_num, attr)))) {
+                                                            sizeof(ArrayItem) * max_num)))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
   } else {
     for (int i = 0; i < max_num; i++) {

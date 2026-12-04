@@ -235,7 +235,7 @@ int ObMPStmtFetch::response_result(pl::ObPLServerCursorInfo &cursor,
         bool need_fetch = true;
         int64_t cur = 0;
         const ColumnsFieldArray *fields = NULL;
-        ObArenaAllocator allocator(ObModIds::OB_SQL_EXECUTOR);
+        ObArenaAllocator allocator;
         ObSchemaGetterGuard schema_guard;
         SMART_VAR(ObExecContext, tmp_exec_ctx, allocator) {
           if (cursor.is_streaming()) {
@@ -257,8 +257,6 @@ int ObMPStmtFetch::response_result(pl::ObPLServerCursorInfo &cursor,
               }
             } else {
               tmp_exec_ctx.set_my_session(&session);
-              tmp_exec_ctx.set_mem_attr(ObMemAttr(ObModIds::OB_SQL_EXEC_CONTEXT,
-                                                  ObCtxIds::EXECUTE_CTX_ID));
               get_observer_sql_engine()->bind_exec_context_runtime_services(tmp_exec_ctx);
               exec_ctx = &tmp_exec_ctx;
               if (OB_ISNULL(cursor.get_spi_cursor())) {

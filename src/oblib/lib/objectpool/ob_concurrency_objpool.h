@@ -49,8 +49,8 @@ class ObFixedClassAllocator
 public:
   using object_type = T;
 public:
-  ObFixedClassAllocator(const ObMemAttr &attr, int64_t nway, int32_t slice_cnt = 0)
-    : allocator_(sizeof(T) + sizeof(ObClassMeta), attr,
+  ObFixedClassAllocator( int64_t nway, int32_t slice_cnt = 0)
+    : allocator_(sizeof(T) + sizeof(ObClassMeta),
                  0 == slice_cnt ? choose_blk_size(sizeof(T) + sizeof(ObClassMeta)) :
                                   ObBlockSlicer::get_blk_size(sizeof(T) + sizeof(ObClassMeta), slice_cnt))
   {
@@ -75,9 +75,9 @@ public:
     return blk_size;
   }
 
-  static ObFixedClassAllocator<T> *get(const char* label = "ConcurObjPool")
+  static ObFixedClassAllocator<T> *get()
   {
-    static ObFixedClassAllocator<T> instance(ObMemAttr(label),
+    static ObFixedClassAllocator<T> instance(
                                              common::get_cpu_count());
     return &instance;
   }
@@ -136,7 +136,7 @@ inline void free_helper(T *ptr)
 #define op_alloc_args(type, args...) \
   ({ \
     common::ObFixedClassAllocator<type> *instance = \
-      common::ObFixedClassAllocator<type>::get(#type); \
+      common::ObFixedClassAllocator<type>::get(); \
     op_instance_alloc_args(instance, type, args); \
   })
 

@@ -352,11 +352,11 @@ public:
 public:
   ObCartesianLineString(uint32_t srid, ObIAllocator &allocator)
     : ObLineString(srid),
-      points_(ModulePageAllocator(allocator, "GISModule"), POINT_PAGE_SIZE_GEO) {}
+      points_(ModulePageAllocator(allocator), POINT_PAGE_SIZE_GEO) {}
 
   ObCartesianLineString()
     : ObLineString(0),
-      points_(ModulePageAllocator(CURRENT_CONTEXT->get_arena_allocator(), "GISModule"), POINT_PAGE_SIZE_GEO) {}
+      points_(ModulePageAllocator(CURRENT_CONTEXT->get_arena_allocator()), POINT_PAGE_SIZE_GEO) {}
 
   ObCartesianLineString(const ObCartesianLineString&) = default;
   ObCartesianLineString &operator=(const ObCartesianLineString&) = default;
@@ -404,11 +404,11 @@ public:
 public:
   ObGeographLineString(uint32_t srid, ObIAllocator &allocator)
     : ObLineString(srid),
-      points_(ModulePageAllocator(allocator, "GISModule"), POINT_PAGE_SIZE_GEO) {}
+      points_(ModulePageAllocator(allocator), POINT_PAGE_SIZE_GEO) {}
 
   ObGeographLineString()
     : ObLineString(0),
-      points_(ModulePageAllocator(CURRENT_CONTEXT->get_arena_allocator(), "GISModule"), POINT_PAGE_SIZE_GEO) {}
+      points_(ModulePageAllocator(CURRENT_CONTEXT->get_arena_allocator()), POINT_PAGE_SIZE_GEO) {}
 
   ObGeographLineString(const ObGeographLineString&) = default;
   ObGeographLineString &operator=(const ObGeographLineString&) = default;
@@ -567,12 +567,12 @@ public:
   ObCartesianPolygon(uint32_t srid, ObIAllocator &allocator)
     : ObPolygon(srid),
       exterior_(srid, allocator),
-      inner_rings_(ModulePageAllocator(allocator, "GISModule"), LINE_PAGE_SIZE_GEO) {}
+      inner_rings_(ModulePageAllocator(allocator), LINE_PAGE_SIZE_GEO) {}
 
   ObCartesianPolygon()
     : ObPolygon(),
       exterior_(),
-      inner_rings_(ModulePageAllocator(CURRENT_CONTEXT->get_arena_allocator(), "GISModule"), LINE_PAGE_SIZE_GEO) {}
+      inner_rings_(ModulePageAllocator(CURRENT_CONTEXT->get_arena_allocator()), LINE_PAGE_SIZE_GEO) {}
   ObCartesianPolygon(const ObCartesianPolygon &v) = default;
   ObCartesianPolygon &operator=(const ObCartesianPolygon &rhs) = default;
   ~ObCartesianPolygon() {};
@@ -609,12 +609,12 @@ public:
   ObGeographPolygon(uint32_t srid, ObIAllocator &allocator)
     : ObPolygon(srid),
       exterior_(srid, allocator),
-      inner_rings_(ModulePageAllocator(allocator, "GISModule"), LINE_PAGE_SIZE_GEO) {}
+      inner_rings_(ModulePageAllocator(allocator), LINE_PAGE_SIZE_GEO) {}
 
   ObGeographPolygon()
     : ObPolygon(0),
       exterior_(),
-      inner_rings_(ModulePageAllocator(CURRENT_CONTEXT->get_arena_allocator(), "GISModule"), LINE_PAGE_SIZE_GEO) {}
+      inner_rings_(ModulePageAllocator(CURRENT_CONTEXT->get_arena_allocator()), LINE_PAGE_SIZE_GEO) {}
   ObGeographPolygon(const ObGeographPolygon &v) = default;
   ObGeographPolygon &operator=(const ObGeographPolygon &rhs) = default;
   ~ObGeographPolygon() {};
@@ -722,7 +722,7 @@ public:
 public:
   ObCartesianMultipoint(uint32_t srid, ObIAllocator &allocator)
     : ObMultipoint(srid),
-      points_(ModulePageAllocator(allocator, "GISModule"), POINT_PAGE_SIZE_GEO) {}
+      points_(ModulePageAllocator(allocator), POINT_PAGE_SIZE_GEO) {}
 
   ObCartesianMultipoint()
     : ObMultipoint(),
@@ -770,7 +770,7 @@ public:
 public:
   ObGeographMultipoint(uint32_t srid, ObIAllocator &allocator)
     : ObMultipoint(srid),
-      points_(ModulePageAllocator(allocator, "GISModule"), POINT_PAGE_SIZE_GEO) {}
+      points_(ModulePageAllocator(allocator), POINT_PAGE_SIZE_GEO) {}
 
   ObGeographMultipoint()
     : ObMultipoint(),
@@ -843,7 +843,7 @@ public:
 public:
   ObCartesianMultilinestring(uint32_t srid, ObIAllocator &allocator)
     : ObMultilinestring(srid),
-      lines_(ModulePageAllocator(allocator, "GISModule"), LINE_PAGE_SIZE_GEO) {}
+      lines_(ModulePageAllocator(allocator), LINE_PAGE_SIZE_GEO) {}
 
   ObCartesianMultilinestring()
     : ObMultilinestring(),
@@ -892,7 +892,7 @@ public:
 public:
   ObGeographMultilinestring(uint32_t srid, ObIAllocator &allocator)
     : ObMultilinestring(srid),
-      lines_(ModulePageAllocator(allocator, "GISModule"), LINE_PAGE_SIZE_GEO) {}
+      lines_(ModulePageAllocator(allocator), LINE_PAGE_SIZE_GEO) {}
 
   ObGeographMultilinestring()
     : ObMultilinestring(),
@@ -969,7 +969,7 @@ public:
 public:
   ObCartesianMultipolygon(uint32_t srid, ObIAllocator &allocator)
     : ObMultipolygon(srid),
-      polygons_(ModulePageAllocator(allocator, "GISModule"), POLY_PAGE_SIZE_GEO) {}
+      polygons_(ModulePageAllocator(allocator), POLY_PAGE_SIZE_GEO) {}
 
   ObCartesianMultipolygon()
     : ObMultipolygon(),
@@ -1018,7 +1018,7 @@ public:
 public:
   ObGeographMultipolygon(uint32_t srid, ObIAllocator &allocator)
     : ObMultipolygon(srid),
-      polygons_(ModulePageAllocator(allocator, "GISModule"), POLY_PAGE_SIZE_GEO) {}
+      polygons_(ModulePageAllocator(allocator), POLY_PAGE_SIZE_GEO) {}
 
   ObGeographMultipolygon()
     : ObMultipolygon(),
@@ -1170,7 +1170,7 @@ public:
 public:
   ObCartesianGeometrycollection(uint32_t srid, ObIAllocator &allocator)
     : ObGeometrycollection(srid),
-      geoms_(GEOM_PAGE_SIZE_GEO, ModulePageAllocator(allocator, "GISModule")) {}
+      geoms_(GEOM_PAGE_SIZE_GEO, ModulePageAllocator(allocator)) {}
 
   ObCartesianGeometrycollection()
     : ObGeometrycollection(),
@@ -1225,7 +1225,7 @@ public:
 public:
   ObGeographGeometrycollection(uint32_t srid, ObIAllocator &allocator)
     : ObGeometrycollection(srid),
-      geoms_(GEOM_PAGE_SIZE_GEO, ModulePageAllocator(allocator, "GISModule")) {}
+      geoms_(GEOM_PAGE_SIZE_GEO, ModulePageAllocator(allocator)) {}
 
   ObGeographGeometrycollection()
     : ObGeometrycollection(),

@@ -50,7 +50,7 @@ int ObTxLoopWorker::start()
   int ret = OB_SUCCESS;
 
   TRANS_LOG(INFO, "[Tx Loop Worker] start");
-  if (OB_FAIL(timer_.init("TxLoopWorkerTimer", ObMemAttr("TxLoopWorker")))) {
+  if (OB_FAIL(timer_.init("TxLoopWorkerTimer"))) {
   } else if (OB_FAIL(timer_.schedule(*this, LOOP_INTERVAL, true/*is_repeat*/))) {
   } else {
     stop_flag_ = false;

@@ -172,7 +172,7 @@ int ObBootstrap::execute_bootstrap()
 {
   int ret = OB_SUCCESS;
   bool already_bootstrap = true;
-  ObArenaAllocator arena_allocator("InnerTableSchem", OB_MALLOC_MIDDLE_BLOCK_SIZE);
+  ObArenaAllocator arena_allocator(OB_MALLOC_MIDDLE_BLOCK_SIZE);
   ObSArray<ObTableSchema> table_schemas;
   begin_ts_ = ObTimeUtility::current_time();
   ObPartitionCreator partition_creator;
@@ -478,7 +478,7 @@ int ObBootstrap::create_sys_table_partitions(const common::ObIArray<share::schem
       // construct hashset table_id -> table_schema
       common::hash::ObHashMap<uint64_t, const share::schema::ObTableSchema*> table_id_to_schema;
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(table_id_to_schema.create(hash::cal_next_prime(table_schemas.count()), "TidToSchemaMap"))) {
+        if (OB_FAIL(table_id_to_schema.create(hash::cal_next_prime(table_schemas.count())))) {
         } else {
           for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas.count(); ++i) {
             if (OB_FAIL(table_id_to_schema.set_refactored(table_schemas.at(i).get_table_id(), &table_schemas.at(i)))) {

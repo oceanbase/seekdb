@@ -28,11 +28,11 @@ namespace oceanbase
 {
 namespace common
 {
-template <typename T, const char *LABEL, int64_t LOCAL_ARRAY_SIZE>
+template <typename T, int64_t LOCAL_ARRAY_SIZE>
 class ObSimpleIterator
 {
 public:
-  ObSimpleIterator() : item_arr_(LABEL, OB_MALLOC_NORMAL_BLOCK_SIZE) { reset(); }
+  ObSimpleIterator() : item_arr_(OB_MALLOC_NORMAL_BLOCK_SIZE) { reset(); }
   ~ObSimpleIterator() {};
   void reset();
 
@@ -46,15 +46,15 @@ private:
   typename common::ObSEArray<T, LOCAL_ARRAY_SIZE>::iterator it_;
 };
 
-template <typename T, const char *LABEL, int64_t LOCAL_ARRAY_SIZE>
-void ObSimpleIterator<T, LABEL, LOCAL_ARRAY_SIZE>::reset()
+template <typename T, int64_t LOCAL_ARRAY_SIZE>
+void ObSimpleIterator<T, LOCAL_ARRAY_SIZE>::reset()
 {
   is_ready_ = false;
   item_arr_.reset();
 }
 
-template <typename T, const char *LABEL, int64_t LOCAL_ARRAY_SIZE>
-int ObSimpleIterator<T, LABEL, LOCAL_ARRAY_SIZE>::push(const T &item)
+template <typename T, int64_t LOCAL_ARRAY_SIZE>
+int ObSimpleIterator<T, LOCAL_ARRAY_SIZE>::push(const T &item)
 {
   int ret = OB_SUCCESS;
 
@@ -69,8 +69,8 @@ int ObSimpleIterator<T, LABEL, LOCAL_ARRAY_SIZE>::push(const T &item)
   return ret;
 }
 
-template <typename T, const char *LABEL, int64_t LOCAL_ARRAY_SIZE>
-int ObSimpleIterator<T, LABEL, LOCAL_ARRAY_SIZE>::set_ready()
+template <typename T, int64_t LOCAL_ARRAY_SIZE>
+int ObSimpleIterator<T, LOCAL_ARRAY_SIZE>::set_ready()
 {
   int ret = OB_SUCCESS;
 
@@ -90,8 +90,8 @@ int ObSimpleIterator<T, LABEL, LOCAL_ARRAY_SIZE>::set_ready()
  * During the traversal, the first row returns item_arr_..begin();
  * The next one returns ++it, which helps in judging whether it has reached the end, avoiding the risk of array out-of-bounds.
  */
-template <typename T, const char *LABEL, int64_t LOCAL_ARRAY_SIZE>
-int ObSimpleIterator<T, LABEL, LOCAL_ARRAY_SIZE>::get_next(T &item)
+template <typename T, int64_t LOCAL_ARRAY_SIZE>
+int ObSimpleIterator<T, LOCAL_ARRAY_SIZE>::get_next(T &item)
 {
   int ret = OB_SUCCESS;
 

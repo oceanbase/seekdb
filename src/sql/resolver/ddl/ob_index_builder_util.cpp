@@ -587,7 +587,7 @@ int ObIndexBuilderUtil::adjust_ordinary_index_column_args(
     } else {
       //parse ordinary index expr as the real expr(maybe column expression)
       const ObString &index_expr_def = new_sort_item.column_name_;
-      ObArenaAllocator allocator(ObModIds::OB_SQL_EXPR);
+      ObArenaAllocator allocator;
       ObRawExprFactory expr_factory(allocator);
       SMART_VAR(sql::ObSQLSessionInfo, session) {
         SMART_VARS_2((sql::ObExecContext, exec_ctx, allocator), (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {

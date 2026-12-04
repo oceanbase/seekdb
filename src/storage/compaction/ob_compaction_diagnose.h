@@ -219,17 +219,11 @@ public:
       page_size_(0),
       version_(0),
       seq_num_(0),
-      pool_label_(),
-      bucket_label_(),
-      node_label_(),
       lock_(common::ObLatchIds::INFO_MGR_LOCK),
       rwlock_(common::ObLatchIds::INFO_MGR_LOCK),
       allocator_(),
       info_list_()
   {
-    MEMSET(pool_label_, '\0', sizeof(pool_label_));
-    MEMSET(bucket_label_, '\0', sizeof(bucket_label_));
-    MEMSET(node_label_, '\0', sizeof(node_label_));
   }
   virtual ~ObIDiagnoseInfoMgr() { destroy(); }
 
@@ -237,7 +231,6 @@ public:
   static void add_compaction_info_param(char *buf, const int64_t buf_size, const char* str);
 
   int init(bool with_map,
-           const char* basic_label,
            const int64_t page_size=INFO_PAGE_SIZE,
            int64_t max_size=INFO_MAX_SIZE);
 
@@ -281,9 +274,6 @@ protected:
   int64_t page_size_;
   uint64_t version_; // locked by rwlock_
   uint64_t seq_num_; // locked by lock_
-  char pool_label_[lib::ObLabel::MAX_LENGTH + 1];
-  char bucket_label_[lib::ObLabel::MAX_LENGTH + 1];
-  char node_label_[lib::ObLabel::MAX_LENGTH + 1];
   common::SpinRWLock lock_;
   common::SpinRWLock rwlock_;
   ObFIFOAllocator allocator_;
@@ -524,7 +514,7 @@ class ObCompactionDiagnoseIterator
 {
 public:
   ObCompactionDiagnoseIterator()
-   : allocator_("CompDiagnose"),
+   : allocator_(),
      info_array_(nullptr),
      cnt_(0),
      cur_idx_(0),

@@ -233,9 +233,9 @@ def make_cpp_file(pdir, cpp_file_name, sorted_list):
   cpp_file.write("{\n");
   cpp_file.write("static ObSysVarFromJson ObSysVars[ObSysVarMeta::ALL_SYS_VARS_COUNT];\n")
   cpp_file.write("static ObObj ObSysVarDefaultValues[ObSysVarMeta::ALL_SYS_VARS_COUNT];\n")
-  cpp_file.write("static ObArenaAllocator ObSysVarAllocator(ObModIds::OB_COMMON_SYS_VAR_DEFAULT_VALUE);\n")
+  cpp_file.write("static ObArenaAllocator ObSysVarAllocator;\n")
   cpp_file.write("static ObObj ObSysVarBaseValues[ObSysVarMeta::ALL_SYS_VARS_COUNT];\n")
-  cpp_file.write("static ObArenaAllocator ObBaseSysVarAllocator(ObModIds::OB_COMMON_SYS_VAR_DEFAULT_VALUE);\n")
+  cpp_file.write("static ObArenaAllocator ObBaseSysVarAllocator;\n")
   cpp_file.write("static int64_t ObSysVarsIdToArrayIdx[ObSysVarMeta::OB_MAX_SYS_VAR_ID];\n")
   cpp_file.write("// In VarsInit, it is necessary to determine whether the id corresponding to the current maximum SysVars is greater than OB_MAX_SYS_VAR_ID\n")
   cpp_file.write("// If it is greater than OB_MAX_SYS_VAR_ID, it indicates that there are invalid SysVarsId\n")
@@ -869,7 +869,7 @@ namespace sql
 
   wfile.write("""
 ObSysVarFactory::ObSysVarFactory()
-  : allocator_(ObMemAttr(ObModIds::OB_COMMON_SYS_VAR_FAC)),
+  : allocator_(),
     store_(nullptr), store_buf_(nullptr), all_sys_vars_created_(false)
 {
 }

@@ -171,7 +171,7 @@ int ObJoinFilterOpInput::init_shared_msgs(
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     array_ptr = new(ptr) ObArray<ObP2PDatahubMsgBase *>();
-    array_ptr->set_attr(ObMemAttr("JFArray"));
+
     ObP2PDatahubMsgBase *msg_ptr = nullptr;
     for (int i = 0; i < spec.rf_infos_.count() && OB_SUCC(ret); ++i) {
       msg_ptr = nullptr;
@@ -249,9 +249,7 @@ int ObJoinFilterOpInput::construct_msg_details(
     case ObP2PDatahubMsgBase::IN_FILTER_MSG: {
       ObRFInFilterMsg &in_msg = static_cast<ObRFInFilterMsg &>(msg);
       int64_t col_cnt = spec.join_keys_.count();
-      if (OB_FAIL(in_msg.rows_set_.create(config.runtime_filter_max_in_num_ * 2,
-          "RFInFilter",
-          "RFInFilter"))) {
+      if (OB_FAIL(in_msg.rows_set_.create(config.runtime_filter_max_in_num_ * 2))) {
       } else if (OB_FAIL(in_msg.cur_row_.prepare_allocate(col_cnt))) {
       } else if (OB_FAIL(in_msg.cmp_funcs_.assign(spec.cmp_funcs_))) {
       } else if (OB_FAIL(in_msg.hash_funcs_for_insert_.assign(spec.hash_funcs_))) {
@@ -637,7 +635,7 @@ int ObJoinFilterOp::open_join_filter_create()
       }
     }
     if (OB_FAIL(ret)) {
-      IGNORE_RETURN release_local_msg();
+      IGNORE_RETURN release_local_msg;
     }
   } else if (OB_FAIL(init_shared_msgs_from_input())) {
   }
@@ -708,7 +706,7 @@ int ObJoinFilterOp::init_shared_msgs_from_input()
       }
     }
     if (OB_FAIL(ret)) {
-      IGNORE_RETURN release_local_msg();
+      IGNORE_RETURN release_local_msg;
     }
   }
   return ret;

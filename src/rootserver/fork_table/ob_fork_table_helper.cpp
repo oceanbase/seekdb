@@ -247,7 +247,7 @@ int ObForkTableHelper::copy_tablet_autoinc_seq_info_()
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
   } else {
-    ObArenaAllocator allocator("ForkAutoinc");
+    ObArenaAllocator allocator;
     obcall::ObBatchSetTabletAutoincSeqArg arg;
     
     
@@ -298,7 +298,7 @@ int ObForkTableHelper::copy_tablet_truncate_info_()
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
   } else {
-    ObArenaAllocator allocator("ForkTruncate");
+    ObArenaAllocator allocator;
     ObTruncateInfoArray truncate_info_array;
     share::SCN max_readable_scn;
     storage::ObTruncateInfo *latest_truncate_info = nullptr;

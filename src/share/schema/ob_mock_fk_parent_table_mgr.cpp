@@ -82,19 +82,19 @@ ObMockFKParentTableHashWrapper ObGetMockFKParentTableKey<
 
 ObMockFKParentTableMgr::ObMockFKParentTableMgr()
     : is_inited_(false),
-      local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+      local_allocator_(),
       allocator_(local_allocator_),
-      mock_fk_parent_table_infos_(0, NULL, lib::ObMemAttr("MockFkParentTab", ObCtxIds::SCHEMA_SERVICE)),
-      mock_fk_parent_table_map_(lib::ObMemAttr("MockFkParentTab", ObCtxIds::SCHEMA_SERVICE))
+      mock_fk_parent_table_infos_(0, NULL),
+      mock_fk_parent_table_map_()
 {
 }
 
 ObMockFKParentTableMgr::ObMockFKParentTableMgr(ObIAllocator &allocator)
     : is_inited_(false),
-      local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+      local_allocator_(),
       allocator_(allocator),
-      mock_fk_parent_table_infos_(0, NULL, lib::ObMemAttr("MockFkParentTab", ObCtxIds::SCHEMA_SERVICE)),
-      mock_fk_parent_table_map_(lib::ObMemAttr("MockFkParentTab", ObCtxIds::SCHEMA_SERVICE))
+      mock_fk_parent_table_infos_(0, NULL),
+      mock_fk_parent_table_map_()
 {
 }
 
@@ -123,7 +123,6 @@ void ObMockFKParentTableMgr::reset()
     mock_fk_parent_table_map_.clear();
   }
 }
-
 
 int ObMockFKParentTableMgr::assign(const ObMockFKParentTableMgr &other)
 {

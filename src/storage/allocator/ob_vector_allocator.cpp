@@ -42,9 +42,8 @@ int64_t ObVectorAllocator::used()
   return ATOMIC_LOAD(&all_used_mem_) + get_rb_mem_used();
 }
 
-void *ObVectorAllocator::alloc(const int64_t size, const ObMemAttr &attr)
+void *ObVectorAllocator::alloc(const int64_t size)
 {
-  UNUSED(attr);
   return alloc(size);
 }
 
@@ -132,8 +131,7 @@ int ObVsagMemContext::init(lib::MemoryContext &parent_mem_context,
   INIT_SUCC(ret);
   lib::ContextParam param;
   ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
-  ObMemAttr attr("VIndexVsagADP", ObCtxIds::VECTOR_CTX_ID);
-  param.set_mem_attr(attr)
+  param
     .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE)
     .set_parallel(8)
     .set_properties(lib::ALLOC_THREAD_SAFE | lib::RETURN_MALLOC_DEFAULT);
@@ -193,17 +191,12 @@ int ObVectorMemContext::init(lib::MemoryContext &mem_context, ObVectorAllocator 
   return ret;
 }
 
-const char* ObIvfMemContext::IVF_CACHE_LABEL = "IvfCacheCtx";
-const char* ObIvfMemContext::IVF_BUILD_LABEL = "IvfBuildCtx";
-
-int ObIvfMemContext::init(lib::MemoryContext &parent_mem_context, uint64_t *all_vsag_use_mem,
-                          const char *label /*IVF_CACHE_LABEL*/)
+int ObIvfMemContext::init(lib::MemoryContext &parent_mem_context, uint64_t *all_vsag_use_mem)
 {
   INIT_SUCC(ret);
   lib::ContextParam param;
   ObSharedMemAllocMgr *share_mem_alloc_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
-  ObMemAttr attr(label, ObCtxIds::VECTOR_CTX_ID);
-  param.set_mem_attr(attr)
+  param
     .set_page_size(OB_MALLOC_MIDDLE_BLOCK_SIZE)
     .set_parallel(8)
     .set_properties(lib::ALLOC_THREAD_SAFE | lib::RETURN_MALLOC_DEFAULT);

@@ -41,8 +41,7 @@ int materialize_lob_result(common::ObObj &value,
     ret = OB_INVALID_ARGUMENT;
   } else {
     common::ObTextStringIter text_iter(value);
-    common::ObArenaAllocator tmp_allocator(
-        "LobRead", common::OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator tmp_allocator(common::OB_MALLOC_NORMAL_BLOCK_SIZE);
     if (OB_ISNULL(lob_read_service)) {
       ret = text_iter.init(0, nullptr, allocator, &tmp_allocator);
     } else {

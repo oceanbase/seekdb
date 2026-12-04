@@ -23,8 +23,8 @@ namespace oceanbase
 namespace common
 {
 
-ObSqlString::ObSqlString(const lib::ObLabel &label /* = ObModIds::OB_SQL_STRING */)
-    : data_(NULL), data_size_(0), len_(0), allocator_(label)
+ObSqlString::ObSqlString()
+    : data_(NULL), data_size_(0), len_(0), allocator_()
 {
 }
 

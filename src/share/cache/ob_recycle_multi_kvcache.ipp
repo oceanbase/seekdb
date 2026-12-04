@@ -158,25 +158,23 @@ ObRecycleMultiKVCache<K, V>::~ObRecycleMultiKVCache()
 }
 
 template <typename K, typename V>
-template <int N>
-int ObRecycleMultiKVCache<K, V>::init(const char (&mem_tag)[N],// used for alloc static memory
-                                      ObIAllocator &alloc,
+int ObRecycleMultiKVCache<K, V>::init(ObIAllocator &alloc,
                                       const int64_t recycle_buffer_size,
                                       const int64_t hash_idx_bkt_num,
                                       const int64_t rehash_seed)
 {
-  #define PRINT_WRAPPER K(ret), K(mem_tag), K(recycle_buffer_size), K(hash_idx_bkt_num), K(rehash_seed), K(*this)
+  #define PRINT_WRAPPER K(ret), K(recycle_buffer_size), K(hash_idx_bkt_num), K(rehash_seed), K(*this)
   int ret = OB_SUCCESS;
   void *allocated_ptr = nullptr;
   int64_t total_size = hash_idx_bkt_num * sizeof(KVNode<K, V> *) + recycle_buffer_size;
   char *p_buffer = nullptr;
-  if (OB_ISNULL(mem_tag) || recycle_buffer_size < 1 || hash_idx_bkt_num < 1) {
+  if (recycle_buffer_size < 1 || hash_idx_bkt_num < 1) {
     ret = OB_INVALID_ARGUMENT;
     OCCAM_LOG(WARN, "invalid argument", PRINT_WRAPPER);
   } else if (OB_NOT_NULL(buffer_)) {
     ret = OB_INIT_TWICE;
     OCCAM_LOG(WARN, "init twice", PRINT_WRAPPER);
-  } else if (nullptr == (p_buffer = (char *)alloc.alloc(total_size, ObMemAttr(lib::ObLabel(mem_tag))))) {
+  } else if (nullptr == (p_buffer = (char *)alloc.alloc(total_size))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     OCCAM_LOG(WARN, "fail to alloc memory", PRINT_WRAPPER);
   } else {

@@ -14,7 +14,6 @@
  * limitations under the License.
  */
 
-
 #define USING_LOG_PREFIX SQL_ENG
 #include "ob_expr_json_array.h"
 #include "common/json_type/json_builder.h"
@@ -84,7 +83,6 @@ int ObExprJsonArray::eval_json_array(const ObExpr &expr, ObEvalCtx &ctx, ObDatum
   ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
   
   MultimodeAlloctor temp_allocator(tmp_alloc_g.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("JSONModule"));
   JsonContainerBuilder builder(false);
 
   if (expr.datum_meta_.cs_type_ != CS_TYPE_UTF8MB4_BIN) {

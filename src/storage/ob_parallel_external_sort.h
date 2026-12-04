@@ -30,7 +30,6 @@
 #include "data_plane/tmp_file/ob_tmp_file.h"
 #include "share/config/ob_server_config.h"
 
-
 namespace oceanbase
 {
 namespace storage
@@ -203,7 +202,7 @@ private:
 template<typename T>
 ObFragmentWriterV2<T>::ObFragmentWriterV2()
   : is_inited_(false), buf_(NULL), buf_size_(0), expire_timestamp_(0),
-    allocator_(common::ObNewModIds::OB_ASYNC_EXTERNAL_SORTER, common::OB_MALLOC_BIG_BLOCK_SIZE),
+    allocator_(common::OB_MALLOC_BIG_BLOCK_SIZE),
     macro_buffer_writer_(), has_sample_item_(false), sample_item_(),
     fd_(-1), dir_id_(-1)
 {
@@ -458,8 +457,8 @@ private:
 template<typename T>
 ObFragmentReaderV2<T>::ObFragmentReaderV2()
   : is_inited_(false), expire_timestamp_(0),
-    allocator_(common::ObNewModIds::OB_ASYNC_EXTERNAL_SORTER, common::OB_MALLOC_BIG_BLOCK_SIZE),
-    sample_allocator_(common::ObNewModIds::OB_ASYNC_EXTERNAL_SORTER, OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(common::OB_MALLOC_BIG_BLOCK_SIZE),
+    sample_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     macro_buffer_reader_(), fd_(-1), dir_id_(-1), curr_item_(),
     file_io_handles_(), handle_cursor_(-1), buf_(),
     is_prefetch_end_(false), buf_size_(0), is_first_prefetch_(true)
@@ -1013,7 +1012,7 @@ template<typename T, typename Compare>
 ObExternalSortRound<T, Compare>::ObExternalSortRound()
   : is_inited_(false), merge_count_(0), file_buf_size_(0), iters_(), writer_(),
     expire_timestamp_(0), compare_(NULL), merger_(),
-    allocator_(common::ObNewModIds::OB_ASYNC_EXTERNAL_SORTER, common::OB_MALLOC_BIG_BLOCK_SIZE), dir_id_(-1), is_writer_opened_(false)
+    allocator_(common::OB_MALLOC_BIG_BLOCK_SIZE), dir_id_(-1), is_writer_opened_(false)
 {
 }
 
@@ -1423,7 +1422,7 @@ private:
 template<typename T, typename Compare>
 ObMemorySortRound<T, Compare>::ObMemorySortRound()
   : is_inited_(false), is_in_memory_(false), has_data_(false), buf_mem_limit_(0), expire_timestamp_(0),
-    next_round_(NULL), allocator_(common::ObNewModIds::OB_ASYNC_EXTERNAL_SORTER, common::OB_MALLOC_BIG_BLOCK_SIZE), item_list_(NULL, common::ObNewModIds::OB_ASYNC_EXTERNAL_SORTER),
+    next_round_(NULL), allocator_(common::OB_MALLOC_BIG_BLOCK_SIZE), item_list_(NULL),
     compare_(NULL), iter_(NULL)
 {
 }
@@ -1431,7 +1430,7 @@ ObMemorySortRound<T, Compare>::ObMemorySortRound()
 template<typename T, typename Compare>
 ObMemorySortRound<T, Compare>::ObMemorySortRound(ObIAllocator &allocator)
   : is_inited_(false), is_in_memory_(false), has_data_(false), buf_mem_limit_(0), expire_timestamp_(0),
-    next_round_(NULL), allocator_(allocator, common::OB_MALLOC_BIG_BLOCK_SIZE), item_list_(NULL, common::ObNewModIds::OB_ASYNC_EXTERNAL_SORTER),
+    next_round_(NULL), allocator_(allocator, common::OB_MALLOC_BIG_BLOCK_SIZE), item_list_(NULL),
     compare_(NULL), iter_(NULL)
 {
 }

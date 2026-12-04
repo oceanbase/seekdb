@@ -83,14 +83,14 @@ int ObLobQueryIterHandler::do_execute()
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(result_ = OB_NEW(ObLobOutRowQueryIter, ObMemAttr("LobQueryIter")))) {
+  } else if (OB_ISNULL(result_ = OB_NEW(ObLobOutRowQueryIter))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(result_->open(param_, lob_meta_mngr_))) {
   }
 
   if (OB_FAIL(ret) && OB_NOT_NULL(result_)) {
     result_->reset();
-    OB_DELETE(ObLobOutRowQueryIter, "unused", result_);
+    OB_DELETE(ObLobOutRowQueryIter, result_);
     result_ = nullptr;
   }
   return ret;

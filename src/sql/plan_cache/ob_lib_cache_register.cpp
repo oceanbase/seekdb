@@ -32,17 +32,15 @@ namespace sql
 COAllocFunc ObLibCacheRegister::CO_ALLOC[NS_MAX] = { };
 CNAllocFunc ObLibCacheRegister::CN_ALLOC[NS_MAX] = { };
 CKAllocFunc ObLibCacheRegister::CK_ALLOC[NS_MAX] = { };
-lib::ObLabel ObLibCacheRegister::NS_TYPE_LABELS[NS_MAX] = { };
 const char *ObLibCacheRegister::NAME_TYPES[NS_MAX] = { };
 
-#define REG_LIB_CACHE_OBJ(NS, NS_NAME, CO_CLASS, LABEL)              \
+#define REG_LIB_CACHE_OBJ(NS, NS_NAME, CO_CLASS)                     \
 do {                                                                 \
   [&]() {                                                            \
     if (OB_UNLIKELY(NS >= NS_MAX)) {                                 \
       LOG_ERROR_RET(common::OB_ERR_UNEXPECTED, "out of the max type");                              \
     } else {                                                         \
       NAME_TYPES[NS] = NS_NAME;                                      \
-      LC_NS_TYPE_LABELS[NS] = LABEL;                                 \
       LC_CO_ALLOC[NS] = ObLCObjectManager::alloc<CO_CLASS>;          \
     }                                                                \
   }();                                                               \
@@ -92,10 +90,9 @@ ObLibCacheNameSpace ObLibCacheRegister::get_ns_type_by_name(const ObString &name
 
 void ObLibCacheRegister::register_lc_obj()
 {
-memset(NS_TYPE_LABELS, 0, sizeof(NS_TYPE_LABELS));
 memset(CO_ALLOC, 0, sizeof(CO_ALLOC));
 memset(NAME_TYPES, 0, sizeof(NAME_TYPES));
-#define LIB_CACHE_OBJ_DEF(ns, ns_name, ck_class, cn_class, co_class, label) REG_LIB_CACHE_OBJ(ns, ns_name, co_class, label);
+#define LIB_CACHE_OBJ_DEF(ns, ns_name, ck_class, cn_class, co_class) REG_LIB_CACHE_OBJ(ns, ns_name, co_class);
 #include "sql/plan_cache/ob_lib_cache_register.h"
 #undef LIB_CACHE_OBJ_DEF
 }
@@ -103,7 +100,7 @@ memset(NAME_TYPES, 0, sizeof(NAME_TYPES));
 void ObLibCacheRegister::register_lc_key()
 {
 memset(CK_ALLOC, 0, sizeof(CK_ALLOC));
-#define LIB_CACHE_OBJ_DEF(ns, ns_name, ck_class, cn_class, co_class, label) REG_LIB_CACHE_KEY(ns, ck_class);
+#define LIB_CACHE_OBJ_DEF(ns, ns_name, ck_class, cn_class, co_class) REG_LIB_CACHE_KEY(ns, ck_class);
 #include "sql/plan_cache/ob_lib_cache_register.h"
 #undef LIB_CACHE_OBJ_DEF
 }
@@ -111,7 +108,7 @@ memset(CK_ALLOC, 0, sizeof(CK_ALLOC));
 void ObLibCacheRegister::register_lc_node()
 {
 memset(CN_ALLOC, 0, sizeof(CN_ALLOC));
-#define LIB_CACHE_OBJ_DEF(ns, ns_name, ck_class, cn_class, co_class, label) REG_LIB_CACHE_NODE(ns, cn_class);
+#define LIB_CACHE_OBJ_DEF(ns, ns_name, ck_class, cn_class, co_class) REG_LIB_CACHE_NODE(ns, cn_class);
 #include "sql/plan_cache/ob_lib_cache_register.h"
 #undef LIB_CACHE_OBJ_DEF
 }

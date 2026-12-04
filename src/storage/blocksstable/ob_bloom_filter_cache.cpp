@@ -30,7 +30,7 @@ using namespace common;
 namespace blocksstable
 {
 
-ObBloomFilter::ObBloomFilter() : allocator_(ObModIds::OB_BLOOM_FILTER), nhash_(0), nbit_(0), bits_(NULL)
+ObBloomFilter::ObBloomFilter() : allocator_(), nhash_(0), nbit_(0), bits_(NULL)
 {
 }
 
@@ -218,8 +218,6 @@ bool ObBloomFilterCacheKey::operator==(const common::ObIKVCacheKey &other) const
       && macro_block_id_ == other_bfkey.macro_block_id_
       && prefix_rowkey_len_ == other_bfkey.prefix_rowkey_len_;
 }
-
-
 
 int64_t ObBloomFilterCacheKey::size() const
 {
@@ -563,7 +561,6 @@ int ObBloomFilterCache::may_contain(
   }
   return ret;
 }
-
 
 int ObBloomFilterCache::inc_empty_read(
     const uint64_t table_id,

@@ -726,7 +726,6 @@ int ObVectorElemArithFunc::operator()(ObDatum &res, const ObDatum &l, const ObDa
   return ret;
 }
 
-
 int ObArrayExprUtils::get_array_type_by_subschema_id(ObEvalCtx &ctx, const uint16_t subschema_id, ObCollectionArrayType *&arr_type)
 {
   int ret = OB_SUCCESS;
@@ -1039,8 +1038,6 @@ int ObNestedVectorFunc::construct_param(
   return ObArrayExprUtils::get_array_obj(alloc, ctx, meta_id, str_data, param_obj);
 }
 
-
-
 int ObArrayExprUtils::get_basic_elem(ObIArrayType *src, uint32_t idx, ObObj &elem_obj, bool &is_null)
 {
   int ret = OB_SUCCESS;
@@ -1099,7 +1096,6 @@ int ObArrayExprUtils::get_array_data(ObString &data_str,
 
   return ret;
 }
-
 
 template<typename T>
 int ObArrayExprUtils::raw_check_add(const T &res, const T &l, const T &r) {

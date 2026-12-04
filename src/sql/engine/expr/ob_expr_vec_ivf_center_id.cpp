@@ -80,7 +80,7 @@ int ObExprVecIVFCenterID::calc_center_id(
   } else if (OB_UNLIKELY(4 != expr.arg_cnt_) || OB_ISNULL(expr.args_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {;
-    common::ObArenaAllocator tmp_allocator("IVFExprCID", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    common::ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObTableID table_id;
     ObTabletID tablet_id;
     share::ObVectorIndexDistAlgorithm dis_algo = share::VIDA_MAX;

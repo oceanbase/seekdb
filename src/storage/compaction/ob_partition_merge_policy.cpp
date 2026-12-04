@@ -474,7 +474,7 @@ int ObPartitionMergePolicy::get_boundary_snapshot_version(
     }
 
     int64_t max_medium_scn = 0;
-    ObArenaAllocator allocator("GetMediumList", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     const compaction::ObMediumCompactionInfoList *medium_list = nullptr;
     if (FAILEDx(tablet.read_medium_info_list(allocator, medium_list))) {
     } else if (OB_FAIL(compaction::ObMediumCompactionScheduleFunc::get_max_sync_medium_scn(

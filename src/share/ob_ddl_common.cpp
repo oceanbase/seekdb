@@ -234,7 +234,7 @@ int ObColumnNameMap::init(const ObTableSchema &orig_table_schema,
                           const AlterTableSchema &alter_table_schema)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(col_name_map_.create(32, "ColNameMap"))) {
+  if (OB_FAIL(col_name_map_.create(32))) {
   } else {
     for (ObTableSchema::const_column_iterator it = orig_table_schema.column_begin();
         OB_SUCC(ret) && it != orig_table_schema.column_end(); it++) {
@@ -295,7 +295,7 @@ int ObColumnNameMap::assign(const ObColumnNameMap &other)
   if (!other.col_name_map_.created()) {
     ret = OB_NOT_INIT;
   } else if (!col_name_map_.created()) {
-    if (OB_FAIL(col_name_map_.create(32, "ColNameMap"))) {
+    if (OB_FAIL(col_name_map_.create(32))) {
     }
   } else if (OB_FAIL(col_name_map_.reuse())) {
   }
@@ -369,7 +369,6 @@ int ObColumnNameMap::get_changed_names(ObIArray<std::pair<ObString, ObString>> &
   }
   return ret;
 }
-
 
 /******************           ObDDLUtil         *************/
 
@@ -589,7 +588,6 @@ int ObDDLUtil::generate_ddl_schema_hint_str(
   return ret;
 }
 
-
 int ObDDLUtil::generate_spatial_index_column_names(const ObTableSchema &dest_table_schema,
                                                    const ObTableSchema &source_table_schema,
                                                    ObArray<ObColumnNameInfo> &insert_column_names,
@@ -644,7 +642,6 @@ int ObDDLUtil::generate_spatial_index_column_names(const ObTableSchema &dest_tab
   return ret;
 }
 
-
 int ObDDLUtil::append_multivalue_extra_column(const ObTableSchema &dest_table_schema,
                                               const share::schema::ObTableSchema &source_table_schema,
                                               ObArray<ObColumnNameInfo> &column_names,
@@ -682,7 +679,6 @@ int ObDDLUtil::append_multivalue_extra_column(const ObTableSchema &dest_table_sc
 }
 // Used in offline ddl to delete all checksum record in __all_ddl_checksum
 // DELETE FROM __all_ddl_checksum WHERE
-
 
 bool ObDDLUtil::need_reshape(const ObObjMeta &col_type)
 {
@@ -730,9 +726,6 @@ int ObDDLUtil::get_tablet_ids(
   }
   return ret;
 }
-
-
-
 
 int ObDDLUtil::check_need_acquire_lob_snapshot(
     const ObTableSchema *data_table_schema,
@@ -902,8 +895,6 @@ int ObDDLUtil::get_ls_host_left_disk_space(common::ObISQLClient &sql_client,
   return ret;
 }
 
-
-
 int ObDDLUtil::check_table_exist(
     const uint64_t table_id,
     ObSchemaGetterGuard &schema_guard)
@@ -990,8 +981,6 @@ int64_t ObDDLUtil::get_default_ddl_rpc_timeout()
 {
   return min(static_cast<int64_t>(20L * 60L * 1000L * 1000L), max(config::rpc_timeout(), static_cast<int64_t>(9 * 1000 * 1000L)));
 }
-
-
 
 /*
 * return the map between tablet id & slice cnt;
@@ -1111,7 +1100,6 @@ int ObDDLUtil::reshape_ddl_column_obj(
   }
   return ret;
 }
-
 
 int ObDDLUtil::check_schema_version_refreshed(ObMultiVersionSchemaService &schema_service,
                                              const int64_t target_schema_version)
@@ -1346,7 +1334,7 @@ int ObCheckTabletDataComplementOp::check_tablet_checksum_update_status(
   if (OB_UNLIKELY(OB_INVALID_ID == index_table_id ||
       execution_id < 0 || tablet_count <= 0 || ddl_task_id == OB_INVALID_ID)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(tablet_checksum_status_map.create(tablet_count, ObModIds::OB_SSTABLE_CREATE_INDEX))) {
+  } else if (OB_FAIL(tablet_checksum_status_map.create(tablet_count))) {
   } else if (OB_FAIL(ObDDLChecksumOperator::get_tablet_checksum_record(execution_id,
       index_table_id,
       ddl_task_id,
@@ -1510,7 +1498,6 @@ void ObDDLEventInfo::init_sub_trace_id(const int32_t sub_id)
   }
   trace_id_ = *ObCurTraceId::get_trace_id();
 }
-
 
 void ObDDLEventInfo::set_inner_sql_id(const int64_t execution_id)
 {

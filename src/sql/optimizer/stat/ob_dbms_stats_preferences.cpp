@@ -574,7 +574,7 @@ int ObDegreePrefs::check_pref_value_validity(ObTableStatParam *param/*default nu
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf(ObModIds::OB_SQL_PARSER);
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     number::ObNumber num_degree;
     if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -605,7 +605,7 @@ int ObEstimatePercentPrefs::check_pref_value_validity(ObTableStatParam *param/*d
       ObObj src_obj;
       ObObj dest_obj;
       src_obj.set_string(ObVarcharType, pvalue_);
-      ObArenaAllocator calc_buf(ObModIds::OB_SQL_PARSER);
+      ObArenaAllocator calc_buf;
       ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
       double dst_val = 0.0;
       if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -769,7 +769,7 @@ int ObStalePercentPrefs::check_pref_value_validity(ObTableStatParam *param/*defa
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf(ObModIds::OB_SQL_PARSER);
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     double dst_val = 0.0;
     if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -850,7 +850,7 @@ int ObAsyncGatherStaleRatioPrefs::check_pref_value_validity(ObTableStatParam *pa
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf("StaleRatio");
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     double dst_val = 0.0;
     if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -875,7 +875,7 @@ int ObAsyncGatherSampleSizePrefs::check_pref_value_validity(ObTableStatParam *pa
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf("SampleSize");
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     int64_t sample_size = 0;
     if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -900,7 +900,7 @@ int ObAsyncGatherFullTableSizePrefs::check_pref_value_validity(ObTableStatParam 
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf("FullTableSize");
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     int64_t table_size = 0;
     if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -925,7 +925,7 @@ int ObAsyncStaleMaxTableSizePrefs::check_pref_value_validity(ObTableStatParam *p
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf("StaleMaxTabSize");
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     int64_t table_size = 0;
     if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -951,7 +951,7 @@ int ObHistEstPercentPrefs::check_pref_value_validity(ObTableStatParam *param/*de
       ObObj src_obj;
       ObObj dest_obj;
       src_obj.set_string(ObVarcharType, pvalue_);
-      ObArenaAllocator calc_buf("HistEstPercent");
+      ObArenaAllocator calc_buf;
       ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
       double dst_val = 0.0;
       if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -995,7 +995,7 @@ int ObGatherStatBatchSizePrefs::check_pref_value_validity(ObTableStatParam *para
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf("AutoBatchSize");
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     int64_t batch_part_size = 0; 
     int64_t int_part = 0;
@@ -1024,7 +1024,7 @@ int ObAutoSampleRowCountPrefs::check_pref_value_validity(ObTableStatParam *param
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf("AutoRowCnt");
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     int64_t row_count = 0;
     int64_t int_part = 0;
@@ -1085,7 +1085,7 @@ int ObOnlineEstimatePercentPrefs::check_pref_value_validity(ObTableStatParam *pa
     ObObj src_obj;
     ObObj dest_obj;
     src_obj.set_string(ObVarcharType, pvalue_);
-    ObArenaAllocator calc_buf(ObModIds::OB_SQL_PARSER);
+    ObArenaAllocator calc_buf;
     ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
     double dst_val = 0.0;
     if (OB_FAIL(ObObjCaster::to_type(ObNumberType, cast_ctx, src_obj, dest_obj))) {
@@ -1103,7 +1103,6 @@ int ObOnlineEstimatePercentPrefs::check_pref_value_validity(ObTableStatParam *pa
   }
   return ret;
 }
-
 
 } // namespace common
 } // namespace oceanbase

@@ -138,12 +138,12 @@ int ObLocalManagementService::init(ObConfigManager &config_mgr,
     need_bootstrap_ = need_bootstrap;
   }
 
-  if (FAILEDx(load_ddl_task_timer_.init("LocalLoadDDL", ObMemAttr("LocalLoadDDL")))) {
+  if (FAILEDx(load_ddl_task_timer_.init("LocalLoadDDL"))) {
     FLOG_WARN("init local load ddl task timer failed", KR(ret));
   } else if (OB_FAIL(deadlock_event_clear_task_timer_.init(
-                 "LocalDlkClear", ObMemAttr("LocalDlkClear")))) {
+                 "LocalDlkClear"))) {
     FLOG_WARN("init local deadlock event clear task timer failed", KR(ret));
-  } else if (OB_FAIL(purge_recyclebin_task_timer_.init("LocalRecycle", ObMemAttr("LocalRecycle")))) {
+  } else if (OB_FAIL(purge_recyclebin_task_timer_.init("LocalRecycle"))) {
     FLOG_WARN("init local purge recyclebin task timer failed", KR(ret));
   } else if (OB_FAIL(root_minor_freeze_.init())) {
     // init root minor freeze
@@ -879,7 +879,7 @@ int ObLocalManagementService::alter_table(const obcall::ObAlterTableArg &arg, ob
     } else if (OB_FAIL(table_allow_ddl_operation(arg))) {
     } else if (nonconst_arg.is_add_to_scheduler_) {
       ObDDLTaskRecord task_record;
-      ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+      ObArenaAllocator allocator;
       ObDDLType ddl_type = ObDDLType::DDL_INVALID;
       const ObTableSchema *orig_table_schema = nullptr;
       schema_guard.set_session_id(arg.session_id_);
@@ -1089,7 +1089,7 @@ int ObLocalManagementService::drop_table(const obcall::ObDropTableArg &arg, obca
   if (OB_FAIL(ret)) {
   } else if (need_add_to_ddl_scheduler) {
     ObDDLTaskRecord task_record;
-    ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+    ObArenaAllocator allocator;
     ObCreateDDLTaskParam param(ObDDLType::DDL_DROP_TABLE,
                                nullptr,
                                nullptr,
@@ -1143,7 +1143,7 @@ int ObLocalManagementService::drop_database(const obcall::ObDropDatabaseArg &arg
   if (OB_FAIL(ret)) {
   } else if (need_add_to_scheduler) {
     ObDDLTaskRecord task_record;
-    ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+    ObArenaAllocator allocator;
     ObCreateDDLTaskParam param(ObDDLType::DDL_DROP_DATABASE,
                                 nullptr,
                                 nullptr,
@@ -1246,7 +1246,6 @@ int ObLocalManagementService::force_drop_lonely_lob_aux_table(const ObForceDropL
   return ret;
 }
 
-
 int ObLocalManagementService::purge_index(const ObPurgeIndexArg &arg)
 {
   int ret = OB_SUCCESS;
@@ -1284,7 +1283,7 @@ int ObLocalManagementService::truncate_table(const obcall::ObTruncateTableArg &a
     if (OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen_scn))) {
     } else if (arg.is_add_to_scheduler_) {
       ObDDLTaskRecord task_record;
-      ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+      ObArenaAllocator allocator;
       ObSchemaGetterGuard schema_guard;
       const ObTableSchema *table_schema = nullptr;
       if (OB_FAIL(ddl_service_.get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
@@ -1838,7 +1837,6 @@ int ObLocalManagementService::lock_user(const ObLockUserArg &arg, ObSArray<int64
   return ret;
 }
 
-
 int ObLocalManagementService::revoke_database(const ObRevokeDBArg &arg)
 {
   int ret = OB_SUCCESS;
@@ -1884,8 +1882,6 @@ int ObLocalManagementService::revoke_routine(const ObRevokeRoutineArg &arg)
   }
   return ret;
 }
-
-
 
 //-----End of functions for managing privileges-----
 
@@ -1983,7 +1979,6 @@ int ObLocalManagementService::drop_routine(const ObDropRoutineArg &arg)
   OZ (ObPLDDLService::drop_routine(arg, ddl_service_));
   return ret;
 }
-
 
 int ObLocalManagementService::create_package(const obcall::ObCreatePackageArg &arg)
 {
@@ -2354,8 +2349,6 @@ int ObLocalManagementService::clear_special_cluster_schema_status()
   return ret;
 }
 
-
-
 int ObLocalManagementService::handle_ddl_local_build_response(const obcall::ObDDLLocalBuildResponse &arg)
 {
   int ret = OB_SUCCESS;
@@ -2559,7 +2552,6 @@ int ObLocalManagementService::create_ai_model(const obcall::ObCreateAiModelArg &
   } else if (OB_FAIL(ai_model_ddl_service.create_ai_model(arg))) {
   }
 
-
   return ret;
 }
 
@@ -2574,11 +2566,8 @@ int ObLocalManagementService::drop_ai_model(const obcall::ObDropAiModelArg &arg)
   } else if (OB_FAIL(ai_model_ddl_service.drop_ai_model(arg))) {
   }
 
-
   return ret;
 }
-
-
 
 int ObLocalManagementService::revoke_object(const ObRevokeObjMysqlArg &arg)
 {
@@ -2592,7 +2581,6 @@ int ObLocalManagementService::revoke_object(const ObRevokeObjMysqlArg &arg)
   }
   return ret;
 }
-
 
 } // end namespace rootserver
 } // end namespace oceanbase
@@ -2665,7 +2653,7 @@ int load_idempotent_ddl_tablet_slice_counts(
 {
   int ret = common::OB_SUCCESS;
   slice_counts.reset();
-  common::ObArenaAllocator allocator(common::ObMemAttr("DdlSliceCount"));
+  common::ObArenaAllocator allocator;
   rootserver::ObDDLSliceInfo slice_info;
   bool use_idempotent_mode = false;
   if (task_id <= 0) {

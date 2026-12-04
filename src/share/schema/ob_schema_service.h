@@ -241,7 +241,6 @@ DECLARE_ENUM(ObSchemaOperationType, op_type, OP_TYPE_DEF);
     return ddl_type > OB_DDL_##DDL_TYPE##_OPERATION_BEGIN && ddl_type < OB_DDL_##DDL_TYPE##_OPERATION_END;\
   };
 
-
 IS_DDL_TYPE(TABLE, table)
 IS_DDL_TYPE(DATABASE, database)
 IS_DDL_TYPE(USER, user)
@@ -512,7 +511,7 @@ public:
   class SchemaOperationSetWithAlloc: public ObSchemaOperationSet
   {
   public:
-    SchemaOperationSetWithAlloc() : string_buf_(common::ObModIds::OB_SCHEMA_OPERATOR_SET_WITH_ALLOC) { }
+    SchemaOperationSetWithAlloc() : string_buf_() { }
     virtual ~SchemaOperationSetWithAlloc() { }
     virtual void reset() {
       ObSchemaOperationSet::reset();
@@ -725,7 +724,6 @@ public:
   GET_BATCH_SCHEMAS_FUNC_DECLARE_PURE_VIRTUAL(obj_mysql_priv, ObObjMysqlPriv);
   GET_BATCH_SCHEMAS_FUNC_DECLARE_PURE_VIRTUAL(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
   GET_BATCH_SCHEMAS_FUNC_DECLARE_PURE_VIRTUAL(ai_model, ObAiModelSchema);
-
 
   //--------------For manaing recyclebin -----//
   virtual int insert_recyclebin_object(

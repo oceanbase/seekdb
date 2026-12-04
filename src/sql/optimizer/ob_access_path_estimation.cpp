@@ -571,7 +571,7 @@ int ObAccessPathEstimation::process_storage_estimation(ObOptimizerContext &ctx,
                                                        bool &is_success)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena("CardEstimation", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObArray<ObBatchEstTasks *> tasks;
   int64_t partition_limit = 0;
   int64_t range_limit = 0;
@@ -1506,7 +1506,7 @@ int ObAccessPathEstimation::storage_estimate_full_table_rowcount(ObOptimizerCont
 {
   int ret = OB_SUCCESS;
   EstimatedTablet local_tablet;
-  ObArenaAllocator arena("CardEstimation");
+  ObArenaAllocator arena;
   HEAP_VAR(ObBatchEstTasks, task) {
     obcall::ObEstPartArg &arg = task.arg_;
     obcall::ObEstPartRes &res = task.res_;
@@ -1560,7 +1560,7 @@ int ObAccessPathEstimation::storage_estimate_range_rowcount(ObOptimizerContext &
                                                             ObTableMetaInfo &meta)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena("CardEstimation");
+  ObArenaAllocator arena;
   ObArray<ObBatchEstTasks *> tasks;
   TabletAccessTargetArray chosen_partitions;
   ObSEArray<ObNewRange, 4> chosen_scan_ranges;
@@ -1737,7 +1737,7 @@ int ObAccessPathEstimation::process_dynamic_sampling_estimation(ObOptimizerConte
                                     only_ds_filter))) {
     } else if (!ds_result_items.empty()) {
       OPT_TRACE_TITLE("BEGIN DYNAMIC SAMPLE ESTIMATION");
-      ObArenaAllocator allocator("ObOpTableDS", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObDynamicSampling dynamic_sampling(ctx, allocator);
       int64_t start_time = ObTimeUtility::current_time();
       bool throw_ds_error = false;

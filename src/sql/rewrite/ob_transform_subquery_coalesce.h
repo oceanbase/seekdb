@@ -31,7 +31,7 @@ class ObTransformSubqueryCoalesce : public ObTransformRule
 public:
   ObTransformSubqueryCoalesce(ObTransformerCtx *ctx)
    : ObTransformRule(ctx, TransMethod::POST_ORDER, T_COALESCE_SQ),
-      allocator_("Coalesce")
+      allocator_()
   {}
   virtual ~ObTransformSubqueryCoalesce();
   virtual int transform_one_stmt(common::ObIArray<ObParentDMLStmt> &parent_stmts,

@@ -89,7 +89,7 @@ enum OperatorOpenOrder
 struct ObBatchRescanParams {
   OB_UNIS_VERSION_V(1);
 public:
-  ObBatchRescanParams() :allocator_("PxBatchRescan"), params_(),
+  ObBatchRescanParams() :allocator_(), params_(),
       param_idxs_(), param_expr_idxs_(0) {}
   ~ObBatchRescanParams() = default;
   int64_t get_count() const { return params_.count(); }

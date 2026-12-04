@@ -95,7 +95,7 @@ OB_DEF_DESERIALIZE(ObDynamicSamplePieceMsg)
         if (OB_ISNULL(tmp_buf)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else {
-          ObChunkDatumStore *tmp_store = new (tmp_buf) ObChunkDatumStore("DYN_SAMPLE_CTX");
+          ObChunkDatumStore *tmp_store = new (tmp_buf) ObChunkDatumStore();
           if (OB_FAIL(tmp_store->deserialize(buf, data_len, pos))) {
           } else if (OB_FAIL(row_stores_.push_back(tmp_store))) {
           }
@@ -288,9 +288,9 @@ int ObDynamicSamplePieceMsgCtx::init(const ObIArray<uint64_t> &tablet_ids)
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids.count(); ++i) {
-      ObChunkDatumStore *sample_store = new (buf + i * sizeof(ObChunkDatumStore)) ObChunkDatumStore("DYN_SAMPLE_CTX");
+      ObChunkDatumStore *sample_store = new (buf + i * sizeof(ObChunkDatumStore)) ObChunkDatumStore();
       if (OB_FAIL(sample_store->init(0, ObCtxIds::DEFAULT_CTX_ID,
-          "DYN_SAMPLE_CTX", false/*enable dump*/))) {
+          false/*enable dump*/))) {
       } else if (OB_FAIL(sample_stores_.push_back(sample_store))) {
       }
       if (OB_FAIL(ret) && nullptr != sample_store) {

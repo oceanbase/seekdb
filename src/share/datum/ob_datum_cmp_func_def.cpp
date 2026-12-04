@@ -20,11 +20,9 @@
 #include "share/datum/ob_datum_funcs.h"
 #include "share/ob_lob_access_utils.h"
 
-
 using namespace oceanbase;
 using namespace oceanbase::common;
 using namespace oceanbase::common::datum_cmp;
-
 
 int ObDatumJsonCmpImpl::cmp(const ObDatum &l, const ObDatum &r, int &cmp_ret,
                             const bool is_lob, const ObDatumAccessContext *access_ctx)
@@ -33,7 +31,7 @@ int ObDatumJsonCmpImpl::cmp(const ObDatum &l, const ObDatum &r, int &cmp_ret,
   cmp_ret = 0;
   ObString l_data;
   ObString r_data;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObTextStringIter l_instr_iter(ObJsonType, CS_TYPE_BINARY, l.get_string(), is_lob);
   ObTextStringIter r_instr_iter(ObJsonType, CS_TYPE_BINARY, r.get_string(), is_lob);
   const ObLobReadOptions *options =
@@ -63,7 +61,7 @@ int ObDatumGeoCmpImpl::cmp(const ObDatum &l, const ObDatum &r, int &cmp_ret,
   cmp_ret = 0;
   ObString l_data;
   ObString r_data;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObTextStringIter l_instr_iter(ObGeometryType, CS_TYPE_BINARY, l.get_string(), is_lob);
   ObTextStringIter r_instr_iter(ObGeometryType, CS_TYPE_BINARY, r.get_string(), is_lob);
   const ObLobReadOptions *options =
@@ -87,7 +85,7 @@ int ObDatumCollectionCmpImpl::cmp(const ObDatum &l, const ObDatum &r, int &cmp_r
   cmp_ret = 0;
   ObString l_data;
   ObString r_data;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObTextStringIter l_instr_iter(ObGeometryType, CS_TYPE_BINARY, l.get_string(), is_lob);
   ObTextStringIter r_instr_iter(ObGeometryType, CS_TYPE_BINARY, r.get_string(), is_lob);
   const ObLobReadOptions *options =
@@ -120,7 +118,7 @@ int ObDatumTextCmpImpl::cmp_out_row(const ObDatum &l, const ObDatum &r, int &cmp
   ObString r_data;
   const ObLobCommon& rlob = r.get_lob_data();
   const ObLobCommon& llob = l.get_lob_data();
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObTextStringIter l_instr_iter(ObLongTextType, cs, l.get_string(), true); // longtext only indicates its a lob type
   ObTextStringIter r_instr_iter(ObLongTextType, cs, r.get_string(), true);
   const ObLobReadOptions *options =
@@ -138,7 +136,6 @@ int ObDatumTextCmpImpl::cmp_out_row(const ObDatum &l, const ObDatum &r, int &cmp
   return ret;
 }
 
-
 int ObDatumTextStringCmpImpl::cmp_out_row(const ObDatum &l, const ObDatum &r, int &cmp_ret,
                                           const ObCollationType cs, const bool with_end_space,
                                           const ObDatumAccessContext *access_ctx)
@@ -146,7 +143,7 @@ int ObDatumTextStringCmpImpl::cmp_out_row(const ObDatum &l, const ObDatum &r, in
   int ret = OB_SUCCESS;
   cmp_ret = 0;
   ObString l_data;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObTextStringIter l_instr_iter(ObLongTextType, cs, l.get_string(), true); // longtext only indicates its a lob type
   const ObLobReadOptions *options =
       OB_ISNULL(access_ctx) ? nullptr : access_ctx->lob_read_options_;
@@ -170,7 +167,7 @@ int ObDatumStringTextCmpImpl::cmp_out_row(const ObDatum &l, const ObDatum &r, in
   cmp_ret = 0;
   const ObLobCommon& rlob = r.get_lob_data();
   ObString r_data;
-  common::ObArenaAllocator allocator(ObModIds::OB_LOB_READER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObTextStringIter r_instr_iter(ObLongTextType, cs, r.get_string(), true);  // longtext only indicates its a lob type
   const ObLobReadOptions *options =
       OB_ISNULL(access_ctx) ? nullptr : access_ctx->lob_read_options_;

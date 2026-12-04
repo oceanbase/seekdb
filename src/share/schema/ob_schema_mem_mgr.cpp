@@ -49,18 +49,15 @@ ObSchemaMemMgr::~ObSchemaMemMgr()
 {
 }
 
-int ObSchemaMemMgr::init(const char *label)
+int ObSchemaMemMgr::init()
 {
   int ret = OB_SUCCESS;
 
-  auto attr = lib::ObMemAttr(label, ObCtxIds::SCHEMA_SERVICE);
   // Schema memory is owned by the single server runtime.
-  new(&allocator_[0]) ObArenaAllocator(attr, OB_MALLOC_BIG_BLOCK_SIZE);
-  new(&allocator_[1]) ObArenaAllocator(attr, OB_MALLOC_BIG_BLOCK_SIZE);
+  new(&allocator_[0]) ObArenaAllocator(OB_MALLOC_BIG_BLOCK_SIZE);
+  new(&allocator_[1]) ObArenaAllocator(OB_MALLOC_BIG_BLOCK_SIZE);
   all_ptrs_[0] = 0;
   all_ptrs_[1] = 0;
-  ptrs_[0].set_attr(attr);
-  ptrs_[1].set_attr(attr);
   is_inited_ = true;
 
   return ret;

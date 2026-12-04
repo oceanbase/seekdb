@@ -372,7 +372,7 @@ int ObTabletPointerMap::load_meta_obj(
     STORAGE_LOG(WARN, "invalid argument", K(ret), K(key), KP(meta_pointer));
   } else if (OB_FAIL(ResourceMap::hash_func_(key, hash_val))) {
   } else {
-    common::ObArenaAllocator arena_allocator(common::ObMemAttr("LoadMetaObj"));
+    common::ObArenaAllocator arena_allocator;
     char *buf = nullptr;
     int64_t buf_len = 0;
     {
@@ -413,7 +413,6 @@ int ObTabletPointerMap::read_from_disk(
 {
   int ret = OB_SUCCESS;
   const int64_t buf_len = load_addr.size();
-  const ObMemAttr mem_attr("MetaPointer");
   ObMetaDiskAddr real_load_addr = load_addr;
   if (!is_full_load && load_addr.is_raw_block()) {
     if (load_addr.size() > ObTabletCommon::MAX_TABLET_FIRST_LEVEL_META_SIZE) {
@@ -443,7 +442,7 @@ int ObTabletPointerMap::load_meta_obj(
   } else if (OB_FAIL(meta_pointer->acquire_obj(t))) {
   } else if (OB_FAIL(ResourceMap::hash_func_(key, hash_val))) {
   } else {
-    common::ObArenaAllocator arena_allocator(common::ObMemAttr("LoadMetaObj"));
+    common::ObArenaAllocator arena_allocator;
     char *buf = nullptr;
     int64_t buf_len = 0;
     {

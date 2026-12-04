@@ -72,12 +72,7 @@ public:
   typedef typename hashtable::iterator iterator;
   typedef typename hashtable::const_iterator const_iterator;
 public:
-  ObHashMap() : ht_()
-  {
-    // default
-    ObMemAttr attr(ObModIds::OB_HASH_BUCKET);
-    bucket_allocer_.set_attr(attr);
-  };
+  ObHashMap() : ht_() {}
   ~ObHashMap()
   {
   };
@@ -176,34 +171,14 @@ public:
     return ht_.created();
   }
 
-  int create(int64_t bucket_num,
-             const ObMemAttr &bucket_attr,
-             const ObMemAttr &node_attr)
+  int create(int64_t bucket_num)
   {
-    allocer_.set_attr(node_attr);
-    bucket_allocer_.set_attr(bucket_attr);
     return ht_.create(cal_next_prime(bucket_num), &allocer_, &bucket_allocer_);
   }
-  int create(int64_t bucket_num,
-             const ObMemAttr &bucket_attr)
+  int create(int64_t bucket_num, _allocer *allocer)
   {
-    return create(bucket_num, bucket_attr, bucket_attr);
-  }
-  int create(int64_t bucket_num, const lib::ObLabel &bucket_label,
-             const lib::ObLabel &node_label = ObModIds::OB_HASH_NODE,
-             uint64_t ctx_id = ObCtxIds::DEFAULT_CTX_ID)
-  {
-    allocer_.set_attr(ObMemAttr(node_label, ctx_id));
-    bucket_allocer_.set_attr(ObMemAttr(bucket_label, ctx_id));
-    return ht_.create(cal_next_prime(bucket_num), &allocer_, &bucket_allocer_);
-  };
-  int create(int64_t bucket_num, _allocer *allocer, const lib::ObLabel &bucket_label,
-             const lib::ObLabel &node_label = ObModIds::OB_HASH_NODE)
-  {
-    allocer_.set_attr(ObMemAttr(node_label));
-    bucket_allocer_.set_attr(ObMemAttr(bucket_label));
     return ht_.create(cal_next_prime(bucket_num), allocer, &bucket_allocer_);
-  };
+  }
   int create(int64_t bucket_num, _allocer *allocer, _bucket_allocer *bucket_allocer)
   {
     return ht_.create(cal_next_prime(bucket_num), allocer, bucket_allocer);

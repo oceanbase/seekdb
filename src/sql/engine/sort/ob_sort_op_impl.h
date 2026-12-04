@@ -37,8 +37,8 @@ struct ObPushDownTopNFilterInfo;
 struct ObChunkStoreWrapper
 {
 public:
-  explicit ObChunkStoreWrapper() : datum_store_(ObModIds::OB_SQL_SORT_ROW), is_compact_(false) {}
-  explicit ObChunkStoreWrapper(const bool is_compact): datum_store_(ObModIds::OB_SQL_SORT_ROW), is_compact_(is_compact) {}
+  explicit ObChunkStoreWrapper() : datum_store_(), is_compact_(false) {}
+  explicit ObChunkStoreWrapper(const bool is_compact): datum_store_(), is_compact_(is_compact) {}
 
   void set_dir_id(int64_t dir_id)
   {
@@ -111,7 +111,6 @@ public:
 
   int init(const int64_t mem_limit,
            const int64_t mem_ctx_id = common::ObCtxIds::DEFAULT_CTX_ID,
-           const char *label = common::ObModIds::OB_SQL_ROW_STORE,
            const bool enable_dump = true,
            const uint32_t row_extra_size = 0,
            const bool enable_truncate = true,
@@ -120,10 +119,10 @@ public:
   {
     int ret = OB_SUCCESS;
     if (is_compact_) {
-      ret = compact_store_.init(mem_limit, mem_ctx_id, label, enable_dump, row_extra_size,
+      ret = compact_store_.init(mem_limit, mem_ctx_id, enable_dump, row_extra_size,
                           enable_truncate, compress_type, exprs);
     } else {
-      ret = datum_store_.init(mem_limit, mem_ctx_id, label, enable_dump, row_extra_size);
+      ret = datum_store_.init(mem_limit, mem_ctx_id, enable_dump, row_extra_size);
     }
     return ret;
   }
@@ -187,8 +186,6 @@ public:
       iter_.set_blk_holder_ptr(default_blk_holder);
     }
   }
-
-
 
 public:
   ObChunkDatumStore datum_store_;

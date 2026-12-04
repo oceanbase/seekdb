@@ -243,8 +243,8 @@ public:
     ObDASHNSWScanIter()
     : ObDASIter(ObDASIterType::DAS_ITER_HNSW_SCAN),
       mem_context_(nullptr),
-      vec_op_alloc_("HNSW", OB_MALLOC_NORMAL_BLOCK_SIZE),
-      hnsw_iter_alloc_("HNSWITER", OB_MALLOC_NORMAL_BLOCK_SIZE),
+      vec_op_alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE),
+      hnsw_iter_alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       tx_desc_(nullptr),
       snapshot_(nullptr),
       inv_idx_scan_iter_(nullptr),
@@ -319,7 +319,6 @@ public:
       is_hybrid_(false),
       distance_threshold_(FLT_MAX),
       skip_delta_buffer_(false) {
-        extra_in_rowkey_idxs_.set_attr(ObMemAttr("ExtraIdx"));
       }
   
   virtual ~ObDASHNSWScanIter() {}

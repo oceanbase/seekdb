@@ -705,7 +705,6 @@ int ObDDLService::get_uk_cst_id_for_self_ref(const ObIArray<ObTableSchema> &tabl
   return ret;
 }
 
-
 int ObDDLService::get_index_cst_id_for_self_ref(const ObIArray<ObTableSchema> &table_schemas,
                                              const ObCreateForeignKeyArg &foreign_key_arg,
                                              ObForeignKeyInfo &foreign_key_info)
@@ -1002,7 +1001,6 @@ int ObDDLService::deal_with_cst_for_alter_table(
     }
   } // for
 
-
   return ret;
 }
 
@@ -1046,7 +1044,6 @@ int ObDDLService::check_cst_name_dup_for_rename_table_mysql(
 
   return ret;
 }
-
 
 int ObDDLService::check_table_exist(ObTableSchema &table_schema)
 {
@@ -1235,7 +1232,7 @@ int ObDDLService::create_tables_in_trans(const bool if_not_exist,
 {
   int ret = OB_SUCCESS;
   const uint64_t data_format_version = DATA_CURRENT_VERSION;
-  ObArenaAllocator allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
+  ObArenaAllocator allocator;
   RS_TRACE(create_tables_in_trans_begin);
 
   DEBUG_SYNC(BEFOR_EXECUTE_CREATE_TABLE_WITH_FTS_INDEX);
@@ -1804,7 +1801,7 @@ int ObDDLService::check_index_table_exist(const uint64_t database_id,
   ObString index_table_name;
   const ObTableSchema *index_schema = NULL;
   bool is_index = true;
-  ObArenaAllocator allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
+  ObArenaAllocator allocator;
   if (OB_FAIL(ObTableSchema::build_index_table_name(allocator,
                                                     table_id,
                                                     index_name,
@@ -2845,7 +2842,7 @@ int ObDDLService::check_alter_heap_table_index(const obcall::ObIndexArg::IndexAc
   ObString index_table_name;
   char err_msg[number::ObNumber::MAX_PRINTABLE_SIZE] = {0};
   
-  ObArenaAllocator allocator("HeapTblCheck", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_ISNULL(index_arg)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObTableSchema::build_index_table_name(allocator,
@@ -3183,8 +3180,6 @@ int ObDDLService::check_convert_to_character(obcall::ObAlterTableArg &alter_tabl
   }
   return ret;
 }
-
-
 
 int ObDDLService::check_alter_table_partition(const obcall::ObAlterTableArg &alter_table_arg,
                                               const ObTableSchema &orig_table_schema,
@@ -4239,7 +4234,6 @@ int ObDDLService::switch_index_name_and_status_for_vec_index_table(obcall::ObAlt
 {
   int ret = OB_SUCCESS;
 
-
   const int64_t old_index_id = alter_table_arg.table_id_;
   const int64_t new_index_id = alter_table_arg.hidden_table_id_;
   
@@ -4542,7 +4536,7 @@ int ObDDLService::check_aux_index_schema_exist(const obcall::ObCreateIndexArg &a
   int ret = OB_SUCCESS;
   is_exist = false;
   index_schema = nullptr;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   ObIndexType index_type = arg.index_type_;
   ObString index_table_name;
   if (!arg.is_valid() ||
@@ -4747,7 +4741,7 @@ int ObDDLService::create_aux_index(
   
   const uint64_t data_table_id = arg.data_table_id_;
   int64_t index_status = ObIndexStatus::INDEX_STATUS_NOT_FOUND;
-  ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+  ObArenaAllocator allocator;
   SMART_VARS_2((obcall::ObCreateIndexArg, create_index_arg),
                (ObTableSchema, nonconst_data_schema)) {
     ObDDLSQLTransaction trans(&get_schema_service());
@@ -4759,7 +4753,7 @@ int ObDDLService::create_aux_index(
     const ObTableSchema *data_schema = nullptr;
     const ObTableSchema *idx_schema = nullptr;
     ObSEArray<ObColumnSchemaV2 *, 1> gen_columns;
-    ObArenaAllocator allocator(lib::ObLabel("DdlTaskTmp"));
+    ObArenaAllocator allocator;
     ObDDLTaskRecord task_record;
     ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
 
@@ -4916,7 +4910,6 @@ int ObDDLService::lock_tables_in_recyclebin(const ObDatabaseSchema &database_sch
   }
   return ret;
 }
-
 
 int ObDDLService::create_index_tablet(const ObTableSchema &index_schema,
                                       ObMySQLTransaction &trans,
@@ -5926,7 +5919,7 @@ int ObDDLService::get_index_schema_by_name(
   int ret = OB_SUCCESS;
   index_table_schema = nullptr;
   ObString index_table_name;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   
   const ObString &index_name = drop_index_arg.index_name_;
   index_table_schema = nullptr;
@@ -6019,7 +6012,7 @@ int ObDDLService::rename_dropping_index_name(
     // FTS or multi-value index and inner rpc, if its table schema does not exist, just skip rename and return success.
     need_rename = false;
   } else {
-    ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+    ObArenaAllocator allocator;
     ObString cur_index_name;
     if (OB_FAIL(index_table_schema->get_index_name(cur_index_name))) {
     } else if (0 != index_name.case_compare(cur_index_name)) {
@@ -6534,7 +6527,7 @@ int ObDDLService::modify_generated_column_default_value(ObColumnSchemaV2 &genera
   int ret = OB_SUCCESS;
   if (generated_column.is_generated_column()) {
     ObString col_def;
-    ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+    ObArenaAllocator allocator;
     ObRawExprFactory expr_factory(allocator);
     SMART_VARS_3((ObSQLSessionInfo, default_session), (ObExecContext, exec_ctx, allocator),
                 (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
@@ -6597,7 +6590,7 @@ int ObDDLService::modify_generated_column_local_vars(ObColumnSchemaV2 &generated
   if (generated_column.is_generated_column()
       && origin_type != new_column_schema.get_data_type()) {
     ObString col_def;
-    ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+    ObArenaAllocator allocator;
     ObRawExprFactory expr_factory(allocator);
     SMART_VARS_3((ObSQLSessionInfo, default_session), (ObExecContext, exec_ctx, allocator),
                  (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
@@ -7450,7 +7443,6 @@ int ObDDLService::alter_shadow_column_for_index(
   return ret;
 }
 
-
 int ObDDLService::check_new_column_for_index(
     ObIArray<ObTableSchema> &idx_schemas,
     const ObColumnSchemaV2 &new_column_schema)
@@ -7613,13 +7605,12 @@ int ObDDLService::alter_table_update_aux_column(
   return ret;
 }
 
-
 int ObDDLService::redistribute_column_ids(
     ObTableSchema &new_table_schema)
 {
   int ret = OB_SUCCESS;
   hash::ObHashMap<uint64_t, uint64_t> column_id_map;
-  if (OB_FAIL(column_id_map.create(OB_MAX_COLUMN_NUMBER / 2, lib::ObLabel("DDLSrvTmp")))) {
+  if (OB_FAIL(column_id_map.create(OB_MAX_COLUMN_NUMBER / 2))) {
   } else if (OB_FAIL(new_table_schema.generate_new_column_id_map(column_id_map))) {
   } else if (OB_FAIL(new_table_schema.convert_column_ids_for_ddl(column_id_map))) {
   } else if (OB_FAIL(new_table_schema.sort_column_array_by_column_id())) {
@@ -8657,9 +8648,7 @@ int ObDDLService::drop_not_null_cst_in_column_flag(
   ObTableSchema::const_column_iterator it_end = alter_table_schema.column_end();
   /* get column in drop */
   int64_t hash_set_size = alter_table_schema.get_column_count() > 0 ? alter_table_schema.get_column_count() : 1;
-  if (OB_FAIL(drop_col_id.create(hash_set_size,
-                                 lib::ObLabel("ChkDropCol"),
-                                 lib::ObLabel("ChkDropCol")))) {
+  if (OB_FAIL(drop_col_id.create(hash_set_size))) {
   }
   for (; OB_SUCC(ret) && it_begin != it_end; it_begin ++) {
     const AlterColumnSchema *alter_col = static_cast<AlterColumnSchema*>(*it_begin);
@@ -8872,7 +8861,6 @@ int ObDDLService::check_can_alter_table_constraints(
   const AlterTableSchema &inc_table_schema)
 {
   int ret = OB_SUCCESS;
-
 
   {
     for (ObTableSchema::const_constraint_iterator iter = inc_table_schema.constraint_begin(); OB_SUCC(ret) &&
@@ -9089,7 +9077,6 @@ int ObDDLService::gen_inc_table_schema_for_rename_part_(
   return ret;
 }
 
-
 int ObDDLService::gen_inc_table_schema_for_rename_subpart_(
     const share::schema::ObTableSchema &orig_table_schema,
     share::schema::AlterTableSchema &inc_table_schema)
@@ -9161,7 +9148,6 @@ int ObDDLService::gen_inc_table_schema_for_drop_part(
   }
   return ret;
 }
-
 
 int ObDDLService::gen_inc_table_schema_for_drop_subpart(const ObTableSchema &orig_table_schema,
                                                         AlterTableSchema &inc_table_schema)
@@ -9332,7 +9318,6 @@ int ObDDLService::gen_inc_table_schema_for_trun_subpart(
   }
   return ret;
 }
-
 
 const char* ObDDLService::ddl_type_str(const ObDDLType ddl_type)
 {
@@ -10463,7 +10448,7 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
         // 2. others: inc_table_schemas and del_table_schemas is pointed same partitions
         ObArray<AlterTableSchema*> inc_table_schemas;
         ObArray<AlterTableSchema*> del_table_schemas;
-        ObArenaAllocator allocator("ModifyPart");
+        ObArenaAllocator allocator;
         //table partitions
         ObArray<int64_t> new_partition_ids;
         if (OB_SUCC(ret) && alter_table_arg.is_alter_partitions_) {
@@ -11193,7 +11178,7 @@ int ObDDLService::check_has_index_operation(ObSchemaGetterGuard &schema_guard,
 // check if is adding check constraint, foreign key, not null constraint
 int ObDDLService::check_is_adding_constraint(const uint64_t table_id, bool &is_building)
 {
-  ObArenaAllocator allocator(lib::ObLabel("DdlTasRecord"));
+  ObArenaAllocator allocator;
   return ObDDLTaskRecordOperator::check_is_adding_constraint(sql_proxy_, allocator, table_id, is_building);
 }
 
@@ -12146,9 +12131,7 @@ int ObDDLService::check_add_list_partition(const share::schema::ObPartitionSchem
     ret = OB_ERR_UNEXPECTED;
   } else {
     common::hash::ObHashSet<common::ObRowkey> list_row_map;
-    if (OB_FAIL(list_row_map.create(hash::cal_next_prime(part_num),
-                                    ObModIds::OB_SCHEMA,
-                                    ObModIds::OB_SCHEMA))) {
+    if (OB_FAIL(list_row_map.create(hash::cal_next_prime(part_num)))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < orig_part_num; ++i) {
         if (OB_ISNULL(orig_part_array[i])) {
@@ -12204,9 +12187,7 @@ int ObDDLService::check_add_list_subpartition(const ObPartition &orig_part, cons
     ret = OB_ERR_UNEXPECTED;
   } else {
     common::hash::ObHashSet<common::ObRowkey> list_row_map;
-    if (OB_FAIL(list_row_map.create(hash::cal_next_prime(subpart_num),
-                                    "ChkAddLstSPar",
-                                    "ChkAddLstSPar"))) {
+    if (OB_FAIL(list_row_map.create(hash::cal_next_prime(subpart_num)))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < orig_subpart_num; ++i) {
         if (OB_ISNULL(orig_subpart_array[i])) {
@@ -12405,7 +12386,7 @@ int ObDDLService::rename_table(const obcall::ObRenameTableArg &rename_table_arg)
         common::hash::ObHashMap<ObTableItem, uint64_t> new_table_map;
         ObArray<std::pair<uint64_t, share::schema::ObObjectType>> all_dep_objs;
         ObSEArray<ObRenameTableItem, 4> full_rename_items;
-        ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+        ObArenaAllocator allocator;
 
         for (int64_t i = 0; OB_SUCC(ret) && i < rename_table_arg.rename_table_items_.size(); ++i) {
           const ObRenameTableItem &rename_item = rename_table_arg.rename_table_items_.at(i);
@@ -12426,7 +12407,7 @@ int ObDDLService::rename_table(const obcall::ObRenameTableArg &rename_table_arg)
         const int64_t rename_items_count = full_rename_items.count();
         if (OB_FAIL(ret)) {
         } else if (OB_FAIL(delete_table_set.create(rename_items_count))) {
-        } else if (OB_FAIL(new_table_map.create(rename_items_count, ObModIds::OB_HASH_BUCKET_RENAME_TABLE_MAP))) {
+        } else if (OB_FAIL(new_table_map.create(rename_items_count))) {
         }
         for (int32_t i = 0; OB_SUCC(ret) && i < full_rename_items.count(); ++i) {
           const ObRenameTableItem &rename_item = full_rename_items.at(i);
@@ -12806,7 +12787,7 @@ int ObDDLService::truncate_table_in_trans(const obcall::ObTruncateTableArg &arg,
   } else {
     ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
     ObSchemaService *schema_service = schema_service_->get_schema_service();
-    ObArenaAllocator allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
+    ObArenaAllocator allocator;
     ObArray<ObObjPriv> orig_obj_privs_ora;
     if (table_schemas.count() < 1) {
       ret = OB_ERR_UNEXPECTED;
@@ -14838,7 +14819,7 @@ int ObDDLService::rebuild_hidden_table_foreign_key(
   } else if (OB_ISNULL(schema_service)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(inc_table_schema.assign(hidden_table_schema))) {
-  } else if (OB_FAIL(new_index_table_map.create(16, "HashBucIdxTabMa"))) {
+  } else if (OB_FAIL(new_index_table_map.create(16))) {
   } else if (OB_FAIL(build_hidden_index_table_map(hidden_table_schema,
                                                   schema_guard,
                                                   new_index_table_map))) {
@@ -15610,7 +15591,7 @@ int ObDDLService::truncate_table(const ObTruncateTableArg &arg,
   ObSchemaGetterGuard schema_guard;
   schema_guard.set_session_id(arg.session_id_);
   ObSchemaService *schema_service = NULL;
-  ObArenaAllocator allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
+  ObArenaAllocator allocator;
   ObDDLSQLTransaction trans(schema_service_);
   
   int64_t refreshed_schema_version = 0;
@@ -15729,7 +15710,7 @@ int ObDDLService::truncate_table(const ObTruncateTableArg &arg,
             new_table_schema))) {
           } else if (OB_FAIL(schema_service->fetch_new_table_id(new_table_id))) {
           } else if (has_referencing_foreign_keys
-                     && (OB_FAIL(recreated_table_ids.create(16, "TruncFkIds"))
+                     && (OB_FAIL(recreated_table_ids.create(16))
                          || OB_FAIL(recreated_table_ids.set_refactored(old_table_id, new_table_id)))) {
             LOG_WARN("failed to record truncated table id", KR(ret), K(old_table_id), K(new_table_id));
           } else {
@@ -15918,7 +15899,7 @@ int ObDDLService::fill_truncate_table_fk_err_msg_without_schema_guard(const ObFo
   ObSchemaGetterGuard schema_guard;
   ObSchemaFetcher schema_fetcher;
   ObSchemaPrinter schema_printer(schema_guard);
-  ObArenaAllocator allocator("FillFkErrMsg");
+  ObArenaAllocator allocator;
   ObTableSchema child_table_schema;
   ObArray<ObDatabaseSchema> child_db_array;
   ObArray<ObDatabaseSchema> parent_db_array;
@@ -16561,7 +16542,7 @@ int ObDDLService::restore_table_from_recyclebin(const ObRecyclebinRestoreTableAr
   
   uint64_t database_id = OB_INVALID_ID;
   bool is_match = false;
-  ObArenaAllocator allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
+  ObArenaAllocator allocator;
 
   if (OB_FAIL(check_inner_stat())) {
   } else if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
@@ -16664,7 +16645,7 @@ int ObDDLService::purge_index(const obcall::ObPurgeIndexArg &arg)
   
   uint64_t database_id = arg.database_id_;
   bool is_match = false;
-  ObArenaAllocator allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
+  ObArenaAllocator allocator;
 
   if (OB_FAIL(check_inner_stat())) {
   } else if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
@@ -16732,7 +16713,7 @@ int ObDDLService::purge_table(
   
   uint64_t database_id = arg.database_id_;
   bool is_match = false;
-  ObArenaAllocator allocator(ObModIds::OB_RS_PARTITION_TABLE_TEMP);
+  ObArenaAllocator allocator;
 
   if (OB_FAIL(check_inner_stat())) {
   } else if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
@@ -17138,7 +17119,7 @@ int ObDDLService::construct_drop_sql(const ObTableItem &table_item,
                                      ObSqlString &sql)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("TmpDropSql");
+  ObArenaAllocator allocator;
   ObString table_type_name = table_type == USER_VIEW ? "VIEW" : "TABLE";
   ObString new_db_name;
   ObString new_tbl_name;
@@ -17209,7 +17190,6 @@ int ObDDLService::log_rebuild_warn_or_err_msg(const ObRebuildIndexArg &arg,
 }
 
 // Check whether the temporary table has data for the specified session id
-
 
 // Whether the current temporary table needs to be cleaned up,
 // the session id can be the same under mysql mode
@@ -17608,7 +17588,7 @@ int ObDDLService::rebuild_vec_index(const ObRebuildIndexArg &arg, obcall::ObAlte
     const bool is_index = false;
     
     const ObTableSchema *table_schema = NULL;
-    ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+    ObArenaAllocator allocator;
 
     if (OB_FAIL(get_runtime_schema_guard_with_version_in_inner_table(schema_guard))) {
     } else if (OB_FAIL(schema_guard.get_schema_version(refreshed_schema_version))) {
@@ -17697,7 +17677,7 @@ int ObDDLService::rebuild_index(const ObRebuildIndexArg &arg, obcall::ObAlterTab
   
 
   const bool is_index = false;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   const ObTableSchema *table_schema = NULL;
   ObSchemaGetterGuard schema_guard;
   // bool to_recyclebin = arg.to_recyclebin();
@@ -17928,7 +17908,6 @@ int ObDDLService::update_index_status(const obcall::ObUpdateIndexStatusArg &arg)
   return ret;
 }
 
-
 int ObDDLService::modify_system_variable(const ObModifySysVarArg &arg)
 {
   LOG_INFO("receive modify system variable request", K(arg));
@@ -18053,7 +18032,7 @@ int ObDDLService::create_database(const bool if_not_exist,
       if (OB_SUCC(ret)) {
         const ObSysVarSchema *collation_var = NULL;
         ObObj collation_obj;
-        ObMalloc alloc(ObModIds::OB_TEMP_VARIABLES);
+        ObMalloc alloc;
         if (OB_FAIL(schema_guard.get_system_variable(SYS_VAR_COLLATION_SERVER,
                                                                    collation_var))) {
         } else if (OB_ISNULL(collation_var)) {
@@ -18328,7 +18307,6 @@ int ObDDLService::schema_retry_to_die(Func retry_func, Args&&... args)
   return ret;
 }
 
-
 int ObDDLService::retry_to_refresh_schema_(ObArray<uint64_t> &tids,
                                            common::ObIArray<share::schema::ObTableSchema> *table_schemas)
 {
@@ -18348,7 +18326,6 @@ int ObDDLService::retry_to_get_schema_version_(const ObRefreshSchemaStatus &sche
   }
   return ret;
 }
-
 
 int ObDDLService::refresh_schema(const bool inc_sequence_id, int64_t *refreshed_schema_version,
                                  common::ObIArray<share::schema::ObTableSchema> *table_schemas)
@@ -18988,7 +18965,6 @@ int ObDDLService::exists_role_grant_cycle(
   return ret;
 }
 
-
 int ObDDLService::grant(const ObGrantArg &arg)
 {
   int ret = OB_SUCCESS;
@@ -19500,7 +19476,7 @@ int ObDDLService::grant_or_revoke_column_priv_mysql(const uint64_t table_id,
 {
   int ret = OB_SUCCESS;
   common::hash::ObHashMap<ObColumnSchemaHashWrapper, ObPrivSet> col_privs;
-  if (OB_FAIL(col_privs.create(OB_MAX_COLUMN_NUMBER, lib::ObLabel("ColPriv")))) {
+  if (OB_FAIL(col_privs.create(OB_MAX_COLUMN_NUMBER))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < column_names_priv.count(); i++) {
       ObColumnSchemaHashWrapper column_key(column_names_priv.at(i).first);
@@ -19767,7 +19743,6 @@ int ObDDLService::alter_user_default_role(const ObAlterUserRoleArg &arg)
   return ret;
 }
 
-
 int ObDDLService::lock_user(const obcall::ObLockUserArg &arg,
                             ObIArray<int64_t> &failed_index)
 {
@@ -19838,7 +19813,6 @@ int ObDDLService::lock_user_in_trans(const uint64_t user_id,
   }
   return ret;
 }
-
 
 int ObDDLService::grant_database(
     const share::schema::ObOriginalDBKey &db_key,
@@ -20265,7 +20239,6 @@ int ObDDLService::revoke_routine(
   return ret;
 }
 
-
 int ObDDLService::grant_routine(
     const share::schema::ObRoutinePrivSortKey &routine_key,
     const ObPrivSet priv_set,
@@ -20615,7 +20588,6 @@ int ObDDLService::drop_outline(const obcall::ObDropOutlineArg &arg)
   return ret;
 }
 
-
 int ObDDLService::recompile_view(const ObTableSchema &view_schema, const bool reset_view_column_infos, ObDDLSQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
@@ -20680,7 +20652,6 @@ bool ObDDLService::is_user_exist(const uint64_t user_id) const
   }
   return is_user_id_exist;
 }
-
 
 int ObDDLService::create_mysql_roles_in_trans(const bool if_not_exist,
                                               ObIArray<share::schema::ObUserInfo> &user_infos)
@@ -20848,10 +20819,6 @@ int ObDDLService::create_user_in_trans(share::schema::ObUserInfo &user_info,
   return ret;
 }
 //----End of functions for managing privileges----
-
-
-
-
 
 int ObDDLService::reconstruct_table_schema_from_recyclebin(ObTableSchema &index_table_schema,
                                                             const ObRecycleObject &recycle_obj,
@@ -22206,7 +22173,7 @@ int ObDDLService::check_alter_lob_inrow_threshold(
 
 int ObDDLService::check_fts_index_conflict(const uint64_t table_id) {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(lib::ObLabel("DdlTasRecord"));
+  ObArenaAllocator allocator;
   ObArray<ObDDLTaskRecord> task_records;
   if (OB_FAIL(ObDDLTaskRecordOperator::get_ddl_task_record_by_table_id( table_id, get_sql_proxy(), allocator, task_records))) {
   } else {
@@ -22228,7 +22195,7 @@ int ObDDLService::check_fts_index_conflict(const uint64_t table_id) {
 
 int ObDDLService::check_vec_index_conflict(const uint64_t table_id) {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(lib::ObLabel("DdlTasRecord"));
+  ObArenaAllocator allocator;
   ObArray<ObDDLTaskRecord> task_records;
   if (OB_FAIL(ObDDLTaskRecordOperator::get_ddl_task_record_by_table_id( table_id, get_sql_proxy(), allocator, task_records))) {
   } else {
@@ -22394,7 +22361,7 @@ int ObDDLService::unbind_lob_tablets(
     ObBatchUnbindLobTabletArg arg;
     if (OB_FAIL(arg.data_tablet_ids_.assign(tablets))) {
     } else {
-      ObArenaAllocator allocator("DropLob");
+      ObArenaAllocator allocator;
       int64_t pos = 0;
       int64_t size = arg.get_serialize_size();
       char *buf = nullptr;
@@ -22433,14 +22400,6 @@ int ObDDLService::submit_drop_lob_task_(ObMySQLTransaction &trans,
   }
   return ret;
 }
-
-
-
-
-
-
-
-
 
 } // end namespace rootserver
 } // end namespace oceanbase

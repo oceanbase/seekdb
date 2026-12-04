@@ -50,7 +50,7 @@ public:
   ObTxDataAllocator()
       : is_inited_(false), throttle_tool_(nullptr), block_alloc_(), slice_allocator_() {}
   ~ObTxDataAllocator() { reset(); }
-  int init(const char* label);
+  int init();
   void *alloc(const bool enable_throttle = true, const int64_t abs_expire_time = 0);
   void reset();
   int64_t hold() const;
@@ -89,9 +89,8 @@ public:
   void destroy() { is_inited_ = false; }
   void *alloc(const int64_t size, const int64_t expire_ts);
   virtual void *alloc(const int64_t size) override;
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr) override;
+  virtual void *alloc(const int64_t size) override;
   virtual void free(void *ptr) override;
-  virtual void set_attr(const ObMemAttr &attr) override;
   int64_t hold() const { return allocator_.hold(); }
   int64_t get_local_alloc_size() { return local_alloc_size_; }
   void reset_local_alloc_size() { local_alloc_size_ = 0; }

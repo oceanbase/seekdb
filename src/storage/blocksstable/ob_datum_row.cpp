@@ -68,7 +68,7 @@ int ObConstDatumRow::set_datums_ptr(char *datums_ptr)
  */
 
 ObDatumRow::ObDatumRow()
-  : local_allocator_("ObDatumRow", OB_MALLOC_NORMAL_BLOCK_SIZE, ObCtxIds::DEFAULT_CTX_ID),
+  : local_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE, ObCtxIds::DEFAULT_CTX_ID),
     count_(0),
     read_flag_(0),
     row_flag_(),
@@ -82,7 +82,6 @@ ObDatumRow::ObDatumRow()
     trans_info_(nullptr)
 {
   if (share::is_reserve_mode()) {
-    local_allocator_.set_ctx_id(ObCtxIds::MERGE_RESERVE_CTX_ID);
   }
 }
 

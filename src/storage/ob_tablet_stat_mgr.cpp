@@ -400,8 +400,7 @@ int ObTabletStreamPool::init(const int64_t max_dynamic_node_num)
     ret = OB_INIT_TWICE;
   } else if (max_dynamic_node_num <= 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(dynamic_allocator_.init(lib::ObMallocAllocator::get_instance(), OB_MALLOC_NORMAL_BLOCK_SIZE,
-                                             ObMemAttr(LABEL)))) {
+  } else if (OB_FAIL(dynamic_allocator_.init(lib::ObMallocAllocator::get_instance(), OB_MALLOC_NORMAL_BLOCK_SIZE))) {
   } else {
     max_dynamic_node_num_ = max_dynamic_node_num;
     is_inited_ = true;
@@ -485,12 +484,11 @@ int ObTabletStatMgr::init()
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(stream_pool_.init(DEFAULT_UP_LIMIT_STREAM_CNT))) {
-  } else if (OB_FAIL(stream_map_.create(DEFAULT_BUCKET_NUM, ObMemAttr("TabletStats")))) {
+  } else if (OB_FAIL(stream_map_.create(DEFAULT_BUCKET_NUM))) {
   } else if (FALSE_IT(bucket_num = stream_map_.bucket_count())) {
-  } else if (OB_FAIL(bucket_lock_.init(bucket_num, ObLatchIds::DEFAULT_BUCKET_LOCK,
-                                       ObMemAttr("TabStatMgrLock")))) {
+  } else if (OB_FAIL(bucket_lock_.init(bucket_num, ObLatchIds::DEFAULT_BUCKET_LOCK))) {
   } else if (OB_FAIL(report_timer_.init(
-      "TabletStatRpt", ObMemAttr("TabletStatRpt")))) {
+      "TabletStatRpt"))) {
   } else if (OB_FAIL(report_timer_.schedule(report_stat_task_, TABLET_STAT_PROCESS_INTERVAL, repeat))) {
   } else {
     refresh_sys_stat();
@@ -863,7 +861,7 @@ void ObTabletStatMgr::refresh_queuing_mode()
       if (FAILEDx(schema_service->get_tablet_to_table_history(tablet_ids, schema_version, table_ids))) {
       } else if (OB_UNLIKELY(tablet_ids.count() != stream_cnt || table_ids.count() != stream_cnt)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(table_mode_map.create(DEFAULT_BUCKET_NUM, ObMemAttr("TabStatModeMap")))) {
+      } else if (OB_FAIL(table_mode_map.create(DEFAULT_BUCKET_NUM))) {
       } else {
         iter = stream_map_.begin();
         ObTabletStreamNode *stream_node = nullptr;

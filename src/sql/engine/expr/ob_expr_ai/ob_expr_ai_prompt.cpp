@@ -22,7 +22,6 @@
 #include "lib/utility/utility.h"
 #include "common/json_type/ob_json_common.h"
 
-
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
 
@@ -90,7 +89,6 @@ int ObExprAIPrompt::eval_ai_prompt(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &
   ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
   
   MultimodeAlloctor tmp_allocator(tmp_alloc_g.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(N_AI_PROMPT));
   JsonContainerBuilder args_builder(false);
 
   if (OB_FAIL(tmp_allocator.eval_arg(arg0, ctx, template_datum))) {
@@ -131,8 +129,6 @@ int ObExprAIPrompt::eval_ai_prompt(const ObExpr &expr, ObEvalCtx &ctx, ObDatum &
   }
   return ret;
 }
-
-
 
 int ObExprAIPrompt::cg_expr(ObExprCGCtx &expr_cg_ctx, 
                         const ObRawExpr &raw_expr,

@@ -523,7 +523,6 @@ int ObDDLRedefinitionTask::send_local_build_request()
   } else {
     SMART_VAR(ObDDLLocalBuildExecutorParam, param) {
 
-
       param.ddl_type_ = task_type_;
       param.snapshot_version_ = snapshot_version_;
       param.task_id_ = task_id_;
@@ -595,14 +594,14 @@ int ObDDLRedefinitionTask::check_data_dest_tables_columns_checksum(const int64_t
   } else if (OB_ISNULL(data_table_schema) || OB_ISNULL(dest_table_schema)) {
     ret = OB_TABLE_NOT_EXIST;
     LOG_INFO("table is not exist", K(ret), K(object_id_), K(target_object_id_), KP(data_table_schema), KP(dest_table_schema));
-  } else if (OB_FAIL(validate_checksum_columns_id.create(OB_MAX_COLUMN_NUMBER / 2, lib::ObLabel("DDLRedefTmp")))) {
+  } else if (OB_FAIL(validate_checksum_columns_id.create(OB_MAX_COLUMN_NUMBER / 2))) {
   } else if (OB_FAIL(get_validate_checksum_columns_id(*data_table_schema, *dest_table_schema, validate_checksum_columns_id))) {
   } else {
     ObSqlString sql;
     hash::ObHashMap<int64_t, int64_t> data_table_column_checksums;
     hash::ObHashMap<int64_t, int64_t> dest_table_column_checksums;
-    if (OB_FAIL(data_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2, ObModIds::OB_CHECKSUM_CHECKER))) {
-    } else if (OB_FAIL(dest_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2, ObModIds::OB_CHECKSUM_CHECKER))) {
+    if (OB_FAIL(data_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2))) {
+    } else if (OB_FAIL(dest_table_column_checksums.create(OB_MAX_COLUMN_NUMBER / 2))) {
     } else if (OB_UNLIKELY(0 > execution_id || OB_INVALID_ID == object_id_ || !data_table_column_checksums.created())) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_UNLIKELY(OB_INVALID_ID == target_object_id_ || !dest_table_column_checksums.created())) {
@@ -1816,7 +1815,6 @@ int ObSyncTabletAutoincSeqCtx::init(
   } else if (OB_FAIL(src_tablet_ids_.assign(orig_src_tablet_ids_))) {
   } else if (OB_FAIL(ObDDLUtil::get_tablets(*GCTX.schema_service_, dest_table_id, dest_tablet_ids_))) {
   } else {
-
 
     is_synced_ = false;
     is_inited_ = true;

@@ -176,8 +176,7 @@ int ObRootBlockInfo::load_root_block_data(
     char *orig_buf = nullptr;
     const char *dst_buf = nullptr;
     int64_t dst_buf_size = 0;
-    const ObMemAttr mem_attr("RootBlkInfo");
-    if (OB_ISNULL(orig_buf = static_cast<char *>(ob_malloc(addr_.size(), mem_attr)))) {
+    if (OB_ISNULL(orig_buf = static_cast<char *>(ob_malloc(addr_.size())))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(read_block_data(blocks, addr_, orig_buf, addr_.size()))) {
     } else {
@@ -315,9 +314,8 @@ int ObRootBlockInfo::deserialize_(
   } else if (addr_.is_none()) {
     // do nothing
   } else if (addr_.is_block()) {
-    const ObMemAttr mem_attr("RootBlkInfo");
     char *orig_buf = nullptr;
-    if (OB_ISNULL(orig_buf = static_cast<char *>(ob_malloc(addr_.size(), mem_attr)))) {
+    if (OB_ISNULL(orig_buf = static_cast<char *>(ob_malloc(addr_.size())))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(read_block_data(blocks, addr_, orig_buf, addr_.size()))) {
     } else {
@@ -360,7 +358,6 @@ int ObRootBlockInfo::deserialize_(
 
   return ret;
 }
-
 
 int ObRootBlockInfo::deep_copy(
     char *buf,
@@ -445,7 +442,7 @@ ObMacroIdIterator::ObMacroIdIterator()
     pos_(0),
     count_(0),
     is_inited_(false),
-    allocator_("MacroIdIter")
+    allocator_()
 {
 }
 
@@ -781,8 +778,7 @@ int ObSSTableMacroInfo::deserialize_(
     char *reader_buf = nullptr;
     int64_t pos = 0;
     int64_t reader_len = 0;
-    ObMemAttr mem_attr("SSTableBlockId");
-    if (OB_FAIL(block_reader.init(blocks, entry_id_, mem_attr))) {
+    if (OB_FAIL(block_reader.init(blocks, entry_id_))) {
     } else if (OB_FAIL(block_reader.get_next_item(reader_buf, reader_len, addr))) {
     } else if (OB_FAIL(serialization::decode(reader_buf, reader_len, pos, data_block_count_))) {
     } else if (OB_FAIL(block_reader.get_next_item(reader_buf, reader_len, addr))) {
@@ -818,10 +814,9 @@ int ObSSTableMacroInfo::read_block_ids(
 {
   int ret = OB_SUCCESS;
   ObLinkedMacroBlockItemReader block_reader;
-  ObMemAttr mem_attr("SSTableBlockId");
   if (OB_UNLIKELY(!entry_id.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(block_reader.init(blocks, entry_id, mem_attr))) {
+  } else if (OB_FAIL(block_reader.init(blocks, entry_id))) {
   } else if (OB_FAIL(read_block_ids(allocator, block_reader, data_blk_ids, data_blk_cnt,
       other_blk_ids, other_blk_cnt))) {
   }
@@ -927,7 +922,7 @@ int ObSSTableMacroInfo::write_block_ids(
       OB_UNLIKELY((0 != data_block_count_ && OB_ISNULL(data_block_ids_)) ||
       OB_UNLIKELY((0 != other_block_count_ && OB_ISNULL(other_block_ids_))))) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(writer.init(*blocks_, false, ObMemAttr("SSTableBlockId")))) {
+  } else if (OB_FAIL(writer.init(*blocks_, false))) {
   } else if (OB_FAIL(flush_ids(data_block_ids_, data_block_count_, writer))) {
   } else if (OB_FAIL(flush_ids(other_block_ids_, other_block_count_, writer))) {
   } else if (OB_FAIL(writer.close())) {
@@ -949,10 +944,9 @@ int ObSSTableMacroInfo::flush_ids(
   } else {
     int64_t len = 0;
     OB_UNIS_ADD_LEN_ARRAY(blk_ids, blk_cnt);
-    const ObMemAttr attr(ObModIds::OB_BUFFER);
     int64_t pos = 0;
     char *buf = nullptr;
-    if (OB_ISNULL(buf = static_cast<char *>(ob_malloc(len, attr)))) {
+    if (OB_ISNULL(buf = static_cast<char *>(ob_malloc(len)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       int64_t buf_len = len;

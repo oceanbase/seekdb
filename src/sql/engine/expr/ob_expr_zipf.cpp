@@ -24,7 +24,6 @@ using namespace common;
 namespace sql
 {
 
-
 int ObExprZipf::ObExprZipfCtx::initialize(ObEvalCtx &ctx, const ObExpr &expr)
 {
   int ret = OB_SUCCESS;
@@ -32,7 +31,6 @@ int ObExprZipf::ObExprZipfCtx::initialize(ObEvalCtx &ctx, const ObExpr &expr)
   ObDatum &p2 = expr.locate_param_datum(ctx, 1);
   double alpha = 0.0;
   int64_t n = 0;
-  probe_cp_.set_label("ZipfFunc");
   if (p1.is_null()) {
     ret = OB_INVALID_ARGUMENT;
     LOG_USER_ERROR(OB_INVALID_ARGUMENT, "zipf first argument. must be a constant expression no less than 1");

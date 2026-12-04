@@ -194,7 +194,7 @@ int ObStandbyLogSyncService::init_()
     ret = OB_INIT_TWICE;
   } else if (config_->embedded_mode_) {
     is_inited_ = true;
-  } else if (OB_FAIL(timer_.init("StbyLogSync", common::ObMemAttr("StbyLogSync")))) {
+  } else if (OB_FAIL(timer_.init("StbyLogSync"))) {
     LOG_WARN("failed to init standby log sync timer", KR(ret));
   } else {
     is_inited_ = true;
@@ -360,7 +360,7 @@ int ObStandbyLogSyncService::wait_startup_replay_(
 int ObStandbyLogSyncService::get_source_addr_(common::ObAddr &source_addr) const
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator("StandbySource");
+  common::ObArenaAllocator allocator;
   common::ObString source;
   ret = load_source_snapshot_(allocator, source, source_addr);
   return ret;
@@ -495,8 +495,8 @@ void ObStandbyLogSyncService::cancel_promotion_preparation_()
 int ObStandbyLogSyncService::validate_switch_to_primary_(const bool is_failover)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator source_allocator("PromoteVerify");
-  common::ObArenaAllocator recheck_allocator("PromoteVrfy2");
+  common::ObArenaAllocator source_allocator;
+  common::ObArenaAllocator recheck_allocator;
   common::ObString source;
   common::ObString rechecked_source;
   common::ObAddr source_addr;
@@ -580,8 +580,8 @@ int ObStandbyLogSyncService::prepare_promotion_(
     share::SCN &target_scn)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator source_allocator("PromoteSource");
-  common::ObArenaAllocator recheck_allocator("PromoteCheck");
+  common::ObArenaAllocator source_allocator;
+  common::ObArenaAllocator recheck_allocator;
   common::ObString source;
   common::ObString rechecked_source;
   common::ObAddr source_addr;

@@ -25,8 +25,8 @@ namespace oceanbase
 namespace blocksstable
 {
 ObSelfBufferWriter::ObSelfBufferWriter(
-    const char *label, const int64_t size, const bool need_align, const bool use_fixed_blk)
-    : ObBufferWriter(NULL, 0, 0), label_(label), is_aligned_(need_align), use_fixed_blk_(use_fixed_blk)
+    const int64_t size, const bool need_align, const bool use_fixed_blk)
+    : ObBufferWriter(NULL, 0, 0), is_aligned_(need_align), use_fixed_blk_(use_fixed_blk)
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(ensure_space(size))) {
@@ -47,9 +47,9 @@ char *ObSelfBufferWriter::alloc(const int64_t size)
 
   char *data = NULL;
   if (is_aligned_) {
-    data = (char *)server_malloc_align(BUFFER_ALIGN_SIZE, size, label_);
+    data = (char *)server_malloc_align(BUFFER_ALIGN_SIZE, size);
   } else {
-    data = (char *)server_malloc(size, label_);
+    data = (char *)server_malloc(size);
   }
   return data;
 }

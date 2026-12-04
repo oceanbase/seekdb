@@ -307,7 +307,7 @@ int ObDbmsStatsMaintenanceWindow::is_stats_maintenance_window_attr(sql::ObExecCo
       ObObj time_obj;
       ObObj src_obj;
       int64_t current_time = ObTimeUtility::current_time();
-      ObArenaAllocator calc_buf("DbmsStatsWindow");
+      ObArenaAllocator calc_buf;
       ObCastCtx cast_ctx(&calc_buf, NULL, CM_NONE, ObCharset::get_system_collation());
       cast_ctx.dtc_params_ = session->get_dtc_params();
       int64_t specify_time = -1;

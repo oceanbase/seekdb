@@ -308,7 +308,7 @@ int ObDASInsertOp::init_task_info(uint32_t row_extend_size)
 {
   int ret = OB_SUCCESS;
   if (!insert_buffer_.is_inited()
-      && OB_FAIL(insert_buffer_.init(op_alloc_, row_extend_size, "DASInsertBuffer"))) {
+      && OB_FAIL(insert_buffer_.init(op_alloc_, row_extend_size))) {
   }
   return ret;
 }

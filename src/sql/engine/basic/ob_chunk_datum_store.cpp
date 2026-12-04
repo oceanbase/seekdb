@@ -457,8 +457,8 @@ int ObChunkDatumStore::Block::swizzling(int64_t *col_cnt)
   return ObChunkStoreUtil::swizzle_rows<StoredRow>(*this, col_cnt);
 }
 
-ObChunkDatumStore::ObChunkDatumStore(const lib::ObLabel &label, common::ObIAllocator *alloc /* = NULL */)
-  : inited_(false), label_(label),
+ObChunkDatumStore::ObChunkDatumStore(common::ObIAllocator *alloc /* = NULL */)
+  : inited_(false),
     ctx_id_(0), mem_limit_(0), cur_blk_(NULL), cur_blk_buffer_(nullptr),
     max_blk_size_(0), min_blk_size_(INT64_MAX),
     default_block_size_(BLOCK_SIZE),
@@ -476,7 +476,6 @@ ObChunkDatumStore::ObChunkDatumStore(const lib::ObLabel &label, common::ObIAlloc
 
 int ObChunkDatumStore::init(int64_t mem_limit,
     int64_t mem_ctx_id /* = common::ObCtxIds::DEFAULT_CTX_ID */,
-    const char *label /* = common::ObModIds::OB_SQL_CHUNK_ROW_STORE) */,
     bool enable_dump /* = true */,
     uint32_t row_extend_size /* = 0 */,
     int64_t default_block_size /* = BLOCK_SIZE */
@@ -484,9 +483,7 @@ int ObChunkDatumStore::init(int64_t mem_limit,
 {
   int ret = OB_SUCCESS;
   enable_dump_ = enable_dump;
-  
   ctx_id_ = mem_ctx_id;
-  UNUSED(label_);
   if (0 == config::_chunk_row_store_mem_limit()) {
     mem_limit_ = mem_limit;
   } else {
@@ -564,8 +561,7 @@ void *ObChunkDatumStore::alloc_blk_mem(const int64_t size, const bool for_iterat
   int ret = OB_SUCCESS;
   if (size < 0) {
   } else {
-    ObMemAttr attr(label_, ctx_id_);
-    void *mem = allocator_->alloc(size, attr);
+    void *mem = allocator_->alloc(size);
     if (NULL == mem) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -607,7 +603,6 @@ void ObChunkDatumStore::free_block(Block *item)
     allocator_->free(item);
   }
 }
-
 
 //free mem of specified size
 bool ObChunkDatumStore::shrink_block(int64_t size)
@@ -683,7 +678,6 @@ int ObChunkDatumStore::alloc_block_buffer(Block *&block, const int64_t data_size
 {
   return alloc_block_buffer(block, data_size, default_block_size_, for_iterator);
 }
-
 
 inline int ObChunkDatumStore::dump_one_block(BlockBuffer *item)
 {
@@ -1072,7 +1066,6 @@ int ObChunkDatumStore::add_row(const ObDatum *datums, const int64_t cnt,
   return ret;
 }
 
-
 int ObChunkDatumStore::add_row(const ShadowStoredRow &sr, StoredRow **stored_row)
 {
   int ret = OB_SUCCESS;
@@ -1435,8 +1428,6 @@ int ObChunkDatumStore::get_store_row(RowIterator &it, const StoredRow *&sr)
   return ObChunkStoreUtil::get_row<Block>(is_inited(), it, sr);
 }
 
-
-
 ////////////////////////////////////////////////////////////////
 ObChunkDatumStore::RowIterator::RowIterator()
   : store_(NULL),
@@ -1640,7 +1631,6 @@ int ObChunkDatumStore::RowIterator::get_next_batch(const StoredRow **rows,
   return ret;
 }
 
-
 int ObChunkDatumStore::get_timeout(int64_t &timeout_ms)
 {
   return ObChunkStoreUtil::get_timeout(timeout_ms);
@@ -1741,7 +1731,6 @@ int ObChunkDatumStore::submit_file_write(void *buf, int64_t size)
   }
   return ret;
 }
-
 
 int ObChunkDatumStore::aio_read_file(
   void *buf,
@@ -1850,7 +1839,6 @@ OB_DEF_SERIALIZE(ObChunkDatumStore)
   return ret;
 }
 
-
 OB_DEF_DESERIALIZE(ObChunkDatumStore)
 {
   int ret = OB_SUCCESS;
@@ -1868,7 +1856,7 @@ OB_DEF_DESERIALIZE(ObChunkDatumStore)
   }
   if (!is_inited()) {
     if (OB_FAIL(init(mem_limit_,
-                     ctx_id_, label_, false/*enable_dump*/))) {
+                     ctx_id_, false/*enable_dump*/))) {
     }
   }
   LST_DO_CODE(OB_UNIS_DECODE,
@@ -1940,7 +1928,6 @@ void ObChunkDatumStore::free_tmp_dump_blk()
     tmp_dump_blk_ = nullptr;
   }
 }
-
 
 void ObChunkDatumStore::Iterator::reset_cursor(const int64_t file_size)
 {
@@ -2049,7 +2036,6 @@ int ObChunkDatumStore::Iterator::load_next_block(RowIterator& it)
   }
   return ret;
 }
-
 
 int ObChunkDatumStore::Iterator::read_next_blk()
 {
@@ -2282,15 +2268,8 @@ int create_spill_row_store(
   sql::ObChunkDatumStore *impl = nullptr;
   if (OB_ISNULL(buffer)) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
-  } else if (FALSE_IT(impl = new (buffer) sql::ObChunkDatumStore(
-      common::ObModIds::OB_SQL_CHUNK_ROW_STORE))) {
-  } else if (OB_FAIL(impl->init(
-      1024 * 8,
-      common::ObCtxIds::DEFAULT_CTX_ID,
-      common::ObModIds::OB_SQL_CHUNK_ROW_STORE,
-      true,
-      0,
-      sql::ObChunkDatumStore::BLOCK_SIZE))) {
+  } else if (FALSE_IT(impl = new (buffer) sql::ObChunkDatumStore())) {
+  } else if (OB_FAIL(impl->init(1024 * 8, common::ObCtxIds::DEFAULT_CTX_ID, true, 0, sql::ObChunkDatumStore::BLOCK_SIZE))) {
     impl->~ObChunkDatumStore();
     impl = nullptr;
   } else if (OB_FAIL(impl->alloc_dir_id())) {

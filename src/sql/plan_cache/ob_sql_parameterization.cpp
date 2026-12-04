@@ -225,7 +225,7 @@ int ObSqlParameterization::transform_syntax_tree(ObIAllocator &allocator,
       }
     }
     if (OB_SUCC(ret) && projection_names != nullptr && !result.projections.empty()) {
-      if (!projection_names->created()) OZ (projection_names->create(result.projections.size(), "ProjectionNames"));
+      if (!projection_names->created()) OZ (projection_names->create(result.projections.size()));
       for (const auto &record : result.projections) OZ (install_projection(record, *projection_names));
     }
     if (user_variables != nullptr) {

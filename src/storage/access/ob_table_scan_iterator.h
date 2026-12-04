@@ -68,7 +68,6 @@ public:
   // We can not read the uncommitted data which has not replay commit log yet.
 public:
   static constexpr int64_t RP_MAX_FREE_LIST_NUM = 1024;
-  static constexpr const char LABEL[] = "RPTableScanIter";
 private:
   static const int64_t LOOP_RESCAN_BUFFER_SIZE = 8 * 1024; // 8K
   int prepare_table_param(const ObTabletHandle &tablet_handle);

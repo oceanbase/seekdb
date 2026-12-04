@@ -109,16 +109,16 @@ public:
   } CACHE_ALIGNED;
 public:
   ObVSliceAlloc(): nway_(0), bsize_(0), blk_alloc_(default_blk_alloc) {}
-  ObVSliceAlloc(const ObMemAttr &attr, const int64_t block_size = DEFAULT_BLOCK_SIZE,
+  ObVSliceAlloc( const int64_t block_size = DEFAULT_BLOCK_SIZE,
       BlockAlloc &blk_alloc = default_blk_alloc, int nway = 1)
-    : bsize_(block_size), mattr_(attr), blk_alloc_(blk_alloc)
+    : bsize_(block_size), blk_alloc_(blk_alloc)
   {
     set_nway(nway);
   }
   virtual ~ObVSliceAlloc() override { destroy(); }
-  int init(int64_t block_size, BlockAlloc& block_alloc, const ObMemAttr& attr) {
+  int init(int64_t block_size, BlockAlloc& block_alloc) {
     int ret = OB_SUCCESS;
-    new(this)ObVSliceAlloc(attr, block_size, block_alloc);
+    new(this)ObVSliceAlloc(block_size, block_alloc);
     return ret;
   }
   void destroy() {
@@ -140,9 +140,8 @@ public:
   int64_t hold() const { return blk_alloc_.hold(); }
   int64_t limit() { return blk_alloc_.limit(); }
   int64_t used() const { return hold(); }
-  virtual void* alloc(const int64_t size, const ObMemAttr &attr)
+  virtual void* alloc(const int64_t size)
   {
-    UNUSED(attr);
     return alloc(size);
   }
   virtual void* alloc(const int64_t size) override {
@@ -151,7 +150,7 @@ public:
     if (bsize_ <= aligned_size + sizeof(Block) + sizeof(Block::Item)) {
       int64_t direct_size = aligned_size + sizeof(Block) + sizeof(Block::Item);
       Block *blk = NULL;
-      void *buf = blk_alloc_.alloc_block(direct_size, mattr_);
+      void *buf = blk_alloc_.alloc_block(direct_size);
       if (NULL != buf) {
         blk = new(buf)Block(this, direct_size);
         int64_t leak_pos = -1;
@@ -269,7 +268,7 @@ private:
   Block* prepare_block() {
     Block *blk = NULL;
     void *buf = NULL;
-    if (NULL != (buf = blk_alloc_.alloc_block(bsize_, mattr_))) {
+    if (NULL != (buf = blk_alloc_.alloc_block(bsize_))) {
       blk = new(buf)Block(this, bsize_);
     }
     return blk;
@@ -280,7 +279,6 @@ private:
 protected:
   int nway_ CACHE_ALIGNED;
   int64_t bsize_;
-  ObMemAttr mattr_;
   Arena arena_[MAX_ARENA_NUM];
   BlockAlloc &blk_alloc_;
 };

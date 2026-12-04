@@ -3168,7 +3168,7 @@ int ObTransformPreProcess::transform_outerjoin_exprs(ObDMLStmt *stmt, bool &is_h
     set_size = relation_exprs.count();
   }
   if (OB_SUCC(ret) && !bypass) {
-    if (OB_FAIL(expr_set.create(set_size, "RewriteExpr", "RewriteExpr"))) {
+    if (OB_FAIL(expr_set.create(set_size))) {
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < relation_exprs.count(); ++i) {
       if (OB_FAIL(ObTransformUtils::append_hashset(relation_exprs.at(i), expr_set))) {

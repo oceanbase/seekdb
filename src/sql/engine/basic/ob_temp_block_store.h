@@ -254,7 +254,7 @@ public:
       int ret = OB_SUCCESS;
       if (read_io_handle_ == NULL) {
         if (OB_ISNULL(read_io_handle_ = static_cast<data_plane::ObTmpFileIOHandle *>
-          (ob_malloc(sizeof(data_plane::ObTmpFileIOHandle), "read_io_handle")))) {
+          (ob_malloc(sizeof(data_plane::ObTmpFileIOHandle))))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
           SQL_ENG_LOG(WARN, "malloc memory for read_io_handle_ failed", K(ret));
         } else {
@@ -320,7 +320,6 @@ public:
   int init(int64_t mem_limit,
            bool enable_dump,
            int64_t mem_ctx_id,
-           const char *label,
            common::ObCompressorType compressor_type,
            const bool enable_trunc = false);
   void reset();
@@ -342,13 +341,11 @@ public:
   void set_io_event_observer(ObIOEventObserver *io_observer) { io_observer_ = io_observer; }
   // set iteration age for inner reader.
   void set_allocator(common::ObIAllocator &alloc) { allocator_ = &alloc; }
-  void set_inner_allocator_attr(const lib::ObMemAttr &attr) { inner_allocator_.set_attr(attr); }
+
   void set_dir_id(int64_t dir_id) { io_.dir_id_ = dir_id; }
   void set_iteration_age(IterationAge *age) { inner_reader_.set_iteration_age(age); }
   inline void set_mem_used(const int64_t mem_used) { mem_used_ = mem_used; }
   inline void inc_mem_used(const int64_t mem_used) { mem_used_ += mem_used; }
-  
-  inline const char* get_label() { return label_; }
   inline int64_t get_mem_ctx_id() const { return ctx_id_; }
   inline int64_t get_block_id_cnt() const { return block_id_cnt_; }
   inline void inc_block_id_cnt(int64_t cnt) { block_id_cnt_ += cnt; }
@@ -390,7 +387,7 @@ public:
   inline bool is_empty_save_block_cnt() const { return saved_block_id_cnt_ == 0; }
   // include index blocks and data blocks
 
-  TO_STRING_KV(K_(inited), K_(enable_dump), K_(label), K_(ctx_id),  K_(mem_limit),
+  TO_STRING_KV(K_(inited), K_(enable_dump), K_(ctx_id),  K_(mem_limit),
     K_(mem_hold), K_(mem_used), K_(io_.fd), K_(io_.dir_id), K_(file_size), K_(block_cnt),
     K_(index_block_cnt), K_(block_cnt_on_disk), K_(block_id_cnt), K_(dumped_block_id_cnt),
     K_(alloced_mem_size), K_(enable_trunc), K_(last_trunc_offset), K_(cur_file_offset));
@@ -539,7 +536,6 @@ protected:
 
 private:
   
-  char label_[lib::ObLabel::MAX_LENGTH + 1];
   int64_t ctx_id_;
 
   // variables used to record memory usage

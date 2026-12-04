@@ -29,7 +29,7 @@ class ObTablePartitionInfo
 {
 public:
   ObTablePartitionInfo() :
-  inner_allocator_(common::ObModIds::OB_SQL_TABLE_ACCESS_PLAN),
+  inner_allocator_(),
   allocator_(inner_allocator_)
   {}
   ObTablePartitionInfo(common::ObIAllocator &allocator)

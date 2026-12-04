@@ -453,9 +453,7 @@ private:
   common::ObLatch *rwlock_;
 };
 
-
 ///
-
 
 class SpinReadLocker
 {
@@ -1043,7 +1041,7 @@ struct DefaultBigArrayAllocator
   {
     void *p = NULL;
     if (sz > 0) {
-      p = ob_malloc(sz, ObModIds::OB_HASH_BUCKET);
+      p = ob_malloc(sz);
     }
     return p;
   }
@@ -1337,16 +1335,15 @@ void do_destroy(Array &array, NormalPointerTag, BucketAllocator &alloc, const in
 struct DefaultSimpleAllocerAllocator
 {
 public:
-  explicit DefaultSimpleAllocerAllocator(const lib::ObLabel &label = ObModIds::OB_HASH_NODE)
+  explicit DefaultSimpleAllocerAllocator()
   {
     
-    attr_.label_ = label;
   }
   void *alloc(const int64_t sz)
   {
     void *p = NULL;
     if (sz > 0) {
-      p = ob_malloc(sz, attr_);
+      p = ob_malloc(sz);
     }
     return p;
   }
@@ -1357,10 +1354,7 @@ public:
       p = NULL;
     }
   }
-  void set_attr(const ObMemAttr &attr) { attr_ = attr; }
-  void set_label(const lib::ObLabel &label) { attr_.label_ = label; }
 private:
-  ObMemAttr attr_;
 };
 
 template <class T, int64_t NODE_NUM>
@@ -1463,8 +1457,6 @@ public:
     }
   }
   void set_leak_check(const bool check) { leak_check_ = check; }
-  void set_attr(const ObMemAttr &attr) { allocer_.set_attr(attr); }
-  void set_label(const lib::ObLabel &label) { allocer_.set_label(label); }
   int reserve(int64_t node_num)
   {
     int ret = OB_SUCCESS;

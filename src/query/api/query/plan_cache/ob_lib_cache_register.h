@@ -43,7 +43,6 @@ struct ObILibCacheKey;
 class ObILibCacheNode;
 class ObPlanCache;
 
-
 typedef int (*CNAllocFunc) (lib::MemoryContext &mem_ctx,
                             ObILibCacheNode  *&cache_node,
                             ObPlanCache *lib_cahe);
@@ -66,13 +65,11 @@ public:
   static COAllocFunc CO_ALLOC[NS_MAX];
   static CNAllocFunc CN_ALLOC[NS_MAX];
   static const char *NAME_TYPES[NS_MAX];
-  static lib::ObLabel NS_TYPE_LABELS[NS_MAX];
 };
 
 #define LC_CO_ALLOC (ObLibCacheRegister::CO_ALLOC)
 #define LC_CN_ALLOC (ObLibCacheRegister::CN_ALLOC)
 #define LC_CK_ALLOC (ObLibCacheRegister::CK_ALLOC)
-#define LC_NS_TYPE_LABELS (ObLibCacheRegister::NS_TYPE_LABELS)
 
 } // namespace common
 } // namespace oceanbase

@@ -65,7 +65,6 @@ int ObSimpleRoutineSchema::assign(const ObSimpleRoutineSchema &other)
   return ret;
 }
 
-
 int64_t ObSimpleRoutineSchema::get_convert_size() const
 {
   int64_t convert_size = 0;
@@ -78,21 +77,21 @@ int64_t ObSimpleRoutineSchema::get_convert_size() const
 }
 
 ObRoutineMgr::ObRoutineMgr()
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(local_allocator_),
-      routine_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_ROUTINE_INFO_VECTOR, ObCtxIds::SCHEMA_SERVICE)),
-      routine_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_ROUTINE_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      routine_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_ROUTINE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      routine_infos_(0, NULL),
+      routine_id_map_(),
+      routine_name_map_(),
       is_inited_(false)
 {
 }
 
 ObRoutineMgr::ObRoutineMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(allocator),
-      routine_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_ROUTINE_INFO_VECTOR, ObCtxIds::SCHEMA_SERVICE)),
-      routine_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_ROUTINE_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      routine_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_ROUTINE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      routine_infos_(0, NULL),
+      routine_id_map_(),
+      routine_name_map_(),
       is_inited_(false)
 {
 }
@@ -127,7 +126,6 @@ void ObRoutineMgr::reset()
     routine_name_map_.clear();
   }
 }
-
 
 int ObRoutineMgr::assign(const ObRoutineMgr &other)
 {
@@ -214,7 +212,6 @@ int ObRoutineMgr::add_routines(const ObIArray<ObSimpleRoutineSchema> &routine_sc
 
   return ret;
 }
-
 
 int ObRoutineMgr::add_routine(const ObSimpleRoutineSchema &routine_schema)
 {
@@ -453,8 +450,6 @@ int ObRoutineMgr::get_routine_schemas_in_package(uint64_t package_id,
 
   return ret;
 }
-
-
 
 int ObRoutineMgr::rebuild_routine_hashmap()
 {

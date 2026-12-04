@@ -60,7 +60,7 @@ inline int init_sql_factories()
 inline int init_sql_expr_static_var()
 {
   int ret = common::OB_SUCCESS;
-  static ObArenaAllocator allocator("init_sql");
+  static ObArenaAllocator allocator;
   if (OB_FAIL(ObExprUuid::init())) {
   } else if (OB_FAIL(common::ObNumberConstValue::init(allocator))) {
   } else if (OB_FAIL(MOD_RESULT_TYPE_MAP.init())) {

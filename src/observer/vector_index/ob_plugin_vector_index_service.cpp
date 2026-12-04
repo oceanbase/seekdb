@@ -101,10 +101,10 @@ int ObPluginVectorIndexMgr::init(lib::MemoryContext &memory_context,
 {
   int ret = OB_SUCCESS;
   int64_t hash_capacity = common::hash::cal_next_prime(DEFAULT_ADAPTER_HASH_SIZE);
-  if (OB_FAIL(complete_index_adpt_map_.create(hash_capacity, "VecIdxAdptMap", "VecIdxAdptMap"))) {
-  } else if (OB_FAIL(partial_index_adpt_map_.create(hash_capacity, "VecIdxAdptMap", "VecIdxAdptMap"))) {
-  } else if (OB_FAIL(ivf_index_helper_map_.create(hash_capacity, "IvfIdxHpMap", "IvfIdxHpMap"))) {
-  } else if (OB_FAIL(ivf_cache_mgr_map_.create(hash_capacity, "IvfMgrMap", "IvfMgrMap"))) {
+  if (OB_FAIL(complete_index_adpt_map_.create(hash_capacity))) {
+  } else if (OB_FAIL(partial_index_adpt_map_.create(hash_capacity))) {
+  } else if (OB_FAIL(ivf_index_helper_map_.create(hash_capacity))) {
+  } else if (OB_FAIL(ivf_cache_mgr_map_.create(hash_capacity))) {
   } else if (OB_FAIL(mem_sync_info_.init(hash_capacity))) {
   } else if (OB_FAIL(async_task_opt_.init(hash_capacity))) {
   } else {
@@ -609,8 +609,8 @@ int ObPluginVectorIndexMgr::check_and_merge_partial_inner(ObVecIdxSharedTableInf
   int ret = OB_SUCCESS;
   typedef common::hash::ObHashMap<ObPluginVectorIndexIdentity, ObVectorIndexAdapterCandiate*> VectorIndexIdentityMap;
   VectorIndexIdentityMap data_tablet_id_map;
-  ObArenaAllocator tmp_allocator("VectorAdptCandi", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  if (OB_FAIL(data_tablet_id_map.create(DEFAULT_CANDIDATE_ADAPTER_HASH_SIZE, "VecIdxDataTID"))) {
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
+  if (OB_FAIL(data_tablet_id_map.create(DEFAULT_CANDIDATE_ADAPTER_HASH_SIZE))) {
   } else {
     // build candidate and save to data_tablet_id_map
     // query process may merge adapters and delete partial adapters from hashmap,
@@ -817,14 +817,13 @@ int ObPluginVectorIndexService::init(schema::ObMultiVersionSchemaService *schema
                                      common::ObILobReadService *lob_read_service)
 {
   int ret = OB_SUCCESS;
-  lib::ObMemAttr mem_attr("VecIdxSrv");
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_ISNULL(schema_service)
       || OB_ISNULL(ls_service)
       || OB_ISNULL(lob_read_service)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(allocator_.init(nullptr, OB_MALLOC_MIDDLE_BLOCK_SIZE, mem_attr))) {
+  } else if (OB_FAIL(allocator_.init(nullptr, OB_MALLOC_MIDDLE_BLOCK_SIZE))) {
   } else {
     ObSharedMemAllocMgr *shared_mem_mgr = ::oceanbase::share::server_service<::oceanbase::share::ObSharedMemAllocMgr>();
     memory_context_ = shared_mem_mgr->vector_allocator().get_mem_context();
@@ -900,13 +899,12 @@ int ObPluginVectorIndexService::alloc_vec_async_task_sched()
 {
   int ret = OB_SUCCESS;
   void *buf = nullptr;
-  ObMemAttr attr("VecIdxAsyncTask");
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_NOT_NULL(vec_async_task_sched_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = ob_malloc(sizeof(ObVecAsyncTaskScheduler), attr))) {
+  } else if (OB_ISNULL(buf = ob_malloc(sizeof(ObVecAsyncTaskScheduler)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(vec_async_task_sched_ = new(buf) ObVecAsyncTaskScheduler())) {
   } else if (OB_FAIL(vec_async_task_sched_->init(*GCTX.sql_proxy_))) {

@@ -27,13 +27,11 @@ namespace common
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
-ObScanner::ObScanner(const char *label /*= ObModIds::OB_NEW_SCANNER*/,
-                     ObIAllocator *allocator /*= NULL*/,
+ObScanner::ObScanner(ObIAllocator *allocator /*= NULL*/,
                      int64_t mem_size_limit,
                      bool use_row_compact/*= true*/)
-    : row_store_(label, use_row_compact),
+    : row_store_(use_row_compact),
       mem_size_limit_(mem_size_limit),
-      label_(label),
       affected_rows_(0),
       last_insert_id_to_client_(0),
       last_insert_id_session_(0),
@@ -43,11 +41,10 @@ ObScanner::ObScanner(const char *label /*= ObModIds::OB_NEW_SCANNER*/,
       is_inited_(false),
       row_matched_count_(0),
       row_duplicated_count_(0),
-      inner_allocator_(ObModIds::OB_SCANNER,
-                       OB_MALLOC_NORMAL_BLOCK_SIZE),
+      inner_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       is_result_accurate_(true),
       implicit_cursors_(inner_allocator_),
-      datum_store_(label),
+      datum_store_(),
       rcode_(),
       fb_info_(),
       memstore_read_row_count_(0),
@@ -57,12 +54,10 @@ ObScanner::ObScanner(const char *label /*= ObModIds::OB_NEW_SCANNER*/,
 }
 
 ObScanner::ObScanner(ObIAllocator &allocator,
-                     const char *label,
                      int64_t mem_size_limit,
                      bool use_row_compact)
-    : row_store_(allocator, label, use_row_compact),
+    : row_store_(allocator, use_row_compact),
       mem_size_limit_(mem_size_limit),
-      label_(label),
       affected_rows_(0),
       last_insert_id_to_client_(0),
       last_insert_id_session_(0),
@@ -72,11 +67,10 @@ ObScanner::ObScanner(ObIAllocator &allocator,
       is_inited_(false),
       row_matched_count_(0),
       row_duplicated_count_(0),
-      inner_allocator_(ObModIds::OB_SCANNER,
-                       OB_MALLOC_NORMAL_BLOCK_SIZE),
+      inner_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       is_result_accurate_(true),
       implicit_cursors_(allocator),
-      datum_store_(label, &allocator),
+      datum_store_(&allocator),
       rcode_(),
       fb_info_(),
       memstore_read_row_count_(0),
@@ -119,7 +113,7 @@ int ObScanner::init(int64_t mem_size_limit /*= DEFAULT_MAX_SERIALIZE_SIZE*/)
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(datum_store_.init(UINT64_MAX,
-                                       ObCtxIds::DEFAULT_CTX_ID, label_, false/*enable_dump*/))) {
+                                       ObCtxIds::DEFAULT_CTX_ID, false/*enable_dump*/))) {
   } else {
     mem_size_limit_ = mem_size_limit;
     is_inited_ = true;
@@ -213,7 +207,6 @@ int ObScanner::assign(const ObScanner &other)
     }
   }
   
-  label_ = other.label_;
   mem_size_limit_ = other.mem_size_limit_;
   last_insert_id_to_client_ = other.last_insert_id_to_client_;
   last_insert_id_session_ = other.last_insert_id_session_;

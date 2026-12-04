@@ -215,11 +215,8 @@ int ObForeignKeyChecker::init_foreign_key_checker(int64_t estimate_row,
 {
   int ret = OB_SUCCESS;
   const DASTableAccessMeta &access_meta = fk_ctdef.access_meta_;
-  ObMemAttr mem_attr;
   
-  mem_attr.label_ = "SqlFKeyCkr";
-  das_ref_.set_expr_frame_info(expr_frame_info);
-  das_ref_.set_mem_attr(mem_attr);
+das_ref_.set_expr_frame_info(expr_frame_info);
   if (OB_FAIL(DAS_CTX(das_ref_.get_exec_ctx()).ensure_table_access(access_meta, table_access_))) {
   } else if (OB_ISNULL(table_access_)) {
     ret = OB_ERR_UNEXPECTED;

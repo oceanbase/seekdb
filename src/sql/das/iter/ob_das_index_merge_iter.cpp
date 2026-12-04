@@ -96,7 +96,7 @@ int ObDASIndexMergeIter::MergeResultBuffer::init(int64_t max_size,
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(max_size <= 0) || OB_ISNULL(eval_ctx) || OB_ISNULL(exprs)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(result_store_.init(UINT64_MAX, ObCtxIds::DEFAULT_CTX_ID, "DASIndexMerge"))) {
+  } else if (OB_FAIL(result_store_.init(UINT64_MAX, ObCtxIds::DEFAULT_CTX_ID))) {
   } else {
     result_store_.set_allocator(alloc);
     max_size_ = max_size;
@@ -152,7 +152,7 @@ int ObDASIndexMergeIter::inner_init(ObDASIterParam &param)
     is_reverse_ = index_merge_param.is_reverse_;
     
     lib::ContextParam context_param;
-    context_param.set_mem_attr("DASIndexMerge", ObCtxIds::DEFAULT_CTX_ID)
+    context_param
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_UNLIKELY(index_merge_param.merge_type_ != INDEX_MERGE_UNION)) {
       ret = OB_INVALID_ARGUMENT;
@@ -215,7 +215,6 @@ int ObDASIndexMergeIter::init_scan_param(const common::ObTabletID &tablet_id,
   } else {
     
     
-    scan_param.key_ranges_.set_attr(ObMemAttr("ScanParamKR"));
     scan_param.tx_lock_timeout_ = rtdef->tx_lock_timeout_;
     scan_param.index_id_ = ctdef->ref_table_id_;
     scan_param.is_get_ = ctdef->is_get_;

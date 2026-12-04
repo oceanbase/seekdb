@@ -209,16 +209,14 @@ inline int check_server_runtime_ready()
   for (int64_t _server_module_loop = 0; _server_module_loop == 0; ++_server_module_loop) \
     if (OB_LIKELY(::oceanbase::share::g_server_modules_ready))
 
-inline void *server_malloc(const int64_t nbyte, const common::ObMemAttr &attr)
+inline void *server_malloc(const int64_t nbyte)
 {
-  return ob_malloc(nbyte, attr);
+  return ob_malloc(nbyte);
 }
 
-inline void *server_malloc(const int64_t nbyte, const lib::ObLabel &label)
+inline void *server_malloc(const int64_t nbyte)
 {
-  common::ObMemAttr attr;
-  attr.label_ = label;
-  return server_malloc(nbyte, attr);
+  return ob_malloc(nbyte);
 }
 
 inline void server_free(void *ptr)
@@ -227,19 +225,9 @@ inline void server_free(void *ptr)
 }
 
 inline void *server_malloc_align(const int64_t alignment,
-                                 const int64_t nbyte,
-                                 const common::ObMemAttr &attr)
+                                 const int64_t nbyte)
 {
-  return ob_malloc_align(alignment, nbyte, attr);
-}
-
-inline void *server_malloc_align(const int64_t alignment,
-                                 const int64_t nbyte,
-                                 const lib::ObLabel &label)
-{
-  common::ObMemAttr attr;
-  attr.label_ = label;
-  return server_malloc_align(alignment, nbyte, attr);
+  return ob_malloc_align(alignment, nbyte);
 }
 
 inline void server_free_align(void *ptr)
@@ -247,19 +235,18 @@ inline void server_free_align(void *ptr)
   ob_free_align(ptr);
 }
 
-#define SERVER_NEW(T, label, ...)                                      \
+#define SERVER_NEW(T, ...)                                             \
   ({                                                                  \
     T *_server_new_result = nullptr;                                  \
-    void *_server_new_buf = ::oceanbase::share::server_malloc(sizeof(T), label); \
+    void *_server_new_buf = ::oceanbase::share::server_malloc(sizeof(T)); \
     if (OB_NOT_NULL(_server_new_buf)) {                                \
       _server_new_result = new (_server_new_buf) T(__VA_ARGS__);       \
     }                                                                 \
     _server_new_result;                                                \
   })
 
-#define SERVER_DELETE(T, label, ptr)                   \
+#define SERVER_DELETE(T, ptr)                          \
   do {                                                 \
-    UNUSED(label);                                     \
     if (OB_NOT_NULL(ptr)) {                            \
       (ptr)->~T();                                     \
       ::oceanbase::share::server_free(ptr);            \

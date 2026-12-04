@@ -32,8 +32,8 @@ struct ObQiString
   ObArenaAllocator allocator_;
   ObStringBuffer val_;
 
-  ObQiString():allocator_("QiString"), val_(&allocator_) {}
-  ObQiString(const ObQiString& other):allocator_("QiString"), val_(&allocator_) {
+  ObQiString():allocator_(), val_(&allocator_) {}
+  ObQiString(const ObQiString& other):allocator_(), val_(&allocator_) {
     this->val_.append(other.val_.string());
   }
 };

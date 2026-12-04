@@ -27,10 +27,10 @@ template<int64_t MAX_RESERVE_SIZE = 0>
 class ObReserveArenaAllocator : public ObIAllocator
 {
 public:
-  ObReserveArenaAllocator(const lib::ObMemAttr &attr,
+  ObReserveArenaAllocator(
                 const int64_t page_size = OB_MALLOC_NORMAL_BLOCK_SIZE)
               : pos_(0),
-                allocator_(attr, page_size)
+                allocator_(page_size)
   {
     OB_ASSERT(MAX_RESERVE_SIZE >= 0);
   }
@@ -38,9 +38,8 @@ public:
   {
     reset();
   }
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr) override
+  virtual void *alloc(const int64_t size) override
   {
-    UNUSED(attr);
     return alloc(size);
   }
   virtual void* alloc(const int64_t size) override
@@ -83,7 +82,6 @@ public:
     buf_[0] = '\0';
   }
 
-  virtual void set_attr(const ObMemAttr &attr) { UNUSED(attr); }
 private:
   char buf_[MAX_RESERVE_SIZE];
   int64_t pos_;

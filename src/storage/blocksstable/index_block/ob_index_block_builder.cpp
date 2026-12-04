@@ -218,12 +218,6 @@ ObSSTableMergeRes::ObSSTableMergeRes()
     root_macro_seq_(0)
 {
   if (share::is_reserve_mode()) {
-    ObMemAttr attr("SSTMrgeResArr", ObCtxIds::MERGE_RESERVE_CTX_ID);
-    data_block_ids_.set_attr(attr);
-    other_block_ids_.set_attr(attr);
-    data_block_holds_.set_attr(attr);
-    other_block_holds_.set_attr(attr);
-    data_column_checksums_.set_attr(attr);
   }
 }
 
@@ -341,9 +335,9 @@ int ObSSTableMergeRes::prepare_column_checksum_array(const int64_t data_column_c
 }
 
 ObSSTableIndexBuilder::ObSSTableIndexBuilder(const bool use_double_write_buffer)
-  : sstable_allocator_("SSTMidIdxData"),
-    self_allocator_("SSTMidIdxSelf"),
-    row_allocator_("SSTMidIdxRow"),
+  : sstable_allocator_(),
+    self_allocator_(),
+    row_allocator_(),
     mutex_(common::ObLatchIds::INDEX_BUILDER_LOCK),
     data_store_desc_(),
     index_store_desc_(),
@@ -1161,7 +1155,7 @@ int ObSSTableIndexBuilder::close_with_macro_seq_inner(
 {
   int ret = OB_SUCCESS;
   res.reset();
-  ObArenaAllocator load_allocator("IndexLoader", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator load_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   const uint64_t data_version = ObBaseIndexBlockBuilder::get_data_version(data_store_desc_.get_desc());
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
@@ -1528,7 +1522,7 @@ bool ObSSTableIndexBuilder::is_retriable_error(const int ret_code) const
 ObBaseIndexBlockBuilder::ObBaseIndexBlockBuilder()
     : is_inited_(false), is_closed_(false), index_store_desc_(nullptr),
       data_store_desc_(nullptr), row_builder_(), last_rowkey_(),
-      row_allocator_("BaseMidIdx"), allocator_(nullptr), micro_writer_(nullptr),
+      row_allocator_(), allocator_(nullptr), micro_writer_(nullptr),
       macro_writer_(nullptr), micro_block_adaptive_splitter_(), row_offset_(-1),
       clustered_row_offset_(-1), index_block_aggregator_(), next_level_builder_(nullptr),
       level_(0) {}
@@ -2101,8 +2095,8 @@ int ObBaseIndexBlockBuilder::insert_and_update_index_tree(const ObDatumRow *inde
 ObDataIndexBlockBuilder::ObDataIndexBlockBuilder()
   : ObBaseIndexBlockBuilder(),
     sstable_builder_(nullptr),
-    task_allocator_("DataMidIdxTask"),
-    meta_row_allocator_("DataMidIdxRow"),
+    task_allocator_(),
+    meta_row_allocator_(),
     macro_meta_dumper_(),
     micro_helper_(),
     index_tree_root_ctx_(nullptr),
@@ -2716,7 +2710,7 @@ int ObDataIndexBlockBuilder::generate_macro_meta_row_desc(
 //===================== ObMetaIndexBlockBuilder ================
 ObMetaIndexBlockBuilder::ObMetaIndexBlockBuilder()
     : ObBaseIndexBlockBuilder(), micro_writer_(nullptr), macro_writer_(nullptr),
-      last_leaf_rowkey_(), leaf_rowkey_allocator_("MetaMidIdx"),
+      last_leaf_rowkey_(), leaf_rowkey_allocator_(),
       meta_row_offset_(-1) {}
 
 ObMetaIndexBlockBuilder::~ObMetaIndexBlockBuilder() { reset(); }
@@ -2998,9 +2992,9 @@ ObIndexBlockRebuilder::ObIndexBlockRebuilder()
   : mutex_(common::ObLatchIds::INDEX_BUILDER_LOCK),
     meta_tree_dumper_(nullptr),
     meta_row_(),
-    task_allocator_("RebuMidIdxTask"),
-    row_allocator_("RebuMidIdxRow"),
-    macro_block_io_allocator_("RebuMidTdxMIO"),
+    task_allocator_(),
+    row_allocator_(),
+    macro_block_io_allocator_(),
     data_write_ctx_(),
     meta_store_desc_(),
     index_store_desc_(nullptr),

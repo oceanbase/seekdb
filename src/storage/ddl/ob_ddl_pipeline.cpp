@@ -110,7 +110,7 @@ ObVectorIndexTabletContext::ObVectorIndexTabletContext()
       vector_vid_col_idx_(-1), vector_col_idx_(-1), vector_key_col_idx_(-1), vector_data_col_idx_(-1), center_id_col_idx_(-1), center_vector_col_idx_(-1),
       meta_id_col_idx_(-1), meta_vector_col_idx_(-1), pq_center_id_col_idx_(-1), pq_center_vector_col_idx_(-1), extra_column_idx_types_(),
       lob_inrow_threshold_(0), rowkey_cnt_(0), column_cnt_(0), snapshot_version_(0), index_type_(share::VIAT_MAX), helper_(nullptr),
-      allocator_("VecIndexCtx", OB_MALLOC_NORMAL_BLOCK_SIZE),
+      allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       memory_context_(::oceanbase::share::server_service<::oceanbase::storage::ObIVectorIndexRuntime>()->get_memory_context()),
       all_vsag_use_mem_(::oceanbase::share::server_service<::oceanbase::storage::ObIVectorIndexRuntime>()->get_all_vsag_use_mem())
 {
@@ -741,8 +741,8 @@ int ObIVFPqRowIterator::get_next_row(
 
 ObVectorIndexBaseOperator::ObVectorIndexBaseOperator(ObPipeline *pipeline)
   : ObPipelineOperator(pipeline), is_inited_(false), tablet_id_(), slice_idx_(0),
-    op_allocator_("VecIndexOp", OB_MALLOC_NORMAL_BLOCK_SIZE),
-    row_allocator_("VecIndexRow", OB_MALLOC_NORMAL_BLOCK_SIZE)
+    op_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
+    row_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
 {
 }
 
@@ -1384,7 +1384,7 @@ int ObHNSWEmbeddingOperator::init(const ObTabletID &tablet_id)
         embedmgr_ = nullptr;
       } else {
         batch_size_ = 64; // TODO(fanfangyao.ffy): To be tuned
-        void *batch_buf = ob_malloc(sizeof(ObTaskBatchInfo), ObMemAttr("TaskBatch"));
+        void *batch_buf = ob_malloc(sizeof(ObTaskBatchInfo));
         if (OB_ISNULL(batch_buf)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else {
@@ -1661,7 +1661,7 @@ int ObHNSWEmbeddingOperator::flush_current_batch()
       }
     } else {
       // Create new batch for next round
-      void *batch_buf = ob_malloc(sizeof(ObTaskBatchInfo), ObMemAttr("TaskBatch"));
+      void *batch_buf = ob_malloc(sizeof(ObTaskBatchInfo));
       if (OB_ISNULL(batch_buf)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {

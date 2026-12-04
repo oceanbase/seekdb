@@ -25,7 +25,7 @@ namespace oceanbase {
 namespace share {
 
 ObHybridSearchExecutor::ObHybridSearchExecutor()
-    : ctx_(NULL), allocator_("HybridSearch") {}
+    : ctx_(NULL), allocator_() {}
 
 ObHybridSearchExecutor::~ObHybridSearchExecutor() {}
 
@@ -280,7 +280,7 @@ int ObHybridSearchExecutor::construct_column_index_info(ObIAllocator &alloc, ObE
               ObString index_name;
               ObColumnIndexInfo *index_info = NULL;
               if (OB_FAIL(ret)) {
-              } else if (!column_index_info.created() && OB_FAIL(column_index_info.create(simple_index_infos.count(), "HybridSearch"))) {
+              } else if (!column_index_info.created() && OB_FAIL(column_index_info.create(simple_index_infos.count()))) {
               } else if (OB_FAIL(column_index_info.get_refactored(column_names.string(), index_info))) {
                 if (ret == OB_HASH_NOT_EXIST) {
                   ret = OB_SUCCESS;

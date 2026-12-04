@@ -280,7 +280,6 @@ enum ObSeekType {
   MAX_SEEK
 };
 
-
 static constexpr char* nodetest_str_map[ObSeekType::MAX_SEEK - ObSeekType::NODES] = {
   const_cast<char*>("node()"),
   const_cast<char*>(""), // element 
@@ -548,9 +547,9 @@ class ObPathVarObject
 {
   public:
     ObPathVarObject(ObIAllocator &allocator) 
-      : page_allocator_(allocator, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+      : page_allocator_(allocator),
         pair_arena_(PATH_DEFAULT_PAGE_SIZE, page_allocator_),
-        object_array_(&pair_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR)
+        object_array_(&pair_arena_)
     {}
     ~ObPathVarObject() {}
     OB_INLINE void reset() { object_array_.clear(); }
@@ -631,7 +630,7 @@ public:
   ObPathRootNode(ObMulModeMemCtx* ctx, const ObParserType& parser_type) : 
     ObPathNode(ctx, parser_type, ObPathNodeClass::PN_ROOT), 
     arena_(PATH_DEFAULT_PAGE_SIZE, ctx->page_allocator_), 
-    adapt_(&arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+    adapt_(&arena_),
     need_trans_(0), iter_pos_(-1), is_abs_path_(true) {}
   virtual ~ObPathRootNode() {}    
   int reuse(ObPathCtx &ctx, ObIMulModeBase*& ans);
@@ -836,7 +835,6 @@ public:
   ObPathCtx* path_ctx_;
 };
 
-
 // basic Iterator, used for following axis: child, parent, attribute, namespace
 class ObSeekIterator
 {
@@ -906,10 +904,10 @@ class ObPathExprIter
 {
 public:
   ObPathExprIter(ObIAllocator *allocator, ObIAllocator *tmp_allocator = nullptr) 
-  : page_allocator_(*allocator, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+  : page_allocator_(*allocator),
     mode_arena_(PATH_DEFAULT_PAGE_SIZE, page_allocator_),
     path_ctx_(allocator),
-    dup_(DEFAULT_DUP_SIZE, &mode_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
+    dup_(DEFAULT_DUP_SIZE, &mode_arena_),
     is_inited_(0), need_record_(0), is_open_(0), add_ns_(0), reserved_(0)
   {
     tmp_allocator_ = (tmp_allocator == nullptr) ? allocator : tmp_allocator;

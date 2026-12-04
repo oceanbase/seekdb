@@ -46,12 +46,10 @@ public:
     = (OB_MAX_PACKET_LENGTH - OB_MAX_ROW_KEY_LENGTH * 2 - 1024);
   typedef ObRowStore::Iterator Iterator;
 public:
-  ObScanner(const char *label = ObModIds::OB_NEW_SCANNER,
-            ObIAllocator *allocator = NULL,
+  ObScanner(ObIAllocator *allocator = NULL,
             int64_t mem_size_limit = DEFAULT_MAX_SERIALIZE_SIZE,
             bool use_row_compact = true);
   ObScanner(ObIAllocator &allocator,
-            const char *label = ObModIds::OB_NEW_SCANNER,
             int64_t mem_size_limit = DEFAULT_MAX_SERIALIZE_SIZE,
             bool use_row_compact = true);
   virtual ~ObScanner();
@@ -86,9 +84,6 @@ public:
   sql::ObChunkDatumStore &get_datum_store() { return datum_store_; }
   const sql::ObChunkDatumStore &get_datum_store() const { return datum_store_; }
   const ObString &get_extend_info() const { return extend_info_; }
-
-  void set_label(const char *label) { row_store_.set_label(label); }
-  const char *get_label() const { return row_store_.get_label(); }
 
   void set_mem_block_size(int64_t block_size) { row_store_.set_block_size(block_size); }
   int64_t get_mem_block_size() const { return row_store_.get_block_size(); }
@@ -164,8 +159,6 @@ public:
 protected:
   ObRowStore row_store_;
   int64_t mem_size_limit_;  /**< memory size of row store */
-  
-  const char *label_;
   int64_t affected_rows_;   /**< affected rows of modify operation, e.g. UPDATE, DELETE etc.*/
   int64_t last_insert_id_to_client_;  /**< last auto-increment column value */
   int64_t last_insert_id_session_;    /**< last auto-increment column value in session */

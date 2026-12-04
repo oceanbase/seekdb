@@ -47,7 +47,7 @@ int ObMdsTableMgr::init(ObLS *ls)
     ret = OB_ERR_UNEXPECTED;
     MDS_LOG(ERROR, "invalid ls when init mds table mgr", KR(ret), KPC(ls), KPC(this));
   } else if (OB_FAIL(ls->get_tx_svr()->register_common_checkpoint(checkpoint::MDS_TABLE_TYPE, this))) {
-  } else if (OB_FAIL(mds_table_map_.init("MdsTableMgr"))) {
+  } else if (OB_FAIL(mds_table_map_.init())) {
   } else {
     ls_ = ls;
     is_inited_ = true;

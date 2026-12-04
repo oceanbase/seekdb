@@ -44,7 +44,7 @@ int ObPlanCacheEnvironment::create(ObPlanCache &cache, const ObString &sys_vars,
   if (!sys_vars.empty() || !config.empty()) {
     const int64_t bytes = sizeof(ObPlanCacheEnvironment) +
                          static_cast<int64_t>(sys_vars.length()) + config.length();
-    void *buffer = ob_malloc(bytes, cache.get_mem_attr());
+    void *buffer = ob_malloc(bytes);
     if (OB_ISNULL(buffer)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -376,24 +376,18 @@ int ObPlanCache::init(
   if (!inited_) {
     access_service_ = &access_service;
     ObPCMemPctConf default_conf;
-    ObMemAttr attr("PlanCache", ObCtxIds::PLAN_CACHE_CTX_ID);
     lib::ContextParam param;
     param.set_properties(lib::ADD_CHILD_THREAD_SAFE | lib::ALLOC_THREAD_SAFE)
-      .set_mem_attr(attr);
     if (OB_FAIL(ROOT_CONTEXT->CREATE_CONTEXT(root_context_, param))) {
     } else if (OB_FAIL(co_mgr_.init(hash_bucket, this))) {
-    } else if (OB_FAIL(cache_key_node_map_.create(hash::cal_next_prime(hash_bucket),
-                                                  ObModIds::OB_HASH_BUCKET_PLAN_CACHE,
-                                                  ObModIds::OB_HASH_NODE_PLAN_CACHE))) {
+    } else if (OB_FAIL(cache_key_node_map_.create(hash::cal_next_prime(hash_bucket)))) {
     } else if (FALSE_IT(evict_task_.plan_cache_ = this)) {
-    } else if (OB_FAIL(evict_timer_.init("PlanCacheEvict", ObMemAttr("PlanCacheEvict")))) {
+    } else if (OB_FAIL(evict_timer_.init("PlanCacheEvict"))) {
     } else if (OB_FAIL(evict_timer_.schedule(evict_task_, config::plan_cache_evict_interval(), true))) {
     } else if (OB_FAIL(set_mem_conf(default_conf))) {
     } else {
       cn_factory_.set_lib_cache(this);
-      ObMemAttr attr = get_mem_attr();
       
-      inner_allocator_.set_attr(attr);
       set_host(const_cast<ObAddr &>(GCTX.self_addr()));
       bucket_num_ = hash::cal_next_prime(hash_bucket);
       
@@ -1076,7 +1070,6 @@ int ObPlanCache::get_cache_obj(ObILibCacheCtx &ctx,
   return ret;
 }
 
-
 int ObPlanCache::get_value(ObILibCacheKey *key,
                            ObILibCacheNode *&node,
                            ObLibCacheAtomicOp &op)
@@ -1181,7 +1174,6 @@ int ObPlanCache::cache_evict_plan_by_sql_id(uint64_t db_id, common::ObString sql
   }
   return ret;
 }
-
 
 // Delete the cache according to the evict mechanism
 // 1. calc evict_num : (mem_used - mem_lwm) / (mem_used / cache_value_count)
@@ -1954,7 +1946,7 @@ int ObPlanCache::flush_pl_cache_single_cache_obj(uint64_t db_id, EvictAttr &attr
 {
   int ret = OB_SUCCESS;
   query::ObPlanCacheAccessGuard req_timeinfo_guard(access_service());
-  if (OB_FAIL(ObPLCacheMgr::cache_evict_pl_cache_single<GETPLKVEntryOp>(this, db_id, attr))) {
+  if (OB_FAIL(ObPLCacheMgr::cache_evict_pl_cache_single<GETPLKVEntryOp>(this, db_id))) {
   }
   ObArray<AllocCacheObjInfo> deleted_objs;
   int64_t safe_timestamp = INT64_MAX;

@@ -100,19 +100,17 @@ enum { MAX_CALLBACK_LIST_COUNT = 64 };
 class TransModulePageAllocator : public common::ModulePageAllocator
 {
 public:
-  TransModulePageAllocator(const lib::ObLabel &label = "TransModulePage",
-                           int64_t ctx_id = 0)
-    : ModulePageAllocator(label, ctx_id) {}
+  TransModulePageAllocator() : ModulePageAllocator() {}
   explicit TransModulePageAllocator(common::ObIAllocator &allocator)
     : ModulePageAllocator(allocator) {}
   virtual ~TransModulePageAllocator() {}
   void *alloc(const int64_t sz)
   {
-    return ModulePageAllocator::alloc(sz, attr_);
+    return ModulePageAllocator::alloc(sz);
   }
-  void *alloc(const int64_t sz, const ObMemAttr &attr)
+  void *alloc(const int64_t sz)
   {
-    return ModulePageAllocator::alloc(sz, attr);
+    return ModulePageAllocator::alloc(sz);
   }
   void free(void *ptr)
   {
@@ -121,8 +119,6 @@ public:
     }
   }
 };
-
-
 
 struct ObLockForReadArg
 {
@@ -811,8 +807,6 @@ static const int64_t MAX_TX_CTX_COUNT = 700 * 1000;
 
 #define TRANS_AGGRE_LOG_TIMESTAMP OB_INVALID_TIMESTAMP
 
-
-
 enum class TxCtxSource
 {
   UNKNOWN = 0,
@@ -836,7 +830,6 @@ static const char * to_str_ctx_source(const TxCtxSource & ctx_src)
   return str;
 }
 
-
 class ObTxMDSCache;
 
 static const int64_t MAX_TABLET_MODIFY_RECORD_COUNT = 16;
@@ -847,10 +840,10 @@ struct ObTxExecInfo
 public:
   ObTxExecInfo() {}
   explicit ObTxExecInfo(TransModulePageAllocator &allocator)
-    : redo_lsns_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "REDO_LSNS")),
-      multi_data_source_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "MDS_ARRAY")),
-      checksum_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "TX_CHECKSUM")),
-      checksum_scn_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "TX_CHECKSUM"))
+    : redo_lsns_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      multi_data_source_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      checksum_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      checksum_scn_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator))
   {
     checksum_.push_back(0);
     checksum_scn_.push_back(share::SCN());

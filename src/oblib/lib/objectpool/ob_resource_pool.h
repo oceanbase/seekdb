@@ -51,21 +51,7 @@ struct RP
   };
 };
 
-template<const char *str = common::ObModIds::OB_SERVER_OBJECT_POOL>
-struct RPStrLabel
-{
-  static constexpr const char *LABEL = str;
-};
-template<const char *str>
-constexpr const char *RPStrLabel<str>::LABEL;
-
-template<const int mod_id>
-struct RPModIdLabel
-{
-  static constexpr const int LABEL = mod_id;
-};
-
-template <class T, class RPLabel>
+template <class T>
 class ObBaseResourcePool
 {
 protected:
@@ -79,26 +65,24 @@ protected:
   struct Node
   {
     T data;
-    const lib::ObLabel label;
     union
     {
       Node *next;
       uint64_t magic;
     };
     uint64_t flag;
-    Node() : data(), label(RPLabel::LABEL), next(NULL), flag(ALLOC_BY_INNER_ALLOCATOR) {};
+    Node() : data(), next(NULL), flag(ALLOC_BY_INNER_ALLOCATOR) {};
   };
   typedef common::ObFixedQueue<Node> NodeQueue;
 public:
   ObBaseResourcePool(const int64_t max_free_list_num,
-                     common::ObIAllocator *allocator,
-                     const lib::ObMemAttr &mem_attr)
+                     common::ObIAllocator *allocator)
     : max_free_list_num_(max_free_list_num),
-      mem_attr_(mem_attr),
+      mem_attr_(),
       allocator_(allocator),
       inner_allocated_num_(0),
       inner_used_num_(0),
-      free_list_allocator_(ObMemAttr("PoolFreeList", mem_attr.ctx_id_),
+      free_list_allocator_(
                            OB_MALLOC_NORMAL_BLOCK_SIZE),
       slice_max_used_num_(0),
       max_idle_num_(0),
@@ -221,7 +205,7 @@ protected:
         }
       } else {
         flag = ALLOC_BY_BACKING_ALLOCATOR;
-        buffer = common::ob_malloc(sizeof(Node), mem_attr_);
+        buffer = common::ob_malloc(sizeof(Node));
         (void)ATOMIC_AAF(&inner_allocated_num_, -1);
       }
       if (NULL != buffer) {
@@ -271,7 +255,6 @@ protected:
   }
 protected:
   const int64_t max_free_list_num_;
-  const lib::ObMemAttr mem_attr_;
   common::ObIAllocator *allocator_;
   volatile int64_t inner_allocated_num_;
   volatile int64_t inner_used_num_;
@@ -285,8 +268,8 @@ protected:
   bool is_ready_for_alloc_;
 };
 
-template <class T, class RPLabel>
-class ObResourcePool : public ObBaseResourcePool<T, RPLabel>
+template <class T>
+class ObResourcePool : public ObBaseResourcePool<T>
 {
 public:
   ObResourcePool();
@@ -299,18 +282,17 @@ private:
   common::ObFIFOAllocator allocator_;
 };
 
-template <class T, class RPLabel>
-ObResourcePool<T, RPLabel>::ObResourcePool()
-  : ObBaseResourcePool<T, RPLabel>(MAX_FREE_LIST_NUM,
-                                   &allocator_,
-                                   lib::ObMemAttr(RPLabel::LABEL))
+template <class T>
+ObResourcePool<T>::ObResourcePool()
+  : ObBaseResourcePool<T>(MAX_FREE_LIST_NUM,
+                          &allocator_)
 {
   int ret = OB_SUCCESS;
   const int64_t page_size =
     MIN(OB_MALLOC_BIG_BLOCK_SIZE, MAX(8 * sizeof(T), OB_MALLOC_MIDDLE_BLOCK_SIZE));
   if (OB_FAIL(allocator_.init(lib::ObMallocAllocator::get_instance(),
                               page_size,
-                              ObBaseResourcePool<T, RPLabel>::mem_attr_))) {
+                              ObBaseResourcePool<T>::mem_attr_))) {
   }
   abort_unless(OB_SUCCESS == ret);
   _COMMON_LOG(INFO,
@@ -318,40 +300,27 @@ ObResourcePool<T, RPLabel>::ObResourcePool()
               this, typeid(T).name(), lbt());
 }
 
-template <class T, class RPLabel>
-ObResourcePool<T, RPLabel>::~ObResourcePool()
+template <class T>
+ObResourcePool<T>::~ObResourcePool()
 {
-  ObBaseResourcePool<T, RPLabel>::destroy();
+  ObBaseResourcePool<T>::destroy();
 }
 
-template <class T, const char *LABEL>
-ObResourcePool<T, RPStrLabel<LABEL>> &get_resource_pool()
+template <class T>
+ObResourcePool<T> &get_resource_pool()
 {
-  static ObResourcePool<T, RPStrLabel<LABEL> > resource_pool;
+  static ObResourcePool<T> resource_pool;
   static bool once = false;
   if (!once) {
-    _COMMON_LOG(INFO, "get_resource_pool ptr=%p name=%s label=%s",
-                &resource_pool, typeid(T).name(), LABEL);
+    _COMMON_LOG(INFO, "get_resource_pool ptr=%p name=%s",
+                &resource_pool, typeid(T).name());
     once = true;
   }
   return resource_pool;
 }
 
-template <class T, const int MOD_ID>
-ObResourcePool<T, RPModIdLabel<MOD_ID>> &get_resource_pool()
-{
-  static ObResourcePool<T, RPModIdLabel<MOD_ID> > resource_pool;
-  static bool once = false;
-  if (!once) {
-    _COMMON_LOG(INFO, "get_resource_pool ptr=%p name=%s label=%d",
-                &resource_pool, typeid(T).name(), MOD_ID);
-    once = true;
-  }
-  return resource_pool;
-}
-
-#define rp_alloc(type, label) common::get_resource_pool<type, label>().alloc()
-#define rp_free(ptr, label) common::get_resource_pool<__typeof__(*ptr), label>().free(ptr)
+#define rp_alloc(type) common::get_resource_pool<type>().alloc()
+#define rp_free(ptr) common::get_resource_pool<__typeof__(*ptr)>().free(ptr)
 }
 }
 

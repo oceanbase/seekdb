@@ -41,17 +41,17 @@ class WorkAreaBackingAllocator final : public ObIAllocator
 public:
   void *alloc(const int64_t size) override
   {
-    return alloc(size, ObMemAttr("SqlWorkArea"));
+    return alloc(size);
   }
 
-  void *alloc(const int64_t size, const ObMemAttr &attr) override
+  void *alloc(const int64_t size) override
   {
-    void *ptr = ob_malloc(size, attr);
+    void *ptr = ob_malloc(size);
     tracker_.alloc(block_size(ptr));
     return ptr;
   }
 
-  void *realloc(const void *ptr, const int64_t size, const ObMemAttr &attr) override
+  void *realloc(const void *ptr, const int64_t size) override
   {
     void *old_ptr = const_cast<void *>(ptr);
     if (nullptr != old_ptr && 0 == size) {
@@ -59,7 +59,7 @@ public:
       return nullptr;
     }
     const int64_t old_size = block_size(old_ptr);
-    void *new_ptr = ob_realloc(old_ptr, size, attr);
+    void *new_ptr = ob_realloc(old_ptr, size);
     if (nullptr != new_ptr) {
       tracker_.adjust(block_size(new_ptr) - old_size);
     }
@@ -69,7 +69,7 @@ public:
   void *realloc(void *ptr, const int64_t old_size, const int64_t new_size) override
   {
     UNUSED(old_size);
-    return realloc(ptr, new_size, ObMemAttr("SqlWorkArea"));
+    return realloc(ptr, new_size);
   }
 
   void free(void *ptr) override
@@ -369,8 +369,7 @@ int ObSqlMemoryManager::server_module_new(ObSqlMemoryManager *&sql_mem_mgr)
 {
   int ret = OB_SUCCESS;
 
-  sql_mem_mgr = OB_NEW(ObSqlMemoryManager,
-                        ObMemAttr("SqlMemMgr"));
+  sql_mem_mgr = OB_NEW(ObSqlMemoryManager);
   if (nullptr == sql_mem_mgr) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   }
@@ -384,8 +383,7 @@ int ObSqlMemoryManager::server_module_init(ObSqlMemoryManager *&sql_mem_mgr)
 
   if (OB_FAIL(sql_mem_mgr->allocator_.init(
             lib::ObMallocAllocator::get_instance(),
-            OB_MALLOC_NORMAL_BLOCK_SIZE,
-            ObMemAttr("SqlMemMgr")))) {
+            OB_MALLOC_NORMAL_BLOCK_SIZE))) {
   } else {
     int64_t work_area_interval_size = sizeof(ObSqlWorkAreaInterval) * INTERVAL_NUM;
     sql_mem_mgr->wa_intervals_ = reinterpret_cast<ObSqlWorkAreaInterval*>(
@@ -447,9 +445,7 @@ int ObSqlMemoryManager::server_module_init(ObSqlMemoryManager *&sql_mem_mgr)
         }
       }
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(sql_mem_mgr->wa_ht_.create(MAX_WORKAREA_STAT_CNT,
-            "SqlMemMgr",
-            "SqlMemMgr"))) {
+        if (OB_FAIL(sql_mem_mgr->wa_ht_.create(MAX_WORKAREA_STAT_CNT))) {
         } else if (OB_FAIL(sql_mem_mgr->workarea_stats_.prepare_allocate(
             MAX_WORKAREA_STAT_CNT))) {
         } else {

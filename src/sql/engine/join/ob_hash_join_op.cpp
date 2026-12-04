@@ -141,7 +141,6 @@ int ObHashJoinOp::PartHashJoinTable::init(ObIAllocator &alloc)
       }
     } else {
       ht_alloc_ = new (alloc_buf) ModulePageAllocator(alloc);
-      ht_alloc_->set_label("HtOpAlloc");
       buckets_ = new (bucket_buf) BucketArray(*ht_alloc_);
       magic_ = MAGIC_CODE;
       bit_cnt_ = __builtin_ctz(BucketArray::BLOCK_CAPACITY);
@@ -2440,7 +2439,6 @@ int ObHashJoinOp::init_bloom_filter(ObIAllocator &alloc, int64_t bucket_cnt)
       }
     } else {
       bloom_filter_alloc_ = new (alloc_buf) ModulePageAllocator(alloc);
-      bloom_filter_alloc_->set_label("HashBloomFilter");
       bloom_filter_ = new (mem) ObGbyBloomFilter (*bloom_filter_alloc_);
       if (OB_FAIL(bloom_filter_->init(bucket_cnt, 2))) {
       }
@@ -2789,7 +2787,6 @@ int ObHashJoinOp::HashJoinHistogram::init(
       row_count_ = row_count;
       bucket_cnt_ = bucket_cnt;
       hist_alloc_ = new (hist_alloc) ModulePageAllocator(*alloc);
-      hist_alloc_->set_label("HistOpAllocTest");
       h1_ = new (h1) HistItemArray(*hist_alloc_);
       h2_ = new (h2) HistItemArray(*hist_alloc_);
       prefix_hist_count_ = new (prefix_hist_count) HistPrefixArray(*hist_alloc_);
@@ -4203,7 +4200,6 @@ int ObHashJoinOp::read_right_func_end()
   }
   return ret;
 }
-
 
 int ObHashJoinOp::calc_equal_conds(bool &is_match)
 {

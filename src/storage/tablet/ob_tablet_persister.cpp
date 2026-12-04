@@ -244,7 +244,7 @@ int64_t ObMultiTimeStats::to_string(char *buf, const int64_t buf_len) const
 
 ObTabletPersister::ObTabletPersister(
     const ObTabletPersisterParam &param, const int64_t mem_ctx_id)
-  : allocator_("TblPersist", OB_MALLOC_NORMAL_BLOCK_SIZE, mem_ctx_id),
+  : allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE, mem_ctx_id),
     multi_stats_(&allocator_), param_(param)
 {
 }
@@ -294,7 +294,6 @@ int ObTabletPersister::inner_persist_and_transform_tablet(
   ObTabletSpaceUsage space_usage;
   int64_t total_tablet_meta_size = 0;
   ObTabletMacroInfo tablet_macro_info;
-  total_write_ctxs.set_attr(lib::ObMemAttr("TblMetaWriCtx", ctx_id));
   ObSArray<MacroBlockId> meta_id_arr;
 
   if (OB_UNLIKELY(!old_tablet.is_valid())) {
@@ -465,7 +464,6 @@ int ObTabletPersister::convert_tablet_to_disk_arg(
   const int64_t ctx_id = share::is_reserve_mode()
                        ? ObCtxIds::MERGE_RESERVE_CTX_ID
                        : ObCtxIds::DEFAULT_CTX_ID;
-  write_infos.set_attr(lib::ObMemAttr("WriteInfos", ctx_id));
   // fetch member wrapper
   ObTabletMemberWrapper<ObTabletTableStore> table_store_wrapper;
 
@@ -535,7 +533,7 @@ int ObTabletPersister::persist_and_fill_tablet(
   }
 
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(linked_writer.init(old_tablet.block_file(), false, ObMemAttr("ObjLinkWriter")))) {
+  } else if (OB_FAIL(linked_writer.init(old_tablet.block_file(), false))) {
   } else if (OB_FAIL(tablet_macro_info.init(allocator_, block_info_set, &linked_writer))) {
   } else {
     arg.tablet_macro_info_addr_.set_none_addr();
@@ -749,7 +747,7 @@ int ObTabletPersister::transform(const ObTabletTransformArg &arg, char *buf, con
     // buf related
     int64_t start_pos = sizeof(ObTablet);
     int64_t remain = len - start_pos;
-    common::ObArenaAllocator allocator(common::ObMemAttr("Transform"));
+    common::ObArenaAllocator allocator;
 
     // rowkey read info related
     int64_t rowkey_read_info_size = 0;
@@ -956,10 +954,8 @@ int ObTabletPersister::ObSSTablePersistCtx::init(const int64_t ctx_id)
   if (is_inited_) {
     ret = OB_INIT_TWICE;
   } else {
-    tables_.set_attr(lib::ObMemAttr("PerstTables", ctx_id));
-    write_infos_.set_attr(lib::ObMemAttr("PerstWriteInfos", ctx_id));
     if (OB_FAIL(shared_macro_map_.create(
-        SHARED_MACRO_BUCKET_CNT, "ObBlockInfoMap", "SharedBlkNode"))) {
+        SHARED_MACRO_BUCKET_CNT))) {
     } else {
       is_inited_ = true;
     }
@@ -999,9 +995,7 @@ int ObTabletPersister::fetch_and_persist_sstable(
                        : ObCtxIds::DEFAULT_CTX_ID;
   common::ObSEArray<ObObjectsWriteCtx, 8> write_ctxs;
   common::ObSEArray<ObMetaDiskAddr, 8> addrs;
-  addrs.set_attr(lib::ObMemAttr("PerstAddrs", ctx_id));
-  write_ctxs.set_attr(lib::ObMemAttr("PerstWriteCtxs", ctx_id));
-  ObArenaAllocator tmp_allocator("PersistSSTable", OB_MALLOC_NORMAL_BLOCK_SIZE, ctx_id);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSSTablePersistCtx sstable_persist_ctx(block_info_set, sstable_meta_write_ctxs);
   ObITable *table = nullptr;
   ObMultiTimeStats::TimeStats *time_stats = nullptr;
@@ -1191,7 +1185,6 @@ int ObTabletPersister::write_and_fill_args(
   const int64_t ctx_id = share::is_reserve_mode()
                        ? ObCtxIds::MERGE_RESERVE_CTX_ID
                        : ObCtxIds::DEFAULT_CTX_ID;
-  write_ctxs.set_attr(lib::ObMemAttr("WriteCtxs", ctx_id));
 
   if (OB_UNLIKELY(total_addr_cnt != write_infos.count() + none_addr_cnt)) {
     ret = OB_INVALID_ARGUMENT;
@@ -1243,7 +1236,7 @@ int ObTabletPersister::load_table_store(
   int ret = OB_SUCCESS;
   void *ptr = nullptr;
   ObTabletTableStore *tmp_store = nullptr;
-  ObArenaAllocator io_allocator(common::ObMemAttr("PersisterTmpIO"));
+  ObArenaAllocator io_allocator;
   if (OB_UNLIKELY(!addr.is_block())) {
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("address type isn't disk", K(ret), K(addr));

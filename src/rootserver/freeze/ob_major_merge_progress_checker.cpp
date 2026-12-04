@@ -62,8 +62,6 @@ int ObMajorMergeProgressChecker::init(
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(ckm_validator_.init(is_primary_service, sql_proxy))) {
   } else {
-    idx_ckm_validate_array_.set_attr(ObMemAttr("RSCompCkmPair"));
-    finish_tablet_ids_.set_attr(ObMemAttr("RSCompTabIds"));
     sql_proxy_ = &sql_proxy;
     schema_service_ = &schema_service;
     merge_info_mgr_ = &merge_info_mgr;
@@ -79,8 +77,8 @@ int ObMajorMergeProgressChecker::create_progress_maps()
   const bool table_compaction_map_created = table_compaction_map_.created();
   if (OB_UNLIKELY(tablet_status_map_created || table_compaction_map_created)) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(tablet_status_map_.create(TABLET_ID_BATCH_CHECK_SIZE, "RSCompStMap", "RSCompStMap"))) {
-  } else if (OB_FAIL(table_compaction_map_.create(TABLE_MAP_BUCKET_CNT, "RSCompactMap", "RSCompactMap"))) {
+  } else if (OB_FAIL(tablet_status_map_.create(TABLET_ID_BATCH_CHECK_SIZE))) {
+  } else if (OB_FAIL(table_compaction_map_.create(TABLE_MAP_BUCKET_CNT))) {
   }
   if (OB_SUCCESS != ret) {
     destroy_progress_maps();
@@ -107,7 +105,7 @@ int ObMajorMergeProgressChecker::rebuild_tablet_status_map()
     TABLET_ID_BATCH_CHECK_SIZE, tablet_cnt, tablet_status_map_.bucket_count(), recommend_map_bucked_cnt);
   if (need_rebuild_tablet_map) {
     tablet_status_map_.destroy();
-    if (OB_FAIL(tablet_status_map_.create(recommend_map_bucked_cnt, "RSCompStMap", "RSCompStMap"))) {
+    if (OB_FAIL(tablet_status_map_.create(recommend_map_bucked_cnt))) {
     } else {
       LOG_INFO("success to rebuild tablet status map", KR(ret), K(recommend_map_bucked_cnt));
     }
@@ -257,7 +255,7 @@ int ObMajorMergeProgressChecker::rebuild_table_compaction_map(const int64_t tabl
       TABLE_MAP_BUCKET_CNT, table_id_count, table_compaction_map_.bucket_count(), recommend_map_bucked_cnt);
     if (need_rebuild_table_map) {
       table_compaction_map_.destroy();
-      if (OB_FAIL(table_compaction_map_.create(recommend_map_bucked_cnt, "RSCompactMap", "RSCompactMap"))) {
+      if (OB_FAIL(table_compaction_map_.create(recommend_map_bucked_cnt))) {
       } else {
         LOG_INFO("success to rebuild table compaction info map", KR(ret), K(recommend_map_bucked_cnt));
       }
@@ -480,7 +478,6 @@ int ObMajorMergeProgressChecker::check_progress()
   } else {
     SMART_VAR(ObArray<uint64_t>, unfinish_table_id_array) {
       int64_t runtime_schema_version = 0;
-      unfinish_table_id_array.set_attr(ObMemAttr("RSCompTableIds"));
       if (OB_FAIL(unfinish_table_id_array.reserve(DEFAULT_ARRAY_CNT))) {
       } else if (exist_uncompacted_table && OB_FAIL(generate_tablet_status_map())) {
       } else {

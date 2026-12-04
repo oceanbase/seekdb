@@ -140,7 +140,6 @@ int ObTableInsertUpOp::inner_open()
     //do nothing
   } else if (OB_FAIL(insert_up_row_store_.init(UINT64_MAX,
                                                ObCtxIds::DEFAULT_CTX_ID,
-                                               "insert_up_row_store",
                                                false/*enable_dump*/,
                                                sizeof(int64_t)/*input row number*/))) {
   } else if (OB_FAIL(inner_open_with_das())) {
@@ -180,11 +179,8 @@ int ObTableInsertUpOp::inner_open_with_das()
                                                              use_response_snapshot))) {
   } else {
      // init update das_ref
-     ObMemAttr mem_attr;
      
-     mem_attr.label_ = "SqlInsUpUpd";
-     upd_rtctx_.das_ref_.set_expr_frame_info(expr_frame_info);
-     upd_rtctx_.das_ref_.set_mem_attr(mem_attr);
+upd_rtctx_.das_ref_.set_expr_frame_info(expr_frame_info);
   }
   return ret;
 }

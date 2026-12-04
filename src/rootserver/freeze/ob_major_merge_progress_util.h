@@ -189,7 +189,6 @@ struct ObUnfinishTableIds
     : batch_start_idx_(0),
       array_()
   {
-    array_.set_label("RSCompTableIds");
   }
   ~ObUnfinishTableIds() { reset(); }
   void reset()

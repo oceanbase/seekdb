@@ -170,7 +170,7 @@ int ObExchangeInfo::assign(const ObExchangeInfo &other)
 int AllocOpContext::init()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(visited_map_.create(2, "HashAllocOp"))) {
+  if (OB_FAIL(visited_map_.create(2))) {
   } else if (OB_FAIL(disabled_op_set_.create(10))) {
   }
   return ret;
@@ -274,7 +274,7 @@ int ObAllocExprContext::add(const ExprProducer &producer)
   int ret = OB_SUCCESS;
   if (OB_FAIL(expr_producers_.push_back(producer))) {
   } else if (expr_producers_.count() == 1 &&
-             OB_FAIL(expr_map_.create(128, "ExprAlloc"))) {
+             OB_FAIL(expr_map_.create(128))) {
   } else if (OB_FAIL(expr_map_.set_refactored(reinterpret_cast<uint64_t>(producer.expr_),
                                               expr_producers_.count() - 1))) {
   } else if (OB_FAIL(add_flattern_expr(producer.expr_))) {

@@ -65,7 +65,7 @@ ObPhysicalCopyCtx::ObPhysicalCopyCtx()
     total_macro_count_(0),
     reuse_macro_count_(0),
     extra_info_(nullptr),
-    allocator_("PhyCopyCtx")
+    allocator_()
 {
 }
 

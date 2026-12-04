@@ -366,7 +366,7 @@ int ObStatsEstimator::do_estimate(const ObOptStatGatherParam &gather_param,
 {
   int ret = OB_SUCCESS;
   ObCommonSqlProxy *sql_proxy = ctx_.get_sql_proxy();
-  ObArenaAllocator tmp_alloc("OptStatGather", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   sql::ObSQLSessionInfo::StmtSavedValue *session_value = NULL;
   void *ptr = NULL;
   ObSQLSessionInfo *session = ctx_.get_my_session();

@@ -455,7 +455,7 @@ class ObOBJLockMap
 public:
   ObOBJLockMap() :
       lock_map_(),
-      allocator_("ObOBJLockMap"),
+      allocator_(),
       is_inited_(false)
   {}
   int init();

@@ -385,8 +385,7 @@ void ObExecContext::set_my_session(ObSQLSessionInfo *session)
     session_mgr_ = session->get_session_manager();
   }
   if (OB_NOT_NULL(session)) {
-    set_mem_attr(ObMemAttr(ObModIds::OB_SQL_EXEC_CONTEXT,
-                          ObCtxIds::EXECUTE_CTX_ID));
+
   }
 }
 
@@ -498,7 +497,7 @@ int ObExecContext::get_temp_expr_eval_ctx(const ObTempExpr &temp_expr,
   int ret = OB_SUCCESS;
   if (use_temp_expr_ctx_cache_) {
     if (!temp_expr_ctx_map_.created()) {
-      OZ(temp_expr_ctx_map_.create(8, ObMemAttr("TempExprCtx")));
+      OZ(temp_expr_ctx_map_.create(8));
     }
     if (OB_SUCC(ret)) {
       int64_t ctx_ptr = 0;
@@ -555,7 +554,6 @@ int ObExecContext::build_temp_expr_ctx(const ObTempExpr &temp_expr, ObTempExprCt
 
   return ret;
 }
-
 
 
 ObIAllocator &ObExecContext::get_allocator()
@@ -718,8 +716,7 @@ int ObExecContext::get_gi_task_map(GIPrepareTaskMap *&gi_task_map)
     if (nullptr == buf) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (FALSE_IT(gi_task_map_ = new(buf) GIPrepareTaskMap())) {
-    } else if (OB_FAIL(gi_task_map_->create(PARTITION_WISE_JOIN_TSC_HASH_BUCKET_NUM, /* assume no more than 8 table scan in a plan */
-                                            ObModIds::OB_SQL_PX))) {
+    } else if (OB_FAIL(gi_task_map_->create(PARTITION_WISE_JOIN_TSC_HASH_BUCKET_NUM))) {
     } else {
       gi_task_map = gi_task_map_;
     }
@@ -739,8 +736,6 @@ int ObExecContext::get_convert_charset_allocator(ObArenaAllocator *&allocator)
     } else {
       lib::ContextParam param;
       param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-           .set_mem_attr(common::ObModIds::OB_SQL_EXPR_CALC,
-                         common::ObCtxIds::DEFAULT_CTX_ID);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(convert_allocator_, param))) {
       }
     }
@@ -762,8 +757,6 @@ int ObExecContext::get_malloc_allocator(ObIAllocator *&allocator)
     } else {
       lib::ContextParam param;
       param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-           .set_mem_attr(common::ObModIds::OB_SQL_EXPR_CALC,
-                         common::ObCtxIds::DEFAULT_CTX_ID);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
       }
     }
@@ -781,7 +774,6 @@ void ObExecContext::try_reset_convert_charset_allocator()
     convert_allocator_->reset_remain_one_page();
   }
 }
-
 
 int ObExecContext::add_temp_table_interm_result_ids(uint64_t temp_table_id,
                                                     const ObIArray<uint64_t> &ids)
@@ -935,7 +927,7 @@ int ObExecContext::get_group_pwj_map(GroupPWJTabletIdMap *&group_pwj_map)
     } else {
       group_pwj_map_ = new (buf) GroupPWJTabletIdMap();
       /* assume no more than 8table scan in a plan */
-      if (OB_FAIL(group_pwj_map_->create(PARTITION_WISE_JOIN_TSC_HASH_BUCKET_NUM, ObModIds::OB_SQL_PX))) {
+      if (OB_FAIL(group_pwj_map_->create(PARTITION_WISE_JOIN_TSC_HASH_BUCKET_NUM))) {
       } else {
         group_pwj_map = group_pwj_map_;
       }
@@ -966,7 +958,6 @@ int ObExecContext::deep_copy_group_pwj_map(const GroupPWJTabletIdMap *src)
   }
   return ret;
 }
-
 
 int ObExecContext::fill_px_batch_info(ObBatchRescanParams &params,
     int64_t batch_id, const sql::ObExpr::ObExprIArray &array)

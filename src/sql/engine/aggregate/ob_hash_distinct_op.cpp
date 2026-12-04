@@ -63,7 +63,7 @@ int ObHashDistinctOp::inner_open()
   if (OB_UNLIKELY(nullptr == left_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObOperator::inner_open())) {
-  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_, "ObHashDistRows"))) {
+  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(mem_context_))) {
   } else {
     first_got_row_ = true;
     bypass_ctrl_.cut_ratio_ = ObAdaptiveByPassCtrl::INIT_CUT_RATIO;

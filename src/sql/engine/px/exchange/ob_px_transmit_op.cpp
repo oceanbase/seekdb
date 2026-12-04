@@ -115,7 +115,7 @@ ObPxTransmitSpec::ObPxTransmitSpec(ObIAllocator &alloc, const ObPhyOperatorType 
 
 ObPxTransmitOp::ObPxTransmitOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
 : ObTransmitOp(exec_ctx, spec, input),
-  px_row_allocator_(common::ObModIds::OB_SQL_PX),
+  px_row_allocator_(),
   transmited_(false),
   // first_row_(),
   iter_end_(false),
@@ -625,8 +625,7 @@ int ObPxTransmitOp::link_ch_sets(ObPxTaskChSet &ch_set,
   if (OB_FAIL(channels.reserve(ch_set.count()))) {
   } else if (OB_FAIL(dfc->reserve(ch_set.count()))) {
   } else if (ch_set.count() > 0) {
-    ObMemAttr attr("SqlDtlTxChan");
-    void *buf = oceanbase::common::ob_malloc(DTL_CHANNEL_SIZE * ch_set.count(), attr);
+    void *buf = oceanbase::common::ob_malloc(DTL_CHANNEL_SIZE * ch_set.count());
     if (nullptr == buf) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {

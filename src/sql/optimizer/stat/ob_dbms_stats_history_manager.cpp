@@ -385,9 +385,7 @@ int ObDbmsStatsHistoryManager::backup_column_stats(ObExecContext &ctx,
   bool is_specify_partition = param.is_specify_partition();
   bool is_specify_column = param.is_specify_column();
   if (part_ids.empty() || column_ids.empty()) {
-  } else if (OB_FAIL(having_stat_part_col_map.create(map_size,
-                                                     "PartColHashMap",
-                                                     "PartColNode"))) {
+  } else if (OB_FAIL(having_stat_part_col_map.create(map_size))) {
   } else if (OB_FAIL(generate_having_stat_part_col_map(ctx,
                                                        param.table_id_,
                                                        is_specify_partition,
@@ -618,7 +616,7 @@ int ObDbmsStatsHistoryManager::backup_no_column_stats(ObMySQLTransaction &trans,
     int64_t idx_part = 0;
     ObObj null_obj;
     null_obj.set_null();
-    ObArenaAllocator allocator("OptStatsHistory", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObObjPrintParams tmp_obj_print_params;
     ObString null_str;
     ObSqlString null_sql_str;

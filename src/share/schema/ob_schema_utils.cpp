@@ -447,7 +447,7 @@ int ObSchemaUtils::generate_hard_code_schema_version(ObIArray<ObTableSchema> &ta
 {
   int ret = OB_SUCCESS;
   hash::ObHashMap<uint64_t, ObTableSchema *> tid2table;
-  if (OB_FAIL(tid2table.create(tables.count(), "Tid2Table"))) {
+  if (OB_FAIL(tid2table.create(tables.count()))) {
   } else {
     int64_t current_schema_version = (HARD_CODE_SCHEMA_VERSION_BEGIN + tables.count()) * SCHEMA_VERSION_INC_STEP;
     ObArray<uint64_t> table_id_in_schema_version_order;

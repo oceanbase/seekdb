@@ -769,7 +769,7 @@ int ObSchemaServiceSQLImpl::get_table_schema_from_inner_table(
       int64_t schema_version = INT64_MAX - 1;
       ObArray<uint64_t> table_ids;
       ObArray<ObTableSchema *> tables;
-      ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+      ObArenaAllocator allocator;
       if (OB_FAIL(table_ids.push_back(table_id))) {
       } else if (OB_FAIL(get_batch_table_schema(schema_status, schema_version,
                                                 table_ids, sql_client, allocator, tables))) {
@@ -934,7 +934,7 @@ int ObSchemaServiceSQLImpl::fetch_sys_variable(
     ObSimpleSysVariableSchema &sys_variable)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+  ObArenaAllocator allocator;
   sys_variable.reset();
   if (!check_inner_stat()) {
     ret = OB_NOT_INIT;
@@ -1763,7 +1763,6 @@ int ObSchemaServiceSQLImpl::gen_batch_fetch_array(
   return ret;
 }
 
-
 template<typename T>
 int ObSchemaServiceSQLImpl::fetch_all_partition_info(
     const ObRefreshSchemaStatus &schema_status,
@@ -2288,7 +2287,6 @@ int ObSchemaServiceSQLImpl::fetch_new_tablet_ids(const uint64_t size,
   }
   return ret;
 }
-
 
 #define FETCH_NEW_SCHEMA_ID(SCHEMA_TYPE, SCHEMA) \
 int ObSchemaServiceSQLImpl::fetch_new_##SCHEMA##_id(uint64_t &new_schema_id)  \
@@ -3984,7 +3982,6 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schema(
   return ret;
 }
 
-
 int ObSchemaServiceSQLImpl::fetch_table_info(
     const ObRefreshSchemaStatus &schema_status,
     const uint64_t table_id,
@@ -4433,7 +4430,6 @@ int ObSchemaServiceSQLImpl::fetch_expire_recycle_objects(const int64_t expire_ti
   }
   return ret;
 }
-
 
 // for ddl, strong read
 int ObSchemaServiceSQLImpl::fetch_recycle_objects_of_db(const uint64_t database_id,
@@ -5363,7 +5359,6 @@ int ObSchemaServiceSQLImpl::fetch_ai_models(ObISQLClient &sql_client,
   return ret;
 }
 
-
 // ===== column-level cascaded generated column + add_column (was ObSchemaUtils member,
 //        truly uses sql ObResolverUtils; moved up to observer with the schema loader to
 //        eliminate the share->sql member split) =====
@@ -5373,7 +5368,7 @@ int ObSchemaRetrieveUtils::cascaded_generated_column(ObTableSchema &table_schema
 {
   int ret = OB_SUCCESS;
   ObString col_def;
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   ObItemType root_expr_type = T_INVALID;
   ObArray<ObString> columns_names;
   ObColumnSchemaV2 *col_schema = NULL;

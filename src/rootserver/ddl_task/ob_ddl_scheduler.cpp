@@ -67,8 +67,8 @@ int ObDDLTaskQueue::init(const int64_t bucket_num)
     ret = OB_INIT_TWICE;
   } else if (bucket_num <= 0) {
     ret = common::OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(task_map_.create(bucket_num, lib::ObLabel("DdlQue")))) {
-  } else if (OB_FAIL(task_id_map_.create(bucket_num, lib::ObLabel("DdlQue")))) {
+  } else if (OB_FAIL(task_map_.create(bucket_num))) {
+  } else if (OB_FAIL(task_id_map_.create(bucket_num))) {
   } else {
     stop_ = true;
     is_inited_ = true;
@@ -411,7 +411,7 @@ int ObRedefCallback::modify_info(ObTableRedefinitionTask &redef_task,
     if (serialize_param_size > 0) {
       char *buf = nullptr;
       int64_t pos = 0;
-      common::ObArenaAllocator allocator("DdLSchedulerTmp");
+      common::ObArenaAllocator allocator;
       if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(serialize_param_size)))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(redef_task.serialize_params_to_message(buf, serialize_param_size, pos))) {
@@ -593,7 +593,7 @@ int ObDDLScheduler::DDLScanTask::init()
   FLOG_INFO("[DDLScanTask] begin init ddl scan task");
   if (OB_UNLIKELY(timer_.inited())) {
     ret = OB_STATE_NOT_MATCH;
-  } else if (OB_FAIL(timer_.init("DDLScanTask", common::ObMemAttr("DDLScanTask")))) {
+  } else if (OB_FAIL(timer_.init("DDLScanTask"))) {
   }
   FLOG_INFO("[DDLScanTask] finish init ddl scan task", KR(ret));
   return ret;
@@ -647,7 +647,7 @@ int ObDDLScheduler::HeartBeatCheckTask::init()
   FLOG_INFO("[HeartBeatCheckTask] begin init heart beat check task");
   if (OB_UNLIKELY(timer_.inited())) {
     ret = OB_STATE_NOT_MATCH;
-  } else if (OB_FAIL(timer_.init("HeartBeatCheck", common::ObMemAttr("HeartBeatCheck")))) {
+  } else if (OB_FAIL(timer_.init("HeartBeatCheck"))) {
   }
   FLOG_INFO("[HeartBeatCheckTask] finish init heart beat check task", KR(ret));
   return ret;
@@ -821,11 +821,10 @@ int ObDDLScheduler::init()
   if (is_inited_) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(allocator_.init(
-      OB_MALLOC_BIG_BLOCK_SIZE, "ddl_task", DDL_TASK_MEMORY_LIMIT))) {
+      OB_MALLOC_BIG_BLOCK_SIZE, DDL_TASK_MEMORY_LIMIT))) {
   } else if (OB_FAIL(task_queue_.init(MAX_TASK_NUM))) {
   } else if (OB_FAIL(manager_reg_heart_beat_task_.init())) {
-  } else if (OB_FAIL(ObServerThreadHelper::create("DDLTaskExecutor",
-             lib::is_mini_mode() ? 2 : 8))) {
+  } else if (OB_FAIL(ObServerThreadHelper::create(lib::is_mini_mode() ? 2 : 8))) {
   } else if (OB_FAIL(ddl_builder_.init())) {
   } else if (OB_FAIL(scan_task_.init())) {
   } else if (OB_FAIL(heart_beat_check_task_.init())) {
@@ -1364,7 +1363,7 @@ int ObDDLScheduler::modify_redef_task(const ObDDLTaskID &task_id, ObRedefCallbac
   int64_t table_ret_code = OB_SUCCESS;
   int64_t unused_snapshot_ver = OB_INVALID_VERSION;
   ObMySQLTransaction trans;
-  common::ObArenaAllocator allocator(lib::ObLabel("task_info"));
+  common::ObArenaAllocator allocator;
   if (OB_UNLIKELY(!task_id.is_valid()) || OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
@@ -1427,8 +1426,7 @@ int ObDDLScheduler::copy_table_dependents(const ObDDLTaskID &task_id,
   int ret = OB_SUCCESS;
   ObCopyTableDepCallback cb;
   common::hash::ObHashMap<ObString, bool> infos;
-  lib::ObMemAttr attr("TableDep");
-  if (OB_FAIL(infos.create(5, attr, attr))) {
+  if (OB_FAIL(infos.create(5))) {
   } else if (OB_FAIL(infos.set_refactored("is_copy_constraints", is_copy_constraints))) {
   } else if (OB_FAIL(infos.set_refactored("is_copy_indexes", is_copy_indexes))) {
   } else if (OB_FAIL(infos.set_refactored("is_copy_triggers", is_copy_triggers))) {
@@ -1491,7 +1489,7 @@ int ObDDLScheduler::start_redef_table(const obcall::ObStartRedefTableArg &arg, o
                              arg.foreign_key_checks_))) {
       } else if (OB_FAIL(prepare_alter_table_arg(param, target_table_schema, alter_table_arg))) {
       } else {
-        common::ObArenaAllocator allocator(lib::ObLabel("StartRedefTable"));
+        common::ObArenaAllocator allocator;
         ObCreateDDLTaskParam param(arg.ddl_type_,
                                       orig_table_schema,
                                       target_table_schema,
@@ -1505,7 +1503,6 @@ int ObDDLScheduler::start_redef_table(const obcall::ObStartRedefTableArg &arg, o
         } else if (OB_FAIL(schedule_ddl_task(task_record))) {
         } else {
           res.task_id_ = task_record.task_id_;
-
 
           res.schema_version_ = task_record.schema_version_;
         }
@@ -2281,7 +2278,7 @@ int ObDDLScheduler::recover_task()
   } else {
     ObSqlString sql_string;
     ObArray<ObDDLTaskRecord> task_records;
-    ObArenaAllocator allocator(lib::ObLabel("DdlTasRecord"));
+    ObArenaAllocator allocator;
     bool write_enabled = true;
     if (OB_FAIL(ObDDLTaskRecordOperator::get_all_ddl_task_record(*GCTX.sql_proxy_, allocator, task_records))) {
     } else if (OB_FAIL(ObShareUtil::is_server_write_enabled(write_enabled))) {
@@ -2607,7 +2604,6 @@ int ObDDLScheduler::create_rebuild_index_task(
   LOG_INFO("ddl_scheduler create rebuild index task finished", KR(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()), K(task_record));
   return ret;
 }
-
 
 int ObDDLScheduler::schedule_drop_primary_key_task(const ObDDLTaskRecord &task_record)
 {

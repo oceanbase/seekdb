@@ -101,7 +101,7 @@ int ObListRowValues::deserialize(ObIAllocator &allocator, const char *buf, const
 {
   int ret = OB_SUCCESS;
   int64_t size = 0;
-  ObArenaAllocator tmp_allocator("ListRowVal");
+  ObArenaAllocator tmp_allocator;
   ObObj *obj_array = NULL;
   const int obj_capacity = 1024;
   void *tmp_buf = NULL;

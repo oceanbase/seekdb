@@ -161,7 +161,6 @@ public:
   void set_total_task_count(uint64_t task_count) { total_task_count_ = task_count; }
   int64_t get_total_task_count() const { return total_task_count_; }
 
-
   ObWFParticipatorSharedInfo *get_wf_participator_shared_info()
   {
     return reinterpret_cast<ObWFParticipatorSharedInfo *>(wf_participator_shared_info_);
@@ -313,7 +312,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObWindowFunctionSpec);
 };
 
-
 class ObWindowFunctionOp : public ObOperator
 {
 public:
@@ -432,8 +430,7 @@ public:
       ra_rs_.reset();
       const int64_t mem_limit = INT64_MAX; // disable dump by mem limit, use auto memory manage instead
       const int64_t mem_ctx_id = common::ObCtxIds::WORK_AREA;
-      const char *label = common::ObModIds::OB_SQL_WINDOW_ROW_STORE;
-      if (OB_FAIL(ra_rs_.init(mem_limit, mem_ctx_id, label))) {
+      if (OB_FAIL(ra_rs_.init(mem_limit, mem_ctx_id))) {
       } else if (OB_ISNULL(op_.mem_context_)) {
         ret = OB_ERR_UNEXPECTED;
       } else {
@@ -768,7 +765,7 @@ public:
 public:
   ObWindowFunctionOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
     : ObOperator(exec_ctx, spec, input),
-      local_allocator_(lib::ObMemAttr(ObModIds::OB_SQL_WINDOW_LOCAL, ObCtxIds::WORK_AREA),
+      local_allocator_(
                        OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
       stat_(ProcessStatus::PARTIAL),
       input_rows_(),
@@ -1029,7 +1026,6 @@ private:
   int64_t last_computed_part_rows_;
   // row store iteration age to prevent output row datum released dring the same batch
   ObRADatumStore::IterationAge output_rows_it_age_;
-
 
   // Members for reporting wf push down, use for pushdown paricipator transmit pieces to datahub begin
   int64_t last_aggr_status_; // aggr_status  of last input row for participator
