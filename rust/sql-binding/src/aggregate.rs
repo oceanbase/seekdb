@@ -264,7 +264,7 @@ pub(crate) fn result_type(
     };
     ty.nullable = true;
     match function {
-        Min | Max => Some(ty),
+        Min | Max => Some(ty.enum_set_labels()),
         Sum | Avg => Some(numeric_result(
             ty,
             function == Avg,

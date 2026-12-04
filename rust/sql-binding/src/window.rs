@@ -354,7 +354,7 @@ impl<'sql> WindowInput<'sql> {
         let ty = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
             && arguments.len() == 3
         {
-            let Some(ty) = offset_value_type(&arguments) else {
+            let Some(ty) = offset_value_type(&arguments, context.connection_collation) else {
                 return Ok(None);
             };
             ty
@@ -376,10 +376,19 @@ impl<'sql> WindowInput<'sql> {
     }
 }
 
-fn offset_value_type(arguments: &[Expression]) -> Option<Option<ColumnType>> {
+fn offset_value_type(
+    arguments: &[Expression],
+    connection_collation: u16,
+) -> Option<Option<ColumnType>> {
     let [value, _, default] = arguments else {
         return None;
     };
+    if let Some(mut ty) =
+        crate::scalar::conditional_label_type([value, default].into_iter(), connection_collation)
+    {
+        ty.nullable = true;
+        return Some(Some(ty));
+    }
     let input = |value: &Expression| {
         if crate::set::is_null_output(value) {
             Some(None)
