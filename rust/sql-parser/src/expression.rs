@@ -104,6 +104,10 @@ pub enum JsonDocumentFunction {
     StorageFree,
     Pretty,
     Quote,
+    Merge,
+    MergePatch,
+    MergePreserve,
+    Search,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -734,6 +738,10 @@ impl Node {
             ("json_storage_free", 1, 1, JsonDocument(JsonDocumentFunction::StorageFree)),
             ("json_pretty", 1, 1, JsonDocument(JsonDocumentFunction::Pretty)),
             ("json_quote", 1, 1, JsonDocument(JsonDocumentFunction::Quote)),
+            ("json_merge", 2, usize::MAX, JsonDocument(JsonDocumentFunction::Merge)),
+            ("json_merge_patch", 2, usize::MAX, JsonDocument(JsonDocumentFunction::MergePatch)),
+            ("json_merge_preserve", 2, usize::MAX, JsonDocument(JsonDocumentFunction::MergePreserve)),
+            ("json_search", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Search)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),

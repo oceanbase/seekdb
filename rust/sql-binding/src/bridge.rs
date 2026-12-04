@@ -326,6 +326,10 @@ mod ffi {
         JsonStorageFree,
         JsonPretty,
         JsonQuote,
+        JsonMerge,
+        JsonMergePatch,
+        JsonMergePreserve,
+        JsonSearch,
         Trim,
         Ltrim,
         Rtrim,
@@ -4168,6 +4172,10 @@ impl EncodedExpressions {
                             JsonDocumentFunction::StorageFree => ffi::OperationKind::JsonStorageFree,
                             JsonDocumentFunction::Pretty => ffi::OperationKind::JsonPretty,
                             JsonDocumentFunction::Quote => ffi::OperationKind::JsonQuote,
+                            JsonDocumentFunction::Merge => ffi::OperationKind::JsonMerge,
+                            JsonDocumentFunction::MergePatch => ffi::OperationKind::JsonMergePatch,
+                            JsonDocumentFunction::MergePreserve => ffi::OperationKind::JsonMergePreserve,
+                            JsonDocumentFunction::Search => ffi::OperationKind::JsonSearch,
                         };
                         (kind, name, operands)
                     }
