@@ -3577,7 +3577,9 @@ int ObDMLResolver::try_lower_stored_expression(const peg::Node &node, const Tabl
     mode.min_integer_precision = session->get_min_const_integer_precision();
     mode.div_precision_increment = static_cast<int16_t>(div_precision_increment);
     mode.utf8_connection = ObCharset::charset_type_by_coll(static_cast<ObCollationType>(mode.collation)) == CHARSET_UTF8MB4;
-    auto value = binding::bind_stored_expression(node, catalog.write_target_facts(), mode, catalog);
+    auto facts = mode.kind == binding::StoredExpressionKind::DefaultInteger
+        ? binding::TableFacts{} : catalog.write_target_facts();
+    auto value = binding::bind_stored_expression(node, std::move(facts), mode, catalog);
     if (value.diagnostic.status == binding::BindStatus::Bound) {
       binding::StatementBinding bound;
       bound.operations = std::move(value.operations);

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_RESV
 #include "rust/config.h"
 #include <inttypes.h>
+#include <optional>
 #include "common/udt/ob_collection_type.h"
 #include "ob_dml_resolver.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
@@ -5009,14 +5010,19 @@ int ObDMLResolver::resolve_generated_column_expr(const ObString &expr_str,
   bool handled = false;
   OZ(ObRawExprUtils::parse_expr_node_from_str(expr_str, expr_factory->get_allocator(), parsed, sql_mode));
   CK(OB_NOT_NULL(parsed.statement()));
-  if (OB_SUCC(ret) && used_for_generated_column && stmt != nullptr && table_schema != nullptr
+  if (OB_SUCC(ret) && stmt != nullptr && table_schema != nullptr
       && column_schema != nullptr && !column_schema->is_hidden()) {
+    using Kind = binding::StoredExpressionKind;
     const ObObjType column_type = column_schema->get_data_type();
-    const bool integer = ob_is_integer_type(column_type);
-    if (integer || column_type == ObCharType || column_type == ObVarcharType) {
+    std::optional<Kind> kind;
+    if (ob_is_integer_type(column_type)) {
+      kind = used_for_generated_column ? Kind::GeneratedInteger : Kind::DefaultInteger;
+    } else if (used_for_generated_column && (column_type == ObCharType || column_type == ObVarcharType)) {
+      kind = Kind::GeneratedText;
+    }
+    if (kind.has_value()) {
       binding::StoredExpressionContext mode{};
-      mode.kind = integer ? binding::StoredExpressionKind::GeneratedInteger
-                          : binding::StoredExpressionKind::GeneratedText;
+      mode.kind = *kind;
       mode.no_unsigned_subtraction = is_no_unsigned_subtraction(sql_mode);
       mode.collation = static_cast<uint16_t>(cs_type);
       OZ(try_lower_stored_expression(*parsed.statement(), table_item, *table_schema, *stmt,

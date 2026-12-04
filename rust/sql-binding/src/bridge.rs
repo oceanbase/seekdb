@@ -1315,6 +1315,7 @@ mod ffi {
         Check,
         GeneratedInteger,
         GeneratedText,
+        DefaultInteger,
     }
 
     struct StoredExpressionContext {
@@ -1633,14 +1634,19 @@ fn bind_stored_expression(
         ffi::StoredExpressionKind::Check => Some(StoredExpression::Check),
         ffi::StoredExpressionKind::GeneratedInteger => Some(StoredExpression::GeneratedInteger),
         ffi::StoredExpressionKind::GeneratedText => Some(StoredExpression::GeneratedText),
+        ffi::StoredExpressionKind::DefaultInteger => Some(StoredExpression::DefaultInteger),
         _ => None,
     };
-    let expression = match (kind, table_lookup(table)) {
-        (Some(kind), Ok(RelationLookup::Table(table))) => {
-            crate::constraint::bind_stored_expression(value, table, mode.relation, kind, context, &catalog)
-        }
-        _ => None,
-    };
+    let expression = kind.and_then(|kind| {
+        let table = if kind == StoredExpression::DefaultInteger {
+            None
+        } else if let Ok(RelationLookup::Table(table)) = table_lookup(table) {
+            Some(table)
+        } else {
+            return None;
+        };
+        crate::constraint::bind_stored_expression(value, table, mode.relation, kind, context, &catalog)
+    });
     match expression {
         Some(expression) => encode_scalar_binding(empty_diagnostic(ffi::BindStatus::Bound), expression),
         None => encode_scalar_binding(empty_diagnostic(ffi::BindStatus::Unsupported), Expression::Null),

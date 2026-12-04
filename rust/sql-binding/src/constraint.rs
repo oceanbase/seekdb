@@ -67,34 +67,37 @@ pub(crate) enum StoredExpression {
     Check,
     GeneratedInteger,
     GeneratedText,
+    DefaultInteger,
 }
 
 pub(crate) fn bind_stored_expression(
-    node: &sql_parser::Node, mut table: Table, relation: usize, kind: StoredExpression, context: QueryContext<'_>,
+    node: &sql_parser::Node, table: Option<Table>, relation: usize, kind: StoredExpression, context: QueryContext<'_>,
     catalog: &impl BindingCatalog,
 ) -> Option<Expression> {
-    table.columns.retain(|column| {
-        column.visibility != ColumnVisibility::Hidden && !column.auto_increment
-            && (kind == StoredExpression::Check || !column.generated)
+    let table = table.map(|mut table| {
+        table.columns.retain(|column| {
+            column.visibility != ColumnVisibility::Hidden && !column.auto_increment
+                && (kind == StoredExpression::Check || !column.generated)
+        });
+        ScopedTable {
+            id: RelationId(relation),
+            relation: BoundRelation::Table(BoundTable {
+                id: table.id, version: table.version, database: Vec::new(), name: Vec::new(), alias: None,
+                database_explicit: false, index_hints: None, sampling: None, snapshot: None, partitions: None,
+            }),
+            columns: table.columns,
+            has_triggers: table.has_triggers,
+            null_extended: false,
+        }
     });
-    let tables = [ScopedTable {
-        id: RelationId(relation),
-        relation: BoundRelation::Table(BoundTable {
-            id: table.id, version: table.version, database: Vec::new(), name: Vec::new(), alias: None,
-            database_explicit: false, index_hints: None, sampling: None, snapshot: None, partitions: None,
-        }),
-        columns: table.columns,
-        has_triggers: table.has_triggers,
-        null_extended: false,
-    }];
-    let scope = Namespace::from_tables(&tables);
+    let scope = Namespace::from_tables(table.as_slice());
     let input = OperandInput::read(node, context)?;
     let bound = input.bind(&scope, context, ColumnScope::FieldList, catalog).ok()??;
     let supported = match kind {
         StoredExpression::Check => matches!(bound,
             Expression::Predicate(_) | Expression::Boolean(_) | Expression::SignedInteger { .. })
             && supported_operand(&bound),
-        StoredExpression::GeneratedInteger => matches!(bound, Expression::Arithmetic(_))
+        StoredExpression::GeneratedInteger | StoredExpression::DefaultInteger => matches!(bound, Expression::Arithmetic(_))
             && is_integer_expression(&bound),
         StoredExpression::GeneratedText => matches!(bound,
             Expression::CaseConversion { .. } | Expression::Concat { .. } | Expression::StringEdit { .. })
