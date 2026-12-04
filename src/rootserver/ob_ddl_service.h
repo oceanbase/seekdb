@@ -264,6 +264,14 @@ public:
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::ObTableSchema &new_table_schema);
 
+  static int bind_foreign_key_catalog_columns(
+      const obcall::ObCreateForeignKeyArg &argument,
+      const ObTableSchema &child,
+      const ObTableSchema *parent,
+      const ObMockFKParentTableSchema *mock_parent,
+      bool alter,
+      ObForeignKeyInfo &foreign_key);
+
   // MockFKParentTable begin
   int gen_mock_fk_parent_table_for_create_fk(
       share::schema::ObSchemaGetterGuard &schema_guard,

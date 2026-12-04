@@ -77,6 +77,52 @@ pub(crate) fn bind_name<C: NameCatalog>(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectionSide {
+    Child,
+    Parent,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ProjectionError<E> {
+    MissingColumn,
+    Catalog(E),
+}
+
+pub(crate) trait ColumnProjection {
+    type Error;
+
+    fn column_id(&self, side: ProjectionSide, slot: usize) -> Option<u64>;
+    fn append_column_id(&mut self, side: ProjectionSide, id: u64) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn project_columns<C: ColumnProjection>(
+    catalog: &mut C,
+    child_count: usize,
+    parent_count: Option<usize>,
+    first: ProjectionSide,
+) -> Result<(), ProjectionError<C::Error>> {
+    use ProjectionSide::{Child, Parent};
+
+    let child = (Child, child_count);
+    let parent = (Parent, parent_count.unwrap_or_default());
+    let groups = match first {
+        Child => [child, parent],
+        Parent => [parent, child],
+    };
+    for (side, count) in groups {
+        for slot in 0..count {
+            let id = catalog
+                .column_id(side, slot)
+                .ok_or(ProjectionError::MissingColumn)?;
+            catalog
+                .append_column_id(side, id)
+                .map_err(ProjectionError::Catalog)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub enum Action {
     Restrict,
@@ -453,6 +499,63 @@ pub(crate) fn bind_reference_index<C: IndexCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Projection {
+        children: Vec<u64>,
+        parents: Vec<u64>,
+        written: Vec<(ProjectionSide, u64)>,
+        fail_after: Option<usize>,
+    }
+
+    impl ColumnProjection for Projection {
+        type Error = i32;
+
+        fn column_id(&self, side: ProjectionSide, slot: usize) -> Option<u64> {
+            match side {
+                ProjectionSide::Child => &self.children,
+                ProjectionSide::Parent => &self.parents,
+            }
+            .get(slot)
+            .copied()
+        }
+
+        fn append_column_id(&mut self, side: ProjectionSide, id: u64) -> Result<(), i32> {
+            if self.fail_after == Some(self.written.len()) {
+                return Err(-1);
+            }
+            self.written.push((side, id));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn catalog_projection_preserves_declared_column_order_and_first_failure() {
+        use ProjectionSide::{Child, Parent};
+        let mut catalog = Projection {
+            children: vec![18, 16],
+            parents: vec![32],
+            fail_after: Some(1),
+            ..Projection::default()
+        };
+        assert_eq!(
+            project_columns(&mut catalog, 2, Some(2), Parent),
+            Err(ProjectionError::MissingColumn)
+        );
+        assert_eq!(catalog.written, [(Parent, 32)]);
+
+        catalog.written.clear();
+        assert_eq!(
+            project_columns(&mut catalog, 2, Some(2), Child),
+            Err(ProjectionError::Catalog(-1))
+        );
+        assert_eq!(catalog.written, [(Child, 18)]);
+
+        catalog.written.clear();
+        catalog.fail_after = None;
+        assert_eq!(project_columns(&mut catalog, 2, None, Parent), Ok(()));
+        assert_eq!(catalog.written, [(Child, 18), (Child, 16)]);
+    }
 
     #[derive(Default)]
     struct Names {

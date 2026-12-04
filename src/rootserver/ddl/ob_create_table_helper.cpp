@@ -435,30 +435,10 @@ int ObCreateTableHelper::generate_foreign_keys_()
           } else if (!arg_.is_inner_ && parent_table->is_in_recyclebin()) {
             ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
           }
-          for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_arg.parent_columns_.count(); j++) {
-            const ObString &column_name = foreign_key_arg.parent_columns_.at(j);
-            const ObColumnSchemaV2 *column_schema = parent_table ->get_column_schema(column_name);
-            if (OB_ISNULL(column_schema)) {
-              ret = OB_ERR_COLUMN_NOT_FOUND;
-            } else if (OB_FAIL(foreign_key_info.parent_column_ids_.push_back(column_schema->get_column_id()))) {
-            }
-          } // end for
         }
-
-        // 3. fill child columns
         if (OB_SUCC(ret)) {
-          foreign_key_info.child_table_id_ = data_table.get_table_id();
-          foreign_key_info.parent_table_id_ = foreign_key_arg.is_parent_table_mock_ ?
-                                              new_mock_fk_parent_table->get_mock_fk_parent_table_id() :
-                                              parent_table->get_table_id();
-          for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_arg.child_columns_.count(); j++) {
-            const ObString &column_name = foreign_key_arg.child_columns_.at(j);
-            const ObColumnSchemaV2 *column_schema = data_table.get_column_schema(column_name);
-            if (OB_ISNULL(column_schema)) {
-              ret = OB_ERR_COLUMN_NOT_FOUND;
-            } else if (OB_FAIL(foreign_key_info.child_column_ids_.push_back(column_schema->get_column_id()))) {
-            }
-          } // end for
+          ret = ddl_service_->bind_foreign_key_catalog_columns(
+              foreign_key_arg, data_table, parent_table, new_mock_fk_parent_table, false, foreign_key_info);
         }
 
         // 4. get reference option and foreign key name.

@@ -88,6 +88,32 @@ using namespace transaction::tablelock;
 
 namespace sql::command
 {
+struct ForeignKeyProjectionCatalog
+{
+  const ObCreateForeignKeyArg &argument;
+  const schema::ObTableSchema &child;
+  const schema::ObTableSchema *parent;
+  schema::ObForeignKeyInfo &foreign_key;
+};
+
+ForeignKeyProjectionColumn read_foreign_key_projection_column(
+    const ForeignKeyProjectionCatalog &catalog, ForeignKeyProjectionSide side, size_t slot) noexcept
+{
+  const bool parent = side == ForeignKeyProjectionSide::Parent;
+  const auto &names = parent ? catalog.argument.parent_columns_ : catalog.argument.child_columns_;
+  const auto &table = parent ? *catalog.parent : catalog.child;
+  const auto *column = table.get_column_schema(names.at(slot));
+  return {column != nullptr, column == nullptr ? OB_INVALID_ID : column->get_column_id()};
+}
+
+int32_t append_foreign_key_projection_column(
+    ForeignKeyProjectionCatalog &catalog, ForeignKeyProjectionSide side, uint64_t id) noexcept
+{
+  auto &ids = side == ForeignKeyProjectionSide::Parent
+      ? catalog.foreign_key.parent_column_ids_ : catalog.foreign_key.child_column_ids_;
+  return ids.push_back(id);
+}
+
 struct IndexDropForeignKeys
 {
   const ObIArray<schema::ObForeignKeyInfo> &entries;
@@ -3569,29 +3595,9 @@ int ObDDLService::deal_with_cst_for_alter_table(
           }
         }
       }
-      // get child column schema.
       if (OB_SUCC(ret)) {
-        foreign_key_info.child_table_id_ = table_schema->get_table_id();
-        foreign_key_info.parent_table_id_ = foreign_key_arg.is_parent_table_mock_ ? mock_fk_parent_table_schema.get_mock_fk_parent_table_id() : parent_schema->get_table_id();
-        for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_arg.child_columns_.count(); j++) {
-          const ObString &column_name = foreign_key_arg.child_columns_.at(j);
-          const ObColumnSchemaV2 *column_schema = table_schema->get_column_schema(column_name);
-          if (OB_ISNULL(column_schema)) {
-            ret = OB_ERR_COLUMN_NOT_FOUND;
-          } else if (OB_FAIL(foreign_key_info.child_column_ids_.push_back(column_schema->get_column_id()))) {
-          }
-        }
-      }
-      // get parent column schema.
-      if (OB_SUCC(ret) && !foreign_key_arg.is_parent_table_mock_) {
-        for (int64_t j = 0; OB_SUCC(ret) && j < foreign_key_arg.parent_columns_.count(); j++) {
-          const ObString &column_name = foreign_key_arg.parent_columns_.at(j);
-          const ObColumnSchemaV2 *column_schema = parent_schema->get_column_schema(column_name);
-          if (OB_ISNULL(column_schema)) {
-            ret = OB_ERR_COLUMN_NOT_FOUND;
-          } else if (OB_FAIL(foreign_key_info.parent_column_ids_.push_back(column_schema->get_column_id()))) {
-          }
-        }
+        ret = bind_foreign_key_catalog_columns(
+            foreign_key_arg, *table_schema, parent_schema, &mock_fk_parent_table_schema, true, foreign_key_info);
       }
       // get reference option and foreign key name.
       if (OB_SUCC(ret)) {
@@ -6781,6 +6787,32 @@ int ObDDLService::alter_table_index(obcall::ObAlterTableArg &alter_table_arg,
     } else if (OB_FAIL(stage_mock_parent_removals(schema_guard,
         drop_parent_table_mock_foreign_key_infos_array, mock_fk_parent_table_schema_array))) {
     } else if (OB_FAIL(ddl_operator.deal_with_mock_fk_parent_tables(trans, schema_guard, mock_fk_parent_table_schema_array))) {
+    }
+  }
+  return ret;
+}
+
+int ObDDLService::bind_foreign_key_catalog_columns(
+    const ObCreateForeignKeyArg &argument,
+    const ObTableSchema &child,
+    const ObTableSchema *parent,
+    const ObMockFKParentTableSchema *mock_parent,
+    bool alter,
+    ObForeignKeyInfo &foreign_key)
+{
+  using namespace sql::command;
+  const bool mock = argument.is_parent_table_mock_;
+  ForeignKeyProjectionCatalog catalog{argument, child, parent, foreign_key};
+  const auto first = alter ? ForeignKeyProjectionSide::Child : ForeignKeyProjectionSide::Parent;
+  const auto result = project_foreign_key_columns(
+      catalog, argument.child_columns_.count(), argument.parent_columns_.count(), mock, first);
+  int ret = result.code;
+  if (OB_SUCC(ret)) {
+    if (result.missing) {
+      ret = OB_ERR_COLUMN_NOT_FOUND;
+    } else {
+      foreign_key.child_table_id_ = child.get_table_id();
+      foreign_key.parent_table_id_ = mock ? mock_parent->get_mock_fk_parent_table_id() : parent->get_table_id();
     }
   }
   return ret;

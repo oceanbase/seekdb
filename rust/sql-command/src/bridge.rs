@@ -344,6 +344,21 @@ mod ffi {
         slot: usize,
     }
 
+    enum ForeignKeyProjectionSide {
+        Child,
+        Parent,
+    }
+
+    struct ForeignKeyProjectionColumn {
+        present: bool,
+        id: u64,
+    }
+
+    struct ForeignKeyProjectionResult {
+        code: i32,
+        missing: bool,
+    }
+
     enum ForeignKeyNameReservation {
         Published,
         Previous,
@@ -5374,6 +5389,13 @@ mod ffi {
         fn read_foreign_key_column_pair(
             reader: Pin<&mut ForeignKeyColumnReader>, slot: usize,
         ) -> ForeignKeyStoragePair;
+        type ForeignKeyProjectionCatalog;
+        fn read_foreign_key_projection_column(
+            catalog: &ForeignKeyProjectionCatalog, side: ForeignKeyProjectionSide, slot: usize,
+        ) -> ForeignKeyProjectionColumn;
+        fn append_foreign_key_projection_column(
+            catalog: Pin<&mut ForeignKeyProjectionCatalog>, side: ForeignKeyProjectionSide, id: u64,
+        ) -> i32;
         type ForeignKeyNameCatalog;
         fn foreign_key_name_timestamp() -> i64;
         fn publish_and_reserve_foreign_key_name(
@@ -6610,6 +6632,10 @@ mod ffi {
             reader: Pin<&mut ForeignKeyColumnReader>, child_count: usize, parent_count: usize,
             max_columns: usize, same_table: bool,
         ) -> ForeignKeyColumnDiagnostic;
+        fn project_foreign_key_columns(
+            catalog: Pin<&mut ForeignKeyProjectionCatalog>, child_count: usize,
+            parent_count: usize, mock: bool, first: ForeignKeyProjectionSide,
+        ) -> ForeignKeyProjectionResult;
         fn bind_foreign_key_name(
             catalog: Pin<&mut ForeignKeyNameCatalog>, has_name: bool,
             name: &[u8], table: &[u8], stem_limit: usize,
@@ -9617,6 +9643,53 @@ fn validate_foreign_key_column_types(
         Err(ColumnError::Incompatible) => Wire::Incompatible,
         Err(ColumnError::ShortChildColumn) => Wire::ShortChildColumn,
     }
+}
+
+impl From<crate::foreign_key::ProjectionSide> for ffi::ForeignKeyProjectionSide {
+    fn from(side: crate::foreign_key::ProjectionSide) -> Self {
+        use crate::foreign_key::ProjectionSide;
+        match side {
+            ProjectionSide::Child => Self::Child,
+            ProjectionSide::Parent => Self::Parent,
+        }
+    }
+}
+
+struct ForeignKeyProjection<'a>(Pin<&'a mut ffi::ForeignKeyProjectionCatalog>);
+
+impl crate::foreign_key::ColumnProjection for ForeignKeyProjection<'_> {
+    type Error = i32;
+
+    fn column_id(&self, side: crate::foreign_key::ProjectionSide, slot: usize) -> Option<u64> {
+        let column = ffi::read_foreign_key_projection_column(&self.0, side.into(), slot);
+        column.present.then_some(column.id)
+    }
+
+    fn append_column_id(&mut self, side: crate::foreign_key::ProjectionSide, id: u64) -> Result<(), i32> {
+        service_result(ffi::append_foreign_key_projection_column(self.0.as_mut(), side.into(), id))
+    }
+}
+
+fn project_foreign_key_columns(
+    catalog: Pin<&mut ffi::ForeignKeyProjectionCatalog>,
+    child_count: usize,
+    parent_count: usize,
+    mock: bool,
+    first: ffi::ForeignKeyProjectionSide,
+) -> ffi::ForeignKeyProjectionResult {
+    use crate::foreign_key::{ProjectionError, ProjectionSide};
+    let first = match first {
+        ffi::ForeignKeyProjectionSide::Parent => ProjectionSide::Parent,
+        _ => ProjectionSide::Child,
+    };
+    let (code, missing) = match crate::foreign_key::project_columns(
+        &mut ForeignKeyProjection(catalog), child_count, (!mock).then_some(parent_count), first,
+    ) {
+        Ok(()) => (0, false),
+        Err(ProjectionError::MissingColumn) => (0, true),
+        Err(ProjectionError::Catalog(code)) => (code, false),
+    };
+    ffi::ForeignKeyProjectionResult { code, missing }
 }
 
 struct ForeignKeyNames<'a>(Pin<&'a mut ffi::ForeignKeyNameCatalog>);
