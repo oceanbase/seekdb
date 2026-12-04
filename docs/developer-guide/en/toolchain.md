@@ -1,6 +1,14 @@
 # Install the toolchain
 
-seekdb uses Bazel, Rust, and a repository-managed compiler and dependency set. Install the host tools below, then run `./build.py init` to prepare Rust and the pinned C/C++ dependencies under `deps/3rd`.
+seekdb uses Bazel, Rust, and a repository-managed compiler and dependency set. Install the host tools below, then run `./build.py init` to prepare all of them: the pinned Bazel, the Rust toolchain, and the locked C/C++ dependencies under `deps/prebuilt`.
+
+## Bazel
+
+`./build.py init` downloads the Bazel version pinned in `.bazelversion`, verifies it against the SHA256 in `bazel/binaries.json`, and stores it in the launcher cache shared by all checkouts: `~/.cache/bazel` on Linux, `~/Library/Caches/bazel` on macOS, or `%LOCALAPPDATA%/bazel` on Windows. The download uses the proxy settings from the environment. Pass `--launcher_cache_dir PATH` after `init` to use another directory, and pass the same value to the build commands that should reuse the binary.
+
+On ephemeral machines that mount a shared cache, set `DEP_CACHE_DIR` to that directory. The launcher binary is then stored under `$DEP_CACHE_DIR/bazel`, build commands keep Bazel's fetched external archives under `$DEP_CACHE_DIR/bazel/repos` (`--repository_cache`, including the extracted `contents/` copy), and the locked dependencies stay in `$DEP_CACHE_DIR/pkg`. A matching binary left in the default cache by an older build is reused instead of downloaded again. If NFS locking misbehaves for the extracted copy, pass `--repo_contents_cache=` to disable it while keeping the archive cache on the shared directory.
+
+Once `init` has finished, `build`, `test`, and the other commands only verify the prepared binary and download nothing. Run `init` again after `.bazelversion` changes.
 
 ## Rust
 
@@ -29,7 +37,7 @@ python3 build.py test -j32 \
 
 The standard Rust test harness requires unwinding. This supported rules_rust setting applies to the test build and its Rust dependencies. Product builds retain `panic=abort` when invoked without the override.
 
-The build script downloads locked Cargo dependencies through the RsProxy sparse registry, overriding the user's crates.io source selection for this step. Downloads reuse the existing Cargo cache (`CARGO_HOME`, or `~/.cargo` by default).
+The build script downloads locked Cargo dependencies through the RsProxy sparse registry, overriding the user's crates.io source selection for this step. Downloads reuse the existing Cargo cache (`CARGO_HOME`, or `~/.cargo` by default). On ephemeral machines, point `RUSTUP_HOME` and `CARGO_HOME` at the shared cache directory so the toolchain and the Cargo registry are downloaded once.
 
 ## Host detection and supported architectures
 
