@@ -863,16 +863,18 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 let fields = Namespace { output: Some(&projection), ..namespace };
                 // The compatibility resolver can revisit DEFAULT through a projection alias.
                 let allows_default = || {
-                    grouping.is_none()
-                        && query.having().is_none()
-                        && query.order().all(|key| {
-                            let sort = key.expression;
-                            sort.literal().is_some() || sort.column_path().is_some_and(|path| {
-                                path.len() > 1 || item.alias().is_some_and(|alias| {
-                                    !catalog.identifier_names_equal(path[0].as_text(), alias.as_text())
-                                })
-                            })
+                    let matches_alias = |name: &[u8]| {
+                        item.alias().is_none_or(|alias| {
+                            catalog.identifier_names_equal(name, alias.as_text())
                         })
+                    };
+                    let independent = |expression: &Node| {
+                        !expression.references_unqualified_column(&matches_alias)
+                    };
+                    query.grouping().is_none_or(|group| {
+                        group.keys().all(|key| independent(key.expression))
+                    }) && query.having().is_none_or(independent)
+                        && query.order().all(|key| independent(key.expression))
                 };
                 let projection_context = QueryContext {
                     default_column_scope: match context.default_column_scope {

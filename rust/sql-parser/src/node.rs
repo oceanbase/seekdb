@@ -242,6 +242,20 @@ impl Node {
         (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))
     }
 
+    pub fn references_unqualified_column(&self, matches: &impl Fn(&[u8]) -> bool) -> bool {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if node.kind == Kind::Column {
+                if matches!(node.column_path(), Some([name]) if matches(name.as_text())) {
+                    return true;
+                }
+            } else {
+                pending.extend(&node.children);
+            }
+        }
+        false
+    }
+
     pub fn user_variable_reference(&self) -> Option<&[u8]> {
         let node = self.unparenthesized();
         (node.kind == Kind::GetUserVariable)

@@ -554,6 +554,7 @@ impl<'sql> OperandInput<'sql> {
                         location,
                         ColumnScope::FieldList | ColumnScope::Where | ColumnScope::On
                             | ColumnScope::Order | ColumnScope::Group
+                            | ColumnScope::Having | ColumnScope::HavingAggregate
                     )
                 {
                     return Ok(None);
@@ -580,7 +581,7 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     target
-                } else if location == ColumnScope::Group {
+                } else if matches!(location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate) {
                     match bind_column_reference(path, scope, context, location, parameters) {
                         Ok(Some(Expression::Column(value))) => Ok(value),
                         Err(error) => Err(error),
