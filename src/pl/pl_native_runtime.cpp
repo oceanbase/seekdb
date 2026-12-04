@@ -3591,8 +3591,10 @@ int ObPLExecState::execute()
         if (OB_SUCC(ret) && setting != nullptr && std::holds_alternative<NativeVariableTarget>(setting->target_)
             && value.kind == runtime::ScalarKind::Decimal && !value.has_decimal_display_scale) {
           if (setting->decimal_arithmetic_) {
-            // SET publishes the display scale of a computed Number independently of its arithmetic type.
-            binding.ObObj::set_scale(OB_MAX_DECIMAL_SCALE);
+            // The PL evaluator sends computed Numbers to SET with 32 decimal
+            // places. Their calculation scale remains in the binding accuracy.
+            constexpr ObScale decimal_display_scale = 32;
+            binding.ObObj::set_scale(decimal_display_scale);
           } else {
             binding.set_scale(binding.get_accuracy().get_scale());
           }
