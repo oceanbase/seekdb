@@ -3482,6 +3482,11 @@ mod ffi {
         columns: Vec<u64>,
     }
 
+    struct CreateBaseResult {
+        code: i32,
+        explicit_identity: bool,
+    }
+
     struct CreateTabletFacts {
         has_tablet: bool,
         global_index: bool,
@@ -5602,6 +5607,12 @@ mod ffi {
         fn add_mock_parent_drop_key(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> i32;
         fn read_mock_parent_drop_columns(writer: &MockParentDropWriter, slot: usize) -> Vec<u64>;
         fn add_mock_parent_drop_column(writer: Pin<&mut MockParentDropWriter>, column: u64) -> i32;
+        type CreateBaseCatalog;
+        fn prepare_create_base_partitions(catalog: Pin<&mut CreateBaseCatalog>) -> i32;
+        fn admit_create_base_constraints(catalog: Pin<&mut CreateBaseCatalog>) -> i32;
+        fn reserve_create_base_ids(catalog: Pin<&mut CreateBaseCatalog>, count: usize) -> i32;
+        fn install_create_base_identity(catalog: Pin<&mut CreateBaseCatalog>) -> i32;
+        fn install_create_base_constraint(catalog: Pin<&mut CreateBaseCatalog>, slot: usize) -> i32;
         type CreateSchemaCatalog;
         fn lock_create_dictionary(catalog: Pin<&mut CreateSchemaCatalog>, slot: usize) -> i32;
         fn stamp_create_schema_version(catalog: Pin<&mut CreateSchemaCatalog>, slot: usize) -> i32;
@@ -7106,6 +7117,9 @@ mod ffi {
             writer: Pin<&mut MockParentDropWriter>, count: usize, is_child: bool,
             foreign_key_checks: bool, multiple_tables: bool,
         ) -> MockParentDropResult;
+        fn generate_create_base_schema(
+            catalog: Pin<&mut CreateBaseCatalog>, has_explicit_identity: bool, constraints: usize,
+        ) -> CreateBaseResult;
         fn persist_create_schemas(catalog: Pin<&mut CreateSchemaCatalog>, schemas: usize) -> i32;
         fn persist_create_tablets(catalog: Pin<&mut CreateTabletCatalog>, schemas: usize) -> i32;
         fn generate_create_auxiliary_schemas(catalog: Pin<&mut CreateAuxiliaryCatalog>, indexes: usize) -> i32;
@@ -10107,6 +10121,46 @@ impl crate::mock_fk_parent::ReplacementCatalog for MockParentReplacement<'_> {
             self.0.as_mut(), slot, columns, unique, index_id,
         ))
     }
+}
+
+struct CreateBaseSchema<'a>(Pin<&'a mut ffi::CreateBaseCatalog>);
+
+impl crate::table_creation::BaseSchemaCatalog for CreateBaseSchema<'_> {
+    type Error = i32;
+
+    fn prepare_partition_schema(&mut self) -> Result<(), i32> {
+        service_result(ffi::prepare_create_base_partitions(self.0.as_mut()))
+    }
+
+    fn admit_check_names(&mut self) -> Result<(), i32> {
+        service_result(ffi::admit_create_base_constraints(self.0.as_mut()))
+    }
+
+    fn reserve_identities(&mut self, count: usize) -> Result<(), i32> {
+        service_result(ffi::reserve_create_base_ids(self.0.as_mut(), count))
+    }
+
+    fn install_table_identity(&mut self) -> Result<(), i32> {
+        service_result(ffi::install_create_base_identity(self.0.as_mut()))
+    }
+
+    fn install_constraint(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::install_create_base_constraint(self.0.as_mut(), slot))
+    }
+}
+
+fn generate_create_base_schema(
+    catalog: Pin<&mut ffi::CreateBaseCatalog>, has_explicit_identity: bool, constraints: usize,
+) -> ffi::CreateBaseResult {
+    use crate::table_creation::{generate_base_schema, BaseSchemaError};
+    let (code, explicit_identity) = match generate_base_schema(
+        &mut CreateBaseSchema(catalog), has_explicit_identity, constraints,
+    ) {
+        Ok(()) => (0, false),
+        Err(BaseSchemaError::Catalog(code)) => (code, false),
+        Err(BaseSchemaError::ExplicitIdentity) => (0, true),
+    };
+    ffi::CreateBaseResult { code, explicit_identity }
 }
 
 struct CreateSchemaWriter<'a>(Pin<&'a mut ffi::CreateSchemaCatalog>);

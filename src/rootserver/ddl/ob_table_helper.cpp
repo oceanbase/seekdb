@@ -466,48 +466,85 @@ int ObTableHelper::generate_schemas_()
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+struct CreateBaseCatalog
+{
+  ObTableHelper &helper;
+  ObTableSchema &table;
+  const ObIArray<ObConstraint> &constraints;
+  ObIDGenerator ids;
+
+  int prepare_partitions()
+  {
+    table.set_table_id(OB_MIN_USER_OBJECT_ID + 1);
+    return helper.ddl_service_->try_format_partition_schema(table);
+  }
+
+  int admit_names()
+  {
+    return helper.admit_created_constraints_(table, constraints);
+  }
+
+  int reserve(size_t count)
+  {
+    return helper.gen_object_ids_(count, ids);
+  }
+};
+
+int32_t prepare_create_base_partitions(CreateBaseCatalog &catalog) noexcept
+{
+  return catalog.prepare_partitions();
+}
+
+int32_t admit_create_base_constraints(CreateBaseCatalog &catalog) noexcept
+{
+  return catalog.admit_names();
+}
+
+int32_t reserve_create_base_ids(CreateBaseCatalog &catalog, size_t count) noexcept
+{
+  return catalog.reserve(count);
+}
+
+int32_t install_create_base_identity(CreateBaseCatalog &catalog) noexcept
+{
+  uint64_t id = OB_INVALID_ID;
+  const int code = catalog.ids.next(id);
+  if (code == OB_SUCCESS) {
+    catalog.table.set_table_id(id);
+  }
+  return code;
+}
+
+int32_t install_create_base_constraint(CreateBaseCatalog &catalog, size_t slot) noexcept
+{
+  auto &constraint = const_cast<ObConstraint &>(catalog.constraints.at(slot));
+  constraint.set_table_id(catalog.table.get_table_id());
+  uint64_t id = OB_INVALID_ID;
+  const int code = catalog.ids.next(id);
+  if (code != OB_SUCCESS) {
+    return code;
+  }
+  constraint.set_constraint_id(id);
+  return catalog.table.add_constraint(constraint);
+}
+} // namespace oceanbase::sql::command
+
 int ObTableHelper::inner_generate_table_schema_(const ObCreateTableArg &arg, ObTableSchema &new_table)
 {
-  int ret = OB_SUCCESS;
-  const uint64_t mock_table_id = OB_MIN_USER_OBJECT_ID + 1;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_UNLIKELY(OB_INVALID_ID != arg.schema_.get_table_id())) {
-    ret = OB_NOT_SUPPORTED;
+  if (const int code = check_inner_stat_(); code != OB_SUCCESS) {
+    return code;
+  }
+  using namespace oceanbase::sql::command;
+  CreateBaseCatalog catalog{*this, new_table, arg.constraint_list_, {}};
+  const auto result = generate_create_base_schema(
+      catalog, arg.schema_.get_table_id() != OB_INVALID_ID, arg.constraint_list_.count());
+  if (result.explicit_identity) {
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "create table with id is");
+    return OB_NOT_SUPPORTED;
   }
-
-  if (FALSE_IT(new_table.set_table_id(mock_table_id))) {
-  } else if (FAILEDx(ddl_service_->try_format_partition_schema(new_table))) {
-  }
-
-  const ObIArray<ObConstraint> &constraints = arg.constraint_list_;
-  const int64_t cst_cnt = constraints.count();
-  if (OB_SUCC(ret)) {
-    ret = admit_created_constraints_(new_table, constraints);
-  }
-
-  // fetch object_ids (data table + constraints)
-  ObIDGenerator id_generator;
-  const uint64_t object_cnt = cst_cnt + 1;
-  uint64_t object_id = OB_INVALID_ID;
-  if (FAILEDx(gen_object_ids_(object_cnt, id_generator))) {
-  } else if (OB_FAIL(id_generator.next(object_id))) {
-  } else {
-    (void) new_table.set_table_id(object_id);
-  }
-
-  // generate constraints
-  for (int64_t i = 0; OB_SUCC(ret) && i < cst_cnt; i++) {
-    ObConstraint &cst = const_cast<ObConstraint &>(constraints.at(i));
-    
-    cst.set_table_id(new_table.get_table_id());
-    if (OB_FAIL(id_generator.next(object_id))) {
-    } else if (FALSE_IT(cst.set_constraint_id(object_id))) {
-    } else if (OB_FAIL(new_table.add_constraint(cst))) {
-    }
-  } // end for
-
-  return ret;
+  return result.code;
 }
 
 namespace oceanbase::sql::command

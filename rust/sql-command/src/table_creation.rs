@@ -84,6 +84,42 @@ pub struct DefinitionTarget {
     pub protected: bool,
 }
 
+pub(crate) trait BaseSchemaCatalog {
+    type Error;
+
+    fn prepare_partition_schema(&mut self) -> Result<(), Self::Error>;
+    fn admit_check_names(&mut self) -> Result<(), Self::Error>;
+    fn reserve_identities(&mut self, count: usize) -> Result<(), Self::Error>;
+    fn install_table_identity(&mut self) -> Result<(), Self::Error>;
+    fn install_constraint(&mut self, slot: usize) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum BaseSchemaError<E> {
+    ExplicitIdentity,
+    Catalog(E),
+}
+
+pub(crate) fn generate_base_schema<C: BaseSchemaCatalog>(
+    catalog: &mut C,
+    has_explicit_identity: bool,
+    constraints: usize,
+) -> Result<(), BaseSchemaError<C::Error>> {
+    use BaseSchemaError::*;
+
+    if has_explicit_identity {
+        return Err(ExplicitIdentity);
+    }
+    catalog.prepare_partition_schema().map_err(Catalog)?;
+    catalog.admit_check_names().map_err(Catalog)?;
+    catalog.reserve_identities(constraints + 1).map_err(Catalog)?;
+    catalog.install_table_identity().map_err(Catalog)?;
+    for slot in 0..constraints {
+        catalog.install_constraint(slot).map_err(Catalog)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum ColumnPass {
     All,
@@ -563,6 +599,55 @@ impl TableCreation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct BaseCatalog {
+        calls: Vec<&'static str>,
+        reject_names: bool,
+    }
+
+    impl BaseSchemaCatalog for BaseCatalog {
+        type Error = &'static str;
+
+        fn prepare_partition_schema(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("format");
+            Ok(())
+        }
+
+        fn admit_check_names(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("admit");
+            if self.reject_names { Err("CHECK name") } else { Ok(()) }
+        }
+
+        fn reserve_identities(&mut self, count: usize) -> Result<(), Self::Error> {
+            assert_eq!(count, 3);
+            self.calls.push("reserve");
+            Ok(())
+        }
+
+        fn install_table_identity(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("table ID");
+            Ok(())
+        }
+
+        fn install_constraint(&mut self, slot: usize) -> Result<(), Self::Error> {
+            self.calls.push(["first CHECK", "second CHECK"][slot]);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn create_base_admits_checks_before_reserving_or_installing_identities() {
+        let mut catalog = BaseCatalog { reject_names: true, ..BaseCatalog::default() };
+        assert_eq!(generate_base_schema(&mut catalog, true, 2), Err(BaseSchemaError::ExplicitIdentity));
+        assert!(catalog.calls.is_empty());
+        assert_eq!(generate_base_schema(&mut catalog, false, 2), Err(BaseSchemaError::Catalog("CHECK name")));
+        assert_eq!(catalog.calls, ["format", "admit"]);
+
+        let mut catalog = BaseCatalog::default();
+        assert_eq!(generate_base_schema(&mut catalog, false, 2), Ok(()));
+        assert_eq!(catalog.calls, ["format", "admit", "reserve", "table ID", "first CHECK", "second CHECK"]);
+    }
 
     #[test]
     fn ctas_checks_parameter_protocol_before_resolver_state() {

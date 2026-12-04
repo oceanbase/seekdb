@@ -23,6 +23,7 @@ namespace oceanbase
 namespace sql::command
 {
 struct CreateAuxiliaryCatalog;
+struct CreateBaseCatalog;
 }
 namespace share
 {
@@ -66,6 +67,7 @@ protected:
   common::ObArray<ObMockFKParentTableSchema *> new_mock_fk_parent_tables_;
 private:
   friend struct sql::command::CreateAuxiliaryCatalog;
+  friend struct sql::command::CreateBaseCatalog;
   DISALLOW_COPY_AND_ASSIGN(ObTableHelper);
 };
 
