@@ -95,6 +95,7 @@ pub enum StringIntegerFunction {
     Compare,
     Ascii,
     Ord,
+    Coercibility,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -125,6 +126,8 @@ pub enum StringEditFunction {
     ConvertBase,
     ToBase64,
     FromBase64,
+    Charset,
+    CollationName,
 }
 
 impl Node {
@@ -590,6 +593,7 @@ impl Node {
             ("strcmp", 2, 2, StringInteger(StringIntegerFunction::Compare)),
             ("ascii", 1, 1, StringInteger(StringIntegerFunction::Ascii)),
             ("ord", 1, 1, StringInteger(StringIntegerFunction::Ord)),
+            ("coercibility", 1, 1, StringInteger(StringIntegerFunction::Coercibility)),
             ("trim", 1, 3, Trim(TrimFunction::Trim)),
             ("ltrim", 1, 1, Trim(TrimFunction::Left)),
             ("rtrim", 1, 1, Trim(TrimFunction::Right)),
@@ -612,6 +616,8 @@ impl Node {
             ("conv", 3, 3, StringEdit(StringEditFunction::ConvertBase)),
             ("to_base64", 1, 1, StringEdit(StringEditFunction::ToBase64)),
             ("from_base64", 1, 1, StringEdit(StringEditFunction::FromBase64)),
+            ("charset", 1, 1, StringEdit(StringEditFunction::Charset)),
+            ("collation", 1, 1, StringEdit(StringEditFunction::CollationName)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

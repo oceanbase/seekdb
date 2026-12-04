@@ -2224,6 +2224,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Strcmp: return {T_FUN_SYS_STRCMP, N_STRCMP};
     case Kind::Ascii: return {T_FUN_SYS_ASCII, N_ASCII};
     case Kind::Ord: return {T_FUN_SYS_ORD, N_ORD};
+    case Kind::Coercibility: return {T_FUN_SYS_COERCIBILITY, N_COERCIBILITY};
     case Kind::Trim: return {T_FUN_SYS_TRIM, N_TRIM};
     case Kind::Ltrim: return {T_FUN_SYS_LTRIM, N_LTRIM};
     case Kind::Rtrim: return {T_FUN_SYS_RTRIM, N_RTRIM};
@@ -2245,6 +2246,8 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::ConvertBase: return {T_OP_CONV, N_CONV};
     case Kind::ToBase64: return {T_FUN_SYS_TO_BASE64, N_TO_BASE64};
     case Kind::FromBase64: return {T_FUN_SYS_FROM_BASE64, N_FROM_BASE64};
+    case Kind::Charset: return {T_FUN_SYS_CHARSET, N_CHARSET};
+    case Kind::CollationName: return {T_FUN_SYS_COLLATION, N_COLLATION};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};

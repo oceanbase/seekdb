@@ -300,6 +300,7 @@ mod ffi {
         Strcmp,
         Ascii,
         Ord,
+        Coercibility,
         Trim,
         Ltrim,
         Rtrim,
@@ -321,6 +322,8 @@ mod ffi {
         ConvertBase,
         ToBase64,
         FromBase64,
+        Charset,
+        CollationName,
         IfNull,
         Coalesce,
         NullIf,
@@ -1393,6 +1396,7 @@ mod ffi {
         fn unhex_declared_width(width: i32) -> i32;
         fn base64_result_layout(payload_width: i64, character_width: i64, encode: bool) -> Base64ResultLayout;
         fn character_code_precision(is_ord: bool) -> i16;
+        fn collation_label_width(character_width: i64) -> i32;
         fn substring_declared_width(width: i64, start: i64, count: i64) -> i64;
         fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
@@ -2481,6 +2485,10 @@ fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32 
 
 fn character_code_precision(is_ord: bool) -> i16 {
     crate::scalar::character_code_precision(is_ord)
+}
+
+fn collation_label_width(character_width: i64) -> i32 {
+    crate::scalar::collation_label_width(character_width)
 }
 
 fn unhex_declared_width(width: i32) -> i32 {
@@ -3684,6 +3692,8 @@ impl EncodedExpressions {
                             StringEditFunction::ConvertBase => ffi::OperationKind::ConvertBase,
                             StringEditFunction::ToBase64 => ffi::OperationKind::ToBase64,
                             StringEditFunction::FromBase64 => ffi::OperationKind::FromBase64,
+                            StringEditFunction::Charset => ffi::OperationKind::Charset,
+                            StringEditFunction::CollationName => ffi::OperationKind::CollationName,
                         };
                         (kind, name, operands)
                     }
@@ -3716,6 +3726,7 @@ impl EncodedExpressions {
                             StringIntegerFunction::Compare => ffi::OperationKind::Strcmp,
                             StringIntegerFunction::Ascii => ffi::OperationKind::Ascii,
                             StringIntegerFunction::Ord => ffi::OperationKind::Ord,
+                            StringIntegerFunction::Coercibility => ffi::OperationKind::Coercibility,
                         };
                         (kind, name, operands)
                     }

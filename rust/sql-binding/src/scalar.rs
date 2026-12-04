@@ -1129,6 +1129,15 @@ fn string_integer_type(
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
+    if function == StringIntegerFunction::Coercibility {
+        known_collation_input(&operands[0])?;
+        let integer = Signed(Bits64);
+        let precision = crate::types::integer_display_precision(integer);
+        return Some(ColumnType {
+            scalar: ScalarType::Integer(integer), nullable: true, precision, scale: 0,
+            length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
+        });
+    }
     if matches!(function, StringIntegerFunction::Ascii | StringIntegerFunction::Ord) {
         let input = &operands[0];
         let nullable = if crate::set::is_null_output(input) {
@@ -1195,6 +1204,13 @@ fn string_edit_type(
         return None;
     }
     let source = &operands[0];
+    if matches!(function, StringEditFunction::Charset | StringEditFunction::CollationName) {
+        known_collation_input(source)?;
+        return Some(ColumnType {
+            scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
+            length: collation_label_width(4), length_in_characters: true, collation: UTF8MB4_GENERAL_CI,
+        });
+    }
     if matches!(function, StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet) {
         return string_choice_type(function, operands, context.connection_collation);
     }
@@ -1355,8 +1371,17 @@ fn string_edit_type(
         }
         StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
         | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase
-        | StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => unreachable!(),
+        | StringEditFunction::ToBase64 | StringEditFunction::FromBase64
+        | StringEditFunction::Charset | StringEditFunction::CollationName => unreachable!(),
     }
+}
+
+fn known_collation_input(input: &Expression) -> Option<()> {
+    (input.scalar_type().is_some() || crate::set::is_null_output(input)).then_some(())
+}
+
+pub(crate) fn collation_label_width(character_width: i64) -> i32 {
+    (64 * character_width) as i32
 }
 
 fn base_conversion_type(
