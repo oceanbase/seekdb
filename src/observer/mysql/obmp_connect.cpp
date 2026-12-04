@@ -338,6 +338,7 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
   login.passwd_ = hsr_.get_auth_response();
   login.scramble_str_.assign_ptr(conn.scramble_buf_, sizeof(conn.scramble_buf_));
   if (conn.autocommit_snapshot_ != 1 ||
+      conn.client_cs_type_ != CS_TYPE_UTF8MB4_GENERAL_CI ||
       0 != hsr_.get_auth_plugin_name().compare(AUTH_PLUGIN_MYSQL_NATIVE_PASSWORD)) {
     ret = OB_NOT_SUPPORTED;
   } else if (OB_ISNULL(gctx_.schema_service_)) {

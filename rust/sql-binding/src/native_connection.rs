@@ -99,15 +99,26 @@ impl NativeConnection {
                 Some(transaction) => finish(transaction.rollback()),
                 None => reply(Code::Ok),
             },
-            _ => self.write_sql(sql, Duration::from_micros(timeout_us), StackBounds { low, high }),
+            _ => self.execute_sql(sql, Duration::from_micros(timeout_us), StackBounds { low, high }),
         }
     }
 
-    fn write_sql(&mut self, sql: &[u8], timeout: Duration, bounds: StackBounds) -> Reply {
+    fn execute_sql(&mut self, sql: &[u8], timeout: Duration, bounds: StackBounds) -> Reply {
         let Ok(parsed) = sql_parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
             return reply(Code::Syntax);
         };
         let root = parsed.root();
+        if let Some((charset, collation)) = sql_parser::set_names(root) {
+            // Admission pins the native connection's UTF-8 profile. Only a
+            // declaration of that same profile is supported here.
+            return if charset.eq_ignore_ascii_case(b"utf8mb4")
+                && collation.is_none_or(|name| name.eq_ignore_ascii_case(b"utf8mb4_general_ci"))
+            {
+                reply(Code::Ok)
+            } else {
+                reply(Code::Unsupported)
+            };
+        }
         let binding = match root.kind() {
             NodeKind::Insert => bind_insert(&self.session, root),
             NodeKind::Update => bind_update(&self.session, root),

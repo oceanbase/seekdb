@@ -497,6 +497,22 @@ pub fn setting_assignments(statement: &Node) -> &[Node] {
     &statement.children
 }
 
+pub fn set_names(statement: &Node) -> Option<(&[u8], Option<&[u8]>)> {
+    if statement.kind != Kind::VariableSet {
+        return None;
+    }
+    let [assignment] = setting_assignments(statement) else {
+        return None;
+    };
+    if assignment.kind != Kind::SetNames {
+        return None;
+    }
+    Some((
+        setting_charset(assignment).as_text(),
+        setting_has_collation(assignment).then(|| setting_collation(assignment).as_text()),
+    ))
+}
+
 pub fn setting_scope(assignment: &Node) -> VariableScope {
     match assignment.value {
         1 => VariableScope::Global,
