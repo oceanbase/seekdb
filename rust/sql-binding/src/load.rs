@@ -83,6 +83,10 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     if let Some(name) = input.user_variable_reference() {
         return Ok(Some(Expression::UserVariable(name.to_vec())));
     }
+    if let Some((value, options)) = crate::weight_string::WeightString::read(input) {
+        let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
+        return Ok(options.bind(value, None));
+    }
     if let Some((function, values, charset)) = input.charset_function() {
         let Some(charset) = charset.function_charset() else { return Ok(None) };
         let Some(collation) = catalog.charset_collation(charset) else { return Ok(None) };

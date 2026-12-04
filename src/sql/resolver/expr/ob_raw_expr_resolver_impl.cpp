@@ -37,18 +37,6 @@ namespace sql
 {
 
 namespace {
-int resolve_weight_integer(const peg::Node &node, uint64_t &value)
-{
-  int ret = OB_SUCCESS;
-  if (node.kind() != peg::NodeKind::Int && node.kind() != peg::NodeKind::Uint) {
-    ret = OB_INVALID_ARGUMENT;
-    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "WEIGHT_STRING requires integer length and level options");
-  } else {
-    value = peg::integer_literal_value(node);
-  }
-  return ret;
-}
-
 int check_scalar_quantifier(const peg::Node &node)
 {
   int ret = OB_SUCCESS;
@@ -3117,39 +3105,20 @@ int ObRawExprResolverImpl::process_fun_sys_node(const peg::Node &node,
 int ObRawExprResolverImpl::resolve_weight_string_options(const peg::Node &node, ObSysFunRawExpr &function)
 {
   int ret = OB_SUCCESS;
-  const auto syntax = peg::weight_string_definition(node);
-  uint64_t weights = 0, flags = 0;
-  if (!syntax.length.empty()) {
-    OZ(resolve_weight_integer(syntax.length[0], weights));
-    if (OB_SUCC(ret) && weights == 0) {
-      ret = OB_INVALID_ARGUMENT;
-      _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "WEIGHT_STRING AS length must be positive");
-    }
-    flags = OB_STRXFRM_PAD_WITH_SPACE;
+  const auto options = binding::plan_weight_string_options(node);
+  const char *message = nullptr;
+  using Status = binding::WeightOptionsStatus;
+  switch (options.status) {
+    case Status::Ready: break;
+    case Status::IntegerRequired: message = "WEIGHT_STRING requires integer length and level options"; break;
+    case Status::ZeroLength: message = "WEIGHT_STRING AS length must be positive"; break;
+    case Status::BinaryLevels: message = "WEIGHT_STRING LEVEL requires character input"; break;
   }
-  if (OB_SUCC(ret) && syntax.binary && !syntax.levels.empty()) {
+  if (message != nullptr) {
     ret = OB_INVALID_ARGUMENT;
-    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "WEIGHT_STRING LEVEL requires character input");
+    _LOG_USER_MSG(USER_ERROR, OB_INVALID_ARGUMENT, "%s", message);
   }
-  for (const auto &level : syntax.levels) {
-    if (OB_FAIL(ret)) break;
-    const auto definition = peg::weight_string_level(level);
-    uint64_t first = 0, last = 0;
-    OZ(resolve_weight_integer(definition.numbers[0], first));
-    if (OB_SUCC(ret)) first = std::max<uint64_t>(1, std::min<uint64_t>(first, OB_STRXFRM_NLEVELS)) - 1;
-    if (definition.numbers.size() == 2) {
-      OZ(resolve_weight_integer(definition.numbers[1], last));
-      if (OB_SUCC(ret)) last = std::max(first, std::max<uint64_t>(1,
-          std::min<uint64_t>(last, OB_STRXFRM_NLEVELS)) - 1);
-    } else {
-      last = first;
-    }
-    uint64_t bits = 1;
-    if (definition.descending) bits |= OB_STRXFRM_DESC_LEVEL1;
-    if (definition.reverse) bits |= OB_STRXFRM_REVERSE_LEVEL1;
-    for (uint64_t position = first; OB_SUCC(ret) && position <= last; ++position) flags |= bits << position;
-  }
-  for (const uint64_t value : {uint64_t{0}, weights, flags, uint64_t(syntax.binary)}) {
+  for (const uint64_t value : {uint64_t{0}, options.weights, options.flags, options.binary}) {
     ObRawExpr *parameter = nullptr;
     OZ(build_implicit_literal({value > INT64_MAX ? peg::LiteralKind::Unsigned : peg::LiteralKind::Integer,
         value, {}, {}, false, 0}, parameter));

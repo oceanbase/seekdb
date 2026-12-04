@@ -43,6 +43,7 @@ mod update;
 mod values;
 mod vector;
 mod view;
+mod weight_string;
 mod window;
 mod window_frame;
 

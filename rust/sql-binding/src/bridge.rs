@@ -326,6 +326,7 @@ mod ffi {
         CollationName,
         CharacterCodes,
         ConvertCharset,
+        WeightString,
         SetCollation,
         IfNull,
         Coalesce,
@@ -1273,6 +1274,20 @@ mod ffi {
         Elide,
     }
 
+    enum WeightOptionsStatus {
+        Ready,
+        IntegerRequired,
+        ZeroLength,
+        BinaryLevels,
+    }
+
+    struct WeightOptionsBinding {
+        status: WeightOptionsStatus,
+        weights: u64,
+        flags: u64,
+        binary: u64,
+    }
+
     struct LoadValueBinding {
         diagnostic: Diagnostic,
         expression: ExpressionBinding,
@@ -1345,6 +1360,7 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn plan_weight_string_options(node: &Node) -> WeightOptionsBinding;
         fn plan_name_case_collation(
             name: &[u8], known_case_mode: bool, case_sensitive: bool, system_view: bool,
         ) -> NameCaseCollation;
@@ -1458,6 +1474,20 @@ mod ffi {
             reader: Pin<&mut CatalogReader>,
         ) -> LoadValueBinding;
     }
+}
+
+fn plan_weight_string_options(node: &sql_parser::Node) -> ffi::WeightOptionsBinding {
+    use crate::weight_string::WeightOptionError;
+    use ffi::WeightOptionsStatus as Status;
+    let status = match crate::weight_string::options(node) {
+        Ok(options) => return ffi::WeightOptionsBinding {
+            status: Status::Ready, weights: options.weights, flags: options.flags, binary: options.binary,
+        },
+        Err(WeightOptionError::IntegerRequired) => Status::IntegerRequired,
+        Err(WeightOptionError::ZeroLength) => Status::ZeroLength,
+        Err(WeightOptionError::BinaryLevels) => Status::BinaryLevels,
+    };
+    ffi::WeightOptionsBinding { status, weights: 0, flags: 0, binary: 0 }
 }
 
 fn plan_name_case_collation(
@@ -3741,6 +3771,7 @@ impl EncodedExpressions {
                             StringEditFunction::CollationName => ffi::OperationKind::CollationName,
                             StringEditFunction::CharacterCodes => ffi::OperationKind::CharacterCodes,
                             StringEditFunction::ConvertCharset => ffi::OperationKind::ConvertCharset,
+                            StringEditFunction::WeightString => ffi::OperationKind::WeightString,
                         };
                         (kind, name, operands)
                     }

@@ -2251,6 +2251,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::CollationName: return {T_FUN_SYS_COLLATION, N_COLLATION};
     case Kind::CharacterCodes: return {T_FUN_SYS_CHAR, N_CHAR};
     case Kind::ConvertCharset: return {T_FUN_SYS_CONVERT, N_CONVERT};
+    case Kind::WeightString: return {T_FUN_SYS_WEIGHT_STRING, N_WEIGHT_STRING};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};

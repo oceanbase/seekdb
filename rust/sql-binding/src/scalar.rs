@@ -135,6 +135,7 @@ pub(crate) enum OperandInput<'sql> {
     Trim(TrimFunction, &'sql str, Box<[Self]>),
     StringEdit(StringEditFunction, &'sql str, Box<[Self]>),
     CharsetFunction { function: StringEditFunction, values: Box<[Self]>, charset: &'sql [u8] },
+    WeightString(Box<Self>, crate::weight_string::WeightString),
     Concat(crate::ConcatSyntax<&'sql str>, Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
     Coalesce(Box<[Self]>),
@@ -312,6 +313,10 @@ impl<'sql> OperandInput<'sql> {
         if node.is_match_score() {
             return Some(Self::MatchScore);
         }
+        if let Some((value, options)) = crate::weight_string::WeightString::read(node) {
+            let value = Self::read_array_operand(value, context, depth + 1)?;
+            return Some(Self::WeightString(Box::new(value), options));
+        }
         if let Some((function, values, charset)) = node.charset_function() {
             if context.parameterization.is_some_and(|effects| effects.literal_binding(charset).is_some()) {
                 return None;
@@ -487,7 +492,7 @@ impl<'sql> OperandInput<'sql> {
                 operands.iter().any(Self::references_column),
             Self::ArrayLambda(lambda) => lambda.references_column(),
             Self::Cast { value, .. } | Self::Collate { value, .. } => value.references_column(),
-            Self::NumericSigns(value, _) => value.references_column(),
+            Self::NumericSigns(value, _) | Self::WeightString(value, _) => value.references_column(),
             Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Window(window) => window.references_column(),
@@ -691,6 +696,10 @@ impl<'sql> OperandInput<'sql> {
                     operands.push(value);
                 }
                 return Ok(bind_charset_function(*function, operands, charset, collation, Some(context)));
+            }
+            Self::WeightString(value, options) => {
+                let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
+                return Ok(options.bind(value, Some(context)));
             }
             Self::Numeric(_, _, operands) | Self::Round(_, operands)
             | Self::Truncate(operands) | Self::Power(_, operands) | Self::Logarithm(_, operands) | Self::IfNull(_, operands)
@@ -1527,7 +1536,8 @@ fn string_edit_type(
         | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase
         | StringEditFunction::ToBase64 | StringEditFunction::FromBase64
         | StringEditFunction::Charset | StringEditFunction::CollationName
-        | StringEditFunction::CharacterCodes | StringEditFunction::ConvertCharset => unreachable!(),
+        | StringEditFunction::CharacterCodes | StringEditFunction::ConvertCharset
+        | StringEditFunction::WeightString => unreachable!(),
     }
 }
 
@@ -1613,7 +1623,7 @@ fn base_conversion_type(
     })
 }
 
-fn encoding_input_width(source: &Expression, connection_collation: u16) -> Option<i32> {
+pub(crate) fn encoding_input_width(source: &Expression, connection_collation: u16) -> Option<i32> {
     use ScalarType::*;
 
     Some(match source {

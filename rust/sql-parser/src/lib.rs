@@ -53,6 +53,7 @@ pub use bridge::ffi::{
     BinaryNotation, ExpressionLiteral, UnaryOperator, BinaryOperator, MembershipSource,
     ComparisonQuantifier, AggregateQuantifier, VariableScope, TypeName, GeometryType,
     TypeSyntax, NullTreatment, NthOrigin, FrameUnit, FrameBound, FrameIntervalUnit,
+    WeightStringDefinition, WeightStringLevel,
     VectorMetric, FulltextMode, JsonResponse, JsonScalars, JsonWrapper,
     JsonColumnKind, JsonOptions, ParallelPolicy, ReadConsistency, PlanCachePolicy,
     MergeDirection, RoutineDataAccess, ViewCheck, ViewDefinition, TransactionIsolation,

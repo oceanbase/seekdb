@@ -130,6 +130,7 @@ pub enum StringEditFunction {
     CollationName,
     CharacterCodes,
     ConvertCharset,
+    WeightString,
 }
 
 impl Node {
@@ -567,6 +568,14 @@ impl Node {
         let name = literal.text;
         (!literal.concatenated && !name.is_empty() && name.iter()
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')).then_some(name)
+    }
+
+    pub fn weight_string_options(&self) -> crate::WeightStringDefinition<'_> {
+        weight_string_definition(self.unparenthesized())
+    }
+
+    pub fn weight_level(&self) -> crate::WeightStringLevel<'_> {
+        weight_string_level(self)
     }
 
     pub fn scalar_function(&self) -> Option<(ScalarFunction, &str, &[Node])> {
