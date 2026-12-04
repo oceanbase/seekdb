@@ -197,7 +197,7 @@ mod ffi {
         Query,
         CallExpression,
         StoredFunction,
-        CaseFunction,
+        CaseValue,
         ScalarFunction,
     }
 
@@ -363,7 +363,7 @@ mod ffi {
         route_sql: Vec<u8>,
         source_offset: usize,
         query_mode: ScalarQueryMode,
-        case_function_results: [usize; 2],
+        case_host_results: [usize; 2],
         case_text_levels: [u8; 2],
         signal_value: SignalValueKind,
         sql: Vec<u8>,
@@ -1633,7 +1633,7 @@ fn compile_body(
             SqlOperandContext::Query => ffi::SqlOperandContext::Query,
             SqlOperandContext::CallExpression => ffi::SqlOperandContext::CallExpression,
             SqlOperandContext::StoredFunction => ffi::SqlOperandContext::StoredFunction,
-            SqlOperandContext::CaseFunction => ffi::SqlOperandContext::CaseFunction,
+            SqlOperandContext::CaseValue => ffi::SqlOperandContext::CaseValue,
             SqlOperandContext::ScalarFunction => ffi::SqlOperandContext::ScalarFunction,
         };
         let ty = ffi::sql_argument_type(context, sql, &inputs, operand);
@@ -1731,7 +1731,7 @@ fn compile_body(
                 let mut source_offset = 0;
                 let mut assignment_to_trigger_field = false;
                 let mut query_mode = ffi::ScalarQueryMode::Declared;
-                let mut case_function_results = [usize::MAX; 2];
+                let mut case_host_results = [usize::MAX; 2];
                 let mut case_text_levels = [u8::MAX; 2];
                 let mut signal_value = ffi::SignalValueKind::None;
                 let mut user_outputs = Vec::new();
@@ -1766,11 +1766,11 @@ fn compile_body(
                         };
                         (op, 0, Vec::new(), false)
                     }
-                    CommandKind::CaseCompare { function_results } => {
-                        case_function_results = function_results.map(|result| {
+                    CommandKind::CaseCompare { host_results } => {
+                        case_host_results = host_results.map(|result| {
                             result.map_or(usize::MAX, |command| command as usize)
                         });
-                        if function_results.iter().any(Option::is_some) {
+                        if host_results.iter().any(Option::is_some) {
                             for (&ty, level) in query.inputs.iter().zip(&mut case_text_levels) {
                                 *level = match ty {
                                     SqlType::Char(ty) | SqlType::Varchar(ty) => ty.text.coercibility as u8,
@@ -1911,7 +1911,7 @@ fn compile_body(
                 ffi::BoundSql {
                     op, assignment_to_trigger_field, cursor, cursor_scope,
                     route_position: query.route_position.unwrap_or(usize::MAX),
-                    route_sql: query.route_sql, source_offset, query_mode, case_function_results, case_text_levels,
+                    route_sql: query.route_sql, source_offset, query_mode, case_host_results, case_text_levels,
                     signal_value, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),
                     outputs: query.outputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),

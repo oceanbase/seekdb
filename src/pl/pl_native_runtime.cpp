@@ -2306,7 +2306,7 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   // The selected compiler reports diagnostics when it binds the expression.
   ObWarningBufferIgnoreScope discard_type_diagnostics;
   const bool stored_function = operand == SqlOperandContext::StoredFunction;
-  const bool case_function = operand == SqlOperandContext::CaseFunction;
+  const bool case_value = operand == SqlOperandContext::CaseValue;
   const bool scalar_function = operand == SqlOperandContext::ScalarFunction;
   const auto functions = stored_function ? StoredFunctions::Required : StoredFunctions::Allowed;
   if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
@@ -2320,7 +2320,7 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   if (ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS) {
     return {absent, false, UINT8_MAX};
   }
-  if (case_function) {
+  if (case_value) {
     // The comparison also uses the producer's SQL metadata when it is bound.
     return {to_routine_type(type), false, static_cast<uint8_t>(type.get_meta_type().get_collation_level())};
   }
@@ -2724,7 +2724,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
         CK (bindings.size() == 2 && returns_value);
         for (size_t i = 0; OB_SUCC(ret) && i < bindings.size(); ++i) {
           auto &binding = bindings[i];
-          const auto source = command.case_function_results[i];
+          const auto source = command.case_host_results[i];
           if (source != SIZE_MAX) {
             CK (source < commands.size());
             const auto *scalar = OB_SUCC(ret) ? std::get_if<NativeSqlScalar>(&commands[source].operation_) : nullptr;

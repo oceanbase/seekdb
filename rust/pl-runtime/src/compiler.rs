@@ -61,7 +61,7 @@ pub enum SqlOperandContext {
     Query,
     CallExpression,
     StoredFunction,
-    CaseFunction,
+    CaseValue,
     ScalarFunction,
 }
 
@@ -269,7 +269,7 @@ pub enum CommandKind {
     Sql { user_outputs: Vec<UserVariableOutput> },
     ConvertAssignment { trigger_field: bool, expression_offset: usize },
     SqlValue { offset: usize, mode: QueryMode, is_query: bool, requires_function: bool },
-    CaseCompare { function_results: [Option<crate::SqlId>; 2] },
+    CaseCompare { host_results: [Option<crate::SqlId>; 2] },
     SignalValue { kind: SignalValueKind, offset: usize, package: Option<PackageVariable>, requires_function: bool },
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
@@ -1703,7 +1703,7 @@ struct BoundSqlValue {
 struct CaseOperand {
     value: NodeId,
     ty: Option<SqlType>,
-    function_result: Option<crate::SqlId>,
+    host_result: Option<crate::SqlId>,
 }
 
 #[derive(Default)]
@@ -3799,7 +3799,7 @@ impl<'a> Binder<'a> {
                 .push(Instruction::Assign { slot, expression });
             let is_null = matches!(input, Input::Literal(Value::Null));
             Some((CaseOperand {
-                value: self.emit_expression(Expr::Input(slot)), ty, function_result: None,
+                value: self.emit_expression(Expr::Input(slot)), ty, host_result: None,
             }, is_null))
         } else {
             None
@@ -3919,12 +3919,14 @@ impl<'a> Binder<'a> {
                 } else {
                     self.bind_input(input, Some(ty))?
                 };
-                Ok(CaseOperand { value, ty: Some(ty), function_result: None })
+                Ok(CaseOperand { value, ty: Some(ty), host_result: None })
             }
             RoutineValue::Sql { expression, ty } => {
+                let host_type = expression.requires_function()
+                    || expression.expression().kind() == NodeKind::SystemVariable;
                 let output = match ty {
                     Some(ty) => Some(*ty),
-                    None if expression.requires_function() => None,
+                    None if host_type => None,
                     None => {
                         let text = self.connection_text(CollationCoercibility::Implicit)?;
                         Some(SqlType::Varchar(CharacterType { max_chars: 0, text }))
@@ -3934,7 +3936,7 @@ impl<'a> Binder<'a> {
                 Ok(CaseOperand {
                     value: self.emit_sql_value(command, bindings, warnings),
                     ty: output,
-                    function_result: expression.requires_function().then_some(command),
+                    host_result: host_type.then_some(command),
                 })
             }
         }
@@ -3945,7 +3947,7 @@ impl<'a> Binder<'a> {
     ) -> Result<NodeId, CompileError> {
         let selector_type = selector.ty.ok_or(CompileError::InvalidProgram)?;
         let candidate_type = candidate.ty.ok_or(CompileError::InvalidProgram)?;
-        if selector.function_result.is_some() || candidate.function_result.is_some() {
+        if selector.host_result.is_some() || candidate.host_result.is_some() {
             if let (Some(left), Some(right)) = (
                 StringType::from_sql_type(selector_type).and_then(StringType::text_type),
                 StringType::from_sql_type(candidate_type).and_then(StringType::text_type),
@@ -3955,7 +3957,7 @@ impl<'a> Binder<'a> {
             }
         }
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::CaseCompare { function_results: [selector.function_result, candidate.function_result] },
+            kind: CommandKind::CaseCompare { host_results: [selector.host_result, candidate.host_result] },
             route_position: None,
             route_sql: Vec::new(),
             sql: Vec::new(),
@@ -4411,15 +4413,15 @@ impl<'a> Binder<'a> {
         let offset = syntax.span().start;
         let inputs = locals.into_iter().map(|binding| binding.ty).collect::<Vec<_>>();
         let requires_function = expression.requires_function();
-        let output = if requires_function {
+        let case_operand = matches!(mode, QueryMode::CaseSelector | QueryMode::CaseOperand);
+        let output = if requires_function || (case_operand && syntax.kind() == NodeKind::SystemVariable) {
             // Probing selects the compiler without changing CREATE or first-use diagnostics.
-            let case_operand = matches!(mode, QueryMode::CaseSelector | QueryMode::CaseOperand);
             let context = if case_operand {
-                SqlOperandContext::CaseFunction
+                SqlOperandContext::CaseValue
             } else {
                 SqlOperandContext::ScalarFunction
             };
-            let resolved = self.bind_sql_function(expression, &sql, &inputs, context)?;
+            let resolved = self.probe_sql_value(expression, &sql, &inputs, context)?;
             if case_operand {
                 let SqlArgumentType::Scalar(ty) = resolved else { return Err(CompileError::Unsupported) };
                 Some(ty)
@@ -4442,7 +4444,7 @@ impl<'a> Binder<'a> {
         Ok(BoundSqlValue { command, bindings: values, output })
     }
 
-    fn bind_sql_function(
+    fn probe_sql_value(
         &mut self, expression: &PlSqlExpression<'a>, sql: &[u8], inputs: &[SqlType], context: SqlOperandContext,
     ) -> Result<SqlArgumentType, CompileError> {
         let resolved = (self.options.sql_argument_type)(sql, inputs, context)
@@ -5130,7 +5132,7 @@ impl<'a> Binder<'a> {
     ) -> Result<(), CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let inputs: Vec<_> = locals.into_iter().map(|binding| binding.ty).collect();
-        self.bind_sql_function(expression, &sql, &inputs, SqlOperandContext::ScalarFunction)?;
+        self.probe_sql_value(expression, &sql, &inputs, SqlOperandContext::ScalarFunction)?;
         let command = self.add_sql(BoundSql {
             kind: CommandKind::SetVariableFromFunction {
                 name: name.to_vec(), scope, offset: expression.expression().span().start,

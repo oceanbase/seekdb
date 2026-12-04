@@ -1668,6 +1668,36 @@ fn system_variable_read_after_function_assignment_uses_the_sql_host() {
 }
 
 #[test]
+fn system_variable_case_uses_the_host_unsigned_type() {
+    use crate::compiler::{compile_routine, CommandKind};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"BEGIN CASE @@session.sql_select_limit
+        WHEN 9007199254740992 THEN RETURN 1;
+        ELSE RETURN 2; END CASE; END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let selector = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let return_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let options = CompileOptions {
+        sql_argument_type: &|sql, inputs, context| {
+            assert_eq!(sql, b"@@session.sql_select_limit");
+            assert!(inputs.is_empty());
+            assert_eq!(context, SqlOperandContext::CaseValue);
+            Some(SqlArgumentType::Scalar(selector))
+        },
+        ..COMPILE_OPTIONS
+    };
+    let body = compile_routine(parsed.root(), source, &[], Some(return_type), options).unwrap().unwrap();
+    assert_eq!(body.sql_commands[0].outputs, [selector]);
+    assert_eq!(body.sql_commands[1].inputs[0], selector);
+    assert!(matches!(body.sql_commands[1].kind, CommandKind::CaseCompare {
+        host_results: [Some(0), None],
+    }));
+}
+
+#[test]
 fn stored_function_condition_evaluates_only_the_reached_branch() {
     use crate::compiler::{compile_routine, CommandKind, QueryMode};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
@@ -1721,7 +1751,7 @@ fn simple_case_preserves_the_stored_function_type_and_skips_later_operands() {
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
         sql_argument_type: &|_, _, operand| {
-            assert_eq!(operand, SqlOperandContext::CaseFunction);
+            assert_eq!(operand, SqlOperandContext::CaseValue);
             Some(SqlArgumentType::Scalar(operand_type))
         },
         ..COMPILE_OPTIONS
@@ -1739,7 +1769,7 @@ fn simple_case_preserves_the_stored_function_type_and_skips_later_operands() {
     let comparison_command = &compiled.sql_commands[comparison.command as usize];
     assert_eq!(comparison_command.inputs[0], operand_type);
     assert!(matches!(comparison_command.kind, crate::compiler::CommandKind::CaseCompare {
-        function_results: [Some(command), None],
+        host_results: [Some(command), None],
     } if command == selector.command));
     assert_eq!(comparison.bindings, [amount.clone(), amount]);
     assert_eq!(runtime.resume(comparison.id, SqlReply::Values(vec![Value::Signed(1)]),
