@@ -439,6 +439,18 @@ mod ffi {
         version: i64,
     }
 
+    enum ViewReferenceType {
+        TableOrView,
+        RoutineOrPackage,
+        Unsupported,
+    }
+
+    struct ViewReferenceEntry {
+        kind: ViewReferenceType,
+        id: u64,
+        internal_pl: bool,
+    }
+
     struct SchemaDependencyVersion {
         id: u64,
         version: i64,
@@ -6003,6 +6015,7 @@ mod ffi {
         ) -> ForeignKeyCatalogParent;
         type SchemaDependencyCatalog;
         fn read_schema_dependency(catalog: &SchemaDependencyCatalog, slot: usize) -> SchemaDependencyEntry;
+        fn read_view_reference(catalog: &SchemaDependencyCatalog, slot: usize) -> ViewReferenceEntry;
         fn load_schema_dependency_versions(
             catalog: Pin<&mut SchemaDependencyCatalog>, kind: SchemaDependencyKind, ids: &[u64],
         ) -> SchemaDependencyBatch;
@@ -7434,7 +7447,10 @@ mod ffi {
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
-        fn check_create_schema_dependencies(catalog: Pin<&mut SchemaDependencyCatalog>, count: usize) -> SchemaDependencyResult;
+        fn check_create_view_dependencies(
+            catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
+            max_version: i64,
+        ) -> SchemaDependencyResult;
         fn check_create_table_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, foreign_keys: usize,
             replace_mock: bool, replacement_id: u64,
@@ -13597,10 +13613,40 @@ fn schema_dependency_result(
     ffi::SchemaDependencyResult { status, code }
 }
 
-fn check_create_schema_dependencies(
-    catalog: Pin<&mut ffi::SchemaDependencyCatalog>, count: usize,
+impl crate::schema_dependency::ViewVersions for SchemaDependencyWire<'_> {
+    type Error = i32;
+
+    fn reference(&self, slot: usize) -> crate::schema_dependency::ViewReference {
+        use crate::schema_dependency::{ViewReference, ViewReferenceKind as Kind};
+        use ffi::ViewReferenceType as Wire;
+
+        let entry = ffi::read_view_reference(&self.0, slot);
+        let kind = match entry.kind {
+            Wire::TableOrView => Kind::TableOrView,
+            Wire::RoutineOrPackage => Kind::RoutineOrPackage,
+            _ => Kind::Unsupported,
+        };
+        ViewReference { id: entry.id, kind, internal_pl: entry.internal_pl }
+    }
+
+    fn load_table_versions(&mut self, ids: &[u64]) -> Result<usize, i32> {
+        use crate::schema_dependency::{Kind, Versions};
+        self.load(Kind::Table, ids)
+    }
+
+    fn table_version(&self, slot: usize) -> i64 {
+        use crate::schema_dependency::{Kind, Versions};
+        self.version(Kind::Table, slot).version
+    }
+}
+
+fn check_create_view_dependencies(
+    catalog: Pin<&mut ffi::SchemaDependencyCatalog>, dependencies: usize, references: usize,
+    max_version: i64,
 ) -> ffi::SchemaDependencyResult {
-    schema_dependency_result(crate::schema_dependency::check(&mut SchemaDependencyWire(catalog), count))
+    schema_dependency_result(crate::schema_dependency::check_create_view(
+        &mut SchemaDependencyWire(catalog), dependencies, references, max_version,
+    ))
 }
 
 fn check_create_table_dependencies(

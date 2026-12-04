@@ -83,7 +83,7 @@ int ObCreateViewHelper::check_schemas_()
     ret = OB_ERR_PARALLEL_DDL_CONFLICT;
   } else if (OB_FAIL(check_view_name_())) {
   } else if (OB_FAIL(fetch_view_dependencies_())) {
-  } else if (OB_FAIL(check_view_dependencies_())) {
+  } else if (OB_FAIL(check_create_view_dependencies_(arg_))) {
   }
   return ret;
 }
@@ -172,79 +172,6 @@ int ObCreateViewHelper::fetch_view_dependencies_()
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(ObDependencyInfo::collect_all_dep_objs(
                    orig_table_id_, *sql_proxy_, dep_objs_))) {
-    }
-  }
-  return ret;
-}
-
-int ObCreateViewHelper::check_view_dependencies_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(check_based_schema_objects_(arg_.based_schema_object_infos_))) {
-  } else {
-    bool exist = true;
-    ObArray<uint64_t> table_ids;
-    ObArray<uint64_t> routine_ids;
-    ObArray<uint64_t> package_ids;
-    for (int64_t i = 0; OB_SUCC(ret) && (i < arg_.dep_infos_.count()); ++i) {
-      const ObDependencyInfo &dep = arg_.dep_infos_.at(i);
-      if (is_inner_pl_object_id(dep.get_ref_obj_id())
-          || is_inner_pl_udt_id(dep.get_ref_obj_id())) {
-        // do nothing
-      } else {
-        switch (dep.get_ref_obj_type()) {
-          case ObObjectType::TABLE:
-          case ObObjectType::VIEW:
-            if (OB_FAIL(table_ids.push_back(dep.get_ref_obj_id()))) {
-            }
-            break;
-          case ObObjectType::PROCEDURE:
-          case ObObjectType::FUNCTION:
-            if (OB_FAIL(routine_ids.push_back(dep.get_ref_obj_id()))) {
-            }
-            break;
-          case ObObjectType::PACKAGE:
-          case ObObjectType::PACKAGE_BODY:
-            if (OB_FAIL(package_ids.push_back(dep.get_ref_obj_id()))) {
-            }
-            break;
-          default:
-            ret = OB_NOT_SUPPORTED;
-            break;
-        }
-      }
-    }
-  #ifndef CHECK_MAX_DEPENDENCY_VERSION
-  #define CHECK_MAX_DEPENDENCY_VERSION(SCHEMA_TYPE) \
-    ObArray<ObSchemaIdVersion> SCHEMA_TYPE##_schema_versions; \
-    if (OB_FAIL(ret)) { \
-    } else if (0 == SCHEMA_TYPE##_ids.count()) { \
-    } else if (OB_FAIL(schema_guard_wrapper_.get_##SCHEMA_TYPE##_schema_versions(SCHEMA_TYPE##_ids, SCHEMA_TYPE##_schema_versions))) { \
-      LOG_WARN("failed to get " #SCHEMA_TYPE " schema versions", KR(ret), K(SCHEMA_TYPE##_ids)); \
-    } else if (OB_FAIL(check_max_dependency_version_(SCHEMA_TYPE##_ids, SCHEMA_TYPE##_schema_versions))) { \
-      LOG_WARN("fail to check max dependency version", KR(ret), K(SCHEMA_TYPE##_ids), K(SCHEMA_TYPE##_schema_versions)); \
-    }
-    CHECK_MAX_DEPENDENCY_VERSION(table)
-  #undef CHECK_MAX_DEPENDENCY_VERSION
-  #endif
-  }
-  return ret;
-}
-
-int ObCreateViewHelper::check_max_dependency_version_(const common::ObIArray<uint64_t> &obj_ids,
-                                                      const common::ObIArray<ObSchemaIdVersion> &versions)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(obj_ids.count() != versions.count())) {
-    ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-    LOG_WARN("obj_ids' count not match versions' count", KR(ret), K(obj_ids.count()), K(versions.count()),
-                                                         K(obj_ids), K(versions));
-  } else {
-    for (uint64_t i = 0; OB_SUCC(ret) && i < versions.count(); ++i) {
-      if (versions.at(i).get_schema_version() > arg_.schema_.get_max_dependency_version()) {
-        ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-      }
     }
   }
   return ret;

@@ -140,9 +140,129 @@ pub(crate) fn check<V: Versions>(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ViewReferenceKind {
+    TableOrView,
+    RoutineOrPackage,
+    Unsupported,
+}
+
+pub(crate) struct ViewReference {
+    pub id: u64,
+    pub kind: ViewReferenceKind,
+    pub internal_pl: bool,
+}
+
+pub(crate) trait ViewVersions {
+    type Error;
+
+    fn reference(&self, slot: usize) -> ViewReference;
+    fn load_table_versions(&mut self, ids: &[u64]) -> Result<usize, Self::Error>;
+    fn table_version(&self, slot: usize) -> i64;
+}
+
+pub(crate) fn check_create_view<C, E>(
+    catalog: &mut C,
+    dependencies: usize,
+    references: usize,
+    max_version: i64,
+) -> Result<(), DependencyError<E>>
+where
+    C: Versions<Error = E> + ViewVersions<Error = E>,
+{
+    check(catalog, dependencies)?;
+    check_view_references(catalog, references, max_version)
+}
+
+fn check_view_references<V: ViewVersions>(
+    catalog: &mut V,
+    count: usize,
+    max_version: i64,
+) -> Result<(), DependencyError<V::Error>> {
+    use DependencyError::*;
+    use ViewReferenceKind::{RoutineOrPackage, TableOrView};
+
+    let mut ids = Vec::new();
+    for slot in 0..count {
+        let reference = catalog.reference(slot);
+        if reference.internal_pl {
+            continue;
+        }
+        match reference.kind {
+            TableOrView => {
+                ids.try_reserve(1).map_err(|_| Allocation)?;
+                ids.push(reference.id);
+            }
+            RoutineOrPackage => {}
+            ViewReferenceKind::Unsupported => return Err(Unsupported),
+        }
+    }
+    if !ids.is_empty()
+        && (catalog.load_table_versions(&ids).map_err(Service)? != ids.len()
+            || (0..ids.len()).any(|slot| catalog.table_version(slot) > max_version))
+    {
+        return Err(Conflict);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct View {
+        references: Vec<ViewReference>,
+        versions: Vec<i64>,
+        ids: Vec<u64>,
+    }
+
+    impl ViewVersions for View {
+        type Error = ();
+
+        fn reference(&self, slot: usize) -> ViewReference {
+            let entry = &self.references[slot];
+            ViewReference {
+                id: entry.id,
+                kind: entry.kind,
+                internal_pl: entry.internal_pl,
+            }
+        }
+
+        fn load_table_versions(&mut self, ids: &[u64]) -> Result<usize, ()> {
+            self.ids.extend_from_slice(ids);
+            Ok(self.versions.len())
+        }
+
+        fn table_version(&self, slot: usize) -> i64 {
+            self.versions[slot]
+        }
+    }
+
+    #[test]
+    fn view_versions_preserve_table_slots_and_accept_the_compiled_maximum() {
+        use ViewReferenceKind::*;
+
+        let mut view = View {
+            references: vec![
+                ViewReference { id: 41, kind: TableOrView, internal_pl: false },
+                ViewReference { id: 42, kind: RoutineOrPackage, internal_pl: false },
+                ViewReference { id: 43, kind: Unsupported, internal_pl: true },
+                ViewReference { id: 41, kind: TableOrView, internal_pl: false },
+            ],
+            versions: vec![20, 22],
+            ids: Vec::new(),
+        };
+        assert_eq!(check_view_references(&mut view, 4, 22), Ok(()));
+        assert_eq!(view.ids, [41, 41]);
+        assert_eq!(check_view_references(&mut view, 4, 21), Err(DependencyError::Conflict));
+        view.versions.pop();
+        assert_eq!(check_view_references(&mut view, 4, 22), Err(DependencyError::Conflict));
+
+        view.ids.clear();
+        view.references[2].internal_pl = false;
+        assert_eq!(check_view_references(&mut view, 4, 22), Err(DependencyError::Unsupported));
+        assert!(view.ids.is_empty());
+    }
 
     struct Catalog {
         dependencies: Vec<Dependency>,

@@ -70,8 +70,7 @@ protected:
   int bind_copied_constraints_(
       const ObTableSchema &table, const common::ObString &table_name, share::ObIDGenerator &ids);
   int check_database_legitimacy_(const ObString &database_name, uint64_t &database_id);
-  int check_based_schema_objects_(
-      const common::ObIArray<share::schema::ObBasedSchemaObjectInfo> &based_schema_object_infos);
+  int check_create_view_dependencies_(const obcall::ObCreateTableArg &arg);
   int check_create_table_dependencies_(const obcall::ObCreateTableArg &arg, uint64_t replacement_id);
 
   share::schema::ObMultiVersionSchemaService *schema_service_;

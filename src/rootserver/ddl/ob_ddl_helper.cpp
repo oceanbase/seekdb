@@ -19,6 +19,7 @@
 #include "rust/sql_command.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/ob_debug_sync_point.h"
+#include "share/schema/ob_dependency_info.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 
 using namespace oceanbase::lib;
@@ -97,16 +98,15 @@ namespace oceanbase::sql::command
 struct SchemaDependencyCatalog
 {
   ObSchemaGuardWrapper &guard;
-  const ObIArray<ObBasedSchemaObjectInfo> &dependencies;
+  const obcall::ObCreateTableArg &request;
   ObArray<ObSchemaIdVersion> tables;
   ObArray<ObSchemaIdVersion> mocks;
-  const obcall::ObCreateTableArg *create_table = nullptr;
   const ObMockFKParentTableSchema *replacement = nullptr;
 };
 
 SchemaDependencyEntry read_schema_dependency(const SchemaDependencyCatalog &catalog, size_t slot) noexcept
 {
-  const auto &entry = catalog.dependencies.at(slot);
+  const auto &entry = catalog.request.based_schema_object_infos_.at(slot);
   auto kind = SchemaDependencyKind::Unsupported;
   switch (entry.schema_type_) {
     case TABLE_SCHEMA: kind = SchemaDependencyKind::Table; break;
@@ -114,6 +114,28 @@ SchemaDependencyEntry read_schema_dependency(const SchemaDependencyCatalog &cata
     default: break;
   }
   return {kind, entry.schema_id_, entry.schema_version_};
+}
+
+ViewReferenceEntry read_view_reference(const SchemaDependencyCatalog &catalog, size_t slot) noexcept
+{
+  const auto &entry = catalog.request.dep_infos_.at(slot);
+  const uint64_t id = entry.get_ref_obj_id();
+  auto kind = ViewReferenceType::Unsupported;
+  switch (entry.get_ref_obj_type()) {
+    case ObObjectType::TABLE:
+    case ObObjectType::VIEW:
+      kind = ViewReferenceType::TableOrView;
+      break;
+    case ObObjectType::PROCEDURE:
+    case ObObjectType::FUNCTION:
+    case ObObjectType::PACKAGE:
+    case ObObjectType::PACKAGE_BODY:
+      kind = ViewReferenceType::RoutineOrPackage;
+      break;
+    default:
+      break;
+  }
+  return {kind, id, is_inner_pl_object_id(id) || is_inner_pl_udt_id(id)};
 }
 
 SchemaDependencyBatch load_schema_dependency_versions(
@@ -127,6 +149,7 @@ SchemaDependencyBatch load_schema_dependency_versions(
     }
   }
   auto &versions = kind == SchemaDependencyKind::Table ? catalog.tables : catalog.mocks;
+  versions.reuse();
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(versions.reserve(ids.size()))) {
   } else if (kind == SchemaDependencyKind::Table) {
@@ -147,7 +170,7 @@ SchemaDependencyVersion read_schema_dependency_version(
 
 CreateForeignKeyParent read_create_foreign_key_parent(const SchemaDependencyCatalog &catalog, size_t slot) noexcept
 {
-  const auto &foreign_key = catalog.create_table->foreign_key_arg_list_.at(slot);
+  const auto &foreign_key = catalog.request.foreign_key_arg_list_.at(slot);
   return {foreign_key.parent_table_id_, foreign_key.is_parent_table_mock_};
 }
 
@@ -364,14 +387,15 @@ int ObDDLHelper::check_database_legitimacy_(const ObString &database_name, uint6
   return OB_ERR_UNEXPECTED;
 }
 
-int ObDDLHelper::check_based_schema_objects_(const common::ObIArray<share::schema::ObBasedSchemaObjectInfo> &based_schema_object_infos)
+int ObDDLHelper::check_create_view_dependencies_(const obcall::ObCreateTableArg &arg)
 {
   if (const int code = check_inner_stat_(); code != OB_SUCCESS) {
     return code;
   }
   using namespace oceanbase::sql::command;
-  SchemaDependencyCatalog catalog{schema_guard_wrapper_, based_schema_object_infos, {}, {}};
-  return schema_dependency_code(check_create_schema_dependencies(catalog, based_schema_object_infos.count()));
+  SchemaDependencyCatalog catalog{schema_guard_wrapper_, arg, {}, {}};
+  return schema_dependency_code(check_create_view_dependencies(catalog, arg.based_schema_object_infos_.count(),
+      arg.dep_infos_.count(), arg.schema_.get_max_dependency_version()));
 }
 
 int ObDDLHelper::check_create_table_dependencies_(const obcall::ObCreateTableArg &arg, uint64_t replacement_id)
@@ -381,7 +405,7 @@ int ObDDLHelper::check_create_table_dependencies_(const obcall::ObCreateTableArg
   }
   using namespace oceanbase::sql::command;
   const auto &dependencies = arg.based_schema_object_infos_;
-  SchemaDependencyCatalog catalog{schema_guard_wrapper_, dependencies, {}, {}, &arg};
+  SchemaDependencyCatalog catalog{schema_guard_wrapper_, arg, {}, {}};
   return schema_dependency_code(check_create_table_dependencies(catalog, dependencies.count(),
       arg.foreign_key_arg_list_.count(), replacement_id != OB_INVALID_ID, replacement_id));
 }

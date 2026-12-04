@@ -89,6 +89,8 @@ struct ReplacedMockChildren;
 struct MockChildPresence;
 enum class SchemaDependencyKind : uint8_t;
 SchemaDependencyEntry read_schema_dependency(const SchemaDependencyCatalog &catalog, size_t slot) noexcept;
+struct ViewReferenceEntry;
+ViewReferenceEntry read_view_reference(const SchemaDependencyCatalog &catalog, size_t slot) noexcept;
 SchemaDependencyBatch load_schema_dependency_versions(
     SchemaDependencyCatalog &catalog, SchemaDependencyKind kind, rust::Slice<const uint64_t> ids) noexcept;
 SchemaDependencyVersion read_schema_dependency_version(
