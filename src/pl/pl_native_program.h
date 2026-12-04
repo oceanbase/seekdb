@@ -71,6 +71,7 @@ struct NativeCall
   struct TypedOutput
   {
     common::ObDataType type_;
+    const common::ObIArray<common::ObString> *enum_labels_;
   };
   struct SessionOutput
   {

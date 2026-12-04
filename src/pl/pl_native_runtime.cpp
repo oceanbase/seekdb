@@ -513,7 +513,7 @@ int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore 
       type.set_accuracy(local->type_.get_accuracy());
       auto &exec = *ctx.exec_ctx_;
       OZ (ObSPIService::spi_convert(exec.get_my_session(), &allocator, value, type, param,
-          exec.get_srs_provider(), exec.get_lob_read_service()));
+          exec.get_srs_provider(), exec.get_lob_read_service(), local->enum_labels_));
       OZ (outputs.push_back(param));
     } else if (const auto *session = std::get_if<NativeCall::SessionOutput>(&output.target_); session != nullptr) {
       OZ (ObSPIService::spi_set_variable_to_expr(&ctx, session->expression_, &value));
@@ -1321,6 +1321,15 @@ static uint64_t package_record_parameter_table(const ObPLRoutineParam &parameter
          && type.get_user_type_id() != OB_INVALID_ID ? type.get_user_type_id() : 0;
 }
 
+static runtime::RoutineType to_call_parameter_type(const ObDataType &type, bool has_labels)
+{
+  if (type.get_meta_type().is_enum_or_set() && has_labels
+      && is_native_text_collation(type.get_collation_type())) {
+    return {RoutineTypeKind::EnumSetParameter, 0, 0, 0, 0, runtime::ScalarKind::Null};
+  }
+  return to_routine_type(type);
+}
+
 static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(const NativeSqlPrepareContext &context,
                                                                             const ObString &name)
 {
@@ -1370,9 +1379,14 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
       if (record_table_id == 0 && data_type == nullptr) {
         return result;
       }
+      ObIArray<ObString> *labels = nullptr;
+      if (record_table_id == 0 && data_type->get_meta_type().is_enum_or_set()
+          && parameter->get_type().get_type_info(labels) != OB_SUCCESS) {
+        return result;
+      }
       const auto type = record_table_id != 0
           ? runtime::RoutineType{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null}
-          : to_routine_type(*data_type);
+          : to_call_parameter_type(*data_type, labels != nullptr && !labels->empty());
       if ((record_table_id == 0 && type.kind == RoutineTypeKind::Absent)
           || (has_overloads && type.kind == RoutineTypeKind::Decimal && data_type->get_obj_type() != ObNumberType)) {
         return result;
@@ -1380,7 +1394,7 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
       using Mode = runtime::ProcedureMode;
       const auto mode = parameter->is_inout_param() ? Mode::InOut : parameter->is_out_param() ? Mode::Out : Mode::In;
       const bool defaulted = !parameter->get_default_value().empty();
-      if (defaulted && (mode != Mode::In || record_table_id != 0)) {
+      if (defaulted && (mode != Mode::In || record_table_id != 0 || type.kind == RoutineTypeKind::EnumSetParameter)) {
         return result;
       }
       using Default = runtime::ParameterDefault;
@@ -1473,9 +1487,10 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlP
     }
     using Mode = runtime::ProcedureMode;
     const auto mode = parameter->is_inout_sp_param() ? Mode::InOut : parameter->is_out_sp_param() ? Mode::Out : Mode::In;
-    const auto type = to_routine_type(parameter->get_param_type());
+    const auto type = to_call_parameter_type(parameter->get_param_type(), !parameter->get_extended_type_info().empty());
     const bool defaulted = !parameter->get_default_value().empty();
-    if (defaulted && (package == nullptr || mode != Mode::In || type.kind == runtime::RoutineTypeKind::Absent)) {
+    if (defaulted && (package == nullptr || mode != Mode::In || type.kind == RoutineTypeKind::Absent
+                      || type.kind == RoutineTypeKind::EnumSetParameter)) {
       return result;
     }
     bool accepts_old = false;
@@ -2586,7 +2601,8 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     CK (argument.index < argument_count);
     const auto position = static_cast<int64_t>(argument.index);
     if (argument.trigger_field == SIZE_MAX) {
-      OX (call.outputs_.push_back({position, NativeCall::TypedOutput{outputs.types_[index]}}));
+      OX (call.outputs_.push_back({position, NativeCall::TypedOutput{outputs.types_[index],
+                                                                  outputs.enum_labels_[index]}}));
     } else {
       CK (argument.trigger_field < row_fields.size());
       // These Rust-bound fields have scalar types without ENUM or SET labels.

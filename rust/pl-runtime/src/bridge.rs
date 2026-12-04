@@ -172,6 +172,7 @@ mod ffi {
         LongLob,
         Json,
         Geometry,
+        EnumSetParameter,
         EnumInner,
         SetInner,
     }
@@ -1679,6 +1680,8 @@ fn compile_body(
                         accepts_old: parameter.accepts_old_record,
                         accepts_new: parameter.accepts_new_record,
                     }
+                } else if parameter.ty.kind == ffi::RoutineTypeKind::EnumSetParameter {
+                    ProcedureParameterType::EnumSet
                 } else {
                     ProcedureParameterType::Scalar(decode_routine_type(&parameter.ty, calendar_dates)?)
                 };

@@ -331,6 +331,8 @@ pub struct ProcedureParameter {
 #[derive(Clone, Copy)]
 pub enum ProcedureParameterType {
     Scalar(SqlType),
+    /// The callee applies its catalog domain to the supplied value.
+    EnumSet,
     Record { table_id: u64, accepts_old: bool, accepts_new: bool },
 }
 
@@ -4840,7 +4842,7 @@ impl<'a> Binder<'a> {
         }
         for ty in &sql.outputs {
             if let SqlType::EnumSet(id) = *ty {
-                if !matches!(&sql.kind, CommandKind::Sql { .. }
+                if !matches!(&sql.kind, CommandKind::Sql { .. } | CommandKind::Call(_)
                     | CommandKind::Cursor(CursorAction::Fetch, _)
                     | CommandKind::PackageCursor(CursorAction::Fetch, _))
                 {
@@ -4940,11 +4942,16 @@ impl<'a> Binder<'a> {
         }).collect::<Result<Vec<_>, _>>()?;
         let mut matches = Vec::new();
         for candidate in candidates {
+            if candidate.parameters.iter().any(|formal| matches!(formal.ty, ProcedureParameterType::EnumSet)) {
+                // Domain-aware overload comparison still uses the catalog resolver.
+                return Err(CompileError::Unsupported);
+            }
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
                 continue;
             };
             let classes = candidate.parameters.iter().map(|formal| match formal.ty {
                 ProcedureParameterType::Scalar(ty) => classify(ty),
+                ProcedureParameterType::EnumSet => CallTypeClass::EnumSet,
                 ProcedureParameterType::Record { .. } => CallTypeClass::Record,
             }).collect::<Vec<_>>();
             let Some(quality) = association.into_iter().zip(candidate.parameters.iter().zip(&classes))
@@ -5145,8 +5152,10 @@ impl<'a> Binder<'a> {
                             };
                             let (actual_type, package_variable) = actuals[actual];
                             let operand = &arguments[actual].operand;
+                            let enum_formal = matches!(formal.ty, ProcedureParameterType::EnumSet);
                             let formal_type = match (formal.ty, record_operands[actual]) {
                                 (ProcedureParameterType::Scalar(ty), None) => ty,
+                                (ProcedureParameterType::EnumSet, None) => SIGNED_BIGINT,
                                 (record_type, operand) => {
                                     let parameter = match (record_type, operand) {
                                         (ProcedureParameterType::Record { accepts_old: true, .. },
@@ -5169,7 +5178,7 @@ impl<'a> Binder<'a> {
                                     continue;
                                 }
                             };
-                            if package_call && !selected_overload && !operand.uses_host_value(formal.mode) {
+                            if package_call && !enum_formal && !selected_overload && !operand.uses_host_value(formal.mode) {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
                                     Self::check_input_type(Some(formal_type), ty)?;
@@ -5260,10 +5269,20 @@ impl<'a> Binder<'a> {
                                 bindings.push(self.emit_expression(Expr::Constant(Value::Null)));
                             } else {
                                 let ty = actual_type.ok_or(CompileError::InvalidProgram)?;
-                                inputs.push(ty);
                                 clear_diagnostics |= !matches!(argument,
                                     Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..));
-                                bindings.push(self.bind_input(argument, Some(ty))?);
+                                if let SqlType::EnumSet(domain) = ty {
+                                    if !enum_formal {
+                                        return Err(CompileError::Unsupported);
+                                    }
+                                    let collation = self.enum_set(domain)?.collation();
+                                    let text = TextType::utf8mb4(collation, CollationCoercibility::Implicit);
+                                    inputs.push(SqlType::Varchar(CharacterType { max_chars: 0, text }));
+                                    bindings.push(self.bind_enum_set_text(argument, domain)?);
+                                } else {
+                                    inputs.push(ty);
+                                    bindings.push(self.bind_input(argument, Some(ty))?);
+                                }
                             }
                         }
                         ordered = !expression_arguments.is_empty()
