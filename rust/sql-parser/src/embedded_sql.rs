@@ -186,6 +186,16 @@ impl<'a> PlSqlExpression<'a> {
             .then_some(Self { expression, is_query: false, requires_function: false })
     }
 
+    /// SET uses the result type of the complete SQL expression before writing a named variable.
+    pub fn computed_setting(expression: &'a Node) -> Option<Self> {
+        let mut requires_function = false;
+        let syntax = pl_scalar_syntax(expression, true, PlScalarScope::VariableSetting, |_, _| {
+            requires_function = true;
+            true
+        })?;
+        syntax.requires_complete_expression.then_some(Self { expression, is_query: false, requires_function })
+    }
+
     /// A single OLD or NEW field to bind against the trigger row.
     pub fn trigger_field(expression: &'a Node) -> Option<Self> {
         trigger_field_reference(expression)
@@ -227,7 +237,7 @@ impl<'a> PlSqlExpression<'a> {
             return None;
         }
         let mut stored_function_count = 0;
-        let reads_session = pl_scalar_syntax(
+        let syntax = pl_scalar_syntax(
             root, false, PlScalarScope::ParameterDefault(system_variable_exists), |node, _| {
                 if let Some((name, arguments)) = node.unqualified_call() {
                     if package_name_exists(name) {
@@ -249,7 +259,7 @@ impl<'a> PlSqlExpression<'a> {
                 true
             },
         )?;
-        match (stored_function_count, reads_session) {
+        match (stored_function_count, syntax.reads_session) {
             (0, true) => Some(ParameterDefaultExpression::Variable),
             (0, false) if root.kind != Kind::Unary => Some(ParameterDefaultExpression::Scalar),
             (0, false) => None,
@@ -295,14 +305,20 @@ pub enum ParameterDefaultExpression {
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
     pl_scalar_syntax(expression, false, PlScalarScope::Routine, |node, name| {
         crate::expression::call_qualifiers(node).is_empty() && is_scalar_call_function(name)
-    })
+    }).map(|syntax| syntax.reads_session)
 }
 
 #[derive(Clone, Copy)]
 enum PlScalarScope<'a> {
     Routine,
     Trigger,
+    VariableSetting,
     ParameterDefault(&'a dyn Fn(&str) -> bool),
+}
+
+struct PlScalarSyntax {
+    reads_session: bool,
+    requires_complete_expression: bool,
 }
 
 fn pl_scalar_syntax(
@@ -310,22 +326,23 @@ fn pl_scalar_syntax(
     explicit_collation: bool,
     scope: PlScalarScope<'_>,
     mut accepts_function: impl FnMut(&Node, &str) -> bool,
-) -> Option<bool> {
+) -> Option<PlScalarSyntax> {
     use crate::bridge::ffi::BinaryOperator;
     use crate::expression::{call_arguments, call_name, call_qualifiers, is_literal};
 
     let root = expression.unparenthesized();
     let mut pending = vec![root];
-    let mut reads_session = false;
-    let in_routine = matches!(scope, PlScalarScope::Routine | PlScalarScope::Trigger);
+    let mut syntax = PlScalarSyntax { reads_session: false, requires_complete_expression: false };
+    let in_routine = !matches!(scope, PlScalarScope::ParameterDefault(_));
+    let variable_setting = matches!(scope, PlScalarScope::VariableSetting);
     while let Some(node) = pending.pop() {
         match node.kind {
-            Kind::GetUserVariable => reads_session = true,
-            Kind::UserVariable if in_routine => reads_session = true,
+            Kind::GetUserVariable => syntax.reads_session = true,
+            Kind::UserVariable if in_routine => syntax.reads_session = true,
             Kind::SystemVariable => match scope {
                 PlScalarScope::ParameterDefault(exists)
                     if !exists(crate::expression::variable_name(node)) => return None,
-                _ => reads_session = true,
+                _ => syntax.reads_session = true,
             },
             Kind::Column if in_routine && !name_is_wildcard(node) && name_parts(node).len() == 1 => {}
             Kind::Column if matches!(scope, PlScalarScope::Trigger) && trigger_field_reference(node).is_some() => {}
@@ -335,10 +352,14 @@ fn pl_scalar_syntax(
             }
             Kind::Missing => {}
             Kind::SetCollation if explicit_collation => pending.push(node.explicit_collation()?.0),
-            // Parameter defaults prepare the entire expression with its SQL
-            // assignment. Other scalar operands can be retyped by the caller.
-            Kind::Binary if (!in_routine || std::ptr::eq(node, root)) && node.as_binary()
-                .is_some_and(|binary| binary.operator() == BinaryOperator::Divide) => {
+            Kind::Binary if node.as_binary().is_some_and(|binary| binary.operator() == BinaryOperator::Divide) => {
+                // Nested operands need the type of the complete SQL expression.
+                if in_routine && !std::ptr::eq(node, root) {
+                    if !variable_setting {
+                        return None;
+                    }
+                    syntax.requires_complete_expression = true;
+                }
                 pending.extend(&node.children);
             }
             Kind::Binary if node.as_binary().is_some_and(|binary| matches!(
@@ -351,8 +372,11 @@ fn pl_scalar_syntax(
                 | BinaryOperator::LogicalOr | BinaryOperator::LogicalXor
             )) => pending.extend(&node.children),
             Kind::Cast => {
+                let decimal = variable_setting.then(|| node.decimal_cast_argument()).flatten();
+                syntax.requires_complete_expression |= decimal.is_some();
                 let argument = node.integer_cast().map(|(operand, _)| operand)
-                    .or_else(|| node.temporal_cast().map(|(operand, _)| operand))?;
+                    .or_else(|| node.temporal_cast().map(|(operand, _)| operand))
+                    .or(decimal)?;
                 pending.push(argument);
             }
             Kind::If | Kind::IsNull => pending.extend(call_arguments(node)),
@@ -379,7 +403,7 @@ fn pl_scalar_syntax(
             _ => return None,
         }
     }
-    Some(reads_session)
+    Some(syntax)
 }
 
 fn is_scalar_call_function(name: &str) -> bool {

@@ -947,6 +947,11 @@ impl Node {
         Some((argument, integer))
     }
 
+    pub(crate) fn decimal_cast_argument(&self) -> Option<&Node> {
+        let (argument, target) = self.cast_parts()?;
+        (target.name == TypeName::Decimal).then_some(argument)
+    }
+
     pub fn temporal_cast(&self) -> Option<(&Node, sql_types::TemporalType)> {
         let (argument, target) = self.cast_parts()?;
         if !matches!(target.name, TypeName::Date | TypeName::DateTime | TypeName::Time) {

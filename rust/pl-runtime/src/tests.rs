@@ -1730,6 +1730,43 @@ fn setting_publishes_a_native_decimal_computation() {
 }
 
 #[test]
+fn named_set_binds_complete_nested_sql_expressions() {
+    use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
+    use sql_decimal::DecimalType;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::SqlType;
+
+    let body = b"BEGIN
+        SET @result=x/3+1.000, sql_select_limit=CAST(x/3 AS DECIMAL(8,4));
+        SET @function=ABS(x/3-x), @choice=CASE WHEN x>0 THEN x/3 ELSE 0 END;
+    END";
+    let ty = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let parameters = [Parameter { name: b"x", ty, output: false }];
+    let syntax = parse(body, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|_, _, operand| {
+            assert_eq!(operand, SqlOperandContext::ScalarFunction);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(syntax.root(), body, &parameters, None, options).unwrap().unwrap();
+    for (command, (scope, expression, count)) in compiled.sql_commands.iter().zip([
+        (SettingScope::User, b"?/3+1.000".as_slice(), 1),
+        (SettingScope::Session, b"CAST(?/3 AS DECIMAL(8,4))".as_slice(), 1),
+        (SettingScope::User, b"ABS(?/3-?)".as_slice(), 2),
+        (SettingScope::User, b"CASE WHEN ?>0 THEN ?/3 ELSE 0 END".as_slice(), 2),
+    ]) {
+        assert!(matches!(&command.kind, CommandKind::SetVariableFromExpression {
+            scope: actual, is_query: false, .. } if *actual == scope));
+        assert_eq!(command.sql, expression);
+        assert_eq!(command.inputs, vec![ty; count]);
+    }
+    assert_eq!(compiled.sql_commands.len(), 4);
+}
+
+#[test]
 fn system_variable_case_uses_the_host_unsigned_type() {
     use crate::compiler::{compile_routine, CommandKind};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};

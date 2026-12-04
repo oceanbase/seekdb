@@ -1076,7 +1076,7 @@ impl<'a> SqlTarget<'a> {
 }
 
 enum Assignment<'a> {
-    Unqualified { name: &'a [u8], value: Option<RoutineValue<'a>> },
+    Unqualified { name: &'a [u8], value: Option<&'a Node> },
     Setting { name: &'a [u8], scope: SettingScope, value: Option<RoutineValue<'a>> },
     TriggerField { row: TriggerRow, name: &'a [u8], value: RoutineValue<'a> },
 }
@@ -1113,7 +1113,12 @@ impl<'a> RoutineValue<'a> {
         }
     }
 
-    fn decode_setting(node: &'a Node) -> Option<Self> {
+    fn decode_setting(node: &'a Node, external: bool) -> Option<Self> {
+        if external {
+            if let Some(expression) = PlSqlExpression::computed_setting(node) {
+                return Some(Self::Sql { expression, ty: None });
+            }
+        }
         Self::decode_with_function(node).or_else(|| {
             let expression = PlSqlExpression::new(node)?;
             Some(Self::Sql { expression, ty: None })
@@ -1141,14 +1146,14 @@ impl<'a> Assignment<'a> {
             NodeKind::SystemVariable => SettingScope::Session,
             _ => return Some(Self::Unqualified {
                 name: identifier(target)?,
-                value: if is_default { None } else { Some(RoutineValue::decode_setting(value)?) },
+                value: (!is_default).then_some(value),
             }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
         let value = if is_default {
             None
         } else {
-            Some(RoutineValue::decode_setting(value)?)
+            Some(RoutineValue::decode_setting(value, true)?)
         };
         Some(Self::Setting { name, scope, value })
     }
@@ -4198,16 +4203,17 @@ impl<'a> Binder<'a> {
                         match assignment {
                             Assignment::Unqualified { name, value } => {
                                 if let Some(target) = self.lookup(name) {
-                                    self.assign_value(target, value.as_ref().ok_or(CompileError::Unsupported)?, false)?;
+                                    let value = value.and_then(|syntax| RoutineValue::decode_setting(syntax, false))
+                                        .ok_or(CompileError::Unsupported)?;
+                                    self.assign_value(target, &value, false)?;
                                 } else {
                                     if let Some(variable) = self.options.package_scope.and_then(|scope| (scope.variable)(name)) {
                                         if !variable.writable {
                                             return Err(CompileError::Unsupported);
                                         }
-                                        let Some(value) = &value else {
-                                            return Err(CompileError::Unsupported);
-                                        };
-                                        let assignment = self.bind_assignment_with_package_reads(value, variable.ty, false)?;
+                                        let value = value.and_then(|syntax| RoutineValue::decode_setting(syntax, false))
+                                            .ok_or(CompileError::Unsupported)?;
+                                        let assignment = self.bind_assignment_with_package_reads(&value, variable.ty, false)?;
                                         // Publish conversion warnings after writing the package slot.
                                         defer_warnings |= matches!(assignment, BoundAssignment::Host(..));
                                         let expression = self.assignment_expression(assignment);
@@ -4224,6 +4230,11 @@ impl<'a> Binder<'a> {
                                     if self.options.package_scope.is_some_and(|scope| (scope.name_exists)(name)) {
                                         return Err(CompileError::Unsupported);
                                     }
+                                    let value = match value {
+                                        Some(syntax) => Some(RoutineValue::decode_setting(syntax, true)
+                                            .ok_or(CompileError::Unsupported)?),
+                                        None => None,
+                                    };
                                     self.bind_setting(name, SettingScope::Session, value.as_ref())?;
                                 }
                             }
