@@ -274,15 +274,9 @@ fn set_input_type(expression: &Expression, pull_up: bool) -> Option<Option<Colum
     if is_null_output(expression) {
         return Some(None);
     }
-    expression.scalar_type().map(|mut ty| {
-        if ty.scalar.is_enum_or_set() {
-            // Compound queries expose label strings. Keep the operand's original
-            // type so its own ORDER BY still sorts ENUMs by member position.
-            ty.scalar = ScalarType::Varchar;
-            ty.precision = -1;
-            ty.scale = -1;
-            ty.length_in_characters = ty.collation != crate::types::BINARY_COLLATION;
-        }
+    // Keep the operand's original type for ordering inside its branch.
+    expression.scalar_type().map(|ty| {
+        let mut ty = ty.enum_set_labels();
         ty.nullable |= !pull_up && !matches!(expression, Expression::Column(_));
         Some(ty)
     })
@@ -293,7 +287,7 @@ pub(crate) fn merge_types(
     right: Option<ColumnType>,
 ) -> Option<Option<ColumnType>> {
     if [left, right].into_iter().flatten().any(|ty| ty.scalar.is_enum_or_set()) {
-        // Set operations need the member lists to establish the common output type.
+        // The caller must choose whether ENUM and SET operands become label strings.
         return None;
     }
     let (mut left, right) = match (left, right) {

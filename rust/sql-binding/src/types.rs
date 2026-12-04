@@ -31,6 +31,21 @@ pub struct ColumnType {
     pub collation: u16,
 }
 
+impl ColumnType {
+    pub(crate) fn enum_set_labels(self) -> Self {
+        if !self.scalar.is_enum_or_set() {
+            return self;
+        }
+        Self {
+            scalar: ScalarType::Varchar,
+            precision: -1,
+            scale: -1,
+            length_in_characters: self.collation != BINARY_COLLATION,
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ScalarType {
     Untyped,

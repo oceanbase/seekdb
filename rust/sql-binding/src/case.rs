@@ -135,6 +135,7 @@ impl<'sql> CaseInput<'sql> {
             bound.arms.iter()
                 .map(|arm| &arm[1])
                 .chain(std::iter::once(&bound.otherwise)),
+            context.connection_collation,
         ) {
             bound.ty = ty;
         } else if scope.lambda.is_none() {
@@ -144,7 +145,13 @@ impl<'sql> CaseInput<'sql> {
     }
 }
 
-pub(crate) fn result_type<'a>(values: impl Iterator<Item = &'a Expression>) -> Option<Option<ColumnType>> {
+pub(crate) fn result_type<'a>(
+    values: impl Iterator<Item = &'a Expression> + Clone,
+    connection_collation: u16,
+) -> Option<Option<ColumnType>> {
+    if let Some(ty) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {
+        return Some(Some(ty));
+    }
     let mut merged: Option<ColumnType> = None;
     let mut nullable = false;
     let mut integral = 0;

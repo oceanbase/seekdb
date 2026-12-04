@@ -899,11 +899,11 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     Self::IfNull(name, _) => {
-                        let Some(ty) = ifnull_type(&values) else { return Ok(None) };
+                        let Some(ty) = ifnull_type(&values, context.connection_collation) else { return Ok(None) };
                         Expression::IfNull { name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty }
                     }
                     Self::Coalesce(_) => {
-                        let Some(ty) = coalesce_type(&values) else { return Ok(None) };
+                        let Some(ty) = coalesce_type(&values, context.connection_collation) else { return Ok(None) };
                         Expression::Coalesce { operands: values.into_boxed_slice(), ty }
                     }
                     Self::StringEdit(function, name, _) => {
@@ -1333,7 +1333,7 @@ fn bind_match_column<'sql, E>(
 
 fn nullif_type(operands: &[Expression]) -> Option<ColumnType> {
     let [first, second] = operands else { return None };
-    let mut ty = first.scalar_type()?;
+    let mut ty = first.scalar_type()?.enum_set_labels();
     if ty.scalar == ScalarType::Untyped
         || (second.scalar_type().is_none() && !crate::set::is_null_output(second))
     {
@@ -2133,10 +2133,59 @@ fn merge_string_collation(left: (u16, Option<u8>), right: (u16, Option<u8>)) -> 
     }
 }
 
-fn coalesce_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
+pub(crate) fn conditional_label_type<'a>(
+    values: impl Iterator<Item = &'a Expression> + Clone,
+    connection_collation: u16,
+) -> Option<ColumnType> {
+    use ScalarType::*;
+    if !values.clone().any(|value| value.scalar_type().is_some_and(|ty| ty.scalar.is_enum_or_set())) {
+        return None;
+    }
+    let mut nullable = false;
+    let mut length = 0;
+    let mut collation = None;
+    for value in values {
+        if crate::set::is_null_output(value) {
+            nullable = true;
+            continue;
+        }
+        let ty = value.scalar_type()?;
+        nullable |= ty.nullable;
+        let width = match ty.scalar {
+            Enum | Set | Varchar | Character | HexString | Decimal | CompactDecimal | UnsignedDecimal => ty.length,
+            Integer(integer) => i32::from(ty.precision.max(crate::types::integer_display_precision(integer))),
+            _ => return None,
+        };
+        length = length.max(width);
+        let next_collation = if ty.scalar.is_numeric() { connection_collation } else { ty.collation };
+        let next = (next_collation, string_collation_rank(value));
+        collation = Some(match collation {
+            Some(previous) => merge_string_collation(previous, next)?,
+            None => next,
+        });
+    }
+    let (collation, _) = collation?;
+    Some(ColumnType {
+        scalar: Varchar, precision: -1, scale: -1, length, nullable,
+        length_in_characters: collation != BINARY_COLLATION, collation,
+    })
+}
+
+fn coalesce_type(operands: &[Expression], connection_collation: u16) -> Option<Option<ColumnType>> {
     use crate::set::is_null_output;
     use ScalarType::{Array, DenseVector, Float32, Float64, Map, SparseVector};
-    let mut ty = if let Some(common) = crate::case::result_type(operands.iter()) {
+    if let [operand] = operands {
+        if let Some(ty) = operand.scalar_type().filter(|ty| ty.scalar.is_enum_or_set()) {
+            // A single ENUM or SET argument uses the connection collation and an unknown width.
+            return Some(Some(ColumnType {
+                length: -1,
+                collation: connection_collation,
+                length_in_characters: connection_collation != BINARY_COLLATION,
+                ..ty.enum_set_labels()
+            }));
+        }
+    }
+    let mut ty = if let Some(common) = crate::case::result_type(operands.iter(), connection_collation) {
         let Some(ty) = common else { return Some(None) };
         ty
     } else {
@@ -2174,10 +2223,14 @@ fn coalesce_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
     Some(Some(ty))
 }
 
-fn ifnull_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
+fn ifnull_type(operands: &[Expression], connection_collation: u16) -> Option<Option<ColumnType>> {
     use crate::set::is_null_output;
     use ScalarType::*;
     let [first, second] = operands else { return None };
+    if let Some(mut ty) = conditional_label_type(operands.iter(), connection_collation) {
+        ty.nullable = operands.iter().all(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
+        return Some(Some(ty));
+    }
     let (left, right) = match (is_null_output(first), is_null_output(second)) {
         (true, true) => return Some(None),
         (true, false) | (false, true) => {
