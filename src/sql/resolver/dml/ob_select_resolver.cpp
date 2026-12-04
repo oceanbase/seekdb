@@ -1102,7 +1102,7 @@ binding::TableFacts binding::CatalogReader::read_table_facts(const ObTableSchema
           map_key_width = collection.map_key_width;
         }
       }
-      if (!scalar || (use_ == CatalogUse::Delete && column->is_default_expr_v2_column())) {
+      if (!scalar) {
         return facts;
       }
       const TypeFacts type{*scalar, column->is_nullable(), column->get_accuracy().get_precision(),
