@@ -3375,7 +3375,7 @@ int ObPLResolver::resolve_cparam_with_assign(ObRawExpr* expr,
 
 int ObPLResolver::resolve_cparams(ObIArray<ObRawExpr*> &exprs,
                                   const common::ObIArray<ObIRoutineParam*> &params_list,
-                                  ObPLStmt *stmt,
+                                  ObPLCallStmt *stmt,
                                   ObPLFunctionAST &func)
 {
   int ret = OB_SUCCESS;
@@ -3411,101 +3411,65 @@ int ObPLResolver::resolve_cparams(ObIArray<ObRawExpr*> &exprs,
     if (OB_ISNULL(params.at(i))) { // missing parameter
       if (OB_ISNULL(formal_param)) {
         ret = OB_ERR_UNEXPECTED;
+      } else if (formal_param->get_default_value().empty()) {
+        ret = OB_ERR_SP_WRONG_ARG_NUM;
       } else {
-        if (PL_CALL == stmt->get_type()) {
-          if (formal_param->get_default_value().empty()) {
-            ret = OB_ERR_SP_WRONG_ARG_NUM;
-          } else {
-            ObConstRawExpr *default_expr = NULL;
-            OZ (ObRawExprUtils::build_const_int_expr(expr_factory_, ObIntType, 0, default_expr));
-            CK (OB_NOT_NULL(default_expr));
-            OZ (default_expr->add_flag(IS_PL_MOCK_DEFAULT_EXPR));
-            OZ (func.add_expr(default_expr));
-            OZ (resolve_cparam_without_assign(default_expr, i, func, params, expr_idx));
-          }
-        } else if (PL_OPEN == stmt->get_type()
-                   || PL_CURSOR_FOR_LOOP == stmt->get_type()) {
-          int64_t default_idx = static_cast<ObPLVar *>(formal_param)->get_default();
-          if (OB_UNLIKELY(-1 == default_idx)) {
-            ret = OB_ERR_SP_WRONG_ARG_NUM;
-          } else {
-            ObConstRawExpr *default_expr = NULL;
-            OZ (ObRawExprUtils::build_const_int_expr(expr_factory_, ObIntType, default_idx, default_expr));
-            CK (OB_NOT_NULL(default_expr));
-            OZ (default_expr->add_flag(IS_PL_MOCK_DEFAULT_EXPR));
-            OZ (func.add_expr(default_expr));
-            OZ (resolve_cparam_without_assign(default_expr, i, func, params, expr_idx));
-          }
-        } else {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
-    } else if (stmt->get_type() != PL_CALL) { // for cursor, need to add convert to param expr
-      int64_t idx = OB_INVALID_INDEX;
-      CK (PL_CURSOR_FOR_LOOP == stmt->get_type() || PL_OPEN == stmt->get_type());
-      CK (OB_NOT_NULL(formal_param));
-      OZ (convert_cursor_actual_params(
-        params.at(i), pl::get_pl_data_type(*formal_param), func, idx));
-      if (OB_SUCC(ret) && idx != OB_INVALID_INDEX) {
-        expr_idx.at(i) = idx;
+        ObConstRawExpr *default_expr = NULL;
+        OZ (ObRawExprUtils::build_const_int_expr(expr_factory_, ObIntType, 0, default_expr));
+        CK (OB_NOT_NULL(default_expr));
+        OZ (default_expr->add_flag(IS_PL_MOCK_DEFAULT_EXPR));
+        OZ (func.add_expr(default_expr));
+        OZ (resolve_cparam_without_assign(default_expr, i, func, params, expr_idx));
       }
     }
   }
   // Step 5: add params to stmt.
-  if (OB_SUCC(ret)) {
-    if (PL_CALL == stmt->get_type()) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
-        const ObIRoutineParam* param_info = params_list.at(i);
-        ObPLRoutineParamMode param_mode = PL_PARAM_INVALID;
-        int64_t out_idx = OB_INVALID_INDEX;
-        CK (OB_NOT_NULL(param_info));
-        OX (param_mode = static_cast<ObPLRoutineParamMode>(param_info->get_mode()));
-        CK (param_mode != PL_PARAM_INVALID);
-        CK (OB_NOT_NULL(params.at(i)));
-        if (OB_SUCC(ret)
-            && (PL_PARAM_INOUT == param_mode || PL_PARAM_OUT == param_mode)) {
-          OZ (resolve_inout_param(params.at(i), param_mode, out_idx), K(i), K(params), K(exprs));
-          if (OB_SUCC(ret) && is_question_mark_value(params.at(i), &(current_block_->get_namespace()))) {
-            ObPLDataType data_type;
-            pl::ObPLEnumSetCtx enum_set_ctx(resolve_ctx_.allocator_);
-            if (param_info->is_schema_routine_param()) {
-              const ObRoutineParam* iparam = static_cast<const ObRoutineParam*>(param_info);
-              OX (data_type.set_enum_set_ctx(&enum_set_ctx));
-              OZ (pl::ObPLDataType::transform_from_iparam(iparam,
-                                                          resolve_ctx_.schema_guard_,
-                                                          resolve_ctx_.session_info_,
-                                                          resolve_ctx_.allocator_,
-                                                          resolve_ctx_.sql_proxy_,
-                                                          data_type));
-              const ObUserDefinedType *user_type = NULL;
-              if (OB_SUCC(ret) && OB_INVALID_ID != data_type.get_user_type_id()) {
-                OZ (current_block_->get_namespace().get_pl_data_type_by_id(data_type.get_user_type_id(), user_type));
-              }
-            } else {
-              const ObPLRoutineParam* iparam = static_cast<const ObPLRoutineParam*>(param_info);
-              OX (data_type = iparam->get_type());
-            }
-            OZ (set_question_mark_type( params.at(i), 
-                                        &(current_block_->get_namespace()), 
-                                        &data_type,
-                                        resolve_ctx_.session_info_,
-                                        true));
+  for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
+    const ObIRoutineParam* param_info = params_list.at(i);
+    ObPLRoutineParamMode param_mode = PL_PARAM_INVALID;
+    int64_t out_idx = OB_INVALID_INDEX;
+    CK (OB_NOT_NULL(param_info));
+    OX (param_mode = static_cast<ObPLRoutineParamMode>(param_info->get_mode()));
+    CK (param_mode != PL_PARAM_INVALID);
+    CK (OB_NOT_NULL(params.at(i)));
+    if (OB_SUCC(ret)
+        && (PL_PARAM_INOUT == param_mode || PL_PARAM_OUT == param_mode)) {
+      OZ (resolve_inout_param(params.at(i), param_mode, out_idx), K(i), K(params), K(exprs));
+      if (OB_SUCC(ret) && is_question_mark_value(params.at(i), &(current_block_->get_namespace()))) {
+        ObPLDataType data_type;
+        pl::ObPLEnumSetCtx enum_set_ctx(resolve_ctx_.allocator_);
+        if (param_info->is_schema_routine_param()) {
+          const ObRoutineParam* iparam = static_cast<const ObRoutineParam*>(param_info);
+          OX (data_type.set_enum_set_ctx(&enum_set_ctx));
+          OZ (pl::ObPLDataType::transform_from_iparam(iparam,
+                                                      resolve_ctx_.schema_guard_,
+                                                      resolve_ctx_.session_info_,
+                                                      resolve_ctx_.allocator_,
+                                                      resolve_ctx_.sql_proxy_,
+                                                      data_type));
+          const ObUserDefinedType *user_type = NULL;
+          if (OB_SUCC(ret) && OB_INVALID_ID != data_type.get_user_type_id()) {
+            OZ (current_block_->get_namespace().get_pl_data_type_by_id(data_type.get_user_type_id(), user_type));
           }
+        } else {
+          const ObPLRoutineParam* iparam = static_cast<const ObPLRoutineParam*>(param_info);
+          OX (data_type = iparam->get_type());
         }
-        if (OB_SUCC(ret)
-            && OB_LIKELY(OB_INVALID_INDEX != expr_idx.at(i))) {
-          OZ (static_cast<ObPLCallStmt*>(stmt)->add_param(expr_idx.at(i), param_mode, out_idx));
-        }
+        OZ (set_question_mark_type( params.at(i),
+                                    &(current_block_->get_namespace()),
+                                    &data_type,
+                                    resolve_ctx_.session_info_,
+                                    true));
       }
-    } else { //must be Open Stmt
-      OZ (static_cast<ObPLOpenStmt*>(stmt)->set_params(expr_idx));
+    }
+    if (OB_SUCC(ret)
+        && OB_LIKELY(OB_INVALID_INDEX != expr_idx.at(i))) {
+      OZ (stmt->add_param(expr_idx.at(i), param_mode, out_idx));
     }
   }
   // Step 6: check input parameter legal
-  if (OB_SUCC(ret) && PL_CALL == stmt->get_type()) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
-      OZ (check_in_param_type_legal(params_list.at(i), params.at(i)));
-    }
+  for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
+    OZ (check_in_param_type_legal(params_list.at(i), params.at(i)));
   }
   if (OB_SUCC(ret)) {
     for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
@@ -3628,7 +3592,6 @@ int ObPLResolver::prepare_cursor_declaration(const ObString &cursor_name,
     cursor_type.set_type_from(record_type->get_type_from());
     ObPLDataType symbol_type(PL_CURSOR_TYPE);
     symbol_type.set_user_type_id(PL_CURSOR_TYPE, record_type->get_user_type_id());
-    const ObSEArray<int64_t, 1> formal_params;
     OZ (sql_ns.add_cursor(cursor_name,
                                                    symbol_type,
                                                    prepare_result.route_sql_,
@@ -3641,8 +3604,6 @@ int ObPLResolver::prepare_cursor_declaration(const ObString &cursor_name,
                                                    prepare_result.ref_objects_,
                                                    record_type,
                                                    cursor_type,
-                                                   formal_params,
-                                                   ObPLCursor::DEFINED,
                                                    prepare_result.has_dup_column_name_,
                                                    cursor_index,
                                                    prepare_result.is_skip_locked_));
@@ -3727,73 +3688,12 @@ int ObPLResolver::resolve_open(
           if (cursor->is_for_update()) {
             func.set_modifies_sql_data();
           }
-          if (ObPLCursor::DEFINED != cursor->get_state()) {
-            ret = OB_ERR_SP_UNDECLARED_VAR;
-            LOG_USER_ERROR(OB_ERR_SP_UNDECLARED_VAR, var->get_name().length(), var->get_name().ptr());
-          }
         }
       }
     }
   }
   return ret;
 }
-
-int ObPLResolver::convert_cursor_actual_params(
-  ObRawExpr *expr, ObPLDataType pl_data_type, ObPLFunctionAST &func, int64_t &idx)
-{
-  int ret = OB_SUCCESS;
-  ObDataType *data_type = pl_data_type.get_data_type();
-  ObRawExpr *convert_expr = expr;
-  if (T_SP_CPARAM == expr->get_expr_type()) {
-    ObCallParamRawExpr *call_expr = static_cast<ObCallParamRawExpr *>(expr);
-    CK (OB_NOT_NULL(call_expr));
-    CK (OB_NOT_NULL(call_expr->get_expr()));
-    OX (convert_expr = call_expr->get_expr());
-  }
-  CK (OB_NOT_NULL(convert_expr));
-  if (OB_FAIL(ret)) {
-  } else if (OB_NOT_NULL(data_type)) {
-    OZ (ObRawExprUtils::build_column_conv_expr(&resolve_ctx_.session_info_,
-                                               expr_factory_,
-                                               data_type->get_obj_type(),
-                                               data_type->get_collation_type(),
-                                               data_type->get_accuracy_value(),
-                                               true,
-                                               NULL,
-                                               NULL,
-                                               convert_expr,
-                                               true /*is_in_pl*/));
-    OZ (func.add_expr(convert_expr));
-    OX (idx = func.get_exprs().count() - 1);
-  } else if (convert_expr->get_result_type().is_null()) {
-    //actual params is null, do nothing
-  } else if (pl_data_type.is_cursor_type()) {
-    if (convert_expr->get_result_type().get_extend_type() != PL_CURSOR_TYPE) {
-      ret = OB_ERR_INVALID_TYPE_FOR_OP;
-      }
-  } else if (!convert_expr->get_result_type().is_ext()) {
-    ret = OB_ERR_INVALID_TYPE_FOR_OP;
-  } else if (pl_data_type.get_user_type_id() != convert_expr->get_result_type().get_udt_id()) {
-    bool is_compatible = false;
-    CK (OB_NOT_NULL(current_block_));
-    if (is_mocked_anonymous_array_id(convert_expr->get_result_type().get_udt_id())) {
-      OZ (check_anonymous_array_compatible(current_block_->get_namespace(),
-                                           convert_expr->get_result_type().get_udt_id(),
-                                           pl_data_type.get_user_type_id(), 
-                                           is_compatible));
-    } else {
-      OZ (check_composite_compatible(current_block_->get_namespace(),
-                                    convert_expr->get_result_type().get_udt_id(),
-                                    pl_data_type.get_user_type_id(),
-                                    is_compatible));
-    }                                
-    if (OB_SUCC(ret) && !is_compatible) {
-      ret = OB_ERR_INVALID_TYPE_FOR_OP;
-    }
-  }
-  return ret;
-}
-
 
 int ObPLResolver::resolve_fetch(
   const peg::Node *parse_tree, ObPLFetchStmt *stmt, ObPLFunctionAST &func)
@@ -7993,8 +7893,6 @@ int ObPLResolver::add_external_cursor(ObPLBlockNS &ns,
                                           cursor.get_ref_objects(),
                                           row_desc,
                                           cursor_type,
-                                          cursor.get_formal_params(),
-                                          cursor.get_state(),
                                           cursor.is_dup_column()));
     OZ (ns.get_cursors().push_back(ns.get_cursor_table()->get_count() - 1));
     OX (index = ns.get_cursor_table()->get_count() - 1);
@@ -8048,9 +7946,6 @@ int ObPLResolver::resolve_local_cursor(
                                 func));
       } else {
         cursor = ns.get_cursors().at(i);
-      }
-      if (OB_SUCC(ret) && !check_mode && ObPLCursor::DUP_DECL == cur->get_state()) {
-        ret = OB_ERR_SP_DUP_CURSOR;
       }
       break;
     }

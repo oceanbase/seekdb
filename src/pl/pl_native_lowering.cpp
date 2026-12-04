@@ -1389,8 +1389,7 @@ private:
   {
     const ObPLCursor *cursor = statement.get_cursor();
     const bool package = is_package_cursor(statement.get_package_id(), statement.get_routine_id());
-    if (cursor == nullptr || !statement.get_params().empty() || !cursor->get_formal_params().empty()
-        || cursor->get_stmt_type() != stmt::T_SELECT || commands_.size() >= UINT32_MAX
+    if (cursor == nullptr || cursor->get_stmt_type() != stmt::T_SELECT || commands_.size() >= UINT32_MAX
         || (!package && !cursor_slot(statement.get_index(), statement.get_package_id(), statement.get_routine_id()))) {
       return false;
     }

@@ -734,15 +734,6 @@ int ObPLPackageManager::get_package_cursor(const ObPLResolveCtx &resolve_ctx,
     ret = OB_ERR_PACKAGE_DOSE_NOT_EXIST;
   }
   OZ (tmp_package->get_cursor(cursor_name, cursor, cursor_idx));
-  if (OB_FAIL(ret) || OB_ISNULL(cursor)) {
-  } else if (ObPLCursor::DUP_DECL == cursor->get_state()) {
-    ret = OB_ERR_SP_DUP_CURSOR;
-  } else if (ObPLCursor::DECLARED == cursor->get_state()) {
-    CK (tmp_package != package_body);
-    CK (OB_NOT_NULL(package_body));
-    OZ (package_body->get_cursor(
-      cursor->get_package_id(), cursor->get_routine_id(), cursor->get_index(), cursor));
-  }
   return ret;
 }
 

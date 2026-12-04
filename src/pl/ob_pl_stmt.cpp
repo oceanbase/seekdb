@@ -217,35 +217,6 @@ int ObPLConditionTable::add_condition(const common::ObString &name, const ObPLCo
   return ret;
 }
 
-int ObPLCursor::set(const ObString &sql,
-               const ObIArray<int64_t> &expr_idxs,
-               const ObString &ps_sql,
-               sql::stmt::StmtType type,
-               bool for_update,
-               ObRecordType *record_type,
-               const ObPLDataType &cursor_type,
-               CursorState state,
-               const ObIArray<share::schema::ObSchemaObjVersion> &ref_objects,
-               const common::ObIArray<int64_t> &params,
-               bool has_dup_column_name
-               )
-{
-  int ret = OB_SUCCESS;
-  set_sql(sql);
-  set_sql_params(expr_idxs);
-  set_ps_sql(ps_sql, type);
-  set_for_update(for_update);
-  set_row_desc(record_type);
-  set_cursor_type(cursor_type);
-  set_state(state);
-  if (has_dup_column_name) {
-    set_dup_column();
-  }
-  OZ (set_ref_objects(ref_objects));
-  OZ (set_formal_params(params));
-  return ret;
-}
-
 int ObPLCursorTable::add_cursor(uint64_t pkg_id,
                                 uint64_t routine_id,
                                 int64_t idx,
@@ -259,8 +230,6 @@ int ObPLCursorTable::add_cursor(uint64_t pkg_id,
                                 const common::ObIArray<ObSchemaObjVersion> &ref_objects,
                                 const ObRecordType* row_desc, //sql returned row description(record)
                                 const ObPLDataType& cursor_type, // cursor return value type(record)
-                                const common::ObIArray<int64_t> &formal_params, // formal parameters of cursor
-                                ObPLCursor::CursorState state,
                                 bool has_dup_column_name,
                                 bool skip_locked)
 {
@@ -282,14 +251,12 @@ int ObPLCursorTable::add_cursor(uint64_t pkg_id,
       cursor->set_hidden_rowid(has_hidden_rowid);
       cursor->set_row_desc(row_desc);
       cursor->set_cursor_type(cursor_type);
-      cursor->set_state(state);
       cursor->set_rowid_table_id(rowid_table_id);
       cursor->set_skip_locked(skip_locked);
       if (has_dup_column_name) {
         cursor->set_dup_column();
       }
       OZ (cursor->set_ref_objects(ref_objects));
-      OZ (cursor->set_formal_params(formal_params));
       OZ (cursors_.push_back(cursor));
     }
   }
@@ -915,8 +882,6 @@ int ObPLBlockNS::add_cursor(const ObString &name,
                             const common::ObIArray<ObSchemaObjVersion> &ref_objects,
                             const ObRecordType *row_desc,
                             const ObPLDataType &cursor_type, // cursor return value type(record)
-                            const common::ObIArray<int64_t> &formal_params,
-                            ObPLCursor::CursorState state,
                             bool has_dup_column_name,
                             int64_t &index,
                             bool skip_locked)
@@ -945,8 +910,6 @@ int ObPLBlockNS::add_cursor(const ObString &name,
                                                       ref_objects,
                                                       row_desc,
                                                       cursor_type,
-                                                      formal_params,
-                                                      state,
                                                       has_dup_column_name,
                                                       skip_locked))) {
     } else {
@@ -3289,7 +3252,7 @@ int ObPLStmtFactory::allocate(ObPLStmtType type, const ObPLStmtBlock *block, ObP
   case PL_OPEN: {
     stmt = static_cast<ObPLStmt*>(allocator_.alloc(sizeof(ObPLOpenStmt)));
     if (NULL != stmt) {
-      stmt = new(stmt)ObPLOpenStmt(allocator_);
+      stmt = new(stmt)ObPLOpenStmt();
     }
   }
     break;

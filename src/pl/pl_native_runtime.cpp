@@ -1611,8 +1611,7 @@ runtime::PackageCursor runtime::lookup_package_cursor(const NativeSqlPrepareCont
     if (index != OB_INVALID_INDEX) {
       const auto *cursor = scope->get_cursor_table()->get_cursor(index);
       // CREATE PACKAGE BODY analyzes a provisional package without a catalog ID.
-      if (cursor->is_routine_cursor() || cursor->get_state() != ObPLCursor::DEFINED
-          || cursor->get_stmt_type() != stmt::T_SELECT || !cursor->get_formal_params().empty()) {
+      if (cursor->is_routine_cursor() || cursor->get_stmt_type() != stmt::T_SELECT) {
         return {CursorScope::Unsupported, 0};
       }
       const auto *expressions = scope->get_exprs();

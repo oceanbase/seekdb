@@ -451,22 +451,12 @@ class ObPLCursor
 {
 public:
 
-  enum CursorState {
-    INVALID = -1,
-    DEFINED = 0,
-    DECLARED,
-    DUP_DECL,
-    PASSED_IN,
-  };
-
   ObPLCursor(common::ObIAllocator &allocator)
     : pkg_id_(OB_INVALID_ID),
       routine_id_(OB_INVALID_ID),
       idx_(OB_INVALID_INDEX),
       value_(allocator),
       cursor_type_(),
-      formal_params_(allocator),
-      state_(INVALID),
       has_dup_column_name_(false) {}
   virtual ~ObPLCursor() {}
 
@@ -504,32 +494,13 @@ public:
   inline const ObRecordType* get_row_desc() const { return value_.get_row_desc(); }
   inline void set_cursor_type(const ObPLDataType& cursor_type) { cursor_type_ = cursor_type; }
   inline const ObPLDataType& get_cursor_type() const { return cursor_type_; }
-  inline const common::ObIArray<int64_t> &get_formal_params() const { return formal_params_; }
-  inline int64_t get_formal_param(int64_t i) const { return formal_params_.at(i); }
-  inline int set_formal_params(const common::ObIArray<int64_t> &params) { return formal_params_.assign(params); }
-  inline int add_formal_param(int64_t expr) { return formal_params_.push_back(expr); }
-  inline CursorState get_state() const { return state_; }
-  inline void set_state(CursorState state) { state_ = state; }
   inline uint64_t get_rowid_table_id() const { return value_.get_rowid_table_id(); }
   inline void set_rowid_table_id(uint64 table_id) { value_.set_rowid_table_id(table_id); }
   inline void set_dup_column() { has_dup_column_name_ = true; }
   inline bool is_dup_column() const { return has_dup_column_name_; }
 
-  int set(const ObString &sql,
-                 const ObIArray<int64_t> &expr_idxs,
-                 const common::ObString &ps_sql,
-                 sql::stmt::StmtType type,
-                 bool for_update,
-                 ObRecordType *record_type,
-                 const ObPLDataType &cursor_type,
-                 CursorState state,
-                 const ObIArray<share::schema::ObSchemaObjVersion> &ref_objects,
-                 const common::ObIArray<int64_t> &params,
-                 bool has_dup_column_name
-                 );
-
   TO_STRING_KV(
-    K_(pkg_id), K_(routine_id), K_(idx), K_(value), K_(cursor_type), K_(formal_params), K_(state), K_(has_dup_column_name));
+    K_(pkg_id), K_(routine_id), K_(idx), K_(value), K_(cursor_type), K_(has_dup_column_name));
 
 protected:
   uint64_t pkg_id_;
@@ -537,8 +508,6 @@ protected:
   int64_t idx_; // index pointing to ObPLSymbolTable
   ObPLSql value_;
   ObPLDataType cursor_type_;
-  ObPLSEArray<int64_t> formal_params_;
-  CursorState state_;
   bool has_dup_column_name_;
 };
 
@@ -568,8 +537,6 @@ public:
                  const common::ObIArray<share::schema::ObSchemaObjVersion> &ref_objects,
                  const ObRecordType* row_desc,
                  const ObPLDataType &cursor_type,
-                 const common::ObIArray<int64_t> &formal_params,
-                 ObPLCursor::CursorState state = ObPLCursor::DEFINED,
                  bool has_dup_column_name = false,
                  bool skip_locked = false);
 
@@ -1154,8 +1121,6 @@ public:
                  const common::ObIArray<share::schema::ObSchemaObjVersion> &ref_objects,
                  const ObRecordType* row_desc,
                  const ObPLDataType& cursor_type,
-                 const common::ObIArray<int64_t> &formal_params,
-                 ObPLCursor::CursorState state,
                  bool has_dup_column_name,
                  int64_t &index,
                  bool skip_locked = false);
@@ -2468,18 +2433,11 @@ private:
 class ObPLOpenStmt : public ObPLStmt
 {
 public:
-  ObPLOpenStmt(common::ObIAllocator &allocator, ObPLStmtType type = PL_OPEN)
-      : ObPLStmt(type),
-        cur_idx_(common::OB_INVALID_INDEX),
-        params_(allocator) {}
+  ObPLOpenStmt() : ObPLStmt(PL_OPEN), cur_idx_(common::OB_INVALID_INDEX) {}
   virtual ~ObPLOpenStmt() {}
 
   inline int64_t get_cursor_index() const { return cur_idx_; }
   inline void set_cursor_index(int64_t idx) { cur_idx_ = idx; }
-  inline const ObIArray<int64_t> &get_params() const { return params_; }
-  inline int set_params(const ObIArray<int64_t> &params) { return params_.assign(params); }
-  inline int add_param(int64_t param) { return params_.push_back(param); }
-
   inline uint64_t get_package_id() const
   {
     return NULL == get_cursor()
@@ -2509,11 +2467,10 @@ public:
     return ObPLStmt::get_cursor(cur_idx_);
   }
 
-  TO_STRING_KV(K_(type), K_(label), K_(cur_idx), K_(params));
+  TO_STRING_KV(K_(type), K_(label), K_(cur_idx));
 
 protected:
   int64_t cur_idx_; //index in the cursor table
-  ObPLSEArray<int64_t> params_;
 };
 
 class ObPLFetchStmt : public ObPLStmt, public ObPLInto

@@ -708,7 +708,7 @@ private:
 
   int resolve_cparams(ObIArray<ObRawExpr*> &exprs,
                       const common::ObIArray<share::schema::ObIRoutineParam*> &params_list,
-                      ObPLStmt *stmt,
+                      ObPLCallStmt *stmt,
                       ObPLFunctionAST &func);
   int resolve_cparam_with_assign(ObRawExpr *expr,
                       const common::ObIArray<share::schema::ObIRoutineParam*> &params_list,
@@ -846,10 +846,6 @@ private:
 
   int resolve_question_mark_node(const peg::Node *into_node, ObRawExpr *&into_expr);
 
-  int convert_cursor_actual_params(ObRawExpr *expr,
-                                   ObPLDataType pl_data_type,
-                                   ObPLFunctionAST &func,
-                                   int64_t &idx);
   int check_update_column(const ObPLBlockNS &ns, const ObIArray<ObObjAccessIdx>& access_idxs);
   static bool check_with_rowid(const ObString &routine_name,
                                bool is_for_trigger);

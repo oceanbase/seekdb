@@ -707,21 +707,6 @@ int ObPLBuilder::check_package_body_legal(const ObPLBlockNS *parent_ns,
                                       spec_routine_info->get_col_number(), package_ast.get_db_name(), package_ast.get_name(), ObString());
     }
   }
-  CK (OB_NOT_NULL(parent_ns->get_cursor_table()));
-  for (int i = 0; OB_SUCC(ret) && i < parent_ns->get_cursor_table()->get_count(); ++i) {
-    const ObPLCursor *cursor = parent_ns->get_cursor_table()->get_cursor(i);
-    CK (OB_NOT_NULL(cursor));
-    if (OB_SUCC(ret) && cursor->get_state() != ObPLCursor::DEFINED) {
-      const ObPLVar *var = NULL;
-      OZ (parent_ns->get_cursor_var(
-        cursor->get_package_id(), cursor->get_routine_id(), cursor->get_index(), var));
-      CK (OB_NOT_NULL(var));
-      if (OB_SUCC(ret)) {
-        ret = OB_ERR_ITEM_NOT_IN_BODY;
-        LOG_USER_ERROR(OB_ERR_ITEM_NOT_IN_BODY, var->get_name().length(), var->get_name().ptr());
-      }
-    }
-  }
   return ret;
 }
 
@@ -1136,8 +1121,6 @@ int ObPLBuilder::generate_package_cursors(
                                   ast_cursor->get_ref_objects(),
                                   row_desc,
                                   cursor_type,
-                                  ast_cursor->get_formal_params(),
-                                  ast_cursor->get_state(),
                                   ast_cursor->is_dup_column()));
     }
   }
