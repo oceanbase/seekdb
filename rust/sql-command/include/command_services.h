@@ -80,6 +80,20 @@ int32_t bind_foreign_key_catalog_reference(
     StoredForeignKeyCatalog &catalog, ForeignKeyCatalogReference reference) noexcept;
 ForeignKeyCatalogParent lookup_foreign_key_catalog_parent(
     StoredForeignKeyCatalog &catalog, ForeignKeyCatalogLookup lookup) noexcept;
+struct SchemaChangeCatalog;
+struct SchemaChangeVersion;
+int32_t check_schema_change_ready(SchemaChangeCatalog &catalog) noexcept;
+int32_t initialize_schema_change(SchemaChangeCatalog &catalog) noexcept;
+SchemaChangeVersion read_schema_change_version(SchemaChangeCatalog &catalog) noexcept;
+int32_t start_schema_change(SchemaChangeCatalog &catalog, int64_t version) noexcept;
+int32_t check_schema_change(SchemaChangeCatalog &catalog) noexcept;
+int32_t generate_schema_change(SchemaChangeCatalog &catalog) noexcept;
+int32_t write_schema_change(SchemaChangeCatalog &catalog) noexcept;
+bool schema_change_started(const SchemaChangeCatalog &catalog) noexcept;
+int32_t before_schema_change_commit(SchemaChangeCatalog &catalog) noexcept;
+int32_t end_schema_change(SchemaChangeCatalog &catalog, bool commit) noexcept;
+int32_t publish_schema_change(SchemaChangeCatalog &catalog) noexcept;
+int32_t adjust_schema_change_result(SchemaChangeCatalog &catalog, int32_t code) noexcept;
 struct SchemaDependencyCatalog;
 struct SchemaDependencyEntry;
 struct SchemaDependencyBatch;

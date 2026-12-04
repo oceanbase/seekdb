@@ -22,6 +22,7 @@ mod create_catalog;
 mod view_generation;
 mod view_persistence;
 mod schema_dependency;
+mod serial_create;
 pub mod column_definition;
 mod column_default;
 mod column_attributes;

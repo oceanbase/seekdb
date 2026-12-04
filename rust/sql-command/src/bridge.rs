@@ -439,6 +439,11 @@ mod ffi {
         version: i64,
     }
 
+    struct SchemaChangeVersion {
+        code: i32,
+        version: i64,
+    }
+
     enum ViewReferenceType {
         TableOrView,
         RoutineOrPackage,
@@ -6089,6 +6094,19 @@ mod ffi {
         fn lookup_foreign_key_catalog_parent(
             catalog: Pin<&mut StoredForeignKeyCatalog>, lookup: ForeignKeyCatalogLookup,
         ) -> ForeignKeyCatalogParent;
+        type SchemaChangeCatalog;
+        fn check_schema_change_ready(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
+        fn initialize_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
+        fn read_schema_change_version(catalog: Pin<&mut SchemaChangeCatalog>) -> SchemaChangeVersion;
+        fn start_schema_change(catalog: Pin<&mut SchemaChangeCatalog>, version: i64) -> i32;
+        fn check_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
+        fn generate_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
+        fn write_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
+        fn schema_change_started(catalog: &SchemaChangeCatalog) -> bool;
+        fn before_schema_change_commit(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
+        fn end_schema_change(catalog: Pin<&mut SchemaChangeCatalog>, commit: bool) -> i32;
+        fn publish_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
+        fn adjust_schema_change_result(catalog: Pin<&mut SchemaChangeCatalog>, code: i32) -> i32;
         type SchemaDependencyCatalog;
         fn read_schema_dependency(catalog: &SchemaDependencyCatalog, slot: usize) -> SchemaDependencyEntry;
         fn read_view_reference(catalog: &SchemaDependencyCatalog, slot: usize) -> ViewReferenceEntry;
@@ -7553,6 +7571,7 @@ mod ffi {
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
+        fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
             max_version: i64,
@@ -13659,6 +13678,67 @@ impl From<crate::schema_dependency::Kind> for ffi::SchemaDependencyKind {
             Kind::Unsupported => Self::Unsupported,
         }
     }
+}
+
+struct SchemaChangeWire<'a>(Pin<&'a mut ffi::SchemaChangeCatalog>);
+
+impl crate::serial_create::SchemaChange for SchemaChangeWire<'_> {
+    type Error = i32;
+
+    fn check_ready(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_schema_change_ready(self.0.as_mut()))
+    }
+
+    fn initialize(&mut self) -> Result<(), i32> {
+        service_result(ffi::initialize_schema_change(self.0.as_mut()))
+    }
+
+    fn local_schema_version(&mut self) -> Result<i64, i32> {
+        let version = ffi::read_schema_change_version(self.0.as_mut());
+        service_result(version.code).map(|()| version.version)
+    }
+
+    fn begin(&mut self, schema_version: i64) -> Result<(), i32> {
+        service_result(ffi::start_schema_change(self.0.as_mut(), schema_version))
+    }
+
+    fn check_schemas(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_schema_change(self.0.as_mut()))
+    }
+
+    fn generate_schemas(&mut self) -> Result<(), i32> {
+        service_result(ffi::generate_schema_change(self.0.as_mut()))
+    }
+
+    fn write_schemas(&mut self) -> Result<(), i32> {
+        service_result(ffi::write_schema_change(self.0.as_mut()))
+    }
+
+    fn transaction_started(&self) -> bool {
+        ffi::schema_change_started(&self.0)
+    }
+
+    fn before_commit(&mut self) -> Result<(), i32> {
+        service_result(ffi::before_schema_change_commit(self.0.as_mut()))
+    }
+
+    fn end(&mut self, commit: bool) -> Result<(), i32> {
+        service_result(ffi::end_schema_change(self.0.as_mut(), commit))
+    }
+
+    fn publish(&mut self) -> Result<(), i32> {
+        service_result(ffi::publish_schema_change(self.0.as_mut()))
+    }
+
+    fn adjust_result(&mut self, result: Result<(), i32>) -> Result<(), i32> {
+        service_result(ffi::adjust_schema_change_result(self.0.as_mut(), result.err().unwrap_or_default()))
+    }
+}
+
+fn execute_serial_schema_change(catalog: Pin<&mut ffi::SchemaChangeCatalog>) -> i32 {
+    crate::serial_create::execute_schema_change(&mut SchemaChangeWire(catalog))
+        .err()
+        .unwrap_or_default()
 }
 
 struct SchemaDependencyWire<'a>(Pin<&'a mut ffi::SchemaDependencyCatalog>);

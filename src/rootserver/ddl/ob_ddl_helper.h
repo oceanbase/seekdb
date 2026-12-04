@@ -22,6 +22,7 @@ namespace oceanbase
 {
 namespace sql::command
 {
+struct SchemaChangeCatalog;
 struct ActiveDdlDatabaseCatalog
 {
   share::schema::ObSchemaGuardWrapper &guard;
@@ -80,6 +81,7 @@ protected:
   share::schema::ObSchemaGuardWrapper schema_guard_wrapper_;
 
 private:
+  friend struct sql::command::SchemaChangeCatalog;
   const char *ddl_type_;
   ObDDLSQLTransaction trans_;
   DISALLOW_COPY_AND_ASSIGN(ObDDLHelper);

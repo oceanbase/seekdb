@@ -59,36 +59,105 @@ int ObDDLHelper::check_inner_stat_()
   return OB_ISNULL(ddl_service_) ? OB_NOT_INIT : OB_SUCCESS;
 }
 
-int ObDDLHelper::execute()
+namespace oceanbase::sql::command
 {
-  int ret = OB_SUCCESS;
-  int64_t schema_version = OB_INVALID_VERSION;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(init_())) {
-  } else if (OB_FAIL(schema_guard_wrapper_.get_local_schema_version(schema_version))) {
-  } else if (OB_FAIL(trans_.start(sql_proxy_, schema_version))) {
-  } else {
-    if (OB_FAIL(check_schemas_())) {
-    } else if (OB_FAIL(generate_schemas_())) {
-    } else if (OB_FAIL(operate_schemas_())) {
-    }
+struct SchemaChangeCatalog
+{
+  ObDDLHelper &helper;
+
+  int check_ready() { return helper.check_inner_stat_(); }
+  int initialize() { return helper.init_(); }
+
+  SchemaChangeVersion local_schema_version()
+  {
+    int64_t version = OB_INVALID_VERSION;
+    const int code = helper.schema_guard_wrapper_.get_local_schema_version(version);
+    return {code, version};
   }
 
-  if (trans_.is_started()) {
-    if (OB_SUCC(ret)) {
-      DEBUG_SYNC(BEFORE_CREATE_TABLE_TRANS_COMMIT);
-      if (THIS_WORKER.is_timeout_ts_valid() && THIS_WORKER.is_timeout()) {
-        ret = OB_TIMEOUT;
-      }
-    }
-    const int end_ret = trans_.end(OB_SUCC(ret));
-    if (OB_SUCC(ret)) {
-      ret = end_ret;
-    }
+  int begin(int64_t version) { return helper.trans_.start(helper.sql_proxy_, version); }
+  int check_schemas() { return helper.check_schemas_(); }
+  int generate_schemas() { return helper.generate_schemas_(); }
+  int write_schemas() { return helper.operate_schemas_(); }
+  bool transaction_started() const { return helper.trans_.is_started(); }
+
+  int before_commit()
+  {
+    DEBUG_SYNC(BEFORE_CREATE_TABLE_TRANS_COMMIT);
+    return THIS_WORKER.is_timeout_ts_valid() && THIS_WORKER.is_timeout() ? OB_TIMEOUT : OB_SUCCESS;
   }
-  if (OB_SUCC(ret) && OB_FAIL(ddl_service_->publish_schema())) {
-  }
-  ret = construct_and_adjust_result_(ret);
+
+  int end(bool commit) { return helper.trans_.end(commit); }
+  int publish() { return helper.ddl_service_->publish_schema(); }
+  int adjust_result(int code) { return helper.construct_and_adjust_result_(code); }
+};
+
+int32_t check_schema_change_ready(SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.check_ready();
+}
+
+int32_t initialize_schema_change(SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.initialize();
+}
+
+SchemaChangeVersion read_schema_change_version(SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.local_schema_version();
+}
+
+int32_t start_schema_change(SchemaChangeCatalog &catalog, int64_t version) noexcept
+{
+  return catalog.begin(version);
+}
+
+int32_t check_schema_change(SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.check_schemas();
+}
+
+int32_t generate_schema_change(SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.generate_schemas();
+}
+
+int32_t write_schema_change(SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.write_schemas();
+}
+
+bool schema_change_started(const SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.transaction_started();
+}
+
+int32_t before_schema_change_commit(SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.before_commit();
+}
+
+int32_t end_schema_change(SchemaChangeCatalog &catalog, bool commit) noexcept
+{
+  return catalog.end(commit);
+}
+
+int32_t publish_schema_change(SchemaChangeCatalog &catalog) noexcept
+{
+  return catalog.publish();
+}
+
+int32_t adjust_schema_change_result(SchemaChangeCatalog &catalog, int32_t code) noexcept
+{
+  return catalog.adjust_result(code);
+}
+} // namespace oceanbase::sql::command
+
+int ObDDLHelper::execute()
+{
+  using namespace oceanbase::sql::command;
+  SchemaChangeCatalog catalog{*this};
+  const int ret = execute_serial_schema_change(catalog);
   FORCE_PRINT_TRACE(THE_RS_TRACE, ddl_type_);
   return ret;
 }
