@@ -5179,7 +5179,7 @@ pub enum CompiledParameterDefault {
     Constant(Value),
     SqlExpression,
     VariableExpression,
-    StoredFunctionExpression,
+    StoredFunctionExpression { count: usize },
 }
 
 /// Recognize equivalent declarations without evaluating their SQL expressions.
@@ -5230,7 +5230,8 @@ pub fn compile_parameter_default(
                 .map(|expression| match expression {
                     sql_parser::ParameterDefaultExpression::Scalar => CompiledParameterDefault::SqlExpression,
                     sql_parser::ParameterDefaultExpression::Variable => CompiledParameterDefault::VariableExpression,
-                    sql_parser::ParameterDefaultExpression::StoredFunction => CompiledParameterDefault::StoredFunctionExpression,
+                    sql_parser::ParameterDefaultExpression::StoredFunction { count } =>
+                        CompiledParameterDefault::StoredFunctionExpression { count },
                 })),
     }
 }

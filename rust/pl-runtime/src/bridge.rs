@@ -177,6 +177,7 @@ mod ffi {
     struct CompiledParameterDefault {
         kind: ParameterDefaultKind,
         value: Scalar,
+        stored_function_count: usize,
     }
 
     struct SqlArgumentType {
@@ -1399,14 +1400,15 @@ fn compile_parameter_default(
             &|name| ffi::package_name_exists(context, name.as_bytes()),
         )
     });
-    let (kind, value) = match value {
-        Some(Default::Constant(value)) => (ParameterDefaultKind::Constant, value),
-        Some(Default::SqlExpression) => (ParameterDefaultKind::SqlExpression, Value::Null),
-        Some(Default::VariableExpression) => (ParameterDefaultKind::VariableExpression, Value::Null),
-        Some(Default::StoredFunctionExpression) => (ParameterDefaultKind::StoredFunctionExpression, Value::Null),
-        None => (ParameterDefaultKind::Unsupported, Value::Null),
+    let (kind, value, stored_function_count) = match value {
+        Some(Default::Constant(value)) => (ParameterDefaultKind::Constant, value, 0),
+        Some(Default::SqlExpression) => (ParameterDefaultKind::SqlExpression, Value::Null, 0),
+        Some(Default::VariableExpression) => (ParameterDefaultKind::VariableExpression, Value::Null, 0),
+        Some(Default::StoredFunctionExpression { count }) =>
+            (ParameterDefaultKind::StoredFunctionExpression, Value::Null, count),
+        None => (ParameterDefaultKind::Unsupported, Value::Null, 0),
     };
-    ffi::CompiledParameterDefault { kind, value: value.into() }
+    ffi::CompiledParameterDefault { kind, value: value.into(), stored_function_count }
 }
 
 fn equivalent_parameter_defaults(left: &sql_parser::Node, right: &sql_parser::Node, target: ffi::RoutineType) -> bool {

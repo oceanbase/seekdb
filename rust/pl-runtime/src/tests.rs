@@ -234,21 +234,26 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
     ] {
         assert_eq!(bind(source), Some(CompiledParameterDefault::VariableExpression), "{source}");
     }
-    for source in [
-        "catalog_fn(3)",
-        "catalog_database.catalog_fn(ABS(-7))",
-        "user_package.f(1)",
+    for (source, count) in [
+        ("catalog_fn(3)", 1),
+        ("catalog_database.catalog_fn(ABS(-7))", 1),
+        ("user_package.f(1)", 1),
+        ("catalog_fn(3) + 1", 1),
+        ("catalog_fn(@v)", 1),
+        ("catalog_fn(@@LOCAL.auto_increment_increment)", 1),
+        ("catalog_fn(other_fn(1))", 2),
+        ("IF(1, catalog_fn(@v), other_fn(1))", 2),
+        ("SIN(1) + catalog_fn(7)", 2),
     ] {
-        assert_eq!(bind(source), Some(CompiledParameterDefault::StoredFunctionExpression), "{source}");
+        assert_eq!(bind(source), Some(CompiledParameterDefault::StoredFunctionExpression { count }), "{source}");
     }
     for source in [
         "v + 1",
         "@@unknown_pl_session_setting + 1",
         "(@v := 1)",
         "IF(1, 17, v)",
-        "local_fn(3) + 1",
-        "catalog_fn(@v)",
-        "catalog_fn(other_fn(1))",
+        "catalog_fn(v)",
+        "catalog_fn(@@unknown_pl_session_setting)",
         "ABS(1, 2)",
         "ROUND()",
         "'x'",

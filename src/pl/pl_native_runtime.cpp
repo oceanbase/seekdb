@@ -2044,7 +2044,7 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ParsedSql 
                                const std::vector<NativeBinding> &bindings, size_t start,
                                size_t count, size_t offset, bool control_cast_warnings, ObRawExpr *&expression,
                                const ObDataType *assignment_type, bool report_location,
-                               StoredFunctions functions_mode, bool predicate)
+                               StoredFunctions functions_mode, bool predicate, size_t expected_external_functions = 0)
 {
   int ret = OB_SUCCESS;
   CK (OB_NOT_NULL(parsed.statement()));
@@ -2084,8 +2084,12 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ParsedSql 
   CK (OB_NOT_NULL(expression));
   CK ((functions_mode != StoredFunctions::Disallowed || columns.empty())
       && aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());
-  OV ((functions_mode != StoredFunctions::Required && functions_mode != StoredFunctions::ExternalDefault)
-      || !columns.empty(), OB_NOT_SUPPORTED);
+  OV (functions_mode != StoredFunctions::Required || !columns.empty(), OB_NOT_SUPPORTED);
+  // A name outside the builtin whitelist can still be a SQL builtin. In that
+  // case the raw expression builder emits no catalog function for that name.
+  OV (functions_mode != StoredFunctions::ExternalDefault
+      || (expected_external_functions != 0
+          && static_cast<size_t>(columns.count()) == expected_external_functions), OB_NOT_SUPPORTED);
   ObSEArray<ObRawExpr *, 2> bound;
   for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
     ObRawExpr *function = nullptr;
@@ -2874,7 +2878,7 @@ static int parse_package_default(ObIAllocator &allocator, const ObDataTypeCastPa
 }
 
 static bool can_prepare_function_default(const NativeSqlPrepareContext &context, const ParsedSql &parsed,
-                                         const ObDataType &assignment_type)
+                                         const ObDataType &assignment_type, size_t expected_external_functions)
 {
   ObArenaAllocator allocator("PLDefaultType");
   ObPLFunctionAST ast(allocator);
@@ -2884,7 +2888,7 @@ static bool can_prepare_function_default(const NativeSqlPrepareContext &context,
   ObRawExpr *expression = nullptr;
   ObWarningBufferIgnoreScope discard_probe_diagnostics;
   return prepare_sql_scalar(probe, parsed, {}, 0, 0, 0, false, expression, &assignment_type,
-                            false, StoredFunctions::ExternalDefault, false) == OB_SUCCESS;
+                            false, StoredFunctions::ExternalDefault, false, expected_external_functions) == OB_SUCCESS;
 }
 
 static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPLRoutineInfo &routine,
@@ -2931,12 +2935,12 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
           }
           ObRawExpr *raw_expression = nullptr;
           if (supported && stored_function) {
-            supported = can_prepare_function_default(context, parsed, *type);
+            supported = can_prepare_function_default(context, parsed, *type, compiled.stored_function_count);
           }
           if (supported && (compiled.kind == Kind::SqlExpression || compare_resolved)) {
             const auto functions = stored_function ? StoredFunctions::ExternalDefault : StoredFunctions::Disallowed;
             OZ (prepare_sql_scalar(context, parsed, {}, 0, 0, 0, false, raw_expression,
-                                   type, false, functions, false));
+                                   type, false, functions, false, compiled.stored_function_count));
           } else if (supported && compiled.kind == Kind::Constant) {
             ObObj value;
             ObConstRawExpr *expression = nullptr;

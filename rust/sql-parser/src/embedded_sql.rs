@@ -218,7 +218,7 @@ impl<'a> PlSqlExpression<'a> {
         {
             return None;
         }
-        let mut stored_function = false;
+        let mut stored_function_count = 0;
         let reads_session = pl_scalar_syntax(
             root, false, PlScalarScope::ParameterDefault(system_variable_exists), |node, _| {
                 if let Some((name, arguments)) = node.unqualified_call() {
@@ -233,18 +233,16 @@ impl<'a> PlSqlExpression<'a> {
                 {
                     return false;
                 }
-                // The catalog must confirm this is an external stored function.
-                // Limit host probing to a direct call with scalar inputs.
-                stored_function = std::ptr::eq(node, root);
-                stored_function
+                // The host must resolve every candidate as an external stored function.
+                stored_function_count += 1;
+                true
             },
         )?;
-        match (stored_function, reads_session) {
-            (true, false) => Some(ParameterDefaultExpression::StoredFunction),
-            (true, true) => None,
-            (false, true) => Some(ParameterDefaultExpression::Variable),
-            (false, false) if root.kind != Kind::Unary => Some(ParameterDefaultExpression::Scalar),
-            (false, false) => None,
+        match (stored_function_count, reads_session) {
+            (0, true) => Some(ParameterDefaultExpression::Variable),
+            (0, false) if root.kind != Kind::Unary => Some(ParameterDefaultExpression::Scalar),
+            (0, false) => None,
+            (count, _) => Some(ParameterDefaultExpression::StoredFunction { count }),
         }
     }
 
@@ -280,7 +278,7 @@ impl<'a> PlSqlExpression<'a> {
 pub enum ParameterDefaultExpression {
     Scalar,
     Variable,
-    StoredFunction,
+    StoredFunction { count: usize },
 }
 
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
