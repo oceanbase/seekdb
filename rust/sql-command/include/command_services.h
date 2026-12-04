@@ -57,6 +57,11 @@ ForeignKeyIndexFacts read_foreign_key_index(
     ForeignKeyIndexCatalog &catalog, size_t slot, bool unique_only) noexcept;
 rust::Slice<const uint8_t> foreign_key_index_column(const ForeignKeyIndexCatalog &catalog, size_t slot) noexcept;
 bool foreign_key_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept;
+struct ForeignKeyActionCatalog;
+struct ForeignKeyActionColumn;
+struct ForeignKeyGeneratedBase;
+ForeignKeyActionColumn read_foreign_key_action_column(const ForeignKeyActionCatalog &catalog, size_t slot) noexcept;
+ForeignKeyGeneratedBase read_foreign_key_generated_base(const ForeignKeyActionCatalog &catalog, uint64_t column) noexcept;
 struct CheckRefillCatalog;
 struct CheckRefillWriter;
 struct CheckRenameCatalog;

@@ -311,6 +311,39 @@ mod ffi {
         ShortChildColumn,
     }
 
+    enum SelfForeignKeyDiagnostic {
+        Valid,
+        Empty,
+        Overlap,
+    }
+
+    struct ForeignKeyActionColumn {
+        present: bool,
+        id: u64,
+        generated: bool,
+        nullable: bool,
+    }
+
+    struct ForeignKeyGeneratedBase {
+        code: i32,
+        matched: bool,
+    }
+
+    enum ForeignKeySetNullDiagnostic {
+        Valid,
+        MissingColumn,
+        GeneratedColumn,
+        NotNullable,
+        StoredGeneratedBase,
+        CatalogError,
+    }
+
+    struct ForeignKeySetNullResult {
+        diagnostic: ForeignKeySetNullDiagnostic,
+        code: i32,
+        slot: usize,
+    }
+
     enum ForeignKeyIndexBinding {
         Resolver,
         SelfUnique,
@@ -5307,6 +5340,9 @@ mod ffi {
         ) -> ForeignKeyIndexFacts;
         fn foreign_key_index_column(catalog: &ForeignKeyIndexCatalog, slot: usize) -> &[u8];
         fn foreign_key_column_names_equal(left: &[u8], right: &[u8]) -> bool;
+        type ForeignKeyActionCatalog;
+        fn read_foreign_key_action_column(catalog: &ForeignKeyActionCatalog, slot: usize) -> ForeignKeyActionColumn;
+        fn read_foreign_key_generated_base(catalog: &ForeignKeyActionCatalog, column: u64) -> ForeignKeyGeneratedBase;
         fn drop_alteration_foreign_key(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> i32;
         fn drop_alteration_check(ctx: Pin<&mut AlterTableCompileAdapter>, name: &[u8]) -> AlterCheckResult;
         fn change_alteration_check_enforcement(
@@ -6521,6 +6557,12 @@ mod ffi {
         fn foreign_key_columns_match_key(
             referenced: &[IndexColumnName<'_>], columns: &[IndexColumnName<'_>],
         ) -> bool;
+        fn validate_self_foreign_key_columns(
+            child: &[IndexColumnName<'_>], parent: &[IndexColumnName<'_>],
+        ) -> SelfForeignKeyDiagnostic;
+        fn validate_foreign_key_set_null(
+            catalog: &ForeignKeyActionCatalog, child_count: usize, on_delete: bool, on_update: bool,
+        ) -> ForeignKeySetNullResult;
         fn record_index_add_name(history: &mut IndexNameHistory, name: &[u8]) -> IndexAlterNameResult;
         fn find_duplicate_auxiliary_index_name(names: &[IndexColumnName<'_>]) -> usize;
         fn index_prefix_column(
@@ -9583,6 +9625,62 @@ fn foreign_key_columns_match_key(
     crate::foreign_key::matches_prefix(
         &referenced, columns.iter().map(|name| name.text), ffi::foreign_key_column_names_equal,
     )
+}
+
+fn validate_self_foreign_key_columns(
+    child: &[ffi::IndexColumnName<'_>],
+    parent: &[ffi::IndexColumnName<'_>],
+) -> ffi::SelfForeignKeyDiagnostic {
+    use crate::foreign_key::{self, SelfReferenceError};
+    use ffi::SelfForeignKeyDiagnostic as Wire;
+    let child: Vec<_> = child.iter().map(|column| column.text).collect();
+    let parent: Vec<_> = parent.iter().map(|column| column.text).collect();
+    match foreign_key::validate_self_reference(&child, &parent) {
+        Ok(()) => Wire::Valid,
+        Err(SelfReferenceError::Empty) => Wire::Empty,
+        Err(SelfReferenceError::Overlap) => Wire::Overlap,
+    }
+}
+
+struct ForeignKeyActions<'a>(&'a ffi::ForeignKeyActionCatalog);
+
+impl crate::foreign_key::ActionCatalog for ForeignKeyActions<'_> {
+    type Error = i32;
+
+    fn child_column(&self, slot: usize) -> Option<crate::foreign_key::ActionColumn> {
+        let facts = ffi::read_foreign_key_action_column(self.0, slot);
+        facts.present.then_some(crate::foreign_key::ActionColumn {
+            id: facts.id,
+            generated: facts.generated,
+            nullable: facts.nullable,
+        })
+    }
+
+    fn stored_generated_base(&self, column: u64) -> Result<bool, i32> {
+        let facts = ffi::read_foreign_key_generated_base(self.0, column);
+        service_result(facts.code).map(|()| facts.matched)
+    }
+}
+
+fn validate_foreign_key_set_null(
+    catalog: &ffi::ForeignKeyActionCatalog,
+    child_count: usize,
+    on_delete: bool,
+    on_update: bool,
+) -> ffi::ForeignKeySetNullResult {
+    use crate::foreign_key::{self, SetNullError};
+    use ffi::ForeignKeySetNullDiagnostic as Wire;
+    let (diagnostic, code, slot) = match foreign_key::validate_set_null(
+        &ForeignKeyActions(catalog), child_count, on_delete, on_update,
+    ) {
+        Ok(()) => (Wire::Valid, 0, 0),
+        Err(SetNullError::MissingColumn) => (Wire::MissingColumn, 0, 0),
+        Err(SetNullError::GeneratedColumn) => (Wire::GeneratedColumn, 0, 0),
+        Err(SetNullError::NotNullable(slot)) => (Wire::NotNullable, 0, slot),
+        Err(SetNullError::StoredGeneratedBase) => (Wire::StoredGeneratedBase, 0, 0),
+        Err(SetNullError::Catalog(code)) => (Wire::CatalogError, code, 0),
+    };
+    ffi::ForeignKeySetNullResult { diagnostic, code, slot }
 }
 
 fn find_duplicate_auxiliary_index_name(names: &[ffi::IndexColumnName<'_>]) -> usize {

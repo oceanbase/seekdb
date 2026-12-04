@@ -158,6 +158,71 @@ pub(crate) fn validate_columns(
     Ok(())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SelfReferenceError {
+    Empty,
+    Overlap,
+}
+
+pub(crate) fn validate_self_reference(
+    child: &[&[u8]],
+    parent: &[&[u8]],
+) -> Result<(), SelfReferenceError> {
+    if child.is_empty() || parent.is_empty() {
+        Err(SelfReferenceError::Empty)
+    } else if parent.iter().any(|column| child.contains(column)) {
+        Err(SelfReferenceError::Overlap)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) struct ActionColumn {
+    pub id: u64,
+    pub generated: bool,
+    pub nullable: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SetNullError<E> {
+    MissingColumn,
+    GeneratedColumn,
+    NotNullable(usize),
+    StoredGeneratedBase,
+    Catalog(E),
+}
+
+pub(crate) trait ActionCatalog {
+    type Error;
+
+    fn child_column(&self, slot: usize) -> Option<ActionColumn>;
+    fn stored_generated_base(&self, column: u64) -> Result<bool, Self::Error>;
+}
+
+pub(crate) fn validate_set_null<C: ActionCatalog>(
+    catalog: &C,
+    child_count: usize,
+    on_delete: bool,
+    on_update: bool,
+) -> Result<(), SetNullError<C::Error>> {
+    use SetNullError::*;
+    if on_delete || on_update {
+        for slot in 0..child_count {
+            let column = catalog.child_column(slot).ok_or(MissingColumn)?;
+            if column.generated {
+                return Err(GeneratedColumn);
+            }
+            if !column.nullable {
+                return Err(NotNullable(slot));
+            }
+            if catalog.stored_generated_base(column.id).map_err(Catalog)? {
+                return Err(StoredGeneratedBase);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexBinding {
     Resolver,
@@ -244,6 +309,60 @@ pub(crate) fn bind_reference_index<C: IndexCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ActionColumns {
+        generated: bool,
+        nullable: bool,
+        stored: Result<bool, i32>,
+    }
+
+    impl ActionCatalog for ActionColumns {
+        type Error = i32;
+
+        fn child_column(&self, slot: usize) -> Option<ActionColumn> {
+            (slot == 0).then_some(ActionColumn {
+                id: 7,
+                generated: self.generated,
+                nullable: self.nullable,
+            })
+        }
+
+        fn stored_generated_base(&self, column: u64) -> Result<bool, i32> {
+            assert_eq!(column, 7);
+            self.stored
+        }
+    }
+
+    #[test]
+    fn set_null_validates_the_first_column_in_diagnostic_order() {
+        use SetNullError::*;
+        let mut catalog = ActionColumns {
+            generated: true,
+            nullable: false,
+            stored: Err(-10),
+        };
+        assert_eq!(validate_set_null(&catalog, 2, false, false), Ok(()));
+        assert_eq!(validate_set_null(&catalog, 2, true, false), Err(GeneratedColumn));
+        catalog.generated = false;
+        assert_eq!(validate_set_null(&catalog, 2, false, true), Err(NotNullable(0)));
+        catalog.nullable = true;
+        assert_eq!(validate_set_null(&catalog, 2, true, true), Err(Catalog(-10)));
+        catalog.stored = Ok(true);
+        assert_eq!(validate_set_null(&catalog, 2, true, false), Err(StoredGeneratedBase));
+        catalog.stored = Ok(false);
+        assert_eq!(validate_set_null(&catalog, 1, true, false), Ok(()));
+        assert_eq!(validate_set_null(&catalog, 2, true, false), Err(MissingColumn));
+    }
+
+    #[test]
+    fn self_reference_checks_overlap_across_positions_with_exact_names() {
+        assert_eq!(validate_self_reference(&[], &[b"a"]), Err(SelfReferenceError::Empty));
+        assert_eq!(
+            validate_self_reference(&[b"a", b"b"], &[b"b", b"c"]),
+            Err(SelfReferenceError::Overlap)
+        );
+        assert_eq!(validate_self_reference(&[b"a", b"b"], &[b"B", b"c"]), Ok(()));
+    }
 
     type Key = (u64, bool, &'static [&'static [u8]]);
 

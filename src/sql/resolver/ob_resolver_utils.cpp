@@ -4012,7 +4012,7 @@ bool foreign_key_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice
   return ObColumnSchemaHashWrapper(syntax_text(left)) == ObColumnSchemaHashWrapper(syntax_text(right));
 }
 
-static int index_reference_names(const ObIArray<ObString> &columns, ObIArray<IndexColumnName> &names)
+static int copy_column_name_views(const ObIArray<ObString> &columns, ObIArray<IndexColumnName> &names)
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
@@ -4034,7 +4034,7 @@ int ObResolverUtils::foreign_key_column_match_index_column(const ObTableSchema &
   using Kind = command::ForeignKeyReferenceKind;
   is_match = false;
   ObSEArray<command::IndexColumnName, 8> names;
-  if (OB_FAIL(command::index_reference_names(parent_columns, names))) {
+  if (OB_FAIL(command::copy_column_name_views(parent_columns, names))) {
   } else {
     const auto *declared = index_arg_list.empty() ? nullptr : &index_arg_list;
     command::ForeignKeyIndexCatalog catalog{parent_table_schema, &schema_checker, declared, nullptr, {}, {}};
@@ -4068,7 +4068,7 @@ int ObResolverUtils::bind_self_foreign_key_index(const ObIArray<ObTableSchema> &
     ret = unique ? OB_SUCCESS : OB_INVALID_ARGUMENT;
   } else if (!unique && !table_schemas.at(0).is_user_table()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(command::index_reference_names(arg.parent_columns_, names))) {
+  } else if (OB_FAIL(command::copy_column_name_views(arg.parent_columns_, names))) {
   } else {
     command::ForeignKeyIndexCatalog catalog{table_schemas.at(0), nullptr, nullptr, &table_schemas, {}, {}};
     const auto mode = unique ? command::ForeignKeyIndexBinding::SelfUnique : command::ForeignKeyIndexBinding::SelfPrefix;
@@ -4083,55 +4083,77 @@ int ObResolverUtils::bind_self_foreign_key_index(const ObIArray<ObTableSchema> &
   return ret;
 }
 
-int ObResolverUtils::check_self_reference_fk_columns_satisfy(
-    const obcall::ObCreateForeignKeyArg &arg)
+int ObResolverUtils::check_self_reference_fk_columns_satisfy(const ObCreateForeignKeyArg &arg)
 {
   int ret = OB_SUCCESS;
-  if (arg.parent_columns_.empty() || arg.child_columns_.empty()) {
-    ret = OB_INVALID_ARGUMENT;
+  using Diagnostic = command::SelfForeignKeyDiagnostic;
+  ObSEArray<command::IndexColumnName, 8> child_columns;
+  ObSEArray<command::IndexColumnName, 8> parent_columns;
+  if (OB_FAIL(command::copy_column_name_views(arg.child_columns_, child_columns))) {
+  } else if (OB_FAIL(command::copy_column_name_views(arg.parent_columns_, parent_columns))) {
   } else {
-    // If it is a self-reference, then the reference columns must all be different
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.parent_columns_.count(); ++i) {
-      for (int64_t j = 0; OB_SUCC(ret) && j < arg.child_columns_.count(); ++j) {
-        if (0 == arg.parent_columns_.at(i).compare(arg.child_columns_.at(j))) {
-          ret = OB_ERR_CANNOT_ADD_FOREIGN;
-        }
-      }
+    switch (command::validate_self_foreign_key_columns(
+        {child_columns.get_data(), static_cast<size_t>(child_columns.count())},
+        {parent_columns.get_data(), static_cast<size_t>(parent_columns.count())})) {
+      case Diagnostic::Valid: break;
+      case Diagnostic::Empty: ret = OB_INVALID_ARGUMENT; break;
+      case Diagnostic::Overlap: ret = OB_ERR_CANNOT_ADD_FOREIGN; break;
+      default: ret = OB_ERR_UNEXPECTED; break;
     }
   }
   return ret;
 }
 
-int ObResolverUtils::check_foreign_key_set_null_satisfy(
-    const obcall::ObCreateForeignKeyArg &arg,
-    const share::schema::ObTableSchema &child_table_schema)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  if (arg.delete_action_ == ACTION_SET_NULL || arg.update_action_ == ACTION_SET_NULL) {
-    // Check if SET NULL referential action is valid.
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg.child_columns_.count(); ++i) {
-      const ObString &fk_col_name = arg.child_columns_.at(i);
-      const ObColumnSchemaV2 *fk_col_schema = child_table_schema.get_column_schema(fk_col_name);
-      if (OB_ISNULL(fk_col_schema)) {
-        ret = OB_ERR_COLUMN_NOT_FOUND;
-      } else if (fk_col_schema->is_generated_column()) {
-        ret = OB_ERR_UNSUPPORTED_FK_SET_NULL_ON_GENERATED_COLUMN;
-      } else if (!fk_col_schema->is_nullable()) {
-        ret = OB_ERR_FK_COLUMN_NOT_NULL;
-        ObCStringHelper helper;
-        LOG_USER_ERROR(OB_ERR_FK_COLUMN_NOT_NULL, helper.convert(fk_col_name), helper.convert(arg.foreign_key_name_));
-      } else {
-        // check if fk column is base column of virtual generated column in MySQL mode
-        const uint64_t fk_col_id = fk_col_schema->get_column_id();
-        bool is_stored_base_col = false;
-        if (OB_FAIL(child_table_schema.check_is_stored_generated_column_base_column(fk_col_id, is_stored_base_col))) {
-        } else if (is_stored_base_col) {
-          ret = OB_ERR_CANNOT_ADD_FOREIGN;
-        }
-      }
+struct ForeignKeyActionCatalog
+{
+  const ObTableSchema &child;
+  const ObIArray<ObString> &columns;
+};
+
+ForeignKeyActionColumn read_foreign_key_action_column(const ForeignKeyActionCatalog &catalog, size_t slot) noexcept
+{
+  const auto *column = catalog.child.get_column_schema(catalog.columns.at(slot));
+  return column == nullptr ? ForeignKeyActionColumn{false, OB_INVALID_ID, false, false}
+      : ForeignKeyActionColumn{true, column->get_column_id(), column->is_generated_column(), column->is_nullable()};
+}
+
+ForeignKeyGeneratedBase read_foreign_key_generated_base(const ForeignKeyActionCatalog &catalog, uint64_t column) noexcept
+{
+  bool matched = false;
+  const int code = catalog.child.check_is_stored_generated_column_base_column(column, matched);
+  return {code, matched};
+}
+}  // namespace command
+
+int ObResolverUtils::check_foreign_key_set_null_satisfy(
+    const ObCreateForeignKeyArg &arg, const ObTableSchema &child_table_schema)
+{
+  using Diagnostic = command::ForeignKeySetNullDiagnostic;
+  const command::ForeignKeyActionCatalog catalog{child_table_schema, arg.child_columns_};
+  const auto result = command::validate_foreign_key_set_null(catalog, arg.child_columns_.count(),
+      arg.delete_action_ == ACTION_SET_NULL, arg.update_action_ == ACTION_SET_NULL);
+  switch (result.diagnostic) {
+    case Diagnostic::Valid:
+      return OB_SUCCESS;
+    case Diagnostic::MissingColumn:
+      return OB_ERR_COLUMN_NOT_FOUND;
+    case Diagnostic::GeneratedColumn:
+      return OB_ERR_UNSUPPORTED_FK_SET_NULL_ON_GENERATED_COLUMN;
+    case Diagnostic::NotNullable: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_ERR_FK_COLUMN_NOT_NULL,
+          helper.convert(arg.child_columns_.at(result.slot)), helper.convert(arg.foreign_key_name_));
+      return OB_ERR_FK_COLUMN_NOT_NULL;
     }
+    case Diagnostic::StoredGeneratedBase:
+      return OB_ERR_CANNOT_ADD_FOREIGN;
+    case Diagnostic::CatalogError:
+      return result.code;
+    default:
+      return OB_ERR_UNEXPECTED;
   }
-  return ret;
 }
 // description: check whether the foreign key columns in two child tables match
 // the associated columns in the parent table.
@@ -4218,8 +4240,8 @@ int ObResolverUtils::check_match_columns(const ObIArray<ObString> &parent_column
   if (parent_columns.count() == key_columns.count() && !parent_columns.empty()) {
     ObSEArray<command::IndexColumnName, 8> parent;
     ObSEArray<command::IndexColumnName, 8> key;
-    if (OB_FAIL(command::index_reference_names(parent_columns, parent))) {
-    } else if (OB_FAIL(command::index_reference_names(key_columns, key))) {
+    if (OB_FAIL(command::copy_column_name_views(parent_columns, parent))) {
+    } else if (OB_FAIL(command::copy_column_name_views(key_columns, key))) {
     } else {
       is_match = command::foreign_key_columns_match_key(
           {parent.get_data(), static_cast<size_t>(parent.count())},
