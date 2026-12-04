@@ -3482,6 +3482,11 @@ mod ffi {
         columns: Vec<u64>,
     }
 
+    struct CreateTabletFacts {
+        has_tablet: bool,
+        global_index: bool,
+    }
+
     enum CreateGlobalIndexFamily {
         Ordinary,
         FullText,
@@ -5597,6 +5602,20 @@ mod ffi {
         fn add_mock_parent_drop_key(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> i32;
         fn read_mock_parent_drop_columns(writer: &MockParentDropWriter, slot: usize) -> Vec<u64>;
         fn add_mock_parent_drop_column(writer: Pin<&mut MockParentDropWriter>, column: u64) -> i32;
+        type CreateSchemaCatalog;
+        fn lock_create_dictionary(catalog: Pin<&mut CreateSchemaCatalog>, slot: usize) -> i32;
+        fn stamp_create_schema_version(catalog: Pin<&mut CreateSchemaCatalog>, slot: usize) -> i32;
+        fn create_schema_is_vector_delta(catalog: &CreateSchemaCatalog, slot: usize) -> bool;
+        fn add_create_vector_jobs(catalog: Pin<&mut CreateSchemaCatalog>, slot: usize) -> i32;
+        fn write_create_schema_batch(catalog: Pin<&mut CreateSchemaCatalog>) -> i32;
+        type CreateTabletCatalog;
+        fn read_create_tablet_facts(catalog: &CreateTabletCatalog, slot: usize) -> CreateTabletFacts;
+        fn collect_create_local_tablet(catalog: Pin<&mut CreateTabletCatalog>, slot: usize) -> i32;
+        fn queue_create_global_tablet(catalog: Pin<&mut CreateTabletCatalog>, slot: usize) -> i32;
+        fn collect_create_origin_version(catalog: Pin<&mut CreateTabletCatalog>, slot: usize) -> i32;
+        fn write_create_origin_versions(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
+        fn queue_create_local_tablets(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
+        fn execute_create_tablets(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
         type CreateAuxiliaryCatalog;
         fn read_create_aux_lob(catalog: &CreateAuxiliaryCatalog) -> CreateAuxLobFacts;
         fn reserve_create_aux_ids(catalog: Pin<&mut CreateAuxiliaryCatalog>, count: usize) -> i32;
@@ -7087,6 +7106,8 @@ mod ffi {
             writer: Pin<&mut MockParentDropWriter>, count: usize, is_child: bool,
             foreign_key_checks: bool, multiple_tables: bool,
         ) -> MockParentDropResult;
+        fn persist_create_schemas(catalog: Pin<&mut CreateSchemaCatalog>, schemas: usize) -> i32;
+        fn persist_create_tablets(catalog: Pin<&mut CreateTabletCatalog>, schemas: usize) -> i32;
         fn generate_create_auxiliary_schemas(catalog: Pin<&mut CreateAuxiliaryCatalog>, indexes: usize) -> i32;
         fn generate_created_foreign_keys(generator: Pin<&mut CreateForeignKeyGenerator>, count: usize,
             has_replacement: bool, replacement: u64) -> i32;
@@ -10086,6 +10107,78 @@ impl crate::mock_fk_parent::ReplacementCatalog for MockParentReplacement<'_> {
             self.0.as_mut(), slot, columns, unique, index_id,
         ))
     }
+}
+
+struct CreateSchemaWriter<'a>(Pin<&'a mut ffi::CreateSchemaCatalog>);
+
+impl crate::create_persistence::SchemaWriter for CreateSchemaWriter<'_> {
+    type Error = i32;
+
+    fn lock_dictionary(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::lock_create_dictionary(self.0.as_mut(), slot))
+    }
+
+    fn stamp_version(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::stamp_create_schema_version(self.0.as_mut(), slot))
+    }
+
+    fn is_vector_delta(&self, slot: usize) -> bool {
+        ffi::create_schema_is_vector_delta(&self.0, slot)
+    }
+
+    fn add_vector_jobs(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::add_create_vector_jobs(self.0.as_mut(), slot))
+    }
+
+    fn write_batch(&mut self) -> Result<(), i32> {
+        service_result(ffi::write_create_schema_batch(self.0.as_mut()))
+    }
+}
+
+fn persist_create_schemas(catalog: Pin<&mut ffi::CreateSchemaCatalog>, schemas: usize) -> i32 {
+    crate::create_persistence::persist_schemas(&mut CreateSchemaWriter(catalog), schemas).err().unwrap_or(0)
+}
+
+struct CreateTabletWriter<'a>(Pin<&'a mut ffi::CreateTabletCatalog>);
+
+impl crate::create_persistence::TabletWriter for CreateTabletWriter<'_> {
+    type Error = i32;
+
+    fn tablet_facts(&self, slot: usize) -> crate::create_persistence::TabletFacts {
+        let facts = ffi::read_create_tablet_facts(&self.0, slot);
+        crate::create_persistence::TabletFacts {
+            has_tablet: facts.has_tablet,
+            global_index: facts.global_index,
+        }
+    }
+
+    fn add_local(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::collect_create_local_tablet(self.0.as_mut(), slot))
+    }
+
+    fn queue_global(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::queue_create_global_tablet(self.0.as_mut(), slot))
+    }
+
+    fn add_origin_version(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::collect_create_origin_version(self.0.as_mut(), slot))
+    }
+
+    fn write_origin_versions(&mut self) -> Result<(), i32> {
+        service_result(ffi::write_create_origin_versions(self.0.as_mut()))
+    }
+
+    fn queue_local(&mut self) -> Result<(), i32> {
+        service_result(ffi::queue_create_local_tablets(self.0.as_mut()))
+    }
+
+    fn execute(&mut self) -> Result<(), i32> {
+        service_result(ffi::execute_create_tablets(self.0.as_mut()))
+    }
+}
+
+fn persist_create_tablets(catalog: Pin<&mut ffi::CreateTabletCatalog>, schemas: usize) -> i32 {
+    crate::create_persistence::persist_tablets(&mut CreateTabletWriter(catalog), schemas).err().unwrap_or(0)
 }
 
 struct CreateAuxiliaries<'a>(Pin<&'a mut ffi::CreateAuxiliaryCatalog>);

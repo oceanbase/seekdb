@@ -169,33 +169,62 @@ int ObTableHelper::try_replace_mock_fk_parent_table_(
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+struct CreateSchemaCatalog
+{
+  ObMultiVersionSchemaService &versions;
+  ObTableSqlService &table_sql;
+  ObDDLSQLTransaction &transaction;
+  ObIArray<ObTableSchema> &tables;
+  const ObString *ddl;
+};
+
+int32_t lock_create_dictionary(CreateSchemaCatalog &catalog, size_t slot) noexcept
+{
+  return ObFtsIndexBuilderUtil::try_load_and_lock_dictionary_tables(catalog.tables.at(slot), catalog.transaction);
+}
+
+int32_t stamp_create_schema_version(CreateSchemaCatalog &catalog, size_t slot) noexcept
+{
+  int64_t version = OB_INVALID_VERSION;
+  const int code = catalog.versions.gen_new_schema_version(version);
+  if (code == OB_SUCCESS) {
+    catalog.tables.at(slot).set_schema_version(version);
+  }
+  return code;
+}
+
+bool create_schema_is_vector_delta(const CreateSchemaCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.tables.at(slot).is_vec_delta_buffer_type();
+}
+
+int32_t add_create_vector_jobs(CreateSchemaCatalog &catalog, size_t slot) noexcept
+{
+  const auto &table = catalog.tables.at(slot);
+  return ObVectorIndexUtil::add_dbms_vector_jobs(catalog.transaction, table.get_table_id(), table.get_exec_env());
+}
+
+int32_t write_create_schema_batch(CreateSchemaCatalog &catalog) noexcept
+{
+  return catalog.table_sql.batch_create_table(catalog.tables, catalog.transaction, catalog.ddl, true);
+}
+} // namespace oceanbase::sql::command
+
 int ObTableHelper::create_tables_(const ObString *ddl_stmt_str)
 {
-  int ret = OB_SUCCESS;
-  ObSchemaService *schema_service_impl = NULL;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_ISNULL(schema_service_impl = schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    int64_t new_schema_version = OB_INVALID_VERSION;
-    for (int64_t i = 0; OB_SUCC(ret) && i < new_tables_.count(); i++) {
-      ObTableSchema &new_table = new_tables_.at(i);
-      if (OB_FAIL(ObFtsIndexBuilderUtil::try_load_and_lock_dictionary_tables(new_table, get_trans_()))) {
-      } else if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
-      } else if (FALSE_IT(new_table.set_schema_version(new_schema_version))) {
-      } else if (new_table.is_vec_delta_buffer_type() &&
-                 OB_FAIL(ObVectorIndexUtil::add_dbms_vector_jobs(get_trans_(),
-                                                                 new_table.get_table_id(),
-                                                                 new_table.get_exec_env()))) {
-      }
-    } // end for
-    if (FAILEDx(schema_service_impl->get_table_sql_service().batch_create_table(new_tables_,
-                get_trans_(),
-                ddl_stmt_str,
-                true/*sync_schema_version_for_last_table*/))) {
-    }
+  const int code = check_inner_stat_();
+  if (code != OB_SUCCESS) {
+    return code;
   }
-  return ret;
+  auto *service = schema_service_->get_schema_service();
+  if (service == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  using namespace oceanbase::sql::command;
+  CreateSchemaCatalog catalog{*schema_service_, service->get_table_sql_service(), get_trans_(), new_tables_, ddl_stmt_str};
+  return persist_create_schemas(catalog, new_tables_.count());
 }
 
 namespace oceanbase::sql::command
@@ -301,68 +330,86 @@ int ObTableHelper::deal_with_mock_fk_parent_tables_(const uint64_t replace_mock_
   return OB_ERR_UNEXPECTED;
 }
 
+namespace oceanbase::sql::command
+{
+struct CreateTabletCatalog
+{
+  const ObIArray<ObTableSchema> &tables;
+  ObTableCreator &creator;
+  ObTableSqlService &table_sql;
+  ObDDLSQLTransaction &transaction;
+  const int64_t schema_version;
+  ObArray<const ObTableSchema *> local;
+  ObArray<bool> empty_majors;
+  ObArray<uint64_t> ids;
+};
+
+CreateTabletFacts read_create_tablet_facts(const CreateTabletCatalog &catalog, size_t slot) noexcept
+{
+  const auto &table = catalog.tables.at(slot);
+  return {table.has_tablet(), table.is_global_index_table()};
+}
+
+int32_t collect_create_local_tablet(CreateTabletCatalog &catalog, size_t slot) noexcept
+{
+  const int code = catalog.local.push_back(&catalog.tables.at(slot));
+  return code == OB_SUCCESS ? catalog.empty_majors.push_back(true) : code;
+}
+
+int32_t queue_create_global_tablet(CreateTabletCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.creator.add_create_tablets_of_table_arg(catalog.tables.at(slot), DATA_CURRENT_VERSION, true);
+}
+
+int32_t collect_create_origin_version(CreateTabletCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.ids.push_back(catalog.tables.at(slot).get_table_id());
+}
+
+int32_t write_create_origin_versions(CreateTabletCatalog &catalog) noexcept
+{
+  return catalog.table_sql.batch_insert_ori_schema_version(catalog.transaction, catalog.ids, catalog.schema_version);
+}
+
+int32_t queue_create_local_tablets(CreateTabletCatalog &catalog) noexcept
+{
+  return catalog.creator.add_create_tablets_of_tables_arg(catalog.local, DATA_CURRENT_VERSION, catalog.empty_majors);
+}
+
+int32_t execute_create_tablets(CreateTabletCatalog &catalog) noexcept
+{
+  return catalog.creator.execute();
+}
+} // namespace oceanbase::sql::command
+
 int ObTableHelper::create_tablets_()
 {
   int ret = OB_SUCCESS;
   SCN frozen_scn;
   ObSchemaGetterGuard schema_guard;
-  ObSchemaService *schema_service_impl = NULL;
-  const uint64_t data_format_version = DATA_CURRENT_VERSION;
-
+  ObSchemaService *schema_service_impl = nullptr;
   if (OB_FAIL(check_inner_stat_())) {
   } else if (OB_ISNULL(schema_service_impl = schema_service_->get_schema_service())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen_scn, &get_trans_()))) {
   } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_UNLIKELY(new_tables_.count() <= 0)) {
+  } else if (new_tables_.empty()) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    const ObTableSchema &data_table = new_tables_.at(0);
-    ObTableCreator table_creator(
-                   frozen_scn,
-                   get_trans_());
-
-    int64_t last_schema_version = OB_INVALID_VERSION;
-    if (OB_FAIL(table_creator.init(true /*need_tablet_cnt_check*/))) {
-    } else if (OB_FAIL(ddl_service_->get_last_schema_version(last_schema_version))) {
-    }
-    if (OB_FAIL(ret)) {
+    ObTableCreator creator(frozen_scn, get_trans_());
+    int64_t version = OB_INVALID_VERSION;
+    if (OB_FAIL(creator.init(true /* need_tablet_cnt_check */))) {
+    } else if (OB_FAIL(ddl_service_->get_last_schema_version(version))) {
     } else {
-      ObArray<const ObTableSchema*> schemas;
-      ObArray<bool> need_create_empty_majors;
-      ObArray<uint64_t> table_ids;
-      for (int64_t i = 0; OB_SUCC(ret) && i < new_tables_.count(); i++) {
-        const ObTableSchema &new_table = new_tables_.at(i);
-        const uint64_t table_id = new_table.get_table_id();
-        if (!new_table.has_tablet()) {
-          // eg. external table ...
-        } else if (!new_table.is_global_index_table()) {
-          if (OB_FAIL(schemas.push_back(&new_table))) {
-          } else if (OB_FAIL(need_create_empty_majors.push_back(true))) {
-          }
-        } else {
-          if (OB_FAIL(table_creator.add_create_tablets_of_table_arg(
-                     new_table, data_format_version, true/*need create major sstable*/))) {
-          }
-        }
-        if (FAILEDx(table_ids.push_back(table_id))) {
-        }
-      } // end for
-
-      if (FAILEDx(schema_service_impl->get_table_sql_service().batch_insert_ori_schema_version(
-                                       get_trans_(), table_ids, last_schema_version))) {
-      } else if (schemas.count() > 0) {
-        if (OB_FAIL(table_creator.add_create_tablets_of_tables_arg(
-                   schemas, data_format_version, need_create_empty_majors /*need create major sstable*/))) {
-        } else if (OB_FAIL(table_creator.execute())) {
-        }
-      }
+      using namespace oceanbase::sql::command;
+      CreateTabletCatalog catalog{new_tables_, creator, schema_service_impl->get_table_sql_service(),
+          get_trans_(), version, {}, {}, {}};
+      ret = persist_create_tablets(catalog, new_tables_.count());
     }
   }
   RS_TRACE(create_tablets);
   return ret;
 }
-
 
 int ObTableHelper::create_schemas_(const ObString *ddl_stmt_str,
                                    const uint64_t replace_mock_fk_parent_table_id)

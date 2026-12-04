@@ -84,6 +84,7 @@ pub mod table_comparison;
 pub mod table_copy;
 pub mod table_alteration;
 mod create_auxiliary;
+mod create_persistence;
 pub mod table_creation;
 mod table_elements;
 mod table_storage;
