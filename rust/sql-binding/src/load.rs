@@ -109,8 +109,11 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             sql_parser::expression::JsonDocumentFunction::Query(target), "json_query", operands.into_boxed_slice(), context, collation,
         ));
     }
-    if let Some(((target, charset), arguments)) = crate::scalar::json_value_input(input) {
-        use crate::scalar::JsonValueArgument;
+    if let Some(input) = crate::scalar::json_value_input(input) {
+        use crate::scalar::{JsonValueArgument, JsonValueInput};
+        let JsonValueInput::Call { target, charset, arguments } = input else {
+            return if depth == 0 { Err(BindError::JsonValueDefaultNull) } else { Ok(None) };
+        };
         let Some(collation) = crate::scalar::cast_target_collation(target, charset, context, catalog) else {
             return Ok(None);
         };

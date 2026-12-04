@@ -1404,6 +1404,9 @@ int binding::report_error(const Diagnostic &result)
     case Status::UnsupportedPreparedIntoVariable:
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "dynamic sql into variable not a question mark");
       return OB_NOT_SUPPORTED;
+    case Status::JsonValueDefaultNull:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "JSON_VALUE DEFAULT NULL is");
+      return OB_NOT_SUPPORTED;
     case Status::InappropriateInto:
       return OB_INAPPROPRIATE_INTO;
     case Status::ViewInto:

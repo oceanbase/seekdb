@@ -540,6 +540,7 @@ pub enum BindError<CatalogError> {
     InvalidSourceSpan,
     MissingParameter,
     ViewVariable,
+    JsonValueDefaultNull,
     UndeclaredIntoVariable(Vec<u8>),
     UnsupportedPreparedIntoVariable,
     InappropriateInto,

@@ -2735,8 +2735,9 @@ int ObRawExprResolverImpl::process_json_value_node(const peg::Node &node, ObRawE
   OZ(ObResolverUtils::resolve_cast_type(target_node, source_text(target_node), target));
   OZ(cast_accuracy_check(target, source_text(peg::json_document(node))));
   if (options.default_null) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "JSON_VALUE DEFAULT NULL is");
+    binding::Diagnostic diagnostic;
+    diagnostic.status = binding::BindStatus::JsonValueDefaultNull;
+    ret = binding::report_error(diagnostic);
   }
   OZ(ctx_.expr_factory_.create_raw_expr(T_FUN_SYS_JSON_VALUE, function));
   OX(function->set_func_name(ObString::make_string("json_value")));

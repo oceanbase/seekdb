@@ -154,6 +154,7 @@ pub(crate) enum OperandInput<'sql> {
     TemporalLiteral(TemporalKind, &'sql [u8]),
     Parameter(usize),
     ViewVariable,
+    JsonValueDefaultNull,
     Arithmetic(ArithmeticOperator, Box<[Self; 2]>),
     Bitwise(BitwiseOperator, Box<[Self]>),
     Numeric(NumericFunction, &'sql str, Box<[Self]>),
@@ -375,7 +376,11 @@ impl<'sql> OperandInput<'sql> {
             operands.extend(arguments.map(|value| Self::Constant(json_option_integer(value))));
             return Some(Self::JsonDocument(JsonDocumentFunction::Query(target), "json_query", operands.into_boxed_slice(), charset));
         }
-        if let Some(((target, charset), arguments)) = json_value_input(node) {
+        if let Some(input) = json_value_input(node) {
+            let JsonValueInput::Call { target, charset, arguments } = input else {
+                // Nested calls use the host's expression-wide diagnostic order.
+                return (depth == 0).then_some(Self::JsonValueDefaultNull);
+            };
             let operands = arguments.into_iter().map(|argument| match argument {
                 JsonValueArgument::Sql(node) => Self::read_nested(node, context, false, depth + 1),
                 JsonValueArgument::Constant(value) => Some(Self::Constant(value.map_or(Expression::Null, json_option_integer))),
@@ -813,6 +818,7 @@ impl<'sql> OperandInput<'sql> {
                 Expression::Parameter(parameter)
             }
             Self::ViewVariable => return Err(BindError::ViewVariable),
+            Self::JsonValueDefaultNull => return Err(BindError::JsonValueDefaultNull),
             Self::Arithmetic(operator, operands) => {
                 let [left, right] = &**operands;
                 let Some(left) = left.bind(scope, context, location, parameters)? else {
@@ -1551,6 +1557,11 @@ pub(crate) enum JsonValueArgument<'sql> {
     Constant(Option<u64>),
 }
 
+pub(crate) enum JsonValueInput<'sql> {
+    DefaultNull,
+    Call { target: CastTarget, charset: &'sql [u8], arguments: [JsonValueArgument<'sql>; 10] },
+}
+
 fn json_returning_target(syntax: &Node) -> Option<(CastTarget, &[u8])> {
     let (target, charset) = sql_parser::expression::scalar_cast_type(syntax)?;
     match target {
@@ -1564,24 +1575,26 @@ fn json_returning_target(syntax: &Node) -> Option<(CastTarget, &[u8])> {
     Some((target, charset))
 }
 
-pub(crate) fn json_value_input(node: &Node) -> Option<((CastTarget, &[u8]), [JsonValueArgument<'_>; 10])> {
+pub(crate) fn json_value_input(node: &Node) -> Option<JsonValueInput<'_>> {
     use sql_parser::expression::{json_document, json_empty_default, json_error_default, json_path, json_returning};
     use JsonValueArgument::{Constant, Sql};
     if node.kind() != NodeKind::JsonValue {
         return None;
     }
-    let target = json_returning_target(json_returning(node))?;
     let ([truncate, ascii, on_empty, on_error, mismatch, mismatch_type], default_null) = json_value_options(node);
     if default_null {
-        return None;
+        // This diagnostic takes precedence over errors in the target and operands.
+        return Some(JsonValueInput::DefaultNull);
     }
+    let (target, charset) = json_returning_target(json_returning(node))?;
     let default = |option, node| if option == 2 { Sql(node) } else { Constant(None) };
     let integer = |value| Constant(Some(value));
-    Some((target, [
+    let arguments = [
         Sql(json_document(node)), Sql(json_path(node)), integer(truncate), integer(ascii),
         integer(on_empty), default(on_empty, json_empty_default(node)), integer(on_error),
         default(on_error, json_error_default(node)), integer(mismatch), integer(mismatch_type),
-    ]))
+    ];
+    Some(JsonValueInput::Call { target, charset, arguments })
 }
 
 pub(crate) fn json_returning(

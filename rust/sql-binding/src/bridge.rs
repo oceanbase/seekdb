@@ -88,6 +88,7 @@ mod ffi {
         InvalidSourceSpan,
         MissingParameter,
         ViewVariable,
+        JsonValueDefaultNull,
         NoDatabase,
         SafeUpdatesRequiresFilter,
         MissingTable,
@@ -2555,6 +2556,7 @@ fn diagnostic(error: BindError<i32>) -> ffi::Diagnostic {
         BindError::InvalidSourceSpan => BindStatus::InvalidSourceSpan,
         BindError::MissingParameter => BindStatus::MissingParameter,
         BindError::ViewVariable => BindStatus::ViewVariable,
+        BindError::JsonValueDefaultNull => BindStatus::JsonValueDefaultNull,
         BindError::UndeclaredIntoVariable(name) => {
             diagnostic.name = name;
             BindStatus::UndeclaredIntoVariable
