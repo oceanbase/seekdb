@@ -84,6 +84,8 @@ pub struct CompileOptions<'a> {
     pub deferred_condition: &'a dyn Fn(DeferredStatementError) -> crate::Condition,
     pub connection_collation: Option<TextCollation>,
     pub local_enum_set: &'a dyn Fn(&Node, &[u8]) -> Option<EnumSetType>,
+    /// Definitions referenced by the incoming signature's EnumSet IDs.
+    pub signature_enum_sets: &'a [EnumSetType],
     pub pad_char_to_full_length: bool,
     pub fractional_seconds_mode: FractionalSecondsMode,
     pub date_representation: DateRepresentation,
@@ -5814,7 +5816,7 @@ fn compile_body(
         slots: first_slot + trigger.fields.len(),
         instructions: Vec::new(),
         expressions: Vec::new(),
-        enum_sets: Vec::new(),
+        enum_sets: options.signature_enum_sets.to_vec(),
         options,
         return_type,
         source,

@@ -1749,9 +1749,37 @@ bool native_division_by_zero_is_error(const ObSQLSessionInfo &session)
       && (statement == stmt::T_INSERT || statement == stmt::T_REPLACE || statement == stmt::T_UPDATE);
 }
 
+runtime::EnumSetDefinition to_enum_set_definition(const ObObjMeta &meta, const ObIArray<ObString> &labels)
+{
+  const auto collation = native_text_kind(meta.get_collation_type());
+  runtime::EnumSetDefinition result{runtime::ScalarKind::Null, collation, {}};
+  if (collation != runtime::ScalarKind::Null && !labels.empty()) {
+    result.kind = meta.is_enum() ? runtime::ScalarKind::Enum : runtime::ScalarKind::Set;
+    result.labels.reserve(labels.count());
+    for (int64_t i = 0; i < labels.count(); ++i) {
+      result.labels.push_back({copy_identifier(labels.at(i))});
+    }
+  }
+  return result;
+}
+
+runtime::RoutineValueType to_routine_value_type(const ObDataType &type, const ObIArray<ObString> *labels = nullptr)
+{
+  runtime::RoutineValueType result{to_routine_type(type), {runtime::ScalarKind::Null, runtime::ScalarKind::Null, {}}};
+  if (type.get_meta_type().is_enum_or_set() && labels != nullptr) {
+    result.enum_set = to_enum_set_definition(type.get_meta_type(), *labels);
+  }
+  return result;
+}
+
+bool has_routine_value_type(const runtime::RoutineValueType &type)
+{
+  return type.scalar.kind != RoutineTypeKind::Absent || type.enum_set.kind != runtime::ScalarKind::Null;
+}
+
 static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &context,
                         rust::Slice<const runtime::RoutineParameter> parameters,
-                        runtime::RoutineType result_type, bool anonymous,
+                        const runtime::RoutineValueType &result_type, bool anonymous,
                         std::optional<runtime::BodyCompilation> &result,
                         rust::Slice<const runtime::TriggerField> trigger_fields = {},
                         size_t trigger_row_start = 0);
@@ -1768,7 +1796,7 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     return OB_SUCCESS;
   }
   std::vector<runtime::RoutineParameter> parameters;
-  runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
+  runtime::RoutineValueType result_type = to_routine_value_type(ObDataType{});
   const auto &routine_parameters = routine.get_routine_params();
   parameters.reserve(routine_parameters.count());
   for (int64_t index = 0; index < routine_parameters.count(); ++index) {
@@ -1776,18 +1804,18 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
     if (param == nullptr) {
       return OB_ERR_UNEXPECTED;
     }
-    const auto type = to_routine_type(param->get_param_type());
-    if (type.kind == RoutineTypeKind::Absent || !param->get_default_value().empty()) {
+    auto type = to_routine_value_type(param->get_param_type(), &param->get_extended_type_info());
+    if (!has_routine_value_type(type) || !param->get_default_value().empty()) {
       return OB_SUCCESS;
     }
     if (param->is_ret_param()) {
-      result_type = type;
+      result_type = std::move(type);
       continue;
     }
-    parameters.push_back({copy_identifier(param->get_param_name()), type,
+    parameters.push_back({copy_identifier(param->get_param_name()), std::move(type),
                           param->is_out_sp_param() || param->is_inout_sp_param(), 0});
   }
-  if (is_function != (result_type.kind != RoutineTypeKind::Absent)) {
+  if (is_function != has_routine_value_type(result_type)) {
     return OB_ERR_UNEXPECTED;
   }
   return compile_body(*syntax.statement(), context, {parameters.data(), parameters.size()}, result_type, false, result);
@@ -1795,7 +1823,7 @@ int compile_routine_body(const share::schema::ObRoutineInfo &routine, const Pars
 
 static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &context,
                         rust::Slice<const runtime::RoutineParameter> parameters,
-                        runtime::RoutineType result_type, bool anonymous,
+                        const runtime::RoutineValueType &result_type, bool anonymous,
                         std::optional<runtime::BodyCompilation> &result,
                         rust::Slice<const runtime::TriggerField> trigger_fields,
                         size_t trigger_row_start)
@@ -2354,21 +2382,7 @@ runtime::EnumSetDefinition runtime::local_enum_set(const NativeSqlPrepareContext
       && ob_get_tsi_warning_buffer()->get_readable_warning_count() == 0
       && type.get_data_type() != nullptr && type.get_data_type()->get_meta_type().is_enum_or_set()
       && type.get_type_info(labels) == OB_SUCCESS && labels != nullptr) {
-    const auto &meta = type.get_data_type()->get_meta_type();
-    result.collation = native_text_kind(meta.get_collation_type());
-    if (result.collation != ScalarKind::Null) {
-      result.kind = meta.is_enum() ? ScalarKind::Enum : ScalarKind::Set;
-      result.labels.reserve(labels->count());
-      for (int64_t i = 0; i < labels->count(); ++i) {
-        EnumSetLabel entry;
-        const auto &label = labels->at(i);
-        entry.bytes.reserve(label.length());
-        for (int64_t offset = 0; offset < label.length(); ++offset) {
-          entry.bytes.push_back(static_cast<uint8_t>(label.ptr()[offset]));
-        }
-        result.labels.push_back(std::move(entry));
-      }
-    }
+    result = to_enum_set_definition(type.get_data_type()->get_meta_type(), *labels);
   }
   return result;
 }
@@ -3148,13 +3162,13 @@ static int compile_anonymous_body(const ParsedSql &syntax, const NativeSqlPrepar
       // Anonymous VARCHAR parameters do not have a declared character limit.
       input_type.set_length(0);
     }
-    const auto type = to_routine_type(input_type);
-    if (type.kind == RoutineTypeKind::Absent) {
+    auto type = to_routine_value_type(input_type);
+    if (!has_routine_value_type(type)) {
       return OB_SUCCESS;
     }
-    parameters.push_back({{}, type, false, 0});
+    parameters.push_back({{}, std::move(type), false, 0});
   }
-  const runtime::RoutineType no_result{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
+  const auto no_result = to_routine_value_type(ObDataType{});
   return compile_body(*syntax.statement(), context, {parameters.data(), parameters.size()}, no_result, true, compilation);
 }
 
@@ -3320,23 +3334,35 @@ int compile_package_routine_body(const peg::Node &syntax, NativeSqlPrepareContex
     if (record_table_id == 0 && data_type == nullptr) {
       return OB_SUCCESS;
     }
-    const auto type = record_table_id != 0
-        ? runtime::RoutineType{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null}
-        : to_routine_type(*data_type);
-    if (record_table_id == 0 && type.kind == RoutineTypeKind::Absent) {
+    ObIArray<ObString> *labels = nullptr;
+    if (record_table_id == 0 && data_type->get_meta_type().is_enum_or_set()) {
+      if (const int status = parameter->get_type().get_type_info(labels); status != OB_SUCCESS) {
+        return status;
+      }
+    }
+    auto type = record_table_id != 0 ? to_routine_value_type(ObDataType{})
+                                   : to_routine_value_type(*data_type, labels);
+    if (record_table_id == 0 && !has_routine_value_type(type)) {
       return OB_SUCCESS;
     }
-    parameters.push_back({copy_identifier(parameter->get_name()), type, !parameter->is_in_param(), record_table_id});
+    parameters.push_back({copy_identifier(parameter->get_name()), std::move(type),
+                          !parameter->is_in_param(), record_table_id});
   }
-  runtime::RoutineType result_type{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
+  auto result_type = to_routine_value_type(ObDataType{});
   if (routine.is_function()) {
     const auto &result = context.ast_.get_ret_type();
     const auto *data_type = result.get_data_type();
     if (data_type == nullptr || result.is_pl_integer_type() || result.is_not_null()) {
       return OB_SUCCESS;
     }
-    result_type = to_routine_type(*data_type);
-    if (result_type.kind == RoutineTypeKind::Absent) {
+    ObIArray<ObString> *labels = nullptr;
+    if (data_type->get_meta_type().is_enum_or_set()) {
+      if (const int status = result.get_type_info(labels); status != OB_SUCCESS) {
+        return status;
+      }
+    }
+    result_type = to_routine_value_type(*data_type, labels);
+    if (!has_routine_value_type(result_type)) {
       return OB_SUCCESS;
     }
   }
@@ -3410,7 +3436,7 @@ int compile_trigger_body(const peg::Node &syntax, NativeSqlPrepareContext &conte
     }
   }
   std::optional<runtime::BodyCompilation> compilation;
-  const runtime::RoutineType no_result{RoutineTypeKind::Absent, 0, 0, 0, 0, runtime::ScalarKind::Null};
+  const auto no_result = to_routine_value_type(ObDataType{});
   const size_t row_start = context.ast_.get_arg_count() + TRIGGER_TEMPORARIES;
   OZ (compile_body(syntax, context, {}, no_result, false, compilation,
                    {declarations.data(), declarations.size()}, row_start));

@@ -33,6 +33,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     },
     connection_collation: Some(sql_scalar::TextCollation::Utf8mb4UnicodeCi),
     local_enum_set: &|_, _| None,
+    signature_enum_sets: &[],
     pad_char_to_full_length: false,
     fractional_seconds_mode: sql_scalar::FractionalSecondsMode::Round,
     date_representation: sql_scalar::DateRepresentation::Epoch,
@@ -2970,6 +2971,44 @@ fn compiled_enum_set_locals_preserve_labels_across_domains_and_sql() {
     assert_eq!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion {
         returned: Return::FellThrough,
         outputs: vec![Value::Text(Arc::from(b"z".as_slice()), text)],
+        restore_diagnostics: false,
+        consume_warning: false,
+    }))));
+}
+
+#[test]
+fn compiled_enum_signature_converts_between_local_and_result_domains() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{EnumSetId, EnumSetKind, EnumSetType, SqlType, TextCollation};
+
+    let definition = |labels: [&[u8]; 2]| {
+        EnumSetType::new(EnumSetKind::Enum, labels.into_iter().map(Arc::from).collect(),
+            TextCollation::Utf8mb4GeneralCi).unwrap()
+    };
+    let domains = [definition([b"z", b"a"]), definition([b"a", b"z"])];
+    let parameter = Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false };
+    let source = b"FUNCTION p(category ENUM('z','a')) RETURNS ENUM('a','z')
+        BEGIN
+            DECLARE local_value ENUM('z','a','m');
+            SET local_value=category;
+            RETURN local_value;
+        END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let compiled = compile_routine(parsed.root(), source, &[parameter], Some(SqlType::EnumSet(EnumSetId(1))),
+        CompileOptions {
+            signature_enum_sets: &domains,
+            local_enum_set: &|_, _| EnumSetType::new(EnumSetKind::Enum,
+                vec![Arc::from(&b"z"[..]), Arc::from(&b"a"[..]), Arc::from(&b"m"[..])],
+                TextCollation::Utf8mb4GeneralCi),
+            ..COMPILE_OPTIONS
+        }).unwrap().expect("enum signature should compile");
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Enum(1)]).unwrap();
+    assert_eq!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion {
+        returned: Return::Value(Value::Enum(2)),
+        outputs: vec![],
         restore_diagnostics: false,
         consume_warning: false,
     }))));

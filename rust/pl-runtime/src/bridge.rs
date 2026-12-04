@@ -17,7 +17,7 @@ use crate::{
 };
 use sql_scalar::{
     BinaryOp, BitType, BitwiseOp, CalendarDate, CalendarDateTime, CaseSelector, CollationCoercibility,
-    Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetInner, EnumSetKind, EnumSetType,
+    Comparison, DecimalDisplay, DecimalOp, DecimalType, DivisionByZero, EnumSetId, EnumSetInner, EnumSetKind, EnumSetType,
     FloatingDeclarationError, FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode,
     FractionalSecondsPrecision, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy,
     SqlCollation, Temporal, TemporalType,
@@ -83,9 +83,14 @@ mod ffi {
 
     struct RoutineParameter {
         name: Vec<u8>,
-        ty: RoutineType,
+        ty: RoutineValueType,
         output: bool,
         record_table_id: u64,
+    }
+
+    struct RoutineValueType {
+        scalar: RoutineType,
+        enum_set: EnumSetDefinition,
     }
 
     enum TriggerRow {
@@ -753,7 +758,7 @@ mod ffi {
             source: &[u8],
             parameters: &[RoutineParameter],
             trigger_fields: &[TriggerField],
-            result_type: RoutineType,
+            result_type: &RoutineValueType,
             options: BodyOptions,
             context: &NativeSqlPrepareContext,
         ) -> BodyCompilation;
@@ -1037,6 +1042,30 @@ fn native_collation(kind: ffi::ScalarKind) -> Option<TextCollation> {
         ffi::ScalarKind::Utf8mb4UnicodeCi => Some(TextCollation::Utf8mb4UnicodeCi),
         _ => None,
     }
+}
+
+fn decode_enum_set_definition(definition: &ffi::EnumSetDefinition) -> Option<EnumSetType> {
+    let kind = match definition.kind {
+        ffi::ScalarKind::Enum => EnumSetKind::Enum,
+        ffi::ScalarKind::Set => EnumSetKind::Set,
+        _ => return None,
+    };
+    let labels = definition.labels.iter().map(|label| Arc::from(label.bytes.as_slice())).collect();
+    EnumSetType::new(kind, labels, native_collation(definition.collation)?)
+}
+
+fn decode_routine_value_type(
+    ty: &ffi::RoutineValueType,
+    calendar_dates: bool,
+    enum_sets: &mut Vec<EnumSetType>,
+) -> Option<SqlType> {
+    if ty.enum_set.kind == ffi::ScalarKind::Null {
+        return decode_routine_type(&ty.scalar, calendar_dates);
+    }
+    let definition = decode_enum_set_definition(&ty.enum_set)?;
+    let id = EnumSetId(enum_sets.len());
+    enum_sets.push(definition);
+    Some(SqlType::EnumSet(id))
 }
 
 fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
@@ -1563,7 +1592,7 @@ fn compile_body(
     source: &[u8],
     parameters: &[ffi::RoutineParameter],
     trigger_fields: &[ffi::TriggerField],
-    result_type: ffi::RoutineType,
+    result_type: &ffi::RoutineValueType,
     options: ffi::BodyOptions,
     context: &ffi::NativeSqlPrepareContext,
 ) -> ffi::BodyCompilation {
@@ -1596,6 +1625,7 @@ fn compile_body(
         trigger_fields: Vec::new(),
     };
     let calendar_dates = options.calendar_dates;
+    let mut signature_enum_sets = Vec::new();
     let mut record_parameters = Vec::new();
     let mut scalar_parameters = Vec::new();
     for (position, parameter) in parameters.iter().enumerate() {
@@ -1607,13 +1637,16 @@ fn compile_body(
                 position, name: &parameter.name, table_id: parameter.record_table_id,
             });
         } else {
-            let Some(ty) = decode_routine_type(&parameter.ty, calendar_dates) else { return result };
+            let Some(ty) = decode_routine_value_type(&parameter.ty, calendar_dates, &mut signature_enum_sets)
+            else { return result };
             scalar_parameters.push(Parameter { name: &parameter.name, ty, output: parameter.output });
         }
     }
-    let return_type = if result_type.kind == ffi::RoutineTypeKind::Absent {
+    let return_type = if result_type.scalar.kind == ffi::RoutineTypeKind::Absent
+        && result_type.enum_set.kind == ffi::ScalarKind::Null
+    {
         None
-    } else if let Some(ty) = decode_routine_type(&result_type, calendar_dates) {
+    } else if let Some(ty) = decode_routine_value_type(result_type, calendar_dates, &mut signature_enum_sets) {
         Some(ty)
     } else {
         return result;
@@ -1742,14 +1775,7 @@ fn compile_body(
     };
     let record_types_compatible = |source, target| ffi::record_types_compatible(context, source, target);
     let local_enum_set = |syntax: &sql_parser::Node, name: &[u8]| {
-        let definition = ffi::local_enum_set(context, syntax, name);
-        let kind = match definition.kind {
-            ffi::ScalarKind::Enum => EnumSetKind::Enum,
-            ffi::ScalarKind::Set => EnumSetKind::Set,
-            _ => return None,
-        };
-        let labels = definition.labels.into_iter().map(|label| Arc::from(label.bytes)).collect();
-        EnumSetType::new(kind, labels, native_collation(definition.collation)?)
+        decode_enum_set_definition(&ffi::local_enum_set(context, syntax, name))
     };
     let deferred_condition = |error| {
         use crate::compiler::DeferredStatementError::*;
@@ -1768,6 +1794,7 @@ fn compile_body(
         deferred_condition: &deferred_condition,
         connection_collation: native_collation(options.connection_collation),
         local_enum_set: &local_enum_set,
+        signature_enum_sets: &signature_enum_sets,
         pad_char_to_full_length: options.pad_char_to_full_length,
         fractional_seconds_mode: if options.truncate_fractional_seconds {
             FractionalSecondsMode::Truncate
