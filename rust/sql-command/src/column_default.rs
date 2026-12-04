@@ -494,3 +494,135 @@ mod stored_evaluation_tests {
         assert_eq!(eval.steps, ["bind", "evaluate", "prepare owned cast", "cast enum or set", "publish value"]);
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiteralTarget {
+    EnumOrSet,
+    DateTime,
+    MySqlDateTime,
+    Time,
+    DecimalInt,
+    Number,
+    SizedReal,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LiteralFacts {
+    pub target: LiteralTarget,
+    pub null: bool,
+    pub same_type: bool,
+    pub string_collation_mismatch: bool,
+    pub current_timestamp: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiteralConversion {
+    Skip,
+    EnumOrSet,
+    KeepCurrentTimestamp,
+    RejectCurrentTimestamp,
+    DecimalInt,
+    Number,
+    CheckRealAccuracy,
+    Scalar,
+}
+
+pub(crate) fn literal_conversion(facts: LiteralFacts) -> LiteralConversion {
+    if facts.null || (facts.same_type && !facts.string_collation_mismatch) {
+        return LiteralConversion::Skip;
+    }
+    if facts.target == LiteralTarget::EnumOrSet {
+        return LiteralConversion::EnumOrSet;
+    }
+    if facts.current_timestamp {
+        return match facts.target {
+            LiteralTarget::DateTime | LiteralTarget::MySqlDateTime => LiteralConversion::KeepCurrentTimestamp,
+            _ => LiteralConversion::RejectCurrentTimestamp,
+        };
+    }
+    match facts.target {
+        LiteralTarget::DecimalInt => LiteralConversion::DecimalInt,
+        LiteralTarget::Number => LiteralConversion::Number,
+        LiteralTarget::SizedReal => LiteralConversion::CheckRealAccuracy,
+        _ => LiteralConversion::Scalar,
+    }
+}
+
+pub(crate) fn rounds_temporal_literal(same_type: bool, target: LiteralTarget) -> bool {
+    same_type && matches!(target, LiteralTarget::Time | LiteralTarget::DateTime)
+}
+
+pub(crate) fn bit_default_fits(value: u64, precision: i32) -> bool {
+    (u64::BITS - value.leading_zeros()).max(1) as i32 <= precision
+}
+
+pub(crate) fn trim_char_padding<'a>(mut value: &'a [u8], padding: &[u8]) -> &'a [u8] {
+    if !padding.is_empty() {
+        while let Some(prefix) = value.strip_suffix(padding) {
+            value = prefix;
+        }
+    }
+    value
+}
+
+pub(crate) fn text_default_fits(character_count: i64, declared_length: i64) -> bool {
+    character_count <= declared_length
+}
+
+#[cfg(test)]
+mod literal_assignment_tests {
+    use super::*;
+
+    #[test]
+    fn enum_cast_takes_precedence_over_timestamp_and_null_never_casts() {
+        let mut facts = LiteralFacts {
+            target: LiteralTarget::EnumOrSet,
+            null: false,
+            same_type: false,
+            string_collation_mismatch: false,
+            current_timestamp: true,
+        };
+        assert_eq!(literal_conversion(facts), LiteralConversion::EnumOrSet);
+        facts.null = true;
+        assert_eq!(literal_conversion(facts), LiteralConversion::Skip);
+        facts.null = false;
+        facts.target = LiteralTarget::MySqlDateTime;
+        assert_eq!(literal_conversion(facts), LiteralConversion::KeepCurrentTimestamp);
+        assert!(!rounds_temporal_literal(true, LiteralTarget::MySqlDateTime));
+        assert!(rounds_temporal_literal(true, LiteralTarget::DateTime));
+        assert!(rounds_temporal_literal(true, LiteralTarget::Time));
+        assert!(!rounds_temporal_literal(false, LiteralTarget::Time));
+        facts.target = LiteralTarget::Number;
+        assert_eq!(literal_conversion(facts), LiteralConversion::RejectCurrentTimestamp);
+        facts.current_timestamp = false;
+        assert_eq!(literal_conversion(facts), LiteralConversion::Number);
+        facts.target = LiteralTarget::DecimalInt;
+        assert_eq!(literal_conversion(facts), LiteralConversion::DecimalInt);
+        facts.target = LiteralTarget::SizedReal;
+        assert_eq!(literal_conversion(facts), LiteralConversion::CheckRealAccuracy);
+        facts.target = LiteralTarget::Other;
+        facts.same_type = true;
+        facts.string_collation_mismatch = true;
+        assert_eq!(literal_conversion(facts), LiteralConversion::Scalar);
+    }
+
+    #[test]
+    fn trimming_uses_the_complete_character_and_only_removes_a_suffix() {
+        assert_eq!(trim_char_padding(b"a  ", b" "), b"a");
+        assert_eq!(trim_char_padding(b"A\0 \0 \0 ", b" \0"), b"A\0 \0 \0 ");
+        assert_eq!(trim_char_padding(b"A\0 \0 \0", b" \0"), b"A\0");
+        assert_eq!(trim_char_padding(b"a b ", b" "), b"a b");
+        assert_eq!(trim_char_padding(b"a ", b""), b"a ");
+    }
+
+    #[test]
+    fn bit_default_uses_one_digit_for_zero_and_checks_the_full_unsigned_range() {
+        assert!(!bit_default_fits(0, 0));
+        assert!(bit_default_fits(0, 1));
+        assert!(bit_default_fits(7, 3));
+        assert!(!bit_default_fits(8, 3));
+        assert!(!bit_default_fits(u64::MAX, 63));
+        assert!(bit_default_fits(u64::MAX, 64));
+    }
+}

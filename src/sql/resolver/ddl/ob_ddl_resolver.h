@@ -587,10 +587,6 @@ protected:
   // while create table can garentee some table info is behind the index arg, which will not be
   // reset
   void reset_index();
-  static int trim_space_for_default_value(
-      const bool is_char_type,
-      const ObCollationType &collation_type,
-      ObObj &default_value, ObString &str);
   bool is_organization_set_to_heap() { return table_organization_ == ObTableOrganizationType::OB_HEAP_ORGANIZATION; }
   int64_t block_size_;
   int64_t consistency_level_;

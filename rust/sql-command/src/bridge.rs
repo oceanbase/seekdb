@@ -4123,6 +4123,36 @@ mod ffi {
         EnumOrSet,
     }
 
+    enum LiteralDefaultTarget {
+        EnumOrSet,
+        DateTime,
+        MySqlDateTime,
+        Time,
+        DecimalInt,
+        Number,
+        SizedReal,
+        Other,
+    }
+
+    struct LiteralDefaultFacts {
+        target: LiteralDefaultTarget,
+        null: bool,
+        same_type: bool,
+        string_collation_mismatch: bool,
+        current_timestamp: bool,
+    }
+
+    enum LiteralDefaultConversion {
+        Skip,
+        EnumOrSet,
+        KeepCurrentTimestamp,
+        RejectCurrentTimestamp,
+        DecimalInt,
+        Number,
+        CheckRealAccuracy,
+        Scalar,
+    }
+
     struct CheckExpressionReference {
         system_function: bool,
         qualified: bool,
@@ -7930,6 +7960,11 @@ mod ffi {
         fn evaluate_stored_default(
             evaluator: Pin<&mut StoredDefaultEvaluator>, enum_or_set: bool, validate: bool,
         ) -> i32;
+        fn literal_default_conversion(facts: LiteralDefaultFacts) -> LiteralDefaultConversion;
+        fn rounds_temporal_default(same_type: bool, target: LiteralDefaultTarget) -> bool;
+        fn bit_literal_default_fits(value: u64, precision: i32) -> bool;
+        fn text_literal_default_fits(character_count: i64, declared_length: i64) -> bool;
+        fn trimmed_char_default_length(value: &[u8], padding: &[u8]) -> usize;
         fn finish_generated_expression(
             finalizer: Pin<&mut GeneratedExpressionFinalizer>, facts: GeneratedFinalizationFacts,
         ) -> GeneratedFinalizationResult;
@@ -15835,6 +15870,60 @@ impl crate::column_default::DefaultEvaluator for StoredEvaluationWire<'_> {
     fn publish_value(&mut self) -> Result<(), i32> {
         service_result(ffi::publish_stored_default_value(self.0.as_mut()))
     }
+}
+
+impl From<ffi::LiteralDefaultTarget> for crate::column_default::LiteralTarget {
+    fn from(target: ffi::LiteralDefaultTarget) -> Self {
+        use ffi::LiteralDefaultTarget as T;
+        match target {
+            T::EnumOrSet => Self::EnumOrSet,
+            T::DateTime => Self::DateTime,
+            T::MySqlDateTime => Self::MySqlDateTime,
+            T::Time => Self::Time,
+            T::DecimalInt => Self::DecimalInt,
+            T::Number => Self::Number,
+            T::SizedReal => Self::SizedReal,
+            _ => Self::Other,
+        }
+    }
+}
+
+fn literal_default_conversion(facts: ffi::LiteralDefaultFacts) -> ffi::LiteralDefaultConversion {
+    use crate::column_default::{literal_conversion, LiteralConversion, LiteralFacts};
+    use ffi::LiteralDefaultConversion as C;
+
+    match literal_conversion(LiteralFacts {
+        target: facts.target.into(),
+        null: facts.null,
+        same_type: facts.same_type,
+        string_collation_mismatch: facts.string_collation_mismatch,
+        current_timestamp: facts.current_timestamp,
+    }) {
+        LiteralConversion::Skip => C::Skip,
+        LiteralConversion::EnumOrSet => C::EnumOrSet,
+        LiteralConversion::KeepCurrentTimestamp => C::KeepCurrentTimestamp,
+        LiteralConversion::RejectCurrentTimestamp => C::RejectCurrentTimestamp,
+        LiteralConversion::DecimalInt => C::DecimalInt,
+        LiteralConversion::Number => C::Number,
+        LiteralConversion::CheckRealAccuracy => C::CheckRealAccuracy,
+        LiteralConversion::Scalar => C::Scalar,
+    }
+}
+
+fn rounds_temporal_default(same_type: bool, target: ffi::LiteralDefaultTarget) -> bool {
+    crate::column_default::rounds_temporal_literal(same_type, target.into())
+}
+
+fn bit_literal_default_fits(value: u64, precision: i32) -> bool {
+    crate::column_default::bit_default_fits(value, precision)
+}
+
+fn text_literal_default_fits(character_count: i64, declared_length: i64) -> bool {
+    crate::column_default::text_default_fits(character_count, declared_length)
+}
+
+fn trimmed_char_default_length(value: &[u8], padding: &[u8]) -> usize {
+    crate::column_default::trim_char_padding(value, padding).len()
 }
 
 fn evaluate_stored_default(

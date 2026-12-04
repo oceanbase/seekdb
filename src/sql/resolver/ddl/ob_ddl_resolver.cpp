@@ -1563,6 +1563,35 @@ int ObDDLResolver::apply_column_srid(ObColumnSchemaV2 &column, uint64_t value)
 
 
 
+namespace
+{
+command::LiteralDefaultTarget literal_default_target(const ObColumnSchemaV2 &column)
+{
+  using Target = command::LiteralDefaultTarget;
+  if (column.get_data_type() == ObDecimalIntType) {
+    return Target::DecimalInt;
+  }
+  switch (column.get_data_type_class()) {
+    case ObEnumSetTC:
+      return Target::EnumOrSet;
+    case ObDateTimeTC:
+      return Target::DateTime;
+    case ObMySQLDateTimeTC:
+      return Target::MySqlDateTime;
+    case ObTimeTC:
+      return Target::Time;
+    case ObNumberTC:
+      return Target::Number;
+    case ObFloatTC:
+    case ObDoubleTC:
+      return column.get_data_precision() != PRECISION_UNKNOWN_YET && column.get_data_scale() != SCALE_UNKNOWN_YET
+          ? Target::SizedReal : Target::Other;
+    default:
+      return Target::Other;
+  }
+}
+} // namespace
+
 int ObDDLResolver::cast_default_value(ObSQLSessionInfo *session_info,
                                       ObObj &default_value,
                                       const ObTimeZoneInfo *tz_info,
@@ -1570,21 +1599,20 @@ int ObDDLResolver::cast_default_value(ObSQLSessionInfo *session_info,
                                       ObColumnSchemaV2 &column_schema,
                                       const ObSQLMode sql_mode)
 {
-  //cast default value
   int ret = OB_SUCCESS;
   const int64_t CUR_TIME = 0;
-  bool need_cast = false;
+  using Conversion = command::LiteralDefaultConversion;
+  const auto target = literal_default_target(column_schema);
+  const auto conversion = command::literal_default_conversion({
+      target,
+      default_value.is_null(),
+      column_schema.get_data_type() == default_value.get_type(),
+      column_schema.is_string_type() && default_value.is_string_type()
+          && column_schema.get_collation_type() != default_value.get_collation_type(),
+      IS_DEFAULT_NOW_OBJ(default_value),
+  });
 
-  if (default_value.is_null()) {
-    need_cast = false;
-  } else if (column_schema.get_data_type() != default_value.get_type()) {
-    need_cast = true;
-  } else if (column_schema.is_string_type() && default_value.is_string_type()
-             && column_schema.get_collation_type() != default_value.get_collation_type()) {
-    need_cast = true;
-  }
-
-  if (need_cast) {
+  if (conversion != Conversion::Skip) {
     ObAccuracy res_accuracy;
     const ObDataTypeCastParams dtc_params(tz_info, CS_TYPE_INVALID, CS_TYPE_INVALID, CS_TYPE_UTF8MB4_GENERAL_CI);
     ObCastMode cast_mode = CM_COLUMN_CONVERT;
@@ -1602,38 +1630,25 @@ int ObDDLResolver::cast_default_value(ObSQLSessionInfo *session_info,
                        column_schema.get_collation_type(), NULL, &res_accuracy);
     ObSqlObjCastRuntime cast_runtime(session_info->get_cur_exec_ctx());
     cast_ctx.runtime_ = &cast_runtime;
-    if (ob_is_enumset_tc(column_schema.get_data_type())) {
-      if (OB_FAIL(cast_enum_or_set_default_value(column_schema, cast_ctx, default_value))) {
-      }
-    } else if (IS_DEFAULT_NOW_OBJ(default_value)) {
-      if (ObDateTimeTC == column_schema.get_data_type_class() ||
-            ObMySQLDateTimeTC == column_schema.get_data_type_class()) {
-        if (OB_FAIL(column_schema.set_cur_default_value(
-                default_value, column_schema.is_default_expr_v2_column()))) {
-        }
-      } else {
-        ret = OB_INVALID_DEFAULT;
-        LOG_USER_ERROR(OB_INVALID_DEFAULT, column_schema.get_column_name_str().length(),
-                       column_schema.get_column_name_str().ptr());
-      }
+    if (conversion == Conversion::EnumOrSet) {
+      ret = cast_enum_or_set_default_value(column_schema, cast_ctx, default_value);
+    } else if (conversion == Conversion::KeepCurrentTimestamp) {
+      ret = column_schema.set_cur_default_value(default_value, column_schema.is_default_expr_v2_column());
+    } else if (conversion == Conversion::RejectCurrentTimestamp) {
+      ret = OB_INVALID_DEFAULT;
+      LOG_USER_ERROR(OB_INVALID_DEFAULT, column_schema.get_column_name_str().length(),
+                     column_schema.get_column_name_str().ptr());
     } else {
-      ObObjType obj_type = column_schema.get_data_type();
-      ObObjTypeClass obj_type_class = column_schema.get_data_type_class();
-      // for decimal int default value, we cast it to number first, then cast to decimal int
-      if (ObDecimalIntType == obj_type) {
-        obj_type = ObNumberType;
-        obj_type_class = ObNumberTC;
-      }
-      //so cool. cast in place.
-      if(OB_FAIL(ObObjCaster::to_type(obj_type, cast_ctx, default_value, default_value))) {
-      } else if (ObNumberTC == obj_type_class) {
+      const auto obj_type = conversion == Conversion::DecimalInt ? ObNumberType : column_schema.get_data_type();
+      if (OB_FAIL(ObObjCaster::to_type(obj_type, cast_ctx, default_value, default_value))) {
+      } else if (conversion == Conversion::Number || conversion == Conversion::DecimalInt) {
         number::ObNumber nmb;
         nmb = default_value.get_number();
         if (OB_FAIL(nmb.check_and_round(column_schema.get_data_precision(),
                                         column_schema.get_data_scale()))) {
         }
         if (OB_SUCC(ret)) {
-          if (ObNumberTC == column_schema.get_data_type_class()) {
+          if (conversion == Conversion::Number) {
             default_value.set_number(column_schema.get_data_type(), nmb);
           } else {
             ObDecimalInt *decint = nullptr;
@@ -1647,10 +1662,7 @@ int ObDDLResolver::cast_default_value(ObSQLSessionInfo *session_info,
             }
           }
         }
-      } else if ((ObFloatTC == column_schema.get_data_type_class() ||
-                      ObDoubleTC == column_schema.get_data_type_class()) &&
-                   (column_schema.get_data_precision() != PRECISION_UNKNOWN_YET &&
-                    column_schema.get_data_scale() != SCALE_UNKNOWN_YET)) {
+      } else if (conversion == Conversion::CheckRealAccuracy) {
         const ObObj *res_obj = &default_value;
         const common::ObAccuracy &accuracy = column_schema.get_accuracy();
         if (OB_FAIL(common::obj_accuracy_check(cast_ctx, accuracy,
@@ -1665,37 +1677,11 @@ int ObDDLResolver::cast_default_value(ObSQLSessionInfo *session_info,
       }
     }
   }
-  if (OB_SUCC(ret)) {
-    if (default_value.get_type() == column_schema.get_data_type()
-        && (ObTimeTC == column_schema.get_data_type_class() ||
-            ObDateTimeTC == column_schema.get_data_type_class())) {
-      int64_t value = default_value.get_time();
-      ObTimeConverter::round_datetime(column_schema.get_data_scale(), value);
-      default_value.set_time_value(value);
-    }
-  }
-  return ret;
-}
-
-int ObDDLResolver::trim_space_for_default_value(
-    const bool is_char_type,
-    const ObCollationType &collation_type,
-    ObObj &default_value,
-    ObString &out_str)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(default_value.get_varchar(out_str))) {
-  } else if (is_char_type) {
-    const char *str = out_str.ptr();
-    int32_t len = out_str.length();
-    ObString space_pattern = ObCharsetUtils::get_const_str(collation_type, ' ');
-    for (; len >= space_pattern.length(); len -= space_pattern.length()) {
-      if (0 != MEMCMP(str + len - space_pattern.length(), space_pattern.ptr(), space_pattern.length())) {
-        break;
-      }
-    }
-    default_value.set_varchar(str, len);
-    out_str.assign_ptr(str, len);
+  if (OB_SUCC(ret) && command::rounds_temporal_default(
+          default_value.get_type() == column_schema.get_data_type(), target)) {
+    int64_t value = default_value.get_time();
+    ObTimeConverter::round_datetime(column_schema.get_data_scale(), value);
+    default_value.set_time_value(value);
   }
   return ret;
 }
@@ -1704,42 +1690,47 @@ int ObDDLResolver::check_default_value_length(const ObColumnSchemaV2 &column,
                                               ObObj &default_value)
 {
   int ret = OB_SUCCESS;
-  int64_t strlen = -1;
-  if (ObStringTC == column.get_data_type_class()) {
-     if (CS_TYPE_INVALID == column.get_collation_type()) {
-       ret = OB_ERR_UNEXPECTED;
-       SQL_RESV_LOG(ERROR, "invaild default data type", K(ret));
-     } else {
-      // get characters of default value under specified charset
-      ObString str;
-      if (default_value.is_null()) {
-        strlen = 0;
-      } else if (OB_FAIL(trim_space_for_default_value(column.get_meta_type().is_char(), column.get_collation_type(), default_value, str))) {
-      } else if (str.empty()) {
-        strlen = 0;
-        default_value.set_varchar("");
+  const auto collation = column.get_collation_type();
+  bool exceeds_length = false;
+  if (column.get_data_type_class() == ObStringTC) {
+    ObString text;
+    int64_t length = 0;
+    if (collation == CS_TYPE_INVALID) {
+      ret = OB_ERR_UNEXPECTED;
+      SQL_RESV_LOG(ERROR, "invalid default collation", K(ret));
+    } else if (!default_value.is_null()) {
+      if (OB_FAIL(default_value.get_varchar(text))) {
       } else {
-        strlen = ObCharset::strlen_char(column.get_collation_type(), str.ptr(), str.length());
-      }
-      if (OB_SUCC(ret) && strlen > column.get_data_length()) {
-        ret = OB_INVALID_DEFAULT;
-        SQL_RESV_LOG(WARN, "Invalid default value: length is larger than data length",
-                     "default_value", str, "length", strlen, "data_length", column.get_data_length());
-        LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
+        if (column.get_meta_type().is_char()) {
+          const auto padding = ObCharsetUtils::get_const_str(collation, ' ');
+          const auto trimmed = command::trimmed_char_default_length(
+              {reinterpret_cast<const uint8_t *>(text.ptr()), static_cast<size_t>(text.length())},
+              {reinterpret_cast<const uint8_t *>(padding.ptr()), static_cast<size_t>(padding.length())});
+          default_value.set_varchar(text.ptr(), static_cast<int32_t>(trimmed));
+          text.assign_ptr(text.ptr(), static_cast<int32_t>(trimmed));
+        }
+        if (text.empty()) {
+          default_value.set_varchar("");
+        } else {
+          length = ObCharset::strlen_char(collation, text.ptr(), text.length());
+        }
       }
     }
-  } else if (ObBitTC == column.get_data_type_class()) {
-    int32_t bit_len = 0;
-    if (default_value.is_null()) {
-      //do nothing
-    } else if (OB_FAIL(get_bit_len(default_value.get_bit(), bit_len))) {
-    } else if (bit_len > column.get_data_precision()) {
-      ret = OB_INVALID_DEFAULT;
-      SQL_RESV_LOG(WARN, "default value length is larger than column length", K(ret),
-                   K(default_value), K(bit_len), K(column.get_data_precision()));
-      LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
-    } else {/*do nothing*/}
-  } else {/*do nothing*/}
+    if (OB_SUCC(ret) && !command::text_literal_default_fits(length, column.get_data_length())) {
+      exceeds_length = true;
+      SQL_RESV_LOG(WARN, "Invalid default value: length is larger than data length",
+                   "default_value", text, K(length), "data_length", column.get_data_length());
+    }
+  } else if (column.get_data_type_class() == ObBitTC && !default_value.is_null()
+             && !command::bit_literal_default_fits(default_value.get_bit(), column.get_data_precision())) {
+    exceeds_length = true;
+    SQL_RESV_LOG(WARN, "default value length is larger than column length",
+                 K(default_value), K(column.get_data_precision()));
+  }
+  if (exceeds_length) {
+    ret = OB_INVALID_DEFAULT;
+    LOG_USER_ERROR(OB_INVALID_DEFAULT, column.get_column_name_str().length(), column.get_column_name_str().ptr());
+  }
   return ret;
 }
 
