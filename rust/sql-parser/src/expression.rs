@@ -400,6 +400,17 @@ pub(crate) fn is_call_expression(expression: &Node) -> bool {
 }
 
 impl Node {
+    pub fn default_value_column(&self) -> Option<&Node> {
+        let expression = self.unparenthesized();
+        if expression.kind != Kind::DefaultValue {
+            return None;
+        }
+        let [column] = call_arguments(expression) else {
+            return None;
+        };
+        (column.kind == Kind::Column).then_some(column)
+    }
+
     pub fn inserted_value_column(&self) -> Option<&Node> {
         let expression = self.unparenthesized();
         if expression.kind != Kind::Function

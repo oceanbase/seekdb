@@ -198,6 +198,7 @@ mod ffi {
     }
 
     enum OperationKind {
+        DefaultColumn,
         Add,
         Subtract,
         Multiply,
@@ -2586,6 +2587,7 @@ unsafe fn bind_statement(
             max_query_block_name_len: modes.max_query_block_name_len,
             values_source_max_columns: modes.values_source_max_columns,
             allow_inserted_values: false,
+            default_column_scope: crate::scalar::DefaultColumnScope::Statement,
             allow_into: modes.allow_into && syntax.kind() == sql_parser::NodeKind::Select,
             into_restriction: if modes.restrict_nested_into {
                 crate::IntoRestriction::Nested
@@ -3772,6 +3774,15 @@ impl EncodedExpressions {
             })) => (ExpressionKind::Column, relation.0, id, 0, ty.precision),
             Expression::InsertedValue(ColumnRef { relation, id, ty, .. }) => {
                 (ExpressionKind::InsertedValue, relation.0, id, 0, ty.precision)
+            }
+            Expression::DefaultColumn(column) => {
+                let operation = self.operation(
+                    ffi::OperationKind::DefaultColumn,
+                    Expression::Column(ValueRef::Column(column)),
+                    Expression::Null,
+                    Vec::new(),
+                );
+                return self.push_operation(operation);
             }
             Expression::InsertSelectColumn { index, inserted_value, .. } => (
                 if inserted_value { ExpressionKind::InsertedSelectValue } else { ExpressionKind::InsertSelectColumn },

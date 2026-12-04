@@ -115,8 +115,26 @@ pub(crate) fn cast_target_collation(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DefaultColumnScope<'a> {
+    Disabled,
+    Statement,
+    Projection(&'a dyn Fn() -> bool),
+}
+
+impl DefaultColumnScope<'_> {
+    fn allows_binding(self) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::Statement => true,
+            Self::Projection(allowed) => allowed(),
+        }
+    }
+}
+
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
+    DefaultColumn(&'sql [Node]),
     InsertedColumn(&'sql [Node]),
     Constant(Expression),
     TemporalLiteral(TemporalKind, &'sql [u8]),
@@ -281,6 +299,13 @@ impl<'sql> OperandInput<'sql> {
             .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(node, context.hidden_rowid_visible)).flatten())
         {
             return Some(Self::Column(path));
+        }
+        if let Some(column) = node.default_value_column()
+            .filter(|_| !matches!(context.default_column_scope, DefaultColumnScope::Disabled))
+        {
+            return ordinary_column_path(column, false)
+                .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(column, false)).flatten())
+                .map(Self::DefaultColumn);
         }
         if context.allow_inserted_values {
             if let Some(column) = node.inserted_value_column() {
@@ -480,7 +505,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            Self::Column(_) | Self::DefaultColumn(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Bitwise(_, operands) | Self::Numeric(_, _, operands)
@@ -522,6 +547,32 @@ impl<'sql> OperandInput<'sql> {
             }
         }
         let value = match self {
+            Self::DefaultColumn(path) => {
+                if !context.default_column_scope.allows_binding()
+                    || scope.duplicate_key.is_some() || scope.set_output || context.view_definition
+                    || !matches!(location, ColumnScope::FieldList | ColumnScope::Where)
+                {
+                    return Ok(None);
+                }
+                let column = if context.unicode_column_names {
+                    bind_catalog_column(path, scope, context, location, parameters)
+                } else {
+                    bind_column(path, scope, context, location)
+                };
+                let Ok(ValueRef::Column(column)) = column else {
+                    return Ok(None);
+                };
+                if column.generated
+                    || !matches!(column.ty.scalar, ScalarType::Integer(_) | ScalarType::Character | ScalarType::Varchar)
+                    || !scope.tables.iter().any(|table| {
+                        table.id == column.relation
+                            && matches!(table.relation, crate::BoundRelation::Table(_))
+                    })
+                {
+                    return Ok(None);
+                }
+                Expression::DefaultColumn(column)
+            }
             Self::InsertedColumn(path) => {
                 let Some(duplicate) = scope.duplicate_key else {
                     return Ok(None);
@@ -1125,7 +1176,7 @@ impl Expression {
 
     pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
-            Self::InsertedValue(column) => return Some(column.ty),
+            Self::DefaultColumn(column) | Self::InsertedValue(column) => return Some(column.ty),
             Self::InsertSelectColumn { ty, .. } => return *ty,
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 let ty = value.ty();

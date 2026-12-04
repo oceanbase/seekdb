@@ -23,6 +23,7 @@
 #include "lib/utility/ob_common_utility.h"
 #include "sql/syntax.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
+#include "sql/resolver/dml/ob_default_value_utils.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
 #include "sql/resolver/dml/ob_aggr_expr_push_up_analyzer.h"
 #include "sql/resolver/dml/ob_group_by_checker.h"
@@ -2723,6 +2724,20 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(lower(operation.left, left));
     if (kind == Kind::Truth) {
       OX(expr = left);
+    } else if (kind == Kind::DefaultColumn) {
+      ObSysFunRawExpr *function = nullptr;
+      OZ(params.expr_factory_->create_raw_expr(T_FUN_SYS_DEFAULT, function));
+      OX(function->set_func_name(ObString::make_string(N_DEFAULT)));
+      OZ(function->init_param_exprs(5));
+      OZ(function->add_param_expr(left));
+      for (int i = 0; OB_SUCC(ret) && i < 4; ++i) {
+        ObRawExpr *placeholder = nullptr;
+        OZ(ObRawExprUtils::build_null_expr(*params.expr_factory_, placeholder));
+        OZ(function->add_param_expr(placeholder));
+      }
+      OX(expr = function);
+      ObDefaultValueUtils defaults(&stmt, &params, &resolver);
+      OZ(defaults.resolve_default_function(expr, resolver.get_current_scope()));
     } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
       OZ(ObRawExprUtils::build_is_not_null_expr(
           *params.expr_factory_, left, kind == Kind::IsNotNull, expr));

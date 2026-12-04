@@ -134,6 +134,7 @@ pub struct QueryContext<'a> {
     pub anonymous_view_sequence: Option<&'a Cell<i64>>,
     pub max_query_block_name_len: usize,
     pub allow_inserted_values: bool,
+    pub(crate) default_column_scope: scalar::DefaultColumnScope<'a>,
     pub allow_into: bool,
     pub(crate) into_restriction: IntoRestriction,
     pub(crate) into_variables: output::IntoVariables,
@@ -180,6 +181,7 @@ impl Default for QueryContext<'_> {
             anonymous_view_sequence: None,
             max_query_block_name_len: 20,
             allow_inserted_values: false,
+            default_column_scope: scalar::DefaultColumnScope::Disabled,
             allow_into: true,
             into_restriction: IntoRestriction::None,
             into_variables: output::IntoVariables::default(),
@@ -343,6 +345,7 @@ pub enum Expression {
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),
+    DefaultColumn(ColumnRef),
     InsertedValue(ColumnRef),
     InsertSelectColumn { index: usize, ty: Option<ColumnType>, inserted_value: bool },
     OuterColumn { levels: usize, value: ValueRef },
@@ -857,8 +860,28 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             }
             ProjectionInput::Expression(input) => {
                 let fields = Namespace { output: Some(&projection), ..namespace };
+                // The compatibility resolver can revisit DEFAULT through a projection alias.
+                let allows_default = || {
+                    grouping.is_none()
+                        && query.having().is_none()
+                        && query.order().all(|key| {
+                            let sort = key.expression;
+                            sort.literal().is_some() || sort.column_path().is_some_and(|path| {
+                                path.len() > 1 || item.alias().is_some_and(|alias| {
+                                    !catalog.identifier_names_equal(path[0].as_text(), alias.as_text())
+                                })
+                            })
+                        })
+                };
+                let projection_context = QueryContext {
+                    default_column_scope: match context.default_column_scope {
+                        scalar::DefaultColumnScope::Disabled => scalar::DefaultColumnScope::Disabled,
+                        _ => scalar::DefaultColumnScope::Projection(&allows_default),
+                    },
+                    ..context
+                };
                 let Some(value) =
-                    input.bind(&fields, context, ColumnScope::FieldList, catalog)?
+                    input.bind(&fields, projection_context, ColumnScope::FieldList, catalog)?
                 else {
                     return Ok(None);
                 };
