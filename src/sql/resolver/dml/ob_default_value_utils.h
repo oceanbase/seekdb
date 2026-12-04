@@ -68,8 +68,7 @@ private:
   int get_default_type_for_insert(const ColumnItem *column, ObDMLDefaultOp &op);
 
   int get_default_type_for_default_function(const ColumnItem *column,
-                                            ObDMLDefaultOp &op,
-                                            ObStmtScope scope);
+                                            ObDMLDefaultOp &op);
   int get_default_type_for_default_expr(const ColumnItem *column,
                                         ObDMLDefaultOp &op,
                                         ObStmtScope scope);

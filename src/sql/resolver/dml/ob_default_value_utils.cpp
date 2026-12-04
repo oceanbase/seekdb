@@ -18,6 +18,7 @@
 #include "sql/resolver/dml/ob_default_value_utils.h"
 #include "sql/engine/expr/ob_expr_column_conv.h"
 #include "sql/resolver/dml/ob_del_upd_resolver.h"
+#include "sql/resolver/dml/sql_binding_adapter.h"
 namespace oceanbase
 {
 using namespace common;
@@ -468,6 +469,26 @@ int ObDefaultValueUtils::get_default_type_for_insert(const ColumnItem *column, O
 }
 
 
+static int apply_default_function_mode(binding::ColumnDefaultMode mode,
+                                       const ObString &column_name,
+                                       ObDMLDefaultOp &op)
+{
+  using Mode = binding::ColumnDefaultMode;
+  int ret = OB_SUCCESS;
+  if (mode == Mode::Declared) {
+    op = OB_NORMAL_DEFAULT_OP;
+  } else if (mode == Mode::TypeValue) {
+    op = OB_NOT_STRICT_DEFAULT_OP;
+  } else if (mode == Mode::Missing) {
+    ret = OB_ERR_NO_DEFAULT_FOR_FIELD;
+    ObCStringHelper helper;
+    LOG_USER_ERROR(OB_ERR_NO_DEFAULT_FOR_FIELD, helper.convert(column_name));
+  } else {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return ret;
+}
+
 int ObDefaultValueUtils::get_default_type_for_default_function_static(
     const ObColumnSchemaV2 *column_schema,
     ObDMLDefaultOp &op)
@@ -475,21 +496,12 @@ int ObDefaultValueUtils::get_default_type_for_default_function_static(
   int ret = OB_SUCCESS;
   if (OB_ISNULL(column_schema)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (column_schema->is_autoincrement()) {
-    op = OB_NOT_STRICT_DEFAULT_OP;
-  } else if (column_schema->get_meta_type().is_timestamp()) {
-    op = OB_NOT_STRICT_DEFAULT_OP;
-  } else if (column_schema->get_meta_type().is_enum()
-             && !column_schema->is_nullable()
-             && column_schema->get_cur_default_value().is_null()) {
-    op = OB_NORMAL_DEFAULT_OP;
-  } else if (!column_schema->is_nullable() && column_schema->get_cur_default_value().is_null()) {
-    ret = OB_ERR_NO_DEFAULT_FOR_FIELD;
-    LOG_USER_ERROR(OB_ERR_NO_DEFAULT_FOR_FIELD, column_schema->get_column_name());
   } else {
-    op = OB_NORMAL_DEFAULT_OP;
-  }
-  if (OB_SUCC(ret)) {
+    const auto &type = column_schema->get_meta_type();
+    const auto mode = binding::plan_default_function(
+        column_schema->is_autoincrement(), type.is_timestamp(), type.is_enum(),
+        !column_schema->is_nullable(), column_schema->get_cur_default_value().is_null());
+    ret = apply_default_function_mode(mode, column_schema->get_column_name_str(), op);
   }
   return ret;
 }
@@ -498,30 +510,18 @@ int ObDefaultValueUtils::get_default_type_for_default_function_static(
 ///insert into test set c2 = default(c2);
 // update test set c1 = default(c1);
 int ObDefaultValueUtils::get_default_type_for_default_function(const ColumnItem *column,
-                                                               ObDMLDefaultOp &op,
-                                                               ObStmtScope scope)
+                                                               ObDMLDefaultOp &op)
 {
   int ret = OB_SUCCESS;
-  UNUSED(scope);
   if (OB_ISNULL(column)
       || OB_ISNULL(column->get_column_type())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (column->is_auto_increment()) {
-    op = OB_NOT_STRICT_DEFAULT_OP;
-  } else if (column->get_column_type()->is_timestamp()) {
-    op = OB_NOT_STRICT_DEFAULT_OP;
-  } else if (column->get_column_type()->is_enum()
-             && column->is_not_null_for_write()
-             && column->default_value_.is_null()) {
-    op = OB_NORMAL_DEFAULT_OP;
-  } else if (column->is_not_null_for_write() && column->default_value_.is_null()) {
-    ret = OB_ERR_NO_DEFAULT_FOR_FIELD;
-    ObCStringHelper helper;
-    LOG_USER_ERROR(OB_ERR_NO_DEFAULT_FOR_FIELD, helper.convert(column->column_name_));
   } else {
-    op = OB_NORMAL_DEFAULT_OP;
-  }
-  if (OB_SUCC(ret)) {
+    const auto &type = *column->get_column_type();
+    const auto mode = binding::plan_default_function(
+        column->is_auto_increment(), type.is_timestamp(), type.is_enum(),
+        column->is_not_null_for_write(), column->default_value_.is_null());
+    ret = apply_default_function_mode(mode, column->column_name_, op);
   }
   return ret;
 }
@@ -771,7 +771,7 @@ int ObDefaultValueUtils::build_default_function_expr(const ColumnItem *column,
     if (OB_FAIL(get_default_type_for_default_expr(column, op, scope))) {
     }
   } else {
-    if (OB_FAIL(get_default_type_for_default_function(column, op, scope))) {
+    if (OB_FAIL(get_default_type_for_default_function(column, op))) {
     }
   }
   if (OB_SUCC(ret)) {

@@ -1301,6 +1301,12 @@ mod ffi {
         Unknown,
     }
 
+    enum ColumnDefaultMode {
+        Declared,
+        TypeValue,
+        Missing,
+    }
+
     enum CheckConstraintAction {
         Skip,
         DisabledValidated,
@@ -1411,6 +1417,9 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn plan_default_function(
+            auto_increment: bool, timestamp: bool, enum_type: bool, required: bool, default_is_null: bool,
+        ) -> ColumnDefaultMode;
         fn classify_delete_target(
             matches: usize, qualified: bool, has_default_database: bool,
         ) -> DeleteTargetAction;
@@ -1534,6 +1543,17 @@ mod ffi {
         fn bind_stored_expression(
             value: &Node, table: TableFacts, mode: StoredExpressionContext, reader: Pin<&mut CatalogReader>,
         ) -> ScalarBinding;
+    }
+}
+
+fn plan_default_function(
+    auto_increment: bool, timestamp: bool, enum_type: bool, required: bool, default_is_null: bool,
+) -> ffi::ColumnDefaultMode {
+    use crate::defaults::ColumnDefault;
+    match crate::defaults::column_default(auto_increment, timestamp, enum_type, required, default_is_null) {
+        ColumnDefault::Declared => ffi::ColumnDefaultMode::Declared,
+        ColumnDefault::TypeValue => ffi::ColumnDefaultMode::TypeValue,
+        ColumnDefault::Missing => ffi::ColumnDefaultMode::Missing,
     }
 }
 

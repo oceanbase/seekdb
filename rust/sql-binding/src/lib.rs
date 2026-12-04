@@ -20,6 +20,7 @@ mod case;
 mod constraint;
 pub mod catalog;
 mod cte;
+mod defaults;
 mod delete;
 mod grouping;
 mod insert;
