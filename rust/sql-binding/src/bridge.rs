@@ -1005,6 +1005,17 @@ mod ffi {
         InvalidTarget,
     }
 
+    enum SmallintAssignmentStatus {
+        Assigned,
+        OutOfRange,
+        Invalid,
+    }
+
+    struct SmallintAssignmentResult {
+        value: i32,
+        status: SmallintAssignmentStatus,
+    }
+
     struct DecimalAssignmentResult {
         status: DecimalAssignmentStatus,
         bytes: Vec<u8>,
@@ -1550,6 +1561,7 @@ mod ffi {
             target_scale: u8,
             clamp: bool,
         ) -> DecimalAssignmentResult;
+        fn assign_smallint(input: u64, input_unsigned: bool, target_unsigned: bool) -> SmallintAssignmentResult;
 
         fn plan_named_windows(definitions: &[Node]) -> NamedWindowPlan;
 
@@ -2712,6 +2724,29 @@ fn plan_named_windows(definitions: &[sql_parser::Node]) -> ffi::NamedWindowPlan 
         |error| diagnostic(BindError::Window(error)),
     );
     ffi::NamedWindowPlan { order, diagnostic }
+}
+
+fn assign_smallint(input: u64, input_unsigned: bool, target_unsigned: bool) -> ffi::SmallintAssignmentResult {
+    use ffi::SmallintAssignmentStatus as Status;
+    use sql_scalar::{OverflowPolicy, Value, cast_integer};
+
+    let input = if input_unsigned { Value::Unsigned(input) } else { Value::Signed(input as i64) };
+    let target = if target_unsigned { Unsigned(Bits16) } else { Signed(Bits16) };
+    let Ok(assigned) = cast_integer(target, &input, OverflowPolicy::Clamp) else {
+        return ffi::SmallintAssignmentResult { value: 0, status: Status::Invalid };
+    };
+    let input_value = match input {
+        Value::Signed(value) => i128::from(value),
+        Value::Unsigned(value) => i128::from(value),
+        _ => return ffi::SmallintAssignmentResult { value: 0, status: Status::Invalid },
+    };
+    let value = match assigned {
+        Value::Signed(value) => value as i32,
+        Value::Unsigned(value) => value as i32,
+        _ => return ffi::SmallintAssignmentResult { value: 0, status: Status::Invalid },
+    };
+    let status = if i128::from(value) == input_value { Status::Assigned } else { Status::OutOfRange };
+    ffi::SmallintAssignmentResult { value, status }
 }
 
 fn assign_insert_decimal(

@@ -10,4 +10,5 @@ logger = { path = "../logger" }
 cxx = "=1.0.202"
 sql-parser = { path = "../sql-parser" }
 sql-decimal = { path = "../sql-decimal" }
+sql-scalar = { path = "../sql-scalar" }
 sql-types = { path = "../sql-types" }

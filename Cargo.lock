@@ -1852,6 +1852,7 @@ dependencies = [
  "logger",
  "sql-decimal",
  "sql-parser",
+ "sql-scalar",
  "sql-types",
 ]
 

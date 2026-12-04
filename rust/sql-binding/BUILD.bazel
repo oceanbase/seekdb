@@ -19,6 +19,7 @@ rust_library(
         "//rust/logger",
         "//rust/sql-parser:sql_parser",
         "//rust/sql-decimal:sql_decimal",
+        "//rust/sql-scalar:sql_scalar",
         "//rust/sql-types:sql_types",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
