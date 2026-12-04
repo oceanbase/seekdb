@@ -57,6 +57,11 @@ BEGIN
   SET caught = 0;
   SET SESSION sql_select_limit = (SELECT 4);
 END//
+CREATE PROCEDURE set_nested_expression(IN selector INT, IN amount DECIMAL(8,3))
+BEGIN
+  SET @selected = CASE WHEN selector = 1 THEN 10 / selector ELSE 10 / (selector + 2) END,
+      @cast_result = CAST(amount / 3 AS DECIMAL(8,4));
+END//
 CREATE PROCEDURE read_session_projection(IN amount DECIMAL(8,3), OUT result DECIMAL(8,3), OUT branch INT)
 BEGIN
   DECLARE base DECIMAL(8,3) DEFAULT COALESCE(@source_amount, amount);
@@ -104,6 +109,14 @@ CALL set_system_query(@caught);
 SELECT @caught, @@session.sql_select_limit;
 --disable_query_log
 SET SESSION sql_select_limit = DEFAULT;
+SET SESSION div_precision_increment = 6;
+--enable_query_log
+CALL set_nested_expression(0, 8.005);
+SELECT @selected, @cast_result;
+CALL set_nested_expression(-2, NULL);
+SELECT @selected, @cast_result;
+--disable_query_log
+SET SESSION div_precision_increment = DEFAULT;
 --enable_query_log
 SET @source_amount = NULL, @gate = NULL;
 CALL read_session_projection(7.250, @result, @branch);
@@ -119,6 +132,7 @@ DROP PROCEDURE dynamic_compound;
 DROP PROCEDURE set_user_expression;
 DROP PROCEDURE set_numeric_expression;
 DROP PROCEDURE set_system_query;
+DROP PROCEDURE set_nested_expression;
 DROP PROCEDURE read_session_projection;
 DROP TABLE prepared_rows;
 DROP TABLE dynamic_source;

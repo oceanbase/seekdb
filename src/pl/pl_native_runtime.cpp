@@ -1195,6 +1195,8 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
     for (const auto &entry : integer_types) {
       if (entry.width == spec.width) {
         meta.set_type(spec.kind == RoutineTypeKind::Signed ? entry.signed_type : entry.unsigned_type);
+        // SQL may promote an integer operand to DECIMAL_INT, which requires a known precision and scale.
+        type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[meta.get_type()]);
         break;
       }
     }

@@ -47,6 +47,14 @@ CALL set_system_query(@caught);
 SELECT @caught, @@session.sql_select_limit;
 @caught	@@session.sql_select_limit
 1232	41
+CALL set_nested_expression(0, 8.005);
+SELECT @selected, @cast_result;
+@selected	@cast_result
+5.000000	2.6683
+CALL set_nested_expression(-2, NULL);
+SELECT @selected, @cast_result;
+@selected	@cast_result
+NULL	NULL
 SET @source_amount = NULL, @gate = NULL;
 CALL read_session_projection(7.250, @result, @branch);
 SELECT @result, @branch;
