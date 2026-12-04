@@ -101,7 +101,7 @@ int ObDefaultValueUtils::resolve_default_function_static(
   return ret;
 }
 
-int ObDefaultValueUtils::resolve_default_function(ObRawExpr *&expr, ObStmtScope scope)
+int ObDefaultValueUtils::resolve_default_function(ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
   ObSysFunRawExpr *fun_expr = static_cast<ObSysFunRawExpr *>(expr);
@@ -166,7 +166,7 @@ int ObDefaultValueUtils::resolve_default_function(ObRawExpr *&expr, ObStmtScope 
         } else if (OB_FAIL(build_accuracy_expr(column_item, fun_expr->get_param_expr(2)))) {
         } else if (OB_FAIL(build_nullable_expr(column_item, fun_expr->get_param_expr(3)))) {
         } else if (OB_FAIL(build_default_function_expr(
-                    column_item, fun_expr->get_param_expr(4), scope, false))) {
+                    column_item, fun_expr->get_param_expr(4), false))) {
         }
       }
     }
@@ -209,7 +209,7 @@ int ObDefaultValueUtils::resolve_default_expr(const ColumnItem &column_item, ObR
       } else if (OB_FAIL(default_func_expr->add_param_expr(accuracy_expr))) {
       } else if (OB_FAIL(build_nullable_expr(&column_item, is_null_expr))) {
       } else if (OB_FAIL(default_func_expr->add_param_expr(is_null_expr))) {
-      } else if (OB_FAIL(build_default_function_expr(&column_item, default_value_expr, scope, true))) {
+      } else if (OB_FAIL(build_default_function_expr(&column_item, default_value_expr, true))) {
       } else if (OB_FAIL(default_func_expr->add_param_expr(default_value_expr))) {
       } else {
         expr = default_func_expr;
@@ -537,8 +537,7 @@ int ObDefaultValueUtils::get_default_type_for_default_function(const ColumnItem 
 //insert into test set c1 = default;
 //update test set c1 = default;
 int ObDefaultValueUtils::get_default_type_for_default_expr(const ColumnItem *column,
-                                                           ObDMLDefaultOp &op,
-                                                           ObStmtScope scope)
+                                                           ObDMLDefaultOp &op)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(column)
@@ -547,20 +546,13 @@ int ObDefaultValueUtils::get_default_type_for_default_expr(const ColumnItem *col
   } else if (OB_ISNULL(params_) || OB_ISNULL(params_->session_info_)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("invalid inner status", K(params_));
-  } else if (column->is_auto_increment()) {
-    op = OB_NOT_STRICT_DEFAULT_OP;
-  } else if (column->get_column_type()->is_timestamp() || NULL != column->default_value_expr_) {
-    op = OB_NORMAL_DEFAULT_OP;
-  } else if (column->get_column_type()->is_enum()
-             && column->is_not_null_for_write()
-             && column->default_value_.is_null()) {
-    op = OB_NORMAL_DEFAULT_OP;
-  } else if (is_strict_mode(params_->session_info_->get_sql_mode())) {
-    op = OB_NORMAL_DEFAULT_OP;
   } else {
-    op = OB_NOT_STRICT_DEFAULT_OP;
-  }
-  if (OB_SUCC(ret)) {
+    const auto &type = *column->get_column_type();
+    const auto mode = binding::plan_assignment_default(
+        column->is_auto_increment(), type.is_timestamp(), column->default_value_expr_ != nullptr,
+        type.is_enum(), column->is_not_null_for_write(), column->default_value_.is_null(),
+        is_strict_mode(params_->session_info_->get_sql_mode()));
+    ret = apply_default_function_mode(mode, column->column_name_, op);
   }
   return ret;
 }
@@ -609,16 +601,18 @@ int ObDefaultValueUtils::get_default_type_for_column_expr(const ColumnItem *colu
   int ret = OB_SUCCESS;
   if (OB_ISNULL(column)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (column->expr_->is_generated_column()) {
-    op = OB_GENERATED_COLUMN_DEFAULT_OP;
-  } else if (column->get_column_type()->is_timestamp()) {
-    op = OB_TIMESTAMP_COLUMN_DEFAULT_OP;
-  } else if (column->is_auto_increment()) {
-    op = OB_NOT_STRICT_DEFAULT_OP;
-  } else if (column->is_not_null_for_write()) {
-    op = OB_NOT_STRICT_DEFAULT_OP;
   } else {
-    op = OB_NORMAL_DEFAULT_OP;
+    const auto mode = binding::plan_insert_column_reference_default(
+        column->expr_->is_generated_column(), column->get_column_type()->is_timestamp(),
+        column->is_auto_increment(), column->is_not_null_for_write());
+    using Mode = binding::InsertColumnReferenceDefaultMode;
+    switch (mode) {
+      case Mode::Declared: op = OB_NORMAL_DEFAULT_OP; break;
+      case Mode::TypeValue: op = OB_NOT_STRICT_DEFAULT_OP; break;
+      case Mode::Timestamp: op = OB_TIMESTAMP_COLUMN_DEFAULT_OP; break;
+      case Mode::Generated: op = OB_GENERATED_COLUMN_DEFAULT_OP; break;
+      default: ret = OB_ERR_UNEXPECTED; break;
+    }
   }
   return ret;
 }
@@ -766,7 +760,6 @@ int ObDefaultValueUtils::build_default_function_expr_static(
 
 int ObDefaultValueUtils::build_default_function_expr(const ColumnItem *column,
                                                      ObRawExpr *&expr,
-                                                     ObStmtScope scope,
                                                      const bool is_default_expr)
 {
   int ret = OB_SUCCESS;
@@ -775,7 +768,7 @@ int ObDefaultValueUtils::build_default_function_expr(const ColumnItem *column,
     ret = OB_INVALID_ARGUMENT;
     LOG_WARN("invald argument", K(column));
   } else if (is_default_expr) {
-    if (OB_FAIL(get_default_type_for_default_expr(column, op, scope))) {
+    if (OB_FAIL(get_default_type_for_default_expr(column, op))) {
     }
   } else {
     if (OB_FAIL(get_default_type_for_default_function(column, op))) {

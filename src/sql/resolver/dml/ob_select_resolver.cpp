@@ -2737,7 +2737,7 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
       }
       OX(expr = function);
       ObDefaultValueUtils defaults(&stmt, &params, &resolver);
-      OZ(defaults.resolve_default_function(expr, resolver.get_current_scope()));
+      OZ(defaults.resolve_default_function(expr));
     } else if (kind == Kind::IsNull || kind == Kind::IsNotNull) {
       OZ(ObRawExprUtils::build_is_not_null_expr(
           *params.expr_factory_, left, kind == Kind::IsNotNull, expr));

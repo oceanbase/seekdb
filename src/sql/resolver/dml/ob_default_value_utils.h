@@ -48,7 +48,7 @@ public:
   // Generate default values for columns that do not exist in insert values()
   int generate_insert_value(const ColumnItem *column, ObRawExpr* &expr);
   //resolve default()
-  int resolve_default_function(ObRawExpr *&expr, ObStmtScope scope);
+  int resolve_default_function(ObRawExpr *&expr);
   static int resolve_default_function_static(const ObTableSchema *table_schema,
                                              const ObSQLSessionInfo &session_info,
                                              ObRawExprFactory &expr_factory,
@@ -70,8 +70,7 @@ private:
   int get_default_type_for_default_function(const ColumnItem *column,
                                             ObDMLDefaultOp &op);
   int get_default_type_for_default_expr(const ColumnItem *column,
-                                        ObDMLDefaultOp &op,
-                                        ObStmtScope scope);
+                                        ObDMLDefaultOp &op);
   int build_default_expr_for_timestamp(const ColumnItem *column, ObRawExpr *&expr);
   int get_default_type_for_column_expr(const ColumnItem *column, ObDMLDefaultOp &op);
 
@@ -79,7 +78,6 @@ private:
 
   int build_default_function_expr(const ColumnItem *column,
                                   ObRawExpr *&expr,
-                                  ObStmtScope scope,
                                   const bool is_default_expr);
   int build_collation_expr(const ColumnItem *column, ObRawExpr *&expr);
   

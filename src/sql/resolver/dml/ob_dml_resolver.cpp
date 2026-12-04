@@ -3804,7 +3804,7 @@ int ObDMLResolver::resolve_special_expr(ObRawExpr *&expr, ObStmtScope scope)
     bool replace_happened = false;
     if (expr->has_flag(IS_DEFAULT)) {
       ObDefaultValueUtils utils(stmt, &params_, this);
-      if (OB_FAIL(utils.resolve_default_function(expr, scope))) {
+      if (OB_FAIL(utils.resolve_default_function(expr))) {
       }
     } else if (T_OP_IS == expr->get_expr_type()) {
       if (OB_FAIL(resolve_is_expr(expr, replace_happened))) {

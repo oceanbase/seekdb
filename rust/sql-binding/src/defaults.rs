@@ -30,6 +30,38 @@ pub(crate) fn column_default(
     }
 }
 
+pub(crate) fn assignment_default(
+    auto_increment: bool, timestamp: bool, has_expression: bool,
+    enum_type: bool, required: bool, default_is_null: bool, strict: bool,
+) -> ColumnDefault {
+    if !auto_increment && (timestamp || has_expression || strict || (enum_type && required && default_is_null)) {
+        ColumnDefault::Declared
+    } else {
+        ColumnDefault::TypeValue
+    }
+}
+
+pub(crate) enum InsertColumnReferenceDefault {
+    Declared,
+    TypeValue,
+    Timestamp,
+    Generated,
+}
+
+pub(crate) fn insert_column_reference_default(
+    generated: bool, timestamp: bool, auto_increment: bool, required: bool,
+) -> InsertColumnReferenceDefault {
+    if generated {
+        InsertColumnReferenceDefault::Generated
+    } else if timestamp {
+        InsertColumnReferenceDefault::Timestamp
+    } else if auto_increment || required {
+        InsertColumnReferenceDefault::TypeValue
+    } else {
+        InsertColumnReferenceDefault::Declared
+    }
+}
+
 pub(crate) struct InsertDefaultColumn {
     pub(crate) generated: bool,
     pub(crate) required: bool,

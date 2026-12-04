@@ -1307,6 +1307,13 @@ mod ffi {
         Missing,
     }
 
+    enum InsertColumnReferenceDefaultMode {
+        Declared,
+        TypeValue,
+        Timestamp,
+        Generated,
+    }
+
     struct InsertDefaultColumnFacts {
         generated: bool,
         required: bool,
@@ -1442,6 +1449,13 @@ mod ffi {
         fn plan_default_function(
             auto_increment: bool, timestamp: bool, enum_type: bool, required: bool, default_is_null: bool,
         ) -> ColumnDefaultMode;
+        fn plan_assignment_default(
+            auto_increment: bool, timestamp: bool, has_expression: bool,
+            enum_type: bool, required: bool, default_is_null: bool, strict: bool,
+        ) -> ColumnDefaultMode;
+        fn plan_insert_column_reference_default(
+            generated: bool, timestamp: bool, auto_increment: bool, required: bool,
+        ) -> InsertColumnReferenceDefaultMode;
         fn classify_delete_target(
             matches: usize, qualified: bool, has_default_database: bool,
         ) -> DeleteTargetAction;
@@ -1593,11 +1607,39 @@ fn plan_omitted_insert_default(
 fn plan_default_function(
     auto_increment: bool, timestamp: bool, enum_type: bool, required: bool, default_is_null: bool,
 ) -> ffi::ColumnDefaultMode {
+    column_default_mode(crate::defaults::column_default(
+        auto_increment, timestamp, enum_type, required, default_is_null,
+    ))
+}
+
+fn plan_assignment_default(
+    auto_increment: bool, timestamp: bool, has_expression: bool,
+    enum_type: bool, required: bool, default_is_null: bool, strict: bool,
+) -> ffi::ColumnDefaultMode {
+    column_default_mode(crate::defaults::assignment_default(
+        auto_increment, timestamp, has_expression, enum_type, required, default_is_null, strict,
+    ))
+}
+
+fn column_default_mode(mode: crate::defaults::ColumnDefault) -> ffi::ColumnDefaultMode {
     use crate::defaults::ColumnDefault;
-    match crate::defaults::column_default(auto_increment, timestamp, enum_type, required, default_is_null) {
+    match mode {
         ColumnDefault::Declared => ffi::ColumnDefaultMode::Declared,
         ColumnDefault::TypeValue => ffi::ColumnDefaultMode::TypeValue,
         ColumnDefault::Missing => ffi::ColumnDefaultMode::Missing,
+    }
+}
+
+fn plan_insert_column_reference_default(
+    generated: bool, timestamp: bool, auto_increment: bool, required: bool,
+) -> ffi::InsertColumnReferenceDefaultMode {
+    use crate::defaults::InsertColumnReferenceDefault;
+    use ffi::InsertColumnReferenceDefaultMode as Mode;
+    match crate::defaults::insert_column_reference_default(generated, timestamp, auto_increment, required) {
+        InsertColumnReferenceDefault::Declared => Mode::Declared,
+        InsertColumnReferenceDefault::TypeValue => Mode::TypeValue,
+        InsertColumnReferenceDefault::Timestamp => Mode::Timestamp,
+        InsertColumnReferenceDefault::Generated => Mode::Generated,
     }
 }
 
