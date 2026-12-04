@@ -574,7 +574,13 @@ impl<'sql> OperandInput<'sql> {
                     )
                     || !scope.tables.iter().any(|table| {
                         table.id == column.relation
-                            && matches!(table.relation, crate::BoundRelation::Table(_))
+                            && matches!(
+                                table.relation,
+                                crate::BoundRelation::Table(_)
+                                    | crate::BoundRelation::Derived { .. }
+                                    | crate::BoundRelation::View { .. }
+                                    | crate::BoundRelation::CommonTable { .. }
+                            )
                     })
                 {
                     return Ok(None);
