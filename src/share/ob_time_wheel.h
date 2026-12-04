@@ -108,7 +108,7 @@ private:
   int schedule_(ObTimeWheelTask *task, const int64_t run_ticket);
   int scan();
 private:
-  static const int64_t MAX_BUCKET = 10000;
+  static const int64_t MAX_BUCKET = 512;
   // scaner max sleep 1000000us
   static const int64_t MAX_SCAN_SLEEP = 1000000;
   static const int64_t MAX_TIMER_NAME_LEN = 16;
