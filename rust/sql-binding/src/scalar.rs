@@ -563,7 +563,13 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 if column.generated
-                    || !matches!(column.ty.scalar, ScalarType::Integer(_) | ScalarType::Character | ScalarType::Varchar)
+                    || !matches!(
+                        column.ty.scalar,
+                        ScalarType::Integer(_) | ScalarType::Character | ScalarType::Varchar
+                            | ScalarType::Float32 | ScalarType::Float64
+                            | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
+                            | ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
+                    )
                     || !scope.tables.iter().any(|table| {
                         table.id == column.relation
                             && matches!(table.relation, crate::BoundRelation::Table(_))
