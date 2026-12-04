@@ -22,6 +22,7 @@
 namespace oceanbase::sql::command
 {
 struct CheckRollbackWriter;
+struct ConstraintLifecycle;
 struct ConstraintSnapshotWait;
 struct ConstraintTerminal;
 struct ConstraintValidationProgress;
@@ -91,6 +92,7 @@ private:
 class ObConstraintTask : public ObDDLTask
 {
   friend struct sql::command::CheckRollbackWriter;
+  friend struct sql::command::ConstraintLifecycle;
   friend struct sql::command::ConstraintSnapshotWait;
   friend struct sql::command::ConstraintTerminal;
   friend struct sql::command::ConstraintValidationProgress;
@@ -126,7 +128,6 @@ private:
   int send_fk_constraint_request();
   int set_foreign_key_constraint_validated();
   int set_check_constraint_validated();
-  int set_constraint_validated();
   int set_new_not_null_column_validate();
   int report_error_code();
   int rollback_failed_schema();
@@ -139,7 +140,6 @@ private:
   int set_alter_constraint_ddl_stmt_str_for_check(
       obcall::ObAlterTableArg &alter_table_arg,
       common::ObIAllocator &allocator);
-  int check_health();
   int release_ddl_locks();
 private:
   static const int64_t OB_CONSTRAINT_TASK_VERSION = 1;

@@ -20,6 +20,7 @@ pub mod cache;
 pub mod check_constraint;
 mod constraint_cleanup;
 mod constraint_diagnostic;
+mod constraint_lifecycle;
 mod constraint_snapshot;
 mod constraint_validation_task;
 mod create_catalog;

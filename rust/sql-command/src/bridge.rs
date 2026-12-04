@@ -4264,6 +4264,20 @@ mod ffi {
     }
 
     enum ConstraintValidationRequest { Check, NotNull, ForeignKey, None }
+    enum ConstraintLifecycleStage { Wait, Validate, Publish, Failed, Succeeded, Unknown }
+
+    struct ConstraintLifecycleCodes {
+        not_initialized: i32,
+        no_schema_service: i32,
+        service_stopped: i32,
+        missing_source: i32,
+        unknown_stage: i32,
+    }
+
+    struct ConstraintSourceTable {
+        code: i32,
+        exists: bool,
+    }
 
     enum ConstraintValidationTransition { Publish, NotInitialized, NoSnapshot, Failed }
 
@@ -6707,6 +6721,24 @@ mod ffi {
             writer: Pin<&mut ConstraintDiagnosticWriter>, message: ConstraintDiagnosticMessage,
         ) -> i32;
         fn submit_constraint_diagnostic(writer: &ConstraintDiagnosticWriter) -> i32;
+        type ConstraintLifecycle;
+        fn constraint_schema_service_available(task: &ConstraintLifecycle) -> bool;
+        fn constraint_ddl_service_started(task: &ConstraintLifecycle) -> bool;
+        fn stop_constraint_lifecycle_retry(task: Pin<&mut ConstraintLifecycle>);
+        fn refresh_constraint_lifecycle_status(task: Pin<&mut ConstraintLifecycle>) -> i32;
+        fn refresh_constraint_lifecycle_schema(task: Pin<&mut ConstraintLifecycle>) -> i32;
+        fn read_constraint_source_table(task: &ConstraintLifecycle) -> ConstraintSourceTable;
+        fn may_retry_constraint_catalog(task: &ConstraintLifecycle, code: i32) -> bool;
+        fn mark_constraint_catalog_failure(task: Pin<&mut ConstraintLifecycle>, code: i32);
+        fn read_constraint_lifecycle_stage(task: &ConstraintLifecycle) -> ConstraintLifecycleStage;
+        fn run_constraint_wait_stage(task: Pin<&mut ConstraintLifecycle>) -> i32;
+        fn run_constraint_validation_stage(task: Pin<&mut ConstraintLifecycle>) -> i32;
+        fn read_constraint_publication_kind(task: &ConstraintLifecycle) -> ConstraintValidationRequest;
+        fn publish_constraint_stage(task: Pin<&mut ConstraintLifecycle>, kind: ConstraintValidationRequest) -> i32;
+        fn after_constraint_publication(task: &ConstraintLifecycle);
+        fn finish_constraint_publication(task: Pin<&mut ConstraintLifecycle>, code: i32) -> i32;
+        fn run_constraint_failure_stage(task: Pin<&mut ConstraintLifecycle>) -> i32;
+        fn run_constraint_success_stage(task: Pin<&mut ConstraintLifecycle>) -> i32;
         type ConstraintValidationProgress;
         fn read_constraint_validation_reply(progress: &ConstraintValidationProgress) -> ConstraintValidationReply;
         fn record_constraint_validation_result(progress: Pin<&mut ConstraintValidationProgress>, code: i32);
@@ -8123,6 +8155,9 @@ mod ffi {
             writer: Pin<&mut ConstraintDiagnosticWriter>, task: ConstraintDiagnosticTask,
             outcome: ConstraintDiagnosticOutcome, initialized: bool, sql_proxy_available: bool,
         ) -> ConstraintDiagnosticResult;
+        fn advance_constraint_lifecycle(
+            task: Pin<&mut ConstraintLifecycle>, initialized: bool, codes: &ConstraintLifecycleCodes,
+        ) -> i32;
         fn advance_constraint_validation(
             progress: Pin<&mut ConstraintValidationProgress>, request: ConstraintValidationRequest,
             initialized: bool, snapshot_version: i64,
@@ -15552,6 +15587,141 @@ fn report_constraint_diagnostic(
     ffi::ConstraintDiagnosticResult { status, code }
 }
 
+impl From<crate::constraint_validation_task::ValidationRequest> for ffi::ConstraintValidationRequest {
+    fn from(request: crate::constraint_validation_task::ValidationRequest) -> Self {
+        use crate::constraint_validation_task::ValidationRequest;
+        match request {
+            ValidationRequest::Check => Self::Check,
+            ValidationRequest::NotNull => Self::NotNull,
+            ValidationRequest::ForeignKey => Self::ForeignKey,
+        }
+    }
+}
+
+fn decode_constraint_request(request: ffi::ConstraintValidationRequest)
+    -> Option<crate::constraint_validation_task::ValidationRequest>
+{
+    use crate::constraint_validation_task::ValidationRequest;
+    use ffi::ConstraintValidationRequest as Wire;
+    match request {
+        Wire::Check => Some(ValidationRequest::Check),
+        Wire::NotNull => Some(ValidationRequest::NotNull),
+        Wire::ForeignKey => Some(ValidationRequest::ForeignKey),
+        _ => None,
+    }
+}
+
+struct ConstraintLifecycleWire<'a> {
+    task: Pin<&'a mut ffi::ConstraintLifecycle>,
+    codes: &'a ffi::ConstraintLifecycleCodes,
+}
+
+impl ConstraintLifecycleWire<'_> {
+    fn code(&self, error: &crate::constraint_lifecycle::TaskError<i32>) -> i32 {
+        use crate::constraint_lifecycle::TaskError::*;
+        match *error {
+            NotInitialized => self.codes.not_initialized,
+            NoSchemaService => self.codes.no_schema_service,
+            ServiceStopped => self.codes.service_stopped,
+            MissingSource => self.codes.missing_source,
+            UnknownStage => self.codes.unknown_stage,
+            Engine(code) => code,
+        }
+    }
+}
+
+impl crate::constraint_lifecycle::Lifecycle for ConstraintLifecycleWire<'_> {
+    type Error = i32;
+
+    fn schema_service_available(&self) -> bool {
+        ffi::constraint_schema_service_available(&self.task)
+    }
+
+    fn ddl_service_started(&self) -> bool {
+        ffi::constraint_ddl_service_started(&self.task)
+    }
+
+    fn stop_retrying(&mut self) {
+        ffi::stop_constraint_lifecycle_retry(self.task.as_mut());
+    }
+
+    fn refresh_status(&mut self) -> Result<(), i32> {
+        service_result(ffi::refresh_constraint_lifecycle_status(self.task.as_mut()))
+    }
+
+    fn refresh_schema_version(&mut self) -> Result<(), i32> {
+        service_result(ffi::refresh_constraint_lifecycle_schema(self.task.as_mut()))
+    }
+
+    fn source_table_exists(&mut self) -> Result<bool, i32> {
+        let source = ffi::read_constraint_source_table(&self.task);
+        service_result(source.code)?;
+        Ok(source.exists)
+    }
+
+    fn may_retry(&self, error: &crate::constraint_lifecycle::TaskError<i32>) -> bool {
+        ffi::may_retry_constraint_catalog(&self.task, self.code(error))
+    }
+
+    fn mark_failed(&mut self, error: &crate::constraint_lifecycle::TaskError<i32>) {
+        let code = self.code(error);
+        ffi::mark_constraint_catalog_failure(self.task.as_mut(), code);
+    }
+
+    fn stage(&self) -> crate::constraint_lifecycle::Stage {
+        use crate::constraint_lifecycle::Stage;
+        use ffi::ConstraintLifecycleStage as Wire;
+        match ffi::read_constraint_lifecycle_stage(&self.task) {
+            Wire::Wait => Stage::Wait,
+            Wire::Validate => Stage::Validate,
+            Wire::Publish => Stage::Publish,
+            Wire::Failed => Stage::Failed,
+            Wire::Succeeded => Stage::Succeeded,
+            _ => Stage::Unknown,
+        }
+    }
+
+    fn wait(&mut self) -> Result<(), i32> {
+        service_result(ffi::run_constraint_wait_stage(self.task.as_mut()))
+    }
+
+    fn validate(&mut self) -> Result<(), i32> {
+        service_result(ffi::run_constraint_validation_stage(self.task.as_mut()))
+    }
+
+    fn publication_kind(&self) -> Option<crate::constraint_validation_task::ValidationRequest> {
+        decode_constraint_request(ffi::read_constraint_publication_kind(&self.task))
+    }
+
+    fn publish(&mut self, kind: crate::constraint_validation_task::ValidationRequest) -> Result<(), i32> {
+        service_result(ffi::publish_constraint_stage(self.task.as_mut(), kind.into()))
+    }
+
+    fn after_publication(&mut self) {
+        ffi::after_constraint_publication(&self.task);
+    }
+
+    fn finish_publication(&mut self, outcome: Result<(), i32>) -> Result<(), i32> {
+        service_result(ffi::finish_constraint_publication(self.task.as_mut(), outcome.err().unwrap_or(0)))
+    }
+
+    fn fail(&mut self) -> Result<(), i32> {
+        service_result(ffi::run_constraint_failure_stage(self.task.as_mut()))
+    }
+
+    fn succeed(&mut self) -> Result<(), i32> {
+        service_result(ffi::run_constraint_success_stage(self.task.as_mut()))
+    }
+}
+
+fn advance_constraint_lifecycle(
+    task: Pin<&mut ffi::ConstraintLifecycle>, initialized: bool, codes: &ffi::ConstraintLifecycleCodes,
+) -> i32 {
+    let mut wire = ConstraintLifecycleWire { task, codes };
+    crate::constraint_lifecycle::advance(&mut wire, initialized)
+        .map_or_else(|error| wire.code(&error), |()| 0)
+}
+
 struct ConstraintValidationWire<'a>(Pin<&'a mut ffi::ConstraintValidationProgress>);
 
 impl crate::constraint_validation_task::ValidationTask for ConstraintValidationWire<'_> {
@@ -15584,14 +15754,7 @@ impl crate::constraint_validation_task::ValidationTask for ConstraintValidationW
     }
 
     fn submit(&mut self, request: crate::constraint_validation_task::ValidationRequest) -> Result<(), i32> {
-        use crate::constraint_validation_task::ValidationRequest;
-        use ffi::ConstraintValidationRequest as Wire;
-        let request = match request {
-            ValidationRequest::Check => Wire::Check,
-            ValidationRequest::NotNull => Wire::NotNull,
-            ValidationRequest::ForeignKey => Wire::ForeignKey,
-        };
-        service_result(ffi::submit_constraint_validation_request(self.0.as_mut(), request))
+        service_result(ffi::submit_constraint_validation_request(self.0.as_mut(), request.into()))
     }
 
     fn after_submit(&mut self) {
@@ -15615,15 +15778,8 @@ fn advance_constraint_validation(
     progress: Pin<&mut ffi::ConstraintValidationProgress>, request: ffi::ConstraintValidationRequest,
     initialized: bool, snapshot_version: i64,
 ) -> i32 {
-    use crate::constraint_validation_task::{advance, ValidationRequest};
-    use ffi::ConstraintValidationRequest as Wire;
-    let request = match request {
-        Wire::Check => Some(ValidationRequest::Check),
-        Wire::NotNull => Some(ValidationRequest::NotNull),
-        Wire::ForeignKey => Some(ValidationRequest::ForeignKey),
-        _ => None,
-    };
-    advance(&mut ConstraintValidationWire(progress), request, initialized, snapshot_version)
+    use crate::constraint_validation_task::advance;
+    advance(&mut ConstraintValidationWire(progress), decode_constraint_request(request), initialized, snapshot_version)
         .map_or_else(|code| code, |()| 0)
 }
 

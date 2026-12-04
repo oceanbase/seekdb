@@ -2011,60 +2011,166 @@ int ObConstraintTask::set_alter_constraint_ddl_stmt_str_for_check(
   return ret;
 }
 
-int ObConstraintTask::set_constraint_validated()
+namespace oceanbase::sql::command
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (task_type_ == ObDDLType::DDL_CHECK_CONSTRAINT) {
-    if (OB_FAIL(set_check_constraint_validated())) {
+struct ConstraintLifecycle
+{
+  ObConstraintTask &task;
+
+  int refresh_status() { return task.refresh_status(); }
+  int refresh_schema() { return task.refresh_schema_version(); }
+  void stop_retrying() { task.need_retry_ = false; }
+  int wait() { return task.wait_trans_end(); }
+  int validate() { return task.validate_constraint_valid(); }
+  int fail() { return task.fail(); }
+  int succeed() { return task.succ(); }
+
+  ConstraintSourceTable source() const
+  {
+    ObSchemaGetterGuard guard;
+    bool exists = false;
+    int ret = GCTX.schema_service_->get_runtime_schema_guard(guard);
+    if (ret == OB_SUCCESS) {
+      ret = guard.check_table_exist(task.object_id_, exists);
     }
-  } else if (task_type_ == ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT) {
-    if (OB_FAIL(set_foreign_key_constraint_validated())) {
-    }
-  } else if (ObDDLType::DDL_ADD_NOT_NULL_COLUMN == task_type_) {
-    if (OB_FAIL(set_new_not_null_column_validate())) {
+    return {ret, exists};
+  }
+
+  void mark_catalog_failure(int ret)
+  {
+    const auto old_status = static_cast<ObDDLTaskStatus>(task.task_status_);
+    const auto new_status = ObDDLTaskStatus::FAIL;
+    task.switch_status(new_status, false, ret);
+    LOG_WARN("switch status to build_failed", K(ret), K(old_status), K(new_status));
+  }
+
+  ConstraintLifecycleStage stage() const
+  {
+    switch (task.task_status_) {
+      case WAIT_TRANS_END: return ConstraintLifecycleStage::Wait;
+      case CHECK_CONSTRAINT_VALID: return ConstraintLifecycleStage::Validate;
+      case SET_CONSTRAINT_VALIDATE: return ConstraintLifecycleStage::Publish;
+      case FAIL: return ConstraintLifecycleStage::Failed;
+      case SUCCESS: return ConstraintLifecycleStage::Succeeded;
+      default: return ConstraintLifecycleStage::Unknown;
     }
   }
-  DEBUG_SYNC(CONSTRAINT_SET_VALID);
-  if (OB_FAIL(switch_status(ObDDLTaskStatus::SUCCESS, true, ret))) {
+
+  ConstraintValidationRequest publication_kind() const
+  {
+    return validation_request(task.task_type_);
   }
-  return ret;
+
+  int publish(ConstraintValidationRequest kind)
+  {
+    switch (kind) {
+      case ConstraintValidationRequest::Check: return task.set_check_constraint_validated();
+      case ConstraintValidationRequest::NotNull: return task.set_new_not_null_column_validate();
+      case ConstraintValidationRequest::ForeignKey: return task.set_foreign_key_constraint_validated();
+      default: return OB_ERR_UNEXPECTED;
+    }
+  }
+
+  int finish_publication(int code)
+  {
+    return task.switch_status(ObDDLTaskStatus::SUCCESS, true, code);
+  }
+};
+
+bool constraint_schema_service_available(const ConstraintLifecycle &) noexcept
+{
+  return GCTX.schema_service_ != nullptr;
 }
+
+bool constraint_ddl_service_started(const ConstraintLifecycle &) noexcept
+{
+  return ObDDLServiceLauncher::is_ddl_service_started();
+}
+
+void stop_constraint_lifecycle_retry(ConstraintLifecycle &task) noexcept
+{
+  task.stop_retrying();
+}
+
+int32_t refresh_constraint_lifecycle_status(ConstraintLifecycle &task) noexcept
+{
+  return task.refresh_status();
+}
+
+int32_t refresh_constraint_lifecycle_schema(ConstraintLifecycle &task) noexcept
+{
+  return task.refresh_schema();
+}
+
+ConstraintSourceTable read_constraint_source_table(const ConstraintLifecycle &task) noexcept
+{
+  return task.source();
+}
+
+bool may_retry_constraint_catalog(const ConstraintLifecycle &, int32_t code) noexcept
+{
+  return ObIDDLTask::in_ddl_retry_white_list(code);
+}
+
+void mark_constraint_catalog_failure(ConstraintLifecycle &task, int32_t code) noexcept
+{
+  task.mark_catalog_failure(code);
+}
+
+ConstraintLifecycleStage read_constraint_lifecycle_stage(const ConstraintLifecycle &task) noexcept
+{
+  return task.stage();
+}
+
+int32_t run_constraint_wait_stage(ConstraintLifecycle &task) noexcept
+{
+  return task.wait();
+}
+
+int32_t run_constraint_validation_stage(ConstraintLifecycle &task) noexcept
+{
+  return task.validate();
+}
+
+ConstraintValidationRequest read_constraint_publication_kind(const ConstraintLifecycle &task) noexcept
+{
+  return task.publication_kind();
+}
+
+int32_t publish_constraint_stage(ConstraintLifecycle &task, ConstraintValidationRequest kind) noexcept
+{
+  return task.publish(kind);
+}
+
+void after_constraint_publication(const ConstraintLifecycle &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_SET_VALID);
+}
+
+int32_t finish_constraint_publication(ConstraintLifecycle &task, int32_t code) noexcept
+{
+  return task.finish_publication(code);
+}
+
+int32_t run_constraint_failure_stage(ConstraintLifecycle &task) noexcept
+{
+  return task.fail();
+}
+
+int32_t run_constraint_success_stage(ConstraintLifecycle &task) noexcept
+{
+  return task.succeed();
+}
+} // namespace oceanbase::sql::command
 
 int ObConstraintTask::process()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(check_health())) {
-  } else {
-    switch (task_status_) {
-      case ObDDLTaskStatus::WAIT_TRANS_END:
-        if (OB_FAIL(wait_trans_end())) {
-        }
-        break;
-      case ObDDLTaskStatus::CHECK_CONSTRAINT_VALID:
-        if (OB_FAIL(validate_constraint_valid())) {
-        }
-        break;
-      case ObDDLTaskStatus::SET_CONSTRAINT_VALIDATE:
-        if (OB_FAIL(set_constraint_validated())) {
-        }
-        break;
-      case ObDDLTaskStatus::FAIL:
-        if (OB_FAIL(fail())) {
-        }
-        break;
-      case ObDDLTaskStatus::SUCCESS:
-        if (OB_FAIL(succ())) {
-        }
-        break;
-      default:
-        ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  if (OB_FAIL(ret)) {
+  using namespace oceanbase::sql::command;
+  ConstraintLifecycle task{*this};
+  const ConstraintLifecycleCodes codes{OB_NOT_INIT, OB_INVALID_ARGUMENT, OB_STATE_NOT_MATCH,
+      OB_TABLE_NOT_EXIST, OB_ERR_UNEXPECTED};
+  const int ret = advance_constraint_lifecycle(task, is_inited_, codes);
+  if (ret != OB_SUCCESS) {
     add_event_info("constraint task process fail");
     LOG_INFO("process constraint task fail", "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
   }
@@ -2075,42 +2181,6 @@ int ObConstraintTask::update_check_constraint_finish(const int ret_code)
 {
   int ret = OB_SUCCESS;
   check_job_ret_code_ = ret_code;
-  return ret;
-}
-
-int ObConstraintTask::check_health()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(GCTX.schema_service_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!ObDDLServiceLauncher::is_ddl_service_started()) {
-    ret = OB_STATE_NOT_MATCH;
-    need_retry_ = false;
-  } else if (OB_FAIL(refresh_status())) {
-  } else if (OB_FAIL(refresh_schema_version())) {
-  } else {
-    ObMultiVersionSchemaService &schema_service = *GCTX.schema_service_;
-    ObSchemaGetterGuard schema_guard;
-    const ObTableSchema *index_schema = nullptr;
-    bool is_source_table_exist = false;
-    if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
-    } else if (OB_FAIL(schema_guard.check_table_exist(object_id_, is_source_table_exist))) {
-    } else if (!is_source_table_exist) {
-      ret = OB_TABLE_NOT_EXIST;
-    }
-    if (OB_FAIL(ret) && !ObIDDLTask::in_ddl_retry_white_list(ret)) {
-      const ObDDLTaskStatus old_status = static_cast<ObDDLTaskStatus>(task_status_);
-      const ObDDLTaskStatus new_status = ObDDLTaskStatus::FAIL;
-      switch_status(new_status, false, ret);
-      LOG_WARN("switch status to build_failed", K(ret), K(old_status), K(new_status));
-    }
-    if (ObDDLTaskStatus::FAIL == static_cast<ObDDLTaskStatus>(task_status_)
-        || ObDDLTaskStatus::SUCCESS == static_cast<ObDDLTaskStatus>(task_status_)) {
-      ret = OB_SUCCESS; // allow clean up
-    }
-  }
   return ret;
 }
 
