@@ -2438,6 +2438,136 @@ int ObDDLResolver::check_default_value(ObObj &default_value,
   }
   return ret;
 }
+
+namespace command
+{
+struct StoredDefaultEvaluator
+{
+  ObResolverParams &params;
+  ObColumnSchemaV2 &column;
+  const ObObj &source;
+  ObObj &value;
+  const ObDataTypeCastParams &cast_parameters;
+  ObCastCtx &cast_context;
+  const ObTimeZoneInfo *time_zone;
+  ObExecContext *execution = nullptr;
+  ObRawExpr *expression = nullptr;
+  ObObj cast_value;
+  const ObObj *checked_value = nullptr;
+  ObAccuracy result_accuracy = column.get_accuracy();
+};
+
+int32_t bind_stored_default_source(StoredDefaultEvaluator &evaluator, bool convert_schema_text) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObString text;
+  if (OB_FAIL(evaluator.source.get_string(text))) {
+  } else if (convert_schema_text && OB_FAIL(ObSQLUtils::convert_sql_text_from_schema_for_resolve(
+                 *evaluator.params.allocator_, evaluator.cast_parameters, text))) {
+  } else {
+    ret = ObResolverUtils::resolve_default_expr_v2_column_expr(
+        evaluator.params, text, evaluator.column, evaluator.expression);
+  }
+  return ret;
+}
+
+int32_t transform_stored_default(StoredDefaultEvaluator &evaluator) noexcept
+{
+  bool transformed = false;
+  return ObTransformPreProcess::transform_expr(*evaluator.params.expr_factory_,
+      *evaluator.params.session_info_, evaluator.expression, transformed);
+}
+
+int32_t evaluate_stored_default_value(StoredDefaultEvaluator &evaluator) noexcept
+{
+  return ObSQLUtils::calc_simple_expr_without_row(evaluator.params.session_info_, evaluator.expression,
+      evaluator.value, evaluator.params.param_list_, *evaluator.params.allocator_);
+}
+
+int32_t cast_stored_default_value(
+    StoredDefaultEvaluator &evaluator, StoredDefaultCast target, bool validate) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (validate || target == StoredDefaultCast::Scalar) {
+    evaluator.cast_context.res_accuracy_ = &evaluator.result_accuracy;
+  }
+  switch (target) {
+    case StoredDefaultCast::EnumOrSet:
+      if (OB_FAIL(ObDDLResolver::cast_enum_or_set_default_value(
+              evaluator.column, evaluator.cast_context, evaluator.value))) {
+      } else if (validate) {
+        evaluator.checked_value = &evaluator.value;
+      } else {
+        evaluator.cast_value = evaluator.value;
+      }
+      break;
+    case StoredDefaultCast::Scalar:
+      // Validation can inspect a borrowed result. Materialization needs its own ObObj.
+      if (validate) {
+        ret = ObObjCaster::to_type(evaluator.column.get_data_type(), evaluator.cast_context,
+            evaluator.value, evaluator.cast_value, evaluator.checked_value);
+      } else {
+        ret = ObObjCaster::to_type(evaluator.column.get_data_type(), evaluator.cast_context,
+            evaluator.value, evaluator.cast_value);
+      }
+      break;
+    default:
+      ret = OB_ERR_UNEXPECTED;
+      break;
+  }
+  return ret;
+}
+
+int32_t validate_stored_default_assignment(StoredDefaultEvaluator &evaluator) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto collation = evaluator.column.get_collation_type();
+  if (OB_ISNULL(evaluator.checked_value)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(obj_collation_check(evaluator.cast_context, true, collation,
+                 *const_cast<ObObj *>(evaluator.checked_value)))) {
+  } else {
+    ret = obj_accuracy_check(evaluator.cast_context, evaluator.column.get_accuracy(), collation,
+        *evaluator.checked_value, evaluator.cast_value, evaluator.checked_value);
+  }
+  return ret;
+}
+
+bool stored_default_source_is_empty(const StoredDefaultEvaluator &evaluator) noexcept
+{
+  return 0 == evaluator.source.get_string().compare("''");
+}
+
+int32_t store_stored_default_expression(StoredDefaultEvaluator &evaluator, bool empty_literal) noexcept
+{
+  if (empty_literal) {
+    ObObj literal;
+    literal.set_varchar(evaluator.source.get_string());
+    literal.set_collation_type(ObCharset::get_system_collation());
+    return evaluator.column.set_cur_default_value(literal, evaluator.column.is_default_expr_v2_column());
+  }
+  return ObDDLResolver::print_expr_to_default_value(
+      *evaluator.expression, evaluator.column, evaluator.params.schema_checker_, evaluator.time_zone);
+}
+
+int32_t publish_stored_default_value(StoredDefaultEvaluator &evaluator) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (evaluator.cast_value.has_lob_header()) {
+    ObString contents;
+    if (OB_FAIL(ObTextStringHelper::read_real_string_data(
+            *evaluator.execution, evaluator.params.allocator_, evaluator.cast_value, contents))) {
+    } else {
+      evaluator.cast_value.set_string(evaluator.cast_value.get_type(), contents);
+      evaluator.cast_value.set_inrow();
+    }
+  }
+  evaluator.cast_value.set_scale(evaluator.column.get_data_scale());
+  evaluator.value = evaluator.cast_value;
+  return ret;
+}
+} // namespace command
+
 // Parse the list expression by first looking for dependent columns in column_schema of table_schema, if not found, then look in resolved_cols
 int ObDDLResolver::check_default_value(ObObj &default_value,
                                        const common::ObTimeZoneInfoWrap &tz_info_wrap,
@@ -2488,11 +2618,9 @@ int ObDDLResolver::check_default_value(ObObj &default_value,
       }
     }
   } else if (column.is_default_expr_v2_column()) {
-    ObString expr_str;
     ObResolverParams params;
-    ObRawExpr *expr = NULL;
     ObRawExprFactory expr_factory(allocator);
-    ParamStore empty_param_list( (ObWrapperAllocator(allocator)) );
+    ParamStore empty_param_list((ObWrapperAllocator(allocator)));
     params.expr_factory_ = &expr_factory;
     params.allocator_ = &allocator;
     params.session_info_ = session_info;
@@ -2500,58 +2628,13 @@ int ObDDLResolver::check_default_value(ObObj &default_value,
     params.schema_checker_ = schema_checker;
     params.srs_provider_ = srs_provider;
     params.lob_read_service_ = lob_read_service;
-    common::ObObj tmp_default_value;
-    common::ObObj tmp_dest_obj;
-    const ObObj *tmp_res_obj = NULL;
-    common::ObObj tmp_dest_obj_null;
-    const bool is_strict = true;
-
-    ObObjType data_type = column.get_data_type();
-    const ObAccuracy &accuracy = column.get_accuracy();
-    ObCollationType collation_type = column.get_collation_type();
-    const ObDataTypeCastParams dtc_params = session_info->get_dtc_params();
-    ObCastCtx cast_ctx(&allocator, &dtc_params, CM_NONE, collation_type);
-    session_info->configure_obj_cast(cast_ctx, srs_provider, lob_read_service);
-    ObAccuracy res_acc = accuracy;
-    cast_ctx.res_accuracy_ = &res_acc;
-    bool transform_happened = false;
-    if (OB_FAIL(input_default_value.get_string(expr_str))) {
-    } else if (OB_FAIL(ObSQLUtils::convert_sql_text_from_schema_for_resolve(allocator,
-                                            dtc_params, expr_str))) {
-    } else if (OB_FAIL(ObResolverUtils::resolve_default_expr_v2_column_expr(params, expr_str, column, expr))) {
-    } else if (OB_FAIL(ObTransformPreProcess::transform_expr(*params.expr_factory_,
-        *params.session_info_, expr, transform_happened))) {
-    } else if (OB_FAIL(ObSQLUtils::calc_simple_expr_without_row(
-        params.session_info_, expr, tmp_default_value, params.param_list_, allocator))) {
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (ob_is_enumset_tc(column.get_data_type())) {
-      if (OB_FAIL(cast_enum_or_set_default_value(column, cast_ctx, tmp_default_value))) {
-      } else {
-        tmp_res_obj = &tmp_default_value;
-      }
-    } else {
-      if (OB_FAIL(ObObjCaster::to_type(data_type, cast_ctx, tmp_default_value, tmp_dest_obj, tmp_res_obj))) {
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(tmp_res_obj)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(obj_collation_check(cast_ctx, is_strict, collation_type,
-                                           *const_cast<ObObj*>(tmp_res_obj)))) {
-    } else if (OB_FAIL(obj_accuracy_check(cast_ctx, accuracy, collation_type, *tmp_res_obj, tmp_dest_obj, tmp_res_obj))) {
-    } else if (0 == input_default_value.get_string().compare("''")) {
-      //if default is '', we should store '' instead of NULL.
-      //FIXME::when observer differentiate '' and null, we can delete this code @yanhua
-      tmp_dest_obj_null.set_varchar(input_default_value.get_string());
-      tmp_dest_obj_null.set_collation_type(ObCharset::get_system_collation());
-      if (OB_FAIL(column.set_cur_default_value(
-              tmp_dest_obj_null, column.is_default_expr_v2_column()))) {
-      }
-    } else if (OB_FAIL(print_expr_to_default_value(*expr, column, schema_checker, tz_info_wrap.get_time_zone_info()))) {
-    }
+    ObObj value;
+    const auto cast_parameters = session_info->get_dtc_params();
+    ObCastCtx cast_context(&allocator, &cast_parameters, CM_NONE, column.get_collation_type());
+    session_info->configure_obj_cast(cast_context, srs_provider, lob_read_service);
+    command::StoredDefaultEvaluator evaluator{params, column, input_default_value, value,
+        cast_parameters, cast_context, tz_info_wrap.get_time_zone_info()};
+    ret = command::evaluate_stored_default(evaluator, ob_is_enumset_tc(column.get_data_type()), true);
   } else {
     if (OB_FAIL(cast_default_value(session_info, default_value, tz_info_wrap.get_time_zone_info(),
                                    allocator, column, sql_mode))) {
@@ -2631,9 +2714,7 @@ int ObDDLResolver::calc_default_value(share::schema::ObColumnSchemaV2 &column,
       }
     }
   } else if (column.is_default_expr_v2_column()) {
-    ObString expr_str;
     ObResolverParams params;
-    ObRawExpr *expr = NULL;
     ObRawExprFactory expr_factory(allocator);
     SMART_VARS_3((sql::ObSQLSessionInfo, empty_session), (ObExecContext, exec_ctx, allocator),
                  (ObPhysicalPlanCtx, phy_plan_ctx, allocator)) {
@@ -2664,43 +2745,14 @@ int ObDDLResolver::calc_default_value(share::schema::ObColumnSchemaV2 &column,
       } else if (OB_FAIL(empty_session.set_tz_info_wrap(tz_info_wrap))) {
       } else if (FALSE_IT(empty_session.set_sql_mode(DEFAULT_MYSQL_MODE))) {
       } else if (FALSE_IT(empty_session.set_ddl_info(ddl_info))) {
-      } else if (OB_FAIL(default_value.get_string(expr_str))) {
-      } else if (OB_FAIL(ObResolverUtils::resolve_default_expr_v2_column_expr(params, expr_str,
-                                            column, expr))) {
-      } else if (OB_FAIL(ObSQLUtils::calc_simple_expr_without_row(
-          params.session_info_, expr, default_value, params.param_list_, allocator))) {
       } else {
-        ObObjType data_type = column.get_data_type();
-        ObCollationType collation_type = column.get_collation_type();
-        ObObj dest_obj;
-        const ObDataTypeCastParams dtc_params(tz_info_wrap.get_time_zone_info(), CS_TYPE_INVALID, CS_TYPE_INVALID, CS_TYPE_UTF8MB4_GENERAL_CI);
-        ObCastCtx cast_ctx(&allocator, &dtc_params, CM_NONE, collation_type);
-        if (ob_is_enumset_tc(data_type)) {
-          if (OB_FAIL(cast_enum_or_set_default_value(column, cast_ctx, default_value))) {
-          } else {
-            dest_obj = default_value;
-          }
-        } else {
-          ObAccuracy res_acc = column.get_accuracy();
-        cast_ctx.res_accuracy_ = &res_acc;
-        if (OB_FAIL(ObObjCaster::to_type(data_type, cast_ctx, default_value, dest_obj))) {
-          }
-        }
-        if (OB_FAIL(ret)) {
-        } else {
-          // remove lob header for lob
-          if (dest_obj.has_lob_header()) {
-            ObString str;
-            if (OB_FAIL(ObTextStringHelper::read_real_string_data(
-                    exec_ctx, &allocator, dest_obj, str))) {
-            } else {
-              dest_obj.set_string(dest_obj.get_type(), str);
-              dest_obj.set_inrow();
-            }
-          }
-          dest_obj.set_scale(column.get_data_scale());
-          default_value = dest_obj;
-        }
+        const auto *time_zone = tz_info_wrap.get_time_zone_info();
+        const ObDataTypeCastParams cast_parameters(
+            time_zone, CS_TYPE_INVALID, CS_TYPE_INVALID, CS_TYPE_UTF8MB4_GENERAL_CI);
+        ObCastCtx cast_context(&allocator, &cast_parameters, CM_NONE, column.get_collation_type());
+        command::StoredDefaultEvaluator evaluator{
+            params, column, default_value, default_value, cast_parameters, cast_context, time_zone, &exec_ctx};
+        ret = command::evaluate_stored_default(evaluator, ob_is_enumset_tc(column.get_data_type()), false);
       }
       exec_ctx.set_physical_plan_ctx(NULL);
     }

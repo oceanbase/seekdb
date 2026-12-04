@@ -4118,6 +4118,11 @@ mod ffi {
         slot: usize,
     }
 
+    enum StoredDefaultCast {
+        Scalar,
+        EnumOrSet,
+    }
+
     struct CheckExpressionReference {
         system_function: bool,
         qualified: bool,
@@ -6450,6 +6455,15 @@ mod ffi {
         fn first_stored_default_access_count(binder: &StoredDefaultExpressionBinder) -> i64;
         fn stored_default_access_is_routine(binder: &StoredDefaultExpressionBinder, slot: usize) -> bool;
         fn formalize_stored_default(binder: Pin<&mut StoredDefaultExpressionBinder>) -> i32;
+        type StoredDefaultEvaluator;
+        fn bind_stored_default_source(evaluator: Pin<&mut StoredDefaultEvaluator>, convert_schema_text: bool) -> i32;
+        fn transform_stored_default(evaluator: Pin<&mut StoredDefaultEvaluator>) -> i32;
+        fn evaluate_stored_default_value(evaluator: Pin<&mut StoredDefaultEvaluator>) -> i32;
+        fn cast_stored_default_value(evaluator: Pin<&mut StoredDefaultEvaluator>, target: StoredDefaultCast, validate: bool) -> i32;
+        fn validate_stored_default_assignment(evaluator: Pin<&mut StoredDefaultEvaluator>) -> i32;
+        fn stored_default_source_is_empty(evaluator: &StoredDefaultEvaluator) -> bool;
+        fn store_stored_default_expression(evaluator: Pin<&mut StoredDefaultEvaluator>, empty_literal: bool) -> i32;
+        fn publish_stored_default_value(evaluator: Pin<&mut StoredDefaultEvaluator>) -> i32;
         fn read_resolved_generated_reference(binder: &ResolvedGeneratedExpression, slot: usize) -> ResolvedGeneratedReference;
         fn lookup_resolved_generated_column(binder: Pin<&mut ResolvedGeneratedExpression>, slot: usize,
             source: GeneratedReferenceLookup) -> ResolvedGeneratedColumn;
@@ -7913,6 +7927,9 @@ mod ffi {
             references: usize, context: DdlDeterminismContext, has_schema: bool,
         ) -> GeneratedSourceResult;
         fn bind_stored_default_expression(binder: Pin<&mut StoredDefaultExpressionBinder>) -> StoredDefaultResult;
+        fn evaluate_stored_default(
+            evaluator: Pin<&mut StoredDefaultEvaluator>, enum_or_set: bool, validate: bool,
+        ) -> i32;
         fn finish_generated_expression(
             finalizer: Pin<&mut GeneratedExpressionFinalizer>, facts: GeneratedFinalizationFacts,
         ) -> GeneratedFinalizationResult;
@@ -15777,6 +15794,59 @@ fn bind_partition_key_expressions(
 }
 
 struct StoredDefaultWire<'a>(Pin<&'a mut ffi::StoredDefaultExpressionBinder>);
+
+struct StoredEvaluationWire<'a>(Pin<&'a mut ffi::StoredDefaultEvaluator>);
+
+impl crate::column_default::DefaultEvaluator for StoredEvaluationWire<'_> {
+    type Error = i32;
+
+    fn bind_source(&mut self, convert_schema_text: bool) -> Result<(), i32> {
+        service_result(ffi::bind_stored_default_source(self.0.as_mut(), convert_schema_text))
+    }
+
+    fn transform(&mut self) -> Result<(), i32> {
+        service_result(ffi::transform_stored_default(self.0.as_mut()))
+    }
+
+    fn evaluate(&mut self) -> Result<(), i32> {
+        service_result(ffi::evaluate_stored_default_value(self.0.as_mut()))
+    }
+
+    fn cast(&mut self, target: crate::column_default::CastTarget, validate: bool) -> Result<(), i32> {
+        let target = match target {
+            crate::column_default::CastTarget::Scalar => ffi::StoredDefaultCast::Scalar,
+            crate::column_default::CastTarget::EnumOrSet => ffi::StoredDefaultCast::EnumOrSet,
+        };
+        service_result(ffi::cast_stored_default_value(self.0.as_mut(), target, validate))
+    }
+
+    fn validate_assignment(&mut self) -> Result<(), i32> {
+        service_result(ffi::validate_stored_default_assignment(self.0.as_mut()))
+    }
+
+    fn source_is_empty_literal(&self) -> bool {
+        ffi::stored_default_source_is_empty(&self.0)
+    }
+
+    fn store_expression(&mut self, empty_literal: bool) -> Result<(), i32> {
+        service_result(ffi::store_stored_default_expression(self.0.as_mut(), empty_literal))
+    }
+
+    fn publish_value(&mut self) -> Result<(), i32> {
+        service_result(ffi::publish_stored_default_value(self.0.as_mut()))
+    }
+}
+
+fn evaluate_stored_default(
+    evaluator: Pin<&mut ffi::StoredDefaultEvaluator>, enum_or_set: bool, validate: bool,
+) -> i32 {
+    use crate::column_default::{evaluate_stored_default, CastTarget, Evaluation};
+
+    let target = if enum_or_set { CastTarget::EnumOrSet } else { CastTarget::Scalar };
+    let evaluation = if validate { Evaluation::Validate { target } } else { Evaluation::Materialize { target } };
+    evaluate_stored_default(&mut StoredEvaluationWire(evaluator), evaluation)
+        .map_or_else(|code| code, |()| 0)
+}
 
 impl crate::column_default::StoredDefaultBinder for StoredDefaultWire<'_> {
     type Error = i32;

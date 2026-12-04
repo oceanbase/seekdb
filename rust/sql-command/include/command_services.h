@@ -805,6 +805,17 @@ struct StoredDefaultExpressionBinder;
 int64_t first_stored_default_access_count(const StoredDefaultExpressionBinder &binder) noexcept;
 bool stored_default_access_is_routine(const StoredDefaultExpressionBinder &binder, size_t slot) noexcept;
 int32_t formalize_stored_default(StoredDefaultExpressionBinder &binder) noexcept;
+struct StoredDefaultEvaluator;
+enum class StoredDefaultCast : uint8_t;
+int32_t bind_stored_default_source(StoredDefaultEvaluator &evaluator, bool convert_schema_text) noexcept;
+int32_t transform_stored_default(StoredDefaultEvaluator &evaluator) noexcept;
+int32_t evaluate_stored_default_value(StoredDefaultEvaluator &evaluator) noexcept;
+int32_t cast_stored_default_value(
+    StoredDefaultEvaluator &evaluator, StoredDefaultCast target, bool validate) noexcept;
+int32_t validate_stored_default_assignment(StoredDefaultEvaluator &evaluator) noexcept;
+bool stored_default_source_is_empty(const StoredDefaultEvaluator &evaluator) noexcept;
+int32_t store_stored_default_expression(StoredDefaultEvaluator &evaluator, bool empty_literal) noexcept;
+int32_t publish_stored_default_value(StoredDefaultEvaluator &evaluator) noexcept;
 struct GeneratedOperatorTreeReader;
 ObRawExpr *generated_operator_root(const GeneratedOperatorTreeReader &reader) noexcept;
 ObRawExpr *read_generated_operator_child(ObRawExpr *expr, size_t slot) noexcept;

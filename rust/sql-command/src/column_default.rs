@@ -44,6 +44,54 @@ pub(crate) fn bind_stored_default<B: StoredDefaultBinder>(
     binder.formalize().map_err(StoredDefaultError::Engine)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CastTarget {
+    Scalar,
+    EnumOrSet,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Evaluation {
+    Validate { target: CastTarget },
+    Materialize { target: CastTarget },
+}
+
+pub(crate) trait DefaultEvaluator {
+    type Error;
+
+    fn bind_source(&mut self, convert_schema_text: bool) -> Result<(), Self::Error>;
+    fn transform(&mut self) -> Result<(), Self::Error>;
+    fn evaluate(&mut self) -> Result<(), Self::Error>;
+    fn cast(&mut self, target: CastTarget, validate: bool) -> Result<(), Self::Error>;
+    fn validate_assignment(&mut self) -> Result<(), Self::Error>;
+    fn source_is_empty_literal(&self) -> bool;
+    fn store_expression(&mut self, empty_literal: bool) -> Result<(), Self::Error>;
+    fn publish_value(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn evaluate_stored_default<E: DefaultEvaluator>(
+    evaluator: &mut E,
+    evaluation: Evaluation,
+) -> Result<(), E::Error> {
+    let validate = matches!(evaluation, Evaluation::Validate { .. });
+    evaluator.bind_source(validate)?;
+    if validate {
+        evaluator.transform()?;
+    }
+    evaluator.evaluate()?;
+    match evaluation {
+        Evaluation::Validate { target } => {
+            evaluator.cast(target, true)?;
+            evaluator.validate_assignment()?;
+            evaluator.store_expression(evaluator.source_is_empty_literal())
+        }
+        Evaluation::Materialize { target } => {
+            evaluator.cast(target, false)?;
+            evaluator.publish_value()
+        }
+    }
+}
+
 pub(crate) enum TemporalInput {
     Date,
     Time,
@@ -362,5 +410,87 @@ mod stored_default_tests {
         binder.references = &[];
         assert_eq!(bind_stored_default(&mut binder), Ok(()));
         assert!(binder.formalized);
+    }
+}
+
+#[cfg(test)]
+mod stored_evaluation_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Evaluator {
+        steps: Vec<&'static str>,
+        lose_accuracy: bool,
+        empty_literal: bool,
+    }
+
+    impl DefaultEvaluator for Evaluator {
+        type Error = &'static str;
+
+        fn bind_source(&mut self, convert: bool) -> Result<(), Self::Error> {
+            self.steps.push(if convert { "convert and bind" } else { "bind" });
+            Ok(())
+        }
+
+        fn transform(&mut self) -> Result<(), Self::Error> {
+            self.steps.push("transform");
+            Ok(())
+        }
+
+        fn evaluate(&mut self) -> Result<(), Self::Error> {
+            self.steps.push("evaluate");
+            Ok(())
+        }
+
+        fn cast(&mut self, target: CastTarget, validate: bool) -> Result<(), Self::Error> {
+            self.steps.push(if validate { "prepare checked cast" } else { "prepare owned cast" });
+            self.steps.push(match target {
+                CastTarget::Scalar => "cast scalar",
+                CastTarget::EnumOrSet => "cast enum or set",
+            });
+            Ok(())
+        }
+
+        fn validate_assignment(&mut self) -> Result<(), Self::Error> {
+            self.steps.push("validate assignment");
+            if self.lose_accuracy { Err("accuracy lost") } else { Ok(()) }
+        }
+
+        fn source_is_empty_literal(&self) -> bool {
+            self.empty_literal
+        }
+
+        fn store_expression(&mut self, empty_literal: bool) -> Result<(), Self::Error> {
+            self.steps.push(if empty_literal { "store empty literal" } else { "store expression" });
+            Ok(())
+        }
+
+        fn publish_value(&mut self) -> Result<(), Self::Error> {
+            self.steps.push("publish value");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn validation_checks_assignment_before_storing_and_preserves_empty_text() {
+        let mut eval = Evaluator { empty_literal: true, ..Default::default() };
+        let validation = Evaluation::Validate { target: CastTarget::Scalar };
+        assert_eq!(evaluate_stored_default(&mut eval, validation), Ok(()));
+        assert_eq!(std::mem::take(&mut eval.steps), [
+            "convert and bind", "transform", "evaluate", "prepare checked cast", "cast scalar", "validate assignment", "store empty literal",
+        ]);
+
+        eval.lose_accuracy = true;
+        assert_eq!(evaluate_stored_default(&mut eval, validation), Err("accuracy lost"));
+        assert_eq!(eval.steps, [
+            "convert and bind", "transform", "evaluate", "prepare checked cast", "cast scalar", "validate assignment",
+        ]);
+    }
+
+    #[test]
+    fn materialization_uses_native_enum_assignment_and_publishes_value() {
+        let mut eval = Evaluator { lose_accuracy: true, ..Default::default() };
+        assert_eq!(evaluate_stored_default(&mut eval, Evaluation::Materialize { target: CastTarget::EnumOrSet }), Ok(()));
+        assert_eq!(eval.steps, ["bind", "evaluate", "prepare owned cast", "cast enum or set", "publish value"]);
     }
 }
