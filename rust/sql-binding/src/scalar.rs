@@ -586,11 +586,32 @@ impl<'sql> OperandInput<'sql> {
                     target
                 } else if matches!(location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate) {
                     match bind_column_reference(path, scope, context, location, parameters) {
-                        Ok(Some(Expression::Column(value))) => Ok(value),
+                        Ok(Some(reference)) => {
+                            let Expression::Column(value) = scope.target(&reference) else {
+                                return Ok(None);
+                            };
+                            Ok(*value)
+                        }
                         Err(error) => Err(error),
                         _ => return Ok(None),
                     }
-                } else if context.unicode_column_names || location == ColumnScope::Order {
+                } else if location == ColumnScope::Order {
+                    let reference = bind_catalog_column(path, scope, context, location, parameters);
+                    if let (Err(BindError::UnknownColumn(..)), [name]) = (&reference, *path) {
+                        match catalog_output_column(scope, name.as_text(), location, parameters) {
+                            Ok(OutputReference::Found(output)) => {
+                                let Expression::Column(value) = scope.target(&output) else {
+                                    return Ok(None);
+                                };
+                                Ok(*value)
+                            }
+                            Ok(OutputReference::Missing) => reference,
+                            _ => return Ok(None),
+                        }
+                    } else {
+                        reference
+                    }
+                } else if context.unicode_column_names {
                     bind_catalog_column(path, scope, context, location, parameters)
                 } else {
                     bind_column(path, scope, context, location)
