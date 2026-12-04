@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits32, Bits64}};
+use sql_types::{DecimalType, IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits32, Bits64}};
 use sql_parser::expression::{
     CastTarget, JsonDocumentFunction, NumericFunction, ScalarFunction, StringCastKind, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TemporalCastKind, TrimFunction,
@@ -112,6 +112,18 @@ pub(crate) fn cast_target_collation(
             }
         }
         _ => Some(BINARY_COLLATION),
+    }
+}
+
+fn decimal_cast_type(decimal: DecimalType, compact: bool, nullable: bool) -> ColumnType {
+    ColumnType {
+        scalar: if compact { ScalarType::CompactDecimal } else { ScalarType::Decimal },
+        nullable,
+        precision: i16::from(decimal.precision()),
+        scale: i16::from(decimal.scale()),
+        length: i32::from(decimal.precision()),
+        length_in_characters: false,
+        collation: BINARY_COLLATION,
     }
 }
 
@@ -1119,13 +1131,11 @@ impl<'sql> OperandInput<'sql> {
                         };
                         (ScalarType::Integer(integer), precision, 0, i32::from(precision), nullable)
                     }
-                    CastTarget::Decimal { ty: decimal, .. } => (
-                        if context.decimal_literals { ScalarType::CompactDecimal } else { ScalarType::Decimal },
-                        i16::from(decimal.precision()),
-                        i16::from(decimal.scale()),
-                        i32::from(decimal.precision()),
-                        nullable(),
-                    ),
+                    CastTarget::Decimal { ty: decimal, .. } => return Ok(Some(Expression::Cast {
+                        output: CastOutput::Known(decimal_cast_type(decimal, context.decimal_literals, nullable())),
+                        value: Box::new(value),
+                        target: *target,
+                    })),
                     CastTarget::Float { precision } => {
                         let scalar = if u32::from(precision) <= f32::MANTISSA_DIGITS {
                             ScalarType::Float32
@@ -1545,7 +1555,7 @@ fn json_returning_target(syntax: &Node) -> Option<(CastTarget, &[u8])> {
     let (target, charset) = sql_parser::expression::scalar_cast_type(syntax)?;
     match target {
         CastTarget::Json if returns_json(syntax) => {},
-        CastTarget::Integer(_) | CastTarget::Decimal { zero_precision: false, .. }
+        CastTarget::Integer(_) | CastTarget::Decimal { .. }
         | CastTarget::Float { .. } | CastTarget::Double => {},
         CastTarget::Temporal { scale, .. } if scale <= 6 => {},
         CastTarget::String { kind: StringCastKind::Char | StringCastKind::Binary, .. } => {},
@@ -1589,10 +1599,12 @@ pub(crate) fn json_returning(
         JsonDocumentFunction::Query(target) | JsonDocumentFunction::Value(target) => target,
         _ => return None,
     };
-    if matches!(target, CastTarget::Integer(_) | CastTarget::String { length: ..=0, .. })
-        && matches!(operands.first(), Some(Expression::Parameter(_) | Expression::UserVariable(_)))
-    {
-        // The JSON expression derives the display width after the request value is available.
+    let runtime_width = matches!(target, CastTarget::Integer(_) | CastTarget::String { length: ..=0, .. })
+        && matches!(operands.first(), Some(Expression::Parameter(_) | Expression::UserVariable(_)));
+    // JSON decimal-int materialization diagnoses the explicit zero descriptor.
+    let zero_decimal_int = context.decimal_literals
+        && matches!(target, CastTarget::Decimal { zero_precision: true, .. });
+    if runtime_width || zero_decimal_int {
         return Some(Expression::JsonDocument {
             function, name: name.as_bytes().into(), operands, ty: None, returning_collation,
         });
@@ -1620,11 +1632,7 @@ pub(crate) fn json_returning(
             ty.collation = BINARY_COLLATION;
         }
         CastTarget::Decimal { ty: decimal, .. } => {
-            ty.scalar = if context.decimal_literals { ScalarType::CompactDecimal } else { ScalarType::Decimal };
-            ty.precision = i16::from(decimal.precision());
-            ty.scale = i16::from(decimal.scale());
-            ty.length = i32::from(ty.precision);
-            ty.collation = BINARY_COLLATION;
+            ty = decimal_cast_type(decimal, context.decimal_literals, true);
         }
         CastTarget::String { length, .. } => {
             ty.scalar = ScalarType::Varchar;
