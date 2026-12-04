@@ -4105,6 +4105,19 @@ mod ffi {
         allowed: bool,
     }
 
+    enum StoredDefaultStatus {
+        Formalized,
+        EngineError,
+        UnknownRoutine,
+        ColumnReference,
+    }
+
+    struct StoredDefaultResult {
+        status: StoredDefaultStatus,
+        code: i32,
+        slot: usize,
+    }
+
     struct CheckExpressionReference {
         system_function: bool,
         qualified: bool,
@@ -6433,6 +6446,10 @@ mod ffi {
         fn apply_generated_source_name(binder: Pin<&mut GeneratedSourceBinder>, slot: usize);
         fn read_generated_source_root(binder: &GeneratedSourceBinder) -> *const ObRawExpr;
         fn resolve_generated_source_defaults(binder: Pin<&mut GeneratedSourceBinder>) -> GeneratedDefaultRewrite;
+        type StoredDefaultExpressionBinder;
+        fn first_stored_default_access_count(binder: &StoredDefaultExpressionBinder) -> i64;
+        fn stored_default_access_is_routine(binder: &StoredDefaultExpressionBinder, slot: usize) -> bool;
+        fn formalize_stored_default(binder: Pin<&mut StoredDefaultExpressionBinder>) -> i32;
         fn read_resolved_generated_reference(binder: &ResolvedGeneratedExpression, slot: usize) -> ResolvedGeneratedReference;
         fn lookup_resolved_generated_column(binder: Pin<&mut ResolvedGeneratedExpression>, slot: usize,
             source: GeneratedReferenceLookup) -> ResolvedGeneratedColumn;
@@ -7895,6 +7912,7 @@ mod ffi {
             binder: Pin<&mut GeneratedSourceBinder>, shape: GeneratedSourceShape,
             references: usize, context: DdlDeterminismContext, has_schema: bool,
         ) -> GeneratedSourceResult;
+        fn bind_stored_default_expression(binder: Pin<&mut StoredDefaultExpressionBinder>) -> StoredDefaultResult;
         fn finish_generated_expression(
             finalizer: Pin<&mut GeneratedExpressionFinalizer>, facts: GeneratedFinalizationFacts,
         ) -> GeneratedFinalizationResult;
@@ -15756,6 +15774,39 @@ fn bind_partition_key_expressions(
         Err(ExpressionListError::Duplicate(key)) => (0, Status::Duplicate, key),
     };
     ffi::PartitionKeyExpressionResult { code, status, key }
+}
+
+struct StoredDefaultWire<'a>(Pin<&'a mut ffi::StoredDefaultExpressionBinder>);
+
+impl crate::column_default::StoredDefaultBinder for StoredDefaultWire<'_> {
+    type Error = i32;
+
+    fn first_reference_arity(&self) -> Option<usize> {
+        usize::try_from(ffi::first_stored_default_access_count(&self.0)).ok()
+    }
+
+    fn access_is_routine(&self, slot: usize) -> bool {
+        ffi::stored_default_access_is_routine(&self.0, slot)
+    }
+
+    fn formalize(&mut self) -> Result<(), i32> {
+        service_result(ffi::formalize_stored_default(self.0.as_mut()))
+    }
+}
+
+fn bind_stored_default_expression(
+    binder: Pin<&mut ffi::StoredDefaultExpressionBinder>,
+) -> ffi::StoredDefaultResult {
+    use crate::column_default::{bind_stored_default, StoredDefaultError};
+    use ffi::StoredDefaultStatus as Status;
+
+    let (status, code, slot) = match bind_stored_default(&mut StoredDefaultWire(binder)) {
+        Ok(()) => (Status::Formalized, 0, 0),
+        Err(StoredDefaultError::Engine(code)) => (Status::EngineError, code, 0),
+        Err(StoredDefaultError::UnknownRoutine(slot)) => (Status::UnknownRoutine, 0, slot),
+        Err(StoredDefaultError::ColumnReference) => (Status::ColumnReference, 0, 0),
+    };
+    ffi::StoredDefaultResult { status, code, slot }
 }
 
 struct GeneratedSourceWire<'a>(Pin<&'a mut ffi::GeneratedSourceBinder>);

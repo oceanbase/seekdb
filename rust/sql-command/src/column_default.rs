@@ -19,6 +19,31 @@ use sql_parser::{
     BinaryNotation, DefaultArguments, DefaultForm, LiteralKind, Node, Span,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StoredDefaultError<E> {
+    Engine(E),
+    UnknownRoutine(usize),
+    ColumnReference,
+}
+
+pub(crate) trait StoredDefaultBinder {
+    type Error;
+
+    fn first_reference_arity(&self) -> Option<usize>;
+    fn access_is_routine(&self, slot: usize) -> bool;
+    fn formalize(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn bind_stored_default<B: StoredDefaultBinder>(
+    binder: &mut B,
+) -> Result<(), StoredDefaultError<B::Error>> {
+    if let Some(arity) = binder.first_reference_arity() {
+        let routine = (0..arity).find(|&slot| binder.access_is_routine(slot));
+        return Err(routine.map_or(StoredDefaultError::ColumnReference, StoredDefaultError::UnknownRoutine));
+    }
+    binder.formalize().map_err(StoredDefaultError::Engine)
+}
+
 pub(crate) enum TemporalInput {
     Date,
     Time,
@@ -294,5 +319,48 @@ fn negate(value: Value<'_>, decimal: bool) -> Result<Value<'_>, Error> {
             Ok(Value::Decimal(Cow::Owned(negative_decimal(&value))))
         }
         _ => Err(Error::InvalidSign),
+    }
+}
+
+#[cfg(test)]
+mod stored_default_tests {
+    use super::*;
+
+    struct Binder<'a> {
+        references: &'a [&'a [bool]],
+        formalized: bool,
+    }
+
+    impl StoredDefaultBinder for Binder<'_> {
+        type Error = ();
+
+        fn first_reference_arity(&self) -> Option<usize> {
+            self.references.first().map(|reference| reference.len())
+        }
+
+        fn access_is_routine(&self, slot: usize) -> bool {
+            self.references[0][slot]
+        }
+
+        fn formalize(&mut self) -> Result<(), ()> {
+            self.formalized = true;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stored_default_chooses_the_first_reference_and_detects_its_first_routine() {
+        let mut binder = Binder { references: &[&[false], &[true]], formalized: false };
+        assert_eq!(bind_stored_default(&mut binder), Err(StoredDefaultError::ColumnReference));
+        assert!(!binder.formalized);
+        binder.references = &[&[false, true, true]];
+        assert_eq!(bind_stored_default(&mut binder), Err(StoredDefaultError::UnknownRoutine(1)));
+        assert!(!binder.formalized);
+        binder.references = &[&[]];
+        assert_eq!(bind_stored_default(&mut binder), Err(StoredDefaultError::ColumnReference));
+        assert!(!binder.formalized);
+        binder.references = &[];
+        assert_eq!(bind_stored_default(&mut binder), Ok(()));
+        assert!(binder.formalized);
     }
 }

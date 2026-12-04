@@ -3216,6 +3216,58 @@ int ObResolverUtils::resolve_default_expr_v2_column_expr(ObResolverParams &param
   return ret;
 }
 
+namespace command
+{
+struct StoredDefaultExpressionBinder
+{
+  const ObIArray<ObQualifiedName> &references;
+  ObRawExpr &expression;
+  ObSQLSessionInfo &session;
+};
+
+int64_t first_stored_default_access_count(const StoredDefaultExpressionBinder &binder) noexcept
+{
+  return binder.references.empty() ? -1 : binder.references.at(0).access_idents_.count();
+}
+
+bool stored_default_access_is_routine(const StoredDefaultExpressionBinder &binder, size_t slot) noexcept
+{
+  return binder.references.at(0).access_idents_.at(slot).is_pl_udf();
+}
+
+int32_t formalize_stored_default(StoredDefaultExpressionBinder &binder) noexcept
+{
+  return binder.expression.formalize(&binder.session);
+}
+
+static int report_stored_default_binding(
+    const StoredDefaultExpressionBinder &binder, const ObColumnSchemaV2 &column,
+    const StoredDefaultResult &result)
+{
+  switch (result.status) {
+    case StoredDefaultStatus::Formalized:
+      LOG_DEBUG("formalized stored default expression", "is_const_expr", binder.expression.is_const_raw_expr(),
+                K(binder.expression));
+      return OB_SUCCESS;
+    case StoredDefaultStatus::EngineError:
+      return result.code;
+    case StoredDefaultStatus::UnknownRoutine: {
+      const auto &name = binder.references.at(0).access_idents_.at(result.slot).access_name_;
+      LOG_USER_ERROR(OB_ERR_FUNCTION_UNKNOWN, "FUNCTION", name.length(), name.ptr());
+      return OB_ERR_FUNCTION_UNKNOWN;
+    }
+    case StoredDefaultStatus::ColumnReference: {
+      const auto &reference = binder.references.at(0);
+      const auto name = concat_qualified_name(reference.database_name_, reference.tbl_name_, reference.col_name_);
+      const auto scope = column.get_column_name_str();
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(), scope.length(), scope.ptr());
+      return OB_ERR_BAD_FIELD_ERROR;
+    }
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace command
+
 int ObResolverUtils::resolve_default_expr_v2_column_expr(ObResolverParams &params,
                                                          const peg::Node &node,
                                                          const ObString &syntax_source,
@@ -3239,32 +3291,10 @@ int ObResolverUtils::resolve_default_expr_v2_column_expr(ObResolverParams &param
                                                                  params.schema_checker_,
                                                             PureFunctionCheckStatus::DISABLE_CHECK,
                                                                  false))) {
-  } else if (OB_UNLIKELY(!columns.empty())) {
-    const ObQualifiedName &q_name = columns.at(0);
-    bool contain_udf = false;
-    int64_t udf_idx = -1;
-    for (int64_t i = 0; i<q_name.access_idents_.count(); ++i) {
-      if (q_name.access_idents_.at(i).is_pl_udf()) {
-        contain_udf = true;
-        udf_idx = i;
-        break;
-      }
-    }
-    if (contain_udf) {
-      ret = OB_ERR_FUNCTION_UNKNOWN;
-      ObString udf_name = q_name.access_idents_.at(udf_idx).access_name_;
-      LOG_USER_ERROR(OB_ERR_FUNCTION_UNKNOWN, "FUNCTION", udf_name.length(), udf_name.ptr());
-    } else {
-      ret = OB_ERR_BAD_FIELD_ERROR;
-      ObString scope_name = default_expr_v2_column.get_column_name_str();
-      ObString col_name = concat_qualified_name(q_name.database_name_, q_name.tbl_name_, q_name.col_name_);
-      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, col_name.length(), col_name.ptr(), scope_name.length(), scope_name.ptr());
-    }
-  } else if (OB_FAIL(expr->formalize(session_info))) {
   } else {
-    LOG_DEBUG("succ to resolve_default_expr_v2_column_expr",
-              "is_const_expr", expr->is_const_raw_expr(),
-              KPC(expr), K(ret));
+    command::StoredDefaultExpressionBinder binder{columns, *expr, *session_info};
+    ret = command::report_stored_default_binding(
+        binder, default_expr_v2_column, command::bind_stored_default_expression(binder));
   }
   return ret;
 }
