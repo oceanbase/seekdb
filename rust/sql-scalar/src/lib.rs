@@ -20,6 +20,12 @@ use std::sync::Arc;
 #[cfg(feature = "cxx")]
 mod bridge;
 mod collation;
+
+/// Compare identifiers or other text whose trailing bytes are significant.
+pub fn compare_text_no_pad(collation: sql_types::TextCollation, left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    collation::compare_no_pad(collation, left, right)
+}
+
 mod enumset;
 mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};

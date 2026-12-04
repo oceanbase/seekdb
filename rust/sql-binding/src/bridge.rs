@@ -28,30 +28,57 @@ use crate::{
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
 pub(crate) mod ffi {
-    enum NativeCatalogAccess {
-        Select,
-        Insert,
+    struct NativeCatalogStamp {
+        tenant_id: u64,
+        version: i64,
+        case_mode: i32,
     }
 
-    struct NativeTableFacts {
-        code: i32,
-        database_id: u64,
-        table_id: u64,
-        table_version: i64,
+    struct NativeDatabaseDefinition {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
+        recycled: bool,
+    }
+
+    struct NativeTableDefinition {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
+        ordinary: bool,
+        hidden: bool,
+        recycled: bool,
+        index: bool,
+    }
+
+    struct NativeGrant {
+        database: Vec<u8>,
+        table: Vec<u8>,
+        privileges: u8,
+    }
+
+    struct NativePrincipal {
+        found: bool,
+        locked: bool,
+        is_role: bool,
+        privileges: u8,
+        roles: Vec<u64>,
+        grants: Vec<NativeGrant>,
     }
 
     unsafe extern "C++" {
         include!("rust/sql-binding/include/native_catalog.h");
 
         type NativeCatalog;
-        fn open_native_catalog(version: &mut i64, code: &mut i32) -> UniquePtr<NativeCatalog>;
-        fn resolve(
+        fn native_catalog_stamp(stamp: &mut NativeCatalogStamp) -> i32;
+        fn open_native_catalog(stamp: &mut NativeCatalogStamp, code: &mut i32) -> UniquePtr<NativeCatalog>;
+        fn databases(self: Pin<&mut NativeCatalog>, out: &mut Vec<NativeDatabaseDefinition>) -> i32;
+        fn tables(
             self: Pin<&mut NativeCatalog>,
-            user_id: u64,
-            database: &[u8],
-            table: &[u8],
-            access: NativeCatalogAccess,
-        ) -> NativeTableFacts;
+            database_id: u64,
+            out: &mut Vec<NativeTableDefinition>,
+        ) -> i32;
+        fn principal(self: Pin<&mut NativeCatalog>, id: u64, out: &mut NativePrincipal) -> i32;
     }
 
     unsafe extern "C++" {

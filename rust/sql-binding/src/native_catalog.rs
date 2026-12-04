@@ -12,22 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Session identity and the catalog used by native SQL execution.
+//! Rust name binding and authorization over published schema facts.
+
+use std::collections::BTreeSet;
 
 use cxx::UniquePtr;
+use sql_types::TextCollation;
 
-use crate::bridge::ffi::{NativeCatalog, NativeCatalogAccess, open_native_catalog};
+use crate::bridge::ffi::{
+    NativeCatalog, NativeCatalogStamp, NativePrincipal, native_catalog_stamp, open_native_catalog,
+};
 
-/// Identity supplied by the trusted server authentication boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Authenticated identity supplied by the trusted connection boundary.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionIdentity {
+    tenant_id: u64,
     connection_id: u32,
     user_id: u64,
+    active_roles: Vec<u64>,
 }
 
 impl SessionIdentity {
-    pub fn from_authenticated_user(connection_id: u32, user_id: u64) -> Self {
-        Self { connection_id, user_id }
+    pub fn from_authenticated_user(
+        tenant_id: u64, connection_id: u32, user_id: u64, mut active_roles: Vec<u64>,
+    ) -> Self {
+        active_roles.sort_unstable();
+        active_roles.dedup();
+        Self { tenant_id, connection_id, user_id, active_roles }
     }
 }
 
@@ -46,8 +57,15 @@ impl Session {
     }
 
     pub fn catalog(&self) -> Result<Catalog<'_>, CatalogError> {
-        let (guard, version) = current_catalog()?;
-        Ok(Catalog { session: self, guard, version })
+        self.catalog_from(EngineSnapshot::open()?)
+    }
+
+    pub fn catalog_from<S: SnapshotSource>(&self, snapshot: S) -> Result<Catalog<'_, S>, CatalogError> {
+        let stamp = snapshot.stamp();
+        if stamp.tenant_id != self.identity.tenant_id {
+            return Err(CatalogError::WrongTenant);
+        }
+        Ok(Catalog { session: self, snapshot, stamp })
     }
 }
 
@@ -57,39 +75,111 @@ pub enum Access {
     Insert,
 }
 
+impl Access {
+    fn mask(self) -> u8 {
+        match self {
+            Self::Select => 1,
+            Self::Insert => 2,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogError {
     NoDatabase,
     InvalidIdentifier,
+    UnknownDatabase,
+    UnknownTable,
+    AmbiguousName,
+    UnsupportedTable,
+    AccessDenied,
     StaleCatalog,
+    WrongTenant,
     WrongSession,
     WrongAccess,
     Engine(i32),
-    InvalidHandle,
+    InvalidSnapshot,
 }
 
-pub struct Catalog<'session> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnapshotStamp {
+    pub tenant_id: u64,
+    pub version: i64,
+    pub case_sensitive: bool,
+}
+
+pub struct DatabaseDefinition {
+    pub id: u64,
+    pub version: i64,
+    pub name: Vec<u8>,
+    pub recycled: bool,
+}
+
+pub struct TableDefinition {
+    pub id: u64,
+    pub version: i64,
+    pub name: Vec<u8>,
+    pub ordinary: bool,
+    pub hidden: bool,
+    pub recycled: bool,
+    pub index: bool,
+}
+
+pub struct Grant {
+    pub database: Vec<u8>,
+    /// Empty for a database-level grant. Otherwise an exact table name.
+    pub table: Vec<u8>,
+    pub privileges: u8,
+}
+
+pub struct Principal {
+    pub locked: bool,
+    pub is_role: bool,
+    pub privileges: u8,
+    pub roles: Vec<u64>,
+    /// Database grants arrive in matching order, before exact table grants.
+    pub grants: Vec<Grant>,
+}
+
+/// All metadata methods read the pinned stamp. Only current_stamp reads the
+/// latest publication, so the caller can reject stale plans before execution.
+pub trait SnapshotSource {
+    fn stamp(&self) -> SnapshotStamp;
+    fn current_stamp(&self) -> Result<SnapshotStamp, CatalogError>;
+    fn databases(&mut self) -> Result<Vec<DatabaseDefinition>, CatalogError>;
+    fn tables(&mut self, database_id: u64) -> Result<Vec<TableDefinition>, CatalogError>;
+    fn principal(&mut self, id: u64) -> Result<Option<Principal>, CatalogError>;
+}
+
+pub struct Catalog<'session, S = EngineSnapshot> {
     session: &'session Session,
-    guard: UniquePtr<NativeCatalog>,
-    version: i64,
+    snapshot: S,
+    stamp: SnapshotStamp,
 }
 
 pub struct Table {
     database_id: u64,
+    database_version: i64,
+    database_name: Vec<u8>,
+    table_name: Vec<u8>,
     table_id: u64,
     table_version: i64,
-    catalog_version: i64,
+    stamp: SnapshotStamp,
     identity: SessionIdentity,
     access: Access,
 }
 
 impl Table {
     pub(crate) fn catalog_version(&self) -> i64 {
-        self.catalog_version
+        self.stamp.version
     }
 
     pub fn database_id(&self) -> u64 {
         self.database_id
+    }
+
+    pub fn database_version(&self) -> i64 {
+        self.database_version
     }
 
     pub fn id(&self) -> u64 {
@@ -101,75 +191,223 @@ impl Table {
     }
 }
 
-impl Catalog<'_> {
+impl<S: SnapshotSource> Catalog<'_, S> {
     pub fn version(&self) -> i64 {
-        self.version
+        self.stamp.version
     }
 
-    pub fn validate(&self, table: &Table, access: Access) -> Result<(), CatalogError> {
+    pub fn validate(&mut self, table: &Table, access: Access) -> Result<(), CatalogError> {
         if table.identity != self.session.identity {
             return Err(CatalogError::WrongSession);
         }
         if table.access != access {
             return Err(CatalogError::WrongAccess);
         }
-        if table.catalog_version != self.version {
+        if table.stamp != self.stamp {
             return Err(CatalogError::StaleCatalog);
         }
-        self.ensure_current()
+        let current = self.resolve(Some(&table.database_name), &table.table_name, access)?;
+        if (current.database_id, current.database_version, current.table_id, current.table_version)
+            != (table.database_id, table.database_version, table.table_id, table.table_version)
+        {
+            return Err(CatalogError::StaleCatalog);
+        }
+        Ok(())
     }
 
     pub fn resolve(
-        &mut self,
-        database: Option<&[u8]>,
-        table: &[u8],
-        access: Access,
+        &mut self, database: Option<&[u8]>, table: &[u8], access: Access,
     ) -> Result<Table, CatalogError> {
         let database = database.or(self.session.database.as_deref()).ok_or(CatalogError::NoDatabase)?;
         if !valid_identifier(database) || !valid_identifier(table) {
             return Err(CatalogError::InvalidIdentifier);
         }
         self.ensure_current()?;
-        let operation = match access {
-            Access::Select => NativeCatalogAccess::Select,
-            Access::Insert => NativeCatalogAccess::Insert,
-        };
-        let facts = self.guard.pin_mut().resolve(self.session.identity.user_id, database, table, operation);
-        if facts.code != 0 {
-            return Err(CatalogError::Engine(facts.code));
+        let sensitive = self.stamp.case_sensitive;
+        let db = one_match(
+            self.snapshot.databases()?.into_iter()
+                .filter(|fact| !fact.recycled && name_matches(sensitive, database, &fact.name)),
+            CatalogError::UnknownDatabase,
+        )?;
+        let table = one_match(
+            self.snapshot.tables(db.id)?.into_iter().filter(|fact| {
+                !fact.hidden && !fact.recycled && !fact.index && name_matches(sensitive, table, &fact.name)
+            }),
+            CatalogError::UnknownTable,
+        )?;
+        if !table.ordinary {
+            return Err(CatalogError::UnsupportedTable);
+        }
+        let permission = self.permissions(&db.name, &table.name)?;
+        if (permission & access.mask()) == 0 {
+            return Err(CatalogError::AccessDenied);
         }
         Ok(Table {
-            database_id: facts.database_id,
-            table_id: facts.table_id,
-            table_version: facts.table_version,
-            catalog_version: self.version,
-            identity: self.session.identity,
+            database_id: db.id,
+            database_version: db.version,
+            database_name: db.name,
+            table_name: table.name,
+            table_id: table.id,
+            table_version: table.version,
+            stamp: self.stamp,
+            identity: self.session.identity.clone(),
             access,
         })
     }
 
     fn ensure_current(&self) -> Result<(), CatalogError> {
-        let (_, current) = current_catalog()?;
-        if current != self.version {
+        if self.snapshot.current_stamp()? != self.stamp {
             return Err(CatalogError::StaleCatalog);
         }
         Ok(())
     }
+
+    fn permissions(&mut self, database: &[u8], table: &[u8]) -> Result<u8, CatalogError> {
+        let identity = &self.session.identity;
+        let user = self.snapshot.principal(identity.user_id)?.filter(|user| !user.locked && !user.is_role)
+            .ok_or(CatalogError::AccessDenied)?;
+        let mut privileges = privileges_for(&user, database, table);
+        let mut pending: Vec<_> = identity.active_roles.iter().copied()
+            .filter(|role| user.roles.contains(role)).collect();
+        let mut visited = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if visited.insert(id) {
+                if let Some(role) = self.snapshot.principal(id)?.filter(|principal| principal.is_role) {
+                    privileges |= privileges_for(&role, database, table);
+                    pending.extend(role.roles);
+                }
+            }
+        }
+        Ok(privileges)
+    }
 }
 
-fn current_catalog() -> Result<(UniquePtr<NativeCatalog>, i64), CatalogError> {
-    let mut version = 0;
-    let mut code = 0;
-    let guard = open_native_catalog(&mut version, &mut code);
-    if code != 0 {
-        return Err(CatalogError::Engine(code));
+fn privileges_for(principal: &Principal, database: &[u8], table: &[u8]) -> u8 {
+    let db = principal.grants.iter().find(|grant| grant.table.is_empty() && database_matches(database, &grant.database));
+    let exact = principal.grants.iter().find(|grant| grant.table == table && grant.database == database);
+    principal.privileges | db.map_or(0, |grant| grant.privileges) | exact.map_or(0, |grant| grant.privileges)
+}
+
+fn database_matches(database: &[u8], pattern: &[u8]) -> bool {
+    if !pattern.iter().any(|byte| matches!(byte, b'%' | b'_' | b'\\')) {
+        return database == pattern;
     }
-    if guard.is_null() {
-        return Err(CatalogError::InvalidHandle);
+    let mut matches = vec![false; database.len() + 1];
+    matches[0] = true;
+    let mut pattern = pattern.iter().copied();
+    while let Some(byte) = pattern.next() {
+        if byte == b'%' {
+            for i in 1..matches.len() {
+                matches[i] |= matches[i - 1];
+            }
+        } else {
+            let character = match byte {
+                b'_' => None,
+                b'\\' => Some(pattern.next().unwrap_or(byte)),
+                _ => Some(byte),
+            };
+            for i in (1..matches.len()).rev() {
+                matches[i] = matches[i - 1] && character.is_none_or(|value| value == database[i - 1]);
+            }
+            matches[0] = false;
+        }
     }
-    Ok((guard, version))
+    matches[database.len()]
+}
+
+fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
+    if sensitive {
+        name == other
+    } else {
+        sql_scalar::compare_text_no_pad(TextCollation::Utf8mb4GeneralCi, name, other).is_eq()
+    }
 }
 
 fn valid_identifier(name: &[u8]) -> bool {
-    !name.is_empty() && name.len() <= i32::MAX as usize && !name.contains(&0)
+    !name.is_empty() && std::str::from_utf8(name).is_ok() && !name.contains(&0)
+}
+
+fn one_match<T>(mut matches: impl Iterator<Item = T>, missing: CatalogError) -> Result<T, CatalogError> {
+    let first = matches.next().ok_or(missing)?;
+    if matches.next().is_some() {
+        return Err(CatalogError::AmbiguousName);
+    }
+    Ok(first)
+}
+
+pub struct EngineSnapshot {
+    handle: UniquePtr<NativeCatalog>,
+    stamp: SnapshotStamp,
+}
+
+impl EngineSnapshot {
+    fn open() -> Result<Self, CatalogError> {
+        let mut stamp = empty_stamp();
+        let mut code = 0;
+        let handle = open_native_catalog(&mut stamp, &mut code);
+        check_code(code)?;
+        if handle.is_null() {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        Ok(Self { handle, stamp: decode_stamp(stamp)? })
+    }
+}
+
+impl SnapshotSource for EngineSnapshot {
+    fn stamp(&self) -> SnapshotStamp {
+        self.stamp
+    }
+
+    fn current_stamp(&self) -> Result<SnapshotStamp, CatalogError> {
+        let mut stamp = empty_stamp();
+        check_code(native_catalog_stamp(&mut stamp))?;
+        decode_stamp(stamp)
+    }
+
+    fn databases(&mut self) -> Result<Vec<DatabaseDefinition>, CatalogError> {
+        let mut rows = Vec::new();
+        check_code(self.handle.pin_mut().databases(&mut rows))?;
+        Ok(rows.into_iter().map(|row| DatabaseDefinition {
+            id: row.id, version: row.version, name: row.name, recycled: row.recycled,
+        }).collect())
+    }
+
+    fn tables(&mut self, database_id: u64) -> Result<Vec<TableDefinition>, CatalogError> {
+        let mut rows = Vec::new();
+        check_code(self.handle.pin_mut().tables(database_id, &mut rows))?;
+        Ok(rows.into_iter().map(|row| TableDefinition {
+            id: row.id, version: row.version, name: row.name, ordinary: row.ordinary,
+            hidden: row.hidden, recycled: row.recycled, index: row.index,
+        }).collect())
+    }
+
+    fn principal(&mut self, id: u64) -> Result<Option<Principal>, CatalogError> {
+        let mut row = NativePrincipal {
+            found: false, locked: false, is_role: false, privileges: 0, roles: Vec::new(), grants: Vec::new(),
+        };
+        check_code(self.handle.pin_mut().principal(id, &mut row))?;
+        Ok(row.found.then(|| Principal {
+            locked: row.locked, is_role: row.is_role, privileges: row.privileges, roles: row.roles,
+            grants: row.grants.into_iter().map(|grant| Grant {
+                database: grant.database, table: grant.table, privileges: grant.privileges,
+            }).collect(),
+        }))
+    }
+}
+
+fn empty_stamp() -> NativeCatalogStamp {
+    NativeCatalogStamp { tenant_id: 0, version: 0, case_mode: -1 }
+}
+
+fn decode_stamp(stamp: NativeCatalogStamp) -> Result<SnapshotStamp, CatalogError> {
+    let case_sensitive = match stamp.case_mode {
+        0 => true,
+        1 | 2 => false,
+        _ => return Err(CatalogError::InvalidSnapshot),
+    };
+    Ok(SnapshotStamp { tenant_id: stamp.tenant_id, version: stamp.version, case_sensitive })
+}
+
+fn check_code(code: i32) -> Result<(), CatalogError> {
+    if code == 0 { Ok(()) } else { Err(CatalogError::Engine(code)) }
 }

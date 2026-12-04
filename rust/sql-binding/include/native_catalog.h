@@ -19,23 +19,27 @@
 
 namespace oceanbase::sql::binding
 {
-enum class NativeCatalogAccess : uint8_t;
-struct NativeTableFacts;
+struct NativeCatalogStamp;
+struct NativeDatabaseDefinition;
+struct NativeTableDefinition;
+struct NativePrincipal;
 
 class NativeCatalog
 {
 public:
   ~NativeCatalog();
-  NativeTableFacts resolve(uint64_t user_id, rust::Slice<const uint8_t> database,
-                           rust::Slice<const uint8_t> table, NativeCatalogAccess access) noexcept;
+  int32_t databases(rust::Vec<NativeDatabaseDefinition> &out) noexcept;
+  int32_t tables(uint64_t database_id, rust::Vec<NativeTableDefinition> &out) noexcept;
+  int32_t principal(uint64_t id, NativePrincipal &out) noexcept;
 
 private:
   struct State;
   explicit NativeCatalog(std::unique_ptr<State> state) noexcept;
   std::unique_ptr<State> state_;
 
-  friend std::unique_ptr<NativeCatalog> open_native_catalog(int64_t &, int32_t &) noexcept;
+  friend std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &, int32_t &) noexcept;
 };
 
-std::unique_ptr<NativeCatalog> open_native_catalog(int64_t &version, int32_t &code) noexcept;
+int32_t native_catalog_stamp(NativeCatalogStamp &stamp) noexcept;
+std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &stamp, int32_t &code) noexcept;
 } // namespace oceanbase::sql::binding

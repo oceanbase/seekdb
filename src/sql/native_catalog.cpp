@@ -30,6 +30,40 @@ struct NativeCatalog::State
   ObSchemaGetterGuard guard;
 };
 
+namespace
+{
+int read_stamp(ObSchemaGetterGuard &guard, NativeCatalogStamp &stamp)
+{
+  int ret = OB_SUCCESS;
+  ObNameCaseMode mode = OB_NAME_CASE_INVALID;
+  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
+  } else if (OB_FAIL(guard.get_schema_version(stamp.version))) {
+  } else if (OB_FAIL(guard.get_runtime_name_case_mode(mode))) {
+  } else {
+    stamp.tenant_id = OB_SERVER_RUNTIME_ID;
+    stamp.case_mode = static_cast<int32_t>(mode);
+  }
+  return ret;
+}
+
+rust::Vec<uint8_t> copy_name(const ObString &source)
+{
+  rust::Vec<uint8_t> name;
+  name.reserve(source.length());
+  for (int32_t i = 0; i < source.length(); ++i) {
+    name.push_back(static_cast<uint8_t>(source.ptr()[i]));
+  }
+  return name;
+}
+
+// Stable wire bits for the two operations represented by this catalog.
+uint8_t privilege_bits(ObPrivSet raw)
+{
+  return ((raw & OB_PRIV_SELECT) != 0 ? 1 : 0)
+       | ((raw & OB_PRIV_INSERT) != 0 ? 2 : 0);
+}
+} // namespace
+
 NativeCatalog::NativeCatalog(std::unique_ptr<State> state) noexcept
     : state_(std::move(state))
 {
@@ -37,18 +71,20 @@ NativeCatalog::NativeCatalog(std::unique_ptr<State> state) noexcept
 
 NativeCatalog::~NativeCatalog() = default;
 
-std::unique_ptr<NativeCatalog> open_native_catalog(int64_t &version, int32_t &code) noexcept
+int32_t native_catalog_stamp(NativeCatalogStamp &stamp) noexcept
+{
+  ObSchemaGetterGuard guard;
+  return read_stamp(guard, stamp);
+}
+
+std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &stamp, int32_t &code) noexcept
 {
   auto state = std::unique_ptr<NativeCatalog::State>(new (std::nothrow) NativeCatalog::State);
   if (!state) {
     code = OB_ALLOCATE_MEMORY_FAILED;
     return nullptr;
   }
-  auto &service = ObMultiVersionSchemaService::get_instance();
-  code = service.get_runtime_schema_guard(state->guard);
-  if (OB_SUCCESS == code) {
-    code = state->guard.get_schema_version(version);
-  }
+  code = read_stamp(state->guard, stamp);
   std::unique_ptr<NativeCatalog> result;
   if (OB_SUCCESS == code) {
     result.reset(new (std::nothrow) NativeCatalog(std::move(state)));
@@ -59,56 +95,78 @@ std::unique_ptr<NativeCatalog> open_native_catalog(int64_t &version, int32_t &co
   return result;
 }
 
-NativeTableFacts NativeCatalog::resolve(uint64_t user_id, rust::Slice<const uint8_t> database,
-    rust::Slice<const uint8_t> table, NativeCatalogAccess access) noexcept
+int32_t NativeCatalog::databases(rust::Vec<NativeDatabaseDefinition> &out) noexcept
 {
-  NativeTableFacts result{};
+  int ret = OB_SUCCESS;
+  ObSEArray<const ObDatabaseSchema *, 16> databases;
+  if (OB_FAIL(state_->guard.get_database_schemas_in_runtime(databases))) {
+  } else {
+    out.reserve(databases.count());
+    for (const auto *database : databases) {
+      if (nullptr == database) {
+        return OB_ERR_UNEXPECTED;
+      }
+      out.push_back({database->get_database_id(), database->get_schema_version(),
+          copy_name(database->get_database_name_str()), database->is_in_recyclebin()});
+    }
+  }
+  return ret;
+}
+
+int32_t NativeCatalog::tables(uint64_t database_id, rust::Vec<NativeTableDefinition> &out) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<const ObTableSchema *, 32> tables;
+  if (OB_FAIL(state_->guard.get_table_schemas_in_database(database_id, tables))) {
+  } else {
+    out.reserve(tables.count());
+    for (const auto *table : tables) {
+      if (nullptr == table) {
+        return OB_ERR_UNEXPECTED;
+      }
+      out.push_back({table->get_table_id(), table->get_schema_version(),
+          copy_name(table->get_table_name_str()), table->is_user_table(), table->is_user_hidden_table(),
+          table->is_in_recyclebin(), table->is_index_table()});
+    }
+  }
+  return ret;
+}
+
+int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) noexcept
+{
   auto &guard = state_->guard;
-  const ObString requested_database(static_cast<int32_t>(database.size()),
-      reinterpret_cast<const char *>(database.data()));
-  const ObString requested_table(static_cast<int32_t>(table.size()),
-      reinterpret_cast<const char *>(table.data()));
   const ObUserInfo *user = nullptr;
-  const ObDatabaseSchema *db = nullptr;
-  const ObTableSchema *schema = nullptr;
-  ObSessionPrivInfo principal;
-  result.code = guard.get_user_info(user_id, user);
-  if (OB_SUCCESS == result.code && nullptr == user) {
-    result.code = OB_USER_NOT_EXIST;
-  } else if (OB_SUCCESS == result.code && user->get_is_locked()) {
-    result.code = OB_ERR_USER_IS_LOCKED;
-  } else if (OB_SUCCESS == result.code) {
-    result.code = guard.get_database_schema(requested_database, db);
-    if (OB_SUCCESS == result.code && nullptr == db) {
-      result.code = OB_ERR_BAD_DATABASE;
+  ObSEArray<const ObDBPriv *, 8> db_grants;
+  ObSEArray<const ObTablePriv *, 8> table_grants;
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(guard.get_user_info(id, user))) {
+  } else if (nullptr == user) {
+    out.found = false;
+  } else if (OB_FAIL(guard.get_db_priv_with_user_id(id, db_grants))) {
+  } else if (OB_FAIL(guard.get_table_priv_with_user_id(id, table_grants))) {
+  } else {
+    out.found = true;
+    out.locked = user->get_is_locked();
+    out.is_role = user->is_role();
+    out.privileges = privilege_bits(user->get_priv_set());
+    for (uint64_t role : user->get_role_id_array()) {
+      out.roles.push_back(role);
+    }
+    out.grants.reserve(db_grants.count() + table_grants.count());
+    for (const auto *grant : db_grants) {
+      if (nullptr == grant) {
+        return OB_ERR_UNEXPECTED;
+      }
+      out.grants.push_back({copy_name(grant->get_database_name_str()), {}, privilege_bits(grant->get_priv_set())});
+    }
+    for (const auto *grant : table_grants) {
+      if (nullptr == grant) {
+        return OB_ERR_UNEXPECTED;
+      }
+      out.grants.push_back({copy_name(grant->get_database_name_str()),
+          copy_name(grant->get_table_name_str()), privilege_bits(grant->get_priv_set())});
     }
   }
-  if (OB_SUCCESS == result.code) {
-    result.code = guard.get_table_schema(db->get_database_id(), requested_table, false, schema);
-    if (OB_SUCCESS == result.code && nullptr == schema) {
-      result.code = OB_TABLE_NOT_EXIST;
-    }
-  }
-  if (OB_SUCCESS == result.code && (!schema->is_user_table() || schema->is_in_recyclebin()
-      || schema->is_user_hidden_table())) {
-    result.code = OB_NOT_SUPPORTED;
-  }
-  if (OB_SUCCESS == result.code) {
-    const ObString &database_name = db->get_database_name_str();
-    result.code = guard.get_session_priv_info(user_id, database_name, principal);
-    if (OB_SUCCESS == result.code) {
-      ObSEArray<uint64_t, 1> no_roles;
-      const ObPrivSet privileges = access == NativeCatalogAccess::Select ? OB_PRIV_SELECT : OB_PRIV_INSERT;
-      const ObNeedPriv required(database_name, schema->get_table_name_str(), OB_PRIV_TABLE_LEVEL,
-          privileges, false);
-      result.code = guard.check_single_table_priv(principal, no_roles, required);
-    }
-  }
-  if (OB_SUCCESS == result.code) {
-    result.database_id = schema->get_database_id();
-    result.table_id = schema->get_table_id();
-    result.table_version = schema->get_schema_version();
-  }
-  return result;
+  return ret;
 }
 } // namespace oceanbase::sql::binding

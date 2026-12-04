@@ -105,7 +105,7 @@ impl Statement<'_, '_> {
         if self.failed {
             return Err(ExecutionError::StatementFailed);
         }
-        let result = self.transaction.session.catalog().and_then(|catalog| catalog.validate(table, access));
+        let result = self.transaction.session.catalog().and_then(|mut catalog| catalog.validate(table, access));
         self.failed |= result.is_err();
         result.map_err(ExecutionError::Catalog)
     }
