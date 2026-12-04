@@ -597,7 +597,7 @@ mod ffi {
         id: u64,
     }
 
-    struct ViewGenerationCount {
+    struct ViewCatalogCount {
         code: i32,
         count: usize,
     }
@@ -638,6 +638,33 @@ mod ffi {
 
     struct ViewGenerationResult {
         status: ViewGenerationStatus,
+        code: i32,
+    }
+
+    struct ViewPrivilegeGroups {
+        grantable: bool,
+        plain: bool,
+    }
+
+    struct ViewDefinitionState {
+        code: i32,
+        has_errors: bool,
+    }
+
+    struct ViewCatalogVersion {
+        code: i32,
+        version: i64,
+    }
+
+    enum ViewPersistenceStatus {
+        Ready,
+        ServiceError,
+        InvalidDefinition,
+        InvalidSchemaVersion,
+    }
+
+    struct ViewPersistenceResult {
+        status: ViewPersistenceStatus,
         code: i32,
     }
 
@@ -6093,7 +6120,7 @@ mod ffi {
         fn allocate_view_identity(catalog: Pin<&mut ViewGenerationCatalog>) -> ViewGenerationId;
         fn stage_view_schema(catalog: Pin<&mut ViewGenerationCatalog>, id: u64) -> i32;
         fn expand_view_definition(catalog: Pin<&mut ViewGenerationCatalog>) -> i32;
-        fn load_view_privileges(catalog: Pin<&mut ViewGenerationCatalog>, id: u64) -> ViewGenerationCount;
+        fn load_view_privileges(catalog: Pin<&mut ViewGenerationCatalog>, id: u64) -> ViewCatalogCount;
         fn stage_view_privilege(catalog: Pin<&mut ViewGenerationCatalog>, slot: usize) -> i32;
         fn view_trigger_count(catalog: &ViewGenerationCatalog) -> usize;
         fn load_view_trigger(catalog: Pin<&mut ViewGenerationCatalog>, slot: usize) -> ViewTriggerLookup;
@@ -6102,6 +6129,23 @@ mod ffi {
         fn view_dependent_id(catalog: &ViewGenerationCatalog, slot: usize) -> ViewDependentId;
         fn load_dependent_view(catalog: Pin<&mut ViewGenerationCatalog>, id: u64) -> ViewDependentLookup;
         fn stage_dependent_view(catalog: Pin<&mut ViewGenerationCatalog>) -> i32;
+        type ViewPersistenceCatalog;
+        fn view_write_trigger_count(catalog: &ViewPersistenceCatalog) -> ViewCatalogCount;
+        fn remove_view_trigger(catalog: Pin<&mut ViewPersistenceCatalog>, slot: usize) -> i32;
+        fn view_write_dependent_count(catalog: &ViewPersistenceCatalog) -> ViewCatalogCount;
+        fn invalidate_view_dependent(catalog: Pin<&mut ViewPersistenceCatalog>, slot: usize) -> i32;
+        fn view_write_old_privilege_count(catalog: &ViewPersistenceCatalog) -> ViewCatalogCount;
+        fn remove_view_privilege(catalog: Pin<&mut ViewPersistenceCatalog>, slot: usize) -> i32;
+        fn remove_original_view(catalog: Pin<&mut ViewPersistenceCatalog>) -> i32;
+        fn create_catalog_view(catalog: Pin<&mut ViewPersistenceCatalog>) -> i32;
+        fn view_write_dependency_count(catalog: &ViewPersistenceCatalog) -> ViewCatalogCount;
+        fn insert_view_dependency(catalog: Pin<&mut ViewPersistenceCatalog>, slot: usize) -> i32;
+        fn view_write_new_privilege_count(catalog: &ViewPersistenceCatalog) -> ViewCatalogCount;
+        fn retarget_view_privilege(catalog: Pin<&mut ViewPersistenceCatalog>, slot: usize) -> ViewPrivilegeGroups;
+        fn restore_view_privilege(catalog: Pin<&mut ViewPersistenceCatalog>, slot: usize, grantable: bool) -> i32;
+        fn view_definition_state(catalog: &ViewPersistenceCatalog) -> ViewDefinitionState;
+        fn view_catalog_last_version(catalog: Pin<&mut ViewPersistenceCatalog>) -> ViewCatalogVersion;
+        fn record_view_original_version(catalog: Pin<&mut ViewPersistenceCatalog>, version: i64) -> i32;
         type CreatePrefetchCatalog;
         fn read_prefetch_database_id(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize) -> PrefetchDatabaseId;
         fn read_prefetch_database_state(catalog: Pin<&mut CreatePrefetchCatalog>, database: u64) -> PrefetchDatabaseState;
@@ -7525,6 +7569,7 @@ mod ffi {
         fn generate_view_schema(
             catalog: Pin<&mut ViewGenerationCatalog>, replacing: bool, original_id: u64,
         ) -> ViewGenerationResult;
+        fn persist_view_schema(catalog: Pin<&mut ViewPersistenceCatalog>, replacing: bool) -> ViewPersistenceResult;
         fn prefetch_create_catalog(
             catalog: Pin<&mut CreatePrefetchCatalog>, temporary: bool, inner: bool, parents: usize,
         ) -> PrefetchResult;
@@ -13974,6 +14019,102 @@ fn generate_view_schema(
         Err(Error::RecycledTrigger) => (Status::RecycledTrigger, 0),
     };
     ffi::ViewGenerationResult { status, code }
+}
+
+struct ViewPersistenceWire<'a>(Pin<&'a mut ffi::ViewPersistenceCatalog>);
+
+impl crate::view_persistence::ViewPersistenceCatalog for ViewPersistenceWire<'_> {
+    type Error = i32;
+
+    fn trigger_count(&mut self) -> Result<usize, i32> {
+        let result = ffi::view_write_trigger_count(&self.0);
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn remove_trigger(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::remove_view_trigger(self.0.as_mut(), slot))
+    }
+
+    fn dependent_count(&mut self) -> Result<usize, i32> {
+        let result = ffi::view_write_dependent_count(&self.0);
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn invalidate_dependent(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::invalidate_view_dependent(self.0.as_mut(), slot))
+    }
+
+    fn old_privilege_count(&mut self) -> Result<usize, i32> {
+        let result = ffi::view_write_old_privilege_count(&self.0);
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn remove_privilege(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::remove_view_privilege(self.0.as_mut(), slot))
+    }
+
+    fn remove_original(&mut self) -> Result<(), i32> {
+        service_result(ffi::remove_original_view(self.0.as_mut()))
+    }
+
+    fn create_view(&mut self) -> Result<(), i32> {
+        service_result(ffi::create_catalog_view(self.0.as_mut()))
+    }
+
+    fn new_dependency_count(&mut self) -> Result<usize, i32> {
+        let result = ffi::view_write_dependency_count(&self.0);
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn insert_dependency(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::insert_view_dependency(self.0.as_mut(), slot))
+    }
+
+    fn new_privilege_count(&mut self) -> Result<usize, i32> {
+        let result = ffi::view_write_new_privilege_count(&self.0);
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn retarget_privilege(&mut self, slot: usize) -> crate::view_persistence::PrivilegeGroups {
+        let groups = ffi::retarget_view_privilege(self.0.as_mut(), slot);
+        crate::view_persistence::PrivilegeGroups { grantable: groups.grantable, plain: groups.plain }
+    }
+
+    fn restore_privilege(
+        &mut self, slot: usize, option: crate::view_persistence::PrivilegeOption,
+    ) -> Result<(), i32> {
+        let grantable = option == crate::view_persistence::PrivilegeOption::Grantable;
+        service_result(ffi::restore_view_privilege(self.0.as_mut(), slot, grantable))
+    }
+
+    fn definition_has_errors(&mut self) -> Result<bool, i32> {
+        let result = ffi::view_definition_state(&self.0);
+        service_result(result.code).map(|()| result.has_errors)
+    }
+
+    fn last_schema_version(&mut self) -> Result<i64, i32> {
+        let result = ffi::view_catalog_last_version(self.0.as_mut());
+        service_result(result.code).map(|()| result.version)
+    }
+
+    fn record_original_version(&mut self, version: i64) -> Result<(), i32> {
+        service_result(ffi::record_view_original_version(self.0.as_mut(), version))
+    }
+}
+
+fn persist_view_schema(
+    catalog: Pin<&mut ffi::ViewPersistenceCatalog>, replacing: bool,
+) -> ffi::ViewPersistenceResult {
+    use crate::view_persistence::{persist_view, ViewPersistenceError as Error};
+    use ffi::ViewPersistenceStatus as Status;
+
+    let (status, code) = match persist_view(&mut ViewPersistenceWire(catalog), replacing) {
+        Ok(()) => (Status::Ready, 0),
+        Err(Error::Service(code)) => (Status::ServiceError, code),
+        Err(Error::InvalidDefinition) => (Status::InvalidDefinition, 0),
+        Err(Error::InvalidSchemaVersion) => (Status::InvalidSchemaVersion, 0),
+    };
+    ffi::ViewPersistenceResult { status, code }
 }
 
 fn prefetch_slot(subject: crate::create_catalog::Subject) -> usize {

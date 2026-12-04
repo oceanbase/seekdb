@@ -212,7 +212,7 @@ struct ViewGenerationCatalog
     return helper.print_view_expanded_definition_();
   }
 
-  ViewGenerationCount load_privileges(uint64_t id)
+  ViewCatalogCount load_privileges(uint64_t id)
   {
     auto &privileges = helper.obj_privs_;
     const int code = helper.schema_guard_wrapper_.get_obj_privs(id, ObObjectType::TABLE, privileges);
@@ -295,7 +295,7 @@ int32_t expand_view_definition(ViewGenerationCatalog &catalog) noexcept
   return catalog.expand_definition();
 }
 
-ViewGenerationCount load_view_privileges(ViewGenerationCatalog &catalog, uint64_t id) noexcept
+ViewCatalogCount load_view_privileges(ViewGenerationCatalog &catalog, uint64_t id) noexcept
 {
   return catalog.load_privileges(id);
 }
@@ -399,32 +399,6 @@ int ObCreateViewHelper::print_view_expanded_definition_()
 
 
 
-int ObCreateViewHelper::create_schemas_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(create_table_())) {
-  } else if (OB_FAIL(insert_schema_object_dependency_())) {
-  } else if (OB_FAIL(restore_obj_privs_())) {
-  } else if (OB_FAIL(handle_error_info_())) {
-  } else {
-    int64_t last_schema_version = OB_INVALID_VERSION;
-    ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
-    ObSchemaService *schema_service_impl = schema_service_->get_schema_service();
-    if (OB_ISNULL(schema_service_impl)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(OB_ISNULL(new_view_schema_))) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ddl_service_->get_last_schema_version(last_schema_version))) {
-    } else if (OB_UNLIKELY(last_schema_version <= 0)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ddl_operator.insert_ori_schema_version(get_trans_(), new_view_schema_->get_table_id(), last_schema_version))) {
-    }
-  }
-  RS_TRACE(create_schemas);
-  return ret;
-}
-
 int ObCreateViewHelper::create_table_()
 {
   int ret = OB_SUCCESS;
@@ -445,138 +419,6 @@ int ObCreateViewHelper::create_table_()
                        false /*need sync schema version*/,
                        false /*is truncate table*/))) {
     }
-  }
-  return ret;
-}
-
-int ObCreateViewHelper::insert_schema_object_dependency_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_UNLIKELY(OB_ISNULL(new_view_schema_))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < arg_.dep_infos_.count(); ++i) {
-      ObDependencyInfo dep;
-      if (OB_FAIL(dep.assign(arg_.dep_infos_.at(i)))) {
-      } else {
-        
-        dep.set_dep_obj_id(new_view_schema_->get_table_id());
-        dep.set_dep_obj_owner_id(new_view_schema_->get_table_id());
-        dep.set_schema_version(new_view_schema_->get_schema_version());
-        if (OB_FAIL(dep.insert_schema_object_dependency(get_trans_()))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObCreateViewHelper::drop_schemas_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_ISNULL(orig_table_schema_)) {
-    // do nothing
-  } else if (OB_FAIL(drop_trigger_schemas_())) {
-  } else if (OB_FAIL(modify_obj_status_())) {
-  } else if (OB_FAIL(drop_obj_privs_())) {
-  } else if (OB_FAIL(drop_table_())) {
-  }
-  RS_TRACE(drop_schemas);
-  return ret;
-}
-
-int ObCreateViewHelper::modify_obj_status_()
-{
-  int ret = OB_SUCCESS;
-  ObSchemaService* schema_service = nullptr;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_ISNULL(schema_service = schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < dep_views_.count(); ++i) {
-      const ObTableSchema *view_schema = dep_views_.at(i);
-      int64_t new_schema_version = OB_INVALID_VERSION;
-      if (OB_ISNULL(view_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
-      } else {
-        ObObjectStatus new_status = ObObjectStatus::INVALID;
-        const bool update_object_status_ignore_version = false;
-        ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
-        HEAP_VAR(ObTableSchema, new_dep_view) {
-        if (OB_FAIL(new_dep_view.assign(*view_schema))) {
-        } else if (OB_FAIL(ddl_operator.update_table_status(new_dep_view, new_schema_version, new_status,
-                            update_object_status_ignore_version, get_trans_()))) {
-        }
-        } // end heap var
-      }
-    }
-  }
-  return ret;
-}
-
-int ObCreateViewHelper::drop_trigger_schemas_() {
-  int ret = OB_SUCCESS;
-  ObSchemaService* schema_service = nullptr;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_ISNULL(schema_service = schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < trigger_infos_.count(); ++i) {
-      const ObTriggerInfo *trigger_info = trigger_infos_.at(i);
-      int64_t new_schema_version = OB_INVALID_VERSION;
-      if (OB_ISNULL(trigger_info)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
-      } else if (OB_FAIL(schema_service->get_trigger_sql_service().drop_trigger(*trigger_info,
-                                                                    false /* drop to recyclebin */,
-                                                                    new_schema_version,
-                                                                    get_trans_(),
-                                                                    nullptr /* ddl stmt str */))) {
-      } else if (OB_FAIL(ObDependencyInfo::delete_schema_object_dependency(get_trans_(),
-                                                                           trigger_info->get_trigger_id(),
-                                                                           new_schema_version /* not used */,
-                                                                           trigger_info->get_object_type()))) {
-      }
-      if (OB_SUCC(ret)) {
-        ObErrorInfo error_info;
-        if (OB_FAIL(error_info.handle_error_info(get_trans_(), trigger_info))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObCreateViewHelper::drop_obj_privs_()
-{
-  int ret = OB_SUCCESS;
-  ObSchemaService* schema_service = nullptr;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_ISNULL(schema_service = schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < obj_privs_.count(); ++i) {
-      int64_t new_schema_version = OB_INVALID_VERSION;
-      if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
-      } else if (OB_FAIL(schema_service->get_priv_sql_service().delete_obj_priv(obj_privs_.at(i),
-                                                                               new_schema_version, get_trans_()))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObCreateViewHelper::handle_error_info_()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (ERROR_STATUS_HAS_ERROR != arg_.error_info_.get_error_status()) {
-    // do nothing
-  } else {
-    ret = OB_ERR_UNEXPECTED;
   }
   return ret;
 }
@@ -609,57 +451,265 @@ int ObCreateViewHelper::drop_table_()
   return ret;
 }
 
-int ObCreateViewHelper::restore_obj_privs_()
+namespace oceanbase::sql::command
 {
-  int ret = OB_SUCCESS;
-  ObSchemaService* schema_service = nullptr;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_ISNULL(schema_service = schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(database_schema_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(OB_ISNULL(new_view_schema_))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < obj_privs_.count(); ++i) {
-      ObObjPriv &obj_priv = obj_privs_.at(i);
-      ObTablePrivSortKey table_key(obj_priv.get_grantee_id(),
-                                   database_schema_->get_database_name(),
-                                   new_view_schema_->get_table_name());
-      obj_priv.set_obj_id(new_view_schema_->get_table_id());
-      ObObjPrivSortKey obj_priv_key = obj_priv.get_sort_key();
-      const ObRawObjPrivArray &option_priv = raw_obj_privs_.at(i).first;
-      const ObRawObjPrivArray &no_option_priv = raw_obj_privs_.at(i).second;
-      if (option_priv.count() > 0) {
-        int64_t new_schema_version = OB_INVALID_VERSION;
-        if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
-        } else if (OB_FAIL(schema_service->get_priv_sql_service().grant_table_ora_only(
-          nullptr /* ddl_stmt_str */, get_trans_(), option_priv, true /* option */, obj_priv_key,
-          new_schema_version, false /* is_delete */, false /* is_delete_all */))) {
-        }
-      }
-      if (OB_SUCC(ret) && no_option_priv.count() > 0) {
-        int64_t new_schema_version = OB_INVALID_VERSION;
-        if (OB_FAIL(schema_service_->gen_new_schema_version(new_schema_version))) {
-        } else if (OB_FAIL(schema_service->get_priv_sql_service().grant_table_ora_only(
-          nullptr /* ddl_stmt_str */, get_trans_(), no_option_priv, false /* option */,
-          obj_priv_key, new_schema_version, false /* is_delete */, false /* is_delete_all */))) {
+struct ViewPersistenceCatalog
+{
+  ObCreateViewHelper &helper;
+
+  ObSchemaService *service() const
+  {
+    return helper.schema_service_->get_schema_service();
+  }
+
+  ViewCatalogCount service_count(size_t count) const
+  {
+    const int code = helper.check_inner_stat_();
+    if (code != OB_SUCCESS) {
+      return {code, 0};
+    }
+    return service() == nullptr ? ViewCatalogCount{OB_ERR_UNEXPECTED, 0}
+                                : ViewCatalogCount{OB_SUCCESS, count};
+  }
+
+  int remove_trigger(size_t slot)
+  {
+    int ret = OB_SUCCESS;
+    const auto *trigger = helper.trigger_infos_.at(slot);
+    int64_t version = OB_INVALID_VERSION;
+    if (trigger == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(helper.schema_service_->gen_new_schema_version(version))) {
+    } else if (OB_FAIL(service()->get_trigger_sql_service().drop_trigger(
+                   *trigger, false /* drop to recyclebin */, version, helper.get_trans_(), nullptr))) {
+    } else if (OB_FAIL(ObDependencyInfo::delete_schema_object_dependency(
+                   helper.get_trans_(), trigger->get_trigger_id(), version, trigger->get_object_type()))) {
+    } else {
+      ObErrorInfo error_info;
+      ret = error_info.handle_error_info(helper.get_trans_(), trigger);
+    }
+    return ret;
+  }
+
+  int invalidate_dependent(size_t slot)
+  {
+    int ret = OB_SUCCESS;
+    const auto *view = helper.dep_views_.at(slot);
+    int64_t version = OB_INVALID_VERSION;
+    if (view == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(helper.schema_service_->gen_new_schema_version(version))) {
+    } else {
+      ObDDLOperator ddl_operator(*helper.schema_service_, *helper.sql_proxy_);
+      HEAP_VAR(ObTableSchema, updated) {
+        if (OB_FAIL(updated.assign(*view))) {
+        } else {
+          ret = ddl_operator.update_table_status(
+              updated, version, ObObjectStatus::INVALID, false /* ignore version */, helper.get_trans_());
         }
       }
     }
+    return ret;
   }
-  return ret;
+
+  int remove_privilege(size_t slot)
+  {
+    int64_t version = OB_INVALID_VERSION;
+    const int code = helper.schema_service_->gen_new_schema_version(version);
+    return code == OB_SUCCESS
+        ? service()->get_priv_sql_service().delete_obj_priv(helper.obj_privs_.at(slot), version, helper.get_trans_())
+        : code;
+  }
+
+  int insert_dependency(size_t slot)
+  {
+    int ret = OB_SUCCESS;
+    ObDependencyInfo dep;
+    if (OB_FAIL(dep.assign(helper.arg_.dep_infos_.at(slot)))) {
+    } else {
+      const auto &schema = *helper.new_view_schema_;
+      dep.set_dep_obj_id(schema.get_table_id());
+      dep.set_dep_obj_owner_id(schema.get_table_id());
+      dep.set_schema_version(schema.get_schema_version());
+      ret = dep.insert_schema_object_dependency(helper.get_trans_());
+    }
+    return ret;
+  }
+
+  ViewPrivilegeGroups retarget_privilege(size_t slot)
+  {
+    helper.obj_privs_.at(slot).set_obj_id(helper.new_view_schema_->get_table_id());
+    const auto &groups = helper.raw_obj_privs_.at(slot);
+    return {groups.first.count() > 0, groups.second.count() > 0};
+  }
+
+  int restore_privilege(size_t slot, bool grantable)
+  {
+    int64_t version = OB_INVALID_VERSION;
+    ObObjPrivSortKey key = helper.obj_privs_.at(slot).get_sort_key();
+    const auto &groups = helper.raw_obj_privs_.at(slot);
+    const int code = helper.schema_service_->gen_new_schema_version(version);
+    return code == OB_SUCCESS
+        ? service()->get_priv_sql_service().grant_table_ora_only(
+              nullptr, helper.get_trans_(), grantable ? groups.first : groups.second,
+              grantable, key, version, false /* is_delete */, false /* is_delete_all */)
+        : code;
+  }
+
+  ViewCatalogVersion last_version()
+  {
+    int64_t version = OB_INVALID_VERSION;
+    const int code = service() == nullptr || helper.new_view_schema_ == nullptr
+        ? OB_ERR_UNEXPECTED
+        : helper.ddl_service_->get_last_schema_version(version);
+    return {code, version};
+  }
+
+  int record_original_version(int64_t version)
+  {
+    ObDDLOperator ddl_operator(*helper.schema_service_, *helper.sql_proxy_);
+    return ddl_operator.insert_ori_schema_version(
+        helper.get_trans_(), helper.new_view_schema_->get_table_id(), version);
+  }
+
+  ViewCatalogCount trigger_count() const { return service_count(helper.trigger_infos_.count()); }
+  ViewCatalogCount dependent_count() const { return service_count(helper.dep_views_.count()); }
+  ViewCatalogCount old_privilege_count() const { return service_count(helper.obj_privs_.count()); }
+
+  ViewCatalogCount new_dependency_count() const
+  {
+    const int code = helper.check_inner_stat_();
+    if (code != OB_SUCCESS) {
+      return {code, 0};
+    }
+    return helper.new_view_schema_ == nullptr
+        ? ViewCatalogCount{OB_ERR_UNEXPECTED, 0}
+        : ViewCatalogCount{OB_SUCCESS, static_cast<size_t>(helper.arg_.dep_infos_.count())};
+  }
+
+  ViewCatalogCount new_privilege_count() const
+  {
+    const auto result = service_count(helper.obj_privs_.count());
+    if (result.code != OB_SUCCESS) {
+      return result;
+    }
+    return helper.database_schema_ == nullptr || helper.new_view_schema_ == nullptr
+        ? ViewCatalogCount{OB_ERR_UNEXPECTED, 0}
+        : result;
+  }
+
+  ViewDefinitionState definition_state() const
+  {
+    return {helper.check_inner_stat_(),
+            helper.arg_.error_info_.get_error_status() == ERROR_STATUS_HAS_ERROR};
+  }
+
+  int remove_original() { return helper.drop_table_(); }
+  int create_view() { return helper.create_table_(); }
+};
+
+ViewCatalogCount view_write_trigger_count(const ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.trigger_count();
 }
+
+int32_t remove_view_trigger(ViewPersistenceCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.remove_trigger(slot);
+}
+
+ViewCatalogCount view_write_dependent_count(const ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.dependent_count();
+}
+
+int32_t invalidate_view_dependent(ViewPersistenceCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.invalidate_dependent(slot);
+}
+
+ViewCatalogCount view_write_old_privilege_count(const ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.old_privilege_count();
+}
+
+int32_t remove_view_privilege(ViewPersistenceCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.remove_privilege(slot);
+}
+
+int32_t remove_original_view(ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.remove_original();
+}
+
+int32_t create_catalog_view(ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.create_view();
+}
+
+ViewCatalogCount view_write_dependency_count(const ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.new_dependency_count();
+}
+
+int32_t insert_view_dependency(ViewPersistenceCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.insert_dependency(slot);
+}
+
+ViewCatalogCount view_write_new_privilege_count(const ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.new_privilege_count();
+}
+
+ViewPrivilegeGroups retarget_view_privilege(ViewPersistenceCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.retarget_privilege(slot);
+}
+
+int32_t restore_view_privilege(ViewPersistenceCatalog &catalog, size_t slot, bool grantable) noexcept
+{
+  return catalog.restore_privilege(slot, grantable);
+}
+
+ViewDefinitionState view_definition_state(const ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.definition_state();
+}
+
+ViewCatalogVersion view_catalog_last_version(ViewPersistenceCatalog &catalog) noexcept
+{
+  return catalog.last_version();
+}
+
+int32_t record_view_original_version(ViewPersistenceCatalog &catalog, int64_t version) noexcept
+{
+  return catalog.record_original_version(version);
+}
+} // namespace oceanbase::sql::command
 
 int ObCreateViewHelper::operate_schemas_()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(drop_schemas_())) {
-  } else if (OB_FAIL(create_schemas_())) {
+  using namespace oceanbase::sql::command;
+  const int code = check_inner_stat_();
+  if (code != OB_SUCCESS) {
+    return code;
   }
-  return ret;
+  ViewPersistenceCatalog catalog{*this};
+  const auto result = persist_view_schema(catalog, orig_table_schema_ != nullptr);
+  switch (result.status) {
+    case ViewPersistenceStatus::Ready:
+      return OB_SUCCESS;
+    case ViewPersistenceStatus::ServiceError:
+      return result.code;
+    case ViewPersistenceStatus::InvalidDefinition:
+    case ViewPersistenceStatus::InvalidSchemaVersion:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
 }
+
 int ObCreateViewHelper::construct_and_adjust_result_(int ret)
 {
   if (OB_FAIL(ret)) {
