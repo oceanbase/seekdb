@@ -8,5 +8,8 @@ description = "Local transactional storage with a disk backed copy-on-write B+ t
 [lib]
 crate-type = ["rlib"]
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

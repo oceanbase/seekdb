@@ -64,8 +64,10 @@ pub(crate) fn open(directory: &Path) -> Result<Files> {
     }
     let data = options().open(path)?;
     // A previous initializer may have renamed data.tmp and then failed its
-    // directory sync. Successful reopen must make publication durable too.
+    // directory sync. Complete publication on reopen before reusing pages.
     sync_directory(directory)?;
+    #[cfg(target_os = "macos")]
+    order_file_writes(&data)?;
     let length = data.metadata()?.len();
     let pages = length / PAGE_SIZE as u64;
     if pages < 2 {
@@ -111,7 +113,7 @@ fn initialize(directory: &Path, destination: &Path) -> Result<()> {
     for slot in 0..2 {
         write_all_at(&file, &encode_root(root), slot * PAGE_SIZE as u64)?;
     }
-    file.sync_all()?;
+    order_file_writes(&file)?;
     drop(file);
     publish_file(&temporary, destination)?;
     sync_directory(directory)?;
@@ -162,7 +164,43 @@ fn create_directory(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
+/// Orders this file's writes before later writes on the same device.
+pub(crate) fn order_file_writes(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: The borrowed File keeps its descriptor open for fcntl.
+        retry_sync(|| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC, 0) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    file.sync_all()
+}
+
+#[cfg(target_os = "macos")]
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let directory = File::open(directory)?;
+    // Opening the data file issues a barrier for these directory writes.
+    // SAFETY: The directory File keeps its descriptor open for fsync.
+    retry_sync(|| unsafe { libc::fsync(directory.as_raw_fd()) })
+}
+
+#[cfg(target_os = "macos")]
+fn retry_sync(mut sync: impl FnMut() -> libc::c_int) -> io::Result<()> {
+    loop {
+        if sync() == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn sync_directory(directory: &Path) -> io::Result<()> {
     File::open(directory)?.sync_all()
 }
