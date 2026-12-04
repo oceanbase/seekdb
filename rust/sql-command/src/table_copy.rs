@@ -136,3 +136,147 @@ impl TableCopy {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) enum CopyBaseSource {
+    UserTable,
+    SystemTable,
+    SystemView,
+    Other,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum CopyBaseKind {
+    Keep,
+    UserTable,
+    UserView,
+    Temporary,
+}
+
+pub(crate) struct CopyBaseFacts {
+    pub constraints: usize,
+    pub source: CopyBaseSource,
+}
+
+pub(crate) trait CopyBaseCatalog {
+    type Error;
+
+    fn clone_schema(&mut self) -> Result<CopyBaseFacts, Self::Error>;
+    fn reserve_ids(&mut self, count: usize) -> Result<(), Self::Error>;
+    fn install_identity(&mut self) -> Result<bool, Self::Error>;
+    fn copy_constraints(&mut self) -> Result<(), Self::Error>;
+    fn set_kind(&mut self, kind: CopyBaseKind);
+    fn publish(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn copy_base_schema<C: CopyBaseCatalog>(
+    catalog: &mut C,
+    temporary: bool,
+) -> Result<(), C::Error> {
+    use CopyBaseKind as Kind;
+    use CopyBaseSource as Source;
+
+    let facts = catalog.clone_schema()?;
+    catalog.reserve_ids(facts.constraints + 1)?;
+    if catalog.install_identity()? {
+        catalog.copy_constraints()?;
+    }
+    let kind = match (facts.source, temporary) {
+        (Source::UserTable | Source::SystemTable, true) => Kind::Temporary,
+        (Source::SystemTable, false) => Kind::UserTable,
+        (Source::SystemView, _) => Kind::UserView,
+        _ => Kind::Keep,
+    };
+    catalog.set_kind(kind);
+    catalog.publish()
+}
+
+#[cfg(test)]
+mod base_copy_tests {
+    use super::*;
+
+    #[derive(Debug, Eq, PartialEq)]
+    enum Step {
+        Clone,
+        Reserve(usize),
+        Identity,
+        Checks,
+        Kind(CopyBaseKind),
+        Publish,
+    }
+
+    struct Catalog {
+        source: CopyBaseSource,
+        reject_checks: bool,
+        calls: Vec<Step>,
+    }
+
+    impl CopyBaseCatalog for Catalog {
+        type Error = &'static str;
+
+        fn clone_schema(&mut self) -> Result<CopyBaseFacts, Self::Error> {
+            self.calls.push(Step::Clone);
+            Ok(CopyBaseFacts {
+                source: self.source,
+                constraints: 2,
+            })
+        }
+
+        fn reserve_ids(&mut self, count: usize) -> Result<(), Self::Error> {
+            self.calls.push(Step::Reserve(count));
+            Ok(())
+        }
+
+        fn install_identity(&mut self) -> Result<bool, Self::Error> {
+            self.calls.push(Step::Identity);
+            Ok(true)
+        }
+
+        fn copy_constraints(&mut self) -> Result<(), Self::Error> {
+            self.calls.push(Step::Checks);
+            if self.reject_checks {
+                Err("CHECK")
+            } else {
+                Ok(())
+            }
+        }
+
+        fn set_kind(&mut self, kind: CopyBaseKind) {
+            self.calls.push(Step::Kind(kind));
+        }
+
+        fn publish(&mut self) -> Result<(), Self::Error> {
+            self.calls.push(Step::Publish);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn like_sets_the_session_table_kind_after_copied_constraints() {
+        use Step::*;
+        for (source, expected) in [
+            (CopyBaseSource::UserTable, CopyBaseKind::Temporary),
+            (CopyBaseSource::SystemTable, CopyBaseKind::Temporary),
+            (CopyBaseSource::SystemView, CopyBaseKind::UserView),
+        ] {
+            let mut catalog = Catalog {
+                source,
+                reject_checks: false,
+                calls: vec![],
+            };
+            assert_eq!(copy_base_schema(&mut catalog, true), Ok(()));
+            assert_eq!(
+                catalog.calls,
+                [Clone, Reserve(3), Identity, Checks, Kind(expected), Publish]
+            );
+        }
+
+        let mut catalog = Catalog {
+            source: CopyBaseSource::UserTable,
+            reject_checks: true,
+            calls: vec![],
+        };
+        assert_eq!(copy_base_schema(&mut catalog, true), Err("CHECK"));
+        assert_eq!(catalog.calls, [Clone, Reserve(3), Identity, Checks]);
+    }
+}

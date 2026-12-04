@@ -136,56 +136,130 @@ int ObCreateTableLikeHelper::check_schema_valid_(const ObTableSchema *&orig_tabl
   return OB_ERR_UNEXPECTED;
 }
 
+namespace oceanbase::sql::command
+{
+struct CopyBaseCatalog
+{
+  ObCreateTableLikeHelper &helper;
+  const ObTableSchema &source;
+  ObTableSchema &staged;
+  uint64_t database;
+  ObIDGenerator ids;
+
+  CopyBaseSchemaFacts clone_schema()
+  {
+    const auto count = static_cast<size_t>(source.get_constraint_count());
+    using Kind = CopyBaseSourceKind;
+    const Kind kind = source.is_user_table() ? Kind::UserTable
+        : (source.is_sys_table() || source.is_vir_table()) ? Kind::SystemTable
+        : source.is_sys_view() ? Kind::SystemView : Kind::Other;
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(staged.assign(source))) {
+    } else {
+      ret = helper.ddl_service_->delete_unused_columns_and_redistribute_schema(
+          source, false /* retain physical column IDs for copied indexes */, staged);
+    }
+    return {ret, count, kind};
+  }
+
+  int reserve_ids(size_t count)
+  {
+    return helper.gen_object_ids_(count, ids);
+  }
+
+  CopyBaseIdentity install_identity()
+  {
+    uint64_t id = OB_INVALID_ID;
+    const int ret = ids.next(id);
+    if (ret != OB_SUCCESS) {
+      return {ret, false};
+    }
+    staged.set_table_id(id);
+    staged.set_table_name(helper.arg_.new_table_name_);
+    staged.set_database_id(database);
+    staged.set_define_user_id(helper.arg_.define_user_id_);
+    staged.reset_foreign_key_infos();
+    staged.reset_trigger_list();
+    return {OB_SUCCESS, staged.has_constraint()};
+  }
+
+  int copy_constraints()
+  {
+    return helper.bind_copied_constraints_(staged, helper.arg_.new_table_name_, ids);
+  }
+
+  void set_kind(CopyBaseTargetKind kind)
+  {
+    switch (kind) {
+      case CopyBaseTargetKind::Keep:
+        break;
+      case CopyBaseTargetKind::UserTable:
+        staged.set_table_type(USER_TABLE);
+        break;
+      case CopyBaseTargetKind::UserView:
+        staged.set_table_type(USER_VIEW);
+        break;
+      case CopyBaseTargetKind::Temporary:
+        staged.set_table_type(TMP_TABLE);
+        staged.set_session_id(helper.arg_.session_id_);
+        break;
+    }
+  }
+
+  int publish()
+  {
+    return helper.new_tables_.push_back(staged);
+  }
+};
+
+CopyBaseSchemaFacts clone_copy_base_schema(CopyBaseCatalog &catalog) noexcept
+{
+  return catalog.clone_schema();
+}
+
+int32_t reserve_copy_base_ids(CopyBaseCatalog &catalog, size_t count) noexcept
+{
+  return catalog.reserve_ids(count);
+}
+
+CopyBaseIdentity install_copy_base_identity(CopyBaseCatalog &catalog) noexcept
+{
+  return catalog.install_identity();
+}
+
+int32_t bind_copy_base_constraints(CopyBaseCatalog &catalog) noexcept
+{
+  return catalog.copy_constraints();
+}
+
+void set_copy_base_kind(CopyBaseCatalog &catalog, CopyBaseTargetKind kind) noexcept
+{
+  catalog.set_kind(kind);
+}
+
+int32_t publish_copy_base_schema(CopyBaseCatalog &catalog) noexcept
+{
+  return catalog.publish();
+}
+} // namespace oceanbase::sql::command
+
 int ObCreateTableLikeHelper::generate_table_schema_()
 {
   int ret = OB_SUCCESS;
-  const ObTableSchema *orig_table_schema = nullptr;
-  uint64_t new_database_id = OB_INVALID_ID;
-  uint64_t new_table_id = OB_INVALID_ID;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_FAIL(check_schema_valid_(orig_table_schema, new_database_id))) {
-  } else if (OB_ISNULL(orig_table_schema) || OB_INVALID_ID == new_database_id) {
+  const ObTableSchema *source = nullptr;
+  uint64_t database = OB_INVALID_ID;
+  if (OB_FAIL(check_schema_valid_(source, database))) {
+  } else if (source == nullptr || database == OB_INVALID_ID) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    HEAP_VAR(ObTableSchema, new_table_schema) {
-    ObIDGenerator id_generator;
-    int obj_cnt = orig_table_schema->get_constraint_count() + 1;
-    if (OB_FAIL(new_table_schema.assign(*orig_table_schema))) {
-    } else if (OB_FAIL(ddl_service_->delete_unused_columns_and_redistribute_schema(*orig_table_schema,
-                       false/*need_redistribute_column_id, to avoid column_id mismatched between data table and index ones.*/,
-                       new_table_schema))) {
-    } else if (OB_FAIL(gen_object_ids_(obj_cnt, id_generator))) {
-    } else if (OB_FAIL(id_generator.next(new_table_id))) {
-    } else {
-      new_table_schema.set_table_id(new_table_id);
-      new_table_schema.set_table_name(arg_.new_table_name_);
-      new_table_schema.set_database_id(new_database_id);
-      new_table_schema.set_define_user_id(arg_.define_user_id_);
-      new_table_schema.reset_foreign_key_infos();
-      new_table_schema.reset_trigger_list();
-      if (new_table_schema.has_constraint()) {
-        ret = bind_copied_constraints_(new_table_schema, arg_.new_table_name_, id_generator);
-      }
+    HEAP_VAR(ObTableSchema, staged) {
+      using namespace oceanbase::sql::command;
+      CopyBaseCatalog catalog{*this, *source, staged, database, {}};
+      ret = clone_create_like_base_schema(catalog, arg_.table_type_ == TMP_TABLE);
     }
-    if (OB_FAIL(ret)) {
-    } else if (orig_table_schema->is_sys_table() || orig_table_schema->is_vir_table()) {
-      new_table_schema.set_table_type(USER_TABLE);
-    } else if (orig_table_schema->is_sys_view()) {
-      new_table_schema.set_table_type(USER_VIEW);
-    }
-    if (new_table_schema.is_user_table()
-        && TMP_TABLE == arg_.table_type_) {
-      new_table_schema.set_table_type(arg_.table_type_);
-      new_table_schema.set_session_id(arg_.session_id_);
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(new_tables_.push_back(new_table_schema))) {
-    }
-    } // end heap var
   }
   return ret;
 }
-
 
 namespace oceanbase::sql::command
 {

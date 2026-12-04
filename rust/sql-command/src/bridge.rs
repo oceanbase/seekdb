@@ -3554,6 +3554,31 @@ mod ffi {
         explicit_identity: bool,
     }
 
+    enum CopyBaseSourceKind {
+        UserTable,
+        SystemTable,
+        SystemView,
+        Other,
+    }
+
+    enum CopyBaseTargetKind {
+        Keep,
+        UserTable,
+        UserView,
+        Temporary,
+    }
+
+    struct CopyBaseSchemaFacts {
+        code: i32,
+        constraints: usize,
+        kind: CopyBaseSourceKind,
+    }
+
+    struct CopyBaseIdentity {
+        code: i32,
+        has_constraints: bool,
+    }
+
     struct CopyAuxiliaryCount {
         code: i32,
         count: usize,
@@ -5725,6 +5750,13 @@ mod ffi {
         fn write_create_origin_versions(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
         fn queue_create_local_tablets(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
         fn execute_create_tablets(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
+        type CopyBaseCatalog;
+        fn clone_copy_base_schema(catalog: Pin<&mut CopyBaseCatalog>) -> CopyBaseSchemaFacts;
+        fn reserve_copy_base_ids(catalog: Pin<&mut CopyBaseCatalog>, count: usize) -> i32;
+        fn install_copy_base_identity(catalog: Pin<&mut CopyBaseCatalog>) -> CopyBaseIdentity;
+        fn bind_copy_base_constraints(catalog: Pin<&mut CopyBaseCatalog>) -> i32;
+        fn set_copy_base_kind(catalog: Pin<&mut CopyBaseCatalog>, kind: CopyBaseTargetKind);
+        fn publish_copy_base_schema(catalog: Pin<&mut CopyBaseCatalog>) -> i32;
         type CopyAuxiliaryCatalog;
         fn load_copy_aux_indexes(catalog: Pin<&mut CopyAuxiliaryCatalog>) -> CopyAuxiliaryCount;
         fn copy_schema_has_lob(catalog: &CopyAuxiliaryCatalog) -> bool;
@@ -7240,6 +7272,7 @@ mod ffi {
         ) -> CreateBaseResult;
         fn persist_create_schemas(catalog: Pin<&mut CreateSchemaCatalog>, schemas: usize) -> i32;
         fn persist_create_tablets(catalog: Pin<&mut CreateTabletCatalog>, schemas: usize) -> i32;
+        fn clone_create_like_base_schema(catalog: Pin<&mut CopyBaseCatalog>, temporary: bool) -> i32;
         fn copy_create_auxiliary_schemas(catalog: Pin<&mut CopyAuxiliaryCatalog>) -> CopyAuxiliaryResult;
         fn generate_create_auxiliary_schemas(catalog: Pin<&mut CreateAuxiliaryCatalog>, indexes: usize) -> i32;
         fn generate_created_foreign_keys(generator: Pin<&mut CreateForeignKeyGenerator>, count: usize,
@@ -10354,6 +10387,61 @@ impl crate::create_persistence::TabletWriter for CreateTabletWriter<'_> {
 
 fn persist_create_tablets(catalog: Pin<&mut ffi::CreateTabletCatalog>, schemas: usize) -> i32 {
     crate::create_persistence::persist_tablets(&mut CreateTabletWriter(catalog), schemas).err().unwrap_or(0)
+}
+
+struct LikeBaseSchema<'a>(Pin<&'a mut ffi::CopyBaseCatalog>);
+
+impl crate::table_copy::CopyBaseCatalog for LikeBaseSchema<'_> {
+    type Error = i32;
+
+    fn clone_schema(&mut self) -> Result<crate::table_copy::CopyBaseFacts, i32> {
+        use crate::table_copy::{CopyBaseFacts, CopyBaseSource};
+        use ffi::CopyBaseSourceKind as Wire;
+        let facts = ffi::clone_copy_base_schema(self.0.as_mut());
+        service_result(facts.code)?;
+        Ok(CopyBaseFacts {
+            constraints: facts.constraints,
+            source: match facts.kind {
+                Wire::UserTable => CopyBaseSource::UserTable,
+                Wire::SystemTable => CopyBaseSource::SystemTable,
+                Wire::SystemView => CopyBaseSource::SystemView,
+                _ => CopyBaseSource::Other,
+            },
+        })
+    }
+
+    fn reserve_ids(&mut self, count: usize) -> Result<(), i32> {
+        service_result(ffi::reserve_copy_base_ids(self.0.as_mut(), count))
+    }
+
+    fn install_identity(&mut self) -> Result<bool, i32> {
+        let result = ffi::install_copy_base_identity(self.0.as_mut());
+        service_result(result.code).map(|()| result.has_constraints)
+    }
+
+    fn copy_constraints(&mut self) -> Result<(), i32> {
+        service_result(ffi::bind_copy_base_constraints(self.0.as_mut()))
+    }
+
+    fn set_kind(&mut self, kind: crate::table_copy::CopyBaseKind) {
+        use crate::table_copy::CopyBaseKind;
+        use ffi::CopyBaseTargetKind as Wire;
+        let kind = match kind {
+            CopyBaseKind::Keep => Wire::Keep,
+            CopyBaseKind::UserTable => Wire::UserTable,
+            CopyBaseKind::UserView => Wire::UserView,
+            CopyBaseKind::Temporary => Wire::Temporary,
+        };
+        ffi::set_copy_base_kind(self.0.as_mut(), kind);
+    }
+
+    fn publish(&mut self) -> Result<(), i32> {
+        service_result(ffi::publish_copy_base_schema(self.0.as_mut()))
+    }
+}
+
+fn clone_create_like_base_schema(catalog: Pin<&mut ffi::CopyBaseCatalog>, temporary: bool) -> i32 {
+    crate::table_copy::copy_base_schema(&mut LikeBaseSchema(catalog), temporary).err().unwrap_or(0)
 }
 
 struct CopyAuxiliaries<'a>(Pin<&'a mut ffi::CopyAuxiliaryCatalog>);
