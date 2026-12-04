@@ -767,6 +767,23 @@ fn json_assignment_keeps_the_document_and_sql_null_distinct() {
 }
 
 #[test]
+fn geometry_assignment_preserves_srid_and_wkb() {
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, SqlType::Geometry, OverflowPolicy::Error),
+    ]).unwrap();
+    let mut bytes = 4326_u32.to_le_bytes().to_vec();
+    bytes.extend([1, 1, 0, 0, 0]);
+    bytes.extend(1_f64.to_le_bytes());
+    bytes.extend(2_f64.to_le_bytes());
+    let bytes = Arc::<[u8]>::from(bytes);
+    let shape = Value::Geometry(bytes.clone());
+    assert_eq!(program.evaluate(1, std::slice::from_ref(&shape)), Ok(shape.clone()));
+    assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
+    assert_eq!(program.evaluate(1, &[Value::Binary(bytes)]), Err(Error::TypeMismatch));
+}
+
+#[test]
 fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
     let program = Program::prepare(vec![
         Node::Constant(Value::Null),

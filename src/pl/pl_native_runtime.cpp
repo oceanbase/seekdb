@@ -1088,11 +1088,14 @@ constexpr struct {
 runtime::RoutineType to_routine_type(const ObDataType &type)
 {
   using runtime::ScalarKind;
-  if (type.get_meta_type().is_json()) {
+  const auto &meta = type.get_meta_type();
+  if (meta.is_json()) {
     return {RoutineTypeKind::Json, 0, 0, 0, 0, ScalarKind::Null};
   }
+  if (meta.is_geometry()) {
+    return {RoutineTypeKind::Geometry, 0, 0, 0, 0, ScalarKind::Null};
+  }
   if (type.get_length() >= 0) {
-    const auto &meta = type.get_meta_type();
     const auto length = static_cast<uint32_t>(type.get_length());
     if (meta.is_varbinary_or_binary()) {
       const auto kind = meta.is_binary() ? RoutineTypeKind::Binary : RoutineTypeKind::Varbinary;
@@ -1161,13 +1164,15 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 {
   ObDataType type;
   ObObjMeta meta;
-  if (spec.kind == RoutineTypeKind::Json) {
-    meta.set_type(ObJsonType);
-    meta.set_collation_type(CS_TYPE_UTF8MB4_BIN);
+  if (spec.kind == RoutineTypeKind::Json || spec.kind == RoutineTypeKind::Geometry) {
+    const bool json = spec.kind == RoutineTypeKind::Json;
+    const auto obj_type = json ? ObJsonType : ObGeometryType;
+    meta.set_type(obj_type);
+    meta.set_collation_type(json ? CS_TYPE_UTF8MB4_BIN : CS_TYPE_BINARY);
     meta.set_collation_level(CS_LEVEL_IMPLICIT);
     meta.set_has_lob_header();
-    type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObJsonType]);
-    type.set_charset_type(CHARSET_UTF8MB4);
+    type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[obj_type]);
+    type.set_charset_type(json ? CHARSET_UTF8MB4 : CHARSET_BINARY);
     type.set_meta_type(meta);
     return type;
   }
@@ -2696,6 +2701,7 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
       // Column conversion preserves PL assignment diagnostics and temporal truncation.
       if (OB_SUCC(ret) && (!command.sql.empty() || outputs.types_.front().get_meta_type().is_json()
+          || outputs.types_.front().get_meta_type().is_geometry()
           || is_time_truncate_fractional(context.session_.get_sql_mode()))) {
         const ObString text = command.sql.empty() ? ObString::make_string("?")
             : ObString(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));

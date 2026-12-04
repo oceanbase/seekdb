@@ -30,6 +30,7 @@ pub enum SqlType {
     Text(TextLobType),
     Blob(LobKind),
     Json,
+    Geometry,
     Temporal(TemporalType),
 }
 

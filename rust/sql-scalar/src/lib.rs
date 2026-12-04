@@ -1037,6 +1037,7 @@ pub enum Node {
         overflow: OverflowPolicy,
     },
     AssignJson(NodeId),
+    AssignGeometry(NodeId),
     ToBinary(NodeId),
     ToUtf8Text {
         input: NodeId,
@@ -1117,6 +1118,7 @@ impl Node {
             SqlType::Text(target) => Self::AssignText { input, target, overflow },
             SqlType::Blob(kind) => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
             SqlType::Json => Self::AssignJson(input),
+            SqlType::Geometry => Self::AssignGeometry(input),
             SqlType::Varbinary(target) | SqlType::Binary(target) => {
                 Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
             }
@@ -1224,6 +1226,7 @@ impl Program {
                 | Node::AssignText { input, .. }
                 | Node::AssignBinary { input, .. }
                 | Node::AssignJson(input)
+                | Node::AssignGeometry(input)
                 | Node::ToBinary(input)
                 | Node::ToUtf8Text { input, .. }
                 | Node::ToFloat { input, .. }
@@ -1483,6 +1486,10 @@ impl Program {
             },
             Node::AssignJson(input) => match child(*input)? {
                 value @ (Value::Null | Value::Json(_)) => Ok(value),
+                _ => Err(Error::TypeMismatch),
+            },
+            Node::AssignGeometry(input) => match child(*input)? {
+                value @ (Value::Null | Value::Geometry(_)) => Ok(value),
                 _ => Err(Error::TypeMismatch),
             },
             Node::ToBinary(input) => match child(*input)? {

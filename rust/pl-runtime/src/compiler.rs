@@ -361,6 +361,7 @@ enum CallTypeClass {
     String,
     Lob,
     Json,
+    Geometry,
     Bit,
     Date,
     DateTime,
@@ -395,6 +396,7 @@ impl CallTypeClass {
             SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Self::String,
             SqlType::Text(_) | SqlType::Blob(_) => Self::Lob,
             SqlType::Json => Self::Json,
+            SqlType::Geometry => Self::Geometry,
             SqlType::Bit(_) => Self::Bit,
             SqlType::Temporal(TemporalType::Date) => Self::Date,
             // Epoch DATETIME shares the SQL type class of TIMESTAMP.
@@ -832,6 +834,7 @@ enum DeclaredType<'a> {
     },
     Blob(Result<LobKind, u32>),
     Json,
+    Geometry,
 }
 
 enum BlockDeclaration<'a> {
@@ -1412,6 +1415,7 @@ impl<'a> Declaration<'a> {
                 }
             }
             Ok(None) if syntax.name == TypeName::Json => DeclaredType::Json,
+            Ok(None) if syntax.name == TypeName::Geometry => DeclaredType::Geometry,
             Ok(None) => match sql_parser::bind_string_declaration(&syntax) {
                 Some(ty) => {
                     if syntax.argument_count > 1 || (!ty.fixed && syntax.argument_count != 1) {
@@ -2302,7 +2306,9 @@ impl<'a> Binder<'a> {
                     Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
                     Some(SqlType::Bit(ty)) => return Ok(ChoiceType::Bit(ty)),
                     Some(SqlType::Temporal(ty)) => return Ok(ChoiceType::Temporal(ty)),
-                    Some(SqlType::Text(_) | SqlType::Blob(_) | SqlType::Json) => return Err(CompileError::Unsupported),
+                    Some(SqlType::Text(_) | SqlType::Blob(_) | SqlType::Json | SqlType::Geometry) => {
+                        return Err(CompileError::Unsupported);
+                    }
                     None => ArithmeticType::Null,
                 }
             }
@@ -2642,6 +2648,7 @@ impl<'a> Binder<'a> {
             (Some(SqlType::Floating(target)), SqlType::Floating(source)) if target == source => Ok(()),
             (None, _)
             | (Some(SqlType::Json), SqlType::Json)
+            | (Some(SqlType::Geometry), SqlType::Geometry)
             | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
             | (Some(SqlType::Bit(_)), SqlType::Bit(_))
             | (
@@ -3065,6 +3072,7 @@ impl<'a> Binder<'a> {
             }),
             DeclaredType::Blob(Ok(kind)) => SqlType::Blob(kind),
             DeclaredType::Json => SqlType::Json,
+            DeclaredType::Geometry => SqlType::Geometry,
             DeclaredType::TextLob { kind: Err(limit), .. } | DeclaredType::Blob(Err(limit)) => {
                 return Err(CompileError::StringWidthTooLarge {
                     name: declaration.names[0].to_vec(),
@@ -3475,7 +3483,7 @@ impl<'a> Binder<'a> {
 
     fn bind_condition(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
         let ty = self.input_type(input)?;
-        if matches!(ty, Some(SqlType::Temporal(_) | SqlType::Json))
+        if matches!(ty, Some(SqlType::Temporal(_) | SqlType::Json | SqlType::Geometry))
             || ty.and_then(StringType::from_sql_type).is_some()
         {
             return Err(CompileError::Unsupported);
@@ -3825,7 +3833,7 @@ impl<'a> Binder<'a> {
     fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
         if matches!(
             (left, right),
-            (Some(SqlType::Json), _) | (_, Some(SqlType::Json))
+            (Some(SqlType::Json | SqlType::Geometry), _) | (_, Some(SqlType::Json | SqlType::Geometry))
                 | (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
                 | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
                 | (Some(SqlType::Temporal(_)), Some(_))
@@ -4618,8 +4626,8 @@ impl<'a> Binder<'a> {
                     Some((self.bind_input(input, Some(source))?, source)),
                 _ => None,
             },
-            SqlType::Json => match self.input_type(input)? {
-                Some(SqlType::Json) => None,
+            SqlType::Json | SqlType::Geometry => match self.input_type(input)? {
+                Some(source) if source == target => None,
                 Some(source) => Some((self.bind_input(input, Some(source))?, source)),
                 None if matches!(input, Input::Literal(Value::Null)) => None,
                 None => {
