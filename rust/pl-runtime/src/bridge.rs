@@ -170,6 +170,7 @@ mod ffi {
         Unsupported,
         Constant,
         SqlExpression,
+        VariableExpression,
     }
 
     struct CompiledParameterDefault {
@@ -1397,6 +1398,7 @@ fn compile_parameter_default(
     let (kind, value) = match value {
         Some(Default::Constant(value)) => (ParameterDefaultKind::Constant, value),
         Some(Default::SqlExpression) => (ParameterDefaultKind::SqlExpression, Value::Null),
+        Some(Default::VariableExpression) => (ParameterDefaultKind::VariableExpression, Value::Null),
         None => (ParameterDefaultKind::Unsupported, Value::Null),
     };
     ffi::CompiledParameterDefault { kind, value: value.into() }

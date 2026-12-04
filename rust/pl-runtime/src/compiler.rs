@@ -5178,6 +5178,7 @@ impl<'a> Binder<'a> {
 pub enum CompiledParameterDefault {
     Constant(Value),
     SqlExpression,
+    VariableExpression,
 }
 
 /// Recognize equivalent declarations without evaluating their SQL expressions.
@@ -5221,8 +5222,12 @@ pub fn compile_parameter_default(
         }
         _ => compile_constant_parameter_default(syntax, target, source_is_utf8, dates)
             .map(CompiledParameterDefault::Constant)
-            .or_else(|| PlSqlExpression::parameter_default(syntax, system_variable_exists)
-                .map(|_| CompiledParameterDefault::SqlExpression)),
+            .or_else(|| PlSqlExpression::parameter_default_reads_variables(syntax, system_variable_exists)
+                .map(|reads_session| if reads_session {
+                    CompiledParameterDefault::VariableExpression
+                } else {
+                    CompiledParameterDefault::SqlExpression
+                })),
     }
 }
 

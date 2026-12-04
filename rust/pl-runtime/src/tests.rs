@@ -213,6 +213,10 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
         "CURRENT_TIMESTAMP(3)",
         "CURRENT_DATE",
         "CURRENT_TIME(2)",
+    ] {
+        assert_eq!(bind(source), Some(CompiledParameterDefault::SqlExpression), "{source}");
+    }
+    for source in [
         "@v + 1",
         "IF(1, 17, @v)",
         "@v",
@@ -221,7 +225,7 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
         "@@LOCAL.auto_increment_increment",
         "@@GLOBAL.auto_increment_increment",
     ] {
-        assert_eq!(bind(source), Some(CompiledParameterDefault::SqlExpression), "{source}");
+        assert_eq!(bind(source), Some(CompiledParameterDefault::VariableExpression), "{source}");
     }
     for source in [
         "v + 1",

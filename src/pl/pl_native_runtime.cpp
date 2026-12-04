@@ -2900,14 +2900,17 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
           auto compiled = runtime::compile_parameter_default(
               *parsed.statement(), target, native_text_kind(dtc_params.connection_collation_));
           using Kind = runtime::ParameterDefaultKind;
-          supported = compiled.kind != Kind::Unsupported;
+          // Variable reads require the existing declaration comparison when
+          // the specification and the body both supply a default.
+          supported = compiled.kind != Kind::Unsupported
+              && (compiled.kind != Kind::VariableExpression || declaration == nullptr || body_default.empty());
           if (supported && !body_default.empty() && body_default != effective) {
             ParsedSql body;
             OZ (parse_package_default(context.allocator_, dtc_params, body_default, body));
             OX (supported = runtime::equivalent_parameter_defaults(*parsed.statement(), *body.statement(), target));
           }
           ObRawExpr *raw_expression = nullptr;
-          if (supported && compiled.kind == Kind::SqlExpression) {
+          if (supported && (compiled.kind == Kind::SqlExpression || compiled.kind == Kind::VariableExpression)) {
             OZ (prepare_sql_scalar(context, parsed, {}, 0, 0, 0, false, raw_expression,
                                    type, false, StoredFunctions::Disallowed, false));
           } else if (supported && compiled.kind == Kind::Constant) {

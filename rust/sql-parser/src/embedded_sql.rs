@@ -202,8 +202,8 @@ impl<'a> PlSqlExpression<'a> {
         has_function.then_some(Self { expression, is_query: false, requires_function: true })
     }
 
-    /// A package parameter default that can be prepared without a PL scope.
-    pub fn parameter_default(expression: &'a Node, system_variable_exists: &dyn Fn(&str) -> bool) -> Option<Self> {
+    /// Whether a package default that needs no PL scope reads user or system variables.
+    pub fn parameter_default_reads_variables(expression: &Node, system_variable_exists: &dyn Fn(&str) -> bool) -> Option<bool> {
         let root = expression.unparenthesized();
         if !matches!(root.kind, Kind::Binary | Kind::Unary | Kind::Case | Kind::If | Kind::IsNull
             | Kind::GetUserVariable | Kind::SystemVariable
@@ -218,7 +218,7 @@ impl<'a> PlSqlExpression<'a> {
         if root.kind == Kind::Unary && !reads_session {
             return None;
         }
-        Some(Self { expression, is_query: false, requires_function: false })
+        Some(reads_session)
     }
 
     pub fn expression(&self) -> &'a Node {
