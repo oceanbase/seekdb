@@ -2307,13 +2307,13 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   ObWarningBufferIgnoreScope discard_type_diagnostics;
   const bool stored_function = operand == SqlOperandContext::StoredFunction;
   const bool case_function = operand == SqlOperandContext::CaseFunction;
-  const bool assignment_function = operand == SqlOperandContext::AssignmentFunction;
-  const auto functions = stored_function || case_function ? StoredFunctions::Required : StoredFunctions::Allowed;
+  const bool scalar_function = operand == SqlOperandContext::ScalarFunction;
+  const auto functions = stored_function ? StoredFunctions::Required : StoredFunctions::Allowed;
   if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
                          expression, nullptr, false, functions) != OB_SUCCESS) {
     return {absent, false, UINT8_MAX};
   }
-  if (stored_function || assignment_function) {
+  if (stored_function || scalar_function) {
     // The body uses the SQL host's conversion for the expression's destination.
     return {absent, true, UINT8_MAX};
   }
@@ -2749,10 +2749,8 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       } else if (command.op == Op::ScopedScalar || command.op == Op::FunctionScalar) {
         const bool uses_function = command.op == Op::FunctionScalar;
         CK (returns_value || uses_function);
-        const auto *assignment_type = returns_value && (mode == Mode::Declared || mode == Mode::Assignment)
-            ? &outputs.types_.front() : nullptr;
-        const auto functions = !uses_function ? StoredFunctions::Disallowed
-            : mode == Mode::Assignment ? StoredFunctions::Allowed : StoredFunctions::Required;
+        const auto *assignment_type = returns_value && mode == Mode::Declared ? &outputs.types_.front() : nullptr;
+        const auto functions = uses_function ? StoredFunctions::Allowed : StoredFunctions::Disallowed;
         OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
                                 command.source_offset, control_cast_warnings, expression, assignment_type,
                                 true, functions, uses_function && mode == Mode::Predicate));

@@ -1568,9 +1568,9 @@ fn assigned_function_results_use_current_local_values() {
         .unwrap().is_none());
     let compiled = compile_routine(parsed.root(), source, &parameters, Some(ty), options).unwrap().unwrap();
     assert_eq!(*contexts.borrow(), [
-        SqlOperandContext::AssignmentFunction,
-        SqlOperandContext::AssignmentFunction,
-        SqlOperandContext::AssignmentFunction,
+        SqlOperandContext::ScalarFunction,
+        SqlOperandContext::ScalarFunction,
+        SqlOperandContext::ScalarFunction,
     ]);
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Signed(2)]).unwrap();
@@ -1601,7 +1601,7 @@ fn builtin_user_variable_assignment_keeps_sql_value_on_the_host() {
     let parameters = [Parameter { name: b"x", ty, output: false }];
     let options = CompileOptions {
         sql_argument_type: &|sql, inputs, operand| {
-            assert_eq!(operand, SqlOperandContext::AssignmentFunction);
+            assert_eq!(operand, SqlOperandContext::ScalarFunction);
             assert_eq!(sql, b"SIN(?)");
             assert_eq!(inputs, [ty]);
             Some(SqlArgumentType::HostOnly)
@@ -1636,7 +1636,7 @@ fn stored_function_condition_evaluates_only_the_reached_branch() {
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
         sql_argument_type: &|_, _, operand| {
-            assert_eq!(operand, SqlOperandContext::StoredFunction);
+            assert_eq!(operand, SqlOperandContext::ScalarFunction);
             Some(SqlArgumentType::HostOnly)
         },
         ..COMPILE_OPTIONS

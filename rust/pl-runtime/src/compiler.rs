@@ -62,7 +62,7 @@ pub enum SqlOperandContext {
     CallExpression,
     StoredFunction,
     CaseFunction,
-    AssignmentFunction,
+    ScalarFunction,
 }
 
 pub enum SqlArgumentType {
@@ -298,7 +298,6 @@ pub enum QueryMode {
     Predicate,
     CaseSelector,
     CaseOperand,
-    Assignment,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4413,10 +4412,10 @@ impl<'a> Binder<'a> {
         let output = if requires_function {
             // Probing selects the compiler without changing CREATE or first-use diagnostics.
             let case_operand = matches!(mode, QueryMode::CaseSelector | QueryMode::CaseOperand);
-            let context = match mode {
-                QueryMode::CaseSelector | QueryMode::CaseOperand => SqlOperandContext::CaseFunction,
-                QueryMode::Assignment => SqlOperandContext::AssignmentFunction,
-                _ => SqlOperandContext::StoredFunction,
+            let context = if case_operand {
+                SqlOperandContext::CaseFunction
+            } else {
+                SqlOperandContext::ScalarFunction
             };
             let resolved = self.bind_sql_function(expression, &sql, &inputs, context)?;
             if case_operand {
@@ -4468,9 +4467,8 @@ impl<'a> Binder<'a> {
         let (input, syntax) = match value {
             RoutineValue::Scalar { input, syntax } => (input, *syntax),
             RoutineValue::Sql { expression: query, .. } => {
-                let mode = if query.requires_function() { QueryMode::Assignment } else { QueryMode::Declared };
                 let BoundSqlValue { command, bindings, .. } =
-                    self.bind_sql_value(query, Some(target), mode)?;
+                    self.bind_sql_value(query, Some(target), QueryMode::Declared)?;
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
@@ -5122,7 +5120,7 @@ impl<'a> Binder<'a> {
     ) -> Result<(), CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let inputs: Vec<_> = locals.into_iter().map(|binding| binding.ty).collect();
-        self.bind_sql_function(expression, &sql, &inputs, SqlOperandContext::AssignmentFunction)?;
+        self.bind_sql_function(expression, &sql, &inputs, SqlOperandContext::ScalarFunction)?;
         let command = self.add_sql(BoundSql {
             kind: CommandKind::SetUserVariableFromFunction {
                 name: name.to_vec(), offset: expression.expression().span().start,
