@@ -138,12 +138,12 @@ fn delete_write_targets<'sql, E>(
         });
         let selected = match (matches.next(), matches.next()) {
             (Some(first), None) => Some(first),
-            (Some(first), Some(second)) if database.is_none() => {
+            (first, second) if database.is_none() => {
                 if context.default_database.is_empty() {
                     return Err(BindError::NoDatabase);
                 }
                 let mut selected = None;
-                for candidate in [first, second].into_iter().chain(matches) {
+                for candidate in [first, second].into_iter().flatten().chain(matches) {
                     let Some(table) = candidate.relation.named_table() else {
                         return Ok(None);
                     };
