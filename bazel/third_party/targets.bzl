@@ -131,7 +131,6 @@ def _windows_libraries():
         cc_library(
             name = name,
             deps = imports + deps,
-            data = native.glob(["msvc_runtime/*.dll"], allow_empty = False) if name == "compiler_runtime" else [],
         )
 
 def sdk_targets(windows = False):

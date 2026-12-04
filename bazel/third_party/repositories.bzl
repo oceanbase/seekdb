@@ -28,12 +28,6 @@ def _windows_sdk(repository_ctx):
     locked_libraries = locked_sdk + "/lib"
     if repository_ctx.path(locked_libraries).exists:
         _link_directory_contents(repository_ctx, [locked_libraries], "lib")
-    redist = repository_ctx.getenv("VCToolsRedistDir")
-    if not redist:
-        fail("Run the Windows build from a Visual Studio Developer Command Prompt (VCToolsRedistDir is required)")
-    for directory in repository_ctx.path(redist).get_child("x64").readdir():
-        if directory.basename.startswith("Microsoft.VC") and directory.basename.endswith(".CRT"):
-            repository_ctx.symlink(directory, "msvc_runtime")
     repository_ctx.file("BUILD.bazel", '''load("@seekdb//bazel/third_party:targets.bzl", "sdk_targets")
 package(default_visibility = ["//visibility:public"])
 sdk_targets(windows = True)

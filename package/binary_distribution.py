@@ -348,14 +348,14 @@ def windows_imports(binary):
                                                     re.MULTILINE | re.IGNORECASE)}
     if any(re.fullmatch(r"(?:vcruntime|msvcp)\d+(?:_\d+)*d(?:_\w+)?\.dll|ucrtbased\.dll", name)
            for name in libraries):
-        raise ValueError("Windows binary distributions require release /MD CRT imports: %s" % binary)
+        raise ValueError("Windows binary distributions must not import debug CRT libraries: %s" % binary)
     return libraries
 
 
 def windows_runtime(binary):
     libraries = windows_imports(binary)
     if not any(name == "ucrtbase.dll" or name.startswith("api-ms-win-crt-") for name in libraries):
-        raise ValueError("Windows binary distributions require /MD dynamic CRT imports: %s" % binary)
+        return "MT"
     return "MD"
 
 
@@ -582,8 +582,8 @@ def load(source, destination, version=None):
     if metadata["os"] == "linux" and (not isinstance(metadata.get("glibc"), str) or
                                         not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", metadata["glibc"])):
         raise ValueError("binary package requires a numeric glibc baseline")
-    if metadata["os"] == "windows" and metadata.get("msvc_runtime") != "MD":
-        raise ValueError("Windows binary packages require msvc_runtime=MD")
+    if metadata["os"] == "windows" and metadata.get("msvc_runtime") not in ("MD", "MT"):
+        raise ValueError("Windows binary packages require msvc_runtime=MD or MT")
     if metadata["os"] == "windows" and metadata.get("minimum_os") != "10.0":
         raise ValueError("Windows binary packages require minimum_os=10.0")
     if metadata["os"] == "android" and metadata.get("minimum_api") != 26:
