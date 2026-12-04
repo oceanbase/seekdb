@@ -157,6 +157,7 @@ pub struct PlSqlExpression<'a> {
     expression: &'a Node,
     is_query: bool,
     requires_function: bool,
+    complete_scalar: bool,
 }
 
 impl<'a> PlSqlExpression<'a> {
@@ -171,19 +172,19 @@ impl<'a> PlSqlExpression<'a> {
         (is_pl_scalar_query(expression)
             || synthetic && pl_scalar_syntax(expression, false, PlScalarScope::CompleteRoutine, scalar_session_function)
                 .is_some_and(|syntax| syntax.reads_session))
-            .then_some(Self { expression, is_query: true, requires_function: false })
+            .then_some(Self { expression, is_query: true, requires_function: false, complete_scalar: false })
     }
 
     pub fn new(expression: &'a Node) -> Option<Self> {
         let is_query = is_pl_scalar_query(expression);
         (is_query || pl_scalar_reads_session(expression) == Some(true))
-            .then_some(Self { expression, is_query, requires_function: false })
+            .then_some(Self { expression, is_query, requires_function: false, complete_scalar: false })
     }
 
     /// An expression whose names will be bound to local PL slots.
     pub fn local_scalar(expression: &'a Node) -> Option<Self> {
         (pl_scalar_reads_session(expression) == Some(false))
-            .then_some(Self { expression, is_query: false, requires_function: false })
+            .then_some(Self { expression, is_query: false, requires_function: false, complete_scalar: false })
     }
 
     /// Bind hosts that consume the result type of the complete scalar expression.
@@ -193,13 +194,14 @@ impl<'a> PlSqlExpression<'a> {
             requires_function = true;
             true
         })?;
-        syntax.requires_complete_expression.then_some(Self { expression, is_query: false, requires_function })
+        syntax.requires_complete_expression
+            .then_some(Self { expression, is_query: false, requires_function, complete_scalar: true })
     }
 
     /// A single OLD or NEW field to bind against the trigger row.
     pub fn trigger_field(expression: &'a Node) -> Option<Self> {
         trigger_field_reference(expression)
-            .map(|_| Self { expression, is_query: false, requires_function: false })
+            .map(|_| Self { expression, is_query: false, requires_function: false, complete_scalar: false })
     }
 
     /// Function expressions that need validation in the SQL host.
@@ -217,7 +219,7 @@ impl<'a> PlSqlExpression<'a> {
             has_function = true;
             true
         })?;
-        has_function.then_some(Self { expression, is_query: false, requires_function: true })
+        has_function.then_some(Self { expression, is_query: false, requires_function: true, complete_scalar: false })
     }
 
     /// Classify a package default that needs no PL scope.
@@ -277,6 +279,10 @@ impl<'a> PlSqlExpression<'a> {
 
     pub fn requires_function(&self) -> bool {
         self.requires_function
+    }
+
+    pub fn requires_validation(&self) -> bool {
+        self.requires_function || self.complete_scalar
     }
 
     pub fn rewrite(&self, source: &[u8], symbols: &[SqlSymbolBinding<'_>]) -> Option<EmbeddedSql<'a>> {

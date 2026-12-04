@@ -1113,13 +1113,22 @@ impl<'a> RoutineValue<'a> {
         }
     }
 
+    fn decode_complete_scalar(node: &'a Node) -> Option<Self> {
+        let expression = PlSqlExpression::complete_scalar(node)?;
+        Some(Self::Sql { expression, ty: None })
+    }
+
+    fn decode_typed_value(node: &'a Node) -> Option<Self> {
+        Self::decode_with_function(node).or_else(|| Self::decode_complete_scalar(node))
+    }
+
     fn decode_setting(node: &'a Node, external: bool) -> Option<Self> {
-        if external {
-            if let Some(expression) = PlSqlExpression::complete_scalar(node) {
-                return Some(Self::Sql { expression, ty: None });
-            }
-        }
-        Self::decode_with_function(node).or_else(|| {
+        let value = if external {
+            Self::decode_complete_scalar(node).or_else(|| Self::decode_with_function(node))
+        } else {
+            Self::decode_typed_value(node)
+        };
+        value.or_else(|| {
             let expression = PlSqlExpression::new(node)?;
             Some(Self::Sql { expression, ty: None })
         })
@@ -1238,7 +1247,7 @@ impl<'a> Statement<'a> {
                 label,
                 block: Block::decode(statement, depth)?,
             }),
-            NodeKind::PlReturn => Some(Self::Return(RoutineValue::decode_with_function(return_expression(statement))?)),
+            NodeKind::PlReturn => Some(Self::Return(RoutineValue::decode_typed_value(return_expression(statement))?)),
             NodeKind::PlDo => Some(Self::Do(do_expressions(statement).iter()
                 .map(RoutineValue::decode_with_function).collect::<Option<_>>()?)),
             NodeKind::PlSignal | NodeKind::PlResignal => {
@@ -4433,7 +4442,7 @@ impl<'a> Binder<'a> {
         let inputs = locals.into_iter().map(|binding| binding.ty).collect::<Vec<_>>();
         let requires_function = expression.requires_function();
         let case_operand = matches!(mode, QueryMode::CaseSelector | QueryMode::CaseOperand);
-        let output = if requires_function || (case_operand && syntax.kind() == NodeKind::SystemVariable) {
+        let output = if expression.requires_validation() || (case_operand && syntax.kind() == NodeKind::SystemVariable) {
             // Probing selects the compiler without changing CREATE or first-use diagnostics.
             let context = if case_operand {
                 SqlOperandContext::CaseValue

@@ -63,6 +63,10 @@ CALL set_nested_typed_rhs(8.005, @typed_value);
 SELECT @typed_value, return_nested_typed_rhs(8.005) AS returned;
 @typed_value	returned
 1.889444	2.668333
+CALL set_direct_typed_rhs(8000.005, @typed_value);
+SELECT @typed_value, return_direct_typed_rhs(8.005) AS returned;
+@typed_value	returned
+999.99	0.331667
 SET @source_amount = NULL, @gate = NULL;
 CALL read_session_projection(7.250, @result, @branch);
 SELECT @result, @branch;

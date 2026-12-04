@@ -79,6 +79,14 @@ CREATE FUNCTION return_nested_typed_rhs(amount DECIMAL(8,3)) RETURNS DECIMAL(14,
 BEGIN
   RETURN CASE WHEN @context_gate = 1 THEN amount / 3 ELSE 0.250 END;
 END//
+CREATE PROCEDURE set_direct_typed_rhs(IN amount DECIMAL(8,3), OUT seen DECIMAL(5,2))
+BEGIN
+  SET seen = CAST(amount / 3 AS DECIMAL(5,2));
+END//
+CREATE FUNCTION return_direct_typed_rhs(amount DECIMAL(8,3)) RETURNS DECIMAL(14,6)
+BEGIN
+  RETURN CAST(ABS(amount / 3 - 3) AS DECIMAL(14,6));
+END//
 CREATE PROCEDURE read_session_projection(IN amount DECIMAL(8,3), OUT result DECIMAL(8,3), OUT branch INT)
 BEGIN
   DECLARE base DECIMAL(8,3) DEFAULT COALESCE(@source_amount, amount);
@@ -141,6 +149,8 @@ CALL set_nested_session_rhs(8.005, @caught);
 SELECT @chosen, @joined, @caught, @@session.sql_select_limit;
 CALL set_nested_typed_rhs(8.005, @typed_value);
 SELECT @typed_value, return_nested_typed_rhs(8.005) AS returned;
+CALL set_direct_typed_rhs(8000.005, @typed_value);
+SELECT @typed_value, return_direct_typed_rhs(8.005) AS returned;
 --disable_query_log
 SET SESSION sql_select_limit = DEFAULT;
 --enable_query_log
@@ -162,6 +172,8 @@ DROP PROCEDURE set_nested_expression;
 DROP PROCEDURE set_nested_session_rhs;
 DROP PROCEDURE set_nested_typed_rhs;
 DROP FUNCTION return_nested_typed_rhs;
+DROP PROCEDURE set_direct_typed_rhs;
+DROP FUNCTION return_direct_typed_rhs;
 DROP PROCEDURE read_session_projection;
 DROP TABLE prepared_rows;
 DROP TABLE dynamic_source;

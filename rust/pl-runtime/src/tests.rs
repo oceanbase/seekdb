@@ -1548,7 +1548,15 @@ fn typed_nested_user_projections_bind_the_declared_destination() {
     let parameters = [Parameter { name: b"amount", ty: argument, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let compiled = compile_routine(parsed.root(), source, &parameters, Some(output), COMPILE_OPTIONS)
+    let options = CompileOptions {
+        sql_argument_type: &|sql, _, context| {
+            assert_eq!(context, SqlOperandContext::ScalarFunction);
+            assert_eq!(sql, b"CASE WHEN @gate THEN ?/3 ELSE 0 END");
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &parameters, Some(output), options)
         .unwrap().unwrap();
     assert_eq!(compiled.sql_commands.len(), 3);
     for (command, (is_query, input)) in compiled.sql_commands.iter()
@@ -1558,6 +1566,42 @@ fn typed_nested_user_projections_bind_the_declared_destination() {
         assert_eq!(command.inputs, [input]);
         assert_eq!(command.outputs, [output]);
     }
+}
+
+#[test]
+fn complete_decimal_casts_bind_the_typed_destination() {
+    use crate::compiler::{CommandKind, Parameter, QueryMode, compile_routine};
+    use sql_decimal::DecimalType;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::SqlType;
+
+    let source = b"BEGIN
+        DECLARE local_value DECIMAL(14,6) DEFAULT 0;
+        SET local_value=CAST(amount/3 AS DECIMAL(14,6));
+        RETURN CAST(ABS(local_value/3 - 3) AS DECIMAL(14,6));
+    END";
+    let argument = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let output = SqlType::Decimal(DecimalType::new(14, 6).unwrap());
+    let parameters = [Parameter { name: b"amount", ty: argument, output: false }];
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|_, _, context| {
+            assert_eq!(context, SqlOperandContext::ScalarFunction);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    assert!(compile_routine(parsed.root(), source, &parameters, Some(output), COMPILE_OPTIONS).unwrap().is_none());
+    let compiled = compile_routine(parsed.root(), source, &parameters, Some(output), options).unwrap().unwrap();
+    let [assignment, returned] = compiled.sql_commands.as_slice() else { panic!("expected typed assignment and RETURN") };
+    for (command, input) in [(assignment, argument), (returned, output)] {
+        assert!(matches!(command.kind, CommandKind::SqlValue { mode: QueryMode::Declared, is_query: false, .. }));
+        assert_eq!(command.inputs, [input]);
+        assert_eq!(command.outputs, [output]);
+    }
+    assert_eq!(assignment.sql, b"CAST(?/3 AS DECIMAL(14,6))");
+    assert_eq!(returned.sql, b"CAST(ABS(?/3 - 3) AS DECIMAL(14,6))");
 }
 
 #[test]
