@@ -97,6 +97,7 @@ pub enum Predicate {
         left: Expression,
         right: Expression,
     },
+    Like([Expression; 3]),
     Logical {
         operator: LogicalOperator,
         operands: Vec<Expression>,
@@ -118,6 +119,45 @@ pub enum Predicate {
 }
 
 impl Predicate {
+    pub(crate) fn like(
+        [subject, mut pattern]: [Expression; 2],
+        escape: Option<Expression>,
+        negated: bool,
+        binary_pattern: bool,
+        context: QueryContext<'_>,
+    ) -> Option<Self> {
+        let literal = |bytes: &'static [u8]| {
+            crate::scalar::text_literal(bytes.into(), context.cast_default_collation,
+                context.utf8_connection, crate::LiteralForm::Text)
+        };
+        let escape = if let Some(escape) = escape {
+            escape
+        } else if context.no_backslash_escapes {
+            let empty = literal(b"")?;
+            if binary_pattern {
+                // Keep the binary-pattern rewrite used with an omitted ESCAPE.
+                pattern = Expression::StringEdit {
+                    function: sql_parser::expression::StringEditFunction::Replace,
+                    name: b"replace".as_slice().into(),
+                    operands: Box::new([pattern, empty.clone(), literal(b"\\\\")?]),
+                    ty: None,
+                };
+            }
+            empty
+        } else {
+            literal(b"\\")?
+        };
+        if [&subject, &pattern, &escape].iter().any(|value| value.value_width() != 1) {
+            return None;
+        }
+        let predicate = Self::Like([subject, pattern, escape]);
+        Some(if negated {
+            Self::Not(Expression::Predicate(Box::new(predicate)))
+        } else {
+            predicate
+        })
+    }
+
     fn null_test(
         operand: Expression, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
         sql_auto_is_null: bool,
@@ -208,6 +248,7 @@ impl Predicate {
                 test(operand)
             }
             Self::Compare { left, right, .. } => test(left) || test(right),
+            Self::Like(operands) => operands.iter().any(test),
             Self::Logical { operands, .. } => operands.iter().any(test),
             Self::Between {
                 subject,
@@ -226,6 +267,13 @@ impl Predicate {
     }
 
     pub(crate) fn ty(&self) -> ColumnType {
+        if let Self::Like([subject, pattern, _]) = self {
+            return ColumnType {
+                scalar: ScalarType::Integer(Signed(sql_types::IntegerWidth::Bits64)),
+                nullable: [subject, pattern].iter().any(|value| value.scalar_type().is_none_or(|ty| ty.nullable)),
+                precision: 1, scale: 0, length: 1, length_in_characters: false, collation: 63,
+            };
+        }
         let nullable = !matches!(
             self,
             Self::NullTest { .. } | Self::AutoIncrementNullTest { match_last_insert_id: false, .. }
@@ -251,6 +299,12 @@ impl Predicate {
 pub(crate) enum PredicateInput<'sql> {
     NullTest(OperandInput<'sql>, bool),
     Compare(Comparison, [OperandInput<'sql>; 2]),
+    Like {
+        operands: [OperandInput<'sql>; 2],
+        escape: Option<OperandInput<'sql>>,
+        negated: bool,
+        binary_pattern: bool,
+    },
     Logical(LogicalOperator, Vec<OperandInput<'sql>>),
     Not(OperandInput<'sql>),
     Between([OperandInput<'sql>; 3], bool),
@@ -266,6 +320,17 @@ impl<'sql> PredicateInput<'sql> {
             return None;
         }
         let read = |operand| OperandInput::read_nested(operand, context, false, depth + 1);
+        if let Some(like) = node.like_expression() {
+            return Some(Self::Like {
+                operands: [read(like.subject)?, read(like.pattern)?],
+                escape: match like.escape {
+                    Some(escape) => Some(read(escape)?),
+                    None => None,
+                },
+                negated: like.negated,
+                binary_pattern: like.binary_pattern,
+            });
+        }
         if let Some(query) = node.exists_query() {
             return Some(Self::Exists(query));
         }
@@ -317,6 +382,7 @@ impl<'sql> PredicateInput<'sql> {
         match self {
             Self::NullTest(operand, _) | Self::Not(operand) | Self::Truth(operand) => test(operand),
             Self::Compare(_, operands) => operands.iter().any(test),
+            Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
             Self::Logical(_, operands) => operands.iter().any(test),
             Self::Between(operands, _) => operands.iter().any(test),
             Self::Membership(subject, values, _) => test(subject) || values.iter().any(test),
@@ -432,6 +498,14 @@ impl<'sql> PredicateInput<'sql> {
                     values.push(value);
                 }
                 Predicate::membership(subject, values, *negated)
+            }
+            Self::Like { operands: [subject, pattern], escape, negated, binary_pattern } => {
+                let operands = [bind!(subject), bind!(pattern)];
+                let escape = match escape {
+                    Some(escape) => Some(bind!(escape)),
+                    None => None,
+                };
+                return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, context));
             }
             Self::Between([subject, lower, upper], negated) => {
                 let (subject, lower, upper) = (bind!(subject), bind!(lower), bind!(upper));

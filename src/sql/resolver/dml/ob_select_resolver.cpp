@@ -1260,10 +1260,12 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
   bool decimal_literals = false;
   bool mysql_dates = false;
   bool sql_auto_is_null = false;
+  bool no_backslash_escapes = false;
   int64_t div_precision_increment = 0;
   int64_t max_allowed_packet = 0;
   ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
   ObCollationType collation = CS_TYPE_INVALID;
+  IS_NO_BACKSLASH_ESCAPES(params.session_info_->get_sql_mode(), no_backslash_escapes);
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
   OZ(ObSQLUtils::check_enable_mysql_compatible_dates(params.session_info_, false, mysql_dates));
   OZ(params.session_info_->get_name_case_mode(case_mode));
@@ -1322,7 +1324,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       params.is_in_sys_view_,
       catalog.includes_hidden_rowid(),
       allow_stored_rowid_hint,
-      params.session_info_->get_sql_mode(), max_allowed_packet};
+      params.session_info_->get_sql_mode(), max_allowed_packet, no_backslash_escapes};
   peg::StackBounds view_stack{};
   if (catalog.allow_views() || catalog.can_generate_hybrid_query()) {
     void *address = nullptr;
@@ -2353,6 +2355,7 @@ ObItemType bound_operation_type(binding::OperationKind kind)
     case Kind::BitNot: return T_OP_BIT_NEG;
     case Kind::Negate: return T_OP_NEG;
     case Kind::Between: return T_OP_BTW;
+    case Kind::Like: return T_OP_LIKE;
     case Kind::NotBetween: return T_OP_NOT_BTW;
     case Kind::In: return T_OP_IN;
     case Kind::NotIn: return T_OP_NOT_IN;
@@ -2530,7 +2533,7 @@ static int lower_nary_operation(const OperationBinding &operation,
   OZ(factory.create_raw_expr(type, node));
   OZ(node->init_param_exprs(operation.operand_count));
   OZ(append_operation_operands(operation, operands, lower_value, *node));
-  if (type != T_OP_ROW) {
+  if (type != T_OP_ROW && type != T_OP_LIKE) {
     OZ(ObRawExprUtils::try_add_bool_expr(node, factory));
   }
   OX(expr = node);
@@ -2720,7 +2723,8 @@ int BoundExpressions::lower_operation(const binding::OperationBinding &operation
     OZ(lower_array_lambda(operation, type, expr));
   } else if (operation.aggregation != binding::Aggregation::None) {
     OZ(lower_aggregate(index, operation, type, expr));
-  } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Row) {
+  } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor
+             || kind == Kind::Row || kind == Kind::Like) {
     OZ(lower_nary_operation(operation, bound.operands, type, *params.expr_factory_, lower_value, expr));
   } else {
     OZ(lower(operation.left, left));
@@ -2806,7 +2810,7 @@ static int lower_load_value(const ExpressionBinding &value, const ScalarBinding 
     } else if (const auto function_spec = bound_system_function(kind); function_spec.second != nullptr) {
       OZ(lower_system_function(operation, program.operands, program.literal_bytes, function_spec,
                                *params.expr_factory_, lower_value, expression));
-    } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor) {
+    } else if (kind == Kind::And || kind == Kind::Or || kind == Kind::Xor || kind == Kind::Like) {
       OZ(lower_nary_operation(operation, program.operands, type,
                               *params.expr_factory_, lower_value, expression));
     } else {
@@ -2841,7 +2845,9 @@ int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params, bool
   int ret = OB_SUCCESS;
   bool decimal_literals = false;
   bool mysql_dates = false;
+  bool no_backslash_escapes = false;
   ObCollationType collation = CS_TYPE_INVALID;
+  IS_NO_BACKSLASH_ESCAPES(params.session_info_->get_sql_mode(), no_backslash_escapes);
   OZ(ObSQLUtils::check_enable_decimalint(params.session_info_, decimal_literals));
   OZ(ObSQLUtils::check_enable_mysql_compatible_dates(params.session_info_, false, mysql_dates));
   OZ(params.session_info_->get_collation_connection(collation));
@@ -2852,7 +2858,7 @@ int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params, bool
         ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
         case_sensitive_table_names,
         static_cast<uint16_t>(collation), params.session_info_->get_min_const_integer_precision(),
-        params.session_info_->get_sql_mode()}, catalog);
+        params.session_info_->get_sql_mode(), no_backslash_escapes}, catalog);
     bound = value.diagnostic.status != BindStatus::Unsupported;
     if (bound) {
       ret = value.diagnostic.status == BindStatus::Bound
@@ -3555,6 +3561,7 @@ int ObDMLResolver::try_lower_stored_check(const peg::Node &node, const TableItem
   binding::StoredExpressionContext mode{};
   mode.kind = binding::StoredExpressionKind::Check;
   mode.no_unsigned_subtraction = is_no_unsigned_subtraction(session->get_sql_mode());
+  IS_NO_BACKSLASH_ESCAPES(session->get_sql_mode(), mode.no_backslash_escapes);
   mode.collation = static_cast<uint16_t>(collation);
   OZ(try_lower_stored_expression(node, table, schema, *stmt, mode, expr, handled));
   if (OB_SUCC(ret) && handled) {

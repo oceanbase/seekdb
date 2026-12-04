@@ -158,6 +158,24 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             Expression::Predicate(Box::new(Predicate::Not(operand)))
         }));
     }
+    if let Some(like) = input.like_expression() {
+        let Some(subject) = bind_set_value(like.subject, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let Some(pattern) = bind_set_value(like.pattern, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
+        let escape = if let Some(syntax) = like.escape {
+            let Some(value) = bind_set_value(syntax, context, catalog, depth + 1)? else {
+                return Ok(None);
+            };
+            Some(value)
+        } else {
+            None
+        };
+        let result = Predicate::like([subject, pattern], escape, like.negated, like.binary_pattern, context);
+        return Ok(result.map(|predicate| Expression::Predicate(Box::new(predicate))));
+    }
     if let Some((subject, lower, upper, negated)) = input.between_expression() {
         let Some(subject) = bind_set_value(subject, context, catalog, depth + 1)? else {
             return Ok(None);

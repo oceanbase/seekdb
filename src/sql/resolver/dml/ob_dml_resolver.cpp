@@ -5024,6 +5024,7 @@ int ObDMLResolver::resolve_generated_column_expr(const ObString &expr_str,
       binding::StoredExpressionContext mode{};
       mode.kind = *kind;
       mode.no_unsigned_subtraction = is_no_unsigned_subtraction(sql_mode);
+      IS_NO_BACKSLASH_ESCAPES(sql_mode, mode.no_backslash_escapes);
       mode.collation = static_cast<uint16_t>(cs_type);
       OZ(try_lower_stored_expression(*parsed.statement(), table_item, *table_schema, *stmt,
                                      mode, ref_expr, handled));

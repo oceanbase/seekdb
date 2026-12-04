@@ -2653,7 +2653,7 @@ fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
     Some((i16::try_from(length.min(21)).ok()?, ty.nullable))
 }
 
-fn text_literal(text: Cow<'_, [u8]>, collation: u16, utf8: bool, form: LiteralForm) -> Option<Expression> {
+pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: u16, utf8: bool, form: LiteralForm) -> Option<Expression> {
     i32::try_from(text.len()).ok()?;
     let length = if text.is_ascii() || collation == BINARY_COLLATION {
         text.len()

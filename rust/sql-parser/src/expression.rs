@@ -353,6 +353,35 @@ pub(crate) fn like_has_escape(expression: &Node) -> bool {
 pub(crate) fn like_escape(expression: &Node) -> &Node {
     &expression.children[2]
 }
+
+pub struct LikeSyntax<'a> {
+    pub subject: &'a Node,
+    pub pattern: &'a Node,
+    pub escape: Option<&'a Node>,
+    pub negated: bool,
+    pub binary_pattern: bool,
+}
+
+impl Node {
+    pub fn like_expression(&self) -> Option<LikeSyntax<'_>> {
+        let node = self.unparenthesized();
+        let (operator, subject, pattern) = node.binary_expression()?;
+        let negated = match operator {
+            BinaryOperator::Like => false,
+            BinaryOperator::NotLike => true,
+            _ => return None,
+        };
+        Some(LikeSyntax {
+            subject,
+            pattern,
+            escape: like_has_escape(node).then(|| like_escape(node)),
+            negated,
+            binary_pattern: pattern.kind == Kind::Cast
+                && type_syntax(cast_target(pattern)).name == TypeName::VarBinary,
+        })
+    }
+}
+
 pub fn predicate_negated(expression: &Node) -> bool {
     expression.value != 0
 }

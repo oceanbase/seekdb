@@ -222,6 +222,7 @@ mod ffi {
         Not,
         Between,
         NotBetween,
+        Like,
         In,
         NotIn,
         Truth,
@@ -1135,6 +1136,7 @@ mod ffi {
         allow_stored_rowid_hint: bool,
         sql_mode: u64,
         max_allowed_packet: i64,
+        no_backslash_escapes: bool,
     }
 
     struct ParseInput<'a> {
@@ -1267,6 +1269,7 @@ mod ffi {
         collation: u16,
         min_integer_precision: i16,
         sql_mode: u64,
+        no_backslash_escapes: bool,
     }
 
     enum NameCaseCollation {
@@ -1368,6 +1371,7 @@ mod ffi {
     }
 
     struct StoredExpressionContext {
+        no_backslash_escapes: bool,
         kind: StoredExpressionKind,
         relation: usize,
         decimal_literals: bool,
@@ -1740,6 +1744,7 @@ fn bind_load_rhs(
     let context = QueryContext {
         decimal_literals: mode.decimal_literals,
         infer_decimal_integer: mode.decimal_literals,
+        no_backslash_escapes: mode.no_backslash_escapes,
         mysql_dates: mode.mysql_dates,
         min_integer_precision: mode.min_integer_precision,
         connection_collation: mode.collation,
@@ -1767,6 +1772,7 @@ fn bind_stored_expression(
     let context = QueryContext {
         decimal_literals: mode.decimal_literals,
         infer_decimal_integer: mode.infer_decimal_integer,
+        no_backslash_escapes: mode.no_backslash_escapes,
         min_integer_precision: mode.min_integer_precision,
         no_unsigned_subtraction: mode.no_unsigned_subtraction,
         div_precision_increment: mode.div_precision_increment,
@@ -2693,6 +2699,7 @@ unsafe fn bind_statement(
             infer_decimal_integer: modes.infer_decimal_integer,
             min_integer_precision: modes.min_integer_precision,
             no_unsigned_subtraction: modes.no_unsigned_subtraction,
+            no_backslash_escapes: modes.no_backslash_escapes,
             div_precision_increment: modes.div_precision_increment,
             inlist_rewrite_threshold: modes.inlist_rewrite_threshold,
             unicode_column_names: false,
@@ -4448,6 +4455,7 @@ impl EncodedExpressions {
                 Null,
                 operands,
             ),
+            Predicate::Like(operands) => (K::Like, Null, Null, Vec::from(operands)),
             Predicate::Between {
                 subject,
                 lower,
