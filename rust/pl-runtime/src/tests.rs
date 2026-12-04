@@ -234,18 +234,20 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
     ] {
         assert_eq!(bind(source), Some(CompiledParameterDefault::VariableExpression), "{source}");
     }
-    for (source, count) in [
-        ("catalog_fn(3)", 1),
-        ("catalog_database.catalog_fn(ABS(-7))", 1),
-        ("user_package.f(1)", 1),
-        ("catalog_fn(3) + 1", 1),
-        ("catalog_fn(@v)", 1),
-        ("catalog_fn(@@LOCAL.auto_increment_increment)", 1),
-        ("catalog_fn(other_fn(1))", 2),
-        ("IF(1, catalog_fn(@v), other_fn(1))", 2),
-        ("SIN(1) + catalog_fn(7)", 2),
+    for (source, count, reads_variables) in [
+        ("catalog_fn(3)", 1, false),
+        ("catalog_database.catalog_fn(ABS(-7))", 1, false),
+        ("user_package.f(1)", 1, false),
+        ("catalog_fn(3) + 1", 1, false),
+        ("catalog_fn(@v)", 1, true),
+        ("catalog_fn(@@LOCAL.auto_increment_increment)", 1, true),
+        ("catalog_fn(other_fn(1))", 2, false),
+        ("IF(1, catalog_fn(@v), other_fn(1))", 2, true),
+        ("SIN(1) + catalog_fn(7)", 2, false),
     ] {
-        assert_eq!(bind(source), Some(CompiledParameterDefault::StoredFunctionExpression { count }), "{source}");
+        assert_eq!(
+            bind(source), Some(CompiledParameterDefault::StoredFunctionExpression { count, reads_variables }), "{source}",
+        );
     }
     for source in [
         "v + 1",

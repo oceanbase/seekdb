@@ -242,7 +242,7 @@ impl<'a> PlSqlExpression<'a> {
             (0, true) => Some(ParameterDefaultExpression::Variable),
             (0, false) if root.kind != Kind::Unary => Some(ParameterDefaultExpression::Scalar),
             (0, false) => None,
-            (count, _) => Some(ParameterDefaultExpression::StoredFunction { count }),
+            (count, reads_variables) => Some(ParameterDefaultExpression::StoredFunction { count, reads_variables }),
         }
     }
 
@@ -278,7 +278,7 @@ impl<'a> PlSqlExpression<'a> {
 pub enum ParameterDefaultExpression {
     Scalar,
     Variable,
-    StoredFunction { count: usize },
+    StoredFunction { count: usize, reads_variables: bool },
 }
 
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {

@@ -2878,7 +2878,8 @@ static int parse_package_default(ObIAllocator &allocator, const ObDataTypeCastPa
 }
 
 static bool can_prepare_function_default(const NativeSqlPrepareContext &context, const ParsedSql &parsed,
-                                         const ObDataType &assignment_type, size_t expected_external_functions)
+                                         const ObDataType &assignment_type, size_t expected_external_functions,
+                                         bool repeated_default)
 {
   ObArenaAllocator allocator("PLDefaultType");
   ObPLFunctionAST ast(allocator);
@@ -2887,8 +2888,17 @@ static bool can_prepare_function_default(const NativeSqlPrepareContext &context,
                                 context.package_body_, context.package_spec_};
   ObRawExpr *expression = nullptr;
   ObWarningBufferIgnoreScope discard_probe_diagnostics;
-  return prepare_sql_scalar(probe, parsed, {}, 0, 0, 0, false, expression, &assignment_type,
-                            false, StoredFunctions::ExternalDefault, false, expected_external_functions) == OB_SUCCESS;
+  int ret = prepare_sql_scalar(probe, parsed, {}, 0, 0, 0, false, expression, &assignment_type,
+                               false, StoredFunctions::ExternalDefault, false, expected_external_functions);
+  if (OB_SUCC(ret) && repeated_default) {
+    ObRawExpr *duplicate = nullptr;
+    OZ (prepare_sql_scalar(probe, parsed, {}, 0, 0, 0, false, duplicate, &assignment_type,
+                           false, StoredFunctions::ExternalDefault, false, expected_external_functions));
+    ObExprEqualCheckContext equality;
+    equality.need_check_deterministic_ = false;
+    OV (expression->same_as(*duplicate, &equality), OB_NOT_SUPPORTED);
+  }
+  return OB_SUCC(ret);
 }
 
 static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPLRoutineInfo &routine,
@@ -2923,11 +2933,11 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
               *parsed.statement(), target, native_text_kind(dtc_params.connection_collation_), context);
           using Kind = runtime::ParameterDefaultKind;
           const bool stored_function = compiled.kind == Kind::StoredFunctionExpression;
-          // The legacy comparison resolves both declarations independently
-          // when the default reads a variable or refers to a stored function.
-          const bool compare_resolved = compiled.kind == Kind::VariableExpression || stored_function;
+          const bool repeated_default = declaration != nullptr && !body_default.empty();
+          // Distinct function spellings and variable reads require the legacy
+          // comparison of the individually resolved declarations.
           supported = compiled.kind != Kind::Unsupported
-              && (!compare_resolved || declaration == nullptr || body_default.empty());
+              && (!repeated_default || (!compiled.reads_variables && (!stored_function || body_default == effective)));
           if (supported && !body_default.empty() && body_default != effective) {
             ParsedSql body;
             OZ (parse_package_default(context.allocator_, dtc_params, body_default, body));
@@ -2935,9 +2945,10 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
           }
           ObRawExpr *raw_expression = nullptr;
           if (supported && stored_function) {
-            supported = can_prepare_function_default(context, parsed, *type, compiled.stored_function_count);
+            supported = can_prepare_function_default(context, parsed, *type, compiled.stored_function_count,
+                                                     repeated_default);
           }
-          if (supported && (compiled.kind == Kind::SqlExpression || compare_resolved)) {
+          if (supported && compiled.kind != Kind::Constant) {
             const auto functions = stored_function ? StoredFunctions::ExternalDefault : StoredFunctions::Disallowed;
             OZ (prepare_sql_scalar(context, parsed, {}, 0, 0, 0, false, raw_expression,
                                    type, false, functions, false, compiled.stored_function_count));
