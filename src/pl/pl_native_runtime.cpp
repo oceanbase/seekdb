@@ -2898,7 +2898,7 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
         OZ (parse_package_default(context.allocator_, dtc_params, effective, parsed));
         if (OB_SUCC(ret)) {
           auto compiled = runtime::compile_parameter_default(
-              *parsed.statement(), target, native_text_kind(dtc_params.connection_collation_));
+              *parsed.statement(), target, native_text_kind(dtc_params.connection_collation_), context);
           using Kind = runtime::ParameterDefaultKind;
           // Variable reads require the existing declaration comparison when
           // the specification and the body both supply a default.

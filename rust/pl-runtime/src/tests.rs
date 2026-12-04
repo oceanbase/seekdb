@@ -178,7 +178,7 @@ fn timestamp_parameter_defaults_keep_the_callers_time_zone() {
     let bind = |source: &[u8], source_is_utf8| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_parameter_default(parsed.root(), timestamp, source_is_utf8, DateRepresentation::Epoch, &|_| false)
+        compile_parameter_default(parsed.root(), timestamp, source_is_utf8, DateRepresentation::Epoch, &|_| false, &|_| false)
     };
     for source in [
         b"'2024-02-29 23:59:59.123'".as_slice(),
@@ -200,12 +200,14 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
     use sql_scalar::{DateRepresentation, IntegerType, IntegerWidth, SqlType};
 
     let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
-    let bind = |source: &str| {
+    let bind_with_shadow = |source: &str, shadow: Option<&str>| {
         let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
         compile_parameter_default(parsed.root(), integer, true, DateRepresentation::Epoch,
-            &|name| name.eq_ignore_ascii_case("auto_increment_increment"))
+            &|name| name.eq_ignore_ascii_case("auto_increment_increment"),
+            &|name| shadow.is_some_and(|shadow| name.eq_ignore_ascii_case(shadow)))
     };
+    let bind = |source| bind_with_shadow(source, None);
     for source in [
         "2 + 3 * 4",
         "IF(1, 17, 1 / 0)",
@@ -213,6 +215,10 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
         "CURRENT_TIMESTAMP(3)",
         "CURRENT_DATE",
         "CURRENT_TIME(2)",
+        "ABS(-7)",
+        "ROUND(ABS(-7), 1)",
+        "LOWER(CONCAT('ABC','D'))",
+        "IFNULL(17, 1 / 0)",
     ] {
         assert_eq!(bind(source), Some(CompiledParameterDefault::SqlExpression), "{source}");
     }
@@ -224,6 +230,7 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
         "@@auto_increment_increment",
         "@@LOCAL.auto_increment_increment",
         "@@GLOBAL.auto_increment_increment",
+        "COALESCE(@v, 4)",
     ] {
         assert_eq!(bind(source), Some(CompiledParameterDefault::VariableExpression), "{source}");
     }
@@ -234,10 +241,14 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
         "IF(1, 17, v)",
         "user_package.f(1)",
         "local_fn(3) + 1",
+        "ABS(1, 2)",
+        "ROUND()",
+        "pkg.ABS(-7)",
         "'x'",
     ] {
         assert_eq!(bind(source), None, "{source}");
     }
+    assert_eq!(bind_with_shadow("ROUND(ABS(-7), 1)", Some("abs")), None);
 }
 
 #[test]

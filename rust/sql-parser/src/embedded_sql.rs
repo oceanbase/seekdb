@@ -203,17 +203,26 @@ impl<'a> PlSqlExpression<'a> {
     }
 
     /// Whether a package default that needs no PL scope reads user or system variables.
-    pub fn parameter_default_reads_variables(expression: &Node, system_variable_exists: &dyn Fn(&str) -> bool) -> Option<bool> {
+    pub fn parameter_default_reads_variables(
+        expression: &Node,
+        system_variable_exists: &dyn Fn(&str) -> bool,
+        package_name_exists: &dyn Fn(&str) -> bool,
+    ) -> Option<bool> {
         let root = expression.unparenthesized();
         if !matches!(root.kind, Kind::Binary | Kind::Unary | Kind::Case | Kind::If | Kind::IsNull
             | Kind::GetUserVariable | Kind::SystemVariable
             | Kind::CurrentTimestamp | Kind::CurrentTime | Kind::CurrentDate
-            | Kind::Cast | Kind::Is | Kind::In | Kind::Between)
+            | Kind::Cast | Kind::Is | Kind::In | Kind::Between | Kind::Function)
         {
             return None;
         }
         let reads_session = pl_scalar_syntax(
-            root, false, PlScalarScope::ParameterDefault(system_variable_exists), |_, _| false,
+            root, false, PlScalarScope::ParameterDefault(system_variable_exists), |node, _| {
+                node.unqualified_call().is_some_and(|(name, arguments)| {
+                    scalar_call_arity(name).is_some_and(|arity| arity.contains(&arguments.len()))
+                        && !package_name_exists(name)
+                })
+            },
         )?;
         if root.kind == Kind::Unary && !reads_session {
             return None;
@@ -338,9 +347,19 @@ fn pl_scalar_syntax(
 }
 
 fn is_scalar_call_function(name: &str) -> bool {
-    ["concat", "concat_ws", "coalesce", "ifnull", "nullif", "abs", "mod",
-        "round", "floor", "ceil", "ceiling", "lower", "upper", "length", "char_length"]
-        .iter().any(|function| name.eq_ignore_ascii_case(function))
+    scalar_call_arity(name).is_some()
+}
+
+fn scalar_call_arity(name: &str) -> Option<std::ops::RangeInclusive<usize>> {
+    [
+        ("concat", 1, usize::MAX), ("concat_ws", 2, usize::MAX), ("coalesce", 1, usize::MAX),
+        ("ifnull", 2, 2), ("nullif", 2, 2), ("abs", 1, 1), ("mod", 2, 2),
+        ("round", 1, 2), ("floor", 1, 1), ("ceil", 1, 1), ("ceiling", 1, 1),
+        ("lower", 1, 1), ("upper", 1, 1), ("length", 1, 1), ("char_length", 1, 1),
+    ]
+    .into_iter()
+    .find(|(function, _, _)| name.eq_ignore_ascii_case(function))
+    .map(|(_, min, max)| min..=max)
 }
 
 fn is_pl_scalar_query(expression: &Node) -> bool {

@@ -701,6 +701,7 @@ mod ffi {
             syntax: &SyntaxNode,
             target: RoutineType,
             source_collation: ScalarKind,
+            context: &NativeSqlPrepareContext,
         ) -> CompiledParameterDefault;
         fn equivalent_parameter_defaults(left: &SyntaxNode, right: &SyntaxNode, target: RoutineType) -> bool;
         fn prepare(
@@ -1382,6 +1383,7 @@ fn compile_parameter_default(
     syntax: &sql_parser::Node,
     target: ffi::RoutineType,
     source_collation: ffi::ScalarKind,
+    context: &ffi::NativeSqlPrepareContext,
 ) -> ffi::CompiledParameterDefault {
     use crate::compiler::CompiledParameterDefault as Default;
     use ffi::ParameterDefaultKind;
@@ -1393,6 +1395,7 @@ fn compile_parameter_default(
         crate::compiler::compile_parameter_default(
             syntax, ty, native_collation(source_collation).is_some(), dates,
             &|name| ffi::system_variable_exists(name.as_bytes()),
+            &|name| ffi::package_name_exists(context, name.as_bytes()),
         )
     });
     let (kind, value) = match value {
