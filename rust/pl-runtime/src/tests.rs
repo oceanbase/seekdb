@@ -1589,14 +1589,11 @@ fn assigned_function_results_use_current_local_values() {
 }
 
 #[test]
-fn builtin_user_variable_assignment_keeps_sql_value_on_the_host() {
-    use crate::compiler::{compile_routine, CommandKind, Parameter};
+fn builtin_variable_assignment_preserves_scope_and_keeps_sql_value_on_the_host() {
+    use crate::compiler::{compile_routine, CommandKind, Parameter, SettingScope};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
     use sql_scalar::{FloatingType, SqlType};
 
-    let source = b"BEGIN SET @answer=SIN(x); END";
-    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
-        StackBounds { low: 0, high: usize::MAX }).unwrap();
     let ty = SqlType::Floating(FloatingType::DOUBLE);
     let parameters = [Parameter { name: b"x", ty, output: false }];
     let options = CompileOptions {
@@ -1608,17 +1605,29 @@ fn builtin_user_variable_assignment_keeps_sql_value_on_the_host() {
         },
         ..COMPILE_OPTIONS
     };
-    let compiled = compile_routine(parsed.root(), source, &parameters, None, options).unwrap().unwrap();
-    let command = &compiled.sql_commands[0];
-    assert!(matches!(
-        &command.kind, CommandKind::SetUserVariableFromFunction { name, .. } if name == b"answer"
-    ));
-    assert!(command.outputs.is_empty());
-    let mut runtime = Runtime::default();
-    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Float64(1.0)]).unwrap();
-    assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
-    let request = run_to_query(&mut runtime, frame);
-    assert_eq!(request.bindings, [Value::Float64(1.0)]);
+    for (target, expected_name, expected_scope) in [
+        ("@answer", "answer", SettingScope::User),
+        ("SESSION sql_select_limit", "sql_select_limit", SettingScope::Session),
+        ("sql_select_limit", "sql_select_limit", SettingScope::Session),
+        ("GLOBAL sql_select_limit", "sql_select_limit", SettingScope::Global),
+    ] {
+        let source = format!("BEGIN SET {target}=SIN(x); END");
+        let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::Routine,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let compiled = compile_routine(parsed.root(), source.as_bytes(), &parameters, None, options).unwrap().unwrap();
+        let command = &compiled.sql_commands[0];
+        assert!(matches!(
+            &command.kind, CommandKind::SetVariableFromFunction { name, scope, .. }
+                if name == expected_name.as_bytes() && *scope == expected_scope
+        ));
+        assert!(command.outputs.is_empty());
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Float64(1.0)]).unwrap();
+        if expected_scope == SettingScope::User {
+            assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
+        }
+        assert_eq!(run_to_query(&mut runtime, frame).bindings, [Value::Float64(1.0)]);
+    }
 }
 
 #[test]

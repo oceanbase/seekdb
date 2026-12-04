@@ -2822,9 +2822,9 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
       const auto scope = user ? ObSetVar::SET_SCOPE_NEXT_TRANS
           : setting.scope == runtime::SettingScope::Global ? ObSetVar::SET_SCOPE_GLOBAL : ObSetVar::SET_SCOPE_SESSION;
-      const bool function = command.op == Op::SetUserVariableFromFunction;
+      const bool function = command.op == Op::SetVariableFromFunction;
       CK (!name.empty() && command.outputs.empty());
-      CK (function ? user && !setting.is_default
+      CK (function ? !setting.is_default
                    : command.op == Op::Sql && command.inputs.size() == (setting.is_default ? 0 : 1));
       if (OB_SUCC(ret) && !user && 0 == name.case_compare("autocommit")) {
         context.ast_.set_has_set_autocommit_stmt();

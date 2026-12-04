@@ -274,7 +274,7 @@ pub enum CommandKind {
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     SetUserVariableFromQuery { name: Vec<u8>, offset: usize },
-    SetUserVariableFromFunction { name: Vec<u8>, offset: usize },
+    SetVariableFromFunction { name: Vec<u8>, scope: SettingScope, offset: usize },
     Call(ProcedureCall),
     ReadPackageVariable(PackageVariable),
     WritePackageVariable(PackageVariable),
@@ -1136,10 +1136,8 @@ impl<'a> Assignment<'a> {
         let name = host_variable_name(target, scope == SettingScope::User)?;
         let value = if is_default {
             None
-        } else if scope == SettingScope::User {
-            Some(RoutineValue::decode_with_function(value)?)
         } else {
-            Some(RoutineValue::decode(value)?)
+            Some(RoutineValue::decode_with_function(value)?)
         };
         Some(Self::Setting { name, scope, value })
     }
@@ -4189,9 +4187,10 @@ impl<'a> Binder<'a> {
                                 if let Some(target) = self.lookup(name) {
                                     self.assign_value(target, value.as_ref().ok_or(CompileError::Unsupported)?, false)?;
                                 } else {
-                                    if let Some(scope) = self.options.package_scope {
-                                        let variable = (scope.variable)(name).filter(|var| var.writable)
-                                            .ok_or(CompileError::Unsupported)?;
+                                    if let Some(variable) = self.options.package_scope.and_then(|scope| (scope.variable)(name)) {
+                                        if !variable.writable {
+                                            return Err(CompileError::Unsupported);
+                                        }
                                         let Some(value) = &value else {
                                             return Err(CompileError::Unsupported);
                                         };
@@ -4209,22 +4208,16 @@ impl<'a> Binder<'a> {
                                         });
                                         continue;
                                     }
-                                    let input = match &value {
-                                        Some(RoutineValue::Scalar { input, .. }) => Some(input),
-                                        None => None,
-                                        Some(RoutineValue::Sql { .. }) => return Err(CompileError::Unsupported),
-                                    };
-                                    self.bind_setting(name, SettingScope::Session, input)?;
+                                    if self.options.package_scope.is_some_and(|scope| (scope.name_exists)(name)) {
+                                        return Err(CompileError::Unsupported);
+                                    }
+                                    self.bind_setting(name, SettingScope::Session, value.as_ref())?;
                                 }
                             }
                             Assignment::Setting { name, scope, value } => {
                                 match &value {
-                                    Some(RoutineValue::Scalar { input, .. }) => self.bind_setting(name, scope, Some(input))?,
-                                  Some(RoutineValue::Sql { expression, .. })
-                                      if scope == SettingScope::User && expression.requires_function() => {
-                                      self.bind_user_variable_function(name, expression)?;
-                                  }
-                                    Some(RoutineValue::Sql { expression, .. }) if scope == SettingScope::User => {
+                                    Some(RoutineValue::Sql { expression, .. })
+                                        if scope == SettingScope::User && expression.is_query() => {
                                         // In PL this SET expands into sibling statements before CONTINUE wraps
                                         // ordinary statements. Block-wide EXIT handlers still cover the group.
                                         protect_continue = false;
@@ -4234,8 +4227,7 @@ impl<'a> Binder<'a> {
                                         self.bind_user_variable_query(name, expression)?;
                                         first = self.instructions.len();
                                     }
-                                    Some(RoutineValue::Sql { .. }) => return Err(CompileError::Unsupported),
-                                    None => self.bind_setting(name, scope, None)?,
+                                    _ => self.bind_setting(name, scope, value.as_ref())?,
                                 }
                             }
                             Assignment::TriggerField { row, name, value } => {
@@ -5062,7 +5054,7 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn bind_setting(&mut self, name: &[u8], scope: SettingScope, value: Option<&Input<'a>>) -> Result<(), CompileError> {
+    fn bind_setting(&mut self, name: &[u8], scope: SettingScope, value: Option<&RoutineValue<'a>>) -> Result<(), CompileError> {
         if scope != SettingScope::User {
             if !(self.options.system_variable_exists)(name) {
                 return Err(CompileError::UnknownTarget(name.to_vec()));
@@ -5071,6 +5063,14 @@ impl<'a> Binder<'a> {
                 return Err(CompileError::RestrictedAutocommit);
             }
         }
+        let value = match value {
+            Some(RoutineValue::Scalar { input, .. }) => Some(input),
+            Some(RoutineValue::Sql { expression, .. }) if expression.requires_function() => {
+                return self.bind_setting_function(name, scope, expression);
+            }
+            Some(RoutineValue::Sql { .. }) => return Err(CompileError::Unsupported),
+            None => None,
+        };
         let (bindings, inputs) = match value {
             None => (Box::default(), Vec::new()),
             Some(Input::Literal(Value::Decimal(value))) => {
@@ -5115,15 +5115,15 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn bind_user_variable_function(
-        &mut self, name: &[u8], expression: &PlSqlExpression<'a>,
+    fn bind_setting_function(
+        &mut self, name: &[u8], scope: SettingScope, expression: &PlSqlExpression<'a>,
     ) -> Result<(), CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let inputs: Vec<_> = locals.into_iter().map(|binding| binding.ty).collect();
         self.bind_sql_function(expression, &sql, &inputs, SqlOperandContext::ScalarFunction)?;
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::SetUserVariableFromFunction {
-                name: name.to_vec(), offset: expression.expression().span().start,
+            kind: CommandKind::SetVariableFromFunction {
+                name: name.to_vec(), scope, offset: expression.expression().span().start,
             },
             route_position: None,
             route_sql: Vec::new(),
