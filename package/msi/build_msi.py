@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "package"))
 import debug_symbols
+from binary_distribution import windows_dependencies
 
 spec = importlib.util.spec_from_file_location("seekdb_package", ROOT / "package/package.py")
 package = importlib.util.module_from_spec(spec)
@@ -76,6 +77,7 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--release", type=int, required=True)
     parser.add_argument("--artifacts", type=Path, default=ROOT / "build/bin")
+    parser.add_argument("--dependencies", type=Path, default=ROOT / "deps/3rd")
     parser.add_argument("--dll-dir", type=Path, action="append", default=[],
                         help="additional runtime DLL directories for an external configurator")
     parser.add_argument("--configurator", type=Path)
@@ -88,13 +90,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="seekdb-msi-") as temporary:
         work = Path(temporary)
         payload = work / "payload"
-        package.stage(payload, options.artifacts.resolve(), None, "windows",
+        package.stage(payload, options.artifacts.resolve(), options.dependencies.resolve(), "windows",
                       options.version, str(options.release))
         configurator = options.configurator
         if configurator:
             package.copy(configurator, payload / "bin/seekdbConfigurator.exe", True)
             runtime_dependencies([payload / "bin/seekdbConfigurator.exe"],
                                  [payload / "bin"] + options.dll_dir, payload / "bin")
+        windows_dependencies([path for path, kind in debug_symbols.native_files(payload) if kind == "pe"])
         debug_symbols.strip_tree(payload, "windows")
         payload_source(payload, work / "payload.wxs")
         license_text = (ROOT / "LICENSE").read_text().replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")

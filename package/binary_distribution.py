@@ -352,11 +352,16 @@ def windows_imports(binary):
     return libraries
 
 
-def windows_runtime(binary):
+def windows_mt_imports(binary):
     libraries = windows_imports(binary)
-    if not any(name == "ucrtbase.dll" or name.startswith("api-ms-win-crt-") for name in libraries):
-        return "MT"
-    return "MD"
+    crt = {"msvcrt.dll", "ucrtbase.dll"}
+    prefixes = ("api-ms-win-crt-", "msvcp", "vcruntime", "concrt", "vcomp", "vccorlib")
+    if binary.name.lower() in crt or binary.name.lower().startswith(prefixes):
+        raise ValueError("Windows packages must not ship a CRT DLL: %s" % binary)
+    imports = sorted(name for name in libraries if name in crt or name.startswith(prefixes))
+    if imports:
+        raise ValueError("Windows packages require /MT: %s imports %s" % (binary, ", ".join(imports)))
+    return libraries
 
 
 def windows_binaries(prefix, arch):
@@ -383,10 +388,10 @@ def windows_dependencies(binaries):
     available = {path.name.lower() for path in binaries}
     system = Path(os.environ["SystemRoot"]) / "System32"
     for binary in binaries:
-        for name in windows_imports(binary):
+        for name in windows_mt_imports(binary):
             if name in available or name.startswith(("api-ms-", "ext-ms-")):
                 continue
-            if name.startswith(("msvcp", "vcruntime", "concrt", "vcomp", "vccorlib")) or not (system / name).is_file():
+            if not (system / name).is_file():
                 raise ValueError("unbundled Windows dependency %s imported by %s; include it in seekdb.exe.runtime.json" % (name, binary))
 
 
@@ -455,8 +460,8 @@ def prepare(prefix, original, layout, directories, extra_libraries, glibc, fallb
         android_binaries(prefix, arch)
         metadata["minimum_api"] = 26
     else:
-        metadata["msvc_runtime"] = windows_runtime(prefix / "bin/seekdb.exe")
         windows_dependencies(windows_binaries(prefix, arch))
+        metadata["msvc_runtime"] = "MT"
         metadata["minimum_os"] = "10.0"
     (prefix / "lib/seekdb").mkdir(parents=True, exist_ok=True)
     return metadata
@@ -582,8 +587,8 @@ def load(source, destination, version=None):
     if metadata["os"] == "linux" and (not isinstance(metadata.get("glibc"), str) or
                                         not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", metadata["glibc"])):
         raise ValueError("binary package requires a numeric glibc baseline")
-    if metadata["os"] == "windows" and metadata.get("msvc_runtime") not in ("MD", "MT"):
-        raise ValueError("Windows binary packages require msvc_runtime=MD or MT")
+    if metadata["os"] == "windows" and metadata.get("msvc_runtime") != "MT":
+        raise ValueError("Windows binary packages require msvc_runtime=MT")
     if metadata["os"] == "windows" and metadata.get("minimum_os") != "10.0":
         raise ValueError("Windows binary packages require minimum_os=10.0")
     if metadata["os"] == "android" and metadata.get("minimum_api") != 26:
