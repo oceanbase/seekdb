@@ -451,6 +451,7 @@ pub(crate) mod ffi {
         ColumnModify,
         ColumnChange,
         ColumnRename,
+        AiColumnRetry,
         ColumnAlter,
         ColumnFirst,
         ColumnBefore,
@@ -497,6 +498,7 @@ pub(crate) mod ffi {
         SetDefault,
         ColumnComment,
         GeneratedColumn,
+        AiColumnDefinition,
         Always,
         VirtualColumn,
         StoredColumn,
@@ -526,6 +528,7 @@ pub(crate) mod ffi {
         ShowRecyclebin,
         CheckTable,
         ShowColumns,
+        ShowAiColumns,
         ShowVariables,
         ShowStatus,
         ShowParameters,
@@ -897,6 +900,11 @@ pub(crate) mod ffi {
         ObjectAccess,
         JsonTable,
         HybridSearchTable,
+        FileReaderTable,
+        FileSchemaTable,
+        FileGlobTable,
+        NamedLiteralOption,
+        CopyOptions,
         JsonColumn,
         HiddenNull,
         NullClause,
@@ -1774,6 +1782,8 @@ pub(crate) mod ffi {
     enum IntoKind { Absent, Variables, Outfile, Dumpfile }
     struct FileOutputDefinition<'a> {
         filename: &'a Node,
+        is_copy: bool,
+        copy_options: &'a [Node],
         has_charset: bool,
         charset: &'a [u8],
         fields: &'a [Node],
@@ -2154,6 +2164,9 @@ pub(crate) mod ffi {
         fn table_like_temporary(node: &Node) -> bool;
         fn table_like_if_not_exists(node: &Node) -> bool;
         unsafe fn column_definition<'a>(node: &'a Node) -> ColumnDefinition<'a>;
+        fn ai_column_parts(node: &Node) -> &[Node];
+        fn ai_retry_column(node: &Node) -> &Node;
+        fn ai_retry_predicate(node: &Node) -> &Node;
         fn column_generation_expression(node: &Node) -> &Node;
         fn column_position_name(node: &Node) -> &Node;
         fn column_attribute_expression(attribute: &Node) -> &Node;
@@ -2462,6 +2475,8 @@ pub(crate) mod ffi {
         fn relation_has_database(relation: &Node) -> bool;
         fn relation_database(relation: &Node) -> &Node;
         fn relation_name(relation: &Node) -> &Node;
+        fn file_table_path(node: &Node) -> &Node;
+        fn file_table_options(node: &Node) -> &[Node];
         fn table_source(table: &Node) -> &Node;
         fn table_has_alias(table: &Node) -> bool;
         fn table_alias(table: &Node) -> &Node;
@@ -2731,7 +2746,7 @@ use crate::query::{
     sample_percent, sample_scope, sample_seed, sort_direction, sort_expression, sort_null_placement, table_alias,
     table_columns, table_has_alias, table_has_sample, table_has_snapshot, table_index_hints,
     table_lateral, table_partitions, table_sample, table_snapshot,
-    table_source, values_rows, vector_parameter_name, vector_parameter_value, RelationReferences,
+    file_table_path, file_table_options, table_source, values_rows, vector_parameter_name, vector_parameter_value, RelationReferences,
 };
 
 use crate::expression::{
@@ -2807,7 +2822,7 @@ use crate::ddl::{
     alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     check_constraint_enforced, check_constraint_expression, check_constraint_has_name,
     check_constraint_name, column_attribute_expression, column_attribute_text, column_definition,
-    column_generation_expression, column_position_name, column_skip_index, column_srid,
+    ai_column_parts, ai_retry_column, ai_retry_predicate, column_generation_expression, column_position_name, column_skip_index, column_srid,
     database_if_not_exists,
     database_name, database_has_name, database_options, drop_if_exists, drop_index_name, drop_index_relation,
     drop_relations, drop_temporary, foreign_key_definition,

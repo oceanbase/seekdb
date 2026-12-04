@@ -177,6 +177,7 @@ std::optional<stmt::StmtType> native_statement_type(Kind kind)
     case Kind::ShowDatabases: return stmt::T_SHOW_DATABASES;
     case Kind::ShowVariables: return stmt::T_SHOW_VARIABLES;
     case Kind::ShowStatus: return stmt::T_SHOW_STATUS;
+    case Kind::ShowAiColumns: return stmt::T_SHOW_AI_COLUMNS;
     case Kind::ShowColumns: return stmt::T_SHOW_COLUMNS;
     case Kind::ShowCreateDatabase: return stmt::T_SHOW_CREATE_DATABASE;
     case Kind::ShowCreateUser: return stmt::T_SHOW_CREATE_USER;

@@ -18,6 +18,7 @@
 #include "rust/config.h"
 #include <inttypes.h>
 #include "ob_ddl_resolver.h"
+#include "sql/resolver/ddl/ob_ai_column_resolver.h"
 #include "data_plane/blocksstable/ob_index_block_util.h"
 #include "sql/resolver/dml/ob_dml_resolver.h"
 #include "sql/resolver/ddl/ob_index_builder_util.h"
@@ -1298,6 +1299,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
                                              const bool allow_has_default)
 {
   int ret = OB_SUCCESS;
+  const bool is_ai_column = ObAIColumnResolver::is_ai_column_definition(&node);
   bool is_modify_column = stmt::T_ALTER_TABLE == stmt_->get_stmt_type()
                   && OB_DDL_MODIFY_COLUMN == (static_cast<AlterColumnSchema &>(column)).alter_type_;
   const auto definition = peg::column_definition(node);
@@ -1397,6 +1399,7 @@ int ObDDLResolver::resolve_column_definition(ObColumnSchemaV2 &column,
       }
     }
   }
+  if (OB_SUCC(ret)) { column.set_is_ai_column(is_ai_column); }
   if (OB_SUCC(ret) && definition.generation != peg::ColumnGeneration::None) {
     {
       ObString expr_str;

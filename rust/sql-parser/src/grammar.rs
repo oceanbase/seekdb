@@ -818,7 +818,22 @@ peg::parser! {
             parameters:(hybrid_search_literal() / user_variable()) ")" _ alias:table_alias()? {?
                 Node::table(Node::new(Kind::HybridSearchTable,vec![table,parameters]),alias)
             }
-        rule relation(level: usize) -> Node = json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
+        rule literal_assignment() -> Node = start:position!() name:ident() "=" _ value:signed_literal() end:position!() {
+            Node::new(Kind::NamedLiteralOption,vec![Node::name(name),value]).at(start,end)
+        }
+        rule file_relation() -> Node
+            = start:position!() name:$(keyword("read_csv_auto") / keyword("read_csv") / keyword("read_json_auto")
+                / keyword("read_json") / keyword("read_ndjson_auto") / keyword("read_ndjson")
+                / keyword("read_parquet") / keyword("parquet_scan")) _ "(" _ path:signed_literal()
+                options:("," _ value:literal_assignment() { value })* ")" end:position!() _ alias:table_alias()? {?
+                    let mut children=vec![path];
+                    children.extend(options);
+                    Node::table(Node::new(Kind::FileReaderTable,children).bytes(name.to_ascii_lowercase()).at(start,end),alias)
+                }
+            / start:position!() kw("glob") "(" _ path:signed_literal() ")" end:position!() _ alias:table_alias()? {?
+                Node::table(Node::new(Kind::FileGlobTable,vec![path]).at(start,end),alias)
+            }
+        rule relation(level: usize) -> Node = file_relation() / json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
             / name:relation_name() {? Node::relation(name) }) partition:use_partition()? sample:sample()? snapshot:snapshot(level)?
             alias:table_alias()?
             columns:(enabled(source.kind==Kind::Select) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? indexes:table_index_hint()* {?
@@ -1657,8 +1672,16 @@ peg::parser! {
                 attributes:generated_column_attribute()* column_reference()? position:column_position()? {
                     ddl::ColumnTail {
                         attributes, position, collation,
+                        ai_definition:None,
                         generation:Some(ddl::GeneratedColumn { expression:value.at(start,end), storage, always:generated.is_some() }),
                     }
+                }
+                / kw("ai") kw("column") "(" _ start:position!() expression:expr(0) end:position!() ")" _
+                    options:(kw("with") "(" _ values:(literal_assignment() ++ ("," _)) ")" _ { values })?
+                    position:column_position()? {
+                    let mut children = vec![expression.at(start,end)];
+                    children.extend(options.unwrap_or_default());
+                    ddl::ColumnTail { position, ai_definition:Some(Node::new(Kind::AiColumnDefinition,children)), ..Default::default() }
                 }
                 / attributes:column_attribute()* column_reference()? position:column_position()? {
                     ddl::ColumnTail { attributes, position, ..Default::default() }
@@ -1832,6 +1855,10 @@ peg::parser! {
             = kw("add") kw("column")? values:("(" _ values:(column_definition() ++ ("," _)) ")" _ storage:json_storage()? {
                     let mut values=values;values.extend(storage);values
                 } / value:column_definition() { vec![value] }) { Node::new(Kind::ColumnAdd,values) }
+            / kw("retry") kw("ai") kw("column") name:ident()
+                predicate:(kw("where") start:position!() value:expr(0) end:position!() { value.at(start,end) })? {
+                    Node::new(Kind::AiColumnRetry,vec![Node::name(name),Node::optional(predicate)])
+                }
             / kw("drop") kw("column")? name:column() behavior:(kw("cascade") { 2 } / kw("restrict") { 1 })? { Node::new(Kind::ColumnDrop,vec![name]).value(behavior.unwrap_or(0)) }
             / kw("modify") kw("column")? value:column_definition() { Node::new(Kind::ColumnModify,vec![value]) }
             / kw("change") kw("column")? name:column() value:column_definition() { Node::new(Kind::ColumnChange,vec![name,value]) }
@@ -2130,6 +2157,10 @@ peg::parser! {
             / kw("open") kw("tables") show_database()? condition:show_condition()? {
                 Node::new(Kind::ShowOpenTables,vec![Node::optional(condition)])
             }
+            / kw("ai") kw("columns") (kw("from") / kw("in")) table:relation_name()
+                database:show_database()? condition:show_condition()? {?
+                    Ok(Node::new(Kind::ShowAiColumns,vec![Node::relation(table)?,Node::optional(database),Node::optional(condition)]))
+                }
             / modifiers:show_modifiers() (kw("columns") / kw("fields")) (kw("from") / kw("in")) table:relation_name() database:show_database()? condition:show_condition()? {?
                 Ok(Node::new(Kind::ShowColumns,vec![Node::new(Kind::Int,vec![]).value(modifiers),Node::relation(table)?,Node::optional(database),Node::optional(condition)]))
             }
@@ -2708,7 +2739,15 @@ peg::parser! {
             ) { method }
         pub rule statistics_options() -> Node = _ methods:stats_method()+ (";" _)* { Node::new(Kind::StatsOptions,methods) }
         pub rule expression() -> Node = _ value:expr(0) { value }
-        rule explain() -> Node = (kw("explain") / kw("describe") / kw("desc")) hints()?
+        rule describe_file() -> Node = (kw("describe") / kw("desc")) kw("select") "*" _ kw("from") table:file_relation()
+            &(";" / ![_]) {?
+                let mut table=table;
+                if table.children[0].kind != Kind::FileReaderTable { return Err("file reader"); }
+                table.children[0].kind=Kind::FileSchemaTable;
+                Node::select(Box::new(Select { projection:vec![Node::projection(Node::new(Kind::Star,vec![]),None)],
+                    from:vec![table],..Default::default() }))
+            }
+        rule explain() -> Node = describe_file() / (kw("explain") / kw("describe") / kw("desc")) hints()?
             format:(kw("basic") { Kind::ExplainBasic } / kw("outline") { Kind::ExplainOutline }
                 / kw("extended") { Kind::ExplainExtended } / kw("extended_noaddr") { Kind::ExplainExtendedNoAddr }
                 / kw("partitions") { Kind::ExplainPartitions } / kw("planregress") { Kind::ExplainPlanRegress }
@@ -2771,7 +2810,31 @@ peg::parser! {
                     partitions:partitions.unwrap_or_default(),hints:hints.unwrap_or_default(),
                 }.into_node())
             }
-        rule sql_statement() -> Node = select(0) / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / setting() / explain() / show() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule copy_option() -> Node
+            = start:position!() name:ident() value:("=" _ value:copy_value() { value } / copy_value())? end:position!() {
+                Node::new(Kind::NamedLiteralOption,vec![Node::name(name),
+                    value.unwrap_or_else(|| Node::new(Kind::Bool,vec![]).value(1))]).at(start,end)
+            }
+        rule copy_value() -> Node = signed_literal() / name:ident() { Node::name(name) }
+        rule copy_query() -> Node = kw("copy") query:(
+            "(" _ query:query_expression(0) ")" _ { query }
+            / name:relation_name() columns:("(" _ columns:(ident() ++ ("," _)) ")" _ { columns })? {?
+                let projection=if let Some(columns)=columns {
+                    columns.into_iter().map(|name| {
+                        let (start,end)=(name.start,name.end);
+                        Node::column(vec![name],false,start,end).map(|value| Node::projection(value,None))
+                    }).collect::<Result<Vec<_>,_>>()?
+                } else { vec![Node::projection(Node::new(Kind::Star,vec![]),None)] };
+                Ok(Box::new(Select { projection,from:vec![Node::table(Node::relation(name)?,None)?],..Default::default() }))
+            }) kw("to") path:load_string() options:(kw("with")? "(" _ values:(copy_option() ++ ("," _)) ")" _ { values })? {?
+                if query.into.is_some() || query.into_end.is_some() { return Err("COPY query without INTO"); }
+                let mut query=query;
+                let mut output=select_into::FileOutput::default().into_node(Kind::IntoOutfile,path);
+                output.children.push(Node::new(Kind::CopyOptions, options.unwrap_or_default()));
+                query.into_end=Some(output);
+                Node::select(query)
+            }
+        rule sql_statement() -> Node = copy_query() / select(0) / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / setting() / explain() / show() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

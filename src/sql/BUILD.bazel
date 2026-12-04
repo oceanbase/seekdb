@@ -252,6 +252,7 @@ grouped_unity_cc_library(
         "//src/oblib:oblib_vector",
     ] + [
         "//src/share:_generated_inner_table_headers",
+        "//src/share:ai_column_task_notifier_interface",
         "//src/share:ai_endpoint_interface",
         "//src/share:autoincrement_runtime",
         "//src/share:cache",
@@ -406,4 +407,25 @@ cc_library(
     ],
     tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
+)
+
+cc_library(
+    name = "file_scan_test_support",
+    testonly = True,
+    srcs = [
+        "engine/basic/ob_file_scan_utils.cpp",
+        "engine/basic/ob_parquet_reader.cpp",
+    ],
+    hdrs = [
+        "engine/basic/ob_file_scan_utils.h",
+        "engine/basic/ob_parquet_reader.h",
+    ],
+    includes = [".."],
+    deps = [
+        ":sql_runtime_interface",
+        "//src/oblib:oblib_base",
+        "//src/oblib:oblib_common",
+        "//src/share:error_codes",
+    ],
+    visibility = ["//unittest/sql:__pkg__"],
 )

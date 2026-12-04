@@ -54,6 +54,47 @@ impl Parsed {
 mod tests {
     use super::*;
 
+    fn parse_test_sql(sql: &str) -> Parsed {
+        parse(sql.as_bytes(), SqlMode::default(), ParseMode::Sql,
+              StackBounds { low: 0, high: usize::MAX }).unwrap_or_else(|_| panic!("failed to parse {sql}"))
+    }
+
+    #[test]
+    fn parses_ai_column_statements() {
+        let create = parse_test_sql("create table t (body text, summary text AI COLUMN (ai_complete('m',body)) with (max_retries=5))");
+        let definition = crate::ddl::table_definition(create.root());
+        let parts = crate::ddl::ai_column_parts(&definition.elements[1]);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(crate::expression::call_name(&parts[0]), "ai_complete");
+        for sql in ["alter table t add column v vector(4) ai column (ai_embed('m',body,4))",
+                    "alter table t modify column v text ai column (ai_complete('m',body))",
+                    "alter table t retry ai column v where id=1"] {
+            assert!(parse_test_sql(sql).root().kind == Kind::AlterTable);
+        }
+        assert!(parse_test_sql("show ai columns from t from db like 'v'").root().kind == Kind::ShowAiColumns);
+    }
+
+    #[test]
+    fn parses_file_relations_and_copy() {
+        for reader in ["read_csv", "read_csv_auto", "read_json", "read_json_auto", "read_ndjson",
+                       "read_ndjson_auto", "read_parquet", "parquet_scan", "glob"] {
+            let query = parse_test_sql(&format!("select * from {reader}('file') as f"));
+            let source = crate::query::table_source(&crate::query::query_sources(query.root())[0]);
+            assert!(source.kind == if reader == "glob" { Kind::FileGlobTable } else { Kind::FileReaderTable });
+        }
+        for sql in ["copy t to 'out.csv'", "copy t (id, name) to 'out.csv' (header false)",
+                    "copy (select * from read_csv('file', header=true, sample_size=-1)) to 'out.csv' with (format csv, header)"] {
+            let query = parse_test_sql(sql);
+            assert!(crate::select_into::file_output_definition(query.root()).is_copy);
+        }
+        let described = parse_test_sql("describe select * from read_csv('file')");
+        assert!(crate::query::table_source(&crate::query::query_sources(described.root())[0]).kind == Kind::FileSchemaTable);
+        for sql in ["desc select * from t", "explain select * from read_csv('file')",
+                    "describe select id from read_csv('file')"] {
+            assert!(parse_test_sql(sql).root().kind == Kind::Explain);
+        }
+    }
+
     #[test]
     fn classifies_sensitive_routine_calls() {
         for (sql, sensitive) in [

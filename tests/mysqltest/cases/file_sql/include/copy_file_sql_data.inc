@@ -1,0 +1,2 @@
+let $FILE_SQL_DATA_DIR = `SELECT CONCAT(COALESCE(NULLIF(@@secure_file_priv, ''), '/tmp'), '/mysqltest_file_sql_', UUID())`;
+--exec mkdir -p "$FILE_SQL_DATA_DIR" && rm -f "$FILE_SQL_DATA_DIR/export.csv" && cp cases/file_sql/data/basic.csv cases/file_sql/data/basic.jsonl cases/file_sql/data/invalid.txt "$FILE_SQL_DATA_DIR/" && base64 -d cases/file_sql/data/simple.parquet.b64 > "$FILE_SQL_DATA_DIR/simple.parquet"

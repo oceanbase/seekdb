@@ -30,6 +30,10 @@
 #include "sql/engine/expr/ob_json_param_type.h"
 
 #include "sql/executor/ob_memory_tracker.h"
+
+#include <algorithm>
+#include <cctype>
+#include <set>
 namespace oceanbase
 {
 using namespace common;
@@ -1529,6 +1533,19 @@ int ObSelectResolver::expand_target_list(
   } else if (table_item.is_function_table()) {
     if (OB_FAIL(resolve_all_function_table_columns(table_item, &column_items))) {
     }
+  } else if (table_item.is_file_table()) {
+    ObDMLStmt *stmt = get_stmt();
+    if (OB_ISNULL(stmt)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      for (int64_t i = 0; OB_SUCC(ret) && i < stmt->get_column_size(); ++i) {
+        const ColumnItem *column = stmt->get_column_item(i);
+        if (OB_NOT_NULL(column) && column->table_id_ == table_item.table_id_
+            && OB_FAIL(column_items.push_back(*column))) {
+          LOG_WARN("failed to append file table column", K(ret), K(i));
+        }
+      }
+    }
   } else if (table_item.is_json_table()) {
     if (OB_FAIL(resolve_all_json_table_columns(table_item, &column_items))) {
     }
@@ -2123,6 +2140,10 @@ int ObSelectResolver::resolve_from_clause(rust::Slice<const peg::Node> sources)
         } else {
           is_table_hidden = ddl_info.is_source_table_hidden();
         }
+      } else if (session_info_->is_inner()
+                 && session_info_->is_ai_column_internal_dml()
+                 && old_flag) {
+        is_table_hidden = true;
       }
       // TODO@wenqu: wait flags from session info
       session_info_->set_table_name_hidden(is_table_hidden);
@@ -2510,6 +2531,119 @@ int ObSelectResolver::resolve_named_windows_clause(rust::Slice<const peg::Node> 
   return ret;
 }
 
+int ObSelectResolver::resolve_copy_outfile(const peg::FileOutputDefinition &output,
+                                           ObSelectIntoItem &into_item)
+{
+  int ret = OB_SUCCESS;
+  ObSelectStmt *select_stmt = get_select_stmt();
+  char delimiter = ',';
+  char quote = '"';
+  char escape = '"';
+  bool write_header = true;
+  bool has_format = false;
+  std::string nullstr;
+  std::set<std::string> seen_options;
+  OZ(resolve_output_literal(output.filename, into_item.outfile_name_));
+  for (const auto &option : output.copy_options) {
+    if (OB_SUCCESS != ret) { break; }
+    const auto &value_node = peg::assignment_value(option);
+    const ObString option_name = syntax_text(peg::assignment_target(option).text());
+    std::string name(option_name.ptr(), option_name.length());
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    if (!seen_options.insert(name).second) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if ("format" == name) {
+      has_format = true;
+      ObString format = syntax_text(value_node.text());
+      if (0 != format.case_compare("csv")) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "this COPY format");
+      }
+    } else if ("header" == name) {
+      if (peg::NodeKind::Bool != value_node.kind()) {
+        ret = OB_INVALID_ARGUMENT;
+      } else {
+        write_header = 0 != peg::expression_literal(value_node).integer;
+      }
+    } else if ("delimiter" == name || "delim" == name || "sep" == name
+               || "quote" == name || "escape" == name) {
+      ObString value = syntax_text(value_node.text());
+      if (value_node.kind() != peg::NodeKind::String || 1 != value.length()) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if ("quote" == name) {
+        quote = value.ptr()[0];
+      } else if ("escape" == name) {
+        escape = value.ptr()[0];
+      } else {
+        delimiter = value.ptr()[0];
+      }
+    } else if ("nullstr" == name) {
+      ObString value = syntax_text(value_node.text());
+      if (value_node.kind() != peg::NodeKind::String) {
+        ret = OB_INVALID_ARGUMENT;
+      } else {
+        nullstr.assign(value.ptr(), value.length());
+      }
+    } else if ("encoding" == name) {
+      ObString value = syntax_text(value_node.text());
+      if (0 != value.case_compare("utf8") && 0 != value.case_compare("utf8mb4")) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "this COPY encoding");
+      }
+    } else {
+      ret = OB_NOT_SUPPORTED;
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "this COPY option");
+    }
+  }
+  if (OB_SUCC(ret) && !has_format) {
+    const ObString target_path = into_item.outfile_name_.get_varchar();
+    const char *unsupported_suffixes[] = {".parquet", ".json", ".jsonl", ".ndjson"};
+    for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(unsupported_suffixes); ++i) {
+      const int32_t suffix_len = static_cast<int32_t>(strlen(unsupported_suffixes[i]));
+      if (target_path.length() >= suffix_len
+          && 0 == ObString(suffix_len, target_path.ptr() + target_path.length() - suffix_len)
+                    .case_compare(unsupported_suffixes[i])) {
+        ret = OB_NOT_SUPPORTED;
+        LOG_USER_ERROR(OB_NOT_SUPPORTED, "this COPY target format");
+      }
+    }
+  }
+  if (OB_SUCC(ret)) {
+    char *csv_chars = static_cast<char *>(allocator_->alloc(3));
+    if (OB_ISNULL(csv_chars)) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      csv_chars[0] = delimiter;
+      csv_chars[1] = quote;
+      csv_chars[2] = escape;
+      into_item.is_copy_ = true;
+      into_item.write_header_ = write_header;
+      into_item.is_single_ = true;
+      into_item.is_optional_ = true;
+      into_item.field_str_.set_varchar(ObString(1, csv_chars));
+      into_item.field_str_.set_collation_type(ObCharset::get_system_collation());
+      into_item.closed_cht_.set_char_value(csv_chars + 1, 1);
+      into_item.closed_cht_.set_collation_type(ObCharset::get_system_collation());
+      into_item.escaped_cht_.set_char_value(csv_chars + 2, 1);
+      into_item.escaped_cht_.set_collation_type(ObCharset::get_system_collation());
+    }
+    const ObString null_value(static_cast<int32_t>(nullstr.length()), nullstr.data());
+    if (OB_SUCC(ret) && OB_FAIL(ob_write_string(*allocator_, null_value, into_item.copy_nullstr_))) {
+      LOG_WARN("failed to copy COPY null string", K(ret));
+    }
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < select_stmt->get_select_item_size(); ++i) {
+    const SelectItem &select_item = select_stmt->get_select_item(i);
+    ObString header_name;
+    if (OB_FAIL(ob_write_string(*allocator_, select_item.alias_name_, header_name))) {
+      LOG_WARN("failed to copy COPY header name", K(ret), K(i));
+    } else if (OB_FAIL(into_item.copy_header_names_.push_back(header_name))) {
+      LOG_WARN("failed to append COPY header name", K(ret), K(i));
+    }
+  }
+  return ret;
+}
+
 int ObSelectResolver::resolve_into_clause(const peg::Node &query)
 {
   int ret = OB_SUCCESS;
@@ -2539,7 +2673,12 @@ int ObSelectResolver::resolve_into_clause(const peg::Node &query)
             into_item->user_vars_, into_item->pl_vars_, select_stmt));
       } else {
         into_item->into_type_ = kind == peg::IntoKind::Outfile ? T_INTO_OUTFILE : T_INTO_DUMPFILE;
-        OZ(resolve_file_output(peg::file_output_definition(query), *into_item));
+        const auto output = peg::file_output_definition(query);
+        if (output.is_copy) {
+          OZ(resolve_copy_outfile(output, *into_item));
+        } else {
+          OZ(resolve_file_output(output, *into_item));
+        }
       }
       if (OB_SUCC(ret)) {
         select_stmt->set_select_into(into_item);

@@ -40,7 +40,7 @@ int LockTableResolver::resolve(const peg::Node &node)
         if (OB_FAIL(ObDMLResolver::resolve_table(lock.table, table))) {
         } else if (OB_ISNULL(table)) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (table->is_function_table() || table->is_json_table()) {
+        } else if (table->is_function_table() || table->is_file_table() || table->is_json_table()) {
           ret = OB_WRONG_TABLE_NAME;
         } else {
           ObMySQLLockNode resolved;

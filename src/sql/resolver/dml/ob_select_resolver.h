@@ -153,6 +153,7 @@ protected:
   int check_recursive_cte_usage(const ObSelectStmt &select_stmt);
 
   //resolve select into
+  int resolve_copy_outfile(const peg::FileOutputDefinition &output, ObSelectIntoItem &into_item);
   int resolve_into_clause(const peg::Node &query);
   // resolve_star related functions
   int resolve_star_for_table_groups();
