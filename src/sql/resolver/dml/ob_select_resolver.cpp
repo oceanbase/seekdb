@@ -1316,6 +1316,7 @@ int binding::bind(const peg::Node &syntax, const ObResolverParams &params,
       mysql_dates,
       static_cast<uint16_t>(params.is_in_sys_view_ ? ObCharset::get_system_collation() : collation),
       params.is_from_create_view_,
+      params.is_in_sys_view_,
       catalog.includes_hidden_rowid(),
       allow_stored_rowid_hint,
       params.session_info_->get_sql_mode(), max_allowed_packet};
@@ -2808,8 +2809,8 @@ static int lower_load_value(const ExpressionBinding &value, const LoadValueBindi
   return ret;
 }
 
-int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
-                         ObRawExpr *&expression, bool &bound)
+int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params, bool case_sensitive_table_names,
+                        ObRawExpr *&expression, bool &bound)
 {
   int ret = OB_SUCCESS;
   bool decimal_literals = false;
@@ -2823,6 +2824,7 @@ int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
     CatalogReader catalog(params, tables);
     const auto value = bind_load_rhs(syntax, LoadValueContext{decimal_literals, mysql_dates,
         ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4,
+        case_sensitive_table_names,
         static_cast<uint16_t>(collation), params.session_info_->get_min_const_integer_precision(),
         params.session_info_->get_sql_mode()}, catalog);
     bound = value.diagnostic.status != BindStatus::Unsupported;

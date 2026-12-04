@@ -365,7 +365,7 @@ int LoadDataResolver::resolve_assignments(rust::Slice<const peg::Node> assignmen
     ObRawExpr *expression = nullptr;
     const auto &value = peg::assignment_value(node);
     bool bound = false;
-    OZ(binding::try_lower_load_value(value, params_, expression, bound));
+    OZ(binding::try_lower_load_value(value, params_, case_mode == OB_ORIGIN_AND_SENSITIVE, expression, bound));
     if (OB_SUCC(ret) && !bound) {
       ObArray<ObQualifiedName> columns;
       ObArray<ObSubQueryInfo> subqueries;

@@ -138,6 +138,7 @@ pub struct QueryContext<'a> {
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
     pub view_definition: bool,
+    pub(crate) system_view: bool,
     /// The caller has installed the hidden-rowid option for this generated query.
     pub hidden_rowid_visible: bool,
     pub allow_stored_rowid_hint: bool,
@@ -182,6 +183,7 @@ impl Default for QueryContext<'_> {
             into_variables: output::IntoVariables::default(),
             allow_found_rows: true,
             view_definition: false,
+            system_view: false,
             hidden_rowid_visible: false,
             allow_stored_rowid_hint: false,
             creating_view: None,

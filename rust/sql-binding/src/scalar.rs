@@ -39,6 +39,41 @@ const UTF8MB4_BIN_COLLATION: u16 = 46;
 const UTF8MB4_UNICODE_CI: u16 = 224;
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
+pub(crate) enum NameCaseCollation {
+    Catalog,
+    Unknown,
+    Binary,
+    General,
+    Elide,
+}
+
+impl NameCaseCollation {
+    pub(crate) fn catalog_name(self, spelling: &[u8]) -> Option<&[u8]> {
+        match self {
+            Self::Catalog => Some(spelling),
+            Self::Binary => Some(b"utf8mb4_bin"),
+            Self::General => Some(b"utf8mb4_general_ci"),
+            Self::Unknown | Self::Elide => None,
+        }
+    }
+}
+
+pub(crate) fn name_case_collation(
+    name: &[u8],
+    case_sensitive: Option<bool>,
+    system_view: bool,
+) -> NameCaseCollation {
+    if !name.eq_ignore_ascii_case(b"utf8mb4_name_case") {
+        return NameCaseCollation::Catalog;
+    }
+    match case_sensitive {
+        None => NameCaseCollation::Unknown,
+        Some(true) => NameCaseCollation::Binary,
+        Some(false) if system_view => NameCaseCollation::Elide,
+        Some(false) => NameCaseCollation::General,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum CastOutput {
     Known(ColumnType),
@@ -800,6 +835,13 @@ impl<'sql> OperandInput<'sql> {
             Self::Case(case) => return case.bind(scope, context, location, parameters),
             Self::Collate { value, name } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
+                let alias = name_case_collation(
+                    name, Some(context.case_sensitive_table_names), context.system_view,
+                );
+                if matches!(alias, NameCaseCollation::Elide) {
+                    return Ok(Some(value));
+                }
+                let Some(name) = alias.catalog_name(name) else { return Ok(None) };
                 let mut ty = if crate::set::is_null_output(&value) {
                     ColumnType {
                         scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,

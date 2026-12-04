@@ -2626,22 +2626,27 @@ int ObRawExprResolverImpl::process_timestamp_node(const peg::Node &node, ObRawEx
 }
 
 
+static binding::NameCaseCollation name_case_collation(const ObExprResolveContext &context,
+                                                       rust::Slice<const uint8_t> name)
+{
+  return binding::plan_name_case_collation(name,
+      context.case_mode_ > OB_NAME_CASE_INVALID && context.case_mode_ < OB_NAME_CASE_MAX,
+      context.case_mode_ == OB_ORIGIN_AND_SENSITIVE, context.is_in_system_view_);
+}
+
 int ObRawExprResolverImpl::process_collation_node(const peg::Node &node, ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
   {
     const auto node_text = node.text();
-    ObString collation(syntax_text(node_text));
     ObCollationType collation_type = CS_TYPE_INVALID;
-    if (0 == collation.case_compare("utf8mb4_name_case")) {
-      if (OB_ORIGIN_AND_SENSITIVE == ctx_.case_mode_) {
-        collation_type = CS_TYPE_UTF8MB4_BIN;
-      } else if (OB_ORIGIN_AND_INSENSITIVE == ctx_.case_mode_ ||
-                 OB_LOWERCASE_AND_INSENSITIVE == ctx_.case_mode_) {
-        collation_type = CS_TYPE_UTF8MB4_GENERAL_CI;
-      }
-    } else {
-      collation_type = ObCharset::collation_type(collation);
+    using Alias = binding::NameCaseCollation;
+    switch (name_case_collation(ctx_, node_text)) {
+      case Alias::Catalog: collation_type = ObCharset::collation_type(syntax_text(node_text)); break;
+      case Alias::Binary: collation_type = CS_TYPE_UTF8MB4_BIN; break;
+      case Alias::General:
+      case Alias::Elide: collation_type = CS_TYPE_UTF8MB4_GENERAL_CI; break;
+      default: break;
     }
     if (CS_TYPE_INVALID == collation_type) {
       ret = OB_ERR_UNKNOWN_COLLATION;
@@ -3768,10 +3773,7 @@ int ObRawExprResolverImpl::process_internal_sys_function_node(const peg::Node &n
   }
   OX(expr = function);
   if (OB_SUCC(ret) && type == T_FUN_SYS_SET_COLLATION && ctx_.is_in_system_view_) {
-    const auto spelling = peg::collation_name(node);
-    const ObString collation(syntax_text(spelling));
-    if (collation.case_compare("utf8mb4_name_case") == 0
-        && expr->get_param_expr(1)->get_collation_type() == CS_TYPE_UTF8MB4_GENERAL_CI) {
+    if (name_case_collation(ctx_, peg::collation_name(node)) == binding::NameCaseCollation::Elide) {
       expr = expr->get_param_expr(0);
     }
   }

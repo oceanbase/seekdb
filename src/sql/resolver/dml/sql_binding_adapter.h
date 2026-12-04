@@ -97,7 +97,7 @@ int lower_partitions(const PartitionBinding &bound, const share::schema::ObTable
                      common::ObIArray<common::ObString> &names);
 int report_error(const Diagnostic &result);
 int lower_collation_literal(ObRawExprFactory &factory, common::ObCollationType collation, ObRawExpr *&expression);
-int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params,
+int try_lower_load_value(const peg::Node &syntax, ObResolverParams &params, bool case_sensitive_table_names,
                          ObRawExpr *&expression, bool &bound);
 int lower_numeric_signs(ObRawExprFactory &factory, int64_t negations, ObRawExpr *&expression);
 void lower_window_frame(const WindowFrame &frame, ObWindow &window);

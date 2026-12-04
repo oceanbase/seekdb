@@ -1124,6 +1124,7 @@ mod ffi {
         mysql_dates: bool,
         cast_default_collation: u16,
         view_definition: bool,
+        system_view: bool,
         hidden_rowid_visible: bool,
         allow_stored_rowid_hint: bool,
         sql_mode: u64,
@@ -1256,9 +1257,18 @@ mod ffi {
         decimal_literals: bool,
         mysql_dates: bool,
         utf8_connection: bool,
+        case_sensitive_table_names: bool,
         collation: u16,
         min_integer_precision: i16,
         sql_mode: u64,
+    }
+
+    enum NameCaseCollation {
+        Catalog,
+        Unknown,
+        Binary,
+        General,
+        Elide,
     }
 
     struct LoadValueBinding {
@@ -1333,6 +1343,9 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn plan_name_case_collation(
+            name: &[u8], known_case_mode: bool, case_sensitive: bool, system_view: bool,
+        ) -> NameCaseCollation;
         fn into_placement_error(nested: bool, view_definition: bool) -> Diagnostic;
         fn into_variable_error(name: &[u8], prepared: bool) -> Diagnostic;
 
@@ -1444,6 +1457,22 @@ mod ffi {
     }
 }
 
+fn plan_name_case_collation(
+    name: &[u8],
+    known_case_mode: bool,
+    case_sensitive: bool,
+    system_view: bool,
+) -> ffi::NameCaseCollation {
+    use crate::scalar::NameCaseCollation;
+    match crate::scalar::name_case_collation(name, known_case_mode.then_some(case_sensitive), system_view) {
+        NameCaseCollation::Catalog => ffi::NameCaseCollation::Catalog,
+        NameCaseCollation::Unknown => ffi::NameCaseCollation::Unknown,
+        NameCaseCollation::Binary => ffi::NameCaseCollation::Binary,
+        NameCaseCollation::General => ffi::NameCaseCollation::General,
+        NameCaseCollation::Elide => ffi::NameCaseCollation::Elide,
+    }
+}
+
 fn bind_load_rhs(
     value: &sql_parser::Node,
     mode: ffi::LoadValueContext,
@@ -1458,6 +1487,7 @@ fn bind_load_rhs(
         connection_collation: mode.collation,
         cast_default_collation: mode.collation,
         utf8_connection: mode.utf8_connection,
+        case_sensitive_table_names: mode.case_sensitive_table_names,
         temporal_converter: Some(&converter),
         ..QueryContext::default()
     };
@@ -2388,6 +2418,7 @@ unsafe fn bind_statement(
             },
             allow_found_rows: modes.allow_found_rows,
             view_definition: modes.view_definition,
+            system_view: modes.system_view,
             hidden_rowid_visible: modes.hidden_rowid_visible,
             allow_stored_rowid_hint: modes.allow_stored_rowid_hint,
             values_target: &values_target,
