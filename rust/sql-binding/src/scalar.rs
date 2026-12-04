@@ -567,6 +567,9 @@ impl<'sql> OperandInput<'sql> {
                         && matches!(
                             column.ty.scalar,
                             ScalarType::Integer(_) | ScalarType::Character | ScalarType::Varchar
+                                | ScalarType::TinyText | ScalarType::Text
+                                | ScalarType::MediumText | ScalarType::LongText
+                                | ScalarType::Bit | ScalarType::Json
                                 | ScalarType::Float32 | ScalarType::Float64
                                 | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
                                 | ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
