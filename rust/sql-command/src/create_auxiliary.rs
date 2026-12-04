@@ -85,9 +85,203 @@ pub(crate) fn generate<C: Catalog>(catalog: &mut C, indexes: usize) -> Result<()
     Ok(())
 }
 
+pub(crate) struct StoredIndex {
+    pub recycled: bool,
+    pub available: bool,
+}
+
+pub(crate) struct IndexRoleFacts {
+    pub shared: bool,
+    pub domain: bool,
+    pub component: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CopyIndexRole {
+    Shared,
+    Domain,
+    Component,
+    Ordinary,
+}
+
+impl IndexRoleFacts {
+    fn role(self) -> CopyIndexRole {
+        if self.shared {
+            CopyIndexRole::Shared
+        } else if self.domain {
+            CopyIndexRole::Domain
+        } else if self.component {
+            CopyIndexRole::Component
+        } else {
+            CopyIndexRole::Ordinary
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum CopyAuxiliaryError<E> {
+    Service(E),
+    MissingIndex,
+}
+
+pub(crate) trait CopyAuxiliaryCatalog {
+    type Error;
+
+    fn load_indexes(&mut self) -> Result<usize, Self::Error>;
+    fn has_lob_columns(&self) -> bool;
+    fn reserve_ids(&mut self, count: usize) -> Result<(), Self::Error>;
+    fn lookup_index(&mut self, slot: usize) -> Result<Option<StoredIndex>, Self::Error>;
+    fn copy_index(&mut self) -> Result<IndexRoleFacts, Self::Error>;
+    fn append_index(&mut self, role: CopyIndexRole) -> Result<(), Self::Error>;
+    fn assemble_domain_indexes(&mut self) -> Result<(), Self::Error>;
+    fn build_lob(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn copy_auxiliaries<C: CopyAuxiliaryCatalog>(
+    catalog: &mut C,
+) -> Result<(), CopyAuxiliaryError<C::Error>> {
+    use CopyAuxiliaryError::{MissingIndex, Service};
+    let count = catalog.load_indexes().map_err(Service)?;
+    let lob_ids = if catalog.has_lob_columns() { 2 } else { 0 };
+    catalog.reserve_ids(count + lob_ids).map_err(Service)?;
+    let mut has_domain = false;
+    for slot in 0..count {
+        let index = catalog
+            .lookup_index(slot)
+            .map_err(Service)?
+            .ok_or(MissingIndex)?;
+        if index.recycled || !index.available {
+            continue;
+        }
+        let role = catalog.copy_index().map_err(Service)?.role();
+        catalog.append_index(role).map_err(Service)?;
+        has_domain |= role == CopyIndexRole::Domain;
+    }
+    if has_domain {
+        catalog.assemble_domain_indexes().map_err(Service)?;
+    }
+    if catalog.has_lob_columns() {
+        catalog.build_lob().map_err(Service)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug, Eq, PartialEq)]
+    enum CopyEffect {
+        Reserve(usize),
+        Read(usize),
+        Copy(usize),
+        Append(CopyIndexRole),
+        Assemble,
+        Lob,
+    }
+
+    #[derive(Default)]
+    struct CopyFixture {
+        slot: usize,
+        missing: Option<usize>,
+        calls: Vec<CopyEffect>,
+    }
+
+    impl CopyAuxiliaryCatalog for CopyFixture {
+        type Error = ();
+
+        fn load_indexes(&mut self) -> Result<usize, ()> {
+            Ok(4)
+        }
+
+        fn has_lob_columns(&self) -> bool {
+            true
+        }
+
+        fn reserve_ids(&mut self, count: usize) -> Result<(), ()> {
+            self.calls.push(CopyEffect::Reserve(count));
+            Ok(())
+        }
+
+        fn lookup_index(&mut self, slot: usize) -> Result<Option<StoredIndex>, ()> {
+            self.slot = slot;
+            self.calls.push(CopyEffect::Read(slot));
+            Ok((self.missing != Some(slot)).then_some(StoredIndex {
+                recycled: false,
+                available: slot != 0,
+            }))
+        }
+
+        fn copy_index(&mut self) -> Result<IndexRoleFacts, ()> {
+            self.calls.push(CopyEffect::Copy(self.slot));
+            Ok(IndexRoleFacts {
+                shared: self.slot == 1,
+                domain: self.slot <= 2,
+                component: true,
+            })
+        }
+
+        fn append_index(&mut self, role: CopyIndexRole) -> Result<(), ()> {
+            self.calls.push(CopyEffect::Append(role));
+            Ok(())
+        }
+
+        fn assemble_domain_indexes(&mut self) -> Result<(), ()> {
+            self.calls.push(CopyEffect::Assemble);
+            Ok(())
+        }
+
+        fn build_lob(&mut self) -> Result<(), ()> {
+            self.calls.push(CopyEffect::Lob);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn like_copies_available_indexes_and_assembles_domains_before_lobs() {
+        use CopyEffect::*;
+        use CopyIndexRole::*;
+        let mut catalog = CopyFixture::default();
+        assert_eq!(copy_auxiliaries(&mut catalog), Ok(()));
+        assert_eq!(
+            catalog.calls,
+            [
+                Reserve(6),
+                Read(0),
+                Read(1),
+                Copy(1),
+                Append(Shared),
+                Read(2),
+                Copy(2),
+                Append(Domain),
+                Read(3),
+                Copy(3),
+                Append(Component),
+                Assemble,
+                Lob,
+            ]
+        );
+
+        let mut catalog = CopyFixture {
+            missing: Some(2),
+            ..CopyFixture::default()
+        };
+        assert_eq!(
+            copy_auxiliaries(&mut catalog),
+            Err(CopyAuxiliaryError::MissingIndex)
+        );
+        assert_eq!(
+            catalog.calls,
+            [
+                Reserve(6),
+                Read(0),
+                Read(1),
+                Copy(1),
+                Append(Shared),
+                Read(2)
+            ]
+        );
+    }
 
     #[test]
     fn global_layout_depends_on_either_partition_definition() {

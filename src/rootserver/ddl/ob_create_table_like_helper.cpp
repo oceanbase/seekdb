@@ -22,8 +22,6 @@
 #include "share/ob_debug_sync_point.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "rootserver/ob_domain_index_builder_util.h"
-#include "rootserver/ob_lob_meta_builder.h"
-#include "rootserver/ob_lob_piece_builder.h"
 
 using namespace oceanbase::lib;
 using namespace oceanbase::common;
@@ -189,133 +187,164 @@ int ObCreateTableLikeHelper::generate_table_schema_()
 }
 
 
+namespace oceanbase::sql::command
+{
+struct CopyAuxiliaryCatalog
+{
+  ObCreateTableLikeHelper &helper;
+  ObTableSchema &index;
+  ObIDGenerator ids;
+  ObSEArray<ObAuxTableMetaInfo, 16> keys;
+  ObSArray<ObTableSchema> shared;
+  ObSArray<ObTableSchema> domains;
+  ObSArray<ObTableSchema> components;
+  const ObTableSchema *source = nullptr;
+
+  const ObTableSchema &table() const
+  {
+    return helper.new_tables_.at(0);
+  }
+
+  CopyAuxiliaryCount load_indexes()
+  {
+    const int code = table().get_simple_index_infos(keys);
+    return {code, static_cast<size_t>(keys.count())};
+  }
+
+  int reserve_ids(size_t count)
+  {
+    return helper.gen_object_ids_(count, ids);
+  }
+
+  CopyStoredIndex lookup_index(size_t slot)
+  {
+    index.reset();
+    source = nullptr;
+    const int code = helper.schema_guard_wrapper_.get_table_schema(keys.at(slot).table_id_, source);
+    const bool present = code == OB_SUCCESS && source != nullptr;
+    return {code, present, present && source->is_in_recyclebin(),
+        present && source->get_index_status() == INDEX_STATUS_AVAILABLE};
+  }
+
+  CopyIndexRoleFacts prepare_index()
+  {
+    int ret = OB_SUCCESS;
+    ObString old_name;
+    ObString new_name;
+    uint64_t index_id = OB_INVALID_ID;
+    const uint64_t table_id = table().get_table_id();
+    if (OB_FAIL(index.assign(*source))) {
+    } else if (OB_FAIL(ObTableSchema::get_index_name(helper.allocator_, helper.orig_table_id_,
+                   source->get_table_name_str(), old_name))) {
+    } else if (OB_FAIL(ObTableSchema::build_index_table_name(helper.allocator_, table_id, old_name, new_name))) {
+    } else if (OB_FAIL(ids.next(index_id))) {
+    } else {
+      index.set_table_id(index_id);
+      index.set_data_table_id(table_id);
+      index.set_table_name(new_name);
+      index.set_database_id(table().get_database_id());
+      index.set_index_status(INDEX_STATUS_AVAILABLE);
+      const ObIndexType type = index.get_index_type();
+      return {OB_SUCCESS,
+          index.is_rowkey_doc_id() || index.is_doc_id_rowkey()
+              || index.is_vec_rowkey_vid_type() || index.is_vec_vid_rowkey_type(),
+          index.is_fts_index_aux() || index.is_multivalue_index_aux() || index.is_vec_domain_index(),
+          is_fts_doc_word_aux(type) || is_vec_index_id_type(type)
+              || is_vec_index_snapshot_data_type(type) || is_built_in_vec_ivf_index(type)};
+    }
+    return {ret, false, false, false};
+  }
+
+  int append(CopyAuxIndexRole role)
+  {
+    switch (role) {
+      case CopyAuxIndexRole::Shared: return shared.push_back(index);
+      case CopyAuxIndexRole::Domain: return domains.push_back(index);
+      case CopyAuxIndexRole::Component: return components.push_back(index);
+      case CopyAuxIndexRole::Ordinary: return helper.new_tables_.push_back(index);
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+
+  int assemble()
+  {
+    const auto &schema = table();
+    bool doc_id = false;
+    bool vid = false;
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(ObFtsIndexBuilderUtil::check_need_doc_id(schema, doc_id))) {
+    } else if (OB_FAIL(ObVectorIndexUtil::check_need_vid(schema, vid))) {
+    } else {
+      ret = ObDomainIndexBuilderUtil::retrieve_complete_domain_index(shared, domains, components,
+          helper.allocator_, schema.get_table_id(), helper.new_tables_, doc_id, vid);
+    }
+    return ret;
+  }
+
+  int build_lob()
+  {
+    return helper.build_create_lob_pair_(ids, false);
+  }
+};
+
+CopyAuxiliaryCount load_copy_aux_indexes(CopyAuxiliaryCatalog &catalog) noexcept
+{
+  return catalog.load_indexes();
+}
+
+bool copy_schema_has_lob(const CopyAuxiliaryCatalog &catalog) noexcept
+{
+  return catalog.table().has_lob_column(true);
+}
+
+int32_t reserve_copy_aux_ids(CopyAuxiliaryCatalog &catalog, size_t count) noexcept
+{
+  return catalog.reserve_ids(count);
+}
+
+CopyStoredIndex lookup_copy_aux_index(CopyAuxiliaryCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.lookup_index(slot);
+}
+
+CopyIndexRoleFacts prepare_copy_aux_index(CopyAuxiliaryCatalog &catalog) noexcept
+{
+  return catalog.prepare_index();
+}
+
+int32_t append_copy_aux_index(CopyAuxiliaryCatalog &catalog, CopyAuxIndexRole role) noexcept
+{
+  return catalog.append(role);
+}
+
+int32_t assemble_copy_domain_indexes(CopyAuxiliaryCatalog &catalog) noexcept
+{
+  return catalog.assemble();
+}
+
+int32_t build_copy_aux_lob(CopyAuxiliaryCatalog &catalog) noexcept
+{
+  return catalog.build_lob();
+}
+} // namespace oceanbase::sql::command
+
 int ObCreateTableLikeHelper::generate_aux_table_schemas_()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (OB_UNLIKELY(new_tables_.count() <= 0)) {
+  int ret = check_inner_stat_();
+  if (OB_FAIL(ret)) {
+  } else if (new_tables_.empty()) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("table cnt not match", KR(ret), "table_cnt", new_tables_.count());
   } else {
-    ObTableSchema *new_table_schema = &new_tables_.at(0);
-    ObIDGenerator id_generator;
-    ObSEArray<ObAuxTableMetaInfo,16> simple_index_infos;
-    ObSArray<ObTableSchema> shared_schema_array;
-    ObSArray<ObTableSchema> domain_schema_array;
-    ObSArray<ObTableSchema> aux_schema_array;
-    int64_t obj_cnt = 0;
-    uint64_t new_table_id = OB_INVALID_ID;
-    uint64_t new_database_id = OB_INVALID_ID;
-    OB_ASSERT(new_table_schema != nullptr);
-    if (OB_FAIL(new_table_schema->get_simple_index_infos(simple_index_infos))) {
-    } else {
-      obj_cnt= simple_index_infos.count();
-      if (new_table_schema->has_lob_column(true/*ignore_unused_column*/)) {
-        obj_cnt += 2;
-      }
-      new_table_id = new_table_schema->get_table_id();
-      new_database_id = new_table_schema->get_database_id();
-    }
-    if (FAILEDx(gen_object_ids_(obj_cnt, id_generator))) {
-    }
-    HEAP_VAR(ObTableSchema, new_index_schema) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {
-      const ObTableSchema *index_table_schema = nullptr;
-      new_index_schema.reset();
-      if (OB_FAIL(schema_guard_wrapper_.get_table_schema(simple_index_infos.at(i).table_id_, index_table_schema))) {
-      } else if (OB_ISNULL(index_table_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (index_table_schema->is_in_recyclebin() ||
-                 INDEX_STATUS_AVAILABLE != index_table_schema->get_index_status()) {
-        continue;
-      } else {
-        ObString index_name;
-        ObString new_index_table_name;
-        uint64_t new_index_id = OB_INVALID_ID;
-        if (OB_FAIL(new_index_schema.assign(*index_table_schema))) {
-        } else if (OB_FAIL(ObTableSchema::get_index_name(allocator_, orig_table_id_,
-                           index_table_schema->get_table_name_str(), index_name))) {
-        } else if (OB_FAIL(ObTableSchema::build_index_table_name(allocator_, new_table_id, index_name, new_index_table_name))) {
-        } else if (OB_FAIL(id_generator.next(new_index_id))) {
-        } else {
-          new_index_schema.set_table_id(new_index_id);
-          new_index_schema.set_data_table_id(new_table_id);
-          new_index_schema.set_table_name(new_index_table_name);
-          new_index_schema.set_database_id(new_database_id);
-          //create table like, index always is valid
-          new_index_schema.set_index_status(INDEX_STATUS_AVAILABLE);
-          const ObIndexType index_type = new_index_schema.get_index_type();
-          if (new_index_schema.is_rowkey_doc_id() ||
-              new_index_schema.is_doc_id_rowkey() ||
-              new_index_schema.is_vec_rowkey_vid_type() ||
-              new_index_schema.is_vec_vid_rowkey_type()) {
-            if (OB_FAIL(shared_schema_array.push_back(new_index_schema))) {
-            }
-          } else if (new_index_schema.is_fts_index_aux() ||
-                     new_index_schema.is_multivalue_index_aux() ||
-                     new_index_schema.is_vec_domain_index()) {
-            if (OB_FAIL(domain_schema_array.push_back(new_index_schema))) {
-            }
-          } else if (share::schema::is_fts_doc_word_aux(index_type) ||
-                     share::schema::is_vec_index_id_type(index_type) ||
-                     share::schema::is_vec_index_snapshot_data_type(index_type) ||
-                     share::schema::is_built_in_vec_ivf_index(index_type)) {
-            if (OB_FAIL(aux_schema_array.push_back(new_index_schema))) {
-            }
-          } else if (OB_FAIL(new_tables_.push_back(new_index_schema))) {
-          }
-        }
-      }
-    }// end for
-    }// end heap var
-    if (OB_SUCC(ret) && !domain_schema_array.empty()) {
-      new_table_schema = &(new_tables_.at(0));
-      bool need_doc_id = false;
-      bool need_vid = false;
-      OB_ASSERT(new_table_schema != nullptr);
-      if (OB_FAIL(ObFtsIndexBuilderUtil::check_need_doc_id(*new_table_schema, need_doc_id))) {
-      } else if (OB_FAIL(ObVectorIndexUtil::check_need_vid(*new_table_schema, need_vid))) {
-      } else if (OB_FAIL(ObDomainIndexBuilderUtil::retrieve_complete_domain_index(
-                     shared_schema_array, domain_schema_array, aux_schema_array, allocator_, new_table_id, new_tables_,
-                     need_doc_id, need_vid))) {
-      }
-    }
-    new_table_schema = &(new_tables_.at(0));
-    if (OB_FAIL(ret)) {
-    } else {
-      OB_ASSERT(new_table_schema != nullptr);
-      if (new_table_schema->has_lob_column(true /*ignore_unused_column*/)) {
-        HEAP_VARS_2((ObTableSchema, lob_meta_schema), (ObTableSchema, lob_piece_schema))
-        {
-          ObLobMetaBuilder lob_meta_builder(*ddl_service_);
-          ObLobPieceBuilder lob_piece_builder(*ddl_service_);
-          bool need_object_id = false;
-          uint64_t object_id = OB_INVALID_ID;
-          if (OB_FAIL(id_generator.next(object_id))) {
-          } else if (OB_FAIL(lob_meta_builder.generate_aux_lob_meta_schema(schema_service_->get_schema_service(),
-                                                                           *new_table_schema, object_id,
-                                                                           lob_meta_schema, need_object_id))) {
-          } else if (OB_FAIL(id_generator.next(object_id))) {
-          } else if (OB_FAIL(lob_piece_builder.generate_aux_lob_piece_schema(schema_service_->get_schema_service(),
-                                                                             *new_table_schema, object_id,
-                                                                             lob_piece_schema, need_object_id))) {
-          } else if (OB_FAIL(new_tables_.push_back(lob_meta_schema))) {
-          } else if (OB_FAIL(new_tables_.push_back(lob_piece_schema))) {
-          } else {
-            new_table_schema = &new_tables_.at(0); // memory of data table may change after add table to new_tables_
-            {
-              OB_ASSERT(new_table_schema != nullptr);
-              new_table_schema->set_aux_lob_meta_tid(lob_meta_schema.get_table_id());
-              new_table_schema->set_aux_lob_piece_tid(lob_piece_schema.get_table_id());
-            }
-          }
-        } // end heap vars
-      }
+    HEAP_VAR(ObTableSchema, index) {
+      using namespace oceanbase::sql::command;
+      CopyAuxiliaryCatalog catalog{*this, index, {}, {}, {}, {}, {}};
+      const auto result = copy_create_auxiliary_schemas(catalog);
+      ret = result.missing_index ? OB_ERR_UNEXPECTED : result.code;
     }
   }
   return ret;
 }
-
 
 int ObCreateTableLikeHelper::generate_foreign_keys_()
 {

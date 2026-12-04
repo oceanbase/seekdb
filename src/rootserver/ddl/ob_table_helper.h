@@ -57,6 +57,7 @@ protected:
                       const uint64_t replace_mock_fk_parent_table_id);
   int create_tables_(const ObString *ddl_stmt_str);
   int generate_create_auxiliaries_(const ObCreateTableArg &arg);
+  int build_create_lob_pair_(share::ObIDGenerator &ids, bool from_index);
   int deal_with_mock_fk_parent_tables_(
       const uint64_t replace_mock_fk_parent_table_id);
   int create_tablets_();

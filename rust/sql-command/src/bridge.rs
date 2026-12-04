@@ -3554,6 +3554,37 @@ mod ffi {
         explicit_identity: bool,
     }
 
+    struct CopyAuxiliaryCount {
+        code: i32,
+        count: usize,
+    }
+
+    struct CopyStoredIndex {
+        code: i32,
+        present: bool,
+        recycled: bool,
+        available: bool,
+    }
+
+    struct CopyIndexRoleFacts {
+        code: i32,
+        shared: bool,
+        domain: bool,
+        component: bool,
+    }
+
+    enum CopyAuxIndexRole {
+        Shared,
+        Domain,
+        Component,
+        Ordinary,
+    }
+
+    struct CopyAuxiliaryResult {
+        code: i32,
+        missing_index: bool,
+    }
+
     struct CreateTabletFacts {
         has_tablet: bool,
         global_index: bool,
@@ -5694,6 +5725,15 @@ mod ffi {
         fn write_create_origin_versions(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
         fn queue_create_local_tablets(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
         fn execute_create_tablets(catalog: Pin<&mut CreateTabletCatalog>) -> i32;
+        type CopyAuxiliaryCatalog;
+        fn load_copy_aux_indexes(catalog: Pin<&mut CopyAuxiliaryCatalog>) -> CopyAuxiliaryCount;
+        fn copy_schema_has_lob(catalog: &CopyAuxiliaryCatalog) -> bool;
+        fn reserve_copy_aux_ids(catalog: Pin<&mut CopyAuxiliaryCatalog>, count: usize) -> i32;
+        fn lookup_copy_aux_index(catalog: Pin<&mut CopyAuxiliaryCatalog>, slot: usize) -> CopyStoredIndex;
+        fn prepare_copy_aux_index(catalog: Pin<&mut CopyAuxiliaryCatalog>) -> CopyIndexRoleFacts;
+        fn append_copy_aux_index(catalog: Pin<&mut CopyAuxiliaryCatalog>, role: CopyAuxIndexRole) -> i32;
+        fn assemble_copy_domain_indexes(catalog: Pin<&mut CopyAuxiliaryCatalog>) -> i32;
+        fn build_copy_aux_lob(catalog: Pin<&mut CopyAuxiliaryCatalog>) -> i32;
         type CreateAuxiliaryCatalog;
         fn read_create_aux_lob(catalog: &CreateAuxiliaryCatalog) -> CreateAuxLobFacts;
         fn reserve_create_aux_ids(catalog: Pin<&mut CreateAuxiliaryCatalog>, count: usize) -> i32;
@@ -7200,6 +7240,7 @@ mod ffi {
         ) -> CreateBaseResult;
         fn persist_create_schemas(catalog: Pin<&mut CreateSchemaCatalog>, schemas: usize) -> i32;
         fn persist_create_tablets(catalog: Pin<&mut CreateTabletCatalog>, schemas: usize) -> i32;
+        fn copy_create_auxiliary_schemas(catalog: Pin<&mut CopyAuxiliaryCatalog>) -> CopyAuxiliaryResult;
         fn generate_create_auxiliary_schemas(catalog: Pin<&mut CreateAuxiliaryCatalog>, indexes: usize) -> i32;
         fn generate_created_foreign_keys(generator: Pin<&mut CreateForeignKeyGenerator>, count: usize,
             has_replacement: bool, replacement: u64) -> i32;
@@ -10313,6 +10354,71 @@ impl crate::create_persistence::TabletWriter for CreateTabletWriter<'_> {
 
 fn persist_create_tablets(catalog: Pin<&mut ffi::CreateTabletCatalog>, schemas: usize) -> i32 {
     crate::create_persistence::persist_tablets(&mut CreateTabletWriter(catalog), schemas).err().unwrap_or(0)
+}
+
+struct CopyAuxiliaries<'a>(Pin<&'a mut ffi::CopyAuxiliaryCatalog>);
+
+impl crate::create_auxiliary::CopyAuxiliaryCatalog for CopyAuxiliaries<'_> {
+    type Error = i32;
+
+    fn load_indexes(&mut self) -> Result<usize, i32> {
+        let facts = ffi::load_copy_aux_indexes(self.0.as_mut());
+        service_result(facts.code).map(|()| facts.count)
+    }
+
+    fn has_lob_columns(&self) -> bool {
+        ffi::copy_schema_has_lob(&self.0)
+    }
+
+    fn reserve_ids(&mut self, count: usize) -> Result<(), i32> {
+        service_result(ffi::reserve_copy_aux_ids(self.0.as_mut(), count))
+    }
+
+    fn lookup_index(&mut self, slot: usize) -> Result<Option<crate::create_auxiliary::StoredIndex>, i32> {
+        let index = ffi::lookup_copy_aux_index(self.0.as_mut(), slot);
+        service_result(index.code)?;
+        Ok(index.present.then_some(crate::create_auxiliary::StoredIndex {
+            recycled: index.recycled, available: index.available,
+        }))
+    }
+
+    fn copy_index(&mut self) -> Result<crate::create_auxiliary::IndexRoleFacts, i32> {
+        let facts = ffi::prepare_copy_aux_index(self.0.as_mut());
+        service_result(facts.code)?;
+        Ok(crate::create_auxiliary::IndexRoleFacts {
+            shared: facts.shared, domain: facts.domain, component: facts.component,
+        })
+    }
+
+    fn append_index(&mut self, role: crate::create_auxiliary::CopyIndexRole) -> Result<(), i32> {
+        use crate::create_auxiliary::CopyIndexRole;
+        use ffi::CopyAuxIndexRole as Wire;
+        let role = match role {
+            CopyIndexRole::Shared => Wire::Shared,
+            CopyIndexRole::Domain => Wire::Domain,
+            CopyIndexRole::Component => Wire::Component,
+            CopyIndexRole::Ordinary => Wire::Ordinary,
+        };
+        service_result(ffi::append_copy_aux_index(self.0.as_mut(), role))
+    }
+
+    fn assemble_domain_indexes(&mut self) -> Result<(), i32> {
+        service_result(ffi::assemble_copy_domain_indexes(self.0.as_mut()))
+    }
+
+    fn build_lob(&mut self) -> Result<(), i32> {
+        service_result(ffi::build_copy_aux_lob(self.0.as_mut()))
+    }
+}
+
+fn copy_create_auxiliary_schemas(catalog: Pin<&mut ffi::CopyAuxiliaryCatalog>) -> ffi::CopyAuxiliaryResult {
+    use crate::create_auxiliary::{copy_auxiliaries, CopyAuxiliaryError};
+    let (code, missing_index) = match copy_auxiliaries(&mut CopyAuxiliaries(catalog)) {
+        Ok(()) => (0, false),
+        Err(CopyAuxiliaryError::Service(code)) => (code, false),
+        Err(CopyAuxiliaryError::MissingIndex) => (0, true),
+    };
+    ffi::CopyAuxiliaryResult { code, missing_index }
 }
 
 struct CreateAuxiliaries<'a>(Pin<&'a mut ffi::CreateAuxiliaryCatalog>);

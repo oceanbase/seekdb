@@ -640,30 +640,7 @@ struct CreateAuxiliaryCatalog
 
   int build_lob(bool from_index)
   {
-    int ret = OB_SUCCESS;
-    HEAP_VARS_2((ObTableSchema, meta), (ObTableSchema, piece)) {
-      const auto &table = helper.new_tables_.at(0);
-      auto *schema_service = helper.schema_service_->get_schema_service();
-      ObLobMetaBuilder meta_builder(*helper.ddl_service_);
-      ObLobPieceBuilder piece_builder(*helper.ddl_service_);
-      uint64_t id = OB_INVALID_ID;
-      if (OB_FAIL(ids.next(id))) {
-      } else if (OB_FAIL(meta_builder.generate_aux_lob_meta_schema(schema_service, table, id, meta, from_index))) {
-      } else if (OB_FAIL(ids.next(id))) {
-      } else if (OB_FAIL(piece_builder.generate_aux_lob_piece_schema(schema_service, table, id, piece, from_index))) {
-      } else if (OB_FAIL(helper.new_tables_.push_back(meta))) {
-      } else if (OB_FAIL(helper.new_tables_.push_back(piece))) {
-      } else {
-        auto &data_table = helper.new_tables_.at(0);
-        data_table.set_aux_lob_meta_tid(meta.get_table_id());
-        data_table.set_aux_lob_piece_tid(piece.get_table_id());
-        if (from_index) {
-          LOG_INFO("create lob aux tables for hybrid vector index",
-              K(data_table.get_table_name_str()), K(meta.get_table_id()), K(piece.get_table_id()));
-        }
-      }
-    }
-    return ret;
+    return helper.build_create_lob_pair_(ids, from_index);
   }
 };
 
@@ -702,6 +679,34 @@ int ObTableHelper::generate_create_auxiliaries_(const ObCreateTableArg &arg)
       ObIndexBuilder builder(*ddl_service_);
       CreateAuxiliaryCatalog catalog{*this, arg, index, builder, {}};
       ret = generate_create_auxiliary_schemas(catalog, arg.index_arg_list_.size());
+    }
+  }
+  return ret;
+}
+
+int ObTableHelper::build_create_lob_pair_(ObIDGenerator &ids, bool from_index)
+{
+  int ret = OB_SUCCESS;
+  HEAP_VARS_2((ObTableSchema, meta), (ObTableSchema, piece)) {
+    const auto &table = new_tables_.at(0);
+    auto *schema_service = schema_service_->get_schema_service();
+    ObLobMetaBuilder meta_builder(*ddl_service_);
+    ObLobPieceBuilder piece_builder(*ddl_service_);
+    uint64_t id = OB_INVALID_ID;
+    if (OB_FAIL(ids.next(id))) {
+    } else if (OB_FAIL(meta_builder.generate_aux_lob_meta_schema(schema_service, table, id, meta, from_index))) {
+    } else if (OB_FAIL(ids.next(id))) {
+    } else if (OB_FAIL(piece_builder.generate_aux_lob_piece_schema(schema_service, table, id, piece, from_index))) {
+    } else if (OB_FAIL(new_tables_.push_back(meta))) {
+    } else if (OB_FAIL(new_tables_.push_back(piece))) {
+    } else {
+      auto &data_table = new_tables_.at(0);
+      data_table.set_aux_lob_meta_tid(meta.get_table_id());
+      data_table.set_aux_lob_piece_tid(piece.get_table_id());
+      if (from_index) {
+        LOG_INFO("create lob aux tables for hybrid vector index",
+            K(data_table.get_table_name_str()), K(meta.get_table_id()), K(piece.get_table_id()));
+      }
     }
   }
   return ret;
