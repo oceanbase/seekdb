@@ -83,6 +83,7 @@ public:
   static int set_col_attrs_according_binary_expr(const sql::ObSelectStmt *select_stmt,
                                                  const sql::ObRawExpr *expr,
                                                  share::schema::ObSchemaGetterGuard *schema_guard,
+                                                 const bool propagate_view_nullability,
                                                  bool &nullable,
                                                  bool &has_default,
                                                  bool &is_string_lob);

@@ -504,4 +504,13 @@ Optimization Info:
       Degree of Parallelisim is 1 because of table property
   Expr Constraints:
       1 result is TRUE
+show columns from information_schema.ROUTINES where Field in ('ROUTINE_SCHEMA', 'ROUTINE_TYPE');
+Field	Type	Null	Key	Default	Extra
+ROUTINE_SCHEMA	varchar(64)	NO			
+ROUTINE_TYPE	varchar(9)	NO			
+create or replace view v_sys_col as select SQL_PATH from information_schema.SCHEMATA;
+show columns from v_sys_col;
+Field	Type	Null	Key	Default	Extra
+SQL_PATH	varchar(512)	YES			
+drop view v_sys_col;
 drop database if exists view;
