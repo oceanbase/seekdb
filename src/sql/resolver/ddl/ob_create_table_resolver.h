@@ -33,6 +33,8 @@ namespace command {
 struct CreateTableCompileAdapter;
 struct CreateTableElementWriter;
 struct CreationIndexKeyWriter;
+struct CreationIndexPreparation;
+struct CreationIndexMaterialization;
 struct CreateTableProjectionWriter;
 struct CreationIndex;
 struct IndexColumnName;
@@ -68,6 +70,8 @@ private:
   friend struct command::CreateTableCompileAdapter;
   friend struct command::CreateTableElementWriter;
   friend struct command::CreationIndexKeyWriter;
+  friend struct command::CreationIndexPreparation;
+  friend struct command::CreationIndexMaterialization;
   friend struct command::CreateTableProjectionWriter;
 
   // types and constants

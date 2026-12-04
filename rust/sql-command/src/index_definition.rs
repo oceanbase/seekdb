@@ -416,9 +416,236 @@ impl<'a> TableIndex<'a> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InlineIndexPreparationError<E> {
+    Engine(E),
+    LocalPartition,
+}
+
+pub(crate) trait InlineIndexPreparation {
+    type Error;
+
+    fn resolve_name(&mut self) -> Result<(), Self::Error>;
+    fn apply_options(&mut self) -> Result<(), Self::Error>;
+    fn generate_argument(&mut self) -> Result<bool, Self::Error>;
+    fn apply_index_method(&mut self);
+}
+
+pub(crate) fn prepare_inline_index<P: InlineIndexPreparation>(
+    writer: &mut P, declared: bool, local_partition: bool,
+) -> Result<(), InlineIndexPreparationError<P::Error>> {
+    use InlineIndexPreparationError::*;
+    writer.resolve_name().map_err(Engine)?;
+    if declared {
+        writer.apply_options().map_err(Engine)?;
+    }
+    if local_partition {
+        return Err(LocalPartition);
+    }
+    if writer.generate_argument().map_err(Engine)? {
+        writer.apply_index_method();
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineIndexStorage {
+    Ordinary,
+    Vector,
+    Fulltext,
+    Multivalue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineIndexStep {
+    AssignArgument,
+    ApplyPartition,
+    RaiseLobThreshold,
+    AppendVector,
+    RememberVectorColumn,
+    AppendFulltext,
+    AppendMultivalue,
+    AppendPartitionResult,
+    AppendArgument,
+}
+
+pub(crate) trait InlineIndexMaterialization {
+    type Error;
+
+    fn apply(&mut self, step: InlineIndexStep) -> Result<(), Self::Error>;
+    fn storage(&self) -> InlineIndexStorage;
+    fn prepare_vector(&mut self) -> Result<bool, Self::Error>;
+}
+
+pub(crate) fn materialize_inline_index<M: InlineIndexMaterialization>(
+    writer: &mut M, partitioned: bool,
+) -> Result<(), M::Error> {
+    use InlineIndexStep::*;
+    writer.apply(AssignArgument)?;
+    if partitioned {
+        writer.apply(ApplyPartition)?;
+    }
+    match writer.storage() {
+        InlineIndexStorage::Vector => {
+            if writer.prepare_vector()? {
+                writer.apply(RaiseLobThreshold)?;
+            }
+            writer.apply(AppendVector)?;
+            writer.apply(RememberVectorColumn)
+        }
+        InlineIndexStorage::Fulltext => writer.apply(AppendFulltext),
+        InlineIndexStorage::Multivalue => writer.apply(AppendMultivalue),
+        InlineIndexStorage::Ordinary => {
+            writer.apply(AppendPartitionResult)?;
+            writer.apply(AppendArgument)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum InlineEvent {
+        Name,
+        Options,
+        Generate,
+        Method,
+        PrepareVector,
+        Apply(InlineIndexStep),
+    }
+
+    struct InlineWriter {
+        events: Vec<InlineEvent>,
+        failure: Option<InlineEvent>,
+        override_method: bool,
+        storage: InlineIndexStorage,
+        raise_lob_threshold: bool,
+    }
+
+    impl InlineWriter {
+        fn new(storage: InlineIndexStorage) -> Self {
+            Self {
+                events: Vec::new(),
+                failure: None,
+                override_method: false,
+                storage,
+                raise_lob_threshold: false,
+            }
+        }
+
+        fn visit(&mut self, event: InlineEvent) -> Result<(), InlineEvent> {
+            self.events.push(event);
+            if self.failure == Some(event) { Err(event) } else { Ok(()) }
+        }
+    }
+
+    impl InlineIndexPreparation for InlineWriter {
+        type Error = InlineEvent;
+
+        fn resolve_name(&mut self) -> Result<(), InlineEvent> {
+            self.visit(InlineEvent::Name)
+        }
+
+        fn apply_options(&mut self) -> Result<(), InlineEvent> {
+            self.visit(InlineEvent::Options)
+        }
+
+        fn generate_argument(&mut self) -> Result<bool, InlineEvent> {
+            self.visit(InlineEvent::Generate)?;
+            Ok(self.override_method)
+        }
+
+        fn apply_index_method(&mut self) {
+            self.events.push(InlineEvent::Method);
+        }
+    }
+
+    impl InlineIndexMaterialization for InlineWriter {
+        type Error = InlineEvent;
+
+        fn apply(&mut self, step: InlineIndexStep) -> Result<(), InlineEvent> {
+            self.visit(InlineEvent::Apply(step))
+        }
+
+        fn storage(&self) -> InlineIndexStorage {
+            self.storage
+        }
+
+        fn prepare_vector(&mut self) -> Result<bool, InlineEvent> {
+            self.visit(InlineEvent::PrepareVector)?;
+            Ok(self.raise_lob_threshold)
+        }
+    }
+
+    #[test]
+    fn inline_index_preparation_resolves_options_before_local_partition_rejection() {
+        use InlineEvent::*;
+        use InlineIndexPreparationError::*;
+
+        let mut writer = InlineWriter::new(InlineIndexStorage::Ordinary);
+        writer.failure = Some(Options);
+        assert_eq!(prepare_inline_index(&mut writer, true, true), Err(Engine(Options)));
+        assert_eq!(writer.events, [Name, Options]);
+
+        writer.failure = None;
+        writer.events.clear();
+        assert_eq!(prepare_inline_index(&mut writer, true, true), Err(LocalPartition));
+        assert_eq!(writer.events, [Name, Options]);
+
+        writer.events.clear();
+        writer.override_method = true;
+        assert_eq!(prepare_inline_index(&mut writer, false, false), Ok(()));
+        assert_eq!(writer.events, [Name, Generate, Method]);
+    }
+
+    #[test]
+    fn inline_index_materialization_checks_partition_before_appending_arguments() {
+        use InlineEvent::*;
+        use InlineIndexStep::*;
+        let mut writer = InlineWriter::new(InlineIndexStorage::Ordinary);
+        writer.failure = Some(Apply(ApplyPartition));
+        assert_eq!(materialize_inline_index(&mut writer, true), Err(Apply(ApplyPartition)));
+        assert_eq!(writer.events, [Apply(AssignArgument), Apply(ApplyPartition)]);
+
+        writer.failure = None;
+        writer.events.clear();
+        assert_eq!(materialize_inline_index(&mut writer, true), Ok(()));
+        assert_eq!(writer.events, [
+            Apply(AssignArgument), Apply(ApplyPartition), Apply(AppendPartitionResult), Apply(AppendArgument),
+        ]);
+
+        for (storage, step) in [
+            (InlineIndexStorage::Fulltext, AppendFulltext),
+            (InlineIndexStorage::Multivalue, AppendMultivalue),
+        ] {
+            let mut writer = InlineWriter::new(storage);
+            assert_eq!(materialize_inline_index(&mut writer, false), Ok(()));
+            assert_eq!(writer.events, [Apply(AssignArgument), Apply(step)]);
+        }
+    }
+
+    #[test]
+    fn vector_materialization_remembers_the_column_after_successful_append() {
+        use InlineEvent::*;
+        use InlineIndexStep::*;
+        let mut writer = InlineWriter::new(InlineIndexStorage::Vector);
+        writer.raise_lob_threshold = true;
+        writer.failure = Some(Apply(AppendVector));
+        assert_eq!(materialize_inline_index(&mut writer, false), Err(Apply(AppendVector)));
+        assert_eq!(writer.events, [
+            Apply(AssignArgument), PrepareVector, Apply(RaiseLobThreshold), Apply(AppendVector),
+        ]);
+
+        writer.failure = None;
+        writer.events.clear();
+        writer.raise_lob_threshold = false;
+        assert_eq!(materialize_inline_index(&mut writer, false), Ok(()));
+        assert_eq!(writer.events, [
+            Apply(AssignArgument), PrepareVector, Apply(AppendVector), Apply(RememberVectorColumn),
+        ]);
+    }
 
     #[test]
     fn alter_implicit_unique_keeps_its_scope_and_multivalue_flavor() {

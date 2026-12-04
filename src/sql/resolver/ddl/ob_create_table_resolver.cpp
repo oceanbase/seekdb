@@ -1977,6 +1977,173 @@ int32_t append_creation_index_key(CreationIndexKeyWriter &writer, bool first) no
 {
   return writer.append(first);
 }
+struct CreationIndexPreparation
+{
+  ObCreateTableResolver &resolver;
+  const CreationIndex &index;
+  const ObString &first_column_name;
+  bool functional;
+
+  int name()
+  {
+    resolver.has_index_using_type_ = false;
+    const ObString user_name = syntax_text(index.name);
+    return resolver.resolve_index_name(index.has_name ? &user_name : nullptr, first_column_name, functional);
+  }
+
+  int options()
+  {
+    const int ret = resolver.apply_index_options(index.options);
+    if (ret != OB_SUCCESS) {
+      SQL_RESV_LOG(WARN, "resolve index options failed", K(ret));
+    }
+    return ret;
+  }
+
+  InlineIndexFact generate()
+  {
+    const int ret = resolver.generate_index_arg(index);
+    return {ret, resolver.has_index_using_type_};
+  }
+
+  void set_method()
+  {
+    resolver.index_arg_.index_using_type_ = resolver.index_using_type_;
+  }
+};
+
+int32_t resolve_inline_index_name(CreationIndexPreparation &writer) noexcept
+{
+  return writer.name();
+}
+
+int32_t apply_inline_index_options(CreationIndexPreparation &writer) noexcept
+{
+  return writer.options();
+}
+
+InlineIndexFact generate_inline_index_argument(CreationIndexPreparation &writer) noexcept
+{
+  return writer.generate();
+}
+
+void apply_inline_index_method(CreationIndexPreparation &writer) noexcept
+{
+  writer.set_method();
+}
+
+struct CreationIndexMaterialization
+{
+  ObCreateTableResolver &resolver;
+  const CreationIndex &index;
+  ObCreateTableStmt &statement;
+  ObCreateIndexStmt &index_statement;
+  ObPartitionResolveResult &partition_result;
+  int64_t vector_column_id;
+
+  InlineIndexStorage storage() const
+  {
+    const auto type = resolver.index_arg_.index_type_;
+    if (is_vec_index(type)) {
+      return InlineIndexStorage::Vector;
+    } else if (is_fts_index(type)) {
+      return InlineIndexStorage::Fulltext;
+    } else if (is_multivalue_index(type)) {
+      return InlineIndexStorage::Multivalue;
+    }
+    return InlineIndexStorage::Ordinary;
+  }
+
+  int partition()
+  {
+    const int ret = resolver.apply_index_partition(index.partition, &index_statement);
+    if (ret == OB_SUCCESS) {
+      partition_result.get_part_fun_exprs() = index_statement.get_part_fun_exprs();
+      partition_result.get_part_values_exprs() = index_statement.get_part_values_exprs();
+      partition_result.get_subpart_fun_exprs() = index_statement.get_subpart_fun_exprs();
+      partition_result.get_template_subpart_values_exprs() = index_statement.get_template_subpart_values_exprs();
+      partition_result.get_individual_subpart_values_exprs() = index_statement.get_individual_subpart_values_exprs();
+    }
+    return ret;
+  }
+
+  InlineIndexFact prepare_vector()
+  {
+    if (!is_vec_index(resolver.vec_index_type_)) {
+      return {OB_ERR_UNEXPECTED, false};
+    }
+    auto &argument = index_statement.get_create_index_arg();
+    argument.index_type_ = resolver.vec_index_type_;
+    argument.index_schema_.set_index_params(resolver.index_params_);
+    return {OB_SUCCESS, ObVectorIndexUtil::should_set_max_lob_inrow_threshold_for_async_index(
+        statement.get_create_table_arg().schema_, resolver.vec_index_type_, resolver.index_params_)};
+  }
+
+  int apply(InlineIndexStep step)
+  {
+    auto &argument = index_statement.get_create_index_arg();
+    auto &table = statement.get_create_table_arg().schema_;
+    auto &results = statement.get_index_partition_resolve_results();
+    auto &indexes = statement.get_index_arg_list();
+    switch (step) {
+      case InlineIndexStep::AssignArgument:
+        resolver.index_arg_.index_key_ = static_cast<int64_t>(resolver.index_keyname_);
+        return argument.assign(resolver.index_arg_);
+      case InlineIndexStep::ApplyPartition:
+        return partition();
+      case InlineIndexStep::RaiseLobThreshold:
+        table.set_lob_inrow_threshold(OB_MAX_LOB_INROW_THRESHOLD_FOR_VEC_ASYNC_INDEX);
+        return OB_SUCCESS;
+      case InlineIndexStep::AppendVector:
+        return ObVecIndexBuilderUtil::append_vec_args(table, partition_result, argument,
+            resolver.have_generate_vec_arg_, resolver.have_generate_fts_arg_, results, indexes,
+            resolver.allocator_, resolver.session_info_);
+      case InlineIndexStep::RememberVectorColumn: {
+        const int ret = resolver.vec_index_col_ids_.push_back(vector_column_id);
+        if (ret == OB_SUCCESS) {
+          resolver.has_vec_index_ = true;
+        }
+        return ret;
+      }
+      case InlineIndexStep::AppendFulltext: {
+        const int ret = ObDDLResolver::append_fts_args(table, partition_result, argument,
+            resolver.have_generate_fts_arg_, results, indexes, resolver.allocator_);
+        if (ret == OB_SUCCESS) {
+          resolver.has_fts_index_ = true;
+        }
+        return ret;
+      }
+      case InlineIndexStep::AppendMultivalue: {
+        const int ret = ObDDLResolver::append_multivalue_args(table, partition_result, argument,
+            resolver.have_generate_fts_arg_, results, indexes, resolver.allocator_);
+        if (ret == OB_SUCCESS) {
+          resolver.has_multivalue_index_ = true;
+        }
+        return ret;
+      }
+      case InlineIndexStep::AppendPartitionResult:
+        return results.push_back(partition_result);
+      case InlineIndexStep::AppendArgument:
+        return indexes.push_back(argument);
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+};
+
+InlineIndexStorage read_inline_index_storage(const CreationIndexMaterialization &writer) noexcept
+{
+  return writer.storage();
+}
+
+InlineIndexFact prepare_inline_vector_argument(CreationIndexMaterialization &writer) noexcept
+{
+  return writer.prepare_vector();
+}
+
+int32_t apply_inline_index_step(CreationIndexMaterialization &writer, InlineIndexStep step) noexcept
+{
+  return writer.apply(step);
+}
 } // namespace command
 
 int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
@@ -2013,89 +2180,19 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
     }
 
     if (OB_SUCC(ret)) {
-      has_index_using_type_ = false;
-      const ObString user_name = syntax_text(index.name);
-      if (OB_FAIL(resolve_index_name(index.has_name ? &user_name : nullptr, first_column_name, functional_index))) {
-      } else if (index.declared && OB_FAIL(apply_index_options(index.options))) {
-        SQL_RESV_LOG(WARN, "resolve index options failed", K(ret));
-      } else if (index.local_with_partition) {
+      command::CreationIndexPreparation writer{*this, index, first_column_name, functional_index};
+      const auto prepared = command::prepare_creation_inline_index(writer, index.declared, index.local_with_partition);
+      ret = prepared.code;
+      if (prepared.local_partition) {
         ret = OB_NOT_SUPPORTED;
         LOG_USER_ERROR(OB_NOT_SUPPORTED, "specify partition option of local index");
-      } else if (OB_FAIL(generate_index_arg(index))) {
-      } else {
-        if (has_index_using_type_) {
-          index_arg_.index_using_type_ = index_using_type_;
-        }
       }
     }
     if (OB_SUCC(ret)) {
-      HEAP_VARS_2((ObCreateIndexStmt, create_index_stmt), (ObPartitionResolveResult, resolve_result))  {
-        ObCreateIndexArg &create_index_arg = create_index_stmt.get_create_index_arg();
-        ObSArray<ObPartitionResolveResult> &resolve_results = create_table_stmt->get_index_partition_resolve_results();
-        ObSArray<obcall::ObCreateIndexArg> &index_arg_list = create_table_stmt->get_index_arg_list();
-        index_arg_.index_key_ = static_cast<int64_t>(index_keyname_);
-        if (OB_FAIL(create_index_arg.assign(index_arg_))) {
-        } else if (index.has_partition) {
-          if (OB_FAIL(apply_index_partition(index.partition, &create_index_stmt))) {
-          } else {
-            resolve_result.get_part_fun_exprs() = create_index_stmt.get_part_fun_exprs();
-            resolve_result.get_part_values_exprs() = create_index_stmt.get_part_values_exprs();
-            resolve_result.get_subpart_fun_exprs() = create_index_stmt.get_subpart_fun_exprs();
-            resolve_result.get_template_subpart_values_exprs() = create_index_stmt.get_template_subpart_values_exprs();
-            resolve_result.get_individual_subpart_values_exprs() = create_index_stmt.get_individual_subpart_values_exprs();
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (is_vec_index(index_arg_.index_type_)) {
-            // refresh vector index type
-            if (!is_vec_index(vec_index_type_)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (FALSE_IT(create_index_arg.index_type_ = vec_index_type_)) {
-            } else if (FALSE_IT(create_index_arg.index_schema_.set_index_params(index_params_))) {
-            } else if (ObVectorIndexUtil::should_set_max_lob_inrow_threshold_for_async_index(
-                           tbl_schema, vec_index_type_, index_params_)
-                       && FALSE_IT(tbl_schema.set_lob_inrow_threshold(OB_MAX_LOB_INROW_THRESHOLD_FOR_VEC_ASYNC_INDEX))) {
-            } else if (OB_FAIL(ObVecIndexBuilderUtil::append_vec_args(tbl_schema,
-                                                                      resolve_result,
-                                                                      create_index_arg,
-                                                                      have_generate_vec_arg_,
-                                                                      have_generate_fts_arg_,
-                                                                      resolve_results,
-                                                                      index_arg_list,
-                                                                      allocator_,
-                                                                      session_info_))) {
-            } else if (OB_FAIL(vec_index_col_ids_.push_back(vec_index_col_id))) {
-            } else {
-              has_vec_index_ = true;
-            }
-          } else if (is_fts_index(index_arg_.index_type_)) {
-            if (OB_FAIL(ObDDLResolver::append_fts_args(tbl_schema,
-                                                       resolve_result,
-                                                       create_index_arg,
-                                                       have_generate_fts_arg_,
-                                                       resolve_results,
-                                                       index_arg_list,
-                                                       allocator_))) {
-            } else {
-              has_fts_index_ = true;
-            }
-          } else if (is_multivalue_index(index_arg_.index_type_)) {
-            if (OB_FAIL(ObDDLResolver::append_multivalue_args(tbl_schema,
-                                                              resolve_result,
-                                                              create_index_arg,
-                                                              have_generate_fts_arg_,
-                                                              resolve_results,
-                                                              index_arg_list,
-                                                              allocator_))) {
-            } else {
-              has_multivalue_index_ = true;
-            }
-          } else {
-            if (OB_FAIL(resolve_results.push_back(resolve_result))) {
-            } else if (OB_FAIL(index_arg_list.push_back(create_index_arg))) {
-            }
-          }
-        }
+      HEAP_VARS_2((ObCreateIndexStmt, create_index_stmt), (ObPartitionResolveResult, resolve_result)) {
+        command::CreationIndexMaterialization writer{
+          *this, index, *create_table_stmt, create_index_stmt, resolve_result, vec_index_col_id};
+        ret = command::materialize_creation_inline_index(writer, index.has_partition);
       }
     }
   }

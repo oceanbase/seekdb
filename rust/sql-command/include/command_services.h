@@ -1267,6 +1267,18 @@ InlineKeyColumn read_creation_index_key_column(const CreationIndexKeyWriter &wri
 int32_t check_creation_index_key_domain(CreationIndexKeyWriter &writer, size_t slot) noexcept;
 RowWidthLength measure_creation_index_key(const CreationIndexKeyWriter &writer) noexcept;
 int32_t append_creation_index_key(CreationIndexKeyWriter &writer, bool first) noexcept;
+struct CreationIndexPreparation;
+struct CreationIndexMaterialization;
+struct InlineIndexFact;
+enum class InlineIndexStorage : uint8_t;
+enum class InlineIndexStep : uint8_t;
+int32_t resolve_inline_index_name(CreationIndexPreparation &writer) noexcept;
+int32_t apply_inline_index_options(CreationIndexPreparation &writer) noexcept;
+InlineIndexFact generate_inline_index_argument(CreationIndexPreparation &writer) noexcept;
+void apply_inline_index_method(CreationIndexPreparation &writer) noexcept;
+InlineIndexStorage read_inline_index_storage(const CreationIndexMaterialization &writer) noexcept;
+InlineIndexFact prepare_inline_vector_argument(CreationIndexMaterialization &writer) noexcept;
+int32_t apply_inline_index_step(CreationIndexMaterialization &writer, InlineIndexStep step) noexcept;
 struct ProjectionFact;
 struct ProjectionSourceDefault;
 struct ProjectionTarget;

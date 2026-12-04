@@ -3342,6 +3342,29 @@ mod ffi {
         functional: bool,
     }
 
+    struct InlineIndexPreparationResult {
+        code: i32,
+        local_partition: bool,
+    }
+
+    struct InlineIndexFact {
+        code: i32,
+        value: bool,
+    }
+
+    enum InlineIndexStorage { Ordinary, Vector, Fulltext, Multivalue }
+    enum InlineIndexStep {
+        AssignArgument,
+        ApplyPartition,
+        RaiseLobThreshold,
+        AppendVector,
+        RememberVectorColumn,
+        AppendFulltext,
+        AppendMultivalue,
+        AppendPartitionResult,
+        AppendArgument,
+    }
+
     struct IndexKeyMemberFact {
         available: bool,
         id_matches: bool,
@@ -7297,6 +7320,15 @@ mod ffi {
         fn check_creation_index_key_domain(writer: Pin<&mut CreationIndexKeyWriter>, slot: usize) -> i32;
         fn measure_creation_index_key(writer: &CreationIndexKeyWriter) -> RowWidthLength;
         fn append_creation_index_key(writer: Pin<&mut CreationIndexKeyWriter>, first: bool) -> i32;
+        type CreationIndexPreparation;
+        fn resolve_inline_index_name(writer: Pin<&mut CreationIndexPreparation>) -> i32;
+        fn apply_inline_index_options(writer: Pin<&mut CreationIndexPreparation>) -> i32;
+        fn generate_inline_index_argument(writer: Pin<&mut CreationIndexPreparation>) -> InlineIndexFact;
+        fn apply_inline_index_method(writer: Pin<&mut CreationIndexPreparation>);
+        type CreationIndexMaterialization;
+        fn read_inline_index_storage(writer: &CreationIndexMaterialization) -> InlineIndexStorage;
+        fn prepare_inline_vector_argument(writer: Pin<&mut CreationIndexMaterialization>) -> InlineIndexFact;
+        fn apply_inline_index_step(writer: Pin<&mut CreationIndexMaterialization>, step: InlineIndexStep) -> i32;
         fn read_projection(writer: Pin<&mut CreateTableProjectionWriter>, slot: usize) -> ProjectionFact;
         fn read_projection_source_default(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionSourceDefault;
         fn apply_projection_default(writer: Pin<&mut CreateTableProjectionWriter>, value: ProjectionDefault) -> i32;
@@ -8115,6 +8147,10 @@ mod ffi {
             writer: Pin<&mut CreationIndexKeyWriter>, columns: &[IndexColumnInput<'_>],
             form: IndexForm, limit: i64, invalid_form: i32,
         ) -> InlineKeyBuildResult;
+        fn prepare_creation_inline_index(
+            writer: Pin<&mut CreationIndexPreparation>, declared: bool, local_partition: bool,
+        ) -> InlineIndexPreparationResult;
+        fn materialize_creation_inline_index(writer: Pin<&mut CreationIndexMaterialization>, partitioned: bool) -> i32;
         fn inline_index_width(input: InlineIndexWidth) -> InlineIndexWidthResult;
         fn validate_index_key_catalog(
             catalog: &IndexKeyCatalog, columns: usize, byte_limit: i64,
@@ -12264,6 +12300,91 @@ fn build_creation_index_keys(
         result.code = invalid_form;
     }
     result
+}
+
+struct CreationIndexPreparationWire<'a>(Pin<&'a mut ffi::CreationIndexPreparation>);
+
+impl crate::index_definition::InlineIndexPreparation for CreationIndexPreparationWire<'_> {
+    type Error = i32;
+
+    fn resolve_name(&mut self) -> Result<(), i32> {
+        service_result(ffi::resolve_inline_index_name(self.0.as_mut()))
+    }
+
+    fn apply_options(&mut self) -> Result<(), i32> {
+        service_result(ffi::apply_inline_index_options(self.0.as_mut()))
+    }
+
+    fn generate_argument(&mut self) -> Result<bool, i32> {
+        let argument = ffi::generate_inline_index_argument(self.0.as_mut());
+        service_result(argument.code)?;
+        Ok(argument.value)
+    }
+
+    fn apply_index_method(&mut self) {
+        ffi::apply_inline_index_method(self.0.as_mut());
+    }
+}
+
+fn prepare_creation_inline_index(
+    writer: Pin<&mut ffi::CreationIndexPreparation>, declared: bool, local_partition: bool,
+) -> ffi::InlineIndexPreparationResult {
+    use crate::index_definition::{prepare_inline_index, InlineIndexPreparationError};
+    let (code, local_partition) = match prepare_inline_index(
+        &mut CreationIndexPreparationWire(writer), declared, local_partition,
+    ) {
+        Ok(()) => (0, false),
+        Err(InlineIndexPreparationError::Engine(code)) => (code, false),
+        Err(InlineIndexPreparationError::LocalPartition) => (0, true),
+    };
+    ffi::InlineIndexPreparationResult { code, local_partition }
+}
+
+struct CreationIndexMaterializationWire<'a>(Pin<&'a mut ffi::CreationIndexMaterialization>);
+
+impl crate::index_definition::InlineIndexMaterialization for CreationIndexMaterializationWire<'_> {
+    type Error = i32;
+
+    fn apply(&mut self, step: crate::index_definition::InlineIndexStep) -> Result<(), i32> {
+        use crate::index_definition::InlineIndexStep::*;
+        use ffi::InlineIndexStep as Wire;
+        let step = match step {
+            AssignArgument => Wire::AssignArgument,
+            ApplyPartition => Wire::ApplyPartition,
+            RaiseLobThreshold => Wire::RaiseLobThreshold,
+            AppendVector => Wire::AppendVector,
+            RememberVectorColumn => Wire::RememberVectorColumn,
+            AppendFulltext => Wire::AppendFulltext,
+            AppendMultivalue => Wire::AppendMultivalue,
+            AppendPartitionResult => Wire::AppendPartitionResult,
+            AppendArgument => Wire::AppendArgument,
+        };
+        service_result(ffi::apply_inline_index_step(self.0.as_mut(), step))
+    }
+
+    fn storage(&self) -> crate::index_definition::InlineIndexStorage {
+        use crate::index_definition::InlineIndexStorage;
+        use ffi::InlineIndexStorage as Wire;
+        match ffi::read_inline_index_storage(&self.0) {
+            Wire::Vector => InlineIndexStorage::Vector,
+            Wire::Fulltext => InlineIndexStorage::Fulltext,
+            Wire::Multivalue => InlineIndexStorage::Multivalue,
+            _ => InlineIndexStorage::Ordinary,
+        }
+    }
+
+    fn prepare_vector(&mut self) -> Result<bool, i32> {
+        let argument = ffi::prepare_inline_vector_argument(self.0.as_mut());
+        service_result(argument.code)?;
+        Ok(argument.value)
+    }
+}
+
+fn materialize_creation_inline_index(
+    writer: Pin<&mut ffi::CreationIndexMaterialization>, partitioned: bool,
+) -> i32 {
+    crate::index_definition::materialize_inline_index(&mut CreationIndexMaterializationWire(writer), partitioned)
+        .err().unwrap_or(0)
 }
 
 fn inline_index_width(input: ffi::InlineIndexWidth) -> ffi::InlineIndexWidthResult {
