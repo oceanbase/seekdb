@@ -1360,7 +1360,7 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
     } else {
         let ty = input.scalar_type()?;
         match ty.scalar {
-            Varchar | Character | HexString | TinyText | Text | MediumText | LongText
+            Varchar | Character | HexString | TinyText | Text | MediumText | LongText | Enum | Set
             | Integer(_) | Decimal | CompactDecimal | UnsignedDecimal
             | Float32 | Float64 | UnsignedFloat32 | UnsignedFloat64 => characters || ty.nullable,
             _ => return None,
@@ -1575,7 +1575,7 @@ fn string_edit_type(
         }
         StringEditFunction::Repeat => {
             let null_source = crate::set::is_null_output(source);
-            let source_scalar = source.scalar_type().map(|ty| ty.scalar);
+            let source_scalar = source.scalar_type().map(|ty| ty.enum_set_labels().scalar);
             let supported_source = source_scalar.is_some_and(|scalar| match scalar {
                 ScalarType::Character | ScalarType::Varchar | ScalarType::HexString
                 | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText
@@ -1952,7 +1952,7 @@ fn string_result_type(input: &Expression, connection_collation: u16) -> Option<C
     let (scalar, length, collation, length_in_characters) = if crate::set::is_null_output(input) {
         (Varchar, 0, BINARY_COLLATION, false)
     } else {
-        let ty = input.scalar_type()?;
+        let ty = input.scalar_type()?.enum_set_labels();
         match ty.scalar {
             Varchar | Character | HexString => (Varchar, ty.length, ty.collation, ty.length_in_characters),
             TinyText | Text | MediumText | LongText => (ty.scalar, ty.length, ty.collation, ty.length_in_characters),
@@ -2052,7 +2052,7 @@ fn concat_type(
         if crate::set::is_null_output(operand) {
             continue;
         }
-        let ty = operand.scalar_type()?;
+        let ty = operand.scalar_type()?.enum_set_labels();
         let width = match ty.scalar {
             Varchar | Character | TinyText | Text | MediumText | LongText | HexString => {
                 lob |= matches!(ty.scalar, Text | MediumText | LongText);
@@ -2572,7 +2572,7 @@ fn inferred_string_cast_length(
     if crate::set::is_null_output(value) {
         return Some((0, false));
     }
-    let ty = value.scalar_type()?;
+    let ty = value.scalar_type()?.enum_set_labels();
     let literal_length = match value {
         Expression::Literal(literal) if literal.form == LiteralForm::Hex && literal.bytes.is_empty() => {
             return Some((-1, false));
@@ -2641,7 +2641,7 @@ fn integer_cast_metadata(value: &Expression) -> Option<(i16, bool)> {
                 i32::from(ty.precision.max(default))
             }
         }
-        ScalarType::Character | ScalarType::Varchar | ScalarType::HexString => ty.length,
+        ScalarType::Character | ScalarType::Varchar | ScalarType::HexString | ScalarType::Enum | ScalarType::Set => ty.length,
         ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
             if ty.precision > 0 && ty.scale >= 0 =>
         {
