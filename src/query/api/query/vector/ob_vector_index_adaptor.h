@@ -709,9 +709,7 @@ public:
                         ObVectorQueryConditions *query_cond,
                         ObVectorQueryVidIterator *&vids_iter);
 
-  uint64_t get_all_vsag_mem_used() {
-    return ATOMIC_LOAD(all_vsag_use_mem_);
-  }
+  uint64_t get_all_vsag_mem_used();
   int get_incr_vsag_mem_hold();
   int get_snap_vsag_mem_hold();
   ObIAllocator *get_allocator() { return allocator_; }

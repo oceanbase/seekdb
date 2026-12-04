@@ -25,3 +25,49 @@
 //! pinned to an exact stable version.
 
 mod bridge;
+
+pub fn l2_norm_square(a: &[f32]) -> f32 {
+    simsimd::SpatialSimilarity::dot(a, a).map_or(f32::NAN, |square| square as f32)
+}
+
+pub fn l2_square_saturating_f32(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return f32::NAN;
+    }
+    let square =
+        simsimd::SpatialSimilarity::sqeuclidean(a, b).map_or(f32::NAN, |square| square as f32);
+    let bitwise_different = a
+        .iter()
+        .zip(b)
+        .any(|(left, right)| left.to_bits() != right.to_bits());
+    if !square.is_finite()
+        || (square > 0.0 && square < f32::MIN_POSITIVE)
+        || (square == 0.0 && bitwise_different)
+    {
+        let reference = a.iter().zip(b).fold(0.0_f64, |sum, (left, right)| {
+            let difference = f64::from(*left) - f64::from(*right);
+            sum + difference * difference
+        });
+        if reference > f64::from(f32::MAX) {
+            f32::MAX
+        } else {
+            reference as f32
+        }
+    } else {
+        square
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saturating_l2_preserves_small_and_large_finite_distances() {
+        let tiny = l2_square_saturating_f32(&[0.0], &[1.0e-19]);
+        assert!(tiny > 0.0 && tiny < f32::MIN_POSITIVE);
+
+        let large = l2_square_saturating_f32(&[f32::MAX], &[-f32::MAX]);
+        assert_eq!(f32::MAX, large);
+    }
+}

@@ -28,6 +28,7 @@
 #include "storage/tx_storage/ob_ls_service.h"
 #include "query/engine/expr/ob_expr_lob_utils.h"
 #include "query/engine/expr/ob_array_expr_utils.h"
+#include "data_plane/vector/ob_vector_common_util.h"
 
 using namespace oceanbase::storage;
 using namespace oceanbase::common;

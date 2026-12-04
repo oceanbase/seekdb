@@ -151,6 +151,7 @@ cc_library(
         "//src/share:lob_runtime",
         "//src/share:schema_registry",
         "//bazel/third_party:roaring_headers",
+        "//rust:vector_engine_headers",
     ],
     includes = ["api"],
     features = ["layering_check"],

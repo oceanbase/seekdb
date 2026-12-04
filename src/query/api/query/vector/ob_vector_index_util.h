@@ -126,11 +126,6 @@ enum ObVectorIndexAlgorithmType : uint16_t
   VIAT_MAX
 };
 
-enum ObKmeansAlgoType
-{
-  KAT_ELKAN = 0,
-  KAT_MAX
-};
 const static double VEC_ESTIMATE_MEMORY_FACTOR = 2.0;
 constexpr static uint32_t VEC_INDEX_MIN_METRIC = 8;
 constexpr static int64_t MAX_DIM_LIMITED = 4096;

@@ -37,6 +37,7 @@
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "query/vector/ob_vector_index_adaptor.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
+#include "storage/allocator/ob_vector_allocator.h"
 #include "share/roaringbitmap/ob_rb_memory_mgr.h"
 #include "lib/file/ob_string_util.h"
 #include "share/object/ob_array_cast.h"
@@ -5441,7 +5442,7 @@ bool ObVectorIndexUtil::check_vector_index_memory(
       int64_t bitmap_mem_used = 0;
       int64_t mem_limited_size = 0;
       int64_t estimate_memory = 0;
-      int64_t all_vsag_mem_used = ATOMIC_LOAD(service->get_all_vsag_use_mem());
+      int64_t all_vsag_mem_used = get_vector_memory_used(service->get_all_vsag_use_mem());
       int64_t hold_mem = shared_mem_mgr->vector_allocator().hold();
       if (OB_ISNULL(mem_mgr = ::oceanbase::share::server_service<::oceanbase::common::ObRbMemMgr>())) {
       } else {

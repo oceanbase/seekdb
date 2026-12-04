@@ -40,5 +40,6 @@ http-client = { path = "../http-client", optional = true }
 standby-rpc = { path = "../standby-rpc" }
 math = { path = "../math" }
 vector-kernels = { path = "../vector-kernels" }
+vector-engine = { path = "../vector-engine" }
 path-utils = { path = "../path-utils" }
 micro-block = { path = "../micro-block" }

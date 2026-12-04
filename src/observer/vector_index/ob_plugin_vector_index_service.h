@@ -349,7 +349,6 @@ public:
 
   // feature interfaces
   ObVecIndexAsyncTaskHandler &get_vec_async_task_handle() { return vec_async_task_handle_; }
-  ObKmeansBuildTaskHandler& get_kmeans_build_handler() { return kmeans_build_task_handler_; };
   int get_embedding_task_handler(ObEmbeddingTaskHandler *&handler);
   int get_adapter_inst_guard(ObTabletID tablet_id, ObPluginVectorIndexAdapterGuard &adapter_guard);
   int get_build_helper_inst_guard(const ObIvfHelperKey &key, ObIvfBuildHelperGuard &helper_guard);
@@ -448,7 +447,6 @@ private:
   bool is_vec_async_task_started_;
   ObPluginVectorIndexMgr *single_index_mgr_;
   ObVecIndexAsyncTaskHandler vec_async_task_handle_;
-  ObKmeansBuildTaskHandler kmeans_build_task_handler_;
   ObEmbeddingTaskHandler embedding_task_handler_;
 
 public:

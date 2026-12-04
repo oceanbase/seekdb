@@ -71,6 +71,11 @@ MODULES = {
     "uuid-generator": {"bridge": "src/bridge.rs"},
     "math": {"bridge": "src/bridge.rs"},
     "vector-kernels": {"bridge": "src/bridge.rs"},
+    "vector-engine": {
+        "bridge": "src/bridge.rs",
+        "headers": ["include/vsag_backend.h"],
+        "deps": ["//rust/vector-engine:vsag_backend_headers"],
+    },
     "path-utils": {"bridge": "src/bridge.rs"},
     "in-process": {
         "bridge": "src/bridge.rs",

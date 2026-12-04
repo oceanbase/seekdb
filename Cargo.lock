@@ -1697,6 +1697,7 @@ dependencies = [
  "storage-io",
  "tmp-file",
  "uuid-generator",
+ "vector-engine",
  "vector-kernels",
  "wal",
  "xml-parser",
@@ -2398,6 +2399,14 @@ dependencies = [
  "sval_json",
  "sval_ref",
  "sval_serde",
+]
+
+[[package]]
+name = "vector-engine"
+version = "0.1.0"
+dependencies = [
+ "cxx",
+ "vector-kernels",
 ]
 
 [[package]]

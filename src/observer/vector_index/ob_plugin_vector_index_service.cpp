@@ -951,7 +951,7 @@ void ObPluginVectorIndexService::stop()
       vec_async_task_sched_->stop();
     }
     get_vec_async_task_handle().stop();
-    kmeans_build_task_handler_.stop();
+    vector_engine::cancel_training(reinterpret_cast<uintptr_t>(all_vsag_use_mem_));
     embedding_task_handler_.stop();
   }
 }
@@ -963,7 +963,6 @@ void ObPluginVectorIndexService::wait()
     if (OB_NOT_NULL(vec_async_task_sched_)) {
       vec_async_task_sched_->wait();
     }
-    kmeans_build_task_handler_.wait();
     embedding_task_handler_.wait();
   }
 }

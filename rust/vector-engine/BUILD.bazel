@@ -1,0 +1,83 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("//bazel:defs.bzl", "cc_import", "cc_library")
+
+package(default_visibility = ["//rust:__subpackages__"])
+
+exports_files(
+    ["src/bridge.rs", "include/vsag_backend.h"],
+    visibility = ["//rust:__pkg__"],
+)
+
+cc_library(
+    name = "vsag_backend_headers",
+    hdrs = ["include/vsag_backend.h"],
+    deps = ["//rust:cxx_headers"],
+    visibility = ["//rust:__pkg__"],
+)
+
+cc_library(
+    name = "vsag_backend",
+    srcs = ["src/vsag_backend.cpp"],
+    deps = [
+        ":vsag_backend_headers",
+        "//rust:vector_engine_headers",
+    ],
+    implementation_deps = ["//bazel/third_party:vsag_sdk"],
+)
+
+cc_import(
+    name = "vsag_test_roaring",
+    static_library = "@third_party_native//:lib/libroaring.a",
+)
+
+cc_import(
+    name = "vsag_test_gfortran",
+    static_library = "@third_party_native//:lib/libgfortran_static.a",
+)
+
+cc_import(
+    name = "vsag_test_quadmath",
+    static_library = "@third_party_native//:lib/libquadmath_static.a",
+)
+
+cc_import(
+    name = "vsag_test_gomp",
+    static_library = "@third_party_native//:lib/libgomp_static.a",
+)
+
+cc_library(
+    name = "vsag_test_aio",
+    additional_linker_inputs = ["@third_party_native//:lib/libaio.so"],
+    linkopts = ["-laio"],
+)
+
+rust_library(
+    name = "vector_engine",
+    crate_root = "src/lib.rs",
+    srcs = glob(["src/**/*.rs"]),
+    edition = crate_edition(),
+    version = "0.1.0",
+    deps = all_crate_deps(normal = True) + ["//rust/vector-kernels:vector_kernels"],
+    link_deps = [":vsag_backend", "//rust:vector_engine_bridge"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    aliases = aliases(),
+    tags = ["no-remote"],
+)
+
+rust_test(
+    name = "vector_engine_test",
+    crate = ":vector_engine",
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    link_deps = [
+        ":vsag_test_roaring",
+        ":vsag_test_gfortran",
+        ":vsag_test_quadmath",
+        ":vsag_test_gomp",
+        ":vsag_test_aio",
+    ],
+    tags = ["no-remote"],
+)

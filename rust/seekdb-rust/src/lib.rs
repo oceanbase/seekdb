@@ -38,6 +38,7 @@ pub use standby_rpc;
 pub use sql_parser;
 pub use storage_io;
 pub use uuid_generator;
+pub use vector_engine;
 pub use vector_kernels;
 pub use tmp_file;
 pub use wal;

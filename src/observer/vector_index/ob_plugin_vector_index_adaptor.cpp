@@ -40,6 +40,11 @@ namespace oceanbase
 namespace share
 {
 
+uint64_t ObPluginVectorIndexAdaptor::get_all_vsag_mem_used()
+{
+  return get_vector_memory_used(all_vsag_use_mem_);
+}
+
 ObVectorIndexInfo::ObVectorIndexInfo()
   : rowkey_vid_table_id_(common::OB_INVALID_ID),
     vid_rowkey_table_id_(common::OB_INVALID_ID),
@@ -724,7 +729,7 @@ int ObPluginVectorIndexAdaptor::fill_vector_index_info(ObVectorIndexInfo &info)
              "snap_data.scn=%" PRIu64 ";", snap_data_->scn_.get_val_for_inner_table_field()))) {
   } else if (nullptr != all_vsag_use_mem_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
-             "all_index_mem_used=%" PRIu64 ";", ATOMIC_LOAD(all_vsag_use_mem_)))) {
+             "all_index_mem_used=%" PRIu64 ";", get_vector_memory_used(all_vsag_use_mem_)))) {
   } else {
     ObRbMemMgr *mem_mgr = nullptr;
     

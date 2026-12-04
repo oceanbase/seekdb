@@ -16,10 +16,9 @@
 
 #ifndef OB_VECTOR_UTIL_H
 #define OB_VECTOR_UTIL_H
+#include <float.h>
 #include <stdint.h>
 #include <vsag/allocator.h>
-#include <vsag/logger.h>
-#include <vsag/iterator_context.h>
 #include <fstream>
 #include <string>
 #include "lib/allocator/page_arena.h"
@@ -32,26 +31,25 @@ namespace obvectorutil {
 
 typedef obvsag::CreateIndexParam CreateIndexParam;
 
-class ObVsagLogger : public vsag::Logger {
+class ObVsagLogger {
     public:
-    void SetLevel(Level Log_level) override;
-    void
-    Trace(const std::string& msg) override;
+    void SetLevel(int32_t log_level);
+    void Trace(const std::string& msg);
 
     void
-    Debug(const std::string& msg) override;
+    Debug(const std::string& msg);
 
     void
-    Info(const std::string& msg) override;
+    Info(const std::string& msg);
 
     void
-    Warn(const std::string& msg) override;
+    Warn(const std::string& msg);
 
     void
-    Error(const std::string& msg) override;
+    Error(const std::string& msg);
 
     void
-    Critical(const std::string& msg) override;
+    Critical(const std::string& msg);
 };
 
 int init_vasg_logger(void* logger);

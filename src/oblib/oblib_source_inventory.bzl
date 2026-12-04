@@ -305,7 +305,6 @@ OBLIB_UNITY_GROUPS = {
             language = "c++",
             srcs = [
                 "src/oblib/lib/vector/ob_vector_util.cpp",
-                "src/oblib/lib/vector/ob_vsag_adaptor.cpp",
             ],
         ),
         struct(

@@ -50,11 +50,13 @@ fn l2_square_flt_f32(a: &[f32], b: &[f32]) -> f32 {
     }
     // simsimd's f32 kernels return the Distance (f64) accumulator even for
     // f32 inputs; the internal interface keeps the historical f32 result.
-    f32::sqeuclidean(a, b).map(|square| square as f32).unwrap_or(f32::NAN)
+    f32::sqeuclidean(a, b)
+        .map(|square| square as f32)
+        .unwrap_or(f32::NAN)
 }
 
 fn l2_norm_square_f32(a: &[f32]) -> f32 {
-    f32::dot(a, a).map(|norm| norm as f32).unwrap_or(f32::NAN)
+    crate::l2_norm_square(a)
 }
 
 fn fvec_madd_f32(a: &[f32], bf: f32, b: &[f32], c: &mut [f32]) {
@@ -94,9 +96,13 @@ mod tests {
                 let mut a = Vec::with_capacity(dim);
                 let mut b = Vec::with_capacity(dim);
                 for _ in 0..dim {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
                     let x = ((state >> 40) as f32 / (1u64 << 24) as f32) - 0.5;
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
                     let y = ((state >> 40) as f32 / (1u64 << 24) as f32) - 0.5;
                     a.push(x);
                     b.push(y);

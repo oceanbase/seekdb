@@ -37,6 +37,7 @@ rust_static_library(
         "//rust/json",
         "//rust/math",
         "//rust/vector-kernels:vector_kernels",
+        "//rust/vector-engine:vector_engine",
         "//rust/path-utils:path_utils",
     ] + select({
         "@platforms//os:emscripten": [],

@@ -72,7 +72,6 @@ public:
       const share::ObIvfHelperKey &key) = 0;
   virtual int get_embedding_task_handler(
       share::ObEmbeddingTaskHandler *&handler) = 0;
-  virtual share::ObKmeansBuildTaskHandler &get_kmeans_build_handler() = 0;
   virtual lib::MemoryContext &get_memory_context() = 0;
   virtual uint64_t *get_all_vsag_use_mem() = 0;
 };
