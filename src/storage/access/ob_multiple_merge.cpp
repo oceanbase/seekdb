@@ -475,7 +475,7 @@ int ObMultipleMerge::pin_local_read(const data_plane::ILocalReadView &view, Tabl
       proof = iter.certify_complete_transaction_rows(generate_read_tables_version(), applies_truncate_filter);
     }
   }
-  return read.open(view, iter_param.tablet_id_, iter, proof);
+  return read.open(view, iter_param.tablet_id_, iter, proof, param.pin_tables_);
 }
 
 int ObMultipleMerge::check_local_physical_range(const ObDatumRange &range) const
@@ -1320,6 +1320,8 @@ int ObMultipleMerge::open(const data_plane::ILocalReadView *view,
     TabletPhysicalRead previous_read(std::move(local_physical_read_));
     ObMultipleMerge::reuse();
     if (view != nullptr && OB_FAIL(pin_local_read(*view, local_physical_read_))) {
+    } else if (view != nullptr && needs_overlay != nullptr && local_physical_read() == nullptr) {
+      *needs_overlay = false;
     } else if (view != nullptr && needs_overlay != nullptr) {
       if (allow_overlay || (ret = local_physical_read()->check_physical_scan()) == OB_NOT_SUPPORTED) {
         ret = OB_SUCCESS;

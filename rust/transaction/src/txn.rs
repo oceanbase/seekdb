@@ -34,7 +34,7 @@ use std::{
     num::{NonZeroU64, NonZeroUsize},
     ops::{Bound, Bound::{Excluded, Included, Unbounded}, Deref},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockWriteGuard, Weak,
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockWriteGuard, Weak,
         mpsc::{self, Receiver, SyncSender, TrySendError},
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
@@ -189,6 +189,8 @@ enum WriteMode<'a> {
 }
 
 enum TransactionOperation {
+    // A transaction with no mutable resources may publish a local read-only decision.
+    Unmodified(Option<(Weak<SnapshotReservation>, Arc<SnapshotAccess>)>),
     Idle,
     InstallingEffects,
     Committing,
@@ -198,6 +200,12 @@ enum TransactionOperation {
 }
 
 impl TransactionOperation {
+    fn release_read(&mut self) {
+        if let Self::Unmodified(access) = self {
+            *access = None;
+        }
+    }
+
     fn require_serial(&self) -> Result<()> {
         if matches!(self, Self::Parallel(_)) {
             Err(Error::InvalidStatement)
@@ -228,7 +236,10 @@ impl Transaction {
     }
 
     fn lock_for_rollback(&self) -> Result<MutexGuard<'_, TransactionOperation>> {
-        let operation = self.operation.lock().unwrap();
+        let mut operation = self.operation.lock().unwrap();
+        if matches!(*operation, TransactionOperation::Unmodified(_)) {
+            *operation = TransactionOperation::Idle;
+        }
         match *operation {
             TransactionOperation::InstallingEffects => Err(Error::EffectsPending),
             TransactionOperation::Committing => Err(Error::Finished),
@@ -271,8 +282,8 @@ struct SnapshotPins {
 }
 
 impl SnapshotReservations {
-    fn reserve(self: &Arc<Self>, version: u64) -> SnapshotReservation {
-        self.reserve_before(version, None).unwrap()
+    fn reserve(self: &Arc<Self>, version: u64) -> Arc<SnapshotReservation> {
+        Arc::new(self.reserve_before(version, None).expect("unlimited reservation"))
     }
 
     fn reserve_before(
@@ -301,6 +312,7 @@ impl SnapshotReservations {
             shard,
             version,
             deadline,
+            current: AtomicBool::new(false),
         }
     }
 
@@ -322,6 +334,7 @@ impl SnapshotReservations {
 }
 
 struct SnapshotReservation {
+    current: AtomicBool,
     reservations: Arc<SnapshotReservations>,
     shard: usize,
     version: u64,
@@ -354,11 +367,35 @@ struct SnapshotTransaction {
     read: Arc<Mutex<TransactionReadState>>,
 }
 
+/// Repeated reads can share their immutable engine and transaction handles.
+/// The statement's history reservation lives in Snapshot itself.
+#[derive(Clone)]
+struct SnapshotAccess {
+    reader: Arc<Reader>,
+    transaction: Option<SnapshotTransaction>,
+}
+
+#[derive(Clone)]
+enum SnapshotHandles {
+    Owned(SnapshotAccess),
+    Shared(Arc<SnapshotAccess>),
+}
+
+impl Deref for SnapshotHandles {
+    type Target = SnapshotAccess;
+
+    fn deref(&self) -> &SnapshotAccess {
+        match self {
+            Self::Owned(access) => access,
+            Self::Shared(access) => access,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
-    reader: Reader,
+    handles: SnapshotHandles,
     view: ReadView,
-    transaction: Option<SnapshotTransaction>,
     statement: Option<u64>,
     branch: Option<Arc<BranchRead>>,
     _reservation: Arc<SnapshotReservation>,
@@ -377,21 +414,65 @@ impl Snapshot {
         self.view.version
     }
 
-    pub fn reader(&self) -> &Reader {
-        &self.reader
+    pub fn reader(&self) -> &Arc<Reader> {
+        &self.handles.reader
     }
 
     /// Admit a committed read within this snapshot's retained history.
     pub fn committed_at(&self, version: u64) -> Result<Self> {
-        let state = self.reader.state.read().unwrap();
-        self.reader.validate_snapshot(&state, self)?;
+        let state = self.handles.reader.state.read().unwrap();
+        self.handles.reader.validate_snapshot(&state, self)?;
         if version > self.version() {
             return Err(Error::SnapshotNotYetReadable);
         }
-        if version < state.read_floor(&self.reader.snapshots) {
+        if version < state.read_floor(&self.handles.reader.snapshots) {
             return Err(Error::SnapshotExpired);
         }
-        Ok(self.reader.make_snapshot(ReadView { version, transaction: None }, None))
+        Ok(self.handles.reader.make_snapshot(&state, ReadView { version, transaction: None }, None))
+    }
+
+    /// Check whether the pinned physical tables cover every row visible to this read.
+    pub(crate) fn can_read_physical_only(&self, tablet: TabletId, coverage: Option<crate::TabletPublication>) -> Result<bool> {
+        let check = || {
+            let state = self.handles.reader.state.read().unwrap();
+            self.handles.reader.validate_snapshot(&state, self)?;
+            state.require_physical_coverage(tablet, coverage)?;
+            Ok(self.version() <= state.latest_version && !state.rows.contains_tablet(tablet))
+        };
+        if self.statement.is_some() || self.branch.is_some()
+            || self.view.transaction.is_some_and(|own| own.sequence != 0)
+            || !self._reservation.current.load(Ordering::Acquire)
+        {
+            return check();
+        }
+        // Once a tablet is empty at this published version, only a later
+        // commit can add a visible row for a reader without writes. Continue
+        // to validate the caller and its exact pinned physical coverage.
+        struct Certificates {
+            domain: Weak<Reader>,
+            tablets: [Option<(TabletId, u64, Option<crate::TabletPublication>)>; 64],
+        }
+        thread_local! {
+            static CERTIFICATES: std::cell::RefCell<Certificates> = const {
+                std::cell::RefCell::new(Certificates { domain: Weak::new(), tablets: [None; 64] })
+            };
+        }
+        CERTIFICATES.with_borrow_mut(|cache| {
+            if cache.domain.as_ptr() != Arc::as_ptr(&self.handles.reader) {
+                cache.domain = Arc::downgrade(&self.handles.reader);
+                cache.tablets.fill(None);
+            }
+            let key = (tablet, self.version(), coverage);
+            let index = tablet.0 as usize % cache.tablets.len();
+            if cache.tablets[index] == Some(key) {
+                if self.handles.reader.fenced.load(Ordering::Acquire) { return Err(Error::Fenced); }
+                self.validate_view()?;
+                return Ok(true);
+            }
+            let empty = check()?;
+            if empty { cache.tablets[index] = Some(key); }
+            Ok(empty)
+        })
     }
 
     /// Bind a live read to the exact pinned physical tables that back it.
@@ -406,12 +487,12 @@ impl Snapshot {
         {
             return Err(Error::InvalidVersion);
         }
-        if self.reader.fenced.load(Ordering::Acquire) {
+        if self.handles.reader.fenced.load(Ordering::Acquire) {
             return Err(Error::Fenced);
         }
         let _view = self.validate_view()?;
-        let mut pins = self.reader.physical_read_pins.0.lock().unwrap();
-        if self.reader.fenced.load(Ordering::Acquire) {
+        let mut pins = self.handles.reader.physical_read_pins.0.lock().unwrap();
+        if self.handles.reader.fenced.load(Ordering::Acquire) {
             return Err(Error::Fenced);
         }
         if pins.dependencies.get(&tablet).is_some_and(|required| {
@@ -433,7 +514,16 @@ impl Snapshot {
             return Err(Error::InvalidSnapshot);
         }
         let Some(own) = self.view.transaction else { return Ok(None) };
-        let transaction = self.transaction.as_ref().ok_or(Error::InvalidSnapshot)?;
+        let transaction = self.handles.transaction.as_ref().ok_or(Error::InvalidSnapshot)?;
+        // Rollback invalidates (after, through]. Clock zero precedes every
+        // savepoint, so only the transaction outcome can invalidate this view.
+        if own.view_clock == 0 && self.statement.is_none() {
+            return if transaction.visibility.outcome() == Outcome::Active {
+                Ok(None)
+            } else {
+                Err(Error::InvalidSnapshot)
+            };
+        }
         let read = transaction.read.lock().unwrap();
         if transaction.visibility.outcome() != Outcome::Active
             || read.savepoints.as_deref().is_some_and(|points| {
@@ -541,7 +631,7 @@ impl PhysicalReadLease {
     pub fn check_physical_scan_range(&self, range: ScanRange<'_>) -> Result<()> {
         if !PREFETCH_PHYSICAL_SCAN {
             let range = ScanRange { limit: 1, ..range };
-            let changes = self.snapshot.reader.scan_rows(
+            let changes = self.snapshot.handles.reader.scan_rows(
                 &self.snapshot, self.tablet, range, self.coverage, |_, _, version| {
                     (!self.coverage.is_some_and(|proof| proof.covers_version(version))).then_some(())
                 },
@@ -550,7 +640,7 @@ impl PhysicalReadLease {
         }
         let prefetched = PrefetchedScan::new(
             ScanRange { limit: 128, ..range },
-            self.snapshot.reader.scan_borrowed_page(
+            self.snapshot.handles.reader.scan_borrowed_page(
                 &self.snapshot, self.tablet, ScanRange { limit: 128, ..range }, self.coverage,
             )?,
         );
@@ -562,7 +652,7 @@ impl PhysicalReadLease {
     /// Return visible point changes in request order. Absence delegates the key
     /// to the pinned physical view.
     pub fn read_changes(&self, keys: &[&[u8]]) -> Result<Vec<Option<PointChange>>> {
-        self.snapshot.reader.read_point_overlay(&self.snapshot, self.tablet, keys, self.coverage)
+        self.snapshot.handles.reader.read_point_overlay(&self.snapshot, self.tablet, keys, self.coverage)
     }
 
     /// Count visible live rows outside the pinned physical coverage.
@@ -572,7 +662,7 @@ impl PhysicalReadLease {
         range: ScanRange<'_>,
         version_budget: usize,
     ) -> Result<(usize, bool)> {
-        let reader = &self.snapshot.reader;
+        let reader = &self.snapshot.handles.reader;
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, &self.snapshot)?;
         if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
@@ -594,7 +684,7 @@ impl PhysicalReadLease {
     /// Count a wholly resident tablet exactly when affordable, otherwise sample
     /// its keys under the same budget. The caller must have selected no physical rows.
     pub fn estimate_resident_rows(&self, version_budget: usize) -> Result<Option<usize>> {
-        let reader = &self.snapshot.reader;
+        let reader = &self.snapshot.handles.reader;
         let state = reader.state.read().unwrap();
         reader.validate_snapshot(&state, &self.snapshot)?;
         if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
@@ -615,11 +705,11 @@ impl PhysicalReadLease {
     }
 
     pub(crate) fn scan_page(&self, range: ScanRange<'_>) -> Result<ScanPage> {
-        self.snapshot.reader.scan_page(&self.snapshot, self.tablet, range, self.coverage)
+        self.snapshot.handles.reader.scan_page(&self.snapshot, self.tablet, range, self.coverage)
     }
 
     pub(crate) fn scan_owned_page(&self, range: ScanRange<'_>) -> Result<Vec<OwnedScanRow>> {
-        self.snapshot.reader.scan_owned_page(&self.snapshot, self.tablet, range, self.coverage)
+        self.snapshot.handles.reader.scan_owned_page(&self.snapshot, self.tablet, range, self.coverage)
     }
 
     pub(crate) fn scan_borrowed_page(&self, range: ScanRange<'_>) -> Result<BorrowedScanPage> {
@@ -631,13 +721,13 @@ impl PhysicalReadLease {
                 return Ok(page);
             }
         }
-        self.snapshot.reader.scan_borrowed_page(&self.snapshot, self.tablet, range, self.coverage)
+        self.snapshot.handles.reader.scan_borrowed_page(&self.snapshot, self.tablet, range, self.coverage)
     }
 }
 
 impl Drop for PhysicalReadLease {
     fn drop(&mut self) {
-        let mut all_pins = self.snapshot.reader.physical_read_pins.0.lock().unwrap();
+        let mut all_pins = self.snapshot.handles.reader.physical_read_pins.0.lock().unwrap();
         let pins = all_pins.leases.get_mut(&self.tablet).unwrap();
         let Entry::Occupied(mut pin) = pins.entry(self.coverage) else {
             unreachable!("a physical read lease owns a pin");
@@ -654,7 +744,7 @@ impl Drop for PhysicalReadLease {
 
 /// An explicit read-only transaction over published views of one storage instance.
 pub struct ReadTransaction {
-    reader: Reader,
+    reader: Arc<Reader>,
     snapshot: Option<Snapshot>,
     isolation: Isolation,
     deadline: Instant,
@@ -664,7 +754,7 @@ pub struct ReadTransaction {
 impl ReadTransaction {
     /// Open a read-only transaction with a monotonic expiry on its retained view.
     /// Snapshots already handed out to readers stay reserved for their own lifetimes.
-    pub fn begin_until(reader: Reader, isolation: Isolation, deadline: Instant) -> Result<Self> {
+    pub fn begin_until(reader: Arc<Reader>, isolation: Isolation, deadline: Instant) -> Result<Self> {
         reader.state.read().unwrap().running()?;
         Ok(Self { reader, snapshot: None, isolation, deadline, savepoints: Vec::new() })
     }
@@ -918,7 +1008,7 @@ struct LiveTransaction {
 
 #[derive(Default)]
 struct TransactionReadState {
-    reservation: Option<SnapshotReservation>,
+    reservation: Option<Arc<SnapshotReservation>>,
     savepoints: Option<Box<Savepoints>>,
 }
 
@@ -1076,6 +1166,7 @@ pub(crate) struct State {
 // so lock release and publication stay atomic for readers and waiters.
 #[derive(Default)]
 struct LiveState {
+    current_read_pins: [OnceLock<Arc<SnapshotReservation>>; SNAPSHOT_SHARDS],
     next_outcome_sweep: Option<TxId>,
     selected_checkpoint_tablets: Vec<TabletId>,
     selected_checkpoint_generation: u64,
@@ -1408,6 +1499,13 @@ impl State {
         if decision != Decision::Commit {
             return outcome;
         }
+        if self.latest_version != version {
+            for slot in &mut self.live.current_read_pins {
+                if let Some(pin) = slot.take() {
+                    pin.current.store(false, Ordering::Release);
+                }
+            }
+        }
         self.latest_version = version;
         if let Some(catalog_version) = effects.iter().filter_map(StorageEffect::schema_version).max() {
             self.catalog_version = self.catalog_version.max(catalog_version.get());
@@ -1513,30 +1611,29 @@ type CommitHook = Arc<dyn Fn(TxId) + Send + Sync>;
 #[cfg(test)]
 type AppendHook = Arc<dyn Fn() + Send + Sync>;
 
-#[derive(Clone)]
 pub struct Reader {
     owner: Arc<()>,
     pub(crate) state: Arc<RwLock<State>>,
     snapshots: Arc<SnapshotReservations>,
-    physical_read_pins: Arc<PhysicalReadPins>,
-    fenced: Arc<AtomicBool>,
+    physical_read_pins: PhysicalReadPins,
+    fenced: AtomicBool,
 }
 
 impl Reader {
-    pub(crate) fn new(mut state: State) -> Self {
+    pub(crate) fn new(mut state: State) -> Arc<Self> {
         state.live.selected_checkpoint_tablets = state.physical_dependencies.keys().copied().collect();
         let physical_read_pins = PhysicalReadPins(Mutex::new(PhysicalReadPinState {
             dependencies: state.physical_dependencies.clone(),
             ..Default::default()
         }));
         let fenced = AtomicBool::new(state.live.fenced);
-        Self {
+        Arc::new(Self {
             owner: Arc::new(()),
             state: Arc::new(RwLock::new(state)),
             snapshots: Arc::default(),
-            physical_read_pins: Arc::new(physical_read_pins),
-            fenced: Arc::new(fenced),
-        }
+            physical_read_pins,
+            fenced,
+        })
     }
 
     pub(crate) fn fence(&self) {
@@ -1544,10 +1641,10 @@ impl Reader {
         self.state.write().unwrap().fence();
     }
 
-    pub(crate) fn snapshot_at(&self, version: u64) -> Result<Snapshot> {
+    pub(crate) fn snapshot_at(self: &Arc<Self>, version: u64) -> Result<Snapshot> {
         let state = self.state.read().unwrap();
         state.running()?;
-        Ok(self.make_snapshot(ReadView { version, transaction: None }, None))
+        Ok(self.make_snapshot(&state, ReadView { version, transaction: None }, None))
     }
 
     pub(crate) fn effect_source_rows(
@@ -1567,18 +1664,32 @@ impl Reader {
             .map(|export| export.rows)
     }
 
-    fn make_snapshot(&self, view: ReadView, transaction: Option<&TxEntry>) -> Snapshot {
+    fn make_snapshot(self: &Arc<Self>, state: &State, view: ReadView, transaction: Option<&TxEntry>) -> Snapshot {
         debug_assert_eq!(view.transaction.is_some(), transaction.is_some());
         Snapshot {
-            reader: self.clone(),
-            view,
-            transaction: transaction.map(|entry| SnapshotTransaction {
-                visibility: Arc::clone(&entry.visibility),
-                read: Arc::clone(&entry.live.read),
+            handles: SnapshotHandles::Owned(SnapshotAccess {
+                reader: Arc::clone(self),
+                transaction: transaction.map(|entry| SnapshotTransaction {
+                    visibility: Arc::clone(&entry.visibility),
+                    read: Arc::clone(&entry.live.read),
+                }),
             }),
+            view,
             statement: None,
             branch: None,
-            _reservation: Arc::new(self.snapshots.reserve(view.version)),
+            _reservation: if view.version == state.latest_version {
+                // The current frontier is already retained. Publication drops this
+                // owner while outstanding statements retain their own references.
+                let shard = SNAPSHOT_SHARD.with(|shard| *shard);
+                Arc::clone(state.live.current_read_pins[shard]
+                    .get_or_init(|| {
+                        let pin = self.snapshots.reserve(view.version);
+                        pin.current.store(true, Ordering::Relaxed);
+                        pin
+                    }))
+            } else {
+                self.snapshots.reserve(view.version)
+            },
         }
     }
     fn check_owner(&self, owner: &Arc<()>) -> Result<()> {
@@ -1763,7 +1874,7 @@ impl Reader {
     }
 
     fn validate_snapshot(&self, state: &State, snapshot: &Snapshot) -> Result<()> {
-        self.check_owner(&snapshot.reader.owner)?;
+        self.check_owner(&snapshot.handles.reader.owner)?;
         state.running()?;
         snapshot.validate_view()?;
         Ok(())
@@ -1772,28 +1883,30 @@ impl Reader {
 
 #[derive(Default)]
 struct DeadlineQueue {
+    started: AtomicBool,
     state: Mutex<DeadlineState>,
     changed: Condvar,
 }
 
 #[derive(Default)]
 struct DeadlineState {
-    started: bool,
     stopped: bool,
     pending: BTreeMap<(Instant, TxId), Arc<Mutex<TransactionOperation>>>,
 }
 
 impl DeadlineQueue {
     fn start(self: &Arc<Self>, engine: Weak<Engine>) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
-        if !state.started {
+        if self.started.load(Ordering::Acquire) { return Ok(()); }
+        let _state = self.state.lock().unwrap();
+        if !self.started.load(Ordering::Relaxed) {
             let queue = Arc::clone(self);
             thread::Builder::new()
                 .name("txn-deadlines".into())
                 .spawn(move || {
                     while let Some((id, operation)) = queue.next() {
                         let Some(engine) = engine.upgrade() else { break };
-                        let operation = operation.lock().unwrap();
+                        let mut operation = operation.lock().unwrap();
+                        operation.release_read();
                         if !matches!(*operation, TransactionOperation::InstallingEffects | TransactionOperation::Committing) {
                             if let TransactionOperation::Parallel(scope) = &*operation {
                                 scope.seal(true);
@@ -1805,7 +1918,7 @@ impl DeadlineQueue {
                     }
                 })
                 .map_err(|_| Error::Exhausted)?;
-            state.started = true;
+            self.started.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -1823,11 +1936,8 @@ impl DeadlineQueue {
     fn remove(&self, deadline: Instant, id: TxId) {
         let mut state = self.state.lock().unwrap();
         let key = (deadline, id);
-        let first = state.pending.first_key_value().is_some_and(|(first, _)| key == *first);
+        // Keeping the earlier wakeup is safe when the next deadline moves later.
         state.pending.remove(&key);
-        if first {
-            self.changed.notify_one();
-        }
     }
 
     fn stop(&self) {
@@ -1996,7 +2106,7 @@ impl Drop for DeferredPermit {
 }
 
 struct CommitPublisher {
-    reader: Reader,
+    reader: Arc<Reader>,
     deadlines: Arc<DeadlineQueue>,
     pending: Mutex<PendingCommits>,
     ready: Condvar,
@@ -2213,7 +2323,7 @@ impl CommitPublisher {
 }
 
 pub struct Engine {
-    reader: Reader,
+    reader: Arc<Reader>,
     wal: Stream,
     append_lifetime: Arc<RwLock<()>>,
     redo_buffer_budget: AtomicUsize,
@@ -2585,7 +2695,7 @@ impl Engine {
         self.redo_buffer_budget.store((bytes / 256).min(MAX_REDO_BUFFER_BUDGET), Ordering::Relaxed);
     }
 
-    pub(crate) fn start(wal: Stream, reader: Reader) -> Result<Self> {
+    pub(crate) fn start(wal: Stream, reader: Arc<Reader>) -> Result<Self> {
         let (deferred, receiver) = mpsc::sync_channel(1024);
         let deadlines = Arc::new(DeadlineQueue::default());
         #[cfg(test)]
@@ -2673,25 +2783,36 @@ impl Engine {
             state.accepting()?;
             self.wal.check_local_append_enabled().map_err(Error::Wal)?;
             if let Ok(previous) = state.live.last_id.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
-                (last < state.reserved_until).then(|| last + 1)
+                (last < state.transactions.admission_limit()).then(|| last + 1)
             }) {
                 let id = TxId(previous + 1);
-                let tx = self.handle(id, isolation, read_only, deadline);
-                state.transactions.admit(
-                    id,
-                    TxEntry {
-                        live: LiveTransaction {
-                            client_id,
-                            explicit,
-                            read_only,
-                            handle: Arc::downgrade(&tx.operation),
-                            deadline,
-                            ..LiveTransaction::default()
-                        },
-                        ..TxEntry::default()
+                let mut entry = TxEntry {
+                    live: LiveTransaction {
+                        client_id, explicit, read_only, deadline,
+                        ..LiveTransaction::default()
                     },
-                );
+                    part: 0, sequence: 0, visibility: Arc::default(),
+                };
+                // Reuse an already published read frontier if it is still current
+                // at the first statement. BEGIN must neither pin nor fix an RC view.
+                let reading = if isolation == Isolation::ReadCommitted {
+                    SNAPSHOT_SHARD.with(|shard| state.live.current_read_pins[*shard].get()).map(|pin| {
+                        (Arc::downgrade(pin), Arc::new(SnapshotAccess {
+                            reader: Arc::clone(&self.reader),
+                            transaction: Some(SnapshotTransaction {
+                                visibility: Arc::clone(&entry.visibility),
+                                read: Arc::clone(&entry.live.read),
+                            }),
+                        }))
+                    })
+                } else {
+                    None
+                };
+                let tx = self.handle(id, isolation, read_only, deadline, TransactionOperation::Unmodified(reading));
+                entry.live.handle = Arc::downgrade(&tx.operation);
+                state.transactions.admit(id, entry);
                 state.live.undecided.fetch_add(1, Ordering::Relaxed);
+                drop(state);
                 if let Some(deadline) = deadline {
                     self.deadlines.insert(deadline, &tx);
                 }
@@ -2736,28 +2857,33 @@ impl Engine {
     }
 
     fn reserve_ids(&self) -> Result<()> {
-        const ID_BLOCK_SIZE: u64 = 1024;
+        // The durable high-water mark survives restart. Only one page of its
+        // process-local admission slots is allocated at a time.
+        const ADMISSION_PAGE: u64 = 1024;
+        const DURABLE_ID_BLOCK: u64 = 64 * ADMISSION_PAGE;
         let _reserving = self.reserve_ids.lock().unwrap();
-        let (previous, through) = {
+        let (last, reserved) = {
             let state = self.state.read().unwrap();
             state.accepting()?;
-            if state.live.last_id.load(Ordering::Relaxed) < state.reserved_until {
-                return Ok(());
-            }
-            let through = state.reserved_until.saturating_add(ID_BLOCK_SIZE);
-            if through == state.reserved_until {
-                return Err(Error::Exhausted);
-            }
-            (state.reserved_until, through)
+            let last = state.live.last_id.load(Ordering::Relaxed);
+            if last < state.transactions.admission_limit() { return Ok(()); }
+            (last, state.reserved_until)
         };
-        let admissions = directory::Admissions::new(previous, through);
-        let apply = self.append(log::encode(TxId(0), 0, Event::ReserveIds(through))?)?;
+        let through = if last == reserved { reserved.saturating_add(DURABLE_ID_BLOCK) } else { reserved };
+        if through <= last { return Err(Error::Exhausted); }
+        let admissions = directory::Admissions::new(last, through.min(last.saturating_add(ADMISSION_PAGE)));
+        let apply = if through > reserved {
+            Some(self.append(log::encode(TxId(0), 0, Event::ReserveIds(through))?)?)
+        } else { None };
         let mut state = self.state.write().unwrap();
         state.running()?;
-        state.transactions.reserve_admissions(admissions);
+        let retired = state.transactions.reserve_admissions(admissions);
         state.reserved_until = through;
         drop(state);
-        self.check_append(apply.mark_applied())
+        if let Some(apply) = apply { self.check_append(apply.mark_applied())?; }
+        drop(_reserving);
+        drop(retired);
+        Ok(())
     }
 
     fn handle(
@@ -2766,6 +2892,7 @@ impl Engine {
         isolation: Isolation,
         read_only: bool,
         deadline: Option<Instant>,
+        initial: TransactionOperation,
     ) -> Transaction {
         Transaction {
             owner: Arc::clone(&self.owner),
@@ -2773,7 +2900,7 @@ impl Engine {
             isolation,
             read_only,
             deadline,
-            operation: Arc::new(Mutex::new(TransactionOperation::Idle)),
+            operation: Arc::new(Mutex::new(initial)),
         }
     }
 
@@ -2786,7 +2913,7 @@ impl Engine {
         state.accepting()?;
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
         Ok(state.held_snapshots.get(&id).map(|&version| {
-            self.make_snapshot(ReadView { version, transaction: None }, None)
+            self.reader.make_snapshot(&state, ReadView { version, transaction: None }, None)
         }))
     }
 
@@ -2909,18 +3036,56 @@ impl Engine {
     }
 
     pub fn snapshot(&self, transaction: Option<&Transaction>) -> Result<Snapshot> {
-        let _operation = if let Some(tx) = transaction {
-            self.check_owner(&tx.owner)?;
-            Some(self.lock_active_operation(tx)?)
-        } else {
-            None
-        };
-        let state = self.state.read().unwrap();
-        state.running()?;
         if let Some(tx) = transaction {
+            self.check_owner(&tx.owner)?;
+            let mut operation = tx.operation.lock().unwrap();
+            match &*operation {
+                TransactionOperation::Idle | TransactionOperation::Unmodified(_) => {
+                    self.check_deadline_locked(tx).inspect_err(|_| operation.release_read())?;
+                }
+                TransactionOperation::InstallingEffects => return Err(Error::EffectsPending),
+                TransactionOperation::Committing => return Err(Error::Finished),
+                TransactionOperation::DeadlockVictim => return Err(Error::Deadlock),
+                TransactionOperation::RollbackRequired => return Err(Error::RollbackRequired),
+                TransactionOperation::Parallel(_) => return Err(Error::InvalidStatement),
+            }
+            if let TransactionOperation::Unmodified(Some((reservation, access))) = &*operation {
+                if access.transaction.as_ref().unwrap().visibility.outcome() != Outcome::Active {
+                    return Err(Error::Finished);
+                }
+                if self.fenced.load(Ordering::Acquire) { return Err(Error::Fenced); }
+                if let Some(pin) = reservation.upgrade().filter(|pin| pin.current.load(Ordering::Acquire)) {
+                    return Ok(Snapshot {
+                        handles: SnapshotHandles::Shared(Arc::clone(access)),
+                        view: ReadView { version: pin.version, transaction: Some(OwnWrites {
+                            tx: tx.id, sequence: 0, view_clock: 0,
+                        }) },
+                        statement: None, branch: None, _reservation: pin,
+                    });
+                }
+            }
+            let state = self.state.read().unwrap();
+            state.running()?;
             self.pin_repeatable_read(&state, tx)?;
+            let mut snapshot = self.snapshot_locked(&state, transaction)?;
+            if matches!(*operation, TransactionOperation::Unmodified(_))
+                && tx.isolation == Isolation::ReadCommitted &&
+               snapshot.view.transaction.is_some_and(|own| own.sequence == 0 && own.view_clock == 0) {
+                // The cache holds no history while the transaction is idle. Mutating
+                // operations clear it before they can change the transaction view.
+                let access = match snapshot.handles {
+                    SnapshotHandles::Owned(access) => Arc::new(access),
+                    SnapshotHandles::Shared(access) => access,
+                };
+                snapshot.handles = SnapshotHandles::Shared(Arc::clone(&access));
+                *operation = TransactionOperation::Unmodified(Some((Arc::downgrade(&snapshot._reservation), access)));
+            }
+            Ok(snapshot)
+        } else {
+            let state = self.state.read().unwrap();
+            state.running()?;
+            self.snapshot_locked(&state, None)
         }
-        self.snapshot_locked(&state, transaction)
     }
 
     /// Include the durable applied WAL interval after the last commit.
@@ -2932,7 +3097,7 @@ impl Engine {
         state.running()?;
         let applied = self.wal.apply_progress().map_err(Error::Wal)?.end_scn;
         let version = state.latest_version.max(applied);
-        Ok(self.reader.make_snapshot(ReadView { version, transaction: None }, None))
+        Ok(self.reader.make_snapshot(&state, ReadView { version, transaction: None }, None))
     }
 
     fn pin_repeatable_read(&self, state: &State, tx: &Transaction) -> Result<()> {
@@ -2971,7 +3136,7 @@ impl Engine {
                 view_clock: read.view_clock(),
             });
         }
-        Ok(self.reader.make_snapshot(view, entry))
+        Ok(self.reader.make_snapshot(state, view, entry))
     }
 
     fn validate_statement(&self, state: &State, tx: TxId, statement: &Statement) -> Result<()> {
@@ -4174,6 +4339,33 @@ impl Engine {
     /// Abandoning the receipt fences the engine and leaves the WAL for recovery.
     pub fn commit_with_storage(self: &Arc<Self>, tx: &Transaction) -> Result<CommitProgress> {
         self.check_owner(&tx.owner)?;
+        {
+            let mut operation = tx.operation.lock().unwrap();
+            if matches!(*operation, TransactionOperation::Unmodified(_)) {
+                self.check_deadline_locked(tx).inspect_err(|_| operation.release_read())?;
+                let state = self.state.read().unwrap();
+                state.running()?;
+                let entry = &state.transactions[&tx.id];
+                if entry.outcome() == Outcome::Active && entry.live.suspended_on.is_none()
+                    && !state.live.lock_waits.needs_finish(tx.id)
+                {
+                    if let Err(error) = self.wal.check_local_append_enabled() {
+                        drop(state);
+                        return Err(self.handle_append_error(error));
+                    }
+                    let version = state.latest_version;
+                    *entry.read_state() = TransactionReadState::default();
+                    entry.visibility.publish(Outcome::Committed { version });
+                    state.live.undecided.fetch_sub(1, Ordering::Relaxed);
+                    drop(state);
+                    if let Some(deadline) = tx.deadline {
+                        self.deadlines.remove(deadline, tx.id);
+                    }
+                    operation.release_read();
+                    return Ok(CommitProgress::Published(version));
+                }
+            }
+        }
         let mut operation = tx.lock_operation()?;
         operation.require_serial()?;
         self.check_deadline_locked(tx)?;
@@ -4395,6 +4587,9 @@ impl Engine {
         notify: impl FnOnce(Result<Outcome>) + Send + 'static,
     ) -> Result<bool> {
         self.check_owner(&tx.owner)?;
+        if matches!(*tx.operation.lock().unwrap(), TransactionOperation::Unmodified(_)) {
+            return Ok(false);
+        }
         let mut operation = self.lock_active_operation(tx)?;
         let id = tx.id;
         let (part, mut records) = {
@@ -4624,7 +4819,7 @@ impl Engine {
             pending
         };
         for id in pending {
-            let tx = self.handle(id, Isolation::ReadCommitted, false, None);
+            let tx = self.handle(id, Isolation::ReadCommitted, false, None, TransactionOperation::Idle);
             self.abort(&tx)?;
         }
         Ok(())

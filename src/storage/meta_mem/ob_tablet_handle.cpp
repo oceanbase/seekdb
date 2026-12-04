@@ -296,7 +296,7 @@ void TabletPhysicalRead::reset()
 }
 
 int TabletPhysicalRead::open(const data_plane::ILocalReadView &view, const common::ObTabletID tablet_id,
-                             const ObTabletTableIterator &source, const TransactionRowCoverage proof)
+                             const ObTabletTableIterator &source, const TransactionRowCoverage proof, const bool allow_physical_only)
 {
   int ret = OB_SUCCESS;
   if (source.get_tablet() == nullptr || source.get_tablet()->get_tablet_id() != tablet_id) {
@@ -304,7 +304,7 @@ int TabletPhysicalRead::open(const data_plane::ILocalReadView &view, const commo
   } else {
     const data_plane::LocalTabletCoverage coverage{
         proof.from_version_, proof.through_version_, proof.replay_lsn_};
-    if (OB_FAIL(view.pin_physical(tablet_id.id(), coverage, read_))) {
+    if (OB_FAIL(view.pin_physical(tablet_id.id(), coverage, allow_physical_only, read_))) {
     } else {
       coverage_ = proof;
     }

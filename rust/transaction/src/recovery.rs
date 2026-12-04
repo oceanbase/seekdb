@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use wal::{BaseInfo, Next, Stream};
 
@@ -42,7 +42,7 @@ struct PartialRedo {
 /// foreground write API and does not append transaction decisions.
 pub struct Recovery {
     wal: Stream,
-    reader: Reader,
+    reader: Arc<Reader>,
     replay_error: Option<Error>,
     checkpoint_scn: u64,
     replay_from: u64,

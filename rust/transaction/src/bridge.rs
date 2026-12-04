@@ -736,6 +736,8 @@ mod ffi {
         fn status(self: &SnapshotHandle) -> Code;
         fn version(self: &SnapshotHandle) -> u64;
         fn committed_at(self: &SnapshotHandle, version: u64) -> Box<SnapshotHandle>;
+        fn can_read_physical_only(self: &SnapshotHandle, tablet: u64, from_exclusive: u64,
+                                  through: u64, replay_lsn: u64) -> bool;
         fn pin_physical(
             self: &SnapshotHandle,
             tablet: u64,
@@ -2660,6 +2662,18 @@ impl SnapshotHandle {
 
     fn committed_at(&self, version: u64) -> Box<SnapshotHandle> {
         Box::new(Self(self.with_snapshot(|snapshot| snapshot.committed_at(version))))
+    }
+
+    fn can_read_physical_only(&self, tablet: u64, from_exclusive: u64, through: u64, replay_lsn: u64) -> bool {
+        let tablet = TabletId(tablet);
+        let coverage = if (from_exclusive, through, replay_lsn) == (0, 0, 0) {
+            None
+        } else if from_exclusive < through && replay_lsn != 0 {
+            Some(crate::TabletPublication { tablet, from_exclusive, through, replay_lsn })
+        } else {
+            return false;
+        };
+        self.with_snapshot(|snapshot| snapshot.can_read_physical_only(tablet, coverage)).unwrap_or(false)
     }
 
     fn pin_physical(

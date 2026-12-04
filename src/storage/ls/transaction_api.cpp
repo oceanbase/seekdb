@@ -244,9 +244,14 @@ public:
     : snapshot_(std::move(snapshot))
   {}
 
-  int pin_physical(const uint64_t tablet_id, const LocalTabletCoverage &coverage,
+  int pin_physical(const uint64_t tablet_id, const LocalTabletCoverage &coverage, const bool allow_physical_only,
                    std::unique_ptr<ILocalPhysicalRead> &read) const override
   {
+    if (allow_physical_only && snapshot_->can_read_physical_only(
+        tablet_id, coverage.from_exclusive, coverage.through, coverage.replay_lsn)) {
+      read.reset();
+      return common::OB_SUCCESS;
+    }
     auto lease = snapshot_->pin_physical(
         tablet_id, coverage.from_exclusive, coverage.through, coverage.replay_lsn);
     const int ret = local_transaction_error(lease->status());

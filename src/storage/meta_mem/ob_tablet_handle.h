@@ -180,7 +180,7 @@ public:
   ~TabletPhysicalRead();
   void reset();
   int open(const data_plane::ILocalReadView &view, common::ObTabletID tablet_id,
-           const ObTabletTableIterator &source, TransactionRowCoverage proof = {});
+           const ObTabletTableIterator &source, TransactionRowCoverage proof = {}, bool allow_physical_only = false);
   const data_plane::ILocalPhysicalRead *get() const { return read_.get(); }
   const TransactionRowCoverage &coverage() const { return coverage_; }
 

@@ -142,7 +142,7 @@ public:
 
 private:
   friend class storage::TabletPhysicalRead;
-  virtual int pin_physical(uint64_t tablet_id, const LocalTabletCoverage &coverage,
+  virtual int pin_physical(uint64_t tablet_id, const LocalTabletCoverage &coverage, bool allow_physical_only,
                            std::unique_ptr<ILocalPhysicalRead> &read) const = 0;
 };
 

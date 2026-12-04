@@ -115,6 +115,10 @@ impl LockWaits {
         self.notify_release(tx);
     }
 
+    pub(super) fn needs_finish(&self, tx: TxId) -> bool {
+        !self.object_lock_waiters.is_empty() || self.release_watches.contains_key(&tx) || self.waits.contains_key(&tx)
+    }
+
     pub(super) fn objects_idle(&self) -> bool {
         self.object_lock_waiters.is_empty()
     }
@@ -229,7 +233,7 @@ impl Engine {
                     // The waiting transaction ordinarily has no operation in flight.
                     // Do not wait for its operation lock while holding the state lock.
                     let mut operation = edge.waiter_operation.try_lock().map_err(|_| Error::Conflict)?;
-                    if !matches!(*operation, TransactionOperation::Idle) {
+                    if !matches!(*operation, TransactionOperation::Idle | TransactionOperation::Unmodified(_)) {
                         return Err(Error::Conflict);
                     }
                     drop(state);

@@ -57,6 +57,7 @@ int ObMultipleMultiScanMerge::open(const ObIArray<ObDatumRange> &ranges,
       local_view, std::span<const ObDatumRange>(ranges.get_data(), ranges.count()), check_physical_coverage ? &needs_overlay : nullptr, allow_overlay))) {
   } else {
     ranges_ = &ranges;
+    needs_overlay = needs_overlay && local_physical_read() != nullptr;
     set_local_ranges(needs_overlay ? local_view : nullptr, needs_overlay ? &ranges : nullptr);
     if (OB_FAIL(ObMultipleMultiScanMerge::prepare())) {
     } else if (OB_FAIL(construct_iters())) {

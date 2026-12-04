@@ -16,17 +16,20 @@ use std::{collections::BTreeMap, ops::Index, sync::OnceLock};
 
 use super::{Outcome, TxEntry, TxId};
 
+// Keep the original allocations intact until the caller releases the directory lock.
+type RetiredEntries = Vec<Box<TxEntry>>;
+
 /// Keeps transaction operations on the active set. Completed outcomes remain
 /// available to retained handles and checkpoint rows until reclamation.
 #[derive(Default)]
 pub(crate) struct TransactionDirectory {
-    active: BTreeMap<TxId, TxEntry>,
+    active: BTreeMap<TxId, Box<TxEntry>>,
     admissions: Admissions,
-    decided: BTreeMap<TxId, TxEntry>,
+    decided: BTreeMap<TxId, Box<TxEntry>>,
 }
 
-/// Slots cover exactly one durable ID reservation. On rotation only transactions
-/// which are still active move into the older directory.
+/// One in-memory page of durably reserved IDs. A surviving entry keeps its
+/// original allocation when the page rotates or its decision is published.
 #[derive(Default)]
 pub(super) struct Admissions {
     first: u64,
@@ -49,7 +52,7 @@ impl Admissions {
 impl TransactionDirectory {
     pub(crate) fn get(&self, id: &TxId) -> Option<&TxEntry> {
         self.admissions.index(*id).and_then(|i| self.admissions.slots[i].1.get().map(Box::as_ref))
-            .or_else(|| self.active.get(id)).or_else(|| self.decided.get(id))
+            .or_else(|| self.active.get(id).or_else(|| self.decided.get(id)).map(Box::as_ref))
     }
 
     pub(crate) fn get_mut(&mut self, id: &TxId) -> Option<&mut TxEntry> {
@@ -58,16 +61,24 @@ impl TransactionDirectory {
                 return Some(entry.as_mut());
             }
         }
-        self.active.get_mut(id).or_else(|| self.decided.get_mut(id))
+        self.active.get_mut(id).or_else(|| self.decided.get_mut(id)).map(Box::as_mut)
     }
 
-    pub(super) fn reserve_admissions(&mut self, admissions: Admissions) {
-        let previous = std::mem::replace(&mut self.admissions, admissions);
-        for (id, slot) in previous.slots {
-            if let Some(entry) = slot.into_inner() {
-                assert!(self.active.insert(id, *entry).is_none());
+    pub(super) fn reserve_admissions(&mut self, admissions: Admissions) -> (Admissions, RetiredEntries) {
+        // The caller drops the old page after releasing State. Completed local
+        // transactions are common and destroying their allocations can be slow.
+        let mut previous = std::mem::replace(&mut self.admissions, admissions);
+        let closed = self.take_closed_admissions();
+        for (id, slot) in &mut previous.slots {
+            if let Some(entry) = slot.get() {
+                let active = entry.outcome() == Outcome::Active;
+                if active || entry.part != 0 || entry.live.handle.strong_count() != 0 {
+                    let destination = if active { &mut self.active } else { &mut self.decided };
+                    assert!(destination.insert(*id, slot.take().unwrap()).is_none());
+                }
             }
         }
+        (previous, closed)
     }
 
     pub(crate) fn admit(&self, id: TxId, entry: TxEntry) {
@@ -76,6 +87,7 @@ impl TransactionDirectory {
     }
 
     pub(crate) fn restore(&mut self, id: TxId, entry: TxEntry) {
+        let entry = Box::new(entry);
         if entry.outcome() == Outcome::Active {
             assert!(self.active.insert(id, entry).is_none());
         } else {
@@ -89,29 +101,50 @@ impl TransactionDirectory {
 
     pub(crate) fn decide(&mut self, id: TxId, part: u64, outcome: Outcome) {
         let recent = self.admissions.index(id).and_then(|i| self.admissions.slots[i].1.take());
-        let mut entry = recent.map(|entry| *entry).or_else(|| self.active.remove(&id)).unwrap_or_default();
+        let mut entry = recent.or_else(|| self.active.remove(&id)).unwrap_or_default();
         entry.part = part;
         entry.visibility.publish(outcome);
         assert!(self.decided.insert(id, entry).is_none());
     }
 
-    pub(crate) fn active_entries(&self) -> impl Iterator<Item = (&TxId, &TxEntry)> {
-        self.active.iter().chain(self.admissions.slots.iter()
-            .filter_map(|(id, slot)| slot.get().map(|entry| (id, entry.as_ref()))))
+    pub(super) fn admission_limit(&self) -> u64 {
+        self.admissions.slots.last().map_or(0, |(id, _)| id.0)
     }
 
-    pub(crate) fn collect_expired(&mut self, from: TxId, limit: usize) -> (Option<TxId>, Vec<TxEntry>) {
+    pub(crate) fn active_entries(&self) -> impl Iterator<Item = (&TxId, &TxEntry)> {
+        self.active.iter().chain(self.admissions.slots.iter().filter_map(|(id, slot)| {
+            slot.get().map(|entry| (id, entry))
+        })).filter(|(_, entry)| entry.outcome() == Outcome::Active)
+            .map(|(id, entry)| (id, entry.as_ref()))
+    }
+
+    fn take_closed_admissions(&mut self) -> RetiredEntries {
+        // A transaction may finish after its admission page rotated. Preserve
+        // outcomes with live handles, and release the rest outside the state lock.
+        self.active.extract_if(.., |_, entry| {
+            entry.outcome() != Outcome::Active && entry.live.handle.strong_count() == 0
+        }).map(|(_, entry)| entry).collect()
+    }
+
+    pub(crate) fn collect_expired(&mut self, from: TxId, limit: usize) -> (Option<TxId>, RetiredEntries) {
+        let mut expired = self.take_closed_admissions();
+        for (id, slot) in &mut self.admissions.slots {
+            if slot.get().is_some_and(|entry| entry.outcome() != Outcome::Active) {
+                self.decided.insert(*id, slot.take().unwrap());
+            }
+        }
         let mut candidates = self.decided.range(from..);
         let ids: Vec<_> = candidates.by_ref().take(limit).filter_map(|(&id, entry)| {
             (entry.visibility.resident_rows.load(std::sync::atomic::Ordering::Acquire) == 0 && entry.live.handle.strong_count() == 0).then_some(id)
         }).collect();
         let next = candidates.next().map(|(&id, _)| id);
-        (next, ids.into_iter().map(|id| self.decided.remove(&id).unwrap()).collect())
+        expired.extend(ids.into_iter().map(|id| self.decided.remove(&id).unwrap()));
+        (next, expired)
     }
 
     pub(crate) fn checkpoint_entries(&self) -> impl Iterator<Item = (&TxId, &TxEntry)> {
         let mut active = self.active_entries().peekable();
-        let mut decided = self.decided.iter().peekable();
+        let mut decided = self.decided.iter().map(|(id, entry)| (id, entry.as_ref())).peekable();
         std::iter::from_fn(move || match (active.peek(), decided.peek()) {
             (Some((left, _)), Some((right, _))) if left < right => active.next(),
             (_, Some(_)) => decided.next(),

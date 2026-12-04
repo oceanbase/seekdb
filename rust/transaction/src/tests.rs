@@ -698,13 +698,18 @@ fn admitted_physical_scan_requires_a_merge_even_for_a_tombstone() {
     let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
     let before = engine.snapshot(None).unwrap();
     assert_eq!(before.version(), 0);
+    assert_eq!(before.can_read_physical_only(TEST_TABLET, None), Ok(true));
     assert_eq!(before.pin_physical(TEST_TABLET, None).unwrap().check_no_resident_rows(), Ok(()));
 
     let tx = engine.begin(Isolation::RepeatableRead, false).unwrap();
     fixture_write(&engine, &tx, TEST_TABLET, &[Mutation::delete(KEY)]).unwrap();
+    assert_eq!(before.can_read_physical_only(TEST_TABLET, None), Ok(true));
+    let own = engine.snapshot(Some(&tx)).unwrap();
+    assert_eq!(own.can_read_physical_only(TEST_TABLET, None), Ok(false));
     let version = engine.commit(&tx).unwrap();
     let after = engine.snapshot(None).unwrap();
     assert_eq!(after.version(), version);
+    assert_eq!(after.can_read_physical_only(TEST_TABLET, None), Ok(false));
     assert_eq!(read(&engine, &after), None);
     let changes = after.pin_physical(TEST_TABLET, None).and_then(|lease| lease.read_changes(&[KEY])).unwrap();
     let tombstone = changes[0].as_ref().unwrap();
@@ -741,6 +746,93 @@ fn admitted_physical_scan_requires_a_merge_even_for_a_tombstone() {
     assert_eq!(current.version(), after.version());
     assert_eq!(current.pin_physical(TabletId(2), None).unwrap().check_no_resident_rows(), Ok(()));
     assert_eq!(after.pin_physical(TabletId(2), None).unwrap().check_no_resident_rows(), Ok(()));
+    assert_eq!(current.can_read_physical_only(TabletId(2), None), Ok(true));
+    engine.retire();
+    assert_eq!(current.can_read_physical_only(TabletId(2), None), Err(Error::Fenced));
+}
+
+#[test]
+fn physical_only_read_at_the_same_version_is_scoped_to_its_engine() {
+    let first = Fixture::new();
+    let second = Fixture::new();
+    let first_engine = replay_wal(first.create_wal(), None, &[]).unwrap();
+    let second_engine = replay_wal(second.create_wal(), None, &[]).unwrap();
+    for (engine, tablet) in [(&first_engine, TabletId(2)), (&second_engine, TEST_TABLET)] {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        fixture_write(engine, &tx, tablet, &[put(KEY, b"visible")]).unwrap();
+        engine.commit(&tx).unwrap();
+    }
+    let empty = first_engine.snapshot(None).unwrap();
+    let populated = second_engine.snapshot(None).unwrap();
+    assert_eq!(empty.version(), populated.version());
+    assert_eq!(empty.can_read_physical_only(TEST_TABLET, None), Ok(true));
+    assert_eq!(populated.can_read_physical_only(TEST_TABLET, None), Ok(false));
+    assert_eq!(read(&second_engine, &populated), Some(b"visible".to_vec()));
+}
+
+#[test]
+fn completed_read_handle_does_not_retain_the_storage_instance() {
+    let fixture = Fixture::new();
+    let engine = Arc::new(replay_wal(fixture.create_wal(), None, &[]).unwrap());
+    let view = engine.snapshot(None).unwrap();
+    let storage = Arc::downgrade(view.reader());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    drop(engine.snapshot(Some(&tx)).unwrap());
+    engine.commit_with_storage(&tx).unwrap();
+    let expired = engine.begin_for_client_until(
+        Isolation::ReadCommitted, false, std::time::Instant::now(), 7, true,
+    ).unwrap();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while engine.transaction_outcome(&expired) == Ok(Outcome::Active) && std::time::Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(engine.transaction_outcome(&expired), Ok(Outcome::Aborted));
+    drop(view);
+    drop(engine);
+
+    // The publication thread releases its reader when it consumes the stop signal.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while storage.strong_count() > 0 && std::time::Instant::now() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(storage.upgrade().is_none());
+    drop((tx, expired));
+}
+
+#[test]
+fn clean_commit_survives_admission_rotation_and_releases_its_snapshot() {
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let earlier = engine.snapshot(Some(&tx)).unwrap();
+
+    let late_reader = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"new")]).unwrap();
+    let committed = engine.commit(&writer).unwrap();
+    assert_eq!(read(&engine, &engine.snapshot(Some(&late_reader)).unwrap()), Some(b"new".to_vec()));
+    engine.commit_with_storage(&late_reader).unwrap();
+    assert_eq!(read(&engine, &earlier), None);
+    assert_eq!(read(&engine, &engine.snapshot(Some(&tx)).unwrap()), Some(b"new".to_vec()));
+
+    for _ in 0..1024 {
+        let other = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        assert!(matches!(engine.commit_with_storage(&other).unwrap(), crate::CommitProgress::Published(_)));
+    }
+    let cutoff = wal.applied_tail().unwrap();
+    for _ in 0..2 {
+        assert!(matches!(engine.commit_with_storage(&tx).unwrap(),
+                         crate::CommitProgress::Published(version) if version == committed));
+    }
+    assert_eq!(wal.applied_tail().unwrap(), cutoff);
+    assert_eq!(earlier.can_read_physical_only(TabletId(2), None), Err(Error::InvalidSnapshot));
+    let id = tx.id();
+    engine.checkpoint().unwrap();
+    assert_eq!(engine.transaction_outcome(&tx), Ok(Outcome::Committed { version: committed }));
+    drop(tx);
+    engine.checkpoint().unwrap();
+    assert_eq!(engine.outcome(id), Ok(None));
 }
 
 #[test]
@@ -5060,10 +5152,12 @@ fn ended_statement_and_aborted_transaction_cannot_pin_physical_tables() {
     let old = engine.statement_snapshot(&first).unwrap();
     assert!(old.pin_physical(TEST_TABLET, None).is_ok());
     engine.end_statement(&transaction, &first, false).unwrap();
+    assert_eq!(old.can_read_physical_only(TEST_TABLET, None), Err(Error::InvalidStatement));
     assert!(matches!(old.pin_physical(TEST_TABLET, None), Err(Error::InvalidStatement)));
 
     let second = engine.begin_statement(&transaction).unwrap();
     let current = engine.statement_snapshot(&second).unwrap();
     engine.abort(&transaction).unwrap();
+    assert_eq!(current.can_read_physical_only(TEST_TABLET, None), Err(Error::InvalidSnapshot));
     assert!(matches!(current.pin_physical(TEST_TABLET, None), Err(Error::InvalidSnapshot)));
 }
