@@ -4973,7 +4973,7 @@ impl<'a> Binder<'a> {
         candidates: Vec<ProcedureSignature>,
         arguments: &[CallArgument<'a>],
         records: &[Option<RecordOperand<'_>>],
-        actual_types: impl Fn(usize) -> Option<SqlType>,
+        actual_types: impl Fn(usize) -> (Option<SqlType>, bool),
         can_cast: &dyn Fn(SqlArgumentType, SqlType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
         let classify = |ty| CallTypeClass::of(ty, self.options.date_representation);
@@ -5000,13 +5000,15 @@ impl<'a> Binder<'a> {
                     self.sql_expression_argument_type(expression, SqlOperandContext::CallExpression)?,
                 );
             }
-            let ty = actual_types(index).ok_or(CompileError::Unsupported)?;
+            let (ty, computed) = actual_types(index);
+            let ty = ty.ok_or(CompileError::Unsupported)?;
             let CallOperand::Scalar(input) = &argument.operand else {
                 return Err(CompileError::Unsupported);
             };
             match (input, ty) {
                 (Input::Variable(_) | Input::Integer(_) | Input::String(..), _)
                 | (Input::Literal(Value::Decimal(_)) | Input::Arithmetic(..), SqlType::Decimal(_)) => {}
+                (_, SqlType::Floating(_)) if computed => {}
                 (Input::TextBuiltin(builtin), SqlType::Varchar(_) | SqlType::Varbinary(_))
                     if matches!(builtin.as_ref(), TextBuiltin::Concat(_)) => {}
                 (Input::TemporalCast(..) | Input::Choice(_), SqlType::Temporal(_))
@@ -5058,6 +5060,12 @@ impl<'a> Binder<'a> {
         let best = matches.iter().map(|(_, _, quality)| *quality).min().ok_or(CompileError::Unsupported)?;
         let name = std::mem::take(&mut matches[0].0.name);
         matches.retain(|(_, _, quality)| *quality == best);
+        if (best != OverloadMatch::SameClasses || matches.len() != 1)
+            && (0..arguments.len()).any(|index| actual_types(index).1)
+        {
+            // Keep coercion ranking and ambiguity diagnostics on the existing path for these expressions.
+            return Err(CompileError::Unsupported);
+        }
         let ambiguous = || CompileError::AmbiguousPackageCall { name, offset };
         if matches.len() == 1 {
             return Ok(matches.swap_remove(0).0);
@@ -5114,9 +5122,11 @@ impl<'a> Binder<'a> {
         {
             return Err(CompileError::Unsupported);
         }
-        // Omission and overload resolution can depend on the legacy expression path.
-        let allow_computed = matches!(&lookup, ProcedureLookup::Found { parameters, .. }
-            if parameters.len() == arguments.len())
+        let allow_computed = match &lookup {
+            ProcedureLookup::Found { .. } => true,
+            ProcedureLookup::Overloads(candidates) => candidates.iter().all(|candidate| candidate.parameters.len() == arguments.len()),
+            _ => false,
+        }
             && arguments.iter().all(|argument| matches!(argument.operand, CallOperand::Scalar(_)));
         let computed = arguments.iter().map(|argument| {
             let CallOperand::Scalar(input) = &argument.operand else { return None };
@@ -5161,7 +5171,8 @@ impl<'a> Binder<'a> {
                 let actual_type = |index: usize| {
                     let (ty, package_variable) = actuals[index];
                     // DECIMAL stored as DecimalInt has a different host overload class.
-                    if package_variable.is_some_and(|variable| variable.decimal_int) { None } else { ty }
+                    let ty = if package_variable.is_some_and(|variable| variable.decimal_int) { None } else { ty };
+                    (ty, computed[index].is_some())
                 };
                 let selected = self.select_package_overload(
                     statement.span().start, candidates, arguments, &record_operands, actual_type, scope.can_cast,
@@ -5206,7 +5217,8 @@ impl<'a> Binder<'a> {
                         let host_evaluates_defaults = has_omitted_argument
                             && association.iter().zip(&parameters).any(|(actual, formal)| match *actual {
                                 AssociatedArgument::Supplied(index) => actuals[index].1.is_some()
-                                    || arguments[index].operand.uses_host_value(formal.mode),
+                                    || arguments[index].operand.uses_host_value(formal.mode)
+                                    || computed[index].is_some(),
                                 AssociatedArgument::Omitted => false,
                             });
                         if !host_evaluates_defaults && has_omitted_argument

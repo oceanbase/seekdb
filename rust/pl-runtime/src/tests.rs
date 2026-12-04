@@ -1469,6 +1469,40 @@ fn computed_enum_call_binds_a_double_before_formal_conversion() {
 }
 
 #[test]
+fn computed_enum_call_preserves_scalar_and_enum_default_markers() {
+    use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
+        ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+        procedure: ProcedureTarget::Standalone { id: 12, version: 51 },
+        parameters: [
+            (b"amount".as_slice(), ProcedureParameterType::Scalar(integer), ParameterDefault::None),
+            (b"label_value", ProcedureParameterType::EnumSet, ParameterDefault::Exact),
+            (b"increment", ProcedureParameterType::Scalar(integer), ParameterDefault::Exact),
+        ].into_iter().map(|(name, ty, default_argument)| ProcedureParameter {
+            name: name.to_vec(), mode: ProcedureMode::In, ty, default_argument,
+        }).collect(),
+    };
+    let source = b"BEGIN CALL put_value(category+4); CALL put_value(5); END";
+    let params = [Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false }];
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
+        signature_enum_sets: &domains, procedure_lookup: &lookup, ..COMPILE_OPTIONS
+    }).unwrap().unwrap();
+    let [computed, plain] = body.sql_commands.as_slice() else { panic!("expected two calls") };
+    assert!(matches!(&computed.kind, CommandKind::Call(ProcedureCall::Invoke { host_defaults, .. })
+        if host_defaults == &[1, 2]));
+    assert!(matches!(&plain.kind, CommandKind::Call(ProcedureCall::Invoke { host_defaults, .. })
+        if host_defaults == &[1]));
+}
+
+#[test]
 fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
