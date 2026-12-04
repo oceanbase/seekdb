@@ -956,7 +956,7 @@ fn package_overload_prefers_the_declared_record_type_to_a_structural_cast() {
         let options = CompileOptions {
             procedure_lookup: &lookup,
             package_scope: Some(PackageScope {
-                name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| false,
+                name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _, _| false,
             }),
             record_parameters: &records,
             record_types_compatible: &|from, to| from == 31 && matches!(to, 97 | 101),
@@ -1011,7 +1011,7 @@ fn package_overload_ranks_only_the_defaults_it_uses() {
         let options = CompileOptions {
             procedure_lookup: &lookup,
             package_scope: Some(PackageScope {
-                name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
+                name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _, _| true,
             }),
             ..COMPILE_OPTIONS
         };
@@ -1062,7 +1062,7 @@ fn package_overload_uses_the_sql_type_of_session_arguments() {
             _ => None,
         },
         package_scope: Some(PackageScope {
-            name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
+            name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _, _| true,
         }),
         ..COMPILE_OPTIONS
     };
@@ -1152,7 +1152,7 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
         package_scope: Some(PackageScope {
             name_exists: &|name| name == b"sql_adjust",
             variable: &|_| None,
-            cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
+            cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _, _| true,
         }),
         sql_argument_type: &|sql, _, _| {
             if sql.starts_with(b"REPEAT(") {
@@ -1234,7 +1234,7 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
             })
         },
         package_scope: Some(PackageScope {
-            name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
+            name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _, _| true,
         }),
         ..COMPILE_OPTIONS
     };
@@ -1259,6 +1259,59 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
             procedure: ProcedureTarget::PackageMember { slot }, expression_arguments, ..
         }) if *slot == expected && expression_arguments.len() == 1));
     }
+}
+
+#[test]
+fn package_overload_uses_decimal_int_cast_rules_for_sql_arguments() {
+    use crate::compiler::{
+        CommandKind, PackageScope, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,
+        ProcedureParameter, ProcedureParameterType, ProcedureSignature, ProcedureTarget, compile_routine,
+    };
+    use sql_decimal::DecimalType;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let decimal = DecimalType::new(14, 6).unwrap();
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let lookup = |_: &sql_parser::Node| {
+        ProcedureLookup::Overloads([(1, SqlType::Decimal(decimal)), (2, integer)].map(|(slot, ty)| ProcedureSignature {
+            name: b"choose".to_vec(),
+            target: ProcedureTarget::PackageMember { slot },
+            parameters: vec![ProcedureParameter {
+                name: b"payload".to_vec(), mode: ProcedureMode::In, ty: ProcedureParameterType::Scalar(ty),
+                default_argument: ParameterDefault::None,
+            }],
+        }).into())
+    };
+    let targets = std::cell::RefCell::new(Vec::new());
+    let can_cast = |source, target, source_decimal_int: bool| {
+        assert_eq!(source, SqlType::Decimal(decimal));
+        assert!(source_decimal_int);
+        targets.borrow_mut().push(target);
+        true
+    };
+    let options = CompileOptions {
+        procedure_lookup: &lookup,
+        sql_argument_type: &|sql, inputs, context| {
+            assert_eq!(context, SqlOperandContext::CallExpression);
+            assert_eq!(sql, b"CAST(?/3 + ? AS DECIMAL(14,6))");
+            assert_eq!(inputs, &[integer, integer]);
+            Some(SqlArgumentType::DecimalInt(decimal))
+        },
+        package_scope: Some(PackageScope {
+            name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &can_cast,
+        }),
+        ..COMPILE_OPTIONS
+    };
+    let source = b"CALL choose(payload=>CAST(amount/3 + amount AS DECIMAL(14,6)))";
+    let parameters = [Parameter { name: b"amount", ty: integer, output: false }];
+    let syntax = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let body = compile_routine(syntax.root(), source, &parameters, None, options).unwrap().unwrap();
+    let [call] = body.sql_commands.as_slice() else { panic!("expected one CALL") };
+    assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+        procedure: ProcedureTarget::PackageMember { slot: 1 }, expression_arguments, ..
+    }) if expression_arguments[0].input_count == 2));
+    assert_eq!(*targets.borrow(), [SqlType::Decimal(decimal), integer]);
 }
 
 #[test]
@@ -1645,7 +1698,7 @@ fn assigned_function_results_use_current_local_values() {
         package_scope: Some(PackageScope {
             name_exists: &|name| name == b"read_value" || name.eq_ignore_ascii_case(b"length"),
             variable: &|_| None,
-            cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
+            cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _, _| true,
         }),
         sql_argument_type: &|_, _, operand| {
             contexts.borrow_mut().push(operand);
@@ -3184,7 +3237,7 @@ fn package_cursor_requests_do_not_use_routine_cursor_state() {
                 assert_eq!(name, "游标".as_bytes());
                 PackageCursorLookup::Found(PackageCursor { index: 8, in_body: true })
             },
-            can_cast: &|_, _| false,
+            can_cast: &|_, _, _| false,
         }),
         ..COMPILE_OPTIONS
     };

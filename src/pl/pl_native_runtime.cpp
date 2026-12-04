@@ -1206,11 +1206,13 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 }
 } // namespace
 
-bool runtime::overload_cast_supported(const RoutineType &source, const RoutineType &target) noexcept
+bool runtime::overload_cast_supported(const RoutineType &source, const RoutineType &target,
+                                      bool source_decimal_int) noexcept
 {
   const auto source_type = from_routine_type(source);
   const auto target_type = from_routine_type(target);
-  return cast_supported(source_type.get_obj_type(), source_type.get_collation_type(),
+  return cast_supported(source_decimal_int ? ObDecimalIntType : source_type.get_obj_type(),
+                        source_type.get_collation_type(),
                         target_type.get_obj_type(), target_type.get_collation_type());
 }
 
@@ -2286,12 +2288,12 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
     // A CALL subquery is exposed to PL as text regardless of its projection type.
     ObRawExprResType result;
     if (scalar_query_result_type(context.session_, nullptr, result) != OB_SUCCESS) {
-      return {absent, false, UINT8_MAX};
+      return {absent, false, UINT8_MAX, false};
     }
     ObDataType type;
     type.set_meta_type(result.get_obj_meta());
     type.set_length(0);
-    return {to_routine_type(type), false, UINT8_MAX};
+    return {to_routine_type(type), false, UINT8_MAX, false};
   }
 
   ObArenaAllocator allocator("PLExprType");
@@ -2313,31 +2315,31 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   const auto functions = stored_function ? StoredFunctions::Required : StoredFunctions::Allowed;
   if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
                          expression, nullptr, false, functions) != OB_SUCCESS) {
-    return {absent, false, UINT8_MAX};
+    return {absent, false, UINT8_MAX, false};
   }
   if (stored_function || scalar_function) {
     // The body uses the SQL host's conversion for the expression's destination.
-    return {absent, true, UINT8_MAX};
+    return {absent, true, UINT8_MAX, false};
   }
   if (ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS) {
-    return {absent, false, UINT8_MAX};
+    return {absent, false, UINT8_MAX, false};
   }
   if (case_value) {
     // The comparison also uses the producer's SQL metadata when it is bound.
-    return {to_routine_type(type), false, static_cast<uint8_t>(type.get_meta_type().get_collation_level())};
+    return {to_routine_type(type), false, static_cast<uint8_t>(type.get_meta_type().get_collation_level()), false};
   }
-  if (ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS
-      || type.get_meta_type().is_decimal_int()) {
-    return {absent, false, UINT8_MAX};
+  if (ObResolverUtils::get_type_and_type_id(expression, match_type, type_id) != OB_SUCCESS) {
+    return {absent, false, UINT8_MAX, false};
   }
   if (ob_is_clob(match_type, type.get_collation_type())) {
     // A uniquely bound CALL forwards the SQL value to the host parameter converter.
-    return {absent, true, UINT8_MAX};
+    return {absent, true, UINT8_MAX, false};
   }
   auto meta = type.get_meta_type();
   meta.set_type(match_type);
   type.set_meta_type(meta);
-  return {to_routine_type(type), false, UINT8_MAX};
+  const auto scalar = to_routine_type(type);
+  return {scalar, false, UINT8_MAX, match_type == ObDecimalIntType && scalar.kind == RoutineTypeKind::Decimal};
 }
 
 static int prepare_bound_scalar_query(NativeSqlPrepareContext &context, const ObString &text,

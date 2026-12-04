@@ -40,7 +40,7 @@ bool package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<con
 PackageVariable lookup_package_variable(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
 PackageCursor lookup_package_cursor(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
 bool package_cursor_declared(const ObPLBlockNS &scope, rust::Slice<const std::uint8_t> name) noexcept;
-bool overload_cast_supported(const RoutineType &source, const RoutineType &target) noexcept;
+bool overload_cast_supported(const RoutineType &source, const RoutineType &target, bool source_decimal_int) noexcept;
 RoutineType session_argument_type(const NativeSqlPrepareContext &context,
                                   rust::Slice<const std::uint8_t> name,
                                   VariableArgumentScope scope) noexcept;

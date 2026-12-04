@@ -67,6 +67,7 @@ pub enum SqlOperandContext {
 
 pub enum SqlArgumentType {
     Scalar(SqlType),
+    DecimalInt(DecimalType),
     /// A SQL value handled by the host without a Rust operand type.
     HostOnly,
 }
@@ -110,7 +111,7 @@ pub struct PackageScope<'a> {
     pub name_exists: &'a dyn Fn(&[u8]) -> bool,
     pub variable: &'a dyn Fn(&[u8]) -> Option<PackageVariable>,
     pub cursor: &'a dyn Fn(&[u8]) -> PackageCursorLookup,
-    pub can_cast: &'a dyn Fn(SqlType, SqlType) -> bool,
+    pub can_cast: &'a dyn Fn(SqlType, SqlType, bool) -> bool,
 }
 
 #[derive(Clone, Copy)]
@@ -350,6 +351,7 @@ pub struct ProcedureSignature {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum CallTypeClass {
     Decimal,
+    DecimalInt,
     Float,
     Double,
     Signed,
@@ -402,7 +404,7 @@ impl CallTypeClass {
 
     fn numeric_preference(self) -> Option<u8> {
         match self {
-            Self::Decimal => Some(0),
+            Self::Decimal | Self::DecimalInt => Some(0),
             Self::Float => Some(1),
             Self::Double => Some(2),
             Self::Signed | Self::Unsigned => Some(3),
@@ -4706,7 +4708,7 @@ impl<'a> Binder<'a> {
         arguments: &[CallArgument<'a>],
         records: &[Option<RecordOperand<'_>>],
         actual_types: impl Fn(usize) -> Option<SqlType>,
-        can_cast: &dyn Fn(SqlType, SqlType) -> bool,
+        can_cast: &dyn Fn(SqlType, SqlType, bool) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
         let classify = |ty| CallTypeClass::of(ty, self.options.date_representation);
         let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
@@ -4720,11 +4722,12 @@ impl<'a> Binder<'a> {
                 return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             if let CallOperand::SqlExpression(expression) = &argument.operand {
-                let SqlArgumentType::Scalar(ty) =
-                    self.sql_expression_argument_type(expression, SqlOperandContext::CallExpression)? else {
-                    return Err(CompileError::Unsupported);
+                return match self.sql_expression_argument_type(expression, SqlOperandContext::CallExpression)? {
+                    SqlArgumentType::Scalar(ty) => Ok(OverloadOperand::Scalar(ty, classify(ty))),
+                    SqlArgumentType::DecimalInt(ty) =>
+                        Ok(OverloadOperand::Scalar(SqlType::Decimal(ty), CallTypeClass::DecimalInt)),
+                    SqlArgumentType::HostOnly => Err(CompileError::Unsupported),
                 };
-                return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             let ty = actual_types(index).ok_or(CompileError::Unsupported)?;
             let CallOperand::Scalar(input) = &argument.operand else {
@@ -4763,7 +4766,9 @@ impl<'a> Binder<'a> {
                     match (&actual_classes[index], formal.ty) {
                         (OverloadOperand::Scalar(source, source_class), ProcedureParameterType::Scalar(target)) => {
                             let quality = source_class.match_quality(*target_class);
-                            (quality == OverloadMatch::SameClasses || can_cast(*source, target)).then(|| rank.max(quality))
+                            (quality == OverloadMatch::SameClasses
+                                || can_cast(*source, target, *source_class == CallTypeClass::DecimalInt))
+                                .then(|| rank.max(quality))
                         }
                         (OverloadOperand::Record(source), ProcedureParameterType::Record { table_id, .. })
                             if formal.mode == ProcedureMode::In =>

@@ -46,7 +46,7 @@ mod ffi {
         fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
         fn lookup_package_cursor(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageCursor;
         fn package_cursor_declared(scope: &ObPLBlockNS, name: &[u8]) -> bool;
-        fn overload_cast_supported(source: &RoutineType, target: &RoutineType) -> bool;
+        fn overload_cast_supported(source: &RoutineType, target: &RoutineType, source_decimal_int: bool) -> bool;
         fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> RoutineType;
         fn sql_argument_type(context: &NativeSqlPrepareContext, sql: &[u8], inputs: &[RoutineType], operand: SqlOperandContext) -> SqlArgumentType;
         fn record_types_compatible(context: &NativeSqlPrepareContext, source: u64, target: u64) -> bool;
@@ -190,6 +190,7 @@ mod ffi {
         scalar: RoutineType,
         host_only: bool,
         case_text_level: u8,
+        decimal_int: bool,
     }
 
     #[repr(u8)]
@@ -1621,8 +1622,8 @@ fn compile_body(
             _ => PackageCursorLookup::Unsupported,
         }
     };
-    let can_cast = |source, target| ffi::overload_cast_supported(
-        &encode_routine_type(source, calendar_dates), &encode_routine_type(target, calendar_dates),
+    let can_cast = |source, target, source_decimal_int| ffi::overload_cast_supported(
+        &encode_routine_type(source, calendar_dates), &encode_routine_type(target, calendar_dates), source_decimal_int,
     );
     let session_argument_type = |name: &[u8], scope| {
         let ty = ffi::session_argument_type(context, name, encode_variable_argument_scope(scope));
@@ -1641,6 +1642,10 @@ fn compile_body(
         let ty = ffi::sql_argument_type(context, sql, &inputs, operand);
         if ty.host_only {
             Some(crate::compiler::SqlArgumentType::HostOnly)
+        } else if ty.decimal_int {
+            Some(crate::compiler::SqlArgumentType::DecimalInt(
+                DecimalType::new(ty.scalar.precision, ty.scalar.scale).ok()?,
+            ))
         } else {
             let mut scalar = decode_routine_type(&ty.scalar, calendar_dates)?;
             if ty.case_text_level != u8::MAX {
