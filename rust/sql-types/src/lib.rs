@@ -27,6 +27,7 @@ pub enum SqlType {
     Char(CharacterType),
     Binary(BinaryStringType),
     Text(TextLobType),
+    Blob(LobKind),
     Temporal(TemporalType),
 }
 
@@ -311,18 +312,18 @@ pub struct CharacterType {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TextLobKind {
+pub enum LobKind {
     Tiny,
-    Text,
+    Regular,
     Medium,
     Long,
 }
 
-impl TextLobKind {
+impl LobKind {
     pub const fn max_bytes(self) -> u32 {
         match self {
             Self::Tiny => (1 << 8) - 1,
-            Self::Text => (1 << 16) - 1,
+            Self::Regular => (1 << 16) - 1,
             Self::Medium => (1 << 24) - 1,
             Self::Long => (1 << 29) - 2,
         }
@@ -331,7 +332,7 @@ impl TextLobKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextLobType {
-    pub kind: TextLobKind,
+    pub kind: LobKind,
     pub text: TextType,
 }
 

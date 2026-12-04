@@ -1078,11 +1078,11 @@ constexpr struct {
 constexpr struct {
   ObObjType obj_type;
   RoutineTypeKind kind;
-} text_lob_types[] = {
-  {ObTinyTextType, RoutineTypeKind::TinyText},
-  {ObTextType, RoutineTypeKind::Text},
-  {ObMediumTextType, RoutineTypeKind::MediumText},
-  {ObLongTextType, RoutineTypeKind::LongText},
+} lob_types[] = {
+  {ObTinyTextType, RoutineTypeKind::TinyLob},
+  {ObTextType, RoutineTypeKind::RegularLob},
+  {ObMediumTextType, RoutineTypeKind::MediumLob},
+  {ObLongTextType, RoutineTypeKind::LongLob},
 };
 
 runtime::RoutineType to_routine_type(const ObDataType &type)
@@ -1102,11 +1102,12 @@ runtime::RoutineType to_routine_type(const ObDataType &type)
       const auto kind = meta.is_char() ? RoutineTypeKind::Char : RoutineTypeKind::Varchar;
       return {kind, 0, 0, 0, length, collation};
     }
-    if (collation != ScalarKind::Null) {
-      for (const auto &entry : text_lob_types) {
+    const auto lob_collation = meta.is_blob() ? ScalarKind::Binary : collation;
+    if (lob_collation != ScalarKind::Null) {
+      for (const auto &entry : lob_types) {
         if (meta.get_type() == entry.obj_type
             && type.get_length() == ObAccuracy::DDL_DEFAULT_ACCURACY[entry.obj_type].get_length() - 1) {
-          return {entry.kind, 0, 0, 0, length, collation};
+          return {entry.kind, 0, 0, 0, length, lob_collation};
         }
       }
     }
@@ -1160,15 +1161,16 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
   const auto collation = spec.text_collation == runtime::ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
       : spec.text_collation == runtime::ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
       : CS_TYPE_UTF8MB4_UNICODE_CI;
-  for (const auto &entry : text_lob_types) {
+  for (const auto &entry : lob_types) {
     if (spec.kind == entry.kind) {
+      const auto lob_collation = spec.text_collation == runtime::ScalarKind::Binary ? CS_TYPE_BINARY : collation;
       meta.set_type(entry.obj_type);
-      meta.set_collation_type(collation);
+      meta.set_collation_type(lob_collation);
       meta.set_collation_level(CS_LEVEL_IMPLICIT);
       meta.set_has_lob_header();
       type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[entry.obj_type]);
       type.set_length(spec.max_length);
-      type.set_charset_type(ObCharset::charset_type_by_coll(collation));
+      type.set_charset_type(ObCharset::charset_type_by_coll(lob_collation));
       type.set_meta_type(meta);
       return type;
     }

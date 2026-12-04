@@ -716,7 +716,7 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
 #[test]
 fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
-    let target = SqlType::Text(TextLobType { kind: TextLobKind::Tiny, text });
+    let target = SqlType::Text(TextLobType { kind: LobKind::Tiny, text });
     let program = Program::prepare(vec![
         Node::Input(0),
         Node::assignment(0, target, OverflowPolicy::Error),
@@ -732,6 +732,22 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
         program.evaluate(1, &[extra_space]),
         Ok(Value::Text(Arc::from(at_limit.into_bytes()), text)),
     );
+    assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
+}
+
+#[test]
+fn blob_assignment_preserves_raw_bytes_through_the_limit() {
+    let target = SqlType::Blob(LobKind::Tiny);
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, target, OverflowPolicy::Error),
+        Node::assignment(0, target, OverflowPolicy::Clamp),
+    ]).unwrap();
+    let mut bytes = vec![0; 254];
+    bytes.extend([0xc3, 0xff]);
+    let input = Value::Binary(Arc::from(bytes.as_slice()));
+    assert_eq!(program.evaluate(1, std::slice::from_ref(&input)), Err(Error::ValueTooLong));
+    assert_eq!(program.evaluate(2, &[input]), Ok(Value::Binary(Arc::from(&bytes[..255]))));
     assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
 }
 
