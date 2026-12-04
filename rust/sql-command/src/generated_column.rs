@@ -12,6 +12,73 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::expression_determinism::Context;
+
+#[derive(Default)]
+pub(crate) struct SourceShape {
+    pub variables: bool,
+    pub subquery: bool,
+    pub aggregate: bool,
+    pub window: bool,
+    pub user_function: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum SourceError<E> {
+    Engine(E),
+    Variables,
+    Subquery,
+    Aggregate,
+    Window,
+    UserFunction,
+    DisallowedGeneratedFunction,
+    DisallowedIndexedFunction,
+}
+
+pub(crate) trait SourceBinder {
+    type Error;
+
+    fn apply_reference_name(&mut self, slot: usize);
+    fn check_determinism(&mut self, context: Context) -> Result<(), Self::Error>;
+    fn resolve_special_expressions(&mut self) -> Result<bool, Self::Error>;
+}
+
+pub(crate) fn bind_generated_source<B: SourceBinder>(
+    binder: &mut B,
+    shape: SourceShape,
+    references: usize,
+    context: Context,
+    has_schema: bool,
+) -> Result<(), SourceError<B::Error>> {
+    use SourceError::*;
+
+    for (present, error) in [
+        (shape.variables, Variables),
+        (shape.subquery, Subquery),
+        (shape.aggregate, Aggregate),
+        (shape.window, Window),
+        (shape.user_function, UserFunction),
+    ] {
+        if present {
+            return Err(error);
+        }
+    }
+    for slot in 0..references {
+        binder.apply_reference_name(slot);
+    }
+    if context != Context::Disabled {
+        binder.check_determinism(context).map_err(Engine)?;
+    }
+    if has_schema && !binder.resolve_special_expressions().map_err(Engine)? {
+        return Err(if context == Context::FunctionIndex {
+            DisallowedIndexedFunction
+        } else {
+            DisallowedGeneratedFunction
+        });
+    }
+    Ok(())
+}
+
 pub(crate) struct Reference {
     pub system_function: bool,
     pub qualified: bool,
@@ -523,5 +590,80 @@ mod tests {
         let mut group_error = Binder { table_miss: true, bad_group: true, ..Binder::default() };
         assert_eq!(bind_dependencies(&mut group_error, 2), Err(ReferenceError::Engine("group")));
         assert_eq!(group_error.events, ["table", "resolved", "bind", "group", "mark"]);
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Binder {
+        steps: Vec<&'static str>,
+        determinism_fails: bool,
+    }
+
+    impl SourceBinder for Binder {
+        type Error = ();
+
+        fn apply_reference_name(&mut self, _: usize) {
+            self.steps.push("name");
+        }
+
+        fn check_determinism(&mut self, _: Context) -> Result<(), ()> {
+            self.steps.push("determinism");
+            if self.determinism_fails { Err(()) } else { Ok(()) }
+        }
+
+        fn resolve_special_expressions(&mut self) -> Result<bool, ()> {
+            self.steps.push("default");
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn generated_shape_reports_the_first_forbidden_construct_before_binding() {
+        use SourceError::*;
+        let mut binder = Binder::default();
+        let cases = [
+            (SourceShape { variables: true, subquery: true, ..Default::default() }, Variables),
+            (SourceShape { subquery: true, aggregate: true, ..Default::default() }, Subquery),
+            (SourceShape { aggregate: true, window: true, ..Default::default() }, Aggregate),
+            (SourceShape { window: true, user_function: true, ..Default::default() }, Window),
+            (SourceShape { user_function: true, ..Default::default() }, UserFunction),
+        ];
+        for (shape, expected) in cases {
+            assert_eq!(
+                bind_generated_source(&mut binder, shape, 1, Context::GeneratedColumn, true),
+                Err(expected),
+            );
+        }
+        assert!(binder.steps.is_empty());
+    }
+
+    #[test]
+    fn generated_source_binds_names_then_checks_functions_before_default_rewrite() {
+        let mut binder = Binder { determinism_fails: true, ..Default::default() };
+        assert_eq!(
+            bind_generated_source(&mut binder, SourceShape::default(), 2, Context::FunctionIndex, true),
+            Err(SourceError::Engine(())),
+        );
+        assert_eq!(std::mem::take(&mut binder.steps), ["name", "name", "determinism"]);
+        binder.determinism_fails = false;
+        assert_eq!(
+            bind_generated_source(&mut binder, SourceShape::default(), 1, Context::FunctionIndex, true),
+            Err(SourceError::DisallowedIndexedFunction),
+        );
+        assert_eq!(std::mem::take(&mut binder.steps), ["name", "determinism", "default"]);
+        assert_eq!(
+            bind_generated_source(&mut binder, SourceShape::default(), 1, Context::Disabled, true),
+            Err(SourceError::DisallowedGeneratedFunction),
+        );
+        assert_eq!(std::mem::take(&mut binder.steps), ["name", "default"]);
+        assert_eq!(
+            bind_generated_source(&mut binder, SourceShape::default(), 1, Context::GeneratedColumn, false),
+            Ok(()),
+        );
+        assert_eq!(binder.steps, ["name", "determinism"]);
     }
 }

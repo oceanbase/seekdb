@@ -4049,6 +4049,7 @@ mod ffi {
         GeneratedColumn,
         FunctionIndex,
         CheckConstraint,
+        Invalid,
     }
 
     enum DdlExpressionFunction {
@@ -4075,6 +4076,33 @@ mod ffi {
     struct DdlDeterminismResult {
         status: DdlDeterminismStatus,
         code: i32,
+    }
+
+    struct GeneratedSourceShape {
+        variables: bool,
+        subquery: bool,
+        aggregate: bool,
+        window: bool,
+        user_function: bool,
+    }
+
+    enum GeneratedSourceDiagnostic {
+        None,
+        Variables,
+        Subquery,
+        Aggregate,
+        Window,
+        UserFunction,
+    }
+
+    struct GeneratedSourceResult {
+        diagnostic: GeneratedSourceDiagnostic,
+        binding: DdlDeterminismResult,
+    }
+
+    struct GeneratedDefaultRewrite {
+        code: i32,
+        allowed: bool,
     }
 
     struct CheckExpressionReference {
@@ -6401,6 +6429,10 @@ mod ffi {
         fn validate_partition_scalar_type(binder: Pin<&mut PartitionScalarBinder>) -> i32;
         type GeneratedReferenceBinder;
         type ResolvedGeneratedExpression;
+        type GeneratedSourceBinder;
+        fn apply_generated_source_name(binder: Pin<&mut GeneratedSourceBinder>, slot: usize);
+        fn read_generated_source_root(binder: &GeneratedSourceBinder) -> *const ObRawExpr;
+        fn resolve_generated_source_defaults(binder: Pin<&mut GeneratedSourceBinder>) -> GeneratedDefaultRewrite;
         fn read_resolved_generated_reference(binder: &ResolvedGeneratedExpression, slot: usize) -> ResolvedGeneratedReference;
         fn lookup_resolved_generated_column(binder: Pin<&mut ResolvedGeneratedExpression>, slot: usize,
             source: GeneratedReferenceLookup) -> ResolvedGeneratedColumn;
@@ -7859,6 +7891,10 @@ mod ffi {
             binder: Pin<&mut ResolvedGeneratedExpression>, count: usize, rewrite_index: bool,
             purity: GeneratedPurity,
         ) -> ResolvedGeneratedResult;
+        fn bind_generated_source_expression(
+            binder: Pin<&mut GeneratedSourceBinder>, shape: GeneratedSourceShape,
+            references: usize, context: DdlDeterminismContext, has_schema: bool,
+        ) -> GeneratedSourceResult;
         fn finish_generated_expression(
             finalizer: Pin<&mut GeneratedExpressionFinalizer>, facts: GeneratedFinalizationFacts,
         ) -> GeneratedFinalizationResult;
@@ -14718,19 +14754,28 @@ impl crate::expression_determinism::DeterminismTree for DdlExpressionWire<'_> {
 fn check_ddl_expression_determinism(
     root: &ffi::ObRawExpr, context: ffi::DdlDeterminismContext,
 ) -> ffi::DdlDeterminismResult {
-    use crate::expression_determinism::{check_determinism, Context};
-    use ffi::{DdlDeterminismContext as Wire, DdlDeterminismStatus as Status};
+    use crate::expression_determinism::{check_determinism, Error};
 
-    let context = match context {
-        Wire::Disabled => Context::Disabled,
-        Wire::GeneratedColumn => Context::GeneratedColumn,
-        Wire::FunctionIndex => Context::FunctionIndex,
-        Wire::CheckConstraint => Context::CheckConstraint,
-        _ => return ffi::DdlDeterminismResult { status: Status::InvalidExpression, code: 0 },
+    let Some(context) = ddl_determinism_context(context) else {
+        return ddl_determinism_result(Err(Error::InvalidExpression));
     };
     let mut tree = DdlExpressionWire(root);
     let root = Some(tree.0);
     ddl_determinism_result(check_determinism(&mut tree, root, context))
+}
+
+fn ddl_determinism_context(
+    context: ffi::DdlDeterminismContext,
+) -> Option<crate::expression_determinism::Context> {
+    use crate::expression_determinism::Context;
+    use ffi::DdlDeterminismContext as Wire;
+    Some(match context {
+        Wire::Disabled => Context::Disabled,
+        Wire::GeneratedColumn => Context::GeneratedColumn,
+        Wire::FunctionIndex => Context::FunctionIndex,
+        Wire::CheckConstraint => Context::CheckConstraint,
+        _ => return None,
+    })
 }
 
 struct GeneratedOperatorWire<'a>(Pin<&'a mut ffi::GeneratedOperatorTreeReader>);
@@ -15711,6 +15756,64 @@ fn bind_partition_key_expressions(
         Err(ExpressionListError::Duplicate(key)) => (0, Status::Duplicate, key),
     };
     ffi::PartitionKeyExpressionResult { code, status, key }
+}
+
+struct GeneratedSourceWire<'a>(Pin<&'a mut ffi::GeneratedSourceBinder>);
+
+impl crate::generated_column::SourceBinder for GeneratedSourceWire<'_> {
+    type Error = crate::expression_determinism::Error<i32>;
+
+    fn apply_reference_name(&mut self, slot: usize) {
+        ffi::apply_generated_source_name(self.0.as_mut(), slot);
+    }
+
+    fn check_determinism(&mut self, context: crate::expression_determinism::Context) -> Result<(), Self::Error> {
+        let root = ffi::read_generated_source_root(&self.0);
+        // C++ keeps the arena alive for this call. The binder is only borrowed
+        // immutably here, and rewriting resumes after this reference is dropped.
+        let root = unsafe { root.as_ref() }.ok_or(Self::Error::InvalidExpression)?;
+        crate::expression_determinism::check_determinism(&mut DdlExpressionWire(root), Some(root), context)
+    }
+
+    fn resolve_special_expressions(&mut self) -> Result<bool, Self::Error> {
+        let result = ffi::resolve_generated_source_defaults(self.0.as_mut());
+        service_result(result.code).map(|()| result.allowed).map_err(Self::Error::Service)
+    }
+}
+
+fn bind_generated_source_expression(
+    binder: Pin<&mut ffi::GeneratedSourceBinder>, shape: ffi::GeneratedSourceShape,
+    references: usize, context: ffi::DdlDeterminismContext, has_schema: bool,
+) -> ffi::GeneratedSourceResult {
+    use crate::expression_determinism::Error as Binding;
+    use crate::generated_column::{bind_generated_source, SourceError, SourceShape};
+    use ffi::GeneratedSourceDiagnostic as Diagnostic;
+
+    let Some(context) = ddl_determinism_context(context) else {
+        return ffi::GeneratedSourceResult {
+            diagnostic: Diagnostic::None,
+            binding: ddl_determinism_result(Err(Binding::InvalidExpression)),
+        };
+    };
+    let (diagnostic, result) = match bind_generated_source(
+        &mut GeneratedSourceWire(binder),
+        SourceShape {
+            variables: shape.variables, subquery: shape.subquery, aggregate: shape.aggregate,
+            window: shape.window, user_function: shape.user_function,
+        },
+        references, context, has_schema,
+    ) {
+        Ok(()) => (Diagnostic::None, Ok(())),
+        Err(SourceError::Engine(error)) => (Diagnostic::None, Err(error)),
+        Err(SourceError::Variables) => (Diagnostic::Variables, Ok(())),
+        Err(SourceError::Subquery) => (Diagnostic::Subquery, Ok(())),
+        Err(SourceError::Aggregate) => (Diagnostic::Aggregate, Ok(())),
+        Err(SourceError::Window) => (Diagnostic::Window, Ok(())),
+        Err(SourceError::UserFunction) => (Diagnostic::UserFunction, Ok(())),
+        Err(SourceError::DisallowedGeneratedFunction) => (Diagnostic::None, Err(Binding::GeneratedColumn)),
+        Err(SourceError::DisallowedIndexedFunction) => (Diagnostic::None, Err(Binding::FunctionIndex)),
+    };
+    ffi::GeneratedSourceResult { diagnostic, binding: ddl_determinism_result(result) }
 }
 
 struct ResolvedGeneratedWire<'a>(Pin<&'a mut ffi::ResolvedGeneratedExpression>);

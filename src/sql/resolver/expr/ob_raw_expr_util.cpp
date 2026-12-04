@@ -1223,33 +1223,24 @@ DdlExpressionPurity read_ddl_system_function_purity(const ObRawExpr &expr) noexc
   const int code = expr.is_non_pure_sys_func_expr(impure);
   return {code, impure};
 }
-} // namespace command
-
-int ObRawExprUtils::check_deterministic(
-    const ObRawExpr *expr, ObResolverUtils::PureFunctionCheckStatus check_status)
+static DdlDeterminismContext ddl_determinism_context(
+    ObResolverUtils::PureFunctionCheckStatus check_status)
 {
-  using namespace command;
-  if (expr == nullptr) {
-    return OB_ERR_UNEXPECTED;
-  }
-  DdlDeterminismContext context;
   switch (check_status) {
     case ObResolverUtils::DISABLE_CHECK:
-      context = DdlDeterminismContext::Disabled;
-      break;
+      return DdlDeterminismContext::Disabled;
     case ObResolverUtils::CHECK_FOR_GENERATED_COLUMN:
-      context = DdlDeterminismContext::GeneratedColumn;
-      break;
+      return DdlDeterminismContext::GeneratedColumn;
     case ObResolverUtils::CHECK_FOR_FUNCTION_INDEX:
-      context = DdlDeterminismContext::FunctionIndex;
-      break;
+      return DdlDeterminismContext::FunctionIndex;
     case ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT:
-      context = DdlDeterminismContext::CheckConstraint;
-      break;
-    default:
-      return OB_ERR_UNEXPECTED;
+      return DdlDeterminismContext::CheckConstraint;
   }
-  const auto result = check_ddl_expression_determinism(*expr, context);
+  return DdlDeterminismContext::Invalid;
+}
+
+static int ddl_determinism_status(const DdlDeterminismResult &result)
+{
   switch (result.status) {
     case DdlDeterminismStatus::Allowed:
       return OB_SUCCESS;
@@ -1267,6 +1258,15 @@ int ObRawExprUtils::check_deterministic(
       return OB_ERR_UNEXPECTED;
   }
   return OB_ERR_UNEXPECTED;
+}
+} // namespace command
+
+int ObRawExprUtils::check_deterministic(
+    const ObRawExpr *expr, ObResolverUtils::PureFunctionCheckStatus check_status)
+{
+  using namespace command;
+  return expr == nullptr ? OB_ERR_UNEXPECTED : ddl_determinism_status(
+      check_ddl_expression_determinism(*expr, ddl_determinism_context(check_status)));
 }
 
 /**
@@ -1514,6 +1514,68 @@ int ObRawExprUtils::build_check_constraint_expr(ObRawExprFactory &expr_factory,
   return ret;
 }
 
+namespace command
+{
+struct GeneratedSourceBinder
+{
+  ObRawExprFactory &factory;
+  const ObSQLSessionInfo &session;
+  ObRawExpr *&expression;
+  const ObIArray<ObQualifiedName> &references;
+  const ObTableSchema *schema;
+  ObResolverUtils::PureFunctionCheckStatus check_status;
+};
+
+void apply_generated_source_name(GeneratedSourceBinder &binder, size_t slot) noexcept
+{
+  const auto &reference = binder.references.at(slot);
+  if (reference.ref_expr_ != nullptr) {
+    reference.ref_expr_->set_database_name(reference.database_name_);
+    reference.ref_expr_->set_column_name(reference.col_name_);
+  }
+}
+
+const ObRawExpr *read_generated_source_root(const GeneratedSourceBinder &binder) noexcept
+{
+  return binder.expression;
+}
+
+GeneratedDefaultRewrite resolve_generated_source_defaults(GeneratedSourceBinder &binder) noexcept
+{
+  bool has_default = false;
+  const int code = ObDMLResolver::resolve_special_expr_static(
+      binder.schema, binder.session, binder.factory, binder.expression, has_default, binder.check_status);
+  if (code == OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION) {
+    return {OB_SUCCESS, false};
+  }
+  return {code, true};
+}
+
+static int generated_source_status(const GeneratedSourceResult &result)
+{
+  switch (result.diagnostic) {
+    case GeneratedSourceDiagnostic::None:
+      return ddl_determinism_status(result.binding);
+    case GeneratedSourceDiagnostic::Variables:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "use variables in generated column");
+      return OB_NOT_SUPPORTED;
+    case GeneratedSourceDiagnostic::Subquery:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "use subquery in generated column");
+      return OB_NOT_SUPPORTED;
+    case GeneratedSourceDiagnostic::Aggregate:
+      LOG_USER_ERROR(OB_ERR_INVALID_GROUP_FUNC_USE);
+      return OB_ERR_INVALID_GROUP_FUNC_USE;
+    case GeneratedSourceDiagnostic::Window:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "use window function in generated column");
+      return OB_NOT_SUPPORTED;
+    case GeneratedSourceDiagnostic::UserFunction:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "use user defined function in generated column");
+      return OB_NOT_SUPPORTED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace command
+
 int ObRawExprUtils::build_generated_column_expr(ObRawExprFactory &expr_factory,
                                                 const ObSQLSessionInfo &session_info,
                                                 const peg::Node &node,
@@ -1559,55 +1621,13 @@ int ObRawExprUtils::build_generated_column_expr(ObRawExprFactory &expr_factory,
                              TgTimingEvent::TG_TIMING_EVENT_INVALID,
                              use_def_collation,
                              def_collation))) {
-  } else if (OB_UNLIKELY(sys_vars.count() > 0)) {
-    //todo:yuming:mysql ERROR 3102 (HY000): Expression of generated column 'column' contains a disallowed function.
-    //mysql error code: ER_GENERATED_COLUMN_FUNCTION_IS_NOT_ALLOWED
-    //format: Expression of generated column '%s' contains a disallowed function
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use variables in generated column");
-  } else if (OB_UNLIKELY(sub_query_info.count() > 0)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use subquery in generated column");
-  } else if (OB_UNLIKELY(aggr_exprs.count() > 0)) {
-    ret = OB_ERR_INVALID_GROUP_FUNC_USE;
-    LOG_USER_ERROR(OB_ERR_INVALID_GROUP_FUNC_USE);
-  } else if (OB_UNLIKELY(win_exprs.count() > 0)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use window function in generated column");
-  } else if (OB_UNLIKELY(udf_info.count() > 0)) {
-    ret = OB_NOT_SUPPORTED;
-    LOG_USER_ERROR(OB_NOT_SUPPORTED, "use user defined function in generated column");
   } else {
-    /* deal with default function */
-    ObSEArray<std::pair<ObRawExpr*, ObRawExpr*>, 1> ref_sys_exprs;
-    ObSEArray<ObQualifiedName, 1> real_columns;
-    for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); i++) {
-      const ObQualifiedName &q_name = columns.at(i);
-      if (q_name.ref_expr_ != NULL) {
-        q_name.ref_expr_->set_database_name(q_name.database_name_);
-        //q_name.ref_expr_->set_table_id(table_id);
-        q_name.ref_expr_->set_column_name(q_name.col_name_);
-      }
-    }
-  }
-  // check whether the expression is deterministic recursively
-  if (OB_SUCC(ret) && ObResolverUtils::DISABLE_CHECK != check_status) {
-    OZ (check_deterministic(expr, check_status));
-  }
-  if (OB_SUCC(ret) && (OB_NOT_NULL(new_table_schema))) {
-    bool has_default = false;
-    OZ (sql::ObDMLResolver::resolve_special_expr_static(
-                            new_table_schema,
-                            session_info,
-                            expr_factory,
-                            expr,
-                            has_default,
-                            check_status));
-    if (OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION == ret
-        && (ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status)) {
-      ret = OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
-      LOG_WARN("only pure sys function can be indexed");
-    }
+    using namespace command;
+    GeneratedSourceBinder binder{expr_factory, session_info, expr, columns, new_table_schema, check_status};
+    ret = generated_source_status(bind_generated_source_expression(
+        binder, {sys_vars.count() > 0, sub_query_info.count() > 0, aggr_exprs.count() > 0,
+                 win_exprs.count() > 0, udf_info.count() > 0},
+        columns.count(), ddl_determinism_context(check_status), new_table_schema != nullptr));
   }
   return ret;
 }
