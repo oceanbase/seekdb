@@ -5215,7 +5215,6 @@ impl<'a> Binder<'a> {
                         return Err(CompileError::PositionalAfterNamed { offset: statement.span().start });
                     }
                     CallAssociation::Matched(association) => {
-                        let has_computed_argument = computed.iter().any(Option::is_some);
                         let has_omitted_argument = association.iter().any(|actual| matches!(actual, AssociatedArgument::Omitted));
                         let host_evaluates_defaults = has_omitted_argument
                             && association.iter().zip(&parameters).any(|(actual, formal)| match *actual {
@@ -5348,10 +5347,6 @@ impl<'a> Binder<'a> {
                                 CallOperand::Variable { name, scope } => {
                                     let output = formal.mode != ProcedureMode::In;
                                     let user = *scope == VariableArgumentScope::User;
-                                    if has_computed_argument && !output {
-                                        // Keep the host expression path when the session variable supplies an IN argument.
-                                        return Err(CompileError::Unsupported);
-                                    }
                                     if output && !user {
                                         // The legacy compiler rejects the destination at first use.
                                         self.first_use_error = Some(FirstUseError::SystemVariableOutput);

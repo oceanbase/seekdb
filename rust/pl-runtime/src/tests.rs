@@ -1469,7 +1469,7 @@ fn computed_enum_call_binds_a_double_before_formal_conversion() {
 }
 
 #[test]
-fn computed_enum_call_keeps_session_writeback_and_omitted_default() {
+fn computed_enum_call_binds_session_operand_by_direction_and_keeps_default() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
         ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget, VariableArgumentScope};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
@@ -1483,7 +1483,7 @@ fn computed_enum_call_keeps_session_writeback_and_omitted_default() {
     let source = b"BEGIN CALL destination.save_value(result=>@destination,amount=>category+4); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    for mode in [ProcedureMode::Out, ProcedureMode::InOut] {
+    for mode in [ProcedureMode::In, ProcedureMode::Out, ProcedureMode::InOut] {
         let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
             procedure,
             parameters: [
@@ -1503,7 +1503,8 @@ fn computed_enum_call_keeps_session_writeback_and_omitted_default() {
         }) if *target == procedure && expression_arguments.is_empty() && host_defaults == &[2]
             && variable_arguments.len() == 1 && variable_arguments[0].index == 1
             && variable_arguments[0].name == b"destination"
-            && variable_arguments[0].scope == VariableArgumentScope::User && variable_arguments[0].write_back));
+            && variable_arguments[0].scope == VariableArgumentScope::User
+            && variable_arguments[0].write_back == (mode != ProcedureMode::In)));
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![Value::Enum(2)]).unwrap();
         assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
