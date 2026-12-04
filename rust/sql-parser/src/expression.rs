@@ -109,6 +109,7 @@ pub enum JsonDocumentFunction {
     MergePreserve,
     Search,
     Query,
+    Value,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1460,7 +1461,7 @@ pub(crate) fn fulltext_mode(expression: &Node) -> FulltextMode {
     }
 }
 
-pub(crate) fn json_document(expression: &Node) -> &Node {
+pub fn json_document(expression: &Node) -> &Node {
     &expression.children[0]
 }
 pub fn json_path(expression: &Node) -> &Node {
@@ -1470,7 +1471,7 @@ pub fn json_path(expression: &Node) -> &Node {
         &expression.children[1]
     }
 }
-pub(crate) fn json_returning(expression: &Node) -> &Node {
+pub fn json_returning(expression: &Node) -> &Node {
     &expression.children[2]
 }
 

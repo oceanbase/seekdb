@@ -101,9 +101,24 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(document) = bind_set_value(document, context, catalog, depth + 1)? else { return Ok(None) };
         let Some(path) = bind_set_value(path, context, catalog, depth + 1)? else { return Ok(None) };
         let mut operands = vec![document, path];
-        operands.extend(arguments);
+        operands.extend(arguments.map(crate::scalar::json_option_integer));
         return Ok(crate::scalar::json_document(
             sql_parser::expression::JsonDocumentFunction::Query, "json_query", operands.into_boxed_slice(),
+        ));
+    }
+    if let Some(arguments) = crate::scalar::json_value_input(input) {
+        use crate::scalar::JsonValueArgument;
+        let mut operands = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let value = match argument {
+                JsonValueArgument::Sql(node) => bind_set_value(node, context, catalog, depth + 1)?,
+                JsonValueArgument::Constant(value) => Some(value.map_or(Expression::Null, crate::scalar::json_option_integer)),
+            };
+            let Some(value) = value else { return Ok(None) };
+            operands.push(value);
+        }
+        return Ok(crate::scalar::json_document(
+            sql_parser::expression::JsonDocumentFunction::Value, "json_value", operands.into_boxed_slice(),
         ));
     }
     if let Some((function, name, arguments)) = input.scalar_function() {
