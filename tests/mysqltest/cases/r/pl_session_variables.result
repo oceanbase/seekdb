@@ -39,6 +39,14 @@ CALL set_user_expression(7.250);
 SELECT @calculated, @formatted;
 @calculated	@formatted
 8.375	8.375!
+CALL set_numeric_expression(8.005);
+SELECT @expression_total, @expression_division, @expression_total = 8.255 AS exact_total;
+@expression_total	@expression_division	exact_total
+8.25500000000000000000000000000000	2.6683333	1
+CALL set_system_query(@caught);
+SELECT @caught, @@session.sql_select_limit;
+@caught	@@session.sql_select_limit
+1232	41
 SET @source_amount = NULL, @gate = NULL;
 CALL read_session_projection(7.250, @result, @branch);
 SELECT @result, @branch;

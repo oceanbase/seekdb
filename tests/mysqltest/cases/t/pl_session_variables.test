@@ -47,6 +47,16 @@ BEGIN
   SET @calculated = COALESCE(@source_amount, amount) + amount,
       @formatted = CONCAT(@calculated, '!');
 END//
+CREATE PROCEDURE set_numeric_expression(IN amount DECIMAL(8,3))
+BEGIN
+  SET @expression_total = amount + 0.250, @expression_division = amount / 3;
+END//
+CREATE PROCEDURE set_system_query(OUT caught INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1232 SET caught = 1232;
+  SET caught = 0;
+  SET SESSION sql_select_limit = (SELECT 4);
+END//
 CREATE PROCEDURE read_session_projection(IN amount DECIMAL(8,3), OUT result DECIMAL(8,3), OUT branch INT)
 BEGIN
   DECLARE base DECIMAL(8,3) DEFAULT COALESCE(@source_amount, amount);
@@ -85,6 +95,16 @@ SELECT @calculated, @formatted;
 SET @source_amount = 1.125;
 CALL set_user_expression(7.250);
 SELECT @calculated, @formatted;
+CALL set_numeric_expression(8.005);
+SELECT @expression_total, @expression_division, @expression_total = 8.255 AS exact_total;
+--disable_query_log
+SET SESSION sql_select_limit = 41;
+--enable_query_log
+CALL set_system_query(@caught);
+SELECT @caught, @@session.sql_select_limit;
+--disable_query_log
+SET SESSION sql_select_limit = DEFAULT;
+--enable_query_log
 SET @source_amount = NULL, @gate = NULL;
 CALL read_session_projection(7.250, @result, @branch);
 SELECT @result, @branch;
@@ -97,6 +117,8 @@ DROP PROCEDURE prepared_write;
 DROP PROCEDURE dynamic_into;
 DROP PROCEDURE dynamic_compound;
 DROP PROCEDURE set_user_expression;
+DROP PROCEDURE set_numeric_expression;
+DROP PROCEDURE set_system_query;
 DROP PROCEDURE read_session_projection;
 DROP TABLE prepared_rows;
 DROP TABLE dynamic_source;
