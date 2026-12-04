@@ -279,7 +279,10 @@ int ObSqlParameterization::construct_no_check_type_params(const ObIArray<int64_t
     else unchecked.push_back(offsets.at(i));
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < params.count(); ++i) {
-    representations.push_back(params.at(i).is_ext() || ob_is_enumset_inner_tc(params.at(i).get_meta().get_type())
+    const auto &param = params.at(i);
+    // A NULL payload can still represent a declared ENUM/SET input.
+    representations.push_back(param.is_ext() || ob_is_enumset_inner_tc(param.get_meta().get_type())
+        || ob_is_enumset_inner_tc(param.get_param_meta().get_type())
         ? peg::ParameterRepresentation::Extended : peg::ParameterRepresentation::Ordinary);
   }
   if (OB_SUCC(ret)) {
