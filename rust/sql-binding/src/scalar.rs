@@ -550,7 +550,7 @@ impl<'sql> OperandInput<'sql> {
             Self::DefaultColumn(path) => {
                 if !context.default_column_scope.allows_binding()
                     || scope.duplicate_key.is_some() || scope.set_output || context.view_definition
-                    || !matches!(location, ColumnScope::FieldList | ColumnScope::Where)
+                    || !matches!(location, ColumnScope::FieldList | ColumnScope::Where | ColumnScope::On)
                 {
                     return Ok(None);
                 }
