@@ -580,6 +580,7 @@ impl<'sql> OperandInput<'sql> {
                     };
                     owner = parent.namespace;
                 }
+                let row_alias = owner.duplicate_key.is_some_and(|duplicate| duplicate.is_row_alias_column(column));
                 if column.generated
                     || !matches!(
                         column.ty.scalar,
@@ -590,7 +591,7 @@ impl<'sql> OperandInput<'sql> {
                             | ScalarType::Date | ScalarType::DateTime | ScalarType::MysqlDate
                             | ScalarType::MysqlDateTime | ScalarType::Time | ScalarType::Year | ScalarType::Timestamp
                     )
-                    || !owner.tables.iter().any(|table| {
+                    || (!row_alias && !owner.tables.iter().any(|table| {
                         table.id == column.relation
                             && matches!(
                                 table.relation,
@@ -599,7 +600,7 @@ impl<'sql> OperandInput<'sql> {
                                     | crate::BoundRelation::View { .. }
                                     | crate::BoundRelation::CommonTable { .. }
                             )
-                    })
+                    }))
                 {
                     return Ok(None);
                 }

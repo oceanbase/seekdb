@@ -69,7 +69,14 @@ struct ValuesAlias<'a> {
     target_columns: &'a [&'a Column],
 }
 
+const VALUES_ALIAS_RELATION: RelationId = RelationId(1);
+
 impl DuplicateKeyScope<'_, '_> {
+    pub(crate) fn is_row_alias_column(&self, column: ColumnRef) -> bool {
+        column.relation == VALUES_ALIAS_RELATION
+            && self.alias.as_ref().is_some_and(|alias| column.id < alias.target_columns.len() as u64)
+    }
+
     pub(crate) fn bind_column<E>(
         &self,
         path: &[Node],
@@ -153,7 +160,7 @@ impl DuplicateKeyScope<'_, '_> {
                         .map_or(column.name.as_slice(), Node::as_text);
                     catalog.identifier_names_equal(output_name, name)
                         .then_some(ValueRef::Column(ColumnRef {
-                            relation: RelationId(1),
+                            relation: VALUES_ALIAS_RELATION,
                             id: index as u64,
                             ty: column.ty,
                             generated: false,
