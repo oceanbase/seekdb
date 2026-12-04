@@ -5640,6 +5640,36 @@ pub fn compile_parameter_default(
     }
 }
 
+pub(crate) fn compile_enum_set_parameter_default(
+    syntax: &Node,
+    target: EnumSetType,
+    source_collation: Option<TextCollation>,
+) -> Option<Value> {
+    let value = match Input::decode(syntax)? {
+        Input::Literal(Value::Null) => return Some(Value::Null),
+        Input::String(bytes, _) => {
+            let collation = source_collation?;
+            Value::Text(Arc::from(bytes), TextType::utf8mb4(collation, CollationCoercibility::Coercible))
+        }
+        Input::Integer(value) => Value::Unsigned(u64::try_from(value).ok()?),
+        _ => return None,
+    };
+    Expressions::prepare(vec![Expr::Constant(value),
+        Expr::CastEnumSet { input: 0, target, overflow: OverflowPolicy::Error }])
+        .ok()?.evaluate(1, &[]).ok()
+}
+
+pub(crate) fn equivalent_enum_set_parameter_defaults(
+    left: &Node,
+    right: &Node,
+    target: EnumSetType,
+    source_collation: Option<TextCollation>,
+) -> bool {
+    compile_enum_set_parameter_default(left, target.clone(), source_collation)
+        .zip(compile_enum_set_parameter_default(right, target, source_collation))
+        .is_some_and(|(left, right)| left == right)
+}
+
 /// Bind a literal parameter default with the routine assignment rules.
 pub(crate) fn compile_constant_parameter_default(
     syntax: &Node,

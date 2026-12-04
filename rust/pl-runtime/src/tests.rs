@@ -109,6 +109,53 @@ fn floating_and_bit_parameter_defaults_use_the_declared_assignment() {
 }
 
 #[test]
+fn enum_set_parameter_defaults_use_the_declared_label_order_and_collation() {
+    use crate::compiler::{compile_enum_set_parameter_default, equivalent_enum_set_parameter_defaults};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{EnumSetKind, EnumSetType, TextCollation};
+
+    let ci = TextCollation::Utf8mb4GeneralCi;
+    let binary = TextCollation::Utf8mb4Bin;
+    let domain = |kind, labels: &[&[u8]], collation| {
+        EnumSetType::new(kind, labels.iter().map(|&label| Arc::from(label)).collect(), collation).unwrap()
+    };
+    let forward = domain(EnumSetKind::Enum, &[b"z", b"a", b""], ci);
+    let reverse = domain(EnumSetKind::Enum, &[b"a", b"z", b""], ci);
+    let exact = domain(EnumSetKind::Enum, &[b"z", b"a", b""], binary);
+    let members = domain(EnumSetKind::Set, &[b"z", b"a", b""], ci);
+    let parse_default = |source: &[u8]| {
+        parse(source, SqlMode::default(), ParseMode::PlExpression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap()
+    };
+    let bind = |source: &[u8], domain: &EnumSetType, source_collation| {
+        compile_enum_set_parameter_default(parse_default(source).root(), domain.clone(), source_collation)
+    };
+    let same_default = |header: &[u8], body: &[u8], domain: &EnumSetType| {
+        equivalent_enum_set_parameter_defaults(
+            parse_default(header).root(), parse_default(body).root(), domain.clone(), Some(ci),
+        )
+    };
+
+    assert_eq!(bind(b"'A'", &forward, Some(binary)), Some(Value::Enum(2)));
+    assert_eq!(bind(b"('A')", &reverse, Some(ci)), Some(Value::Enum(1)));
+    assert_eq!(bind(b"'A'", &exact, Some(ci)), None);
+    assert_eq!(bind(b"''", &forward, Some(ci)), Some(Value::Enum(3)));
+    assert_eq!(bind(b"2", &reverse, None), Some(Value::Enum(2)));
+    assert_eq!(bind(b"'A,z'", &members, Some(ci)), Some(Value::Set(3)));
+    assert_eq!(bind(b"4", &members, None), Some(Value::Set(4)));
+    assert_eq!(bind(b"NULL", &members, None), Some(Value::Null));
+    assert_eq!(bind(b"'z'", &forward, None), None);
+    assert_eq!(bind(b"'unknown'", &forward, Some(ci)), None);
+    assert_eq!(bind(b"'z,unknown'", &members, Some(ci)), None);
+    assert_eq!(bind(b"4", &forward, Some(ci)), None);
+    assert!(same_default(b"'A'", b"'a'", &forward));
+    assert!(!same_default(b"'A'", b"'a'", &exact));
+    assert!(same_default(b"'a,z'", b"'z,a'", &members));
+    assert!(!same_default(b"'a'", b"'z'", &forward));
+    assert!(!same_default(b"'unknown'", b"'unknown'", &forward));
+}
+
+#[test]
 fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes() {
     use crate::compiler::compile_constant_parameter_default;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

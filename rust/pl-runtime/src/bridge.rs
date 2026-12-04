@@ -770,11 +770,16 @@ mod ffi {
             -> PackageCursorDeclaration<'a>;
         fn compile_parameter_default(
             syntax: &SyntaxNode,
-            target: RoutineType,
+            target: &RoutineValueType,
             source_collation: ScalarKind,
             context: &NativeSqlPrepareContext,
         ) -> CompiledParameterDefault;
-        fn equivalent_parameter_defaults(left: &SyntaxNode, right: &SyntaxNode, target: RoutineType) -> bool;
+        fn equivalent_parameter_defaults(
+            left: &SyntaxNode,
+            right: &SyntaxNode,
+            target: &RoutineValueType,
+            source_collation: ScalarKind,
+        ) -> bool;
         fn prepare(
             expressions: &[ExpressionSpec],
             statements: &[StatementSpec],
@@ -1554,7 +1559,7 @@ fn encode_variable_argument_scope(scope: crate::compiler::VariableArgumentScope)
 
 fn compile_parameter_default(
     syntax: &sql_parser::Node,
-    target: ffi::RoutineType,
+    target: &ffi::RoutineValueType,
     source_collation: ffi::ScalarKind,
     context: &ffi::NativeSqlPrepareContext,
 ) -> ffi::CompiledParameterDefault {
@@ -1562,15 +1567,22 @@ fn compile_parameter_default(
     use ffi::ParameterDefaultKind;
     use ffi::RoutineTypeKind as Kind;
     use sql_scalar::DateRepresentation;
-    let calendar_dates = matches!(target.kind, Kind::CalendarDate | Kind::CalendarDateTime);
+    let calendar_dates = matches!(target.scalar.kind, Kind::CalendarDate | Kind::CalendarDateTime);
     let dates = if calendar_dates { DateRepresentation::Calendar } else { DateRepresentation::Epoch };
-    let value = decode_routine_type(&target, calendar_dates).and_then(|ty| {
-        crate::compiler::compile_parameter_default(
-            syntax, ty, native_collation(source_collation).is_some(), dates,
-            &|name| ffi::system_variable_exists(name.as_bytes()),
-            &|name| ffi::package_name_exists(context, name.as_bytes()),
-        )
-    });
+    let value = if target.enum_set.kind != ffi::ScalarKind::Null {
+        decode_enum_set_definition(&target.enum_set).and_then(|domain| {
+            crate::compiler::compile_enum_set_parameter_default(syntax, domain, native_collation(source_collation))
+                .map(Default::Constant)
+        })
+    } else {
+        decode_routine_type(&target.scalar, calendar_dates).and_then(|ty| {
+            crate::compiler::compile_parameter_default(
+                syntax, ty, native_collation(source_collation).is_some(), dates,
+                &|name| ffi::system_variable_exists(name.as_bytes()),
+                &|name| ffi::package_name_exists(context, name.as_bytes()),
+            )
+        })
+    };
     let (kind, value, stored_function_count, reads_variables) = match value {
         Some(Default::Constant(value)) => (ParameterDefaultKind::Constant, value, 0, false),
         Some(Default::SqlExpression) => (ParameterDefaultKind::SqlExpression, Value::Null, 0, false),
@@ -1582,9 +1594,22 @@ fn compile_parameter_default(
     ffi::CompiledParameterDefault { kind, value: value.into(), stored_function_count, reads_variables }
 }
 
-fn equivalent_parameter_defaults(left: &sql_parser::Node, right: &sql_parser::Node, target: ffi::RoutineType) -> bool {
-    let calendar_dates = matches!(target.kind, ffi::RoutineTypeKind::CalendarDate | ffi::RoutineTypeKind::CalendarDateTime);
-    decode_routine_type(&target, calendar_dates)
+fn equivalent_parameter_defaults(
+    left: &sql_parser::Node,
+    right: &sql_parser::Node,
+    target: &ffi::RoutineValueType,
+    source_collation: ffi::ScalarKind,
+) -> bool {
+    if target.enum_set.kind != ffi::ScalarKind::Null {
+        return decode_enum_set_definition(&target.enum_set).is_some_and(|domain| {
+            crate::compiler::equivalent_enum_set_parameter_defaults(
+                left, right, domain, native_collation(source_collation),
+            )
+        });
+    }
+    let calendar_dates = matches!(target.scalar.kind,
+        ffi::RoutineTypeKind::CalendarDate | ffi::RoutineTypeKind::CalendarDateTime);
+    decode_routine_type(&target.scalar, calendar_dates)
         .is_some_and(|ty| crate::compiler::equivalent_parameter_defaults(left, right, ty))
 }
 

@@ -3277,7 +3277,9 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
       if (supported) {
         ParsedSql parsed;
         const auto dtc_params = context.session_.get_dtc_params();
-        const auto target = to_routine_type(*type);
+        ObIArray<ObString> *labels = nullptr;
+        OZ (parameter->get_type().get_type_info(labels));
+        const auto target = to_routine_value_type(*type, labels);
         OZ (parse_package_default(context.allocator_, dtc_params, effective, parsed));
         if (OB_SUCC(ret)) {
           auto compiled = runtime::compile_parameter_default(
@@ -3292,7 +3294,8 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
           if (supported && !body_default.empty() && body_default != effective) {
             ParsedSql body;
             OZ (parse_package_default(context.allocator_, dtc_params, body_default, body));
-            OX (supported = runtime::equivalent_parameter_defaults(*parsed.statement(), *body.statement(), target));
+            OX (supported = runtime::equivalent_parameter_defaults(
+                *parsed.statement(), *body.statement(), target, native_text_kind(dtc_params.connection_collation_)));
           }
           ObRawExpr *raw_expression = nullptr;
           if (supported && stored_function) {
