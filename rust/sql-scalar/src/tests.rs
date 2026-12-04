@@ -714,6 +714,28 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
 }
 
 #[test]
+fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
+    let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
+    let target = SqlType::Text(TextLobType { kind: TextLobKind::Tiny, text });
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, target, OverflowPolicy::Error),
+        Node::assignment(0, target, OverflowPolicy::Clamp),
+    ]).unwrap();
+    let prefix = "x".repeat(254);
+    let input = Value::Text(Arc::from(format!("{prefix}é").into_bytes()), text);
+    assert_eq!(program.evaluate(1, std::slice::from_ref(&input)), Err(Error::ValueTooLong));
+    assert_eq!(program.evaluate(2, &[input]), Ok(Value::Text(Arc::from(prefix.into_bytes()), text)));
+    let at_limit = "x".repeat(255);
+    let extra_space = Value::Text(Arc::from(format!("{at_limit} ").into_bytes()), text);
+    assert_eq!(
+        program.evaluate(1, &[extra_space]),
+        Ok(Value::Text(Arc::from(at_limit.into_bytes()), text)),
+    );
+    assert_eq!(program.evaluate(1, &[Value::Null]), Ok(Value::Null));
+}
+
+#[test]
 fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
     let program = Program::prepare(vec![
         Node::Constant(Value::Null),

@@ -1075,6 +1075,16 @@ constexpr struct {
   {ObYearType, RoutineTypeKind::Year, false},
 };
 
+constexpr struct {
+  ObObjType obj_type;
+  RoutineTypeKind kind;
+} text_lob_types[] = {
+  {ObTinyTextType, RoutineTypeKind::TinyText},
+  {ObTextType, RoutineTypeKind::Text},
+  {ObMediumTextType, RoutineTypeKind::MediumText},
+  {ObLongTextType, RoutineTypeKind::LongText},
+};
+
 runtime::RoutineType to_routine_type(const ObDataType &type)
 {
   using runtime::ScalarKind;
@@ -1091,6 +1101,14 @@ runtime::RoutineType to_routine_type(const ObDataType &type)
     if (meta.is_varchar_or_char() && collation != ScalarKind::Null) {
       const auto kind = meta.is_char() ? RoutineTypeKind::Char : RoutineTypeKind::Varchar;
       return {kind, 0, 0, 0, length, collation};
+    }
+    if (collation != ScalarKind::Null) {
+      for (const auto &entry : text_lob_types) {
+        if (meta.get_type() == entry.obj_type
+            && type.get_length() == ObAccuracy::DDL_DEFAULT_ACCURACY[entry.obj_type].get_length() - 1) {
+          return {entry.kind, 0, 0, 0, length, collation};
+        }
+      }
     }
   }
   if (!type.is_zero_fill()) {
@@ -1139,6 +1157,22 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 {
   ObDataType type;
   ObObjMeta meta;
+  const auto collation = spec.text_collation == runtime::ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
+      : spec.text_collation == runtime::ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
+      : CS_TYPE_UTF8MB4_UNICODE_CI;
+  for (const auto &entry : text_lob_types) {
+    if (spec.kind == entry.kind) {
+      meta.set_type(entry.obj_type);
+      meta.set_collation_type(collation);
+      meta.set_collation_level(CS_LEVEL_IMPLICIT);
+      meta.set_has_lob_header();
+      type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[entry.obj_type]);
+      type.set_length(spec.max_length);
+      type.set_charset_type(ObCharset::charset_type_by_coll(collation));
+      type.set_meta_type(meta);
+      return type;
+    }
+  }
   for (const auto &entry : temporal_types) {
     if (spec.kind == entry.kind) {
       const auto &accuracy = ObAccuracy::DDL_DEFAULT_ACCURACY[entry.obj_type];
@@ -1175,10 +1209,6 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
       type.set_scale(spec.scale);
     }
   } else if (spec.kind == RoutineTypeKind::Varchar || spec.kind == RoutineTypeKind::Char) {
-    using runtime::ScalarKind;
-    const auto collation = spec.text_collation == ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
-        : spec.text_collation == ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
-        : CS_TYPE_UTF8MB4_UNICODE_CI;
     meta.set_type(spec.kind == RoutineTypeKind::Char ? ObCharType : ObVarcharType);
     meta.set_collation_type(collation);
     meta.set_collation_level(CS_LEVEL_IMPLICIT);

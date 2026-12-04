@@ -21,7 +21,7 @@ use sql_scalar::{
     FloatingDeclarationError, FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode,
     FractionalSecondsPrecision, IntegerOperation, IntegerType, IntegerWidth, Node, OverflowPolicy,
     SqlCollation, Temporal, TemporalType,
-    SqlType, TextCollation, TextType, Truth, Value, BinaryStringType, CharacterType,
+    SqlType, TextCollation, TextLobKind, TextLobType, TextType, Truth, Value, BinaryStringType, CharacterType,
 };
 use std::sync::Arc;
 
@@ -160,6 +160,10 @@ mod ffi {
         Time,
         Timestamp,
         Year,
+        TinyText,
+        Text,
+        MediumText,
+        LongText,
     }
 
     struct RoutineType {
@@ -1364,6 +1368,18 @@ fn decode_routine_type(spec: &ffi::RoutineType, calendar_dates: bool) -> Option<
             };
             if spec.kind == Kind::Binary { SqlType::Binary(ty) } else { SqlType::Varbinary(ty) }
         }
+        Kind::TinyText | Kind::Text | Kind::MediumText | Kind::LongText => {
+            let kind = match spec.kind {
+                Kind::TinyText => TextLobKind::Tiny,
+                Kind::MediumText => TextLobKind::Medium,
+                Kind::LongText => TextLobKind::Long,
+                _ => TextLobKind::Text,
+            };
+            SqlType::Text(TextLobType {
+                kind,
+                text: TextType::utf8mb4(native_collation(spec.text_collation)?, CollationCoercibility::Implicit),
+            })
+        }
         _ => return None,
     })
 }
@@ -1375,8 +1391,18 @@ fn absent_routine_type() -> ffi::RoutineType {
     }
 }
 
+fn encode_routine_text_collation(text: TextType) -> ffi::ScalarKind {
+    use ffi::ScalarKind;
+    match text.collation {
+        SqlCollation::Native(TextCollation::Utf8mb4Bin) => ScalarKind::Utf8mb4Bin,
+        SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ScalarKind::Utf8mb4GeneralCi,
+        SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi) => ScalarKind::Utf8mb4UnicodeCi,
+        SqlCollation::Other(_) => ScalarKind::Null,
+    }
+}
+
 fn encode_routine_type(ty: SqlType, calendar_dates: bool) -> ffi::RoutineType {
-    use ffi::{RoutineTypeKind as Kind, ScalarKind};
+    use ffi::RoutineTypeKind as Kind;
     let mut spec = absent_routine_type();
     match ty {
         SqlType::Integer(ty) => {
@@ -1421,16 +1447,21 @@ fn encode_routine_type(ty: SqlType, calendar_dates: bool) -> ffi::RoutineType {
             spec.kind = if matches!(ty, SqlType::Char(_)) { Kind::Char } else { Kind::Varchar };
             let ty = text;
             spec.max_length = ty.max_chars;
-            spec.text_collation = match ty.text.collation {
-                SqlCollation::Native(TextCollation::Utf8mb4Bin) => ScalarKind::Utf8mb4Bin,
-                SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ScalarKind::Utf8mb4GeneralCi,
-                SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi) => ScalarKind::Utf8mb4UnicodeCi,
-                SqlCollation::Other(_) => ScalarKind::Null,
-            };
+            spec.text_collation = encode_routine_text_collation(ty.text);
         }
         SqlType::Varbinary(bytes) | SqlType::Binary(bytes) => {
             spec.kind = if matches!(ty, SqlType::Binary(_)) { Kind::Binary } else { Kind::Varbinary };
             spec.max_length = bytes.max_bytes;
+        }
+        SqlType::Text(ty) => {
+            spec.kind = match ty.kind {
+                TextLobKind::Tiny => Kind::TinyText,
+                TextLobKind::Text => Kind::Text,
+                TextLobKind::Medium => Kind::MediumText,
+                TextLobKind::Long => Kind::LongText,
+            };
+            spec.max_length = ty.kind.max_bytes();
+            spec.text_collation = encode_routine_text_collation(ty.text);
         }
     }
     spec

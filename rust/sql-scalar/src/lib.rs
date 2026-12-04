@@ -26,7 +26,7 @@ pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
-    SqlType, TemporalType, TextCollation, TextType,
+    SqlType, TemporalType, TextCollation, TextLobKind, TextLobType, TextType,
 };
 pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
 pub use temporal::{
@@ -1026,6 +1026,11 @@ pub enum Node {
         overflow: OverflowPolicy,
         assignment: CharacterAssignment,
     },
+    AssignText {
+        input: NodeId,
+        target: TextLobType,
+        overflow: OverflowPolicy,
+    },
     AssignBinary {
         input: NodeId,
         max_bytes: u32,
@@ -1108,6 +1113,7 @@ impl Node {
             SqlType::Char(target) => Self::AssignCharacter {
                 input, target, overflow, assignment: CharacterAssignment::Fixed { pad: false },
             },
+            SqlType::Text(target) => Self::AssignText { input, target, overflow },
             SqlType::Varbinary(target) | SqlType::Binary(target) => {
                 Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
             }
@@ -1212,6 +1218,7 @@ impl Program {
                 | Node::EnumSetToText { input, .. }
                 | Node::EnumSetToInner { input, .. }
                 | Node::AssignCharacter { input, .. }
+                | Node::AssignText { input, .. }
                 | Node::AssignBinary { input, .. }
                 | Node::ToBinary(input)
                 | Node::ToUtf8Text { input, .. }
@@ -1442,6 +1449,27 @@ impl Program {
                     _ => Err(Error::TypeMismatch),
                 }
             }
+            Node::AssignText { input, target, overflow } => match child(*input)? {
+                value @ Value::Null => Ok(value),
+                Value::Text(bytes, source)
+                    if matches!((target.text.collation, source.collation),
+                        (SqlCollation::Native(_), SqlCollation::Native(_))) =>
+                {
+                    let limit = target.kind.max_bytes() as usize;
+                    if bytes.len() <= limit {
+                        Ok(Value::Text(bytes, target.text))
+                    } else if *overflow == OverflowPolicy::Error && bytes[limit..].iter().any(|&byte| byte != b' ') {
+                        Err(Error::ValueTooLong)
+                    } else {
+                        let mut end = limit;
+                        while end > 0 && bytes[end] & 0b1100_0000 == 0b1000_0000 {
+                            end -= 1;
+                        }
+                        Ok(Value::Text(Arc::from(&bytes[..end]), target.text))
+                    }
+                }
+                _ => Err(Error::TypeMismatch),
+            },
             Node::AssignBinary { input, max_bytes, overflow } => match child(*input)? {
                 value @ Value::Null => Ok(value),
                 Value::Binary(bytes) if bytes.len() <= *max_bytes as usize => Ok(Value::Binary(bytes)),

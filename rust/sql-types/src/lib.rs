@@ -26,6 +26,7 @@ pub enum SqlType {
     Varbinary(BinaryStringType),
     Char(CharacterType),
     Binary(BinaryStringType),
+    Text(TextLobType),
     Temporal(TemporalType),
 }
 
@@ -306,6 +307,31 @@ impl TextCollation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CharacterType {
     pub max_chars: u32,
+    pub text: TextType,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextLobKind {
+    Tiny,
+    Text,
+    Medium,
+    Long,
+}
+
+impl TextLobKind {
+    pub const fn max_bytes(self) -> u32 {
+        match self {
+            Self::Tiny => (1 << 8) - 1,
+            Self::Text => (1 << 16) - 1,
+            Self::Medium => (1 << 24) - 1,
+            Self::Long => (1 << 29) - 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TextLobType {
+    pub kind: TextLobKind,
     pub text: TextType,
 }
 

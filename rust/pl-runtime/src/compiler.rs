@@ -50,7 +50,7 @@ use sql_scalar::{
     CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, IntegerOperation,
     IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions,
-    SqlCollation, SqlType, Temporal, TemporalType, TextCollation, TextType, Truth, Value,
+    SqlCollation, SqlType, Temporal, TemporalType, TextCollation, TextLobKind, TextLobType, TextType, Truth, Value,
 };
 use std::{collections::{HashMap, HashSet}, ops::Range, sync::Arc};
 
@@ -359,6 +359,7 @@ enum CallTypeClass {
     Signed,
     Unsigned,
     String,
+    TextLob,
     Bit,
     Date,
     DateTime,
@@ -391,6 +392,7 @@ impl CallTypeClass {
             SqlType::Integer(IntegerType::Signed(_)) => Self::Signed,
             SqlType::Integer(IntegerType::Unsigned(_)) => Self::Unsigned,
             SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Self::String,
+            SqlType::Text(_) => Self::TextLob,
             SqlType::Bit(_) => Self::Bit,
             SqlType::Temporal(TemporalType::Date) => Self::Date,
             // Epoch DATETIME shares the SQL type class of TIMESTAMP.
@@ -820,6 +822,10 @@ enum DeclaredType<'a> {
     Floating(Result<sql_parser::FloatingDeclaration, IntegerDeclarationError<'a>>),
     String {
         ty: sql_parser::StringDeclaration,
+        collation: Option<TextCollation>,
+    },
+    TextLob {
+        kind: TextLobKind,
         collation: Option<TextCollation>,
     },
 }
@@ -1361,6 +1367,27 @@ impl<'a> Declaration<'a> {
                     && !syntax.zerofill =>
             {
                 DeclaredType::Floating(sql_parser::floating_declaration(&syntax).transpose()?)
+            }
+            Ok(None) if matches!(syntax.name, TypeName::TinyText | TypeName::Text | TypeName::MediumText | TypeName::LongText) => {
+                if syntax.argument_count != 0 || syntax.binary
+                    || (syntax.has_charset && !syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
+                {
+                    return None;
+                }
+                let collation = if syntax.has_collation {
+                    Some(TextCollation::from_sql_name(syntax.collation)?)
+                } else if syntax.has_charset {
+                    Some(TextCollation::Utf8mb4GeneralCi)
+                } else {
+                    None
+                };
+                let kind = match syntax.name {
+                    TypeName::TinyText => TextLobKind::Tiny,
+                    TypeName::MediumText => TextLobKind::Medium,
+                    TypeName::LongText => TextLobKind::Long,
+                    _ => TextLobKind::Text,
+                };
+                DeclaredType::TextLob { kind, collation }
             }
             Ok(None) => match sql_parser::bind_string_declaration(&syntax) {
                 Some(ty) => {
@@ -1985,6 +2012,10 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         binary: bool,
     ) -> Result<NodeId, CompileError> {
+        if let Some(ty @ SqlType::Text(_)) = self.input_type(input)? {
+            let value = self.bind_input(input, Some(ty))?;
+            return Ok(if binary { self.emit_expression(Expr::ToBinary(value)) } else { value });
+        }
         let ty = self.choice_operand_type(input)?.value_type();
         let convert = match ty {
             Some(SqlType::Decimal(_) | SqlType::Floating(_) | SqlType::Bit(_)) => {
@@ -2244,6 +2275,7 @@ impl<'a> Binder<'a> {
                     Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
                     Some(SqlType::Bit(ty)) => return Ok(ChoiceType::Bit(ty)),
                     Some(SqlType::Temporal(ty)) => return Ok(ChoiceType::Temporal(ty)),
+                    Some(SqlType::Text(_)) => return Err(CompileError::Unsupported),
                     None => ArithmeticType::Null,
                 }
             }
@@ -2585,8 +2617,8 @@ impl<'a> Binder<'a> {
             | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
             | (Some(SqlType::Bit(_)), SqlType::Bit(_))
             | (
-                Some(SqlType::Varchar(_) | SqlType::Char(_)),
-                SqlType::Varchar(_) | SqlType::Char(_),
+                Some(SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_)),
+                SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_),
             )
             | (
                 Some(SqlType::Varbinary(_) | SqlType::Binary(_)),
@@ -2996,6 +3028,13 @@ impl<'a> Binder<'a> {
                 }
             }
             DeclaredType::Integer(Ok(declaration)) => SqlType::Integer(declaration.ty),
+            DeclaredType::TextLob { kind, collation } => SqlType::Text(TextLobType {
+                kind,
+                text: TextType::utf8mb4(
+                    collation.or(self.options.connection_collation).ok_or(CompileError::Unsupported)?,
+                    CollationCoercibility::Implicit,
+                ),
+            }),
             DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
                 return Err(CompileError::DisplayWidthTooLarge {
                     name: declaration.names[0].to_vec(),
@@ -4511,6 +4550,12 @@ impl<'a> Binder<'a> {
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
+        if matches!(target, SqlType::Text(_)) && matches!(input, Input::TextBuiltin(_)) {
+            let expression = PlSqlExpression::function(syntax).ok_or(CompileError::Unsupported)?;
+            let BoundSqlValue { command, bindings, .. } =
+                self.bind_sql_value(&expression, Some(target), QueryMode::Declared)?;
+            return Ok(BoundAssignment::Host(command, bindings));
+        }
         if matches!(target, SqlType::Temporal(_)) {
             if self.contains_temporal_text_cast(input)? && matches!(self.input_type(input)?, Some(SqlType::Temporal(_))) {
                 let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
