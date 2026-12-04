@@ -91,7 +91,7 @@ def main():
         work = Path(temporary)
         payload = work / "payload"
         package.stage(payload, options.artifacts.resolve(), options.dependencies.resolve(), "windows",
-                      options.version, str(options.release))
+                      options.version, str(options.release), source_commit=package.current_source_commit())
         configurator = options.configurator
         if configurator:
             package.copy(configurator, payload / "bin/seekdbConfigurator.exe", True)

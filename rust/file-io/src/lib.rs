@@ -44,8 +44,8 @@ pub use directory::{
     Observation,
 };
 pub use durability::{
-    sync_directory, DirectoryDurability, DirectorySyncError, DirectorySyncSummary,
-    UnconfirmedDirectorySync,
+    order_device_writes, order_file_data, order_file_writes, sync_directory, DirectoryDurability,
+    DirectorySyncError, DirectorySyncSummary, UnconfirmedDirectorySync,
 };
 pub use filesystem::{
     canonical_existing, create_dir, create_dir_all, create_new_read_write, exists,

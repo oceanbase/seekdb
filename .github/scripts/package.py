@@ -33,11 +33,12 @@ def output(name, value):
 def matrix():
     selected = os.environ["PACKAGE_PLATFORM"]
     glibc = os.environ["PACKAGE_GLIBC"]
+    package_format = os.environ["PACKAGE_FORMATS"]
     binary_run_id = os.environ.get("PACKAGE_BINARY_RUN_ID", "").strip()
     if binary_run_id:
         if not re.fullmatch(r"[1-9][0-9]*", binary_run_id):
             raise ValueError("binary_run_id must be a workflow run ID")
-        if selected not in ("linux-x86_64", "linux-aarch64") or os.environ["PACKAGE_FORMATS"] == "binary":
+        if selected not in ("linux-x86_64", "linux-aarch64") or package_format not in ("all", "rpm", "deb"):
             raise ValueError("binary reuse requires a Linux platform and RPM/DEB formats")
     version = os.environ.get("PACKAGE_VERSION") or ("" if binary_run_id else re.search(
         r'^VERSION = "([^"]+)"', (ROOT / "bazel/compile_config.bzl").read_text(), re.MULTILINE).group(1))
@@ -65,12 +66,17 @@ def matrix():
                             glibc="", sdk=sdk))
     targets = [target for target in targets if selected == "all" or target["platform"] == selected
                or (selected == "ios" and target["os"] == "ios")]
+    desktop_os = {"tgz": "macos", "pkg": "macos", "msi": "windows"}.get(package_format)
+    if desktop_os:
+        targets = [target for target in targets if target["os"] == desktop_os]
+        if not targets:
+            raise ValueError(f"{package_format} requires a {desktop_os} platform")
     if not targets:
         raise ValueError("unsupported package platform: " + selected)
     output("matrix", json.dumps({"include": targets}, separators=(",", ":")))
     linux = [target for target in targets if target["os"] == "linux"]
     packages = []
-    formats = ("rpm", "deb") if os.environ["PACKAGE_FORMATS"] == "all" else (os.environ["PACKAGE_FORMATS"],)
+    formats = ("rpm", "deb") if package_format == "all" else (package_format,)
     for arch in dict.fromkeys(target["arch"] for target in linux):
         for distribution, requirements in native.DISTRIBUTIONS.items():
             if requirements["format"] not in formats:

@@ -357,7 +357,7 @@ impl UnmarkedBlockFile {
                 file_io::write_all_at(file.as_file(), page.as_slice(), 0)?;
                 #[cfg(test)]
                 creation_fault(CreationStage::FileSync)?;
-                file.as_file().sync_all()?;
+                file_io::order_file_writes(file.as_file())?;
                 #[cfg(test)]
                 if let Some(source) =
                     CREATION_FAULT.with(|slot| slot.borrow_mut().directory_sync.take())
@@ -373,6 +373,7 @@ impl UnmarkedBlockFile {
                         path: parent_path.to_owned(),
                         source,
                     })?;
+                file_io::order_device_writes(file.as_file())?;
             } else {
                 let read = file_io::read_up_to_at(file.as_file(), page.as_mut_slice(), 0);
                 read.result?;
@@ -491,7 +492,7 @@ impl UnmarkedBlockFile {
     }
 
     pub fn sync(&self) -> Result<(), BlockError> {
-        Ok(self.inner.file.as_file().sync_all()?)
+        Ok(file_io::order_file_writes(self.inner.file.as_file())?)
     }
 
     pub fn snapshot(&self) -> BlockSnapshot {
@@ -686,7 +687,7 @@ impl BlockFile {
     }
 
     pub fn sync(&self) -> Result<(), BlockError> {
-        Ok(self.inner.file.as_file().sync_all()?)
+        Ok(file_io::order_file_writes(self.inner.file.as_file())?)
     }
 
     pub fn snapshot(&self) -> BlockSnapshot {
@@ -766,7 +767,7 @@ fn extend_and_sync(file: &File, range: Range<u64>) -> io::Result<()> {
     if !range.is_empty() {
         file_io::extend_file(file, range.end)?;
     }
-    file.sync_all()
+    file_io::order_file_writes(file)
 }
 
 impl State {
