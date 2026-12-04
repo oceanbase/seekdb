@@ -278,6 +278,14 @@ fn set_input_type(expression: &Expression, pull_up: bool) -> Option<Option<Colum
         return Some(None);
     }
     expression.scalar_type().map(|mut ty| {
+        if ty.scalar.is_enum_or_set() {
+            // Compound queries expose label strings. Keep the operand's original
+            // type so its own ORDER BY still sorts ENUMs by member position.
+            ty.scalar = ScalarType::Varchar;
+            ty.precision = -1;
+            ty.scale = -1;
+            ty.length_in_characters = ty.collation != crate::types::BINARY_COLLATION;
+        }
         ty.nullable |= !pull_up && !matches!(expression, Expression::Column(_));
         Some(ty)
     })
