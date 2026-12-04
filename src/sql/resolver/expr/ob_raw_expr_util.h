@@ -1038,7 +1038,7 @@ public:
                               const ObRawExprResType &dst_type,
                               bool avoid_zero_len = false);
 
-  static int check_is_valid_generated_col(ObRawExpr *expr, ObIAllocator &allocator);
+  static int check_is_valid_generated_col(ObRawExpr *expr);
 
   static bool is_column_ref_skip_implicit_cast(const ObRawExpr *expr);
   static int build_bm25_expr(ObRawExprFactory &expr_factory,

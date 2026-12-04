@@ -796,6 +796,10 @@ struct ResolvedGeneratedReference;
 struct ResolvedGeneratedColumn;
 struct ResolvedGeneratedPrecision;
 struct GeneratedPurityResult;
+struct GeneratedOperatorTreeReader;
+ObRawExpr *generated_operator_root(const GeneratedOperatorTreeReader &reader) noexcept;
+ObRawExpr *read_generated_operator_child(ObRawExpr *expr, size_t slot) noexcept;
+GeneratedPurityResult read_generated_operator_policy(ObRawExpr *expr) noexcept;
 ResolvedGeneratedReference read_resolved_generated_reference(
     const ResolvedGeneratedExpression &binder, size_t slot) noexcept;
 int32_t bind_resolved_generated_column(ResolvedGeneratedExpression &binder, size_t slot) noexcept;

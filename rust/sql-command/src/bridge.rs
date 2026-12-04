@@ -6369,6 +6369,10 @@ mod ffi {
         fn read_ddl_expression_child(expr: &ObRawExpr, slot: usize) -> *const ObRawExpr;
         fn classify_ddl_expression_function(expr: &ObRawExpr) -> DdlExpressionFunction;
         fn read_ddl_system_function_purity(expr: &ObRawExpr) -> DdlExpressionPurity;
+        type GeneratedOperatorTreeReader;
+        fn generated_operator_root(reader: &GeneratedOperatorTreeReader) -> *mut ObRawExpr;
+        unsafe fn read_generated_operator_child(expr: *mut ObRawExpr, slot: usize) -> *mut ObRawExpr;
+        unsafe fn read_generated_operator_policy(expr: *mut ObRawExpr) -> GeneratedPurityResult;
         type CheckExpressionBinder;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
@@ -7650,6 +7654,9 @@ mod ffi {
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn check_ddl_expression_determinism(
             root: &ObRawExpr, context: DdlDeterminismContext,
+        ) -> DdlDeterminismResult;
+        fn check_generated_expression_operators(
+            reader: Pin<&mut GeneratedOperatorTreeReader>,
         ) -> DdlDeterminismResult;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
@@ -14686,7 +14693,9 @@ impl<'a> crate::expression_determinism::ExpressionTree for DdlExpressionWire<'a>
         // C++ keeps the descendants alive and immutable for the root's borrow.
         unsafe { child.as_ref() }
     }
+}
 
+impl crate::expression_determinism::DeterminismTree for DdlExpressionWire<'_> {
     fn function(&self, expression: Self::Handle) -> crate::expression_determinism::Function {
         use crate::expression_determinism::Function;
         use ffi::DdlExpressionFunction as Wire;
@@ -14709,7 +14718,7 @@ impl<'a> crate::expression_determinism::ExpressionTree for DdlExpressionWire<'a>
 fn check_ddl_expression_determinism(
     root: &ffi::ObRawExpr, context: ffi::DdlDeterminismContext,
 ) -> ffi::DdlDeterminismResult {
-    use crate::expression_determinism::{check_determinism, Context, Error};
+    use crate::expression_determinism::{check_determinism, Context};
     use ffi::{DdlDeterminismContext as Wire, DdlDeterminismStatus as Status};
 
     let context = match context {
@@ -14719,8 +14728,74 @@ fn check_ddl_expression_determinism(
         Wire::CheckConstraint => Context::CheckConstraint,
         _ => return ffi::DdlDeterminismResult { status: Status::InvalidExpression, code: 0 },
     };
-    let tree = DdlExpressionWire(root);
-    let (status, code) = match check_determinism(&tree, Some(tree.0), context) {
+    let mut tree = DdlExpressionWire(root);
+    let root = Some(tree.0);
+    ddl_determinism_result(check_determinism(&mut tree, root, context))
+}
+
+struct GeneratedOperatorWire<'a>(Pin<&'a mut ffi::GeneratedOperatorTreeReader>);
+
+#[derive(Clone, Copy)]
+struct GeneratedOperatorNode<'a>(
+    *mut ffi::ObRawExpr,
+    std::marker::PhantomData<&'a ffi::GeneratedOperatorTreeReader>,
+);
+
+impl<'a> crate::expression_determinism::ExpressionTree for GeneratedOperatorWire<'a> {
+    type Handle = GeneratedOperatorNode<'a>;
+    type Error = i32;
+
+    fn child_count(&self, expression: Self::Handle) -> Option<i64> {
+        // The borrowed reader owns access to the arena for the duration of this walk.
+        // The temporary shared borrow ends before the next operator call can mutate a node.
+        unsafe { expression.0.as_ref() }.map(ffi::read_ddl_expression_arity)
+    }
+
+    fn child(&self, expression: Self::Handle, slot: usize) -> Self::Handle {
+        // A non-null node came from this reader and the accessor checks the slot.
+        let child = if expression.0.is_null() {
+            std::ptr::null_mut()
+        } else {
+            unsafe { ffi::read_generated_operator_child(expression.0, slot) }
+        };
+        GeneratedOperatorNode(child, std::marker::PhantomData)
+    }
+}
+
+impl crate::expression_determinism::GeneratedOperatorTree for GeneratedOperatorWire<'_> {
+    fn is_system_function(&self, expression: Self::Handle) -> bool {
+        // The shared node borrow is confined to classification.
+        unsafe { expression.0.as_ref() }.is_some_and(|expr| {
+            ffi::classify_ddl_expression_function(expr) == ffi::DdlExpressionFunction::System
+        })
+    }
+
+    fn operator_is_allowed(&mut self, expression: Self::Handle) -> Result<bool, i32> {
+        if expression.0.is_null() {
+            return Ok(false);
+        }
+        // The reader serializes access. No Rust references to a node remain live
+        // when C++ initializes that node's operator, even if the DAG shares it.
+        let result = unsafe { ffi::read_generated_operator_policy(expression.0) };
+        service_result(result.code).map(|()| result.pure)
+    }
+}
+
+fn check_generated_expression_operators(
+    reader: Pin<&mut ffi::GeneratedOperatorTreeReader>,
+) -> ffi::DdlDeterminismResult {
+    let mut tree = GeneratedOperatorWire(reader);
+    let root = GeneratedOperatorNode(ffi::generated_operator_root(&tree.0), std::marker::PhantomData);
+    ddl_determinism_result(crate::expression_determinism::check_generated_operators(&mut tree, root))
+}
+
+fn ddl_determinism_result(
+    result: Result<(), crate::expression_determinism::Error<i32>>,
+) -> ffi::DdlDeterminismResult {
+    use crate::expression_determinism::Error;
+    use ffi::DdlDeterminismStatus as Status;
+
+    let (status, code) = match result {
         Ok(()) => (Status::Allowed, 0),
         Err(Error::Service(code)) => (Status::ServiceError, code),
         Err(Error::InvalidExpression) => (Status::InvalidExpression, 0),

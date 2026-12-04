@@ -1310,7 +1310,6 @@ namespace command
 struct ResolvedGeneratedExpression
 {
   ObRawExpr *&expression;
-  ObRawExprFactory &factory;
   const ObSQLSessionInfo &session;
   const ObTableSchema &table;
   const ObIArray<ObQualifiedName> &references;
@@ -1379,7 +1378,7 @@ void cap_resolved_generated_precision(ResolvedGeneratedExpression &binder, uint8
 
 GeneratedPurityResult validate_resolved_generated_functions(ResolvedGeneratedExpression &binder) noexcept
 {
-  const int code = ObRawExprUtils::check_is_valid_generated_col(binder.expression, binder.factory.get_allocator());
+  const int code = ObRawExprUtils::check_is_valid_generated_col(binder.expression);
   return code == OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION
       ? GeneratedPurityResult{OB_SUCCESS, false}
       : GeneratedPurityResult{code, code == OB_SUCCESS};
@@ -1444,7 +1443,7 @@ int ObRawExprUtils::build_generated_column_expr(const obcall::ObCreateIndexArg *
         ? GeneratedPurity::FunctionalIndex
         : check_status == ObResolverUtils::CHECK_FOR_GENERATED_COLUMN
             ? GeneratedPurity::GeneratedColumn : GeneratedPurity::Unchecked;
-    ResolvedGeneratedExpression binder{expr, expr_factory, session_info, table_schema, columns, resolved_cols};
+    ResolvedGeneratedExpression binder{expr, session_info, table_schema, columns, resolved_cols};
     ret = resolved_generated_status(binder, bind_resolved_generated_expression(
         binder, columns.count(), arg != nullptr, purity));
   }
@@ -6426,36 +6425,57 @@ bool ObRawExprUtils::decimal_int_need_cast(const ObPrecision src_p, const ObScal
   return bret;
 }
 
-int ObRawExprUtils::check_is_valid_generated_col(ObRawExpr *expr, ObIAllocator &allocator) {
-  int ret = OB_SUCCESS;
-  ObList<ObRawExpr *, ObIAllocator> expr_queue(allocator);
-  ObRawExpr *cur_expr = NULL;
-  if (OB_ISNULL(expr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(expr_queue.push_back(expr))) {
-  } else {
-    while (OB_SUCC(ret) && expr_queue.size() > 0) {
-      if (OB_FAIL(expr_queue.pop_front(cur_expr))) {
-      } else if (cur_expr->is_sys_func_expr()) {
-        ObSysFunRawExpr *sys_expr = static_cast<ObSysFunRawExpr *>(cur_expr);
-        const ObExprOperator *op = sys_expr->get_op();
-        bool is_valid = false;
-        if (OB_ISNULL(op)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(op->is_valid_for_generated_column(sys_expr, sys_expr->get_param_exprs(), is_valid))) {
-        } else if (!is_valid) {
-          ret = OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
-        }
-      }
-      if (OB_SUCC(ret)) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < cur_expr->get_param_count(); ++i) {
-          if (OB_FAIL(expr_queue.push_back(cur_expr->get_param_expr(i)))) {
-          }
-        }
-      }
-    }
+namespace command
+{
+struct GeneratedOperatorTreeReader
+{
+  ObRawExpr *root;
+};
+
+ObRawExpr *generated_operator_root(const GeneratedOperatorTreeReader &reader) noexcept
+{
+  return reader.root;
+}
+
+ObRawExpr *read_generated_operator_child(ObRawExpr *expr, size_t slot) noexcept
+{
+  const int64_t count = expr->get_param_count();
+  return count > 0 && slot < static_cast<size_t>(count) ? expr->get_param_expr(slot) : nullptr;
+}
+
+GeneratedPurityResult read_generated_operator_policy(ObRawExpr *expr) noexcept
+{
+  if (!expr->is_sys_func_expr()) {
+    return {OB_ERR_UNEXPECTED, false};
   }
-  return ret;
+  auto *function = static_cast<ObSysFunRawExpr *>(expr);
+  const auto *op = function->get_op();
+  if (op == nullptr) {
+    return {OB_ERR_UNEXPECTED, false};
+  }
+  bool allowed = false;
+  const int code = op->is_valid_for_generated_column(function, function->get_param_exprs(), allowed);
+  return {code, allowed};
+}
+} // namespace command
+
+int ObRawExprUtils::check_is_valid_generated_col(ObRawExpr *expr)
+{
+  using namespace command;
+  GeneratedOperatorTreeReader reader{expr};
+  const auto result = check_generated_expression_operators(reader);
+  switch (result.status) {
+    case DdlDeterminismStatus::Allowed:
+      return OB_SUCCESS;
+    case DdlDeterminismStatus::ServiceError:
+      return result.code;
+    case DdlDeterminismStatus::Allocation:
+      return OB_ALLOCATE_MEMORY_FAILED;
+    case DdlDeterminismStatus::GeneratedColumn:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
 }
 
 bool ObRawExprUtils::is_column_ref_skip_implicit_cast(const ObRawExpr *expr)

@@ -3048,7 +3048,7 @@ int32_t formalize_generated_validation_expression(GeneratedExpressionFinalizer &
 
 GeneratedPurityResult check_generated_function_purity(GeneratedExpressionFinalizer &finalizer) noexcept
 {
-  const int ret = ObRawExprUtils::check_is_valid_generated_col(finalizer.validation, finalizer.factory.get_allocator());
+  const int ret = ObRawExprUtils::check_is_valid_generated_col(finalizer.validation);
   if (ret == OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION) {
     return {OB_SUCCESS, false};
   }
