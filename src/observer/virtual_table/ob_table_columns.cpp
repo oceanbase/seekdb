@@ -793,6 +793,7 @@ int ObTableColumns::deduce_column_attributes(
     if (OB_FAIL(ret)) {
     } else if (ObRawExpr::EXPR_COLUMN_REF == expr->get_expr_class()) {
       if (OB_FAIL(set_col_attrs_according_binary_expr(select_stmt, expr, schema_guard,
+                                                      table_schema.is_user_view(),
                                                       nullable, has_default, is_string_lob))) {
       }
     } else if (expr->is_json_expr()
@@ -810,6 +811,7 @@ int ObTableColumns::deduce_column_attributes(
           switch (t_expr->get_expr_class()) {
           case ObRawExpr::EXPR_COLUMN_REF:
             if (OB_FAIL(set_col_attrs_according_binary_expr(select_stmt, t_expr, schema_guard,
+                                                            table_schema.is_user_view(),
                                                             nullable, has_default, is_string_lob))) {
             }
             break;
@@ -985,6 +987,7 @@ int ObTableColumns::deduce_column_attributes(
 int ObTableColumns::set_col_attrs_according_binary_expr(const ObSelectStmt *select_stmt,
     const ObRawExpr *expr,
     share::schema::ObSchemaGetterGuard *schema_guard,
+    const bool propagate_view_nullability,
     bool &nullable,
     bool &has_default,
     bool &is_string_lob)
@@ -1009,7 +1012,7 @@ int ObTableColumns::set_col_attrs_according_binary_expr(const ObSelectStmt *sele
         || NULL == table_schema) {
       // reset return code to success: view_2.test
       ret = OB_SUCCESS;
-    } else if (table_schema->is_user_view()) {
+    } else if (propagate_view_nullability && table_schema->is_view_table()) {
       nullable |= !bexpr->get_result_type().is_not_null_for_read();
     } else if (table_schema->is_table()) {
       if (OB_UNLIKELY(NULL == (column_schema =

@@ -516,4 +516,8 @@ CREATE TABLE `t21` ( `a` int(11) NOT NULL, `b` int(11) DEFAULT NULL, `c` int(11)
 
 --real_sleep 3
 explain extended_noaddr select t3.* from (select t11.a as X, t21.a as Y from t11 left join t21 on t11.a = t21.a) as t3 where t3.y is not null and t3.x > 10;
+show columns from information_schema.ROUTINES where Field in ('ROUTINE_SCHEMA', 'ROUTINE_TYPE');
+create or replace view v_sys_col as select SQL_PATH from information_schema.SCHEMATA;
+show columns from v_sys_col;
+drop view v_sys_col;
 drop database if exists view;
