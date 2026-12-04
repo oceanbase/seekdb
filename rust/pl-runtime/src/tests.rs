@@ -1432,7 +1432,16 @@ fn call_sql_expression_reads_the_current_local() {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None }],
     };
-    let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
+    let options = CompileOptions {
+        procedure_lookup: &lookup,
+        sql_argument_type: &|sql, inputs, context| {
+            assert_eq!(context, SqlOperandContext::ScalarFunction);
+            assert!(sql.starts_with(b"CAST("));
+            assert_eq!(inputs, [ty, ty]);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
     for (operand, prepared, local_count, is_query) in [
         (
             "(SELECT s.amount FROM figures s WHERE s.id=local_key)",
@@ -1460,6 +1469,18 @@ fn call_sql_expression_reads_the_current_local() {
             "CAST(COALESCE(@session,local_key) AS SIGNED)",
             "CAST(COALESCE(@session,?) AS SIGNED)",
             1,
+            false,
+        ),
+        (
+            "CAST(ABS(local_key/3 - local_key) AS DECIMAL(8,4))",
+            "CAST(ABS(?/3 - ?) AS DECIMAL(8,4))",
+            2,
+            false,
+        ),
+        (
+            "input=>CAST(local_key/3 + local_key AS DECIMAL(14,6))",
+            "CAST(?/3 + ? AS DECIMAL(14,6))",
+            2,
             false,
         ),
     ] {

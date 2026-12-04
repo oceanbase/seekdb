@@ -922,7 +922,7 @@ impl<'a> CaseStatement<'a> {
 struct CallArgument<'a> {
     name: Option<&'a [u8]>,
     operand: CallOperand<'a>,
-    check_sql_type: bool,
+    sql_probe: Option<SqlOperandContext>,
     syntax: &'a Node,
     offset: usize,
 }
@@ -961,25 +961,28 @@ impl<'a> CallArgument<'a> {
             }),
             _ => None,
         };
-        let (operand, check_sql_type) = match scope {
+        let (operand, sql_probe) = match scope {
             Some(scope) => (CallOperand::Variable {
                 name: host_variable_name(variable, scope == VariableArgumentScope::User)?,
                 scope,
-            }, false),
+            }, None),
             None => {
                 if let Some(input) = Input::decode(value) {
-                    (CallOperand::Scalar(input), false)
+                    (CallOperand::Scalar(input), None)
                 } else if let Some(expression) = PlSqlExpression::new(value) {
                     if name.is_some() && expression.is_query() {
                         return None;
                     }
-                    (CallOperand::SqlExpression(expression), false)
+                    (CallOperand::SqlExpression(expression), None)
+                } else if let Some(expression) = PlSqlExpression::function(value) {
+                    (CallOperand::SqlExpression(expression), Some(SqlOperandContext::CallExpression))
                 } else {
-                    (CallOperand::SqlExpression(PlSqlExpression::function(value)?), true)
+                    let expression = PlSqlExpression::complete_scalar(value)?;
+                    (CallOperand::SqlExpression(expression), Some(SqlOperandContext::ScalarFunction))
                 }
             }
         };
-        Some(Self { name, operand, check_sql_type, syntax: value, offset: argument.span().start })
+        Some(Self { name, operand, sql_probe, syntax: value, offset: argument.span().start })
     }
 }
 
@@ -4684,12 +4687,14 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn sql_expression_argument_type(&self, expression: &PlSqlExpression<'a>) -> Result<SqlArgumentType, CompileError> {
+    fn sql_expression_argument_type(
+        &self, expression: &PlSqlExpression<'a>, scalar_context: SqlOperandContext,
+    ) -> Result<SqlArgumentType, CompileError> {
         let rewritten = self.rewrite_sql_expression(expression)?;
         let inputs = rewritten.bindings.iter().map(|reference| {
             self.sql_input_binding(reference.node).map(|binding| binding.ty)
         }).collect::<Result<Vec<_>, _>>()?;
-        let context = if expression.is_query() { SqlOperandContext::Query } else { SqlOperandContext::CallExpression };
+        let context = if expression.is_query() { SqlOperandContext::Query } else { scalar_context };
         (self.options.sql_argument_type)(&rewritten.sql, &inputs, context)
             .ok_or(CompileError::Unsupported)
     }
@@ -4715,7 +4720,8 @@ impl<'a> Binder<'a> {
                 return Ok(OverloadOperand::Scalar(ty, classify(ty)));
             }
             if let CallOperand::SqlExpression(expression) = &argument.operand {
-                let SqlArgumentType::Scalar(ty) = self.sql_expression_argument_type(expression)? else {
+                let SqlArgumentType::Scalar(ty) =
+                    self.sql_expression_argument_type(expression, SqlOperandContext::CallExpression)? else {
                     return Err(CompileError::Unsupported);
                 };
                 return Ok(OverloadOperand::Scalar(ty, classify(ty)));
@@ -4883,7 +4889,7 @@ impl<'a> Binder<'a> {
         let call = match lookup {
             ProcedureLookup::Unsupported | ProcedureLookup::Overloads(_) => unreachable!(),
             ProcedureLookup::Missing => {
-                if arguments.iter().any(|argument| argument.check_sql_type) {
+                if arguments.iter().any(|argument| argument.sql_probe.is_some()) {
                     return Err(CompileError::Unsupported);
                 }
                 ProcedureCall::Missing
@@ -4893,7 +4899,7 @@ impl<'a> Binder<'a> {
                 match associate_call_arguments(arguments, &parameters) {
                     CallAssociation::WrongArity => match procedure {
                         ProcedureTarget::Standalone { id, version } if !package_call
-                            && !arguments.iter().any(|argument| argument.check_sql_type) => {
+                            && !arguments.iter().any(|argument| argument.sql_probe.is_some()) => {
                             ProcedureCall::WrongArity { id, version }
                         }
                         _ => return Err(CompileError::Unsupported),
@@ -4993,8 +4999,13 @@ impl<'a> Binder<'a> {
                                     sql_parser::embedded_sql_references(expression.expression()).iter()
                                         .any(|reference| refers_to_package_function(reference.node, scope))
                                 });
-                                if !selected_overload && (arguments[actual].check_sql_type || package_operand) {
-                                    self.sql_expression_argument_type(expression)?;
+                                if !selected_overload {
+                                    let probe = arguments[actual].sql_probe.or(
+                                        package_operand.then_some(SqlOperandContext::CallExpression),
+                                    );
+                                    if let Some(context) = probe {
+                                        self.sql_expression_argument_type(expression, context)?;
+                                    }
                                 }
                                 let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
                                 if package_operand && matches!(operand, CallOperand::SqlExpression(_)) {
