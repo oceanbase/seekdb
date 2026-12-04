@@ -21,6 +21,7 @@
 #include "ob_pl_resolver.h"
 #include "ob_pl_stmt.h"
 #include "pl_source_location.h"
+#include "rust/config.h"
 #include "common/timezone/ob_time_convert.h"
 #include "common/wide_integer/ob_wide_integer_str_funcs.h"
 #include "lib/charset/ob_charset.h"
@@ -1763,6 +1764,7 @@ static int compile_body(const peg::Node &syntax, const NativeSqlPrepareContext &
       is_pad_char_to_full_length(mode),
       is_time_truncate_fractional(mode),
       calendar_dates,
+      config::_enable_convert_real_to_decimal(),
       session.is_for_trigger_package(),
       anonymous,
       trigger_row_start,

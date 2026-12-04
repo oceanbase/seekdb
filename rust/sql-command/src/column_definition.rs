@@ -15,7 +15,8 @@
 use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use sql_parser::{
-    bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, type_parameter_integer_part,
+    bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, floating_declaration,
+    type_parameter_integer_part,
     GeometryType, IntegerDeclarationError, Node, NodeKind, TemporalDeclarationError, TypeName, TypeSyntax,
 };
 use sql_types::{BitType, IntegerType, IntegerWidth, TemporalType};
@@ -341,13 +342,16 @@ impl<'a> ColumnType<'a> {
         syntax: &TypeSyntax<'a>,
         convert_real_to_decimal: bool,
     ) -> Result<Self, ColumnTypeError<'a>> {
-        let (precision, scale) = numeric_parameters(syntax, 0)?;
+        let declaration = floating_declaration(syntax)?
+            .ok_or(ColumnTypeError::InvalidFloatingPrecision)?;
+        let precision = if syntax.has_precision { declaration.precision } else { 0 };
+        let scale = declaration.scale.unwrap_or(0);
         if convert_real_to_decimal && syntax.has_precision && syntax.has_scale {
             return DecimalColumnType::from_parameters(precision, scale, syntax, false, true)
                 .map(Self::Decimal);
         }
 
-        let unsigned = syntax.is_unsigned || syntax.zerofill;
+        let unsigned = declaration.unsigned;
         let mut precision = if syntax.has_precision {
             precision.min(i16::MAX as u64) as i16
         } else {

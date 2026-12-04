@@ -82,6 +82,7 @@ pub struct CompileOptions<'a> {
     pub pad_char_to_full_length: bool,
     pub fractional_seconds_mode: FractionalSecondsMode,
     pub date_representation: DateRepresentation,
+    pub convert_real_type_to_decimal: bool,
     pub system_variable_exists: fn(&[u8]) -> bool,
     pub session_argument_type: &'a dyn Fn(&[u8], VariableArgumentScope) -> Option<SqlType>,
     pub sql_argument_type: &'a SqlArgumentTypeResolver<'a>,
@@ -810,12 +811,7 @@ enum DeclaredType<'a> {
         scale: u64,
     },
     Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
-    Floating {
-        width: FloatingWidth,
-        unsigned: bool,
-        precision: u64,
-        scale: Option<u64>,
-    },
+    Floating(Result<sql_parser::FloatingDeclaration, IntegerDeclarationError<'a>>),
     Character {
         width: u64,
         collation: Option<TextCollation>,
@@ -1327,12 +1323,7 @@ impl<'a> Declaration<'a> {
                 if matches!(syntax.name, TypeName::Float | TypeName::Double)
                     && !syntax.zerofill =>
             {
-                DeclaredType::Floating {
-                    width: if syntax.name == TypeName::Double { FloatingWidth::Double } else { FloatingWidth::Single },
-                    unsigned: syntax.is_unsigned,
-                    precision: syntax.precision,
-                    scale: syntax.has_scale.then_some(syntax.scale),
-                }
+                DeclaredType::Floating(sql_parser::floating_declaration(&syntax).transpose()?)
             }
             Ok(None)
                 if (syntax.name == TypeName::VarChar
@@ -2889,7 +2880,8 @@ impl<'a> Binder<'a> {
                 });
             }
             DeclaredType::Bit(Err(IntegerDeclarationError::InvalidParameter(text)))
-            | DeclaredType::Integer(Err(IntegerDeclarationError::InvalidParameter(text))) => {
+            | DeclaredType::Integer(Err(IntegerDeclarationError::InvalidParameter(text)))
+            | DeclaredType::Floating(Err(IntegerDeclarationError::InvalidParameter(text))) => {
                 return Err(CompileError::InvalidIntegerParameter(text.to_vec()));
             }
             DeclaredType::Temporal(Ok(ty)) => SqlType::Temporal(ty),
@@ -2906,16 +2898,30 @@ impl<'a> Binder<'a> {
                     _ => CompileError::Unsupported,
                 });
             }
-            DeclaredType::Floating { width, unsigned, precision, scale } => {
-                let ty = match FloatingType::declare(width, unsigned, precision, scale) {
-                    Ok(ty) => ty,
-                    Err(error) => return Err(CompileError::FloatingDeclaration {
+            DeclaredType::Floating(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
+                return Err(CompileError::Unsupported);
+            }
+            DeclaredType::Floating(Ok(floating)) => {
+                match floating.scale.filter(|_| self.options.convert_real_type_to_decimal) {
+                    Some(scale) => {
+                        if floating.unsigned {
+                            return Err(CompileError::Unsupported);
+                        }
+                        SqlType::Decimal(DecimalType::declare(floating.precision, scale).map_err(|error| {
+                            CompileError::Declaration {
+                                name: declaration.names[0].to_vec(),
+                                precision: floating.precision,
+                                scale,
+                                error,
+                            }
+                        })?)
+                    }
+                    None => SqlType::Floating(floating.bind().map_err(|error| CompileError::FloatingDeclaration {
                         name: declaration.names[0].to_vec(),
-                        scale,
+                        scale: floating.scale,
                         error,
-                    }),
-                };
-                SqlType::Floating(ty)
+                    })?),
+                }
             }
             DeclaredType::Decimal { precision, scale } => {
                 SqlType::Decimal(DecimalType::declare(precision, scale).map_err(|error| {

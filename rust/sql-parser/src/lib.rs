@@ -109,3 +109,5 @@ pub use integer_declaration::{
 
 mod temporal_declaration;
 pub use temporal_declaration::{bind_temporal_declaration, TemporalDeclarationError};
+mod floating_declaration;
+pub use floating_declaration::{floating_declaration, FloatingDeclaration};

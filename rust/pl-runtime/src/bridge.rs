@@ -73,6 +73,7 @@ mod ffi {
         pad_char_to_full_length: bool,
         truncate_fractional_seconds: bool,
         calendar_dates: bool,
+        convert_real_type_to_decimal: bool,
         in_trigger: bool,
         anonymous: bool,
         trigger_row_start: usize,
@@ -1654,6 +1655,7 @@ fn compile_body(
         })
     };
     let options = CompileOptions {
+        convert_real_type_to_decimal: options.convert_real_type_to_decimal,
         overflow: if options.strict { OverflowPolicy::Error } else { OverflowPolicy::Clamp },
         no_unsigned_subtraction: options.no_unsigned_subtraction,
         division_by_zero: if options.division_by_zero_is_error { DivisionByZero::Error } else { DivisionByZero::Null },

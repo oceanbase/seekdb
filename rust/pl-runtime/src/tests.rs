@@ -35,6 +35,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     pad_char_to_full_length: false,
     fractional_seconds_mode: sql_scalar::FractionalSecondsMode::Round,
     date_representation: sql_scalar::DateRepresentation::Epoch,
+    convert_real_type_to_decimal: false,
     system_variable_exists: |name| [b"time_zone".as_slice(), b"sql_select_limit", b"autocommit"]
         .iter().any(|setting| name.eq_ignore_ascii_case(setting)),
     session_argument_type: &|_, _| None,
@@ -2199,6 +2200,33 @@ fn compiles_real_assignments_into_integer_and_decimal_slots() {
             consume_warning: false,
         }))),
     );
+}
+
+#[test]
+fn fixed_float_declarations_honor_decimal_conversion_at_compile_time() {
+    use crate::compiler::compile_routine;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{FloatingType, SqlType};
+
+    let source = b"BEGIN DECLARE held FLOAT(17,9) DEFAULT 1234567.123456789; RETURN held; END";
+    let parsed = parse(
+        source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
+    ).unwrap_or_else(|_| panic!("stored function body should parse"));
+
+    for (convert, expected) in [(false, 1_234_567.125), (true, 1_234_567.123_456_789)] {
+        let options = CompileOptions { convert_real_type_to_decimal: convert, ..COMPILE_OPTIONS };
+        let body = compile_routine(
+            parsed.root(), source, &[], Some(SqlType::Floating(FloatingType::DOUBLE)), options,
+        ).unwrap().unwrap();
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), Vec::new()).unwrap();
+        assert!(matches!(
+            runtime.step(frame, 100),
+            Ok(Event::Complete(Ok(Completion {
+                returned: Return::Value(Value::Float64(value)), ..
+            }))) if value == expected
+        ));
+    }
 }
 
 #[test]
