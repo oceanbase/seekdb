@@ -1602,22 +1602,25 @@ fn procedure_call_checks_width_for_integer_writeback_to_local_outputs() {
     let unsigned = IntegerType::Unsigned(IntegerWidth::Bits32);
     let unsigned_big = IntegerType::Unsigned(IntegerWidth::Bits64);
     let unsigned_tiny = IntegerType::Unsigned(IntegerWidth::Bits8);
+    let scalar = |ty| ProcedureParameterType::Scalar(SqlType::Integer(ty));
     let source = b"BEGIN CALL write_value(output=>destination); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     for (formal, local, expected) in [
-        (tiny, big, Some((tiny, None))),
-        (big, big, Some((big, None))),
-        (unsigned, unsigned_big, Some((unsigned, None))),
-        (big, tiny, Some((big, Some(IntegerWidth::Bits8)))),
-        (unsigned_big, unsigned_tiny, Some((unsigned_big, Some(IntegerWidth::Bits8)))),
-        (unsigned, big, None),
+        (scalar(tiny), big, Some((tiny, None))),
+        (scalar(big), big, Some((big, None))),
+        (scalar(unsigned), unsigned_big, Some((unsigned, None))),
+        (scalar(big), tiny, Some((big, Some(IntegerWidth::Bits8)))),
+        (scalar(unsigned_big), unsigned_tiny, Some((unsigned_big, Some(IntegerWidth::Bits8)))),
+        (scalar(unsigned), big, Some((unsigned, Some(IntegerWidth::Bits64)))),
+        (scalar(big), unsigned_tiny, Some((big, Some(IntegerWidth::Bits8)))),
+        (ProcedureParameterType::EnumSet, unsigned_tiny, None),
     ] {
         let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
             procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
             parameters: vec![ProcedureParameter {
                 name: b"output".to_vec(), mode: ProcedureMode::Out,
-                ty: ProcedureParameterType::Scalar(SqlType::Integer(formal)), default_argument: ParameterDefault::None,
+                ty: formal, default_argument: ParameterDefault::None,
             }],
         };
         let parameters = [Parameter { name: b"destination", ty: SqlType::Integer(local), output: true }];
@@ -1626,7 +1629,7 @@ fn procedure_call_checks_width_for_integer_writeback_to_local_outputs() {
         assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(ProcedureCall::Invoke {
             output_arguments, ..
         }) if output_arguments.len() == 1
-            && output_arguments[0].integer_writeback.as_ref().map(|writeback| (writeback.source, writeback.narrow_width)) == expected));
+            && output_arguments[0].integer_writeback.as_ref().map(|writeback| (writeback.source, writeback.checked_width)) == expected));
     }
 }
 

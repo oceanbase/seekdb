@@ -309,7 +309,7 @@ mod ffi {
         index: usize,
         trigger_field: usize,
         integer_source: RoutineType,
-        narrow_integer_width: u8,
+        checked_integer_width: u8,
     }
 
     struct ExpressionArgument {
@@ -756,8 +756,8 @@ mod ffi {
         type PreparedRoutine;
         type Runtime;
 
-        fn signed_call_output_fits(width: u8, value: i64) -> bool;
-        fn unsigned_call_output_fits(width: u8, value: u64) -> bool;
+        fn signed_call_output_fits(width: u8, target_signed: bool, value: i64) -> bool;
+        fn unsigned_call_output_fits(width: u8, target_signed: bool, value: u64) -> bool;
 
         fn compile_body(
             syntax: &SyntaxNode,
@@ -1447,16 +1447,19 @@ fn decode_routine_type(spec: &ffi::RoutineType, calendar_dates: bool) -> Option<
     })
 }
 
-fn signed_call_output_fits(width: u8, value: i64) -> bool {
+fn call_output_fits(width: u8, target_signed: bool, value: &Value) -> bool {
     IntegerWidth::from_bits(width).is_some_and(|width| {
-        sql_scalar::cast_integer(IntegerType::Signed(width), &Value::Signed(value), OverflowPolicy::Error).is_ok()
+        let target = if target_signed { IntegerType::Signed(width) } else { IntegerType::Unsigned(width) };
+        sql_scalar::cast_integer(target, value, OverflowPolicy::Error).is_ok()
     })
 }
 
-fn unsigned_call_output_fits(width: u8, value: u64) -> bool {
-    IntegerWidth::from_bits(width).is_some_and(|width| {
-        sql_scalar::cast_integer(IntegerType::Unsigned(width), &Value::Unsigned(value), OverflowPolicy::Error).is_ok()
-    })
+fn signed_call_output_fits(width: u8, target_signed: bool, value: i64) -> bool {
+    call_output_fits(width, target_signed, &Value::Signed(value))
+}
+
+fn unsigned_call_output_fits(width: u8, target_signed: bool, value: u64) -> bool {
+    call_output_fits(width, target_signed, &Value::Unsigned(value))
 }
 
 fn absent_routine_type() -> ffi::RoutineType {
@@ -2040,18 +2043,18 @@ fn compile_body(
                                     }
                                 }
                                 call.output_arguments = output_arguments.into_iter().map(|argument| {
-                                    let (integer_source, narrow_integer_width) = argument.integer_writeback.map_or_else(
+                                    let (integer_source, checked_integer_width) = argument.integer_writeback.map_or_else(
                                         || (absent_routine_type(), 0),
                                         |writeback| (
                                             encode_routine_type(SqlType::Integer(writeback.source), calendar_dates),
-                                            writeback.narrow_width.map_or(0, |width| width as u8),
+                                            writeback.checked_width.map_or(0, |width| width as u8),
                                         ),
                                     );
                                     ffi::OutputArgument {
                                         index: argument.index,
                                         trigger_field: argument.trigger_field.unwrap_or(usize::MAX),
                                         integer_source,
-                                        narrow_integer_width,
+                                        checked_integer_width,
                                     }
                                 }).collect();
                                 call.expression_arguments = expression_arguments.into_iter().map(|argument| ffi::ExpressionArgument {

@@ -461,7 +461,7 @@ pub struct OutputArgument {
 
 pub struct IntegerWriteback {
     pub source: IntegerType,
-    pub narrow_width: Option<IntegerWidth>,
+    pub checked_width: Option<IntegerWidth>,
 }
 
 pub struct ExpressionArgument {
@@ -5375,17 +5375,16 @@ impl<'a> Binder<'a> {
                                     }
                                     _ => return Err(CompileError::Unsupported),
                                 };
-                                let integer_writeback = match (formal_type, target.ty) {
-                                    (SqlType::Integer(source), SqlType::Integer(target)) if trigger_field.is_none() => {
-                                        match (source, target) {
+                                let integer_writeback = match (formal.ty, target.ty) {
+                                    (ProcedureParameterType::Scalar(SqlType::Integer(source)), SqlType::Integer(target))
+                                        if trigger_field.is_none() => {
+                                        let checked_width = match (source, target) {
                                             (IntegerType::Signed(from), IntegerType::Signed(to))
                                             | (IntegerType::Unsigned(from), IntegerType::Unsigned(to)) =>
-                                                Some(IntegerWriteback {
-                                                    source,
-                                                    narrow_width: (from as u8 > to as u8).then_some(to),
-                                                }),
-                                            _ => None,
-                                        }
+                                                (from as u8 > to as u8).then_some(to),
+                                            (_, IntegerType::Signed(to) | IntegerType::Unsigned(to)) => Some(to),
+                                        };
+                                        Some(IntegerWriteback { source, checked_width })
                                     }
                                     _ => None,
                                 };

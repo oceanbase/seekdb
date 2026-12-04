@@ -456,21 +456,38 @@ int normalize_local_binding(ObSQLSessionInfo &session, ObIAllocator &allocator, 
   return ret;
 }
 
-static bool can_forward_integer_output(const NativeCall::TypedOutput &output, const ObObj &value)
+static const ObObjParam *forward_integer_output(const NativeCall::TypedOutput &output,
+                                               const ObObjParam &value, ObObjParam &converted)
 {
   if (output.integer_source_ == ObMaxType) {
-    return false;
+    return nullptr;
   }
   if (value.is_null()) {
-    return true;
+    return &value;
   }
   if (value.get_type() != output.integer_source_) {
-    return false;
+    return nullptr;
   }
-  const auto width = output.narrow_integer_width_;
-  // Keep SPI responsible for diagnostics and SQL mode when the value cannot be forwarded.
-  return width == 0 || (value.is_signed_integer() ? runtime::signed_call_output_fits(width, value.get_int())
-                                                : runtime::unsigned_call_output_fits(width, value.get_uint64()));
+  const auto &target = output.type_.get_meta_type();
+  const bool source_signed = value.is_signed_integer();
+  const bool target_signed = target.is_signed_integer();
+  const auto width = output.checked_integer_width_;
+  const bool fits = width == 0
+      || (source_signed ? runtime::signed_call_output_fits(width, target_signed, value.get_int())
+                        : runtime::unsigned_call_output_fits(width, target_signed, value.get_uint64()));
+  if (!fits) {
+    return nullptr;
+  }
+  if (source_signed == target_signed) {
+    return &value;
+  }
+  // The range check permits this change of scalar representation without changing the value.
+  if (target_signed) {
+    converted.set_int(target.get_type(), static_cast<int64_t>(value.get_uint64()));
+  } else {
+    converted.set_uint(target.get_type(), static_cast<uint64_t>(value.get_int()));
+  }
+  return &converted;
 }
 
 int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore &args,
@@ -524,11 +541,10 @@ int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore 
       OZ (ObSPIService::spi_convert_objparam(&ctx, &value, local->slot_, &param, false));
       OZ (outputs.push_back(param));
     } else if (const auto *local = std::get_if<NativeCall::TypedOutput>(&output.target_); local != nullptr) {
-      if (can_forward_integer_output(*local, value)) {
-        // Rust's integer scalar has the same representation at either width.
-        OZ (outputs.push_back(value));
+      ObObjParam param;
+      if (const auto *forwarded = forward_integer_output(*local, value, param); forwarded != nullptr) {
+        OZ (outputs.push_back(*forwarded));
       } else {
-        ObObjParam param;
         ObExprResType type;
         type.set_meta(local->type_.get_meta_type());
         type.set_accuracy(local->type_.get_accuracy());
@@ -2634,7 +2650,7 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
       const auto source_type = source.kind == RoutineTypeKind::Absent
           ? ObMaxType : from_routine_type(source).get_obj_type();
       OX (call.outputs_.push_back({position, NativeCall::TypedOutput{
-          outputs.types_[index], outputs.enum_labels_[index], source_type, argument.narrow_integer_width}}));
+          outputs.types_[index], outputs.enum_labels_[index], source_type, argument.checked_integer_width}}));
     } else {
       CK (argument.trigger_field < row_fields.size());
       // These Rust-bound fields have scalar types without ENUM or SET labels.
