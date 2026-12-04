@@ -2600,7 +2600,7 @@ static int lower_json_returning(const OperationBinding &operation,
   const ObObjType type = bound_cast_target(operation.cast_target_kind);
   const bool string_target = operation.cast_target_kind == OperationKind::CastString;
   ObCollationType collation = ObCharset::get_system_collation();
-  if (string_target) {
+  if (string_target && operation.target_collation != CS_TYPE_INVALID) {
     collation = static_cast<ObCollationType>(operation.target_collation);
   } else if (!params.is_in_sys_view_) {
     OZ(params.session_info_->get_collation_connection(collation));

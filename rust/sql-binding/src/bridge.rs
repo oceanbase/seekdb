@@ -1811,7 +1811,7 @@ fn cast_descriptor(target: CastTarget, collation: u16) -> (ffi::OperationKind, u
         CastTarget::String { length, kind } => (
             if kind == StringCastKind::BinaryOperator { Kind::CastBinaryOperator } else { Kind::CastString },
             length as u32,
-            collation,
+            if kind == StringCastKind::Binary { crate::types::BINARY_COLLATION } else { collation },
         ),
     }
 }

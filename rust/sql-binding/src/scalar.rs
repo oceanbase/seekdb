@@ -1533,6 +1533,31 @@ pub(crate) enum JsonValueArgument<'sql> {
 }
 
 fn json_returning_target(syntax: &Node) -> Option<CastTarget> {
+    if syntax.kind() != NodeKind::CastType {
+        return None;
+    }
+    let declared = sql_parser::expression::type_syntax(syntax);
+    let kind = match declared.name {
+        sql_parser::TypeName::Char => Some(StringCastKind::Char),
+        sql_parser::TypeName::Binary => Some(StringCastKind::Binary),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        if declared.has_charset || declared.has_collation {
+            return None;
+        }
+        let length = match declared.parameters {
+            [] => -1,
+            [width] if matches!(width.kind(), NodeKind::Int | NodeKind::Uint | NodeKind::HiddenInt)
+                && declared.length <= u64::from(u32::MAX) =>
+            {
+                // The runtime descriptor retains zero and uses -1 for omitted or oversized lengths.
+                i32::try_from(declared.length).unwrap_or(-1)
+            }
+            _ => return None,
+        };
+        return Some(CastTarget::String { length, kind });
+    }
     let (target, charset) = sql_parser::expression::scalar_cast_type(syntax)?;
     if !charset.is_empty() {
         return None;
@@ -1542,8 +1567,6 @@ fn json_returning_target(syntax: &Node) -> Option<CastTarget> {
         CastTarget::Integer(_) | CastTarget::Decimal { zero_precision: false, .. }
         | CastTarget::Float { .. } | CastTarget::Double => {},
         CastTarget::Temporal { scale, .. } if scale <= 6 => {},
-        CastTarget::String { length, kind: StringCastKind::Char | StringCastKind::Binary }
-            if length > 0 && length <= 65535 => {},
         _ => return None,
     }
     Some(target)
@@ -1613,9 +1636,33 @@ pub(crate) fn json_returning(
         }
         CastTarget::String { length, kind } => {
             ty.scalar = ScalarType::Varchar;
-            ty.length = length;
             ty.collation = if kind == StringCastKind::Binary { BINARY_COLLATION } else { context.cast_default_collation };
             ty.length_in_characters = ty.collation != BINARY_COLLATION;
+            if length > 0 {
+                ty.length = length;
+            } else {
+                let document = operands.first()?;
+                if matches!(document, Expression::Parameter(_) | Expression::UserVariable(_)) {
+                    // The optimizer has the parameter or file variable when it materializes the result width.
+                    return Some(Expression::JsonDocument {
+                        function, name: name.as_bytes().into(), operands, ty: None,
+                    });
+                }
+                let input = document.scalar_type()?;
+                match input.scalar {
+                    ScalarType::Json => ty.length = 1,
+                    ScalarType::Varchar if matches!(document, Expression::Literal(_)) => {
+                        (ty.length, ty.length_in_characters) = inferred_string_cast_length(document, ty.collation, context)?;
+                    }
+                    ScalarType::Character | ScalarType::Varchar | ScalarType::TinyText | ScalarType::Text
+                    | ScalarType::MediumText | ScalarType::LongText => {
+                        ty.length = input.length;
+                        ty.length_in_characters = input.length_in_characters;
+                    }
+                    _ if crate::set::is_null_output(document) => ty.length = 0,
+                    _ => return None,
+                }
+            }
         }
         CastTarget::Float { .. } | CastTarget::Double => {
             ty.scalar = if matches!(target, CastTarget::Float { precision } if u32::from(precision) <= f32::MANTISSA_DIGITS) {
