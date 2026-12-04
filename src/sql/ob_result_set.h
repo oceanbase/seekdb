@@ -298,7 +298,6 @@ public:
   bool get_is_com_filed_list() { return is_com_filed_list_; }
   void set_wildcard_string(common::ObString string) { wild_str_ = string; }
   common::ObString &get_wildcard_string() { return wild_str_;}
-  common::ParamStore &get_ps_params() { return ps_params_; }
   static void replace_lob_type(obmysql::ObMySQLField &mfield);
   void set_close_fail_callback(ObFunction<void(const int, int&)> func) { close_fail_cb_ = func; }
   void set_will_retry() { will_retry_ = true; }
@@ -374,7 +373,6 @@ private:
   // add cache object guard
   ObCacheObjGuard cache_obj_guard_;
   // data members
-  common::ObArenaAllocator inner_mem_pool_;
   common::ObIAllocator &mem_pool_;
 
   uint64_t statement_id_;
@@ -427,7 +425,6 @@ private:
   common::ObString wild_str_;//uesd to save filed wildcard in COM_FIELD_LIST;
   common::ObString ps_sql_; // for sql in pl
   bool is_init_;
-  common::ParamStore ps_params_; // text ps params record, used to fill into sql_audit
   common::ObFunction<void(const int, int&)> close_fail_cb_;
 };
 
@@ -438,7 +435,6 @@ inline ObResultSet::ObResultSet(
     query::ObIPlanCacheAccessService &plan_cache_access_service)
     : is_user_sql_(false),
       cache_obj_guard_(),
-      inner_mem_pool_(),
       mem_pool_(allocator),
       statement_id_(common::OB_INVALID_ID),
       sql_id_(0),
@@ -476,8 +472,7 @@ inline ObResultSet::ObResultSet(
       will_retry_(false),
       wild_str_(),
       ps_sql_(),
-      is_init_(false),
-      ps_params_(ObWrapperAllocator(&allocator))
+      is_init_(false)
 {
   message_[0] = '\0';
   // Always called in the ObResultSet constructor

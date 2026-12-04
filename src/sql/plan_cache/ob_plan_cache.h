@@ -446,7 +446,8 @@ private:
   static int construct_plan_cache_key(ObSQLSessionInfo &session,
                                       ObLibCacheNameSpace ns,
                                       ObPlanCacheKey &pc_key);
-  int add_stat_for_cache_obj(ObILibCacheCtx &ctx, ObILibCacheObject *cache_obj);
+  int add_stat_for_cache_obj(ObILibCacheCtx &ctx, ObILibCacheObject *cache_obj,
+                             const ObILibCacheNode &cache_node);
   int create_node_and_add_cache_obj(ObILibCacheKey *key,
                                     ObILibCacheCtx &ctx,
                                     ObILibCacheObject *cache_obj,

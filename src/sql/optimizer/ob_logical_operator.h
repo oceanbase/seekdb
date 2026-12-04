@@ -867,12 +867,6 @@ public:
   void set_width(double width) { width_ = width; }
   virtual int est_width();
 
-  /**
-   * The depth of the operator in the plan tree, with top-level operators being 0
-   */
-  inline int64_t get_plan_depth() const { return plan_depth_; }
-  void set_plan_depth(int64_t plan_depth) { plan_depth_ = plan_depth; }
-
   PxOpSizeFactor get_px_est_size_factor() const { return px_est_size_factor_; }
   PxOpSizeFactor &get_px_est_size_factor() { return px_est_size_factor_; }
 
@@ -1887,7 +1881,6 @@ protected:
   ObPhyPlanType access_shape_;
   bool is_partition_wise_;
   PxOpSizeFactor px_est_size_factor_;
-  int64_t plan_depth_;
   bool contain_fake_cte_;
   bool contain_pw_merge_op_;
   bool contain_das_op_;

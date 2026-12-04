@@ -1544,41 +1544,23 @@ int ObDASIterUtils::create_single_domain_scan_sub_tree(
     } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_rtdefs_.push_back(domain_rtdef))) {
     } else if (OB_FAIL(domain_id_merge_param.rowkey_domain_tablet_ids_.push_back(related_tablet_ids.domain_tablet_ids_.at(0)))) {
     } else {
-      share::DomainIdxs domain_idx;
-      // build domain info for data ctdef
-      if (data_ctdef->domain_types_.count() != data_ctdef->domain_tids_.count() ||
-          data_ctdef->domain_types_.count() != data_ctdef->domain_id_idxs_.count()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (data_ctdef->domain_types_.count() > 0) {
-        if (data_ctdef->domain_types_.count() != 1) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      } else if (OB_FAIL(data_ctdef->domain_tids_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_types_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_id_idxs_.init(1))) {
-      } else if (OB_FAIL(data_ctdef->domain_tids_.push_back(domain_id_merge_param.rowkey_domain_ctdefs_.at(0)->ref_table_id_))) {
-      } else if (OB_FAIL(data_ctdef->domain_types_.push_back(domain_type))) {
-      } else if (OB_FAIL(domain_idx.push_back(domain_type == share::ObDomainIdUtils::ObDomainIDType::DOC_ID
-                                                 ? data_ctdef->doc_id_idx_ : data_ctdef->vec_vid_idx_))) {
-      } else if (OB_FAIL(data_ctdef->domain_id_idxs_.push_back(domain_idx))) {
-      }
-      if (OB_FAIL(ret)) {
+      domain_id_merge_param.data_table_iter_     = data_table_iter;
+      domain_id_merge_param.data_table_ctdef_    = data_ctdef;
+      domain_id_merge_param.fallback_domain_type_ = domain_type;
+      domain_id_merge_param.fallback_column_idx_ = domain_type == share::ObDomainIdUtils::ObDomainIDType::DOC_ID
+          ? data_ctdef->doc_id_idx_ : data_ctdef->vec_vid_idx_;
+      domain_id_merge_param.data_table_rtdef_    = data_rtdef;
+      domain_id_merge_param.trans_desc_          = trans_desc;
+      domain_id_merge_param.snapshot_            = snapshot;
+      if (OB_FAIL(create_das_iter(alloc, domain_id_merge_param, domain_id_merge_iter))) {
+      } else if (OB_FAIL(create_iter_children_array(merge_ctdef->children_cnt_, alloc, domain_id_merge_iter))) {
       } else {
-        domain_id_merge_param.data_table_iter_     = data_table_iter;
-        domain_id_merge_param.data_table_ctdef_    = data_ctdef;
-        domain_id_merge_param.data_table_rtdef_    = data_rtdef;
-        domain_id_merge_param.trans_desc_          = trans_desc;
-        domain_id_merge_param.snapshot_            = snapshot;
-        if (OB_FAIL(create_das_iter(alloc, domain_id_merge_param, domain_id_merge_iter))) {
-        } else if (OB_FAIL(create_iter_children_array(merge_ctdef->children_cnt_, alloc, domain_id_merge_iter))) {
-        } else {
-          domain_id_merge_iter->get_children()[0] = data_table_iter;
-          for (int64_t i = 1; i < merge_ctdef->children_cnt_; i++) {
-            domain_id_merge_iter->get_children()[i] = domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1);
-            domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1)->set_scan_param(domain_id_merge_iter->get_rowkey_domain_scan_param(i - 1));
-          }
-          iter_tree = domain_id_merge_iter;
+        domain_id_merge_iter->get_children()[0] = data_table_iter;
+        for (int64_t i = 1; i < merge_ctdef->children_cnt_; i++) {
+          domain_id_merge_iter->get_children()[i] = domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1);
+          domain_id_merge_param.rowkey_domain_table_iters_.at(i - 1)->set_scan_param(domain_id_merge_iter->get_rowkey_domain_scan_param(i - 1));
         }
+        iter_tree = domain_id_merge_iter;
       }
     }
   }

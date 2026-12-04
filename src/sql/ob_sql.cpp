@@ -643,7 +643,9 @@ int ObSql::fill_select_result_set(ObResultSet &result_set, ObSqlCtx *context, co
           }
         }
       }
-      if (OB_SUCC(ret) && !(PC_PS_MODE == mode || PC_PL_MODE == mode)) {
+      if (OB_SUCC(ret) && PC_PS_MODE != mode && PC_PL_MODE != mode
+          && (!select_item.paramed_alias_name_.empty() || !composite_field_name.empty()
+              || !select_item.params_idx_.empty() || select_item.need_check_dup_name_)) {
         void *buf = NULL;
         if (OB_ISNULL(buf = alloc.alloc(sizeof(ObParamedSelectItemCtx)))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -688,6 +690,7 @@ int ObSql::fill_select_result_set(ObResultSet &result_set, ObSqlCtx *context, co
         field.type_.reset();
         field.type_.set_type(ObExtendType);
         field.paramed_ctx_ = NULL;
+        field.is_paramed_select_item_ = false;
       }
     }
   }
@@ -2383,6 +2386,8 @@ int ObSql::generate_plan(ParseResult &parse_result,
     } else if (OB_FAIL(code_generate(sql_ctx, result, stmt,
                                      stmt_need_privs,
                                      logical_plan, phy_plan))) {
+    } else if (OB_NOT_NULL(pc_ctx)
+               && OB_FAIL(pc_ctx->init_compiled_param_infos(*optctx.get_params()))) {
     } else if (OB_FAIL(prepare_outline_for_phy_plan(logical_plan,
                                                     phy_plan))) {
     } else if (logical_plan->get_optimizer_context().is_online_ddl()) {
@@ -2809,10 +2814,7 @@ int ObSql::code_generate(
         }
       }
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(phy_plan->init_operator_stats())) {
-        } else {
-          codegen_mem_usage = phy_plan->get_mem_size() - last_mem_usage;
-        }
+        codegen_mem_usage = phy_plan->get_mem_size() - last_mem_usage;
       }
     }
   }
@@ -3274,11 +3276,6 @@ int ObSql::pc_add_plan(ObPlanCacheCtx &pc_ctx,
       LOG_WARN("with not use plan_cache hint, batched multi_stmt needs rollback", K(ret));
     }
   } else if (OB_FAIL(result.to_plan(pc_ctx.mode_, phy_plan))) {
-  } else if (OB_FAIL(ob_write_string(phy_plan->get_allocator(),
-                                     (PC_PS_MODE == pc_ctx.mode_ || PC_PL_MODE == pc_ctx.mode_)
-                                       ? pc_ctx.raw_sql_ :
-                                       pc_ctx.sql_ctx_.plan_key_.constructed_sql_,
-                                     phy_plan->stat_.constructed_sql_))) {
   } else if (OB_FAIL(ob_write_string(phy_plan->get_allocator(),
                                      pc_ctx.sql_ctx_.plan_key_.sql_id_,
                                      phy_plan->stat_.sql_id_))) {
@@ -3786,7 +3783,8 @@ int ObSql::calc_pre_calculable_exprs(const ObDMLStmt &stmt,
                                  exec_ctx.get_my_session(),
                                  exec_ctx.get_sql_ctx()->schema_guard_,
                                  phy_plan_ctx->get_original_param_cnt(),
-                                 datum_param_store.count());
+                                 datum_param_store.count(),
+                                 &exec_ctx.get_allocator());
     pre_calc_frame = new(frame_buf)ObPreCalcExprFrameInfo(phy_plan.get_allocator());
     if (OB_FAIL(expr_cg.generate_calculable_exprs(calculable_exprs,
                                                   *pre_calc_frame))) {
@@ -3922,15 +3920,12 @@ int ObSql::handle_text_execute(const ObStmt *basic_stmt,
         }
       }
     }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(handle_ps_execute(exec_stmt->get_prepare_id(),
-                                    exec_stmt->get_prepare_type(),
-                                    param_store,
-                                    sql_ctx,
-                                    result,
-                                    false/*is_inner_sql*/))) {
-      } else if (OB_FAIL(construct_param_store(param_store, result.get_ps_params()))) {
-      }
+    if (OB_SUCC(ret) && OB_FAIL(handle_ps_execute(exec_stmt->get_prepare_id(),
+                                                 exec_stmt->get_prepare_type(),
+                                                 param_store,
+                                                 sql_ctx,
+                                                 result,
+                                                 false/*is_inner_sql*/))) {
     }
   }
   return ret;

@@ -22,6 +22,7 @@ DATA_PLANE_API_INTERFACE_HEADERS = [
     "api/data_plane/fts/ob_doc_id.h",
     "api/data_plane/fts/ob_fts_doc_word_scan.h",
     "api/data_plane/fts/ob_fts_literal.h",
+    "api/data_plane/fts/ob_fts_parser_config.h",
     "api/data_plane/fts/ob_fts_parser_helper.h",
     "api/data_plane/fts/ob_fts_parser_name.h",
     "api/data_plane/fts/ob_fts_parser_property.h",

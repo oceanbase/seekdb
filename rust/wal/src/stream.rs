@@ -1411,6 +1411,10 @@ impl State {
             file.write(start, &bytes)?;
             if create {
                 file.publish(directory)?;
+            } else {
+                file_io::order_device_writes(&file.file).map_err(|error| {
+                    WriteFailure::from_io(error, &file.path, "order segment writes")
+                })?;
             }
         }
         Ok(())
@@ -1667,6 +1671,7 @@ fn create_state(directory: &Path, base: BaseInfo, ref_scn: u64) -> Result<State>
     };
     let manifest_writer = ManifestWriter::create(directory, &manifest)?;
     sync_directory(directory)?;
+    file_io::order_device_writes(&manifest_writer.file)?;
     Ok(State {
         directory: directory.to_path_buf(),
         manifest_writer: Some(manifest_writer),
@@ -1830,7 +1835,7 @@ fn reclaim_obsolete_segments(directory: &Path, manifest: &File, obsolete: &[u64]
         return;
     }
     // A valid slot from the previous process may still be dirty in the page cache.
-    if let Err(error) = manifest.sync_data() {
+    if let Err(error) = file_io::order_file_data(manifest) {
         log::warn!(
             target: "WAL",
             "failed to sync the manifest before removing obsolete segments in {}: {error}",
@@ -1923,7 +1928,8 @@ impl ManifestWriter {
         let bytes = Self::encode_slot(manifest, generation);
         let slot = self.generation % 2;
         file_io::write_all_at(&self.file, &bytes, slot * MANIFEST_SIZE as u64)?;
-        self.file.sync_data()?;
+        // Order the checkpoint before removing the segments it supersedes.
+        file_io::order_file_data(&self.file)?;
         self.generation = generation;
         Ok(())
     }
@@ -2013,8 +2019,7 @@ fn open_append_file_with_failure(
 
 impl AppendFile {
     fn publish(&mut self, directory: &Path) -> std::result::Result<(), WriteFailure> {
-        self.file
-            .sync_all()
+        file_io::order_file_writes(&self.file)
             .map_err(|error| WriteFailure::from_io(error, &self.path, "fsync segment"))?;
         let path = segment_path(directory, self.id);
         match fs::symlink_metadata(&path) {
@@ -2032,7 +2037,9 @@ impl AppendFile {
             .map_err(|error| WriteFailure::from_io(error, &path, "publish segment"))?;
         self.path = path;
         sync_directory_io(directory)
-            .map_err(|error| WriteFailure::from_io(error, &self.path, "fsync directory"))
+            .map_err(|error| WriteFailure::from_io(error, &self.path, "fsync directory"))?;
+        file_io::order_device_writes(&self.file)
+            .map_err(|error| WriteFailure::from_io(error, &self.path, "order segment publication"))
     }
 
     fn write(

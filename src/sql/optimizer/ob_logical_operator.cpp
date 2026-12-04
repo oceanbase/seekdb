@@ -353,7 +353,6 @@ ObLogicalOperator::ObLogicalOperator(ObLogPlan &plan)
     access_shape_(ObPhyPlanType::OB_PHY_PLAN_UNINITIALIZED),
     is_partition_wise_(false),
     px_est_size_factor_(),
-    plan_depth_(0),
     contain_fake_cte_(false),
     contain_pw_merge_op_(false),
     contain_das_op_(false),
@@ -2781,7 +2780,6 @@ int ObLogicalOperator::numbering_operator_pre(NumberingCtx &ctx)
 {
   int ret = OB_SUCCESS;
   op_id_ = ctx.op_id_++;
-  plan_depth_ = ctx.plan_depth_++;
   if (LOG_EXCHANGE == get_type()) {
     ObLogExchange *exchange = static_cast<ObLogExchange *>(this);
     ObLogicalOperator *px_batch_op = NULL;
@@ -2812,7 +2810,6 @@ int ObLogicalOperator::numbering_operator_pre(NumberingCtx &ctx)
 void ObLogicalOperator::numbering_operator_post(NumberingCtx &ctx)
 {
   id_ = ctx.num_++;
-  ctx.plan_depth_--;
   if (!ctx.going_up_) {
     ctx.going_up_ = true;
   } else { /* Do nothing */ }

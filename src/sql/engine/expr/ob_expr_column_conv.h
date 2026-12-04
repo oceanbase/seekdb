@@ -77,6 +77,20 @@ public:
 
   static const int64_t PARAMS_COUNT_WITHOUT_COLUMN_INFO = 5;
   static const int64_t PARAMS_COUNT_WITH_COLUMN_INFO = 6;
+
+  static OB_INLINE int64_t get_first_rt_arg(common::ObObjType type, int64_t param_count)
+  {
+    // The first four arguments are type metadata. ENUM/SET evaluation still
+    // uses a copy of the original arguments with the value moved to slot zero.
+    return param_count >= PARAMS_COUNT_WITHOUT_COLUMN_INFO && !common::ob_is_enum_or_set_type(type)
+        ? VALUE_EXPR : 0;
+  }
+
+  static OB_INLINE ObExpr &get_rt_value_expr(const ObExpr &expr)
+  {
+    return *expr.args_[expr.arg_cnt_ >= PARAMS_COUNT_WITHOUT_COLUMN_INFO ? VALUE_EXPR : 0];
+  }
+
   class ObExprColumnConvCtx : public ObExprOperatorCtx
   {
   public:

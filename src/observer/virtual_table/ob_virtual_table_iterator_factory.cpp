@@ -180,7 +180,7 @@ namespace observer
           SERVER_LOG(WARN, "fail to set key ranges", K(ret), K(params));                \
       } else {                                                                          \
         vt_iter->set_session(session);                                                  \
-        vt_iter->set_schema_guard(&schema_guard);                                       \
+        vt_iter->set_schema_guard(schema_guard);                                        \
         vt_iter->set_table_schema(table_schema);                                        \
         vt_iter->set_index_schema(index_schema);                                        \
         vt_iter->set_scan_flag(params.scan_flag_);                                      \
@@ -285,21 +285,22 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
   const ObTableSchema *table_schema = NULL;
   const ObTableSchema *index_schema = NULL;
 
-  ObSchemaGetterGuard &schema_guard = params.get_schema_guard();
+  ObSchemaGetterGuard *schema_guard = nullptr;
   // We also support index on virtual table.
   uint64_t index_id = params.index_id_;
   
   if (OB_UNLIKELY(OB_INVALID_ID == index_id)) {
      ret = OB_INVALID_ARGUMENT;
      SERVER_LOG(WARN, "invalid index_id", K(index_id), K(ret));
+  } else if (OB_FAIL(params.ensure_schema_guard(schema_guard))) {
   } else if (OB_FAIL(get_latest_expected_schema(index_id,
                                                 params.schema_version_,
-                                                schema_guard,
+                                                *schema_guard,
                                                 index_schema))) {
   } else {
     if (index_schema->is_index_table()) {
       // access via index
-      if (OB_FAIL(schema_guard.get_table_schema(
+      if (OB_FAIL(schema_guard->get_table_schema(
                   index_schema->get_data_table_id(),
                   table_schema))) {
       } else if (NULL == table_schema) {
@@ -415,7 +416,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             } else if (OB_FAIL(core_all_table->init(*GCTX.sql_proxy_,
                                                     table_name,
                                                     pure_tid,
-                                                    &schema_guard))) {
+                                                    schema_guard))) {
             } else {
               vt_iter = static_cast<ObVirtualTableIterator *>(core_all_table);
             }
@@ -427,7 +428,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             } else if (OB_FAIL(core_column_table->init(*GCTX.sql_proxy_,
                                                        OB_ALL_COLUMN_HISTORY_TNAME,
                                                        pure_tid,
-                                                       &schema_guard))) {
+                                                       schema_guard))) {
             } else {
               vt_iter = static_cast<ObVirtualTableIterator *>(core_column_table);
             }
@@ -678,7 +679,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             if (OB_FAIL(NEW_VIRTUAL_TABLE(ObSessionVariables, session_variables))) {
             } else {
               const ObSysVariableSchema *sys_variable_schema = NULL;
-              if (OB_FAIL(schema_guard.get_sys_variable_schema( sys_variable_schema))) {
+              if (OB_FAIL(schema_guard->get_sys_variable_schema( sys_variable_schema))) {
               } else if (OB_ISNULL(sys_variable_schema)) {
                 ret = OB_ERR_UNEXPECTED;
                 SERVER_LOG(WARN, "sys variable schema is null", K(ret));
@@ -696,7 +697,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             } else {
               global_variables->set_sql_proxy(GCTX.sql_proxy_);
               const ObSysVariableSchema *sys_variable_schema = NULL;
-              if (OB_FAIL(schema_guard.get_sys_variable_schema( sys_variable_schema))) {
+              if (OB_FAIL(schema_guard->get_sys_variable_schema( sys_variable_schema))) {
               } else if (OB_ISNULL(sys_variable_schema)) {
                 ret = OB_ERR_UNEXPECTED;
                 SERVER_LOG(WARN, "sys variable schema is null", K(ret));
@@ -782,7 +783,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             if (OB_SUCC(NEW_VIRTUAL_TABLE(ObInfoSchemaSessionVariablesTable,
                                           session_variables))) {
               const ObSysVariableSchema *sys_variable_schema = NULL;
-              if (OB_FAIL(schema_guard.get_sys_variable_schema( sys_variable_schema))) {
+              if (OB_FAIL(schema_guard->get_sys_variable_schema( sys_variable_schema))) {
               } else if (OB_ISNULL(sys_variable_schema)) {
                 ret = OB_ERR_UNEXPECTED;
                 SERVER_LOG(WARN, "sys variable schema is null", K(ret));
@@ -1593,21 +1594,22 @@ int ObVTIterCreator::check_can_create_iter(ObVTableScanParam &params)
   const ObTableSchema *table_schema = NULL;
   const ObTableSchema *index_schema = NULL;
 
-  ObSchemaGetterGuard &schema_guard = params.get_schema_guard();
+  ObSchemaGetterGuard *schema_guard = nullptr;
   // We also support index on virtual table.
   uint64_t index_id = params.index_id_;
   
   if (OB_UNLIKELY(OB_INVALID_ID == index_id)) {
      ret = OB_INVALID_ARGUMENT;
      SERVER_LOG(WARN, "invalid index_id", K(index_id), K(ret));
+  } else if (OB_FAIL(params.ensure_schema_guard(schema_guard))) {
   } else if (OB_FAIL(get_latest_expected_schema(index_id,
                                                 params.schema_version_,
-                                                schema_guard,
+                                                *schema_guard,
                                                 index_schema))) {
   } else {
     if (index_schema->is_index_table()) {
       // access via index
-      if (OB_FAIL(schema_guard.get_table_schema(
+      if (OB_FAIL(schema_guard->get_table_schema(
                   index_schema->get_data_table_id(),
                   table_schema))) {
       } else if (NULL == index_schema) {

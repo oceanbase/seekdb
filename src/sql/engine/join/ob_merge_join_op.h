@@ -465,7 +465,7 @@ private:
   int output_cache_rows();
   template <bool need_blank_left, bool need_blank_right>
   int output_cache_rows();
-  int output_side_rows(ChildBatchFetcher &batch_fetcher, const ExprFixedArray *blank_exprs,
+  int output_side_rows(ChildBatchFetcher &batch_fetcher, const ObExprPtrIArray *blank_exprs,
                        const int64_t max_row_cnt);
   bool has_enough_datums();
   bool output_equal_rows_directly() { return MY_SPEC.join_type_ <= FULL_OUTER_JOIN; }

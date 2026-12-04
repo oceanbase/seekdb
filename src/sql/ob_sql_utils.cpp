@@ -2597,7 +2597,7 @@ int64_t ObSqlFatalErrExtraInfoGuard::to_string(char *buf, const int64_t buf_len)
 
   if (OB_NOT_NULL(plan_)) { // plan is not null, in execution period
     dep_tables = &(plan_->get_dependency_table());
-    sys_var_values = plan_->stat_.sys_vars_str_;
+    sys_var_values = plan_->get_plan_cache_sys_vars();
   } else if (OB_NOT_NULL(exec_ctx_)) {
     ObStmtFactory *stmt_factory = nullptr;
     ObQueryCtx *query_ctx = nullptr;

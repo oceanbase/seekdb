@@ -56,7 +56,7 @@ MySQL 兼容 · 嵌入式 / 服务器双模式 · 向量 + 全文混合搜索 ·
 
 [English](README.md) | **中文版** | [日本語](README_JP.md)
 
-[30 秒体验](#30-秒体验) · [快速开始](#快速开始) · [嵌入式 SDK](#embedded-sdks) · [为什么选择 seekdb](#为什么-ai-agent-要选择-seekdb) · [生态系统](#生态系统与集成) · [开发](#开发)
+[官网](https://www.seekdb.ai/) · [30 秒体验](#30-秒体验) · [快速开始](#快速开始) · [嵌入式 SDK](#embedded-sdks) · [为什么选择 seekdb](#为什么-ai-agent-要选择-seekdb) · [生态系统](#生态系统与集成) · [开发](#开发)
 
 <sub>如果你觉得 seekdb 有用，请给一个 <a href="https://github.com/oceanbase/seekdb/stargazers">star</a> — 让更多人发现这个项目。</sub>
 

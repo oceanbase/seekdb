@@ -1,0 +1,7 @@
+CREATE TABLE regress_pax (id INT PRIMARY KEY, k INT) ROW_FORMAT=COMPRESSED;
+INSERT INTO regress_pax VALUES (1, 10), (2, 20), (3, 30);
+CREATE INDEX regress_idx ON regress_pax(k) LOCAL;
+SELECT 1 FROM regress_pax FORCE INDEX(regress_idx);
+SELECT /*+ OPT_PARAM('ROWSETS_MAX_ROWS', 0) */ id, k
+FROM regress_pax FORCE INDEX(regress_idx) WHERE k + id > 11 ORDER BY id;
+DROP TABLE regress_pax;

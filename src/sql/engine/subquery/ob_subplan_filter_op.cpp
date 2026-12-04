@@ -380,10 +380,7 @@ ObSubPlanFilterSpec::ObSubPlanFilterSpec(ObIAllocator &alloc, const ObPhyOperato
     enable_subquery_result_cache_(false),
     enable_px_batch_rescans_(alloc),
     enable_das_group_rescan_(false),
-    filter_exprs_(alloc),
-    output_exprs_(alloc),
-    left_rescan_params_(alloc),
-    right_rescan_params_(alloc)
+    filter_exprs_(alloc)
 {
 }
 
@@ -397,10 +394,7 @@ OB_SERIALIZE_MEMBER((ObSubPlanFilterSpec, ObOpSpec),
                     enable_subquery_result_cache_,
                     enable_px_batch_rescans_,
                     enable_das_group_rescan_,
-                    filter_exprs_,
-                    output_exprs_,
-                    left_rescan_params_,
-                    right_rescan_params_);
+                    filter_exprs_);
 
 DEF_TO_STRING(ObSubPlanFilterSpec)
 {

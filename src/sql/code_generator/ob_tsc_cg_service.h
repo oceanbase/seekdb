@@ -147,11 +147,20 @@ private:
                             common::ObIArray<ObExpr *> &domain_id_expr,
                             common::ObIArray<uint64_t> &domain_id_col_ids,
                             bool &has_rowscn);
-  int generate_pushdown_aggr_ctdef(const ObLogTableScan &op, const DASScanCGCtx &cg_ctx, ObDASScanCtDef &scan_ctdef);
+  int generate_pushdown_aggr_ctdef(const ObLogTableScan &op,
+                                  const DASScanCGCtx &cg_ctx,
+                                  ObDASScanCtDef &scan_ctdef,
+                                  common::ObIArray<uint64_t> &aggregate_column_ids,
+                                  common::ObIArray<uint64_t> &group_by_column_ids);
   int generate_das_scan_ctdef(const ObLogTableScan &op, const DASScanCGCtx &cg_ctx, ObDASScanCtDef &scan_ctdef, bool &has_rowscn);
   int generate_graph_lookup_ctdef(const ObLogTableScan &op,
                                   ObTableScanCtDef &tsc_ctdef);
-  int generate_table_param(const ObLogTableScan &op, const DASScanCGCtx &cg_ctx, ObDASScanCtDef &scan_ctdef, common::ObIArray<uint64_t> &tsc_out_cols);
+  int generate_table_param(const ObLogTableScan &op,
+                           const DASScanCGCtx &cg_ctx,
+                           ObDASScanCtDef &scan_ctdef,
+                           const common::ObIArray<uint64_t> &aggregate_column_ids,
+                           const common::ObIArray<uint64_t> &group_by_column_ids,
+                           common::ObIArray<uint64_t> &tsc_out_cols);
   int extract_das_output_column_ids(const ObLogTableScan &op,
                                     ObDASScanCtDef &scan_ctdef,
                                     const ObTableSchema &index_schema,
@@ -216,7 +225,8 @@ private:
                                             ObIArray<uint64_t> &output_cids);
   int generate_text_ir_pushdown_expr_ctdef(const ObTextRetrievalInfo &tr_info,
                                            const ObLogTableScan &op,
-                                           ObDASScanCtDef &scan_ctdef);
+                                           ObDASScanCtDef &scan_ctdef,
+                                           common::ObIArray<uint64_t> &aggregate_column_ids);
   int generate_text_ir_spec_exprs(const ObTextRetrievalInfo &tr_info,
                                   ObDASIRScanCtDef &text_ir_scan_ctdef);
   int check_skip_index_validity(const ObTextRetrievalInfo &tr_info, bool &is_valid) const;

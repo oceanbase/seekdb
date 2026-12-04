@@ -1956,7 +1956,7 @@ int ObLSTabletService::update_rows(
       ret = OB_ERR_SYS;
       LOG_ERROR("data table is not prepared", K(ret));
     } else if (OB_FAIL(construct_update_idx(relative_table.get_rowkey_column_num(),
-        run_ctx.col_map_, updated_column_ids, update_idx))) {
+        dml_param.table_param_->get_update_col_map(), updated_column_ids, update_idx))) {
     } else if (OB_FAIL(check_rowkey_change(updated_column_ids, relative_table, rowkey_change))) {
     } else {
       int64_t cur_time = 0;

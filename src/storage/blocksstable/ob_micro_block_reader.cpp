@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "ob_micro_block_reader.h"
+#include "rust/micro_block.h"
 #include "storage/access/ob_aggregated_store.h"
 #include "storage/access/ob_table_access_context.h"
 #include "storage/access/ob_table_access_param.h"
@@ -28,75 +29,294 @@ using namespace common;
 using namespace storage;
 namespace blocksstable
 {
-
-
-template<typename ReaderType>
-class PreciseCompare
+namespace
 {
-public:
-  PreciseCompare(
-      int &ret,
-      bool &equal,
-      ReaderType *reader,
-      const char *data_begin,
-      const int32_t *index_data,
-      const ObStorageDatumUtils *datum_utils)
-      : ret_(ret),
-      equal_(equal),
-      reader_(reader),
-      data_begin_(data_begin),
-      index_data_(index_data),
-      datum_utils_(datum_utils) {}
-  ~PreciseCompare() {}
-  inline bool operator() (const int64_t row_idx, const ObDatumRowkey &rowkey)
-  {
-    return compare(row_idx, rowkey, true);
+int flat_reader_status(micro_block::Code code)
+{
+  switch (code) {
+    case micro_block::Code::Ok:
+      return OB_SUCCESS;
+    case micro_block::Code::InvalidArgument:
+      return OB_INVALID_ARGUMENT;
+    case micro_block::Code::InvalidData:
+      return OB_INVALID_DATA;
+    case micro_block::Code::ChecksumMismatch:
+      return OB_CHECKSUM_ERROR;
+    case micro_block::Code::OutputTooSmall:
+      return OB_BUF_NOT_ENOUGH;
+    case micro_block::Code::SizeOverflow:
+      return OB_SIZE_OVERFLOW;
+    case micro_block::Code::Unsupported:
+      return OB_NOT_SUPPORTED;
+    default:
+      return OB_ERR_UNEXPECTED;
   }
-  inline bool operator() (const ObDatumRowkey &rowkey, const int64_t row_idx)
-  {
-    return compare(row_idx, rowkey, false);
+}
+
+rust::Slice<const uint8_t> flat_block_bytes(const ObMicroBlockData &block)
+{
+  return {reinterpret_cast<const uint8_t *>(block.get_buf()),
+          static_cast<size_t>(block.get_buf_size())};
+}
+
+micro_block::ReaderBlock flat_reader_block(const ObMicroBlockData &block)
+{
+  const auto &layout = block.get_flat_layout();
+  return {flat_block_bytes(block), {layout.data(), layout.size()}, micro_block::ReaderFormat::Flat};
+}
+
+int read_flat_row_metadata(
+    const ObMicroBlockHeader &header,
+    const ObMicroBlockData &block_data,
+    int64_t row_idx,
+    MicroBlockRowMeta &row_meta)
+{
+  if (OB_UNLIKELY(!block_data.is_valid() || row_idx < 0 || row_idx >= header.row_count_)) {
+    return OB_INVALID_ARGUMENT;
   }
-private:
-  inline bool compare(const int64_t row_idx, const ObDatumRowkey &rowkey, const bool lower_bound)
-  {
-    bool bret = false;
-    int &ret = ret_;
-    int32_t compare_result = 0;
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (OB_FAIL(reader_->compare_meta_rowkey(
-                rowkey,
-                *datum_utils_,
-                data_begin_ + index_data_[row_idx],
-                index_data_[row_idx + 1] - index_data_[row_idx],
-                compare_result))) {
+  const auto result = micro_block::read_row(nullptr, flat_reader_block(block_data), row_idx,
+      {micro_block::ProjectionKind::Explicit, {}}, {});
+  const int ret = flat_reader_status(result.code);
+  if (OB_SUCCESS == ret) {
+    row_meta.row_flag_ = ObDmlRowFlag(result.meta.row_flag);
+    row_meta.mvcc_flag_ = ObMultiVersionRowFlag(result.meta.multi_version_flag);
+    row_meta.trans_id_ = result.meta.trans_id;
+  }
+  return ret;
+}
+
+int materialize_flat_cell(
+    rust::Slice<const uint8_t> block,
+    const micro_block::FlatCellDesc &cell,
+    ObStorageDatum &datum)
+{
+  int ret = OB_SUCCESS;
+  datum.reuse();
+  switch (cell.kind) {
+    case micro_block::CellKind::Null:
+      datum.set_null();
+      break;
+    case micro_block::CellKind::Nop:
+      datum.set_nop();
+      break;
+    case micro_block::CellKind::UInt:
+      datum.set_uint(cell.offset_or_value);
+      break;
+    case micro_block::CellKind::Borrowed:
+    case micro_block::CellKind::Outrow:
+      if (cell.offset_or_value > block.size() || cell.length > block.size() - cell.offset_or_value) {
+        ret = OB_INVALID_DATA;
+      } else if (OB_FAIL(datum.from_buf_enhance(
+                     reinterpret_cast<const char *>(block.data() + cell.offset_or_value), cell.length))) {
+      } else if (micro_block::CellKind::Outrow == cell.kind) {
+        datum.set_outrow();
+      }
+      break;
+    default:
+      ret = OB_INVALID_DATA;
+      break;
+  }
+  return ret;
+}
+
+void set_flat_row_metadata(const micro_block::FlatRowMeta &meta, const int64_t count, ObDatumRow &row)
+{
+  row.row_flag_ = ObDmlRowFlag(meta.row_flag);
+  row.mvcc_row_flag_.flag_ = meta.multi_version_flag;
+  row.trans_id_ = meta.trans_id;
+  row.count_ = count;
+}
+
+int prepare_flat_columns(
+    const ObITableReadInfo *read_info, const int64_t count, ObSEArray<uint32_t, 16> &columns)
+{
+  int ret = OB_SUCCESS;
+  const auto *indexes = nullptr == read_info ? nullptr : &read_info->get_columns_index();
+  for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    const int64_t column = nullptr == indexes ? i : indexes->at(i);
+    ret = columns.push_back(static_cast<uint32_t>(column));
+  }
+  return ret;
+}
+
+int materialize_flat_row(
+    rust::Slice<const uint8_t> block,
+    const micro_block::FlatRowMeta &meta,
+    rust::Slice<const micro_block::FlatCellDesc> cells,
+    ObDatumRow &row)
+{
+  const auto count = static_cast<int64_t>(cells.size());
+  int ret = row.is_valid() ? row.reserve(count) : row.init(count);
+  for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    ret = materialize_flat_cell(block, cells[i], row.storage_datums_[i]);
+  }
+  if (OB_SUCC(ret)) {
+    set_flat_row_metadata(meta, count, row);
+  }
+  return ret;
+}
+
+int read_flat_column(
+    const ObMicroBlockHeader &header,
+    const ObMicroBlockData &block_data,
+    int64_t row_idx,
+    int64_t column_idx,
+    ObStorageDatum &datum)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(row_idx < 0 || row_idx >= header.row_count_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (column_idx < 0 || column_idx >= header.column_count_) {
+    datum.set_nop();
+  } else {
+    const auto block = flat_block_bytes(block_data);
+    const int32_t column = static_cast<int32_t>(column_idx);
+    micro_block::FlatCellDesc cell;
+    const auto result = micro_block::read_row(nullptr, flat_reader_block(block_data), row_idx,
+        {micro_block::ProjectionKind::Explicit, {&column, 1}}, {&cell, 1});
+    if (OB_FAIL(flat_reader_status(result.code))) {
     } else {
-      bret = lower_bound ? compare_result < 0 : compare_result > 0;
-      // binary search will keep searching after find the first equal item,
-      // if we need the equal reuslt, must prevent it from being modified again
-      if (0 == compare_result && !equal_) {
-        equal_ = true;
+      ret = materialize_flat_cell(block, cell, datum);
+    }
+  }
+  return ret;
+}
+
+struct FlatRowkeyComparison
+{
+  static int32_t compare(
+      void *context,
+      rust::Slice<const micro_block::CellDesc> cells,
+      rust::Slice<const uint8_t> decoded,
+      int32_t &ordering) noexcept
+  {
+    auto &self = *static_cast<FlatRowkeyComparison *>(context);
+    if (cells.size() != self.key_.get_datum_cnt() || !decoded.empty()) {
+      return OB_INVALID_DATA;
+    }
+    int ret = OB_SUCCESS;
+    int32_t stored_ordering = 0;
+    for (size_t i = 0; OB_SUCC(ret) && stored_ordering == 0 && i < cells.size(); ++i) {
+      const auto &cell = cells[i];
+      ObStorageDatum datum;
+      switch (cell.kind) {
+        case micro_block::CellKind::Null:
+          datum.set_null();
+          break;
+        case micro_block::CellKind::Nop:
+          datum.set_nop();
+          break;
+        case micro_block::CellKind::UInt:
+          datum.set_uint(cell.value);
+          break;
+        case micro_block::CellKind::Borrowed:
+          if (cell.offset > self.block_size_ || cell.length > self.block_size_ - cell.offset) {
+            ret = OB_INVALID_DATA;
+          } else {
+            ret = datum.from_buf_enhance(self.block_ + cell.offset, cell.length);
+          }
+          break;
+        default:
+          ret = OB_ERR_UNEXPECTED;
+          break;
+      }
+      if (OB_SUCC(ret)) {
+        ret = self.datum_utils_.get_cmp_funcs().at(i).compare(
+            datum, self.key_.datums_[i], stored_ordering);
       }
     }
-    return bret;
+    ordering = (stored_ordering < 0) - (stored_ordering > 0);
+    return ret;
   }
 
-private:
-  int &ret_;
-  bool &equal_;
-  ReaderType *reader_;
-  const char *data_begin_;
-  const int32_t *index_data_;
-  const ObStorageDatumUtils *datum_utils_;
+  const char *block_;
+  size_t block_size_;
+  const ObDatumRowkey &key_;
+  const ObStorageDatumUtils &datum_utils_;
 };
+int search_flat_rowkey(
+    const ObMicroBlockHeader &header,
+    const ObMicroBlockData &block_data,
+    const ObDatumRowkey &key,
+    const ObStorageDatumUtils &datum_utils,
+    micro_block::RowkeySearch search,
+    int64_t begin_idx,
+    int64_t end_idx,
+    micro_block::LocateResult &result,
+    const micro_block::RowkeyHasher *hasher = nullptr)
+{
+  if (OB_UNLIKELY(!block_data.is_valid())) {
+    return OB_NOT_INIT;
+  } else if (OB_UNLIKELY(!key.is_valid() || !datum_utils.is_valid()
+                         || key.get_datum_cnt() > datum_utils.get_rowkey_count()
+                         || begin_idx < 0 || begin_idx > end_idx || end_idx > header.row_count_)) {
+    return OB_INVALID_ARGUMENT;
+  }
+  FlatRowkeyComparison context{
+      block_data.get_buf(), static_cast<size_t>(block_data.get_buf_size()), key, datum_utils};
+  const micro_block::RowkeyComparator comparator(&context, FlatRowkeyComparison::compare);
+  result = micro_block::locate_rowkey(nullptr, flat_reader_block(block_data),
+      key.get_datum_cnt(), search, begin_idx, end_idx, comparator, hasher);
+  if (OB_SUCCESS != result.compare_error) {
+    return result.compare_error;
+  }
+  return flat_reader_status(result.code);
+}
+
+int compare_flat_rowkey(
+    const ObMicroBlockHeader &header,
+    const ObMicroBlockData &block_data,
+    const ObDatumRowkey &rowkey,
+    const ObStorageDatumUtils &datum_utils,
+    int64_t row_idx,
+    int32_t &ordering)
+{
+  micro_block::LocateResult result;
+  const int ret = search_flat_rowkey(
+      header, block_data, rowkey, datum_utils, micro_block::RowkeySearch::Compare,
+      row_idx, row_idx + 1, result);
+  if (OB_SUCCESS == ret) {
+    ordering = -result.ordering;
+  }
+  return ret;
+}
+} // namespace
+
+int ObMicroBlockData::admit_expanded_layout()
+{
+  return admit_expanded_layout(micro_block::ExpandedOrigin::Unchecked);
+}
+
+int ObMicroBlockData::admit_expanded_layout(const ObMicroBlockHeader &record)
+{
+  if (OB_UNLIKELY(!record.has_checked_stored_record() || size_ != record.get_expanded_size())) {
+    admitted_buf_ = nullptr;
+    admitted_size_ = 0;
+    return OB_INVALID_ARGUMENT;
+  }
+  return admit_expanded_layout(micro_block::ExpandedOrigin::CheckedStorage);
+}
+
+int ObMicroBlockData::admit_expanded_layout(const micro_block::ExpandedOrigin origin)
+{
+  admitted_buf_ = nullptr;
+  admitted_size_ = 0;
+  if (OB_UNLIKELY(!is_valid())) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const auto admission = micro_block::admit_expanded_layout(flat_block_bytes(*this), origin);
+  const int ret = flat_reader_status(admission.code);
+  if (OB_SUCCESS == ret) {
+    layout_ = admission.layout;
+    row_store_type_ = static_cast<ObRowStoreType>(admission.row_store_type);
+    admitted_buf_ = buf_;
+    admitted_size_ = size_;
+  }
+  return ret;
+}
 
 ObIMicroBlockFlatReader::ObIMicroBlockFlatReader()
-  : header_(nullptr),
-    data_begin_(nullptr),
-    data_end_(nullptr),
-    index_data_(nullptr),
-    allocator_(ObModIds::OB_STORE_ROW_GETTER),
-    flat_row_reader_()
+  : allocator_(ObModIds::OB_STORE_ROW_GETTER)
 {
 }
 
@@ -107,11 +327,8 @@ ObIMicroBlockFlatReader::~ObIMicroBlockFlatReader()
 
 void ObIMicroBlockFlatReader::reset()
 {
-  header_ = nullptr;
-  data_begin_ = nullptr;
-  data_end_ = nullptr;
-  index_data_ = nullptr;
-  flat_row_reader_.reset();
+  metadata_.reset();
+  block_data_.reset();
 }
 
 int ObIMicroBlockFlatReader::find_bound_(
@@ -123,46 +340,46 @@ int ObIMicroBlockFlatReader::find_bound_(
     int64_t &row_idx,
     bool &equal)
 {
-  int ret = OB_SUCCESS;
   equal = false;
   row_idx = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
-  if (OB_UNLIKELY(nullptr == data_begin_ || nullptr == index_data_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    PreciseCompare<ObRowReader> flat_compare(
-        ret,
-        equal,
-        &flat_row_reader_,
-        data_begin_,
-        index_data_,
-        &datum_utils);
-    ObRowIndexIterator begin_iter(begin_idx);
-    ObRowIndexIterator end_iter(end_idx);
-    ObRowIndexIterator found_iter;
-    if (lower_bound) {
-      found_iter = std::lower_bound(begin_iter, end_iter, key, flat_compare);
-    } else {
-      found_iter = std::upper_bound(begin_iter, end_iter, key, flat_compare);
-    }
-    if (OB_FAIL(ret)) {
-    } else {
-      row_idx = *found_iter;
-    }
+  micro_block::LocateResult result;
+  const auto search = lower_bound
+      ? micro_block::RowkeySearch::LowerBound
+      : micro_block::RowkeySearch::UpperBound;
+  const int ret = search_flat_rowkey(
+      metadata_, block_data_, key, datum_utils, search, begin_idx, end_idx, result);
+  if (OB_SUCCESS == ret) {
+    row_idx = result.row;
+    equal = result.equal;
   }
   return ret;
 }
 
 int ObIMicroBlockFlatReader::init(const ObMicroBlockData &block_data)
 {
+  ObIMicroBlockFlatReader::reset();
+  if (OB_UNLIKELY(!block_data.is_valid())) {
+    return OB_INVALID_ARGUMENT;
+  }
+  block_data_ = block_data;
   int ret = OB_SUCCESS;
-  if(OB_UNLIKELY(!block_data.is_valid())){
-    ret = OB_INVALID_ARGUMENT;
+  if (!block_data_.has_admitted_layout() && OB_FAIL(block_data_.admit_expanded_layout())) {
+  } else if (FLAT_ROW_STORE != block_data_.get_store_type()) {
+    ret = OB_INVALID_DATA;
   } else {
-    const char *buf = block_data.get_buf();
-    header_ = reinterpret_cast<const ObMicroBlockHeader*>(buf);
-    data_begin_ = buf + header_->header_size_;
-    data_end_ = buf + header_->row_index_offset_;
-    index_data_ = reinterpret_cast<const int32_t *>(buf + header_->row_index_offset_);
+    const auto layout = micro_block::bind_reader(nullptr, flat_reader_block(block_data_),
+        {micro_block::ProjectionKind::Explicit, {}});
+    ret = flat_reader_status(layout.code);
+    metadata_.row_count_ = layout.row_count;
+    metadata_.column_count_ = layout.column_count;
+    metadata_.rowkey_column_count_ = layout.rowkey_column_count;
+    metadata_.original_length_ = layout.original_length;
+    metadata_.all_lob_in_row_ = !layout.has_lob_out_row;
+    metadata_.single_version_rows_ = layout.single_version_rows;
+    metadata_.contain_uncommitted_rows_ = layout.contain_uncommitted_rows;
+  }
+  if (OB_FAIL(ret)) {
+    block_data_.reset();
   }
   return ret;
 }
@@ -178,14 +395,9 @@ int ObMicroBlockGetReader::inner_init(
   int ret = OB_SUCCESS;
   if (OB_FAIL(ObIMicroBlockFlatReader::init(block_data))) {
   } else {
-    row_count_ = header_->row_count_;
-    original_data_length_ = header_->original_length_;
+    row_count_ = metadata_.row_count_;
+    original_data_length_ = metadata_.original_length_;
     read_info_ = &read_info;
-    // Fail to init hash index means the reader can not use it, but reader can still work
-    if (OB_FAIL(ObIMicroBlockGetReader::init_hash_index(block_data, hash_index_, header_))) {
-      ret = OB_SUCCESS;
-      hash_index_.reset();
-    }
     is_inited_ = true;
   }
   return ret;
@@ -205,11 +417,7 @@ int ObMicroBlockGetReader::get_row(
   } else if (OB_FAIL(locate_rowkey(rowkey, row_idx))){
     if (OB_BEYOND_THE_RANGE != ret) {
     }
-  } else if (OB_FAIL(flat_row_reader_.read_row(
-              data_begin_ + index_data_[row_idx],
-              index_data_[row_idx + 1] - index_data_[row_idx],
-              &read_info,
-              row))) {
+  } else if (OB_FAIL(read_row(&read_info, row_idx, row))) {
   } else {
     row.fast_filter_skipped_ = false;
   }
@@ -235,10 +443,12 @@ int ObMicroBlockGetReader::exist_row(
         ret = OB_SUCCESS;
       }
     } else {
-      const ObRowHeader *row_header =
-          reinterpret_cast<const ObRowHeader*>(data_begin_ + index_data_[row_idx]);
-      exist = !row_header->get_row_flag().is_delete();
-      found = true;
+      MicroBlockRowMeta row_meta;
+      if (OB_FAIL(read_flat_row_metadata(metadata_, block_data_, row_idx, row_meta))) {
+      } else {
+        exist = !row_meta.get_row_flag().is_delete();
+        found = true;
+      }
     }
   }
   return ret;
@@ -247,71 +457,28 @@ int ObMicroBlockGetReader::exist_row(
 int ObMicroBlockGetReader::locate_rowkey(const ObDatumRowkey &rowkey, int64_t &row_idx)
 {
   int ret = OB_SUCCESS;
-  bool need_binary_search = false;
-  bool found = false;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(locate_rowkey_fast_path(rowkey, row_idx, need_binary_search, found))) {
-  } else if (need_binary_search) {
-    bool is_equal = false;
-    if (OB_FAIL(ObIMicroBlockFlatReader::find_bound_(rowkey, true/*lower_bound*/, 0, row_count_,
-        read_info_->get_datum_utils(), row_idx, is_equal))) {
-    } else if (row_count_ == row_idx || !is_equal) {
+  } else {
+    struct HashContext {
+      const ObDatumRowkey &key;
+      const ObStorageDatumUtils &datum_utils;
+    };
+    const HashContext hash_context{rowkey, read_info_->get_datum_utils()};
+    const micro_block::RowkeyHasher hasher(&hash_context, [](const void *opaque, uint64_t &hash) noexcept {
+      const auto &context = *static_cast<const HashContext *>(opaque);
+      return context.key.murmurhash(0, context.datum_utils, hash);
+    });
+    micro_block::LocateResult result;
+    if (OB_FAIL(search_flat_rowkey(metadata_, block_data_, rowkey, hash_context.datum_utils,
+            micro_block::RowkeySearch::Exact, 0, row_count_, result, &hasher))) {
+    } else if (!result.equal || result.row >= row_count_
+               || ObMultiVersionRowFlag(result.multi_version_flag).is_ghost_row()) {
       row_idx = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
       ret = OB_BEYOND_THE_RANGE;
     } else {
-      const ObRowHeader *row_header =
-          reinterpret_cast<const ObRowHeader*>(data_begin_ + index_data_[row_idx]);
-      if (row_header->get_row_multi_version_flag().is_ghost_row()) {
-        row_idx = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
-        ret = OB_BEYOND_THE_RANGE;
-      }
+      row_idx = result.row;
     }
-  } else if (!found) {
-    ret = OB_BEYOND_THE_RANGE;
-  }
-  return ret;
-}
-
-int ObMicroBlockGetReader::locate_rowkey_fast_path(const ObDatumRowkey &rowkey,
-                                                   int64_t &row_idx,
-                                                   bool &need_binary_search,
-                                                   bool &found)
-{
-  int ret = OB_SUCCESS;
-  need_binary_search = false;
-  if (hash_index_.is_inited()) {
-    uint64_t hash_value = 0;
-    const blocksstable::ObStorageDatumUtils &datum_utils = read_info_->get_datum_utils();
-    if (OB_FAIL(rowkey.murmurhash(0, datum_utils, hash_value))) {
-    } else  {
-      const uint8_t tmp_row_idx = hash_index_.find(hash_value);
-      if (tmp_row_idx == ObMicroBlockHashIndex::NO_ENTRY) {
-        row_idx = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
-        found = false;
-      } else if (tmp_row_idx == ObMicroBlockHashIndex::COLLISION) {
-        need_binary_search = true;
-      } else {
-        int32_t compare_result = 0;
-        if (OB_UNLIKELY(tmp_row_idx >= row_count_)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(flat_row_reader_.compare_meta_rowkey(
-                      rowkey,
-                      read_info_->get_datum_utils(),
-                      data_begin_ + index_data_[tmp_row_idx],
-                      index_data_[tmp_row_idx + 1] - index_data_[tmp_row_idx],
-                      compare_result))) {
-        } else if (0 != compare_result) {
-          row_idx = ObIMicroBlockReaderInfo::INVALID_ROW_INDEX;
-          found = false;
-        } else {
-          row_idx = tmp_row_idx;
-          found = true;
-        }
-      }
-    }
-  } else {
-    need_binary_search = true;
   }
   return ret;
 }
@@ -327,17 +494,13 @@ int ObMicroBlockGetReader::get_row(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObIMicroBlockFlatReader::init(block_data))) {
   } else {
-    row_count_ = header_->row_count_;
+    row_count_ = metadata_.row_count_;
     read_info_ = &read_info;
     is_inited_ = true;
 
     if (OB_UNLIKELY(row_idx >= row_count_)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(flat_row_reader_.read_row(
-                data_begin_ + index_data_[row_idx],
-                index_data_[row_idx + 1] - index_data_[row_idx],
-                &read_info,
-                row))) {
+    } else if (OB_FAIL(read_row(&read_info, row_idx, row))) {
     } else {
       row.fast_filter_skipped_ = false;
     }
@@ -363,15 +526,24 @@ int ObMicroBlockGetReader::get_row_id(
 }
 
 /***************             ObMicroBlockReader              ****************/
+void ObMicroBlockReader::FlatScanDeleter::operator()(micro_block::Reader *scan) const
+{
+  if (nullptr != scan) {
+    rust::Box<micro_block::Reader>::from_raw(scan);
+  }
+}
+
 void ObMicroBlockReader::reset()
 {
+  flat_scan_.reset();
+  reset_block();
+}
+
+void ObMicroBlockReader::reset_block()
+{
+  flat_scan_ready_ = false;
   ObIMicroBlockFlatReader::reset();
   ObIMicroBlockReader::reset();
-  header_ = NULL;
-  data_begin_ = NULL;
-  data_end_ = NULL;
-  index_data_ = NULL;
-  flat_row_reader_.reset();
   allocator_.reuse();
 }
 
@@ -381,14 +553,14 @@ int ObMicroBlockReader::init(
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
-    reset();
+    reset_block();
   }
   if (OB_UNLIKELY(!read_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObIMicroBlockFlatReader::init(block_data))) {
   } else {
-    row_count_ = header_->row_count_;
-    original_data_length_ = header_->original_length_;
+    row_count_ = metadata_.row_count_;
+    original_data_length_ = metadata_.original_length_;
     read_info_ = &read_info;
     datum_utils_ = &(read_info.get_datum_utils());
     is_inited_ = true;
@@ -406,12 +578,12 @@ int ObMicroBlockReader::init(
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
-    reset();
+    reset_block();
   }
   if (OB_FAIL(ObIMicroBlockFlatReader::init(block_data))) {
   } else {
-    row_count_ = header_->row_count_;
-    original_data_length_ = header_->original_length_;
+    row_count_ = metadata_.row_count_;
+    original_data_length_ = metadata_.original_length_;
     read_info_ = nullptr;
     datum_utils_ = datum_utils;
     is_inited_ = true;
@@ -433,11 +605,10 @@ int ObMicroBlockReader::compare_rowkey(
     ret = OB_NOT_INIT;
   } else if (OB_UNLIKELY(!rowkey.is_valid() || idx < 0 || idx >= row_count_)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(flat_row_reader_.compare_meta_rowkey(rowkey,
-                                                          *datum_utils_,
-                                                          data_begin_ + index_data_[idx],
-                                                          index_data_[idx + 1] - index_data_[idx],
-                                                          compare_result))) {
+  } else if (OB_UNLIKELY(nullptr == datum_utils_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ret = compare_flat_rowkey(metadata_, block_data_, rowkey, *datum_utils_, idx, compare_result);
   }
   return ret;
 }
@@ -499,22 +670,17 @@ int ObMicroBlockReader::find_bound_through_linear_search(
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!rowkey.is_valid())) {
+  } else if (OB_UNLIKELY(!rowkey.is_valid() || nullptr == datum_utils_
+                         || begin_idx < -1 || begin_idx >= row_count_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    int32_t cmp_result = 0;
-    int64_t idx = begin_idx + 1;
-    for (; OB_SUCC(ret) && idx < row_count_; ++idx) {
-      if (OB_FAIL(flat_row_reader_.compare_meta_rowkey(rowkey,
-                                                       *datum_utils_,
-                                                       data_begin_ + index_data_[idx],
-                                                       index_data_[idx + 1] - index_data_[idx],
-                                                       cmp_result))) {
-      } else if (cmp_result != 0) {
-        break;
-      }
+    micro_block::LocateResult result;
+    if (OB_FAIL(search_flat_rowkey(
+            metadata_, block_data_, rowkey, *datum_utils_, micro_block::RowkeySearch::EqualRunEnd,
+            begin_idx + 1, row_count_, result))) {
+    } else {
+      row_idx = static_cast<int64_t>(result.row) - 1;
     }
-    row_idx = idx - 1;
   }
   return ret;
 }
@@ -536,34 +702,51 @@ int ObMicroBlockReader::get_row(const int64_t index, ObDatumRow &row)
   int ret = OB_SUCCESS;
   if(IS_NOT_INIT){
     ret = OB_NOT_INIT;
-  } else if(OB_UNLIKELY(nullptr == header_ ||
-                        index < 0 || index >= header_->row_count_ ||
+  } else if(OB_UNLIKELY(!block_data_.is_valid() ||
+                        index < 0 || index >= metadata_.row_count_ ||
                         !row.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(flat_row_reader_.read_row(
-              data_begin_ + index_data_[index],
-              index_data_[index + 1] - index_data_[index],
-              read_info_,
-              row))) {
+  } else if (nullptr != read_info_ && !read_info_->is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
   } else {
-    row.fast_filter_skipped_ = false;
+    const auto block = flat_block_bytes(block_data_);
+    if (!flat_scan_ready_) {
+      const int64_t count = nullptr == read_info_
+          ? metadata_.column_count_ : read_info_->get_request_count();
+      ObSEArray<uint32_t, 16> columns;
+      if (OB_FAIL(prepare_flat_columns(read_info_, count, columns))) {
+      } else {
+        if (nullptr == flat_scan_) {
+          flat_scan_.reset(micro_block::new_reader().into_raw());
+        }
+        const auto info = micro_block::bind_reader(flat_scan_.get(), flat_reader_block(block_data_),
+            {micro_block::ProjectionKind::Explicit,
+             {reinterpret_cast<const int32_t *>(columns.get_data()), static_cast<size_t>(columns.count())}});
+        ret = flat_reader_status(info.code);
+        flat_scan_ready_ = OB_SUCCESS == ret;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      const auto result = micro_block::read_row(flat_scan_.get(), flat_reader_block(block_data_), index,
+          {micro_block::ProjectionKind::Bound, {}}, {});
+      if (OB_SUCC(ret = flat_reader_status(result.code))
+          && OB_SUCC(ret = materialize_flat_row(block, result.meta, result.flat_cells, row))) {
+        row.fast_filter_skipped_ = false;
+      }
+    }
   }
   return ret;
 }
 
-int ObMicroBlockReader::get_row_header(
+int ObMicroBlockReader::get_row_metadata(
     const int64_t row_idx,
-    const ObRowHeader *&row_header)
+    MicroBlockRowMeta &row_meta)
 {
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(nullptr == header_ || row_idx >= header_->row_count_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(flat_row_reader_.read_row_header(
-              data_begin_ + index_data_[row_idx],
-              index_data_[row_idx + 1] - index_data_[row_idx],
-              row_header))) {
+  } else {
+    ret = read_flat_row_metadata(metadata_, block_data_, row_idx, row_meta);
   }
   return ret;
 }
@@ -574,17 +757,16 @@ int ObMicroBlockReader::get_logical_row_cnt(
     int64_t &row_cnt) const
 {
   int ret = OB_SUCCESS;
-  const ObRowHeader *row_header = nullptr;
+  MicroBlockRowMeta row_meta;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(nullptr == header_ || last >= header_->row_count_)) {
+  } else if (OB_UNLIKELY(!block_data_.is_valid() || last >= metadata_.row_count_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     while (OB_SUCC(ret) && row_idx <= last) {
-      if (OB_ISNULL(row_header = reinterpret_cast<const ObRowHeader*>(data_begin_ + index_data_[row_idx]))) {
-        ret = OB_INVALID_ARGUMENT;
-      } else if (row_header->get_row_multi_version_flag().is_first_multi_version_row()) {
-        row_cnt += row_header->get_row_flag().get_delta();
+      if (OB_FAIL(read_flat_row_metadata(metadata_, block_data_, row_idx, row_meta))) {
+      } else if (row_meta.get_row_multi_version_flag().is_first_multi_version_row()) {
+        row_cnt += row_meta.get_row_flag().get_delta();
       }
       row_idx++;
     }
@@ -594,158 +776,53 @@ int ObMicroBlockReader::get_logical_row_cnt(
 
 int ObMicroBlockReader::get_row_count(int64_t &row_count)
 {
-  return read_header_row_count(is_inited_, header_, row_count);
+  int ret = OB_SUCCESS;
+  if (IS_NOT_INIT) {
+    ret = OB_NOT_INIT;
+  } else {
+    row_count = metadata_.row_count_;
+  }
+  return ret;
 }
 
 // notice, trans_version of ghost row is min(0)
 int ObMicroBlockReader::get_multi_version_info(
     const int64_t row_idx,
     const int64_t schema_rowkey_cnt,
-    const ObRowHeader *&row_header,
+    MicroBlockRowMeta &row_meta,
     int64_t &trans_version,
     int64_t &sql_sequence)
 {
   int ret = OB_SUCCESS;
-  row_header = nullptr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(nullptr == header_ ||
+  } else if (OB_UNLIKELY(!block_data_.is_valid() ||
                          row_idx < 0 || row_idx >= row_count_ ||
                          0 > schema_rowkey_cnt ||
-                         header_->column_count_ < schema_rowkey_cnt + 2)) {
+                         metadata_.column_count_ < schema_rowkey_cnt + 2)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(flat_row_reader_.read_row_header(
-              data_begin_ + index_data_[row_idx],
-              index_data_[row_idx + 1] - index_data_[row_idx],
-              row_header))) {
+  } else if (OB_FAIL(read_flat_row_metadata(metadata_, block_data_, row_idx, row_meta))) {
   } else {
     ObStorageDatum datum;
-    const int64_t read_col_idx =
-      row_header->get_row_multi_version_flag().is_uncommitted_row()
-      ? schema_rowkey_cnt + 1 : schema_rowkey_cnt;
-    if (OB_FAIL(flat_row_reader_.read_column(
-                data_begin_ + index_data_[row_idx],
-                index_data_[row_idx + 1] - index_data_[row_idx],
-                read_col_idx,
-                datum))) {
+    const auto flags = row_meta.get_row_multi_version_flag();
+    const int64_t column_idx = schema_rowkey_cnt + flags.is_uncommitted_row();
+    if (OB_FAIL(read_flat_column(metadata_, block_data_, row_idx, column_idx, datum))) {
+    } else if (flags.is_uncommitted_row()) {
+      trans_version = INT64_MAX;
+      sql_sequence = -datum.get_int();
     } else {
-      if (!row_header->get_row_multi_version_flag().is_uncommitted_row()) {
-        // get trans_version for committed row
-        sql_sequence = 0;
-        trans_version = row_header->get_row_multi_version_flag().is_ghost_row() ? 0 : -datum.get_int();
-      } else {
-        // get sql_sequence for uncommitted row
-        trans_version = INT64_MAX;
-        sql_sequence = -datum.get_int();
-      }
+      trans_version = flags.is_ghost_row() ? 0 : -datum.get_int();
+      sql_sequence = 0;
     }
   }
-
   return ret;
 }
 
-int ObMicroBlockReader::filter_pushdown_filter(
-    const sql::ObPushdownFilterExecutor *parent,
-    sql::ObPushdownFilterExecutor &filter,
-    const sql::PushdownFilterInfo &pd_filter_info,
-    common::ObBitmap &result_bitmap)
+struct ObIMicroBlockFlatReader::RustFlatBatch
 {
-  int ret = OB_SUCCESS;
-  allocator_.reuse();
-  ObStorageDatum *datum_buf = pd_filter_info.datum_buf_;
-  ObStorageDatum *tmp_datum_buf = pd_filter_info.tmp_datum_buf_;
-  const int64_t col_capacity = pd_filter_info.col_capacity_;
-  const storage::ObTableIterParam *param = pd_filter_info.param_;
-  storage::ObTableAccessContext *context = pd_filter_info.context_;
-  const bool has_lob_out_row = param->has_lob_column_out() && header_->has_lob_out_row();
-  if (OB_UNLIKELY(pd_filter_info.start_ < 0 ||
-                  pd_filter_info.start_ + pd_filter_info.count_ > row_count_ ||
-                  (has_lob_out_row && nullptr == context->lob_locator_helper_))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(validate_filter_info(pd_filter_info, filter, datum_buf, col_capacity, header_))) {
-  } else {
-    const int64_t col_count = filter.get_col_count();
-    const int64_t trans_col_idx = header_->rowkey_column_count_ > 0 ? read_info_->get_schema_rowkey_count() : INT32_MIN;
-    const common::ObIArray<int32_t> &col_offsets = filter.get_col_offsets();
-    const sql::ColumnParamFixedArray &col_params = filter.get_col_params();
-    const common::ObIArray<ObStorageDatum> &default_datums = filter.get_default_datums();
-    const ObColumnIndexArray &cols_index = read_info_->get_columns_index();
-    const ObColDescIArray &cols_desc = read_info_->get_columns_desc();
-    int64_t row_idx = 0;
-    bool need_reuse_lob_locator = false;
-    for (int64_t offset = 0; OB_SUCC(ret) && offset < pd_filter_info.count_; ++offset) {
-      row_idx = offset + pd_filter_info.start_;
-      if (nullptr != parent && parent->can_skip_filter(offset)) {
-        continue;
-      } else if (0 < col_count) {
-        for (int64_t i = 0; OB_SUCC(ret) && i < col_count; ++i) {
-          ObStorageDatum &datum = datum_buf[i];
-          const int64_t col_idx = cols_index.at(col_offsets.at(i));
-          const ObObjType obj_type = cols_desc.at(col_offsets.at(i)).col_type_.get_type();
-          const ObObjDatumMapType map_type = ObDatum::get_obj_datum_map_type(obj_type);
-          ObStorageDatum *tmp_datum = ob_is_decimal_int(obj_type) || (trans_col_idx == col_idx) ? tmp_datum_buf + i : datum_buf + i;
-          datum.reuse();
-          tmp_datum_buf[i].reuse();
-          if (OB_FAIL(flat_row_reader_.read_column(
-              data_begin_ + index_data_[row_idx],
-              index_data_[row_idx + 1] - index_data_[row_idx],
-              col_idx,
-              *tmp_datum))) {
-          } else if (OB_UNLIKELY(trans_col_idx == col_idx)) {
-            datum.set_int(-tmp_datum->get_int());
-          } else if (tmp_datum->is_nop_value()) {
-            if (OB_UNLIKELY(default_datums.at(i).is_nop())) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (OB_FAIL(datum.from_storage_datum(default_datums.at(i), map_type))) {
-            }
-          } else if (ob_is_decimal_int(obj_type) && OB_FAIL(datum.from_storage_datum(*tmp_datum, map_type))) {
-          }
-          if (OB_FAIL(ret) || nullptr == col_params.at(i) || datum.is_null()) {
-          } else if (need_padding(filter.is_padding_mode(), col_params.at(i)->get_meta_type())) {
-            if (OB_FAIL(storage::pad_column(
-                        col_params.at(i)->get_meta_type(),
-                        col_params.at(i)->get_accuracy(),
-                        allocator_.get_inner_allocator(),
-                        datum))) {
-            }
-          } else if (has_lob_out_row && col_params.at(i)->get_meta_type().is_lob_storage() && !datum.get_lob_data().in_row_) {
-            if (OB_FAIL(context->lob_locator_helper_->fill_lob_locator_v2(datum, *col_params.at(i), *param, *context))) {
-            } else {
-              need_reuse_lob_locator = true;
-            }
-          }
-        }
-      }
-
-      bool filtered = false;
-      if (OB_SUCC(ret)) {
-        if (filter.is_filter_black_node() || has_lob_out_row || filter.is_semistruct_filter_node()) {
-          sql::ObPhysicalFilterExecutor &physical_filter = static_cast<sql::ObPhysicalFilterExecutor &>(filter);
-          if (OB_FAIL(physical_filter.filter(datum_buf, col_count, *pd_filter_info.skip_bit_, filtered))) {
-          }
-          if (need_reuse_lob_locator) {
-            context->lob_locator_helper_->reuse();
-            need_reuse_lob_locator = false;
-          }
-        } else {
-          sql::ObWhiteFilterExecutor &white_filter = static_cast<sql::ObWhiteFilterExecutor &>(filter);
-          if (1 != filter.get_col_count()) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(white_filter.filter_datum(datum_buf[0], filtered))) {
-          }
-        }
-        if (OB_FAIL(ret)) {
-        } else if (!filtered) {
-          if (OB_FAIL(result_bitmap.set(offset))) {
-          }
-        }
-      }
-    }
-    LOG_TRACE("[PUSHDOWN] micro block pushdown filter row", K(ret), K(has_lob_out_row), K(pd_filter_info),
-              K(col_offsets), K(result_bitmap.popcnt()), K(result_bitmap), KPC_(header));
-  }
-  return ret;
-}
+  std::vector<uint32_t> columns;
+  micro_block::BatchResult result{};
+};
 
 int ObMicroBlockReader::filter_truncate_evaluator(
     storage::ObTruncateFilterEvaluator &evaluator,
@@ -759,7 +836,7 @@ int ObMicroBlockReader::filter_truncate_evaluator(
   if (OB_UNLIKELY(start < 0 || count <= 0 || start + count > row_count_ ||
                   !evaluator.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(nullptr == read_info_ || nullptr == header_)) {
+  } else if (OB_UNLIKELY(nullptr == read_info_ || !block_data_.is_valid())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     const int64_t column_count = evaluator.referenced_column_count();
@@ -774,31 +851,46 @@ int ObMicroBlockReader::filter_truncate_evaluator(
         new (datum_buf + i) ObStorageDatum();
       }
     }
+    std::vector<int32_t> row_ids;
+    std::vector<int32_t> result_offsets;
+    row_ids.reserve(count);
+    result_offsets.reserve(count);
     for (int64_t offset = 0; OB_SUCC(ret) && offset < count; ++offset) {
-      const int64_t row_idx = offset + start;
       if (nullptr != candidate_rows && !candidate_rows->test(offset)) {
-        continue;
       } else {
-        ObStorageDatum tmp_datum; // used for deep copy decimalint
-        for (int64_t i = 0; OB_SUCC(ret) && i < column_count; ++i) {
-          ObStorageDatum &datum = datum_buf[i];
-          const int64_t column_index = evaluator.referenced_column(i);
-          datum.reuse();
-          tmp_datum.reuse();
-          if (OB_UNLIKELY(column_index < 0 || column_index >= cols_desc.count())) {
-            ret = OB_INDEX_OUT_OF_RANGE;
-          } else if (OB_FAIL(flat_row_reader_.read_column(
-                         data_begin_ + index_data_[row_idx],
-                         index_data_[row_idx + 1] - index_data_[row_idx],
-                         column_index,
-                         tmp_datum))) {
-          } else if (OB_UNLIKELY(header_->is_trans_version_column_idx(column_index))) {
-            datum.set_int(-tmp_datum.get_int());
-          } else {
-            const ObObjType obj_type = cols_desc.at(column_index).col_type_.get_type();
-            const ObObjDatumMapType map_type = ObDatum::get_obj_datum_map_type(obj_type);
-            if (OB_FAIL(datum.from_storage_datum(tmp_datum, map_type))) {
-            }
+        row_ids.push_back(static_cast<int32_t>(start + offset));
+        result_offsets.push_back(static_cast<int32_t>(offset));
+      }
+    }
+    RustFlatBatch rust_batch;
+    if (OB_SUCC(ret) && !row_ids.empty()) {
+      rust_batch.columns.reserve(column_count);
+      for (int64_t i = 0; i < column_count; ++i) {
+        const int64_t column_index = evaluator.referenced_column(i);
+        if (OB_UNLIKELY(column_index < 0 || column_index >= cols_desc.count())) {
+          ret = OB_INDEX_OUT_OF_RANGE;
+          break;
+        }
+        rust_batch.columns.push_back(static_cast<uint32_t>(column_index));
+      }
+      if (OB_SUCC(ret)) {
+        ret = try_project_rust(row_ids.data(), row_ids.size(), rust_batch);
+      }
+    }
+    for (int64_t row = 0; OB_SUCC(ret) && row < row_ids.size(); ++row) {
+      ObStorageDatum tmp_datum; // used for deep copy decimalint
+      for (int64_t i = 0; OB_SUCC(ret) && i < column_count; ++i) {
+        ObStorageDatum &datum = datum_buf[i];
+        const int64_t column_index = evaluator.referenced_column(i);
+        datum.reuse();
+        tmp_datum.reuse();
+        if (OB_FAIL(read_rust_cell(rust_batch, row, i, tmp_datum))) {
+        } else if (OB_UNLIKELY(metadata_.is_trans_version_column_idx(column_index))) {
+          datum.set_int(-tmp_datum.get_int());
+        } else {
+          const ObObjType obj_type = cols_desc.at(column_index).col_type_.get_type();
+          const ObObjDatumMapType map_type = ObDatum::get_obj_datum_map_type(obj_type);
+          if (OB_FAIL(datum.from_storage_datum(tmp_datum, map_type))) {
           }
         }
       }
@@ -806,13 +898,50 @@ int ObMicroBlockReader::filter_truncate_evaluator(
         bool filtered = false;
         if (OB_FAIL(evaluator.filter_projected(datum_buf, column_count, filtered))) {
         } else if (!filtered) {
-          if (OB_FAIL(result_bitmap.set(offset))) {
+          if (OB_FAIL(result_bitmap.set(result_offsets[row]))) {
           }
         }
       }
     }
     LOG_TRACE("[TRUNCATE INFO] flat micro block truncate filter", K(ret), K(start), K(count),
-              K(result_bitmap.popcnt()), K(result_bitmap), KPC_(header));
+              K(result_bitmap.popcnt()), K(result_bitmap), K_(metadata));
+  }
+  return ret;
+}
+
+int ObIMicroBlockFlatReader::read_row(
+    const ObITableReadInfo *read_info,
+    const int64_t index,
+    ObDatumRow &row)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(!block_data_.is_valid() || index < 0 || index >= metadata_.row_count_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (nullptr != read_info && !read_info->is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    const int64_t column_count = nullptr == read_info
+        ? metadata_.column_count_ : read_info->get_request_count();
+    const auto *indexes = nullptr == read_info ? nullptr : &read_info->get_columns_index();
+    ObSEArray<int32_t, 16> columns;
+    ObSEArray<micro_block::FlatCellDesc, 16> cells;
+    if (OB_FAIL(cells.prepare_allocate(column_count))) {
+    } else {
+      for (int64_t i = 0; OB_SUCC(ret) && i < column_count; ++i) {
+        ret = columns.push_back(nullptr == indexes ? static_cast<int32_t>(i) : indexes->at(i));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      const auto block = flat_block_bytes(block_data_);
+      const rust::Slice<const int32_t> projection(columns.get_data(), columns.count());
+      const rust::Slice<micro_block::FlatCellDesc> output(
+          cells.empty() ? nullptr : &cells.at(0), cells.count());
+      const auto result = micro_block::read_row(nullptr, flat_reader_block(block_data_), index,
+          {micro_block::ProjectionKind::Explicit, projection}, output);
+      if (OB_SUCC(ret = flat_reader_status(result.code))) {
+        ret = materialize_flat_row(block, result.meta, {output.data(), output.size()}, row);
+      }
+    }
   }
   return ret;
 }
@@ -827,56 +956,69 @@ int ObMicroBlockReader::get_rows(
     ObDatumRow &row_buf,
     common::ObIArray<ObSqlDatumInfo> &datum_infos,
     const int64_t datum_offset,
-    sql::ObExprPtrIArray &exprs,
-    sql::ObEvalCtx &eval_ctx)
+    const sql::ObExprPtrIArray &exprs,
+    sql::ObEvalCtx &eval_ctx,
+    const bool use_scratch_datums)
 {
   int ret = OB_SUCCESS;
-  int64_t row_idx = common::OB_INVALID_INDEX;
   allocator_.reuse();
-  if (OB_UNLIKELY(nullptr == header_ ||
+  if (OB_UNLIKELY(!block_data_.is_valid() ||
                   nullptr == read_info_ ||
-                  row_cap > header_->row_count_ ||
+                  row_cap > metadata_.row_count_ ||
                   !row_buf.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(row_buf.reserve(read_info_->get_request_count()))) {
   } else {
-    const int64_t trans_col_idx = header_->rowkey_column_count_ > 0 ? read_info_->get_schema_rowkey_count() : INT32_MIN;
+    RustFlatBatch rust_batch;
+    const int64_t request_count = read_info_->get_request_count();
+    const int64_t column_count = cols_projector.count();
+    const int64_t trans_col_idx = metadata_.rowkey_column_count_ > 0
+        ? read_info_->get_schema_rowkey_count() : INT32_MIN;
     const ObColumnIndexArray &cols_index = read_info_->get_columns_index();
-    for (int64_t idx = 0; OB_SUCC(ret) && idx < row_cap; ++idx) {
-      row_idx = row_ids[idx];
-      if (OB_UNLIKELY(row_idx < 0 || row_idx >= header_->row_count_)) {
+    rust_batch.columns.reserve(column_count);
+    for (int64_t i = 0; OB_SUCC(ret) && i < column_count; ++i) {
+      const int32_t col_idx = cols_projector.at(i);
+      if (OB_UNLIKELY(col_idx < 0 || col_idx >= request_count)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(flat_row_reader_.read_row(
-          data_begin_ + index_data_[row_idx],
-          index_data_[row_idx + 1] - index_data_[row_idx],
-          read_info_,
-          row_buf))) {
       } else {
-        for (int64_t i = 0; OB_SUCC(ret) && i < cols_projector.count(); ++i) {
-          common::ObDatum &datum = datum_infos.at(i).datum_ptr_[idx + datum_offset];
-          int32_t col_idx = cols_projector.at(i);
-          if (col_idx >= read_info_->get_request_count()) {
+        rust_batch.columns.push_back(static_cast<uint32_t>(cols_index.at(col_idx)));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = try_project_rust(row_ids, row_cap, rust_batch);
+    }
+    const auto block = flat_block_bytes(block_data_);
+    const auto *cells = rust_batch.result.flat_cells.data();
+    for (int64_t idx = 0; OB_SUCC(ret) && idx < row_cap; ++idx) {
+      set_flat_row_metadata(rust_batch.result.row_meta[idx], request_count, row_buf);
+      for (int64_t i = 0; OB_SUCC(ret) && i < column_count; ++i) {
+        common::ObDatum &datum = datum_infos.at(i).datum_ptr_[idx + datum_offset];
+        auto &storage_datum = row_buf.storage_datums_[cols_projector.at(i)];
+        if (OB_FAIL(materialize_flat_cell(block, cells[idx * column_count + i], storage_datum))) {
+        } else if (OB_UNLIKELY(trans_col_idx == static_cast<int32_t>(rust_batch.columns[i]))) {
+          datum.set_int(-storage_datum.get_int());
+        } else if (storage_datum.is_null()) {
+          datum.set_null();
+        } else if (storage_datum.is_nop()) {
+          if (OB_ISNULL(default_datums)) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_UNLIKELY(trans_col_idx == cols_index.at(col_idx))) {
-            datum.set_int(-row_buf.storage_datums_[col_idx].get_int());
-          } else if (row_buf.storage_datums_[col_idx].is_null()) {
-            datum.set_null();
-          } else if (row_buf.storage_datums_[col_idx].is_nop()) {
-            if (OB_ISNULL(default_datums)) {
-              ret = OB_ERR_UNEXPECTED;
-              STORAGE_LOG(WARN, "Unexpected null default row", K(ret), KP(default_datums));
-            } else if (default_datums->at(i).is_nop()) {
-              // virtual columns will be calculated in sql
-            } else if (OB_FAIL(datum.from_storage_datum(default_datums->at(i), datum_infos.at(i).get_obj_datum_map()))) {
-            }
-          } else {
-            bool need_copy = false;
-            if (row_buf.storage_datums_[col_idx].need_copy_for_encoding_column_with_flat_format(datum_infos.at(i).get_obj_datum_map())) {
-              need_copy = true;
-              datum.ptr_ = exprs.at(i)->get_str_res_mem(eval_ctx, row_buf.storage_datums_[col_idx].len_, idx);
-            }
-            if (OB_FAIL(datum.from_storage_datum(row_buf.storage_datums_[col_idx], datum_infos.at(i).get_obj_datum_map(), need_copy))) {
-            }
+            STORAGE_LOG(WARN, "Unexpected null default row", K(ret), KP(default_datums));
+          } else if (default_datums->at(i).is_nop()) {
+            // virtual columns will be calculated in sql
+          } else if (OB_FAIL(datum.from_storage_datum(default_datums->at(i), datum_infos.at(i).get_obj_datum_map()))) {
+          }
+        } else {
+          bool need_copy = false;
+          if (storage_datum.need_copy_for_encoding_column_with_flat_format(datum_infos.at(i).get_obj_datum_map())) {
+            need_copy = true;
+            const int64_t length = storage_datum.len_;
+            datum.ptr_ = use_scratch_datums
+                ? static_cast<char *>(allocator_.get_inner_allocator().alloc(length))
+                : exprs.at(i)->get_str_res_mem(eval_ctx, length, idx + datum_offset);
+          }
+          if (need_copy && OB_ISNULL(datum.ptr_)) {
+            ret = OB_ALLOCATE_MEMORY_FAILED;
+          } else if (OB_FAIL(datum.from_storage_datum(storage_datum, datum_infos.at(i).get_obj_datum_map(), need_copy))) {
           }
         }
       }
@@ -900,6 +1042,74 @@ int ObMicroBlockReader::get_rows(
   return ret;
 }
 
+int ObIMicroBlockFlatReader::try_project_rust(
+    const int32_t *row_ids,
+    const int64_t row_cap,
+    RustFlatBatch &batch)
+{
+  int ret = OB_NOT_SUPPORTED;
+  if (!block_data_.is_valid() || (nullptr == row_ids && row_cap > 0) || row_cap < 0 || row_cap > UINT32_MAX
+      || row_cap > metadata_.row_count_) {
+    return OB_INVALID_ARGUMENT;
+  }
+  if (0 == row_cap) {
+    return OB_SUCCESS;
+  }
+  for (int64_t i = 0; i < row_cap; ++i) {
+    if (row_ids[i] < 0 || row_ids[i] >= metadata_.row_count_) {
+      return OB_ERR_UNEXPECTED;
+    }
+  }
+  const rust::Slice<const uint32_t> rows(reinterpret_cast<const uint32_t *>(row_ids), row_cap);
+  const rust::Slice<const uint32_t> columns(batch.columns.data(), batch.columns.size());
+  batch.result = micro_block::read_batch(nullptr, flat_reader_block(block_data_), rows, columns);
+  if (OB_FAIL(flat_reader_status(batch.result.code))) {
+    return ret;
+  }
+  if (batch.result.flat_cells.size() != rows.size() * columns.size()
+      || batch.result.row_meta.size() != rows.size()) {
+    return OB_INVALID_DATA;
+  }
+  return ret;
+}
+
+int ObIMicroBlockFlatReader::read_rust_cell(
+    const RustFlatBatch &batch,
+    const int64_t row_idx,
+    const int64_t col_idx,
+    ObStorageDatum &datum)
+{
+  if (row_idx < 0 || row_idx >= batch.result.row_meta.size()
+      || col_idx < 0 || col_idx >= batch.columns.size()) {
+    return OB_INVALID_DATA;
+  }
+  const auto &cell = batch.result.flat_cells[row_idx * batch.columns.size() + col_idx];
+  return materialize_flat_cell(flat_block_bytes(block_data_), cell, datum);
+}
+
+int ObIMicroBlockFlatReader::read_rust_row(
+    const RustFlatBatch &batch,
+    const int64_t row_idx,
+    ObDatumRow &row_buf)
+{
+  int ret = OB_SUCCESS;
+  if (row_idx < 0 || row_idx >= batch.result.row_meta.size()) {
+    return OB_INVALID_DATA;
+  }
+  const int64_t request_count = batch.columns.size();
+  const auto block = flat_block_bytes(block_data_);
+  const auto *cells = batch.result.flat_cells.data();
+  const int64_t row_offset = row_idx * request_count;
+  for (int64_t col_idx = 0; OB_SUCC(ret) && col_idx < request_count; ++col_idx) {
+    ObStorageDatum &datum = row_buf.storage_datums_[col_idx];
+    ret = materialize_flat_cell(block, cells[row_offset + col_idx], datum);
+  }
+  if (OB_SUCC(ret)) {
+    set_flat_row_metadata(batch.result.row_meta[row_idx], request_count, row_buf);
+  }
+  return ret;
+}
+
 int ObMicroBlockReader::get_row_count(
     int32_t col,
     const int32_t *row_ids,
@@ -909,9 +1119,9 @@ int ObMicroBlockReader::get_row_count(
     int64_t &count)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == header_ ||
+  if (OB_UNLIKELY(!block_data_.is_valid() ||
                   nullptr == read_info_ ||
-                  row_cap > header_->row_count_)) {
+                  row_cap > metadata_.row_count_)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (contains_null) {
     count = row_cap;
@@ -921,15 +1131,14 @@ int ObMicroBlockReader::get_row_count(
     const ObColumnIndexArray &cols_index = read_info_->get_columns_index();
     int64_t col_idx = cols_index.at(col);
     ObStorageDatum datum;
+    RustFlatBatch rust_batch;
+    rust_batch.columns.push_back(static_cast<uint32_t>(col_idx));
+    ret = try_project_rust(row_ids, row_cap, rust_batch);
     for (int64_t i = 0; OB_SUCC(ret) && i < row_cap; ++i) {
       row_idx = row_ids[i];
-      if (OB_UNLIKELY(row_idx < 0 || row_idx >= header_->row_count_)) {
+      if (OB_UNLIKELY(row_idx < 0 || row_idx >= metadata_.row_count_)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(flat_row_reader_.read_column(
-          data_begin_ + index_data_[row_idx],
-          index_data_[row_idx + 1] - index_data_[row_idx],
-          col_idx,
-          datum))) {
+      } else if (OB_FAIL(read_rust_cell(rust_batch, i, 0, datum))) {
       } else if (datum.is_nop()) {
         if (OB_UNLIKELY(nullptr == col_param || col_param->get_orig_default_value().is_nop_value())) {
           ret = OB_ERR_UNEXPECTED;
@@ -958,9 +1167,9 @@ int ObMicroBlockReader::get_aggregate_result(
 {
   UNUSED(agg_datum_buf);
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == header_ ||
+  if (OB_UNLIKELY(!block_data_.is_valid() ||
                   nullptr == read_info_ ||
-                  row_cap > header_->row_count_)) {
+                  row_cap > metadata_.row_count_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     int64_t row_idx = common::OB_INVALID_INDEX;
@@ -971,18 +1180,17 @@ int ObMicroBlockReader::get_aggregate_result(
     const ObObjDatumMapType map_type = ObDatum::get_obj_datum_map_type(obj_type);
     ObStorageDatum datum;
     ObStorageDatum tmp_datum; // used for deep copy decimalint
-    const bool has_lob_out_row = col_param.get_meta_type().is_lob_storage() && header_->has_lob_out_row();
+    const bool has_lob_out_row = col_param.get_meta_type().is_lob_storage() && metadata_.has_lob_out_row();
     bool need_reuse_lob_locator = false;
+    RustFlatBatch rust_batch;
+    rust_batch.columns.push_back(static_cast<uint32_t>(col_idx));
+    ret = try_project_rust(row_ids, row_cap, rust_batch);
     for (int64_t i = 0; OB_SUCC(ret) && i < row_cap; ++i) {
       row_idx = row_ids[i];
       datum.set_nop();
-      if (OB_UNLIKELY(row_idx < 0 || row_idx >= header_->row_count_)) {
+      if (OB_UNLIKELY(row_idx < 0 || row_idx >= metadata_.row_count_)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(flat_row_reader_.read_column(
-          data_begin_ + index_data_[row_idx],
-          index_data_[row_idx + 1] - index_data_[row_idx],
-          col_idx,
-          tmp_datum))) {
+      } else if (OB_FAIL(read_rust_cell(rust_batch, i, 0, tmp_datum))) {
       } else if (!tmp_datum.is_nop() && OB_FAIL(datum.from_storage_datum(tmp_datum, map_type))) {
       } else if (has_lob_out_row && !datum.is_nop() && !datum.is_null() && !datum.get_lob_data().in_row_) {
         if (OB_FAIL(context.lob_locator_helper_->fill_lob_locator_v2(datum, col_param, iter_param, context))) {
@@ -1012,9 +1220,9 @@ int ObMicroBlockReader::get_aggregate_result(
     common::ObIArray<storage::ObAggCell*> &agg_cells)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(nullptr == header_ ||
+  if (OB_UNLIKELY(!block_data_.is_valid() ||
                   nullptr == read_info_ ||
-                  row_cap > header_->row_count_ ||
+                  row_cap > metadata_.row_count_ ||
                   !row_buf.is_valid() ||
                   agg_cells.empty())) {
     ret = OB_INVALID_ARGUMENT;
@@ -1024,20 +1232,25 @@ int ObMicroBlockReader::get_aggregate_result(
     ObStorageDatum tmp_datum; // used for deep copy decimalint
     int64_t row_idx = common::OB_INVALID_INDEX;
     const common::ObIArray<ObColumnParam *> *col_params = read_info_->get_columns();
-    const bool has_lob_out_row = iter_param.has_lob_column_out() && header_->has_lob_out_row();
+    const bool has_lob_out_row = iter_param.has_lob_column_out() && metadata_.has_lob_out_row();
     bool need_reuse_lob_locator = false;
+    RustFlatBatch rust_batch;
     if (OB_ISNULL(col_params)) {
       ret = OB_ERR_UNEXPECTED;
+    } else {
+      const int64_t request_count = read_info_->get_request_count();
+      rust_batch.columns.reserve(request_count);
+      const auto &indexes = read_info_->get_columns_index();
+      for (int64_t i = 0; i < request_count; ++i) {
+        rust_batch.columns.push_back(static_cast<uint32_t>(indexes.at(i)));
+      }
+      ret = try_project_rust(row_ids, row_cap, rust_batch);
     }
     for (int64_t idx = 0; OB_SUCC(ret) && idx < row_cap; ++idx) {
       row_idx = row_ids[idx];
-      if (OB_UNLIKELY(row_idx < 0 || row_idx >= header_->row_count_)) {
+      if (OB_UNLIKELY(row_idx < 0 || row_idx >= metadata_.row_count_)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(flat_row_reader_.read_row(
-          data_begin_ + index_data_[row_idx],
-          index_data_[row_idx + 1] - index_data_[row_idx],
-          read_info_,
-          row_buf))) {
+      } else if (OB_FAIL(read_rust_row(rust_batch, idx, row_buf))) {
       } else {
         for (int64_t i = 0; OB_SUCC(ret) && i < agg_cells.count(); ++i) {
           const int32_t col_offset = agg_cells.at(i)->get_col_offset();
@@ -1087,10 +1300,10 @@ int ObMicroBlockReader::get_column_datum(
   int ret = OB_SUCCESS;
   if(IS_NOT_INIT){
     ret = OB_NOT_INIT;
-  } else if(OB_UNLIKELY(nullptr == header_ ||
+  } else if(OB_UNLIKELY(!block_data_.is_valid() ||
                         nullptr == read_info_ ||
                         col_offset >= read_info_->get_columns_index().count() ||
-                        row_index < 0 || row_index >= header_->row_count_)) {
+                        row_index < 0 || row_index >= metadata_.row_count_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     const ObColumnIndexArray &cols_index = read_info_->get_columns_index();
@@ -1099,13 +1312,12 @@ int ObMicroBlockReader::get_column_datum(
     const ObObjType obj_type = cols_desc.at(col_offset).col_type_.get_type();
     const ObObjDatumMapType map_type = ObDatum::get_obj_datum_map_type(obj_type);
     ObStorageDatum tmp_datum; // used for deep copy decimalint
-    if (OB_UNLIKELY(col_idx >= header_->column_count_)) {
+    if (OB_UNLIKELY(col_idx >= metadata_.column_count_)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(flat_row_reader_.read_column(
-              data_begin_ + index_data_[row_index],
-              index_data_[row_index + 1] - index_data_[row_index],
-              col_idx,
-              tmp_datum))) {
+    } else {
+      ret = read_flat_column(metadata_, block_data_, row_index, col_idx, tmp_datum);
+    }
+    if (OB_FAIL(ret)) {
     } else if (tmp_datum.is_nop()) {
       datum.set_nop();
     } else if (tmp_datum.is_null()) {

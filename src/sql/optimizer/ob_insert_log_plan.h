@@ -26,7 +26,6 @@ namespace sql
 class ObDMLStmt;
 class ObLogInsert;
 class ObInsertStmt;
-typedef common::ObSEArray<common::ObSEArray<int64_t, 8, common::ModulePageAllocator, true>, 1, common::ModulePageAllocator, true> RowParamMap;
 class ObInsertLogPlan: public ObDelUpdLogPlan
 {
 public:

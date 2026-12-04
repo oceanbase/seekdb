@@ -347,9 +347,9 @@ public:
     // rt exprs
     if (SERIALIZE_PLAN_PART) {
       const ObIArray<ObExpr> &exprs = expr_frame_info.rt_exprs_;
-      const int32_t expr_cnt = expr_frame_info.is_mark_serialize()
-          ? expr_frame_info.ser_expr_marks_.count()
-          : exprs.count();
+      const ObIArray<bool> *marks = expr_frame_info.is_mark_serialize()
+          ? &expr_frame_info.get_serialize_marks() : nullptr;
+      const int32_t expr_cnt = marks == nullptr ? exprs.count() : marks->count();
       ObExpr::get_serialize_array() = &(const_cast<ObIArray<ObExpr> &>(exprs));
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(serialization::encode_i32(buf, buf_len, pos, expr_cnt))) {
@@ -357,7 +357,7 @@ public:
         ret = OB_ERR_UNEXPECTED;
         SQL_LOG(WARN, "serialize array is null", K(ret), K(pos), K(expr_cnt));
       } else {
-        if (!expr_frame_info.is_mark_serialize()) {
+        if (marks == nullptr) {
           for (int64_t i = 0; i < expr_cnt && OB_SUCC(ret); ++i) {
             if (OB_FAIL(exprs.at(i).serialize(buf, buf_len, pos))) {
             }
@@ -365,7 +365,7 @@ public:
         } else {
           SQL_LOG(TRACE, "exprs mark serialization", K(expr_cnt), K(exprs.count()));
           for (int64_t i = 0; i < expr_cnt && OB_SUCC(ret); ++i) {
-            if (expr_frame_info.ser_expr_marks_.at(i)) {
+            if (marks->at(i)) {
               if (OB_FAIL(exprs.at(i).serialize(buf, buf_len, pos))) {
               }
             } else if (OB_FAIL(ObEmptyExpr::instance().serialize(buf, buf_len, pos))) {
@@ -386,7 +386,7 @@ public:
     }
     OB_UNIS_ENCODE(frame_count);
     if (OB_SUCC(ret)) {
-      if (OB_FAIL(serialize_frame_info<SERIALIZE_PLAN_PART>(buf, buf_len, pos, expr_frame_info.const_frame_, frames, frame_count))) {
+      if (OB_FAIL(serialize_frame_info<SERIALIZE_PLAN_PART>(buf, buf_len, pos, expr_frame_info.get_const_frames().layout_, frames, frame_count))) {
       } else if (OB_FAIL(serialize_frame_info<SERIALIZE_PLAN_PART>(buf, buf_len, pos, expr_frame_info.param_frame_, frames, frame_count))) {
       } else if (OB_FAIL(serialize_frame_info<SERIALIZE_PLAN_PART>(buf, buf_len, pos, expr_frame_info.dynamic_frame_, frames, frame_count))) {
       } else if (OB_FAIL(serialize_frame_info<SERIALIZE_PLAN_PART>(buf, buf_len, pos, expr_frame_info.datum_frame_, frames, frame_count, true))) {
@@ -492,8 +492,8 @@ public:
     }
 
     if (DESERIALIZE_PLAN_PART) {
-      ObIArray<ObExpr> &exprs = const_cast<ObArray<ObExpr> &>(expr_frame_info.rt_exprs_);
-      ObExpr::get_serialize_array() = &(const_cast<ObIArray<ObExpr> &>(exprs));
+      ObIArray<ObExpr> &exprs = expr_frame_info.rt_exprs_;
+      ObExpr::get_serialize_array() = &exprs;
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(serialization::decode_i32(buf, data_len, pos, &expr_cnt))) {
       } else if (OB_FAIL(exprs.prepare_allocate(expr_cnt))) {
@@ -511,18 +511,14 @@ public:
     char **frames = nullptr;
     const ObIArray<char*> *param_frame_ptrs = &plan_ctx->get_param_frame_ptrs();
     OB_UNIS_DECODE(frame_cnt);
-    ObIArray<char *> *const_char_ptrs = DESERIALIZE_PLAN_PART ?
-                                &(const_cast<ObExprFrameInfo &>(expr_frame_info)).const_frame_ptrs_ :
-                                NULL;
     if (OB_FAIL(ret)) {
     } else if (nullptr == (frames = static_cast<char**>(
                 ctx.get_allocator().alloc(sizeof(char*) * frame_cnt)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
       SQL_LOG(WARN, "failed allocate frames", K(ret));
     } else if (FALSE_IT(MEMSET(frames, 0, sizeof(char*) * frame_cnt))) {
-    } else if (OB_FAIL(deserialize_frame_info<DESERIALIZE_PLAN_PART>(
-        buf, data_len, pos, ctx.get_allocator(), expr_frame_info.const_frame_,
-        const_char_ptrs, frames, frame_cnt))) {
+    } else if (OB_FAIL(deserialize_const_frames<DESERIALIZE_PLAN_PART>(
+        buf, data_len, pos, ctx.get_allocator(), expr_frame_info, frames, frame_cnt))) {
     } else if (OB_FAIL(deserialize_frame_info<DESERIALIZE_PLAN_PART>(
         buf, data_len, pos, ctx.get_allocator(), expr_frame_info.param_frame_,
         const_cast<ObIArray<char*>*>(param_frame_ptrs), frames, frame_cnt))) {
@@ -539,6 +535,38 @@ public:
     return ret;
   }
   template <bool DESERIALIZE_PLAN_PART>
+  static int deserialize_const_frames(const char *buf,
+                                      int64_t data_len,
+                                      int64_t &pos,
+                                      ObIAllocator &allocator,
+                                      const ObExprFrameInfo &expr_frame_info,
+                                      char **&frames,
+                                      int64_t &frame_cnt)
+  {
+    int ret = OB_SUCCESS;
+    ObIArray<char *> *pointers = nullptr;
+    if (DESERIALIZE_PLAN_PART) {
+      int64_t layout_count = 0;
+      OB_UNIS_DECODE(layout_count);
+      ObExprFrameInfo &mutable_info = const_cast<ObExprFrameInfo &>(expr_frame_info);
+      if (OB_FAIL(ret)) {
+      } else if (layout_count < 0) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (layout_count > 0 && OB_FAIL(mutable_info.ensure_const_frames())) {
+      } else if (ObConstExprFrames *constant = mutable_info.get_const_frames_for_write()) {
+        ret = deserialize_frame_layout(buf, data_len, pos, layout_count, constant->layout_);
+        pointers = &constant->pointers_;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = deserialize_frame_data(buf, data_len, pos, allocator,
+                                   expr_frame_info.get_const_frames().layout_,
+                                   pointers, frames, frame_cnt, false);
+    }
+    return ret;
+  }
+
+  template <bool DESERIALIZE_PLAN_PART>
   static int deserialize_frame_info(const char *buf,
                                     int64_t data_len,
                                     int64_t &pos,
@@ -550,22 +578,53 @@ public:
                                     bool no_deser_data = false)
   {
     int ret = OB_SUCCESS;
-    int64_t frame_info_cnt = all_frames.count();
     if (DESERIALIZE_PLAN_PART) {
-      OB_UNIS_DECODE(frame_info_cnt);
-      ObIArray<ObFrameInfo> &non_const_all_frames = const_cast<ObIArray<ObFrameInfo> &>(all_frames);
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(non_const_all_frames.reserve(frame_info_cnt))) {
-      } else {
-        ObFrameInfo frame_info;
-        for (int64_t i = 0; i < frame_info_cnt && OB_SUCC(ret); ++i) {
-          OB_UNIS_DECODE(frame_info);
-          if (OB_FAIL(non_const_all_frames.push_back(frame_info))) {
-          }
+      int64_t layout_count = 0;
+      OB_UNIS_DECODE(layout_count);
+      if (OB_SUCC(ret)) {
+        ret = deserialize_frame_layout(buf, data_len, pos, layout_count,
+                                       const_cast<ObIArray<ObFrameInfo> &>(all_frames));
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = deserialize_frame_data(buf, data_len, pos, allocator, all_frames,
+                                   char_ptrs, frames, frame_cnt, no_deser_data);
+    }
+    return ret;
+  }
+
+  static int deserialize_frame_layout(const char *buf,
+                                      int64_t data_len,
+                                      int64_t &pos,
+                                      int64_t layout_count,
+                                      ObIArray<ObFrameInfo> &layout)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(layout.reserve(layout_count))) {
+    } else {
+      ObFrameInfo frame_info;
+      for (int64_t i = 0; i < layout_count && OB_SUCC(ret); ++i) {
+        OB_UNIS_DECODE(frame_info);
+        if (OB_SUCC(ret)) {
+          ret = layout.push_back(frame_info);
         }
       }
     }
-    if (OB_SUCC(ret) && nullptr != char_ptrs && OB_FAIL(char_ptrs->reserve(frame_info_cnt))) {
+    return ret;
+  }
+
+  static int deserialize_frame_data(const char *buf,
+                                    int64_t data_len,
+                                    int64_t &pos,
+                                    ObIAllocator &allocator,
+                                    const ObIArray<ObFrameInfo> &all_frames,
+                                    ObIArray<char *> *char_ptrs,
+                                    char **&frames,
+                                    int64_t &frame_cnt,
+                                    bool no_deser_data)
+  {
+    int ret = OB_SUCCESS;
+    if (nullptr != char_ptrs && OB_FAIL(char_ptrs->reserve(all_frames.count()))) {
       SQL_LOG(WARN, "failed to reserve const frame", K(ret));
     }
     int64_t need_extra_mem_size = 0;
@@ -657,18 +716,18 @@ public:
 
     if (SERIALIZE_PLAN_PART) {
       const ObIArray<ObExpr> &exprs = expr_frame_info.rt_exprs_;
-      int32_t expr_cnt = expr_frame_info.is_mark_serialize()
-          ? expr_frame_info.ser_expr_marks_.count()
-          : exprs.count();
+      const ObIArray<bool> *marks = expr_frame_info.is_mark_serialize()
+          ? &expr_frame_info.get_serialize_marks() : nullptr;
+      const int32_t expr_cnt = marks == nullptr ? exprs.count() : marks->count();
       ObExpr::get_serialize_array() = &(const_cast<ObIArray<ObExpr> &>(exprs));
       len += serialization::encoded_length_i32(expr_cnt);
-      if (!expr_frame_info.is_mark_serialize()) {
+      if (marks == nullptr) {
         for (int64_t i = 0; i < expr_cnt; ++i) {
           len += exprs.at(i).get_serialize_size();
         }
       } else {
         for (int64_t i = 0; i < expr_cnt; ++i) {
-          if (expr_frame_info.ser_expr_marks_.at(i)) {
+          if (marks->at(i)) {
             len += exprs.at(i).get_serialize_size();
           } else {
             len += ObEmptyExpr::instance().get_serialize_size();
@@ -686,7 +745,7 @@ public:
       frames = ctx.get_frames();
     }
     OB_UNIS_ADD_LEN(frame_count);
-    len += get_serialize_frame_info_size<SERIALIZE_PLAN_PART>(expr_frame_info.const_frame_, frames, frame_count);
+    len += get_serialize_frame_info_size<SERIALIZE_PLAN_PART>(expr_frame_info.get_const_frames().layout_, frames, frame_count);
     len += get_serialize_frame_info_size<SERIALIZE_PLAN_PART>(expr_frame_info.param_frame_, frames, frame_count);
     len += get_serialize_frame_info_size<SERIALIZE_PLAN_PART>(expr_frame_info.dynamic_frame_, frames, frame_count);
     len += get_serialize_frame_info_size<SERIALIZE_PLAN_PART>(expr_frame_info.datum_frame_, frames, frame_count, true);

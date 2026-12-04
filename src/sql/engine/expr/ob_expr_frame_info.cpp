@@ -32,32 +32,62 @@ OB_SERIALIZE_MEMBER(ObFrameInfo,
                     zero_init_pos_,
                     zero_init_size_);
 
+ObExprFrameInfo::~ObExprFrameInfo()
+{
+  OB_DELETEx(ObConstExprFrames, (&allocator_), const_frames_);
+}
+
+int ObExprFrameInfo::ensure_const_frames()
+{
+  int ret = OB_SUCCESS;
+  if (const_frames_ == nullptr
+      && OB_ISNULL(const_frames_ = OB_NEWx(ObConstExprFrames, (&allocator_), allocator_))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  return ret;
+}
+
+const ObConstExprFrames &ObExprFrameInfo::get_const_frames() const
+{
+  static const ObConstExprFrames empty;
+  return const_frames_ == nullptr ? empty : *const_frames_;
+}
+
+const ObIArray<bool> &ObExprFrameInfo::get_serialize_marks() const
+{
+  OB_ASSERT(is_mark_serialize());
+  return static_cast<const ObPartialExprFrameInfo &>(*this).ser_expr_marks_;
+}
+
 int ObExprFrameInfo::assign(const ObExprFrameInfo &other,
                             common::ObIAllocator &allocator)
 {
   int ret = OB_SUCCESS;
   need_ctx_cnt_ = other.need_ctx_cnt_;
+  const ObConstExprFrames &other_frames = other.get_const_frames();
 
   if (OB_FAIL(rt_exprs_.assign(other.rt_exprs_))) {
-  } else if (OB_FAIL(const_frame_.assign(other.const_frame_))) {
+  } else if (!other_frames.layout_.empty() && OB_FAIL(ensure_const_frames())) {
+  } else if (const_frames_ != nullptr && OB_FAIL(const_frames_->layout_.assign(other_frames.layout_))) {
   } else if (OB_FAIL(param_frame_.assign(other.param_frame_))) {
   } else if (OB_FAIL(dynamic_frame_.assign(other.dynamic_frame_))) {
   } else if (OB_FAIL(datum_frame_.assign(other.datum_frame_))) {
-  } else if (OB_FAIL(const_frame_ptrs_.prepare_allocate(other.const_frame_ptrs_.count()))) {
+  } else if (const_frames_ != nullptr
+             && OB_FAIL(const_frames_->pointers_.prepare_allocate(other_frames.pointers_.count()))) {
   } else {
     char *frame_mem = NULL;
     const int64_t item_size = sizeof(ObDatum) + sizeof(ObEvalInfo);
-    for (int i = 0; OB_SUCC(ret) && i < other.const_frame_.count(); i++) {
-      if (OB_ISNULL(frame_mem = (char *)allocator.alloc(other.const_frame_.at(i).frame_size_))) {
+    for (int i = 0; OB_SUCC(ret) && i < other_frames.layout_.count(); i++) {
+      if (OB_ISNULL(frame_mem = (char *)allocator.alloc(other_frames.layout_.at(i).frame_size_))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {
-        MEMCPY(frame_mem, other.const_frame_ptrs_.at(i), other.const_frame_.at(i).frame_size_);
-        const_frame_ptrs_.at(i) = frame_mem;
+        MEMCPY(frame_mem, other_frames.pointers_.at(i), other_frames.layout_.at(i).frame_size_);
+        const_frames_->pointers_.at(i) = frame_mem;
       }
       // set datum ptr
-      for (int j = 0; OB_SUCC(ret) && j < other.const_frame_.at(i).expr_cnt_; j++) {
-          char *other_frame_mem = other.const_frame_ptrs_.at(i);
-          int64_t other_frame_size = other.const_frame_.at(i).frame_size_;
+      for (int j = 0; OB_SUCC(ret) && j < other_frames.layout_.at(i).expr_cnt_; j++) {
+          char *other_frame_mem = other_frames.pointers_.at(i);
+          int64_t other_frame_size = other_frames.layout_.at(i).frame_size_;
           ObDatum *other_expr_datum = reinterpret_cast<ObDatum *>
                                       (other_frame_mem + j * item_size);
           ObDatum *expr_datum = reinterpret_cast<ObDatum *>
@@ -79,35 +109,10 @@ int ObExprFrameInfo::assign(const ObExprFrameInfo &other,
             }
           } else {
             expr_datum->ptr_
-              = frame_mem + (other_expr_datum->ptr_ - other.const_frame_ptrs_.at(i));
+              = frame_mem + (other_expr_datum->ptr_ - other_frames.pointers_.at(i));
           }
       } // end for
     } // for end
-    if (OB_SUCC(ret)) {
-      // deep copy extra info & inner function ptrs
-      for (int i = 0; OB_SUCC(ret) && i < other.rt_exprs_.count(); i++) {
-        if (ObExprExtraInfoFactory::is_registered(other.rt_exprs_.at(i).type_)) {
-          if (OB_ISNULL(other.rt_exprs_.at(i).extra_info_)) {
-            // do nothing
-          } else if (OB_FAIL(other.rt_exprs_.at(i).extra_info_->deep_copy(allocator,
-                                                                other.rt_exprs_.at(i).type_,
-                                                                rt_exprs_.at(i).extra_info_))) {
-          }
-        }
-
-        // copy inner function ptrs
-        if (OB_SUCC(ret) && other.rt_exprs_.at(i).inner_func_cnt_ > 0) {
-          int64_t func_cnt = other.rt_exprs_.at(i).inner_func_cnt_;
-          void *funcs_buf = NULL;
-          if (OB_ISNULL(funcs_buf = allocator.alloc(sizeof(void *) * func_cnt))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            MEMCPY(funcs_buf, other.rt_exprs_.at(i).inner_functions_, func_cnt * sizeof(void *));
-            rt_exprs_.at(i).inner_functions_ = (void **)funcs_buf;
-          }
-        }
-      } // end for
-    }
   }
   // allocate args memory for all rt exprs
   if (OB_SUCC(ret)) {
@@ -234,7 +239,8 @@ int ObExprFrameInfo::alloc_frame(ObIAllocator &exec_allocator,
                                  char **&frames) const
 {
   int ret = common::OB_SUCCESS;
-  frame_cnt = const_frame_ptrs_.count()
+  const ObConstExprFrames &constant = get_const_frames();
+  frame_cnt = constant.pointers_.count()
               + param_frame_.count()
               + dynamic_frame_.count()
               + datum_frame_.count();
@@ -245,15 +251,15 @@ int ObExprFrameInfo::alloc_frame(ObIAllocator &exec_allocator,
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     int64_t frame_idx = 0; //frame idx
-    OB_ASSERT(const_frame_ptrs_.count() == const_frame_.count());
+    OB_ASSERT(constant.pointers_.count() == constant.layout_.count());
     // Param frame size maybe small than param frame ptrs, because the pre-calculated
     // exprs may be evaluate again in plan cache constraints check after param store extended.
     // After param_frame_ptrs from physical_plan_ctx is reset in ObPlanCacheValue::choose_plan,
     // can check OB_ASSERT(param_frame_.empty() || param_frame_ptrs.count() == param_frame_.count());
     OB_ASSERT(param_frame_.empty()
               || param_frame_ptrs.count() >= param_frame_.count());
-    for (int64_t i = 0 ; i < const_frame_ptrs_.count(); i++) {
-      frames[frame_idx++] = const_frame_ptrs_.at(i);
+    for (int64_t i = 0 ; i < constant.pointers_.count(); i++) {
+      frames[frame_idx++] = constant.pointers_.at(i);
     }
     if (!param_frame_.empty()) {
       for (int64_t i = 0 ; i < param_frame_.count(); i++) {
@@ -305,7 +311,7 @@ OB_DEF_SERIALIZE(ObExprFrameInfo)
   int ret = OB_SUCCESS;
   OB_UNIS_ENCODE(need_ctx_cnt_);
   ObIArray<ObExpr> *seri_arr_bak = ObExpr::get_serialize_array();
-  ObExpr::get_serialize_array() = const_cast<ObArray<ObExpr> *>(&rt_exprs_);
+  ObExpr::get_serialize_array() = &rt_exprs_;
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(serialization::encode_i32(buf, buf_len, pos, rt_exprs_.count()))) {
   } else if (nullptr == ObExpr::get_serialize_array()) {
@@ -318,10 +324,11 @@ OB_DEF_SERIALIZE(ObExprFrameInfo)
       }
     }
   }
-  OB_UNIS_ENCODE(const_frame_ptrs_.count());
-  OZ(ObPxTreeSerializer::serialize_frame_info<true>(buf, buf_len, pos, const_frame_,
-                                              const_frame_ptrs_.get_data(),
-                                              const_frame_ptrs_.count()));
+  const ObConstExprFrames &constant = get_const_frames();
+  OB_UNIS_ENCODE(constant.pointers_.count());
+  OZ(ObPxTreeSerializer::serialize_frame_info<true>(buf, buf_len, pos, constant.layout_,
+                                                   constant.pointers_.get_data(),
+                                                   constant.pointers_.count()));
   OB_UNIS_ENCODE(param_frame_);
   OB_UNIS_ENCODE(datum_frame_);
   OB_UNIS_ENCODE(dynamic_frame_);
@@ -335,7 +342,7 @@ OB_DEF_DESERIALIZE(ObExprFrameInfo)
   int ret = OB_SUCCESS;
   int32_t expr_cnt = 0;
   OB_UNIS_DECODE(need_ctx_cnt_);
-  ObIArray<ObExpr> &exprs = const_cast<ObArray<ObExpr> &>(rt_exprs_);
+  ObIArray<ObExpr> &exprs = rt_exprs_;
   ObIArray<ObExpr> *seri_arr_bak = ObExpr::get_serialize_array();
   ObExpr::get_serialize_array() = &exprs;
   if (OB_FAIL(serialization::decode_i32(buf, data_len, pos, &expr_cnt))) {
@@ -356,8 +363,8 @@ OB_DEF_DESERIALIZE(ObExprFrameInfo)
              allocator_.alloc(sizeof(char*) * const_frame_cnt))));
     OX(MEMSET(frames, 0, sizeof(char*) * const_frame_cnt));
   }
-  OZ(ObPxTreeSerializer::deserialize_frame_info<true>(buf, data_len, pos,
-     allocator_, const_frame_, &const_frame_ptrs_, frames, const_frame_cnt));
+  OZ(ObPxTreeSerializer::deserialize_const_frames<true>(buf, data_len, pos,
+     allocator_, *this, frames, const_frame_cnt));
 
   OB_UNIS_DECODE(param_frame_);
   OB_UNIS_DECODE(datum_frame_);
@@ -371,7 +378,7 @@ OB_DEF_SERIALIZE_SIZE(ObExprFrameInfo)
   int ret = OB_SUCCESS;
   int64_t len = 0;
   OB_UNIS_ADD_LEN(need_ctx_cnt_);
-  ObIArray<ObExpr> &exprs = const_cast<ObArray<ObExpr> &>(rt_exprs_);
+  ObIArray<ObExpr> &exprs = rt_exprs_;
   int32_t expr_cnt = exprs.count();
   ObIArray<ObExpr> *seri_arr_bak = ObExpr::get_serialize_array();
   ObExpr::get_serialize_array() = &exprs;
@@ -381,9 +388,10 @@ OB_DEF_SERIALIZE_SIZE(ObExprFrameInfo)
     len += expr.get_serialize_size();
   }
 
-  OB_UNIS_ADD_LEN(const_frame_ptrs_.count());
+  const ObConstExprFrames &constant = get_const_frames();
+  OB_UNIS_ADD_LEN(constant.pointers_.count());
   len += ObPxTreeSerializer::get_serialize_frame_info_size<true>(
-         const_frame_, const_frame_ptrs_.get_data(), const_frame_ptrs_.count());
+         constant.layout_, constant.pointers_.get_data(), constant.pointers_.count());
 
   OB_UNIS_ADD_LEN(param_frame_);
   OB_UNIS_ADD_LEN(datum_frame_);
@@ -458,7 +466,7 @@ OB_INLINE int ObPreCalcExprFrameInfo::do_normal_eval(ObExecContext &exec_ctx,
 
 void ObPreCalcExprFrameInfo::clear_datum_evaluted_flags(char **frames)
 {
-  int64_t datum_frame_idx = const_frame_ptrs_.count() + param_frame_.count() + dynamic_frame_.count();
+  int64_t datum_frame_idx = get_const_frames().pointers_.count() + param_frame_.count() + dynamic_frame_.count();
   const int64_t item_size = sizeof(ObDatum) + sizeof(ObEvalInfo);
   for (int64_t i = 0; i < datum_frame_.count(); ++i) {
     char *cur_frame = frames[datum_frame_idx + i];

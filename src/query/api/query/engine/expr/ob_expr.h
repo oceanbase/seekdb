@@ -382,7 +382,7 @@ public:
 
   ObDatum &locate_expr_datum(ObEvalCtx &ctx, const int64_t batch_idx) const
   {
-    int64_t idx = batch_idx_mask_ & batch_idx;
+    const int64_t idx = get_datum_idx(batch_idx);
     return reinterpret_cast<ObDatum *>(ctx.frames_[frame_idx_] + datum_off_)[idx];
   }
 
@@ -450,7 +450,7 @@ public:
   {
     //TODO shengle handle continuous format memory
     return OB_LIKELY(size <= res_buf_len_)
-        ? ctx.frames_[frame_idx_] + res_buf_off_ + res_buf_len_ * (batch_idx_mask_ & datum_idx)
+        ? ctx.frames_[frame_idx_] + res_buf_off_ + res_buf_len_ * get_datum_idx(datum_idx)
         : alloc_str_res_mem(ctx, size, datum_idx);
   }
 
@@ -458,7 +458,7 @@ public:
   {
     buffer = nullptr;
     len = 0;
-    int64_t idx = batch_idx_mask_ & datum_idx;
+    const int64_t idx = get_datum_idx(datum_idx);
     if (OB_UNLIKELY(!ObDynReserveBuf::supported(datum_meta_.type_))) {
       SQL_ENG_LOG_RET(ERROR, common::OB_ERR_UNEXPECTED, "unexpected alloc string result memory called", K(*this));
     } else {
@@ -477,7 +477,7 @@ public:
   // Get pre allocate result memory buffer, only used for string result
   void cur_str_resvered_buf(ObEvalCtx &ctx, char *&buffer, int64_t &len) const
   {
-    cur_str_resvered_buf(ctx, get_datum_idx(ctx), buffer, len);
+    cur_str_resvered_buf(ctx, ctx.get_batch_idx(), buffer, len);
   }
 
   bool is_variable_res_buf()
@@ -547,9 +547,13 @@ public:
   OB_INLINE int deep_copy_datum(ObEvalCtx &ctx, const common::ObDatum &datum) const;
 
   bool is_batch_result() const { return batch_result_; }
+  int64_t get_datum_idx(const int64_t batch_idx) const
+  {
+    return is_batch_result() ? batch_idx : 0;
+  }
   int64_t get_datum_idx(ObEvalCtx &ctx) const
   {
-    return batch_idx_mask_ & ctx.get_batch_idx();
+    return get_datum_idx(ctx.get_batch_idx());
   }
 
   // mark contian = TRUE if it meets the following rules:
@@ -624,7 +628,7 @@ public:
               K_(pvt_skip_off),
               K_(expr_ctx_id),
               K_(extra),
-              K_(batch_idx_mask),
+              "batch_idx_mask", is_batch_result() ? UINT64_MAX : 0,
               K_(local_session_var_id),
               KP(this));
 
@@ -653,8 +657,6 @@ public:
                                   ObEvalCtx &ctx,
                                   ObDatum &expr_datum);
 
-  const static uint64_t MAGIC_NUM = 0x6367614D72707845L; // string of "ExprMagc"
-  uint64_t magic_;
   ObExprOperatorType type_;
   // meta data of datum
   ObDatumMeta datum_meta_;
@@ -668,15 +670,15 @@ public:
 
   union {
     struct {
-      uint64_t batch_result_:1;
-      uint64_t is_called_in_sql_:1;
-      uint64_t is_static_const_:1; // is const during the whole execution
-      uint64_t is_boolean_:1; // to distinguish result of this expr between and int tc
-      uint64_t is_dynamic_const_:1; // is const during the subplan execution, including exec param
-      uint64_t need_stack_check_:1; // the expression tree depth needs to check whether the stack overflows
-      uint64_t nullable_:1;
+      uint8_t batch_result_:1;
+      uint8_t is_called_in_sql_:1;
+      uint8_t is_static_const_:1; // is const during the whole execution
+      uint8_t is_boolean_:1; // to distinguish result of this expr between and int tc
+      uint8_t is_dynamic_const_:1; // is const during the subplan execution, including exec param
+      uint8_t need_stack_check_:1; // the expression tree depth needs to check whether the stack overflows
+      uint8_t nullable_:1;
     };
-    uint64_t flag_;
+    uint8_t flag_;
   };
   // expr evaluate function
   union {
@@ -700,10 +702,10 @@ public:
     // helper member for inner_functions_ serialize && deserialize
     sql::serializable_function *ser_inner_functions_;
   };
-  uint32_t inner_func_cnt_;
   ObExpr **args_;
-  uint32_t arg_cnt_;
   ObExpr **parents_;
+  uint32_t inner_func_cnt_;
+  uint32_t arg_cnt_;
   uint32_t parent_cnt_;
   // frame index
   uint32_t frame_idx_;
@@ -734,7 +736,6 @@ public:
     };
   };
   common::ObDatumBasicFuncs *basic_funcs_;
-  uint64_t batch_idx_mask_;
   ObIExprExtraInfo *extra_info_;
   int64_t local_session_var_id_;
 };

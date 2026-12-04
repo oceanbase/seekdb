@@ -67,7 +67,7 @@ public:
   // The size of the hash table for detecting cycles on the depth-first path, a tree height of 32 is sufficient.
   static const int64_t CTE_SET_NUM = 1<<5l;
 public:
-  explicit ObSearchMethodOp(common::ObIAllocator &allocator, const ExprFixedArray &left_output)
+  explicit ObSearchMethodOp(common::ObIAllocator &allocator, const ObExprPtrIArray &left_output)
     : allocator_(allocator), input_rows_(),
   left_output_(left_output), last_node_level_(UINT64_MAX),
   datum_access_ctx_(nullptr) {};
@@ -89,7 +89,7 @@ protected:
   common::ObIAllocator &allocator_;
   common::ObArray<ObChunkDatumStore::StoredRow *> input_rows_;
   common::ObArray<ObChunkDatumStore::StoredRow*> recycle_rows_;
-  const ExprFixedArray &left_output_;
+  const ObExprPtrIArray &left_output_;
   // Record the current query row's level in the tree
   uint64_t last_node_level_;
   const common::ObDatumAccessContext *datum_access_ctx_;
@@ -102,7 +102,7 @@ protected:
 class ObBreadthFirstSearchOp : public ObSearchMethodOp
 {
 public:
-  ObBreadthFirstSearchOp(common::ObIAllocator &allocator, const ExprFixedArray &left_output) :
+  ObBreadthFirstSearchOp(common::ObIAllocator &allocator, const ObExprPtrIArray &left_output) :
     ObSearchMethodOp(allocator, left_output), bst_root_(),
     current_parent_node_(&bst_root_), search_queue_(allocator), search_results_() {
       last_node_level_ = 0;
@@ -144,7 +144,7 @@ class ObBreadthFirstSearchBulkOp : public ObSearchMethodOp
 {
 public:
   ObBreadthFirstSearchBulkOp(common::ObIAllocator &allocator,
-                             const ExprFixedArray &left_output) :
+                             const ObExprPtrIArray &left_output) :
     ObSearchMethodOp(allocator, left_output), bst_root_(),
     search_results_(), cur_recursion_depth_(0), cur_iter_groups_(), last_iter_groups_(),
     max_buffer_cnt_(0), result_output_buffer_(nullptr), mem_context_(nullptr),

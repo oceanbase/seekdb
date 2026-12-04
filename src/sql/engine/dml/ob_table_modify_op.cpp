@@ -45,8 +45,9 @@ int ForeignKeyHandle::do_handle(ObTableModifyOp &op,
     op.get_exec_ctx().get_das_ctx().in_ignore_cascading_ = dml_ctdef.das_base_ctdef_.is_ignore_;
     if (OB_FAIL(op.check_stack())) {
     }
-    for (int i = 0; OB_SUCC(ret) && i < dml_ctdef.fk_args_.count(); i++) {
-      const ObForeignKeyArg &fk_arg = dml_ctdef.fk_args_.at(i);
+    const auto &foreign_keys = dml_ctdef.get_constraint_checks().foreign_keys_;
+    for (int i = 0; OB_SUCC(ret) && i < foreign_keys.count(); i++) {
+      const ObForeignKeyArg &fk_arg = foreign_keys.at(i);
       ObForeignKeyChecker *fk_checker = dml_rtdef.fk_checker_array_.at(i);
       if (OB_SUCC(ret) && !new_row.empty()) {
         if (ACTION_CHECK_EXIST == fk_arg.ref_action_) {
@@ -623,7 +624,7 @@ ObTableModifyOp::ObTableModifyOp(ObExecContext &ctx,
     execute_single_row_(false),
     dml_modify_rows_(ctx.get_allocator()),
     last_store_row_(),
-    saved_session_(NULL)
+    saved_session_(nullptr)
 {
   obj_print_params_ = CREATE_OBJ_PRINT_PARAM(ctx_.get_my_session());
   obj_print_params_.need_cast_expr_ = true;
@@ -966,7 +967,11 @@ int ObTableModifyOp::begin_nested_session(bool skip_cur_stmt_tables)
   int ret = OB_SUCCESS;
   if (OB_ISNULL(inner_conn_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inner_conn_->begin_nested_session(get_saved_session(), saved_conn_,
+  } else if (OB_ISNULL(saved_session_)
+             && OB_ISNULL(saved_session_ = OB_NEWx(ObSQLSessionInfo::StmtSavedValue,
+                                                  &ctx_.get_allocator()))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(inner_conn_->begin_nested_session(*saved_session_, saved_conn_,
                                                        skip_cur_stmt_tables))) {
   }
   return ret;
@@ -975,9 +980,9 @@ int ObTableModifyOp::begin_nested_session(bool skip_cur_stmt_tables)
 int ObTableModifyOp::end_nested_session()
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(inner_conn_)) {
+  if (OB_ISNULL(inner_conn_) || OB_ISNULL(saved_session_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(inner_conn_->end_nested_session(get_saved_session(), saved_conn_))) {
+  } else if (OB_FAIL(inner_conn_->end_nested_session(*saved_session_, saved_conn_))) {
   }
   return ret;
 }

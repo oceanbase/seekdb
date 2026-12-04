@@ -177,7 +177,6 @@ public:
     datum_param_store_.reuse();
     param_frame_ptrs_.reuse();
     original_param_cnt_ = 0;
-    param_frame_capacity_ = 0;
   }
   bool is_terminate(int &ret) const;
   void set_cur_time(const int64_t &session_val)
@@ -481,9 +480,7 @@ public:
   bool is_param_datum_frame_inited() const { return param_frame_ptrs_.count() > 0; }
 private:
   int init_param_store_after_deserialize();
-  void reset_datum_frame(char *frame, int64_t expr_cnt);
-  int extend_param_frame(const int64_t old_size);
-  int reserve_param_frame(const int64_t capacity);
+  int init_param_frames();
   void get_param_frame_info(int64_t param_idx,
                             ObDatum *&datum,
                             ObEvalInfo *&eval_info);
@@ -521,7 +518,6 @@ private:
   //
   // We will allocate new expr frame for each param part.
   int64_t original_param_cnt_;
-  int64_t param_frame_capacity_;
   ObSQLMode sql_mode_;
   common::ObFixedArray<share::AutoincParam, common::ObIAllocator> autoinc_params_;
   share::ObTabletAutoincParam tablet_autoinc_param_;

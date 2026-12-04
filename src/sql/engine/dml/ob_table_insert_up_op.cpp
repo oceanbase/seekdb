@@ -109,15 +109,15 @@ int ObTableInsertUpOp::check_need_exec_single_row()
     const ObUpdCtDef *upd_ctdef = insert_up_ctdef->upd_ctdef_;
     if (OB_NOT_NULL(ins_ctdef) && OB_NOT_NULL(upd_ctdef)) {
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < ins_ctdef->trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < ins_ctdef->get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = ins_ctdef->trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = ins_ctdef->get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef->trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef->get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = upd_ctdef->trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = upd_ctdef->get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
     } else {
@@ -384,13 +384,13 @@ int ObTableInsertUpOp::do_insert_up_cache()
       } else if (OB_FAIL(upd_old_row->to_expr(get_primary_table_upd_old_row(), eval_ctx_))) {
       } else if (ins_ctdef.is_primary_index_
                  && OB_FAIL(TriggerHandle::init_param_new_row(get_eval_ctx(),
-                                                              ins_ctdef.trig_ctdef_,
+                                                              ins_ctdef.get_trigger_ctdef(),
                                                               ins_rtdef.trig_rtdef_))) {
         // Conflicting row update here also needs to re-execute before insert row trigger
       } else if (ins_ctdef.is_primary_index_
                  && OB_FAIL(TriggerHandle::do_handle_before_row(*this,
                                                                 ins_ctdef.das_base_ctdef_,
-                                                                ins_ctdef.trig_ctdef_,
+                                                                ins_ctdef.get_trigger_ctdef(),
                                                                 ins_rtdef.trig_rtdef_))) {
       } else if (OB_FAIL(ObDMLService::process_update_row(upd_ctdef, upd_rtdef, is_skipped, *this))) {
       } else if (upd_ctdef.is_table_without_pk_ &&

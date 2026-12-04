@@ -75,7 +75,7 @@ int ObAllVirtualSqlPlan::DumpAllPlan::operator()(
     // do nothing
   } else if (OB_ISNULL(plan = dynamic_cast<ObPhysicalPlan *>(entry.second))) {
     //do nothing
-  } else if (NULL != plan->get_logical_plan().logical_plan_) {
+  } else if (nullptr != plan->get_logical_plan()) {
     PlanInfo info;
     
     info.plan_id_ = plan->get_plan_id();
@@ -503,11 +503,11 @@ int ObAllVirtualSqlPlan::prepare_next_plan()
         // maybe pl object, do nothing
       } else {
         //decompress logical plan
-        ObLogicalPlanRawData &raw_plan = plan->get_logical_plan();
+        const ObLogicalPlanRawData *raw_plan = plan->get_logical_plan();
         if (OB_ISNULL(allocator_)) {
           ret = OB_ERR_UNEXPECTED;
           SERVER_LOG(WARN, "unexpect null allocator", K(ret));
-        } else if (OB_FAIL(raw_plan.uncompress_logical_plan(*allocator_, plan_items_))) {
+        } else if (nullptr != raw_plan && OB_FAIL(raw_plan->uncompress_logical_plan(*allocator_, plan_items_))) {
         } else {
           db_id_ = plan->stat_.db_id_;
           plan_hash_ = plan->get_plan_hash_value();

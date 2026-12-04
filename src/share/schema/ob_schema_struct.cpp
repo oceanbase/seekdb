@@ -6249,42 +6249,29 @@ OB_DEF_SERIALIZE_SIZE(ObSysPriv)
   return len;
 }
 
-int ObNeedPriv::deep_copy(const ObNeedPriv &other, common::ObIAllocator &allocator)
+int ObCachedStmtNeedPrivs::deep_copy(const ObStmtNeedPrivs &other, common::ObIAllocator &allocator)
 {
   int ret = OB_SUCCESS;
-  priv_level_ = other.priv_level_;
-  priv_set_ = other.priv_set_;
-  is_sys_table_ = other.is_sys_table_;
-  is_for_update_ = other.is_for_update_;
-  priv_check_type_ = other.priv_check_type_;
-  obj_type_ = other.obj_type_;
-  check_any_column_priv_ = other.check_any_column_priv_;
-  if (OB_FAIL(ob_write_string(allocator, other.db_, db_))) {
-  } else if (OB_FAIL(ob_write_string(allocator, other.table_, table_))) {
+  reset();
+  if (OB_FAIL(need_privs_.prepare_allocate(other.need_privs_.count(), allocator))) {
   } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < other.columns_.count(); i++) {
-      ObString tmp_column;
-      if (OB_FAIL(ob_write_string(allocator, other.columns_.at(i), tmp_column))) {
-      } else if (OB_FAIL(columns_.push_back(tmp_column))) {
+    for (int64_t i = 0; OB_SUCC(ret) && i < other.need_privs_.count(); ++i) {
+      const ObNeedPriv &src = other.need_privs_.at(i);
+      ObCachedNeedPriv &dst = need_privs_.at(i);
+      static_cast<ObNeedPrivInfo &>(dst) = src;
+      if (OB_FAIL(ob_write_string(allocator, src.db_, dst.db_))) {
+      } else if (OB_FAIL(ob_write_string(allocator, src.table_, dst.table_))) {
+      } else if (OB_FAIL(dst.columns_.prepare_allocate(src.columns_.count()))) {
+      } else {
+        for (int64_t j = 0; OB_SUCC(ret) && j < src.columns_.count(); ++j) {
+          if (OB_FAIL(ob_write_string(allocator, src.columns_.at(j), dst.columns_.at(j)))) {
+          }
+        }
       }
     }
   }
-  return ret;
-}
-
-int ObStmtNeedPrivs::deep_copy(const ObStmtNeedPrivs &other, common::ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  need_privs_.reset();
-  if (OB_FAIL(need_privs_.reserve(other.need_privs_.count()))) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < other.need_privs_.count(); ++i) {
-    const ObNeedPriv &priv_other = other.need_privs_.at(i);
-    ObNeedPriv priv_new;
-    if (OB_FAIL(priv_new.deep_copy(priv_other, allocator))) {
-    } else {
-      need_privs_.push_back(priv_new);
-    }
+  if (OB_FAIL(ret)) {
+    reset();
   }
   return ret;
 }

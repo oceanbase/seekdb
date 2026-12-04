@@ -14,9 +14,60 @@
 
 use crate::directory::sync_path;
 use std::{
-    fmt, io,
+    fmt,
+    fs::File,
+    io,
     path::{Path, PathBuf},
 };
+
+/// Orders this file's writes before later writes on the same device.
+/// On macOS the writes may still be in the device cache on return.
+pub fn order_file_writes(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return barrier_sync(file);
+
+    #[cfg(not(target_os = "macos"))]
+    file.sync_all()
+}
+
+/// Like `order_file_writes`, using data-only sync on other platforms.
+pub fn order_file_data(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return barrier_sync(file);
+
+    #[cfg(not(target_os = "macos"))]
+    file.sync_data()
+}
+
+/// Adds the macOS device barrier after a directory sync or synchronous write.
+/// The file must be on the device that received those writes.
+pub fn order_device_writes(file: &File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    return barrier_sync(file);
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = file;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn barrier_sync(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    // The kernel falls back to F_FULLFSYNC if the filesystem lacks barrier support.
+    loop {
+        // SAFETY: The borrowed File keeps its descriptor open for fcntl.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC, 0) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum DirectorySyncError {

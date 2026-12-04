@@ -1409,6 +1409,7 @@ int ObLogTableScan::get_plan_item_info(PlanText &plan_text,
     if (OB_ISNULL(plan)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(explain_index_selection_info(buf, buf_len, pos))) {
+    } else if (plan_text.for_cached_plan_ && OB_FAIL(explain_storage_estimates(buf, buf_len, pos))) {
     } else if (OB_ISNULL(table_meta =
       plan->get_basic_table_metas().get_table_meta_by_table_id(table_id_))) {
       //do nothing
@@ -1776,6 +1777,31 @@ int ObLogTableScan::explain_index_selection_info(char *buf,
         if (OB_FAIL(ret)) {
         } else if (OB_FAIL(BUF_PRINTF("]"))) {
         } else { /* Do nothing */ }
+      }
+    }
+  }
+  return ret;
+}
+
+int ObLogTableScan::explain_storage_estimates(char *buf, int64_t buf_len, int64_t &pos) const
+{
+  int ret = OB_SUCCESS;
+  const ObIArray<ObEstRowCountRecord> &est_records = get_est_row_count_record();
+  if (OB_SUCC(ret) && est_records.count() > 0) {
+    // print est row count infos
+    if (OB_FAIL(BUF_PRINTF(", estimation info[table_id:%" PRId64 ",", est_records.at(0).table_id_))) {
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < est_records.count(); ++i) {
+      const ObEstRowCountRecord &record = est_records.at(i);
+      if (OB_FAIL(BUF_PRINTF(
+                  " (table_type:%" PRId64 ", version:%" PRId64 "-%" PRId64 "-%" PRId64 ", logical_rc:%" PRId64 ", physical_rc:%" PRId64 ")%c",
+                  record.table_type_,
+                  record.version_range_.base_version_,
+                  record.version_range_.multi_version_start_,
+                  record.version_range_.snapshot_version_,
+                  record.logical_row_count_,
+                  record.physical_row_count_,
+                  i == est_records.count() - 1 ? ']' : ','))) {
       }
     }
   }

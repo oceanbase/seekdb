@@ -1571,10 +1571,11 @@ const ObGetStmtNeedPrivsFunc ObPrivilegeCheck::priv_check_funcs_[] =
 #undef OB_STMT_TYPE_DEF
 };
 
-int ObPrivilegeCheck::check_read_only(const ObSqlCtx &ctx,
-                                      const stmt::StmtType stmt_type,
-                                      const bool has_global_variable,
-                                      const ObStmtNeedPrivs &stmt_need_privs)
+template <typename T>
+static int check_stmt_read_only(const ObSqlCtx &ctx,
+                               const stmt::StmtType stmt_type,
+                               const bool has_global_variable,
+                               const T &stmt_need_privs)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(ctx.session_info_) || OB_ISNULL(ctx.schema_guard_)) {
@@ -1583,11 +1584,26 @@ int ObPrivilegeCheck::check_read_only(const ObSqlCtx &ctx,
     // super priv check
   } else {
     if (ObStmt::is_write_stmt(stmt_type, has_global_variable) &&
-        OB_FAIL(ctx.schema_guard_->verify_read_only(
-                                                    stmt_need_privs))) {
+        OB_FAIL(ctx.schema_guard_->verify_read_only(stmt_need_privs))) {
     }
   }
   return ret;
+}
+
+int ObPrivilegeCheck::check_read_only(const ObSqlCtx &ctx,
+                                      const stmt::StmtType stmt_type,
+                                      const bool has_global_variable,
+                                      const ObStmtNeedPrivs &stmt_need_privs)
+{
+  return check_stmt_read_only(ctx, stmt_type, has_global_variable, stmt_need_privs);
+}
+
+int ObPrivilegeCheck::check_read_only(const ObSqlCtx &ctx,
+                                      const stmt::StmtType stmt_type,
+                                      const bool has_global_variable,
+                                      const ObCachedStmtNeedPrivs &stmt_need_privs)
+{
+  return check_stmt_read_only(ctx, stmt_type, has_global_variable, stmt_need_privs);
 }
 
 /* New entry point for permission checking. */
@@ -1656,9 +1672,8 @@ int adjust_session_priv(ObSchemaGetterGuard &schema_guard,
   return ret;
 }
 
-int ObPrivilegeCheck::check_privilege(
-    const ObSqlCtx &ctx,
-    const ObStmtNeedPrivs &stmt_need_priv)
+template <typename T>
+static int check_stmt_privilege(const ObSqlCtx &ctx, const T &stmt_need_priv)
 {
   int ret = OB_SUCCESS;
   if (ctx.disable_privilege_check_ == PRIV_CHECK_FLAG_DISABLE) {
@@ -1684,6 +1699,20 @@ int ObPrivilegeCheck::check_privilege(
     }
   }
   return ret;
+}
+
+int ObPrivilegeCheck::check_privilege(
+    const ObSqlCtx &ctx,
+    const ObStmtNeedPrivs &stmt_need_priv)
+{
+  return check_stmt_privilege(ctx, stmt_need_priv);
+}
+
+int ObPrivilegeCheck::check_privilege(
+    const ObSqlCtx &ctx,
+    const ObCachedStmtNeedPrivs &stmt_need_priv)
+{
+  return check_stmt_privilege(ctx, stmt_need_priv);
 }
 
 int ObPrivilegeCheck::check_maintenance_priv(const ObSqlCtx &ctx,

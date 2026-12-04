@@ -110,17 +110,17 @@ int ObTableReplaceOp::check_need_exec_single_row()
     const ObDelCtDef *del_ctdef = replace_ctdef->del_ctdef_;
     if (OB_NOT_NULL(ins_ctdef)) {
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < ins_ctdef->trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < ins_ctdef->get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = ins_ctdef->trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = ins_ctdef->get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
     }
     if (OB_NOT_NULL(del_ctdef)) {
       for (int64_t j = 0;
-          OB_SUCC(ret) && !execute_single_row_ && j < del_ctdef->trig_ctdef_.tg_args_.count();
+          OB_SUCC(ret) && !execute_single_row_ && j < del_ctdef->get_trigger_ctdef().tg_args_.count();
           ++j) {
-        const ObTriggerArg &tri_arg = del_ctdef->trig_ctdef_.tg_args_.at(j);
+        const ObTriggerArg &tri_arg = del_ctdef->get_trigger_ctdef().tg_args_.at(j);
         execute_single_row_ = tri_arg.is_execute_single_row();
       }
     } else {

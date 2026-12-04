@@ -41,7 +41,6 @@ ObDMLRunningCtx::ObDMLRunningCtx(
     allocator_(allocator),
     dml_flag_(dml_flag),
     relative_table_(),
-    col_map_(nullptr),
     col_descs_(nullptr),
     column_ids_(nullptr),
     datum_row_(),
@@ -145,8 +144,6 @@ int ObDMLRunningCtx::prepare_column_info(const common::ObIArray<uint64_t> &colum
     col_descs_ = &(dml_param_.table_param_->get_col_descs());
     if (col_descs_->count() <= 0) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (ObDmlFlag::DF_UPDATE == dml_flag_) {
-      col_map_ = &(dml_param_.table_param_->get_col_map());
     }
     if (OB_SUCC(ret)) {
       for (int64_t i = 0; OB_SUCC(ret) && i < relative_table_.get_rowkey_column_num(); ++i) {

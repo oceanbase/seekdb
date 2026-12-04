@@ -100,12 +100,11 @@ namespace sql
   struct NumberingCtx
   {
     NumberingCtx () :
-      num_(0), num_include_monitoring_dump_(0), branch_id_(0), op_id_(0), plan_depth_(0), going_up_(false) {}
+      num_(0), num_include_monitoring_dump_(0), branch_id_(0), op_id_(0), going_up_(false) {}
     uint64_t num_;
     uint64_t num_include_monitoring_dump_;
     uint64_t branch_id_;
     uint64_t op_id_;
-    int64_t plan_depth_; // Operator indentation level in the plan tree, top-level operators start from 0
     bool going_up_;
   };
 

@@ -25,8 +25,8 @@ namespace storage
 {
 
 ObTableScanRange::ObTableScanRange()
-  : rowkeys_(),
-    ranges_(),
+  : rowkeys_(sizeof(ObDatumRowkey)),
+    ranges_(sizeof(ObDatumRange)),
     allocator_(nullptr),
     status_(EMPTY),
     enable_new_false_range_(false),
@@ -164,6 +164,7 @@ int ObTableScanRange::init_rowkeys(
   if (OB_UNLIKELY(nullptr == allocator_)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "Invalid argument to init rowkeys", K(ret));
+  } else if (OB_FAIL(rowkeys_.reserve(ranges.count()))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); i++) {
       ObDatumRowkey datum_rowkey;
@@ -197,6 +198,7 @@ int ObTableScanRange::init_datum_rowkeys(
   // The DAS lookup arena outlives this scan, including rescan. Only the rowkey
   // wrappers are ours; do not free the producer's datums on reset.
   owns_rowkey_datums_ = false;
+  ret = rowkeys_.reserve(keys.count());
   for (int64_t i = 0; OB_SUCC(ret) && i < keys.count(); ++i) {
     const DatumLookupKey &key = keys.at(i);
     if (OB_UNLIKELY(!key.is_valid())) {
@@ -233,6 +235,7 @@ int ObTableScanRange::init_ranges(
     datum_range.set_whole_range();
     if (OB_FAIL(ranges_.push_back(datum_range))) {
     }
+  } else if (OB_FAIL(ranges_.reserve(ranges.count()))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); i++) {
       ObDatumRange datum_range;

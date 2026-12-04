@@ -1,0 +1,9 @@
+[package]
+name = "micro-block"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+cxx = "=1.0.202"
+smallvec = "1.16.2"

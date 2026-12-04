@@ -432,44 +432,79 @@ ObTableScanSpec::ObTableScanSpec(ObIAllocator &alloc, const ObPhyOperatorType ty
     limit_(NULL),
     offset_(NULL),
     frozen_version_(-1),
-    part_level_(ObPartitionLevel::PARTITION_LEVEL_MAX),
-    part_type_(ObPartitionFuncType::PARTITION_FUNC_TYPE_MAX),
-    subpart_type_(ObPartitionFuncType::PARTITION_FUNC_TYPE_MAX),
-    part_expr_(NULL),
-    subpart_expr_(NULL),
-    part_range_pos_(alloc),
-    subpart_range_pos_(alloc),
-    part_dep_cols_(alloc),
-    subpart_dep_cols_(alloc),
-    table_row_count_(0),
-    output_row_count_(0),
-    phy_query_range_row_count_(0),
-    query_range_row_count_(0),
-    index_back_row_count_(0),
-    est_records_(alloc),
-    available_index_name_(alloc),
-    pruned_index_name_(alloc),
-    unstable_index_name_(alloc),
     ddl_output_cids_(alloc),
     tsc_ctdef_(alloc),
     pdml_partition_id_(NULL),
     flags_(0),
     id_col_idx_(0),
     partition_id_calc_type_(0),
-    parser_name_(),
-    parser_properties_(),
-    est_cost_simple_info_(),
-    lob_inrow_threshold_(OB_DEFAULT_LOB_INROW_THRESHOLD)
+    fts_parser_config_(nullptr),
+    lob_inrow_threshold_(OB_DEFAULT_LOB_INROW_THRESHOLD),
+    est_cost_simple_info_(nullptr),
+    partition_range_pruning_(nullptr)
 {
 }
 
-OB_SERIALIZE_MEMBER((ObTableScanSpec, ObOpSpec),
-                    table_ref_id_,
-                    ref_table_id_,
-                    flags_,
-                    limit_,
-                    offset_,
-                    frozen_version_,
+ObTableScanSpec::~ObTableScanSpec()
+{
+  FtsParserConfig::release(tsc_ctdef_.allocator_, fts_parser_config_);
+  release_partition_range_pruning();
+}
+
+int ObTableScanSpec::set_est_cost_simple_info(const ObCostTableScanSimpleInfo &info)
+{
+  int ret = OB_SUCCESS;
+  if (nullptr != est_cost_simple_info_) {
+    *est_cost_simple_info_ = info;
+  } else if (OB_ISNULL(est_cost_simple_info_ =
+                           OB_NEWx(ObCostTableScanSimpleInfo, &tsc_ctdef_.allocator_, info))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  return ret;
+}
+
+const ObCostTableScanSimpleInfo &ObTableScanSpec::get_est_cost_simple_info() const
+{
+  static const ObCostTableScanSimpleInfo default_info;
+  return nullptr == est_cost_simple_info_ ? default_info : *est_cost_simple_info_;
+}
+
+ObTableScanSpec::PartitionRangePruning::PartitionRangePruning(ObIAllocator &alloc)
+  : part_level_(ObPartitionLevel::PARTITION_LEVEL_MAX),
+    part_type_(ObPartitionFuncType::PARTITION_FUNC_TYPE_MAX),
+    subpart_type_(ObPartitionFuncType::PARTITION_FUNC_TYPE_MAX),
+    part_expr_(nullptr),
+    subpart_expr_(nullptr),
+    part_range_pos_(alloc),
+    subpart_range_pos_(alloc),
+    part_dep_cols_(alloc),
+    subpart_dep_cols_(alloc)
+{
+}
+
+int ObTableScanSpec::init_partition_range_pruning(PartitionRangePruning *&pruning)
+{
+  int ret = OB_SUCCESS;
+  if (nullptr == partition_range_pruning_) {
+    ObIAllocator *allocator = &tsc_ctdef_.allocator_;
+    if (OB_ISNULL(partition_range_pruning_ = OB_NEWx(PartitionRangePruning, allocator, *allocator))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  pruning = partition_range_pruning_;
+  return ret;
+}
+
+void ObTableScanSpec::release_partition_range_pruning()
+{
+  if (nullptr != partition_range_pruning_) {
+    partition_range_pruning_->~PartitionRangePruning();
+    tsc_ctdef_.allocator_.free(partition_range_pruning_);
+    partition_range_pruning_ = nullptr;
+  }
+}
+
+OB_SERIALIZE_MEMBER(ObTableScanSpec::PartitionRangePruning,
                     part_level_,
                     part_type_,
                     subpart_type_,
@@ -478,15 +513,76 @@ OB_SERIALIZE_MEMBER((ObTableScanSpec, ObOpSpec),
                     part_range_pos_,
                     subpart_range_pos_,
                     part_dep_cols_,
-                    subpart_dep_cols_,
-                    tsc_ctdef_,
-                    pdml_partition_id_,
-                    ddl_output_cids_,
-                    id_col_idx_,
-                    partition_id_calc_type_,
-                    parser_name_,
-                    parser_properties_,
-                    lob_inrow_threshold_);
+                    subpart_dep_cols_);
+
+#define TABLE_SCAN_SPEC_FIELDS table_ref_id_, ref_table_id_, flags_, limit_, offset_, \
+  frozen_version_, tsc_ctdef_, pdml_partition_id_, ddl_output_cids_, id_col_idx_, \
+  partition_id_calc_type_, lob_inrow_threshold_
+
+OB_DEF_SERIALIZE(ObTableScanSpec)
+{
+  int ret = OB_SUCCESS;
+  BASE_SER((ObTableScanSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_ENCODE, TABLE_SCAN_SPEC_FIELDS);
+  if (OB_SUCC(ret) && is_fts_ddl_) {
+    if (OB_ISNULL(fts_parser_config_)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      LST_DO_CODE(OB_UNIS_ENCODE, fts_parser_config_->name_, fts_parser_config_->properties_);
+    }
+  }
+  const bool has_pruning = nullptr != partition_range_pruning_;
+  OB_UNIS_ENCODE(has_pruning);
+  if (has_pruning) {
+    OB_UNIS_ENCODE(*partition_range_pruning_);
+  }
+  return ret;
+}
+
+OB_DEF_DESERIALIZE(ObTableScanSpec)
+{
+  int ret = OB_SUCCESS;
+  release_partition_range_pruning();
+  BASE_DESER((ObTableScanSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_DECODE, TABLE_SCAN_SPEC_FIELDS);
+  FtsParserConfig::release(tsc_ctdef_.allocator_, fts_parser_config_);
+  if (OB_SUCC(ret) && is_fts_ddl_) {
+    ObString parser_name;
+    ObString parser_properties;
+    LST_DO_CODE(OB_UNIS_DECODE, parser_name, parser_properties);
+    if (OB_SUCC(ret) && OB_FAIL(FtsParserConfig::set(
+        tsc_ctdef_.allocator_, parser_name, parser_properties, fts_parser_config_))) {
+    }
+  }
+  bool has_pruning = false;
+  OB_UNIS_DECODE(has_pruning);
+  if (OB_SUCC(ret) && has_pruning) {
+    PartitionRangePruning *pruning = nullptr;
+    if (OB_FAIL(init_partition_range_pruning(pruning))) {
+    } else if (OB_FAIL(pruning->deserialize(buf, data_len, pos))) {
+      release_partition_range_pruning();
+    }
+  }
+  return ret;
+}
+
+OB_DEF_SERIALIZE_SIZE(ObTableScanSpec)
+{
+  int64_t len = 0;
+  BASE_ADD_LEN((ObTableScanSpec, ObOpSpec));
+  LST_DO_CODE(OB_UNIS_ADD_LEN, TABLE_SCAN_SPEC_FIELDS);
+  if (is_fts_ddl_ && nullptr != fts_parser_config_) {
+    LST_DO_CODE(OB_UNIS_ADD_LEN, fts_parser_config_->name_, fts_parser_config_->properties_);
+  }
+  const bool has_pruning = nullptr != partition_range_pruning_;
+  OB_UNIS_ADD_LEN(has_pruning);
+  if (has_pruning) {
+    OB_UNIS_ADD_LEN(*partition_range_pruning_);
+  }
+  return len;
+}
+
+#undef TABLE_SCAN_SPEC_FIELDS
 
 DEF_TO_STRING(ObTableScanSpec)
 {
@@ -510,141 +606,11 @@ DEF_TO_STRING(ObTableScanSpec)
        K(report_col_checksum_),
        K_(ddl_output_cids),
        K_(id_col_idx),
-       K_(parser_name),
-       K_(parser_properties),
+       "parser_name", nullptr == fts_parser_config_ ? ObString() : fts_parser_config_->name_,
+       "parser_properties", nullptr == fts_parser_config_ ? ObString() : fts_parser_config_->properties_,
        K_(lob_inrow_threshold));
   J_OBJ_END();
   return pos;
-}
-
-int ObTableScanSpec::set_est_row_count_record(const ObIArray<ObEstRowCountRecord> &est_records)
-{
-  int ret = OB_SUCCESS;
-  OZ(est_records_.init(est_records.count()));
-  OZ(append(est_records_, est_records));
-  return ret;
-}
-
-int ObTableScanSpec::set_available_index_name(const ObIArray<ObString> &idx_name,
-                                              ObIAllocator &phy_alloc)
-{
-  int ret = OB_SUCCESS;
-  OZ(available_index_name_.init(idx_name.count()));
-  FOREACH_CNT_X(n, idx_name, OB_SUCC(ret)) {
-    ObString name;
-    OZ(ob_write_string(phy_alloc, *n, name));
-    OZ(available_index_name_.push_back(name));
-  }
-  return ret;
-}
-
-int ObTableScanSpec::set_unstable_index_name(const ObIArray<ObString> &idx_name,
-                                             ObIAllocator &phy_alloc)
-{
-  int ret = OB_SUCCESS;
-  OZ(unstable_index_name_.init(idx_name.count()));
-  FOREACH_CNT_X(n, idx_name, OB_SUCC(ret)) {
-    ObString name;
-    OZ(ob_write_string(phy_alloc, *n, name));
-    OZ(unstable_index_name_.push_back(name));
-  }
-  return ret;
-}
-
-int ObTableScanSpec::set_pruned_index_name(const ObIArray<ObString> &idx_name,
-                                           ObIAllocator &phy_alloc)
-{
-  int ret = OB_SUCCESS;
-  OZ(pruned_index_name_.init(idx_name.count()));
-  FOREACH_CNT_X(n, idx_name, OB_SUCC(ret)) {
-    ObString name;
-    OZ(ob_write_string(phy_alloc, *n, name));
-    OZ(pruned_index_name_.push_back(name));
-  }
-  return ret;
-}
-
-int ObTableScanSpec::explain_index_selection_info(
-    char *buf, int64_t buf_len, int64_t &pos) const
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(BUF_PRINTF(
-                "table_rows:%" PRId64 ", physical_range_rows:%" PRId64 ", logical_range_rows:%" PRId64 ", "
-                "index_back_rows:%" PRId64 ", output_rows:%" PRId64 "",
-                table_row_count_, phy_query_range_row_count_, query_range_row_count_,
-                index_back_row_count_, output_row_count_))) {
-  }
-  if (OB_SUCC(ret) && available_index_name_.count() > 0) {
-    // print available index id
-    if (OB_FAIL(BUF_PRINTF(", avaiable_index_name["))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < available_index_name_.count(); ++i) {
-      if (OB_FAIL(BUF_PRINTF("%.*s", available_index_name_.at(i).length(),
-                             available_index_name_.at(i).ptr()))) {
-      } else if (i != available_index_name_.count() - 1) {
-        if (OB_FAIL(BUF_PRINTF(","))) {
-        } else { /* do nothing*/ }
-      } else { /* do nothing*/ }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(BUF_PRINTF("]"))) {
-      } else { /* Do nothing */ }
-    } else { /* Do nothing */ }
-  }
-
-  if (OB_SUCC(ret) && pruned_index_name_.count() > 0) {
-    if (OB_FAIL(BUF_PRINTF(", pruned_index_name["))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < pruned_index_name_.count(); ++i) {
-      if (OB_FAIL(BUF_PRINTF("%.*s", pruned_index_name_.at(i).length(),
-                             pruned_index_name_.at(i).ptr()))) {
-      } else if (i != pruned_index_name_.count() - 1) {
-        if (OB_FAIL(BUF_PRINTF(","))) {
-        } else { /* do nothing*/ }
-      } else { /* do nothing*/ }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(BUF_PRINTF("]"))) {
-      } else { /* Do nothing */ }
-    } else { /* Do nothing */ }
-  }
-
-  if (OB_SUCC(ret) && unstable_index_name_.count() > 0) {
-    if (OB_FAIL(BUF_PRINTF(", unstable_index_name["))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < unstable_index_name_.count(); ++i) {
-      if (OB_FAIL(BUF_PRINTF("%.*s", unstable_index_name_.at(i).length(),
-                             unstable_index_name_.at(i).ptr()))) {
-      } else if (i != unstable_index_name_.count() - 1) {
-        if (OB_FAIL(BUF_PRINTF(","))) {
-        } else { /* do nothing*/ }
-      } else { /* do nothing*/ }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(BUF_PRINTF("]"))) {
-      } else { /* Do nothing */ }
-    } else { /* Do nothing */ }
-  }
-
-  if (OB_SUCC(ret) && est_records_.count() > 0) {
-    // print est row count infos
-    if (OB_FAIL(BUF_PRINTF(", estimation info[table_id:%" PRId64 ",", est_records_.at(0).table_id_))) {
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < est_records_.count(); ++i) {
-      const ObEstRowCountRecord &record = est_records_.at(i);
-      if (OB_FAIL(BUF_PRINTF(
-                  " (table_type:%" PRId64 ", version:%" PRId64 "-%" PRId64 "-%" PRId64 ", logical_rc:%" PRId64 ", physical_rc:%" PRId64 ")%c",
-                  record.table_type_,
-                  record.version_range_.base_version_,
-                  record.version_range_.multi_version_start_,
-                  record.version_range_.snapshot_version_,
-                  record.logical_row_count_,
-                  record.physical_row_count_,
-                  i == est_records_.count() - 1 ? ']' : ','))) {
-      }
-    }
-  }
-  return ret;
 }
 
 ObTableScanOp::ObTableScanOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
@@ -664,8 +630,8 @@ ObTableScanOp::ObTableScanOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOp
     ddl_checksum_accumulated_(false),
     report_checksum_(false),
     in_rescan_(false),
-    domain_index_(),
-    fts_index_(),
+    domain_index_(nullptr),
+    fts_index_(nullptr),
     output_   (nullptr),
     fold_iter_(nullptr),
     iter_tree_(nullptr),
@@ -680,6 +646,7 @@ ObTableScanOp::ObTableScanOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOp
 
 ObTableScanOp::~ObTableScanOp()
 {
+  destroy_index_caches();
 }
 
 OB_INLINE int ObTableScanOp::create_one_das_task(DASRuntimeTabletAccess *tablet_access)
@@ -1307,22 +1274,22 @@ int ObTableScanOp::prepare_range_for_each_index(int64_t group_idx,
         } else {
           ObQueryRangeArray key_ranges;
           const ObDASScanCtDef *scan_ctdef = static_cast<const ObDASScanCtDef*>(scan_rtdef->ctdef_);
-          const ObQueryRangeProvider &query_range_provider = scan_ctdef->get_query_range_provider();
+          const ObQueryRangeProvider *query_range_provider = scan_ctdef->get_query_range_provider();
           scan_rtdef->key_ranges_.reuse();
           scan_rtdef->mbr_filters_.reuse();
-          if (OB_UNLIKELY(!query_range_provider.has_range())) {
+          if (OB_UNLIKELY(nullptr == query_range_provider || !query_range_provider->has_range())) {
             // virtual table, do nothing
-          } else if (query_range_provider.is_contain_geo_filters() &&
+          } else if (query_range_provider->is_contain_geo_filters() &&
                     OB_FAIL(ObSQLUtils::extract_geo_query_range(
-                    query_range_provider,
+                    *query_range_provider,
                     allocator,
                     ctx_,
                     key_ranges,
                     scan_rtdef->mbr_filters_,
                     ObBasicSessionInfo::create_dtc_params(ctx_.get_my_session())))) {
-          } else if (!query_range_provider.is_contain_geo_filters() &&
+          } else if (!query_range_provider->is_contain_geo_filters() &&
                     OB_FAIL(ObSQLUtils::extract_pre_query_range(
-                    query_range_provider,
+                    *query_range_provider,
                     allocator,
                     ctx_,
                     key_ranges,
@@ -1351,7 +1318,7 @@ int ObTableScanOp::set_need_check_outrow_lob()
 {
   int ret = OB_SUCCESS;
   for (int64_t i = 0; OB_SUCC(ret) && MY_SPEC.need_check_outrow_lob_ && i < MY_SPEC.output_.count(); ++i) {
-    const ObExpr *e = MY_SPEC.output_[i];
+    const ObExpr *e = MY_SPEC.output_.at(i);
     if (OB_ISNULL(e)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (e->obj_meta_.is_lob_storage()) {
@@ -1386,8 +1353,18 @@ int ObTableScanOp::inner_open()
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(ObDASUtils::check_nested_sql_mutating(MY_SPEC.ref_table_id_, ctx_, true))) {
   } else if (OB_FAIL(init_table_scan_rtdef())) {
-  } else if (MY_SPEC.is_fts_ddl_ && OB_FAIL(fts_index_.init(MY_SPEC.is_fts_index_aux_, MY_SPEC.parser_name_,
-          MY_SPEC.parser_properties_))) {
+  } else if (MY_SPEC.is_fts_ddl_ && OB_ISNULL(MY_SPEC.fts_parser_config_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (MY_SPEC.is_fts_ddl_ && OB_ISNULL(fts_index_) &&
+             OB_ISNULL(fts_index_ = OB_NEWx(ObFTIndexRowCache, &ctx_.get_allocator()))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (MY_SPEC.is_fts_ddl_ &&
+             OB_FAIL(fts_index_->init(MY_SPEC.is_fts_index_aux_, MY_SPEC.fts_parser_config_->name_,
+                                     MY_SPEC.fts_parser_config_->properties_))) {
+  } else if (OB_UNLIKELY(MY_SPEC.is_spatial_ddl() || MY_SPEC.is_multivalue_ddl() || MY_SPEC.is_spiv_ddl()) &&
+             OB_ISNULL(domain_index_) &&
+             OB_ISNULL(domain_index_ = OB_NEWx(ObDomainIndexCache, &ctx_.get_allocator()))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     if (MY_SPEC.report_col_checksum_) {
       if (PHY_TABLE_SCAN == MY_SPEC.get_type()) {
@@ -1463,7 +1440,9 @@ int ObTableScanOp::inner_close()
     }
   }
   if (OB_SUCC(ret)) {
-    fts_index_.reuse();
+    if (OB_NOT_NULL(fts_index_)) {
+      fts_index_->reuse();
+    }
     iter_end_ = false;
     need_init_before_get_row_ = true;
     rand_scan_processor_.reset();
@@ -1517,8 +1496,22 @@ void ObTableScanOp::destroy()
   }
   output_ = nullptr;
   scan_iter_ = nullptr;
-  domain_index_.~ObDomainIndexCache();
+  destroy_index_caches();
   rand_scan_processor_.reset();
+}
+
+void ObTableScanOp::destroy_index_caches()
+{
+  if (OB_NOT_NULL(fts_index_)) {
+    fts_index_->~ObFTIndexRowCache();
+    ctx_.get_allocator().free(fts_index_);
+    fts_index_ = nullptr;
+  }
+  if (OB_NOT_NULL(domain_index_)) {
+    domain_index_->~ObDomainIndexCache();
+    ctx_.get_allocator().free(domain_index_);
+    domain_index_ = nullptr;
+  }
 }
 
 void ObTableScanOp::init_scan_monitor_info()
@@ -2266,21 +2259,20 @@ int ObTableScanOp::cherry_pick_range_by_tablet_id(ObDASScanOp *scan_op)
   ObIArray<ObSpatialMBR> &mbr_filters = scan_op->get_scan_param().mbr_filters_;
   const ObIArray<ObNewRange> &input_ranges = MY_INPUT.key_ranges_;
   const ObIArray<ObSpatialMBR> &input_filters = MY_INPUT.mbr_filters_;
-  bool add_all = false;
+  const auto *pruning = MY_SPEC.get_partition_range_pruning();
+  const bool add_all = nullptr == pruning
+      || ObPartitionLevel::PARTITION_LEVEL_MAX == pruning->part_level_
+      || ObPartitionLevel::PARTITION_LEVEL_ZERO == pruning->part_level_
+      || input_ranges.count() <= 1
+      || pruning->part_range_pos_.empty()
+      || (ObPartitionLevel::PARTITION_LEVEL_TWO == pruning->part_level_
+          && pruning->subpart_range_pos_.empty());
   bool prune_all = true;
-  if (ObPartitionLevel::PARTITION_LEVEL_MAX == MY_SPEC.part_level_
-      || ObPartitionLevel::PARTITION_LEVEL_ZERO == MY_SPEC.part_level_
-      || (input_ranges.count() <= 1)) {
-    add_all = true;
-  } else if (MY_SPEC.part_range_pos_.count() == 0 ||
-            (ObPartitionLevel::PARTITION_LEVEL_TWO == MY_SPEC.part_level_
-             && MY_SPEC.subpart_range_pos_.count() == 0)) {
-    add_all = true;
-  }
   for (int64_t i = 0; OB_SUCC(ret) && i < input_ranges.count(); ++i) {
     clear_evaluated_flag();
     bool can_prune = false;
-    if (!add_all && OB_FAIL(can_prune_by_tablet_id(scan_op->get_tablet_id(), input_ranges.at(i), can_prune))) {
+    if (!add_all && OB_FAIL(can_prune_by_tablet_id(
+        *pruning, scan_op->get_tablet_id(), input_ranges.at(i), can_prune))) {
     } else if (add_all || !can_prune) {
       prune_all = false;
       if (OB_FAIL(scan_ranges.push_back(input_ranges.at(i)))) {
@@ -2307,7 +2299,8 @@ int ObTableScanOp::cherry_pick_range_by_tablet_id(ObDASScanOp *scan_op)
   return ret;
 }
 
-int ObTableScanOp::can_prune_by_tablet_id(const ObTabletID &tablet_id,
+int ObTableScanOp::can_prune_by_tablet_id(const ObTableScanSpec::PartitionRangePruning &pruning,
+                                          const ObTabletID &tablet_id,
                                           const ObNewRange &scan_range,
                                           bool &can_prune)
 {
@@ -2319,12 +2312,12 @@ int ObTableScanOp::can_prune_by_tablet_id(const ObTabletID &tablet_id,
   can_prune = true;
   if (OB_FAIL(DAS_CTX(ctx_).get_das_tablet_mapper(MY_CTDEF.scan_ctdef_.ref_table_id_, tablet_mapper))) {
   } else if (OB_FAIL(construct_partition_range(
-              allocator, MY_SPEC.part_type_, MY_SPEC.part_range_pos_,
-              scan_range, MY_SPEC.part_expr_, MY_SPEC.part_dep_cols_,
+              allocator, pruning.part_type_, pruning.part_range_pos_,
+              scan_range, pruning.part_expr_, pruning.part_dep_cols_,
               can_prune, partition_range))) {
   } else if (can_prune && OB_FAIL(construct_partition_range(
-              allocator, MY_SPEC.subpart_type_, MY_SPEC.subpart_range_pos_,
-              scan_range, MY_SPEC.subpart_expr_, MY_SPEC.subpart_dep_cols_,
+              allocator, pruning.subpart_type_, pruning.subpart_range_pos_,
+              scan_range, pruning.subpart_expr_, pruning.subpart_dep_cols_,
               can_prune, subpartition_range))) {
   } else if (can_prune) {
     ObSEArray<ObObjectID, 4> partition_ids;
@@ -2339,7 +2332,7 @@ int ObTableScanOp::can_prune_by_tablet_id(const ObTabletID &tablet_id,
       /*do nothing*/
     } else if (partition_ids.count() != 1) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (ObPartitionLevel::PARTITION_LEVEL_ONE == MY_SPEC.part_level_) {
+    } else if (ObPartitionLevel::PARTITION_LEVEL_ONE == pruning.part_level_) {
       if (tablet_ids.at(0) == tablet_id) {
         can_prune = false;
       }
@@ -2668,7 +2661,7 @@ int ObTableScanOp::add_ddl_column_checksum()
     ObDatum store_datum;
     for (int64_t i = 0; OB_SUCC(ret) && i < MY_SPEC.output_.count(); ++i) {
       ObDatum *datum = NULL;
-      const ObExpr *e = MY_SPEC.output_[i];
+      const ObExpr *e = MY_SPEC.output_.at(i);
       if (OB_ISNULL(e)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(e->eval(eval_ctx_, datum))) {
@@ -2706,7 +2699,7 @@ int ObTableScanOp::add_ddl_column_checksum_batch(const int64_t row_count)
 
     ObDatum store_datum;
     for (int64_t i = 0; OB_SUCC(ret) && i < MY_SPEC.output_.count(); ++i) {
-      const ObExpr *e = MY_SPEC.output_[i];
+      const ObExpr *e = MY_SPEC.output_.at(i);
       if (OB_ISNULL(e)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(e->eval_batch(eval_ctx_, *brs_.skip_, brs_.size_))) {
@@ -2755,7 +2748,7 @@ int ObTableScanOp::check_has_invalid_outrow_lob(const bool is_batch)
     ObDatum store_datum;
     for (int64_t i = 0; OB_SUCC(ret) && i < MY_SPEC.output_.count(); ++i) {
       ObDatum *datum = NULL;
-      const ObExpr *e = MY_SPEC.output_[i];
+      const ObExpr *e = MY_SPEC.output_.at(i);
       if (OB_ISNULL(e)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (!e->obj_meta_.is_lob_storage()) {
@@ -2856,11 +2849,11 @@ int ObTableScanOp::report_ddl_column_checksum()
 int ObTableScanOp::do_diagnosis(ObExecContext &exec_ctx, ObBitVector &skip)
 {
   int ret = OB_SUCCESS;
-  ObDiagnosisManager& diagnosis_manager = exec_ctx.get_diagnosis_manager();
-  if (OB_FAIL(output_->get_diagnosis_info(&diagnosis_manager))) {
+  ObDiagnosisManager *manager = nullptr;
+  if (OB_FAIL(exec_ctx.get_diagnosis_manager(manager))) {
+  } else if (OB_FAIL(output_->get_diagnosis_info(manager))) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(diagnosis_manager.do_diagnosis(skip,
-                                            exec_ctx.get_my_session()->get_diagnosis_limit_num()))){
+  } else if (OB_FAIL(manager->do_diagnosis(skip, exec_ctx.get_my_session()->get_diagnosis_limit_num()))) {
   }
   return ret;
 }
@@ -2913,23 +2906,18 @@ int ObTableScanOp::init_multivalue_index_rows()
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(extend_domain_obj_buffer(SAPTIAL_INDEX_DEFAULT_ROW_COUNT))) {
   } else {
-    domain_index_.dom_rows_ = new(buf) ObDomainIndexRow();
-    domain_index_.mbr_buffer_ = nullptr;
-    domain_index_.rowkey_count_ = data_rowkey_cnt;
-    domain_index_.column_count_ = column_count;
+    domain_index_->dom_rows_ = new(buf) ObDomainIndexRow();
+    domain_index_->mbr_buffer_ = nullptr;
+    domain_index_->rowkey_count_ = data_rowkey_cnt;
+    domain_index_->column_count_ = column_count;
 
     int64_t multivalue_col_id = scan_ctdef.multivalue_idx_;
     for (int i = 0; i < spec.ddl_output_cids_.count(); ++i) {
       if (multivalue_col_id == spec.ddl_output_cids_.at(i)) {
-        domain_index_.domain_column_idx_ = i;
+        domain_index_->domain_column_idx_ = i;
         break;
       }
     }
-
-    ObSQLSessionInfo *my_session = GET_MY_SESSION(ctx_);
-    
-
-    new (&domain_index_.alloc_) ObArenaAllocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
   }
 
   return ret;
@@ -2939,7 +2927,7 @@ int ObTableScanOp::extend_domain_obj_buffer(uint32_t size)
 {
   int ret = OB_SUCCESS;
 
-  if (domain_index_.record_count_ < size) {
+  if (domain_index_->record_count_ < size) {
     const ObExprPtrIArray &exprs = MY_SPEC.output_;
     uint32_t column_count = exprs.count() - 1;
     if (size < SAPTIAL_INDEX_DEFAULT_ROW_COUNT) {
@@ -2951,16 +2939,16 @@ int ObTableScanOp::extend_domain_obj_buffer(uint32_t size)
 
     if (OB_ISNULL(row_buf) || OB_ISNULL(docid_buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (domain_index_.rows_) {
-      ctx_.get_allocator().free(domain_index_.rows_);
-      domain_index_.rows_ = nullptr;
+    } else if (domain_index_->rows_) {
+      ctx_.get_allocator().free(domain_index_->rows_);
+      domain_index_->rows_ = nullptr;
     }
 
     if (OB_SUCC(ret)) {
-      domain_index_.rows_ = new (row_buf) blocksstable::ObDatumRow[size];
-      domain_index_.record_count_ = size;
+      domain_index_->rows_ = new (row_buf) blocksstable::ObDatumRow[size];
+      domain_index_->record_count_ = size;
       for (uint32_t i = 0; OB_SUCC(ret) && i < size; i++) {
-        if (OB_FAIL(domain_index_.rows_[i].init(column_count))) {
+        if (OB_FAIL(domain_index_->rows_[i].init(column_count))) {
         }
       }
     }
@@ -3025,7 +3013,7 @@ int ObTableScanOp::multivalue_get_pure_data(
       ObDatum *datum = nullptr;
       ObExpr *expr = exprs.at(j);
 
-      if (j == domain_index_.domain_column_idx_) {
+      if (j == domain_index_->domain_column_idx_) {
       } else if (OB_FAIL(expr->eval(eval_ctx_, datum))) {
       } else if (OB_FAIL(datum->to_obj(tmp_objs[j], expr->obj_meta_))) {
       } else {
@@ -3050,20 +3038,20 @@ int ObTableScanOp::inner_get_next_multivalue_index_row()
 {
   int ret = OB_SUCCESS;
   bool need_ignore_null = false;
-  if (OB_ISNULL(domain_index_.dom_rows_)) {
+  if (OB_ISNULL(domain_index_->dom_rows_)) {
     if (OB_FAIL(init_multivalue_index_rows())) {
     }
   }
   if (OB_SUCC(ret)) {
-    while (OB_SUCC(ret) && domain_index_.domain_row_index_ >= domain_index_.dom_rows_->count()) {
+    while (OB_SUCC(ret) && domain_index_->domain_row_index_ >= domain_index_->dom_rows_->count()) {
       need_ignore_null = false;
       if (OB_FAIL(ObTableScanOp::inner_get_next_row_implement())) {
         if (OB_ITER_END != ret) {
         }
       } else {
-        domain_index_.dom_rows_->reuse();
-        domain_index_.domain_row_index_ = 0;
-        domain_index_.alloc_.reset();
+        domain_index_->dom_rows_->reuse();
+        domain_index_->domain_row_index_ = 0;
+        domain_index_->alloc_.reset();
 
         const char* data = nullptr;
         uint32_t record_num = 0;
@@ -3071,7 +3059,7 @@ int ObTableScanOp::inner_get_next_multivalue_index_row()
         bool is_save_rowkey = false;
 
         const ObDASScanCtDef &scan_ctdef = MY_CTDEF.scan_ctdef_;
-        int64_t multivalue_idx = domain_index_.domain_column_idx_;
+        int64_t multivalue_idx = domain_index_->domain_column_idx_;
 
 
         ObIndexType index_type = static_cast<ObIndexType>(scan_ctdef.multivalue_type_);
@@ -3085,7 +3073,7 @@ int ObTableScanOp::inner_get_next_multivalue_index_row()
 
         if (multivalue_idx < 0 || multivalue_idx > column_count - 1) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(multivalue_get_pure_data(domain_index_.alloc_, data, data_len,
+        } else if (OB_FAIL(multivalue_get_pure_data(domain_index_->alloc_, data, data_len,
                                      rowkey_start, rowkey_end, record_num, is_save_rowkey, use_docid))) {
         } else if (record_num == 0 && is_unique_index) {
           need_ignore_null = true;
@@ -3097,7 +3085,7 @@ int ObTableScanOp::inner_get_next_multivalue_index_row()
           int64_t pos = sizeof(uint32_t);
 
           for (uint64_t i = 0; OB_SUCC(ret) && (i < record_num || !is_none_unique_done); i++) {
-            domain_index_.rows_[i].reuse();
+            domain_index_->rows_[i].reuse();
             for (uint32_t j = 0; OB_SUCC(ret) && j < column_count; ++j) {
               ObExpr *expr = exprs.at(j);
               if (j == multivalue_idx) {
@@ -3115,21 +3103,21 @@ int ObTableScanOp::inner_get_next_multivalue_index_row()
                   if (!tmp_obj.is_null()) {
                     tmp_obj.set_meta_type(col_type);
                   }
-                  if (OB_FAIL(domain_index_.rows_[i].storage_datums_[j].from_obj_enhance(tmp_obj))) {
+                  if (OB_FAIL(domain_index_->rows_[i].storage_datums_[j].from_obj_enhance(tmp_obj))) {
                   }
                 }
               } else {
                 ObDatum *datum = nullptr;
                 if (OB_FAIL(expr->eval(eval_ctx_, datum))) {
                 } else if (!is_save_rowkey && rowkey_start >= j && rowkey_end < j) {
-                  domain_index_.rows_[i].storage_datums_[j].set_null();
+                  domain_index_->rows_[i].storage_datums_[j].set_null();
                 } else {
-                  domain_index_.rows_[i].storage_datums_[j].shallow_copy_from_datum(*datum);
+                  domain_index_->rows_[i].storage_datums_[j].shallow_copy_from_datum(*datum);
                 }
               }
             }
 
-            if (OB_SUCC(ret) && OB_FAIL(domain_index_.dom_rows_->push_back(domain_index_.rows_ + i))) {
+            if (OB_SUCC(ret) && OB_FAIL(domain_index_->dom_rows_->push_back(domain_index_->rows_ + i))) {
             }
           }
           break;
@@ -3138,7 +3126,7 @@ int ObTableScanOp::inner_get_next_multivalue_index_row()
     }
     if (OB_SUCC(ret) && !need_ignore_null) {
       blocksstable::ObStorageDatum *store_datums =
-          (*(domain_index_.dom_rows_))[domain_index_.domain_row_index_++]->storage_datums_;
+          (*(domain_index_->dom_rows_))[domain_index_->domain_row_index_++]->storage_datums_;
       if (OB_FAIL(fill_generated_multivalue_column(store_datums))) {
       }
     }
@@ -3190,15 +3178,10 @@ int ObTableScanOp::init_spiv_index_rows()
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(extend_domain_obj_buffer(SAPTIAL_INDEX_DEFAULT_ROW_COUNT))) {
   } else {
-    domain_index_.dom_rows_ = new(buf) ObDomainIndexRow();
-    domain_index_.mbr_buffer_ = nullptr;
-    domain_index_.rowkey_count_ = data_rowkey_cnt;
-    domain_index_.column_count_ = column_count;
-
-    ObSQLSessionInfo *my_session = GET_MY_SESSION(ctx_);
-    
-
-    new (&domain_index_.alloc_) ObArenaAllocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
+    domain_index_->dom_rows_ = new(buf) ObDomainIndexRow();
+    domain_index_->mbr_buffer_ = nullptr;
+    domain_index_->rowkey_count_ = data_rowkey_cnt;
+    domain_index_->column_count_ = column_count;
   }
 
   return ret;
@@ -3233,15 +3216,15 @@ int ObTableScanOp::generate_sparse_vector_index_row(
     ObArrayFixedSize<float> *values = static_cast<ObArrayFixedSize<float> *>(sparse_vec_ptr->get_value_array());
 
     for (int64_t i = 0; OB_SUCC(ret) && i < dim_count; ++i) {
-      domain_index_.rows_[i].reuse();
+      domain_index_->rows_[i].reuse();
       uint32_t dim = (*keys)[i];
       float value = (*values)[i];
 
-      domain_index_.rows_[i].storage_datums_[dim_idx].set_uint32(dim);
-      domain_index_.rows_[i].storage_datums_[docid_idx].shallow_copy_from_datum(docid_datum);
-      domain_index_.rows_[i].storage_datums_[value_idx].set_float(value);
-      domain_index_.rows_[i].storage_datums_[vec_idx].set_null();
-      if (OB_FAIL(domain_index_.dom_rows_->push_back(domain_index_.rows_ + i))) {
+      domain_index_->rows_[i].storage_datums_[dim_idx].set_uint32(dim);
+      domain_index_->rows_[i].storage_datums_[docid_idx].shallow_copy_from_datum(docid_datum);
+      domain_index_->rows_[i].storage_datums_[value_idx].set_float(value);
+      domain_index_->rows_[i].storage_datums_[vec_idx].set_null();
+      if (OB_FAIL(domain_index_->dom_rows_->push_back(domain_index_->rows_ + i))) {
       }
     }
   }
@@ -3322,7 +3305,7 @@ int ObTableScanOp::get_sparse_vector_data(
 int ObTableScanOp::inner_get_next_spiv_index_row()
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(domain_index_.dom_rows_)) {
+  if (OB_ISNULL(domain_index_->dom_rows_)) {
     if (OB_FAIL(init_spiv_index_rows())) {
     }
   }
@@ -3333,17 +3316,17 @@ int ObTableScanOp::inner_get_next_spiv_index_row()
     int64_t docid_idx = OB_INVALID_ID;
     int64_t dim_idx = OB_INVALID_ID;
     int64_t value_idx = OB_INVALID_ID;
-    ObIAllocator &allocator = domain_index_.alloc_;
+    ObIAllocator &allocator = domain_index_->alloc_;
     if (OB_FAIL(get_sparse_vector_index_column_idxs(sparse_vec_idx, dim_idx, docid_idx, value_idx))) {
     } else {
-      while (OB_SUCC(ret) && domain_index_.domain_row_index_ >= domain_index_.dom_rows_->count()) {
+      while (OB_SUCC(ret) && domain_index_->domain_row_index_ >= domain_index_->dom_rows_->count()) {
         if (OB_FAIL(ObTableScanOp::inner_get_next_row_implement())) {
           if (OB_ITER_END != ret) {
           }
         } else {
-          domain_index_.dom_rows_->reuse();
-          domain_index_.domain_row_index_ = 0;
-          domain_index_.alloc_.reset();
+          domain_index_->dom_rows_->reuse();
+          domain_index_->domain_row_index_ = 0;
+          domain_index_->alloc_.reset();
 
           need_ignore_null_or_empty = false;
           ObString sparse_vec_data;
@@ -3360,7 +3343,7 @@ int ObTableScanOp::inner_get_next_spiv_index_row()
     }
     if (OB_SUCC(ret) && !need_ignore_null_or_empty) {
       blocksstable::ObStorageDatum *store_datums =
-          (*(domain_index_.dom_rows_))[domain_index_.domain_row_index_++]->storage_datums_;
+          (*(domain_index_->dom_rows_))[domain_index_->domain_row_index_++]->storage_datums_;
       const ObExprPtrIArray &exprs = MY_SPEC.output_;
       for (int64_t i = 0; i < exprs.count() && OB_SUCC(ret); i++) {
         ObExpr *expr = exprs.at(i);
@@ -3381,20 +3364,20 @@ int ObTableScanOp::inner_get_next_spatial_index_row()
 {
   int ret = OB_SUCCESS;
   bool need_ignore_null = false;
-  if (OB_ISNULL(domain_index_.dom_rows_)) {
+  if (OB_ISNULL(domain_index_->dom_rows_)) {
     if (OB_FAIL(init_spatial_index_rows())) {
     }
   }
   if (OB_SUCC(ret)) {
-    if (domain_index_.domain_row_index_ >= domain_index_.dom_rows_->count()) {
+    if (domain_index_->domain_row_index_ >= domain_index_->dom_rows_->count()) {
       if (OB_FAIL(ObTableScanOp::inner_get_next_row_implement())) {
         if (OB_ITER_END != ret) {
         }
       } else {
-        domain_index_.dom_rows_->reuse();
-        domain_index_.domain_row_index_ = 0;
+        domain_index_->dom_rows_->reuse();
+        domain_index_->domain_row_index_ = 0;
         const ObExprPtrIArray &exprs = MY_SPEC.output_;
-        ObExpr *expr = exprs.at(domain_index_.geo_idx_);
+        ObExpr *expr = exprs.at(domain_index_->geo_idx_);
         ObDatum *in_datum = NULL;
         ObString geo_wkb;
         if (OB_FAIL(expr->eval(eval_ctx_, in_datum))) {
@@ -3407,7 +3390,7 @@ int ObTableScanOp::inner_get_next_spatial_index_row()
           common::ObISrsProvider *srs_provider = get_exec_ctx().get_srs_provider();
           
           ObSpatialCellIds cellids;
-          ObString mbr_val(0, static_cast<char *>(domain_index_.mbr_buffer_));
+          ObString mbr_val(0, static_cast<char *>(domain_index_->mbr_buffer_));
 
           ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);
           if (OB_FAIL(ObTextStringHelper::read_real_string_data(
@@ -3429,15 +3412,15 @@ int ObTableScanOp::inner_get_next_spatial_index_row()
             need_ignore_null = true;
           } else if (cellids.size() > SAPTIAL_INDEX_DEFAULT_ROW_COUNT) {
             ret = OB_ERR_UNEXPECTED;
-          } else if (OB_ISNULL(domain_index_.rows_)) {
+          } else if (OB_ISNULL(domain_index_->rows_)) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
           } else {
             for (uint64_t i = 0, datum_idx = 0; OB_SUCC(ret) && i < cellids.size(); i++) {
-              domain_index_.rows_[i].reuse();
-              domain_index_.rows_[i].storage_datums_[datum_idx].set_uint(cellids.at(i));
-              domain_index_.rows_[i].storage_datums_[datum_idx + 1].set_string(mbr_val);
+              domain_index_->rows_[i].reuse();
+              domain_index_->rows_[i].storage_datums_[datum_idx].set_uint(cellids.at(i));
+              domain_index_->rows_[i].storage_datums_[datum_idx + 1].set_string(mbr_val);
               // not set_collation_type(CS_TYPE_BINARY) and set_collation_level(CS_LEVEL_IMPLICIT)
-              if (OB_FAIL(domain_index_.dom_rows_->push_back(domain_index_.rows_ + i))) {
+              if (OB_FAIL(domain_index_->dom_rows_->push_back(domain_index_->rows_ + i))) {
               }
             }
           }
@@ -3448,7 +3431,7 @@ int ObTableScanOp::inner_get_next_spatial_index_row()
     }
     if (OB_SUCC(ret) && !need_ignore_null) {
       blocksstable::ObDatumRow *row =
-          (*(domain_index_.dom_rows_))[domain_index_.domain_row_index_++];
+          (*(domain_index_->dom_rows_))[domain_index_->domain_row_index_++];
       blocksstable::ObStorageDatum &cellid = row->storage_datums_[0];
       blocksstable::ObStorageDatum &mbr = row->storage_datums_[1];
       if (OB_FAIL(fill_generated_cellid_mbr(cellid, mbr))) {
@@ -3467,25 +3450,25 @@ int ObTableScanOp::init_spatial_index_rows()
   if (OB_ISNULL(buf) || OB_ISNULL(mbr_buffer) || OB_ISNULL(row_buf)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    domain_index_.dom_rows_ = new(buf) ObDomainIndexRow();
-    domain_index_.rows_ = new(row_buf) blocksstable::ObDatumRow[SAPTIAL_INDEX_DEFAULT_ROW_COUNT];
-    domain_index_.mbr_buffer_ = mbr_buffer;
+    domain_index_->dom_rows_ = new(buf) ObDomainIndexRow();
+    domain_index_->rows_ = new(row_buf) blocksstable::ObDatumRow[SAPTIAL_INDEX_DEFAULT_ROW_COUNT];
+    domain_index_->mbr_buffer_ = mbr_buffer;
     const ObExprPtrIArray &exprs = MY_SPEC.output_;
     const uint8_t spatial_expr_cnt = 3;
     uint8_t cnt = 0;
     for (uint32_t i = 0; OB_SUCC(ret) && i < SAPTIAL_INDEX_DEFAULT_ROW_COUNT; i++) {
-      if (OB_FAIL(domain_index_.rows_[i].init(SAPTIAL_INDEX_DEFAULT_COL_COUNT))) {
+      if (OB_FAIL(domain_index_->rows_[i].init(SAPTIAL_INDEX_DEFAULT_COL_COUNT))) {
       }
     }
     for (uint32_t i = 0; OB_SUCC(ret) && i < exprs.count() && cnt < spatial_expr_cnt; i++) {
       if (exprs.at(i)->type_ == T_FUN_SYS_SPATIAL_CELLID) {
-        domain_index_.cell_idx_ = i;
+        domain_index_->cell_idx_ = i;
         cnt++;
       } else if (exprs.at(i)->type_ == T_FUN_SYS_SPATIAL_MBR) {
-        domain_index_.mbr_idx_ = i;
+        domain_index_->mbr_idx_ = i;
         cnt++;
       } else if (exprs.at(i)->datum_meta_.type_ == ObGeometryType) {
-        domain_index_.geo_idx_ = i;
+        domain_index_->geo_idx_ = i;
         cnt++;
       }
     }
@@ -3508,7 +3491,7 @@ int ObTableScanOp::fill_generated_cellid_mbr(
     for (uint8_t i = 0; i < 2 && OB_SUCC(ret); i++) {
       ObObjDatumMapType type = i == 0 ? OBJ_DATUM_8BYTE_DATA : OBJ_DATUM_STRING;
       const blocksstable::ObStorageDatum &value = i == 0 ? cellid : mbr;
-      uint32_t idx = i == 0 ? domain_index_.cell_idx_ : domain_index_.mbr_idx_;
+      uint32_t idx = i == 0 ? domain_index_->cell_idx_ : domain_index_->mbr_idx_;
       ObExpr *expr = exprs.at(idx);
       ObDatum *datum = &expr->locate_datum_for_write(get_eval_ctx());
       ObEvalInfo *eval_info = &expr->get_eval_info(get_eval_ctx());
@@ -3526,12 +3509,12 @@ int ObTableScanOp::inner_get_next_fts_index_row()
 {
   int ret = OB_SUCCESS;
   blocksstable::ObDatumRow *row = nullptr;
-  if (OB_FAIL(fts_index_.get_next_row(row))) {
+  if (OB_FAIL(fts_index_->get_next_row(row))) {
     if (OB_ITER_END != ret) {
     } else if (OB_FAIL(fetch_next_fts_index_rows())) { // need overwrite return code
       if (OB_ITER_END != ret) {
       }
-    } else if (OB_FAIL(fts_index_.get_next_row(row))) {
+    } else if (OB_FAIL(fts_index_->get_next_row(row))) {
       if (OB_ITER_END != ret) {
       }
     }
@@ -3571,7 +3554,7 @@ int ObTableScanOp::fetch_next_fts_index_rows()
                                                             ft_expr->datum_meta_,
                                                             ft_expr->obj_meta_.has_lob_header(),
                                                             ft))) {
-      } else if (OB_FAIL(fts_index_.segment(ft_expr->obj_meta_, *doc_id_datum, ft)) &&OB_ITER_END != ret) {
+      } else if (OB_FAIL(fts_index_->segment(ft_expr->obj_meta_, *doc_id_datum, ft)) &&OB_ITER_END != ret) {
       } else if (OB_ITER_END == ret) {
         has_segment_word = false;
         ret = OB_SUCCESS;
