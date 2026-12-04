@@ -1019,52 +1019,95 @@ int ObConstraintTask::release_ddl_locks()
   return release_constraint_locks(release, object_id_, task_type_ == ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT, OB_TABLE_NOT_EXIST);
 }
 
+namespace oceanbase::sql::command
+{
+struct ConstraintTerminal
+{
+  ObConstraintTask &task;
+
+  int run(ConstraintTerminalStage stage)
+  {
+    return finish_constraint_task(*this, stage, task.is_inited_ ? OB_SUCCESS : OB_NOT_INIT,
+        task.snapshot_version_, OB_ERR_UNEXPECTED);
+  }
+
+  int rollback() { return task.rollback_failed_schema(); }
+  int cleanup() { return task.cleanup(); }
+  int release_snapshot(int64_t version) { return task.release_snapshot(version); }
+  int release_locks() { return task.release_ddl_locks(); }
+  int report() { return task.report_error_code(); }
+  int remove_record() { return task.remove_task_record(); }
+  void stop_retrying() { task.need_retry_ = false; }
+  void notify_parent() { task.notify_parent_task_on_finish(); }
+};
+
+int32_t rollback_terminal_constraint(ConstraintTerminal &task) noexcept
+{
+  return task.rollback();
+}
+
+void after_terminal_constraint_rollback(ConstraintTerminal &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_FAIL);
+}
+
+int32_t cleanup_terminal_constraint(ConstraintTerminal &task) noexcept
+{
+  return task.cleanup();
+}
+
+int32_t release_terminal_constraint_snapshot(ConstraintTerminal &task, int64_t version) noexcept
+{
+  return task.release_snapshot(version);
+}
+
+int32_t release_terminal_constraint_locks(ConstraintTerminal &task) noexcept
+{
+  return task.release_locks();
+}
+
+int32_t report_terminal_constraint(ConstraintTerminal &task) noexcept
+{
+  return task.report();
+}
+
+void after_terminal_constraint_report(ConstraintTerminal &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_SUCCESS);
+}
+
+int32_t remove_terminal_constraint_record(ConstraintTerminal &task) noexcept
+{
+  return task.remove_record();
+}
+
+void stop_terminal_constraint_retry(ConstraintTerminal &task) noexcept
+{
+  task.stop_retrying();
+}
+
+void notify_terminal_constraint_parent(ConstraintTerminal &task) noexcept
+{
+  task.notify_parent();
+}
+} // namespace oceanbase::sql::command
+
 int ObConstraintTask::cleanup_impl()
 {
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (snapshot_version_ > 0 && OB_FAIL(release_snapshot(snapshot_version_))) {
-  } else if (OB_FAIL(release_ddl_locks())) {
-  } else if (OB_FAIL(report_error_code())) {
-  }
-
-  DEBUG_SYNC(CONSTRAINT_SUCCESS);
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(remove_task_record())) {
-  } else {
-    need_retry_ = false;
-  }
-
-  if (OB_SUCC(ret)) {
-    notify_parent_task_on_finish();
-  }
-  return ret;
+  using namespace oceanbase::sql::command;
+  return ConstraintTerminal{*this}.run(ConstraintTerminalStage::Cleanup);
 }
 
 int ObConstraintTask::fail()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(rollback_failed_schema())) {
-  }
-  DEBUG_SYNC(CONSTRAINT_FAIL);
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(cleanup())) {
-  }
-  return ret;
+  using namespace oceanbase::sql::command;
+  return ConstraintTerminal{*this}.run(ConstraintTerminalStage::Failed);
 }
 
 int ObConstraintTask::succ()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(cleanup())) {
-  }
-  return ret;
+  using namespace oceanbase::sql::command;
+  return ConstraintTerminal{*this}.run(ConstraintTerminalStage::Succeeded);
 }
 
 namespace oceanbase::sql::command

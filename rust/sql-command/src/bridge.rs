@@ -4291,6 +4291,7 @@ mod ffi {
     }
 
     enum ConstraintSnapshotAction { Hold, Release }
+    enum ConstraintTerminalStage { Failed, Succeeded, Cleanup }
     enum ConstraintSnapshotStatus { Done, NotInitialized, InvalidArgument, Engine }
 
     struct ConstraintSnapshotCodes {
@@ -6732,6 +6733,17 @@ mod ffi {
         fn prepare_constraint_lock_owner(release: Pin<&mut ConstraintLockRelease>) -> i32;
         fn unlock_constraint_table(release: Pin<&mut ConstraintLockRelease>, target: ConstraintLockTarget) -> i32;
         fn end_constraint_lock_release(release: Pin<&mut ConstraintLockRelease>, commit: bool) -> i32;
+        type ConstraintTerminal;
+        fn rollback_terminal_constraint(task: Pin<&mut ConstraintTerminal>) -> i32;
+        fn after_terminal_constraint_rollback(task: Pin<&mut ConstraintTerminal>);
+        fn cleanup_terminal_constraint(task: Pin<&mut ConstraintTerminal>) -> i32;
+        fn release_terminal_constraint_snapshot(task: Pin<&mut ConstraintTerminal>, version: i64) -> i32;
+        fn release_terminal_constraint_locks(task: Pin<&mut ConstraintTerminal>) -> i32;
+        fn report_terminal_constraint(task: Pin<&mut ConstraintTerminal>) -> i32;
+        fn after_terminal_constraint_report(task: Pin<&mut ConstraintTerminal>);
+        fn remove_terminal_constraint_record(task: Pin<&mut ConstraintTerminal>) -> i32;
+        fn stop_terminal_constraint_retry(task: Pin<&mut ConstraintTerminal>);
+        fn notify_terminal_constraint_parent(task: Pin<&mut ConstraintTerminal>);
         type ConstraintSnapshot;
         fn open_constraint_snapshot_catalog(snapshot: Pin<&mut ConstraintSnapshot>) -> i32;
         fn read_constraint_snapshot_table(
@@ -8117,6 +8129,10 @@ mod ffi {
         ) -> i32;
         fn release_constraint_locks(
             release: Pin<&mut ConstraintLockRelease>, table_id: u64, foreign_key: bool, table_missing_code: i32,
+        ) -> i32;
+        fn finish_constraint_task(
+            task: Pin<&mut ConstraintTerminal>, stage: ConstraintTerminalStage,
+            ready: i32, snapshot_version: i64, unexpected_stage: i32,
         ) -> i32;
         fn execute_constraint_snapshot(
             snapshot: Pin<&mut ConstraintSnapshot>, action: ConstraintSnapshotAction,
@@ -15695,6 +15711,68 @@ fn release_constraint_locks(
         Err(LockError::Engine(code)) => code,
         Err(LockError::TableMissing) => table_missing_code,
     }
+}
+
+struct ConstraintTerminalWire<'a>(Pin<&'a mut ffi::ConstraintTerminal>);
+
+impl crate::constraint_cleanup::TerminalTask for ConstraintTerminalWire<'_> {
+    type Error = i32;
+
+    fn rollback(&mut self) -> Result<(), i32> {
+        service_result(ffi::rollback_terminal_constraint(self.0.as_mut()))
+    }
+
+    fn after_rollback(&mut self) {
+        ffi::after_terminal_constraint_rollback(self.0.as_mut());
+    }
+
+    fn cleanup(&mut self) -> Result<(), i32> {
+        service_result(ffi::cleanup_terminal_constraint(self.0.as_mut()))
+    }
+
+    fn release_snapshot(&mut self, version: i64) -> Result<(), i32> {
+        service_result(ffi::release_terminal_constraint_snapshot(self.0.as_mut(), version))
+    }
+
+    fn release_locks(&mut self) -> Result<(), i32> {
+        service_result(ffi::release_terminal_constraint_locks(self.0.as_mut()))
+    }
+
+    fn report_result(&mut self) -> Result<(), i32> {
+        service_result(ffi::report_terminal_constraint(self.0.as_mut()))
+    }
+
+    fn after_report(&mut self) {
+        ffi::after_terminal_constraint_report(self.0.as_mut());
+    }
+
+    fn remove_record(&mut self) -> Result<(), i32> {
+        service_result(ffi::remove_terminal_constraint_record(self.0.as_mut()))
+    }
+
+    fn stop_retrying(&mut self) {
+        ffi::stop_terminal_constraint_retry(self.0.as_mut());
+    }
+
+    fn notify_parent(&mut self) {
+        ffi::notify_terminal_constraint_parent(self.0.as_mut());
+    }
+}
+
+fn finish_constraint_task(
+    task: Pin<&mut ffi::ConstraintTerminal>, stage: ffi::ConstraintTerminalStage,
+    ready: i32, snapshot_version: i64, unexpected_stage: i32,
+) -> i32 {
+    use crate::constraint_cleanup::{finish_task, TerminalStage};
+
+    let stage = match stage {
+        ffi::ConstraintTerminalStage::Failed => TerminalStage::Failed,
+        ffi::ConstraintTerminalStage::Succeeded => TerminalStage::Succeeded,
+        ffi::ConstraintTerminalStage::Cleanup => TerminalStage::Cleanup,
+        _ => return unexpected_stage,
+    };
+    finish_task(&mut ConstraintTerminalWire(task), stage, service_result(ready), snapshot_version)
+        .err().unwrap_or(0)
 }
 
 struct ConstraintSnapshotWire<'a> {

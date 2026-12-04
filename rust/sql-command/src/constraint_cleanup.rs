@@ -70,6 +70,60 @@ pub(crate) fn release_locks<R: LockRelease>(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TerminalStage {
+    Failed,
+    Succeeded,
+    Cleanup,
+}
+
+pub(crate) trait TerminalTask {
+    type Error;
+
+    fn rollback(&mut self) -> Result<(), Self::Error>;
+    fn after_rollback(&mut self);
+    fn cleanup(&mut self) -> Result<(), Self::Error>;
+    fn release_snapshot(&mut self, version: i64) -> Result<(), Self::Error>;
+    fn release_locks(&mut self) -> Result<(), Self::Error>;
+    fn report_result(&mut self) -> Result<(), Self::Error>;
+    fn after_report(&mut self);
+    fn remove_record(&mut self) -> Result<(), Self::Error>;
+    fn stop_retrying(&mut self);
+    fn notify_parent(&mut self);
+}
+
+pub(crate) fn finish_task<T: TerminalTask>(
+    task: &mut T, stage: TerminalStage, ready: Result<(), T::Error>, snapshot_version: i64,
+) -> Result<(), T::Error> {
+    match stage {
+        TerminalStage::Failed => {
+            let rolled_back = ready.and_then(|()| task.rollback());
+            task.after_rollback();
+            rolled_back?;
+            task.cleanup()
+        }
+        TerminalStage::Succeeded => {
+            ready?;
+            task.cleanup()
+        }
+        TerminalStage::Cleanup => {
+            let reported = ready.and_then(|()| {
+                if snapshot_version > 0 {
+                    task.release_snapshot(snapshot_version)?;
+                }
+                task.release_locks()?;
+                task.report_result()
+            });
+            task.after_report();
+            reported?;
+            task.remove_record()?;
+            task.stop_retrying();
+            task.notify_parent();
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +243,122 @@ mod tests {
         let mut release = Release { failures: vec![(End(true), Engine(-10))], ..Release::default() };
         assert_eq!(release_locks(&mut release, 3, false), Err(Engine(-10)));
         assert_eq!(release.events.last(), Some(&End(true)));
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Step {
+        Rollback,
+        AfterRollback,
+        Cleanup,
+        ReleaseSnapshot(i64),
+        ReleaseLocks,
+        Report,
+        AfterReport,
+        Remove,
+        StopRetrying,
+        NotifyParent,
+    }
+
+    #[derive(Default)]
+    struct Terminal {
+        steps: Vec<Step>,
+        failure: Option<Step>,
+        snapshot: i64,
+    }
+
+    impl Terminal {
+        fn visit(&mut self, step: Step) -> Result<(), Step> {
+            self.steps.push(step);
+            if self.failure == Some(step) { Err(step) } else { Ok(()) }
+        }
+    }
+
+    impl TerminalTask for Terminal {
+        type Error = Step;
+
+        fn rollback(&mut self) -> Result<(), Step> {
+            self.visit(Step::Rollback)
+        }
+
+        fn after_rollback(&mut self) {
+            self.steps.push(Step::AfterRollback);
+        }
+
+        fn cleanup(&mut self) -> Result<(), Step> {
+            self.steps.push(Step::Cleanup);
+            let snapshot = self.snapshot;
+            finish_task(self, TerminalStage::Cleanup, Ok(()), snapshot)
+        }
+
+        fn release_snapshot(&mut self, version: i64) -> Result<(), Step> {
+            self.visit(Step::ReleaseSnapshot(version))
+        }
+
+        fn release_locks(&mut self) -> Result<(), Step> {
+            self.visit(Step::ReleaseLocks)
+        }
+
+        fn report_result(&mut self) -> Result<(), Step> {
+            self.visit(Step::Report)
+        }
+
+        fn after_report(&mut self) {
+            self.steps.push(Step::AfterReport);
+        }
+
+        fn remove_record(&mut self) -> Result<(), Step> {
+            self.visit(Step::Remove)
+        }
+
+        fn stop_retrying(&mut self) {
+            self.steps.push(Step::StopRetrying);
+        }
+
+        fn notify_parent(&mut self) {
+            self.steps.push(Step::NotifyParent);
+        }
+    }
+
+    #[test]
+    fn finishes_successful_and_rolled_back_tasks_through_common_cleanup() {
+        use Step::*;
+        use TerminalStage::{Failed, Succeeded};
+
+        let mut task = Terminal { snapshot: 20, ..Terminal::default() };
+        assert_eq!(finish_task(&mut task, Failed, Ok(()), 20), Ok(()));
+        assert_eq!(task.steps, [
+            Rollback, AfterRollback, Cleanup, ReleaseSnapshot(20), ReleaseLocks, Report,
+            AfterReport, Remove, StopRetrying, NotifyParent,
+        ]);
+
+        let mut task = Terminal::default();
+        assert_eq!(finish_task(&mut task, Succeeded, Ok(()), 0), Ok(()));
+        assert_eq!(task.steps, [
+            Cleanup, ReleaseLocks, Report, AfterReport, Remove, StopRetrying, NotifyParent,
+        ]);
+    }
+
+    #[test]
+    fn preserves_failure_and_does_not_notify_until_the_record_is_removed() {
+        use Step::*;
+
+        let mut task = Terminal { failure: Some(Rollback), ..Terminal::default() };
+        assert_eq!(finish_task(&mut task, TerminalStage::Failed, Ok(()), 20), Err(Rollback));
+        assert_eq!(task.steps, [Rollback, AfterRollback]);
+
+        for (failure, expected) in [
+            (ReleaseSnapshot(20), vec![ReleaseSnapshot(20), AfterReport]),
+            (ReleaseLocks, vec![ReleaseSnapshot(20), ReleaseLocks, AfterReport]),
+            (Report, vec![ReleaseSnapshot(20), ReleaseLocks, Report, AfterReport]),
+            (Remove, vec![ReleaseSnapshot(20), ReleaseLocks, Report, AfterReport, Remove]),
+        ] {
+            let mut task = Terminal { failure: Some(failure), ..Terminal::default() };
+            assert_eq!(finish_task(&mut task, TerminalStage::Cleanup, Ok(()), 20), Err(failure));
+            assert_eq!(task.steps, expected);
+        }
+
+        let mut task = Terminal::default();
+        assert_eq!(finish_task(&mut task, TerminalStage::Cleanup, Err(Cleanup), 20), Err(Cleanup));
+        assert_eq!(task.steps, [AfterReport]);
     }
 }
