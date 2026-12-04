@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX RS
 
 #include "ob_ddl_operator.h"
+#include "rootserver/ob_ddl_service.h"
 #include <inttypes.h>
 #include "share/ob_autoincrement_service.h"
 #include "rootserver/ob_dependency_ddl_helper.h"
@@ -1376,16 +1377,9 @@ int ObDDLOperator::alter_table_drop_foreign_key(const ObTableSchema &table_schem
     LOG_ERROR("schema_service_impl must not null", K(ret));
   } else if (FALSE_IT(table_sql_service = &schema_service_impl->get_table_sql_service())) {
   } else {
-    const ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema.get_foreign_key_infos();
-    const ObForeignKeyInfo *foreign_key_info = NULL;
-    for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); i++) {
-      if (0 == foreign_key_name.case_compare(foreign_key_infos.at(i).foreign_key_name_)
-          && table_schema.get_table_id() == foreign_key_infos.at(i).child_table_id_) {
-        foreign_key_info = &foreign_key_infos.at(i);
-        break;
-      }
-    }
-    if (OB_SUCC(ret) && OB_ISNULL(foreign_key_info)) {
+    bool mock = false;
+    const auto *foreign_key_info = ObDDLService::select_foreign_key_to_drop(table_schema, foreign_key_name, mock);
+    if (foreign_key_info == nullptr) {
       ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
       LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, foreign_key_name.length(), foreign_key_name.ptr());
     }
@@ -1393,7 +1387,7 @@ int ObDDLOperator::alter_table_drop_foreign_key(const ObTableSchema &table_schem
     } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
     } else if (OB_FAIL(table_sql_service->drop_foreign_key(
                        new_schema_version, trans, table_schema, foreign_key_info, parent_table_in_offline_ddl_white_list))) {
-    } else if (nullptr != foreign_key_info && foreign_key_info->is_parent_table_mock_) {
+    } else if (mock) {
       parent_table_mock_foreign_key_info = foreign_key_info;
     }
   }

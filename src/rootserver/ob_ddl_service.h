@@ -275,6 +275,9 @@ public:
       const ObTableSchema *&parent,
       bool &prepare_mock);
 
+  static const ObForeignKeyInfo *select_foreign_key_to_drop(
+      const ObTableSchema &table, const common::ObString &name, bool &mock);
+
   static int bind_foreign_key_catalog_columns(
       const obcall::ObCreateForeignKeyArg &argument,
       const ObTableSchema &child,

@@ -405,6 +405,34 @@ mod ffi {
         status: ForeignKeyCatalogStatus,
     }
 
+    struct ForeignKeyDropEntry<'a> {
+        name: &'a [u8],
+        child: u64,
+        column_count: usize,
+        mock: bool,
+    }
+
+    struct ForeignKeyDropAction<'a> {
+        valid: bool,
+        name: &'a [u8],
+    }
+
+    struct ForeignKeyDropSelection {
+        slot: usize,
+        mock: bool,
+    }
+
+    enum ForeignKeyDropColumnStatus {
+        Allowed,
+        InvalidAction,
+        RetainedForeignKey,
+    }
+
+    struct ForeignKeyDropColumnResult {
+        status: ForeignKeyDropColumnStatus,
+        column: u64,
+    }
+
     enum ForeignKeyProjectionSide {
         Child,
         Parent,
@@ -5458,6 +5486,12 @@ mod ffi {
         fn lookup_foreign_key_catalog_parent(
             catalog: Pin<&mut StoredForeignKeyCatalog>, lookup: ForeignKeyCatalogLookup,
         ) -> ForeignKeyCatalogParent;
+        type ForeignKeyDropReader;
+        fn read_foreign_key_drop_entry(reader: &ForeignKeyDropReader, slot: usize) -> ForeignKeyDropEntry<'_>;
+        fn read_foreign_key_drop_child_column(reader: &ForeignKeyDropReader, key: usize, slot: usize) -> u64;
+        fn read_foreign_key_drop_action(reader: &ForeignKeyDropReader, slot: usize) -> ForeignKeyDropAction<'_>;
+        fn read_foreign_key_dropped_column(reader: &ForeignKeyDropReader, slot: usize) -> u64;
+        fn foreign_key_drop_names_equal(left: &[u8], right: &[u8]) -> bool;
         type ForeignKeyProjectionCatalog;
         fn read_foreign_key_projection_column(
             catalog: &ForeignKeyProjectionCatalog, side: ForeignKeyProjectionSide, slot: usize,
@@ -6704,6 +6738,12 @@ mod ffi {
         fn admit_foreign_key_catalog(
             catalog: Pin<&mut StoredForeignKeyCatalog>, request: &ForeignKeyCatalogRequest,
         ) -> ForeignKeyCatalogResult;
+        fn select_foreign_key_to_drop(
+            reader: &ForeignKeyDropReader, table: u64, requested: &[u8], key_count: usize,
+        ) -> ForeignKeyDropSelection;
+        fn admit_foreign_key_column_drop(
+            reader: &ForeignKeyDropReader, table: u64, column_count: usize, key_count: usize, action_count: usize,
+        ) -> ForeignKeyDropColumnResult;
         fn project_foreign_key_columns(
             catalog: Pin<&mut ForeignKeyProjectionCatalog>, child_count: usize,
             parent_count: usize, mock: bool, first: ForeignKeyProjectionSide,
@@ -9804,6 +9844,60 @@ fn admit_foreign_key_catalog(
         Err(CatalogAdmissionError::RecycledParent) => (0, Status::RecycledParent),
     };
     ffi::ForeignKeyCatalogResult { code, status }
+}
+
+impl crate::foreign_key::DropCatalog for ffi::ForeignKeyDropReader {
+    fn key(&self, slot: usize) -> crate::foreign_key::DropKey<'_> {
+        let key = ffi::read_foreign_key_drop_entry(self, slot);
+        crate::foreign_key::DropKey {
+            name: key.name,
+            child: key.child,
+            column_count: key.column_count,
+            mock: key.mock,
+        }
+    }
+
+    fn child_column(&self, key: usize, slot: usize) -> u64 {
+        ffi::read_foreign_key_drop_child_column(self, key, slot)
+    }
+
+    fn drop_action(&self, slot: usize) -> Option<&[u8]> {
+        let action = ffi::read_foreign_key_drop_action(self, slot);
+        action.valid.then_some(action.name)
+    }
+
+    fn names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+        ffi::foreign_key_drop_names_equal(left, right)
+    }
+}
+
+fn select_foreign_key_to_drop(
+    reader: &ffi::ForeignKeyDropReader,
+    table: u64,
+    requested: &[u8],
+    key_count: usize,
+) -> ffi::ForeignKeyDropSelection {
+    let (slot, mock) =
+        crate::foreign_key::select_drop_key(reader, table, requested, key_count).unwrap_or((usize::MAX, false));
+    ffi::ForeignKeyDropSelection { slot, mock }
+}
+
+fn admit_foreign_key_column_drop(
+    reader: &ffi::ForeignKeyDropReader,
+    table: u64,
+    column_count: usize,
+    key_count: usize,
+    action_count: usize,
+) -> ffi::ForeignKeyDropColumnResult {
+    use crate::foreign_key::DropColumnError;
+    use ffi::ForeignKeyDropColumnStatus as Status;
+    let columns = (0..column_count).map(|slot| ffi::read_foreign_key_dropped_column(reader, slot));
+    let (status, column) = match crate::foreign_key::admit_drop_columns(reader, table, columns, key_count, action_count) {
+        Ok(()) => (Status::Allowed, 0),
+        Err(DropColumnError::InvalidAction) => (Status::InvalidAction, 0),
+        Err(DropColumnError::RetainedForeignKey(column)) => (Status::RetainedForeignKey, column),
+    };
+    ffi::ForeignKeyDropColumnResult { status, column }
 }
 
 impl From<crate::foreign_key::ProjectionSide> for ffi::ForeignKeyProjectionSide {

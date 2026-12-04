@@ -207,6 +207,70 @@ pub(crate) fn admit_catalog_foreign_key<C: CatalogAdmission>(
     })
 }
 
+pub(crate) struct DropKey<'a> {
+    pub name: &'a [u8],
+    pub child: u64,
+    pub column_count: usize,
+    pub mock: bool,
+}
+
+pub(crate) trait DropCatalog {
+    fn key(&self, slot: usize) -> DropKey<'_>;
+    fn child_column(&self, key: usize, slot: usize) -> u64;
+    fn drop_action(&self, slot: usize) -> Option<&[u8]>;
+    fn names_equal(&self, left: &[u8], right: &[u8]) -> bool;
+}
+
+pub(crate) fn select_drop_key(
+    catalog: &impl DropCatalog,
+    table: u64,
+    requested: &[u8],
+    key_count: usize,
+) -> Option<(usize, bool)> {
+    (0..key_count).find_map(|slot| {
+        let key = catalog.key(slot);
+        (catalog.names_equal(requested, key.name) && key.child == table)
+            .then_some((slot, key.mock))
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DropColumnError {
+    InvalidAction,
+    RetainedForeignKey(u64),
+}
+
+pub(crate) fn admit_drop_columns(
+    catalog: &impl DropCatalog,
+    table: u64,
+    columns: impl IntoIterator<Item = u64>,
+    key_count: usize,
+    action_count: usize,
+) -> Result<(), DropColumnError> {
+    for column in columns {
+        for slot in 0..key_count {
+            let key = catalog.key(slot);
+            if key.child != table
+                || !(0..key.column_count).any(|index| catalog.child_column(slot, index) == column)
+            {
+                continue;
+            }
+            let mut removed = false;
+            for action in 0..action_count {
+                let name = catalog.drop_action(action).ok_or(DropColumnError::InvalidAction)?;
+                if catalog.names_equal(key.name, name) {
+                    removed = true;
+                    break;
+                }
+            }
+            if !removed {
+                return Err(DropColumnError::RetainedForeignKey(column));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectionSide {
     Child,
@@ -728,6 +792,59 @@ mod tests {
         assert_eq!(admit_catalog_foreign_key(&mut catalog, create), Err(CatalogAdmissionError::HiddenParent));
         assert_eq!(catalog.reference, Some(CatalogReference::Index));
         assert_eq!(catalog.lookup, Some(CatalogParentLookup::SelfReference));
+    }
+
+    struct DropCatalogFixture<'a> {
+        keys: &'a [(u64, &'a [u8], &'a [u64], bool)],
+        actions: &'a [Option<&'a [u8]>],
+    }
+
+    impl DropCatalog for DropCatalogFixture<'_> {
+        fn key(&self, slot: usize) -> DropKey<'_> {
+            let (child, name, columns, mock) = self.keys[slot];
+            DropKey { name, child, column_count: columns.len(), mock }
+        }
+
+        fn child_column(&self, key: usize, slot: usize) -> u64 {
+            self.keys[key].2[slot]
+        }
+
+        fn drop_action(&self, slot: usize) -> Option<&[u8]> {
+            self.actions[slot]
+        }
+
+        fn names_equal(&self, left: &[u8], right: &[u8]) -> bool {
+            left.eq_ignore_ascii_case(right)
+        }
+    }
+
+    #[test]
+    fn drop_foreign_key_selects_the_first_matching_child_owned_record() {
+        let catalog = DropCatalogFixture {
+            keys: &[(2, b"fk", &[10], false), (1, b"fk", &[11], true), (1, b"FK", &[12], false)],
+            actions: &[],
+        };
+        assert_eq!(select_drop_key(&catalog, 1, b"Fk", 3), Some((1, true)));
+        assert_eq!(select_drop_key(&catalog, 3, b"fk", 3), None);
+    }
+
+    #[test]
+    fn dropping_a_child_column_requires_every_referencing_constraint_to_be_dropped() {
+        let mut catalog = DropCatalogFixture {
+            keys: &[(2, b"parent_only", &[10], false), (1, b"first", &[10], false), (1, b"second", &[10], true)],
+            actions: &[Some(b"FIRST")],
+        };
+        assert_eq!(
+            admit_drop_columns(&catalog, 1, [99, 10], 3, 1),
+            Err(DropColumnError::RetainedForeignKey(10))
+        );
+        catalog.actions = &[Some(b"FIRST"), None, Some(b"second")];
+        assert_eq!(
+            admit_drop_columns(&catalog, 1, [10], 3, 3),
+            Err(DropColumnError::InvalidAction)
+        );
+        catalog.actions = &[Some(b"FIRST"), Some(b"second"), None];
+        assert_eq!(admit_drop_columns(&catalog, 1, [10], 3, 3), Ok(()));
     }
 
     #[derive(Default)]

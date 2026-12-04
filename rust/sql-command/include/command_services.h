@@ -67,6 +67,14 @@ int32_t bind_foreign_key_catalog_reference(
     StoredForeignKeyCatalog &catalog, ForeignKeyCatalogReference reference) noexcept;
 ForeignKeyCatalogParent lookup_foreign_key_catalog_parent(
     StoredForeignKeyCatalog &catalog, ForeignKeyCatalogLookup lookup) noexcept;
+struct ForeignKeyDropReader;
+struct ForeignKeyDropEntry;
+struct ForeignKeyDropAction;
+ForeignKeyDropEntry read_foreign_key_drop_entry(const ForeignKeyDropReader &reader, size_t slot) noexcept;
+uint64_t read_foreign_key_drop_child_column(const ForeignKeyDropReader &reader, size_t key, size_t slot) noexcept;
+ForeignKeyDropAction read_foreign_key_drop_action(const ForeignKeyDropReader &reader, size_t slot) noexcept;
+uint64_t read_foreign_key_dropped_column(const ForeignKeyDropReader &reader, size_t slot) noexcept;
+bool foreign_key_drop_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept;
 struct ForeignKeyProjectionCatalog;
 enum class ForeignKeyProjectionSide : uint8_t;
 struct ForeignKeyProjectionColumn;

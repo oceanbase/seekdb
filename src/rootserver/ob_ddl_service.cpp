@@ -191,6 +191,44 @@ static int report_foreign_key_catalog_admission(
   return OB_ERR_UNEXPECTED;
 }
 
+struct ForeignKeyDropReader
+{
+  const ObIArray<schema::ObForeignKeyInfo> &keys;
+  const ObAlterTableArg *alteration = nullptr;
+  const ObIArray<uint64_t> *columns = nullptr;
+};
+
+ForeignKeyDropEntry read_foreign_key_drop_entry(const ForeignKeyDropReader &reader, size_t slot) noexcept
+{
+  const auto &key = reader.keys.at(slot);
+  return {sql_bytes(key.foreign_key_name_), key.child_table_id_,
+          static_cast<size_t>(key.child_column_ids_.count()), key.is_parent_table_mock_};
+}
+
+uint64_t read_foreign_key_drop_child_column(const ForeignKeyDropReader &reader, size_t key, size_t slot) noexcept
+{
+  return reader.keys.at(key).child_column_ids_.at(slot);
+}
+
+ForeignKeyDropAction read_foreign_key_drop_action(const ForeignKeyDropReader &reader, size_t slot) noexcept
+{
+  const auto *arg = reader.alteration->index_arg_list_.at(slot);
+  if (arg == nullptr || arg->index_action_type_ != ObIndexArg::DROP_FOREIGN_KEY) {
+    return {false, {}};
+  }
+  return {true, sql_bytes(static_cast<const ObDropForeignKeyArg *>(arg)->foreign_key_name_)};
+}
+
+uint64_t read_foreign_key_dropped_column(const ForeignKeyDropReader &reader, size_t slot) noexcept
+{
+  return reader.columns->at(slot);
+}
+
+bool foreign_key_drop_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept
+{
+  return 0 == syntax_text(left).case_compare(syntax_text(right));
+}
+
 struct ForeignKeyProjectionCatalog
 {
   const ObCreateForeignKeyArg &argument;
@@ -5496,60 +5534,40 @@ int ObDDLService::check_drop_column_with_drop_constraint(
   return ret;
 }
 
-// To be compatible with Mysql 5.6 and 8.0, follwing behavior on child table are allowed on OB 4.0:
-// 1. drop foreign key non-related columns and drop any foreign key in single stmt;
-// 2. drop the foreign key and its' some/all related columns in single stmt.
-// 3. drop foreign key at the same time when dropping fk-related column is checked by ObAlterTableArg.
-// Notice that, drop fk related column on parent table has been processed in phase ddl resolver.
-// Here, only need to report OB_ERR_ALTER_COLUMN_FK if drop foreign key related columns without drop the fk.
+const ObForeignKeyInfo *ObDDLService::select_foreign_key_to_drop(
+    const ObTableSchema &table, const ObString &name, bool &mock)
+{
+  const auto &keys = table.get_foreign_key_infos();
+  const sql::command::ForeignKeyDropReader reader{keys};
+  const auto result = sql::command::select_foreign_key_to_drop(
+      reader, table.get_table_id(), sql::sql_bytes(name), keys.count());
+  mock = result.mock;
+  return result.slot < static_cast<size_t>(keys.count()) ? &keys.at(result.slot) : nullptr;
+}
+
 int ObDDLService::check_drop_column_with_drop_foreign_key(
     const obcall::ObAlterTableArg &alter_table_arg,
     const ObTableSchema &orig_table_schema,
     const common::ObIArray<uint64_t> &drop_cols_id_arr)
 {
-  int ret = OB_SUCCESS;
-  FOREACH_CNT_X(dropped_col, drop_cols_id_arr, OB_SUCC(ret)) {
-    // 1. to iter all foreign keys related to the dropped column.
-    const ObIArray<ObForeignKeyInfo> &foreign_key_infos = orig_table_schema.get_foreign_key_infos();
-    for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_infos.count(); i++) {
-      const ObForeignKeyInfo &fk_info = foreign_key_infos.at(i);
-      const ObString &curr_fk_name = fk_info.foreign_key_name_;
-      if (fk_info.child_table_id_ == orig_table_schema.get_table_id()) {
-        bool is_drop_child_col = false;
-        FOREACH_CNT_X(col_id, fk_info.child_column_ids_, OB_SUCC(ret) && !is_drop_child_col) {
-          if (*dropped_col == *col_id) {
-            is_drop_child_col = true;
-          }
-        }
-        if (is_drop_child_col) {
-          // 2. to check whether to drop the related foreign key.
-          bool is_drop_curr_fk = false;
-          const ObSArray<ObIndexArg *> &index_arg_list = alter_table_arg.index_arg_list_;
-          for (int64_t i = 0; OB_SUCC(ret) && !is_drop_curr_fk && i < index_arg_list.size(); ++i) {
-            ObIndexArg *index_arg = const_cast<ObIndexArg *>(index_arg_list.at(i));
-            if (OB_ISNULL(index_arg)) {
-              ret = OB_INVALID_ARGUMENT;
-            } else if (ObIndexArg::DROP_FOREIGN_KEY != index_arg->index_action_type_) {
-              ret = OB_INVALID_ARGUMENT;
-            } else {
-              const ObDropForeignKeyArg *drop_foreign_key_arg = static_cast<ObDropForeignKeyArg *>(index_arg);
-              if (0 == curr_fk_name.case_compare(drop_foreign_key_arg->foreign_key_name_)) {
-                is_drop_curr_fk = true;
-              }
-            }
-          }
-          // 3. drop child column of fk, but the fk is not dropped, should report error.
-          if (OB_FAIL(ret)) {
-          } else if (!is_drop_curr_fk) {
-            const ObString &column_name = orig_table_schema.get_column_schema(*dropped_col)->get_column_name_str();
-            ret = OB_ERR_ALTER_COLUMN_FK;
-            LOG_USER_ERROR(OB_ERR_ALTER_COLUMN_FK, column_name.length(), column_name.ptr());
-          }
-        }
-      }
+  const auto &keys = orig_table_schema.get_foreign_key_infos();
+  const sql::command::ForeignKeyDropReader reader{keys, &alter_table_arg, &drop_cols_id_arr};
+  const auto result = sql::command::admit_foreign_key_column_drop(
+      reader, orig_table_schema.get_table_id(), drop_cols_id_arr.count(),
+      keys.count(), alter_table_arg.index_arg_list_.size());
+  using Status = sql::command::ForeignKeyDropColumnStatus;
+  switch (result.status) {
+    case Status::Allowed:
+      return OB_SUCCESS;
+    case Status::InvalidAction:
+      return OB_INVALID_ARGUMENT;
+    case Status::RetainedForeignKey: {
+      const ObString &name = orig_table_schema.get_column_schema(result.column)->get_column_name_str();
+      LOG_USER_ERROR(OB_ERR_ALTER_COLUMN_FK, name.length(), name.ptr());
+      return OB_ERR_ALTER_COLUMN_FK;
     }
   }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObDDLService::delete_column_from_schema(obcall::ObAlterTableArg &alter_table_arg)
