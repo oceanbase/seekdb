@@ -3539,14 +3539,20 @@ int ObDMLResolver::try_lower_stored_check(const peg::Node &node, const TableItem
     return ret;
   }
   bool decimal_literals = false;
-  OZ(ObSQLUtils::check_enable_decimalint(params_.session_info_, decimal_literals));
+  int64_t div_precision_increment = 0;
+  ObCollationType collation = CS_TYPE_INVALID;
+  const auto *session = params_.session_info_;
+  OZ(ObSQLUtils::check_enable_decimalint(session, decimal_literals));
+  OZ(session->get_div_precision_increment(div_precision_increment));
+  OZ(session->get_collation_connection(collation));
   ObSEArray<const ObTableSchema *, 1> tables;
   OZ(tables.push_back(&schema));
   if (OB_SUCC(ret)) {
     binding::CatalogReader catalog(params_, tables);
-    const auto *session = params_.session_info_;
     const binding::StoredCheckContext mode{static_cast<size_t>(index), decimal_literals,
-        session->get_min_const_integer_precision(), is_no_unsigned_subtraction(session->get_sql_mode())};
+        session->get_min_const_integer_precision(), is_no_unsigned_subtraction(session->get_sql_mode()),
+        static_cast<int16_t>(div_precision_increment), static_cast<uint16_t>(collation),
+        ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4};
     auto value = binding::bind_stored_check_condition(node, catalog.write_target_facts(), mode, catalog);
     if (value.diagnostic.status == binding::BindStatus::Bound) {
       binding::StatementBinding bound;

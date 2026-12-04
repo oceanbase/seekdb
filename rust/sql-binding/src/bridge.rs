@@ -1316,6 +1316,9 @@ mod ffi {
         decimal_literals: bool,
         min_integer_precision: i16,
         no_unsigned_subtraction: bool,
+        div_precision_increment: i16,
+        collation: u16,
+        utf8_connection: bool,
     }
 
     struct ScalarBinding {
@@ -1607,6 +1610,10 @@ fn bind_stored_check_condition(
         decimal_literals: mode.decimal_literals,
         min_integer_precision: mode.min_integer_precision,
         no_unsigned_subtraction: mode.no_unsigned_subtraction,
+        div_precision_increment: mode.div_precision_increment,
+        connection_collation: mode.collation,
+        cast_default_collation: mode.collation,
+        utf8_connection: mode.utf8_connection,
         unicode_column_names: true,
         identifier_names_equal,
         ..QueryContext::default()

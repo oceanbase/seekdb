@@ -90,12 +90,21 @@ fn supported_operand(expression: &Expression) -> bool {
         Expression::Null | Expression::Boolean(_)
         | Expression::SignedInteger { .. } | Expression::UnsignedInteger { .. } => true,
         Expression::Column(_) => expression.scalar_type()
-            .is_some_and(|column| matches!(column.scalar, ScalarType::Integer(_))),
-        Expression::Arithmetic(arithmetic) => supported_operand(&arithmetic.left)
-            && supported_operand(&arithmetic.right),
+            .is_some_and(|column| matches!(column.scalar, ScalarType::Integer(_))) || is_text(expression),
+        Expression::Literal(_) => is_text(expression),
+        Expression::StringLength { operands, .. } => operands.iter()
+            .all(|operand| matches!(operand, Expression::Null) || is_text(operand)),
+        Expression::Arithmetic(arithmetic) => [&arithmetic.left, &arithmetic.right].into_iter()
+            .all(|operand| !is_text(operand) && supported_operand(operand)),
         Expression::Predicate(predicate) => !predicate.any_operand(|operand| !supported_operand(operand)),
         _ => false,
     }
+}
+
+fn is_text(expression: &Expression) -> bool {
+    expression.scalar_type().is_some_and(|ty| matches!(ty.scalar,
+        ScalarType::Character | ScalarType::Varchar | ScalarType::HexString
+        | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText))
 }
 
 #[cfg(test)]
