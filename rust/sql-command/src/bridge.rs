@@ -4153,6 +4153,26 @@ mod ffi {
         Scalar,
     }
 
+    enum CheckDefinitionEnforcement {
+        Enforced,
+        NotEnforced,
+    }
+
+    struct BoundCheckFlags {
+        generated_name: bool,
+        enforcement: CheckDefinitionEnforcement,
+    }
+
+    struct CheckDefinitionExpression {
+        code: i32,
+        present: bool,
+    }
+
+    struct CheckDefinitionResult {
+        code: i32,
+        missing_expression: bool,
+    }
+
     struct CheckExpressionReference {
         system_function: bool,
         qualified: bool,
@@ -6450,6 +6470,10 @@ mod ffi {
         unsafe fn read_generated_operator_child(expr: *mut ObRawExpr, slot: usize) -> *mut ObRawExpr;
         unsafe fn read_generated_operator_policy(expr: *mut ObRawExpr) -> GeneratedPurityResult;
         type CheckExpressionBinder;
+        type CheckDefinitionInstaller;
+        fn initialize_check_definition(installer: Pin<&mut CheckDefinitionInstaller>, name: &[u8]) -> i32;
+        fn bind_new_check_definition(installer: Pin<&mut CheckDefinitionInstaller>) -> CheckDefinitionExpression;
+        fn publish_check_definition(installer: Pin<&mut CheckDefinitionInstaller>, flags: &BoundCheckFlags) -> i32;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
         fn link_check_function_argument(binder: Pin<&mut CheckExpressionBinder>, previous: usize) -> i32;
@@ -7752,6 +7776,9 @@ mod ffi {
             reader: Pin<&mut GeneratedOperatorTreeReader>,
         ) -> DdlDeterminismResult;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
+        fn install_check_definition(
+            installer: Pin<&mut CheckDefinitionInstaller>, name: &[u8], generated: bool, enforced: bool,
+        ) -> CheckDefinitionResult;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
@@ -14983,6 +15010,45 @@ impl crate::check_constraint::ExpressionBinder for CheckExpressionWire<'_> {
     fn publish_references(&mut self) -> Result<(), i32> {
         service_result(ffi::publish_check_references(self.0.as_mut()))
     }
+}
+
+struct CheckDefinitionWire<'a>(Pin<&'a mut ffi::CheckDefinitionInstaller>);
+
+impl crate::check_constraint::DefinitionWriter for CheckDefinitionWire<'_> {
+    type Error = i32;
+
+    fn initialize(&mut self, name: &[u8]) -> Result<(), i32> {
+        service_result(ffi::initialize_check_definition(self.0.as_mut(), name))
+    }
+
+    fn bind_expression(&mut self) -> Result<bool, i32> {
+        let result = ffi::bind_new_check_definition(self.0.as_mut());
+        service_result(result.code).map(|()| result.present)
+    }
+
+    fn publish(&mut self, flags: crate::check_constraint::DefinitionFlags) -> Result<(), i32> {
+        use crate::check_constraint::Enforcement;
+        let enforcement = match flags.enforcement {
+            Enforcement::Enforced => ffi::CheckDefinitionEnforcement::Enforced,
+            Enforcement::NotEnforced => ffi::CheckDefinitionEnforcement::NotEnforced,
+        };
+        service_result(ffi::publish_check_definition(
+            self.0.as_mut(),
+            &ffi::BoundCheckFlags { generated_name: flags.generated_name, enforcement },
+        ))
+    }
+}
+
+fn install_check_definition(
+    installer: Pin<&mut ffi::CheckDefinitionInstaller>, name: &[u8], generated: bool, enforced: bool,
+) -> ffi::CheckDefinitionResult {
+    use crate::check_constraint::{install_definition, InstallError};
+    let (code, missing_expression) = match install_definition(&mut CheckDefinitionWire(installer), name, generated, enforced) {
+        Ok(()) => (0, false),
+        Err(InstallError::Engine(code)) => (code, false),
+        Err(InstallError::MissingExpression) => (0, true),
+    };
+    ffi::CheckDefinitionResult { code, missing_expression }
 }
 
 fn bind_check_expression(binder: Pin<&mut ffi::CheckExpressionBinder>, count: usize, column_level: bool) -> i32 {

@@ -63,6 +63,46 @@ impl<'a> CheckConstraint<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Enforcement {
+    Enforced,
+    NotEnforced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DefinitionFlags {
+    pub generated_name: bool,
+    pub enforcement: Enforcement,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InstallError<E> {
+    Engine(E),
+    MissingExpression,
+}
+
+pub(crate) trait DefinitionWriter {
+    type Error;
+
+    fn initialize(&mut self, name: &[u8]) -> Result<(), Self::Error>;
+    fn bind_expression(&mut self) -> Result<bool, Self::Error>;
+    fn publish(&mut self, flags: DefinitionFlags) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn install_definition<W: DefinitionWriter>(
+    writer: &mut W,
+    name: &[u8],
+    generated_name: bool,
+    enforced: bool,
+) -> Result<(), InstallError<W::Error>> {
+    writer.initialize(name).map_err(InstallError::Engine)?;
+    if !writer.bind_expression().map_err(InstallError::Engine)? {
+        return Err(InstallError::MissingExpression);
+    }
+    let enforcement = if enforced { Enforcement::Enforced } else { Enforcement::NotEnforced };
+    writer.publish(DefinitionFlags { generated_name, enforcement }).map_err(InstallError::Engine)
+}
+
 pub(crate) struct ExpressionShape {
     pub user_function: bool,
     pub subquery: bool,
@@ -803,5 +843,57 @@ mod tests {
         assert_eq!(&*bound.name, b"check_2");
         assert!(bound.generated);
         assert!(!bound.enforced);
+    }
+}
+
+#[cfg(test)]
+mod check_publication_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Writer {
+        fail_bind: bool,
+        has_expression: bool,
+        flags: Option<DefinitionFlags>,
+        operations: Vec<&'static str>,
+    }
+
+    impl DefinitionWriter for Writer {
+        type Error = &'static str;
+
+        fn initialize(&mut self, _: &[u8]) -> Result<(), Self::Error> {
+            self.operations.push("initialize");
+            Ok(())
+        }
+
+        fn bind_expression(&mut self) -> Result<bool, Self::Error> {
+            self.operations.push("bind expression");
+            if self.fail_bind { Err("bad field") } else { Ok(self.has_expression) }
+        }
+
+        fn publish(&mut self, flags: DefinitionFlags) -> Result<(), Self::Error> {
+            self.operations.push("publish");
+            self.flags = Some(flags);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn checks_publish_the_requested_enforcement_only_after_expression_binding() {
+        let mut ready = Writer { has_expression: true, ..Default::default() };
+        assert_eq!(install_definition(&mut ready, b"generated", true, false), Ok(()));
+        assert_eq!(ready.flags, Some(DefinitionFlags {
+            generated_name: true, enforcement: Enforcement::NotEnforced,
+        }));
+        assert_eq!(ready.operations, ["initialize", "bind expression", "publish"]);
+
+        let mut missing = Writer::default();
+        assert_eq!(install_definition(&mut missing, b"named", false, true), Err(InstallError::MissingExpression));
+        assert_eq!(missing.flags, None);
+        assert_eq!(missing.operations, ["initialize", "bind expression"]);
+
+        let mut failed = Writer { fail_bind: true, ..Default::default() };
+        assert_eq!(install_definition(&mut failed, b"named", false, true), Err(InstallError::Engine("bad field")));
+        assert_eq!(failed.flags, None);
     }
 }

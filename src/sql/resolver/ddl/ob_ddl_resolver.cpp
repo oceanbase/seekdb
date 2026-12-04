@@ -3576,32 +3576,54 @@ DefinitionName generate_check_name(const ObResolverParams &ctx, rust::Slice<cons
   }
   return result;
 }
+
+struct CheckDefinitionInstaller
+{
+  ObResolverParams &params;
+  const peg::Node &expression;
+  const ObTableSchema &schema;
+  ObIArray<ObConstraint> &constraints;
+  const ObColumnSchemaV2 *column;
+  ObConstraint constraint;
+};
+
+int32_t initialize_check_definition(CheckDefinitionInstaller &installer, rust::Slice<const uint8_t> name) noexcept
+{
+  return installer.constraint.set_constraint_name(syntax_text(name));
 }
+
+CheckDefinitionExpression bind_new_check_definition(CheckDefinitionInstaller &installer) noexcept
+{
+  ObRawExpr *bound = nullptr;
+  const int code = ObResolverUtils::resolve_check_constraint_expr(installer.params, installer.expression,
+      installer.params.syntax_->source(), installer.schema, installer.constraint, bound, installer.column);
+  return {code, bound != nullptr};
+}
+
+int32_t publish_check_definition(CheckDefinitionInstaller &installer, const BoundCheckFlags &flags) noexcept
+{
+  auto &constraint = installer.constraint;
+  constraint.set_name_generated_type(flags.generated_name ? GENERATED_TYPE_SYSTEM : GENERATED_TYPE_USER);
+  const bool enforced = flags.enforcement == CheckDefinitionEnforcement::Enforced;
+  constraint.set_enable_flag(enforced);
+  constraint.set_validate_flag(enforced ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE);
+  constraint.set_constraint_type(CONSTRAINT_TYPE_CHECK);
+  return installer.constraints.push_back(constraint);
+}
+} // namespace command
 
 int ObDDLResolver::apply_check_constraint(const peg::Node &expression, const ObString &name,
     bool generated, bool enforced, ObIArray<ObConstraint> &constraints, const ObColumnSchemaV2 *column)
 {
   int ret = OB_SUCCESS;
-  ObConstraint constraint;
-  ObRawExpr *check_expr = nullptr;
   const ObTableSchema *schema = nullptr;
-  OZ(get_table_schema_for_check(schema));
-  if (OB_SUCC(ret) && OB_ISNULL(schema)) {
+  if (OB_FAIL(get_table_schema_for_check(schema))) {
+  } else if (OB_ISNULL(schema)) {
     ret = OB_ERR_UNEXPECTED;
-  }
-  OZ(constraint.set_constraint_name(name));
-  OZ(ObResolverUtils::resolve_check_constraint_expr(params_, expression,
-      params_.syntax_->source(), *schema, constraint, check_expr, column));
-  if (OB_SUCC(ret)) {
-    if (OB_ISNULL(check_expr)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      constraint.set_name_generated_type(generated ? GENERATED_TYPE_SYSTEM : GENERATED_TYPE_USER);
-      constraint.set_enable_flag(enforced);
-      constraint.set_validate_flag(enforced ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE);
-      constraint.set_constraint_type(CONSTRAINT_TYPE_CHECK);
-      OZ(constraints.push_back(constraint));
-    }
+  } else {
+    command::CheckDefinitionInstaller installer{params_, expression, *schema, constraints, column, {}};
+    const auto result = command::install_check_definition(installer, sql_bytes(name), generated, enforced);
+    ret = result.missing_expression ? OB_ERR_UNEXPECTED : result.code;
   }
   return ret;
 }

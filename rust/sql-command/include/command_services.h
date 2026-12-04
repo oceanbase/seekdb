@@ -272,6 +272,12 @@ int32_t apply_renamed_check(CheckRenameWriter &writer, size_t slot) noexcept;
 int32_t persist_renamed_check(const CheckRenameWriter &writer, size_t slot) noexcept;
 
 struct CheckExpressionBinder;
+struct CheckDefinitionInstaller;
+struct CheckDefinitionExpression;
+struct BoundCheckFlags;
+int32_t initialize_check_definition(CheckDefinitionInstaller &installer, rust::Slice<const uint8_t> name) noexcept;
+CheckDefinitionExpression bind_new_check_definition(CheckDefinitionInstaller &installer) noexcept;
+int32_t publish_check_definition(CheckDefinitionInstaller &installer, const BoundCheckFlags &flags) noexcept;
 struct CheckExpressionReference;
 struct CheckExpressionColumn;
 struct CheckExpressionType;
