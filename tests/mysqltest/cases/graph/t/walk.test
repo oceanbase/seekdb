@@ -1,0 +1,88 @@
+# Fixed and bounded traversal on a small graph.
+--disable_query_log
+--source cases/graph/mapping_fixture.sql
+
+--echo bounded_walk_preserves_parallel_paths
+SELECT destination,hops,edges FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=1)-[e IS knows]->{0,2}(b IS person)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops,JSON_ARRAYAGG(e.id) AS edges)) g
+ORDER BY hops,destination,edges;
+
+--echo incoming_walk
+SELECT source,edges FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=3)<-[e IS knows]-{1}(b IS person)
+  COLUMNS(b.id AS source,JSON_ARRAYAGG(e.id) AS edges)) g;
+
+--echo filtered_path_steps
+SELECT src,edge_id,dst,hops FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=1)-[e IS knows WHERE e.since>=2021]->{1,2}(b IS person WHERE b.id=3)
+  ONE ROW PER STEP(v1,se,v2)
+  COLUMNS(v1.id AS src,se.id AS edge_id,v2.id AS dst,COUNT(e.id) AS hops,
+          ELEMENT_NUMBER(se) AS step_no)) g
+ORDER BY step_no;
+
+--echo graph_rows_keep_multiplicity_in_a_join
+SELECT p.name,COUNT(*) AS paths FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=1)-[e IS knows]->{1,2}(b IS person)
+  COLUMNS(b.id AS destination)) g JOIN graph_person p ON p.id=g.destination
+GROUP BY p.name ORDER BY p.name;
+
+--echo trail_allows_returning_to_a_vertex
+SELECT COUNT(*) AS paths FROM GRAPH_TABLE(graph_social MATCH TRAIL
+  (a IS person WHERE a.id=1)-[e IS knows]->{3}(b IS person WHERE b.id=1)
+  COLUMNS(b.id AS destination)) g;
+
+--echo trail_rejects_using_the_same_edge_twice
+SELECT COUNT(*) AS paths FROM GRAPH_TABLE(graph_social MATCH TRAIL
+  (a IS person WHERE a.id=4)-[e IS knows]->{2}(b IS person)
+  COLUMNS(b.id AS destination)) g;
+
+--echo acyclic_rejects_returning_to_a_vertex
+SELECT COUNT(*) AS paths FROM GRAPH_TABLE(graph_social MATCH ACYCLIC
+  (a IS person WHERE a.id=1)-[e IS knows]->{3}(b IS person WHERE b.id=1)
+  COLUMNS(b.id AS destination)) g;
+
+--echo ordered_graph_rows_with_limit
+SELECT destination,hops FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=1)-[e IS knows]->{1,2}(b IS person)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g
+ORDER BY hops DESC,destination LIMIT 1;
+
+--echo bounded_walk_accepts_sixteen_hops
+SELECT destination,hops FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=4)-[e IS knows]->{16}(b IS person)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g;
+
+--disable_result_log
+--error ER_NOT_SUPPORTED_YET
+SELECT * FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person)-[e IS knows]->{17}(b IS person) COLUMNS(b.id AS destination)) g;
+--error ER_NOT_SUPPORTED_YET
+SELECT * FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person)-[e IS knows]->{3,2}(b IS person) COLUMNS(b.id AS destination)) g;
+--enable_result_log
+
+--echo fixed_chain_works_after_rejection
+SELECT edge_id,destination FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=1)-[e IS knows]->(b IS person)
+  COLUMNS(e.id AS edge_id,b.id AS destination)) g ORDER BY edge_id;
+
+--echo isolated_zero_hop
+SELECT destination,hops FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=5)-[e IS knows]->{0,1}(b IS person)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g;
+
+DELETE FROM graph_knows WHERE id NOT IN (15,16,17);
+--echo only_dangling_edges
+SELECT COUNT(*) AS paths FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person)-[e IS knows]->{1}(b IS person) COLUMNS(b.id AS destination)) g;
+DELETE FROM graph_knows;
+DELETE FROM graph_person;
+DELETE FROM graph_works;
+DELETE FROM graph_company;
+--echo empty_graph
+SELECT COUNT(*) AS vertices FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person) COLUMNS(a.id AS id)) g;
+
+DROP PROPERTY GRAPH graph_social;
+DROP TABLE graph_works,graph_knows,graph_company,graph_person;

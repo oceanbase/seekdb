@@ -1,0 +1,54 @@
+--disable_query_log
+--source cases/graph/computed_bindings_fixture.inc
+--enable_query_log
+--let $passes=2
+while ($passes)
+{
+ if ($passes == 1)
+ {
+  CREATE INDEX cb_adjacency ON cb_edge(src,since,dst);
+ }
+ --disable_query_log
+ eval SELECT COUNT(*) AS computed_path_bag_mismatches FROM (
+ SELECT id,endpoint,hops,edges,SUM(n) AS difference FROM (
+ SELECT e.*,1 AS n FROM cb_expected e
+ UNION ALL SELECT q.*,-1 AS n FROM ($cb_query) q
+ ) bags GROUP BY id,endpoint,hops,edges HAVING SUM(n)<>0) differences;
+ eval $cb_query ORDER BY s.id,g.hops,edges;
+ eval SELECT COUNT(*) AS derived_path_bag_mismatches FROM (
+ SELECT id,endpoint,hops,edges,SUM(n) AS difference FROM (
+ SELECT e.*,1 AS n FROM cb_expected e
+ UNION ALL SELECT q.*,-1 AS n FROM ($cb_derived) q
+ ) bags GROUP BY id,endpoint,hops,edges HAVING SUM(n)<>0) differences;
+ --enable_query_log
+ PREPARE cb_cached FROM 'SELECT s.id,COUNT(*) AS paths FROM cb_seed s,LATERAL (SELECT * FROM GRAPH_TABLE(cb_graph MATCH (a IS person WHERE a.id=s.seed)-[e IS link WHERE e.since>=COALESCE(ABS(s.cutoff)+s.delta,?) AND LOWER(e.kind)=LOWER(COALESCE(s.kind,''knows''))]->{0,2}(b IS person) COLUMNS(b.id AS endpoint)) p) g GROUP BY s.id ORDER BY s.id';
+ SET @cb_default=2020;
+ EXECUTE cb_cached USING @cb_default;
+ SET @cb_default=2024;
+ EXECUTE cb_cached USING @cb_default;
+ SET @cb_default=2020;
+ EXECUTE cb_cached USING @cb_default;
+ DEALLOCATE PREPARE cb_cached;
+ --dec $passes
+}
+# Compare every projected value and duplicate multiplicity, including the
+# zero-hop NULL edge array and parallel-edge paths. No rows means equal bags.
+--echo parenthesized_graph_expressions_preserve_complete_path_bags
+SELECT endpoint,hops,source_identity,edge_identities,SUM(n) AS difference FROM (
+ SELECT g.endpoint,g.hops,CAST(g.source_identity AS CHAR(1000)) AS source_identity,
+ CAST(g.edge_identities AS CHAR(4000)) AS edge_identities,1 AS n
+ FROM GRAPH_TABLE(cb_graph MATCH
+ (a IS person WHERE a.id=1)-[e IS link WHERE LOWER(e.kind)='knows']->{0,2}(b IS person)
+ COLUMNS(b.id AS endpoint,COUNT(e.id) AS hops,VERTEX_ID(a) AS source_identity,
+ JSON_ARRAYAGG(EDGE_ID(e)) AS edge_identities)) g
+ UNION ALL
+ SELECT g.endpoint,g.hops,CAST(g.source_identity AS CHAR(1000)),
+ CAST(g.edge_identities AS CHAR(4000)),-1 AS n
+ FROM GRAPH_TABLE(cb_graph MATCH
+ (a IS person WHERE a.id=1)-[e IS link WHERE LOWER(e.kind)='knows']->{0,2}(b IS person)
+ COLUMNS(b.id AS endpoint,COUNT((e.id)) AS hops,VERTEX_ID((a)) AS source_identity,
+ JSON_ARRAYAGG(EDGE_ID((e))) AS edge_identities)) g
+) bags GROUP BY endpoint,hops,source_identity,edge_identities HAVING SUM(n)<>0
+ORDER BY endpoint,hops,source_identity,edge_identities;
+DROP PROPERTY GRAPH cb_graph;
+DROP TABLE cb_expected,cb_reference,cb_seed,cb_edge,cb_vertex;

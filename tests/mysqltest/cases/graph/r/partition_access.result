@@ -1,0 +1,8 @@
+scan_matches_both_paths
+tenant	edge_buckets	edge_ids
+3	[1, 1]	[10, 11]
+3	[2, 1]	[10, 11]
+same_paths_with_a_local_index
+tenant	edge_buckets	edge_ids
+3	[1, 1]	[10, 11]
+3	[2, 1]	[10, 11]

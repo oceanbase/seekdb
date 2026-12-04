@@ -1,0 +1,118 @@
+--disable_query_log
+DROP PROPERTY GRAPH IF EXISTS graph_group_count;
+DROP PROPERTY GRAPH IF EXISTS graph_group_count_rel;
+--disable_warnings
+DROP TABLE IF EXISTS graph_gc_edge,graph_gc_vertex,graph_gc_target;
+--enable_warnings
+--enable_query_log
+CREATE TABLE graph_gc_vertex (id INT PRIMARY KEY);
+CREATE TABLE graph_gc_target (id INT PRIMARY KEY);
+CREATE TABLE graph_gc_edge (
+  id INT PRIMARY KEY,src INT,dst INT,
+  weight INT,note VARCHAR(16),doc JSON
+);
+INSERT INTO graph_gc_vertex VALUES (1),(2),(3),(4),(5);
+INSERT INTO graph_gc_target SELECT id FROM graph_gc_vertex;
+INSERT INTO graph_gc_edge VALUES
+  (10,1,2,NULL,NULL,NULL),
+  (11,1,2,0,'',JSON_EXTRACT('null','$')),
+  (12,2,3,7,'next',JSON_OBJECT('n',7)),
+  (13,3,4,NULL,'tail',NULL),
+  (14,4,4,8,NULL,JSON_ARRAY());
+CREATE PROPERTY GRAPH graph_group_count
+  VERTEX TABLES (graph_gc_vertex KEY (id) LABEL node PROPERTIES (id))
+  EDGE TABLES (graph_gc_edge KEY (id)
+    SOURCE KEY (src) REFERENCES graph_gc_vertex (id)
+    DESTINATION KEY (dst) REFERENCES graph_gc_vertex (id)
+    LABEL link PROPERTIES (id,weight,note,doc));
+--echo sql_null_and_json_null_are_distinct
+SELECT id,doc IS NULL AS sql_null FROM graph_gc_edge WHERE id IN (10,11) ORDER BY id;
+--echo native_count_ignores_only_sql_null
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+  (a IS node WHERE a.id=1)-[e IS link]->{0,4}(b IS node)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops,
+    COUNT(e.weight) AS weights,COUNT(e.note) AS notes,COUNT(e.doc) AS docs,
+    COUNT(EDGE_ID(e)) AS identities)) g ORDER BY hops,weights,notes,docs;
+--source include/create_plan_table.inc
+--disable_result_log
+EXPLAIN INTO plan_table SET statement_id='nullable_count_native'
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+  (a IS node WHERE a.id=1)-[e IS link]->{0,4}(b IS node)
+  COLUMNS(COUNT(e.weight) AS n)) g;
+--enable_result_log
+SELECT COUNT(*)=1 AS nullable_count_uses_native FROM plan_table
+WHERE statement_id='nullable_count_native' AND operator='GRAPH FEEDBACK LOOP'
+  AND special_predicates LIKE '%runtime=native%';
+--echo counts_and_arrays_share_the_same_path
+SELECT destination,hops,weights,JSON_LENGTH(values_array) AS array_length,
+  JSON_VALUE(values_array,'$[0]') AS first_weight
+FROM GRAPH_TABLE(graph_group_count MATCH
+  (a IS node WHERE a.id=1)-[e IS link]->{2}(b IS node)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops,COUNT(e.weight) AS weights,
+    JSON_ARRAYAGG(e.weight) AS values_array)) g ORDER BY weights;
+--echo reverse_counts_follow_traversal
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+  (a IS node WHERE a.id=3)<-[e IS link]-{1,2}(b IS node)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops,COUNT((e.weight)) AS weights,
+    COUNT(e.note) AS notes,COUNT(e.doc) AS docs)) g ORDER BY hops,weights;
+--echo per_step_repeats_the_whole_path_count
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+  (a IS node WHERE a.id=1)-[e IS link]->{2}(b IS node)
+  ONE ROW PER STEP (v1,step_e,v2)
+  COLUMNS(COUNT(e.weight) AS weights,ELEMENT_NUMBER(step_e) AS step_no,
+    step_e.id AS edge_id)) g ORDER BY weights,step_no;
+--echo recursive_fallback_has_identical_counts
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH TRAIL
+  (a IS node WHERE a.id=1)-[e IS link]->{0,4}(b IS node)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops,
+    COUNT(e.weight) AS weights,COUNT(e.note) AS notes,COUNT(e.doc) AS docs,
+    COUNT(EDGE_ID(e)) AS identities)) g ORDER BY hops,weights,notes,docs;
+--echo repeated_non_null_values_are_not_distinct
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+  (a IS node WHERE a.id=4)-[e IS link]->{16}(b IS node)
+  COLUMNS(COUNT(e.id) AS hops,COUNT(e.weight) AS weights,
+    COUNT(e.note) AS notes,COUNT(e.doc) AS docs)) g;
+--echo prepared_counts_reset_and_use_adjacency_indexes
+PREPARE gc_cached FROM
+  'SELECT * FROM GRAPH_TABLE(graph_group_count MATCH (a IS node WHERE a.id=?)-[e IS link]->{0,2}(b IS node) COLUMNS(b.id AS destination,COUNT(e.id) AS hops,COUNT(e.weight) AS weights,COUNT(e.doc) AS docs)) g ORDER BY hops,weights';
+SET @gc_seed=2;
+EXECUTE gc_cached USING @gc_seed;
+SET @gc_seed=5;
+EXECUTE gc_cached USING @gc_seed;
+CREATE INDEX graph_gc_out ON graph_gc_edge(src,id);
+CREATE INDEX graph_gc_in ON graph_gc_edge(dst,id);
+SET @gc_seed=1;
+EXECUTE gc_cached USING @gc_seed;
+DEALLOCATE PREPARE gc_cached;
+--disable_result_log
+EXPLAIN INTO plan_table SET statement_id='nullable_count_index'
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+  (a IS node WHERE a.id=1)-[e IS link]->{0,4}(b IS node)
+  COLUMNS(COUNT(e.weight) AS n)) g;
+--enable_result_log
+SELECT COUNT(*)=1 AS indexed_count_uses_native FROM plan_table
+WHERE statement_id='nullable_count_index' AND operator='GRAPH FEEDBACK LOOP'
+  AND special_predicates LIKE '%runtime=native%' AND special_predicates LIKE '%access=index%';
+--echo shortest_nullable_count_keeps_path_values
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH ANY SHORTEST
+  (a IS node WHERE a.id=2)-[e IS link]->{0,2}(b IS node)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops,
+    COUNT(e.weight) AS weights,COUNT(e.doc) AS docs)) g ORDER BY hops;
+--echo heterogeneous_one_hop_counts_use_values
+CREATE PROPERTY GRAPH graph_group_count_rel
+  VERTEX TABLES (
+    graph_gc_vertex KEY (id) LABEL origin PROPERTIES (id),
+    graph_gc_target KEY (id) LABEL target PROPERTIES (id))
+  EDGE TABLES (graph_gc_edge KEY (id)
+    SOURCE KEY (src) REFERENCES graph_gc_vertex (id)
+    DESTINATION KEY (dst) REFERENCES graph_gc_target (id)
+    LABEL link PROPERTIES (id,weight,note,doc));
+SELECT * FROM GRAPH_TABLE(graph_group_count_rel MATCH
+  (a IS origin WHERE a.id=1)-[e IS link]->{1}(b IS target)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops,
+    COUNT(e.weight) AS weights,COUNT(e.note) AS notes,COUNT(e.doc) AS docs)) g
+ORDER BY weights,notes,docs;
+DROP TABLE plan_table;
+DROP PROPERTY GRAPH graph_group_count_rel;
+DROP PROPERTY GRAPH graph_group_count;
+DROP TABLE graph_gc_edge,graph_gc_vertex,graph_gc_target;

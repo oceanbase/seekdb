@@ -50,30 +50,6 @@ impl Parsed {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_sensitive_routine_calls() {
-        for (sql, sensitive) in [
-            ("CALL DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('endpoint', '{}')", true),
-            ("CALL `DBMS_AI_SERVICE`.`Alter_AI_Model_Endpoint`('endpoint', '{}')", true),
-            ("CREATE PROCEDURE p() BEGIN IF 1 THEN CALL DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('endpoint', '{}'); END IF; END", true),
-            ("CALL DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('endpoint')", false),
-            ("SELECT 'ALTER_AI_MODEL_ENDPOINT'", false),
-        ] {
-            let parsed = parse(
-                sql.as_bytes(),
-                SqlMode::default(),
-                ParseMode::Sql,
-                StackBounds { low: 0, high: usize::MAX },
-            ).unwrap_or_else(|_| panic!("failed to parse {sql}"));
-            assert_eq!(parsed.contains_sensitive_routine_call(), sensitive, "{sql}");
-        }
-    }
-}
-
 fn stack_failure(offset: usize) -> ParseFailure {
     ParseFailure::at(ParseErrorKind::StackLimit, "parser stack limit exceeded", Span { start:offset,end:offset })
 }
@@ -185,4 +161,28 @@ fn number_parameters(node: &mut Node) -> Parameters {
         }
     }
     bindings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_sensitive_routine_calls() {
+        for (sql, sensitive) in [
+            ("CALL DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('endpoint', '{}')", true),
+            ("CALL `DBMS_AI_SERVICE`.`Alter_AI_Model_Endpoint`('endpoint', '{}')", true),
+            ("CREATE PROCEDURE p() BEGIN IF 1 THEN CALL DBMS_AI_SERVICE.ALTER_AI_MODEL_ENDPOINT('endpoint', '{}'); END IF; END", true),
+            ("CALL DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('endpoint')", false),
+            ("SELECT 'ALTER_AI_MODEL_ENDPOINT'", false),
+        ] {
+            let parsed = parse(
+                sql.as_bytes(),
+                SqlMode::default(),
+                ParseMode::Sql,
+                StackBounds { low: 0, high: usize::MAX },
+            ).unwrap_or_else(|_| panic!("failed to parse {sql}"));
+            assert_eq!(parsed.contains_sensitive_routine_call(), sensitive, "{sql}");
+        }
+    }
 }

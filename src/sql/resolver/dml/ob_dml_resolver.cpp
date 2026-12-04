@@ -1851,6 +1851,10 @@ int ObDMLResolver::resolve_table(const peg::Node &parse_tree,
         OZ (resolve_json_table_item(*table_node, table_item));
         break;
       }
+      case peg::NodeKind::GraphTable: {
+        ret = resolve_graph_table(parse_tree, table_item);
+        break;
+      }
       case peg::NodeKind::Values: {
         if (OB_FAIL(resolve_values_table_item(*table_node, table_item))) {
         }

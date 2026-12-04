@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::num::NonZeroUsize;
 use crate::bridge::ffi;
 pub(crate) use ffi::NodeKind as Kind;
 
@@ -59,6 +60,8 @@ pub struct Node {
     pub(crate) value: u64,
     pub(crate) depth: usize,
     pub(crate) operator: Option<Operator>,
+    // A query-scoped identity token, never dereferenced. Clones retain source bindings.
+    origin: Option<NonZeroUsize>,
 }
 
 impl Drop for Node {
@@ -70,6 +73,7 @@ impl Drop for Node {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Operator {
     Unary(ffi::UnaryOperator),
     Binary(ffi::BinaryOperator),
@@ -188,6 +192,41 @@ impl Select {
 }
 
 impl Node {
+    pub(crate) fn identity_key(&self) -> usize {
+        self.origin.map(NonZeroUsize::get).unwrap_or(self as *const Self as usize)
+    }
+
+    pub(crate) fn copy_with_children(&self, children: Vec<Self>) -> Self {
+        Self {
+            kind: self.kind,
+            children,
+            text: self.text.clone(),
+            start: self.start,
+            end: self.end,
+            value: self.value,
+            depth: self.depth,
+            operator: self.operator,
+            origin: NonZeroUsize::new(self.identity_key()),
+        }
+    }
+
+    /// Clone iteratively so syntax depth does not consume the native stack.
+    /// The source ParseTree must outlive any ParameterEffects used with the copy.
+    pub fn clone_syntax(&self) -> Self {
+        let mut pending = vec![(self, false)];
+        let mut completed = Vec::new();
+        while let Some((node, visited)) = pending.pop() {
+            if visited {
+                let children = completed.split_off(completed.len() - node.children.len());
+                completed.push(node.copy_with_children(children));
+            } else {
+                pending.push((node, true));
+                pending.extend(node.children.iter().rev().map(|child| (child, false)));
+            }
+        }
+        completed.pop().unwrap()
+    }
+
     pub fn kind(&self) -> Kind { self.kind }
     pub fn as_text(&self) -> &[u8] { self.text.as_bytes() }
     pub fn span(&self) -> ffi::Span { ffi::Span { start: self.start, end: self.end } }
@@ -421,6 +460,7 @@ impl Node {
             value: 0,
             depth,
             operator: None,
+            origin: None,
         }
     }
 

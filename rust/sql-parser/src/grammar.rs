@@ -818,7 +818,82 @@ peg::parser! {
             parameters:(hybrid_search_literal() / user_variable()) ")" _ alias:table_alias()? {?
                 Node::table(Node::new(Kind::HybridSearchTable,vec![table,parameters]),alias)
             }
-        rule relation(level: usize) -> Node = json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
+        // Graph keywords are contextual. Identifiers and all scalar expressions
+        // continue through the same SQL-mode-aware PEG rules as ordinary SQL.
+        rule graph_columns() -> Node = "(" _ names:(ident() ++ ("," _)) ")" _ {
+            Node::list(Kind::ColumnList,names.into_iter().map(Node::name).collect())
+        }
+        rule graph_vertex() -> Node = table:relation_name() kw("key") keys:graph_columns()
+            kw("label") label:ident() kw("properties") properties:graph_columns() {?
+            Ok(Node::new(Kind::GraphVertex,vec![Node::relation(table)?,keys,Node::name(label),properties]))
+        }
+        rule graph_edge() -> Node = table:relation_name() kw("key") keys:graph_columns()
+            kw("source") kw("key") source:graph_columns() kw("references") source_table:relation_name() source_refs:graph_columns()
+            kw("destination") kw("key") destination:graph_columns() kw("references") destination_table:relation_name() destination_refs:graph_columns()
+            kw("label") label:ident() kw("properties") properties:graph_columns() {?
+            Ok(Node::new(Kind::GraphEdge,vec![Node::relation(table)?,keys,source,Node::relation(source_table)?,source_refs,
+                destination,Node::relation(destination_table)?,destination_refs,Node::name(label),properties]))
+        }
+        rule property_graph_ddl() -> Node
+            = kw("create") kw("property") kw("graph") name:relation_name() kw("vertex") kw("tables")
+                "(" _ vertices:(graph_vertex() ++ ("," _)) ")" _
+                edges:(kw("edge") kw("tables") "(" _ values:(graph_edge() ++ ("," _)) ")" _ { values })? {?
+                Ok(Node::new(Kind::CreatePropertyGraph,vec![Node::relation(name)?,
+                    Node::list(Kind::GraphElementList,vertices),Node::list(Kind::GraphElementList,edges.unwrap_or_default())]))
+            }
+            / kw("drop") kw("property") kw("graph") exists:if_exists()? name:relation_name() {?
+                Ok(Node::new(Kind::DropPropertyGraph,vec![Node::relation(name)?,Node::optional(exists)]))
+            }
+        rule graph_quantifier() -> Node
+            = "{" _ lower:type_size() "}" _ {
+                Node::new(Kind::GraphQuantifier,vec![lower,Node::missing()])
+            }
+            / "{" _ lower:type_size()? "," _ upper:type_size()? "}" _ {?
+                if lower.is_none() && upper.is_none() { return Err("graph quantifier bound"); }
+                Ok(Node::new(Kind::GraphQuantifier,vec![Node::optional(lower),Node::optional(upper)]).value(1))
+            }
+            / "*" _ { Node::new(Kind::GraphQuantifier,vec![Node::missing(),Node::missing()]).value(2) }
+            / "+" _ { Node::new(Kind::GraphQuantifier,vec![Node::missing(),Node::missing()]).value(3) }
+        rule graph_node_pattern(level: usize) -> Node = "(" _ variable:ident() kw("is") label:ident()
+            filter:(kw("where") value:expr(level+1) { value })? ")" _ {
+            Node::new(Kind::GraphNodePattern,vec![Node::name(variable),Node::name(label),Node::optional(filter),Node::missing()])
+        }
+        rule graph_edge_pattern(level: usize) -> Node = "[" _ variable:ident() kw("is") label:ident()
+            filter:(kw("where") value:expr(level+1) { value })? "]" _ {
+            Node::new(Kind::GraphEdgePattern,vec![Node::name(variable),Node::name(label),Node::optional(filter),Node::missing()])
+        }
+        rule graph_segment(level: usize) -> (Node,Node)
+            = "-" _ edge:graph_edge_pattern(level) "->" _ quantifier:graph_quantifier()? target:graph_node_pattern(level) {
+                let mut edge=edge;edge.children[3]=Node::optional(quantifier);(edge,target)
+            }
+            / "<-" _ edge:graph_edge_pattern(level) "-" _ quantifier:graph_quantifier()? target:graph_node_pattern(level) {
+                let mut edge=edge;edge.value=1;edge.children[3]=Node::optional(quantifier);(edge,target)
+            }
+            / "-" _ edge:graph_edge_pattern(level) "-" _ quantifier:graph_quantifier() target:graph_node_pattern(level) {
+                let mut edge=edge;edge.value=2;edge.children[3]=quantifier;(edge,target)
+            }
+        rule graph_shape() -> Node = kw("one") kw("row") kw("per") shape:(
+            kw("match") { Node::new(Kind::GraphTableShape,vec![]) }
+            / kw("step") "(" _ source:ident() "," _ edge:ident() "," _ target:ident() ")" _ {
+                Node::new(Kind::GraphTableShape,vec![Node::name(source),Node::name(edge),Node::name(target)]).value(1)
+            }
+            / kw("vertex") "(" _ vertex:ident() ")" _ { Node::new(Kind::GraphTableShape,vec![Node::name(vertex)]).value(2) }
+        ) { shape }
+        rule graph_projection(level: usize) -> Node = start:position!() expression:expr(level+1) kw("as") alias:ident() end:position!() {
+            Node::projection(expression,Some(Node::name(alias))).at(start,end)
+        }
+        rule graph_table(level: usize) -> Node = depth(level) start:position!() kw("graph_table") "(" _ graph:relation_name() kw("match")
+            search:(kw("any") kw("shortest") { Node::new(Kind::GraphAnyShortest,vec![]) })?
+            path_mode:(kw("trail") { 1 } / kw("simple") { 2 } / kw("acyclic") { 3 })?
+            first:graph_node_pattern(level) rest:graph_segment(level)* shape:graph_shape()?
+            kw("columns") "(" _ projects:(graph_projection(level) ++ ("," _)) ")" _ ")" _ alias:table_alias() end:position!() {?
+                let mut patterns=vec![first];for (edge,vertex) in rest { patterns.push(edge);patterns.push(vertex); }
+                let source=Node::new(Kind::GraphTable,vec![Node::relation(graph)?,
+                    Node::new(Kind::GraphPathMode,vec![]).value(path_mode.unwrap_or(0)),Node::list(Kind::GraphPattern,patterns),
+                    Node::optional(shape),Node::list(Kind::ProjectList,projects),Node::optional(search)]).at(start,end);
+                Node::table(source,Some(alias))
+            }
+        rule relation(level: usize) -> Node = graph_table(level) / json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
             / name:relation_name() {? Node::relation(name) }) partition:use_partition()? sample:sample()? snapshot:snapshot(level)?
             alias:table_alias()?
             columns:(enabled(source.kind==Kind::Select) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? indexes:table_index_hint()* {?
@@ -1961,7 +2036,8 @@ peg::parser! {
                     body:None,format:format.is_some(),replace:false }.into_node())
             }
         rule ddl() -> Node
-            = view_definition()
+            = property_graph_ddl()
+            / view_definition()
             / outline_definition()
             / kw("fork") kw("table") source:relation_name() kw("to") destination:relation_name() {?
                 Ok(Node::new(Kind::ForkTable,vec![Node::relation(destination)?,Node::relation(source)?]))
@@ -2138,6 +2214,9 @@ peg::parser! {
             }
             / scope:scope()? kw("status") condition:show_condition()? {
                 Node::new(Kind::ShowStatus,vec![Node::new(Kind::Int,vec![]).value(scope.unwrap_or(0)),Node::optional(condition)])
+            }
+            / kw("create") kw("property") kw("graph") name:relation_name() {?
+                Ok(Node::new(Kind::ShowCreatePropertyGraph,vec![Node::relation(name)?]))
             }
             / kw("create") kind:(kw("table") { Kind::ShowCreateTable } / kw("view") { Kind::ShowCreateView }
                 / kw("procedure") { Kind::ShowCreateProcedure } / kw("function") { Kind::ShowCreateFunction }

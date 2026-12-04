@@ -1,0 +1,43 @@
+# Two partitions reuse the same edge ID. Both paths must retain their edge key.
+--disable_query_log
+CREATE TABLE p_access_vertex (
+  tenant INT NOT NULL,
+  id INT NOT NULL,
+  PRIMARY KEY (tenant,id)
+) PARTITION BY HASH(tenant) PARTITIONS 2;
+CREATE TABLE p_access_edge (
+  bucket INT NOT NULL,
+  id INT NOT NULL,
+  src_tenant INT,
+  src INT,
+  dst_tenant INT,
+  dst INT,
+  PRIMARY KEY (bucket,id)
+) PARTITION BY HASH(bucket) PARTITIONS 2;
+INSERT INTO p_access_vertex VALUES (1,1),(2,1),(3,1);
+INSERT INTO p_access_edge VALUES (1,10,1,1,2,1),(2,10,1,1,2,1),(1,11,2,1,3,1);
+CREATE PROPERTY GRAPH graph_partition_access
+  VERTEX TABLES (p_access_vertex KEY (tenant,id) LABEL node PROPERTIES (tenant,id))
+  EDGE TABLES (p_access_edge KEY (bucket,id)
+    SOURCE KEY (src_tenant,src) REFERENCES p_access_vertex (tenant,id)
+    DESTINATION KEY (dst_tenant,dst) REFERENCES p_access_vertex (tenant,id)
+    LABEL link PROPERTIES (bucket,id));
+
+--echo scan_matches_both_paths
+SELECT tenant,edge_buckets,edge_ids FROM GRAPH_TABLE(graph_partition_access MATCH
+  (a IS node WHERE a.tenant=1 AND a.id=1)-[e IS link]->{2}(b IS node)
+  COLUMNS(b.tenant AS tenant,JSON_ARRAYAGG(e.bucket) AS edge_buckets,
+          JSON_ARRAYAGG(e.id) AS edge_ids)) g
+ORDER BY tenant,edge_buckets,edge_ids;
+
+CREATE INDEX p_access_src ON p_access_edge(src_tenant,src) LOCAL;
+
+--echo same_paths_with_a_local_index
+SELECT tenant,edge_buckets,edge_ids FROM GRAPH_TABLE(graph_partition_access MATCH
+  (a IS node WHERE a.tenant=1 AND a.id=1)-[e IS link]->{2}(b IS node)
+  COLUMNS(b.tenant AS tenant,JSON_ARRAYAGG(e.bucket) AS edge_buckets,
+          JSON_ARRAYAGG(e.id) AS edge_ids)) g
+ORDER BY tenant,edge_buckets,edge_ids;
+
+DROP PROPERTY GRAPH graph_partition_access;
+DROP TABLE p_access_edge,p_access_vertex;

@@ -214,7 +214,7 @@ fn set(query: &Node) -> Option<&Node> {
     query.children.iter().find(|child| {
         matches!(
             child.kind,
-            Kind::Union | Kind::UnionAll | Kind::Intersect | Kind::Except
+            Kind::Union | Kind::UnionAll | Kind::GraphFeedbackLoop | Kind::Intersect | Kind::Except
         )
     })
 }
@@ -223,6 +223,7 @@ pub(crate) fn query_set_operator(query: &Node) -> SetOperator {
         None => SetOperator::None,
         Some(Kind::Union) => SetOperator::Union,
         Some(Kind::UnionAll) => SetOperator::UnionAll,
+        Some(Kind::GraphFeedbackLoop) => SetOperator::GraphFeedbackLoop,
         Some(Kind::Intersect) => SetOperator::Intersect,
         Some(Kind::Except) => SetOperator::Except,
         _ => unreachable!(),

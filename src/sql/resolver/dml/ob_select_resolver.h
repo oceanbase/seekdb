@@ -110,7 +110,8 @@ protected:
   virtual int do_resolve_set_query(const peg::Node &parse_tree,
                                    ObSelectStmt *&child_stmt,
                                    const bool is_left_child = false);
-  int set_stmt_set_type(ObSelectStmt *select_stmt, peg::SetOperator operation);
+  int set_stmt_set_type(ObSelectStmt *select_stmt, peg::SetOperator operation,
+                         const peg::Node &parse_tree);
   int check_recursive_cte_limited();
   int resolve_normal_query(const peg::Node &parse_node);
   virtual int check_special_join_table(const TableItem &join_table, bool is_left_child, peg::JoinKind join_type) override;

@@ -101,7 +101,8 @@ typedef common::ObObjStore<ObDasAggregatedTask *, common::ObIAllocator&> DasAggr
 class ObDASRef
 {
 public:
-  explicit ObDASRef(ObEvalCtx &eval_ctx, ObExecContext &exec_ctx);
+  explicit ObDASRef(ObEvalCtx &eval_ctx, ObExecContext &exec_ctx,
+                    common::ObIAllocator *reuse_alloc_backing = nullptr);
   ~ObDASRef() { reset(); }
 
   DASOpResultIter begin_result_iter();
@@ -128,6 +129,9 @@ public:
                      DasVecDatumKind vec_datum_kind = DAS_VEC_DATUM_TEXT);
   bool has_task() const { return !batched_tasks_.empty(); }
   int32_t get_das_task_cnt() const { return batched_tasks_.get_size(); }
+  // Includes retained arena capacity, unlike get_das_mem_used().
+  int64_t get_reuse_alloc_total() const
+  { return reuse_alloc_ == nullptr ? 0 : reuse_alloc_->total(); }
   int execute_all_task();
   int execute_all_task(DasAggregatedTaskList &agg_task_list);
   int retry_all_fail_tasks(common::ObIArray<ObIDASTaskOp *> &failed_tasks);
@@ -143,7 +147,8 @@ public:
   void set_expr_frame_info(const ObExprFrameInfo *info) { expr_frame_info_ = info; }
   ObEvalCtx &get_eval_ctx() { return eval_ctx_; };
   void reset();
-  void reuse();
+  // Terminal error cleanup passes false to release every reusable arena page.
+  void reuse(bool retain_one_page = true);
 private:
   DISABLE_COPY_ASSIGN(ObDASRef);
   int create_task_map();
@@ -153,6 +158,7 @@ private:
   //declare das allocator
   common::ObWrapperAllocatorWithAttr das_alloc_;
   common::ObArenaAllocator *reuse_alloc_;
+  common::ObIAllocator *reuse_alloc_backing_;
   union {
     common::ObArenaAllocator reuse_alloc_buf_;
   };

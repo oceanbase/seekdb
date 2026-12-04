@@ -35,7 +35,7 @@ type Result<T> = std::result::Result<T, ParameterError>;
 
 #[derive(Default)]
 pub struct ParameterEffects {
-    by_node: HashMap<*const Node, NodeEffect>,
+    by_node: HashMap<usize, NodeEffect>,
 }
 
 #[derive(Default)]
@@ -46,11 +46,11 @@ struct NodeEffect {
 
 impl ParameterEffects {
     pub fn binding(&self, node: &Node) -> Option<&ParameterBinding> {
-        self.by_node.get(&(node as *const Node))?.binding.as_ref()
+        self.by_node.get(&node.identity_key())?.binding.as_ref()
     }
 
     pub fn lowering(&self, node: &Node) -> Option<&ParameterLowering> {
-        self.by_node.get(&(node as *const Node))?.lowering.as_ref()
+        self.by_node.get(&node.identity_key())?.lowering.as_ref()
     }
 
     pub(crate) fn parameter_binding(&self, node: &Node) -> &[ParameterBinding] {
@@ -62,11 +62,11 @@ impl ParameterEffects {
     }
 
     fn bind(&mut self, node: &Node, binding: ParameterBinding) {
-        self.by_node.entry(node as *const Node).or_default().binding = Some(binding);
+        self.by_node.entry(node.identity_key()).or_default().binding = Some(binding);
     }
 
     fn lower(&mut self, node: &Node, operation: ParameterLoweringKind, value: ParameterValue) {
-        self.by_node.entry(node as *const Node).or_default().lowering = Some(ParameterLowering {
+        self.by_node.entry(node.identity_key()).or_default().lowering = Some(ParameterLowering {
             operation,
             value: NumericValue { kind: value.kind, integer: value.integer, text: value.text },
         });
@@ -354,6 +354,32 @@ impl<'a> Collector<'a> {
             Kind::UnnestTable => {
                 for argument in unnest_arguments(node) {
                     self.collect(argument, scope)?;
+                }
+            }
+            Kind::GraphTable => {
+                for pattern in crate::graph::graph_table_pattern(node) {
+                    let filter = crate::graph::graph_pattern_filter(pattern);
+                    if filter.kind != Kind::Missing {
+                        self.collect(filter, scope)?;
+                    }
+                    let quantifier = crate::graph::graph_pattern_quantifier(pattern);
+                    if quantifier.kind != Kind::Missing {
+                        // Bounds are real scanner literals, but part of the query's
+                        // structural cache key rather than replaceable parameters.
+                        for bound in [crate::graph::graph_quantifier_lower(quantifier),
+                                      crate::graph::graph_quantifier_upper(quantifier)] {
+                            if bound.kind != Kind::Missing {
+                                self.collect(bound, scope.excluded())?;
+                            }
+                        }
+                    }
+                }
+                for projection in crate::graph::graph_table_projections(node) {
+                    self.projections.push(projection);
+                    self.collect(projection_expression(projection), Scope { projection: true, ..scope })?;
+                    if projection_alias_form(projection) == AliasForm::String {
+                        self.exclude(projection_alias(projection));
+                    }
                 }
             }
             Kind::Select => self.query(node, scope)?,
@@ -654,7 +680,7 @@ impl<'a> Collector<'a> {
                 self.collect(fulltext_search(node), scope)?;
                 self.collect(fulltext_options(node), scope)?;
             }
-            Kind::Table | Kind::JoinedTable | Kind::JsonTable | Kind::TableCollection | Kind::UnnestTable | Kind::HybridSearchTable => {
+            Kind::Table | Kind::JoinedTable | Kind::JsonTable | Kind::TableCollection | Kind::UnnestTable | Kind::HybridSearchTable | Kind::GraphTable => {
                 self.table(node, scope)?
             }
             Kind::Values => self.list(values_rows(node), scope)?,
@@ -1126,4 +1152,75 @@ pub fn fold_parameter_in_lists(sql: &[u8]) -> ParameterSql {
     }
     result.sql.extend_from_slice(&sql[copied..]);
     result
+}
+
+
+#[cfg(test)]
+mod syntax_provenance_tests {
+    use super::*;
+
+    fn options() -> ParameterOptions {
+        ParameterOptions { mode: ParameterMode::Text, outline: false, from_pl: false,
+            no_unsigned_subtraction: false, projection_names: false,
+            projection_name_limit: 1024, parameter_base: 0 }
+    }
+
+    #[test]
+    fn lowered_literal_clones_keep_bindings_and_synthetic_constants_do_not() {
+        let sql = b"SELECT x FROM t WHERE x = 42";
+        let parsed = crate::parse(sql, crate::SqlMode::default(), crate::ParseMode::Sql,
+            crate::StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let start = sql.len() - 2;
+        let tokens = [ParameterToken { kind: LiteralKind::Integer, integer: 42,
+            start, end: sql.len(), sql_offset: start, text: &sql[start..], source: &sql[start..],
+            concatenated: false, first_part_length: 2, action: ParameterAction::Normal }];
+        let result = parameterize(parsed.root(), sql, &tokens, options());
+        assert!(result.error == ParameterError::None);
+        let original = binary_right(query_filter(parsed.root()));
+        let cloned = original.clone_syntax();
+        let twice = cloned.clone_syntax();
+        assert_eq!(result.effects.binding(&cloned).unwrap().parameter_index, 0);
+        assert_eq!(result.effects.binding(&twice).unwrap().parameter_index, 0);
+        let synthetic = crate::syntax_build::integer(42);
+        assert!(result.effects.binding(&synthetic).is_none());
+        let wrapped = crate::syntax_build::binary(BinaryOperator::Add, twice, synthetic).unwrap();
+        assert!(result.effects.binding(binary_left(&wrapped)).is_some());
+        assert!(result.effects.binding(binary_right(&wrapped)).is_none());
+    }
+
+    #[test]
+    fn cloned_numeric_lowering_retains_operation_and_value() {
+        let source = Node::unary("-", Node::number("3", 1, 2).unwrap(), 0).unwrap();
+        let mut effects = ParameterEffects::default();
+        effects.lower(&source, ParameterLoweringKind::FoldUnaryExpression,
+            ParameterValue { kind: LiteralKind::Integer, integer: (-3_i64) as u64,
+                text: b"-3".to_vec(), charset: String::new(), date_unit: String::new(),
+                concatenated: false, first_part_length: 2 });
+        let cloned = source.clone_syntax();
+        assert!(effects.lowering(&cloned).unwrap().operation == ParameterLoweringKind::FoldUnaryExpression);
+        assert_eq!(effects.lowering(&cloned).unwrap().value.text, b"-3");
+    }
+
+    #[test]
+    fn graph_bounds_remain_structural_while_filter_literals_parameterize() {
+        let sql = b"SELECT * FROM GRAPH_TABLE(g MATCH (s IS person WHERE s.id=7)-[e IS knows]->{1,3}(t IS person) COLUMNS(s.id AS id)) gt";
+        let parsed = crate::parse(sql, crate::SqlMode::default(), crate::ParseMode::Sql,
+            crate::StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let mut tokens = Vec::new();
+        for (start, byte) in sql.iter().enumerate() {
+            if matches!(*byte, b'7' | b'1' | b'3') {
+                tokens.push(ParameterToken { kind: LiteralKind::Integer, integer: u64::from(*byte - b'0'),
+                    start, end: start + 1, sql_offset: start, text: &sql[start..start + 1],
+                    source: &sql[start..start + 1], concatenated: false, first_part_length: 1,
+                    action: ParameterAction::Normal });
+            }
+        }
+        let result = parameterize(parsed.root(), sql, &tokens, options());
+        assert!(result.error == ParameterError::None);
+        assert_eq!(result.tokens.len(), 3);
+        assert!(result.tokens[0].action == ParameterAction::Normal);
+        assert!(result.tokens[1].action == ParameterAction::Preserve);
+        assert!(result.tokens[2].action == ParameterAction::Preserve);
+        assert_eq!(result.bindings.len(), 1);
+    }
 }

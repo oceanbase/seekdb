@@ -1,0 +1,46 @@
+bounded_walk_preserves_parallel_paths
+destination	hops	edges
+1	0	NULL
+2	1	[10]
+2	1	[11]
+3	2	[10, 12]
+3	2	[11, 12]
+incoming_walk
+source	edges
+2	[12]
+filtered_path_steps
+src	edge_id	dst	hops
+1	11	2	2
+2	12	3	2
+graph_rows_keep_multiplicity_in_a_join
+name	paths
+Bob	2
+Carol	2
+trail_allows_returning_to_a_vertex
+paths
+2
+trail_rejects_using_the_same_edge_twice
+paths
+0
+acyclic_rejects_returning_to_a_vertex
+paths
+0
+ordered_graph_rows_with_limit
+destination	hops
+3	2
+bounded_walk_accepts_sixteen_hops
+destination	hops
+4	16
+fixed_chain_works_after_rejection
+edge_id	destination
+10	2
+11	2
+isolated_zero_hop
+destination	hops
+5	0
+only_dangling_edges
+paths
+0
+empty_graph
+vertices
+0

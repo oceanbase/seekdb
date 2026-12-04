@@ -33,6 +33,9 @@ mod grammar;
 mod inspect;
 mod lex;
 mod node;
+pub mod graph;
+pub mod syntax_build;
+mod syntax_build_bridge;
 pub mod numeric;
 mod parser;
 pub mod query;
@@ -71,6 +74,7 @@ pub use bridge::ffi::{
     ShowFilter, LiteralReference, StatisticsScope, StatisticsSizeKind, StatisticsColumnKind,
 };
 pub use node::Node;
+pub use bridge::ffi::FeedbackSyntax;
 pub use parser::{parse, Parsed};
 pub use diagnostic::ParseFailure;
 pub use inspect::syntax_literals;

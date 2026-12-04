@@ -28,6 +28,7 @@
 #include "sql/rewrite/ob_transform_utils.h"
 #include "sql/resolver/cmd/ob_load_data_stmt.h"
 #include "sql/engine/expr/ob_json_param_type.h"
+#include "sql/engine/graph/graph_path_spec.h"
 
 #include "sql/executor/ob_memory_tracker.h"
 namespace oceanbase
@@ -158,7 +159,7 @@ int ObSelectResolver::do_resolve_set_query_in_recursive_cte(const peg::Node &par
   if (OB_FAIL(ret)) {
   } else if (OB_ISNULL(select_stmt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(set_stmt_set_type(select_stmt, peg::query_set_operator(parse_tree)))) {
+  } else if (OB_FAIL(set_stmt_set_type(select_stmt, peg::query_set_operator(parse_tree), parse_tree))) {
   } else if (OB_FAIL(resolve_with_clause(parse_tree))) {
   } else {
     const int64_t n_set_child = operands.size();
@@ -294,7 +295,7 @@ int ObSelectResolver::do_resolve_set_query_in_normal(const peg::Node &parse_tree
   bool force_serial_set_order = false;
   if (OB_ISNULL(select_stmt) || OB_ISNULL(session_info_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(set_stmt_set_type(select_stmt, peg::query_set_operator(parse_tree)))) {
+  } else if (OB_FAIL(set_stmt_set_type(select_stmt, peg::query_set_operator(parse_tree), parse_tree))) {
   } else if (OB_FAIL(resolve_into_clause(parse_tree))) {
   } else if (OB_FAIL(resolve_with_clause(parse_tree))) {
   } else {
@@ -451,7 +452,7 @@ int ObSelectResolver::do_resolve_set_query(const peg::Node &parse_tree,
 }
 
 int ObSelectResolver::set_stmt_set_type(ObSelectStmt *select_stmt,
-                                        peg::SetOperator operation)
+                                        peg::SetOperator operation, const peg::Node &parse_tree)
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(select_stmt)) {
@@ -466,6 +467,24 @@ int ObSelectResolver::set_stmt_set_type(ObSelectStmt *select_stmt,
       select_stmt->assign_set_op(ObSelectStmt::UNION);
       select_stmt->assign_set_all();
       break;
+    case peg::SetOperator::GraphFeedbackLoop: {
+      const GraphPathDesc *path_desc = params_.internal_graph_path_desc_;
+      const auto syntax = peg::query_feedback(parse_tree);
+      if (OB_ISNULL(path_desc)
+          || OB_UNLIKELY(!path_desc->is_valid()
+                         || path_desc->lower_bound_ != syntax.lower
+                         || path_desc->upper_bound_ != syntax.upper
+                         || static_cast<int64_t>(path_desc->direction_) != syntax.direction
+                         || static_cast<int64_t>(path_desc->path_mode_) != syntax.path_mode)) {
+        ret = OB_ERR_UNEXPECTED;
+        LOG_WARN("invalid generated graph feedback descriptor", K(ret), KPC(path_desc));
+      } else {
+        select_stmt->assign_set_op(ObSelectStmt::UNION);
+        select_stmt->assign_set_all();
+        select_stmt->set_graph_feedback_loop(true, *path_desc);
+      }
+      break;
+    }
     case peg::SetOperator::Intersect:
       select_stmt->assign_set_op(ObSelectStmt::INTERSECT);
       break;
@@ -3816,7 +3835,7 @@ int ObSelectResolver::try_resolve_values_table_from_union(const peg::Node &parse
   resolve_happened = false;
   if (OB_ISNULL(session_info_) || OB_ISNULL(allocator_) || OB_ISNULL(select_stmt)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(set_stmt_set_type(select_stmt, peg::query_set_operator(parse_node)))) {
+  } else if (OB_FAIL(set_stmt_set_type(select_stmt, peg::query_set_operator(parse_node), parse_node))) {
   } else if (OB_FAIL(check_union_to_values_table_valid(parse_node, *select_stmt, leaf_nodes,
                                                        is_valid))) {
   } else if (!is_valid) {

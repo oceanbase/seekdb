@@ -95,6 +95,9 @@ std::optional<stmt::StmtType> native_statement_type(Kind kind)
     case Kind::Savepoint: return stmt::T_CREATE_SAVEPOINT;
     case Kind::ReleaseSavepoint: return stmt::T_RELEASE_SAVEPOINT;
     case Kind::RollbackSavepoint: return stmt::T_ROLLBACK_SAVEPOINT;
+    case Kind::CreatePropertyGraph: return stmt::T_CREATE_PROPERTY_GRAPH;
+    case Kind::DropPropertyGraph: return stmt::T_DROP_PROPERTY_GRAPH;
+    case Kind::ShowCreatePropertyGraph: return stmt::T_SELECT;
     case Kind::CreateView: return stmt::T_CREATE_VIEW;
     case Kind::CreateOutline: return stmt::T_CREATE_OUTLINE;
     case Kind::AlterOutline: return stmt::T_ALTER_OUTLINE;

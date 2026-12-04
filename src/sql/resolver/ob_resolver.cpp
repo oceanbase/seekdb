@@ -43,6 +43,8 @@
 #include "sql/resolver/ddl/ob_use_database_resolver.h"
 #include "sql/resolver/ddl/ob_drop_database_resolver.h"
 #include "sql/resolver/ddl/ob_create_view_resolver.h"
+#include "sql/resolver/ddl/graph_ddl_resolver.h"
+#include "sql/resolver/dml/graph_show_resolver.h"
 #include "sql/resolver/ddl/outline_resolver.h"
 #include "sql/resolver/ddl/lock_table_resolver.h"
 #include "sql/resolver/ddl/ob_explain_resolver.h"
@@ -177,6 +179,13 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
       exec_ctx->get_sql_ctx()->stmt_type_ = type;
     }
     switch (statement.kind()) {
+      case peg::NodeKind::ShowCreatePropertyGraph:
+        ret = stmt_resolver_func<GraphShowResolver>(params_, statement, stmt);
+        break;
+      case peg::NodeKind::CreatePropertyGraph:
+      case peg::NodeKind::DropPropertyGraph:
+        ret = stmt_resolver_func<GraphDDLResolver>(params_, statement, stmt);
+        break;
       case peg::NodeKind::PlBlock:
       case peg::NodeKind::PlLabeledBlock:
         params_.resolver_scope_stmt_type_ = T_SP_ANONYMOUS_BLOCK;

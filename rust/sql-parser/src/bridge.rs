@@ -90,6 +90,20 @@ pub(crate) mod ffi {
     }
 
     enum NodeKind {
+        CreatePropertyGraph,
+        DropPropertyGraph,
+        ShowCreatePropertyGraph,
+        GraphTable,
+        GraphPattern,
+        GraphNodePattern,
+        GraphEdgePattern,
+        GraphQuantifier,
+        GraphPathMode,
+        GraphTableShape,
+        GraphVertex,
+        GraphEdge,
+        GraphElementList,
+        GraphAnyShortest,
         Missing,
         EmptyQuery,
         FlushPrivileges,
@@ -127,6 +141,7 @@ pub(crate) mod ffi {
         StraightJoin,
         Union,
         UnionAll,
+        GraphFeedbackLoop,
         Intersect,
         Except,
         Explain,
@@ -1161,10 +1176,19 @@ pub(crate) mod ffi {
         Pretty,
         PrettyColor,
     }
+    #[derive(Clone, Copy)]
+    struct FeedbackSyntax {
+        lower: u16,
+        upper: u16,
+        direction: u8,
+        path_mode: u8,
+    }
+
     enum SetOperator {
         None,
         Union,
         UnionAll,
+        GraphFeedbackLoop,
         Intersect,
         Except,
     }
@@ -2020,6 +2044,80 @@ pub(crate) mod ffi {
 
     extern "Rust" {
         type Node;
+        fn graph_table_graph(table: &Node) -> &Node;
+        fn graph_table_mode(table: &Node) -> u8;
+        fn graph_table_pattern_node(table: &Node) -> &Node;
+        fn graph_table_projects_node(table: &Node) -> &Node;
+        fn graph_table_pattern(table: &Node) -> &[Node];
+        fn graph_table_shape(table: &Node) -> &Node;
+        fn graph_table_projections(table: &Node) -> &[Node];
+        fn graph_table_any_shortest(table: &Node) -> bool;
+        fn graph_pattern_variable(pattern: &Node) -> &Node;
+        fn graph_pattern_label(pattern: &Node) -> &Node;
+        fn graph_pattern_filter(pattern: &Node) -> &Node;
+        fn graph_pattern_direction(pattern: &Node) -> u8;
+        fn graph_pattern_quantifier(pattern: &Node) -> &Node;
+        fn graph_quantifier_kind(quantifier: &Node) -> u8;
+        fn graph_quantifier_lower(quantifier: &Node) -> &Node;
+        fn graph_quantifier_upper(quantifier: &Node) -> &Node;
+        fn graph_shape_kind(shape: &Node) -> u8;
+        fn graph_shape_iterators(shape: &Node) -> &[Node];
+        fn graph_ddl_name(statement: &Node) -> &Node;
+        fn graph_ddl_vertices(statement: &Node) -> &[Node];
+        fn graph_ddl_edges(statement: &Node) -> &[Node];
+        fn graph_ddl_if_exists(statement: &Node) -> bool;
+        fn graph_element_table(element: &Node) -> &Node;
+        fn graph_element_keys(element: &Node) -> &[Node];
+        fn graph_element_label(element: &Node) -> &Node;
+        fn graph_element_properties(element: &Node) -> &[Node];
+        fn graph_endpoint_keys(element: &Node, destination: bool) -> &[Node];
+        fn graph_endpoint_table(element: &Node, destination: bool) -> &Node;
+        fn graph_endpoint_references(element: &Node, destination: bool) -> &[Node];
+
+        type SyntaxList;
+        type QueryBuilder;
+        type SyntaxSubstitutions;
+        fn build_list() -> Box<SyntaxList>;
+        fn build_list_push(list: &mut SyntaxList, node: &Node);
+        fn build_list_size(list: &SyntaxList) -> usize;
+        fn build_clone(node: &Node) -> Box<Node>;
+        fn build_children(node: &Node) -> &[Node];
+        fn build_origin_key(node: &Node) -> usize;
+        fn build_rebuild(node: &Node, children: &SyntaxList) -> Result<Box<Node>>;
+        fn build_substitutions() -> Box<SyntaxSubstitutions>;
+        fn build_substitute(replacements: &mut SyntaxSubstitutions, source: &Node, replacement: &Node);
+        fn build_rewrite(root: &Node, replacements: &SyntaxSubstitutions) -> Result<Box<Node>>;
+        fn build_identifier(name: &[u8], quoted: bool) -> Result<Box<Node>>;
+        fn build_integer(value: i64) -> Box<Node>;
+        fn build_boolean(value: bool) -> Box<Node>;
+        fn build_null() -> Box<Node>;
+        fn build_bytes(value: &[u8]) -> Box<Node>;
+        fn build_missing() -> Box<Node>;
+        fn build_column(qualifier: &Node, name: &Node) -> Result<Box<Node>>;
+        fn build_binary(op: BinaryOperator, left: &Node, right: &Node) -> Result<Box<Node>>;
+        fn build_call(name: &[u8], arguments: &SyntaxList) -> Result<Box<Node>>;
+        fn build_projection(expression: &Node, alias: &Node) -> Result<Box<Node>>;
+        fn build_relation(database: &Node, name: &Node, alias: &Node, index: &Node) -> Result<Box<Node>>;
+        fn build_derived(query: &Node, alias: &Node) -> Result<Box<Node>>;
+        fn build_join(kind: JoinKind, left: &Node, right: &Node, condition: &Node) -> Result<Box<Node>>;
+        fn build_rank(dense_rank: bool, partition: &SyntaxList, ordering: &SyntaxList) -> Result<Box<Node>>;
+        fn build_cte(name: &Node, columns: &SyntaxList, query: &Node) -> Result<Box<Node>>;
+        fn build_union_all(queries: &SyntaxList) -> Result<Box<Node>>;
+        fn build_feedback(anchor: &Node, step: &Node, options: FeedbackSyntax) -> Result<Box<Node>>;
+        fn query_feedback(query: &Node) -> FeedbackSyntax;
+        fn build_project_list(nodes: &SyntaxList) -> Result<Box<Node>>;
+        fn build_source_list(nodes: &SyntaxList) -> Result<Box<Node>>;
+        fn build_expression_list(nodes: &SyntaxList) -> Box<Node>;
+        fn build_cte_list(nodes: &SyntaxList, recursive: bool) -> Result<Box<Node>>;
+        fn build_query() -> Box<QueryBuilder>;
+        fn build_query_projects(query: &mut QueryBuilder, nodes: &SyntaxList);
+        fn build_query_sources(query: &mut QueryBuilder, nodes: &SyntaxList);
+        fn build_query_filter(query: &mut QueryBuilder, filter: &Node);
+        fn build_query_ctes(query: &mut QueryBuilder, nodes: &SyntaxList, recursive: bool);
+        fn build_query_set(query: &mut QueryBuilder, set: &Node);
+        fn build_query_serial(query: &mut QueryBuilder);
+        fn build_select(query: Box<QueryBuilder>) -> Result<Box<Node>>;
+
         fn kind(self: &Node) -> NodeKind;
         #[rust_name = "as_text"]
         fn text(self: &Node) -> &[u8];
@@ -2900,3 +2998,6 @@ fn projection_names<'a>(projection: &'a Node, expression_source: &'a [u8], null_
 fn parameterized_projection_names<'a>(projection: &'a Node, expression_source: &'a [u8], effects: &ParameterEffects, null_template: bool) -> ffi::ProjectionNames<'a> {
     crate::parameterize::projection_names(crate::query::Projection::new(projection), expression_source, Some(effects), null_template)
 }
+
+use crate::syntax_build_bridge::*;
+use crate::graph::*;

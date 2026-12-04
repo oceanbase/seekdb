@@ -1,0 +1,209 @@
+CREATE TABLE graph_gc_vertex (id INT PRIMARY KEY);
+CREATE TABLE graph_gc_target (id INT PRIMARY KEY);
+CREATE TABLE graph_gc_edge (
+id INT PRIMARY KEY,src INT,dst INT,
+weight INT,note VARCHAR(16),doc JSON
+);
+INSERT INTO graph_gc_vertex VALUES (1),(2),(3),(4),(5);
+INSERT INTO graph_gc_target SELECT id FROM graph_gc_vertex;
+INSERT INTO graph_gc_edge VALUES
+(10,1,2,NULL,NULL,NULL),
+(11,1,2,0,'',JSON_EXTRACT('null','$')),
+(12,2,3,7,'next',JSON_OBJECT('n',7)),
+(13,3,4,NULL,'tail',NULL),
+(14,4,4,8,NULL,JSON_ARRAY());
+CREATE PROPERTY GRAPH graph_group_count
+VERTEX TABLES (graph_gc_vertex KEY (id) LABEL node PROPERTIES (id))
+EDGE TABLES (graph_gc_edge KEY (id)
+SOURCE KEY (src) REFERENCES graph_gc_vertex (id)
+DESTINATION KEY (dst) REFERENCES graph_gc_vertex (id)
+LABEL link PROPERTIES (id,weight,note,doc));
+sql_null_and_json_null_are_distinct
+SELECT id,doc IS NULL AS sql_null FROM graph_gc_edge WHERE id IN (10,11) ORDER BY id;
+id	sql_null
+10	1
+11	0
+native_count_ignores_only_sql_null
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+(a IS node WHERE a.id=1)-[e IS link]->{0,4}(b IS node)
+COLUMNS(b.id AS destination,COUNT(e.id) AS hops,
+COUNT(e.weight) AS weights,COUNT(e.note) AS notes,COUNT(e.doc) AS docs,
+COUNT(EDGE_ID(e)) AS identities)) g ORDER BY hops,weights,notes,docs;
+destination	hops	weights	notes	docs	identities
+1	0	0	0	0	0
+2	1	0	0	0	1
+2	1	1	1	1	1
+3	2	1	1	1	2
+3	2	2	2	2	2
+4	3	1	2	1	3
+4	3	2	3	2	3
+4	4	2	2	2	4
+4	4	3	3	3	4
+drop table if exists plan_table;
+create table plan_table (
+statement_id varchar(30),
+plan_id int,
+gmt_create timestamp,
+remarks varchar(4000),
+operator varchar(255),
+options varchar(255),
+object_node varchar(40),
+object_owner varchar(128),
+object_name varchar(128),
+object_alias varchar(261),
+object_instance int,
+object_type varchar(30),
+optimizer varchar(4000),
+search_columns int,
+id int,
+parent_id int,
+depth int,
+position int,
+is_last_child int,
+cost int,
+cardinality int,
+bytes int,
+rowset int,
+other_tag varchar(4000),
+partition_start varchar(4000),
+partition_stop varchar(4000),
+partition_id int,
+other varchar(4000),
+distribution varchar(64),
+cpu_cost int,
+io_cost int,
+temp_space int,
+access_predicates varchar(4000),
+filter_predicates varchar(4000),
+startup_predicates varchar(4000),
+projection varchar(4000),
+special_predicates longtext,
+time int,
+qblock_name varchar(128),
+other_xml varchar(4000)
+);
+EXPLAIN INTO plan_table SET statement_id='nullable_count_native'
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+(a IS node WHERE a.id=1)-[e IS link]->{0,4}(b IS node)
+COLUMNS(COUNT(e.weight) AS n)) g;
+SELECT COUNT(*)=1 AS nullable_count_uses_native FROM plan_table
+WHERE statement_id='nullable_count_native' AND operator='GRAPH FEEDBACK LOOP'
+  AND special_predicates LIKE '%runtime=native%';
+nullable_count_uses_native
+1
+counts_and_arrays_share_the_same_path
+SELECT destination,hops,weights,JSON_LENGTH(values_array) AS array_length,
+JSON_VALUE(values_array,'$[0]') AS first_weight
+FROM GRAPH_TABLE(graph_group_count MATCH
+(a IS node WHERE a.id=1)-[e IS link]->{2}(b IS node)
+COLUMNS(b.id AS destination,COUNT(e.id) AS hops,COUNT(e.weight) AS weights,
+JSON_ARRAYAGG(e.weight) AS values_array)) g ORDER BY weights;
+destination	hops	weights	array_length	first_weight
+3	2	1	2	NULL
+3	2	2	2	0
+reverse_counts_follow_traversal
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+(a IS node WHERE a.id=3)<-[e IS link]-{1,2}(b IS node)
+COLUMNS(b.id AS destination,COUNT(e.id) AS hops,COUNT((e.weight)) AS weights,
+COUNT(e.note) AS notes,COUNT(e.doc) AS docs)) g ORDER BY hops,weights;
+destination	hops	weights	notes	docs
+2	1	1	1	1
+1	2	1	1	1
+1	2	2	2	2
+per_step_repeats_the_whole_path_count
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+(a IS node WHERE a.id=1)-[e IS link]->{2}(b IS node)
+ONE ROW PER STEP (v1,step_e,v2)
+COLUMNS(COUNT(e.weight) AS weights,ELEMENT_NUMBER(step_e) AS step_no,
+step_e.id AS edge_id)) g ORDER BY weights,step_no;
+weights	step_no	edge_id
+1	2	10
+1	4	12
+2	2	11
+2	4	12
+recursive_fallback_has_identical_counts
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH TRAIL
+(a IS node WHERE a.id=1)-[e IS link]->{0,4}(b IS node)
+COLUMNS(b.id AS destination,COUNT(e.id) AS hops,
+COUNT(e.weight) AS weights,COUNT(e.note) AS notes,COUNT(e.doc) AS docs,
+COUNT(EDGE_ID(e)) AS identities)) g ORDER BY hops,weights,notes,docs;
+destination	hops	weights	notes	docs	identities
+1	0	0	0	0	0
+2	1	0	0	0	1
+2	1	1	1	1	1
+3	2	1	1	1	2
+3	2	2	2	2	2
+4	3	1	2	1	3
+4	3	2	3	2	3
+4	4	2	2	2	4
+4	4	3	3	3	4
+repeated_non_null_values_are_not_distinct
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+(a IS node WHERE a.id=4)-[e IS link]->{16}(b IS node)
+COLUMNS(COUNT(e.id) AS hops,COUNT(e.weight) AS weights,
+COUNT(e.note) AS notes,COUNT(e.doc) AS docs)) g;
+hops	weights	notes	docs
+16	16	0	16
+prepared_counts_reset_and_use_adjacency_indexes
+PREPARE gc_cached FROM
+'SELECT * FROM GRAPH_TABLE(graph_group_count MATCH (a IS node WHERE a.id=?)-[e IS link]->{0,2}(b IS node) COLUMNS(b.id AS destination,COUNT(e.id) AS hops,COUNT(e.weight) AS weights,COUNT(e.doc) AS docs)) g ORDER BY hops,weights';
+SET @gc_seed=2;
+EXECUTE gc_cached USING @gc_seed;
+destination	hops	weights	docs
+2	0	0	0
+3	1	1	1
+4	2	1	1
+SET @gc_seed=5;
+EXECUTE gc_cached USING @gc_seed;
+destination	hops	weights	docs
+5	0	0	0
+CREATE INDEX graph_gc_out ON graph_gc_edge(src,id);
+CREATE INDEX graph_gc_in ON graph_gc_edge(dst,id);
+SET @gc_seed=1;
+EXECUTE gc_cached USING @gc_seed;
+destination	hops	weights	docs
+1	0	0	0
+2	1	0	0
+2	1	1	1
+3	2	1	1
+3	2	2	2
+DEALLOCATE PREPARE gc_cached;
+EXPLAIN INTO plan_table SET statement_id='nullable_count_index'
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH
+(a IS node WHERE a.id=1)-[e IS link]->{0,4}(b IS node)
+COLUMNS(COUNT(e.weight) AS n)) g;
+SELECT COUNT(*)=1 AS indexed_count_uses_native FROM plan_table
+WHERE statement_id='nullable_count_index' AND operator='GRAPH FEEDBACK LOOP'
+  AND special_predicates LIKE '%runtime=native%' AND special_predicates LIKE '%access=index%';
+indexed_count_uses_native
+1
+shortest_nullable_count_keeps_path_values
+SELECT * FROM GRAPH_TABLE(graph_group_count MATCH ANY SHORTEST
+(a IS node WHERE a.id=2)-[e IS link]->{0,2}(b IS node)
+COLUMNS(b.id AS destination,COUNT(e.id) AS hops,
+COUNT(e.weight) AS weights,COUNT(e.doc) AS docs)) g ORDER BY hops;
+destination	hops	weights	docs
+2	0	0	0
+3	1	1	1
+4	2	1	1
+heterogeneous_one_hop_counts_use_values
+CREATE PROPERTY GRAPH graph_group_count_rel
+VERTEX TABLES (
+graph_gc_vertex KEY (id) LABEL origin PROPERTIES (id),
+graph_gc_target KEY (id) LABEL target PROPERTIES (id))
+EDGE TABLES (graph_gc_edge KEY (id)
+SOURCE KEY (src) REFERENCES graph_gc_vertex (id)
+DESTINATION KEY (dst) REFERENCES graph_gc_target (id)
+LABEL link PROPERTIES (id,weight,note,doc));
+SELECT * FROM GRAPH_TABLE(graph_group_count_rel MATCH
+(a IS origin WHERE a.id=1)-[e IS link]->{1}(b IS target)
+COLUMNS(b.id AS destination,COUNT(e.id) AS hops,
+COUNT(e.weight) AS weights,COUNT(e.note) AS notes,COUNT(e.doc) AS docs)) g
+ORDER BY weights,notes,docs;
+destination	hops	weights	notes	docs
+2	1	0	0	0
+2	1	1	1	1
+DROP TABLE plan_table;
+DROP PROPERTY GRAPH graph_group_count_rel;
+DROP PROPERTY GRAPH graph_group_count;
+DROP TABLE graph_gc_edge,graph_gc_vertex,graph_gc_target;

@@ -210,6 +210,7 @@ public:
   int add_unnest_column(TableItem &table_item, common::ObString column_name);
   int resolve_json_table_item(const peg::Node &table_node,
                               TableItem *&table_item);
+  int resolve_graph_table(const peg::Node &table_node, TableItem *&table_item);
 
 
   int resolve_using_columns(rust::Slice<const peg::Node> columns, common::ObIArray<common::ObString> &column_names);
