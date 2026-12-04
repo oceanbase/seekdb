@@ -1035,8 +1035,7 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
       facts.error = ret;
     }
   } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
-      && !schema->is_in_recyclebin()
-      && (use_ == CatalogUse::Query || schema->get_foreign_key_infos().empty())) {
+      && !schema->is_in_recyclebin()) {
     facts = read_table_facts(*schema, include_hidden_rowid);
     if (facts.status == LookupStatus::Table && OB_FAIL(tables_.push_back(schema))) {
       facts.status = LookupStatus::Error;
