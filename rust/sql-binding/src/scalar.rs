@@ -1589,6 +1589,14 @@ pub(crate) fn json_returning(
         JsonDocumentFunction::Query(target) | JsonDocumentFunction::Value(target) => target,
         _ => return None,
     };
+    if matches!(target, CastTarget::Integer(_) | CastTarget::String { length: ..=0, .. })
+        && matches!(operands.first(), Some(Expression::Parameter(_) | Expression::UserVariable(_)))
+    {
+        // The JSON expression derives the display width after the request value is available.
+        return Some(Expression::JsonDocument {
+            function, name: name.as_bytes().into(), operands, ty: None, returning_collation,
+        });
+    }
     match target {
         CastTarget::Json => {},
         CastTarget::Integer(integer) => {
@@ -1599,8 +1607,9 @@ pub(crate) fn json_returning(
                 let input = document.scalar_type()?;
                 match input.scalar {
                     ScalarType::Json => 1,
-                    ScalarType::Varchar | ScalarType::Character if matches!(document, Expression::Literal(_)) =>
-                        i16::try_from(input.length.min(21)).ok()?,
+                    ScalarType::Character | ScalarType::Varchar | ScalarType::TinyText | ScalarType::Text
+                    | ScalarType::MediumText | ScalarType::LongText if input.length >= 0 =>
+                        input.length.min(21) as i16,
                     _ => return None,
                 }
             };
@@ -1625,12 +1634,6 @@ pub(crate) fn json_returning(
                 ty.length = length;
             } else {
                 let document = operands.first()?;
-                if matches!(document, Expression::Parameter(_) | Expression::UserVariable(_)) {
-                    // The optimizer has the parameter or file variable when it materializes the result width.
-                    return Some(Expression::JsonDocument {
-                        function, name: name.as_bytes().into(), operands, ty: None, returning_collation,
-                    });
-                }
                 let input = document.scalar_type()?;
                 match input.scalar {
                     ScalarType::Json => ty.length = 1,
