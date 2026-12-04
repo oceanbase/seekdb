@@ -559,9 +559,25 @@ impl<'sql> OperandInput<'sql> {
                 } else {
                     bind_column(path, scope, context, location)
                 };
-                let Ok(ValueRef::Column(column)) = column else {
-                    return Ok(None);
+                let (column, outer_levels) = match column {
+                    Ok(ValueRef::Column(column)) => (column, 0),
+                    Err(error @ BindError::UnknownColumn(..)) => {
+                        let Ok(Some(Expression::OuterColumn { levels, value: ValueRef::Column(column) })) =
+                            bind_outer_column(path, scope, context, location, error, parameters)
+                        else {
+                            return Ok(None);
+                        };
+                        (column, levels)
+                    }
+                    _ => return Ok(None),
                 };
+                let mut owner = scope;
+                for _ in 0..outer_levels {
+                    let Some(parent) = owner.query.and_then(|frame| frame.parent) else {
+                        return Ok(None);
+                    };
+                    owner = parent.namespace;
+                }
                 if column.generated
                     || !matches!(
                         column.ty.scalar,
@@ -572,7 +588,7 @@ impl<'sql> OperandInput<'sql> {
                             | ScalarType::Date | ScalarType::DateTime | ScalarType::MysqlDate
                             | ScalarType::MysqlDateTime | ScalarType::Time | ScalarType::Year | ScalarType::Timestamp
                     )
-                    || !scope.tables.iter().any(|table| {
+                    || !owner.tables.iter().any(|table| {
                         table.id == column.relation
                             && matches!(
                                 table.relation,
@@ -585,7 +601,7 @@ impl<'sql> OperandInput<'sql> {
                 {
                     return Ok(None);
                 }
-                Expression::DefaultColumn(column)
+                Expression::DefaultColumn { column, outer_levels }
             }
             Self::InsertedColumn(path) => {
                 let Some(duplicate) = scope.duplicate_key else {
@@ -1126,6 +1142,7 @@ impl Expression {
     pub(crate) fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool {
         match scope.target(self) {
             Self::OuterColumn { .. } | Self::OuterOutput { .. } |
+            Self::DefaultColumn { outer_levels: 1.., .. } |
             Self::Subquery { .. } | Self::Quantified { .. } => true,
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
@@ -1190,7 +1207,7 @@ impl Expression {
 
     pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
-            Self::DefaultColumn(column) | Self::InsertedValue(column) => return Some(column.ty),
+            Self::DefaultColumn { column, .. } | Self::InsertedValue(column) => return Some(column.ty),
             Self::InsertSelectColumn { ty, .. } => return *ty,
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 let ty = value.ty();

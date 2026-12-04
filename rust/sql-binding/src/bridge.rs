@@ -3898,10 +3898,16 @@ impl EncodedExpressions {
             Expression::InsertedValue(ColumnRef { relation, id, ty, .. }) => {
                 (ExpressionKind::InsertedValue, relation.0, id, 0, ty.precision)
             }
-            Expression::DefaultColumn(column) => {
+            Expression::DefaultColumn { column, outer_levels } => {
+                let value = ValueRef::Column(column);
+                let argument = if outer_levels == 0 {
+                    Expression::Column(value)
+                } else {
+                    Expression::OuterColumn { levels: outer_levels, value }
+                };
                 let operation = self.operation(
                     ffi::OperationKind::DefaultColumn,
-                    Expression::Column(ValueRef::Column(column)),
+                    argument,
                     Expression::Null,
                     Vec::new(),
                 );
