@@ -166,6 +166,228 @@ pub(crate) fn generated_result_type(declared: bool, null_expression: bool) -> In
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ResolvedReference {
+    pub user_function: bool,
+    pub database_qualified: bool,
+    pub table_qualifier_matches: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ResolvedColumn {
+    pub generated: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ResolvedReferenceError<E> {
+    Service(E),
+    UserFunction,
+    DatabaseQualifier(usize),
+    TableQualifier(usize),
+    MissingColumn(usize),
+    GeneratedColumn,
+    DisallowedGeneratedFunction,
+    DisallowedIndexedFunction,
+}
+
+pub(crate) trait ResolvedReferenceCatalog {
+    type Error;
+
+    fn reference(&self, slot: usize) -> ResolvedReference;
+    fn lookup(&mut self, slot: usize, source: Lookup) -> Option<ResolvedColumn>;
+    fn bind_column(&mut self, slot: usize) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn bind_resolved_references<C: ResolvedReferenceCatalog>(
+    catalog: &mut C,
+    count: usize,
+) -> Result<(), ResolvedReferenceError<C::Error>> {
+    use ResolvedReferenceError::*;
+
+    for slot in 0..count {
+        let reference = catalog.reference(slot);
+        if reference.user_function {
+            return Err(UserFunction);
+        }
+        if reference.database_qualified {
+            return Err(DatabaseQualifier(slot));
+        }
+        if !reference.table_qualifier_matches {
+            return Err(TableQualifier(slot));
+        }
+        let column = catalog.lookup(slot, Lookup::Table)
+            .or_else(|| catalog.lookup(slot, Lookup::Resolved))
+            .ok_or(MissingColumn(slot))?;
+        if column.generated {
+            return Err(GeneratedColumn);
+        }
+        catalog.bind_column(slot).map_err(Service)?;
+    }
+    Ok(())
+}
+
+pub(crate) trait ResolvedExpressionCatalog: ResolvedReferenceCatalog {
+    fn formalize(&mut self) -> Result<(), Self::Error>;
+    fn erase_operand_casts(&mut self) -> Result<(), Self::Error>;
+    fn decimal_precision(&self) -> Option<i32>;
+    fn cap_decimal_precision(&mut self, precision: u8);
+    fn validate_generated_functions(&mut self) -> Result<bool, Self::Error>;
+}
+
+pub(crate) fn bind_resolved_expression<C: ResolvedExpressionCatalog>(
+    catalog: &mut C,
+    count: usize,
+    rewrite_index: bool,
+    purity: Purity,
+) -> Result<(), ResolvedReferenceError<C::Error>> {
+    use ResolvedReferenceError::*;
+
+    bind_resolved_references(catalog, count)?;
+    catalog.formalize().map_err(Service)?;
+    if rewrite_index {
+        catalog.erase_operand_casts().map_err(Service)?;
+        catalog.formalize().map_err(Service)?;
+    }
+    let max_precision = sql_decimal::MAX_PRECISION;
+    if catalog.decimal_precision().is_some_and(|precision| precision > i32::from(max_precision)) {
+        catalog.cap_decimal_precision(max_precision);
+    }
+    if purity != Purity::Unchecked && !catalog.validate_generated_functions().map_err(Service)? {
+        return Err(if purity == Purity::FunctionalIndex {
+            DisallowedIndexedFunction
+        } else {
+            DisallowedGeneratedFunction
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod resolved_reference_tests {
+    use super::*;
+
+    enum SourceColumn { Absent, Plain, Generated }
+
+    struct Catalog {
+        qualifier_matches: bool,
+        table: SourceColumn,
+        resolved: SourceColumn,
+        lookups: Vec<&'static str>,
+        bound: bool,
+        phases: Vec<&'static str>,
+    }
+
+    impl ResolvedExpressionCatalog for Catalog {
+        fn formalize(&mut self) -> Result<(), ()> {
+            self.phases.push("formalize");
+            Ok(())
+        }
+
+        fn erase_operand_casts(&mut self) -> Result<(), ()> {
+            self.phases.push("erase casts");
+            Ok(())
+        }
+
+        fn decimal_precision(&self) -> Option<i32> {
+            Some(i32::from(sql_decimal::MAX_PRECISION) + 1)
+        }
+
+        fn cap_decimal_precision(&mut self, precision: u8) {
+            assert_eq!(precision, sql_decimal::MAX_PRECISION);
+            self.phases.push("cap precision");
+        }
+
+        fn validate_generated_functions(&mut self) -> Result<bool, ()> {
+            self.phases.push("validate functions");
+            Ok(false)
+        }
+    }
+
+    impl ResolvedReferenceCatalog for Catalog {
+        type Error = ();
+
+        fn reference(&self, _: usize) -> ResolvedReference {
+            ResolvedReference {
+                user_function: false,
+                database_qualified: false,
+                table_qualifier_matches: self.qualifier_matches,
+            }
+        }
+
+        fn lookup(&mut self, _: usize, source: Lookup) -> Option<ResolvedColumn> {
+            let column = match source {
+                Lookup::Table => {
+                    self.lookups.push("table");
+                    &self.table
+                }
+                Lookup::Resolved => {
+                    self.lookups.push("resolved");
+                    &self.resolved
+                }
+            };
+            match column {
+                SourceColumn::Absent => None,
+                SourceColumn::Plain => Some(ResolvedColumn { generated: false }),
+                SourceColumn::Generated => Some(ResolvedColumn { generated: true }),
+            }
+        }
+
+        fn bind_column(&mut self, _: usize) -> Result<(), ()> {
+            self.bound = true;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn generated_expression_resolves_against_the_original_schema_before_pending_columns() {
+        use ResolvedReferenceError::*;
+        use SourceColumn::*;
+
+        let mut catalog = Catalog {
+            qualifier_matches: false,
+            table: Generated,
+            resolved: Plain,
+            lookups: Vec::new(),
+            bound: false,
+            phases: Vec::new(),
+        };
+        assert_eq!(bind_resolved_references(&mut catalog, 1), Err(TableQualifier(0)));
+        assert!(catalog.lookups.is_empty());
+
+        catalog.qualifier_matches = true;
+        assert_eq!(bind_resolved_references(&mut catalog, 1), Err(GeneratedColumn));
+        assert_eq!(catalog.lookups, ["table"]);
+        assert!(!catalog.bound);
+
+        catalog.lookups.clear();
+        catalog.table = Absent;
+        assert_eq!(bind_resolved_references(&mut catalog, 1), Ok(()));
+        assert_eq!(catalog.lookups, ["table", "resolved"]);
+        assert!(catalog.bound);
+    }
+
+    #[test]
+    fn function_index_reformalizes_before_capping_and_validating_the_result() {
+        let mut catalog = Catalog {
+            qualifier_matches: true,
+            table: SourceColumn::Plain,
+            resolved: SourceColumn::Absent,
+            lookups: Vec::new(),
+            bound: false,
+            phases: Vec::new(),
+        };
+        assert_eq!(
+            bind_resolved_expression(&mut catalog, 1, true, Purity::FunctionalIndex),
+            Err(ResolvedReferenceError::DisallowedIndexedFunction),
+        );
+        assert!(catalog.bound);
+        assert_eq!(
+            catalog.phases,
+            ["formalize", "erase casts", "formalize", "cap precision", "validate functions"],
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

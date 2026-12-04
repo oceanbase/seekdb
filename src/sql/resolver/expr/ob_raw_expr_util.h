@@ -1013,16 +1013,6 @@ public:
    */
   static int extract_params(ObRawExpr* expr, common::ObIArray<ObRawExpr*> &params);
 
-  static int resolve_gen_column_udf_expr(ObRawExpr *&udf_expr,
-                                        ObQualifiedName &q_name, // udf q_name
-                                        ObRawExprFactory &expr_factory,
-                                        const ObSQLSessionInfo &session_info,
-                                        ObSchemaChecker *schema_checker,
-                                        ObIArray<ObQualifiedName> &columns, // all columns after raw expr resolver
-                                        ObIArray<ObRawExpr*> &real_exprs, // all resolved exprs before this one
-                                        ObDMLStmt *stmt
-                                        );
-
   static int extract_params(const common::ObIArray<ObRawExpr*> &exprs,
                             common::ObIArray<ObRawExpr*> &params);
   static int is_contain_params(const common::ObIArray<ObRawExpr*> &exprs, bool &is_contain);

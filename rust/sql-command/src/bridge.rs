@@ -4435,6 +4435,35 @@ mod ffi {
         status: GeneratedReferenceStatus,
         reference: usize,
     }
+    struct ResolvedGeneratedReference {
+        user_function: bool,
+        database_qualified: bool,
+        table_qualifier_matches: bool,
+    }
+    struct ResolvedGeneratedColumn {
+        found: bool,
+        generated: bool,
+    }
+    struct ResolvedGeneratedPrecision {
+        decimal: bool,
+        precision: i32,
+    }
+    enum ResolvedGeneratedStatus {
+        Bound,
+        ServiceError,
+        UserFunction,
+        DatabaseQualifier,
+        TableQualifier,
+        MissingColumn,
+        GeneratedColumn,
+        DisallowedGeneratedFunction,
+        DisallowedIndexedFunction,
+    }
+    struct ResolvedGeneratedResult {
+        status: ResolvedGeneratedStatus,
+        code: i32,
+        slot: usize,
+    }
     enum GeneratedPurity { Unchecked, GeneratedColumn, FunctionalIndex }
     struct GeneratedFinalizationFacts {
         generated: bool,
@@ -6367,6 +6396,16 @@ mod ffi {
         fn validate_partition_scalar_functions(binder: Pin<&mut PartitionScalarBinder>) -> i32;
         fn validate_partition_scalar_type(binder: Pin<&mut PartitionScalarBinder>) -> i32;
         type GeneratedReferenceBinder;
+        type ResolvedGeneratedExpression;
+        fn read_resolved_generated_reference(binder: &ResolvedGeneratedExpression, slot: usize) -> ResolvedGeneratedReference;
+        fn lookup_resolved_generated_column(binder: Pin<&mut ResolvedGeneratedExpression>, slot: usize,
+            source: GeneratedReferenceLookup) -> ResolvedGeneratedColumn;
+        fn bind_resolved_generated_column(binder: Pin<&mut ResolvedGeneratedExpression>, slot: usize) -> i32;
+        fn formalize_resolved_generated_expression(binder: Pin<&mut ResolvedGeneratedExpression>) -> i32;
+        fn erase_resolved_generated_casts(binder: Pin<&mut ResolvedGeneratedExpression>) -> i32;
+        fn read_resolved_generated_precision(binder: &ResolvedGeneratedExpression) -> ResolvedGeneratedPrecision;
+        fn cap_resolved_generated_precision(binder: Pin<&mut ResolvedGeneratedExpression>, precision: u8);
+        fn validate_resolved_generated_functions(binder: Pin<&mut ResolvedGeneratedExpression>) -> GeneratedPurityResult;
         fn read_generated_reference(binder: &GeneratedReferenceBinder, slot: usize) -> GeneratedReferenceFacts;
         fn lookup_generated_dependency(binder: Pin<&mut GeneratedReferenceBinder>, slot: usize,
             source: GeneratedReferenceLookup) -> GeneratedDependencyFacts;
@@ -7809,6 +7848,10 @@ mod ffi {
         fn bind_generated_references(
             binder: Pin<&mut GeneratedReferenceBinder>, references: usize,
         ) -> GeneratedReferenceResult;
+        fn bind_resolved_generated_expression(
+            binder: Pin<&mut ResolvedGeneratedExpression>, count: usize, rewrite_index: bool,
+            purity: GeneratedPurity,
+        ) -> ResolvedGeneratedResult;
         fn finish_generated_expression(
             finalizer: Pin<&mut GeneratedExpressionFinalizer>, facts: GeneratedFinalizationFacts,
         ) -> GeneratedFinalizationResult;
@@ -15593,6 +15636,89 @@ fn bind_partition_key_expressions(
         Err(ExpressionListError::Duplicate(key)) => (0, Status::Duplicate, key),
     };
     ffi::PartitionKeyExpressionResult { code, status, key }
+}
+
+struct ResolvedGeneratedWire<'a>(Pin<&'a mut ffi::ResolvedGeneratedExpression>);
+
+impl crate::generated_column::ResolvedReferenceCatalog for ResolvedGeneratedWire<'_> {
+    type Error = i32;
+
+    fn reference(&self, slot: usize) -> crate::generated_column::ResolvedReference {
+        let reference = ffi::read_resolved_generated_reference(&self.0, slot);
+        crate::generated_column::ResolvedReference {
+            user_function: reference.user_function,
+            database_qualified: reference.database_qualified,
+            table_qualifier_matches: reference.table_qualifier_matches,
+        }
+    }
+
+    fn lookup(
+        &mut self, slot: usize, source: crate::generated_column::Lookup,
+    ) -> Option<crate::generated_column::ResolvedColumn> {
+        use crate::generated_column::Lookup;
+        let source = match source {
+            Lookup::Table => ffi::GeneratedReferenceLookup::Table,
+            Lookup::Resolved => ffi::GeneratedReferenceLookup::Resolved,
+        };
+        let column = ffi::lookup_resolved_generated_column(self.0.as_mut(), slot, source);
+        column.found.then_some(crate::generated_column::ResolvedColumn { generated: column.generated })
+    }
+
+    fn bind_column(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::bind_resolved_generated_column(self.0.as_mut(), slot))
+    }
+}
+
+impl crate::generated_column::ResolvedExpressionCatalog for ResolvedGeneratedWire<'_> {
+    fn formalize(&mut self) -> Result<(), i32> {
+        service_result(ffi::formalize_resolved_generated_expression(self.0.as_mut()))
+    }
+
+    fn erase_operand_casts(&mut self) -> Result<(), i32> {
+        service_result(ffi::erase_resolved_generated_casts(self.0.as_mut()))
+    }
+
+    fn decimal_precision(&self) -> Option<i32> {
+        let result = ffi::read_resolved_generated_precision(&self.0);
+        result.decimal.then_some(result.precision)
+    }
+
+    fn cap_decimal_precision(&mut self, precision: u8) {
+        ffi::cap_resolved_generated_precision(self.0.as_mut(), precision);
+    }
+
+    fn validate_generated_functions(&mut self) -> Result<bool, i32> {
+        let result = ffi::validate_resolved_generated_functions(self.0.as_mut());
+        service_result(result.code).map(|()| result.pure)
+    }
+}
+
+fn bind_resolved_generated_expression(
+    binder: Pin<&mut ffi::ResolvedGeneratedExpression>, count: usize, rewrite_index: bool,
+    purity: ffi::GeneratedPurity,
+) -> ffi::ResolvedGeneratedResult {
+    use crate::generated_column::{bind_resolved_expression, Purity, ResolvedReferenceError as Error};
+    use ffi::ResolvedGeneratedStatus as Status;
+
+    let purity = match purity {
+        ffi::GeneratedPurity::GeneratedColumn => Purity::GeneratedColumn,
+        ffi::GeneratedPurity::FunctionalIndex => Purity::FunctionalIndex,
+        _ => Purity::Unchecked,
+    };
+    let (status, code, slot) = match bind_resolved_expression(
+        &mut ResolvedGeneratedWire(binder), count, rewrite_index, purity,
+    ) {
+        Ok(()) => (Status::Bound, 0, 0),
+        Err(Error::Service(code)) => (Status::ServiceError, code, 0),
+        Err(Error::UserFunction) => (Status::UserFunction, 0, 0),
+        Err(Error::DatabaseQualifier(slot)) => (Status::DatabaseQualifier, 0, slot),
+        Err(Error::TableQualifier(slot)) => (Status::TableQualifier, 0, slot),
+        Err(Error::MissingColumn(slot)) => (Status::MissingColumn, 0, slot),
+        Err(Error::GeneratedColumn) => (Status::GeneratedColumn, 0, 0),
+        Err(Error::DisallowedGeneratedFunction) => (Status::DisallowedGeneratedFunction, 0, 0),
+        Err(Error::DisallowedIndexedFunction) => (Status::DisallowedIndexedFunction, 0, 0),
+    };
+    ffi::ResolvedGeneratedResult { status, code, slot }
 }
 
 struct GeneratedReferenceWire<'a>(Pin<&'a mut ffi::GeneratedReferenceBinder>);

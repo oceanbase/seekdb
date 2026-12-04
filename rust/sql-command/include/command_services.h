@@ -791,17 +791,31 @@ int32_t formalize_partition_scalar(PartitionScalarBinder &binder) noexcept;
 int32_t validate_partition_scalar_functions(PartitionScalarBinder &binder) noexcept;
 int32_t validate_partition_scalar_type(PartitionScalarBinder &binder) noexcept;
 struct GeneratedReferenceBinder;
+struct ResolvedGeneratedExpression;
+struct ResolvedGeneratedReference;
+struct ResolvedGeneratedColumn;
+struct ResolvedGeneratedPrecision;
+struct GeneratedPurityResult;
+ResolvedGeneratedReference read_resolved_generated_reference(
+    const ResolvedGeneratedExpression &binder, size_t slot) noexcept;
+int32_t bind_resolved_generated_column(ResolvedGeneratedExpression &binder, size_t slot) noexcept;
+int32_t formalize_resolved_generated_expression(ResolvedGeneratedExpression &binder) noexcept;
+int32_t erase_resolved_generated_casts(ResolvedGeneratedExpression &binder) noexcept;
+ResolvedGeneratedPrecision read_resolved_generated_precision(const ResolvedGeneratedExpression &binder) noexcept;
+void cap_resolved_generated_precision(ResolvedGeneratedExpression &binder, uint8_t precision) noexcept;
+GeneratedPurityResult validate_resolved_generated_functions(ResolvedGeneratedExpression &binder) noexcept;
 struct GeneratedReferenceFacts;
 struct GeneratedDependencyFacts;
 enum class GeneratedReferenceLookup : uint8_t;
 GeneratedReferenceFacts read_generated_reference(const GeneratedReferenceBinder &binder, size_t slot) noexcept;
 GeneratedDependencyFacts lookup_generated_dependency(GeneratedReferenceBinder &binder, size_t slot,
     GeneratedReferenceLookup source) noexcept;
+ResolvedGeneratedColumn lookup_resolved_generated_column(
+    ResolvedGeneratedExpression &binder, size_t slot, GeneratedReferenceLookup source) noexcept;
 int32_t write_generated_dependency(GeneratedReferenceBinder &binder, size_t slot) noexcept;
 int32_t add_generated_dependency_group(GeneratedReferenceBinder &binder) noexcept;
 void mark_generated_dependency_source(GeneratedReferenceBinder &binder) noexcept;
 struct GeneratedExpressionFinalizer;
-struct GeneratedPurityResult;
 int32_t formalize_generated_source(GeneratedExpressionFinalizer &finalizer) noexcept;
 int32_t resolve_generated_collection_target(GeneratedExpressionFinalizer &finalizer) noexcept;
 int32_t erase_generated_operand_casts(GeneratedExpressionFinalizer &finalizer) noexcept;

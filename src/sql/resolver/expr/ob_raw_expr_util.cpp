@@ -1305,6 +1305,124 @@ int ObRawExprUtils::build_generated_column_expr(const obcall::ObCreateIndexArg *
   return ret;
 }
 
+namespace command
+{
+struct ResolvedGeneratedExpression
+{
+  ObRawExpr *&expression;
+  ObRawExprFactory &factory;
+  const ObSQLSessionInfo &session;
+  const ObTableSchema &table;
+  const ObIArray<ObQualifiedName> &references;
+  ObIArray<ObColumnSchemaV2 *> *resolved_columns;
+  const ObColumnSchemaV2 *selected = nullptr;
+};
+
+ResolvedGeneratedReference read_resolved_generated_reference(
+    const ResolvedGeneratedExpression &binder, size_t slot) noexcept
+{
+  const auto &reference = binder.references.at(slot);
+  return {reference.is_pl_udf(), !reference.database_name_.empty(),
+      reference.tbl_name_.empty()
+          || ObCharset::case_insensitive_equal(reference.tbl_name_, binder.table.get_table_name_str())};
+}
+
+ResolvedGeneratedColumn lookup_resolved_generated_column(
+    ResolvedGeneratedExpression &binder, size_t slot, GeneratedReferenceLookup source) noexcept
+{
+  const auto &column_name = binder.references.at(slot).col_name_;
+  if (source == GeneratedReferenceLookup::Table) {
+    binder.selected = binder.table.get_column_schema(column_name);
+  } else {
+    binder.selected = binder.resolved_columns == nullptr
+        ? nullptr : ObResolverUtils::get_column_schema_from_array(*binder.resolved_columns, column_name);
+  }
+  return {binder.selected != nullptr, binder.selected != nullptr && binder.selected->is_generated_column()};
+}
+
+int32_t bind_resolved_generated_column(ResolvedGeneratedExpression &binder, size_t slot) noexcept
+{
+  const auto &reference = binder.references.at(slot);
+  if (binder.selected == nullptr || reference.ref_expr_ == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const int code = ObRawExprUtils::init_column_expr(*binder.selected, &binder.session, *reference.ref_expr_);
+  if (code == OB_SUCCESS) {
+    reference.ref_expr_->set_ref_id(binder.table.get_table_id(), binder.selected->get_column_id());
+  }
+  return code;
+}
+
+int32_t formalize_resolved_generated_expression(ResolvedGeneratedExpression &binder) noexcept
+{
+  return binder.expression->formalize(&binder.session, true);
+}
+
+int32_t erase_resolved_generated_casts(ResolvedGeneratedExpression &binder) noexcept
+{
+  return ObRawExprUtils::erase_operand_implicit_cast(binder.expression, binder.expression);
+}
+
+ResolvedGeneratedPrecision read_resolved_generated_precision(const ResolvedGeneratedExpression &binder) noexcept
+{
+  const auto &type = binder.expression->get_result_type();
+  return {type.is_decimal_int(), type.get_precision()};
+}
+
+void cap_resolved_generated_precision(ResolvedGeneratedExpression &binder, uint8_t precision) noexcept
+{
+  LOG_INFO("truncate precision for generated decimal expression", K(precision), K(*binder.expression));
+  ObAccuracy accuracy = binder.expression->get_accuracy();
+  accuracy.set_precision(precision);
+  binder.expression->set_accuracy(accuracy);
+}
+
+GeneratedPurityResult validate_resolved_generated_functions(ResolvedGeneratedExpression &binder) noexcept
+{
+  const int code = ObRawExprUtils::check_is_valid_generated_col(binder.expression, binder.factory.get_allocator());
+  return code == OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION
+      ? GeneratedPurityResult{OB_SUCCESS, false}
+      : GeneratedPurityResult{code, code == OB_SUCCESS};
+}
+
+int resolved_generated_status(
+    const ResolvedGeneratedExpression &binder, ResolvedGeneratedResult result)
+{
+  switch (result.status) {
+    case ResolvedGeneratedStatus::Bound:
+      return OB_SUCCESS;
+    case ResolvedGeneratedStatus::ServiceError:
+      return result.code;
+    case ResolvedGeneratedStatus::UserFunction:
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "using udf as generated column");
+      return OB_NOT_SUPPORTED;
+    case ResolvedGeneratedStatus::DatabaseQualifier: {
+      const auto &reference = binder.references.at(result.slot);
+      LOG_WARN_RET(OB_ERR_UNEXPECTED, "invalid generated column name", K(reference));
+      return OB_ERR_UNEXPECTED;
+    }
+    case ResolvedGeneratedStatus::TableQualifier: {
+      const auto &name = binder.references.at(result.slot).tbl_name_;
+      LOG_USER_ERROR(OB_ERR_BAD_TABLE, name.length(), name.ptr());
+      return OB_ERR_BAD_TABLE;
+    }
+    case ResolvedGeneratedStatus::MissingColumn: {
+      const auto &name = binder.references.at(result.slot).col_name_;
+      LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, name.length(), name.ptr());
+      return OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+    }
+    case ResolvedGeneratedStatus::GeneratedColumn:
+      LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN, "Generated column in column expression");
+      return OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
+    case ResolvedGeneratedStatus::DisallowedGeneratedFunction:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
+    case ResolvedGeneratedStatus::DisallowedIndexedFunction:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace command
+
 int ObRawExprUtils::build_generated_column_expr(const obcall::ObCreateIndexArg *arg,
                                                 const peg::Node &node,
                                                 const ObString &syntax_source,
@@ -1318,88 +1436,17 @@ int ObRawExprUtils::build_generated_column_expr(const obcall::ObCreateIndexArg *
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObQualifiedName, 2> columns;
-  ObSEArray<ObRawExpr *, 6> real_exprs;
-  const ObColumnSchemaV2 *col_schema = NULL;
   if (OB_FAIL(build_generated_column_expr(expr_factory, session_info, node, syntax_source,
-      expr, columns, &table_schema, NULL, schema_checker, check_status))) {
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); i++) {
-    const ObQualifiedName &q_name = columns.at(i);
-    if (q_name.is_pl_udf()) {
-      OZ (resolve_gen_column_udf_expr(expr,
-                                      const_cast<ObQualifiedName &>(q_name),
-                                      expr_factory,
-                                      session_info,
-                                      const_cast<ObSchemaChecker *>(schema_checker),
-                                      columns,
-                                      real_exprs,
-                                      NULL));
-      OZ (real_exprs.push_back(expr), q_name);
-    } else {
-      if (OB_UNLIKELY(!q_name.database_name_.empty())) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("invalid generated column name", K(q_name));
-      } else if (!q_name.tbl_name_.empty()
-          && !ObCharset::case_insensitive_equal(q_name.tbl_name_, table_schema.get_table_name_str())) {
-        ret = OB_ERR_BAD_TABLE;
-        LOG_USER_ERROR(OB_ERR_BAD_TABLE, q_name.tbl_name_.length(), q_name.tbl_name_.ptr());
-      } else if (OB_ISNULL(col_schema = table_schema.get_column_schema(q_name.col_name_))) {
-        if (OB_NOT_NULL(resolved_cols)) {
-          col_schema = ObResolverUtils::get_column_schema_from_array(*resolved_cols, q_name.col_name_);
-        }
-        if (OB_ISNULL(col_schema)) {
-          ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-          LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, q_name.col_name_.length(), q_name.col_name_.ptr());
-        }
-      }
-      if (OB_FAIL(ret)) {
-        //do nothing
-      } else if (OB_UNLIKELY(col_schema->is_generated_column())) {
-        ret = OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN;
-        LOG_USER_ERROR(OB_ERR_UNSUPPORTED_ACTION_ON_GENERATED_COLUMN,
-                       "Generated column in column expression");
-      } else if (OB_FAIL(ObRawExprUtils::init_column_expr(*col_schema,
-                                                          &session_info,
-                                                          *q_name.ref_expr_))) {
-      } else {
-        q_name.ref_expr_->set_ref_id(table_schema.get_table_id(), col_schema->get_column_id());
-        OZ (real_exprs.push_back(q_name.ref_expr_), q_name);
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(expr->formalize(&session_info, true))) {
-    }
-  }
-  // Rewrite the expression generated above
-  if (OB_SUCC(ret) && NULL != arg) {
-    if (OB_FAIL(ObRawExprUtils::erase_operand_implicit_cast(expr, expr))) {
-    }
-    // Only formalize once when necessary
-    if (OB_SUCC(ret)) {
-      OZ (expr->formalize(&session_info, true));
-    }
-  }
-  if (OB_SUCC(ret)
-      && expr->get_result_type().is_decimal_int()
-      && expr->get_result_type().get_precision() > OB_MAX_DECIMAL_PRECISION) {
-    // maximum stored precision is 65, need truncating
-    LOG_INFO("truncate precision to `OB_MAX_DECIMAL_PRECISION` for deicmal_int", K(*expr));
-    ObAccuracy res_acc = expr->get_accuracy();
-    res_acc.set_precision(OB_MAX_DECIMAL_PRECISION);
-    expr->set_accuracy(res_acc);
-  }
-  if (OB_SUCC(ret) &&
-      (ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status ||
-        ObResolverUtils::CHECK_FOR_GENERATED_COLUMN == check_status)) {
-    if (OB_FAIL(check_is_valid_generated_col(expr, expr_factory.get_allocator()))) {
-      if (OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION == ret
-                && ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status) {
-        ret = OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
-      } else {
-      }
-    }
+      expr, columns, &table_schema, nullptr, schema_checker, check_status))) {
+  } else {
+    using namespace command;
+    const auto purity = check_status == ObResolverUtils::CHECK_FOR_FUNCTION_INDEX
+        ? GeneratedPurity::FunctionalIndex
+        : check_status == ObResolverUtils::CHECK_FOR_GENERATED_COLUMN
+            ? GeneratedPurity::GeneratedColumn : GeneratedPurity::Unchecked;
+    ResolvedGeneratedExpression binder{expr, expr_factory, session_info, table_schema, columns, resolved_cols};
+    ret = resolved_generated_status(binder, bind_resolved_generated_expression(
+        binder, columns.count(), arg != nullptr, purity));
   }
   return ret;
 }
@@ -1661,22 +1708,6 @@ int ObRawExprUtils::build_raw_expr(ObRawExprFactory &expr_factory,
                                              udf_info, op_exprs, user_var_exprs, inlist_infos, match_exprs))) {
     } else { /*do nothing*/ }
   }
-  return ret;
-}
-
-int ObRawExprUtils::resolve_gen_column_udf_expr(ObRawExpr *&udf_expr,
-                                                ObQualifiedName &q_name, // udf q_name
-                                                ObRawExprFactory &expr_factory,
-                                                const ObSQLSessionInfo &session_info,
-                                                ObSchemaChecker *schema_checker,
-                                                ObIArray<ObQualifiedName> &columns, // all columns after raw expr resolver
-                                                ObIArray<ObRawExpr*> &real_exprs, // all resolved exprs before this one
-                                                ObDMLStmt *stmt
-                                                )
-{
-  int ret = OB_SUCCESS;
-  ret = OB_NOT_SUPPORTED;
-  LOG_USER_ERROR(OB_NOT_SUPPORTED, "using udf as generated column");
   return ret;
 }
 
