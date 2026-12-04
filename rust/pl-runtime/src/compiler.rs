@@ -5122,6 +5122,13 @@ impl<'a> Binder<'a> {
                                 actual.is_some_and(|index| actuals[index].1.is_some()
                                     || arguments[index].operand.uses_host_value(formal.mode))
                             });
+                        if !host_evaluates_defaults && association.iter().zip(&parameters).any(|(actual, formal)| {
+                            actual.is_none() && matches!(formal.ty, ProcedureParameterType::EnumSet)
+                        }) {
+                            // Legacy scalar lowering passes a zero for these omitted values.
+                            // Keep this case on the existing path while associating valid CALLs here.
+                            return Err(CompileError::Unsupported);
+                        }
                         if !host_evaluates_defaults && has_omitted_argument
                             && arguments.iter().any(|argument| {
                                 !matches!(argument.operand, CallOperand::Scalar(

@@ -1394,7 +1394,7 @@ static std::optional<runtime::ProcedureSignatures> lookup_package_procedure(cons
       using Mode = runtime::ProcedureMode;
       const auto mode = parameter->is_inout_param() ? Mode::InOut : parameter->is_out_param() ? Mode::Out : Mode::In;
       const bool defaulted = !parameter->get_default_value().empty();
-      if (defaulted && (mode != Mode::In || record_table_id != 0 || type.kind == RoutineTypeKind::EnumSetParameter)) {
+      if (defaulted && (mode != Mode::In || record_table_id != 0)) {
         return result;
       }
       using Default = runtime::ParameterDefault;
@@ -1489,8 +1489,7 @@ static runtime::ProcedureSignatures catalog_procedure_signature(const NativeSqlP
     const auto mode = parameter->is_inout_sp_param() ? Mode::InOut : parameter->is_out_sp_param() ? Mode::Out : Mode::In;
     const auto type = to_call_parameter_type(parameter->get_param_type(), !parameter->get_extended_type_info().empty());
     const bool defaulted = !parameter->get_default_value().empty();
-    if (defaulted && (package == nullptr || mode != Mode::In || type.kind == RoutineTypeKind::Absent
-                      || type.kind == RoutineTypeKind::EnumSetParameter)) {
+    if (defaulted && (package == nullptr || mode != Mode::In || type.kind == RoutineTypeKind::Absent)) {
       return result;
     }
     bool accepts_old = false;
