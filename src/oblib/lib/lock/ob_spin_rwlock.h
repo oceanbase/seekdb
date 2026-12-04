@@ -19,7 +19,6 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <pthread.h>
 #include "lib/ob_define.h"
 #include "lib/stat/ob_latch_define.h"
 #include "lib/lock/ob_latch.h"

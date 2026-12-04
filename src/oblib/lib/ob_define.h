@@ -53,6 +53,9 @@ typedef int mode_t;
 #ifndef fsync
 #define fsync(fd) _commit(fd)
 #endif
+#ifndef sched_yield
+#define sched_yield() SwitchToThread()
+#endif
 // Windows setsockopt() expects 'const char*' for optval; POSIX uses 'const void*'
 // Provide a wrapper so callers can use void*/const void* naturally
 static inline int ob_win_setsockopt(SOCKET s, int level, int optname,
@@ -117,7 +120,7 @@ static inline int ob_win_setsockopt(SOCKET s, int level, int optname,
 #endif
 #endif
 // Platform-specific headers - pthread
-#if defined(__APPLE__) || defined(_WIN32) || defined(__EMSCRIPTEN__)
+#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
 #include <pthread.h>
 #endif
 // Define __INT64_C if not available (e.g., on macOS)
@@ -1992,18 +1995,6 @@ inline bool is_x86() {
 #define DISABLE_WARNING_GCC(option) DO_PRAGMA(GCC diagnostic ignored option)
 #define DISABLE_WARNING_GCC_POP _Pragma("GCC diagnostic pop")
 #define DISABLE_WARNING_GCC_ATTRIBUTES DISABLE_WARNING_GCC("-Wattributes")
-
-extern "C" {
-// Portable timed wait with relative timeout in microseconds.
-// On macOS, uses pthread_cond_timedwait_relative_np to avoid clock drift issues.
-// On Linux, computes absolute time using the specified clock and uses pthread_cond_timedwait.
-// use_monotonic: true for CLOCK_MONOTONIC (when pthread_cond uses pthread_condattr_setclock),
-//                false for CLOCK_REALTIME (when pthread_cond uses default attr).
-extern int ob_pthread_cond_timedwait_us(pthread_cond_t *__restrict __cond,
-                                        pthread_mutex_t *__restrict __mutex,
-                                        int64_t timeout_us,
-                                        bool use_monotonic = false);
-}
 
 
 #endif // OCEANBASE_COMMON_DEFINE_H_

@@ -56,7 +56,7 @@ def matrix():
                                 micromamba=CONFIG["micromamba"]))
     targets += [
         dict(id="macos15-arm64", platform="macos-arm64", os="macos", arch="arm64", runner="macos-15", glibc=""),
-        dict(id="windows-x86_64-md", platform="windows-x86_64", os="windows", arch="x86_64", runner="windows-2022", glibc=""),
+        dict(id="windows-x86_64-mt", platform="windows-x86_64", os="windows", arch="x86_64", runner="windows-2022", glibc=""),
         dict(id="android-arm64-api26", platform="android-arm64", os="android", arch="aarch64", runner="ubuntu-24.04", glibc=""),
     ]
     for sdk, platform, variant in (("iphoneos", "ios-arm64", ""),
@@ -117,8 +117,6 @@ def environment():
     target = os.environ["PACKAGE_OS"]
     sdk = hashlib.sha256((ROOT / "deps/init/prepare.py").read_bytes())
     sdk.update((ROOT / "deps.lock.json").read_bytes())
-    if target == "windows":
-        sdk.update((ROOT / "deps/init/oceanbase.windows.x86_64.deps").read_bytes())
     if target == "ios":
         developer = os.environ.get("DEVELOPER_DIR") or subprocess.check_output(
             ["xcode-select", "-p"], text=True).strip()

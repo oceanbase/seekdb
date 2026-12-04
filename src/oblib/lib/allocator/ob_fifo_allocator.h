@@ -17,7 +17,6 @@
 #ifndef OCEANBASE_LIB_ALLOCATOR_NORMAL_FIFO_
 #define OCEANBASE_LIB_ALLOCATOR_NORMAL_FIFO_
 
-#include <pthread.h>
 #include "lib/allocator/ob_allocator.h"
 #include "lib/allocator/ob_malloc.h"
 #include "lib/lock/ob_spin_lock.h"

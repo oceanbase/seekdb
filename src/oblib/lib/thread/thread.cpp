@@ -18,7 +18,9 @@
 
 #include "thread.h"
 #include <inttypes.h>
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #ifdef ERROR
@@ -46,7 +48,7 @@ Thread &Thread::current()
 
 Thread::Thread(Threads *threads, int64_t idx)
 #ifdef _WIN32
-    : pth_(pthread_null()),
+    : pth_(nullptr),
 #else
     : pth_(0),
 #endif
@@ -71,7 +73,25 @@ int Thread::start()
   if (count >= get_max_thread_num() - OB_RESERVED_THREAD_NUM) {
     ret = OB_SIZE_OVERFLOW;
     LOG_ERROR("thread count reach limit", K(ret), "current count", count);
-  } else {
+  }
+#ifdef _WIN32
+  else {
+    ATOMIC_STORE(&stop_, false);
+    pth_ = reinterpret_cast<void *>(_beginthreadex(nullptr, 0, th_start_win, this, 0, nullptr));
+    if (pth_ == nullptr) {
+      LOG_ERROR("thread create failed", K(errno));
+      ret = OB_ERR_SYS;
+      ATOMIC_STORE(&stop_, true);
+    } else {
+      while (ATOMIC_LOAD(&create_ret_) == OB_NOT_RUNNING) {
+        SwitchToThread();
+      }
+      if (OB_FAIL(create_ret_)) {
+      }
+    }
+  }
+#else
+  else {
     pthread_attr_t attr;
     bool need_destroy = false;
     int pret = pthread_attr_init(&attr);
@@ -94,11 +114,7 @@ int Thread::start()
       pret = pthread_create(&pth_, &attr, __th_start, this);
       if (pret != 0) {
         LOG_ERROR("pthread create failed", K(pret), K(errno));
-#ifdef _WIN32
-        pth_ = pthread_null();
-#else
         pth_ = 0;
-#endif
       } else {
         while (ATOMIC_LOAD(&create_ret_) == OB_NOT_RUNNING) {
           sched_yield();
@@ -115,6 +131,7 @@ int Thread::start()
       pthread_attr_destroy(&attr);
     }
   }
+#endif
   if (OB_FAIL(ret)) {
     ATOMIC_FAA(&total_thread_count_, -1);
     destroy();
@@ -147,12 +164,20 @@ void Thread::run()
 
 void Thread::wait()
 {
-  int ret = 0;
 #ifdef _WIN32
-  if (!pthread_is_null(pth_)) {
+  if (pth_ != nullptr) {
+    int ret = 0;
+    DWORD wait_ret = WaitForSingleObject(static_cast<HANDLE>(pth_), INFINITE);
+    if (wait_ret != WAIT_OBJECT_0) {
+      LOG_ERROR("WaitForSingleObject failed", K(wait_ret), K(errno));
+      ob_abort();
+    }
+    CloseHandle(static_cast<HANDLE>(pth_));
+    pth_ = nullptr;
+  }
 #else
+  int ret = 0;
   if (pth_ != 0) {
-#endif
     if (0 != (ret = pthread_join(pth_, nullptr))) {
       LOG_ERROR("pthread_join failed", K(ret), K(errno));
       ob_abort();
@@ -160,12 +185,13 @@ void Thread::wait()
       reset_pth();
     }
   }
+#endif
 }
 
 void Thread::reset_pth()
 {
 #ifdef _WIN32
-  pth_ = pthread_null();
+  pth_ = nullptr;
 #else
   pth_ = 0;
 #endif
@@ -175,7 +201,7 @@ int Thread::try_wait()
 {
   int ret = OB_SUCCESS;
 #ifdef _WIN32
-  if (!pthread_is_null(pth_)) {
+  if (pth_ != nullptr) {
 #else
   if (pth_ != 0) {
 #endif
@@ -193,15 +219,10 @@ int Thread::try_wait()
     }
 #elif defined(_WIN32)
     {
-      HANDLE hThread = pth_.p;
-      DWORD wait_ret = WaitForSingleObject(hThread, 0);
+      DWORD wait_ret = WaitForSingleObject(static_cast<HANDLE>(pth_), 0);
       if (wait_ret == WAIT_OBJECT_0) {
-        if (0 != (pret = pthread_join(pth_, nullptr))) {
-          ret = OB_EAGAIN;
-          LOG_WARN("pthread_join failed", K(pret), K(errno), K(ret), K(oceanbase::lib::Thread::tid_));
-        } else {
-          reset_pth();
-        }
+        CloseHandle(static_cast<HANDLE>(pth_));
+        pth_ = nullptr;
       } else {
         ret = OB_EAGAIN;
       }
@@ -223,7 +244,7 @@ int Thread::try_wait()
 void Thread::destroy()
 {
 #ifdef _WIN32
-  if (!pthread_is_null(pth_)) {
+  if (pth_ != nullptr) {
 #else
   if (pth_ != 0) {
 #endif
@@ -276,6 +297,14 @@ void* Thread::__th_start(void *arg)
   ATOMIC_FAA(&total_thread_count_, -1);
   return nullptr;
 }
+
+#ifdef _WIN32
+unsigned __stdcall Thread::th_start_win(void *th)
+{
+  (void)__th_start(th);
+  return 0;
+}
+#endif
 
 #ifdef __APPLE__
 #include <mach/thread_info.h>

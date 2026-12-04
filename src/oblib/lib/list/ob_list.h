@@ -20,7 +20,6 @@
 #include <inttypes.h>
 #include "lib/utility/ob_print_utils.h"
 
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

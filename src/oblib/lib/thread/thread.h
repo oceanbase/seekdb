@@ -18,25 +18,14 @@
 #define CORO_THREAD_H
 
 #include <functional>
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #include "lib/time/ob_time_utility.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "lib/lock/ob_latch.h"
 #include "lib/net/ob_addr.h"
 namespace oceanbase { namespace obcall {} }  // fwd obcall ns (reduce deps; replaces rpc/frame header)
-
-// Windows PThreads4W: pthread_t is a struct, not an integer
-#ifdef _WIN32
-#define PTHREAD_NULL_INITIALIZER {NULL, 0}
-inline pthread_t pthread_null() {
-  pthread_t pt = PTHREAD_NULL_INITIALIZER;
-  return pt;
-}
-inline bool pthread_is_null(pthread_t pt) { return pt.p == NULL; }
-#else
-#define pthread_null() 0
-inline bool pthread_is_null(pthread_t pt) { return pt == 0; }
-#endif
 
 namespace oceanbase {
 
@@ -83,7 +72,6 @@ public:
   // Mark the thread as reaped after a successful join, so wait() and destroy()
   // never join the same pthread handle twice.
   void reset_pth();
-  pthread_t get_pthread() { return pth_; }
   int try_wait();
 
   /// \brief Get current thread object.
@@ -112,12 +100,19 @@ public:
   }
 private:
   static void* __th_start(void *th);
+#ifdef _WIN32
+  static unsigned __stdcall th_start_win(void *th);
+#endif
   static thread_local Thread* current_thread_;
 
 private:
   static int64_t total_thread_count_;
 private:
+#ifdef _WIN32
+  void *pth_;
+#else
   pthread_t pth_;
+#endif
   Threads *threads_;
   int64_t idx_;
   bool stop_;

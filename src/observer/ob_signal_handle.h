@@ -17,7 +17,9 @@
 #ifndef OCEANBASE_OBSERVER_OB_SIGNAL_HANDLE_
 #define OCEANBASE_OBSERVER_OB_SIGNAL_HANDLE_
 
+#ifndef _WIN32
 #include <pthread.h>
+#endif
 #include <signal.h>
 #include <time.h>
 
@@ -64,7 +66,11 @@ namespace observer
 class ObSignalHandle: public share::ObThreadPool
 {
 public:
+#ifdef __APPLE__
   ObSignalHandle() : thread_id_{} {}
+#else
+  ObSignalHandle() {}
+#endif
   ~ObSignalHandle() {
     stop();
 #ifdef __APPLE__
@@ -84,8 +90,9 @@ public:
   //deal signals. Called in the signal handle thread.
   static int deal_signals(int signum);
 
-  // Store thread id for macOS wakeup
+#ifdef __APPLE__
   pthread_t thread_id_;
+#endif
 };
 
 }

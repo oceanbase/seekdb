@@ -41,7 +41,7 @@ SDK_HEADERS = {
     },
     "jemalloc_headers": _headers("jemalloc"),
     "vsag_headers": _headers("vsag"),
-    "windows_headers": {"hdrs": ["include/pthread*.h", "include/_ptw32.h", "include/sched.h", "include/semaphore.h"], "includes": ["include"]},
+    "windows_headers": {"hdrs": [], "includes": ["include"]},
 }
 SDK_IMPORTS = {
     "roaring": {"static_library": "lib/libroaring.a"},
@@ -76,10 +76,7 @@ NATIVE_LINK_FILES = [
 
 # Each import library names its DLL and its non-system dependencies.
 _WINDOWS_SHARED = {
-    "libcrypto": ("openssl/libcrypto.lib", "openssl_bin/libcrypto-3-x64.dll", []),
-    "libssl": ("openssl/libssl.lib", "openssl_bin/libssl-3-x64.dll", [":libcrypto"]),
     "roaring": ("lib/roaring.lib", "bin/roaring.dll", []),
-    "pthreads": ("lib/pthreadVC3.lib", "bin/pthreadVC3.dll", []),
     "openmp": ("lib/libomp.lib", "bin/libomp.dll", []),
 }
 
@@ -87,18 +84,26 @@ _WINDOWS_HEADER_LIBRARIES = {
     "openssl_headers": [":libssl"],
     "roaring_headers": [":roaring"],
     "vsag_headers": [":vsag"],
-    "windows_headers": [":pthreads", ":compiler_runtime"],
+    "windows_headers": [":compiler_runtime"],
 }
 
 def _windows_libraries():
+    cc_import(name = "_libcrypto_archive", static_library = "lib/libcrypto.lib", visibility = ["//visibility:private"])
+    cc_library(
+        name = "libcrypto",
+        deps = [":_libcrypto_archive"],
+        hdrs = native.glob(["include/openssl/*.h"], allow_empty = True),
+        includes = ["include"],
+        linkopts = ["user32.lib"],
+    )
+    cc_import(name = "_libssl_archive", static_library = "lib/libssl.lib", visibility = ["//visibility:private"])
+    cc_library(name = "libssl", deps = [":_libssl_archive", ":libcrypto"])
     for name, (interface, dll, deps) in _WINDOWS_SHARED.items():
         cc_import(
             name = name,
             interface_library = interface,
             shared_library = dll,
             deps = deps,
-            hdrs = native.glob(["include/openssl/*.h"]) if name == "libcrypto" else [],
-            includes = ["include"] if name == "libcrypto" else [],
         )
     cc_import(name = "_curl_archive", static_library = "lib/libcurl.lib", visibility = ["//visibility:private"])
     cc_import(name = "_zlib_archive", static_library = "lib/libzs.lib", visibility = ["//visibility:private"])
@@ -126,7 +131,6 @@ def _windows_libraries():
         cc_library(
             name = name,
             deps = imports + deps,
-            data = native.glob(["msvc_runtime/*.dll"], allow_empty = False) if name == "compiler_runtime" else [],
         )
 
 def sdk_targets(windows = False):

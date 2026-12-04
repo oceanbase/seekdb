@@ -24,7 +24,6 @@
 #include "sql/dtl/ob_dtl_mem_manager.h"
 #include "lib/list/ob_dlist.h"
 #include "lib/hash/ob_hashmap.h"
-#include "lib/lock/ob_mutex.h"
 #include "lib/ob_define.h"
 #include "share/config/ob_server_config.h"
 

@@ -24,40 +24,30 @@ namespace common
 {
 ObCond::ObCond() : bcond_(false)
 {
-  pthread_mutex_init(&mutex_, NULL);
-  if (0 != pthread_cond_init(&cond_, NULL)) {
-    _OB_LOG_RET(ERROR, common::OB_ERR_SYS, "pthread_cond_init failed");
-  }
 }
 
 ObCond::~ObCond()
 {
-  pthread_mutex_destroy(&mutex_);
-  pthread_cond_destroy(&cond_);
 }
 
 void ObCond::signal()
 {
   if (false == ATOMIC_CAS(&bcond_, false, true)) {
     __sync_synchronize();
-    (void)pthread_mutex_lock(&mutex_);
-    (void)pthread_cond_signal(&cond_);
-    (void)pthread_mutex_unlock(&mutex_);
+    mutex_.lock();
+    cond_.signal();
+    mutex_.unlock();
   }
 }
 
 int ObCond::wait()
 {
   int ret = OB_SUCCESS;
-  pthread_mutex_lock(&mutex_);
+  mutex_.lock();
   while (false == ATOMIC_CAS(&bcond_, true, false)) {
-    int tmp_ret = pthread_cond_wait(&cond_, &mutex_);
-    if (ETIMEDOUT == tmp_ret) {
-      ret = OB_TIMEOUT;
-      break;
-    }
+    (void)cond_.wait(mutex_);
   }
-  pthread_mutex_unlock(&mutex_);
+  mutex_.unlock();
   return ret;
 }
 

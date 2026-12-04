@@ -18,7 +18,6 @@
 #define OCEANBASE_STORAGE_DDL_OB_TABLET_DDL_KV_H_
 
 #include "lib/hash/ob_hashmap.h"
-#include "lib/lock/ob_mutex.h"
 #include "share/scn.h"
 #include "storage/ob_i_table.h"
 #include "storage/tablet/ob_tablet.h"

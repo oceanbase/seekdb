@@ -29,9 +29,6 @@
 #ifdef __linux__
 #include <linux/futex.h>
 #endif
-#ifdef __APPLE__
-#include <pthread.h>
-#endif
 #ifdef _WIN32
 #include <windows.h>
 #include <errno.h>

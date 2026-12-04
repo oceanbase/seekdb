@@ -54,8 +54,10 @@ namespace observer
 
 void ObSignalHandle::run1()
 {
+#ifdef __APPLE__
   // Save thread id for macOS wakeup in destructor
   thread_id_ = pthread_self();
+#endif
 
   int ret = OB_SUCCESS;
   lib::set_thread_name("SignalHandle");

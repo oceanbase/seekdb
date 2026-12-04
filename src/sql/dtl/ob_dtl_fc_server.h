@@ -25,7 +25,6 @@
 #include "sql/dtl/ob_dtl_local_first_buffer_manager.h"
 #include "lib/list/ob_dlist.h"
 #include "lib/hash/ob_hashmap.h"
-#include "lib/lock/ob_mutex.h"
 #include "lib/ob_define.h"
 #include "lib/utility/ob_tracepoint.h"
 #include "share/config/ob_server_config.h"

@@ -19,6 +19,8 @@
 #ifdef __linux__
 #include <sys/epoll.h>
 #endif
+#include "lib/lock/cond.h"
+#include "lib/lock/mutex.h"
 #include "lib/ob_define.h"
 #include "lib/queue/ob_fixed_queue.h"
 #include "lib/allocator/page_arena.h"
@@ -40,8 +42,8 @@ public:
   int wait();
 private:
   volatile bool bcond_;
-  pthread_cond_t cond_;
-  pthread_mutex_t mutex_;
+  obutil::Cond cond_;
+  obutil::Mutex mutex_;
 } __attribute__((aligned(64)));
 
 }

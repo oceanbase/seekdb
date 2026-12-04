@@ -16,7 +16,6 @@
 
 #ifndef _OB_SPIN_LOCK_H
 #define _OB_SPIN_LOCK_H 1
-#include <pthread.h>
 #include "lib/ob_define.h"
 #include "lib/stat/ob_latch_define.h"
 #include "lib/time/ob_time_utility.h"

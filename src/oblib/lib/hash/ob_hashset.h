@@ -20,7 +20,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <new>
-#include <pthread.h>
 #include "lib/hash/ob_hashutils.h"
 #include "lib/hash/ob_hashtable.h"
 #include "lib/hash/ob_serialization.h"

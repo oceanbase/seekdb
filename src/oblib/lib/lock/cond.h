@@ -16,8 +16,9 @@
 
 #ifndef COND_H
 #define COND_H
-#include <pthread.h>
-#include <time.h>
+#include <condition_variable>
+#include <mutex>
+#include "lib/lock/mutex.h"
 #include "lib/time/Time.h"
 #include "lib/ob_define.h"
 #include "lib/oblog/ob_log.h"
@@ -44,88 +45,28 @@ public:
 
   void signal();
   void broadcast();
-  template <typename Lock> inline bool
-  wait(const Lock& lock) const
-  {
-    bool ret = false;
-    if (!lock.acquired()) {
-      _OB_LOG(ERROR,"%s","ThreadLockedException");
-      ret = false;
-    } else {
-      ret = wait_impl(lock._mutex);
-    }
-    return ret;
-  }
-
-  template <typename Lock> inline bool
-  timed_wait(const Lock& lock, const ObSysTime& timeout) const
-  {
-    bool ret = false;
-    if (!lock.acquired()) {
-      _OB_LOG(ERROR,"%s","ThreadLockedException");
-      ret = false;
-    } else {
-      ret = timed_wait_impl(lock._mutex, timeout);
-    }
-    return ret;
-  }
+  bool wait(const Mutex& mutex) const;
+  bool timed_wait(const Mutex& mutex, const ObSysTime& timeout) const;
+  int timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const;
 private:
   DISALLOW_COPY_AND_ASSIGN(Cond);
 private:
 
   friend class ObMonitor<Mutex>;
 
-  template <typename M> bool wait_impl(const M&) const;
-  template <typename M> bool timed_wait_impl(const M&, const ObSysTime&) const;
+  bool wait_impl(const Mutex& mutex) const;
+  bool timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const;
 
-  mutable pthread_cond_t _cond;
-  mutable pthread_condattr_t _attr;
+  mutable std::condition_variable_any cond_;
 };
 
-template <typename M> inline bool
-Cond::wait_impl(const M& mutex) const
+inline bool
+Cond::wait_impl(const Mutex& mutex) const
 {
-  bool ret = true;
-  typedef typename M::LockState LockState;
-
-  LockState state;
-  mutex.unlock(state);
-  const int rc = pthread_cond_wait(&_cond, state.mutex);
-  mutex.lock(state);
-
-  if ( 0 != rc ) {
-    _OB_LOG(ERROR,"%s","ThreadSyscallException");
-    ret = false;
-  }
-  return ret;
-}
-
-template <typename M> inline bool
-Cond::timed_wait_impl(const M& mutex, const ObSysTime& timeout) const
-{
-  bool ret = true;
-  if (timeout < ObSysTime::microSeconds(0)) {
-    _OB_LOG(ERROR,"%s","InvalidTimeoutException");
-    ret = false;
-  } else {
-    typedef typename M::LockState LockState;
-
-    LockState state;
-    mutex.unlock(state);
-
-    // Use portable timed wait with relative timeout to avoid clock drift issues on macOS
-    // Note: Cond class uses pthread_condattr_setclock(CLOCK_MONOTONIC) on Linux, so pass true
-    const int rc = ob_pthread_cond_timedwait_us(&_cond, state.mutex, timeout.toMicroSeconds(), true);
-    mutex.lock(state);
-
-    if (rc != 0) {
-      if ( rc != ETIMEDOUT ) {
-        _OB_LOG(ERROR,"%s","ThreadSyscallException");
-        ret = false;
-      }
-    }
-  }
-  return ret;
+  std::unique_lock<const Mutex> ul(mutex, std::adopt_lock);
+  cond_.wait(ul);
+  (void)ul.release();
+  return true;
 }
 }// end namespace
 #endif

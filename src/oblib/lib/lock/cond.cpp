@@ -15,74 +15,53 @@
  */
 
 #include "lib/lock/cond.h"
-#include "lib/ob_abort.h"
-
-using namespace oceanbase::common;
 
 namespace obutil
 {
+
 Cond::Cond()
 {
-
-    int rt = pthread_condattr_init(&_attr);
-    if (0 != rt) {
-      _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to init cond attr, err=%d", rt);
-#ifdef _WIN32
-      // On Windows (pthreads4w), pthread_cond_t is an opaque pointer. If init
-      // fails (e.g. kernel object exhaustion, errno=ENOSPC=28), subsequent
-      // signal/broadcast/wait on the uninitialized _cond dereferences a NULL
-      // internal pointer inside pthreadVC3.dll and causes a native crash.
-      // Fast-fail here to produce a clear failure instead of a follow-up AV.
-      ob_abort();
-#endif
-    }
-    // Set the attribute to use CLOCK_MONOTONIC clock source
-    // Note: pthread_condattr_setclock is not available on macOS
-    // On macOS, condition variables use the system clock by default
-#if defined(__linux__) || defined(__EMSCRIPTEN__)
-    rt = pthread_condattr_setclock(&_attr, CLOCK_MONOTONIC);
-    if (0 != rt) {
-      _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to set MONOTONIC Clock, err=%d", rt);
-    }
-#elif defined(__APPLE__)
-    // macOS doesn't support pthread_condattr_setclock, use default system clock
-    (void)rt; // Suppress unused variable warning
-#endif
-
-    rt = pthread_cond_init(&_cond, &_attr);
-    if (0 != rt) {
-      _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to init cond, err=%d", rt);
-#ifdef _WIN32
-      ob_abort();
-#endif
-    }
 }
 
 Cond::~Cond()
 {
-  int rt = pthread_condattr_destroy(&_attr);
-  if (0 != rt) {
-    _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to destroy cond attr, err=%d", rt);
-  }
-  rt = pthread_cond_destroy(&_cond);
-  if (0 != rt) {
-    _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to destroy cond, err=%d", rt);
-  }
 }
 
 void Cond::signal()
 {
-    const int rt = pthread_cond_signal(&_cond);
-    if (0 != rt) {
-      _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to signal condition, err=%d", rt);
-    }
+  cond_.notify_one();
 }
 
 void Cond::broadcast()
 {
-    const int rt = pthread_cond_broadcast(&_cond);
-    if (0 != rt) {
-      _OB_LOG_RET(WARN, OB_ERR_SYS, "Failed to broadcast condition, err=%d", rt);
-    }
+  cond_.notify_all();
+}
+
+bool Cond::wait(const Mutex& mutex) const
+{
+  return wait_impl(mutex);
+}
+
+bool Cond::timed_wait_impl(const Mutex& mutex, const ObSysTime& timeout) const
+{
+  bool ret = true;
+  if (timeout < ObSysTime::microSeconds(0)) {
+    _OB_LOG(ERROR,"%s","InvalidTimeoutException");
+    ret = false;
+  } else {
+    std::unique_lock<const Mutex> ul(mutex, std::adopt_lock);
+    (void)cond_.wait_for(ul, std::chrono::microseconds(timeout.toMicroSeconds()));
+    (void)ul.release();
+  }
+  return ret;
+}
+
+int Cond::timed_wait_us(const Mutex& mutex, const int64_t timeout_us) const
+{
+  std::unique_lock<const Mutex> ul(mutex, std::adopt_lock);
+  const bool timed_out =
+      std::cv_status::timeout == cond_.wait_for(ul, std::chrono::microseconds(timeout_us));
+  (void)ul.release();
+  return timed_out ? ETIMEDOUT : 0;
 }
 }//end namespace obutil

@@ -17,7 +17,8 @@
 #ifndef OB_OCEANBASE_SCHEMA_MULTI_VERSION_SCHEMS_SERVICE_H_
 #define OB_OCEANBASE_SCHEMA_MULTI_VERSION_SCHEMS_SERVICE_H_
 
-#include <pthread.h>
+#include "lib/lock/mutex.h"
+#include "lib/lock/cond.h"
 #include "lib/charset/ob_charset.h"
 #include "lib/string/ob_string.h"
 #include "lib/container/ob_array.h"
@@ -83,8 +84,8 @@ private:
   void wakeup(const int64_t version);
 private:
   common::ObArray<int64_t> schema_tasks_;
-  pthread_mutex_t schema_mutex_;
-  pthread_cond_t schema_cond_;
+  obutil::Mutex schema_mutex_;
+  obutil::Cond schema_cond_;
 };
 
 class ObSchemaVersionUpdater

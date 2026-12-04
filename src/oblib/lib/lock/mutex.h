@@ -17,7 +17,7 @@
 #ifndef MUTEX_H
 #define MUTEX_H
 
-#include <pthread.h>
+#include <mutex>
 #include "lib/lock/ob_lock.h"
 
 namespace obutil
@@ -49,16 +49,7 @@ private:
   ObUtilMutex(const ObUtilMutex&);
   ObUtilMutex& operator=(const ObUtilMutex&);
 
-  struct LockState
-  {
-    pthread_mutex_t* mutex;
-  };
-
-  void unlock(LockState&) const;
-  void lock(LockState&) const;
-  mutable pthread_mutex_t _mutex;
-
-  friend class Cond;
+  mutable std::mutex mutex_;
 };
 typedef ObUtilMutex Mutex;
 }//end namespace

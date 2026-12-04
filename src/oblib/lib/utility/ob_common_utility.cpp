@@ -18,7 +18,11 @@
 #include "lib/utility/ob_common_utility.h"
 #include <algorithm>
 #include <inttypes.h>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <pthread.h>
+#endif
 #include <stdio.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -159,6 +163,27 @@ static int get_native_stackattr(void *&stackaddr, size_t &stacksize)
 }
 #endif
 
+static int worker_ret;
+
+#ifdef _WIN32
+static unsigned __stdcall stack_probe_win(void * /*arg*/)
+{
+  void *stackaddr = nullptr;
+  size_t stacksize = 0;
+  int ret = get_native_stackattr(stackaddr, stacksize);
+  if (OB_FAIL(ret)) {
+    fprintf(stderr, "seekdb cannot start: could not query the default worker thread stack (error %d).\n",
+            ret);
+  } else if (stacksize < INITIAL_STACK_SIZE) {
+    ret = OB_NOT_SUPPORTED;
+    fprintf(stderr, "seekdb cannot start: default worker thread stack has %zu bytes, requires at least %zu bytes.\n",
+            stacksize, INITIAL_STACK_SIZE);
+  }
+  worker_ret = ret;
+  return 0;
+}
+#endif
+
 int check_startup_stack(const char *startup_thread_name)
 {
   int ret = OB_SUCCESS;
@@ -180,7 +205,21 @@ int check_startup_stack(const char *startup_thread_name)
   };
   ret = check_stack(startup_thread_name);
   if (OB_SUCC(ret)) {
-    static int worker_ret;
+#ifdef _WIN32
+    const uintptr_t probe_handle = _beginthreadex(nullptr, 0, stack_probe_win, nullptr, 0, nullptr);
+    if (probe_handle == 0) {
+      ret = OB_ERR_SYS;
+      fprintf(stderr, "seekdb cannot start: could not create the stack probe thread (error %d).\n", errno);
+    } else if (WaitForSingleObject(reinterpret_cast<HANDLE>(probe_handle), INFINITE) != WAIT_OBJECT_0) {
+      CloseHandle(reinterpret_cast<HANDLE>(probe_handle));
+      ret = OB_ERR_SYS;
+      fprintf(stderr, "seekdb cannot start: could not join the stack probe thread (error %lu).\n",
+              static_cast<unsigned long>(GetLastError()));
+    } else {
+      CloseHandle(reinterpret_cast<HANDLE>(probe_handle));
+      ret = worker_ret;
+    }
+#else
     pthread_attr_t attr;
     pthread_t worker;
     int err = pthread_attr_init(&attr);
@@ -201,6 +240,7 @@ int check_startup_stack(const char *startup_thread_name)
     } else {
       ret = worker_ret;
     }
+#endif
   }
 #else
   (void)startup_thread_name;

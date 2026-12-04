@@ -17,8 +17,6 @@
 #ifndef OCEANBASE_ROOTSERVER_FREEZE_OB_MERGE_SCHEDULER_H_
 #define OCEANBASE_ROOTSERVER_FREEZE_OB_MERGE_SCHEDULER_H_
 
-#include "lib/lock/ob_mutex.h"
-
 #include "share/ob_merge_info.h"
 #include "rootserver/ob_thread_idling.h"
 #include "rootserver/freeze/ob_major_merge_progress_checker.h"

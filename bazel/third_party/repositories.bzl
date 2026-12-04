@@ -12,41 +12,22 @@ def _link_directory_contents(repository_ctx, directories, destination):
                 names[child.basename] = True
 
 def _windows_sdk(repository_ctx):
-    sdk = str(repository_ctx.workspace_root) + "/deps/3rd"
-    headers = {}
-    for directory in ["vcpkg/x64-windows/include", "openssl/include"]:
-        for child in repository_ctx.path(sdk + "/" + directory).readdir():
-            headers[child.basename] = child
     locked_sdk = str(repository_ctx.workspace_root) + "/deps/prebuilt/native"
+    headers = {}
     locked_headers = locked_sdk + "/include"
     if repository_ctx.path(locked_headers).exists:
         for child in repository_ctx.path(locked_headers).readdir():
             headers[child.basename] = child
     for name, path in headers.items():
         repository_ctx.symlink(path, "include/" + name)
-    for source, destination in {
-        "openssl/lib/VC/x64/MD": "openssl",
-        "openssl/bin": "openssl_bin",
-    }.items():
-        repository_ctx.symlink(sdk + "/" + source, destination)
     repository_ctx.watch(repository_ctx.path(locked_sdk + "/llvm/manifest.json"))
     repository_ctx.symlink(locked_sdk + "/llvm", "devtools")
     locked_bins = locked_sdk + "/bin"
     if repository_ctx.path(locked_bins).exists:
-        _link_directory_contents(repository_ctx, [locked_bins, sdk + "/vcpkg/x64-windows/bin"], "bin")
-    else:
-        repository_ctx.symlink(sdk + "/vcpkg/x64-windows/bin", "bin")
+        _link_directory_contents(repository_ctx, [locked_bins], "bin")
     locked_libraries = locked_sdk + "/lib"
     if repository_ctx.path(locked_libraries).exists:
-        _link_directory_contents(repository_ctx, [locked_libraries, sdk + "/vcpkg/x64-windows/lib"], "lib")
-    else:
-        repository_ctx.symlink(sdk + "/vcpkg/x64-windows/lib", "lib")
-    redist = repository_ctx.getenv("VCToolsRedistDir")
-    if not redist:
-        fail("Run the Windows build from a Visual Studio Developer Command Prompt (VCToolsRedistDir is required)")
-    for directory in repository_ctx.path(redist).get_child("x64").readdir():
-        if directory.basename.startswith("Microsoft.VC") and directory.basename.endswith(".CRT"):
-            repository_ctx.symlink(directory, "msvc_runtime")
+        _link_directory_contents(repository_ctx, [locked_libraries], "lib")
     repository_ctx.file("BUILD.bazel", '''load("@seekdb//bazel/third_party:targets.bzl", "sdk_targets")
 package(default_visibility = ["//visibility:public"])
 sdk_targets(windows = True)
