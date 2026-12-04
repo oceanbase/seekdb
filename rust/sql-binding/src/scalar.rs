@@ -281,7 +281,8 @@ impl<'sql> OperandInput<'sql> {
                     ScalarFunction::StringEdit(StringEditFunction::Repeat | StringEditFunction::Space
                         | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::Substring
                         | StringEditFunction::SubstringIndex
-                        | StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet)
+                        | StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
+                        | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase)
                     | ScalarFunction::StringInteger(StringIntegerFunction::Locate
                         | StringIntegerFunction::Ascii | StringIntegerFunction::Ord)
                         if arg.as_unary().is_some_and(|unary| {
@@ -1196,6 +1197,9 @@ fn string_edit_type(
     if matches!(function, StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet) {
         return string_choice_type(function, operands, context.connection_collation);
     }
+    if matches!(function, StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase) {
+        return base_conversion_type(function, operands, context.connection_collation);
+    }
     if function == StringEditFunction::Reverse {
         if let Some(ty) = source.scalar_type() {
             match ty.scalar {
@@ -1346,8 +1350,75 @@ fn string_edit_type(
                 length_in_characters: collation != BINARY_COLLATION, ..output
             })
         }
-        StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet => unreachable!(),
+        StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
+        | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase => unreachable!(),
     }
+}
+
+fn base_conversion_type(
+    function: StringEditFunction, operands: &[Expression], connection_collation: u16,
+) -> Option<ColumnType> {
+    use ScalarType::*;
+
+    let source = &operands[0];
+    let source_scalar = source.scalar_type().map(|ty| ty.scalar);
+    let (scalar, length, collation) = match function {
+        StringEditFunction::Hex => {
+            let (scalar, length) = if crate::set::is_null_output(source) {
+                (Varchar, MAX_VARCHAR_LENGTH)
+            } else if source_scalar.is_some_and(|scalar| {
+                scalar.is_numeric() || matches!(scalar, Date | DateTime | Time | Year | Timestamp | MysqlDate | MysqlDateTime)
+            }) {
+                (Varchar, 300)
+            } else {
+                let text = string_result_type(source, connection_collation)?;
+                match text.scalar {
+                    TinyText => (Text, WIDTH_FOR_TEXT_RESULT / 4),
+                    Text | MediumText | LongText => (LongText, MAX_LONG_TEXT_LENGTH / 4),
+                    _ => (Varchar, text.length.saturating_mul(2).saturating_add(1).min(MAX_VARCHAR_LENGTH)),
+                }
+            };
+            (scalar, length, connection_collation)
+        }
+        StringEditFunction::Unhex => {
+            let (scalar, length) = match source_scalar {
+                Some(TinyText) => (Varchar, 383),
+                Some(Text | MediumText | LongText) => (LongText, MAX_LONG_TEXT_LENGTH),
+                _ => {
+                    let width = match source {
+                        Expression::SignedInteger { value, .. } => {
+                            i32::from(crate::types::integer_display_precision(Signed(Bits64))) + i32::from(*value < 0)
+                        }
+                        Expression::Column(_) | Expression::OuterColumn { .. } => match source_scalar {
+                            Some(Float32 | UnsignedFloat32) => 12,
+                            Some(Float64 | UnsignedFloat64) => 23,
+                            _ => string_result_type(source, connection_collation)?.length,
+                        },
+                        _ => string_result_type(source, connection_collation)?.length,
+                    };
+                    (Varchar, unhex_declared_width(width))
+                }
+            };
+            (scalar, length, BINARY_COLLATION)
+        }
+        StringEditFunction::ConvertBase => {
+            if !source_scalar.is_some_and(|scalar| scalar.is_numeric() || scalar == Bit) {
+                string_result_type(source, connection_collation)?;
+            }
+            string_integer_input(&operands[1])?;
+            string_integer_input(&operands[2])?;
+            (Varchar, 64, connection_collation)
+        }
+        _ => return None,
+    };
+    Some(ColumnType {
+        scalar, length, collation, nullable: true, precision: -1, scale: -1,
+        length_in_characters: collation != BINARY_COLLATION,
+    })
+}
+
+pub(crate) fn unhex_declared_width(width: i32) -> i32 {
+    width / 2 + width % 2
 }
 
 fn string_integer_input(input: &Expression) -> Option<()> {

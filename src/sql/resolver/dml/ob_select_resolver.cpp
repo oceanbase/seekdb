@@ -2240,6 +2240,9 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Elt: return {T_FUN_SYS_ELT, N_ELT};
     case Kind::MakeSet: return {T_FUN_SYS_MAKE_SET, "make_set"};
     case Kind::ExportSet: return {T_FUN_SYS_EXPORT_SET, N_EXPORT_SET};
+    case Kind::Hex: return {T_FUN_SYS_HEX, N_HEX};
+    case Kind::Unhex: return {T_FUN_SYS_UNHEX, N_UNHEX};
+    case Kind::ConvertBase: return {T_OP_CONV, N_CONV};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};

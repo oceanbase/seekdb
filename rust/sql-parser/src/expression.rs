@@ -120,6 +120,9 @@ pub enum StringEditFunction {
     Elt,
     MakeSet,
     ExportSet,
+    Hex,
+    Unhex,
+    ConvertBase,
 }
 
 impl Node {
@@ -602,6 +605,9 @@ impl Node {
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),
+            ("hex", 1, 1, StringEdit(StringEditFunction::Hex)),
+            ("unhex", 1, 1, StringEdit(StringEditFunction::Unhex)),
+            ("conv", 3, 3, StringEdit(StringEditFunction::ConvertBase)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

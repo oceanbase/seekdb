@@ -316,6 +316,9 @@ mod ffi {
         Elt,
         MakeSet,
         ExportSet,
+        Hex,
+        Unhex,
+        ConvertBase,
         IfNull,
         Coalesce,
         NullIf,
@@ -1380,6 +1383,7 @@ mod ffi {
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn classify_string_width(width: i64) -> StringWidthClass;
         fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32;
+        fn unhex_declared_width(width: i32) -> i32;
         fn character_code_precision(is_ord: bool) -> i16;
         fn substring_declared_width(width: i64, start: i64, count: i64) -> i64;
         fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64;
@@ -2469,6 +2473,10 @@ fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32 
 
 fn character_code_precision(is_ord: bool) -> i16 {
     crate::scalar::character_code_precision(is_ord)
+}
+
+fn unhex_declared_width(width: i32) -> i32 {
+    crate::scalar::unhex_declared_width(width)
 }
 
 fn substring_declared_width(width: i64, start: i64, count: i64) -> i64 {
@@ -3658,6 +3666,9 @@ impl EncodedExpressions {
                             StringEditFunction::Elt => ffi::OperationKind::Elt,
                             StringEditFunction::MakeSet => ffi::OperationKind::MakeSet,
                             StringEditFunction::ExportSet => ffi::OperationKind::ExportSet,
+                            StringEditFunction::Hex => ffi::OperationKind::Hex,
+                            StringEditFunction::Unhex => ffi::OperationKind::Unhex,
+                            StringEditFunction::ConvertBase => ffi::OperationKind::ConvertBase,
                         };
                         (kind, name, operands)
                     }
