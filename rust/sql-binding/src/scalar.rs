@@ -550,7 +550,11 @@ impl<'sql> OperandInput<'sql> {
             Self::DefaultColumn(path) => {
                 if !context.default_column_scope.allows_binding()
                     || scope.set_output || context.view_definition
-                    || !matches!(location, ColumnScope::FieldList | ColumnScope::Where | ColumnScope::On)
+                    || !matches!(
+                        location,
+                        ColumnScope::FieldList | ColumnScope::Where | ColumnScope::On
+                            | ColumnScope::Order | ColumnScope::Group
+                    )
                 {
                     return Ok(None);
                 }
@@ -576,7 +580,13 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     target
-                } else if context.unicode_column_names {
+                } else if location == ColumnScope::Group {
+                    match bind_column_reference(path, scope, context, location, parameters) {
+                        Ok(Some(Expression::Column(value))) => Ok(value),
+                        Err(error) => Err(error),
+                        _ => return Ok(None),
+                    }
+                } else if context.unicode_column_names || location == ColumnScope::Order {
                     bind_catalog_column(path, scope, context, location, parameters)
                 } else {
                     bind_column(path, scope, context, location)
