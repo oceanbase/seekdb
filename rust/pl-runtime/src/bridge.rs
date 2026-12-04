@@ -164,6 +164,7 @@ mod ffi {
         RegularLob,
         MediumLob,
         LongLob,
+        Json,
     }
 
     struct RoutineType {
@@ -1341,6 +1342,7 @@ fn decode_routine_type(spec: &ffi::RoutineType, calendar_dates: bool) -> Option<
         )),
         Kind::Year => SqlType::Temporal(TemporalType::Year),
         Kind::Decimal => SqlType::Decimal(DecimalType::new(spec.precision, spec.scale).ok()?),
+        Kind::Json => SqlType::Json,
         Kind::Float | Kind::Double | Kind::UnsignedFloat | Kind::UnsignedDouble => {
             let width = if matches!(spec.kind, Kind::Float | Kind::UnsignedFloat) {
                 FloatingWidth::Single
@@ -1474,6 +1476,7 @@ fn encode_routine_type(ty: SqlType, calendar_dates: bool) -> ffi::RoutineType {
         }
         SqlType::Text(ty) => return encode_lob_type(ty.kind, encode_routine_text_collation(ty.text)),
         SqlType::Blob(kind) => return encode_lob_type(kind, ffi::ScalarKind::Binary),
+        SqlType::Json => spec.kind = Kind::Json,
     }
     spec
 }

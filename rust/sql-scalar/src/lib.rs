@@ -1036,6 +1036,7 @@ pub enum Node {
         max_bytes: u32,
         overflow: OverflowPolicy,
     },
+    AssignJson(NodeId),
     ToBinary(NodeId),
     ToUtf8Text {
         input: NodeId,
@@ -1115,6 +1116,7 @@ impl Node {
             },
             SqlType::Text(target) => Self::AssignText { input, target, overflow },
             SqlType::Blob(kind) => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
+            SqlType::Json => Self::AssignJson(input),
             SqlType::Varbinary(target) | SqlType::Binary(target) => {
                 Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
             }
@@ -1221,6 +1223,7 @@ impl Program {
                 | Node::AssignCharacter { input, .. }
                 | Node::AssignText { input, .. }
                 | Node::AssignBinary { input, .. }
+                | Node::AssignJson(input)
                 | Node::ToBinary(input)
                 | Node::ToUtf8Text { input, .. }
                 | Node::ToFloat { input, .. }
@@ -1476,6 +1479,10 @@ impl Program {
                 Value::Binary(bytes) if bytes.len() <= *max_bytes as usize => Ok(Value::Binary(bytes)),
                 Value::Binary(_) if *overflow == OverflowPolicy::Error => Err(Error::ValueTooLong),
                 Value::Binary(bytes) => Ok(Value::Binary(Arc::from(&bytes[..*max_bytes as usize]))),
+                _ => Err(Error::TypeMismatch),
+            },
+            Node::AssignJson(input) => match child(*input)? {
+                value @ (Value::Null | Value::Json(_)) => Ok(value),
                 _ => Err(Error::TypeMismatch),
             },
             Node::ToBinary(input) => match child(*input)? {

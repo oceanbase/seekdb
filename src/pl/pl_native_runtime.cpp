@@ -1088,6 +1088,9 @@ constexpr struct {
 runtime::RoutineType to_routine_type(const ObDataType &type)
 {
   using runtime::ScalarKind;
+  if (type.get_meta_type().is_json()) {
+    return {RoutineTypeKind::Json, 0, 0, 0, 0, ScalarKind::Null};
+  }
   if (type.get_length() >= 0) {
     const auto &meta = type.get_meta_type();
     const auto length = static_cast<uint32_t>(type.get_length());
@@ -1158,6 +1161,16 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 {
   ObDataType type;
   ObObjMeta meta;
+  if (spec.kind == RoutineTypeKind::Json) {
+    meta.set_type(ObJsonType);
+    meta.set_collation_type(CS_TYPE_UTF8MB4_BIN);
+    meta.set_collation_level(CS_LEVEL_IMPLICIT);
+    meta.set_has_lob_header();
+    type.set_accuracy(ObAccuracy::DDL_DEFAULT_ACCURACY[ObJsonType]);
+    type.set_charset_type(CHARSET_UTF8MB4);
+    type.set_meta_type(meta);
+    return type;
+  }
   const auto collation = spec.text_collation == runtime::ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
       : spec.text_collation == runtime::ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
       : CS_TYPE_UTF8MB4_UNICODE_CI;
@@ -2681,8 +2694,9 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       if (command.sql.empty()) {
         CK (bindings.size() == 1);
       }
-      // Use the PL column conversion when assignment precision must truncate.
-      if (OB_SUCC(ret) && (!command.sql.empty() || is_time_truncate_fractional(context.session_.get_sql_mode()))) {
+      // Column conversion preserves PL assignment diagnostics and temporal truncation.
+      if (OB_SUCC(ret) && (!command.sql.empty() || outputs.types_.front().get_meta_type().is_json()
+          || is_time_truncate_fractional(context.session_.get_sql_mode()))) {
         const ObString text = command.sql.empty() ? ObString::make_string("?")
             : ObString(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
         ObRawExpr *expression = nullptr;

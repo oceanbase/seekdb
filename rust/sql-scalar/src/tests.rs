@@ -752,6 +752,21 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
 }
 
 #[test]
+fn json_assignment_keeps_the_document_and_sql_null_distinct() {
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::assignment(0, SqlType::Json, OverflowPolicy::Error),
+        Node::IsNull(1),
+    ]).unwrap();
+    let json_null = Value::Json(Arc::from([0, 0]));
+    let input = std::slice::from_ref(&json_null);
+    assert_eq!(program.evaluate(1, input), Ok(json_null.clone()));
+    assert_eq!(program.evaluate(2, input), Ok(Value::Signed(0)));
+    assert_eq!(program.evaluate(2, &[Value::Null]), Ok(Value::Signed(1)));
+    assert_eq!(program.evaluate(1, &[Value::Signed(0)]), Err(Error::TypeMismatch));
+}
+
+#[test]
 fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
     let program = Program::prepare(vec![
         Node::Constant(Value::Null),

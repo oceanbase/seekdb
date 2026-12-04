@@ -360,6 +360,7 @@ enum CallTypeClass {
     Unsigned,
     String,
     Lob,
+    Json,
     Bit,
     Date,
     DateTime,
@@ -393,6 +394,7 @@ impl CallTypeClass {
             SqlType::Integer(IntegerType::Unsigned(_)) => Self::Unsigned,
             SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Self::String,
             SqlType::Text(_) | SqlType::Blob(_) => Self::Lob,
+            SqlType::Json => Self::Json,
             SqlType::Bit(_) => Self::Bit,
             SqlType::Temporal(TemporalType::Date) => Self::Date,
             // Epoch DATETIME shares the SQL type class of TIMESTAMP.
@@ -829,6 +831,7 @@ enum DeclaredType<'a> {
         collation: Option<TextCollation>,
     },
     Blob(Result<LobKind, u32>),
+    Json,
 }
 
 enum BlockDeclaration<'a> {
@@ -1408,6 +1411,7 @@ impl<'a> Declaration<'a> {
                     DeclaredType::TextLob { kind, collation }
                 }
             }
+            Ok(None) if syntax.name == TypeName::Json => DeclaredType::Json,
             Ok(None) => match sql_parser::bind_string_declaration(&syntax) {
                 Some(ty) => {
                     if syntax.argument_count > 1 || (!ty.fixed && syntax.argument_count != 1) {
@@ -2298,7 +2302,7 @@ impl<'a> Binder<'a> {
                     Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
                     Some(SqlType::Bit(ty)) => return Ok(ChoiceType::Bit(ty)),
                     Some(SqlType::Temporal(ty)) => return Ok(ChoiceType::Temporal(ty)),
-                    Some(SqlType::Text(_) | SqlType::Blob(_)) => return Err(CompileError::Unsupported),
+                    Some(SqlType::Text(_) | SqlType::Blob(_) | SqlType::Json) => return Err(CompileError::Unsupported),
                     None => ArithmeticType::Null,
                 }
             }
@@ -2637,6 +2641,7 @@ impl<'a> Binder<'a> {
             (Some(SqlType::Temporal(target)), SqlType::Temporal(source)) if target.same_kind(source) => Ok(()),
             (Some(SqlType::Floating(target)), SqlType::Floating(source)) if target == source => Ok(()),
             (None, _)
+            | (Some(SqlType::Json), SqlType::Json)
             | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
             | (Some(SqlType::Bit(_)), SqlType::Bit(_))
             | (
@@ -3059,6 +3064,7 @@ impl<'a> Binder<'a> {
                 ),
             }),
             DeclaredType::Blob(Ok(kind)) => SqlType::Blob(kind),
+            DeclaredType::Json => SqlType::Json,
             DeclaredType::TextLob { kind: Err(limit), .. } | DeclaredType::Blob(Err(limit)) => {
                 return Err(CompileError::StringWidthTooLarge {
                     name: declaration.names[0].to_vec(),
@@ -3469,7 +3475,8 @@ impl<'a> Binder<'a> {
 
     fn bind_condition(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
         let ty = self.input_type(input)?;
-        if matches!(ty, Some(SqlType::Temporal(_))) || ty.and_then(StringType::from_sql_type).is_some()
+        if matches!(ty, Some(SqlType::Temporal(_) | SqlType::Json))
+            || ty.and_then(StringType::from_sql_type).is_some()
         {
             return Err(CompileError::Unsupported);
         }
@@ -3818,7 +3825,8 @@ impl<'a> Binder<'a> {
     fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
         if matches!(
             (left, right),
-            (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
+            (Some(SqlType::Json), _) | (_, Some(SqlType::Json))
+                | (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
                 | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
                 | (Some(SqlType::Temporal(_)), Some(_))
                 | (Some(_), Some(SqlType::Temporal(_)))
@@ -4586,37 +4594,54 @@ impl<'a> Binder<'a> {
                 self.bind_sql_value(&expression, Some(target), QueryMode::Declared)?;
             return Ok(BoundAssignment::Host(command, bindings));
         }
-        if matches!(target, SqlType::Temporal(_)) {
-            if self.contains_temporal_text_cast(input)? && matches!(self.input_type(input)?, Some(SqlType::Temporal(_))) {
-                let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
-                let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
-                let command = self.add_sql(BoundSql {
-                    kind: CommandKind::ConvertAssignment {
-                        trigger_field, expression_offset: syntax.span().start,
-                    },
-                    route_position: None,
-                    route_sql: Vec::new(),
-                    sql,
-                    inputs: locals.into_iter().map(|binding| binding.ty).collect(),
-                    outputs: vec![target],
-                })?;
-                return Ok(BoundAssignment::Host(command, values));
-            }
-            if let Some(source @ (SqlType::Char(_) | SqlType::Varchar(_))) = self.input_type(input)? {
-                let value = self.bind_input(input, Some(source))?;
-                let command = self.add_sql(BoundSql {
-                    kind: CommandKind::ConvertAssignment {
-                        trigger_field,
-                        expression_offset: syntax.span().start,
-                    },
-                    route_position: None,
-                    route_sql: Vec::new(),
-                    sql: Vec::new(),
-                    inputs: vec![source],
-                    outputs: vec![target],
-                })?;
-                return Ok(BoundAssignment::Host(command, Box::new([value])));
-            }
+        if matches!(target, SqlType::Temporal(_))
+            && self.contains_temporal_text_cast(input)?
+            && matches!(self.input_type(input)?, Some(SqlType::Temporal(_)))
+        {
+            let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
+            let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
+            let command = self.add_sql(BoundSql {
+                kind: CommandKind::ConvertAssignment {
+                    trigger_field, expression_offset: syntax.span().start,
+                },
+                route_position: None,
+                route_sql: Vec::new(),
+                sql,
+                inputs: locals.into_iter().map(|binding| binding.ty).collect(),
+                outputs: vec![target],
+            })?;
+            return Ok(BoundAssignment::Host(command, values));
+        }
+        let conversion = match target {
+            SqlType::Temporal(_) => match self.input_type(input)? {
+                Some(source @ (SqlType::Char(_) | SqlType::Varchar(_))) =>
+                    Some((self.bind_input(input, Some(source))?, source)),
+                _ => None,
+            },
+            SqlType::Json => match self.input_type(input)? {
+                Some(SqlType::Json) => None,
+                Some(source) => Some((self.bind_input(input, Some(source))?, source)),
+                None if matches!(input, Input::Literal(Value::Null)) => None,
+                None => {
+                    let (value, source) = self.bind_numeric_value(input)?;
+                    Some((value, source.ok_or(CompileError::Unsupported)?))
+                }
+            },
+            _ => None,
+        };
+        if let Some((value, source)) = conversion {
+            let command = self.add_sql(BoundSql {
+                kind: CommandKind::ConvertAssignment {
+                    trigger_field,
+                    expression_offset: syntax.span().start,
+                },
+                route_position: None,
+                route_sql: Vec::new(),
+                sql: Vec::new(),
+                inputs: vec![source],
+                outputs: vec![target],
+            })?;
+            return Ok(BoundAssignment::Host(command, Box::new([value])));
         }
         self.bind_assignment(input, target).map(BoundAssignment::Scalar)
     }

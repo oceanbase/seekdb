@@ -29,6 +29,7 @@ pub enum SqlType {
     Binary(BinaryStringType),
     Text(TextLobType),
     Blob(LobKind),
+    Json,
     Temporal(TemporalType),
 }
 
