@@ -1195,74 +1195,78 @@ int ObRawExprUtils::build_generated_column_expr(const ObString &expr_str,
   return ret;
 }
 
-/**
- * @brief Used to determine whether a function or pseudocolumn is deterministic.
- * Any function specified in a generated column, function-based index, or CHECK
- * constraint must return a repeatable value. Considering that the expression
- * may be nested, traverse each child individually to find any function or
- * pseudocolumn that might be non-deterministic.
- * @param expr expression
- * @param allocator used to allocate memory for ObList
- * @return
- */
-int ObRawExprUtils::check_deterministic(const ObRawExpr *expr,
-                                        ObIAllocator &allocator,
-                                        const ObResolverUtils::PureFunctionCheckStatus check_status)
+namespace command
 {
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(expr));
-  CK (expr->get_param_count() >= 0);
-  ObList<const ObRawExpr *, ObIAllocator> expr_queue(allocator);
-  OZ (expr_queue.push_back(expr));
-  const ObRawExpr *cur_expr = NULL;
-  while (OB_SUCC(ret) && expr_queue.size() > 0) {
-    OZ (expr_queue.pop_front(cur_expr));
-    CK (OB_NOT_NULL(cur_expr));
-    OZ (check_deterministic_single(cur_expr, check_status));
-    for (int i = 0; OB_SUCC(ret) && i < cur_expr->get_param_count(); ++i) {
-      OZ (expr_queue.push_back(cur_expr->get_param_expr(i)));
-    }
-  }
-  return ret;
+int64_t read_ddl_expression_arity(const ObRawExpr &expr) noexcept
+{
+  return expr.get_param_count();
 }
 
-/**
- * @brief Check if a single expr is pure, and return different error codes based on the type of expr
- * @param expr The expression to be checked
- * @return
- */
-int ObRawExprUtils::check_deterministic_single(const ObRawExpr *expr,
-                                               const ObResolverUtils::PureFunctionCheckStatus
-                                                check_status)
+const ObRawExpr *read_ddl_expression_child(const ObRawExpr &expr, size_t slot) noexcept
 {
-  int ret = OB_SUCCESS;
-  CK (OB_NOT_NULL(expr));
-  if (OB_SUCC(ret) && ObResolverUtils::DISABLE_CHECK != check_status) {
-    if (expr->is_sys_func_expr()) {
-      bool is_non_pure_func = false;
-      if (OB_FAIL(expr->is_non_pure_sys_func_expr(is_non_pure_func))) {
-      } else if (OB_UNLIKELY(is_non_pure_func)) {
-        if (ObResolverUtils::CHECK_FOR_GENERATED_COLUMN == check_status) {
-          ret = OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
-        } else if (ObResolverUtils::CHECK_FOR_FUNCTION_INDEX == check_status) {
-          ret = OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
-        } else if (ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT == check_status) {
-          ret = OB_ERR_CHECK_CONSTRAINT_NAMED_FUNCTION_IS_NOT_ALLOWED;
-        }
-      }
-    } else {
-      if (expr->is_pseudo_column_expr()) {
-        // do nothing
-      } else if (expr->is_udf_expr()) {
-        ret = OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
-      }
-      // need to change err code if check_status is CHECK_FOR_CHECK_CONSTRAINT
-      if (OB_FAIL(ret) && ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT == check_status) {
-        ret = OB_ERR_CHECK_CONSTRAINT_NAMED_FUNCTION_IS_NOT_ALLOWED;
-      }
-    }
+  const int64_t count = expr.get_param_count();
+  return count > 0 && slot < static_cast<size_t>(count) ? expr.get_param_expr(slot) : nullptr;
+}
+
+DdlExpressionFunction classify_ddl_expression_function(const ObRawExpr &expr) noexcept
+{
+  if (expr.is_sys_func_expr()) {
+    return DdlExpressionFunction::System;
   }
-  return ret;
+  return !expr.is_pseudo_column_expr() && expr.is_udf_expr() ? DdlExpressionFunction::User
+                                                           : DdlExpressionFunction::Other;
+}
+
+DdlExpressionPurity read_ddl_system_function_purity(const ObRawExpr &expr) noexcept
+{
+  bool impure = false;
+  const int code = expr.is_non_pure_sys_func_expr(impure);
+  return {code, impure};
+}
+} // namespace command
+
+int ObRawExprUtils::check_deterministic(
+    const ObRawExpr *expr, ObResolverUtils::PureFunctionCheckStatus check_status)
+{
+  using namespace command;
+  if (expr == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  DdlDeterminismContext context;
+  switch (check_status) {
+    case ObResolverUtils::DISABLE_CHECK:
+      context = DdlDeterminismContext::Disabled;
+      break;
+    case ObResolverUtils::CHECK_FOR_GENERATED_COLUMN:
+      context = DdlDeterminismContext::GeneratedColumn;
+      break;
+    case ObResolverUtils::CHECK_FOR_FUNCTION_INDEX:
+      context = DdlDeterminismContext::FunctionIndex;
+      break;
+    case ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT:
+      context = DdlDeterminismContext::CheckConstraint;
+      break;
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+  const auto result = check_ddl_expression_determinism(*expr, context);
+  switch (result.status) {
+    case DdlDeterminismStatus::Allowed:
+      return OB_SUCCESS;
+    case DdlDeterminismStatus::ServiceError:
+      return result.code;
+    case DdlDeterminismStatus::Allocation:
+      return OB_ALLOCATE_MEMORY_FAILED;
+    case DdlDeterminismStatus::GeneratedColumn:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_VIRTUAL_COLUMN_EXPRESSION;
+    case DdlDeterminismStatus::FunctionIndex:
+      return OB_ERR_ONLY_PURE_FUNC_CANBE_INDEXED;
+    case DdlDeterminismStatus::CheckConstraint:
+      return OB_ERR_CHECK_CONSTRAINT_NAMED_FUNCTION_IS_NOT_ALLOWED;
+    case DdlDeterminismStatus::InvalidExpression:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 /**
@@ -1434,7 +1438,7 @@ int ObRawExprUtils::build_check_constraint_expr(ObRawExprFactory &expr_factory,
         expr->has_flag(CNT_PSEUDO_COLUMN), expr->has_flag(CNT_WINDOW_FUNC), sys_vars.count() > 0});
     switch (diagnostic) {
       case Diagnostic::Allowed:
-        ret = check_deterministic(expr, expr_factory.get_allocator(), ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT);
+        ret = check_deterministic(expr, ObResolverUtils::CHECK_FOR_CHECK_CONSTRAINT);
         break;
       case Diagnostic::UserFunction:
         ret = OB_NOT_SUPPORTED;
@@ -1542,7 +1546,7 @@ int ObRawExprUtils::build_generated_column_expr(ObRawExprFactory &expr_factory,
   }
   // check whether the expression is deterministic recursively
   if (OB_SUCC(ret) && ObResolverUtils::DISABLE_CHECK != check_status) {
-    OZ (check_deterministic(expr, expr_factory.get_allocator(), check_status));
+    OZ (check_deterministic(expr, check_status));
   }
   if (OB_SUCC(ret) && (OB_NOT_NULL(new_table_schema))) {
     bool has_default = false;

@@ -19,6 +19,7 @@ pub mod analyze_table;
 pub mod cache;
 pub mod check_constraint;
 mod create_catalog;
+mod expression_determinism;
 mod view_generation;
 mod view_persistence;
 mod schema_dependency;

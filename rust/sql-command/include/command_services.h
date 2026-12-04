@@ -33,6 +33,7 @@ struct ObAlterTableArg;
 namespace oceanbase::sql
 {
 class ObExecContext;
+class ObRawExpr;
 class ObSQLSessionInfo;
 struct ObResolverParams;
 
@@ -45,6 +46,12 @@ enum class PrivilegeObject : uint8_t;
 
 namespace command
 {
+enum class DdlExpressionFunction : uint8_t;
+struct DdlExpressionPurity;
+int64_t read_ddl_expression_arity(const ObRawExpr &expr) noexcept;
+const ObRawExpr *read_ddl_expression_child(const ObRawExpr &expr, size_t slot) noexcept;
+DdlExpressionFunction classify_ddl_expression_function(const ObRawExpr &expr) noexcept;
+DdlExpressionPurity read_ddl_system_function_purity(const ObRawExpr &expr) noexcept;
 struct ForeignKeyColumnReader;
 struct ForeignKeyStorageColumn;
 struct ForeignKeyStoragePair;

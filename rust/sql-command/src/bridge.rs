@@ -4044,6 +4044,39 @@ mod ffi {
         Variable,
     }
 
+    enum DdlDeterminismContext {
+        Disabled,
+        GeneratedColumn,
+        FunctionIndex,
+        CheckConstraint,
+    }
+
+    enum DdlExpressionFunction {
+        Other,
+        User,
+        System,
+    }
+
+    struct DdlExpressionPurity {
+        code: i32,
+        impure: bool,
+    }
+
+    enum DdlDeterminismStatus {
+        Allowed,
+        ServiceError,
+        InvalidExpression,
+        Allocation,
+        GeneratedColumn,
+        FunctionIndex,
+        CheckConstraint,
+    }
+
+    struct DdlDeterminismResult {
+        status: DdlDeterminismStatus,
+        code: i32,
+    }
+
     struct CheckExpressionReference {
         system_function: bool,
         qualified: bool,
@@ -6301,6 +6334,12 @@ mod ffi {
         fn rebuild_renamed_check(writer: Pin<&mut CheckRenameWriter>, slot: usize) -> CheckRenameStatus;
         fn apply_renamed_check(writer: Pin<&mut CheckRenameWriter>, slot: usize) -> i32;
         fn persist_renamed_check(writer: &CheckRenameWriter, slot: usize) -> i32;
+        #[namespace = "oceanbase::sql"]
+        type ObRawExpr;
+        fn read_ddl_expression_arity(expr: &ObRawExpr) -> i64;
+        fn read_ddl_expression_child(expr: &ObRawExpr, slot: usize) -> *const ObRawExpr;
+        fn classify_ddl_expression_function(expr: &ObRawExpr) -> DdlExpressionFunction;
+        fn read_ddl_system_function_purity(expr: &ObRawExpr) -> DdlExpressionPurity;
         type CheckExpressionBinder;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
@@ -7570,6 +7609,9 @@ mod ffi {
             columns: &SkipIndexColumns, column_count: usize, limit: u64,
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
+        fn check_ddl_expression_determinism(
+            root: &ObRawExpr, context: DdlDeterminismContext,
+        ) -> DdlDeterminismResult;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
@@ -14583,6 +14625,68 @@ fn check_expression_shape(shape: ffi::CheckExpressionShape) -> ffi::CheckShapeDi
         Err(ShapeError::WindowFunction) => Diagnostic::WindowFunction,
         Err(ShapeError::Variable) => Diagnostic::Variable,
     }
+}
+
+// C++ owns every node and retains the expression tree for this synchronous check.
+struct DdlExpressionWire<'a>(&'a ffi::ObRawExpr);
+
+impl<'a> crate::expression_determinism::ExpressionTree for DdlExpressionWire<'a> {
+    type Handle = Option<&'a ffi::ObRawExpr>;
+    type Error = i32;
+
+    fn child_count(&self, expression: Self::Handle) -> Option<i64> {
+        expression.map(ffi::read_ddl_expression_arity)
+    }
+
+    fn child(&self, expression: Self::Handle, slot: usize) -> Self::Handle {
+        let child = ffi::read_ddl_expression_child(expression?, slot);
+        // C++ keeps the descendants alive and immutable for the root's borrow.
+        unsafe { child.as_ref() }
+    }
+
+    fn function(&self, expression: Self::Handle) -> crate::expression_determinism::Function {
+        use crate::expression_determinism::Function;
+        use ffi::DdlExpressionFunction as Wire;
+
+        match expression.map(ffi::classify_ddl_expression_function) {
+            Some(Wire::User) => Function::User,
+            Some(Wire::System) => Function::System,
+            _ => Function::Other,
+        }
+    }
+
+    fn system_function_is_impure(&self, expression: Self::Handle) -> Result<bool, i32> {
+        expression.map_or(Ok(false), |expr| {
+            let purity = ffi::read_ddl_system_function_purity(expr);
+            service_result(purity.code).map(|()| purity.impure)
+        })
+    }
+}
+
+fn check_ddl_expression_determinism(
+    root: &ffi::ObRawExpr, context: ffi::DdlDeterminismContext,
+) -> ffi::DdlDeterminismResult {
+    use crate::expression_determinism::{check_determinism, Context, Error};
+    use ffi::{DdlDeterminismContext as Wire, DdlDeterminismStatus as Status};
+
+    let context = match context {
+        Wire::Disabled => Context::Disabled,
+        Wire::GeneratedColumn => Context::GeneratedColumn,
+        Wire::FunctionIndex => Context::FunctionIndex,
+        Wire::CheckConstraint => Context::CheckConstraint,
+        _ => return ffi::DdlDeterminismResult { status: Status::InvalidExpression, code: 0 },
+    };
+    let tree = DdlExpressionWire(root);
+    let (status, code) = match check_determinism(&tree, Some(tree.0), context) {
+        Ok(()) => (Status::Allowed, 0),
+        Err(Error::Service(code)) => (Status::ServiceError, code),
+        Err(Error::InvalidExpression) => (Status::InvalidExpression, 0),
+        Err(Error::Allocation) => (Status::Allocation, 0),
+        Err(Error::GeneratedColumn) => (Status::GeneratedColumn, 0),
+        Err(Error::FunctionIndex) => (Status::FunctionIndex, 0),
+        Err(Error::CheckConstraint) => (Status::CheckConstraint, 0),
+    };
+    ffi::DdlDeterminismResult { status, code }
 }
 
 struct CheckExpressionWire<'a>(Pin<&'a mut ffi::CheckExpressionBinder>);

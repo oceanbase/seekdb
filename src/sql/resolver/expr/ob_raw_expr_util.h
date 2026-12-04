@@ -245,13 +245,9 @@ public:
                                          const ObString &syntax_source,
                                          ObRawExpr *&expr,
                                          common::ObIArray<ObQualifiedName> &columns);
-  static int check_deterministic(const ObRawExpr *expr,
-                                 common::ObIAllocator &allocator,
-                                 const ObResolverUtils::PureFunctionCheckStatus
-                                   check_status = ObResolverUtils::DISABLE_CHECK);
-  static int check_deterministic_single(const ObRawExpr *expr,
-                                        const ObResolverUtils::PureFunctionCheckStatus
-                                          check_status = ObResolverUtils::DISABLE_CHECK);
+  static int check_deterministic(
+      const ObRawExpr *expr,
+      ObResolverUtils::PureFunctionCheckStatus check_status = ObResolverUtils::DISABLE_CHECK);
   static int build_generated_column_expr(ObRawExprFactory &expr_factory,
                                          const ObSQLSessionInfo &session_info,
                                          const peg::Node &node,
