@@ -86,7 +86,7 @@ Run `./build.py info output_base` to locate the working directory and `./build.p
 
 ## Reuse build caches
 
-The launcher shares downloaded Bazel binaries between checkouts. Its cache root is `~/.cache/bazel` on Linux, `~/Library/Caches/bazel` on macOS, or `%LOCALAPPDATA%/bazel` on Windows. On Linux, `XDG_CACHE_HOME` replaces `~/.cache`. Use `--launcher_cache_dir PATH` after the command to override the launcher cache root.
+The launcher shares downloaded Bazel binaries between checkouts. Its cache root is `~/.cache/bazel` on Linux, `~/Library/Caches/bazel` on macOS, or `%LOCALAPPDATA%/bazel` on Windows. On Linux, `XDG_CACHE_HOME` replaces `~/.cache`. Use `--launcher_cache_dir PATH` after `init` or any other command to override the launcher cache root; pass the same value to `init` and the build commands that should reuse the prepared binary.
 
 To share build action results between checkouts, enable the disk cache in your user `~/.bazelrc`:
 

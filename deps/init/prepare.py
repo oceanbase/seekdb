@@ -376,6 +376,10 @@ def main(arguments):
     targets.add_argument("--ios", action="store_true")
     targets.add_argument("--wasm", action="store_true")
     parser.add_argument("--simulator", action="store_true")
+    # build.py prepares Bazel and uses this value; declare it here so the
+    # original init arguments can still be validated and shown in --help.
+    parser.add_argument("--launcher_cache_dir", type=Path,
+                        help="directory for the downloaded Bazel binary")
     options = parser.parse_args(arguments)
     if options.simulator and not options.ios:
         parser.error("--simulator requires --ios")
