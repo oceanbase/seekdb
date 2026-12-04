@@ -34,6 +34,18 @@ int ObRecursiveInnerDataOp::init()
   return ret;
 }
 
+int ObRecursiveInnerDataOp::set_row_buffer_backing(common::ObIAllocator &allocator)
+{
+  int ret = OB_SUCCESS;
+  if (OB_UNLIKELY(stored_row_buf_.total() != 0)) {
+    ret = OB_ERR_UNEXPECTED;
+    LOG_WARN("cannot change recursive row buffer backing with live pages", K(ret));
+  } else {
+    stored_row_backing_.set_allocator(&allocator);
+  }
+  return ret;
+}
+
 int ObRecursiveInnerDataOp::get_all_data_from_left_child()
 {
   int ret = OB_SUCCESS;

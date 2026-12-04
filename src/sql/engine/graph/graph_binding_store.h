@@ -19,20 +19,21 @@
 #include "lib/allocator/page_arena.h"
 #include "lib/container/ob_array.h"
 #include "sql/engine/basic/ob_chunk_datum_store.h"
-#include "sql/engine/ob_sql_workarea_allocator.h"
 
 namespace oceanbase
 {
 namespace sql
 {
 
-// Query-local hard cap shared by binding rows, path states and expansion
-// buffers. PageArena and ObArray allocate through this object, so a request
-// that would cross the no-spill budget cannot retain an allocation.
+// Guards graph allocations against the SQL limit. The backing allocator
+// belongs to the request's work-area context, so the SQL memory tracker also
+// accounts for these bytes together with the rest of the statement.
 class GraphWorkAreaAllocator final : public common::ObIAllocator
 {
 public:
-  GraphWorkAreaAllocator() = default;
+  explicit GraphWorkAreaAllocator(common::ObIAllocator &allocator)
+      : allocator_(allocator)
+  {}
   ~GraphWorkAreaAllocator() = default;
 
   int init(int64_t memory_limit);
@@ -45,9 +46,7 @@ public:
   void clear_limit_exceeded() { limit_exceeded_ = false; }
 
 private:
-  common::MemoryContextMalloc allocator_{
-      lib::ObMemAttr("GraphFeedback", common::ObCtxIds::WORK_AREA),
-      &get_workarea_backing_allocator()};
+  common::ObIAllocator &allocator_;
   int64_t memory_limit_{0};
   bool limit_exceeded_{false};
 
@@ -60,7 +59,9 @@ private:
 class GraphBindingStore final
 {
 public:
-  GraphBindingStore() = default;
+  explicit GraphBindingStore(common::ObIAllocator &allocator)
+      : memory_allocator_(allocator)
+  {}
   ~GraphBindingStore() = default;
 
   int init(int64_t memory_limit);
@@ -91,7 +92,7 @@ private:
   int fail(int error);
 
 private:
-  GraphWorkAreaAllocator memory_allocator_{};
+  GraphWorkAreaAllocator memory_allocator_;
   common::ObArenaAllocator row_allocator_{memory_allocator_};
   int64_t memory_limit_{0};
   common::ObArray<ObChunkDatumStore::StoredRow *> rows_{

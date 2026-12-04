@@ -25,6 +25,7 @@
 #include "sql/engine/graph/graph_shortest_row_admission.h"
 #include "sql/engine/ob_physical_plan.h"
 #include "sql/engine/ob_sql_mem_mgr_processor.h"
+#include "sql/executor/ob_memory_tracker.h"
 #include "lib/utility/ob_macro_utils.h"
 #include "share/ob_errno.h"
 #include "sql/engine/table/ob_table_scan_op.h"
@@ -91,8 +92,10 @@ class GraphFeedbackRuntime final
 public:
   GraphFeedbackRuntime(ObExecContext &exec_ctx,
                        ObEvalCtx &eval_ctx,
+                       ObIAllocator &work_area_allocator,
                        int64_t memory_limit)
-      : eval_ctx_(eval_ctx),
+      : binding_store_(work_area_allocator),
+        eval_ctx_(eval_ctx),
         access_(exec_ctx, eval_ctx,
                 binding_store_.get_work_area_allocator()),
         cached_access_(binding_store_.get_work_area_allocator(), access_, memory_limit),
@@ -201,6 +204,7 @@ public:
         LOG_WARN("failed to read graph feedback seed row", K(ret));
       } else if (OB_FAIL(add_seed(anchor.get_spec().output_, spec))) {
         LOG_WARN("failed to save graph feedback seed row", K(ret));
+      } else if (OB_FAIL(eval_ctx_.exec_ctx_.fast_check_status())) {
       }
     }
     // A standalone shortest search expands each source at most once, apart
@@ -214,7 +218,8 @@ public:
       cached_access_.set_enabled(false);
       cached_access_.clear();
     }
-    if (OB_SUCC(ret) && OB_FAIL(init_shortest_goal(spec))) {
+    if (OB_SUCC(ret) && OB_FAIL(eval_ctx_.exec_ctx_.check_status())) {
+    } else if (OB_SUCC(ret) && OB_FAIL(init_shortest_goal(spec))) {
       LOG_WARN("failed to initialize graph shortest goal", K(ret));
     } else if (OB_SUCC(ret) && OB_FAIL(init_shortest_search(spec))) {
       LOG_WARN("failed to initialize graph bidirectional shortest search", K(ret));
@@ -394,6 +399,7 @@ public:
         LOG_WARN("failed to advance graph feedback frontier", K(ret),
                  K(current_hop));
       }
+    } else if (OB_FAIL(eval_ctx_.exec_ctx_.check_status())) {
     } else {
       if (frontier_.output_empty() && !frontier_.is_expanding()) {
         ret = OB_ITER_END;
@@ -645,7 +651,7 @@ private:
 private:
   // Declared first because GraphExpand and GraphFeedbackFrontier allocate
   // through the same hard-capped work-area allocator owned by this store.
-  GraphBindingStore binding_store_{};
+  GraphBindingStore binding_store_;
   ObEvalCtx &eval_ctx_;
   GraphExpandDasAccess access_;
   GraphCachedAccess cached_access_;
@@ -821,16 +827,15 @@ int GraphFeedbackLoopOp::inner_open()
              K(get_graph_spec().get_path_desc()),
              K(get_graph_spec().get_expand_access_desc()),
              K(get_graph_spec().get_output_row_desc()));
-  } else if (FALSE_IT(use_native_runtime_
-                          = get_graph_spec().can_use_basic_native_runtime())) {
-  } else if (use_native_runtime_ && OB_FAIL(init_native_runtime())) {
-    LOG_WARN("failed to initialize native graph feedback runtime", K(ret));
-  } else if (!use_native_runtime_
-             && OB_FAIL(RecursivePumpOp::inner_open())) {
-    LOG_WARN("failed to initialize recursive graph feedback runtime", K(ret));
-  } else if (!use_native_runtime_ && get_graph_spec().prune_duplicate_states()
-             && OB_FAIL(init_fallback_admission())) {
-    LOG_WARN("failed to initialize graph witness admission", K(ret));
+  } else if (OB_FAIL(ObSqlMemMgrProcessor::init_work_area_context(work_area_, "GraphFeedback"))) {
+    LOG_WARN("failed to create graph work-area context", K(ret));
+  } else {
+    use_native_runtime_ = get_graph_spec().can_use_basic_native_runtime();
+    const int64_t query_limit = lib::ObMemTrackerGuard::get_query_memory_limit();
+    const int64_t memory_limit = query_limit > 0 ? query_limit : INT64_MAX;
+    ret = use_native_runtime_
+        ? init_native_runtime(memory_limit)
+        : init_fallback_runtime(memory_limit);
   }
   return ret;
 }
@@ -878,9 +883,13 @@ int GraphFeedbackLoopOp::get_next_native_row()
 
 int GraphFeedbackLoopOp::inner_get_next_row()
 {
-  const int ret = use_native_runtime_
+  const int64_t previous_hold = work_area_->malloc_hold();
+  int ret = use_native_runtime_
       ? get_next_native_row()
       : RecursivePumpOp::inner_get_next_row();
+  if (OB_SUCC(ret) && work_area_->malloc_hold() > previous_hold && OB_FAIL(ctx_.check_status())) {
+    reset_native_runtime();
+  }
   if (ret != OB_SUCCESS && ret != OB_ITER_END && fallback_admission_ != nullptr) {
     fallback_admission_->reset();
   }
@@ -892,6 +901,8 @@ int GraphFeedbackLoopOp::inner_get_next_batch(int64_t max_row_cnt)
   int ret = OB_SUCCESS;
   if (!use_native_runtime_) {
     ret = RecursivePumpOp::inner_get_next_batch(max_row_cnt);
+    if (OB_SUCC(ret) && OB_FAIL(ctx_.check_status())) {
+    }
     if (ret != OB_SUCCESS && ret != OB_ITER_END && fallback_admission_ != nullptr) {
       fallback_admission_->reset();
     }
@@ -923,7 +934,8 @@ int GraphFeedbackLoopOp::inner_get_next_batch(int64_t max_row_cnt)
         ++brs_.size_;
       }
     }
-    if (OB_SUCC(ret) && OB_FAIL(native_runtime_->restore_output_batch(get_graph_spec()))) {
+    if (OB_SUCC(ret) && OB_FAIL(ctx_.check_status())) {
+    } else if (OB_SUCC(ret) && OB_FAIL(native_runtime_->restore_output_batch(get_graph_spec()))) {
     }
     if (OB_SUCC(ret)) {
       brs_.skip_->reset(brs_.size_);
@@ -944,19 +956,23 @@ int GraphFeedbackLoopOp::inner_rescan()
       : RecursivePumpOp::inner_rescan();
 }
 
-int GraphFeedbackLoopOp::init_fallback_admission()
+int GraphFeedbackLoopOp::init_fallback_runtime(int64_t memory_limit)
 {
   int ret = OB_SUCCESS;
-  int64_t limit = 0;
-  if (OB_FAIL(ObSqlWorkareaUtil::get_workarea_size(
-          ObSqlWorkAreaType::HASH_WORK_AREA, &ctx_, limit))) {
-  } else if (OB_ISNULL(fallback_admission_ = OB_NEWx(
-          GraphShortestRowAdmission, &ctx_.get_allocator()))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(fallback_admission_->init(limit, get_graph_spec().get_path_desc(),
-                                              get_graph_spec().get_output_row_desc()))) {
-  } else {
-    inner_data_.set_row_admission(fallback_admission_);
+  ObIAllocator &allocator = work_area_->get_malloc_allocator();
+  if (OB_FAIL(inner_data_.set_row_buffer_backing(allocator))) {
+  } else if (OB_FAIL(RecursivePumpOp::inner_open())) {
+    LOG_WARN("failed to initialize recursive graph feedback runtime", K(ret));
+  } else if (get_graph_spec().prune_duplicate_states()) {
+    if (OB_ISNULL(fallback_admission_ = OB_NEWx(
+            GraphShortestRowAdmission, &ctx_.get_allocator(), allocator))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else if (OB_FAIL(fallback_admission_->init(memory_limit, get_graph_spec().get_path_desc(),
+                                                get_graph_spec().get_output_row_desc()))) {
+      LOG_WARN("failed to initialize graph witness admission", K(ret));
+    } else {
+      inner_data_.set_row_admission(fallback_admission_);
+    }
   }
   if (OB_SUCCESS != ret) { destroy_fallback_admission(); }
   return ret;
@@ -972,21 +988,13 @@ void GraphFeedbackLoopOp::destroy_fallback_admission()
   }
 }
 
-int GraphFeedbackLoopOp::init_native_runtime()
+int GraphFeedbackLoopOp::init_native_runtime(int64_t memory_limit)
 {
   int ret = OB_SUCCESS;
-  int64_t memory_limit = 0;
-  if (OB_FAIL(ObSqlWorkareaUtil::get_workarea_size(
-          ObSqlWorkAreaType::HASH_WORK_AREA, &ctx_, memory_limit))) {
-    LOG_WARN("failed to get graph feedback work-area limit", K(ret));
-  } else if (OB_UNLIKELY(memory_limit <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("invalid graph feedback work-area limit", K(ret),
-             K(memory_limit));
-  } else if (native_runtime_ == nullptr
-             && OB_ISNULL(native_runtime_ = OB_NEWx(
-                    GraphFeedbackRuntime, &ctx_.get_allocator(),
-                    ctx_, eval_ctx_, memory_limit))) {
+  if (native_runtime_ == nullptr
+      && OB_ISNULL(native_runtime_ = OB_NEWx(
+             GraphFeedbackRuntime, &ctx_.get_allocator(),
+             ctx_, eval_ctx_, work_area_->get_malloc_allocator(), memory_limit))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_WARN("failed to allocate native graph feedback runtime", K(ret),
              K(memory_limit));
@@ -1021,6 +1029,9 @@ void GraphFeedbackLoopOp::destroy()
   destroy_fallback_admission();
   destroy_native_runtime();
   RecursivePumpOp::destroy();
+  if (work_area_ != nullptr) {
+    DESTROY_CONTEXT(work_area_);
+  }
 }
 
 // Cached plans need the graph and element mapping IDs as well as traversal

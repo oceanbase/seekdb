@@ -17,6 +17,8 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/graph/graph_adjacency_cache.h"
 
+#include <algorithm>
+
 namespace oceanbase
 {
 using namespace common;
@@ -26,6 +28,7 @@ namespace
 {
 // Reuse is optional and cannot consume the entire path execution work area.
 constexpr int64_t GRAPH_CACHE_BUDGET_DIVISOR = 8;
+constexpr int64_t GRAPH_ADJACENCY_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 }
 
 void *GraphCacheAllocator::alloc(int64_t size)
@@ -56,7 +59,8 @@ int64_t GraphCacheAllocator::total() const
 }
 
 GraphAdjacencyCache::GraphAdjacencyCache(ObIAllocator &allocator, int64_t memory_limit)
-    : cache_allocator_(allocator, memory_limit / GRAPH_CACHE_BUDGET_DIVISOR),
+    : cache_allocator_(allocator, std::min(GRAPH_ADJACENCY_CACHE_MAX_BYTES,
+                                           memory_limit / GRAPH_CACHE_BUDGET_DIVISOR)),
       identities_(cache_allocator_), index_(cache_allocator_),
       entries_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_, "GraphAdjCache")),
       cached_edges_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_, "GraphAdjCache")),

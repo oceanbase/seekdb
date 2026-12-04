@@ -173,18 +173,20 @@ public:
   void destroy() override;
 
 private:
-  int init_native_runtime();
+  int init_native_runtime(int64_t memory_limit);
+  int init_fallback_runtime(int64_t memory_limit);
   int get_next_native_row();
   void reset_native_runtime(bool keep_adjacency = false);
   void destroy_native_runtime();
-  int init_fallback_admission();
   void destroy_fallback_admission();
   const GraphFeedbackLoopSpec &get_graph_spec() const
   { return static_cast<const GraphFeedbackLoopSpec &>(spec_); }
 
 private:
+  // Owners of graph and recursive rows are destroyed before this context.
+  lib::MemoryContext work_area_{};
   // Query-local owner of the native one-hop access and BFS state. Plans outside
-  // the basic native capability continue to use RecursivePumpOp unchanged.
+  // the basic native capability use RecursivePumpOp for traversal.
   GraphFeedbackRuntime *native_runtime_{nullptr};
   GraphShortestRowAdmission *fallback_admission_{nullptr};
   bool use_native_runtime_{false};

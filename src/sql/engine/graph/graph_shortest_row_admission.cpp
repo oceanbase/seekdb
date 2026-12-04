@@ -116,6 +116,7 @@ int GraphShortestRowAdmission::admit(const ObIArray<ObExpr *> &row,
     ret = OB_SIZE_OVERFLOW;
   } else if (OB_FAIL(intern(states_, current,
               source_id * (GRAPH_PATH_MAX_HOPS + 1) + depth->get_int(), state_id, accepted))) {
+  } else if (OB_FAIL(ctx.exec_ctx_.fast_check_status())) {
   }
   if (ret == OB_ALLOCATE_MEMORY_FAILED && allocator_.limit_exceeded()) {
     ret = OB_EXCEED_QUERY_MEM_LIMIT;

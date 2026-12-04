@@ -31,6 +31,9 @@ namespace sql
 class GraphShortestRowAdmission final : public IRecursiveRowAdmission
 {
 public:
+  explicit GraphShortestRowAdmission(common::ObIAllocator &allocator)
+      : allocator_(allocator)
+  {}
   int init(int64_t memory_limit, const GraphPathDesc &path,
            const GraphFeedbackRowDesc &row);
   int admit(const common::ObIArray<ObExpr *> &row,
@@ -44,7 +47,7 @@ private:
   int intern(GraphIdentityIndex &index, const GraphElementIdentity &identity,
              int64_t binding, int64_t &position, bool &inserted);
 
-  GraphWorkAreaAllocator allocator_{};
+  GraphWorkAreaAllocator allocator_;
   common::ObArenaAllocator keys_{allocator_};
   GraphIdentityIndex sources_{allocator_};
   GraphIdentityIndex states_{allocator_};

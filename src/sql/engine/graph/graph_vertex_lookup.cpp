@@ -69,9 +69,9 @@ GraphVertexLookup::GraphVertexLookup(ObExecContext &exec_ctx,
                                      ObIAllocator &work_area_allocator)
     : exec_ctx_(exec_ctx),
       eval_ctx_(eval_ctx),
-      das_ref_(eval_ctx, exec_ctx),
+      das_ref_(eval_ctx, exec_ctx, &work_area_allocator),
       work_area_allocator_(work_area_allocator),
-      identity_page_allocator_(exec_ctx.get_allocator())
+      identity_page_allocator_(work_area_allocator)
 {
 }
 
