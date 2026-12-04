@@ -125,6 +125,25 @@ Use `Engine::oldest_readable_version` when choosing a physical compaction retent
 
 ## Open follow-ups
 
+### Resident memory after sustained writes and minor freeze
+
+On Linux at `2f8281123`, two runs per engine on the same 22-core host used
+550 sysbench clients, identical transaction counts and 30 tables. Each run
+loaded 3 million rows, froze them, ran read and update workloads, then inserted
+another 3 million rows. Mean server RSS after the read-only workload was
+4.48 GiB for Rust and 4.47 GiB for the C++ baseline (`48cfcf587`). Peak RSS
+over the full run was 8.51 versus 7.61 GiB. Sixty seconds after the final
+minor freeze, RSS was 3.40 versus 1.11 GiB.
+
+In a separate diagnostic run, jemalloc reported 1.53 GiB more allocated
+memory and about 0.70 GiB more unused space in active pages on Rust at that
+point. An explicit arena purge after 180 seconds of idle time left Rust RSS
+at 3.40 GiB. Attribute the live allocations by stack and owner, and identify
+the objects keeping slabs for 48-byte and 320-byte allocations partially
+occupied. Verify any fix with the same row and transaction counts. Compare
+peak RSS, post-freeze RSS and allocated bytes across repeated write/freeze
+cycles to distinguish a stable footprint from growth with each cycle.
+
 ### Optimizer cardinality estimates
 
 Whole-table estimates for resident rows sample the ends of the ordered key range with a budget of 1,024 row versions across both ends. Deletes concentrated at those ends can make the sample unrepresentative of live rows in the middle. Compare estimates with exact visible counts on uniform data, clustered deletes, and keys with long version chains. Measure planning time, resident memory, and write overhead before adopting a different sampling scheme.
