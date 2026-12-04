@@ -3103,7 +3103,37 @@ fn zero_addition_uses_enum_ordinals_and_rounded_set_masks_locally() {
 }
 
 #[test]
-fn enum_set_arithmetic_assignment_keeps_the_sql_operand_domains() {
+fn nested_enum_set_assignment_uses_native_arithmetic_and_choice() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let domains = [EnumSetType::new(EnumSetKind::Enum, [b"9", b"0"].map(|label| Arc::from(label.as_slice())).to_vec(),
+        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let params = [
+        Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false },
+        Parameter { name: b"amount", ty: integer, output: false },
+        Parameter { name: b"result", ty: integer, output: true },
+    ];
+    let source = b"BEGIN SET result=amount*100+COALESCE(category+2,8)-1; END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let compiled = compile_routine(parsed.root(), source, &params, None, CompileOptions {
+        signature_enum_sets: &domains, ..COMPILE_OPTIONS
+    }).unwrap().unwrap();
+    assert!(compiled.sql_commands.is_empty());
+    let program = Arc::new(compiled.program.unwrap());
+    for (category, expected) in [(Value::Enum(2), 303), (Value::Null, 307)] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(program.clone(), vec![category, Value::Signed(3), Value::Null]).unwrap();
+        assert!(matches!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion { outputs, .. })))
+            if outputs == [Value::Signed(expected)]));
+    }
+}
+
+#[test]
+fn enum_set_division_assignment_keeps_the_sql_operand_domains() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, QueryMode};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
     use sql_scalar::{EnumSetId, EnumSetInner, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
@@ -3118,7 +3148,7 @@ fn enum_set_arithmetic_assignment_keeps_the_sql_operand_domains() {
         Parameter { name: b"members", ty: SqlType::EnumSet(EnumSetId(1)), output: false },
         Parameter { name: b"result", ty: integer, output: true },
     ];
-    let source = b"BEGIN SET result=COALESCE(category+0,8)+members+0; SET result=result+1; END";
+    let source = b"BEGIN SET result=COALESCE(category DIV 1,8)+members+0; SET result=result+1; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     assert!(compile_routine(parsed.root(), source, &params, None, CompileOptions {
@@ -3127,7 +3157,7 @@ fn enum_set_arithmetic_assignment_keeps_the_sql_operand_domains() {
     let options = CompileOptions {
         signature_enum_sets: &domains,
         sql_argument_type: &|sql, inputs, context| {
-            assert_eq!(sql, b"COALESCE(?+0,8)+?+0");
+            assert_eq!(sql, b"COALESCE(? DIV 1,8)+?+0");
             assert!(matches!(inputs, [SqlType::EnumSetInner(EnumSetKind::Enum, _), SqlType::EnumSetInner(EnumSetKind::Set, _)]));
             assert_eq!(context, SqlOperandContext::ScalarFunction);
             Some(SqlArgumentType::HostOnly)

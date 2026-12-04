@@ -660,6 +660,7 @@ impl NumericComparison {
 
 enum Input<'a> {
     Variable(&'a [u8]),
+    EnumSetAsDouble(Slot),
     Positional(usize),
     TriggerField(TriggerRow, &'a [u8]),
     Literal(Value),
@@ -1934,6 +1935,7 @@ impl<'a> Binder<'a> {
 
     fn input_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
         match input {
+            Input::EnumSetAsDouble(_) => Ok(Some(SqlType::Floating(FloatingType::computed(FloatingWidth::Double, None)))),
             Input::Literal(Value::Float64(_)) => Ok(Some(DOUBLE)),
             Input::DateLiteral => Ok(Some(SqlType::Temporal(TemporalType::Date))),
             Input::Positional(index) => self.positional_types.get(*index).copied()
@@ -2771,6 +2773,10 @@ impl<'a> Binder<'a> {
         target: Option<SqlType>,
     ) -> Result<NodeId, CompileError> {
         let expression = match input {
+            Input::EnumSetAsDouble(slot) => {
+                Self::check_input_type(target, SqlType::Floating(FloatingType::computed(FloatingWidth::Double, None)))?;
+                Expr::ToDouble(self.emit_expression(Expr::Input(*slot)))
+            }
             Input::Variable(name) => {
                 let binding = self
                     .lookup_input(name)
@@ -4659,6 +4665,50 @@ impl<'a> Binder<'a> {
         self.instructions.push(Instruction::Sql { command, bindings, outputs: Box::new([destination]) });
     }
 
+    // Preserve the types of integer subexpressions before an ENUM/SET operand promotes the result.
+    // The magnitude bound keeps overflow diagnostics on the SQL expression path when needed.
+    fn enum_set_arithmetic(&self, input: &Input<'a>) -> Option<(Input<'a>, u32, bool)> {
+        Some(match input {
+            Input::Variable(name) => {
+                let binding = self.lookup(name)?;
+                match binding.ty {
+                    SqlType::EnumSet(_) => (Input::EnumSetAsDouble(binding.slot), 64, true),
+                    SqlType::Integer(IntegerType::Signed(width)) => (Input::Variable(name), width as u32 - 1, false),
+                    _ => return None,
+                }
+            }
+            Input::Integer(value) => {
+                let value = i64::try_from(*value).ok()?;
+                let bits = u64::BITS - value.unsigned_abs().saturating_sub(1).leading_zeros();
+                (Input::Integer(i128::from(value)), bits, false)
+            }
+            Input::Literal(Value::Null) => (Input::Literal(Value::Null), 0, false),
+            Input::Arithmetic(op @ (IntegerOperation::Add | IntegerOperation::Sub | IntegerOperation::Mul), operands) => {
+                let (left, left_bits, left_double) = self.enum_set_arithmetic(&operands[0])?;
+                let (right, right_bits, right_double) = self.enum_set_arithmetic(&operands[1])?;
+                let bits = if *op == IntegerOperation::Mul { left_bits + right_bits } else { left_bits.max(right_bits) + 1 };
+                let double = left_double || right_double;
+                if bits >= if double { 1023 } else { 63 } {
+                    return None;
+                }
+                (Input::Arithmetic(*op, Box::new([left, right])), bits, double)
+            }
+            Input::Choice(choice) => {
+                let Choice::FirstNonNull { values, is_ifnull: false } = choice.as_ref() else { return None };
+                let mut bits = 0;
+                let mut double = false;
+                let values = values.iter().map(|value| {
+                    let (input, width, floating) = self.enum_set_arithmetic(value)?;
+                    bits = bits.max(width);
+                    double |= floating;
+                    Some(input)
+                }).collect::<Option<Vec<_>>>()?;
+                (Input::Choice(Box::new(Choice::FirstNonNull { values, is_ifnull: false })), bits, double)
+            }
+            _ => return None,
+        })
+    }
+
     fn bind_assignment_value(
         &mut self, value: &RoutineValue<'a>, target: SqlType, trigger_field: bool,
     ) -> Result<BoundAssignment, CompileError> {
@@ -4670,20 +4720,6 @@ impl<'a> Binder<'a> {
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
-        if let (SqlType::Integer(integer), Input::Arithmetic(IntegerOperation::Add, operands)) = (target, input) {
-            let binding = match operands.as_ref() {
-                [Input::Integer(0), Input::Variable(name)] | [Input::Variable(name), Input::Integer(0)] => self.lookup(name),
-                _ => None,
-            };
-            if let Some(Binding { slot, ty: SqlType::EnumSet(_) }) = binding {
-                // SQL adds zero to ENUM/SET as DOUBLE, including rounding of a wide SET mask.
-                let input = self.emit_expression(Expr::Input(slot));
-                let input = self.emit_expression(Expr::ToDouble(input));
-                return Ok(BoundAssignment::Scalar(self.emit_expression(Expr::CastInteger {
-                    input, target: integer, overflow: self.options.overflow,
-                })));
-            }
-        }
         if matches!(target, SqlType::Integer(_))
             && matches!(input, Input::Arithmetic(..) | Input::Quotient(_) | Input::Choice(_))
             && matches!(self.input_type(input), Err(CompileError::Unsupported))
@@ -4692,6 +4728,9 @@ impl<'a> Binder<'a> {
                     .is_some_and(|binding| matches!(binding.ty, SqlType::EnumSet(_)))
             })
         {
+            if let Some((input, _, true)) = self.enum_set_arithmetic(input) {
+                return self.bind_assignment(&input, target).map(BoundAssignment::Scalar);
+            }
             let expression = PlSqlExpression::validated_local_scalar(syntax).ok_or(CompileError::Unsupported)?;
             let BoundSqlValue { command, bindings, .. } =
                 self.bind_sql_value(&expression, Some(target), QueryMode::Declared)?;
