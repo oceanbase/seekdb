@@ -128,6 +128,12 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             ScalarFunction::StringInteger(function) => Expression::StringInteger {
                 function, name: name.as_bytes().into(), operands, ty: None,
             },
+            ScalarFunction::JsonDocument(function) => {
+                let Some(value) = crate::scalar::json_document(function, name, operands) else {
+                    return Ok(None);
+                };
+                value
+            }
             ScalarFunction::Lower | ScalarFunction::Upper => Expression::CaseConversion {
                 uppercase: matches!(function, ScalarFunction::Upper), name: name.as_bytes().into(), operands, ty: None,
             },

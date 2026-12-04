@@ -303,6 +303,9 @@ mod ffi {
         Ascii,
         Ord,
         Coercibility,
+        JsonValid,
+        JsonLength,
+        JsonType,
         Trim,
         Ltrim,
         Rtrim,
@@ -4019,6 +4022,7 @@ impl EncodedExpressions {
                 | Expression::Logarithm { .. }
                 | Expression::Concat { .. } | Expression::CaseConversion { .. } | Expression::StringLength { .. } | Expression::Trim { .. } | Expression::StringEdit { .. }
                 | Expression::StringInteger { .. }
+                | Expression::JsonDocument { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::Numeric { function, name, operands, .. } => {
@@ -4110,6 +4114,15 @@ impl EncodedExpressions {
                             StringIntegerFunction::Ascii => ffi::OperationKind::Ascii,
                             StringIntegerFunction::Ord => ffi::OperationKind::Ord,
                             StringIntegerFunction::Coercibility => ffi::OperationKind::Coercibility,
+                        };
+                        (kind, name, operands)
+                    }
+                    Expression::JsonDocument { function, name, operands, .. } => {
+                        use sql_parser::expression::JsonDocumentFunction;
+                        let kind = match function {
+                            JsonDocumentFunction::Valid => ffi::OperationKind::JsonValid,
+                            JsonDocumentFunction::Length => ffi::OperationKind::JsonLength,
+                            JsonDocumentFunction::Type => ffi::OperationKind::JsonType,
                         };
                         (kind, name, operands)
                     }

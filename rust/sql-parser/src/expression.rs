@@ -71,11 +71,19 @@ pub enum ScalarFunction {
     StringInteger(StringIntegerFunction),
     Trim(TrimFunction),
     StringEdit(StringEditFunction),
+    JsonDocument(JsonDocumentFunction),
     Lower,
     Upper,
     IfNull,
     Coalesce,
     NullIf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JsonDocumentFunction {
+    Valid,
+    Length,
+    Type,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -683,6 +691,9 @@ impl Node {
             ("reverse", 1, 1, StringEdit(StringEditFunction::Reverse)),
             ("substr", 2, 3, StringEdit(StringEditFunction::Substring)),
             ("substring_index", 3, 3, StringEdit(StringEditFunction::SubstringIndex)),
+            ("json_valid", 1, 1, JsonDocument(JsonDocumentFunction::Valid)),
+            ("json_length", 1, 2, JsonDocument(JsonDocumentFunction::Length)),
+            ("json_type", 1, 1, JsonDocument(JsonDocumentFunction::Type)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),

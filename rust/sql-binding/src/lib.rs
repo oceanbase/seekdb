@@ -403,6 +403,12 @@ pub enum Expression {
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
+    JsonDocument {
+        function: sql_parser::expression::JsonDocumentFunction,
+        name: Box<[u8]>,
+        operands: Box<[Expression]>,
+        ty: ColumnType,
+    },
     CaseConversion { uppercase: bool, name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Concat { syntax: ConcatSyntax<Box<[u8]>>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     IfNull { name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },

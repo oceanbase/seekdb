@@ -16,7 +16,7 @@ use std::borrow::Cow;
 
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits32, Bits64}};
 use sql_parser::expression::{
-    CastTarget, NumericFunction, ScalarFunction, StringCastKind, StringEditFunction, StringIntegerFunction,
+    CastTarget, JsonDocumentFunction, NumericFunction, ScalarFunction, StringCastKind, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TemporalCastKind, TrimFunction,
 };
 use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
@@ -152,6 +152,7 @@ pub(crate) enum OperandInput<'sql> {
     CaseConversion(bool, &'sql str, Box<[Self]>),
     StringLength(StringLengthKind, &'sql str, Box<[Self]>),
     StringInteger(StringIntegerFunction, &'sql str, Box<[Self]>),
+    JsonDocument(JsonDocumentFunction, &'sql str, Box<[Self]>),
     Trim(TrimFunction, &'sql str, Box<[Self]>),
     StringEdit(StringEditFunction, &'sql str, Box<[Self]>),
     CharsetFunction { function: StringEditFunction, values: Box<[Self]>, charset: &'sql [u8] },
@@ -386,6 +387,7 @@ impl<'sql> OperandInput<'sql> {
                 ScalarFunction::Trim(function) => Self::Trim(function, name, operands),
                 ScalarFunction::StringLength(kind) => Self::StringLength(kind, name, operands),
                 ScalarFunction::StringInteger(function) => Self::StringInteger(function, name, operands),
+                ScalarFunction::JsonDocument(function) => Self::JsonDocument(function, name, operands),
                 ScalarFunction::Lower | ScalarFunction::Upper => {
                     Self::CaseConversion(matches!(function, ScalarFunction::Upper), name, operands)
                 }
@@ -513,6 +515,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Bitwise(_, operands) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
             | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
+            | Self::JsonDocument(_, _, operands)
             | Self::IfNull(_, operands) | Self::Coalesce(operands)
             | Self::NullIf(_, operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands)
             | Self::VectorCall(_, _, operands) | Self::CharsetFunction { values: operands, .. } =>
@@ -842,7 +845,8 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Numeric(_, _, operands) | Self::Round(_, operands)
             | Self::Truncate(operands) | Self::Power(_, operands) | Self::Logarithm(_, operands) | Self::IfNull(_, operands)
-            | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands) => {
+            | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
+            | Self::JsonDocument(_, _, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
                     let Some(value) = operand.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -937,6 +941,12 @@ impl<'sql> OperandInput<'sql> {
                         Expression::StringInteger {
                             function: *function, name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty: Some(ty),
                         }
+                    }
+                    Self::JsonDocument(function, name, _) => {
+                        let Some(value) = json_document(*function, name, values.into_boxed_slice()) else {
+                            return Ok(None);
+                        };
+                        value
                     }
                     Self::CaseConversion(uppercase, name, _) => {
                         let Some(ty) = case_conversion_type(&values[0], context.connection_collation) else {
@@ -1182,6 +1192,7 @@ impl Expression {
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::JsonDocument { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -1208,6 +1219,7 @@ impl Expression {
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::JsonDocument { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -1232,6 +1244,7 @@ impl Expression {
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::JsonDocument { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -1252,6 +1265,7 @@ impl Expression {
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
             | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::JsonDocument { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -1285,6 +1299,7 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Collate { ty, .. } => return *ty,
+            Self::JsonDocument { ty, .. } => return Some(*ty),
             Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
             | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
             | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } | Self::StringInteger { ty, .. } | Self::Trim { ty, .. } | Self::StringEdit { ty, .. } => return *ty,
@@ -1372,6 +1387,28 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
         scalar: Integer(integer), nullable, precision, scale: 0, length: i32::from(precision),
         length_in_characters: false, collation: BINARY_COLLATION,
     }))
+}
+
+pub(crate) fn json_document(
+    function: JsonDocumentFunction, name: &str, operands: Box<[Expression]>,
+) -> Option<Expression> {
+    if operands.iter().any(|operand| operand.value_width() != 1) {
+        return None;
+    }
+    let ty = match function {
+        JsonDocumentFunction::Valid | JsonDocumentFunction::Length => {
+            let precision = crate::types::integer_display_precision(Signed(Bits64));
+            ColumnType {
+                scalar: ScalarType::Integer(Signed(Bits32)), nullable: true, precision, scale: 0,
+                length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
+            }
+        }
+        JsonDocumentFunction::Type => ColumnType {
+            scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
+            length: "UNSIGNED INTEGER".len() as i32, length_in_characters: true, collation: UTF8MB4_BIN_COLLATION,
+        },
+    };
+    Some(Expression::JsonDocument { function, name: name.as_bytes().into(), operands, ty })
 }
 
 fn string_integer_type(
