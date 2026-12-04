@@ -4453,6 +4453,14 @@ mod ffi {
         InvalidIndexSource,
         TooManyIndexColumns,
         MultipleVectorColumns,
+        QueryParameters,
+        QueryNotInitialized,
+    }
+
+    struct CreationQueryEnvironment {
+        has_parameters: bool,
+        prepare_protocol: bool,
+        initialized: bool,
     }
 
     enum CreationInsertMode {
@@ -6299,11 +6307,13 @@ mod ffi {
         fn finalize_creation_column_ids(
             writer: Pin<&mut CreateTableElementWriter>, has_auto_increment: bool, auto_increment: u64,
         );
-        fn bind_creation_query(
+        fn read_creation_query_environment(ctx: &CreateTableCompileAdapter) -> CreationQueryEnvironment;
+        fn compile_creation_select(
             ctx: Pin<&mut CreateTableCompileAdapter>,
             query: &Node,
             specified_columns: bool,
         ) -> i32;
+        fn project_creation_select(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         type CreateTableProjectionWriter;
         fn read_projection(writer: Pin<&mut CreateTableProjectionWriter>, slot: usize) -> ProjectionFact;
         fn read_projection_source_default(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionSourceDefault;
@@ -13927,12 +13937,25 @@ impl TableDefinitionCompiler for TableDefinitionWire<'_> {
         ))
     }
 
-    fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), i32> {
-        service_result(ffi::bind_creation_query(
+    fn query_environment(&self) -> crate::table_creation::QueryEnvironment {
+        let facts = ffi::read_creation_query_environment(&self.0);
+        crate::table_creation::QueryEnvironment {
+            has_parameters: facts.has_parameters,
+            prepare_protocol: facts.prepare_protocol,
+            initialized: facts.initialized,
+        }
+    }
+
+    fn compile_select(&mut self, query: &Node, specified_columns: bool) -> Result<(), i32> {
+        service_result(ffi::compile_creation_select(
             self.0.as_mut(),
             query,
             specified_columns,
         ))
+    }
+
+    fn project_select(&mut self) -> Result<(), i32> {
+        service_result(ffi::project_creation_select(self.0.as_mut()))
     }
 
     fn has_physical_primary(&self) -> bool {
@@ -19451,6 +19474,7 @@ impl TableCreationBinding {
     fn creation_status(&self) -> ffi::TableCreationStatus {
         use ffi::TableCreationStatus as Status;
         use crate::check_constraint::CheckError;
+        use crate::table_creation::QueryAdmissionError;
         match self.0 {
             Ok(Some(_)) => Status::Bound,
             Ok(None) => Status::NotCreateTable,
@@ -19472,6 +19496,8 @@ impl TableCreationBinding {
             Err(TableCreationBindError::MissingColumns) => Status::MissingColumns,
             Err(TableCreationBindError::InvalidPartition) => Status::InvalidPartition,
             Err(TableCreationBindError::ProtectedDatabase) => Status::ProtectedDatabase,
+            Err(TableCreationBindError::Query(QueryAdmissionError::Parameters)) => Status::QueryParameters,
+            Err(TableCreationBindError::Query(QueryAdmissionError::NotInitialized)) => Status::QueryNotInitialized,
         }
     }
 

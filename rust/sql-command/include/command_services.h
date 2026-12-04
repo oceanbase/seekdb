@@ -920,7 +920,10 @@ int32_t apply_declared_primary_options(CreateTableElementWriter &writer, size_t 
 int32_t report_declared_primary_error(const CreateTableElementWriter &writer, size_t key, size_t slot,
     PrimaryKeyDiagnostic error) noexcept;
 void finalize_creation_column_ids(CreateTableElementWriter &writer, bool has_auto_increment, uint64_t auto_increment) noexcept;
-int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
+struct CreationQueryEnvironment;
+CreationQueryEnvironment read_creation_query_environment(const CreateTableCompileAdapter &ctx) noexcept;
+int32_t compile_creation_select(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
+int32_t project_creation_select(CreateTableCompileAdapter &ctx) noexcept;
 struct CreateTableProjectionWriter;
 struct ProjectionFact;
 struct ProjectionSourceDefault;

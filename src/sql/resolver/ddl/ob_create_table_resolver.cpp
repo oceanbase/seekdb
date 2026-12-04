@@ -395,9 +395,17 @@ struct CreateTableCompileAdapter
     return resolver.apply_table_element_plan(plan, order, indexes);
   }
 
-  int query(const peg::Node &node, bool specified_columns)
+  CreationQueryEnvironment query_environment() const
   {
-    return resolver.bind_ctas_query(node, specified_columns);
+    const auto &params = resolver.params_;
+    return {params.query_ctx_ != nullptr && params.query_ctx_->question_marks_count_ != 0,
+        params.is_prepare_protocol_, resolver.session_info_ != nullptr && resolver.allocator_ != nullptr
+            && params.param_list_ != nullptr};
+  }
+
+  int compile_select(const peg::Node &node, bool specified_columns)
+  {
+    return resolver.compile_ctas_select(node, specified_columns);
   }
 
   int apply_partition_layout(const BoundPartition &definition)
@@ -602,9 +610,14 @@ int32_t apply_creation_elements(CreateTableCompileAdapter &ctx, const CreationEl
   return ctx.elements(plan, order, heap_organized, charset, collation, indexes);
 }
 
-int32_t bind_creation_query(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept
+CreationQueryEnvironment read_creation_query_environment(const CreateTableCompileAdapter &ctx) noexcept
 {
-  return ctx.query(query, specified_columns);
+  return ctx.query_environment();
+}
+
+int32_t compile_creation_select(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept
+{
+  return ctx.compile_select(query, specified_columns);
 }
 
 int32_t apply_creation_partition_layout(CreateTableCompileAdapter &ctx, const BoundPartition &partition) noexcept
@@ -800,6 +813,14 @@ int ObCreateTableResolver::resolve(const peg::Node &node)
         }
         case Status::MissingColumns:
           ret = OB_INVALID_ARGUMENT;
+          break;
+        case Status::QueryParameters:
+          ret = OB_ERR_PARSER_SYNTAX;
+          break;
+        case Status::QueryNotInitialized:
+          ret = OB_NOT_INIT;
+          SQL_RESV_LOG(WARN, "ObCreateTableResolver is not init", K(params_.param_list_), K(allocator_),
+              K(session_info_), K(ret));
           break;
         default:
           ret = OB_ERR_UNEXPECTED;
@@ -1563,21 +1584,29 @@ int32_t publish_projection(CreateTableProjectionWriter &writer, const Projection
 }
 } // namespace command
 
-int ObCreateTableResolver::bind_ctas_query(const peg::Node &query, bool specified_columns)
+namespace command
+{
+int32_t project_creation_select(CreateTableCompileAdapter &ctx) noexcept
+{
+  ObSelectStmt *query = ctx.statement.get_sub_select();
+  const auto &items = query->get_select_items();
+  const int code = validate_creation_projection_names(items);
+  if (code != OB_SUCCESS) {
+    return code;
+  }
+  CreateTableProjectionWriter writer(ctx.resolver, *query, ctx.statement.get_create_table_arg().schema_);
+  return apply_creation_projections(writer, items.count());
+}
+} // namespace command
+
+int ObCreateTableResolver::compile_ctas_select(const peg::Node &query, bool specified_columns)
 {
   int ret = OB_SUCCESS;
   ObSelectResolver select_resolver(params_);
   select_resolver.params_.is_from_create_table_ = true;
   select_resolver.params_.is_specified_col_name_ = specified_columns;
   select_resolver.set_parent_namespace_resolver(nullptr);
-  if (OB_NOT_NULL(params_.query_ctx_) && params_.query_ctx_->question_marks_count_ != 0
-      && !params_.is_prepare_protocol_) {
-    ret = OB_ERR_PARSER_SYNTAX;
-  } else if (OB_ISNULL(session_info_) || OB_ISNULL(allocator_) || OB_ISNULL(params_.param_list_)) {
-    ret = OB_NOT_INIT;
-    SQL_RESV_LOG(WARN, "ObCreateTableResolver is not init", K(params_.param_list_), K(allocator_),
-        K(session_info_), K(ret));
-  } else if (OB_FAIL(set_table_name(table_name_))) {
+  if (OB_FAIL(set_table_name(table_name_))) {
   } else if (OB_FAIL(select_resolver.resolve(query))) {
   } else {
     ObSelectStmt *select_stmt = select_resolver.get_select_stmt();
@@ -1586,14 +1615,7 @@ int ObCreateTableResolver::bind_ctas_query(const peg::Node &query, bool specifie
       LOG_WARN("invalid select stmt", K(select_stmt));
     } else if (OB_FAIL(params_.query_ctx_->query_hint_.init_query_hint(allocator_, session_info_, select_stmt))) {
     } else {
-      auto *create_stmt = static_cast<ObCreateTableStmt *>(stmt_);
-      const auto &items = select_stmt->get_select_items();
-      create_stmt->set_sub_select(select_stmt);
-      if (OB_FAIL(validate_creation_projection_names(items))) {
-      } else {
-        command::CreateTableProjectionWriter writer(*this, *select_stmt, create_stmt->get_create_table_arg().schema_);
-        ret = command::apply_creation_projections(writer, items.count());
-      }
+      static_cast<ObCreateTableStmt *>(stmt_)->set_sub_select(select_stmt);
     }
   }
   return ret;

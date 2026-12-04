@@ -79,7 +79,7 @@ private:
   int apply_primary_key_options(const command::CreationPrimaryKey &key);
   int apply_table_element_plan(
       const command::CreationElementPlan &plan, const command::TableElementOrder &order, rust::Vec<size_t> &indexes);
-  int bind_ctas_query(const peg::Node &query, bool specified_columns);
+  int compile_ctas_select(const peg::Node &query, bool specified_columns);
 
   //index
   int add_sort_column(const obcall::ObColumnSortItem &sort_column);

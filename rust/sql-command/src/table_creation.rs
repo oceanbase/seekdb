@@ -46,6 +46,31 @@ pub enum TableCreationBindError<E> {
     ProtectedDatabase,
     TemporaryPartitioned,
     Temporary,
+    Query(QueryAdmissionError),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueryAdmissionError {
+    Parameters,
+    NotInitialized,
+}
+
+pub(crate) struct QueryEnvironment {
+    pub has_parameters: bool,
+    pub prepare_protocol: bool,
+    pub initialized: bool,
+}
+
+impl QueryEnvironment {
+    fn admit(self) -> Result<(), QueryAdmissionError> {
+        if self.has_parameters && !self.prepare_protocol {
+            Err(QueryAdmissionError::Parameters)
+        } else if !self.initialized {
+            Err(QueryAdmissionError::NotInitialized)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub struct TableCreation {
@@ -212,7 +237,9 @@ pub(crate) trait TableDefinitionCompiler {
         encoding: DatabaseEncoding,
         indexes: &mut Vec<usize>,
     ) -> Result<(), Self::Error>;
-    fn bind_query(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
+    fn query_environment(&self) -> QueryEnvironment;
+    fn compile_select(&mut self, query: &Node, specified_columns: bool) -> Result<(), Self::Error>;
+    fn project_select(&mut self) -> Result<(), Self::Error>;
     fn has_physical_primary(&self) -> bool;
     fn begin_options(&mut self, encoding: DatabaseEncoding, layout: KeyLayout)
         -> Result<(scalar_table_option::Context, storage_chunk::Limits), Self::Error>;
@@ -364,9 +391,9 @@ impl TableCreation {
                 TableSelectMode::Replace => InsertMode::ReplaceDuplicates,
                 _ => InsertMode::Insert,
             };
-            compiler
-                .bind_query(query.statement, !syntax.elements.is_empty())
-                .map_err(Compiler)?;
+            compiler.query_environment().admit().map_err(Query)?;
+            compiler.compile_select(query.statement, !syntax.elements.is_empty()).map_err(Compiler)?;
+            compiler.project_select().map_err(Compiler)?;
             compiler
                 .apply_element_plan(
                     TableElementPlan::bind(syntax.elements, ColumnPass::AfterQuery),
@@ -536,6 +563,19 @@ impl TableCreation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctas_checks_parameter_protocol_before_resolver_state() {
+        let check = |has_parameters, prepare_protocol, initialized| {
+            QueryEnvironment { has_parameters, prepare_protocol, initialized }.admit()
+        };
+        assert_eq!(check(true, false, true), Err(QueryAdmissionError::Parameters));
+        assert_eq!(check(true, false, false), Err(QueryAdmissionError::Parameters));
+        assert_eq!(check(true, true, false), Err(QueryAdmissionError::NotInitialized));
+        assert_eq!(check(false, false, false), Err(QueryAdmissionError::NotInitialized));
+        assert_eq!(check(true, true, true), Ok(()));
+        assert_eq!(check(false, false, true), Ok(()));
+    }
 
     #[derive(Default)]
     struct StagingService {
