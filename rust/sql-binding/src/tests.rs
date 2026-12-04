@@ -2840,6 +2840,23 @@ fn diagnoses_set_width_and_rejects_table_qualifiers_in_global_order() {
 }
 
 #[test]
+fn correlates_an_inner_set_order_to_the_outer_set_output() {
+    let sql = b"SELECT Id AS k FROM db.tab UNION ALL SELECT Id FROM db.tab
+        ORDER BY (SELECT 1 UNION SELECT 2 ORDER BY k LIMIT 1)";
+    let parsed = parse_query(sql);
+    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    let Expression::Subquery { index, .. } = bound.order[0].expression else {
+        panic!("expected a scalar subquery");
+    };
+    assert!(matches!(
+        bound.subqueries[index].order[0].expression,
+        Expression::OuterOutput { levels: 1, index: 0, .. }
+    ));
+}
+
+#[test]
 fn binds_constant_union_rows_and_preserves_prepare_shape() {
     let sql = b"SELECT 2 AS k, NULL AS v UNION ALL SELECT 1, 3 ORDER BY k LIMIT 2";
     let parsed = parse_query(sql);

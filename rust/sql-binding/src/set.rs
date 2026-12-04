@@ -211,11 +211,8 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     let scope = Namespace {
         output: Some(&projection),
         set_output: true,
-        query: Some(QueryScope {
-            parent: None,
-            ctes,
-            ..frame
-        }),
+        // Only the set output is local, but ORDER BY can still reference an enclosing query.
+        query: Some(QueryScope { ctes, ..frame }),
         ..Namespace::from_tables(&[])
     };
     let tail = match tail.bind(&scope, context, catalog) {
