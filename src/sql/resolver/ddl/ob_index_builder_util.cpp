@@ -523,43 +523,62 @@ int ObIndexBuilderUtil::set_index_table_columns(
   return ret;
 }
 
-int ObIndexBuilderUtil::adjust_expr_index_args(
-    ObCreateIndexArg &arg,
-    ObTableSchema &data_schema,
-    ObIAllocator &allocator,
-    ObIArray<ObColumnSchemaV2*> &gen_columns)
-{
-  int ret = OB_SUCCESS;
-  if (ObSimpleTableSchemaV2::is_spatial_index(arg.index_type_)) {
-    ObSEArray<ObColumnSchemaV2*, 2>  spatial_cols;
-    const uint64_t old_max_column_id = data_schema.get_max_used_column_id();
-    if (OB_FAIL(adjust_spatial_args(arg, data_schema, allocator, spatial_cols))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < spatial_cols.count(); ++i) {
-        if (spatial_cols.at(i)->get_column_id() > old_max_column_id
-            && OB_FAIL(gen_columns.push_back(spatial_cols.at(i)))) {
-        }
-      }
-    }
-  } else if (ObIndexBuilderUtil::is_do_create_dense_vec_index(arg.index_type_) || is_vec_spiv_index_aux(arg.index_type_)) {
-    if (OB_FAIL(ObVecIndexBuilderUtil::check_vec_index_allowed(arg.index_type_, data_schema))) {
-    } else if (OB_FAIL(ObVecIndexBuilderUtil::adjust_vec_args(arg, data_schema, allocator, gen_columns))) {
-    }
-  } else if (is_fts_index(arg.index_type_)) {
-    if (OB_FAIL(ObFtsIndexBuilderUtil::adjust_fts_args(arg, data_schema, allocator, gen_columns))) {
-    }
-  } else if (is_multivalue_index(arg.index_type_)) {
-    if (OB_FAIL(ObMulValueIndexBuilderUtil::adjust_mulvalue_index_args(arg, data_schema, allocator, gen_columns, true))) {
-    }
-  } else if (OB_FAIL(adjust_ordinary_index_column_args(arg, data_schema, allocator, gen_columns))) {
-  }
-  return ret;
-}
-
 }  // namespace share
 
 namespace sql::command
 {
+struct IndexKeyStorageWriter
+{
+  ObCreateIndexArg &arg;
+  ObTableSchema &data_schema;
+  ObIAllocator &allocator;
+  ObIArray<ObColumnSchemaV2 *> &generated_columns;
+  ObSEArray<ObColumnSchemaV2 *, 2> spatial_columns;
+
+  int apply(IndexKeyStorageWrite step);
+};
+
+int IndexKeyStorageWriter::apply(IndexKeyStorageWrite step)
+{
+  switch (step) {
+    case IndexKeyStorageWrite::BuildSpatial:
+      return share::ObIndexBuilderUtil::adjust_spatial_args(arg, data_schema, allocator, spatial_columns);
+    case IndexKeyStorageWrite::CheckVector:
+      return share::ObVecIndexBuilderUtil::check_vec_index_allowed(arg.index_type_, data_schema);
+    case IndexKeyStorageWrite::BuildVector:
+      return share::ObVecIndexBuilderUtil::adjust_vec_args(arg, data_schema, allocator, generated_columns);
+    case IndexKeyStorageWrite::BuildFulltext:
+      return share::ObFtsIndexBuilderUtil::adjust_fts_args(arg, data_schema, allocator, generated_columns);
+    case IndexKeyStorageWrite::BuildMultivalue:
+      return share::ObMulValueIndexBuilderUtil::adjust_mulvalue_index_args(
+          arg, data_schema, allocator, generated_columns, true);
+    case IndexKeyStorageWrite::BuildOrdinary:
+      return share::ObIndexBuilderUtil::adjust_ordinary_index_column_args(
+          arg, data_schema, allocator, generated_columns);
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+uint64_t index_key_max_column_id(const IndexKeyStorageWriter &ctx) noexcept
+{
+  return ctx.data_schema.get_max_used_column_id();
+}
+
+SpatialIndexColumnIds spatial_index_column_ids(const IndexKeyStorageWriter &ctx) noexcept
+{
+  return {ctx.spatial_columns.at(0)->get_column_id(), ctx.spatial_columns.at(1)->get_column_id()};
+}
+
+int32_t remember_spatial_index_column(IndexKeyStorageWriter &ctx, size_t slot) noexcept
+{
+  return ctx.generated_columns.push_back(ctx.spatial_columns.at(slot));
+}
+
+int32_t write_index_key_storage(IndexKeyStorageWriter &ctx, IndexKeyStorageWrite step) noexcept
+{
+  return ctx.apply(step);
+}
+
 struct OrdinaryIndexKeyWriter
 {
   ObCreateIndexArg &arg;
@@ -736,6 +755,22 @@ int32_t write_ordinary_index_key(OrdinaryIndexKeyWriter &ctx, OrdinaryIndexKeyWr
 
 namespace share
 {
+int ObIndexBuilderUtil::adjust_expr_index_args(
+    ObCreateIndexArg &arg,
+    ObTableSchema &data_schema,
+    ObIAllocator &allocator,
+    ObIArray<ObColumnSchemaV2*> &gen_columns)
+{
+  const auto type = arg.index_type_;
+  sql::command::IndexKeyStorageWriter writer{arg, data_schema, allocator, gen_columns, {}};
+  return sql::command::materialize_index_key_storage(writer, {
+      ObSimpleTableSchemaV2::is_spatial_index(type),
+      is_do_create_dense_vec_index(type) || is_vec_spiv_index_aux(type),
+      is_fts_index(type),
+      is_multivalue_index(type),
+  });
+}
+
 int ObIndexBuilderUtil::adjust_ordinary_index_column_args(
     ObCreateIndexArg &arg,
     ObTableSchema &data_schema,

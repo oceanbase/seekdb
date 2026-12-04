@@ -1697,6 +1697,27 @@ mod ffi {
         Publish,
     }
 
+    struct IndexKeyStorageFacts {
+        spatial: bool,
+        dense_vector_or_spiv_aux: bool,
+        fulltext: bool,
+        multivalue: bool,
+    }
+
+    struct SpatialIndexColumnIds {
+        cellid: u64,
+        mbr: u64,
+    }
+
+    enum IndexKeyStorageWrite {
+        BuildSpatial,
+        CheckVector,
+        BuildVector,
+        BuildFulltext,
+        BuildMultivalue,
+        BuildOrdinary,
+    }
+
     struct OrdinaryIndexExpression {
         column_reference: bool,
         geometry: bool,
@@ -6467,6 +6488,11 @@ mod ffi {
         fn begin_ordinary_index_key(ctx: Pin<&mut OrdinaryIndexKeyWriter>, slot: usize) -> OrdinaryIndexKey;
         fn ordinary_index_schema_column_count(ctx: &OrdinaryIndexKeyWriter) -> i64;
         fn write_ordinary_index_key(ctx: Pin<&mut OrdinaryIndexKeyWriter>, step: OrdinaryIndexKeyWrite) -> i32;
+        type IndexKeyStorageWriter;
+        fn index_key_max_column_id(ctx: &IndexKeyStorageWriter) -> u64;
+        fn spatial_index_column_ids(ctx: &IndexKeyStorageWriter) -> SpatialIndexColumnIds;
+        fn remember_spatial_index_column(ctx: Pin<&mut IndexKeyStorageWriter>, slot: usize) -> i32;
+        fn write_index_key_storage(ctx: Pin<&mut IndexKeyStorageWriter>, step: IndexKeyStorageWrite) -> i32;
         fn lower_index_definition_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             options: &BoundIndexOptions<'_>,
@@ -8069,6 +8095,7 @@ mod ffi {
         fn index_definition_status(self: &CreateIndexBinding) -> IndexDefinitionStatus;
         fn bind_global_index_schema(ctx: Pin<&mut GlobalIndexSchemaWriter>) -> i32;
         fn materialize_ordinary_index_keys(ctx: Pin<&mut OrdinaryIndexKeyWriter>, count: usize) -> i32;
+        fn materialize_index_key_storage(ctx: Pin<&mut IndexKeyStorageWriter>, facts: IndexKeyStorageFacts) -> i32;
         fn validate_ordinary_index_expression(facts: OrdinaryIndexExpression) -> OrdinaryIndexExpressionStatus;
         fn index_definition_code(self: &CreateIndexBinding) -> i32;
         fn index_database(self: &CreateIndexBinding) -> &[u8];
@@ -12873,6 +12900,46 @@ impl crate::index_key::OrdinaryKeyWriter for Pin<&mut ffi::OrdinaryIndexKeyWrite
 
 fn materialize_ordinary_index_keys(mut ctx: Pin<&mut ffi::OrdinaryIndexKeyWriter>, count: usize) -> i32 {
     crate::index_key::materialize_ordinary_keys(&mut ctx, count).err().unwrap_or(0)
+}
+
+impl crate::index_key::KeyStorageWriter for Pin<&mut ffi::IndexKeyStorageWriter> {
+    type Error = i32;
+
+    fn max_column_id(&self) -> u64 {
+        ffi::index_key_max_column_id(self)
+    }
+
+    fn spatial_column_ids(&self) -> [u64; 2] {
+        let ids = ffi::spatial_index_column_ids(self);
+        [ids.cellid, ids.mbr]
+    }
+
+    fn remember_spatial_column(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::remember_spatial_index_column(self.as_mut(), slot))
+    }
+
+    fn apply(&mut self, step: crate::index_key::KeyStorageStep) -> Result<(), i32> {
+        use crate::index_key::KeyStorageStep::*;
+        use ffi::IndexKeyStorageWrite as Write;
+        let step = match step {
+            BuildSpatial => Write::BuildSpatial,
+            CheckVector => Write::CheckVector,
+            BuildVector => Write::BuildVector,
+            BuildFulltext => Write::BuildFulltext,
+            BuildMultivalue => Write::BuildMultivalue,
+            BuildOrdinary => Write::BuildOrdinary,
+        };
+        service_result(ffi::write_index_key_storage(self.as_mut(), step))
+    }
+}
+
+fn materialize_index_key_storage(mut ctx: Pin<&mut ffi::IndexKeyStorageWriter>, facts: ffi::IndexKeyStorageFacts) -> i32 {
+    crate::index_key::materialize_key_storage(&mut ctx, crate::index_key::KeyStorageFacts {
+        spatial: facts.spatial,
+        dense_vector_or_spiv_aux: facts.dense_vector_or_spiv_aux,
+        fulltext: facts.fulltext,
+        multivalue: facts.multivalue,
+    }).err().unwrap_or(0)
 }
 
 fn validate_ordinary_index_expression(facts: ffi::OrdinaryIndexExpression) -> ffi::OrdinaryIndexExpressionStatus {

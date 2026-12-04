@@ -330,6 +330,57 @@ pub(crate) fn materialize_ordinary_keys<W: OrdinaryKeyWriter>(
     writer.apply(Publish)
 }
 
+pub(crate) struct KeyStorageFacts {
+    pub spatial: bool,
+    pub dense_vector_or_spiv_aux: bool,
+    pub fulltext: bool,
+    pub multivalue: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyStorageStep {
+    BuildSpatial,
+    CheckVector,
+    BuildVector,
+    BuildFulltext,
+    BuildMultivalue,
+    BuildOrdinary,
+}
+
+pub(crate) trait KeyStorageWriter {
+    type Error;
+
+    fn max_column_id(&self) -> u64;
+    fn spatial_column_ids(&self) -> [u64; 2];
+    fn remember_spatial_column(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn apply(&mut self, step: KeyStorageStep) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn materialize_key_storage<W: KeyStorageWriter>(
+    writer: &mut W, facts: KeyStorageFacts,
+) -> Result<(), W::Error> {
+    use KeyStorageStep::*;
+    if facts.spatial {
+        let existing = writer.max_column_id();
+        writer.apply(BuildSpatial)?;
+        for (slot, id) in writer.spatial_column_ids().into_iter().enumerate() {
+            if id > existing {
+                writer.remember_spatial_column(slot)?;
+            }
+        }
+        Ok(())
+    } else if facts.dense_vector_or_spiv_aux {
+        writer.apply(CheckVector)?;
+        writer.apply(BuildVector)
+    } else if facts.fulltext {
+        writer.apply(BuildFulltext)
+    } else if facts.multivalue {
+        writer.apply(BuildMultivalue)
+    } else {
+        writer.apply(BuildOrdinary)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OrdinaryExpressionError {
     Field,
@@ -460,6 +511,50 @@ pub(crate) fn validate_key<C: KeyCatalog>(
 mod tests {
     use super::*;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn key_storage_records_only_new_spatial_columns_and_stops_on_vector_rejection() {
+        use KeyStorageStep::*;
+
+        #[derive(Default)]
+        struct Writer {
+            steps: Vec<KeyStorageStep>,
+            remembered: Vec<usize>,
+            reject_vector: bool,
+        }
+        impl KeyStorageWriter for Writer {
+            type Error = KeyStorageStep;
+
+            fn max_column_id(&self) -> u64 { 40 }
+            fn spatial_column_ids(&self) -> [u64; 2] { [39, 41] }
+
+            fn remember_spatial_column(&mut self, slot: usize) -> Result<(), Self::Error> {
+                self.remembered.push(slot);
+                Ok(())
+            }
+
+            fn apply(&mut self, step: KeyStorageStep) -> Result<(), Self::Error> {
+                self.steps.push(step);
+                if self.reject_vector && step == CheckVector { Err(step) } else { Ok(()) }
+            }
+        }
+
+        let mut writer = Writer::default();
+        let mut facts = KeyStorageFacts {
+            spatial: true, dense_vector_or_spiv_aux: false, fulltext: false, multivalue: false,
+        };
+        materialize_key_storage(&mut writer, facts).unwrap();
+        assert_eq!(writer.steps, [BuildSpatial]);
+        assert_eq!(writer.remembered, [1]);
+
+        facts = KeyStorageFacts {
+            spatial: false, dense_vector_or_spiv_aux: true, fulltext: false, multivalue: false,
+        };
+        writer.steps.clear();
+        writer.reject_vector = true;
+        assert_eq!(materialize_key_storage(&mut writer, facts), Err(CheckVector));
+        assert_eq!(writer.steps, [CheckVector]);
+    }
 
     #[test]
     fn ordinary_keys_record_new_columns_and_publish_only_after_all_keys_bind() {
