@@ -1307,6 +1307,25 @@ mod ffi {
         Missing,
     }
 
+    struct InsertDefaultColumnFacts {
+        generated: bool,
+        required: bool,
+        auto_increment: bool,
+        hidden_increment: bool,
+        has_value: bool,
+        has_type: bool,
+        enum_type: bool,
+    }
+
+    enum OmittedInsertDefaultMode {
+        Declared,
+        Generated,
+        TypeValue,
+        WarnAndUseTypeValue,
+        Missing,
+        MissingType,
+    }
+
     enum CheckConstraintAction {
         Skip,
         DisabledValidated,
@@ -1417,6 +1436,9 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn plan_omitted_insert_default(
+            column: InsertDefaultColumnFacts, ddl: bool, strict: bool, ignore: bool,
+        ) -> OmittedInsertDefaultMode;
         fn plan_default_function(
             auto_increment: bool, timestamp: bool, enum_type: bool, required: bool, default_is_null: bool,
         ) -> ColumnDefaultMode;
@@ -1543,6 +1565,28 @@ mod ffi {
         fn bind_stored_expression(
             value: &Node, table: TableFacts, mode: StoredExpressionContext, reader: Pin<&mut CatalogReader>,
         ) -> ScalarBinding;
+    }
+}
+
+fn plan_omitted_insert_default(
+    column: ffi::InsertDefaultColumnFacts, ddl: bool, strict: bool, ignore: bool,
+) -> ffi::OmittedInsertDefaultMode {
+    use crate::defaults::{InsertDefaultColumn, OmittedInsertDefault};
+    let column = InsertDefaultColumn {
+        generated: column.generated,
+        required: column.required,
+        auto_increment: column.auto_increment,
+        hidden_increment: column.hidden_increment,
+        has_value: column.has_value,
+        enum_type: column.has_type.then_some(column.enum_type),
+    };
+    match crate::defaults::omitted_insert_default(column, ddl, strict, ignore) {
+        OmittedInsertDefault::Declared => ffi::OmittedInsertDefaultMode::Declared,
+        OmittedInsertDefault::Generated => ffi::OmittedInsertDefaultMode::Generated,
+        OmittedInsertDefault::TypeValue => ffi::OmittedInsertDefaultMode::TypeValue,
+        OmittedInsertDefault::WarnAndUseTypeValue => ffi::OmittedInsertDefaultMode::WarnAndUseTypeValue,
+        OmittedInsertDefault::Missing => ffi::OmittedInsertDefaultMode::Missing,
+        OmittedInsertDefault::MissingType => ffi::OmittedInsertDefaultMode::MissingType,
     }
 }
 

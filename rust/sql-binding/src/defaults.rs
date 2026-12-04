@@ -29,3 +29,39 @@ pub(crate) fn column_default(
         ColumnDefault::Declared
     }
 }
+
+pub(crate) struct InsertDefaultColumn {
+    pub(crate) generated: bool,
+    pub(crate) required: bool,
+    pub(crate) auto_increment: bool,
+    pub(crate) hidden_increment: bool,
+    pub(crate) has_value: bool,
+    pub(crate) enum_type: Option<bool>,
+}
+
+pub(crate) enum OmittedInsertDefault {
+    Declared,
+    Generated,
+    TypeValue,
+    WarnAndUseTypeValue,
+    Missing,
+    MissingType,
+}
+
+pub(crate) fn omitted_insert_default(
+    column: InsertDefaultColumn, ddl: bool, strict: bool, ignore: bool,
+) -> OmittedInsertDefault {
+    if column.generated {
+        OmittedInsertDefault::Generated
+    } else if !column.required || column.auto_increment || column.hidden_increment || column.has_value {
+        OmittedInsertDefault::Declared
+    } else {
+        match column.enum_type {
+            None => OmittedInsertDefault::MissingType,
+            Some(true) => OmittedInsertDefault::Declared,
+            Some(false) if ddl => OmittedInsertDefault::TypeValue,
+            Some(false) if strict && !ignore => OmittedInsertDefault::Missing,
+            Some(false) => OmittedInsertDefault::WarnAndUseTypeValue,
+        }
+    }
+}

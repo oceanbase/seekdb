@@ -434,36 +434,43 @@ int ObDefaultValueUtils::get_default_type_for_insert(const ColumnItem *column, O
       || OB_ISNULL(params_)
       || OB_ISNULL(params_->session_info_)      ) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (column->expr_->is_generated_column()) {
-    op = OB_GENERATED_COLUMN_DEFAULT_OP;
-  } else if (column->is_not_null_for_write()
-             && !column->is_auto_increment()) {
-    if (column->base_cid_ == OB_HIDDEN_PK_INCREMENT_COLUMN_ID) {
-      op = OB_NORMAL_DEFAULT_OP;
-    } else if (!column->default_value_.is_null()) {
-      op = OB_NORMAL_DEFAULT_OP;
-    } else if (OB_ISNULL(column->get_column_type())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (column->default_value_.is_null()
-               && column->get_column_type()->is_enum()) {
-      op = OB_NORMAL_DEFAULT_OP;
-    } else {
-      // According to the mysql documentation, different handling is required based on sql_mode
-      // strict mode directly reports an error; non-strict mode takes the default value of the data type
-      if (params_->session_info_->get_ddl_info().is_ddl()) {
+  } else {
+    const auto *type = column->get_column_type();
+    const binding::InsertDefaultColumnFacts facts{
+        column->expr_->is_generated_column(), column->is_not_null_for_write(),
+        column->is_auto_increment(), column->base_cid_ == OB_HIDDEN_PK_INCREMENT_COLUMN_ID,
+        !column->default_value_.is_null(), type != nullptr, type != nullptr && type->is_enum()};
+    const auto mode = binding::plan_omitted_insert_default(
+        facts, params_->session_info_->get_ddl_info().is_ddl(),
+        is_strict_mode(params_->session_info_->get_sql_mode()), del_upd_stmt->is_ignore());
+    using Mode = binding::OmittedInsertDefaultMode;
+    switch (mode) {
+      case Mode::Declared:
+        op = OB_NORMAL_DEFAULT_OP;
+        break;
+      case Mode::Generated:
+        op = OB_GENERATED_COLUMN_DEFAULT_OP;
+        break;
+      case Mode::TypeValue:
         op = OB_NOT_STRICT_DEFAULT_OP;
-      } else if (is_strict_mode(params_->session_info_->get_sql_mode()) && !del_upd_stmt->is_ignore()) {
+        break;
+      case Mode::Missing: {
         ObCStringHelper helper;
         LOG_USER_ERROR(OB_ERR_NO_DEFAULT_FOR_FIELD, helper.convert(column->column_name_));
         ret = OB_ERR_NO_DEFAULT_FOR_FIELD;
-      } else {
+        break;
+      }
+      case Mode::WarnAndUseTypeValue: {
         ObCStringHelper helper;
         LOG_USER_WARN(OB_ERR_NO_DEFAULT_FOR_FIELD, helper.convert(column->column_name_));
         op = OB_NOT_STRICT_DEFAULT_OP;
+        break;
       }
+      case Mode::MissingType:
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
     }
-  } else {
-    op = OB_NORMAL_DEFAULT_OP;
   }
   return ret;
 }
