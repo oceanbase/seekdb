@@ -308,6 +308,7 @@ mod ffi {
     struct OutputArgument {
         index: usize,
         trigger_field: usize,
+        lossless_integer_source: RoutineType,
     }
 
     struct ExpressionArgument {
@@ -2025,6 +2026,9 @@ fn compile_body(
                                 call.output_arguments = output_arguments.into_iter().map(|argument| ffi::OutputArgument {
                                     index: argument.index,
                                     trigger_field: argument.trigger_field.unwrap_or(usize::MAX),
+                                    lossless_integer_source: argument.lossless_integer_source.map_or_else(
+                                        absent_routine_type, |ty| encode_routine_type(SqlType::Integer(ty), calendar_dates),
+                                    ),
                                 }).collect();
                                 call.expression_arguments = expression_arguments.into_iter().map(|argument| ffi::ExpressionArgument {
                                     index: argument.index,

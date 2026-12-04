@@ -1591,6 +1591,43 @@ fn computed_enum_overload_with_omission_requires_a_unique_exact_match() {
 }
 
 #[test]
+fn procedure_call_selects_lossless_integer_writeback_for_local_outputs() {
+    use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
+        ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let tiny = IntegerType::Signed(IntegerWidth::Bits8);
+    let big = IntegerType::Signed(IntegerWidth::Bits64);
+    let unsigned = IntegerType::Unsigned(IntegerWidth::Bits32);
+    let unsigned_big = IntegerType::Unsigned(IntegerWidth::Bits64);
+    let source = b"BEGIN CALL write_value(output=>destination); END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    for (formal, local, expected) in [
+        (tiny, big, Some(tiny)),
+        (big, big, Some(big)),
+        (unsigned, unsigned_big, Some(unsigned)),
+        (big, tiny, None),
+        (unsigned, big, None),
+    ] {
+        let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+            procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
+            parameters: vec![ProcedureParameter {
+                name: b"output".to_vec(), mode: ProcedureMode::Out,
+                ty: ProcedureParameterType::Scalar(SqlType::Integer(formal)), default_argument: ParameterDefault::None,
+            }],
+        };
+        let parameters = [Parameter { name: b"destination", ty: SqlType::Integer(local), output: true }];
+        let body = compile_routine(parsed.root(), source, &parameters, None,
+            CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS }).unwrap().unwrap();
+        assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(ProcedureCall::Invoke {
+            output_arguments, ..
+        }) if output_arguments.len() == 1 && output_arguments[0].lossless_integer_source == expected));
+    }
+}
+
+#[test]
 fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,

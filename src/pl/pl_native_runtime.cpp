@@ -507,14 +507,20 @@ int call_with_arguments(ObPLExecCtx &ctx, const NativeCall &routine, ParamStore 
       OZ (ObSPIService::spi_convert_objparam(&ctx, &value, local->slot_, &param, false));
       OZ (outputs.push_back(param));
     } else if (const auto *local = std::get_if<NativeCall::TypedOutput>(&output.target_); local != nullptr) {
-      ObObjParam param;
-      ObExprResType type;
-      type.set_meta(local->type_.get_meta_type());
-      type.set_accuracy(local->type_.get_accuracy());
-      auto &exec = *ctx.exec_ctx_;
-      OZ (ObSPIService::spi_convert(exec.get_my_session(), &allocator, value, type, param,
-          exec.get_srs_provider(), exec.get_lob_read_service(), local->enum_labels_));
-      OZ (outputs.push_back(param));
+      if (local->lossless_integer_source_ != ObMaxType
+          && (value.is_null() || value.get_type() == local->lossless_integer_source_)) {
+        // Rust's integer scalar has the same representation at either width.
+        OZ (outputs.push_back(value));
+      } else {
+        ObObjParam param;
+        ObExprResType type;
+        type.set_meta(local->type_.get_meta_type());
+        type.set_accuracy(local->type_.get_accuracy());
+        auto &exec = *ctx.exec_ctx_;
+        OZ (ObSPIService::spi_convert(exec.get_my_session(), &allocator, value, type, param,
+            exec.get_srs_provider(), exec.get_lob_read_service(), local->enum_labels_));
+        OZ (outputs.push_back(param));
+      }
     } else if (const auto *session = std::get_if<NativeCall::SessionOutput>(&output.target_); session != nullptr) {
       OZ (ObSPIService::spi_set_variable_to_expr(&ctx, session->expression_, &value));
     } else {
@@ -2608,8 +2614,11 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
     CK (argument.index < argument_count);
     const auto position = static_cast<int64_t>(argument.index);
     if (argument.trigger_field == SIZE_MAX) {
-      OX (call.outputs_.push_back({position, NativeCall::TypedOutput{outputs.types_[index],
-                                                                  outputs.enum_labels_[index]}}));
+      const auto &source = argument.lossless_integer_source;
+      const auto source_type = source.kind == RoutineTypeKind::Absent
+          ? ObMaxType : from_routine_type(source).get_obj_type();
+      OX (call.outputs_.push_back({position, NativeCall::TypedOutput{
+          outputs.types_[index], outputs.enum_labels_[index], source_type}}));
     } else {
       CK (argument.trigger_field < row_fields.size());
       // These Rust-bound fields have scalar types without ENUM or SET labels.

@@ -456,6 +456,7 @@ pub enum ProcedureCall {
 pub struct OutputArgument {
     pub index: usize,
     pub trigger_field: Option<usize>,
+    pub lossless_integer_source: Option<IntegerType>,
 }
 
 pub struct ExpressionArgument {
@@ -5369,7 +5370,18 @@ impl<'a> Binder<'a> {
                                     }
                                     _ => return Err(CompileError::Unsupported),
                                 };
-                                output_arguments.push(OutputArgument { index, trigger_field });
+                                let lossless_integer_source = match (formal_type, target.ty) {
+                                    (SqlType::Integer(source), SqlType::Integer(target)) if trigger_field.is_none() => {
+                                        match (source, target) {
+                                            (IntegerType::Signed(from), IntegerType::Signed(to))
+                                            | (IntegerType::Unsigned(from), IntegerType::Unsigned(to))
+                                                if from as u8 <= to as u8 => Some(source),
+                                            _ => None,
+                                        }
+                                    }
+                                    _ => None,
+                                };
+                                output_arguments.push(OutputArgument { index, trigger_field, lossless_integer_source });
                                 destinations.push(target.slot);
                                 outputs.push(target.ty);
                             }
