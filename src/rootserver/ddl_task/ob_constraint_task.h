@@ -124,8 +124,6 @@ private:
   int set_constraint_validated();
   int set_new_not_null_column_validate();
   int report_error_code();
-  int report_check_constraint_error_code();
-  int report_foreign_key_constraint_error_code();
   int rollback_failed_schema();
   int rollback_failed_check_constraint();
   int rollback_failed_foreign_key();

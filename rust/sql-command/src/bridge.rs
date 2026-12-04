@@ -4249,6 +4249,19 @@ mod ffi {
         found: bool,
     }
 
+    enum ConstraintDiagnosticTask { CheckOrNotNull, ForeignKey, Other }
+
+    enum ConstraintDiagnosticOutcome { Success, CheckViolation, NotNullViolation, OrphanedChild, EngineError }
+
+    enum ConstraintDiagnosticMessage { Success, CheckName, ForeignKeyName, EngineError }
+
+    enum ConstraintDiagnosticStatus { Reported, NotInitialized, SqlProxyUnavailable, WriteFailed }
+
+    struct ConstraintDiagnosticResult {
+        status: ConstraintDiagnosticStatus,
+        code: i32,
+    }
+
     enum CheckValidationStatus {
         Valid,
         EngineError,
@@ -6578,6 +6591,15 @@ mod ffi {
         fn prepare_check_validation(reader: Pin<&mut CheckValidationReader>, predicate: &[u8]) -> i32;
         fn before_check_validation_query(reader: Pin<&mut CheckValidationReader>);
         fn query_check_validation(reader: Pin<&mut CheckValidationReader>) -> CheckValidationRow;
+        type ConstraintDiagnosticWriter;
+        fn prepare_constraint_diagnostic(
+            writer: Pin<&mut ConstraintDiagnosticWriter>, task: ConstraintDiagnosticTask,
+        ) -> i32;
+        fn write_constraint_admin_diagnostic(writer: Pin<&mut ConstraintDiagnosticWriter>, success: bool) -> i32;
+        fn write_constraint_client_diagnostic(
+            writer: Pin<&mut ConstraintDiagnosticWriter>, message: ConstraintDiagnosticMessage,
+        ) -> i32;
+        fn submit_constraint_diagnostic(writer: &ConstraintDiagnosticWriter) -> i32;
         type ForeignKeyValidationCatalog;
         fn read_foreign_key_validation_table(
             catalog: Pin<&mut ForeignKeyValidationCatalog>, side: ForeignKeyValidationSide, id: u64,
@@ -7923,6 +7945,10 @@ mod ffi {
             reader: Pin<&mut CheckValidationReader>, predicate: &[u8],
             empty_table: bool, check: bool, alter_state: bool,
         ) -> CheckValidationResult;
+        fn report_constraint_diagnostic(
+            writer: Pin<&mut ConstraintDiagnosticWriter>, task: ConstraintDiagnosticTask,
+            outcome: ConstraintDiagnosticOutcome, initialized: bool, sql_proxy_available: bool,
+        ) -> ConstraintDiagnosticResult;
         fn build_foreign_key_validation_query(
             child: &ForeignKeyValidationSource<'_>, child_columns: &[IndexColumnName<'_>],
             parent: &ForeignKeyValidationSource<'_>, parent_columns: &[IndexColumnName<'_>],
@@ -15263,6 +15289,73 @@ impl crate::check_constraint::CheckRollbackService for CheckRollbackWire<'_> {
 fn execute_check_rollback(writer: Pin<&mut ffi::CheckRollbackWriter>, added: bool, hidden_table: bool) -> i32 {
     crate::check_constraint::execute_check_rollback(&mut CheckRollbackWire(writer), added, hidden_table)
         .map_or_else(|code| code, |()| 0)
+}
+
+struct ConstraintDiagnosticWire<'a>(Pin<&'a mut ffi::ConstraintDiagnosticWriter>);
+
+impl crate::constraint_diagnostic::DiagnosticWriter for ConstraintDiagnosticWire<'_> {
+    type Error = i32;
+
+    fn prepare(&mut self, task: crate::constraint_diagnostic::ConstraintTask) -> Result<(), i32> {
+        use crate::constraint_diagnostic::ConstraintTask;
+        use ffi::ConstraintDiagnosticTask as Wire;
+        let task = match task {
+            ConstraintTask::CheckOrNotNull => Wire::CheckOrNotNull,
+            ConstraintTask::ForeignKey => Wire::ForeignKey,
+            ConstraintTask::Other => Wire::Other,
+        };
+        service_result(ffi::prepare_constraint_diagnostic(self.0.as_mut(), task))
+    }
+
+    fn write_admin(&mut self, success: bool) -> Result<(), i32> {
+        service_result(ffi::write_constraint_admin_diagnostic(self.0.as_mut(), success))
+    }
+
+    fn write_client(&mut self, message: crate::constraint_diagnostic::ClientMessage) -> Result<(), i32> {
+        use crate::constraint_diagnostic::ClientMessage;
+        use ffi::ConstraintDiagnosticMessage as Wire;
+        let message = match message {
+            ClientMessage::Success => Wire::Success,
+            ClientMessage::CheckName => Wire::CheckName,
+            ClientMessage::ForeignKeyName => Wire::ForeignKeyName,
+            ClientMessage::EngineError => Wire::EngineError,
+        };
+        service_result(ffi::write_constraint_client_diagnostic(self.0.as_mut(), message))
+    }
+
+    fn submit(&mut self) -> Result<(), i32> {
+        service_result(ffi::submit_constraint_diagnostic(&self.0))
+    }
+}
+
+fn report_constraint_diagnostic(
+    writer: Pin<&mut ffi::ConstraintDiagnosticWriter>, task: ffi::ConstraintDiagnosticTask,
+    outcome: ffi::ConstraintDiagnosticOutcome, initialized: bool, sql_proxy_available: bool,
+) -> ffi::ConstraintDiagnosticResult {
+    use crate::constraint_diagnostic::{report, ConstraintTask, Outcome, ReportError};
+    use ffi::{ConstraintDiagnosticOutcome as WireOutcome, ConstraintDiagnosticStatus as Status, ConstraintDiagnosticTask as WireTask};
+
+    let task = match task {
+        WireTask::CheckOrNotNull => ConstraintTask::CheckOrNotNull,
+        WireTask::ForeignKey => ConstraintTask::ForeignKey,
+        _ => ConstraintTask::Other,
+    };
+    let outcome = match outcome {
+        WireOutcome::Success => Outcome::Success,
+        WireOutcome::CheckViolation => Outcome::CheckViolation,
+        WireOutcome::NotNullViolation => Outcome::NotNullViolation,
+        WireOutcome::OrphanedChild => Outcome::OrphanedChild,
+        _ => Outcome::EngineError,
+    };
+    let (status, code) = match report(
+        &mut ConstraintDiagnosticWire(writer), task, outcome, initialized, sql_proxy_available,
+    ) {
+        Ok(()) => (Status::Reported, 0),
+        Err(ReportError::NotInitialized) => (Status::NotInitialized, 0),
+        Err(ReportError::SqlProxyUnavailable) => (Status::SqlProxyUnavailable, 0),
+        Err(ReportError::Write(code)) => (Status::WriteFailed, code),
+    };
+    ffi::ConstraintDiagnosticResult { status, code }
 }
 
 struct CheckValidationWire<'a>(Pin<&'a mut ffi::CheckValidationReader>);

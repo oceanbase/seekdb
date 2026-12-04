@@ -885,108 +885,125 @@ int ObConstraintTask::succ()
   return ret;
 }
 
+namespace oceanbase::sql::command
+{
+struct ConstraintDiagnosticWriter
+{
+  ObConstraintTask &task;
+  const ObAlterTableArg &argument;
+  int64_t schema_version;
+  ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage message{};
+};
+
+static ConstraintDiagnosticTask diagnostic_task(ObDDLType type)
+{
+  switch (type) {
+    case ObDDLType::DDL_CHECK_CONSTRAINT:
+    case ObDDLType::DDL_ADD_NOT_NULL_COLUMN:
+      return ConstraintDiagnosticTask::CheckOrNotNull;
+    case ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT:
+      return ConstraintDiagnosticTask::ForeignKey;
+    default:
+      return ConstraintDiagnosticTask::Other;
+  }
+}
+
+static ConstraintDiagnosticOutcome diagnostic_outcome(int64_t code)
+{
+  switch (code) {
+    case OB_SUCCESS:
+      return ConstraintDiagnosticOutcome::Success;
+    case OB_ERR_ADD_CHECK_CONSTRAINT_VIOLATED:
+      return ConstraintDiagnosticOutcome::CheckViolation;
+    case OB_ERR_NOT_NULL_CONSTRAINT_VIOLATED:
+      return ConstraintDiagnosticOutcome::NotNullViolation;
+    case OB_ERR_ORPHANED_CHILD_RECORD_EXISTS:
+      return ConstraintDiagnosticOutcome::OrphanedChild;
+    default:
+      return ConstraintDiagnosticOutcome::EngineError;
+  }
+}
+
+int32_t prepare_constraint_diagnostic(ConstraintDiagnosticWriter &writer, ConstraintDiagnosticTask task) noexcept
+{
+  writer.message.ret_code_ = writer.task.get_ret_code();
+  writer.message.ddl_type_ = writer.task.get_task_type();
+  if (task == ConstraintDiagnosticTask::CheckOrNotNull) {
+    LOG_INFO("report error code", "ret_code", writer.task.get_ret_code());
+  }
+  return writer.message.prepare_user_message_buf(OB_MAX_ERROR_MSG_LEN);
+}
+
+int32_t write_constraint_admin_diagnostic(ConstraintDiagnosticWriter &writer, bool success) noexcept
+{
+  char *buffer = writer.message.dba_message_;
+  if (success) {
+    return databuff_printf(buffer, OB_MAX_ERROR_MSG_LEN, "%s", "Successful ddl");
+  }
+  const char *ddl_type = nullptr;
+  const int ret = writer.task.get_ddl_type_str(writer.message.ddl_type_, ddl_type);
+  return ret == OB_SUCCESS ? databuff_printf(buffer, OB_MAX_ERROR_MSG_LEN, "ddl_type:%s", ddl_type) : ret;
+}
+
+int32_t write_constraint_client_diagnostic(ConstraintDiagnosticWriter &writer, ConstraintDiagnosticMessage message) noexcept
+{
+  char *buffer = writer.message.user_message_;
+  const int code = writer.message.ret_code_;
+  ObString name;
+  switch (message) {
+    case ConstraintDiagnosticMessage::Success:
+      return databuff_printf(buffer, OB_MAX_ERROR_MSG_LEN, "%s", "Successful ddl");
+    case ConstraintDiagnosticMessage::EngineError:
+      return databuff_printf(buffer, OB_MAX_ERROR_MSG_LEN, "%s", ob_errpkt_strerror(code));
+    case ConstraintDiagnosticMessage::CheckName: {
+      const auto &schema = writer.argument.alter_table_schema_;
+      const auto constraint = schema.constraint_begin();
+      if (constraint == schema.constraint_end() || *constraint == nullptr) {
+        return OB_ERR_UNEXPECTED;
+      }
+      name = (*constraint)->get_constraint_name_str();
+      break;
+    }
+    case ConstraintDiagnosticMessage::ForeignKeyName: {
+      const auto &keys = writer.argument.foreign_key_arg_list_;
+      if (keys.empty()) {
+        return OB_ERR_UNEXPECTED;
+      }
+      name = keys.at(keys.count() - 1).foreign_key_name_;
+      break;
+    }
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+  const ObString &database = writer.argument.alter_table_schema_.get_origin_database_name();
+  return databuff_printf(buffer, OB_MAX_ERROR_MSG_LEN, ob_errpkt_str_user_error(code),
+      database.length(), database.ptr(), name.length(), name.ptr());
+}
+
+int32_t submit_constraint_diagnostic(const ConstraintDiagnosticWriter &writer) noexcept
+{
+  return ObDDLErrorMessageTableOperator::report_ddl_error_message(
+      writer.message, writer.task.get_trace_id(), writer.task.get_task_id(), writer.task.get_parent_task_id(),
+      writer.task.get_object_id(), writer.schema_version, -1, GCTX.self_addr(), *GCTX.sql_proxy_);
+}
+} // namespace oceanbase::sql::command
+
 int ObConstraintTask::report_error_code()
 {
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (ObDDLType::DDL_CHECK_CONSTRAINT == task_type_
-            || ObDDLType::DDL_ADD_NOT_NULL_COLUMN == task_type_) {
-    if (OB_FAIL(report_check_constraint_error_code())) {
-    }
-  } else if (ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT == task_type_) {
-    if (OB_FAIL(report_foreign_key_constraint_error_code())) {
-    }
+  using namespace oceanbase::sql::command;
+  ConstraintDiagnosticWriter writer{*this, alter_table_arg_, schema_version_};
+  const auto result = report_constraint_diagnostic(writer, diagnostic_task(task_type_), diagnostic_outcome(ret_code_),
+      is_inited_, GCTX.sql_proxy_ != nullptr);
+  switch (result.status) {
+    case ConstraintDiagnosticStatus::Reported:
+    case ConstraintDiagnosticStatus::WriteFailed:
+      return result.code;
+    case ConstraintDiagnosticStatus::NotInitialized:
+      return OB_NOT_INIT;
+    case ConstraintDiagnosticStatus::SqlProxyUnavailable:
+      return OB_INVALID_ARGUMENT;
   }
-  return ret;
-}
-
-int ObConstraintTask::report_check_constraint_error_code()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObTableSchema::const_constraint_iterator iter = alter_table_arg_.alter_table_schema_.constraint_begin();
-    const ObString &database_name = alter_table_arg_.alter_table_schema_.get_origin_database_name();
-    ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
-    const char *ddl_type_str = nullptr;
-    error_message.ret_code_ = ret_code_;
-    error_message.ddl_type_ = task_type_;
-    LOG_INFO("report error code", K(ret_code_));
-    if (OB_ISNULL(error_message.user_message_ = static_cast<char *>(error_message.allocator_.alloc(OB_MAX_ERROR_MSG_LEN)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FALSE_IT(memset(error_message.user_message_, 0, OB_MAX_ERROR_MSG_LEN))) {
-    } else if (OB_SUCCESS == ret_code_) {
-      if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "%s", "Successful ddl"))) {
-      } else if (OB_FAIL(databuff_printf(error_message.user_message_, OB_MAX_ERROR_MSG_LEN, "%s", "Successful ddl"))) {
-      }
-    } else {
-      const char *str_user_error = ob_errpkt_str_user_error(ret_code_);
-      const char *str_error = ob_errpkt_strerror(ret_code_);
-      if (OB_FAIL(get_ddl_type_str(task_type_, ddl_type_str))) {
-      } else if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "ddl_type:%s", ddl_type_str))) {
-      } else if (OB_ERR_ADD_CHECK_CONSTRAINT_VIOLATED == ret_code_
-                || OB_ERR_NOT_NULL_CONSTRAINT_VIOLATED == ret_code_) {
-        if (OB_FAIL(databuff_printf(error_message.user_message_, OB_MAX_ERROR_MSG_LEN, str_user_error, database_name.length(), database_name.ptr(),
-            (*iter)->get_constraint_name_str().length(), (*iter)->get_constraint_name_str().ptr()))) {
-        }
-      } else {
-        if (OB_FAIL(databuff_printf(error_message.user_message_, OB_MAX_ERROR_MSG_LEN, "%s", str_error))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(ObDDLErrorMessageTableOperator::report_ddl_error_message(error_message, trace_id_, task_id_, parent_task_id_, object_id_, schema_version_, -1/*object id*/, GCTX.self_addr(), *GCTX.sql_proxy_))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObConstraintTask::report_foreign_key_constraint_error_code()
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObCreateForeignKeyArg &fk_arg = alter_table_arg_.foreign_key_arg_list_.at(alter_table_arg_.foreign_key_arg_list_.count() - 1);
-    const ObString &database_name = alter_table_arg_.alter_table_schema_.get_origin_database_name();
-    ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage error_message;
-    const char *ddl_type_str = nullptr;
-    error_message.ret_code_ = ret_code_;
-    error_message.ddl_type_ = task_type_;
-    if (OB_ISNULL(error_message.user_message_ = static_cast<char *>(error_message.allocator_.alloc(OB_MAX_ERROR_MSG_LEN)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FALSE_IT(memset(error_message.user_message_, 0, OB_MAX_ERROR_MSG_LEN))) {
-    } else if (OB_SUCCESS == ret_code_) {
-      if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "%s", "Successful ddl"))) {
-      } else if (OB_FAIL(databuff_printf(error_message.user_message_, OB_MAX_ERROR_MSG_LEN, "%s", "Successful ddl"))) {
-      }
-    } else {
-      const char *str_user_error = ob_errpkt_str_user_error(ret_code_);
-      const char *str_error = ob_errpkt_strerror(ret_code_);
-      if (OB_FAIL(get_ddl_type_str(task_type_, ddl_type_str))) {
-      } else if (OB_FAIL(databuff_printf(error_message.dba_message_, OB_MAX_ERROR_MSG_LEN, "ddl_type:%s", ddl_type_str))) {
-      } else if (OB_ERR_ORPHANED_CHILD_RECORD_EXISTS == ret_code_) {
-        if (OB_FAIL(databuff_printf(error_message.user_message_, OB_MAX_ERROR_MSG_LEN, str_user_error, database_name.length(), database_name.ptr(),
-            fk_arg.foreign_key_name_.length(), fk_arg.foreign_key_name_.ptr()))) {
-        }
-      } else {
-        if (OB_FAIL(databuff_printf(error_message.user_message_, OB_MAX_ERROR_MSG_LEN, "%s", str_error))) {
-        }
-      }
-  }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(ObDDLErrorMessageTableOperator::report_ddl_error_message(error_message, trace_id_, task_id_, parent_task_id_, object_id_, schema_version_, -1/*object id*/, GCTX.self_addr(), *GCTX.sql_proxy_))) {
-      }
-    }
-  }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 namespace oceanbase::sql::command
