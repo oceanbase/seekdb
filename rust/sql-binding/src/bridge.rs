@@ -321,6 +321,11 @@ mod ffi {
         JsonObject,
         JsonArrayAppend,
         JsonArrayInsert,
+        JsonDepth,
+        JsonStorageSize,
+        JsonStorageFree,
+        JsonPretty,
+        JsonQuote,
         Trim,
         Ltrim,
         Rtrim,
@@ -4158,6 +4163,11 @@ impl EncodedExpressions {
                             JsonDocumentFunction::Object => ffi::OperationKind::JsonObject,
                             JsonDocumentFunction::ArrayAppend => ffi::OperationKind::JsonArrayAppend,
                             JsonDocumentFunction::ArrayInsert => ffi::OperationKind::JsonArrayInsert,
+                            JsonDocumentFunction::Depth => ffi::OperationKind::JsonDepth,
+                            JsonDocumentFunction::StorageSize => ffi::OperationKind::JsonStorageSize,
+                            JsonDocumentFunction::StorageFree => ffi::OperationKind::JsonStorageFree,
+                            JsonDocumentFunction::Pretty => ffi::OperationKind::JsonPretty,
+                            JsonDocumentFunction::Quote => ffi::OperationKind::JsonQuote,
                         };
                         (kind, name, operands)
                     }

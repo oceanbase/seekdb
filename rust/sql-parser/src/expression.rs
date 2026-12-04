@@ -99,6 +99,11 @@ pub enum JsonDocumentFunction {
     Object,
     ArrayAppend,
     ArrayInsert,
+    Depth,
+    StorageSize,
+    StorageFree,
+    Pretty,
+    Quote,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -724,6 +729,11 @@ impl Node {
             ("json_object", 0, usize::MAX, JsonDocument(JsonDocumentFunction::Object)),
             ("json_array_append", 3, usize::MAX, JsonDocument(JsonDocumentFunction::ArrayAppend)),
             ("json_array_insert", 3, usize::MAX, JsonDocument(JsonDocumentFunction::ArrayInsert)),
+            ("json_depth", 1, 1, JsonDocument(JsonDocumentFunction::Depth)),
+            ("json_storage_size", 1, 1, JsonDocument(JsonDocumentFunction::StorageSize)),
+            ("json_storage_free", 1, 1, JsonDocument(JsonDocumentFunction::StorageFree)),
+            ("json_pretty", 1, 1, JsonDocument(JsonDocumentFunction::Pretty)),
+            ("json_quote", 1, 1, JsonDocument(JsonDocumentFunction::Quote)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),

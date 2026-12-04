@@ -858,7 +858,9 @@ impl<'sql> OperandInput<'sql> {
                                 | JsonDocumentFunction::Keys | JsonDocumentFunction::Overlaps
                                 | JsonDocumentFunction::MemberOf | JsonDocumentFunction::Array
                                 | JsonDocumentFunction::Object | JsonDocumentFunction::ArrayAppend
-                                | JsonDocumentFunction::ArrayInsert, ..))
+                                | JsonDocumentFunction::ArrayInsert | JsonDocumentFunction::Depth
+                                | JsonDocumentFunction::StorageSize | JsonDocumentFunction::StorageFree
+                                | JsonDocumentFunction::Pretty | JsonDocumentFunction::Quote, ..))
                                 && parameters.has_stored_function(context.default_database, name) =>
                         {
                             // The compatibility resolver can bind a stored function used without parentheses.
@@ -1412,7 +1414,8 @@ pub(crate) fn json_document(
     }
     let ty = match function {
         JsonDocumentFunction::Extract if operands.iter().any(crate::set::is_null_output) => None,
-        JsonDocumentFunction::Valid | JsonDocumentFunction::Length => {
+        JsonDocumentFunction::Valid | JsonDocumentFunction::Length | JsonDocumentFunction::Depth
+        | JsonDocumentFunction::StorageSize | JsonDocumentFunction::StorageFree => {
             let precision = crate::types::integer_display_precision(Signed(Bits64));
             Some(ColumnType {
                 scalar: ScalarType::Integer(Signed(Bits32)), nullable: true, precision, scale: 0,
@@ -1428,11 +1431,16 @@ pub(crate) fn json_document(
             scalar: ScalarType::Integer(Signed(Bits32)), nullable: true, precision: 1, scale: 0,
             length: 1, length_in_characters: false, collation: BINARY_COLLATION,
         }),
-        JsonDocumentFunction::Unquote | JsonDocumentFunction::Extract | JsonDocumentFunction::Set
+        JsonDocumentFunction::Unquote | JsonDocumentFunction::Pretty | JsonDocumentFunction::Quote => Some(ColumnType {
+            scalar: ScalarType::LongText,
+            nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
+            length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
+        }),
+        JsonDocumentFunction::Extract | JsonDocumentFunction::Set
         | JsonDocumentFunction::Insert | JsonDocumentFunction::Replace | JsonDocumentFunction::Remove
         | JsonDocumentFunction::Keys | JsonDocumentFunction::Array | JsonDocumentFunction::Object
         | JsonDocumentFunction::ArrayAppend | JsonDocumentFunction::ArrayInsert => Some(ColumnType {
-            scalar: if function == JsonDocumentFunction::Unquote { ScalarType::LongText } else { ScalarType::Json },
+            scalar: ScalarType::Json,
             nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
             length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
         }),
