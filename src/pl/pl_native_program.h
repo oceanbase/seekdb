@@ -72,7 +72,8 @@ struct NativeCall
   {
     common::ObDataType type_;
     const common::ObIArray<common::ObString> *enum_labels_;
-    common::ObObjType lossless_integer_source_;
+    common::ObObjType integer_source_;
+    uint8_t narrow_integer_width_;
   };
   struct SessionOutput
   {

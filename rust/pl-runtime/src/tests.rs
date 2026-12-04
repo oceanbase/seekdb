@@ -1591,7 +1591,7 @@ fn computed_enum_overload_with_omission_requires_a_unique_exact_match() {
 }
 
 #[test]
-fn procedure_call_selects_lossless_integer_writeback_for_local_outputs() {
+fn procedure_call_checks_width_for_integer_writeback_to_local_outputs() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
         ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
@@ -1601,14 +1601,16 @@ fn procedure_call_selects_lossless_integer_writeback_for_local_outputs() {
     let big = IntegerType::Signed(IntegerWidth::Bits64);
     let unsigned = IntegerType::Unsigned(IntegerWidth::Bits32);
     let unsigned_big = IntegerType::Unsigned(IntegerWidth::Bits64);
+    let unsigned_tiny = IntegerType::Unsigned(IntegerWidth::Bits8);
     let source = b"BEGIN CALL write_value(output=>destination); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     for (formal, local, expected) in [
-        (tiny, big, Some(tiny)),
-        (big, big, Some(big)),
-        (unsigned, unsigned_big, Some(unsigned)),
-        (big, tiny, None),
+        (tiny, big, Some((tiny, None))),
+        (big, big, Some((big, None))),
+        (unsigned, unsigned_big, Some((unsigned, None))),
+        (big, tiny, Some((big, Some(IntegerWidth::Bits8)))),
+        (unsigned_big, unsigned_tiny, Some((unsigned_big, Some(IntegerWidth::Bits8)))),
         (unsigned, big, None),
     ] {
         let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
@@ -1623,7 +1625,8 @@ fn procedure_call_selects_lossless_integer_writeback_for_local_outputs() {
             CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS }).unwrap().unwrap();
         assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(ProcedureCall::Invoke {
             output_arguments, ..
-        }) if output_arguments.len() == 1 && output_arguments[0].lossless_integer_source == expected));
+        }) if output_arguments.len() == 1
+            && output_arguments[0].integer_writeback.as_ref().map(|writeback| (writeback.source, writeback.narrow_width)) == expected));
     }
 }
 

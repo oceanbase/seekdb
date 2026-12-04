@@ -364,7 +364,7 @@ pub enum Error {
     },
 }
 
-fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
+pub fn cast_integer(target: IntegerType, value: &Value, overflow: OverflowPolicy) -> Result<Value, Error> {
     match value {
         Value::Null => Ok(Value::Null),
         Value::Signed(value) => exact_to_integer(target, i128::from(*value), overflow),

@@ -456,7 +456,12 @@ pub enum ProcedureCall {
 pub struct OutputArgument {
     pub index: usize,
     pub trigger_field: Option<usize>,
-    pub lossless_integer_source: Option<IntegerType>,
+    pub integer_writeback: Option<IntegerWriteback>,
+}
+
+pub struct IntegerWriteback {
+    pub source: IntegerType,
+    pub narrow_width: Option<IntegerWidth>,
 }
 
 pub struct ExpressionArgument {
@@ -5370,18 +5375,21 @@ impl<'a> Binder<'a> {
                                     }
                                     _ => return Err(CompileError::Unsupported),
                                 };
-                                let lossless_integer_source = match (formal_type, target.ty) {
+                                let integer_writeback = match (formal_type, target.ty) {
                                     (SqlType::Integer(source), SqlType::Integer(target)) if trigger_field.is_none() => {
                                         match (source, target) {
                                             (IntegerType::Signed(from), IntegerType::Signed(to))
-                                            | (IntegerType::Unsigned(from), IntegerType::Unsigned(to))
-                                                if from as u8 <= to as u8 => Some(source),
+                                            | (IntegerType::Unsigned(from), IntegerType::Unsigned(to)) =>
+                                                Some(IntegerWriteback {
+                                                    source,
+                                                    narrow_width: (from as u8 > to as u8).then_some(to),
+                                                }),
                                             _ => None,
                                         }
                                     }
                                     _ => None,
                                 };
-                                output_arguments.push(OutputArgument { index, trigger_field, lossless_integer_source });
+                                output_arguments.push(OutputArgument { index, trigger_field, integer_writeback });
                                 destinations.push(target.slot);
                                 outputs.push(target.ty);
                             }
