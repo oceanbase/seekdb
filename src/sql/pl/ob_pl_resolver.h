@@ -696,13 +696,11 @@ private:
                     bool is_iterate_label);
   int resolve_cond_loop(const peg::Node *expr_node, const peg::Node *body_node, ObPLCondLoop *stmt, ObPLFunctionAST &func);
 
-  int resolve_cursor_def(const ObString &cursor_name,
-                          const peg::Node *sql_node,
-                          ObPLBlockNS &sql_ns,
-                          ObPLDataType &cursor_type,
-                          const ObIArray<int64_t> &formal_params,
-                          ObPLAstUnit &func,
-                          int64_t &cursor_index);
+  int prepare_cursor_declaration(const ObString &cursor_name,
+                                 const peg::Node &sql_node,
+                                 ObPLBlockNS &sql_ns,
+                                 ObPLAstUnit &func,
+                                 int64_t &cursor_index);
   int resolve_cparams_expr(rust::Slice<const peg::Node> arguments,
                            ObPLFunctionAST &func,
                            ObIArray<ObRawExpr*> &exprs);
@@ -848,19 +846,6 @@ private:
 
   int resolve_question_mark_node(const peg::Node *into_node, ObRawExpr *&into_expr);
 
-  int check_cursor_formal_params(const ObIArray<int64_t>& formal_params,
-                                 ObPLCursor &cursor,
-                                 bool &legal);
-  int replace_cursor_formal_params(const ObIArray<int64_t> &src_formal_exprs,
-                                   const ObIArray<int64_t> &dst_formal_exprs,
-                                   uint64_t src_package_id,
-                                   uint64_t dst_package_id,
-                                   ObIArray<ObRawExpr *> &sql_params);
-  int replace_cursor_formal_params(const ObIArray<int64_t> &src_formal_exprs,
-                                   const ObIArray<int64_t> &dst_formal_exprs,
-                                   uint64_t src_package_id,
-                                   uint64_t dst_package_id,
-                                   ObRawExpr &expr);
   int convert_cursor_actual_params(ObRawExpr *expr,
                                    ObPLDataType pl_data_type,
                                    ObPLFunctionAST &func,

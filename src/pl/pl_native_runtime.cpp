@@ -1573,42 +1573,60 @@ static bool supports_package_cursor_argument(const ObRawExpr &expression)
   return true;
 }
 
+static int64_t package_cursor_index(const ObPLBlockNS &scope, const ObString &name)
+{
+  const auto &cursors = scope.get_cursors();
+  for (int64_t i = 0; i < cursors.count(); ++i) {
+    const auto index = cursors.at(i);
+    const auto *cursor = scope.get_cursor_table()->get_cursor(index);
+    if (cursor != nullptr && cursor->get_package_id() == scope.get_package_id()
+        && cursor->get_routine_id() == scope.get_routine_id()) {
+      const auto *variable = scope.get_symbol_table()->get_symbol(cursor->get_index());
+      if (variable != nullptr && name.case_compare(variable->get_name()) == 0) {
+        return index;
+      }
+    }
+  }
+  return OB_INVALID_INDEX;
+}
+
+bool runtime::package_cursor_declared(const ObPLBlockNS &scope, rust::Slice<const std::uint8_t> name) noexcept
+{
+  const ObString spelling(name.size(), reinterpret_cast<const char *>(name.data()));
+  const auto *external = scope.get_external_ns();
+  const auto *spec = external != nullptr ? external->get_parent_ns() : nullptr;
+  return package_cursor_index(scope, spelling) != OB_INVALID_INDEX
+      || (spec != nullptr && package_cursor_index(*spec, spelling) != OB_INVALID_INDEX);
+}
+
 runtime::PackageCursor runtime::lookup_package_cursor(const NativeSqlPrepareContext &context,
-                                                       rust::Slice<const std::uint8_t> name) noexcept
+                                                      rust::Slice<const std::uint8_t> name) noexcept
 {
   const ObString spelling(name.size(), reinterpret_cast<const char *>(name.data()));
   for (const auto *scope : {context.package_body_, context.package_spec_}) {
     if (scope == nullptr) {
       continue;
     }
-    const auto &cursors = scope->get_cursors();
-    for (int64_t i = 0; i < cursors.count(); ++i) {
-      const auto index = cursors.at(i);
+    const auto index = package_cursor_index(*scope, spelling);
+    if (index != OB_INVALID_INDEX) {
       const auto *cursor = scope->get_cursor_table()->get_cursor(index);
-      if (cursor == nullptr || cursor->get_package_id() != scope->get_package_id()
-          || cursor->get_routine_id() != scope->get_routine_id()) {
-        continue;
+      // CREATE PACKAGE BODY analyzes a provisional package without a catalog ID.
+      if (cursor->is_routine_cursor() || cursor->get_state() != ObPLCursor::DEFINED
+          || cursor->get_stmt_type() != stmt::T_SELECT || !cursor->get_formal_params().empty()) {
+        return {CursorScope::Unsupported, 0};
       }
-      const auto *variable = scope->get_symbol_table()->get_symbol(cursor->get_index());
-      if (variable != nullptr && spelling.case_compare(variable->get_name()) == 0) {
-        // CREATE PACKAGE BODY analyzes a provisional package without a catalog ID.
-        if (cursor->is_routine_cursor() || cursor->get_state() != ObPLCursor::DEFINED
-            || cursor->get_stmt_type() != stmt::T_SELECT || !cursor->get_formal_params().empty()) {
+      const auto *expressions = scope->get_exprs();
+      const auto &arguments = cursor->get_sql_params();
+      for (int64_t j = 0; j < arguments.count(); ++j) {
+        const auto argument = arguments.at(j);
+        const auto *expression = expressions != nullptr && argument >= 0 && argument < expressions->count()
+            ? expressions->at(argument) : nullptr;
+        if (expression == nullptr || !supports_package_cursor_argument(*expression)) {
           return {CursorScope::Unsupported, 0};
         }
-        const auto *expressions = scope->get_exprs();
-        const auto &arguments = cursor->get_sql_params();
-        for (int64_t j = 0; j < arguments.count(); ++j) {
-          const auto argument = arguments.at(j);
-          const auto *expression = expressions != nullptr && argument >= 0 && argument < expressions->count()
-              ? expressions->at(argument) : nullptr;
-          if (expression == nullptr || !supports_package_cursor_argument(*expression)) {
-            return {CursorScope::Unsupported, 0};
-          }
-        }
-        return {scope == context.package_body_ ? CursorScope::Body : CursorScope::Specification,
-                static_cast<size_t>(index)};
       }
+      return {scope == context.package_body_ ? CursorScope::Body : CursorScope::Specification,
+              static_cast<size_t>(index)};
     }
   }
   return {CursorScope::Local, 0};

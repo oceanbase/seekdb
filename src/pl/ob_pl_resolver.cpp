@@ -3546,135 +3546,18 @@ int ObPLResolver::resolve_call_param_list(ObIArray<ObRawExpr*> &params,
   return ret;
 }
 
-int ObPLResolver::check_cursor_formal_params(
-  const ObIArray<int64_t>& formal_params, ObPLCursor &cursor, bool &legal)
-{
-  int ret = OB_SUCCESS;
-
-  const ObPLSymbolTable *left_symbol_table = NULL;
-  const ObPLSymbolTable *right_symbol_table = NULL;
-  const ObIArray<ObRawExpr *> *left_expr_table = NULL;
-  const ObIArray<ObRawExpr *> *right_expr_table = NULL;
-  OX (legal = true);
-  CK (OB_NOT_NULL(current_block_));
-  CK (OB_NOT_NULL(left_symbol_table = current_block_->get_namespace().get_symbol_table()));
-  CK (OB_NOT_NULL(left_expr_table = current_block_->get_namespace().get_exprs()));
-  if (OB_FAIL(ret)) {
-  } else if (formal_params.count() != cursor.get_formal_params().count()) {
-    legal = false;
-  } else if (cursor.get_package_id() != current_block_->get_namespace().get_package_id()
-      || cursor.get_routine_id() != current_block_->get_namespace().get_routine_id()) {
-    // external cursor
-    CK (OB_NOT_NULL(current_block_->get_namespace().get_external_ns()));
-    CK (OB_NOT_NULL(current_block_->get_namespace().get_external_ns()->get_parent_ns()));
-    CK (OB_NOT_NULL(right_symbol_table
-      = current_block_->get_namespace().get_external_ns()->get_parent_ns()->get_symbol_table()));
-    CK (OB_NOT_NULL(right_expr_table
-      = current_block_->get_namespace().get_external_ns()->get_parent_ns()->get_exprs()));
-  } else {
-    // local cursor
-    CK (OB_NOT_NULL(right_symbol_table = left_symbol_table));
-    CK (OB_NOT_NULL(right_expr_table = left_expr_table));
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && legal && i < formal_params.count(); ++i) {
-    const ObPLVar* left_var = left_symbol_table->get_symbol(formal_params.at(i));
-    const ObPLVar* right_var = right_symbol_table->get_symbol(cursor.get_formal_params().at(i));
-    const ObRawExpr *left_default_expr = NULL;
-    const ObRawExpr *right_default_expr = NULL;
-    CK (OB_NOT_NULL(left_var));
-    CK (OB_NOT_NULL(right_var));
-    CK ((-1 == left_var->get_default()) || (left_var->get_default() < left_expr_table->count()));
-    CK ((-1 == right_var->get_default()) || (right_var->get_default() < right_expr_table->count()));
-    OX (left_default_expr
-      = (-1 == left_var->get_default()) ? NULL : left_expr_table->at(left_var->get_default()));
-    OX (right_default_expr
-      = (-1 == right_var->get_default()) ? NULL : right_expr_table->at(right_var->get_default()));
-    if (OB_FAIL(ret)) {
-    } else if (left_var->get_name() != right_var->get_name()
-        || !(left_var->get_type() == right_var->get_type())
-        || left_var->is_readonly() != right_var->is_readonly()
-        || left_var->is_not_null() != right_var->is_not_null()
-        || left_var->is_default_construct() != right_var->is_default_construct()
-        || left_var->is_formal_param() != right_var->is_formal_param()) {
-      legal = false;
-    }
-    if (OB_SUCC(ret) && legal && left_default_expr != right_default_expr) {
-      if (OB_ISNULL(left_default_expr) || OB_ISNULL(right_default_expr)) {
-        legal = false;
-      } else if (!left_default_expr->same_as(*right_default_expr)) {
-        legal = false;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObPLResolver::replace_cursor_formal_params(const ObIArray<int64_t> &src_formal_exprs,
-                                               const ObIArray<int64_t> &dst_formal_exprs,
-                                               uint64_t src_package_id,
-                                               uint64_t dst_package_id,
-                                               ObIArray<ObRawExpr *> &sql_params)
-{
-  int ret = OB_SUCCESS;
-  if (src_package_id != dst_package_id) {
-    for (int64_t i = 0; OB_SUCC(ret) && i < sql_params.count(); ++i) {
-      ObRawExpr* raw_expr = sql_params.at(i);
-      CK (OB_NOT_NULL(raw_expr));
-      OZ (replace_cursor_formal_params(
-        src_formal_exprs, dst_formal_exprs, src_package_id, dst_package_id, *raw_expr));
-    }
-  }
-  return ret;
-}
-
-int ObPLResolver::replace_cursor_formal_params(const ObIArray<int64_t> &src_formal_exprs,
-                                               const ObIArray<int64_t> &dst_formal_exprs,
-                                               uint64_t src_package_id,
-                                               uint64_t dst_package_id,
-                                               ObRawExpr &expr)
-{
-  int ret = OB_SUCCESS;
-  if (expr.get_expr_type() == T_OP_GET_PACKAGE_VAR) {
-    ObSysFunRawExpr &f_expr = static_cast<ObSysFunRawExpr &>(expr);
-    uint64_t package_id = OB_INVALID_ID;
-    int64_t var_idx = OB_INVALID_ID;
-    CK (f_expr.get_param_count() >= 2);
-    OZ (ObRawExprUtils::get_package_var_ids(&f_expr, package_id, var_idx));
-    if (OB_SUCC(ret) && package_id == src_package_id) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < src_formal_exprs.count(); ++i) {
-        if (var_idx == src_formal_exprs.at(i)) {
-          OZ (ObRawExprUtils::set_package_var_ids(
-            &f_expr, dst_package_id, dst_formal_exprs.at(i)));
-          break;
-        }
-      }
-    }
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < expr.get_param_count(); ++i) {
-      ObRawExpr *param = expr.get_param_expr(i);
-      CK (OB_NOT_NULL(param));
-      OZ (SMART_CALL(replace_cursor_formal_params(
-        src_formal_exprs, dst_formal_exprs, src_package_id, dst_package_id, *param)));
-    }
-  }
-  return ret;
-}
-
-int ObPLResolver::resolve_cursor_def(const ObString &cursor_name,
-                                      const peg::Node *sql_node,
-                                      ObPLBlockNS &sql_ns,
-                                      ObPLDataType &cursor_type,
-                                      const ObIArray<int64_t> &formal_params,
-                                      ObPLAstUnit &func,
-                                      int64_t &cursor_index) // CURSOR index in the symbol table
+int ObPLResolver::prepare_cursor_declaration(const ObString &cursor_name,
+                                             const peg::Node &sql_node,
+                                             ObPLBlockNS &sql_ns,
+                                             ObPLAstUnit &func,
+                                             int64_t &cursor_index)
 {
   int ret = OB_SUCCESS;
   ObRecordType *record_type = NULL;
   ObArray<int64_t> expr_idxs;
-  int64_t index = common::OB_INVALID_INDEX;
   sql::ObSPIService::ObSPIPrepareResult prepare_result;
   ObString sql_text;
-  OZ (ob_write_string(resolve_ctx_.allocator_, source(*sql_node), sql_text, true));
+  OZ (ob_write_string(resolve_ctx_.allocator_, source(sql_node), sql_text, true));
   if (OB_SUCC(ret)) {
     if (OB_ISNULL(record_type = static_cast<ObRecordType*>(resolve_ctx_.allocator_.alloc(sizeof(ObRecordType))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -3707,7 +3590,7 @@ int ObPLResolver::resolve_cursor_def(const ObString &cursor_name,
                                           true, /*is_cursor*/
                                           &sql_ns,
                                           prepare_result,
-                                          *sql_node,
+                                          sql_node,
                                           source_))) {
     } else if (!prepare_result.into_exprs_.empty()) {
       ret = OB_ER_SP_BAD_CURSOR_SELECT;
@@ -3738,148 +3621,31 @@ int ObPLResolver::resolve_cursor_def(const ObString &cursor_name,
       }
     }
   }
-  if (OB_SUCC(ret) && OB_NOT_NULL(record_type)) {
-    OZ (current_block_->get_namespace().add_type(record_type));
-    if (OB_FAIL(ret)) {
-    } else if (!cursor_type.is_valid_type()) {
-      cursor_type.set_user_type_id(record_type->get_type(), record_type->get_user_type_id());
-      cursor_type.set_type_from(record_type->get_type_from());
-    } else {
-      ObArenaAllocator allocator;
-      const ObUserDefinedType *cursor_user_type = NULL;
-      if (OB_FAIL(current_block_->get_namespace().get_user_type(cursor_type.get_user_type_id(),
-                                                                cursor_user_type, &allocator))) {
-      } else if (OB_ISNULL(cursor_user_type)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!cursor_user_type->is_record_type()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        bool is_compatible = false;
-        const ObRecordType *return_type = static_cast<const ObRecordType*>(cursor_user_type);
-        if (OB_FAIL(record_type->is_compatble(*return_type, is_compatible))) {
-        } else if (!is_compatible) {
-          ret = OB_OBJ_TYPE_ERROR;
-        } else { /*do nothing*/ }
-      }
-    }
-  }
+  OZ (sql_ns.add_type(record_type));
   if (OB_SUCC(ret)) {
-    if (OB_INVALID_ID ==  cursor_index) {
-      ObPLDataType type(PL_CURSOR_TYPE);
-      type.set_user_type_id(PL_CURSOR_TYPE, record_type->get_user_type_id());
-      if (OB_FAIL(current_block_->get_namespace().add_cursor(cursor_name,
-                                                             type,
-                                                             prepare_result.route_sql_,
-                                                             expr_idxs,
-                                                             prepare_result.ps_sql_,
-                                                             prepare_result.type_,
-                                                             prepare_result.for_update_,
-                                                             prepare_result.has_hidden_rowid_,
-                                                             prepare_result.rowid_table_id_,
-                                                             prepare_result.ref_objects_,
-                                                             record_type,
-                                                             cursor_type,
-                                                             formal_params,
-                                                             ObPLCursor::DEFINED,
-                                                             prepare_result.has_dup_column_name_,
-                                                             index,
-                                                             prepare_result.is_skip_locked_))) {
-      } else {
-        cursor_index = index;
-      }
-    } else {
-      ObPLCursor *cursor = current_block_->get_cursor(cursor_index);
-      if (OB_ISNULL(cursor)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        const ObPLVar *var = nullptr;
-        OZ (current_block_->get_namespace().get_cursor_var(
-        cursor->get_package_id(), cursor->get_routine_id(), cursor->get_index(), var));
-        CK (OB_NOT_NULL(var));
-        if (OB_SUCC(ret)) {
-          ObPLDataType type(PL_CURSOR_TYPE);
-          type.set_user_type_id(PL_CURSOR_TYPE, record_type->get_user_type_id());
-          const_cast<ObPLVar *>(var)->set_type(type);
-        }
-        /*
-         * Check if the schema cursor has been redefined. If the same cursor name
-         * is declared and then defined with different prototypes, or defined twice,
-         * report errors only when the cursor is accessed. At definition time we only
-         * set cursor status and defer validation to resolve_cursor.
-         */
-        bool same_cursor_declare = false;
-        if (ObPLCursor::DECLARED == cursor->get_state()
-            && cursor_type == cursor->get_cursor_type()) {
-          OZ (check_cursor_formal_params(formal_params, *cursor, same_cursor_declare));
-        }
-        if (OB_FAIL(ret)) {
-        } else if (same_cursor_declare) {
-          // Declared in package header, defined in package body, cursor parameter symbols referenced in SQL are in the package body, at this time they need to be replaced with symbols in the package header
-          OZ (replace_cursor_formal_params(formal_params,
-                                           cursor->get_formal_params(),
-                                           current_block_->get_namespace().get_package_id(),
-                                           cursor->get_package_id(),
-                                           prepare_result.exec_params_));
-          //Only when the prototype and declaration are completely consistent is it legal
-          OZ (cursor->set(prepare_result.route_sql_,
-                          expr_idxs,
-                          prepare_result.ps_sql_,
-                          prepare_result.type_,
-                          prepare_result.for_update_,
-                          record_type,
-                          cursor_type,
-                          ObPLCursor::DEFINED,
-                          prepare_result.ref_objects_,
-                          cursor->get_formal_params(),
-                          prepare_result.has_dup_column_name_));
-          if (OB_SUCC(ret)
-          && (cursor->get_package_id() != current_block_->get_namespace().get_package_id()
-              || cursor->get_routine_id() != current_block_->get_namespace().get_routine_id())) {
-            const ObPLCursor *external_cursor = NULL;
-            ObPLBlockNS *external_ns = NULL;
-            CK (OB_NOT_NULL(current_block_->get_namespace().get_external_ns()));
-            CK (OB_NOT_NULL(external_ns = const_cast<ObPLBlockNS *>(current_block_->get_namespace().get_external_ns()->get_parent_ns())));
-            OZ (current_block_->get_namespace().get_external_ns()->get_parent_ns()->get_cursor(
-                cursor->get_package_id(),
-                cursor->get_routine_id(),
-                cursor->get_index(),
-                external_cursor));
-            if (OB_SUCC(ret)) {
-              if (OB_ISNULL(external_cursor)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else {
-                ObSEArray<int64_t, 16> external_expr_idxs;
-                ObIArray<ObRawExpr *> *external_exprs = const_cast<ObIArray<ObRawExpr*>*>(external_ns->get_exprs());
-                CK (OB_NOT_NULL(external_exprs));
-                for (int64_t i = 0; OB_SUCC(ret) && i < expr_idxs.count(); ++i) {
-                  OZ (external_expr_idxs.push_back(external_exprs->count()));
-                  OZ (external_exprs->push_back(func.get_exprs().at(expr_idxs.at(i))));
-                }
-                OZ (const_cast<ObPLCursor*>(external_cursor)->set(prepare_result.route_sql_,
-                                          external_expr_idxs,
-                                          prepare_result.ps_sql_,
-                                          prepare_result.type_,
-                                          prepare_result.for_update_,
-                                          record_type,
-                                          cursor_type,
-                                          ObPLCursor::DEFINED,
-                                          prepare_result.ref_objects_,
-                                          external_cursor->get_formal_params(),
-                                          prepare_result.has_dup_column_name_),
-                                          K(formal_params),
-                                          K(external_cursor->get_formal_params()));
-              }
-            }
-          }
-        } else if (ObPLCursor::DEFINED == cursor->get_state()) {
-          // already defined, do not defined it agine.
-          ret = OB_ERR_SP_DUP_CURSOR;
-          LOG_USER_ERROR(OB_ERR_SP_DUP_CURSOR, cursor_name.length(), cursor_name.ptr());
-        } else { //Invalid definitions should not be defined, directly set the cursor state
-          cursor->set_state(ObPLCursor::DUP_DECL);
-        }
-      }
-    }
+    ObPLDataType cursor_type;
+    cursor_type.set_user_type_id(record_type->get_type(), record_type->get_user_type_id());
+    cursor_type.set_type_from(record_type->get_type_from());
+    ObPLDataType symbol_type(PL_CURSOR_TYPE);
+    symbol_type.set_user_type_id(PL_CURSOR_TYPE, record_type->get_user_type_id());
+    const ObSEArray<int64_t, 1> formal_params;
+    OZ (sql_ns.add_cursor(cursor_name,
+                                                   symbol_type,
+                                                   prepare_result.route_sql_,
+                                                   expr_idxs,
+                                                   prepare_result.ps_sql_,
+                                                   prepare_result.type_,
+                                                   prepare_result.for_update_,
+                                                   prepare_result.has_hidden_rowid_,
+                                                   prepare_result.rowid_table_id_,
+                                                   prepare_result.ref_objects_,
+                                                   record_type,
+                                                   cursor_type,
+                                                   formal_params,
+                                                   ObPLCursor::DEFINED,
+                                                   prepare_result.has_dup_column_name_,
+                                                   cursor_index,
+                                                   prepare_result.is_skip_locked_));
   }
   return ret;
 }
@@ -3887,7 +3653,24 @@ int ObPLResolver::resolve_cursor_def(const ObString &cursor_name,
 int ObPLResolver::resolve_declare_cursor(const peg::Node *parse_tree, ObPLPackageAST &func)
 {
   int ret = OB_SUCCESS;
-  OZ (resolve_declare_cursor(parse_tree, NULL, func));
+  auto &scope = current_block_->get_namespace();
+  const auto declaration = runtime::bind_package_cursor_declaration(*parse_tree, scope);
+  using Status = runtime::PackageCursorDeclarationStatus;
+  if (declaration.status == Status::Unsupported) {
+    OZ (resolve_declare_cursor(parse_tree, nullptr, func));
+  } else {
+    const ObString spelling(declaration.name.size(), reinterpret_cast<const char *>(declaration.name.data()));
+    if (declaration.status == Status::Duplicate) {
+      ret = OB_ERR_SP_DUP_CURSOR;
+      LOG_USER_ERROR(OB_ERR_SP_DUP_CURSOR, spelling.length(), spelling.ptr());
+    } else {
+      ObString name;
+      int64_t index = OB_INVALID_INDEX;
+      OZ (ob_write_string(resolve_ctx_.allocator_, spelling, name));
+      OZ (prepare_cursor_declaration(name, declaration.query, scope, func, index));
+      LOG_TRACE("bound package cursor declaration in Rust", "package", func.get_name(), "cursor", name, K(ret));
+    }
+  }
   return ret;
 }
 
@@ -3896,8 +3679,6 @@ int ObPLResolver::resolve_declare_cursor(const peg::Node *node,
 {
   int ret = OB_SUCCESS;
   ObString name;
-  ObPLDataType return_type;
-  ObArray<int64_t> formal_params;
   int64_t index = OB_INVALID_INDEX;
 
   OZ (resolve_ident(&peg::cursor_name(*node), name));
@@ -3906,8 +3687,8 @@ int ObPLResolver::resolve_declare_cursor(const peg::Node *node,
     ret = OB_ERR_SP_DUP_CURSOR;
     LOG_USER_ERROR(OB_ERR_SP_DUP_CURSOR, name.length(), name.ptr());
   }
-  OZ (resolve_cursor_def(name, &peg::cursor_query(*node), current_block_->get_namespace(),
-                         return_type, formal_params, func, index));
+  OZ (prepare_cursor_declaration(name, peg::cursor_query(*node), current_block_->get_namespace(),
+                         func, index));
   if (OB_SUCC(ret) && stmt != nullptr) { stmt->set_cursor_index(index); }
   return ret;
 }

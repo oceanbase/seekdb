@@ -39,10 +39,13 @@ mod ffi {
         type ObTimeZoneInfo;
         #[namespace = "oceanbase::pl"]
         type NativeSqlPrepareContext;
+        #[namespace = "oceanbase::pl"]
+        type ObPLBlockNS;
         fn lookup_procedure(context: &NativeSqlPrepareContext, call: &SyntaxNode) -> ProcedureSignatures;
         fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
         fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
         fn lookup_package_cursor(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageCursor;
+        fn package_cursor_declared(scope: &ObPLBlockNS, name: &[u8]) -> bool;
         fn overload_cast_supported(source: &RoutineType, target: &RoutineType) -> bool;
         fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> RoutineType;
         fn sql_argument_type(context: &NativeSqlPrepareContext, sql: &[u8], inputs: &[RoutineType], operand: SqlOperandContext) -> SqlArgumentType;
@@ -334,6 +337,18 @@ mod ffi {
     struct PackageCursor {
         scope: CursorScope,
         index: usize,
+    }
+
+    enum PackageCursorDeclarationStatus {
+        Unsupported,
+        Duplicate,
+        Bound,
+    }
+
+    struct PackageCursorDeclaration<'a> {
+        status: PackageCursorDeclarationStatus,
+        name: &'a [u8],
+        query: &'a SyntaxNode,
     }
 
     struct BoundSql {
@@ -714,6 +729,9 @@ mod ffi {
             options: BodyOptions,
             context: &NativeSqlPrepareContext,
         ) -> BodyCompilation;
+        // C++ consumes the borrowed syntax and name while the parsed statement is live.
+        unsafe fn bind_package_cursor_declaration<'a>(syntax: &'a SyntaxNode, scope: &ObPLBlockNS)
+            -> PackageCursorDeclaration<'a>;
         fn compile_parameter_default(
             syntax: &SyntaxNode,
             target: RoutineType,
@@ -767,6 +785,23 @@ mod ffi {
         fn prune_warnings(runtime: &mut Runtime, frame: u64, warning_window: WarningWindow);
         fn cancel(runtime: &mut Runtime, frame: u64) -> StepResult;
     }
+}
+
+fn bind_package_cursor_declaration<'a>(
+    syntax: &'a sql_parser::Node,
+    scope: &ffi::ObPLBlockNS,
+) -> ffi::PackageCursorDeclaration<'a> {
+    use crate::compiler::PackageCursorDeclaration as Declaration;
+    use ffi::PackageCursorDeclarationStatus as Status;
+
+    let (status, name, query) = match crate::compiler::bind_package_cursor_declaration(
+        syntax, |name| ffi::package_cursor_declared(scope, name),
+    ) {
+        Declaration::Unsupported => (Status::Unsupported, &[][..], syntax),
+        Declaration::Duplicate(name) => (Status::Duplicate, name, syntax),
+        Declaration::Bound { name, query } => (Status::Bound, name, query),
+    };
+    ffi::PackageCursorDeclaration { status, name, query }
 }
 
 impl ffi::Scalar {

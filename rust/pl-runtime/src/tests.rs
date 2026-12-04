@@ -2763,6 +2763,32 @@ fn compiled_cursor_captures_its_binding_at_open() {
 }
 
 #[test]
+fn cursor_declaration_binds_the_name_and_preserves_the_query() {
+    use crate::compiler::{PackageCursorDeclaration, bind_package_cursor_declaration};
+    use sql_parser::routine::block_declarations;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+
+    let source = b"PROCEDURE p() BEGIN DECLARE LiveRows CURSOR FOR SELECT id FROM records; END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let [syntax] = block_declarations(parsed.root()) else {
+        panic!("expected one cursor declaration");
+    };
+    match bind_package_cursor_declaration(syntax, |_| false) {
+        PackageCursorDeclaration::Bound { name, query } => {
+            assert_eq!(name, b"LiveRows");
+            let span = query.span();
+            assert_eq!(&source[span.start..span.end], b"SELECT id FROM records");
+        }
+        _ => panic!("expected a bound cursor declaration"),
+    }
+    assert!(matches!(
+        bind_package_cursor_declaration(syntax, |name| name.eq_ignore_ascii_case(b"liverows")),
+        PackageCursorDeclaration::Duplicate(b"LiveRows"),
+    ));
+}
+
+#[test]
 fn package_cursor_requests_do_not_use_routine_cursor_state() {
     use crate::compiler::{CommandKind, PackageCursor, PackageScope, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

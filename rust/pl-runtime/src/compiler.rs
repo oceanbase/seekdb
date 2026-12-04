@@ -123,6 +123,33 @@ pub enum PackageCursorLookup {
     Found(PackageCursor),
 }
 
+pub(crate) enum PackageCursorDeclaration<'a> {
+    Unsupported,
+    Duplicate(&'a [u8]),
+    Bound { name: &'a [u8], query: &'a Node },
+}
+
+pub(crate) fn bind_package_cursor_declaration<'a>(
+    syntax: &'a Node,
+    exists: impl FnOnce(&[u8]) -> bool,
+) -> PackageCursorDeclaration<'a> {
+    let Some((name, query)) = cursor_declaration(syntax) else {
+        return PackageCursorDeclaration::Unsupported;
+    };
+    if exists(name) {
+        PackageCursorDeclaration::Duplicate(name)
+    } else {
+        PackageCursorDeclaration::Bound { name, query }
+    }
+}
+
+fn cursor_declaration(node: &Node) -> Option<(&[u8], &Node)> {
+    if node.kind() != NodeKind::PlCursor {
+        return None;
+    }
+    Some((identifier(cursor_name(node))?, cursor_query(node)))
+}
+
 fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
     use sql_parser::expression::{call_name, call_qualifiers};
     node.kind() == NodeKind::Function
@@ -1126,9 +1153,10 @@ impl<'a> Block<'a> {
                 NodeKind::PlDeclaration => {
                     Some(BlockDeclaration::Local(Declaration::decode(node)?))
                 }
-                NodeKind::PlCursor if is_supported_cursor_query(cursor_query(node)) => Some(
-                    BlockDeclaration::Cursor(identifier(cursor_name(node))?, cursor_query(node)),
-                ),
+                NodeKind::PlCursor => {
+                    let (name, query) = cursor_declaration(node)?;
+                    is_supported_cursor_query(query).then_some(BlockDeclaration::Cursor(name, query))
+                }
                 NodeKind::PlConditionDeclaration => Some(BlockDeclaration::Condition(
                     identifier(condition_name(node))?,
                     condition_declaration_value(node),

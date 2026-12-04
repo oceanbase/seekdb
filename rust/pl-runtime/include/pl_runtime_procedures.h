@@ -24,6 +24,7 @@ struct Node;
 namespace oceanbase::pl
 {
 struct NativeSqlPrepareContext;
+class ObPLBlockNS;
 
 namespace runtime
 {
@@ -38,6 +39,7 @@ ProcedureSignatures lookup_procedure(const NativeSqlPrepareContext &context, con
 bool package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
 PackageVariable lookup_package_variable(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
 PackageCursor lookup_package_cursor(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
+bool package_cursor_declared(const ObPLBlockNS &scope, rust::Slice<const std::uint8_t> name) noexcept;
 bool overload_cast_supported(const RoutineType &source, const RoutineType &target) noexcept;
 RoutineType session_argument_type(const NativeSqlPrepareContext &context,
                                   rust::Slice<const std::uint8_t> name,
