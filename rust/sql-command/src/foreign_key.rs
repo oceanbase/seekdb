@@ -77,6 +77,136 @@ pub(crate) fn bind_name<C: NameCatalog>(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogOperation {
+    Create,
+    AlterAdd,
+    AlterState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatalogReference {
+    Copy,
+    Primary,
+    Index,
+    Invalid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatalogParentLookup {
+    SelfReference,
+    StoredId,
+    EffectiveName,
+}
+
+pub(crate) struct CatalogParent {
+    pub temporary: bool,
+    pub has_session: bool,
+    pub recycled: bool,
+    pub same_table_id: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CatalogTarget {
+    Parent,
+    TrackParent,
+    Mock,
+    ModifyState,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CatalogAdmissionError<E> {
+    Service(E),
+    Unexpected,
+    DuplicateName,
+    MissingParent,
+    HiddenParent,
+    RecycledParent,
+}
+
+pub(crate) trait CatalogAdmission {
+    type Error;
+
+    fn name_exists(&mut self) -> Result<bool, Self::Error>;
+    fn bind_reference(&mut self, reference: CatalogReference) -> Result<(), Self::Error>;
+    fn lookup_parent(
+        &mut self,
+        lookup: CatalogParentLookup,
+    ) -> Result<Option<CatalogParent>, Self::Error>;
+}
+
+pub(crate) struct CatalogRequest {
+    pub operation: CatalogOperation,
+    pub self_reference: bool,
+    pub mock: bool,
+    pub empty_name: bool,
+    pub reference: CatalogReference,
+    pub inner: bool,
+    pub child_has_session: bool,
+}
+
+pub(crate) fn admit_catalog_foreign_key<C: CatalogAdmission>(
+    catalog: &mut C,
+    request: CatalogRequest,
+) -> Result<CatalogTarget, CatalogAdmissionError<C::Error>> {
+    use CatalogAdmissionError::*;
+    use CatalogOperation::*;
+    use CatalogParentLookup::*;
+
+    if request.empty_name {
+        return Err(Unexpected);
+    }
+    let name_exists = catalog.name_exists().map_err(Service)?;
+    if request.operation == AlterState {
+        if name_exists && !catalog.name_exists().map_err(Service)? {
+            return Err(Unexpected);
+        }
+        return Ok(CatalogTarget::ModifyState);
+    }
+    if name_exists {
+        return Err(DuplicateName);
+    }
+
+    let create = request.operation == Create;
+    if create {
+        let reference = if request.self_reference { request.reference } else { CatalogReference::Copy };
+        if reference == CatalogReference::Invalid {
+            return Err(Unexpected);
+        }
+        catalog.bind_reference(reference).map_err(Service)?;
+        if request.mock && !request.self_reference {
+            return Ok(CatalogTarget::Mock);
+        }
+    }
+    let lookup = if request.self_reference {
+        SelfReference
+    } else if create {
+        StoredId
+    } else {
+        EffectiveName
+    };
+    let parent = catalog.lookup_parent(lookup).map_err(Service)?;
+    if request.mock {
+        if !create && parent.is_some() {
+            return Err(Unexpected);
+        }
+        return Ok(CatalogTarget::Mock);
+    }
+
+    let parent = parent.ok_or(MissingParent)?;
+    if create && !parent.temporary && parent.has_session && request.child_has_session {
+        return Err(HiddenParent);
+    }
+    if parent.recycled && !(create && request.inner) {
+        return Err(RecycledParent);
+    }
+    Ok(if !create && !parent.same_table_id {
+        CatalogTarget::TrackParent
+    } else {
+        CatalogTarget::Parent
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectionSide {
     Child,
@@ -499,6 +629,106 @@ pub(crate) fn bind_reference_index<C: IndexCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct StoredCatalog {
+        name_reads: std::collections::VecDeque<Result<bool, i32>>,
+        reference: Option<CatalogReference>,
+        lookup: Option<CatalogParentLookup>,
+        parent: Option<CatalogParent>,
+    }
+
+    impl CatalogAdmission for StoredCatalog {
+        type Error = i32;
+
+        fn name_exists(&mut self) -> Result<bool, i32> {
+            self.name_reads.pop_front().expect("unexpected constraint lookup")
+        }
+
+        fn bind_reference(&mut self, reference: CatalogReference) -> Result<(), i32> {
+            self.reference = Some(reference);
+            Ok(())
+        }
+
+        fn lookup_parent(&mut self, lookup: CatalogParentLookup) -> Result<Option<CatalogParent>, i32> {
+            self.lookup = Some(lookup);
+            Ok(self.parent.take())
+        }
+    }
+
+    fn catalog_request(operation: CatalogOperation) -> CatalogRequest {
+        CatalogRequest {
+            operation,
+            self_reference: false,
+            mock: false,
+            empty_name: false,
+            reference: CatalogReference::Index,
+            inner: false,
+            child_has_session: false,
+        }
+    }
+
+    #[test]
+    fn stored_foreign_key_checks_catalog_names_first() {
+        let mut catalog = StoredCatalog {
+            name_reads: [Ok(true), Ok(true), Err(-1)].into(),
+            ..StoredCatalog::default()
+        };
+        assert_eq!(
+            admit_catalog_foreign_key(&mut catalog, catalog_request(CatalogOperation::Create)),
+            Err(CatalogAdmissionError::DuplicateName)
+        );
+        assert_eq!(
+            admit_catalog_foreign_key(&mut catalog, catalog_request(CatalogOperation::AlterState)),
+            Err(CatalogAdmissionError::Service(-1))
+        );
+        assert_eq!(catalog.lookup, None);
+        assert_eq!(catalog.reference, None);
+    }
+
+    #[test]
+    fn mock_create_skips_parent_lookup_but_alter_checks_for_a_real_parent() {
+        let mut catalog = StoredCatalog {
+            name_reads: [Ok(false), Ok(false)].into(),
+            parent: Some(CatalogParent {
+                temporary: false,
+                has_session: false,
+                recycled: false,
+                same_table_id: false,
+            }),
+            ..StoredCatalog::default()
+        };
+        let mut create = catalog_request(CatalogOperation::Create);
+        create.mock = true;
+        assert_eq!(admit_catalog_foreign_key(&mut catalog, create), Ok(CatalogTarget::Mock));
+        assert_eq!(catalog.reference, Some(CatalogReference::Copy));
+        assert_eq!(catalog.lookup, None);
+
+        let mut alter = catalog_request(CatalogOperation::AlterAdd);
+        alter.mock = true;
+        assert_eq!(admit_catalog_foreign_key(&mut catalog, alter), Err(CatalogAdmissionError::Unexpected));
+        assert_eq!(catalog.lookup, Some(CatalogParentLookup::EffectiveName));
+    }
+
+    #[test]
+    fn hidden_parent_precedes_recycle_bin_diagnostic_on_create() {
+        let mut catalog = StoredCatalog {
+            name_reads: [Ok(false)].into(),
+            parent: Some(CatalogParent {
+                temporary: false,
+                has_session: true,
+                recycled: true,
+                same_table_id: true,
+            }),
+            ..StoredCatalog::default()
+        };
+        let mut create = catalog_request(CatalogOperation::Create);
+        create.self_reference = true;
+        create.child_has_session = true;
+        assert_eq!(admit_catalog_foreign_key(&mut catalog, create), Err(CatalogAdmissionError::HiddenParent));
+        assert_eq!(catalog.reference, Some(CatalogReference::Index));
+        assert_eq!(catalog.lookup, Some(CatalogParentLookup::SelfReference));
+    }
 
     #[derive(Default)]
     struct Projection {

@@ -24,7 +24,6 @@
 #include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "share/schema/ob_table_sql_service.h"
 #include "query/vector/ob_vector_index_util.h"
-#include "sql/resolver/ob_resolver_utils.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 
 using namespace oceanbase::lib;
@@ -364,7 +363,6 @@ int ObCreateTableHelper::generate_foreign_keys_()
     ret = OB_ERR_UNEXPECTED;
   } else {
     ObTableSchema &data_table = new_tables_.at(0);
-    const uint64_t session_id = data_table.get_session_id();
     ObIDGenerator id_generator; // for foreign key
     const uint64_t object_cnt = arg_.foreign_key_arg_list_.count();
     if (OB_FAIL(gen_object_ids_(object_cnt, id_generator))) {
@@ -372,105 +370,31 @@ int ObCreateTableHelper::generate_foreign_keys_()
     // genernate foreign keys
     for (int64_t i = 0; OB_SUCC(ret) && i < arg_.foreign_key_arg_list_.count(); i++) {
       const obcall::ObCreateForeignKeyArg &foreign_key_arg = arg_.foreign_key_arg_list_.at(i);
-      const ObString &foreign_key_name = foreign_key_arg.foreign_key_name_;
-      bool fk_exist = false;
+      const ObTableSchema *parent_table = nullptr;
+      ObMockFKParentTableSchema *new_mock_fk_parent_table = nullptr;
       ObForeignKeyInfo foreign_key_info;
-      // check if foreign key name is duplicated
-      if (OB_UNLIKELY(foreign_key_name.empty())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(check_constraint_name_exist_(data_table, foreign_key_name, true /*is_foreign_key*/, fk_exist))) {
-      } else if (fk_exist) {
-        ret = OB_ERR_DUP_KEY;
-        LOG_USER_ERROR(OB_ERR_DUP_KEY,
-                       data_table.get_table_name_str().length(),
-                       data_table.get_table_name_str().ptr());
+      bool prepare_mock = false;
+      if (OB_FAIL(ObDDLService::admit_created_foreign_key(
+          schema_guard_wrapper_, new_tables_, data_table, arg_, foreign_key_arg,
+          foreign_key_info, parent_table, prepare_mock))) {
+      } else if (prepare_mock && OB_FAIL(
+          get_mock_fk_parent_table_info_(foreign_key_arg, foreign_key_info, new_mock_fk_parent_table))) {
+      } else if (OB_FAIL(ObDDLService::bind_foreign_key_catalog_columns(
+          foreign_key_arg, data_table, parent_table, new_mock_fk_parent_table, false, foreign_key_info))) {
       } else {
-        const ObTableSchema *parent_table = NULL;
-        ObMockFKParentTableSchema *new_mock_fk_parent_table = NULL;
-        const ObString &parent_database_name = foreign_key_arg.parent_database_;
-        const ObString &parent_table_name = foreign_key_arg.parent_table_;
-        const bool self_reference = (0 == parent_table_name.case_compare(data_table.get_table_name_str())
-                                     && 0 == parent_database_name.case_compare(arg_.db_name_));
-        // 1. fill fk_ref_type_/ref_cst_id_
-        if (self_reference) {
-          // TODO: is it necessory to determine whether it is case sensitive by check sys variable
-          // check whether it belongs to self reference, if so, the parent schema is child schema.
-          parent_table = &data_table;
-          if (FK_REF_TYPE_PRIMARY_KEY == foreign_key_arg.fk_ref_type_) {
-            foreign_key_info.fk_ref_type_ = FK_REF_TYPE_PRIMARY_KEY;
-            foreign_key_info.ref_cst_id_ = common::OB_INVALID_ID;
-          } else if (FK_REF_TYPE_UNIQUE_KEY == foreign_key_arg.fk_ref_type_
-                     || FK_REF_TYPE_NON_UNIQUE_KEY == foreign_key_arg.fk_ref_type_) {
-            ret = sql::ObResolverUtils::bind_self_foreign_key_index(new_tables_, foreign_key_arg, foreign_key_info);
-          } else {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        } else {
-          foreign_key_info.fk_ref_type_ = foreign_key_arg.fk_ref_type_;
-          foreign_key_info.ref_cst_id_ = foreign_key_arg.ref_cst_id_;
-          if (foreign_key_arg.is_parent_table_mock_) {
-            // skip
-          } else {
-            const uint64_t parent_table_id = foreign_key_arg.parent_table_id_;
-            if (OB_FAIL(schema_guard_wrapper_.get_table_schema(parent_table_id, parent_table))) {
-            } else if (OB_ISNULL(parent_table)) {
-              ret = OB_TABLE_NOT_EXIST;
-            }
-          }
-        }
+        foreign_key_info.update_action_ = foreign_key_arg.update_action_;
+        foreign_key_info.delete_action_ = foreign_key_arg.delete_action_;
+        foreign_key_info.foreign_key_name_ = foreign_key_arg.foreign_key_name_;
+        foreign_key_info.enable_flag_ = foreign_key_arg.enable_flag_;
+        foreign_key_info.validate_flag_ = foreign_key_arg.validate_flag_;
+        foreign_key_info.rely_flag_ = foreign_key_arg.rely_flag_;
+        foreign_key_info.is_parent_table_mock_ = foreign_key_arg.is_parent_table_mock_;
+        foreign_key_info.name_generated_type_ = foreign_key_arg.name_generated_type_;
 
-        // 2. fill parent columns
-        if (OB_FAIL(ret)) {
-        } else if (foreign_key_arg.is_parent_table_mock_) {
-          if (OB_FAIL(get_mock_fk_parent_table_info_(foreign_key_arg, foreign_key_info, new_mock_fk_parent_table))) {
-          }
-        } else {
-          if (false == parent_table->is_tmp_table()
-              && 0 != parent_table->get_session_id()
-              && OB_INVALID_ID != arg_.schema_.get_session_id()) {
-            ret = OB_TABLE_NOT_EXIST;
-            ObCStringHelper helper;
-            LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(parent_database_name),
-                helper.convert(parent_table_name));
-          } else if (!arg_.is_inner_ && parent_table->is_in_recyclebin()) {
-            ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-          }
-        }
-        if (OB_SUCC(ret)) {
-          ret = ddl_service_->bind_foreign_key_catalog_columns(
-              foreign_key_arg, data_table, parent_table, new_mock_fk_parent_table, false, foreign_key_info);
-        }
-
-        // 4. get reference option and foreign key name.
-        if (OB_SUCC(ret)) {
-          foreign_key_info.update_action_ = foreign_key_arg.update_action_;
-          foreign_key_info.delete_action_ = foreign_key_arg.delete_action_;
-          foreign_key_info.foreign_key_name_ = foreign_key_arg.foreign_key_name_;
-          foreign_key_info.enable_flag_ = foreign_key_arg.enable_flag_;
-          foreign_key_info.validate_flag_ = foreign_key_arg.validate_flag_;
-          foreign_key_info.rely_flag_ = foreign_key_arg.rely_flag_;
-          foreign_key_info.is_parent_table_mock_ = foreign_key_arg.is_parent_table_mock_;
-          foreign_key_info.name_generated_type_  = foreign_key_arg.name_generated_type_;
-        }
-
-        // 5. add foreign key info
-        if (OB_SUCC(ret)) {
-          uint64_t object_id = OB_INVALID_ID;
-          if (OB_FAIL(id_generator.next(object_id))) {
-          } else if (FALSE_IT(foreign_key_info.foreign_key_id_ = object_id)) {
-          } else if (OB_FAIL(data_table.add_foreign_key_info(foreign_key_info))) {
-          } else if (foreign_key_arg.is_parent_table_mock_) {
-            if (OB_FAIL(new_mock_fk_parent_table->add_foreign_key_info(foreign_key_info))) {
-            }
-          } else {
-            // this logic is duplicated because of add_foreign_key() will also update data table's schema_version.
-            //if (parent_table->get_table_id() != data_table.get_table_id()) {
-            //  // no need to update sync_versin_for_cascade_table while the refrence table is itself
-            //  if (OB_FAIL(data_table.add_depend_table_id(parent_table->get_table_id()))) {
-            //    LOG_WARN("failed to add depend table id", KR(ret), K(foreign_key_info));
-            //  }
-            //}
-          }
+        if (OB_FAIL(id_generator.next(foreign_key_info.foreign_key_id_))) {
+        } else if (OB_FAIL(data_table.add_foreign_key_info(foreign_key_info))) {
+        } else if (prepare_mock) {
+          ret = new_mock_fk_parent_table->add_foreign_key_info(foreign_key_info);
         }
       }
     } // end for

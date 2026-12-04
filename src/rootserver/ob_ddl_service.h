@@ -65,6 +65,7 @@ class ObTableSchema;
 class ObMultiVersionSchemaService;
 class ObNeedPriv;
 class ObSchemaMgr;
+class ObSchemaGuardWrapper;
 }
 }
 
@@ -263,6 +264,16 @@ public:
       const share::schema::AlterTableSchema & alter_table_schema,
       const share::schema::ObTableSchema &orig_table_schema,
       share::schema::ObTableSchema &new_table_schema);
+
+  static int admit_created_foreign_key(
+      share::schema::ObSchemaGuardWrapper &guard,
+      const common::ObIArray<ObTableSchema> &staged_tables,
+      const ObTableSchema &child,
+      const obcall::ObCreateTableArg &create,
+      const obcall::ObCreateForeignKeyArg &argument,
+      ObForeignKeyInfo &foreign_key,
+      const ObTableSchema *&parent,
+      bool &prepare_mock);
 
   static int bind_foreign_key_catalog_columns(
       const obcall::ObCreateForeignKeyArg &argument,

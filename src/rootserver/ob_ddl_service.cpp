@@ -88,6 +88,109 @@ using namespace transaction::tablelock;
 
 namespace sql::command
 {
+struct StoredForeignKeyCatalog
+{
+  const ObCreateForeignKeyArg &argument;
+  const schema::ObTableSchema &child;
+  schema::ObForeignKeyInfo &foreign_key;
+  schema::ObSchemaGuardWrapper *create_guard;
+  schema::ObSchemaGetterGuard *alter_guard;
+  const ObIArray<schema::ObTableSchema> *staged_tables;
+  const schema::ObTableSchema *parent = nullptr;
+};
+
+ForeignKeyCatalogName lookup_foreign_key_catalog_name(StoredForeignKeyCatalog &catalog) noexcept
+{
+  const auto &name = catalog.argument.foreign_key_name_;
+  const auto db = catalog.child.get_database_id();
+  uint64_t id = OB_INVALID_ID;
+  const int code = catalog.create_guard != nullptr
+      ? catalog.create_guard->get_foreign_key_id(db, name, id)
+      : catalog.alter_guard->get_foreign_key_id(db, name, id);
+  return {code, id != OB_INVALID_ID};
+}
+
+int32_t bind_foreign_key_catalog_reference(
+    StoredForeignKeyCatalog &catalog, ForeignKeyCatalogReference reference) noexcept
+{
+  auto &foreign_key = catalog.foreign_key;
+  const auto &arg = catalog.argument;
+  switch (reference) {
+    case ForeignKeyCatalogReference::Copy:
+      foreign_key.fk_ref_type_ = arg.fk_ref_type_;
+      foreign_key.ref_cst_id_ = arg.ref_cst_id_;
+      return OB_SUCCESS;
+    case ForeignKeyCatalogReference::Primary:
+      foreign_key.fk_ref_type_ = schema::FK_REF_TYPE_PRIMARY_KEY;
+      foreign_key.ref_cst_id_ = OB_INVALID_ID;
+      return OB_SUCCESS;
+    case ForeignKeyCatalogReference::Index:
+      return ObResolverUtils::bind_self_foreign_key_index(*catalog.staged_tables, arg, foreign_key);
+    case ForeignKeyCatalogReference::Invalid:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+ForeignKeyCatalogParent lookup_foreign_key_catalog_parent(
+    StoredForeignKeyCatalog &catalog, ForeignKeyCatalogLookup lookup) noexcept
+{
+  int code = OB_SUCCESS;
+  switch (lookup) {
+    case ForeignKeyCatalogLookup::SelfReference:
+      catalog.parent = &catalog.child;
+      break;
+    case ForeignKeyCatalogLookup::StoredId:
+      code = catalog.create_guard->get_table_schema(catalog.argument.parent_table_id_, catalog.parent);
+      break;
+    case ForeignKeyCatalogLookup::EffectiveName:
+      code = catalog.alter_guard->get_table_schema(
+          catalog.argument.parent_database_, catalog.argument.parent_table_, false, catalog.parent);
+      break;
+  }
+  const auto *parent = catalog.parent;
+  if (code != OB_SUCCESS || parent == nullptr) {
+    return {code, false, false, false, false, false};
+  }
+  return {code, true, parent->is_tmp_table(), parent->get_session_id() != 0,
+          parent->is_in_recyclebin(), parent->get_table_id() == catalog.child.get_table_id()};
+}
+
+static int report_foreign_key_catalog_admission(
+    const ForeignKeyCatalogResult &result, const StoredForeignKeyCatalog &catalog)
+{
+  if (result.code != OB_SUCCESS) {
+    return result.code;
+  }
+  using Status = ForeignKeyCatalogStatus;
+  switch (result.status) {
+    case Status::Parent:
+    case Status::TrackParent:
+    case Status::Mock:
+    case Status::ModifyState:
+      return OB_SUCCESS;
+    case Status::DuplicateName: {
+      const ObString &table = catalog.child.get_table_name_str();
+      LOG_USER_ERROR(OB_ERR_DUP_KEY, table.length(), table.ptr());
+      return OB_ERR_DUP_KEY;
+    }
+    case Status::HiddenParent: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(catalog.argument.parent_database_),
+                     helper.convert(catalog.argument.parent_table_));
+      return OB_TABLE_NOT_EXIST;
+    }
+    case Status::MissingParent:
+      return OB_TABLE_NOT_EXIST;
+    case Status::RecycledParent:
+      return OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
+    case Status::ServiceError:
+    case Status::Unexpected:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
 struct ForeignKeyProjectionCatalog
 {
   const ObCreateForeignKeyArg &argument;
@@ -3455,6 +3558,32 @@ int ObDDLService::check_constraint_name_is_exist(share::schema::ObSchemaGetterGu
   return ret;
 }
 
+int ObDDLService::admit_created_foreign_key(
+    schema::ObSchemaGuardWrapper &guard, const ObIArray<ObTableSchema> &staged_tables,
+    const ObTableSchema &child, const ObCreateTableArg &create, const ObCreateForeignKeyArg &argument,
+    ObForeignKeyInfo &foreign_key, const ObTableSchema *&parent, bool &prepare_mock)
+{
+  using namespace sql::command;
+  auto reference = ForeignKeyCatalogReference::Invalid;
+  switch (argument.fk_ref_type_) {
+    case FK_REF_TYPE_PRIMARY_KEY: reference = ForeignKeyCatalogReference::Primary; break;
+    case FK_REF_TYPE_UNIQUE_KEY:
+    case FK_REF_TYPE_NON_UNIQUE_KEY: reference = ForeignKeyCatalogReference::Index; break;
+    default: break;
+  }
+  StoredForeignKeyCatalog catalog{argument, child, foreign_key, &guard, nullptr, &staged_tables};
+  const ForeignKeyCatalogRequest request{
+      ForeignKeyCatalogOperation::Create,
+      0 == argument.parent_table_.case_compare(child.get_table_name_str())
+          && 0 == argument.parent_database_.case_compare(create.db_name_),
+      argument.is_parent_table_mock_, argument.foreign_key_name_.empty(), reference,
+      create.is_inner_, create.schema_.get_session_id() != OB_INVALID_ID};
+  const auto result = admit_foreign_key_catalog(catalog, request);
+  parent = catalog.parent;
+  prepare_mock = result.status == ForeignKeyCatalogStatus::Mock;
+  return report_foreign_key_catalog_admission(result, catalog);
+}
+
 int ObDDLService::deal_with_cst_for_alter_table(
     share::schema::ObSchemaGetterGuard &schema_guard,
     const ObTableSchema *orig_table_schema,
@@ -3502,33 +3631,19 @@ int ObDDLService::deal_with_cst_for_alter_table(
   for (int64_t i = 0; OB_SUCC(ret) && i < alter_table_arg.foreign_key_arg_list_.count(); i++) {
     const ObCreateForeignKeyArg &foreign_key_arg = alter_table_arg.foreign_key_arg_list_.at(i);
     ObForeignKeyInfo foreign_key_info;
-    // Check for duplicate foreign key constraint names
-    if (foreign_key_arg.foreign_key_name_.empty()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      bool is_foreign_key_name_exist = true;
-      if (OB_FAIL(check_constraint_name_is_exist(schema_guard, *table_schema, foreign_key_arg.foreign_key_name_, true, is_foreign_key_name_exist))) {
-      } else if (is_foreign_key_name_exist) {
-        if (foreign_key_arg.is_modify_fk_state_) {
-          // Check whether the constraint is a foreign key constraint
-          uint64_t fk_constraint_id = OB_INVALID_ID;
-          if (OB_FAIL(schema_guard.get_foreign_key_id(table_schema->get_database_id(),
-                                                      foreign_key_arg.foreign_key_name_,
-                                                      fk_constraint_id))) {
-          } else if (OB_INVALID_ID != fk_constraint_id) {
-            // There is a corresponding foreign key, do nothing
-          } else {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        } else {
-          ret = OB_ERR_DUP_KEY;
-          LOG_USER_ERROR(OB_ERR_DUP_KEY, table_schema->get_table_name_str().length(),
-                         table_schema->get_table_name_str().ptr());
-        }
-      }
-    }
-    // Check whether the foreign key constraint name is repeated end
-    if (OB_SUCC(ret) && foreign_key_arg.is_modify_fk_state_) {
+    using namespace sql::command;
+    using Status = ForeignKeyCatalogStatus;
+    StoredForeignKeyCatalog catalog{foreign_key_arg, *table_schema, foreign_key_info, nullptr, &schema_guard, nullptr};
+    const ForeignKeyCatalogRequest request{
+        foreign_key_arg.is_modify_fk_state_ ? ForeignKeyCatalogOperation::AlterState
+                                           : ForeignKeyCatalogOperation::AlterAdd,
+        0 == foreign_key_arg.parent_table_.case_compare(alter_table_schema.get_origin_table_name())
+            && 0 == foreign_key_arg.parent_database_.case_compare(alter_table_schema.get_origin_database_name()),
+        foreign_key_arg.is_parent_table_mock_, foreign_key_arg.foreign_key_name_.empty(),
+        ForeignKeyCatalogReference::Invalid, false, false};
+    const auto admission = admit_foreign_key_catalog(catalog, request);
+    ret = report_foreign_key_catalog_admission(admission, catalog);
+    if (OB_SUCC(ret) && admission.status == Status::ModifyState) {
       bool is_found = false;
       const ObIArray<ObForeignKeyInfo> &foreign_key_infos = orig_table_schema->get_foreign_key_infos();
       for (int64_t i = 0; !is_found && i < foreign_key_infos.count(); ++i) {
@@ -3565,39 +3680,17 @@ int ObDDLService::deal_with_cst_for_alter_table(
         }
       }
     } else {
-      const ObTableSchema *parent_schema = NULL;
       if (OB_SUCC(ret)) {
-        // get parent table schema
-        // Determine whether it is self-referential if ture, partition table schema is child table schema
-        if (0 == foreign_key_arg.parent_table_.case_compare(alter_table_schema.get_origin_table_name())
-              && 0 == foreign_key_arg.parent_database_.case_compare(alter_table_schema.get_origin_database_name())) {
-          parent_schema = table_schema;
-        } else if (OB_FAIL(schema_guard.get_table_schema(
-                                                         foreign_key_arg.parent_database_,
-                                                         foreign_key_arg.parent_table_,
-                                                         false, parent_schema))) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (foreign_key_arg.is_parent_table_mock_) {
-          if (OB_NOT_NULL(parent_schema)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(gen_mock_fk_parent_table_for_create_fk(schema_guard, foreign_key_arg, foreign_key_info,
-                             mock_fk_parent_table_schema))) {
-          }
-        } else if (OB_ISNULL(parent_schema)) {
-          ret = OB_TABLE_NOT_EXIST;
-        } else if (parent_schema->is_in_recyclebin()) {
-          ret = OB_ERR_OPERATION_ON_RECYCLE_OBJECT;
-        } else if (parent_schema->get_table_id() != table_schema->get_table_id()) {
-          // If the reference table is itself, there is no need to update sync_versin_for_cascade_table
-          if (OB_FAIL(alter_table_schema.add_depend_table_id(parent_schema->get_table_id()))) {
-          }
+        if (admission.status == Status::Mock) {
+          ret = gen_mock_fk_parent_table_for_create_fk(
+              schema_guard, foreign_key_arg, foreign_key_info, mock_fk_parent_table_schema);
+        } else if (admission.status == Status::TrackParent) {
+          ret = alter_table_schema.add_depend_table_id(catalog.parent->get_table_id());
         }
       }
       if (OB_SUCC(ret)) {
         ret = bind_foreign_key_catalog_columns(
-            foreign_key_arg, *table_schema, parent_schema, &mock_fk_parent_table_schema, true, foreign_key_info);
+            foreign_key_arg, *table_schema, catalog.parent, &mock_fk_parent_table_schema, true, foreign_key_info);
       }
       // get reference option and foreign key name.
       if (OB_SUCC(ret)) {

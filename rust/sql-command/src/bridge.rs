@@ -344,6 +344,67 @@ mod ffi {
         slot: usize,
     }
 
+    enum ForeignKeyCatalogOperation {
+        Create,
+        AlterAdd,
+        AlterState,
+    }
+
+    enum ForeignKeyCatalogReference {
+        Copy,
+        Primary,
+        Index,
+        Invalid,
+    }
+
+    enum ForeignKeyCatalogLookup {
+        SelfReference,
+        StoredId,
+        EffectiveName,
+    }
+
+    struct ForeignKeyCatalogParent {
+        code: i32,
+        present: bool,
+        temporary: bool,
+        has_session: bool,
+        recycled: bool,
+        same_table_id: bool,
+    }
+
+    struct ForeignKeyCatalogName {
+        code: i32,
+        exists: bool,
+    }
+
+    struct ForeignKeyCatalogRequest {
+        operation: ForeignKeyCatalogOperation,
+        self_reference: bool,
+        mock: bool,
+        empty_name: bool,
+        reference: ForeignKeyCatalogReference,
+        inner: bool,
+        child_has_session: bool,
+    }
+
+    enum ForeignKeyCatalogStatus {
+        Parent,
+        TrackParent,
+        Mock,
+        ModifyState,
+        ServiceError,
+        Unexpected,
+        DuplicateName,
+        MissingParent,
+        HiddenParent,
+        RecycledParent,
+    }
+
+    struct ForeignKeyCatalogResult {
+        code: i32,
+        status: ForeignKeyCatalogStatus,
+    }
+
     enum ForeignKeyProjectionSide {
         Child,
         Parent,
@@ -5389,6 +5450,14 @@ mod ffi {
         fn read_foreign_key_column_pair(
             reader: Pin<&mut ForeignKeyColumnReader>, slot: usize,
         ) -> ForeignKeyStoragePair;
+        type StoredForeignKeyCatalog;
+        fn lookup_foreign_key_catalog_name(catalog: Pin<&mut StoredForeignKeyCatalog>) -> ForeignKeyCatalogName;
+        fn bind_foreign_key_catalog_reference(
+            catalog: Pin<&mut StoredForeignKeyCatalog>, reference: ForeignKeyCatalogReference,
+        ) -> i32;
+        fn lookup_foreign_key_catalog_parent(
+            catalog: Pin<&mut StoredForeignKeyCatalog>, lookup: ForeignKeyCatalogLookup,
+        ) -> ForeignKeyCatalogParent;
         type ForeignKeyProjectionCatalog;
         fn read_foreign_key_projection_column(
             catalog: &ForeignKeyProjectionCatalog, side: ForeignKeyProjectionSide, slot: usize,
@@ -6632,6 +6701,9 @@ mod ffi {
             reader: Pin<&mut ForeignKeyColumnReader>, child_count: usize, parent_count: usize,
             max_columns: usize, same_table: bool,
         ) -> ForeignKeyColumnDiagnostic;
+        fn admit_foreign_key_catalog(
+            catalog: Pin<&mut StoredForeignKeyCatalog>, request: &ForeignKeyCatalogRequest,
+        ) -> ForeignKeyCatalogResult;
         fn project_foreign_key_columns(
             catalog: Pin<&mut ForeignKeyProjectionCatalog>, child_count: usize,
             parent_count: usize, mock: bool, first: ForeignKeyProjectionSide,
@@ -9643,6 +9715,95 @@ fn validate_foreign_key_column_types(
         Err(ColumnError::Incompatible) => Wire::Incompatible,
         Err(ColumnError::ShortChildColumn) => Wire::ShortChildColumn,
     }
+}
+
+struct ForeignKeyCatalog<'a>(Pin<&'a mut ffi::StoredForeignKeyCatalog>);
+
+impl crate::foreign_key::CatalogAdmission for ForeignKeyCatalog<'_> {
+    type Error = i32;
+
+    fn name_exists(&mut self) -> Result<bool, i32> {
+        let result = ffi::lookup_foreign_key_catalog_name(self.0.as_mut());
+        service_result(result.code).map(|()| result.exists)
+    }
+
+    fn bind_reference(&mut self, reference: crate::foreign_key::CatalogReference) -> Result<(), i32> {
+        use crate::foreign_key::CatalogReference;
+        use ffi::ForeignKeyCatalogReference as Wire;
+        let wire = match reference {
+            CatalogReference::Copy => Wire::Copy,
+            CatalogReference::Primary => Wire::Primary,
+            CatalogReference::Index => Wire::Index,
+            CatalogReference::Invalid => Wire::Invalid,
+        };
+        service_result(ffi::bind_foreign_key_catalog_reference(self.0.as_mut(), wire))
+    }
+
+    fn lookup_parent(
+        &mut self,
+        lookup: crate::foreign_key::CatalogParentLookup,
+    ) -> Result<Option<crate::foreign_key::CatalogParent>, i32> {
+        use crate::foreign_key::{CatalogParent, CatalogParentLookup};
+        use ffi::ForeignKeyCatalogLookup as Wire;
+        let lookup = match lookup {
+            CatalogParentLookup::SelfReference => Wire::SelfReference,
+            CatalogParentLookup::StoredId => Wire::StoredId,
+            CatalogParentLookup::EffectiveName => Wire::EffectiveName,
+        };
+        let parent = ffi::lookup_foreign_key_catalog_parent(self.0.as_mut(), lookup);
+        service_result(parent.code).map(|()| {
+            parent.present.then_some(CatalogParent {
+                temporary: parent.temporary,
+                has_session: parent.has_session,
+                recycled: parent.recycled,
+                same_table_id: parent.same_table_id,
+            })
+        })
+    }
+}
+
+fn admit_foreign_key_catalog(
+    catalog: Pin<&mut ffi::StoredForeignKeyCatalog>,
+    request: &ffi::ForeignKeyCatalogRequest,
+) -> ffi::ForeignKeyCatalogResult {
+    use crate::foreign_key::{CatalogAdmissionError, CatalogOperation, CatalogReference, CatalogRequest, CatalogTarget};
+    use ffi::ForeignKeyCatalogOperation as Operation;
+    use ffi::ForeignKeyCatalogReference as Reference;
+    use ffi::ForeignKeyCatalogStatus as Status;
+
+    let operation = match request.operation {
+        Operation::Create => CatalogOperation::Create,
+        Operation::AlterAdd => CatalogOperation::AlterAdd,
+        Operation::AlterState => CatalogOperation::AlterState,
+        _ => return ffi::ForeignKeyCatalogResult { code: 0, status: Status::Unexpected },
+    };
+    let reference = match request.reference {
+        Reference::Primary => CatalogReference::Primary,
+        Reference::Index => CatalogReference::Index,
+        _ => CatalogReference::Invalid,
+    };
+    let request = CatalogRequest {
+        operation,
+        reference,
+        self_reference: request.self_reference,
+        mock: request.mock,
+        empty_name: request.empty_name,
+        inner: request.inner,
+        child_has_session: request.child_has_session,
+    };
+    let (code, status) = match crate::foreign_key::admit_catalog_foreign_key(&mut ForeignKeyCatalog(catalog), request) {
+        Ok(CatalogTarget::Parent) => (0, Status::Parent),
+        Ok(CatalogTarget::TrackParent) => (0, Status::TrackParent),
+        Ok(CatalogTarget::Mock) => (0, Status::Mock),
+        Ok(CatalogTarget::ModifyState) => (0, Status::ModifyState),
+        Err(CatalogAdmissionError::Service(code)) => (code, Status::ServiceError),
+        Err(CatalogAdmissionError::Unexpected) => (0, Status::Unexpected),
+        Err(CatalogAdmissionError::DuplicateName) => (0, Status::DuplicateName),
+        Err(CatalogAdmissionError::MissingParent) => (0, Status::MissingParent),
+        Err(CatalogAdmissionError::HiddenParent) => (0, Status::HiddenParent),
+        Err(CatalogAdmissionError::RecycledParent) => (0, Status::RecycledParent),
+    };
+    ffi::ForeignKeyCatalogResult { code, status }
 }
 
 impl From<crate::foreign_key::ProjectionSide> for ffi::ForeignKeyProjectionSide {

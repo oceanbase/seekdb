@@ -57,6 +57,16 @@ ForeignKeyIndexFacts read_foreign_key_index(
     ForeignKeyIndexCatalog &catalog, size_t slot, bool unique_only) noexcept;
 rust::Slice<const uint8_t> foreign_key_index_column(const ForeignKeyIndexCatalog &catalog, size_t slot) noexcept;
 bool foreign_key_column_names_equal(rust::Slice<const uint8_t> left, rust::Slice<const uint8_t> right) noexcept;
+struct StoredForeignKeyCatalog;
+struct ForeignKeyCatalogName;
+enum class ForeignKeyCatalogReference : uint8_t;
+enum class ForeignKeyCatalogLookup : uint8_t;
+struct ForeignKeyCatalogParent;
+ForeignKeyCatalogName lookup_foreign_key_catalog_name(StoredForeignKeyCatalog &catalog) noexcept;
+int32_t bind_foreign_key_catalog_reference(
+    StoredForeignKeyCatalog &catalog, ForeignKeyCatalogReference reference) noexcept;
+ForeignKeyCatalogParent lookup_foreign_key_catalog_parent(
+    StoredForeignKeyCatalog &catalog, ForeignKeyCatalogLookup lookup) noexcept;
 struct ForeignKeyProjectionCatalog;
 enum class ForeignKeyProjectionSide : uint8_t;
 struct ForeignKeyProjectionColumn;
