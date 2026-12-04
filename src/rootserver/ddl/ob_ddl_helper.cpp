@@ -100,6 +100,8 @@ struct SchemaDependencyCatalog
   const ObIArray<ObBasedSchemaObjectInfo> &dependencies;
   ObArray<ObSchemaIdVersion> tables;
   ObArray<ObSchemaIdVersion> mocks;
+  const obcall::ObCreateTableArg *create_table = nullptr;
+  const ObMockFKParentTableSchema *replacement = nullptr;
 };
 
 SchemaDependencyEntry read_schema_dependency(const SchemaDependencyCatalog &catalog, size_t slot) noexcept
@@ -141,6 +143,47 @@ SchemaDependencyVersion read_schema_dependency_version(
   const auto &versions = kind == SchemaDependencyKind::Table ? catalog.tables : catalog.mocks;
   const auto &row = versions.at(slot);
   return {row.get_schema_id(), row.get_schema_version()};
+}
+
+CreateForeignKeyParent read_create_foreign_key_parent(const SchemaDependencyCatalog &catalog, size_t slot) noexcept
+{
+  const auto &foreign_key = catalog.create_table->foreign_key_arg_list_.at(slot);
+  return {foreign_key.parent_table_id_, foreign_key.is_parent_table_mock_};
+}
+
+ReplacedMockChildren load_replaced_mock_children(SchemaDependencyCatalog &catalog, uint64_t id) noexcept
+{
+  const int code = catalog.guard.get_mock_fk_parent_table_schema(id, catalog.replacement);
+  const bool present = code == OB_SUCCESS && catalog.replacement != nullptr;
+  const size_t count = present ? catalog.replacement->get_foreign_key_infos().count() : 0;
+  return {code, present, count};
+}
+
+MockChildPresence read_replaced_mock_child(SchemaDependencyCatalog &catalog, size_t slot) noexcept
+{
+  const uint64_t id = catalog.replacement->get_foreign_key_infos().at(slot).child_table_id_;
+  const ObTableSchema *table = nullptr;
+  const int code = catalog.guard.get_table_schema(id, table);
+  return {code, table != nullptr};
+}
+
+static int schema_dependency_code(SchemaDependencyResult result)
+{
+  switch (result.status) {
+    case SchemaDependencyStatus::Valid:
+      return OB_SUCCESS;
+    case SchemaDependencyStatus::ServiceError:
+      return result.code;
+    case SchemaDependencyStatus::Allocation:
+      return OB_ALLOCATE_MEMORY_FAILED;
+    case SchemaDependencyStatus::Unsupported:
+      return OB_NOT_SUPPORTED;
+    case SchemaDependencyStatus::Conflict:
+      return OB_ERR_PARALLEL_DDL_CONFLICT;
+    case SchemaDependencyStatus::MissingMockParent:
+      return OB_ERR_UNEXPECTED;
+  }
+  return OB_ERR_UNEXPECTED;
 }
 
 struct CreatedConstraintCatalog
@@ -309,18 +352,17 @@ int ObDDLHelper::check_based_schema_objects_(const common::ObIArray<share::schem
   }
   using namespace oceanbase::sql::command;
   SchemaDependencyCatalog catalog{schema_guard_wrapper_, based_schema_object_infos, {}, {}};
-  const auto result = check_create_schema_dependencies(catalog, based_schema_object_infos.count());
-  switch (result.status) {
-    case SchemaDependencyStatus::Valid:
-      return OB_SUCCESS;
-    case SchemaDependencyStatus::ServiceError:
-      return result.code;
-    case SchemaDependencyStatus::Allocation:
-      return OB_ALLOCATE_MEMORY_FAILED;
-    case SchemaDependencyStatus::Unsupported:
-      return OB_NOT_SUPPORTED;
-    case SchemaDependencyStatus::Conflict:
-      return OB_ERR_PARALLEL_DDL_CONFLICT;
+  return schema_dependency_code(check_create_schema_dependencies(catalog, based_schema_object_infos.count()));
+}
+
+int ObDDLHelper::check_create_table_dependencies_(const obcall::ObCreateTableArg &arg, uint64_t replacement_id)
+{
+  if (const int code = check_inner_stat_(); code != OB_SUCCESS) {
+    return code;
   }
-  return OB_ERR_UNEXPECTED;
+  using namespace oceanbase::sql::command;
+  const auto &dependencies = arg.based_schema_object_infos_;
+  SchemaDependencyCatalog catalog{schema_guard_wrapper_, dependencies, {}, {}, &arg};
+  return schema_dependency_code(check_create_table_dependencies(catalog, dependencies.count(),
+      arg.foreign_key_arg_list_.count(), replacement_id != OB_INVALID_ID, replacement_id));
 }

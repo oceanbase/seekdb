@@ -94,60 +94,8 @@ int ObCreateTableHelper::check_schemas_()
 
 int ObCreateTableHelper::check_ddl_conflict_()
 {
-  int ret = OB_SUCCESS;
-  const int64_t start_ts =  ObTimeUtility::current_time();
-  if (OB_FAIL(check_inner_stat_())) {
-  } else if (!arg_.is_need_check_based_schema_objects()) {
-    // skip
-  } else {
-    // check schema object infos are all existed.
-    for (int64_t i = 0; OB_SUCC(ret) && (i < arg_.based_schema_object_infos_.count()); ++i) {
-      const ObBasedSchemaObjectInfo &info = arg_.based_schema_object_infos_.at(i);
-      if (MOCK_FK_PARENT_TABLE_SCHEMA == info.schema_type_
-          || TABLE_SCHEMA == info.schema_type_) {
-        bool find = false;
-        for (int64_t j = 0; OB_SUCC(ret) && !find && j < arg_.foreign_key_arg_list_.count(); j++) {
-          const obcall::ObCreateForeignKeyArg &foreign_key_arg = arg_.foreign_key_arg_list_.at(j);
-          if (MOCK_FK_PARENT_TABLE_SCHEMA == info.schema_type_
-              && foreign_key_arg.is_parent_table_mock_
-              && info.schema_id_ == foreign_key_arg.parent_table_id_) {
-            find = true;
-          } else if (TABLE_SCHEMA == info.schema_type_
-                     && !foreign_key_arg.is_parent_table_mock_
-                     && info.schema_id_ == foreign_key_arg.parent_table_id_) {
-            find = true;
-          }
-        } // end for
-        if (OB_SUCC(ret) && !find) {
-          ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-        }
-      }
-    } // end for
-
-    if (FAILEDx(check_based_schema_objects_(arg_.based_schema_object_infos_))) {
-    }
-
-    // for replace mock fk parent table:
-    // 1. check child tables still exist.
-    if (OB_SUCC(ret) && OB_INVALID_ID != replace_mock_fk_parent_table_id_) {
-      const ObMockFKParentTableSchema *mock_fk_parent_table = NULL;
-      if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_schema(
-          replace_mock_fk_parent_table_id_, mock_fk_parent_table))) {
-      } else if (OB_ISNULL(mock_fk_parent_table)) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < mock_fk_parent_table->get_foreign_key_infos().count(); i++) {
-        const ObForeignKeyInfo &foreign_key = mock_fk_parent_table->get_foreign_key_infos().at(i);
-        const uint64_t child_table_id = foreign_key.child_table_id_;
-        const ObTableSchema *child_table = NULL;
-        if (OB_FAIL(schema_guard_wrapper_.get_table_schema(child_table_id, child_table))) {
-        } else if (OB_ISNULL(child_table)) {
-          ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-        }
-      } // end for
-    }
-
-  }
+  const int64_t start_ts = ObTimeUtility::current_time();
+  const int ret = check_create_table_dependencies_(arg_, replace_mock_fk_parent_table_id_);
   const int64_t cost_ts = ObTimeUtility::current_time() - start_ts;
   LOG_INFO("check ddl confict", KR(ret), K(cost_ts));
   return ret;

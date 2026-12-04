@@ -427,12 +427,29 @@ mod ffi {
         count: usize,
     }
 
+    struct CreateForeignKeyParent {
+        id: u64,
+        mock: bool,
+    }
+
+    struct ReplacedMockChildren {
+        code: i32,
+        present: bool,
+        count: usize,
+    }
+
+    struct MockChildPresence {
+        code: i32,
+        present: bool,
+    }
+
     enum SchemaDependencyStatus {
         Valid,
         ServiceError,
         Allocation,
         Unsupported,
         Conflict,
+        MissingMockParent,
     }
 
     struct SchemaDependencyResult {
@@ -5627,6 +5644,9 @@ mod ffi {
         fn read_schema_dependency_version(
             catalog: &SchemaDependencyCatalog, kind: SchemaDependencyKind, slot: usize,
         ) -> SchemaDependencyVersion;
+        fn read_create_foreign_key_parent(catalog: &SchemaDependencyCatalog, slot: usize) -> CreateForeignKeyParent;
+        fn load_replaced_mock_children(catalog: Pin<&mut SchemaDependencyCatalog>, id: u64) -> ReplacedMockChildren;
+        fn read_replaced_mock_child(catalog: Pin<&mut SchemaDependencyCatalog>, slot: usize) -> MockChildPresence;
         type CreatePrefetchCatalog;
         fn read_prefetch_database_id(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize) -> PrefetchDatabaseId;
         fn read_prefetch_database_state(catalog: Pin<&mut CreatePrefetchCatalog>, database: u64) -> PrefetchDatabaseState;
@@ -7013,6 +7033,10 @@ mod ffi {
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
         fn check_create_schema_dependencies(catalog: Pin<&mut SchemaDependencyCatalog>, count: usize) -> SchemaDependencyResult;
+        fn check_create_table_dependencies(
+            catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, foreign_keys: usize,
+            replace_mock: bool, replacement_id: u64,
+        ) -> SchemaDependencyResult;
         fn prefetch_create_catalog(
             catalog: Pin<&mut CreatePrefetchCatalog>, temporary: bool, inner: bool, parents: usize,
         ) -> PrefetchResult;
@@ -12615,20 +12639,54 @@ impl crate::schema_dependency::Versions for SchemaDependencyWire<'_> {
     }
 }
 
-fn check_create_schema_dependencies(
-    catalog: Pin<&mut ffi::SchemaDependencyCatalog>, count: usize,
+impl crate::schema_dependency::CreateTableCatalog for SchemaDependencyWire<'_> {
+    fn foreign_key_parent(&self, slot: usize) -> crate::schema_dependency::ForeignKeyParent {
+        let parent = ffi::read_create_foreign_key_parent(&self.0, slot);
+        crate::schema_dependency::ForeignKeyParent { id: parent.id, mock: parent.mock }
+    }
+
+    fn load_mock_parent(&mut self, id: u64) -> Result<Option<usize>, i32> {
+        let result = ffi::load_replaced_mock_children(self.0.as_mut(), id);
+        service_result(result.code).map(|()| result.present.then_some(result.count))
+    }
+
+    fn mock_child_exists(&mut self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::read_replaced_mock_child(self.0.as_mut(), slot);
+        service_result(result.code).map(|()| result.present)
+    }
+}
+
+fn schema_dependency_result(
+    result: Result<(), crate::schema_dependency::DependencyError<i32>>,
 ) -> ffi::SchemaDependencyResult {
-    use crate::schema_dependency::{check, DependencyError};
+    use crate::schema_dependency::DependencyError;
     use ffi::SchemaDependencyStatus as Status;
 
-    let (status, code) = match check(&mut SchemaDependencyWire(catalog), count) {
+    let (status, code) = match result {
         Ok(()) => (Status::Valid, 0),
         Err(DependencyError::Service(code)) => (Status::ServiceError, code),
         Err(DependencyError::Allocation) => (Status::Allocation, 0),
         Err(DependencyError::Unsupported) => (Status::Unsupported, 0),
         Err(DependencyError::Conflict) => (Status::Conflict, 0),
+        Err(DependencyError::MissingMockParent) => (Status::MissingMockParent, 0),
     };
     ffi::SchemaDependencyResult { status, code }
+}
+
+fn check_create_schema_dependencies(
+    catalog: Pin<&mut ffi::SchemaDependencyCatalog>, count: usize,
+) -> ffi::SchemaDependencyResult {
+    schema_dependency_result(crate::schema_dependency::check(&mut SchemaDependencyWire(catalog), count))
+}
+
+fn check_create_table_dependencies(
+    catalog: Pin<&mut ffi::SchemaDependencyCatalog>, dependencies: usize, foreign_keys: usize,
+    replace_mock: bool, replacement_id: u64,
+) -> ffi::SchemaDependencyResult {
+    schema_dependency_result(crate::schema_dependency::check_create_table(
+        &mut SchemaDependencyWire(catalog), dependencies, foreign_keys,
+        replace_mock.then_some(replacement_id),
+    ))
 }
 
 fn prefetch_slot(subject: crate::create_catalog::Subject) -> usize {
