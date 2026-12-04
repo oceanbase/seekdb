@@ -57,6 +57,22 @@ ObMySQLField point_field(const NativePointColumn &column)
   field.flags_ = BINARY_FLAG | (column.nullable ? 0 : NOT_NULL_FLAG);
   return field;
 }
+
+int native_stack_bounds(size_t &low, size_t &high)
+{
+  void *address = nullptr;
+  size_t size = 0;
+  int ret = get_stackattr(address, size);
+  if (OB_SUCC(ret)) {
+    low = reinterpret_cast<uintptr_t>(address);
+    if (size == 0 || low > UINTPTR_MAX - size) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      high = low + size;
+    }
+  }
+  return ret;
+}
 } // namespace
 
 int native_connection_error(const NativeConnectionResult &result)
@@ -72,6 +88,8 @@ int native_connection_error(const NativeConnectionResult &result)
     case NativeConnectionCode::UnknownTable: return OB_TABLE_NOT_EXIST;
     case NativeConnectionCode::UnknownColumn: return OB_ERR_BAD_FIELD_ERROR;
     case NativeConnectionCode::TableAccessDenied: return OB_ERR_NO_TABLE_PRIVILEGE;
+    case NativeConnectionCode::OutOfRange: return OB_DATA_OUT_OF_RANGE;
+    case NativeConnectionCode::NullKey: return OB_BAD_NULL_ERROR;
     case NativeConnectionCode::TooManyStatements: return OB_ERR_TOO_MANY_PS;
     case NativeConnectionCode::UnknownStatement: return OB_EER_UNKNOWN_STMT_HANDLER;
     case NativeConnectionCode::Engine: return result.engine_error;
@@ -101,27 +119,23 @@ int MPNative::process()
   }
   const auto data = rust::Slice<const uint8_t>(
       reinterpret_cast<const uint8_t *>(text.ptr()), text.length());
+  size_t low = 0;
+  size_t high = 0;
+  if ((packet.get_cmd() == COM_QUERY || packet.get_cmd() == COM_STMT_PREPARE)
+      && OB_FAIL(native_stack_bounds(low, high))) {
+    return send_error_packet(ret, nullptr);
+  }
   NativeConnectionResult result{};
   switch (packet.get_cmd()) {
     case COM_INIT_DB:
       result = connection.native_use_database(data);
       break;
     case COM_QUERY:
-      result = connection.native_transaction_command(data, 60UL * 1000 * 1000);
+      result = connection.native_query(data, 60UL * 1000 * 1000, low, high);
       break;
     case COM_STMT_PREPARE: {
-      void *address = nullptr;
-      size_t size = 0;
-      if (OB_FAIL(get_stackattr(address, size))) {
-        break;
-      }
-      const uintptr_t low = reinterpret_cast<uintptr_t>(address);
-      if (size == 0 || low > UINTPTR_MAX - size) {
-        ret = OB_ERR_UNEXPECTED;
-        break;
-      }
       rust::Vec<NativePointColumn> columns;
-      result = connection.native_prepare(data, low, low + size, columns);
+      result = connection.native_prepare(data, low, high, columns);
       if (NativeConnectionCode::Ok == result.code) {
         return reply_to_prepare(result.statement_id, result.count, columns,
                                 native_connection_status(connection));
@@ -149,6 +163,7 @@ int MPNative::process()
     OMPKOK ok;
     ok.set_capability(get_conn()->cap_flags_);
     ok.set_server_status(native_connection_status(connection));
+    ok.set_affected_rows(result.affected_rows);
     ret = response_packet(ok);
   } else {
     ret = send_error_packet(ret, nullptr);

@@ -17,10 +17,11 @@
 use std::collections::BTreeSet;
 
 use cxx::UniquePtr;
+use sql_parser::Node;
 use sql_types::TextCollation;
 
 use crate::bridge::ffi::{
-    NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativePrincipal,
+    NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnType, NativePrincipal,
     native_catalog_stamp, open_native_catalog,
 };
 
@@ -217,6 +218,32 @@ impl Catalog<'_, EngineSnapshot> {
         check_code(self.snapshot.handle.pin_mut().columns(table.id(), &mut columns))?;
         Ok(columns)
     }
+}
+
+pub(crate) fn row_columns(columns: &[NativeColumnDefinition])
+    -> Option<(&NativeColumnDefinition, &NativeColumnDefinition)>
+{
+    let [first, second] = columns else {
+        return None;
+    };
+    let (key, payload) = if first.key_position == 1 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    (key.key_position == 1
+        && matches!(key.data_type, NativeColumnType::Signed32 | NativeColumnType::Signed64)
+        && payload.key_position == 0
+        && payload.data_type == NativeColumnType::Varbinary
+        && columns.iter().all(|column| column.visible && !column.generated))
+        .then_some((key, payload))
+}
+
+pub(crate) fn unqualified_column_name(node: &Node) -> Option<&[u8]> {
+    let [name] = node.column_path()? else {
+        return None;
+    };
+    Some(name.as_text())
 }
 
 impl<S: SnapshotSource> Catalog<'_, S> {

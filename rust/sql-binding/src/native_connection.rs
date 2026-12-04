@@ -24,6 +24,7 @@ use crate::bridge::ffi::{
     NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow,
 };
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
+use crate::native_insert::{InsertError, bind_insert};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
 
@@ -72,10 +73,10 @@ impl NativeConnection {
         }
     }
 
-    pub fn native_transaction_command(&mut self, sql: &[u8], timeout_us: u64) -> Reply {
-        match sql_parser::transaction_command(
-            sql[..sql_parser::normalized_sql_length(sql)].trim_ascii(),
-        ) {
+    pub fn native_query(&mut self, sql: &[u8], timeout_us: u64, low: usize, high: usize) -> Reply {
+        let sql = sql[..sql_parser::normalized_sql_length(sql)].trim_ascii();
+        let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
+        match sql_parser::transaction_command(transaction) {
             TransactionCommand::Begin => {
                 if let Some(transaction) = self.transaction.take() {
                     if let Err(error) = transaction.commit() {
@@ -98,8 +99,28 @@ impl NativeConnection {
                 Some(transaction) => finish(transaction.rollback()),
                 None => reply(Code::Ok),
             },
-            _ => reply(Code::Unsupported),
+            _ => self.insert_sql(sql, Duration::from_micros(timeout_us), StackBounds { low, high }),
         }
+    }
+
+    fn insert_sql(&mut self, sql: &[u8], timeout: Duration, bounds: StackBounds) -> Reply {
+        let Ok(parsed) = sql_parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
+            return reply(Code::Syntax);
+        };
+        let plan = match bind_insert(&self.session, parsed.root()) {
+            Ok(plan) => plan,
+            Err(InsertError::Catalog(error)) => return query_catalog_error(error),
+            Err(InsertError::Unsupported) => return reply(Code::Unsupported),
+            Err(InsertError::UnknownColumn) => return reply(Code::UnknownColumn),
+            Err(InsertError::OutOfRange) => return reply(Code::OutOfRange),
+            Err(InsertError::NullKey) => return reply(Code::NullKey),
+        };
+        let result = with_transaction(&self.session, &mut self.transaction, timeout, |transaction| {
+            let mut statement = transaction.statement(&self.session)?;
+            let result = statement.insert(&plan.table, plan.key, plan.payload.as_deref());
+            result.and(statement.finish())
+        });
+        result.map_or_else(execution_error, |_| Reply { affected_rows: 1, ..reply(Code::Ok) })
     }
 
     pub fn native_prepare(
@@ -172,15 +193,8 @@ impl NativeConnection {
         };
         let key = key.filter(|value| plan.key_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
         if let Some(key) = key {
-            let result = if let Some(active) = &mut self.transaction {
-                point_read(&self.session, active, plan, key, row)
-            } else {
-                ActiveTransaction::begin(&self.session, Duration::from_secs(60))
-                    .and_then(|mut transaction| {
-                        point_read(&self.session, &mut transaction, plan, key, row)?;
-                        transaction.commit()
-                    })
-            };
+            let result = with_transaction(&self.session, &mut self.transaction, Duration::from_secs(60),
+                |transaction| point_read(&self.session, transaction, plan, key, row));
             if let Err(error) = result {
                 return execution_error(error);
             }
@@ -207,7 +221,7 @@ impl NativeConnection {
 }
 
 fn reply(code: Code) -> Reply {
-    Reply { code, engine_error: 0, statement_id: 0, count: 0 }
+    Reply { code, engine_error: 0, statement_id: 0, count: 0, affected_rows: 0 }
 }
 
 fn finish(result: Result<(), ExecutionError>) -> Reply {
@@ -250,4 +264,16 @@ fn point_read(
         }
     });
     result.and(statement.finish())
+}
+
+fn with_transaction(
+    session: &Session, active: &mut Option<ActiveTransaction>, timeout: Duration,
+    operation: impl FnOnce(&mut ActiveTransaction) -> Result<(), ExecutionError>,
+) -> Result<(), ExecutionError> {
+    if let Some(transaction) = active {
+        return operation(transaction);
+    }
+    let mut transaction = ActiveTransaction::begin(session, timeout)?;
+    operation(&mut transaction)?;
+    transaction.commit()
 }

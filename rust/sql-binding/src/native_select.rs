@@ -17,7 +17,9 @@
 use sql_parser::{BinaryOperator, LiteralKind, Node, Parsed};
 
 use crate::bridge::ffi::{NativeColumnDefinition, NativeColumnType, NativePointColumn};
-use crate::native_catalog::{Access, CatalogError, Session, Table, name_matches};
+use crate::native_catalog::{
+    Access, CatalogError, Session, Table, name_matches, row_columns, unqualified_column_name,
+};
 
 pub(crate) struct PointSelect {
     pub table: Table,
@@ -70,21 +72,16 @@ pub(crate) fn bind_point_select(
         return Err(Unsupported);
     }
     let projection = projections.next().ok_or(Unsupported)?;
-    let key_name = column_name(key_node).ok_or(Unsupported)?;
-    let payload_name = column_name(projection.expression()).ok_or(Unsupported)?;
+    let key_name = unqualified_column_name(key_node).ok_or(Unsupported)?;
+    let payload_name = unqualified_column_name(projection.expression()).ok_or(Unsupported)?;
 
     let mut catalog = session.catalog()?;
     let table = catalog.resolve(source.database.map(Node::as_text), source.name.as_text(), Access::Select)?;
     let columns = catalog.columns(&table)?;
-    let key = lookup(&columns, key_name).ok_or(UnknownColumn)?;
-    let payload = lookup(&columns, payload_name).ok_or(UnknownColumn)?;
-    if key.key_position != 1
-        || !matches!(key.data_type, NativeColumnType::Signed32 | NativeColumnType::Signed64)
-        || payload.key_position != 0
-        || payload.data_type != NativeColumnType::Varbinary
-        || columns.len() != 2
-        || columns.iter().any(|column| column.generated || !column.visible)
-    {
+    let bound_key = lookup(&columns, key_name).ok_or(UnknownColumn)?;
+    let bound_payload = lookup(&columns, payload_name).ok_or(UnknownColumn)?;
+    let (key, payload) = row_columns(&columns).ok_or(Unsupported)?;
+    if !std::ptr::eq(bound_key, key) || !std::ptr::eq(bound_payload, payload) {
         return Err(Unsupported);
     }
     let (database, table_name) = table.names();
@@ -102,13 +99,6 @@ pub(crate) fn bind_point_select(
 
 fn placeholder(node: &Node) -> bool {
     node.literal().is_some_and(|literal| literal.kind == LiteralKind::Placeholder)
-}
-
-fn column_name(node: &Node) -> Option<&[u8]> {
-    let [name] = node.column_path()? else {
-        return None;
-    };
-    Some(name.as_text())
 }
 
 fn lookup<'a>(columns: &'a [NativeColumnDefinition], name: &[u8]) -> Option<&'a NativeColumnDefinition> {

@@ -245,6 +245,16 @@ impl Node {
         Some(rows.children.iter().map(row_elements))
     }
 
+    pub fn plain_values_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
+        if !self.children.iter().all(|child| {
+            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows)
+        }) {
+            return None;
+        }
+        let (table, columns) = self.simple_insert_target()?;
+        table.partitions.is_empty().then_some((table, columns))
+    }
+
     pub fn insert_set_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
         let assignments = child(self, Kind::InsertAssignments)?;
         Some(assignments.children.iter().map(assignment_pair))

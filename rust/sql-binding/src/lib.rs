@@ -21,6 +21,7 @@ mod constraint;
 pub mod catalog;
 pub mod native_catalog;
 mod native_connection;
+mod native_insert;
 mod native_select;
 pub mod native_transaction;
 mod cte;

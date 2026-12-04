@@ -40,6 +40,8 @@ pub(crate) mod ffi {
         UnknownTable,
         UnknownColumn,
         TableAccessDenied,
+        OutOfRange,
+        NullKey,
         TooManyStatements,
         UnknownStatement,
         Internal,
@@ -51,6 +53,7 @@ pub(crate) mod ffi {
         engine_error: i32,
         statement_id: u32,
         count: u16,
+        affected_rows: u64,
     }
 
     #[derive(Clone)]
@@ -93,7 +96,9 @@ pub(crate) mod ffi {
         fn new_native_connection(tenant: u64, connection: u32, user: u64, roles: &[u64]) -> Box<NativeConnection>;
         fn native_in_transaction(self: &NativeConnection) -> bool;
         fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
-        fn native_transaction_command(self: &mut NativeConnection, sql: &[u8], timeout_us: u64) -> NativeConnectionResult;
+        fn native_query(
+            self: &mut NativeConnection, sql: &[u8], timeout_us: u64, low: usize, high: usize,
+        ) -> NativeConnectionResult;
         fn native_prepare(
             self: &mut NativeConnection, sql: &[u8], low: usize, high: usize,
             columns: &mut Vec<NativePointColumn>,
