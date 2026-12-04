@@ -49,7 +49,8 @@ use crate::index_build::{
 };
 use crate::index_definition::{
     self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
-    GlobalIndexError, IndexExpressionKind, IndexFinalization, IndexLayout, IndexStorage, IndexTable, InlinePrimaryKey,
+    GlobalIndexError, GlobalIndexSchemaStep, GlobalIndexTarget, IndexExpressionKind,
+    IndexFinalization, IndexLayout, IndexStorage, IndexTable, InlinePrimaryKey,
     TableIndex, TableIndexError, TableIndexPlacement,
 };
 use crate::index_name::IndexNameHistory;
@@ -1488,6 +1489,7 @@ mod ffi {
         GlobalMultivalue,
         GlobalVector,
         GlobalSpatialOnPartitionedTable,
+        GlobalWrongObject,
         VectorOnView,
     }
 
@@ -1674,13 +1676,26 @@ mod ffi {
     }
 
     enum IndexFinalizationStep {
-        GlobalSchema,
         InheritBlockSize,
         VectorMetadata,
         VectorEnvironment,
         CheckSupport,
         TableDependency,
         UdtDependencies,
+    }
+
+    struct GlobalIndexTargetResult {
+        code: i32,
+        allow_system_ddl: bool,
+        is_base_table: bool,
+    }
+
+    enum GlobalIndexSchemaWrite {
+        CopyTable,
+        CopyArgument,
+        BindKeys,
+        BuildColumns,
+        PublishSchema,
     }
 
     struct IndexBuildSubmission {
@@ -6378,6 +6393,12 @@ mod ffi {
             use_hash: bool,
         ) -> IndexOptionsResult;
         fn apply_index_build_layout(ctx: Pin<&mut IndexDefinitionAdapter>, layout: IndexBuildLayout) -> i32;
+        fn lookup_global_index_target(ctx: Pin<&mut IndexDefinitionAdapter>) -> GlobalIndexTargetResult;
+        fn with_global_index_schema(ctx: Pin<&mut IndexDefinitionAdapter>) -> i32;
+        type GlobalIndexSchemaWriter;
+        fn write_global_index_schema(
+            ctx: Pin<&mut GlobalIndexSchemaWriter>, step: GlobalIndexSchemaWrite,
+        ) -> i32;
         fn apply_index_build_partition(ctx: Pin<&mut IndexDefinitionAdapter>, partition: &BoundPartition<'_>) -> i32;
         fn set_index_build_existence(ctx: Pin<&mut IndexDefinitionAdapter>, if_not_exists: bool);
         fn apply_index_build_hint(ctx: Pin<&mut IndexDefinitionAdapter>, hint: DdlParallelHint) -> i32;
@@ -7966,6 +7987,7 @@ mod ffi {
             ctx: Pin<&mut IndexDefinitionAdapter>,
         ) -> Box<CreateIndexBinding>;
         fn index_definition_status(self: &CreateIndexBinding) -> IndexDefinitionStatus;
+        fn bind_global_index_schema(ctx: Pin<&mut GlobalIndexSchemaWriter>) -> i32;
         fn index_definition_code(self: &CreateIndexBinding) -> i32;
         fn index_database(self: &CreateIndexBinding) -> &[u8];
         fn index_table(self: &CreateIndexBinding) -> &[u8];
@@ -12606,6 +12628,19 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         ))
     }
 
+    fn global_target(&mut self) -> Result<GlobalIndexTarget, Self::Error> {
+        let facts = ffi::lookup_global_index_target(self.ctx.as_mut());
+        service_result(facts.code)?;
+        Ok(GlobalIndexTarget {
+            allow_system_ddl: facts.allow_system_ddl,
+            is_base_table: facts.is_base_table,
+        })
+    }
+
+    fn build_global_schema(&mut self) -> Result<(), Self::Error> {
+        service_result(ffi::with_global_index_schema(self.ctx.as_mut()))
+    }
+
     fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), Self::Error> {
         service_result(ffi::apply_index_build_hint(self.ctx.as_mut(), hint.into()))
     }
@@ -12621,7 +12656,6 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
     fn finalize(&mut self, step: IndexFinalization<'_>) -> Result<(), Self::Error> {
         use ffi::IndexFinalizationStep as Step;
         let step = match step {
-            IndexFinalization::GlobalSchema => Step::GlobalSchema,
             IndexFinalization::Partition(node) => {
                 let partition = bind_optional_partition(Some(node));
                 return service_result(ffi::apply_index_build_partition(self.ctx.as_mut(), &partition));
@@ -12639,6 +12673,22 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         };
         service_result(ffi::apply_index_finalization(self.ctx.as_mut(), step))
     }
+}
+
+fn bind_global_index_schema(mut ctx: Pin<&mut ffi::GlobalIndexSchemaWriter>) -> i32 {
+    use ffi::GlobalIndexSchemaWrite as Write;
+    index_definition::build_global_index_schema(|step| {
+        let wire = match step {
+            GlobalIndexSchemaStep::CopyTable => Write::CopyTable,
+            GlobalIndexSchemaStep::CopyArgument => Write::CopyArgument,
+            GlobalIndexSchemaStep::BindKeys => Write::BindKeys,
+            GlobalIndexSchemaStep::BuildColumns => Write::BuildColumns,
+            GlobalIndexSchemaStep::PublishSchema => Write::PublishSchema,
+        };
+        service_result(ffi::write_global_index_schema(ctx.as_mut(), wire))
+    })
+    .err()
+    .unwrap_or(0)
 }
 
 struct CreateIndexBinding(Result<Option<CreateIndexCommand>, IndexDefinitionError<i32>>);
@@ -12670,6 +12720,7 @@ impl CreateIndexBinding {
             Err(GlobalMultivalue) => Status::GlobalMultivalue,
             Err(GlobalVector) => Status::GlobalVector,
             Err(GlobalSpatialOnPartitionedTable) => Status::GlobalSpatialOnPartitionedTable,
+            Err(GlobalWrongObject) => Status::GlobalWrongObject,
             Err(VectorOnView) => Status::VectorOnView,
         }
     }

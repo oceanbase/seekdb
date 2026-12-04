@@ -19,6 +19,7 @@
 #include "rust/sql_command.h"
 #include "sql/resolver/ddl/ob_create_index_resolver.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
+#include "sql/resolver/ddl/ob_index_builder_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
 #include "sql/session/ob_local_session_var.h"
 
@@ -45,6 +46,7 @@ struct IndexDefinitionAdapter
   ObCreateIndexResolver &resolver;
   ObCreateIndexStmt *stmt = nullptr;
   const ObTableSchema *table = nullptr;
+  const ObTableSchema *global_table = nullptr;
 
   IndexTableResult load_target(TableNameInput input, IndexForm form);
   IndexQualifierResult compare_qualifier(rust::Slice<const uint8_t> qualifier) const;
@@ -52,6 +54,9 @@ struct IndexDefinitionAdapter
   IndexOptionsResult lower_columns_and_options(rust::Slice<const IndexColumnInput> columns,
       const BoundIndexOptions &options, bool use_hash);
   int apply_layout(const IndexBuildLayout &layout);
+  GlobalIndexTargetResult lookup_global_target();
+  int build_global_schema();
+  int report_wrong_global_target() const;
   int apply_partition(const BoundPartition &partition);
   int apply_hint(DdlParallelHint hint);
   int finalize(IndexFinalizationStep step);
@@ -167,6 +172,88 @@ int IndexDefinitionAdapter::apply_layout(const IndexBuildLayout &layout)
   return resolver.apply_index_layout(*table, layout);
 }
 
+GlobalIndexTargetResult IndexDefinitionAdapter::lookup_global_target()
+{
+  int ret = OB_SUCCESS;
+  GlobalIndexTargetResult result{};
+  const auto &arg = stmt->get_create_index_arg();
+  if (OB_ISNULL(resolver.schema_checker_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(resolver.schema_checker_->get_table_schema(
+      arg.database_name_, arg.table_name_, false, global_table))) {
+  } else if (OB_ISNULL(global_table)) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else {
+    result.allow_system_ddl = config::enable_sys_table_ddl();
+    result.is_base_table = global_table->is_user_table() || global_table->is_tmp_table();
+  }
+  if (OB_TABLE_NOT_EXIST == ret) {
+    ObCStringHelper helper;
+    LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(arg.database_name_), helper.convert(arg.table_name_));
+    LOG_WARN("table not exist", K(ret), "database_name", arg.database_name_, "table_name", arg.table_name_);
+  }
+  result.code = ret;
+  return result;
+}
+
+int IndexDefinitionAdapter::report_wrong_global_target() const
+{
+  const int ret = OB_ERR_WRONG_OBJECT;
+  const auto &arg = stmt->get_create_index_arg();
+  ObCStringHelper helper;
+  LOG_USER_ERROR(OB_ERR_WRONG_OBJECT, helper.convert(arg.database_name_), helper.convert(arg.table_name_), "BASE_TABLE");
+  const ObTableType table_type = global_table->get_table_type();
+  LOG_WARN("Not support to create index on non-normal table", K(ret), K(table_type), K(arg));
+  return ret;
+}
+
+struct GlobalIndexSchemaWriter
+{
+  ObCreateIndexArg &source;
+  const ObTableSchema &catalog_table;
+  ObIAllocator &allocator;
+  ObCreateIndexArg &draft;
+  ObTableSchema table;
+  ObArray<ObColumnSchemaV2 *> generated_columns;
+};
+
+int32_t write_global_index_schema(GlobalIndexSchemaWriter &ctx, GlobalIndexSchemaWrite step) noexcept
+{
+  int ret = OB_SUCCESS;
+  switch (step) {
+    case GlobalIndexSchemaWrite::CopyTable:
+      ret = ctx.table.assign(ctx.catalog_table);
+      break;
+    case GlobalIndexSchemaWrite::CopyArgument:
+      ret = ctx.draft.assign(ctx.source);
+      break;
+    case GlobalIndexSchemaWrite::BindKeys:
+      ret = share::ObIndexBuilderUtil::adjust_expr_index_args(
+          ctx.draft, ctx.table, ctx.allocator, ctx.generated_columns);
+      break;
+    case GlobalIndexSchemaWrite::BuildColumns:
+      ret = share::ObIndexBuilderUtil::set_index_table_columns(ctx.draft, ctx.table, ctx.draft.index_schema_);
+      break;
+    case GlobalIndexSchemaWrite::PublishSchema:
+      ret = ctx.source.index_schema_.assign(ctx.draft.index_schema_);
+      break;
+  }
+  return ret;
+}
+
+int IndexDefinitionAdapter::build_global_schema()
+{
+  int ret = OB_SUCCESS;
+  auto &source = stmt->get_create_index_arg();
+  SMART_VAR(ObCreateIndexArg, draft) {
+    source.index_schema_.set_table_type(USER_INDEX);
+    source.index_schema_.set_index_type(source.index_type_);
+    GlobalIndexSchemaWriter writer{source, *global_table, *resolver.allocator_, draft, {}, {}};
+    ret = bind_global_index_schema(writer);
+  }
+  return ret;
+}
+
 int IndexDefinitionAdapter::apply_partition(const BoundPartition &partition)
 {
   return resolver.apply_index_partition(partition, stmt);
@@ -184,9 +271,6 @@ int IndexDefinitionAdapter::finalize(IndexFinalizationStep step)
   int ret = OB_SUCCESS;
   auto &index = stmt->get_create_index_arg();
   switch (step) {
-    case IndexFinalizationStep::GlobalSchema:
-      ret = resolver.generate_global_index_schema(stmt);
-      break;
     case IndexFinalizationStep::InheritBlockSize:
       index.index_option_.block_size_ = table->get_block_size();
       break;
@@ -250,6 +334,16 @@ IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
 int32_t apply_index_build_layout(IndexDefinitionAdapter &ctx, IndexBuildLayout layout) noexcept
 {
   return ctx.apply_layout(layout);
+}
+
+GlobalIndexTargetResult lookup_global_index_target(IndexDefinitionAdapter &ctx) noexcept
+{
+  return ctx.lookup_global_target();
+}
+
+int32_t with_global_index_schema(IndexDefinitionAdapter &ctx) noexcept
+{
+  return ctx.build_global_schema();
 }
 
 int32_t apply_index_build_partition(IndexDefinitionAdapter &ctx, const BoundPartition &partition) noexcept
@@ -325,6 +419,9 @@ int ObCreateIndexResolver::resolve(const peg::Node &statement)
     case Status::VectorOnView:
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "create vector index on view table is");
+      break;
+    case Status::GlobalWrongObject:
+      ret = adapter.report_wrong_global_target();
       break;
   }
   if (adapter.stmt != nullptr) {

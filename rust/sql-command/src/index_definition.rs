@@ -313,12 +313,12 @@ pub enum IndexDefinitionError<E> {
     GlobalMultivalue,
     GlobalVector,
     GlobalSpatialOnPartitionedTable,
+    GlobalWrongObject,
     VectorOnView,
 }
 
 #[derive(Clone, Copy)]
 pub enum IndexFinalization<'a> {
-    GlobalSchema,
     Partition(&'a Node),
     Existence(bool),
     InheritBlockSize,
@@ -329,6 +329,37 @@ pub enum IndexFinalization<'a> {
     UdtDependencies,
 }
 
+pub struct GlobalIndexTarget {
+    pub allow_system_ddl: bool,
+    pub is_base_table: bool,
+}
+
+impl GlobalIndexTarget {
+    fn allows_index(&self) -> bool {
+        self.allow_system_ddl || self.is_base_table
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalIndexSchemaStep {
+    CopyTable,
+    CopyArgument,
+    BindKeys,
+    BuildColumns,
+    PublishSchema,
+}
+
+pub fn build_global_index_schema<E>(
+    mut apply: impl FnMut(GlobalIndexSchemaStep) -> Result<(), E>,
+) -> Result<(), E> {
+    use GlobalIndexSchemaStep::*;
+    apply(CopyTable)?;
+    apply(CopyArgument)?;
+    apply(BindKeys)?;
+    apply(BuildColumns)?;
+    apply(PublishSchema)
+}
+
 pub trait IndexDefinitionService {
     type Error;
 
@@ -337,6 +368,8 @@ pub trait IndexDefinitionService {
     fn name(&mut self, name: &[u8]) -> Result<(), Self::Error>;
     fn columns_and_options(&mut self) -> Result<IndexFlavor, Self::Error>;
     fn apply_layout(&mut self, layout: IndexLayout) -> Result<(), Self::Error>;
+    fn global_target(&mut self) -> Result<GlobalIndexTarget, Self::Error>;
+    fn build_global_schema(&mut self) -> Result<(), Self::Error>;
     fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), Self::Error>;
     fn is_vector(&self) -> bool;
     fn is_view(&self) -> bool;
@@ -388,7 +421,10 @@ pub fn bind_create_index<S: IndexDefinitionService>(
     use IndexFinalization::*;
     service.apply_layout(layout).map_err(Semantic)?;
     if global {
-        service.finalize(GlobalSchema).map_err(Semantic)?;
+        if !service.global_target().map_err(Semantic)?.allows_index() {
+            return Err(GlobalWrongObject);
+        }
+        service.build_global_schema().map_err(Semantic)?;
     }
     if let Some(partition) = syntax.partition {
         service.finalize(Partition(partition)).map_err(Semantic)?;
@@ -549,6 +585,7 @@ mod tests {
         events: Vec<&'static str>,
         fail_at: Option<&'static str>,
         vector_view: bool,
+        global_nonbase: bool,
     }
 
     impl IndexWriter {
@@ -587,6 +624,15 @@ mod tests {
             self.visit("layout")
         }
 
+        fn global_target(&mut self) -> Result<GlobalIndexTarget, Self::Error> {
+            self.visit("global target")?;
+            Ok(GlobalIndexTarget { allow_system_ddl: false, is_base_table: !self.global_nonbase })
+        }
+
+        fn build_global_schema(&mut self) -> Result<(), Self::Error> {
+            self.visit("schema")
+        }
+
         fn apply_parallel_hint(&mut self, _: ParallelHint) -> Result<(), Self::Error> {
             self.visit("hint")
         }
@@ -601,7 +647,6 @@ mod tests {
 
         fn finalize(&mut self, step: IndexFinalization<'_>) -> Result<(), Self::Error> {
             self.visit(match step {
-                IndexFinalization::GlobalSchema => "schema",
                 IndexFinalization::Partition(_) => "partition",
                 IndexFinalization::Existence(true) => "if not exists",
                 IndexFinalization::Existence(false) => "existence",
@@ -621,12 +666,30 @@ mod tests {
         let mut writer = IndexWriter::default();
         assert!(writer.bind(sql).ok().unwrap().if_not_exists);
         assert_eq!(writer.events, [
-            "layout", "schema", "partition", "if not exists", "inherit block size", "hint",
+            "layout", "global target", "schema", "partition", "if not exists", "inherit block size", "hint",
             "check support", "table dependency", "udt dependencies",
         ]);
         let mut writer = IndexWriter { fail_at: Some("schema"), ..Default::default() };
         assert!(matches!(writer.bind(sql), Err(IndexDefinitionError::Semantic("schema"))));
-        assert_eq!(writer.events, ["layout", "schema"]);
+        assert_eq!(writer.events, ["layout", "global target", "schema"]);
+        let mut writer = IndexWriter { global_nonbase: true, ..Default::default() };
+        assert!(matches!(writer.bind(sql), Err(IndexDefinitionError::GlobalWrongObject)));
+        assert_eq!(writer.events, ["layout", "global target"]);
+    }
+
+    #[test]
+    fn global_index_schema_is_published_only_after_building_bound_columns() {
+        use GlobalIndexSchemaStep::*;
+        let expected = [CopyTable, CopyArgument, BindKeys, BuildColumns, PublishSchema];
+        for (index, failed) in expected.into_iter().enumerate() {
+            let mut stages = Vec::new();
+            let result = build_global_index_schema(|stage| {
+                stages.push(stage);
+                if stage == failed { Err(stage) } else { Ok(()) }
+            });
+            assert_eq!(result, Err(failed));
+            assert_eq!(stages, expected[..=index]);
+        }
     }
 
     #[test]

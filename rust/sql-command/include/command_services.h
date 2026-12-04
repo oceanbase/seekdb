@@ -639,6 +639,9 @@ struct BoundIndexOptions;
 struct BoundPartition;
 struct IndexBuildLayout;
 enum class IndexFinalizationStep : uint8_t;
+struct GlobalIndexTargetResult;
+struct GlobalIndexSchemaWriter;
+enum class GlobalIndexSchemaWrite : uint8_t;
 struct TableNameInput;
 enum class IndexForm : uint8_t;
 IndexTableResult load_index_table(IndexDefinitionAdapter &ctx, TableNameInput table, IndexForm form) noexcept;
@@ -648,6 +651,9 @@ int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t>
 IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
     rust::Slice<const IndexColumnInput> columns, const BoundIndexOptions &options, bool use_hash) noexcept;
 int32_t apply_index_build_layout(IndexDefinitionAdapter &ctx, IndexBuildLayout layout) noexcept;
+GlobalIndexTargetResult lookup_global_index_target(IndexDefinitionAdapter &ctx) noexcept;
+int32_t with_global_index_schema(IndexDefinitionAdapter &ctx) noexcept;
+int32_t write_global_index_schema(GlobalIndexSchemaWriter &ctx, GlobalIndexSchemaWrite step) noexcept;
 int32_t apply_index_build_partition(IndexDefinitionAdapter &ctx, const BoundPartition &partition) noexcept;
 void set_index_build_existence(IndexDefinitionAdapter &ctx, bool if_not_exists) noexcept;
 int32_t apply_index_build_hint(IndexDefinitionAdapter &ctx, DdlParallelHint hint) noexcept;
