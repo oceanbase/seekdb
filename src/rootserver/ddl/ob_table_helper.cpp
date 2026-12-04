@@ -28,7 +28,7 @@
 #include "share/schema/ob_table_sql_service.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "sql/resolver/ddl/ob_index_builder_util.h"
-#include "sql/resolver/ob_resolver_utils.h"
+#include "rust/sql_command.h"
 
 using namespace oceanbase::lib;
 using namespace oceanbase::common;
@@ -37,6 +37,96 @@ using namespace oceanbase::share::schema;
 using namespace oceanbase::rootserver;
 
 
+
+namespace oceanbase::sql::command
+{
+struct ReplacementColumnReader
+{
+  ObSchemaGuardWrapper &guard;
+  const ObTableSchema &parent;
+  const ObMockFKParentTableSchema &mock;
+  const ObForeignKeyInfo *foreign_key = nullptr;
+  const ObTableSchema *child = nullptr;
+  const ObColumnSchemaV2 *child_column = nullptr;
+  const ObColumnSchemaV2 *parent_column = nullptr;
+
+  const ObColumnSchemaV2 *stored_child_column(size_t slot) const
+  {
+    return child->get_column_schema(foreign_key->child_column_ids_.at(slot));
+  }
+
+  bool stored_parent_name(size_t slot, ObString &name) const
+  {
+    bool exists = false;
+    (void) mock.get_column_name_by_column_id(foreign_key->parent_column_ids_.at(slot), name, exists);
+    return exists;
+  }
+};
+
+ReplacementColumnLayout load_replacement_child(ReplacementColumnReader &reader, size_t foreign_key) noexcept
+{
+  reader.foreign_key = &reader.mock.get_foreign_key_infos().at(foreign_key);
+  const int code = reader.guard.get_table_schema(reader.foreign_key->child_table_id_, reader.child);
+  const bool present = code == OB_SUCCESS && reader.child != nullptr;
+  return {code, present, static_cast<size_t>(reader.foreign_key->child_column_ids_.count()),
+      static_cast<size_t>(reader.foreign_key->parent_column_ids_.count()),
+      present && reader.child->get_table_id() == reader.parent.get_table_id()};
+}
+
+bool replacement_has_child_column(const ReplacementColumnReader &reader, size_t slot) noexcept
+{
+  return reader.stored_child_column(slot) != nullptr;
+}
+
+bool replacement_has_parent_name(const ReplacementColumnReader &reader, size_t slot) noexcept
+{
+  ObString name;
+  return reader.stored_parent_name(slot, name);
+}
+
+bool replacement_columns_share_name(const ReplacementColumnReader &reader, size_t slot) noexcept
+{
+  ObString name;
+  const auto *child = reader.stored_child_column(slot);
+  return child != nullptr && reader.stored_parent_name(slot, name)
+      && 0 == name.compare(child->get_column_name_str());
+}
+
+ForeignKeyStoragePair read_replacement_column_pair(ReplacementColumnReader &reader, size_t slot) noexcept
+{
+  ObString parent_name;
+  reader.parent_column = reader.stored_parent_name(slot, parent_name)
+      ? reader.parent.get_column_schema(parent_name) : nullptr;
+  const auto *stored_child = reader.stored_child_column(slot);
+  reader.child_column = stored_child != nullptr
+      ? reader.child->get_column_schema(stored_child->get_column_name_str()) : nullptr;
+  return reader.parent_column == nullptr || reader.child_column == nullptr ? ForeignKeyStoragePair{}
+      : ForeignKeyStoragePair{true, foreign_key_storage_column(*reader.child_column),
+          foreign_key_storage_column(*reader.parent_column)};
+}
+
+static int admit_replacement_columns(ObSchemaGuardWrapper &guard,
+    const ObTableSchema &parent, const ObMockFKParentTableSchema &mock)
+{
+  ReplacementColumnReader reader{guard, parent, mock};
+  const auto result = check_mock_replacement_columns(
+      reader, mock.get_foreign_key_infos().count(), OB_USER_MAX_ROWKEY_COLUMN_NUMBER);
+  switch (result.status) {
+    case ReplacementColumnStatus::Valid:
+      return OB_SUCCESS;
+    case ReplacementColumnStatus::ServiceError:
+      return result.code;
+    case ReplacementColumnStatus::MissingChild:
+      return OB_ERR_PARALLEL_DDL_CONFLICT;
+    case ReplacementColumnStatus::InvalidCatalog:
+      return OB_ERR_UNEXPECTED;
+    case ReplacementColumnStatus::ColumnError:
+      (void) report_foreign_key_column_diagnostic(result.column, reader.child_column, reader.parent_column);
+      return OB_ERR_CANNOT_ADD_FOREIGN;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+} // namespace oceanbase::sql::command
 
 int ObTableHelper::try_replace_mock_fk_parent_table_(
                    const uint64_t replace_mock_fk_parent_table_id,
@@ -65,8 +155,8 @@ int ObTableHelper::try_replace_mock_fk_parent_table_(
         replace_mock_fk_parent_table_id, mock_fk_parent_table))) {
     } else if (OB_ISNULL(mock_fk_parent_table)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(check_fk_columns_type_for_replacing_mock_fk_parent_table_(
-               data_table, *mock_fk_parent_table))) {
+    } else if (OB_FAIL(sql::command::admit_replacement_columns(
+               schema_guard_wrapper_, data_table, *mock_fk_parent_table))) {
     } else if (OB_FAIL(ObSchemaUtils::alloc_schema(
                allocator_, *mock_fk_parent_table, new_mock_fk_parent_table))) {
     } else {
@@ -76,54 +166,6 @@ int ObTableHelper::try_replace_mock_fk_parent_table_(
           data_table, *mock_fk_parent_table, index_schemas, *new_mock_fk_parent_table, false);
     }
   }
-  return ret;
-}
-
-int ObTableHelper::check_fk_columns_type_for_replacing_mock_fk_parent_table_(
-    const ObTableSchema &parent_table_schema,
-    const ObMockFKParentTableSchema &mock_parent_table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < mock_parent_table_schema.get_foreign_key_infos().count(); ++i) {
-    const ObTableSchema *child_table_schema = NULL;
-    const ObForeignKeyInfo &fk_info = mock_parent_table_schema.get_foreign_key_infos().at(i);
-    if (OB_FAIL(schema_guard_wrapper_.get_table_schema(fk_info.child_table_id_, child_table_schema))) {
-    } else if (OB_ISNULL(child_table_schema)) {
-      ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-    } else {
-      // prepare params for check_foreign_key_columns_type
-      ObArray<ObString> child_columns;
-      ObArray<ObString> parent_columns;
-      bool is_column_exist = false;
-      for (int64_t j = 0; OB_SUCC(ret) && j < fk_info.child_column_ids_.count(); ++j) {
-        ObString child_column_name;
-        const ObColumnSchemaV2 *child_col = child_table_schema->get_column_schema(fk_info.child_column_ids_.at(j));
-        if (OB_ISNULL(child_col)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(child_columns.push_back(child_col->get_column_name_str()))) {
-        }
-      } // end for
-      for (int64_t j = 0; OB_SUCC(ret) && j < fk_info.parent_column_ids_.count(); ++j) {
-        ObString parent_column_name;
-        (void) mock_parent_table_schema.get_column_name_by_column_id(
-               fk_info.parent_column_ids_.at(j), parent_column_name, is_column_exist);
-        if (!is_column_exist) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(parent_columns.push_back(parent_column_name))) {
-        }
-      } // end for
-      if (FAILEDx(sql::ObResolverUtils::check_foreign_key_columns_type(
-          *child_table_schema,
-          parent_table_schema,
-          child_columns,
-          parent_columns,
-          NULL))) {
-        ret = OB_ERR_CANNOT_ADD_FOREIGN;
-      }
-    }
-  } // end for
   return ret;
 }
 

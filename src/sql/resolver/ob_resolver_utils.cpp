@@ -4277,7 +4277,7 @@ bool foreign_key_columns_share_name(const ForeignKeyColumnReader &reader, size_t
   return 0 == reader.parent_names.at(slot).compare(reader.child_names.at(slot));
 }
 
-static ForeignKeyStorageColumn foreign_key_storage_column(const ObColumnSchemaV2 &column)
+ForeignKeyStorageColumn foreign_key_storage_column(const ObColumnSchemaV2 &column)
 {
   using Class = ForeignKeyStorageClass;
   const auto type = column.get_data_type();
@@ -4299,19 +4299,11 @@ ForeignKeyStoragePair read_foreign_key_column_pair(ForeignKeyColumnReader &reade
   return reader.parent == nullptr || reader.child == nullptr ? ForeignKeyStoragePair{}
       : ForeignKeyStoragePair{true, foreign_key_storage_column(*reader.child), foreign_key_storage_column(*reader.parent)};
 }
-}  // namespace command
 
-int ObResolverUtils::check_foreign_key_columns_type(const ObTableSchema &child_table_schema,
-                                                    const ObTableSchema &parent_table_schema,
-                                                    const ObIArray<ObString> &child_columns,
-                                                    const ObIArray<ObString> &parent_columns,
-                                                    const share::schema::ObColumnSchemaV2 *column)
+int report_foreign_key_column_diagnostic(ForeignKeyColumnDiagnostic diagnostic,
+    const ObColumnSchemaV2 *child_column, const ObColumnSchemaV2 *parent_column)
 {
-  using Diagnostic = command::ForeignKeyColumnDiagnostic;
-  command::ForeignKeyColumnReader reader{child_table_schema, parent_table_schema, child_columns, parent_columns, column};
-  const auto diagnostic = command::validate_foreign_key_column_types(reader, child_columns.count(),
-      parent_columns.count(), OB_USER_MAX_ROWKEY_COLUMN_NUMBER,
-      child_table_schema.get_table_id() == parent_table_schema.get_table_id());
+  using Diagnostic = ForeignKeyColumnDiagnostic;
   switch (diagnostic) {
     case Diagnostic::Valid:
       return OB_SUCCESS;
@@ -4325,8 +4317,8 @@ int ObResolverUtils::check_foreign_key_columns_type(const ObTableSchema &child_t
     case Diagnostic::Incompatible:
       return OB_ERR_CANNOT_ADD_FOREIGN;
     case Diagnostic::ShortChildColumn: {
-      const auto &child = reader.child->get_column_name_str();
-      const auto &parent = reader.parent->get_column_name_str();
+      const auto &child = child_column->get_column_name_str();
+      const auto &parent = parent_column->get_column_name_str();
       LOG_USER_ERROR(OB_ERR_INVALID_CHILD_COLUMN_LENGTH_FK,
           child.length(), child.ptr(), parent.length(), parent.ptr());
       return OB_ERR_INVALID_CHILD_COLUMN_LENGTH_FK;
@@ -4334,6 +4326,20 @@ int ObResolverUtils::check_foreign_key_columns_type(const ObTableSchema &child_t
     default:
       return OB_ERR_UNEXPECTED;
   }
+}
+}  // namespace command
+
+int ObResolverUtils::check_foreign_key_columns_type(const ObTableSchema &child_table_schema,
+                                                    const ObTableSchema &parent_table_schema,
+                                                    const ObIArray<ObString> &child_columns,
+                                                    const ObIArray<ObString> &parent_columns,
+                                                    const share::schema::ObColumnSchemaV2 *column)
+{
+  command::ForeignKeyColumnReader reader{child_table_schema, parent_table_schema, child_columns, parent_columns, column};
+  const auto diagnostic = command::validate_foreign_key_column_types(reader, child_columns.count(),
+      parent_columns.count(), OB_USER_MAX_ROWKEY_COLUMN_NUMBER,
+      child_table_schema.get_table_id() == parent_table_schema.get_table_id());
+  return command::report_foreign_key_column_diagnostic(diagnostic, reader.child, reader.parent);
 }
 
 int ObResolverUtils::get_columns_name_from_index_table_schema(const ObTableSchema &index_table_schema,

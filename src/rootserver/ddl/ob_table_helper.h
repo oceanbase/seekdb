@@ -39,9 +39,6 @@ protected:
   int try_replace_mock_fk_parent_table_(
       const uint64_t replace_mock_fk_parent_table_id,
       share::schema::ObMockFKParentTableSchema *&new_mock_fk_parent_table);
-  int check_fk_columns_type_for_replacing_mock_fk_parent_table_(
-      const share::schema::ObTableSchema &parent_table_schema,
-      const share::schema::ObMockFKParentTableSchema &mock_parent_table_schema);
   virtual int generate_schemas_() override;
   int inner_generate_table_schema_(const ObCreateTableArg &arg, ObTableSchema &new_table);
   virtual int generate_table_schema_() = 0;

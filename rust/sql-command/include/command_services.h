@@ -22,6 +22,7 @@
 namespace oceanbase::share::schema
 {
 class ObTableSchema;
+class ObColumnSchemaV2;
 }
 
 namespace oceanbase::obcall
@@ -45,9 +46,21 @@ enum class PrivilegeObject : uint8_t;
 namespace command
 {
 struct ForeignKeyColumnReader;
+struct ForeignKeyStorageColumn;
 struct ForeignKeyStoragePair;
+enum class ForeignKeyColumnDiagnostic : uint8_t;
+ForeignKeyStorageColumn foreign_key_storage_column(const share::schema::ObColumnSchemaV2 &column);
+int report_foreign_key_column_diagnostic(ForeignKeyColumnDiagnostic diagnostic,
+    const share::schema::ObColumnSchemaV2 *child, const share::schema::ObColumnSchemaV2 *parent);
 bool foreign_key_columns_share_name(const ForeignKeyColumnReader &reader, size_t slot) noexcept;
 ForeignKeyStoragePair read_foreign_key_column_pair(ForeignKeyColumnReader &reader, size_t slot) noexcept;
+struct ReplacementColumnReader;
+struct ReplacementColumnLayout;
+ReplacementColumnLayout load_replacement_child(ReplacementColumnReader &reader, size_t foreign_key) noexcept;
+bool replacement_has_child_column(const ReplacementColumnReader &reader, size_t slot) noexcept;
+bool replacement_has_parent_name(const ReplacementColumnReader &reader, size_t slot) noexcept;
+bool replacement_columns_share_name(const ReplacementColumnReader &reader, size_t slot) noexcept;
+ForeignKeyStoragePair read_replacement_column_pair(ReplacementColumnReader &reader, size_t slot) noexcept;
 struct ForeignKeyIndexCatalog;
 struct ForeignKeyIndexFacts;
 struct ForeignKeyIndexCount;

@@ -311,6 +311,28 @@ mod ffi {
         ShortChildColumn,
     }
 
+    struct ReplacementColumnLayout {
+        code: i32,
+        present: bool,
+        child_count: usize,
+        parent_count: usize,
+        same_table: bool,
+    }
+
+    enum ReplacementColumnStatus {
+        Valid,
+        ServiceError,
+        MissingChild,
+        InvalidCatalog,
+        ColumnError,
+    }
+
+    struct ReplacementColumnResult {
+        code: i32,
+        status: ReplacementColumnStatus,
+        column: ForeignKeyColumnDiagnostic,
+    }
+
     enum SelfForeignKeyDiagnostic {
         Valid,
         Empty,
@@ -5628,6 +5650,16 @@ mod ffi {
         fn read_foreign_key_column_pair(
             reader: Pin<&mut ForeignKeyColumnReader>, slot: usize,
         ) -> ForeignKeyStoragePair;
+        type ReplacementColumnReader;
+        fn load_replacement_child(
+            reader: Pin<&mut ReplacementColumnReader>, foreign_key: usize,
+        ) -> ReplacementColumnLayout;
+        fn replacement_has_child_column(reader: &ReplacementColumnReader, slot: usize) -> bool;
+        fn replacement_has_parent_name(reader: &ReplacementColumnReader, slot: usize) -> bool;
+        fn replacement_columns_share_name(reader: &ReplacementColumnReader, slot: usize) -> bool;
+        fn read_replacement_column_pair(
+            reader: Pin<&mut ReplacementColumnReader>, slot: usize,
+        ) -> ForeignKeyStoragePair;
         type StoredForeignKeyCatalog;
         fn lookup_foreign_key_catalog_name(catalog: Pin<&mut StoredForeignKeyCatalog>) -> ForeignKeyCatalogName;
         fn bind_foreign_key_catalog_reference(
@@ -6957,6 +6989,9 @@ mod ffi {
         fn foreign_key_columns_match_key(
             referenced: &[IndexColumnName<'_>], columns: &[IndexColumnName<'_>],
         ) -> bool;
+        fn check_mock_replacement_columns(
+            reader: Pin<&mut ReplacementColumnReader>, foreign_keys: usize, max_columns: usize,
+        ) -> ReplacementColumnResult;
         fn validate_self_foreign_key_columns(
             child: &[IndexColumnName<'_>], parent: &[IndexColumnName<'_>],
         ) -> SelfForeignKeyDiagnostic;
@@ -9935,26 +9970,29 @@ impl crate::foreign_key::ColumnCatalog for ForeignKeyColumns<'_> {
     }
 
     fn column_pair(&mut self, slot: usize) -> Option<(crate::foreign_key::StorageColumn, crate::foreign_key::StorageColumn)> {
-        use crate::foreign_key::{StorageClass, StorageColumn};
-        use ffi::ForeignKeyStorageClass as Wire;
-        fn column(value: ffi::ForeignKeyStorageColumn) -> StorageColumn {
-            StorageColumn {
-                code: value.code,
-                class: match value.storage_class {
-                    Wire::Float => StorageClass::Float,
-                    Wire::Double => StorageClass::Double,
-                    Wire::DecimalInteger => StorageClass::DecimalInteger,
-                    Wire::Number => StorageClass::Number,
-                    Wire::String => StorageClass::String,
-                    _ => StorageClass::Other,
-                },
-                collation: value.collation,
-                length: value.length,
-            }
-        }
-        let pair = ffi::read_foreign_key_column_pair(self.0.as_mut(), slot);
-        pair.present.then(|| (column(pair.child), column(pair.parent)))
+        foreign_key_storage_pair(ffi::read_foreign_key_column_pair(self.0.as_mut(), slot))
     }
+}
+
+fn foreign_key_storage_pair(pair: ffi::ForeignKeyStoragePair) -> Option<(crate::foreign_key::StorageColumn, crate::foreign_key::StorageColumn)> {
+    use crate::foreign_key::{StorageClass, StorageColumn};
+    use ffi::ForeignKeyStorageClass as Wire;
+    fn column(value: ffi::ForeignKeyStorageColumn) -> StorageColumn {
+        StorageColumn {
+            code: value.code,
+            class: match value.storage_class {
+                Wire::Float => StorageClass::Float,
+                Wire::Double => StorageClass::Double,
+                Wire::DecimalInteger => StorageClass::DecimalInteger,
+                Wire::Number => StorageClass::Number,
+                Wire::String => StorageClass::String,
+                _ => StorageClass::Other,
+            },
+            collation: value.collation,
+            length: value.length,
+        }
+    }
+    pair.present.then(|| (column(pair.child), column(pair.parent)))
 }
 
 fn validate_foreign_key_column_types(
@@ -9964,11 +10002,17 @@ fn validate_foreign_key_column_types(
     max_columns: usize,
     same_table: bool,
 ) -> ffi::ForeignKeyColumnDiagnostic {
-    use crate::foreign_key::{self, ColumnError};
-    use ffi::ForeignKeyColumnDiagnostic as Wire;
-    match foreign_key::validate_columns(
+    foreign_key_column_diagnostic(crate::foreign_key::validate_columns(
         &mut ForeignKeyColumns(reader), child_count, parent_count, max_columns, same_table,
-    ) {
+    ))
+}
+
+fn foreign_key_column_diagnostic(
+    result: Result<(), crate::foreign_key::ColumnError>,
+) -> ffi::ForeignKeyColumnDiagnostic {
+    use crate::foreign_key::ColumnError;
+    use ffi::ForeignKeyColumnDiagnostic as Wire;
+    match result {
         Ok(()) => Wire::Valid,
         Err(ColumnError::Arity) => Wire::Arity,
         Err(ColumnError::TooManyColumns) => Wire::TooManyColumns,
@@ -9976,6 +10020,55 @@ fn validate_foreign_key_column_types(
         Err(ColumnError::Incompatible) => Wire::Incompatible,
         Err(ColumnError::ShortChildColumn) => Wire::ShortChildColumn,
     }
+}
+
+struct ReplacementColumns<'a>(Pin<&'a mut ffi::ReplacementColumnReader>);
+
+impl crate::foreign_key::ColumnCatalog for ReplacementColumns<'_> {
+    fn same_name(&self, slot: usize) -> bool {
+        ffi::replacement_columns_share_name(&self.0, slot)
+    }
+
+    fn column_pair(&mut self, slot: usize) -> Option<(crate::foreign_key::StorageColumn, crate::foreign_key::StorageColumn)> {
+        foreign_key_storage_pair(ffi::read_replacement_column_pair(self.0.as_mut(), slot))
+    }
+}
+
+impl crate::foreign_key::ReplacementColumnCatalog for ReplacementColumns<'_> {
+    type Error = i32;
+
+    fn load_child(&mut self, foreign_key: usize) -> Result<Option<crate::foreign_key::StoredColumnLayout>, i32> {
+        let layout = ffi::load_replacement_child(self.0.as_mut(), foreign_key);
+        service_result(layout.code)?;
+        Ok(layout.present.then_some(crate::foreign_key::StoredColumnLayout {
+            child_count: layout.child_count, parent_count: layout.parent_count, same_table: layout.same_table,
+        }))
+    }
+
+    fn has_stored_child_column(&self, slot: usize) -> bool {
+        ffi::replacement_has_child_column(&self.0, slot)
+    }
+
+    fn has_stored_parent_name(&self, slot: usize) -> bool {
+        ffi::replacement_has_parent_name(&self.0, slot)
+    }
+}
+
+fn check_mock_replacement_columns(
+    reader: Pin<&mut ffi::ReplacementColumnReader>, foreign_keys: usize, max_columns: usize,
+) -> ffi::ReplacementColumnResult {
+    use crate::foreign_key::{check_replacement_columns, ReplacementColumnError as Error};
+    use ffi::ReplacementColumnStatus as Status;
+    let (status, code, column) = match check_replacement_columns(
+        &mut ReplacementColumns(reader), foreign_keys, max_columns,
+    ) {
+        Ok(()) => (Status::Valid, 0, Ok(())),
+        Err(Error::Service(code)) => (Status::ServiceError, code, Ok(())),
+        Err(Error::MissingChild) => (Status::MissingChild, 0, Ok(())),
+        Err(Error::InvalidCatalog) => (Status::InvalidCatalog, 0, Ok(())),
+        Err(Error::Columns(error)) => (Status::ColumnError, 0, Err(error)),
+    };
+    ffi::ReplacementColumnResult { code, status, column: foreign_key_column_diagnostic(column) }
 }
 
 struct ForeignKeyCatalog<'a>(Pin<&'a mut ffi::StoredForeignKeyCatalog>);

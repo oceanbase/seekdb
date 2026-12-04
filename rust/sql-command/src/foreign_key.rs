@@ -461,6 +461,48 @@ pub(crate) fn validate_columns(
     Ok(())
 }
 
+pub(crate) struct StoredColumnLayout {
+    pub child_count: usize,
+    pub parent_count: usize,
+    pub same_table: bool,
+}
+
+pub(crate) trait ReplacementColumnCatalog: ColumnCatalog {
+    type Error;
+
+    fn load_child(&mut self, foreign_key: usize) -> Result<Option<StoredColumnLayout>, Self::Error>;
+    fn has_stored_child_column(&self, slot: usize) -> bool;
+    fn has_stored_parent_name(&self, slot: usize) -> bool;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReplacementColumnError<E> {
+    Service(E),
+    MissingChild,
+    InvalidCatalog,
+    Columns(ColumnError),
+}
+
+pub(crate) fn check_replacement_columns<C: ReplacementColumnCatalog>(
+    catalog: &mut C,
+    foreign_keys: usize,
+    max_columns: usize,
+) -> Result<(), ReplacementColumnError<C::Error>> {
+    use ReplacementColumnError::*;
+
+    for slot in 0..foreign_keys {
+        let layout = catalog.load_child(slot).map_err(Service)?.ok_or(MissingChild)?;
+        if !(0..layout.child_count).all(|slot| catalog.has_stored_child_column(slot))
+            || !(0..layout.parent_count).all(|slot| catalog.has_stored_parent_name(slot))
+        {
+            return Err(InvalidCatalog);
+        }
+        validate_columns(catalog, layout.child_count, layout.parent_count, max_columns, layout.same_table)
+            .map_err(Columns)?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SelfReferenceError {
     Empty,
@@ -1231,6 +1273,63 @@ mod tests {
         fn column_pair(&mut self, _: usize) -> Option<(StorageColumn, StorageColumn)> {
             self.columns.take()
         }
+    }
+
+    struct Replacement {
+        column: Columns,
+        parent_name: bool,
+        reads: Vec<usize>,
+    }
+
+    impl ColumnCatalog for Replacement {
+        fn same_name(&self, slot: usize) -> bool {
+            self.column.same_name(slot)
+        }
+
+        fn column_pair(&mut self, slot: usize) -> Option<(StorageColumn, StorageColumn)> {
+            self.column.column_pair(slot)
+        }
+    }
+
+    impl ReplacementColumnCatalog for Replacement {
+        type Error = ();
+
+        fn load_child(&mut self, slot: usize) -> Result<Option<StoredColumnLayout>, ()> {
+            self.reads.push(slot);
+            Ok(Some(StoredColumnLayout { child_count: 1, parent_count: 1, same_table: false }))
+        }
+
+        fn has_stored_child_column(&self, _: usize) -> bool {
+            true
+        }
+
+        fn has_stored_parent_name(&self, _: usize) -> bool {
+            self.parent_name
+        }
+    }
+
+    #[test]
+    fn replacement_checks_stored_names_first_and_stops_on_the_first_incompatible_child() {
+        let mut catalog = Replacement {
+            column: Columns {
+                same_name: false,
+                columns: Some((
+                    column(1, StorageClass::String, 1, 4),
+                    column(1, StorageClass::String, 1, 8),
+                )),
+            },
+            parent_name: false,
+            reads: vec![],
+        };
+        assert_eq!(check_replacement_columns(&mut catalog, 2, 1), Err(ReplacementColumnError::InvalidCatalog));
+        assert_eq!(catalog.reads, [0]);
+        catalog.parent_name = true;
+        catalog.reads.clear();
+        assert_eq!(
+            check_replacement_columns(&mut catalog, 2, 1),
+            Err(ReplacementColumnError::Columns(ColumnError::ShortChildColumn))
+        );
+        assert_eq!(catalog.reads, [0]);
     }
 
     #[test]
