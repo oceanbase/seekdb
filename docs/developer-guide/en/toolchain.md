@@ -1,6 +1,8 @@
 # Install the toolchain
 
-seekdb uses Bazel, Rust, and a repository-managed compiler and dependency set. Install the host tools below, then run `./build.py init` to prepare Rust and the pinned C/C++ dependencies under `deps/3rd`.
+seekdb uses Bazel, Rust, and a repository-managed compiler and dependency set. Install the host tools below, then run `./build.py init` to prepare the pinned Bazel binary, Rust, and the locked C/C++ dependencies under `deps/prebuilt`.
+
+`init` downloads Bazel from the version pinned in `.bazelversion`, verifies it against `bazel/binaries.json`, and stores it in the launcher cache shared by checkouts. Pass `--launcher_cache_dir PATH` to `init` to select the cache directory, and pass the same value to later build commands. Once the binary is prepared, other commands only verify its checksum and do not download it again. Run `init` again after changing `.bazelversion`.
 
 ## Rust
 

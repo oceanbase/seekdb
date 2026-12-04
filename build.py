@@ -215,15 +215,22 @@ def main(arguments: List[str]) -> int:
     path = os.environ.get("PATH", os.defpath)
     if cargo_bin not in path.split(os.pathsep):
         os.environ["PATH"] = cargo_bin + os.pathsep + path
-    if arguments and arguments[0] == "init":
-        return subprocess.run([
-            sys.executable, str(root / "deps/init/prepare.py"), *arguments[1:],
-        ], cwd=root).returncode
-
     # Find the binary before asking it which options belong before the command.
     bootstrap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     bootstrap.add_argument("--launcher_cache_dir", type=Path, default=_cache_directory(),
                            help="directory for the downloaded Bazel binary")
+    if arguments and arguments[0] == "init":
+        result = subprocess.run([
+            sys.executable, str(root / "deps/init/prepare.py"), *arguments[1:],
+        ], cwd=root)
+        if result.returncode or "-h" in arguments[1:] or "--help" in arguments[1:]:
+            return result.returncode
+        init_options, _ = bootstrap.parse_known_args(arguments[1:])
+        version = (root / ".bazelversion").read_text().strip()
+        cache = init_options.launcher_cache_dir.expanduser().resolve()
+        _ensure_bazel(root, cache, version)
+        return 0
+
     parser = argparse.ArgumentParser(
         parents=[bootstrap],
         description=__doc__,
