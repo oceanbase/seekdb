@@ -198,6 +198,7 @@ mod ffi {
         CallExpression,
         StoredFunction,
         CaseFunction,
+        AssignmentFunction,
     }
 
     enum SettingScope {
@@ -394,6 +395,7 @@ mod ffi {
         Predicate,
         CaseSelector,
         CaseOperand,
+        Assignment,
     }
 
     enum FirstUseError {
@@ -576,6 +578,7 @@ mod ffi {
         ApplyDeferredWarnings,
         Sql,
         SetUserVariableFromQuery,
+        SetUserVariableFromFunction,
         ScalarQuery,
         ScopedScalar,
         FunctionScalar,
@@ -1632,6 +1635,7 @@ fn compile_body(
             SqlOperandContext::CallExpression => ffi::SqlOperandContext::CallExpression,
             SqlOperandContext::StoredFunction => ffi::SqlOperandContext::StoredFunction,
             SqlOperandContext::CaseFunction => ffi::SqlOperandContext::CaseFunction,
+            SqlOperandContext::AssignmentFunction => ffi::SqlOperandContext::AssignmentFunction,
         };
         let ty = ffi::sql_argument_type(context, sql, &inputs, operand);
         if ty.host_only {
@@ -1755,6 +1759,7 @@ fn compile_body(
                             Mode::Predicate => ffi::ScalarQueryMode::Predicate,
                             Mode::CaseSelector => ffi::ScalarQueryMode::CaseSelector,
                             Mode::CaseOperand => ffi::ScalarQueryMode::CaseOperand,
+                            Mode::Assignment => ffi::ScalarQueryMode::Assignment,
                         };
                         let op = match (is_query, requires_function) {
                             (true, _) => Op::ScalarQuery,
@@ -1813,6 +1818,11 @@ fn compile_body(
                         setting = ffi::VariableSetting { scope: ffi::SettingScope::User, name, is_default: false };
                         source_offset = offset;
                         (Op::SetUserVariableFromQuery, 0, Vec::new(), false)
+                    }
+                    CommandKind::SetUserVariableFromFunction { name, offset } => {
+                        setting = ffi::VariableSetting { scope: ffi::SettingScope::User, name, is_default: false };
+                        source_offset = offset;
+                        (Op::SetUserVariableFromFunction, 0, Vec::new(), false)
                     }
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
                     CommandKind::ReadPackageVariable(variable) | CommandKind::WritePackageVariable(variable) => {

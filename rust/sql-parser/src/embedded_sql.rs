@@ -194,8 +194,16 @@ impl<'a> PlSqlExpression<'a> {
 
     /// Function expressions that need validation in the SQL host.
     pub fn function(expression: &'a Node) -> Option<Self> {
+        Self::scoped_function(expression, PlScalarScope::Routine)
+    }
+
+    pub fn trigger_function(expression: &'a Node) -> Option<Self> {
+        Self::scoped_function(expression, PlScalarScope::Trigger)
+    }
+
+    fn scoped_function(expression: &'a Node, scope: PlScalarScope<'_>) -> Option<Self> {
         let mut has_function = false;
-        pl_scalar_syntax(expression, true, PlScalarScope::Routine, |_, _| {
+        pl_scalar_syntax(expression, true, scope, |_, _| {
             has_function = true;
             true
         })?;
@@ -293,6 +301,7 @@ fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
 #[derive(Clone, Copy)]
 enum PlScalarScope<'a> {
     Routine,
+    Trigger,
     ParameterDefault(&'a dyn Fn(&str) -> bool),
 }
 
@@ -308,7 +317,7 @@ fn pl_scalar_syntax(
     let root = expression.unparenthesized();
     let mut pending = vec![root];
     let mut reads_session = false;
-    let in_routine = matches!(scope, PlScalarScope::Routine);
+    let in_routine = matches!(scope, PlScalarScope::Routine | PlScalarScope::Trigger);
     while let Some(node) = pending.pop() {
         match node.kind {
             Kind::GetUserVariable => reads_session = true,
@@ -319,6 +328,7 @@ fn pl_scalar_syntax(
                 _ => reads_session = true,
             },
             Kind::Column if in_routine && !name_is_wildcard(node) && name_parts(node).len() == 1 => {}
+            Kind::Column if matches!(scope, PlScalarScope::Trigger) && trigger_field_reference(node).is_some() => {}
             Kind::Parenthesized | Kind::Unary | Kind::Between | Kind::In | Kind::Is
             | Kind::ExprList | Kind::Case | Kind::WhenList | Kind::When => {
                 pending.extend(&node.children);

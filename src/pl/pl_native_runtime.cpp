@@ -2307,12 +2307,13 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   ObWarningBufferIgnoreScope discard_type_diagnostics;
   const bool stored_function = operand == SqlOperandContext::StoredFunction;
   const bool case_function = operand == SqlOperandContext::CaseFunction;
+  const bool assignment_function = operand == SqlOperandContext::AssignmentFunction;
   const auto functions = stored_function || case_function ? StoredFunctions::Required : StoredFunctions::Allowed;
   if (prepare_sql_scalar(probe, text, bindings, 0, bindings.size(), 0, false,
                          expression, nullptr, false, functions) != OB_SUCCESS) {
     return {absent, false, UINT8_MAX};
   }
-  if (stored_function) {
+  if (stored_function || assignment_function) {
     // The body uses the SQL host's conversion for the expression's destination.
     return {absent, true, UINT8_MAX};
   }
@@ -2748,8 +2749,10 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       } else if (command.op == Op::ScopedScalar || command.op == Op::FunctionScalar) {
         const bool uses_function = command.op == Op::FunctionScalar;
         CK (returns_value || uses_function);
-        const auto *assignment_type = returns_value && mode == Mode::Declared ? &outputs.types_.front() : nullptr;
-        const auto functions = uses_function ? StoredFunctions::Required : StoredFunctions::Disallowed;
+        const auto *assignment_type = returns_value && (mode == Mode::Declared || mode == Mode::Assignment)
+            ? &outputs.types_.front() : nullptr;
+        const auto functions = !uses_function ? StoredFunctions::Disallowed
+            : mode == Mode::Assignment ? StoredFunctions::Allowed : StoredFunctions::Required;
         OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(),
                                 command.source_offset, control_cast_warnings, expression, assignment_type,
                                 true, functions, uses_function && mode == Mode::Predicate));
@@ -2821,15 +2824,32 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
       const auto scope = user ? ObSetVar::SET_SCOPE_NEXT_TRANS
           : setting.scope == runtime::SettingScope::Global ? ObSetVar::SET_SCOPE_GLOBAL : ObSetVar::SET_SCOPE_SESSION;
-      CK (!name.empty() && command.op == Op::Sql && command.outputs.empty());
-      CK (command.inputs.size() == (setting.is_default ? 0 : 1));
+      const bool function = command.op == Op::SetUserVariableFromFunction;
+      CK (!name.empty() && command.outputs.empty());
+      CK (function ? user && !setting.is_default
+                   : command.op == Op::Sql && command.inputs.size() == (setting.is_default ? 0 : 1));
       if (OB_SUCC(ret) && !user && 0 == name.case_compare("autocommit")) {
         context.ast_.set_has_set_autocommit_stmt();
       }
       NativeVariableTarget target{{}, scope};
       OZ (ob_write_string(context.allocator_, name, target.name_));
+      std::optional<NativeSqlScalar> scalar;
+      if (OB_SUCC(ret) && function) {
+        const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
+        ObRawExpr *expression = nullptr;
+        OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(), command.source_offset,
+                              false, expression, nullptr, true, StoredFunctions::Allowed));
+        if (OB_SUCC(ret)) {
+          scalar.emplace(NativeSqlScalar{context.ast_.get_expr_count(), {}, true, bindings.size()});
+          for (size_t slot = 0; slot < bindings.size(); ++slot) {
+            scalar->input_slots_.push_back(slot);
+          }
+          OX (context.ast_.set_external_state());
+          OZ (context.ast_.add_expr(expression));
+        }
+      }
       if (OB_SUCC(ret)) {
-        commands.push_back({NativeSessionAssignment{target, setting.is_default, std::nullopt}, std::move(bindings)});
+        commands.push_back({NativeSessionAssignment{target, setting.is_default, std::move(scalar)}, std::move(bindings)});
       }
       continue;
     }

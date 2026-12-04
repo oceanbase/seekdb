@@ -62,6 +62,7 @@ pub enum SqlOperandContext {
     CallExpression,
     StoredFunction,
     CaseFunction,
+    AssignmentFunction,
 }
 
 pub enum SqlArgumentType {
@@ -273,6 +274,7 @@ pub enum CommandKind {
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     SetUserVariableFromQuery { name: Vec<u8>, offset: usize },
+    SetUserVariableFromFunction { name: Vec<u8>, offset: usize },
     Call(ProcedureCall),
     ReadPackageVariable(PackageVariable),
     WritePackageVariable(PackageVariable),
@@ -296,6 +298,7 @@ pub enum QueryMode {
     Predicate,
     CaseSelector,
     CaseOperand,
+    Assignment,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1113,7 +1116,11 @@ impl<'a> Assignment<'a> {
         let target = assignment_target(assignment);
         let value = assignment_value(assignment);
         if let Some((row, name)) = trigger_field_reference(target) {
-            return Some(Self::TriggerField { row, name, value: RoutineValue::decode(value)? });
+            let value = RoutineValue::decode(value).or_else(|| {
+                let expression = PlSqlExpression::trigger_function(value)?;
+                Some(RoutineValue::Sql { expression, ty: None })
+            })?;
+            return Some(Self::TriggerField { row, name, value });
         }
         let is_default = value.kind() == NodeKind::Default && target.kind() != NodeKind::UserVariable;
         let scope = match target.kind() {
@@ -1128,7 +1135,13 @@ impl<'a> Assignment<'a> {
             }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
-        let value = if is_default { None } else { Some(RoutineValue::decode(value)?) };
+        let value = if is_default {
+            None
+        } else if scope == SettingScope::User {
+            Some(RoutineValue::decode_with_function(value)?)
+        } else {
+            Some(RoutineValue::decode(value)?)
+        };
         Some(Self::Setting { name, scope, value })
     }
 }
@@ -4208,6 +4221,10 @@ impl<'a> Binder<'a> {
                             Assignment::Setting { name, scope, value } => {
                                 match &value {
                                     Some(RoutineValue::Scalar { input, .. }) => self.bind_setting(name, scope, Some(input))?,
+                                  Some(RoutineValue::Sql { expression, .. })
+                                      if scope == SettingScope::User && expression.requires_function() => {
+                                      self.bind_user_variable_function(name, expression)?;
+                                  }
                                     Some(RoutineValue::Sql { expression, .. }) if scope == SettingScope::User => {
                                         // In PL this SET expands into sibling statements before CONTINUE wraps
                                         // ordinary statements. Block-wide EXIT handlers still cover the group.
@@ -4396,10 +4413,12 @@ impl<'a> Binder<'a> {
         let output = if requires_function {
             // Probing selects the compiler without changing CREATE or first-use diagnostics.
             let case_operand = matches!(mode, QueryMode::CaseSelector | QueryMode::CaseOperand);
-            let context = if case_operand { SqlOperandContext::CaseFunction } else { SqlOperandContext::StoredFunction };
-            let resolved = (self.options.sql_argument_type)(&sql, &inputs, context)
-                .ok_or(CompileError::Unsupported)?;
-            self.mark_bound_package_functions(expression);
+            let context = match mode {
+                QueryMode::CaseSelector | QueryMode::CaseOperand => SqlOperandContext::CaseFunction,
+                QueryMode::Assignment => SqlOperandContext::AssignmentFunction,
+                _ => SqlOperandContext::StoredFunction,
+            };
+            let resolved = self.bind_sql_function(expression, &sql, &inputs, context)?;
             if case_operand {
                 let SqlArgumentType::Scalar(ty) = resolved else { return Err(CompileError::Unsupported) };
                 Some(ty)
@@ -4422,6 +4441,15 @@ impl<'a> Binder<'a> {
         Ok(BoundSqlValue { command, bindings: values, output })
     }
 
+    fn bind_sql_function(
+        &mut self, expression: &PlSqlExpression<'a>, sql: &[u8], inputs: &[SqlType], context: SqlOperandContext,
+    ) -> Result<SqlArgumentType, CompileError> {
+        let resolved = (self.options.sql_argument_type)(sql, inputs, context)
+            .ok_or(CompileError::Unsupported)?;
+        self.mark_bound_package_functions(expression);
+        Ok(resolved)
+    }
+
     fn mark_bound_package_functions(&mut self, expression: &PlSqlExpression<'a>) {
         if !self.unbound_package_functions.is_empty() {
             for reference in sql_parser::embedded_sql_references(expression.expression()) {
@@ -4440,8 +4468,9 @@ impl<'a> Binder<'a> {
         let (input, syntax) = match value {
             RoutineValue::Scalar { input, syntax } => (input, *syntax),
             RoutineValue::Sql { expression: query, .. } => {
+                let mode = if query.requires_function() { QueryMode::Assignment } else { QueryMode::Declared };
                 let BoundSqlValue { command, bindings, .. } =
-                    self.bind_sql_value(query, Some(target), QueryMode::Declared)?;
+                    self.bind_sql_value(query, Some(target), mode)?;
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
@@ -5082,6 +5111,26 @@ impl<'a> Binder<'a> {
             route_sql: Vec::new(),
             sql,
             inputs: locals.into_iter().map(|binding| binding.ty).collect(),
+            outputs: Vec::new(),
+        })?;
+        self.instructions.push(Instruction::Sql { command, bindings: values, outputs: Box::default() });
+        Ok(())
+    }
+
+    fn bind_user_variable_function(
+        &mut self, name: &[u8], expression: &PlSqlExpression<'a>,
+    ) -> Result<(), CompileError> {
+        let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
+        let inputs: Vec<_> = locals.into_iter().map(|binding| binding.ty).collect();
+        self.bind_sql_function(expression, &sql, &inputs, SqlOperandContext::AssignmentFunction)?;
+        let command = self.add_sql(BoundSql {
+            kind: CommandKind::SetUserVariableFromFunction {
+                name: name.to_vec(), offset: expression.expression().span().start,
+            },
+            route_position: None,
+            route_sql: Vec::new(),
+            sql,
+            inputs,
             outputs: Vec::new(),
         })?;
         self.instructions.push(Instruction::Sql { command, bindings: values, outputs: Box::default() });

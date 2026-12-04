@@ -1546,6 +1546,7 @@ fn assigned_function_results_use_current_local_values() {
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let parameters = [Parameter { name: b"x", ty, output: false }];
+    let contexts = std::cell::RefCell::new(Vec::new());
     let options = CompileOptions {
         package_scope: Some(PackageScope {
             name_exists: &|name| name == b"read_value" || name.eq_ignore_ascii_case(b"length"),
@@ -1553,7 +1554,7 @@ fn assigned_function_results_use_current_local_values() {
             cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
         }),
         sql_argument_type: &|_, _, operand| {
-            assert_eq!(operand, SqlOperandContext::StoredFunction);
+            contexts.borrow_mut().push(operand);
             Some(SqlArgumentType::HostOnly)
         },
         ..COMPILE_OPTIONS
@@ -1566,6 +1567,11 @@ fn assigned_function_results_use_current_local_values() {
     assert!(compile_routine(shadowed_syntax.root(), shadowed, &[], Some(ty), options)
         .unwrap().is_none());
     let compiled = compile_routine(parsed.root(), source, &parameters, Some(ty), options).unwrap().unwrap();
+    assert_eq!(*contexts.borrow(), [
+        SqlOperandContext::AssignmentFunction,
+        SqlOperandContext::AssignmentFunction,
+        SqlOperandContext::AssignmentFunction,
+    ]);
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Signed(2)]).unwrap();
     for (sql, input, result) in [("read_value(?)", 2, 20), ("read_value(?)+1", 20, 201),
@@ -1580,6 +1586,39 @@ fn assigned_function_results_use_current_local_values() {
         panic!("expected the function to complete");
     };
     assert_eq!(completion.returned, Return::Value(Value::Signed(2010)));
+}
+
+#[test]
+fn builtin_user_variable_assignment_keeps_sql_value_on_the_host() {
+    use crate::compiler::{compile_routine, CommandKind, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{FloatingType, SqlType};
+
+    let source = b"BEGIN SET @answer=SIN(x); END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let ty = SqlType::Floating(FloatingType::DOUBLE);
+    let parameters = [Parameter { name: b"x", ty, output: false }];
+    let options = CompileOptions {
+        sql_argument_type: &|sql, inputs, operand| {
+            assert_eq!(operand, SqlOperandContext::AssignmentFunction);
+            assert_eq!(sql, b"SIN(?)");
+            assert_eq!(inputs, [ty]);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, options).unwrap().unwrap();
+    let command = &compiled.sql_commands[0];
+    assert!(matches!(
+        &command.kind, CommandKind::SetUserVariableFromFunction { name, .. } if name == b"answer"
+    ));
+    assert!(command.outputs.is_empty());
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Float64(1.0)]).unwrap();
+    assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
+    let request = run_to_query(&mut runtime, frame);
+    assert_eq!(request.bindings, [Value::Float64(1.0)]);
 }
 
 #[test]
