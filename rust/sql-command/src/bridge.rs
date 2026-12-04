@@ -3483,6 +3483,19 @@ mod ffi {
         original_column_present: bool,
     }
 
+    enum MovedConstraintStatus {
+        Allowed,
+        ServiceError,
+        DuplicateCheck,
+        DuplicateForeignKey,
+    }
+
+    struct MovedConstraintAdmission {
+        status: MovedConstraintStatus,
+        code: i32,
+        slot: usize,
+    }
+
     enum CatalogConstraintOperation {
         Add,
         Drop,
@@ -5612,6 +5625,10 @@ mod ffi {
         fn read_execution_primary_child_rowkey(
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
+        type MovedConstraintCatalog;
+        fn lookup_moved_constraint_name(
+            catalog: Pin<&mut MovedConstraintCatalog>, foreign_key: bool, slot: usize,
+        ) -> CatalogConstraintLookup;
         type CreatedConstraintCatalog;
         fn created_constraint_name_is_empty(catalog: &CreatedConstraintCatalog, slot: usize) -> bool;
         fn lookup_created_constraint_name(
@@ -6899,6 +6916,10 @@ mod ffi {
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
+        fn admit_moved_catalog_constraints(
+            catalog: Pin<&mut MovedConstraintCatalog>, same_database: bool, temporary: bool,
+            checks: usize, foreign_keys: usize,
+        ) -> MovedConstraintAdmission;
         fn admit_created_catalog_constraints(
             catalog: Pin<&mut CreatedConstraintCatalog>, count: usize, temporary: bool,
         ) -> CatalogConstraintAdmission;
@@ -12453,6 +12474,31 @@ fn native_stored_check_kind(kind: ffi::StoredCheckKind) -> Option<crate::check_c
         ffi::StoredCheckKind::Other => Some(StoredKind::Other),
         _ => None,
     }
+}
+
+fn admit_moved_catalog_constraints(
+    mut catalog: Pin<&mut ffi::MovedConstraintCatalog>,
+    same_database: bool,
+    temporary: bool,
+    checks: usize,
+    foreign_keys: usize,
+) -> ffi::MovedConstraintAdmission {
+    use crate::check_constraint::{admit_constraint_move, ConstraintNamespace, MoveNameError};
+    use ffi::MovedConstraintStatus as Status;
+
+    let result = admit_constraint_move(same_database, temporary, checks, foreign_keys, |namespace, slot| {
+        let result = ffi::lookup_moved_constraint_name(
+            catalog.as_mut(), namespace == ConstraintNamespace::ForeignKey, slot,
+        );
+        service_result(result.code).map(|()| result.exists)
+    });
+    let (status, code, slot) = match result {
+        Ok(()) => (Status::Allowed, 0, 0),
+        Err(MoveNameError::Service(code)) => (Status::ServiceError, code, 0),
+        Err(MoveNameError::Duplicate(ConstraintNamespace::Check, slot)) => (Status::DuplicateCheck, 0, slot),
+        Err(MoveNameError::Duplicate(ConstraintNamespace::ForeignKey, slot)) => (Status::DuplicateForeignKey, 0, slot),
+    };
+    ffi::MovedConstraintAdmission { status, code, slot }
 }
 
 struct CreatedConstraintWire<'a>(Pin<&'a mut ffi::CreatedConstraintCatalog>);

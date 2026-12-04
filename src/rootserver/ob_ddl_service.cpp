@@ -1088,6 +1088,30 @@ int32_t apply_local_index_partition_name(LocalIndexPartitionCatalog &catalog, bo
                                                : catalog.index_parent->get_part_name());
 }
 
+struct MovedConstraintCatalog
+{
+  schema::ObSchemaGetterGuard &guard;
+  const schema::ObTableSchema &table;
+  uint64_t destination;
+
+  const ObString &name(bool foreign_key, size_t slot) const
+  {
+    return foreign_key ? table.get_foreign_key_infos().at(slot).foreign_key_name_
+                       : table.constraint_begin()[slot]->get_constraint_name_str();
+  }
+};
+
+CatalogConstraintLookup lookup_moved_constraint_name(
+    MovedConstraintCatalog &catalog, bool foreign_key, size_t slot) noexcept
+{
+  uint64_t id = OB_INVALID_ID;
+  const auto &name = catalog.name(foreign_key, slot);
+  const int code = foreign_key
+      ? catalog.guard.get_foreign_key_id(catalog.destination, name, id)
+      : catalog.guard.get_constraint_id(catalog.destination, name, id);
+  return {code, id != OB_INVALID_ID};
+}
+
 struct AlterConstraintCatalog
 {
   rootserver::ObDDLService &service;
@@ -3807,40 +3831,30 @@ int ObDDLService::check_cst_name_dup_for_rename_table_mysql(
     const share::schema::ObTableSchema *from_table_schema,
     const uint64_t to_database_id)
 {
-  int ret = OB_SUCCESS;
-
-  if (from_table_schema->get_database_id() != to_database_id) {
-    // check if constraint/foreign key name is exist when rename table to another database in mysql mode
-    ObTableSchema tmp_schema;
-    bool is_constraint_name_exist = true;
-    tmp_schema.set_table_id(from_table_schema->get_table_id());
-    
-    tmp_schema.set_table_type(from_table_schema->get_table_type());
-    tmp_schema.set_database_id(to_database_id);
-    // for check constraint
-    ObTableSchema::const_constraint_iterator iter = from_table_schema->constraint_begin();
-    for (;OB_SUCC(ret) && iter != from_table_schema->constraint_end(); ++iter) {
-      if (OB_FAIL(check_constraint_name_is_exist(schema_guard, tmp_schema, (*iter)->get_constraint_name_str(), false, is_constraint_name_exist))) {
-      } else if (is_constraint_name_exist) {
-        ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-        LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, (*iter)->get_constraint_name_str().length(), (*iter)->get_constraint_name_str().ptr());
-      }
+  using namespace sql::command;
+  using Status = MovedConstraintStatus;
+  const auto &table = *from_table_schema;
+  MovedConstraintCatalog catalog{schema_guard, table, to_database_id};
+  const auto result = admit_moved_catalog_constraints(
+      catalog, table.get_database_id() == to_database_id, table.is_mysql_tmp_table(),
+      table.get_constraint_count(), table.get_foreign_key_infos().count());
+  switch (result.status) {
+    case Status::Allowed:
+      return OB_SUCCESS;
+    case Status::ServiceError:
+      return result.code;
+    case Status::DuplicateCheck: {
+      const auto &name = catalog.name(false, result.slot);
+      LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_CONSTRAINT_NAME_DUPLICATE;
     }
-    // for foreign key constraint
-    if (OB_SUCC(ret)) {
-      const common::ObIArray<ObForeignKeyInfo>& foreign_keys = from_table_schema->get_foreign_key_infos();
-      for (int i = 0; OB_SUCC(ret) && i < foreign_keys.count(); ++i) {
-        if (OB_FAIL(check_constraint_name_is_exist(
-                    schema_guard, tmp_schema, foreign_keys.at(i).foreign_key_name_, true, is_constraint_name_exist))) {
-        } else if (is_constraint_name_exist) {
-          ret = OB_ERR_DUP_KEY;
-          LOG_USER_ERROR(OB_ERR_DUP_KEY, foreign_keys.at(i).foreign_key_name_.length(), foreign_keys.at(i).foreign_key_name_.ptr());
-        }
-      }
+    case Status::DuplicateForeignKey: {
+      const auto &name = catalog.name(true, result.slot);
+      LOG_USER_ERROR(OB_ERR_DUP_KEY, name.length(), name.ptr());
+      return OB_ERR_DUP_KEY;
     }
   }
-
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 

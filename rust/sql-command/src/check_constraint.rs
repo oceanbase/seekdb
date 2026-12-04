@@ -482,9 +482,64 @@ pub(crate) fn bind_copied_constraints<W: CopiedConstraintWriter>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConstraintNamespace {
+    Check,
+    ForeignKey,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MoveNameError<E> {
+    Service(E),
+    Duplicate(ConstraintNamespace, usize),
+}
+
+pub(crate) fn admit_constraint_move<E>(
+    same_database: bool,
+    temporary: bool,
+    checks: usize,
+    foreign_keys: usize,
+    mut exists: impl FnMut(ConstraintNamespace, usize) -> Result<bool, E>,
+) -> Result<(), MoveNameError<E>> {
+    use ConstraintNamespace::{Check, ForeignKey};
+
+    if same_database {
+        return Ok(());
+    }
+    let checks = if temporary { 0 } else { checks };
+    for (namespace, count) in [(Check, checks), (ForeignKey, foreign_keys)] {
+        for slot in 0..count {
+            if exists(namespace, slot).map_err(MoveNameError::Service)? {
+                return Err(MoveNameError::Duplicate(namespace, slot));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_database_move_checks_check_names_before_foreign_keys() {
+        use ConstraintNamespace::{Check, ForeignKey};
+        let mut reads = Vec::new();
+        let mut exists = |namespace, slot| {
+            reads.push((namespace, slot));
+            Ok::<_, ()>(slot == 1)
+        };
+        assert_eq!(admit_constraint_move(true, false, 2, 2, &mut exists), Ok(()));
+        assert_eq!(
+            admit_constraint_move(false, false, 2, 2, &mut exists),
+            Err(MoveNameError::Duplicate(Check, 1))
+        );
+        assert_eq!(
+            admit_constraint_move(false, true, 2, 2, &mut exists),
+            Err(MoveNameError::Duplicate(ForeignKey, 1))
+        );
+        assert_eq!(reads, [(Check, 0), (Check, 1), (ForeignKey, 0), (ForeignKey, 1)]);
+    }
 
     struct CreateNames<'a> {
         names: &'a [&'a [u8]],
