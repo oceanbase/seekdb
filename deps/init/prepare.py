@@ -152,7 +152,10 @@ def locked_cache_directory(system, cache_directory):
     if system == "Windows":
         local_appdata = os.environ.get("LOCALAPPDATA")
         if not local_appdata or not Path(local_appdata).is_absolute():
-            raise ValueError("LOCALAPPDATA is missing or invalid; set DEP_CACHE_DIR for dependency packages")
+            profile = os.environ.get("USERPROFILE")
+            if not profile or not Path(profile).is_absolute():
+                raise ValueError("LOCALAPPDATA/USERPROFILE is missing or invalid; set DEP_CACHE_DIR for dependency packages")
+            local_appdata = str(Path(profile) / "AppData" / "Local")
         cache_home = Path(local_appdata)
     elif system == "Darwin":
         cache_home = Path.home() / "Library" / "Caches"
