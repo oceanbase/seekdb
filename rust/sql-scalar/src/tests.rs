@@ -639,6 +639,31 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
 }
 
 #[test]
+fn set_mask_to_signed_bigint_checks_the_rounded_double() {
+    let target = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let program = Program::prepare(vec![
+        Node::Input(0),
+        Node::ToDouble(0),
+        Node::assignment(1, target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(1, target, OverflowPolicy::Clamp).unwrap(),
+    ]).unwrap();
+    let high = 1_u64 << 63;
+    for (input, expected) in [
+        (Value::Null, Value::Null),
+        (Value::Set(high - 1024), Value::Signed(i64::MAX - 1023)),
+        (Value::Set(high - 1), Value::Signed(i64::MAX)),
+        (Value::Set(high), Value::Signed(i64::MAX)),
+        (Value::Set(high + 1), Value::Signed(i64::MAX)),
+    ] {
+        assert_eq!(program.evaluate(2, &[input]), Ok(expected));
+    }
+    for mask in [high + 4096, u64::MAX] {
+        assert_eq!(program.evaluate(2, &[Value::Set(mask)]), Err(Error::FloatOutOfRange));
+        assert_eq!(program.evaluate(3, &[Value::Set(mask)]), Ok(Value::Signed(i64::MAX)));
+    }
+}
+
+#[test]
 fn membership_and_case_convert_only_the_floating_comparison_pairs() {
     let program = Program::prepare(vec![
         Node::Input(0),

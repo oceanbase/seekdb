@@ -4675,17 +4675,13 @@ impl<'a> Binder<'a> {
                 [Input::Integer(0), Input::Variable(name)] | [Input::Variable(name), Input::Integer(0)] => self.lookup(name),
                 _ => None,
             };
-            if let Some(Binding { slot, ty: SqlType::EnumSet(domain) }) = binding {
-                if integer != IntegerType::Signed(IntegerWidth::Bits64)
-                    || self.enum_set(domain)?.kind() == sql_scalar::EnumSetKind::Enum
-                {
-                    // SQL adds zero to ENUM/SET as DOUBLE, including rounding of a wide SET mask.
-                    let input = self.emit_expression(Expr::Input(slot));
-                    let input = self.emit_expression(Expr::ToDouble(input));
-                    return Ok(BoundAssignment::Scalar(self.emit_expression(Expr::CastInteger {
-                        input, target: integer, overflow: self.options.overflow,
-                    })));
-                }
+            if let Some(Binding { slot, ty: SqlType::EnumSet(_) }) = binding {
+                // SQL adds zero to ENUM/SET as DOUBLE, including rounding of a wide SET mask.
+                let input = self.emit_expression(Expr::Input(slot));
+                let input = self.emit_expression(Expr::ToDouble(input));
+                return Ok(BoundAssignment::Scalar(self.emit_expression(Expr::CastInteger {
+                    input, target: integer, overflow: self.options.overflow,
+                })));
             }
         }
         if matches!(target, SqlType::Integer(_))
