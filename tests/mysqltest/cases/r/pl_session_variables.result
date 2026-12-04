@@ -59,6 +59,10 @@ CALL set_nested_session_rhs(8.005, @caught);
 SELECT @chosen, @joined, @caught, @@session.sql_select_limit;
 @chosen	@joined	@caught	@@session.sql_select_limit
 2.6683333	2.6683333:1	1232	41
+CALL set_nested_typed_rhs(8.005, @typed_value);
+SELECT @typed_value, return_nested_typed_rhs(8.005) AS returned;
+@typed_value	returned
+1.889444	2.668333
 SET @source_amount = NULL, @gate = NULL;
 CALL read_session_projection(7.250, @result, @branch);
 SELECT @result, @branch;

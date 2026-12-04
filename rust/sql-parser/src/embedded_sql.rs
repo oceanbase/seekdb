@@ -169,7 +169,8 @@ impl<'a> PlSqlExpression<'a> {
             expression
         };
         (is_pl_scalar_query(expression)
-            || synthetic && pl_scalar_reads_session(expression) == Some(true))
+            || synthetic && pl_scalar_syntax(expression, false, PlScalarScope::CompleteRoutine, scalar_session_function)
+                .is_some_and(|syntax| syntax.reads_session))
             .then_some(Self { expression, is_query: true, requires_function: false })
     }
 
@@ -185,16 +186,10 @@ impl<'a> PlSqlExpression<'a> {
             .then_some(Self { expression, is_query: false, requires_function: false })
     }
 
-    /// SET uses the result type of the complete SQL expression before writing a named variable.
-    pub fn computed_setting(expression: &'a Node) -> Option<Self> {
-        if expression.kind == Kind::PlSubquery {
-            let expression = synthetic_scalar_projection(expression)?;
-            let syntax = pl_scalar_syntax(expression, false, PlScalarScope::VariableSetting, scalar_session_function)?;
-            return (syntax.reads_session && syntax.requires_complete_expression)
-                .then_some(Self { expression, is_query: true, requires_function: false });
-        }
+    /// Bind hosts that consume the result type of the complete scalar expression.
+    pub fn complete_scalar(expression: &'a Node) -> Option<Self> {
         let mut requires_function = false;
-        let syntax = pl_scalar_syntax(expression, true, PlScalarScope::VariableSetting, |_, _| {
+        let syntax = pl_scalar_syntax(expression, true, PlScalarScope::CompleteRoutine, |_, _| {
             requires_function = true;
             true
         })?;
@@ -325,7 +320,7 @@ fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
 enum PlScalarScope<'a> {
     Routine,
     Trigger,
-    VariableSetting,
+    CompleteRoutine,
     ParameterDefault(&'a dyn Fn(&str) -> bool),
 }
 
@@ -347,7 +342,7 @@ fn pl_scalar_syntax(
     let mut pending = vec![root];
     let mut syntax = PlScalarSyntax { reads_session: false, requires_complete_expression: false };
     let in_routine = !matches!(scope, PlScalarScope::ParameterDefault(_));
-    let variable_setting = matches!(scope, PlScalarScope::VariableSetting);
+    let complete_routine = matches!(scope, PlScalarScope::CompleteRoutine);
     while let Some(node) = pending.pop() {
         match node.kind {
             Kind::GetUserVariable => syntax.reads_session = true,
@@ -368,7 +363,7 @@ fn pl_scalar_syntax(
             Kind::Binary if node.as_binary().is_some_and(|binary| binary.operator() == BinaryOperator::Divide) => {
                 // Nested operands need the type of the complete SQL expression.
                 if in_routine && !std::ptr::eq(node, root) {
-                    if !variable_setting {
+                    if !complete_routine {
                         return None;
                     }
                     syntax.requires_complete_expression = true;
@@ -385,7 +380,7 @@ fn pl_scalar_syntax(
                 | BinaryOperator::LogicalOr | BinaryOperator::LogicalXor
             )) => pending.extend(&node.children),
             Kind::Cast => {
-                let decimal = variable_setting.then(|| node.decimal_cast_argument()).flatten();
+                let decimal = complete_routine.then(|| node.decimal_cast_argument()).flatten();
                 syntax.requires_complete_expression |= decimal.is_some();
                 let argument = node.integer_cast().map(|(operand, _)| operand)
                     .or_else(|| node.temporal_cast().map(|(operand, _)| operand))

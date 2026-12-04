@@ -1532,6 +1532,35 @@ fn typed_subqueries_initialize_assign_and_return_current_values() {
 }
 
 #[test]
+fn typed_nested_user_projections_bind_the_declared_destination() {
+    use crate::compiler::{CommandKind, Parameter, QueryMode, compile_routine};
+    use sql_decimal::DecimalType;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::SqlType;
+
+    let source = b"BEGIN
+        DECLARE local_value DECIMAL(14,6) DEFAULT CASE WHEN @gate THEN amount/3 ELSE 0 END;
+        SET local_value=CAST(local_value/3 + @gate AS DECIMAL(14,6));
+        RETURN CASE WHEN @gate THEN local_value/3 ELSE 0 END;
+    END";
+    let argument = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let output = SqlType::Decimal(DecimalType::new(14, 6).unwrap());
+    let parameters = [Parameter { name: b"amount", ty: argument, output: false }];
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let compiled = compile_routine(parsed.root(), source, &parameters, Some(output), COMPILE_OPTIONS)
+        .unwrap().unwrap();
+    assert_eq!(compiled.sql_commands.len(), 3);
+    for (command, (is_query, input)) in compiled.sql_commands.iter()
+        .zip([(false, argument), (true, output), (true, output)]) {
+        assert!(matches!(command.kind, CommandKind::SqlValue {
+            mode: QueryMode::Declared, is_query: query, .. } if query == is_query));
+        assert_eq!(command.inputs, [input]);
+        assert_eq!(command.outputs, [output]);
+    }
+}
+
+#[test]
 fn assigned_function_results_use_current_local_values() {
     use crate::compiler::{PackageScope, Parameter, compile_routine};
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

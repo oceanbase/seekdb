@@ -1115,7 +1115,7 @@ impl<'a> RoutineValue<'a> {
 
     fn decode_setting(node: &'a Node, external: bool) -> Option<Self> {
         if external {
-            if let Some(expression) = PlSqlExpression::computed_setting(node) {
+            if let Some(expression) = PlSqlExpression::complete_scalar(node) {
                 return Some(Self::Sql { expression, ty: None });
             }
         }
@@ -1382,6 +1382,7 @@ impl<'a> Declaration<'a> {
             Some(RoutineValue::decode(default).or_else(|| {
                 // DECLARE defaults are parsed as scalar expressions outside PL's SELECT wrapper.
                 let expression = PlSqlExpression::new(default).filter(|expression| !expression.is_query())
+                    .or_else(|| PlSqlExpression::complete_scalar(default))
                     .or_else(|| PlSqlExpression::function(default))?;
                 Some(RoutineValue::Sql { expression, ty: None })
             })?)
