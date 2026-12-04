@@ -1321,6 +1321,7 @@ mod ffi {
         kind: StoredExpressionKind,
         relation: usize,
         decimal_literals: bool,
+        infer_decimal_integer: bool,
         min_integer_precision: i16,
         no_unsigned_subtraction: bool,
         div_precision_increment: i16,
@@ -1615,6 +1616,7 @@ fn bind_stored_expression(
 ) -> ffi::ScalarBinding {
     let context = QueryContext {
         decimal_literals: mode.decimal_literals,
+        infer_decimal_integer: mode.infer_decimal_integer,
         min_integer_precision: mode.min_integer_precision,
         no_unsigned_subtraction: mode.no_unsigned_subtraction,
         div_precision_increment: mode.div_precision_increment,

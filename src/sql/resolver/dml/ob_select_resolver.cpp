@@ -3571,6 +3571,9 @@ int ObDMLResolver::try_lower_stored_expression(const peg::Node &node, const Tabl
   if (OB_SUCC(ret)) {
     binding::CatalogReader catalog(params_, tables);
     mode.relation = static_cast<size_t>(index);
+    const auto statement_type = session->get_stmt_type();
+    mode.infer_decimal_integer = mode.decimal_literals
+        && !ObStmt::is_ddl_stmt(statement_type, true) && !ObStmt::is_show_stmt(statement_type);
     mode.min_integer_precision = session->get_min_const_integer_precision();
     mode.div_precision_increment = static_cast<int16_t>(div_precision_increment);
     mode.utf8_connection = ObCharset::charset_type_by_coll(static_cast<ObCollationType>(mode.collation)) == CHARSET_UTF8MB4;
