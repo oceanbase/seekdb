@@ -2822,21 +2822,33 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
       }
       const auto scope = user ? ObSetVar::SET_SCOPE_NEXT_TRANS
           : setting.scope == runtime::SettingScope::Global ? ObSetVar::SET_SCOPE_GLOBAL : ObSetVar::SET_SCOPE_SESSION;
-      const bool function = command.op == Op::SetVariableFromFunction;
+      const bool query = command.op == Op::SetSystemVariableFromQuery;
+      const bool scalar_expression = command.op == Op::SetVariableFromScalar;
       CK (!name.empty() && command.outputs.empty());
-      CK (function ? !setting.is_default
-                   : command.op == Op::Sql && command.inputs.size() == (setting.is_default ? 0 : 1));
+      CK (!query || !user);
+      CK (query || scalar_expression ? !setting.is_default
+                                     : command.op == Op::Sql && command.inputs.size() == (setting.is_default ? 0 : 1));
       if (OB_SUCC(ret) && !user && 0 == name.case_compare("autocommit")) {
         context.ast_.set_has_set_autocommit_stmt();
       }
       NativeVariableTarget target{{}, scope};
       OZ (ob_write_string(context.allocator_, name, target.name_));
       std::optional<NativeSqlScalar> scalar;
-      if (OB_SUCC(ret) && function) {
+      if (OB_SUCC(ret) && (query || scalar_expression)) {
         const ObString text(command.sql.size(), reinterpret_cast<const char *>(command.sql.data()));
         ObRawExpr *expression = nullptr;
-        OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(), command.source_offset,
-                              false, expression, nullptr, true, StoredFunctions::Allowed));
+        if (query) {
+          // SET lets SPI convert the value. PL's untyped query result is VARCHAR.
+          OZ (prepare_scalar_query(context, text, bindings, 0, bindings.size(),
+                                   nullptr, false, expression));
+          if (OB_FAIL(ret)) {
+            record_pl_error_location(context.session_, pl_source_location(context.source_, command.source_offset),
+                                     context.ast_.get_db_name(), context.ast_.get_package_name(), context.ast_.get_name());
+          }
+        } else {
+          OZ (prepare_sql_scalar(context, text, bindings, 0, bindings.size(), command.source_offset,
+                                false, expression, nullptr, true, StoredFunctions::Allowed));
+        }
         if (OB_SUCC(ret)) {
           scalar.emplace(NativeSqlScalar{context.ast_.get_expr_count(), {}, true, bindings.size()});
           for (size_t slot = 0; slot < bindings.size(); ++slot) {

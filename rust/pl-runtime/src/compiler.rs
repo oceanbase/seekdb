@@ -274,7 +274,7 @@ pub enum CommandKind {
     Diagnostics { stacked: bool, slots: Vec<Slot> },
     Setting { name: Vec<u8>, scope: SettingScope, is_default: bool },
     SetUserVariableFromQuery { name: Vec<u8>, offset: usize },
-    SetVariableFromFunction { name: Vec<u8>, scope: SettingScope, offset: usize },
+    SetVariableFromExpression { name: Vec<u8>, scope: SettingScope, offset: usize, is_query: bool },
     Call(ProcedureCall),
     ReadPackageVariable(PackageVariable),
     WritePackageVariable(PackageVariable),
@@ -1112,6 +1112,13 @@ impl<'a> RoutineValue<'a> {
             Self::decode_with_function(node)
         }
     }
+
+    fn decode_setting(node: &'a Node) -> Option<Self> {
+        Self::decode_with_function(node).or_else(|| {
+            let expression = PlSqlExpression::new(node)?;
+            Some(Self::Sql { expression, ty: None })
+        })
+    }
 }
 
 impl<'a> Assignment<'a> {
@@ -1134,14 +1141,14 @@ impl<'a> Assignment<'a> {
             NodeKind::SystemVariable => SettingScope::Session,
             _ => return Some(Self::Unqualified {
                 name: identifier(target)?,
-                value: if is_default { None } else { Some(RoutineValue::decode_with_function(value)?) },
+                value: if is_default { None } else { Some(RoutineValue::decode_setting(value)?) },
             }),
         };
         let name = host_variable_name(target, scope == SettingScope::User)?;
         let value = if is_default {
             None
         } else {
-            Some(RoutineValue::decode_with_function(value)?)
+            Some(RoutineValue::decode_setting(value)?)
         };
         Some(Self::Setting { name, scope, value })
     }
@@ -5076,11 +5083,15 @@ impl<'a> Binder<'a> {
             }
         }
         let value = match value {
-            Some(RoutineValue::Scalar { input, .. }) => Some(input),
-            Some(RoutineValue::Sql { expression, .. }) if expression.requires_function() => {
-                return self.bind_setting_function(name, scope, expression);
+            Some(RoutineValue::Scalar { input: Input::Arithmetic(..) | Input::Quotient(..), syntax }) => {
+                // External variables use the SQL expression's type and display scale.
+                let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
+                return self.bind_setting_expression(name, scope, &expression);
             }
-            Some(RoutineValue::Sql { .. }) => return Err(CompileError::Unsupported),
+            Some(RoutineValue::Scalar { input, .. }) => Some(input),
+            Some(RoutineValue::Sql { expression, .. }) => {
+                return self.bind_setting_expression(name, scope, expression);
+            }
             None => None,
         };
         let (bindings, inputs) = match value {
@@ -5127,15 +5138,18 @@ impl<'a> Binder<'a> {
         Ok(())
     }
 
-    fn bind_setting_function(
+    fn bind_setting_expression(
         &mut self, name: &[u8], scope: SettingScope, expression: &PlSqlExpression<'a>,
     ) -> Result<(), CompileError> {
         let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(expression)?;
         let inputs: Vec<_> = locals.into_iter().map(|binding| binding.ty).collect();
-        self.probe_sql_value(expression, &sql, &inputs, SqlOperandContext::ScalarFunction)?;
+        if !expression.is_query() {
+            self.probe_sql_value(expression, &sql, &inputs, SqlOperandContext::ScalarFunction)?;
+        }
         let command = self.add_sql(BoundSql {
-            kind: CommandKind::SetVariableFromFunction {
+            kind: CommandKind::SetVariableFromExpression {
                 name: name.to_vec(), scope, offset: expression.expression().span().start,
+                is_query: expression.is_query(),
             },
             route_position: None,
             route_sql: Vec::new(),

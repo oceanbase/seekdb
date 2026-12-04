@@ -1617,7 +1617,7 @@ fn builtin_variable_assignment_preserves_scope_and_keeps_sql_value_on_the_host()
         let compiled = compile_routine(parsed.root(), source.as_bytes(), &parameters, None, options).unwrap().unwrap();
         let command = &compiled.sql_commands[0];
         assert!(matches!(
-            &command.kind, CommandKind::SetVariableFromFunction { name, scope, .. }
+            &command.kind, CommandKind::SetVariableFromExpression { name, scope, .. }
                 if name == expected_name.as_bytes() && *scope == expected_scope
         ));
         assert!(command.outputs.is_empty());
@@ -1654,7 +1654,7 @@ fn system_variable_read_after_function_assignment_uses_the_sql_host() {
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
     let write = run_to_query(&mut runtime, frame);
     assert!(matches!(&compiled.sql_commands[write.command as usize].kind,
-        CommandKind::SetVariableFromFunction { name, .. } if name == b"sql_select_limit"));
+        CommandKind::SetVariableFromExpression { name, .. } if name == b"sql_select_limit"));
     assert_eq!(runtime.resume(write.id, SqlReply::Values(vec![]), WarningWindow::default()), Ok(None));
     let read = run_to_query(&mut runtime, frame);
     let command = &compiled.sql_commands[read.command as usize];
@@ -1665,6 +1665,40 @@ fn system_variable_read_after_function_assignment_uses_the_sql_host() {
     assert!(matches!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion {
         returned: Return::Value(Value::Float64(5.0)), ..
     })))));
+}
+
+#[test]
+fn setting_expressions_keep_sql_values_and_bindings_in_order() {
+    use crate::compiler::{compile_routine, CommandKind, Parameter, SettingScope};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let parameters = [Parameter { name: b"x", ty, output: false }];
+    let source = b"BEGIN SET SESSION sql_select_limit=x+2, sql_select_limit=(SELECT x+x); END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|sql, inputs, context| {
+            assert_eq!(sql, b"?+2");
+            assert_eq!(inputs, [ty]);
+            assert_eq!(context, SqlOperandContext::ScalarFunction);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &parameters, None, options).unwrap().unwrap();
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Signed(4)]).unwrap();
+    for (query, bindings) in [(false, vec![Value::Signed(4)]), (true, vec![Value::Signed(4); 2])] {
+        let request = run_to_query(&mut runtime, frame);
+        let command = &compiled.sql_commands[request.command as usize];
+        assert!(matches!(&command.kind,
+            CommandKind::SetVariableFromExpression { name, scope: SettingScope::Session, is_query, .. }
+                if name == b"sql_select_limit" && *is_query == query));
+        assert_eq!(request.bindings, bindings);
+        assert_eq!(runtime.resume(request.id, SqlReply::Values(vec![]), WarningWindow::default()), Ok(None));
+    }
 }
 
 #[test]

@@ -577,7 +577,8 @@ mod ffi {
         ApplyDeferredWarnings,
         Sql,
         SetUserVariableFromQuery,
-        SetVariableFromFunction,
+        SetVariableFromScalar,
+        SetSystemVariableFromQuery,
         ScalarQuery,
         ScopedScalar,
         FunctionScalar,
@@ -1817,7 +1818,7 @@ fn compile_body(
                         source_offset = offset;
                         (Op::SetUserVariableFromQuery, 0, Vec::new(), false)
                     }
-                    CommandKind::SetVariableFromFunction { name, scope, offset } => {
+                    CommandKind::SetVariableFromExpression { name, scope, offset, is_query } => {
                         let scope = match scope {
                             SettingScope::User => ffi::SettingScope::User,
                             SettingScope::Session => ffi::SettingScope::Session,
@@ -1825,7 +1826,8 @@ fn compile_body(
                         };
                         setting = ffi::VariableSetting { scope, name, is_default: false };
                         source_offset = offset;
-                        (Op::SetVariableFromFunction, 0, Vec::new(), false)
+                        (if is_query { Op::SetSystemVariableFromQuery } else { Op::SetVariableFromScalar },
+                         0, Vec::new(), false)
                     }
                     CommandKind::Diagnostics { stacked, slots } => (Op::Sql, 0, slots, stacked),
                     CommandKind::ReadPackageVariable(variable) | CommandKind::WritePackageVariable(variable) => {
