@@ -173,6 +173,10 @@ public:
                                    common::ObIAllocator &allocator,
                                    ObIArray<ObString> &type_info_array);
   // Convert members from the source collation before applying the declaration rules.
+  static int enum_set_display_length(const common::ObIArray<common::ObString> &labels,
+                                     common::ObCollationType collation,
+                                     bool is_set,
+                                     int32_t &length);
   static int check_extended_type_info(common::ObIAllocator &alloc,
                                       ObIArray<ObString> &type_infos,
                                       ObCollationType ori_cs_type,

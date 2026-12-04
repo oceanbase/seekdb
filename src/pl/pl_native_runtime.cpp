@@ -38,7 +38,6 @@
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/expr/ob_expr_operator_factory.h"
 #include "sql/ob_sql_utils.h"
-#include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_schema_checker.h"
@@ -2737,7 +2736,7 @@ int prepare_enum_output(NativeSqlPrepareContext &context, const runtime::EnumSet
   OZ (domain.set_type_info(labels));
   OZ (domain.get_type_info(stored_labels));
   CK (OB_NOT_NULL(stored_labels));
-  OZ (ObDDLResolver::calc_enum_or_set_data_length(labels, collation, kind, length));
+  OZ (ObResolverUtils::enum_set_display_length(labels, collation, kind == ObSetType, length));
   if (OB_SUCC(ret)) {
     ObObjMeta meta;
     meta.set_type(kind);

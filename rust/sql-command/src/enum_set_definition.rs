@@ -42,6 +42,19 @@ pub(crate) struct Validation {
     pub(crate) result: Result<i32, Error>,
 }
 
+pub(crate) fn display_length(
+    is_set: bool,
+    counts: impl ExactSizeIterator<Item = i32>,
+    separator_length: i32,
+) -> i32 {
+    if is_set {
+        let separators = counts.len() as i32 - 1;
+        counts.sum::<i32>() + separators * separator_length
+    } else {
+        counts.max().unwrap_or(0)
+    }
+}
+
 pub(crate) fn validate(
     kind: Kind,
     members: &[Member<'_>],
@@ -50,7 +63,6 @@ pub(crate) fn validate(
     compare: impl Fn(&[u8], &[u8]) -> Ordering,
 ) -> Validation {
     let is_set = matches!(kind, Kind::Set);
-    let mut display_length = 0;
     for (index, member) in members.iter().enumerate() {
         let error = if member.character_count > MAX_MEMBER_LENGTH {
             Some(Error::MemberTooLong)
@@ -61,11 +73,6 @@ pub(crate) fn validate(
         };
         if let Some(error) = error {
             return Validation { warnings: Vec::new(), result: Err(error) };
-        }
-        if is_set {
-            display_length += member.character_count;
-        } else {
-            display_length = display_length.max(member.character_count);
         }
     }
     // Equal values remain in definition order. Every occurrence except the last
@@ -83,13 +90,16 @@ pub(crate) fn validate(
     }
     duplicates.sort_unstable();
     let too_many = if is_set {
-        display_length += (members.len() as i32 - 1) * separator_length;
         members.len() - duplicates.len() > MAX_SET_MEMBERS
     } else {
         members.len() > MAX_ENUM_MEMBERS
     };
     Validation {
         warnings: duplicates,
-        result: if too_many { Err(Error::TooMany) } else { Ok(display_length) },
+        result: if too_many {
+            Err(Error::TooMany)
+        } else {
+            Ok(display_length(is_set, members.iter().map(|m| m.character_count), separator_length))
+        },
     }
 }

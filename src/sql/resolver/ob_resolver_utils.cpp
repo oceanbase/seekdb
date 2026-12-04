@@ -497,6 +497,25 @@ int ObResolverUtils::copy_enum_set_members(rust::Slice<const command::BoundEnumS
   return ret;
 }
 
+int ObResolverUtils::enum_set_display_length(const ObIArray<ObString> &labels,
+                                            ObCollationType collation,
+                                            bool is_set,
+                                            int32_t &length)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<int32_t, 8> character_counts;
+  FOREACH_CNT_X(label, labels, OB_SUCC(ret)) {
+    OZ(character_counts.push_back(static_cast<int32_t>(
+        ObCharset::strlen_char(collation, label->ptr(), label->length()))));
+  }
+  if (OB_SUCC(ret)) {
+    const auto &separator = ObCharsetUtils::get_const_str(collation, ',');
+    length = command::enum_set_display_length(
+        is_set, {character_counts.get_data(), static_cast<size_t>(character_counts.count())}, separator.length());
+  }
+  return ret;
+}
+
 int ObResolverUtils::check_extended_type_info(ObIAllocator &alloc,
                                               ObIArray<ObString> &type_infos,
                                               ObCollationType ori_cs_type,

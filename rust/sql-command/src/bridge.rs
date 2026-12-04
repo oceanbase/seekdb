@@ -7869,6 +7869,7 @@ mod ffi {
         ) -> BoundDefaultValue<'a>;
 
         unsafe fn bind_enum_set_members<'a>(node: &'a Node) -> Vec<BoundEnumSetMember<'a>>;
+        fn enum_set_display_length(is_set: bool, character_counts: &[i32], separator_length: i32) -> i32;
         fn validate_enum_set_members(
             members: &[EnumSetMemberFact<'_>],
             is_set: bool,
@@ -19377,6 +19378,10 @@ fn bound_enum_set_member(member: std::borrow::Cow<'_, [u8]>) -> ffi::BoundEnumSe
 
 fn bind_enum_set_members(node: &Node) -> Vec<ffi::BoundEnumSetMember<'_>> {
     node.enum_set_members().map(bound_enum_set_member).collect()
+}
+
+fn enum_set_display_length(is_set: bool, character_counts: &[i32], separator_length: i32) -> i32 {
+    crate::enum_set_definition::display_length(is_set, character_counts.iter().copied(), separator_length)
 }
 
 fn validate_enum_set_members(
