@@ -37,6 +37,7 @@
 #include "sql/engine/expr/ob_expr_lob_utils.h"
 #include "sql/engine/expr/ob_expr_operator_factory.h"
 #include "sql/ob_sql_utils.h"
+#include "sql/resolver/expr/ob_raw_expr_copier.h"
 #include "sql/resolver/expr/ob_raw_expr_util.h"
 #include "sql/resolver/ob_schema_checker.h"
 #include "sql/resolver/ob_resolver_utils.h"
@@ -805,7 +806,7 @@ public:
 
   int execute(const NativeCursor &request, const ParamStore &bindings, ParamStore &outputs)
   {
-    if (request.package_id_ != OB_INVALID_ID) {
+    if (request.package_id_.has_value()) {
       return execute_package(request, outputs);
     }
     ObPLCursorInfo *&cursor = cursors_[request.slot_];
@@ -839,20 +840,24 @@ private:
 
   int execute_package(const NativeCursor &request, ParamStore &outputs)
   {
+    const uint64_t package = *request.package_id_;
+    if (package == OB_INVALID_ID) {
+      return OB_ERR_UNEXPECTED;
+    }
     if (request.action_ == StatementOp::CursorOpen) {
       const auto &parameters = request.package_sql_parameters_;
       return ObSPIService::spi_cursor_open_with_param_idx(&ctx_,
           parameters.empty() ? request.sql_ : ObString(), request.prepared_sql_, stmt::T_SELECT,
           request.for_update_, request.hidden_rowid_, parameters.data(), parameters.size(),
-          request.package_id_, OB_INVALID_ID, request.slot_, nullptr, nullptr, 0, false);
+          package, OB_INVALID_ID, request.slot_, nullptr, nullptr, 0, false);
     }
     if (request.action_ == StatementOp::CursorClose) {
-      return ObSPIService::spi_cursor_close(&ctx_, request.package_id_, OB_INVALID_ID, request.slot_, false);
+      return ObSPIService::spi_cursor_close(&ctx_, package, OB_INVALID_ID, request.slot_, false);
     }
     int ret = OB_SUCCESS;
     ObPLCursorInfo *cursor = nullptr;
     ObObjParam stored;
-    OZ (ObSPIService::spi_get_package_cursor_info(&ctx_, request.package_id_, OB_INVALID_ID,
+    OZ (ObSPIService::spi_get_package_cursor_info(&ctx_, package, OB_INVALID_ID,
         request.slot_, cursor, stored));
     if (OB_SUCC(ret) && cursor == nullptr) {
       ret = OB_ERR_INVALID_CURSOR;
@@ -1544,6 +1549,69 @@ static bool package_has_name(const NativeSqlPrepareContext &context, const ObStr
 bool runtime::package_name_exists(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept
 {
   return package_has_name(context, ObString(name.size(), reinterpret_cast<const char *>(name.data())));
+}
+
+static bool supports_package_cursor_argument(const ObRawExpr &expression)
+{
+  if (expression.get_result_type().is_ext()) {
+    return false;
+  }
+  if (expression.is_obj_access_expr()) {
+    const auto &accesses = static_cast<const ObObjAccessRawExpr &>(expression).get_access_idxs();
+    for (int64_t i = 0; i < accesses.count(); ++i) {
+      if (!accesses.at(i).elem_type_.is_obj_type() || accesses.at(i).get_sysfunc_ != nullptr) {
+        return false;
+      }
+    }
+  }
+  for (int64_t i = 0; i < expression.get_param_count(); ++i) {
+    const auto *parameter = expression.get_param_expr(i);
+    if (parameter == nullptr || !supports_package_cursor_argument(*parameter)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+runtime::PackageCursor runtime::lookup_package_cursor(const NativeSqlPrepareContext &context,
+                                                       rust::Slice<const std::uint8_t> name) noexcept
+{
+  const ObString spelling(name.size(), reinterpret_cast<const char *>(name.data()));
+  for (const auto *scope : {context.package_body_, context.package_spec_}) {
+    if (scope == nullptr) {
+      continue;
+    }
+    const auto &cursors = scope->get_cursors();
+    for (int64_t i = 0; i < cursors.count(); ++i) {
+      const auto index = cursors.at(i);
+      const auto *cursor = scope->get_cursor_table()->get_cursor(index);
+      if (cursor == nullptr || cursor->get_package_id() != scope->get_package_id()
+          || cursor->get_routine_id() != scope->get_routine_id()) {
+        continue;
+      }
+      const auto *variable = scope->get_symbol_table()->get_symbol(cursor->get_index());
+      if (variable != nullptr && spelling.case_compare(variable->get_name()) == 0) {
+        // CREATE PACKAGE BODY analyzes a provisional package without a catalog ID.
+        if (cursor->is_routine_cursor() || cursor->get_state() != ObPLCursor::DEFINED
+            || cursor->get_stmt_type() != stmt::T_SELECT || !cursor->get_formal_params().empty()) {
+          return {CursorScope::Unsupported, 0};
+        }
+        const auto *expressions = scope->get_exprs();
+        const auto &arguments = cursor->get_sql_params();
+        for (int64_t j = 0; j < arguments.count(); ++j) {
+          const auto argument = arguments.at(j);
+          const auto *expression = expressions != nullptr && argument >= 0 && argument < expressions->count()
+              ? expressions->at(argument) : nullptr;
+          if (expression == nullptr || !supports_package_cursor_argument(*expression)) {
+            return {CursorScope::Unsupported, 0};
+          }
+        }
+        return {scope == context.package_body_ ? CursorScope::Body : CursorScope::Specification,
+                static_cast<size_t>(index)};
+      }
+    }
+  }
+  return {CursorScope::Local, 0};
 }
 
 runtime::PackageVariable runtime::lookup_package_variable(const NativeSqlPrepareContext &context,
@@ -2466,6 +2534,55 @@ static int prepare_resolved_call(NativeSqlPrepareContext &context, const runtime
   return ret;
 }
 
+static int prepare_package_cursor(NativeSqlPrepareContext &context, const runtime::BoundSql &command,
+                                  NativeCursor &request, ObString &routing_query, size_t &route_position)
+{
+  int ret = OB_SUCCESS;
+  using Op = runtime::StatementOp;
+  const auto *scope = command.cursor_scope == runtime::CursorScope::Body
+      ? context.package_body_ : context.package_spec_;
+  const auto *cursor = scope != nullptr ? scope->get_cursor_table()->get_cursor(command.cursor) : nullptr;
+  CK (cursor != nullptr && !cursor->is_routine_cursor());
+  if (OB_SUCC(ret)) {
+    request.package_id_ = cursor->get_package_id();
+    request.slot_ = cursor->get_index();
+    request.for_update_ = cursor->is_for_update();
+    request.hidden_rowid_ = cursor->has_hidden_rowid();
+    if (cursor->is_for_update()) {
+      context.ast_.set_modifies_sql_data();
+    } else if (command.op != Op::CursorOpen && !context.ast_.is_modifies_sql_data()) {
+      context.ast_.set_reads_sql_data();
+    }
+  }
+  if (OB_SUCC(ret) && command.op == Op::CursorOpen) {
+    OZ (ob_write_string(context.allocator_, cursor->get_sql(), request.sql_));
+    OZ (ob_write_string(context.allocator_, cursor->get_ps_sql(), request.prepared_sql_));
+    if (command.route_position < route_position) {
+      const auto &references = cursor->get_ref_objects();
+      for (int64_t i = 0; i < references.count(); ++i) {
+        if (references.at(i).is_base_table()) {
+          routing_query = request.sql_;
+          route_position = command.route_position;
+          break;
+        }
+      }
+    }
+    const auto &arguments = cursor->get_sql_params();
+    for (int64_t i = 0; OB_SUCC(ret) && i < arguments.count(); ++i) {
+      ObRawExpr *expression = nullptr;
+      OZ (ObPLExprCopier::copy_expr(context.ast_.get_expr_factory(),
+                                   scope->get_exprs()->at(arguments.at(i)), expression));
+      CK (expression != nullptr);
+      OX (request.package_sql_parameters_.push_back(context.ast_.get_expr_count()));
+      OZ (context.ast_.add_expr(expression));
+      if (OB_SUCC(ret) && expression->is_obj_access_expr()) {
+        OZ (context.ast_.add_obj_access_expr(expression));
+      }
+    }
+  }
+  return ret;
+}
+
 int prepare_routine_sql(NativeSqlPrepareContext &context,
                             const rust::Vec<runtime::BoundSql> &sql_commands,
                             std::vector<NativeCommand> &commands,
@@ -2489,6 +2606,12 @@ int prepare_routine_sql(NativeSqlPrepareContext &context,
     for (const auto &output : command.outputs) {
       outputs.types_.push_back(from_routine_type(output));
       outputs.enum_labels_.push_back(nullptr);
+    }
+    if (command.cursor_scope != runtime::CursorScope::Local) {
+      NativeCursor cursor{0, command.op, {}, {}, false, false, std::move(outputs)};
+      OZ (prepare_package_cursor(context, command, cursor, routing_query, route_position));
+      OX (commands.push_back({std::move(cursor), {}}));
+      continue;
     }
     if (command.op == Op::CursorFetch || command.op == Op::CursorClose) {
       commands.push_back({NativeCursor{command.cursor, command.op, {}, {}, false, false, std::move(outputs)}, {}});

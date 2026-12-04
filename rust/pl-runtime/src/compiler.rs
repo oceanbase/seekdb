@@ -107,7 +107,20 @@ pub enum DeferredStatementError {
 pub struct PackageScope<'a> {
     pub name_exists: &'a dyn Fn(&[u8]) -> bool,
     pub variable: &'a dyn Fn(&[u8]) -> Option<PackageVariable>,
+    pub cursor: &'a dyn Fn(&[u8]) -> PackageCursorLookup,
     pub can_cast: &'a dyn Fn(SqlType, SqlType) -> bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct PackageCursor {
+    pub index: usize,
+    pub in_body: bool,
+}
+
+pub enum PackageCursorLookup {
+    Missing,
+    Unsupported,
+    Found(PackageCursor),
 }
 
 fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
@@ -222,6 +235,7 @@ pub enum CommandKind {
     ReadPackageVariable(PackageVariable),
     WritePackageVariable(PackageVariable),
     Cursor(CursorAction, Slot),
+    PackageCursor(CursorAction, PackageCursor),
 }
 
 #[derive(Clone, Copy)]
@@ -5140,8 +5154,30 @@ impl<'a> Binder<'a> {
             .scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.cursors.get(&key))
-            .ok_or_else(|| CompileError::UnknownCursor(name.to_vec()))?;
+            .find_map(|scope| scope.cursors.get(&key));
+        let Some(cursor) = cursor else {
+            let package = match self.options.package_scope.map(|scope| (scope.cursor)(name)) {
+                Some(PackageCursorLookup::Found(cursor)) => cursor,
+                Some(PackageCursorLookup::Unsupported) => return Err(CompileError::Unsupported),
+                Some(PackageCursorLookup::Missing) | None => return Err(CompileError::UnknownCursor(name.to_vec())),
+            };
+            let destinations = self.sql_outputs(targets)?;
+            let command = self.add_sql(BoundSql {
+                kind: CommandKind::PackageCursor(action, package),
+                route_position: (action == CursorAction::Open && self.handler_depth == 0)
+                    .then_some(self.instructions.len()),
+                route_sql: Vec::new(),
+                sql: Vec::new(),
+                inputs: Vec::new(),
+                outputs: destinations.iter().map(|binding| binding.ty).collect(),
+            })?;
+            self.instructions.push(Instruction::Sql {
+                command,
+                bindings: Box::default(),
+                outputs: destinations.iter().map(|binding| binding.slot).collect(),
+            });
+            return Ok(());
+        };
         let slot = cursor.slot;
         let destinations = self.sql_outputs(targets)?;
         let (command, bindings) = if action == CursorAction::Open {

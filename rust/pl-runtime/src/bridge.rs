@@ -42,6 +42,7 @@ mod ffi {
         fn lookup_procedure(context: &NativeSqlPrepareContext, call: &SyntaxNode) -> ProcedureSignatures;
         fn package_name_exists(context: &NativeSqlPrepareContext, name: &[u8]) -> bool;
         fn lookup_package_variable(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageVariable;
+        fn lookup_package_cursor(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageCursor;
         fn overload_cast_supported(source: &RoutineType, target: &RoutineType) -> bool;
         fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> RoutineType;
         fn sql_argument_type(context: &NativeSqlPrepareContext, sql: &[u8], inputs: &[RoutineType], operand: SqlOperandContext) -> SqlArgumentType;
@@ -323,10 +324,23 @@ mod ffi {
         Write,
     }
 
+    enum CursorScope {
+        Local,
+        Specification,
+        Body,
+        Unsupported,
+    }
+
+    struct PackageCursor {
+        scope: CursorScope,
+        index: usize,
+    }
+
     struct BoundSql {
         op: StatementOp,
         assignment_to_trigger_field: bool,
         cursor: usize,
+        cursor_scope: CursorScope,
         route_position: usize,
         route_sql: Vec<u8>,
         source_offset: usize,
@@ -1548,6 +1562,20 @@ fn compile_body(
             decimal_int: variable.decimal_int,
         })
     };
+    let package_cursor = |name: &[u8]| {
+        use crate::compiler::PackageCursorLookup;
+        let cursor = ffi::lookup_package_cursor(context, name);
+        match cursor.scope {
+            ffi::CursorScope::Local => PackageCursorLookup::Missing,
+            ffi::CursorScope::Specification | ffi::CursorScope::Body => PackageCursorLookup::Found(
+                crate::compiler::PackageCursor {
+                    index: cursor.index,
+                    in_body: cursor.scope == ffi::CursorScope::Body,
+                },
+            ),
+            _ => PackageCursorLookup::Unsupported,
+        }
+    };
     let can_cast = |source, target| ffi::overload_cast_supported(
         &encode_routine_type(source, calendar_dates), &encode_routine_type(target, calendar_dates),
     );
@@ -1610,7 +1638,7 @@ fn compile_body(
         in_trigger: options.in_trigger,
         procedure_lookup: &procedure_lookup,
         package_scope: options.in_package.then_some(crate::compiler::PackageScope {
-            name_exists: &package_name_exists, variable: &package_variable, can_cast: &can_cast,
+            name_exists: &package_name_exists, variable: &package_variable, cursor: &package_cursor, can_cast: &can_cast,
         }),
         record_parameters: &record_parameters,
         record_types_compatible: &record_types_compatible,
@@ -1665,6 +1693,11 @@ fn compile_body(
                 let mut package_access = ffi::PackageAccess::None;
                 let mut package_slot = 0;
                 let mut package_body = false;
+                let cursor_scope = match &query.kind {
+                    CommandKind::PackageCursor(_, package) if package.in_body => ffi::CursorScope::Body,
+                    CommandKind::PackageCursor(..) => ffi::CursorScope::Specification,
+                    _ => ffi::CursorScope::Local,
+                };
                 let (op, cursor, diagnostic_slots, stacked_diagnostics) = match query.kind {
                     CommandKind::Sql { user_outputs: targets } => {
                         user_outputs = targets.into_iter().map(|target| ffi::UserVariableOutput {
@@ -1810,7 +1843,8 @@ fn compile_body(
                         }
                         (Op::Sql, 0, Vec::new(), false)
                     }
-                    CommandKind::Cursor(action, slot) => {
+                    CommandKind::Cursor(action, slot)
+                    | CommandKind::PackageCursor(action, crate::compiler::PackageCursor { index: slot, .. }) => {
                         let op = match action {
                             CursorAction::Open => Op::CursorOpen,
                             CursorAction::Fetch => Op::CursorFetch,
@@ -1820,7 +1854,8 @@ fn compile_body(
                     }
                 };
                 ffi::BoundSql {
-                    op, assignment_to_trigger_field, cursor, route_position: query.route_position.unwrap_or(usize::MAX),
+                    op, assignment_to_trigger_field, cursor, cursor_scope,
+                    route_position: query.route_position.unwrap_or(usize::MAX),
                     route_sql: query.route_sql, source_offset, query_mode, case_function_results, case_text_levels,
                     signal_value, sql: query.sql,
                     inputs: query.inputs.into_iter().map(|ty| encode_routine_type(ty, calendar_dates)).collect(),

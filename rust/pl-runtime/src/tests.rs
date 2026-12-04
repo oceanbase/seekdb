@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::compiler::{CompileOptions, ParameterDefault, SqlArgumentType, SqlOperandContext};
+use crate::compiler::{CompileOptions, PackageCursorLookup, ParameterDefault, SqlArgumentType, SqlOperandContext};
 use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, OverflowPolicy};
 
 const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
@@ -955,7 +955,7 @@ fn package_overload_prefers_the_declared_record_type_to_a_structural_cast() {
         let options = CompileOptions {
             procedure_lookup: &lookup,
             package_scope: Some(PackageScope {
-                name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| false,
+                name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| false,
             }),
             record_parameters: &records,
             record_types_compatible: &|from, to| from == 31 && matches!(to, 97 | 101),
@@ -1010,7 +1010,7 @@ fn package_overload_ranks_only_the_defaults_it_uses() {
         let options = CompileOptions {
             procedure_lookup: &lookup,
             package_scope: Some(PackageScope {
-                name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| true,
+                name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
             }),
             ..COMPILE_OPTIONS
         };
@@ -1061,7 +1061,7 @@ fn package_overload_uses_the_sql_type_of_session_arguments() {
             _ => None,
         },
         package_scope: Some(PackageScope {
-            name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| true,
+            name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
         }),
         ..COMPILE_OPTIONS
     };
@@ -1151,7 +1151,7 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
         package_scope: Some(PackageScope {
             name_exists: &|name| name == b"sql_adjust",
             variable: &|_| None,
-            can_cast: &|_, _| true,
+            cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
         }),
         sql_argument_type: &|sql, _, _| {
             if sql.starts_with(b"REPEAT(") {
@@ -1233,7 +1233,7 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
             })
         },
         package_scope: Some(PackageScope {
-            name_exists: &|_| false, variable: &|_| None, can_cast: &|_, _| true,
+            name_exists: &|_| false, variable: &|_| None, cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
         }),
         ..COMPILE_OPTIONS
     };
@@ -1549,7 +1549,7 @@ fn assigned_function_results_use_current_local_values() {
         package_scope: Some(PackageScope {
             name_exists: &|name| name == b"read_value" || name.eq_ignore_ascii_case(b"length"),
             variable: &|_| None,
-            can_cast: &|_, _| true,
+            cursor: &|_| PackageCursorLookup::Missing, can_cast: &|_, _| true,
         }),
         sql_argument_type: &|_, _, operand| {
             assert_eq!(operand, SqlOperandContext::StoredFunction);
@@ -2760,6 +2760,49 @@ fn compiled_cursor_captures_its_binding_at_open() {
     let closed = run_to_query(&mut runtime, frame);
     assert_ne!(opened.command, closed.command);
     assert!(closed.bindings.is_empty());
+}
+
+#[test]
+fn package_cursor_requests_do_not_use_routine_cursor_state() {
+    use crate::compiler::{CommandKind, PackageCursor, PackageScope, compile_routine};
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+
+    let source = b"PROCEDURE p() BEGIN
+        DECLARE observed INT;
+        OPEN rows_cursor;
+        FETCH rows_cursor INTO observed;
+        CLOSE rows_cursor;
+    END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        package_scope: Some(PackageScope {
+            name_exists: &|_| false,
+            variable: &|_| None,
+            cursor: &|name| {
+                assert_eq!(name, b"rows_cursor");
+                PackageCursorLookup::Found(PackageCursor { index: 8, in_body: true })
+            },
+            can_cast: &|_, _| false,
+        }),
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &[], None, options).unwrap().unwrap();
+    assert_eq!(compiled.cursor_slots, 0);
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
+    for (action, values) in [
+        (CursorAction::Open, vec![]),
+        (CursorAction::Fetch, vec![Value::Signed(7)]),
+        (CursorAction::Close, vec![]),
+    ] {
+        let request = run_to_query(&mut runtime, frame);
+        let command = &compiled.sql_commands[request.command as usize];
+        assert!(matches!(command.kind, CommandKind::PackageCursor(kind, PackageCursor { index: 8, in_body: true })
+            if kind == action));
+        assert_eq!(command.route_position.is_some(), action == CursorAction::Open);
+        runtime.resume(request.id, SqlReply::Values(values), WarningWindow::default()).unwrap();
+    }
 }
 
 #[test]
