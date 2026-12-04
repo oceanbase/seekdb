@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 #include "rootserver/ddl/ob_ddl_helper.h"
+#include "rust/sql_command.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/ob_debug_sync_point.h"
 #include "share/schema/ob_multi_version_schema_service.h"
@@ -91,38 +92,104 @@ int ObDDLHelper::execute()
   return ret;
 }
 
-int ObDDLHelper::check_constraint_name_exist_(
-    const share::schema::ObTableSchema &table_schema,
-    const common::ObString &constraint_name,
-    const bool is_foreign_key,
-    bool &exist)
+namespace oceanbase::sql::command
+{
+struct CreatedConstraintCatalog
+{
+  ObSchemaGuardWrapper &guard;
+  const ObTableSchema &table;
+  const ObIArray<ObConstraint> &constraints;
+};
+
+struct CopiedConstraintCatalog
+{
+  ObSchemaGuardWrapper &guard;
+  const ObTableSchema &table;
+  const ObString &table_name;
+  ObIAllocator &allocator;
+  ObIDGenerator &ids;
+  ObString candidate;
+};
+
+static CatalogConstraintLookup lookup_constraint_name(
+    ObSchemaGuardWrapper &guard, uint64_t database, const ObString &name)
+{
+  uint64_t id = OB_INVALID_ID;
+  const int code = guard.get_constraint_id(database, name, id);
+  return {code, id != OB_INVALID_ID};
+}
+
+bool created_constraint_name_is_empty(const CreatedConstraintCatalog &catalog, size_t slot) noexcept
+{
+  return catalog.constraints.at(slot).get_constraint_name_str().empty();
+}
+
+CatalogConstraintLookup lookup_created_constraint_name(CreatedConstraintCatalog &catalog, size_t slot) noexcept
+{
+  return lookup_constraint_name(
+      catalog.guard, catalog.table.get_database_id(), catalog.constraints.at(slot).get_constraint_name_str());
+}
+
+int32_t generate_copied_constraint_name(CopiedConstraintCatalog &catalog, size_t slot) noexcept
+{
+  auto &constraint = *catalog.table.constraint_begin()[slot];
+  constraint.set_table_id(catalog.table.get_table_id());
+  return ObTableSchema::create_cons_name_automatically(
+      catalog.candidate, catalog.table_name, catalog.allocator, constraint.get_constraint_type());
+}
+
+bool copied_constraint_matches_previous(const CopiedConstraintCatalog &catalog, size_t slot) noexcept
+{
+  return 0 == catalog.candidate.case_compare(catalog.table.constraint_begin()[slot]->get_constraint_name_str());
+}
+
+CatalogConstraintLookup lookup_copied_constraint_name(CopiedConstraintCatalog &catalog) noexcept
+{
+  return lookup_constraint_name(catalog.guard, catalog.table.get_database_id(), catalog.candidate);
+}
+
+int32_t apply_copied_constraint(CopiedConstraintCatalog &catalog, size_t slot) noexcept
 {
   int ret = OB_SUCCESS;
-  uint64_t constraint_id = OB_INVALID_ID;
-  const uint64_t database_id = table_schema.get_database_id();
-  exist = false;
-  if (OB_FAIL(check_inner_stat_())) {
+  uint64_t id = OB_INVALID_ID;
+  if (OB_FAIL(catalog.ids.next(id))) {
   } else {
-    const bool check_fk = is_foreign_key;
-    if (OB_SUCC(ret) && check_fk) {
-      if (OB_FAIL(schema_guard_wrapper_.get_foreign_key_id(
-          database_id, constraint_name, constraint_id))) {
-      } else if (OB_INVALID_ID != constraint_id) {
-        exist = true;
-      }
-    }
-    const bool check_cst = !is_foreign_key;
-    if (OB_SUCC(ret) && !exist && check_cst) {
-      if (table_schema.is_mysql_tmp_table()) {
-        // tmp table in mysql mode, do nothing
-      } else if (OB_FAIL(schema_guard_wrapper_.get_constraint_id(
-          database_id, constraint_name, constraint_id))) {
-      } else if (OB_INVALID_ID != constraint_id) {
-        exist = true;
-      }
-    }
+    auto &constraint = *catalog.table.constraint_begin()[slot];
+    constraint.set_constraint_name(catalog.candidate);
+    constraint.set_name_generated_type(GENERATED_TYPE_SYSTEM);
+    constraint.set_constraint_id(id);
   }
   return ret;
+}
+} // namespace oceanbase::sql::command
+
+int ObDDLHelper::admit_created_constraints_(const ObTableSchema &table, const ObIArray<ObConstraint> &constraints)
+{
+  using namespace oceanbase::sql::command;
+  using Status = CatalogConstraintStatus;
+  CreatedConstraintCatalog catalog{schema_guard_wrapper_, table, constraints};
+  const auto result = admit_created_catalog_constraints(catalog, constraints.count(), table.is_mysql_tmp_table());
+  switch (result.status) {
+    case Status::Allowed:
+      return OB_SUCCESS;
+    case Status::ServiceError:
+      return result.code;
+    case Status::Duplicate: {
+      const auto &name = constraints.at(result.slot).get_constraint_name_str();
+      LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, name.length(), name.ptr());
+      return OB_ERR_CONSTRAINT_NAME_DUPLICATE;
+    }
+    default:
+      return OB_ERR_UNEXPECTED;
+  }
+}
+
+int ObDDLHelper::bind_copied_constraints_(
+    const ObTableSchema &table, const ObString &table_name, ObIDGenerator &ids)
+{
+  using namespace oceanbase::sql::command;
+  CopiedConstraintCatalog catalog{schema_guard_wrapper_, table, table_name, allocator_, ids, {}};
+  return bind_copied_catalog_constraints(catalog, table.get_constraint_count(), table.is_mysql_tmp_table());
 }
 
 int ObDDLHelper::gen_object_ids_(

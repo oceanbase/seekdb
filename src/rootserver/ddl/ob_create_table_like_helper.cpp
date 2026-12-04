@@ -123,33 +123,7 @@ int ObCreateTableLikeHelper::generate_table_schema_()
       new_table_schema.reset_foreign_key_infos();
       new_table_schema.reset_trigger_list();
       if (new_table_schema.has_constraint()) {
-        ObTableSchema::const_constraint_iterator iter = new_table_schema.constraint_begin();
-        ObTableSchema::const_constraint_iterator iter_last = iter;
-        ObString new_constraint_name;
-        bool is_constraint_name_exist = false;
-        uint64_t object_id = OB_INVALID_ID;
-        for (; OB_SUCC(ret) && iter != new_table_schema.constraint_end();++iter) {
-          (*iter)->set_table_id(new_table_id);
-          do {
-            if (OB_FAIL(ObTableSchema::create_cons_name_automatically(
-                        new_constraint_name, arg_.new_table_name_, allocator_,
-                        (*iter)->get_constraint_type()))) {
-            } else if (OB_UNLIKELY(0 == new_constraint_name.case_compare((*iter_last)->get_constraint_name_str()))) {
-              is_constraint_name_exist = true;
-            } else if (OB_FAIL(check_constraint_name_exist_(
-                               new_table_schema, new_constraint_name, false /*is_foreign_key*/, is_constraint_name_exist))) {
-            }
-          } while (OB_SUCC(ret) && is_constraint_name_exist);
-          if (OB_SUCC(ret)) {
-            if (OB_FAIL(id_generator.next(object_id))) {
-            } else {
-              (*iter)->set_constraint_name(new_constraint_name);
-              (*iter)->set_name_generated_type(GENERATED_TYPE_SYSTEM);
-              (*iter)->set_constraint_id(object_id);
-            }
-          }
-          iter_last = iter;
-        }
+        ret = bind_copied_constraints_(new_table_schema, arg_.new_table_name_, id_generator);
       }
     }
     if (OB_FAIL(ret)) {

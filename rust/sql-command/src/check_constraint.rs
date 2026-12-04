@@ -423,9 +423,142 @@ pub(crate) fn retained_check_for_drop(
     None
 }
 
+pub(crate) trait CreatedConstraintReader {
+    type Error;
+
+    fn name_is_empty(&self, slot: usize) -> bool;
+    fn database_name_exists(&mut self, slot: usize) -> Result<bool, Self::Error>;
+}
+
+pub(crate) fn admit_created_constraint_names<C: CreatedConstraintReader>(
+    catalog: &mut C,
+    count: usize,
+    temporary: bool,
+) -> Result<(), CreatedNameError<C::Error>> {
+    for slot in 0..count {
+        if catalog.name_is_empty(slot) {
+            return Err(CreatedNameError::Missing);
+        }
+        if !temporary && catalog.database_name_exists(slot).map_err(CreatedNameError::Service)? {
+            return Err(CreatedNameError::Duplicate(slot));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CreatedNameError<E> {
+    Service(E),
+    Missing,
+    Duplicate(usize),
+}
+
+pub(crate) trait CopiedConstraintWriter {
+    type Error;
+
+    fn generate_name(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn matches_previous(&self, slot: usize) -> bool;
+    fn database_name_exists(&mut self) -> Result<bool, Self::Error>;
+    fn apply_copy(&mut self, slot: usize) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn bind_copied_constraints<W: CopiedConstraintWriter>(
+    writer: &mut W,
+    count: usize,
+    temporary: bool,
+) -> Result<(), W::Error> {
+    for slot in 0..count {
+        loop {
+            writer.generate_name(slot)?;
+            if writer.matches_previous(slot.saturating_sub(1)) {
+                continue;
+            }
+            if temporary || !writer.database_name_exists()? {
+                break;
+            }
+        }
+        writer.apply_copy(slot)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CreateNames<'a> {
+        names: &'a [&'a [u8]],
+        reads: Vec<usize>,
+    }
+
+    impl CreatedConstraintReader for CreateNames<'_> {
+        type Error = ();
+
+        fn name_is_empty(&self, slot: usize) -> bool {
+            self.names[slot].is_empty()
+        }
+
+        fn database_name_exists(&mut self, slot: usize) -> Result<bool, ()> {
+            self.reads.push(slot);
+            Ok(self.names[slot] == b"taken")
+        }
+    }
+
+    #[test]
+    fn created_constraint_checks_name_before_database_and_stops_on_conflict() {
+        let mut catalog = CreateNames { names: &[b"taken", b""], reads: vec![] };
+        assert_eq!(
+            admit_created_constraint_names(&mut catalog, 2, false),
+            Err(CreatedNameError::Duplicate(0))
+        );
+        assert_eq!(catalog.reads, [0]);
+        catalog.reads.clear();
+        assert_eq!(admit_created_constraint_names(&mut catalog, 2, true), Err(CreatedNameError::Missing));
+        assert!(catalog.reads.is_empty());
+    }
+
+    struct CopyNames {
+        names: [&'static str; 2],
+        candidate: &'static str,
+        generated: std::collections::VecDeque<&'static str>,
+        looked_up: Vec<&'static str>,
+    }
+
+    impl CopiedConstraintWriter for CopyNames {
+        type Error = ();
+
+        fn generate_name(&mut self, _: usize) -> Result<(), ()> {
+            self.candidate = self.generated.pop_front().ok_or(())?;
+            Ok(())
+        }
+
+        fn matches_previous(&self, slot: usize) -> bool {
+            self.candidate == self.names[slot]
+        }
+
+        fn database_name_exists(&mut self) -> Result<bool, ()> {
+            self.looked_up.push(self.candidate);
+            Ok(self.candidate == "taken")
+        }
+
+        fn apply_copy(&mut self, slot: usize) -> Result<(), ()> {
+            self.names[slot] = self.candidate;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn copied_constraints_retry_previous_name_and_database_collisions_in_order() {
+        let mut catalog = CopyNames {
+            names: ["source_first", "source_second"],
+            candidate: "",
+            generated: ["source_first", "taken", "first", "first", "second"].into(),
+            looked_up: vec![],
+        };
+        assert_eq!(bind_copied_constraints(&mut catalog, 2, false), Ok(()));
+        assert_eq!(catalog.names, ["first", "second"]);
+        assert_eq!(catalog.looked_up, ["taken", "first", "second"]);
+    }
 
     struct AlterFixture {
         pending: Vec<(&'static [u8], Option<u64>)>,

@@ -5612,6 +5612,16 @@ mod ffi {
         fn read_execution_primary_child_rowkey(
             catalog: &PrimaryKeyExecutionCatalog, foreign_key: usize, column: usize,
         ) -> PrimaryKeyCatalogBool;
+        type CreatedConstraintCatalog;
+        fn created_constraint_name_is_empty(catalog: &CreatedConstraintCatalog, slot: usize) -> bool;
+        fn lookup_created_constraint_name(
+            catalog: Pin<&mut CreatedConstraintCatalog>, slot: usize,
+        ) -> CatalogConstraintLookup;
+        type CopiedConstraintCatalog;
+        fn generate_copied_constraint_name(catalog: Pin<&mut CopiedConstraintCatalog>, slot: usize) -> i32;
+        fn copied_constraint_matches_previous(catalog: &CopiedConstraintCatalog, slot: usize) -> bool;
+        fn lookup_copied_constraint_name(catalog: Pin<&mut CopiedConstraintCatalog>) -> CatalogConstraintLookup;
+        fn apply_copied_constraint(catalog: Pin<&mut CopiedConstraintCatalog>, slot: usize) -> i32;
         type AlterConstraintCatalog;
         fn read_alter_constraint_entry(
             catalog: &AlterConstraintCatalog, pending: bool, slot: usize,
@@ -6889,6 +6899,12 @@ mod ffi {
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
+        fn admit_created_catalog_constraints(
+            catalog: Pin<&mut CreatedConstraintCatalog>, count: usize, temporary: bool,
+        ) -> CatalogConstraintAdmission;
+        fn bind_copied_catalog_constraints(
+            catalog: Pin<&mut CopiedConstraintCatalog>, count: usize, temporary: bool,
+        ) -> i32;
         fn admit_alter_catalog_constraints(
             catalog: Pin<&mut AlterConstraintCatalog>, operation: CatalogConstraintOperation,
             pending_count: usize, stored_count: usize,
@@ -12437,6 +12453,72 @@ fn native_stored_check_kind(kind: ffi::StoredCheckKind) -> Option<crate::check_c
         ffi::StoredCheckKind::Other => Some(StoredKind::Other),
         _ => None,
     }
+}
+
+struct CreatedConstraintWire<'a>(Pin<&'a mut ffi::CreatedConstraintCatalog>);
+
+impl crate::check_constraint::CreatedConstraintReader for CreatedConstraintWire<'_> {
+    type Error = i32;
+
+    fn name_is_empty(&self, slot: usize) -> bool {
+        ffi::created_constraint_name_is_empty(&self.0, slot)
+    }
+
+    fn database_name_exists(&mut self, slot: usize) -> Result<bool, i32> {
+        let result = ffi::lookup_created_constraint_name(self.0.as_mut(), slot);
+        service_result(result.code).map(|()| result.exists)
+    }
+}
+
+fn admit_created_catalog_constraints(
+    catalog: Pin<&mut ffi::CreatedConstraintCatalog>,
+    count: usize,
+    temporary: bool,
+) -> ffi::CatalogConstraintAdmission {
+    use crate::check_constraint::{admit_created_constraint_names, CreatedNameError};
+    use ffi::CatalogConstraintStatus as Status;
+
+    let (status, code, slot) = match admit_created_constraint_names(
+        &mut CreatedConstraintWire(catalog), count, temporary,
+    ) {
+        Ok(()) => (Status::Allowed, 0, 0),
+        Err(CreatedNameError::Missing) => (Status::Missing, 0, 0),
+        Err(CreatedNameError::Duplicate(slot)) => (Status::Duplicate, 0, slot),
+        Err(CreatedNameError::Service(code)) => (Status::ServiceError, code, 0),
+    };
+    ffi::CatalogConstraintAdmission { status, code, slot }
+}
+
+struct CopiedConstraintWire<'a>(Pin<&'a mut ffi::CopiedConstraintCatalog>);
+
+impl crate::check_constraint::CopiedConstraintWriter for CopiedConstraintWire<'_> {
+    type Error = i32;
+
+    fn generate_name(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::generate_copied_constraint_name(self.0.as_mut(), slot))
+    }
+
+    fn matches_previous(&self, slot: usize) -> bool {
+        ffi::copied_constraint_matches_previous(&self.0, slot)
+    }
+
+    fn database_name_exists(&mut self) -> Result<bool, i32> {
+        let result = ffi::lookup_copied_constraint_name(self.0.as_mut());
+        service_result(result.code).map(|()| result.exists)
+    }
+
+    fn apply_copy(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::apply_copied_constraint(self.0.as_mut(), slot))
+    }
+}
+
+fn bind_copied_catalog_constraints(
+    catalog: Pin<&mut ffi::CopiedConstraintCatalog>,
+    count: usize,
+    temporary: bool,
+) -> i32 {
+    crate::check_constraint::bind_copied_constraints(&mut CopiedConstraintWire(catalog), count, temporary)
+        .err().unwrap_or(0)
 }
 
 struct AlterConstraintWire<'a>(Pin<&'a mut ffi::AlterConstraintCatalog>);

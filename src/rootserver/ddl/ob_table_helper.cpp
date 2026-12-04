@@ -363,22 +363,11 @@ int ObTableHelper::inner_generate_table_schema_(const ObCreateTableArg &arg, ObT
   } else if (FAILEDx(ddl_service_->try_format_partition_schema(new_table))) {
   }
 
-  // check if constraint name duplicated
-  const uint64_t database_id = new_table.get_database_id();
-  bool cst_exist = false;
   const ObIArray<ObConstraint> &constraints = arg.constraint_list_;
   const int64_t cst_cnt = constraints.count();
-  for (int64_t i = 0; OB_SUCC(ret) && i < cst_cnt; i++) {
-    const ObConstraint &cst = constraints.at(i);
-    const ObString &cst_name = cst.get_constraint_name_str();
-    if (OB_UNLIKELY(cst.get_constraint_name_str().empty())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(check_constraint_name_exist_(new_table, cst_name, false /*is_foreign_key*/, cst_exist))) {
-    } else if (cst_exist) {
-      ret = OB_ERR_CONSTRAINT_NAME_DUPLICATE;
-      LOG_USER_ERROR(OB_ERR_CONSTRAINT_NAME_DUPLICATE, cst_name.length(), cst_name.ptr());
-    }
-  } // end for
+  if (OB_SUCC(ret)) {
+    ret = admit_created_constraints_(new_table, constraints);
+  }
 
   // fetch object_ids (data table + constraints)
   ObIDGenerator id_generator;
