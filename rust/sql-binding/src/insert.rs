@@ -534,6 +534,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         | OperandInput::TemporalLiteral(..)
         | OperandInput::Parameter(_)
         | OperandInput::Column(_)
+        | OperandInput::DefaultColumn(_)
         | OperandInput::InsertedColumn(_) => true,
         OperandInput::Arithmetic(_, operands) => operands
             .iter()
