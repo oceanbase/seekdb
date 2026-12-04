@@ -242,13 +242,7 @@ fn temporal_type<'a>(
         TemporalType::DateTime(_) => (DateTime, 19),
         TemporalType::Timestamp(_) => (Timestamp, 19),
         TemporalType::Time(_) => (Time, 10),
-        TemporalType::Year => {
-            // Preserve the diagnostic for an overflowing YEAR display width.
-            if let Some(width) = syntax.parameters.first() {
-                type_parameter_integer_part(width)?;
-            }
-            (Year, 4)
-        }
+        TemporalType::Year => (Year, 4),
     };
     Ok(Some(TemporalColumnType { storage, precision: base_precision + scale, scale }))
 }

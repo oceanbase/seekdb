@@ -28,7 +28,13 @@ pub fn bind_temporal_declaration<'a>(
 ) -> Result<Option<TemporalType>, TemporalDeclarationError<'a>> {
     let with_precision = match syntax.name {
         TypeName::Date => return Ok(Some(TemporalType::Date)),
-        TypeName::Year => return Ok(Some(TemporalType::Year)),
+        TypeName::Year => {
+            if let Some(parameter) = syntax.parameters.first() {
+                type_parameter_integer_part(parameter)
+                    .map_err(TemporalDeclarationError::InvalidParameter)?;
+            }
+            return Ok(Some(TemporalType::Year));
+        }
         TypeName::DateTime => TemporalType::DateTime,
         TypeName::Time => TemporalType::Time,
         TypeName::Timestamp => TemporalType::Timestamp,
@@ -61,6 +67,12 @@ mod tests {
         for (declaration, expected) in [
             ("DATE", Ok(Some(TemporalType::Date))),
             ("YEAR(2)", Ok(Some(TemporalType::Year))),
+            (
+                "YEAR(18446744073709551616)",
+                Err(TemporalDeclarationError::InvalidParameter(
+                    IntegerDeclarationError::InvalidParameter(b"18446744073709551616"),
+                )),
+            ),
             ("TIME", Ok(Some(TemporalType::Time(precision(0))))),
             ("DATETIME(6)", Ok(Some(TemporalType::DateTime(precision(6))))),
             ("TIMESTAMP(3)", Ok(Some(TemporalType::Timestamp(precision(3))))),
