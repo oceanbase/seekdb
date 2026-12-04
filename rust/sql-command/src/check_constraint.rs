@@ -103,6 +103,87 @@ pub(crate) fn install_definition<W: DefinitionWriter>(
     writer.publish(DefinitionFlags { generated_name, enforcement }).map_err(InstallError::Engine)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CheckRollback {
+    DropAdded,
+    RestoreState {
+        enabled: Option<bool>,
+        relied: Option<bool>,
+        validated: Option<bool>,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ChangedFlag {
+    pub modified: bool,
+    pub current: bool,
+}
+
+impl ChangedFlag {
+    fn previous(self) -> Option<bool> {
+        self.modified.then_some(!self.current)
+    }
+}
+
+pub(crate) fn check_rollback(
+    added: bool,
+    enabled: ChangedFlag,
+    relied: ChangedFlag,
+    validated: ChangedFlag,
+) -> CheckRollback {
+    if added {
+        CheckRollback::DropAdded
+    } else {
+        CheckRollback::RestoreState {
+            enabled: enabled.previous(),
+            relied: relied.previous(),
+            validated: validated.previous(),
+        }
+    }
+}
+
+pub(crate) struct CheckRollbackState {
+    pub enabled: ChangedFlag,
+    pub relied: ChangedFlag,
+    pub validated: ChangedFlag,
+}
+
+pub(crate) trait CheckRollbackService {
+    type Error;
+
+    fn prepare(&mut self, added: bool) -> Result<(), Self::Error>;
+    fn refresh(&mut self) -> Result<Option<CheckRollbackState>, Self::Error>;
+    fn drop_added(&mut self) -> Result<(), Self::Error>;
+    fn restore_state(
+        &mut self, enabled: Option<bool>, relied: Option<bool>, validated: Option<bool>,
+    ) -> Result<(), Self::Error>;
+    fn before_submit(&mut self);
+    fn submit(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn execute_check_rollback<S: CheckRollbackService>(
+    service: &mut S, added: bool, hidden_table: bool,
+) -> Result<(), S::Error> {
+    let prepared = (|| {
+        service.prepare(added)?;
+        let Some(state) = service.refresh()? else {
+            return Ok(false);
+        };
+        match check_rollback(added, state.enabled, state.relied, state.validated) {
+            CheckRollback::DropAdded => service.drop_added()?,
+            CheckRollback::RestoreState { enabled, relied, validated } => {
+                service.restore_state(enabled, relied, validated)?;
+            }
+        }
+        Ok(!hidden_table)
+    })();
+    service.before_submit();
+    if prepared? {
+        service.submit()?;
+    }
+    Ok(())
+}
+
 pub(crate) struct ExpressionShape {
     pub user_function: bool,
     pub subquery: bool,
@@ -895,5 +976,85 @@ mod check_publication_tests {
         let mut failed = Writer { fail_bind: true, ..Default::default() };
         assert_eq!(install_definition(&mut failed, b"named", false, true), Err(InstallError::Engine("bad field")));
         assert_eq!(failed.flags, None);
+    }
+}
+
+#[cfg(test)]
+mod rollback_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Service {
+        refresh_error: bool,
+        absent: bool,
+        calls: Vec<&'static str>,
+    }
+
+    impl CheckRollbackService for Service {
+        type Error = &'static str;
+
+        fn prepare(&mut self, _: bool) -> Result<(), Self::Error> {
+            self.calls.push("prepare");
+            Ok(())
+        }
+
+        fn refresh(&mut self) -> Result<Option<CheckRollbackState>, Self::Error> {
+            self.calls.push("refresh");
+            if self.refresh_error {
+                return Err("refresh");
+            }
+            let unchanged = ChangedFlag { modified: false, current: false };
+            Ok((!self.absent).then_some(CheckRollbackState {
+                enabled: unchanged, relied: unchanged, validated: unchanged,
+            }))
+        }
+
+        fn drop_added(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("drop added");
+            Ok(())
+        }
+
+        fn restore_state(&mut self, _: Option<bool>, _: Option<bool>, _: Option<bool>) -> Result<(), Self::Error> {
+            self.calls.push("restore flags");
+            Ok(())
+        }
+
+        fn before_submit(&mut self) {
+            self.calls.push("before submit");
+        }
+
+        fn submit(&mut self) -> Result<(), Self::Error> {
+            self.calls.push("submit");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn only_a_prepared_compensation_for_a_visible_table_is_submitted() {
+        let mut visible = Service::default();
+        assert_eq!(execute_check_rollback(&mut visible, true, false), Ok(()));
+        assert_eq!(visible.calls, ["prepare", "refresh", "drop added", "before submit", "submit"]);
+
+        let mut hidden = Service::default();
+        assert_eq!(execute_check_rollback(&mut hidden, false, true), Ok(()));
+        assert_eq!(hidden.calls, ["prepare", "refresh", "restore flags", "before submit"]);
+
+        let mut gone = Service { absent: true, ..Default::default() };
+        assert_eq!(execute_check_rollback(&mut gone, true, false), Ok(()));
+        assert_eq!(gone.calls, ["prepare", "refresh", "before submit"]);
+
+        let mut failed = Service { refresh_error: true, ..Default::default() };
+        assert_eq!(execute_check_rollback(&mut failed, true, false), Err("refresh"));
+        assert_eq!(failed.calls, ["prepare", "refresh", "before submit"]);
+    }
+
+    #[test]
+    fn rollback_drops_an_added_constraint_and_restores_only_changed_flags() {
+        let on = ChangedFlag { modified: true, current: true };
+        let off = ChangedFlag { modified: true, current: false };
+        let unmodified = ChangedFlag { modified: false, current: true };
+        assert_eq!(check_rollback(true, on, off, unmodified), CheckRollback::DropAdded);
+        assert_eq!(check_rollback(false, off, unmodified, on),
+            CheckRollback::RestoreState { enabled: Some(true), relied: None, validated: Some(false) });
     }
 }

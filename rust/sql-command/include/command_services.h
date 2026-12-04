@@ -273,6 +273,16 @@ int32_t persist_renamed_check(const CheckRenameWriter &writer, size_t slot) noex
 
 struct CheckExpressionBinder;
 struct CheckDefinitionInstaller;
+struct CheckRollbackWriter;
+struct CheckRollbackRefresh;
+struct CheckRollbackFlag;
+int32_t prepare_check_rollback(CheckRollbackWriter &writer, bool added) noexcept;
+CheckRollbackRefresh refresh_check_rollback(CheckRollbackWriter &writer) noexcept;
+int32_t drop_added_check_rollback(CheckRollbackWriter &writer) noexcept;
+int32_t restore_check_rollback(
+    CheckRollbackWriter &writer, CheckRollbackFlag enabled, CheckRollbackFlag relied, CheckRollbackFlag validated) noexcept;
+void before_submit_check_rollback(CheckRollbackWriter &writer) noexcept;
+int32_t submit_check_rollback(CheckRollbackWriter &writer) noexcept;
 struct CheckDefinitionExpression;
 struct BoundCheckFlags;
 int32_t initialize_check_definition(CheckDefinitionInstaller &installer, rust::Slice<const uint8_t> name) noexcept;

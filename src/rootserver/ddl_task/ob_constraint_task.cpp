@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 #include "ob_constraint_task.h"
+#include "rust/sql_command.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
@@ -1217,77 +1218,142 @@ int ObConstraintTask::rollback_failed_schema()
   return ret;
 }
 
-// rollback constraint ddl
-// if ddl is alter table add consraint, then executes alter table tbl_name drop constraint cst_name
-// else if alter table modify constraint state, then executes alter table modify constraint state back
+namespace oceanbase::sql::command
+{
+struct CheckRollbackWriter
+{
+  ObConstraintTask &task;
+  ObAlterTableArg &argument;
+  ObIAllocator &allocator;
+
+  int prepare(bool added)
+  {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(task.deep_copy_table_arg(allocator, task.alter_table_arg_, argument))) {
+    } else {
+      argument.based_schema_object_infos_.reset();
+      if (added) {
+        (*argument.alter_table_schema_.constraint_begin())->set_constraint_id(task.target_object_id_);
+      }
+    }
+    return ret;
+  }
+
+  CheckRollbackRefresh refresh()
+  {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(ObDDLUtil::refresh_alter_table_arg(
+            *GCTX.schema_service_, task.object_id_, OB_INVALID_ID, argument))) {
+      if (OB_TABLE_NOT_EXIST == ret || OB_ERR_CONTRAINT_NOT_FOUND == ret) {
+        return {};
+      }
+      LOG_ERROR("failed to refresh name for alter table schema", K(ret));
+      CheckRollbackRefresh result{};
+      result.code = ret;
+      return result;
+    }
+    const auto &constraint = **argument.alter_table_schema_.constraint_begin();
+    return {OB_SUCCESS, true,
+        {constraint.get_is_modify_enable_flag(), constraint.get_enable_flag()},
+        {constraint.get_is_modify_rely_flag(), constraint.get_rely_flag()},
+        {constraint.get_is_modify_validate_flag(), constraint.is_validated()}};
+  }
+
+  int drop_added()
+  {
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(task.set_drop_constraint_ddl_stmt_str(argument, allocator))) {
+    } else {
+      argument.alter_constraint_type_ = ObAlterTableArg::DROP_CONSTRAINT;
+    }
+    return ret;
+  }
+
+  int restore(CheckRollbackFlag enabled, CheckRollbackFlag relied, CheckRollbackFlag validated)
+  {
+    auto &constraint = **argument.alter_table_schema_.constraint_begin();
+    if (enabled.modified) {
+      constraint.set_enable_flag(enabled.value);
+    }
+    if (relied.modified) {
+      constraint.set_rely_flag(relied.value);
+    }
+    if (validated.modified) {
+      constraint.set_validate_flag(validated.value ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE);
+    }
+    constraint.set_need_validate_data(false);
+    argument.alter_constraint_type_ = ObAlterTableArg::ALTER_CONSTRAINT_STATE;
+    return task.set_alter_constraint_ddl_stmt_str_for_check(argument, allocator);
+  }
+
+  int submit()
+  {
+    int ret = OB_SUCCESS;
+    int64_t timeout = 0;
+    obcall::ObAlterTableRes result;
+    argument.is_inner_ = true;
+    argument.is_alter_columns_ = false;
+    argument.index_arg_list_.reset();
+    argument.foreign_key_arg_list_.reset();
+    if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(
+            *GCTX.schema_service_, task.object_id_, timeout))) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(share::local_ddl_serial_call([&] {
+        return ::oceanbase::share::server_service<ObLocalManagementService>()->alter_table(argument, result);
+      }))) {
+      if (OB_TABLE_NOT_EXIST == ret || OB_ERR_CANT_DROP_FIELD_OR_KEY == ret || OB_ERR_CONTRAINT_NOT_FOUND == ret) {
+        ret = OB_SUCCESS;
+      }
+    }
+    return ret;
+  }
+};
+
+int32_t prepare_check_rollback(CheckRollbackWriter &writer, bool added) noexcept
+{
+  return writer.prepare(added);
+}
+
+CheckRollbackRefresh refresh_check_rollback(CheckRollbackWriter &writer) noexcept
+{
+  return writer.refresh();
+}
+
+int32_t drop_added_check_rollback(CheckRollbackWriter &writer) noexcept
+{
+  return writer.drop_added();
+}
+
+int32_t restore_check_rollback(
+    CheckRollbackWriter &writer, CheckRollbackFlag enabled, CheckRollbackFlag relied, CheckRollbackFlag validated) noexcept
+{
+  return writer.restore(enabled, relied, validated);
+}
+
+void before_submit_check_rollback(CheckRollbackWriter &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_ROLLBACK_FAILED_CHECK_CONSTRAINT_BEFORE_ALTER_TABLE);
+}
+
+int32_t submit_check_rollback(CheckRollbackWriter &writer) noexcept
+{
+  return writer.submit();
+}
+} // namespace oceanbase::sql::command
+
 int ObConstraintTask::rollback_failed_check_constraint()
 {
   int ret = OB_SUCCESS;
-  int64_t rpc_timeout = 0;
-  int64_t tablet_count = 0;
-  obcall::ObAlterTableRes tmp_res;
   ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
-    if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
-    } else {
-      alter_table_arg.based_schema_object_infos_.reset();
-      ObTableSchema::const_constraint_iterator iter = alter_table_arg.alter_table_schema_.constraint_begin();
-      if (obcall::ObAlterTableArg::ADD_CONSTRAINT == alter_table_arg.alter_constraint_type_) {
-        (*iter)->set_constraint_id(target_object_id_);
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(ObDDLUtil::refresh_alter_table_arg(*GCTX.schema_service_, object_id_, OB_INVALID_ID/*foreign_key_id*/, alter_table_arg))) {
-      if (OB_TABLE_NOT_EXIST == ret || OB_ERR_CONTRAINT_NOT_FOUND == ret) {
-        ret = OB_NO_NEED_UPDATE;
-      } else {
-        LOG_ERROR("failed to refresh name for alter table schema", K(ret));
-      }
-    } else {
-      ObTableSchema::const_constraint_iterator iter = alter_table_arg.alter_table_schema_.constraint_begin();
-      if (obcall::ObAlterTableArg::ADD_CONSTRAINT == alter_table_arg.alter_constraint_type_) {
-        if (OB_FAIL(set_drop_constraint_ddl_stmt_str(alter_table_arg, allocator))) {
-        } else {
-          alter_table_arg.alter_constraint_type_ = obcall::ObAlterTableArg::DROP_CONSTRAINT;
-        }
-      } else {
-        if ((*iter)->get_is_modify_enable_flag()) {
-          (*iter)->set_enable_flag(!(*iter)->get_enable_flag());
-        }
-        if ((*iter)->get_is_modify_rely_flag()) {
-          (*iter)->set_rely_flag(!(*iter)->get_rely_flag());
-        }
-        if ((*iter)->get_is_modify_validate_flag()) {
-          const ObCstFkValidateFlag validate_flag = (*iter)->is_validated()
-            ? CST_FK_NO_VALIDATE : CST_FK_VALIDATED;
-          (*iter)->set_validate_flag(validate_flag);
-        }
-        (*iter)->set_need_validate_data(false);
-        alter_table_arg.alter_constraint_type_ = obcall::ObAlterTableArg::ALTER_CONSTRAINT_STATE;
-        if (OB_FAIL(set_alter_constraint_ddl_stmt_str_for_check(alter_table_arg, allocator))) {
-        }
-      }
-    }
-    DEBUG_SYNC(CONSTRAINT_ROLLBACK_FAILED_CHECK_CONSTRAINT_BEFORE_ALTER_TABLE);
-    if (OB_SUCC(ret) && !is_table_hidden_) {
-      alter_table_arg.is_inner_ = true;
-      alter_table_arg.is_alter_columns_ = false;
-      alter_table_arg.index_arg_list_.reset();
-      alter_table_arg.foreign_key_arg_list_.reset();
-      if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(
-              *GCTX.schema_service_, object_id_, rpc_timeout))) {
-        ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->          alter_table(alter_table_arg, tmp_res); }))) {
-        if (OB_TABLE_NOT_EXIST == ret || OB_ERR_CANT_DROP_FIELD_OR_KEY == ret || OB_ERR_CONTRAINT_NOT_FOUND == ret) {
-          ret = OB_NO_NEED_UPDATE;
-        }
-      }
-    }
+    oceanbase::sql::command::CheckRollbackWriter writer{*this, alter_table_arg, allocator};
+    ret = oceanbase::sql::command::execute_check_rollback(writer,
+        ObAlterTableArg::ADD_CONSTRAINT == alter_table_arg_.alter_constraint_type_, is_table_hidden_);
     if (OB_NO_NEED_UPDATE == ret) {
       ret = OB_SUCCESS;
     }
     if (OB_SUCC(ret)) {
-      LOG_INFO("rollback failed check constraint succussfully", K(alter_table_arg));
+      LOG_INFO("rollback failed check constraint successfully", K(alter_table_arg));
     }
   }
   return ret;

@@ -19,6 +19,11 @@
 
 #include "rootserver/ddl_task/ob_ddl_task.h"
 
+namespace oceanbase::sql::command
+{
+struct CheckRollbackWriter;
+}
+
 namespace oceanbase
 {
 namespace rootserver
@@ -86,6 +91,7 @@ private:
 
 class ObConstraintTask : public ObDDLTask
 {
+  friend struct sql::command::CheckRollbackWriter;
 public:
   ObConstraintTask();
   virtual ~ObConstraintTask() = default;

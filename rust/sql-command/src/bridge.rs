@@ -4173,6 +4173,19 @@ mod ffi {
         missing_expression: bool,
     }
 
+    struct CheckRollbackFlag {
+        modified: bool,
+        value: bool,
+    }
+
+    struct CheckRollbackRefresh {
+        code: i32,
+        present: bool,
+        enabled: CheckRollbackFlag,
+        relied: CheckRollbackFlag,
+        validated: CheckRollbackFlag,
+    }
+
     struct CheckExpressionReference {
         system_function: bool,
         qualified: bool,
@@ -6474,6 +6487,16 @@ mod ffi {
         fn initialize_check_definition(installer: Pin<&mut CheckDefinitionInstaller>, name: &[u8]) -> i32;
         fn bind_new_check_definition(installer: Pin<&mut CheckDefinitionInstaller>) -> CheckDefinitionExpression;
         fn publish_check_definition(installer: Pin<&mut CheckDefinitionInstaller>, flags: &BoundCheckFlags) -> i32;
+        type CheckRollbackWriter;
+        fn prepare_check_rollback(writer: Pin<&mut CheckRollbackWriter>, added: bool) -> i32;
+        fn refresh_check_rollback(writer: Pin<&mut CheckRollbackWriter>) -> CheckRollbackRefresh;
+        fn drop_added_check_rollback(writer: Pin<&mut CheckRollbackWriter>) -> i32;
+        fn restore_check_rollback(
+            writer: Pin<&mut CheckRollbackWriter>, enabled: CheckRollbackFlag,
+            relied: CheckRollbackFlag, validated: CheckRollbackFlag,
+        ) -> i32;
+        fn before_submit_check_rollback(writer: Pin<&mut CheckRollbackWriter>);
+        fn submit_check_rollback(writer: Pin<&mut CheckRollbackWriter>) -> i32;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
         fn link_check_function_argument(binder: Pin<&mut CheckExpressionBinder>, previous: usize) -> i32;
@@ -7779,6 +7802,7 @@ mod ffi {
         fn install_check_definition(
             installer: Pin<&mut CheckDefinitionInstaller>, name: &[u8], generated: bool, enforced: bool,
         ) -> CheckDefinitionResult;
+        fn execute_check_rollback(writer: Pin<&mut CheckRollbackWriter>, added: bool, hidden_table: bool) -> i32;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
@@ -15049,6 +15073,57 @@ fn install_check_definition(
         Err(InstallError::MissingExpression) => (0, true),
     };
     ffi::CheckDefinitionResult { code, missing_expression }
+}
+
+struct CheckRollbackWire<'a>(Pin<&'a mut ffi::CheckRollbackWriter>);
+
+impl From<ffi::CheckRollbackFlag> for crate::check_constraint::ChangedFlag {
+    fn from(flag: ffi::CheckRollbackFlag) -> Self {
+        Self { modified: flag.modified, current: flag.value }
+    }
+}
+
+impl crate::check_constraint::CheckRollbackService for CheckRollbackWire<'_> {
+    type Error = i32;
+
+    fn prepare(&mut self, added: bool) -> Result<(), i32> {
+        service_result(ffi::prepare_check_rollback(self.0.as_mut(), added))
+    }
+
+    fn refresh(&mut self) -> Result<Option<crate::check_constraint::CheckRollbackState>, i32> {
+        let state = ffi::refresh_check_rollback(self.0.as_mut());
+        service_result(state.code)?;
+        Ok(state.present.then_some(crate::check_constraint::CheckRollbackState {
+            enabled: state.enabled.into(), relied: state.relied.into(), validated: state.validated.into(),
+        }))
+    }
+
+    fn drop_added(&mut self) -> Result<(), i32> {
+        service_result(ffi::drop_added_check_rollback(self.0.as_mut()))
+    }
+
+    fn restore_state(&mut self, enabled: Option<bool>, relied: Option<bool>, validated: Option<bool>) -> Result<(), i32> {
+        let flag = |value: Option<bool>| ffi::CheckRollbackFlag {
+            modified: value.is_some(),
+            value: value.unwrap_or(false),
+        };
+        service_result(ffi::restore_check_rollback(
+            self.0.as_mut(), flag(enabled), flag(relied), flag(validated),
+        ))
+    }
+
+    fn before_submit(&mut self) {
+        ffi::before_submit_check_rollback(self.0.as_mut());
+    }
+
+    fn submit(&mut self) -> Result<(), i32> {
+        service_result(ffi::submit_check_rollback(self.0.as_mut()))
+    }
+}
+
+fn execute_check_rollback(writer: Pin<&mut ffi::CheckRollbackWriter>, added: bool, hidden_table: bool) -> i32 {
+    crate::check_constraint::execute_check_rollback(&mut CheckRollbackWire(writer), added, hidden_table)
+        .map_or_else(|code| code, |()| 0)
 }
 
 fn bind_check_expression(binder: Pin<&mut ffi::CheckExpressionBinder>, count: usize, column_level: bool) -> i32 {
