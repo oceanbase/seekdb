@@ -164,8 +164,7 @@ impl<'a> PlSqlExpression<'a> {
         // PL also wraps scalar expressions reading user variables in a SELECT projection.
         let synthetic = expression.kind == Kind::PlSubquery;
         let expression = if synthetic {
-            let [projection] = crate::query::query_projection(expression) else { return None };
-            projection_expression(projection)
+            synthetic_scalar_projection(expression)?
         } else {
             expression
         };
@@ -188,6 +187,12 @@ impl<'a> PlSqlExpression<'a> {
 
     /// SET uses the result type of the complete SQL expression before writing a named variable.
     pub fn computed_setting(expression: &'a Node) -> Option<Self> {
+        if expression.kind == Kind::PlSubquery {
+            let expression = synthetic_scalar_projection(expression)?;
+            let syntax = pl_scalar_syntax(expression, false, PlScalarScope::VariableSetting, scalar_session_function)?;
+            return (syntax.reads_session && syntax.requires_complete_expression)
+                .then_some(Self { expression, is_query: true, requires_function: false });
+        }
         let mut requires_function = false;
         let syntax = pl_scalar_syntax(expression, true, PlScalarScope::VariableSetting, |_, _| {
             requires_function = true;
@@ -302,10 +307,18 @@ pub enum ParameterDefaultExpression {
     StoredFunction { count: usize, reads_variables: bool },
 }
 
+fn synthetic_scalar_projection(expression: &Node) -> Option<&Node> {
+    let [projection] = crate::query::query_projection(expression) else { return None };
+    Some(projection_expression(projection))
+}
+
+fn scalar_session_function(node: &Node, name: &str) -> bool {
+    crate::expression::call_qualifiers(node).is_empty() && is_scalar_call_function(name)
+}
+
 fn pl_scalar_reads_session(expression: &Node) -> Option<bool> {
-    pl_scalar_syntax(expression, false, PlScalarScope::Routine, |node, name| {
-        crate::expression::call_qualifiers(node).is_empty() && is_scalar_call_function(name)
-    }).map(|syntax| syntax.reads_session)
+    pl_scalar_syntax(expression, false, PlScalarScope::Routine, scalar_session_function)
+        .map(|syntax| syntax.reads_session)
 }
 
 #[derive(Clone, Copy)]

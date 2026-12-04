@@ -1767,6 +1767,36 @@ fn named_set_binds_complete_nested_sql_expressions() {
 }
 
 #[test]
+fn named_set_preserves_query_types_for_nested_user_variable_reads() {
+    use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
+    use sql_decimal::DecimalType;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::SqlType;
+
+    let body = b"BEGIN
+        SET @seen=CASE WHEN @gate THEN amount/3 ELSE amount END;
+        SET sql_select_limit=CAST(amount/3+@gate AS UNSIGNED);
+    END";
+    let ty = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let parameters = [Parameter { name: b"amount", ty, output: false }];
+    let parsed = parse(body, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|_, _, _| panic!("synthetic SET queries retain their query type"),
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), body, &parameters, None, options).unwrap().unwrap();
+    let [user, system] = compiled.sql_commands.as_slice() else { panic!("expected two SET commands") };
+    assert!(matches!(&user.kind, CommandKind::SetUserVariableFromQuery { name, .. } if name == b"seen"));
+    assert!(matches!(&system.kind, CommandKind::SetVariableFromExpression {
+        name, scope: SettingScope::Session, is_query: true, .. } if name == b"sql_select_limit"));
+    assert_eq!(user.sql, b"SELECT CASE WHEN @gate THEN :0/3 ELSE :1 END AS 'subquery'");
+    assert_eq!(system.sql, b"SELECT CAST(:0/3+@gate AS UNSIGNED) AS 'subquery'");
+    assert_eq!(user.inputs, [ty, ty]);
+    assert_eq!(system.inputs, [ty]);
+}
+
+#[test]
 fn system_variable_case_uses_the_host_unsigned_type() {
     use crate::compiler::{compile_routine, CommandKind};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};

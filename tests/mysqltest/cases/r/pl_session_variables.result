@@ -55,6 +55,10 @@ CALL set_nested_expression(-2, NULL);
 SELECT @selected, @cast_result;
 @selected	@cast_result
 NULL	NULL
+CALL set_nested_session_rhs(8.005, @caught);
+SELECT @chosen, @joined, @caught, @@session.sql_select_limit;
+@chosen	@joined	@caught	@@session.sql_select_limit
+2.6683333	2.6683333:1	1232	41
 SET @source_amount = NULL, @gate = NULL;
 CALL read_session_projection(7.250, @result, @branch);
 SELECT @result, @branch;

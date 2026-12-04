@@ -62,6 +62,14 @@ BEGIN
   SET @selected = CASE WHEN selector = 1 THEN 10 / selector ELSE 10 / (selector + 2) END,
       @cast_result = CAST(amount / 3 AS DECIMAL(8,4));
 END//
+CREATE PROCEDURE set_nested_session_rhs(IN amount DECIMAL(8,3), OUT caught INT)
+BEGIN
+  DECLARE CONTINUE HANDLER FOR 1232 SET caught = 1232;
+  SET @chosen = CASE WHEN @context_gate = 1 THEN amount / 3 ELSE 0 END,
+      @joined = CONCAT(amount / 3, ':', @context_gate);
+  SET caught = 0;
+  SET sql_select_limit = CAST(amount / 3 + @context_gate AS UNSIGNED);
+END//
 CREATE PROCEDURE read_session_projection(IN amount DECIMAL(8,3), OUT result DECIMAL(8,3), OUT branch INT)
 BEGIN
   DECLARE base DECIMAL(8,3) DEFAULT COALESCE(@source_amount, amount);
@@ -117,6 +125,13 @@ CALL set_nested_expression(-2, NULL);
 SELECT @selected, @cast_result;
 --disable_query_log
 SET SESSION div_precision_increment = DEFAULT;
+SET SESSION sql_select_limit = 41;
+SET @context_gate = 1;
+--enable_query_log
+CALL set_nested_session_rhs(8.005, @caught);
+SELECT @chosen, @joined, @caught, @@session.sql_select_limit;
+--disable_query_log
+SET SESSION sql_select_limit = DEFAULT;
 --enable_query_log
 SET @source_amount = NULL, @gate = NULL;
 CALL read_session_projection(7.250, @result, @branch);
@@ -133,6 +148,7 @@ DROP PROCEDURE set_user_expression;
 DROP PROCEDURE set_numeric_expression;
 DROP PROCEDURE set_system_query;
 DROP PROCEDURE set_nested_expression;
+DROP PROCEDURE set_nested_session_rhs;
 DROP PROCEDURE read_session_projection;
 DROP TABLE prepared_rows;
 DROP TABLE dynamic_source;
