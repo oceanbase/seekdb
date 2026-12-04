@@ -1408,8 +1408,14 @@ pub(crate) fn json_document(
             scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
             length: "UNSIGNED INTEGER".len() as i32, length_in_characters: true, collation: UTF8MB4_BIN_COLLATION,
         }),
+        JsonDocumentFunction::Contains | JsonDocumentFunction::ContainsPath
+        | JsonDocumentFunction::Overlaps | JsonDocumentFunction::MemberOf => Some(ColumnType {
+            scalar: ScalarType::Integer(Signed(Bits32)), nullable: true, precision: 1, scale: 0,
+            length: 1, length_in_characters: false, collation: BINARY_COLLATION,
+        }),
         JsonDocumentFunction::Unquote | JsonDocumentFunction::Extract | JsonDocumentFunction::Set
-        | JsonDocumentFunction::Insert | JsonDocumentFunction::Replace | JsonDocumentFunction::Remove => Some(ColumnType {
+        | JsonDocumentFunction::Insert | JsonDocumentFunction::Replace | JsonDocumentFunction::Remove
+        | JsonDocumentFunction::Keys => Some(ColumnType {
             scalar: if function == JsonDocumentFunction::Unquote { ScalarType::LongText } else { ScalarType::Json },
             nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
             length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,

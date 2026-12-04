@@ -90,6 +90,11 @@ pub enum JsonDocumentFunction {
     Insert,
     Replace,
     Remove,
+    Contains,
+    ContainsPath,
+    Keys,
+    Overlaps,
+    MemberOf,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -706,6 +711,11 @@ impl Node {
             ("json_insert", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Insert)),
             ("json_replace", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Replace)),
             ("json_remove", 2, usize::MAX, JsonDocument(JsonDocumentFunction::Remove)),
+            ("json_contains", 2, 3, JsonDocument(JsonDocumentFunction::Contains)),
+            ("json_contains_path", 3, usize::MAX, JsonDocument(JsonDocumentFunction::ContainsPath)),
+            ("json_keys", 1, 2, JsonDocument(JsonDocumentFunction::Keys)),
+            ("json_overlaps", 2, 2, JsonDocument(JsonDocumentFunction::Overlaps)),
+            ("json_member_of", 2, 2, JsonDocument(JsonDocumentFunction::MemberOf)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),

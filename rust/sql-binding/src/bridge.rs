@@ -312,6 +312,11 @@ mod ffi {
         JsonInsert,
         JsonReplace,
         JsonRemove,
+        JsonContains,
+        JsonContainsPath,
+        JsonKeys,
+        JsonOverlaps,
+        JsonMemberOf,
         Trim,
         Ltrim,
         Rtrim,
@@ -4135,6 +4140,11 @@ impl EncodedExpressions {
                             JsonDocumentFunction::Insert => ffi::OperationKind::JsonInsert,
                             JsonDocumentFunction::Replace => ffi::OperationKind::JsonReplace,
                             JsonDocumentFunction::Remove => ffi::OperationKind::JsonRemove,
+                            JsonDocumentFunction::Contains => ffi::OperationKind::JsonContains,
+                            JsonDocumentFunction::ContainsPath => ffi::OperationKind::JsonContainsPath,
+                            JsonDocumentFunction::Keys => ffi::OperationKind::JsonKeys,
+                            JsonDocumentFunction::Overlaps => ffi::OperationKind::JsonOverlaps,
+                            JsonDocumentFunction::MemberOf => ffi::OperationKind::JsonMemberOf,
                         };
                         (kind, name, operands)
                     }

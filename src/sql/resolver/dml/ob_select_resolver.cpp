@@ -2246,6 +2246,11 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::JsonInsert: return {T_FUN_SYS_JSON_INSERT, N_JSON_INSERT};
     case Kind::JsonReplace: return {T_FUN_SYS_JSON_REPLACE, N_JSON_REPLACE};
     case Kind::JsonRemove: return {T_FUN_SYS_JSON_REMOVE, N_JSON_REMOVE};
+    case Kind::JsonContains: return {T_FUN_SYS_JSON_CONTAINS, N_JSON_CONTAINS};
+    case Kind::JsonContainsPath: return {T_FUN_SYS_JSON_CONTAINS_PATH, N_JSON_CONTAINS_PATH};
+    case Kind::JsonKeys: return {T_FUN_SYS_JSON_KEYS, N_JSON_KEYS};
+    case Kind::JsonOverlaps: return {T_FUN_SYS_JSON_OVERLAPS, N_JSON_OVERLAPS};
+    case Kind::JsonMemberOf: return {T_FUN_SYS_JSON_MEMBER_OF, N_JSON_MEMBER_OF};
     case Kind::Trim: return {T_FUN_SYS_TRIM, N_TRIM};
     case Kind::Ltrim: return {T_FUN_SYS_LTRIM, N_LTRIM};
     case Kind::Rtrim: return {T_FUN_SYS_RTRIM, N_RTRIM};
