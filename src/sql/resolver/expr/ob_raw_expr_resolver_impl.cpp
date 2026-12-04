@@ -2730,20 +2730,13 @@ int ObRawExprResolverImpl::process_json_query_node(const peg::Node &node, ObRawE
   int ret = OB_SUCCESS;
   ObSysFunRawExpr *function = nullptr;
   const bool array_cast = node.kind() == peg::NodeKind::Cast;
-  peg::JsonOptions options{};
+  const auto options = binding::plan_json_query_options(node);
   const peg::Node *document_node = nullptr, *path_node = nullptr;
   const auto &target_node = array_cast ? peg::cast_target(node) : peg::json_returning(node);
   if (!array_cast) {
-    options = peg::json_options(node);
     document_node = &peg::json_document(node);
     path_node = &peg::json_path(node);
   } else {
-    options.asis = true;
-    options.scalars = peg::JsonScalars::Unspecified;
-    options.wrapper = peg::JsonWrapper::WithoutArray;
-    options.on_error = peg::JsonResponse::Error;
-    options.on_empty = peg::JsonResponse::Null;
-    options.on_mismatch = peg::JsonResponse::Null;
     const peg::Node *operand = &peg::cast_argument(node);
     const auto unwrap = [](const peg::Node *value) {
       while (value->kind() == peg::NodeKind::Parenthesized) value = &peg::parenthesized_expression(*value);
@@ -2815,34 +2808,7 @@ int ObRawExprResolverImpl::process_json_query_node(const peg::Node &node, ObRawE
   OZ(function->add_param_expr(document));
   OZ(function->add_param_expr(path_expr));
   OZ(function->add_param_expr(returning));
-  const auto response = [](peg::JsonResponse value) -> uint64_t {
-    switch (value) {
-      case peg::JsonResponse::Error: return 0;
-      case peg::JsonResponse::Null: return 1;
-      case peg::JsonResponse::Empty: return 2;
-      case peg::JsonResponse::EmptyArray: return 3;
-      case peg::JsonResponse::EmptyObject: return 4;
-      default: return 5;
-    }
-  };
-  uint64_t wrapper = 8;
-  switch (options.wrapper) {
-    case peg::JsonWrapper::Without: wrapper = 0; break;
-    case peg::JsonWrapper::WithoutArray: wrapper = 1; break;
-    case peg::JsonWrapper::With: wrapper = 2; break;
-    case peg::JsonWrapper::WithArray: wrapper = 3; break;
-    case peg::JsonWrapper::Unconditional: wrapper = 4; break;
-    case peg::JsonWrapper::Conditional: wrapper = 5; break;
-    case peg::JsonWrapper::UnconditionalArray: wrapper = 6; break;
-    case peg::JsonWrapper::ConditionalArray: wrapper = 7; break;
-    default: break;
-  }
-  const uint64_t configuration[] = {options.truncate,
-      options.scalars == peg::JsonScalars::Allow ? 0u : options.scalars == peg::JsonScalars::Disallow ? 1u : 2u,
-      options.pretty, options.ascii, wrapper, options.asis, response(options.on_error), response(options.on_empty),
-      options.on_mismatch == peg::JsonResponse::Error ? 0u : options.on_mismatch == peg::JsonResponse::Null ? 1u
-          : options.on_mismatch == peg::JsonResponse::Dot ? 3u : 2u, options.multivalue};
-  for (const uint64_t value : configuration) {
+  for (const uint64_t value : options.arguments) {
     ObRawExpr *argument = nullptr;
     OZ(build_implicit_literal({peg::LiteralKind::Integer, value, {}, {}, false, 0}, argument));
     OZ(function->add_param_expr(argument));
@@ -2855,15 +2821,12 @@ int ObRawExprResolverImpl::process_json_value_node(const peg::Node &node, ObRawE
 {
   int ret = OB_SUCCESS;
   ObSysFunRawExpr *function = nullptr;
-  const auto options = peg::json_options(node);
+  const auto options = binding::plan_json_value_options(node);
   const auto &target_node = peg::json_returning(node);
   ObRawExprResType target;
   OZ(ObResolverUtils::resolve_cast_type(target_node, source_text(target_node), target));
   OZ(cast_accuracy_check(target, source_text(peg::json_document(node))));
-  if ((options.on_empty == peg::JsonResponse::Default && peg::is_literal(peg::json_empty_default(node))
-       && peg::expression_literal(peg::json_empty_default(node)).kind == peg::LiteralKind::Null)
-      || (options.on_error == peg::JsonResponse::Default && peg::is_literal(peg::json_error_default(node))
-          && peg::expression_literal(peg::json_error_default(node)).kind == peg::LiteralKind::Null)) {
+  if (options.default_null) {
     ret = OB_NOT_SUPPORTED;
     LOG_USER_ERROR(OB_NOT_SUPPORTED, "JSON_VALUE DEFAULT NULL is");
   }
@@ -2884,26 +2847,18 @@ int ObRawExprResolverImpl::process_json_value_node(const peg::Node &node, ObRawE
     if (OB_SUCC(status)) status = function->add_param_expr(argument);
     return status;
   };
-  OZ(append_integer(options.truncate));
-  OZ(append_integer(options.ascii));
-  const auto response = [](peg::JsonResponse value) -> uint64_t {
-    switch (value) {
-      case peg::JsonResponse::Error: return 0;
-      case peg::JsonResponse::Null: return 1;
-      case peg::JsonResponse::Default: return 2;
-      default: return 3;
-    }
-  };
-  OZ(append_integer(response(options.on_empty)));
+  for (const uint64_t value : options.before_empty) {
+    OZ(append_integer(value));
+  }
   ObRawExpr *empty = nullptr, *error = nullptr;
   OZ(SMART_CALL(recursive_resolve(peg::json_empty_default(node), empty)));
   OZ(function->add_param_expr(empty));
-  OZ(append_integer(response(options.on_error)));
+  OZ(append_integer(options.on_error));
   OZ(SMART_CALL(recursive_resolve(peg::json_error_default(node), error)));
   OZ(function->add_param_expr(error));
-  // The grammar does not accept JSON_VALUE mismatch clauses; both engine defaults remain explicit.
-  OZ(append_integer(3));
-  OZ(append_integer(3));
+  for (const uint64_t value : options.mismatch_defaults) {
+    OZ(append_integer(value));
+  }
   OX(expr = function);
   return ret;
 }

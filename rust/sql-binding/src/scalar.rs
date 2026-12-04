@@ -1408,6 +1408,71 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
     }))
 }
 
+pub(crate) fn json_query_options(node: &sql_parser::Node) -> [u64; 10] {
+    use sql_parser::{JsonResponse, JsonScalars, JsonWrapper, NodeKind};
+    if node.kind() == NodeKind::Cast {
+        // CAST AS ARRAY uses JSON_QUERY with ASIS, WITHOUT ARRAY WRAPPER, and ERROR ON ERROR.
+        return [0, 2, 0, 0, 1, 1, 0, 1, 1, 0];
+    }
+    let options = sql_parser::expression::json_options(node);
+    let scalars = match options.scalars {
+        JsonScalars::Allow => 0,
+        JsonScalars::Disallow => 1,
+        _ => 2,
+    };
+    let wrapper = match options.wrapper {
+        JsonWrapper::Without => 0,
+        JsonWrapper::WithoutArray => 1,
+        JsonWrapper::With => 2,
+        JsonWrapper::WithArray => 3,
+        JsonWrapper::Unconditional => 4,
+        JsonWrapper::Conditional => 5,
+        JsonWrapper::UnconditionalArray => 6,
+        JsonWrapper::ConditionalArray => 7,
+        _ => 8,
+    };
+    let response = |response| match response {
+        JsonResponse::Error => 0,
+        JsonResponse::Null => 1,
+        JsonResponse::Empty => 2,
+        JsonResponse::EmptyArray => 3,
+        JsonResponse::EmptyObject => 4,
+        _ => 5,
+    };
+    let mismatch = match options.on_mismatch {
+        JsonResponse::Error => 0,
+        JsonResponse::Null => 1,
+        JsonResponse::Dot => 3,
+        _ => 2,
+    };
+    [
+        options.truncate.into(), scalars, options.pretty.into(), options.ascii.into(), wrapper,
+        options.asis.into(), response(options.on_error), response(options.on_empty), mismatch,
+        options.multivalue.into(),
+    ]
+}
+
+pub(crate) fn json_value_options(node: &sql_parser::Node) -> ([u64; 6], bool) {
+    use sql_parser::expression::{json_empty_default, json_error_default, json_options};
+    use sql_parser::{JsonResponse, LiteralKind};
+    let options = json_options(node);
+    let response = |response| match response {
+        JsonResponse::Error => 0,
+        JsonResponse::Null => 1,
+        JsonResponse::Default => 2,
+        _ => 3,
+    };
+    let has_null_default = |response, default: &sql_parser::Node| {
+        response == JsonResponse::Default
+            && default.as_literal().is_some_and(|literal| literal.kind == LiteralKind::Null)
+    };
+    let default_null = has_null_default(options.on_empty, json_empty_default(node))
+        || has_null_default(options.on_error, json_error_default(node));
+    // The grammar has no JSON_VALUE mismatch clauses. Emit the engine's two defaults.
+    ([options.truncate.into(), options.ascii.into(), response(options.on_empty),
+      response(options.on_error), 3, 3], default_null)
+}
+
 pub(crate) fn json_document(
     function: JsonDocumentFunction, name: &str, operands: Box<[Expression]>,
 ) -> Option<Expression> {

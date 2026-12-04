@@ -1304,6 +1304,18 @@ mod ffi {
         replace_with: &'a [u8],
     }
 
+    struct JsonQueryOptionPlan {
+        arguments: [u64; 10],
+        asis: bool,
+    }
+
+    struct JsonValueOptionPlan {
+        before_empty: [u64; 3],
+        on_error: u64,
+        mismatch_defaults: [u64; 2],
+        default_null: bool,
+    }
+
     enum NameCaseCollation {
         Catalog,
         Unknown,
@@ -1511,6 +1523,8 @@ mod ffi {
         ) -> CheckConstraintBinding;
         fn plan_weight_string_options(node: &Node) -> WeightOptionsBinding;
         unsafe fn plan_implicit_like_escape<'a>(node: &'a Node, no_backslash_escapes: bool) -> LikeEscapePlan<'a>;
+        fn plan_json_query_options(node: &Node) -> JsonQueryOptionPlan;
+        fn plan_json_value_options(node: &Node) -> JsonValueOptionPlan;
         fn plan_name_case_collation(
             name: &[u8], known_case_mode: bool, case_sensitive: bool, system_view: bool,
         ) -> NameCaseCollation;
@@ -1757,6 +1771,20 @@ fn plan_implicit_like_escape(node: &sql_parser::Node, no_backslash_escapes: bool
     let binary_pattern = node.like_expression().is_some_and(|like| like.binary_pattern);
     let plan = crate::predicate::implicit_like_escape(no_backslash_escapes, binary_pattern);
     ffi::LikeEscapePlan { text: plan.text, replace_with: plan.replace_with.unwrap_or_default() }
+}
+
+fn plan_json_query_options(node: &sql_parser::Node) -> ffi::JsonQueryOptionPlan {
+    let arguments = crate::scalar::json_query_options(node);
+    ffi::JsonQueryOptionPlan { asis: arguments[5] != 0, arguments }
+}
+
+fn plan_json_value_options(node: &sql_parser::Node) -> ffi::JsonValueOptionPlan {
+    let ([truncate, ascii, on_empty, on_error, mismatch, mismatch_type], default_null) =
+        crate::scalar::json_value_options(node);
+    ffi::JsonValueOptionPlan {
+        before_empty: [truncate, ascii, on_empty], on_error,
+        mismatch_defaults: [mismatch, mismatch_type], default_null,
+    }
 }
 
 fn plan_name_case_collation(

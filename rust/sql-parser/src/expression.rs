@@ -1485,7 +1485,7 @@ fn response(value: u64, query: bool) -> JsonResponse {
         _ => unreachable!(),
     }
 }
-pub(crate) fn json_options(expression: &Node) -> JsonOptions {
+pub fn json_options(expression: &Node) -> JsonOptions {
     let mut options = JsonOptions {
         truncate: false,
         ascii: false,
@@ -1563,14 +1563,14 @@ pub(crate) fn json_empty_clause(expression: &Node) -> &Node {
 pub(crate) fn json_mismatch_clause(expression: &Node) -> &Node {
     &expression.children[11]
 }
-pub(crate) fn json_error_default(expression: &Node) -> &Node {
+pub fn json_error_default(expression: &Node) -> &Node {
     if expression.kind == Kind::JsonColumn {
         &expression.children[4].children[3]
     } else {
         &expression.children[8]
     }
 }
-pub(crate) fn json_empty_default(expression: &Node) -> &Node {
+pub fn json_empty_default(expression: &Node) -> &Node {
     if expression.kind == Kind::JsonColumn {
         &expression.children[4].children[1]
     } else {
