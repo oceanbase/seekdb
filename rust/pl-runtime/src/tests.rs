@@ -1469,6 +1469,51 @@ fn computed_enum_call_binds_a_double_before_formal_conversion() {
 }
 
 #[test]
+fn computed_enum_call_keeps_session_writeback_and_omitted_default() {
+    use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
+        ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget, VariableArgumentScope};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let procedure = ProcedureTarget::CatalogPackageMember { package: 12, slot: 9, version: 51 };
+    let params = [Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false }];
+    let source = b"BEGIN CALL destination.save_value(result=>@destination,amount=>category+4); END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    for mode in [ProcedureMode::Out, ProcedureMode::InOut] {
+        let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+            procedure,
+            parameters: [
+                (b"amount".as_slice(), ProcedureMode::In, ParameterDefault::None),
+                (b"result", mode, ParameterDefault::None),
+                (b"bump", ProcedureMode::In, ParameterDefault::Exact),
+            ].into_iter().map(|(name, mode, default_argument)| ProcedureParameter {
+                name: name.to_vec(), mode, ty: ProcedureParameterType::Scalar(integer), default_argument,
+            }).collect(),
+        };
+        let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
+            signature_enum_sets: &domains, procedure_lookup: &lookup, ..COMPILE_OPTIONS
+        }).unwrap().unwrap();
+        let [call] = body.sql_commands.as_slice() else { panic!("expected a single nested call") };
+        assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+            procedure: target, expression_arguments, variable_arguments, host_defaults, ..
+        }) if *target == procedure && expression_arguments.is_empty() && host_defaults == &[2]
+            && variable_arguments.len() == 1 && variable_arguments[0].index == 1
+            && variable_arguments[0].name == b"destination"
+            && variable_arguments[0].scope == VariableArgumentScope::User && variable_arguments[0].write_back));
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![Value::Enum(2)]).unwrap();
+        assert_eq!(runtime.step(frame, 100).unwrap(), Event::ClearDiagnostics);
+        let request = run_to_query(&mut runtime, frame);
+        assert!(request.ordered);
+        assert_eq!(runtime.evaluate_call_argument(request.id, 0, Default::default()), Ok(Ok(Value::Float64(6.0))));
+    }
+}
+
+#[test]
 fn computed_enum_call_preserves_scalar_and_enum_default_markers() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
         ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget};
