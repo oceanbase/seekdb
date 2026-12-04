@@ -351,31 +351,35 @@ int ObDeleteResolver::find_delete_table_with_mysql_rule(const ObString &db_name,
   ObDMLStmt *stmt = get_stmt();
   CK(OB_NOT_NULL(stmt));
   CK(OB_NOT_NULL(session_info_));
-  ObString final_db_name;
   table_item = NULL;
   ObSEArray<const TableItem*, 2> table_items;
   OZ(stmt->get_all_table_item_by_tname(session_info_, db_name, table_name, table_items));
   if (OB_SUCC(ret)) {
-    if (table_items.count() == 1) {
-      table_item = const_cast<TableItem*>(table_items.at(0));
-      if (!db_name.empty() && !table_item->alias_name_.empty()) {
-       table_item = NULL;
-      }
-    } else if (db_name.empty()) {
-      // If table_items contains multiple table_item, it means the delete clause did not specify the database_name of the table
-      // and all tables in the from clause are base tables, for example delete t1.* from db1.t1, db2.t1;
-      // In this case, we consider the database_name in the delete clause to be consistent with that on the session
-      ObString final_db_name = session_info_->get_database_name();
-      if (final_db_name.empty()) {
+    using Action = binding::DeleteTargetAction;
+    const ObString default_database = session_info_->get_database_name();
+    const auto action = binding::classify_delete_target(table_items.count(),
+        !db_name.empty(), !default_database.empty());
+    switch (action) {
+      case Action::Unique:
+        if (db_name.empty() || table_items.at(0)->alias_name_.empty()) {
+          table_item = const_cast<TableItem*>(table_items.at(0));
+        }
+        break;
+      case Action::UseDefaultDatabase:
+        for (int64_t i = 0; i < table_items.count(); ++i) {
+          if (ObCharset::case_insensitive_equal(default_database, table_items.at(i)->database_name_)
+              && ObCharset::case_insensitive_equal(table_name, table_items.at(i)->table_name_)) {
+            table_item = const_cast<TableItem*>(table_items.at(i));
+            break;
+          }
+        }
+        break;
+      case Action::NoDatabase:
         ret = OB_ERR_NO_DB_SELECTED;
         LOG_WARN("no database selected");
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && OB_ISNULL(table_item) && i < table_items.count(); ++i) {
-        if (ObCharset::case_insensitive_equal(final_db_name, table_items.at(i)->database_name_)
-            && ObCharset::case_insensitive_equal(table_name, table_items.at(i)->table_name_)) {
-          table_item = const_cast<TableItem*>(table_items.at(i));
-        }
-      }
+        break;
+      case Action::Unknown:
+        break;
     }
   }
   if (OB_SUCC(ret)) {

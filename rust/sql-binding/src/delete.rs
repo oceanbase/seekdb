@@ -119,6 +119,24 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     }))
 }
 
+pub(crate) enum DeleteTargetAction {
+    Unique,
+    UseDefaultDatabase,
+    NoDatabase,
+    Unknown,
+}
+
+pub(crate) fn classify_delete_target(
+    matches: usize, qualified: bool, has_default_database: bool,
+) -> DeleteTargetAction {
+    match (matches, qualified, has_default_database) {
+        (1, _, _) => DeleteTargetAction::Unique,
+        (_, true, _) => DeleteTargetAction::Unknown,
+        (_, false, true) => DeleteTargetAction::UseDefaultDatabase,
+        (_, false, false) => DeleteTargetAction::NoDatabase,
+    }
+}
+
 fn delete_write_targets<'sql, E>(
     targets: impl ExactSizeIterator<Item = RelationName<'sql>>,
     scope: &Scope<'sql>,
@@ -136,12 +154,16 @@ fn delete_write_targets<'sql, E>(
                 && database
                     .is_none_or(|db| table_name_matches(db, table.relation.database(), context))
         });
-        let selected = match (matches.next(), matches.next()) {
-            (Some(first), None) => Some(first),
-            (first, second) if database.is_none() => {
-                if context.default_database.is_empty() {
-                    return Err(BindError::NoDatabase);
-                }
+        let first = matches.next();
+        let second = matches.next();
+        let action = classify_delete_target(
+            usize::from(first.is_some()) + usize::from(second.is_some()),
+            database.is_some(),
+            !context.default_database.is_empty(),
+        );
+        let selected = match action {
+            DeleteTargetAction::Unique => first,
+            DeleteTargetAction::UseDefaultDatabase => {
                 let mut selected = None;
                 for candidate in [first, second].into_iter().flatten().chain(matches) {
                     let Some(table) = candidate.relation.named_table() else {
@@ -158,7 +180,8 @@ fn delete_write_targets<'sql, E>(
                 }
                 selected
             }
-            _ => None,
+            DeleteTargetAction::NoDatabase => return Err(BindError::NoDatabase),
+            DeleteTargetAction::Unknown => None,
         };
         let qualified = || {
             let mut name = if let Some(database) = database {

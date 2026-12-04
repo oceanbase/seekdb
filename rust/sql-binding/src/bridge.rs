@@ -1293,6 +1293,13 @@ mod ffi {
         Other,
     }
 
+    enum DeleteTargetAction {
+        Unique,
+        UseDefaultDatabase,
+        NoDatabase,
+        Unknown,
+    }
+
     enum CheckConstraintAction {
         Skip,
         DisabledValidated,
@@ -1403,6 +1410,9 @@ mod ffi {
     }
 
     extern "Rust" {
+        fn classify_delete_target(
+            matches: usize, qualified: bool, has_default_database: bool,
+        ) -> DeleteTargetAction;
         fn plan_check_constraint(
             kind: CheckConstraintKind, enabled: bool, validation: CheckConstraintValidation,
             rely: bool, for_optimizer: bool,
@@ -1523,6 +1533,18 @@ mod ffi {
         fn bind_stored_expression(
             value: &Node, table: TableFacts, mode: StoredExpressionContext, reader: Pin<&mut CatalogReader>,
         ) -> ScalarBinding;
+    }
+}
+
+fn classify_delete_target(
+    matches: usize, qualified: bool, has_default_database: bool,
+) -> ffi::DeleteTargetAction {
+    use crate::delete::DeleteTargetAction;
+    match crate::delete::classify_delete_target(matches, qualified, has_default_database) {
+        DeleteTargetAction::Unique => ffi::DeleteTargetAction::Unique,
+        DeleteTargetAction::UseDefaultDatabase => ffi::DeleteTargetAction::UseDefaultDatabase,
+        DeleteTargetAction::NoDatabase => ffi::DeleteTargetAction::NoDatabase,
+        DeleteTargetAction::Unknown => ffi::DeleteTargetAction::Unknown,
     }
 }
 
