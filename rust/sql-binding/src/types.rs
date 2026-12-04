@@ -56,6 +56,8 @@ pub enum ScalarType {
     MediumText,
     LongText,
     Bit,
+    Enum,
+    Set,
     Json,
     HexString,
     DenseVector(u16),
@@ -174,6 +176,10 @@ fn vector_column_type(type_name: &[u8]) -> Option<ScalarType> {
 }
 
 impl ScalarType {
+    pub(crate) fn is_enum_or_set(self) -> bool {
+        matches!(self, Self::Enum | Self::Set)
+    }
+
     pub(crate) fn is_numeric(self) -> bool {
         self.integer().is_some()
             || matches!(

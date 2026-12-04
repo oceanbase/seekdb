@@ -287,6 +287,10 @@ pub(crate) fn merge_types(
     left: Option<ColumnType>,
     right: Option<ColumnType>,
 ) -> Option<Option<ColumnType>> {
+    if [left, right].into_iter().flatten().any(|ty| ty.scalar.is_enum_or_set()) {
+        // Set operations need the member lists to establish the common output type.
+        return None;
+    }
     let (mut left, right) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
         (Some(mut ty), None) | (None, Some(mut ty)) => {

@@ -438,6 +438,8 @@ mod ffi {
         DenseVector,
         SparseVector,
         Unsupported,
+        Enum,
+        Set,
     }
 
     struct CollectionColumnType {
@@ -2306,6 +2308,8 @@ fn decode_catalog_scalar(scalar: ffi::CatalogScalar, width: u32) -> ScalarType {
         ffi::CatalogScalar::MediumText => ScalarType::MediumText,
         ffi::CatalogScalar::LongText => ScalarType::LongText,
         ffi::CatalogScalar::Bit => ScalarType::Bit,
+        ffi::CatalogScalar::Enum => ScalarType::Enum,
+        ffi::CatalogScalar::Set => ScalarType::Set,
         ffi::CatalogScalar::Json => ScalarType::Json,
         ffi::CatalogScalar::HexString => ScalarType::HexString,
         ffi::CatalogScalar::DenseVector => ScalarType::DenseVector(width as u16),

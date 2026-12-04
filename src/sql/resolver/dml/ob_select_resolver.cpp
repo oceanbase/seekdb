@@ -843,6 +843,8 @@ std::optional<binding::CatalogScalar> catalog_scalar(ObObjType type)
     case ObMediumTextType: return Scalar::MediumText;
     case ObLongTextType: return Scalar::LongText;
     case ObBitType: return Scalar::Bit;
+    case ObEnumType: return Scalar::Enum;
+    case ObSetType: return Scalar::Set;
     case ObJsonType: return Scalar::Json;
     default: return std::nullopt;
   }

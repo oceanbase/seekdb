@@ -591,7 +591,9 @@ pub(crate) fn comparable_columns(left: ValueRef, right: ValueRef) -> bool {
 }
 
 fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
-    left.scalar == right.scalar
+    // Matching scalar kinds do not establish compatible ENUM or SET member lists.
+    !left.scalar.is_enum_or_set()
+        && left.scalar == right.scalar
         && left.collation == right.collation
         && left.scale == right.scale
         && left.length_in_characters == right.length_in_characters

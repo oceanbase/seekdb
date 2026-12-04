@@ -569,7 +569,7 @@ impl<'sql> OperandInput<'sql> {
                             ScalarType::Integer(_) | ScalarType::Character | ScalarType::Varchar
                                 | ScalarType::TinyText | ScalarType::Text
                                 | ScalarType::MediumText | ScalarType::LongText
-                                | ScalarType::Bit | ScalarType::Json
+                                | ScalarType::Bit | ScalarType::Enum | ScalarType::Set | ScalarType::Json
                                 | ScalarType::Float32 | ScalarType::Float64
                                 | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
                                 | ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
@@ -2190,7 +2190,7 @@ fn ifnull_type(operands: &[Expression]) -> Option<Option<ColumnType>> {
                 UnsignedFloat64 => Float64,
                 TinyText | Text | MediumText | LongText => LongText,
                 Character => Varchar,
-                Untyped | HexString | Json | Array { .. } | Map { .. } | DenseVector(_) | SparseVector => return None,
+                Untyped | HexString | Enum | Set | Json | Array { .. } | Map { .. } | DenseVector(_) | SparseVector => return None,
                 scalar => scalar,
             };
             return Some(Some(ty));
@@ -2567,7 +2567,7 @@ fn inferred_string_cast_length(
         Varchar | Character | TinyText | Text | MediumText | LongText | Json | HexString => {
             return Some((ty.length, ty.length_in_characters));
         }
-        Untyped | DenseVector(_) | SparseVector | Array { .. } | Map { .. } => return None,
+        Untyped | Enum | Set | DenseVector(_) | SparseVector | Array { .. } | Map { .. } => return None,
     };
     Some((length, false))
 }
