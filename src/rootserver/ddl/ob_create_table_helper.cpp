@@ -166,9 +166,9 @@ struct CreatePrefetchCatalog
     return slot == SIZE_MAX ? arg.db_name_ : arg.foreign_key_arg_list_.at(slot).parent_database_;
   }
 
-  const ObString &table_name(size_t slot) const
+  ObString table_name(size_t slot) const
   {
-    return slot == SIZE_MAX ? arg.schema_.get_table_name() : arg.foreign_key_arg_list_.at(slot).parent_table_;
+    return slot == SIZE_MAX ? ObString(arg.schema_.get_table_name()) : arg.foreign_key_arg_list_.at(slot).parent_table_;
   }
 };
 
