@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -105,15 +106,52 @@ def _ensure_bazel(root: Path, cache_directory: Path, version: str) -> Path:
         raise BuildError("invalid Bazel binary manifest %s: %s" % (manifest_path, error))
     filename = "bazel-%s-%s" % (version, host)
     destination = cache_directory / "binaries" / version / filename
+    _reuse_legacy_binary(destination, version, filename, checksum)
     return _download_binary(url, destination, checksum)
 
 
-def _cache_directory() -> Path:
+def _reuse_legacy_binary(destination: Path, version: str, filename: str, checksum: str) -> None:
+    # DEP_CACHE_DIR moved the cache away from the default location; reuse a
+    # matching binary prepared there instead of downloading it again.
+    if destination.is_file():
+        return
+    legacy = _default_cache_directory() / "binaries" / version / filename
+    if not legacy.is_file() or _sha256_file(legacy) != checksum:
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(legacy, destination)
+    except OSError:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=filename + ".", dir=destination.parent
+        )
+        temporary = Path(temporary_name)
+        try:
+            shutil.copyfile(legacy, temporary)
+            os.chmod(temporary, 0o755)
+            os.replace(temporary, destination)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
+        return
+    os.chmod(destination, 0o755)
+
+
+def _default_cache_directory() -> Path:
     if os.name == "nt":
         return Path(os.environ["LOCALAPPDATA"]) / "bazel"
     if sys.platform == "darwin":
         return Path.home() / "Library/Caches/bazel"
     return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "bazel"
+
+
+def _cache_directory() -> Path:
+    # Pods share one DEP_CACHE_DIR over NFS; keep the launcher binary beside
+    # the dependency archives so an ephemeral machine downloads it once.
+    dependency_cache = os.environ.get("DEP_CACHE_DIR")
+    if dependency_cache:
+        return Path(dependency_cache).expanduser().resolve() / "bazel"
+    return _default_cache_directory()
 
 
 def _quote(value: str) -> str:
@@ -215,15 +253,23 @@ def main(arguments: List[str]) -> int:
     path = os.environ.get("PATH", os.defpath)
     if cargo_bin not in path.split(os.pathsep):
         os.environ["PATH"] = cargo_bin + os.pathsep + path
-    if arguments and arguments[0] == "init":
-        return subprocess.run([
-            sys.executable, str(root / "deps/init/prepare.py"), *arguments[1:],
-        ], cwd=root).returncode
 
     # Find the binary before asking it which options belong before the command.
     bootstrap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     bootstrap.add_argument("--launcher_cache_dir", type=Path, default=_cache_directory(),
                            help="directory for the downloaded Bazel binary")
+    version = (root / ".bazelversion").read_text().strip()
+    if arguments and arguments[0] == "init":
+        # Prepare the pinned Bazel together with the other dependencies, so that
+        # the first build does not depend on the network. The build path still
+        # calls _ensure_bazel(), which only verifies an already prepared binary.
+        options, arguments = bootstrap.parse_known_args(arguments[1:])
+        if "-h" not in arguments and "--help" not in arguments:
+            _ensure_bazel(root, options.launcher_cache_dir.expanduser().resolve(), version)
+        return subprocess.run([
+            sys.executable, str(root / "deps/init/prepare.py"), *arguments,
+        ], cwd=root).returncode
+
     parser = argparse.ArgumentParser(
         parents=[bootstrap],
         description=__doc__,
@@ -244,7 +290,6 @@ def main(arguments: List[str]) -> int:
     separator = arguments.index("--") if "--" in arguments else len(arguments)
     options, remaining = bootstrap.parse_known_args(arguments[:separator])
     cache = options.launcher_cache_dir.expanduser().resolve()
-    version = (root / ".bazelversion").read_text().strip()
     bazel = _ensure_bazel(root, cache, version)
     startup_options, bazel_arguments, concurrency_defaults = _route_options(
         command, remaining + arguments[separator:], *_bazel_options(bazel, command),
@@ -270,6 +315,9 @@ def main(arguments: List[str]) -> int:
         "build --symlink_prefix=" + _quote(output_base.as_posix() + "/"),
         "build --workspace_status_command=" + _quote(status_command),
     ]
+    if os.environ.get("DEP_CACHE_DIR"):
+        # Ephemeral pods share fetched repository archives through DEP_CACHE_DIR.
+        lines.append("common --repository_cache=" + _quote((cache / "repos").as_posix()))
     lines.extend(concurrency_defaults)
     if os.name == "nt":
         # Starlark can inspect fixed action variables, but not inherited ones.

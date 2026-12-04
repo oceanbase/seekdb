@@ -13,7 +13,7 @@ cd seekdb
 
 ## Build the production binary
 
-The repository's `build.py` downloads the Bazel version pinned in `.bazelversion` and runs the requested command. The default build uses `-O2` and includes debug information.
+The repository's `build.py` runs the requested command with the Bazel version pinned in `.bazelversion`. `init` downloads that binary into the launcher cache (see [Install the toolchain](toolchain.md)); every other command reuses the prepared binary and only verifies its checksum. The default build uses `-O2` and includes debug information.
 
 ```bash
 ./build.py init
@@ -86,7 +86,7 @@ Run `./build.py info output_base` to locate the working directory and `./build.p
 
 ## Reuse build caches
 
-The launcher shares downloaded Bazel binaries between checkouts. Its cache root is `~/.cache/bazel` on Linux, `~/Library/Caches/bazel` on macOS, or `%LOCALAPPDATA%/bazel` on Windows. On Linux, `XDG_CACHE_HOME` replaces `~/.cache`. Use `--launcher_cache_dir PATH` after the command to override the launcher cache root.
+The launcher shares downloaded Bazel binaries between checkouts. Its cache root is `~/.cache/bazel` on Linux, `~/Library/Caches/bazel` on macOS, or `%LOCALAPPDATA%/bazel` on Windows. On Linux, `XDG_CACHE_HOME` replaces `~/.cache`. Use `--launcher_cache_dir PATH` after `init` or any other command to override the launcher cache root; pass the same value to `init` and to the commands that should reuse the binary. On ephemeral machines with a shared cache directory, set `DEP_CACHE_DIR`: the launcher binary goes to `$DEP_CACHE_DIR/bazel`, and fetched external archives go to `$DEP_CACHE_DIR/bazel/repos` instead of the user cache home.
 
 To share build action results between checkouts, enable the disk cache in your user `~/.bazelrc`:
 
