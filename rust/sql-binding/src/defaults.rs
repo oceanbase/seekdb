@@ -18,6 +18,20 @@ pub(crate) enum ColumnDefault {
     Missing,
 }
 
+pub(crate) enum TimestampDefault {
+    Declared,
+    Zero,
+    Null,
+}
+
+pub(crate) fn timestamp_default(current_timestamp: bool, required: bool) -> TimestampDefault {
+    match (current_timestamp, required) {
+        (false, _) => TimestampDefault::Declared,
+        (true, true) => TimestampDefault::Zero,
+        (true, false) => TimestampDefault::Null,
+    }
+}
+
 pub(crate) fn column_default(
     auto_increment: bool, timestamp: bool, enum_type: bool, required: bool, default_is_null: bool,
 ) -> ColumnDefault {

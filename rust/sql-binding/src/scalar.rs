@@ -570,7 +570,7 @@ impl<'sql> OperandInput<'sql> {
                             | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
                             | ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
                             | ScalarType::Date | ScalarType::DateTime | ScalarType::MysqlDate
-                            | ScalarType::MysqlDateTime | ScalarType::Time | ScalarType::Year
+                            | ScalarType::MysqlDateTime | ScalarType::Time | ScalarType::Year | ScalarType::Timestamp
                     )
                     || !scope.tables.iter().any(|table| {
                         table.id == column.relation

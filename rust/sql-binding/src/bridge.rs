@@ -1307,6 +1307,12 @@ mod ffi {
         Missing,
     }
 
+    enum TimestampDefaultMode {
+        Declared,
+        Zero,
+        Null,
+    }
+
     enum InsertColumnReferenceDefaultMode {
         Declared,
         TypeValue,
@@ -1449,6 +1455,7 @@ mod ffi {
         fn plan_default_function(
             auto_increment: bool, timestamp: bool, enum_type: bool, required: bool, default_is_null: bool,
         ) -> ColumnDefaultMode;
+        fn plan_timestamp_default(current_timestamp: bool, required: bool) -> TimestampDefaultMode;
         fn plan_assignment_default(
             auto_increment: bool, timestamp: bool, has_expression: bool,
             enum_type: bool, required: bool, default_is_null: bool, strict: bool,
@@ -1610,6 +1617,16 @@ fn plan_default_function(
     column_default_mode(crate::defaults::column_default(
         auto_increment, timestamp, enum_type, required, default_is_null,
     ))
+}
+
+fn plan_timestamp_default(current_timestamp: bool, required: bool) -> ffi::TimestampDefaultMode {
+    use crate::defaults::TimestampDefault;
+    use ffi::TimestampDefaultMode as Mode;
+    match crate::defaults::timestamp_default(current_timestamp, required) {
+        TimestampDefault::Declared => Mode::Declared,
+        TimestampDefault::Zero => Mode::Zero,
+        TimestampDefault::Null => Mode::Null,
+    }
 }
 
 fn plan_assignment_default(

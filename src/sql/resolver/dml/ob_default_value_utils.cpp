@@ -573,17 +573,26 @@ int ObDefaultValueUtils::build_default_expr_for_timestamp(const ColumnItem *colu
   } else if (OB_ISNULL(c_expr)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("create raw expr fail", K(c_expr));
-  } else if (IS_DEFAULT_NOW_OBJ(column->default_value_)) {
-    if (column->is_not_null_for_write()) {
-      default_value.set_timestamp(ObTimeConverter::ZERO_DATETIME);
-      c_expr->set_expr_type(T_TIMESTAMP);
-    } else {
-      default_value.set_null();
-      c_expr->set_expr_type(T_NULL);
-    }
   } else {
-    default_value = column->default_value_;
-    c_expr->set_expr_type(T_TIMESTAMP);
+    using Mode = binding::TimestampDefaultMode;
+    switch (binding::plan_timestamp_default(
+        IS_DEFAULT_NOW_OBJ(column->default_value_), column->is_not_null_for_write())) {
+      case Mode::Declared:
+        default_value = column->default_value_;
+        c_expr->set_expr_type(T_TIMESTAMP);
+        break;
+      case Mode::Zero:
+        default_value.set_timestamp(ObTimeConverter::ZERO_DATETIME);
+        c_expr->set_expr_type(T_TIMESTAMP);
+        break;
+      case Mode::Null:
+        default_value.set_null();
+        c_expr->set_expr_type(T_NULL);
+        break;
+      default:
+        ret = OB_ERR_UNEXPECTED;
+        break;
+    }
   }
   if (OB_SUCC(ret)) {
     c_expr->set_value(default_value);
