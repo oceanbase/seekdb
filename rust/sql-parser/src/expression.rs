@@ -86,6 +86,10 @@ pub enum JsonDocumentFunction {
     Type,
     Extract,
     Unquote,
+    Set,
+    Insert,
+    Replace,
+    Remove,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -698,6 +702,10 @@ impl Node {
             ("json_type", 1, 1, JsonDocument(JsonDocumentFunction::Type)),
             ("json_extract", 2, usize::MAX, JsonDocument(JsonDocumentFunction::Extract)),
             ("json_unquote", 1, 1, JsonDocument(JsonDocumentFunction::Unquote)),
+            ("json_set", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Set)),
+            ("json_insert", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Insert)),
+            ("json_replace", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Replace)),
+            ("json_remove", 2, usize::MAX, JsonDocument(JsonDocumentFunction::Remove)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),

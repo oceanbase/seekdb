@@ -308,6 +308,10 @@ mod ffi {
         JsonType,
         JsonExtract,
         JsonUnquote,
+        JsonSet,
+        JsonInsert,
+        JsonReplace,
+        JsonRemove,
         Trim,
         Ltrim,
         Rtrim,
@@ -4127,6 +4131,10 @@ impl EncodedExpressions {
                             JsonDocumentFunction::Type => ffi::OperationKind::JsonType,
                             JsonDocumentFunction::Extract => ffi::OperationKind::JsonExtract,
                             JsonDocumentFunction::Unquote => ffi::OperationKind::JsonUnquote,
+                            JsonDocumentFunction::Set => ffi::OperationKind::JsonSet,
+                            JsonDocumentFunction::Insert => ffi::OperationKind::JsonInsert,
+                            JsonDocumentFunction::Replace => ffi::OperationKind::JsonReplace,
+                            JsonDocumentFunction::Remove => ffi::OperationKind::JsonRemove,
                         };
                         (kind, name, operands)
                     }
