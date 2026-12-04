@@ -32,6 +32,7 @@ namespace sql
 namespace command {
 struct CreateTableCompileAdapter;
 struct CreateTableElementWriter;
+struct CreationIndexKeyWriter;
 struct CreateTableProjectionWriter;
 struct CreationIndex;
 struct IndexColumnName;
@@ -66,6 +67,7 @@ public:
 private:
   friend struct command::CreateTableCompileAdapter;
   friend struct command::CreateTableElementWriter;
+  friend struct command::CreationIndexKeyWriter;
   friend struct command::CreateTableProjectionWriter;
 
   // types and constants

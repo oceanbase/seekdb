@@ -1254,6 +1254,19 @@ CreationQueryEnvironment read_creation_query_environment(const CreateTableCompil
 int32_t compile_creation_select(CreateTableCompileAdapter &ctx, const peg::Node &query, bool specified_columns) noexcept;
 int32_t project_creation_select(CreateTableCompileAdapter &ctx) noexcept;
 struct CreateTableProjectionWriter;
+struct CreationIndexKeyWriter;
+struct InlineKeyStart;
+struct InlineKeyColumn;
+struct RowWidthLength;
+enum class InlineKeySource : uint8_t;
+InlineKeyStart begin_creation_index_key(CreationIndexKeyWriter &writer, size_t slot) noexcept;
+int32_t bind_creation_index_key(
+    CreationIndexKeyWriter &writer, size_t slot, InlineKeySource source, int32_t prefix) noexcept;
+int32_t check_creation_vector_key(CreationIndexKeyWriter &writer) noexcept;
+InlineKeyColumn read_creation_index_key_column(const CreationIndexKeyWriter &writer) noexcept;
+int32_t check_creation_index_key_domain(CreationIndexKeyWriter &writer, size_t slot) noexcept;
+RowWidthLength measure_creation_index_key(const CreationIndexKeyWriter &writer) noexcept;
+int32_t append_creation_index_key(CreationIndexKeyWriter &writer, bool first) noexcept;
 struct ProjectionFact;
 struct ProjectionSourceDefault;
 struct ProjectionTarget;

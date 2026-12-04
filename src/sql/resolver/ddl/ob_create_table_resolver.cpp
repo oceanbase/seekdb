@@ -1797,6 +1797,188 @@ static int measure_inline_index_width(const ObColumnSchemaV2 &column, const ObSt
   return ret;
 }
 
+namespace command
+{
+struct CreationIndexKeyWriter
+{
+  ObCreateTableResolver &resolver;
+  ObTableSchema &table;
+  const CreationIndex &index;
+  ObDDLResolver::INDEX_KEYNAME declared_kind;
+  ObString &first_column_name;
+  int64_t &vec_index_col_id;
+  ObColumnSortItem item{};
+  ObColumnSchemaV2 *column = nullptr;
+  bool multivalue = false;
+
+  InlineKeyStart begin(size_t slot)
+  {
+    const auto &part = index.columns[slot];
+    item.is_func_index_ = part.functional;
+    const ObString spelling = part.functional ? resolver.params_.syntax_->source(part.expression) : syntax_text(part.name);
+    int ret = ob_write_string(*resolver.allocator_, spelling, item.column_name_);
+    if (OB_SUCC(ret)) {
+      ret = resolver.bind_index_key_expression(item.column_name_, part.explicit_direction, multivalue);
+    }
+    return {ret, multivalue};
+  }
+
+  int bind_named()
+  {
+    const auto &name = item.column_name_;
+    column = table.get_column_schema(name);
+    if (column == nullptr) {
+      LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, name.length(), name.ptr());
+      return OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
+    }
+    return OB_SUCCESS;
+  }
+
+  int bind_generated(const peg::Node &expression)
+  {
+    int ret = OB_SUCCESS;
+    ObRawExpr *expr = nullptr;
+    if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(nullptr, expression, resolver.params_.syntax_->source(),
+            *resolver.params_.expr_factory_, *resolver.session_info_, table, expr, resolver.schema_checker_,
+            ObResolverUtils::CHECK_FOR_FUNCTION_INDEX))) {
+    } else if (OB_FAIL(resolver.validate_functional_index_key(declared_kind, *expr, true))) {
+    } else if (OB_FAIL(ObIndexBuilderUtil::generate_ordinary_generated_column(*expr, *resolver.session_info_, table,
+            column, resolver.schema_checker_->get_schema_guard()))) {
+    } else {
+      ObColumnNameHashWrapper key(column->get_column_name_str());
+      item.column_name_ = column->get_column_name_str();
+      item.is_func_index_ = false;
+      ret = resolver.column_name_set_.set_refactored(key);
+    }
+    return ret;
+  }
+
+  int bind_multivalue(const peg::Node &expression)
+  {
+    int ret = OB_SUCCESS;
+    ObColumnSchemaV2 *buddy = nullptr;
+    if (OB_FAIL(ObMulValueIndexBuilderUtil::build_and_generate_multivalue_column(*resolver.allocator_, item,
+            expression, resolver.params_.syntax_->source(), *resolver.params_.expr_factory_, *resolver.session_info_,
+            table, resolver.schema_checker_, true, column, buddy))) {
+    } else if (column == nullptr || buddy == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      ObColumnNameHashWrapper key(column->get_column_name_str());
+      ObColumnSortItem buddy_item;
+      buddy_item.is_func_index_ = true;
+      buddy_item.column_name_ = buddy->get_column_name_str();
+      ObColumnNameHashWrapper buddy_key(buddy_item.column_name_);
+      OZ(resolver.column_name_set_.set_refactored(key));
+      OZ(resolver.column_name_set_.set_refactored(buddy_key));
+      OZ(resolver.add_sort_column(buddy_item));
+    }
+    return ret;
+  }
+
+  int bind(size_t slot, InlineKeySource source, int32_t prefix)
+  {
+    item.prefix_len_ = prefix;
+    switch (source) {
+      case InlineKeySource::Named: return bind_named();
+      case InlineKeySource::Generated: return bind_generated(index.columns[slot].expression);
+      case InlineKeySource::Multivalue: return bind_multivalue(index.columns[slot].expression);
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+
+  int check_vector()
+  {
+    vec_index_col_id = column->get_column_id();
+    if (ObVectorIndexUtil::has_multi_index_on_same_column(resolver.vec_index_col_ids_, vec_index_col_id)) {
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "more than one vector index on same column is");
+      return OB_NOT_SUPPORTED;
+    }
+    return resolver.set_vec_column_name(column->get_column_name());
+  }
+
+  InlineKeyColumn facts() const
+  {
+    if (resolver.session_info_ == nullptr) {
+      InlineKeyColumn facts{};
+      facts.code = OB_NOT_INIT;
+      return facts;
+    }
+    return {OB_SUCCESS, column->get_data_length(), item.prefix_len_,
+        ob_is_collection_sql_type(column->get_data_type()), column->is_key_forbid_lob(), column->is_hidden(),
+        ob_is_string_type(column->get_data_type()) && !column->is_string_lob()};
+  }
+
+  int check_domain(size_t slot)
+  {
+    int ret = OB_SUCCESS;
+    OZ(resolver.resolve_spatial_index_constraint(*column, index.columns.size(), declared_kind, false,
+        index.columns[slot].explicit_direction));
+    OZ(resolver.resolve_vec_index_constraint(*column, declared_kind, index.options.has_vector_parameters));
+    OZ(resolver.resolve_fts_index_constraint(*column, declared_kind));
+    return ret;
+  }
+
+  int append(bool first)
+  {
+    // DESC uses ascending storage for MySQL 5.7 compatibility.
+    item.order_type_ = common::ObOrderType::ASC;
+    const auto &name = item.column_name_;
+    ObColumnNameHashWrapper key(name);
+    if (OB_HASH_NOT_EXIST == resolver.column_name_set_.exist_refactored(key)) {
+      LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, name.length(), name.ptr(),
+          resolver.table_name_.length(), resolver.table_name_.ptr());
+      return OB_ERR_BAD_FIELD_ERROR;
+    }
+    if (first) {
+      first_column_name = name;
+    }
+    const int ret = resolver.add_sort_column(item);
+    if (ret == OB_SUCCESS) {
+      resolver.index_arg_.index_using_type_ = index.hash_method ? USING_HASH : USING_BTREE;
+    }
+    return ret;
+  }
+};
+
+InlineKeyStart begin_creation_index_key(CreationIndexKeyWriter &writer, size_t slot) noexcept
+{
+  return writer.begin(slot);
+}
+
+int32_t bind_creation_index_key(
+    CreationIndexKeyWriter &writer, size_t slot, InlineKeySource source, int32_t prefix) noexcept
+{
+  return writer.bind(slot, source, prefix);
+}
+
+int32_t check_creation_vector_key(CreationIndexKeyWriter &writer) noexcept
+{
+  return writer.check_vector();
+}
+
+InlineKeyColumn read_creation_index_key_column(const CreationIndexKeyWriter &writer) noexcept
+{
+  return writer.facts();
+}
+
+int32_t check_creation_index_key_domain(CreationIndexKeyWriter &writer, size_t slot) noexcept
+{
+  return writer.check_domain(slot);
+}
+
+RowWidthLength measure_creation_index_key(const CreationIndexKeyWriter &writer) noexcept
+{
+  int64_t bytes = 0;
+  const int ret = writer.column->get_byte_length(bytes, false);
+  return {ret, bytes};
+}
+
+int32_t append_creation_index_key(CreationIndexKeyWriter &writer, bool first) noexcept
+{
+  return writer.append(first);
+}
+} // namespace command
+
 int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
 {
   int ret = OB_SUCCESS;
@@ -1806,165 +1988,26 @@ int ObCreateTableResolver::apply_index(const command::CreationIndex &index)
                  K(ret), KP(session_info_), KP(stmt_), K_(schema_checker));
   } else {
     index_arg_.reset();
-    ObColumnSortItem sort_item;
     ObString first_column_name;
-    ObColumnSchemaV2 *column_schema = NULL;
-    ObCreateTableStmt *create_table_stmt = static_cast<ObCreateTableStmt*>(stmt_);
-    ObTableSchema &tbl_schema = create_table_stmt->get_create_table_arg().schema_;
+    auto *create_table_stmt = static_cast<ObCreateTableStmt *>(stmt_);
+    auto &tbl_schema = create_table_stmt->get_create_table_arg().schema_;
     int64_t vec_index_col_id = 0;
     bool functional_index = false;
     if (index.declared) {
-      const auto &columns = index.columns;
-      int64_t index_data_length = 0;
-      INDEX_KEYNAME declared_kind = NORMAL_KEY;
-      switch (index.form) {
-        case command::IndexForm::Normal: declared_kind = NORMAL_KEY; break;
-        case command::IndexForm::Unique: declared_kind = UNIQUE_KEY; break;
-        case command::IndexForm::Spatial: declared_kind = SPATIAL_KEY; break;
-        case command::IndexForm::Fulltext: declared_kind = FTS_KEY; break;
-        case command::IndexForm::Vector: declared_kind = VEC_KEY; break;
-        default: ret = OB_ERR_UNEXPECTED; break;
+      index_keyname_ = index_keyname(index.form);
+      command::CreationIndexKeyWriter writer{
+        *this, tbl_schema, index, index_keyname_, first_column_name, vec_index_col_id};
+      const auto result = command::build_creation_index_keys(writer, {index.columns.data(), index.columns.size()},
+          index.form, OB_MAX_USER_ROW_KEY_LENGTH, OB_ERR_UNEXPECTED);
+      functional_index = result.functional;
+      ret = result.code;
+      if (OB_SUCC(ret) && result.zero_prefix) {
+        const ObString &name = writer.item.column_name_;
+        ret = OB_KEY_PART_0;
+        LOG_USER_ERROR(OB_KEY_PART_0, name.length(), name.ptr());
+      } else if (OB_SUCC(ret)) {
+        ret = report_index_key_error(result.diagnostic, writer.item.column_name_);
       }
-      index_keyname_ = declared_kind;
-      bool is_multi_value_index = false;
-      const bool is_vec_index = declared_kind == VEC_KEY;
-      for (int32_t i = 0; OB_SUCC(ret) && i < columns.size(); ++i) {
-        const auto &index_column = columns[i];
-        const auto &expression = index_column.expression;
-        ObString &column_name = sort_item.column_name_;
-        sort_item.is_func_index_ = index_column.functional;
-        functional_index |= sort_item.is_func_index_;
-        const ObString spelling = sort_item.is_func_index_
-            ? params_.syntax_->source(expression)
-            : syntax_text(index_column.name);
-        if (OB_FAIL(ob_write_string(*allocator_, spelling, column_name))) {
-        } else if (OB_FAIL(bind_index_key_expression(column_name, index_column.explicit_direction,
-                                                     is_multi_value_index))) {
-        } else if (index_column.zero_prefix) {
-          ret = OB_KEY_PART_0;
-          LOG_USER_ERROR(OB_KEY_PART_0, column_name.length(), column_name.ptr());
-        } else {
-          sort_item.prefix_len_ = index_column.prefix;
-        }
-        if (OB_SUCC(ret)) {
-          if (sort_item.is_func_index_) {
-            ObRawExpr *expr = NULL;
-            if (is_multi_value_index) {
-              ObColumnSchemaV2 *budy_column_schema = NULL;
-              bool force_rebuild = true;
-              if (OB_FAIL(ObMulValueIndexBuilderUtil::build_and_generate_multivalue_column(
-                                                                                *allocator_,
-                                                                                sort_item,
-                                                                                expression,
-                                                                                params_.syntax_->source(),
-                                                                                *params_.expr_factory_,
-                                                                                *session_info_,
-                                                                                tbl_schema,
-                                                                                schema_checker_,
-                                                                                force_rebuild,
-                                                                                column_schema,
-                                                                                budy_column_schema))) {
-              } else if (OB_ISNULL(column_schema) || OB_ISNULL(budy_column_schema)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else {
-                ObColumnNameHashWrapper column_name_key(column_schema->get_column_name_str());
-                if (OB_FAIL(column_name_set_.set_refactored(column_name_key))) {
-                } else {
-                  ObColumnSortItem budy_sort_item;
-                  budy_sort_item.is_func_index_ = true;
-                  budy_sort_item.column_name_ = budy_column_schema->get_column_name_str();
-
-                  ObColumnNameHashWrapper budy_column_name_key(budy_column_schema->get_column_name_str());
-                  if (OB_FAIL(column_name_set_.set_refactored(budy_column_name_key))) {
-                  } else if (OB_FAIL(add_sort_column(budy_sort_item))) {
-                  }
-                }
-              }
-            } else if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(NULL,
-                                                                    expression,
-                                                                    params_.syntax_->source(),
-                                                                    *params_.expr_factory_,
-                                                                    *session_info_,
-                                                                    tbl_schema,
-                                                                    expr,
-                                                                    schema_checker_,
-                                                                    ObResolverUtils::CHECK_FOR_FUNCTION_INDEX))) {
-            } else if (OB_FAIL(validate_functional_index_key(declared_kind, *expr, true))) {
-            } else if (OB_FAIL(ObIndexBuilderUtil::generate_ordinary_generated_column(*expr,
-                *session_info_, tbl_schema, column_schema, schema_checker_->get_schema_guard()))) {
-            } else {
-              ObColumnNameHashWrapper column_name_key(column_schema->get_column_name_str());
-              sort_item.column_name_ = column_schema->get_column_name_str();
-              sort_item.is_func_index_ = false;
-              if (OB_FAIL(column_name_set_.set_refactored(column_name_key))) {
-              }
-            }
-          } else {
-            if (NULL == (column_schema = tbl_schema.get_column_schema(column_name))) {
-              ret = OB_ERR_KEY_COLUMN_DOES_NOT_EXITS;
-              LOG_USER_ERROR(OB_ERR_KEY_COLUMN_DOES_NOT_EXITS, column_name.length(), column_name.ptr());
-            }
-          }
-          if (OB_FAIL(ret)) {
-          } else if (is_vec_index) {
-            vec_index_col_id = column_schema->get_column_id();
-            if (ObVectorIndexUtil::has_multi_index_on_same_column(vec_index_col_ids_, vec_index_col_id)) {
-              ret = OB_NOT_SUPPORTED;
-              LOG_USER_ERROR(OB_NOT_SUPPORTED, "more than one vector index on same column is");
-            } else if (OB_FAIL(set_vec_column_name(column_schema->get_column_name()))) {
-            }
-          }
-          if (OB_SUCC(ret)) {
-            if (OB_ISNULL(session_info_)) {
-              ret = OB_NOT_INIT;
-            } else {
-              const auto admission = command::inline_index_admission(index.form, sort_item.prefix_len_,
-                  column_schema->get_data_length(), ob_is_collection_sql_type(column_schema->get_data_type()),
-                  column_schema->is_key_forbid_lob(), column_schema->is_hidden());
-              ret = report_index_key_error(admission.diagnostic, column_name);
-              if (OB_SUCC(ret) && admission.validate_domain) {
-                OZ(resolve_spatial_index_constraint(*column_schema, columns.size(), declared_kind, false,
-                    index_column.explicit_direction));
-                OZ(resolve_vec_index_constraint(*column_schema, declared_kind, index.options.has_vector_parameters));
-                OZ(resolve_fts_index_constraint(*column_schema, declared_kind));
-              }
-            }
-
-            if (OB_SUCC(ret) && ob_is_string_type(column_schema->get_data_type()) && !column_schema->is_string_lob()) {
-              ret = measure_inline_index_width(*column_schema, column_name, sort_item.prefix_len_,
-                  true, index.form, index_data_length);
-            }
-          }
-
-          if (OB_SUCC(ret)) {
-            //column_order
-            {
-              // Compatible with mysql5.7, descending index does not take effect and does not report an error
-              sort_item.order_type_ = common::ObOrderType::ASC;
-            }
-            ObColumnNameHashWrapper column_key(column_name);
-            if (OB_HASH_NOT_EXIST == column_name_set_.exist_refactored(column_key)) {
-              ret = OB_ERR_BAD_FIELD_ERROR;
-              LOG_USER_ERROR(OB_ERR_BAD_FIELD_ERROR, column_name.length(), column_name.ptr(),
-                             table_name_.length(), table_name_.ptr());
-            } else {
-              if (0 == i) {
-                first_column_name = column_name;
-              }
-            }
-          }
-
-          if (OB_SUCC(ret)) {
-            if (OB_FAIL(add_sort_column(sort_item))) {
-            } else { /*do nothing*/ }
-          }
-        }
-        if (OB_SUCC(ret)) {
-          index_arg_.index_using_type_ = index.hash_method
-              ? USING_HASH : USING_BTREE;
-        }
-      }
-
     } else {
       OZ(apply_implicit_index_columns(index.implicit_columns, tbl_schema, first_column_name));
     }

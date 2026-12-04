@@ -115,6 +115,86 @@ pub(crate) fn inline_width(input: InlineWidth) -> Result<i64, Diagnostic> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineKeySource {
+    Named,
+    Generated,
+    Multivalue,
+}
+
+pub(crate) struct InlineKeyPart {
+    pub functional: bool,
+    pub prefix: i32,
+    pub zero_prefix: bool,
+}
+
+pub(crate) struct InlineKeyColumn {
+    pub length: i32,
+    pub prefix: i32,
+    pub collection: bool,
+    pub forbid_lob: bool,
+    pub hidden: bool,
+    pub measure_width: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InlineKeyError<E> {
+    Engine(E),
+    Key(Diagnostic),
+    ZeroPrefix,
+}
+
+pub(crate) trait InlineKeyWriter {
+    type Error;
+
+    fn begin(&mut self, slot: usize) -> Result<bool, Self::Error>;
+    fn bind(&mut self, slot: usize, source: InlineKeySource, prefix: i32) -> Result<(), Self::Error>;
+    fn check_vector(&mut self) -> Result<(), Self::Error>;
+    fn column(&self) -> Result<InlineKeyColumn, Self::Error>;
+    fn check_domain(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn byte_length(&self) -> Result<i64, Self::Error>;
+    fn append(&mut self, first: bool) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn build_inline_keys<W: InlineKeyWriter>(
+    writer: &mut W, flavor: IndexFlavor, limit: i64, parts: impl IntoIterator<Item = InlineKeyPart>,
+) -> Result<bool, InlineKeyError<W::Error>> {
+    use InlineKeyError::*;
+    let mut total = 0;
+    let mut functional = false;
+    for (slot, part) in parts.into_iter().enumerate() {
+        let multivalue = writer.begin(slot).map_err(Engine)?;
+        if part.zero_prefix {
+            return Err(ZeroPrefix);
+        }
+        let source = match (part.functional, multivalue) {
+            (false, _) => InlineKeySource::Named,
+            (true, false) => InlineKeySource::Generated,
+            (true, true) => InlineKeySource::Multivalue,
+        };
+        functional |= part.functional;
+        writer.bind(slot, source, part.prefix).map_err(Engine)?;
+        if flavor == IndexFlavor::Vector {
+            writer.check_vector().map_err(Engine)?;
+        }
+        let column = writer.column().map_err(Engine)?;
+        let check_domain = inline_admission(
+            flavor, column.prefix, column.length, column.collection, column.forbid_lob, column.hidden,
+        ).map_err(Key)?;
+        if check_domain {
+            writer.check_domain(slot).map_err(Engine)?;
+        }
+        if column.measure_width {
+            total = inline_width(InlineWidth {
+                total, limit, bytes: writer.byte_length().map_err(Engine)?, column_length: column.length,
+                prefix: column.prefix, flavor: Some(flavor),
+            }).map_err(Key)?;
+        }
+        writer.append(slot == 0).map_err(Engine)?;
+    }
+    Ok(functional)
+}
+
 pub(crate) struct KeyMember {
     pub id_matches: bool,
     pub prefix: i32,
@@ -211,6 +291,98 @@ pub(crate) fn validate_key<C: KeyCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum InlineStep {
+        Begin(usize),
+        Bind(usize, InlineKeySource),
+        Vector,
+        Domain(usize),
+        Append(bool),
+    }
+
+    #[derive(Default)]
+    struct InlineWriter {
+        steps: Vec<InlineStep>,
+        generated_array: bool,
+        begin_error: Option<i32>,
+    }
+
+    impl InlineKeyWriter for InlineWriter {
+        type Error = i32;
+
+        fn begin(&mut self, slot: usize) -> Result<bool, i32> {
+            self.steps.push(InlineStep::Begin(slot));
+            self.begin_error.map_or(Ok(self.generated_array), Err)
+        }
+
+        fn bind(&mut self, slot: usize, source: InlineKeySource, _prefix: i32) -> Result<(), i32> {
+            self.steps.push(InlineStep::Bind(slot, source));
+            Ok(())
+        }
+
+        fn check_vector(&mut self) -> Result<(), i32> {
+            self.steps.push(InlineStep::Vector);
+            Ok(())
+        }
+
+        fn column(&self) -> Result<InlineKeyColumn, i32> {
+            Ok(InlineKeyColumn {
+                length: 10, prefix: 2, collection: false, forbid_lob: false, hidden: false, measure_width: true,
+            })
+        }
+
+        fn check_domain(&mut self, slot: usize) -> Result<(), i32> {
+            self.steps.push(InlineStep::Domain(slot));
+            Ok(())
+        }
+
+        fn byte_length(&self) -> Result<i64, i32> {
+            Ok(40)
+        }
+
+        fn append(&mut self, first: bool) -> Result<(), i32> {
+            self.steps.push(InlineStep::Append(first));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn inline_keys_select_expression_sources_and_stop_before_an_oversized_append() {
+        use InlineKeySource::*;
+        use InlineStep::*;
+        let mut writer = InlineWriter { generated_array: true, ..InlineWriter::default() };
+        let parts = [
+            InlineKeyPart { functional: false, prefix: 2, zero_prefix: false },
+            InlineKeyPart { functional: true, prefix: 0, zero_prefix: false },
+        ];
+        assert_eq!(build_inline_keys(&mut writer, IndexFlavor::Normal, 15, parts),
+            Err(InlineKeyError::Key(Diagnostic::TooLong)));
+        assert_eq!(writer.steps, [
+            Begin(0), Bind(0, Named), Domain(0), Append(true),
+            Begin(1), Bind(1, Multivalue), Domain(1),
+        ]);
+
+        let mut writer = InlineWriter::default();
+        let part = InlineKeyPart { functional: true, prefix: 0, zero_prefix: false };
+        assert_eq!(build_inline_keys(&mut writer, IndexFlavor::Vector, 16, [part]), Ok(true));
+        assert_eq!(writer.steps, [Begin(0), Bind(0, Generated), Vector, Domain(0), Append(true)]);
+    }
+
+    #[test]
+    fn inline_keys_preserve_expression_error_precedence_over_zero_prefix() {
+        let mut writer = InlineWriter { begin_error: Some(-9), ..InlineWriter::default() };
+        let part = || InlineKeyPart { functional: false, prefix: 0, zero_prefix: true };
+        assert_eq!(build_inline_keys(&mut writer, IndexFlavor::Normal, 16, [part()]),
+            Err(InlineKeyError::Engine(-9)));
+        assert_eq!(writer.steps, [InlineStep::Begin(0)]);
+
+        writer.begin_error = None;
+        writer.steps.clear();
+        assert_eq!(build_inline_keys(&mut writer, IndexFlavor::Normal, 16, [part()]),
+            Err(InlineKeyError::ZeroPrefix));
+        assert_eq!(writer.steps, [InlineStep::Begin(0)]);
+    }
 
     #[test]
     fn inline_width_counts_scaled_bytes_across_prefix_members() {

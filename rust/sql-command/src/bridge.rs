@@ -3318,9 +3318,28 @@ mod ffi {
         diagnostic: IndexKeyDiagnostic,
     }
 
-    struct InlineIndexAdmission {
-        validate_domain: bool,
+    enum InlineKeySource { Named, Generated, Multivalue }
+
+    struct InlineKeyStart {
+        code: i32,
+        multivalue: bool,
+    }
+
+    struct InlineKeyColumn {
+        code: i32,
+        length: i32,
+        prefix: i32,
+        collection: bool,
+        forbid_lob: bool,
+        hidden: bool,
+        measure_width: bool,
+    }
+
+    struct InlineKeyBuildResult {
+        code: i32,
         diagnostic: IndexKeyDiagnostic,
+        zero_prefix: bool,
+        functional: bool,
     }
 
     struct IndexKeyMemberFact {
@@ -7268,6 +7287,16 @@ mod ffi {
         ) -> i32;
         fn project_creation_select(ctx: Pin<&mut CreateTableCompileAdapter>) -> i32;
         type CreateTableProjectionWriter;
+        type CreationIndexKeyWriter;
+        fn begin_creation_index_key(writer: Pin<&mut CreationIndexKeyWriter>, slot: usize) -> InlineKeyStart;
+        fn bind_creation_index_key(
+            writer: Pin<&mut CreationIndexKeyWriter>, slot: usize, source: InlineKeySource, prefix: i32,
+        ) -> i32;
+        fn check_creation_vector_key(writer: Pin<&mut CreationIndexKeyWriter>) -> i32;
+        fn read_creation_index_key_column(writer: &CreationIndexKeyWriter) -> InlineKeyColumn;
+        fn check_creation_index_key_domain(writer: Pin<&mut CreationIndexKeyWriter>, slot: usize) -> i32;
+        fn measure_creation_index_key(writer: &CreationIndexKeyWriter) -> RowWidthLength;
+        fn append_creation_index_key(writer: Pin<&mut CreationIndexKeyWriter>, first: bool) -> i32;
         fn read_projection(writer: Pin<&mut CreateTableProjectionWriter>, slot: usize) -> ProjectionFact;
         fn read_projection_source_default(writer: Pin<&mut CreateTableProjectionWriter>) -> ProjectionSourceDefault;
         fn apply_projection_default(writer: Pin<&mut CreateTableProjectionWriter>, value: ProjectionDefault) -> i32;
@@ -8082,10 +8111,10 @@ mod ffi {
         fn index_prefix_column(
             length: i32, column_length: i32, string_class: bool, text_class: bool, generated: bool,
         ) -> IndexKeyDiagnostic;
-        fn inline_index_admission(
-            form: IndexForm, prefix: i32, column_length: i32,
-            collection: bool, forbid_lob: bool, hidden: bool,
-        ) -> InlineIndexAdmission;
+        fn build_creation_index_keys(
+            writer: Pin<&mut CreationIndexKeyWriter>, columns: &[IndexColumnInput<'_>],
+            form: IndexForm, limit: i64, invalid_form: i32,
+        ) -> InlineKeyBuildResult;
         fn inline_index_width(input: InlineIndexWidth) -> InlineIndexWidthResult;
         fn validate_index_key_catalog(
             catalog: &IndexKeyCatalog, columns: usize, byte_limit: i64,
@@ -12160,19 +12189,81 @@ fn index_prefix_column(
         .err().map_or(ffi::IndexKeyDiagnostic::Allowed, Into::into)
 }
 
-fn inline_index_admission(
-    form: ffi::IndexForm,
-    prefix: i32,
-    column_length: i32,
-    collection: bool,
-    forbid_lob: bool,
-    hidden: bool,
-) -> ffi::InlineIndexAdmission {
-    let flavor = index_flavor(form).unwrap_or(IndexFlavor::Normal);
-    match crate::index_key::inline_admission(flavor, prefix, column_length, collection, forbid_lob, hidden) {
-        Ok(validate_domain) => ffi::InlineIndexAdmission { validate_domain, diagnostic: ffi::IndexKeyDiagnostic::Allowed },
-        Err(error) => ffi::InlineIndexAdmission { validate_domain: false, diagnostic: error.into() },
+struct CreationIndexKeyWire<'a>(Pin<&'a mut ffi::CreationIndexKeyWriter>);
+
+impl crate::index_key::InlineKeyWriter for CreationIndexKeyWire<'_> {
+    type Error = i32;
+
+    fn begin(&mut self, slot: usize) -> Result<bool, i32> {
+        let started = ffi::begin_creation_index_key(self.0.as_mut(), slot);
+        service_result(started.code)?;
+        Ok(started.multivalue)
     }
+
+    fn bind(&mut self, slot: usize, source: crate::index_key::InlineKeySource, prefix: i32) -> Result<(), i32> {
+        use crate::index_key::InlineKeySource;
+        use ffi::InlineKeySource as Wire;
+        let source = match source {
+            InlineKeySource::Named => Wire::Named,
+            InlineKeySource::Generated => Wire::Generated,
+            InlineKeySource::Multivalue => Wire::Multivalue,
+        };
+        service_result(ffi::bind_creation_index_key(self.0.as_mut(), slot, source, prefix))
+    }
+
+    fn check_vector(&mut self) -> Result<(), i32> {
+        service_result(ffi::check_creation_vector_key(self.0.as_mut()))
+    }
+
+    fn column(&self) -> Result<crate::index_key::InlineKeyColumn, i32> {
+        let column = ffi::read_creation_index_key_column(&self.0);
+        service_result(column.code)?;
+        Ok(crate::index_key::InlineKeyColumn {
+            length: column.length, prefix: column.prefix, collection: column.collection,
+            forbid_lob: column.forbid_lob, hidden: column.hidden, measure_width: column.measure_width,
+        })
+    }
+
+    fn check_domain(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::check_creation_index_key_domain(self.0.as_mut(), slot))
+    }
+
+    fn byte_length(&self) -> Result<i64, i32> {
+        let length = ffi::measure_creation_index_key(&self.0);
+        service_result(length.code)?;
+        Ok(length.bytes)
+    }
+
+    fn append(&mut self, first: bool) -> Result<(), i32> {
+        service_result(ffi::append_creation_index_key(self.0.as_mut(), first))
+    }
+}
+
+fn build_creation_index_keys(
+    writer: Pin<&mut ffi::CreationIndexKeyWriter>, columns: &[ffi::IndexColumnInput<'_>],
+    form: ffi::IndexForm, limit: i64, invalid_form: i32,
+) -> ffi::InlineKeyBuildResult {
+    use crate::index_key::{build_inline_keys, InlineKeyError, InlineKeyPart};
+
+    let mut result = ffi::InlineKeyBuildResult {
+        code: 0, diagnostic: ffi::IndexKeyDiagnostic::Allowed, zero_prefix: false, functional: false,
+    };
+    if let Some(flavor) = index_flavor(form).filter(|flavor| {
+        !matches!(flavor, IndexFlavor::Multivalue | IndexFlavor::UniqueMultivalue)
+    }) {
+        let parts = columns.iter().map(|column| InlineKeyPart {
+            functional: column.functional, prefix: column.prefix, zero_prefix: column.zero_prefix,
+        });
+        match build_inline_keys(&mut CreationIndexKeyWire(writer), flavor, limit, parts) {
+            Ok(functional) => result.functional = functional,
+            Err(InlineKeyError::Engine(code)) => result.code = code,
+            Err(InlineKeyError::Key(error)) => result.diagnostic = error.into(),
+            Err(InlineKeyError::ZeroPrefix) => result.zero_prefix = true,
+        }
+    } else {
+        result.code = invalid_form;
+    }
+    result
 }
 
 fn inline_index_width(input: ffi::InlineIndexWidth) -> ffi::InlineIndexWidthResult {
