@@ -1036,8 +1036,7 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
     }
   } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
       && !schema->is_in_recyclebin()
-      && (use_ == CatalogUse::Query
-          || (schema->get_constraint_count() == 0 && schema->get_foreign_key_infos().empty()))) {
+      && (use_ == CatalogUse::Query || schema->get_foreign_key_infos().empty())) {
     facts = read_table_facts(*schema, include_hidden_rowid);
     if (facts.status == LookupStatus::Table && OB_FAIL(tables_.push_back(schema))) {
       facts.status = LookupStatus::Error;
@@ -1607,12 +1606,11 @@ static int write_bound_database_name(const ObTableSchema &schema, ObResolverPara
   return ret;
 }
 
-int binding::lower_table(const TableBinding &relation, const ObTableSchema &schema,
-                         uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
-                         ObDMLResolver &resolver, TableItem *&item)
+int ObDMLResolver::lower_bound_table(const binding::TableBinding &relation, const ObTableSchema &schema,
+                                    uint64_t occurrence_id, ObDMLStmt &stmt, TableItem *&item)
 {
   int ret = OB_SUCCESS;
-  ObIAllocator &allocator = *params.allocator_;
+  ObIAllocator &allocator = *params_.allocator_;
   if (OB_ISNULL(item = stmt.create_table_item(allocator))) {
     return OB_ALLOCATE_MEMORY_FAILED;
   }
@@ -1621,7 +1619,7 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
   item->table_id_ = occurrence_id;
   item->ddl_schema_version_ = relation.version;
   item->table_type_ = schema.get_table_type();
-  OZ(write_bound_database_name(schema, params, allocator, item->database_name_));
+  OZ(write_bound_database_name(schema, params_, allocator, item->database_name_));
   OZ(ob_write_string(allocator, syntax_text(relation.name), item->table_name_));
   OZ(ob_write_string(allocator, syntax_text(relation.alias), item->alias_name_));
 
@@ -1629,13 +1627,20 @@ int binding::lower_table(const TableBinding &relation, const ObTableSchema &sche
   dependency.object_id_ = relation.id;
   dependency.object_type_ = DEPENDENCY_TABLE;
   dependency.version_ = relation.version;
-  dependency.is_db_explicit_ = params.is_in_view_ || relation.database_explicit;
+  dependency.is_db_explicit_ = params_.is_in_view_ || relation.database_explicit;
   OZ(stmt.add_global_dependency_table(dependency));
-  OZ(stmt.add_ref_obj_version(resolver.get_view_ref_id(), schema.get_database_id(), ObObjectType::VIEW,
+  OZ(stmt.add_ref_obj_version(get_view_ref_id(), schema.get_database_id(), ObObjectType::VIEW,
       dependency, allocator));
   OZ(stmt.add_bound_table_item(*item));
   if (schema.get_part_level() != PARTITION_LEVEL_ZERO || !schema.get_simple_index_infos().empty()) {
-    OZ(resolver.resolve_table_partition_expr(*item, schema));
+    OZ(resolve_table_partition_expr(*item, schema));
+  }
+  const bool has_constraints = schema.get_constraint_count() != 0 || !schema.get_foreign_key_infos().empty();
+  if ((stmt.is_select_stmt() || has_constraints) && schema.has_generated_column()) {
+    OZ(resolve_generated_column_expr_temp(*item, schema));
+  }
+  if (has_constraints) {
+    OZ(resolve_table_constraint_items(item, &schema));
   }
   return ret;
 }
@@ -3533,7 +3538,7 @@ int binding::lower_write_relation(const StatementBinding &bound, const CatalogRe
     } else {
       const auto *schema = catalog.table(0);
       CK(OB_NOT_NULL(schema));
-      OZ(lower_table(relation, *schema, occurrence_id, stmt, params, resolver, item));
+      OZ(resolver.lower_bound_table(relation, *schema, occurrence_id, stmt, item));
       if (!relation.partitions.names.empty()) {
         OZ(lower_partitions(relation.partitions, *schema, *params.allocator_,
                             item->part_ids_, item->part_names_));
@@ -3940,14 +3945,7 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
         } else {
           const ObTableSchema *schema = catalog.table_by_id(relation.id, source.table);
           CK(OB_NOT_NULL(schema));
-          OZ(binding::lower_table(relation, *schema, table_id, stmt, params_, *this, item));
-          if (OB_SUCC(ret) && stmt.is_select_stmt() && schema->has_generated_column()) {
-            OZ(resolve_generated_column_expr_temp(*item, *schema));
-          }
-          if (OB_SUCC(ret) && (schema->get_constraint_count() != 0
-              || !schema->get_foreign_key_infos().empty())) {
-            OZ(resolve_table_constraint_items(item, schema));
-          }
+          OZ(lower_bound_table(relation, *schema, table_id, stmt, item));
           if (!relation.index_hints.empty()) {
             OZ(lower_table_index_hints(*item, relation.index_hints));
           }

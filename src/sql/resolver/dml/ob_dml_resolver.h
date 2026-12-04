@@ -366,6 +366,8 @@ public:
   int lower_bound_sources(binding::BoundExpressions &expressions, bool register_namespace);
   int lower_write_sources(const binding::StatementBinding &bound, const binding::CatalogReader &catalog,
                           ObIArray<ObRawExpr *> &coalesced);
+  int lower_bound_table(const binding::TableBinding &relation, const share::schema::ObTableSchema &schema,
+                        uint64_t occurrence_id, ObDMLStmt &stmt, TableItem *&item);
   int lower_bound_view_relation(const binding::TableBinding &relation,
                                 const binding::StatementBinding &bound,
                                 const binding::CatalogReader &catalog,

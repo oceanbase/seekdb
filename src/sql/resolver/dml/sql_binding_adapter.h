@@ -107,9 +107,6 @@ int initialize_column(const share::schema::ObTableSchema &table_schema,
                       const share::schema::ObColumnSchemaV2 &column_schema,
                       const TableItem &table, ObResolverParams &params, ColumnItem &column);
 
-int lower_table(const TableBinding &relation, const share::schema::ObTableSchema &schema,
-                uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
-                ObDMLResolver &resolver, TableItem *&item);
 int lower_write_relation(const StatementBinding &bound, const CatalogReader &catalog,
                           uint64_t occurrence_id, ObDMLStmt &stmt, ObResolverParams &params,
                           ObDMLResolver &resolver, TableItem *&item);
