@@ -1423,6 +1423,52 @@ fn package_overload_uses_decimal_int_cast_rules_for_sql_arguments() {
 }
 
 #[test]
+fn computed_enum_call_binds_a_double_before_formal_conversion() {
+    use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
+        ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let procedure = ProcedureTarget::CatalogPackageMember { package: 12, slot: 9, version: 51 };
+    let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+        procedure,
+        parameters: [(b"amount".as_slice(), ProcedureMode::In), (b"result", ProcedureMode::Out)].into_iter()
+            .map(|(name, mode)| ProcedureParameter { name: name.to_vec(), mode,
+                ty: ProcedureParameterType::Scalar(integer), default_argument: ParameterDefault::None }).collect(),
+    };
+    let params = [
+        Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false },
+        Parameter { name: b"result", ty: integer, output: true },
+    ];
+    let source = b"BEGIN CALL destination.save_value(result=>result,amount=>COALESCE(category+2,8)*3); END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
+        signature_enum_sets: &domains, procedure_lookup: &lookup, ..COMPILE_OPTIONS
+    }).unwrap().unwrap();
+    let [call] = body.sql_commands.as_slice() else { panic!("expected a single nested call") };
+    assert!(matches!(&call.kind, CommandKind::Call(ProcedureCall::Invoke {
+        procedure: target, expression_arguments, output_arguments, ..
+    }) if *target == procedure && expression_arguments.is_empty()
+        && output_arguments.len() == 1 && output_arguments[0].index == 1));
+    let program = Arc::new(body.program.unwrap());
+    for (category, amount) in [(Value::Enum(2), 12), (Value::Null, 24)] {
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(program.clone(), vec![category, Value::Null]).unwrap();
+        assert!(matches!(runtime.step(frame, 100), Ok(Event::ClearDiagnostics)));
+        let request = run_to_query(&mut runtime, frame);
+        assert_eq!(request.bindings, [Value::Float64(f64::from(amount)), Value::Null]);
+        runtime.resume(request.id, SqlReply::Values(vec![Value::Signed(i64::from(amount))]),
+            WarningWindow::default()).unwrap();
+        assert!(matches!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion { outputs, .. })))
+            if outputs == [Value::Signed(i64::from(amount))]));
+    }
+}
+
+#[test]
 fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
     use crate::compiler::{
         compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,

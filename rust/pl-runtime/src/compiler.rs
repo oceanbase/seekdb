@@ -4709,6 +4709,15 @@ impl<'a> Binder<'a> {
         })
     }
 
+    fn uses_enum_set_arithmetic(&self, input: &Input<'_>, syntax: &Node) -> bool {
+        matches!(input, Input::Arithmetic(..) | Input::Quotient(_) | Input::Choice(_))
+            && matches!(self.input_type(input), Err(CompileError::Unsupported))
+            && sql_parser::uses_arithmetic_operands(syntax, |node| {
+                identifier(node).and_then(|name| self.lookup(name))
+                    .is_some_and(|binding| matches!(binding.ty, SqlType::EnumSet(_)))
+            })
+    }
+
     fn bind_assignment_value(
         &mut self, value: &RoutineValue<'a>, target: SqlType, trigger_field: bool,
     ) -> Result<BoundAssignment, CompileError> {
@@ -4720,14 +4729,7 @@ impl<'a> Binder<'a> {
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
-        if matches!(target, SqlType::Integer(_))
-            && matches!(input, Input::Arithmetic(..) | Input::Quotient(_) | Input::Choice(_))
-            && matches!(self.input_type(input), Err(CompileError::Unsupported))
-            && sql_parser::uses_arithmetic_operands(syntax, |node| {
-                identifier(node).and_then(|name| self.lookup(name))
-                    .is_some_and(|binding| matches!(binding.ty, SqlType::EnumSet(_)))
-            })
-        {
+        if matches!(target, SqlType::Integer(_)) && self.uses_enum_set_arithmetic(input, syntax) {
             if let Some((input, _, true)) = self.enum_set_arithmetic(input) {
                 return self.bind_assignment(&input, target).map(BoundAssignment::Scalar);
             }
@@ -5112,7 +5114,18 @@ impl<'a> Binder<'a> {
         {
             return Err(CompileError::Unsupported);
         }
-        let actuals = arguments.iter().zip(&record_operands).map(|(argument, record)| match &argument.operand {
+        // Omission and overload resolution can depend on the legacy expression path.
+        let allow_computed = matches!(&lookup, ProcedureLookup::Found { parameters, .. }
+            if parameters.len() == arguments.len())
+            && arguments.iter().all(|argument| matches!(argument.operand, CallOperand::Scalar(_)));
+        let computed = arguments.iter().map(|argument| {
+            let CallOperand::Scalar(input) = &argument.operand else { return None };
+            if !allow_computed || !self.uses_enum_set_arithmetic(input, argument.syntax) {
+                return None;
+            }
+            self.enum_set_arithmetic(input).and_then(|(input, _, double)| double.then_some(input))
+        }).collect::<Vec<_>>();
+        let actuals = arguments.iter().zip(&record_operands).zip(&computed).map(|((argument, record), computed)| match &argument.operand {
             _ if record.is_some() => Ok((None, None)),
             CallOperand::Scalar(input) => {
                 if let (Some(scope), Input::Variable(name)) = (package_scope, input) {
@@ -5122,7 +5135,7 @@ impl<'a> Binder<'a> {
                         }
                     }
                 }
-                self.scalar_argument_type(input).map(|ty| (Some(ty), None))
+                self.scalar_argument_type(computed.as_ref().unwrap_or(input)).map(|ty| (Some(ty), None))
             }
             CallOperand::SqlExpression(_) => Ok((None, None)),
             CallOperand::Variable { name, scope } => {
@@ -5253,7 +5266,14 @@ impl<'a> Binder<'a> {
                                     continue;
                                 }
                             };
-                            if package_call && !enum_formal && !selected_overload && !operand.uses_host_value(formal.mode) {
+                            if computed[actual].is_some() {
+                                // Pass the DOUBLE result as an IN value. The routine converts it to its formal type.
+                                if formal.mode != ProcedureMode::In
+                                    || !matches!(formal_type, SqlType::Integer(_) | SqlType::Floating(_))
+                                {
+                                    return Err(CompileError::Unsupported);
+                                }
+                            } else if package_call && !enum_formal && !selected_overload && !operand.uses_host_value(formal.mode) {
                                 let Some(ty) = actual_type else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
                                     Self::check_input_type(Some(formal_type), ty)?;
@@ -5308,7 +5328,7 @@ impl<'a> Binder<'a> {
                                 continue;
                             }
                             let argument = match operand {
-                                CallOperand::Scalar(argument) => argument,
+                                CallOperand::Scalar(argument) => computed[actual].as_ref().unwrap_or(argument),
                                 CallOperand::SqlExpression(_) => unreachable!(),
                                 CallOperand::Variable { name, scope } => {
                                     let output = formal.mode != ProcedureMode::In;
