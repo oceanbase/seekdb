@@ -17,6 +17,28 @@ use crate::{
     SqlMode,
 };
 
+fn regular_lob_width(width: u32, bytes_per_unit: u32) -> ffi::LobWidth {
+    use ffi::LobTier;
+    use sql_types::LobKind;
+
+    let Some(bytes_per_unit) = std::num::NonZeroU32::new(bytes_per_unit) else {
+        return ffi::LobWidth { tier: LobTier::Invalid, max_bytes: 0, limit: 0 };
+    };
+    match LobKind::from_regular_width(width, bytes_per_unit) {
+        Ok(kind) => ffi::LobWidth {
+            tier: match kind {
+                LobKind::Tiny => LobTier::Tiny,
+                LobKind::Regular => LobTier::Regular,
+                LobKind::Medium => LobTier::Medium,
+                LobKind::Long => LobTier::Long,
+            },
+            max_bytes: kind.max_bytes(),
+            limit: 0,
+        },
+        Err(limit) => ffi::LobWidth { tier: LobTier::TooWide, max_bytes: 0, limit },
+    }
+}
+
 #[cxx::bridge(namespace = "oceanbase::sql::peg")]
 pub(crate) mod ffi {
     #[derive(Clone, Copy, Default)]
@@ -1405,6 +1427,21 @@ pub(crate) mod ffi {
         geometry: GeometryType,
     }
 
+    enum LobTier {
+        Invalid,
+        TooWide,
+        Tiny,
+        Regular,
+        Medium,
+        Long,
+    }
+
+    struct LobWidth {
+        tier: LobTier,
+        max_bytes: u32,
+        limit: u32,
+    }
+
     enum NullTreatment {
         Unspecified,
         Respect,
@@ -2337,6 +2374,7 @@ pub(crate) mod ffi {
         fn cast_ignore(cast: &Node) -> bool;
         fn cast_array(cast: &Node) -> bool;
         unsafe fn type_syntax<'a>(target: &'a Node) -> TypeSyntax<'a>;
+        fn regular_lob_width(width: u32, bytes_per_unit: u32) -> LobWidth;
         fn variable_name(expression: &Node) -> &str;
         fn variable_scope(expression: &Node) -> VariableScope;
         fn variable_assignment_value(expression: &Node) -> &Node;

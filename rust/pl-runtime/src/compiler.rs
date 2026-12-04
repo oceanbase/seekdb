@@ -825,10 +825,10 @@ enum DeclaredType<'a> {
         collation: Option<TextCollation>,
     },
     TextLob {
-        kind: LobKind,
+        kind: Result<LobKind, u32>,
         collation: Option<TextCollation>,
     },
-    Blob(LobKind),
+    Blob(Result<LobKind, u32>),
 }
 
 enum BlockDeclaration<'a> {
@@ -1378,10 +1378,18 @@ impl<'a> Declaration<'a> {
             }
             Ok(None) if lob.is_some() => {
                 let kind = lob?;
-                if syntax.argument_count != 0 || syntax.binary {
+                if syntax.binary || syntax.argument_count > usize::from(kind == LobKind::Regular) {
                     return None;
                 }
-                if matches!(syntax.name, TypeName::TinyBlob | TypeName::Blob | TypeName::MediumBlob | TypeName::LongBlob) {
+                let binary = matches!(syntax.name, TypeName::TinyBlob | TypeName::Blob | TypeName::MediumBlob | TypeName::LongBlob);
+                let kind = if kind == LobKind::Regular {
+                    let width = sql_parser::string_declaration_width(&syntax, 0);
+                    let bytes_per_unit = if binary { 1 } else { 4 };
+                    LobKind::from_regular_width(width, std::num::NonZeroU32::new(bytes_per_unit)?)
+                } else {
+                    Ok(kind)
+                };
+                if binary {
                     if syntax.has_charset || syntax.has_collation {
                         return None;
                     }
@@ -3043,14 +3051,20 @@ impl<'a> Binder<'a> {
                 }
             }
             DeclaredType::Integer(Ok(declaration)) => SqlType::Integer(declaration.ty),
-            DeclaredType::TextLob { kind, collation } => SqlType::Text(TextLobType {
+            DeclaredType::TextLob { kind: Ok(kind), collation } => SqlType::Text(TextLobType {
                 kind,
                 text: TextType::utf8mb4(
                     collation.or(self.options.connection_collation).ok_or(CompileError::Unsupported)?,
                     CollationCoercibility::Implicit,
                 ),
             }),
-            DeclaredType::Blob(kind) => SqlType::Blob(kind),
+            DeclaredType::Blob(Ok(kind)) => SqlType::Blob(kind),
+            DeclaredType::TextLob { kind: Err(limit), .. } | DeclaredType::Blob(Err(limit)) => {
+                return Err(CompileError::StringWidthTooLarge {
+                    name: declaration.names[0].to_vec(),
+                    limit,
+                });
+            }
             DeclaredType::Integer(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
                 return Err(CompileError::DisplayWidthTooLarge {
                     name: declaration.names[0].to_vec(),

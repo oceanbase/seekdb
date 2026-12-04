@@ -16,7 +16,7 @@ use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use sql_parser::{
     bind_bit_declaration, bind_integer_declaration, bind_string_declaration, bind_temporal_declaration,
-    floating_declaration, type_parameter_integer_part,
+    floating_declaration, string_declaration_width, type_parameter_integer_part,
     GeometryType, IntegerDeclarationError, Node, NodeKind, TemporalDeclarationError, TypeName, TypeSyntax,
 };
 use sql_types::{BitType, IntegerType, IntegerWidth, TemporalType};
@@ -280,6 +280,8 @@ pub(crate) fn character_type<'a>(
             }
         }
         (declaration.width as i32, exceeded_limit)
+    } else if for_pl && matches!(syntax.name, T::Text | T::Blob) {
+        (string_declaration_width(syntax, 0) as i32, None)
     } else {
         let default_length = u64::from(matches!(storage, Char));
         let mut length = if syntax.has_length { syntax.length } else { default_length };

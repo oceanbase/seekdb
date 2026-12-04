@@ -43,19 +43,23 @@ pub fn bind_string_declaration(syntax: &TypeSyntax<'_>) -> Option<StringDeclarat
         TypeName::VarBinary => (false, true),
         _ => return None,
     };
+    Some(StringDeclaration {
+        width: string_declaration_width(syntax, u64::from(fixed)),
+        fixed,
+        binary,
+    })
+}
+
+/// Read an optional width using the catalog's string length representation.
+pub fn string_declaration_width(syntax: &TypeSyntax<'_>, default: u64) -> u32 {
     let length = match syntax.parameters.first() {
         Some(parameter) if parameter.kind() == NodeKind::Number => {
             saturating_decimal_prefix(parameter.as_text())
         }
         Some(_) => syntax.length,
-        None => u64::from(fixed),
+        None => default,
     };
-    Some(StringDeclaration {
-        // The catalog represents lengths as a signed 32-bit value.
-        width: length.min(i32::MAX as u64) as u32,
-        fixed,
-        binary,
-    })
+    length.min(i32::MAX as u64) as u32
 }
 
 #[cfg(test)]

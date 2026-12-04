@@ -15,6 +15,7 @@
 //! Logical SQL types shared by binders and scalar execution.
 
 pub use sql_decimal::DecimalType;
+use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlType {
@@ -320,6 +321,24 @@ pub enum LobKind {
 }
 
 impl LobKind {
+    /// Select the storage tier for TEXT(M) or BLOB(M). The declaration
+    /// thresholds include one byte beyond each tier's assignment limit.
+    pub fn from_regular_width(width: u32, bytes_per_unit: NonZeroU32) -> Result<Self, u32> {
+        if width == 0 {
+            return Ok(Self::Regular);
+        }
+        let unit = bytes_per_unit.get();
+        let limit = (Self::Long.max_bytes() + 1) / unit;
+        if width > limit {
+            return Err(limit);
+        }
+        let bytes = width * unit;
+        Ok([Self::Tiny, Self::Regular, Self::Medium]
+            .into_iter()
+            .find(|kind| bytes <= kind.max_bytes() + 1)
+            .unwrap_or(Self::Long))
+    }
+
     pub const fn max_bytes(self) -> u32 {
         match self {
             Self::Tiny => (1 << 8) - 1,
@@ -334,6 +353,33 @@ impl LobKind {
 pub struct TextLobType {
     pub kind: LobKind,
     pub text: TextType,
+}
+
+#[cfg(test)]
+mod lob_tests {
+    use super::*;
+
+    #[test]
+    fn regular_lob_width_uses_declaration_thresholds() {
+        let binary = NonZeroU32::new(1).unwrap();
+        let utf8mb4 = NonZeroU32::new(4).unwrap();
+        assert_eq!(LobKind::from_regular_width(0, binary), Ok(LobKind::Regular));
+        for (width, unit, kind) in [
+            (256, binary, LobKind::Tiny),
+            (257, binary, LobKind::Regular),
+            (64, utf8mb4, LobKind::Tiny),
+            (65, utf8mb4, LobKind::Regular),
+            (16_384, utf8mb4, LobKind::Regular),
+            (16_385, utf8mb4, LobKind::Medium),
+            (4_194_304, utf8mb4, LobKind::Medium),
+            (4_194_305, utf8mb4, LobKind::Long),
+            (134_217_727, utf8mb4, LobKind::Long),
+        ] {
+            assert_eq!(LobKind::from_regular_width(width, unit), Ok(kind));
+        }
+        assert_eq!(LobKind::from_regular_width(134_217_728, utf8mb4), Err(134_217_727));
+        assert_eq!(LobKind::from_regular_width(u32::MAX, binary), Err(536_870_911));
+    }
 }
 
 impl CharacterType {

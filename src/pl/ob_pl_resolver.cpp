@@ -19,6 +19,7 @@
 #include "rust/config.h"
 #include <inttypes.h>
 #include "ob_pl_resolver.h"
+#include "lib/utility/ob_print_utils.h"
 #include "share/rc/ob_server_runtime.h"
 #include "pl/ob_pl_router.h"
 #include "pl/ob_pl_exception_handling.h"
@@ -825,13 +826,37 @@ int ObPLResolver::resolve_sp_scalar_type(ObIAllocator &allocator,
           && CHARSET_ANY != scalar_data_type.get_charset_type()) {
         ObObjType type = scalar_data_type.get_obj_type();
         int32_t length = scalar_data_type.get_length();
-        if (OB_FAIL(ObDDLResolver::check_text_length(scalar_data_type.get_charset_type(),
+        if (ObTextType == type) {
+          int64_t bytes_per_unit = 0;
+          if (OB_FAIL(ObCharset::get_mbmaxlen_by_coll(collation_type, bytes_per_unit))) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            const auto width = peg::regular_lob_width(static_cast<uint32_t>(length),
+                                                      static_cast<uint32_t>(bytes_per_unit));
+            switch (width.tier) {
+              case peg::LobTier::Tiny: type = ObTinyTextType; break;
+              case peg::LobTier::Regular: type = ObTextType; break;
+              case peg::LobTier::Medium: type = ObMediumTextType; break;
+              case peg::LobTier::Long: type = ObLongTextType; break;
+              case peg::LobTier::TooWide: {
+                ret = OB_ERR_TOO_LONG_COLUMN_LENGTH;
+                ObCStringHelper identifier_text;
+                LOG_USER_ERROR(OB_ERR_TOO_LONG_COLUMN_LENGTH, identifier_text.convert(ident_name),
+                               static_cast<int>(width.limit));
+                break;
+              }
+              default: ret = OB_ERR_UNEXPECTED; break;
+            }
+            length = static_cast<int32_t>(width.max_bytes);
+          }
+        } else if (OB_FAIL(ObDDLResolver::check_text_length(scalar_data_type.get_charset_type(),
                                                      scalar_data_type.get_collation_type(),
                                                      ident_name.ptr(),
                                                      type,
                                                      length,
                                                      true))) {
-        } else {
+        }
+        if (OB_SUCC(ret)) {
           scalar_data_type.set_length(length);
           scalar_data_type.set_obj_type(type);
         }
