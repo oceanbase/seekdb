@@ -497,13 +497,7 @@ pub fn load_active(store: &kv::Store, startup: bool) -> Result<(), crate::Error>
     let _guard = crate::lock_writers()?;
     let entries = crate::load(store)?;
     for entry in &entries {
-        if entry.name == "_bootstrap_rust_transactions" {
-            // Older bootstrap runs persisted this flag. LS metadata now
-            // determines the format, so the flag has no effective value.
-            parse_bool(&entry.name, &entry.value)?;
-        } else {
-            validate_entry(entry)?;
-        }
+        validate_entry(entry)?;
     }
     let create_time = entries
         .iter()

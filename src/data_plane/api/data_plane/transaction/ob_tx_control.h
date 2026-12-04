@@ -305,9 +305,8 @@ struct LocalRollbackResult
 LocalRollbackResult rollback_local_transaction(std::unique_ptr<ILocalTransaction> &tx, int64_t deadline_us);
 
 
-// Selects a standalone read view for an autocommit SELECT, or issues the
-// statement view of an existing explicit transaction. Legacy leaves snapshot
-// untouched. An unsupported statement in Rust mode returns an error.
+// Opens a standalone read view or reads from the existing transaction at the
+// requested scope.
 int open_local_read(ILocalTransaction *tx, int64_t deadline_us,
                     transaction::ObTxReadSnapshot &snapshot,
                     LocalReadScope scope = LocalReadScope::TRANSACTION);

@@ -123,22 +123,6 @@ fn invalid_utf8_and_unknown_entries_block_startup_without_publication() {
 }
 
 #[test]
-fn old_bootstrap_flag_is_read_without_registering_a_runtime_parameter() {
-    let _guard = CONFIG_TEST_LOCK.lock().unwrap();
-    let mut directory = TestDirectory::new();
-    let flag = "_bootstrap_rust_transactions";
-    raw_put(directory.store(), flag, b"True");
-    raw_put(directory.store(), "cpu_count", b"4");
-    directory.reopen();
-
-    crate::config::load_active(directory.store(), true).unwrap();
-    assert_eq!(crate::config::cpu_count(), 4);
-    assert!(crate::config::effective_value(flag).is_none());
-    assert!(crate::config::update_parameter(directory.store(), flag, Some("False")).is_err());
-    assert_eq!(load(directory.store()).unwrap()[0].value, "True");
-}
-
-#[test]
 fn startup_skips_write_policy_but_requires_storable_values() {
     let _guard = CONFIG_TEST_LOCK.lock().unwrap();
     let mut directory = TestDirectory::new();
