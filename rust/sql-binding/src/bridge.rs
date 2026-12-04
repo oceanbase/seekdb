@@ -319,6 +319,8 @@ mod ffi {
         JsonMemberOf,
         JsonArray,
         JsonObject,
+        JsonArrayAppend,
+        JsonArrayInsert,
         Trim,
         Ltrim,
         Rtrim,
@@ -4154,6 +4156,8 @@ impl EncodedExpressions {
                             JsonDocumentFunction::MemberOf => ffi::OperationKind::JsonMemberOf,
                             JsonDocumentFunction::Array => ffi::OperationKind::JsonArray,
                             JsonDocumentFunction::Object => ffi::OperationKind::JsonObject,
+                            JsonDocumentFunction::ArrayAppend => ffi::OperationKind::JsonArrayAppend,
+                            JsonDocumentFunction::ArrayInsert => ffi::OperationKind::JsonArrayInsert,
                         };
                         (kind, name, operands)
                     }

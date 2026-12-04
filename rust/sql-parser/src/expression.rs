@@ -97,6 +97,8 @@ pub enum JsonDocumentFunction {
     MemberOf,
     Array,
     Object,
+    ArrayAppend,
+    ArrayInsert,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -720,6 +722,8 @@ impl Node {
             ("json_member_of", 2, 2, JsonDocument(JsonDocumentFunction::MemberOf)),
             ("json_array", 0, usize::MAX, JsonDocument(JsonDocumentFunction::Array)),
             ("json_object", 0, usize::MAX, JsonDocument(JsonDocumentFunction::Object)),
+            ("json_array_append", 3, usize::MAX, JsonDocument(JsonDocumentFunction::ArrayAppend)),
+            ("json_array_insert", 3, usize::MAX, JsonDocument(JsonDocumentFunction::ArrayInsert)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),
@@ -736,12 +740,17 @@ impl Node {
         ];
         let (name, arguments) = self.unqualified_function()?;
         FUNCTIONS.iter().find_map(|&(spelling, min, max, function)| {
-            let valid_trim = !matches!(function, Trim(TrimFunction::Trim)) || arguments.len() <= 1
-                || arguments[0].kind == Kind::DefaultInt;
-            let valid_object = !matches!(function, JsonDocument(JsonDocumentFunction::Object))
-                || arguments.len() % 2 == 0;
-            (name.eq_ignore_ascii_case(spelling) && (min..=max).contains(&arguments.len()) && valid_trim && valid_object)
-                .then_some((function, name, arguments))
+            let count = arguments.len();
+            if !name.eq_ignore_ascii_case(spelling) || !(min..=max).contains(&count) {
+                return None;
+            }
+            let supported = match function {
+                Trim(TrimFunction::Trim) => count <= 1 || arguments[0].kind == Kind::DefaultInt,
+                JsonDocument(JsonDocumentFunction::Object) => count % 2 == 0,
+                JsonDocument(JsonDocumentFunction::ArrayAppend | JsonDocumentFunction::ArrayInsert) => count % 2 == 1,
+                _ => true,
+            };
+            supported.then_some((function, name, arguments))
         })
     }
 
