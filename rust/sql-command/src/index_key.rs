@@ -284,6 +284,85 @@ pub(crate) fn build_standalone_keys<'a, W: StandaloneKeyWriter>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrdinaryKeyStep {
+    Prefix,
+    Named,
+    Expression,
+    Append,
+    RememberGenerated,
+    Publish,
+}
+
+pub(crate) struct OrdinaryKey {
+    pub prefix: i32,
+    pub functional: bool,
+    pub column_count: i64,
+}
+
+pub(crate) trait OrdinaryKeyWriter {
+    type Error;
+
+    fn begin(&mut self, slot: usize) -> OrdinaryKey;
+    fn column_count(&self) -> i64;
+    fn apply(&mut self, step: OrdinaryKeyStep) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn materialize_ordinary_keys<W: OrdinaryKeyWriter>(
+    writer: &mut W, count: usize,
+) -> Result<(), W::Error> {
+    use OrdinaryKeyStep::*;
+    for slot in 0..count {
+        let key = writer.begin(slot);
+        let source = if key.prefix > 0 {
+            Prefix
+        } else if key.functional {
+            Expression
+        } else {
+            Named
+        };
+        writer.apply(source)?;
+        writer.apply(Append)?;
+        if writer.column_count() > key.column_count {
+            writer.apply(RememberGenerated)?;
+        }
+    }
+    writer.apply(Publish)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OrdinaryExpressionError {
+    Field,
+    Geometry,
+    Json,
+    Lob,
+}
+
+pub(crate) struct OrdinaryExpressionFacts {
+    pub column_reference: bool,
+    pub geometry: bool,
+    pub json: bool,
+    pub collection: bool,
+    pub text: bool,
+}
+
+pub(crate) fn validate_ordinary_expression(facts: OrdinaryExpressionFacts) -> Result<(), OrdinaryExpressionError> {
+    use OrdinaryExpressionError::*;
+    if facts.column_reference {
+        Err(Field)
+    } else if facts.geometry {
+        Err(Geometry)
+    } else if facts.json {
+        Err(Json)
+    } else if facts.collection {
+        Err(Field)
+    } else if facts.text {
+        Err(Lob)
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) struct KeyMember {
     pub id_matches: bool,
     pub prefix: i32,
@@ -381,6 +460,53 @@ pub(crate) fn validate_key<C: KeyCatalog>(
 mod tests {
     use super::*;
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn ordinary_keys_record_new_columns_and_publish_only_after_all_keys_bind() {
+        use OrdinaryKeyStep::*;
+
+        struct Writer {
+            steps: Vec<OrdinaryKeyStep>,
+            columns: i64,
+            reject_named: bool,
+        }
+
+        impl OrdinaryKeyWriter for Writer {
+            type Error = OrdinaryKeyStep;
+
+            fn begin(&mut self, slot: usize) -> OrdinaryKey {
+                OrdinaryKey {
+                    prefix: if slot == 0 { 4 } else { 0 },
+                    functional: slot < 2,
+                    column_count: self.columns,
+                }
+            }
+
+            fn column_count(&self) -> i64 {
+                self.columns
+            }
+
+            fn apply(&mut self, step: OrdinaryKeyStep) -> Result<(), Self::Error> {
+                self.steps.push(step);
+                if step == Prefix {
+                    self.columns += 1;
+                }
+                if self.reject_named && step == Named {
+                    Err(step)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let mut writer = Writer { steps: Vec::new(), columns: 3, reject_named: false };
+        assert_eq!(materialize_ordinary_keys(&mut writer, 3), Ok(()));
+        assert_eq!(writer.steps, [Prefix, Append, RememberGenerated, Expression, Append, Named, Append, Publish]);
+        writer.steps.clear();
+        writer.reject_named = true;
+        assert_eq!(materialize_ordinary_keys(&mut writer, 3), Err(Named));
+        assert_eq!(writer.steps, [Prefix, Append, RememberGenerated, Expression, Append, Named]);
+    }
 
     struct StandaloneWriter {
         steps: Vec<(&'static str, i32)>,

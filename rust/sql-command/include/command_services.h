@@ -649,6 +649,12 @@ IndexQualifierResult compare_index_qualifier(const IndexDefinitionAdapter &ctx,
     rust::Slice<const uint8_t> qualifier) noexcept;
 int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
 struct StandaloneIndexKeyStart;
+struct OrdinaryIndexKey;
+struct OrdinaryIndexKeyWriter;
+enum class OrdinaryIndexKeyWrite : uint8_t;
+OrdinaryIndexKey begin_ordinary_index_key(OrdinaryIndexKeyWriter &ctx, size_t slot) noexcept;
+int64_t ordinary_index_schema_column_count(const OrdinaryIndexKeyWriter &ctx) noexcept;
+int32_t write_ordinary_index_key(OrdinaryIndexKeyWriter &ctx, OrdinaryIndexKeyWrite step) noexcept;
 struct StandaloneIndexDomainCheck;
 enum class StandaloneIndexKeyDiagnostic : uint8_t;
 StandaloneIndexKeyStart begin_standalone_index_key(IndexDefinitionAdapter &ctx, const IndexColumnInput &column) noexcept;

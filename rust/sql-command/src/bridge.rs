@@ -1682,6 +1682,37 @@ mod ffi {
         has_prefix: bool,
     }
 
+    struct OrdinaryIndexKey {
+        prefix: i32,
+        functional: bool,
+        column_count: i64,
+    }
+
+    enum OrdinaryIndexKeyWrite {
+        Prefix,
+        Named,
+        Expression,
+        Append,
+        RememberGenerated,
+        Publish,
+    }
+
+    struct OrdinaryIndexExpression {
+        column_reference: bool,
+        geometry: bool,
+        json: bool,
+        collection: bool,
+        text: bool,
+    }
+
+    enum OrdinaryIndexExpressionStatus {
+        Ok,
+        Field,
+        Geometry,
+        Json,
+        Lob,
+    }
+
     struct DdlParallelHint {
         degree: u64,
         has_explicit: bool,
@@ -6432,6 +6463,10 @@ mod ffi {
         fn report_standalone_index_key_error(
             ctx: &IndexDefinitionAdapter, diagnostic: StandaloneIndexKeyDiagnostic,
         ) -> i32;
+        type OrdinaryIndexKeyWriter;
+        fn begin_ordinary_index_key(ctx: Pin<&mut OrdinaryIndexKeyWriter>, slot: usize) -> OrdinaryIndexKey;
+        fn ordinary_index_schema_column_count(ctx: &OrdinaryIndexKeyWriter) -> i64;
+        fn write_ordinary_index_key(ctx: Pin<&mut OrdinaryIndexKeyWriter>, step: OrdinaryIndexKeyWrite) -> i32;
         fn lower_index_definition_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             options: &BoundIndexOptions<'_>,
@@ -8033,6 +8068,8 @@ mod ffi {
         ) -> Box<CreateIndexBinding>;
         fn index_definition_status(self: &CreateIndexBinding) -> IndexDefinitionStatus;
         fn bind_global_index_schema(ctx: Pin<&mut GlobalIndexSchemaWriter>) -> i32;
+        fn materialize_ordinary_index_keys(ctx: Pin<&mut OrdinaryIndexKeyWriter>, count: usize) -> i32;
+        fn validate_ordinary_index_expression(facts: OrdinaryIndexExpression) -> OrdinaryIndexExpressionStatus;
         fn index_definition_code(self: &CreateIndexBinding) -> i32;
         fn index_database(self: &CreateIndexBinding) -> &[u8];
         fn index_table(self: &CreateIndexBinding) -> &[u8];
@@ -12803,6 +12840,57 @@ fn bind_global_index_schema(mut ctx: Pin<&mut ffi::GlobalIndexSchemaWriter>) -> 
     })
     .err()
     .unwrap_or(0)
+}
+
+impl crate::index_key::OrdinaryKeyWriter for Pin<&mut ffi::OrdinaryIndexKeyWriter> {
+    type Error = i32;
+
+    fn begin(&mut self, slot: usize) -> crate::index_key::OrdinaryKey {
+        let key = ffi::begin_ordinary_index_key(self.as_mut(), slot);
+        crate::index_key::OrdinaryKey {
+            prefix: key.prefix, functional: key.functional, column_count: key.column_count,
+        }
+    }
+
+    fn column_count(&self) -> i64 {
+        ffi::ordinary_index_schema_column_count(self)
+    }
+
+    fn apply(&mut self, step: crate::index_key::OrdinaryKeyStep) -> Result<(), i32> {
+        use crate::index_key::OrdinaryKeyStep::*;
+        use ffi::OrdinaryIndexKeyWrite as Write;
+        let step = match step {
+            Prefix => Write::Prefix,
+            Named => Write::Named,
+            Expression => Write::Expression,
+            Append => Write::Append,
+            RememberGenerated => Write::RememberGenerated,
+            Publish => Write::Publish,
+        };
+        service_result(ffi::write_ordinary_index_key(self.as_mut(), step))
+    }
+}
+
+fn materialize_ordinary_index_keys(mut ctx: Pin<&mut ffi::OrdinaryIndexKeyWriter>, count: usize) -> i32 {
+    crate::index_key::materialize_ordinary_keys(&mut ctx, count).err().unwrap_or(0)
+}
+
+fn validate_ordinary_index_expression(facts: ffi::OrdinaryIndexExpression) -> ffi::OrdinaryIndexExpressionStatus {
+    use crate::index_key::{OrdinaryExpressionError, OrdinaryExpressionFacts};
+    use ffi::OrdinaryIndexExpressionStatus as Status;
+    match crate::index_key::validate_ordinary_expression(OrdinaryExpressionFacts {
+        column_reference: facts.column_reference,
+        geometry: facts.geometry,
+        json: facts.json,
+        collection: facts.collection,
+        text: facts.text,
+    }) {
+        Ok(()) => Status::Ok,
+        Err(OrdinaryExpressionError::Field) => Status::Field,
+        Err(OrdinaryExpressionError::Geometry) => Status::Geometry,
+        Err(OrdinaryExpressionError::Json) => Status::Json,
+        Err(OrdinaryExpressionError::Lob) => Status::Lob,
+    }
 }
 
 struct CreateIndexBinding(Result<Option<CreateIndexCommand>, IndexDefinitionError<i32>>);
