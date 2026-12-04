@@ -41,9 +41,9 @@ PackageVariable lookup_package_variable(const NativeSqlPrepareContext &context, 
 PackageCursor lookup_package_cursor(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> name) noexcept;
 bool package_cursor_declared(const ObPLBlockNS &scope, rust::Slice<const std::uint8_t> name) noexcept;
 bool overload_cast_supported(const RoutineType &source, const RoutineType &target, bool source_decimal_int) noexcept;
-RoutineType session_argument_type(const NativeSqlPrepareContext &context,
-                                  rust::Slice<const std::uint8_t> name,
-                                  VariableArgumentScope scope) noexcept;
+SqlArgumentType session_argument_type(const NativeSqlPrepareContext &context,
+                                      rust::Slice<const std::uint8_t> name,
+                                      VariableArgumentScope scope) noexcept;
 SqlArgumentType sql_argument_type(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> sql,
                                   rust::Slice<const RoutineType> inputs, SqlOperandContext operand) noexcept;
 bool record_types_compatible(const NativeSqlPrepareContext &context, std::uint64_t source, std::uint64_t target) noexcept;

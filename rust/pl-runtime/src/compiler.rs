@@ -65,9 +65,11 @@ pub enum SqlOperandContext {
     ScalarFunction,
 }
 
+#[derive(Clone, Copy)]
 pub enum SqlArgumentType {
     Scalar(SqlType),
-    DecimalInt(DecimalType),
+    /// The SQL host supplies the storage class for overload ranking and owns the value.
+    DecimalInt,
     /// A SQL value handled by the host without a Rust operand type.
     HostOnly,
 }
@@ -86,7 +88,7 @@ pub struct CompileOptions<'a> {
     pub date_representation: DateRepresentation,
     pub convert_real_type_to_decimal: bool,
     pub system_variable_exists: fn(&[u8]) -> bool,
-    pub session_argument_type: &'a dyn Fn(&[u8], VariableArgumentScope) -> Option<SqlType>,
+    pub session_argument_type: &'a dyn Fn(&[u8], VariableArgumentScope) -> Option<SqlArgumentType>,
     pub sql_argument_type: &'a SqlArgumentTypeResolver<'a>,
     pub in_trigger: bool,
     pub procedure_lookup: &'a dyn Fn(&Node) -> ProcedureLookup,
@@ -111,7 +113,7 @@ pub struct PackageScope<'a> {
     pub name_exists: &'a dyn Fn(&[u8]) -> bool,
     pub variable: &'a dyn Fn(&[u8]) -> Option<PackageVariable>,
     pub cursor: &'a dyn Fn(&[u8]) -> PackageCursorLookup,
-    pub can_cast: &'a dyn Fn(SqlType, SqlType, bool) -> bool,
+    pub can_cast: &'a dyn Fn(SqlArgumentType, SqlType) -> bool,
 }
 
 #[derive(Clone, Copy)]
@@ -374,7 +376,7 @@ enum OverloadMatch {
 }
 
 enum OverloadOperand<'a> {
-    Scalar(SqlType, CallTypeClass),
+    Scalar(SqlArgumentType, CallTypeClass),
     Record(&'a RecordParameter<'a>),
 }
 
@@ -4708,9 +4710,17 @@ impl<'a> Binder<'a> {
         arguments: &[CallArgument<'a>],
         records: &[Option<RecordOperand<'_>>],
         actual_types: impl Fn(usize) -> Option<SqlType>,
-        can_cast: &dyn Fn(SqlType, SqlType, bool) -> bool,
+        can_cast: &dyn Fn(SqlArgumentType, SqlType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
         let classify = |ty| CallTypeClass::of(ty, self.options.date_representation);
+        let typed_operand = |ty| {
+            let class = match ty {
+                SqlArgumentType::Scalar(ty) => classify(ty),
+                SqlArgumentType::DecimalInt => CallTypeClass::DecimalInt,
+                SqlArgumentType::HostOnly => return Err(CompileError::Unsupported),
+            };
+            Ok(OverloadOperand::Scalar(ty, class))
+        };
         let actual_classes = arguments.iter().enumerate().map(|(index, argument)| {
             match records[index] {
                 Some(RecordOperand::Parameter(record)) => return Ok(OverloadOperand::Record(record)),
@@ -4719,15 +4729,12 @@ impl<'a> Binder<'a> {
             }
             if let CallOperand::Variable { name, scope } = argument.operand {
                 let ty = (self.options.session_argument_type)(name, scope).ok_or(CompileError::Unsupported)?;
-                return Ok(OverloadOperand::Scalar(ty, classify(ty)));
+                return typed_operand(ty);
             }
             if let CallOperand::SqlExpression(expression) = &argument.operand {
-                return match self.sql_expression_argument_type(expression, SqlOperandContext::CallExpression)? {
-                    SqlArgumentType::Scalar(ty) => Ok(OverloadOperand::Scalar(ty, classify(ty))),
-                    SqlArgumentType::DecimalInt(ty) =>
-                        Ok(OverloadOperand::Scalar(SqlType::Decimal(ty), CallTypeClass::DecimalInt)),
-                    SqlArgumentType::HostOnly => Err(CompileError::Unsupported),
-                };
+                return typed_operand(
+                    self.sql_expression_argument_type(expression, SqlOperandContext::CallExpression)?,
+                );
             }
             let ty = actual_types(index).ok_or(CompileError::Unsupported)?;
             let CallOperand::Scalar(input) = &argument.operand else {
@@ -4742,7 +4749,7 @@ impl<'a> Binder<'a> {
                     if self.contains_temporal_text_cast(input)? => {}
                 _ => return Err(CompileError::Unsupported),
             }
-            Ok(OverloadOperand::Scalar(ty, classify(ty)))
+            typed_operand(SqlArgumentType::Scalar(ty))
         }).collect::<Result<Vec<_>, _>>()?;
         let mut matches = Vec::new();
         for candidate in candidates {
@@ -4766,8 +4773,7 @@ impl<'a> Binder<'a> {
                     match (&actual_classes[index], formal.ty) {
                         (OverloadOperand::Scalar(source, source_class), ProcedureParameterType::Scalar(target)) => {
                             let quality = source_class.match_quality(*target_class);
-                            (quality == OverloadMatch::SameClasses
-                                || can_cast(*source, target, *source_class == CallTypeClass::DecimalInt))
+                            (quality == OverloadMatch::SameClasses || can_cast(*source, target))
                                 .then(|| rank.max(quality))
                         }
                         (OverloadOperand::Record(source), ProcedureParameterType::Record { table_id, .. })

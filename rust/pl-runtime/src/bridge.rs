@@ -47,7 +47,7 @@ mod ffi {
         fn lookup_package_cursor(context: &NativeSqlPrepareContext, name: &[u8]) -> PackageCursor;
         fn package_cursor_declared(scope: &ObPLBlockNS, name: &[u8]) -> bool;
         fn overload_cast_supported(source: &RoutineType, target: &RoutineType, source_decimal_int: bool) -> bool;
-        fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> RoutineType;
+        fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> SqlArgumentType;
         fn sql_argument_type(context: &NativeSqlPrepareContext, sql: &[u8], inputs: &[RoutineType], operand: SqlOperandContext) -> SqlArgumentType;
         fn record_types_compatible(context: &NativeSqlPrepareContext, source: u64, target: u64) -> bool;
         fn system_variable_exists(name: &[u8]) -> bool;
@@ -1368,12 +1368,16 @@ fn decode_routine_type(spec: &ffi::RoutineType, calendar_dates: bool) -> Option<
     })
 }
 
+fn absent_routine_type() -> ffi::RoutineType {
+    ffi::RoutineType {
+        kind: ffi::RoutineTypeKind::Absent, width: 0, precision: 0, scale: 0,
+        max_length: 0, text_collation: ffi::ScalarKind::Null,
+    }
+}
+
 fn encode_routine_type(ty: SqlType, calendar_dates: bool) -> ffi::RoutineType {
     use ffi::{RoutineTypeKind as Kind, ScalarKind};
-    let mut spec = ffi::RoutineType {
-        kind: Kind::Absent, width: 0, precision: 0, scale: 0,
-        max_length: 0, text_collation: ScalarKind::Null,
-    };
+    let mut spec = absent_routine_type();
     match ty {
         SqlType::Integer(ty) => {
             let (kind, width) = match ty {
@@ -1622,13 +1626,32 @@ fn compile_body(
             _ => PackageCursorLookup::Unsupported,
         }
     };
-    let can_cast = |source, target, source_decimal_int| ffi::overload_cast_supported(
-        &encode_routine_type(source, calendar_dates), &encode_routine_type(target, calendar_dates), source_decimal_int,
-    );
-    let session_argument_type = |name: &[u8], scope| {
-        let ty = ffi::session_argument_type(context, name, encode_variable_argument_scope(scope));
-        decode_routine_type(&ty, calendar_dates)
+    use crate::compiler::SqlArgumentType;
+    let can_cast = |source, target| {
+        let (source, decimal_int) = match source {
+            SqlArgumentType::Scalar(ty) => (encode_routine_type(ty, calendar_dates), false),
+            SqlArgumentType::DecimalInt => (absent_routine_type(), true),
+            SqlArgumentType::HostOnly => return false,
+        };
+        ffi::overload_cast_supported(&source, &encode_routine_type(target, calendar_dates), decimal_int)
     };
+    let decode_sql_argument = |ty: ffi::SqlArgumentType| {
+        if ty.host_only {
+            return Some(SqlArgumentType::HostOnly);
+        }
+        if ty.decimal_int {
+            return Some(SqlArgumentType::DecimalInt);
+        }
+        let mut scalar = decode_routine_type(&ty.scalar, calendar_dates)?;
+        if ty.case_text_level != u8::MAX {
+            if let SqlType::Char(text) | SqlType::Varchar(text) = &mut scalar {
+                text.text.coercibility = CollationCoercibility::try_from(ty.case_text_level).ok()?;
+            }
+        }
+        Some(SqlArgumentType::Scalar(scalar))
+    };
+    let session_argument_type = |name: &[u8], scope|
+        decode_sql_argument(ffi::session_argument_type(context, name, encode_variable_argument_scope(scope)));
     let sql_argument_type = |sql: &[u8], inputs: &[SqlType], operand| {
         use crate::compiler::SqlOperandContext;
         let inputs: Vec<_> = inputs.iter().map(|&ty| encode_routine_type(ty, calendar_dates)).collect();
@@ -1639,22 +1662,7 @@ fn compile_body(
             SqlOperandContext::CaseValue => ffi::SqlOperandContext::CaseValue,
             SqlOperandContext::ScalarFunction => ffi::SqlOperandContext::ScalarFunction,
         };
-        let ty = ffi::sql_argument_type(context, sql, &inputs, operand);
-        if ty.host_only {
-            Some(crate::compiler::SqlArgumentType::HostOnly)
-        } else if ty.decimal_int {
-            Some(crate::compiler::SqlArgumentType::DecimalInt(
-                DecimalType::new(ty.scalar.precision, ty.scalar.scale).ok()?,
-            ))
-        } else {
-            let mut scalar = decode_routine_type(&ty.scalar, calendar_dates)?;
-            if ty.case_text_level != u8::MAX {
-                if let SqlType::Char(text) | SqlType::Varchar(text) = &mut scalar {
-                    text.text.coercibility = CollationCoercibility::try_from(ty.case_text_level).ok()?;
-                }
-            }
-            Some(crate::compiler::SqlArgumentType::Scalar(scalar))
-        }
+        decode_sql_argument(ffi::sql_argument_type(context, sql, &inputs, operand))
     };
     let record_types_compatible = |source, target| ffi::record_types_compatible(context, source, target);
     let deferred_condition = |error| {

@@ -1209,10 +1209,13 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
 bool runtime::overload_cast_supported(const RoutineType &source, const RoutineType &target,
                                       bool source_decimal_int) noexcept
 {
-  const auto source_type = from_routine_type(source);
   const auto target_type = from_routine_type(target);
-  return cast_supported(source_decimal_int ? ObDecimalIntType : source_type.get_obj_type(),
-                        source_type.get_collation_type(),
+  if (source_decimal_int) {
+    return cast_supported(ObDecimalIntType, CS_TYPE_BINARY,
+                          target_type.get_obj_type(), target_type.get_collation_type());
+  }
+  const auto source_type = from_routine_type(source);
+  return cast_supported(source_type.get_obj_type(), source_type.get_collation_type(),
                         target_type.get_obj_type(), target_type.get_collation_type());
 }
 
@@ -1223,9 +1226,9 @@ static ObSetVar::SetScopeType system_argument_scope(runtime::VariableArgumentSco
       : scope == Scope::SessionSystem ? ObSetVar::SET_SCOPE_SESSION : ObSetVar::SET_SCOPE_NEXT_TRANS;
 }
 
-runtime::RoutineType runtime::session_argument_type(const NativeSqlPrepareContext &context,
-                                                     rust::Slice<const std::uint8_t> bytes,
-                                                     VariableArgumentScope scope) noexcept
+runtime::SqlArgumentType runtime::session_argument_type(const NativeSqlPrepareContext &context,
+                                                         rust::Slice<const std::uint8_t> bytes,
+                                                         VariableArgumentScope scope) noexcept
 {
   ObArenaAllocator allocator("PLCallArgType");
   ObRawExprFactory factory(allocator);
@@ -1236,11 +1239,10 @@ runtime::RoutineType runtime::session_argument_type(const NativeSqlPrepareContex
       : ObRawExprUtils::build_get_sys_var(factory, name, system_argument_scope(scope), expression, &context.session_);
   ObDataType type;
   if (ret != OB_SUCCESS || expression == nullptr
-      || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS
-      || type.get_meta_type().is_decimal_int()) {
-    return {RoutineTypeKind::Absent, 0, 0, 0, 0, ScalarKind::Null};
+      || ObRawExprUtils::extract_real_result_type(*expression, context.session_, type) != OB_SUCCESS) {
+    return {{RoutineTypeKind::Absent, 0, 0, 0, 0, ScalarKind::Null}, false, UINT8_MAX, false};
   }
-  return to_routine_type(type);
+  return {to_routine_type(type), false, UINT8_MAX, type.get_meta_type().is_decimal_int()};
 }
 
 static rust::Vec<uint8_t> copy_identifier(const ObString &name)
@@ -2338,8 +2340,7 @@ runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContex
   auto meta = type.get_meta_type();
   meta.set_type(match_type);
   type.set_meta_type(meta);
-  const auto scalar = to_routine_type(type);
-  return {scalar, false, UINT8_MAX, match_type == ObDecimalIntType && scalar.kind == RoutineTypeKind::Decimal};
+  return {to_routine_type(type), false, UINT8_MAX, match_type == ObDecimalIntType};
 }
 
 static int prepare_bound_scalar_query(NativeSqlPrepareContext &context, const ObString &text,
