@@ -262,6 +262,51 @@ pub(crate) enum ValidationError {
     MixedActions,
 }
 
+pub(crate) enum DeferralRoute {
+    Inplace,
+    Copy,
+}
+
+pub(crate) trait NotNullDeferral {
+    fn prepare_inplace(&mut self) -> Option<u64>;
+    fn constraint_count(&self) -> usize;
+    fn constraint_column(&self, slot: usize) -> Option<u64>;
+    fn column_count(&self) -> usize;
+    fn column_id(&self, slot: usize) -> Option<u64>;
+    fn clear_validation(&mut self, slot: usize);
+}
+
+pub(crate) fn defer_not_null(
+    schema: &mut impl NotNullDeferral, route: DeferralRoute,
+) -> Result<(), ValidationError> {
+    use ValidationError::InvalidSchema;
+    match route {
+        DeferralRoute::Inplace => {
+            let id = schema.prepare_inplace().ok_or(InvalidSchema)?;
+            defer_column(schema, id)
+        }
+        DeferralRoute::Copy => {
+            for slot in 0..schema.constraint_count() {
+                let id = schema.constraint_column(slot).ok_or(InvalidSchema)?;
+                defer_column(schema, id)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn defer_column(schema: &mut impl NotNullDeferral, id: u64) -> Result<(), ValidationError> {
+    use ValidationError::InvalidSchema;
+    let mut column = None;
+    for slot in 0..schema.column_count() {
+        if schema.column_id(slot).ok_or(InvalidSchema)? == id {
+            column = Some(slot);
+        }
+    }
+    schema.clear_validation(column.ok_or(InvalidSchema)?);
+    Ok(())
+}
+
 pub(crate) fn not_null_validation(
     request: &Constraints,
     mut constraint: impl FnMut(usize) -> Option<Constraint>,
@@ -359,6 +404,78 @@ fn route_character<C: CharacterCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Deferral {
+        constraints: Vec<Option<u64>>,
+        columns: Vec<Option<u64>>,
+        prepared: bool,
+        cleared: Vec<usize>,
+    }
+
+    impl NotNullDeferral for Deferral {
+        fn prepare_inplace(&mut self) -> Option<u64> {
+            self.prepared = true;
+            self.constraint_column(0)
+        }
+
+        fn constraint_count(&self) -> usize {
+            self.constraints.len()
+        }
+
+        fn constraint_column(&self, slot: usize) -> Option<u64> {
+            self.constraints.get(slot).copied().flatten()
+        }
+
+        fn column_count(&self) -> usize {
+            self.columns.len()
+        }
+
+        fn column_id(&self, slot: usize) -> Option<u64> {
+            self.columns[slot]
+        }
+
+        fn clear_validation(&mut self, slot: usize) {
+            self.cleared.push(slot);
+        }
+    }
+
+    #[test]
+    fn defers_inplace_and_copy_validation_for_the_same_column_id() {
+        let mut schema = Deferral {
+            constraints: vec![Some(8), Some(11)],
+            columns: vec![Some(8), Some(11), Some(8)],
+            prepared: false,
+            cleared: Vec::new(),
+        };
+        assert_eq!(defer_not_null(&mut schema, DeferralRoute::Copy), Ok(()));
+        assert!(!schema.prepared);
+        assert_eq!(schema.cleared, [2, 1]);
+
+        schema.cleared.clear();
+        assert_eq!(defer_not_null(&mut schema, DeferralRoute::Inplace), Ok(()));
+        assert!(schema.prepared);
+        assert_eq!(schema.cleared, [2]);
+    }
+
+    #[test]
+    fn reports_missing_entries_at_the_original_point_in_deferral() {
+        let mut schema = Deferral {
+            constraints: vec![Some(8), None],
+            columns: vec![Some(8), Some(11)],
+            prepared: false,
+            cleared: Vec::new(),
+        };
+        assert_eq!(defer_not_null(&mut schema, DeferralRoute::Copy), Err(ValidationError::InvalidSchema));
+        assert_eq!(schema.cleared, [0]);
+
+        for columns in [vec![Some(8), None], vec![Some(11)]] {
+            schema.columns = columns;
+            schema.cleared.clear();
+            assert_eq!(defer_not_null(&mut schema, DeferralRoute::Inplace), Err(ValidationError::InvalidSchema));
+            assert!(schema.prepared);
+            assert!(schema.cleared.is_empty());
+        }
+    }
 
     #[derive(Default)]
     struct TestCatalog {

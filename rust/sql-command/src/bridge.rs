@@ -2416,6 +2416,13 @@ mod ffi {
         error: NotNullValidationError,
     }
 
+    enum NotNullDeferralRoute { Inplace, Copy }
+
+    struct NotNullDeferralColumn {
+        exists: bool,
+        id: u64,
+    }
+
     enum AlterTableTaskError {
         None,
         Catalog,
@@ -7330,6 +7337,13 @@ mod ffi {
         fn online_index_has_tablets(writer: &OnlineIndexWriter) -> bool;
         fn apply_online_index_step(writer: Pin<&mut OnlineIndexWriter>, step: OnlineIndexStep, flag: bool) -> i32;
         fn read_online_not_null_plan(reader: Pin<&mut OnlineAlterValidation>) -> OnlineNotNullPlan;
+        type AlterNotNullDeferral;
+        fn prepare_inplace_not_null_deferral(schema: Pin<&mut AlterNotNullDeferral>) -> NotNullDeferralColumn;
+        fn count_deferred_constraints(schema: &AlterNotNullDeferral) -> usize;
+        fn read_deferred_constraint_column(schema: &AlterNotNullDeferral, slot: usize) -> NotNullDeferralColumn;
+        fn count_deferral_columns(schema: &AlterNotNullDeferral) -> usize;
+        fn read_deferral_column(schema: &AlterNotNullDeferral, slot: usize) -> NotNullDeferralColumn;
+        fn clear_not_null_validation(schema: Pin<&mut AlterNotNullDeferral>, slot: usize);
         fn prepare_online_validation_step(reader: Pin<&mut OnlineAlterValidation>, step: OnlineAlterStep) -> i32;
         fn read_online_runtime_options(reader: &OnlineAlterTransaction) -> OnlineAlterOptions;
         fn read_online_empty_index_fast_path(reader: &OnlineAlterTransaction) -> bool;
@@ -8279,6 +8293,9 @@ mod ffi {
             actions: usize, columns: usize, heap: bool,
         ) -> AlterIndexTaskResult;
         fn plan_alter_not_null_validation(reader: &ConstraintTaskReader) -> NotNullValidationPlan;
+        fn defer_alter_not_null(
+            schema: Pin<&mut AlterNotNullDeferral>, route: NotNullDeferralRoute, invalid_schema_code: i32,
+        ) -> i32;
         fn prepare_online_alter_validation(reader: Pin<&mut OnlineAlterValidation>, request: &OnlineValidationRequest) -> i32;
         fn prepare_online_alter_progressive(reader: Pin<&mut OnlineAlterTransaction>, columns: bool) -> i32;
         fn guard_online_alter_drops(has_drops: bool, instant: bool, task: AlterTableTaskKind) -> bool;
@@ -21231,6 +21248,49 @@ fn plan_alter_not_null_validation(reader: &ffi::ConstraintTaskReader) -> ffi::No
         on_existing_columns: plan.on_existing_columns,
         error,
     }
+}
+
+struct NotNullDeferralWire<'a>(Pin<&'a mut ffi::AlterNotNullDeferral>);
+
+impl crate::alter_category_tasks::NotNullDeferral for NotNullDeferralWire<'_> {
+    fn prepare_inplace(&mut self) -> Option<u64> {
+        let column = ffi::prepare_inplace_not_null_deferral(self.0.as_mut());
+        column.exists.then_some(column.id)
+    }
+
+    fn constraint_count(&self) -> usize {
+        ffi::count_deferred_constraints(&self.0)
+    }
+
+    fn constraint_column(&self, slot: usize) -> Option<u64> {
+        let column = ffi::read_deferred_constraint_column(&self.0, slot);
+        column.exists.then_some(column.id)
+    }
+
+    fn column_count(&self) -> usize {
+        ffi::count_deferral_columns(&self.0)
+    }
+
+    fn column_id(&self, slot: usize) -> Option<u64> {
+        let column = ffi::read_deferral_column(&self.0, slot);
+        column.exists.then_some(column.id)
+    }
+
+    fn clear_validation(&mut self, slot: usize) {
+        ffi::clear_not_null_validation(self.0.as_mut(), slot);
+    }
+}
+
+fn defer_alter_not_null(
+    schema: Pin<&mut ffi::AlterNotNullDeferral>, route: ffi::NotNullDeferralRoute, invalid_schema_code: i32,
+) -> i32 {
+    use crate::alter_category_tasks::{defer_not_null, DeferralRoute};
+    let route = match route {
+        ffi::NotNullDeferralRoute::Inplace => DeferralRoute::Inplace,
+        ffi::NotNullDeferralRoute::Copy => DeferralRoute::Copy,
+        _ => return invalid_schema_code,
+    };
+    defer_not_null(&mut NotNullDeferralWire(schema), route).map_or(invalid_schema_code, |()| 0)
 }
 
 impl crate::alter_category_tasks::ConstraintCatalog for AlterTaskCatalog<'_> {

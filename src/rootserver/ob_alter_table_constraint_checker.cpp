@@ -84,36 +84,5 @@ int ObAlterTableConstraintChecker::need_modify_not_null_constraint_validate(
   return ret;
 }
 
-int ObAlterTableConstraintChecker::modify_not_null_constraint_validate(
-      const obcall::ObAlterTableArg &alter_table_arg,
-      AlterTableSchema &alter_table_schema)
-{
-  int ret = OB_SUCCESS;
-  ObTableSchema::constraint_iterator iter = alter_table_arg.alter_table_schema_.constraint_begin_for_non_const_iter();
-  ObTableSchema::constraint_iterator it_end = alter_table_arg.alter_table_schema_.constraint_end_for_non_const_iter();
-  for (; OB_SUCC(ret) && iter != it_end; iter++) {
-    if (OB_ISNULL(iter) || OB_ISNULL(*iter)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const uint64_t col_id = *((*iter)->cst_col_begin());
-      ObColumnSchemaV2 *col_schema = NULL;
-      for (int64_t i = 0; OB_SUCC(ret) && i < alter_table_schema.get_column_count(); i++) {
-        if (OB_ISNULL(alter_table_schema.get_column_schema_by_idx(i))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (alter_table_schema.get_column_schema_by_idx(i)->get_column_id() == col_id) {
-          col_schema = alter_table_schema.get_column_schema_by_idx(i);
-        }
-      }
-      if OB_FAIL(ret) {
-      } else if (OB_ISNULL(col_schema)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        col_schema->del_column_flag(NOT_NULL_VALIDATE_FLAG);
-      }
-    }
-  }
-  return ret;
-}
-
 }//end namespace rootserver
 }//end namespace oceanbase

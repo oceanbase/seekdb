@@ -43,9 +43,6 @@ public:
       const obcall::ObAlterTableArg &alter_table_arg,
       bool &is_add_not_null_col,
       bool &need_modify);
-  static int modify_not_null_constraint_validate(
-      const obcall::ObAlterTableArg &alter_table_arg,
-      share::schema::AlterTableSchema &alter_table_schema);
 };
 
 } // end namespace rootserver

@@ -1354,6 +1354,14 @@ OnlineIndexFact lookup_online_index_rowkey_doc(OnlineIndexWriter &writer) noexce
 bool online_index_has_tablets(const OnlineIndexWriter &writer) noexcept;
 int32_t apply_online_index_step(OnlineIndexWriter &writer, OnlineIndexStep step, bool flag) noexcept;
 struct OnlineNotNullPlan;
+struct AlterNotNullDeferral;
+struct NotNullDeferralColumn;
+NotNullDeferralColumn prepare_inplace_not_null_deferral(AlterNotNullDeferral &schema) noexcept;
+size_t count_deferred_constraints(const AlterNotNullDeferral &schema) noexcept;
+NotNullDeferralColumn read_deferred_constraint_column(const AlterNotNullDeferral &schema, size_t slot) noexcept;
+size_t count_deferral_columns(const AlterNotNullDeferral &schema) noexcept;
+NotNullDeferralColumn read_deferral_column(const AlterNotNullDeferral &schema, size_t slot) noexcept;
+void clear_not_null_validation(AlterNotNullDeferral &schema, size_t slot) noexcept;
 struct OnlineAlterOptions;
 struct OnlineAlterCommand;
 enum class OnlineAlterStep : uint8_t;

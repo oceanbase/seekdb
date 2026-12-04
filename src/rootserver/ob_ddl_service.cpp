@@ -2318,6 +2318,62 @@ static int apply_alter_table_task(const AlterTableTaskReader &reader,
   return ret;
 }
 
+struct AlterNotNullDeferral
+{
+  ObAlterTableArg &argument;
+
+  schema::ObConstraint *constraint(size_t slot) const
+  {
+    const auto &schema = argument.alter_table_schema_;
+    auto entries = schema.constraint_begin_for_non_const_iter();
+    return entries != nullptr && slot < static_cast<size_t>(schema.get_constraint_count())
+        ? entries[slot] : nullptr;
+  }
+};
+
+static NotNullDeferralColumn deferral_constraint_column(const schema::ObConstraint *constraint)
+{
+  return constraint != nullptr && constraint->cst_col_begin() != constraint->cst_col_end()
+      ? NotNullDeferralColumn{true, *constraint->cst_col_begin()} : NotNullDeferralColumn{};
+}
+
+NotNullDeferralColumn prepare_inplace_not_null_deferral(AlterNotNullDeferral &schema) noexcept
+{
+  schema.argument.ddl_stmt_str_ = ObString();
+  auto *constraint = schema.constraint(0);
+  if (constraint != nullptr) {
+    constraint->set_validate_flag(CST_FK_NO_VALIDATE);
+    constraint->set_is_modify_validate_flag(false);
+  }
+  return deferral_constraint_column(constraint);
+}
+
+size_t count_deferred_constraints(const AlterNotNullDeferral &schema) noexcept
+{
+  return schema.argument.alter_table_schema_.get_constraint_count();
+}
+
+NotNullDeferralColumn read_deferred_constraint_column(const AlterNotNullDeferral &schema, size_t slot) noexcept
+{
+  return deferral_constraint_column(schema.constraint(slot));
+}
+
+size_t count_deferral_columns(const AlterNotNullDeferral &schema) noexcept
+{
+  return schema.argument.alter_table_schema_.get_column_count();
+}
+
+NotNullDeferralColumn read_deferral_column(const AlterNotNullDeferral &schema, size_t slot) noexcept
+{
+  const auto *column = schema.argument.alter_table_schema_.get_column_schema_by_idx(slot);
+  return column == nullptr ? NotNullDeferralColumn{} : NotNullDeferralColumn{true, column->get_column_id()};
+}
+
+void clear_not_null_validation(AlterNotNullDeferral &schema, size_t slot) noexcept
+{
+  schema.argument.alter_table_schema_.get_column_schema_by_idx(slot)->del_column_flag(NOT_NULL_VALIDATE_FLAG);
+}
+
 struct OfflineAlterTransaction
 {
   rootserver::ObDDLService &service;
@@ -2382,8 +2438,10 @@ int OfflineAlterTransaction::apply(OfflineAlterStep step)
     case OfflineAlterStep::ApplyPrimaryKey:
       return service.alter_table_primary_key(argument, original, replacement, guard, ddl_operator,
           transaction, argument.allocator_, data_format_version);
-    case OfflineAlterStep::ModifyNotNullValidation:
-      return rootserver::ObAlterTableConstraintChecker::modify_not_null_constraint_validate(argument, altered);
+    case OfflineAlterStep::ModifyNotNullValidation: {
+      AlterNotNullDeferral deferral{argument};
+      return defer_alter_not_null(deferral, NotNullDeferralRoute::Copy, OB_ERR_UNEXPECTED);
+    }
     case OfflineAlterStep::MarkAutoincrement:
       replacement.set_in_offline_ddl_white_list(true);
       replacement.set_table_state_flag(schema::ObTableStateFlag::TABLE_STATE_OFFLINE_DDL);
@@ -2554,22 +2612,8 @@ int32_t prepare_online_validation_step(OnlineAlterValidation &reader, OnlineAlte
       argument.foreign_key_arg_list_.at(0).validate_flag_ = CST_FK_NO_VALIDATE;
       return OB_SUCCESS;
     case OnlineAlterStep::DeferNotNull: {
-      argument.ddl_stmt_str_ = ObString();
-      auto *constraint = *schema.constraint_begin_for_non_const_iter();
-      constraint->set_validate_flag(CST_FK_NO_VALIDATE);
-      constraint->set_is_modify_validate_flag(false);
-      const uint64_t column_id = *constraint->cst_col_begin();
-      schema::ObColumnSchemaV2 *column = nullptr;
-      for (int64_t i = 0; i < schema.get_column_count(); ++i) {
-        if (schema.get_column_schema_by_idx(i)->get_column_id() == column_id) {
-          column = schema.get_column_schema_by_idx(i);
-        }
-      }
-      if (column == nullptr) {
-        return OB_ERR_UNEXPECTED;
-      }
-      column->del_column_flag(NOT_NULL_VALIDATE_FLAG);
-      return OB_SUCCESS;
+      AlterNotNullDeferral deferral{argument};
+      return defer_alter_not_null(deferral, NotNullDeferralRoute::Inplace, OB_ERR_UNEXPECTED);
     }
     case OnlineAlterStep::HideNewNotNullColumns:
       for (int64_t i = 0; i < schema.get_column_count(); ++i) {
