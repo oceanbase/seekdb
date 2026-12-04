@@ -2074,6 +2074,38 @@ fn simple_case_preserves_the_stored_function_type_and_skips_later_operands() {
 }
 
 #[test]
+fn simple_case_preserves_decimal_cast_metadata_with_a_session_selector() {
+    use crate::compiler::{CommandKind, Parameter, QueryMode, compile_routine};
+    use sql_decimal::DecimalType;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{IntegerType, IntegerWidth, SqlType};
+
+    let source = b"CASE @decision
+        WHEN CAST(wanted/3 + wanted AS DECIMAL(14,6)) THEN RETURN 1;
+        ELSE RETURN 0; END CASE";
+    let decimal = SqlType::Decimal(DecimalType::new(14, 6).unwrap());
+    let result_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let parameters = [Parameter { name: b"wanted", ty: decimal, output: false }];
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let options = CompileOptions {
+        sql_argument_type: &|sql, inputs, context| {
+            assert_eq!(context, SqlOperandContext::CaseValue);
+            assert_eq!(sql, b"CAST(?/3 + ? AS DECIMAL(14,6))");
+            assert_eq!(inputs, [decimal, decimal]);
+            Some(SqlArgumentType::Scalar(decimal))
+        },
+        ..COMPILE_OPTIONS
+    };
+    let compiled = compile_routine(parsed.root(), source, &parameters, Some(result_type), options).unwrap().unwrap();
+    let [selector, candidate, comparison] = compiled.sql_commands.as_slice() else { panic!("expected CASE commands") };
+    assert!(matches!(selector.kind, CommandKind::SqlValue { mode: QueryMode::CaseSelector, is_query: true, .. }));
+    assert!(matches!(candidate.kind, CommandKind::SqlValue { mode: QueryMode::CaseOperand, is_query: false, .. }));
+    assert_eq!(candidate.outputs, [decimal]);
+    assert!(matches!(comparison.kind, CommandKind::CaseCompare { host_results: [None, Some(1)] }));
+}
+
+#[test]
 fn repeat_iterate_reenters_the_sql_predicate_with_the_current_local() {
     use crate::compiler::compile_routine;
     use sql_parser::{ParseMode, SqlMode, StackBounds, parse};

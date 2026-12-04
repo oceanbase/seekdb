@@ -1116,7 +1116,7 @@ impl<'a> RoutineValue<'a> {
             let expression = PlSqlExpression::local_scalar(node)?;
             Some(Self::Sql { expression, ty: Some(SqlType::Temporal(TemporalType::Date)) })
         } else {
-            Self::decode_with_function(node)
+            Self::decode_typed_value(node)
         }
     }
 
@@ -3951,7 +3951,7 @@ impl<'a> Binder<'a> {
                 Ok(CaseOperand { value, ty: Some(ty), host_result: None })
             }
             RoutineValue::Sql { expression, ty } => {
-                let host_type = expression.requires_function()
+                let host_type = expression.requires_validation()
                     || expression.expression().kind() == NodeKind::SystemVariable;
                 let output = match ty {
                     Some(ty) => Some(*ty),
