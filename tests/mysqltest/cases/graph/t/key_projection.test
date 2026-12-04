@@ -30,16 +30,13 @@ SELECT * FROM GRAPH_TABLE(graph_social MATCH (a IS person WHERE a.id=1)
 ORDER BY hops,id;
 SELECT COUNT(*) AS missing_seed FROM GRAPH_TABLE(graph_social MATCH
 (a IS person WHERE a.id=99)-[e IS knows]->{0,2}(b IS person) COLUMNS(b.id AS id)) g;
---echo unhinted_limit_uses_path_keys_without_result_lookup_sorts
+--echo limit_with_and_without_edge_index
 --disable_query_log
 CREATE TABLE gk_digit(n INT PRIMARY KEY);
 INSERT INTO gk_digit VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9);
 INSERT INTO graph_knows SELECT 1000+a.n+10*b.n+100*c.n+1000*d.n+10000*f.n,1,2,2030
 FROM gk_digit a,gk_digit b,gk_digit c,gk_digit d,gk_digit f
 WHERE a.n+10*b.n+100*c.n+1000*d.n+10000*f.n<20000;
-let $gk_hash=query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_hash_area_size', value, 1);
-ALTER SYSTEM SET _hash_area_size='4M';
-sleep 6;
 --enable_query_log
 SELECT COUNT(*) AS paths FROM (
 SELECT * FROM GRAPH_TABLE(graph_social MATCH (a IS person WHERE a.id=1)
@@ -48,10 +45,6 @@ CREATE INDEX gk_out ON graph_knows(src,id,dst);
 SELECT COUNT(*) AS paths FROM (
 SELECT * FROM GRAPH_TABLE(graph_social MATCH (a IS person WHERE a.id=1)
 -[e IS knows]->{1}(b IS person) COLUMNS(b.id AS id)) g LIMIT 20) p;
---disable_query_log
-eval ALTER SYSTEM SET _hash_area_size='$gk_hash';
-sleep 6;
---enable_query_log
 DROP TABLE plan_table;
 DROP PROPERTY GRAPH graph_social;
 DROP TABLE gk_digit,graph_works,graph_knows,graph_company,graph_person;

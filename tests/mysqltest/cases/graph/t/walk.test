@@ -10,7 +10,7 @@ DROP TABLE IF EXISTS gk_edge,gk_vertex;
 --source cases/graph/mapping_fixture.sql
 --enable_query_log
 
---echo bounded_quantifiers_and_plan_cache_literals
+--echo bounded_quantifiers
 SELECT * FROM GRAPH_TABLE(graph_social MATCH
   (a IS person WHERE a.id=1)-[e IS knows]->{0}(b IS person)
   COLUMNS(a.id AS source,b.id AS destination,COUNT(e.id) AS hops)) g;
@@ -48,6 +48,11 @@ SELECT * FROM GRAPH_TABLE(graph_social MATCH
   (a IS person WHERE a.id=1)-[e IS knows WHERE e.since>=2021]->{1,2}
   (b IS person WHERE b.id=3)
   COLUMNS(b.id AS destination,COUNT(e.id) AS hops,JSON_ARRAYAGG(e.id) AS edge_ids)) g;
+SELECT COUNT(*) AS target_filtered_paths
+FROM GRAPH_TABLE(graph_social MATCH
+  (a IS person WHERE a.id=1)-[e IS knows]->{1,2}
+  (b IS person WHERE b.age>100)
+  COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g;
 
 --echo reverse_walk_and_repeated_elements
 SELECT * FROM GRAPH_TABLE(graph_social MATCH

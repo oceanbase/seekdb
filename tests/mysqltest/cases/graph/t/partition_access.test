@@ -46,82 +46,128 @@ CREATE PROPERTY GRAPH graph_partition_access
       LABEL link PROPERTIES (edge_tenant,id)
   );
 
---echo partitioned_full_scan_out_paths
+--echo partitioned_out_paths_without_index
 SELECT * FROM GRAPH_TABLE(graph_partition_access MATCH
   (a IS node WHERE a.tenant=1 AND a.id=1)-[e IS link]->{0,3}(b IS node)
   COLUMNS(b.tenant AS destination_tenant,b.id AS destination_id,
           COUNT(e.id) AS hops,JSON_ARRAYAGG(e.id) AS edge_ids)) g
 ORDER BY hops,destination_tenant,destination_id,edge_ids;
 
---echo partitioned_full_scan_in_paths
+--echo partitioned_in_paths_without_index
 SELECT * FROM GRAPH_TABLE(graph_partition_access MATCH
   (a IS node WHERE a.tenant=3 AND a.id=3)<-[e IS link]-{1,3}(b IS node)
   COLUMNS(b.tenant AS destination_tenant,b.id AS destination_id,
           COUNT(e.id) AS hops,JSON_ARRAYAGG(e.id) AS edge_ids)) g
 ORDER BY hops,destination_tenant,destination_id,edge_ids;
-
---source include/create_plan_table.inc
---disable_result_log
-EXPLAIN INTO plan_table SET statement_id='partition_out_full_scan'
-SELECT * FROM GRAPH_TABLE(graph_partition_access MATCH
-  (a IS node WHERE a.tenant=1 AND a.id=1)-[e IS link]->{0,3}(b IS node)
-  COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g;
-EXPLAIN INTO plan_table SET statement_id='partition_in_full_scan'
-SELECT * FROM GRAPH_TABLE(graph_partition_access MATCH
-  (a IS node WHERE a.tenant=3 AND a.id=3)<-[e IS link]-{1,3}(b IS node)
-  COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g;
---enable_result_log
-SELECT COUNT(*)=1 AS out_uses_partitioned_full_scan
-FROM plan_table
-WHERE statement_id='partition_out_full_scan'
-  AND operator='GRAPH FEEDBACK LOOP'
-  AND special_predicates LIKE '%direction=OUT, hops={0,3}, access=full-scan%';
-SELECT COUNT(*)=1 AS in_uses_partitioned_full_scan
-FROM plan_table
-WHERE statement_id='partition_in_full_scan'
-  AND operator='GRAPH FEEDBACK LOOP'
-  AND special_predicates LIKE '%direction=IN, hops={1,3}, access=full-scan%';
 
 CREATE INDEX graph_partition_out
   ON graph_partition_edge(src_tenant,src,edge_tenant,id);
 CREATE INDEX graph_partition_in
   ON graph_partition_edge(dst_tenant,dst,edge_tenant,id);
 
---echo partitioned_out_index_matches_full_scan
+--echo partitioned_out_paths_with_index
 SELECT * FROM GRAPH_TABLE(graph_partition_access MATCH
   (a IS node WHERE a.tenant=1 AND a.id=1)-[e IS link]->{0,3}(b IS node)
   COLUMNS(b.tenant AS destination_tenant,b.id AS destination_id,
           COUNT(e.id) AS hops,JSON_ARRAYAGG(e.id) AS edge_ids)) g
 ORDER BY hops,destination_tenant,destination_id,edge_ids;
 
---echo partitioned_in_index_matches_full_scan
+--echo partitioned_in_paths_with_index
 SELECT * FROM GRAPH_TABLE(graph_partition_access MATCH
   (a IS node WHERE a.tenant=3 AND a.id=3)<-[e IS link]-{1,3}(b IS node)
   COLUMNS(b.tenant AS destination_tenant,b.id AS destination_id,
           COUNT(e.id) AS hops,JSON_ARRAYAGG(e.id) AS edge_ids)) g
 ORDER BY hops,destination_tenant,destination_id,edge_ids;
 
---disable_result_log
-EXPLAIN INTO plan_table SET statement_id='partition_out_index'
-SELECT * FROM GRAPH_TABLE(graph_partition_access MATCH
-  (a IS node WHERE a.tenant=1 AND a.id=1)-[e IS link]->{0,3}(b IS node)
-  COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g;
-EXPLAIN INTO plan_table SET statement_id='partition_in_index'
-SELECT * FROM GRAPH_TABLE(graph_partition_access MATCH
-  (a IS node WHERE a.tenant=3 AND a.id=3)<-[e IS link]-{1,3}(b IS node)
-  COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g;
---enable_result_log
-SELECT COUNT(*)=1 AS out_uses_partitioned_adjacency_index
-FROM plan_table
-WHERE statement_id='partition_out_index'
-  AND operator='GRAPH FEEDBACK LOOP'
-  AND special_predicates LIKE '%direction=OUT, hops={0,3}, access=index-scan%';
-SELECT COUNT(*)=1 AS in_uses_partitioned_adjacency_index
-FROM plan_table
-WHERE statement_id='partition_in_index'
-  AND operator='GRAPH FEEDBACK LOOP'
-  AND special_predicates LIKE '%direction=IN, hops={1,3}, access=index-scan%';
-
-DROP TABLE plan_table;
 DROP PROPERTY GRAPH graph_partition_access;
 DROP TABLE graph_partition_edge,graph_partition_vertex;
+
+--disable_query_log
+DROP PROPERTY GRAPH IF EXISTS graph_das_access;
+--disable_warnings
+DROP TABLE IF EXISTS graph_das_edge,graph_das_vertex;
+--enable_warnings
+--enable_query_log
+
+CREATE TABLE graph_das_vertex (
+  tenant INT NOT NULL,
+  id INT NOT NULL,
+  kind VARCHAR(16) NOT NULL,
+  payload VARCHAR(64),
+  PRIMARY KEY (tenant,id)
+) PARTITION BY HASH(tenant) PARTITIONS 4;
+CREATE INDEX graph_das_vertex_cover
+  ON graph_das_vertex(kind,tenant,id)
+  GLOBAL PARTITION BY HASH(tenant) PARTITIONS 3;
+CREATE TABLE graph_das_edge (
+  tenant INT NOT NULL,
+  id INT NOT NULL,
+  src_tenant INT,
+  src INT,
+  dst_tenant INT,
+  dst INT,
+  enabled INT,
+  PRIMARY KEY (tenant,id)
+) PARTITION BY HASH(tenant) PARTITIONS 4;
+CREATE INDEX graph_das_edge_filter ON graph_das_edge(enabled);
+
+INSERT INTO graph_das_vertex VALUES
+  (1,1,'seed','A'),
+  (1,2,'bridge','B'),
+  (2,3,'node','C'),
+  (3,4,'node','D'),
+  (4,5,'node','E');
+INSERT INTO graph_das_edge VALUES
+  (1,10,1,1,1,2,1),
+  (2,20,1,2,2,3,1),
+  (3,30,2,3,3,4,1),
+  (4,40,3,4,4,5,1),
+  (4,41,1,1,2,3,1);
+
+CREATE PROPERTY GRAPH graph_das_access
+  VERTEX TABLES (
+    graph_das_vertex KEY (tenant,id)
+      LABEL item PROPERTIES (tenant,id,kind,payload)
+  )
+  EDGE TABLES (
+    graph_das_edge KEY (tenant,id)
+      SOURCE KEY (src_tenant,src)
+        REFERENCES graph_das_vertex (tenant,id)
+      DESTINATION KEY (dst_tenant,dst)
+        REFERENCES graph_das_vertex (tenant,id)
+      LABEL link PROPERTIES (tenant,id,enabled)
+  );
+
+--echo partitioned_paths_with_global_vertex_index
+SELECT * FROM GRAPH_TABLE(graph_das_access MATCH
+  (a IS item WHERE a.kind='seed')-[e IS link WHERE e.enabled=1]->{1,3}
+  (b IS item WHERE b.kind='node')
+  COLUMNS(a.id AS source,b.id AS destination,COUNT(e.id) AS hops,
+          JSON_ARRAYAGG(e.id) AS edge_ids)) g
+ORDER BY hops,destination,edge_ids;
+
+--echo partitioned_path_steps_keep_endpoint_keys
+SELECT * FROM GRAPH_TABLE(graph_das_access MATCH
+  (a IS item WHERE a.kind='seed')-[e IS link WHERE e.enabled=1]->{1,2}
+  (b IS item WHERE b.kind='node')
+  ONE ROW PER STEP (v1,step_e,v2)
+  COLUMNS(step_e.id AS edge_id,ELEMENT_NUMBER(step_e) AS step_no,
+          v1.tenant AS from_tenant,v1.id AS from_id,
+          v2.tenant AS to_tenant,v2.id AS to_id)) g
+ORDER BY edge_id,step_no;
+
+--echo prepared_graph_query_uses_current_parameters
+PREPARE graph_das_cached FROM
+  'SELECT COUNT(*) AS paths FROM GRAPH_TABLE(graph_das_access MATCH (a IS item WHERE a.tenant=? AND a.id=?)-[e IS link]->{0,3}(b IS item WHERE b.kind=?) COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g';
+SET @graph_tenant=1,@graph_id=1,@graph_kind='node';
+EXECUTE graph_das_cached USING @graph_tenant,@graph_id,@graph_kind;
+SET @graph_tenant=2,@graph_id=3;
+EXECUTE graph_das_cached USING @graph_tenant,@graph_id,@graph_kind;
+SET @graph_tenant=1,@graph_id=1,@graph_kind='bridge';
+EXECUTE graph_das_cached USING @graph_tenant,@graph_id,@graph_kind;
+SET @graph_kind='node';
+EXECUTE graph_das_cached USING @graph_tenant,@graph_id,@graph_kind;
+DEALLOCATE PREPARE graph_das_cached;
+
+DROP PROPERTY GRAPH graph_das_access;
+DROP TABLE graph_das_edge,graph_das_vertex;

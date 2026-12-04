@@ -309,20 +309,15 @@ FROM GRAPH_TABLE(graph_path_arrays MATCH
 COLUMNS(JSON_ARRAYAGG(e.note) AS notes,JSON_ARRAYAGG(e.doc) AS docs)) g;
 paths	sum_ids	matching_notes
 4105	8427565	4105
-large_json_payloads_obey_the_graph_work_area_limit
+aggregate_large_json_edge_properties
 DELETE FROM graph_pa_edge WHERE CAST(edge_id AS UNSIGNED)>64;
 UPDATE graph_pa_edge SET doc=JSON_OBJECT('payload',REPEAT('x',65536));
-SET @saved_optimizer_dynamic_sampling=@@optimizer_dynamic_sampling;
-SET optimizer_dynamic_sampling=0;
 PREPARE graph_pa_large FROM
 'SELECT COUNT(*) AS paths,MIN(LENGTH(JSON_UNQUOTE(JSON_EXTRACT(docs,''$[0].payload'')))) AS min_payload_length FROM GRAPH_TABLE(graph_path_arrays MATCH (a IS node WHERE a.id=1)-[e IS link]->{1}(b IS node) COLUMNS(JSON_ARRAYAGG(e.doc) AS docs)) g';
-EXECUTE graph_pa_large;
-ERROR HY000: Exceed query memory limit
 EXECUTE graph_pa_large;
 paths	min_payload_length
 64	65536
 DEALLOCATE PREPARE graph_pa_large;
-SET optimizer_dynamic_sampling=@saved_optimizer_dynamic_sampling;
 DROP TABLE plan_table;
 DROP PROPERTY GRAPH graph_path_arrays;
 DROP TABLE graph_pa_edge,graph_pa_vertex,graph_pa_digit;

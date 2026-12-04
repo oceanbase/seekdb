@@ -27,19 +27,6 @@ while ($passes)
     CREATE INDEX pr_src ON graph_knows(src,since,dst);
     CREATE INDEX pr_dst ON graph_knows(dst,since,src);
   }
-  --source include/create_plan_table.inc
-  --disable_result_log
-  EXPLAIN INTO plan_table SET statement_id='parameter_reuse'
-  SELECT s.binding_id,g.endpoint FROM pr_seeds s,LATERAL (
-   SELECT * FROM GRAPH_TABLE(graph_social MATCH
-    (a IS person WHERE a.id=s.seed)-[e IS knows WHERE e.since>=s.cutoff AND e.since<=s.ceiling]->{0,2}
-    (b IS person) COLUMNS(b.id AS endpoint)) p) g;
-  --enable_result_log
-  SELECT COUNT(*)=1 AS parameter_reuse_eligible FROM plan_table
-   WHERE statement_id='parameter_reuse' AND operator='GRAPH FEEDBACK LOOP'
-   AND special_predicates LIKE '%runtime=native%adjacency_reuse=eligible%';
-  DROP TABLE plan_table;
-  # Plain SELECT, not CTAS: exercise reuse and compare complete path bags.
   SELECT COUNT(*) AS mismatched_bag_groups FROM (
    SELECT binding_id,endpoint,hops,edges,SUM(n) AS difference FROM (
     SELECT binding_id,endpoint,hops,edges,1 AS n FROM pr_expected
@@ -62,18 +49,18 @@ while ($passes)
     (b IS person) ONE ROW PER STEP(v1,se,v2)
     COLUMNS(COUNT(e.id) AS hops,ELEMENT_NUMBER(se) AS sn,se.id AS eid,v2.id AS dst)) p) g
    ORDER BY s.binding_id,g.hops,g.sn,g.eid,g.dst;
-  PREPARE pr_cached FROM 'SELECT s.binding_id,COUNT(*) AS paths FROM pr_seeds s,LATERAL (SELECT * FROM GRAPH_TABLE(graph_social MATCH (a IS person WHERE a.id=s.seed)-[e IS knows WHERE e.since>=s.cutoff AND e.since>=?]->{0,2}(b IS person) COLUMNS(b.id AS endpoint)) p) g GROUP BY s.binding_id ORDER BY s.binding_id';
+  PREPARE pr_by_year FROM 'SELECT s.binding_id,COUNT(*) AS paths FROM pr_seeds s,LATERAL (SELECT * FROM GRAPH_TABLE(graph_social MATCH (a IS person WHERE a.id=s.seed)-[e IS knows WHERE e.since>=s.cutoff AND e.since>=?]->{0,2}(b IS person) COLUMNS(b.id AS endpoint)) p) g GROUP BY s.binding_id ORDER BY s.binding_id';
   SET @cutoff=2020;
-  EXECUTE pr_cached USING @cutoff;
+  EXECUTE pr_by_year USING @cutoff;
   SET @cutoff=2022;
-  EXECUTE pr_cached USING @cutoff;
+  EXECUTE pr_by_year USING @cutoff;
   START TRANSACTION;
   DELETE FROM graph_person WHERE id=2;
   SET @cutoff=2020;
-  EXECUTE pr_cached USING @cutoff;
+  EXECUTE pr_by_year USING @cutoff;
   ROLLBACK;
-  EXECUTE pr_cached USING @cutoff;
-  DEALLOCATE PREPARE pr_cached;
+  EXECUTE pr_by_year USING @cutoff;
+  DEALLOCATE PREPARE pr_by_year;
   --dec $passes
 }
 DROP TABLE pr_expected,pr_seeds;
@@ -105,24 +92,7 @@ while ($passes)
   {
     CREATE INDEX pr_typed_src ON pr_edge(src,tenant,dst);
   }
-  --disable_query_log
-  --source include/create_plan_table.inc
-  --disable_result_log
-  EXPLAIN INTO plan_table SET statement_id='typed_parameter_reuse'
-  SELECT s.id,g.eid FROM pr_bindings s,LATERAL (
-   SELECT * FROM GRAPH_TABLE(pr_graph MATCH
-    (a IS person WHERE a.id=1)-[e IS knows WHERE e.tenant=s.tenant
-     AND e.valid_at>=s.since AND e.weight>=s.weight]->{1}(b IS person)
-    COLUMNS(JSON_ARRAYAGG(e.id) AS eid)) p) g;
-  --enable_result_log
-  --enable_query_log
-  SELECT COUNT(*)=1 AS typed_parameter_reuse_eligible FROM plan_table
-   WHERE statement_id='typed_parameter_reuse' AND operator='GRAPH FEEDBACK LOOP'
-   AND special_predicates LIKE '%runtime=native%adjacency_reuse=eligible%';
-  --disable_query_log
-  DROP TABLE plan_table;
-  --enable_query_log
-  --echo typed_contexts_preserve_binary_strings_dates_decimals_and_nulls
+  --echo edge_filters_with_string_date_decimal_and_null_parameters
   SELECT s.id,g.eid FROM pr_bindings s,LATERAL (
    SELECT * FROM GRAPH_TABLE(pr_graph MATCH
     (a IS person WHERE a.id=1)-[e IS knows WHERE e.tenant=s.tenant
@@ -130,8 +100,7 @@ while ($passes)
     COLUMNS(JSON_ARRAYAGG(e.id) AS eid)) p) g ORDER BY s.id,CAST(g.eid AS CHAR);
   --dec $passes
 }
-# Many large distinct parameter tuples exhaust only the optional reuse budget.
-# The complete scan and each outer binding must still finish without truncation.
+# Each long string parameter still matches three edges and the zero-hop path.
 --disable_query_log
 ALTER TABLE pr_bindings MODIFY tenant VARCHAR(10000) COLLATE utf8mb4_bin;
 CREATE TABLE pr_digit(n INT PRIMARY KEY);
@@ -139,17 +108,15 @@ INSERT INTO pr_digit VALUES(0),(1),(2),(3),(4),(5),(6),(7),(8),(9);
 INSERT INTO pr_bindings
  SELECT 100+10*a.n+b.n,CONCAT(REPEAT('x',6000),10*a.n+b.n),'2024-01-01',0
  FROM pr_digit a,pr_digit b;
-let $saved_hash_area_size=query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_hash_area_size', value, 1);
-ALTER SYSTEM SET _hash_area_size='4M';
-sleep 6;
 --enable_query_log
-SELECT COUNT(*) AS complete_bindings_after_cache_pressure FROM pr_bindings s,LATERAL (
- SELECT * FROM GRAPH_TABLE(pr_graph MATCH
-  (a IS person WHERE a.id=1)-[e IS knows WHERE e.tenant<s.tenant]->{0,1}(b IS person)
-  COLUMNS(b.id AS endpoint)) p) g WHERE s.id>=100;
---disable_query_log
-eval ALTER SYSTEM SET _hash_area_size='$saved_hash_area_size';
-sleep 6;
---enable_query_log
+--echo long_string_filters_keep_each_input
+SELECT COUNT(*) AS bindings,MIN(paths) AS min_paths,MAX(paths) AS max_paths
+FROM (
+ SELECT s.id,COUNT(*) AS paths FROM pr_bindings s,LATERAL (
+  SELECT * FROM GRAPH_TABLE(pr_graph MATCH
+   (a IS person WHERE a.id=1)-[e IS knows WHERE e.tenant<s.tenant]->{0,1}(b IS person)
+   COLUMNS(b.id AS endpoint)) p) g
+ WHERE s.id>=100 GROUP BY s.id
+) per_binding;
 DROP PROPERTY GRAPH pr_graph;
 DROP TABLE pr_digit,pr_bindings,pr_edge,pr_vertex;

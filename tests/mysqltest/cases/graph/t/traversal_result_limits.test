@@ -1,0 +1,77 @@
+--disable_query_log
+CREATE TABLE gd_digit(n INT PRIMARY KEY);
+INSERT INTO gd_digit VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9);
+CREATE TABLE gd_v(id INT PRIMARY KEY);
+INSERT INTO gd_v VALUES (1),(2),(3);
+CREATE TABLE gd_e(id INT PRIMARY KEY,src INT,dst INT);
+INSERT INTO gd_e SELECT 1+a.n+10*b.n+100*c.n+1000*d.n+10000*f.n,1,2
+ FROM gd_digit a,gd_digit b,gd_digit c,gd_digit d,gd_digit f
+ WHERE a.n+10*b.n+100*c.n+1000*d.n+10000*f.n<20000;
+INSERT INTO gd_e VALUES (30000,2,3),(30001,1,99),(30002,1,3);
+CREATE PROPERTY GRAPH gd_graph
+ VERTEX TABLES(gd_v KEY(id) LABEL node PROPERTIES(id))
+ EDGE TABLES(gd_e KEY(id) SOURCE KEY(src) REFERENCES gd_v(id)
+ DESTINATION KEY(dst) REFERENCES gd_v(id) LABEL link PROPERTIES(id));
+CREATE TABLE gd_seed(binding_id INT PRIMARY KEY,seed INT,cache_seed INT,target INT,
+ cutoff INT,resume_target INT);
+INSERT INTO gd_seed VALUES (1,1,1,2,1,2),(2,2,1,3,30000,3),(3,1,1,2,1,3);
+--enable_query_log
+--let $passes=2
+while ($passes)
+{
+ if ($passes == 1)
+ {
+  CREATE INDEX gd_out ON gd_e(src,id,dst);
+ }
+ SELECT COUNT(*) AS limited_paths FROM (
+ SELECT * FROM GRAPH_TABLE(gd_graph MATCH (a IS node WHERE a.id=1)
+ -[e IS link]->{1}(b IS node) COLUMNS(b.id AS endpoint)) g LIMIT 20) q;
+ --echo complete_path_counts_and_offset_limits
+ SELECT hops,COUNT(*) AS paths FROM GRAPH_TABLE(gd_graph MATCH
+ (a IS node WHERE a.id=1)-[e IS link]->{0,2}(b IS node)
+ COLUMNS(COUNT(e.id) AS hops)) g GROUP BY hops ORDER BY hops;
+ SELECT COUNT(*) AS paths FROM (
+ SELECT * FROM GRAPH_TABLE(gd_graph MATCH (a IS node WHERE a.id=1)
+ -[e IS link]->{1}(b IS node) COLUMNS(b.id AS endpoint)) g LIMIT 4090,30) q;
+ --echo ordered_limit_returns_top_paths
+ SELECT edges FROM GRAPH_TABLE(gd_graph MATCH (a IS node WHERE a.id=1)
+ -[e IS link]->{2}(b IS node)
+ COLUMNS(JSON_ARRAYAGG(e.id) AS edges)) g
+ ORDER BY CAST(JSON_VALUE(edges,'$[0]') AS UNSIGNED) DESC LIMIT 3;
+ --echo limit_applies_to_each_input
+ SELECT s.binding_id,COUNT(*) AS paths FROM gd_seed s,LATERAL (
+ SELECT * FROM GRAPH_TABLE(gd_graph MATCH (a IS node WHERE a.id=s.seed)
+ -[e IS link]->{1,2}(b IS node) COLUMNS(b.id AS endpoint)) g LIMIT 140) p
+ GROUP BY s.binding_id ORDER BY s.binding_id;
+ # A limit for one input must not hide the edge to another input's destination.
+ SELECT s.binding_id,COUNT(*) AS paths
+ FROM gd_seed s,LATERAL (
+ SELECT * FROM GRAPH_TABLE(gd_graph MATCH (a IS node WHERE a.id=s.cache_seed)
+ -[e IS link]->{1}(b IS node WHERE b.id=s.target)
+ COLUMNS(b.id AS endpoint)) g LIMIT 140) p
+ GROUP BY s.binding_id ORDER BY s.binding_id;
+ # Each input keeps its own threshold and destination.
+ --echo each_limited_traversal_uses_its_own_edge_filter
+ SELECT s.binding_id,COUNT(*) AS paths
+ FROM gd_seed s,LATERAL (
+ SELECT * FROM GRAPH_TABLE(gd_graph MATCH (a IS node WHERE a.id=s.cache_seed)
+ -[e IS link WHERE e.id>=s.cutoff]->{1}(b IS node WHERE b.id=s.resume_target)
+ COLUMNS(b.id AS endpoint)) g LIMIT 140) p
+ GROUP BY s.binding_id ORDER BY s.binding_id;
+ # Element numbers include vertices: the two edge positions are 2 and 4.
+ SELECT COUNT(*) AS step_rows,SUM(sn=2) AS first_steps,SUM(sn=4) AS second_steps
+ FROM GRAPH_TABLE(gd_graph MATCH (a IS node WHERE a.id=1)
+ -[e IS link]->{2}(b IS node) ONE ROW PER STEP(v1,se,v2)
+ COLUMNS(ELEMENT_NUMBER(se) AS sn)) g;
+ PREPARE gd_limited FROM 'SELECT COUNT(*) AS paths FROM (SELECT * FROM GRAPH_TABLE(gd_graph MATCH (a IS node WHERE a.id=?)-[e IS link]->{1,2}(b IS node) COLUMNS(b.id AS endpoint)) g LIMIT ?) p';
+ SET @gd_start=1,@gd_count=129;
+ EXECUTE gd_limited USING @gd_start,@gd_count;
+ SET @gd_start=2,@gd_count=1;
+ EXECUTE gd_limited USING @gd_start,@gd_count;
+ SET @gd_start=1,@gd_count=4097;
+ EXECUTE gd_limited USING @gd_start,@gd_count;
+ DEALLOCATE PREPARE gd_limited;
+ --dec $passes
+}
+DROP PROPERTY GRAPH gd_graph;
+DROP TABLE gd_seed,gd_e,gd_v,gd_digit;

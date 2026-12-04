@@ -69,3 +69,5 @@ LATERAL (
 DROP TABLE graph_rag_chunks;
 DROP PROPERTY GRAPH graph_social;
 DROP TABLE graph_works,graph_knows,graph_company,graph_person;
+
+--source cases/graph/transaction_provenance.inc

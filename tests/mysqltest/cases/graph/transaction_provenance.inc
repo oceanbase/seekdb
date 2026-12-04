@@ -1,5 +1,5 @@
 --disable_query_log
---source cases/graph/transaction_provenance_fixture.inc
+--source cases/graph/graphrag_transaction_fixture.inc
 --enable_query_log
 connect (tp_writer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
 connection default;
@@ -25,7 +25,7 @@ while ($passes)
  WHERE statement_id='tp_fallback' AND special_predicates LIKE '%runtime=fallback%';
  DROP TABLE plan_table;
  --echo baseline_versioned_evidence
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
  --echo reverse_fullscan_identity_and_original_trail_scan
  SELECT s.binding,g.endpoint,g.hops,g.edges FROM tp_seed s,LATERAL (
  SELECT * FROM GRAPH_TABLE(tp_graph MATCH
@@ -46,28 +46,28 @@ while ($passes)
  INSERT INTO tp_document VALUES(1,1001,2,'doc://vault/v2',0);
  UPDATE tp_chunk SET version=2 WHERE tenant=1 AND id=101;
  UPDATE tp_edge SET valid_to=2024 WHERE tenant=1 AND id=11;
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
  ROLLBACK;
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
 
  --echo deleting_middle_vertex_removes_descendant_paths_then_rollback
  START TRANSACTION;
  DELETE FROM tp_vertex WHERE tenant=1 AND id=2;
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
  ROLLBACK;
 
  --echo document_tombstone_hides_evidence_but_does_not_stop_traversal
  START TRANSACTION;
  UPDATE tp_document SET deleted=1 WHERE tenant=1 AND id=1001 AND version=1;
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
  DELETE FROM tp_chunk WHERE tenant=1 AND id=102;
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
  ROLLBACK;
 
  --echo reader_keeps_one_snapshot_across_atomic_provenance_replacement
  SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
  START TRANSACTION;
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
  connection tp_writer;
  START TRANSACTION;
  INSERT INTO tp_document VALUES(1,1001,2,'doc://vault/v2',0);
@@ -77,10 +77,10 @@ while ($passes)
  INSERT INTO tp_edge VALUES(1,20,2,4,'depends',2020,NULL);
  COMMIT;
  connection default;
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
  COMMIT;
  --echo new_snapshot_sees_new_version_and_replacement_path_together
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
 
  --echo committed_source_deletion_does_not_reuse_previous_statement_results
  connection tp_writer;
@@ -90,7 +90,7 @@ while ($passes)
  DELETE FROM tp_edge WHERE tenant=1 AND id=10;
  COMMIT;
  connection default;
- --source cases/graph/transaction_provenance_read.inc
+ --source cases/graph/graphrag_transaction_read.inc
 
  # Restore the fixture atomically before switching access paths.
  connection tp_writer;

@@ -36,7 +36,7 @@ SELECT COUNT(*) AS missing_seed FROM GRAPH_TABLE(graph_social MATCH
 (a IS person WHERE a.id=99)-[e IS knows]->{0,2}(b IS person) COLUMNS(b.id AS id)) g;
 missing_seed
 0
-unhinted_limit_uses_path_keys_without_result_lookup_sorts
+limit_with_and_without_edge_index
 SELECT COUNT(*) AS paths FROM (
 SELECT * FROM GRAPH_TABLE(graph_social MATCH (a IS person WHERE a.id=1)
 -[e IS knows]->{1}(b IS person) COLUMNS(b.id AS id)) g LIMIT 20) p;

@@ -1,4 +1,4 @@
-bounded_quantifiers_and_plan_cache_literals
+bounded_quantifiers
 SELECT * FROM GRAPH_TABLE(graph_social MATCH
 (a IS person WHERE a.id=1)-[e IS knows]->{0}(b IS person)
 COLUMNS(a.id AS source,b.id AS destination,COUNT(e.id) AS hops)) g;
@@ -63,6 +63,13 @@ SELECT * FROM GRAPH_TABLE(graph_social MATCH
 COLUMNS(b.id AS destination,COUNT(e.id) AS hops,JSON_ARRAYAGG(e.id) AS edge_ids)) g;
 destination	hops	edge_ids
 3	2	[11, 12]
+SELECT COUNT(*) AS target_filtered_paths
+FROM GRAPH_TABLE(graph_social MATCH
+(a IS person WHERE a.id=1)-[e IS knows]->{1,2}
+(b IS person WHERE b.age>100)
+COLUMNS(b.id AS destination,COUNT(e.id) AS hops)) g;
+target_filtered_paths
+0
 reverse_walk_and_repeated_elements
 SELECT * FROM GRAPH_TABLE(graph_social MATCH
 (a IS person WHERE a.id=3)<-[e IS knows]-{1,2}(b IS person)

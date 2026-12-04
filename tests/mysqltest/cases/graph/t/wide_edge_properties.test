@@ -16,10 +16,9 @@ CREATE PROPERTY GRAPH gpm
 VERTEX TABLES(gpm_v KEY(id) LABEL node PROPERTIES(id))
 EDGE TABLES(gpm_e KEY(eid,part) SOURCE KEY(src) REFERENCES gpm_v(id)
  DESTINATION KEY(dst) REFERENCES gpm_v(id) LABEL link PROPERTIES(eid,part,note,doc));
-# The original temporary JSON allocations accumulated until an entire edge page
-# was consumed. Check complete wide results, including nested JSON and a second
-# page/partition, without raising the default query work-area budget.
---echo wide_payload_full_and_index
+# Check text and JSON properties across both partitions, in path arrays and
+# step rows, before and after adding edge indexes.
+--echo wide_edge_properties_in_paths_and_steps
 --let $passes=2
 while ($passes)
 {

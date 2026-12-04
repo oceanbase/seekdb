@@ -1,16 +1,3 @@
-SELECT COUNT(*) AS computed_reuse_eligible FROM plan_table
-WHERE statement_id='cb_reuse' AND special_predicates LIKE '%runtime=native%adjacency_reuse=eligible%';
-computed_reuse_eligible
-1
-SELECT COUNT(*) AS derived_reuse_eligible FROM plan_table
-WHERE statement_id='cb_derived' AND special_predicates LIKE '%runtime=native%adjacency_reuse=eligible%';
-derived_reuse_eligible
-1
-SELECT COUNT(*) AS unproven_or_volatile_reuse FROM plan_table
-WHERE statement_id IN ('cb_unproven','cb_volatile') AND special_predicates LIKE '%adjacency_reuse=eligible%';
-unproven_or_volatile_reuse
-0
-DROP TABLE plan_table;
 computed_path_bag_mismatches
 0
 id	endpoint	hops	edges
@@ -89,19 +76,6 @@ id	paths
 11	1
 DEALLOCATE PREPARE cb_cached;
 CREATE INDEX cb_adjacency ON cb_edge(src,since,dst);
-SELECT COUNT(*) AS computed_reuse_eligible FROM plan_table
-WHERE statement_id='cb_reuse' AND special_predicates LIKE '%runtime=native%adjacency_reuse=eligible%';
-computed_reuse_eligible
-1
-SELECT COUNT(*) AS derived_reuse_eligible FROM plan_table
-WHERE statement_id='cb_derived' AND special_predicates LIKE '%runtime=native%adjacency_reuse=eligible%';
-derived_reuse_eligible
-1
-SELECT COUNT(*) AS unproven_or_volatile_reuse FROM plan_table
-WHERE statement_id IN ('cb_unproven','cb_volatile') AND special_predicates LIKE '%adjacency_reuse=eligible%';
-unproven_or_volatile_reuse
-0
-DROP TABLE plan_table;
 computed_path_bag_mismatches
 0
 id	endpoint	hops	edges

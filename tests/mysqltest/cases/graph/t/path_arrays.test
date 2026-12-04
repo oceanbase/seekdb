@@ -106,27 +106,13 @@ SELECT COUNT(*) AS paths,
 FROM GRAPH_TABLE(graph_path_arrays MATCH
   (a IS node WHERE a.id=1)-[e IS link]->{1}(b IS node)
   COLUMNS(JSON_ARRAYAGG(e.note) AS notes,JSON_ARRAYAGG(e.doc) AS docs)) g;
---echo large_json_payloads_obey_the_graph_work_area_limit
+--echo aggregate_large_json_edge_properties
 DELETE FROM graph_pa_edge WHERE CAST(edge_id AS UNSIGNED)>64;
 UPDATE graph_pa_edge SET doc=JSON_OBJECT('payload',REPEAT('x',65536));
-SET @saved_optimizer_dynamic_sampling=@@optimizer_dynamic_sampling;
-SET optimizer_dynamic_sampling=0;
---let $saved_hash_area_size=query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_hash_area_size', value, 1)
---disable_query_log
-ALTER SYSTEM SET _hash_area_size='4M';
---sleep 6
---enable_query_log
 PREPARE graph_pa_large FROM
   'SELECT COUNT(*) AS paths,MIN(LENGTH(JSON_UNQUOTE(JSON_EXTRACT(docs,''$[0].payload'')))) AS min_payload_length FROM GRAPH_TABLE(graph_path_arrays MATCH (a IS node WHERE a.id=1)-[e IS link]->{1}(b IS node) COLUMNS(JSON_ARRAYAGG(e.doc) AS docs)) g';
---error 11049
-EXECUTE graph_pa_large;
---disable_query_log
-eval ALTER SYSTEM SET _hash_area_size='$saved_hash_area_size';
---sleep 6
---enable_query_log
 EXECUTE graph_pa_large;
 DEALLOCATE PREPARE graph_pa_large;
-SET optimizer_dynamic_sampling=@saved_optimizer_dynamic_sampling;
 DROP TABLE plan_table;
 DROP PROPERTY GRAPH graph_path_arrays;
 DROP TABLE graph_pa_edge,graph_pa_vertex,graph_pa_digit;

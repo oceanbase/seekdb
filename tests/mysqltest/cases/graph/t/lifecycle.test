@@ -36,6 +36,11 @@ DROP TABLE plan_table;
 --enable_query_log
 PREPARE graph_native_cached FROM 'SELECT * FROM GRAPH_TABLE(graph_social MATCH(a IS person WHERE a.id=1)-[e IS knows]->{1,2}(b IS person) COLUMNS(b.id AS destination,JSON_ARRAYAGG(e.id) AS edges)) g ORDER BY destination,CAST(edges AS CHAR)';
 EXECUTE graph_native_cached;
+# Run the same SELECT again after graph_social is recreated with different tables.
+SELECT * FROM GRAPH_TABLE(graph_social MATCH
+ (a IS person WHERE a.id=1)-[e IS knows]->{1,2}(b IS person)
+ COLUMNS(b.id AS destination,JSON_ARRAYAGG(e.id) AS edges)) g
+ ORDER BY destination,CAST(edges AS CHAR);
 --echo base_table_rows_before_dropping_graph
 SELECT * FROM graph_person ORDER BY id;
 SELECT * FROM graph_company ORDER BY id;
@@ -56,7 +61,11 @@ INSERT INTO graph_remap_edge VALUES(70,1,7),(71,1,7),(72,7,8);
 CREATE PROPERTY GRAPH graph_social VERTEX TABLES(graph_remap_vertex KEY(id) LABEL person PROPERTIES(id))
  EDGE TABLES(graph_remap_edge KEY(id) SOURCE KEY(src) REFERENCES graph_remap_vertex(id)
  DESTINATION KEY(dst) REFERENCES graph_remap_vertex(id) LABEL knows PROPERTIES(id));
---echo cached_native_path_uses_recreated_graph_mapping
+--echo queries_use_recreated_graph_mapping
+SELECT * FROM GRAPH_TABLE(graph_social MATCH
+ (a IS person WHERE a.id=1)-[e IS knows]->{1,2}(b IS person)
+ COLUMNS(b.id AS destination,JSON_ARRAYAGG(e.id) AS edges)) g
+ ORDER BY destination,CAST(edges AS CHAR);
 EXECUTE graph_native_cached;
 --echo truncate_rebinds_shared_graph_mappings_and_prepared_plans
 CREATE PROPERTY GRAPH graph_remap_shared VERTEX TABLES(graph_remap_vertex KEY(id) LABEL person PROPERTIES(id))
