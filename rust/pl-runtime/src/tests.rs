@@ -3066,6 +3066,52 @@ fn compiled_enum_set_locals_preserve_labels_across_domains_and_sql() {
 }
 
 #[test]
+fn enum_set_arithmetic_assignment_keeps_the_sql_operand_domains() {
+    use crate::compiler::{compile_routine, CommandKind, Parameter, QueryMode};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{EnumSetId, EnumSetInner, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let collation = TextCollation::Utf8mb4GeneralCi;
+    let domains = [EnumSetKind::Enum, EnumSetKind::Set].map(|kind| {
+        EnumSetType::new(kind, [b"z".as_slice(), b"a"].into_iter().map(Arc::from).collect(), collation).unwrap()
+    });
+    let params = [
+        Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false },
+        Parameter { name: b"members", ty: SqlType::EnumSet(EnumSetId(1)), output: false },
+        Parameter { name: b"result", ty: integer, output: true },
+    ];
+    let source = b"BEGIN SET result=COALESCE(category+0,8)+members+0; SET result=result+1; END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    assert!(compile_routine(parsed.root(), source, &params, None, CompileOptions {
+        signature_enum_sets: &domains, ..COMPILE_OPTIONS
+    }).unwrap().is_none());
+    let options = CompileOptions {
+        signature_enum_sets: &domains,
+        sql_argument_type: &|sql, inputs, context| {
+            assert_eq!(sql, b"COALESCE(?+0,8)+?+0");
+            assert!(matches!(inputs, [SqlType::EnumSetInner(EnumSetKind::Enum, _), SqlType::EnumSetInner(EnumSetKind::Set, _)]));
+            assert_eq!(context, SqlOperandContext::ScalarFunction);
+            Some(SqlArgumentType::HostOnly)
+        },
+        ..COMPILE_OPTIONS
+    };
+    let body = compile_routine(parsed.root(), source, &params, None, options).unwrap().unwrap();
+    let [command] = body.sql_commands.as_slice() else { panic!("expected only the ENUM/SET computation to use SQL") };
+    assert!(matches!(command.kind, CommandKind::SqlValue { mode: QueryMode::Declared, is_query: false, .. }));
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![Value::Null, Value::Set(3), Value::Null]).unwrap();
+    let query = run_to_query(&mut runtime, frame);
+    assert_eq!(query.bindings, [Value::Null, Value::EnumSetInner(Arc::new(EnumSetInner {
+        kind: EnumSetKind::Set, numeric: 3, label: Arc::from(&b"z,a"[..]),
+    }))]);
+    runtime.resume(query.id, SqlReply::Values(vec![Value::Signed(11)]), WarningWindow::default()).unwrap();
+    assert!(matches!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion { outputs, .. })))
+        if outputs == [Value::Signed(12)]));
+}
+
+#[test]
 fn compiled_enum_signature_converts_between_local_and_result_domains() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};

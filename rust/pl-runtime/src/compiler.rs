@@ -4670,6 +4670,19 @@ impl<'a> Binder<'a> {
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
+        if matches!(target, SqlType::Integer(_))
+            && matches!(input, Input::Arithmetic(..) | Input::Quotient(_) | Input::Choice(_))
+            && matches!(self.input_type(input), Err(CompileError::Unsupported))
+            && sql_parser::uses_arithmetic_operands(syntax, |node| {
+                identifier(node).and_then(|name| self.lookup(name))
+                    .is_some_and(|binding| matches!(binding.ty, SqlType::EnumSet(_)))
+            })
+        {
+            let expression = PlSqlExpression::validated_local_scalar(syntax).ok_or(CompileError::Unsupported)?;
+            let BoundSqlValue { command, bindings, .. } =
+                self.bind_sql_value(&expression, Some(target), QueryMode::Declared)?;
+            return Ok(BoundAssignment::Host(command, bindings));
+        }
         if matches!(target, SqlType::Text(_) | SqlType::Blob(_)) && matches!(input, Input::TextBuiltin(_)) {
             let expression = PlSqlExpression::function(syntax).ok_or(CompileError::Unsupported)?;
             let BoundSqlValue { command, bindings, .. } =

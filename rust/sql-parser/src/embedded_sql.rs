@@ -187,6 +187,11 @@ impl<'a> PlSqlExpression<'a> {
             .then_some(Self { expression, is_query: false, requires_function: false, complete_scalar: false })
     }
 
+    /// A local scalar whose SQL type must be checked before installing the body.
+    pub fn validated_local_scalar(expression: &'a Node) -> Option<Self> {
+        Self::local_scalar(expression).map(|expression| Self { complete_scalar: true, ..expression })
+    }
+
     /// Bind hosts that consume the result type of the complete scalar expression.
     pub fn complete_scalar(expression: &'a Node) -> Option<Self> {
         let mut requires_function = false;
@@ -306,6 +311,39 @@ pub enum ParameterDefaultExpression {
     Scalar,
     Variable,
     StoredFunction { count: usize, reads_variables: bool },
+}
+
+pub fn uses_arithmetic_operands(expression: &Node, matches_operand: impl Fn(&Node) -> bool) -> bool {
+    use crate::BinaryOperator;
+
+    let mut pending = vec![expression];
+    let mut found = false;
+    while let Some(node) = pending.pop() {
+        if let Some(binary) = node.as_binary().filter(|binary| matches!(binary.operator(),
+            BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Multiply
+            | BinaryOperator::Divide | BinaryOperator::IntegerDivide | BinaryOperator::Modulo))
+        {
+            for operand in [binary.left(), binary.right()] {
+                if matches_operand(operand.unparenthesized()) {
+                    found = true;
+                } else {
+                    pending.push(operand);
+                }
+            }
+        } else {
+            if matches_operand(node) {
+                return false;
+            }
+            pending.extend(&node.children);
+        }
+    }
+    found
+}
+
+pub fn uses_arithmetic_parameters(expression: &Node, parameters: &[usize]) -> bool {
+    uses_arithmetic_operands(expression, |node| {
+        node.kind() == Kind::Parameter && parameters.contains(&crate::expression::placeholder_index(node))
+    })
 }
 
 fn synthetic_scalar_projection(expression: &Node) -> Option<&Node> {

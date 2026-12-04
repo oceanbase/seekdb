@@ -2255,8 +2255,12 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ParsedSql 
     }
   }
   ParamStore parameters{ObWrapperAllocator(context.allocator_)};
+  std::vector<size_t> enum_set_operands;
   for (size_t slot = 0; OB_SUCC(ret) && slot < count; ++slot) {
     const auto &binding = bindings.at(start + slot);
+    if (binding.meta_.is_enumset_inner_type()) {
+      enum_set_operands.push_back(slot);
+    }
     ObObjParam parameter;
     parameter.set_null();
     parameter.set_param_meta(sql_boundary_meta(binding.meta_));
@@ -2274,9 +2278,13 @@ static int prepare_sql_scalar(NativeSqlPrepareContext &context, const ParsedSql 
   ObSEArray<ObUDFInfo, 1> functions;
   ObSEArray<ObOpRawExpr *, 2> operators;
   auto &factory = context.ast_.get_expr_factory();
+  // The bound-parameter resolver restores ENUM/SET from the inner SQL type.
+  // Typed NULL probes have no labels, so only direct arithmetic can use this path.
+  const bool restore_enum_set = OB_SUCC(ret) && !enum_set_operands.empty()
+      && peg::uses_arithmetic_parameters(*parsed.statement(), {enum_set_operands.data(), enum_set_operands.size()});
   OZ (ObRawExprUtils::build_raw_expr(factory, context.session_, &checker, nullptr, T_PL_SCOPE,
       nullptr, &parameters, nullptr, *parsed.statement(), parsed.source(), expression, columns,
-      variables, aggregates, windows, subqueries, functions, operators, false));
+      variables, aggregates, windows, subqueries, functions, operators, restore_enum_set));
   CK (OB_NOT_NULL(expression));
   CK ((functions_mode != StoredFunctions::Disallowed || columns.empty())
       && aggregates.empty() && windows.empty() && subqueries.empty() && functions.empty());

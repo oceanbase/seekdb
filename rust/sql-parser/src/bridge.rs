@@ -2331,6 +2331,7 @@ pub(crate) mod ffi {
         unsafe fn expression_literal<'a>(expression: &'a Node) -> ExpressionLiteral<'a>;
         fn integer_literal_value(literal: &Node) -> u64;
         fn placeholder_index(parameter: &Node) -> usize;
+        fn uses_arithmetic_parameters(expression: &Node, parameters: &[usize]) -> bool;
         fn parenthesized_expression(expression: &Node) -> &Node;
         fn odbc_action(expression: &Node) -> OdbcAction;
         fn odbc_operand(expression: &Node) -> &Node;
@@ -2652,7 +2653,7 @@ use crate::statistics::{
 use crate::expression::{cast_array, weight_string_definition, weight_string_level};
 
 use crate::lex::{decode_binary_literal, identifier_requires_quotes};
-use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql};
+use crate::embedded_sql::{embedded_sql_symbols, rewrite_embedded_sql, uses_arithmetic_parameters};
 
 use crate::parameterize::{parameterize, classify_parameter_tokens, rewrite_parameter_sql, fold_parameter_in_lists, unchecked_parameter_types};
 
