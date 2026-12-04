@@ -546,6 +546,40 @@ mod ffi {
         existing_version: i64,
     }
 
+    struct ViewMockParent {
+        code: i32,
+        present: bool,
+    }
+
+    enum ViewTargetKind {
+        UserView,
+        SystemView,
+        Other,
+    }
+
+    struct ViewTargetLookup {
+        code: i32,
+        present: bool,
+        id: u64,
+        kind: ViewTargetKind,
+    }
+
+    enum ViewNameStatus {
+        Ready,
+        ServiceError,
+        Occupied,
+        Missing,
+        WrongObject,
+        SystemViewDisabled,
+    }
+
+    struct ViewNameResult {
+        status: ViewNameStatus,
+        code: i32,
+        has_existing: bool,
+        id: u64,
+    }
+
     struct PrefetchDatabaseId {
         code: i32,
         present: bool,
@@ -5989,6 +6023,10 @@ mod ffi {
             catalog: Pin<&mut CreateLikeCatalog>, side: CreateLikeSide, database: u64,
         ) -> CreateLikeTable;
         fn read_create_like_source(catalog: Pin<&mut CreateLikeCatalog>, id: u64) -> CreateLikeSource;
+        type ViewNameCatalog;
+        fn lookup_view_mock_parent(catalog: Pin<&mut ViewNameCatalog>) -> ViewMockParent;
+        fn lookup_view_target(catalog: Pin<&mut ViewNameCatalog>) -> ViewTargetLookup;
+        fn may_replace_system_view(catalog: &ViewNameCatalog) -> bool;
         type CreatePrefetchCatalog;
         fn read_prefetch_database_id(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize) -> PrefetchDatabaseId;
         fn read_prefetch_database_state(catalog: Pin<&mut CreatePrefetchCatalog>, database: u64) -> PrefetchDatabaseState;
@@ -7403,6 +7441,9 @@ mod ffi {
         ) -> SchemaDependencyResult;
         fn resolve_active_ddl_database(catalog: Pin<&mut ActiveDdlDatabaseCatalog>) -> ActiveDdlDatabaseResult;
         fn admit_create_like(catalog: Pin<&mut CreateLikeCatalog>, if_not_exists: bool) -> CreateLikeResult;
+        fn admit_create_view_name(
+            catalog: Pin<&mut ViewNameCatalog>, allow_replacement: bool, require_existing: bool,
+        ) -> ViewNameResult;
         fn prefetch_create_catalog(
             catalog: Pin<&mut CreatePrefetchCatalog>, temporary: bool, inner: bool, parents: usize,
         ) -> PrefetchResult;
@@ -13671,6 +13712,64 @@ fn admit_create_like(catalog: Pin<&mut ffi::CreateLikeCatalog>, if_not_exists: b
         }
     };
     result
+}
+
+struct ViewNameCatalogWire<'a>(Pin<&'a mut ffi::ViewNameCatalog>);
+
+impl crate::create_catalog::ViewNameCatalog for ViewNameCatalogWire<'_> {
+    type Error = i32;
+
+    fn has_mock_parent(&mut self) -> Result<bool, i32> {
+        let found = ffi::lookup_view_mock_parent(self.0.as_mut());
+        service_result(found.code)?;
+        Ok(found.present)
+    }
+
+    fn existing_target(&mut self) -> Result<Option<(u64, crate::create_catalog::ViewTargetKind)>, i32> {
+        use crate::create_catalog::ViewTargetKind;
+
+        let target = ffi::lookup_view_target(self.0.as_mut());
+        service_result(target.code)?;
+        let kind = match target.kind {
+            ffi::ViewTargetKind::UserView => ViewTargetKind::UserView,
+            ffi::ViewTargetKind::SystemView => ViewTargetKind::SystemView,
+            _ => ViewTargetKind::Other,
+        };
+        Ok(target.present.then_some((target.id, kind)))
+    }
+
+    fn may_replace_system_view(&self) -> bool {
+        ffi::may_replace_system_view(self.0.as_ref().get_ref())
+    }
+}
+
+fn admit_create_view_name(
+    catalog: Pin<&mut ffi::ViewNameCatalog>,
+    allow_replacement: bool,
+    require_existing: bool,
+) -> ffi::ViewNameResult {
+    use crate::create_catalog::{admit_view_name, ViewNameError};
+    use ffi::ViewNameStatus as Status;
+
+    let result = admit_view_name(
+        &mut ViewNameCatalogWire(catalog),
+        allow_replacement,
+        require_existing,
+    );
+    let (status, code, existing) = match result {
+        Ok(existing) => (Status::Ready, 0, existing),
+        Err(ViewNameError::Service(code)) => (Status::ServiceError, code, None),
+        Err(ViewNameError::Occupied) => (Status::Occupied, 0, None),
+        Err(ViewNameError::Missing) => (Status::Missing, 0, None),
+        Err(ViewNameError::WrongObject) => (Status::WrongObject, 0, None),
+        Err(ViewNameError::SystemViewDisabled) => (Status::SystemViewDisabled, 0, None),
+    };
+    ffi::ViewNameResult {
+        status,
+        code,
+        has_existing: existing.is_some(),
+        id: existing.unwrap_or_default(),
+    }
 }
 
 fn prefetch_slot(subject: crate::create_catalog::Subject) -> usize {

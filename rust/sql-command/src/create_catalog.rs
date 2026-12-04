@@ -124,6 +124,54 @@ pub(crate) fn admit_copy<C: CopyCatalog>(
     Ok(destination)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ViewTargetKind {
+    UserView,
+    SystemView,
+    Other,
+}
+
+pub(crate) trait ViewNameCatalog {
+    type Error;
+
+    fn has_mock_parent(&mut self) -> Result<bool, Self::Error>;
+    fn existing_target(&mut self) -> Result<Option<(u64, ViewTargetKind)>, Self::Error>;
+    fn may_replace_system_view(&self) -> bool;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ViewNameError<E> {
+    Service(E),
+    Occupied,
+    Missing,
+    WrongObject,
+    SystemViewDisabled,
+}
+
+pub(crate) fn admit_view_name<C: ViewNameCatalog>(
+    catalog: &mut C,
+    allow_replacement: bool,
+    require_existing: bool,
+) -> Result<Option<u64>, ViewNameError<C::Error>> {
+    use ViewNameError::*;
+
+    if catalog.has_mock_parent().map_err(Service)? {
+        return Err(if require_existing { WrongObject } else { Occupied });
+    }
+    let Some((id, kind)) = catalog.existing_target().map_err(Service)? else {
+        return if require_existing { Err(Missing) } else { Ok(None) };
+    };
+    if !allow_replacement {
+        return Err(Occupied);
+    }
+    match kind {
+        ViewTargetKind::UserView => Ok(Some(id)),
+        ViewTargetKind::SystemView if catalog.may_replace_system_view() => Ok(Some(id)),
+        ViewTargetKind::SystemView => Err(SystemViewDisabled),
+        ViewTargetKind::Other => Err(WrongObject),
+    }
+}
+
 pub(crate) trait CatalogPrefetch {
     type Error;
 
@@ -210,6 +258,51 @@ pub(crate) fn prefetch<C: CatalogPrefetch>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ViewCatalog {
+        mock: bool,
+        target: Option<(u64, ViewTargetKind)>,
+        allow_system_ddl: bool,
+        targets_read: usize,
+    }
+
+    impl ViewNameCatalog for ViewCatalog {
+        type Error = ();
+
+        fn has_mock_parent(&mut self) -> Result<bool, ()> {
+            Ok(self.mock)
+        }
+
+        fn existing_target(&mut self) -> Result<Option<(u64, ViewTargetKind)>, ()> {
+            self.targets_read += 1;
+            Ok(self.target)
+        }
+
+        fn may_replace_system_view(&self) -> bool {
+            self.allow_system_ddl
+        }
+    }
+
+    #[test]
+    fn view_name_requires_replacement_and_policy_for_system_views() {
+        use ViewNameError::*;
+
+        let mut catalog = ViewCatalog {
+            mock: false,
+            target: Some((42, ViewTargetKind::SystemView)),
+            allow_system_ddl: false,
+            targets_read: 0,
+        };
+        assert_eq!(admit_view_name(&mut catalog, false, false), Err(Occupied));
+        assert_eq!(admit_view_name(&mut catalog, true, false), Err(SystemViewDisabled));
+        catalog.allow_system_ddl = true;
+        assert_eq!(admit_view_name(&mut catalog, true, true), Ok(Some(42)));
+
+        catalog.mock = true;
+        assert_eq!(admit_view_name(&mut catalog, true, false), Err(Occupied));
+        assert_eq!(admit_view_name(&mut catalog, true, true), Err(WrongObject));
+        assert_eq!(catalog.targets_read, 3);
+    }
 
     struct Like {
         source: Option<CopySource>,

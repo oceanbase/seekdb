@@ -16,6 +16,7 @@
 
  #define USING_LOG_PREFIX RS
  #include "rust/config.h"
+ #include "rust/sql_command.h"
 #include "rootserver/ddl/ob_create_view_helper.h"
  #include "rootserver/ob_table_creator.h"
  #include "sql/resolver/ddl/ob_create_view_resolver.h"
@@ -87,82 +88,79 @@ int ObCreateViewHelper::check_schemas_()
   return ret;
 }
 
- /* check view name confilict
- -- !arg_.if_not_exist
-     view name should not exist
- -- arg_.if_not_exist && arg_.is_alter_view
-     view name must exist and be a view
- -- arg_.if_not_exist && !arg_.is_alter_view
-     view name could exist or not
-     if view name exist, it must be a view
+namespace oceanbase::sql::command
+{
+struct ViewNameCatalog
+{
+  ObSchemaGuardWrapper &guard;
+  const obcall::ObCreateTableArg &arg;
+};
 
--- mysql mode
-   get mock table id with name
-   get table id with name
-*/
+ViewMockParent lookup_view_mock_parent(ViewNameCatalog &catalog) noexcept
+{
+  const auto &schema = catalog.arg.schema_;
+  uint64_t id = OB_INVALID_ID;
+  const int32_t code = catalog.guard.get_mock_fk_parent_table_id(
+      schema.get_database_id(), schema.get_table_name_str(), id);
+  return {code, id != OB_INVALID_ID};
+}
+
+ViewTargetLookup lookup_view_target(ViewNameCatalog &catalog) noexcept
+{
+  const auto &schema = catalog.arg.schema_;
+  uint64_t id = OB_INVALID_ID;
+  ObTableType table_type = MAX_TABLE_TYPE;
+  int64_t version = OB_INVALID_VERSION;
+  const int32_t code = catalog.guard.get_table_id(
+      schema.get_database_id(), schema.get_session_id(), schema.get_table_name_str(), id, table_type, version);
+  auto kind = ViewTargetKind::Other;
+  if (table_type == USER_VIEW) {
+    kind = ViewTargetKind::UserView;
+  } else if (table_type == SYSTEM_VIEW) {
+    kind = ViewTargetKind::SystemView;
+  }
+  return {code, id != OB_INVALID_ID, id, kind};
+}
+
+bool may_replace_system_view(const ViewNameCatalog &) noexcept
+{
+  return config::enable_sys_table_ddl();
+}
+} // namespace oceanbase::sql::command
 
 int ObCreateViewHelper::check_view_name_()
 {
-  int ret = OB_SUCCESS;
-  const ObString &database_name = arg_.db_name_;
-  const ObString &table_name = arg_.schema_.get_table_name();
-  const uint64_t database_id = arg_.schema_.get_database_id();
-  ObTableType table_type = MAX_TABLE_TYPE;
-  int64_t schema_version = OB_INVALID_VERSION;
-  const uint64_t session_id = arg_.schema_.get_session_id();
-  if (OB_FAIL(ret)) {
-    // do nothing
-  } else {
-    uint64_t mock_table_id = OB_INVALID_ID;
-    if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_id(database_id,
-                       table_name, mock_table_id))) {
-    } else if (OB_UNLIKELY(OB_INVALID_ID != mock_table_id)) {
-      if (arg_.is_alter_view_) {
-        ret = OB_ERR_WRONG_OBJECT;
-        ObCStringHelper helper;
-        LOG_USER_ERROR(OB_ERR_WRONG_OBJECT,
-            helper.convert(database_name),
-            helper.convert(table_name), "VIEW");
-      } else {
-        ret = OB_ERR_TABLE_EXIST;
-        LOG_USER_ERROR(OB_ERR_TABLE_EXIST, arg_.schema_.get_table_name_str().length(),
-                   arg_.schema_.get_table_name_str().ptr());
+  using namespace oceanbase::sql::command;
+  const auto &database_name = arg_.db_name_;
+  const auto &table_name = arg_.schema_.get_table_name_str();
+  ViewNameCatalog catalog{schema_guard_wrapper_, arg_};
+  const auto result = admit_create_view_name(catalog, arg_.if_not_exist_, arg_.is_alter_view_);
+  switch (result.status) {
+    case ViewNameStatus::Ready:
+      if (result.has_existing) {
+        orig_table_id_ = result.id;
       }
-    } else if (OB_FAIL(schema_guard_wrapper_.get_table_id(database_id, session_id, table_name,
-                                                  orig_table_id_, table_type, schema_version))) {
-    } else if (OB_INVALID_ID == orig_table_id_) {
-      // view not exist
-      // alter view asks for existed view
-      if (arg_.is_alter_view_) {
-        ret = OB_TABLE_NOT_EXIST;
-        ObCStringHelper helper;
-        LOG_USER_ERROR(OB_TABLE_NOT_EXIST,
-                       helper.convert(database_name),
-                       helper.convert(table_name));
-      }
-    } else {
-      // view should not exist when create view
-      if (!arg_.if_not_exist_) {
-        ret = OB_ERR_TABLE_EXIST;
-        LOG_USER_ERROR(OB_ERR_TABLE_EXIST, arg_.schema_.get_table_name_str().length(),
-                   arg_.schema_.get_table_name_str().ptr());
-      // create or replace / alter view need to check schema type is USER/SYSTEM VIEW
-      } else if (USER_VIEW == table_type
-                 || (config::enable_sys_table_ddl() && SYSTEM_VIEW == table_type)) {
-        // do nothing
-      } else if (SYSTEM_VIEW == table_type) {
-        ret = OB_OP_NOT_ALLOW;
-        LOG_USER_ERROR(OB_OP_NOT_ALLOW, "replace sys view when enable_sys_table_ddl is false");
-      } else {
-        ret = OB_ERR_WRONG_OBJECT;
-        ObCStringHelper helper;
-        LOG_USER_ERROR(OB_ERR_WRONG_OBJECT,
-                       helper.convert(database_name),
-                       helper.convert(table_name), "VIEW");
-      }
+      return OB_SUCCESS;
+    case ViewNameStatus::ServiceError:
+      return result.code;
+    case ViewNameStatus::Occupied:
+      LOG_USER_ERROR(OB_ERR_TABLE_EXIST, table_name.length(), table_name.ptr());
+      return OB_ERR_TABLE_EXIST;
+    case ViewNameStatus::Missing: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_TABLE_NOT_EXIST, helper.convert(database_name), helper.convert(table_name));
+      return OB_TABLE_NOT_EXIST;
     }
+    case ViewNameStatus::WrongObject: {
+      ObCStringHelper helper;
+      LOG_USER_ERROR(OB_ERR_WRONG_OBJECT, helper.convert(database_name), helper.convert(table_name), "VIEW");
+      return OB_ERR_WRONG_OBJECT;
+    }
+    case ViewNameStatus::SystemViewDisabled:
+      LOG_USER_ERROR(OB_OP_NOT_ALLOW, "replace sys view when enable_sys_table_ddl is false");
+      return OB_OP_NOT_ALLOW;
   }
-  return ret;
+  return OB_ERR_UNEXPECTED;
 }
 
 int ObCreateViewHelper::fetch_view_dependencies_()
