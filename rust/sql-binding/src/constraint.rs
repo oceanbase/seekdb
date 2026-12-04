@@ -62,11 +62,20 @@ pub(crate) fn plan_check(
     CheckPlan::Bind { optimizer_flags }
 }
 
-pub(crate) fn bind_stored_check(
-    node: &sql_parser::Node, mut table: Table, relation: usize, context: QueryContext<'_>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoredExpression {
+    Check,
+    GeneratedInteger,
+}
+
+pub(crate) fn bind_stored_expression(
+    node: &sql_parser::Node, mut table: Table, relation: usize, kind: StoredExpression, context: QueryContext<'_>,
     catalog: &impl BindingCatalog,
 ) -> Option<Expression> {
-    table.columns.retain(|column| column.visibility != ColumnVisibility::Hidden && !column.auto_increment);
+    table.columns.retain(|column| {
+        column.visibility != ColumnVisibility::Hidden && !column.auto_increment
+            && (kind != StoredExpression::GeneratedInteger || !column.generated)
+    });
     let tables = [ScopedTable {
         id: RelationId(relation),
         relation: BoundRelation::Table(BoundTable {
@@ -80,9 +89,25 @@ pub(crate) fn bind_stored_check(
     let scope = Namespace::from_tables(&tables);
     let input = OperandInput::read(node, context)?;
     let bound = input.bind(&scope, context, ColumnScope::FieldList, catalog).ok()??;
-    let boolean = matches!(bound,
-        Expression::Predicate(_) | Expression::Boolean(_) | Expression::SignedInteger { .. });
-    (boolean && supported_operand(&bound)).then_some(bound)
+    let supported = match kind {
+        StoredExpression::Check => matches!(bound,
+            Expression::Predicate(_) | Expression::Boolean(_) | Expression::SignedInteger { .. })
+            && supported_operand(&bound),
+        StoredExpression::GeneratedInteger => matches!(bound, Expression::Arithmetic(_))
+            && is_integer_expression(&bound),
+    };
+    supported.then_some(bound)
+}
+
+fn is_integer_expression(expression: &Expression) -> bool {
+    match expression {
+        Expression::Null | Expression::SignedInteger { .. } | Expression::UnsignedInteger { .. } => true,
+        Expression::Column(_) => expression.scalar_type()
+            .is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))),
+        Expression::Arithmetic(arithmetic) => is_integer_expression(&arithmetic.left)
+            && is_integer_expression(&arithmetic.right),
+        _ => false,
+    }
 }
 
 fn supported_operand(expression: &Expression) -> bool {

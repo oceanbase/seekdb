@@ -35,6 +35,7 @@ class ObSelectResolver;
 class ObInsertResolver;
 namespace binding {
 class CatalogReader;
+struct StoredExpressionContext;
 struct StatementBinding;
 struct TableBinding;
 struct TableIndexHint;
@@ -736,6 +737,9 @@ public:
 private:
   int try_lower_stored_check(const peg::Node &node, const TableItem &table, const share::schema::ObTableSchema &schema,
                              ObRawExpr *&expr, bool &handled);
+  int try_lower_stored_expression(const peg::Node &node, const TableItem &table,
+                                  const share::schema::ObTableSchema &schema, ObDMLStmt &stmt,
+                                  binding::StoredExpressionContext mode, ObRawExpr *&expr, bool &handled);
   int resolve_table_check_constraint_items(const TableItem *table_item,
                                            const ObTableSchema *table_schema);
   int resolve_table_constraint_items(const TableItem *table_item,

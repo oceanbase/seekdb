@@ -5005,15 +5005,27 @@ int ObDMLResolver::resolve_generated_column_expr(const ObString &expr_str,
       }
     }
   }
+  ParsedSql parsed;
+  bool handled = false;
+  OZ(ObRawExprUtils::parse_expr_node_from_str(expr_str, expr_factory->get_allocator(), parsed, sql_mode));
+  CK(OB_NOT_NULL(parsed.statement()));
+  if (OB_SUCC(ret) && used_for_generated_column && stmt != nullptr && table_schema != nullptr
+      && column_schema != nullptr && !column_schema->is_hidden()
+      && ob_is_integer_type(column_schema->get_data_type())) {
+    binding::StoredExpressionContext mode{};
+    mode.kind = binding::StoredExpressionKind::GeneratedInteger;
+    mode.no_unsigned_subtraction = is_no_unsigned_subtraction(sql_mode);
+    mode.collation = static_cast<uint16_t>(cs_type);
+    OZ(try_lower_stored_expression(*parsed.statement(), table_item, *table_schema, *stmt,
+                                   mode, ref_expr, handled));
+  }
+  if (OB_SUCC(ret) && !handled) {
+    OZ(ObRawExprUtils::build_generated_column_expr(*expr_factory, *session_info, *parsed.statement(),
+                                                  parsed.source(), ref_expr, columns, table_schema,
+                                                  this, schema_checker_, ObResolverUtils::DISABLE_CHECK,
+                                                  true, true, cs_type));
+  }
   if (OB_FAIL(ret)) {
-    //do nothing
-  } else if (OB_FAIL(ObRawExprUtils::build_generated_column_expr(expr_str,
-                                                                 *expr_factory, *session_info,
-                                                                 sql_mode, cs_type,
-                                                                 ref_expr, columns,
-                                                                 table_schema,
-                                                                 this,
-                                                                 schema_checker_))) {
   } else if (OB_NOT_NULL(column_schema) && column_schema->is_doc_id_column()) {
     bool need_fill = true;
     if (OB_FAIL(get_ddl_schema_in_insert_into_select_clause(ddl_table_schema))) {

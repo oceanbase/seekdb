@@ -3528,41 +3528,61 @@ int ObDMLResolver::try_lower_stored_check(const peg::Node &node, const TableItem
   int ret = OB_SUCCESS;
   handled = false;
   ObDMLStmt *stmt = get_stmt();
-  if (stmt == nullptr || !table.is_basic_table()) {
+  if (stmt == nullptr) {
+    return ret;
+  }
+  const auto *session = params_.session_info_;
+  ObCollationType collation = CS_TYPE_INVALID;
+  OZ(session->get_collation_connection(collation));
+  binding::StoredExpressionContext mode{};
+  mode.kind = binding::StoredExpressionKind::Check;
+  mode.no_unsigned_subtraction = is_no_unsigned_subtraction(session->get_sql_mode());
+  mode.collation = static_cast<uint16_t>(collation);
+  OZ(try_lower_stored_expression(node, table, schema, *stmt, mode, expr, handled));
+  if (OB_SUCC(ret) && handled) {
+    OZ(expr->formalize(session_info_));
+  }
+  return ret;
+}
+
+int ObDMLResolver::try_lower_stored_expression(const peg::Node &node, const TableItem &table,
+                                              const ObTableSchema &schema, ObDMLStmt &stmt,
+                                              binding::StoredExpressionContext mode,
+                                              ObRawExpr *&expr, bool &handled)
+{
+  int ret = OB_SUCCESS;
+  handled = false;
+  if (!table.is_basic_table() || table.ref_id_ != schema.get_table_id()) {
     return ret;
   }
   int64_t index = 0;
-  while (index < stmt->get_table_size() && stmt->get_table_item(index) != &table) {
+  while (index < stmt.get_table_size() && stmt.get_table_item(index) != &table) {
     ++index;
   }
-  if (index == stmt->get_table_size()) {
+  if (index == stmt.get_table_size()) {
     return ret;
   }
-  bool decimal_literals = false;
   int64_t div_precision_increment = 0;
-  ObCollationType collation = CS_TYPE_INVALID;
   const auto *session = params_.session_info_;
-  OZ(ObSQLUtils::check_enable_decimalint(session, decimal_literals));
+  OZ(ObSQLUtils::check_enable_decimalint(session, mode.decimal_literals));
   OZ(session->get_div_precision_increment(div_precision_increment));
-  OZ(session->get_collation_connection(collation));
   ObSEArray<const ObTableSchema *, 1> tables;
   OZ(tables.push_back(&schema));
   if (OB_SUCC(ret)) {
     binding::CatalogReader catalog(params_, tables);
-    const binding::StoredCheckContext mode{static_cast<size_t>(index), decimal_literals,
-        session->get_min_const_integer_precision(), is_no_unsigned_subtraction(session->get_sql_mode()),
-        static_cast<int16_t>(div_precision_increment), static_cast<uint16_t>(collation),
-        ObCharset::charset_type_by_coll(collation) == CHARSET_UTF8MB4};
-    auto value = binding::bind_stored_check_condition(node, catalog.write_target_facts(), mode, catalog);
+    mode.relation = static_cast<size_t>(index);
+    mode.min_integer_precision = session->get_min_const_integer_precision();
+    mode.div_precision_increment = static_cast<int16_t>(div_precision_increment);
+    mode.utf8_connection = ObCharset::charset_type_by_coll(static_cast<ObCollationType>(mode.collation)) == CHARSET_UTF8MB4;
+    auto value = binding::bind_stored_expression(node, catalog.write_target_facts(), mode, catalog);
     if (value.diagnostic.status == binding::BindStatus::Bound) {
       binding::StatementBinding bound;
       bound.operations = std::move(value.operations);
       bound.operands = std::move(value.operands);
       bound.literal_bytes = std::move(value.literal_bytes);
-      binding::BoundExpressions expressions{catalog, *stmt, params_, bound, *this, {}};
+      binding::BoundExpressions expressions{catalog, stmt, params_, bound, *this, {}};
       OZ(expressions.lower(value.expression, expr));
       CK(OB_NOT_NULL(expr));
-      OZ(expr->formalize(session_info_));
       OX(handled = true);
     }
   }

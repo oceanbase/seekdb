@@ -1311,7 +1311,13 @@ mod ffi {
         binary: u64,
     }
 
-    struct StoredCheckContext {
+    enum StoredExpressionKind {
+        Check,
+        GeneratedInteger,
+    }
+
+    struct StoredExpressionContext {
+        kind: StoredExpressionKind,
         relation: usize,
         decimal_literals: bool,
         min_integer_precision: i16,
@@ -1510,8 +1516,8 @@ mod ffi {
             mode: LoadValueContext,
             reader: Pin<&mut CatalogReader>,
         ) -> ScalarBinding;
-        fn bind_stored_check_condition(
-            value: &Node, table: TableFacts, mode: StoredCheckContext, reader: Pin<&mut CatalogReader>,
+        fn bind_stored_expression(
+            value: &Node, table: TableFacts, mode: StoredExpressionContext, reader: Pin<&mut CatalogReader>,
         ) -> ScalarBinding;
     }
 }
@@ -1600,10 +1606,10 @@ fn bind_load_rhs(
     encode_scalar_binding(diagnostic, expression)
 }
 
-fn bind_stored_check_condition(
+fn bind_stored_expression(
     value: &sql_parser::Node,
     table: ffi::TableFacts,
-    mode: ffi::StoredCheckContext,
+    mode: ffi::StoredExpressionContext,
     reader: core::pin::Pin<&mut ffi::CatalogReader>,
 ) -> ffi::ScalarBinding {
     let context = QueryContext {
@@ -1619,9 +1625,15 @@ fn bind_stored_check_condition(
         ..QueryContext::default()
     };
     let catalog = Catalog(std::cell::RefCell::new(reader));
-    let expression = match table_lookup(table) {
-        Ok(RelationLookup::Table(table)) => {
-            crate::constraint::bind_stored_check(value, table, mode.relation, context, &catalog)
+    use crate::constraint::StoredExpression;
+    let kind = match mode.kind {
+        ffi::StoredExpressionKind::Check => Some(StoredExpression::Check),
+        ffi::StoredExpressionKind::GeneratedInteger => Some(StoredExpression::GeneratedInteger),
+        _ => None,
+    };
+    let expression = match (kind, table_lookup(table)) {
+        (Some(kind), Ok(RelationLookup::Table(table))) => {
+            crate::constraint::bind_stored_expression(value, table, mode.relation, kind, context, &catalog)
         }
         _ => None,
     };
