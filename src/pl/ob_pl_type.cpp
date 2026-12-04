@@ -204,9 +204,15 @@ int ObPLDataType::transform_and_add_routine_param(const pl::ObPLRoutineParam *pa
   OZ (param_info.set_param_name(param->get_name()));
   if (OB_FAIL(ret)) {
   } else if (param->get_extern_type() == ObParamExternType::SP_EXTERN_INVALID) {
-    CK (param->get_pl_data_type().is_obj_type());
-    CK (OB_NOT_NULL(param->get_pl_data_type().get_data_type()));
-    OX (param_info.set_param_type(*(param->get_pl_data_type().get_data_type())));
+    const auto &type = param->get_pl_data_type();
+    CK (type.is_obj_type());
+    CK (OB_NOT_NULL(type.get_data_type()));
+    ObIArray<ObString> *labels = nullptr;
+    OZ (type.get_type_info(labels));
+    if (labels != nullptr) {
+      OZ (param_info.set_extended_type_info(*labels));
+    }
+    OX (param_info.set_param_type(*type.get_data_type()));
   } else {
     OX (param_info.set_param_type(ObExtendType));
     OZ (param_info.set_type_name(param->get_type_name()));
@@ -254,15 +260,21 @@ int ObPLDataType::deep_copy(ObPLEnumSetCtx &enum_set_ctx, const ObPLDataType &ot
 
 bool ObPLDataType::operator==(const ObPLDataType &other) const
 {
-  return type_ == other.type_
+  const bool equal = type_ == other.type_
       && type_from_ == other.type_from_
       && (is_obj_type() ? obj_type_ == other.obj_type_ : true)
       && not_null_ == other.not_null_
       && pls_type_ == other.pls_type_
-      && (!is_obj_type() ? user_type_id_ == other.user_type_id_ : true)
-      && (is_enum_or_set_type() //enum or set type maybe not in the same enum_set_ctx_, so check array is equal
-          ? (enum_set_ctx_ != NULL && other.enum_set_ctx_ != NULL && is_array_equal(*(enum_set_ctx_->get_enum_type_info(type_info_id_)), *(other.enum_set_ctx_->get_enum_type_info(other.type_info_id_))))
-          : true);
+      && (!is_obj_type() ? user_type_id_ == other.user_type_id_ : true);
+  if (!equal || !is_enum_or_set_type()) {
+    return equal;
+  }
+  // The two domain definitions may belong to different contexts.
+  ObIArray<ObString> *labels = nullptr;
+  ObIArray<ObString> *other_labels = nullptr;
+  return OB_SUCCESS == get_type_info(labels) && labels != nullptr
+      && OB_SUCCESS == other.get_type_info(other_labels) && other_labels != nullptr
+      && is_array_equal(*labels, *other_labels);
 }
 
 void ObPLDataType::set_data_type(const common::ObDataType &obj_type)
