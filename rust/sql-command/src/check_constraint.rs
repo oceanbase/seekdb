@@ -184,6 +184,89 @@ pub(crate) fn execute_check_rollback<S: CheckRollbackService>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValidationOperation {
+    Add,
+    ChangeState,
+    Other,
+}
+
+pub(crate) struct PublicationConstraint {
+    pub id: u64,
+    pub not_null: bool,
+    pub validated: bool,
+    pub changes_validation: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PublicationError<E> {
+    Service(E),
+    Named(E),
+    InvalidConstraint,
+    HiddenTableMissing,
+    ConstraintMissing,
+}
+
+pub(crate) trait ValidationPublisher {
+    type Error;
+
+    fn prepare(&mut self, added_id: Option<u64>) -> Result<usize, Self::Error>;
+    fn constraint(&mut self, slot: usize) -> Option<PublicationConstraint>;
+    fn prepare_timeout(&mut self) -> Result<(), Self::Error>;
+    fn publish_hidden(&mut self) -> Result<bool, Self::Error>;
+    fn named_column(&mut self) -> Option<u64>;
+    fn mark_column_not_null(&mut self, id: u64) -> Result<(), Self::Error>;
+    fn refresh_named(&mut self) -> Result<bool, Self::Error>;
+    fn is_column_nullable(&mut self, id: u64) -> Result<bool, Self::Error>;
+    fn before_named_publish(&mut self);
+    fn publish_named(&mut self) -> Result<(), Self::Error>;
+}
+
+pub(crate) fn publish_validation<P: ValidationPublisher>(
+    publisher: &mut P, operation: ValidationOperation, target_id: u64, hidden_table: bool,
+) -> Result<(), PublicationError<P::Error>> {
+    use PublicationError::{ConstraintMissing, HiddenTableMissing, InvalidConstraint, Named, Service};
+    use ValidationOperation::{Add, ChangeState};
+
+    let count = publisher.prepare((operation == Add).then_some(target_id)).map_err(Service)?;
+    let mut selected = None;
+    for slot in 0..count {
+        let constraint = publisher.constraint(slot).ok_or(InvalidConstraint)?;
+        if count == 1 || constraint.id == target_id {
+            selected = Some(constraint);
+            break;
+        }
+    }
+    let constraint = selected.ok_or(InvalidConstraint)?;
+    publisher.prepare_timeout().map_err(Service)?;
+    if !constraint.not_null {
+        return Ok(());
+    }
+    if hidden_table {
+        return if publisher.publish_hidden().map_err(Service)? { Ok(()) } else { Err(HiddenTableMissing) };
+    }
+    if !constraint.validated || (operation != Add && !(operation == ChangeState && constraint.changes_validation)) {
+        return Ok(());
+    }
+
+    let prepared = (|| {
+        let column = publisher.named_column().ok_or(InvalidConstraint)?;
+        publisher.mark_column_not_null(column).map_err(Named)?;
+        if publisher.refresh_named().map_err(Named)? {
+            Ok(true)
+        } else if publisher.is_column_nullable(column).map_err(Named)? {
+            Err(ConstraintMissing)
+        } else {
+            Ok(false)
+        }
+    })();
+    publisher.before_named_publish();
+    if prepared? {
+        publisher.publish_named().map_err(Named)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ValidationKind {
     EmptyTable,
@@ -1167,5 +1250,138 @@ mod validation_probe_tests {
         assert_eq!(validate_constraint(&mut probe, ValidationKind::Check, b""),
                    Err(ValidationError::MissingPredicate));
         assert_eq!((probe.syncs, probe.runs), (2, 0));
+    }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Step {
+        Copy(Option<u64>),
+        Read(usize),
+        Timeout,
+        Hidden,
+        Column,
+        Mark(u64),
+        Refresh,
+        Nullable(u64),
+        Sync,
+        Publish,
+    }
+
+    struct Publisher {
+        constraints: Vec<PublicationConstraint>,
+        hidden_present: bool,
+        named_present: bool,
+        nullable: bool,
+        failure: Option<Step>,
+        steps: Vec<Step>,
+    }
+
+    impl Publisher {
+        fn new(not_null: bool) -> Self {
+            Self {
+                constraints: vec![PublicationConstraint {
+                    id: 22, not_null, validated: true, changes_validation: true,
+                }],
+                hidden_present: true, named_present: true, nullable: true, failure: None, steps: Vec::new(),
+            }
+        }
+
+        fn visit(&mut self, step: Step) -> Result<(), Step> {
+            self.steps.push(step);
+            if self.failure == Some(step) { Err(step) } else { Ok(()) }
+        }
+    }
+
+    impl ValidationPublisher for Publisher {
+        type Error = Step;
+
+        fn prepare(&mut self, added_id: Option<u64>) -> Result<usize, Step> {
+            self.visit(Step::Copy(added_id))?;
+            Ok(self.constraints.len())
+        }
+
+        fn constraint(&mut self, slot: usize) -> Option<PublicationConstraint> {
+            self.steps.push(Step::Read(slot));
+            self.constraints.get(slot).map(|constraint| PublicationConstraint { ..*constraint })
+        }
+
+        fn prepare_timeout(&mut self) -> Result<(), Step> {
+            self.visit(Step::Timeout)
+        }
+
+        fn publish_hidden(&mut self) -> Result<bool, Step> {
+            self.visit(Step::Hidden)?;
+            Ok(self.hidden_present)
+        }
+
+        fn named_column(&mut self) -> Option<u64> {
+            self.steps.push(Step::Column);
+            Some(5)
+        }
+
+        fn mark_column_not_null(&mut self, id: u64) -> Result<(), Step> {
+            self.visit(Step::Mark(id))
+        }
+
+        fn refresh_named(&mut self) -> Result<bool, Step> {
+            self.visit(Step::Refresh)?;
+            Ok(self.named_present)
+        }
+
+        fn is_column_nullable(&mut self, id: u64) -> Result<bool, Step> {
+            self.visit(Step::Nullable(id))?;
+            Ok(self.nullable)
+        }
+
+        fn before_named_publish(&mut self) {
+            self.steps.push(Step::Sync);
+        }
+
+        fn publish_named(&mut self) -> Result<(), Step> {
+            self.visit(Step::Publish)
+        }
+    }
+
+    #[test]
+    fn selects_the_task_constraint_and_routes_by_kind_and_visibility() {
+        use Step::*;
+        use ValidationOperation::*;
+        let mut check = Publisher::new(false);
+        assert_eq!(publish_validation(&mut check, Add, 91, false), Ok(()));
+        assert_eq!(check.steps, [Copy(Some(91)), Read(0), Timeout]);
+
+        let mut named = Publisher::new(true);
+        named.constraints.insert(0, PublicationConstraint {
+            id: 11, not_null: false, validated: true, changes_validation: true,
+        });
+        assert_eq!(publish_validation(&mut named, ChangeState, 22, false), Ok(()));
+        assert_eq!(named.steps, [Copy(None), Read(0), Read(1), Timeout, Column, Mark(5), Refresh, Sync, Publish]);
+
+        let mut hidden = Publisher::new(true);
+        hidden.hidden_present = false;
+        assert_eq!(publish_validation(&mut hidden, Other, 22, true), Err(PublicationError::HiddenTableMissing));
+        assert_eq!(hidden.steps, [Copy(None), Read(0), Timeout, Hidden]);
+    }
+
+    #[test]
+    fn a_named_constraint_can_disappear_only_if_the_column_is_already_not_null() {
+        use Step::*;
+        use ValidationOperation::ChangeState;
+        for (nullable, expected) in [(true, Err(PublicationError::ConstraintMissing)), (false, Ok(()))] {
+            let mut publisher = Publisher::new(true);
+            publisher.named_present = false;
+            publisher.nullable = nullable;
+            assert_eq!(publish_validation(&mut publisher, ChangeState, 22, false), expected);
+            assert_eq!(publisher.steps, [Copy(None), Read(0), Timeout, Column, Mark(5), Refresh, Nullable(5), Sync]);
+        }
+
+        let mut failed = Publisher::new(true);
+        failed.failure = Some(Refresh);
+        assert_eq!(publish_validation(&mut failed, ChangeState, 22, false), Err(PublicationError::Named(Refresh)));
+        assert_eq!(failed.steps, [Copy(None), Read(0), Timeout, Column, Mark(5), Refresh, Sync]);
     }
 }

@@ -1146,131 +1146,170 @@ int ObConstraintTask::set_foreign_key_constraint_validated()
   return ret;
 }
 
-int ObConstraintTask::check_column_is_nullable(const uint64_t column_id, bool &is_nullable) const
+namespace oceanbase::sql::command
+{
+struct CheckValidationPublisher
+{
+  const ObAlterTableArg &source;
+  ObAlterTableArg &argument;
+  ObIAllocator &allocator;
+  uint64_t object_id;
+  uint64_t constraint_id;
+  const ObConstraint *selected{};
+};
+
+CheckPublicationPreparation copy_check_validation_publication(
+    CheckValidationPublisher &publisher, bool assign_id, uint64_t id) noexcept
+{
+  auto &argument = publisher.argument;
+  const int ret = ObConstraintTask::deep_copy_table_arg(publisher.allocator, publisher.source, argument);
+  if (ret != OB_SUCCESS) {
+    return {ret, 0};
+  }
+  const auto count = argument.alter_table_schema_.get_constraint_count();
+  if (assign_id) {
+    const auto first = argument.alter_table_schema_.constraint_begin();
+    if (count == 0 || first == nullptr || *first == nullptr) {
+      return {OB_ERR_UNEXPECTED, 0};
+    }
+    (*first)->set_constraint_id(id);
+  }
+  argument.based_schema_object_infos_.reset();
+  argument.index_arg_list_.reset();
+  argument.foreign_key_arg_list_.reset();
+  return {OB_SUCCESS, static_cast<size_t>(count)};
+}
+
+CheckPublicationConstraint select_check_publication_constraint(CheckValidationPublisher &publisher, size_t slot) noexcept
+{
+  const auto &schema = publisher.argument.alter_table_schema_;
+  const auto first = schema.constraint_begin();
+  publisher.selected = first == nullptr ? nullptr : first[slot];
+  if (publisher.selected == nullptr) {
+    return {};
+  }
+  const auto &constraint = *publisher.selected;
+  return {true, constraint.get_constraint_id(), constraint.get_constraint_type() == CONSTRAINT_TYPE_NOT_NULL,
+      constraint.is_validated(), constraint.get_is_modify_validate_flag()};
+}
+
+int32_t prepare_check_publication_timeout(const CheckValidationPublisher &publisher) noexcept
+{
+  int64_t timeout = 0;
+  return ObDDLUtil::get_ddl_rpc_timeout_by_table(*GCTX.schema_service_, publisher.object_id, timeout);
+}
+
+CheckPublicationObject publish_hidden_check_validation(CheckValidationPublisher &publisher) noexcept
+{
+  ObSArray<uint64_t> unused_ids;
+  publisher.argument.ddl_task_type_ = share::MODIFY_NOT_NULL_COLUMN_STATE_TASK;
+  publisher.argument.hidden_table_id_ = publisher.object_id;
+  const int ret = share::local_ddl_serial_call([&] {
+    return ::oceanbase::share::server_service<ObLocalManagementService>()->execute_ddl_task(publisher.argument, unused_ids);
+  });
+  return ret == OB_TABLE_NOT_EXIST ? CheckPublicationObject{OB_SUCCESS, false}
+                                    : CheckPublicationObject{ret, ret == OB_SUCCESS};
+}
+
+CheckPublicationColumn prepare_named_check_publication(CheckValidationPublisher &publisher) noexcept
+{
+  publisher.argument.alter_constraint_type_ = obcall::ObAlterTableArg::DROP_CONSTRAINT;
+  const auto first = publisher.selected->cst_col_begin();
+  return first == nullptr || *first == OB_INVALID_ID ? CheckPublicationColumn{} : CheckPublicationColumn{true, *first};
+}
+
+int32_t mark_check_publication_column_not_null(CheckValidationPublisher &publisher, uint64_t id) noexcept
+{
+  auto &schema = publisher.argument.alter_table_schema_;
+  ObColumnSchemaV2 *column = nullptr;
+  for (int64_t i = 0; i < schema.get_column_count(); ++i) {
+    auto *candidate = schema.get_column_schema_by_idx(i);
+    if (candidate == nullptr) {
+      return OB_ERR_UNEXPECTED;
+    }
+    if (candidate->get_column_id() == id) {
+      column = candidate;
+    }
+  }
+  if (column == nullptr) {
+    return OB_ERR_UNEXPECTED;
+  }
+  column->set_nullable(false);
+  column->drop_not_null_cst();
+  return OB_SUCCESS;
+}
+
+CheckPublicationObject refresh_named_check_publication(CheckValidationPublisher &publisher) noexcept
+{
+  const int ret = ObDDLUtil::refresh_alter_table_arg(*GCTX.schema_service_, publisher.object_id, OB_INVALID_ID, publisher.argument);
+  if (ret == OB_ERR_CONTRAINT_NOT_FOUND) {
+    return {OB_SUCCESS, false};
+  }
+  if (ret != OB_SUCCESS) {
+    LOG_ERROR("failed to refresh name for alter table schema", K(ret));
+  }
+  return {ret, ret == OB_SUCCESS};
+}
+
+CheckPublicationNullability read_check_publication_nullability(
+    const CheckValidationPublisher &publisher, uint64_t id) noexcept
 {
   int ret = OB_SUCCESS;
-  share::schema::ObSchemaGetterGuard schema_guard;
-  const share::schema::ObTableSchema *table_schema = nullptr;
-  const share::schema::ObColumnSchemaV2 *column_schema = nullptr;
-  if (OB_FAIL(share::schema::ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
-      schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( object_id_, table_schema))) {
-  } else if (OB_ISNULL(table_schema)) {
+  bool nullable = false;
+  ObSchemaGetterGuard schema_guard;
+  const ObTableSchema *table = nullptr;
+  const ObColumnSchemaV2 *column = nullptr;
+  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
+  } else if (OB_FAIL(schema_guard.get_table_schema(publisher.object_id, table))) {
+  } else if (table == nullptr) {
     ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_ISNULL(column_schema = table_schema->get_column_schema(column_id))) {
+  } else if ((column = table->get_column_schema(id)) == nullptr) {
     ret = OB_ERR_COLUMN_NOT_FOUND;
   } else {
-    is_nullable = column_schema->is_nullable();
+    nullable = column->is_nullable();
+    if (!nullable) {
+      LOG_INFO("already not null, maybe on retry", "constraint_id", publisher.constraint_id, "column_id", id);
+    }
   }
-  return ret;
+  return {ret, nullable};
 }
+
+void before_named_check_publication(const CheckValidationPublisher &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_BEFORE_SET_CHECK_CONSTRAINT_VALIDATED_BEFORE_ALTER_TABLE);
+}
+
+int32_t publish_named_check_validation(CheckValidationPublisher &publisher) noexcept
+{
+  obcall::ObAlterTableRes result;
+  return share::local_ddl_serial_call([&] {
+    return ::oceanbase::share::server_service<ObLocalManagementService>()->alter_table(publisher.argument, result);
+  });
+}
+} // namespace oceanbase::sql::command
 
 int ObConstraintTask::set_check_constraint_validated()
 {
+  using namespace oceanbase::sql::command;
   int ret = OB_SUCCESS;
-  obcall::ObAlterTableRes res;
-  int64_t rpc_timeout = 0;
-  int64_t tablet_count = 0;
+  auto operation = CheckPublicationOperation::Other;
+  if (alter_table_arg_.alter_constraint_type_ == obcall::ObAlterTableArg::ADD_CONSTRAINT) {
+    operation = CheckPublicationOperation::Add;
+  } else if (alter_table_arg_.alter_constraint_type_ == obcall::ObAlterTableArg::ALTER_CONSTRAINT_STATE) {
+    operation = CheckPublicationOperation::ChangeState;
+  }
   ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
-    if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
-    } else {
-      ObTableSchema::const_constraint_iterator iter = alter_table_arg.alter_table_schema_.constraint_begin();
-      if (obcall::ObAlterTableArg::ADD_CONSTRAINT == alter_table_arg.alter_constraint_type_) {
-        (*iter)->set_constraint_id(target_object_id_);
-      }
-      alter_table_arg.based_schema_object_infos_.reset();
-    }
-    if (OB_FAIL(ret)) {
-    } else {
-      alter_table_arg.index_arg_list_.reset();
-      alter_table_arg.foreign_key_arg_list_.reset();
-      ObTableSchema::constraint_iterator iter = alter_table_arg.alter_table_schema_.constraint_begin_for_non_const_iter();
-      // need to set constraint validate when execute:
-      // 1. alter table modify c1 not null;
-      // 2. alter table modify constraint cst_not_null valdiate.
-      if (alter_table_arg.alter_table_schema_.get_constraint_count() > 1) {
-        for (; iter != alter_table_arg.alter_table_schema_.constraint_end_for_non_const_iter()
-            && OB_SUCC(ret); iter++) {
-          if (OB_ISNULL(iter) || OB_ISNULL(*iter)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (target_object_id_ == (*iter)->get_constraint_id()) {
-            break;
-          }
-        }
-      }
-      if (OB_FAIL(ret)) {
-      } else if (alter_table_arg.alter_table_schema_.constraint_end_for_non_const_iter() == iter) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(*GCTX.schema_service_, object_id_, rpc_timeout))) {
-      } else if (CONSTRAINT_TYPE_NOT_NULL == (*iter)->get_constraint_type()) {
-
-        if (is_table_hidden_) {
-          {
-            // no need to refresh_alter_table_arg because MODIFY_NOT_NULL_COLUMN_STATE_TASK use constraint id instead of name
-            // MySQL mode supports modifying not null columns during offline DDL.
-            ObSArray<uint64_t> unused_ids;
-            alter_table_arg.ddl_task_type_ = share::MODIFY_NOT_NULL_COLUMN_STATE_TASK;
-            alter_table_arg.hidden_table_id_ = object_id_;
-            if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                execute_ddl_task(alter_table_arg, unused_ids); }))) {
-              if (OB_TABLE_NOT_EXIST == ret) {
-                ret = OB_NO_NEED_UPDATE;
-              }
-            }
-          }
-        } else {
-          if ((obcall::ObAlterTableArg::ADD_CONSTRAINT == alter_table_arg.alter_constraint_type_
-                && (*iter)->is_validated())
-              || (obcall::ObAlterTableArg::ALTER_CONSTRAINT_STATE == alter_table_arg.alter_constraint_type_
-                && (*iter)->get_is_modify_validate_flag() && (*iter)->is_validated())) {
-
-            uint64_t column_id = OB_INVALID_ID;
-            {
-              alter_table_arg.alter_constraint_type_ = obcall::ObAlterTableArg::DROP_CONSTRAINT;
-              if (OB_ISNULL((*iter)->cst_col_begin())) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (OB_INVALID_ID != (column_id = *((*iter)->cst_col_begin()))) {
-                ObColumnSchemaV2 *column = NULL;
-                for (int64_t i = 0; i < alter_table_arg.alter_table_schema_.get_column_count(); i++) {
-                  if (alter_table_arg.alter_table_schema_.get_column_schema_by_idx(i)->get_column_id() == column_id) {
-                    column = alter_table_arg.alter_table_schema_.get_column_schema_by_idx(i);
-                  }
-                }
-                if (OB_ISNULL(column)) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else {
-                  column->set_nullable(false);
-                  column->drop_not_null_cst();
-                }
-              }
-              if (OB_FAIL(ret)) {
-              } else if (OB_UNLIKELY(OB_INVALID_ID == column_id)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (OB_FAIL(ObDDLUtil::refresh_alter_table_arg(*GCTX.schema_service_, object_id_, OB_INVALID_ID/*foreign_key_id*/, alter_table_arg))) {
-                if (OB_ERR_CONTRAINT_NOT_FOUND == ret) {
-                  bool is_nullable = false;
-                  if (OB_FAIL(check_column_is_nullable(column_id, is_nullable))) {
-                  } else if (is_nullable) {
-                    ret = OB_ERR_CONTRAINT_NOT_FOUND;
-                  } else {
-                    ret = OB_NO_NEED_UPDATE;
-                    LOG_INFO("already not null, maybe on retry", K(target_object_id_), K(column_id));
-                  }
-                } else {
-                  LOG_ERROR("failed to refresh name for alter table schema", K(ret));
-                }
-              }
-            }
-            DEBUG_SYNC(CONSTRAINT_BEFORE_SET_CHECK_CONSTRAINT_VALIDATED_BEFORE_ALTER_TABLE);
-            if (OB_FAIL(ret)) {
-            } else if (OB_FAIL(share::local_ddl_serial_call([&]{ return ::oceanbase::share::server_service<::oceanbase::rootserver::ObLocalManagementService>()->                alter_table(alter_table_arg, res); }))) {
-            }
-            if (OB_NO_NEED_UPDATE == ret) {
-              ret = OB_SUCCESS;
-            }
-          }
-        }
-      }
+    CheckValidationPublisher publisher{alter_table_arg_, alter_table_arg, allocator, object_id_, target_object_id_};
+    const auto result = publish_check_validation(publisher, operation, target_object_id_, is_table_hidden_);
+    switch (result.status) {
+      case CheckPublicationStatus::Ready: ret = OB_SUCCESS; break;
+      case CheckPublicationStatus::Engine: ret = result.code; break;
+      case CheckPublicationStatus::Named: ret = result.code == OB_NO_NEED_UPDATE ? OB_SUCCESS : result.code; break;
+      case CheckPublicationStatus::HiddenTableMissing: ret = OB_NO_NEED_UPDATE; break;
+      case CheckPublicationStatus::ConstraintMissing: ret = OB_ERR_CONTRAINT_NOT_FOUND; break;
+      case CheckPublicationStatus::InvalidConstraint:
+      default: ret = OB_ERR_UNEXPECTED; break;
     }
   }
   return ret;

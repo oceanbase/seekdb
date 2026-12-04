@@ -319,6 +319,24 @@ struct CheckValidationRow;
 int32_t prepare_check_validation(CheckValidationReader &reader, rust::Slice<const uint8_t> predicate) noexcept;
 void before_check_validation_query(CheckValidationReader &reader) noexcept;
 CheckValidationRow query_check_validation(CheckValidationReader &reader) noexcept;
+struct CheckValidationPublisher;
+struct CheckPublicationPreparation;
+struct CheckPublicationConstraint;
+struct CheckPublicationColumn;
+struct CheckPublicationObject;
+struct CheckPublicationNullability;
+CheckPublicationPreparation copy_check_validation_publication(
+    CheckValidationPublisher &publisher, bool assign_id, uint64_t id) noexcept;
+CheckPublicationConstraint select_check_publication_constraint(CheckValidationPublisher &publisher, size_t slot) noexcept;
+int32_t prepare_check_publication_timeout(const CheckValidationPublisher &publisher) noexcept;
+CheckPublicationObject publish_hidden_check_validation(CheckValidationPublisher &publisher) noexcept;
+CheckPublicationColumn prepare_named_check_publication(CheckValidationPublisher &publisher) noexcept;
+int32_t mark_check_publication_column_not_null(CheckValidationPublisher &publisher, uint64_t id) noexcept;
+CheckPublicationObject refresh_named_check_publication(CheckValidationPublisher &publisher) noexcept;
+CheckPublicationNullability read_check_publication_nullability(
+    const CheckValidationPublisher &publisher, uint64_t id) noexcept;
+void before_named_check_publication(const CheckValidationPublisher &publisher) noexcept;
+int32_t publish_named_check_validation(CheckValidationPublisher &publisher) noexcept;
 struct ConstraintDiagnosticWriter;
 enum class ConstraintDiagnosticTask : uint8_t;
 enum class ConstraintDiagnosticMessage : uint8_t;

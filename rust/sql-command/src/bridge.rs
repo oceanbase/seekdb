@@ -4291,6 +4291,42 @@ mod ffi {
         status: CheckValidationStatus,
     }
 
+    enum CheckPublicationOperation { Add, ChangeState, Other }
+    enum CheckPublicationStatus { Ready, Engine, Named, InvalidConstraint, HiddenTableMissing, ConstraintMissing }
+
+    struct CheckPublicationResult {
+        code: i32,
+        status: CheckPublicationStatus,
+    }
+
+    struct CheckPublicationPreparation {
+        code: i32,
+        count: usize,
+    }
+
+    struct CheckPublicationConstraint {
+        present: bool,
+        id: u64,
+        not_null: bool,
+        validated: bool,
+        changes_validation: bool,
+    }
+
+    struct CheckPublicationColumn {
+        present: bool,
+        id: u64,
+    }
+
+    struct CheckPublicationObject {
+        code: i32,
+        present: bool,
+    }
+
+    struct CheckPublicationNullability {
+        code: i32,
+        nullable: bool,
+    }
+
     struct CheckExpressionReference {
         system_function: bool,
         qualified: bool,
@@ -6606,6 +6642,21 @@ mod ffi {
         fn prepare_check_validation(reader: Pin<&mut CheckValidationReader>, predicate: &[u8]) -> i32;
         fn before_check_validation_query(reader: Pin<&mut CheckValidationReader>);
         fn query_check_validation(reader: Pin<&mut CheckValidationReader>) -> CheckValidationRow;
+        type CheckValidationPublisher;
+        fn copy_check_validation_publication(
+            publisher: Pin<&mut CheckValidationPublisher>, assign_id: bool, id: u64,
+        ) -> CheckPublicationPreparation;
+        fn select_check_publication_constraint(
+            publisher: Pin<&mut CheckValidationPublisher>, slot: usize,
+        ) -> CheckPublicationConstraint;
+        fn prepare_check_publication_timeout(publisher: &CheckValidationPublisher) -> i32;
+        fn publish_hidden_check_validation(publisher: Pin<&mut CheckValidationPublisher>) -> CheckPublicationObject;
+        fn prepare_named_check_publication(publisher: Pin<&mut CheckValidationPublisher>) -> CheckPublicationColumn;
+        fn mark_check_publication_column_not_null(publisher: Pin<&mut CheckValidationPublisher>, id: u64) -> i32;
+        fn refresh_named_check_publication(publisher: Pin<&mut CheckValidationPublisher>) -> CheckPublicationObject;
+        fn read_check_publication_nullability(publisher: &CheckValidationPublisher, id: u64) -> CheckPublicationNullability;
+        fn before_named_check_publication(publisher: &CheckValidationPublisher);
+        fn publish_named_check_validation(publisher: Pin<&mut CheckValidationPublisher>) -> i32;
         type ConstraintDiagnosticWriter;
         fn prepare_constraint_diagnostic(
             writer: Pin<&mut ConstraintDiagnosticWriter>, task: ConstraintDiagnosticTask,
@@ -7974,6 +8025,10 @@ mod ffi {
             reader: Pin<&mut CheckValidationReader>, predicate: &[u8],
             empty_table: bool, check: bool, alter_state: bool,
         ) -> CheckValidationResult;
+        fn publish_check_validation(
+            publisher: Pin<&mut CheckValidationPublisher>, operation: CheckPublicationOperation,
+            target_id: u64, hidden_table: bool,
+        ) -> CheckPublicationResult;
         fn report_constraint_diagnostic(
             writer: Pin<&mut ConstraintDiagnosticWriter>, task: ConstraintDiagnosticTask,
             outcome: ConstraintDiagnosticOutcome, initialized: bool, sql_proxy_available: bool,
@@ -15464,6 +15519,86 @@ fn advance_constraint_validation(
     };
     advance(&mut ConstraintValidationWire(progress), request, initialized, snapshot_version)
         .map_or_else(|code| code, |()| 0)
+}
+
+struct CheckPublicationWire<'a>(Pin<&'a mut ffi::CheckValidationPublisher>);
+
+impl crate::check_constraint::ValidationPublisher for CheckPublicationWire<'_> {
+    type Error = i32;
+
+    fn prepare(&mut self, added_id: Option<u64>) -> Result<usize, i32> {
+        let copy = ffi::copy_check_validation_publication(self.0.as_mut(), added_id.is_some(), added_id.unwrap_or(0));
+        service_result(copy.code)?;
+        Ok(copy.count)
+    }
+
+    fn constraint(&mut self, slot: usize) -> Option<crate::check_constraint::PublicationConstraint> {
+        let item = ffi::select_check_publication_constraint(self.0.as_mut(), slot);
+        item.present.then_some(crate::check_constraint::PublicationConstraint {
+            id: item.id, not_null: item.not_null, validated: item.validated, changes_validation: item.changes_validation,
+        })
+    }
+
+    fn prepare_timeout(&mut self) -> Result<(), i32> {
+        service_result(ffi::prepare_check_publication_timeout(&self.0))
+    }
+
+    fn publish_hidden(&mut self) -> Result<bool, i32> {
+        let result = ffi::publish_hidden_check_validation(self.0.as_mut());
+        service_result(result.code)?;
+        Ok(result.present)
+    }
+
+    fn named_column(&mut self) -> Option<u64> {
+        let column = ffi::prepare_named_check_publication(self.0.as_mut());
+        column.present.then_some(column.id)
+    }
+
+    fn mark_column_not_null(&mut self, id: u64) -> Result<(), i32> {
+        service_result(ffi::mark_check_publication_column_not_null(self.0.as_mut(), id))
+    }
+
+    fn refresh_named(&mut self) -> Result<bool, i32> {
+        let result = ffi::refresh_named_check_publication(self.0.as_mut());
+        service_result(result.code)?;
+        Ok(result.present)
+    }
+
+    fn is_column_nullable(&mut self, id: u64) -> Result<bool, i32> {
+        let result = ffi::read_check_publication_nullability(&self.0, id);
+        service_result(result.code)?;
+        Ok(result.nullable)
+    }
+
+    fn before_named_publish(&mut self) {
+        ffi::before_named_check_publication(&self.0);
+    }
+
+    fn publish_named(&mut self) -> Result<(), i32> {
+        service_result(ffi::publish_named_check_validation(self.0.as_mut()))
+    }
+}
+
+fn publish_check_validation(
+    publisher: Pin<&mut ffi::CheckValidationPublisher>, operation: ffi::CheckPublicationOperation,
+    target_id: u64, hidden_table: bool,
+) -> ffi::CheckPublicationResult {
+    use crate::check_constraint::{publish_validation, PublicationError, ValidationOperation};
+    use ffi::{CheckPublicationOperation as Wire, CheckPublicationStatus as Status};
+    let operation = match operation {
+        Wire::Add => ValidationOperation::Add,
+        Wire::ChangeState => ValidationOperation::ChangeState,
+        _ => ValidationOperation::Other,
+    };
+    let (status, code) = match publish_validation(&mut CheckPublicationWire(publisher), operation, target_id, hidden_table) {
+        Ok(()) => (Status::Ready, 0),
+        Err(PublicationError::Service(code)) => (Status::Engine, code),
+        Err(PublicationError::Named(code)) => (Status::Named, code),
+        Err(PublicationError::InvalidConstraint) => (Status::InvalidConstraint, 0),
+        Err(PublicationError::HiddenTableMissing) => (Status::HiddenTableMissing, 0),
+        Err(PublicationError::ConstraintMissing) => (Status::ConstraintMissing, 0),
+    };
+    ffi::CheckPublicationResult { status, code }
 }
 
 struct CheckValidationWire<'a>(Pin<&'a mut ffi::CheckValidationReader>);
