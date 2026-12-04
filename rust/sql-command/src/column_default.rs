@@ -18,6 +18,7 @@ use sql_parser::{
     decode_binary_literal, default_arguments, default_expression, default_literal, default_source,
     BinaryNotation, DefaultArguments, DefaultForm, LiteralKind, Node, Span,
 };
+use sql_types::BitType;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum StoredDefaultError<E> {
@@ -554,7 +555,11 @@ pub(crate) fn rounds_temporal_literal(same_type: bool, target: LiteralTarget) ->
 }
 
 pub(crate) fn bit_default_fits(value: u64, precision: i32) -> bool {
-    (u64::BITS - value.leading_zeros()).max(1) as i32 <= precision
+    if precision <= 0 {
+        return false;
+    }
+    let width = precision.min(i32::from(BitType::MAX_WIDTH)) as u64;
+    BitType::declare(width).is_some_and(|ty| value <= ty.max_value())
 }
 
 pub(crate) fn trim_char_padding<'a>(mut value: &'a [u8], padding: &[u8]) -> &'a [u8] {
@@ -618,11 +623,13 @@ mod literal_assignment_tests {
 
     #[test]
     fn bit_default_uses_one_digit_for_zero_and_checks_the_full_unsigned_range() {
+        assert!(!bit_default_fits(0, -1));
         assert!(!bit_default_fits(0, 0));
         assert!(bit_default_fits(0, 1));
         assert!(bit_default_fits(7, 3));
         assert!(!bit_default_fits(8, 3));
         assert!(!bit_default_fits(u64::MAX, 63));
         assert!(bit_default_fits(u64::MAX, 64));
+        assert!(bit_default_fits(u64::MAX, 65));
     }
 }
