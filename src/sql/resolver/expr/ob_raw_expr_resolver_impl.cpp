@@ -26,7 +26,6 @@
 #include "lib/json/ob_json_print_utils.h"
 #include "lib/charset/ob_ctype.h"
 #include "sql/pl/ob_pl_resolver.h"
-#include "rust/json.h"
 #include "sql/resolver/dml/ob_inlist_resolver.h"
 #include "sql/resolver/dml/sql_binding_adapter.h"
 
@@ -177,66 +176,6 @@ ObItemType literal_expression_type(peg::LiteralKind kind)
 
 
 
-int infer_json_returning_type(ObIAllocator &allocator, ObString &path,
-                             const ObRawExprResType &declared, bool query,
-                             ObRawExprResType &target, bool &inferred)
-{
-  int ret = OB_SUCCESS;
-  inferred = false;
-  const common::json::PathMetadataResult metadata = common::json::inspect_path(
-      rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(path.ptr()), path.length()), false);
-  if (metadata.status == common::json::Status::Ok
-      && metadata.last_node > JPN_BEGIN_FUNC_FLAG && metadata.last_node < JPN_END_FUNC_FLAG) {
-    const bool json_query = query && declared.get_type() == ObJsonType;
-    const auto string_target = [&](int32_t size) {
-      target.set_type(ObVarcharType);
-      target.set_collation_type(CS_TYPE_INVALID);
-      target.set_length(size);
-      inferred = true;
-    };
-    const auto numeric_target = [&](ObObjType type, ObPrecision precision, ObScale scale) {
-      target.set_type(type);
-      target.set_collation_type(CS_TYPE_INVALID);
-      target.set_precision(precision);
-      target.set_scale(scale);
-      inferred = true;
-    };
-    switch (static_cast<ObJsonPathNodeType>(metadata.last_node)) {
-        case JPN_BOOLEAN:
-        case JPN_BOOL_ONLY:
-          if (!json_query) { string_target(20); }
-          break;
-        case JPN_DATE:
-          if (!query) { numeric_target(ObDateTimeType, 0, 0); }
-          break;
-        case JPN_DOUBLE:
-          if (!query) { numeric_target(ObDoubleType, -1, -85); }
-          break;
-        case JPN_LENGTH:
-        case JPN_SIZE:
-        case JPN_NUM_ONLY:
-        case JPN_NUMBER:
-        case JPN_FLOOR:
-        case JPN_CEILING:
-          if (declared.get_type() == ObNullType || json_query) { string_target(4000); }
-          else { numeric_target(ObNumberType, -1, -85); }
-          break;
-        case JPN_TIMESTAMP:
-          if (!query) { numeric_target(ObTimestampNanoType, 0, 6); }
-          break;
-        case JPN_TYPE:
-        case JPN_STR_ONLY:
-        case JPN_STRING:
-        case JPN_UPPER:
-        case JPN_LOWER:
-          if (!json_query) { string_target(75); }
-          break;
-      default:
-        break;
-    }
-  }
-  return ret;
-}
 }  // namespace
 ObRawExprResolverImpl::ObRawExprResolverImpl(ObExprResolveContext &ctx)
     : ctx_(ctx),
@@ -2776,18 +2715,13 @@ int ObRawExprResolverImpl::process_json_query_node(const peg::Node &node, ObRawE
     const auto literal = peg::expression_literal(*path_node);
     path.assign_ptr(syntax_text(literal.text).ptr(), static_cast<int64_t>(literal.text.size()));
   }
+  // The resolver validates explicit paths with the MySQL grammar, which has no item methods.
   ObJsonPath json_path(path, &ctx_.expr_factory_.get_allocator());
   if (OB_SUCC(ret) && !path.empty() && OB_FAIL(json_path.parse_path())) {
     ret = OB_ERR_JSON_PATH_EXPRESSION_SYNTAX_ERROR;
     LOG_USER_ERROR(OB_ERR_JSON_PATH_EXPRESSION_SYNTAX_ERROR, path.length(), path.ptr());
   }
   OZ(cast_accuracy_check(target, source_text(*document_node)));
-  if (OB_SUCC(ret) && target.get_type() == ObJsonType) {
-    bool inferred = false;
-    ObRawExprResType inferred_type;
-    OZ(infer_json_returning_type(ctx_.expr_factory_.get_allocator(), path, target, true, inferred_type, inferred));
-    if (OB_SUCC(ret) && inferred) target = inferred_type;
-  }
   if (OB_SUCC(ret) && !options.asis && target.get_type() != ObVarcharType
       && target.get_type() != ObLongTextType && target.get_type() != ObJsonType) {
     ret = OB_ERR_INVALID_DATA_TYPE_RETURNING;
