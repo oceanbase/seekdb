@@ -355,13 +355,13 @@ impl<'sql> OperandInput<'sql> {
                 .collect::<Option<Box<[_]>>>()?;
             return Some(Self::CharsetFunction { function, values, charset });
         }
-        if let Some((document, path, arguments)) = json_query_input(node) {
+        if let Some((target, document, path, arguments)) = json_query_input(node) {
             let mut operands = vec![
                 Self::read_nested(document, context, false, depth + 1)?,
                 Self::read_nested(path, context, false, depth + 1)?,
             ];
             operands.extend(arguments.map(|value| Self::Constant(json_option_integer(value))));
-            return Some(Self::JsonDocument(JsonDocumentFunction::Query, "json_query", operands.into_boxed_slice()));
+            return Some(Self::JsonDocument(JsonDocumentFunction::Query(target), "json_query", operands.into_boxed_slice()));
         }
         if let Some((target, arguments)) = json_value_input(node) {
             let operands = arguments.into_iter().map(|argument| match argument {
@@ -878,7 +878,7 @@ impl<'sql> OperandInput<'sql> {
                                 | JsonDocumentFunction::Pretty | JsonDocumentFunction::Quote
                                 | JsonDocumentFunction::Merge | JsonDocumentFunction::MergePatch
                                 | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search
-                                | JsonDocumentFunction::Query | JsonDocumentFunction::Value(_), ..))
+                                | JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_), ..))
                                 && parameters.has_stored_function(context.default_database, name) =>
                         {
                             // The compatibility resolver can bind a stored function used without parentheses.
@@ -980,7 +980,8 @@ impl<'sql> OperandInput<'sql> {
                     Self::JsonDocument(function, name, _) => {
                         let operands = values.into_boxed_slice();
                         let result = match function {
-                            JsonDocumentFunction::Value(target) => json_value(*target, operands, context),
+                            JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_) =>
+                                json_returning(*function, name, operands, context),
                             _ => json_document(*function, name, operands),
                         };
                         let Some(value) = result else {
@@ -1507,12 +1508,15 @@ pub(crate) fn json_option_integer(value: u64) -> Expression {
     Expression::SignedInteger { value: value as i64, length: 1, precision: 1 }
 }
 
-pub(crate) fn json_query_input(node: &Node) -> Option<(&Node, &Node, [u64; 10])> {
+pub(crate) fn json_query_input(node: &Node) -> Option<(CastTarget, &Node, &Node, [u64; 10])> {
     if node.kind() != NodeKind::JsonQuery {
         return None;
     }
     let source = sql_parser::expression::json_query_source(node);
-    if !returns_json(source.target) {
+    let target = json_returning_target(source.target)?;
+    let options = json_query_options(node);
+    let [_, _, _, _, _, asis, _, _, _, multivalue] = options;
+    if target != CastTarget::Json && (asis == 0 || multivalue != 0) {
         return None;
     }
     let path = source.path?;
@@ -1520,7 +1524,7 @@ pub(crate) fn json_query_input(node: &Node) -> Option<(&Node, &Node, [u64; 10])>
     if !text.is_empty() && json::Path::parse_mysql(text).is_err() {
         return None;
     }
-    Some((source.document?, path, json_query_options(node)))
+    Some((target, source.document?, path, options))
 }
 
 pub(crate) enum JsonValueArgument<'sql> {
@@ -1528,24 +1532,30 @@ pub(crate) enum JsonValueArgument<'sql> {
     Constant(Option<u64>),
 }
 
-pub(crate) fn json_value_input(node: &Node) -> Option<(CastTarget, [JsonValueArgument<'_>; 10])> {
-    use sql_parser::expression::{json_document, json_empty_default, json_error_default, json_path, json_returning, scalar_cast_type};
-    use JsonValueArgument::{Constant, Sql};
-    if node.kind() != NodeKind::JsonValue {
-        return None;
-    }
-    let syntax = json_returning(node);
-    let (target, charset) = scalar_cast_type(syntax)?;
+fn json_returning_target(syntax: &Node) -> Option<CastTarget> {
+    let (target, charset) = sql_parser::expression::scalar_cast_type(syntax)?;
     if !charset.is_empty() {
         return None;
     }
     match target {
         CastTarget::Json if returns_json(syntax) => {},
-        CastTarget::Integer(_) | CastTarget::Decimal { zero_precision: false, .. } => {},
+        CastTarget::Integer(_) | CastTarget::Decimal { zero_precision: false, .. }
+        | CastTarget::Float { .. } | CastTarget::Double => {},
+        CastTarget::Temporal { scale, .. } if scale <= 6 => {},
         CastTarget::String { length, kind: StringCastKind::Char | StringCastKind::Binary }
             if length > 0 && length <= 65535 => {},
         _ => return None,
     }
+    Some(target)
+}
+
+pub(crate) fn json_value_input(node: &Node) -> Option<(CastTarget, [JsonValueArgument<'_>; 10])> {
+    use sql_parser::expression::{json_document, json_empty_default, json_error_default, json_path, json_returning};
+    use JsonValueArgument::{Constant, Sql};
+    if node.kind() != NodeKind::JsonValue {
+        return None;
+    }
+    let target = json_returning_target(json_returning(node))?;
     let ([truncate, ascii, on_empty, on_error, mismatch, mismatch_type], default_null) = json_value_options(node);
     if default_null {
         return None;
@@ -1559,13 +1569,19 @@ pub(crate) fn json_value_input(node: &Node) -> Option<(CastTarget, [JsonValueArg
     ]))
 }
 
-pub(crate) fn json_value(target: CastTarget, operands: Box<[Expression]>, context: QueryContext<'_>) -> Option<Expression> {
+pub(crate) fn json_returning(
+    function: JsonDocumentFunction, name: &str, operands: Box<[Expression]>, context: QueryContext<'_>,
+) -> Option<Expression> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
     let mut ty = ColumnType {
         scalar: ScalarType::Json, nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
         length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
+    };
+    let target = match function {
+        JsonDocumentFunction::Query(target) | JsonDocumentFunction::Value(target) => target,
+        _ => return None,
     };
     match target {
         CastTarget::Json => {},
@@ -1601,10 +1617,32 @@ pub(crate) fn json_value(target: CastTarget, operands: Box<[Expression]>, contex
             ty.collation = if kind == StringCastKind::Binary { BINARY_COLLATION } else { context.cast_default_collation };
             ty.length_in_characters = ty.collation != BINARY_COLLATION;
         }
-        _ => return None,
+        CastTarget::Float { .. } | CastTarget::Double => {
+            ty.scalar = if matches!(target, CastTarget::Float { precision } if u32::from(precision) <= f32::MANTISSA_DIGITS) {
+                ScalarType::Float32
+            } else {
+                ScalarType::Float64
+            };
+            ty.length = 0;
+            ty.collation = BINARY_COLLATION;
+        }
+        CastTarget::Temporal { kind, scale } => {
+            ty.scalar = match kind {
+                TemporalCastKind::Date if context.mysql_dates => ScalarType::MysqlDate,
+                TemporalCastKind::Date => ScalarType::Date,
+                TemporalCastKind::DateTime if context.mysql_dates => ScalarType::MysqlDateTime,
+                TemporalCastKind::DateTime => ScalarType::DateTime,
+                TemporalCastKind::Time => ScalarType::Time,
+                TemporalCastKind::Year => ScalarType::Year,
+            };
+            ty.precision = if kind == TemporalCastKind::Year { 4 } else { 0 };
+            ty.scale = scale;
+            ty.length = 0;
+            ty.collation = BINARY_COLLATION;
+        }
     }
     Some(Expression::JsonDocument {
-        function: JsonDocumentFunction::Value(target), name: b"json_value".as_slice().into(), operands, ty: Some(ty),
+        function, name: name.as_bytes().into(), operands, ty: Some(ty),
     })
 }
 
@@ -1643,13 +1681,12 @@ pub(crate) fn json_document(
         | JsonDocumentFunction::Keys | JsonDocumentFunction::Array | JsonDocumentFunction::Object
         | JsonDocumentFunction::ArrayAppend | JsonDocumentFunction::ArrayInsert
         | JsonDocumentFunction::Merge | JsonDocumentFunction::MergePatch
-        | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search
-        | JsonDocumentFunction::Query => Some(ColumnType {
+        | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search => Some(ColumnType {
             scalar: ScalarType::Json,
             nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
             length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
         }),
-        JsonDocumentFunction::Value(_) => return None,
+        JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_) => return None,
     };
     Some(Expression::JsonDocument { function, name: name.as_bytes().into(), operands, ty })
 }

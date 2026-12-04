@@ -108,7 +108,7 @@ pub enum JsonDocumentFunction {
     MergePatch,
     MergePreserve,
     Search,
-    Query,
+    Query(CastTarget),
     Value(CastTarget),
 }
 

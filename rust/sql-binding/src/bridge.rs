@@ -4254,8 +4254,8 @@ impl EncodedExpressions {
                             JsonDocumentFunction::MergePatch => ffi::OperationKind::JsonMergePatch,
                             JsonDocumentFunction::MergePreserve => ffi::OperationKind::JsonMergePreserve,
                             JsonDocumentFunction::Search => ffi::OperationKind::JsonSearch,
-                            JsonDocumentFunction::Query => {
-                                returning = Some((CastTarget::Json, 0));
+                            JsonDocumentFunction::Query(target) => {
+                                returning = Some((target, ty.map_or(0, |ty| ty.collation)));
                                 ffi::OperationKind::JsonQuery
                             }
                             JsonDocumentFunction::Value(target) => {
