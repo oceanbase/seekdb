@@ -1,0 +1,30 @@
+--disable_query_log
+--disable_warnings
+DROP DATABASE IF EXISTS mm_final_sql;
+--enable_warnings
+CREATE DATABASE mm_final_sql;
+USE mm_final_sql;
+CREATE TABLE docs (
+ tenant_id BIGINT, doc_id BIGINT, title VARCHAR(200), tags JSON,
+ created_at DATETIME, visibility VARCHAR(10), allowed_principals JSON,
+ text_vec VECTOR(4), image_vec VECTOR(4), PRIMARY KEY(tenant_id,doc_id));
+INSERT INTO docs VALUES
+ (1,1,'shoe', '["shoe","black"]','2026-01-01','public','[]',[1,0,0,0],[0,1,0,0]),
+ (1,2,'shoe', '["shoe"]','2026-01-02','private','["user:alice"]',[0.8,0.6,0,0],[1,0,0,0]),
+ (1,3,'umbrella', '["shoe","black"]','2026-01-03','private','["group:buyers"]',[0,1,0,0],[0.8,0.6,0,0]),
+ (1,4,'shoe', '["shoe"]','2026-01-04','public','[]',[0.6,0.8,0,0],NULL),
+ (1,5,NULL, '[]','2026-01-05','public','[]',NULL,[0.6,0.8,0,0]),
+ (1,6,'hidden', '["shoe"]','2026-01-06','private','[]',[1,0,0,0],[1,0,0,0]),
+ (2,1,'other tenant', '["shoe"]','2026-01-01','public','[]',[1,0,0,0],[1,0,0,0]),
+ (1,8,NULL, '[]','2026-01-08','public','[]',NULL,NULL);
+
+SELECT GROUP_CONCAT(doc_id ORDER BY doc_id)='1,2,3,4,5,8' AS legal_set FROM docs WHERE tenant_id=1 AND (visibility='public' OR JSON_CONTAINS(allowed_principals, '"user:alice"') OR JSON_CONTAINS(allowed_principals, '"group:buyers"'));
+SELECT GROUP_CONCAT(doc_id ORDER BY doc_id)='1,3' AS tags_all_is_and FROM docs WHERE tenant_id=1 AND (visibility='public' OR JSON_CONTAINS(allowed_principals, '"user:alice"') OR JSON_CONTAINS(allowed_principals, '"group:buyers"')) AND JSON_CONTAINS(tags,'["shoe","black"]');
+SELECT GROUP_CONCAT(doc_id ORDER BY doc_id)='2,3' AS time_half_open FROM docs WHERE tenant_id=1 AND (visibility='public' OR JSON_CONTAINS(allowed_principals, '"user:alice"') OR JSON_CONTAINS(allowed_principals, '"group:buyers"')) AND created_at>='2026-01-02' AND created_at<'2026-01-04';
+SELECT COUNT(*)=6 AS empty_tags_no_filter FROM docs WHERE tenant_id=1 AND (visibility='public' OR JSON_CONTAINS(allowed_principals, '"user:alice"') OR JSON_CONTAINS(allowed_principals, '"group:buyers"')) AND JSON_CONTAINS(tags,'[]');
+SELECT doc_id=2 AS filter_before_topk FROM docs WHERE tenant_id=1 AND (visibility='public' OR JSON_CONTAINS(allowed_principals, '"user:alice"') OR JSON_CONTAINS(allowed_principals, '"group:buyers"')) AND doc_id<>1 AND image_vec IS NOT NULL ORDER BY l2_distance(image_vec,[1,0,0,0]),doc_id LIMIT 1;
+UPDATE docs SET allowed_principals='[]' WHERE tenant_id=1 AND doc_id=2;
+SELECT COUNT(*)=0 AS revocation_visible FROM docs WHERE tenant_id=1 AND (visibility='public' OR JSON_CONTAINS(allowed_principals, '"user:alice"') OR JSON_CONTAINS(allowed_principals, '"group:buyers"')) AND doc_id=2;
+DROP DATABASE mm_final_sql;
+
+--enable_query_log

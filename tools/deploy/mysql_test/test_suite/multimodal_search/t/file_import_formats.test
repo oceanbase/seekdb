@@ -1,0 +1,47 @@
+--disable_query_log
+let $MM_FILE_DIR = $OBSERVER_DIR/data_for_mysqltest_multimodal_search;
+--exec python3 mysql_test/test_suite/multimodal_search/include/prepare_file_data.py "$MM_FILE_DIR"
+--disable_warnings
+DROP DATABASE IF EXISTS mm_final_sql;
+--enable_warnings
+CREATE DATABASE mm_final_sql;
+USE mm_final_sql;
+
+SET SESSION enable_file_sql=ON;
+CREATE TABLE source_docs(id BIGINT PRIMARY KEY,title VARCHAR(200));
+INSERT INTO source_docs VALUES(1,'中文鞋子'),(2,CONCAT('quoted "value"',CHAR(10),'line2'));
+--disable_result_log
+# Keep UNION ALL here: COPY must collect header names after set-query columns are resolved.
+eval COPY (SELECT 1 AS id,'中文鞋子' AS title UNION ALL SELECT 2,CONCAT('quoted "value"',CHAR(10),'line2')) TO '$MM_FILE_DIR/docs.csv' (FORMAT CSV, HEADER);
+--enable_result_log
+CREATE TABLE imported(id BIGINT PRIMARY KEY,title VARCHAR(200));
+eval INSERT INTO imported SELECT id,title FROM read_csv('$MM_FILE_DIR/docs.csv');
+SELECT COUNT(*)=2 AND SUM(a.title=b.title)=2 AS csv_roundtrip FROM imported a JOIN source_docs b ON a.id=b.id;
+TRUNCATE TABLE imported;
+eval INSERT INTO imported SELECT id,title FROM read_json('$MM_FILE_DIR/docs.jsonl',format='newline_delimited');
+SELECT COUNT(*)=2 AND SUM(a.title=b.title)=2 AS jsonl_roundtrip FROM imported a JOIN source_docs b ON a.id=b.id;
+CREATE TABLE nested_docs(id BIGINT PRIMARY KEY,tags JSON,allowed_principals JSON,attrs JSON);
+eval INSERT INTO nested_docs SELECT id,tags,allowed_principals,attrs FROM read_json('$MM_FILE_DIR/docs.jsonl',format='newline_delimited');
+SELECT JSON_CONTAINS(tags,'"中文鞋子"') AND JSON_LENGTH(allowed_principals)=0 AND JSON_UNQUOTE(JSON_EXTRACT(attrs,'$.nested.value'))=CONCAT('quoted "value"',CHAR(10),'line2') AS jsonl_nested_fields FROM nested_docs WHERE id=1;
+SELECT JSON_LENGTH(tags)=0 AND JSON_CONTAINS(allowed_principals,'"user:alice"') AND JSON_LENGTH(attrs)=0 AS jsonl_empty_containers FROM nested_docs WHERE id=2;
+TRUNCATE TABLE imported;
+eval INSERT INTO imported SELECT id,title FROM read_parquet('$MM_FILE_DIR/docs.parquet');
+SELECT COUNT(*)=2 AND SUM(a.title=b.title)=2 AS parquet_roundtrip FROM imported a JOIN source_docs b ON a.id=b.id;
+START TRANSACTION;
+DELETE FROM imported;
+eval INSERT INTO imported SELECT id,title FROM read_csv('$MM_FILE_DIR/docs.csv');
+ROLLBACK;
+SELECT COUNT(*)=2 AS import_rollback FROM imported;
+--disable_result_log
+--error 1062
+eval INSERT INTO imported SELECT id,title FROM read_csv('$MM_FILE_DIR/docs.csv');
+--enable_result_log
+SELECT COUNT(*)=2 AS duplicate_batch_atomic FROM imported;
+SET SESSION enable_file_sql=OFF;
+DROP DATABASE mm_final_sql;
+
+--remove_file $MM_FILE_DIR/docs.csv
+--remove_file $MM_FILE_DIR/docs.jsonl
+--remove_file $MM_FILE_DIR/docs.parquet
+--rmdir $MM_FILE_DIR
+--enable_query_log

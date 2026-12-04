@@ -1,0 +1,41 @@
+{
+  "profile": "development-only",
+  "dimension": 4,
+  "distance": "cosine",
+  "model_version": "public-fixture-v1",
+  "max_top_k": 100,
+  "rerank_window": 50,
+  "weights": {
+    "fts": 1,
+    "text_text": 1,
+    "text_image": 1,
+    "image_image": 1
+  },
+  "budgets": {
+    "fts": 100,
+    "text_text": 100,
+    "text_image": 100,
+    "image_image": 100
+  },
+  "recall_min": 0.95,
+  "ndcg_min": 0.9,
+  "min_queries_per_bucket": 8,
+  "required_buckets": [
+    "image_image/0.01pct",
+    "image_image/0.1pct",
+    "image_image/1pct",
+    "image_image/all",
+    "joint/0.01pct",
+    "joint/0.1pct",
+    "joint/1pct",
+    "joint/all",
+    "text_image/0.01pct",
+    "text_image/0.1pct",
+    "text_image/1pct",
+    "text_image/all",
+    "text_text/0.01pct",
+    "text_text/0.1pct",
+    "text_text/1pct",
+    "text_text/all"
+  ]
+}

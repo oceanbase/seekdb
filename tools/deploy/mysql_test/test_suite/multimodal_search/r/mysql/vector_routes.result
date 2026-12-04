@@ -1,0 +1,12 @@
+text_to_text
+1
+text_to_image
+1
+image_to_image
+1
+missing_image_keeps_text
+1
+missing_both_not_vector_candidate
+1
+compound_key_keeps_tenants
+1

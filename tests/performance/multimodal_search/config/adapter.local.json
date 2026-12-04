@@ -1,0 +1,23 @@
+{
+  "base_url": "http://127.0.0.1:18080",
+  "timeout_seconds": 10,
+  "operations": {
+    "capabilities": "/capabilities",
+    "reset": "/reset",
+    "search": "/search",
+    "upsert": "/upsert",
+    "delete": "/delete",
+    "import_batch": "/import_batch",
+    "wait_ready": "/wait_ready",
+    "checkpoint": "/checkpoint",
+    "read_rows": "/read_rows",
+    "stats": "/stats",
+    "audit": "/audit"
+  },
+  "identity_tokens": {
+    "alice": "test-alice",
+    "bob": "test-bob",
+    "other_tenant": "test-other",
+    "admin": "test-admin"
+  }
+}

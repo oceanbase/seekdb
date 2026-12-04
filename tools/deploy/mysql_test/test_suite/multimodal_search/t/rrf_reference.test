@@ -1,0 +1,18 @@
+--disable_query_log
+--disable_warnings
+DROP DATABASE IF EXISTS mm_final_sql;
+--enable_warnings
+CREATE DATABASE mm_final_sql;
+USE mm_final_sql;
+
+CREATE TABLE ranks(route INT, doc_id BIGINT, r INT, w DOUBLE);
+INSERT INTO ranks VALUES(1,1,1,1),(1,2,2,1),(2,2,1,1),(2,3,2,1);
+SELECT GROUP_CONCAT(doc_id ORDER BY score DESC,doc_id)='2,1,3' AS rrf_order FROM (SELECT doc_id,SUM(w/(60+r)) score FROM ranks GROUP BY doc_id) q;
+SELECT ABS(SUM(w/(60+r))-(1e0/61+1e0/62))<1e-12 AS rank_starts_at_one FROM ranks WHERE doc_id=2;
+DELETE FROM ranks WHERE route=2;
+SELECT ABS(SUM(w/(60+r))-1e0/61)<1e-12 AS missing_route_no_weight_redistribution FROM ranks WHERE doc_id=1;
+INSERT INTO ranks VALUES(1,9,1,1);
+SELECT GROUP_CONCAT(doc_id ORDER BY score DESC,doc_id)='1,9,2' AS tie_doc_id_ascending FROM (SELECT doc_id,SUM(w/(60+r)) score FROM ranks GROUP BY doc_id) q;
+DROP DATABASE mm_final_sql;
+
+--enable_query_log

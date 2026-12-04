@@ -199,6 +199,7 @@ def serve(port):
                 "authorization": self.headers.get("Authorization", ""),
                 "system": system_text,
                 "user": user_text,
+                "embedding_input": body.get("input") if parsed.path.endswith("/embeddings") else None,
             }
             with lock:
                 with open(log_path, "a", encoding="utf-8") as stream:
@@ -243,6 +244,16 @@ def assert_events(port, assertion):
             any("slow-old" in event["user"] for event in events)
             and any("fast-new" in event["user"] for event in events)
         )
+    elif assertion == "typed-embedding":
+        values = [value for event in events
+                  for value in (event.get("embedding_input") or [])]
+        ok = (any(isinstance(v, dict) and v.get("type") == "image_uri"
+                  and v.get("image_uri") == "vec-twenty" and v.get("image_revision") == 7
+                  for v in values)
+              and any(isinstance(v, dict) and v.get("type") == "text"
+                      and v.get("text") == "vec-ten" for v in values)
+              and not any(isinstance(v, dict) and
+                          v.get(v.get("type")) in (None, "") for v in values))
     elif assertion == "embedding":
         ok = any(event["path"].endswith("/embeddings") for event in events)
     else:

@@ -1,0 +1,143 @@
+{
+  "profile": "development-only",
+  "model_dimension": 4,
+  "mock_url": "http://127.0.0.1:19130",
+  "mock_fixture": "model-fixture.jsonl",
+  "quality_config": "quality.json",
+  "searches": "searches.jsonl",
+  "dataset_checksum": "10cddcc72b724dece49000963b6aa607781364920c2b12a10ae87fd345a8d8bd",
+  "build_timeout_seconds": 600,
+  "admin_identity": "admin",
+  "scenarios": {
+    "static": {
+      "windows": [
+        "static-0-writes.jsonl",
+        "static-1-writes.jsonl"
+      ],
+      "checkpoints": [
+        {
+          "name": "initial",
+          "queries": "initial-queries.jsonl",
+          "truth": "initial-truth.jsonl",
+          "expected_rows": "initial-rows.jsonl"
+        },
+        {
+          "name": "static-1",
+          "queries": "static-1-queries.jsonl",
+          "truth": "static-1-truth.jsonl",
+          "expected_rows": "static-1-rows.jsonl"
+        },
+        {
+          "name": "static-2",
+          "queries": "static-2-queries.jsonl",
+          "truth": "static-2-truth.jsonl",
+          "expected_rows": "static-2-rows.jsonl"
+        }
+      ],
+      "load": {
+        "duration_seconds": 10.0,
+        "query_rate": 20.0,
+        "write_rate": 0,
+        "query_concurrency": 32,
+        "write_concurrency": 16,
+        "ready_timeout_seconds": 30,
+        "stats_interval_seconds": 1,
+        "checkpoint_timeout_seconds": 120
+      }
+    },
+    "update": {
+      "windows": [
+        "update-0-writes.jsonl",
+        "update-1-writes.jsonl"
+      ],
+      "checkpoints": [
+        {
+          "name": "initial",
+          "queries": "initial-queries.jsonl",
+          "truth": "initial-truth.jsonl",
+          "expected_rows": "initial-rows.jsonl"
+        },
+        {
+          "name": "update-1",
+          "queries": "update-1-queries.jsonl",
+          "truth": "update-1-truth.jsonl",
+          "expected_rows": "update-1-rows.jsonl"
+        },
+        {
+          "name": "update-2",
+          "queries": "update-2-queries.jsonl",
+          "truth": "update-2-truth.jsonl",
+          "expected_rows": "update-2-rows.jsonl"
+        }
+      ],
+      "load": {
+        "duration_seconds": 10.0,
+        "query_rate": 20.0,
+        "write_rate": 1.0,
+        "query_concurrency": 32,
+        "write_concurrency": 16,
+        "ready_timeout_seconds": 30,
+        "stats_interval_seconds": 1,
+        "checkpoint_timeout_seconds": 120
+      }
+    }
+  },
+  "limits": {
+    "qps_min": null,
+    "p99_max_ms": null,
+    "error_rate_max": 0,
+    "unfinished_rate_max": 0.01,
+    "rss_max_bytes": null,
+    "backlog_max": null,
+    "oldest_task_max_seconds": null,
+    "ready_p99_max_ms": 30000
+  },
+  "targets": {
+    "static": {
+      "qps": null,
+      "p99_ms": null
+    },
+    "update": {
+      "qps": null,
+      "p99_ms": null,
+      "ready_p99_ms": null
+    }
+  },
+  "fixture_caveats": [
+    "Small public dataset; not a memory pressure configuration.",
+    "Lexical scores are development labels, not verified seekdb BM25. Freeze an independent lexical oracle before formal use.",
+    "No crash/recovery or semantic certification is implied."
+  ],
+  "files": {
+    "append-0-7.csv": "454483ea122e8e2faa2c3eb3f9be35bbb83e9616fd9052865f54616e36be0a4e",
+    "append-1-5.csv": "53d477c5068fb6cc8fbf8f3fcfee1d826de062668dafee6ecb3fff2f8c7dcbc6",
+    "base/documents.csv": "cfdfdc92fa6423e99e0011ee67cb1bd5997c9deb81add1580e7feeafc6dac23c",
+    "base/documents.jsonl": "10cddcc72b724dece49000963b6aa607781364920c2b12a10ae87fd345a8d8bd",
+    "base/oracle_documents.jsonl": "1890ecf80393d98849c384a0a9f74ff2eeb0f9c19293186d5817b597eb2e07fe",
+    "base/quality.json": "0f8172780739b7112f6209a598fdf50382c9077ea8db74f01f47560427dac5b5",
+    "base/queries.jsonl": "966bf98a40fcb16b9625fed1513cfc26c1fccf6a8fc2e442db479cdf1514b933",
+    "exact-feasibility.json": "039c02d667f4d106f73e616fb6883762b4b4d0a455525a0601079ac833facae0",
+    "initial-queries.jsonl": "6bd3a7c9a7bf631d6e67ec1b8dc2b6a26c106457c5092a4f70e260f7ebc521ff",
+    "initial-rows.jsonl": "10cddcc72b724dece49000963b6aa607781364920c2b12a10ae87fd345a8d8bd",
+    "initial-truth.jsonl": "aa078dd8ae1e643a45c75dc656e11b44c0abf302177b3348d660a45f2de7e57f",
+    "model-fixture.jsonl": "60d268531c4e67b87eef2c6aa5822af7df706fe77bee3db9c5a01a1a655079c8",
+    "quality.json": "0f8172780739b7112f6209a598fdf50382c9077ea8db74f01f47560427dac5b5",
+    "searches.jsonl": "7626bb51c9459b8f789f927d3868de33b3449101604c4a59e311a94e45ce9730",
+    "static-0-writes.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "static-1-queries.jsonl": "6bd3a7c9a7bf631d6e67ec1b8dc2b6a26c106457c5092a4f70e260f7ebc521ff",
+    "static-1-rows.jsonl": "10cddcc72b724dece49000963b6aa607781364920c2b12a10ae87fd345a8d8bd",
+    "static-1-truth.jsonl": "aa078dd8ae1e643a45c75dc656e11b44c0abf302177b3348d660a45f2de7e57f",
+    "static-1-writes.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "static-2-queries.jsonl": "6bd3a7c9a7bf631d6e67ec1b8dc2b6a26c106457c5092a4f70e260f7ebc521ff",
+    "static-2-rows.jsonl": "10cddcc72b724dece49000963b6aa607781364920c2b12a10ae87fd345a8d8bd",
+    "static-2-truth.jsonl": "aa078dd8ae1e643a45c75dc656e11b44c0abf302177b3348d660a45f2de7e57f",
+    "update-0-writes.jsonl": "0e383d02c3d7bf0dae88201ba4b9f0e67f975fb67a51c425b365e82c7543e2b2",
+    "update-1-queries.jsonl": "913ca5b6d62680996abf0c5b2078fef74c0cce84f7d8f824dd012bf0c86ada55",
+    "update-1-rows.jsonl": "e25329fb3574e128936cdae142910b794ac10d3b04b1815f4dcfaefb86569cab",
+    "update-1-truth.jsonl": "e0063e1898738a5f01a036779afe18335ff896ff853a1d7b44f0c487547a5655",
+    "update-1-writes.jsonl": "78023ba5e2811c5b46590a471ee5bb47e416f1a2a402c8d4c1841b8023f3959a",
+    "update-2-queries.jsonl": "35838f4c72a3eacdcc3db8a7a6662d4dfec3e17ab0c083302e86c06457c0ac5c",
+    "update-2-rows.jsonl": "790c692d6322ba62beee37e9611198284e7e5852ce7aa06c366146aac6556b04",
+    "update-2-truth.jsonl": "ce1321fb1b665d2873d3c9683f3b69a416566d2a3e118ae92badb7d5b9f18b5f"
+  }
+}

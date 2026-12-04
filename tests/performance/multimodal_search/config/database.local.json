@@ -1,0 +1,41 @@
+{
+  "listen_host": "127.0.0.1",
+  "listen_port": 18080,
+  "database": "mm_throughput",
+  "dsn_env": "MULTIMODAL_TEST_DSN",
+  "database_pid_env": "MM_DATABASE_PID",
+  "dataset": "../data",
+  "mock_url": "http://127.0.0.1:19130",
+  "evidence": "/tmp/mm-database-adapter",
+  "snapshot_seconds": 1200,
+  "identities": {
+    "alice": {
+      "tenant_id": 1,
+      "user": "alice",
+      "groups": [
+        "buyers"
+      ]
+    },
+    "bob": {
+      "tenant_id": 1,
+      "user": "bob",
+      "groups": []
+    },
+    "other_tenant": {
+      "tenant_id": 2,
+      "user": "other",
+      "groups": []
+    },
+    "admin": {
+      "tenant_id": null,
+      "user": "admin",
+      "groups": []
+    }
+  },
+  "identity_tokens": {
+    "alice": "test-alice",
+    "bob": "test-bob",
+    "other_tenant": "test-other",
+    "admin": "test-admin"
+  }
+}

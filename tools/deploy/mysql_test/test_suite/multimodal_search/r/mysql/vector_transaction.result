@@ -1,0 +1,10 @@
+own_update_visible
+1
+rollback_restores_vector
+1
+rollback_restores_deleted_row
+1
+delete_reinsert_new_content
+1
+other_tenant_unchanged
+1

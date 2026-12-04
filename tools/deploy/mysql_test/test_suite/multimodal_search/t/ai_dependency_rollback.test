@@ -1,0 +1,68 @@
+--disable_query_log
+--exec python3 mysql_test/test_suite/ai_function/include/ai_column_mock.py start 19129
+--disable_warnings
+DROP DATABASE IF EXISTS mm_final_sql;
+--enable_warnings
+CREATE DATABASE mm_final_sql;
+USE mm_final_sql;
+--disable_result_log
+--error 0,11112
+CALL DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('mm_final_embed_ep');
+--error 0,11118
+CALL DBMS_AI_SERVICE.DROP_AI_MODEL('mm_final_embed');
+--enable_result_log
+CALL DBMS_AI_SERVICE.CREATE_AI_MODEL('mm_final_embed','{"type":"dense_embedding","model_name":"mock-embed"}');
+CALL DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('mm_final_embed_ep','{"ai_model_name":"mm_final_embed","url":"http://127.0.0.1:19129/v1/embeddings","access_key":"local-fixture","provider":"openai","request_model_name":"mock-embed"}');
+CREATE TABLE docs(id BIGINT PRIMARY KEY,text_source VARCHAR(100),image_source VARCHAR(100),tag VARCHAR(20),
+ text_vec VECTOR(4) AI COLUMN(AI_EMBED('mm_final_embed',text_source)) WITH(sync_mode='async',max_retries=2),
+ image_vec VECTOR(4) AI COLUMN(AI_EMBED('mm_final_embed',image_source)) WITH(sync_mode='async',max_retries=2));
+INSERT INTO docs(id,text_source,image_source,tag) VALUES(1,'vec-ten','vec-twenty','initial');
+let $retry = 300;
+let $ready = 0;
+while ($retry)
+{
+ let $ready = `SELECT COUNT(*)=1 FROM docs WHERE id=1 AND text_vec IS NOT NULL AND image_vec IS NOT NULL`;
+ if ($ready == 1)
+ {
+  let $retry = 0;
+ }
+ if ($ready == 0)
+ {
+  --real_sleep 0.1
+  dec $retry;
+ }
+}
+SELECT COUNT(*)=1 AS embeddings_ready FROM docs WHERE id=1 AND text_vec=[10,0,0,0] AND image_vec=[20,0,0,0];
+START TRANSACTION;
+UPDATE docs SET text_source=text_source,image_source=image_source WHERE id=1;
+SELECT text_vec=[10,0,0,0] AND image_vec=[20,0,0,0] AS noop_preserves_vectors FROM docs WHERE id=1;
+SELECT (SELECT COUNT(*) FROM oceanbase.__all_ai_column_task a JOIN oceanbase.__all_table t ON a.table_id=t.table_id JOIN oceanbase.__all_database d ON t.database_id=d.database_id WHERE d.database_name='mm_final_sql' AND t.table_name='docs')=0 AS noop_no_tasks;
+COMMIT;
+START TRANSACTION;
+UPDATE docs SET text_source='vec-zero' WHERE id=1;
+SELECT text_vec IS NULL AND image_vec=[20,0,0,0] AS text_only_invalidation FROM docs WHERE id=1;
+SELECT (SELECT COUNT(*) FROM oceanbase.__all_ai_column_task a JOIN oceanbase.__all_table t ON a.table_id=t.table_id JOIN oceanbase.__all_database d ON t.database_id=d.database_id WHERE d.database_name='mm_final_sql' AND t.table_name='docs')=1 AS one_dependency_task;
+ROLLBACK;
+SELECT text_vec=[10,0,0,0] AND image_vec=[20,0,0,0] AS rollback_restores_modalities FROM docs WHERE id=1;
+START TRANSACTION;
+UPDATE docs SET text_source=text_source,image_source='vec-zero' WHERE id=1;
+SELECT image_vec IS NULL AND text_vec=[10,0,0,0] AS image_only_invalidation FROM docs WHERE id=1;
+ROLLBACK;
+START TRANSACTION;
+UPDATE docs SET tag='metadata' WHERE id=1;
+SELECT text_vec=[10,0,0,0] AND image_vec=[20,0,0,0] AS metadata_keeps_vectors FROM docs WHERE id=1;
+SELECT (SELECT COUNT(*) FROM oceanbase.__all_ai_column_task a JOIN oceanbase.__all_table t ON a.table_id=t.table_id JOIN oceanbase.__all_database d ON t.database_id=d.database_id WHERE d.database_name='mm_final_sql' AND t.table_name='docs')=0 AS metadata_no_tasks;
+ROLLBACK;
+START TRANSACTION;
+INSERT INTO docs(id,text_source,image_source) VALUES(2,'vec-ten','vec-twenty');
+SELECT (SELECT COUNT(*) FROM oceanbase.__all_ai_column_task a JOIN oceanbase.__all_table t ON a.table_id=t.table_id JOIN oceanbase.__all_database d ON t.database_id=d.database_id WHERE d.database_name='mm_final_sql' AND t.table_name='docs')=2 AS insert_two_tasks;
+ROLLBACK;
+SELECT COUNT(*)=0 AS rollback_removes_insert FROM docs WHERE id=2;
+SELECT (SELECT COUNT(*) FROM oceanbase.__all_ai_column_task a JOIN oceanbase.__all_table t ON a.table_id=t.table_id JOIN oceanbase.__all_database d ON t.database_id=d.database_id WHERE d.database_name='mm_final_sql' AND t.table_name='docs')=0 AS rollback_removes_tasks;
+DROP TABLE docs;
+CALL DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('mm_final_embed_ep');
+CALL DBMS_AI_SERVICE.DROP_AI_MODEL('mm_final_embed');
+DROP DATABASE mm_final_sql;
+
+--exec python3 mysql_test/test_suite/ai_function/include/ai_column_mock.py stop 19129
+--enable_query_log

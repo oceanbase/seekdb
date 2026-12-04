@@ -1,0 +1,2 @@
+{"id": 1, "title": "中文鞋子", "tags": ["all", "中文鞋子"], "allowed_principals": [], "attrs": {"enabled": true, "nested": {"value": "quoted \"value\"\nline2"}}}
+{"id": 2, "title": "quoted \"value\"\nline2", "tags": [], "allowed_principals": ["user:alice"], "attrs": {}}

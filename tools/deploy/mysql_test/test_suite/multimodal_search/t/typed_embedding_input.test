@@ -1,0 +1,58 @@
+--disable_query_log
+--exec python3 mysql_test/test_suite/ai_function/include/ai_column_mock.py start 19129
+--disable_warnings
+DROP DATABASE IF EXISTS mm_typed_sql;
+--enable_warnings
+CREATE DATABASE mm_typed_sql;
+USE mm_typed_sql;
+--disable_result_log
+--error 0,11112
+CALL DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('mm_typed_embed_ep');
+--error 0,11118
+CALL DBMS_AI_SERVICE.DROP_AI_MODEL('mm_typed_embed');
+--enable_result_log
+CALL DBMS_AI_SERVICE.CREATE_AI_MODEL('mm_typed_embed','{"type":"dense_embedding","model_name":"mock-embed"}');
+CALL DBMS_AI_SERVICE.CREATE_AI_MODEL_ENDPOINT('mm_typed_embed_ep','{"ai_model_name":"mm_typed_embed","url":"http://127.0.0.1:19129/v1/embeddings","access_key":"local-fixture","provider":"openai"}');
+SELECT AI_EMBED('mm_typed_embed',NULL) IS NULL AS sql_null;
+SELECT AI_EMBED('mm_typed_embed',JSON_OBJECT('type','image_uri','image_uri',NULL)) IS NULL AS missing_image;
+SELECT AI_EMBED('mm_typed_embed',JSON_OBJECT('type','text','text','')) IS NULL AS missing_text;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_column_mock.py assert 19129 no-requests
+CREATE TABLE inputs(id INT PRIMARY KEY,payload JSON);
+INSERT INTO inputs VALUES
+ (1,JSON_OBJECT('type','text','text','vec-ten')),
+ (2,JSON_OBJECT('type','image_uri','image_uri','vec-twenty','image_revision',7)),
+ (3,JSON_OBJECT('type','image_uri','image_uri',NULL));
+CREATE TABLE outputs(id INT PRIMARY KEY,v VECTOR(4));
+INSERT INTO outputs SELECT id,AI_EMBED('mm_typed_embed',payload,4) FROM inputs;
+SELECT COUNT(*)=3 AND SUM(v IS NOT NULL)=2 AS batch_missing_mapping FROM outputs;
+SELECT l2_distance(v,[20,0,0,0])=0 AS image_result FROM outputs WHERE id=2;
+--exec python3 mysql_test/test_suite/ai_function/include/ai_column_mock.py assert 19129 typed-embedding
+CREATE TABLE docs(id INT PRIMARY KEY,uri VARCHAR(100),revision BIGINT,
+ v VECTOR(4) AI COLUMN(AI_EMBED('mm_typed_embed',JSON_OBJECT('type','image_uri','image_uri',NULLIF(uri,''),'image_revision',revision),4)) WITH(sync_mode='async',max_retries=2));
+INSERT INTO docs(id,uri,revision) VALUES(1,'vec-twenty',7);
+let $retry = 300;
+let $ready = 0;
+while ($retry)
+{
+ let $ready = `SELECT COUNT(*)=1 FROM docs WHERE id=1 AND v IS NOT NULL`;
+ if ($ready == 1)
+ {
+  let $retry = 0;
+ }
+ if ($ready == 0)
+ {
+  dec $retry;
+  --sleep 0.1
+ }
+}
+SELECT v IS NOT NULL AND l2_distance(v,[20,0,0,0])=0 AS async_typed_image FROM docs WHERE id=1;
+START TRANSACTION;
+UPDATE docs SET revision=8 WHERE id=1;
+SELECT v IS NULL AS revision_invalidates FROM docs WHERE id=1;
+ROLLBACK;
+SELECT v IS NOT NULL AS rollback_restores FROM docs WHERE id=1;
+DROP DATABASE mm_typed_sql;
+CALL DBMS_AI_SERVICE.DROP_AI_MODEL_ENDPOINT('mm_typed_embed_ep');
+CALL DBMS_AI_SERVICE.DROP_AI_MODEL('mm_typed_embed');
+--exec python3 mysql_test/test_suite/ai_function/include/ai_column_mock.py stop 19129
+--enable_query_log
