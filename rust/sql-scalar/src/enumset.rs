@@ -12,15 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, OverflowPolicy, SqlCollation, TextCollation, TextType, Value, ValueRef};
+use crate::{Error, OverflowPolicy, SqlCollation, TextType, Value, ValueRef};
+use sql_types::{EnumSetKind, EnumSetType};
 use std::cmp::Ordering;
 use std::sync::Arc;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EnumSetKind {
-    Enum,
-    Set,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EnumSetInner {
@@ -29,151 +24,127 @@ pub struct EnumSetInner {
     pub label: Arc<[u8]>,
 }
 
-#[derive(Clone, Debug)]
-pub struct EnumSetType {
-    kind: EnumSetKind,
-    labels: Box<[Arc<[u8]>]>,
-    collation: TextCollation,
+pub(crate) fn cast(definition: &EnumSetType, value: ValueRef<'_>, policy: OverflowPolicy) -> Result<Value, Error> {
+    match value {
+        ValueRef::Null => Ok(Value::Null),
+        ValueRef::Signed(value) => cast_integer(definition, value as u64, policy),
+        ValueRef::Unsigned(value) => cast_integer(definition, value, policy),
+        ValueRef::Text(bytes, text_type)
+            if matches!(text_type.collation, SqlCollation::Native(_)) =>
+        {
+            match definition.kind() {
+                EnumSetKind::Enum => parse_enum(definition, bytes, policy),
+                EnumSetKind::Set => parse_set(definition, bytes, policy),
+            }
+        }
+        _ => Err(Error::TypeMismatch),
+    }
 }
 
-impl EnumSetType {
-    pub fn new(
-        kind: EnumSetKind,
-        labels: Vec<Arc<[u8]>>,
-        collation: TextCollation,
-    ) -> Result<Self, Error> {
-        if labels.is_empty() || labels.len() > usize::from(u16::MAX) {
-            return Err(Error::InvalidProgram);
-        }
-        Ok(Self {
-            kind,
-            labels: labels.into_boxed_slice(),
-            collation,
-        })
-    }
+pub(crate) fn to_text(definition: &EnumSetType, value: ValueRef<'_>, text_type: TextType) -> Result<Value, Error> {
+    let bytes = match (definition.kind(), value) {
+        (_, ValueRef::Null) => return Ok(Value::Null),
+        (EnumSetKind::Enum, ValueRef::Enum(index)) => enum_label(definition, index)?,
+        (EnumSetKind::Set, ValueRef::Set(mask)) => set_labels(definition, mask, false)?,
+        _ => return Err(Error::TypeMismatch),
+    };
+    Ok(Value::Text(bytes, text_type))
+}
 
-    pub fn cast(&self, value: ValueRef<'_>, policy: OverflowPolicy) -> Result<Value, Error> {
-        match value {
-            ValueRef::Null => Ok(Value::Null),
-            ValueRef::Signed(value) => self.cast_integer(value as u64, policy),
-            ValueRef::Unsigned(value) => self.cast_integer(value, policy),
-            ValueRef::Text(bytes, text_type)
-                if matches!(text_type.collation, SqlCollation::Native(_)) =>
-            {
-                match self.kind {
-                    EnumSetKind::Enum => self.parse_enum(bytes, policy),
-                    EnumSetKind::Set => self.parse_set(bytes, policy),
-                }
-            }
-            _ => Err(Error::TypeMismatch),
-        }
-    }
+/// Preserve both representations so the consuming SQL target can select its coercion.
+pub(crate) fn to_inner(definition: &EnumSetType, value: ValueRef<'_>) -> Result<Value, Error> {
+    let (numeric, label) = match (definition.kind(), value) {
+        (_, ValueRef::Null) => return Ok(Value::Null),
+        (EnumSetKind::Enum, ValueRef::Enum(index)) => (u64::from(index), enum_label(definition, index)?),
+        (EnumSetKind::Set, ValueRef::Set(mask)) => (mask, set_labels(definition, mask, true)?),
+        _ => return Err(Error::TypeMismatch),
+    };
+    Ok(Value::EnumSetInner(Arc::new(EnumSetInner { kind: definition.kind(), numeric, label })))
+}
 
-    pub fn to_text(&self, value: ValueRef<'_>, text_type: TextType) -> Result<Value, Error> {
-        let bytes = match (self.kind, value) {
-            (_, ValueRef::Null) => return Ok(Value::Null),
-            (EnumSetKind::Enum, ValueRef::Enum(index)) => self.enum_label(index)?,
-            (EnumSetKind::Set, ValueRef::Set(mask)) => self.set_labels(mask, false)?,
-            _ => return Err(Error::TypeMismatch),
-        };
-        Ok(Value::Text(bytes, text_type))
+fn enum_label(definition: &EnumSetType, index: u16) -> Result<Arc<[u8]>, Error> {
+    match index.checked_sub(1) {
+        None => Ok(Arc::from([])),
+        Some(index) => definition.labels().get(usize::from(index)).cloned().ok_or(Error::DataTruncated),
     }
+}
 
-    /// Preserve both representations so the consuming SQL target can select its coercion.
-    pub fn to_inner(&self, value: ValueRef<'_>) -> Result<Value, Error> {
-        let (numeric, label) = match (self.kind, value) {
-            (_, ValueRef::Null) => return Ok(Value::Null),
-            (EnumSetKind::Enum, ValueRef::Enum(index)) => (u64::from(index), self.enum_label(index)?),
-            (EnumSetKind::Set, ValueRef::Set(mask)) => (mask, self.set_labels(mask, true)?),
-            _ => return Err(Error::TypeMismatch),
-        };
-        Ok(Value::EnumSetInner(Arc::new(EnumSetInner { kind: self.kind, numeric, label })))
+fn set_labels(definition: &EnumSetType, mask: u64, for_inner_value: bool) -> Result<Arc<[u8]>, Error> {
+    if mask > mask_limit(definition) {
+        return Err(Error::DataTruncated);
     }
-
-    fn enum_label(&self, index: u16) -> Result<Arc<[u8]>, Error> {
-        match index.checked_sub(1) {
-            None => Ok(Arc::from([])),
-            Some(index) => self.labels.get(usize::from(index)).cloned().ok_or(Error::DataTruncated),
-        }
-    }
-
-    fn set_labels(&self, mask: u64, for_inner_value: bool) -> Result<Arc<[u8]>, Error> {
-        if mask > self.mask_limit() {
-            return Err(Error::DataTruncated);
-        }
-        let mut bytes = Vec::new();
-        let count = self.labels.len().min(u64::BITS as usize);
-        for (index, label) in self.labels.iter().take(count).enumerate() {
-            let bit = 1_u64 << index;
-            if mask & bit != 0 && (for_inner_value || !label.is_empty()) {
-                bytes.extend_from_slice(label);
-                let separator = if for_inner_value {
-                    mask >= bit << 1
-                } else {
-                    index + 1 < count && mask >= bit << 1
-                };
-                if separator {
-                    bytes.push(b',');
-                }
+    let mut bytes = Vec::new();
+    let count = definition.labels().len().min(u64::BITS as usize);
+    for (index, label) in definition.labels().iter().take(count).enumerate() {
+        let bit = 1_u64 << index;
+        if mask & bit != 0 && (for_inner_value || !label.is_empty()) {
+            bytes.extend_from_slice(label);
+            let separator = if for_inner_value {
+                mask >= bit << 1
+            } else {
+                index + 1 < count && mask >= bit << 1
+            };
+            if separator {
+                bytes.push(b',');
             }
         }
-        Ok(Arc::from(bytes))
     }
+    Ok(Arc::from(bytes))
+}
 
-    fn cast_integer(&self, value: u64, policy: OverflowPolicy) -> Result<Value, Error> {
-        match self.kind {
-            EnumSetKind::Enum if value != 0 && value <= self.labels.len() as u64 => {
-                Ok(Value::Enum(value as u16))
-            }
-            EnumSetKind::Enum => truncated(Value::Enum(0), policy),
-            EnumSetKind::Set if value <= self.mask_limit() => Ok(Value::Set(value)),
-            EnumSetKind::Set => truncated(Value::Set(value & self.mask_limit()), policy),
-        }
-    }
-
-    fn parse_enum(&self, bytes: &[u8], policy: OverflowPolicy) -> Result<Value, Error> {
-        if let Some(index) = self.find_label(trim_spaces(bytes)) {
-            Ok(Value::Enum((index + 1) as u16))
-        } else if let Some(value) = parse_unsigned(bytes).filter(|&n| n <= self.labels.len() as u64) {
+fn cast_integer(definition: &EnumSetType, value: u64, policy: OverflowPolicy) -> Result<Value, Error> {
+    match definition.kind() {
+        EnumSetKind::Enum if value != 0 && value <= definition.labels().len() as u64 => {
             Ok(Value::Enum(value as u16))
+        }
+        EnumSetKind::Enum => truncated(Value::Enum(0), policy),
+        EnumSetKind::Set if value <= mask_limit(definition) => Ok(Value::Set(value)),
+        EnumSetKind::Set => truncated(Value::Set(value & mask_limit(definition)), policy),
+    }
+}
+
+fn parse_enum(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> Result<Value, Error> {
+    if let Some(index) = find_label(definition, trim_spaces(bytes)) {
+        Ok(Value::Enum((index + 1) as u16))
+    } else if let Some(value) = parse_unsigned(bytes).filter(|&n| n <= definition.labels().len() as u64) {
+        Ok(Value::Enum(value as u16))
+    } else {
+        truncated(Value::Enum(0), policy)
+    }
+}
+
+fn parse_set(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> Result<Value, Error> {
+    if bytes.is_empty() {
+        return Ok(Value::Set(0));
+    }
+    let mut mask = 0;
+    let mut unmatched = false;
+    for label in trim_spaces(bytes).split(|&byte| byte == b',') {
+        if let Some(index) = find_label(definition, label) {
+            mask |= 1_u64 << (index % u64::BITS as usize);
         } else {
-            truncated(Value::Enum(0), policy)
+            unmatched = true;
         }
     }
-
-    fn parse_set(&self, bytes: &[u8], policy: OverflowPolicy) -> Result<Value, Error> {
-        if bytes.is_empty() {
-            return Ok(Value::Set(0));
-        }
-        let mut mask = 0;
-        let mut unmatched = false;
-        for label in trim_spaces(bytes).split(|&byte| byte == b',') {
-            if let Some(index) = self.find_label(label) {
-                mask |= 1_u64 << (index % u64::BITS as usize);
-            } else {
-                unmatched = true;
-            }
-        }
-        if !unmatched {
-            Ok(Value::Set(mask))
-        } else if let Some(value) = parse_unsigned(bytes) {
-            if value <= self.mask_limit() {
-                Ok(Value::Set(value))
-            } else {
-                truncated(Value::Set(0), policy)
-            }
+    if !unmatched {
+        Ok(Value::Set(mask))
+    } else if let Some(value) = parse_unsigned(bytes) {
+        if value <= mask_limit(definition) {
+            Ok(Value::Set(value))
         } else {
-            truncated(Value::Set(mask), policy)
+            truncated(Value::Set(0), policy)
         }
+    } else {
+        truncated(Value::Set(mask), policy)
     }
+}
 
-    fn mask_limit(&self) -> u64 {
-        1_u64.checked_shl(self.labels.len() as u32).map_or(u64::MAX, |limit| limit - 1)
-    }
+fn mask_limit(definition: &EnumSetType) -> u64 {
+    1_u64.checked_shl(definition.labels().len() as u32).map_or(u64::MAX, |limit| limit - 1)
+}
 
-    fn find_label(&self, bytes: &[u8]) -> Option<usize> {
-        self.labels.iter().position(|label| crate::collation::compare_no_pad(self.collation, bytes, label) == Ordering::Equal)
-    }
+fn find_label(definition: &EnumSetType, bytes: &[u8]) -> Option<usize> {
+    definition.labels().iter().position(|label| crate::collation::compare_no_pad(definition.collation(), bytes, label) == Ordering::Equal)
 }
 
 fn trim_spaces(bytes: &[u8]) -> &[u8] {

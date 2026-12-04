@@ -24,11 +24,11 @@ mod enumset;
 mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, FloatingDeclarationError,
+    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
     SqlType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
-pub use enumset::{EnumSetInner, EnumSetKind, EnumSetType};
+pub use enumset::EnumSetInner;
 pub use temporal::{
     CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, Temporal,
     TemporalContext, TimestampTimeZone,
@@ -1577,9 +1577,9 @@ impl Program {
                     .map(|value| value.map_or(Value::Null, |decimal| Value::Decimal(Arc::new(decimal))))
                     .map_err(Error::Decimal)
             }
-            Node::CastEnumSet { input, target, overflow } => target.cast(child(*input)?.as_ref(), *overflow),
-            Node::EnumSetToText { input, source, text_type } => source.to_text(child(*input)?.as_ref(), *text_type),
-            Node::EnumSetToInner { input, source } => source.to_inner(child(*input)?.as_ref()),
+            Node::CastEnumSet { input, target, overflow } => enumset::cast(target, child(*input)?.as_ref(), *overflow),
+            Node::EnumSetToText { input, source, text_type } => enumset::to_text(source, child(*input)?.as_ref(), *text_type),
+            Node::EnumSetToInner { input, source } => enumset::to_inner(source, child(*input)?.as_ref()),
             Node::Case { selector, arms, otherwise, text_type, fixed_scales } => {
                 let selector = selector.map(|selector| {
                     child(selector.input).map(|value| (value, selector.collation))

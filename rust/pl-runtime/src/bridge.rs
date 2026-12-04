@@ -1241,7 +1241,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
                 _ => return None,
             };
             let labels = spec.enum_labels.iter().map(|label| Arc::from(label.bytes.as_slice())).collect();
-            let definition = EnumSetType::new(kind, labels, native_collation(spec.enum_collation)?).ok()?;
+            let definition = EnumSetType::new(kind, labels, native_collation(spec.enum_collation)?)?;
             Some(match spec.op {
                 Op::CastEnumSet => Node::CastEnumSet { input, target: definition, overflow },
                 Op::EnumSetToText => Node::EnumSetToText { input, source: definition, text_type: text_type()? },
