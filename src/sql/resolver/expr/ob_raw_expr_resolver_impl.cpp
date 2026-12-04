@@ -1109,8 +1109,6 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
   ObItemType expr_type = binding != nullptr ? T_QUESTIONMARK
       : peg::is_literal(node) ? literal_expression_type(peg::expression_literal(node).kind) : T_INVALID;
   const ObSQLSessionInfo *session_info = ctx_.session_info_;
-  // Rust-bound PL operands already have slots and need no legacy namespace.
-  const bool from_pl = ctx_.current_scope_ == T_PL_SCOPE || ctx_.secondary_namespace_ != nullptr;
   bool enable_decimal_int = false;
   share::ObCompatType compat_type = share::COMPAT_MYSQL57;
   bool enable_mysql_compatible_dates = false;
@@ -1138,7 +1136,7 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
     const NumericLiteral literal{kind, value.integer,
         ObString(value.text.size(), reinterpret_cast<const char *>(value.text.data()))};
     const NumericLiteralOptions options{session_info->get_stmt_type(), enable_decimal_int,
-        from_pl, ctx_.formalize_const_int_prec_,
+        nullptr != ctx_.secondary_namespace_, ctx_.formalize_const_int_prec_,
         session_info->get_min_const_integer_precision()};
     OZ (ObResolverUtils::resolve_numeric_literal(literal, options,
         ctx_.expr_factory_.get_allocator(), val, literal_prefix));
@@ -1148,7 +1146,7 @@ int ObRawExprResolverImpl::process_datatype_or_questionmark(const peg::Node &nod
     }
   } else {
     const LiteralDecodeOptions options{{session_info->get_stmt_type(), enable_decimal_int,
-        from_pl, ctx_.formalize_const_int_prec_,
+        ctx_.secondary_namespace_ != nullptr, ctx_.formalize_const_int_prec_,
         session_info->get_min_const_integer_precision()}, ctx_.dest_collation_, ctx_.tz_info_,
         session_info->get_sql_mode(), compat_type, enable_mysql_compatible_dates, false,
         nullptr, NumericSignMode::Source};
