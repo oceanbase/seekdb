@@ -14,10 +14,10 @@
 
 use std::borrow::Cow;
 
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits64}};
+use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits32, Bits64}};
 use sql_parser::expression::{
-    CastTarget, NumericFunction, ScalarFunction, StringCastKind, StringEditFunction, StringLengthKind,
-    StringLocationFunction, TemporalCastKind, TrimFunction,
+    CastTarget, NumericFunction, ScalarFunction, StringCastKind, StringEditFunction, StringIntegerFunction,
+    StringLengthKind, TemporalCastKind, TrimFunction,
 };
 use sql_parser::{BinaryOperator, LiteralKind, Node, NodeKind, ParameterLoweringKind};
 
@@ -95,7 +95,7 @@ pub(crate) enum OperandInput<'sql> {
     Logarithm(&'sql str, Box<[Self]>),
     CaseConversion(bool, &'sql str, Box<[Self]>),
     StringLength(StringLengthKind, &'sql str, Box<[Self]>),
-    StringLocation(StringLocationFunction, &'sql str, Box<[Self]>),
+    StringInteger(StringIntegerFunction, &'sql str, Box<[Self]>),
     Trim(TrimFunction, &'sql str, Box<[Self]>),
     StringEdit(StringEditFunction, &'sql str, Box<[Self]>),
     Concat(crate::ConcatSyntax<&'sql str>, Box<[Self]>),
@@ -282,7 +282,8 @@ impl<'sql> OperandInput<'sql> {
                         | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::Substring
                         | StringEditFunction::SubstringIndex
                         | StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet)
-                    | ScalarFunction::StringLocation(StringLocationFunction::Locate)
+                    | ScalarFunction::StringInteger(StringIntegerFunction::Locate
+                        | StringIntegerFunction::Ascii | StringIntegerFunction::Ord)
                         if arg.as_unary().is_some_and(|unary| {
                             let operand = unary.operand();
                             operand.kind() != NodeKind::Parenthesized && operand.literal().is_some()
@@ -302,7 +303,7 @@ impl<'sql> OperandInput<'sql> {
                 ScalarFunction::StringEdit(function) => Self::StringEdit(function, name, operands),
                 ScalarFunction::Trim(function) => Self::Trim(function, name, operands),
                 ScalarFunction::StringLength(kind) => Self::StringLength(kind, name, operands),
-                ScalarFunction::StringLocation(function) => Self::StringLocation(function, name, operands),
+                ScalarFunction::StringInteger(function) => Self::StringInteger(function, name, operands),
                 ScalarFunction::Lower | ScalarFunction::Upper => {
                     Self::CaseConversion(matches!(function, ScalarFunction::Upper), name, operands)
                 }
@@ -425,7 +426,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Arithmetic(_, operands) => operands.iter().any(Self::references_column),
             Self::Bitwise(_, operands) | Self::Numeric(_, _, operands)
             | Self::Round(_, operands) | Self::Truncate(operands) | Self::Power(_, operands)
-            | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringLocation(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
+            | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::IfNull(_, operands) | Self::Coalesce(operands)
             | Self::NullIf(_, operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands)
             | Self::VectorCall(_, _, operands) =>
@@ -630,7 +631,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Numeric(_, _, operands) | Self::Round(_, operands)
             | Self::Truncate(operands) | Self::Power(_, operands) | Self::Logarithm(_, operands) | Self::IfNull(_, operands)
-            | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringLocation(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands) => {
+            | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands) => {
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
                     let Some(value) = operand.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -718,11 +719,11 @@ impl<'sql> OperandInput<'sql> {
                             kind: *kind, name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty,
                         }
                     }
-                    Self::StringLocation(function, name, _) => {
-                        let Some(ty) = string_location_type(*function, &values, context.connection_collation) else {
+                    Self::StringInteger(function, name, _) => {
+                        let Some(ty) = string_integer_type(*function, &values, context.connection_collation) else {
                             return Ok(None);
                         };
-                        Expression::StringLocation {
+                        Expression::StringInteger {
                             function: *function, name: name.as_bytes().into(), operands: values.into_boxed_slice(), ty: Some(ty),
                         }
                     }
@@ -930,7 +931,7 @@ impl Expression {
             Self::Bitwise { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringLocation { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -955,7 +956,7 @@ impl Expression {
             Self::Bitwise { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringLocation { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -979,7 +980,7 @@ impl Expression {
             Self::Bitwise { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringLocation { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -999,7 +1000,7 @@ impl Expression {
             Self::Bitwise { operands, .. }
             | Self::Numeric { operands, .. } | Self::Round { operands, .. }
             | Self::Truncate { operands, .. } | Self::Power { operands, .. }
-            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringLocation { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
+            | Self::Logarithm { operands, .. } | Self::IfNull { operands, .. } | Self::Concat { operands, .. } | Self::CaseConversion { operands, .. } | Self::StringLength { operands, .. } | Self::StringInteger { operands, .. } | Self::Trim { operands, .. } | Self::StringEdit { operands, .. }
             | Self::Coalesce { operands, .. } | Self::NullIf { operands, .. }
             | Self::ArrayCall { operands, .. } | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. } | Self::VectorCall { operands, .. } =>
@@ -1033,7 +1034,7 @@ impl Expression {
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
             | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
-            | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } | Self::StringLocation { ty, .. } | Self::Trim { ty, .. } | Self::StringEdit { ty, .. } => return *ty,
+            | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } | Self::StringInteger { ty, .. } | Self::Trim { ty, .. } | Self::StringEdit { ty, .. } => return *ty,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
                 scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
                 length_in_characters: false, collation: BINARY_COLLATION,
@@ -1120,13 +1121,32 @@ fn string_length_type(kind: StringLengthKind, input: &Expression) -> Option<Opti
     }))
 }
 
-fn string_location_type(
-    function: StringLocationFunction, operands: &[Expression], connection_collation: u16,
+fn string_integer_type(
+    function: StringIntegerFunction, operands: &[Expression], connection_collation: u16,
 ) -> Option<ColumnType> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
-    if function == StringLocationFunction::Field {
+    if matches!(function, StringIntegerFunction::Ascii | StringIntegerFunction::Ord) {
+        let input = &operands[0];
+        let nullable = if crate::set::is_null_output(input) {
+            true
+        } else {
+            let ty = input.scalar_type()?;
+            if !ty.scalar.is_numeric() {
+                string_result_type(input, connection_collation)?;
+            }
+            ty.nullable
+        };
+        let is_ord = function == StringIntegerFunction::Ord;
+        let integer = if is_ord { Signed(Bits64) } else { Signed(Bits32) };
+        let precision = character_code_precision(is_ord);
+        return Some(ColumnType {
+            scalar: ScalarType::Integer(integer), nullable, precision, scale: 0,
+            length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
+        });
+    }
+    if function == StringIntegerFunction::Field {
         let mut collation = None;
         for operand in operands.iter().filter(|operand| !crate::set::is_null_output(operand)) {
             if operand.scalar_type()?.scalar.is_numeric() {
@@ -1152,7 +1172,7 @@ fn string_location_type(
     }
     let nullable = [first, second].iter().any(|operand| operand.scalar_type().is_none_or(|ty| ty.nullable));
     let integer = match function {
-        StringLocationFunction::FindInSet => Unsigned(Bits64),
+        StringIntegerFunction::FindInSet => Unsigned(Bits64),
         _ => Signed(Bits64),
     };
     let precision = crate::types::integer_display_precision(integer);
@@ -1160,6 +1180,10 @@ fn string_location_type(
         scalar: ScalarType::Integer(integer), nullable, precision, scale: 0, length: i32::from(precision),
         length_in_characters: false, collation: BINARY_COLLATION,
     })
+}
+
+pub(crate) fn character_code_precision(is_ord: bool) -> i16 {
+    if is_ord { 21 } else { 3 }
 }
 
 fn string_edit_type(

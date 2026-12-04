@@ -2221,6 +2221,9 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Position: return {T_FUN_SYS_POSITION, N_POSITION};
     case Kind::FindInSet: return {T_FUN_SYS_FIND_IN_SET, "find_in_set"};
     case Kind::Field: return {T_FUN_SYS_FIELD, N_FIELD};
+    case Kind::Strcmp: return {T_FUN_SYS_STRCMP, N_STRCMP};
+    case Kind::Ascii: return {T_FUN_SYS_ASCII, N_ASCII};
+    case Kind::Ord: return {T_FUN_SYS_ORD, N_ORD};
     case Kind::Trim: return {T_FUN_SYS_TRIM, N_TRIM};
     case Kind::Ltrim: return {T_FUN_SYS_LTRIM, N_LTRIM};
     case Kind::Rtrim: return {T_FUN_SYS_RTRIM, N_RTRIM};

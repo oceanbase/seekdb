@@ -297,6 +297,9 @@ mod ffi {
         Position,
         FindInSet,
         Field,
+        Strcmp,
+        Ascii,
+        Ord,
         Trim,
         Ltrim,
         Rtrim,
@@ -1377,6 +1380,7 @@ mod ffi {
         fn bind_query_lock(query: &Node) -> QueryLockBinding;
         fn classify_string_width(width: i64) -> StringWidthClass;
         fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32;
+        fn character_code_precision(is_ord: bool) -> i16;
         fn substring_declared_width(width: i64, start: i64, count: i64) -> i64;
         fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64;
         unsafe fn bind_unnest<'sql>(table: &'sql Node) -> UnnestBinding<'sql>;
@@ -2461,6 +2465,10 @@ fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit
 
 fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32 {
     crate::scalar::export_set_width(on_width, off_width, separator_width)
+}
+
+fn character_code_precision(is_ord: bool) -> i16 {
+    crate::scalar::character_code_precision(is_ord)
 }
 
 fn substring_declared_width(width: i64, start: i64, count: i64) -> i64 {
@@ -3601,7 +3609,7 @@ impl EncodedExpressions {
             value @ (Expression::Numeric { .. } | Expression::Round { .. } | Expression::Power { .. }
                 | Expression::Logarithm { .. }
                 | Expression::Concat { .. } | Expression::CaseConversion { .. } | Expression::StringLength { .. } | Expression::Trim { .. } | Expression::StringEdit { .. }
-                | Expression::StringLocation { .. }
+                | Expression::StringInteger { .. }
                 | Expression::IfNull { .. } | Expression::NullIf { .. }) => {
                 let (kind, name, operands) = match value {
                     Expression::Numeric { function, name, operands, .. } => {
@@ -3671,14 +3679,17 @@ impl EncodedExpressions {
                         };
                         (kind, name, operands)
                     }
-                    Expression::StringLocation { function, name, operands, .. } => {
-                        use sql_parser::expression::StringLocationFunction;
+                    Expression::StringInteger { function, name, operands, .. } => {
+                        use sql_parser::expression::StringIntegerFunction;
                         let kind = match function {
-                            StringLocationFunction::Locate => ffi::OperationKind::Locate,
-                            StringLocationFunction::Instr => ffi::OperationKind::Instr,
-                            StringLocationFunction::Position => ffi::OperationKind::Position,
-                            StringLocationFunction::FindInSet => ffi::OperationKind::FindInSet,
-                            StringLocationFunction::Field => ffi::OperationKind::Field,
+                            StringIntegerFunction::Locate => ffi::OperationKind::Locate,
+                            StringIntegerFunction::Instr => ffi::OperationKind::Instr,
+                            StringIntegerFunction::Position => ffi::OperationKind::Position,
+                            StringIntegerFunction::FindInSet => ffi::OperationKind::FindInSet,
+                            StringIntegerFunction::Field => ffi::OperationKind::Field,
+                            StringIntegerFunction::Compare => ffi::OperationKind::Strcmp,
+                            StringIntegerFunction::Ascii => ffi::OperationKind::Ascii,
+                            StringIntegerFunction::Ord => ffi::OperationKind::Ord,
                         };
                         (kind, name, operands)
                     }

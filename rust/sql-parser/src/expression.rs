@@ -68,7 +68,7 @@ pub enum ScalarFunction {
     Concat,
     ConcatWs,
     StringLength(StringLengthKind),
-    StringLocation(StringLocationFunction),
+    StringInteger(StringIntegerFunction),
     Trim(TrimFunction),
     StringEdit(StringEditFunction),
     Lower,
@@ -86,12 +86,15 @@ pub enum StringLengthKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum StringLocationFunction {
+pub enum StringIntegerFunction {
     Locate,
     Instr,
     Position,
     FindInSet,
     Field,
+    Compare,
+    Ascii,
+    Ord,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -574,11 +577,14 @@ impl Node {
             ("char_length", 1, 1, StringLength(StringLengthKind::Characters)),
             ("character_length", 1, 1, StringLength(StringLengthKind::Characters)),
             ("bit_length", 1, 1, StringLength(StringLengthKind::Bits)),
-            ("locate", 2, 3, StringLocation(StringLocationFunction::Locate)),
-            ("instr", 2, 2, StringLocation(StringLocationFunction::Instr)),
-            ("position", 2, 2, StringLocation(StringLocationFunction::Position)),
-            ("find_in_set", 2, 2, StringLocation(StringLocationFunction::FindInSet)),
-            ("field", 2, usize::MAX, StringLocation(StringLocationFunction::Field)),
+            ("locate", 2, 3, StringInteger(StringIntegerFunction::Locate)),
+            ("instr", 2, 2, StringInteger(StringIntegerFunction::Instr)),
+            ("position", 2, 2, StringInteger(StringIntegerFunction::Position)),
+            ("find_in_set", 2, 2, StringInteger(StringIntegerFunction::FindInSet)),
+            ("field", 2, usize::MAX, StringInteger(StringIntegerFunction::Field)),
+            ("strcmp", 2, 2, StringInteger(StringIntegerFunction::Compare)),
+            ("ascii", 1, 1, StringInteger(StringIntegerFunction::Ascii)),
+            ("ord", 1, 1, StringInteger(StringIntegerFunction::Ord)),
             ("trim", 1, 3, Trim(TrimFunction::Trim)),
             ("ltrim", 1, 1, Trim(TrimFunction::Left)),
             ("rtrim", 1, 1, Trim(TrimFunction::Right)),

@@ -111,7 +111,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             ScalarFunction::StringLength(kind) => Expression::StringLength {
                 kind, name: name.as_bytes().into(), operands, ty: None,
             },
-            ScalarFunction::StringLocation(function) => Expression::StringLocation {
+            ScalarFunction::StringInteger(function) => Expression::StringInteger {
                 function, name: name.as_bytes().into(), operands, ty: None,
             },
             ScalarFunction::Lower | ScalarFunction::Upper => Expression::CaseConversion {

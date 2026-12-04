@@ -387,8 +387,8 @@ pub enum Expression {
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
     },
-    StringLocation {
-        function: sql_parser::expression::StringLocationFunction,
+    StringInteger {
+        function: sql_parser::expression::StringIntegerFunction,
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,

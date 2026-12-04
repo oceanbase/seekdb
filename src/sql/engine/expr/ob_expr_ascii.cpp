@@ -19,6 +19,7 @@
 #include "sql/engine/expr/ob_expr_ascii.h"
 #include "sql/session/ob_sql_session_info.h"
 #include "sql/engine/expr/ob_expr_lob_utils.h"
+#include "rust/sql_binding.h"
 
 namespace oceanbase
 {
@@ -26,9 +27,6 @@ using namespace common;
 
 namespace sql
 {
-static const int64_t DEFAULT_ASCII_PRECISION_FOR_MYSQL = 3;
-static const int64_t DEFAULT_ORD_PRECISION_FOR_MYSQL = 21;
-
 ObExprAscii::ObExprAscii(ObIAllocator &alloc)
     : ObFuncExprOperator(alloc,
                          T_FUN_SYS_ASCII,
@@ -50,7 +48,7 @@ int ObExprAscii::calc_result_type1(ObExprResType &type,
   } else {
     type.set_int32();
     type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
-    type.set_precision(DEFAULT_ASCII_PRECISION_FOR_MYSQL);
+    type.set_precision(binding::character_code_precision(/*is_ord=*/false));
     if (ob_is_string_type(type1.get_type())) {
       type1.set_calc_type(type1.get_type());
       type1.set_calc_collation_type(type1.get_collation_type());
@@ -162,7 +160,7 @@ int ObExprOrd::calc_result_type1(ObExprResType &type,
   UNUSED(type_ctx);
   type.set_int();
   type.set_scale(DEFAULT_SCALE_FOR_INTEGER);
-  type.set_precision(DEFAULT_ORD_PRECISION_FOR_MYSQL);
+  type.set_precision(binding::character_code_precision(/*is_ord=*/true));
   if (ob_is_string_type(type1.get_type())) {
     type1.set_calc_type(type1.get_type());
     type1.set_calc_collation_type(type1.get_collation_type());
