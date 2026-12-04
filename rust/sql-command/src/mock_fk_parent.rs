@@ -129,6 +129,63 @@ pub(crate) struct RemovedKey {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StagingLookup {
+    Pending,
+    Absent,
+    Invalid,
+}
+
+pub(crate) trait CreateStaging {
+    type Error;
+
+    fn read_previous(&mut self, id: u64) -> Result<bool, Self::Error>;
+    fn lookup_staged(&mut self) -> Result<StagingLookup, Self::Error>;
+    fn allocate(&mut self) -> Result<(), Self::Error>;
+    fn clone_previous(&mut self) -> Result<(), Self::Error>;
+    fn initialize_new(&mut self) -> Result<(), Self::Error>;
+    fn register(&mut self) -> Result<(), Self::Error>;
+    fn bind_columns(&mut self) -> Result<(), Self::Error>;
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum StagingError<E> {
+    Catalog(E),
+    MissingPrevious,
+    InvalidMock,
+}
+
+pub(crate) fn stage_created_parent<C: CreateStaging>(
+    catalog: &mut C,
+    is_mock: bool,
+    previous: Option<u64>,
+) -> Result<(), StagingError<C::Error>> {
+    use StagingError::{Catalog, InvalidMock, MissingPrevious};
+
+    if !is_mock {
+        return Err(InvalidMock);
+    }
+    if let Some(id) = previous {
+        if !catalog.read_previous(id).map_err(Catalog)? {
+            return Err(MissingPrevious);
+        }
+    }
+    match catalog.lookup_staged().map_err(Catalog)? {
+        StagingLookup::Pending => (),
+        StagingLookup::Invalid => return Err(InvalidMock),
+        StagingLookup::Absent => {
+            catalog.allocate().map_err(Catalog)?;
+            if previous.is_some() {
+                catalog.clone_previous().map_err(Catalog)?;
+            } else {
+                catalog.initialize_new().map_err(Catalog)?;
+            }
+            catalog.register().map_err(Catalog)?;
+        }
+    }
+    catalog.bind_columns().map_err(Catalog)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PublicationOperation {
     Insert,
     Alter,
@@ -431,6 +488,74 @@ pub(crate) fn bind_replacement<C: ReplacementCatalog>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Staging {
+        previous_exists: bool,
+        lookup: StagingLookup,
+        calls: Vec<&'static str>,
+    }
+
+    impl CreateStaging for Staging {
+        type Error = ();
+
+        fn read_previous(&mut self, id: u64) -> Result<bool, ()> {
+            assert_eq!(id, 9);
+            self.calls.push("read catalog");
+            Ok(self.previous_exists)
+        }
+
+        fn lookup_staged(&mut self) -> Result<StagingLookup, ()> {
+            self.calls.push("lookup");
+            Ok(self.lookup)
+        }
+
+        fn allocate(&mut self) -> Result<(), ()> {
+            self.calls.push("allocate");
+            Ok(())
+        }
+
+        fn clone_previous(&mut self) -> Result<(), ()> {
+            self.calls.push("clone");
+            Ok(())
+        }
+
+        fn initialize_new(&mut self) -> Result<(), ()> {
+            self.calls.push("initialize");
+            Ok(())
+        }
+
+        fn register(&mut self) -> Result<(), ()> {
+            self.calls.push("register");
+            Ok(())
+        }
+
+        fn bind_columns(&mut self) -> Result<(), ()> {
+            self.calls.push("bind");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn create_staging_resolves_previous_before_reusing_or_initializing() {
+        let mut catalog = Staging {
+            previous_exists: false,
+            lookup: StagingLookup::Pending,
+            calls: vec![],
+        };
+        assert_eq!(stage_created_parent(&mut catalog, true, Some(9)), Err(StagingError::MissingPrevious));
+        assert_eq!(catalog.calls, ["read catalog"]);
+        catalog.calls.clear();
+        catalog.previous_exists = true;
+        assert_eq!(stage_created_parent(&mut catalog, true, Some(9)), Ok(()));
+        assert_eq!(catalog.calls, ["read catalog", "lookup", "bind"]);
+        catalog.calls.clear();
+        catalog.lookup = StagingLookup::Absent;
+        assert_eq!(stage_created_parent(&mut catalog, true, Some(9)), Ok(()));
+        assert_eq!(catalog.calls, ["read catalog", "lookup", "allocate", "clone", "register", "bind"]);
+        catalog.calls.clear();
+        assert_eq!(stage_created_parent(&mut catalog, true, None), Ok(()));
+        assert_eq!(catalog.calls, ["lookup", "allocate", "initialize", "register", "bind"]);
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     enum PublicationCall {

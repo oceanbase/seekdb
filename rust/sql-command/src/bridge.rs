@@ -3482,6 +3482,24 @@ mod ffi {
         columns: Vec<u64>,
     }
 
+    struct MockStagingPresence {
+        code: i32,
+        found: bool,
+        valid: bool,
+    }
+
+    enum MockStagingStatus {
+        Valid,
+        ServiceError,
+        MissingPrevious,
+        InvalidMock,
+    }
+
+    struct MockStagingResult {
+        code: i32,
+        status: MockStagingStatus,
+    }
+
     enum MockPublicationOperation {
         Insert,
         Alter,
@@ -5542,6 +5560,14 @@ mod ffi {
         fn add_mock_parent_drop_key(writer: Pin<&mut MockParentDropWriter>, slot: usize) -> i32;
         fn read_mock_parent_drop_columns(writer: &MockParentDropWriter, slot: usize) -> Vec<u64>;
         fn add_mock_parent_drop_column(writer: Pin<&mut MockParentDropWriter>, column: u64) -> i32;
+        type CreateMockStagingCatalog;
+        fn read_previous_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>, id: u64) -> MockStagingPresence;
+        fn find_staged_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>) -> MockStagingPresence;
+        fn allocate_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>) -> i32;
+        fn clone_previous_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>) -> i32;
+        fn initialize_new_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>) -> i32;
+        fn register_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>) -> i32;
+        fn bind_staged_create_mock(catalog: Pin<&mut CreateMockStagingCatalog>) -> i32;
         type MockPublicationCatalog;
         fn prepare_mock_publication(catalog: Pin<&mut MockPublicationCatalog>, slot: usize) -> MockPublicationEntry;
         fn insert_published_mock(catalog: Pin<&mut MockPublicationCatalog>, slot: usize) -> i32;
@@ -7006,6 +7032,9 @@ mod ffi {
             writer: Pin<&mut MockParentDropWriter>, count: usize, is_child: bool,
             foreign_key_checks: bool, multiple_tables: bool,
         ) -> MockParentDropResult;
+        fn stage_create_mock_parent(
+            catalog: Pin<&mut CreateMockStagingCatalog>, is_mock: bool, had_previous: bool, previous: u64,
+        ) -> MockStagingResult;
         fn publish_created_mock_parents(
             catalog: Pin<&mut MockPublicationCatalog>, count: usize, has_replacement: bool,
             replacement: u64, parent: u64,
@@ -9999,6 +10028,64 @@ impl crate::mock_fk_parent::ReplacementCatalog for MockParentReplacement<'_> {
             self.0.as_mut(), slot, columns, unique, index_id,
         ))
     }
+}
+
+struct MockStaging<'a>(Pin<&'a mut ffi::CreateMockStagingCatalog>);
+
+impl crate::mock_fk_parent::CreateStaging for MockStaging<'_> {
+    type Error = i32;
+
+    fn read_previous(&mut self, id: u64) -> Result<bool, i32> {
+        let result = ffi::read_previous_create_mock(self.0.as_mut(), id);
+        service_result(result.code).map(|()| result.found)
+    }
+
+    fn lookup_staged(&mut self) -> Result<crate::mock_fk_parent::StagingLookup, i32> {
+        use crate::mock_fk_parent::StagingLookup;
+        let result = ffi::find_staged_create_mock(self.0.as_mut());
+        service_result(result.code)?;
+        Ok(match (result.found, result.valid) {
+            (false, _) => StagingLookup::Absent,
+            (true, true) => StagingLookup::Pending,
+            (true, false) => StagingLookup::Invalid,
+        })
+    }
+
+    fn allocate(&mut self) -> Result<(), i32> {
+        service_result(ffi::allocate_create_mock(self.0.as_mut()))
+    }
+
+    fn clone_previous(&mut self) -> Result<(), i32> {
+        service_result(ffi::clone_previous_create_mock(self.0.as_mut()))
+    }
+
+    fn initialize_new(&mut self) -> Result<(), i32> {
+        service_result(ffi::initialize_new_create_mock(self.0.as_mut()))
+    }
+
+    fn register(&mut self) -> Result<(), i32> {
+        service_result(ffi::register_create_mock(self.0.as_mut()))
+    }
+
+    fn bind_columns(&mut self) -> Result<(), i32> {
+        service_result(ffi::bind_staged_create_mock(self.0.as_mut()))
+    }
+}
+
+fn stage_create_mock_parent(
+    catalog: Pin<&mut ffi::CreateMockStagingCatalog>, is_mock: bool, had_previous: bool, previous: u64,
+) -> ffi::MockStagingResult {
+    use crate::mock_fk_parent::{stage_created_parent, StagingError};
+    use ffi::MockStagingStatus as Status;
+    let (status, code) = match stage_created_parent(
+        &mut MockStaging(catalog), is_mock, had_previous.then_some(previous),
+    ) {
+        Ok(()) => (Status::Valid, 0),
+        Err(StagingError::Catalog(code)) => (Status::ServiceError, code),
+        Err(StagingError::MissingPrevious) => (Status::MissingPrevious, 0),
+        Err(StagingError::InvalidMock) => (Status::InvalidMock, 0),
+    };
+    ffi::MockStagingResult { code, status }
 }
 
 struct MockPublication<'a>(Pin<&'a mut ffi::MockPublicationCatalog>);
