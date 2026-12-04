@@ -319,6 +319,8 @@ mod ffi {
         Hex,
         Unhex,
         ConvertBase,
+        ToBase64,
+        FromBase64,
         IfNull,
         Coalesce,
         NullIf,
@@ -742,6 +744,11 @@ mod ffi {
         Varchar,
         Text,
         LongText,
+    }
+
+    struct Base64ResultLayout {
+        length: i32,
+        lob: bool,
     }
 
     enum QueryLockMode {
@@ -1384,6 +1391,7 @@ mod ffi {
         fn classify_string_width(width: i64) -> StringWidthClass;
         fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32;
         fn unhex_declared_width(width: i32) -> i32;
+        fn base64_result_layout(payload_width: i64, character_width: i64, encode: bool) -> Base64ResultLayout;
         fn character_code_precision(is_ord: bool) -> i16;
         fn substring_declared_width(width: i64, start: i64, count: i64) -> i64;
         fn decoded_padding_width(source: &[u8], padding: &[u8], count: i64, packet_limit: i64, binary: bool) -> i64;
@@ -2477,6 +2485,11 @@ fn character_code_precision(is_ord: bool) -> i16 {
 
 fn unhex_declared_width(width: i32) -> i32 {
     crate::scalar::unhex_declared_width(width)
+}
+
+fn base64_result_layout(payload_width: i64, character_width: i64, encode: bool) -> ffi::Base64ResultLayout {
+    let (length, lob) = crate::scalar::base64_result_layout(payload_width, character_width, encode);
+    ffi::Base64ResultLayout { length, lob }
 }
 
 fn substring_declared_width(width: i64, start: i64, count: i64) -> i64 {
@@ -3669,6 +3682,8 @@ impl EncodedExpressions {
                             StringEditFunction::Hex => ffi::OperationKind::Hex,
                             StringEditFunction::Unhex => ffi::OperationKind::Unhex,
                             StringEditFunction::ConvertBase => ffi::OperationKind::ConvertBase,
+                            StringEditFunction::ToBase64 => ffi::OperationKind::ToBase64,
+                            StringEditFunction::FromBase64 => ffi::OperationKind::FromBase64,
                         };
                         (kind, name, operands)
                     }

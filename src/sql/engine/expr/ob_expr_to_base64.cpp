@@ -19,6 +19,7 @@
 #include "ob_expr_to_base64.h"
 #include "sql/engine/ob_exec_context.h"
 #include "lib/encode/ob_base64_encode.h"
+#include "rust/sql_binding.h"
 
 using namespace oceanbase::common;
 namespace oceanbase
@@ -47,24 +48,17 @@ int ObExprToBase64::calc_result_type1(ObExprResType &type,
     (str.is_string_type() || str.is_enum_or_set()) ? str.get_collation_type() : CS_TYPE_UTF8MB4_BIN);
 
   int64_t mbmaxlen = 0;
-  int64_t max_result_length = 0;
   if (OB_FAIL(common::ObCharset::get_mbmaxlen_by_coll(str.get_collation_type(), mbmaxlen))) {
   } else {
-    max_result_length = (base64_needed_encoded_length(str.get_length()) - 1) * mbmaxlen;
-    max_result_length = MIN(MAX(0, max_result_length), OB_MAX_BLOB_WIDTH);
-    int64_t max_l = max_result_length / mbmaxlen;
-    int64_t max_deduce_length = max_l * mbmaxlen;
-    if (max_deduce_length < OB_MAX_MYSQL_VARCHAR_LENGTH) {
-      type.set_varchar();
-      type.set_length(max_deduce_length);
-      type.set_collation_type(get_default_collation_type(type.get_type(), type_ctx));
-    } else {
+    const auto layout = binding::base64_result_layout(
+        base64_needed_encoded_length(str.get_length()) - 1, mbmaxlen, /*encode=*/true);
+    if (layout.lob) {
       type.set_blob();
-      // TODO : Fixme the blob type do not need to set_length.
-      // Maybe need wait ObDDLResolver::check_text_length fix the judge of length.
-      type.set_length(max_deduce_length);
-      type.set_collation_type(get_default_collation_type(type.get_type(), type_ctx));
+    } else {
+      type.set_varchar();
     }
+    type.set_length(layout.length);
+    type.set_collation_type(get_default_collation_type(type.get_type(), type_ctx));
     type.set_collation_level(CS_LEVEL_COERCIBLE);
   }
 

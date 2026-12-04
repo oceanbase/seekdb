@@ -282,7 +282,8 @@ impl<'sql> OperandInput<'sql> {
                         | StringEditFunction::Left | StringEditFunction::Right | StringEditFunction::Substring
                         | StringEditFunction::SubstringIndex
                         | StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
-                        | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase)
+                        | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase
+                        | StringEditFunction::ToBase64 | StringEditFunction::FromBase64)
                     | ScalarFunction::StringInteger(StringIntegerFunction::Locate
                         | StringIntegerFunction::Ascii | StringIntegerFunction::Ord)
                         if arg.as_unary().is_some_and(|unary| {
@@ -1197,8 +1198,10 @@ fn string_edit_type(
     if matches!(function, StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet) {
         return string_choice_type(function, operands, context.connection_collation);
     }
-    if matches!(function, StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase) {
-        return base_conversion_type(function, operands, context.connection_collation);
+    if matches!(function, StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase
+        | StringEditFunction::ToBase64 | StringEditFunction::FromBase64)
+    {
+        return base_conversion_type(function, operands, context);
     }
     if function == StringEditFunction::Reverse {
         if let Some(ty) = source.scalar_type() {
@@ -1351,17 +1354,19 @@ fn string_edit_type(
             })
         }
         StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
-        | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase => unreachable!(),
+        | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase
+        | StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => unreachable!(),
     }
 }
 
 fn base_conversion_type(
-    function: StringEditFunction, operands: &[Expression], connection_collation: u16,
+    function: StringEditFunction, operands: &[Expression], context: QueryContext<'_>,
 ) -> Option<ColumnType> {
     use ScalarType::*;
 
     let source = &operands[0];
     let source_scalar = source.scalar_type().map(|ty| ty.scalar);
+    let connection_collation = context.connection_collation;
     let (scalar, length, collation) = match function {
         StringEditFunction::Hex => {
             let (scalar, length) = if crate::set::is_null_output(source) {
@@ -1385,17 +1390,7 @@ fn base_conversion_type(
                 Some(TinyText) => (Varchar, 383),
                 Some(Text | MediumText | LongText) => (LongText, MAX_LONG_TEXT_LENGTH),
                 _ => {
-                    let width = match source {
-                        Expression::SignedInteger { value, .. } => {
-                            i32::from(crate::types::integer_display_precision(Signed(Bits64))) + i32::from(*value < 0)
-                        }
-                        Expression::Column(_) | Expression::OuterColumn { .. } => match source_scalar {
-                            Some(Float32 | UnsignedFloat32) => 12,
-                            Some(Float64 | UnsignedFloat64) => 23,
-                            _ => string_result_type(source, connection_collation)?.length,
-                        },
-                        _ => string_result_type(source, connection_collation)?.length,
-                    };
+                    let width = encoding_input_width(source, connection_collation)?;
                     (Varchar, unhex_declared_width(width))
                 }
             };
@@ -1409,12 +1404,59 @@ fn base_conversion_type(
             string_integer_input(&operands[2])?;
             (Varchar, 64, connection_collation)
         }
+        StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => {
+            let width = encoding_input_width(source, connection_collation)?;
+            let collation = source.scalar_type().map_or(BINARY_COLLATION, |ty| ty.collation);
+            let character_width = match collation {
+                BINARY_COLLATION => 1,
+                UTF8MB4_GENERAL_CI | UTF8MB4_BIN_COLLATION => 4,
+                value if context.utf8_connection && value == connection_collation => 4,
+                _ => return None,
+            };
+            let encode = function == StringEditFunction::ToBase64;
+            let payload_width = if encode {
+                let characters = ((i64::from(width) + 2) / 3) * 4;
+                characters + (characters - 1).max(0) / 76
+            } else {
+                i64::from(width) * 3 / 4
+            };
+            let (length, lob) = base64_result_layout(payload_width, character_width, encode);
+            let scalar = if lob { LongText } else { Varchar };
+            let collation = if encode { connection_collation } else { BINARY_COLLATION };
+            (scalar, length, collation)
+        }
         _ => return None,
     };
     Some(ColumnType {
         scalar, length, collation, nullable: true, precision: -1, scale: -1,
         length_in_characters: collation != BINARY_COLLATION,
     })
+}
+
+fn encoding_input_width(source: &Expression, connection_collation: u16) -> Option<i32> {
+    use ScalarType::*;
+
+    Some(match source {
+        Expression::SignedInteger { value, .. } => {
+            i32::from(crate::types::integer_display_precision(Signed(Bits64))) + i32::from(*value < 0)
+        }
+        Expression::Column(_) | Expression::OuterColumn { .. } => match source.scalar_type()?.scalar {
+            Float32 | UnsignedFloat32 => 12,
+            Float64 | UnsignedFloat64 => 23,
+            _ => string_result_type(source, connection_collation)?.length,
+        },
+        _ => string_result_type(source, connection_collation)?.length,
+    })
+}
+
+pub(crate) fn base64_result_layout(payload_width: i64, character_width: i64, encode: bool) -> (i32, bool) {
+    const MAX_BLOB_WIDTH: i64 = 16_777_216;
+    const MYSQL_VARCHAR_LIMIT: i64 = 65_535;
+
+    let width = payload_width * character_width;
+    let width = if encode { width.max(0) } else { width };
+    let width = width.min(MAX_BLOB_WIDTH) / character_width * character_width;
+    (width as i32, width >= MYSQL_VARCHAR_LIMIT)
 }
 
 pub(crate) fn unhex_declared_width(width: i32) -> i32 {

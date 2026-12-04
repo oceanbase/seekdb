@@ -123,6 +123,8 @@ pub enum StringEditFunction {
     Hex,
     Unhex,
     ConvertBase,
+    ToBase64,
+    FromBase64,
 }
 
 impl Node {
@@ -608,6 +610,8 @@ impl Node {
             ("hex", 1, 1, StringEdit(StringEditFunction::Hex)),
             ("unhex", 1, 1, StringEdit(StringEditFunction::Unhex)),
             ("conv", 3, 3, StringEdit(StringEditFunction::ConvertBase)),
+            ("to_base64", 1, 1, StringEdit(StringEditFunction::ToBase64)),
+            ("from_base64", 1, 1, StringEdit(StringEditFunction::FromBase64)),
             ("ifnull", 2, 2, IfNull),
             ("coalesce", 1, usize::MAX, Coalesce),
             ("nullif", 2, 2, NullIf),

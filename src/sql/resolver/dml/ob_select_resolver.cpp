@@ -2243,6 +2243,8 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::Hex: return {T_FUN_SYS_HEX, N_HEX};
     case Kind::Unhex: return {T_FUN_SYS_UNHEX, N_UNHEX};
     case Kind::ConvertBase: return {T_OP_CONV, N_CONV};
+    case Kind::ToBase64: return {T_FUN_SYS_TO_BASE64, N_TO_BASE64};
+    case Kind::FromBase64: return {T_FUN_SYS_FROM_BASE64, N_FROM_BASE64};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};
