@@ -68,6 +68,7 @@ pub(crate) enum StoredExpression {
     GeneratedInteger,
     GeneratedText,
     DefaultInteger,
+    DefaultText,
 }
 
 pub(crate) fn bind_stored_expression(
@@ -99,7 +100,7 @@ pub(crate) fn bind_stored_expression(
             && supported_operand(&bound),
         StoredExpression::GeneratedInteger | StoredExpression::DefaultInteger => matches!(bound, Expression::Arithmetic(_))
             && is_integer_expression(&bound),
-        StoredExpression::GeneratedText => matches!(bound,
+        StoredExpression::GeneratedText | StoredExpression::DefaultText => matches!(bound,
             Expression::CaseConversion { .. } | Expression::Concat { .. } | Expression::StringEdit { .. })
             && is_text(&bound) && is_text_expression(&bound),
     };

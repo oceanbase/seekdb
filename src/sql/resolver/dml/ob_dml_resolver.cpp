@@ -5017,8 +5017,8 @@ int ObDMLResolver::resolve_generated_column_expr(const ObString &expr_str,
     std::optional<Kind> kind;
     if (ob_is_integer_type(column_type)) {
       kind = used_for_generated_column ? Kind::GeneratedInteger : Kind::DefaultInteger;
-    } else if (used_for_generated_column && (column_type == ObCharType || column_type == ObVarcharType)) {
-      kind = Kind::GeneratedText;
+    } else if (column_type == ObCharType || column_type == ObVarcharType) {
+      kind = used_for_generated_column ? Kind::GeneratedText : Kind::DefaultText;
     }
     if (kind.has_value()) {
       binding::StoredExpressionContext mode{};

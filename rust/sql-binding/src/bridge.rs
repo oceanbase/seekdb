@@ -1316,6 +1316,7 @@ mod ffi {
         GeneratedInteger,
         GeneratedText,
         DefaultInteger,
+        DefaultText,
     }
 
     struct StoredExpressionContext {
@@ -1635,10 +1636,11 @@ fn bind_stored_expression(
         ffi::StoredExpressionKind::GeneratedInteger => Some(StoredExpression::GeneratedInteger),
         ffi::StoredExpressionKind::GeneratedText => Some(StoredExpression::GeneratedText),
         ffi::StoredExpressionKind::DefaultInteger => Some(StoredExpression::DefaultInteger),
+        ffi::StoredExpressionKind::DefaultText => Some(StoredExpression::DefaultText),
         _ => None,
     };
     let expression = kind.and_then(|kind| {
-        let table = if kind == StoredExpression::DefaultInteger {
+        let table = if matches!(kind, StoredExpression::DefaultInteger | StoredExpression::DefaultText) {
             None
         } else if let Ok(RelationLookup::Table(table)) = table_lookup(table) {
             Some(table)
