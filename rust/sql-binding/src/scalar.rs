@@ -1299,9 +1299,9 @@ impl Expression {
             Self::Arithmetic(expression) => return expression.ty,
             Self::Cast { output, .. } => return output.scalar_type(),
             Self::Collate { ty, .. } => return *ty,
-            Self::JsonDocument { ty, .. } => return Some(*ty),
             Self::Numeric { ty, .. } | Self::Round { ty, .. } | Self::IfNull { ty, .. } | Self::Coalesce { ty, .. }
             | Self::Truncate { ty, .. } | Self::Power { ty, .. } | Self::Logarithm { ty, .. }
+            | Self::JsonDocument { ty, .. }
             | Self::NullIf { ty, .. } | Self::Concat { ty, .. } | Self::CaseConversion { ty, .. } | Self::StringLength { ty, .. } | Self::StringInteger { ty, .. } | Self::Trim { ty, .. } | Self::StringEdit { ty, .. } => return *ty,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => return Some(ColumnType {
                 scalar: ScalarType::Float64, nullable: true, precision: -1, scale: -1, length: -1,
@@ -1396,17 +1396,23 @@ pub(crate) fn json_document(
         return None;
     }
     let ty = match function {
+        JsonDocumentFunction::Extract if operands.iter().any(crate::set::is_null_output) => None,
         JsonDocumentFunction::Valid | JsonDocumentFunction::Length => {
             let precision = crate::types::integer_display_precision(Signed(Bits64));
-            ColumnType {
+            Some(ColumnType {
                 scalar: ScalarType::Integer(Signed(Bits32)), nullable: true, precision, scale: 0,
                 length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
-            }
+            })
         }
-        JsonDocumentFunction::Type => ColumnType {
+        JsonDocumentFunction::Type => Some(ColumnType {
             scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
             length: "UNSIGNED INTEGER".len() as i32, length_in_characters: true, collation: UTF8MB4_BIN_COLLATION,
-        },
+        }),
+        JsonDocumentFunction::Extract | JsonDocumentFunction::Unquote => Some(ColumnType {
+            scalar: if function == JsonDocumentFunction::Extract { ScalarType::Json } else { ScalarType::LongText },
+            nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
+            length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
+        }),
     };
     Some(Expression::JsonDocument { function, name: name.as_bytes().into(), operands, ty })
 }

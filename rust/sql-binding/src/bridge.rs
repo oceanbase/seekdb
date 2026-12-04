@@ -306,6 +306,8 @@ mod ffi {
         JsonValid,
         JsonLength,
         JsonType,
+        JsonExtract,
+        JsonUnquote,
         Trim,
         Ltrim,
         Rtrim,
@@ -4123,6 +4125,8 @@ impl EncodedExpressions {
                             JsonDocumentFunction::Valid => ffi::OperationKind::JsonValid,
                             JsonDocumentFunction::Length => ffi::OperationKind::JsonLength,
                             JsonDocumentFunction::Type => ffi::OperationKind::JsonType,
+                            JsonDocumentFunction::Extract => ffi::OperationKind::JsonExtract,
+                            JsonDocumentFunction::Unquote => ffi::OperationKind::JsonUnquote,
                         };
                         (kind, name, operands)
                     }

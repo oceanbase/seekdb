@@ -84,6 +84,8 @@ pub enum JsonDocumentFunction {
     Valid,
     Length,
     Type,
+    Extract,
+    Unquote,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -694,6 +696,8 @@ impl Node {
             ("json_valid", 1, 1, JsonDocument(JsonDocumentFunction::Valid)),
             ("json_length", 1, 2, JsonDocument(JsonDocumentFunction::Length)),
             ("json_type", 1, 1, JsonDocument(JsonDocumentFunction::Type)),
+            ("json_extract", 2, usize::MAX, JsonDocument(JsonDocumentFunction::Extract)),
+            ("json_unquote", 1, 1, JsonDocument(JsonDocumentFunction::Unquote)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),

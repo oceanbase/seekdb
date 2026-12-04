@@ -259,6 +259,7 @@ pub(crate) fn is_null_output(expression: &Expression) -> bool {
         expression,
         Expression::Null
             | Expression::IfNull { ty: None, .. }
+            | Expression::JsonDocument { ty: None, .. }
             | Expression::Coalesce { ty: None, .. }
             | Expression::Truncate { ty: None, .. }
             | Expression::StringLength { kind: sql_parser::expression::StringLengthKind::Characters, ty: None, .. }
