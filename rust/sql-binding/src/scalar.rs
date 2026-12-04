@@ -554,8 +554,28 @@ impl<'sql> OperandInput<'sql> {
                 {
                     return Ok(None);
                 }
+                let supports_default = |column: crate::ColumnRef| {
+                    !column.generated
+                        && matches!(
+                            column.ty.scalar,
+                            ScalarType::Integer(_) | ScalarType::Character | ScalarType::Varchar
+                                | ScalarType::Float32 | ScalarType::Float64
+                                | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
+                                | ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
+                                | ScalarType::Date | ScalarType::DateTime | ScalarType::MysqlDate
+                                | ScalarType::MysqlDateTime | ScalarType::Time | ScalarType::Year | ScalarType::Timestamp
+                        )
+                };
                 let column = if let Some(duplicate) = scope.duplicate_key {
-                    duplicate.bind_target_column(path, scope, context, false, parameters)
+                    let target = duplicate.bind_target_column(path, scope, context, false, parameters);
+                    if matches!(target, Err(BindError::UnknownColumn(..))) {
+                        if let Ok(Some(source)) =
+                            duplicate.bind_select_column(path, context, false, parameters, supports_default)
+                        {
+                            return Ok(Some(Expression::DefaultColumn(Box::new(source))));
+                        }
+                    }
+                    target
                 } else if context.unicode_column_names {
                     bind_catalog_column(path, scope, context, location, parameters)
                 } else {
@@ -581,16 +601,7 @@ impl<'sql> OperandInput<'sql> {
                     owner = parent.namespace;
                 }
                 let row_alias = owner.duplicate_key.is_some_and(|duplicate| duplicate.is_row_alias_column(column));
-                if column.generated
-                    || !matches!(
-                        column.ty.scalar,
-                        ScalarType::Integer(_) | ScalarType::Character | ScalarType::Varchar
-                            | ScalarType::Float32 | ScalarType::Float64
-                            | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
-                            | ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
-                            | ScalarType::Date | ScalarType::DateTime | ScalarType::MysqlDate
-                            | ScalarType::MysqlDateTime | ScalarType::Time | ScalarType::Year | ScalarType::Timestamp
-                    )
+                if !supports_default(column)
                     || (!row_alias && !owner.tables.iter().any(|table| {
                         table.id == column.relation
                             && matches!(
@@ -604,7 +615,13 @@ impl<'sql> OperandInput<'sql> {
                 {
                     return Ok(None);
                 }
-                Expression::DefaultColumn { column, outer_levels }
+                let value = ValueRef::Column(column);
+                let argument = if outer_levels == 0 {
+                    Expression::Column(value)
+                } else {
+                    Expression::OuterColumn { levels: outer_levels, value }
+                };
+                Expression::DefaultColumn(Box::new(argument))
             }
             Self::InsertedColumn(path) => {
                 let Some(duplicate) = scope.duplicate_key else {
@@ -1145,8 +1162,8 @@ impl Expression {
     pub(crate) fn uses_query_scope(&self, scope: &Namespace<'_, '_>) -> bool {
         match scope.target(self) {
             Self::OuterColumn { .. } | Self::OuterOutput { .. } |
-            Self::DefaultColumn { outer_levels: 1.., .. } |
             Self::Subquery { .. } | Self::Quantified { .. } => true,
+            Self::DefaultColumn(column) => column.uses_query_scope(scope),
             Self::Arithmetic(operation) => operation.left.uses_query_scope(scope) || operation.right.uses_query_scope(scope),
             Self::Case(case) => case.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Bitwise { operands, .. }
@@ -1210,7 +1227,8 @@ impl Expression {
 
     pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
-            Self::DefaultColumn { column, .. } | Self::InsertedValue(column) => return Some(column.ty),
+            Self::DefaultColumn(column) => return column.scalar_type(),
+            Self::InsertedValue(column) => return Some(column.ty),
             Self::InsertSelectColumn { ty, .. } => return *ty,
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 let ty = value.ty();

@@ -87,24 +87,8 @@ impl DuplicateKeyScope<'_, '_> {
     ) -> Result<Option<Expression>, BindError<E>> {
         let value = match self.bind_target_column(path, scope, context, inserted_value, catalog) {
             Ok(value) => value,
-            Err(BindError::UnknownColumn(..)) if let Some(select) = self.select => {
-                let ValueRef::Column(column) = crate::namespace::bind_catalog_column(
-                    path, select.namespace, context, ColumnScope::FieldList, catalog,
-                )? else {
-                    return Ok(None);
-                };
-                let mut columns = select.columns.borrow_mut();
-                let index = columns.iter().position(|prior| *prior == column).unwrap_or_else(|| {
-                    let index = columns.len();
-                    columns.push(column);
-                    index
-                });
-                return Ok(Some(Expression::InsertSelectColumn {
-                    index,
-                    ty: (!inserted_value).then_some(column.ty),
-                    inserted_value,
-                }));
-            }
+            Err(BindError::UnknownColumn(..)) if self.select.is_some() =>
+                return self.bind_select_column(path, context, inserted_value, catalog, |_| true),
             Err(error) => return Err(error),
         };
         Ok(if inserted_value {
@@ -115,6 +99,36 @@ impl DuplicateKeyScope<'_, '_> {
         } else {
             Some(Expression::Column(value))
         })
+    }
+
+    pub(crate) fn bind_select_column<E>(
+        &self,
+        path: &[Node],
+        context: QueryContext<'_>,
+        inserted_value: bool,
+        catalog: &impl BindingCatalog<Error = E>,
+        accepts: impl FnOnce(ColumnRef) -> bool,
+    ) -> Result<Option<Expression>, BindError<E>> {
+        let Some(select) = self.select else { return Ok(None) };
+        let ValueRef::Column(column) = crate::namespace::bind_catalog_column(
+            path, select.namespace, context, ColumnScope::FieldList, catalog,
+        )? else {
+            return Ok(None);
+        };
+        if !accepts(column) {
+            return Ok(None);
+        }
+        let mut columns = select.columns.borrow_mut();
+        let index = columns.iter().position(|prior| *prior == column).unwrap_or_else(|| {
+            let index = columns.len();
+            columns.push(column);
+            index
+        });
+        Ok(Some(Expression::InsertSelectColumn {
+            index,
+            ty: (!inserted_value).then_some(column.ty),
+            inserted_value,
+        }))
     }
 
     pub(crate) fn bind_target_column<E>(

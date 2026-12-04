@@ -346,7 +346,7 @@ pub enum Expression {
     Boolean(bool),
     Parameter(BoundParameter),
     Column(ValueRef),
-    DefaultColumn { column: ColumnRef, outer_levels: usize },
+    DefaultColumn(Box<Expression>),
     InsertedValue(ColumnRef),
     InsertSelectColumn { index: usize, ty: Option<ColumnType>, inserted_value: bool },
     OuterColumn { levels: usize, value: ValueRef },
