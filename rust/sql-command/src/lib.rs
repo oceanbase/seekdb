@@ -19,6 +19,7 @@ pub mod analyze_table;
 pub mod cache;
 pub mod check_constraint;
 mod create_catalog;
+mod schema_dependency;
 pub mod column_definition;
 mod column_default;
 mod column_attributes;

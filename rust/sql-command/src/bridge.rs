@@ -405,6 +405,41 @@ mod ffi {
         status: ForeignKeyCatalogStatus,
     }
 
+    enum SchemaDependencyKind {
+        Table,
+        MockParent,
+        Unsupported,
+    }
+
+    struct SchemaDependencyEntry {
+        kind: SchemaDependencyKind,
+        id: u64,
+        version: i64,
+    }
+
+    struct SchemaDependencyVersion {
+        id: u64,
+        version: i64,
+    }
+
+    struct SchemaDependencyBatch {
+        code: i32,
+        count: usize,
+    }
+
+    enum SchemaDependencyStatus {
+        Valid,
+        ServiceError,
+        Allocation,
+        Unsupported,
+        Conflict,
+    }
+
+    struct SchemaDependencyResult {
+        status: SchemaDependencyStatus,
+        code: i32,
+    }
+
     struct PrefetchDatabaseId {
         code: i32,
         present: bool,
@@ -5584,6 +5619,14 @@ mod ffi {
         fn lookup_foreign_key_catalog_parent(
             catalog: Pin<&mut StoredForeignKeyCatalog>, lookup: ForeignKeyCatalogLookup,
         ) -> ForeignKeyCatalogParent;
+        type SchemaDependencyCatalog;
+        fn read_schema_dependency(catalog: &SchemaDependencyCatalog, slot: usize) -> SchemaDependencyEntry;
+        fn load_schema_dependency_versions(
+            catalog: Pin<&mut SchemaDependencyCatalog>, kind: SchemaDependencyKind, ids: &[u64],
+        ) -> SchemaDependencyBatch;
+        fn read_schema_dependency_version(
+            catalog: &SchemaDependencyCatalog, kind: SchemaDependencyKind, slot: usize,
+        ) -> SchemaDependencyVersion;
         type CreatePrefetchCatalog;
         fn read_prefetch_database_id(catalog: Pin<&mut CreatePrefetchCatalog>, slot: usize) -> PrefetchDatabaseId;
         fn read_prefetch_database_state(catalog: Pin<&mut CreatePrefetchCatalog>, database: u64) -> PrefetchDatabaseState;
@@ -6969,6 +7012,7 @@ mod ffi {
         ) -> SkipIndexCheck;
         fn check_expression_shape(shape: CheckExpressionShape) -> CheckShapeDiagnostic;
         fn bind_check_expression(binder: Pin<&mut CheckExpressionBinder>, count: usize, column_level: bool) -> i32;
+        fn check_create_schema_dependencies(catalog: Pin<&mut SchemaDependencyCatalog>, count: usize) -> SchemaDependencyResult;
         fn prefetch_create_catalog(
             catalog: Pin<&mut CreatePrefetchCatalog>, temporary: bool, inner: bool, parents: usize,
         ) -> PrefetchResult;
@@ -12530,6 +12574,61 @@ fn native_stored_check_kind(kind: ffi::StoredCheckKind) -> Option<crate::check_c
         ffi::StoredCheckKind::Other => Some(StoredKind::Other),
         _ => None,
     }
+}
+
+impl From<crate::schema_dependency::Kind> for ffi::SchemaDependencyKind {
+    fn from(kind: crate::schema_dependency::Kind) -> Self {
+        use crate::schema_dependency::Kind;
+        match kind {
+            Kind::Table => Self::Table,
+            Kind::MockParent => Self::MockParent,
+            Kind::Unsupported => Self::Unsupported,
+        }
+    }
+}
+
+struct SchemaDependencyWire<'a>(Pin<&'a mut ffi::SchemaDependencyCatalog>);
+
+impl crate::schema_dependency::Versions for SchemaDependencyWire<'_> {
+    type Error = i32;
+
+    fn dependency(&self, slot: usize) -> crate::schema_dependency::Dependency {
+        use crate::schema_dependency::{Dependency, Kind};
+        use ffi::SchemaDependencyKind as Wire;
+        let row = ffi::read_schema_dependency(&self.0, slot);
+        let kind = match row.kind {
+            Wire::Table => Kind::Table,
+            Wire::MockParent => Kind::MockParent,
+            _ => Kind::Unsupported,
+        };
+        Dependency { kind, id: row.id, version: row.version }
+    }
+
+    fn load(&mut self, kind: crate::schema_dependency::Kind, ids: &[u64]) -> Result<usize, i32> {
+        let result = ffi::load_schema_dependency_versions(self.0.as_mut(), kind.into(), ids);
+        service_result(result.code).map(|()| result.count)
+    }
+
+    fn version(&self, kind: crate::schema_dependency::Kind, slot: usize) -> crate::schema_dependency::Version {
+        let row = ffi::read_schema_dependency_version(&self.0, kind.into(), slot);
+        crate::schema_dependency::Version { id: row.id, version: row.version }
+    }
+}
+
+fn check_create_schema_dependencies(
+    catalog: Pin<&mut ffi::SchemaDependencyCatalog>, count: usize,
+) -> ffi::SchemaDependencyResult {
+    use crate::schema_dependency::{check, DependencyError};
+    use ffi::SchemaDependencyStatus as Status;
+
+    let (status, code) = match check(&mut SchemaDependencyWire(catalog), count) {
+        Ok(()) => (Status::Valid, 0),
+        Err(DependencyError::Service(code)) => (Status::ServiceError, code),
+        Err(DependencyError::Allocation) => (Status::Allocation, 0),
+        Err(DependencyError::Unsupported) => (Status::Unsupported, 0),
+        Err(DependencyError::Conflict) => (Status::Conflict, 0),
+    };
+    ffi::SchemaDependencyResult { status, code }
 }
 
 fn prefetch_slot(subject: crate::create_catalog::Subject) -> usize {

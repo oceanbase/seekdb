@@ -67,6 +67,16 @@ int32_t bind_foreign_key_catalog_reference(
     StoredForeignKeyCatalog &catalog, ForeignKeyCatalogReference reference) noexcept;
 ForeignKeyCatalogParent lookup_foreign_key_catalog_parent(
     StoredForeignKeyCatalog &catalog, ForeignKeyCatalogLookup lookup) noexcept;
+struct SchemaDependencyCatalog;
+struct SchemaDependencyEntry;
+struct SchemaDependencyBatch;
+struct SchemaDependencyVersion;
+enum class SchemaDependencyKind : uint8_t;
+SchemaDependencyEntry read_schema_dependency(const SchemaDependencyCatalog &catalog, size_t slot) noexcept;
+SchemaDependencyBatch load_schema_dependency_versions(
+    SchemaDependencyCatalog &catalog, SchemaDependencyKind kind, rust::Slice<const uint64_t> ids) noexcept;
+SchemaDependencyVersion read_schema_dependency_version(
+    const SchemaDependencyCatalog &catalog, SchemaDependencyKind kind, size_t slot) noexcept;
 struct CreatePrefetchCatalog;
 struct PrefetchDatabaseId;
 struct PrefetchDatabaseState;

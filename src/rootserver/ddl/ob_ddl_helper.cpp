@@ -94,6 +94,55 @@ int ObDDLHelper::execute()
 
 namespace oceanbase::sql::command
 {
+struct SchemaDependencyCatalog
+{
+  ObSchemaGuardWrapper &guard;
+  const ObIArray<ObBasedSchemaObjectInfo> &dependencies;
+  ObArray<ObSchemaIdVersion> tables;
+  ObArray<ObSchemaIdVersion> mocks;
+};
+
+SchemaDependencyEntry read_schema_dependency(const SchemaDependencyCatalog &catalog, size_t slot) noexcept
+{
+  const auto &entry = catalog.dependencies.at(slot);
+  auto kind = SchemaDependencyKind::Unsupported;
+  switch (entry.schema_type_) {
+    case TABLE_SCHEMA: kind = SchemaDependencyKind::Table; break;
+    case MOCK_FK_PARENT_TABLE_SCHEMA: kind = SchemaDependencyKind::MockParent; break;
+    default: break;
+  }
+  return {kind, entry.schema_id_, entry.schema_version_};
+}
+
+SchemaDependencyBatch load_schema_dependency_versions(
+    SchemaDependencyCatalog &catalog, SchemaDependencyKind kind, rust::Slice<const uint64_t> ids) noexcept
+{
+  ObArray<uint64_t> request;
+  int ret = request.reserve(ids.size());
+  if (OB_SUCC(ret)) {
+    for (size_t slot = 0; OB_SUCC(ret) && slot < ids.size(); ++slot) {
+      ret = request.push_back(ids[slot]);
+    }
+  }
+  auto &versions = kind == SchemaDependencyKind::Table ? catalog.tables : catalog.mocks;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(versions.reserve(ids.size()))) {
+  } else if (kind == SchemaDependencyKind::Table) {
+    ret = catalog.guard.get_table_schema_versions(request, versions);
+  } else {
+    ret = catalog.guard.get_mock_fk_parent_table_schema_versions(request, versions);
+  }
+  return {ret, static_cast<size_t>(versions.count())};
+}
+
+SchemaDependencyVersion read_schema_dependency_version(
+    const SchemaDependencyCatalog &catalog, SchemaDependencyKind kind, size_t slot) noexcept
+{
+  const auto &versions = kind == SchemaDependencyKind::Table ? catalog.tables : catalog.mocks;
+  const auto &row = versions.at(slot);
+  return {row.get_schema_id(), row.get_schema_version()};
+}
+
 struct CreatedConstraintCatalog
 {
   ObSchemaGuardWrapper &guard;
@@ -255,76 +304,23 @@ int ObDDLHelper::check_database_legitimacy_(const ObString &database_name, uint6
 
 int ObDDLHelper::check_based_schema_objects_(const common::ObIArray<share::schema::ObBasedSchemaObjectInfo> &based_schema_object_infos)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(check_inner_stat_())) {
-  } else {
-
-    ObArray<uint64_t> parent_table_ids;
-    ObArray<uint64_t> mock_fk_parent_table_ids;
-    // check schema object infos are all existed.
-    for (int64_t i = 0; OB_SUCC(ret) && (i < based_schema_object_infos.count()); ++i) {
-      const ObBasedSchemaObjectInfo &info = based_schema_object_infos.at(i);
-      if (MOCK_FK_PARENT_TABLE_SCHEMA == info.schema_type_) {
-        if (!has_exist_in_array(mock_fk_parent_table_ids, info.schema_id_)
-            && OB_FAIL(mock_fk_parent_table_ids.push_back(info.schema_id_))) {
-        }
-      } else if (TABLE_SCHEMA == info.schema_type_) {
-        if (!has_exist_in_array(parent_table_ids, info.schema_id_)
-            && OB_FAIL(parent_table_ids.push_back(info.schema_id_))) {
-        }
-      } else {
-        ret = OB_NOT_SUPPORTED;
-      }
-    }// end for
-
-    ObArray<ObSchemaIdVersion> parent_table_versions;
-    if (OB_SUCC(ret) && parent_table_ids.count() > 0) {
-      if (OB_FAIL(parent_table_versions.reserve(parent_table_ids.count()))) {
-      } else if (OB_FAIL(schema_guard_wrapper_.get_table_schema_versions(
-                 parent_table_ids, parent_table_versions))) {
-      } else if (parent_table_ids.count() != parent_table_versions.count()) {
-        ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-      }
-    }
-
-    ObArray<ObSchemaIdVersion> mock_fk_parent_table_versions;
-    if (OB_SUCC(ret) && mock_fk_parent_table_ids.count() > 0) {
-      if (OB_FAIL(mock_fk_parent_table_versions.reserve(mock_fk_parent_table_ids.count()))) {
-      } else if (OB_FAIL(schema_guard_wrapper_.get_mock_fk_parent_table_schema_versions(
-                 mock_fk_parent_table_ids, mock_fk_parent_table_versions))) {
-      } else if (mock_fk_parent_table_ids.count() != mock_fk_parent_table_versions.count()) {
-        ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-      }
-    }
-
-    for (int64_t i = 0; OB_SUCC(ret) && (i < based_schema_object_infos.count()); ++i) {
-      const ObBasedSchemaObjectInfo &info = based_schema_object_infos.at(i);
-      if (MOCK_FK_PARENT_TABLE_SCHEMA == info.schema_type_
-          || TABLE_SCHEMA == info.schema_type_) {
-        bool find = false;
-        for (int64_t j = 0; OB_SUCC(ret) && !find && j < parent_table_versions.count(); j++) {
-          const ObSchemaIdVersion &version = parent_table_versions.at(j);
-          if (version.get_schema_id() == info.schema_id_) {
-            find = true;
-            if (version.get_schema_version() != info.schema_version_) {
-              ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-            }
-          }
-        } // end for
-        for (int64_t j = 0; OB_SUCC(ret) && !find && j < mock_fk_parent_table_versions.count(); j++) {
-          const ObSchemaIdVersion &version = mock_fk_parent_table_versions.at(j);
-          if (version.get_schema_id() == info.schema_id_) {
-            find = true;
-            if (version.get_schema_version() != info.schema_version_) {
-              ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-            }
-          }
-        } // end for
-        if (OB_SUCC(ret) && !find) {
-          ret = OB_ERR_PARALLEL_DDL_CONFLICT;
-        }
-      }
-    } // end for
+  if (const int code = check_inner_stat_(); code != OB_SUCCESS) {
+    return code;
   }
-  return ret;
+  using namespace oceanbase::sql::command;
+  SchemaDependencyCatalog catalog{schema_guard_wrapper_, based_schema_object_infos, {}, {}};
+  const auto result = check_create_schema_dependencies(catalog, based_schema_object_infos.count());
+  switch (result.status) {
+    case SchemaDependencyStatus::Valid:
+      return OB_SUCCESS;
+    case SchemaDependencyStatus::ServiceError:
+      return result.code;
+    case SchemaDependencyStatus::Allocation:
+      return OB_ALLOCATE_MEMORY_FAILED;
+    case SchemaDependencyStatus::Unsupported:
+      return OB_NOT_SUPPORTED;
+    case SchemaDependencyStatus::Conflict:
+      return OB_ERR_PARALLEL_DDL_CONFLICT;
+  }
+  return OB_ERR_UNEXPECTED;
 }
