@@ -424,6 +424,12 @@ pub struct Update<'a> {
 }
 
 impl<'a> Update<'a> {
+    pub fn has_only_source_assignments_filter(&self) -> bool {
+        self.syntax.children.iter().all(|node| matches!(
+            node.kind, Kind::FromList | Kind::AssignList | Kind::Where
+        ))
+    }
+
     pub fn sources(&self) -> &'a [Node] {
         query_sources(self.syntax)
     }

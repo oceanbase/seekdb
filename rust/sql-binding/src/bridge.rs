@@ -54,6 +54,7 @@ pub(crate) mod ffi {
         statement_id: u32,
         count: u16,
         affected_rows: u64,
+        matched_rows: u64,
     }
 
     #[derive(Clone)]
@@ -212,6 +213,17 @@ pub(crate) mod ffi {
             key: i64,
             has_payload: bool,
             payload: &[u8],
+        ) -> i32;
+        fn update(
+            self: Pin<&mut NativeTransaction>,
+            table_id: u64,
+            catalog_version: i64,
+            table_version: i64,
+            key: i64,
+            has_payload: bool,
+            payload: &[u8],
+            matched: &mut i64,
+            changed: &mut bool,
         ) -> i32;
         fn get(
             self: Pin<&mut NativeTransaction>,

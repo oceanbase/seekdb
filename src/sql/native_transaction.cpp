@@ -14,6 +14,7 @@
 
 #include "rust/sql_binding.h"
 
+#include <algorithm>
 #include <new>
 #include "common/ob_range.h"
 #include "data_plane/access/ob_dml_table_plan.h"
@@ -136,6 +137,25 @@ int load_row_schema(
 }
 
 const uint8_t EMPTY_PAYLOAD = 0;
+
+class UpdateRows final : public ObDatumRowIterator
+{
+public:
+  UpdateRows(ObDatumRow &before, ObDatumRow &after) : rows_{&before, &after} {}
+
+  int get_next_row(ObDatumRow *&row) override
+  {
+    if (position_ == 2) {
+      return OB_ITER_END;
+    }
+    row = rows_[position_++];
+    return OB_SUCCESS;
+  }
+
+private:
+  ObDatumRow *rows_[2];
+  size_t position_ = 0;
+};
 } // namespace
 
 NativeTransaction::NativeTransaction(std::unique_ptr<State> state) noexcept
@@ -258,7 +278,27 @@ int32_t NativeTransaction::finish(bool commit) noexcept
 int32_t NativeTransaction::insert(uint64_t table_id, int64_t catalog_version,
     int64_t table_version, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept
 {
+  int64_t matched = 0;
+  bool changed = false;
+  return write_payload(table_id, catalog_version, table_version, key, has_payload, payload,
+      false, matched, changed);
+}
+
+int32_t NativeTransaction::update(uint64_t table_id, int64_t catalog_version,
+    int64_t table_version, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
+    int64_t &matched, bool &changed) noexcept
+{
+  return write_payload(table_id, catalog_version, table_version, key, has_payload, payload,
+      true, matched, changed);
+}
+
+int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_version,
+    int64_t table_version, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
+    bool updating, int64_t &matched, bool &changed) noexcept
+{
   auto &tx = *state_;
+  matched = 0;
+  changed = false;
   if (!tx.statement || tx.unusable) {
     return OB_STATE_NOT_MATCH;
   }
@@ -270,12 +310,30 @@ int32_t NativeTransaction::insert(uint64_t table_id, int64_t catalog_version,
   ObWriteContext write_context;
   ObDmlExecution execution;
   ObDatumRow row;
+  ObDatumRow before;
+  ObSEArray<uint64_t, 1> updated_columns;
   concurrent_control::ObWriteFlag write_flag;
   auto *write_service = share::server_service<ObIWriteContextService>();
   auto *dml = share::server_service<ObIDmlService>();
   if (nullptr == write_service || nullptr == dml) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(load_row_schema(guard, table_id, catalog_version, table_version, key, schema))) {
+  } else if (updating) {
+    auto existing = get(table_id, catalog_version, table_version, key, ret);
+    if (!existing) {
+      return ret;
+    }
+    if (OB_FAIL(before.init(arena, schema.columns.count()))) {
+    } else if (OB_FAIL(before.deep_copy(*existing->state_->row, arena))) {
+    } else if (OB_FAIL(updated_columns.push_back(schema.payload->get_column_id()))) {
+    } else {
+      const auto previous = existing->payload();
+      const bool had_payload = !existing->payload_is_null();
+      changed = has_payload != had_payload
+          || (has_payload && !std::equal(previous.begin(), previous.end(), payload.begin(), payload.end()));
+    }
+  }
+  if (OB_FAIL(ret)) {
   } else if (!has_payload && !schema.payload->is_nullable()) {
     ret = OB_BAD_NULL_ERROR;
   } else if (has_payload && payload.size() > static_cast<size_t>(schema.payload->get_data_length())) {
@@ -291,7 +349,7 @@ int32_t NativeTransaction::insert(uint64_t table_id, int64_t catalog_version,
     if (OB_FAIL(dml->prepare_execution(spec, plan, tx.statement->snapshot, arena,
             write_context, write_flag, execution))) {
     } else {
-      row.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
+      row.row_flag_.set_flag(updating ? ObDmlFlag::DF_UPDATE : ObDmlFlag::DF_INSERT);
       row.storage_datums_[0].set_int(key);
       if (!has_payload) {
         row.storage_datums_[1].set_null();
@@ -299,13 +357,22 @@ int32_t NativeTransaction::insert(uint64_t table_id, int64_t catalog_version,
         const auto *data = payload.empty() ? &EMPTY_PAYLOAD : payload.data();
         row.storage_datums_[1].set_string(reinterpret_cast<const char *>(data), payload.size());
       }
-      ObSingleDatumRowIteratorWrapper rows(&row);
       int64_t affected = 0;
       tx.statement->touched_storage = true;
-      if (OB_FAIL(dml->insert_rows(schema.table->get_tablet_id(), *tx.descriptor,
-              execution, schema.columns, &rows, affected))) {
-      } else if (affected != 1) {
+      if (updating) {
+        UpdateRows rows(before, row);
+        ret = dml->update_rows(schema.table->get_tablet_id(), *tx.descriptor,
+            execution, schema.columns, updated_columns, &rows, affected);
+      } else {
+        ObSingleDatumRowIteratorWrapper rows(&row);
+        ret = dml->insert_rows(schema.table->get_tablet_id(), *tx.descriptor,
+            execution, schema.columns, &rows, affected);
+      }
+      if (OB_SUCC(ret) && affected != 1) {
         ret = OB_ERR_UNEXPECTED;
+      } else if (OB_SUCC(ret)) {
+        matched = 1;
+        changed = !updating || changed;
       }
     }
   }

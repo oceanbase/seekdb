@@ -46,6 +46,9 @@ public:
   int32_t rollback() noexcept;
   int32_t insert(uint64_t table_id, int64_t catalog_version, int64_t table_version,
                  int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept;
+  int32_t update(uint64_t table_id, int64_t catalog_version, int64_t table_version,
+                 int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
+                 int64_t &matched, bool &changed) noexcept;
   std::unique_ptr<NativeScanRow> get(uint64_t table_id, int64_t catalog_version,
       int64_t table_version, int64_t key, int32_t &code) noexcept;
 
@@ -53,6 +56,9 @@ private:
   struct State;
   explicit NativeTransaction(std::unique_ptr<State> state) noexcept;
   int32_t finish(bool commit) noexcept;
+  int32_t write_payload(uint64_t table_id, int64_t catalog_version, int64_t table_version,
+      int64_t key, bool has_payload, rust::Slice<const uint8_t> payload, bool updating,
+      int64_t &matched, bool &changed) noexcept;
   std::unique_ptr<State> state_;
 
   friend std::unique_ptr<NativeTransaction> start_native_transaction(

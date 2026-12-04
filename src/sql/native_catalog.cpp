@@ -57,11 +57,12 @@ rust::Vec<uint8_t> copy_name(const ObString &source)
   return name;
 }
 
-// Stable wire bits for the two operations represented by this catalog.
+// Stable wire bits shared with the Rust catalog.
 uint8_t privilege_bits(ObPrivSet raw)
 {
   return ((raw & OB_PRIV_SELECT) != 0 ? 1 : 0)
-       | ((raw & OB_PRIV_INSERT) != 0 ? 2 : 0);
+       | ((raw & OB_PRIV_INSERT) != 0 ? 2 : 0)
+       | ((raw & OB_PRIV_UPDATE) != 0 ? 4 : 0);
 }
 } // namespace
 

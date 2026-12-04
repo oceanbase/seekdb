@@ -117,6 +117,24 @@ impl Statement<'_, '_> {
         check_code(code)
     }
 
+    pub fn update(
+        &mut self, table: &Table, key: Option<i64>, payload: Option<&[u8]>,
+    ) -> Result<(u64, bool), ExecutionError> {
+        self.validate(table, Access::Update)?;
+        let Some(key) = key else {
+            return Ok((0, false));
+        };
+        let mut matched = 0;
+        let mut changed = false;
+        let code = self.transaction.inner.pin_mut().update(
+            table.id(), table.catalog_version(), table.version(), key,
+            payload.is_some(), payload.unwrap_or_default(), &mut matched, &mut changed,
+        );
+        self.failed |= code != 0;
+        check_code(code)?;
+        Ok((matched as u64, changed))
+    }
+
     pub fn get(&mut self, table: &Table, key: i64) -> Result<Option<Row<'_>>, ExecutionError> {
         self.validate(table, Access::Select)?;
         let mut code = 0;

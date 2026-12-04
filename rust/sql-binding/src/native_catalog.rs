@@ -89,6 +89,7 @@ impl Session {
 pub enum Access {
     Select,
     Insert,
+    Update,
 }
 
 impl Access {
@@ -96,6 +97,8 @@ impl Access {
         match self {
             Self::Select => 1,
             Self::Insert => 2,
+            // The point predicate reads the key and the assignment writes the payload.
+            Self::Update => 1 | 4,
         }
     }
 }
@@ -288,7 +291,7 @@ impl<S: SnapshotSource> Catalog<'_, S> {
             return Err(CatalogError::UnsupportedTable);
         }
         let permission = self.permissions(&db.name, Some(&table.name))?;
-        if (permission & access.mask()) == 0 {
+        if (permission & access.mask()) != access.mask() {
             return Err(CatalogError::AccessDenied);
         }
         Ok(Table {

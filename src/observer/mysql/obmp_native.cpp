@@ -163,7 +163,8 @@ int MPNative::process()
     OMPKOK ok;
     ok.set_capability(get_conn()->cap_flags_);
     ok.set_server_status(native_connection_status(connection));
-    ok.set_affected_rows(result.affected_rows);
+    ok.set_affected_rows(get_conn()->cap_flags_.cap_flags_.OB_CLIENT_FOUND_ROWS
+        ? result.matched_rows : result.affected_rows);
     ret = response_packet(ok);
   } else {
     ret = send_error_packet(ret, nullptr);
