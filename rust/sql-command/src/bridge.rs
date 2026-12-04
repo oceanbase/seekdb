@@ -4262,6 +4262,21 @@ mod ffi {
         code: i32,
     }
 
+    enum ConstraintValidationRequest { Check, NotNull, ForeignKey, None }
+
+    enum ConstraintValidationTransition { Publish, NotInitialized, NoSnapshot, Failed }
+
+    struct ConstraintValidationReply {
+        pending: bool,
+        code: i32,
+    }
+
+    struct ConstraintValidationTiming {
+        sent_at: i64,
+        timeout: i64,
+        now: i64,
+    }
+
     enum CheckValidationStatus {
         Valid,
         EngineError,
@@ -6600,6 +6615,20 @@ mod ffi {
             writer: Pin<&mut ConstraintDiagnosticWriter>, message: ConstraintDiagnosticMessage,
         ) -> i32;
         fn submit_constraint_diagnostic(writer: &ConstraintDiagnosticWriter) -> i32;
+        type ConstraintValidationProgress;
+        fn read_constraint_validation_reply(progress: &ConstraintValidationProgress) -> ConstraintValidationReply;
+        fn record_constraint_validation_result(progress: Pin<&mut ConstraintValidationProgress>, code: i32);
+        fn may_retry_constraint_validation(progress: Pin<&mut ConstraintValidationProgress>, code: i32) -> bool;
+        fn reset_constraint_validation_retry(progress: Pin<&mut ConstraintValidationProgress>);
+        fn read_constraint_validation_timing(progress: &ConstraintValidationProgress) -> ConstraintValidationTiming;
+        fn clear_constraint_validation_request(progress: Pin<&mut ConstraintValidationProgress>);
+        fn submit_constraint_validation_request(
+            progress: Pin<&mut ConstraintValidationProgress>, request: ConstraintValidationRequest,
+        ) -> i32;
+        fn after_constraint_validation_submit(progress: &ConstraintValidationProgress);
+        fn persist_constraint_validation_transition(
+            progress: Pin<&mut ConstraintValidationProgress>, transition: ConstraintValidationTransition, code: i32,
+        ) -> i32;
         type ForeignKeyValidationCatalog;
         fn read_foreign_key_validation_table(
             catalog: Pin<&mut ForeignKeyValidationCatalog>, side: ForeignKeyValidationSide, id: u64,
@@ -7949,6 +7978,10 @@ mod ffi {
             writer: Pin<&mut ConstraintDiagnosticWriter>, task: ConstraintDiagnosticTask,
             outcome: ConstraintDiagnosticOutcome, initialized: bool, sql_proxy_available: bool,
         ) -> ConstraintDiagnosticResult;
+        fn advance_constraint_validation(
+            progress: Pin<&mut ConstraintValidationProgress>, request: ConstraintValidationRequest,
+            initialized: bool, snapshot_version: i64,
+        ) -> i32;
         fn build_foreign_key_validation_query(
             child: &ForeignKeyValidationSource<'_>, child_columns: &[IndexColumnName<'_>],
             parent: &ForeignKeyValidationSource<'_>, parent_columns: &[IndexColumnName<'_>],
@@ -15356,6 +15389,81 @@ fn report_constraint_diagnostic(
         Err(ReportError::Write(code)) => (Status::WriteFailed, code),
     };
     ffi::ConstraintDiagnosticResult { status, code }
+}
+
+struct ConstraintValidationWire<'a>(Pin<&'a mut ffi::ConstraintValidationProgress>);
+
+impl crate::constraint_validation_task::ValidationTask for ConstraintValidationWire<'_> {
+    fn reply(&self) -> Option<Result<(), i32>> {
+        let reply = ffi::read_constraint_validation_reply(&self.0);
+        (!reply.pending).then_some(service_result(reply.code))
+    }
+
+    fn record_result(&mut self, result: Result<(), i32>) {
+        ffi::record_constraint_validation_result(self.0.as_mut(), result.err().unwrap_or(0));
+    }
+
+    fn may_retry(&mut self, code: i32) -> bool {
+        ffi::may_retry_constraint_validation(self.0.as_mut(), code)
+    }
+
+    fn reset_for_retry(&mut self) {
+        ffi::reset_constraint_validation_retry(self.0.as_mut());
+    }
+
+    fn request_timing(&self) -> crate::constraint_validation_task::RequestTiming {
+        let timing = ffi::read_constraint_validation_timing(&self.0);
+        crate::constraint_validation_task::RequestTiming {
+            sent_at: timing.sent_at, timeout: timing.timeout, now: timing.now,
+        }
+    }
+
+    fn clear_request_time(&mut self) {
+        ffi::clear_constraint_validation_request(self.0.as_mut());
+    }
+
+    fn submit(&mut self, request: crate::constraint_validation_task::ValidationRequest) -> Result<(), i32> {
+        use crate::constraint_validation_task::ValidationRequest;
+        use ffi::ConstraintValidationRequest as Wire;
+        let request = match request {
+            ValidationRequest::Check => Wire::Check,
+            ValidationRequest::NotNull => Wire::NotNull,
+            ValidationRequest::ForeignKey => Wire::ForeignKey,
+        };
+        service_result(ffi::submit_constraint_validation_request(self.0.as_mut(), request))
+    }
+
+    fn after_submit(&mut self) {
+        ffi::after_constraint_validation_submit(&self.0);
+    }
+
+    fn transition(&mut self, transition: crate::constraint_validation_task::Transition) -> Result<(), i32> {
+        use crate::constraint_validation_task::Transition;
+        use ffi::ConstraintValidationTransition as Wire;
+        let (transition, code) = match transition {
+            Transition::Publish => (Wire::Publish, 0),
+            Transition::NotInitialized => (Wire::NotInitialized, 0),
+            Transition::NoSnapshot => (Wire::NoSnapshot, 0),
+            Transition::Failed(code) => (Wire::Failed, code),
+        };
+        service_result(ffi::persist_constraint_validation_transition(self.0.as_mut(), transition, code))
+    }
+}
+
+fn advance_constraint_validation(
+    progress: Pin<&mut ffi::ConstraintValidationProgress>, request: ffi::ConstraintValidationRequest,
+    initialized: bool, snapshot_version: i64,
+) -> i32 {
+    use crate::constraint_validation_task::{advance, ValidationRequest};
+    use ffi::ConstraintValidationRequest as Wire;
+    let request = match request {
+        Wire::Check => Some(ValidationRequest::Check),
+        Wire::NotNull => Some(ValidationRequest::NotNull),
+        Wire::ForeignKey => Some(ValidationRequest::ForeignKey),
+        _ => None,
+    };
+    advance(&mut ConstraintValidationWire(progress), request, initialized, snapshot_version)
+        .map_or_else(|code| code, |()| 0)
 }
 
 struct CheckValidationWire<'a>(Pin<&'a mut ffi::CheckValidationReader>);

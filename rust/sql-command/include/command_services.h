@@ -326,6 +326,22 @@ int32_t prepare_constraint_diagnostic(ConstraintDiagnosticWriter &writer, Constr
 int32_t write_constraint_admin_diagnostic(ConstraintDiagnosticWriter &writer, bool success) noexcept;
 int32_t write_constraint_client_diagnostic(ConstraintDiagnosticWriter &writer, ConstraintDiagnosticMessage message) noexcept;
 int32_t submit_constraint_diagnostic(const ConstraintDiagnosticWriter &writer) noexcept;
+struct ConstraintValidationProgress;
+struct ConstraintValidationReply;
+struct ConstraintValidationTiming;
+enum class ConstraintValidationRequest : uint8_t;
+enum class ConstraintValidationTransition : uint8_t;
+ConstraintValidationReply read_constraint_validation_reply(const ConstraintValidationProgress &progress) noexcept;
+void record_constraint_validation_result(ConstraintValidationProgress &progress, int32_t code) noexcept;
+bool may_retry_constraint_validation(ConstraintValidationProgress &progress, int32_t code) noexcept;
+void reset_constraint_validation_retry(ConstraintValidationProgress &progress) noexcept;
+ConstraintValidationTiming read_constraint_validation_timing(const ConstraintValidationProgress &progress) noexcept;
+void clear_constraint_validation_request(ConstraintValidationProgress &progress) noexcept;
+int32_t submit_constraint_validation_request(
+    ConstraintValidationProgress &progress, ConstraintValidationRequest request) noexcept;
+void after_constraint_validation_submit(const ConstraintValidationProgress &progress) noexcept;
+int32_t persist_constraint_validation_transition(
+    ConstraintValidationProgress &progress, ConstraintValidationTransition transition, int32_t code) noexcept;
 struct CheckDefinitionExpression;
 struct BoundCheckFlags;
 int32_t initialize_check_definition(CheckDefinitionInstaller &installer, rust::Slice<const uint8_t> name) noexcept;

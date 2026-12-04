@@ -665,58 +665,156 @@ int ObConstraintTask::wait_trans_end()
   return ret;
 }
 
-int ObConstraintTask::validate_constraint_valid()
+namespace oceanbase::sql::command
 {
-  int ret = OB_SUCCESS;
-  ObDDLTaskStatus state = CHECK_CONSTRAINT_VALID;
-  bool is_local_check_end = false;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(snapshot_version_ <= 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(check_replica_end(is_local_check_end))) {
-  } else {
-    if (!is_local_check_end) {
-      if (check_replica_request_time_ == 0) {
-        if (ObDDLType::DDL_CHECK_CONSTRAINT == task_type_
-            || ObDDLType::DDL_ADD_NOT_NULL_COLUMN == task_type_) {
-          if (OB_FAIL(send_check_constraint_request())) {
-          }
-        } else if (ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT == task_type_) {
-          if (OB_FAIL(send_fk_constraint_request())) {
-          }
-        }
-        DEBUG_SYNC(CONSTRAINT_VALIDATE);
-        ret_code_ = ret;
-      }
-    } else {
-      state = SET_CONSTRAINT_VALIDATE;
+struct ConstraintValidationProgress
+{
+  ObConstraintTask &task;
+
+  ConstraintValidationReply reply() const
+  {
+    const int64_t code = task.check_job_ret_code_;
+    return {code == INT64_MAX, code == INT64_MAX ? OB_SUCCESS : static_cast<int32_t>(code)};
+  }
+
+  void record_result(int32_t code)
+  {
+    task.ret_code_ = code;
+  }
+
+  bool may_retry(int32_t code)
+  {
+    const int ret = code;
+    LOG_WARN("complete sstable job failed", "ret_code", code, "object_id", task.object_id_,
+        "target_object_id", task.target_object_id_);
+    return task.is_local_build_need_retry(code);
+  }
+
+  void reset_retry()
+  {
+    task.check_replica_request_time_ = 0;
+    task.check_job_ret_code_ = INT64_MAX;
+    task.ret_code_ = OB_SUCCESS;
+    LOG_INFO("ddl need retry", K(task));
+  }
+
+  ConstraintValidationTiming timing() const
+  {
+    return {task.check_replica_request_time_, ObDDLUtil::calc_inner_sql_execute_timeout(),
+        ObTimeUtility::current_time()};
+  }
+
+  void clear_request()
+  {
+    task.check_replica_request_time_ = 0;
+  }
+
+  int submit(ConstraintValidationRequest request)
+  {
+    switch (request) {
+      case ConstraintValidationRequest::Check:
+        return task.send_check_constraint_request(false);
+      case ConstraintValidationRequest::NotNull:
+        return task.send_check_constraint_request(true);
+      case ConstraintValidationRequest::ForeignKey:
+        return task.send_fk_constraint_request();
+      default:
+        return OB_ERR_UNEXPECTED;
     }
   }
-  if (OB_FAIL(ret) || CHECK_CONSTRAINT_VALID != state) {
-    if (OB_FAIL(switch_status(state, true, ret))) {
+
+  int persist(ConstraintValidationTransition transition, int32_t code)
+  {
+    switch (transition) {
+      case ConstraintValidationTransition::Publish:
+        return task.switch_status(SET_CONSTRAINT_VALIDATE, true, OB_SUCCESS);
+      case ConstraintValidationTransition::NotInitialized:
+        return task.switch_status(CHECK_CONSTRAINT_VALID, true, OB_NOT_INIT);
+      case ConstraintValidationTransition::NoSnapshot:
+        return task.switch_status(CHECK_CONSTRAINT_VALID, true, OB_ERR_UNEXPECTED);
+      case ConstraintValidationTransition::Failed:
+        return task.switch_status(CHECK_CONSTRAINT_VALID, true, code);
     }
+    return OB_ERR_UNEXPECTED;
   }
-  return ret;
+};
+
+ConstraintValidationReply read_constraint_validation_reply(const ConstraintValidationProgress &progress) noexcept
+{
+  return progress.reply();
 }
 
-int ObConstraintTask::send_check_constraint_request()
+void record_constraint_validation_result(ConstraintValidationProgress &progress, int32_t code) noexcept
+{
+  progress.record_result(code);
+}
+
+bool may_retry_constraint_validation(ConstraintValidationProgress &progress, int32_t code) noexcept
+{
+  return progress.may_retry(code);
+}
+
+void reset_constraint_validation_retry(ConstraintValidationProgress &progress) noexcept
+{
+  progress.reset_retry();
+}
+
+ConstraintValidationTiming read_constraint_validation_timing(const ConstraintValidationProgress &progress) noexcept
+{
+  return progress.timing();
+}
+
+void clear_constraint_validation_request(ConstraintValidationProgress &progress) noexcept
+{
+  progress.clear_request();
+}
+
+int32_t submit_constraint_validation_request(
+    ConstraintValidationProgress &progress, ConstraintValidationRequest request) noexcept
+{
+  return progress.submit(request);
+}
+
+void after_constraint_validation_submit(const ConstraintValidationProgress &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_VALIDATE);
+}
+
+int32_t persist_constraint_validation_transition(
+    ConstraintValidationProgress &progress, ConstraintValidationTransition transition, int32_t code) noexcept
+{
+  return progress.persist(transition, code);
+}
+
+static ConstraintValidationRequest validation_request(ObDDLType type)
+{
+  switch (type) {
+    case ObDDLType::DDL_CHECK_CONSTRAINT: return ConstraintValidationRequest::Check;
+    case ObDDLType::DDL_ADD_NOT_NULL_COLUMN: return ConstraintValidationRequest::NotNull;
+    case ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT: return ConstraintValidationRequest::ForeignKey;
+    default: return ConstraintValidationRequest::None;
+  }
+}
+} // namespace oceanbase::sql::command
+
+int ObConstraintTask::validate_constraint_valid()
+{
+  using namespace oceanbase::sql::command;
+  ConstraintValidationProgress progress{*this};
+  return advance_constraint_validation(progress, validation_request(task_type_), is_inited_, snapshot_version_);
+}
+
+int ObConstraintTask::send_check_constraint_request(bool check_table_empty)
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
+  ObCheckConstraintValidationTask task(object_id_, target_object_id_, target_object_id_, schema_version_,
+                                      trace_id_, task_id_, check_table_empty, alter_table_arg_.alter_constraint_type_);
+  if (OB_ISNULL(local_management_service_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(local_management_service_->submit_ddl_local_build_task(task))) {
   } else {
-    ObCheckConstraintValidationTask task(object_id_, target_object_id_, target_object_id_, schema_version_,
-                                        trace_id_, task_id_,
-                                        ObDDLType::DDL_ADD_NOT_NULL_COLUMN == task_type_,
-                                        alter_table_arg_.alter_constraint_type_);
-    if (OB_ISNULL(local_management_service_)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(local_management_service_->submit_ddl_local_build_task(task))) {
-    } else {
-      check_replica_request_time_ = ObTimeUtility::current_time();
-      LOG_INFO("send check constraint request", K(object_id_), K(target_object_id_), K(schema_version_));
-    }
+    check_replica_request_time_ = ObTimeUtility::current_time();
+    LOG_INFO("send check constraint request", K(object_id_), K(target_object_id_), K(schema_version_));
   }
   return ret;
 }
@@ -724,48 +822,13 @@ int ObConstraintTask::send_check_constraint_request()
 int ObConstraintTask::send_fk_constraint_request()
 {
   int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
+  ObForeignKeyConstraintValidationTask task(object_id_, target_object_id_, schema_version_, trace_id_, task_id_);
+  if (OB_ISNULL(local_management_service_)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(local_management_service_->submit_ddl_local_build_task(task))) {
   } else {
-    ObForeignKeyConstraintValidationTask task(object_id_, target_object_id_, schema_version_, trace_id_, task_id_);
-    if (OB_ISNULL(local_management_service_)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(local_management_service_->submit_ddl_local_build_task(task))) {
-    } else {
-      check_replica_request_time_ = ObTimeUtility::current_time();
-      LOG_INFO("send foreign key request", K(object_id_), K(target_object_id_), K(schema_version_));
-    }
-  }
-  return ret;
-}
-
-int ObConstraintTask::check_replica_end(bool &is_end)
-{
-  int ret = OB_SUCCESS;
-  if (INT64_MAX == check_job_ret_code_) {
-    // not finish
-  } else if (OB_SUCCESS != check_job_ret_code_) {
-    ret_code_ = check_job_ret_code_;
-    is_end = true;
-    LOG_WARN("complete sstable job failed", K(ret_code_), K(object_id_), K(target_object_id_));
-    if (is_local_build_need_retry(ret_code_)) {
-      check_replica_request_time_ = 0;
-      check_job_ret_code_ = INT64_MAX;
-      ret_code_ = OB_SUCCESS;
-      is_end = false;
-      LOG_INFO("ddl need retry", K(*this));
-    }
-    ret = ret_code_;
-  } else {
-    is_end = true;
-    ret_code_ = check_job_ret_code_;
-    ret = ret_code_;
-  }
-
-  if (OB_SUCC(ret) && !is_end) {
-    if (check_replica_request_time_ + ObDDLUtil::calc_inner_sql_execute_timeout() < ObTimeUtility::current_time()) {
-      check_replica_request_time_ = 0;
-    }
+    check_replica_request_time_ = ObTimeUtility::current_time();
+    LOG_INFO("send foreign key request", K(object_id_), K(target_object_id_), K(schema_version_));
   }
   return ret;
 }
