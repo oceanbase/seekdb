@@ -5180,6 +5180,23 @@ pub enum CompiledParameterDefault {
     SqlExpression,
 }
 
+/// Recognize equivalent declarations without evaluating their SQL expressions.
+pub fn equivalent_parameter_defaults(left: &Node, right: &Node, target: SqlType) -> bool {
+    if sql_parser::expression::equivalent_expressions(left, right) {
+        return true;
+    }
+    // The declared DECIMAL determines the default's display scale. Compare
+    // literal numbers only; a computed expression retains its own structure.
+    if !matches!(target, SqlType::Decimal(_)) {
+        return false;
+    }
+    matches!(
+        (Input::decode(left), Input::decode(right)),
+        (Some(Input::Literal(Value::Decimal(left))), Some(Input::Literal(Value::Decimal(right))))
+            if left.compare(&right).is_eq()
+    )
+}
+
 pub fn compile_parameter_default(
     syntax: &Node,
     target: SqlType,

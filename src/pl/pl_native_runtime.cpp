@@ -2859,6 +2859,16 @@ struct NativeParameterDefault
   int64_t slot_;
 };
 
+static int parse_package_default(ObIAllocator &allocator, const ObDataTypeCastParams &dtc_params,
+                                 ObString text, ParsedSql &parsed)
+{
+  int ret = OB_SUCCESS;
+  OZ (ObSQLUtils::convert_sql_text_from_schema_for_resolve(allocator, dtc_params, text));
+  OZ (ObRawExprUtils::parse_default_expr_from_str(text, allocator, parsed));
+  CK (OB_NOT_NULL(parsed.statement()));
+  return ret;
+}
+
 static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPLRoutineInfo &routine,
                                     const ObPLRoutineInfo *header, std::vector<NativeParameterDefault> &defaults,
                                     bool &supported)
@@ -2876,30 +2886,31 @@ static int prepare_package_defaults(NativeSqlPrepareContext &context, const ObPL
     }
     const auto &body_default = parameter->get_default_value();
     const auto &effective = declaration == nullptr ? body_default : declaration->get_default_value();
-    if (declaration != nullptr && !body_default.empty() && body_default != effective) {
-      // The legacy comparator handles differing source expressions and diagnostics.
-      supported = false;
-    } else if (!effective.empty()) {
+    if (effective.empty()) {
+      supported = body_default.empty();
+    } else {
       const auto *type = parameter->get_type().get_data_type();
       supported = type != nullptr && parameter->is_in_param() && !parameter->get_type().is_not_null();
       if (supported) {
-        ObString text = effective;
         ParsedSql parsed;
         const auto dtc_params = context.session_.get_dtc_params();
-        OZ (ObSQLUtils::convert_sql_text_from_schema_for_resolve(
-            context.allocator_, dtc_params, text));
-        OZ (ObRawExprUtils::parse_default_expr_from_str(text, context.allocator_, parsed));
-        CK (OB_NOT_NULL(parsed.statement()));
+        const auto target = to_routine_type(*type);
+        OZ (parse_package_default(context.allocator_, dtc_params, effective, parsed));
         if (OB_SUCC(ret)) {
           auto compiled = runtime::compile_parameter_default(
-              *parsed.statement(), to_routine_type(*type), native_text_kind(dtc_params.connection_collation_));
+              *parsed.statement(), target, native_text_kind(dtc_params.connection_collation_));
           using Kind = runtime::ParameterDefaultKind;
           supported = compiled.kind != Kind::Unsupported;
+          if (supported && !body_default.empty() && body_default != effective) {
+            ParsedSql body;
+            OZ (parse_package_default(context.allocator_, dtc_params, body_default, body));
+            OX (supported = runtime::equivalent_parameter_defaults(*parsed.statement(), *body.statement(), target));
+          }
           ObRawExpr *raw_expression = nullptr;
-          if (compiled.kind == Kind::SqlExpression) {
+          if (supported && compiled.kind == Kind::SqlExpression) {
             OZ (prepare_sql_scalar(context, parsed, {}, 0, 0, 0, false, raw_expression,
                                    type, false, StoredFunctions::Disallowed, false));
-          } else if (compiled.kind == Kind::Constant) {
+          } else if (supported && compiled.kind == Kind::Constant) {
             ObObj value;
             ObConstRawExpr *expression = nullptr;
             OZ (write_scalar(compiled.value, type->get_meta_type(), type->get_accuracy(), context.allocator_, value));

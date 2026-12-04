@@ -229,6 +229,32 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
 }
 
 #[test]
+fn package_default_comparison_preserves_expression_structure() {
+    use crate::compiler::equivalent_parameter_defaults;
+    use sql_parser::{ParseMode, SqlMode, StackBounds, parse};
+    use sql_scalar::{DecimalType, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlType, TemporalType};
+
+    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let decimal = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let timestamp = SqlType::Temporal(TemporalType::Timestamp(FractionalSecondsPrecision::new(3).unwrap()));
+    let matches = |header: &str, body: &str, ty| {
+        let parse_expr = |source: &str| {
+            parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
+                StackBounds { low: 0, high: usize::MAX }).unwrap()
+        };
+        equivalent_parameter_defaults(parse_expr(header).root(), parse_expr(body).root(), ty)
+    };
+    assert!(matches("3", "((3))", integer));
+    assert!(matches("1 + 2", "(1) + (2)", integer));
+    assert!(matches("1.250", "(1.25)", decimal));
+    assert!(matches("CURRENT_TIMESTAMP(3)", "NOW(3)", timestamp));
+    assert!(!matches("1 + 2", "3", integer));
+    assert!(!matches("1.250", "1.251", decimal));
+    assert!(!matches("CURRENT_TIMESTAMP(3)", "NOW(2)", timestamp));
+    assert!(!matches("1 + (2 * 3)", "(1 + 2) * 3", integer));
+}
+
+#[test]
 fn stored_body_rejects_nested_create_without_binding_its_return() {
     use crate::compiler::{CompileError, compile_routine};
     use sql_parser::{parse, ParseMode, SqlMode, StackBounds};

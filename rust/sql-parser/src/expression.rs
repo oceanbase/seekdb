@@ -1447,7 +1447,7 @@ pub fn json_nested_columns(column: &Node) -> &[Node] {
     &column.children[1].children
 }
 
-pub(crate) fn equivalent_expressions(left: &Node, right: &Node) -> bool {
+pub fn equivalent_expressions(left: &Node, right: &Node) -> bool {
     let left = if left.kind == Kind::Parenthesized {
         parenthesized_expression(left)
     } else {

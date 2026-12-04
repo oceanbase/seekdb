@@ -701,6 +701,7 @@ mod ffi {
             target: RoutineType,
             source_collation: ScalarKind,
         ) -> CompiledParameterDefault;
+        fn equivalent_parameter_defaults(left: &SyntaxNode, right: &SyntaxNode, target: RoutineType) -> bool;
         fn prepare(
             expressions: &[ExpressionSpec],
             statements: &[StatementSpec],
@@ -1396,6 +1397,12 @@ fn compile_parameter_default(
         None => (ParameterDefaultKind::Unsupported, Value::Null),
     };
     ffi::CompiledParameterDefault { kind, value: value.into() }
+}
+
+fn equivalent_parameter_defaults(left: &sql_parser::Node, right: &sql_parser::Node, target: ffi::RoutineType) -> bool {
+    let calendar_dates = matches!(target.kind, ffi::RoutineTypeKind::CalendarDate | ffi::RoutineTypeKind::CalendarDateTime);
+    decode_routine_type(&target, calendar_dates)
+        .is_some_and(|ty| crate::compiler::equivalent_parameter_defaults(left, right, ty))
 }
 
 fn compile_body(
