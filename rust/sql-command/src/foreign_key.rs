@@ -1578,6 +1578,48 @@ pub(crate) fn publish_validation<P: ValidationPublisher>(
     }
 }
 
+pub(crate) trait ValidationRollback {
+    type Error;
+
+    fn prepare(&mut self) -> Result<(), Self::Error>;
+    fn refresh_table_name(&mut self) -> Result<bool, Self::Error>;
+    fn state(&self) -> crate::check_constraint::ConstraintRollbackState;
+    fn prepare_drop(&mut self) -> Result<(), Self::Error>;
+    fn restore_state(
+        &mut self, enabled: Option<bool>, relied: Option<bool>, validated: Option<bool>,
+    ) -> Result<(), Self::Error>;
+    fn before_timeout(&mut self);
+    fn prepare_timeout(&mut self) -> Result<(), Self::Error>;
+    fn mark_internal(&mut self);
+}
+
+pub(crate) fn prepare_validation_rollback<R: ValidationRollback>(
+    rollback: &mut R, added: bool, hidden_table: bool,
+) -> Result<(), R::Error> {
+    use crate::check_constraint::{plan_constraint_rollback, ConstraintRollback};
+
+    let prepared = (|| {
+        rollback.prepare()?;
+        if !hidden_table && !rollback.refresh_table_name()? {
+            return Ok(false);
+        }
+        let state = rollback.state();
+        match plan_constraint_rollback(added, state.enabled, state.relied, state.validated) {
+            ConstraintRollback::DropAdded => rollback.prepare_drop()?,
+            ConstraintRollback::RestoreState { enabled, relied, validated } => {
+                rollback.restore_state(enabled, relied, validated)?;
+            }
+        }
+        Ok(true)
+    })();
+    rollback.before_timeout();
+    if prepared? {
+        rollback.prepare_timeout()?;
+        rollback.mark_internal();
+    }
+    Ok(())
+}
+
 fn push_validation_projection<C: AsRef<[u8]>>(sql: &mut Vec<u8>, source: &ValidationRelation<'_, C>) {
     for (index, column) in source.columns.iter().enumerate() {
         if index != 0 {
@@ -1589,6 +1631,109 @@ fn push_validation_projection<C: AsRef<[u8]>>(sql: &mut Vec<u8>, source: &Valida
     crate::sql_text::append_quoted_identifier(sql, source.database);
     sql.push(b'.');
     crate::sql_text::append_quoted_identifier(sql, source.table);
+}
+
+#[cfg(test)]
+mod validation_rollback_tests {
+    use super::*;
+    use crate::check_constraint::{ChangedFlag, ConstraintRollbackState};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Step {
+        Copy,
+        Refresh,
+        Drop,
+        Restore(Option<bool>, Option<bool>, Option<bool>),
+        Sync,
+        Timeout,
+        Internal,
+    }
+
+    #[derive(Default)]
+    struct TestRollback {
+        missing: bool,
+        fail_at: Option<Step>,
+        steps: Vec<Step>,
+    }
+
+    impl TestRollback {
+        fn record(&mut self, step: Step) -> Result<(), Step> {
+            self.steps.push(step);
+            if self.fail_at == Some(step) { Err(step) } else { Ok(()) }
+        }
+    }
+
+    impl ValidationRollback for TestRollback {
+        type Error = Step;
+
+        fn prepare(&mut self) -> Result<(), Step> {
+            self.record(Step::Copy)
+        }
+
+        fn refresh_table_name(&mut self) -> Result<bool, Step> {
+            self.record(Step::Refresh)?;
+            Ok(!self.missing)
+        }
+
+        fn state(&self) -> ConstraintRollbackState {
+            ConstraintRollbackState {
+                enabled: ChangedFlag { modified: true, current: false },
+                relied: ChangedFlag { modified: false, current: true },
+                validated: ChangedFlag { modified: true, current: true },
+            }
+        }
+
+        fn prepare_drop(&mut self) -> Result<(), Step> {
+            self.record(Step::Drop)
+        }
+
+        fn restore_state(&mut self, enabled: Option<bool>, relied: Option<bool>, validated: Option<bool>) -> Result<(), Step> {
+            self.record(Step::Restore(enabled, relied, validated))
+        }
+
+        fn before_timeout(&mut self) {
+            self.steps.push(Step::Sync);
+        }
+
+        fn prepare_timeout(&mut self) -> Result<(), Step> {
+            self.record(Step::Timeout)
+        }
+
+        fn mark_internal(&mut self) {
+            self.steps.push(Step::Internal);
+        }
+    }
+
+    #[test]
+    fn prepares_a_drop_or_restores_only_changed_flags() {
+        use Step::*;
+        let mut ordinary = TestRollback::default();
+        assert_eq!(prepare_validation_rollback(&mut ordinary, true, false), Ok(()));
+        assert_eq!(ordinary.steps, [Copy, Refresh, Drop, Sync, Timeout, Internal]);
+
+        let mut hidden = TestRollback::default();
+        assert_eq!(prepare_validation_rollback(&mut hidden, false, true), Ok(()));
+        assert_eq!(hidden.steps, [Copy, Restore(Some(true), None, Some(false)), Sync, Timeout, Internal]);
+    }
+
+    #[test]
+    fn missing_objects_and_errors_keep_the_sync_point_without_marking_internal() {
+        use Step::*;
+        let mut missing = TestRollback { missing: true, ..TestRollback::default() };
+        assert_eq!(prepare_validation_rollback(&mut missing, true, false), Ok(()));
+        assert_eq!(missing.steps, [Copy, Refresh, Sync]);
+
+        for (failure, expected) in [
+            (Copy, &[Copy, Sync][..]),
+            (Refresh, &[Copy, Refresh, Sync]),
+            (Drop, &[Copy, Refresh, Drop, Sync]),
+            (Timeout, &[Copy, Refresh, Drop, Sync, Timeout]),
+        ] {
+            let mut rollback = TestRollback { fail_at: Some(failure), ..TestRollback::default() };
+            assert_eq!(prepare_validation_rollback(&mut rollback, true, false), Err(failure));
+            assert_eq!(rollback.steps, expected);
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

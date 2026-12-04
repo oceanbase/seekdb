@@ -128,15 +128,12 @@ private:
   int report_foreign_key_constraint_error_code();
   int rollback_failed_schema();
   int rollback_failed_check_constraint();
-  int rollback_failed_foregin_key();
+  int rollback_failed_foreign_key();
   int rollback_failed_add_not_null_columns();
   int set_drop_constraint_ddl_stmt_str(
       obcall::ObAlterTableArg &alter_table_arg,
       common::ObIAllocator &allocator);
   int set_alter_constraint_ddl_stmt_str_for_check(
-      obcall::ObAlterTableArg &alter_table_arg,
-      common::ObIAllocator &allocator);
-  int set_alter_constraint_ddl_stmt_str_for_fk(
       obcall::ObAlterTableArg &alter_table_arg,
       common::ObIAllocator &allocator);
   int check_replica_end(bool &is_end);

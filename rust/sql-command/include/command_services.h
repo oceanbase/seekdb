@@ -275,12 +275,12 @@ struct CheckExpressionBinder;
 struct CheckDefinitionInstaller;
 struct CheckRollbackWriter;
 struct CheckRollbackRefresh;
-struct CheckRollbackFlag;
+struct ConstraintRollbackFlag;
 int32_t prepare_check_rollback(CheckRollbackWriter &writer, bool added) noexcept;
 CheckRollbackRefresh refresh_check_rollback(CheckRollbackWriter &writer) noexcept;
 int32_t drop_added_check_rollback(CheckRollbackWriter &writer) noexcept;
 int32_t restore_check_rollback(
-    CheckRollbackWriter &writer, CheckRollbackFlag enabled, CheckRollbackFlag relied, CheckRollbackFlag validated) noexcept;
+    CheckRollbackWriter &writer, ConstraintRollbackFlag enabled, ConstraintRollbackFlag relied, ConstraintRollbackFlag validated) noexcept;
 void before_submit_check_rollback(CheckRollbackWriter &writer) noexcept;
 int32_t submit_check_rollback(CheckRollbackWriter &writer) noexcept;
 struct ForeignKeyValidationCatalog;
@@ -301,6 +301,19 @@ void mark_foreign_key_validated(ForeignKeyValidationPublisher &publisher) noexce
 int32_t refresh_foreign_key_publication_name(ForeignKeyValidationPublisher &publisher) noexcept;
 int32_t publish_named_foreign_key_validation(ForeignKeyValidationPublisher &publisher) noexcept;
 int32_t publish_hidden_foreign_key_validation(ForeignKeyValidationPublisher &publisher) noexcept;
+struct ForeignKeyValidationRollback;
+struct ForeignKeyRollbackRefresh;
+struct ConstraintRollbackState;
+int32_t copy_foreign_key_validation_rollback(ForeignKeyValidationRollback &rollback) noexcept;
+ForeignKeyRollbackRefresh refresh_foreign_key_rollback_name(ForeignKeyValidationRollback &rollback) noexcept;
+ConstraintRollbackState read_foreign_key_rollback_state(const ForeignKeyValidationRollback &rollback) noexcept;
+int32_t prepare_foreign_key_rollback_drop(ForeignKeyValidationRollback &rollback) noexcept;
+int32_t restore_foreign_key_rollback_flags(
+    ForeignKeyValidationRollback &rollback, ConstraintRollbackFlag enabled,
+    ConstraintRollbackFlag relied, ConstraintRollbackFlag validated) noexcept;
+void before_foreign_key_rollback_timeout(const ForeignKeyValidationRollback &rollback) noexcept;
+int32_t prepare_foreign_key_rollback_timeout(const ForeignKeyValidationRollback &rollback) noexcept;
+void mark_foreign_key_rollback_internal(ForeignKeyValidationRollback &rollback) noexcept;
 struct CheckValidationReader;
 struct CheckValidationRow;
 int32_t prepare_check_validation(CheckValidationReader &reader, rust::Slice<const uint8_t> predicate) noexcept;

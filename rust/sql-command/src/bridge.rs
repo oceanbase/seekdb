@@ -4222,17 +4222,26 @@ mod ffi {
         missing_expression: bool,
     }
 
-    struct CheckRollbackFlag {
+    struct ConstraintRollbackFlag {
         modified: bool,
         value: bool,
+    }
+
+    struct ConstraintRollbackState {
+        enabled: ConstraintRollbackFlag,
+        relied: ConstraintRollbackFlag,
+        validated: ConstraintRollbackFlag,
     }
 
     struct CheckRollbackRefresh {
         code: i32,
         present: bool,
-        enabled: CheckRollbackFlag,
-        relied: CheckRollbackFlag,
-        validated: CheckRollbackFlag,
+        state: ConstraintRollbackState,
+    }
+
+    struct ForeignKeyRollbackRefresh {
+        code: i32,
+        present: bool,
     }
 
     struct CheckValidationRow {
@@ -6560,8 +6569,8 @@ mod ffi {
         fn refresh_check_rollback(writer: Pin<&mut CheckRollbackWriter>) -> CheckRollbackRefresh;
         fn drop_added_check_rollback(writer: Pin<&mut CheckRollbackWriter>) -> i32;
         fn restore_check_rollback(
-            writer: Pin<&mut CheckRollbackWriter>, enabled: CheckRollbackFlag,
-            relied: CheckRollbackFlag, validated: CheckRollbackFlag,
+            writer: Pin<&mut CheckRollbackWriter>, enabled: ConstraintRollbackFlag,
+            relied: ConstraintRollbackFlag, validated: ConstraintRollbackFlag,
         ) -> i32;
         fn before_submit_check_rollback(writer: Pin<&mut CheckRollbackWriter>);
         fn submit_check_rollback(writer: Pin<&mut CheckRollbackWriter>) -> i32;
@@ -6589,6 +6598,20 @@ mod ffi {
         fn refresh_foreign_key_publication_name(publisher: Pin<&mut ForeignKeyValidationPublisher>) -> i32;
         fn publish_named_foreign_key_validation(publisher: Pin<&mut ForeignKeyValidationPublisher>) -> i32;
         fn publish_hidden_foreign_key_validation(publisher: Pin<&mut ForeignKeyValidationPublisher>) -> i32;
+        type ForeignKeyValidationRollback;
+        fn copy_foreign_key_validation_rollback(rollback: Pin<&mut ForeignKeyValidationRollback>) -> i32;
+        fn refresh_foreign_key_rollback_name(
+            rollback: Pin<&mut ForeignKeyValidationRollback>,
+        ) -> ForeignKeyRollbackRefresh;
+        fn read_foreign_key_rollback_state(rollback: &ForeignKeyValidationRollback) -> ConstraintRollbackState;
+        fn prepare_foreign_key_rollback_drop(rollback: Pin<&mut ForeignKeyValidationRollback>) -> i32;
+        fn restore_foreign_key_rollback_flags(
+            rollback: Pin<&mut ForeignKeyValidationRollback>, enabled: ConstraintRollbackFlag,
+            relied: ConstraintRollbackFlag, validated: ConstraintRollbackFlag,
+        ) -> i32;
+        fn before_foreign_key_rollback_timeout(rollback: &ForeignKeyValidationRollback);
+        fn prepare_foreign_key_rollback_timeout(rollback: &ForeignKeyValidationRollback) -> i32;
+        fn mark_foreign_key_rollback_internal(rollback: Pin<&mut ForeignKeyValidationRollback>);
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
         fn link_check_function_argument(binder: Pin<&mut CheckExpressionBinder>, previous: usize) -> i32;
@@ -7909,6 +7932,9 @@ mod ffi {
         fn publish_foreign_key_validation(
             publisher: Pin<&mut ForeignKeyValidationPublisher>, hidden_table: bool,
         ) -> ForeignKeyPublicationResult;
+        fn prepare_foreign_key_validation_rollback(
+            rollback: Pin<&mut ForeignKeyValidationRollback>, added: bool, hidden_table: bool,
+        ) -> i32;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
@@ -15183,9 +15209,21 @@ fn install_check_definition(
 
 struct CheckRollbackWire<'a>(Pin<&'a mut ffi::CheckRollbackWriter>);
 
-impl From<ffi::CheckRollbackFlag> for crate::check_constraint::ChangedFlag {
-    fn from(flag: ffi::CheckRollbackFlag) -> Self {
+impl From<ffi::ConstraintRollbackFlag> for crate::check_constraint::ChangedFlag {
+    fn from(flag: ffi::ConstraintRollbackFlag) -> Self {
         Self { modified: flag.modified, current: flag.value }
+    }
+}
+
+impl From<Option<bool>> for ffi::ConstraintRollbackFlag {
+    fn from(value: Option<bool>) -> Self {
+        Self { modified: value.is_some(), value: value.unwrap_or(false) }
+    }
+}
+
+impl From<ffi::ConstraintRollbackState> for crate::check_constraint::ConstraintRollbackState {
+    fn from(state: ffi::ConstraintRollbackState) -> Self {
+        Self { enabled: state.enabled.into(), relied: state.relied.into(), validated: state.validated.into() }
     }
 }
 
@@ -15196,12 +15234,10 @@ impl crate::check_constraint::CheckRollbackService for CheckRollbackWire<'_> {
         service_result(ffi::prepare_check_rollback(self.0.as_mut(), added))
     }
 
-    fn refresh(&mut self) -> Result<Option<crate::check_constraint::CheckRollbackState>, i32> {
+    fn refresh(&mut self) -> Result<Option<crate::check_constraint::ConstraintRollbackState>, i32> {
         let state = ffi::refresh_check_rollback(self.0.as_mut());
         service_result(state.code)?;
-        Ok(state.present.then_some(crate::check_constraint::CheckRollbackState {
-            enabled: state.enabled.into(), relied: state.relied.into(), validated: state.validated.into(),
-        }))
+        Ok(state.present.then_some(state.state.into()))
     }
 
     fn drop_added(&mut self) -> Result<(), i32> {
@@ -15209,12 +15245,8 @@ impl crate::check_constraint::CheckRollbackService for CheckRollbackWire<'_> {
     }
 
     fn restore_state(&mut self, enabled: Option<bool>, relied: Option<bool>, validated: Option<bool>) -> Result<(), i32> {
-        let flag = |value: Option<bool>| ffi::CheckRollbackFlag {
-            modified: value.is_some(),
-            value: value.unwrap_or(false),
-        };
         service_result(ffi::restore_check_rollback(
-            self.0.as_mut(), flag(enabled), flag(relied), flag(validated),
+            self.0.as_mut(), enabled.into(), relied.into(), validated.into(),
         ))
     }
 
@@ -15381,6 +15413,55 @@ fn publish_foreign_key_validation(
         Err(ValidationPublicationError::Service(code)) => (code, false),
     };
     ffi::ForeignKeyPublicationResult { code, invalid_key_count }
+}
+
+struct ForeignKeyRollbackWire<'a>(Pin<&'a mut ffi::ForeignKeyValidationRollback>);
+
+impl crate::foreign_key::ValidationRollback for ForeignKeyRollbackWire<'_> {
+    type Error = i32;
+
+    fn prepare(&mut self) -> Result<(), i32> {
+        service_result(ffi::copy_foreign_key_validation_rollback(self.0.as_mut()))
+    }
+
+    fn refresh_table_name(&mut self) -> Result<bool, i32> {
+        let refreshed = ffi::refresh_foreign_key_rollback_name(self.0.as_mut());
+        service_result(refreshed.code)?;
+        Ok(refreshed.present)
+    }
+
+    fn state(&self) -> crate::check_constraint::ConstraintRollbackState {
+        ffi::read_foreign_key_rollback_state(&self.0).into()
+    }
+
+    fn prepare_drop(&mut self) -> Result<(), i32> {
+        service_result(ffi::prepare_foreign_key_rollback_drop(self.0.as_mut()))
+    }
+
+    fn restore_state(&mut self, enabled: Option<bool>, relied: Option<bool>, validated: Option<bool>) -> Result<(), i32> {
+        service_result(ffi::restore_foreign_key_rollback_flags(
+            self.0.as_mut(), enabled.into(), relied.into(), validated.into(),
+        ))
+    }
+
+    fn before_timeout(&mut self) {
+        ffi::before_foreign_key_rollback_timeout(&self.0);
+    }
+
+    fn prepare_timeout(&mut self) -> Result<(), i32> {
+        service_result(ffi::prepare_foreign_key_rollback_timeout(&self.0))
+    }
+
+    fn mark_internal(&mut self) {
+        ffi::mark_foreign_key_rollback_internal(self.0.as_mut());
+    }
+}
+
+fn prepare_foreign_key_validation_rollback(
+    rollback: Pin<&mut ffi::ForeignKeyValidationRollback>, added: bool, hidden_table: bool,
+) -> i32 {
+    crate::foreign_key::prepare_validation_rollback(&mut ForeignKeyRollbackWire(rollback), added, hidden_table)
+        .map_or_else(|code| code, |()| 0)
 }
 
 fn build_foreign_key_validation_query(

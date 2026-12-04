@@ -104,7 +104,7 @@ pub(crate) fn install_definition<W: DefinitionWriter>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CheckRollback {
+pub(crate) enum ConstraintRollback {
     DropAdded,
     RestoreState {
         enabled: Option<bool>,
@@ -125,16 +125,16 @@ impl ChangedFlag {
     }
 }
 
-pub(crate) fn check_rollback(
+pub(crate) fn plan_constraint_rollback(
     added: bool,
     enabled: ChangedFlag,
     relied: ChangedFlag,
     validated: ChangedFlag,
-) -> CheckRollback {
+) -> ConstraintRollback {
     if added {
-        CheckRollback::DropAdded
+        ConstraintRollback::DropAdded
     } else {
-        CheckRollback::RestoreState {
+        ConstraintRollback::RestoreState {
             enabled: enabled.previous(),
             relied: relied.previous(),
             validated: validated.previous(),
@@ -142,7 +142,7 @@ pub(crate) fn check_rollback(
     }
 }
 
-pub(crate) struct CheckRollbackState {
+pub(crate) struct ConstraintRollbackState {
     pub enabled: ChangedFlag,
     pub relied: ChangedFlag,
     pub validated: ChangedFlag,
@@ -152,7 +152,7 @@ pub(crate) trait CheckRollbackService {
     type Error;
 
     fn prepare(&mut self, added: bool) -> Result<(), Self::Error>;
-    fn refresh(&mut self) -> Result<Option<CheckRollbackState>, Self::Error>;
+    fn refresh(&mut self) -> Result<Option<ConstraintRollbackState>, Self::Error>;
     fn drop_added(&mut self) -> Result<(), Self::Error>;
     fn restore_state(
         &mut self, enabled: Option<bool>, relied: Option<bool>, validated: Option<bool>,
@@ -169,9 +169,9 @@ pub(crate) fn execute_check_rollback<S: CheckRollbackService>(
         let Some(state) = service.refresh()? else {
             return Ok(false);
         };
-        match check_rollback(added, state.enabled, state.relied, state.validated) {
-            CheckRollback::DropAdded => service.drop_added()?,
-            CheckRollback::RestoreState { enabled, relied, validated } => {
+        match plan_constraint_rollback(added, state.enabled, state.relied, state.validated) {
+            ConstraintRollback::DropAdded => service.drop_added()?,
+            ConstraintRollback::RestoreState { enabled, relied, validated } => {
                 service.restore_state(enabled, relied, validated)?;
             }
         }
@@ -1053,13 +1053,13 @@ mod rollback_tests {
             Ok(())
         }
 
-        fn refresh(&mut self) -> Result<Option<CheckRollbackState>, Self::Error> {
+        fn refresh(&mut self) -> Result<Option<ConstraintRollbackState>, Self::Error> {
             self.calls.push("refresh");
             if self.refresh_error {
                 return Err("refresh");
             }
             let unchanged = ChangedFlag { modified: false, current: false };
-            Ok((!self.absent).then_some(CheckRollbackState {
+            Ok((!self.absent).then_some(ConstraintRollbackState {
                 enabled: unchanged, relied: unchanged, validated: unchanged,
             }))
         }
@@ -1108,9 +1108,9 @@ mod rollback_tests {
         let on = ChangedFlag { modified: true, current: true };
         let off = ChangedFlag { modified: true, current: false };
         let unmodified = ChangedFlag { modified: false, current: true };
-        assert_eq!(check_rollback(true, on, off, unmodified), CheckRollback::DropAdded);
-        assert_eq!(check_rollback(false, off, unmodified, on),
-            CheckRollback::RestoreState { enabled: Some(true), relied: None, validated: Some(false) });
+        assert_eq!(plan_constraint_rollback(true, on, off, unmodified), ConstraintRollback::DropAdded);
+        assert_eq!(plan_constraint_rollback(false, off, unmodified, on),
+            ConstraintRollback::RestoreState { enabled: Some(true), relied: None, validated: Some(false) });
     }
 }
 

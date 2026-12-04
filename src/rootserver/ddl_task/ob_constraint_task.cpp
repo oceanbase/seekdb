@@ -1256,7 +1256,7 @@ int ObConstraintTask::rollback_failed_schema()
       if (OB_FAIL(rollback_failed_check_constraint())) {
       }
     } else if (ObDDLType::DDL_FOREIGN_KEY_CONSTRAINT == task_type_) {
-      if (OB_FAIL(rollback_failed_foregin_key())) {
+      if (OB_FAIL(rollback_failed_foreign_key())) {
       }
     } else if (ObDDLType::DDL_ADD_NOT_NULL_COLUMN == task_type_) {
       if (OB_FAIL(rollback_failed_add_not_null_columns())) {
@@ -1301,10 +1301,10 @@ struct CheckRollbackWriter
       return result;
     }
     const auto &constraint = **argument.alter_table_schema_.constraint_begin();
-    return {OB_SUCCESS, true,
+    return {OB_SUCCESS, true, {
         {constraint.get_is_modify_enable_flag(), constraint.get_enable_flag()},
         {constraint.get_is_modify_rely_flag(), constraint.get_rely_flag()},
-        {constraint.get_is_modify_validate_flag(), constraint.is_validated()}};
+        {constraint.get_is_modify_validate_flag(), constraint.is_validated()}}};
   }
 
   int drop_added()
@@ -1317,7 +1317,7 @@ struct CheckRollbackWriter
     return ret;
   }
 
-  int restore(CheckRollbackFlag enabled, CheckRollbackFlag relied, CheckRollbackFlag validated)
+  int restore(ConstraintRollbackFlag enabled, ConstraintRollbackFlag relied, ConstraintRollbackFlag validated)
   {
     auto &constraint = **argument.alter_table_schema_.constraint_begin();
     if (enabled.modified) {
@@ -1373,7 +1373,7 @@ int32_t drop_added_check_rollback(CheckRollbackWriter &writer) noexcept
 }
 
 int32_t restore_check_rollback(
-    CheckRollbackWriter &writer, CheckRollbackFlag enabled, CheckRollbackFlag relied, CheckRollbackFlag validated) noexcept
+    CheckRollbackWriter &writer, ConstraintRollbackFlag enabled, ConstraintRollbackFlag relied, ConstraintRollbackFlag validated) noexcept
 {
   return writer.restore(enabled, relied, validated);
 }
@@ -1407,62 +1407,153 @@ int ObConstraintTask::rollback_failed_check_constraint()
   return ret;
 }
 
-int ObConstraintTask::rollback_failed_foregin_key()
+namespace oceanbase::sql::command
+{
+struct ForeignKeyValidationRollback
+{
+  ForeignKeyValidationPublisher update;
+  obcall::ObDropForeignKeyArg &drop_argument;
+};
+
+static int render_foreign_key_rollback(
+    obcall::ObAlterTableArg &alter_table_arg,
+    common::ObIAllocator &allocator)
 {
   int ret = OB_SUCCESS;
-  int64_t rpc_timeout = 0;
-  int64_t tablet_count = 0;
-  obcall::ObAlterTableRes tmp_res;
+  AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
+  ObString cst_name;
+  char *buf = NULL;
+  int64_t buf_len = OB_MAX_SQL_LENGTH;
+  int64_t pos = 0;
+  obcall::ObCreateForeignKeyArg fk_arg = alter_table_arg.foreign_key_arg_list_.at(0);
+  cst_name = fk_arg.foreign_key_name_;
+  if (OB_FAIL(ret)) {
+  } else if (cst_name.empty()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(buf_len)))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(databuff_printf(buf, buf_len, pos,
+                     "ALTER TABLE \"%.*s\".\"%.*s\" MODIFY CONSTRAINT %.*s ",
+                     alter_table_schema.get_origin_database_name().length(),
+                     alter_table_schema.get_origin_database_name().ptr(),
+                     alter_table_schema.get_origin_table_name().length(),
+                     alter_table_schema.get_origin_table_name().ptr(),
+                     cst_name.length(), cst_name.ptr()))) {
+  } else if (fk_arg.is_modify_rely_flag_
+             && OB_FAIL(databuff_printf(buf, buf_len, pos,
+                 fk_arg.rely_flag_ ? "RELY ":"NORELY "))) {
+    LOG_WARN("fail to print rely flag for rollback", K(ret));
+  } else if (fk_arg.is_modify_enable_flag_
+             && OB_FAIL(databuff_printf(buf, buf_len, pos,
+                 fk_arg.enable_flag_ ? "ENABLE ":"DISABLE "))) {
+    LOG_WARN("fail to print enable flag for rollback", K(ret));
+  } else if (fk_arg.is_modify_validate_flag_
+             && OB_FAIL(databuff_printf(buf, buf_len, pos,
+                 CST_FK_VALIDATED == fk_arg.validate_flag_ ? "VALIDATE ":"NOVALIDATE "))) {
+    LOG_WARN("fail to print enable flag for rollback", K(ret));
+  } else {
+    alter_table_arg.ddl_stmt_str_.assign_ptr(buf, static_cast<int32_t>(pos));
+  }
+
+  return ret;
+}
+
+int32_t copy_foreign_key_validation_rollback(ForeignKeyValidationRollback &rollback) noexcept
+{
+  const auto copy = prepare_foreign_key_publication(rollback.update);
+  if (copy.code == OB_SUCCESS) {
+    rollback.update.argument.based_schema_object_infos_.reset();
+  }
+  return copy.code;
+}
+
+ForeignKeyRollbackRefresh refresh_foreign_key_rollback_name(ForeignKeyValidationRollback &rollback) noexcept
+{
+  const int ret = refresh_foreign_key_publication_name(rollback.update);
+  if (ret == OB_TABLE_NOT_EXIST || ret == OB_ERR_CONTRAINT_NOT_FOUND) {
+    return {OB_SUCCESS, false};
+  }
+  if (ret != OB_SUCCESS) {
+    LOG_ERROR("failed to refresh name for alter table schema", K(ret));
+  }
+  return {ret, ret == OB_SUCCESS};
+}
+
+ConstraintRollbackState read_foreign_key_rollback_state(const ForeignKeyValidationRollback &rollback) noexcept
+{
+  const auto &original = rollback.update.source.foreign_key_arg_list_.at(0);
+  const auto &argument = rollback.update.argument.foreign_key_arg_list_.at(0);
+  return {{argument.is_modify_enable_flag_, original.enable_flag_},
+      {argument.is_modify_rely_flag_, original.rely_flag_},
+      {argument.is_modify_validate_flag_, original.validate_flag_ == CST_FK_VALIDATED}};
+}
+
+int32_t prepare_foreign_key_rollback_drop(ForeignKeyValidationRollback &rollback) noexcept
+{
+  auto &argument = rollback.update.argument;
+  auto &drop = rollback.drop_argument;
+  drop.index_action_type_ = obcall::ObIndexArg::DROP_FOREIGN_KEY;
+  drop.foreign_key_name_ = argument.foreign_key_arg_list_.at(0).foreign_key_name_;
+  argument.index_arg_list_.reset();
+  const int ret = argument.index_arg_list_.push_back(&drop);
+  if (ret == OB_SUCCESS) {
+    argument.ddl_stmt_str_.reset();
+    argument.foreign_key_arg_list_.reset();
+  }
+  return ret;
+}
+
+int32_t restore_foreign_key_rollback_flags(
+    ForeignKeyValidationRollback &rollback, ConstraintRollbackFlag enabled,
+    ConstraintRollbackFlag relied, ConstraintRollbackFlag validated) noexcept
+{
+  auto &argument = rollback.update.argument;
+  auto &key = argument.foreign_key_arg_list_.at(0);
+  if (enabled.modified) {
+    key.enable_flag_ = enabled.value;
+  }
+  if (relied.modified) {
+    key.rely_flag_ = relied.value;
+  }
+  if (validated.modified) {
+    key.validate_flag_ = validated.value ? CST_FK_VALIDATED : CST_FK_NO_VALIDATE;
+  }
+  argument.index_arg_list_.reset();
+  return render_foreign_key_rollback(argument, rollback.update.allocator);
+}
+
+void before_foreign_key_rollback_timeout(const ForeignKeyValidationRollback &) noexcept
+{
+  DEBUG_SYNC(CONSTRAINT_ROLLBACK_FAILED_FK_BEFORE_ALTER_TABLE);
+}
+
+int32_t prepare_foreign_key_rollback_timeout(const ForeignKeyValidationRollback &rollback) noexcept
+{
+  return prepare_foreign_key_publication_timeout(rollback.update);
+}
+
+void mark_foreign_key_rollback_internal(ForeignKeyValidationRollback &rollback) noexcept
+{
+  rollback.update.argument.is_inner_ = true;
+}
+} // namespace oceanbase::sql::command
+
+int ObConstraintTask::rollback_failed_foreign_key()
+{
+  using namespace oceanbase::sql::command;
+  int ret = OB_SUCCESS;
+  const bool added = !alter_table_arg_.foreign_key_arg_list_.at(0).is_modify_fk_state_;
+  ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
   obcall::ObDropForeignKeyArg drop_foreign_key_arg;
-  ObCreateForeignKeyArg &fk_arg = alter_table_arg_.foreign_key_arg_list_.at(0);
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
-    ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
-    if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
-    } else if (FALSE_IT(alter_table_arg.based_schema_object_infos_.reset())) {
-    } else if (!is_table_hidden_ && OB_FAIL(ObDDLUtil::refresh_alter_table_arg(*GCTX.schema_service_, object_id_, target_object_id_, alter_table_arg))) {
-      if (OB_TABLE_NOT_EXIST == ret || OB_ERR_CONTRAINT_NOT_FOUND == ret) {
-        ret = OB_NO_NEED_UPDATE;
-      } else {
-        LOG_ERROR("failed to refresh name for alter table schema", K(ret));
-      }
-    } else if (!fk_arg.is_modify_fk_state_) {
-      // alter table tbl_name drop constraint fk_cst_name without ddl_stmt_str
-      drop_foreign_key_arg.index_action_type_ = obcall::ObIndexArg::DROP_FOREIGN_KEY;
-      drop_foreign_key_arg.foreign_key_name_ = alter_table_arg.foreign_key_arg_list_.at(0).foreign_key_name_;
-      alter_table_arg.index_arg_list_.reset();
-      if (OB_FAIL(alter_table_arg.index_arg_list_.push_back(&drop_foreign_key_arg))) {
-      } else {
-        alter_table_arg.ddl_stmt_str_.reset();
-        alter_table_arg.foreign_key_arg_list_.reset();
-      }
-    } else {
-      // alter table tbl_name modify constraint back to before
-      ObCreateForeignKeyArg &modify_fk_arg = alter_table_arg.foreign_key_arg_list_.at(0);
-      if (modify_fk_arg.is_modify_rely_flag_) {
-        modify_fk_arg.rely_flag_ = !fk_arg.rely_flag_;
-      }
-      if (modify_fk_arg.is_modify_enable_flag_) {
-        modify_fk_arg.enable_flag_ = !fk_arg.enable_flag_;
-      }
-      if (modify_fk_arg.is_modify_validate_flag_) {
-        modify_fk_arg.validate_flag_ = fk_arg.validate_flag_ == CST_FK_VALIDATED ? CST_FK_NO_VALIDATE : CST_FK_VALIDATED;
-      }
-      alter_table_arg.index_arg_list_.reset();
-      if (OB_FAIL(set_alter_constraint_ddl_stmt_str_for_fk(alter_table_arg, allocator))) {
-      }
-    }
-    DEBUG_SYNC(CONSTRAINT_ROLLBACK_FAILED_FK_BEFORE_ALTER_TABLE);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(*GCTX.schema_service_, object_id_, rpc_timeout))) {
-    }
-    if (OB_SUCC(ret)) {
-      alter_table_arg.is_inner_ = true;
-    }
+    ForeignKeyValidationRollback rollback{
+        {alter_table_arg_, alter_table_arg, allocator, object_id_, target_object_id_}, drop_foreign_key_arg};
+    ret = prepare_foreign_key_validation_rollback(rollback, added, is_table_hidden_);
     if (OB_NO_NEED_UPDATE == ret) {
       ret = OB_SUCCESS;
     }
     if (OB_SUCC(ret)) {
-      LOG_INFO("rollback failed foreign key constraint succussfully", K(alter_table_arg));
+      LOG_INFO("prepared failed foreign key rollback", K(alter_table_arg));
     }
   }
   return ret;
@@ -1636,49 +1727,6 @@ int ObConstraintTask::set_alter_constraint_ddl_stmt_str_for_check(
   } else {
     alter_table_arg.ddl_stmt_str_.assign_ptr(buf, static_cast<int32_t>(pos));
   }
-  return ret;
-}
-
-int ObConstraintTask::set_alter_constraint_ddl_stmt_str_for_fk(
-    obcall::ObAlterTableArg &alter_table_arg,
-    common::ObIAllocator &allocator)
-{
-  int ret = OB_SUCCESS;
-  AlterTableSchema &alter_table_schema = alter_table_arg.alter_table_schema_;
-  ObString cst_name;
-  char *buf = NULL;
-  int64_t buf_len = OB_MAX_SQL_LENGTH;
-  int64_t pos = 0;
-  obcall::ObCreateForeignKeyArg fk_arg = alter_table_arg.foreign_key_arg_list_.at(0);
-  cst_name = fk_arg.foreign_key_name_;
-  if (OB_FAIL(ret)) {
-  } else if (cst_name.empty()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(buf_len)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(databuff_printf(buf, buf_len, pos,
-                     "ALTER TABLE \"%.*s\".\"%.*s\" MODIFY CONSTRAINT %.*s ",
-                     alter_table_schema.get_origin_database_name().length(),
-                     alter_table_schema.get_origin_database_name().ptr(),
-                     alter_table_schema.get_origin_table_name().length(),
-                     alter_table_schema.get_origin_table_name().ptr(),
-                     cst_name.length(), cst_name.ptr()))) {
-  } else if (fk_arg.is_modify_rely_flag_
-             && OB_FAIL(databuff_printf(buf, buf_len, pos,
-                 fk_arg.rely_flag_ ? "RELY ":"NORELY "))) {
-    LOG_WARN("fail to print rely flag for rollback", K(ret));
-  } else if (fk_arg.is_modify_enable_flag_
-             && OB_FAIL(databuff_printf(buf, buf_len, pos,
-                 fk_arg.enable_flag_ ? "ENABLE ":"DISABLE "))) {
-    LOG_WARN("fail to print enable flag for rollback", K(ret));
-  } else if (fk_arg.is_modify_validate_flag_
-             && OB_FAIL(databuff_printf(buf, buf_len, pos,
-                 CST_FK_VALIDATED == fk_arg.validate_flag_ ? "VALIDATE ":"NOVALIDATE "))) {
-    LOG_WARN("fail to print enable flag for rollback", K(ret));
-  } else {
-    alter_table_arg.ddl_stmt_str_.assign_ptr(buf, static_cast<int32_t>(pos));
-  }
-
   return ret;
 }
 
