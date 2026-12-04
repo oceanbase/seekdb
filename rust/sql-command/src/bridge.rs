@@ -4186,6 +4186,25 @@ mod ffi {
         validated: CheckRollbackFlag,
     }
 
+    struct CheckValidationRow {
+        code: i32,
+        found: bool,
+    }
+
+    enum CheckValidationStatus {
+        Valid,
+        EngineError,
+        MissingPredicate,
+        TableNotEmpty,
+        CheckViolated,
+        InvalidNull,
+    }
+
+    struct CheckValidationResult {
+        code: i32,
+        status: CheckValidationStatus,
+    }
+
     struct CheckExpressionReference {
         system_function: bool,
         qualified: bool,
@@ -6497,6 +6516,10 @@ mod ffi {
         ) -> i32;
         fn before_submit_check_rollback(writer: Pin<&mut CheckRollbackWriter>);
         fn submit_check_rollback(writer: Pin<&mut CheckRollbackWriter>) -> i32;
+        type CheckValidationReader;
+        fn prepare_check_validation(reader: Pin<&mut CheckValidationReader>, predicate: &[u8]) -> i32;
+        fn before_check_validation_query(reader: Pin<&mut CheckValidationReader>);
+        fn query_check_validation(reader: Pin<&mut CheckValidationReader>) -> CheckValidationRow;
         fn read_check_reference(binder: &CheckExpressionBinder, slot: usize) -> CheckExpressionReference;
         fn check_function_purity(binder: Pin<&mut CheckExpressionBinder>, slot: usize) -> CheckFunctionPurity;
         fn link_check_function_argument(binder: Pin<&mut CheckExpressionBinder>, previous: usize) -> i32;
@@ -7803,6 +7826,10 @@ mod ffi {
             installer: Pin<&mut CheckDefinitionInstaller>, name: &[u8], generated: bool, enforced: bool,
         ) -> CheckDefinitionResult;
         fn execute_check_rollback(writer: Pin<&mut CheckRollbackWriter>, added: bool, hidden_table: bool) -> i32;
+        fn validate_check_scan(
+            reader: Pin<&mut CheckValidationReader>, predicate: &[u8],
+            empty_table: bool, check: bool, alter_state: bool,
+        ) -> CheckValidationResult;
         fn execute_serial_schema_change(catalog: Pin<&mut SchemaChangeCatalog>) -> i32;
         fn check_create_view_dependencies(
             catalog: Pin<&mut SchemaDependencyCatalog>, dependencies: usize, references: usize,
@@ -15124,6 +15151,44 @@ impl crate::check_constraint::CheckRollbackService for CheckRollbackWire<'_> {
 fn execute_check_rollback(writer: Pin<&mut ffi::CheckRollbackWriter>, added: bool, hidden_table: bool) -> i32 {
     crate::check_constraint::execute_check_rollback(&mut CheckRollbackWire(writer), added, hidden_table)
         .map_or_else(|code| code, |()| 0)
+}
+
+struct CheckValidationWire<'a>(Pin<&'a mut ffi::CheckValidationReader>);
+
+impl crate::check_constraint::ValidationProbe for CheckValidationWire<'_> {
+    type Error = i32;
+
+    fn prepare(&mut self, predicate: &[u8]) -> Result<(), i32> {
+        service_result(ffi::prepare_check_validation(self.0.as_mut(), predicate))
+    }
+
+    fn before_query(&mut self) {
+        ffi::before_check_validation_query(self.0.as_mut());
+    }
+
+    fn found_violation(&mut self) -> Result<bool, i32> {
+        let row = ffi::query_check_validation(self.0.as_mut());
+        service_result(row.code).map(|()| row.found)
+    }
+}
+
+fn validate_check_scan(
+    reader: Pin<&mut ffi::CheckValidationReader>, predicate: &[u8],
+    empty_table: bool, check: bool, alter_state: bool,
+) -> ffi::CheckValidationResult {
+    use crate::check_constraint::{validate_constraint, validation_kind, ValidationError};
+    use ffi::CheckValidationStatus as Status;
+
+    let kind = validation_kind(empty_table, check, alter_state);
+    let (status, code) = match validate_constraint(&mut CheckValidationWire(reader), kind, predicate) {
+        Ok(()) => (Status::Valid, 0),
+        Err(ValidationError::Engine(code)) => (Status::EngineError, code),
+        Err(ValidationError::MissingPredicate) => (Status::MissingPredicate, 0),
+        Err(ValidationError::TableNotEmpty) => (Status::TableNotEmpty, 0),
+        Err(ValidationError::CheckViolated) => (Status::CheckViolated, 0),
+        Err(ValidationError::InvalidNull) => (Status::InvalidNull, 0),
+    };
+    ffi::CheckValidationResult { code, status }
 }
 
 fn bind_check_expression(binder: Pin<&mut ffi::CheckExpressionBinder>, count: usize, column_level: bool) -> i32 {

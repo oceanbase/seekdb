@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX RS
 #include "ob_constraint_task.h"
 #include "rust/sql_command.h"
+#include "sql/syntax.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_local_ddl_serial_call.h"
@@ -48,6 +49,63 @@ ObCheckConstraintValidationTask::ObCheckConstraintValidationTask(
   set_retry_times(0); // do not retry
 }
 
+namespace oceanbase::sql::command
+{
+struct CheckValidationReader
+{
+  const ObTableSchema &schema;
+  const ObString &database;
+  ObSessionParam &session;
+  ObTimeoutCtx &timeout;
+  ObSqlString &sql;
+  ObMySQLProxy::MySQLResult &response;
+};
+
+int32_t prepare_check_validation(CheckValidationReader &reader, rust::Slice<const uint8_t> predicate) noexcept
+{
+  int ret = OB_SUCCESS;
+  const auto &table = reader.schema.get_table_name_str();
+  const int64_t timeout = ObDDLUtil::calc_inner_sql_execute_timeout();
+  ObSqlString hint;
+  if (OB_FAIL(reader.timeout.set_trx_timeout_us(timeout))) {
+  } else if (OB_FAIL(reader.timeout.set_timeout(timeout))) {
+  } else if (OB_FAIL(ObDDLUtil::generate_ddl_schema_hint_str(table, reader.schema.get_schema_version(), hint))) {
+  } else if (OB_FAIL(hint.append_fmt(" INDEX(`%.*s`.`%.*s` PRIMARY)",
+                 static_cast<int>(reader.database.length()), reader.database.ptr(),
+                 static_cast<int>(table.length()), table.ptr()))) {
+  } else if (OB_FAIL(reader.sql.assign_fmt("SELECT /*+ %.*s */ 1 FROM `%.*s`.`%.*s` WHERE NOT (%.*s) LIMIT 1",
+                 static_cast<int>(hint.length()), hint.ptr(),
+                 static_cast<int>(reader.database.length()), reader.database.ptr(),
+                 static_cast<int>(table.length()), table.ptr(),
+                 static_cast<int>(predicate.size()), reinterpret_cast<const char *>(predicate.data())))) {
+  }
+  return ret;
+}
+
+void before_check_validation_query(CheckValidationReader &) noexcept
+{
+  DEBUG_SYNC(BEFORE_CHECK_CONSTRAINT_VALID_SEND_SQL);
+}
+
+CheckValidationRow query_check_validation(CheckValidationReader &reader) noexcept
+{
+  int ret = OB_SUCCESS;
+  bool found = false;
+  common::sqlclient::ObMySQLResult *result = nullptr;
+  if (OB_FAIL(GCTX.ddl_sql_proxy_->read(reader.response, reader.sql.ptr(), &reader.session))) {
+  } else if (OB_ISNULL(result = reader.response.get_result())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(result->next())) {
+    if (OB_ITER_END == ret) {
+      ret = OB_SUCCESS;
+    }
+  } else {
+    found = true;
+  }
+  return {ret, found};
+}
+} // namespace oceanbase::sql::command
+
 int ObCheckConstraintValidationTask::process()
 {
   int ret = OB_SUCCESS;
@@ -69,67 +127,40 @@ int ObCheckConstraintValidationTask::process()
   } else if (OB_ISNULL(database_schema)) {
     ret = OB_ERR_SYS;
   } else {
-    const ObString &check_expr_str = check_table_empty_ ? "1 != 1"
-                                     : constraint->get_check_expr_str();
-    const ObString &database_name = database_schema->get_database_name_str();
-    const ObString &table_name = table_schema->get_table_name_str();
-    ObSqlString sql_string;
+    const ObString predicate = constraint == nullptr ? ObString() : constraint->get_check_expr_str();
+    ObSqlString sql;
     ObSessionParam session_param;
     session_param.sql_mode_ = nullptr;
     session_param.tz_info_wrap_ = nullptr;
     session_param.ddl_info_.set_is_ddl(true);
     session_param.ddl_info_.set_source_table_hidden(table_schema->is_user_hidden_table());
     session_param.ddl_info_.set_dest_table_hidden(false);
-    ObTimeoutCtx timeout_ctx;
-    const int64_t DDL_INNER_SQL_EXECUTE_TIMEOUT = ObDDLUtil::calc_inner_sql_execute_timeout();
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      common::sqlclient::ObMySQLResult *result = NULL;
-      ObSqlString ddl_schema_hint_str;
-      if (check_expr_str.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(timeout_ctx.set_trx_timeout_us(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
-      } else if (OB_FAIL(timeout_ctx.set_timeout(DDL_INNER_SQL_EXECUTE_TIMEOUT))) {
-      } else if (OB_FAIL(ObDDLUtil::generate_ddl_schema_hint_str(table_name, table_schema->get_schema_version(), ddl_schema_hint_str))) {
-      } else if (OB_FAIL(ddl_schema_hint_str.append_fmt(
-                  " INDEX(`%.*s`.`%.*s` PRIMARY)",
-            static_cast<int>(database_name.length()),
-            database_name.ptr(),
-            static_cast<int>(table_name.length()),
-            table_name.ptr()))) {
-      } else if (OB_FAIL(sql_string.assign_fmt(
-                "SELECT /*+ %.*s */ 1 FROM `%.*s`.`%.*s` WHERE NOT (%.*s) LIMIT 1", // for mysql mode
-                 static_cast<int>(ddl_schema_hint_str.length()), ddl_schema_hint_str.ptr(),
-                 static_cast<int>(database_name.length()), database_name.ptr(),
-                 static_cast<int>(table_name.length()), table_name.ptr(),
-                 static_cast<int>(check_expr_str.length()), check_expr_str.ptr()))) {
-      }
-
-      DEBUG_SYNC(BEFORE_CHECK_CONSTRAINT_VALID_SEND_SQL);
-
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(GCTX.ddl_sql_proxy_->read(res, sql_string.ptr(), &session_param))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        } else {
-        }
-      } else {
-        // target table has at least one record that violates the constraint
-        if (check_table_empty_) {
+    ObTimeoutCtx timeout;
+    SMART_VAR(ObMySQLProxy::MySQLResult, response) {
+      using namespace oceanbase::sql::command;
+      CheckValidationReader reader{*table_schema, database_schema->get_database_name_str(), session_param,
+          timeout, sql, response};
+      const auto validation = validate_check_scan(reader, oceanbase::sql::sql_bytes(predicate), check_table_empty_,
+          constraint != nullptr && CONSTRAINT_TYPE_CHECK == constraint->get_constraint_type(),
+          obcall::ObAlterTableArg::ALTER_CONSTRAINT_STATE == alter_constraint_type_);
+      switch (validation.status) {
+        case CheckValidationStatus::Valid:
+          break;
+        case CheckValidationStatus::EngineError:
+          ret = validation.code;
+          break;
+        case CheckValidationStatus::MissingPredicate:
+          ret = OB_ERR_UNEXPECTED;
+          break;
+        case CheckValidationStatus::TableNotEmpty:
           ret = OB_ERR_TABLE_ADD_NOT_NULL_COLUMN_NOT_EMPTY;
-        } else if (CONSTRAINT_TYPE_CHECK == constraint->get_constraint_type()) {
-          ret = OB_ERR_ADD_CHECK_CONSTRAINT_VIOLATED;
-        } else {
-          ret = obcall::ObAlterTableArg::ALTER_CONSTRAINT_STATE == alter_constraint_type_ ?
-                OB_ERR_ADD_CHECK_CONSTRAINT_VIOLATED :
-                OB_ER_INVALID_USE_OF_NULL;
-        }
-        if (OB_ERR_ADD_CHECK_CONSTRAINT_VIOLATED == ret) {
-          // in mysql mode, change errcode from OB_ERR_ADD_CHECK_CONSTRAINT_VIOLATED to OB_ERR_CHECK_CONSTRAINT_VIOLATED
+          break;
+        case CheckValidationStatus::CheckViolated:
           ret = OB_ERR_CHECK_CONSTRAINT_VIOLATED;
-        }
+          break;
+        case CheckValidationStatus::InvalidNull:
+          ret = OB_ER_INVALID_USE_OF_NULL;
+          break;
       }
     }
   }

@@ -184,6 +184,61 @@ pub(crate) fn execute_check_rollback<S: CheckRollbackService>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ValidationKind {
+    EmptyTable,
+    Check,
+    NotNull,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ValidationError<E> {
+    Engine(E),
+    MissingPredicate,
+    TableNotEmpty,
+    CheckViolated,
+    InvalidNull,
+}
+
+pub(crate) trait ValidationProbe {
+    type Error;
+
+    fn prepare(&mut self, predicate: &[u8]) -> Result<(), Self::Error>;
+    fn before_query(&mut self);
+    fn found_violation(&mut self) -> Result<bool, Self::Error>;
+}
+
+pub(crate) fn validation_kind(empty_table: bool, check: bool, alter_state: bool) -> ValidationKind {
+    if empty_table {
+        ValidationKind::EmptyTable
+    } else if check || alter_state {
+        ValidationKind::Check
+    } else {
+        ValidationKind::NotNull
+    }
+}
+
+pub(crate) fn validate_constraint<P: ValidationProbe>(
+    probe: &mut P, kind: ValidationKind, predicate: &[u8],
+) -> Result<(), ValidationError<P::Error>> {
+    let predicate = if kind == ValidationKind::EmptyTable { b"1 != 1" } else { predicate };
+    let prepared = if predicate.is_empty() {
+        Err(ValidationError::MissingPredicate)
+    } else {
+        probe.prepare(predicate).map_err(ValidationError::Engine)
+    };
+    probe.before_query();
+    prepared?;
+    if !probe.found_violation().map_err(ValidationError::Engine)? {
+        return Ok(());
+    }
+    Err(match kind {
+        ValidationKind::EmptyTable => ValidationError::TableNotEmpty,
+        ValidationKind::Check => ValidationError::CheckViolated,
+        ValidationKind::NotNull => ValidationError::InvalidNull,
+    })
+}
+
 pub(crate) struct ExpressionShape {
     pub user_function: bool,
     pub subquery: bool,
@@ -1056,5 +1111,61 @@ mod rollback_tests {
         assert_eq!(check_rollback(true, on, off, unmodified), CheckRollback::DropAdded);
         assert_eq!(check_rollback(false, off, unmodified, on),
             CheckRollback::RestoreState { enabled: Some(true), relied: None, validated: Some(false) });
+    }
+}
+
+#[cfg(test)]
+mod validation_probe_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Probe {
+        query: Vec<u8>,
+        row: bool,
+        fail_prepare: bool,
+        runs: usize,
+        syncs: usize,
+    }
+
+    impl ValidationProbe for Probe {
+        type Error = &'static str;
+
+        fn prepare(&mut self, predicate: &[u8]) -> Result<(), Self::Error> {
+            self.query.extend_from_slice(predicate);
+            if self.fail_prepare { Err("prepare") } else { Ok(()) }
+        }
+
+        fn before_query(&mut self) {
+            self.syncs += 1;
+        }
+
+        fn found_violation(&mut self) -> Result<bool, Self::Error> {
+            self.runs += 1;
+            Ok(self.row)
+        }
+    }
+
+    #[test]
+    fn first_row_maps_to_the_required_validation_diagnostic() {
+        let mut probe = Probe { row: true, ..Default::default() };
+        assert_eq!(validate_constraint(&mut probe, validation_kind(true, true, true), b"unused"),
+                   Err(ValidationError::TableNotEmpty));
+        assert_eq!(probe.query, b"1 != 1");
+        assert_eq!(validate_constraint(&mut probe, validation_kind(false, false, true), b"n IS NOT NULL"),
+                   Err(ValidationError::CheckViolated));
+        assert_eq!(validate_constraint(&mut probe, validation_kind(false, false, false), b"n IS NOT NULL"),
+                   Err(ValidationError::InvalidNull));
+        probe.row = false;
+        assert_eq!(validate_constraint(&mut probe, ValidationKind::Check, b"n>0"), Ok(()));
+    }
+
+    #[test]
+    fn failed_preparation_signals_the_stage_without_running_a_query() {
+        let mut probe = Probe { fail_prepare: true, ..Default::default() };
+        assert_eq!(validate_constraint(&mut probe, ValidationKind::Check, b"n>0"),
+                   Err(ValidationError::Engine("prepare")));
+        assert_eq!(validate_constraint(&mut probe, ValidationKind::Check, b""),
+                   Err(ValidationError::MissingPredicate));
+        assert_eq!((probe.syncs, probe.runs), (2, 0));
     }
 }

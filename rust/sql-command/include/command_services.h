@@ -283,6 +283,11 @@ int32_t restore_check_rollback(
     CheckRollbackWriter &writer, CheckRollbackFlag enabled, CheckRollbackFlag relied, CheckRollbackFlag validated) noexcept;
 void before_submit_check_rollback(CheckRollbackWriter &writer) noexcept;
 int32_t submit_check_rollback(CheckRollbackWriter &writer) noexcept;
+struct CheckValidationReader;
+struct CheckValidationRow;
+int32_t prepare_check_validation(CheckValidationReader &reader, rust::Slice<const uint8_t> predicate) noexcept;
+void before_check_validation_query(CheckValidationReader &reader) noexcept;
+CheckValidationRow query_check_validation(CheckValidationReader &reader) noexcept;
 struct CheckDefinitionExpression;
 struct BoundCheckFlags;
 int32_t initialize_check_definition(CheckDefinitionInstaller &installer, rust::Slice<const uint8_t> name) noexcept;
