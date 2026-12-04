@@ -221,135 +221,154 @@ int ObIndexBuilderUtil::set_shadow_column_info(
   } 
   return ret; 
 }
+}  // namespace share
+
+namespace sql::command
+{
+struct IndexShadowWriter
+{
+  const ObTableSchema &data_schema;
+  ObRowDesc &row_desc;
+  ObTableSchema &schema;
+  ObSEArray<uint64_t, 2> column_ids;
+  ObSEArray<uint64_t, 5> dependencies;
+  ObColumnSchemaV2 draft;
+  // Borrowed from the guarded base schema for the current synchronous Rust step.
+  const ObColumnSchemaV2 *source = nullptr;
+  char shadow_name[OB_MAX_COLUMN_NAME_BUF_LENGTH]{};
+};
+
+IndexShadowSourceCount load_index_shadow_source(IndexShadowWriter &ctx, IndexShadowSource source) noexcept
+{
+  int ret = OB_SUCCESS;
+  switch (source) {
+    case IndexShadowSource::Partition:
+      ret = ctx.data_schema.get_partition_key_info().get_column_ids(ctx.column_ids);
+      break;
+    case IndexShadowSource::Subpartition:
+      ret = ctx.data_schema.get_subpartition_key_info().get_column_ids(ctx.column_ids);
+      break;
+    case IndexShadowSource::BaseRowkey:
+      ret = ctx.data_schema.get_rowkey_info().get_column_ids(ctx.column_ids);
+      break;
+    case IndexShadowSource::Dependencies:
+      ctx.dependencies.reset();
+      ret = ctx.draft.get_cascaded_column_ids(ctx.dependencies);
+      return {ret, static_cast<size_t>(ctx.dependencies.count())};
+  }
+  return {ret, static_cast<size_t>(ctx.column_ids.count())};
+}
+
+int32_t prepare_index_shadow_name(IndexShadowWriter &ctx, size_t slot) noexcept
+{
+  int ret = OB_SUCCESS;
+  const int length = snprintf(ctx.shadow_name, sizeof(ctx.shadow_name), "shadow_pk_%zu", slot);
+  if (length < 0 || length > OB_MAX_COLUMN_NAME_LENGTH) {
+    ret = OB_BUF_NOT_ENOUGH;
+    LOG_ERROR("failed to generate shadow_pk_name", K(slot), K(length),
+              "buffer size", sizeof(ctx.shadow_name), K(ret));
+  }
+  return ret;
+}
+
+IndexShadowColumn read_index_shadow_column(IndexShadowWriter &ctx, size_t slot, bool dependency) noexcept
+{
+  const uint64_t id = dependency ? ctx.dependencies.at(slot) : ctx.column_ids.at(slot);
+  ctx.source = ctx.data_schema.get_column_schema(id);
+  IndexShadowColumn result{};
+  if (ctx.source != nullptr) {
+    const auto type = ctx.source->get_data_type();
+    result.found = true;
+    result.id = ctx.source->get_column_id();
+    result.forbid_lob = ctx.source->is_key_forbid_lob();
+    result.extension = ob_is_extend(type);
+    result.json = ob_is_json_tc(type);
+    result.generated = ctx.source->is_generated_column();
+  }
+  return result;
+}
+
+int32_t clone_index_shadow_column(IndexShadowWriter &ctx) noexcept
+{
+  return ctx.draft.assign(*ctx.source);
+}
+
+int32_t set_index_shadow_attributes(IndexShadowWriter &ctx, uint64_t id) noexcept
+{
+  return share::ObIndexBuilderUtil::set_shadow_column_info(ctx.shadow_name, id, ctx.draft);
+}
+
+uint64_t index_shadow_max_column_id(const IndexShadowWriter &ctx) noexcept
+{
+  return ctx.schema.get_max_used_column_id();
+}
+
+void set_index_shadow_max_column_id(IndexShadowWriter &ctx, uint64_t id) noexcept
+{
+  ctx.schema.set_max_used_column_id(id);
+}
+
+bool index_shadow_column_is_registered(const IndexShadowWriter &ctx) noexcept
+{
+  return OB_INVALID_INDEX != ctx.row_desc.get_idx(ctx.source->get_table_id(), ctx.source->get_column_id());
+}
+
+int32_t append_index_shadow_column(IndexShadowWriter &ctx, bool draft, bool rowkey) noexcept
+{
+  const auto &column = draft ? ctx.draft : *ctx.source;
+  return share::ObIndexBuilderUtil::add_column(&column, false, rowkey,
+      column.get_order_in_rowkey(), ctx.row_desc, ctx.schema, false, false);
+}
+
+int32_t index_shadow_error_code(IndexShadowError error) noexcept
+{
+  switch (error) {
+    case IndexShadowError::InvalidDataSchema: return OB_INVALID_ARGUMENT;
+    case IndexShadowError::Unexpected: return OB_ERR_UNEXPECTED;
+    case IndexShadowError::MissingColumn: return OB_ERR_BAD_FIELD_ERROR;
+    case IndexShadowError::WrongColumn: return OB_ERR_WRONG_KEY_COLUMN;
+    case IndexShadowError::Json: return OB_ERR_JSON_USED_AS_KEY;
+  }
+  return OB_ERR_UNEXPECTED;
+}
+
+static IndexShadowLayout index_shadow_layout(const IndexShadowWriter &ctx, bool check_data_schema)
+{
+  return {
+      check_data_schema,
+      !check_data_schema || ctx.data_schema.is_valid(),
+      ctx.data_schema.is_table_without_pk(),
+      ctx.schema.is_global_unique_index_table(),
+      ctx.schema.is_unique_index(),
+      ctx.data_schema.get_partition_key_info().is_valid(),
+      ctx.data_schema.get_subpartition_key_info().is_valid(),
+      common::OB_MIN_SHADOW_COLUMN_ID,
+  };
+}
+}  // namespace sql::command
+
+namespace share
+{
 int ObIndexBuilderUtil::add_shadow_pks(
     const ObTableSchema &data_schema,
     ObRowDesc &row_desc,
     ObTableSchema &schema,
-    bool check_data_schema /*=true*/)
+    bool check_data_schema)
 {
-  int ret = OB_SUCCESS;
-  if (check_data_schema && !data_schema.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const bool is_index_column = false;
-    const bool is_rowkey = true;
-    const ObColumnSchemaV2 *const_data_column = NULL;
-    ObColumnSchemaV2 data_column;
-    const ObRowkeyInfo &rowkey_info = data_schema.get_rowkey_info();
-    const ObPartitionKeyInfo &partition_keys = data_schema.get_partition_key_info();
-    const ObPartitionKeyInfo &subpartition_keys = data_schema.get_subpartition_key_info();
-    char shadow_pk_name[OB_MAX_COLUMN_NAME_BUF_LENGTH];
-    ObSEArray<uint64_t, 2> column_ids;
-    if (data_schema.is_table_without_pk() && schema.is_global_unique_index_table()) {
-      if (partition_keys.is_valid() && OB_FAIL(partition_keys.get_column_ids(column_ids))) {
-      } else if (subpartition_keys.is_valid() && OB_FAIL(subpartition_keys.get_column_ids(column_ids))) {
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(rowkey_info.get_column_ids(column_ids))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
-        uint64_t column_id = column_ids.at(i);
-        int n = snprintf(shadow_pk_name, OB_MAX_COLUMN_NAME_BUF_LENGTH, "shadow_pk_%" PRId64, i);
-        if (n < 0 || n > OB_MAX_COLUMN_NAME_LENGTH) {
-          ret = OB_BUF_NOT_ENOUGH;
-          LOG_ERROR("failed to generate shadow_pk_name", K(i), K(n),
-              "buffer size", OB_MAX_COLUMN_NAME_BUF_LENGTH, K(ret));
-        } else if (NULL == (const_data_column = (data_schema.get_column_schema(column_id)))) {
-          ret = OB_ERR_BAD_FIELD_ERROR;
-        } else if (const_data_column->is_key_forbid_lob()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-        } else {
-          if (OB_FAIL(data_column.assign(*const_data_column))) {
-          } else if (OB_FAIL(set_shadow_column_info(shadow_pk_name, common::OB_MIN_SHADOW_COLUMN_ID + const_data_column->get_column_id(), data_column))) {
-          } else {
-            // primary key(uk2, uk1)
-            if (data_column.get_column_id() > schema.get_max_used_column_id()) {
-              schema.set_max_used_column_id(data_column.get_column_id());
-            }
-
-            if (OB_FAIL(add_column(&data_column, is_index_column, is_rowkey,
-                data_column.get_order_in_rowkey(), row_desc, schema, 
-                false /* is_hidden */, false /* is_specified_storing_col */))) {
-            }
-          }
-        }
-      }
-    }
-  }
-  return ret;
+  sql::command::IndexShadowWriter writer{data_schema, row_desc, schema, {}, {}, {}, nullptr, {}};
+  return sql::command::assemble_unique_index_shadow_keys(
+      writer, sql::command::index_shadow_layout(writer, check_data_schema));
 }
 
 int ObIndexBuilderUtil::add_shadow_partition_keys(
-  const ObTableSchema &data_schema,
-  ObRowDesc &row_desc,
-  ObTableSchema &schema)
+    const ObTableSchema &data_schema,
+    ObRowDesc &row_desc,
+    ObTableSchema &schema)
 {
-  int ret = OB_SUCCESS;
-  if (!data_schema.is_table_without_pk()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const bool is_index_column = false;
-    const bool is_rowkey = !schema.is_unique_index();
-    const ObPartitionKeyInfo &partition_keys = data_schema.get_partition_key_info();
-    const ObPartitionKeyInfo &subpartition_keys = data_schema.get_subpartition_key_info();
-    const ObColumnSchemaV2 *const_data_column = NULL;
-    ObColumnSchemaV2 data_column;
-    ObSEArray<uint64_t, 2> column_ids;
-    if (data_schema.is_table_without_pk()) {
-      if (partition_keys.is_valid() && OB_FAIL(partition_keys.get_column_ids(column_ids))) {
-      } else if (subpartition_keys.is_valid() && OB_FAIL(subpartition_keys.get_column_ids(column_ids))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < column_ids.count(); ++i) {
-        uint64_t column_id = column_ids.at(i);
-        if (NULL == (const_data_column = (data_schema.get_column_schema(column_id)))) {
-          ret = OB_ERR_BAD_FIELD_ERROR;
-        } else if (const_data_column->is_key_forbid_lob()) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-        } else if (ob_is_extend(const_data_column->get_data_type())) {
-          ret = OB_ERR_WRONG_KEY_COLUMN;
-        } else if (ob_is_json_tc(const_data_column->get_data_type())) {
-          ret = OB_ERR_JSON_USED_AS_KEY;
-        } else {
-          if (OB_FAIL(data_column.assign(*const_data_column))) {
-          } else if (data_column.get_column_id() > schema.get_max_used_column_id()) {
-            schema.set_max_used_column_id(data_column.get_column_id());
-          }
-
-          if (FAILEDx(add_column(&data_column, is_index_column, is_rowkey,
-              data_column.get_order_in_rowkey(), row_desc, schema, 
-              false /* is_hidden */, false /* is_specified_storing_col */))) {
-          } else if (data_column.is_generated_column()) {
-            ObSEArray<uint64_t, 5> cascaded_columns;
-            if (OB_FAIL(data_column.get_cascaded_column_ids(cascaded_columns))) {
-            }
-            // need to add cascaded columns in global index table for the partition key
-            for (int64_t i = 0; OB_SUCC(ret) && i < cascaded_columns.count(); ++i) {
-              uint64_t column_id = cascaded_columns.at(i);
-              const ObColumnSchemaV2 *cascaded_col_schema = data_schema.get_column_schema(column_id);
-              if (OB_ISNULL(cascaded_col_schema)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else if (OB_INVALID_INDEX == row_desc.get_idx(
-                        cascaded_col_schema->get_table_id(), cascaded_col_schema->get_column_id())) {
-                if (cascaded_col_schema->get_column_id() > schema.get_max_used_column_id()) {
-                    schema.set_max_used_column_id(cascaded_col_schema->get_column_id());
-                }
-                if (OB_FAIL(add_column(cascaded_col_schema, is_index_column, is_rowkey,
-                    cascaded_col_schema->get_order_in_rowkey(), row_desc, schema,
-                    false /* is_hidden */, false /* is_specified_storing_col */))) {
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  return ret;
+  sql::command::IndexShadowWriter writer{data_schema, row_desc, schema, {}, {}, {}, nullptr, {}};
+  return sql::command::assemble_heap_index_partition_keys(
+      writer, sql::command::index_shadow_layout(writer, false));
 }
-
 }  // namespace share
 
 namespace sql::command

@@ -672,6 +672,21 @@ int32_t append_physical_index_column(IndexTableColumnWriter &ctx, IndexColumnRol
 int32_t finalize_physical_index_columns(IndexTableColumnWriter &ctx, IndexColumnFinalize step) noexcept;
 int32_t report_physical_index_column_error(const IndexTableColumnWriter &ctx, IndexColumnRole role,
     IndexColumnDiagnostic diagnostic) noexcept;
+struct IndexShadowWriter;
+struct IndexShadowSourceCount;
+struct IndexShadowColumn;
+enum class IndexShadowSource : uint8_t;
+enum class IndexShadowError : uint8_t;
+IndexShadowSourceCount load_index_shadow_source(IndexShadowWriter &ctx, IndexShadowSource source) noexcept;
+int32_t prepare_index_shadow_name(IndexShadowWriter &ctx, size_t slot) noexcept;
+IndexShadowColumn read_index_shadow_column(IndexShadowWriter &ctx, size_t slot, bool dependency) noexcept;
+int32_t clone_index_shadow_column(IndexShadowWriter &ctx) noexcept;
+int32_t set_index_shadow_attributes(IndexShadowWriter &ctx, uint64_t id) noexcept;
+uint64_t index_shadow_max_column_id(const IndexShadowWriter &ctx) noexcept;
+void set_index_shadow_max_column_id(IndexShadowWriter &ctx, uint64_t id) noexcept;
+bool index_shadow_column_is_registered(const IndexShadowWriter &ctx) noexcept;
+int32_t append_index_shadow_column(IndexShadowWriter &ctx, bool draft, bool rowkey) noexcept;
+int32_t index_shadow_error_code(IndexShadowError error) noexcept;
 struct StandaloneIndexDomainCheck;
 enum class StandaloneIndexKeyDiagnostic : uint8_t;
 StandaloneIndexKeyStart begin_standalone_index_key(IndexDefinitionAdapter &ctx, const IndexColumnInput &column) noexcept;

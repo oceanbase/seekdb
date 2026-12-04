@@ -170,6 +170,134 @@ pub(crate) fn assemble<W: ColumnWriter>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShadowSource {
+    Partition,
+    Subpartition,
+    BaseRowkey,
+    Dependencies,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShadowError {
+    InvalidDataSchema,
+    Unexpected,
+    MissingColumn,
+    WrongColumn,
+    Json,
+}
+
+pub(crate) struct ShadowColumn {
+    pub id: u64,
+    pub forbid_lob: bool,
+    pub extension: bool,
+    pub json: bool,
+    pub generated: bool,
+}
+
+pub(crate) struct ShadowLayout {
+    pub check_data_schema: bool,
+    pub valid_data_schema: bool,
+    pub heap: bool,
+    pub global_unique: bool,
+    pub unique: bool,
+    pub partition: bool,
+    pub subpartition: bool,
+    pub shadow_id_base: u64,
+}
+
+pub(crate) trait ShadowWriter {
+    type Error;
+
+    fn load(&mut self, source: ShadowSource) -> Result<usize, Self::Error>;
+    fn prepare_name(&mut self, slot: usize) -> Result<(), Self::Error>;
+    fn read(&mut self, slot: usize, dependency: bool) -> Option<ShadowColumn>;
+    fn clone_column(&mut self) -> Result<(), Self::Error>;
+    fn set_shadow_attributes(&mut self, id: u64) -> Result<(), Self::Error>;
+    fn max_column_id(&self) -> u64;
+    fn set_max_column_id(&mut self, id: u64);
+    fn registered(&self) -> bool;
+    fn append(&mut self, draft: bool, rowkey: bool) -> Result<(), Self::Error>;
+    fn diagnose(&self, error: ShadowError) -> Self::Error;
+}
+
+fn load_partition_sources<W: ShadowWriter>(
+    writer: &mut W, facts: &ShadowLayout,
+) -> Result<usize, W::Error> {
+    let mut count = 0;
+    if facts.partition {
+        count = writer.load(ShadowSource::Partition)?;
+    }
+    if facts.subpartition {
+        count = writer.load(ShadowSource::Subpartition)?;
+    }
+    Ok(count)
+}
+
+fn advance_shadow_max_column_id<W: ShadowWriter>(writer: &mut W, id: u64) {
+    if id > writer.max_column_id() {
+        writer.set_max_column_id(id);
+    }
+}
+
+pub(crate) fn assemble_unique_shadow_keys<W: ShadowWriter>(
+    writer: &mut W, facts: ShadowLayout,
+) -> Result<(), W::Error> {
+    use ShadowError::*;
+    if facts.check_data_schema && !facts.valid_data_schema {
+        return Err(writer.diagnose(InvalidDataSchema));
+    }
+    if facts.heap && facts.global_unique {
+        load_partition_sources(writer, &facts)?;
+    }
+    let count = writer.load(ShadowSource::BaseRowkey)?;
+    for slot in 0..count {
+        writer.prepare_name(slot)?;
+        let column = writer.read(slot, false).ok_or_else(|| writer.diagnose(MissingColumn))?;
+        if column.forbid_lob {
+            return Err(writer.diagnose(WrongColumn));
+        }
+        writer.clone_column()?;
+        let id = facts.shadow_id_base.wrapping_add(column.id);
+        writer.set_shadow_attributes(id)?;
+        advance_shadow_max_column_id(writer, id);
+        writer.append(true, true)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn assemble_heap_partition_keys<W: ShadowWriter>(
+    writer: &mut W, facts: ShadowLayout,
+) -> Result<(), W::Error> {
+    use ShadowError::*;
+    if !facts.heap {
+        return Err(writer.diagnose(Unexpected));
+    }
+    let rowkey = !facts.unique;
+    for slot in 0..load_partition_sources(writer, &facts)? {
+        let column = writer.read(slot, false).ok_or_else(|| writer.diagnose(MissingColumn))?;
+        if column.forbid_lob || column.extension {
+            return Err(writer.diagnose(WrongColumn));
+        }
+        if column.json {
+            return Err(writer.diagnose(Json));
+        }
+        writer.clone_column()?;
+        advance_shadow_max_column_id(writer, column.id);
+        writer.append(true, rowkey)?;
+        if column.generated {
+            for slot in 0..writer.load(ShadowSource::Dependencies)? {
+                let dependency = writer.read(slot, true).ok_or_else(|| writer.diagnose(Unexpected))?;
+                if !writer.registered() {
+                    advance_shadow_max_column_id(writer, dependency.id);
+                    writer.append(false, rowkey)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WriteAction {
     InvalidColumn,
     DuplicateKey,
@@ -269,6 +397,99 @@ pub(crate) fn plan_column_write(facts: ColumnWriteFacts) -> ColumnWritePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_sources_keep_partition_order_and_skip_registered_dependencies() {
+        #[derive(Debug, PartialEq, Eq)]
+        enum ShadowEvent {
+            Load(ShadowSource),
+            Name(usize),
+            Read(usize, bool),
+            Clone,
+            Stamp(u64),
+            Max(u64),
+            Append(bool, bool),
+        }
+        #[derive(Default)]
+        struct Writer {
+            events: Vec<ShadowEvent>,
+            keys: usize,
+            max: u64,
+            registered: bool,
+        }
+        impl ShadowWriter for Writer {
+            type Error = ShadowError;
+            fn load(&mut self, source: ShadowSource) -> Result<usize, ShadowError> {
+                self.events.push(ShadowEvent::Load(source));
+                if source == ShadowSource::Dependencies {
+                    Ok(2)
+                } else {
+                    self.keys += 1;
+                    Ok(self.keys)
+                }
+            }
+            fn prepare_name(&mut self, slot: usize) -> Result<(), ShadowError> {
+                self.events.push(ShadowEvent::Name(slot));
+                Ok(())
+            }
+            fn read(&mut self, slot: usize, dependency: bool) -> Option<ShadowColumn> {
+                self.events.push(ShadowEvent::Read(slot, dependency));
+                self.registered = dependency && slot == 0;
+                Some(ShadowColumn {
+                    id: if dependency { 20 + slot as u64 } else { 5 + slot as u64 },
+                    forbid_lob: false, extension: false, json: false,
+                    generated: !dependency && slot == 0,
+                })
+            }
+            fn clone_column(&mut self) -> Result<(), ShadowError> {
+                self.events.push(ShadowEvent::Clone);
+                Ok(())
+            }
+            fn set_shadow_attributes(&mut self, id: u64) -> Result<(), ShadowError> {
+                self.events.push(ShadowEvent::Stamp(id));
+                Ok(())
+            }
+            fn max_column_id(&self) -> u64 { self.max }
+            fn set_max_column_id(&mut self, id: u64) {
+                self.max = id;
+                self.events.push(ShadowEvent::Max(id));
+            }
+            fn registered(&self) -> bool { self.registered }
+            fn append(&mut self, draft: bool, rowkey: bool) -> Result<(), ShadowError> {
+                self.events.push(ShadowEvent::Append(draft, rowkey));
+                Ok(())
+            }
+            fn diagnose(&self, error: ShadowError) -> ShadowError { error }
+        }
+
+        fn layout() -> ShadowLayout {
+            ShadowLayout {
+                check_data_schema: true, valid_data_schema: true,
+                heap: true, global_unique: true, unique: true,
+                partition: true, subpartition: true, shadow_id_base: 100,
+            }
+        }
+
+        use ShadowEvent::*;
+        use ShadowSource::*;
+        let mut writer = Writer::default();
+        assemble_unique_shadow_keys(&mut writer, layout()).unwrap();
+        assert_eq!(writer.events, [
+            Load(Partition), Load(Subpartition), Load(BaseRowkey),
+            Name(0), Read(0, false), Clone, Stamp(105), Max(105), Append(true, true),
+            Name(1), Read(1, false), Clone, Stamp(106), Max(106), Append(true, true),
+            Name(2), Read(2, false), Clone, Stamp(107), Max(107), Append(true, true),
+        ]);
+
+        let mut writer = Writer::default();
+        assemble_heap_partition_keys(&mut writer, layout()).unwrap();
+        assert_eq!(writer.events, [
+            Load(Partition), Load(Subpartition),
+            Read(0, false), Clone, Max(5), Append(true, false),
+            Load(Dependencies), Read(0, true), Read(1, true), Max(21), Append(false, false),
+            Read(1, false), Clone, Append(true, false),
+        ]);
+    }
 
     #[test]
     fn registered_index_key_is_rejected_before_storing_can_mark_it() {

@@ -1840,6 +1840,46 @@ mod ffi {
         word_length: i64,
     }
 
+    enum IndexShadowSource {
+        Partition,
+        Subpartition,
+        BaseRowkey,
+        Dependencies,
+    }
+
+    enum IndexShadowError {
+        InvalidDataSchema,
+        Unexpected,
+        MissingColumn,
+        WrongColumn,
+        Json,
+    }
+
+    struct IndexShadowLayout {
+        check_data_schema: bool,
+        valid_data_schema: bool,
+        heap: bool,
+        global_unique: bool,
+        unique: bool,
+        partition: bool,
+        subpartition: bool,
+        shadow_id_base: u64,
+    }
+
+    struct IndexShadowColumn {
+        found: bool,
+        id: u64,
+        forbid_lob: bool,
+        extension: bool,
+        json: bool,
+        generated: bool,
+    }
+
+    struct IndexShadowSourceCount {
+        code: i32,
+        count: usize,
+    }
+
     struct OrdinaryIndexExpression {
         column_reference: bool,
         geometry: bool,
@@ -6628,6 +6668,17 @@ mod ffi {
         fn report_physical_index_column_error(
             ctx: &IndexTableColumnWriter, role: IndexColumnRole, diagnostic: IndexColumnDiagnostic,
         ) -> i32;
+        type IndexShadowWriter;
+        fn load_index_shadow_source(ctx: Pin<&mut IndexShadowWriter>, source: IndexShadowSource) -> IndexShadowSourceCount;
+        fn prepare_index_shadow_name(ctx: Pin<&mut IndexShadowWriter>, slot: usize) -> i32;
+        fn read_index_shadow_column(ctx: Pin<&mut IndexShadowWriter>, slot: usize, dependency: bool) -> IndexShadowColumn;
+        fn clone_index_shadow_column(ctx: Pin<&mut IndexShadowWriter>) -> i32;
+        fn set_index_shadow_attributes(ctx: Pin<&mut IndexShadowWriter>, id: u64) -> i32;
+        fn index_shadow_max_column_id(ctx: &IndexShadowWriter) -> u64;
+        fn set_index_shadow_max_column_id(ctx: Pin<&mut IndexShadowWriter>, id: u64);
+        fn index_shadow_column_is_registered(ctx: &IndexShadowWriter) -> bool;
+        fn append_index_shadow_column(ctx: Pin<&mut IndexShadowWriter>, draft: bool, rowkey: bool) -> i32;
+        fn index_shadow_error_code(error: IndexShadowError) -> i32;
         fn lower_index_definition_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             options: &BoundIndexOptions<'_>,
@@ -8238,6 +8289,8 @@ mod ffi {
         fn choose_index_column_write(present: bool, registered: bool, key: bool, storing: bool) -> IndexColumnWriteAction;
         fn choose_index_column_default_cleanup(facts: IndexGeneratedColumnFacts) -> IndexColumnDefaultCleanup;
         fn plan_physical_index_column_write(facts: IndexColumnWriteFacts) -> IndexColumnWritePlan;
+        fn assemble_unique_index_shadow_keys(ctx: Pin<&mut IndexShadowWriter>, facts: IndexShadowLayout) -> i32;
+        fn assemble_heap_index_partition_keys(ctx: Pin<&mut IndexShadowWriter>, facts: IndexShadowLayout) -> i32;
         fn validate_ordinary_index_expression(facts: OrdinaryIndexExpression) -> OrdinaryIndexExpressionStatus;
         fn index_definition_code(self: &CreateIndexBinding) -> i32;
         fn index_database(self: &CreateIndexBinding) -> &[u8];
@@ -13253,6 +13306,98 @@ fn plan_physical_index_column_write(facts: ffi::IndexColumnWriteFacts) -> ffi::I
         set_word_length: plan.word_length.is_some(),
         word_length: plan.word_length.unwrap_or_default(),
     }
+}
+
+impl From<ffi::IndexShadowLayout> for crate::index_columns::ShadowLayout {
+    fn from(facts: ffi::IndexShadowLayout) -> Self {
+        Self {
+            check_data_schema: facts.check_data_schema,
+            valid_data_schema: facts.valid_data_schema,
+            heap: facts.heap,
+            global_unique: facts.global_unique,
+            unique: facts.unique,
+            partition: facts.partition,
+            subpartition: facts.subpartition,
+            shadow_id_base: facts.shadow_id_base,
+        }
+    }
+}
+
+impl crate::index_columns::ShadowWriter for Pin<&mut ffi::IndexShadowWriter> {
+    type Error = i32;
+
+    fn load(&mut self, source: crate::index_columns::ShadowSource) -> Result<usize, i32> {
+        use crate::index_columns::ShadowSource::*;
+        use ffi::IndexShadowSource as Source;
+        let wire = match source {
+            Partition => Source::Partition,
+            Subpartition => Source::Subpartition,
+            BaseRowkey => Source::BaseRowkey,
+            Dependencies => Source::Dependencies,
+        };
+        let loaded = ffi::load_index_shadow_source(self.as_mut(), wire);
+        service_result(loaded.code)?;
+        Ok(loaded.count)
+    }
+
+    fn prepare_name(&mut self, slot: usize) -> Result<(), i32> {
+        service_result(ffi::prepare_index_shadow_name(self.as_mut(), slot))
+    }
+
+    fn read(&mut self, slot: usize, dependency: bool) -> Option<crate::index_columns::ShadowColumn> {
+        let column = ffi::read_index_shadow_column(self.as_mut(), slot, dependency);
+        column.found.then_some(crate::index_columns::ShadowColumn {
+            id: column.id,
+            forbid_lob: column.forbid_lob,
+            extension: column.extension,
+            json: column.json,
+            generated: column.generated,
+        })
+    }
+
+    fn clone_column(&mut self) -> Result<(), i32> {
+        service_result(ffi::clone_index_shadow_column(self.as_mut()))
+    }
+
+    fn set_shadow_attributes(&mut self, id: u64) -> Result<(), i32> {
+        service_result(ffi::set_index_shadow_attributes(self.as_mut(), id))
+    }
+
+    fn max_column_id(&self) -> u64 {
+        ffi::index_shadow_max_column_id(self)
+    }
+
+    fn set_max_column_id(&mut self, id: u64) {
+        ffi::set_index_shadow_max_column_id(self.as_mut(), id);
+    }
+
+    fn registered(&self) -> bool {
+        ffi::index_shadow_column_is_registered(self)
+    }
+
+    fn append(&mut self, draft: bool, rowkey: bool) -> Result<(), i32> {
+        service_result(ffi::append_index_shadow_column(self.as_mut(), draft, rowkey))
+    }
+
+    fn diagnose(&self, error: crate::index_columns::ShadowError) -> i32 {
+        use crate::index_columns::ShadowError::*;
+        use ffi::IndexShadowError as Error;
+        ffi::index_shadow_error_code(match error {
+            InvalidDataSchema => Error::InvalidDataSchema,
+            Unexpected => Error::Unexpected,
+            MissingColumn => Error::MissingColumn,
+            WrongColumn => Error::WrongColumn,
+            Json => Error::Json,
+        })
+    }
+}
+
+fn assemble_unique_index_shadow_keys(mut ctx: Pin<&mut ffi::IndexShadowWriter>, facts: ffi::IndexShadowLayout) -> i32 {
+    crate::index_columns::assemble_unique_shadow_keys(&mut ctx, facts.into()).err().unwrap_or(0)
+}
+
+fn assemble_heap_index_partition_keys(mut ctx: Pin<&mut ffi::IndexShadowWriter>, facts: ffi::IndexShadowLayout) -> i32 {
+    crate::index_columns::assemble_heap_partition_keys(&mut ctx, facts.into()).err().unwrap_or(0)
 }
 
 fn validate_ordinary_index_expression(facts: ffi::OrdinaryIndexExpression) -> ffi::OrdinaryIndexExpressionStatus {
