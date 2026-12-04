@@ -2249,6 +2249,7 @@ static std::pair<ObItemType, const char *> bound_system_function(binding::Operat
     case Kind::FromBase64: return {T_FUN_SYS_FROM_BASE64, N_FROM_BASE64};
     case Kind::Charset: return {T_FUN_SYS_CHARSET, N_CHARSET};
     case Kind::CollationName: return {T_FUN_SYS_COLLATION, N_COLLATION};
+    case Kind::CharacterCodes: return {T_FUN_SYS_CHAR, N_CHAR};
     case Kind::IfNull: return {T_FUN_SYS_IFNULL, N_IFNULL};
     case Kind::Coalesce: return {T_FUN_SYS_COALESCE, N_COALESCE};
     case Kind::NullIf: return {T_FUN_SYS_NULLIF, N_NULLIF};

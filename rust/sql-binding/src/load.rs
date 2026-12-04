@@ -83,6 +83,16 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     if let Some(name) = input.user_variable_reference() {
         return Ok(Some(Expression::UserVariable(name.to_vec())));
     }
+    if let Some((values, charset)) = input.character_constructor() {
+        let Some(charset) = charset.function_charset() else { return Ok(None) };
+        let Some(collation) = catalog.charset_collation(charset) else { return Ok(None) };
+        let mut operands = Vec::with_capacity(values.len() + 1);
+        for value in values {
+            let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
+            operands.push(value);
+        }
+        return Ok(crate::scalar::bind_character_constructor(operands, charset, collation, false));
+    }
     if let Some((function, name, arguments)) = input.scalar_function() {
         use sql_parser::expression::ScalarFunction;
         let mut operands = Vec::with_capacity(arguments.len());

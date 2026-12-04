@@ -134,6 +134,7 @@ pub(crate) enum OperandInput<'sql> {
     StringInteger(StringIntegerFunction, &'sql str, Box<[Self]>),
     Trim(TrimFunction, &'sql str, Box<[Self]>),
     StringEdit(StringEditFunction, &'sql str, Box<[Self]>),
+    CharacterCodes { values: Box<[Self]>, charset: &'sql [u8] },
     Concat(crate::ConcatSyntax<&'sql str>, Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
     Coalesce(Box<[Self]>),
@@ -311,6 +312,16 @@ impl<'sql> OperandInput<'sql> {
         if node.is_match_score() {
             return Some(Self::MatchScore);
         }
+        if let Some((values, charset)) = node.character_constructor() {
+            if context.parameterization.is_some_and(|effects| effects.literal_binding(charset).is_some()) {
+                return None;
+            }
+            let charset = charset.function_charset()?;
+            let values = values.iter()
+                .map(|value| Self::read_array_operand(value, context, depth + 1))
+                .collect::<Option<Box<[_]>>>()?;
+            return Some(Self::CharacterCodes { values, charset });
+        }
         if let Some((function, name, arguments)) = node.scalar_function() {
             let operands = arguments.iter()
                 .map(|arg| match function {
@@ -472,7 +483,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::Logarithm(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::IfNull(_, operands) | Self::Coalesce(operands)
             | Self::NullIf(_, operands) | Self::ArrayCall(_, operands) | Self::MapCall(_, operands)
-            | Self::VectorCall(_, _, operands) =>
+            | Self::VectorCall(_, _, operands) | Self::CharacterCodes { values: operands, .. } =>
                 operands.iter().any(Self::references_column),
             Self::ArrayLambda(lambda) => lambda.references_column(),
             Self::Cast { value, .. } | Self::Collate { value, .. } => value.references_column(),
@@ -671,6 +682,15 @@ impl<'sql> OperandInput<'sql> {
                         collation: BINARY_COLLATION,
                     }),
                 }
+            }
+            Self::CharacterCodes { values, charset } => {
+                let Some(collation) = parameters.charset_collation(charset) else { return Ok(None) };
+                let mut operands = Vec::with_capacity(values.len() + 1);
+                for value in values {
+                    let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
+                    operands.push(value);
+                }
+                return Ok(bind_character_constructor(operands, charset, collation, true));
             }
             Self::Numeric(_, _, operands) | Self::Round(_, operands)
             | Self::Truncate(operands) | Self::Power(_, operands) | Self::Logarithm(_, operands) | Self::IfNull(_, operands)
@@ -1278,6 +1298,39 @@ pub(crate) fn character_code_precision(is_ord: bool) -> i16 {
     if is_ord { 21 } else { 3 }
 }
 
+pub(crate) fn character_constructor_width(value_count: usize) -> i32 {
+    const BYTES_PER_CODE: i32 = 4;
+    i32::try_from(value_count).unwrap_or(i32::MAX).saturating_mul(BYTES_PER_CODE)
+}
+
+pub(crate) fn bind_character_constructor(
+    mut operands: Vec<Expression>, charset: &[u8], collation: u16, typed: bool,
+) -> Option<Expression> {
+    let ty = if typed {
+        for operand in &operands {
+            string_integer_input(operand)?;
+        }
+        Some(ColumnType {
+            scalar: ScalarType::Varchar,
+            nullable: operands.iter().any(|operand| operand.scalar_type().is_none_or(|ty| ty.nullable)),
+            precision: -1,
+            scale: -1,
+            length: character_constructor_width(operands.len()),
+            length_in_characters: collation != BINARY_COLLATION,
+            collation,
+        })
+    } else {
+        None
+    };
+    operands.push(text_literal(Cow::Borrowed(charset), UTF8MB4_GENERAL_CI, true, LiteralForm::Text)?);
+    Some(Expression::StringEdit {
+        function: StringEditFunction::CharacterCodes,
+        name: b"char".as_slice().into(),
+        operands: operands.into_boxed_slice(),
+        ty,
+    })
+}
+
 fn string_edit_type(
     function: StringEditFunction, operands: &[Expression], context: QueryContext<'_>,
 ) -> Option<ColumnType> {
@@ -1453,7 +1506,8 @@ fn string_edit_type(
         StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
         | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase
         | StringEditFunction::ToBase64 | StringEditFunction::FromBase64
-        | StringEditFunction::Charset | StringEditFunction::CollationName => unreachable!(),
+        | StringEditFunction::Charset | StringEditFunction::CollationName
+        | StringEditFunction::CharacterCodes => unreachable!(),
     }
 }
 

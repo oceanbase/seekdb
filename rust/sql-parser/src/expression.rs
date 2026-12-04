@@ -128,6 +128,7 @@ pub enum StringEditFunction {
     FromBase64,
     Charset,
     CollationName,
+    CharacterCodes,
 }
 
 impl Node {
@@ -542,6 +543,22 @@ impl Node {
         let call = self.unparenthesized();
         matches!(call.kind, Kind::VectorDistance | Kind::VectorSimilarity)
             .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
+    }
+
+    pub fn character_constructor(&self) -> Option<(&[Node], &Node)> {
+        let (name, arguments) = self.unqualified_function()?;
+        let (charset, values) = arguments.split_last()?;
+        (name.eq_ignore_ascii_case("char") && !values.is_empty()).then_some((values, charset))
+    }
+
+    pub fn function_charset(&self) -> Option<&[u8]> {
+        if !matches!(self.kind, Kind::CharsetName | Kind::String) {
+            return None;
+        }
+        let literal = expression_literal(self);
+        let name = literal.text;
+        (!literal.concatenated && !name.is_empty() && name.iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')).then_some(name)
     }
 
     pub fn scalar_function(&self) -> Option<(ScalarFunction, &str, &[Node])> {
