@@ -587,7 +587,8 @@ impl<'sql> Conditions<'sql> {
 }
 
 pub(crate) fn comparable_columns(left: ValueRef, right: ValueRef) -> bool {
-    same_comparison_type(left.ty(), right.ty())
+    let (left, right) = (left.ty(), right.ty());
+    same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
 }
 
 fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {

@@ -214,18 +214,27 @@ pub struct CoalescedColumn {
     pub index: usize,
     pub left: ValueRef,
     pub right: ValueRef,
+    ty: ColumnType,
 }
 
 impl CoalescedColumn {
+    fn common_type(left: ValueRef, right: ValueRef, collation: u16) -> Option<ColumnType> {
+        let mut ty = left.ty();
+        let other = right.ty();
+        if ty.scalar.is_enum_or_set() || other.scalar.is_enum_or_set() {
+            let values = [Expression::Column(left), Expression::Column(right)];
+            return crate::scalar::conditional_label_type(values.iter(), collation);
+        }
+        ty.precision = ty.precision.max(other.precision);
+        ty.length = ty.length.max(other.length);
+        ty.nullable |= other.nullable;
+        Some(ty)
+    }
+
     fn value(&self) -> ValueRef {
-        let mut ty = self.left.ty();
-        let right = self.right.ty();
-        ty.precision = ty.precision.max(right.precision);
-        ty.length = ty.length.max(right.length);
-        ty.nullable |= right.nullable;
         ValueRef::Coalesced {
             index: self.index,
-            ty,
+            ty: self.ty,
         }
     }
 }
@@ -1370,11 +1379,16 @@ impl<'sql> JoinInput<'sql> {
                 left: Expression::Column(left),
                 right: Expression::Column(right),
             });
-            let coalesced = (self.kind == JoinKind::Full).then(|| {
+            let coalesced = if self.kind == JoinKind::Full {
+                let Some(ty) = CoalescedColumn::common_type(left, right, context.connection_collation) else {
+                    return Ok(None);
+                };
                 let index = *next_coalesced;
                 *next_coalesced += 1;
-                CoalescedColumn { index, left, right }
-            });
+                Some(CoalescedColumn { index, left, right, ty })
+            } else {
+                None
+            };
             keys.push(JoinKey {
                 name: name.to_vec(),
                 coalesced,
