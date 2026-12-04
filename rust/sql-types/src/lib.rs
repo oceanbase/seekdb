@@ -32,8 +32,14 @@ pub enum SqlType {
     Blob(LobKind),
     Json,
     Geometry,
+    EnumSet(EnumSetId),
+    EnumSetInner(EnumSetKind, TextType),
     Temporal(TemporalType),
 }
+
+/// A resolved definition in the type table of the current compilation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EnumSetId(pub usize);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatingWidth {

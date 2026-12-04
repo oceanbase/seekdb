@@ -50,6 +50,7 @@ mod ffi {
         fn session_argument_type(context: &NativeSqlPrepareContext, name: &[u8], scope: VariableArgumentScope) -> SqlArgumentType;
         fn sql_argument_type(context: &NativeSqlPrepareContext, sql: &[u8], inputs: &[RoutineType], operand: SqlOperandContext) -> SqlArgumentType;
         fn record_types_compatible(context: &NativeSqlPrepareContext, source: u64, target: u64) -> bool;
+        fn local_enum_set(context: &NativeSqlPrepareContext, syntax: &SyntaxNode, name: &[u8]) -> EnumSetDefinition;
         fn system_variable_exists(name: &[u8]) -> bool;
         fn time_zone_offset(zone: &ObTimeZoneInfo, seconds: i64, from_utc: bool, offset: &mut i32) -> TimeZoneLookup;
     }
@@ -166,6 +167,8 @@ mod ffi {
         LongLob,
         Json,
         Geometry,
+        EnumInner,
+        SetInner,
     }
 
     struct RoutineType {
@@ -485,6 +488,12 @@ mod ffi {
 
     struct EnumSetLabel {
         bytes: Vec<u8>,
+    }
+
+    struct EnumSetDefinition {
+        kind: ScalarKind,
+        collation: ScalarKind,
+        labels: Vec<EnumSetLabel>,
     }
 
     enum ExpressionOp {
@@ -1480,6 +1489,14 @@ fn encode_routine_type(ty: SqlType, calendar_dates: bool) -> ffi::RoutineType {
         SqlType::Blob(kind) => return encode_lob_type(kind, ffi::ScalarKind::Binary),
         SqlType::Json => spec.kind = Kind::Json,
         SqlType::Geometry => spec.kind = Kind::Geometry,
+        SqlType::EnumSetInner(kind, text) => {
+            spec.kind = match kind {
+                EnumSetKind::Enum => Kind::EnumInner,
+                EnumSetKind::Set => Kind::SetInner,
+            };
+            spec.text_collation = encode_routine_text_collation(text);
+        }
+        SqlType::EnumSet(_) => {}
     }
     spec
 }
@@ -1713,6 +1730,16 @@ fn compile_body(
         decode_sql_argument(ffi::sql_argument_type(context, sql, &inputs, operand))
     };
     let record_types_compatible = |source, target| ffi::record_types_compatible(context, source, target);
+    let local_enum_set = |syntax: &sql_parser::Node, name: &[u8]| {
+        let definition = ffi::local_enum_set(context, syntax, name);
+        let kind = match definition.kind {
+            ffi::ScalarKind::Enum => EnumSetKind::Enum,
+            ffi::ScalarKind::Set => EnumSetKind::Set,
+            _ => return None,
+        };
+        let labels = definition.labels.into_iter().map(|label| Arc::from(label.bytes)).collect();
+        EnumSetType::new(kind, labels, native_collation(definition.collation)?)
+    };
     let deferred_condition = |error| {
         use crate::compiler::DeferredStatementError::*;
         condition(match error {
@@ -1729,6 +1756,7 @@ fn compile_body(
         invalid_signal_item_code: options.invalid_signal_item_code,
         deferred_condition: &deferred_condition,
         connection_collation: native_collation(options.connection_collation),
+        local_enum_set: &local_enum_set,
         pad_char_to_full_length: options.pad_char_to_full_length,
         fractional_seconds_mode: if options.truncate_fractional_seconds {
             FractionalSecondsMode::Truncate

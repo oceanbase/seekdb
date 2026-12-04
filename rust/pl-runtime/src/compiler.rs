@@ -47,7 +47,7 @@ use sql_parser::{
 };
 use sql_scalar::{
     BinaryOp, BinaryStringType, BitType, BitwiseOp, CaseSelector, CharacterAssignment, CharacterType,
-    CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, FloatingDeclarationError,
+    CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, EnumSetId, EnumSetType, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, IntegerOperation,
     IntegerType, IntegerWidth, Node as Expr, NodeId, OverflowPolicy, Program as Expressions,
     SqlCollation, SqlType, Temporal, TemporalType, TextCollation, LobKind, TextLobType, TextType, Truth, Value,
@@ -83,6 +83,7 @@ pub struct CompileOptions<'a> {
     pub invalid_signal_item_code: i32,
     pub deferred_condition: &'a dyn Fn(DeferredStatementError) -> crate::Condition,
     pub connection_collation: Option<TextCollation>,
+    pub local_enum_set: &'a dyn Fn(&Node, &[u8]) -> Option<EnumSetType>,
     pub pad_char_to_full_length: bool,
     pub fractional_seconds_mode: FractionalSecondsMode,
     pub date_representation: DateRepresentation,
@@ -362,6 +363,7 @@ enum CallTypeClass {
     Lob,
     Json,
     Geometry,
+    EnumSet,
     Bit,
     Date,
     DateTime,
@@ -397,6 +399,7 @@ impl CallTypeClass {
             SqlType::Text(_) | SqlType::Blob(_) => Self::Lob,
             SqlType::Json => Self::Json,
             SqlType::Geometry => Self::Geometry,
+            SqlType::EnumSet(_) | SqlType::EnumSetInner(..) => Self::EnumSet,
             SqlType::Bit(_) => Self::Bit,
             SqlType::Temporal(TemporalType::Date) => Self::Date,
             // Epoch DATETIME shares the SQL type class of TIMESTAMP.
@@ -835,6 +838,7 @@ enum DeclaredType<'a> {
     Blob(Result<LobKind, u32>),
     Json,
     Geometry,
+    EnumSet(&'a Node),
 }
 
 enum BlockDeclaration<'a> {
@@ -1349,12 +1353,14 @@ impl<'a> Statement<'a> {
 
 impl<'a> Declaration<'a> {
     fn decode(node: &'a Node) -> Option<Self> {
-        if node.kind() != NodeKind::PlDeclaration
-            || declaration_type(node).kind() != NodeKind::DataType
-        {
+        if node.kind() != NodeKind::PlDeclaration {
             return None;
         }
-        let syntax = type_syntax(declaration_type(node));
+        let node_type = declaration_type(node);
+        if !matches!(node_type.kind(), NodeKind::DataType | NodeKind::EnumType | NodeKind::SetType) {
+            return None;
+        }
+        let syntax = type_syntax(node_type);
         let lob = match syntax.name {
             TypeName::TinyText | TypeName::TinyBlob => Some(LobKind::Tiny),
             TypeName::Text | TypeName::Blob => Some(LobKind::Regular),
@@ -1416,6 +1422,9 @@ impl<'a> Declaration<'a> {
             }
             Ok(None) if syntax.name == TypeName::Json => DeclaredType::Json,
             Ok(None) if syntax.name == TypeName::Geometry => DeclaredType::Geometry,
+            Ok(None) if matches!(syntax.name, TypeName::Enum | TypeName::Set) => {
+                DeclaredType::EnumSet(node_type)
+            }
             Ok(None) => match sql_parser::bind_string_declaration(&syntax) {
                 Some(ty) => {
                     if syntax.argument_count > 1 || (!ty.fixed && syntax.argument_count != 1) {
@@ -1849,6 +1858,7 @@ struct Binder<'a> {
     slots: usize,
     instructions: Vec<Instruction>,
     expressions: Vec<Expr>,
+    enum_sets: Vec<EnumSetType>,
     options: CompileOptions<'a>,
     return_type: Option<SqlType>,
     source: &'a [u8],
@@ -2306,7 +2316,8 @@ impl<'a> Binder<'a> {
                     Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
                     Some(SqlType::Bit(ty)) => return Ok(ChoiceType::Bit(ty)),
                     Some(SqlType::Temporal(ty)) => return Ok(ChoiceType::Temporal(ty)),
-                    Some(SqlType::Text(_) | SqlType::Blob(_) | SqlType::Json | SqlType::Geometry) => {
+                    Some(SqlType::Text(_) | SqlType::Blob(_) | SqlType::Json | SqlType::Geometry
+                        | SqlType::EnumSet(_) | SqlType::EnumSetInner(..)) => {
                         return Err(CompileError::Unsupported);
                     }
                     None => ArithmeticType::Null,
@@ -2667,6 +2678,7 @@ impl<'a> Binder<'a> {
                 Some(SqlType::Integer(IntegerType::Unsigned(_))),
                 SqlType::Integer(IntegerType::Unsigned(_)),
             ) => Ok(()),
+            (Some(SqlType::EnumSet(target)), SqlType::EnumSet(source)) if target == source => Ok(()),
             _ => Err(CompileError::Unsupported),
         }
     }
@@ -2889,29 +2901,36 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         target: SqlType,
     ) -> Result<NodeId, CompileError> {
-        let input_id = match target {
-            SqlType::Varbinary(_) | SqlType::Binary(_) | SqlType::Blob(_) => self.bind_string_argument(input, true)?,
-            SqlType::Char(_) => self.bind_string_argument(input, false)?,
-            SqlType::Floating(_) => {
+        if let SqlType::EnumSet(id) = target {
+            return self.bind_enum_set_assignment(input, id);
+        }
+        let source = self.input_type(input)?;
+        let input_id = match (target, source) {
+            (SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Text(_), Some(SqlType::EnumSet(id))) => {
+                self.bind_enum_set_text(input, id)?
+            }
+            (SqlType::Varbinary(_) | SqlType::Binary(_) | SqlType::Blob(_), _) => self.bind_string_argument(input, true)?,
+            (SqlType::Char(_), _) => self.bind_string_argument(input, false)?,
+            (SqlType::Floating(_), _) => {
                 let (input, source) = self.bind_numeric_assignment_input(input, target)?;
                 if source == Some(target) {
                     return Ok(input);
                 }
                 input
             }
-            SqlType::Decimal(_) if matches!(input, Input::Integer(_)) => {
+            (SqlType::Decimal(_), _) if matches!(input, Input::Integer(_)) => {
                 self.bind_input(input, Some(target))?
             }
-            SqlType::Integer(_) | SqlType::Decimal(_) | SqlType::Bit(_) => {
+            (SqlType::Integer(_) | SqlType::Decimal(_) | SqlType::Bit(_), _) => {
                 self.bind_numeric_assignment_input(input, target)?.0
             }
-            SqlType::Temporal(ty) => self.bind_temporal_input(input, ty)?,
+            (SqlType::Temporal(ty), _) => self.bind_temporal_input(input, ty)?,
             _ => self.bind_input(input, Some(target))?,
         };
         let overflow = self.options.overflow;
         let expression = match target {
             SqlType::Char(width) => {
-                if self.input_type(input)? == Some(target) {
+                if source == Some(target) {
                     // An already resolved CHAR of the same width and collation is copied as is.
                     return Ok(input_id);
                 }
@@ -2931,9 +2950,35 @@ impl<'a> Binder<'a> {
                 dates: self.options.date_representation,
                 overflow,
             },
-            _ => Expr::assignment(input_id, target, overflow),
+            _ => Expr::assignment(input_id, target, overflow).ok_or(CompileError::Unsupported)?,
         };
         Ok(self.emit_expression(expression))
+    }
+
+    fn enum_set(&self, id: EnumSetId) -> Result<EnumSetType, CompileError> {
+        self.enum_sets.get(id.0).cloned().ok_or(CompileError::InvalidProgram)
+    }
+
+    fn bind_enum_set_text(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<NodeId, CompileError> {
+        let source = self.enum_set(id)?;
+        let text_type = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
+        let input = self.bind_input(input, Some(SqlType::EnumSet(id)))?;
+        Ok(self.emit_expression(Expr::EnumSetToText { input, source, text_type }))
+    }
+
+    fn bind_enum_set_assignment(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<NodeId, CompileError> {
+        let target = self.enum_set(id)?;
+        let input = match self.input_type(input)? {
+            Some(SqlType::EnumSet(source)) if self.enum_set(source)? == target =>
+                return self.bind_input(input, Some(SqlType::EnumSet(source))),
+            Some(SqlType::EnumSet(source)) => self.bind_enum_set_text(input, source)?,
+            Some(source @ (SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Integer(_))) =>
+                self.bind_input(input, Some(source))?,
+            None if matches!(input, Input::Literal(Value::Null)) => return self.bind_input(input, None),
+            None if matches!(input, Input::Integer(_)) => self.bind_integer_operand(input)?,
+            _ => return Err(CompileError::Unsupported),
+        };
+        Ok(self.emit_expression(Expr::CastEnumSet { input, target, overflow: self.options.overflow }))
     }
 
     fn bind_temporal_input(
@@ -3073,6 +3118,13 @@ impl<'a> Binder<'a> {
             DeclaredType::Blob(Ok(kind)) => SqlType::Blob(kind),
             DeclaredType::Json => SqlType::Json,
             DeclaredType::Geometry => SqlType::Geometry,
+            DeclaredType::EnumSet(syntax) => {
+                let definition = (self.options.local_enum_set)(syntax, declaration.names[0])
+                    .ok_or(CompileError::Unsupported)?;
+                let id = EnumSetId(self.enum_sets.len());
+                self.enum_sets.push(definition);
+                SqlType::EnumSet(id)
+            }
             DeclaredType::TextLob { kind: Err(limit), .. } | DeclaredType::Blob(Err(limit)) => {
                 return Err(CompileError::StringWidthTooLarge {
                     name: declaration.names[0].to_vec(),
@@ -3483,7 +3535,7 @@ impl<'a> Binder<'a> {
 
     fn bind_condition(&mut self, input: &Input<'_>) -> Result<NodeId, CompileError> {
         let ty = self.input_type(input)?;
-        if matches!(ty, Some(SqlType::Temporal(_) | SqlType::Json | SqlType::Geometry))
+        if matches!(ty, Some(SqlType::Temporal(_) | SqlType::Json | SqlType::Geometry | SqlType::EnumSet(_)))
             || ty.and_then(StringType::from_sql_type).is_some()
         {
             return Err(CompileError::Unsupported);
@@ -3833,7 +3885,8 @@ impl<'a> Binder<'a> {
     fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
         if matches!(
             (left, right),
-            (Some(SqlType::Json | SqlType::Geometry), _) | (_, Some(SqlType::Json | SqlType::Geometry))
+            (Some(SqlType::Json | SqlType::Geometry | SqlType::EnumSet(_)), _)
+                | (_, Some(SqlType::Json | SqlType::Geometry | SqlType::EnumSet(_)))
                 | (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
                 | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
                 | (Some(SqlType::Temporal(_)), Some(_))
@@ -4431,8 +4484,17 @@ impl<'a> Binder<'a> {
             .bindings
             .iter()
             .map(|reference| {
-                let binding = self.sql_input_binding(reference.node)?;
-                Ok((self.emit_expression(Expr::Input(binding.slot)), binding))
+                let mut binding = self.sql_input_binding(reference.node)?;
+                let input = self.emit_expression(Expr::Input(binding.slot));
+                let input = if let SqlType::EnumSet(id) = binding.ty {
+                    let source = self.enum_set(id)?;
+                    let text = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
+                    binding.ty = SqlType::EnumSetInner(source.kind(), text);
+                    self.emit_expression(Expr::EnumSetToInner { input, source })
+                } else {
+                    input
+                };
+                Ok((input, binding))
             })
             .collect::<Result<(Vec<_>, Vec<_>), _>>()
             .map(|(bindings, types)| (bindings.into_boxed_slice(), types))
@@ -4770,6 +4832,9 @@ impl<'a> Binder<'a> {
     }
 
     fn add_sql(&mut self, sql: BoundSql) -> Result<crate::SqlId, CompileError> {
+        if sql.inputs.iter().chain(&sql.outputs).any(|ty| matches!(ty, SqlType::EnumSet(_))) {
+            return Err(CompileError::Unsupported);
+        }
         let command = self
             .sql_commands
             .len()
@@ -5607,7 +5672,7 @@ pub(crate) fn compile_constant_parameter_default(
                 (Input::Literal(value @ (Value::Decimal(_) | Value::Float64(_))), SqlType::Floating(_)) => value,
                 _ => return None,
             };
-            Expressions::prepare(vec![Expr::Constant(value), Expr::assignment(0, target, OverflowPolicy::Error)])
+            Expressions::prepare(vec![Expr::Constant(value), Expr::assignment(0, target, OverflowPolicy::Error)?])
                 .ok()?.evaluate(1, &[]).ok()
         }
         (input, SqlType::Decimal(target)) => {
@@ -5737,6 +5802,7 @@ fn compile_body(
         slots: first_slot + trigger.fields.len(),
         instructions: Vec::new(),
         expressions: Vec::new(),
+        enum_sets: Vec::new(),
         options,
         return_type,
         source,

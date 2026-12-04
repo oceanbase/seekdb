@@ -33,6 +33,7 @@ struct PackageVariable;
 struct PackageCursor;
 struct RoutineType;
 struct SqlArgumentType;
+struct EnumSetDefinition;
 enum class SqlOperandContext : std::uint8_t;
 enum class VariableArgumentScope : std::uint8_t;
 ProcedureSignatures lookup_procedure(const NativeSqlPrepareContext &context, const sql::peg::Node &call) noexcept;
@@ -47,5 +48,7 @@ SqlArgumentType session_argument_type(const NativeSqlPrepareContext &context,
 SqlArgumentType sql_argument_type(const NativeSqlPrepareContext &context, rust::Slice<const std::uint8_t> sql,
                                   rust::Slice<const RoutineType> inputs, SqlOperandContext operand) noexcept;
 bool record_types_compatible(const NativeSqlPrepareContext &context, std::uint64_t source, std::uint64_t target) noexcept;
+EnumSetDefinition local_enum_set(const NativeSqlPrepareContext &context, const sql::peg::Node &syntax,
+                                 rust::Slice<const std::uint8_t> name) noexcept;
 }
 }

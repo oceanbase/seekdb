@@ -24,7 +24,7 @@ mod enumset;
 mod temporal;
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetKind, EnumSetType, FloatingDeclarationError,
+    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
     SqlType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
@@ -1100,8 +1100,8 @@ const MAX_DEPTH: usize = 64;
 const MAX_EVALUATION_NODES: usize = 65_536;
 
 impl Node {
-    pub fn assignment(input: NodeId, target: SqlType, overflow: OverflowPolicy) -> Self {
-        match target {
+    pub fn assignment(input: NodeId, target: SqlType, overflow: OverflowPolicy) -> Option<Self> {
+        Some(match target {
             SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
             SqlType::Bit(target) => Self::CastBit { input, target, overflow },
             SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
@@ -1119,10 +1119,11 @@ impl Node {
             SqlType::Blob(kind) => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
             SqlType::Json => Self::AssignJson(input),
             SqlType::Geometry => Self::AssignGeometry(input),
+            SqlType::EnumSet(_) | SqlType::EnumSetInner(..) => return None,
             SqlType::Varbinary(target) | SqlType::Binary(target) => {
                 Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
             }
-        }
+        })
     }
 }
 

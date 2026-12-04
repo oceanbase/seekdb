@@ -1179,6 +1179,14 @@ ObDataType from_routine_type(const runtime::RoutineType &spec)
   const auto collation = spec.text_collation == runtime::ScalarKind::Utf8mb4Bin ? CS_TYPE_UTF8MB4_BIN
       : spec.text_collation == runtime::ScalarKind::Utf8mb4GeneralCi ? CS_TYPE_UTF8MB4_GENERAL_CI
       : CS_TYPE_UTF8MB4_UNICODE_CI;
+  if (spec.kind == RoutineTypeKind::EnumInner || spec.kind == RoutineTypeKind::SetInner) {
+    meta.set_type(spec.kind == RoutineTypeKind::EnumInner ? ObEnumInnerType : ObSetInnerType);
+    meta.set_collation_type(collation);
+    meta.set_collation_level(CS_LEVEL_IMPLICIT);
+    type.set_charset_type(CHARSET_UTF8MB4);
+    type.set_meta_type(meta);
+    return type;
+  }
   for (const auto &entry : lob_types) {
     if (spec.kind == entry.kind) {
       const auto lob_collation = spec.text_collation == runtime::ScalarKind::Binary ? CS_TYPE_BINARY : collation;
@@ -2328,6 +2336,40 @@ static std::vector<NativeBinding> make_native_bindings(rust::Slice<const runtime
     bindings.push_back({type.get_meta_type(), type.get_accuracy(), type.get_obj_type() == ObCharType});
   }
   return bindings;
+}
+
+runtime::EnumSetDefinition runtime::local_enum_set(const NativeSqlPrepareContext &context,
+                                                   const sql::peg::Node &syntax,
+                                                   rust::Slice<const std::uint8_t> name) noexcept
+{
+  EnumSetDefinition result{ScalarKind::Null, ScalarKind::Null, {}};
+  ObWarningBufferIgnoreScope discard_probe_diagnostics;
+  ObPLEnumSetCtx domains(context.allocator_);
+  ObPLDataType type;
+  type.set_enum_set_ctx(&domains);
+  const ObString ident_name(name.size(), reinterpret_cast<const char *>(name.data()));
+  ObIArray<ObString> *labels = nullptr;
+  if (ObPLResolver::resolve_sp_scalar_type(context.allocator_, &syntax, ident_name, context.session_, type) == OB_SUCCESS
+      && ob_get_tsi_warning_buffer()->get_readable_warning_count() == 0
+      && type.get_data_type() != nullptr && type.get_data_type()->get_meta_type().is_enum_or_set()
+      && type.get_type_info(labels) == OB_SUCCESS && labels != nullptr) {
+    const auto &meta = type.get_data_type()->get_meta_type();
+    result.collation = native_text_kind(meta.get_collation_type());
+    if (result.collation != ScalarKind::Null) {
+      result.kind = meta.is_enum() ? ScalarKind::Enum : ScalarKind::Set;
+      result.labels.reserve(labels->count());
+      for (int64_t i = 0; i < labels->count(); ++i) {
+        EnumSetLabel entry;
+        const auto &label = labels->at(i);
+        entry.bytes.reserve(label.length());
+        for (int64_t offset = 0; offset < label.length(); ++offset) {
+          entry.bytes.push_back(static_cast<uint8_t>(label.ptr()[offset]));
+        }
+        result.labels.push_back(std::move(entry));
+      }
+    }
+  }
+  return result;
 }
 
 runtime::SqlArgumentType runtime::sql_argument_type(const NativeSqlPrepareContext &context,

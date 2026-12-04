@@ -342,7 +342,7 @@ fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
         Node::Input(0),
         Node::Input(1),
         Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), ty), 0, 1),
-        Node::assignment(2, SqlType::Decimal(destination), OverflowPolicy::Error),
+        Node::assignment(2, SqlType::Decimal(destination), OverflowPolicy::Error).unwrap(),
     ]).unwrap();
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let input = [value(b"-1.00"), value(b"6.00")];
@@ -609,8 +609,8 @@ fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
     let target = FloatingType::declare(FloatingWidth::Single, false, 5, Some(2)).unwrap();
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Error),
-        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Clamp),
+        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     assert_eq!(program.evaluate(1, &[Value::Float64(1.125)]), Ok(Value::Float32(1.12)));
     assert_eq!(program.evaluate(1, &[Value::Float64(999.990001)]), Ok(Value::Float32(999.99)));
@@ -625,9 +625,9 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
     let tiny = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, signed, OverflowPolicy::Error),
-        Node::assignment(0, unsigned, OverflowPolicy::Error),
-        Node::assignment(0, tiny, OverflowPolicy::Clamp),
+        Node::assignment(0, signed, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, unsigned, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, tiny, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     assert_eq!(program.evaluate(1, &[Value::Float64(-1.5)]), Ok(Value::Signed(-2)));
     assert_eq!(program.evaluate(1, &[Value::Float32(2.5)]), Ok(Value::Signed(2)));
@@ -698,8 +698,8 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     };
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Error),
-        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Clamp),
+        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let input = |text: &str| Value::Text(
         Arc::from(text.as_bytes()),
@@ -719,8 +719,8 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let target = SqlType::Text(TextLobType { kind: LobKind::Tiny, text });
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, target, OverflowPolicy::Error),
-        Node::assignment(0, target, OverflowPolicy::Clamp),
+        Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let prefix = "x".repeat(254);
     let input = Value::Text(Arc::from(format!("{prefix}é").into_bytes()), text);
@@ -740,8 +740,8 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
     let target = SqlType::Blob(LobKind::Tiny);
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, target, OverflowPolicy::Error),
-        Node::assignment(0, target, OverflowPolicy::Clamp),
+        Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let mut bytes = vec![0; 254];
     bytes.extend([0xc3, 0xff]);
@@ -755,7 +755,7 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
 fn json_assignment_keeps_the_document_and_sql_null_distinct() {
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, SqlType::Json, OverflowPolicy::Error),
+        Node::assignment(0, SqlType::Json, OverflowPolicy::Error).unwrap(),
         Node::IsNull(1),
     ]).unwrap();
     let json_null = Value::Json(Arc::from([0, 0]));
@@ -770,7 +770,7 @@ fn json_assignment_keeps_the_document_and_sql_null_distinct() {
 fn geometry_assignment_preserves_srid_and_wkb() {
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, SqlType::Geometry, OverflowPolicy::Error),
+        Node::assignment(0, SqlType::Geometry, OverflowPolicy::Error).unwrap(),
     ]).unwrap();
     let mut bytes = 4326_u32.to_le_bytes().to_vec();
     bytes.extend([1, 1, 0, 0, 0]);
@@ -803,8 +803,8 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
     });
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, target, OverflowPolicy::Error),
-        Node::assignment(0, target, OverflowPolicy::Clamp),
+        Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
     ])
     .unwrap();
     let source = Value::Binary(Arc::from("😀".as_bytes()));
@@ -828,7 +828,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
     };
     let program = Program::prepare(vec![
         Node::Input(0),
-        Node::assignment(0, SqlType::Char(target), OverflowPolicy::Error),
+        Node::assignment(0, SqlType::Char(target), OverflowPolicy::Error).unwrap(),
         Node::AssignCharacter {
             input: 0,
             target,

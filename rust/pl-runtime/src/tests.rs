@@ -32,6 +32,7 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
             message: Box::new([]), severity: Severity::Error, internal: false }
     },
     connection_collation: Some(sql_scalar::TextCollation::Utf8mb4UnicodeCi),
+    local_enum_set: &|_, _| None,
     pad_char_to_full_length: false,
     fractional_seconds_mode: sql_scalar::FractionalSecondsMode::Round,
     date_representation: sql_scalar::DateRepresentation::Epoch,
@@ -2917,6 +2918,61 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
             consume_warning: false,
         }))),
     );
+}
+
+#[test]
+fn compiled_enum_set_locals_preserve_labels_across_domains_and_sql() {
+    use crate::compiler::{compile_routine, Parameter};
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+    use sql_scalar::{CharacterType, CollationCoercibility, EnumSetInner, EnumSetKind, EnumSetType, SqlType, TextCollation, TextType};
+
+    let collation = TextCollation::Utf8mb4UnicodeCi;
+    let text = TextType::utf8mb4(collation, CollationCoercibility::Implicit);
+    let result = Parameter {
+        name: b"result",
+        ty: SqlType::Varchar(CharacterType { max_chars: 20, text }),
+        output: true,
+    };
+    let source = b"PROCEDURE p(OUT result VARCHAR(20)) BEGIN
+        DECLARE left_label ENUM('z','a') DEFAULT 'z';
+        DECLARE right_label ENUM('a','z');
+        DECLARE members SET('z','a');
+        SET right_label=left_label;
+        SET members='a,z';
+        INSERT INTO events VALUES(right_label, members);
+        SET result=right_label;
+    END";
+    let definition = |_: &sql_parser::Node, name: &[u8]| {
+        let (kind, labels) = match name {
+            b"left_label" => (EnumSetKind::Enum, [b"z", b"a"]),
+            b"right_label" => (EnumSetKind::Enum, [b"a", b"z"]),
+            b"members" => (EnumSetKind::Set, [b"z", b"a"]),
+            _ => return None,
+        };
+        EnumSetType::new(kind, labels.into_iter().map(|value| Arc::from(value.as_slice())).collect(), collation)
+    };
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    let compiled = compile_routine(parsed.root(), source, &[result], None, CompileOptions {
+        local_enum_set: &definition, ..COMPILE_OPTIONS
+    }).unwrap().expect("enum/set locals should compile");
+    let mut runtime = Runtime::default();
+    let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Null]).unwrap();
+    let query = run_to_query(&mut runtime, frame);
+    let inner = |kind, numeric, label: &[u8]| Value::EnumSetInner(Arc::new(EnumSetInner {
+        kind, numeric, label: Arc::from(label),
+    }));
+    assert_eq!(query.bindings, [
+        inner(EnumSetKind::Enum, 2, b"z"),
+        inner(EnumSetKind::Set, 3, b"z,a"),
+    ]);
+    assert_eq!(runtime.resume(query.id, SqlReply::Values(vec![]), WarningWindow::default()), Ok(None));
+    assert_eq!(runtime.step(frame, 100), Ok(Event::Complete(Ok(Completion {
+        returned: Return::FellThrough,
+        outputs: vec![Value::Text(Arc::from(b"z".as_slice()), text)],
+        restore_diagnostics: false,
+        consume_warning: false,
+    }))));
 }
 
 #[test]
