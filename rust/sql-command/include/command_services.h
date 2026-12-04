@@ -662,6 +662,16 @@ uint64_t index_key_max_column_id(const IndexKeyStorageWriter &ctx) noexcept;
 SpatialIndexColumnIds spatial_index_column_ids(const IndexKeyStorageWriter &ctx) noexcept;
 int32_t remember_spatial_index_column(IndexKeyStorageWriter &ctx, size_t slot) noexcept;
 int32_t write_index_key_storage(IndexKeyStorageWriter &ctx, IndexKeyStorageWrite step) noexcept;
+struct IndexTableColumnWriter;
+struct PhysicalIndexColumn;
+enum class IndexColumnRole : uint8_t;
+enum class IndexColumnFinalize : uint8_t;
+enum class IndexColumnDiagnostic : uint8_t;
+PhysicalIndexColumn read_physical_index_column(IndexTableColumnWriter &ctx, IndexColumnRole role, size_t slot) noexcept;
+int32_t append_physical_index_column(IndexTableColumnWriter &ctx, IndexColumnRole role, bool rowkey) noexcept;
+int32_t finalize_physical_index_columns(IndexTableColumnWriter &ctx, IndexColumnFinalize step) noexcept;
+int32_t report_physical_index_column_error(const IndexTableColumnWriter &ctx, IndexColumnRole role,
+    IndexColumnDiagnostic diagnostic) noexcept;
 struct StandaloneIndexDomainCheck;
 enum class StandaloneIndexKeyDiagnostic : uint8_t;
 StandaloneIndexKeyStart begin_standalone_index_key(IndexDefinitionAdapter &ctx, const IndexColumnInput &column) noexcept;

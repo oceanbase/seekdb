@@ -1718,6 +1718,73 @@ mod ffi {
         BuildOrdinary,
     }
 
+    struct IndexColumnRouteFacts {
+        check_data_schema: bool,
+        valid_data_schema: bool,
+        vector: bool,
+        text_or_multivalue: bool,
+        doc_rowkey: bool,
+        rowkey_doc: bool,
+        fulltext_words: bool,
+        multivalue: bool,
+    }
+
+    enum IndexColumnRoute {
+        InvalidDataSchema,
+        InvalidAuxiliary,
+        Ordinary,
+        Vector,
+        DocRowkey,
+        RowkeyDoc,
+        Fulltext,
+        Multivalue,
+    }
+
+    enum IndexColumnRole {
+        Key,
+        BaseRowkey,
+        Storing,
+        HiddenStoring,
+    }
+
+    enum IndexColumnFinalize {
+        RecordKeyCounts,
+        AppendShadowPrimaryKeys,
+        RecordRowkeyCount,
+        AppendHeapPartitionKeys,
+        SortById,
+    }
+
+    enum IndexColumnDiagnostic {
+        MissingKey,
+        MissingColumn,
+        WrongColumn,
+        FunctionalLob,
+        FunctionalJson,
+        Json,
+    }
+
+    struct PhysicalIndexColumn {
+        code: i32,
+        found: bool,
+        forbid_lob: bool,
+        functional: bool,
+        extension: bool,
+        json: bool,
+        collection: bool,
+        geometry: bool,
+    }
+
+    struct OrdinaryIndexColumnLayout {
+        unique: bool,
+        heap: bool,
+        global: bool,
+        key_count: usize,
+        base_rowkey_count: usize,
+        storing_count: usize,
+        hidden_storing_count: usize,
+    }
+
     struct OrdinaryIndexExpression {
         column_reference: bool,
         geometry: bool,
@@ -6493,6 +6560,19 @@ mod ffi {
         fn spatial_index_column_ids(ctx: &IndexKeyStorageWriter) -> SpatialIndexColumnIds;
         fn remember_spatial_index_column(ctx: Pin<&mut IndexKeyStorageWriter>, slot: usize) -> i32;
         fn write_index_key_storage(ctx: Pin<&mut IndexKeyStorageWriter>, step: IndexKeyStorageWrite) -> i32;
+        type IndexTableColumnWriter;
+        fn read_physical_index_column(
+            ctx: Pin<&mut IndexTableColumnWriter>, role: IndexColumnRole, slot: usize,
+        ) -> PhysicalIndexColumn;
+        fn append_physical_index_column(
+            ctx: Pin<&mut IndexTableColumnWriter>, role: IndexColumnRole, rowkey: bool,
+        ) -> i32;
+        fn finalize_physical_index_columns(
+            ctx: Pin<&mut IndexTableColumnWriter>, step: IndexColumnFinalize,
+        ) -> i32;
+        fn report_physical_index_column_error(
+            ctx: &IndexTableColumnWriter, role: IndexColumnRole, diagnostic: IndexColumnDiagnostic,
+        ) -> i32;
         fn lower_index_definition_options(
             ctx: Pin<&mut IndexDefinitionAdapter>,
             options: &BoundIndexOptions<'_>,
@@ -8096,6 +8176,10 @@ mod ffi {
         fn bind_global_index_schema(ctx: Pin<&mut GlobalIndexSchemaWriter>) -> i32;
         fn materialize_ordinary_index_keys(ctx: Pin<&mut OrdinaryIndexKeyWriter>, count: usize) -> i32;
         fn materialize_index_key_storage(ctx: Pin<&mut IndexKeyStorageWriter>, facts: IndexKeyStorageFacts) -> i32;
+        fn choose_index_column_route(facts: IndexColumnRouteFacts) -> IndexColumnRoute;
+        fn assemble_ordinary_index_columns(
+            ctx: Pin<&mut IndexTableColumnWriter>, layout: OrdinaryIndexColumnLayout,
+        ) -> i32;
         fn validate_ordinary_index_expression(facts: OrdinaryIndexExpression) -> OrdinaryIndexExpressionStatus;
         fn index_definition_code(self: &CreateIndexBinding) -> i32;
         fn index_database(self: &CreateIndexBinding) -> &[u8];
@@ -12939,6 +13023,104 @@ fn materialize_index_key_storage(mut ctx: Pin<&mut ffi::IndexKeyStorageWriter>, 
         dense_vector_or_spiv_aux: facts.dense_vector_or_spiv_aux,
         fulltext: facts.fulltext,
         multivalue: facts.multivalue,
+    }).err().unwrap_or(0)
+}
+
+fn choose_index_column_route(facts: ffi::IndexColumnRouteFacts) -> ffi::IndexColumnRoute {
+    use crate::index_columns::{self, Layout, RouteError};
+    use ffi::IndexColumnRoute as Route;
+    match index_columns::layout(index_columns::RouteFacts {
+        check_data_schema: facts.check_data_schema,
+        valid_data_schema: facts.valid_data_schema,
+        vector: facts.vector,
+        text_or_multivalue: facts.text_or_multivalue,
+        doc_rowkey: facts.doc_rowkey,
+        rowkey_doc: facts.rowkey_doc,
+        fulltext_words: facts.fulltext_words,
+        multivalue: facts.multivalue,
+    }) {
+        Ok(Layout::Ordinary) => Route::Ordinary,
+        Ok(Layout::Vector) => Route::Vector,
+        Ok(Layout::DocRowkey) => Route::DocRowkey,
+        Ok(Layout::RowkeyDoc) => Route::RowkeyDoc,
+        Ok(Layout::Fulltext) => Route::Fulltext,
+        Ok(Layout::Multivalue) => Route::Multivalue,
+        Err(RouteError::InvalidDataSchema) => Route::InvalidDataSchema,
+        Err(RouteError::InvalidAuxiliary) => Route::InvalidAuxiliary,
+    }
+}
+
+impl From<crate::index_columns::Role> for ffi::IndexColumnRole {
+    fn from(role: crate::index_columns::Role) -> Self {
+        use crate::index_columns::Role::*;
+        match role {
+            Key => Self::Key,
+            BaseRowkey => Self::BaseRowkey,
+            Storing => Self::Storing,
+            HiddenStoring => Self::HiddenStoring,
+        }
+    }
+}
+
+impl crate::index_columns::ColumnWriter for Pin<&mut ffi::IndexTableColumnWriter> {
+    type Error = i32;
+
+    fn read(
+        &mut self, role: crate::index_columns::Role, slot: usize,
+    ) -> Result<Option<crate::index_columns::Column>, i32> {
+        let column = ffi::read_physical_index_column(self.as_mut(), role.into(), slot);
+        service_result(column.code)?;
+        Ok(column.found.then_some(crate::index_columns::Column {
+            forbid_lob: column.forbid_lob,
+            functional: column.functional,
+            extension: column.extension,
+            json: column.json,
+            collection: column.collection,
+            geometry: column.geometry,
+        }))
+    }
+
+    fn append(&mut self, role: crate::index_columns::Role, rowkey: bool) -> Result<(), i32> {
+        service_result(ffi::append_physical_index_column(self.as_mut(), role.into(), rowkey))
+    }
+
+    fn finalize(&mut self, step: crate::index_columns::Finalize) -> Result<(), i32> {
+        use crate::index_columns::Finalize::*;
+        use ffi::IndexColumnFinalize as Step;
+        let step = match step {
+            RecordKeyCounts => Step::RecordKeyCounts,
+            AppendShadowPrimaryKeys => Step::AppendShadowPrimaryKeys,
+            RecordRowkeyCount => Step::RecordRowkeyCount,
+            AppendHeapPartitionKeys => Step::AppendHeapPartitionKeys,
+            SortById => Step::SortById,
+        };
+        service_result(ffi::finalize_physical_index_columns(self.as_mut(), step))
+    }
+
+    fn diagnose(&self, role: crate::index_columns::Role, diagnostic: crate::index_columns::Diagnostic) -> i32 {
+        use crate::index_columns::Diagnostic::*;
+        use ffi::IndexColumnDiagnostic as Status;
+        let status = match diagnostic {
+            MissingKey => Status::MissingKey,
+            MissingColumn => Status::MissingColumn,
+            WrongColumn => Status::WrongColumn,
+            FunctionalLob => Status::FunctionalLob,
+            FunctionalJson => Status::FunctionalJson,
+            Json => Status::Json,
+        };
+        ffi::report_physical_index_column_error(self, role.into(), status)
+    }
+}
+
+fn assemble_ordinary_index_columns(mut ctx: Pin<&mut ffi::IndexTableColumnWriter>, layout: ffi::OrdinaryIndexColumnLayout) -> i32 {
+    crate::index_columns::assemble(&mut ctx, crate::index_columns::OrdinaryLayout {
+        unique: layout.unique,
+        heap: layout.heap,
+        global: layout.global,
+        key_count: layout.key_count,
+        base_rowkey_count: layout.base_rowkey_count,
+        storing_count: layout.storing_count,
+        hidden_storing_count: layout.hidden_storing_count,
     }).err().unwrap_or(0)
 }
 

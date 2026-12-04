@@ -42,6 +42,7 @@ namespace command
 {
 struct OrdinaryIndexKeyWriter;
 struct IndexKeyStorageWriter;
+struct IndexTableColumnWriter;
 }
 }  // namespace sql
 
@@ -90,6 +91,7 @@ public:
 private:
   friend struct sql::command::OrdinaryIndexKeyWriter;
   friend struct sql::command::IndexKeyStorageWriter;
+  friend struct sql::command::IndexTableColumnWriter;
   static const int SPATIAL_MBR_COLUMN_MAX_LENGTH = 32;
   static int generate_prefix_column(
       const obcall::ObColumnSortItem &sort_item,

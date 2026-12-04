@@ -61,6 +61,7 @@ pub mod foreign_key;
 pub mod index_build;
 pub mod index_definition;
 mod index_domain;
+mod index_columns;
 mod index_key;
 mod index_name;
 mod index_options;
