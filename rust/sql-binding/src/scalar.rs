@@ -123,11 +123,13 @@ pub(crate) enum DefaultColumnScope<'a> {
 }
 
 impl DefaultColumnScope<'_> {
-    fn allows_binding(self) -> bool {
+    fn allows_binding(self, scalar: ScalarType) -> bool {
         match self {
             Self::Disabled => false,
             Self::Statement => true,
-            Self::Projection(allowed) => allowed(),
+            // The host materializes a TIMESTAMP default as a constant before
+            // another clause resolves its projection alias.
+            Self::Projection(allowed) => scalar == ScalarType::Timestamp || allowed(),
         }
     }
 }
@@ -548,7 +550,7 @@ impl<'sql> OperandInput<'sql> {
         }
         let value = match self {
             Self::DefaultColumn(path) => {
-                if !context.default_column_scope.allows_binding()
+                if matches!(context.default_column_scope, DefaultColumnScope::Disabled)
                     || scope.set_output || context.view_definition
                     || !matches!(
                         location,
@@ -561,6 +563,7 @@ impl<'sql> OperandInput<'sql> {
                 }
                 let supports_default = |column: crate::ColumnRef| {
                     !column.generated
+                        && context.default_column_scope.allows_binding(column.ty.scalar)
                         && matches!(
                             column.ty.scalar,
                             ScalarType::Integer(_) | ScalarType::Character | ScalarType::Varchar
