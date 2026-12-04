@@ -485,15 +485,14 @@ int ObPluginVectorIndexLoadScheduler::check_and_load_task_executors(bool &has_iv
   } else if (can_schedule(ObVectorTaskScheduleType::HNSW_OPTIMIZE)
              && OB_FAIL(embedding_task_exec_.load_task(task_trace_base_num))) {
   } else if (can_schedule(ObVectorTaskScheduleType::IVF_TASK)) {
-    if (OB_FAIL(ivf_task_exec_.check_schema_version_changed(schema_changed))) {
-    } else if (!schema_changed || !has_ivf_index) {
-      // schema not changed, only do cleanup if needed, skip thread pool check and task loading
-      if (OB_FAIL(ivf_task_exec_.clear_old_task_ctx_if_need())) {
-      } else {
-      }
-    } else if (OB_FAIL(ivf_task_exec_.check_and_set_thread_pool())) {
+    // Reclaim deleted caches even after the last IVF index is dropped, and
+    // retry cleanup without requiring another schema change or optimize window.
+    if (OB_FAIL(ivf_task_exec_.check_and_set_thread_pool())) {
     } else if (OB_FAIL(ivf_task_exec_.clear_old_task_ctx_if_need())) {
-    } else if (OB_FAIL(ivf_task_exec_.load_task(task_trace_base_num))) {
+    } else if (OB_FAIL(ivf_task_exec_.load_cleanup_task(task_trace_base_num))) {
+    } else if (OB_FAIL(ivf_task_exec_.check_schema_version_changed(schema_changed))) {
+    } else if (schema_changed && has_ivf_index
+               && OB_FAIL(ivf_task_exec_.load_task(task_trace_base_num))) {
     }
   }
   return ret;

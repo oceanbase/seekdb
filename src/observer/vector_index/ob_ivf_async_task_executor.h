@@ -28,9 +28,10 @@ namespace share
 class ObIvfAsyncTaskExector final : public ObVecITaskExecutor
 {
 public:
-  ObIvfAsyncTaskExector() : ObVecITaskExecutor() {}
+  ObIvfAsyncTaskExector() : ObVecITaskExecutor(), local_schema_version_(OB_INVALID_VERSION) {}
   virtual ~ObIvfAsyncTaskExector() {}
   int load_task(uint64_t &task_trace_base_num) override;
+  int load_cleanup_task(uint64_t &task_trace_base_num);
   int check_and_set_thread_pool() override;
   int check_schema_version_changed(bool &schema_changed);
 
