@@ -1304,9 +1304,15 @@ mod ffi {
         replace_with: &'a [u8],
     }
 
-    struct JsonQueryOptionPlan {
+    struct JsonQueryPlan<'a> {
         arguments: [u64; 10],
         asis: bool,
+        document: &'a Node,
+        path: &'a Node,
+        target: &'a Node,
+        has_document: bool,
+        has_path: bool,
+        invalid_quantifier: &'a [u8],
     }
 
     struct JsonValueOptionPlan {
@@ -1523,7 +1529,7 @@ mod ffi {
         ) -> CheckConstraintBinding;
         fn plan_weight_string_options(node: &Node) -> WeightOptionsBinding;
         unsafe fn plan_implicit_like_escape<'a>(node: &'a Node, no_backslash_escapes: bool) -> LikeEscapePlan<'a>;
-        fn plan_json_query_options(node: &Node) -> JsonQueryOptionPlan;
+        unsafe fn plan_json_query<'a>(node: &'a Node) -> JsonQueryPlan<'a>;
         fn plan_json_value_options(node: &Node) -> JsonValueOptionPlan;
         fn plan_name_case_collation(
             name: &[u8], known_case_mode: bool, case_sensitive: bool, system_view: bool,
@@ -1773,9 +1779,15 @@ fn plan_implicit_like_escape(node: &sql_parser::Node, no_backslash_escapes: bool
     ffi::LikeEscapePlan { text: plan.text, replace_with: plan.replace_with.unwrap_or_default() }
 }
 
-fn plan_json_query_options(node: &sql_parser::Node) -> ffi::JsonQueryOptionPlan {
+fn plan_json_query(node: &sql_parser::Node) -> ffi::JsonQueryPlan<'_> {
     let arguments = crate::scalar::json_query_options(node);
-    ffi::JsonQueryOptionPlan { asis: arguments[5] != 0, arguments }
+    let source = sql_parser::expression::json_query_source(node);
+    ffi::JsonQueryPlan {
+        asis: arguments[5] != 0, arguments,
+        document: source.document.unwrap_or(node), path: source.path.unwrap_or(node), target: source.target,
+        has_document: source.document.is_some(), has_path: source.path.is_some(),
+        invalid_quantifier: source.invalid_quantifier.map_or(&[], str::as_bytes),
+    }
 }
 
 fn plan_json_value_options(node: &sql_parser::Node) -> ffi::JsonValueOptionPlan {

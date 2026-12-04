@@ -1472,6 +1472,54 @@ pub fn json_path(expression: &Node) -> &Node {
 pub(crate) fn json_returning(expression: &Node) -> &Node {
     &expression.children[2]
 }
+
+pub struct JsonQuerySource<'a> {
+    pub document: Option<&'a Node>,
+    pub path: Option<&'a Node>,
+    pub target: &'a Node,
+    pub invalid_quantifier: Option<&'a str>,
+}
+
+pub fn json_query_source(node: &Node) -> JsonQuerySource<'_> {
+    if node.kind == Kind::JsonQuery {
+        return JsonQuerySource {
+            document: Some(json_document(node)),
+            path: Some(json_path(node)),
+            target: json_returning(node),
+            invalid_quantifier: None,
+        };
+    }
+
+    fn is_call(node: &Node, name: &str, count: usize) -> bool {
+        node.kind == Kind::Function && call_qualifiers(node).is_empty()
+            && call_name(node).eq_ignore_ascii_case(name) && call_arguments(node).len() == count
+    }
+
+    fn invalid_quantifier(node: &Node) -> Option<&str> {
+        (aggregate_quantifier(node) != AggregateQuantifier::Default).then(|| call_name(node))
+    }
+
+    let mut operand = cast_argument(node).unparenthesized();
+    let unquoted = is_call(operand, "json_unquote", 1);
+    let mut quantifier = None;
+    if unquoted {
+        quantifier = invalid_quantifier(operand);
+        operand = call_arguments(operand)[0].unparenthesized();
+    }
+    let (document, path) = if operand.kind == Kind::Column && !unquoted {
+        (Some(operand), None)
+    } else if operand.kind == Kind::JsonValue {
+        (Some(json_document(operand)), Some(json_path(operand)))
+    } else if is_call(operand, "json_extract", 2) {
+        quantifier = quantifier.or_else(|| invalid_quantifier(operand));
+        let arguments = call_arguments(operand);
+        (Some(&arguments[0]), Some(&arguments[1]))
+    } else {
+        (None, None)
+    };
+    JsonQuerySource { document, path, target: cast_target(node), invalid_quantifier: quantifier }
+}
+
 fn response(value: u64, query: bool) -> JsonResponse {
     match (query, value) {
         (_, 0) => JsonResponse::Error,
