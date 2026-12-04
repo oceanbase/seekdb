@@ -3489,7 +3489,9 @@ int ObPLResolver::resolve_cparams(ObIArray<ObRawExpr*> &exprs,
     }
     if (OB_SUCC(ret)
         && OB_LIKELY(OB_INVALID_INDEX != expr_idx.at(i))) {
-      OZ (stmt->add_param(expr_idx.at(i), param_mode, out_idx));
+      const bool enum_set_default = params.at(i)->has_flag(IS_PL_MOCK_DEFAULT_EXPR)
+          && ob_is_enum_or_set_type(pl::get_pl_data_type(*param_info).get_obj_type());
+      OZ (stmt->add_param(expr_idx.at(i), param_mode, out_idx, enum_set_default));
     }
   }
   // Step 6: check input parameter legal

@@ -2090,7 +2090,9 @@ struct InOutParam
 {
   InOutParam(int64_t param = OB_INVALID_INDEX,
              ObPLRoutineParamMode mode = PL_PARAM_INVALID,
-             int64_t out_idx = OB_INVALID_INDEX) : param_(param), mode_(mode), out_idx_(out_idx) {}
+             int64_t out_idx = OB_INVALID_INDEX,
+             bool enum_set_default = false)
+      : param_(param), mode_(mode), enum_set_default_(enum_set_default), out_idx_(out_idx) {}
   virtual ~InOutParam() {}
 
   bool is_out() const { return PL_PARAM_OUT == mode_ || PL_PARAM_INOUT == mode_; }
@@ -2098,6 +2100,7 @@ struct InOutParam
 
   int64_t param_;
   ObPLRoutineParamMode mode_;
+  bool enum_set_default_;
   int64_t out_idx_; // OB_INVALID_INDEX: not an output parameter, others: index of the output (including OUT and INOUT) parameters in the global symbol table
 
   TO_STRING_KV(K_(param), K_(mode), K_(out_idx));
@@ -2358,7 +2361,10 @@ public:
   inline int64_t get_out_index(int64_t i) const { return params_.at(i).out_idx_; }
   inline bool is_out(int64_t i) const { return PL_PARAM_OUT == params_.at(i).mode_ || PL_PARAM_INOUT == params_.at(i).mode_; }
   inline bool is_pure_out(int64_t i) const { return PL_PARAM_OUT == params_.at(i).mode_; }
-  inline int add_param(int64_t param, ObPLRoutineParamMode mode, int64_t idx) { return params_.push_back(InOutParam(param, mode, idx)); }
+  inline int add_param(int64_t param, ObPLRoutineParamMode mode, int64_t idx, bool enum_set_default = false)
+  {
+    return params_.push_back(InOutParam(param, mode, idx, enum_set_default));
+  }
   inline void set_is_object_udf() { is_object_udf_ = 1; }
   inline uint64_t get_is_object_udf() const { return is_object_udf_; }
   inline const common::ObString &get_route_sql() const { return route_sql_; }

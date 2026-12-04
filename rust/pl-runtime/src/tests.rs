@@ -1177,6 +1177,48 @@ fn package_call_binds_session_arguments_with_and_without_defaults() {
 }
 
 #[test]
+fn enum_set_call_marks_only_omitted_arguments_for_defaults() {
+    use crate::compiler::{
+        compile_routine, CommandKind, ProcedureCall, ProcedureLookup, ProcedureMode, ProcedureParameter,
+        ProcedureParameterType, ProcedureTarget,
+    };
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    let lookup = |_: &sql_parser::Node| ProcedureLookup::Found {
+        procedure: ProcedureTarget::CatalogPackageMember { package: 2, slot: 3, version: 4 },
+        parameters: [b"category".as_slice(), b"members"].into_iter().map(|name| ProcedureParameter {
+            name: name.to_vec(),
+            mode: ProcedureMode::In,
+            ty: ProcedureParameterType::EnumSet,
+            default_argument: ParameterDefault::Exact,
+        }).collect(),
+    };
+    let options = CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS };
+    for (source, markers) in [
+        (b"CALL report_values()".as_slice(), &[0, 1][..]),
+        (b"CALL report_values(members=>NULL)", &[0][..]),
+        (b"CALL report_values(NULL,NULL)", &[][..]),
+    ] {
+        let syntax = parse(source, SqlMode::default(), ParseMode::Routine,
+            StackBounds { low: 0, high: usize::MAX }).unwrap();
+        let compiled = compile_routine(syntax.root(), source, &[], None, options).unwrap().unwrap();
+        let mut runtime = Runtime::default();
+        let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
+        if !markers.is_empty() {
+            assert!(matches!(runtime.step(frame, 100), Ok(Event::ClearDiagnostics)));
+        }
+        let request = run_to_query(&mut runtime, frame);
+        let CommandKind::Call(ProcedureCall::Invoke { host_defaults, .. }) =
+            &compiled.sql_commands[request.command as usize].kind
+        else {
+            panic!("expected a procedure call");
+        };
+        assert_eq!(host_defaults, markers);
+        assert_eq!(request.bindings, [Value::Null, Value::Null]);
+    }
+}
+
+#[test]
 fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
     use crate::compiler::{
         compile_routine, CommandKind, PackageScope, Parameter, ProcedureCall, ProcedureLookup, ProcedureMode,

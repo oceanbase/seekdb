@@ -1621,8 +1621,14 @@ private:
         reset_before_binding |= !safe_call_input(expr);
         native_arguments &= bind(expr, command, spec);
       }
+      if (statement.get_params().at(index).enum_set_default_) {
+        call.host_defaults_.push_back(index);
+        reset_before_binding = true;
+      }
     }
     if (!native_arguments) {
+      // SPI preserves default markers when it evaluates the original expressions.
+      call.host_defaults_.clear();
       spec.bindings.clear();
       command.bind_types_.clear();
       for (int64_t index = 0; index < statement.get_params().count(); ++index) {

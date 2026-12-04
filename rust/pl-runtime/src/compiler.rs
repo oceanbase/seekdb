@@ -1012,8 +1012,14 @@ impl<'a> CallArgument<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum AssociatedArgument {
+    Supplied(usize),
+    Omitted,
+}
+
 enum CallAssociation {
-    Matched(Vec<Option<usize>>),
+    Matched(Vec<AssociatedArgument>),
     WrongArity,
     PositionalAfterNamed,
 }
@@ -1025,7 +1031,7 @@ fn associate_call_arguments(
     if arguments.len() > parameters.len() {
         return CallAssociation::WrongArity;
     }
-    let mut actual_by_formal = vec![None; parameters.len()];
+    let mut actual_by_formal = vec![AssociatedArgument::Omitted; parameters.len()];
     let mut seen_named = false;
     for (actual, argument) in arguments.iter().enumerate() {
         let formal = if let Some(name) = argument.name {
@@ -1039,12 +1045,13 @@ fn associate_call_arguments(
         } else {
             actual
         };
-        if actual_by_formal[formal].replace(actual).is_some() {
+        if matches!(actual_by_formal[formal], AssociatedArgument::Supplied(_)) {
             return CallAssociation::WrongArity;
         }
+        actual_by_formal[formal] = AssociatedArgument::Supplied(actual);
     }
     if actual_by_formal.iter().zip(parameters).any(|(actual, formal)| {
-        actual.is_none() && formal.default_argument == ParameterDefault::None
+        matches!(actual, AssociatedArgument::Omitted) && formal.default_argument == ParameterDefault::None
     }) {
         CallAssociation::WrongArity
     } else {
@@ -4956,7 +4963,7 @@ impl<'a> Binder<'a> {
             }).collect::<Vec<_>>();
             let Some(quality) = association.into_iter().zip(candidate.parameters.iter().zip(&classes))
                 .try_fold(OverloadMatch::SameClasses, |rank, (actual, (formal, target_class))| {
-                    let Some(index) = actual else {
+                    let AssociatedArgument::Supplied(index) = actual else {
                         // Only an omitted input participates through its registered default.
                         return Some(if formal.default_argument == ParameterDefault::RequiresCast {
                             OverloadMatch::ImplicitCast
@@ -5116,19 +5123,13 @@ impl<'a> Binder<'a> {
                         return Err(CompileError::PositionalAfterNamed { offset: statement.span().start });
                     }
                     CallAssociation::Matched(association) => {
-                        let has_omitted_argument = association.iter().any(Option::is_none);
+                        let has_omitted_argument = association.iter().any(|actual| matches!(actual, AssociatedArgument::Omitted));
                         let host_evaluates_defaults = has_omitted_argument
-                            && association.iter().zip(&parameters).any(|(actual, formal)| {
-                                actual.is_some_and(|index| actuals[index].1.is_some()
-                                    || arguments[index].operand.uses_host_value(formal.mode))
+                            && association.iter().zip(&parameters).any(|(actual, formal)| match *actual {
+                                AssociatedArgument::Supplied(index) => actuals[index].1.is_some()
+                                    || arguments[index].operand.uses_host_value(formal.mode),
+                                AssociatedArgument::Omitted => false,
                             });
-                        if !host_evaluates_defaults && association.iter().zip(&parameters).any(|(actual, formal)| {
-                            actual.is_none() && matches!(formal.ty, ProcedureParameterType::EnumSet)
-                        }) {
-                            // Legacy scalar lowering passes a zero for these omitted values.
-                            // Keep this case on the existing path while associating valid CALLs here.
-                            return Err(CompileError::Unsupported);
-                        }
                         if !host_evaluates_defaults && has_omitted_argument
                             && arguments.iter().any(|argument| {
                                 !matches!(argument.operand, CallOperand::Scalar(
@@ -5147,14 +5148,15 @@ impl<'a> Binder<'a> {
                         let mut host_defaults = Vec::new();
                         let mut clear_diagnostics = false;
                         for (index, (actual, formal)) in association.into_iter().zip(parameters).enumerate() {
-                            let Some(actual) = actual else {
-                                // The scalar path passes zero. Host evaluation preserves
-                                // the marker for the callee to evaluate its default.
-                                if host_evaluates_defaults {
+                            let AssociatedArgument::Supplied(actual) = actual else {
+                                let enum_default = matches!(formal.ty, ProcedureParameterType::EnumSet);
+                                if host_evaluates_defaults || enum_default {
                                     host_defaults.push(index);
                                 }
                                 inputs.push(SIGNED_BIGINT);
-                                bindings.push(self.emit_expression(Expr::Constant(Value::Signed(0))));
+                                // The marker selects the callee's default even for a NULL payload.
+                                let payload = if enum_default { Value::Null } else { Value::Signed(0) };
+                                bindings.push(self.emit_expression(Expr::Constant(payload)));
                                 continue;
                             };
                             let (actual_type, package_variable) = actuals[actual];
