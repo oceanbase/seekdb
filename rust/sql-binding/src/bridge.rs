@@ -4224,7 +4224,7 @@ impl EncodedExpressions {
                         };
                         (kind, name, operands)
                     }
-                    Expression::JsonDocument { function, name, operands, ty } => {
+                    Expression::JsonDocument { function, name, operands, returning_collation, .. } => {
                         use sql_parser::expression::JsonDocumentFunction;
                         let kind = match function {
                             JsonDocumentFunction::Valid => ffi::OperationKind::JsonValid,
@@ -4255,11 +4255,11 @@ impl EncodedExpressions {
                             JsonDocumentFunction::MergePreserve => ffi::OperationKind::JsonMergePreserve,
                             JsonDocumentFunction::Search => ffi::OperationKind::JsonSearch,
                             JsonDocumentFunction::Query(target) => {
-                                returning = Some((target, ty.map_or(0, |ty| ty.collation)));
+                                returning = Some((target, returning_collation));
                                 ffi::OperationKind::JsonQuery
                             }
                             JsonDocumentFunction::Value(target) => {
-                                returning = Some((target, ty.map_or(0, |ty| ty.collation)));
+                                returning = Some((target, returning_collation));
                                 ffi::OperationKind::JsonValue
                             }
                         };

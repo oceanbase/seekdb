@@ -408,6 +408,7 @@ pub enum Expression {
         name: Box<[u8]>,
         operands: Box<[Expression]>,
         ty: Option<ColumnType>,
+        returning_collation: u16,
     },
     CaseConversion { uppercase: bool, name: Box<[u8]>, operands: Box<[Expression]>, ty: Option<ColumnType> },
     Concat { syntax: ConcatSyntax<Box<[u8]>>, operands: Box<[Expression]>, ty: Option<ColumnType> },

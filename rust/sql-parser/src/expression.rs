@@ -1014,17 +1014,19 @@ fn scalar_cast_syntax(syntax: TypeSyntax<'_>) -> Option<(CastTarget, &[u8])> {
     use sql_types::{DecimalType, IntegerType, IntegerWidth::Bits64};
 
     if matches!(syntax.name, TypeName::Char | TypeName::Binary | TypeName::VarBinary) {
-        let length = match syntax.parameters.first() {
-            None => -1,
-            Some(parameter) if matches!(parameter.kind, Kind::Int | Kind::Uint) => {
-                i32::try_from(parameter.value).ok()?
+        let length = match syntax.parameters {
+            [] => None,
+            [parameter] if matches!(parameter.kind, Kind::Int | Kind::Uint | Kind::HiddenInt) => {
+                Some(u32::try_from(parameter.value).ok()?)
             }
-            Some(parameter) if parameter.kind == Kind::Number => {
+            [parameter] if parameter.kind == Kind::Number => {
                 let whole = parameter.text.as_str().split_once('.')?.0;
-                if whole.is_empty() { 0 } else { whole.parse().ok()? }
+                Some(if whole.is_empty() { 0 } else { whole.parse::<u32>().ok()? })
             }
-            Some(_) => return None,
+            _ => return None,
         };
+        // The descriptor uses -1 for an omitted length or one beyond its signed range.
+        let length = length.and_then(|length| i32::try_from(length).ok()).unwrap_or(-1);
         let kind = match syntax.name {
             TypeName::Char => StringCastKind::Char,
             TypeName::Binary => StringCastKind::Binary,
