@@ -1,0 +1,278 @@
+/*
+ * Copyright (c) 2025 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#define USING_LOG_PREFIX SHARE
+#include "share/ob_internal_table_change_notifier.h"
+#include "lib/atomic/ob_atomic.h"
+#include "lib/oblog/ob_log_module.h"
+#include "lib/utility/ob_sort.h"
+#include "share/inner_table/ob_inner_table_schema_constants.h"
+#include "share/ob_server_struct.h"
+
+namespace oceanbase
+{
+namespace share
+{
+namespace
+{
+constexpr uint64_t WATCHED_TABLE_IDS[] = {
+    OB_ALL_CORE_TABLE_TID,
+    OB_ALL_SYS_STAT_TID,
+    OB_ALL_ACQUIRED_SNAPSHOT_TID,
+    OB_ALL_TIME_ZONE_NAME_TID,
+    OB_ALL_TIME_ZONE_TRANSITION_TID,
+    OB_ALL_TIME_ZONE_TRANSITION_TYPE_TID,
+    OB_ALL_SCHEDULER_JOB_TID,
+    OB_ALL_FREEZE_INFO_TID,
+};
+
+bool is_watched_table(const uint64_t table_id)
+{
+  for (const uint64_t watched_id : WATCHED_TABLE_IDS) {
+    if (watched_id == table_id) {
+      return true;
+    }
+  }
+  return false;
+}
+} // namespace
+
+InternalTableChangeNotifier::InternalTableChangeNotifier()
+  : table_entries_(),
+    gts_provider_(nullptr)
+{
+}
+
+InternalTableChangeNotifier::~InternalTableChangeNotifier()
+{
+  destroy();
+}
+
+int InternalTableChangeNotifier::init(const GtsProvider provider)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(provider)) {
+    ret = OB_INVALID_ARGUMENT;
+    LOG_WARN("GTS provider must not be null", K(ret));
+  } else if (ATOMIC_LOAD(&gts_provider_) == nullptr) {
+    for (const uint64_t table_id : WATCHED_TABLE_IDS) {
+      if (OB_FAIL(table_entries_.push_back(TableEntry(table_id)))) {
+        LOG_WARN("failed to initialize internal table change registry", K(ret), K(table_id));
+        break;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      if (table_entries_.count() > 1) {
+        lib::ob_sort(&table_entries_.at(0),
+                     &table_entries_.at(0) + table_entries_.count(),
+                     TableEntryCompare());
+      }
+      ATOMIC_STORE(&gts_provider_, provider);
+      LOG_INFO("InternalTableChangeNotifier inited", "table_count", table_entries_.count());
+    } else {
+      table_entries_.reset();
+    }
+  }
+  return ret;
+}
+
+void InternalTableChangeNotifier::destroy()
+{
+  ATOMIC_STORE(&gts_provider_, nullptr);
+  table_entries_.destroy();
+  LOG_INFO("InternalTableChangeNotifier destroyed");
+}
+
+const InternalTableChangeNotifier::TableEntry *
+InternalTableChangeNotifier::find_table_entry_(const uint64_t table_id) const
+{
+  const TableEntry *entry = nullptr;
+  int64_t left = 0;
+  int64_t right = table_entries_.count();
+  while (nullptr == entry && left < right) {
+    const int64_t mid = left + (right - left) / 2;
+    const TableEntry &candidate = table_entries_.at(mid);
+    if (table_id < candidate.table_id_) {
+      right = mid;
+    } else if (table_id > candidate.table_id_) {
+      left = mid + 1;
+    } else {
+      entry = &candidate;
+    }
+  }
+  return entry;
+}
+
+InternalTableChangeNotifier::TableEntry *
+InternalTableChangeNotifier::find_table_entry_(const uint64_t table_id)
+{
+  return const_cast<TableEntry *>(
+      static_cast<const InternalTableChangeNotifier *>(this)->find_table_entry_(table_id));
+}
+
+void InternalTableChangeNotifier::notify_table_changed(
+    const uint64_t table_id,
+    const SCN &commit_version)
+{
+  if (ATOMIC_LOAD(&gts_provider_) != nullptr) {
+    TableEntry *entry = find_table_entry_(table_id);
+    if (nullptr != entry) {
+      if (OB_UNLIKELY(!commit_version.is_valid())) {
+        LOG_WARN_RET(OB_INVALID_ARGUMENT,
+            "invalid commit version for internal table change", K(table_id), K(commit_version));
+      } else {
+        // Notifications may race and arrive out of commit order. Keep the
+        // largest version so an older notification cannot lower the watermark.
+        (void)entry->commit_version_.inc_update(commit_version);
+      }
+      (void)ATOMIC_AAF(&entry->change_seq_, 1);
+    }
+  }
+}
+
+int InternalTableChangeNotifier::get_change_version(
+    const uint64_t table_id,
+    ChangeVersion &version) const
+{
+  int ret = OB_SUCCESS;
+  const TableEntry *entry = nullptr;
+  if (ATOMIC_LOAD(&gts_provider_) == nullptr) {
+    ret = OB_NOT_INIT;
+  } else if (OB_ISNULL(entry = find_table_entry_(table_id))) {
+    ret = OB_ENTRY_NOT_EXIST;
+  } else {
+    // The writer stores the version before incrementing the sequence. Reading
+    // the sequence first makes its watermark visible; a racing later write is
+    // conservative and will be checked again on the next timer tick.
+    version.change_seq_ = ATOMIC_LOAD(&entry->change_seq_);
+    version.commit_version_ = entry->commit_version_.atomic_load();
+  }
+  return ret;
+}
+
+int InternalTableChangeNotifier::is_change_visible(
+    const SCN &commit_version,
+    bool &is_visible) const
+{
+  int ret = OB_SUCCESS;
+  is_visible = false;
+  SCN gts;
+  const GtsProvider provider = ATOMIC_LOAD(&gts_provider_);
+  if (OB_UNLIKELY(!commit_version.is_valid())) {
+    ret = OB_INVALID_ARGUMENT;
+    LOG_WARN("invalid commit version for visibility check", K(ret), K(commit_version));
+  } else if (OB_ISNULL(provider)) {
+    ret = OB_NOT_INIT;
+    LOG_WARN("GTS provider is not initialized for internal table refresh", K(ret));
+  } else if (OB_FAIL(provider(gts))) {
+    LOG_WARN("failed to get GTS for internal table refresh", K(ret));
+  } else {
+    is_visible = is_commit_version_visible(commit_version, gts);
+  }
+  return ret;
+}
+
+void InternalTableChangeNotifier::mark_all_tables_changed()
+{
+  if (ATOMIC_LOAD(&gts_provider_) != nullptr) {
+    for (int64_t i = 0; i < table_entries_.count(); ++i) {
+      (void)ATOMIC_AAF(&table_entries_.at(i).change_seq_, 1);
+    }
+  }
+}
+
+int InternalTableChangeWatcher::init_watched_tables(
+    const std::initializer_list<uint64_t> table_ids)
+{
+  int ret = OB_SUCCESS;
+  OB_ASSERT(watched_tables_.count() == 0);
+  OB_ASSERT(table_ids.size() > 0);
+  for (const uint64_t table_id : table_ids) {
+    OB_ASSERT(is_watched_table(table_id));
+    WatchedTable watched_table;
+    watched_table.table_id_ = table_id;
+    if (OB_FAIL(watched_tables_.push_back(watched_table))) {
+      LOG_WARN("failed to save watched table", K(ret), K(table_id));
+      break;
+    }
+  }
+  if (OB_FAIL(ret)) {
+    watched_tables_.reset();
+    target_captured_ = false;
+  }
+  return ret;
+}
+
+int InternalTableChangeWatcher::check_changed(CheckResult &result)
+{
+  int ret = OB_SUCCESS;
+  bool changed = false;
+  bool is_visible = false;
+  result = NO_CHANGE;
+  InternalTableChangeNotifier *notifier = GCTX.internal_table_change_notifier_;
+  OB_ASSERT(nullptr != notifier);
+  OB_ASSERT(watched_tables_.count() > 0);
+  target_captured_ = false;
+  target_commit_version_ = SCN::min_scn();
+  for (int64_t i = 0; OB_SUCC(ret) && i < watched_tables_.count(); ++i) {
+    WatchedTable &watched_table = watched_tables_.at(i);
+    if (OB_FAIL(notifier->get_change_version(
+            watched_table.table_id_, watched_table.target_version_))) {
+      LOG_WARN("failed to get watched internal table version", K(ret),
+               "table_id", watched_table.table_id_);
+    } else {
+      changed = changed || watched_table.target_version_ !=
+                               watched_table.processed_version_;
+      target_commit_version_ =
+          SCN::max(target_commit_version_,
+                   watched_table.target_version_.commit_version_);
+    }
+  }
+  if (OB_SUCC(ret) && !changed) {
+    result = NO_CHANGE;
+  } else if (OB_SUCC(ret) && OB_FAIL(notifier->is_change_visible(
+                                 target_commit_version_, is_visible))) {
+    LOG_WARN("failed to check watched internal table visibility", K(ret),
+             K(target_commit_version_));
+  } else if (OB_SUCC(ret) && !is_visible) {
+    result = CHANGE_NOT_VISIBLE;
+  } else if (OB_SUCC(ret)) {
+    result = REFRESH_ALLOWED;
+    target_captured_ = true;
+  }
+  return ret;
+}
+
+int InternalTableChangeWatcher::mark_refreshed()
+{
+  int ret = OB_SUCCESS;
+  OB_ASSERT(watched_tables_.count() > 0);
+  if (!target_captured_) {
+    ret = OB_STATE_NOT_MATCH;
+    LOG_WARN("no refreshable target captured by internal table watcher",
+             K(ret));
+  } else {
+    for (int64_t i = 0; i < watched_tables_.count(); ++i) {
+      WatchedTable &watched_table = watched_tables_.at(i);
+      watched_table.processed_version_ = watched_table.target_version_;
+    }
+    target_captured_ = false;
+  }
+  return ret;
+}
+
+} // namespace share
+} // namespace oceanbase
