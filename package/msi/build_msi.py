@@ -92,12 +92,14 @@ def main():
         payload = work / "payload"
         package.stage(payload, options.artifacts.resolve(), options.dependencies.resolve(), "windows",
                       options.version, str(options.release), source_commit=package.current_source_commit())
-        configurator = options.configurator
-        if configurator:
-            package.copy(configurator, payload / "bin/seekdbConfigurator.exe", True)
-            runtime_dependencies([payload / "bin/seekdbConfigurator.exe"],
-                                 [payload / "bin"] + options.dll_dir, payload / "bin")
-        windows_dependencies([path for path, kind in debug_symbols.native_files(payload) if kind == "pe"])
+        configurator = None
+        if options.configurator:
+            configurator = payload / "bin/seekdbConfigurator.exe"
+            package.copy(options.configurator, configurator, True)
+            runtime_dependencies([configurator], [payload / "bin"] + options.dll_dir, payload / "bin")
+        # The .NET apphost uses Windows' UCRT. The engine and all staged DLLs still require /MT.
+        windows_dependencies([path for path, kind in debug_symbols.native_files(payload) if kind == "pe"],
+                             system_ucrt_binary=configurator)
         debug_symbols.strip_tree(payload, "windows")
         payload_source(payload, work / "payload.wxs")
         license_text = (ROOT / "LICENSE").read_text().replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")

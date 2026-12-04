@@ -352,13 +352,15 @@ def windows_imports(binary):
     return libraries
 
 
-def windows_mt_imports(binary):
+def windows_mt_imports(binary, *, allow_system_ucrt=False):
     libraries = windows_imports(binary)
     crt = {"msvcrt.dll", "ucrtbase.dll"}
     prefixes = ("api-ms-win-crt-", "msvcp", "vcruntime", "concrt", "vcomp", "vccorlib")
     if binary.name.lower() in crt or binary.name.lower().startswith(prefixes):
         raise ValueError("Windows packages must not ship a CRT DLL: %s" % binary)
     imports = sorted(name for name in libraries if name in crt or name.startswith(prefixes))
+    if allow_system_ucrt:
+        imports = [name for name in imports if name != "ucrtbase.dll" and not name.startswith("api-ms-win-crt-")]
     if imports:
         raise ValueError("Windows packages require /MT: %s imports %s" % (binary, ", ".join(imports)))
     return libraries
@@ -384,11 +386,11 @@ def windows_binaries(prefix, arch):
     return binaries
 
 
-def windows_dependencies(binaries):
+def windows_dependencies(binaries, *, system_ucrt_binary=None):
     available = {path.name.lower() for path in binaries}
     system = Path(os.environ["SystemRoot"]) / "System32"
     for binary in binaries:
-        for name in windows_mt_imports(binary):
+        for name in windows_mt_imports(binary, allow_system_ucrt=binary == system_ucrt_binary):
             if name in available or name.startswith(("api-ms-", "ext-ms-")):
                 continue
             if not (system / name).is_file():
