@@ -1035,8 +1035,9 @@ binding::TableFacts binding::CatalogReader::read_table(const TableRequest &reque
       facts.error = ret;
     }
   } else if (schema != nullptr && schema->is_user_table() && !schema->is_ctas_tmp_table()
-      && !schema->is_in_recyclebin() && schema->get_constraint_count() == 0
-      && schema->get_foreign_key_infos().empty()) {
+      && !schema->is_in_recyclebin()
+      && (use_ == CatalogUse::Query
+          || (schema->get_constraint_count() == 0 && schema->get_foreign_key_infos().empty()))) {
     facts = read_table_facts(*schema, include_hidden_rowid);
     if (facts.status == LookupStatus::Table && OB_FAIL(tables_.push_back(schema))) {
       facts.status = LookupStatus::Error;
@@ -3942,6 +3943,10 @@ int ObDMLResolver::lower_bound_sources(binding::BoundExpressions &expressions, b
           OZ(binding::lower_table(relation, *schema, table_id, stmt, params_, *this, item));
           if (OB_SUCC(ret) && stmt.is_select_stmt() && schema->has_generated_column()) {
             OZ(resolve_generated_column_expr_temp(*item, *schema));
+          }
+          if (OB_SUCC(ret) && (schema->get_constraint_count() != 0
+              || !schema->get_foreign_key_infos().empty())) {
+            OZ(resolve_table_constraint_items(item, schema));
           }
           if (!relation.index_hints.empty()) {
             OZ(lower_table_index_hints(*item, relation.index_hints));
