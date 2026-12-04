@@ -1,0 +1,171 @@
+#tags: rs
+#description:
+# DBA_OBJECTS/DBA_OBJECTS/USER_OBJECTS/DBA_OBJECTS
+
+let $postfix = yanmu;
+
+connect (sys,$OBMYSQL_MS0,root,,oceanbase,$OBMYSQL_PORT);
+connect (mysql,$OBMYSQL_MS0,root,,oceanbase,$OBMYSQL_PORT);
+
+# cleanup
+--source include/drop_basic_objects_mysql.inc
+# prepare env
+--source include/create_basic_objects_mysql.inc
+
+connection mysql;
+
+# case 1: core table
+connection mysql;
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_core_table';
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_table';
+
+connection sys;
+
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_core_table';
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_table';
+
+# case 2: sys table
+connection mysql;
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_table_history';
+
+connection sys;
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE' and object_name = '__all_table_history';
+
+# case 3: virtual table
+connection mysql;
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIRTUAL TABLE' and object_name = '__all_virtual_server_schema_info';
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIRTUAL TABLE' and object_name = 'ALL_VIRTUAL_SERVER_SCHEMA_INFO';
+
+connection sys;
+
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIRTUAL TABLE' and object_name = '__all_virtual_server_schema_info';
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIRTUAL TABLE' and object_name = 'ALL_VIRTUAL_SERVER_SCHEMA_INFO';
+
+# case 4: sys view
+connection mysql;
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name = 'SCHEMATA';
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name = 'DBA_CONTEXT';
+
+connection sys;
+
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name = 'SCHEMATA';
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name = 'DBA_CONTEXT';
+
+# case 5: user view
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name like '%YANMU' order by owner, object_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'VIEW' and object_name like '%YANMU' order by owner, object_name;
+
+# case 6: index
+connection mysql;
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_id < 200000 order by object_id;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_name like '%YANMU' order by owner, object_name;
+
+connection sys;
+
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_id < 200000 order by object_id;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_name like '%YANMU' order by owner, object_name;
+
+# case 7: primary constraint
+connection mysql;
+select owner, substr(object_name, 1, position('OBPK' in object_name) + 3) as object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_name like '%YANMU_OBPK%' order by owner, object_name;
+
+connection sys;
+select owner, substr(object_name, 1, position('OBPK' in object_name) + 3) as object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX' and object_name like '%YANMU_OBPK%' order by owner, object_name;
+
+# case 8: table partition
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE PARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE PARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+
+# case 9: table subpartition
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE SUBPARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TABLE SUBPARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+
+# case 10: index partition
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX PARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX PARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+
+# case 11: index subpartition
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX SUBPARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, (case when data_object_id > 0 then 1000 else data_object_id end) as data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'INDEX SUBPARTITION' and object_name like '%YANMU' order by owner, object_name, subobject_name;
+
+# case 12: package、package body(SYS)
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PACKAGE' or object_type = 'PACKAGE BODY') and object_name = 'dbms_stats' order by owner, object_type, object_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PACKAGE' or object_type = 'PACKAGE BODY') and object_name = 'dbms_stats' order by owner, object_type, object_name;
+
+# case 13: package、package body
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PACKAGE' or object_type = 'PACKAGE BODY') and object_name like '%YANMU' order by owner, object_type, object_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PACKAGE' or object_type = 'PACKAGE BODY') and object_name like '%YANMU' order by owner, object_type, object_name;
+
+# case 14: procedure、function
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PROCEDURE' or object_type = 'FUNCTION') and object_name like '%YANMU' order by owner, object_type, object_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'PROCEDURE' or object_type = 'FUNCTION') and object_name like '%YANMU' order by owner, object_type, object_name;
+
+# case 15: type、type body(SYS)
+connection mysql;
+
+connection sys;
+
+# case 16: type、type body
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'TYPE' or object_type = 'TYPE BODY') and object_name like '%YANMU' order by owner, object_type, object_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where (object_type = 'TYPE' or object_type = 'TYPE BODY') and object_name like '%YANMU' order by owner, object_type, object_name;
+
+# case 17: trigger
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TRIGGER' and object_name like '%YANMU' order by owner, object_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'TRIGGER' and object_name like '%YANMU' order by owner, object_name;
+
+# case 19: synonym
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'SYNONYM' and object_name like '%YANMU' order by owner, object_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'SYNONYM' and object_name like '%YANMU' order by owner, object_name;
+
+# case 20: context
+connection mysql;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'CONTEXT' and object_name like '%YANMU' order by owner, object_name;
+
+connection sys;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'CONTEXT' and object_name like '%YANMU' order by owner, object_name;
+
+# case 21: database
+connection mysql;
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'DATABASE' and object_id < 202000;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'DATABASE' and object_name like '%YANMU' order by owner, object_name;
+
+connection sys;
+
+select owner, object_name, subobject_name, object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'DATABASE' and object_id < 202000;
+select owner, object_name, subobject_name, (case when object_id > 0 then 1000 else object_id end) as object_id, data_object_id, object_type, status, temporary, `generated`, secondary, namespace, edition_name from oceanbase.DBA_OBJECTS where object_type = 'DATABASE' and object_name like '%YANMU' order by owner, object_name;
+
+# cleanup
+--source include/drop_basic_objects_mysql.inc

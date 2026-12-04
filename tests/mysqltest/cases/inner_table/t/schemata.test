@@ -1,0 +1,13 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description : test information_schema.schemata
+
+use information_schema;
+select * from schemata limit 0;
+--disable_result_log
+select schema_name from schemata;
+--enable_result_log
+--source include/show_create_table_old_version_replica2.inc
+show create view schemata;
+desc schemata;

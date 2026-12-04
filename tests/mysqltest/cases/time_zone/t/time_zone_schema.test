@@ -1,0 +1,27 @@
+#description:  测试time_zone相关系统表的正确性
+#tags: time_zone
+
+--echo
+--echo
+
+--echo ************************ test for import time_zone info *********************
+--source cases/otimestamp/t/otimestamp_import_time_zone_mysql.inc
+connection default;
+
+--echo
+--echo
+--echo ************************ test for table definition *********************
+
+desc oceanbase.__all_time_zone_name;
+desc oceanbase.__all_time_zone_transition;
+desc oceanbase.__all_time_zone_transition_type;
+
+
+--echo ************************ test for result of time_zone *********************
+select count(*) from mysql.time_zone_name;
+select count(*) from mysql.time_zone_transition;
+select count(*) from mysql.time_zone_transition_type;
+
+## select * from time_zone_name order by name;
+## select * from time_zone_transition order by time_zone_id, transition_time;
+## select * from time_zone_transition_type order by time_zone_id, transition_type_id;

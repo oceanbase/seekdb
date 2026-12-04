@@ -1,0 +1,66 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+# description: foobar
+
+## Test default system variables
+
+--echo 1
+select @@collation_database;
+--echo 3
+select @@character_set_database;
+--echo 4
+select @@ob_enable_transformation;
+--echo 6
+select @@auto_increment_offset;
+--echo 7
+select @@character_set_results;
+--echo 8
+select @@ob_enable_plan_cache;
+--echo 9
+select @@time_zone;
+--echo 10
+select @@character_set_client;
+--echo 12
+select @@wait_timeout;
+--echo 14
+select @@character_set_server;
+--echo 15
+select @@ob_read_consistency;
+--echo 1193
+--error 1193
+select @@ob_default_partition_size;
+--echo 17
+select @@ob_log_level;
+--echo 18
+select @@last_insert_id;
+--echo 19
+select @@collation_connection;
+--echo 21
+select @@collation_server;
+--echo 22
+select @@autocommit;
+--echo 23
+select @@auto_increment_increment;
+--echo 24
+select @@max_allowed_packet;
+--echo 25
+select @@sql_mode;
+--echo 26
+#select @@version_comment;
+select @@tx_isolation;
+--echo 27
+select @@interactive_timeout;
+--echo 28
+select @@ob_query_timeout;
+--echo 29
+select @@ob_trx_timeout;
+--echo 30
+--error 1193
+select @@ob_default_index_partition_size;
+--echo 31
+select @@character_set_connection;
+--error 1193
+select @@ob_disable_create_sys_table;
+--echo 32
+select @@ob_enable_aggregation_pushdown;

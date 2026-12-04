@@ -1,0 +1,16 @@
+--disable_query_log
+set @@session.explicit_defaults_for_timestamp=off;
+--enable_query_log
+#description : 测试虚拟表__all_virtual_id_service
+
+--disable_abort_on_error
+--disable_warnings
+
+connect (obsys,$OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection obsys;
+
+## case:检查表结构
+desc oceanbase.__all_virtual_id_service;
+
+--enable_abort_on_error
+--enable_warnings
