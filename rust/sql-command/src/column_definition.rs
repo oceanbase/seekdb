@@ -15,8 +15,8 @@
 use crate::collection_definition::{self, CollectionError};
 use sql_decimal::{DecimalType, DeclarationError};
 use sql_parser::{
-    bind_bit_declaration, bind_integer_declaration, bind_temporal_declaration, floating_declaration,
-    type_parameter_integer_part,
+    bind_bit_declaration, bind_integer_declaration, bind_string_declaration, bind_temporal_declaration,
+    floating_declaration, type_parameter_integer_part,
     GeometryType, IntegerDeclarationError, Node, NodeKind, TemporalDeclarationError, TypeName, TypeSyntax,
 };
 use sql_types::{BitType, IntegerType, IntegerWidth, TemporalType};
@@ -271,20 +271,28 @@ pub(crate) fn character_type<'a>(
         T::Set => (Set, false),
         _ => return Ok(None),
     };
-    let default_length = u64::from(matches!(storage, Char));
-    let mut length = if syntax.has_length { syntax.length } else { default_length };
-    if let Some(parameter) = syntax.parameters.first().filter(|node| node.kind() == NodeKind::Number) {
-        let text = parameter.as_text();
-        length = parse_digits(text.split(|&byte| byte == b'.').next().unwrap_or_default());
-    }
-    let length = length.min(i32::MAX as u64) as i32;
-    const MAX_PL_VARBINARY_LENGTH: i32 = 65_535;
-    if binary_encoding && matches!(storage, Varchar) && for_pl && length > MAX_PL_VARBINARY_LENGTH {
-        return Err(ColumnTypeError::CharacterLengthTooLarge(MAX_PL_VARBINARY_LENGTH));
-    }
-    const MAX_CHAR_LENGTH: i32 = 256;
-    let length_error_limit = (!binary_encoding && matches!(storage, Char) && length > MAX_CHAR_LENGTH)
-        .then_some(MAX_CHAR_LENGTH);
+    let pl_declaration = for_pl.then(|| bind_string_declaration(syntax)).flatten();
+    let (length, length_error_limit) = if let Some(declaration) = pl_declaration {
+        let exceeded_limit = declaration.exceeded_limit().map(|limit| limit as i32);
+        if declaration.binary {
+            if let Some(limit) = exceeded_limit {
+                return Err(ColumnTypeError::CharacterLengthTooLarge(limit));
+            }
+        }
+        (declaration.width as i32, exceeded_limit)
+    } else {
+        let default_length = u64::from(matches!(storage, Char));
+        let mut length = if syntax.has_length { syntax.length } else { default_length };
+        if let Some(parameter) = syntax.parameters.first().filter(|node| node.kind() == NodeKind::Number) {
+            let text = parameter.as_text();
+            length = parse_digits(text.split(|&byte| byte == b'.').next().unwrap_or_default());
+        }
+        let length = length.min(i32::MAX as u64) as i32;
+        const MAX_CHAR_LENGTH: i32 = 256;
+        let length_error_limit = (!binary_encoding && matches!(storage, Char) && length > MAX_CHAR_LENGTH)
+            .then_some(MAX_CHAR_LENGTH);
+        (length, length_error_limit)
+    };
     Ok(Some(CharacterColumnType {
         storage,
         length: (!matches!(storage, Enum | Set)).then_some(length),

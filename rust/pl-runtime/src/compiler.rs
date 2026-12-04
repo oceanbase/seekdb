@@ -812,14 +812,9 @@ enum DeclaredType<'a> {
     },
     Integer(Result<IntegerDeclaration, IntegerDeclarationError<'a>>),
     Floating(Result<sql_parser::FloatingDeclaration, IntegerDeclarationError<'a>>),
-    Character {
-        width: u64,
+    String {
+        ty: sql_parser::StringDeclaration,
         collation: Option<TextCollation>,
-        fixed: bool,
-    },
-    Binary {
-        width: u64,
-        fixed: bool,
     },
 }
 
@@ -1325,37 +1320,32 @@ impl<'a> Declaration<'a> {
             {
                 DeclaredType::Floating(sql_parser::floating_declaration(&syntax).transpose()?)
             }
-            Ok(None)
-                if (syntax.name == TypeName::VarChar
-                    && syntax.argument_count == 1
-                    && syntax.length <= 65_535
-                    || syntax.name == TypeName::Char && syntax.argument_count <= 1)
-                    && !syntax.binary
-                    && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4")) =>
-            {
-                let collation = if syntax.has_collation {
-                    Some(TextCollation::from_sql_name(syntax.collation)?)
-                } else if syntax.has_charset {
-                    Some(TextCollation::Utf8mb4GeneralCi)
-                } else {
-                    None
-                };
-                DeclaredType::Character {
-                    width: if syntax.has_length { syntax.length } else { 1 },
-                    collation,
-                    fixed: syntax.name == TypeName::Char,
+            Ok(None) => match sql_parser::bind_string_declaration(&syntax) {
+                Some(ty) => {
+                    if syntax.argument_count > 1 || (!ty.fixed && syntax.argument_count != 1) {
+                        return None;
+                    }
+                    let collation = if ty.binary {
+                        None
+                    } else {
+                        if (!ty.fixed && ty.width > 65_535)
+                            || syntax.binary
+                            || (syntax.has_charset && !syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
+                        {
+                            return None;
+                        }
+                        if syntax.has_collation {
+                            Some(TextCollation::from_sql_name(syntax.collation)?)
+                        } else if syntax.has_charset {
+                            Some(TextCollation::Utf8mb4GeneralCi)
+                        } else {
+                            None
+                        }
+                    };
+                    DeclaredType::String { ty, collation }
                 }
-            }
-            Ok(None)
-                if syntax.name == TypeName::VarBinary && syntax.argument_count == 1
-                    || syntax.name == TypeName::Binary && syntax.argument_count <= 1 =>
-            {
-                DeclaredType::Binary {
-                    width: if syntax.has_length { syntax.length } else { 1 },
-                    fixed: syntax.name == TypeName::Binary,
-                }
-            }
-            Ok(None) => DeclaredType::Temporal(bind_temporal_declaration(&syntax).transpose()?),
+                None => DeclaredType::Temporal(bind_temporal_declaration(&syntax).transpose()?),
+            },
         };
         let names = declaration_names(node)
             .iter()
@@ -2933,47 +2923,33 @@ impl<'a> Binder<'a> {
                     }
                 })?)
             }
-            DeclaredType::Character {
-                width,
-                collation,
-                fixed,
-            } => {
-                let collation = collation
-                    .or(self.options.connection_collation)
-                    .ok_or(CompileError::Unsupported)?;
-                let limit = CharacterType::MAX_CHAR_WIDTH;
-                if fixed && width > u64::from(limit) {
+            DeclaredType::String { ty, collation } => {
+                let collation = if ty.binary {
+                    None
+                } else {
+                    Some(collation.or(self.options.connection_collation).ok_or(CompileError::Unsupported)?)
+                };
+                if let Some(limit) = ty.exceeded_limit() {
                     return Err(CompileError::StringWidthTooLarge {
                         name: declaration.names[0].to_vec(),
                         limit,
                     });
                 }
-                let ty = CharacterType {
-                    max_chars: width as u32,
-                    text: TextType::utf8mb4(collation, CollationCoercibility::Implicit),
-                };
-                if fixed {
-                    SqlType::Char(ty)
-                } else {
-                    SqlType::Varchar(ty)
-                }
-            }
-            DeclaredType::Binary { width, fixed } => {
-                let limit = BinaryStringType::MAX_VARBINARY_BYTES;
-                if !fixed && width > u64::from(limit) {
-                    return Err(CompileError::StringWidthTooLarge {
-                        name: declaration.names[0].to_vec(),
-                        limit,
-                    });
-                }
-                let ty = BinaryStringType {
-                    max_bytes: width.min(i32::MAX as u64) as u32,
-                    coercibility: CollationCoercibility::Implicit,
-                };
-                if fixed {
-                    SqlType::Binary(ty)
-                } else {
-                    SqlType::Varbinary(ty)
+                match collation {
+                    Some(collation) => {
+                        let character = CharacterType {
+                            max_chars: ty.width,
+                            text: TextType::utf8mb4(collation, CollationCoercibility::Implicit),
+                        };
+                        if ty.fixed { SqlType::Char(character) } else { SqlType::Varchar(character) }
+                    }
+                    None => {
+                        let binary = BinaryStringType {
+                            max_bytes: ty.width,
+                            coercibility: CollationCoercibility::Implicit,
+                        };
+                        if ty.fixed { SqlType::Binary(binary) } else { SqlType::Varbinary(binary) }
+                    }
                 }
             }
             DeclaredType::Integer(Ok(declaration)) => SqlType::Integer(declaration.ty),

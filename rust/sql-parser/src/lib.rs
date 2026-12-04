@@ -111,3 +111,5 @@ mod temporal_declaration;
 pub use temporal_declaration::{bind_temporal_declaration, TemporalDeclarationError};
 mod floating_declaration;
 pub use floating_declaration::{floating_declaration, FloatingDeclaration};
+mod string_declaration;
+pub use string_declaration::{bind_string_declaration, StringDeclaration};

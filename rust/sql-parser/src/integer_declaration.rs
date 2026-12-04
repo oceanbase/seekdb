@@ -37,14 +37,18 @@ pub fn type_parameter_integer_part(
         return Ok(None);
     }
     let text = parameter.as_text();
-    let Some(point) = text.iter().position(|&byte| byte == b'.') else {
+    if !text.contains(&b'.') {
         return Err(IntegerDeclarationError::InvalidParameter(text));
-    };
-    Ok(Some(text[..point].iter().fold(0u64, |value, &digit| {
+    }
+    Ok(Some(saturating_decimal_prefix(text)))
+}
+
+pub(crate) fn saturating_decimal_prefix(text: &[u8]) -> u64 {
+    text.iter().take_while(|&&byte| byte != b'.').fold(0u64, |value, &digit| {
         value
             .saturating_mul(10)
             .saturating_add(u64::from(digit - b'0'))
-    })))
+    })
 }
 
 /// Select the logical integer representation independently of display width.
