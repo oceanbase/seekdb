@@ -638,6 +638,7 @@ struct IndexOptionsResult;
 struct BoundIndexOptions;
 struct BoundPartition;
 struct IndexBuildLayout;
+enum class IndexFinalizationStep : uint8_t;
 struct TableNameInput;
 enum class IndexForm : uint8_t;
 IndexTableResult load_index_table(IndexDefinitionAdapter &ctx, TableNameInput table, IndexForm form) noexcept;
@@ -646,8 +647,13 @@ IndexQualifierResult compare_index_qualifier(const IndexDefinitionAdapter &ctx,
 int32_t lower_index_name(IndexDefinitionAdapter &ctx, rust::Slice<const uint8_t> name) noexcept;
 IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
     rust::Slice<const IndexColumnInput> columns, const BoundIndexOptions &options, bool use_hash) noexcept;
-int32_t build_index_schema(IndexDefinitionAdapter &ctx, const BoundPartition &partition,
-    IndexBuildLayout layout, DdlParallelHint hint) noexcept;
+int32_t apply_index_build_layout(IndexDefinitionAdapter &ctx, IndexBuildLayout layout) noexcept;
+int32_t apply_index_build_partition(IndexDefinitionAdapter &ctx, const BoundPartition &partition) noexcept;
+void set_index_build_existence(IndexDefinitionAdapter &ctx, bool if_not_exists) noexcept;
+int32_t apply_index_build_hint(IndexDefinitionAdapter &ctx, DdlParallelHint hint) noexcept;
+bool index_build_is_vector(const IndexDefinitionAdapter &ctx) noexcept;
+bool index_build_is_view(const IndexDefinitionAdapter &ctx) noexcept;
+int32_t apply_index_finalization(IndexDefinitionAdapter &ctx, IndexFinalizationStep step) noexcept;
 
 enum class RoutineKind : uint8_t;
 enum class RoutinePart : uint8_t;

@@ -51,7 +51,10 @@ struct IndexDefinitionAdapter
   int lower_name(rust::Slice<const uint8_t> input);
   IndexOptionsResult lower_columns_and_options(rust::Slice<const IndexColumnInput> columns,
       const BoundIndexOptions &options, bool use_hash);
-  int build(const BoundPartition &partition, const IndexBuildLayout &layout, DdlParallelHint hint);
+  int apply_layout(const IndexBuildLayout &layout);
+  int apply_partition(const BoundPartition &partition);
+  int apply_hint(DdlParallelHint hint);
+  int finalize(IndexFinalizationStep step);
 };
 
 static ObString index_definition_text(rust::Slice<const uint8_t> text)
@@ -159,45 +162,65 @@ IndexOptionsResult IndexDefinitionAdapter::lower_columns_and_options(rust::Slice
   return result;
 }
 
-int IndexDefinitionAdapter::build(const BoundPartition &partition, const IndexBuildLayout &layout, DdlParallelHint hint)
+int IndexDefinitionAdapter::apply_layout(const IndexBuildLayout &layout)
+{
+  return resolver.apply_index_layout(*table, layout);
+}
+
+int IndexDefinitionAdapter::apply_partition(const BoundPartition &partition)
+{
+  return resolver.apply_index_partition(partition, stmt);
+}
+
+int IndexDefinitionAdapter::apply_hint(DdlParallelHint hint)
+{
+  int ret = OB_SUCCESS;
+  OZ(resolver.apply_parallel_hint(hint, *stmt, stmt->get_index_dop()));
+  return ret;
+}
+
+int IndexDefinitionAdapter::finalize(IndexFinalizationStep step)
 {
   int ret = OB_SUCCESS;
   auto &index = stmt->get_create_index_arg();
-  if (OB_FAIL(resolver.apply_index_layout(*table, layout))) {
-  } else if (layout.global && OB_FAIL(resolver.generate_global_index_schema(stmt))) {
-  } else if (layout.has_partition && OB_FAIL(resolver.apply_index_partition(partition, stmt))) {
-  } else {
-    stmt->set_if_not_exists(layout.if_not_exists);
-    if (layout.inherit_block_size) {
+  switch (step) {
+    case IndexFinalizationStep::GlobalSchema:
+      ret = resolver.generate_global_index_schema(stmt);
+      break;
+    case IndexFinalizationStep::InheritBlockSize:
       index.index_option_.block_size_ = table->get_block_size();
+      break;
+    case IndexFinalizationStep::VectorMetadata:
+      if (!is_vec_index(resolver.vec_index_type_)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        index.index_type_ = resolver.vec_index_type_;
+        index.index_schema_.set_index_params(resolver.index_params_);
+      }
+      break;
+    case IndexFinalizationStep::VectorEnvironment: {
+      int64_t pos = 0;
+      char *buf = static_cast<char *>(resolver.allocator_->alloc(OB_MAX_PROC_ENV_LENGTH));
+      if (OB_ISNULL(buf)) {
+        ret = OB_ALLOCATE_MEMORY_FAILED;
+      } else if (OB_FAIL(ObExecEnv::gen_exec_env(*resolver.session_info_, buf, OB_MAX_PROC_ENV_LENGTH, pos))) {
+      } else {
+        index.vidx_refresh_info_.exec_env_.assign_ptr(buf, pos);
+      }
+      break;
     }
-  }
-
-  OZ(resolver.apply_parallel_hint(hint, *stmt, stmt->get_index_dop()));
-  if (OB_SUCC(ret) && is_vec_index(index.index_type_)) {
-    int64_t pos = 0;
-    char *buf = nullptr;
-    if (!is_vec_index(resolver.vec_index_type_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (FALSE_IT(index.index_type_ = resolver.vec_index_type_)) {
-    } else if (FALSE_IT(index.index_schema_.set_index_params(resolver.index_params_))) {
-    } else if (table->is_view_table()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "create vector index on view table is");
-    } else if (OB_ISNULL(buf = static_cast<char *>(resolver.allocator_->alloc(OB_MAX_PROC_ENV_LENGTH)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(ObExecEnv::gen_exec_env(*resolver.session_info_, buf, OB_MAX_PROC_ENV_LENGTH, pos))) {
-    } else {
-      index.vidx_refresh_info_.exec_env_.assign_ptr(buf, pos);
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(share::ObFtsIndexBuilderUtil::check_supportability_for_building_index(table, &index))) {
-      LOG_WARN("fail to check supportability for building index", K(table), K(index));
-    } else if (OB_FAIL(index.based_schema_object_infos_.push_back(
-        ObBasedSchemaObjectInfo(table->get_table_id(), TABLE_SCHEMA, table->get_schema_version())))) {
-    } else if (OB_FAIL(resolver.add_based_udt_info(*table))) {
-    }
+    case IndexFinalizationStep::CheckSupport:
+      if (OB_FAIL(share::ObFtsIndexBuilderUtil::check_supportability_for_building_index(table, &index))) {
+        LOG_WARN("fail to check supportability for building index", K(table), K(index));
+      }
+      break;
+    case IndexFinalizationStep::TableDependency:
+      ret = index.based_schema_object_infos_.push_back(
+          ObBasedSchemaObjectInfo(table->get_table_id(), TABLE_SCHEMA, table->get_schema_version()));
+      break;
+    case IndexFinalizationStep::UdtDependencies:
+      ret = resolver.add_based_udt_info(*table);
+      break;
   }
   return ret;
 }
@@ -224,10 +247,39 @@ IndexOptionsResult lower_index_columns_and_options(IndexDefinitionAdapter &ctx,
   return ctx.lower_columns_and_options(columns, options, use_hash);
 }
 
-int32_t build_index_schema(IndexDefinitionAdapter &ctx, const BoundPartition &partition,
-    IndexBuildLayout layout, DdlParallelHint hint) noexcept
+int32_t apply_index_build_layout(IndexDefinitionAdapter &ctx, IndexBuildLayout layout) noexcept
 {
-  return ctx.build(partition, layout, hint);
+  return ctx.apply_layout(layout);
+}
+
+int32_t apply_index_build_partition(IndexDefinitionAdapter &ctx, const BoundPartition &partition) noexcept
+{
+  return ctx.apply_partition(partition);
+}
+
+void set_index_build_existence(IndexDefinitionAdapter &ctx, bool if_not_exists) noexcept
+{
+  ctx.stmt->set_if_not_exists(if_not_exists);
+}
+
+int32_t apply_index_build_hint(IndexDefinitionAdapter &ctx, DdlParallelHint hint) noexcept
+{
+  return ctx.apply_hint(hint);
+}
+
+bool index_build_is_vector(const IndexDefinitionAdapter &ctx) noexcept
+{
+  return is_vec_index(ctx.stmt->get_create_index_arg().index_type_);
+}
+
+bool index_build_is_view(const IndexDefinitionAdapter &ctx) noexcept
+{
+  return ctx.table->is_view_table();
+}
+
+int32_t apply_index_finalization(IndexDefinitionAdapter &ctx, IndexFinalizationStep step) noexcept
+{
+  return ctx.finalize(step);
 }
 } // namespace command
 
@@ -269,6 +321,10 @@ int ObCreateIndexResolver::resolve(const peg::Node &statement)
     case Status::GlobalSpatialOnPartitionedTable:
       ret = OB_NOT_SUPPORTED;
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "spatial global index");
+      break;
+    case Status::VectorOnView:
+      ret = OB_NOT_SUPPORTED;
+      LOG_USER_ERROR(OB_NOT_SUPPORTED, "create vector index on view table is");
       break;
   }
   if (adapter.stmt != nullptr) {

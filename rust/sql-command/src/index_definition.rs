@@ -313,6 +313,20 @@ pub enum IndexDefinitionError<E> {
     GlobalMultivalue,
     GlobalVector,
     GlobalSpatialOnPartitionedTable,
+    VectorOnView,
+}
+
+#[derive(Clone, Copy)]
+pub enum IndexFinalization<'a> {
+    GlobalSchema,
+    Partition(&'a Node),
+    Existence(bool),
+    InheritBlockSize,
+    VectorMetadata,
+    VectorEnvironment,
+    CheckSupport,
+    TableDependency,
+    UdtDependencies,
 }
 
 pub trait IndexDefinitionService {
@@ -322,8 +336,11 @@ pub trait IndexDefinitionService {
     fn qualifier_matches(&mut self, qualifier: &[u8]) -> Result<bool, Self::Error>;
     fn name(&mut self, name: &[u8]) -> Result<(), Self::Error>;
     fn columns_and_options(&mut self) -> Result<IndexFlavor, Self::Error>;
-    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool, hint: ParallelHint)
-        -> Result<(), Self::Error>;
+    fn apply_layout(&mut self, layout: IndexLayout) -> Result<(), Self::Error>;
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), Self::Error>;
+    fn is_vector(&self) -> bool;
+    fn is_view(&self) -> bool;
+    fn finalize(&mut self, step: IndexFinalization<'_>) -> Result<(), Self::Error>;
 }
 
 pub struct CreateIndexCommand {
@@ -368,9 +385,29 @@ pub fn bind_create_index<S: IndexDefinitionService>(
         global,
         explicit_placement: placement != IndexPlacement::Default,
     };
-    service
-        .build(layout, !syntax.has_block_size(), ParallelHint::bind(syntax.hints))
-        .map_err(Semantic)?;
+    use IndexFinalization::*;
+    service.apply_layout(layout).map_err(Semantic)?;
+    if global {
+        service.finalize(GlobalSchema).map_err(Semantic)?;
+    }
+    if let Some(partition) = syntax.partition {
+        service.finalize(Partition(partition)).map_err(Semantic)?;
+    }
+    service.finalize(Existence(syntax.if_not_exists)).map_err(Semantic)?;
+    if !syntax.has_block_size() {
+        service.finalize(InheritBlockSize).map_err(Semantic)?;
+    }
+    service.apply_parallel_hint(ParallelHint::bind(syntax.hints)).map_err(Semantic)?;
+    if service.is_vector() {
+        service.finalize(VectorMetadata).map_err(Semantic)?;
+        if service.is_view() {
+            return Err(VectorOnView);
+        }
+        service.finalize(VectorEnvironment).map_err(Semantic)?;
+    }
+    service.finalize(CheckSupport).map_err(Semantic)?;
+    service.finalize(TableDependency).map_err(Semantic)?;
+    service.finalize(UdtDependencies).map_err(Semantic)?;
     Ok(CreateIndexCommand {
         target,
         if_not_exists: syntax.if_not_exists,
@@ -505,6 +542,104 @@ pub(crate) fn materialize_inline_index<M: InlineIndexMaterialization>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sql_parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[derive(Default)]
+    struct IndexWriter {
+        events: Vec<&'static str>,
+        fail_at: Option<&'static str>,
+        vector_view: bool,
+    }
+
+    impl IndexWriter {
+        fn visit(&mut self, event: &'static str) -> Result<(), &'static str> {
+            self.events.push(event);
+            if self.fail_at == Some(event) { Err(event) } else { Ok(()) }
+        }
+
+        fn bind(&mut self, sql: &[u8]) -> Result<CreateIndexCommand, IndexDefinitionError<&'static str>> {
+            let parsed = parse(sql, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX })
+                .ok().unwrap();
+            bind_create_index(self, &parsed.root().create_index().unwrap())
+        }
+    }
+
+    impl IndexDefinitionService for IndexWriter {
+        type Error = &'static str;
+
+        fn target(&mut self) -> Result<IndexTable, Self::Error> {
+            Ok(IndexTable { database: Box::from(&b"db"[..]), table: Box::from(&b"t"[..]), partitioned: false })
+        }
+
+        fn qualifier_matches(&mut self, _: &[u8]) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+
+        fn name(&mut self, _: &[u8]) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn columns_and_options(&mut self) -> Result<IndexFlavor, Self::Error> {
+            Ok(IndexFlavor::Normal)
+        }
+
+        fn apply_layout(&mut self, _: IndexLayout) -> Result<(), Self::Error> {
+            self.visit("layout")
+        }
+
+        fn apply_parallel_hint(&mut self, _: ParallelHint) -> Result<(), Self::Error> {
+            self.visit("hint")
+        }
+
+        fn is_vector(&self) -> bool {
+            self.vector_view
+        }
+
+        fn is_view(&self) -> bool {
+            self.vector_view
+        }
+
+        fn finalize(&mut self, step: IndexFinalization<'_>) -> Result<(), Self::Error> {
+            self.visit(match step {
+                IndexFinalization::GlobalSchema => "schema",
+                IndexFinalization::Partition(_) => "partition",
+                IndexFinalization::Existence(true) => "if not exists",
+                IndexFinalization::Existence(false) => "existence",
+                IndexFinalization::InheritBlockSize => "inherit block size",
+                IndexFinalization::VectorMetadata => "vector metadata",
+                IndexFinalization::VectorEnvironment => "vector environment",
+                IndexFinalization::CheckSupport => "check support",
+                IndexFinalization::TableDependency => "table dependency",
+                IndexFinalization::UdtDependencies => "udt dependencies",
+            })
+        }
+    }
+
+    #[test]
+    fn standalone_index_finalizes_schema_before_partition_and_dependencies() {
+        let sql = b"CREATE INDEX IF NOT EXISTS ix ON t(a) GLOBAL PARTITION BY HASH(a) PARTITIONS 2";
+        let mut writer = IndexWriter::default();
+        assert!(writer.bind(sql).ok().unwrap().if_not_exists);
+        assert_eq!(writer.events, [
+            "layout", "schema", "partition", "if not exists", "inherit block size", "hint",
+            "check support", "table dependency", "udt dependencies",
+        ]);
+        let mut writer = IndexWriter { fail_at: Some("schema"), ..Default::default() };
+        assert!(matches!(writer.bind(sql), Err(IndexDefinitionError::Semantic("schema"))));
+        assert_eq!(writer.events, ["layout", "schema"]);
+    }
+
+    #[test]
+    fn standalone_vector_preserves_metadata_error_before_view_rejection() {
+        let sql = b"CREATE VECTOR INDEX ix ON t(v)";
+        let mut writer = IndexWriter { vector_view: true, fail_at: Some("vector metadata"), ..Default::default() };
+        assert!(matches!(writer.bind(sql), Err(IndexDefinitionError::Semantic("vector metadata"))));
+        assert_eq!(writer.events, ["layout", "existence", "inherit block size", "hint", "vector metadata"]);
+        writer.fail_at = None;
+        writer.events.clear();
+        assert!(matches!(writer.bind(sql), Err(IndexDefinitionError::VectorOnView)));
+        assert_eq!(writer.events, ["layout", "existence", "inherit block size", "hint", "vector metadata"]);
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum InlineEvent {

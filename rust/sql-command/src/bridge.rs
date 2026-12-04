@@ -49,7 +49,7 @@ use crate::index_build::{
 };
 use crate::index_definition::{
     self, CreateIndexCommand, IndexDefinitionError, IndexDefinitionService, IndexFlavor,
-    GlobalIndexError, IndexExpressionKind, IndexLayout, IndexStorage, IndexTable, InlinePrimaryKey,
+    GlobalIndexError, IndexExpressionKind, IndexFinalization, IndexLayout, IndexStorage, IndexTable, InlinePrimaryKey,
     TableIndex, TableIndexError, TableIndexPlacement,
 };
 use crate::index_name::IndexNameHistory;
@@ -1488,6 +1488,7 @@ mod ffi {
         GlobalMultivalue,
         GlobalVector,
         GlobalSpatialOnPartitionedTable,
+        VectorOnView,
     }
 
     enum IndexForm {
@@ -1668,11 +1669,18 @@ mod ffi {
 
     struct IndexBuildLayout {
         storage: IndexStorage,
-        has_partition: bool,
         global: bool,
         explicit_scope: bool,
-        inherit_block_size: bool,
-        if_not_exists: bool,
+    }
+
+    enum IndexFinalizationStep {
+        GlobalSchema,
+        InheritBlockSize,
+        VectorMetadata,
+        VectorEnvironment,
+        CheckSupport,
+        TableDependency,
+        UdtDependencies,
     }
 
     struct IndexBuildSubmission {
@@ -6369,12 +6377,13 @@ mod ffi {
             options: &BoundIndexOptions<'_>,
             use_hash: bool,
         ) -> IndexOptionsResult;
-        fn build_index_schema(
-            ctx: Pin<&mut IndexDefinitionAdapter>,
-            partition: &BoundPartition<'_>,
-            layout: IndexBuildLayout,
-            hint: DdlParallelHint,
-        ) -> i32;
+        fn apply_index_build_layout(ctx: Pin<&mut IndexDefinitionAdapter>, layout: IndexBuildLayout) -> i32;
+        fn apply_index_build_partition(ctx: Pin<&mut IndexDefinitionAdapter>, partition: &BoundPartition<'_>) -> i32;
+        fn set_index_build_existence(ctx: Pin<&mut IndexDefinitionAdapter>, if_not_exists: bool);
+        fn apply_index_build_hint(ctx: Pin<&mut IndexDefinitionAdapter>, hint: DdlParallelHint) -> i32;
+        fn index_build_is_vector(ctx: &IndexDefinitionAdapter) -> bool;
+        fn index_build_is_view(ctx: &IndexDefinitionAdapter) -> bool;
+        fn apply_index_finalization(ctx: Pin<&mut IndexDefinitionAdapter>, step: IndexFinalizationStep) -> i32;
 
         type CreateIndexAdapter;
         fn submit_index_build(ctx: Pin<&mut CreateIndexAdapter>) -> IndexBuildSubmission;
@@ -12586,22 +12595,49 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
         Ok(index_flavor(result.form).expect("index layout capability validates form"))
     }
 
-    fn build(&mut self, layout: IndexLayout, inherit_block_size: bool, hint: ParallelHint)
-        -> Result<(), Self::Error> {
-        let partition = bind_optional_partition(self.syntax.partition);
-        service_result(ffi::build_index_schema(
+    fn apply_layout(&mut self, layout: IndexLayout) -> Result<(), Self::Error> {
+        service_result(ffi::apply_index_build_layout(
             self.ctx.as_mut(),
-            &partition,
             ffi::IndexBuildLayout {
                 storage: layout.storage.into(),
-                has_partition: self.syntax.partition.is_some(),
                 global: layout.global,
                 explicit_scope: layout.explicit_placement,
-                inherit_block_size,
-                if_not_exists: self.syntax.if_not_exists,
             },
-            hint.into(),
         ))
+    }
+
+    fn apply_parallel_hint(&mut self, hint: ParallelHint) -> Result<(), Self::Error> {
+        service_result(ffi::apply_index_build_hint(self.ctx.as_mut(), hint.into()))
+    }
+
+    fn is_vector(&self) -> bool {
+        ffi::index_build_is_vector(&self.ctx)
+    }
+
+    fn is_view(&self) -> bool {
+        ffi::index_build_is_view(&self.ctx)
+    }
+
+    fn finalize(&mut self, step: IndexFinalization<'_>) -> Result<(), Self::Error> {
+        use ffi::IndexFinalizationStep as Step;
+        let step = match step {
+            IndexFinalization::GlobalSchema => Step::GlobalSchema,
+            IndexFinalization::Partition(node) => {
+                let partition = bind_optional_partition(Some(node));
+                return service_result(ffi::apply_index_build_partition(self.ctx.as_mut(), &partition));
+            }
+            IndexFinalization::Existence(if_not_exists) => {
+                ffi::set_index_build_existence(self.ctx.as_mut(), if_not_exists);
+                return Ok(());
+            }
+            IndexFinalization::InheritBlockSize => Step::InheritBlockSize,
+            IndexFinalization::VectorMetadata => Step::VectorMetadata,
+            IndexFinalization::VectorEnvironment => Step::VectorEnvironment,
+            IndexFinalization::CheckSupport => Step::CheckSupport,
+            IndexFinalization::TableDependency => Step::TableDependency,
+            IndexFinalization::UdtDependencies => Step::UdtDependencies,
+        };
+        service_result(ffi::apply_index_finalization(self.ctx.as_mut(), step))
     }
 }
 
@@ -12634,6 +12670,7 @@ impl CreateIndexBinding {
             Err(GlobalMultivalue) => Status::GlobalMultivalue,
             Err(GlobalVector) => Status::GlobalVector,
             Err(GlobalSpatialOnPartitionedTable) => Status::GlobalSpatialOnPartitionedTable,
+            Err(VectorOnView) => Status::VectorOnView,
         }
     }
 
