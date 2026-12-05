@@ -15,6 +15,27 @@
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
+pub(crate) struct HostLease {
+    host: usize,
+    release: fn(usize),
+}
+
+impl HostLease {
+    pub(crate) fn new(host: usize, release: fn(usize)) -> Self {
+        Self { host, release }
+    }
+
+    pub(crate) fn host(&self) -> usize {
+        self.host
+    }
+}
+
+impl Drop for HostLease {
+    fn drop(&mut self) {
+        (self.release)(self.host);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RegistryError {
     AlreadyExists,
@@ -49,11 +70,22 @@ impl<T> IndexRegistry<T> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn insert(
         &self,
         kind: RegistryKind,
         tablet_id: u64,
         value: T,
+        overwrite: bool,
+    ) -> Result<(), RegistryError> {
+        self.insert_shared(kind, tablet_id, Arc::new(value), overwrite)
+    }
+
+    pub(crate) fn insert_shared(
+        &self,
+        kind: RegistryKind,
+        tablet_id: u64,
+        value: Arc<T>,
         overwrite: bool,
     ) -> Result<(), RegistryError> {
         let previous = {
@@ -62,7 +94,7 @@ impl<T> IndexRegistry<T> {
             if !overwrite && map.contains_key(&tablet_id) {
                 return Err(RegistryError::AlreadyExists);
             }
-            map.insert(tablet_id, Arc::new(value))
+            map.insert(tablet_id, value)
         };
         drop(previous);
         Ok(())
@@ -79,6 +111,15 @@ impl<T> IndexRegistry<T> {
     pub(crate) fn get_from(&self, kind: RegistryKind, tablet_id: u64) -> Option<Arc<T>> {
         let maps = self.maps.read().unwrap_or_else(PoisonError::into_inner);
         maps.map(kind).get(&tablet_id).cloned()
+    }
+
+    pub(crate) fn find(&self, predicate: impl Fn(&T) -> bool) -> Option<Arc<T>> {
+        let maps = self.maps.read().unwrap_or_else(PoisonError::into_inner);
+        maps.partial
+            .values()
+            .chain(maps.complete.values())
+            .find(|value| predicate(value))
+            .cloned()
     }
 
     pub(crate) fn remove(&self, kind: RegistryKind, tablet_id: u64) -> Option<Arc<T>> {
@@ -215,6 +256,33 @@ mod tests {
         assert_eq!(counter.load(Ordering::Relaxed), 0);
         drop(drops);
         assert_eq!(counter.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn host_is_released_once_after_the_last_shared_lease() {
+        static RELEASES: AtomicUsize = AtomicUsize::new(0);
+        fn release(host: usize) {
+            assert_eq!(host, 42);
+            RELEASES.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let registry = IndexRegistry::new();
+        let lease = Arc::new(HostLease::new(42, release));
+        registry
+            .insert_shared(RegistryKind::Partial, 1, Arc::clone(&lease), false)
+            .unwrap();
+        registry
+            .insert_shared(RegistryKind::Partial, 2, Arc::clone(&lease), false)
+            .unwrap();
+        let found = registry.find(|candidate| candidate.host() == 42).unwrap();
+        assert!(Arc::ptr_eq(&lease, &found));
+
+        registry.remove(RegistryKind::Partial, 1);
+        drop(found);
+        drop(lease);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 0);
+        registry.remove(RegistryKind::Partial, 2);
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
     }
 
     #[test]

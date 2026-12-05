@@ -18,9 +18,9 @@ use crate::{
     ResourceManager, Result, SearchFilter, SearchOptions, SparseBatch, SparseSearchOptions,
     Sq8Metadata, Sq8Trainer, Trainer, TrainingOutput, TrainingSpec, VidBound, VsagErrorKind,
     VsagIndex, VsagResult,
-    runtime::{IndexRegistry, RegistryKind, RegistrySnapshot},
+    runtime::{HostLease, IndexRegistry, RegistryKind, RegistrySnapshot},
 };
-use cxx::SharedPtr;
+use std::sync::Arc;
 
 #[cxx::bridge(namespace = "oceanbase::vector_engine")]
 pub(crate) mod ffi {
@@ -141,11 +141,11 @@ pub(crate) mod ffi {
 
     unsafe extern "C++" {
         include!("rust/vector-engine/include/vsag_backend.h");
-        include!("rust/vector-engine/include/vector_adapter_owner.h");
+        include!("rust/vector-engine/include/vector_adapter_host.h");
 
         type VsagBackend;
         type VsagStream;
-        type VectorAdapterOwner;
+        fn release_vector_adapter(adapter: usize);
 
         fn new_vsag_backend(
             name: &str,
@@ -252,6 +252,7 @@ pub(crate) mod ffi {
         type IvfCacheHandle;
         type VsagIndexHandle;
         type VectorRuntime;
+        type VectorAdapterLease;
         type VectorAdapterSnapshot;
         type VectorMemData;
 
@@ -300,25 +301,20 @@ pub(crate) mod ffi {
             self: &VectorRuntime,
             tablet_id: u64,
             partial: bool,
-            adapter: SharedPtr<VectorAdapterOwner>,
+            adapter: usize,
             overwrite: bool,
         ) -> RegistryCode;
-        fn get_adapter(self: &VectorRuntime, tablet_id: u64) -> SharedPtr<VectorAdapterOwner>;
-        fn get_complete_adapter(
-            self: &VectorRuntime,
-            tablet_id: u64,
-        ) -> SharedPtr<VectorAdapterOwner>;
-        fn remove_adapter(
-            self: &VectorRuntime,
-            tablet_id: u64,
-            partial: bool,
-        ) -> SharedPtr<VectorAdapterOwner>;
+        fn get_adapter(self: &VectorRuntime, tablet_id: u64) -> Box<VectorAdapterLease>;
+        fn get_adapter_lease(self: &VectorRuntime, adapter: usize) -> Box<VectorAdapterLease>;
+        fn get_complete_adapter(self: &VectorRuntime, tablet_id: u64) -> Box<VectorAdapterLease>;
+        fn remove_adapter(self: &VectorRuntime, tablet_id: u64, partial: bool) -> bool;
         fn adapter_count(self: &VectorRuntime, partial: bool) -> usize;
         fn clear_adapters(self: &VectorRuntime);
         fn adapter_snapshot(self: &VectorRuntime, partial: bool) -> Box<VectorAdapterSnapshot>;
         fn len(self: &VectorAdapterSnapshot) -> usize;
         fn tablet_id(self: &VectorAdapterSnapshot, index: usize) -> u64;
-        fn get(self: &VectorAdapterSnapshot, index: usize) -> SharedPtr<VectorAdapterOwner>;
+        fn get(self: &VectorAdapterSnapshot, index: usize) -> Box<VectorAdapterLease>;
+        fn adapter(self: &VectorAdapterLease) -> usize;
 
         fn new_center_trainer(
             config: CenterTrainerConfig,
@@ -474,11 +470,25 @@ pub(crate) mod ffi {
 }
 
 pub struct VectorRuntime {
-    adapters: IndexRegistry<SharedPtr<ffi::VectorAdapterOwner>>,
+    adapters: IndexRegistry<HostLease>,
 }
 
 pub struct VectorAdapterSnapshot {
-    snapshot: RegistrySnapshot<SharedPtr<ffi::VectorAdapterOwner>>,
+    snapshot: RegistrySnapshot<HostLease>,
+}
+
+pub struct VectorAdapterLease {
+    inner: Option<Arc<HostLease>>,
+}
+
+impl VectorAdapterLease {
+    fn new(inner: Option<Arc<HostLease>>) -> Box<Self> {
+        Box::new(Self { inner })
+    }
+
+    fn adapter(&self) -> usize {
+        self.inner.as_ref().map_or(0, |lease| lease.host())
+    }
 }
 
 fn registry_kind(partial: bool) -> RegistryKind {
@@ -500,34 +510,38 @@ impl VectorRuntime {
         &self,
         tablet_id: u64,
         partial: bool,
-        adapter: SharedPtr<ffi::VectorAdapterOwner>,
+        adapter: usize,
         overwrite: bool,
     ) -> ffi::RegistryCode {
+        let lease = self
+            .adapters
+            .find(|lease| lease.host() == adapter)
+            .unwrap_or_else(|| Arc::new(HostLease::new(adapter, ffi::release_vector_adapter)));
         match self
             .adapters
-            .insert(registry_kind(partial), tablet_id, adapter, overwrite)
+            .insert_shared(registry_kind(partial), tablet_id, lease, overwrite)
         {
             Ok(()) => ffi::RegistryCode::Ok,
             Err(crate::runtime::RegistryError::AlreadyExists) => ffi::RegistryCode::AlreadyExists,
         }
     }
 
-    fn get_adapter(&self, tablet_id: u64) -> SharedPtr<ffi::VectorAdapterOwner> {
-        self.adapters
-            .get(tablet_id)
-            .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
+    fn get_adapter(&self, tablet_id: u64) -> Box<VectorAdapterLease> {
+        VectorAdapterLease::new(self.adapters.get(tablet_id))
     }
 
-    fn get_complete_adapter(&self, tablet_id: u64) -> SharedPtr<ffi::VectorAdapterOwner> {
-        self.adapters
-            .get_from(RegistryKind::Complete, tablet_id)
-            .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
+    fn get_adapter_lease(&self, adapter: usize) -> Box<VectorAdapterLease> {
+        VectorAdapterLease::new(self.adapters.find(|lease| lease.host() == adapter))
     }
 
-    fn remove_adapter(&self, tablet_id: u64, partial: bool) -> SharedPtr<ffi::VectorAdapterOwner> {
+    fn get_complete_adapter(&self, tablet_id: u64) -> Box<VectorAdapterLease> {
+        VectorAdapterLease::new(self.adapters.get_from(RegistryKind::Complete, tablet_id))
+    }
+
+    fn remove_adapter(&self, tablet_id: u64, partial: bool) -> bool {
         self.adapters
             .remove(registry_kind(partial), tablet_id)
-            .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
+            .is_some()
     }
 
     fn adapter_count(&self, partial: bool) -> usize {
@@ -554,10 +568,8 @@ impl VectorAdapterSnapshot {
         self.snapshot.tablet_id(index).unwrap_or(0)
     }
 
-    fn get(&self, index: usize) -> SharedPtr<ffi::VectorAdapterOwner> {
-        self.snapshot
-            .get(index)
-            .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
+    fn get(&self, index: usize) -> Box<VectorAdapterLease> {
+        VectorAdapterLease::new(self.snapshot.get(index))
     }
 }
 

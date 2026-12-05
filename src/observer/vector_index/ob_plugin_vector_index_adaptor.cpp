@@ -444,7 +444,7 @@ ObPluginVectorIndexAdaptor::ObPluginVectorIndexAdaptor(common::ObIAllocator *all
     snapshot_table_id_(OB_INVALID_ID), data_table_id_(OB_INVALID_ID),
     embedded_table_id_(OB_INVALID_ID),
     rowkey_vid_table_id_(OB_INVALID_ID), vid_rowkey_table_id_(OB_INVALID_ID),
-    ref_cnt_(0), idle_cnt_(0), mem_check_cnt_(0), is_mem_limited_(false), all_vsag_use_mem_(nullptr), allocator_(allocator),
+    idle_cnt_(0), mem_check_cnt_(0), is_mem_limited_(false), all_vsag_use_mem_(nullptr), allocator_(allocator),
     parent_mem_ctx_(entity), index_identity_(), follower_sync_statistics_(), is_in_opt_task_(false), need_be_optimized_(false), extra_info_column_count_(0),
     query_lock_(), reload_finish_(false), sparse_vector_type_(nullptr), is_need_vid_(true), last_embedding_time_(ObTimeUtility::fast_current_time())
 {
@@ -709,9 +709,6 @@ int ObPluginVectorIndexAdaptor::fill_vector_index_info(ObVectorIndexInfo &info)
                       "snap_index_type=%d;", int(get_snap_index_type())))) {
   }
   if (FAILEDx(databuff_printf(info.statistics_,
-                 sizeof(info.statistics_), pos,
-                 "ref_cnt=%" PRId64 ";",  ATOMIC_LOAD(&ref_cnt_) - 1))) { // delete the virtual table ref
-  } else if (OB_FAIL(databuff_printf(info.statistics_,
              sizeof(info.statistics_), pos, "idle_cnt=%" PRId64 ";", idle_cnt_))) {
   } else if (!index_identity_.empty()) {
     ObCStringHelper helper;
@@ -4258,20 +4255,6 @@ int ObPluginVectorIndexAdaptor::merge_parital_index_adapter(ObPluginVectorIndexA
     }
   }
   return ret;
-}
-
-void ObPluginVectorIndexAdaptor::inc_ref()
-{
-  ATOMIC_INC(&ref_cnt_);
-}
-
-bool ObPluginVectorIndexAdaptor::dec_ref_and_check_release()
-{
-  int64_t ref_count = ATOMIC_SAF(&ref_cnt_, 1);
-  if (ref_count <= 0) {
-    LOG_INFO("dec ref count", K(ref_count), KP(this), KPC(this), K(lbt()));
-  }
-  return (ref_count <= 0);
 }
 
 int ObPluginVectorIndexAdaptor::check_need_sync_to_follower_or_do_opt_task(bool &need_sync)

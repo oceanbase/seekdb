@@ -19,6 +19,7 @@
 #define OCEANBASE_QUERY_VECTOR_INDEX_ADAPTOR_H_
 
 #include <memory>
+#include <optional>
 #include "share/scn.h"
 #include "common/datum/ob_datum.h"
 #include "roaring/roaring64.h"
@@ -30,7 +31,6 @@
 #include "query/vector/ob_vector_index_serialize.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "query/engine/expr/ob_expr.h"
-#include "rust/vector-engine/include/vector_adapter_owner.h"
 #include "rust/vector_engine.h"
 
 
@@ -669,8 +669,6 @@ public:
   bool is_valid() { return (is_inc_tablet_valid() || is_vbitmap_tablet_valid() || is_snap_tablet_valid()) && is_data_tablet_valid(); }
   bool is_complete();
 
-  void inc_ref();
-  bool dec_ref_and_check_release();
   void inc_idle() { idle_cnt_++; }
   void reset_idle() { idle_cnt_ = 0; }
   bool is_deprecated() { return idle_cnt_ > VEC_INDEX_ADAPTER_MAX_IDLE_COUNT; }
@@ -906,7 +904,7 @@ public:
               K_(inc_tablet_id), K_(vbitmap_tablet_id), K_(snapshot_tablet_id), K_(embedded_tablet_id),
               K_(data_table_id), K_(rowkey_vid_table_id), K_(vid_rowkey_table_id),
               K_(inc_table_id),  K_(vbitmap_table_id), K_(snapshot_table_id), K_(embedded_table_id),
-              K_(ref_cnt), K_(idle_cnt), KP_(allocator),
+              K_(idle_cnt), KP_(allocator),
               K_(index_identity), K_(follower_sync_statistics),
               K_(mem_check_cnt), K_(is_mem_limited), K_(is_need_vid));
 
@@ -978,7 +976,6 @@ private:
   uint64_t rowkey_vid_table_id_;
   uint64_t vid_rowkey_table_id_;
 
-  int64_t ref_cnt_;
   int64_t idle_cnt_; // not merged cnt
   int64_t mem_check_cnt_;
   bool is_mem_limited_;
@@ -1014,53 +1011,29 @@ private:
 class ObPluginVectorIndexAdapterGuard
 {
 public:
-  ObPluginVectorIndexAdapterGuard(ObPluginVectorIndexAdaptor *adapter = nullptr)
-    : adapter_(adapter)
-  {}
+  ObPluginVectorIndexAdapterGuard() = default;
+  ObPluginVectorIndexAdapterGuard(ObPluginVectorIndexAdapterGuard &&) = default;
+  ObPluginVectorIndexAdapterGuard &operator=(ObPluginVectorIndexAdapterGuard &&) = default;
+  ObPluginVectorIndexAdapterGuard(const ObPluginVectorIndexAdapterGuard &) = delete;
+  ObPluginVectorIndexAdapterGuard &operator=(const ObPluginVectorIndexAdapterGuard &) = delete;
   ~ObPluginVectorIndexAdapterGuard()
   {
-    if (adapter_owner_) {
-      adapter_owner_.reset();
-      adapter_ = nullptr;
-    } else if (is_valid()) {
-      if (adapter_->dec_ref_and_check_release()) {
-        ObIAllocator *allocator = adapter_->get_allocator();
-        if (OB_ISNULL(allocator)) {
-          const int ret = OB_ERR_UNEXPECTED;
-          OB_LOG(WARN, "null allocator", KPC(adapter_));
-        } else {
-          OB_LOG(INFO, "adatper released", KPC(adapter_), K(lbt()));
-          adapter_->~ObPluginVectorIndexAdaptor();
-          allocator->free(adapter_);
-        }
-      }
-      adapter_ = nullptr;
-    }
+    adapter_lease_.reset();
+    adapter_ = nullptr;
   }
 
   bool is_valid() { return adapter_ != nullptr; }
   ObPluginVectorIndexAdaptor* get_adatper() { return adapter_; }
-  int set_adapter(ObPluginVectorIndexAdaptor *adapter)
+  int set_lease(rust::Box<vector_engine::VectorAdapterLease> lease)
   {
     int ret = OB_SUCCESS;
-    if (is_valid()) {
+    ObPluginVectorIndexAdaptor *adapter =
+        reinterpret_cast<ObPluginVectorIndexAdaptor *>(lease->adapter());
+    if (is_valid() || OB_ISNULL(adapter)) {
       ret = OB_ERR_UNEXPECTED;
-      OB_LOG(WARN, "vector index adapter guard can only set once", KPC(adapter_), KPC(adapter));
+      OB_LOG(WARN, "invalid vector index adapter lease", KPC(adapter), KPC(adapter_));
     } else {
-      adapter_ = adapter;
-      (void)adapter_->inc_ref();
-    }
-    return ret;
-  }
-  int set_owner(std::shared_ptr<vector_engine::VectorAdapterOwner> owner,
-                ObPluginVectorIndexAdaptor *adapter)
-  {
-    int ret = OB_SUCCESS;
-    if (is_valid() || !owner || OB_ISNULL(adapter)) {
-      ret = OB_ERR_UNEXPECTED;
-      OB_LOG(WARN, "invalid vector index adapter owner", KPC(adapter), KPC(adapter_));
-    } else {
-      adapter_owner_ = std::move(owner);
+      adapter_lease_.emplace(std::move(lease));
       adapter_ = adapter;
     }
     return ret;
@@ -1068,7 +1041,7 @@ public:
   TO_STRING_KV(KPC_(adapter));
 
 private:
-  std::shared_ptr<vector_engine::VectorAdapterOwner> adapter_owner_ = nullptr;
+  std::optional<rust::Box<vector_engine::VectorAdapterLease>> adapter_lease_;
   ObPluginVectorIndexAdaptor *adapter_ = nullptr;
 };
 

@@ -14,20 +14,10 @@
 
 #pragma once
 
+#include <cstddef>
+
 namespace oceanbase {
-namespace share {
-class ObPluginVectorIndexAdaptor;
-}
 namespace vector_engine {
-class VectorAdapterOwner {
-public:
-  explicit VectorAdapterOwner(share::ObPluginVectorIndexAdaptor *adapter);
-  ~VectorAdapterOwner();
-
-  share::ObPluginVectorIndexAdaptor *get() const { return adapter_; }
-
-private:
-  share::ObPluginVectorIndexAdaptor *adapter_ = nullptr;
-};
+void release_vector_adapter(size_t adapter);
 }
 }

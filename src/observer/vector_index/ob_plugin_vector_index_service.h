@@ -198,6 +198,8 @@ private:
   int set_complete_adapter_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *adapter_inst, int overwrite = 0);
 
   int set_partial_adapter_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *adapter_inst, int overwrite = 0);
+  int set_adapter_guard_(ObPluginVectorIndexAdaptor *adapter,
+                         ObPluginVectorIndexAdapterGuard &adapter_guard);
   int erase_partial_adapter_(ObTabletID tablet_id);
   int set_ivf_build_helper_(const ObIvfHelperKey &key, ObIvfBuildHelper *helper_inst);
   // thread save inner functions

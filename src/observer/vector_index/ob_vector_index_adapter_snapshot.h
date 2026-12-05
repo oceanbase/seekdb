@@ -42,14 +42,15 @@ public:
           ObPluginVectorIndexAdapterGuard &guard) const
   {
     int ret = OB_SUCCESS;
-    std::shared_ptr<vector_engine::VectorAdapterOwner> owner = snapshot_->get(index);
-    if (!owner || OB_ISNULL(owner->get())) {
+    auto lease = snapshot_->get(index);
+    ObPluginVectorIndexAdaptor *adapter =
+        reinterpret_cast<ObPluginVectorIndexAdaptor *>(lease->adapter());
+    if (OB_ISNULL(adapter)) {
       ret = OB_ERR_UNEXPECTED;
       OB_LOG(WARN, "invalid vector index adapter snapshot entry", K(index));
     } else {
-      ObPluginVectorIndexAdaptor *adapter = owner->get();
       tablet_id = ObTabletID(snapshot_->tablet_id(index));
-      ret = guard.set_owner(std::move(owner), adapter);
+      ret = guard.set_lease(std::move(lease));
     }
     return ret;
   }
