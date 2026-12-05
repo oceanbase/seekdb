@@ -14,7 +14,21 @@
 
 //! Relations visible on an object at a published catalog version.
 
-use crate::{CatalogTable, Error, ReadStatement, Result};
+use crate::{CatalogTable, Error, ProjectedRow, ReadStatement, Result};
+
+const CONSTRAINT_FIELDS: &[&str] = &[
+    "constraint_id",
+    "schema_version",
+    "is_deleted",
+    "table_id",
+    "constraint_name",
+    "check_expr",
+    "constraint_type",
+    "rely_flag",
+    "enable_flag",
+    "validate_flag",
+    "name_generated_type",
+];
 
 #[derive(Clone, Copy)]
 pub enum Relation {
@@ -35,33 +49,37 @@ impl Relation {
         mut visit: impl FnMut(u64) -> Result<()>,
     ) -> Result<()> {
         let owner = i64::try_from(owner).map_err(|_| Error::InvalidData)?;
-        let (table, prefix, fields): (_, _, &[&str]) = match self {
-            Self::Constraint => (
-                CatalogTable::ConstraintHistory,
-                Some(owner),
-                &["constraint_id", "schema_version", "is_deleted", "table_id"],
-            ),
-            Self::ForeignKey => (
-                CatalogTable::ForeignKeyHistory,
-                None,
-                &[
-                    "foreign_key_id",
-                    "schema_version",
-                    "is_deleted",
-                    "child_table_id",
-                    "parent_table_id",
-                ],
-            ),
-            Self::Trigger => (
-                CatalogTable::TriggerHistory,
-                None,
-                &[
-                    "trigger_id",
-                    "schema_version",
-                    "is_deleted",
-                    "base_object_id",
-                ],
-            ),
+        let fields: &[&str] = match self {
+            Self::Constraint => &CONSTRAINT_FIELDS[..4],
+            Self::ForeignKey => &[
+                "foreign_key_id",
+                "schema_version",
+                "is_deleted",
+                "child_table_id",
+                "parent_table_id",
+            ],
+            Self::Trigger => &[
+                "trigger_id",
+                "schema_version",
+                "is_deleted",
+                "base_object_id",
+            ],
+        };
+        self.visit_history(statement, owner, version, fields, |id, _, _| visit(id))
+    }
+
+    fn visit_history(
+        self,
+        statement: &ReadStatement<'_>,
+        owner: i64,
+        version: i64,
+        fields: &[&str],
+        mut visit: impl FnMut(u64, i64, ProjectedRow<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let (table, prefix) = match self {
+            Self::Constraint => (CatalogTable::ConstraintHistory, Some(owner)),
+            Self::ForeignKey => (CatalogTable::ForeignKeyHistory, None),
+            Self::Trigger => (CatalogTable::TriggerHistory, None),
         };
         let mut history = VisibleHistory {
             owner,
@@ -79,7 +97,7 @@ impl Relation {
                 None
             };
             if history.visible(id, revision, deleted, source, target)? {
-                visit(id as u64)?;
+                visit(id as u64, revision, row)?;
             }
             Ok(())
         })
@@ -110,6 +128,115 @@ impl VisibleHistory {
         let previous = self.previous.replace((id, revision));
         Ok(!deleted && previous.is_none_or(|(prior_id, _)| prior_id != id))
     }
+}
+
+/// A committed constraint definition and its column identities, in catalog order.
+pub struct Constraint {
+    pub id: u64,
+    pub version: i64,
+    pub name: Vec<u8>,
+    pub expression: Vec<u8>,
+    pub kind: i64,
+    pub rely: bool,
+    pub enabled: bool,
+    pub validation: i64,
+    pub name_origin: i64,
+    pub columns: Vec<u64>,
+}
+
+fn required_text(bytes: Option<&[u8]>) -> Result<Vec<u8>> {
+    let bytes = bytes.ok_or(Error::NullValue)?;
+    let mut owned = Vec::new();
+    owned
+        .try_reserve_exact(bytes.len())
+        .map_err(|_| Error::OutOfMemory)?;
+    owned.extend_from_slice(bytes);
+    Ok(owned)
+}
+
+/// Read both histories using the caller's storage snapshot and catalog cutoff.
+pub fn constraints(
+    statement: &ReadStatement<'_>,
+    owner: u64,
+    version: i64,
+) -> Result<Vec<Constraint>> {
+    let owner = i64::try_from(owner).map_err(|_| Error::InvalidArgument)?;
+    let mut result = Vec::new();
+    Relation::Constraint.visit_history(
+        statement,
+        owner,
+        version,
+        CONSTRAINT_FIELDS,
+        |id, revision, row| {
+            let kind = row.integer(6)?.unwrap_or(0);
+            let validation = row.integer(9)?.unwrap_or(1);
+            let name_origin = row.integer(10)?.unwrap_or(0);
+            // Persisted kinds run from unspecified through NOT NULL. Validation
+            // and name origin are three-state codes in the schema catalog.
+            if !(0..=4).contains(&kind)
+                || !(0..=2).contains(&validation)
+                || !(0..=2).contains(&name_origin)
+            {
+                return Err(Error::InvalidData);
+            }
+            result.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            result.push(Constraint {
+                id,
+                version: revision,
+                name: required_text(row.bytes(4)?)?,
+                expression: required_text(row.bytes(5)?)?,
+                kind,
+                rely: row.integer(7)?.unwrap_or(0) != 0,
+                enabled: row.integer(8)?.unwrap_or(1) != 0,
+                validation,
+                name_origin,
+                columns: Vec::new(),
+            });
+            Ok(())
+        },
+    )?;
+    if result.is_empty() {
+        return Ok(result);
+    }
+    // Both scans descend by constraint ID. Advance through visible definitions
+    // once, skipping columns of constraints already dropped at the cutoff.
+    let mut definitions = result.iter_mut().peekable();
+    let mut previous = None;
+    statement.scan_descending(
+        CatalogTable::ConstraintColumnHistory,
+        Some(owner),
+        &["constraint_id", "column_id", "schema_version", "is_deleted"],
+        |row| {
+            let revision = row.integer(2)?.ok_or(Error::Unexpected)?;
+            if revision > version {
+                return Ok(());
+            }
+            let id = row.integer(0)?.ok_or(Error::Unexpected)?;
+            let column = row.integer(1)?.ok_or(Error::Unexpected)?;
+            if id <= 0 || column <= 0 || revision <= 0 {
+                return Err(Error::InvalidData);
+            }
+            let key = (id, column);
+            if previous.replace(key) == Some(key) || row.integer(3)?.ok_or(Error::Unexpected)? != 0
+            {
+                return Ok(());
+            }
+            let id = id as u64;
+            while definitions.peek().is_some_and(|row| row.id > id) {
+                definitions.next();
+            }
+            if let Some(def) = definitions.peek_mut().filter(|row| row.id == id) {
+                def.columns.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                def.columns.push(column as u64);
+            }
+            Ok(())
+        },
+    )?;
+    result.reverse();
+    for def in &mut result {
+        def.columns.reverse();
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

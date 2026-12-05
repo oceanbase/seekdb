@@ -65,6 +65,19 @@ pub(crate) mod ffi {
         kind: u64,
     }
 
+    struct ConstraintRecord {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
+        expression: Vec<u8>,
+        kind: i64,
+        rely: bool,
+        enabled: bool,
+        validation: i64,
+        name_origin: i64,
+        columns: Vec<u64>,
+    }
+
     struct DatabaseRecord {
         id: u64,
         version: i64,
@@ -180,6 +193,7 @@ pub(crate) mod ffi {
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
+        fn read_constraints(owner: u64, version: i64, rows: &mut Vec<ConstraintRecord>) -> i32;
         fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32;
         fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
@@ -259,6 +273,32 @@ fn publish<T>(result: Result<T>, out: &mut T) -> i32 {
         }
         Err(error) => error.code(),
     }
+}
+
+fn read_constraints(owner: u64, version: i64, rows: &mut Vec<ffi::ConstraintRecord>) -> i32 {
+    let result = crate::read_transaction(|statement| {
+        crate::relations::constraints(statement, owner, version)
+    });
+    result
+        .and_then(|definitions| {
+            rows.try_reserve(definitions.len())
+                .map_err(|_| Error::OutOfMemory)?;
+            rows.extend(definitions.into_iter().map(|c| ffi::ConstraintRecord {
+                id: c.id,
+                version: c.version,
+                name: c.name,
+                expression: c.expression,
+                kind: c.kind,
+                rely: c.rely,
+                enabled: c.enabled,
+                validation: c.validation,
+                name_origin: c.name_origin,
+                columns: c.columns,
+            }));
+            Ok(())
+        })
+        .err()
+        .map_or(0, Error::code)
 }
 
 fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32 {

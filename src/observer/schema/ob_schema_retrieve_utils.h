@@ -313,10 +313,6 @@ public:
                                     T &result,
                                     ObTableSchema *&table_schema);
 
-  template<typename T>
-  static int retrieve_constraint(const bool check_deleted,
-                                 T &result,
-                                 ObTableSchema *&table_schema);
 
   //for ObColumnSchema ObPartition
   template<typename TABLE_SCHEMA, typename SCHEMA,  typename T>

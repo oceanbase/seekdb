@@ -28,6 +28,7 @@
 #include "sql/resolver/ob_resolver_utils.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #include "share/ob_sql_client_decorator.h"
+#include "lib/container/ob_array_helper.h"
 
 #define COMMON_SQL              "SELECT * FROM %s"
 #define COMMON_SCHEMA_SQL         "SELECT * FROM %s WHERE 1 = 1"
@@ -3486,6 +3487,31 @@ int ObSchemaServiceSQLImpl::get_table_schema(
   return ret;
 }
 
+static int load_constraints(uint64_t table_id, int64_t version, ObTableSchema &table)
+{
+  rust::Vec<table_access::ConstraintRecord> rows;
+  int ret = table_access::read_constraints(table_id, version, rows);
+  for (size_t i = 0; OB_SUCC(ret) && i < rows.size(); ++i) {
+    auto &row = rows[i];
+    ObConstraint constraint;
+    constraint.set_table_id(table_id);
+    constraint.set_constraint_id(row.id);
+    constraint.set_schema_version(row.version);
+    constraint.set_constraint_type(static_cast<ObConstraintType>(row.kind));
+    constraint.set_rely_flag(row.rely);
+    constraint.set_enable_flag(row.enabled);
+    constraint.set_validate_flag(static_cast<ObCstFkValidateFlag>(row.validation));
+    constraint.set_name_generated_type(static_cast<ObNameGeneratedType>(row.name_origin));
+    ObArrayHelper<uint64_t> columns(row.columns.size(), row.columns.data(), row.columns.size());
+    if (OB_FAIL(constraint.set_constraint_name(history_string(row.name)))) {
+    } else if (OB_FAIL(constraint.set_check_expr(history_string(row.expression)))) {
+    } else if (OB_FAIL(constraint.assign_column_ids(columns))) {
+    } else if (OB_FAIL(table.add_constraint(constraint))) {
+    }
+  }
+  return ret;
+}
+
 int ObSchemaServiceSQLImpl::get_not_core_table_schema(
     const ObRefreshSchemaStatus &schema_status,
     const uint64_t table_id,
@@ -3515,8 +3541,7 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schema(
                                         sql_client, *table_schema))) {
   }
   if (OB_SUCC(ret) && !is_schema_fetch_dependency
-      && OB_FAIL(fetch_constraint_info(schema_status, table_id, schema_version,
-                                       sql_client, table_schema))) {
+      && OB_FAIL(load_constraints(table_id, schema_version, *table_schema))) {
   }
   if (OB_SUCC(ret) && !is_schema_fetch_dependency
       && OB_FAIL(load_trigger_list(table_id, schema_version, table_schema->get_trigger_list()))) {
@@ -3588,48 +3613,6 @@ int ObSchemaServiceSQLImpl::fetch_column_info(const ObRefreshSchemaStatus &schem
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_column_schema(check_deleted, *result, table_schema))) {
       }
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_constraint_info(
-    const ObRefreshSchemaStatus &schema_status,
-    const uint64_t table_id,
-    const int64_t schema_version,
-    ObISQLClient &sql_client,
-    ObTableSchema *&table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_SUCC(ret)) {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = NULL;
-      ObSqlString sql;
-      
-      if (OB_FAIL(sql.append_fmt(FETCH_ALL_CONSTRAINT_HISTORY_SQL, OB_ALL_CONSTRAINT_HISTORY_TNAME,
-                                 OB_INVALID_RUNTIME_ID))) {
-      } else if (OB_FAIL(sql.append_fmt(" AND table_id = %" PRIu64 " and schema_version <= %" PRId64
-                                        " ORDER BY table_id, constraint_id, schema_version",
-                                        table_id,
-                                        schema_version))) {
-      } else {
-        const bool check_deleted = true;
-        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-        if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-        } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_constraint(check_deleted, *result, table_schema))) {
-        }
-      }
-    }
-  }
-  for (ObTableSchema::constraint_iterator iter =
-         table_schema->constraint_begin_for_non_const_iter();
-       OB_SUCC(ret) && iter != table_schema->constraint_end_for_non_const_iter();
-       ++iter) {
-    if (OB_FAIL(fetch_constraint_column_info(
-                schema_status, table_id, schema_version,
-                sql_client, *iter))) {
     }
   }
   return ret;

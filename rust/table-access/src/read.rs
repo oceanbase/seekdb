@@ -32,6 +32,7 @@ pub enum CatalogTable {
     TimeZoneNames = 1049,
     TimeZoneTransitions = 1050,
     TimeZoneTypes = 1051,
+    ConstraintColumnHistory = 1053,
     TabletMapping = 1070,
     VectorTasks = 1124,
     VectorTaskHistory = 1125,
@@ -180,7 +181,7 @@ impl<'a> ReadStatement<'a> {
     }
 
     /// Visit rows in descending primary-key order. A prefix scopes the range
-    /// to one value of an integer leading key of a two-column primary key.
+    /// to one value of an integer leading key of a composite primary key.
     pub fn scan_descending(
         &self,
         table: CatalogTable,

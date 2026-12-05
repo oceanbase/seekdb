@@ -738,20 +738,6 @@ int ObSchemaRetrieveUtils::retrieve_column_schema(const bool check_deleted,
 }
 
 template<typename T>
-int ObSchemaRetrieveUtils::retrieve_constraint(const bool check_deleted,
-                                               T &result,
-                                               ObTableSchema *&table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL((retrieve_schema<ObTableSchema, ObConstraint>(
-                                                            check_deleted,
-                                                            result,
-                                                            table_schema)))) {
-  }
-  return ret;
-}
-
-template<typename T>
 int ObSchemaRetrieveUtils::retrieve_constraint_column_info(T &result,
                                                            ObConstraint *&cst)
 {
