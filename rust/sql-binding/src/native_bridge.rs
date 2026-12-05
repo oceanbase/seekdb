@@ -221,7 +221,7 @@ pub(crate) mod ffi {
         fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
         fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
 
-        fn native_login_candidates(source: &NativeCatalog, version: i64, name: &[u8],
+        fn native_login_candidates(version: i64, name: &[u8],
             candidates: &mut Vec<NativeLoginKey>) -> NativeConnectionResult;
         fn native_login_policy(source: &NativeCatalog, version: i64,
             policy: &mut NativeLoginPolicy) -> NativeConnectionResult;
@@ -338,13 +338,6 @@ pub(crate) mod ffi {
         privileges: u8,
     }
 
-    struct NativeLoginName {
-        id: i64,
-        version: i64,
-        deleted: bool,
-        name: Vec<u8>,
-    }
-
     struct NativeLoginKey {
         id: u64,
         version: i64,
@@ -407,7 +400,6 @@ pub(crate) mod ffi {
             table_id: u64,
             out: &mut Vec<NativeRelationHistory>,
         ) -> i32;
-        fn login_names(self: &NativeCatalog, out: &mut Vec<NativeLoginName>) -> i32;
         fn login_settings(self: &NativeCatalog, out: &mut Vec<NativeLoginSetting>) -> i32;
         fn account_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeAccountRevision>) -> i32;
         fn role_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeRoleRevision>) -> i32;

@@ -1392,6 +1392,7 @@ int read_table_definition(uint64_t table_id, ObTableSchema &schema)
 {
   switch (table_id) {
     case OB_ALL_TABLE_TID: return ObInnerTableSchema::all_table_schema(schema);
+    case OB_ALL_USER_HISTORY_TID: return ObInnerTableSchema::all_user_history_schema(schema);
     case OB_ALL_DATABASE_HISTORY_TID: return ObInnerTableSchema::all_database_history_schema(schema);
     case OB_ALL_SYS_STAT_TID: return ObInnerTableSchema::all_sys_stat_schema(schema);
     case OB_ALL_TIME_ZONE_NAME_TID: return ObInnerTableSchema::all_time_zone_name_schema(schema);
@@ -1506,7 +1507,9 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
         auto &cell = cells.at(i);
         // Each borrowed field is valid only during this synchronous visit.
         cell.bytes = {};
-        if (row[i].is_null()) {
+        if (row[i].is_ext()) {
+          cell.kind = CellKind::Extended;
+        } else if (row[i].is_null()) {
           cell.kind = CellKind::Null;
         } else if (types.at(i) == ObIntType) {
           cell.kind = CellKind::Integer;

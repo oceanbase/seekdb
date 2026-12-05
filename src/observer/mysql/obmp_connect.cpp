@@ -227,7 +227,7 @@ int authenticate_account(sql::binding::NativeCatalog &catalog, int64_t version, 
 {
   rust::Vec<sql::binding::NativeLoginKey> candidates;
   const rust::Slice<const uint8_t> username(reinterpret_cast<const uint8_t *>(name.ptr()), name.length());
-  int ret = native_connection_error(sql::binding::native_login_candidates(catalog, version, username, candidates));
+  int ret = native_connection_error(sql::binding::native_login_candidates(version, username, candidates));
   if (ret != OB_SUCCESS) {
     return ret;
   }

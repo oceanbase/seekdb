@@ -38,6 +38,7 @@ pub(crate) mod ffi {
 
     enum CellKind {
         Null,
+        Extended,
         Integer,
         Bytes,
     }
@@ -46,6 +47,14 @@ pub(crate) mod ffi {
         kind: CellKind,
         integer: i64,
         bytes: &'a [u8],
+    }
+
+    struct UserRecord {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
+        host: Vec<u8>,
+        kind: u64,
     }
 
     struct DatabaseRecord {
@@ -138,6 +147,7 @@ pub(crate) mod ffi {
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
+        fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
@@ -164,6 +174,24 @@ fn publish(result: Result<u64>, out: &mut u64) -> i32 {
         }
         Err(error) => error.code(),
     }
+}
+
+fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::UserRecord>) -> i32 {
+    let selection = (!ids.is_empty()).then_some(ids);
+    crate::read_transaction(|statement| {
+        crate::catalog::visit_users(statement, version, selection, |user| {
+            rows.push(ffi::UserRecord {
+                id: user.id,
+                version: user.version,
+                name: user.name.to_vec(),
+                host: user.host.to_vec(),
+                kind: user.kind,
+            });
+            Ok(())
+        })
+    })
+    .err()
+    .map_or(0, Error::code)
 }
 
 fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::DatabaseRecord>) -> i32 {

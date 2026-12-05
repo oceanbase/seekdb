@@ -548,17 +548,28 @@ impl SnapshotSource for EngineSnapshot {
 }
 
 pub(crate) fn native_login_candidates(
-    source: &NativeCatalog, version: i64, name: &[u8], out: &mut Vec<NativeLoginKey>,
+    version: i64, name: &[u8], out: &mut Vec<NativeLoginKey>,
 ) -> NativeConnectionResult {
-    crate::native_connection::catalog_reply(login_candidates(source, version, name).map(|keys| *out = keys))
+    crate::native_connection::catalog_reply(login_candidates(version, name).map(|keys| *out = keys))
 }
 
-fn login_candidates(source: &NativeCatalog, version: i64, name: &[u8]) -> Result<Vec<NativeLoginKey>, CatalogError> {
-    let mut names = Vec::new();
-    check_code(source.login_names(&mut names))?;
-    Ok(latest_catalog_rows(version, names, |r| (r.id, r.version))?.into_values()
-        .filter(|r| !r.deleted && r.name == name)
-        .map(|r| NativeLoginKey { id: r.id as u64, version: r.version }).collect())
+fn login_candidates(version: i64, name: &[u8]) -> Result<Vec<NativeLoginKey>, CatalogError> {
+    use table_access::{read_transaction, CatalogTable, Error};
+    let history = read_transaction(|statement| {
+        let mut revisions = Vec::new();
+        statement.scan(CatalogTable::UserHistory, &["user_id", "schema_version", "is_deleted", "user_name"], |row| {
+            let id = row.integer(0)?.ok_or(Error::Unexpected)?;
+            let revision = row.integer(1)?.ok_or(Error::Unexpected)?;
+            let deleted = row.integer(2)?.ok_or(Error::Unexpected)? != 0;
+            let matches = !deleted && row.bytes(3)?.ok_or(Error::Unexpected)? == name;
+            revisions.push((id, revision, matches));
+            Ok(())
+        })?;
+        Ok(revisions)
+    }).map_err(|e| CatalogError::Engine(e.code()))?;
+    Ok(latest_catalog_rows(version, history, |&(id, revision, _)| (id, revision))?.into_values()
+        .filter_map(|(id, version, matches)| matches.then_some(NativeLoginKey { id: id as u64, version }))
+        .collect())
 }
 
 pub(crate) fn native_login_policy(

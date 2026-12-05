@@ -353,31 +353,6 @@ int32_t NativeCatalog::relation_history(NativeRelationKind kind, uint64_t table_
   return OB_INVALID_ARGUMENT;
 }
 
-int32_t NativeCatalog::login_names(rust::Vec<NativeLoginName> &out) const noexcept
-{
-  static constexpr const char *FIELDS[] = {"user_id", "schema_version", "is_deleted", "user_name"};
-  return read_catalog_history(state_->guard, share::ObInnerTableSchema::all_user_history_schema,
-      0, FIELDS, [&](const blocksstable::ObStorageDatum *row) -> int {
-        for (int i = 0; i < 3; ++i) {
-          if (row[i].is_null() || row[i].is_ext()) {
-            return OB_ERR_UNEXPECTED;
-          }
-        }
-        NativeLoginName fact{};
-        fact.id = row[0].get_int();
-        fact.version = row[1].get_int();
-        fact.deleted = row[2].get_int() != 0;
-        if (!fact.deleted) {
-          if (row[3].is_null() || row[3].is_ext()) {
-            return OB_ERR_UNEXPECTED;
-          }
-          fact.name = copy_name(row[3].get_string());
-        }
-        out.push_back(std::move(fact));
-        return OB_SUCCESS;
-      });
-}
-
 int32_t NativeCatalog::login_credential(uint64_t id, int64_t version, LoginCredential &out) const noexcept
 {
   enum Field { DELETED, HOST, VERIFIER, LOCKED, TYPE, TLS_TYPE, CIPHER, ISSUER, SUBJECT, CHANGED_AT };

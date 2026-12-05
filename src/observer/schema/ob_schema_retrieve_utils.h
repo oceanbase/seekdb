@@ -400,7 +400,6 @@ public:
                                       SCHEMA_TYPE &schema,    \
                                       bool &is_deleted);
   //for simple schema
-  FILL_SCHEMA_FUNC_DECLARE(user, ObSimpleUserSchema);
   FILL_SCHEMA_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
   FILL_SCHEMA_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
   FILL_SCHEMA_FUNC_DECLARE(package, ObSimplePackageSchema);

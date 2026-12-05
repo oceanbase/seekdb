@@ -22,6 +22,7 @@ use crate::{checked, with_transaction, Error, Result};
 #[repr(u64)]
 pub enum CatalogTable {
     TableDefinitions = 3,
+    UserHistory = 1001,
     DatabaseHistory = 1003,
     SystemStatistics = 1011,
     TimeZoneNames = 1049,
@@ -51,6 +52,7 @@ impl ProjectedRow<'_> {
         let cell = self.0.get(index).ok_or(Error::InvalidArgument)?;
         match cell.kind {
             ffi::CellKind::Null => Ok(None),
+            ffi::CellKind::Extended => Err(Error::Unexpected),
             ffi::CellKind::Integer => Ok(Some(cell.integer)),
             _ => Err(Error::InvalidData),
         }
@@ -60,6 +62,7 @@ impl ProjectedRow<'_> {
         let cell = self.0.get(index).ok_or(Error::InvalidArgument)?;
         match cell.kind {
             ffi::CellKind::Null => Ok(None),
+            ffi::CellKind::Extended => Err(Error::Unexpected),
             ffi::CellKind::Bytes => Ok(Some(cell.bytes)),
             _ => Err(Error::InvalidData),
         }

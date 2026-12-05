@@ -3102,34 +3102,61 @@ int ObSchemaServiceSQLImpl::fetch_tables(
     return ret;                                                                                           \
   }
 
-FETCH_SCHEMAS_FUNC_DEFINE(user, ObSimpleUserSchema, OB_ALL_USER_HISTORY_TNAME);
-int ObSchemaServiceSQLImpl::fetch_databases(ObISQLClient &, const ObRefreshSchemaStatus &,
-    const int64_t schema_version, ObIArray<ObSimpleDatabaseSchema> &schemas,
-    const SchemaKey *keys, const int64_t count)
+namespace
+{
+ObString history_string(const rust::Vec<uint8_t> &bytes)
+{
+  return ObString(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
+}
+
+template <typename Record, typename Schema, typename Read, typename Fill>
+int read_simple_history(int64_t version, ObIArray<Schema> &schemas, const SchemaKey *keys,
+    int64_t count, uint64_t SchemaKey::*id, Read read, Fill fill)
 {
   rust::Vec<uint64_t> ids;
   if (keys != nullptr && count > 0) {
     ids.reserve(count);
     for (int64_t i = 0; i < count; ++i) {
-      ids.push_back(keys[i].database_id_);
+      ids.push_back(keys[i].*id);
     }
   }
-  rust::Vec<table_access::DatabaseRecord> rows;
-  const int read_status = table_access::read_database_history(schema_version, {ids.data(), ids.size()}, rows);
+  rust::Vec<Record> rows;
+  const int read_status = read(version, {ids.data(), ids.size()}, rows);
   ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
+  Schema schema(&arena);
   int ret = OB_SUCCESS;
   for (const auto &row : rows) {
-    ObSimpleDatabaseSchema schema(&arena);
-    schema.set_database_id(row.id);
-    schema.set_schema_version(row.version);
-    const ObString name(static_cast<int32_t>(row.name.size()), reinterpret_cast<const char *>(row.name.data()));
-    if (OB_FAIL(schema.set_database_name(name)) || OB_FAIL(schemas.push_back(schema))) {
-      return ret;
-    }
     schema.reset();
     arena.reuse();
+    schema.set_schema_version(row.version);
+    if (OB_FAIL(fill(row, schema)) || OB_FAIL(schemas.push_back(schema))) {
+      return ret;
+    }
   }
   return read_status;
+}
+} // namespace
+
+int ObSchemaServiceSQLImpl::fetch_users(ObISQLClient &, const ObRefreshSchemaStatus &,
+    const int64_t version, ObIArray<ObSimpleUserSchema> &schemas, const SchemaKey *keys, const int64_t count)
+{
+  return read_simple_history<table_access::UserRecord>(version, schemas, keys, count, &SchemaKey::user_id_,
+      table_access::read_user_history, [](const auto &row, ObSimpleUserSchema &schema) {
+        schema.set_user_id(row.id);
+        schema.set_type(row.kind);
+        const int ret = schema.set_user_name(history_string(row.name));
+        return ret == OB_SUCCESS ? schema.set_host(history_string(row.host)) : ret;
+      });
+}
+
+int ObSchemaServiceSQLImpl::fetch_databases(ObISQLClient &, const ObRefreshSchemaStatus &,
+    const int64_t version, ObIArray<ObSimpleDatabaseSchema> &schemas, const SchemaKey *keys, const int64_t count)
+{
+  return read_simple_history<table_access::DatabaseRecord>(version, schemas, keys, count, &SchemaKey::database_id_,
+      table_access::read_database_history, [](const auto &row, ObSimpleDatabaseSchema &schema) {
+        schema.set_database_id(row.id);
+        return schema.set_database_name(history_string(row.name));
+      });
 }
 
 FETCH_SCHEMAS_FUNC_DEFINE(outline, ObSimpleOutlineSchema, OB_ALL_OUTLINE_HISTORY_TNAME);

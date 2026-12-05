@@ -2301,29 +2301,6 @@ int ObSchemaRetrieveUtils::retrieve_obj_mysql_priv_schema(
 //for simple schemas
 
 template<typename T>
-int ObSchemaRetrieveUtils::fill_user_schema(T &result,
-    ObSimpleUserSchema &user_schema,
-    bool &is_deleted)
-{
-  int ret = common::OB_SUCCESS;
-  user_schema.reset();
-  is_deleted = false;
-
-  EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, user_id, user_schema, int64_t);
-  EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  if (!is_deleted) {
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, schema_version, user_schema, int64_t);
-    EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, user_name, user_schema);
-    ObString default_host_value(OB_DEFAULT_HOST_NAME);
-    EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(
-      result, host, user_schema, false, false, default_host_value);
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result,
-        type, user_schema, uint64_t, true, false, 0);
-  }
-  return ret;
-}
-
-template<typename T>
 int ObSchemaRetrieveUtils::fill_trigger_id(T &result,
                                            uint64_t &trigger_id, bool &is_deleted)
 {

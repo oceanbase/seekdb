@@ -14,7 +14,7 @@
 
 //! Versioned system catalog reads and bootstrap publication.
 
-use crate::{write_transaction, CatalogTable, Error, ReadStatement, Result};
+use crate::{write_transaction, CatalogTable, Error, ProjectedRow, ReadStatement, Result};
 
 /// Each version becomes durable before the following one is attempted.
 pub fn publish_bootstrap_versions(core: i64, system: i64) -> Result<()> {
@@ -57,27 +57,96 @@ pub fn visit_databases(
         "database_name",
         "in_recyclebin",
     ];
+    visit_schema_history(
+        statement,
+        CatalogTable::DatabaseHistory,
+        &fields,
+        version,
+        ids,
+        |id, version, row, newest| {
+            let name = row.bytes(3)?.ok_or(Error::NullValue)?;
+            if newest {
+                visit(Database {
+                    id,
+                    version,
+                    name,
+                    recycled: row.integer(4)?.unwrap_or_default() != 0,
+                })?;
+            }
+            Ok(())
+        },
+    )
+}
+
+pub struct User<'a> {
+    pub id: u64,
+    pub version: i64,
+    pub name: &'a [u8],
+    pub host: &'a [u8],
+    pub kind: u64,
+}
+
+/// Read the identities published to the runtime schema cache.
+pub fn visit_users(
+    statement: &ReadStatement<'_>,
+    version: i64,
+    ids: Option<&[u64]>,
+    mut visit: impl FnMut(User<'_>) -> Result<()>,
+) -> Result<()> {
+    let fields = [
+        "user_id",
+        "schema_version",
+        "is_deleted",
+        "user_name",
+        "host",
+        "type",
+    ];
+    visit_schema_history(
+        statement,
+        CatalogTable::UserHistory,
+        &fields,
+        version,
+        ids,
+        |id, version, row, newest| {
+            let name = row.bytes(3)?.ok_or(Error::NullValue)?;
+            let host = row.bytes(4)?.ok_or(Error::NullValue)?;
+            let kind = row.integer(5)?.unwrap_or_default() as u64;
+            if newest {
+                visit(User {
+                    id,
+                    version,
+                    name,
+                    host,
+                    kind,
+                })?;
+            }
+            Ok(())
+        },
+    )
+}
+
+// Each catalog projects its data after the three identity fields. Older matching
+// revisions are decoded too, so a malformed row can follow a published prefix.
+fn visit_schema_history(
+    statement: &ReadStatement<'_>,
+    table: CatalogTable,
+    fields: &[&str],
+    version: i64,
+    ids: Option<&[u64]>,
+    mut consume: impl FnMut(u64, i64, ProjectedRow<'_>, bool) -> Result<()>,
+) -> Result<()> {
     let mut previous = None;
     let mut scan = |prefix| {
-        statement.scan_descending(CatalogTable::DatabaseHistory, prefix, &fields, |row| {
+        statement.scan_descending(table, prefix, fields, |row| {
             let revision = row.integer(1)?.ok_or(Error::NullValue)?;
             if revision > version {
                 return Ok(());
             }
             let id = row.integer(0)?.ok_or(Error::NullValue)? as u64;
             let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
-            let first = previous.replace(id) != Some(id);
+            let newest = previous.replace(id) != Some(id);
             if !deleted {
-                // The catalog diagnoses malformed visible history even below a newer revision.
-                let name = row.bytes(3)?.ok_or(Error::NullValue)?;
-                if first {
-                    visit(Database {
-                        id,
-                        version: revision,
-                        name,
-                        recycled: row.integer(4)?.unwrap_or_default() != 0,
-                    })?;
-                }
+                consume(id, revision, row, newest)?;
             }
             Ok(())
         })
