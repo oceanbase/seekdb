@@ -43,6 +43,13 @@ class ObTxDesc;
 
 namespace oceanbase::share
 {
+class CoreTableRow;
+using CoreRowVisitor = std::function<int(const CoreTableRow &)>;
+using CoreTableScan = std::function<int(const char *, const CoreRowVisitor &)>;
+
+// All scans within read see one committed snapshot. A visitor borrows a row until it returns.
+int read_core_table_snapshot(const std::function<int(const CoreTableScan &)> &read);
+
 struct CoreTableCell
 {
   const char *name;

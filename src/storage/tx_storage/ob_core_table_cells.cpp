@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include "lib/string/ob_sql_string.h"
 #include "share/ob_core_table_cells.h"
+#include "share/ob_core_table_row.h"
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -142,14 +143,15 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
   while (OB_SUCC(ret)) {
     ObDatumRow *row = nullptr;
     if (OB_FAIL(table_scan_next_datum_row(iterator, row))) {
+      if (ret == OB_ITER_END) {
+        ret = OB_SUCCESS;
+      }
+      break;
     } else if (OB_ISNULL(row) || row->get_column_count() != columns.count()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       ret = consume(row->storage_datums_);
     }
-  }
-  if (ret == OB_ITER_END) {
-    ret = OB_SUCCESS;
   }
   if (nullptr != iterator) {
     const int reverted = service->revert_scan_iter(iterator);
@@ -160,16 +162,16 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
   return ret;
 }
 
-int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<CoreTableCell> &cells,
-    ObIArray<StoredCoreCell> &stored, transaction::ObTxDesc &tx, const ObTableSchema &schema,
-    const transaction::ObTxReadSnapshot &snapshot, const ObIArray<uint64_t> &columns,
-    ObIAllocator &arena, int64_t deadline, bool schema_versions = false)
+int visit_core_cells(const char *table, int64_t row_id, transaction::ObTxDesc &tx,
+    const ObTableSchema &schema, const transaction::ObTxReadSnapshot &snapshot,
+    const ObIArray<uint64_t> &columns, ObIAllocator &arena, int64_t deadline,
+    const std::function<int(const ObStorageDatum *)> &consume)
 {
   ObNewRange range;
   ObObj start[3];
   ObObj end[3];
   start[0].set_varchar(table);
-  start[0].set_collation_type(schema.get_column_schema(columns.at(0))->get_collation_type());
+  start[0].set_collation_type(schema.get_column_schema(columns.at(TABLE_NAME))->get_collation_type());
   end[0] = start[0];
   for (int i = 1; i < 3; ++i) {
     start[i].set_min_value();
@@ -185,7 +187,16 @@ int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<
   range.border_flag_.set_inclusive_start();
   range.border_flag_.set_inclusive_end();
   return visit_catalog_rows(tx, schema, schema.get_schema_version(), OB_CORE_SCHEMA_VERSION,
-      range, columns, snapshot, arena, deadline, [&](const ObStorageDatum *data) {
+      range, columns, snapshot, arena, deadline, consume);
+}
+
+int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<CoreTableCell> &cells,
+    ObIArray<StoredCoreCell> &stored, transaction::ObTxDesc &tx, const ObTableSchema &schema,
+    const transaction::ObTxReadSnapshot &snapshot, const ObIArray<uint64_t> &columns,
+    ObIAllocator &arena, int64_t deadline, bool schema_versions = false)
+{
+  return visit_core_cells(table, row_id, tx, schema, snapshot, columns, arena, deadline,
+      [&](const ObStorageDatum *data) {
     int ret = OB_SUCCESS;
     const int64_t id = data[ROW_ID].get_int();
     if (id <= 0 || (row_id != 0 && row_id != id)) {
@@ -659,6 +670,68 @@ int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_versio
                    deadline, snapshot))) {
     } else if (OB_FAIL(visit_catalog_rows(tx, schema, OB_CORE_SCHEMA_VERSION, runtime_schema_version,
                    range, columns, snapshot, arena, deadline, consume))) {
+    }
+    return ret;
+  });
+}
+
+int read_core_table_snapshot(const std::function<int(const CoreTableScan &)> &read)
+{
+  return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+    int ret = OB_SUCCESS;
+    ObArenaAllocator arena("CoreHistory");
+    ObTableSchema schema(&arena);
+    ObSEArray<uint64_t, 4> projection;
+    transaction::ObTxReadSnapshot snapshot;
+    auto *transactions = query_transaction_service();
+    prepare_tx_for_statement(tx);
+    if (OB_ISNULL(transactions)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(ObInnerTableSchema::all_core_table_schema(schema))) {
+    } else if (OB_FAIL(get_projection(schema, CORE_COLUMNS, CELL_VALUE + 1, projection))) {
+    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC,
+                   deadline, snapshot))) {
+    } else {
+      ret = read([&](const char *table, const CoreRowVisitor &visit) {
+        ObArenaAllocator bytes("CoreHistoryRow");
+        ObArray<ObCoreTableCell> cells;
+        int64_t row_id = OB_INVALID_INDEX;
+        auto emit = [&]() {
+          return cells.empty() ? OB_SUCCESS : visit(CoreTableRow(row_id, cells));
+        };
+        int status = visit_core_cells(table, 0, tx, schema, snapshot, projection, arena, deadline,
+            [&](const ObStorageDatum *data) {
+          int ret = OB_SUCCESS;
+          const int64_t id = data[ROW_ID].get_int();
+          if (id < 0 || id < row_id) {
+            return OB_INVALID_DATA;
+          }
+          if (id != row_id) {
+            if (OB_FAIL(emit())) {
+              return ret;
+            }
+            cells.reuse();
+            bytes.reuse();
+            row_id = id;
+          }
+          ObCoreTableCell cell;
+          ObCoreTableCell stored;
+          cell.name_ = data[COLUMN_NAME].get_string();
+          if (!data[CELL_VALUE].is_null()) {
+            cell.value_ = data[CELL_VALUE].get_string();
+            if (cell.value_.empty()) {
+              cell.value_ = ObString("");
+            }
+          }
+          if (!cell.is_valid()) {
+            ret = OB_INVALID_DATA;
+          } else if (OB_FAIL(stored.deep_copy(bytes, cell))) {
+          } else if (OB_FAIL(cells.push_back(stored))) {
+          }
+          return ret;
+        });
+        return status == OB_SUCCESS ? emit() : status;
+      });
     }
     return ret;
   });

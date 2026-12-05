@@ -522,6 +522,10 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "//src/oblib:oblib_foundation",
         ],
     ),
+    "core_table_row": struct(
+        hdrs = ["ob_core_table_row.h"],
+        deps = ["//src/oblib:oblib_foundation"],
+    ),
     "sql_persistence_support": struct(
         hdrs = [
             "ob_core_table_proxy.h",
@@ -530,6 +534,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "ob_sql_client_decorator.h",
         ],
         deps = [
+            ":core_table_row",
             "//src/oblib:oblib_foundation",
         ],
     ),

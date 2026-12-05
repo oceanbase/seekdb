@@ -761,7 +761,6 @@ private:
       bool &sys_schema_change);
   int refresh_increment_core_schema_(
       const ObRefreshSchemaStatus &schema_status,
-      ObISQLClient &sql_client,
       const int64_t &local_schema_version,
       const int64_t &core_schema_version);
   int refresh_increment_sys_schema_(
@@ -874,7 +873,6 @@ private:
   int try_fetch_publish_core_schemas(const ObRefreshSchemaStatus &schema_status,
                                      const int64_t core_schema_version,
                                      const int64_t publish_version,
-                                     common::ObISQLClient &sql_client,
                                      bool &core_schema_change);
   int try_fetch_publish_sys_schemas(const ObRefreshSchemaStatus &schema_status,
                                     const int64_t schema_version,

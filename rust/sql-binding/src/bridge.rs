@@ -15,6 +15,7 @@
 use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
 use crate::types::ScalarType;
+use crate::core_history::CoreSchemaHistory;
 use crate::native_connection::{NativeConnection, new_native_connection};
 use crate::values::values_column_name;
 use crate::{
@@ -26,6 +27,21 @@ use crate::{
     QueryContext, Source, StatementContext, TemporalConversionError, TemporalConverter, TemporalKind,
     TemporalValue, ValueRef,
 };
+
+fn core_schema_history(upper: i64) -> Box<CoreSchemaHistory> {
+    Box::new(CoreSchemaHistory::as_of(upper))
+}
+
+impl CoreSchemaHistory {
+    fn retain_revision(&mut self, table: u64, column: u64, version: i64, deleted: bool, slot: &mut usize) -> bool {
+        if let Some(index) = self.retain(table, column, version, deleted) {
+            *slot = index;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 #[cxx::bridge(namespace = "oceanbase::sql::binding")]
 pub(crate) mod ffi {
@@ -118,6 +134,14 @@ pub(crate) mod ffi {
     }
 
     extern "Rust" {
+        type CoreSchemaHistory;
+        fn core_schema_history(upper: i64) -> Box<CoreSchemaHistory>;
+        fn includes_version(self: &CoreSchemaHistory, version: i64) -> bool;
+        fn retain_revision(self: &mut CoreSchemaHistory, table: u64, column: u64, version: i64,
+                           deleted: bool, slot: &mut usize) -> bool;
+        fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
+        fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
+
         type NativeConnection;
         fn new_native_connection(tenant: u64, connection: u32, user: u64, roles: &[u64]) -> Box<NativeConnection>;
         fn native_in_transaction(self: &NativeConnection) -> bool;

@@ -557,10 +557,7 @@ public:
   //get all core table schema
   virtual int get_all_core_table_schema(ObTableSchema &table_schema) = 0;
   //get core table schemas
-  virtual int get_core_table_schemas(
-              common::ObISQLClient &sql_client,
-              const ObRefreshSchemaStatus &schema_status,
-              common::ObArray<ObTableSchema> &core_schemas) = 0;
+  virtual int get_core_table_schemas(int64_t version, common::ObArray<ObTableSchema> &tables) = 0;
 
   virtual int get_sys_table_schemas(
               common::ObISQLClient &sql_client,

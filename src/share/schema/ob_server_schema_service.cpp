@@ -2324,7 +2324,7 @@ int ObServerSchemaService::refresh_full_schema(
             int64_t publish_version = 0;
             if (OB_FAIL(ObSchemaService::gen_core_temp_version(core_schema_version, publish_version))) {
             } else if (OB_FAIL(try_fetch_publish_core_schemas(schema_status, core_schema_version,
-                publish_version, sql_client, core_schema_change))) {
+                publish_version, core_schema_change))) {
             }
           } else {
             core_schema_change = false;
@@ -2537,7 +2537,6 @@ int ObServerSchemaService::check_need_refresh_increment_sys_schema_(
 
 int ObServerSchemaService::refresh_increment_core_schema_(
     const ObRefreshSchemaStatus &schema_status,
-    ObISQLClient &sql_client,
     const int64_t &local_schema_version,
     const int64_t &core_schema_version)
 {
@@ -2554,7 +2553,7 @@ int ObServerSchemaService::refresh_increment_core_schema_(
     if (OB_FAIL(ObSchemaService::gen_core_temp_version(
             core_schema_version, publish_version))) {
     } else if (OB_FAIL(try_fetch_publish_core_schemas(schema_status,
-            core_schema_version, publish_version, sql_client, core_schema_change))) {
+            core_schema_version, publish_version, core_schema_change))) {
     }
   }
   return ret;
@@ -2672,7 +2671,7 @@ int ObServerSchemaService::refresh_increment_schema(
       if (OB_FAIL(check_need_refresh_increment_sys_schema_(
               local_schema_version, core_schema_version, core_schema_change, sys_schema_change))) {
       } else if (core_schema_change && OB_FAIL(refresh_increment_core_schema_(schema_status,
-              sql_client, local_schema_version, core_schema_version))) {
+              local_schema_version, core_schema_version))) {
         LOG_ERROR("failed to refresh core schema", KR(ret), K(schema_status), K(local_schema_version),
               K(core_schema_version), K(core_schema_change));
       } else if (OB_FAIL(get_schema_version_in_inner_table(sql_client, schema_status, schema_version))) {
@@ -2726,7 +2725,6 @@ int ObServerSchemaService::try_fetch_publish_core_schemas(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t core_schema_version,
     const int64_t publish_version,
-    ObISQLClient &sql_client,
     bool &core_schema_change)
 {
   int ret = OB_SUCCESS;
@@ -2735,9 +2733,7 @@ int ObServerSchemaService::try_fetch_publish_core_schemas(
     ret = OB_INNER_STAT_ERROR;
   } else {
     ObArray<ObTableSchema> core_schemas;
-    ObArray<uint64_t> core_table_ids;
-    if (OB_FAIL(schema_service_->get_core_table_schemas(
-        sql_client, schema_status, core_schemas))) {
+    if (OB_FAIL(schema_service_->get_core_table_schemas(INT64_MAX, core_schemas))) {
     } else if (OB_FAIL(check_core_schema_change_(schema_status,
                core_schema_version, core_schema_change))) {
     } else if (core_schema_change) {

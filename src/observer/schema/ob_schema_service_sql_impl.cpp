@@ -16,9 +16,11 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "rust/config.h"
+#include "rust/sql_binding.h"
 #include "ob_schema_service_sql_impl.h"
 #include <inttypes.h>
 #include "share/ob_core_table_cells.h"
+#include "share/ob_core_table_proxy.h"
 #include "share/ob_share_util.h"
 // TODO, move basic structs to ob_schema_struct.h
 #include "observer/schema/ob_schema_retrieve_utils.h"
@@ -276,7 +278,7 @@ int ObSchemaServiceSQLImpl::get_core_table_schema(
     ObArray<ObTableSchema> core_schemas;
     const ObTableSchema *target_schema = NULL;
     if (OB_FAIL(get_core_table_schemas_at_version(
-            sql_client, schema_status, schema_version, core_schemas))) {
+            sql_client, schema_version, core_schemas))) {
     } else {
       FOREACH_CNT_X(core_schema, core_schemas, OB_SUCC(ret)) {
         if (OB_ISNULL(core_schema)) {
@@ -304,39 +306,29 @@ int ObSchemaServiceSQLImpl::get_core_table_schema(
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::get_core_table_schemas(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    ObArray<ObTableSchema> &core_schemas)
+int ObSchemaServiceSQLImpl::get_core_table_schemas(int64_t version, ObArray<ObTableSchema> &tables)
 {
-  return get_core_table_schemas_at_version(
-      sql_client, schema_status, INT64_MAX, core_schemas);
+  return read_core_table_snapshot([&](const CoreTableScan &scan) {
+    return load_core_table_schemas(scan, version, tables);
+  });
 }
 
 int ObSchemaServiceSQLImpl::get_core_table_schemas_at_version(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObArray<ObTableSchema> &core_schemas)
+    ObISQLClient &client, int64_t version, ObArray<ObTableSchema> &tables)
 {
-  int ret = OB_SUCCESS;
-  if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-  } else if (schema_version <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_core_table_priorities(sql_client, schema_status, schema_version, core_schemas))) {
-  } else if (core_schemas.count() > 0) {
-    if (OB_FAIL(get_core_table_columns(sql_client, schema_status, schema_version, core_schemas))) {
-    } else {
-      // mock partition array
-      for (int64_t i = 0; OB_SUCC(ret) && i < core_schemas.count(); i++) {
-        ObTableSchema &core_schema = core_schemas.at(i);
-        if (OB_FAIL(try_mock_partition_array(core_schema))) {
-        }
-      }
-    }
+  if (client.get_connection() == nullptr) {
+    return get_core_table_schemas(version, tables);
   }
-  return ret;
+  // A DDL caller can have unpublished history rows in its own transaction.
+  return load_core_table_schemas([&](const char *name, const CoreRowVisitor &visit) {
+    ObCoreTableProxy history(name, client);
+    int ret = history.load();
+    const auto &rows = history.get_all_row();
+    for (int64_t i = 0; OB_SUCC(ret) && i < rows.count(); ++i) {
+      ret = visit(rows.at(i));
+    }
+    return ret;
+  }, version, tables);
 }
 
 int ObSchemaServiceSQLImpl::get_sys_table_schemas(
@@ -432,174 +424,80 @@ int ObSchemaServiceSQLImpl::gen_runtime_new_schema_version_(const int64_t refres
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::get_core_table_priorities(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObArray<ObTableSchema> &core_schemas)
+template <typename Schema, typename Decode, typename ColumnId>
+static int collect_core_revisions(const CoreTableScan &scan, const char *name,
+    sql::binding::CoreSchemaHistory &history, ObArray<Schema> &schemas, Decode decode, ColumnId column_id)
+{
+  return scan(name, [&](const CoreTableRow &row) {
+    int ret = OB_SUCCESS;
+    int64_t version = 0;
+    if (OB_FAIL(row.get_int("schema_version", version))) {
+    } else if (history.includes_version(version)) {
+      Schema schema;
+      bool deleted = false;
+      size_t slot = 0;
+      if (OB_FAIL(decode(row, schema, deleted))) {
+      } else if (history.retain_revision(schema.get_table_id(), column_id(schema), version, deleted, slot)) {
+        if (slot == static_cast<size_t>(schemas.count())) {
+          ret = schemas.push_back(schema);
+        } else {
+          ret = schemas.at(slot).assign(schema);
+        }
+      }
+    }
+    return ret;
+  });
+}
+
+int ObSchemaServiceSQLImpl::load_core_table_schemas(
+    const CoreTableScan &scan, int64_t version, ObArray<ObTableSchema> &tables)
 {
   int ret = OB_SUCCESS;
-  ObArray<ObTableSchema *> temp_table_schema_ptrs;
-  ObArray<ObTableSchema> temp_table_schemas;
-  ObArray<int64_t> temp_schema_versions;
-  ObArray<bool> temp_is_deleted;
-  core_schemas.reset();
-  const char *table_name = NULL;
-  
+  tables.reset();
   if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ObSchemaUtils::get_all_table_history_name(table_name,
-                                                               schema_service_))) {
+    return OB_NOT_INIT;
+  } else if (version <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const char *name = nullptr;
+  auto history = sql::binding::core_schema_history(version);
+  ObArray<ObTableSchema> table_rows;
+  if (OB_FAIL(ObSchemaUtils::get_all_table_history_name(name, schema_service_))) {
+  } else if (OB_FAIL(collect_core_revisions(scan, name, *history, table_rows,
+      [](const CoreTableRow &row, ObTableSchema &table, bool &deleted) {
+        return ObSchemaRetrieveUtils::fill_table_schema(true, row, table, deleted);
+      }, [](const ObTableSchema &) { return 0; }))) {
   } else {
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-    ObCoreTableProxy core_kv(table_name, sql_client_retry_weak);
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(core_kv.load())) {
-    } else {
-      ObTableSchema core_schema;
-      while (OB_SUCC(ret)) {
-        const ObCoreTableProxy::Row *priority_row = NULL;
-        if (OB_FAIL(core_kv.next())) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-            break;
-          } else {
-          }
-        } else if (OB_FAIL(core_kv.get_cur_row(priority_row))) {
-        } else if (NULL == priority_row) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          core_schema.reset();
-          const bool check_deleted = true;
-          bool is_deleted = false;
-          int64_t row_schema_version = OB_INVALID_VERSION;
-          if (OB_FAIL(priority_row->get_int("schema_version", row_schema_version))) {
-          } else if (row_schema_version > schema_version) {
-            // The history row is newer than the requested schema snapshot.
-          } else if (OB_FAIL(ObSchemaRetrieveUtils::fill_table_schema(
-                         check_deleted, *priority_row, core_schema, is_deleted))) {
-          } else {
-            int64_t idx = 0;
-            for (; idx < temp_table_schemas.count(); ++idx) {
-              if (temp_table_schemas.at(idx).get_table_id() == core_schema.get_table_id()) {
-                break;
-              }
-            }
-            if (idx == temp_table_schemas.count()) {
-              if (OB_FAIL(temp_table_schemas.push_back(core_schema))) {
-              } else if (OB_FAIL(temp_schema_versions.push_back(row_schema_version))) {
-              } else if (OB_FAIL(temp_is_deleted.push_back(is_deleted))) {
-              }
-            } else if (row_schema_version > temp_schema_versions.at(idx)) {
-              if (OB_FAIL(temp_table_schemas.at(idx).assign(core_schema))) {
-              } else {
-                temp_schema_versions.at(idx) = row_schema_version;
-                temp_is_deleted.at(idx) = is_deleted;
-              }
-            }
-          }
-        }
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < temp_table_schemas.count(); ++i) {
-        if (temp_is_deleted.at(i)
-            || OB_ALL_CORE_TABLE_TID == temp_table_schemas.at(i).get_table_id()) {
-          // __all_core_table is hard coded; deleted schemas are invisible at this version.
-        } else if (OB_FAIL(temp_table_schema_ptrs.push_back(&temp_table_schemas.at(i)))) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        lib::ob_sort(temp_table_schema_ptrs.begin(), temp_table_schema_ptrs.end(), cmp_table_id);
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < temp_table_schema_ptrs.count(); ++i) {
-        if (OB_FAIL(core_schemas.push_back(*(temp_table_schema_ptrs.at(i))))) {
-        }
+    for (size_t slot : history->visible_tables()) {
+      const auto &table = table_rows.at(slot);
+      if (table.get_table_id() != OB_ALL_CORE_TABLE_TID && OB_FAIL(tables.push_back(table))) {
+        break;
       }
     }
   }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_core_table_columns(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObArray<ObTableSchema> &core_schemas)
-{
-  int ret = OB_SUCCESS;
-  
-  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-  ObCoreTableProxy core_kv(OB_ALL_COLUMN_HISTORY_TNAME, sql_client_retry_weak);
-  if (OB_FAIL(core_kv.load())) {
-  } else {
-    ObArray<ObColumnSchemaV2> latest_columns;
-    ObArray<int64_t> latest_schema_versions;
-    ObArray<bool> latest_is_deleted;
-    while (OB_SUCC(ret)) {
-      const ObCoreTableProxy::Row *column_row = NULL;
-      if (OB_FAIL(core_kv.next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
+  if (OB_SUCC(ret) && !tables.empty()) {
+    auto columns = sql::binding::core_schema_history(version);
+    ObArray<ObColumnSchemaV2> column_rows;
+    if (OB_FAIL(collect_core_revisions(scan, OB_ALL_COLUMN_HISTORY_TNAME, *columns, column_rows,
+        [](const CoreTableRow &row, ObColumnSchemaV2 &column, bool &deleted) {
+          return ObSchemaRetrieveUtils::fill_column_schema(true, row, column, deleted);
+        }, [](const ObColumnSchemaV2 &column) { return column.get_column_id(); }))) {
+    } else {
+      for (size_t slot : columns->visible_columns()) {
+        const auto &column = column_rows.at(slot);
+        auto table = std::lower_bound(tables.begin(), tables.end(), column.get_table_id(),
+            [](const ObTableSchema &table, uint64_t id) { return table.get_table_id() < id; });
+        if (table != tables.end() && table->get_table_id() == column.get_table_id()
+            && OB_FAIL(table->add_column(column))) {
           break;
-        } else {
         }
-      } else if (OB_FAIL(core_kv.get_cur_row(column_row))) {
-      } else if (NULL == column_row) {
+      }
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < tables.count(); ++i) {
+      if (tables.at(i).get_column_count() == 0) {
         ret = OB_ERR_UNEXPECTED;
       } else {
-        ObColumnSchemaV2 column_schema;
-        const bool check_deleted = true;
-        bool is_deleted = false;
-        int64_t row_schema_version = OB_INVALID_VERSION;
-        if (OB_FAIL(column_row->get_int("schema_version", row_schema_version))) {
-        } else if (row_schema_version > schema_version) {
-          // The history row is newer than the requested schema snapshot.
-        } else if (OB_FAIL(ObSchemaRetrieveUtils::fill_column_schema(
-                       check_deleted, *column_row, column_schema, is_deleted))) {
-        } else {
-          int64_t idx = 0;
-          for (; idx < latest_columns.count(); ++idx) {
-            if (latest_columns.at(idx).get_table_id() == column_schema.get_table_id()
-                && latest_columns.at(idx).get_column_id() == column_schema.get_column_id()) {
-              break;
-            }
-          }
-          if (idx == latest_columns.count()) {
-            if (OB_FAIL(latest_columns.push_back(column_schema))) {
-            } else if (OB_FAIL(latest_schema_versions.push_back(row_schema_version))) {
-            } else if (OB_FAIL(latest_is_deleted.push_back(is_deleted))) {
-            }
-          } else if (row_schema_version > latest_schema_versions.at(idx)) {
-            if (OB_FAIL(latest_columns.at(idx).assign(column_schema))) {
-            } else {
-              latest_schema_versions.at(idx) = row_schema_version;
-              latest_is_deleted.at(idx) = is_deleted;
-            }
-          }
-        }
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < latest_columns.count(); ++i) {
-      if (!latest_is_deleted.at(i)) {
-        bool table_found = false;
-        FOREACH_CNT_X(core_schema, core_schemas, OB_SUCCESS == ret) {
-          if (latest_columns.at(i).get_table_id() == core_schema->get_table_id()) {
-            table_found = true;
-            if (OB_FAIL(core_schema->add_column(latest_columns.at(i)))) {
-            }
-            break;
-          }
-        }
-        if (OB_SUCC(ret) && !table_found) {
-          LOG_DEBUG("column belongs to an invisible core table",
-                    K(schema_version), K(latest_columns.at(i)));
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      FOREACH_CNT_X(core_schema, core_schemas, OB_SUCCESS == ret) {
-        if (core_schema->get_column_count() <= 0) {
-          ret = OB_ERR_UNEXPECTED;
-        }
+        ret = try_mock_partition_array(tables.at(i));
       }
     }
   }
@@ -714,7 +612,7 @@ int ObSchemaServiceSQLImpl::get_table_schema_from_inner_table(
   } else {
     if (is_core_table(table_id)) {
       ObArray<ObTableSchema> core_schemas;
-      if (OB_FAIL(get_core_table_schemas(sql_client, schema_status, core_schemas))) {
+      if (OB_FAIL(get_core_table_schemas_at_version(sql_client, INT64_MAX, core_schemas))) {
       } else {
         const ObTableSchema *dst_schema = NULL;
         FOREACH_CNT_X(core_schema, core_schemas, OB_SUCCESS == ret) {

@@ -23,6 +23,7 @@
 #include "common/ob_timeout_ctx.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/ob_max_id_fetcher.h"
+#include "share/ob_core_table_cells.h"
 #include "share/schema/ob_schema_service.h"
 #include "share/schema/ob_database_sql_service.h"
 #include "share/schema/ob_table_sql_service.h"
@@ -62,11 +63,6 @@ class ObMockFKParentTableSchema;
 
 class ObSchemaServiceSQLImpl : public ObSchemaService
 {
-private:
-  static bool cmp_table_id(const ObTableSchema *a, const ObTableSchema *b)
-  {
-    return a->get_table_id() < b->get_table_id();
-  }
 public:
   const static int64_t MAX_IN_QUERY_PER_TIME = 100L; //FIXME@xiyu:change from 1000 to 100 for debugging
   const static int64_t MAX_BATCH_PART_NUM = 5000;
@@ -118,9 +114,7 @@ public:
   virtual ObClusterSchemaStatus get_cluster_schema_status() const override
   { return ATOMIC_LOAD(&cluster_schema_status_); }
   // get schemas of core tables, need get from kv table
-  int get_core_table_schemas(common::ObISQLClient &sql_client,
-                             const ObRefreshSchemaStatus &schema_status,
-                             common::ObArray<ObTableSchema> &core_schemas);
+  int get_core_table_schemas(int64_t version, common::ObArray<ObTableSchema> &tables) override;
   int get_core_table_schema(const ObRefreshSchemaStatus &schema_status,
                             const uint64_t table_id,
                             const int64_t schema_version,
@@ -467,21 +461,13 @@ public:
 
 private:
   int get_core_table_schemas_at_version(common::ObISQLClient &sql_client,
-                                        const ObRefreshSchemaStatus &schema_status,
                                         const int64_t schema_version,
                                         common::ObArray<ObTableSchema> &core_schemas);
   bool check_inner_stat();
   int fetch_new_schema_id_(const share::ObMaxIdType max_id_type,
       uint64_t &new_schema_id);
 
-  int get_core_table_priorities(common::ObISQLClient &sql_client,
-                                const ObRefreshSchemaStatus &schema_status,
-                                const int64_t schema_version,
-                                common::ObArray<ObTableSchema> &core_schemas);
-  int get_core_table_columns(common::ObISQLClient &sql_client,
-                             const ObRefreshSchemaStatus &schema_status,
-                             const int64_t schema_version,
-                             common::ObArray<ObTableSchema> &core_schemas);
+  int load_core_table_schemas(const CoreTableScan &scan, int64_t version, common::ObArray<ObTableSchema> &tables);
 
   // get schemas of sys tables and user tables, read from schema related core tables
   int get_not_core_table_schemas(const ObRefreshSchemaStatus &schema_status,
