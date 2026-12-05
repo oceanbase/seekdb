@@ -390,13 +390,6 @@ public:
       const char *tname,
       common::ObISQLClient &proxy,
       ObVecIndexTaskCtxArray &task);
-  static int clear_history_expire_task_record(const int64_t batch_size,
-      common::ObMySQLTransaction &proxy,
-      int64_t &clear_rows);
-  static int move_task_to_history_table(
-      const int64_t batch_size,
-      common::ObMySQLTransaction &proxy,
-      int64_t &move_rows);
   static int resume_task_from_inner_table(bool startup, storage::ObLS *ls, ObVecIndexAsyncTaskOption &tasks);
   static int find_finished_task(int64_t task_id, bool &found);
   static int get_table_id_from_adapter(

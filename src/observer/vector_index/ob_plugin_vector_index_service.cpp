@@ -909,7 +909,7 @@ int ObPluginVectorIndexService::alloc_vec_async_task_sched()
   } else if (OB_ISNULL(buf = ob_malloc(sizeof(ObVecAsyncTaskScheduler), attr))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (FALSE_IT(vec_async_task_sched_ = new(buf) ObVecAsyncTaskScheduler())) {
-  } else if (OB_FAIL(vec_async_task_sched_->init(*GCTX.sql_proxy_))) {
+  } else if (OB_FAIL(vec_async_task_sched_->init())) {
   }
   if (OB_FAIL(ret)) {
     if (OB_NOT_NULL(vec_async_task_sched_)) {

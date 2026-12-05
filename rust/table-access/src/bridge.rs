@@ -667,6 +667,8 @@ pub(crate) mod ffi {
         fn visit_ddl_recovery_tasks(sink: &DdlTaskSink) -> i32;
         fn with_ddl_recovery_lock(task_id: i64, action: &DdlTaskAction) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
+        fn archive_vector_task_batch(moved: &mut usize) -> i32;
+        fn expire_vector_task_history(now_micros: i64) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
         fn read_grants(
             table_level: bool,
@@ -2234,4 +2236,20 @@ fn find_vector_task_history(task_id: i64, sink: &ffi::VectorTaskSink, found: &mu
         }
         Err(error) => error.code(),
     }
+}
+
+fn archive_vector_task_batch(moved: &mut usize) -> i32 {
+    match crate::vector_tasks::archive_batch() {
+        Ok(count) => {
+            *moved = count;
+            0
+        }
+        Err(error) => error.code(),
+    }
+}
+
+fn expire_vector_task_history(now_micros: i64) -> i32 {
+    crate::vector_tasks::expire_history(now_micros)
+        .err()
+        .map_or(0, Error::code)
 }

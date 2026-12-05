@@ -255,53 +255,6 @@ int ObVecIndexAsyncTaskUtil::get_table_ids(ObIArray<uint64_t> &table_id_array)
   return ret;
 }
 
-int ObVecIndexAsyncTaskUtil::clear_history_expire_task_record(const int64_t batch_size,
-    common::ObMySQLTransaction& proxy,
-    int64_t &clear_rows)
-{
-  int ret = OB_SUCCESS;
-  const int64_t now = ObTimeUtility::current_time();
-  int64_t delete_timestamp = now - ObVectorIndexHistoryTask::OB_VEC_INDEX_TASK_HISTORY_SAVE_TIME_US;
-  clear_rows = 0;
-  ObSqlString sql;
-
-  if (OB_FAIL(sql.assign_fmt("DELETE FROM %s WHERE gmt_modified < usec_to_time(%" PRId64 ") LIMIT %" PRId64 " ",
-                              share::OB_ALL_VECTOR_INDEX_TASK_HISTORY_TNAME,
-                              delete_timestamp,
-                              batch_size))) {
-  } else if (OB_FAIL(proxy.write(sql.ptr(), clear_rows))) {
-  } else {
-  }
-  return ret;
-}
-
-// move finish task to history table no matter task is succ or failed
-int ObVecIndexAsyncTaskUtil::move_task_to_history_table(
-    const int64_t batch_size,
-    common::ObMySQLTransaction& proxy,
-    int64_t &move_rows)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  int64_t insert_rows = 0;
-  int64_t delete_rows = 0;
-
-  if (OB_FAIL(sql.assign_fmt("REPLACE INTO %s SELECT * FROM %s WHERE status = 3 ORDER BY gmt_create LIMIT %" PRId64 "",
-              share::OB_ALL_VECTOR_INDEX_TASK_HISTORY_TNAME,
-              share::OB_ALL_VECTOR_INDEX_TASK_TNAME,
-              batch_size))) {
-  } else if (OB_FAIL(proxy.write(sql.ptr(), insert_rows))) {
-  } else if (OB_FAIL(sql.assign_fmt("DELETE FROM %s"
-          " WHERE status = 3 AND gmt_modified <= (SELECT gmt_modified FROM %s ORDER BY gmt_modified desc LIMIT 1)",
-          share::OB_ALL_VECTOR_INDEX_TASK_TNAME,
-          share::OB_ALL_VECTOR_INDEX_TASK_HISTORY_TNAME))) {
-  } else if (OB_FAIL(proxy.write(sql.ptr(), delete_rows))) {
-  } else {
-    move_rows = delete_rows;
-  }
-  return ret;
-}
-
 // batch insert (default 10)
 int ObVecIndexAsyncTaskUtil::batch_insert_vec_task(
     const char* tname,

@@ -14,9 +14,14 @@
 
 //! Stored tasks consumed by the vector index scheduler.
 
-use crate::{read_for_update, read_transaction, CatalogTable, Error, ProjectedRow, Result};
+use std::collections::{BTreeMap, BTreeSet};
 
-const FIELDS: &[&str] = &[
+use crate::{
+    read_for_update, read_transaction, tables::live_table_version, write_transaction, CatalogTable,
+    Error, FieldValue, ProjectedRow, Result,
+};
+
+const FIELDS: [&str; 11] = [
     "table_id",
     "tablet_id",
     "task_id",
@@ -26,7 +31,14 @@ const FIELDS: &[&str] = &[
     "target_scn",
     "ret_code",
     "trace_id",
+    "gmt_create",
+    "gmt_modified",
 ];
+const TASK_FIELDS: &[&str] = FIELDS.split_at(9).0;
+const FINISHED: i64 = 3;
+const ARCHIVE_BATCH_SIZE: usize = 1024;
+const EXPIRE_BATCH_SIZE: usize = 4096;
+const RETENTION_MICROS: i64 = 7 * 24 * 60 * 60 * 1_000_000;
 
 #[derive(Clone, Copy)]
 pub enum Scope {
@@ -88,7 +100,7 @@ pub fn resume(
     let table = CatalogTable::VectorTasks;
     match mode {
         Recovery::PollManual => read_transaction(|reader| {
-            reader.scan(table, FIELDS, |row| {
+            reader.scan(table, TASK_FIELDS, |row| {
                 if scope.includes(integer(&row, 1)?)
                     && row.integer(4)? == Some(1)
                     && row.integer(5)? == Some(0)
@@ -102,7 +114,7 @@ pub fn resume(
             |statement| {
                 let mut keys = Vec::new();
                 let mut rows = Vec::new();
-                statement.reader().scan(table, FIELDS, |row| {
+                statement.reader().scan(table, TASK_FIELDS, |row| {
                     let tablet = integer(&row, 1)?;
                     if scope.includes(tablet) {
                         keys.push([integer(&row, 0)?, tablet, integer(&row, 2)?]);
@@ -122,7 +134,7 @@ pub fn resume(
 /// Each call obtains its own committed snapshot, as the scheduler polls again.
 pub fn history(task_id: i64, visit: impl FnOnce(Task) -> Result<()>) -> Result<bool> {
     read_transaction(|reader| {
-        let first = reader.find_first(CatalogTable::VectorTaskHistory, None, FIELDS, |row| {
+        let first = reader.find_first(CatalogTable::VectorTaskHistory, None, TASK_FIELDS, |row| {
             if Scope::Local.includes(integer(&row, 1)?) && integer(&row, 2)? == task_id {
                 Task::read(&row).map(Some)
             } else {
@@ -134,5 +146,130 @@ pub fn history(task_id: i64, visit: impl FnOnce(Task) -> Result<()>) -> Result<b
         visit(task)?;
         crate::checked(ret_code as i32)?;
         Ok(true)
+    })
+}
+
+struct StoredTask {
+    key: [i64; 3],
+    values: [Option<i64>; 5],
+    trace: Option<Vec<u8>>,
+    created: Option<i64>,
+    modified: Option<i64>,
+}
+
+impl StoredTask {
+    fn read(row: &ProjectedRow<'_>) -> Result<Self> {
+        Ok(Self {
+            key: [integer(row, 0)?, integer(row, 1)?, integer(row, 2)?],
+            values: [
+                row.integer(3)?,
+                row.integer(4)?,
+                row.integer(5)?,
+                row.integer(6)?,
+                row.integer(7)?,
+            ],
+            trace: row.bytes(8)?.map(<[u8]>::to_vec),
+            created: row.timestamp_micros(9)?,
+            modified: row.timestamp_micros(10)?,
+        })
+    }
+
+    fn fields(&self) -> [(&'static str, FieldValue<'_>); FIELDS.len()] {
+        use FieldValue::{Bytes, Integer, Null, TimestampMicros};
+        let integer = |index: usize| self.values[index].map_or(Null, Integer);
+        let values = [
+            Integer(self.key[0]),
+            Integer(self.key[1]),
+            Integer(self.key[2]),
+            integer(0),
+            integer(1),
+            integer(2),
+            integer(3),
+            integer(4),
+            self.trace.as_deref().map_or(Null, Bytes),
+            self.created.map_or(Null, TimestampMicros),
+            self.modified.map_or(Null, TimestampMicros),
+        ];
+        std::array::from_fn(|index| (FIELDS[index], values[index]))
+    }
+}
+
+/// Archive one batch in creation order. Delete a current row only after its
+/// own history row has been written in the same transaction.
+pub fn archive_batch() -> Result<usize> {
+    use CatalogTable::{VectorTaskHistory as History, VectorTasks as Current};
+
+    write_transaction(|statement| {
+        let reader = statement.reader();
+        let mut batch = BTreeMap::new();
+        reader.scan(Current, &FIELDS, |row| {
+            if row.integer(5)? == Some(FINISHED) {
+                let task = StoredTask::read(&row)?;
+                batch.insert((task.created, task.key), task);
+                if batch.len() > ARCHIVE_BATCH_SIZE {
+                    let _ = batch.pop_last();
+                }
+            }
+            Ok(())
+        })?;
+        if batch.is_empty() {
+            return Ok(0);
+        }
+
+        let keys: BTreeSet<_> = batch.values().map(|task| task.key).collect();
+        let mut previous = BTreeMap::new();
+        reader.scan(History, &FIELDS, |row| {
+            let key = [integer(&row, 0)?, integer(&row, 1)?, integer(&row, 2)?];
+            if keys.contains(&key) {
+                previous.insert(key, StoredTask::read(&row)?);
+            }
+            Ok(())
+        })?;
+        let current_version = live_table_version(&reader, Current)?;
+        let history_version = live_table_version(&reader, History)?;
+        let locked_keys: Vec<_> = keys.into_iter().collect();
+        statement.lock_integer_keys(Current, &locked_keys)?;
+        for task in batch.values() {
+            let after = task.fields();
+            if let Some(old) = previous.get(&task.key) {
+                let before = old.fields();
+                let columns = std::array::from_fn::<_, { FIELDS.len() }, _>(|index| {
+                    (FIELDS[index], before[index].1, after[index].1)
+                });
+                statement.update_tuple(History, history_version, columns)?;
+            } else {
+                statement.insert_tuple(History, history_version, after)?;
+            }
+            statement.delete_tuple(Current, current_version, after)?;
+        }
+        Ok(batch.len())
+    })
+}
+
+/// Expire at most one batch per maintenance pass. A NULL modification time
+/// never qualifies for expiration.
+pub fn expire_history(now_micros: i64) -> Result<()> {
+    let table = CatalogTable::VectorTaskHistory;
+    let cutoff = now_micros
+        .checked_sub(RETENTION_MICROS)
+        .ok_or(Error::InvalidArgument)?;
+    write_transaction(|statement| {
+        let reader = statement.reader();
+        let mut expired = Vec::new();
+        reader.scan(table, &FIELDS, |row| {
+            if expired.len() < EXPIRE_BATCH_SIZE
+                && row.timestamp_micros(10)?.is_some_and(|time| time < cutoff)
+            {
+                expired.push(StoredTask::read(&row)?);
+            }
+            Ok(())
+        })?;
+        if !expired.is_empty() {
+            let version = live_table_version(&reader, table)?;
+            for task in expired {
+                statement.delete_tuple(table, version, task.fields())?;
+            }
+        }
+        Ok(())
     })
 }

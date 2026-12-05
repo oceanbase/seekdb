@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SERVER
 
+#include "rust/table_access.h"
 #include "share/ob_server_struct.h"
 #include "data_plane/vector/ob_i_vector_index_runtime.h"
 #include "observer/vector_index/ob_vector_index_async_task.h"
@@ -56,67 +57,39 @@ void ObVectorIndexHistoryTask::do_work()
 
 int ObVectorIndexHistoryTask::clear_history_task()
 {
-  int ret = OB_SUCCESS;
-
-  const int64_t batch_size = OB_VEC_INDEX_TASK_DEL_COUNT_PER_TASK; // 4096
-  int64_t affect_rows = 0;
-  ObMySQLTransaction trans;
-  if (OB_ISNULL(sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (is_paused_) {
-    ret = OB_EAGAIN;
+  if (is_paused_) {
+    const int ret = OB_EAGAIN;
     FLOG_INFO("exit timer task once cuz leader switch", KR(ret));
-  } else if (OB_FAIL(trans.start(sql_proxy_))) {
-  } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::clear_history_expire_task_record(batch_size, trans, affect_rows))) {
-  } else {
+    return ret;
   }
-  if (trans.is_started()) {
-    int tmp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-      LOG_ERROR("fail to commit trans", KR(ret), K(tmp_ret));
-      ret = OB_SUCC(ret) ? tmp_ret : ret;
-    }
-  }
-  return ret;
+  return table_access::expire_vector_task_history(ObTimeUtility::current_time());
 }
 
 
 // batch move all
 int ObVectorIndexHistoryTask::move_task_to_history_table()
 {
-  int ret = OB_SUCCESS;
-  int64_t batch_size = OB_VEC_INDEX_TASK_MOVE_BATCH_SIZE;
-  int64_t move_rows = batch_size;
-  if (OB_ISNULL(sql_proxy_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    while (OB_SUCC(ret) && move_rows != 0) {
-      ObMySQLTransaction trans;
-      if (is_paused_) {
-        ret = OB_EAGAIN;
-        FLOG_INFO("exit timer task once cuz leader switch", K(ret));
-      } else if (OB_FAIL(trans.start(sql_proxy_))) {
-      } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::move_task_to_history_table(batch_size, trans, move_rows))) {
-      }
-      if (trans.is_started()) {
-        int tmp_ret = OB_SUCCESS;
-        if (OB_SUCCESS != (tmp_ret = trans.end(OB_SUCC(ret)))) {
-          LOG_ERROR("fail to commit trans", KR(ret), K(tmp_ret));
-          ret = OB_SUCC(ret) ? tmp_ret : ret;
-        }
-      }
+  size_t moved = 0;
+  do {
+    if (is_paused_) {
+      const int ret = OB_EAGAIN;
+      FLOG_INFO("exit timer task once cuz leader switch", KR(ret));
+      return ret;
     }
-  }
-  return ret;
+    const int ret = table_access::archive_vector_task_batch(moved);
+    if (ret != OB_SUCCESS) {
+      return ret;
+    }
+  } while (moved != 0);
+  return OB_SUCCESS;
 }
 
-int ObVectorIndexHistoryTask::init(common::ObMySQLProxy &sql_proxy)
+int ObVectorIndexHistoryTask::init()
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else {
-    sql_proxy_ = &sql_proxy;
     disable_timeout_check();
     is_inited_ = true;
   }
@@ -135,14 +108,14 @@ void ObVectorIndexHistoryTask::pause()
 
 // ---------------------------------- ObVecAsyncTaskScheduler -----------------------------------------//
 
-int ObVecAsyncTaskScheduler::init(ObMySQLProxy &sql_proxy)
+int ObVecAsyncTaskScheduler::init()
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(timer_.init(
       "VecIdxManager", common::ObMemAttr("VecIdxManager")))) {
-  } else if (OB_FAIL(vec_history_task_.init(sql_proxy))) {
+  } else if (OB_FAIL(vec_history_task_.init())) {
   } else {
     is_inited_ = true;
 
