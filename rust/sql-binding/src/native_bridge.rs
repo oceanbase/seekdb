@@ -259,13 +259,6 @@ pub(crate) mod ffi {
         case_mode: i32,
     }
 
-    struct NativeDatabaseDefinition {
-        id: u64,
-        version: i64,
-        name: Vec<u8>,
-        recycled: bool,
-    }
-
     struct NativeTableDefinition {
         id: u64,
         version: i64,
@@ -393,7 +386,6 @@ pub(crate) mod ffi {
         type NativeCatalog;
         fn native_catalog_stamp(stamp: &mut NativeCatalogStamp) -> i32;
         fn open_native_catalog(stamp: &mut NativeCatalogStamp, code: &mut i32) -> UniquePtr<NativeCatalog>;
-        fn databases(self: Pin<&mut NativeCatalog>, out: &mut Vec<NativeDatabaseDefinition>) -> i32;
         fn tables(
             self: Pin<&mut NativeCatalog>,
             database_id: u64,

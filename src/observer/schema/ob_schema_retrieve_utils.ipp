@@ -2418,25 +2418,6 @@ int ObSchemaRetrieveUtils::fill_table_schema(const bool check_deleted,
 }
 
 template<typename T>
-int ObSchemaRetrieveUtils::fill_database_schema(T &result,
-    ObSimpleDatabaseSchema &database_schema,
-    bool &is_deleted)
-{
-  int ret = common::OB_SUCCESS;
-  database_schema.reset();
-  is_deleted = false;
-
-
-  EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, database_id, database_schema, int64_t);
-  EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  if (!is_deleted) {
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, schema_version, database_schema, int64_t);
-    EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, database_name, database_schema);
-  }
-  return ret;
-}
-
-template<typename T>
 int ObSchemaRetrieveUtils::fill_outline_schema(T &result,
     ObSimpleOutlineSchema &outline_schema,
     bool &is_deleted)

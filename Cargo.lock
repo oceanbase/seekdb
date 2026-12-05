@@ -1855,6 +1855,7 @@ dependencies = [
  "sql-parser",
  "sql-scalar",
  "sql-types",
+ "table-access",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "rust/config.h"
 #include "rust/native_sql.h"
+#include "rust/table_access.h"
 #include "ob_schema_service_sql_impl.h"
 #include <inttypes.h>
 #include "share/ob_core_table_cells.h"
@@ -3102,7 +3103,35 @@ int ObSchemaServiceSQLImpl::fetch_tables(
   }
 
 FETCH_SCHEMAS_FUNC_DEFINE(user, ObSimpleUserSchema, OB_ALL_USER_HISTORY_TNAME);
-FETCH_SCHEMAS_FUNC_DEFINE(database, ObSimpleDatabaseSchema, OB_ALL_DATABASE_HISTORY_TNAME);
+int ObSchemaServiceSQLImpl::fetch_databases(ObISQLClient &, const ObRefreshSchemaStatus &,
+    const int64_t schema_version, ObIArray<ObSimpleDatabaseSchema> &schemas,
+    const SchemaKey *keys, const int64_t count)
+{
+  rust::Vec<uint64_t> ids;
+  if (keys != nullptr && count > 0) {
+    ids.reserve(count);
+    for (int64_t i = 0; i < count; ++i) {
+      ids.push_back(keys[i].database_id_);
+    }
+  }
+  rust::Vec<table_access::DatabaseRecord> rows;
+  const int read_status = table_access::read_database_history(schema_version, {ids.data(), ids.size()}, rows);
+  ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
+  int ret = OB_SUCCESS;
+  for (const auto &row : rows) {
+    ObSimpleDatabaseSchema schema(&arena);
+    schema.set_database_id(row.id);
+    schema.set_schema_version(row.version);
+    const ObString name(static_cast<int32_t>(row.name.size()), reinterpret_cast<const char *>(row.name.data()));
+    if (OB_FAIL(schema.set_database_name(name)) || OB_FAIL(schemas.push_back(schema))) {
+      return ret;
+    }
+    schema.reset();
+    arena.reuse();
+  }
+  return read_status;
+}
+
 FETCH_SCHEMAS_FUNC_DEFINE(outline, ObSimpleOutlineSchema, OB_ALL_OUTLINE_HISTORY_TNAME);
 FETCH_SCHEMAS_FUNC_DEFINE(package, ObSimplePackageSchema, OB_ALL_PACKAGE_HISTORY_TNAME);
 FETCH_SCHEMAS_FUNC_DEFINE(routine, ObSimpleRoutineSchema, OB_ALL_ROUTINE_HISTORY_TNAME);

@@ -121,24 +121,6 @@ std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &stamp, in
   return result;
 }
 
-int32_t NativeCatalog::databases(rust::Vec<NativeDatabaseDefinition> &out) noexcept
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<const ObDatabaseSchema *, 16> databases;
-  if (OB_FAIL(state_->guard.get_database_schemas_in_runtime(databases))) {
-  } else {
-    out.reserve(databases.count());
-    for (const auto *database : databases) {
-      if (nullptr == database) {
-        return OB_ERR_UNEXPECTED;
-      }
-      out.push_back({database->get_database_id(), database->get_schema_version(),
-          copy_name(database->get_database_name_str()), database->is_in_recyclebin()});
-    }
-  }
-  return ret;
-}
-
 int32_t NativeCatalog::tables(uint64_t database_id, rust::Vec<NativeTableDefinition> &out) noexcept
 {
   int ret = OB_SUCCESS;

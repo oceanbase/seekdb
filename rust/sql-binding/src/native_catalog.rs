@@ -506,11 +506,17 @@ impl SnapshotSource for EngineSnapshot {
     }
 
     fn databases(&mut self) -> Result<Vec<DatabaseDefinition>, CatalogError> {
-        let mut rows = Vec::new();
-        check_code(self.handle.pin_mut().databases(&mut rows))?;
-        Ok(rows.into_iter().map(|row| DatabaseDefinition {
-            id: row.id, version: row.version, name: row.name, recycled: row.recycled,
-        }).collect())
+        table_access::read_transaction(|statement| {
+            let mut rows = Vec::new();
+            table_access::catalog::visit_databases(statement, self.stamp.version, None, |database| {
+                rows.push(DatabaseDefinition {
+                    id: database.id, version: database.version,
+                    name: database.name.to_vec(), recycled: database.recycled,
+                });
+                Ok(())
+            })?;
+            Ok(rows)
+        }).map_err(|err| CatalogError::Engine(err.code()))
     }
 
     fn tables(&mut self, database_id: u64) -> Result<Vec<TableDefinition>, CatalogError> {

@@ -14,7 +14,7 @@
 
 use std::ops::ControlFlow;
 
-use crate::bridge::{error_code, ffi};
+use crate::bridge::ffi;
 use crate::{checked, with_transaction, Error, Result};
 
 /// Physical identities from the built-in system catalog.
@@ -22,6 +22,7 @@ use crate::{checked, with_transaction, Error, Result};
 #[repr(u64)]
 pub enum CatalogTable {
     TableDefinitions = 3,
+    DatabaseHistory = 1003,
     SystemStatistics = 1011,
     TimeZoneNames = 1049,
     TimeZoneTransitions = 1050,
@@ -34,6 +35,12 @@ pub enum CatalogTable {
 pub enum PrimaryKey<'a> {
     Bytes(&'a [u8]),
     Integer(i64),
+}
+
+enum Selection<'a> {
+    Point(PrimaryKey<'a>),
+    Forward,
+    Descending(Option<i64>),
 }
 
 /// A projected row borrows its field data for one synchronous visit.
@@ -73,7 +80,7 @@ impl RowVisitor<'_> {
             }
             Err(error) => {
                 self.error = Some(error);
-                error_code(error)
+                error.code()
             }
         }
     }
@@ -108,7 +115,7 @@ impl<'a> ReadStatement<'a> {
     ) -> Result<Option<T>> {
         let mut decode = Some(decode);
         let mut result = None;
-        self.visit(table, Some(key), fields, |row| {
+        self.visit(table, Selection::Point(key), fields, |row| {
             let decode_row = decode.take().ok_or(Error::Unexpected)?;
             result = Some(decode_row(row)?);
             Ok(ControlFlow::Continue(()))
@@ -122,7 +129,22 @@ impl<'a> ReadStatement<'a> {
         fields: &[&str],
         mut consume: impl FnMut(ProjectedRow<'_>) -> Result<()>,
     ) -> Result<()> {
-        self.visit(table, None, fields, |row| {
+        self.visit(table, Selection::Forward, fields, |row| {
+            consume(row)?;
+            Ok(ControlFlow::Continue(()))
+        })
+    }
+
+    /// Visit rows in descending primary-key order. A prefix scopes the range
+    /// to one value of an integer leading key of a two-column primary key.
+    pub fn scan_descending(
+        &self,
+        table: CatalogTable,
+        prefix: Option<i64>,
+        fields: &[&str],
+        mut consume: impl FnMut(ProjectedRow<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.visit(table, Selection::Descending(prefix), fields, |row| {
             consume(row)?;
             Ok(ControlFlow::Continue(()))
         })
@@ -136,7 +158,7 @@ impl<'a> ReadStatement<'a> {
         mut select: impl FnMut(ProjectedRow<'_>) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         let mut found = None;
-        self.visit(table, None, fields, |row| {
+        self.visit(table, Selection::Forward, fields, |row| {
             found = select(row)?;
             Ok(if found.is_some() {
                 ControlFlow::Break(())
@@ -150,7 +172,7 @@ impl<'a> ReadStatement<'a> {
     fn visit(
         &self,
         table: CatalogTable,
-        key: Option<PrimaryKey<'_>>,
+        selection: Selection<'_>,
         fields: &[&str],
         mut consume: impl FnMut(ProjectedRow<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<()> {
@@ -165,28 +187,20 @@ impl<'a> ReadStatement<'a> {
             consume: &mut consume,
             error: None,
         };
-        let code = self.0.visit_rows(
-            table as u64,
-            &fields,
-            &match key {
-                None => ffi::ReadKey {
-                    kind: ffi::KeyKind::WholeTable,
-                    integer: 0,
-                    bytes: &[],
-                },
-                Some(PrimaryKey::Integer(integer)) => ffi::ReadKey {
-                    kind: ffi::KeyKind::Integer,
-                    integer,
-                    bytes: &[],
-                },
-                Some(PrimaryKey::Bytes(bytes)) => ffi::ReadKey {
-                    kind: ffi::KeyKind::Bytes,
-                    integer: 0,
-                    bytes,
-                },
-            },
-            &mut visitor,
-        );
+        let descending = matches!(selection, Selection::Descending(_));
+        let (kind, integer, bytes): (_, _, &[u8]) = match selection {
+            Selection::Forward | Selection::Descending(None) => (ffi::KeyKind::WholeTable, 0, &[]),
+            Selection::Descending(Some(id)) => (ffi::KeyKind::IntegerPrefix, id, &[]),
+            Selection::Point(PrimaryKey::Integer(id)) => (ffi::KeyKind::Integer, id, &[]),
+            Selection::Point(PrimaryKey::Bytes(bytes)) => (ffi::KeyKind::Bytes, 0, bytes),
+        };
+        let key = ffi::ReadKey {
+            kind,
+            integer,
+            bytes,
+            descending,
+        };
+        let code = self.0.visit_rows(table as u64, &fields, &key, &mut visitor);
         visitor.error.map_or_else(|| checked(code), Err)
     }
 }

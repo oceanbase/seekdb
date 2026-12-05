@@ -264,11 +264,14 @@ ObString decimal_cell(int64_t value, char (&buffer)[32])
   return ObString(static_cast<int32_t>(converted.ptr - buffer), buffer);
 }
 
+enum class CatalogScanOrder { Forward, Reverse, Last };
+
 int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
     int64_t physical_schema_version, int64_t runtime_schema_version,
     const ObNewRange &range, const ObIArray<uint64_t> &columns,
     const transaction::ObTxReadSnapshot &snapshot, ObIAllocator &arena, int64_t deadline,
-    const std::function<int(const ObStorageDatum *)> &consume, bool last_key_only = false, const bool *done = nullptr)
+    const std::function<int(const ObStorageDatum *)> &consume,
+    CatalogScanOrder order = CatalogScanOrder::Forward, const bool *done = nullptr)
 {
   int ret = OB_SUCCESS;
   auto *service = share::server_service<ObITabletScan>();
@@ -276,8 +279,10 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
   ObTableScanParam scan;
   scan.tablet_id_ = schema.get_tablet_id();
   scan.index_id_ = schema.get_table_id();
-  if (last_key_only) {
+  if (order != CatalogScanOrder::Forward) {
     scan.scan_flag_.scan_order_ = ObQueryFlag::Reverse;
+  }
+  if (order == CatalogScanOrder::Last) {
     scan.limit_param_.limit_ = 1;
   }
   scan.schema_version_ = physical_schema_version;
@@ -805,7 +810,8 @@ int scan_committed_catalog_rows(const ObTableSchema &schema, int64_t runtime_sch
         snapshot.specify_snapshot_scn(*as_of);
       }
       ret = visit_catalog_rows(tx, schema, OB_CORE_SCHEMA_VERSION, runtime_schema_version,
-          range, columns, snapshot, arena, deadline, consume, last_key_only, done);
+          range, columns, snapshot, arena, deadline, consume,
+          last_key_only ? CatalogScanOrder::Last : CatalogScanOrder::Forward, done);
     }
     return ret;
   });
@@ -1386,6 +1392,7 @@ int read_table_definition(uint64_t table_id, ObTableSchema &schema)
 {
   switch (table_id) {
     case OB_ALL_TABLE_TID: return ObInnerTableSchema::all_table_schema(schema);
+    case OB_ALL_DATABASE_HISTORY_TID: return ObInnerTableSchema::all_database_history_schema(schema);
     case OB_ALL_SYS_STAT_TID: return ObInnerTableSchema::all_sys_stat_schema(schema);
     case OB_ALL_TIME_ZONE_NAME_TID: return ObInnerTableSchema::all_time_zone_name_schema(schema);
     case OB_ALL_TIME_ZONE_TRANSITION_TYPE_TID: return ObInnerTableSchema::all_time_zone_transition_type_schema(schema);
@@ -1443,26 +1450,34 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
   ObSEArray<ReadCell, 8> cells;
   ObSEArray<ObObjType, 8> types;
   ObNewRange range;
-  ObObj point_key;
+  ObObj first[2];
+  ObObj last[2];
   int ret = read_table_definition(table_id, schema);
   range.table_id_ = schema.get_table_id();
   range.set_whole_range();
   if (OB_SUCC(ret) && key.kind != KeyKind::WholeTable) {
     const auto *pk = schema.get_rowkey_info().get_column(0);
     const auto *column = pk == nullptr ? nullptr : schema.get_column_schema(pk->column_id_);
-    if (schema.get_rowkey_column_num() != 1 || column == nullptr) {
+    const bool prefix = key.kind == KeyKind::IntegerPrefix;
+    const int width = prefix ? 2 : 1;
+    if (schema.get_rowkey_column_num() != width || column == nullptr) {
       ret = OB_INVALID_ARGUMENT;
-    } else if (key.kind == KeyKind::Integer && column->get_data_type() == ObIntType) {
-      point_key.set_int(key.integer);
+    } else if ((prefix || key.kind == KeyKind::Integer) && column->get_data_type() == ObIntType) {
+      first[0].set_int(key.integer);
     } else if (key.kind == KeyKind::Bytes && column->get_data_type() == ObVarcharType && key.bytes.size() <= INT32_MAX) {
-      point_key.set_varchar(ObString(static_cast<int32_t>(key.bytes.size()), reinterpret_cast<const char *>(key.bytes.data())));
-      point_key.set_collation_type(column->get_collation_type());
+      first[0].set_varchar(ObString(static_cast<int32_t>(key.bytes.size()), reinterpret_cast<const char *>(key.bytes.data())));
+      first[0].set_collation_type(column->get_collation_type());
     } else {
       ret = OB_INVALID_ARGUMENT;
     }
     if (OB_SUCC(ret)) {
-      range.start_key_.assign(&point_key, 1);
-      range.end_key_.assign(&point_key, 1);
+      last[0] = first[0];
+      if (prefix) {
+        first[1].set_min_value();
+        last[1].set_max_value();
+      }
+      range.start_key_.assign(first, width);
+      range.end_key_.assign(last, width);
       range.border_flag_.set_inclusive_start();
       range.border_flag_.set_inclusive_end();
     }
@@ -1503,7 +1518,7 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
         }
       }
       return visitor.accept({cells.get_data(), static_cast<size_t>(cells.count())}, done);
-    }, false, &done);
+    }, key.descending ? CatalogScanOrder::Reverse : CatalogScanOrder::Forward, &done);
   }
   return ret;
 }

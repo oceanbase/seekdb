@@ -40,6 +40,19 @@ pub enum Error {
     NullValue,
 }
 
+impl Error {
+    /// Engine and catalog diagnostics reported to internal and SQL callers.
+    pub fn code(self) -> i32 {
+        match self {
+            Self::Engine(code) => code,
+            Self::InvalidArgument => -4002,
+            Self::Unexpected => -4016,
+            Self::InvalidData => -4070,
+            Self::NullValue => -4152,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 fn checked(code: i32) -> Result<()> {

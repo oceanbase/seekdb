@@ -20,6 +20,7 @@ use std::pin::Pin;
 pub(crate) mod ffi {
     enum KeyKind {
         WholeTable,
+        IntegerPrefix,
         Bytes,
         Integer,
     }
@@ -28,6 +29,7 @@ pub(crate) mod ffi {
         kind: KeyKind,
         integer: i64,
         bytes: &'a [u8],
+        descending: bool,
     }
 
     struct ColumnName<'a> {
@@ -44,6 +46,12 @@ pub(crate) mod ffi {
         kind: CellKind,
         integer: i64,
         bytes: &'a [u8],
+    }
+
+    struct DatabaseRecord {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
     }
 
     struct TimeZoneTransition<'a> {
@@ -130,6 +138,7 @@ pub(crate) mod ffi {
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
+        fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
         fn advance_integer_cell(
@@ -153,24 +162,30 @@ fn publish(result: Result<u64>, out: &mut u64) -> i32 {
             *out = value;
             0
         }
-        Err(error) => error_code(error),
+        Err(error) => error.code(),
     }
 }
 
-pub(crate) fn error_code(error: Error) -> i32 {
-    match error {
-        Error::Engine(code) => code,
-        Error::InvalidArgument => -4002,
-        Error::Unexpected => -4016,
-        Error::InvalidData => -4070,
-        Error::NullValue => -4152,
-    }
+fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::DatabaseRecord>) -> i32 {
+    let selection = if ids.is_empty() { None } else { Some(ids) };
+    crate::read_transaction(|statement| {
+        crate::catalog::visit_databases(statement, version, selection, |database| {
+            rows.push(ffi::DatabaseRecord {
+                id: database.id,
+                version: database.version,
+                name: database.name.to_vec(),
+            });
+            Ok(())
+        })
+    })
+    .err()
+    .map_or(0, Error::code)
 }
 
 fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {
     crate::catalog::publish_bootstrap_versions(core, system)
         .err()
-        .map_or(0, error_code)
+        .map_or(0, Error::code)
 }
 
 fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32 {
@@ -187,7 +202,7 @@ fn advance_integer_cell(
     let result = crate::Statement { engine }.advance_integer(table, row_id, column, version);
     match result {
         Ok(()) => 0,
-        Err(error) => error_code(error),
+        Err(error) => error.code(),
     }
 }
 
@@ -224,7 +239,7 @@ fn load_timezone_transitions(loaded: i64, sink: &ffi::TimeZoneSink, version: &mu
             *version = current;
             0
         }
-        Err(error) => error_code(error),
+        Err(error) => error.code(),
     }
 }
 
@@ -252,7 +267,7 @@ fn resume_vector_tasks(global: bool, startup: bool, sink: &ffi::VectorTaskSink) 
     };
     resume(scope, mode, |task| deliver_task(sink, task))
         .err()
-        .map_or(0, error_code)
+        .map_or(0, Error::code)
 }
 
 fn find_vector_task_history(task_id: i64, sink: &ffi::VectorTaskSink, found: &mut bool) -> i32 {
@@ -261,6 +276,6 @@ fn find_vector_task_history(task_id: i64, sink: &ffi::VectorTaskSink, found: &mu
             *found = present;
             0
         }
-        Err(error) => error_code(error),
+        Err(error) => error.code(),
     }
 }

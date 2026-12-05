@@ -12,3 +12,4 @@ sql-parser = { path = "../sql-parser" }
 sql-decimal = { path = "../sql-decimal" }
 sql-scalar = { path = "../sql-scalar" }
 sql-types = { path = "../sql-types" }
+table-access = { path = "../table-access" }
