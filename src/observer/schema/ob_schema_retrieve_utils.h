@@ -406,9 +406,6 @@ public:
 
   template<typename T>
   static int fill_table_schema(const bool check_deleted, T &result,
-                               ObSimpleTableSchemaV2 &table_schema, bool &is_deleted);
-  template<typename T>
-  static int fill_table_schema(const bool check_deleted, T &result,
                                ObTableSchema &table_schema, bool &is_deleted);
   template<typename T>
   static int fill_column_schema(const bool check_deleted, T &result,

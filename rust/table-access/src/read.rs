@@ -24,6 +24,7 @@ pub enum CatalogTable {
     CoreCells = 1,
     TableDefinitions = 3,
     DdlOperations = 5,
+    TableHistory = 12,
     ForeignKeyHistory = 110,
     ConstraintHistory = 112,
     TriggerHistory = 114,
@@ -215,10 +216,31 @@ impl<'a> ReadStatement<'a> {
         table: CatalogTable,
         leading_key: Option<&[u8]>,
         fields: &[&str],
+        select: impl FnMut(ProjectedRow<'_>) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let range = leading_key.map_or(Selection::Forward, Selection::BytesPrefix);
+        self.select_first(table, range, fields, select)
+    }
+
+    /// Select the first matching revision in a physical integer-key prefix.
+    pub fn find_latest<T>(
+        &self,
+        table: CatalogTable,
+        id: i64,
+        fields: &[&str],
+        select: impl FnMut(ProjectedRow<'_>) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        self.select_first(table, Selection::Descending(Some(id)), fields, select)
+    }
+
+    fn select_first<T>(
+        &self,
+        table: CatalogTable,
+        range: Selection<'_>,
+        fields: &[&str],
         mut select: impl FnMut(ProjectedRow<'_>) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         let mut found = None;
-        let range = leading_key.map_or(Selection::Forward, Selection::BytesPrefix);
         self.visit(table, range, fields, |row| {
             found = select(row)?;
             Ok(if found.is_some() {
@@ -274,7 +296,15 @@ impl<'a> ReadStatement<'a> {
 }
 
 pub fn read_transaction<T>(work: impl FnOnce(&ReadStatement<'_>) -> Result<T>) -> Result<T> {
-    with_transaction(true, |engine| {
+    read_transaction_before(0, work)
+}
+
+/// Open a read snapshot bounded by the caller's absolute storage deadline.
+pub fn read_transaction_before<T>(
+    deadline: i64,
+    work: impl FnOnce(&ReadStatement<'_>) -> Result<T>,
+) -> Result<T> {
+    with_transaction(true, deadline, |engine| {
         work(&ReadStatement::new(engine.as_ref().get_ref()))
     })
 }

@@ -233,6 +233,36 @@ pub(crate) mod ffi {
         name: Vec<u8>,
     }
 
+    struct TablePartition {
+        function: i64,
+        count: i64,
+        expression: Vec<u8>,
+    }
+
+    struct SimpleTableRecord {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
+        database: u64,
+        data_table: u64,
+        table_type: i64,
+        table_mode: i32,
+        index_type: i64,
+        index_status: i64,
+        partition_level: i64,
+        partition_status: i64,
+        partition_version: i64,
+        partition: TablePartition,
+        subpartition: TablePartition,
+        subpartition_template: i64,
+        session: u64,
+        association: u64,
+        dependency_version: i64,
+        tablet: u64,
+        object_status: i64,
+        truncate_version: i64,
+    }
+
     struct TimeZoneTransition<'a> {
         zone: usize,
         name: &'a [u8],
@@ -398,6 +428,18 @@ pub(crate) mod ffi {
         ) -> i32;
         fn read_ai_model_history(version: i64, ids: &[u64], rows: &mut Vec<AiModelRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
+        fn table_history_timeout(
+            deadline: i64,
+            interval: i64,
+            count: &mut i64,
+            timeout: &mut i64,
+        ) -> i32;
+        fn read_simple_table_history(
+            deadline: i64,
+            version: i64,
+            ids: &[u64],
+            rows: &mut Vec<SimpleTableRecord>,
+        ) -> i32;
         fn load_catalog_rows(
             batch: &CatalogRowBatch,
             table: u64,
@@ -631,6 +673,70 @@ fn read_catalog_batches<Key>(
             read(statement, Some(batch))?;
         }
         Ok(())
+    })
+    .err()
+    .map_or(0, Error::code)
+}
+
+fn table_history_timeout(deadline: i64, interval: i64, count: &mut i64, timeout: &mut i64) -> i32 {
+    use crate::read::read_transaction_before;
+
+    let result = read_transaction_before(deadline, crate::tables::history_count).and_then(|rows| {
+        *count = rows;
+        *timeout = crate::tables::refresh_timeout(rows, interval)?;
+        Ok(())
+    });
+    result.err().map_or(0, Error::code)
+}
+
+fn read_simple_table_history(
+    deadline: i64,
+    version: i64,
+    ids: &[u64],
+    rows: &mut Vec<ffi::SimpleTableRecord>,
+) -> i32 {
+    use crate::read::{copy_text, read_transaction_before};
+
+    let partition = |definition: crate::tables::Partition<'_>| {
+        Ok(ffi::TablePartition {
+            function: definition.function,
+            count: definition.count,
+            expression: copy_text(definition.expression)?,
+        })
+    };
+    read_transaction_before(deadline, |statement| {
+        crate::tables::visit_definitions(
+            statement,
+            version,
+            (!ids.is_empty()).then_some(ids),
+            |table| {
+                rows.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                rows.push(ffi::SimpleTableRecord {
+                    id: table.id,
+                    version: table.version,
+                    name: copy_text(table.name)?,
+                    database: table.database,
+                    data_table: table.data_table,
+                    table_type: table.table_type,
+                    table_mode: table.table_mode,
+                    index_type: table.index_type,
+                    index_status: table.index_status,
+                    partition_level: table.partition_level,
+                    partition_status: table.partition_status,
+                    partition_version: table.partition_version,
+                    partition: partition(table.partition)?,
+                    subpartition: partition(table.subpartition)?,
+                    subpartition_template: table.subpartition_template,
+                    session: table.session,
+                    association: table.association,
+                    dependency_version: table.dependency_version,
+                    tablet: table.tablet,
+                    object_status: table.object_status,
+                    truncate_version: table.truncate_version,
+                });
+                Ok(())
+            },
+        )
     })
     .err()
     .map_or(0, Error::code)

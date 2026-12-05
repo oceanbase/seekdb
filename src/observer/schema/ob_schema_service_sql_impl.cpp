@@ -623,12 +623,6 @@ int ObSchemaServiceSQLImpl::get_mock_fk_parent_table_schema_from_inner_table(
 }
 
 #define FETCH_ALL_TABLE_HISTORY_SQL3            COMMON_SCHEMA_SQL
-#define FETCH_ALL_TABLE_HISTORY_FULL_SCHEMA     "SELECT /*+ leading(b a) use_nl(b a) no_rewrite() */ a.* FROM %s AS a JOIN "\
-                                               "(SELECT table_id, MAX(schema_version) AS schema_version FROM %s "\
-                                               "WHERE schema_version <= %" PRId64 " GROUP BY table_id) AS b "\
-                                               "ON a.table_id = b.table_id AND a.schema_version = b.schema_version "\
-                                               "WHERE a.is_deleted = 0 and a.table_id != %" PRIu64
-
 // when optimizer statistics is disabled, to prevent incorrect selection of the larger table as the driving table of join,
 // we use leading hint to fix the value list as the driving table.
 #define FETCH_ALL_TABLE_HISTORY_WITH_ROWKEY     "SELECT /*+ LEADING(@\"SEL$1\" (\"VALUES_TABLE1\"@\"SEL$3\" \"a\"@\"SEL$1\")) USE_NL(@\"SEL$1\" \"a\"@\"SEL$1\") */ a.* FROM "\
@@ -2527,6 +2521,58 @@ ObString history_string(const rust::Vec<uint8_t> &bytes)
   return ObString(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
 }
 
+int load_simple_tables(int64_t deadline, int64_t version, rust::Slice<const uint64_t> ids,
+    ObIAllocator &allocator, ObIArray<ObSimpleTableSchemaV2 *> &tables)
+{
+  int ret = OB_SUCCESS;
+  rust::Vec<table_access::SimpleTableRecord> records;
+  if (OB_FAIL(table_access::read_simple_table_history(deadline, version, ids, records))) {
+    return ret;
+  }
+  ObArenaAllocator scratch(ObModIds::OB_TEMP_VARIABLES);
+  ObSimpleTableSchemaV2 schema(&scratch);
+  for (const auto &row : records) {
+    schema.reset();
+    scratch.reuse();
+    schema.set_table_id(row.id);
+    schema.set_schema_version(row.version);
+    schema.set_database_id(row.database);
+    schema.set_data_table_id(row.data_table);
+    schema.set_table_type(static_cast<ObTableType>(row.table_type));
+    schema.set_table_mode(row.table_mode);
+    schema.set_index_type(static_cast<ObIndexType>(row.index_type));
+    schema.set_index_status(static_cast<ObIndexStatus>(row.index_status));
+    schema.set_part_level(static_cast<ObPartitionLevel>(row.partition_level));
+    schema.set_partition_status(static_cast<ObPartitionStatus>(row.partition_status));
+    schema.set_partition_schema_version(row.partition_version);
+    schema.set_sub_part_template_flags(row.subpartition_template);
+    schema.set_session_id(row.session);
+    schema.set_association_table_id(row.association);
+    schema.set_max_dependency_version(row.dependency_version);
+    schema.set_tablet_id(row.tablet);
+    schema.set_object_status(row.object_status);
+    schema.set_truncate_version(row.truncate_version);
+    auto &part = schema.get_part_option();
+    part.set_part_func_type(static_cast<ObPartitionFuncType>(row.partition.function));
+    part.set_part_num(row.partition.count);
+    auto &subpart = schema.get_sub_part_option();
+    subpart.set_part_func_type(static_cast<ObPartitionFuncType>(row.subpartition.function));
+    subpart.set_part_num(schema.has_sub_part_template_def() ? row.subpartition.count : 0);
+    ObSimpleTableSchemaV2 *allocated = nullptr;
+    if (OB_FAIL(part.set_part_expr(history_string(row.partition.expression)))) {
+    } else if (OB_FAIL(subpart.set_part_expr(history_string(row.subpartition.expression)))) {
+    } else if (OB_FAIL(schema.set_table_name(history_string(row.name)))) {
+    } else if (OB_FAIL(ObSchemaUtils::alloc_schema(allocator, schema, allocated))) {
+    } else if (OB_FAIL(tables.push_back(allocated))) {
+      allocator.free(allocated);
+    }
+    if (OB_FAIL(ret)) {
+      break;
+    }
+  }
+  return ret;
+}
+
 int load_table_relation_names(int64_t version, rust::Slice<const uint64_t> ids,
                               ObArray<ObSimpleTableSchemaV2 *> &tables)
 {
@@ -2557,55 +2603,26 @@ int ObSchemaServiceSQLImpl::fetch_tables(
     const int64_t schema_key_size)
 {
   int ret = OB_SUCCESS;
-  ObMySQLResult *result = NULL;
-  ObSqlString sql;
-  bool is_increase_schema = (NULL != schema_keys && schema_key_size > 0);
+  const bool is_increase_schema = (schema_keys != nullptr && schema_key_size > 0);
   const int64_t orig_cnt = schema_array.count();
-  
-  const char *table_name = NULL;
   int64_t start_time = ObTimeUtility::current_time();
   DEBUG_SYNC(BEFORE_FETCH_SIMPLE_TABLES);
   if (!check_inner_stat()) {
     ret = OB_NOT_INIT;
   } else {
     ObTimeoutCtx ctx;
-    if (OB_FAIL(ObSchemaUtils::get_all_table_history_name(table_name,
-                                                          schema_service_))) {
-    } else if (!is_increase_schema) {
-      const char *tname = OB_ALL_TABLE_HISTORY_TNAME;
-      if (OB_FAIL(set_refresh_full_schema_timeout_ctx_(sql_client, tname, ctx))) {
-      } else if (OB_FAIL(sql.append_fmt(FETCH_ALL_TABLE_HISTORY_FULL_SCHEMA,
-                                 table_name, table_name,
-                                 schema_version,
-                                 OB_ALL_CORE_TABLE_TID))) {
-      } else if (OB_FAIL(sql.append_fmt(" ORDER BY table_id DESC, schema_version DESC"))) {
-      }
+    ObSEArray<uint64_t, 8> requested;
+    if (!is_increase_schema) {
+      ret = set_refresh_full_schema_timeout_ctx_(ctx);
+    } else if (OB_FAIL(requested.reserve(schema_key_size))) {
     } else {
-      ObSqlString table_id_list;
-      for (int64_t i = 0; OB_SUCC(ret) && i < schema_key_size; i++) {
-        if (OB_FAIL(table_id_list.append_fmt("%srow(%" PRIu64 ")", 0 == i ? "" : ", ", schema_keys[i].table_id_))) {
-        }
-      }
-      if (FAILEDx(sql.append_fmt(FETCH_ALL_TABLE_HISTORY_WITH_ROWKEY,
-                                  table_id_list.ptr(),
-                                  table_name,
-                                  schema_version))) {
+      for (int64_t i = 0; OB_SUCC(ret) && i < schema_key_size; ++i) {
+        ret = requested.push_back(schema_keys[i].table_id_);
       }
     }
     if (OB_SUCC(ret)) {
-      SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-        const bool check_deleted = true; // not used
-        if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-        } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_table_schema(check_deleted, *result, allocator, schema_array))) {
-        }
-      }
-    }
-    if (!is_increase_schema) {
-      FLOG_INFO("[REFRESH_SCHEMA] fetch all tables cost",
-                KR(ret), "cost", ObTimeUtility::current_time() - start_time);
+      ret = load_simple_tables(ctx.get_abs_timeout(), schema_version,
+          {requested.get_data(), static_cast<size_t>(requested.count())}, allocator, schema_array);
     }
   }
   if (OB_SUCC(ret)) {
@@ -3927,32 +3944,27 @@ int ObSchemaServiceSQLImpl::get_table_latest_schema_versions(
 }
 
 // this timeout context will take effective when ObTimeoutCtx/THIS_WORKER.timeout is not set.
-int ObSchemaServiceSQLImpl::set_refresh_full_schema_timeout_ctx_(
-    ObISQLClient &sql_client,
-    const char* tname,
-    ObTimeoutCtx &ctx)
+int ObSchemaServiceSQLImpl::set_refresh_full_schema_timeout_ctx_(ObTimeoutCtx &ctx)
 {
   int ret = OB_SUCCESS;
   int64_t timeout = 0;
   int64_t row_cnt = 0;
-  if (OB_UNLIKELY(
-      false
-      || OB_ISNULL(tname))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(calc_refresh_full_schema_timeout_ctx_(sql_client, tname, timeout, row_cnt))) {
-  } else {
+  const int64_t interval = config::internal_sql_execute_timeout();
+  {
+    ObTimeoutCtx count_ctx;
+    if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(count_ctx, 4 * interval))) {
+    } else if (OB_FAIL(table_access::table_history_timeout(count_ctx.get_abs_timeout(), interval, row_cnt, timeout))) {
+    }
+  }
+  if (OB_SUCC(ret)) {
     const int64_t ori_ctx_timeout = ctx.get_timeout();
     const int64_t ori_worker_timeout = THIS_WORKER.get_timeout_ts();
     if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(ctx, timeout))) {
     }
     FLOG_INFO("[REFRESH_SCHEMA] try set refresh schema timeout ctx",
-               KR(ret),
-              "tname", tname,
-              K(ori_ctx_timeout),
-              K(ori_worker_timeout),
-              "calc_timeout", timeout,
-              "actual_timeout", ctx.get_timeout(),
-              K(row_cnt));
+              KR(ret), "tname", OB_ALL_TABLE_HISTORY_TNAME,
+              K(ori_ctx_timeout), K(ori_worker_timeout), "calc_timeout", timeout,
+              "actual_timeout", ctx.get_timeout(), K(row_cnt));
   }
   return ret;
 }
@@ -3999,49 +4011,6 @@ int ObSchemaServiceSQLImpl::fetch_table_latest_schema_versions_(
       } // end SMART_VAR
     }
   }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::calc_refresh_full_schema_timeout_ctx_(
-    ObISQLClient &sql_client,
-    const char* tname,
-    int64_t &timeout,
-    int64_t &row_cnt)
-{
-  int ret = OB_SUCCESS;
-  ObTimeoutCtx ctx;
-  timeout = 0;
-  row_cnt = 0;
-  int64_t start_time = ObTimeUtility::current_time();
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-    // consider that sql scan 10w records per scecond, and normally history table has 1000w records at most.
-    int64_t default_timeout = 4 * config::internal_sql_execute_timeout();
-    if (OB_UNLIKELY(
-        false
-        || OB_ISNULL(tname))) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(ctx, default_timeout))) {
-    } else if (OB_FAIL(sql.assign_fmt("SELECT count(*) as count FROM %s", tname))) {
-    } else if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(result->next())) {
-    } else {
-      EXTRACT_INT_FIELD_MYSQL(*result, "count", row_cnt, int64_t);
-      if (OB_SUCC(ret)) {
-        // each 100w history may cost almost 400s (almost each 7w history may cost `internal_sql_execute_timeout`)
-        // for more details: ob/qa/gqk9w2
-        timeout = ((row_cnt / (70 * 1000L)) + 1) * config::internal_sql_execute_timeout();
-        FLOG_INFO("[REFRESH_SCHEMA] calc refresh schema timeout",
-                   KR(ret),
-                   "tname", tname,
-                   K(row_cnt), K(timeout),
-                   "cost", ObTimeUtility::current_time() - start_time);
-      }
-    }
-  } // end SMTART_VAR
   return ret;
 }
 

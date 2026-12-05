@@ -21,6 +21,7 @@ pub mod definitions;
 pub mod grants;
 mod read;
 pub mod relations;
+pub mod tables;
 pub mod timezone;
 pub mod vector_tasks;
 mod watermark;
@@ -250,7 +251,7 @@ impl LockedCell<'_> {
 /// commit. Errors roll the transaction back. Existing statements call the
 /// operation directly and leave completion to their owner.
 pub fn write_transaction<T>(work: impl FnOnce(&mut Statement<'_>) -> Result<T>) -> Result<T> {
-    with_transaction(false, |engine| work(&mut Statement { engine }))
+    with_transaction(false, 0, |engine| work(&mut Statement { engine }))
 }
 
 /// An internal write transaction that can span multiple statements. Dropping
@@ -289,9 +290,10 @@ impl WriteTransaction {
 
 fn with_transaction<T>(
     read_only: bool,
+    deadline: i64,
     work: impl FnOnce(Pin<&mut ffi::EngineStatement>) -> Result<T>,
 ) -> Result<T> {
-    let mut tx = open_transaction(read_only, 0)?;
+    let mut tx = open_transaction(read_only, deadline)?;
     let result = work(tx.pin_mut().statement());
     let finish = checked(tx.pin_mut().finish(!read_only && result.is_ok()));
     result.and_then(|value| finish.map(|()| value))

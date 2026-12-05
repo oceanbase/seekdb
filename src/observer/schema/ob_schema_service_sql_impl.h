@@ -577,16 +577,7 @@ private:
       const int64_t end_idx,
       common::ObIArray<ObTableLatestSchemaVersion> &table_schema_versions);
 
-  int set_refresh_full_schema_timeout_ctx_(
-      ObISQLClient &sql_client,
-      const char* tname,
-      ObTimeoutCtx &ctx);
-
-  int calc_refresh_full_schema_timeout_ctx_(
-      ObISQLClient &sql_client,
-      const char* tname,
-      int64_t &timeout,
-      int64_t &row_cnt);
+  int set_refresh_full_schema_timeout_ctx_(ObTimeoutCtx &ctx);
 
   int construct_runtime_schema_(
       ObIArray<ObServerRuntimeSchema> &runtime_schema_array);
