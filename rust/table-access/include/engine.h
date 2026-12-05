@@ -28,8 +28,8 @@ class ObTxReadSnapshot;
 
 namespace oceanbase::table_access
 {
-enum class CatalogTable : std::uint8_t;
 struct ColumnName;
+struct ReadKey;
 struct RowVisitor;
 class EngineCell
 {
@@ -53,8 +53,9 @@ public:
   EngineStatement(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot,
       int64_t deadline, bool &touched_storage)
       : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage) {}
-  int32_t visit_rows(CatalogTable table, rust::Slice<const ColumnName> fields, bool point,
-      rust::Slice<const uint8_t> key, RowVisitor &visitor) const noexcept;
+  int32_t visit_rows(uint64_t table_id, rust::Slice<const ColumnName> fields,
+      const ReadKey &key, RowVisitor &visitor) const noexcept;
+  int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
   std::unique_ptr<EngineCell> find_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;

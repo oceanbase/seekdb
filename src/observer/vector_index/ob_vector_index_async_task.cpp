@@ -368,41 +368,14 @@ int ObVecTaskManager::create_task()
 int ObVecTaskManager::check_task_status()
 {
   int ret = OB_SUCCESS;
-  ObMySQLProxy *sql_proxy = GCTX.sql_proxy_;
   ObSEArray<int64_t, 4> finished_task;
   ObSEArray<int64_t, 4> tmp_task;
-  if (OB_ISNULL(sql_proxy)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int i = 0; i < task_ids_.count() && OB_SUCC(ret); i++) {
-      ObSqlString sql;
-      ObVecIndexFieldArray filters;
-      ObVecIndexTaskStatusField field;
-      field.field_name_ = "task_id";
-      field.data_.uint_ = task_ids_.at(i);
-      if (OB_FAIL(filters.push_back(field))) {
-      } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::construct_read_task_sql(
-                     OB_ALL_VECTOR_INDEX_TASK_HISTORY_TNAME, false, false,
-                     filters, *sql_proxy, sql))) {
-      } else {
-        SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-          ObVecIndexTaskStatus task_result;
-          sqlclient::ObMySQLResult* result = nullptr;
-          if (OB_FAIL(sql_proxy->read(res, sql.ptr()))) {
-          } else if (OB_ISNULL(result = res.get_result())) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(result->next())) {
-            if (OB_ITER_END == ret) {
-              ret = OB_SUCCESS;
-            } else {
-            }
-          } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::extract_one_task_sql_result(
-                         result, task_result))) {
-          } else if (OB_FAIL(task_result.ret_code_)) {
-          } else if (OB_FAIL(finished_task.push_back(task_result.task_id_))) {
-          }
-        }
-      }
+  for (int64_t i = 0; OB_SUCC(ret) && i < task_ids_.count(); ++i) {
+    const auto id = task_ids_.at(i);
+    bool found = false;
+    if (OB_FAIL(ObVecIndexAsyncTaskUtil::find_finished_task(id, found))) {
+    } else if (found) {
+      ret = finished_task.push_back(id);
     }
   }
 

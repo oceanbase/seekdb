@@ -18,9 +18,10 @@ mod bridge;
 pub mod catalog;
 mod read;
 pub mod timezone;
+pub mod vector_tasks;
 mod watermark;
 
-pub use read::{read_transaction, CatalogTable, ProjectedRow, ReadStatement};
+pub use read::{read_transaction, CatalogTable, PrimaryKey, ProjectedRow, ReadStatement};
 
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -65,6 +66,36 @@ impl Statement<'_> {
     /// Read within the current write transaction and statement snapshot.
     pub fn reader(&self) -> ReadStatement<'_> {
         ReadStatement::new(self.engine.as_ref().get_ref())
+    }
+
+    /// Lock existing integer primary keys using this statement's snapshot and deadline.
+    /// A conflict is returned to the transaction owner before it publishes any rows.
+    pub fn lock_integer_keys<const N: usize>(
+        &mut self,
+        table: CatalogTable,
+        keys: &[[i64; N]],
+    ) -> Result<()> {
+        if N == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let version = self
+            .reader()
+            .get_key(
+                CatalogTable::TableDefinitions,
+                PrimaryKey::Integer(table as i64),
+                &["schema_version"],
+                |row| row.integer(0)?.ok_or(Error::NullValue),
+            )?
+            .ok_or(Error::InvalidData)?;
+        checked(self.engine.as_mut().lock_integer_keys(
+            table as u64,
+            version,
+            N,
+            keys.as_flattened(),
+        ))
     }
 
     /// Publish a positive integer floor in an exclusively managed catalog row.

@@ -18,12 +18,16 @@ use std::pin::Pin;
 
 #[cxx::bridge(namespace = "oceanbase::table_access")]
 pub(crate) mod ffi {
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum CatalogTable {
-        SystemStatistics,
-        TimeZoneNames,
-        TimeZoneTypes,
-        TimeZoneTransitions,
+    enum KeyKind {
+        WholeTable,
+        Bytes,
+        Integer,
+    }
+
+    struct ReadKey<'a> {
+        kind: KeyKind,
+        integer: i64,
+        bytes: &'a [u8],
     }
 
     struct ColumnName<'a> {
@@ -53,7 +57,23 @@ pub(crate) mod ffi {
         abbreviation: &'a [u8],
     }
 
+    struct VectorTaskRecord<'a> {
+        table_id: i64,
+        tablet_id: i64,
+        task_id: i64,
+        task_type: i64,
+        trigger_type: i64,
+        status: i64,
+        target_scn: i64,
+        ret_code: i64,
+        trace: &'a [u8],
+    }
+
     unsafe extern "C++" {
+        include!("rust/table-access/include/vector_task.h");
+        type VectorTaskSink;
+        fn consume(self: &VectorTaskSink, record: &VectorTaskRecord) -> i32;
+
         include!("rust/table-access/include/timezone.h");
         type TimeZoneSink;
         fn consume(self: &TimeZoneSink, record: &TimeZoneTransition) -> i32;
@@ -81,11 +101,17 @@ pub(crate) mod ffi {
         ) -> UniquePtr<EngineCell>;
         fn visit_rows(
             self: &EngineStatement,
-            table: CatalogTable,
+            table_id: u64,
             fields: &[ColumnName],
-            point: bool,
-            key: &[u8],
+            key: &ReadKey,
             visitor: &mut RowVisitor,
+        ) -> i32;
+        fn lock_integer_keys(
+            self: Pin<&mut EngineStatement>,
+            table_id: u64,
+            schema_version: i64,
+            width: usize,
+            keys: &[i64],
         ) -> i32;
         fn present(self: &EngineCell) -> bool;
         fn value_is_null(self: &EngineCell) -> bool;
@@ -95,7 +121,9 @@ pub(crate) mod ffi {
     }
     extern "Rust" {
         type RowVisitor<'a>;
-        fn accept(self: &mut RowVisitor, cells: &[ReadCell]) -> i32;
+        fn accept(self: &mut RowVisitor, cells: &[ReadCell], done: &mut bool) -> i32;
+        fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
+        fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
@@ -189,6 +217,43 @@ fn load_timezone_transitions(loaded: i64, sink: &ffi::TimeZoneSink, version: &mu
     match refreshed {
         Ok(current) => {
             *version = current;
+            0
+        }
+        Err(error) => error_code(error),
+    }
+}
+
+fn deliver_task(sink: &ffi::VectorTaskSink, task: crate::vector_tasks::Task) -> Result<()> {
+    checked(sink.consume(&ffi::VectorTaskRecord {
+        table_id: task.table_id,
+        tablet_id: task.tablet_id,
+        task_id: task.task_id,
+        task_type: task.task_type,
+        trigger_type: task.trigger_type,
+        status: task.status,
+        target_scn: task.target_scn,
+        ret_code: task.ret_code,
+        trace: &task.trace,
+    }))
+}
+
+fn resume_vector_tasks(global: bool, startup: bool, sink: &ffi::VectorTaskSink) -> i32 {
+    use crate::vector_tasks::{resume, Recovery, Scope};
+    let scope = if global { Scope::Global } else { Scope::Local };
+    let mode = if startup {
+        Recovery::Startup
+    } else {
+        Recovery::PollManual
+    };
+    resume(scope, mode, |task| deliver_task(sink, task))
+        .err()
+        .map_or(0, error_code)
+}
+
+fn find_vector_task_history(task_id: i64, sink: &ffi::VectorTaskSink, found: &mut bool) -> i32 {
+    match crate::vector_tasks::history(task_id, |task| deliver_task(sink, task)) {
+        Ok(present) => {
+            *found = present;
             0
         }
         Err(error) => error_code(error),

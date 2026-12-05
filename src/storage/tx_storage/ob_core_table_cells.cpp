@@ -1377,20 +1377,60 @@ int32_t EngineTransaction::finish(bool commit) noexcept
 
 namespace
 {
-int read_table_definition(CatalogTable table, ObTableSchema &schema)
+int read_table_definition(uint64_t table_id, ObTableSchema &schema)
 {
-  switch (table) {
-    case CatalogTable::SystemStatistics: return ObInnerTableSchema::all_sys_stat_schema(schema);
-    case CatalogTable::TimeZoneNames: return ObInnerTableSchema::all_time_zone_name_schema(schema);
-    case CatalogTable::TimeZoneTypes: return ObInnerTableSchema::all_time_zone_transition_type_schema(schema);
-    case CatalogTable::TimeZoneTransitions: return ObInnerTableSchema::all_time_zone_transition_schema(schema);
+  switch (table_id) {
+    case OB_ALL_TABLE_TID: return ObInnerTableSchema::all_table_schema(schema);
+    case OB_ALL_SYS_STAT_TID: return ObInnerTableSchema::all_sys_stat_schema(schema);
+    case OB_ALL_TIME_ZONE_NAME_TID: return ObInnerTableSchema::all_time_zone_name_schema(schema);
+    case OB_ALL_TIME_ZONE_TRANSITION_TYPE_TID: return ObInnerTableSchema::all_time_zone_transition_type_schema(schema);
+    case OB_ALL_TIME_ZONE_TRANSITION_TID: return ObInnerTableSchema::all_time_zone_transition_schema(schema);
+    case OB_ALL_VECTOR_INDEX_TASK_TID: return ObInnerTableSchema::all_vector_index_task_schema(schema);
+    case OB_ALL_VECTOR_INDEX_TASK_HISTORY_TID: return ObInnerTableSchema::all_vector_index_task_history_schema(schema);
     default: return OB_INVALID_ARGUMENT;
   }
 }
 } // namespace
 
-int32_t EngineStatement::visit_rows(CatalogTable table, rust::Slice<const ColumnName> fields, bool point,
-    rust::Slice<const uint8_t> key, RowVisitor &visitor) const noexcept
+int32_t EngineStatement::lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width,
+    rust::Slice<const int64_t> keys) noexcept
+{
+  ObArenaAllocator arena("InnerTableLock");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, 4> columns;
+  ObDatumRow key;
+  CoreTableRowWriter writer({tx_, snapshot_, deadline_}, schema, columns, arena);
+  int ret = read_table_definition(table_id, schema);
+  if (OB_SUCC(ret)) {
+    schema.set_schema_version(schema_version);
+    if (schema_version <= 0 || width == 0 || width != static_cast<size_t>(schema.get_rowkey_column_num()) || keys.size() % width != 0) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(schema.get_rowkey_column_ids(columns))) {
+    } else {
+      for (const auto column_id : columns) {
+        const auto *column = schema.get_column_schema(column_id);
+        if (column == nullptr || column->get_data_type() != ObIntType) {
+          return OB_INVALID_ARGUMENT;
+        }
+      }
+      if (OB_FAIL(key.init(arena, width))) {
+      } else if (OB_FAIL(writer.prepare(OB_CORE_SCHEMA_VERSION))) {
+      } else {
+        for (size_t offset = 0; OB_SUCC(ret) && offset < keys.size(); offset += width) {
+          for (size_t i = 0; i < width; ++i) {
+            key.storage_datums_[i].set_int(keys[offset + i]);
+          }
+          touched_storage_ = true;
+          ret = writer.lock(key);
+        }
+      }
+    }
+  }
+  return ret;
+}
+
+int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnName> fields,
+    const ReadKey &key, RowVisitor &visitor) const noexcept
 {
   ObArenaAllocator arena("InnerTableRead");
   ObTableSchema schema(&arena);
@@ -1399,18 +1439,23 @@ int32_t EngineStatement::visit_rows(CatalogTable table, rust::Slice<const Column
   ObSEArray<ObObjType, 8> types;
   ObNewRange range;
   ObObj point_key;
-  int ret = read_table_definition(table, schema);
+  int ret = read_table_definition(table_id, schema);
   range.table_id_ = schema.get_table_id();
   range.set_whole_range();
-  if (OB_SUCC(ret) && point) {
+  if (OB_SUCC(ret) && key.kind != KeyKind::WholeTable) {
     const auto *pk = schema.get_rowkey_info().get_column(0);
     const auto *column = pk == nullptr ? nullptr : schema.get_column_schema(pk->column_id_);
-    if (schema.get_rowkey_column_num() != 1 || column == nullptr ||
-        column->get_data_type() != ObVarcharType || key.size() > INT32_MAX) {
+    if (schema.get_rowkey_column_num() != 1 || column == nullptr) {
       ret = OB_INVALID_ARGUMENT;
-    } else {
-      point_key.set_varchar(ObString(static_cast<int32_t>(key.size()), reinterpret_cast<const char *>(key.data())));
+    } else if (key.kind == KeyKind::Integer && column->get_data_type() == ObIntType) {
+      point_key.set_int(key.integer);
+    } else if (key.kind == KeyKind::Bytes && column->get_data_type() == ObVarcharType && key.bytes.size() <= INT32_MAX) {
+      point_key.set_varchar(ObString(static_cast<int32_t>(key.bytes.size()), reinterpret_cast<const char *>(key.bytes.data())));
       point_key.set_collation_type(column->get_collation_type());
+    } else {
+      ret = OB_INVALID_ARGUMENT;
+    }
+    if (OB_SUCC(ret)) {
       range.start_key_.assign(&point_key, 1);
       range.end_key_.assign(&point_key, 1);
       range.border_flag_.set_inclusive_start();
@@ -1434,6 +1479,7 @@ int32_t EngineStatement::visit_rows(CatalogTable table, rust::Slice<const Column
     }
   }
   if (OB_SUCC(ret)) {
+    bool done = false;
     ret = visit_catalog_rows(tx_, schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
         range, columns, snapshot_, arena, deadline_, [&](const ObStorageDatum *row) {
       for (int64_t i = 0; i < cells.count(); ++i) {
@@ -1451,8 +1497,8 @@ int32_t EngineStatement::visit_rows(CatalogTable table, rust::Slice<const Column
           cell.bytes = {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
         }
       }
-      return visitor.accept({cells.get_data(), static_cast<size_t>(cells.count())});
-    });
+      return visitor.accept({cells.get_data(), static_cast<size_t>(cells.count())}, done);
+    }, false, &done);
   }
   return ret;
 }

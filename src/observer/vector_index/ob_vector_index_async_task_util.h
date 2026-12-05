@@ -397,13 +397,8 @@ public:
       const int64_t batch_size,
       common::ObMySQLTransaction &proxy,
       int64_t &move_rows);
-  static int resume_task_from_inner_table(
-      const char *tname,
-      const bool for_update /*false*/,
-      const ObVecIndexFieldArray &filters,
-      storage::ObLS *ls,
-      common::ObISQLClient &proxy,
-      ObVecIndexAsyncTaskOption &async_task_opt);
+  static int resume_task_from_inner_table(bool startup, storage::ObLS *ls, ObVecIndexAsyncTaskOption &tasks);
+  static int find_finished_task(int64_t task_id, bool &found);
   static int get_table_id_from_adapter(
       ObPluginVectorIndexAdaptor *adapter, 
       const ObTabletID &tablet_id, 
@@ -420,15 +415,6 @@ public:
   static int in_active_time(bool& is_active_time);
   static int check_task_is_cancel(ObVecIndexAsyncTaskCtx *task, bool &is_cancel);
   static int insert_new_task(ObVecIndexTaskCtxArray &task_ctx_array);
-  static int construct_read_task_sql(const char *tname,
-      const bool for_update /* select for update*/,
-      const bool is_read_global_task,
-      const ObVecIndexFieldArray &filters,
-      common::ObISQLClient &proxy,
-      ObSqlString &sql);
-  static int extract_one_task_sql_result(
-      sqlclient::ObMySQLResult *result,
-      ObVecIndexTaskStatus &task);
 };
 
 }

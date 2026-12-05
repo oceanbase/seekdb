@@ -12,10 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::ops::ControlFlow;
+
 use crate::bridge::{error_code, ffi};
 use crate::{checked, with_transaction, Error, Result};
 
-pub use ffi::CatalogTable;
+/// Physical identities from the built-in system catalog.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u64)]
+pub enum CatalogTable {
+    TableDefinitions = 3,
+    SystemStatistics = 1011,
+    TimeZoneNames = 1049,
+    TimeZoneTransitions = 1050,
+    TimeZoneTypes = 1051,
+    VectorTasks = 1124,
+    VectorTaskHistory = 1125,
+}
+
+/// Supported single-column primary keys for physical point lookups.
+pub enum PrimaryKey<'a> {
+    Bytes(&'a [u8]),
+    Integer(i64),
+}
 
 /// A projected row borrows its field data for one synchronous visit.
 pub struct ProjectedRow<'row>(&'row [ffi::ReadCell<'row>]);
@@ -41,14 +60,22 @@ impl ProjectedRow<'_> {
 }
 
 pub(crate) struct RowVisitor<'a> {
-    consume: &'a mut dyn FnMut(ProjectedRow<'_>) -> Result<()>,
+    consume: &'a mut dyn FnMut(ProjectedRow<'_>) -> Result<ControlFlow<()>>,
     error: Option<Error>,
 }
 
 impl RowVisitor<'_> {
-    pub(crate) fn accept(&mut self, cells: &[ffi::ReadCell<'_>]) -> i32 {
-        self.error = (self.consume)(ProjectedRow(cells)).err();
-        self.error.map_or(0, error_code)
+    pub(crate) fn accept(&mut self, cells: &[ffi::ReadCell<'_>], done: &mut bool) -> i32 {
+        match (self.consume)(ProjectedRow(cells)) {
+            Ok(flow) => {
+                *done = flow.is_break();
+                0
+            }
+            Err(error) => {
+                self.error = Some(error);
+                error_code(error)
+            }
+        }
     }
 }
 
@@ -60,11 +87,22 @@ impl<'a> ReadStatement<'a> {
         Self(engine)
     }
 
-    /// Look up a single varchar primary key under its catalog collation.
+    /// Look up a varchar primary key using its catalog collation.
     pub fn get<T>(
         &self,
         table: CatalogTable,
         key: &[u8],
+        fields: &[&str],
+        decode: impl FnOnce(ProjectedRow<'_>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        self.get_key(table, PrimaryKey::Bytes(key), fields, decode)
+    }
+
+    /// Look up a single primary key. Text keys use the catalog collation.
+    pub fn get_key<T>(
+        &self,
+        table: CatalogTable,
+        key: PrimaryKey<'_>,
         fields: &[&str],
         decode: impl FnOnce(ProjectedRow<'_>) -> Result<T>,
     ) -> Result<Option<T>> {
@@ -73,7 +111,7 @@ impl<'a> ReadStatement<'a> {
         self.visit(table, Some(key), fields, |row| {
             let decode_row = decode.take().ok_or(Error::Unexpected)?;
             result = Some(decode_row(row)?);
-            Ok(())
+            Ok(ControlFlow::Continue(()))
         })?;
         Ok(result)
     }
@@ -82,17 +120,39 @@ impl<'a> ReadStatement<'a> {
         &self,
         table: CatalogTable,
         fields: &[&str],
-        consume: impl FnMut(ProjectedRow<'_>) -> Result<()>,
+        mut consume: impl FnMut(ProjectedRow<'_>) -> Result<()>,
     ) -> Result<()> {
-        self.visit(table, None, fields, consume)
+        self.visit(table, None, fields, |row| {
+            consume(row)?;
+            Ok(ControlFlow::Continue(()))
+        })
+    }
+
+    /// Stop the physical scan at the first row accepted by the caller.
+    pub fn find_first<T>(
+        &self,
+        table: CatalogTable,
+        fields: &[&str],
+        mut select: impl FnMut(ProjectedRow<'_>) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let mut found = None;
+        self.visit(table, None, fields, |row| {
+            found = select(row)?;
+            Ok(if found.is_some() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
+        Ok(found)
     }
 
     fn visit(
         &self,
         table: CatalogTable,
-        key: Option<&[u8]>,
+        key: Option<PrimaryKey<'_>>,
         fields: &[&str],
-        mut consume: impl FnMut(ProjectedRow<'_>) -> Result<()>,
+        mut consume: impl FnMut(ProjectedRow<'_>) -> Result<ControlFlow<()>>,
     ) -> Result<()> {
         if fields.is_empty() {
             return Err(Error::InvalidArgument);
@@ -106,10 +166,25 @@ impl<'a> ReadStatement<'a> {
             error: None,
         };
         let code = self.0.visit_rows(
-            table,
+            table as u64,
             &fields,
-            key.is_some(),
-            key.unwrap_or_default(),
+            &match key {
+                None => ffi::ReadKey {
+                    kind: ffi::KeyKind::WholeTable,
+                    integer: 0,
+                    bytes: &[],
+                },
+                Some(PrimaryKey::Integer(integer)) => ffi::ReadKey {
+                    kind: ffi::KeyKind::Integer,
+                    integer,
+                    bytes: &[],
+                },
+                Some(PrimaryKey::Bytes(bytes)) => ffi::ReadKey {
+                    kind: ffi::KeyKind::Bytes,
+                    integer: 0,
+                    bytes,
+                },
+            },
             &mut visitor,
         );
         visitor.error.map_or_else(|| checked(code), Err)

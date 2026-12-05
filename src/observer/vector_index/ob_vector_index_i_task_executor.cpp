@@ -71,13 +71,7 @@ int ObVecITaskExecutor::resume_task()
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
   } else {
-    const bool for_update = true; // select for update
-    ObVecIndexAsyncTaskOption &task_opt = index_mgr->get_async_task_opt();
-    ObVecIndexFieldArray filters;
-    
-    if (OB_FAIL(ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(
-        OB_ALL_VECTOR_INDEX_TASK_TNAME, for_update, filters, ls_,  *GCTX.sql_proxy_, task_opt))) {
-    }
+    ret = ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(true, ls_, index_mgr->get_async_task_opt());
   }
   return ret;
 }
@@ -85,28 +79,14 @@ int ObVecITaskExecutor::resume_task()
 int ObVecITaskExecutor::load_task_from_inner_table()
 {
   int ret = OB_SUCCESS;
-  ObMySQLProxy *sql_proxy = GCTX.sql_proxy_;
   ObPluginVectorIndexMgr *index_mgr = nullptr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
-  } else if (OB_ISNULL(index_mgr) || OB_ISNULL(sql_proxy)) {
+  } else if (OB_ISNULL(index_mgr)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObVecIndexFieldArray filters;
-    ObVecIndexTaskStatusField field1;
-    field1.field_name_ = "trigger_type";
-    field1.data_.uint_ = ObVecIndexAsyncTaskTriggerType::OB_VEC_TRIGGER_MANUAL;
-    ObVecIndexTaskStatusField field2;
-    field2.field_name_ = "status";
-    field2.data_.uint_ = ObVecIndexAsyncTaskStatus::OB_VECTOR_ASYNC_TASK_PREPARE;
-    ObVecIndexAsyncTaskOption &task_opt = index_mgr->get_async_task_opt();
-    
-    if (OB_FAIL(filters.push_back(field1))) {
-    } else if (OB_FAIL(filters.push_back(field2))) {
-    } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(OB_ALL_VECTOR_INDEX_TASK_TNAME, 
-        false, filters, ls_, *sql_proxy, task_opt))) {
-    }
+    ret = ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(false, ls_, index_mgr->get_async_task_opt());
   }
   return ret;
 }
