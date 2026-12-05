@@ -27,6 +27,12 @@ pub enum CatalogTable {
     DdlOperations = 5,
     TableHistory = 12,
     ColumnHistory = 13,
+    Partitions = 100,
+    PartitionHistory = 101,
+    Subpartitions = 102,
+    SubpartitionHistory = 103,
+    PartitionTemplate = 106,
+    PartitionTemplateHistory = 107,
     ForeignKeyHistory = 110,
     ConstraintHistory = 112,
     TriggerHistory = 114,
@@ -72,6 +78,13 @@ enum Selection<'a> {
 
 /// A projected row borrows its field data for one synchronous visit.
 pub struct ProjectedRow<'row>(&'row [ffi::ReadCell<'row>]);
+
+/// One catalog revision within the caller's visibility window. A missing
+/// value represents a tombstone for this key.
+pub(crate) struct Revision<K, T> {
+    pub(crate) key: K,
+    pub(crate) value: Option<T>,
+}
 
 impl ProjectedRow<'_> {
     pub fn integer(&self, index: usize) -> Result<Option<i64>> {
@@ -208,7 +221,7 @@ impl<'a> ReadStatement<'a> {
         })
     }
 
-    pub(crate) fn scan_integer_prefix(
+    fn scan_integer_prefix(
         &self,
         table: CatalogTable,
         id: i64,
@@ -219,6 +232,30 @@ impl<'a> ReadStatement<'a> {
             consume(row)?;
             Ok(ControlFlow::Continue(()))
         })
+    }
+
+    /// Composite catalog keys place their revision last. Visit each in physical
+    /// order and return the last live revision of each visible key.
+    pub(crate) fn collect_latest_per_key<K: Eq, T>(
+        &self,
+        table: CatalogTable,
+        prefix: i64,
+        fields: &[&str],
+        mut decode: impl FnMut(ProjectedRow<'_>) -> Result<Option<Revision<K, T>>>,
+    ) -> Result<Vec<T>> {
+        let mut previous: Option<Revision<K, T>> = None;
+        let mut live = Vec::new();
+        self.scan_integer_prefix(table, prefix, fields, |row| {
+            if let Some(revision) = decode(row)? {
+                if let Some(old) = previous.take().filter(|old| old.key != revision.key) {
+                    live.extend(old.value);
+                }
+                previous = Some(revision);
+            }
+            Ok(())
+        })?;
+        live.extend(previous.and_then(|revision| revision.value));
+        Ok(live)
     }
 
     /// Visit rows in descending primary-key order. A prefix scopes the range

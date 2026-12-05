@@ -699,6 +699,111 @@ int load_committed_table_layouts(int64_t cutoff, rust::Slice<const uint64_t> ids
   }
   return ret;
 }
+
+int materialize_catalog_partition(uint64_t table, const table_access::CatalogPartition &row,
+    ObBasePartition &partition)
+{
+  int ret = OB_SUCCESS;
+  partition.set_table_id(table);
+  partition.set_schema_version(row.version);
+  partition.set_tablet_id(row.tablet_id);
+  partition.set_partition_type(static_cast<PartitionType>(row.kind));
+  if (OB_FAIL(partition.set_part_name(catalog_string(row.name)))) {
+  } else if (row.range_bound.present &&
+             OB_FAIL(partition.set_high_bound_val_with_hex_str(catalog_string(row.range_bound.value)))) {
+  } else if (row.list_values.present &&
+             OB_FAIL(partition.set_list_vector_values_with_hex_str(catalog_string(row.list_values.value)))) {
+  }
+  return ret;
+}
+
+int materialize_catalog_child(uint64_t table, int64_t parent, const table_access::CatalogPartition &row,
+    ObSubPartition &child)
+{
+  child.set_part_id(parent);
+  child.set_sub_part_id(row.id);
+  child.set_sub_part_idx(row.index);
+  return materialize_catalog_partition(table, row, child);
+}
+
+template<typename Schema>
+int materialize_catalog_topology(const table_access::CatalogTopology &topology, Schema &table)
+{
+  int ret = OB_SUCCESS;
+  ObArenaAllocator scratch(ObModIds::OB_TEMP_VARIABLES);
+  for (const auto &row : topology.parents) {
+    if (OB_SUCCESS != ret) {
+      break;
+    }
+    scratch.reuse();
+    ObPartition parent(&scratch);
+    parent.set_part_id(row.partition.id);
+    parent.set_part_idx(row.partition.index);
+    parent.set_sub_part_num(row.declared_children);
+    if (OB_FAIL(materialize_catalog_partition(topology.table, row.partition, parent))) {
+    } else {
+      for (const auto &record : row.children) {
+        ObSubPartition child(&scratch);
+        if (OB_FAIL(materialize_catalog_child(topology.table, row.partition.id, record, child))) {
+          break;
+        } else if (OB_FAIL(parent.add_partition(child))) {
+          break;
+        }
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = table.add_partition(parent);
+    }
+  }
+  for (const auto &record : topology.template_children) {
+    if (OB_SUCCESS != ret) {
+      break;
+    }
+    scratch.reuse();
+    ObSubPartition child(&scratch);
+    if (OB_FAIL(materialize_catalog_child(topology.table, ObSubPartition::TEMPLATE_PART_ID, record, child))) {
+    } else {
+      ret = table.add_def_subpartition(child);
+    }
+  }
+  return ret;
+}
+
+template<typename Schema>
+int load_committed_partition_topologies(int64_t cutoff, rust::Slice<const uint64_t> ids,
+    ObArray<Schema *> &schemas)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<table_access::PartitionOwner, 10> owners;
+  for (const auto id : ids) {
+    auto *schema = ObSchemaRetrieveUtils::find_table_schema(id, schemas);
+    if (nullptr != schema && schema->is_user_partition_table()
+        && OB_FAIL(owners.push_back({id, schema->get_truncate_version(), schema->get_part_level(),
+                                     schema->get_sub_part_template_flags()}))) {
+      break;
+    }
+  }
+  if (OB_SUCC(ret) && !owners.empty()) {
+    ObTimeoutCtx timeout;
+    rust::Vec<table_access::CatalogTopology> topologies;
+    if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
+    } else if (OB_FAIL(table_access::read_committed_partition_topologies(timeout.get_abs_timeout(), cutoff,
+        {owners.get_data(), static_cast<size_t>(owners.count())}, topologies))) {
+      LOG_WARN("read committed partition topology failed", KR(ret), K(cutoff));
+    } else {
+      for (const auto &topology : topologies) {
+        auto *schema = ObSchemaRetrieveUtils::find_table_schema(topology.table, schemas);
+        if (OB_ISNULL(schema)) {
+          ret = OB_ERR_UNEXPECTED;
+          break;
+        } else if (OB_FAIL(materialize_catalog_topology(topology, *schema))) {
+          break;
+        }
+      }
+    }
+  }
+  return ret;
+}
 } // namespace
 
 int ObSchemaServiceSQLImpl::get_not_core_table_schemas(
@@ -738,11 +843,17 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schemas(
                                         not_core_schemas, &table_ids.at(begin), end - begin);
           }
         }
+        if (OB_SUCC(ret) && !non_dependency_table_ids.empty()) {
+          if (committed) {
+            ret = load_committed_partition_topologies(schema_version,
+                {non_dependency_table_ids.get_data(), static_cast<size_t>(non_dependency_table_ids.count())},
+                not_core_schemas);
+          } else {
+            ret = fetch_all_partition_info(schema_status, schema_version, sql_client,
+                not_core_schemas, non_dependency_table_ids.get_data(), non_dependency_table_ids.count());
+          }
+        }
         if (OB_SUCC(ret) && non_dependency_table_ids.count() > 0
-                   && OB_FAIL(fetch_all_partition_info(schema_status, schema_version, sql_client,
-                                                       not_core_schemas, &non_dependency_table_ids.at(0),
-                                                       non_dependency_table_ids.count()))) {
-        } else if (OB_SUCC(ret) && non_dependency_table_ids.count() > 0
                    && OB_FAIL(fetch_all_constraint_info_ignore_inner_table(schema_status, schema_version,
                                                                            sql_client, not_core_schemas,
                                                                            &non_dependency_table_ids.at(0),
@@ -2896,9 +3007,8 @@ int ObSchemaServiceSQLImpl::fetch_tables(
       // fetch table schema from the range [begin, end) of table_ids.
       while (OB_SUCC(ret) && end - begin > 0 && end <= table_ids.count()) {
         LOG_TRACE("batch table_ids", KR(ret), K(begin), K(end), K(schema_version), K(table_ids.at(begin)));
-        if (OB_FAIL(fetch_all_partition_info(
-                    schema_status, schema_version, sql_client,
-                    tables, &table_ids.at(begin), end - begin))) {
+        if (OB_FAIL(load_committed_partition_topologies(schema_version,
+                    {&table_ids.at(begin), static_cast<size_t>(end - begin)}, tables))) {
         } else if (OB_FAIL(load_table_relation_names(schema_version,
                    {&table_ids.at(begin), static_cast<size_t>(end - begin)}, tables))) {
         } else {

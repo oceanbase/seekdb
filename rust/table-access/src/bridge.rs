@@ -69,6 +69,36 @@ pub(crate) mod ffi {
         value: i64,
     }
 
+    struct PartitionOwner {
+        table: u64,
+        truncate_version: i64,
+        level: i64,
+        template_flags: i64,
+    }
+
+    struct CatalogPartition {
+        id: i64,
+        version: i64,
+        index: i64,
+        name: Vec<u8>,
+        range_bound: NullableBytes,
+        list_values: NullableBytes,
+        tablet_id: i64,
+        kind: i64,
+    }
+
+    struct CatalogParentPartition {
+        partition: CatalogPartition,
+        declared_children: i64,
+        children: Vec<CatalogPartition>,
+    }
+
+    struct CatalogTopology {
+        table: u64,
+        parents: Vec<CatalogParentPartition>,
+        template_children: Vec<CatalogPartition>,
+    }
+
     struct ColumnLayoutRecord {
         table_id: u64,
         column_id: u64,
@@ -560,6 +590,12 @@ pub(crate) mod ffi {
             ids: &[u64],
             records: &mut Vec<TableLayoutRecord>,
         ) -> i32;
+        fn read_committed_partition_topologies(
+            deadline: i64,
+            cutoff: i64,
+            owners: &[PartitionOwner],
+            records: &mut Vec<CatalogTopology>,
+        ) -> i32;
         fn load_catalog_rows(
             batch: &CatalogRowBatch,
             table: u64,
@@ -746,6 +782,70 @@ fn read_committed_table_layout(
     match layouts {
         Ok(layouts) => {
             *records = layouts.into_iter().map(Into::into).collect();
+            0
+        }
+        Err(error) => error.code(),
+    }
+}
+
+impl From<crate::partitions::Partition> for ffi::CatalogPartition {
+    fn from(partition: crate::partitions::Partition) -> Self {
+        Self {
+            id: partition.id,
+            version: partition.version,
+            index: partition.index,
+            name: partition.name,
+            range_bound: partition.range_bound.into(),
+            list_values: partition.list_values.into(),
+            tablet_id: partition.tablet_id,
+            kind: partition.kind,
+        }
+    }
+}
+
+fn read_committed_partition_topologies(
+    deadline: i64,
+    cutoff: i64,
+    owners: &[ffi::PartitionOwner],
+    records: &mut Vec<ffi::CatalogTopology>,
+) -> i32 {
+    use crate::partitions::{read_topologies, Layout, Table};
+
+    let tables: Vec<_> = owners
+        .iter()
+        .map(|owner| Table {
+            id: owner.table,
+            truncate_version: owner.truncate_version,
+            layout: if owner.level == 2 {
+                Layout::Subpartitioned {
+                    template: owner.template_flags > 0,
+                }
+            } else {
+                Layout::Partitioned
+            },
+        })
+        .collect();
+    let result = crate::read::read_transaction_before(deadline, |statement| {
+        read_topologies(statement, cutoff, &tables)
+    });
+    match result {
+        Ok(topologies) => {
+            *records = topologies
+                .into_iter()
+                .map(|topology| ffi::CatalogTopology {
+                    table: topology.table,
+                    parents: topology
+                        .parents
+                        .into_iter()
+                        .map(|parent| ffi::CatalogParentPartition {
+                            partition: parent.partition.into(),
+                            declared_children: parent.declared_children,
+                            children: parent.children.into_iter().map(Into::into).collect(),
+                        })
+                        .collect(),
+                    template_children: topology.template.into_iter().map(Into::into).collect(),
+                })
+                .collect();
             0
         }
         Err(error) => error.code(),

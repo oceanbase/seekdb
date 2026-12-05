@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::read::Revision;
 use crate::{CatalogTable, Error, PrimaryKey, ProjectedRow, ReadStatement, Result};
 
 /// A live catalog definition and its live columns at one catalog cutoff.
@@ -229,24 +230,18 @@ pub fn read_layouts(
         } else {
             (CatalogTable::ColumnHistory, Column::FIELDS)
         };
-        let mut previous = None;
-        let mut selected = None;
-        statement.scan_integer_prefix(source, prefix, fields, |row| {
+        layout.columns = statement.collect_latest_per_key(source, prefix, fields, |row| {
             if !current && required_integer(&row, 2)? > cutoff {
-                return Ok(());
+                return Ok(None);
             }
-            let id = required_id(&row, 1)?;
-            if previous.replace(id) != Some(id) {
-                layout.columns.extend(selected.take());
-            }
-            selected = if !current && required_integer(&row, deleted_field(fields))? != 0 {
+            let key = required_id(&row, 1)?;
+            let value = if !current && required_integer(&row, deleted_field(fields))? != 0 {
                 None
             } else {
                 Some(Column::decode(&row)?)
             };
-            Ok(())
+            Ok(Some(Revision { key, value }))
         })?;
-        layout.columns.extend(selected);
     }
     Ok(layouts)
 }
