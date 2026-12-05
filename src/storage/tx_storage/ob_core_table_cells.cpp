@@ -1298,63 +1298,64 @@ int find_ddl_table_change(int64_t after, int64_t through, int64_t snapshot_times
 int read_core_table_snapshot(const std::function<int(const CoreTableScan &)> &read)
 {
   return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    int ret = OB_SUCCESS;
-    ObArenaAllocator arena("CoreHistory");
-    ObTableSchema schema(&arena);
-    ObSEArray<uint64_t, 4> projection;
-    transaction::ObTxReadSnapshot snapshot;
-    auto *transactions = query_transaction_service();
-    prepare_tx_for_statement(tx);
-    if (OB_ISNULL(transactions)) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(ObInnerTableSchema::all_core_table_schema(schema))) {
-    } else if (OB_FAIL(get_projection(schema, CORE_COLUMNS, CELL_VALUE + 1, projection))) {
-    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC,
-                   deadline, snapshot))) {
-    } else {
-      ret = read([&](const char *table, const CoreRowVisitor &visit) {
-        ObArenaAllocator bytes("CoreHistoryRow");
-        ObArray<ObCoreTableCell> cells;
-        int64_t row_id = OB_INVALID_INDEX;
-        auto emit = [&]() {
-          return cells.empty() ? OB_SUCCESS : visit(CoreTableRow(row_id, cells));
-        };
-        int status = visit_core_cells(table, 0, tx, schema, snapshot, projection, arena, deadline,
-            [&](const ObStorageDatum *data) {
-          int ret = OB_SUCCESS;
-          const int64_t id = data[ROW_ID].get_int();
-          if (id < 0 || id < row_id) {
-            return OB_INVALID_DATA;
-          }
-          if (id != row_id) {
-            if (OB_FAIL(emit())) {
-              return ret;
-            }
-            cells.reuse();
-            bytes.reuse();
-            row_id = id;
-          }
-          ObCoreTableCell cell;
-          ObCoreTableCell stored;
-          cell.name_ = data[COLUMN_NAME].get_string();
-          if (!data[CELL_VALUE].is_null()) {
-            cell.value_ = data[CELL_VALUE].get_string();
-            if (cell.value_.empty()) {
-              cell.value_ = ObString("");
-            }
-          }
-          if (!cell.is_valid()) {
-            ret = OB_INVALID_DATA;
-          } else if (OB_FAIL(stored.deep_copy(bytes, cell))) {
-          } else if (OB_FAIL(cells.push_back(stored))) {
-          }
-          return ret;
-        });
-        return status == OB_SUCCESS ? emit() : status;
-      });
-    }
-    return ret;
+    return with_catalog_statement(tx, deadline, [&](table_access::EngineStatement &statement) {
+      return read_core_table_snapshot(statement, read);
+    });
   });
+}
+
+int read_core_table_snapshot(const table_access::EngineStatement &statement,
+    const std::function<int(const CoreTableScan &)> &read)
+{
+  int ret = OB_SUCCESS;
+  ObArenaAllocator arena("CoreHistory");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, 4> projection;
+  if (OB_FAIL(ObInnerTableSchema::all_core_table_schema(schema))) {
+  } else if (OB_FAIL(get_projection(schema, CORE_COLUMNS, CELL_VALUE + 1, projection))) {
+  } else {
+    ret = read([&](const char *table, const CoreRowVisitor &visit) {
+      ObArenaAllocator bytes("CoreHistoryRow");
+      ObArray<ObCoreTableCell> cells;
+      int64_t row_id = OB_INVALID_INDEX;
+      auto emit = [&]() {
+        return cells.empty() ? OB_SUCCESS : visit(CoreTableRow(row_id, cells));
+      };
+      int status = visit_core_cells(table, 0, statement.descriptor(), schema, statement.snapshot(),
+          projection, arena, statement.deadline_micros(), [&](const ObStorageDatum *data) {
+        int ret = OB_SUCCESS;
+        const int64_t id = data[ROW_ID].get_int();
+        if (id < 0 || id < row_id) {
+          return OB_INVALID_DATA;
+        }
+        if (id != row_id) {
+          if (OB_FAIL(emit())) {
+            return ret;
+          }
+          cells.reuse();
+          bytes.reuse();
+          row_id = id;
+        }
+        ObCoreTableCell cell;
+        ObCoreTableCell stored;
+        cell.name_ = data[COLUMN_NAME].get_string();
+        if (!data[CELL_VALUE].is_null()) {
+          cell.value_ = data[CELL_VALUE].get_string();
+          if (cell.value_.empty()) {
+            cell.value_ = ObString("");
+          }
+        }
+        if (!cell.is_valid()) {
+          ret = OB_INVALID_DATA;
+        } else if (OB_FAIL(stored.deep_copy(bytes, cell))) {
+        } else if (OB_FAIL(cells.push_back(stored))) {
+        }
+        return ret;
+      });
+      return status == OB_SUCCESS ? emit() : status;
+    });
+  }
+  return ret;
 }
 
 int seed_core_table_cells(const char *table, const ObArrayWrap<CoreTableCell> &cells)

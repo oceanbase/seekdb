@@ -1469,6 +1469,20 @@ sql::ObSQLSessionInfo *ObInnerSQLConnectionAccess::get_session(
                                       : &native_connection->get_session();
 }
 
+int ObInnerSQLConnectionAccess::catalog_transaction(common::sqlclient::ObISQLConnection &connection,
+    transaction::ObTxDesc *&transaction)
+{
+  transaction = nullptr;
+  auto *native = dynamic_cast<observer::ObInnerSQLConnection *>(&connection);
+  if (native == nullptr) {
+    return common::OB_NOT_SUPPORTED;
+  }
+  if (native->is_in_trans()) {
+    transaction = native->get_session().get_tx_desc();
+  }
+  return common::OB_SUCCESS;
+}
+
 int ObInnerSQLConnectionAccess::lock_obj(
     const transaction::tablelock::ObLockObjRequest &request,
     common::sqlclient::ObISQLConnection *connection)

@@ -52,6 +52,8 @@ using CoreTableScan = std::function<int(const char *, const CoreRowVisitor &)>;
 
 // All scans within read see one committed snapshot. A visitor borrows a row until it returns.
 int read_core_table_snapshot(const std::function<int(const CoreTableScan &)> &read);
+int read_core_table_snapshot(const table_access::EngineStatement &statement,
+    const std::function<int(const CoreTableScan &)> &read);
 
 struct CoreTableCell
 {

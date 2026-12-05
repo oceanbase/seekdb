@@ -44,6 +44,10 @@ class ObSqlString;
 class ObMySQLTransaction;
 class ObMySQLProxy;
 }
+namespace table_access
+{
+struct CatalogObjectRecord;
+}
 namespace share
 {
 class ObDMLSqlSplicer;
@@ -65,15 +69,6 @@ class ObSchemaServiceSQLImpl : public ObSchemaService
 {
 public:
   const static int64_t MAX_IN_QUERY_PER_TIME = 100L; //FIXME@xiyu:change from 1000 to 100 for debugging
-  const static int64_t MAX_BATCH_PART_NUM = 5000;
-
-  struct TableTrunc {
-    TableTrunc() : table_id_(OB_INVALID_ID), truncate_version_(OB_INVALID_VERSION) {}
-    TableTrunc(uint64_t table_id, int64_t truncate_version) : table_id_(table_id), truncate_version_(truncate_version) {}
-    uint64_t table_id_;
-    int64_t truncate_version_;
-    TO_STRING_KV(K_(table_id), K_(truncate_version));
-  };
 
   ObSchemaServiceSQLImpl(
       ObIMaxIdCache *max_id_cache,
@@ -373,6 +368,9 @@ private:
                                         const int64_t schema_version,
                                         common::ObArray<ObTableSchema> &core_schemas);
   bool check_inner_stat();
+  int read_ddl_object(common::ObISQLClient &sql_client, uint64_t table_id, ObTableSchema &table_schema);
+  int materialize_catalog_object(uint64_t table_id, bool dependency,
+      table_access::CatalogObjectRecord &catalog, ObTableSchema &table);
   int fetch_new_schema_id_(const share::ObMaxIdType max_id_type,
       uint64_t &new_schema_id);
 
@@ -384,23 +382,8 @@ private:
               const common::ObArray<uint64_t> &table_ids,
               common::ObISQLClient &sql_client,
               common::ObIAllocator &allocator,
-              common::ObArray<ObTableSchema *> &not_core_schemas,
-              bool committed);
+              common::ObArray<ObTableSchema *> &not_core_schemas);
 
-  template <typename T>
-  int fetch_all_table_info(const ObRefreshSchemaStatus &schema_status,
-                           const int64_t schema_version,
-                           common::ObISQLClient &sql_client,
-                           common::ObIAllocator &allocator,
-                           common::ObIArray<T> &table_schema_array,
-                           const uint64_t *table_ids = NULL,
-                           const int64_t table_ids_size = 0);
-  int fetch_all_column_info(const ObRefreshSchemaStatus &schema_status,
-                            const int64_t schema_version,
-                            common::ObISQLClient &sql_client,
-                            common::ObArray<ObTableSchema *> &table_schema_array,
-                            const uint64_t *table_ids = NULL,
-                            const int64_t table_ids_size = 0);
   int fetch_all_constraint_info_ignore_inner_table(const ObRefreshSchemaStatus &schema_status,
                                                    const int64_t schema_version,
                                                    common::ObISQLClient &sql_client,
@@ -413,26 +396,6 @@ private:
                             common::ObArray<ObTableSchema *> &table_schema_array,
                             const uint64_t *table_ids = NULL,
                             const int64_t table_ids_size = 0);
-
-  template<typename T>
-  int gen_batch_fetch_array(
-      common::ObArray<T *> &table_schema_array,
-      const uint64_t *table_ids /* = NULL */,
-      const int64_t table_ids_size /*= 0 */,
-      common::ObIArray<TableTrunc> &part_tables,
-      common::ObIArray<TableTrunc> &subpart_tables,
-      common::ObIArray<uint64_t> &def_subpart_tables,
-      common::ObIArray<int64_t> &part_idxs,
-      common::ObIArray<int64_t> &def_subpart_idxs,
-      common::ObIArray<int64_t> &subpart_idxs);
-
-  template<typename T>
-  int fetch_all_partition_info(const ObRefreshSchemaStatus &schema_status,
-                               const int64_t schema_version,
-                               common::ObISQLClient &sql_client,
-                               common::ObArray<T *> &table_schema_array,
-                               const uint64_t *table_ids /* = NULL */,
-                               const int64_t table_ids_size /*= 0 */);
 
   int fetch_runtime_info(const int64_t schema_version,
                             common::ObISQLClient &client,
@@ -449,19 +412,9 @@ private:
   // to filter is_deleted column
 
   int sql_append_pure_ids(const ObRefreshSchemaStatus &schema_status,
-                          const TableTrunc *ids,
-                          const int64_t ids_size,
-                          common::ObSqlString &sql);
-  int sql_append_pure_ids(const ObRefreshSchemaStatus &schema_status,
                           const uint64_t *ids,
                           const int64_t ids_size,
                           common::ObSqlString &sql);
-  int sql_append_ids_and_truncate_version(const ObRefreshSchemaStatus &schema_status,
-                                          const TableTrunc *ids,
-                                          const int64_t ids_size,
-                                          const int64_t schema_version,
-                                          common::ObSqlString &sql);
-
   //-------------------------- for new schema_cache ------------------------------
 
   int get_not_core_table_schema(const uint64_t table_id,
@@ -474,29 +427,6 @@ private:
                                    const int64_t schema_version,
                                    common::ObISQLClient &sql_client,
                                    ObConstraint *&cst);
-  template<typename T>
-  int fetch_all_part_info(const ObRefreshSchemaStatus &schema_status,
-                          const int64_t schema_version,
-                          common::ObISQLClient &sql_client,
-                          common::ObArray<T *> &range_part_tables,
-                          const TableTrunc *table_ids /* = NULL */,
-                          const int64_t table_ids_size /*= 0 */);
-  template<typename T>
-  int fetch_all_def_subpart_info(const ObRefreshSchemaStatus &schema_status,
-                                 const int64_t schema_version,
-                                 common::ObISQLClient &sql_client,
-                                 common::ObArray<T *> &range_subpart_tables,
-                                 const uint64_t *table_ids /* = NULL */,
-                                 const int64_t table_ids_size /*= 0 */);
-
-  template<typename T>
-  int fetch_all_subpart_info(const ObRefreshSchemaStatus &schema_status,
-                             const int64_t schema_version,
-                             common::ObISQLClient &sql_client,
-                             common::ObArray<T *> &range_subpart_tables,
-                             const TableTrunc *table_ids /* = NULL */,
-                             const int64_t table_ids_size /*= 0 */);
-
   template<typename TABLE_SCHEMA>
   int fetch_foreign_key_info(const ObRefreshSchemaStatus &schema_status,
                              const uint64_t table_id,

@@ -59,25 +59,7 @@ pub fn read_object(
         return Ok(object);
     }
     let table = object.layout.table.as_ref().ok_or(Error::InvalidArgument)?;
-    if table.truncate_version > cutoff {
-        return Err(Error::Unexpected);
-    }
-    let shape = match table.part_level {
-        0 => None,
-        1 => Some(partitions::Layout::Partitioned),
-        2 => Some(partitions::Layout::Subpartitioned {
-            template: table.sub_part_template_flags > 0,
-        }),
-        _ => return Err(Error::InvalidArgument),
-    };
-    if let Some(shape) = shape {
-        let table = partitions::Table {
-            id,
-            truncate_version: table.truncate_version,
-            layout: shape,
-        };
-        object.topology = Some(partitions::historical_topology(statement, cutoff, table)?);
-    }
+    object.topology = read_topology(statement, cutoff, table)?;
     object.foreign_keys = relations::foreign_keys(statement, id, cutoff)?;
     object.constraints = relations::constraints(statement, id, cutoff)?;
     relations::Relation::Trigger.visit_live(statement, id, cutoff, |trigger| {
@@ -89,6 +71,64 @@ pub fn read_object(
         Ok(())
     })?;
     Ok(object)
+}
+
+/// Read the current history revision for a DDL statement. DDL loads the table
+/// layout, partitions and CHECK constraints before publishing dependent changes.
+pub fn read_ddl_object(
+    statement: &ReadStatement<'_>,
+    id: u64,
+    dependency_table: bool,
+    include_constraints: bool,
+) -> Result<ObjectCatalog> {
+    const LATEST_HISTORY: i64 = i64::MAX - 1;
+    let Layout { table, columns } = read_layouts(statement, LATEST_HISTORY, &[id])?
+        .pop()
+        .ok_or(Error::TableNotExist)?;
+    let topology = if dependency_table {
+        None
+    } else {
+        read_topology(statement, LATEST_HISTORY, &table)?
+    };
+    let constraints = if include_constraints && !dependency_table {
+        relations::constraints(statement, id, LATEST_HISTORY)?
+    } else {
+        Vec::new()
+    };
+    Ok(ObjectCatalog {
+        layout: HistoricalLayout {
+            table: Some(table),
+            columns,
+        },
+        topology,
+        foreign_keys: Vec::new(),
+        constraints,
+        triggers: Vec::new(),
+    })
+}
+
+fn read_topology(
+    statement: &ReadStatement<'_>,
+    cutoff: i64,
+    table: &Table,
+) -> Result<Option<partitions::Topology>> {
+    if table.truncate_version > cutoff {
+        return Err(Error::Unexpected);
+    }
+    let layout = match table.part_level {
+        0 => return Ok(None),
+        1 => partitions::Layout::Partitioned,
+        2 => partitions::Layout::Subpartitioned {
+            template: table.sub_part_template_flags > 0,
+        },
+        _ => return Err(Error::InvalidArgument),
+    };
+    let table = partitions::Table {
+        id: table.table_id,
+        truncate_version: table.truncate_version,
+        layout,
+    };
+    partitions::historical_topology(statement, cutoff, table).map(Some)
 }
 
 macro_rules! layout_record {

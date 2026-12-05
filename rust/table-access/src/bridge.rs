@@ -657,6 +657,20 @@ pub(crate) mod ffi {
             dependency_table: bool,
             result: &mut CatalogObjectRecord,
         ) -> i32;
+        fn read_committed_ddl_object(
+            deadline: i64,
+            id: u64,
+            dependency_table: bool,
+            include_constraints: bool,
+            result: &mut CatalogObjectRecord,
+        ) -> i32;
+        fn read_ddl_object_in(
+            engine: &EngineStatement,
+            id: u64,
+            dependency_table: bool,
+            include_constraints: bool,
+            result: &mut CatalogObjectRecord,
+        ) -> i32;
         fn read_schema_version_history(
             deadline: i64,
             object: SchemaHistoryObject,
@@ -986,28 +1000,50 @@ fn read_committed_object_catalog(
     let record = crate::read::read_transaction_before(deadline, |statement| {
         crate::layout::read_object(statement, id, cutoff, dependency_table)
     });
-    match record {
-        Ok(object) => {
-            let columns = object.layout.columns;
-            let (layouts, tombstone_columns) = if let Some(table) = object.layout.table {
-                (
-                    vec![crate::layout::Layout { table, columns }.into()],
-                    Vec::new(),
-                )
-            } else {
-                (Vec::new(), columns.into_iter().map(Into::into).collect())
-            };
-            *result = ffi::CatalogObjectRecord {
-                layouts,
-                tombstone_columns,
-                topologies: object.topology.into_iter().map(Into::into).collect(),
-                foreign_keys: object.foreign_keys.into_iter().map(Into::into).collect(),
-                constraints: object.constraints.into_iter().map(Into::into).collect(),
-                triggers: object.triggers,
-            };
-            0
+    publish(record.map(Into::into), result)
+}
+
+fn read_committed_ddl_object(
+    deadline: i64,
+    id: u64,
+    dependency_table: bool,
+    include_constraints: bool,
+    result: &mut ffi::CatalogObjectRecord,
+) -> i32 {
+    let record = crate::read::read_transaction_before(deadline, |statement| {
+        crate::layout::read_ddl_object(statement, id, dependency_table, include_constraints)
+    });
+    publish(record.map(Into::into), result)
+}
+
+fn read_ddl_object_in(
+    engine: &ffi::EngineStatement,
+    id: u64,
+    dependency_table: bool,
+    include_constraints: bool,
+    result: &mut ffi::CatalogObjectRecord,
+) -> i32 {
+    let statement = crate::ReadStatement::new(engine);
+    let record = crate::layout::read_ddl_object(&statement, id, dependency_table, include_constraints);
+    publish(record.map(Into::into), result)
+}
+
+impl From<crate::layout::ObjectCatalog> for ffi::CatalogObjectRecord {
+    fn from(object: crate::layout::ObjectCatalog) -> Self {
+        let columns = object.layout.columns;
+        let (layouts, tombstone_columns) = if let Some(table) = object.layout.table {
+            (vec![crate::layout::Layout { table, columns }.into()], Vec::new())
+        } else {
+            (Vec::new(), columns.into_iter().map(Into::into).collect())
+        };
+        Self {
+            layouts,
+            tombstone_columns,
+            topologies: object.topology.into_iter().map(Into::into).collect(),
+            foreign_keys: object.foreign_keys.into_iter().map(Into::into).collect(),
+            constraints: object.constraints.into_iter().map(Into::into).collect(),
+            triggers: object.triggers,
         }
-        Err(error) => error.code(),
     }
 }
 

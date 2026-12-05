@@ -35,6 +35,7 @@ class ObSQLSessionInfo;
 }
 namespace transaction
 {
+class ObTxDesc;
 enum class ObTxDataSourceType : int64_t;
 struct ObRegisterMdsFlag;
 namespace tablelock
@@ -61,6 +62,10 @@ public:
 
   static sql::ObSQLSessionInfo *get_session(
       common::sqlclient::ObISQLConnection *connection);
+
+  // Borrow the existing physical transaction for a local catalog statement.
+  static int catalog_transaction(common::sqlclient::ObISQLConnection &connection,
+      transaction::ObTxDesc *&transaction);
 
   static int lock_obj(
       const transaction::tablelock::ObLockObjRequest &request,

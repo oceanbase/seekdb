@@ -68,6 +68,7 @@ pub enum Error {
     TruncatedWrongValue,
     SchemaHistoryEmpty,
     TransactionUnusable,
+    TableNotExist,
 }
 
 impl Error {
@@ -85,6 +86,7 @@ impl Error {
             Self::TruncatedWrongValue => -5222,
             Self::SchemaHistoryEmpty => -5489,
             Self::TransactionUnusable => -4109,
+            Self::TableNotExist => -5019,
         }
     }
 }
