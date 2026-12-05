@@ -723,10 +723,8 @@ int ObSchemaServiceSQLImpl::get_sys_variable(
   }
 
 GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DEFINE(table, ObSimpleTableSchemaV2);
-GET_ALL_SCHEMA_FUNC_DEFINE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
 GET_ALL_SCHEMA_FUNC_DEFINE(sys_priv, ObSysPriv);
 GET_ALL_SCHEMA_FUNC_DEFINE(obj_priv, ObObjPriv);
-GET_ALL_SCHEMA_FUNC_DEFINE(ai_model, ObAiModelSchema);
 
 static int add_variable_definition(const sql::binding::VariableDefinition &row,
     ObIAllocator &arena, ObSysVariableSchema &catalog)
@@ -1490,28 +1488,6 @@ int ObSchemaServiceSQLImpl::construct_schema_version_his_val_(
   return ret;
 }
 
-#define SQL_APPEND_SCHEMA_ID(SCHEMA, schema_keys, schema_key_size, sql) \
-  ({                                                                 \
-    int ret = OB_SUCCESS; \
-    if (OB_FAIL(sql.append("("))) { \
-      LOG_WARN("append sql failed", K(ret)); \
-    } else { \
-      for (int64_t i = 0; OB_SUCC(ret) && i < schema_key_size; ++i) {  \
-        const uint64_t schema_id = schema_keys[i].SCHEMA##_id_; \
-        if (OB_FAIL(sql.append_fmt("%s%" PRIu64, 0 == i ? "" : ", ", \
-                                   schema_id))) { \
-          LOG_WARN("append sql failed", K(ret)); \
-        } \
-      } \
-      if (OB_SUCC(ret)) { \
-        if (OB_FAIL(sql.append(")"))) { \
-          LOG_WARN("append sql failed", K(ret)); \
-        } \
-      } \
-    } \
-    ret; \
-  })
-
 #define SQL_APPEND_SYS_PRIV_ID(schema_keys, schema_key_size, sql) \
   ({                                                                 \
     int ret = OB_SUCCESS; \
@@ -1864,8 +1840,6 @@ GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DEFINE(table, ObSimpleTableSchemaV2);
 
 GET_BATCH_SCHEMAS_FUNC_DEFINE(sys_priv, ObSysPriv);
 GET_BATCH_SCHEMAS_FUNC_DEFINE(obj_priv, ObObjPriv);
-GET_BATCH_SCHEMAS_FUNC_DEFINE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-GET_BATCH_SCHEMAS_FUNC_DEFINE(ai_model, ObAiModelSchema);
 
 int ObSchemaServiceSQLImpl::sql_append_pure_ids(
     const ObRefreshSchemaStatus &schema_status,
@@ -2773,56 +2747,6 @@ int ObSchemaServiceSQLImpl::fetch_tables(
   return ret;
 }
 
-#define FETCH_SCHEMAS_FUNC_DEFINE(SCHEMA, SCHEMA_TYPE, table_name_str)  \
-  int ObSchemaServiceSQLImpl::fetch_##SCHEMA##s(                        \
-      ObISQLClient &sql_client,                                         \
-      const ObRefreshSchemaStatus &schema_status,                       \
-      const int64_t schema_version,                                     \
-      ObIArray<SCHEMA_TYPE> &schema_array,                              \
-      const SchemaKey *schema_keys,                                     \
-      const int64_t schema_key_size)                                    \
-  {                                                                     \
-    int ret = OB_SUCCESS;                                               \
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {                         \
-      ObMySQLResult *result = NULL;                                       \
-      ObSqlString sql;                                                    \
-      const char *sql_str_fmt = "SELECT * FROM %s"; \
-      if (OB_FAIL(sql.append_fmt(sql_str_fmt, table_name_str))) {  \
-        LOG_WARN("append sql failed", K(ret));                            \
-      } else if (OB_FAIL(sql.append_fmt(" WHERE SCHEMA_VERSION <= %" PRId64, schema_version))) { \
-        LOG_WARN("append sql failed", K(ret));                                            \
-      } else if (NULL != schema_keys && schema_key_size > 0) {              \
-        if (OB_FAIL(sql.append_fmt(" AND "#SCHEMA"_id in"))) {              \
-          LOG_WARN("append failed", K(ret));                                \
-        } else if (OB_FAIL(SQL_APPEND_SCHEMA_ID(SCHEMA, schema_keys, schema_key_size, sql))) { \
-          LOG_WARN("sql append "#SCHEMA" id failed", K(ret));                           \
-        }                                                                               \
-      }                                                                                 \
-      if (OB_SUCC(ret)) {                                                               \
-        DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);     \
-        if (OB_FAIL(sql.append(" ORDER BY "#SCHEMA"_id desc,                              \
-                               schema_version desc"))) {                                                  \
-          LOG_WARN("sql append failed", K(ret));                                                          \
-        } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {                 \
-          LOG_WARN("execute sql failed", K(ret), K(sql));                                   \
-        } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {                                    \
-          ret = OB_ERR_UNEXPECTED;                                                                        \
-          LOG_WARN("fail to get result. ", K(ret));                                                       \
-        } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_##SCHEMA##_schema(*result, schema_array))) {   \
-          LOG_WARN("failed to retrieve "#SCHEMA" schema", K(ret));                                        \
-        } else {                                                                                          \
-          LOG_DEBUG("finish fetch schema", K(sql.string()), K(schema_array));               \
-        }                                                                                                 \
-      }                                                                                                   \
-    }                                                                                                     \
-    return ret;                                                                                           \
-  }
-
-namespace
-{
-} // namespace
-
-FETCH_SCHEMAS_FUNC_DEFINE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema, OB_ALL_MOCK_FK_PARENT_TABLE_HISTORY_TNAME);
 int ObSchemaServiceSQLImpl::fetch_all_mock_fk_parent_table_info(
       const ObRefreshSchemaStatus &schema_status,
       const int64_t schema_version,
@@ -4292,45 +4216,6 @@ int ObSchemaServiceSQLImpl::calc_refresh_full_schema_timeout_ctx_(
   } // end SMTART_VAR
   return ret;
 }
-
-int ObSchemaServiceSQLImpl::fetch_ai_models(ObISQLClient &sql_client,
-                                                const ObRefreshSchemaStatus &schema_status,
-                                                const int64_t schema_version,
-                                                ObIArray<ObAiModelSchema> &schema_array,
-                                                const SchemaKey *schema_keys,
-                                                const int64_t schema_key_size)
-{
-  int ret = OB_SUCCESS;
-
-  
-
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = nullptr;
-    ObSqlString sql;
-
-    if (OB_FAIL(sql.append_fmt("SELECT * FROM %s WHERE 0=0", OB_ALL_AI_MODEL_HISTORY_TNAME))) {
-    } else if (OB_FAIL(sql.append_fmt(" AND schema_version <= %" PRId64, schema_version))) {
-    } else if (OB_NOT_NULL(schema_keys) && schema_key_size > 0) {
-      if (OB_FAIL(sql.append(" AND model_id IN"))) {
-      } else if (OB_FAIL(SQL_APPEND_SCHEMA_ID(ai_model, schema_keys, schema_key_size, sql))) {
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-
-      if (OB_FAIL(sql.append(" ORDER BY model_id DESC, schema_version DESC"))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_ai_model_schema(*result, schema_array))) {
-      }
-    }
-  }
-
-  return ret;
-}
-
 
 // ===== column-level cascaded generated column + add_column (was ObSchemaUtils member,
 //        truly uses sql ObResolverUtils; moved up to observer with the schema loader to

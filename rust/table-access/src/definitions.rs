@@ -14,7 +14,7 @@
 
 //! Stored object identities used by database lifecycle and schema caches.
 
-use crate::catalog::visit_schema_history;
+use crate::catalog::{visit_schema_history, visit_schema_revisions};
 use crate::{CatalogTable, Error, ProjectedRow, ReadStatement, Result};
 
 pub struct Definition<'a> {
@@ -192,6 +192,87 @@ pub fn visit_triggers(
         |definition, _, newest| {
             if newest {
                 visit(definition)?;
+            }
+            Ok(())
+        },
+    )
+}
+
+pub fn visit_mock_fk_parents(
+    statement: &ReadStatement<'_>,
+    version: i64,
+    ids: Option<&[u64]>,
+    mut visit: impl FnMut(Definition<'_>) -> Result<()>,
+) -> Result<()> {
+    let fields = [
+        "mock_fk_parent_table_id",
+        "schema_version",
+        "is_deleted",
+        "database_id",
+        "mock_fk_parent_table_name",
+    ];
+    visit_schema_revisions(
+        statement,
+        CatalogTable::MockForeignKeyParentHistory,
+        &fields,
+        version,
+        ids,
+        |id, version, row, deleted, newest| {
+            let database = row.integer(3)?.ok_or(Error::NullValue)? as u64;
+            if !deleted {
+                let name = row.bytes(4)?.ok_or(Error::NullValue)?;
+                if newest {
+                    visit(Definition {
+                        id,
+                        version,
+                        database,
+                        name,
+                    })?;
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+pub struct AiModel<'a> {
+    pub id: u64,
+    pub version: i64,
+    pub kind: i64,
+    pub name: &'a [u8],
+    pub model_name: &'a [u8],
+}
+
+pub fn visit_ai_models(
+    statement: &ReadStatement<'_>,
+    version: i64,
+    ids: Option<&[u64]>,
+    mut visit: impl FnMut(AiModel<'_>) -> Result<()>,
+) -> Result<()> {
+    let fields = [
+        "model_id",
+        "schema_version",
+        "is_deleted",
+        "type",
+        "name",
+        "model_name",
+    ];
+    visit_schema_history(
+        statement,
+        CatalogTable::AiModelHistory,
+        &fields,
+        version,
+        ids,
+        |id, version, row, newest| {
+            let model = AiModel {
+                id,
+                version,
+                kind: row.integer(3)?.ok_or(Error::NullValue)?,
+                name: row.bytes(4)?.ok_or(Error::NullValue)?,
+                model_name: row.bytes(5)?.ok_or(Error::NullValue)?,
+            };
+            if newest {
+                visit(model)?;
             }
             Ok(())
         },

@@ -2525,36 +2525,6 @@ int ObSchemaRetrieveUtils::retrieve_table_latest_schema_versions(
   return ret;
 }
 
-RETRIEVE_SCHEMA_FUNC_DEFINE(ai_model);
-template<typename T>
-int ObSchemaRetrieveUtils::fill_ai_model_schema(T &result,
-                                                ObAiModelSchema &schema,
-                                                bool &is_deleted)
-{
-  int ret = OB_SUCCESS;
-
-  schema.reset();
-
-
-  int64_t type = 0;
-
-  EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, model_id, schema, int64_t);
-  EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-
-  if (OB_SUCC(ret) && !is_deleted) {
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, schema_version, schema, int64_t);
-    EXTRACT_INT_FIELD_MYSQL(result, "type", type, int64_t);
-    EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, name, schema);
-    EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, model_name, schema);
-  }
-
-  if (OB_SUCC(ret)) {
-    schema.set_type(EndpointType::convert_type_from_int(type));
-  }
-
-  return ret;
-}
-
 } //end of namespace schema
 } //end of namespace share
 } //end of namespace oceanbase

@@ -366,7 +366,6 @@ public:
   RETRIEVE_SCHEMA_FUNC_DECLARE(obj_priv);
 
   RETRIEVE_SCHEMA_FUNC_DECLARE(mock_fk_parent_table);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(ai_model);
 
   template<typename T>
   static int retrieve_object_list(T &result, common::ObIArray<uint64_t> &trigger_list);
@@ -395,9 +394,7 @@ public:
   FILL_SCHEMA_FUNC_DECLARE(user, ObUserInfo);
   FILL_SCHEMA_FUNC_DECLARE(database, ObDatabaseSchema);
   FILL_SCHEMA_FUNC_DECLARE(outline, ObOutlineInfo);
-  FILL_SCHEMA_FUNC_DECLARE(routine_priv, ObRoutinePriv);
 
-  FILL_SCHEMA_FUNC_DECLARE(column_priv, ObColumnPriv);
   FILL_SCHEMA_FUNC_DECLARE(package, ObPackageInfo);
   FILL_SCHEMA_FUNC_DECLARE(routine, ObRoutineInfo);
   FILL_SCHEMA_FUNC_DECLARE(routine_param, ObRoutineParam);
@@ -405,7 +402,6 @@ public:
   // link table
   FILL_SCHEMA_FUNC_DECLARE(link_table, ObTableSchema);
   FILL_SCHEMA_FUNC_DECLARE(link_column, ObColumnSchemaV2);
-  FILL_SCHEMA_FUNC_DECLARE(ai_model, ObAiModelSchema);
   template<typename T>
   static int fill_mock_fk_parent_table_column_info(T &result, uint64_t &parent_column_id, ObString &parent_column_name,
       bool &is_deleted);

@@ -124,6 +124,21 @@ pub(crate) mod ffi {
         name: Vec<u8>,
     }
 
+    struct MockForeignKeyParentRecord {
+        id: u64,
+        version: i64,
+        database: u64,
+        name: Vec<u8>,
+    }
+
+    struct AiModelRecord {
+        id: u64,
+        version: i64,
+        kind: i64,
+        name: Vec<u8>,
+        model_name: Vec<u8>,
+    }
+
     struct UserRecord {
         id: u64,
         version: i64,
@@ -344,6 +359,12 @@ pub(crate) mod ffi {
         fn read_routine_history(version: i64, ids: &[u64], rows: &mut Vec<RoutineRecord>) -> i32;
         fn read_package_history(version: i64, ids: &[u64], rows: &mut Vec<PackageRecord>) -> i32;
         fn read_trigger_history(version: i64, ids: &[u64], rows: &mut Vec<TriggerRecord>) -> i32;
+        fn read_mock_fk_parent_table_history(
+            version: i64,
+            ids: &[u64],
+            rows: &mut Vec<MockForeignKeyParentRecord>,
+        ) -> i32;
+        fn read_ai_model_history(version: i64, ids: &[u64], rows: &mut Vec<AiModelRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
         fn load_catalog_rows(
             batch: &CatalogRowBatch,
@@ -736,6 +757,45 @@ fn read_trigger_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::TriggerRe
                 version: object.version,
                 database: object.database,
                 name: object.name.to_vec(),
+            });
+            Ok(())
+        })
+    })
+}
+
+fn read_mock_fk_parent_table_history(
+    version: i64,
+    ids: &[u64],
+    rows: &mut Vec<ffi::MockForeignKeyParentRecord>,
+) -> i32 {
+    use crate::read::copy_text;
+
+    read_catalog_batches(ids, |statement, selection| {
+        crate::definitions::visit_mock_fk_parents(statement, version, selection, |parent| {
+            rows.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            rows.push(ffi::MockForeignKeyParentRecord {
+                id: parent.id,
+                version: parent.version,
+                database: parent.database,
+                name: copy_text(parent.name)?,
+            });
+            Ok(())
+        })
+    })
+}
+
+fn read_ai_model_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::AiModelRecord>) -> i32 {
+    use crate::read::copy_text;
+
+    read_catalog_batches(ids, |statement, selection| {
+        crate::definitions::visit_ai_models(statement, version, selection, |model| {
+            rows.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            rows.push(ffi::AiModelRecord {
+                id: model.id,
+                version: model.version,
+                kind: model.kind,
+                name: copy_text(model.name)?,
+                model_name: copy_text(model.model_name)?,
             });
             Ok(())
         })

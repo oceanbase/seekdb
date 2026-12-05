@@ -1674,6 +1674,31 @@ int read_definition_history(int64_t version, ObIArray<ObSimpleTriggerSchema> &sc
       });
 }
 
+int read_definition_history(int64_t version, ObIArray<ObSimpleMockFKParentTableSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::MockForeignKeyParentRecord>(
+      version, schemas, keys, &SchemaKey::mock_fk_parent_table_id_,
+      table_access::read_mock_fk_parent_table_history,
+      [](const auto &row, ObSimpleMockFKParentTableSchema &schema) {
+        schema.set_mock_fk_parent_table_id(row.id);
+        schema.set_database_id(row.database);
+        return schema.set_mock_fk_parent_table_name(history_string(row.name));
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObAiModelSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::AiModelRecord>(version, schemas, keys, &SchemaKey::ai_model_id_,
+      table_access::read_ai_model_history, [](const auto &row, ObAiModelSchema &schema) {
+        schema.set_model_id(row.id);
+        schema.set_type(EndpointType::convert_type_from_int(row.kind));
+        const int ret = schema.set_name(history_string(row.name));
+        return ret == OB_SUCCESS ? schema.set_model_name(history_string(row.model_name)) : ret;
+      });
+}
+
 int read_scoped_grant_history(int64_t version, ObIArray<ObColumnPriv> &schemas,
     const ObArray<SchemaKey> *keys = nullptr)
 {
@@ -1916,8 +1941,13 @@ int ObServerSchemaService::fetch_increment_schemas(
   }
 
   GET_BATCH_SCHEMAS(sys_variable, ObSimpleSysVariableSchema, SysVariableKeys);
-  GET_BATCH_SCHEMAS(mock_fk_parent_table, ObSimpleMockFKParentTableSchema, MockFKParentTableKeys);
-  GET_BATCH_SCHEMAS(ai_model, ObAiModelSchema, AiModelKeys);
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_mock_fk_parent_table_keys_,
+        simple_incre_schemas.simple_mock_fk_parent_table_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_ai_model_keys_, simple_incre_schemas.simple_ai_model_schemas_);
+  }
 
   if (OB_SUCC(ret)) {
     ObArray<uint64_t> non_sys_table_ids;
@@ -3230,8 +3260,7 @@ int ObServerSchemaService::refresh_runtime_full_schema(
           sql_client, schema_status, schema_version, obj_privs))) {
       } else if (OB_FAIL(schema_service_->get_all_sys_privs(
           sql_client, schema_status, schema_version, sys_privs))) {
-      } else if (OB_FAIL(schema_service_->get_all_mock_fk_parent_tables(
-          sql_client, schema_status, schema_version, simple_mock_fk_parent_tables))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_mock_fk_parent_tables))) {
       } else {
       }
       if (OB_SUCC(ret)) {
@@ -3243,9 +3272,7 @@ int ObServerSchemaService::refresh_runtime_full_schema(
       }
 
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_ai_models(
-          sql_client, schema_status, schema_version, simple_ai_models))) {
-        }
+        ret = read_definition_history(schema_version, simple_ai_models);
       }
 
       if (OB_SUCC(ret)) {

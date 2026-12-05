@@ -362,6 +362,29 @@ pub(super) fn visit_schema_history(
     ids: Option<&[u64]>,
     mut consume: impl FnMut(u64, i64, ProjectedRow<'_>, bool) -> Result<()>,
 ) -> Result<()> {
+    visit_schema_revisions(
+        statement,
+        table,
+        fields,
+        version,
+        ids,
+        |id, revision, row, deleted, newest| {
+            if !deleted {
+                consume(id, revision, row, newest)?;
+            }
+            Ok(())
+        },
+    )
+}
+
+pub(super) fn visit_schema_revisions(
+    statement: &ReadStatement<'_>,
+    table: CatalogTable,
+    fields: &[&str],
+    version: i64,
+    ids: Option<&[u64]>,
+    mut consume: impl FnMut(u64, i64, ProjectedRow<'_>, bool, bool) -> Result<()>,
+) -> Result<()> {
     let mut previous = None;
     let mut scan = |prefix| {
         statement.scan_descending(table, prefix, fields, |row| {
@@ -372,10 +395,7 @@ pub(super) fn visit_schema_history(
             let id = row.integer(0)?.ok_or(Error::NullValue)? as u64;
             let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
             let newest = previous.replace(id) != Some(id);
-            if !deleted {
-                consume(id, revision, row, newest)?;
-            }
-            Ok(())
+            consume(id, revision, row, deleted, newest)
         })
     };
     if let Some(ids) = ids {

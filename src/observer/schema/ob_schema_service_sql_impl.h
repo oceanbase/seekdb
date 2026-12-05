@@ -164,8 +164,6 @@ public:
   GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
   GET_ALL_SCHEMA_FUNC_DECLARE(sys_priv, ObSysPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(obj_priv, ObObjPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(ai_model, ObAiModelSchema);
 
   //get table schema of a single table
   virtual int get_table_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
@@ -224,8 +222,6 @@ public:
   GET_BATCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
 
   //get table schema of a table id list by schema version
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(ai_model, ObAiModelSchema);
 
   //batch will split big query into batch query, each time MAX_IN_QUERY_PER_TIME
   //get_batch_xxx_schema will call fetch_all_xxx_schema
@@ -271,8 +267,6 @@ public:
 
   FETCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
   FETCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(ai_model, ObAiModelSchema);
 
   int fetch_mock_fk_parent_table_column_info(
       const ObRefreshSchemaStatus &schema_status,
