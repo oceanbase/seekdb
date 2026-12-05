@@ -356,7 +356,14 @@ int ObVectorIndexTabletContext::create_ivf_build_helper(
   }
 
   if (OB_SUCC(ret)) {
-    helper_ = tmp_ivf_build_helper;
+    if (OB_FAIL(helper_lease_.set_lease(
+            vector_engine::new_vector_build_helper_lease(
+                reinterpret_cast<uintptr_t>(tmp_ivf_build_helper))))) {
+    } else {
+      helper_ = tmp_ivf_build_helper;
+      tmp_ivf_build_helper = nullptr;
+      helper_buff = nullptr;
+    }
   }
 
   if (OB_FAIL(ret) && OB_NOT_NULL(tmp_ivf_build_helper)) {
@@ -388,17 +395,8 @@ int ObVectorIndexTabletContext::build_extra_column_idxs(const int32_t chunk_col_
 
 void ObVectorIndexTabletContext::destroy_ivf_build_helper()
 {
-  int ret = OB_SUCCESS;
-  if (nullptr != helper_) {
-    ObIAllocator *allocator = helper_->get_allocator();
-    if (OB_ISNULL(allocator)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      helper_->~ObIvfBuildHelper();
-      allocator->free(helper_);
-    }
-    helper_ = nullptr;
-  }
+  helper_ = nullptr;
+  helper_lease_ = ObIvfBuildHelperGuard();
 }
 
 int ObHNSWIndexRowIterator::init(

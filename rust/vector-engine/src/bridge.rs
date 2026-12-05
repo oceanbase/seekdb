@@ -18,6 +18,7 @@ use crate::{
     ResourceManager, Result, SearchFilter, SearchOptions, SparseBatch, SparseSearchOptions,
     Sq8Metadata, Sq8Trainer, Trainer, TrainingOutput, TrainingSpec, VidBound, VsagErrorKind,
     VsagIndex, VsagResult,
+    build_helper::{BuildHelperRegistry, VectorBuildHelper},
     runtime::{HostLease, IndexRegistry, RegistryKind, RegistrySnapshot},
 };
 use std::sync::Arc;
@@ -146,6 +147,8 @@ pub(crate) mod ffi {
         type VsagBackend;
         type VsagStream;
         fn release_vector_adapter(adapter: usize);
+        fn release_vector_build_helper(helper: usize);
+        fn initialize_vector_build_helper(helper: usize, dim: usize) -> i32;
 
         fn new_vsag_backend(
             name: &str,
@@ -253,6 +256,8 @@ pub(crate) mod ffi {
         type VsagIndexHandle;
         type VectorRuntime;
         type VectorAdapterLease;
+        type VectorBuildHelper;
+        type VectorBuildHelperLease;
         type VectorAdapterSnapshot;
         type VectorMemData;
 
@@ -315,6 +320,25 @@ pub(crate) mod ffi {
         fn tablet_id(self: &VectorAdapterSnapshot, index: usize) -> u64;
         fn get(self: &VectorAdapterSnapshot, index: usize) -> Box<VectorAdapterLease>;
         fn adapter(self: &VectorAdapterLease) -> usize;
+        fn new_vector_build_helper() -> Box<VectorBuildHelper>;
+        fn new_vector_build_helper_lease(helper: usize) -> Box<VectorBuildHelperLease>;
+        fn initialize(self: &VectorBuildHelper, host: usize, dim: usize) -> i32;
+        fn is_initialized(self: &VectorBuildHelper) -> bool;
+        fn put_build_helper(
+            self: &VectorRuntime,
+            tablet_id: u64,
+            context_id: u64,
+            helper: usize,
+            overwrite: bool,
+        ) -> RegistryCode;
+        fn get_build_helper(
+            self: &VectorRuntime,
+            tablet_id: u64,
+            context_id: u64,
+        ) -> Box<VectorBuildHelperLease>;
+        fn remove_build_helper(self: &VectorRuntime, tablet_id: u64, context_id: u64) -> bool;
+        fn clear_build_helpers(self: &VectorRuntime);
+        fn helper(self: &VectorBuildHelperLease) -> usize;
 
         fn new_center_trainer(
             config: CenterTrainerConfig,
@@ -471,6 +495,7 @@ pub(crate) mod ffi {
 
 pub struct VectorRuntime {
     adapters: IndexRegistry<HostLease>,
+    build_helpers: BuildHelperRegistry,
 }
 
 pub struct VectorAdapterSnapshot {
@@ -479,6 +504,41 @@ pub struct VectorAdapterSnapshot {
 
 pub struct VectorAdapterLease {
     inner: Option<Arc<HostLease>>,
+}
+
+pub struct VectorBuildHelperLease {
+    inner: Option<Arc<HostLease>>,
+}
+
+impl VectorBuildHelperLease {
+    fn new(inner: Option<Arc<HostLease>>) -> Box<Self> {
+        Box::new(Self { inner })
+    }
+
+    fn helper(&self) -> usize {
+        self.inner.as_ref().map_or(0, |lease| lease.host())
+    }
+}
+
+fn new_vector_build_helper_lease(helper: usize) -> Box<VectorBuildHelperLease> {
+    VectorBuildHelperLease::new(Some(Arc::new(HostLease::new(
+        helper,
+        ffi::release_vector_build_helper,
+    ))))
+}
+
+fn new_vector_build_helper() -> Box<VectorBuildHelper> {
+    Box::new(VectorBuildHelper::new())
+}
+
+impl VectorBuildHelper {
+    fn initialize(&self, host: usize, dim: usize) -> i32 {
+        self.initialize_with(|| ffi::initialize_vector_build_helper(host, dim))
+    }
+
+    fn is_initialized(&self) -> bool {
+        self.initialized()
+    }
 }
 
 impl VectorAdapterLease {
@@ -502,6 +562,7 @@ fn registry_kind(partial: bool) -> RegistryKind {
 fn new_vector_runtime() -> Box<VectorRuntime> {
     Box::new(VectorRuntime {
         adapters: IndexRegistry::new(),
+        build_helpers: BuildHelperRegistry::new(),
     })
 }
 
@@ -556,6 +617,35 @@ impl VectorRuntime {
         Box::new(VectorAdapterSnapshot {
             snapshot: self.adapters.snapshot(registry_kind(partial)),
         })
+    }
+
+    fn put_build_helper(
+        &self,
+        tablet_id: u64,
+        context_id: u64,
+        helper: usize,
+        overwrite: bool,
+    ) -> ffi::RegistryCode {
+        let lease = Arc::new(HostLease::new(helper, ffi::release_vector_build_helper));
+        match self
+            .build_helpers
+            .insert(tablet_id, context_id, lease, overwrite)
+        {
+            Ok(()) => ffi::RegistryCode::Ok,
+            Err(crate::runtime::RegistryError::AlreadyExists) => ffi::RegistryCode::AlreadyExists,
+        }
+    }
+
+    fn get_build_helper(&self, tablet_id: u64, context_id: u64) -> Box<VectorBuildHelperLease> {
+        VectorBuildHelperLease::new(self.build_helpers.get(tablet_id, context_id))
+    }
+
+    fn remove_build_helper(&self, tablet_id: u64, context_id: u64) -> bool {
+        self.build_helpers.remove(tablet_id, context_id).is_some()
+    }
+
+    fn clear_build_helpers(&self) {
+        drop(self.build_helpers.drain());
     }
 }
 

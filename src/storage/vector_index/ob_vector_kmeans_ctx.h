@@ -83,12 +83,10 @@ class ObIvfBuildHelper
 {
 public:
   explicit ObIvfBuildHelper(common::ObIAllocator *allocator)
-  : is_inited_(false),
-    ref_cnt_(0),
-    allocator_(allocator),
+  : allocator_(allocator),
     param_(),
-    first_ret_code_(OB_SUCCESS),
-    ivf_build_mem_ctx_(nullptr)
+    ivf_build_mem_ctx_(nullptr),
+    state_(vector_engine::new_vector_build_helper())
   {}
   virtual ~ObIvfBuildHelper() { reset(); }
   void reset();
@@ -97,20 +95,15 @@ public:
   virtual int init_kmeans_ctx(int64_t dim) = 0;
   ObIAllocator *get_allocator() { return allocator_; }
 
-  void inc_ref();
-  bool dec_ref_and_check_release();
   int64_t get_free_vector_mem_size();
   OB_INLINE const ObVectorIndexParam &get_param() const { return param_; }
-  VIRTUAL_TO_STRING_KV(K_(ref_cnt), KP_(allocator), K_(param), K_(first_ret_code));
+  VIRTUAL_TO_STRING_KV(KP_(allocator), K_(param));
 
 protected:
-  bool is_inited_;
-  int64_t ref_cnt_;
   common::ObIAllocator *allocator_;
-  lib::ObMutex lock_;
   ObVectorIndexParam param_;
-  int first_ret_code_;
   ObIvfMemContext *ivf_build_mem_ctx_;
+  rust::Box<vector_engine::VectorBuildHelper> state_;
 };
 
 class ObIvfFlatBuildHelper : public ObIvfBuildHelper
@@ -123,7 +116,7 @@ public:
   virtual int init_kmeans_ctx(const int64_t dim) override;
   ObSingleKmeansExecutor *get_kmeans_ctx() { return executor_; }
 
-  TO_STRING_KV(K_(ref_cnt), KP_(allocator), KP_(executor), K_(param), KPC_(executor));
+  TO_STRING_KV(KP_(allocator), KP_(executor), K_(param), KPC_(executor));
 private:
   ObSingleKmeansExecutor *executor_;
 };
@@ -160,7 +153,7 @@ public:
             const common::ObTabletID &tablet_id,
             storage::ObInsertMonitor *insert_monitor);
 
-  TO_STRING_KV(K_(ref_cnt), KP_(allocator), KP_(executor), K_(param));
+  TO_STRING_KV(KP_(allocator), KP_(executor), K_(param));
 private:
   int64_t max_thread_count() const;
 
@@ -171,45 +164,37 @@ private:
 class ObIvfBuildHelperGuard
 {
 public:
-  ObIvfBuildHelperGuard(ObIvfBuildHelper *helper = nullptr)
-    : helper_(helper)
-  {}
+  ObIvfBuildHelperGuard() = default;
+  ObIvfBuildHelperGuard(ObIvfBuildHelperGuard &&) = default;
+  ObIvfBuildHelperGuard &operator=(ObIvfBuildHelperGuard &&) = default;
+  ObIvfBuildHelperGuard(const ObIvfBuildHelperGuard &) = delete;
+  ObIvfBuildHelperGuard &operator=(const ObIvfBuildHelperGuard &) = delete;
   ~ObIvfBuildHelperGuard()
   {
-    if (is_valid()) {
-      if (helper_->dec_ref_and_check_release()) {
-        ObIAllocator *allocator = helper_->get_allocator();
-        if (OB_ISNULL(allocator)) {
-          const int ret = OB_ERR_UNEXPECTED;
-          OB_LOG(WARN, "null allocator", KPC(helper_));
-        } else {
-          OB_LOG(INFO, "build helper released", KPC(helper_), K(lbt()));
-          helper_->~ObIvfBuildHelper();
-          allocator->free(helper_);
-        }
-      }
-      helper_ = nullptr;
-    }
+    helper_lease_.reset();
+    helper_ = nullptr;
   }
 
   bool is_valid() { return helper_ != nullptr; }
   ObIvfBuildHelper* get_helper() { return helper_; }
-  int set_helper(ObIvfBuildHelper *helper)
+  int set_lease(rust::Box<vector_engine::VectorBuildHelperLease> lease)
   {
     int ret = OB_SUCCESS;
-    if (is_valid()) {
+    ObIvfBuildHelper *helper = reinterpret_cast<ObIvfBuildHelper *>(lease->helper());
+    if (is_valid() || OB_ISNULL(helper)) {
       ret = OB_ERR_UNEXPECTED;
-      OB_LOG(WARN, "vector index build helper guard can only set once", KPC(helper_), KPC(helper));
+      OB_LOG(WARN, "invalid vector index build helper lease", KPC(helper_), KPC(helper));
     } else {
+      helper_lease_.emplace(std::move(lease));
       helper_ = helper;
-      (void)helper_->inc_ref();
     }
     return ret;
   }
   TO_STRING_KV(KP_(helper), KPC_(helper));
 
 private:
-  ObIvfBuildHelper *helper_;
+  std::optional<rust::Box<vector_engine::VectorBuildHelperLease>> helper_lease_;
+  ObIvfBuildHelper *helper_ = nullptr;
 };
 
 }  // namespace share

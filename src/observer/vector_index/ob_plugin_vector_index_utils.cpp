@@ -1502,27 +1502,6 @@ int ObPluginVectorIndexUtils::get_shared_table_rowkey_colum_count(schema::ObInde
   return ret;
 }
 
-int ObPluginVectorIndexUtils::release_vector_index_build_helper(ObIvfBuildHelper* &helper)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(helper)) {
-    // do nothing
-  } else {
-    if (helper->dec_ref_and_check_release()) {
-      ObIAllocator *allocator = helper->get_allocator();
-      if (OB_ISNULL(allocator)) {
-        const int ret = OB_ERR_UNEXPECTED;
-        OB_LOG(WARN, "release ivf vector index build helper failed", KPC(helper));
-      } else {
-        helper->~ObIvfBuildHelper();
-        allocator->free(helper);
-      }
-      helper = nullptr;
-    }
-  }
-  return ret;
-}
-
 int ObPluginVectorIndexUtils::release_ivf_cache_mgr(ObIvfCacheMgr* &mgr)
 {
   int ret = OB_SUCCESS;

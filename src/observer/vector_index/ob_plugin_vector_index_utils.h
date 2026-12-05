@@ -65,7 +65,6 @@ public:
                                     SCN target_scn,
                                     ObIAllocator &allocator,
                                     const common::ObLobReadOptions &lob_read_options);
-  static int release_vector_index_build_helper(ObIvfBuildHelper* &helper);
   static int release_ivf_cache_mgr(ObIvfCacheMgr* &mgr);
   static ObVectorIndexRecordType index_type_to_record_type(schema::ObIndexType type);
 

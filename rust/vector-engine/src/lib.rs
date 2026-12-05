@@ -16,6 +16,7 @@
 
 mod bridge;
 mod budget;
+mod build_helper;
 mod cache;
 mod kmeans;
 mod memdata;
@@ -40,8 +41,8 @@ pub use vsag::{
 
 use std::fmt;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 #[derive(Clone, Debug, Default)]

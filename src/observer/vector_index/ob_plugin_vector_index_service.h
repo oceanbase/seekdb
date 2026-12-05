@@ -77,7 +77,6 @@ public:
   ObPluginVectorIndexAdapterGuard embedded_adatper_guard_;
 };
 
-typedef common::hash::ObHashMap<ObIvfHelperKey, ObIvfBuildHelper*> IvfVectorIndexHelperMap;
 typedef common::hash::ObHashMap<common::ObTabletID, ObIvfCacheMgr*> IvfCacheMgrMap;
 // Manage all vector index adapter in a ls
 class ObPluginVectorIndexMgr
@@ -86,7 +85,6 @@ public:
   ObPluginVectorIndexMgr(lib::MemoryContext &memory_context)
       : is_inited_(false),
       runtime_(vector_engine::new_vector_runtime()),
-      ivf_index_helper_map_(),
       adapter_map_rwlock_(),
       task_ctx_(),
       vector_index_service_(nullptr),
@@ -210,7 +208,6 @@ private:
                                      int64_t dim,
                                      ObIAllocator &allocator);
 
-  int get_build_helper_inst_(const ObIvfHelperKey &key, ObIvfBuildHelper *&helper_inst);
   int create_ivf_cache_mgr(ObIAllocator &allocator,
                           const ObIvfCacheMgrKey &key,
                           const ObVectorIndexParam &vec_index_param,
@@ -226,7 +223,6 @@ private:
 
   bool is_inited_;
   rust::Box<vector_engine::VectorRuntime> runtime_;
-  IvfVectorIndexHelperMap ivf_index_helper_map_; // map of ivf inder build helper
   IvfCacheMgrMap ivf_cache_mgr_map_; // map of ivf cache managers
   TCRWLock adapter_map_rwlock_; // lock for adapter maps
   ObPluginVectorIndexScheduleCtx task_ctx_;

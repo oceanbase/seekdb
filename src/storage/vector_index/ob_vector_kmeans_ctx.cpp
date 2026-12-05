@@ -258,32 +258,7 @@ int ObIvfBuildHelper::init(
 
 int ObIvfBuildHelper::init_ctx(int64_t dim)
 {
-  int ret = OB_SUCCESS;
-  lib::ObMutexGuard guard(lock_);
-  if (is_inited_) {
-    SHARE_LOG(INFO, "init ctx already inited", K(ret), K(dim), K(param_));
-  } else if (first_ret_code_ != OB_SUCCESS) {
-    ret = first_ret_code_;
-    SHARE_LOG(WARN, "init failed before", K(ret), K(dim), K(param_));
-  } else if (OB_FAIL(init_kmeans_ctx(dim))) {
-  } else {
-    is_inited_ = true;
-  }
-  first_ret_code_ = ret;
-  return ret;
-}
-
-void ObIvfBuildHelper::inc_ref()
-{
-  ATOMIC_INC(&ref_cnt_);
-  OB_LOG(DEBUG, "inc ref count", K(ref_cnt_), KP(this), KPC(this), K(lbt()));
-}
-
-bool ObIvfBuildHelper::dec_ref_and_check_release()
-{
-  const int64_t ref_count = ATOMIC_SAF(&ref_cnt_, 1);
-  OB_LOG(DEBUG, "dec ref count", K(ref_count), KP(this), KPC(this), K(lbt()));
-  return ref_count == 0;
+  return state_->initialize(reinterpret_cast<uintptr_t>(this), static_cast<size_t>(dim));
 }
 
 int64_t ObIvfBuildHelper::get_free_vector_mem_size()
@@ -333,17 +308,14 @@ int ObIvfFlatBuildHelper::init_kmeans_ctx(const int64_t dim)
           param_.dist_algorithm_, 1,
           reinterpret_cast<uintptr_t>(ivf_build_mem_ctx_->get_all_vsag_use_mem()),
           memory_limit, 1))) {
-  } else {
-    is_inited_ = true;
   }
-  first_ret_code_ = ret;
   return ret;
 }
 
 int ObIvfSq8BuildHelper::update(const float *vector, int64_t dim)
 {
   int ret = OB_SUCCESS;
-  if (!is_inited_ || !trainer_.has_value()) {
+  if (!state_->is_initialized() || !trainer_.has_value()) {
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(vector) || dim != dim_) {
     ret = OB_INVALID_ARGUMENT;
@@ -357,7 +329,7 @@ int ObIvfSq8BuildHelper::update(const float *vector, int64_t dim)
 int ObIvfSq8BuildHelper::build()
 {
   int ret = OB_SUCCESS;
-  if (!is_inited_ || !trainer_.has_value()) {
+  if (!state_->is_initialized() || !trainer_.has_value()) {
     ret = OB_NOT_INIT;
   } else {
     ret = from_rust_status((**trainer_).build(1));
@@ -368,7 +340,7 @@ int ObIvfSq8BuildHelper::build()
 int ObIvfSq8BuildHelper::get_result(int row_pos, float *&vector) const
 {
   int ret = OB_SUCCESS;
-  if (!is_inited_ || !trainer_.has_value()) {
+  if (!state_->is_initialized() || !trainer_.has_value()) {
     ret = OB_NOT_INIT;
   } else if (row_pos < 0 || row_pos >= ObIvfConstant::SQ8_META_ROW_COUNT) {
     ret = OB_INVALID_ARGUMENT;
@@ -404,10 +376,8 @@ int ObIvfSq8BuildHelper::init_kmeans_ctx(const int64_t vec_dim)
     } else {
       dim_ = vec_dim;
       trainer_.emplace(std::move(trainer));
-      is_inited_ = true;
     }
   }
-  first_ret_code_ = ret;
   return ret;
 }
 
@@ -449,10 +419,7 @@ int ObIvfPqBuildHelper::init_kmeans_ctx(const int64_t dim)
           param_.dist_algorithm_, param_.m_,
           reinterpret_cast<uintptr_t>(ivf_build_mem_ctx_->get_all_vsag_use_mem()),
           memory_limit, max_thread_count()))) {
-  } else {
-    is_inited_ = true;
   }
-  first_ret_code_ = ret;
   return ret;
 }
 
@@ -494,4 +461,11 @@ bool ObIvfPqBuildHelper::can_use_parallel()
 }
 
 } // namespace share
+namespace vector_engine {
+int initialize_vector_build_helper(size_t helper, size_t dim)
+{
+  auto *instance = reinterpret_cast<share::ObIvfBuildHelper *>(helper);
+  return OB_ISNULL(instance) ? OB_ERR_UNEXPECTED : instance->init_kmeans_ctx(static_cast<int64_t>(dim));
+}
+}
 } // namespace oceanbase

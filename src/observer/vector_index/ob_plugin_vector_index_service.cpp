@@ -42,6 +42,21 @@ void release_vector_adapter(size_t adapter)
     allocator->free(instance);
   }
 }
+
+void release_vector_build_helper(size_t helper)
+{
+  int ret = OB_SUCCESS;
+  auto *instance = reinterpret_cast<share::ObIvfBuildHelper *>(helper);
+  if (OB_ISNULL(instance)) {
+    LOG_WARN("invalid null vector index build helper");
+  } else if (OB_ISNULL(instance->get_allocator())) {
+    LOG_WARN("null vector index build helper allocator", KPC(instance));
+  } else {
+    ObIAllocator *allocator = instance->get_allocator();
+    instance->~ObIvfBuildHelper();
+    allocator->free(instance);
+  }
+}
 }
 
 namespace share
@@ -58,7 +73,6 @@ void ObPluginVectorIndexMgr::destroy()
     LOG_INFO("vector index manager destroy");
     is_inited_ = false;
     release_all_adapters();
-    ivf_index_helper_map_.destroy();
     ivf_cache_mgr_map_.destroy();
     mem_sync_info_.destroy();
     async_task_opt_.destroy();
@@ -70,14 +84,7 @@ void ObPluginVectorIndexMgr::release_all_adapters()
   int ret = OB_SUCCESS;
   WLockGuard lock_guard(adapter_map_rwlock_);
   runtime_->clear_adapters();
-  FOREACH(iter, ivf_index_helper_map_) {
-    const ObIvfHelperKey &key = iter->first;
-    ObIvfBuildHelper *helper = iter->second;
-    if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_build_helper(helper))) {
-      LOG_ERROR("fail to release vector index adapter", K(key), KR(ret));
-      ret = OB_SUCCESS; // continue release
-    }
-  }
+  runtime_->clear_build_helpers();
   FOREACH(iter, ivf_cache_mgr_map_) {
     const ObTabletID &tablet_id = iter->first;
     ObIvfCacheMgr *mgr = iter->second;
@@ -93,8 +100,7 @@ int ObPluginVectorIndexMgr::init(lib::MemoryContext &memory_context,
 {
   int ret = OB_SUCCESS;
   int64_t hash_capacity = common::hash::cal_next_prime(DEFAULT_ADAPTER_HASH_SIZE);
-  if (OB_FAIL(ivf_index_helper_map_.create(hash_capacity, "IvfIdxHpMap", "IvfIdxHpMap"))) {
-  } else if (OB_FAIL(ivf_cache_mgr_map_.create(hash_capacity, "IvfMgrMap", "IvfMgrMap"))) {
+  if (OB_FAIL(ivf_cache_mgr_map_.create(hash_capacity, "IvfMgrMap", "IvfMgrMap"))) {
   } else if (OB_FAIL(mem_sync_info_.init(hash_capacity))) {
   } else if (OB_FAIL(async_task_opt_.init(hash_capacity))) {
   } else {
@@ -183,13 +189,8 @@ int ObPluginVectorIndexMgr::erase_partial_adapter(ObTabletID tablet_id)
 int ObPluginVectorIndexMgr::erase_ivf_build_helper(const ObIvfHelperKey &key)
 {
   int ret = OB_SUCCESS;
-  ObIvfBuildHelper *helper_inst = nullptr;
-  if (OB_FAIL(ivf_index_helper_map_.erase_refactored(key, &helper_inst))) {
-  } else if (OB_ISNULL(helper_inst)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_build_helper(helper_inst))) {
-    }
+  if (!runtime_->remove_build_helper(key.tablet_id_.id(), static_cast<uint64_t>(key.context_id_))) {
+    ret = OB_HASH_NOT_EXIST;
   }
   return ret;
 }
@@ -276,27 +277,13 @@ int ObPluginVectorIndexMgr::create_partial_adapter(ObTabletID idx_tablet_id,
   return ret;
 }
 
-int ObPluginVectorIndexMgr::get_build_helper_inst_(const ObIvfHelperKey &key, ObIvfBuildHelper *&helper_inst)
-{
-  int ret = OB_SUCCESS;
-  helper_inst = nullptr;
-
-  if (OB_FAIL(ivf_index_helper_map_.get_refactored(key, helper_inst))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    }
-  } else if (OB_ISNULL(helper_inst)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
-  return ret;
-}
-
 int ObPluginVectorIndexMgr::get_build_helper_inst_guard(const ObIvfHelperKey &key, ObIvfBuildHelperGuard &helper_guard)
 {
   int ret = OB_SUCCESS;
-  ObIvfBuildHelper *helper_inst = nullptr;
-  if (OB_FAIL(get_build_helper_inst_(key, helper_inst))) {
-  } else if (OB_FAIL(helper_guard.set_helper(helper_inst))) {
+  auto lease = runtime_->get_build_helper(key.tablet_id_.id(), static_cast<uint64_t>(key.context_id_));
+  if (lease->helper() == 0) {
+    ret = OB_HASH_NOT_EXIST;
+  } else if (OB_FAIL(helper_guard.set_lease(std::move(lease)))) {
   }
   return ret;
 }
@@ -340,6 +327,8 @@ int ObPluginVectorIndexMgr::create_ivf_build_helper(
   if (OB_SUCC(ret)) {
     if (OB_FAIL(set_ivf_build_helper_(key, tmp_ivf_build_helper))) {
     }
+    tmp_ivf_build_helper = nullptr;
+    helper_buff = nullptr;
   }
   if (OB_FAIL(ret) && OB_NOT_NULL(tmp_ivf_build_helper)) {
     tmp_ivf_build_helper->~ObIvfBuildHelper();
@@ -353,9 +342,15 @@ int ObPluginVectorIndexMgr::create_ivf_build_helper(
 int ObPluginVectorIndexMgr::set_ivf_build_helper_(const ObIvfHelperKey &key, ObIvfBuildHelper *helper_inst)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ivf_index_helper_map_.set_refactored(key, helper_inst))) {
+  if (OB_ISNULL(helper_inst)) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-    helper_inst->inc_ref();
+    const vector_engine::RegistryCode code = runtime_->put_build_helper(
+        key.tablet_id_.id(), static_cast<uint64_t>(key.context_id_),
+        reinterpret_cast<uintptr_t>(helper_inst), false);
+    if (code == vector_engine::RegistryCode::AlreadyExists) {
+      ret = OB_HASH_EXIST;
+    }
   }
   return ret;
 }

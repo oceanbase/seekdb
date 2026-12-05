@@ -113,6 +113,7 @@ public:
   int64_t snapshot_version_;
   ObVectorIndexAlgorithmType index_type_;
   ObIvfBuildHelper *helper_;
+  ObIvfBuildHelperGuard helper_lease_;
   common::ObArenaAllocator allocator_;
   lib::MemoryContext &memory_context_;
   uint64_t *all_vsag_use_mem_;
