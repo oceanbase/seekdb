@@ -508,6 +508,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     ),
     "schema_transaction_control": struct(
         hdrs = [
+            "schema/ddl_operation_version.h",
             "schema/ob_ddl_epoch.h",
         ],
         deps = [
