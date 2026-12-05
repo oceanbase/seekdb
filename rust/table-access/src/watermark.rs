@@ -12,13 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, Result, Statement};
+use crate::{CatalogTable, Error, ReadStatement, Result, Statement};
 
 const MAX_SCN: u64 = (1 << 62) - 1;
 
 /// Decode the persisted SCN. Core cell values use the integer formats accepted
 /// by the catalog, including octal and hexadecimal and a C string terminator.
 pub fn parse_watermark(input: &[u8]) -> Result<u64> {
+    let (negative, magnitude) = parse_catalog_number(input)?;
+    let value = magnitude.ok_or(Error::InvalidArgument)?;
+    if value > MAX_SCN || (negative && value != 0) {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(value)
+}
+
+// Preserve the end-pointer check even after overflow. The signed and unsigned
+// catalog fields apply different rules once the complete number is consumed.
+fn parse_catalog_number(input: &[u8]) -> Result<(bool, Option<u64>)> {
     if input.is_empty() {
         return Err(Error::InvalidData);
     }
@@ -27,7 +38,7 @@ pub fn parse_watermark(input: &[u8]) -> Result<u64> {
     }
     let data = input.split(|b| *b == 0).next().unwrap_or_default();
     if data.is_empty() {
-        return Ok(0);
+        return Ok((false, Some(0)));
     }
     let first = data
         .iter()
@@ -49,17 +60,71 @@ pub fn parse_watermark(input: &[u8]) -> Result<u64> {
     if digits.is_empty() {
         return Err(Error::InvalidData);
     }
-    let mut value = 0_u64;
+    let mut value = Some(0_u64);
     for &byte in digits {
         let digit = char::from(byte).to_digit(radix).ok_or(Error::InvalidData)?;
-        value = value
-            .saturating_mul(radix.into())
-            .saturating_add(digit.into());
+        value = value.and_then(|v| v.checked_mul(radix.into())?.checked_add(digit.into()));
     }
-    if value > MAX_SCN || (negative && value != 0) {
-        return Err(Error::InvalidArgument);
+    Ok((negative, value))
+}
+
+fn read_global_value<T>(
+    statement: &ReadStatement<'_>,
+    column: &[u8],
+    decode: impl Fn(&[u8]) -> Result<T>,
+) -> Result<T> {
+    statement
+        .find_first(
+            CatalogTable::CoreCells,
+            Some(b"__all_global_stat"),
+            &["column_name", "column_value"],
+            |row| {
+                if row.text_equals(0, column)? {
+                    let bytes = row.bytes(1)?.ok_or(Error::NullValue)?;
+                    return decode(bytes).map(Some);
+                }
+                Ok(None)
+            },
+        )?
+        .ok_or(Error::EndOfIteration)
+}
+
+pub fn applied_scn(statement: &ReadStatement<'_>) -> Result<u64> {
+    read_global_value(statement, b"change_stream_applied_scn", decode_applied_scn)
+}
+
+pub(crate) fn decode_applied_scn(bytes: &[u8]) -> Result<u64> {
+    if bytes.is_empty() {
+        return Ok(0);
     }
-    Ok(value)
+    let (negative, magnitude) = parse_catalog_number(bytes)?;
+    let magnitude = magnitude.ok_or(Error::InvalidArgument)?;
+    // This field historically uses strtoull, which negates in unsigned arithmetic.
+    let value = if negative {
+        magnitude.wrapping_neg()
+    } else {
+        magnitude
+    };
+    (value <= MAX_SCN)
+        .then_some(value)
+        .ok_or(Error::InvalidArgument)
+}
+
+pub fn minimum_dependent_lsn(statement: &ReadStatement<'_>) -> Result<i64> {
+    read_global_value(statement, b"change_stream_min_dep_lsn", decode_lsn)
+}
+
+fn decode_lsn(bytes: &[u8]) -> Result<i64> {
+    if bytes.is_empty() {
+        return Ok(0);
+    }
+    let (negative, magnitude) = parse_catalog_number(bytes)?;
+    let value = magnitude.and_then(|v| i64::try_from(v).ok());
+    Ok(if negative {
+        value.map_or(i64::MIN, |v| -v)
+    } else {
+        value.unwrap_or(i64::MAX)
+    })
 }
 
 /// Read the clock after locking the durable cell. Both the in-memory floor and
@@ -82,6 +147,26 @@ pub fn renew_watermark(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persisted_progress_uses_the_field_integer_domain() {
+        let negative_max = b"-18446744073709551615";
+        assert_eq!(parse_watermark(negative_max), Err(Error::InvalidArgument));
+        assert_eq!(decode_applied_scn(negative_max), Ok(1));
+        assert_eq!(decode_lsn(negative_max), Ok(i64::MIN));
+        assert_eq!(decode_lsn(b"18446744073709551616"), Ok(i64::MAX));
+        assert_eq!(
+            decode_applied_scn(b"-18446744073709551616"),
+            Err(Error::InvalidArgument)
+        );
+        assert_eq!(
+            decode_lsn(b"-18446744073709551616x"),
+            Err(Error::InvalidData)
+        );
+        assert_eq!(decode_lsn(b"0x12\0tail"), Ok(18));
+        assert_eq!(decode_applied_scn(b""), Ok(0));
+        assert_eq!(decode_lsn(b""), Ok(0));
+    }
 
     #[test]
     fn stored_formats_and_diagnostics() {

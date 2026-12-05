@@ -67,16 +67,11 @@ public:
   static int advance_change_stream_applied_scn(common::ObISQLClient &sql_client,
                                                const SCN &applied_scn,
                                                int64_t &affected_rows);
-  static int get_change_stream_applied_scn(common::ObISQLClient &sql_client,
-                                           const bool for_update,
-                                           SCN &applied_scn);
+  static int lock_change_stream_applied_scn(common::ObISQLClient &sql_client, SCN &applied_scn);
   // Change Stream: min LSN that change stream still depends on, for log recycling and restart.
   static int advance_change_stream_min_dep_lsn(common::ObISQLClient &sql_client,
                                                const int64_t min_dep_lsn,
                                                int64_t &affected_rows);
-  static int get_change_stream_min_dep_lsn(common::ObISQLClient &sql_client,
-                                           const bool for_update,
-                                           int64_t &min_dep_lsn);
 private:
   static int inner_get_snapshot_gc_scn_(common::ObISQLClient &sql_client,
                                         SCN &snapshot_gc_scn,

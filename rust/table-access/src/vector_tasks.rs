@@ -122,7 +122,7 @@ pub fn resume(
 /// Each call obtains its own committed snapshot, as the scheduler polls again.
 pub fn history(task_id: i64, visit: impl FnOnce(Task) -> Result<()>) -> Result<bool> {
     read_transaction(|reader| {
-        let first = reader.find_first(CatalogTable::VectorTaskHistory, FIELDS, |row| {
+        let first = reader.find_first(CatalogTable::VectorTaskHistory, None, FIELDS, |row| {
             if Scope::Local.includes(integer(&row, 1)?) && integer(&row, 2)? == task_id {
                 Task::read(&row).map(Some)
             } else {

@@ -24,6 +24,7 @@
 #include "observer/change_stream/ob_change_stream_fetcher.h"
 #include "observer/change_stream/ob_change_stream_mgr.h"
 #include "share/ob_global_stat_proxy.h"
+#include "rust/table_access.h"
 #include "storage/tx/ob_tx_log.h"
 #include "storage/tx/ob_multi_data_source.h"
 #include "storage/memtable/ob_memtable_mutator.h"
@@ -116,10 +117,7 @@ int ObCSFetcher::init_consumption_position_()
   wal::LSN cached_min_dep_lsn;
   storage::ObLS *ls = nullptr;
   logservice::ObLogHandler *log_handler = nullptr;
-  if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObGlobalStatProxy::get_change_stream_min_dep_lsn(
-                 *GCTX.sql_proxy_, false, persisted_min_dep_lsn))) {
+  if (OB_FAIL(table_access::load_change_stream_min_lsn(persisted_min_dep_lsn))) {
     LOG_WARN("CSFetcher: fail to load change_stream_min_dep_lsn", KR(ret));
   } else if (OB_FAIL(share::server_service<storage::ObLSService>()->get_ls(ls))) {
     LOG_WARN("CSFetcher: fail to get log stream for consumption position", KR(ret));

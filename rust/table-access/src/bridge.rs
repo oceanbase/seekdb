@@ -21,6 +21,7 @@ pub(crate) mod ffi {
     enum KeyKind {
         WholeTable,
         IntegerPrefix,
+        BytesPrefix,
         IntegerPair,
         Bytes,
         Integer,
@@ -47,6 +48,7 @@ pub(crate) mod ffi {
     }
 
     struct ReadCell<'a> {
+        collation: &'a str,
         kind: CellKind,
         integer: i64,
         bytes: &'a [u8],
@@ -153,6 +155,8 @@ pub(crate) mod ffi {
         fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
+        fn load_change_stream_progress(value: &mut u64) -> i32;
+        fn load_change_stream_min_lsn(value: &mut i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
         fn advance_integer_cell(
             engine: Pin<&mut EngineStatement>,
@@ -169,7 +173,7 @@ pub(crate) mod ffi {
     }
 }
 
-fn publish(result: Result<u64>, out: &mut u64) -> i32 {
+fn publish<T>(result: Result<T>, out: &mut T) -> i32 {
     match result {
         Ok(value) => {
             *out = value;
@@ -217,6 +221,14 @@ fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {
     crate::catalog::publish_bootstrap_versions(core, system)
         .err()
         .map_or(0, Error::code)
+}
+
+fn load_change_stream_progress(value: &mut u64) -> i32 {
+    publish(crate::read_transaction(crate::applied_scn), value)
+}
+
+fn load_change_stream_min_lsn(value: &mut i64) -> i32 {
+    publish(crate::read_transaction(crate::minimum_dependent_lsn), value)
 }
 
 fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32 {

@@ -7,3 +7,4 @@ description = "Transactional access to internal tables on the database storage e
 
 [dependencies]
 cxx = "1"
+sql-types = { path = "../sql-types" }

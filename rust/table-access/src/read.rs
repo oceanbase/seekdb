@@ -21,6 +21,7 @@ use crate::{checked, with_transaction, Error, Result};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u64)]
 pub enum CatalogTable {
+    CoreCells = 1,
     TableDefinitions = 3,
     UserHistory = 1001,
     DatabaseHistory = 1003,
@@ -42,6 +43,7 @@ pub enum PrimaryKey<'a> {
 enum Selection<'a> {
     Point(PrimaryKey<'a>),
     Forward,
+    BytesPrefix(&'a [u8]),
     Descending(Option<i64>),
 }
 
@@ -68,6 +70,16 @@ impl ProjectedRow<'_> {
             ffi::CellKind::Timestamp => Ok(Some(cell.integer)),
             _ => Err(Error::InvalidData),
         }
+    }
+
+    /// Compare a stored text field with a literal using the physical column's collation.
+    pub fn text_equals(&self, index: usize, literal: &[u8]) -> Result<bool> {
+        let Some(bytes) = self.bytes(index)? else {
+            return Ok(false);
+        };
+        let collation = sql_types::TextCollation::from_sql_name(self.0[index].collation.as_bytes())
+            .ok_or(Error::Unsupported)?;
+        Ok(sql_types::collation::compare(collation, bytes, literal).is_eq())
     }
 
     pub fn bytes(&self, index: usize) -> Result<Option<&[u8]>> {
@@ -165,15 +177,17 @@ impl<'a> ReadStatement<'a> {
         })
     }
 
-    /// Stop the physical scan at the first row accepted by the caller.
+    /// Stop at the first selected row, optionally within a leading text-key range.
     pub fn find_first<T>(
         &self,
         table: CatalogTable,
+        leading_key: Option<&[u8]>,
         fields: &[&str],
         mut select: impl FnMut(ProjectedRow<'_>) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         let mut found = None;
-        self.visit(table, Selection::Forward, fields, |row| {
+        let range = leading_key.map_or(Selection::Forward, Selection::BytesPrefix);
+        self.visit(table, range, fields, |row| {
             found = select(row)?;
             Ok(if found.is_some() {
                 ControlFlow::Break(())
@@ -208,6 +222,7 @@ impl<'a> ReadStatement<'a> {
                 (ffi::KeyKind::WholeTable, 0, 0, &[])
             }
             Selection::Descending(Some(id)) => (ffi::KeyKind::IntegerPrefix, id, 0, &[]),
+            Selection::BytesPrefix(bytes) => (ffi::KeyKind::BytesPrefix, 0, 0, bytes),
             Selection::Point(PrimaryKey::Integer(id)) => (ffi::KeyKind::Integer, id, 0, &[]),
             Selection::Point(PrimaryKey::IntegerPair(first, second)) => {
                 (ffi::KeyKind::IntegerPair, first, second, &[])

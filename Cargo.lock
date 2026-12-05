@@ -2076,6 +2076,7 @@ name = "table-access"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "sql-types",
 ]
 
 [[package]]

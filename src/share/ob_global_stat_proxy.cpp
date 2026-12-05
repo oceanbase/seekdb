@@ -250,22 +250,20 @@ int ObGlobalStatProxy::advance_change_stream_applied_scn(
   return ret;
 }
 
-int ObGlobalStatProxy::get_change_stream_applied_scn(
+int ObGlobalStatProxy::lock_change_stream_applied_scn(
     common::ObISQLClient &sql_client,
-    const bool for_update,
     SCN &applied_scn)
 {
   int ret = OB_SUCCESS;
   applied_scn.reset();
   {
     ObSqlString sql;
-    const char *for_update_str = for_update ? "FOR UPDATE" : "";
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       common::sqlclient::ObMySQLResult *result = nullptr;
       if (OB_FAIL(sql.assign_fmt(
-          "SELECT column_value FROM %s WHERE table_name = '%s' AND column_name = '%s' %s",
+          "SELECT column_value FROM %s WHERE table_name = '%s' AND column_name = '%s' FOR UPDATE",
           OB_ALL_CORE_TABLE_TNAME,
-          "__all_global_stat", "change_stream_applied_scn", for_update_str))) {
+          "__all_global_stat", "change_stream_applied_scn"))) {
       } else if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
       } else if (OB_ISNULL(result = res.get_result())) {
         ret = OB_ERR_UNEXPECTED;
@@ -319,55 +317,6 @@ int ObGlobalStatProxy::advance_change_stream_min_dep_lsn(
         OB_ALL_CORE_TABLE_TNAME, min_dep_lsn,
         "__all_global_stat", "change_stream_min_dep_lsn", min_dep_lsn))) {
     } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
-    }
-  }
-  return ret;
-}
-
-int ObGlobalStatProxy::get_change_stream_min_dep_lsn(
-    common::ObISQLClient &sql_client,
-    const bool for_update,
-    int64_t &min_dep_lsn)
-{
-  int ret = OB_SUCCESS;
-  min_dep_lsn = 0;
-  {
-    ObSqlString sql;
-    const char *for_update_str = for_update ? "FOR UPDATE" : "";
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      common::sqlclient::ObMySQLResult *result = nullptr;
-      if (OB_FAIL(sql.assign_fmt(
-          "SELECT column_value FROM %s WHERE table_name = '%s' AND column_name = '%s' %s",
-          OB_ALL_CORE_TABLE_TNAME,
-          "__all_global_stat", "change_stream_min_dep_lsn", for_update_str))) {
-      } else if (OB_FAIL(sql_client.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-      } else {
-        ObString column_value_str;
-        EXTRACT_VARCHAR_FIELD_MYSQL(*result, "column_value", column_value_str);
-        if (OB_SUCC(ret)) {
-          char *endptr = nullptr;
-          char buf[common::MAX_ZONE_INFO_LENGTH] = {0};
-          const int64_t str_len = column_value_str.length();
-          const int64_t buf_len = sizeof(buf);
-          if (str_len <= 0 || column_value_str.empty()) {
-            min_dep_lsn = 0;
-          } else if (str_len >= buf_len) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            MEMCPY(buf, column_value_str.ptr(), str_len);
-            buf[str_len] = '\0';
-            const int64_t val = strtoll(buf, &endptr, 0);
-            if ('\0' != *endptr) {
-              ret = OB_INVALID_DATA;
-            } else {
-              min_dep_lsn = val;
-            }
-          }
-        }
-      }
     }
   }
   return ret;

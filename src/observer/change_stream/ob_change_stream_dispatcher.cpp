@@ -28,7 +28,7 @@
 #include "share/schema/ob_schema_runtime_service.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_debug_sync.h"
-#include "share/ob_global_stat_proxy.h"
+#include "rust/table_access.h"
 #include "common/ob_tablet_id.h"
 
 namespace oceanbase
@@ -94,8 +94,6 @@ int ObCSDispatcher::init_applied_scn_()
   int64_t schema_version = 0;
   if (!is_inited_) {
     ret = common::OB_NOT_INIT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_ERR_UNEXPECTED;
   } else if (GCTX.in_bootstrap_ || GCTX.start_service_time_ <= 0) {
     ret = common::OB_NOT_INIT;
     LOG_WARN("ObCSDispatcher: wait bootstrap", K(ret));
@@ -103,11 +101,10 @@ int ObCSDispatcher::init_applied_scn_()
   } else if (schema_version <= 0 || !ObSchemaService::is_formal_version(schema_version)) {
     ret = OB_SCHEMA_EAGAIN;
   } else {
-    SCN current_applied_scn;
-    if (OB_FAIL(ObGlobalStatProxy::get_change_stream_applied_scn(
-            *GCTX.sql_proxy_, false /* for_update */, current_applied_scn))) {
+    uint64_t current_applied_scn = 0;
+    if (OB_FAIL(table_access::load_change_stream_progress(current_applied_scn))) {
     } else {
-      const int64_t loaded_applied_scn = static_cast<int64_t>(current_applied_scn.get_val_for_gts());
+      const int64_t loaded_applied_scn = static_cast<int64_t>(current_applied_scn);
       // Recovery baseline must follow persisted global_stat exactly.
       // Unlike update_applied_scn(), reload is allowed to move backward.
       {

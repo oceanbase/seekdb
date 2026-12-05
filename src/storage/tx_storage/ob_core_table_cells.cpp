@@ -1391,6 +1391,7 @@ namespace
 int read_table_definition(uint64_t table_id, ObTableSchema &schema)
 {
   switch (table_id) {
+    case OB_ALL_CORE_TABLE_TID: return ObInnerTableSchema::all_core_table_schema(schema);
     case OB_ALL_TABLE_TID: return ObInnerTableSchema::all_table_schema(schema);
     case OB_ALL_USER_HISTORY_TID: return ObInnerTableSchema::all_user_history_schema(schema);
     case OB_ALL_DATABASE_HISTORY_TID: return ObInnerTableSchema::all_database_history_schema(schema);
@@ -1451,44 +1452,48 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
   ObSEArray<ReadCell, 8> cells;
   ObSEArray<ObObjType, 8> types;
   ObNewRange range;
-  ObObj first[2];
-  ObObj last[2];
+  ObSEArray<ObObj, 3> first;
+  ObSEArray<ObObj, 3> last;
   int ret = read_table_definition(table_id, schema);
   range.table_id_ = schema.get_table_id();
   range.set_whole_range();
   if (OB_SUCC(ret) && key.kind != KeyKind::WholeTable) {
     const auto *pk = schema.get_rowkey_info().get_column(0);
     const auto *column = pk == nullptr ? nullptr : schema.get_column_schema(pk->column_id_);
-    const bool prefix = key.kind == KeyKind::IntegerPrefix;
+    const bool prefix = key.kind == KeyKind::IntegerPrefix || key.kind == KeyKind::BytesPrefix;
     const bool pair = key.kind == KeyKind::IntegerPair;
-    const int width = prefix || pair ? 2 : 1;
-    if (schema.get_rowkey_column_num() != width || column == nullptr) {
+    const int64_t width = schema.get_rowkey_column_num();
+    if (column == nullptr || width < 1 || (!prefix && width != (pair ? 2 : 1))) {
       ret = OB_INVALID_ARGUMENT;
-    } else if ((prefix || pair || key.kind == KeyKind::Integer) && column->get_data_type() == ObIntType) {
-      first[0].set_int(key.integer);
-    } else if (key.kind == KeyKind::Bytes && column->get_data_type() == ObVarcharType && key.bytes.size() <= INT32_MAX) {
-      first[0].set_varchar(ObString(static_cast<int32_t>(key.bytes.size()), reinterpret_cast<const char *>(key.bytes.data())));
-      first[0].set_collation_type(column->get_collation_type());
+    } else if (OB_FAIL(first.prepare_allocate(width)) || OB_FAIL(last.prepare_allocate(width))) {
+    } else if ((key.kind == KeyKind::IntegerPrefix || pair || key.kind == KeyKind::Integer)
+               && column->get_data_type() == ObIntType) {
+      first.at(0).set_int(key.integer);
+    } else if ((key.kind == KeyKind::Bytes || key.kind == KeyKind::BytesPrefix)
+               && column->get_data_type() == ObVarcharType && key.bytes.size() <= INT32_MAX) {
+      first.at(0).set_varchar(ObString(static_cast<int32_t>(key.bytes.size()), reinterpret_cast<const char *>(key.bytes.data())));
+      first.at(0).set_collation_type(column->get_collation_type());
     } else {
       ret = OB_INVALID_ARGUMENT;
     }
     if (OB_SUCC(ret)) {
-      last[0] = first[0];
-      if (prefix) {
-        first[1].set_min_value();
-        last[1].set_max_value();
-      }
+      last.at(0) = first.at(0);
       if (pair) {
         const auto *second_key = schema.get_rowkey_info().get_column(1);
         const auto *second = second_key == nullptr ? nullptr : schema.get_column_schema(second_key->column_id_);
         if (second == nullptr || second->get_data_type() != ObIntType) {
           return OB_INVALID_ARGUMENT;
         }
-        first[1].set_int(key.second_integer);
-        last[1] = first[1];
+        first.at(1).set_int(key.second_integer);
+        last.at(1) = first.at(1);
+      } else {
+        for (int64_t i = 1; i < width; ++i) {
+          first.at(i).set_min_value();
+          last.at(i).set_max_value();
+        }
       }
-      range.start_key_.assign(first, width);
-      range.end_key_.assign(last, width);
+      range.start_key_.assign(first.get_data(), width);
+      range.end_key_.assign(last.get_data(), width);
       range.border_flag_.set_inclusive_start();
       range.border_flag_.set_inclusive_end();
     }
@@ -1507,6 +1512,8 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
       } else if (OB_FAIL(columns.push_back(column->get_column_id()))) {
       } else if (OB_FAIL(types.push_back(column->get_data_type()))) {
       } else if (OB_FAIL(cells.push_back(ReadCell{}))) {
+      } else if (column->get_data_type() == ObVarcharType) {
+        cells.at(i).collation = ObCharset::collation_name(column->get_collation_type());
       }
     }
   }

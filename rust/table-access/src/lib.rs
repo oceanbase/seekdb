@@ -29,7 +29,7 @@ use std::pin::Pin;
 use bridge::ffi;
 use cxx::UniquePtr;
 
-pub use watermark::{parse_watermark, renew_watermark};
+pub use watermark::{applied_scn, minimum_dependent_lsn, parse_watermark, renew_watermark};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -38,6 +38,8 @@ pub enum Error {
     InvalidArgument,
     Unexpected,
     NullValue,
+    Unsupported,
+    EndOfIteration,
 }
 
 impl Error {
@@ -49,6 +51,8 @@ impl Error {
             Self::Unexpected => -4016,
             Self::InvalidData => -4070,
             Self::NullValue => -4152,
+            Self::Unsupported => -4007,
+            Self::EndOfIteration => -4008,
         }
     }
 }

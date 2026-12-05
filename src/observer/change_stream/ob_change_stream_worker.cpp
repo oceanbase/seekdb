@@ -242,8 +242,7 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
         SCN curr_applied_scn;
         SCN ctx_applied_scn;
         int64_t affected_rows = 0;
-        if (OB_FAIL(ObGlobalStatProxy::get_change_stream_applied_scn(
-                ctx->trans_, true, curr_applied_scn))) {
+        if (OB_FAIL(ObGlobalStatProxy::lock_change_stream_applied_scn(ctx->trans_, curr_applied_scn))) {
         } else if (curr_applied_scn.get_val_for_gts()
                    > static_cast<uint64_t>(ctx->max_commit_scn_)) {
           ret = OB_ERR_UNEXPECTED;
