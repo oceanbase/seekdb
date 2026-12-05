@@ -284,7 +284,9 @@ private:
                          common::ObISQLClient::ReadResult &res, bool is_user_sql = false);
   int execute_write_inner(const ObString &sql, int64_t &affected_rows,
       bool is_user_sql = false);
-  int start_transaction_inner(bool with_snap_shot = false);
+  int end_transaction(bool rollback);
+  template <typename T>
+  int execute_transaction(T function);
   template <typename T>
   int execute_with_timeout(T function);
 

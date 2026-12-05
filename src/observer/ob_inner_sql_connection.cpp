@@ -24,10 +24,13 @@
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "share/rc/ob_server_runtime.h"
+#include "sql/ob_sql_trans_control.h"
 #include "sql/engine/ob_physical_plan.h"
 #include "storage/tx/ob_trans_service.h"
 #include "observer/ob_server.h"
 #include "observer/ob_server_runtime_access.h"
+#include "omt/ob_server_runtime.h"
+#include "omt/ob_server_runtime_controller.h"
 #include "share/ob_structured_event_logger.h"
 #include "observer/mysql/obmp_base.h"
 #include "ob_inner_sql_read_context.h"
@@ -50,7 +53,6 @@ class ObInnerSQLConnection::ObSqlQueryExecutor : public sqlclient::ObIExecutor
 {
 public:
   explicit ObSqlQueryExecutor(const ObString &sql) : sql_(sql) {}
-  explicit ObSqlQueryExecutor(const char *sql) : sql_(ObString::make_string(sql)) {}
 
   virtual ~ObSqlQueryExecutor() {}
 
@@ -895,48 +897,67 @@ int ObInnerSQLConnection::execute_with_timeout(T function)
   return ret;
 }
 
-int ObInnerSQLConnection::start_transaction(
-    bool with_snap_shot /* = false */)
+template <typename T>
+int ObInnerSQLConnection::execute_transaction(T function)
 {
-  int ret = OB_SUCCESS;
-  auto function = [&]() { return start_transaction_inner(with_snap_shot); };
-  if (OB_FAIL(execute_with_timeout(function))) {
+  if (!inited_) {
+    return OB_NOT_INIT;
+  } else if (ref_ctx_ != nullptr) {
+    return OB_REF_NUM_NOT_ZERO;
+  }
+  auto *controller = server_service<omt::ObServerRuntimeController>();
+  if (controller == nullptr) {
+    return OB_SERVER_RUNTIME_NOT_READY;
+  }
+  omt::ObServerRuntime *runtime = nullptr;
+  int ret = controller->lock_runtime(runtime);
+  if (ret == OB_IN_STOP_STATE) {
+    ret = OB_SERVER_RUNTIME_NOT_READY;
+  } else if (ret == OB_SUCCESS) {
+    {
+      ObSQLSessionInfo &session = get_session();
+      session.set_trans_type(transaction::ObTxClass::SYS);
+      ObInnerSQLSessionGuard session_guard(&session);
+      ObInnerSqlWaitGuard wait_guard(is_inner_session(), &session);
+      ObInterruptChecker checker;
+      ObInterruptCheckerGuard interrupt_guard(checker);
+      ret = execute_with_timeout([&]() {
+        if (session.is_inner() && !session.is_user_session()) {
+          return function(session);
+        }
+        ObSchemaGetterGuard schema_guard(ObSchemaMgrItem::MOD_INNER_SQL_RESULT);
+        int status = GCTX.schema_service_->get_runtime_schema_guard(schema_guard);
+        if (status == OB_SUCCESS) {
+          status = session.update_query_sensitive_system_variable(schema_guard);
+        }
+        return status == OB_SUCCESS ? function(session) : status;
+      });
+    }
+    runtime->unlock();
   }
   return ret;
 }
 
-
-int ObInnerSQLConnection::start_transaction_inner(
-    bool with_snap_shot /* = false */)
+int ObInnerSQLConnection::start_transaction(bool)
 {
-  int ret = OB_SUCCESS;
-  ObString sql;
-  if (with_snap_shot) {
-    sql = ObString::make_string("START TRANSACTION WITH CONSISTENT SNAPSHOT");
-  } else {
-    sql = ObString::make_string("START TRANSACTION");
+  if (is_in_trans()) {
+    return OB_ERR_UNEXPECTED;
   }
-  ObSqlQueryExecutor executor(sql);
-  SMART_VAR(ObInnerSQLResult, res, get_session(),
-            ob_sql_->get_plan_cache_access_service(), is_inner_session()) {
-    if (!inited_) {
-      ret = OB_NOT_INIT;
+  const int ret = execute_transaction([&](ObSQLSessionInfo &session) {
+    bool need_disconnect = false;
+    TransState state;
+    const bool read_only = session.get_tx_read_only();
+    int status = ObSqlTransControl::end_trans_before_cmd_execute(
+        session, need_disconnect, state, stmt::T_START_TRANS);
+    if (status == OB_SUCCESS) {
+      transaction::ObTxParam options;
+      status = ObSqlTransControl::explicit_start_trans(&session, options, need_disconnect, read_only);
     }
-    if (OB_SUCC(ret)) {
-      if (is_in_trans()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(res.init())) {
-      } else {
-        if (OB_FAIL(query(executor, res))) {
-        } else if (OB_FAIL(res.close())) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        set_is_in_trans(true);
-      }
-    }
+    return status;
+  });
+  if (ret == OB_SUCCESS) {
+    set_is_in_trans(true);
   }
-
   return ret;
 }
 
@@ -988,47 +1009,25 @@ int ObInnerSQLConnection::register_multi_data_source(
 
 int ObInnerSQLConnection::rollback()
 {
-  int ret = OB_SUCCESS;
-  ObSqlQueryExecutor executor("ROLLBACK");
-  if (!is_in_trans()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    SMART_VAR(ObInnerSQLResult, res, get_session(),
-              ob_sql_->get_plan_cache_access_service(), is_inner_session()) {
-      if (!inited_) {
-        ret = OB_NOT_INIT;
-      } else if (OB_FAIL(res.init())) {
-      } else {
-        if (OB_FAIL(query(executor, res))) {
-        } else if (OB_FAIL(res.close())) {
-        }
-      }
-    }
-  }
-  set_is_in_trans(false);
-  return ret;
+  return end_transaction(true);
 }
 
 int ObInnerSQLConnection::commit()
 {
-  int ret = OB_SUCCESS;
   DEBUG_SYNC(BEFORE_INNER_SQL_COMMIT);
-  ObSqlQueryExecutor executor("COMMIT");
+  return end_transaction(false);
+}
+
+int ObInnerSQLConnection::end_transaction(bool rollback)
+{
   if (!is_in_trans()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    SMART_VAR(ObInnerSQLResult, res, get_session(),
-              ob_sql_->get_plan_cache_access_service(), is_inner_session()) {
-      if (!inited_) {
-        ret = OB_NOT_INIT;
-      } else if (OB_FAIL(res.init())) {
-      } else {
-        if (OB_FAIL(query(executor, res))) {
-        } else if (OB_FAIL(res.close())) {
-        }
-      }
-    }
+    return OB_ERR_UNEXPECTED;
   }
+  const int ret = execute_transaction([&](ObSQLSessionInfo &session) {
+    bool need_disconnect = false;
+    TransState state;
+    return ObSqlTransControl::end_trans(&session, need_disconnect, state, rollback, true);
+  });
   set_is_in_trans(false);
   return ret;
 }
