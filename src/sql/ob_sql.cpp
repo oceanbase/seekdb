@@ -2989,8 +2989,10 @@ int ObSql::parse_explain_outline(ObPlanCacheCtx &pc_ctx, const ObString &hint, P
 {
   int ret = OB_SUCCESS;
   outline.reset();
-  if (!hint.empty()) {
-    ObParser parser(pc_ctx.allocator_, context.session_info_->get_sql_mode());
+  if (OB_ISNULL(pc_ctx.sql_ctx_.session_info_)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (!hint.empty()) {
+    ObParser parser(pc_ctx.allocator_, pc_ctx.sql_ctx_.session_info_->get_sql_mode());
     ObSqlString sql;
     ObString text;
     if (OB_FAIL(sql.assign_fmt("select %.*s 1 from dual", hint.length(), hint.ptr()))) {

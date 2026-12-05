@@ -193,7 +193,6 @@ public:
   VIRTUAL_TO_STRING_KV(K_(runtime_schema_version),
                        K_(sys_schema_version),
                        K_(dependency_tables),
-                       K_(outline_state),
                        K_(params_info),
                        K_(is_contain_virtual_table),
                        K_(is_contain_inner_table),
