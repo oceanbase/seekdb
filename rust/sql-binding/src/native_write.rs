@@ -16,7 +16,7 @@
 
 use sql_parser::{BinaryOperator, LiteralKind, Node, UnaryOperand, decode_binary_literal};
 
-use crate::bridge::ffi::NativeColumnType;
+use crate::native_bridge::ffi::NativeColumnType;
 
 use crate::native_catalog::{
     Access, CatalogError, Session, Table, name_matches, point_layout, row_columns, unqualified_column_name,
@@ -30,7 +30,7 @@ pub(crate) enum Operation {
 pub(crate) struct Write {
     pub table: Table,
     pub operation: Operation,
-    pub layout: crate::bridge::ffi::NativePointLayout,
+    pub layout: crate::native_bridge::ffi::NativePointLayout,
     pub payload: Option<Vec<u8>>,
 }
 

@@ -20,7 +20,7 @@ use cxx::UniquePtr;
 use sql_parser::Node;
 use sql_types::TextCollation;
 
-use crate::bridge::ffi::{
+use crate::native_bridge::ffi::{
     NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
     LoginSetting, NativeConnectionResult, NativeLoginKey, NativeLoginPolicy, NativePrincipal,
     NativeRelationHistory, NativeRelationKind, NativeTableStorageFacts,
@@ -342,14 +342,14 @@ pub(crate) fn row_columns(columns: &[NativeColumnDefinition])
 
 pub(crate) fn point_layout(
     key: &NativeColumnDefinition, payload: &NativeColumnDefinition,
-) -> crate::bridge::ffi::NativePointLayout {
+) -> crate::native_bridge::ffi::NativePointLayout {
     let storage = |column: &NativeColumnDefinition| {
         let mut storage = column.storage.clone();
         storage.nullable_for_read = column.nullable && !column.not_null_relied && !column.not_null_validated;
         storage.nullable_for_write = column.nullable && !column.not_null_enabled;
         storage
     };
-    crate::bridge::ffi::NativePointLayout { key: storage(key), payload: storage(payload) }
+    crate::native_bridge::ffi::NativePointLayout { key: storage(key), payload: storage(payload) }
 }
 
 pub(crate) fn unqualified_column_name(node: &Node) -> Option<&[u8]> {

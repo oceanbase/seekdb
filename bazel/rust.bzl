@@ -32,8 +32,9 @@ def rust_modules(modules, generated_headers = []):
 
     headers = ["cxx.h"] + generated_headers
     bridges = []
-    for crate, module in modules.items():
-        name = crate.replace("-", "_")
+    for interface, module in modules.items():
+        crate = module.get("crate", interface)
+        name = interface.replace("-", "_")
         cxx_bridge(
             name = name,
             src = "//rust/" + crate + ":" + module["bridge"],

@@ -401,6 +401,31 @@ grouped_unity_cc_library(
 )
 
 cc_library(
+    name = "native_engine_access",
+    srcs = ["native_catalog.cpp", "native_transaction.cpp"],
+    implementation_deps = [
+        "//rust:native_sql_headers",
+        "//src/data_plane:data_plane_api_interface",
+        "//src/data_plane:datum_row_interface",
+        "//src/data_plane:table_param_interface",
+        "//src/data_plane:tx_desc_access_interface",
+        "//src/data_plane:tx_read_snapshot_interface",
+        "//src/data_plane:write_flag_interface",
+        "//src/oblib:oblib_common",
+        "//src/oblib:oblib_foundation",
+        "//src/share:_generated_inner_table_headers",
+        "//src/share:cluster_metadata_persistence",
+        "//src/share:runtime_context",
+        "//src/share:schema_model_interface",
+        "//src/share:schema_registry",
+        "//src/share:system_variable_metadata",
+    ],
+    copts = MODULE_CXX_COPTS,
+    tags = ["manual"],
+    visibility = ["//src/observer:__pkg__"],
+)
+
+cc_library(
     name = "sql_objects",
     implementation_deps = [
         ":sql_runtime",

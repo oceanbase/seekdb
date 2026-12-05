@@ -15,7 +15,7 @@
 #pragma once
 
 #include "observer/mysql/obmp_base.h"
-#include "rust/sql_binding.h"
+#include "rust/native_sql.h"
 
 namespace oceanbase::observer
 {

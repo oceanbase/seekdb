@@ -29,6 +29,7 @@ _OBSERVER_GENERATED_SOURCE_REPLACEMENTS = {
 
 _OBSERVER_NATIVE_DEPS = [
     "//rust:sql_nio_headers",
+    "//rust:native_sql_headers",
     "//rust:sql_binding_headers",
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
@@ -338,6 +339,7 @@ _CORE_LINK_DEPS = [
     "//src/rootserver:rootserver_static",
     "//src/logservice:logservice",
     ":observer_runtime",
+    "//src/sql:native_engine_access",
     "//src/sql:sql_objects",
     "//src/storage:storage_static",
     "//src/share:share_static",

@@ -69,8 +69,13 @@ MODULES = {
     },
     "sql-binding": {
         "bridge": "src/bridge.rs",
-        "headers": ["include/catalog_reader.h", "include/native_catalog.h", "include/native_transaction.h", "include/temporal_converter.h"],
+        "headers": ["include/catalog_reader.h", "include/temporal_converter.h"],
         "deps": [":sql_parser_headers"],
+    },
+    "native-sql": {
+        "crate": "sql-binding",
+        "bridge": "src/native_bridge.rs",
+        "headers": ["include/native_catalog.h", "include/native_transaction.h"],
     },
     "uuid-generator": {"bridge": "src/bridge.rs"},
     "math": {"bridge": "src/bridge.rs"},

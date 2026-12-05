@@ -20,6 +20,7 @@ mod case;
 mod constraint;
 mod core_history;
 pub mod catalog;
+mod native_bridge;
 pub mod native_catalog;
 mod native_connection;
 mod native_select;

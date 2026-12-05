@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "rust/config.h"
-#include "rust/sql_binding.h"
+#include "rust/native_sql.h"
 #include "ob_schema_service_sql_impl.h"
 #include <inttypes.h>
 #include "share/ob_core_table_cells.h"

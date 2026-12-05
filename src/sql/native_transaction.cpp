@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "rust/sql_binding.h"
+#include "rust/native_sql.h"
 
 #include <algorithm>
 #include <charconv>

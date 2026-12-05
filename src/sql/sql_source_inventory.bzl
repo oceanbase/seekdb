@@ -1513,8 +1513,6 @@ SQL_SIMD_UNITY_GROUPS = [
 ]
 
 SQL_STANDALONE_SOURCES = [
-    "src/sql/native_catalog.cpp",
-    "src/sql/native_transaction.cpp",
     "src/sql/syntax.cpp",
     "src/sql/plan_cache/fast_parse.cpp",
     "src/sql/engine/aggregate/ob_aggregate_processor.cpp",

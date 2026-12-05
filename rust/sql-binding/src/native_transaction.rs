@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use cxx::UniquePtr;
 
-use crate::bridge::ffi::{NativePointLayout, NativeScanRow, NativeTransaction, start_native_transaction};
+use crate::native_bridge::ffi::{NativePointLayout, NativeScanRow, NativeTransaction, start_native_transaction};
 use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

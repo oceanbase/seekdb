@@ -16,7 +16,7 @@
 
 use sql_parser::{BinaryOperator, LiteralKind, Node, Parsed};
 
-use crate::bridge::ffi::{NativeColumnDefinition, NativePointLayout, NativePointColumn};
+use crate::native_bridge::ffi::{NativeColumnDefinition, NativePointLayout, NativePointColumn};
 use crate::native_catalog::{
     Access, CatalogError, Session, Table, name_matches, point_layout, row_columns, unqualified_column_name,
 };

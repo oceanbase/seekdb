@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, TransactionCommand};
 
-use crate::bridge::ffi::{
+use crate::native_bridge::ffi::{
     NativeCatalog, NativeLoginPolicy, NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
     NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow,
 };

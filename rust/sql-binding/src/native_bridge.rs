@@ -1,0 +1,381 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::core_history::CoreSchemaHistory;
+use crate::native_connection::{NativeConnection, complete_native_login, new_native_connection};
+use crate::native_catalog::{native_login_candidates, native_login_policy};
+
+fn core_schema_history(upper: i64) -> Box<CoreSchemaHistory> {
+    Box::new(CoreSchemaHistory::as_of(upper))
+}
+
+impl CoreSchemaHistory {
+    fn retain_revision(&mut self, table: u64, column: u64, version: i64, deleted: bool, slot: &mut usize) -> bool {
+        if let Some(index) = self.retain(table, column, version, deleted) {
+            *slot = index;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cxx::bridge(namespace = "oceanbase::sql::binding")]
+pub(crate) mod ffi {
+    enum NativeConnectionCode {
+        Ok,
+        AccessDenied,
+        UnknownDatabase,
+        CatalogChanged,
+        Syntax,
+        Unsupported,
+        NoDatabase,
+        UnknownTable,
+        UnknownColumn,
+        TableAccessDenied,
+        PasswordExpired,
+        OutOfRange,
+        NullKey,
+        TooManyStatements,
+        UnknownStatement,
+        Internal,
+        Engine,
+    }
+
+    struct NativeConnectionResult {
+        code: NativeConnectionCode,
+        engine_error: i32,
+        statement_id: u32,
+        count: u16,
+        affected_rows: u64,
+        matched_rows: u64,
+    }
+
+    #[derive(Clone)]
+    struct NativePointColumn {
+        database: Vec<u8>,
+        table: Vec<u8>,
+        original_table: Vec<u8>,
+        name: Vec<u8>,
+        original_name: Vec<u8>,
+        size: u32,
+        nullable: bool,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct NativePointParameter {
+        mysql_type: u16,
+        type_flags: u8,
+        present: bool,
+    }
+
+    enum NativeKeyKind {
+        Null,
+        Signed,
+        Unsigned,
+    }
+
+    struct NativeKeyValue {
+        kind: NativeKeyKind,
+        value: u64,
+    }
+
+    #[derive(Clone)]
+    struct NativePointLayout {
+        key: NativeStorageColumn,
+        payload: NativeStorageColumn,
+    }
+
+    #[derive(Clone)]
+    struct NativeStorageColumn {
+        id: u64,
+        data_type: NativeColumnType,
+        size: u32,
+        precision: i16,
+        scale: i16,
+        descending: bool,
+        autoincrement: bool,
+        nullable_for_read: bool,
+        nullable_for_write: bool,
+        skip_index_attr: u64,
+        has_original_default: bool,
+        original_default: Vec<u8>,
+        has_current_default: bool,
+        current_default_is_expression: bool,
+        current_default: Vec<u8>,
+    }
+
+    struct NativePointRow {
+        found: bool,
+        is_null: bool,
+        payload: Vec<u8>,
+    }
+
+    extern "Rust" {
+        type CoreSchemaHistory;
+        fn core_schema_history(upper: i64) -> Box<CoreSchemaHistory>;
+        fn includes_version(self: &CoreSchemaHistory, version: i64) -> bool;
+        fn retain_revision(self: &mut CoreSchemaHistory, table: u64, column: u64, version: i64,
+                           deleted: bool, slot: &mut usize) -> bool;
+        fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
+        fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
+
+        fn native_login_candidates(source: &NativeCatalog, version: i64, name: &[u8],
+            candidates: &mut Vec<NativeLoginKey>) -> NativeConnectionResult;
+        fn native_login_policy(source: &NativeCatalog, version: i64,
+            policy: &mut NativeLoginPolicy) -> NativeConnectionResult;
+        fn complete_native_login(source: &NativeCatalog, version: i64, user: u64, policy: &NativeLoginPolicy,
+            password_changed_at: i64, now: i64, roles: &mut Vec<u64>) -> NativeConnectionResult;
+
+        type NativeConnection;
+        fn new_native_connection(tenant: u64, connection: u32, user: u64, roles: &[u64]) -> Box<NativeConnection>;
+        fn native_in_transaction(self: &NativeConnection) -> bool;
+        fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
+        fn native_query(
+            self: &mut NativeConnection, sql: &[u8], timeout_us: u64, low: usize, high: usize,
+        ) -> NativeConnectionResult;
+        fn native_prepare(
+            self: &mut NativeConnection, sql: &[u8], low: usize, high: usize,
+            columns: &mut Vec<NativePointColumn>,
+        ) -> NativeConnectionResult;
+        fn native_point_parameter(self: &NativeConnection, id: u32, meta: &mut NativePointParameter)
+            -> NativeConnectionResult;
+        fn native_point_select(
+            self: &mut NativeConnection, id: u32, key: NativeKeyValue,
+            meta: NativePointParameter, columns: &mut Vec<NativePointColumn>, row: &mut NativePointRow,
+        ) -> NativeConnectionResult;
+        fn native_close_statement(self: &mut NativeConnection, id: u32);
+        fn native_disconnect(self: &mut NativeConnection) -> NativeConnectionResult;
+    }
+
+    struct NativeCatalogStamp {
+        tenant_id: u64,
+        version: i64,
+        case_mode: i32,
+    }
+
+    struct NativeDatabaseDefinition {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
+        recycled: bool,
+    }
+
+    struct NativeTableDefinition {
+        id: u64,
+        version: i64,
+        name: Vec<u8>,
+        ordinary: bool,
+        hidden: bool,
+        recycled: bool,
+        index: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum NativeColumnType {
+        Other,
+        Signed32,
+        Signed64,
+        Varbinary,
+    }
+
+    #[derive(Clone)]
+    struct NativeColumnDefinition {
+        id: i64,
+        name: Vec<u8>,
+        data_type: NativeColumnType,
+        size: u32,
+        key_position: i64,
+        nullable: bool,
+        visible: bool,
+        generated: bool,
+        not_null_relied: bool,
+        not_null_validated: bool,
+        not_null_enabled: bool,
+        storage: NativeStorageColumn,
+    }
+
+    struct NativeColumnHistory {
+        version: i64,
+        deleted: bool,
+        column: NativeColumnDefinition,
+    }
+
+    enum NativeRelationKind {
+        Constraint,
+        ForeignKey,
+        Trigger,
+    }
+
+    struct NativeRelationHistory {
+        id: i64,
+        version: i64,
+        deleted: bool,
+        source_table: i64,
+        target_table: i64,
+    }
+
+    struct NativeTableStorageFacts {
+        version: i64,
+        tablet_id: u64,
+        partitioned: bool,
+        index_organized: bool,
+        secondary_index_count: i64,
+    }
+
+    struct NativeGrant {
+        database: Vec<u8>,
+        table: Vec<u8>,
+        privileges: u8,
+    }
+
+    struct NativeAccountRevision {
+        id: i64,
+        version: i64,
+        deleted: bool,
+        locked: bool,
+        is_role: bool,
+        privileges: u8,
+    }
+
+    struct NativeLoginName {
+        id: i64,
+        version: i64,
+        deleted: bool,
+        name: Vec<u8>,
+    }
+
+    struct NativeLoginKey {
+        id: u64,
+        version: i64,
+    }
+
+    #[repr(u8)]
+    enum LoginSetting { ActivateAllRoles = 1, InitConnect, PasswordLifetime, InvitedNodes }
+
+    struct NativeLoginSetting {
+        setting: LoginSetting,
+        version: i64,
+        deleted: bool,
+        value: Vec<u8>,
+    }
+
+    struct NativeLoginPolicy {
+        invited_nodes: Vec<u8>,
+        activate_all_roles: bool,
+        requires_init_connect: bool,
+        password_lifetime_days: u16,
+    }
+
+    struct NativeRoleRevision {
+        id: i64,
+        version: i64,
+        deleted: bool,
+        disabled: bool,
+    }
+
+    struct NativePrincipal {
+        accounts: Vec<NativeAccountRevision>,
+        roles: Vec<NativeRoleRevision>,
+        grants: Vec<NativeGrant>,
+    }
+
+    unsafe extern "C++" {
+        include!("rust/sql-binding/include/native_catalog.h");
+
+        type NativeCatalog;
+        fn native_catalog_stamp(stamp: &mut NativeCatalogStamp) -> i32;
+        fn open_native_catalog(stamp: &mut NativeCatalogStamp, code: &mut i32) -> UniquePtr<NativeCatalog>;
+        fn databases(self: Pin<&mut NativeCatalog>, out: &mut Vec<NativeDatabaseDefinition>) -> i32;
+        fn tables(
+            self: Pin<&mut NativeCatalog>,
+            database_id: u64,
+            out: &mut Vec<NativeTableDefinition>,
+        ) -> i32;
+        fn column_history(
+            self: &NativeCatalog,
+            table_id: u64,
+            out: &mut Vec<NativeColumnHistory>,
+        ) -> i32;
+        fn table_storage_facts(
+            self: Pin<&mut NativeCatalog>,
+            table_id: u64,
+            out: &mut NativeTableStorageFacts,
+        ) -> i32;
+        fn relation_history(
+            self: &NativeCatalog,
+            kind: NativeRelationKind,
+            table_id: u64,
+            out: &mut Vec<NativeRelationHistory>,
+        ) -> i32;
+        fn login_names(self: &NativeCatalog, out: &mut Vec<NativeLoginName>) -> i32;
+        fn login_settings(self: &NativeCatalog, out: &mut Vec<NativeLoginSetting>) -> i32;
+        fn account_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeAccountRevision>) -> i32;
+        fn role_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeRoleRevision>) -> i32;
+        fn principal(self: Pin<&mut NativeCatalog>, id: u64, out: &mut NativePrincipal) -> i32;
+    }
+
+    unsafe extern "C++" {
+        include!("rust/sql-binding/include/native_transaction.h");
+
+        type NativeTransaction;
+        type NativeScanRow;
+        fn start_native_transaction(
+            connection_id: u32,
+            timeout_us: i64,
+            code: &mut i32,
+        ) -> UniquePtr<NativeTransaction>;
+        fn start_statement(self: Pin<&mut NativeTransaction>) -> i32;
+        fn finish_statement(self: Pin<&mut NativeTransaction>, succeeded: bool) -> i32;
+        fn commit(self: Pin<&mut NativeTransaction>) -> i32;
+        fn rollback(self: Pin<&mut NativeTransaction>) -> i32;
+        fn insert(
+            self: Pin<&mut NativeTransaction>,
+            table_id: u64,
+            catalog_version: i64,
+            table_version: i64,
+            tablet_id: u64,
+            layout: &NativePointLayout,
+            key: i64,
+            has_payload: bool,
+            payload: &[u8],
+        ) -> i32;
+        fn update(
+            self: Pin<&mut NativeTransaction>,
+            table_id: u64,
+            catalog_version: i64,
+            table_version: i64,
+            tablet_id: u64,
+            layout: &NativePointLayout,
+            key: i64,
+            has_payload: bool,
+            payload: &[u8],
+            matched: &mut i64,
+            changed: &mut bool,
+        ) -> i32;
+        fn get(
+            self: Pin<&mut NativeTransaction>,
+            table_id: u64,
+            catalog_version: i64,
+            table_version: i64,
+            tablet_id: u64,
+            layout: &NativePointLayout,
+            key: i64,
+            code: &mut i32,
+        ) -> UniquePtr<NativeScanRow>;
+        fn key(self: &NativeScanRow) -> i64;
+        fn payload_is_null(self: &NativeScanRow) -> bool;
+        fn payload(self: &NativeScanRow) -> &[u8];
+    }
+}
