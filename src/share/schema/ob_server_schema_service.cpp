@@ -2939,7 +2939,7 @@ int ObServerSchemaService::refresh_runtime_full_schema(
       #undef INIT_ARRAY
       ObSimpleSysVariableSchema simple_sys_variable;
 
-      if (OB_FAIL(schema_service_->get_sys_variable(sql_client, schema_status,
+      if (OB_FAIL(schema_service_->get_sys_variable(schema_status,
           schema_version, simple_sys_variable))) {
       } else if (OB_FAIL(schema_service_->get_all_users(
           sql_client, schema_status, schema_version, simple_users))) {

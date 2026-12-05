@@ -13,9 +13,29 @@
 // limitations under the License.
 
 use crate::connection_id::ConnectionId;
+use crate::runtime_settings::{Autocommit, RuntimeSettingsHistory};
 use crate::core_history::CoreSchemaHistory;
 use crate::native_connection::{NativeConnection, complete_native_login, new_native_connection};
 use crate::native_catalog::{native_login_candidates, native_login_policy};
+
+fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory> {
+    Box::new(RuntimeSettingsHistory::new(upper))
+}
+
+impl RuntimeSettingsHistory {
+    fn published_settings(&self, facts: &mut ffi::PublishedRuntimeSettings) -> bool {
+        let Some(settings) = self.settings() else { return false };
+        facts.version = settings.version;
+        facts.case_mode = settings.case_mode;
+        facts.read_only = settings.read_only;
+        facts.autocommit = match settings.autocommit {
+            Autocommit::Missing => -1,
+            Autocommit::Invalid => -2,
+            Autocommit::Known(value) => i8::from(value),
+        };
+        true
+    }
+}
 
 fn acquire_connection_id() -> Box<ConnectionId> {
     Box::new(ConnectionId::acquire())
@@ -127,7 +147,20 @@ pub(crate) mod ffi {
         payload: Vec<u8>,
     }
 
+    struct PublishedRuntimeSettings {
+        version: i64,
+        case_mode: i32,
+        read_only: bool,
+        autocommit: i8,
+    }
+
     extern "Rust" {
+        type RuntimeSettingsHistory;
+        fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory>;
+        fn observe_setting(self: &mut RuntimeSettingsHistory, name: &[u8], version: i64,
+                           deleted: bool, integer: bool, value: &[u8]);
+        fn published_settings(self: &RuntimeSettingsHistory, facts: &mut PublishedRuntimeSettings) -> bool;
+
         type CoreSchemaHistory;
         fn core_schema_history(upper: i64) -> Box<CoreSchemaHistory>;
         fn includes_version(self: &CoreSchemaHistory, version: i64) -> bool;

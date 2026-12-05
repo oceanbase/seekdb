@@ -25,6 +25,7 @@
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_struct.h"
 #include "share/schema/ob_table_schema.h"
+#include "share/schema/ob_sys_variable_mgr.h"
 #include "share/system_variable/ob_system_variable_alias.h"
 
 namespace oceanbase::sql::binding
@@ -78,6 +79,23 @@ NativeCatalog::NativeCatalog(std::unique_ptr<State> state) noexcept
 }
 
 NativeCatalog::~NativeCatalog() = default;
+
+int32_t read_greeting_autocommit(bool &enabled) noexcept
+{
+  int ret = OB_SUCCESS;
+  ObSchemaGetterGuard guard;
+  const ObSimpleSysVariableSchema *settings = nullptr;
+  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
+  } else if (OB_FAIL(guard.get_sys_variable_schema(settings))) {
+  } else if (settings == nullptr || settings->get_autocommit() == -1) {
+    ret = OB_SCHEMA_EAGAIN;
+  } else if (settings->get_autocommit() != 0 && settings->get_autocommit() != 1) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    enabled = settings->get_autocommit() == 1;
+  }
+  return ret;
+}
 
 int32_t native_catalog_stamp(NativeCatalogStamp &stamp) noexcept
 {
@@ -414,13 +432,14 @@ int32_t NativeCatalog::login_credential(uint64_t id, int64_t version, LoginCrede
 
 int32_t NativeCatalog::login_settings(rust::Vec<NativeLoginSetting> &out) const noexcept
 {
-  static constexpr const char *FIELDS[] = {"name", "schema_version", "is_deleted", "value"};
-  return read_catalog_history(state_->guard, share::ObInnerTableSchema::all_sys_variable_history_schema,
-      0, FIELDS, [&](const blocksstable::ObStorageDatum *row) -> int {
-        if (row[0].is_null() || row[0].is_ext()) {
-          return OB_ERR_UNEXPECTED;
-        }
-        const ObString name = row[0].get_string();
+  int64_t version = 0;
+  int ret = state_->guard.get_schema_version(version);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  return share::visit_system_variable_history(version, 0,
+      [&](const share::SystemVariableRevision &row) -> int {
+        const ObString name = row.name;
         NativeLoginSetting fact{};
         if (name == share::OB_SV_ACTIVATE_ALL_ROLES_ON_LOGIN) {
           fact.setting = LoginSetting::ActivateAllRoles;
@@ -433,16 +452,13 @@ int32_t NativeCatalog::login_settings(rust::Vec<NativeLoginSetting> &out) const 
         } else {
           return OB_SUCCESS;
         }
-        if (row[1].is_null() || row[1].is_ext() || row[2].is_null() || row[2].is_ext()) {
-          return OB_ERR_UNEXPECTED;
-        }
-        fact.version = row[1].get_int();
-        fact.deleted = row[2].get_int() != 0;
+        fact.version = row.version;
+        fact.deleted = row.deleted;
         if (!fact.deleted) {
-          if (row[3].is_null() || row[3].is_ext()) {
+          if (!row.has_value) {
             return OB_ERR_UNEXPECTED;
           }
-          fact.value = copy_name(row[3].get_string());
+          fact.value = copy_name(row.value);
         }
         out.push_back(std::move(fact));
         return OB_SUCCESS;

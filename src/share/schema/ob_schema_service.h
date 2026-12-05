@@ -603,8 +603,7 @@ public:
                                       const int64_t schema_version,
                                       share::schema::ObSysVariableSchema &sys_variable_schema) = 0;
 
-  virtual int get_sys_variable(common::ObISQLClient &client,
-                               const ObRefreshSchemaStatus &schema_status,
+  virtual int get_sys_variable(const ObRefreshSchemaStatus &schema_status,
                                const int64_t schema_version,
                                ObSimpleSysVariableSchema &schema) = 0;
   #define GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE_PURE_VIRTUAL(SCHEMA, SCHEMA_TYPE)    \

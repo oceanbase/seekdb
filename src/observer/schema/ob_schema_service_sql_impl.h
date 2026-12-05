@@ -147,8 +147,7 @@ public:
   /**
    * for refresh full schema
    */
-  virtual int get_sys_variable(common::ObISQLClient &client,
-                               const ObRefreshSchemaStatus &schema_status,
+  virtual int get_sys_variable(const ObRefreshSchemaStatus &schema_status,
                                const int64_t schema_version,
                                ObSimpleSysVariableSchema &schema);
   #define GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE) \
@@ -653,24 +652,11 @@ private:
 
   template<typename SCHEMA>
   int try_mock_partition_array(SCHEMA &table_schema);
-  int fetch_sys_variable(
-      common::ObISQLClient &client,
-      const ObRefreshSchemaStatus &schema_status,
-      const int64_t schema_version,
-      ObSimpleSysVariableSchema &sys_variable);
-
   int fetch_sys_variable_version(
       common::ObISQLClient &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t schema_version,
       int64_t &fetch_schema_version);
-
-  int get_system_variable(const ObRefreshSchemaStatus &schema_status,
-                                 common::ObIAllocator &cal_buf,
-                                 common::ObISQLClient &sql_client,
-                                 int64_t schema_version,
-                                 common::ObString &var_name,
-                                 common::ObObj &var_value);
 
   int gen_runtime_new_schema_version_(const int64_t refreshed_schema_version,
       int64_t &schema_version);

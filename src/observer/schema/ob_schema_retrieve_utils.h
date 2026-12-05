@@ -255,11 +255,6 @@ public:
   template<typename T, typename SCHEMA>
   static int retrieve_system_variable(T &result, SCHEMA &runtime_schema);
 
-  template<typename T>
-  static int retrieve_system_variable_obj(T &result,
-             ObIAllocator &allocator,
-             ObObj &out_var_obj);
-
   //for batch table
   template<typename T, typename TABLE_SCHEMA>
   static int retrieve_table_schema(const bool check_deleted,

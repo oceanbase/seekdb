@@ -21,6 +21,7 @@ mod constraint;
 mod connection_id;
 mod core_history;
 pub mod catalog;
+mod runtime_settings;
 mod native_bridge;
 pub mod native_catalog;
 mod native_connection;

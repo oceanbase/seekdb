@@ -70,6 +70,7 @@ private:
   friend std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &, int32_t &) noexcept;
 };
 
+int32_t read_greeting_autocommit(bool &enabled) noexcept;
 int32_t native_catalog_stamp(NativeCatalogStamp &stamp) noexcept;
 std::unique_ptr<NativeCatalog> open_native_catalog(NativeCatalogStamp &stamp, int32_t &code) noexcept;
 } // namespace oceanbase::sql::binding

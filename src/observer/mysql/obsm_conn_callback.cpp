@@ -22,7 +22,6 @@
 #include "lib/random/ob_mysql_random.h"
 #include "observer/omt/ob_server_runtime.h"
 #include "share/rpc/ob_server_task.h"
-#include "share/schema/ob_schema_utils.h"
 
 void request_finish_callback();
 
@@ -61,13 +60,9 @@ int ObSMConnectionCallback::init(ObSqlSockSession& sess, ObSMConnection& conn)
   // right after this callback returns; here we only create what it needs —
   // the session id and the scramble the later auth check verifies against.
   RLOCAL(common::ObMysqlRandom, thread_scramble_rand);
-  int64_t autocommit = 0;
+  bool autocommit = false;
   auto id = sql::binding::acquire_connection_id();
-  if (OB_FAIL(share::schema::ObSchemaUtils::get_runtime_int_variable(
-                 *GCTX.schema_service_, share::SYS_VAR_AUTOCOMMIT, autocommit))) {
-  } else if (OB_UNLIKELY(0 != autocommit && 1 != autocommit)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("unexpected global autocommit", K(ret), K(autocommit));
+  if (OB_FAIL(sql::binding::read_greeting_autocommit(autocommit))) {
   } else if (OB_FAIL(create_scramble_string(conn.scramble_buf_, sizeof(conn.scramble_buf_), thread_scramble_rand))) {
   } else {
     conn.sessid_ = id->value();

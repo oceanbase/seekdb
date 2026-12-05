@@ -696,6 +696,36 @@ int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_versio
   return scan_committed_catalog_rows(schema, runtime_schema_version, range, columns, consume);
 }
 
+int visit_system_variable_history(int64_t runtime_version, int64_t snapshot_timestamp,
+    const std::function<int(const SystemVariableRevision &)> &consume)
+{
+  static constexpr const char *FIELDS[] = {"name", "schema_version", "is_deleted", "data_type", "value"};
+  int ret = OB_SUCCESS;
+  ObArenaAllocator arena("SysVarHistory");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, ARRAYSIZEOF(FIELDS)> columns;
+  SCN as_of;
+  if (snapshot_timestamp > 0 && OB_FAIL(as_of.convert_for_inner_table_field(snapshot_timestamp))) {
+  } else if (OB_FAIL(ObInnerTableSchema::all_sys_variable_history_schema(schema))) {
+  } else if (OB_FAIL(get_projection(schema, FIELDS, ARRAYSIZEOF(FIELDS), columns))) {
+  } else {
+    ObNewRange range;
+    range.table_id_ = schema.get_table_id();
+    range.set_whole_range();
+    ret = scan_committed_catalog_rows(schema, runtime_version, range, columns,
+        [&](const ObStorageDatum *row) -> int {
+          if (row[0].is_null() || row[0].is_ext() || row[1].is_null() || row[1].is_ext()
+              || row[2].is_null() || row[2].is_ext() || row[3].is_ext() || row[4].is_ext()) {
+            return OB_ERR_UNEXPECTED;
+          }
+          return consume({row[0].get_string(), row[1].get_int(), row[2].get_int() != 0,
+              !row[3].is_null() && row[3].get_int() == ObIntType, !row[4].is_null(),
+              row[4].is_null() ? ObString() : row[4].get_string()});
+        }, snapshot_timestamp > 0 ? &as_of : nullptr);
+  }
+  return ret;
+}
+
 int read_ddl_log_version(int64_t &version, const SCN *as_of)
 {
   int ret = OB_SUCCESS;

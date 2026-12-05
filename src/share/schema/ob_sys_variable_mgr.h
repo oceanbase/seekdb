@@ -53,12 +53,15 @@ public:
   inline common::ObNameCaseMode get_name_case_mode() const { return name_case_mode_; }
   inline void set_read_only(const bool read_only) { read_only_ = read_only; }
   inline bool get_read_only() const { return read_only_; }
+  void set_autocommit(int8_t value) { autocommit_ = value; }
+  int8_t get_autocommit() const { return autocommit_; }
 
 private:
   
   int64_t schema_version_;
   common::ObNameCaseMode name_case_mode_;
   bool read_only_;
+  int8_t autocommit_; // 0/1 when published, -1 when missing, -2 when invalid.
 };
 
 class ObSysVariableHashWrapper

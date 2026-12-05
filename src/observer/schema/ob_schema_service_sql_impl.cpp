@@ -737,126 +737,35 @@ int ObSchemaServiceSQLImpl::get_mock_fk_parent_table_schema_from_inner_table(
                                                "ORDER BY table_id DESC, schema_version DESC"
 
 int ObSchemaServiceSQLImpl::get_sys_variable(
-    ObISQLClient &client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
     ObSimpleSysVariableSchema &sys_variable)
 {
   int ret = OB_SUCCESS;
-  int64_t fetch_version = OB_INVALID_VERSION;
   sys_variable.reset();
   if (!check_inner_stat()) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(fetch_sys_variable_version(client, schema_status, schema_version, fetch_version))) {
-  } else if (OB_FAIL(fetch_sys_variable(client, schema_status, fetch_version, sys_variable))) {
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_sys_variable(
-    ObISQLClient &client,
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObSimpleSysVariableSchema &sys_variable)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
-  sys_variable.reset();
-  if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_INVALID_VERSION == schema_version) {
+  } else if (schema_version < 0) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObObj var_lower_case;
-    int64_t var_value = OB_INVALID_ID;
-    ObString lower_case_name(OB_SV_LOWER_CASE_TABLE_NAMES);
-    if (OB_FAIL(get_system_variable(schema_status, allocator,
-        client, schema_version, lower_case_name, var_lower_case))) {
-      if (OB_ENTRY_NOT_EXIST == ret) {
-        sys_variable.set_name_case_mode(OB_LOWERCASE_AND_INSENSITIVE);
-        ret = OB_SUCCESS;
-      } else {
-      }
-    } else if (OB_FAIL(var_lower_case.get_int(var_value))) {
-    } else if (var_value <= OB_NAME_CASE_INVALID || var_value >= OB_NAME_CASE_MAX) {
+    auto history = sql::binding::runtime_settings_history(schema_version);
+    sql::binding::PublishedRuntimeSettings facts{};
+    ret = visit_system_variable_history(OB_CORE_SCHEMA_VERSION, schema_status.snapshot_timestamp_,
+        [&](const SystemVariableRevision &row) {
+          const auto bytes = [](ObString value) {
+            return rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(value.ptr()), value.length());
+          };
+          history->observe_setting(bytes(row.name), row.version, row.deleted, row.integer, bytes(row.value));
+          return OB_SUCCESS;
+        });
+    if (OB_FAIL(ret)) {
+    } else if (!history->published_settings(facts)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ObNameCaseMode case_mode = OB_NAME_CASE_INVALID;
-      case_mode = static_cast<ObNameCaseMode>(var_value);
-      sys_variable.set_name_case_mode(case_mode);
-    }
-    if (OB_SUCC(ret)) {
-      ObString read_only_name(OB_SV_READ_ONLY);
-      ObObj var_read_only;
-      if (OB_FAIL(get_system_variable(schema_status, allocator,
-          client, schema_version, read_only_name, var_read_only))) {
-        if (OB_ENTRY_NOT_EXIST == ret) {
-          ret = OB_SUCCESS;
-        } else {
-        }
-      } else if (OB_FAIL(var_read_only.get_int(var_value))) {
-      } else {
-        sys_variable.set_read_only(0 != var_value);
-      }
-    }
-    if (OB_SUCC(ret)) {
-      
-      sys_variable.set_schema_version(schema_version);
-    }
-  }
-  return ret;
-}
-
-//can only use to get variables of non-datetime type
-int ObSchemaServiceSQLImpl::get_system_variable(const ObRefreshSchemaStatus &schema_status,
-                                                       ObIAllocator &allocator,
-                                                       ObISQLClient &sql_client,
-                                                       int64_t schema_version,
-                                                       ObString &var_name,
-                                                       ObObj &out_var_obj)
-{
-  int ret = OB_SUCCESS;
-  bool try_sys_variable = false;
-  sqlclient::ObMySQLResult *result = NULL;
-  ObSqlString sql;
-  
-  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-  if (var_name.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      if (OB_FAIL(sql.assign_fmt("SELECT data_type, value, is_deleted"
-                                 " FROM %s where name = '%.*s' and schema_version <= %" PRId64,
-                                 OB_ALL_SYS_VARIABLE_HISTORY_TNAME,
-                                 var_name.length(), var_name.ptr(), schema_version))) {
-      } else if (OB_FAIL(sql.append(" order by schema_version desc;"))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_system_variable_obj(*result, allocator, out_var_obj))) {
-      }
-    }
-  }
-
-  if (OB_SUCC(ret) && try_sys_variable) {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      sql.reuse();
-      // While cluster is in upgradation, __all_sys_variable_history may not be modified yet,
-      // so we try to use __all_sys_variable to fetch system variable schema.
-      if (OB_FAIL(sql.assign_fmt("SELECT data_type, value, 0 as is_deleted FROM %s where name = '%.*s';",
-                                OB_ALL_SYS_VARIABLE_TNAME,
-                                var_name.length(), var_name.ptr()))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_ENTRY_NOT_EXIST;
-        } else {
-        }
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_system_variable_obj(*result, allocator, out_var_obj))) {
-      }
+      sys_variable.set_schema_version(facts.version);
+      sys_variable.set_name_case_mode(static_cast<ObNameCaseMode>(facts.case_mode));
+      sys_variable.set_read_only(facts.read_only);
+      sys_variable.set_autocommit(facts.autocommit);
     }
   }
   return ret;
@@ -4523,8 +4432,10 @@ int ObSchemaServiceSQLImpl::get_batch_sys_variables(
         ret = OB_ERR_UNEXPECTED;
       } else {
         tmp_schema.reset();
-        if (OB_FAIL(fetch_sys_variable(sql_client, schema_status, key->schema_version_, tmp_schema))) {
-        } else if (OB_FAIL(sys_variable_array.push_back(tmp_schema))) {
+        if (OB_FAIL(get_sys_variable(schema_status, key->schema_version_, tmp_schema))) {
+        } else {
+          tmp_schema.set_schema_version(key->schema_version_);
+          ret = sys_variable_array.push_back(tmp_schema);
         }
       }
     }

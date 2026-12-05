@@ -1779,57 +1779,6 @@ int ObSchemaRetrieveUtils::fill_recycle_object(T &result,
  *
  ***********************************************************************/
 
-template<typename T>
-int ObSchemaRetrieveUtils::retrieve_system_variable_obj(T &result,
-    ObIAllocator &allocator,
-    ObObj &out_var_obj)
-{
-  int ret = common::OB_SUCCESS;
-  int64_t vtype = 0;
-  bool is_deleted = false;
-  char *value_buf = NULL;
-  ObString result_value;
-  EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  EXTRACT_INT_FIELD_MYSQL(result, "data_type", vtype, int64_t);
-  EXTRACT_VARCHAR_FIELD_MYSQL(result, "value", result_value);
-  if (OB_FAIL(ret)) {
-  } else if (is_deleted) {
-    ret = common::OB_ENTRY_NOT_EXIST;
-  } else if (!result_value.empty() && OB_ISNULL(value_buf = static_cast<char*>(allocator.alloc(result_value.length())))) {
-    ret = common::OB_ALLOCATE_MEMORY_FAILED;
-    SHARE_SCHEMA_LOG(WARN,"fail to alloc char array", K(ret));
-  } else {
-    if (!result_value.empty()) {
-      MEMCPY(value_buf, result_value.ptr(), result_value.length());
-    }
-    ObString svalue(result_value.length(), value_buf);
-    ObObj var_value;
-    var_value.set_varchar(svalue);
-    ObObjType var_type = static_cast<ObObjType>(vtype);
-    //checked with qianfu,there is no timestamp data in __all_sys_variables, so just pass timezone
-    //info as NULL
-    ObCastCtx cast_ctx(&allocator, NULL, CM_NONE, ObCharset::get_system_collation());
-    ObObj casted_val;
-    const ObObj *res_val = NULL;
-    if (OB_FAIL(ObObjCaster::to_type(var_type, cast_ctx, var_value, casted_val, res_val))) {
-      ObCStringHelper helper;
-      _SHARE_SCHEMA_LOG(WARN,"failed to cast object, ret=%d cell=%s from_type=%s to_type=%s",
-                       ret, helper.convert(var_value), ob_obj_type_str(var_value.get_type()), ob_obj_type_str(var_type));
-    } else if (OB_ISNULL(res_val)) {
-      ret = common::OB_ERR_UNEXPECTED;
-      SHARE_SCHEMA_LOG(WARN,"casted success, but res_val is NULL", K(ret), K(var_value), K(var_type));
-    } else {
-      out_var_obj = *res_val;
-      if (ob_is_string_type(out_var_obj.get_type())) {
-        out_var_obj.set_collation_level(CS_LEVEL_SYSCONST);
-        if (CS_TYPE_INVALID == out_var_obj.get_collation_type()) {
-          out_var_obj.set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-        }
-      }
-    }
-  }
-  return ret;
-}
 template<typename T, typename SCHEMA>
 int ObSchemaRetrieveUtils::retrieve_system_variable(T &result, SCHEMA &sys_variable_schema)
 {
