@@ -1868,14 +1868,14 @@ std::unique_ptr<EngineCell> EngineStatement::lock_unique_cell(rust::Str table, r
   return open_cell(table, 0, column, Lookup::LockUnique, ret);
 }
 
-std::unique_ptr<EngineCell> EngineStatement::lock_cell_if_present(
+std::unique_ptr<EngineCell> EngineStatement::find_cell(
     rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
 {
   if (row_id <= 0) {
     ret = OB_INVALID_ARGUMENT;
     return nullptr;
   }
-  return open_cell(table, row_id, column, Lookup::LockIfPresent, ret);
+  return open_cell(table, row_id, column, Lookup::Find, ret);
 }
 
 std::unique_ptr<EngineCell> EngineStatement::lock_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
@@ -1928,7 +1928,7 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
   }
   if (s.schema.get_rowkey_column_num() != 3 || s.slots[TABLE_NAME] != 0 || s.slots[ROW_ID] != 1 || s.slots[COLUMN_NAME] != 2) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (lookup != Lookup::LockIfPresent && !s.present) {
+  } else if (lookup != Lookup::Find && !s.present) {
     ret = OB_ITER_END;
   } else if (OB_FAIL(s.writer.prepare(OB_CORE_SCHEMA_VERSION))) {
   } else if (!s.present) {
@@ -1941,18 +1941,15 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
       s.row.storage_datums_[1].set_int(row_id);
       s.row.storage_datums_[2].set_string(column_copy);
     }
-  } else {
-    ObDatumRow key;
-    if (OB_FAIL(key.init(s.arena, 3))) {
-    } else {
-      for (int i = 0; i < 3; ++i) {
-        key.storage_datums_[i] = s.row.storage_datums_[i];
-      }
-      touched_storage_ = true;
-      ret = s.writer.lock(key);
-    }
   }
-  return ret == OB_SUCCESS ? std::unique_ptr<EngineCell>(new EngineCell(std::move(state))) : nullptr;
+  if (ret != OB_SUCCESS) {
+    return nullptr;
+  }
+  auto cell = std::unique_ptr<EngineCell>(new EngineCell(std::move(state)));
+  if (lookup != Lookup::Find) {
+    ret = cell->lock_for_update();
+  }
+  return ret == OB_SUCCESS ? std::move(cell) : nullptr;
 }
 
 bool EngineCell::present() const noexcept { return state_->present; }
@@ -1966,6 +1963,24 @@ rust::Slice<const uint8_t> EngineCell::value_bytes() const noexcept
 {
   const auto value = state_->row.storage_datums_[state_->slots[CELL_VALUE]].get_string();
   return {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
+}
+
+int32_t EngineCell::lock_for_update() noexcept
+{
+  auto &s = *state_;
+  if (!s.present) {
+    return OB_ITER_END;
+  }
+  ObDatumRow key;
+  const int ret = key.init(s.arena, 3);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  for (int i = 0; i < 3; ++i) {
+    key.storage_datums_[i] = s.row.storage_datums_[i];
+  }
+  s.touched_storage = true;
+  return s.writer.lock(key);
 }
 
 int32_t EngineCell::replace_bytes(rust::Slice<const uint8_t> value) noexcept

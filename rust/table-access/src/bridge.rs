@@ -559,7 +559,7 @@ pub(crate) mod ffi {
             column: &str,
             code: &mut i32,
         ) -> UniquePtr<EngineCell>;
-        fn lock_cell_if_present(
+        fn find_cell(
             self: Pin<&mut EngineStatement>,
             table: &str,
             row_id: i64,
@@ -596,6 +596,7 @@ pub(crate) mod ffi {
         fn present(self: &EngineCell) -> bool;
         fn value_is_null(self: &EngineCell) -> bool;
         fn value_bytes(self: &EngineCell) -> &[u8];
+        fn lock_for_update(self: Pin<&mut EngineCell>) -> i32;
         fn replace_bytes(self: Pin<&mut EngineCell>, value: &[u8]) -> i32;
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }

@@ -47,6 +47,7 @@ public:
   bool present() const noexcept;
   bool value_is_null() const noexcept;
   rust::Slice<const uint8_t> value_bytes() const noexcept;
+  int32_t lock_for_update() noexcept;
   int32_t replace_bytes(rust::Slice<const uint8_t> value) noexcept;
 
 private:
@@ -73,12 +74,12 @@ public:
   int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
-  std::unique_ptr<EngineCell> lock_cell_if_present(
+  std::unique_ptr<EngineCell> find_cell(
       rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
   std::unique_ptr<EngineCell> lock_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
 
 private:
-  enum class Lookup { LockIfPresent, Lock, LockUnique };
+  enum class Lookup { Find, Lock, LockUnique };
   std::unique_ptr<EngineCell> open_cell(rust::Str table, int64_t row_id, rust::Str column, Lookup lookup, int32_t &code) noexcept;
   transaction::ObTxDesc &tx_;
   const transaction::ObTxReadSnapshot &snapshot_;

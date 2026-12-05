@@ -185,8 +185,8 @@ impl Statement<'_> {
         ))
     }
 
-    /// Publish a positive integer floor under the physical cell's write lock.
-    /// Preserve equal and larger values and insert the cell when it is absent.
+    /// Publish a positive integer floor. Equal or higher values need only a read.
+    /// Lock an existing cell before replacing it, or insert it when absent.
     /// Storage conflicts are returned to the transaction owner.
     pub fn advance_integer(
         &mut self,
@@ -202,7 +202,7 @@ impl Statement<'_> {
         let mut row = self
             .engine
             .as_mut()
-            .lock_cell_if_present(table, row_id, column, &mut code);
+            .find_cell(table, row_id, column, &mut code);
         checked(code)?;
         if row.is_null() {
             return Err(Error::Unexpected);
@@ -222,6 +222,7 @@ impl Statement<'_> {
             if old >= minimum {
                 return Ok(());
             }
+            checked(row.pin_mut().lock_for_update())?;
         }
         checked(row.pin_mut().replace_bytes(minimum.to_string().as_bytes()))
     }
