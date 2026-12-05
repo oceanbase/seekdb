@@ -49,12 +49,12 @@ int ObLocalMajorFreeze::init(
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(major_merge_info_mgr_.init(sql_proxy))) {
+  } else if (OB_FAIL(major_merge_info_mgr_.init())) {
   } else if (OB_FAIL(snapshot_gc_scn_renewer_.init(
              is_primary_service, major_merge_info_mgr_))) {
   } else if (OB_FAIL(merge_scheduler_.init(is_primary_service, major_merge_info_mgr_,
              schema_service, sql_proxy))) {
-  }  else if (OB_FAIL(major_merge_info_detector_.init(is_primary_service, sql_proxy,
+  }  else if (OB_FAIL(major_merge_info_detector_.init(is_primary_service,
               major_merge_info_mgr_, snapshot_gc_scn_renewer_,
               merge_scheduler_.get_major_scheduler_idling()))) {
   } else if (is_primary_service) {

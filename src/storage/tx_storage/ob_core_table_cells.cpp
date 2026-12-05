@@ -18,10 +18,12 @@
 
 #include <charconv>
 #include <cstdlib>
+#include <optional>
 #include "lib/string/ob_sql_string.h"
 #include "share/ob_core_table_cells.h"
 #include "share/ob_core_table_row.h"
 #include "share/ob_freeze_info_proxy.h"
+#include "share/ob_snapshot_table_proxy.h"
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -794,6 +796,89 @@ int read_frozen_scn_at_or_before(const SCN &upper, SCN &scn)
       scn = last;
     } else {
       ret = OB_ERR_NULL_VALUE;
+    }
+  }
+  return ret;
+}
+
+namespace
+{
+enum SnapshotField { PIN_TYPE, PIN_SCN, PIN_TABLET, PIN_SCHEMA_VERSION, PIN_FIELD_COUNT };
+
+int visit_acquired_snapshots(const std::function<int(const ObStorageDatum *)> &consume)
+{
+  static constexpr const char *FIELDS[PIN_FIELD_COUNT] = {
+      "snapshot_type", "snapshot_scn", "tablet_id", "schema_version"};
+  ObArenaAllocator arena("SnapshotPins");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, PIN_FIELD_COUNT> columns;
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObInnerTableSchema::all_acquired_snapshot_schema(schema))) {
+  } else if (OB_FAIL(get_projection(schema, FIELDS, PIN_FIELD_COUNT, columns))) {
+  } else {
+    ObNewRange range;
+    range.table_id_ = schema.get_table_id();
+    range.set_whole_range();
+    ret = scan_committed_catalog_rows(schema, OB_CORE_SCHEMA_VERSION, range, columns, consume);
+  }
+  return ret;
+}
+
+int decode_snapshot_pin(const ObStorageDatum *row, ObSnapshotInfo &info)
+{
+  for (int i = 0; i < PIN_FIELD_COUNT; ++i) {
+    if (row[i].is_ext()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    if (row[i].is_null()) {
+      return OB_ERR_NULL_VALUE;
+    }
+  }
+  const int64_t type = row[PIN_TYPE].get_int();
+  SCN scn;
+  int ret = scn.convert_for_inner_table_field(row[PIN_SCN].get_uint64());
+  if (OB_SUCC(ret)) {
+    ret = type < SNAPSHOT_FOR_MAJOR || type >= MAX_SNAPSHOT_TYPE ? OB_INVALID_ARGUMENT
+        : info.init(row[PIN_TABLET].get_int(), static_cast<ObSnapShotType>(type), scn,
+              row[PIN_SCHEMA_VERSION].get_int(), nullptr);
+  }
+  return ret;
+}
+} // namespace
+
+int read_acquired_snapshots(ObIArray<ObSnapshotInfo> &snapshots)
+{
+  return visit_acquired_snapshots([&](const ObStorageDatum *row) {
+    ObSnapshotInfo info;
+    const int ret = decode_snapshot_pin(row, info);
+    return ret == OB_SUCCESS ? snapshots.push_back(info) : ret;
+  });
+}
+
+int read_latest_acquired_snapshot(ObSnapshotInfo &snapshot)
+{
+  // Creation time is the physical key. A later insert can pin an older SCN.
+  std::optional<uint64_t> greatest;
+  ObSnapshotInfo latest;
+  int result = OB_ENTRY_NOT_EXIST;
+  int ret = visit_acquired_snapshots([&](const ObStorageDatum *row) {
+    if (row[PIN_SCN].is_ext()) {
+      return OB_ERR_UNEXPECTED;
+    }
+    std::optional<uint64_t> key;
+    if (!row[PIN_SCN].is_null()) {
+      key = row[PIN_SCN].get_uint64();
+    }
+    if (result == OB_ENTRY_NOT_EXIST || key > greatest) {
+      greatest = key;
+      result = decode_snapshot_pin(row, latest);
+    }
+    return OB_SUCCESS;
+  });
+  if (OB_SUCC(ret)) {
+    ret = result;
+    if (OB_SUCC(ret)) {
+      snapshot = latest;
     }
   }
   return ret;

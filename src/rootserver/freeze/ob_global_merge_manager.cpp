@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS_COMPACTION
 
+#include "lib/utility/ob_smart_var.h"
 #include "rust/config.h"
 #include "rootserver/freeze/ob_global_merge_manager.h"
 
@@ -38,18 +39,16 @@ ObGlobalMergeManagerBase::ObGlobalMergeManagerBase()
   : lock_(ObLatchIds::GLOBAL_MERGE_MANAGER_READ_LOCK),
     is_inited_(false),
     is_loaded_(false),
-    global_merge_info_(),
-    proxy_(nullptr)
+    global_merge_info_()
 {
 }
 
-int ObGlobalMergeManagerBase::init(ObMySQLProxy &proxy)
+int ObGlobalMergeManagerBase::init()
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else {
-    proxy_ = &proxy;
     is_inited_ = true;
     is_loaded_ = false;
   }
@@ -63,7 +62,7 @@ int ObGlobalMergeManagerBase::reload()
     if (IS_NOT_INIT) {
       ret = OB_NOT_INIT;
     } else if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(
-        *proxy_, global_merge_info, true /* print_sql */))) {
+        global_merge_info))) {
     } else {
       reset_merge_info_without_lock();
       if (OB_FAIL(global_merge_info_.assign(global_merge_info))) {
@@ -148,7 +147,7 @@ int ObGlobalMergeManagerBase::suspend_or_resume_merge(const bool suspend)
   } else {
     tmp_global_info.suspend_merging_.set_val(suspend, true);
     if (OB_FAIL(ObGlobalMergeTableOperator::update_partial_global_merge_info(
-        *proxy_, tmp_global_info))) {
+        tmp_global_info))) {
     } else if (OB_FAIL(global_merge_info_.assign_value(tmp_global_info))) {
     } else {
       LOG_INFO("succeed to update global merge info", K(tmp_global_info));
@@ -174,7 +173,7 @@ int ObGlobalMergeManagerBase::set_merge_status(const int64_t error_type)
       tmp_global_info.error_type_.set_val(error_type, true);
       FREEZE_TIME_GUARD;
       if (OB_FAIL(ObGlobalMergeTableOperator::update_partial_global_merge_info(
-          *proxy_, tmp_global_info))) {
+          tmp_global_info))) {
       } else if (OB_FAIL(global_merge_info_.assign_value(tmp_global_info))) {
       } else {
         LOG_INFO("succeed to set merge status", K(error_type), K(is_merge_error));
@@ -215,7 +214,7 @@ int ObGlobalMergeManagerBase::set_global_freeze_info(const SCN &frozen_scn)
     } else {
       tmp_global_info.frozen_scn_.set_scn(frozen_scn, true);
       if (OB_FAIL(ObGlobalMergeTableOperator::update_partial_global_merge_info(
-          *proxy_, tmp_global_info))) {
+          tmp_global_info))) {
       } else if (OB_FAIL(global_merge_info_.assign_value(tmp_global_info))) {
       }
     }
@@ -316,7 +315,7 @@ int ObGlobalMergeManagerBase::generate_next_global_broadcast_scn(SCN &next_scn)
           ObGlobalMergeInfo::MERGE_STATUS_MERGING, true);
       FREEZE_TIME_GUARD;
       if (OB_FAIL(ObGlobalMergeTableOperator::update_partial_global_merge_info(
-          *proxy_, tmp_global_info))) {
+          tmp_global_info))) {
       } else if (OB_FAIL(global_merge_info_.assign_value(tmp_global_info))) {
       }
     }
@@ -339,7 +338,7 @@ int ObGlobalMergeManagerBase::try_update_global_last_merged_scn()
           ObGlobalMergeInfo::MERGE_STATUS_IDLE, true);
       FREEZE_TIME_GUARD;
       if (OB_FAIL(ObGlobalMergeTableOperator::update_partial_global_merge_info(
-          *proxy_, tmp_global_info))) {
+          tmp_global_info))) {
       } else if (OB_FAIL(global_merge_info_.assign_value(tmp_global_info))) {
       }
     }
@@ -383,7 +382,7 @@ int ObGlobalMergeManagerBase::inner_adjust_global_merge_info(const SCN &frozen_s
       tmp_global_info.global_broadcast_scn_.set_scn(frozen_scn, true);
       tmp_global_info.last_merged_scn_.set_scn(frozen_scn, true);
       if (OB_FAIL(ObGlobalMergeTableOperator::update_partial_global_merge_info(
-          *proxy_, tmp_global_info))) {
+          tmp_global_info))) {
       } else if (OB_FAIL(global_merge_info_.assign_value(tmp_global_info))) {
       }
     }
@@ -442,11 +441,11 @@ ObGlobalMergeManager::ObGlobalMergeManager()
 {
 }
 
-int ObGlobalMergeManager::init(ObMySQLProxy &proxy)
+int ObGlobalMergeManager::init()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(ObGlobalMergeManagerBase::init(proxy))) {
-  } else if (OB_FAIL(shadow_.init(proxy))) {
+  if (OB_FAIL(ObGlobalMergeManagerBase::init())) {
+  } else if (OB_FAIL(shadow_.init())) {
   }
   return ret;
 }

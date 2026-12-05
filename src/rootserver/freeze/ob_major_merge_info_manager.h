@@ -31,7 +31,6 @@ namespace oceanbase
 namespace common
 {
 class ObAddr;
-class ObMySQLProxy;
 }
 namespace share
 {
@@ -55,7 +54,7 @@ public:
   virtual ~ObMajorMergeInfoManager() {}
   ObGlobalMergeManager &get_global_merge_mgr() { return global_merge_mgr_; }
   share::ObFreezeInfoManager &get_freeze_info_mgr() { return freeze_info_mgr_; }
-  int init(common::ObMySQLProxy &sql_proxy);
+  int init();
   int try_reload();
   int reload(const bool force_reload_global_info = false);
   void reset_info()

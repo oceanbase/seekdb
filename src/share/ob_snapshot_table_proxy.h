@@ -68,6 +68,9 @@ public:
 
 };
 
+int read_acquired_snapshots(common::ObIArray<ObSnapshotInfo> &snapshots);
+int read_latest_acquired_snapshot(ObSnapshotInfo &snapshot);
+
 class ObSnapshotTableProxy
 {
   static const int64_t BATCH_OP_SIZE = 256;
@@ -89,18 +92,6 @@ public:
                              const int64_t schema_version,
                              const SCN &snapshot_scn,
                              const common::ObIArray<ObTabletID> &tablet_ids);
-  int get_all_snapshots(common::ObISQLClient &proxy,
-                        common::ObIArray<ObSnapshotInfo> &snapshots);
-  int get_all_snapshots(common::ObISQLClient &proxy,
-                        ObSnapShotType snapshot_type,
-                        common::ObIArray<ObSnapshotInfo> &snapshots);
-  int get_snapshot(common::ObISQLClient &proxy,
-                   const ObSnapShotType snapshot_type,
-                   const SCN &snapshot_scn,
-                   ObSnapshotInfo &snapshot_info);
-
-  int get_max_snapshot_info(common::ObISQLClient &proxy,
-                            ObSnapshotInfo &snapshot_info);
 private:
   int gen_event_ts(int64_t &event_ts);
   int check_snapshot_valid(const SCN &snapshot_gc_scn,

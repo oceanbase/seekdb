@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX RS_COMPACTION
 
+#include "common/mysqlclient/ob_mysql_proxy.h"
+#include "lib/utility/ob_smart_var.h"
 #include "share/rc/ob_server_runtime.h"
 #include "rust/config.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
@@ -400,7 +402,7 @@ int ObMajorMergeScheduler::try_update_global_merged_scn()
       } else if (OB_FAIL(update_all_tablets_report_scn(global_broadcast_scn_val))) {
       } else if (OB_FAIL(merge_info_mgr_->get_global_merge_mgr().try_update_global_last_merged_scn())) {
       } else if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(
-            *GCTX.sql_proxy_, global_info, true/*print_sql*/))) {
+            global_info))) {
       } else if (global_info.is_last_merge_complete() && OB_FAIL(progress_checker_->clear_cached_info())) { // clear only when merge finished
       } else {
         MANAGEMENT_EVENT_ADD("daily_merge", "global_merged",

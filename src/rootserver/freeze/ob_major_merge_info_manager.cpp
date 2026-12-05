@@ -38,13 +38,12 @@ namespace rootserver
 {
 
 /****************************** ObMajorMergeInfoManager ******************************/
-int ObMajorMergeInfoManager::init(
-    common::ObMySQLProxy &sql_proxy)
+int ObMajorMergeInfoManager::init()
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(global_merge_mgr_.init(sql_proxy))) {
+  } else if (OB_FAIL(global_merge_mgr_.init())) {
   } else if (OB_FAIL(freeze_info_mgr_.init())) {
   } else {
     
@@ -141,12 +140,11 @@ int ObMajorMergeInfoManager::generate_frozen_scn(
     SCN &new_frozen_scn)
 {
   int ret = OB_SUCCESS;
-  ObSnapshotTableProxy snapshot_proxy;
   ObSnapshotInfo snapshot_info;
 
   // build index or backup will acquire snapshot,
   // so should make sure frozen_scn will be greater max snapshot_ts.
-  if (OB_FAIL(snapshot_proxy.get_max_snapshot_info(*GCTX.sql_proxy_, snapshot_info))) {
+  if (OB_FAIL(read_latest_acquired_snapshot(snapshot_info))) {
    if (OB_ENTRY_NOT_EXIST == ret) {
      // no acquired snapshot
      ret = OB_SUCCESS;

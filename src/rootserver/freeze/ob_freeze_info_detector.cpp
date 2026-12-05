@@ -37,7 +37,7 @@ namespace rootserver
 ObMajorMergeInfoDetector::ObMajorMergeInfoDetector()
   : is_inited_(false), is_paused_(false), is_primary_service_(true),
     is_replay_mode_(false),
-    is_global_merge_info_adjusted_(false), is_gc_scn_inited_(false), sql_proxy_(nullptr),
+    is_global_merge_info_adjusted_(false), is_gc_scn_inited_(false),
     major_merge_info_mgr_(nullptr), snapshot_gc_scn_renewer_(nullptr),
     major_scheduler_idling_(nullptr),
     last_schedule_ts_(0), need_immediate_run_(true),
@@ -51,7 +51,6 @@ ObMajorMergeInfoDetector::~ObMajorMergeInfoDetector()
 
 int ObMajorMergeInfoDetector::init(
     const bool is_primary_service,
-    ObMySQLProxy &sql_proxy,
     ObMajorMergeInfoManager &major_merge_info_mgr,
     ObSnapshotGcScnRenewer &snapshot_gc_scn_renewer,
     ObThreadIdling &major_scheduler_idling)
@@ -62,7 +61,6 @@ int ObMajorMergeInfoDetector::init(
   } else {
     is_primary_service_ = is_primary_service;
     is_global_merge_info_adjusted_ = false;
-    sql_proxy_ = &sql_proxy;
     major_merge_info_mgr_ = &major_merge_info_mgr;
     snapshot_gc_scn_renewer_ = &snapshot_gc_scn_renewer;
     major_scheduler_idling_ = &major_scheduler_idling;
@@ -258,7 +256,6 @@ int ObMajorMergeInfoDetector::destroy()
   }
   ATOMIC_STORE(&is_paused_, false);
   is_inited_ = false;
-  sql_proxy_ = nullptr;
   major_merge_info_mgr_ = nullptr;
   snapshot_gc_scn_renewer_ = nullptr;
   major_scheduler_idling_ = nullptr;
@@ -303,7 +300,7 @@ int ObMajorMergeInfoDetector::check_global_merge_info(bool &is_initial) const
   int ret = OB_SUCCESS;
   is_initial = false;
   HEAP_VAR(ObGlobalMergeInfo, global_merge_info) {
-    if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(*sql_proxy_, global_merge_info))) {
+    if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(global_merge_info))) {
     } else if ((global_merge_info.last_merged_scn_.get_scn().is_base_scn()) &&
                (global_merge_info.global_broadcast_scn_.get_scn().is_base_scn()) &&
                (global_merge_info.frozen_scn_.get_scn().is_base_scn())) {

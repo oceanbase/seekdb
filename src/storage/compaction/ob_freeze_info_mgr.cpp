@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX STORAGE
 #include "rust/config.h"
-#include "common/mysqlclient/ob_mysql_proxy.h"
 #include "ob_freeze_info_mgr.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/ob_merge_info.h"
@@ -103,17 +102,16 @@ ObFreezeInfoMgr::~ObFreezeInfoMgr()
 int ObFreezeInfoMgr::server_module_init(ObFreezeInfoMgr* &freeze_info_mgr)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = OB_ERR_UNEXPECTED;
-    STORAGE_LOG(WARN, "failed to get sql proxy from GCTX, cannot init FreezeInfoMgr", K(ret));
-  } else if (OB_FAIL(freeze_info_mgr->init(*GCTX.sql_proxy_))) {
+  if (OB_ISNULL(freeze_info_mgr)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(freeze_info_mgr->init())) {
   } else {
     STORAGE_LOG(INFO, "success to init freeze info manager");
   }
   return ret;
 }
 
-int ObFreezeInfoMgr::init(ObISQLClient &sql_proxy)
+int ObFreezeInfoMgr::init()
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(inited_)) {
@@ -433,7 +431,7 @@ int ObFreezeInfoMgr::ReloadTask::refresh_merge_info()
   int64_t cur_broadcast_version = 0;
   int64_t global_broadcast_version = 0;
 
-  if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(*GCTX.sql_proxy_, global_merge_info))) {
+  if (OB_FAIL(ObGlobalMergeTableOperator::load_global_merge_info(global_merge_info))) {
   } else {
     // set merged version
     MERGE_SCHEDULER_PTR->set_inner_table_merged_scn(global_merge_info.last_merged_scn_.get_scn().get_val_for_tx());
@@ -473,11 +471,10 @@ int ObFreezeInfoMgr::try_update_info()
   ObSEArray<ObSnapshotInfo, 4> snapshots;
   ObSEArray<ObFreezeInfo, 4> freeze_infos;
   share::SCN new_snapshot_gc_scn;
-  share::ObSnapshotTableProxy snapshot_proxy;
 
   if (OB_FAIL(ObFreezeInfoManager::fetch_new_freeze_info(
         share::SCN::base_scn(), freeze_infos, new_snapshot_gc_scn))) {
-  } else if (OB_FAIL(snapshot_proxy.get_all_snapshots(*GCTX.sql_proxy_, snapshots))) {
+  } else if (OB_FAIL(read_acquired_snapshots(snapshots))) {
   } else if (OB_FAIL(inner_update_info(new_snapshot_gc_scn, freeze_infos, snapshots))) {
   }
   return ret;

@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX RS_COMPACTION
 
+#include "common/mysqlclient/ob_mysql_proxy.h"
+#include "lib/utility/ob_smart_var.h"
 #include "rust/config.h"
 #include "rootserver/freeze/ob_daily_major_freeze_launcher.h"
 

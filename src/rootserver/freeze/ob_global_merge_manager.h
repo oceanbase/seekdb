@@ -19,7 +19,6 @@
 
 #include <utility>
 
-#include "common/mysqlclient/ob_mysql_proxy.h"
 #include "lib/lock/ob_spin_rwlock.h"
 #include "share/ob_merge_info.h"
 
@@ -34,7 +33,7 @@ public:
   ObGlobalMergeManagerBase();
   virtual ~ObGlobalMergeManagerBase() = default;
 
-  int init(common::ObMySQLProxy &proxy);
+  int init();
   virtual int reload();
   virtual int try_reload();
   void reset_merge_info();
@@ -73,7 +72,6 @@ private:
   bool is_inited_;
   bool is_loaded_;
   share::ObGlobalMergeInfo global_merge_info_;
-  common::ObMySQLProxy *proxy_;
 
   DISALLOW_COPY_AND_ASSIGN(ObGlobalMergeManagerBase);
 };
@@ -99,7 +97,7 @@ public:
   ObGlobalMergeManager();
   virtual ~ObGlobalMergeManager() = default;
 
-  int init(common::ObMySQLProxy &proxy);
+  int init();
   GLOBAL_MERGE_MANAGER_FUNC(reload);
   GLOBAL_MERGE_MANAGER_FUNC(try_reload);
   GLOBAL_MERGE_MANAGER_FUNC(suspend_merge);
