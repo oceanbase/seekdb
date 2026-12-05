@@ -77,7 +77,6 @@ public:
   ObPluginVectorIndexAdapterGuard embedded_adatper_guard_;
 };
 
-typedef common::hash::ObHashMap<common::ObTabletID, ObIvfCacheMgr*> IvfCacheMgrMap;
 // Manage all vector index adapter in a ls
 class ObPluginVectorIndexMgr
 {
@@ -130,7 +129,6 @@ public:
   }
   int64_t get_partial_adapter_count() const { return runtime_->adapter_count(true); }
   int64_t get_complete_adapter_count() const { return runtime_->adapter_count(false); }
-  IvfCacheMgrMap& get_ivf_cache_mgr_map() { return ivf_cache_mgr_map_; }
   lib::MemoryContext& get_memory_context() { return memory_context_; }
   uint64_t *get_all_vsag_use_mem() { return all_vsag_use_mem_; }
 
@@ -185,11 +183,6 @@ public:
   int erase_complete_adapter(ObTabletID tablet_id);
   int erase_partial_adapter(ObTabletID tablet_id);
   int erase_ivf_build_helper(const ObIvfHelperKey &key);
-  int release_ivf_cache_mgr(ObIvfCacheMgr* &mgr);
-  int set_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_key,
-                        ObIvfCacheMgr *cache_mgr,
-                        int overwrite = 0);
-  int get_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_key, ObIvfCacheMgr *&cache_mgr);
   int erase_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_key);
   int get_ivf_cache_mgr_guard(const ObIvfCacheMgrKey& cachr_mgr_key, ObIvfCacheMgrGuard &cache_mgr_guard);
   int get_or_create_ivf_cache_mgr_guard(ObIAllocator &allocator,
@@ -243,7 +236,6 @@ private:
 
   bool is_inited_;
   rust::Box<vector_engine::VectorRuntime> runtime_;
-  IvfCacheMgrMap ivf_cache_mgr_map_; // map of ivf cache managers
   TCRWLock adapter_map_rwlock_; // lock for adapter maps
   ObPluginVectorIndexService *vector_index_service_;
   int64_t local_schema_version_; // detect schema change

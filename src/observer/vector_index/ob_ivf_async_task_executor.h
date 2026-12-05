@@ -74,8 +74,6 @@ private:
   using ObIvfAuxTableInfoMap =
       hash::ObHashMap<ObIvfAuxKey, ObIvfAuxTableInfo, hash::NoPthreadDefendMode>;
   using ObIvfAuxTableInfoEntry = common::hash::HashMapPair<ObIvfAuxKey, ObIvfAuxTableInfo>;
-  using IvfCacheMgrEntry = common::hash::HashMapPair<common::ObTabletID, ObIvfCacheMgr *>;
-
   struct LoadTaskCallback final
   {
   public:
@@ -91,7 +89,7 @@ private:
 
     ~LoadTaskCallback() = default;
     int operator()(ObIvfAuxTableInfoEntry &entry);
-    int operator()(IvfCacheMgrEntry &entry);
+    int operator()(ObTabletID tablet_id, ObIvfCacheMgr *cache_mgr);
     int is_cache_mgr_deprecated(ObIvfCacheMgr &cache_mgr, bool &is_deprecated);
     int is_cache_writable(const ObIvfAuxTableInfo &table_info, int64_t idx, bool &is_writable);
     TO_STRING_KV(K(task_opt_), K(1UL), KP(ls_));

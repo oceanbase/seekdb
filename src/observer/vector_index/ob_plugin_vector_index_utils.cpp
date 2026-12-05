@@ -1502,20 +1502,6 @@ int ObPluginVectorIndexUtils::get_shared_table_rowkey_colum_count(schema::ObInde
   return ret;
 }
 
-int ObPluginVectorIndexUtils::release_ivf_cache_mgr(ObIvfCacheMgr* &mgr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(mgr)) {
-    // do nothing
-  } else if (mgr->dec_ref_and_check_release()) {
-    ObIAllocator &allocator = mgr->get_self_allocator();
-    mgr->~ObIvfCacheMgr();
-    allocator.free(mgr);
-    mgr = nullptr;
-  }
-  return ret;
-}
-
 ObVectorIndexRecordType ObPluginVectorIndexUtils::index_type_to_record_type(schema::ObIndexType type)
 {
   ObVectorIndexRecordType record_type = VIRT_MAX;

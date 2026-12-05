@@ -45,11 +45,10 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::is_cache_mgr_deprecated(ObIvfCacheM
   return ret;
 }
 
-int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(IvfCacheMgrEntry &entry)
+int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(ObTabletID tablet_id,
+                                                        ObIvfCacheMgr *cache_mgr)
 {
   int ret = OB_SUCCESS;
-  ObTabletID tablet_id = entry.first;
-  ObIvfCacheMgr *cache_mgr = entry.second;
   bool is_deprecated = false;
   if (OB_ISNULL(cache_mgr)) {
     ret = OB_ERR_UNEXPECTED;
@@ -417,12 +416,14 @@ int ObIvfAsyncTaskExector::load_cleanup_task(uint64_t &task_trace_base_num)
   int ret = OB_SUCCESS;
   ObPluginVectorIndexMgr *index_mgr = nullptr;
   ObSchemaGetterGuard schema_guard;
+  ObSEArray<obcall::ObTabletPair, 16> cache_tablet_ids;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
   } else if (OB_ISNULL(ls_)) {
     ret = OB_ERR_NULL_VALUE;
-  } else if (0 == index_mgr->get_ivf_cache_mgr_map().size()) {
+  } else if (OB_FAIL(index_mgr->get_cache_tablet_ids(cache_tablet_ids))) {
+  } else if (cache_tablet_ids.empty()) {
     // No cache remains to reclaim.
   } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
                  schema_guard))) {
@@ -430,8 +431,19 @@ int ObIvfAsyncTaskExector::load_cleanup_task(uint64_t &task_trace_base_num)
     ObVecIndexTaskCtxArray task_status_array;
     LoadTaskCallback load_task_func(
         index_mgr->get_async_task_opt(), *ls_, task_status_array, schema_guard, task_trace_base_num);
-    if (OB_FAIL(index_mgr->get_ivf_cache_mgr_map().foreach_refactored(load_task_func))) {
-    } else if (OB_FAIL(insert_new_task(task_status_array))) {
+    for (const obcall::ObTabletPair &pair : cache_tablet_ids) {
+      ObIvfCacheMgrGuard cache_mgr_guard;
+      if (OB_FAIL(index_mgr->get_ivf_cache_mgr_guard(pair.tablet_id_, cache_mgr_guard))) {
+        if (ret == OB_HASH_NOT_EXIST) {
+          ret = OB_SUCCESS;
+        } else {
+          break;
+        }
+      } else if (OB_FAIL(load_task_func(pair.tablet_id_, cache_mgr_guard.get_ivf_cache_mgr()))) {
+        break;
+      }
+    }
+    if (OB_SUCC(ret) && OB_FAIL(insert_new_task(task_status_array))) {
     }
     if (OB_FAIL(ret) && !task_status_array.empty()) {
       int tmp_ret = OB_SUCCESS;

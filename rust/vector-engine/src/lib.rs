@@ -32,7 +32,10 @@ mod vsag;
 pub use async_task::AsyncTaskRegistry;
 pub use budget::{MemoryBudget, Reservation};
 pub use build_helper::{BuildHelperConfig, BuildHelperKind, VectorBuildHelper};
-pub use cache::{CacheConfig, CacheKind, CacheStatus, IvfCentroidCache};
+pub use cache::{
+    CacheConfig, CacheKind, CacheLease, CacheRegistryError, CacheStatus, IvfCacheRegistry,
+    IvfCentroidCache,
+};
 pub use maintenance::{AdapterMaintenance, ReloadGuard};
 pub use memdata::{IndexMemData, ReadPath, VidBound};
 pub use resource::ResourceManager;

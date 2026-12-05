@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use crate::{
-    build_helper::BuildHelperRegistry, AsyncTaskRegistry, MemDataTaskRegistry, ScheduleState,
+    build_helper::BuildHelperRegistry, AsyncTaskRegistry, IvfCacheRegistry, MemDataTaskRegistry,
+    ScheduleState,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -24,6 +25,7 @@ pub struct VectorRuntime {
     pub(crate) schedule: ScheduleState,
     pub(crate) memdata_tasks: MemDataTaskRegistry,
     pub(crate) async_tasks: AsyncTaskRegistry,
+    pub(crate) ivf_caches: IvfCacheRegistry<HostLease>,
 }
 
 impl VectorRuntime {
@@ -34,6 +36,7 @@ impl VectorRuntime {
             schedule: ScheduleState::new(),
             memdata_tasks: MemDataTaskRegistry::new(),
             async_tasks: AsyncTaskRegistry::new(),
+            ivf_caches: IvfCacheRegistry::new(),
         }
     }
 

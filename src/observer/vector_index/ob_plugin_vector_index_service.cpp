@@ -69,6 +69,20 @@ void release_vector_async_task(size_t task)
     ob_free(instance);
   }
 }
+
+void release_ivf_cache_manager(size_t cache_manager)
+{
+  int ret = OB_SUCCESS;
+  auto *instance = reinterpret_cast<share::ObIvfCacheMgr *>(cache_manager);
+  if (OB_ISNULL(instance)) {
+    LOG_WARN("invalid null vector index cache manager");
+  } else {
+    ObIAllocator &allocator = instance->get_self_allocator();
+    LOG_INFO("ivf cache mgr released", KPC(instance));
+    instance->~ObIvfCacheMgr();
+    allocator.free(instance);
+  }
+}
 }
 
 namespace share
@@ -85,25 +99,16 @@ void ObPluginVectorIndexMgr::destroy()
     LOG_INFO("vector index manager destroy");
     is_inited_ = false;
     release_all_adapters();
-    ivf_cache_mgr_map_.destroy();
     async_task_opt_.destroy();
   }
 }
 
 void ObPluginVectorIndexMgr::release_all_adapters()
 {
-  int ret = OB_SUCCESS;
   WLockGuard lock_guard(adapter_map_rwlock_);
   runtime_->clear_adapters();
   runtime_->clear_build_helpers();
-  FOREACH(iter, ivf_cache_mgr_map_) {
-    const ObTabletID &tablet_id = iter->first;
-    ObIvfCacheMgr *mgr = iter->second;
-    if (OB_FAIL(ObPluginVectorIndexUtils::release_ivf_cache_mgr(mgr))) {
-      LOG_ERROR("fail to release vector index ivf cache mgr", K(tablet_id), KR(ret), KPC(mgr));
-      ret = OB_SUCCESS; // continue release
-    }
-  }
+  runtime_->clear_ivf_caches();
 }
 
 int ObPluginVectorIndexMgr::init(lib::MemoryContext &memory_context,
@@ -111,8 +116,7 @@ int ObPluginVectorIndexMgr::init(lib::MemoryContext &memory_context,
 {
   int ret = OB_SUCCESS;
   int64_t hash_capacity = common::hash::cal_next_prime(DEFAULT_ADAPTER_HASH_SIZE);
-  if (OB_FAIL(ivf_cache_mgr_map_.create(hash_capacity, "IvfMgrMap", "IvfMgrMap"))) {
-  } else if (OB_FAIL(async_task_opt_.init(hash_capacity))) {
+  if (OB_FAIL(async_task_opt_.init(hash_capacity))) {
   } else {
 
     memory_context_ = memory_context;
@@ -970,10 +974,11 @@ int ObPluginVectorIndexMgr::get_cache_tablet_ids(
 {
   int ret = OB_SUCCESS;
   obcall::ObTabletPair pair;
-  FOREACH_X(iter, ivf_cache_mgr_map_, OB_SUCC(ret))
-  {
-    pair.tablet_id_ = iter->first;
+  const rust::Vec<uint64_t> tablet_ids = runtime_->ivf_cache_tablet_ids();
+  for (const uint64_t tablet_id : tablet_ids) {
+    pair.tablet_id_ = ObTabletID(tablet_id);
     if (OB_FAIL(cache_tablet_ids.push_back(pair))) {
+      break;
     }
   }
   return ret;
@@ -1201,44 +1206,11 @@ int ObPluginVectorIndexMgr::replace_with_full_partial_adapter(ObVectorIndexAcqui
 
 }
 
-int ObPluginVectorIndexMgr::set_ivf_cache_mgr(const ObIvfCacheMgrKey &tablet_id,
-                                              ObIvfCacheMgr *cache_mgr,
-                                              int overwrite)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ivf_cache_mgr_map_.set_refactored(tablet_id, cache_mgr, overwrite))) {
-  } else {
-    cache_mgr->inc_ref();
-  }
-  return ret;
-}
-
 int ObPluginVectorIndexMgr::erase_ivf_cache_mgr(const ObIvfCacheMgrKey &cachr_mgr_key)
 {
   int ret = OB_SUCCESS;
-  ObIvfCacheMgr *cache_mgr = nullptr;
-  if (OB_FAIL(ivf_cache_mgr_map_.erase_refactored(cachr_mgr_key, &cache_mgr))) {
-    if (ret != OB_HASH_NOT_EXIST) {
-    }
-  } else if (OB_ISNULL(cache_mgr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (OB_FAIL(ObPluginVectorIndexUtils::release_ivf_cache_mgr(cache_mgr))) {
-    }
-  }
-  return ret;
-}
-
-int ObPluginVectorIndexMgr::get_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_key, ObIvfCacheMgr *&cache_mgr)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ivf_cache_mgr_map_.get_refactored(cachr_mgr_key, cache_mgr))) {
-    if (ret != OB_HASH_NOT_EXIST) {
-    } else {
-      LOG_INFO("cache mgr not exist", K(ret), K(cachr_mgr_key));
-    }
-  } else if (OB_ISNULL(cache_mgr)) {
-    ret = OB_ERR_NULL_VALUE;
+  if (!runtime_->remove_ivf_cache(cachr_mgr_key.id())) {
+    ret = OB_HASH_NOT_EXIST;
   }
   return ret;
 }
@@ -1246,12 +1218,12 @@ int ObPluginVectorIndexMgr::get_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_
 int ObPluginVectorIndexMgr::get_ivf_cache_mgr_guard(const ObIvfCacheMgrKey& cachr_mgr_key, ObIvfCacheMgrGuard &cache_mgr_guard)
 {
   int ret = OB_SUCCESS;
-
-  ObIvfCacheMgr *cache_mgr = nullptr;
-  if (OB_FAIL(get_ivf_cache_mgr(cachr_mgr_key, cache_mgr))) {
-    if (ret != OB_HASH_NOT_EXIST) {
-    }
-  } else if (OB_FAIL(cache_mgr_guard.set_cache_mgr(cache_mgr))) {
+  rust::Box<vector_engine::VectorIvfCacheLease> lease =
+      runtime_->get_ivf_cache(cachr_mgr_key.id());
+  if (lease->cache_manager() == 0) {
+    ret = OB_HASH_NOT_EXIST;
+    LOG_INFO("cache mgr not exist", K(ret), K(cachr_mgr_key));
+  } else if (OB_FAIL(cache_mgr_guard.set_lease(std::move(lease)))) {
   }
   return ret;
 }
@@ -1282,29 +1254,20 @@ int ObPluginVectorIndexMgr::create_ivf_cache_mgr(ObIAllocator &allocator,
                                                  int64_t table_id)
 {
   int ret = OB_SUCCESS;
-  ObIvfCacheMgr *tmp_ivf_cache_mgr = nullptr;
-
   void *mgr_buff = nullptr;
   if (OB_ISNULL(mgr_buff = allocator.alloc(sizeof(ObIvfCacheMgr)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    tmp_ivf_cache_mgr = new(mgr_buff)ObIvfCacheMgr(allocator);
+    ObIvfCacheMgr *tmp_ivf_cache_mgr = new(mgr_buff)ObIvfCacheMgr(allocator);
     if (OB_FAIL(tmp_ivf_cache_mgr->init(memory_context_, vec_index_param, key, dim, table_id, all_vsag_use_mem_))) {
-    } else {
-      if (OB_FAIL(set_ivf_cache_mgr(key, tmp_ivf_cache_mgr))) {
-        if (ret == OB_HASH_EXIST) {
-          LOG_INFO("vector index ivf cache mgr may created by other threads");
-          ret = OB_SUCCESS;
-        } else {
-        }
-      }
-    }
-
-    if (OB_FAIL(ret) && OB_NOT_NULL(tmp_ivf_cache_mgr)) {
       tmp_ivf_cache_mgr->~ObIvfCacheMgr();
       allocator.free(mgr_buff);
-      tmp_ivf_cache_mgr = nullptr;
-      mgr_buff = nullptr;
+    } else {
+      const vector_engine::RegistryCode code = runtime_->put_ivf_cache(
+          key.id(), reinterpret_cast<uintptr_t>(tmp_ivf_cache_mgr));
+      if (code == vector_engine::RegistryCode::AlreadyExists) {
+        LOG_INFO("vector index ivf cache mgr may created by other threads");
+      }
     }
   }
 

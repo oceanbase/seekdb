@@ -17,10 +17,10 @@ use crate::{
         BuildHelperConfig as NativeBuildHelperConfig, BuildHelperKind, VectorBuildHelper,
     },
     runtime::{HostLease, RegistryKind, RegistrySnapshot},
-    AdapterMaintenance, CacheConfig, CacheKind, CacheStatus, Distance, Error, IndexConfig,
-    IndexMemData, IndexType, IvfCentroidCache, MemDataTaskExecutionGuard, MemDataTaskLease,
-    MemDataTaskScheduleDecision, MemDataTaskScheduleGuard, ReadPath, RefineType, ReloadGuard,
-    ResourceManager, Result, ScheduleStatus, SearchFilter, SearchOptions, SparseBatch,
+    AdapterMaintenance, CacheConfig, CacheKind, CacheRegistryError, CacheStatus, Distance, Error,
+    IndexConfig, IndexMemData, IndexType, IvfCentroidCache, MemDataTaskExecutionGuard,
+    MemDataTaskLease, MemDataTaskScheduleDecision, MemDataTaskScheduleGuard, ReadPath, RefineType,
+    ReloadGuard, ResourceManager, Result, ScheduleStatus, SearchFilter, SearchOptions, SparseBatch,
     SparseSearchOptions, VectorRuntime, VidBound, VsagErrorKind, VsagIndex, VsagResult,
 };
 use std::sync::Arc;
@@ -173,6 +173,7 @@ pub(crate) mod ffi {
         fn release_vector_adapter(adapter: usize);
         fn release_vector_build_helper(helper: usize);
         fn release_vector_async_task(task: usize);
+        fn release_ivf_cache_manager(cache_manager: usize);
 
         fn new_vsag_backend(
             name: &str,
@@ -279,6 +280,7 @@ pub(crate) mod ffi {
         type VsagIndexHandle;
         type VectorRuntime;
         type VectorAdapterLease;
+        type VectorIvfCacheLease;
         type VectorBuildHelper;
         type VectorBuildHelperLease;
         type VectorAdapterSnapshot;
@@ -368,6 +370,17 @@ pub(crate) mod ffi {
         fn tablet_id(self: &VectorAdapterSnapshot, index: usize) -> u64;
         fn get(self: &VectorAdapterSnapshot, index: usize) -> Box<VectorAdapterLease>;
         fn adapter(self: &VectorAdapterLease) -> usize;
+        fn put_ivf_cache(
+            self: &VectorRuntime,
+            tablet_id: u64,
+            cache_manager: usize,
+        ) -> RegistryCode;
+        fn get_ivf_cache(self: &VectorRuntime, tablet_id: u64) -> Box<VectorIvfCacheLease>;
+        fn remove_ivf_cache(self: &VectorRuntime, tablet_id: u64) -> bool;
+        fn clear_ivf_caches(self: &VectorRuntime);
+        fn ivf_cache_tablet_ids(self: &VectorRuntime) -> Vec<u64>;
+        fn cache_manager(self: &VectorIvfCacheLease) -> usize;
+        fn cache_strong_count(self: &VectorIvfCacheLease) -> usize;
         fn new_vector_build_helper() -> Box<VectorBuildHelper>;
         fn new_vector_build_helper_lease(helper: usize) -> Box<VectorBuildHelperLease>;
         fn put_build_helper(
@@ -594,6 +607,10 @@ pub struct VectorAdapterSnapshot {
 }
 
 pub struct VectorAdapterLease {
+    inner: Option<Arc<HostLease>>,
+}
+
+pub struct VectorIvfCacheLease {
     inner: Option<Arc<HostLease>>,
 }
 
@@ -835,6 +852,20 @@ impl VectorAdapterLease {
     }
 }
 
+impl VectorIvfCacheLease {
+    fn new(inner: Option<Arc<HostLease>>) -> Box<Self> {
+        Box::new(Self { inner })
+    }
+
+    fn cache_manager(&self) -> usize {
+        self.inner.as_ref().map_or(0, |lease| lease.host())
+    }
+
+    fn cache_strong_count(&self) -> usize {
+        self.inner.as_ref().map_or(0, Arc::strong_count)
+    }
+}
+
 fn registry_kind(partial: bool) -> RegistryKind {
     if partial {
         RegistryKind::Partial
@@ -1014,6 +1045,32 @@ impl VectorRuntime {
         Box::new(VectorAdapterSnapshot {
             snapshot: self.adapters.snapshot(registry_kind(partial)),
         })
+    }
+
+    fn put_ivf_cache(&self, tablet_id: u64, cache_manager: usize) -> ffi::RegistryCode {
+        match self.ivf_caches.insert(
+            tablet_id,
+            HostLease::new(cache_manager, ffi::release_ivf_cache_manager),
+        ) {
+            Ok(()) => ffi::RegistryCode::Ok,
+            Err(CacheRegistryError::AlreadyExists) => ffi::RegistryCode::AlreadyExists,
+        }
+    }
+
+    fn get_ivf_cache(&self, tablet_id: u64) -> Box<VectorIvfCacheLease> {
+        VectorIvfCacheLease::new(self.ivf_caches.get(tablet_id))
+    }
+
+    fn remove_ivf_cache(&self, tablet_id: u64) -> bool {
+        self.ivf_caches.remove(tablet_id).is_some()
+    }
+
+    fn clear_ivf_caches(&self) {
+        self.ivf_caches.clear();
+    }
+
+    fn ivf_cache_tablet_ids(&self) -> Vec<u64> {
+        self.ivf_caches.tablet_ids()
     }
 
     fn put_build_helper(

@@ -47,35 +47,30 @@ int from_rust_status(const vector_engine::Status status)
 
 } // namespace
 
-ObIvfCacheMgrGuard::~ObIvfCacheMgrGuard()
+int64_t ObIvfCacheMgrGuard::ref_count() const
 {
-  if (is_valid()) {
-    if (cache_mgr_->dec_ref_and_check_release()) {
-      ObIAllocator &allocator = cache_mgr_->get_self_allocator();
-      LOG_INFO("ivf cache mgr released", KPC(cache_mgr_), K(lbt()));
-      cache_mgr_->~ObIvfCacheMgr();
-      allocator.free(cache_mgr_);
-    }
-    cache_mgr_ = nullptr;
-  }
+  return cache_lease_.has_value()
+             ? static_cast<int64_t>((**cache_lease_).cache_strong_count())
+             : 0;
 }
 
-int ObIvfCacheMgrGuard::set_cache_mgr(ObIvfCacheMgr *cache_mgr)
+int ObIvfCacheMgrGuard::set_lease(rust::Box<vector_engine::VectorIvfCacheLease> lease)
 {
   int ret = OB_SUCCESS;
-  if (is_valid()) {
+  ObIvfCacheMgr *cache_mgr =
+      reinterpret_cast<ObIvfCacheMgr *>(lease->cache_manager());
+  if (is_valid() || OB_ISNULL(cache_mgr)) {
     ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("vector index cache_mgr guard can only set once", KPC(cache_mgr_), KPC(cache_mgr));
+    LOG_WARN("invalid vector index cache manager lease", KPC(cache_mgr), KPC(cache_mgr_));
   } else {
+    cache_lease_.emplace(std::move(lease));
     cache_mgr_ = cache_mgr;
-    cache_mgr_->inc_ref();
   }
   return ret;
 }
 
 void ObIvfCacheMgr::reset()
 {
-  ref_cnt_ = 0;
   is_inited_ = false;
   cache_mgr_key_.reset();
   vec_param_.reset();
@@ -109,16 +104,6 @@ int ObIvfCacheMgr::init(lib::MemoryContext &parent_mem_ctx,
   return ret;
 }
 
-void ObIvfCacheMgr::inc_ref()
-{
-  ATOMIC_INC(&ref_cnt_);
-}
-
-bool ObIvfCacheMgr::dec_ref_and_check_release()
-{
-  return ATOMIC_SAF(&ref_cnt_, 1) == 0;
-}
-
 void ObIvfCacheMgr::release_cache_obj(ObIvfCentCache *&cache_obj)
 {
   if (OB_NOT_NULL(cache_obj)) {
@@ -145,7 +130,7 @@ int ObIvfCacheMgr::create_cache_obj(const IvfCacheKey &key, ObIvfCentCache *&cac
   return ret;
 }
 
-int ObIvfCacheMgr::fill_cache_info(ObVectorIndexInfo &info)
+int ObIvfCacheMgr::fill_cache_info(ObVectorIndexInfo &info, int64_t ref_cnt)
 {
   int ret = OB_SUCCESS;
   int64_t pos = 0;
@@ -155,7 +140,7 @@ int ObIvfCacheMgr::fill_cache_info(ObVectorIndexInfo &info)
   if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
                               "actual_memory_used=%" PRId64 ";", get_actual_memory_used()))) {
   } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
-                                     "ref_cnt=%" PRId64 ";", ref_cnt_))) {
+                                     "ref_cnt=%" PRId64 ";", ref_cnt))) {
   } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,
                                      "is_inited=%d;", is_inited_))) {
   } else if (OB_FAIL(databuff_printf(info.statistics_, sizeof(info.statistics_), pos,

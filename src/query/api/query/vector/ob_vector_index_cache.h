@@ -23,6 +23,7 @@
 #include "query/vector/ob_vector_index_adaptor.h"
 #include "rust/vector_engine.h"
 #include <optional>
+#include <utility>
 
 namespace oceanbase
 {
@@ -188,8 +189,7 @@ class ObIvfCacheMgr
 {
 public:
   explicit ObIvfCacheMgr(ObIAllocator &allocator)
-      : ref_cnt_(0),
-        cache_objs_(),
+      : cache_objs_(),
         is_inited_(false),
         self_allocator_(allocator),
         cache_mgr_key_(ObTabletID::INVALID_TABLET_ID),
@@ -201,8 +201,6 @@ public:
   void reset();
   int init(lib::MemoryContext &parent_mem_ctx, const ObVectorIndexParam &vec_index_param,
            const ObIvfCacheMgrKey &key, int64_t dim, int64_t table_id, uint64_t* all_vsag_use_mem);
-  void inc_ref();
-  bool dec_ref_and_check_release();
   // only used to alloc/free ObIvfCacheMgr self
   ObIAllocator &get_self_allocator() { return self_allocator_; }
   int64_t get_actual_memory_used();
@@ -212,12 +210,12 @@ public:
 
   int get_centroid_cache_size(const IvfCacheKey &);
   int write_pq_centroid_cache(const IvfCacheKey &key, float *centroid_vec, int64_t length);
-  int fill_cache_info(ObVectorIndexInfo &info);
+  int fill_cache_info(ObVectorIndexInfo &info, int64_t ref_cnt);
   
   OB_INLINE ObIvfCacheMgrKey get_cache_mgr_key() const { return cache_mgr_key_; }
   OB_INLINE int64_t get_table_id() const { return table_id_; }
 
-  TO_STRING_KV(K(ref_cnt_), K(is_inited_), K(cache_mgr_key_), K(vec_param_), K(table_id_));
+  TO_STRING_KV(K(is_inited_), K(cache_mgr_key_), K(vec_param_), K(table_id_));
 
 private:
   static const int64_t DEFAULT_IVF_CACHE_HASH_SIZE = 10;
@@ -225,7 +223,6 @@ private:
   int create_cache_obj(const IvfCacheKey &key, ObIvfCentCache *&cache_obj);
   void release_cache_obj(ObIvfCentCache *&cache_obj);
 
-  int64_t ref_cnt_;
   ObIvfCacheMap cache_objs_;
   bool is_inited_;
   ObIAllocator &self_allocator_;  // allocator for alloc ObIvfCacheMgr self
@@ -239,16 +236,36 @@ private:
 class ObIvfCacheMgrGuard
 {
 public:
-  ObIvfCacheMgrGuard(ObIvfCacheMgr *cache_mgr = nullptr) : cache_mgr_(cache_mgr) {}
-  ~ObIvfCacheMgrGuard();
+  ObIvfCacheMgrGuard() = default;
+  ObIvfCacheMgrGuard(ObIvfCacheMgrGuard &&other) noexcept
+      : cache_lease_(std::move(other.cache_lease_)), cache_mgr_(other.cache_mgr_)
+  {
+    other.cache_lease_.reset();
+    other.cache_mgr_ = nullptr;
+  }
+  ObIvfCacheMgrGuard &operator=(ObIvfCacheMgrGuard &&other) noexcept
+  {
+    if (this != &other) {
+      cache_lease_ = std::move(other.cache_lease_);
+      cache_mgr_ = other.cache_mgr_;
+      other.cache_lease_.reset();
+      other.cache_mgr_ = nullptr;
+    }
+    return *this;
+  }
+  ObIvfCacheMgrGuard(const ObIvfCacheMgrGuard &) = delete;
+  ObIvfCacheMgrGuard &operator=(const ObIvfCacheMgrGuard &) = delete;
+  ~ObIvfCacheMgrGuard() = default;
 
   bool is_valid() { return cache_mgr_ != nullptr; }
   ObIvfCacheMgr *get_ivf_cache_mgr() { return cache_mgr_; }
-  int set_cache_mgr(ObIvfCacheMgr *cache_mgr);
+  int64_t ref_count() const;
+  int set_lease(rust::Box<vector_engine::VectorIvfCacheLease> lease);
   TO_STRING_KV(KPC_(cache_mgr));
 
 private:
-  ObIvfCacheMgr *cache_mgr_;
+  std::optional<rust::Box<vector_engine::VectorIvfCacheLease>> cache_lease_;
+  ObIvfCacheMgr *cache_mgr_ = nullptr;
 };
 
 template<typename CacheType>

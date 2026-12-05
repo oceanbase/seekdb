@@ -13,7 +13,82 @@
 // limitations under the License.
 
 use crate::{Error, MemoryBudget, Reservation, Result};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CacheRegistryError {
+    AlreadyExists,
+}
+
+pub type CacheLease<T> = Arc<T>;
+
+pub struct IvfCacheRegistry<T> {
+    entries: RwLock<HashMap<u64, CacheLease<T>>>,
+}
+
+impl<T> IvfCacheRegistry<T> {
+    pub fn new() -> Self {
+        Self {
+            entries: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn insert(&self, tablet_id: u64, value: T) -> std::result::Result<(), CacheRegistryError> {
+        let value = Arc::new(value);
+        let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+        if entries.contains_key(&tablet_id) {
+            return Err(CacheRegistryError::AlreadyExists);
+        }
+        entries.insert(tablet_id, value);
+        Ok(())
+    }
+
+    pub fn get(&self, tablet_id: u64) -> Option<CacheLease<T>> {
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&tablet_id)
+            .cloned()
+    }
+
+    pub fn remove(&self, tablet_id: u64) -> Option<CacheLease<T>> {
+        self.entries
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&tablet_id)
+    }
+
+    pub fn clear(&self) {
+        let removed = {
+            let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+            entries.drain().map(|(_, value)| value).collect::<Vec<_>>()
+        };
+        drop(removed);
+    }
+
+    pub fn tablet_ids(&self) -> Vec<u64> {
+        let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
+        let mut tablet_ids = entries.keys().copied().collect::<Vec<_>>();
+        tablet_ids.sort_unstable();
+        tablet_ids
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+}
+
+impl<T> Default for IvfCacheRegistry<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CacheKind {
@@ -234,5 +309,76 @@ fn layout(config: CacheConfig) -> Result<(usize, usize, usize, usize)> {
                 .ok_or(Error::OutOfMemory)?;
             Ok((capacity, 1, 1, checked_values(capacity)?))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    struct DropProbe(Arc<AtomicUsize>);
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn removed_cache_survives_until_its_last_lease() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let registry = IvfCacheRegistry::new();
+        registry.insert(7, DropProbe(Arc::clone(&drops))).unwrap();
+        let lease = registry.get(7).unwrap();
+
+        let removed = registry.remove(7).unwrap();
+        assert!(Arc::ptr_eq(&lease, &removed));
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        drop(removed);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+        registry.insert(9, DropProbe(Arc::clone(&drops))).unwrap();
+        let surviving_lease = registry.get(9).unwrap();
+        registry.clear();
+        assert_eq!(registry.len(), 0);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        drop(surviving_lease);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        drop(lease);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn concurrent_creation_publishes_one_cache_and_releases_losers() {
+        const THREADS: usize = 8;
+        let registry = Arc::new(IvfCacheRegistry::new());
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let winners = Arc::new(AtomicUsize::new(0));
+        let threads = (0..THREADS)
+            .map(|_| {
+                let registry = Arc::clone(&registry);
+                let barrier = Arc::clone(&barrier);
+                let drops = Arc::clone(&drops);
+                let winners = Arc::clone(&winners);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    if registry.insert(7, DropProbe(drops)).is_ok() {
+                        winners.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+
+        assert_eq!(winners.load(Ordering::SeqCst), 1);
+        assert_eq!(drops.load(Ordering::SeqCst), THREADS - 1);
+        assert_eq!(registry.len(), 1);
+        drop(registry.remove(7));
+        assert_eq!(drops.load(Ordering::SeqCst), THREADS);
     }
 }
