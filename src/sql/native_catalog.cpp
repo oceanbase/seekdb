@@ -349,23 +349,57 @@ int32_t NativeCatalog::relation_history(NativeRelationKind kind, uint64_t table_
 int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) noexcept
 {
   auto &guard = state_->guard;
-  const ObUserInfo *user = nullptr;
+  using Inner = share::ObInnerTableSchema;
+  enum AccountField { ID, VERSION, DELETED, LOCKED, TYPE, CAN_SELECT, CAN_INSERT, CAN_UPDATE };
+  static constexpr const char *ACCOUNT_FIELDS[] = {"user_id", "schema_version", "is_deleted",
+      "is_locked", "type", "priv_select", "priv_insert", "priv_update"};
+  static constexpr const char *ROLE_FIELDS[] = {"role_id", "schema_version", "is_deleted"};
   ObSEArray<const ObDBPriv *, 8> db_grants;
   ObSEArray<const ObTablePriv *, 8> table_grants;
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(guard.get_user_info(id, user))) {
-  } else if (nullptr == user) {
-    out.found = false;
+  if (id == 0 || id > INT64_MAX) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const auto account = [&](const blocksstable::ObStorageDatum *row) -> int {
+    for (int i = ID; i <= DELETED; ++i) {
+      if (row[i].is_ext() || row[i].is_null()) {
+        return OB_ERR_UNEXPECTED;
+      }
+    }
+    NativeAccountRevision fact{};
+    fact.id = row[ID].get_int();
+    fact.version = row[VERSION].get_int();
+    fact.deleted = row[DELETED].get_int() != 0;
+    if (!fact.deleted) {
+      for (int i = LOCKED; i <= CAN_UPDATE; ++i) {
+        if (row[i].is_ext() || (i != TYPE && row[i].is_null())) {
+          return OB_ERR_UNEXPECTED;
+        }
+      }
+      fact.locked = row[LOCKED].get_int() != 0;
+      fact.is_role = !row[TYPE].is_null() && row[TYPE].get_int() == OB_ROLE;
+      const ObPrivSet privileges = (row[CAN_SELECT].get_int() == 1 ? OB_PRIV_SELECT : 0)
+                           | (row[CAN_INSERT].get_int() == 1 ? OB_PRIV_INSERT : 0)
+                           | (row[CAN_UPDATE].get_int() == 1 ? OB_PRIV_UPDATE : 0);
+      fact.privileges = privilege_bits(privileges);
+    }
+    out.accounts.push_back(fact);
+    return OB_SUCCESS;
+  };
+  const auto role = [&](const blocksstable::ObStorageDatum *row) -> int {
+    for (int i = 0; i < ARRAYSIZEOF(ROLE_FIELDS); ++i) {
+      if (row[i].is_ext() || row[i].is_null()) {
+        return OB_ERR_UNEXPECTED;
+      }
+    }
+    out.roles.push_back({row[0].get_int(), row[1].get_int(), row[2].get_int() != 0});
+    return OB_SUCCESS;
+  };
+  int ret = read_catalog_history(guard, Inner::all_user_history_schema, id, ACCOUNT_FIELDS, account);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(read_catalog_history(guard, Inner::all_role_grantee_map_history_schema, id, ROLE_FIELDS, role))) {
   } else if (OB_FAIL(guard.get_db_priv_with_user_id(id, db_grants))) {
   } else if (OB_FAIL(guard.get_table_priv_with_user_id(id, table_grants))) {
   } else {
-    out.found = true;
-    out.locked = user->get_is_locked();
-    out.is_role = user->is_role();
-    out.privileges = privilege_bits(user->get_priv_set());
-    for (uint64_t role : user->get_role_id_array()) {
-      out.roles.push_back(role);
-    }
     out.grants.reserve(db_grants.count() + table_grants.count());
     for (const auto *grant : db_grants) {
       if (nullptr == grant) {

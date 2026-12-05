@@ -244,12 +244,24 @@ pub(crate) mod ffi {
         privileges: u8,
     }
 
-    struct NativePrincipal {
-        found: bool,
+    struct NativeAccountRevision {
+        id: i64,
+        version: i64,
+        deleted: bool,
         locked: bool,
         is_role: bool,
         privileges: u8,
-        roles: Vec<u64>,
+    }
+
+    struct NativeRoleRevision {
+        id: i64,
+        version: i64,
+        deleted: bool,
+    }
+
+    struct NativePrincipal {
+        accounts: Vec<NativeAccountRevision>,
+        roles: Vec<NativeRoleRevision>,
         grants: Vec<NativeGrant>,
     }
 

@@ -289,25 +289,35 @@ fn has_live_relation(
 fn select_column_history(
     version: i64, history: Vec<NativeColumnHistory>,
 ) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
-    let mut latest = BTreeMap::<i64, NativeColumnHistory>::new();
-    for row in history {
-        if row.column.id <= 0 || row.version <= 0 {
-            return Err(CatalogError::InvalidSnapshot);
-        }
-        if row.version > version {
-            continue;
-        }
-        match latest.get(&row.column.id) {
-            Some(previous) if previous.version > row.version => continue,
-            Some(previous) if previous.version == row.version => return Err(CatalogError::InvalidSnapshot),
-            _ => {}
-        }
-        latest.insert(row.column.id, row);
-    }
+    let latest = latest_catalog_rows(version, history, |row| (row.column.id, row.version))?;
     if latest.is_empty() {
         return Err(CatalogError::StaleCatalog);
     }
     Ok(latest.into_values().filter_map(|row| (!row.deleted).then_some(row.column)).collect())
+}
+
+fn latest_catalog_rows<T>(
+    version: i64, history: Vec<T>, identity: impl Fn(&T) -> (i64, i64),
+) -> Result<BTreeMap<i64, T>, CatalogError> {
+    let mut latest = BTreeMap::new();
+    for row in history {
+        let (id, revision) = identity(&row);
+        if id <= 0 || revision <= 0 {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        if revision > version {
+            continue;
+        }
+        if let Some(previous) = latest.get(&id) {
+            match identity(previous).1.cmp(&revision) {
+                std::cmp::Ordering::Greater => continue,
+                std::cmp::Ordering::Equal => return Err(CatalogError::InvalidSnapshot),
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        latest.insert(id, row);
+    }
+    Ok(latest)
 }
 
 pub(crate) fn row_columns(columns: &[NativeColumnDefinition])
@@ -550,12 +560,17 @@ impl SnapshotSource for EngineSnapshot {
     }
 
     fn principal(&mut self, id: u64) -> Result<Option<Principal>, CatalogError> {
-        let mut row = NativePrincipal {
-            found: false, locked: false, is_role: false, privileges: 0, roles: Vec::new(), grants: Vec::new(),
-        };
+        let mut row = NativePrincipal { accounts: Vec::new(), roles: Vec::new(), grants: Vec::new() };
         check_code(self.handle.pin_mut().principal(id, &mut row))?;
-        Ok(row.found.then(|| Principal {
-            locked: row.locked, is_role: row.is_role, privileges: row.privileges, roles: row.roles,
+        if row.accounts.iter().any(|account| u64::try_from(account.id) != Ok(id)) {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        let accounts = latest_catalog_rows(self.stamp.version, row.accounts, |a| (a.id, a.version))?;
+        let Some(account) = accounts.into_values().find(|a| !a.deleted) else { return Ok(None) };
+        let roles = latest_catalog_rows(self.stamp.version, row.roles, |r| (r.id, r.version))?;
+        Ok(Some(Principal {
+            locked: account.locked, is_role: account.is_role, privileges: account.privileges,
+            roles: roles.into_values().filter(|r| !r.deleted).map(|r| r.id as u64).collect(),
             grants: row.grants.into_iter().map(|grant| Grant {
                 database: grant.database, table: grant.table, privileges: grant.privileges,
             }).collect(),
