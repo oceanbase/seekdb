@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 
+use crate::read::copy_text;
 use crate::{CatalogTable, Error, ProjectedRow, ReadStatement, Result};
 
 const CONSTRAINT_FIELDS: &[&str] = &[
@@ -239,15 +240,6 @@ pub struct Constraint {
     pub validation: i64,
     pub name_origin: i64,
     pub columns: Vec<u64>,
-}
-
-fn copy_text(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut owned = Vec::new();
-    owned
-        .try_reserve_exact(bytes.len())
-        .map_err(|_| Error::OutOfMemory)?;
-    owned.extend_from_slice(bytes);
-    Ok(owned)
 }
 
 /// Read both histories using the caller's storage snapshot and catalog cutoff.

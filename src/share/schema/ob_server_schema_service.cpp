@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 
 #include "ob_server_schema_service.h"
+#include "rust/table_access.h"
 #include "share/ob_core_table_cells.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/ob_server_struct.h"
@@ -1554,6 +1555,55 @@ int ObServerSchemaService::add_sys_variable_schemas_to_cache(
   return ret;
 }
 
+namespace
+{
+template<typename Schema>
+int read_grant_history(int64_t version, ObIArray<Schema> &schemas, const ObArray<SchemaKey> *keys = nullptr)
+{
+  schemas.reset();
+  if (keys != nullptr && keys->empty()) { return OB_SUCCESS; }
+  constexpr bool table_level = std::is_same_v<Schema, ObTablePriv>;
+  int ret = OB_SUCCESS;
+  ObSEArray<table_access::GrantKey, 8> requested;
+  const auto bytes = [](const ObString &s) -> rust::Slice<const uint8_t> {
+    return {reinterpret_cast<const uint8_t *>(s.ptr()), static_cast<size_t>(s.length())};
+  };
+  if (keys != nullptr) {
+    if (OB_FAIL(requested.reserve(keys->count()))) { return ret; }
+    for (const auto &key : *keys) {
+      const table_access::GrantKey grant{key.user_id_, bytes(key.database_name_),
+                                         table_level ? bytes(key.table_name_) : rust::Slice<const uint8_t>{}};
+      if (OB_FAIL(requested.push_back(grant))) { return ret; }
+    }
+  }
+  rust::Vec<table_access::GrantRecord> grants;
+  if (OB_FAIL(table_access::read_grants(table_level, version,
+      {requested.get_data(), static_cast<size_t>(requested.count())}, grants))) {
+    return ret;
+  }
+  if (keys != nullptr && static_cast<size_t>(keys->count()) != grants.size()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  const auto name = [](const rust::Vec<uint8_t> &s) {
+    return ObString(static_cast<int32_t>(s.size()), reinterpret_cast<const char *>(s.data()));
+  };
+  ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
+  for (const auto &row : grants) {
+    arena.reuse();
+    Schema schema(&arena);
+    schema.set_user_id(row.user);
+    schema.set_schema_version(row.version);
+    schema.set_priv_set(row.privileges);
+    if (OB_FAIL(schema.set_database_name(name(row.database)))) { break; }
+    if constexpr (table_level) {
+      if (OB_FAIL(schema.set_table_name(name(row.table)))) { break; }
+    }
+    if (OB_FAIL(schemas.push_back(schema))) { break; }
+  }
+  return ret;
+}
+} // namespace
+
 int ObServerSchemaService::fetch_increment_schemas(
     const ObRefreshSchemaStatus &schema_status,
     const AllSchemaKeys &all_keys,
@@ -1630,8 +1680,17 @@ int ObServerSchemaService::fetch_increment_schemas(
   GET_BATCH_SCHEMAS(routine, ObSimpleRoutineSchema, RoutineKeys);
   GET_BATCH_SCHEMAS(package, ObSimplePackageSchema, PackageKeys);
   GET_BATCH_SCHEMAS(trigger, ObSimpleTriggerSchema, TriggerKeys);
-  GET_BATCH_SCHEMAS(db_priv, ObDBPriv, DBPrivKeys);
-  GET_BATCH_SCHEMAS(table_priv, ObTablePriv, TablePrivKeys);
+  const auto load_changed_grants = [&](const auto &changed, auto &grants) {
+    schema_keys.reset();
+    const int rc = convert_schema_keys_to_array(changed, schema_keys);
+    return rc == OB_SUCCESS ? read_grant_history(schema_version, grants, &schema_keys) : rc;
+  };
+  if (OB_SUCC(ret)) {
+    ret = load_changed_grants(all_keys.new_db_priv_keys_, simple_incre_schemas.simple_db_priv_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_grants(all_keys.new_table_priv_keys_, simple_incre_schemas.simple_table_priv_schemas_);
+  }
   GET_BATCH_SCHEMAS(routine_priv, ObRoutinePriv, RoutinePrivKeys);
   GET_BATCH_SCHEMAS(sys_priv, ObSysPriv, SysPrivKeys);
   GET_BATCH_SCHEMAS(obj_priv, ObObjPriv, ObjPrivKeys);
@@ -2953,10 +3012,8 @@ int ObServerSchemaService::refresh_runtime_full_schema(
           sql_client, schema_status, schema_version, simple_packages))) {
       } else if (OB_FAIL(schema_service_->get_all_triggers(
           sql_client, schema_status, schema_version, simple_triggers))) {
-      } else if (OB_FAIL(schema_service_->get_all_db_privs(
-          sql_client, schema_status, schema_version, db_privs))) {
-      } else if (OB_FAIL(schema_service_->get_all_table_privs(
-          sql_client, schema_status, schema_version, table_privs))) {
+      } else if (OB_FAIL(read_grant_history(schema_version, db_privs))) {
+      } else if (OB_FAIL(read_grant_history(schema_version, table_privs))) {
       } else if (OB_FAIL(schema_service_->get_all_obj_privs(
           sql_client, schema_status, schema_version, obj_privs))) {
       } else if (OB_FAIL(schema_service_->get_all_sys_privs(

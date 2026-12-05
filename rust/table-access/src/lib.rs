@@ -16,6 +16,7 @@
 
 mod bridge;
 pub mod catalog;
+pub mod grants;
 mod read;
 pub mod relations;
 pub mod timezone;

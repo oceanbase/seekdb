@@ -65,6 +65,20 @@ pub(crate) mod ffi {
         kind: u64,
     }
 
+    struct GrantKey<'a> {
+        user: u64,
+        database: &'a [u8],
+        table: &'a [u8],
+    }
+
+    struct GrantRecord {
+        user: u64,
+        database: Vec<u8>,
+        table: Vec<u8>,
+        version: i64,
+        privileges: i64,
+    }
+
     struct TableRelationName {
         table: u64,
         id: u64,
@@ -200,6 +214,12 @@ pub(crate) mod ffi {
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
+        fn read_grants(
+            table_level: bool,
+            version: i64,
+            keys: &[GrantKey<'_>],
+            rows: &mut Vec<GrantRecord>,
+        ) -> i32;
         fn read_table_relations(
             tables: &[u64],
             version: i64,
@@ -285,6 +305,51 @@ fn publish<T>(result: Result<T>, out: &mut T) -> i32 {
         }
         Err(error) => error.code(),
     }
+}
+
+fn read_grants(
+    table_level: bool,
+    version: i64,
+    keys: &[ffi::GrantKey<'_>],
+    rows: &mut Vec<ffi::GrantRecord>,
+) -> i32 {
+    use crate::grants::{grants_at, GrantKey, Scope};
+    let scope = if table_level {
+        Scope::Table
+    } else {
+        Scope::Database
+    };
+    crate::read_transaction(|statement| {
+        let mut selected = std::collections::HashSet::new();
+        selected
+            .try_reserve(keys.len())
+            .map_err(|_| Error::OutOfMemory)?;
+        selected.extend(keys.iter().map(|key| GrantKey {
+            user: key.user,
+            database: key.database,
+            table: key.table,
+        }));
+        grants_at(
+            statement,
+            scope,
+            version,
+            (!keys.is_empty()).then_some(&selected),
+        )
+    })
+    .and_then(|grants| {
+        rows.try_reserve(grants.len())
+            .map_err(|_| Error::OutOfMemory)?;
+        rows.extend(grants.into_iter().map(|g| ffi::GrantRecord {
+            user: g.user,
+            database: g.database,
+            table: g.table,
+            version: g.version,
+            privileges: g.privileges,
+        }));
+        Ok(())
+    })
+    .err()
+    .map_or(0, Error::code)
 }
 
 fn read_table_relations(

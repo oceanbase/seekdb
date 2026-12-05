@@ -355,8 +355,6 @@ public:
   RETRIEVE_SCHEMA_FUNC_DECLARE(user);
   RETRIEVE_SCHEMA_FUNC_DECLARE(database);
   RETRIEVE_SCHEMA_FUNC_DECLARE(outline);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(db_priv);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(table_priv);
   RETRIEVE_SCHEMA_FUNC_DECLARE(routine_priv);
   RETRIEVE_SCHEMA_FUNC_DECLARE(obj_mysql_priv);
   
@@ -404,8 +402,6 @@ public:
   FILL_SCHEMA_FUNC_DECLARE(user, ObUserInfo);
   FILL_SCHEMA_FUNC_DECLARE(database, ObDatabaseSchema);
   FILL_SCHEMA_FUNC_DECLARE(outline, ObOutlineInfo);
-  FILL_SCHEMA_FUNC_DECLARE(db_priv, ObDBPriv);
-  FILL_SCHEMA_FUNC_DECLARE(table_priv, ObTablePriv);
   FILL_SCHEMA_FUNC_DECLARE(routine_priv, ObRoutinePriv);
 
   FILL_SCHEMA_FUNC_DECLARE(column_priv, ObColumnPriv);

@@ -164,8 +164,6 @@ public:
   GET_ALL_SCHEMA_FUNC_DECLARE(user, ObSimpleUserSchema);
   GET_ALL_SCHEMA_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  GET_ALL_SCHEMA_FUNC_DECLARE(db_priv, ObDBPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(table_priv, ObTablePriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(routine_priv, ObRoutinePriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(column_priv, ObColumnPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
@@ -232,8 +230,6 @@ public:
   GET_BATCH_SCHEMAS_FUNC_DECLARE(user, ObSimpleUserSchema);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(db_priv, ObDBPriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(table_priv, ObTablePriv);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(routine_priv, ObRoutinePriv);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(column_priv, ObColumnPriv);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
@@ -292,8 +288,6 @@ public:
   FETCH_SCHEMAS_FUNC_DECLARE(user, ObSimpleUserSchema);
   FETCH_SCHEMAS_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  FETCH_SCHEMAS_FUNC_DECLARE(db_priv, ObDBPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(table_priv, ObTablePriv);
   FETCH_SCHEMAS_FUNC_DECLARE(routine_priv, ObRoutinePriv);
   FETCH_SCHEMAS_FUNC_DECLARE(column_priv, ObColumnPriv);
   FETCH_SCHEMAS_FUNC_DECLARE(outline, ObSimpleOutlineSchema);

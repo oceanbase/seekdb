@@ -28,6 +28,8 @@ pub enum CatalogTable {
     TriggerHistory = 114,
     UserHistory = 1001,
     DatabaseHistory = 1003,
+    TablePrivilegeHistory = 1007,
+    DatabasePrivilegeHistory = 1009,
     SystemStatistics = 1011,
     TimeZoneNames = 1049,
     TimeZoneTransitions = 1050,
@@ -263,4 +265,13 @@ pub fn read_transaction<T>(work: impl FnOnce(&ReadStatement<'_>) -> Result<T>) -
     with_transaction(true, |engine| {
         work(&ReadStatement::new(engine.as_ref().get_ref()))
     })
+}
+
+pub(crate) fn copy_text(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut owned = Vec::new();
+    owned
+        .try_reserve_exact(bytes.len())
+        .map_err(|_| Error::OutOfMemory)?;
+    owned.extend_from_slice(bytes);
+    Ok(owned)
 }

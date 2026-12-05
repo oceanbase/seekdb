@@ -1335,48 +1335,6 @@ bool ObSchemaRetrieveUtils::compare_user_id(
 }
 
 template<typename T>
-int ObSchemaRetrieveUtils::fill_db_priv_schema(T &result, ObDBPriv &db_priv, bool &is_deleted)
-{
-  int ret = common::OB_SUCCESS;
-  db_priv.reset();
-  is_deleted = false;
-
-
-  EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, user_id, db_priv, int64_t);
-  EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, database_name, db_priv);
-  EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  if (!is_deleted) {
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_alter, db_priv, PRIV_ALTER);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_create, db_priv, PRIV_CREATE);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_delete, db_priv, PRIV_DELETE);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_drop, db_priv, PRIV_DROP);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_grant_option, db_priv, PRIV_GRANT);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_insert, db_priv, PRIV_INSERT);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_update, db_priv, PRIV_UPDATE);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_select, db_priv, PRIV_SELECT);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_index, db_priv, PRIV_INDEX);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_create_view, db_priv, PRIV_CREATE_VIEW);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_show_view, db_priv, PRIV_SHOW_VIEW);
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, schema_version, db_priv, int64_t);
-    bool ignore_column_error = true;
-    ObPrivSet priv_others = 0;
-    EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(result, "priv_others", priv_others, uint64_t, true /* skip null error*/,
-                                               ignore_column_error, 0);
-    if (OB_FAIL(ret)) {
-    } else {
-      db_priv.set_priv((priv_others & OB_PRIV_OTHERS_EXECUTE) != 0 ? OB_PRIV_EXECUTE : 0);
-      db_priv.set_priv((priv_others & OB_PRIV_OTHERS_ALTER_ROUTINE) != 0 ? OB_PRIV_ALTER_ROUTINE : 0);
-      db_priv.set_priv((priv_others & OB_PRIV_OTHERS_CREATE_ROUTINE) != 0 ? OB_PRIV_CREATE_ROUTINE : 0);
-      db_priv.set_priv((priv_others & OB_PRIV_OTHERS_REFERENCES) != 0 ? OB_PRIV_REFERENCES : 0);
-      db_priv.set_priv((priv_others & OB_PRIV_OTHERS_TRIGGER) != 0 ? OB_PRIV_TRIGGER : 0);
-      db_priv.set_priv((priv_others & OB_PRIV_OTHERS_LOCK_TABLE) != 0 ? OB_PRIV_LOCK_TABLE: 0);
-    }
-  }
-
-  return ret;
-}
-
-template<typename T>
 int ObSchemaRetrieveUtils::fill_sys_priv_schema(T &result,
     ObSysPriv &sys_priv,
     bool &is_deleted,
@@ -1392,45 +1350,6 @@ int ObSchemaRetrieveUtils::fill_sys_priv_schema(T &result,
   EXTRACT_INT_FIELD_MYSQL(result, "priv_id", raw_p_id, uint64_t);
   EXTRACT_INT_FIELD_MYSQL(result, "priv_option", option, uint64_t);
   EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, schema_version, sys_priv, int64_t);
-
-  return ret;
-}
-
-template<typename T>
-int ObSchemaRetrieveUtils::fill_table_priv_schema(T &result, ObTablePriv &table_priv, bool &is_deleted)
-{
-  int ret = common::OB_SUCCESS;
-  table_priv.reset();
-  is_deleted = false;
-
-
-  EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, user_id, table_priv, int64_t);
-  EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, database_name, table_priv);
-  EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, table_name, table_priv);
-  EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  if (!is_deleted) {
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_alter, table_priv, PRIV_ALTER);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_create, table_priv, PRIV_CREATE);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_delete, table_priv, PRIV_DELETE);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_drop, table_priv, PRIV_DROP);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_grant_option, table_priv, PRIV_GRANT);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_insert, table_priv, PRIV_INSERT);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_update, table_priv, PRIV_UPDATE);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_select, table_priv, PRIV_SELECT);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_index, table_priv, PRIV_INDEX);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_create_view, table_priv, PRIV_CREATE_VIEW);
-    EXTRACT_PRIV_FROM_MYSQL_RESULT(result, priv_show_view, table_priv, PRIV_SHOW_VIEW);
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, schema_version, table_priv, int64_t);
-    bool ignore_column_error = true;
-    ObPrivSet priv_others = 0;
-    EXTRACT_INT_FIELD_MYSQL_WITH_DEFAULT_VALUE(result, "priv_others", priv_others, uint64_t, true /* skip null error*/,
-                                               ignore_column_error, 0);
-    if (OB_FAIL(ret)) {
-    } else {
-      table_priv.set_priv((priv_others & OB_PRIV_OTHERS_REFERENCES) != 0 ? OB_PRIV_REFERENCES : 0);
-      table_priv.set_priv((priv_others & OB_PRIV_OTHERS_TRIGGER) != 0 ? OB_PRIV_TRIGGER : 0);
-    }
-  }
 
   return ret;
 }
@@ -1880,40 +1799,6 @@ int ObSchemaRetrieveUtils::retrieve_routine_param_schema(T &result,
 }
 
 template<typename T, typename S>
-int ObSchemaRetrieveUtils::retrieve_db_priv_schema(T &result,
-    ObIArray<S> &db_priv_array)
-{
-  int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
-  S db_priv(&allocator);
-  ObOriginalDBKey pre_priv;
-  while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
-    bool is_deleted = false;
-    db_priv.reset();
-    allocator.reuse();
-    if (OB_FAIL(fill_db_priv_schema(result, db_priv, is_deleted))) {
-    } else if (db_priv.get_original_key() == pre_priv) {
-      // ignore it
-      ret = common::OB_SUCCESS;
-    } else if (is_deleted) {
-    } else if (OB_FAIL(db_priv_array.push_back(db_priv))) {
-    }
-    if (OB_SUCC(ret)) {
-      tmp_allocator.reuse();
-      if (OB_FAIL(pre_priv.deep_copy(db_priv.get_original_key(), tmp_allocator))) {
-      }
-    }
-  }
-  if (ret != common::OB_ITER_END) {
-    SHARE_SCHEMA_LOG(WARN, "Fail to get database privileges. iter quit", K(ret));
-  } else {
-    ret = common::OB_SUCCESS;
-  }
-  return ret;
-}
-
-template<typename T, typename S>
 int ObSchemaRetrieveUtils::retrieve_obj_priv_schema_inner(T &result,
     ObIArray<S> &obj_priv_array)
 {
@@ -2066,40 +1951,6 @@ int ObSchemaRetrieveUtils::retrieve_sys_priv_schema(T &result,
                                        prev_priv,
                                        packed_grant_privs))) {
     }
-  }
-  return ret;
-}
-
-template<typename T, typename S>
-int ObSchemaRetrieveUtils::retrieve_table_priv_schema(T &result,
-    ObIArray<S> &table_priv_array)
-{
-  int ret = common::OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
-  ObArenaAllocator tmp_allocator(ObModIds::OB_TEMP_VARIABLES);
-  S table_priv(&allocator);
-  ObTablePrivSortKey pre_table_sort_key;
-  while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
-    table_priv.reset();
-    allocator.reuse();
-    bool is_deleted = false;
-    if (OB_FAIL(fill_table_priv_schema(result, table_priv, is_deleted))) {
-    } else if (table_priv.get_sort_key() == pre_table_sort_key) {
-      // ignore it
-      ret = common::OB_SUCCESS;
-    } else if (is_deleted) {
-    } else if (OB_FAIL(table_priv_array.push_back(table_priv))) {
-    }
-    if (OB_SUCC(ret)) {
-      tmp_allocator.reuse();
-      if (OB_FAIL(pre_table_sort_key.deep_copy(table_priv.get_sort_key(), tmp_allocator))) {
-      }
-    }
-  }
-  if (ret != common::OB_ITER_END) {
-    SHARE_SCHEMA_LOG(WARN, "Fail to get table privileges. iter quit", K(ret));
-  } else {
-    ret = common::OB_SUCCESS;
   }
   return ret;
 }
