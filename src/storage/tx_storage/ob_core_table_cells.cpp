@@ -1460,10 +1460,11 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
     const auto *pk = schema.get_rowkey_info().get_column(0);
     const auto *column = pk == nullptr ? nullptr : schema.get_column_schema(pk->column_id_);
     const bool prefix = key.kind == KeyKind::IntegerPrefix;
-    const int width = prefix ? 2 : 1;
+    const bool pair = key.kind == KeyKind::IntegerPair;
+    const int width = prefix || pair ? 2 : 1;
     if (schema.get_rowkey_column_num() != width || column == nullptr) {
       ret = OB_INVALID_ARGUMENT;
-    } else if ((prefix || key.kind == KeyKind::Integer) && column->get_data_type() == ObIntType) {
+    } else if ((prefix || pair || key.kind == KeyKind::Integer) && column->get_data_type() == ObIntType) {
       first[0].set_int(key.integer);
     } else if (key.kind == KeyKind::Bytes && column->get_data_type() == ObVarcharType && key.bytes.size() <= INT32_MAX) {
       first[0].set_varchar(ObString(static_cast<int32_t>(key.bytes.size()), reinterpret_cast<const char *>(key.bytes.data())));
@@ -1476,6 +1477,15 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
       if (prefix) {
         first[1].set_min_value();
         last[1].set_max_value();
+      }
+      if (pair) {
+        const auto *second_key = schema.get_rowkey_info().get_column(1);
+        const auto *second = second_key == nullptr ? nullptr : schema.get_column_schema(second_key->column_id_);
+        if (second == nullptr || second->get_data_type() != ObIntType) {
+          return OB_INVALID_ARGUMENT;
+        }
+        first[1].set_int(key.second_integer);
+        last[1] = first[1];
       }
       range.start_key_.assign(first, width);
       range.end_key_.assign(last, width);
@@ -1491,7 +1501,8 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
       const auto *column = schema.get_column_schema(ObString(static_cast<int32_t>(name.size()), name.data()));
       if (column == nullptr) {
         ret = OB_INVALID_ARGUMENT;
-      } else if (column->get_data_type() != ObIntType && column->get_data_type() != ObVarcharType) {
+      } else if (column->get_data_type() != ObIntType && column->get_data_type() != ObVarcharType
+                 && column->get_data_type() != ObTimestampType) {
         ret = OB_NOT_SUPPORTED;
       } else if (OB_FAIL(columns.push_back(column->get_column_id()))) {
       } else if (OB_FAIL(types.push_back(column->get_data_type()))) {
@@ -1514,6 +1525,9 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
         } else if (types.at(i) == ObIntType) {
           cell.kind = CellKind::Integer;
           cell.integer = row[i].get_int();
+        } else if (types.at(i) == ObTimestampType) {
+          cell.kind = CellKind::Timestamp;
+          cell.integer = row[i].get_timestamp();
         } else {
           cell.kind = CellKind::Bytes;
           const auto value = row[i].get_string();

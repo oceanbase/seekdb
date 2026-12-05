@@ -221,7 +221,7 @@ int check_challenge(const ObString &response, const ObString &scramble,
   return ret;
 }
 
-int authenticate_account(sql::binding::NativeCatalog &catalog, int64_t version, const ObString &name,
+int authenticate_account(int64_t version, const ObString &name,
                          const ObString &peer, const ObString &response, const ObString &scramble,
                          const ObSqlTlsInfo &tls, uint64_t &user_id, int64_t &changed_at)
 {
@@ -235,7 +235,7 @@ int authenticate_account(sql::binding::NativeCatalog &catalog, int64_t version, 
   for (const auto &key : candidates) {
     sql::binding::LoginCredential account;
     bool matched = false;
-    if (OB_FAIL(catalog.login_credential(key.id, key.version, account))) {
+    if (OB_FAIL(native_connection_error(sql::binding::native_login_credential(key.id, key.version, account)))) {
       return ret;
     }
     if (!obsys::ObNetUtil::is_match(peer, credential_string(account.host))) {
@@ -368,7 +368,7 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
       0 != hsr_.get_auth_plugin_name().compare("mysql_native_password")) {
     ret = OB_NOT_SUPPORTED;
   } else if (OB_FAIL(SQL_REQ_OP.get_sql_tls_info(req_, tls))) {
-  } else if (OB_FAIL(authenticate_account(*catalog, stamp.version, user_name_, client_ip_,
+  } else if (OB_FAIL(authenticate_account(stamp.version, user_name_, client_ip_,
                                           hsr_.get_auth_response(), scramble, tls, user_id, changed_at))) {
   } else if (OB_FAIL(native_connection_error(sql::binding::complete_native_login(
                  *catalog, stamp.version, user_id, policy, changed_at, ObClockGenerator::getClock(), roles)))) {

@@ -16,7 +16,7 @@ use crate::connection_id::ConnectionId;
 use crate::runtime_settings::{Autocommit, DefinitionHistory, RuntimeSettingsHistory};
 use crate::core_history::CoreSchemaHistory;
 use crate::native_connection::{NativeConnection, complete_native_login, new_native_connection};
-use crate::native_catalog::{native_login_candidates, native_login_policy};
+use crate::native_catalog::{native_login_candidates, native_login_credential, native_login_policy};
 
 fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory> {
     Box::new(RuntimeSettingsHistory::new(upper))
@@ -221,6 +221,7 @@ pub(crate) mod ffi {
         fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
         fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
 
+        fn native_login_credential(id: u64, version: i64, out: &mut LoginCredential) -> NativeConnectionResult;
         fn native_login_candidates(version: i64, name: &[u8],
             candidates: &mut Vec<NativeLoginKey>) -> NativeConnectionResult;
         fn native_login_policy(source: &NativeCatalog, version: i64,
@@ -336,6 +337,18 @@ pub(crate) mod ffi {
         locked: bool,
         is_role: bool,
         privileges: u8,
+    }
+
+    struct LoginCredential {
+        host: Vec<u8>,
+        verifier: Vec<u8>,
+        cipher: Vec<u8>,
+        issuer: Vec<u8>,
+        subject: Vec<u8>,
+        changed_at: i64,
+        tls_type: i64,
+        locked: bool,
+        role: bool,
     }
 
     struct NativeLoginKey {

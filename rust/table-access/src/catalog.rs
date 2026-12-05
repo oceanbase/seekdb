@@ -14,7 +14,9 @@
 
 //! Versioned system catalog reads and bootstrap publication.
 
-use crate::{write_transaction, CatalogTable, Error, ProjectedRow, ReadStatement, Result};
+use crate::{
+    write_transaction, CatalogTable, Error, PrimaryKey, ProjectedRow, ReadStatement, Result,
+};
 
 /// Each version becomes durable before the following one is attempted.
 pub fn publish_bootstrap_versions(core: i64, system: i64) -> Result<()> {
@@ -121,6 +123,67 @@ pub fn visit_users(
                 })?;
             }
             Ok(())
+        },
+    )
+}
+
+/// Authentication facts from one immutable revision, borrowed until the row visitor returns.
+pub struct Credential<'a> {
+    pub host: &'a [u8],
+    pub verifier: &'a [u8],
+    pub locked: bool,
+    pub role: bool,
+    pub tls_type: i64,
+    pub cipher: &'a [u8],
+    pub issuer: &'a [u8],
+    pub subject: &'a [u8],
+    pub changed_at: Option<i64>,
+}
+
+/// Look up exactly the revision selected for this account by the caller.
+/// A missing revision can signal a stale binding. A selected tombstone is invalid.
+pub fn with_credential<T>(
+    statement: &ReadStatement<'_>,
+    id: u64,
+    version: i64,
+    consume: impl FnOnce(Credential<'_>) -> T,
+) -> Result<Option<T>> {
+    let id = i64::try_from(id).map_err(|_| Error::InvalidArgument)?;
+    if id == 0 || version <= 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let fields = [
+        "is_deleted",
+        "host",
+        "passwd",
+        "is_locked",
+        "type",
+        "ssl_type",
+        "ssl_cipher",
+        "x509_issuer",
+        "x509_subject",
+        "password_last_changed",
+    ];
+    statement.get_key(
+        CatalogTable::UserHistory,
+        PrimaryKey::IntegerPair(id, version),
+        &fields,
+        |row| {
+            if row.integer(0)? != Some(0) {
+                return Err(Error::Unexpected);
+            }
+            let bytes = |index| row.bytes(index)?.ok_or(Error::Unexpected);
+            Ok(consume(Credential {
+                host: bytes(1)?,
+                verifier: bytes(2)?,
+                locked: row.integer(3)?.ok_or(Error::Unexpected)? != 0,
+                role: row.integer(4)? == Some(1),
+                tls_type: row.integer(5)?.ok_or(Error::Unexpected)?,
+                cipher: bytes(6)?,
+                issuer: bytes(7)?,
+                subject: bytes(8)?,
+                changed_at: row.timestamp_micros(9)?,
+            }))
         },
     )
 }

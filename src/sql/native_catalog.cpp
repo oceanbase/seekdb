@@ -145,7 +145,7 @@ namespace
 template <size_t Count, typename Consume>
 int read_catalog_history(ObSchemaGetterGuard &guard,
     int (*build_schema)(ObTableSchema &), uint64_t prefix,
-    const char *const (&fields)[Count], Consume consume, int64_t exact_version = 0)
+    const char *const (&fields)[Count], Consume consume)
 {
   if (prefix > INT64_MAX) {
     return OB_INVALID_ARGUMENT;
@@ -160,8 +160,6 @@ int read_catalog_history(ObSchemaGetterGuard &guard,
   int64_t runtime_version = 0;
 
   if (OB_FAIL(build_schema(history))) {
-  } else if (exact_version != 0 && (exact_version < 0 || prefix == 0 || history.get_rowkey_column_num() != 2)) {
-    ret = OB_INVALID_ARGUMENT;
   } else if (prefix != 0 && (history.get_rowkey_column_num() < 1 || history.get_rowkey_column_num() > ARRAYSIZEOF(first))) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(guard.get_schema_version(runtime_version))) {
@@ -187,10 +185,6 @@ int read_catalog_history(ObSchemaGetterGuard &guard,
       for (int i = 1; i < history.get_rowkey_column_num(); ++i) {
         first[i].set_min_value();
         last[i].set_max_value();
-      }
-      if (exact_version > 0) {
-        first[1].set_int(exact_version);
-        last[1].set_int(exact_version);
       }
       range.start_key_.assign(first, history.get_rowkey_column_num());
       range.end_key_.assign(last, history.get_rowkey_column_num());
@@ -351,40 +345,6 @@ int32_t NativeCatalog::relation_history(NativeRelationKind kind, uint64_t table_
         0, FIELDS, [&](const auto *row) { return append(row, false); });
   }
   return OB_INVALID_ARGUMENT;
-}
-
-int32_t NativeCatalog::login_credential(uint64_t id, int64_t version, LoginCredential &out) const noexcept
-{
-  enum Field { DELETED, HOST, VERIFIER, LOCKED, TYPE, TLS_TYPE, CIPHER, ISSUER, SUBJECT, CHANGED_AT };
-  static constexpr const char *FIELDS[] = {"is_deleted", "host", "passwd", "is_locked", "type",
-      "ssl_type", "ssl_cipher", "x509_issuer", "x509_subject", "password_last_changed"};
-  if (id == 0 || version <= 0) {
-    return OB_INVALID_ARGUMENT;
-  }
-  bool found = false;
-  int ret = read_catalog_history(state_->guard, share::ObInnerTableSchema::all_user_history_schema,
-      id, FIELDS, [&](const blocksstable::ObStorageDatum *row) -> int {
-        if (found || row[DELETED].is_ext() || row[DELETED].is_null() || row[DELETED].get_int() != 0) {
-          return OB_ERR_UNEXPECTED;
-        }
-        for (int i = HOST; i <= CHANGED_AT; ++i) {
-          if (row[i].is_ext() || (row[i].is_null() && i != TYPE && i != CHANGED_AT)) {
-            return OB_ERR_UNEXPECTED;
-          }
-        }
-        out.host = copy_name(row[HOST].get_string());
-        out.verifier = copy_name(row[VERIFIER].get_string());
-        out.locked = row[LOCKED].get_int() != 0;
-        out.role = !row[TYPE].is_null() && row[TYPE].get_int() == OB_ROLE;
-        out.tls_type = row[TLS_TYPE].get_int();
-        out.cipher = copy_name(row[CIPHER].get_string());
-        out.issuer = copy_name(row[ISSUER].get_string());
-        out.subject = copy_name(row[SUBJECT].get_string());
-        out.changed_at = row[CHANGED_AT].is_null() ? -1 : row[CHANGED_AT].get_timestamp();
-        found = true;
-        return OB_SUCCESS;
-      }, version);
-  return ret == OB_SUCCESS && !found ? OB_SCHEMA_EAGAIN : ret;
 }
 
 int32_t NativeCatalog::login_settings(rust::Vec<NativeLoginSetting> &out) const noexcept

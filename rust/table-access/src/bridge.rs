@@ -21,6 +21,7 @@ pub(crate) mod ffi {
     enum KeyKind {
         WholeTable,
         IntegerPrefix,
+        IntegerPair,
         Bytes,
         Integer,
     }
@@ -28,6 +29,7 @@ pub(crate) mod ffi {
     struct ReadKey<'a> {
         kind: KeyKind,
         integer: i64,
+        second_integer: i64,
         bytes: &'a [u8],
         descending: bool,
     }
@@ -39,6 +41,7 @@ pub(crate) mod ffi {
     enum CellKind {
         Null,
         Extended,
+        Timestamp,
         Integer,
         Bytes,
     }

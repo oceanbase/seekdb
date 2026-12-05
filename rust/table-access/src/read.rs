@@ -32,10 +32,11 @@ pub enum CatalogTable {
     VectorTaskHistory = 1125,
 }
 
-/// Supported single-column primary keys for physical point lookups.
+/// Complete primary keys for physical point lookups.
 pub enum PrimaryKey<'a> {
     Bytes(&'a [u8]),
     Integer(i64),
+    IntegerPair(i64, i64),
 }
 
 enum Selection<'a> {
@@ -54,6 +55,17 @@ impl ProjectedRow<'_> {
             ffi::CellKind::Null => Ok(None),
             ffi::CellKind::Extended => Err(Error::Unexpected),
             ffi::CellKind::Integer => Ok(Some(cell.integer)),
+            _ => Err(Error::InvalidData),
+        }
+    }
+
+    /// Microseconds since the Unix epoch, as stored by the engine.
+    pub fn timestamp_micros(&self, index: usize) -> Result<Option<i64>> {
+        let cell = self.0.get(index).ok_or(Error::InvalidArgument)?;
+        match cell.kind {
+            ffi::CellKind::Null => Ok(None),
+            ffi::CellKind::Extended => Err(Error::Unexpected),
+            ffi::CellKind::Timestamp => Ok(Some(cell.integer)),
             _ => Err(Error::InvalidData),
         }
     }
@@ -191,15 +203,21 @@ impl<'a> ReadStatement<'a> {
             error: None,
         };
         let descending = matches!(selection, Selection::Descending(_));
-        let (kind, integer, bytes): (_, _, &[u8]) = match selection {
-            Selection::Forward | Selection::Descending(None) => (ffi::KeyKind::WholeTable, 0, &[]),
-            Selection::Descending(Some(id)) => (ffi::KeyKind::IntegerPrefix, id, &[]),
-            Selection::Point(PrimaryKey::Integer(id)) => (ffi::KeyKind::Integer, id, &[]),
-            Selection::Point(PrimaryKey::Bytes(bytes)) => (ffi::KeyKind::Bytes, 0, bytes),
+        let (kind, integer, second_integer, bytes): (_, _, _, &[u8]) = match selection {
+            Selection::Forward | Selection::Descending(None) => {
+                (ffi::KeyKind::WholeTable, 0, 0, &[])
+            }
+            Selection::Descending(Some(id)) => (ffi::KeyKind::IntegerPrefix, id, 0, &[]),
+            Selection::Point(PrimaryKey::Integer(id)) => (ffi::KeyKind::Integer, id, 0, &[]),
+            Selection::Point(PrimaryKey::IntegerPair(first, second)) => {
+                (ffi::KeyKind::IntegerPair, first, second, &[])
+            }
+            Selection::Point(PrimaryKey::Bytes(bytes)) => (ffi::KeyKind::Bytes, 0, 0, bytes),
         };
         let key = ffi::ReadKey {
             kind,
             integer,
+            second_integer,
             bytes,
             descending,
         };

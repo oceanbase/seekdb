@@ -547,6 +547,27 @@ impl SnapshotSource for EngineSnapshot {
     }
 }
 
+pub(crate) fn native_login_credential(
+    id: u64, version: i64, out: &mut crate::native_bridge::ffi::LoginCredential,
+) -> NativeConnectionResult {
+    use crate::native_bridge::ffi::LoginCredential;
+    let record = table_access::read_transaction(|statement| {
+        table_access::catalog::with_credential(statement, id, version, |record| LoginCredential {
+            host: record.host.to_vec(),
+            verifier: record.verifier.to_vec(),
+            locked: record.locked,
+            role: record.role,
+            tls_type: record.tls_type,
+            cipher: record.cipher.to_vec(),
+            issuer: record.issuer.to_vec(),
+            subject: record.subject.to_vec(),
+            changed_at: record.changed_at.unwrap_or(-1),
+        })
+    });
+    crate::native_connection::catalog_reply(record.map_err(|e| CatalogError::Engine(e.code()))
+        .and_then(|row| row.ok_or(CatalogError::StaleCatalog)).map(|row| *out = row))
+}
+
 pub(crate) fn native_login_candidates(
     version: i64, name: &[u8], out: &mut Vec<NativeLoginKey>,
 ) -> NativeConnectionResult {
