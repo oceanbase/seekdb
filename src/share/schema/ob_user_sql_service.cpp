@@ -34,6 +34,7 @@
 #include "mysqlclient/ob_isql_client.h"
 #include "object/ob_object.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/schema/ob_priv_type.h"
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_struct.h"
@@ -658,14 +659,11 @@ int ObUserSqlService::add_user_history(
   return ret;
 }
 
-int ObUserSqlService::gen_user_dml(
-    const ObUserInfo &user,
-    ObDMLSqlSplicer &dml,
-    const bool is_from_inner_sql)
+template <typename Fields>
+static int write_user_fields(const ObUserInfo &user, Fields &dml)
 {
   int ret = OB_SUCCESS;
   const bool is_ssl_support = (user.get_ssl_type() != ObSSLType::SSL_TYPE_NOT_SPECIFIED);
-  LOG_INFO("gen_user_dml", K(is_ssl_support), K(user), K(is_from_inner_sql));
   if (OB_FAIL(dml.add_pk_column("user_id", ObSchemaUtils::get_extract_schema_id(
                                               user.get_user_id())))
       || OB_FAIL(dml.add_column("user_name", ObHexEscapeSqlStr(user.get_user_name())))
@@ -724,6 +722,18 @@ int ObUserSqlService::gen_user_dml(
   } else if (OB_FAIL(dml.add_column("PRIV_OTHERS", priv_others))) {
   }
   return ret;
+}
+
+int ObUserSqlService::gen_user_dml(
+    const ObUserInfo &user, ObDMLSqlSplicer &dml, const bool is_from_inner_sql)
+{
+  LOG_INFO("gen_user_dml", K(user), K(is_from_inner_sql));
+  return write_user_fields(user, dml);
+}
+
+int ObUserSqlService::gen_bootstrap_fields(const ObUserInfo &user, BootstrapCatalogFields &fields)
+{
+  return user.is_valid() ? write_user_fields(user, fields) : OB_INVALID_ARGUMENT;
 }
 
 int ObUserSqlService::update_user_schema_version(

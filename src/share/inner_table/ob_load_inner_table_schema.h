@@ -88,6 +88,10 @@ public:
   {
     return now > 0 ? add_raw_time_column("gmt_modified", now) : add_clock("gmt_modified");
   }
+  int add_time_column(const char *name, int64_t value)
+  {
+    return value > 0 ? add_raw_time_column(name, value) : add_clock(name);
+  }
   int add_raw_time_column(const char *name, int64_t value);
   int add_number_column(const char *name, int64_t value);
   void reset() { fields_.reuse(); }

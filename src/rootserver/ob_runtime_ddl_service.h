@@ -81,15 +81,8 @@ public:
       common::ObMySQLProxy &sql_proxy,
       share::schema::ObMultiVersionSchemaService &schema_service);
 
-public:
-  static int replace_sys_stat(ObSysStat &sys_stat,
-      common::ObISQLClient &trans);
-
 private:
-  int insert_global_merge_info_(common::ObMySQLTransaction &trans);
-  int init_runtime_sys_stats_(common::ObMySQLTransaction &trans);
-
-private:
+  int insert_global_merge_info_();
   int check_inner_stat();
 
   int get_runtime_schema_guard_with_version_in_inner_table(share::schema::ObSchemaGetterGuard &schema_guard);

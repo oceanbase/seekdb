@@ -368,7 +368,6 @@ public:
   virtual int fetch_expire_recycle_objects(const int64_t expire_time,
       common::ObIArray<share::schema::ObRecycleObject> &recycle_objs);
 
-  virtual int init_runtime_schemas(common::ObMySQLTransaction &trans);
   virtual int rename_table(const share::schema::ObTableSchema &table_schema,
                            const common::ObString &new_table_name,
                            const uint64_t new_db_id,
@@ -640,16 +639,6 @@ public:
       share::ObRawObjPrivArray &new_obj_priv_array);
 
 private:
-  virtual int init_runtime_user(const common::ObString &user_name,
-                               const common::ObString &pwd_raw,
-                               const uint64_t pure_user_id,
-                               const common::ObString &user_comment,
-                               common::ObMySQLTransaction &trans,
-                               const bool set_locked = false,
-                               const bool is_user = true);
-  virtual int init_runtime_users(common::ObMySQLTransaction &trans);
-  virtual int init_freeze_info(common::ObMySQLTransaction &trans);
-  virtual int init_srs(common::ObMySQLTransaction &trans);
   int update_table_version_of_db(const share::schema::ObDatabaseSchema &database_schema,
                                  common::ObMySQLTransaction &trans);
 

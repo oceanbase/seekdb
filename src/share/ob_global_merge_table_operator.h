@@ -45,8 +45,7 @@ public:
   static int load_global_merge_info(common::ObISQLClient &sql_client,
                                     share::ObGlobalMergeInfo &info,
                                     const bool print_sql = false);
-  static int insert_global_merge_info(common::ObISQLClient &sql_client,
-                                      const share::ObGlobalMergeInfo &info);
+  static int insert_global_merge_info(const share::ObGlobalMergeInfo &info);
   // According to each filed's <need_update_> to decide whether need to be updated
   static int update_partial_global_merge_info(common::ObISQLClient &sql_client,
                                               const share::ObGlobalMergeInfo &info);

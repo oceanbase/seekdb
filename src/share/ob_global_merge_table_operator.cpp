@@ -60,9 +60,7 @@ int ObGlobalMergeTableOperator::load_global_merge_info(
   return ret;
 }
 
-int ObGlobalMergeTableOperator::insert_global_merge_info(
-    ObISQLClient &sql_client,
-    const ObGlobalMergeInfo &info)
+int ObGlobalMergeTableOperator::insert_global_merge_info(const ObGlobalMergeInfo &info)
 {
   int ret = OB_SUCCESS;
   if (!storage_.is_inited()) {
