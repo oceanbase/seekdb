@@ -696,10 +696,13 @@ int collect_physical_columns(const ObTableSchema &schema, rust::Vec<uint64_t> &o
 {
   ObSEArray<ObColDesc, 72> descriptors;
   const int ret = schema.get_column_ids(descriptors);
-  for (int64_t i = 0; OB_SUCC(ret) && i < descriptors.count(); ++i) {
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  for (int64_t i = 0; i < descriptors.count(); ++i) {
     out.push_back(descriptors.at(i).col_id_);
   }
-  return ret;
+  return OB_SUCCESS;
 }
 
 int submit_catalog_rows(table_access::EngineStatement *statement, const table_access::CatalogRowBatch &batch)
