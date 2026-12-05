@@ -158,10 +158,14 @@ impl Statement<'_, '_> {
     fn scan(
         &mut self, table: &Table, layout: &NativePointLayout, key: i64,
     ) -> Result<Option<Row<'_>>, ExecutionError> {
-        self.require_row_storage(table)?;
+        let tablet_id = self.require_row_storage(table)?;
+        if layout.key.autoincrement {
+            self.failed = true;
+            return Err(ExecutionError::Catalog(CatalogError::UnsupportedTable));
+        }
         let mut code = 0;
         let inner = self.transaction.inner.pin_mut().get(
-            table.id(), table.catalog_version(), table.version(), layout, key, &mut code,
+            table.id(), table.catalog_version(), table.version(), tablet_id, layout, key, &mut code,
         );
         self.failed |= code != 0;
         check_code(code)?;
@@ -173,7 +177,7 @@ impl Statement<'_, '_> {
         check_code(self.transaction.inner.pin_mut().finish_statement(!self.failed))
     }
 
-    fn require_row_storage(&mut self, table: &Table) -> Result<(), ExecutionError> {
+    fn require_row_storage(&mut self, table: &Table) -> Result<u64, ExecutionError> {
         let result = self.session.catalog().and_then(|mut catalog| catalog.require_row_storage(table));
         self.failed |= result.is_err();
         result.map_err(ExecutionError::Catalog)

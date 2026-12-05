@@ -216,7 +216,7 @@ impl Table {
 }
 
 impl Catalog<'_, EngineSnapshot> {
-    pub(crate) fn require_row_storage(&mut self, table: &Table) -> Result<(), CatalogError> {
+    pub(crate) fn require_row_storage(&mut self, table: &Table) -> Result<u64, CatalogError> {
         self.ensure_current()?;
         if table.stamp != self.stamp {
             return Err(CatalogError::StaleCatalog);
@@ -244,7 +244,8 @@ impl Catalog<'_, EngineSnapshot> {
                 return Err(CatalogError::UnsupportedTable);
             }
         }
-        self.ensure_current()
+        self.ensure_current()?;
+        Ok(facts.tablet_id)
     }
 
     pub(crate) fn columns(&mut self, table: &Table) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
@@ -331,11 +332,13 @@ pub(crate) fn row_columns(columns: &[NativeColumnDefinition])
 pub(crate) fn point_layout(
     key: &NativeColumnDefinition, payload: &NativeColumnDefinition,
 ) -> crate::bridge::ffi::NativePointLayout {
-    crate::bridge::ffi::NativePointLayout {
-        key_column_id: key.id as u64,
-        payload_column_id: payload.id as u64,
-        key_type: key.data_type,
-    }
+    let storage = |column: &NativeColumnDefinition| {
+        let mut storage = column.storage.clone();
+        storage.nullable_for_read = column.nullable && !column.not_null_relied && !column.not_null_validated;
+        storage.nullable_for_write = column.nullable && !column.not_null_enabled;
+        storage
+    };
+    crate::bridge::ffi::NativePointLayout { key: storage(key), payload: storage(payload) }
 }
 
 pub(crate) fn unqualified_column_name(node: &Node) -> Option<&[u8]> {

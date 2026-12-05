@@ -86,11 +86,26 @@ pub(crate) mod ffi {
         value: u64,
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     struct NativePointLayout {
-        key_column_id: u64,
-        payload_column_id: u64,
-        key_type: NativeColumnType,
+        key: NativeStorageColumn,
+        payload: NativeStorageColumn,
+    }
+
+    #[derive(Clone)]
+    struct NativeStorageColumn {
+        id: u64,
+        data_type: NativeColumnType,
+        size: u32,
+        precision: i16,
+        scale: i16,
+        descending: bool,
+        autoincrement: bool,
+        nullable_for_read: bool,
+        nullable_for_write: bool,
+        skip_index_attr: u64,
+        has_original_default: bool,
+        original_default: Vec<u8>,
     }
 
     struct NativePointRow {
@@ -162,6 +177,10 @@ pub(crate) mod ffi {
         nullable: bool,
         visible: bool,
         generated: bool,
+        not_null_relied: bool,
+        not_null_validated: bool,
+        not_null_enabled: bool,
+        storage: NativeStorageColumn,
     }
 
     struct NativeColumnHistory {
@@ -277,6 +296,7 @@ pub(crate) mod ffi {
             table_id: u64,
             catalog_version: i64,
             table_version: i64,
+            tablet_id: u64,
             layout: &NativePointLayout,
             key: i64,
             code: &mut i32,

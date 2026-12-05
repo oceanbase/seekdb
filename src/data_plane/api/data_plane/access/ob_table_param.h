@@ -248,6 +248,12 @@ public:
               const common::ObIArray<uint64_t> *tsc_out_cols = NULL,
               const bool force_mysql_mode = false);
 
+  // Initialize an unpadded full-row projection in physical column order.
+  // Column parameters must live as long as this table parameter.
+  int init_full_row_projection(uint64_t table_id, int64_t rowkey_count,
+      const common::ObIArray<ObColumnParam *> &columns,
+      const common::ObIArray<ObColExtend> &extensions);
+
   // convert aggregate column projector from 'aggregate_column_ids' and 'output_projector_'
   // convert group by column projector from 'group_by_column_ids' and 'output_projector_'
   // must be called after 'output_projector_' has been generated.

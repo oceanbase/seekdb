@@ -17,8 +17,6 @@
 #include <memory>
 #include "rust/cxx.h"
 
-namespace oceanbase::share::schema { class ObTableSchema; }
-
 namespace oceanbase::sql::binding
 {
 class NativeTransaction;
@@ -53,15 +51,16 @@ public:
                  int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
                  int64_t &matched, bool &changed) noexcept;
   std::unique_ptr<NativeScanRow> get(uint64_t table_id, int64_t catalog_version,
-      int64_t table_version, const NativePointLayout &layout, int64_t key, int32_t &code) noexcept;
+      int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+      int64_t key, int32_t &code) noexcept;
 
 private:
   struct State;
   explicit NativeTransaction(std::unique_ptr<State> state) noexcept;
   int32_t finish(bool commit) noexcept;
-  std::unique_ptr<NativeScanRow> scan_row(const share::schema::ObTableSchema &table,
-      int64_t catalog_version, uint64_t key_column_id, uint64_t payload_column_id, int64_t key,
-      int32_t &code) noexcept;
+  std::unique_ptr<NativeScanRow> scan_row(std::unique_ptr<NativeScanRow::State> state,
+      uint64_t table_id, uint64_t tablet_id, int64_t catalog_version, int64_t table_version,
+      int64_t key, int32_t &code) noexcept;
   int32_t write_payload(uint64_t table_id, int64_t catalog_version, int64_t table_version,
       int64_t key, bool has_payload, rust::Slice<const uint8_t> payload, bool updating,
       int64_t &matched, bool &changed) noexcept;

@@ -15,6 +15,7 @@
 #include "rust/sql_binding.h"
 
 #include <algorithm>
+#include <charconv>
 #include <new>
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
@@ -134,6 +135,63 @@ int load_row_schema(
 }
 
 const uint8_t EMPTY_PAYLOAD = 0;
+
+int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &param)
+{
+  ObObjMeta type;
+  switch (column.data_type) {
+    case NativeColumnType::Signed32: type.set_int32(); break;
+    case NativeColumnType::Signed64: type.set_int(); break;
+    case NativeColumnType::Varbinary:
+      type.set_varchar();
+      type.set_collation_type(CS_TYPE_BINARY);
+      type.set_collation_level(CS_LEVEL_IMPLICIT);
+      break;
+    default: return OB_INVALID_ARGUMENT;
+  }
+  if (column.id > UINT32_MAX || column.size > INT32_MAX) {
+    return OB_INVALID_ARGUMENT;
+  }
+  ObAccuracy accuracy;
+  if (column.data_type == NativeColumnType::Varbinary) {
+    accuracy.set_length(column.size);
+  } else {
+    accuracy.set_scale(column.scale);
+  }
+  accuracy.set_precision(column.precision);
+  param.set_column_id(column.id);
+  param.set_meta_type(type);
+  param.set_accuracy(accuracy);
+  param.set_column_order(column.descending ? DESC : ASC);
+  param.set_nullable_for_read(column.nullable_for_read);
+  param.set_nullable_for_write(column.nullable_for_write);
+
+  ObObj original;
+  original.set_null();
+  if (column.has_original_default) {
+    const auto &bytes = column.original_default;
+    const auto *data = reinterpret_cast<const char *>(bytes.empty() ? &EMPTY_PAYLOAD : bytes.data());
+    if (column.data_type == NativeColumnType::Varbinary) {
+      original.set_varchar(data, bytes.size());
+      original.set_collation_type(CS_TYPE_BINARY);
+    } else if (column.data_type == NativeColumnType::Signed32) {
+      int32_t value = 0;
+      const auto parsed = std::from_chars(data, data + bytes.size(), value);
+      if (parsed.ec != std::errc{} || parsed.ptr != data + bytes.size()) {
+        return OB_ERR_UNEXPECTED;
+      }
+      original.set_int32(value);
+    } else {
+      int64_t value = 0;
+      const auto parsed = std::from_chars(data, data + bytes.size(), value);
+      if (parsed.ec != std::errc{} || parsed.ptr != data + bytes.size()) {
+        return OB_ERR_UNEXPECTED;
+      }
+      original.set_int(value);
+    }
+  }
+  return param.set_orig_default_value(original);
+}
 
 class UpdateRows final : public ObDatumRowIterator
 {
@@ -316,8 +374,18 @@ int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_vers
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(load_row_schema(guard, table_id, catalog_version, table_version, key, schema))) {
   } else if (updating) {
-    auto existing = scan_row(*schema.table, catalog_version, schema.key->get_column_id(),
-        schema.payload->get_column_id(), key, ret);
+    auto scan_state = std::unique_ptr<NativeScanRow::State>(new (std::nothrow) NativeScanRow::State);
+    if (!scan_state) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    if (OB_FAIL(scan_state->scan.column_ids_.assign(schema.columns))) {
+      return ret;
+    }
+    if (OB_FAIL(scan_state->table_param.convert(*schema.table, schema.columns, ObStoragePushdownFlag()))) {
+      return ret;
+    }
+    auto existing = scan_row(std::move(scan_state), table_id, schema.table->get_tablet_id().id(),
+        catalog_version, table_version, key, ret);
     if (!existing) {
       return ret;
     }
@@ -405,41 +473,68 @@ rust::Slice<const uint8_t> NativeScanRow::payload() const noexcept
 }
 
 std::unique_ptr<NativeScanRow> NativeTransaction::get(uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, const NativePointLayout &layout, int64_t key, int32_t &code) noexcept
+    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t key, int32_t &code) noexcept
 {
   const auto &tx = *state_;
   if (!tx.statement || tx.unusable) {
     code = OB_STATE_NOT_MATCH;
     return nullptr;
   }
-
-  ObSchemaGetterGuard guard;
-  RowSchema schema;
-  code = load_row_schema(guard, table_id, catalog_version, table_version, key, schema);
+  if (layout.key.data_type == NativeColumnType::Signed32 && (key < INT32_MIN || key > INT32_MAX)) {
+    code = OB_DATA_OUT_OF_RANGE;
+    return nullptr;
+  }
+  NativeCatalogStamp stamp{};
+  code = native_catalog_stamp(stamp);
   if (OB_SUCCESS != code) {
     return nullptr;
   }
-  const auto key_type = schema.key->get_data_type() == ObInt32Type
-      ? NativeColumnType::Signed32 : NativeColumnType::Signed64;
-  if (layout.key_column_id != schema.key->get_column_id()
-      || layout.payload_column_id != schema.payload->get_column_id()
-      || layout.key_type != key_type) {
+  if (stamp.version != catalog_version) {
     code = OB_SCHEMA_EAGAIN;
     return nullptr;
   }
-  return scan_row(*schema.table, catalog_version, layout.key_column_id, layout.payload_column_id, key, code);
-}
 
-std::unique_ptr<NativeScanRow> NativeTransaction::scan_row(const ObTableSchema &table,
-    int64_t catalog_version, uint64_t key_column_id, uint64_t payload_column_id, int64_t key,
-    int32_t &code) noexcept
-{
-  const auto &tx = *state_;
   auto state = std::unique_ptr<NativeScanRow::State>(new (std::nothrow) NativeScanRow::State);
   if (!state) {
     code = OB_ALLOCATE_MEMORY_FAILED;
     return nullptr;
   }
+  ObSEArray<ObColumnParam *, 2> params;
+  ObSEArray<ObColExtend, 2> extensions;
+  int ret = OB_SUCCESS;
+  for (const auto *column : {&layout.key, &layout.payload}) {
+    ObColumnParam *param = nullptr;
+    ObColExtend extension;
+    extension.skip_index_attr_.set_column_attr(column->skip_index_attr);
+    if (OB_FAIL(ObTableParam::alloc_column(state->arena, param))) {
+      break;
+    } else if (OB_FAIL(configure_scan_column(*column, *param))) {
+      break;
+    } else if (OB_FAIL(params.push_back(param))) {
+      break;
+    } else if (OB_FAIL(extensions.push_back(extension))) {
+      break;
+    } else if (OB_FAIL(state->scan.column_ids_.push_back(column->id))) {
+      break;
+    }
+  }
+  if (OB_FAIL(ret)) {
+    code = ret;
+    return nullptr;
+  }
+  if (OB_FAIL(state->table_param.init_full_row_projection(table_id, 1, params, extensions))) {
+    code = ret;
+    return nullptr;
+  }
+  return scan_row(std::move(state), table_id, tablet_id, catalog_version, table_version, key, code);
+}
+
+std::unique_ptr<NativeScanRow> NativeTransaction::scan_row(std::unique_ptr<NativeScanRow::State> state,
+    uint64_t table_id, uint64_t tablet_id, int64_t catalog_version, int64_t table_version,
+    int64_t key, int32_t &code) noexcept
+{
+  const auto &tx = *state_;
   int ret = OB_SUCCESS;
   ObDatumRow *row = nullptr;
   state->service = share::server_service<ObITabletScan>();
@@ -447,11 +542,11 @@ std::unique_ptr<NativeScanRow> NativeTransaction::scan_row(const ObTableSchema &
     ret = OB_NOT_INIT;
   } else {
     auto &scan = state->scan;
-    scan.tablet_id_ = table.get_tablet_id();
-    scan.index_id_ = table.get_table_id();
+    scan.tablet_id_ = ObTabletID(tablet_id);
+    scan.index_id_ = table_id;
     scan.is_get_ = true;
     scan.timeout_ = tx.deadline;
-    scan.schema_version_ = table.get_schema_version();
+    scan.schema_version_ = table_version;
     scan.runtime_schema_version_ = catalog_version;
     scan.allocator_ = &state->arena;
     scan.scan_allocator_ = &state->arena;
@@ -463,10 +558,7 @@ std::unique_ptr<NativeScanRow> NativeTransaction::scan_row(const ObTableSchema &
     const storage::DatumLookupKey lookup{&state->key_value, 1, 0};
     scan.datum_lookup_keys_ = &state->keys;
     if (OB_FAIL(state->keys.push_back(lookup))) {
-    } else if (OB_FAIL(scan.column_ids_.push_back(key_column_id))) {
-    } else if (OB_FAIL(scan.column_ids_.push_back(payload_column_id))) {
     } else if (OB_FAIL(scan.snapshot_.assign(tx.statement->snapshot))) {
-    } else if (OB_FAIL(state->table_param.convert(table, scan.column_ids_, ObStoragePushdownFlag()))) {
     } else if (OB_FAIL(state->service->table_scan(scan, state->iterator))) {
     } else if (OB_FAIL(table_scan_next_datum_row(state->iterator, row))) {
     } else if (nullptr == row || row->get_column_count() != scan.column_ids_.count()) {

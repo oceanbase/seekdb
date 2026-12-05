@@ -991,6 +991,42 @@ int ObTableParam::construct_pad_projector(
   return ret;
 }
 
+int ObTableParam::init_full_row_projection(uint64_t table_id, int64_t rowkey_count,
+    const ObIArray<ObColumnParam *> &columns, const ObIArray<ObColExtend> &extensions)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObColDesc, 8> descriptors;
+  ObSEArray<int32_t, 8> output;
+  ObSEArray<bool, 8> mask;
+  if (OB_ISNULL(main_read_info_)) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < columns.count(); ++i) {
+    const auto *column = columns.at(i);
+    if (OB_ISNULL(column)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      ObColDesc desc;
+      desc.col_id_ = static_cast<uint32_t>(column->get_column_id());
+      desc.col_type_ = column->get_meta_type();
+      desc.col_order_ = column->get_column_order();
+      if (OB_FAIL(descriptors.push_back(desc))) {
+      } else if (OB_FAIL(output.push_back(i))) {
+      } else if (OB_FAIL(mask.push_back(true))) {
+      }
+    }
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(main_read_info_->init(allocator_, columns.count(), rowkey_count,
+      descriptors, nullptr, &columns, &extensions, false))) {
+  } else if (OB_FAIL(output_projector_.assign(output))) {
+  } else if (OB_FAIL(output_sel_mask_.assign(mask))) {
+  } else {
+    table_id_ = table_id;
+  }
+  return ret;
+}
+
 int ObTableParam::convert(const ObTableSchema &table_schema,
                           const ObIArray<uint64_t> &access_column_ids,
                           const sql::ObStoragePushdownFlag &pd_pushdown_flag,

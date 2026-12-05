@@ -277,11 +277,14 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
 {
   enum Field {
     COLUMN_ID, VERSION, DELETED, NAME, TYPE, COLLATION, LENGTH,
-    KEY_POSITION, NULLABLE, HIDDEN, FLAGS, FIELD_COUNT,
+    KEY_POSITION, NULLABLE, HIDDEN, FLAGS, ORDER, AUTOINCREMENT,
+    PRECISION, SCALE, SKIP_INDEX_ATTR, ORIG_DEFAULT, ORIG_DEFAULT_V2, FIELD_COUNT,
   };
   static constexpr const char *FIELDS[FIELD_COUNT] = {
     "column_id", "schema_version", "is_deleted", "column_name", "data_type",
     "collation_type", "data_length", "rowkey_position", "nullable", "is_hidden", "column_flags",
+    "order_in_rowkey", "autoincrement", "data_precision", "data_scale", "skip_index_attr",
+    "orig_default_value", "orig_default_value_v2",
   };
 
   if (table_id == 0) {
@@ -298,7 +301,8 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
         return true;
       };
       if (!present(COLUMN_ID, DELETED)
-          || (cells[DELETED].get_int() == 0 && !present(NAME, HIDDEN))) {
+          || (cells[DELETED].get_int() == 0
+              && (!present(NAME, HIDDEN) || !present(ORDER, AUTOINCREMENT)))) {
         return OB_ERR_UNEXPECTED;
       }
       NativeColumnHistory fact{};
@@ -324,6 +328,31 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
         const int64_t flags = cells[FLAGS].is_null() ? 0 : cells[FLAGS].get_int();
         column.visible = cells[HIDDEN].get_int() == 0 && !(flags & INVISIBLE_COLUMN_FLAG);
         column.generated = (flags & (VIRTUAL_GENERATED_COLUMN_FLAG | STORED_GENERATED_COLUMN_FLAG)) != 0;
+        const bool not_null_constraint = (flags & COLUMN_NOT_NULL_CONSTRAINT_FLAG) != 0;
+        column.not_null_relied = not_null_constraint && (flags & NOT_NULL_RELY_FLAG) != 0;
+        column.not_null_validated = not_null_constraint && (flags & NOT_NULL_VALIDATE_FLAG) != 0;
+        column.not_null_enabled = not_null_constraint && (flags & NOT_NULL_ENABLE_FLAG) != 0;
+        auto &storage = column.storage;
+        storage.id = static_cast<uint64_t>(column.id);
+        storage.data_type = column.data_type;
+        storage.size = column.size;
+        storage.precision = cells[PRECISION].is_null() ? -1 : cells[PRECISION].get_int();
+        storage.scale = cells[SCALE].is_null() ? -1 : cells[SCALE].get_int();
+        const int64_t order = cells[ORDER].get_int();
+        if (order != ASC && order != DESC) {
+          return OB_ERR_UNEXPECTED;
+        }
+        storage.descending = order == DESC;
+        storage.autoincrement = cells[AUTOINCREMENT].get_int() != 0;
+        storage.skip_index_attr = cells[SKIP_INDEX_ATTR].is_null() ? 0 : cells[SKIP_INDEX_ATTR].get_int();
+        const auto &original = cells[ORIG_DEFAULT_V2].is_null() ? cells[ORIG_DEFAULT] : cells[ORIG_DEFAULT_V2];
+        if (original.is_ext()) {
+          return OB_ERR_UNEXPECTED;
+        }
+        storage.has_original_default = !original.is_null();
+        if (storage.has_original_default) {
+          storage.original_default = copy_name(original.get_string());
+        }
       }
       out.push_back(std::move(fact));
       return OB_SUCCESS;
