@@ -293,87 +293,72 @@ int ObDbmsStatsPreferences::get_sys_default_stat_options(ObExecContext &ctx,
   return ret;
 }
 
-int ObDbmsStatsPreferences::gen_init_global_prefs_sql(ObSqlString &raw_sql,
-                                                      bool is_reset_prefs/*default false*/,
-                                                      int64_t *expect_affected_rows/*default NULL*/)
+template <typename Preference>
+static InitialStatPreference initial_preference()
+{
+  const Preference preference;
+  return {preference.get_stat_pref_name(), preference.get_stat_pref_default_value(), -1};
+}
+
+int ObDbmsStatsPreferences::get_initial_global_preferences(ObIArray<InitialStatPreference> &preferences, bool reset)
 {
   int ret = OB_SUCCESS;
-  ObSqlString value_str;
-  int64_t total_rows = 0;
-  const char *stats_retention = "STATS_RETENTION";
-  const char *null_str = "NULL";
-  const char *time_str = "CURRENT_TIMESTAMP";
-  if (!is_reset_prefs) {//init histogram stats retention
-    if (OB_FAIL(value_str.append_fmt("('%s', '%" PRId64 "', %s, %s), ",
-                                     stats_retention,
-                                     OPT_DEFAULT_STATS_RETENTION,
-                                     time_str,
-                                     null_str))) {
-    } else {
-      ++ total_rows;
+  const InitialStatPreference defaults[] = {
+    initial_preference<ObCascadePrefs>(),
+    initial_preference<ObDegreePrefs>(),
+    initial_preference<ObEstimatePercentPrefs>(),
+    initial_preference<ObIncrementalPrefs>(),
+    initial_preference<ObIncrementalLevelPrefs>(),
+    initial_preference<ObGranularityPrefs>(),
+    initial_preference<ObMethodOptPrefs>(),
+    initial_preference<ObNoInvalidatePrefs>(),
+    initial_preference<ObOptionsPrefs>(),
+    initial_preference<ObStalePercentPrefs>(),
+    initial_preference<ObApproximateNdvPrefs>(),
+    initial_preference<ObEstimateBlockPrefs>(),
+    initial_preference<ObBlockSamplePrefs>(),
+    initial_preference<ObOnlineEstimatePercentPrefs>(),
+    initial_preference<ObAsyncGatherStaleRatioPrefs>(),
+    initial_preference<ObAsyncGatherSampleSizePrefs>(),
+    initial_preference<ObAsyncGatherFullTableSizePrefs>(),
+    initial_preference<ObAsyncStaleMaxTableSizePrefs>(),
+    initial_preference<ObHistEstPercentPrefs>(),
+    initial_preference<ObHistBlockSamplePrefs>(),
+    initial_preference<ObGatherStatBatchSizePrefs>(),
+    initial_preference<ObAutoSampleRowCountPrefs>(),
+  };
+  if (!reset && OB_FAIL(preferences.push_back({"STATS_RETENTION", nullptr, OPT_DEFAULT_STATS_RETENTION}))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(defaults); ++i) {
+    if (OB_FAIL(preferences.push_back(defaults[i]))) {
     }
   }
-#define init_perfs_value(perfs_type, is_last_value)                                                \
-  if (OB_SUCC(ret)) {                                                                              \
-    perfs_type prefs;                                                                              \
-    if (OB_ISNULL(prefs.get_stat_pref_name()) || OB_ISNULL(prefs.get_stat_pref_default_value())) { \
-      ret = OB_ERR_UNEXPECTED;                                                                     \
-      LOG_WARN("get unexpected error", K(ret), K(prefs.get_stat_pref_name()),                      \
-                                       K(prefs.get_stat_pref_default_value()));                    \
-    } else if (OB_FAIL(value_str.append_fmt("('%s', %s, %s, '%s')%s ",                             \
-                                            prefs.get_stat_pref_name(),                            \
-                                            null_str,                                              \
-                                            time_str,                                              \
-                                            prefs.get_stat_pref_default_value(),                   \
-                                            is_last_value ? ";" : ","))) {                         \
-      LOG_WARN("failed to append", K(ret));                                                        \
-    } else {                                                                                       \
-      ++ total_rows;                                                                               \
-    }                                                                                              \
+  return ret;
+}
+
+int ObDbmsStatsPreferences::gen_init_global_prefs_sql(ObSqlString &raw_sql, bool reset, int64_t *expected_rows)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<InitialStatPreference, 24> preferences;
+  ObSqlString values;
+  if (OB_FAIL(get_initial_global_preferences(preferences, reset))) {
   }
-  init_perfs_value(ObCascadePrefs, false/*last value*/);//init cascade
-  if (OB_SUCC(ret)) {
-    ObDegreePrefs prefs;
-    if (OB_ISNULL(prefs.get_stat_pref_name()) || OB_NOT_NULL(prefs.get_stat_pref_default_value())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(value_str.append_fmt("('%s', %s, %s, %s), ",
-                                            prefs.get_stat_pref_name(),
-                                            null_str,
-                                            time_str,
-                                            null_str))) {
+  for (int64_t i = 0; OB_SUCC(ret) && i < preferences.count(); ++i) {
+    const auto &preference = preferences.at(i);
+    const char *separator = i + 1 == preferences.count() ? ";" : ", ";
+    if (preference.retention >= 0) {
+      ret = values.append_fmt("('%s', '%" PRId64 "', CURRENT_TIMESTAMP, NULL)%s",
+          preference.name, preference.retention, separator);
+    } else if (nullptr == preference.value) {
+      ret = values.append_fmt("('%s', NULL, CURRENT_TIMESTAMP, NULL)%s", preference.name, separator);
     } else {
-      ++ total_rows;
+      ret = values.append_fmt("('%s', NULL, CURRENT_TIMESTAMP, '%s')%s",
+          preference.name, preference.value, separator);
     }
   }
-  init_perfs_value(ObEstimatePercentPrefs, false/*last value*/);//init esimate_percent
-  init_perfs_value(ObIncrementalPrefs, false/*last value*/);//init incremental
-  init_perfs_value(ObIncrementalLevelPrefs, false/*last value*/);//init incremental_level
-  init_perfs_value(ObGranularityPrefs, false/*last value*/);//init granularity
-  init_perfs_value(ObMethodOptPrefs, false/*last value*/);//init method_opt
-  init_perfs_value(ObNoInvalidatePrefs, false/*last value*/);//init no_invalidate
-  init_perfs_value(ObOptionsPrefs, false/*last value*/);//init options
-  init_perfs_value(ObStalePercentPrefs, false/*last value*/);//init stale_percent
-  init_perfs_value(ObApproximateNdvPrefs, false/*last value*/);//init approximate_ndv
-  init_perfs_value(ObEstimateBlockPrefs, false/*last value*/);//init estimate_block
-  init_perfs_value(ObBlockSamplePrefs, false/*last value*/);//init block_sample
-  init_perfs_value(ObOnlineEstimatePercentPrefs, false/*last value*/);
-  init_perfs_value(ObAsyncGatherStaleRatioPrefs, false/*last value*/);//init async gather stale ratio
-  init_perfs_value(ObAsyncGatherSampleSizePrefs, false/*last value*/);//init async gather sample size
-  init_perfs_value(ObAsyncGatherFullTableSizePrefs, false/*last value*/);//init async gather full table size
-  init_perfs_value(ObAsyncStaleMaxTableSizePrefs, false/*last value*/);//init async stale max table size
-  init_perfs_value(ObHistEstPercentPrefs, false/*last value*/);//init hist_est_percent
-  init_perfs_value(ObHistBlockSamplePrefs, false/*last value*/);//init hist_block_sample
-  init_perfs_value(ObGatherStatBatchSizePrefs, false/*last value*/);//init async/auto gather batch size
-  init_perfs_value(ObAutoSampleRowCountPrefs, true/*last value*/);//init auto_sample_row_count
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(raw_sql.append_fmt(INIT_GLOBAL_PREFS,
-                                   share::OB_ALL_OPTSTAT_GLOBAL_PREFS_TNAME,
-                                   value_str.ptr()))) {
-    } else {
-      if (expect_affected_rows != NULL) {
-        *expect_affected_rows = total_rows;
-      }
-    }
+  if (FAILEDx(raw_sql.append_fmt(INIT_GLOBAL_PREFS, share::OB_ALL_OPTSTAT_GLOBAL_PREFS_TNAME, values.ptr()))) {
+  } else if (nullptr != expected_rows) {
+    *expected_rows = preferences.count();
   }
   return ret;
 }

@@ -3195,44 +3195,16 @@ int ObDDLOperator::fetch_expire_recycle_objects(const int64_t expire_time,
   return ret;
 }
 
-int ObDDLOperator::init_runtime_schemas(
-    const ObSysVariableSchema &sys_variable,
-    ObMySQLTransaction &trans)
+int ObDDLOperator::init_runtime_schemas(ObMySQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
 
 
-  if (OB_FAIL(init_runtime_optimizer_stats_info(sys_variable, trans))) {
-  } else if (OB_FAIL(init_runtime_users(trans))) {
+  if (OB_FAIL(init_runtime_users(trans))) {
   } else if (OB_FAIL(init_freeze_info(trans))) {
   } else if (OB_FAIL(init_srs(trans))) {
   }
 
-  return ret;
-}
-
-int ObDDLOperator::init_runtime_optimizer_stats_info(const ObSysVariableSchema &sys_variable,
-                                                    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString prefs_sql;
-
-  int64_t expected_affected_rows1 = 0;
-  int64_t affected_rows1 = 0;
-  if (OB_FAIL(ObDbmsStatsPreferences::gen_init_global_prefs_sql(prefs_sql,
-                                                                false,
-                                                                &expected_affected_rows1))) {
-  } else if (OB_FAIL(ObDbmsStatsMaintenanceWindow::get_stats_maintenance_window_jobs_sql(
-                                                                        sys_variable,
-                                                                        trans))) {
-  } else if (OB_UNLIKELY(prefs_sql.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-    RS_LOG(WARN, "get unexpected empty", K(ret), K(prefs_sql));
-  } else if (OB_FAIL(trans.write(prefs_sql.ptr(), affected_rows1))) {
-  } else if (OB_UNLIKELY(affected_rows1 != expected_affected_rows1)) {
-    ret = OB_ERR_UNEXPECTED;
-    RS_LOG(WARN, "get unexpected affected_rows", K(ret), K(affected_rows1), K(expected_affected_rows1));
-  } else {/*do nothing*/}
   return ret;
 }
 

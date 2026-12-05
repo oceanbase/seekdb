@@ -47,6 +47,12 @@ int ObDBMSSchedService::create_job(
       sql_client, job_id, job_info);
 }
 
+int ObDBMSSchedService::gen_bootstrap_job_fields(int64_t job_id,
+    const dbms_scheduler::ObDBMSSchedJobInfo &job, int64_t now, share::BootstrapCatalogFields &fields)
+{
+  return dbms_scheduler::ObDBMSSchedJobUtils::gen_bootstrap_job_fields(job_id, job, now, fields);
+}
+
 int ObDBMSSchedService::run_timer_driven_job(const common::ObString &job_name)
 {
   int ret = OB_SUCCESS;

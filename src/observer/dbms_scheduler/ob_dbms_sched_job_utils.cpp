@@ -18,6 +18,7 @@
 
 
 #include "ob_dbms_sched_job_utils.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "ob_dbms_sched_service.h"
 #include "query/scheduler/ob_scheduler_job.h"
 #include "observer/dbms_scheduler/ob_dbms_sched_table_operator.h"
@@ -263,37 +264,34 @@ int ObDBMSSchedJobUtils::remove_dbms_sched_job(
   return ret;
 }
 
-int ObDBMSSchedJobUtils::create_dbms_sched_job(
-    common::ObISQLClient &sql_client,
-    const int64_t job_id,
-    const dbms_scheduler::ObDBMSSchedJobInfo &job_info)
+static int validate_scheduler_job(const ObDBMSSchedJobInfo &job_info)
 {
   int ret = OB_SUCCESS;
   if ((job_info.func_type_ >= ObDBMSSchedFuncType::FUNCTION_TYPE_MAXNUM)) {
     ret = OB_INVALID_ARGUMENT;
   //chcek job name
-  } else if (job_info.job_name_.empty() || OB_FAIL(check_is_valid_name(job_info.job_name_)) || 0 == (job_info.job_name_.case_compare("__dummy_guard"))) {
+  } else if (job_info.job_name_.empty() || OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_name(job_info.job_name_)) || 0 == (job_info.job_name_.case_compare("__dummy_guard"))) {
     ret = OB_INVALID_ARGUMENT;
   //check job style
-  } else if (job_info.job_style_.empty() || OB_FAIL(check_is_valid_job_style(job_info.job_style_))) {
+  } else if (job_info.job_style_.empty() || OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_job_style(job_info.job_style_))) {
     ret = OB_INVALID_ARGUMENT;
   //check job type
-  } else if (job_info.job_type_.empty() || OB_FAIL(check_is_valid_job_type(job_info.job_type_))) {
+  } else if (job_info.job_type_.empty() || OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_job_type(job_info.job_type_))) {
     ret = OB_INVALID_ARGUMENT;
   //check job owner
   } else if (job_info.powner_.empty() || job_info.lowner_.empty() || job_info.cowner_.empty()) {
     ret = OB_INVALID_ARGUMENT;
   //check job class
-  } else if (job_info.job_class_.empty() || OB_FAIL(check_is_valid_name(job_info.job_class_))) {
+  } else if (job_info.job_class_.empty() || OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_name(job_info.job_class_))) {
     ret = OB_INVALID_ARGUMENT;
   //check program job
-  } else if (0 == job_info.job_type_.case_compare("STORED_PROCEDURE") && OB_FAIL(check_is_valid_name(job_info.program_name_))) {
+  } else if (0 == job_info.job_type_.case_compare("STORED_PROCEDURE") && OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_name(job_info.program_name_))) {
     ret = OB_INVALID_ARGUMENT;
   //check repeat_interval
-  } else if (!job_info.repeat_interval_.empty() && OB_FAIL(check_is_valid_repeat_interval(job_info.repeat_interval_))) {
+  } else if (!job_info.repeat_interval_.empty() && OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_repeat_interval(job_info.repeat_interval_))) {
     ret = OB_INVALID_ARGUMENT;
   //check argument
-  } else if (OB_FAIL(check_is_valid_argument_num(job_info.number_of_argument_))) {
+  } else if (OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_argument_num(job_info.number_of_argument_))) {
     ret = OB_INVALID_ARGUMENT;
   
   //check database_id/user_id
@@ -301,71 +299,91 @@ int ObDBMSSchedJobUtils::create_dbms_sched_job(
   //   ret = OB_INVALID_ARGUMENT;
 
   //check end_date
-  } else if (OB_FAIL(check_is_valid_end_date(job_info.start_date_, job_info.end_date_))) {
+  } else if (OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_end_date(job_info.start_date_, job_info.end_date_))) {
     ret = OB_INVALID_ARGUMENT;
   //check max_run_duration
-  } else if (OB_FAIL(check_is_valid_max_run_duration(job_info.max_run_duration_))) {
+  } else if (OB_FAIL(ObDBMSSchedJobUtils::check_is_valid_max_run_duration(job_info.max_run_duration_))) {
     ret = OB_INVALID_ARGUMENT;
   //check destination/credetial need null
   } else if (!job_info.destination_name_.empty() || !job_info.credential_name_.empty()) {
     ret = OB_INVALID_ARGUMENT;
   }
 
-  if (OB_SUCC(ret)) {
-    ObCommonID raw_id;
-    {
-      ObDMLSqlSplicer dml;
-      ObSqlString sql;
-      
-      int64_t affected_rows = 0;
-      const int64_t now = ObTimeUtility::current_time();
+  return ret;
+}
 
-      for (int i = 0; OB_SUCC(ret) && i <= 1; ++i) {
-        OZ (dml.add_gmt_create(now));
-        OZ (dml.add_gmt_modified(now));
-        OZ (dml.add_column("user_id", job_info.user_id_));
-        OZ (dml.add_column("database_id", job_info.database_id_));
-        OZ (dml.add_pk_column("job", 0 == i? 0 : job_id));
-        OZ (dml.add_column("lowner", ObHexEscapeSqlStr(job_info.lowner_)));
-        OZ (dml.add_column("powner", ObHexEscapeSqlStr(job_info.powner_)));
-        OZ (dml.add_column("cowner", ObHexEscapeSqlStr(job_info.cowner_)));
-        OZ (dml.add_raw_time_column("next_date", job_info.start_date_));
-        OZ (dml.add_column("total", 0));
-        if (job_info.repeat_interval_.empty()) {
-          OZ (dml.add_column("`interval#`", ObHexEscapeSqlStr(ObString("null"))));
-        } else {
-          OZ (dml.add_column("`interval#`", ObHexEscapeSqlStr(job_info.repeat_interval_)));
-        } 
-        OZ (dml.add_column("flag", 0));
-        OZ (dml.add_column("job_name", ObHexEscapeSqlStr(job_info.job_name_)));
-        OZ (dml.add_column("job_style", ObHexEscapeSqlStr(job_info.job_style_)));
-        OZ (dml.add_column("job_type", ObHexEscapeSqlStr(job_info.job_type_)));
-        OZ (dml.add_column("job_class", ObHexEscapeSqlStr(job_info.job_class_)));
-        OZ (dml.add_column("job_action", ObHexEscapeSqlStr(job_info.job_action_)));
-        OZ (dml.add_column("what", ObHexEscapeSqlStr(job_info.job_action_)));
-        OZ (dml.add_raw_time_column("start_date", job_info.start_date_));
-        OZ (dml.add_raw_time_column("end_date", job_info.end_date_));
-        OZ (dml.add_column("repeat_interval", ObHexEscapeSqlStr(job_info.repeat_interval_)));
-        OZ (dml.add_column("enabled", job_info.enabled_));
-        OZ (dml.add_column("auto_drop", job_info.auto_drop_));
-        OZ (dml.add_column("max_run_duration", job_info.max_run_duration_));
-        OZ (dml.add_column("interval_ts", 0));
-        OZ (dml.add_column("scheduler_flags", job_info.scheduler_flags_));
-        OZ (dml.add_column("exec_env", job_info.exec_env_));
-        OZ (dml.add_column("comments", ObHexEscapeSqlStr(job_info.comments_)));
-        OZ (dml.add_column("program_name", ObHexEscapeSqlStr(job_info.program_name_)));
-        OZ (dml.add_column("max_failures", job_info.max_failures_));
-        OZ (dml.add_column("func_type", static_cast<uint64_t>(job_info.func_type_)));
-        OZ (dml.finish_row());
-      }
-      OZ(dml.splice_batch_insert_sql(OB_ALL_SCHEDULER_JOB_TNAME, sql));
-      OZ(sql_client.write(sql.ptr(), affected_rows));
-      if (OB_SUCC(ret) && OB_UNLIKELY(!is_double_row(affected_rows))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_SUCC(ret)) {
-        rootserver::ObDBMSSchedService::wakeup_scheduler();
-      }
-    }
+template <typename Fields>
+static int write_scheduler_job_fields(Fields &dml, int64_t job_id, const ObDBMSSchedJobInfo &job_info,
+    int64_t now, const char *interval_column)
+{
+  int ret = OB_SUCCESS;
+  OZ (dml.add_gmt_create(now));
+  OZ (dml.add_gmt_modified(now));
+  OZ (dml.add_column("user_id", job_info.user_id_));
+  OZ (dml.add_column("database_id", job_info.database_id_));
+  OZ (dml.add_pk_column("job", job_id));
+  OZ (dml.add_column("lowner", ObHexEscapeSqlStr(job_info.lowner_)));
+  OZ (dml.add_column("powner", ObHexEscapeSqlStr(job_info.powner_)));
+  OZ (dml.add_column("cowner", ObHexEscapeSqlStr(job_info.cowner_)));
+  OZ (dml.add_raw_time_column("next_date", job_info.start_date_));
+  OZ (dml.add_column("total", 0));
+  if (job_info.repeat_interval_.empty()) {
+    OZ (dml.add_column(interval_column, ObHexEscapeSqlStr(ObString("null"))));
+  } else {
+    OZ (dml.add_column(interval_column, ObHexEscapeSqlStr(job_info.repeat_interval_)));
+  }
+  OZ (dml.add_column("flag", 0));
+  OZ (dml.add_column("job_name", ObHexEscapeSqlStr(job_info.job_name_)));
+  OZ (dml.add_column("job_style", ObHexEscapeSqlStr(job_info.job_style_)));
+  OZ (dml.add_column("job_type", ObHexEscapeSqlStr(job_info.job_type_)));
+  OZ (dml.add_column("job_class", ObHexEscapeSqlStr(job_info.job_class_)));
+  OZ (dml.add_column("job_action", ObHexEscapeSqlStr(job_info.job_action_)));
+  OZ (dml.add_column("what", ObHexEscapeSqlStr(job_info.job_action_)));
+  OZ (dml.add_raw_time_column("start_date", job_info.start_date_));
+  OZ (dml.add_raw_time_column("end_date", job_info.end_date_));
+  OZ (dml.add_column("repeat_interval", ObHexEscapeSqlStr(job_info.repeat_interval_)));
+  OZ (dml.add_column("enabled", job_info.enabled_));
+  OZ (dml.add_column("auto_drop", job_info.auto_drop_));
+  OZ (dml.add_column("max_run_duration", job_info.max_run_duration_));
+  OZ (dml.add_column("interval_ts", 0));
+  OZ (dml.add_column("scheduler_flags", job_info.scheduler_flags_));
+  OZ (dml.add_column("exec_env", job_info.exec_env_));
+  OZ (dml.add_column("comments", ObHexEscapeSqlStr(job_info.comments_)));
+  OZ (dml.add_column("program_name", ObHexEscapeSqlStr(job_info.program_name_)));
+  OZ (dml.add_column("max_failures", job_info.max_failures_));
+  OZ (dml.add_column("func_type", static_cast<uint64_t>(job_info.func_type_)));
+  return ret;
+}
+
+int ObDBMSSchedJobUtils::gen_bootstrap_job_fields(int64_t job_id, const ObDBMSSchedJobInfo &job,
+    int64_t now, share::BootstrapCatalogFields &fields)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(validate_scheduler_job(job))) {
+  } else if (OB_FAIL(write_scheduler_job_fields(fields, job_id, job, now, "interval#"))) {
+  }
+  return ret;
+}
+
+int ObDBMSSchedJobUtils::create_dbms_sched_job(common::ObISQLClient &sql_client, int64_t job_id,
+    const ObDBMSSchedJobInfo &job_info)
+{
+  int ret = OB_SUCCESS;
+  ObDMLSqlSplicer dml;
+  ObSqlString sql;
+  int64_t affected_rows = 0;
+  const int64_t now = ObTimeUtility::current_time();
+  if (OB_FAIL(validate_scheduler_job(job_info))) {
+  } else if (OB_FAIL(write_scheduler_job_fields(dml, 0, job_info, now, "`interval#`"))) {
+  } else if (OB_FAIL(dml.finish_row())) {
+  } else if (OB_FAIL(write_scheduler_job_fields(dml, job_id, job_info, now, "`interval#`"))) {
+  } else if (OB_FAIL(dml.finish_row())) {
+  } else if (OB_FAIL(dml.splice_batch_insert_sql(OB_ALL_SCHEDULER_JOB_TNAME, sql))) {
+  } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
+  } else if (!is_double_row(affected_rows)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    rootserver::ObDBMSSchedService::wakeup_scheduler();
   }
   return ret;
 }

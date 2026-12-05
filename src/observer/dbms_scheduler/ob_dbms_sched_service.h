@@ -48,6 +48,8 @@ public:
       common::ObISQLClient &sql_client,
       int64_t job_id,
       const dbms_scheduler::ObDBMSSchedJobInfo &job_info) override;
+  int gen_bootstrap_job_fields(int64_t job_id, const dbms_scheduler::ObDBMSSchedJobInfo &job,
+      int64_t now, share::BootstrapCatalogFields &fields) override;
   int run_timer_driven_job(const common::ObString &job_name) override;
   void notify_scheduler() override { wakeup_scheduler(); }
   int init();

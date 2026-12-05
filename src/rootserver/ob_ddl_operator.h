@@ -368,9 +368,7 @@ public:
   virtual int fetch_expire_recycle_objects(const int64_t expire_time,
       common::ObIArray<share::schema::ObRecycleObject> &recycle_objs);
 
-  virtual int init_runtime_schemas(
-      const share::schema::ObSysVariableSchema &sys_variable,
-      common::ObMySQLTransaction &trans);
+  virtual int init_runtime_schemas(common::ObMySQLTransaction &trans);
   virtual int rename_table(const share::schema::ObTableSchema &table_schema,
                            const common::ObString &new_table_name,
                            const uint64_t new_db_id,
@@ -739,8 +737,6 @@ private:
       ObIArray<share::ObPackedObjPriv> &new_packed_privs_array,
       ObIArray<bool> &is_all);
 
-  int init_runtime_optimizer_stats_info(const share::schema::ObSysVariableSchema &sys_variable,
-                                       ObMySQLTransaction &trans);
 
 private:
   static const int64_t ENCRYPT_KEY_LENGTH = 15;

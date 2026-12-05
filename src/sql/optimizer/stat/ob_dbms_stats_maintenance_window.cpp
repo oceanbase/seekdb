@@ -40,21 +40,17 @@ const char *opt_stats_history_manager = "OPT_STATS_HISTORY_MANAGER";
 const char *async_gather_stats_job_proc = "ASYNC_GATHER_STATS_JOB_PROC";
 const int64_t OPT_STATS_HISTORY_MANAGER_JOB_ID = 8;
 
-int ObDbmsStatsMaintenanceWindow::get_stats_maintenance_window_jobs_sql(const ObSysVariableSchema &sys_variable,
-                                                                        common::ObISQLClient &sql_client)
+int ObDbmsStatsMaintenanceWindow::visit_initial_jobs(const ObSysVariableSchema &sys_variable,
+    InitialJobVisitor visit, void *context)
 {
   int ret = OB_SUCCESS;
   char buf[OB_MAX_PROC_ENV_LENGTH];
   int64_t current_time = ObTimeUtility::current_time();
-  ObSqlString tmp_sql;
-  ObSqlString job_action;
   int64_t job_id = 1;
   int64_t pos = 0;
   int32_t offset_sec = 0;
-  query::ObISchedulerService *scheduler =
-      ::oceanbase::share::server_service<::oceanbase::query::ObISchedulerService>();
-  if (OB_ISNULL(scheduler)) {
-    ret = OB_NOT_INIT;
+  if (OB_ISNULL(visit)) {
+    ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(sql::ObExecEnv::gen_exec_env(sys_variable, buf, OB_MAX_PROC_ENV_LENGTH, pos))) {
   } else if (OB_FAIL(get_time_zone_offset(sys_variable, offset_sec))) {
   } else {
@@ -75,7 +71,7 @@ int ObDbmsStatsMaintenanceWindow::get_stats_maintenance_window_jobs_sql(const Ob
                                                     start_usec,
                                                     job_action,
                                                     job_info))) {
-          } else if (OB_FAIL(scheduler->create_job(sql_client, job_id, job_info))) {
+          } else if (OB_FAIL(visit(context, job_id, job_info))) {
           } else {
             ++ job_id;
           }
@@ -85,7 +81,7 @@ int ObDbmsStatsMaintenanceWindow::get_stats_maintenance_window_jobs_sql(const Ob
         //set stats history manager job
         if (OB_FAIL(get_stats_history_manager_job_info(
                                                       job_id, exec_env, job_info))) {
-        } else if (OB_FAIL(scheduler->create_job(sql_client, job_id, job_info))) {
+        } else if (OB_FAIL(visit(context, job_id, job_info))) {
         } else {
           ++ job_id;
         }
@@ -94,7 +90,7 @@ int ObDbmsStatsMaintenanceWindow::get_stats_maintenance_window_jobs_sql(const Ob
         if (OB_FAIL(ret)) {
         } else if (OB_FAIL(get_async_gather_stats_job_info(
                                                   job_id, exec_env, job_info))) {
-        } else if (OB_FAIL(scheduler->create_job(sql_client, job_id, job_info))) {
+        } else if (OB_FAIL(visit(context, job_id, job_info))) {
         } else {
           ++ job_id;
         }

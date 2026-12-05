@@ -80,8 +80,16 @@ public:
   }
   template <typename T>
   int add_pk_column(const char *name, const T &value) { return add_column(name, value); }
-  int add_gmt_create() { return add_clock("gmt_create"); }
-  int add_gmt_modified() { return add_clock("gmt_modified"); }
+  int add_gmt_create(int64_t now = -1)
+  {
+    return now > 0 ? add_raw_time_column("gmt_create", now) : add_clock("gmt_create");
+  }
+  int add_gmt_modified(int64_t now = -1)
+  {
+    return now > 0 ? add_raw_time_column("gmt_modified", now) : add_clock("gmt_modified");
+  }
+  int add_raw_time_column(const char *name, int64_t value);
+  int add_number_column(const char *name, int64_t value);
   void reset() { fields_.reuse(); }
   int copy_row(BootstrapCatalogRow &row);
 private:

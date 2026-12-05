@@ -25,6 +25,13 @@ namespace oceanbase {
 using namespace sql;
 namespace common {
 
+struct InitialStatPreference
+{
+  const char *name;
+  const char *value;
+  int64_t retention;
+};
+
 class ObStatPrefs
 {
   public:
@@ -389,6 +396,8 @@ public:
   static int get_sys_default_stat_options(ObExecContext &ctx,
                                           ObIArray<ObStatPrefs *> &stat_prefs,
                                           ObTableStatParam &param);
+
+  static int get_initial_global_preferences(ObIArray<InitialStatPreference> &preferences, bool reset = false);
 
   static int gen_init_global_prefs_sql(ObSqlString &init_sql,
                                        bool is_reset_prefs = false,

@@ -47,6 +47,26 @@ int BootstrapCatalogFields::add_column(const char *name, const common::ObHexEsca
   return ret;
 }
 
+int BootstrapCatalogFields::add_raw_time_column(const char *name, int64_t value)
+{
+  common::ObObj object;
+  object.set_timestamp(value);
+  return fields_.push_back({name, object});
+}
+
+int BootstrapCatalogFields::add_number_column(const char *name, int64_t value)
+{
+  int ret = common::OB_SUCCESS;
+  common::number::ObNumber number;
+  if (OB_FAIL(number.from(value, allocator_))) {
+  } else {
+    common::ObObj object;
+    object.set_number(number);
+    ret = fields_.push_back({name, object});
+  }
+  return ret;
+}
+
 int BootstrapCatalogFields::add_clock(const char *name)
 {
   common::ObObj object;

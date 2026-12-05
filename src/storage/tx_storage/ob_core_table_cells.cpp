@@ -444,7 +444,8 @@ int encode_catalog_value(const ObColumnSchemaV2 &column, const ObObj &obj, int64
   } else if (obj.is_ext() && obj.get_ext() == ObActionFlag::OP_DEFAULT_NOW_FLAG
       && column.get_data_type() == ObTimestampType) {
     datum.set_int(now);
-  } else if (obj.is_integer_type() && ob_is_integer_type(column.get_data_type())) {
+  } else if ((obj.is_integer_type() && ob_is_integer_type(column.get_data_type()))
+      || (obj.get_type() == column.get_data_type() && (obj.is_timestamp() || obj.is_number()))) {
     ret = datum.from_obj(obj);
   } else if (obj.is_string_type() && column.get_meta_type().is_string_type()) {
     ObString bytes = obj.get_string();

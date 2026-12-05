@@ -26,6 +26,10 @@ namespace common
 class ObISQLClient;
 class ObString;
 }
+namespace share
+{
+class BootstrapCatalogFields;
+}
 namespace dbms_scheduler
 {
 class ObDBMSSchedJobInfo;
@@ -45,6 +49,8 @@ public:
       common::ObISQLClient &sql_client,
       int64_t job_id,
       const dbms_scheduler::ObDBMSSchedJobInfo &job_info) = 0;
+  virtual int gen_bootstrap_job_fields(int64_t job_id, const dbms_scheduler::ObDBMSSchedJobInfo &job,
+      int64_t now, share::BootstrapCatalogFields &fields) = 0;
   virtual int run_timer_driven_job(const common::ObString &job_name) = 0;
   virtual void notify_scheduler() = 0;
 };

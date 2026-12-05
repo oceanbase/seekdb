@@ -52,8 +52,9 @@ class ObDbmsStatsMaintenanceWindow
 public:
   ObDbmsStatsMaintenanceWindow();
 
-  static int get_stats_maintenance_window_jobs_sql(const share::schema::ObSysVariableSchema &sys_variable,
-                                                   common::ObISQLClient &sql_client);
+  using InitialJobVisitor = int (*)(void *, int64_t, const dbms_scheduler::ObDBMSSchedJobInfo &);
+  static int visit_initial_jobs(const share::schema::ObSysVariableSchema &variables,
+      InitialJobVisitor visit, void *context);
 
   static int is_stats_maintenance_window_attr(sql::ObExecContext &ctx,
                                               const ObString &job_name,

@@ -25,6 +25,7 @@ namespace oceanbase
 {
 namespace share
 {
+class BootstrapCatalogFields;
 namespace schema
 {
 class ObUserInfo;
@@ -50,6 +51,8 @@ public:
       common::ObISQLClient &sql_client,
       int64_t job_id,
       const ObDBMSSchedJobInfo &job_info);
+  static int gen_bootstrap_job_fields(int64_t job_id, const ObDBMSSchedJobInfo &job,
+      int64_t now, share::BootstrapCatalogFields &fields);
   static int remove_dbms_sched_job(
       common::ObISQLClient &sql_client,
       const common::ObString &job_name,
