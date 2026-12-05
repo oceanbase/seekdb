@@ -350,7 +350,6 @@ int ObGlobalMergeManagerBase::try_update_global_last_merged_scn()
 int ObGlobalMergeManagerBase::adjust_global_merge_info()
 {
   int ret = OB_SUCCESS;
-  ObFreezeInfoProxy freeze_info_proxy;
   SCN min_compaction_scn;
   SCN max_frozen_scn;
   if (OB_FAIL(check_inner_stat())) {
@@ -359,8 +358,7 @@ int ObGlobalMergeManagerBase::adjust_global_merge_info()
   } else if (OB_UNLIKELY(min_compaction_scn < SCN::base_scn())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (min_compaction_scn > SCN::base_scn()) {
-    if (OB_FAIL(freeze_info_proxy.get_max_frozen_scn_smaller_or_equal_than(
-        *proxy_, min_compaction_scn, max_frozen_scn))) {
+    if (OB_FAIL(read_frozen_scn_at_or_before(min_compaction_scn, max_frozen_scn))) {
     } else if (max_frozen_scn < SCN::base_scn()) {
       ret = OB_ERR_UNEXPECTED;
     } else if (max_frozen_scn > SCN::base_scn()

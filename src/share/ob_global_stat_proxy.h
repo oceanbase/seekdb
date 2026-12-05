@@ -27,6 +27,8 @@ namespace oceanbase
 {
 namespace share
 {
+int read_snapshot_gc_scn(SCN &scn);
+
 struct ObGlobalStatItem : public common::ObDLinkBase<ObGlobalStatItem>
 {
   typedef common::ObDList<ObGlobalStatItem> ItemList;
@@ -57,12 +59,9 @@ public:
                                                SCN &snapshot_gc_scn);
   static int select_snapshot_gc_scn_for_update(common::ObISQLClient &sql_client,
                                                SCN &snapshot_gc_scn);
-  static int get_snapshot_gc_scn(common::ObISQLClient &sql_client,
-                                 share::SCN &snapshot_gc_scn);
   static int update_snapshot_gc_scn(common::ObISQLClient &sql_client,
                                     const SCN &snapshot_gc_scn,
                                     int64_t &affected_rows);
-  int get_snapshot_gc_scn(share::SCN &snapshot_gc_scn);
   //interface of standby
   int set_snapshot_gc_scn(const int64_t snapshot_gc_scn);
 
@@ -89,7 +88,6 @@ private:
                                         SCN &snapshot_gc_scn,
                                         const char *for_update_str);
   int update(const ObGlobalStatItem::ItemList &list, const bool is_incremental = false);
-  int get(ObGlobalStatItem::ItemList &list, bool for_update = false);
 
 private:
   static const char* OB_ALL_GC_SCHEMA_VERSION_TNAME;

@@ -21,6 +21,7 @@
 #include "lib/string/ob_sql_string.h"
 #include "share/ob_core_table_cells.h"
 #include "share/ob_core_table_row.h"
+#include "share/ob_freeze_info_proxy.h"
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -694,6 +695,108 @@ int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_versio
     const std::function<int(const ObStorageDatum *)> &consume)
 {
   return scan_committed_catalog_rows(schema, runtime_schema_version, range, columns, consume);
+}
+
+namespace
+{
+int scan_freeze_range(uint64_t lower, uint64_t upper, bool last_only, int64_t field_count,
+    const std::function<int(const ObStorageDatum *)> &consume)
+{
+  static constexpr const char *FIELDS[] = {"frozen_scn", "schema_version", "data_version"};
+  ObArenaAllocator arena("FreezeInfo");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, ARRAYSIZEOF(FIELDS)> columns;
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObInnerTableSchema::all_freeze_info_schema(schema))) {
+  } else if (OB_FAIL(get_projection(schema, FIELDS, field_count, columns))) {
+  } else {
+    ObObj first;
+    ObObj last;
+    first.set_uint64(lower);
+    last.set_uint64(upper);
+    ObNewRange range;
+    range.table_id_ = schema.get_table_id();
+    range.start_key_.assign(&first, 1);
+    range.end_key_.assign(&last, 1);
+    range.border_flag_.set_inclusive_start();
+    range.border_flag_.set_inclusive_end();
+    ret = scan_committed_catalog_rows(schema, OB_CORE_SCHEMA_VERSION, range, columns,
+        [&](const ObStorageDatum *row) {
+          for (int64_t i = 0; i < field_count; ++i) {
+            if (row[i].is_ext()) {
+              return OB_ERR_UNEXPECTED;
+            }
+            if (row[i].is_null()) {
+              return OB_ERR_NULL_VALUE;
+            }
+          }
+          return consume(row);
+        }, nullptr, last_only);
+  }
+  return ret;
+}
+
+int decode_freeze_info(const ObStorageDatum *row, ObFreezeInfo &info)
+{
+  info.schema_version_ = row[1].get_int();
+  info.data_version_ = row[2].get_int();
+  return info.frozen_scn_.convert_for_inner_table_field(row[0].get_uint64());
+}
+} // namespace
+
+int read_latest_freeze_info(ObFreezeInfo &info)
+{
+  ObFreezeInfo latest;
+  bool found = false;
+  int ret = scan_freeze_range(0, UINT64_MAX, true, 3, [&](const ObStorageDatum *row) {
+    found = true;
+    return decode_freeze_info(row, latest);
+  });
+  if (OB_SUCC(ret)) {
+    if (!found) {
+      ret = OB_ITER_END;
+    } else if (!latest.is_valid()) {
+      ret = OB_ENTRY_NOT_EXIST;
+    } else {
+      info = latest;
+    }
+  }
+  return ret;
+}
+
+int read_freeze_info_since(const SCN &lower, ObIArray<ObFreezeInfo> &rows)
+{
+  return scan_freeze_range(lower.get_val_for_inner_table_field(), UINT64_MAX, false, 3,
+      [&](const ObStorageDatum *row) {
+        ObFreezeInfo info;
+        int ret = decode_freeze_info(row, info);
+        if (OB_SUCC(ret)) {
+          ret = info.is_valid() ? rows.push_back(info) : OB_ERR_UNEXPECTED;
+        }
+        return ret;
+      });
+}
+
+int read_frozen_scn_at_or_before(const SCN &upper, SCN &scn)
+{
+  if (!upper.is_valid() || upper < SCN::base_scn()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  SCN last;
+  bool found = false;
+  int ret = scan_freeze_range(0, upper.get_val_for_inner_table_field(), true, 1,
+      [&](const ObStorageDatum *row) {
+        found = true;
+        return last.convert_for_inner_table_field(row[0].get_uint64());
+      });
+  if (OB_SUCC(ret)) {
+    if (found) {
+      scn = last;
+    } else {
+      ret = OB_ERR_NULL_VALUE;
+    }
+  }
+  return ret;
 }
 
 int visit_system_variable_history(int64_t runtime_version, int64_t snapshot_timestamp,

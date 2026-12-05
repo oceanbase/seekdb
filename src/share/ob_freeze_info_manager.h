@@ -27,7 +27,6 @@ namespace oceanbase
 namespace common
 {
 class ObAddr;
-class ObMySQLProxy;
 }
 namespace share
 {
@@ -86,13 +85,11 @@ public:
 public:
   static int fetch_new_freeze_info(
       const share::SCN &min_frozen_scn,
-      common::ObMySQLProxy &sql_proxy,
       common::ObIArray<ObFreezeInfo> &freeze_infos,
       share::SCN &latest_snapshot_gc_scn);
 
   ObFreezeInfoManager()
     : is_inited_(false),
-      sql_proxy_(nullptr),
       freeze_info_()
   {}
   virtual ~ObFreezeInfoManager() {}
@@ -100,7 +97,7 @@ public:
   int64_t get_freeze_info_count() const { return freeze_info_.frozen_statuses_.count(); }
   share::SCN get_snapshot_gc_scn() const { return freeze_info_.latest_snapshot_gc_scn_; }
   void reset_freeze_info() { freeze_info_.set_invalid(); }
-  int init(common::ObMySQLProxy &proxy);
+  int init();
   int reload(const share::SCN &min_frozen_scn);
   int update_freeze_info(
       const common::ObIArray<ObFreezeInfo> &freeze_infos,
@@ -138,8 +135,6 @@ public:
   TO_STRING_KV(K_(is_inited), K_(freeze_info));
 private:
   bool is_inited_;
-  
-  common::ObMySQLProxy *sql_proxy_;
   ObFreezeInfoList freeze_info_;
 
 private:

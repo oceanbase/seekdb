@@ -52,6 +52,8 @@ public:
   // return OB_ERR_NULL_VALUE if got null
   virtual int get_int(const char *name, int64_t &value) const;
   virtual int get_uint(const char *name, uint64_t &value) const;
+  // Distinguish an absent cell from a stored NULL. The value borrows this row.
+  int find_varchar(const char *name, common::ObString &value) const;
   virtual int get_varchar(const char *name, common::ObString &value) const;
   virtual int get_bool(const char *name, bool &value) const;
   virtual int get_timestamp(const char *name, const common::ObTimeZoneInfo *tz_info, int64_t &value) const;

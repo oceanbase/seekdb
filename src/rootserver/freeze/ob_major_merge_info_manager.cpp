@@ -45,7 +45,7 @@ int ObMajorMergeInfoManager::init(
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(global_merge_mgr_.init(sql_proxy))) {
-  } else if (OB_FAIL(freeze_info_mgr_.init(sql_proxy))) {
+  } else if (OB_FAIL(freeze_info_mgr_.init())) {
   } else {
     
     is_inited_ = true;
@@ -158,8 +158,7 @@ int ObMajorMergeInfoManager::generate_frozen_scn(
   share::ObFreezeInfo latest_frozen_status;
   SCN local_max_frozen_scn;
   ObFreezeInfo max_frozen_status;
-  ObFreezeInfoProxy freeze_info_proxy{};
-  if (FAILEDx(freeze_info_proxy.get_max_freeze_info(*GCTX.sql_proxy_, max_frozen_status))) {
+  if (FAILEDx(read_latest_freeze_info(max_frozen_status))) {
   } else if (OB_FAIL(freeze_info_mgr_.get_latest_freeze_info(latest_frozen_status))) {
   } else if (FALSE_IT(local_max_frozen_scn = latest_frozen_status.frozen_scn_)) {
   } else if (max_frozen_status.frozen_scn_ != local_max_frozen_scn) {

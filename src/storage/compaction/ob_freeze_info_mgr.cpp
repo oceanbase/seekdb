@@ -119,7 +119,7 @@ int ObFreezeInfoMgr::init(ObISQLClient &sql_proxy)
   if (OB_UNLIKELY(inited_)) {
     ret = OB_INIT_TWICE;
     STORAGE_LOG(WARN, "init twice", K(ret));
-  } else if (OB_FAIL(freeze_info_mgr_.init(*GCTX.sql_proxy_))) {
+  } else if (OB_FAIL(freeze_info_mgr_.init())) {
   } else if (OB_FAIL(reload_task_.init())) {
   } else if (OB_FAIL(reload_timer_.init("FreInfoReload", ObMemAttr("FreInfoReload")))) {
   } else {
@@ -476,7 +476,7 @@ int ObFreezeInfoMgr::try_update_info()
   share::ObSnapshotTableProxy snapshot_proxy;
 
   if (OB_FAIL(ObFreezeInfoManager::fetch_new_freeze_info(
-        share::SCN::base_scn(), *GCTX.sql_proxy_, freeze_infos, new_snapshot_gc_scn))) {
+        share::SCN::base_scn(), freeze_infos, new_snapshot_gc_scn))) {
   } else if (OB_FAIL(snapshot_proxy.get_all_snapshots(*GCTX.sql_proxy_, snapshots))) {
   } else if (OB_FAIL(inner_update_info(new_snapshot_gc_scn, freeze_infos, snapshots))) {
   }

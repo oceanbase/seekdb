@@ -211,8 +211,7 @@ int ObMajorMergeInfoDetector::can_start_work(bool &can_work)
       // ...
     } else {
       SCN snapshot_gc_scn;
-      ObGlobalStatProxy global_stat_proxy(*sql_proxy_);
-      if (OB_FAIL(global_stat_proxy.get_snapshot_gc_scn(snapshot_gc_scn))) {
+      if (OB_FAIL(read_snapshot_gc_scn(snapshot_gc_scn))) {
         ret = OB_SUCCESS;
         can_work = false;
       } else {

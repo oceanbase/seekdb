@@ -19,6 +19,7 @@
 #include <inttypes.h>
 
 #include "share/ob_global_stat_proxy.h"
+#include "share/ob_core_table_cells.h"
 #include "share/ob_dml_sql_splicer.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "share/ob_share_util.h" // ObShareUtil::get_rs_default_timeout_ctx
@@ -76,18 +77,45 @@ int ObGlobalStatProxy::set_normal_schema_version(const int64_t normal_schema_ver
   return ret;
 }
 
-int ObGlobalStatProxy::get_snapshot_gc_scn(SCN &snapshot_gc_scn)
+static int parse_snapshot_gc_scn(const ObString &value, SCN &scn)
 {
-  int ret = OB_SUCCESS;
-  ObGlobalStatItem::ItemList list;
-  uint64_t snapshot_gc_scn_val = 0;
-  ObGlobalStatItem snapshot_gc_scn_item(list, "snapshot_gc_scn", snapshot_gc_scn_val);
-  if (!is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get(list))) {
-  } else {
-    snapshot_gc_scn_val = (uint64_t)(snapshot_gc_scn_item.value_);
-    if (OB_FAIL(snapshot_gc_scn.convert_for_inner_table_field(snapshot_gc_scn_val))) {
+  char buffer[common::MAX_ZONE_INFO_LENGTH];
+  if (value.empty()) {
+    return OB_INVALID_DATA;
+  }
+  if (value.length() >= static_cast<int64_t>(sizeof(buffer))) {
+    return OB_ERR_UNEXPECTED;
+  }
+  MEMCPY(buffer, value.ptr(), value.length());
+  buffer[value.length()] = '\0';
+  char *end = nullptr;
+  const int64_t parsed = strtoll(buffer, &end, 0);
+  return *end == '\0' ? scn.convert_for_inner_table_field(parsed) : OB_INVALID_DATA;
+}
+
+int read_snapshot_gc_scn(SCN &scn)
+{
+  SCN value;
+  bool found = false;
+  int ret = read_core_table_snapshot([&](const CoreTableScan &scan) {
+    return scan(OB_ALL_GLOBAL_STAT_TNAME, [&](const CoreTableRow &row) {
+      ObString text;
+      const int status = row.find_varchar("snapshot_gc_scn", text);
+      if (status == OB_ENTRY_NOT_EXIST) {
+        return OB_SUCCESS;
+      }
+      if (found) {
+        return OB_ERR_UNEXPECTED;
+      }
+      found = true;
+      return status == OB_SUCCESS ? parse_snapshot_gc_scn(text, value) : status;
+    });
+  });
+  if (OB_SUCC(ret)) {
+    if (found) {
+      scn = value;
+    } else {
+      ret = OB_ITER_END;
     }
   }
   return ret;
@@ -120,20 +148,12 @@ int ObGlobalStatProxy::select_snapshot_gc_scn_for_update(
   return inner_get_snapshot_gc_scn_(sql_client, snapshot_gc_scn, "FOR UPDATE");
 }
 
-int ObGlobalStatProxy::get_snapshot_gc_scn(
-    common::ObISQLClient &sql_client,
-    SCN &snapshot_gc_scn)
-{
-  return inner_get_snapshot_gc_scn_(sql_client, snapshot_gc_scn, "");
-}
-
 int ObGlobalStatProxy::inner_get_snapshot_gc_scn_(
     common::ObISQLClient &sql_client,
     SCN &snapshot_gc_scn,
     const char *for_update_str)
 {
   int ret = OB_SUCCESS;
-  uint64_t snapshot_gc_scn_val = 0;
   SMART_VAR(ObMySQLProxy::MySQLResult, res) {
     ObMySQLResult *result = NULL;
     ObSqlString sql;
@@ -148,26 +168,8 @@ int ObGlobalStatProxy::inner_get_snapshot_gc_scn_(
       ObString snapshot_gc_scn_str;
       EXTRACT_VARCHAR_FIELD_MYSQL(*result, "column_value", snapshot_gc_scn_str);
 
-      char *endptr = NULL;
-      char buf[common::MAX_ZONE_INFO_LENGTH] = {0};
       if (OB_SUCC(ret)) {
-        const int64_t str_len = snapshot_gc_scn_str.length();
-        const int64_t buf_len = sizeof(buf);
-        if ((str_len <= 0) || snapshot_gc_scn_str.empty()) {
-          ret = OB_INVALID_DATA;
-        } else if (str_len >= buf_len) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          MEMCPY(buf, snapshot_gc_scn_str.ptr(), str_len);
-          buf[str_len] = '\0';
-          snapshot_gc_scn_val = strtoll(buf, &endptr, 0);
-          if ('\0' != *endptr) {
-            ret = OB_INVALID_DATA;
-            LOG_WARN("invalid data, is not int value", KR(ret), K(snapshot_gc_scn_str),
-              K(snapshot_gc_scn_str.ptr()), K(strlen(snapshot_gc_scn_str.ptr())));
-          } else if (OB_FAIL(snapshot_gc_scn.convert_for_inner_table_field(snapshot_gc_scn_val))) {
-          }
-        }
+        ret = parse_snapshot_gc_scn(snapshot_gc_scn_str, snapshot_gc_scn);
       }
     }
 
@@ -441,51 +443,6 @@ int ObGlobalStatProxy::update(const ObGlobalStatItem::ItemList &list,
     ret = OB_ERR_UNEXPECTED;
   } else if (is_incremental && affected_rows >= 2) {
     ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
-int ObGlobalStatProxy::get(
-    ObGlobalStatItem::ItemList &list,
-    bool for_update /*= false*/)
-{
-  int ret = OB_SUCCESS;
-  ObTimeoutCtx ctx;
-  if (!is_valid() || list.is_empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ObShareUtil::get_rs_default_timeout_ctx(ctx))) {
-  } else if (!for_update && OB_FAIL(core_table_.load())) {
-  } else if (for_update && OB_FAIL(core_table_.load_for_update())) {
-  } else {
-    if (OB_FAIL(core_table_.next())) {
-      if (OB_ITER_END == ret) {
-        ret = OB_EMPTY_RESULT;
-      } else {
-      }
-    } else {
-      ObGlobalStatItem *it = list.get_first();
-      if (NULL == it) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-      while (OB_SUCCESS == ret && it != list.get_header()) {
-        if (OB_FAIL(core_table_.get_int(it->name_, it->value_))) {
-        } else {
-          it = it->get_next();
-          if (NULL == it) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        ret = core_table_.next();
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        } else if (OB_SUCC(ret)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-        }
-      }
-    }
   }
   return ret;
 }

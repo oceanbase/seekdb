@@ -56,6 +56,12 @@ CoreTableRow::CoreTableRow(int64_t id, ObArray<Cell> &cells)
 
 int CoreTableRow::get_varchar(const char *name, ObString &value) const
 {
+  const int ret = find_varchar(name, value);
+  return ret == OB_ENTRY_NOT_EXIST ? OB_ERR_NULL_VALUE : ret;
+}
+
+int CoreTableRow::find_varchar(const char *name, ObString &value) const
+{
   if (!inited_) {
     return OB_NOT_INIT;
   } else if (name == nullptr) {
@@ -63,9 +69,7 @@ int CoreTableRow::get_varchar(const char *name, ObString &value) const
   }
   Cell *cell = nullptr;
   int ret = get_cell(name, cell);
-  if (ret == OB_ENTRY_NOT_EXIST) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (OB_SUCC(ret)) {
+  if (OB_SUCC(ret)) {
     if (cell == nullptr) {
       ret = OB_ERR_UNEXPECTED;
     } else if (cell->value_.ptr() == nullptr) {

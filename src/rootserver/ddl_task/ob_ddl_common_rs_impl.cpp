@@ -700,11 +700,8 @@ int ObDDLTaskUtil::calc_snapshot_with_gts(
   snapshot = 0;
   SCN curr_ts;
   const int64_t timeout_us = ObDDLUtil::get_default_ddl_rpc_timeout();
-  ObFreezeInfoProxy freeze_info_proxy{};
   ObFreezeInfo frozen_status;
   if (OB_UNLIKELY(ddl_task_id < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     {
@@ -713,8 +710,7 @@ int ObDDLTaskUtil::calc_snapshot_with_gts(
     }
     if (OB_SUCC(ret)) {
       snapshot = max(trans_end_snapshot, curr_ts.get_val_for_tx() - index_snapshot_version_diff);
-      if (OB_FAIL(freeze_info_proxy.get_freeze_info(
-          *GCTX.sql_proxy_, SCN::min_scn(), frozen_status))) {
+      if (OB_FAIL(read_latest_freeze_info(frozen_status))) {
       } else {
         const int64_t frozen_scn_val = frozen_status.frozen_scn_.get_val_for_tx();
         snapshot = max(snapshot, frozen_scn_val);
