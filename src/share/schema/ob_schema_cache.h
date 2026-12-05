@@ -223,6 +223,7 @@ public:
                    const ObRefreshSchemaStatus &schema_status,
                    uint64_t schema_id,
                    int64_t schema_version,
+                   bool version_in_snapshot,
                    common::ObIAllocator &allocator,
                    ObSchema *&schema);
 private:

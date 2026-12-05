@@ -402,10 +402,23 @@ int ObMultiVersionSchemaService::get_schema(const ObSchemaMgr *mgr,
 
       // 2. Query inner table
       if (OB_SUCC(ret) && !not_exist && !has_hit) {
+        const ObSimpleTableSchemaV2 *published_table = nullptr;
+        // The pinned manager loaded this table version from the local catalog.
+        // An independent global-stat lookup cannot validate it more precisely.
+        const bool version_in_snapshot = TABLE_SCHEMA == schema_type
+            && nullptr != mgr
+            && schema_status == ObRefreshSchemaStatus()
+            && ObSchemaService::is_formal_version(mgr->get_schema_version())
+            && schema_version > 0 && schema_version <= mgr->get_schema_version()
+            && OB_SUCCESS == mgr->get_table_schema(schema_id, published_table)
+            && nullptr != published_table
+            && USER_TABLE == published_table->get_table_type()
+            && schema_version == published_table->get_schema_version();
         if (OB_FAIL(schema_fetcher_.fetch_schema(schema_type,
                                                  schema_status,
                                                  schema_id,
                                                  schema_version,
+                                                 version_in_snapshot,
                                                  allocator,
                                                  tmp_schema))) {
         } else if (OB_ISNULL(tmp_schema)) {

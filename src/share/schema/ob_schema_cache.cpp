@@ -616,6 +616,7 @@ int ObSchemaFetcher::fetch_schema(ObSchemaType schema_type,
                                   const ObRefreshSchemaStatus &schema_status,
                                   uint64_t schema_id,
                                   int64_t schema_version,
+                                  bool version_in_snapshot,
                                   common::ObIAllocator &allocator,
                                   ObSchema *&schema)
 {
@@ -629,8 +630,8 @@ int ObSchemaFetcher::fetch_schema(ObSchemaType schema_type,
     ret = OB_INNER_STAT_ERROR;
   } else {
     do {
-      if (INT64_MAX == schema_version) {
-        // skip inspection while fetch latest schema
+      if (INT64_MAX == schema_version || version_in_snapshot) {
+        // Exact versions from the published local manager are already readable.
       } else if (OB_FAIL(schema_service_->can_read_schema_version(schema_status, schema_version))) {
         if (OB_SCHEMA_EAGAIN == ret) {
           retry = (retry_times++ < RETRY_TIMES_MAX);
