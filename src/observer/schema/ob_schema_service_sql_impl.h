@@ -162,12 +162,9 @@ public:
                                     const int64_t schema_version,      \
                                     common::ObIArray<SCHEMA_TYPE> &schema_array);
   GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  GET_ALL_SCHEMA_FUNC_DECLARE(routine_priv, ObRoutinePriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(column_priv, ObColumnPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(sys_priv, ObSysPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(obj_priv, ObObjPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(obj_mysql_priv, ObObjMysqlPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(ai_model, ObAiModelSchema);
 
   //get table schema of a single table
@@ -222,8 +219,6 @@ public:
                                       common::ObArray<SchemaKey> &schema_keys, \
                                       common::ObIArray<SCHEMA_TYPE> &schema_array);
   GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(routine_priv, ObRoutinePriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(column_priv, ObColumnPriv);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(sys_variable, ObSimpleSysVariableSchema);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
@@ -231,7 +226,6 @@ public:
   //get table schema of a table id list by schema version
   GET_BATCH_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(ai_model, ObAiModelSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(obj_mysql_priv, ObObjMysqlPriv);
 
   //batch will split big query into batch query, each time MAX_IN_QUERY_PER_TIME
   //get_batch_xxx_schema will call fetch_all_xxx_schema
@@ -274,13 +268,10 @@ public:
                           const SchemaKey *schema_keys = NULL,         \
                           const int64_t schema_key_size = 0);
   FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  FETCH_SCHEMAS_FUNC_DECLARE(routine_priv, ObRoutinePriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(column_priv, ObColumnPriv);
 
   FETCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
   FETCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
   FETCH_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(obj_mysql_priv, ObObjMysqlPriv);
   FETCH_SCHEMAS_FUNC_DECLARE(ai_model, ObAiModelSchema);
 
   int fetch_mock_fk_parent_table_column_info(

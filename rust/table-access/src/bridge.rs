@@ -146,6 +146,32 @@ pub(crate) mod ffi {
         privileges: i64,
     }
 
+    struct ColumnGrantRecord {
+        id: u64,
+        version: i64,
+        user: u64,
+        database: Vec<u8>,
+        table: Vec<u8>,
+        column: Vec<u8>,
+        privileges: i64,
+    }
+
+    struct NamedGrantKey<'a> {
+        user: u64,
+        kind: i64,
+        database: &'a [u8],
+        name: &'a [u8],
+    }
+
+    struct NamedGrantRecord {
+        version: i64,
+        user: u64,
+        kind: i64,
+        database: Vec<u8>,
+        name: Vec<u8>,
+        privileges: i64,
+    }
+
     struct TableRelationName {
         table: u64,
         id: u64,
@@ -298,6 +324,13 @@ pub(crate) mod ffi {
             version: i64,
             keys: &[GrantKey<'_>],
             rows: &mut Vec<GrantRecord>,
+        ) -> i32;
+        fn read_column_grants(version: i64, ids: &[u64], rows: &mut Vec<ColumnGrantRecord>) -> i32;
+        fn read_named_grants(
+            routine: bool,
+            version: i64,
+            keys: &[NamedGrantKey<'_>],
+            rows: &mut Vec<NamedGrantRecord>,
         ) -> i32;
         fn read_table_relations(
             tables: &[u64],
@@ -533,15 +566,15 @@ fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32 {
 const CACHE_BATCH_SIZE: usize = 100;
 
 // Preserve the schema cache's order across fetch batches, all at one snapshot.
-fn read_definition_batches(
-    ids: &[u64],
-    mut read: impl FnMut(&crate::ReadStatement<'_>, Option<&[u64]>) -> Result<()>,
+fn read_catalog_batches<Key>(
+    keys: &[Key],
+    mut read: impl FnMut(&crate::ReadStatement<'_>, Option<&[Key]>) -> Result<()>,
 ) -> i32 {
     crate::read_transaction(|statement| {
-        if ids.is_empty() {
+        if keys.is_empty() {
             return read(statement, None);
         }
-        for batch in ids.chunks(CACHE_BATCH_SIZE) {
+        for batch in keys.chunks(CACHE_BATCH_SIZE) {
             read(statement, Some(batch))?;
         }
         Ok(())
@@ -550,8 +583,74 @@ fn read_definition_batches(
     .map_or(0, Error::code)
 }
 
+fn read_column_grants(version: i64, ids: &[u64], rows: &mut Vec<ffi::ColumnGrantRecord>) -> i32 {
+    use crate::read::copy_text;
+
+    read_catalog_batches(ids, |statement, selection| {
+        crate::grants::visit_column_grants(statement, version, selection, |grant| {
+            rows.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            rows.push(ffi::ColumnGrantRecord {
+                id: grant.id,
+                version: grant.version,
+                user: grant.user,
+                database: copy_text(grant.database)?,
+                table: copy_text(grant.table)?,
+                column: copy_text(grant.column)?,
+                privileges: grant.privileges,
+            });
+            Ok(())
+        })
+    })
+}
+
+fn read_named_grants(
+    routine: bool,
+    version: i64,
+    keys: &[ffi::NamedGrantKey<'_>],
+    rows: &mut Vec<ffi::NamedGrantRecord>,
+) -> i32 {
+    use crate::grants::{visit_named_grants, NamedGrantKey, NamedScope};
+    use crate::read::copy_text;
+
+    let scope = if routine {
+        NamedScope::Routine
+    } else {
+        NamedScope::MysqlObject
+    };
+    read_catalog_batches(keys, |statement, selection| {
+        let keys = selection.map(|keys| {
+            keys.iter()
+                .map(|key| NamedGrantKey {
+                    user: key.user,
+                    kind: key.kind,
+                    database: key.database,
+                    name: key.name,
+                })
+                .collect::<Vec<_>>()
+        });
+        visit_named_grants(
+            statement,
+            scope,
+            version,
+            keys.as_deref(),
+            |key, version, privileges| {
+                rows.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                rows.push(ffi::NamedGrantRecord {
+                    version,
+                    user: key.user,
+                    kind: key.kind,
+                    database: copy_text(key.database)?,
+                    name: copy_text(key.name)?,
+                    privileges,
+                });
+                Ok(())
+            },
+        )
+    })
+}
+
 fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::UserRecord>) -> i32 {
-    read_definition_batches(ids, |statement, selection| {
+    read_catalog_batches(ids, |statement, selection| {
         crate::catalog::visit_users(statement, version, selection, |user| {
             rows.push(ffi::UserRecord {
                 id: user.id,
@@ -566,7 +665,7 @@ fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::UserRecord>)
 }
 
 fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::DatabaseRecord>) -> i32 {
-    read_definition_batches(ids, |statement, selection| {
+    read_catalog_batches(ids, |statement, selection| {
         crate::catalog::visit_databases(statement, version, selection, |database| {
             rows.push(ffi::DatabaseRecord {
                 id: database.id,
@@ -579,7 +678,7 @@ fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::Database
 }
 
 fn read_outline_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::OutlineRecord>) -> i32 {
-    read_definition_batches(ids, |statement, selection| {
+    read_catalog_batches(ids, |statement, selection| {
         crate::definitions::visit_outlines(statement, version, selection, |object, detail| {
             rows.push(ffi::OutlineRecord {
                 id: object.id,
@@ -597,7 +696,7 @@ fn read_outline_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::OutlineRe
 }
 
 fn read_routine_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::RoutineRecord>) -> i32 {
-    read_definition_batches(ids, |statement, selection| {
+    read_catalog_batches(ids, |statement, selection| {
         crate::definitions::visit_routines(statement, version, selection, |object, detail| {
             rows.push(ffi::RoutineRecord {
                 id: object.id,
@@ -615,7 +714,7 @@ fn read_routine_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::RoutineRe
 }
 
 fn read_package_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::PackageRecord>) -> i32 {
-    read_definition_batches(ids, |statement, selection| {
+    read_catalog_batches(ids, |statement, selection| {
         crate::definitions::visit_packages(statement, version, selection, |object, detail| {
             rows.push(ffi::PackageRecord {
                 id: object.id,
@@ -630,7 +729,7 @@ fn read_package_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::PackageRe
 }
 
 fn read_trigger_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::TriggerRecord>) -> i32 {
-    read_definition_batches(ids, |statement, selection| {
+    read_catalog_batches(ids, |statement, selection| {
         crate::definitions::visit_triggers(statement, version, selection, |object| {
             rows.push(ffi::TriggerRecord {
                 id: object.id,

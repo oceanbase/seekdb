@@ -1562,21 +1562,9 @@ ObString history_string(const rust::Vec<uint8_t> &value)
   return ObString(static_cast<int32_t>(value.size()), reinterpret_cast<const char *>(value.data()));
 }
 
-template <typename Record, typename Schema, typename Read, typename Fill>
-int read_simple_history(int64_t version, ObIArray<Schema> &schemas, const ObArray<SchemaKey> *keys,
-    uint64_t SchemaKey::*id, Read read, Fill fill)
+template <typename Record, typename Schema, typename Fill>
+int copy_history_rows(const rust::Vec<Record> &rows, ObIArray<Schema> &schemas, Fill fill)
 {
-  rust::Vec<uint64_t> ids;
-  schemas.reset();
-  if (keys != nullptr) {
-    if (keys->empty()) { return OB_SUCCESS; }
-    ids.reserve(keys->count());
-    for (int64_t i = 0; i < keys->count(); ++i) {
-      ids.push_back(keys->at(i).*id);
-    }
-  }
-  rust::Vec<Record> rows;
-  const int read_status = read(version, {ids.data(), ids.size()}, rows);
   ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
   Schema schema(&arena);
   int ret = OB_SUCCESS;
@@ -1588,7 +1576,26 @@ int read_simple_history(int64_t version, ObIArray<Schema> &schemas, const ObArra
       return ret;
     }
   }
-  return read_status;
+  return ret;
+}
+
+template <typename Record, typename Schema, typename Read, typename Fill>
+int read_simple_history(int64_t version, ObIArray<Schema> &schemas, const ObArray<SchemaKey> *keys,
+    uint64_t SchemaKey::*id, Read read, Fill fill)
+{
+  rust::Vec<uint64_t> ids;
+  schemas.reset();
+  if (keys != nullptr) {
+    if (keys->empty()) { return OB_SUCCESS; }
+    ids.reserve(keys->count());
+    for (const auto &key : *keys) {
+      ids.push_back(key.*id);
+    }
+  }
+  rust::Vec<Record> rows;
+  const int read_status = read(version, {ids.data(), ids.size()}, rows);
+  const int copy_status = copy_history_rows(rows, schemas, fill);
+  return copy_status == OB_SUCCESS ? read_status : copy_status;
 }
 
 int read_definition_history(int64_t version, ObIArray<ObSimpleUserSchema> &schemas,
@@ -1665,6 +1672,62 @@ int read_definition_history(int64_t version, ObIArray<ObSimpleTriggerSchema> &sc
         schema.set_database_id(row.database);
         return schema.set_trigger_name(history_string(row.name));
       });
+}
+
+int read_scoped_grant_history(int64_t version, ObIArray<ObColumnPriv> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::ColumnGrantRecord>(version, schemas, keys, &SchemaKey::column_priv_id_,
+      table_access::read_column_grants, [](const auto &row, ObColumnPriv &schema) {
+        schema.set_priv_id(row.id);
+        schema.set_user_id(row.user);
+        schema.set_priv_set(row.privileges);
+        int ret = OB_SUCCESS;
+        if (OB_FAIL(schema.set_database_name(history_string(row.database)))) {
+        } else if (OB_FAIL(schema.set_table_name(history_string(row.table)))) {
+        } else if (OB_FAIL(schema.set_column_name(history_string(row.column)))) {
+        }
+        return ret;
+      });
+}
+
+template <typename Schema>
+int read_scoped_grant_history(int64_t version, ObIArray<Schema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  constexpr bool routine = std::is_same_v<Schema, ObRoutinePriv>;
+  schemas.reset();
+  const auto bytes = [](const ObString &value) -> rust::Slice<const uint8_t> {
+    return {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
+  };
+  ObSEArray<table_access::NamedGrantKey, 8> requested;
+  if (keys != nullptr) {
+    if (keys->empty()) { return OB_SUCCESS; }
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(requested.reserve(keys->count()))) { return ret; }
+    for (const auto &key : *keys) {
+      const table_access::NamedGrantKey request{key.user_id_, static_cast<int64_t>(key.obj_type_),
+          routine ? bytes(key.database_name_) : rust::Slice<const uint8_t>{},
+          bytes(routine ? key.routine_name_ : key.obj_name_)};
+      if (OB_FAIL(requested.push_back(request))) { return ret; }
+    }
+  }
+  rust::Vec<table_access::NamedGrantRecord> rows;
+  const int read_status = table_access::read_named_grants(routine, version,
+      {requested.get_data(), static_cast<size_t>(requested.count())}, rows);
+  const int copy_status = copy_history_rows(rows, schemas, [](const auto &row, Schema &schema) {
+    schema.set_user_id(row.user);
+    schema.set_priv_set(row.privileges);
+    if constexpr (routine) {
+      schema.set_routine_type(row.kind);
+      const int ret = schema.set_database_name(history_string(row.database));
+      return ret == OB_SUCCESS ? schema.set_routine_name(history_string(row.name)) : ret;
+    } else {
+      schema.set_obj_type(static_cast<uint64_t>(row.kind));
+      return schema.set_obj_name(history_string(row.name));
+    }
+  });
+  return copy_status == OB_SUCCESS ? read_status : copy_status;
 }
 
 template<typename Schema>
@@ -1828,11 +1891,29 @@ int ObServerSchemaService::fetch_increment_schemas(
   if (OB_SUCC(ret)) {
     ret = load_changed_grants(all_keys.new_table_priv_keys_, simple_incre_schemas.simple_table_priv_schemas_);
   }
-  GET_BATCH_SCHEMAS(routine_priv, ObRoutinePriv, RoutinePrivKeys);
+  const auto load_changed_scoped_grants = [&](const auto &changed, auto &grants) {
+    schema_keys.reset();
+    int rc = convert_schema_keys_to_array(changed, schema_keys);
+    if (rc == OB_SUCCESS) {
+      lib::ob_sort(schema_keys.begin(), schema_keys.end(), SchemaKey::cmp_with_id);
+      rc = read_scoped_grant_history(schema_version, grants, &schema_keys);
+      if (rc == OB_SUCCESS && schema_keys.count() != grants.count()) {
+        rc = OB_ERR_UNEXPECTED;
+      }
+    }
+    return rc;
+  };
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_routine_priv_keys_, simple_incre_schemas.simple_routine_priv_schemas_);
+  }
   GET_BATCH_SCHEMAS(sys_priv, ObSysPriv, SysPrivKeys);
   GET_BATCH_SCHEMAS(obj_priv, ObObjPriv, ObjPrivKeys);
-  GET_BATCH_SCHEMAS(obj_mysql_priv, ObObjMysqlPriv, ObjMysqlPrivKeys);
-  GET_BATCH_SCHEMAS(column_priv, ObColumnPriv, ColumnPrivKeys);
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_obj_mysql_priv_keys_, simple_incre_schemas.simple_obj_mysql_priv_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_column_priv_keys_, simple_incre_schemas.simple_column_priv_schemas_);
+  }
 
   GET_BATCH_SCHEMAS(sys_variable, ObSimpleSysVariableSchema, SysVariableKeys);
   GET_BATCH_SCHEMAS(mock_fk_parent_table, ObSimpleMockFKParentTableSchema, MockFKParentTableKeys);
@@ -3154,15 +3235,11 @@ int ObServerSchemaService::refresh_runtime_full_schema(
       } else {
       }
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_routine_privs(
-          sql_client, schema_status, schema_version, routine_privs))) {
-        }
+        ret = read_scoped_grant_history(schema_version, routine_privs);
       }
 
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_column_privs(
-          sql_client, schema_status, schema_version, column_privs))) {
-        }
+        ret = read_scoped_grant_history(schema_version, column_privs);
       }
 
       if (OB_SUCC(ret)) {
@@ -3172,9 +3249,7 @@ int ObServerSchemaService::refresh_runtime_full_schema(
       }
 
       if (OB_SUCC(ret)) {
-        if (OB_FAIL(schema_service_->get_all_obj_mysql_privs(
-          sql_client, schema_status, schema_version, obj_mysql_privs))) {
-        }
+        ret = read_scoped_grant_history(schema_version, obj_mysql_privs);
       }
 
       const bool refresh_full_schema = true;

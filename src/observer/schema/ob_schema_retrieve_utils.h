@@ -355,10 +355,7 @@ public:
   RETRIEVE_SCHEMA_FUNC_DECLARE(user);
   RETRIEVE_SCHEMA_FUNC_DECLARE(database);
   RETRIEVE_SCHEMA_FUNC_DECLARE(outline);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(routine_priv);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(obj_mysql_priv);
   
-  RETRIEVE_SCHEMA_FUNC_DECLARE(column_priv);
   RETRIEVE_SCHEMA_FUNC_DECLARE(package);
   RETRIEVE_SCHEMA_FUNC_DECLARE(routine);
   RETRIEVE_SCHEMA_FUNC_DECLARE(trigger);
@@ -426,11 +423,6 @@ public:
                                   bool &is_deleted,
                                   ObRawObjPriv &raw_p_id,
                                   uint64_t &option);
-
-  template<typename T>
-  static int fill_obj_mysql_priv_schema(T &result,
-                                        ObObjMysqlPriv &obj_mysql_priv,
-                                        bool &is_deleted);
 
   template<typename T>
   static int fill_table_schema(const bool check_deleted, T &result,

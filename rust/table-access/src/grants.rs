@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Versioned database and table grants in the committed catalog.
+//! Versioned privilege records in the committed catalog.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::read::copy_text;
+use crate::{catalog::visit_schema_history, read::copy_text};
 use crate::{CatalogTable, Error, ProjectedRow, ReadStatement, Result};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,4 +174,191 @@ pub fn grants_at(
         (b.user as i64, &b.database, &b.table).cmp(&(a.user as i64, &a.database, &a.table))
     });
     Ok(grants)
+}
+
+pub struct ColumnGrant<'a> {
+    pub id: u64,
+    pub version: i64,
+    pub user: u64,
+    pub database: &'a [u8],
+    pub table: &'a [u8],
+    pub column: &'a [u8],
+    pub privileges: i64,
+}
+
+// On-disk all_priv bit order mapped to the ObPrivSet protocol.
+fn expand_mask(packed: i64, positions: &[u32]) -> i64 {
+    positions.iter().enumerate().fold(0, |mask, (disk, &bit)| {
+        mask | (((packed >> disk) & 1) << bit)
+    })
+}
+
+pub fn visit_column_grants(
+    statement: &ReadStatement<'_>,
+    version: i64,
+    ids: Option<&[u64]>,
+    mut consume: impl FnMut(ColumnGrant<'_>) -> Result<()>,
+) -> Result<()> {
+    let fields = [
+        "priv_id",
+        "schema_version",
+        "is_deleted",
+        "user_id",
+        "database_name",
+        "table_name",
+        "column_name",
+        "all_priv",
+    ];
+    visit_schema_history(
+        statement,
+        CatalogTable::ColumnPrivilegeHistory,
+        &fields,
+        version,
+        ids,
+        |id, version, row, newest| {
+            let grant = ColumnGrant {
+                id,
+                version,
+                user: row.integer(3)?.ok_or(Error::NullValue)? as u64,
+                database: row.bytes(4)?.ok_or(Error::NullValue)?,
+                table: row.bytes(5)?.ok_or(Error::NullValue)?,
+                column: row.bytes(6)?.ok_or(Error::NullValue)?,
+                privileges: expand_mask(row.integer(7)?.ok_or(Error::NullValue)?, &[9, 7, 8, 22]),
+            };
+            if newest {
+                consume(grant)?;
+            }
+            Ok(())
+        },
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NamedScope {
+    Routine,
+    MysqlObject,
+}
+
+#[derive(Clone, Copy)]
+pub struct NamedGrantKey<'a> {
+    pub user: u64,
+    pub kind: i64,
+    pub database: &'a [u8],
+    pub name: &'a [u8],
+}
+
+pub fn visit_named_grants(
+    statement: &ReadStatement<'_>,
+    scope: NamedScope,
+    version: i64,
+    keys: Option<&[NamedGrantKey<'_>]>,
+    mut consume: impl FnMut(NamedGrantKey<'_>, i64, i64) -> Result<()>,
+) -> Result<()> {
+    let (table, fields, bits): (_, &[&str], &[u32]) = match scope {
+        NamedScope::Routine => (
+            CatalogTable::RoutinePrivilegeHistory,
+            &[
+                "user_id",
+                "routine_type",
+                "schema_version",
+                "is_deleted",
+                "routine_name",
+                "all_priv",
+                "database_name",
+            ],
+            &[23, 30, 6],
+        ),
+        NamedScope::MysqlObject => (
+            CatalogTable::MysqlObjectPrivilegeHistory,
+            &[
+                "user_id",
+                "obj_type",
+                "schema_version",
+                "is_deleted",
+                "obj_name",
+                "all_priv",
+            ],
+            &[24, 25, 6],
+        ),
+    };
+    let mut previous = None;
+    let mut scan = |prefix| {
+        statement.scan_descending(table, prefix, fields, |row| {
+            let revision = row.integer(2)?.ok_or(Error::NullValue)?;
+            if revision > version {
+                return Ok(());
+            }
+            let user = row.integer(0)?.ok_or(Error::NullValue)?;
+            let kind = row.integer(1)?.ok_or(Error::NullValue)?;
+            let name = row.bytes(4)?.ok_or(Error::NullValue)?;
+            let database = if scope == NamedScope::Routine {
+                row.bytes(6)?.ok_or(Error::NullValue)?
+            } else {
+                &[]
+            };
+            if let Some(keys) = keys {
+                let mut requested = false;
+                for key in keys {
+                    if key.user == user as u64 && key.kind == kind && key.database == database {
+                        let matches = match scope {
+                            NamedScope::Routine => key.name == name,
+                            NamedScope::MysqlObject => row.text_equals(4, key.name)?,
+                        };
+                        if matches {
+                            requested = true;
+                            break;
+                        }
+                    }
+                }
+                if !requested {
+                    return Ok(());
+                }
+            }
+            let deleted = row.integer(3)?.ok_or(Error::NullValue)? != 0;
+            let mask = if deleted {
+                None
+            } else {
+                let packed = row.integer(5)?;
+                let packed = match scope {
+                    NamedScope::Routine => packed.ok_or(Error::NullValue)?,
+                    NamedScope::MysqlObject => packed.unwrap_or_default(),
+                };
+                Some(expand_mask(packed, bits))
+            };
+            let key = (user, kind, database, name);
+            if previous
+                .as_ref()
+                .is_some_and(|(u, k, db, n): &(i64, i64, Vec<u8>, Vec<u8>)| {
+                    (*u, *k, db.as_slice(), n.as_slice()) == key
+                })
+            {
+                return Ok(());
+            }
+            previous = Some((user, kind, copy_text(database)?, copy_text(name)?));
+            if let Some(mask) = mask {
+                consume(
+                    NamedGrantKey {
+                        user: user as u64,
+                        kind,
+                        database,
+                        name,
+                    },
+                    revision,
+                    mask,
+                )?;
+            }
+            Ok(())
+        })
+    };
+    if let Some(keys) = keys {
+        let mut users: Vec<_> = keys.iter().map(|key| key.user as i64).collect();
+        users.sort_unstable();
+        users.dedup();
+        for user in users.into_iter().rev() {
+            scan(Some(user))?;
+        }
+        Ok(())
+    } else {
+        scan(None)
+    }
 }

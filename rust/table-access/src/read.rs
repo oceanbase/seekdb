@@ -40,8 +40,11 @@ pub enum CatalogTable {
     TimeZoneTypes = 1051,
     ConstraintColumnHistory = 1053,
     TabletMapping = 1070,
+    RoutinePrivilegeHistory = 1102,
+    ColumnPrivilegeHistory = 1108,
     VectorTasks = 1124,
     VectorTaskHistory = 1125,
+    MysqlObjectPrivilegeHistory = 1134,
     DdlOperationsByType = 100006,
 }
 
