@@ -308,8 +308,6 @@ struct InitialSchedulerJobs
       } else if (OB_FAIL(indexes.push_back(0))) {
       } else if (OB_FAIL(indexes.push_back(1))) {
       } else if (OB_FAIL(self.catalog.insert(OB_ALL_SCHEDULER_JOB_TID, ObArrayWrap<BootstrapCatalogRow>(rows, 2), indexes))) {
-      } else {
-        self.scheduler.notify_scheduler();
       }
     }
     return ret;
@@ -344,16 +342,14 @@ int insert_initial_stat_preferences(const RuntimeBootstrapCatalog &catalog,
   return ret;
 }
 
-int init_runtime_optimizer_stats(const RuntimeBootstrapCatalog &catalog, const ObSysVariableSchema &variables)
+int init_runtime_optimizer_stats(const RuntimeBootstrapCatalog &catalog, const ObSysVariableSchema &variables,
+    query::ObISchedulerService &scheduler)
 {
   int ret = OB_SUCCESS;
-  auto *scheduler = share::server_service<query::ObISchedulerService>();
   ObSEArray<InitialStatPreference, 32> preferences;
-  if (OB_ISNULL(scheduler)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ObDbmsStatsPreferences::get_initial_global_preferences(preferences))) {
+  if (OB_FAIL(ObDbmsStatsPreferences::get_initial_global_preferences(preferences))) {
   } else {
-    InitialSchedulerJobs jobs{catalog, *scheduler};
+    InitialSchedulerJobs jobs{catalog, scheduler};
     if (OB_FAIL(ObDbmsStatsMaintenanceWindow::visit_initial_jobs(variables, &InitialSchedulerJobs::insert, &jobs))) {
     } else if (OB_FAIL(insert_initial_stat_preferences(catalog, preferences))) {
     }
@@ -503,9 +499,12 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
     const ObIArray<ObTableSchema> &table_schemas)
 {
   int ret = OB_SUCCESS;
+  auto *scheduler = share::server_service<query::ObISchedulerService>();
   ObSchemaStatusProxy *schema_status_proxy = GCTX.schema_status_proxy_;
   ObRefreshSchemaStatus runtime_status(OB_INVALID_TIMESTAMP, OB_INVALID_VERSION);
   if (OB_FAIL(check_inner_stat())) {
+  } else if (OB_ISNULL(scheduler)) {
+    ret = OB_NOT_INIT;
   } else if (OB_ISNULL(schema_status_proxy)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_status_proxy->set_runtime_schema_status(runtime_status))) {
@@ -522,7 +521,7 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
         if (OB_FAIL(init_system_variables(runtime_schema, sys_variable))) {
         } else if (OB_FAIL(insert_bootstrap_system_variables(sys_variable, schema_version, catalog))) {
         } else if (OB_FAIL(init_runtime_databases(runtime_schema, *schema_service_, catalog))) {
-        } else if (OB_FAIL(init_runtime_optimizer_stats(catalog, sys_variable))) {
+        } else if (OB_FAIL(init_runtime_optimizer_stats(catalog, sys_variable, *scheduler))) {
         } else if (OB_FAIL(insert_initial_user(catalog, *schema_service_))) {
         } else if (OB_FAIL(insert_initial_freeze(catalog))) {
         } else if (OB_FAIL(insert_initial_srs(catalog))) {
@@ -534,6 +533,9 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
       LOG_INFO("finish runtime bootstrap transaction", "is_commit", OB_SUCC(ret), K(ret));
       return ret;
     });
+    if (OB_SUCC(ret)) {
+      scheduler->notify_scheduler();
+    }
   }
   return ret;
 }

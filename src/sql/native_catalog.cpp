@@ -16,18 +16,9 @@
 
 #include <new>
 #include "common/ob_range.h"
-#include "data_plane/access/ob_table_param.h"
-#include "data_plane/access/ob_table_scan_access.h"
-#include "data_plane/access/ob_table_scan_param.h"
-#include "data_plane/access/ob_tablet_scan.h"
 #include "data_plane/blocksstable/ob_datum_row.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
-#include "data_plane/transaction/ob_tx_control.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "lib/time/ob_time_utility.h"
-#include "query/engine/basic/ob_pushdown_filter.h"
-#include "rust/config.h"
-#include "share/ob_share_util.h"
+#include "share/ob_core_table_cells.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_column_schema.h"
 #include "share/schema/ob_multi_version_schema_service.h"
@@ -155,33 +146,22 @@ int read_catalog_history(ObSchemaGetterGuard &guard,
     int (*build_schema)(ObTableSchema &), uint64_t prefix,
     const char *const (&fields)[Count], Consume consume)
 {
-  using namespace data_plane;
-  using namespace storage;
-  using namespace transaction;
   if (prefix > INT64_MAX) {
     return OB_INVALID_ARGUMENT;
   }
   int ret = OB_SUCCESS;
-  auto *scanner = share::server_service<ObITabletScan>();
-  auto *transactions = query_transaction_service();
   ObArenaAllocator arena(ObMemAttr("CatalogHistory"));
   ObTableSchema history(&arena);
-  ObTableParam table_param(arena);
-  ObTableScanParam scan;
-  ObTxDesc *transaction = nullptr;
-  ObNewRowIterator *iterator = nullptr;
-  bool started = false;
-  ObTxParam options;
+  ObSEArray<uint64_t, Count> columns;
   ObObj first[3];
   ObObj last[3];
   ObNewRange range;
+  int64_t runtime_version = 0;
 
-  if (OB_ISNULL(scanner) || OB_ISNULL(transactions)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(build_schema(history))) {
+  if (OB_FAIL(build_schema(history))) {
   } else if (prefix != 0 && (history.get_rowkey_column_num() < 1 || history.get_rowkey_column_num() > 3)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(share::ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), scan.timeout_))) {
+  } else if (OB_FAIL(guard.get_schema_version(runtime_version))) {
   } else {
     for (const char *field : fields) {
       if (OB_FAIL(ret)) {
@@ -190,7 +170,7 @@ int read_catalog_history(ObSchemaGetterGuard &guard,
       const auto *column = history.get_column_schema(field);
       if (OB_ISNULL(column)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(scan.column_ids_.push_back(column->get_column_id()))) {
+      } else if (OB_FAIL(columns.push_back(column->get_column_id()))) {
       }
     }
   }
@@ -210,62 +190,7 @@ int read_catalog_history(ObSchemaGetterGuard &guard,
       range.border_flag_.set_inclusive_start();
       range.border_flag_.set_inclusive_end();
     }
-    options.access_mode_ = ObTxAccessMode::RD_ONLY;
-    options.timeout_us_ = scan.timeout_ - ObTimeUtility::current_time();
-    scan.tablet_id_ = history.get_tablet_id();
-    scan.index_id_ = history.get_table_id();
-    scan.schema_version_ = share::OB_CORE_SCHEMA_VERSION;
-    scan.allocator_ = &arena;
-    scan.scan_allocator_ = &arena;
-    scan.table_param_ = &table_param;
-    scan.reserved_cell_count_ = scan.column_ids_.count();
-    if (options.timeout_us_ <= 0) {
-      ret = OB_TIMEOUT;
-    } else if (OB_FAIL(guard.get_schema_version(scan.runtime_schema_version_))) {
-    } else if (OB_FAIL(scan.key_ranges_.push_back(range))) {
-    } else if (OB_FAIL(table_param.convert(history, scan.column_ids_, ObStoragePushdownFlag()))) {
-    } else if (OB_FAIL(transactions->acquire_tx(transaction))) {
-    } else if (OB_FAIL(transactions->start_tx(*transaction, options))) {
-    } else {
-      started = true;
-      prepare_tx_for_statement(*transaction);
-      scan.tx_id_ = tx_desc_id(transaction);
-      scan.tx_seq_base_ = tx_desc_seq_base(transaction);
-      if (OB_FAIL(transactions->get_read_snapshot(*transaction, ObTxIsolationLevel::RC, scan.timeout_, scan.snapshot_))) {
-      } else if (OB_FAIL(scanner->table_scan(scan, iterator))) {
-      }
-    }
-  }
-
-  while (OB_SUCC(ret)) {
-    blocksstable::ObDatumRow *row = nullptr;
-    if (OB_FAIL(table_scan_next_datum_row(iterator, row))) {
-    } else if (OB_ISNULL(row) || row->get_column_count() != scan.column_ids_.count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ret = consume(row->storage_datums_);
-    }
-  }
-  if (OB_ITER_END == ret) {
-    ret = OB_SUCCESS;
-  }
-  if (nullptr != iterator) {
-    const int reverted = scanner->revert_scan_iter(iterator);
-    if (OB_SUCC(ret)) {
-      ret = reverted;
-    }
-  }
-  if (nullptr != transaction) {
-    if (started) {
-      const int rolled_back = transactions->rollback_tx(*transaction, scan.timeout_);
-      if (OB_SUCC(ret)) {
-        ret = rolled_back;
-      }
-    }
-    const int released = transactions->release_tx(*transaction);
-    if (OB_SUCC(ret)) {
-      ret = released;
-    }
+    ret = share::scan_catalog_rows(history, runtime_version, range, columns, consume);
   }
   return ret;
 }

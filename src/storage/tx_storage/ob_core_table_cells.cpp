@@ -105,38 +105,20 @@ ObString decimal_cell(int64_t value, char (&buffer)[32])
   return ObString(static_cast<int32_t>(converted.ptr - buffer), buffer);
 }
 
-int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<CoreTableCell> &cells,
-    ObIArray<StoredCoreCell> &stored, transaction::ObTxDesc &tx, const ObTableSchema &schema,
-    const transaction::ObTxReadSnapshot &snapshot, const ObIArray<uint64_t> &columns,
-    ObIAllocator &arena, int64_t deadline)
+int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
+    int64_t physical_schema_version, int64_t runtime_schema_version,
+    const ObNewRange &range, const ObIArray<uint64_t> &columns,
+    const transaction::ObTxReadSnapshot &snapshot, ObIAllocator &arena, int64_t deadline,
+    const std::function<int(const ObStorageDatum *)> &consume)
 {
   int ret = OB_SUCCESS;
   auto *service = share::server_service<ObITabletScan>();
   ObTableParam table_param(arena);
   ObTableScanParam scan;
-  ObNewRange range;
-  ObObj start[3];
-  ObObj end[3];
-  start[0].set_varchar(table);
-  start[0].set_collation_type(schema.get_column_schema(columns.at(0))->get_collation_type());
-  end[0] = start[0];
-  for (int i = 1; i < 3; ++i) {
-    start[i].set_min_value();
-    end[i].set_max_value();
-  }
-  if (row_id > 0) {
-    start[1].set_int(row_id);
-    end[1].set_int(row_id);
-  }
-  range.table_id_ = schema.get_table_id();
-  range.start_key_.assign(start, 3);
-  range.end_key_.assign(end, 3);
-  range.border_flag_.set_inclusive_start();
-  range.border_flag_.set_inclusive_end();
   scan.tablet_id_ = schema.get_tablet_id();
   scan.index_id_ = schema.get_table_id();
-  scan.schema_version_ = schema.get_schema_version();
-  scan.runtime_schema_version_ = OB_CORE_SCHEMA_VERSION;
+  scan.schema_version_ = physical_schema_version;
+  scan.runtime_schema_version_ = runtime_schema_version;
   scan.timeout_ = deadline;
   scan.allocator_ = &arena;
   scan.scan_allocator_ = &arena;
@@ -159,34 +141,7 @@ int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<
     } else if (OB_ISNULL(row) || row->get_column_count() != columns.count()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      const auto *data = row->storage_datums_;
-      const int64_t id = data[ROW_ID].get_int();
-      if (id <= 0 || (row_id != 0 && row_id != id)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        row_id = id;
-        for (int64_t i = 0; i < cells.count(); ++i) {
-          if (data[COLUMN_NAME].get_string() == ObString::make_string(cells.at(i).name)) {
-            const ObString value = data[CELL_VALUE].is_null() ? ObString() : data[CELL_VALUE].get_string();
-            auto &entry = stored.at(i);
-            if (entry.present || value.empty()) {
-              ret = OB_INVALID_DATA;
-            } else {
-              const auto parsed = std::from_chars(value.ptr(), value.ptr() + value.length(), entry.value);
-              if (parsed.ec != std::errc{} || parsed.ptr != value.ptr() + value.length()) {
-                ret = OB_INVALID_DATA;
-              } else {
-                entry.present = true;
-                entry.null_created = data[CREATED].is_null();
-                if (!entry.null_created) {
-                  entry.created = data[CREATED].get_int();
-                }
-              }
-            }
-            break;
-          }
-        }
-      }
+      ret = consume(row->storage_datums_);
     }
   }
   if (ret == OB_ITER_END) {
@@ -199,6 +154,64 @@ int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<
     }
   }
   return ret;
+}
+
+int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<CoreTableCell> &cells,
+    ObIArray<StoredCoreCell> &stored, transaction::ObTxDesc &tx, const ObTableSchema &schema,
+    const transaction::ObTxReadSnapshot &snapshot, const ObIArray<uint64_t> &columns,
+    ObIAllocator &arena, int64_t deadline)
+{
+  ObNewRange range;
+  ObObj start[3];
+  ObObj end[3];
+  start[0].set_varchar(table);
+  start[0].set_collation_type(schema.get_column_schema(columns.at(0))->get_collation_type());
+  end[0] = start[0];
+  for (int i = 1; i < 3; ++i) {
+    start[i].set_min_value();
+    end[i].set_max_value();
+  }
+  if (row_id > 0) {
+    start[1].set_int(row_id);
+    end[1].set_int(row_id);
+  }
+  range.table_id_ = schema.get_table_id();
+  range.start_key_.assign(start, 3);
+  range.end_key_.assign(end, 3);
+  range.border_flag_.set_inclusive_start();
+  range.border_flag_.set_inclusive_end();
+  return visit_catalog_rows(tx, schema, schema.get_schema_version(), OB_CORE_SCHEMA_VERSION,
+      range, columns, snapshot, arena, deadline, [&](const ObStorageDatum *data) {
+    int ret = OB_SUCCESS;
+    const int64_t id = data[ROW_ID].get_int();
+    if (id <= 0 || (row_id != 0 && row_id != id)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      row_id = id;
+      for (int64_t i = 0; i < cells.count(); ++i) {
+        if (data[COLUMN_NAME].get_string() == ObString::make_string(cells.at(i).name)) {
+          const ObString value = data[CELL_VALUE].is_null() ? ObString() : data[CELL_VALUE].get_string();
+          auto &entry = stored.at(i);
+          if (entry.present || value.empty()) {
+            ret = OB_INVALID_DATA;
+          } else {
+            const auto parsed = std::from_chars(value.ptr(), value.ptr() + value.length(), entry.value);
+            if (parsed.ec != std::errc{} || parsed.ptr != value.ptr() + value.length()) {
+              ret = OB_INVALID_DATA;
+            } else {
+              entry.present = true;
+              entry.null_created = data[CREATED].is_null();
+              if (!entry.null_created) {
+                entry.created = data[CREATED].get_int();
+              }
+            }
+          }
+          break;
+        }
+      }
+    }
+    return ret;
+  });
 }
 
 int get_projection(const ObTableSchema &schema, const char *const *names, int64_t count,
@@ -607,6 +620,27 @@ int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline, c
     }
   }
   return ret;
+}
+
+int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_version,
+    const ObNewRange &range, const ObIArray<uint64_t> &columns,
+    const std::function<int(const ObStorageDatum *)> &consume)
+{
+  return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+    int ret = OB_SUCCESS;
+    auto *transactions = query_transaction_service();
+    ObArenaAllocator arena("CatalogScan");
+    transaction::ObTxReadSnapshot snapshot;
+    prepare_tx_for_statement(tx);
+    if (OB_ISNULL(transactions)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC,
+                   deadline, snapshot))) {
+    } else if (OB_FAIL(visit_catalog_rows(tx, schema, OB_CORE_SCHEMA_VERSION, runtime_schema_version,
+                   range, columns, snapshot, arena, deadline, consume))) {
+    }
+    return ret;
+  });
 }
 
 int seed_core_table_cells(const char *table, const ObArrayWrap<CoreTableCell> &cells)

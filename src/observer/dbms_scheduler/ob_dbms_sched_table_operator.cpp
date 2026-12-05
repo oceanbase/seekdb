@@ -21,6 +21,11 @@
 #include "ob_dbms_sched_table_operator.h"
 #include "ob_dbms_sched_job_utils.h"
 #include "query/scheduler/ob_scheduler_job.h"
+#include "common/ob_range.h"
+#include "data_plane/blocksstable/ob_storage_datum.h"
+#include "share/inner_table/ob_inner_table_schema.h"
+#include "share/ob_core_table_cells.h"
+#include "share/schema/ob_multi_version_schema_service.h"
 #include "share/ob_dml_sql_splicer.h"
 
 namespace oceanbase
@@ -265,14 +270,14 @@ int ObDBMSSchedTableOperator::check_job_can_running(int64_t alive_job_count, boo
   return ret;
 }
 
-int ObDBMSSchedTableOperator::extract_info(
-  sqlclient::ObMySQLResult &result,
-  ObIAllocator &allocator, ObDBMSSchedJobInfo &job_info)
+namespace
+{
+template <typename Row>
+int extract_job_info(Row &result, ObIAllocator &allocator, ObDBMSSchedJobInfo &job_info)
 {
   int ret = OB_SUCCESS;
   ObDBMSSchedJobInfo job_info_local;
 
-  
   EXTRACT_INT_FIELD_MYSQL(result, "job", job_info_local.job_, uint64_t);
   EXTRACT_INT_FIELD_MYSQL(result, "user_id", job_info_local.user_id_, uint64_t);
   if (OB_ERR_NULL_VALUE == ret || OB_ERR_COLUMN_NOT_FOUND == ret) {
@@ -310,18 +315,6 @@ do {                                                                  \
   }                                                                   \
 } while (false)
 
-#define EXTRACT_NUMBER_FIELD_MYSQL_SKIP_RET(result, col_name, v)      \
-do {                                                                  \
-  common::number::ObNumber nmb_val;                                   \
-  OZ ((result).get_number(col_name, nmb_val));                        \
-  if (OB_ERR_NULL_VALUE == ret || OB_ERR_COLUMN_NOT_FOUND == ret) {   \
-    ret = OB_SUCCESS;                                                 \
-    v = static_cast<int64_t>(0);                                     \
-  } else if (OB_SUCCESS == ret) {                                     \
-    OZ (nmb_val.extract_valid_int64_with_trunc(v));                  \
-  }                                                                   \
-} while (false)
-
   EXTRACT_TIMESTAMP_FIELD_MYSQL_SKIP_RET(result, "gmt_modified", job_info_local.last_modify_);
   //lowner not used
   //powner not used
@@ -335,7 +328,6 @@ do {                                                                  \
   EXTRACT_TIMESTAMP_FIELD_MYSQL_SKIP_RET(result, "end_date", job_info_local.end_date_);
   EXTRACT_TIMESTAMP_FIELD_MYSQL_SKIP_RET(result, "this_exec_date", job_info_local.this_exec_date_);
 
-#undef EXTRACT_NUMBER_FIELD_MYSQL_SKIP_RET
 #undef EXTRACT_TIMESTAMP_FIELD_MYSQL_SKIP_RET
 
   EXTRACT_VARCHAR_FIELD_MYSQL_SKIP_RET(result, "interval#", job_info_local.interval_);
@@ -369,6 +361,88 @@ do {                                                                  \
   EXTRACT_VARCHAR_FIELD_MYSQL_SKIP_RET(result, "this_exec_trace_id", job_info_local.this_exec_trace_id_);
   OZ (job_info.deep_copy(allocator, job_info_local));
   return ret;
+}
+
+class SchedulerCatalogRow
+{
+public:
+  SchedulerCatalogRow(const ObTableSchema &schema, const ObIArray<uint64_t> &columns,
+      const blocksstable::ObStorageDatum *row) : schema_(schema), columns_(columns), row_(row) {}
+
+  int get_obj(const char *name, ObObj &value) const
+  {
+    const auto *column = schema_.get_column_schema(name);
+    if (nullptr != column) {
+      for (int64_t i = 0; i < columns_.count(); ++i) {
+        if (columns_.at(i) == column->get_column_id()) {
+          return row_[i].to_obj_enhance(value, column->get_meta_type());
+        }
+      }
+    }
+    return OB_ERR_COLUMN_NOT_FOUND;
+  }
+
+  int get_int(const char *name, int64_t &value) const
+  {
+    int ret = OB_SUCCESS;
+    ObObj cell;
+    if (OB_FAIL(get_obj(name, cell))) {
+    } else if (cell.is_null()) {
+      ret = OB_ERR_NULL_VALUE;
+    } else {
+      ret = cell.get_int(value);
+    }
+    return ret;
+  }
+
+  int get_bool(const char *name, bool &value) const
+  {
+    int ret = OB_SUCCESS;
+    ObObj cell;
+    if (OB_FAIL(get_obj(name, cell))) {
+    } else if (cell.is_null()) {
+      ret = OB_ERR_NULL_VALUE;
+    } else {
+      ret = cell.get_bool(value);
+    }
+    return ret;
+  }
+
+  int get_varchar(const char *name, ObString &value) const
+  {
+    int ret = OB_SUCCESS;
+    ObObj cell;
+    if (OB_FAIL(get_obj(name, cell))) {
+    } else if (cell.is_null()) {
+      ret = OB_ERR_NULL_VALUE;
+    } else {
+      ret = cell.get_varchar(value);
+    }
+    return ret;
+  }
+
+private:
+  const ObTableSchema &schema_;
+  const ObIArray<uint64_t> &columns_;
+  const blocksstable::ObStorageDatum *row_;
+};
+
+bool equal_scheduler_text(const ObObj &value, const ObString &text)
+{
+  if (value.is_null()) {
+    return false;
+  }
+  const ObString bytes = value.get_string();
+  return 0 == ObCharset::strcmpsp(value.get_collation_type(), bytes.ptr(), bytes.length(),
+      text.ptr(), text.length(), false);
+}
+} // namespace
+
+int ObDBMSSchedTableOperator::extract_info(
+  sqlclient::ObMySQLResult &result,
+  ObIAllocator &allocator, ObDBMSSchedJobInfo &job_info)
+{
+  return extract_job_info(result, allocator, job_info);
 }
 
 int ObDBMSSchedTableOperator::get_dbms_sched_job_is_killed(const ObDBMSSchedJobInfo &job_info, bool &is_killed)
@@ -441,37 +515,40 @@ int ObDBMSSchedTableOperator::get_dbms_sched_job_infos_in_runtime(
   ObIAllocator &allocator, ObIArray<ObDBMSSchedJobInfo> &job_infos)
 {
   int ret = OB_SUCCESS;
-  ObSqlString sql;
-
-  CK (OB_NOT_NULL(sql_proxy_));
-
-  OZ (sql.append_fmt("select * from %s where job > 0 and job_name != \'%s\' and (state is NULL or state != \'%s\')",
-      OB_ALL_SCHEDULER_JOB_TNAME,
-      "__dummy_guard",
-      "COMPLETED"));
-
-  if (OB_SUCC(ret)) {
-    SMART_VAR(ObMySQLProxy::MySQLResult, result) {
-      if (OB_FAIL(sql_proxy_->read(result, sql.ptr()))) {
-      } else if (OB_ISNULL(result.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        do {
-          if (OB_FAIL(result.get_result()->next())) {
-          } else {
-            ObDBMSSchedJobInfo job_info;
-            OZ (extract_info(*(result.get_result()), allocator, job_info));
-            if (OB_SUCC(ret)) {
-              ObDBMSSchedJobUtils::upgrade_legacy_func_type(*sql_proxy_, job_info);
-            }
-            OZ (job_infos.push_back(job_info));
+  ObArenaAllocator arena("SchedulerScan");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, 48> columns;
+  ObNewRange range;
+  int64_t runtime_schema_version = OB_INVALID_VERSION;
+  if (OB_FAIL(ObInnerTableSchema::all_scheduler_job_schema(schema))) {
+  } else if (OB_FAIL(schema.get_column_ids(columns))) {
+  } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_refreshed_schema_version(
+                 runtime_schema_version, true))) {
+  } else {
+    range.table_id_ = schema.get_table_id();
+    range.set_whole_range();
+    ret = scan_catalog_rows(schema, runtime_schema_version, range, columns,
+        [&](const blocksstable::ObStorageDatum *data) {
+      int ret = OB_SUCCESS;
+      SchedulerCatalogRow row(schema, columns, data);
+      int64_t job_id = 0;
+      ObObj name;
+      ObObj state;
+      if (OB_FAIL(row.get_int("job", job_id))) {
+      } else if (job_id > 0) {
+        if (OB_FAIL(row.get_obj("job_name", name))) {
+        } else if (OB_FAIL(row.get_obj("state", state))) {
+        } else if (!equal_scheduler_text(name, ObString("__dummy_guard"))
+                   && !equal_scheduler_text(state, ObString("COMPLETED"))) {
+          ObDBMSSchedJobInfo info;
+          if (OB_FAIL(extract_job_info(row, allocator, info))) {
+          } else if (OB_FAIL(job_infos.push_back(info))) {
           }
-        } while (OB_SUCC(ret));
-        ret = OB_ITER_END == ret ? OB_SUCCESS : ret;
+        }
       }
-    }
+      return ret;
+    });
   }
-
   return ret;
 }
 

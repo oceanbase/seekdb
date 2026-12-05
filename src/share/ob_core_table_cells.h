@@ -21,6 +21,21 @@
 #include "lib/container/ob_array_wrap.h"
 #include "lib/string/ob_string.h"
 
+namespace oceanbase::blocksstable
+{
+struct ObStorageDatum;
+}
+
+namespace oceanbase::common
+{
+class ObNewRange;
+}
+
+namespace oceanbase::share::schema
+{
+class ObTableSchema;
+}
+
 namespace oceanbase::transaction
 {
 class ObTxDesc;
@@ -45,6 +60,11 @@ struct CoreTableBootstrapRow
 
 int insert_core_table_bootstrap_rows(const common::ObArrayWrap<CoreTableBootstrapRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
+
+// The callback borrows the projected row until it returns.
+int scan_catalog_rows(const schema::ObTableSchema &schema, int64_t runtime_schema_version,
+    const common::ObNewRange &range, const common::ObIArray<uint64_t> &columns,
+    const std::function<int(const blocksstable::ObStorageDatum *)> &consume);
 
 // Seed the single logical row in a bootstrap-owned key range. Existing cells
 // must match. An empty range starts at physical row ID 1.
