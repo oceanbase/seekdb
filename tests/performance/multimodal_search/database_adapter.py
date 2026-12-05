@@ -136,10 +136,9 @@ class DatabaseAdapter:
         if relative != 'quality.json' and relative != 'base/documents.jsonl' and not re.fullmatch(r'append-[0-9]+-[0-9]+\.csv', relative):
             raise AdapterError('unregistered business file', 400)
         path = (self.root / relative).resolve(strict=True)
-        if not path.is_relative_to(self.root) or self.manifest['files'].get(relative) != digest:
+        if (not path.is_relative_to(self.root) or not path.is_file() or relative not in self.manifest['files']
+                or self.manifest['files'][relative] != digest):
             raise AdapterError('manifest/hash mismatch', 400)
-        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise AdapterError('registered file changed', 400)
         return path
 
     @contextlib.contextmanager

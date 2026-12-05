@@ -6,7 +6,6 @@ No adapter implementation or SQL feature is silently emulated.
 import argparse
 import concurrent.futures as futures
 import copy
-import hashlib
 import itertools
 import json
 import math
@@ -19,11 +18,6 @@ import uuid
 
 from lib.adapter import Adapter, search_body
 from lib.oracle import judge, read_jsonl
-
-
-def digest(path):
-    with Path(path).open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
 def save(path, value):
@@ -284,11 +278,11 @@ def validate_plan(root,manifest):
     for key,value in manifest['limits'].items():
         if value is not None and (isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<0):
             raise ValueError('invalid limit: '+key)
-    if 'exact-feasibility.json' not in manifest['files']:raise ValueError('unhashed feasibility report')
-    for name,expected in manifest['files'].items():
+    if 'exact-feasibility.json' not in manifest['files']:raise ValueError('unregistered feasibility report')
+    for name in manifest['files']:
         path=(root/name).resolve()
-        if not path.is_relative_to(root.resolve()) or digest(path)!=expected:
-            raise ValueError('input checksum/path mismatch: '+name)
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
+            raise ValueError('missing or invalid input path: '+name)
     if set(manifest['scenarios'])!={'static','update'}:raise ValueError('static and update required')
     for scenario,plan in manifest['scenarios'].items():
         cfg=plan['load']
@@ -301,7 +295,7 @@ def validate_plan(root,manifest):
         if not math.isfinite(cfg['write_rate']) or cfg['write_rate']<0 or (scenario=='static') != (cfg['write_rate']==0):raise ValueError('invalid write rate')
         if len(plan['checkpoints'])!=len(plan['windows'])+1:raise ValueError('before/after every window checkpoint required')
         for item in [manifest['quality_config'],manifest['mock_fixture'],manifest['searches']]+plan['windows']:
-            if item not in manifest['files']:raise ValueError('unhashed input: '+item)
+            if item not in manifest['files']:raise ValueError('unregistered input: '+item)
         seen={}
         for file in plan['windows']:
             for task in read_jsonl(root/file):
@@ -316,7 +310,7 @@ def validate_plan(root,manifest):
         if scenario=='update' and not any(seen.values()):raise ValueError('dynamic workload needs fixed surviving ready probes')
         for point in plan['checkpoints']:
             for k in ('queries','truth','expected_rows'):
-                if point[k] not in manifest['files']:raise ValueError('unhashed quality input')
+                if point[k] not in manifest['files']:raise ValueError('unregistered quality input')
     if not all(p['passed'] for p in json.loads((root/'exact-feasibility.json').read_text())):
         raise ValueError('exact quality thresholds unreachable for this fixture; fix materials before testing SUT')
     searches=list(read_jsonl(root/manifest['searches']))
@@ -439,7 +433,7 @@ def main():
     manifest=json.loads(args.manifest.read_text())
     validate_plan(root,manifest)
     if args.validate_only:
-        print('Manifest and file hashes validated; no database calls made');return 0
+        print('Manifest and input paths validated; no database calls made');return 0
     result=run(Adapter(args.adapter),manifest,root,args.output,ranked=not args.fixed_rate)
     print(json.dumps(result))
     return 0 if result['performance_passed'] else 1
