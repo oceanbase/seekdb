@@ -46,6 +46,7 @@
 #include "rust/table_access.h"
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
+#include "share/ob_i_lob_read_service.h"
 #include "share/ob_lob_access_utils.h"
 #include "share/ob_share_util.h"
 #include "share/ob_schema_version_info.h"
@@ -1946,8 +1947,10 @@ int32_t visit_rows(const EngineStatement &statement, uint64_t table_id,
   }
   if (OB_SUCC(ret)) {
     bool done = false;
+    ObArenaAllocator payloads("CatalogPayload");
     ret = visit_catalog_rows(statement.descriptor(), schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
         range, columns, statement.snapshot(), arena, statement.deadline_micros(), [&](const ObStorageDatum *row) {
+      payloads.reuse();
       for (int64_t i = 0; i < cells.count(); ++i) {
         auto &cell = cells.at(i);
         // Each borrowed field is valid only during this synchronous visit.
@@ -1970,7 +1973,20 @@ int32_t visit_rows(const EngineStatement &statement, uint64_t table_id,
           cell.integer = row[i].get_timestamp();
         } else {
           cell.kind = CellKind::Bytes;
-          const auto value = row[i].get_string();
+          auto value = row[i].get_string();
+          if (ob_is_text_tc(types.at(i)) && (row[i].has_lob_header() || row[i].is_outrow())) {
+            auto *lob = share::server_service<ObILobReadService>();
+            if (lob == nullptr) {
+              return OB_NOT_INIT;
+            }
+            const auto *column = schema.get_column_schema(columns.at(i));
+            const ObLobReadOptions options(*lob, statement.deadline_micros());
+            const int code = lob_helper::read_real_string_data(
+                &payloads, types.at(i), column->get_collation_type(), true, value, &options);
+            if (code != OB_SUCCESS) {
+              return code;
+            }
+          }
           cell.bytes = {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
         }
       }

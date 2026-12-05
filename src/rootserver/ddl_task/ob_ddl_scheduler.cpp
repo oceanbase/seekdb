@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX RS
 
 #include "ob_ddl_scheduler.h"
+#include "rust/table_access.h"
 #include <inttypes.h>
 #include "rootserver/ddl_task/ob_drop_fts_index_task.h"
 #include "rootserver/ddl_task/ob_drop_vec_index_task.h"
@@ -2277,17 +2278,15 @@ int ObDDLScheduler::insert_task_record(
 int ObDDLScheduler::recover_task()
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(GCTX.sql_proxy_) || OB_ISNULL(GCTX.schema_service_)) {
+  } else if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObSqlString sql_string;
     ObArray<ObDDLTaskRecord> task_records;
     ObArenaAllocator allocator(lib::ObLabel("DdlTasRecord"));
     bool write_enabled = true;
-    if (OB_FAIL(ObDDLTaskRecordOperator::get_all_ddl_task_record(*GCTX.sql_proxy_, allocator, task_records))) {
+    if (OB_FAIL(ObDDLTaskRecordOperator::get_ddl_recovery_records(allocator, task_records))) {
     } else if (OB_FAIL(ObShareUtil::is_server_write_enabled(write_enabled))) {
     } else if (!write_enabled) {
       LOG_INFO("server is read-only, skip schedule ddl task", K(write_enabled));
@@ -2296,32 +2295,16 @@ int ObDDLScheduler::recover_task()
       for (int64_t i = 0; OB_SUCC(ret) && i < task_records.count(); ++i) {
         const ObDDLTaskRecord &cur_record = task_records.at(i);
         int64_t runtime_schema_version = 0;
-        int64_t table_task_status = 0;
-        int64_t execution_id = -1;
-        int64_t ret_code = OB_SUCCESS;
-        int64_t unused_snapshot_ver = OB_INVALID_VERSION;
-        ObMySQLTransaction trans;
         if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_version(runtime_schema_version))) {
         } else if (runtime_schema_version < cur_record.schema_version_) {
           // schema has not publish, by pass now
           LOG_INFO("skip schedule ddl task because runtime schema version is too old", K(runtime_schema_version), K(cur_record));
-        } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-        } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(trans,
-                                                                      cur_record.task_id_,
-                                                                      table_task_status,
-                                                                      execution_id,
-                                                                      ret_code,
-                                                                      unused_snapshot_ver))) {
-        } else if (OB_FAIL(schedule_ddl_task(cur_record))) {
+        } else {
+          const table_access::DdlTaskAction action([&]() { return schedule_ddl_task(cur_record); });
+          ret = table_access::with_ddl_recovery_lock(cur_record.task_id_, action);
         }
-        bool commit = (OB_SUCCESS == ret);
-        int tmp_ret = trans.end(commit);
-        if (OB_SUCCESS != tmp_ret) {
-          ret = (OB_SUCCESS == ret) ? tmp_ret : ret;
-        }
-        ret = OB_SUCCESS; // ignore ret
-
         LOG_INFO("recover ddl task", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()), K(cur_record));
+        ret = OB_SUCCESS; // Keep processing the remaining persisted tasks.
       }
     }
   }

@@ -17,6 +17,7 @@
 mod bridge;
 pub mod catalog;
 pub mod catalog_insert;
+mod ddl_tasks;
 pub mod definitions;
 pub mod grants;
 pub mod layout;

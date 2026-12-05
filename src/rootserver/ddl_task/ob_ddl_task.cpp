@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX RS
 
 #include "ob_ddl_task.h"
+#include "rust/table_access.h"
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
 #include "share/ob_ddl_error_message_table_operator.h"
@@ -2935,18 +2936,49 @@ int ObDDLTaskRecordOperator::get_ddl_task_record(const int64_t task_id,
   return ret;
 }
 
-int ObDDLTaskRecordOperator::get_all_ddl_task_record(common::ObMySQLProxy &proxy,
-                                              common::ObIAllocator &allocator,
-                                              common::ObIArray<ObDDLTaskRecord> &records)
+int ObDDLTaskRecordOperator::get_ddl_recovery_records(
+    common::ObIAllocator &allocator, common::ObIArray<ObDDLTaskRecord> &records)
 {
-  int ret = OB_SUCCESS;
-  ObSqlString sql_string;
-  if (OB_UNLIKELY(!proxy.is_inited())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(sql_string.assign_fmt(GET_DDL_TASK_SQL, OB_ALL_DDL_TASK_STATUS_TNAME))) {
-  } else if (OB_FAIL(get_task_record(sql_string, proxy, allocator, records))) {
-  }
-  return ret;
+  records.reset();
+  const table_access::DdlTaskSink sink([&](const table_access::DdlTaskRecord &row) {
+    int ret = OB_SUCCESS;
+    ObDDLTaskRecord record;
+    record.gmt_create_ = row.created;
+    record.task_id_ = row.id;
+    record.parent_task_id_ = row.parent;
+    record.object_id_ = row.object;
+    record.schema_version_ = row.schema_version;
+    record.target_object_id_ = row.target;
+    record.ddl_type_ = static_cast<ObDDLType>(row.kind);
+    record.task_status_ = row.status;
+    record.snapshot_version_ = row.snapshot;
+    record.task_version_ = row.version;
+    record.ret_code_ = row.ret_code;
+    record.execution_id_ = row.execution;
+
+    SCN snapshot;
+    char trace[257] = {};
+    if (row.trace.size() >= sizeof(trace) || row.message.size() > INT32_MAX || row.statement.size() > INT32_MAX) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(snapshot.convert_for_tx(record.snapshot_version_))) {
+    } else if (!snapshot.is_valid()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      MEMCPY(trace, row.trace.data(), row.trace.size());
+      const ObString message(static_cast<int32_t>(row.message.size()), reinterpret_cast<const char *>(row.message.data()));
+      const ObString ddl(static_cast<int32_t>(row.statement.size()), reinterpret_cast<const char *>(row.statement.data()));
+      if (OB_FAIL(record.trace_id_.parse_from_buf(trace))) {
+      } else if (!record.is_valid()) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ob_write_string(allocator, ddl, record.ddl_stmt_str_))) {
+      } else if (OB_FAIL(ob_write_string(allocator, message, record.message_))) {
+      } else {
+        ret = records.push_back(record);
+      }
+    }
+    return ret;
+  });
+  return table_access::visit_ddl_recovery_tasks(sink);
 }
 
 int ObDDLTaskRecordOperator::get_ddl_task_record_by_table_id(const uint64_t table_id,

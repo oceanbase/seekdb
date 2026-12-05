@@ -369,8 +369,7 @@ public:
       common::ObMySQLProxy &proxy,
       common::ObIAllocator &allocator,
       ObDDLTaskRecord &record);
-  static int get_all_ddl_task_record(
-      common::ObMySQLProxy &proxy,
+  static int get_ddl_recovery_records(
       common::ObIAllocator &allocator,
       common::ObIArray<ObDDLTaskRecord> &records);
   static int get_ddl_task_record_by_table_id(const uint64_t table_id,

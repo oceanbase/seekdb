@@ -507,6 +507,24 @@ pub(crate) mod ffi {
         abbreviation: &'a [u8],
     }
 
+    struct DdlTaskRecord<'a> {
+        created: i64,
+        id: i64,
+        parent: i64,
+        object: u64,
+        schema_version: u64,
+        target: u64,
+        kind: i64,
+        trace: &'a [u8],
+        status: i64,
+        snapshot: u64,
+        version: i64,
+        ret_code: i64,
+        execution: i64,
+        message: &'a [u8],
+        statement: &'a [u8],
+    }
+
     struct VectorTaskRecord<'a> {
         table_id: i64,
         tablet_id: i64,
@@ -520,6 +538,12 @@ pub(crate) mod ffi {
     }
 
     unsafe extern "C++" {
+        include!("rust/table-access/include/ddl_task.h");
+        type DdlTaskSink;
+        fn consume(self: &DdlTaskSink, record: &DdlTaskRecord) -> i32;
+        type DdlTaskAction;
+        fn recover(self: &DdlTaskAction) -> i32;
+
         include!("rust/table-access/include/vector_task.h");
         type VectorTaskSink;
         fn consume(self: &VectorTaskSink, record: &VectorTaskRecord) -> i32;
@@ -640,6 +664,8 @@ pub(crate) mod ffi {
         type RowVisitor<'a>;
         fn accept(self: &mut RowVisitor, cells: &[ReadCell], done: &mut bool) -> i32;
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
+        fn visit_ddl_recovery_tasks(sink: &DdlTaskSink) -> i32;
+        fn with_ddl_recovery_lock(task_id: i64, action: &DdlTaskAction) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
         fn read_grants(
@@ -2141,6 +2167,36 @@ fn load_timezone_transitions(loaded: i64, sink: &ffi::TimeZoneSink, version: &mu
         }
         Err(error) => error.code(),
     }
+}
+
+fn visit_ddl_recovery_tasks(sink: &ffi::DdlTaskSink) -> i32 {
+    crate::ddl_tasks::visit(|task| {
+        checked(sink.consume(&ffi::DdlTaskRecord {
+            created: task.created,
+            id: task.id,
+            parent: task.parent,
+            object: task.object,
+            schema_version: task.schema_version,
+            target: task.target,
+            kind: task.kind,
+            trace: task.trace,
+            status: task.status,
+            snapshot: task.snapshot,
+            version: task.version,
+            ret_code: task.ret_code,
+            execution: task.execution,
+            message: &task.message,
+            statement: &task.statement,
+        }))
+    })
+    .err()
+    .map_or(0, Error::code)
+}
+
+fn with_ddl_recovery_lock(task_id: i64, action: &ffi::DdlTaskAction) -> i32 {
+    crate::ddl_tasks::with_recovery_lock(task_id, || checked(action.recover()))
+        .err()
+        .map_or(0, Error::code)
 }
 
 fn deliver_task(sink: &ffi::VectorTaskSink, task: crate::vector_tasks::Task) -> Result<()> {
