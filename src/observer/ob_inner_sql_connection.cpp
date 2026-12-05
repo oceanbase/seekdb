@@ -19,6 +19,7 @@
 #include "rust/config.h"
 #include "lib/allocator/ob_malloc.h"
 #include "lib/objectpool/ob_resource_pool.h"
+#include "lib/utility/ob_defer.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "ob_inner_sql_connection.h"
 #include "query/session/ob_inner_sql_connection_access.h"
@@ -897,6 +898,25 @@ int ObInnerSQLConnection::execute_with_timeout(T function)
   return ret;
 }
 
+namespace
+{
+template <typename Operation>
+int with_transaction_runtime(Operation operation)
+{
+  auto *controller = server_service<omt::ObServerRuntimeController>();
+  if (controller == nullptr) {
+    return OB_SERVER_RUNTIME_NOT_READY;
+  }
+  omt::ObServerRuntime *runtime = nullptr;
+  const int ret = controller->lock_runtime(runtime);
+  if (ret != OB_SUCCESS) {
+    return ret == OB_IN_STOP_STATE ? OB_SERVER_RUNTIME_NOT_READY : ret;
+  }
+  DEFER(runtime->unlock());
+  return operation();
+}
+} // namespace
+
 template <typename T>
 int ObInnerSQLConnection::execute_transaction(T function)
 {
@@ -905,37 +925,25 @@ int ObInnerSQLConnection::execute_transaction(T function)
   } else if (ref_ctx_ != nullptr) {
     return OB_REF_NUM_NOT_ZERO;
   }
-  auto *controller = server_service<omt::ObServerRuntimeController>();
-  if (controller == nullptr) {
-    return OB_SERVER_RUNTIME_NOT_READY;
-  }
-  omt::ObServerRuntime *runtime = nullptr;
-  int ret = controller->lock_runtime(runtime);
-  if (ret == OB_IN_STOP_STATE) {
-    ret = OB_SERVER_RUNTIME_NOT_READY;
-  } else if (ret == OB_SUCCESS) {
-    {
-      ObSQLSessionInfo &session = get_session();
-      session.set_trans_type(transaction::ObTxClass::SYS);
-      ObInnerSQLSessionGuard session_guard(&session);
-      ObInnerSqlWaitGuard wait_guard(is_inner_session(), &session);
-      ObInterruptChecker checker;
-      ObInterruptCheckerGuard interrupt_guard(checker);
-      ret = execute_with_timeout([&]() {
-        if (session.is_inner() && !session.is_user_session()) {
-          return function(session);
-        }
-        ObSchemaGetterGuard schema_guard(ObSchemaMgrItem::MOD_INNER_SQL_RESULT);
-        int status = GCTX.schema_service_->get_runtime_schema_guard(schema_guard);
-        if (status == OB_SUCCESS) {
-          status = session.update_query_sensitive_system_variable(schema_guard);
-        }
-        return status == OB_SUCCESS ? function(session) : status;
-      });
-    }
-    runtime->unlock();
-  }
-  return ret;
+  return with_transaction_runtime([&]() {
+    ObSQLSessionInfo &session = get_session();
+    session.set_trans_type(transaction::ObTxClass::SYS);
+    ObInnerSQLSessionGuard session_guard(&session);
+    ObInnerSqlWaitGuard wait_guard(is_inner_session(), &session);
+    ObInterruptChecker checker;
+    ObInterruptCheckerGuard interrupt_guard(checker);
+    return execute_with_timeout([&]() {
+      if (session.is_inner() && !session.is_user_session()) {
+        return function(session);
+      }
+      ObSchemaGetterGuard schema_guard(ObSchemaMgrItem::MOD_INNER_SQL_RESULT);
+      int status = GCTX.schema_service_->get_runtime_schema_guard(schema_guard);
+      if (status == OB_SUCCESS) {
+        status = session.update_query_sensitive_system_variable(schema_guard);
+      }
+      return status == OB_SUCCESS ? function(session) : status;
+    });
+  });
 }
 
 int ObInnerSQLConnection::start_transaction(bool)
@@ -961,44 +969,26 @@ int ObInnerSQLConnection::start_transaction(bool)
   return ret;
 }
 
-int ObInnerSQLConnection::register_multi_data_source(
-                                                     const transaction::ObTxDataSourceType type,
-                                                     const char *buf,
-                                                     const int64_t buf_len,
-                                                     const transaction::ObRegisterMdsFlag & register_flag)
+int ObInnerSQLConnection::register_multi_data_source(const transaction::ObTxDataSourceType type,
+    const char *buf, const int64_t buf_len, const transaction::ObRegisterMdsFlag &register_flag)
 {
-  int ret = OB_SUCCESS;
-  transaction::ObTxDesc *tx_desc = nullptr;
-
-  SMART_VAR(ObInnerSQLResult, res, get_session(),
-            ob_sql_->get_plan_cache_access_service(), is_inner_session())
-  {
-    if (!inited_) {
-      ret = OB_NOT_INIT;
-    }
-
-    if (OB_SUCC(ret)) {
-      if (!is_in_trans()) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(res.init())) {
-      } else if (OB_ISNULL(tx_desc = get_session().get_tx_desc())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        SERVER_MODULE_SCOPE
-        {
-          if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>()->register_mds_into_tx(*tx_desc,
-                                                                         type,
-                                                                         buf,
-                                                                         buf_len,
-                                                                         register_flag))) {
-          } else if (OB_FAIL(res.close())) {
-          }
-        }
-      }
-    }
+  if (!inited_) {
+    return OB_NOT_INIT;
+  } else if (!is_in_trans()) {
+    return OB_ERR_UNEXPECTED;
   }
-
-
+  const int ret = with_transaction_runtime([&]() {
+    auto *tx = get_session().get_tx_desc();
+    if (tx == nullptr) {
+      return OB_ERR_UNEXPECTED;
+    }
+    int status = OB_SUCCESS;
+    SERVER_MODULE_SCOPE {
+      auto *service = server_service<transaction::ObTransService>();
+      status = service == nullptr ? OB_NOT_INIT : service->register_mds_into_tx(*tx, type, buf, buf_len, register_flag);
+    }
+    return status;
+  });
   LOG_INFO("register mds in inner_sql_connection",
            KR(ret),
            KP(this),
