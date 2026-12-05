@@ -320,21 +320,30 @@ fn read_grants(
         Scope::Database
     };
     crate::read_transaction(|statement| {
-        let mut selected = std::collections::HashSet::new();
-        selected
+        if keys.is_empty() {
+            return grants_at(statement, scope, version, None);
+        }
+        // This host cache inserts equally ranked database patterns in publication order.
+        // Each group of 100 keys is published in binary descending order.
+        const CACHE_BATCH_SIZE: usize = 100;
+        let mut grants = Vec::new();
+        grants
             .try_reserve(keys.len())
             .map_err(|_| Error::OutOfMemory)?;
-        selected.extend(keys.iter().map(|key| GrantKey {
-            user: key.user,
-            database: key.database,
-            table: key.table,
-        }));
-        grants_at(
-            statement,
-            scope,
-            version,
-            (!keys.is_empty()).then_some(&selected),
-        )
+        let mut selected = std::collections::HashSet::new();
+        selected
+            .try_reserve(keys.len().min(CACHE_BATCH_SIZE))
+            .map_err(|_| Error::OutOfMemory)?;
+        for group in keys.chunks(CACHE_BATCH_SIZE) {
+            selected.clear();
+            selected.extend(group.iter().map(|key| GrantKey {
+                user: key.user,
+                database: key.database,
+                table: key.table,
+            }));
+            grants.extend(grants_at(statement, scope, version, Some(&selected))?);
+        }
+        Ok(grants)
     })
     .and_then(|grants| {
         rows.try_reserve(grants.len())

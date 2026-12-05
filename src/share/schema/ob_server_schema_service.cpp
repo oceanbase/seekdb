@@ -1683,7 +1683,10 @@ int ObServerSchemaService::fetch_increment_schemas(
   const auto load_changed_grants = [&](const auto &changed, auto &grants) {
     schema_keys.reset();
     const int rc = convert_schema_keys_to_array(changed, schema_keys);
-    return rc == OB_SUCCESS ? read_grant_history(schema_version, grants, &schema_keys) : rc;
+    if (rc != OB_SUCCESS) { return rc; }
+    // Keep the key sequence used by the privilege manager's batched updates.
+    lib::ob_sort(schema_keys.begin(), schema_keys.end(), SchemaKey::cmp_with_id);
+    return read_grant_history(schema_version, grants, &schema_keys);
   };
   if (OB_SUCC(ret)) {
     ret = load_changed_grants(all_keys.new_db_priv_keys_, simple_incre_schemas.simple_db_priv_schemas_);
