@@ -1019,6 +1019,36 @@ int ObSchemaServiceSQLImpl::append_ddl_operations(ObISQLClient &client,
   return ret;
 }
 
+int ObSchemaServiceSQLImpl::write_mock_fk_parent_catalog(ObISQLClient &client,
+    const ObMockFKParentTableSchema &parent, bool create)
+{
+  int ret = OB_SUCCESS;
+  ObTimeoutCtx timeout;
+  transaction::ObTxDesc *tx = nullptr;
+  if (OB_FAIL(ddl_catalog_context(client, timeout, tx))) {
+  } else {
+    const table_access::MockParentWrite entry{
+        ObSchemaUtils::get_extract_schema_id(parent.get_mock_fk_parent_table_id()),
+        ObSchemaUtils::get_extract_schema_id(parent.get_database_id()),
+        variable_bytes(parent.get_mock_fk_parent_table_name()), parent.get_schema_version(), create};
+    bool found = false;
+    if (tx == nullptr) {
+      ret = table_access::write_committed_mock_parent(timeout.get_abs_timeout(), entry, found);
+    } else {
+      ret = with_catalog_statement(*tx, timeout.get_abs_timeout(), [&](table_access::EngineStatement &statement) {
+        return table_access::write_mock_parent_in(statement, entry, found);
+      });
+    }
+    if (auto *single = dynamic_cast<ObSingleConnectionProxy *>(&client); single != nullptr) {
+      single->record_direct_write(ret);
+    }
+    if (OB_SUCC(ret) && !found) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+  }
+  return ret;
+}
+
 int ObSchemaServiceSQLImpl::get_sys_variable(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,

@@ -170,27 +170,133 @@ pub fn append_ddl_operations<'entry>(
     statement: &mut crate::Statement<'_>,
     rows: impl IntoIterator<Item = DdlOperation<'entry>>,
 ) -> Result<()> {
-    const FIELDS: &[&str] = &["table_id", "schema_version", "is_deleted"];
     let reader = statement.reader();
-    let version = |table: CatalogTable| {
-        crate::tables::find_table_revision(&reader, table as i64, i64::MAX, FIELDS, |row| {
-            if row.integer(2)?.ok_or(Error::NullValue)? != 0 {
-                return Ok(None);
-            }
-            row.integer(1)
-        })?
-        .flatten()
-        .ok_or(Error::TableNotExist)
-    };
     let layout = JournalLayout {
-        data_version: version(CatalogTable::DdlOperations)?,
-        index_version: version(CatalogTable::DdlOperationsByType)?,
+        data_version: crate::tables::live_table_version(&reader, CatalogTable::DdlOperations)?,
+        index_version: crate::tables::live_table_version(
+            &reader,
+            CatalogTable::DdlOperationsByType,
+        )?,
     };
     let now = timestamp_micros()?;
     for row in rows {
         layout.insert(statement, row, now)?;
     }
     Ok(())
+}
+
+pub struct MockParentRevision<'a> {
+    pub id: u64,
+    pub database: u64,
+    pub name: &'a [u8],
+    pub version: i64,
+}
+
+pub enum MockParentChange {
+    Create,
+    AdvanceVersion,
+}
+
+/// Publish the current mock parent and its history in the caller's transaction.
+/// An absent current row during a version change produces no writes.
+pub fn write_mock_parent(
+    statement: &mut crate::Statement<'_>,
+    parent: MockParentRevision<'_>,
+    change: MockParentChange,
+) -> Result<bool> {
+    use crate::FieldValue::{Bytes, Integer, Null, TimestampMicros};
+    let id = i64::try_from(parent.id).map_err(|_| Error::InvalidArgument)?;
+    let database = i64::try_from(parent.database).map_err(|_| Error::InvalidArgument)?;
+    if id <= 0 || parent.version <= 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let current = CatalogTable::MockForeignKeyParent;
+    let history = CatalogTable::MockForeignKeyParentHistory;
+    let key = ("mock_fk_parent_table_id", Integer(id));
+    let revision = ("schema_version", Integer(parent.version));
+    let database = ("database_id", Integer(database));
+    let name = ("mock_fk_parent_table_name", Bytes(parent.name));
+    let current_layout = crate::tables::live_table_version(&statement.reader(), current)?;
+    match change {
+        MockParentChange::Create => {
+            let time = TimestampMicros(timestamp_micros()?);
+            statement.insert_tuple(
+                current,
+                current_layout,
+                [
+                    key,
+                    database,
+                    name,
+                    revision,
+                    ("gmt_create", time),
+                    ("gmt_modified", time),
+                ],
+            )?;
+        }
+        MockParentChange::AdvanceVersion => {
+            let previous = statement.reader().get_key(
+                current,
+                PrimaryKey::Integer(id),
+                &[
+                    "schema_version",
+                    "gmt_modified",
+                    "gmt_create",
+                    "database_id",
+                    "mock_fk_parent_table_name",
+                ],
+                |row| {
+                    Ok((
+                        row.integer(0)?.ok_or(Error::NullValue)?,
+                        row.timestamp_micros(1)?,
+                        row.timestamp_micros(2)?,
+                        row.integer(3)?,
+                        row.bytes(4)?.map(<[u8]>::to_vec),
+                    ))
+                },
+            )?;
+            let Some((old_version, old_modified, created, current_database, current_name)) =
+                previous
+            else {
+                return Ok(false);
+            };
+            let modified = TimestampMicros(timestamp_micros()?);
+            let created = created.map_or(Null, TimestampMicros);
+            let current_database = current_database.map_or(Null, Integer);
+            let current_name = current_name.as_deref().map_or(Null, Bytes);
+            statement.update_tuple(
+                current,
+                current_layout,
+                [
+                    (key.0, key.1, key.1),
+                    (database.0, current_database, current_database),
+                    (name.0, current_name, current_name),
+                    (revision.0, Integer(old_version), revision.1),
+                    ("gmt_create", created, created),
+                    (
+                        "gmt_modified",
+                        old_modified.map_or(Null, TimestampMicros),
+                        modified,
+                    ),
+                ],
+            )?;
+        }
+    }
+    let layout = crate::tables::live_table_version(&statement.reader(), history)?;
+    let time = TimestampMicros(timestamp_micros()?);
+    statement.insert_tuple(
+        history,
+        layout,
+        [
+            key,
+            database,
+            name,
+            revision,
+            ("is_deleted", Integer(0)),
+            ("gmt_create", time),
+            ("gmt_modified", time),
+        ],
+    )?;
+    Ok(true)
 }
 
 pub fn record_bootstrap_completion(

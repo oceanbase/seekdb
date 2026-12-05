@@ -241,6 +241,8 @@ public:
 
   int append_ddl_operations(common::ObISQLClient &client,
       const common::ObIArray<ObSchemaOperation> &operations) override;
+  int write_mock_fk_parent_catalog(common::ObISQLClient &client,
+      const ObMockFKParentTableSchema &parent, bool create) override;
 
 #define FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE)     \
     int fetch_##SCHEMA##s(common::ObMySQLProxy &client,     \

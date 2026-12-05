@@ -114,11 +114,29 @@ pub struct LockedCell<'stmt> {
 }
 
 /// Values explicitly supplied for a physical catalog tuple.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum FieldValue<'a> {
+    Null,
     Integer(i64),
     TimestampMicros(i64),
     Bytes(&'a [u8]),
+}
+
+impl<'a> From<(&'a str, FieldValue<'a>)> for ffi::WriteField<'a> {
+    fn from((name, value): (&'a str, FieldValue<'a>)) -> Self {
+        let (kind, integer, bytes): (_, _, &[u8]) = match value {
+            FieldValue::Null => (ffi::CellKind::Null, 0, &[]),
+            FieldValue::Integer(n) => (ffi::CellKind::Integer, n, &[]),
+            FieldValue::TimestampMicros(t) => (ffi::CellKind::Timestamp, t, &[]),
+            FieldValue::Bytes(bytes) => (ffi::CellKind::Bytes, 0, bytes),
+        };
+        Self {
+            name,
+            kind,
+            integer,
+            bytes,
+        }
+    }
 }
 
 impl Statement<'_> {
@@ -130,23 +148,35 @@ impl Statement<'_> {
         version: i64,
         fields: [(&str, FieldValue<'_>); N],
     ) -> Result<()> {
-        let fields = fields.map(|(name, value)| {
-            let (kind, integer, bytes): (_, _, &[u8]) = match value {
-                FieldValue::Integer(n) => (ffi::CellKind::Integer, n, &[]),
-                FieldValue::TimestampMicros(t) => (ffi::CellKind::Timestamp, t, &[]),
-                FieldValue::Bytes(bytes) => (ffi::CellKind::Bytes, 0, bytes),
-            };
-            ffi::WriteField {
-                name,
-                kind,
-                integer,
-                bytes,
-            }
-        });
+        let fields = fields.map(Into::into);
         checked(
             self.engine
                 .as_mut()
                 .insert_tuple(table as u64, version, &fields),
+        )
+    }
+
+    /// Update an existing tuple from its complete before and after images.
+    fn update_tuple<const N: usize>(
+        &mut self,
+        table: CatalogTable,
+        version: i64,
+        columns: [(&str, FieldValue<'_>, FieldValue<'_>); N],
+    ) -> Result<()> {
+        let before = columns.map(|(name, value, _)| (name, value).into());
+        let after = columns.map(|(name, _, value)| (name, value).into());
+        let changed: Vec<_> = columns
+            .iter()
+            .filter(|(_, before, after)| before != after)
+            .map(|(name, _, _)| ffi::ColumnName { name })
+            .collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        checked(
+            self.engine
+                .as_mut()
+                .update_tuple(table as u64, version, &before, &after, &changed),
         )
     }
 

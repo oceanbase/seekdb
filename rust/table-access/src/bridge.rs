@@ -340,6 +340,14 @@ pub(crate) mod ffi {
         name: Vec<u8>,
     }
 
+    struct MockParentWrite<'a> {
+        id: u64,
+        database: u64,
+        name: &'a [u8],
+        version: i64,
+        create: bool,
+    }
+
     struct MockParentColumnRecord {
         id: u64,
         name: Vec<u8>,
@@ -586,6 +594,14 @@ pub(crate) mod ffi {
             version: i64,
             fields: &[WriteField],
         ) -> i32;
+        fn update_tuple(
+            self: Pin<&mut EngineStatement>,
+            table_id: u64,
+            version: i64,
+            before: &[WriteField],
+            after: &[WriteField],
+            changed: &[ColumnName],
+        ) -> i32;
         fn lock_integer_keys(
             self: Pin<&mut EngineStatement>,
             table_id: u64,
@@ -765,6 +781,16 @@ pub(crate) mod ffi {
         fn append_ddl_operations_in(
             engine: Pin<&mut EngineStatement>,
             rows: &[JournalEntry],
+        ) -> i32;
+        fn write_committed_mock_parent(
+            deadline: i64,
+            parent: &MockParentWrite,
+            found: &mut bool,
+        ) -> i32;
+        fn write_mock_parent_in(
+            engine: Pin<&mut EngineStatement>,
+            parent: &MockParentWrite,
+            found: &mut bool,
         ) -> i32;
         fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
@@ -1914,6 +1940,44 @@ fn append_ddl_operations_in(
         result
     });
     result.err().map_or(0, Error::code)
+}
+
+fn write_mock_parent(
+    engine: Pin<&mut ffi::EngineStatement>,
+    parent: &ffi::MockParentWrite<'_>,
+) -> Result<bool> {
+    use crate::catalog::{MockParentChange, MockParentRevision};
+    let revision = MockParentRevision {
+        id: parent.id,
+        database: parent.database,
+        name: parent.name,
+        version: parent.version,
+    };
+    let change = if parent.create {
+        MockParentChange::Create
+    } else {
+        MockParentChange::AdvanceVersion
+    };
+    crate::catalog::write_mock_parent(&mut crate::Statement { engine }, revision, change)
+}
+
+fn write_committed_mock_parent(
+    deadline: i64,
+    parent: &ffi::MockParentWrite<'_>,
+    found: &mut bool,
+) -> i32 {
+    publish(
+        crate::with_transaction(false, deadline, |engine| write_mock_parent(engine, parent)),
+        found,
+    )
+}
+
+fn write_mock_parent_in(
+    engine: Pin<&mut ffi::EngineStatement>,
+    parent: &ffi::MockParentWrite<'_>,
+    found: &mut bool,
+) -> i32 {
+    publish(write_mock_parent(engine, parent), found)
 }
 
 fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32 {

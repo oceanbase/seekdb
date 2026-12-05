@@ -4147,7 +4147,7 @@ int ObTableSqlService::add_mock_fk_parent_table(
   if (OB_ISNULL(sql_client)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    if (OB_FAIL(insert_mock_fk_parent_table(*sql_client, mock_fk_parent_table_schema, false))) {
+    if (OB_FAIL(schema_service_.write_mock_fk_parent_catalog(*sql_client, mock_fk_parent_table_schema, true))) {
     } else if (OB_FAIL(insert_mock_fk_parent_table_column(*sql_client, mock_fk_parent_table_schema, false))) {
     } else if (need_update_foreign_key
                && OB_FAIL(update_foreign_key_in_mock_fk_parent_table(sql_client, mock_fk_parent_table_schema, NULL, false))) {
@@ -4260,27 +4260,12 @@ int ObTableSqlService::update_mock_fk_parent_table_schema_version(
     ObMockFKParentTableSchema &mock_fk_parent_table_schema)
 {
   int ret = OB_SUCCESS;
-  ObDMLSqlSplicer dml;
-  
-  
-  ObDMLExecHelper exec(*sql_client);
-  dml.reset();
   int64_t new_schema_version = OB_INVALID_VERSION;
-  if (OB_FAIL(schema_service_.gen_new_schema_version(OB_INVALID_VERSION, new_schema_version))) {
+  if (OB_ISNULL(sql_client)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(schema_service_.gen_new_schema_version(OB_INVALID_VERSION, new_schema_version))) {
   } else if (FALSE_IT(mock_fk_parent_table_schema.set_schema_version(new_schema_version))) {
-  } else if (OB_FAIL(dml.add_pk_column("mock_fk_parent_table_id", ObSchemaUtils::get_extract_schema_id(mock_fk_parent_table_schema.get_mock_fk_parent_table_id())))
-        || OB_FAIL(dml.add_column("schema_version", mock_fk_parent_table_schema.get_schema_version()))
-        || OB_FAIL(dml.add_gmt_modified())) {
-  } else {
-    int64_t affected_rows = 0;
-    if (OB_FAIL(exec.exec_update(OB_ALL_MOCK_FK_PARENT_TABLE_TNAME, dml, affected_rows))) {
-    } else if (!is_single_row(affected_rows)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(insert_mock_fk_parent_table(*sql_client, mock_fk_parent_table_schema, true))) {
-    }
+  } else if (OB_FAIL(schema_service_.write_mock_fk_parent_catalog(*sql_client, mock_fk_parent_table_schema, false))) {
   }
   if (OB_SUCC(ret)) {
     ObSchemaOperation opt;
@@ -4340,31 +4325,6 @@ int ObTableSqlService::update_foreign_key_in_mock_fk_parent_table(
     } else if (OB_FAIL(dml.add_column("schema_version", need_update_foreign_key_columns ? new_schema_version : new_mock_fk_parent_table_schema.get_schema_version()))) {
     } else if (OB_FAIL(dml.add_column("is_deleted", false))) {
     } else if (OB_FAIL(exec.exec_insert(OB_ALL_FOREIGN_KEY_HISTORY_TNAME, dml, affected_rows))) {
-    } else if (!is_single_row(affected_rows)) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
-}
-
-int ObTableSqlService::insert_mock_fk_parent_table(
-    common::ObISQLClient &sql_client,
-     const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
-     const bool only_history)
-{
-  int ret = OB_SUCCESS;
-  const char *tname[] = {OB_ALL_MOCK_FK_PARENT_TABLE_TNAME, OB_ALL_MOCK_FK_PARENT_TABLE_HISTORY_TNAME};
-  
-  
-  for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(tname); i++) {
-    ObDMLSqlSplicer dml;
-    bool is_history = (0 == STRCMP(tname[i], OB_ALL_MOCK_FK_PARENT_TABLE_HISTORY_TNAME));
-    int64_t affected_rows = 0;
-    ObDMLExecHelper exec(sql_client);
-    if (only_history && 0 == STRCMP(tname[i], OB_ALL_MOCK_FK_PARENT_TABLE_TNAME)) {
-      continue;
-    } else if (OB_FAIL(format_insert_mock_table_dml_sql(mock_fk_parent_table_schema, dml, is_history))) {
-    } else if (OB_FAIL(exec.exec_insert(tname[i], dml, affected_rows))) {
     } else if (!is_single_row(affected_rows)) {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -4440,24 +4400,6 @@ int ObTableSqlService::delete_mock_fk_parent_table_column(
     } else if (affected_rows != mock_fk_parent_table_schema.get_column_array().count()) {
       ret = OB_ERR_UNEXPECTED;
     }
-  }
-  return ret;
-}
-
-int ObTableSqlService::format_insert_mock_table_dml_sql(
-    const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
-    ObDMLSqlSplicer &dml,
-    bool &is_history)
-{
-  int ret = OB_SUCCESS;
-  
-  
-  if (OB_FAIL(dml.add_pk_column("mock_fk_parent_table_id", ObSchemaUtils::get_extract_schema_id(mock_fk_parent_table_schema.get_mock_fk_parent_table_id())))
-      || OB_FAIL(dml.add_column("database_id", ObSchemaUtils::get_extract_schema_id(mock_fk_parent_table_schema.get_database_id())))
-      || OB_FAIL(dml.add_column("mock_fk_parent_table_name", mock_fk_parent_table_schema.get_mock_fk_parent_table_name()))
-      || OB_FAIL(dml.add_column("schema_version", mock_fk_parent_table_schema.get_schema_version()))
-      || OB_FAIL(dml.add_gmt_modified())
-      || (is_history && OB_FAIL(dml.add_column("is_deleted", 0)))) {
   }
   return ret;
 }

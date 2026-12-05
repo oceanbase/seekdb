@@ -505,10 +505,6 @@ private:
       const ObMockFKParentTableSchema &new_mock_fk_parent_table_schema,
       const ObMockFKParentTableSchema *ori_mock_fk_parent_table_schema_ptr,
       const bool need_update_foreign_key_columns);
-  int insert_mock_fk_parent_table(
-      common::ObISQLClient &sql_client,
-      const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
-      const bool only_history);
   int delete_mock_fk_parent_table(
       common::ObISQLClient &sql_client,
       const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
@@ -521,10 +517,6 @@ private:
       common::ObISQLClient &sql_client,
       const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
       const bool only_history);
-  int format_insert_mock_table_dml_sql(
-      const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
-      ObDMLSqlSplicer &dml,
-      bool &is_history);
   int format_delete_mock_table_dml_sql(
       const ObMockFKParentTableSchema &mock_fk_parent_table_schema,
       const bool is_history,

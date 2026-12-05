@@ -80,6 +80,25 @@ private:
   bool iter_end_;
 };
 
+class DatumRowUpdatePair final : public ObDatumRowIterator
+{
+public:
+  DatumRowUpdatePair(ObDatumRow &before, ObDatumRow &after) : rows_{&before, &after} {}
+
+  int get_next_row(ObDatumRow *&row) override
+  {
+    if (position_ == 2) {
+      return common::OB_ITER_END;
+    }
+    row = rows_[position_++];
+    return common::OB_SUCCESS;
+  }
+
+private:
+  ObDatumRow *rows_[2];
+  int position_ = 0;
+};
+
 } // namespace blocksstable
 } // namespace oceanbase
 

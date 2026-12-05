@@ -162,24 +162,6 @@ int check_bound_key(const NativePointLayout &layout, int64_t key)
       ? OB_DATA_OUT_OF_RANGE : OB_SUCCESS;
 }
 
-class UpdateRows final : public ObDatumRowIterator
-{
-public:
-  UpdateRows(ObDatumRow &before, ObDatumRow &after) : rows_{&before, &after} {}
-
-  int get_next_row(ObDatumRow *&row) override
-  {
-    if (position_ == 2) {
-      return OB_ITER_END;
-    }
-    row = rows_[position_++];
-    return OB_SUCCESS;
-  }
-
-private:
-  ObDatumRow *rows_[2];
-  size_t position_ = 0;
-};
 } // namespace
 
 class PointAccess
@@ -287,7 +269,7 @@ int PointAccess::write(uint64_t table_id, int64_t catalog_version,
       int64_t affected = 0;
       statement_.mark_storage_written();
       if (updating) {
-        UpdateRows rows(before, row);
+        DatumRowUpdatePair rows(before, row);
         ret = dml->update_rows(ObTabletID(tablet_id), statement_.descriptor(),
             execution, columns, updated_columns, &rows, affected);
       } else {

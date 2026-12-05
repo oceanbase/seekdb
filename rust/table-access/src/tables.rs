@@ -155,6 +155,22 @@ pub(crate) fn find_table_revision<T>(
     })
 }
 
+/// Resolve the currently published physical table layout in this snapshot.
+pub(crate) fn live_table_version(
+    statement: &ReadStatement<'_>,
+    table: CatalogTable,
+) -> Result<i64> {
+    const FIELDS: &[&str] = &["table_id", "schema_version", "is_deleted"];
+    find_table_revision(statement, table as i64, i64::MAX, FIELDS, |row| {
+        if row.integer(2)?.ok_or(Error::NullValue)? != 0 {
+            return Ok(None);
+        }
+        row.integer(1)
+    })?
+    .flatten()
+    .ok_or(Error::TableNotExist)
+}
+
 #[repr(i64)]
 pub enum AuxiliaryTableKind {
     Index = 5,

@@ -600,6 +600,8 @@ public:
 
   virtual int append_ddl_operations(common::ObISQLClient &client,
       const common::ObIArray<ObSchemaOperation> &operations) = 0;
+  virtual int write_mock_fk_parent_catalog(common::ObISQLClient &client,
+      const ObMockFKParentTableSchema &parent, bool create) = 0;
 
   virtual int get_sys_variable_schema(const ObRefreshSchemaStatus &schema_status,
                                       const int64_t schema_version,

@@ -94,6 +94,8 @@ public:
       const common::ObIArray<uint64_t> &columns, common::ObIAllocator &arena);
   int prepare(int64_t runtime_schema_version);
   int insert(blocksstable::ObDatumRow &row);
+  int update(blocksstable::ObDatumRow &before, blocksstable::ObDatumRow &after,
+      const common::ObIArray<uint64_t> &updated_columns);
   int put(blocksstable::ObDatumRow &row);
   int lock(blocksstable::ObDatumRow &key);
 
@@ -162,6 +164,19 @@ int CoreTableRowWriter::put(ObDatumRow &row)
   ObSingleDatumRowIteratorWrapper rows(&row);
   int64_t affected = 0;
   const int ret = dml_->put_rows(schema_.get_tablet_id(), statement_.tx, execution_, columns_, &rows, affected);
+  return single_row_result(ret, affected);
+}
+
+int CoreTableRowWriter::update(ObDatumRow &before, ObDatumRow &after, const ObIArray<uint64_t> &updated_columns)
+{
+  if (dml_ == nullptr) {
+    return OB_NOT_INIT;
+  }
+  after.row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
+  DatumRowUpdatePair rows(before, after);
+  int64_t affected = 0;
+  const int ret = dml_->update_rows(
+      schema_.get_tablet_id(), statement_.tx, execution_, columns_, updated_columns, &rows, affected);
   return single_row_result(ret, affected);
 }
 
@@ -1630,6 +1645,36 @@ int32_t EngineStatement::insert_catalog_rows(const CatalogRowBatch &batch, rust:
   return write_projected_batch({tx_, snapshot_, deadline_}, batch, targets);
 }
 
+static int encode_write_field(const ObColumnSchemaV2 &column, const WriteField &field,
+    ObArenaAllocator &arena, ObStorageDatum &datum)
+{
+  const auto type = column.get_data_type();
+  if (field.kind == CellKind::Null) {
+    datum.set_null();
+  } else if ((field.kind == CellKind::Integer && type == ObIntType)
+      || (field.kind == CellKind::Timestamp && type == ObTimestampType)) {
+    datum.set_int(field.integer);
+  } else if (field.kind == CellKind::Bytes && field.bytes.size() <= INT32_MAX
+      && (type == ObVarcharType || ob_is_text_tc(type))) {
+    const ObString bytes(static_cast<int32_t>(field.bytes.size()), reinterpret_cast<const char *>(field.bytes.data()));
+    if (type == ObVarcharType) {
+      datum.set_string(bytes);
+    } else {
+      ObString packed;
+      const int ret = lob_helper::pack_to_disk_inrow_lob(arena, bytes, packed);
+      if (ret != OB_SUCCESS) {
+        return ret;
+      }
+      // The storage insert can externalize the payload for this column's layout.
+      datum.set_string(packed);
+      datum.set_has_lob_header();
+    }
+  } else {
+    return OB_NOT_SUPPORTED;
+  }
+  return OB_SUCCESS;
+}
+
 int32_t EngineStatement::insert_tuple(uint64_t table_id, int64_t version,
     rust::Slice<const WriteField> fields) noexcept
 {
@@ -1663,29 +1708,10 @@ int32_t EngineStatement::insert_tuple(uint64_t table_id, int64_t version,
       if (field == fields.end()) {
         return OB_INVALID_ARGUMENT;
       }
-      auto &datum = row.storage_datums_[i];
-      const auto type = column->get_data_type();
-      if ((field->kind == CellKind::Integer && type == ObIntType)
-          || (field->kind == CellKind::Timestamp && type == ObTimestampType)) {
-        datum.set_int(field->integer);
-      } else if (field->kind == CellKind::Bytes && field->bytes.size() <= INT32_MAX
-                 && (type == ObVarcharType || ob_is_text_tc(type))) {
-        ObString bytes(static_cast<int32_t>(field->bytes.size()), reinterpret_cast<const char *>(field->bytes.data()));
-        if (type == ObVarcharType) {
-          datum.set_string(bytes);
-        } else {
-          ObString packed;
-          if (OB_FAIL(lob_helper::pack_to_disk_inrow_lob(arena, bytes, packed))) {
-            return ret;
-          }
-          // The storage insert can externalize the payload for this column's layout.
-          datum.set_string(packed);
-          datum.set_has_lob_header();
-        }
+      if (OB_FAIL(encode_write_field(*column, *field, arena, row.storage_datums_[i]))) {
       } else {
-        return OB_NOT_SUPPORTED;
+        ret = columns.push_back(id);
       }
-      ret = columns.push_back(id);
     }
     if (OB_SUCC(ret)) {
       ret = writer.prepare(OB_CORE_SCHEMA_VERSION);
@@ -1693,6 +1719,70 @@ int32_t EngineStatement::insert_tuple(uint64_t table_id, int64_t version,
     if (OB_SUCC(ret)) {
       touched_storage_ = true;
       ret = writer.insert(row);
+    }
+  }
+  return ret;
+}
+
+int32_t EngineStatement::update_tuple(uint64_t table_id, int64_t version, rust::Slice<const WriteField> before,
+    rust::Slice<const WriteField> after, rust::Slice<const ColumnName> changed) noexcept
+{
+  if (version <= 0 || before.empty() || before.size() != after.size() || changed.empty()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  ObArenaAllocator arena("CatalogUpdate");
+  ObTableSchema schema(&arena);
+  ObSEArray<ObColDesc, 16> descriptors;
+  ObSEArray<uint64_t, 16> columns;
+  ObSEArray<uint64_t, 8> changed_columns;
+  ObDatumRow old_row;
+  ObDatumRow new_row;
+  CoreTableRowWriter writer({tx_, snapshot_, deadline_}, schema, columns, arena);
+  int ret = read_table_definition(table_id, schema);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(schema.get_column_ids(descriptors))) {
+  } else if (before.size() != static_cast<size_t>(descriptors.count())) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(old_row.init(arena, descriptors.count()))) {
+  } else if (OB_FAIL(new_row.init(arena, descriptors.count()))) {
+  } else {
+    schema.set_schema_version(version);
+    for (int64_t i = 0; OB_SUCC(ret) && i < descriptors.count(); ++i) {
+      const uint64_t id = descriptors.at(i).col_id_;
+      const auto *column = schema.get_column_schema(id);
+      if (column == nullptr) {
+        return OB_ERR_UNEXPECTED;
+      }
+      const auto name = column->get_column_name_str();
+      const rust::Str field_name(name.ptr(), name.length());
+      const auto old_value = std::find_if(before.begin(), before.end(), [&](const WriteField &field) {
+        return field.name == field_name;
+      });
+      if (old_value == before.end()) {
+        return OB_INVALID_ARGUMENT;
+      }
+      const auto &new_value = after[old_value - before.begin()];
+      const bool update = std::any_of(changed.begin(), changed.end(), [&](const ColumnName &field) {
+        return field.name == field_name;
+      });
+      if (new_value.name != field_name || (update && column->is_rowkey_column())) {
+        return OB_INVALID_ARGUMENT;
+      } else if (OB_FAIL(encode_write_field(*column, *old_value, arena, old_row.storage_datums_[i]))) {
+      } else if (OB_FAIL(encode_write_field(*column, new_value, arena, new_row.storage_datums_[i]))) {
+      } else if (OB_FAIL(columns.push_back(id))) {
+      } else if (update) {
+        ret = changed_columns.push_back(id);
+      }
+    }
+    if (OB_SUCC(ret) && static_cast<size_t>(changed_columns.count()) != changed.size()) {
+      ret = OB_INVALID_ARGUMENT;
+    }
+    if (OB_SUCC(ret)) {
+      ret = writer.prepare(OB_CORE_SCHEMA_VERSION);
+    }
+    if (OB_SUCC(ret)) {
+      touched_storage_ = true;
+      ret = writer.update(old_row, new_row, changed_columns);
     }
   }
   return ret;
