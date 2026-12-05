@@ -131,8 +131,8 @@ private:
   virtual int publish_sys_schema(const ObSArray<ObTableSchema> &table_schemas);
   virtual int check_is_already_bootstrap(bool &is_bootstrap);
   virtual int init_global_stat();
-  virtual int init_system_data();
-  int create_system_runtime();
+  virtual int init_system_data(const common::ObIArray<share::schema::ObTableSchema> &table_schemas);
+  int create_system_runtime(const common::ObIArray<share::schema::ObTableSchema> &table_schemas);
   int set_in_bootstrap();
   int add_sys_table_lob_aux_table(
       uint64_t data_table_id,

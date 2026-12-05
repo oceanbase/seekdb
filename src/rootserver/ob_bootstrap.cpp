@@ -216,7 +216,7 @@ int ObBootstrap::execute_bootstrap()
     }
   }
 
-  if (FAILEDx(init_system_data())) {
+  if (FAILEDx(init_system_data(table_schemas))) {
   } else {
     LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_BEGIN,
                     DBA_STEP_INC_INFO(bootstrap),
@@ -658,7 +658,8 @@ int ObBootstrap::init_global_stat()
   return ret;
 }
 
-int ObBootstrap::create_system_runtime()
+int ObBootstrap::create_system_runtime(
+    const ObIArray<ObTableSchema> &table_schemas)
 {
   int ret = OB_SUCCESS;
   ObServerRuntimeSchema runtime_schema;
@@ -668,7 +669,7 @@ int ObBootstrap::create_system_runtime()
 
     if (OB_FAIL(runtime_schema.set_runtime_name(OB_SERVER_RUNTIME_NAME))) {
     } else if (OB_FAIL(runtime_schema.set_comment("server runtime"))) {
-    } else if (OB_FAIL(runtime_ddl_service_.create_system_runtime(runtime_schema))) {
+    } else if (OB_FAIL(runtime_ddl_service_.create_system_runtime(runtime_schema, table_schemas))) {
     }
   }
 
@@ -677,14 +678,15 @@ int ObBootstrap::create_system_runtime()
   return ret;
 }
 
-int ObBootstrap::init_system_data()
+int ObBootstrap::init_system_data(
+    const ObIArray<ObTableSchema> &table_schemas)
 {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_BOOTSTRAP_CREATE_RUNTIME_BEGIN,
                   DBA_STEP_INC_INFO(bootstrap),
                   "bootstrap create server runtime begin.");
   if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(create_system_runtime())) {
+  } else if (OB_FAIL(create_system_runtime(table_schemas))) {
   }
   if (OB_FAIL(ret)) {
     LOG_DBA_ERROR_V2(OB_BOOTSTRAP_CREATE_RUNTIME_FAIL, ret,

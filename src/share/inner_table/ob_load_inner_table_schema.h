@@ -24,6 +24,10 @@
 
 namespace oceanbase
 {
+namespace transaction
+{
+class ObTxDesc;
+}
 namespace share
 {
 struct DdlOperationBootstrapRow
@@ -83,6 +87,10 @@ int insert_bootstrap_ddl_operations(const schema::ObTableSchema &schema,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
 int insert_bootstrap_catalog_rows(const schema::ObTableSchema &schema,
     const common::ObArrayWrap<BootstrapCatalogRow> &rows,
+    const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
+
+int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline,
+    const schema::ObTableSchema &schema, const common::ObArrayWrap<BootstrapCatalogRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
 
 class ObLoadInnerTableSchemaInfo

@@ -29,6 +29,7 @@ class ObISQlClient;
 }
 namespace share
 {
+class BootstrapCatalogFields;
 namespace schema
 {
 struct ObSchemaOperation;
@@ -46,6 +47,7 @@ public:
                                    common::ObISQLClient &sql_client,
                                    const ObSchemaOperationType &operation_type,
                                    const common::ObString *ddl_stmt_str = NULL);
+  static int gen_bootstrap_fields(BootstrapCatalogFields &fields, const ObSysVarSchema &schema, bool history);
 private:
   int gen_sys_variable_dml(ObDMLSqlSplicer &dml, const ObSysVarSchema &sysvar_schema, bool is_history);
 private:

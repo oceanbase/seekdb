@@ -351,65 +351,64 @@ int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTa
   });
 }
 template <typename Fill>
-int write_bootstrap_rows(const ObTableSchema &schema, const ObIArray<uint64_t> &columns,
+int write_bootstrap_rows(transaction::ObTxDesc &tx, int64_t deadline,
+    const ObTableSchema &schema, const ObIArray<uint64_t> &columns,
     int64_t row_count, const ObIArray<int64_t> &indexes, int64_t rows_per_statement, Fill fill)
 {
   if (row_count <= 0 || indexes.empty() || rows_per_statement <= 0) {
     return OB_INVALID_ARGUMENT;
   }
 
-  return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    int ret = OB_SUCCESS;
-    ObArenaAllocator arena("CatalogBoot");
-    transaction::ObTxReadSnapshot snapshot;
-    ObDmlTablePlan plan(arena);
-    ObWriteContext write_context;
-    concurrent_control::ObWriteFlag flags;
-    ObDmlExecution execution;
-    ObDmlWriteSpec spec;
-    ObDatumRow row;
-    auto *transactions = query_transaction_service();
-    auto *dml = share::server_service<ObIDmlService>();
-    auto *writer = share::server_service<ObIWriteContextService>();
-    prepare_tx_for_statement(tx);
-    if (OB_ISNULL(transactions) || OB_ISNULL(dml) || OB_ISNULL(writer)) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
-    } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
-    } else if (OB_FAIL(writer->acquire_write_context(deadline, tx, snapshot, 0, flags, write_context))) {
+  int ret = OB_SUCCESS;
+  ObArenaAllocator arena("CatalogBoot");
+  transaction::ObTxReadSnapshot snapshot;
+  ObDmlTablePlan plan(arena);
+  ObWriteContext write_context;
+  concurrent_control::ObWriteFlag flags;
+  ObDmlExecution execution;
+  ObDmlWriteSpec spec;
+  ObDatumRow row;
+  auto *transactions = query_transaction_service();
+  auto *dml = share::server_service<ObIDmlService>();
+  auto *writer = share::server_service<ObIWriteContextService>();
+  prepare_tx_for_statement(tx);
+  if (OB_ISNULL(transactions) || OB_ISNULL(dml) || OB_ISNULL(writer)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
+  } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
+  } else if (OB_FAIL(writer->acquire_write_context(deadline, tx, snapshot, 0, flags, write_context))) {
+  } else {
+    spec.timeout_ = deadline;
+    spec.schema_version_ = schema.get_schema_version();
+    if (OB_FAIL(dml->prepare_execution(spec, plan, snapshot, arena, write_context, flags, execution))) {
+    } else if (OB_FAIL(row.init(arena, columns.count()))) {
     } else {
-      spec.timeout_ = deadline;
-      spec.schema_version_ = schema.get_schema_version();
-      if (OB_FAIL(dml->prepare_execution(spec, plan, snapshot, arena, write_context, flags, execution))) {
-      } else if (OB_FAIL(row.init(arena, columns.count()))) {
-      } else {
-        int64_t now = 0;
-        row.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-        for (int64_t i = 0; OB_SUCC(ret) && i < indexes.count(); ++i) {
-          const int64_t index = indexes.at(i);
-          if (index < 0 || index >= row_count) {
-            ret = OB_INVALID_ARGUMENT;
-            break;
-          }
-          if (i % rows_per_statement == 0) {
-            now = ObTimeUtility::current_time();
-          }
-          ObSingleDatumRowIteratorWrapper iterator(&row);
-          int64_t affected = 0;
-          if (OB_FAIL(fill(index, now, row.storage_datums_))) {
-          } else if (OB_FAIL(dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &iterator, affected))) {
-          } else if (affected != 1) {
-            ret = OB_ERR_UNEXPECTED;
-          }
+      int64_t now = 0;
+      row.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
+      for (int64_t i = 0; OB_SUCC(ret) && i < indexes.count(); ++i) {
+        const int64_t index = indexes.at(i);
+        if (index < 0 || index >= row_count) {
+          ret = OB_INVALID_ARGUMENT;
+          break;
+        }
+        if (i % rows_per_statement == 0) {
+          now = ObTimeUtility::current_time();
+        }
+        ObSingleDatumRowIteratorWrapper iterator(&row);
+        int64_t affected = 0;
+        if (OB_FAIL(fill(index, now, row.storage_datums_))) {
+        } else if (OB_FAIL(dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &iterator, affected))) {
+        } else if (affected != 1) {
+          ret = OB_ERR_UNEXPECTED;
         }
       }
     }
-    if (OB_FAIL(ret)) {
-      LOG_WARN("insert bootstrap catalog rows failed", KR(ret), "table_id", schema.get_table_id(),
-          "row_count", indexes.count());
-    }
-    return ret;
-  });
+  }
+  if (OB_FAIL(ret)) {
+    LOG_WARN("insert bootstrap catalog rows failed", KR(ret), "table_id", schema.get_table_id(),
+        "row_count", indexes.count());
+  }
+  return ret;
 }
 
 template <size_t Count, typename Row, typename Fill>
@@ -425,10 +424,12 @@ int insert_bootstrap_rows(const ObTableSchema &schema, const char *const (&names
   } else if (OB_FAIL(get_projection(schema, names, Count, projection))) {
   } else if (OB_FAIL(get_write_layout(schema, projection, columns, slot))) {
   } else {
-    ret = write_bootstrap_rows(schema, columns, rows.count(), indexes, rows_per_statement,
-        [&](int64_t index, int64_t now, ObStorageDatum *data) {
-      fill(rows.at(index), now, slot, data);
-      return OB_SUCCESS;
+    ret = with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+      return write_bootstrap_rows(tx, deadline, schema, columns, rows.count(), indexes, rows_per_statement,
+          [&](int64_t index, int64_t now, ObStorageDatum *data) {
+        fill(rows.at(index), now, slot, data);
+        return OB_SUCCESS;
+      });
     });
   }
   return ret;
@@ -528,6 +529,14 @@ int insert_bootstrap_ddl_operations(const ObTableSchema &schema,
 }
 
 int insert_bootstrap_catalog_rows(const ObTableSchema &schema,
+    const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement)
+{
+  return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+    return insert_bootstrap_catalog_rows(tx, deadline, schema, rows, indexes, rows_per_statement);
+  });
+}
+
+int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline, const ObTableSchema &schema,
     const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes,
     int64_t rows_per_statement)
 {
@@ -565,7 +574,7 @@ int insert_bootstrap_catalog_rows(const ObTableSchema &schema,
     }
     ObArenaAllocator values("CatalogField");
     if (OB_SUCC(ret)) {
-      ret = write_bootstrap_rows(schema, columns, rows.count(), indexes, rows_per_statement,
+      ret = write_bootstrap_rows(tx, deadline, schema, columns, rows.count(), indexes, rows_per_statement,
           [&](int64_t index, int64_t now, ObStorageDatum *data) {
         const auto &row = rows.at(index);
         if (row.count != shape.count) {

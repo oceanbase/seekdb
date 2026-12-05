@@ -24,6 +24,11 @@
 #include "rootserver/ob_table_creator.h"
 #include "share/ob_global_stat_proxy.h"
 #include "share/ob_schema_status_proxy.h"
+#include "data_plane/transaction/ob_tx_desc_access.h"
+#include "query/session/ob_inner_sql_connection_access.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
+#include "share/ob_share_util.h"
+#include "share/schema/ob_sys_variable_sql_service.h"
 #include "storage/tx/ob_ts_mgr.h"
 #include "share/ob_sql_client_decorator.h"
 #include "share/ob_merge_info.h"
@@ -174,7 +179,77 @@ int ObRuntimeDDLService::replace_sys_stat(ObSysStat &sys_stat,
   return ret;
 }
 
-int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema)
+namespace
+{
+const ObTableSchema *find_bootstrap_schema(const ObIArray<ObTableSchema> &schemas, uint64_t table_id)
+{
+  const ObTableSchema *schema = nullptr;
+  for (int64_t i = 0; nullptr == schema && i < schemas.count(); ++i) {
+    if (schemas.at(i).get_table_id() == table_id) {
+      schema = &schemas.at(i);
+    }
+  }
+  return schema;
+}
+
+int insert_bootstrap_system_variables(ObSysVariableSchema &variables, int64_t schema_version,
+    const ObIArray<ObTableSchema> &schemas, ObDDLSQLTransaction &transaction)
+{
+  int ret = OB_SUCCESS;
+  variables.set_schema_version(schema_version);
+  auto *tx = query::ObInnerSQLConnectionAccess::get_active_transaction(transaction.get_connection());
+  const auto *current_schema = find_bootstrap_schema(schemas, OB_ALL_SYS_VARIABLE_TID);
+  const auto *history_schema = find_bootstrap_schema(schemas, OB_ALL_SYS_VARIABLE_HISTORY_TID);
+  int64_t deadline = 0;
+  ObArenaAllocator arena("BootstrapSysVar");
+  BootstrapCatalogFields fields(arena);
+  ObArrayWrap<BootstrapCatalogRow> current_rows;
+  ObArrayWrap<BootstrapCatalogRow> history_rows;
+  ObSEArray<int64_t, 128> indexes;
+  const int64_t count = variables.get_real_sysvar_count();
+  if (!variables.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (count == 0) {
+    // There are no catalog rows to insert.
+  } else if (!data_plane::tx_desc_is_in_tx(tx) || OB_ISNULL(current_schema) || OB_ISNULL(history_schema)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline))) {
+  } else if (OB_FAIL(current_rows.allocate_array(arena, count))) {
+  } else if (OB_FAIL(history_rows.allocate_array(arena, count))) {
+  } else {
+    for (int64_t i = 0; OB_SUCC(ret) && i < variables.get_sysvar_count(); ++i) {
+      auto *variable = variables.get_sysvar_schema(i);
+      if (nullptr == variable) {
+        continue;
+      }
+      const int64_t index = indexes.count();
+      variable->set_schema_version(schema_version);
+      fields.reset();
+      if (index >= count) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ObSysVariableSqlService::gen_bootstrap_fields(fields, *variable, false))) {
+      } else if (OB_FAIL(fields.copy_row(current_rows.at(index)))) {
+      } else {
+        fields.reset();
+        if (OB_FAIL(ObSysVariableSqlService::gen_bootstrap_fields(fields, *variable, true))) {
+        } else if (OB_FAIL(fields.copy_row(history_rows.at(index)))) {
+        } else if (OB_FAIL(indexes.push_back(index))) {
+        }
+      }
+    }
+    if (OB_FAIL(ret)) {
+    } else if (indexes.count() != count) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(insert_bootstrap_catalog_rows(*tx, deadline, *current_schema, current_rows, indexes, count))) {
+    } else if (OB_FAIL(insert_bootstrap_catalog_rows(*tx, deadline, *history_schema, history_rows, indexes, count))) {
+    }
+  }
+  return ret;
+}
+}
+
+int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
+    const ObIArray<ObTableSchema> &table_schemas)
 {
   int ret = OB_SUCCESS;
   ObDDLSQLTransaction trans(schema_service_, true, false, false);
@@ -191,7 +266,6 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
       ObRefreshSchemaStatus runtime_status(OB_INVALID_TIMESTAMP, OB_INVALID_VERSION);
       ObSysVariableSchema sys_variable;
 
-      const ObSchemaOperationType operation_type = OB_DDL_MAX_OP;
       // Bootstrap writes the initial system-variable state in the same transaction.
       // The update of __all_core_table must be a single-partition transaction.
       int64_t refreshed_schema_version = 0; // won't lock
@@ -201,8 +275,8 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
       } else if (OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
       } else if (OB_FAIL(ddl_operator.initialize_runtime_schema(runtime_schema))) {
       } else if (OB_FAIL(init_system_variables(runtime_schema, sys_variable))) {
-      } else if (OB_FAIL(ddl_operator.replace_sys_variable(
-              sys_variable, runtime_schema.get_schema_version(), trans, operation_type))) {
+      } else if (OB_FAIL(insert_bootstrap_system_variables(
+              sys_variable, runtime_schema.get_schema_version(), table_schemas, trans))) {
       } else if (OB_FAIL(ddl_operator.init_runtime_schemas(runtime_schema, sys_variable, trans))) {
       } else if (OB_FAIL(init_runtime_sys_stats_(trans))) {
       } else if (OB_FAIL(insert_global_merge_info_(trans))) {

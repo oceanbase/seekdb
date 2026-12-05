@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "ob_sys_variable_sql_service.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_server_struct.h"
 
 namespace oceanbase
@@ -81,7 +82,8 @@ int ObSysVariableSqlService::replace_sys_variable(
 }
 
 
-int ObSysVariableSqlService::gen_sys_variable_dml(ObDMLSqlSplicer &dml, const ObSysVarSchema &sysvar_schema, bool is_history)
+template <typename Fields>
+static int write_sys_variable_fields(Fields &dml, const ObSysVarSchema &sysvar_schema, bool is_history)
 {
   int ret = OB_SUCCESS;
   
@@ -104,6 +106,18 @@ int ObSysVariableSqlService::gen_sys_variable_dml(ObDMLSqlSplicer &dml, const Ob
 #undef FORMAT_STR
   return ret;
 }
+int ObSysVariableSqlService::gen_sys_variable_dml(ObDMLSqlSplicer &dml,
+    const ObSysVarSchema &sysvar_schema, bool history)
+{
+  return write_sys_variable_fields(dml, sysvar_schema, history);
+}
+
+int ObSysVariableSqlService::gen_bootstrap_fields(BootstrapCatalogFields &fields,
+    const ObSysVarSchema &schema, bool history)
+{
+  return write_sys_variable_fields(fields, schema, history);
+}
+
 } //end of schema
 } //end of share
 } //end of oceanbase

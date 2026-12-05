@@ -35,6 +35,7 @@ class ObSQLSessionInfo;
 }
 namespace transaction
 {
+class ObTxDesc;
 enum class ObTxDataSourceType : int64_t;
 struct ObRegisterMdsFlag;
 namespace tablelock
@@ -60,6 +61,10 @@ public:
       common::sqlclient::ObISQLConnectionGuard &connection);
 
   static sql::ObSQLSessionInfo *get_session(
+      common::sqlclient::ObISQLConnection *connection);
+
+  // Borrowed for physical writes in the owning connection's active transaction.
+  static transaction::ObTxDesc *get_active_transaction(
       common::sqlclient::ObISQLConnection *connection);
 
   static int lock_obj(

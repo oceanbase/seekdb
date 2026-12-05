@@ -70,7 +70,8 @@ public:
   ObRuntimeDDLService() : inited_(false), stopped_(false), ddl_service_(NULL),
   schema_service_(NULL) {}
 
-  virtual int create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema);
+  virtual int create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
+      const common::ObIArray<share::schema::ObTableSchema> &table_schemas);
   void stop() { stopped_ = true; }
   void restart() { stopped_ = false; }
   bool is_stopped() { return stopped_; }
