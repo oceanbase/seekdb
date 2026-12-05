@@ -1,0 +1,81 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use crate::{checked, parse_watermark, renew_watermark, write_transaction, Error, Result};
+use std::pin::Pin;
+
+#[cxx::bridge(namespace = "oceanbase::table_access")]
+pub(crate) mod ffi {
+    unsafe extern "C++" {
+        include!("rust/table-access/include/engine.h");
+        type EngineTransaction;
+        type EngineStatement;
+        type EngineCell;
+        type TimestampSource;
+        fn begin_core_write(code: &mut i32) -> UniquePtr<EngineTransaction>;
+        fn statement(self: Pin<&mut EngineTransaction>) -> Pin<&mut EngineStatement>;
+        fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
+        fn lock_unique_cell(
+            self: Pin<&mut EngineStatement>,
+            table: &str,
+            column: &str,
+            code: &mut i32,
+        ) -> UniquePtr<EngineCell>;
+        fn value_is_null(self: &EngineCell) -> bool;
+        fn value_bytes(self: &EngineCell) -> &[u8];
+        fn replace_bytes(self: Pin<&mut EngineCell>, value: &[u8]) -> i32;
+        fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
+    }
+    extern "Rust" {
+        fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
+        fn advance_watermark(
+            cached: u64,
+            clock: Pin<&mut TimestampSource>,
+            committed: &mut u64,
+        ) -> i32;
+    }
+}
+
+fn publish(result: Result<u64>, out: &mut u64) -> i32 {
+    match result {
+        Ok(value) => {
+            *out = value;
+            0
+        }
+        Err(Error::Engine(code)) => code,
+        Err(Error::InvalidArgument) => -4002,
+        Err(Error::Unexpected) => -4016,
+        Err(Error::InvalidData) => -4070,
+        Err(Error::NullValue) => -4152,
+    }
+}
+
+fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32 {
+    publish(parse_watermark(bytes), result)
+}
+
+fn advance_watermark(
+    cached: u64,
+    clock: Pin<&mut ffi::TimestampSource>,
+    committed: &mut u64,
+) -> i32 {
+    let result = write_transaction(|statement| {
+        renew_watermark(statement, cached, || {
+            let mut value = 0;
+            checked(clock.next_timestamp(&mut value))?;
+            Ok(value)
+        })
+    });
+    publish(result, committed)
+}

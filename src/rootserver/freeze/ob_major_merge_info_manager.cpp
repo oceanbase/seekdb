@@ -18,11 +18,10 @@
 
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "rootserver/freeze/ob_major_merge_info_manager.h"
-#include "share/ob_core_table_cells.h"
+#include "rust/table_access.h"
 
 #include "share/ob_global_stat_proxy.h"
 #include "rootserver/ob_ddl_service.h"
-#include "share/ob_global_stat_proxy.h"
 #include "storage/tx/ob_ts_mgr.h"
 #include "share/ob_structured_event_logger.h"
 
@@ -201,35 +200,28 @@ int ObMajorMergeInfoManager::renew_snapshot_gc_scn(SCN &new_snapshot_gc_scn)
 {
   int ret = OB_SUCCESS;
 
-  SCN cur_snapshot_gc_scn;
-  SCN latest_snapshot_gc_scn;
-  int64_t affected_rows = 0;
-  ObMySQLTransaction trans;
   ObRecursiveMutexGuard guard(lock_);
   new_snapshot_gc_scn = SCN::min_scn();
 
-  if (OB_FAIL(try_reload())) {
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
-  } else if (OB_FAIL(ObGlobalStatProxy::select_snapshot_gc_scn_for_update(trans,
-      cur_snapshot_gc_scn))) {
+  ret = try_reload();
+  if (OB_SUCC(ret)) {
+    table_access::TimestampSource clock([&](uint64_t &raw) {
+      SCN next;
+      const int status = get_gts(next);
+      if (status == OB_SUCCESS) {
+        raw = next.get_val_for_inner_table_field();
+      }
+      return status;
+    });
+    uint64_t committed = 0;
+    if (OB_FAIL(table_access::advance_watermark(
+            freeze_info_mgr_.get_snapshot_gc_scn().get_val_for_inner_table_field(), clock, committed))) {
+    } else if (OB_FAIL(new_snapshot_gc_scn.convert_for_inner_table_field(committed))) {
+    } else {
+      ret = freeze_info_mgr_.update_snapshot_gc_scn(new_snapshot_gc_scn);
+    }
   }
-  // no need to minus max_stale_time_for_weak_consistency since 4.1, because the collection of
-  // multi-version data no longer depends on snapshot_gc_scn since 4.1
-  else if (OB_FAIL(get_gts(new_snapshot_gc_scn))) {
-  } else if (FALSE_IT(latest_snapshot_gc_scn = freeze_info_mgr_.get_snapshot_gc_scn())) {
-  } else if ((new_snapshot_gc_scn <= latest_snapshot_gc_scn)
-             || (cur_snapshot_gc_scn >= new_snapshot_gc_scn)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObGlobalStatProxy::update_snapshot_gc_scn(trans, new_snapshot_gc_scn,
-      affected_rows))) {
-  } else if (!is_single_row(affected_rows)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(freeze_info_mgr_.update_snapshot_gc_scn(new_snapshot_gc_scn))) {
-  }
-
-  ret = trans.handle_trans_in_the_end(ret);
-
-  if (OB_FAIL(ret)) {
+  if (ret != OB_SUCCESS) {
     freeze_info_mgr_.reset_freeze_info();
   }
   LOG_INFO("renew snapshot_gc_scn", K(ret), K(new_snapshot_gc_scn));

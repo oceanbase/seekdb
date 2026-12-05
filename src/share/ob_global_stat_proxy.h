@@ -59,12 +59,6 @@ public:
                                                SCN &snapshot_gc_scn);
   static int select_snapshot_gc_scn_for_update(common::ObISQLClient &sql_client,
                                                SCN &snapshot_gc_scn);
-  static int update_snapshot_gc_scn(common::ObISQLClient &sql_client,
-                                    const SCN &snapshot_gc_scn,
-                                    int64_t &affected_rows);
-  //interface of standby
-  int set_snapshot_gc_scn(const int64_t snapshot_gc_scn);
-
   int set_ddl_epoch(const int64_t ddl_epoch, bool is_incremental = true);
 
   static int select_ddl_epoch_for_update(common::ObISQLClient &sql_client,

@@ -129,6 +129,8 @@ int write_core_table_cells(const char *table, int64_t row_id, const common::ObAr
 // The callback borrows the active transaction for its duration.
 int with_catalog_write_transaction(const std::function<int(transaction::ObTxDesc &, int64_t)> &write);
 
+int parse_snapshot_gc_scn(const common::ObString &value, SCN &scn);
+
 // Publish the normal version without an independent commit.
 int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version);
 

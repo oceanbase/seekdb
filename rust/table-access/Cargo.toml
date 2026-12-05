@@ -1,0 +1,9 @@
+[package]
+name = "table-access"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Transactional access to internal tables on the database storage engine"
+
+[dependencies]
+cxx = "1"

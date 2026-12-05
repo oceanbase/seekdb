@@ -1,0 +1,84 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <utility>
+#include "rust/cxx.h"
+
+namespace oceanbase::transaction
+{
+class ObTxDesc;
+class ObTxReadSnapshot;
+}
+
+namespace oceanbase::table_access
+{
+class EngineCell
+{
+public:
+  ~EngineCell();
+  bool value_is_null() const noexcept;
+  rust::Slice<const uint8_t> value_bytes() const noexcept;
+  int32_t replace_bytes(rust::Slice<const uint8_t> value) noexcept;
+
+private:
+  friend class EngineStatement;
+  struct State;
+  explicit EngineCell(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+};
+
+class EngineStatement
+{
+public:
+  EngineStatement(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot, int64_t deadline)
+      : tx_(tx), snapshot_(snapshot), deadline_(deadline) {}
+  std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
+
+private:
+  transaction::ObTxDesc &tx_;
+  const transaction::ObTxReadSnapshot &snapshot_;
+  int64_t deadline_;
+};
+
+class EngineTransaction
+{
+public:
+  ~EngineTransaction();
+  EngineStatement &statement() noexcept;
+  int32_t finish(bool commit) noexcept;
+
+private:
+  friend std::unique_ptr<EngineTransaction> begin_core_write(int32_t &code) noexcept;
+  struct State;
+  explicit EngineTransaction(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+};
+
+std::unique_ptr<EngineTransaction> begin_core_write(int32_t &code) noexcept;
+
+class TimestampSource
+{
+public:
+  explicit TimestampSource(std::function<int(uint64_t &)> next) : next_(std::move(next)) {}
+  int32_t next_timestamp(uint64_t &value) noexcept { return next_(value); }
+
+private:
+  std::function<int(uint64_t &)> next_;
+};
+} // namespace oceanbase::table_access

@@ -77,22 +77,6 @@ int ObGlobalStatProxy::set_normal_schema_version(const int64_t normal_schema_ver
   return ret;
 }
 
-static int parse_snapshot_gc_scn(const ObString &value, SCN &scn)
-{
-  char buffer[common::MAX_ZONE_INFO_LENGTH];
-  if (value.empty()) {
-    return OB_INVALID_DATA;
-  }
-  if (value.length() >= static_cast<int64_t>(sizeof(buffer))) {
-    return OB_ERR_UNEXPECTED;
-  }
-  MEMCPY(buffer, value.ptr(), value.length());
-  buffer[value.length()] = '\0';
-  char *end = nullptr;
-  const int64_t parsed = strtoll(buffer, &end, 0);
-  return *end == '\0' ? scn.convert_for_inner_table_field(parsed) : OB_INVALID_DATA;
-}
-
 int read_snapshot_gc_scn(SCN &scn)
 {
   SCN value;
@@ -181,25 +165,6 @@ int ObGlobalStatProxy::inner_get_snapshot_gc_scn_(
       LOG_WARN("get more row than one", KR(ret), KR(tmp_ret));
     } else {
       ret = OB_SUCCESS;
-    }
-  }
-  return ret;
-}
-
-int ObGlobalStatProxy::update_snapshot_gc_scn(
-    common::ObISQLClient &sql_client,
-    const SCN &snapshot_gc_scn,
-    int64_t &affected_rows)
-{
-  int ret = OB_SUCCESS;
-  affected_rows = 0;
-  {
-    ObSqlString sql;
-    const uint64_t snapshot_gc_scn_val = snapshot_gc_scn.get_val_for_inner_table_field();
-    if (OB_FAIL(sql.assign_fmt("UPDATE %s SET column_value = %" PRIu64 " WHERE table_name = '%s' AND "
-        "column_name = '%s' AND column_value < %" PRIu64, OB_ALL_CORE_TABLE_TNAME, snapshot_gc_scn_val,
-        "__all_global_stat", "snapshot_gc_scn", snapshot_gc_scn_val))) {
-    } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
     }
   }
   return ret;

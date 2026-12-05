@@ -37,6 +37,7 @@ pub use sql_parser;
 pub use sql_scalar;
 pub use sql_binding;
 pub use storage_io;
+pub use table_access;
 pub use uuid_generator;
 pub use xml_parser;
 pub use math;

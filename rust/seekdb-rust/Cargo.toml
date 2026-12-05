@@ -13,6 +13,7 @@ native-network = ["sql-nio/native-network"]
 native-http = ["dep:http-client"]
 
 [dependencies]
+table-access = { path = "../table-access" }
 tmp-file = { path = "../tmp-file", features = ["cxx"] }
 wal = { path = "../wal" }
 mvt = { path = "../mvt" }

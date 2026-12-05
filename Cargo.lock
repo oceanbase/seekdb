@@ -1681,6 +1681,7 @@ dependencies = [
  "sql-scalar",
  "standby-rpc",
  "storage-io",
+ "table-access",
  "tmp-file",
  "uuid-generator",
  "vector-kernels",
@@ -2067,6 +2068,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "table-access"
+version = "0.1.0"
+dependencies = [
+ "cxx",
 ]
 
 [[package]]

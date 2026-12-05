@@ -1,0 +1,108 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Synchronous access to core table cells using the caller's storage statement.
+
+mod bridge;
+mod watermark;
+
+use std::marker::PhantomData;
+use std::pin::Pin;
+
+use bridge::ffi;
+use cxx::UniquePtr;
+
+pub use watermark::{parse_watermark, renew_watermark};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    Engine(i32),
+    InvalidData,
+    InvalidArgument,
+    Unexpected,
+    NullValue,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn checked(code: i32) -> Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(Error::Engine(code))
+    }
+}
+
+/// One storage statement. Its owner supplies the snapshot and controls rollback.
+pub struct Statement<'txn> {
+    engine: Pin<&'txn mut ffi::EngineStatement>,
+}
+
+/// A lock belongs to the transaction until its owner releases it. The returned
+/// view of the physical row cannot outlive the statement that acquired it.
+pub struct LockedCell<'stmt> {
+    row: UniquePtr<ffi::EngineCell>,
+    _statement: PhantomData<&'stmt mut ()>,
+}
+
+impl Statement<'_> {
+    /// Find a unique cell by its table and column across the logical table's
+    /// rows. A missing cell or an ambiguous match leaves the table untouched.
+    pub fn lock_unique_cell(&mut self, table: &str, column: &str) -> Result<LockedCell<'_>> {
+        let mut code = 0;
+        let row = self
+            .engine
+            .as_mut()
+            .lock_unique_cell(table, column, &mut code);
+        checked(code)?;
+        if row.is_null() {
+            return Err(Error::Unexpected);
+        }
+        Ok(LockedCell {
+            row,
+            _statement: PhantomData,
+        })
+    }
+}
+
+impl LockedCell<'_> {
+    pub fn value(&self) -> Option<&[u8]> {
+        (!self.row.value_is_null()).then(|| self.row.value_bytes())
+    }
+
+    pub fn replace(self, value: &[u8]) -> Result<()> {
+        let mut row = self.row;
+        checked(row.pin_mut().replace_bytes(value))
+    }
+}
+
+/// Run one statement in a new write transaction. Publish its result only after
+/// commit. Errors roll the transaction back. Existing statements call the
+/// operation directly and leave completion to their owner.
+pub fn write_transaction<T>(work: impl FnOnce(&mut Statement<'_>) -> Result<T>) -> Result<T> {
+    let mut code = 0;
+    let mut tx = ffi::begin_core_write(&mut code);
+    checked(code)?;
+    if tx.is_null() {
+        return Err(Error::Unexpected);
+    }
+    let result = work(&mut Statement {
+        engine: tx.pin_mut().statement(),
+    });
+    let finish = checked(tx.pin_mut().finish(result.is_ok()));
+    match result {
+        Ok(value) => finish.map(|()| value),
+        Err(error) => Err(error),
+    }
+}

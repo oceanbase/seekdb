@@ -13,6 +13,7 @@ rust_static_library(
         "//conditions:default": ["default", "native-network", "native-http"],
     }),
     deps = all_crate_deps(normal = True) + [
+        "//rust/table-access:table_access",
         "//rust/wal",
         "//rust/tmp-file:tmp_file",
         "//rust/mvt",
