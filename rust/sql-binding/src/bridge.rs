@@ -156,6 +156,13 @@ pub(crate) mod ffi {
         generated: bool,
     }
 
+    struct NativeColumnHistory {
+        column_id: i64,
+        version: i64,
+        deleted: bool,
+        column: NativeColumnDefinition,
+    }
+
     struct NativeGrant {
         database: Vec<u8>,
         table: Vec<u8>,
@@ -183,11 +190,10 @@ pub(crate) mod ffi {
             database_id: u64,
             out: &mut Vec<NativeTableDefinition>,
         ) -> i32;
-        fn columns(
-            self: Pin<&mut NativeCatalog>,
+        fn column_history(
+            self: &NativeCatalog,
             table_id: u64,
-            materialized_version: &mut i64,
-            out: &mut Vec<NativeColumnDefinition>,
+            out: &mut Vec<NativeColumnHistory>,
         ) -> i32;
         fn principal(self: Pin<&mut NativeCatalog>, id: u64, out: &mut NativePrincipal) -> i32;
     }

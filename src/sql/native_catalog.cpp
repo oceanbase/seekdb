@@ -15,6 +15,20 @@
 #include "rust/sql_binding.h"
 
 #include <new>
+#include "common/ob_range.h"
+#include "data_plane/access/ob_table_param.h"
+#include "data_plane/access/ob_table_scan_access.h"
+#include "data_plane/access/ob_table_scan_param.h"
+#include "data_plane/access/ob_tablet_scan.h"
+#include "data_plane/blocksstable/ob_datum_row.h"
+#include "data_plane/transaction/ob_i_transaction_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "data_plane/transaction/ob_tx_desc_access.h"
+#include "lib/time/ob_time_utility.h"
+#include "query/engine/basic/ob_pushdown_filter.h"
+#include "rust/config.h"
+#include "share/ob_share_util.h"
+#include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_column_schema.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_getter_guard.h"
@@ -134,37 +148,160 @@ int32_t NativeCatalog::tables(uint64_t database_id, rust::Vec<NativeTableDefinit
   return ret;
 }
 
-int32_t NativeCatalog::columns(uint64_t table_id, int64_t &materialized_version,
-    rust::Vec<NativeColumnDefinition> &out) noexcept
+int32_t NativeCatalog::column_history(uint64_t table_id,
+    rust::Vec<NativeColumnHistory> &out) const noexcept
 {
-  const ObTableSchema *table = nullptr;
-  int ret = state_->guard.get_table_schema(table_id, table);
-  if (OB_SUCC(ret) && nullptr == table) {
-    ret = OB_TABLE_NOT_EXIST;
+  using namespace data_plane;
+  using namespace storage;
+  using namespace transaction;
+  enum Field {
+    COLUMN_ID, VERSION, DELETED, NAME, TYPE, COLLATION, LENGTH,
+    KEY_POSITION, NULLABLE, HIDDEN, FLAGS, FIELD_COUNT,
+  };
+  static constexpr const char *FIELDS[FIELD_COUNT] = {
+    "column_id", "schema_version", "is_deleted", "column_name", "data_type",
+    "collation_type", "data_length", "rowkey_position", "nullable", "is_hidden", "column_flags",
+  };
+
+  if (table_id == 0 || table_id > INT64_MAX) {
+    return OB_INVALID_ARGUMENT;
+  }
+  int ret = OB_SUCCESS;
+  auto *scanner = share::server_service<ObITabletScan>();
+  auto *transactions = query_transaction_service();
+  ObArenaAllocator arena(ObMemAttr("CatalogHistory"));
+  ObTableSchema history(&arena);
+  ObTableParam table_param(arena);
+  ObTableScanParam scan;
+  ObTxDesc *transaction = nullptr;
+  ObNewRowIterator *iterator = nullptr;
+  bool started = false;
+  ObTxParam options;
+  ObObj first[3];
+  ObObj last[3];
+  first[0].set_int(table_id);
+  last[0].set_int(table_id);
+  for (int i = 1; i < 3; ++i) {
+    first[i].set_min_value();
+    last[i].set_max_value();
+  }
+  ObNewRange range;
+  range.table_id_ = share::OB_ALL_COLUMN_HISTORY_TID;
+  range.start_key_.assign(first, 3);
+  range.end_key_.assign(last, 3);
+  range.border_flag_.set_inclusive_start();
+  range.border_flag_.set_inclusive_end();
+
+  if (OB_ISNULL(scanner) || OB_ISNULL(transactions)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(share::ObInnerTableSchema::all_column_history_schema(history))) {
+  } else if (OB_FAIL(share::ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), scan.timeout_))) {
+  } else {
+    for (const char *field : FIELDS) {
+      if (OB_FAIL(ret)) {
+        break;
+      }
+      const auto *column = history.get_column_schema(field);
+      if (OB_ISNULL(column)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(scan.column_ids_.push_back(column->get_column_id()))) {
+      }
+    }
   }
   if (OB_SUCC(ret)) {
-    materialized_version = table->get_schema_version();
-    out.reserve(table->get_column_count());
-    for (int64_t i = 0; i < table->get_column_count(); ++i) {
-      const auto *column = table->get_column_schema_by_idx(i);
-      if (nullptr == column) {
-        return OB_ERR_UNEXPECTED;
+    options.access_mode_ = ObTxAccessMode::RD_ONLY;
+    options.timeout_us_ = scan.timeout_ - ObTimeUtility::current_time();
+    scan.tablet_id_ = history.get_tablet_id();
+    scan.index_id_ = history.get_table_id();
+    scan.schema_version_ = share::OB_CORE_SCHEMA_VERSION;
+    scan.allocator_ = &arena;
+    scan.scan_allocator_ = &arena;
+    scan.table_param_ = &table_param;
+    scan.reserved_cell_count_ = scan.column_ids_.count();
+    if (options.timeout_us_ <= 0) {
+      ret = OB_TIMEOUT;
+    } else if (OB_FAIL(state_->guard.get_schema_version(scan.runtime_schema_version_))) {
+    } else if (OB_FAIL(scan.key_ranges_.push_back(range))) {
+    } else if (OB_FAIL(table_param.convert(history, scan.column_ids_, ObStoragePushdownFlag()))) {
+    } else if (OB_FAIL(transactions->acquire_tx(transaction))) {
+    } else if (OB_FAIL(transactions->start_tx(*transaction, options))) {
+    } else {
+      started = true;
+      prepare_tx_for_statement(*transaction);
+      scan.tx_id_ = tx_desc_id(transaction);
+      scan.tx_seq_base_ = tx_desc_seq_base(transaction);
+      if (OB_FAIL(transactions->get_read_snapshot(*transaction, ObTxIsolationLevel::RC, scan.timeout_, scan.snapshot_))) {
+      } else if (OB_FAIL(scanner->table_scan(scan, iterator))) {
       }
-      NativeColumnType type = NativeColumnType::Other;
-      switch (column->get_data_type()) {
-        case ObInt32Type: type = NativeColumnType::Signed32; break;
-        case ObIntType: type = NativeColumnType::Signed64; break;
-        case ObVarcharType:
-          if (column->get_collation_type() == CS_TYPE_BINARY) {
-            type = NativeColumnType::Varbinary;
+    }
+  }
+
+  while (OB_SUCC(ret)) {
+    blocksstable::ObDatumRow *row = nullptr;
+    if (OB_FAIL(table_scan_next_datum_row(iterator, row))) {
+    } else if (OB_ISNULL(row) || row->get_column_count() != scan.column_ids_.count()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const auto *cells = row->storage_datums_;
+      const auto present = [&](int first_field, int last_field) {
+        for (int i = first_field; i <= last_field; ++i) {
+          if (cells[i].is_null() || cells[i].is_ext()) {
+            return false;
           }
-          break;
-        default: break;
+        }
+        return true;
+      };
+      if (!present(COLUMN_ID, DELETED)
+          || (cells[DELETED].get_int() == 0 && !present(NAME, HIDDEN))) {
+        ret = OB_ERR_UNEXPECTED;
+        break;
       }
-      const auto size = column->get_data_length();
-      out.push_back({copy_name(column->get_column_name_str()), type,
-          size > 0 ? static_cast<uint32_t>(size) : 0U, column->get_rowkey_position(),
-          column->is_nullable(), column->is_user_visible_column(), column->is_generated_column()});
+      NativeColumnHistory fact{};
+      fact.column_id = cells[COLUMN_ID].get_int();
+      fact.version = cells[VERSION].get_int();
+      fact.deleted = cells[DELETED].get_int() != 0;
+      auto &column = fact.column;
+      column.data_type = NativeColumnType::Other;
+      if (!fact.deleted) {
+        column.name = copy_name(cells[NAME].get_string());
+        const int64_t type = cells[TYPE].get_int();
+        if (ObInt32Type == type) {
+          column.data_type = NativeColumnType::Signed32;
+        } else if (ObIntType == type) {
+          column.data_type = NativeColumnType::Signed64;
+        } else if (ObVarcharType == type && CS_TYPE_BINARY == cells[COLLATION].get_int()) {
+          column.data_type = NativeColumnType::Varbinary;
+        }
+        const int64_t size = cells[LENGTH].get_int();
+        column.size = size > 0 ? static_cast<uint32_t>(size) : 0;
+        column.key_position = cells[KEY_POSITION].get_int();
+        column.nullable = cells[NULLABLE].get_int() != 0;
+        const int64_t flags = cells[FLAGS].is_null() ? 0 : cells[FLAGS].get_int();
+        column.visible = cells[HIDDEN].get_int() == 0 && !(flags & INVISIBLE_COLUMN_FLAG);
+        column.generated = (flags & (VIRTUAL_GENERATED_COLUMN_FLAG | STORED_GENERATED_COLUMN_FLAG)) != 0;
+      }
+      out.push_back(std::move(fact));
+    }
+  }
+  if (OB_ITER_END == ret) {
+    ret = OB_SUCCESS;
+  }
+  if (nullptr != iterator) {
+    const int reverted = scanner->revert_scan_iter(iterator);
+    if (OB_SUCC(ret)) {
+      ret = reverted;
+    }
+  }
+  if (nullptr != transaction) {
+    if (started) {
+      const int rolled_back = transactions->rollback_tx(*transaction, scan.timeout_);
+      if (OB_SUCC(ret)) {
+        ret = rolled_back;
+      }
+    }
+    const int released = transactions->release_tx(*transaction);
+    if (OB_SUCC(ret)) {
+      ret = released;
     }
   }
   return ret;

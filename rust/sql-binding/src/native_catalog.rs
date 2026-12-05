@@ -14,14 +14,14 @@
 
 //! Rust name binding and authorization over published schema facts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cxx::UniquePtr;
 use sql_parser::Node;
 use sql_types::TextCollation;
 
 use crate::bridge::ffi::{
-    NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnType, NativePrincipal,
+    NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType, NativePrincipal,
     native_catalog_stamp, open_native_catalog,
 };
 
@@ -223,17 +223,36 @@ impl Catalog<'_, EngineSnapshot> {
             return Err(CatalogError::StaleCatalog);
         }
         self.ensure_current()?;
-        let mut columns = Vec::new();
-        let mut materialized_version = 0;
-        check_code(self.snapshot.handle.pin_mut().columns(
-            table.id(), &mut materialized_version, &mut columns,
-        ))?;
-        if materialized_version != table.version() {
-            return Err(CatalogError::StaleCatalog);
-        }
+        let mut history = Vec::new();
+        let source = self.snapshot.handle.as_ref().ok_or(CatalogError::InvalidSnapshot)?;
+        check_code(source.column_history(table.id(), &mut history))?;
         self.ensure_current()?;
-        Ok(columns)
+        select_column_history(table.version(), history)
     }
+}
+
+fn select_column_history(
+    version: i64, history: Vec<NativeColumnHistory>,
+) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
+    let mut latest = BTreeMap::<i64, NativeColumnHistory>::new();
+    for row in history {
+        if row.column_id <= 0 || row.version <= 0 {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        if row.version > version {
+            continue;
+        }
+        match latest.get(&row.column_id) {
+            Some(previous) if previous.version > row.version => continue,
+            Some(previous) if previous.version == row.version => return Err(CatalogError::InvalidSnapshot),
+            _ => {}
+        }
+        latest.insert(row.column_id, row);
+    }
+    if latest.is_empty() {
+        return Err(CatalogError::StaleCatalog);
+    }
+    Ok(latest.into_values().filter_map(|row| (!row.deleted).then_some(row.column)).collect())
 }
 
 pub(crate) fn row_columns(columns: &[NativeColumnDefinition])
