@@ -472,24 +472,11 @@ private:
 
   //-------------------------- for new schema_cache ------------------------------
 
-  int get_not_core_table_schema(const ObRefreshSchemaStatus &schema_status,
-                                const uint64_t table_id,
+  int get_not_core_table_schema(const uint64_t table_id,
                                 const int64_t schema_version,
-                                common::ObMySQLProxy &sql_client,
                                 common::ObIAllocator &allocator,
                                 ObTableSchema *&table_schema);
 
-  int fetch_table_info(const ObRefreshSchemaStatus &schema_status,
-                       const uint64_t table_id,
-                       const int64_t schema_version,
-                       common::ObISQLClient &sql_client,
-                       common::ObIAllocator &allocator,
-                       ObTableSchema *&table_schema);
-  int fetch_column_info(const ObRefreshSchemaStatus &schema_status,
-                        const uint64_t table_id,
-                        const int64_t schema_version,
-                        common::ObISQLClient &sql_client,
-                        ObTableSchema *&table_schema);
   int fetch_constraint_column_info(const ObRefreshSchemaStatus &schema_status,
                                    const uint64_t table_id,
                                    const int64_t schema_version,
@@ -518,12 +505,6 @@ private:
                              const TableTrunc *table_ids /* = NULL */,
                              const int64_t table_ids_size /*= 0 */);
 
-  int fetch_partition_info(const ObRefreshSchemaStatus &schema_status,
-                           const uint64_t table_id,
-                           const int64_t schema_version,
-                           common::ObISQLClient &sql_client,
-                           ObTableSchema *&table_schema);
-
   template<typename TABLE_SCHEMA>
   int fetch_foreign_key_info(const ObRefreshSchemaStatus &schema_status,
                              const uint64_t table_id,
@@ -541,20 +522,6 @@ private:
   virtual int can_read_schema_version(const ObRefreshSchemaStatus &schema_status, int64_t expected_version) override;
 
 
-
-  template<typename SCHEMA>
-  int fetch_part_info(const ObRefreshSchemaStatus &schema_status,
-                      const uint64_t schema_id,
-                      const int64_t schema_version,
-                      common::ObISQLClient &sql_client,
-                      SCHEMA *&schema);
-
-  template<typename SCHEMA>
-  int fetch_sub_part_info(const ObRefreshSchemaStatus &schema_status,
-                          const uint64_t schema_id,
-                          const int64_t schema_version,
-                          common::ObISQLClient &sql_client,
-                          SCHEMA *&schema);
 
   template<typename SCHEMA>
   int sort_tables_partition_info(const common::ObIArray<SCHEMA *> &table_schema_array);

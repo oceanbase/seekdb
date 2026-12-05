@@ -59,6 +59,26 @@ pub fn read_topologies(
     cutoff: i64,
     tables: &[Table],
 ) -> Result<Vec<Topology>> {
+    read_topology_batch(statement, cutoff, tables, cutoff == i64::MAX)
+}
+
+/// A point lookup follows the history rules even at the maximum cutoff.
+pub(crate) fn historical_topology(
+    statement: &ReadStatement<'_>,
+    cutoff: i64,
+    table: Table,
+) -> Result<Topology> {
+    read_topology_batch(statement, cutoff, &[table], false)?
+        .pop()
+        .ok_or(Error::Unexpected)
+}
+
+fn read_topology_batch(
+    statement: &ReadStatement<'_>,
+    cutoff: i64,
+    tables: &[Table],
+    current: bool,
+) -> Result<Vec<Topology>> {
     if cutoff <= 0 {
         return Err(Error::InvalidArgument);
     }
@@ -70,7 +90,7 @@ pub fn read_topologies(
         if table.truncate_version > cutoff {
             return Err(Error::Unexpected);
         }
-        let parents = read_group(statement, table, cutoff, Group::Parents)?
+        let parents = read_group(statement, table, cutoff, current, Group::Parents)?
             .into_iter()
             .map(|entry| Parent {
                 partition: entry.partition,
@@ -86,7 +106,7 @@ pub fn read_topologies(
     }
     for (table, topology) in tables.iter().zip(&mut topologies) {
         if let Layout::Subpartitioned { template: true } = table.layout {
-            topology.template = read_group(statement, table, cutoff, Group::Template)?
+            topology.template = read_group(statement, table, cutoff, current, Group::Template)?
                 .into_iter()
                 .map(|entry| entry.partition)
                 .collect();
@@ -94,7 +114,7 @@ pub fn read_topologies(
     }
     for (table, topology) in tables.iter().zip(&mut topologies) {
         if let Layout::Subpartitioned { .. } = table.layout {
-            for child in read_group(statement, table, cutoff, Group::Children)? {
+            for child in read_group(statement, table, cutoff, current, Group::Children)? {
                 let parent = topology
                     .parents
                     .binary_search_by_key(&child.link, |parent| parent.partition.id)
@@ -212,9 +232,9 @@ fn read_group(
     statement: &ReadStatement<'_>,
     table: &Table,
     cutoff: i64,
+    current: bool,
     group: Group,
 ) -> Result<Vec<Entry>> {
-    let current = cutoff == i64::MAX;
     let fields = group.fields();
     let deleted = fields.len() - 1;
     let projection = if current { &fields[..deleted] } else { fields };

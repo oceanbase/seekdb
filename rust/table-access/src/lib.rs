@@ -51,6 +51,7 @@ pub enum Error {
     Unsupported,
     EndOfIteration,
     TruncatedWrongValue,
+    SchemaHistoryEmpty,
 }
 
 impl Error {
@@ -66,6 +67,7 @@ impl Error {
             Self::Unsupported => -4007,
             Self::EndOfIteration => -4008,
             Self::TruncatedWrongValue => -5222,
+            Self::SchemaHistoryEmpty => -5489,
         }
     }
 }

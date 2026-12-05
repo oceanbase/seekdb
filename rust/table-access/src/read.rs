@@ -42,6 +42,7 @@ pub enum CatalogTable {
     DatabasePrivilegeHistory = 1009,
     SystemStatistics = 1011,
     OutlineHistory = 1019,
+    ForeignKeyColumnHistory = 1023,
     RoutineHistory = 1027,
     PackageHistory = 1031,
     SystemPrivilegeHistory = 1044,
@@ -221,7 +222,7 @@ impl<'a> ReadStatement<'a> {
         })
     }
 
-    fn scan_integer_prefix(
+    pub(crate) fn scan_integer_prefix(
         &self,
         table: CatalogTable,
         id: i64,

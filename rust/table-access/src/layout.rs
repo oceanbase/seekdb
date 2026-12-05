@@ -13,12 +13,82 @@
 // limitations under the License.
 
 use crate::read::Revision;
+use crate::{partitions, relations};
 use crate::{CatalogTable, Error, PrimaryKey, ProjectedRow, ReadStatement, Result};
 
 /// A live catalog definition and its live columns at one catalog cutoff.
 pub struct Layout {
     pub table: Table,
     pub columns: Vec<Column>,
+}
+
+pub struct HistoricalLayout {
+    /// A missing definition denotes the table's selected tombstone.
+    pub table: Option<Table>,
+    pub columns: Vec<Column>,
+}
+
+pub struct ObjectCatalog {
+    pub layout: HistoricalLayout,
+    pub topology: Option<partitions::Topology>,
+    pub foreign_keys: Vec<relations::ForeignKey>,
+    pub constraints: Vec<relations::Constraint>,
+    pub triggers: Vec<u64>,
+}
+
+/// Assemble a single catalog object from the caller's statement snapshot.
+/// Bootstrap dependency tables load only their table and column definitions.
+pub fn read_object(
+    statement: &ReadStatement<'_>,
+    id: u64,
+    cutoff: i64,
+    dependency_table: bool,
+) -> Result<ObjectCatalog> {
+    if cutoff <= 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let layout = historical_layout(statement, id, cutoff)?.ok_or(Error::SchemaHistoryEmpty)?;
+    let mut object = ObjectCatalog {
+        layout,
+        topology: None,
+        foreign_keys: Vec::new(),
+        constraints: Vec::new(),
+        triggers: Vec::new(),
+    };
+    if dependency_table {
+        return Ok(object);
+    }
+    let table = object.layout.table.as_ref().ok_or(Error::InvalidArgument)?;
+    if table.truncate_version > cutoff {
+        return Err(Error::Unexpected);
+    }
+    let shape = match table.part_level {
+        0 => None,
+        1 => Some(partitions::Layout::Partitioned),
+        2 => Some(partitions::Layout::Subpartitioned {
+            template: table.sub_part_template_flags > 0,
+        }),
+        _ => return Err(Error::InvalidArgument),
+    };
+    if let Some(shape) = shape {
+        let table = partitions::Table {
+            id,
+            truncate_version: table.truncate_version,
+            layout: shape,
+        };
+        object.topology = Some(partitions::historical_topology(statement, cutoff, table)?);
+    }
+    object.foreign_keys = relations::foreign_keys(statement, id, cutoff)?;
+    object.constraints = relations::constraints(statement, id, cutoff)?;
+    relations::Relation::Trigger.visit_live(statement, id, cutoff, |trigger| {
+        object
+            .triggers
+            .try_reserve(1)
+            .map_err(|_| Error::OutOfMemory)?;
+        object.triggers.push(trigger);
+        Ok(())
+    })?;
+    Ok(object)
 }
 
 macro_rules! layout_record {
@@ -199,24 +269,11 @@ pub fn read_layouts(
                 |row| Table::decode(&row),
             )?
         } else {
-            crate::tables::find_table_revision(statement, key, cutoff, Table::FIELDS, |row| {
-                if required_integer(&row, deleted_field(Table::FIELDS))? != 0 {
-                    Ok(None)
-                } else {
-                    Table::decode(&row).map(Some)
-                }
-            })?
-            .flatten()
+            historical_definition(statement, key, cutoff)?.flatten()
         };
-        if let Some(mut table) = table {
-            if table.block_size <= 0 {
-                table.block_size = 16 * 1024;
-            }
-            if table.part_level != 2 || table.sub_part_template_flags <= 0 {
-                table.sub_part_num = 0;
-            }
+        if let Some(table) = table {
             layouts.push(Layout {
-                table,
+                table: normalize(table),
                 columns: Vec::new(),
             });
         }
@@ -224,26 +281,78 @@ pub fn read_layouts(
     // Preserve catalog scan order for column validation. The table array remains in
     // descending identity order as expected by the caller's publication code.
     for layout in layouts.iter_mut().rev() {
-        let prefix = layout.table.table_id as i64;
-        let (source, fields) = if current {
-            (CatalogTable::ColumnDefinitions, live_fields(Column::FIELDS))
-        } else {
-            (CatalogTable::ColumnHistory, Column::FIELDS)
-        };
-        layout.columns = statement.collect_latest_per_key(source, prefix, fields, |row| {
-            if !current && required_integer(&row, 2)? > cutoff {
-                return Ok(None);
-            }
-            let key = required_id(&row, 1)?;
-            let value = if !current && required_integer(&row, deleted_field(fields))? != 0 {
-                None
-            } else {
-                Some(Column::decode(&row)?)
-            };
-            Ok(Some(Revision { key, value }))
-        })?;
+        layout.columns = read_columns(statement, layout.table.table_id as i64, cutoff, current)?;
     }
     Ok(layouts)
+}
+
+/// A single-object lookup always reads history, including at the greatest
+/// cutoff. An absent revision and a visible tombstone have distinct meaning.
+pub fn historical_layout(
+    statement: &ReadStatement<'_>,
+    id: u64,
+    cutoff: i64,
+) -> Result<Option<HistoricalLayout>> {
+    let Ok(key) = i64::try_from(id) else {
+        return Ok(None);
+    };
+    historical_definition(statement, key, cutoff)?
+        .map(|table| {
+            Ok(HistoricalLayout {
+                table: table.map(normalize),
+                columns: read_columns(statement, key, cutoff, false)?,
+            })
+        })
+        .transpose()
+}
+
+fn historical_definition(
+    statement: &ReadStatement<'_>,
+    key: i64,
+    cutoff: i64,
+) -> Result<Option<Option<Table>>> {
+    crate::tables::find_table_revision(statement, key, cutoff, Table::FIELDS, |row| {
+        if required_integer(&row, deleted_field(Table::FIELDS))? != 0 {
+            Ok(None)
+        } else {
+            Table::decode(&row).map(Some)
+        }
+    })
+}
+
+fn normalize(mut table: Table) -> Table {
+    if table.block_size <= 0 {
+        table.block_size = 16 * 1024;
+    }
+    if table.part_level != 2 || table.sub_part_template_flags <= 0 {
+        table.sub_part_num = 0;
+    }
+    table
+}
+
+fn read_columns(
+    statement: &ReadStatement<'_>,
+    key: i64,
+    cutoff: i64,
+    current: bool,
+) -> Result<Vec<Column>> {
+    let (source, fields) = if current {
+        (CatalogTable::ColumnDefinitions, live_fields(Column::FIELDS))
+    } else {
+        (CatalogTable::ColumnHistory, Column::FIELDS)
+    };
+    statement.collect_latest_per_key(source, key, fields, |row| {
+        if !current && required_integer(&row, 2)? > cutoff {
+            return Ok(None);
+        }
+        let key = required_id(&row, 1)?;
+        let value = if !current && required_integer(&row, deleted_field(fields))? != 0 {
+            None
+        } else {
+            Some(Column::decode(&row)?)
+        };
+        Ok(Some(Revision { key, value }))
+    })
 }
 
 fn deleted_field(fields: &[&str]) -> usize {

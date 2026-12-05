@@ -99,6 +99,37 @@ pub(crate) mod ffi {
         template_children: Vec<CatalogPartition>,
     }
 
+    struct ForeignKeyColumnRecord {
+        child: u64,
+        parent: u64,
+    }
+
+    struct ForeignKeyRecord {
+        id: u64,
+        child: u64,
+        parent: u64,
+        name: Vec<u8>,
+        update_action: i64,
+        delete_action: i64,
+        rely: bool,
+        enabled: bool,
+        validation: i64,
+        reference_kind: i64,
+        reference_id: u64,
+        mock_parent: bool,
+        name_origin: i64,
+        columns: Vec<ForeignKeyColumnRecord>,
+    }
+
+    struct CatalogObjectRecord {
+        layouts: Vec<TableLayoutRecord>,
+        tombstone_columns: Vec<ColumnLayoutRecord>,
+        topologies: Vec<CatalogTopology>,
+        foreign_keys: Vec<ForeignKeyRecord>,
+        constraints: Vec<ConstraintRecord>,
+        triggers: Vec<u64>,
+    }
+
     struct ColumnLayoutRecord {
         table_id: u64,
         column_id: u64,
@@ -558,7 +589,6 @@ pub(crate) mod ffi {
             version: i64,
             rows: &mut Vec<TableRelationName>,
         ) -> i32;
-        fn read_constraints(owner: u64, version: i64, rows: &mut Vec<ConstraintRecord>) -> i32;
         fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32;
         fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
         fn read_outline_history(version: i64, ids: &[u64], rows: &mut Vec<OutlineRecord>) -> i32;
@@ -595,6 +625,13 @@ pub(crate) mod ffi {
             cutoff: i64,
             owners: &[PartitionOwner],
             records: &mut Vec<CatalogTopology>,
+        ) -> i32;
+        fn read_committed_object_catalog(
+            deadline: i64,
+            id: u64,
+            cutoff: i64,
+            dependency_table: bool,
+            result: &mut CatalogObjectRecord,
         ) -> i32;
         fn load_catalog_rows(
             batch: &CatalogRowBatch,
@@ -803,6 +840,24 @@ impl From<crate::partitions::Partition> for ffi::CatalogPartition {
     }
 }
 
+impl From<crate::partitions::Topology> for ffi::CatalogTopology {
+    fn from(topology: crate::partitions::Topology) -> Self {
+        Self {
+            table: topology.table,
+            parents: topology
+                .parents
+                .into_iter()
+                .map(|parent| ffi::CatalogParentPartition {
+                    partition: parent.partition.into(),
+                    declared_children: parent.declared_children,
+                    children: parent.children.into_iter().map(Into::into).collect(),
+                })
+                .collect(),
+            template_children: topology.template.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 fn read_committed_partition_topologies(
     deadline: i64,
     cutoff: i64,
@@ -830,22 +885,87 @@ fn read_committed_partition_topologies(
     });
     match result {
         Ok(topologies) => {
-            *records = topologies
+            *records = topologies.into_iter().map(Into::into).collect();
+            0
+        }
+        Err(error) => error.code(),
+    }
+}
+
+impl From<crate::relations::ForeignKey> for ffi::ForeignKeyRecord {
+    fn from(key: crate::relations::ForeignKey) -> Self {
+        Self {
+            id: key.id,
+            child: key.child,
+            parent: key.parent,
+            name: key.name,
+            update_action: key.update_action,
+            delete_action: key.delete_action,
+            rely: key.rely,
+            enabled: key.enabled,
+            validation: key.validation,
+            reference_kind: key.reference_kind,
+            reference_id: key.reference_id,
+            mock_parent: key.mock_parent,
+            name_origin: key.name_origin,
+            columns: key
+                .columns
                 .into_iter()
-                .map(|topology| ffi::CatalogTopology {
-                    table: topology.table,
-                    parents: topology
-                        .parents
-                        .into_iter()
-                        .map(|parent| ffi::CatalogParentPartition {
-                            partition: parent.partition.into(),
-                            declared_children: parent.declared_children,
-                            children: parent.children.into_iter().map(Into::into).collect(),
-                        })
-                        .collect(),
-                    template_children: topology.template.into_iter().map(Into::into).collect(),
+                .map(|pair| ffi::ForeignKeyColumnRecord {
+                    child: pair.child,
+                    parent: pair.parent,
                 })
-                .collect();
+                .collect(),
+        }
+    }
+}
+
+impl From<crate::relations::Constraint> for ffi::ConstraintRecord {
+    fn from(record: crate::relations::Constraint) -> Self {
+        Self {
+            id: record.id,
+            version: record.version,
+            name: record.name,
+            expression: record.expression,
+            kind: record.kind,
+            rely: record.rely,
+            enabled: record.enabled,
+            validation: record.validation,
+            name_origin: record.name_origin,
+            columns: record.columns,
+        }
+    }
+}
+
+fn read_committed_object_catalog(
+    deadline: i64,
+    id: u64,
+    cutoff: i64,
+    dependency_table: bool,
+    result: &mut ffi::CatalogObjectRecord,
+) -> i32 {
+    let record = crate::read::read_transaction_before(deadline, |statement| {
+        crate::layout::read_object(statement, id, cutoff, dependency_table)
+    });
+    match record {
+        Ok(object) => {
+            let columns = object.layout.columns;
+            let (layouts, tombstone_columns) = if let Some(table) = object.layout.table {
+                (
+                    vec![crate::layout::Layout { table, columns }.into()],
+                    Vec::new(),
+                )
+            } else {
+                (Vec::new(), columns.into_iter().map(Into::into).collect())
+            };
+            *result = ffi::CatalogObjectRecord {
+                layouts,
+                tombstone_columns,
+                topologies: object.topology.into_iter().map(Into::into).collect(),
+                foreign_keys: object.foreign_keys.into_iter().map(Into::into).collect(),
+                constraints: object.constraints.into_iter().map(Into::into).collect(),
+                triggers: object.triggers,
+            };
             0
         }
         Err(error) => error.code(),
@@ -985,32 +1105,6 @@ fn read_table_relations(
     })
     .err()
     .map_or(0, Error::code)
-}
-
-fn read_constraints(owner: u64, version: i64, rows: &mut Vec<ffi::ConstraintRecord>) -> i32 {
-    let result = crate::read_transaction(|statement| {
-        crate::relations::constraints(statement, owner, version)
-    });
-    result
-        .and_then(|definitions| {
-            rows.try_reserve(definitions.len())
-                .map_err(|_| Error::OutOfMemory)?;
-            rows.extend(definitions.into_iter().map(|c| ffi::ConstraintRecord {
-                id: c.id,
-                version: c.version,
-                name: c.name,
-                expression: c.expression,
-                kind: c.kind,
-                rely: c.rely,
-                enabled: c.enabled,
-                validation: c.validation,
-                name_origin: c.name_origin,
-                columns: c.columns,
-            }));
-            Ok(())
-        })
-        .err()
-        .map_or(0, Error::code)
 }
 
 fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32 {

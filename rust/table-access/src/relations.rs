@@ -242,6 +242,151 @@ pub struct Constraint {
     pub columns: Vec<u64>,
 }
 
+pub struct ForeignKey {
+    pub id: u64,
+    pub child: u64,
+    pub parent: u64,
+    pub name: Vec<u8>,
+    pub update_action: i64,
+    pub delete_action: i64,
+    pub rely: bool,
+    pub enabled: bool,
+    pub validation: i64,
+    pub reference_kind: i64,
+    pub reference_id: u64,
+    pub mock_parent: bool,
+    pub name_origin: i64,
+    pub columns: Vec<ForeignKeyColumn>,
+}
+
+pub struct ForeignKeyColumn {
+    pub child: u64,
+    pub parent: u64,
+}
+
+/// Read inbound and outbound keys in descending identity order. Column
+/// identities belong to the selected key and are read on the same snapshot.
+pub fn foreign_keys(
+    statement: &ReadStatement<'_>,
+    owner: u64,
+    version: i64,
+) -> Result<Vec<ForeignKey>> {
+    const FIELDS: &[&str] = &[
+        "foreign_key_id",
+        "schema_version",
+        "is_deleted",
+        "child_table_id",
+        "parent_table_id",
+        "update_action",
+        "delete_action",
+        "foreign_key_name",
+        "rely_flag",
+        "enable_flag",
+        "validate_flag",
+        "ref_cst_type",
+        "ref_cst_id",
+        "is_parent_table_mock",
+        "name_generated_type",
+    ];
+    let owner = i64::try_from(owner).map_err(|_| Error::InvalidArgument)?;
+    let mut history = VisibleHistory {
+        owner,
+        version,
+        previous: None,
+    };
+    let mut keys = Vec::new();
+    statement.scan_descending(CatalogTable::ForeignKeyHistory, None, FIELDS, |row| {
+        let child = row.integer(3)?;
+        let parent = row.integer(4)?;
+        if child != Some(owner) && parent != Some(owner) {
+            return Ok(());
+        }
+        let revision = row.integer(1)?.ok_or(Error::NullValue)?;
+        if revision > version {
+            return Ok(());
+        }
+        let id = row.integer(0)?.ok_or(Error::NullValue)?;
+        let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
+        let selected = history.visible(id, revision, deleted, child, parent)?;
+        if !deleted {
+            let key = ForeignKey {
+                id: id as u64,
+                child: child.ok_or(Error::NullValue)? as u64,
+                parent: parent.ok_or(Error::NullValue)? as u64,
+                name: copy_text(row.bytes(7)?.ok_or(Error::NullValue)?)?,
+                update_action: row.integer(5)?.ok_or(Error::NullValue)?,
+                delete_action: row.integer(6)?.ok_or(Error::NullValue)?,
+                rely: row.integer(8)?.unwrap_or(0) != 0,
+                enabled: row.integer(9)?.unwrap_or(1) != 0,
+                validation: row.integer(10)?.unwrap_or(1),
+                reference_kind: row.integer(11)?.unwrap_or(0),
+                reference_id: row.integer(12)?.map_or(u64::MAX, |value| value as u64),
+                mock_parent: row.integer(13)?.unwrap_or(0) != 0,
+                name_origin: row.integer(14)?.unwrap_or(0),
+                columns: Vec::new(),
+            };
+            if selected {
+                keys.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                keys.push(key);
+            }
+        }
+        Ok(())
+    })?;
+    for key in &mut keys {
+        key.columns = foreign_key_columns(statement, key.id as i64, version)?;
+    }
+    Ok(keys)
+}
+
+fn foreign_key_columns(
+    statement: &ReadStatement<'_>,
+    key: i64,
+    cutoff: i64,
+) -> Result<Vec<ForeignKeyColumn>> {
+    use std::cmp::Reverse;
+
+    let mut revisions = Vec::new();
+    statement.scan_integer_prefix(
+        CatalogTable::ForeignKeyColumnHistory,
+        key,
+        &[
+            "position",
+            "schema_version",
+            "is_deleted",
+            "child_column_id",
+            "parent_column_id",
+        ],
+        |row| {
+            let version = row.integer(1)?.ok_or(Error::NullValue)?;
+            if version <= cutoff {
+                revisions.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                revisions.push((
+                    (row.integer(0)?, Reverse(version)),
+                    row.integer(2)?.ok_or(Error::NullValue)? != 0,
+                    (
+                        row.integer(3)?.ok_or(Error::NullValue)? as u64,
+                        row.integer(4)?.ok_or(Error::NullValue)? as u64,
+                    ),
+                ));
+            }
+            Ok(())
+        },
+    )?;
+    revisions.sort_by_key(|revision| revision.0);
+    let mut columns = Vec::new();
+    let mut previous = Some((0, 0));
+    for (_, deleted, pair) in revisions {
+        if previous.replace(pair) != Some(pair) && !deleted {
+            columns.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            columns.push(ForeignKeyColumn {
+                child: pair.0,
+                parent: pair.1,
+            });
+        }
+    }
+    Ok(columns)
+}
+
 /// Read both histories using the caller's storage snapshot and catalog cutoff.
 pub fn constraints(
     statement: &ReadStatement<'_>,
