@@ -16,7 +16,8 @@ use sql_parser::expression::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64}};
 use crate::types::ScalarType;
 use crate::core_history::CoreSchemaHistory;
-use crate::native_connection::{NativeConnection, new_native_connection};
+use crate::native_connection::{NativeConnection, complete_native_login, new_native_connection};
+use crate::native_catalog::{native_login_candidates, native_login_policy};
 use crate::values::values_column_name;
 use crate::{
     bind_statement as bind_native_statement,
@@ -56,6 +57,7 @@ pub(crate) mod ffi {
         UnknownTable,
         UnknownColumn,
         TableAccessDenied,
+        PasswordExpired,
         OutOfRange,
         NullKey,
         TooManyStatements,
@@ -141,6 +143,13 @@ pub(crate) mod ffi {
                            deleted: bool, slot: &mut usize) -> bool;
         fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
         fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
+
+        fn native_login_candidates(source: &NativeCatalog, version: i64, name: &[u8],
+            candidates: &mut Vec<NativeLoginKey>) -> NativeConnectionResult;
+        fn native_login_policy(source: &NativeCatalog, version: i64,
+            policy: &mut NativeLoginPolicy) -> NativeConnectionResult;
+        fn complete_native_login(source: &NativeCatalog, version: i64, user: u64, policy: &NativeLoginPolicy,
+            password_changed_at: i64, now: i64, roles: &mut Vec<u64>) -> NativeConnectionResult;
 
         type NativeConnection;
         fn new_native_connection(tenant: u64, connection: u32, user: u64, roles: &[u64]) -> Box<NativeConnection>;
@@ -253,10 +262,40 @@ pub(crate) mod ffi {
         privileges: u8,
     }
 
+    struct NativeLoginName {
+        id: i64,
+        version: i64,
+        deleted: bool,
+        name: Vec<u8>,
+    }
+
+    struct NativeLoginKey {
+        id: u64,
+        version: i64,
+    }
+
+    #[repr(u8)]
+    enum LoginSetting { ActivateAllRoles = 1, InitConnect, PasswordLifetime, InvitedNodes }
+
+    struct NativeLoginSetting {
+        setting: LoginSetting,
+        version: i64,
+        deleted: bool,
+        value: Vec<u8>,
+    }
+
+    struct NativeLoginPolicy {
+        invited_nodes: Vec<u8>,
+        activate_all_roles: bool,
+        requires_init_connect: bool,
+        password_lifetime_days: u16,
+    }
+
     struct NativeRoleRevision {
         id: i64,
         version: i64,
         deleted: bool,
+        disabled: bool,
     }
 
     struct NativePrincipal {
@@ -293,6 +332,10 @@ pub(crate) mod ffi {
             table_id: u64,
             out: &mut Vec<NativeRelationHistory>,
         ) -> i32;
+        fn login_names(self: &NativeCatalog, out: &mut Vec<NativeLoginName>) -> i32;
+        fn login_settings(self: &NativeCatalog, out: &mut Vec<NativeLoginSetting>) -> i32;
+        fn account_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeAccountRevision>) -> i32;
+        fn role_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeRoleRevision>) -> i32;
         fn principal(self: Pin<&mut NativeCatalog>, id: u64, out: &mut NativePrincipal) -> i32;
     }
 

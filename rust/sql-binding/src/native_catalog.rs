@@ -22,7 +22,8 @@ use sql_types::TextCollation;
 
 use crate::bridge::ffi::{
     NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
-    NativePrincipal, NativeRelationHistory, NativeRelationKind, NativeTableStorageFacts,
+    LoginSetting, NativeConnectionResult, NativeLoginKey, NativeLoginPolicy, NativePrincipal,
+    NativeRelationHistory, NativeRelationKind, NativeTableStorageFacts,
     native_catalog_stamp, open_native_catalog,
 };
 
@@ -576,6 +577,69 @@ impl SnapshotSource for EngineSnapshot {
             }).collect(),
         }))
     }
+}
+
+pub(crate) fn native_login_candidates(
+    source: &NativeCatalog, version: i64, name: &[u8], out: &mut Vec<NativeLoginKey>,
+) -> NativeConnectionResult {
+    crate::native_connection::catalog_reply(login_candidates(source, version, name).map(|keys| *out = keys))
+}
+
+fn login_candidates(source: &NativeCatalog, version: i64, name: &[u8]) -> Result<Vec<NativeLoginKey>, CatalogError> {
+    let mut names = Vec::new();
+    check_code(source.login_names(&mut names))?;
+    Ok(latest_catalog_rows(version, names, |r| (r.id, r.version))?.into_values()
+        .filter(|r| !r.deleted && r.name == name)
+        .map(|r| NativeLoginKey { id: r.id as u64, version: r.version }).collect())
+}
+
+pub(crate) fn native_login_policy(
+    source: &NativeCatalog, version: i64, out: &mut NativeLoginPolicy,
+) -> NativeConnectionResult {
+    crate::native_connection::catalog_reply(login_policy(source, version).map(|policy| *out = policy))
+}
+
+fn login_policy(source: &NativeCatalog, version: i64) -> Result<NativeLoginPolicy, CatalogError> {
+    let mut settings = Vec::new();
+    check_code(source.login_settings(&mut settings))?;
+    let visible = latest_catalog_rows(version, settings, |s| (i64::from(s.setting.repr), s.version))?;
+    let value = |kind: LoginSetting| visible.get(&i64::from(kind.repr))
+        .filter(|s| !s.deleted).map(|s| s.value.as_slice()).ok_or(CatalogError::InvalidSnapshot);
+    let activate_all = match value(LoginSetting::ActivateAllRoles)? {
+        b"1" => true,
+        b"0" => false,
+        _ => return Err(CatalogError::InvalidSnapshot),
+    };
+    let init_connect = !value(LoginSetting::InitConnect)?.is_empty();
+    let password_lifetime_days = std::str::from_utf8(value(LoginSetting::PasswordLifetime)?).ok()
+        .and_then(|s| s.parse::<u16>().ok()).ok_or(CatalogError::InvalidSnapshot)?;
+    Ok(NativeLoginPolicy {
+        invited_nodes: value(LoginSetting::InvitedNodes)?.to_vec(), activate_all_roles: activate_all,
+        requires_init_connect: init_connect, password_lifetime_days,
+    })
+}
+
+pub(crate) fn login_roles(source: &NativeCatalog, version: i64, user: u64, activate_all: bool) -> Result<Vec<u64>, CatalogError> {
+    let mut edges = Vec::new();
+    check_code(source.role_history(user, &mut edges))?;
+    let mut roles = Vec::new();
+    for edge in latest_catalog_rows(version, edges, |r| (r.id, r.version))?.into_values().filter(|r| !r.deleted) {
+        let mut accounts = Vec::new();
+        check_code(source.account_history(edge.id as u64, &mut accounts))?;
+        let visible = latest_catalog_rows(version, accounts, |r| (r.id, r.version))?;
+        if !visible.get(&edge.id).is_some_and(|r| !r.deleted && r.is_role) {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        if activate_all || !edge.disabled {
+            roles.push(edge.id as u64);
+        }
+    }
+    let mut current = empty_stamp();
+    check_code(native_catalog_stamp(&mut current))?;
+    if current.version != version {
+        return Err(CatalogError::StaleCatalog);
+    }
+    Ok(roles)
 }
 
 fn empty_stamp() -> NativeCatalogStamp {

@@ -21,11 +21,13 @@
 #include "observer/mysql/obmp_connect.h"
 #include "observer/mysql/obmp_native.h"
 #include "rpc/obmysql/packet/ompk_ok.h"
-#include "share/schema/ob_schema_utils.h"
+#include "lib/encrypt/ob_encrypted_helper.h"
+#include "lib/net/ob_net_util.h"
+#include "rust/config.h"
 #include "rpc/ob_sql_request_operator.h"
 #include "observer/ob_server.h"
 #include "observer/omt/ob_server_runtime.h"
-#include "sql/privilege_check/ob_privilege_check.h"
+#include "lib/time/ob_clock_generator.h"
 #include "share/ob_version_parser.h"
 
 using namespace oceanbase::share;
@@ -55,6 +57,212 @@ ObString extract_user_name(const ObString &in)
   return user_name;
 }
 
+namespace
+{
+
+common::ObString tls_string(const char *data, const int64_t len)
+{
+  if (NULL == data || len <= 0) {
+    return common::ObString();
+  } else {
+    return common::ObString(len, data);
+  }
+}
+
+bool contains_string(const common::ObString &haystack, const common::ObString &needle)
+{
+  bool found = false;
+  if (needle.empty()) {
+    found = true;
+  } else if (!haystack.empty() && needle.length() <= haystack.length()) {
+    for (int64_t i = 0; !found && i <= haystack.length() - needle.length(); ++i) {
+      found = (0 == MEMCMP(haystack.ptr() + i, needle.ptr(), needle.length()));
+    }
+  }
+  return found;
+}
+
+ObString credential_string(const rust::Vec<uint8_t> &value)
+{
+  return ObString(static_cast<int32_t>(value.size()), reinterpret_cast<const char *>(value.data()));
+}
+
+int check_ssl_access(
+    const sql::binding::LoginCredential &user_info, const common::ObSqlTlsInfo *tls_info)
+{
+  int ret = OB_SUCCESS;
+  switch (static_cast<ObSSLType>(user_info.tls_type)) {
+    case ObSSLType::SSL_TYPE_NOT_SPECIFIED:
+    case ObSSLType::SSL_TYPE_NONE: {
+      //do nothing
+      break;
+    }
+    case ObSSLType::SSL_TYPE_ANY: {
+      if (NULL == tls_info || !tls_info->tls_active_) {
+        ret = OB_PASSWORD_WRONG;
+        LOG_WARN("not use ssl", KR(ret));
+      }
+      break;
+    }
+    case ObSSLType::SSL_TYPE_X509: {
+      if (NULL == tls_info || !tls_info->tls_active_
+          || !tls_info->peer_cert_present_ || !tls_info->peer_cert_verified_) {
+        ret = OB_PASSWORD_WRONG;
+        LOG_WARN("X509 check failed", KP(tls_info), KR(ret));
+      }
+      break;
+    }
+    case ObSSLType::SSL_TYPE_SPECIFIED: {
+      const common::ObString cipher_name = NULL == tls_info
+          ? common::ObString()
+          : tls_string(tls_info->cipher_name_, tls_info->cipher_name_len_);
+      const common::ObString x509_issuer = NULL == tls_info
+          ? common::ObString()
+          : tls_string(tls_info->peer_cert_issuer_, tls_info->peer_cert_issuer_len_);
+      const common::ObString x509_subject = NULL == tls_info
+          ? common::ObString()
+          : tls_string(tls_info->peer_cert_subject_, tls_info->peer_cert_subject_len_);
+      if (NULL == tls_info || !tls_info->tls_active_
+          || !tls_info->peer_cert_present_ || !tls_info->peer_cert_verified_) {
+        ret = OB_PASSWORD_WRONG;
+        LOG_WARN("X509 check failed", KP(tls_info), KR(ret));
+      }
+
+      if (OB_SUCC(ret)
+          && !credential_string(user_info.cipher).empty()
+          && credential_string(user_info.cipher).compare(cipher_name) != 0) {
+        ret = OB_PASSWORD_WRONG;
+        LOG_WARN("X509 cipher check failed", "expect", credential_string(user_info.cipher),
+                 "receive", cipher_name, KR(ret));
+      }
+
+      if (OB_SUCC(ret) && !credential_string(user_info.issuer).empty()) {
+        if (!tls_info->peer_cert_info_valid_
+            || credential_string(user_info.issuer).compare(x509_issuer) != 0) {
+          ret = OB_PASSWORD_WRONG;
+          LOG_WARN("x509 issue check failed", "expect", credential_string(user_info.issuer),
+                   "receive", x509_issuer, KR(ret));
+        }
+      }
+
+      if (OB_SUCC(ret) && !credential_string(user_info.subject).empty()) {
+        if (!tls_info->peer_cert_info_valid_
+            || credential_string(user_info.subject).compare(x509_subject) != 0) {
+          ret = OB_PASSWORD_WRONG;
+          LOG_WARN("x509 subject check failed", "expect", credential_string(user_info.subject),
+                   "receive", x509_subject, KR(ret));
+        }
+      }
+      break;
+    }
+    default: {
+      ret = OB_PASSWORD_WRONG;
+      LOG_WARN("unknown SSL requirement type", "ssl_type", user_info.tls_type, KR(ret));
+      break;
+    }
+  }
+
+  return ret;
+}
+
+
+int check_ssl_invited_cn(
+    const common::ObSqlTlsInfo *tls_info)
+{
+  int ret = OB_SUCCESS;
+  if (NULL == tls_info || !tls_info->tls_active_) {
+  } else {
+    const rust::String invited_names = config::ob_ssl_invited_common_names();
+    ObString ob_ssl_invited_common_names(static_cast<int32_t>(invited_names.size()), invited_names.data());
+    if (ob_ssl_invited_common_names.empty()) {
+      ret = OB_PASSWORD_WRONG;
+      LOG_WARN("ob_ssl_invited_common_names not match", "expect", ob_ssl_invited_common_names, KR(ret));
+    } else if (!tls_info->peer_cert_present_) {
+      // Keep the historical behavior for a TLS connection without a client
+      // certificate: the CN allowlist only constrains presented certificates.
+    } else if (!tls_info->peer_cert_verified_ || !tls_info->peer_cert_info_valid_) {
+      ret = OB_PASSWORD_WRONG;
+      LOG_WARN("X509 check failed", KR(ret));
+    } else {
+      const common::ObString cn_used = tls_string(
+          tls_info->peer_cert_common_name_, tls_info->peer_cert_common_name_len_);
+      if (cn_used.empty()) {
+        ret = OB_PASSWORD_WRONG;
+        LOG_WARN("failed to found cn", KR(ret));
+      } else if (!contains_string(ob_ssl_invited_common_names, cn_used)) {
+        ret = OB_PASSWORD_WRONG;
+        LOG_WARN("ob_ssl_invited_common_names not match", "expect", ob_ssl_invited_common_names,
+                 "curr", cn_used, KR(ret));
+      } else {
+      }
+    }
+  }
+  return ret;
+}
+
+int check_challenge(const ObString &response, const ObString &scramble,
+                    const ObString &verifier, bool &matched)
+{
+  matched = false;
+  if (response.empty() || verifier.empty()) {
+    matched = response.empty() && verifier.empty();
+    return matched ? OB_SUCCESS : OB_PASSWORD_WRONG;
+  }
+  if (verifier.length() != 2 * SCRAMBLE_LENGTH + 1 || verifier[0] != '*') {
+    return OB_NOT_IMPLEMENT;
+  }
+  char digest[SCRAMBLE_LENGTH] = {};
+  ObString decoded(sizeof(digest), sizeof(digest), digest);
+  const ObString encoded(verifier.length() - 1, verifier.ptr() + 1);
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(ObEncryptedHelper::displayable_to_hex(encoded, decoded))) {
+  } else if (OB_FAIL(ObEncryptedHelper::check_login(response, scramble, decoded, matched))) {
+  }
+  return ret;
+}
+
+int authenticate_account(sql::binding::NativeCatalog &catalog, int64_t version, const ObString &name,
+                         const ObString &peer, const ObString &response, const ObString &scramble,
+                         const ObSqlTlsInfo &tls, uint64_t &user_id, int64_t &changed_at)
+{
+  rust::Vec<sql::binding::NativeLoginKey> candidates;
+  const rust::Slice<const uint8_t> username(reinterpret_cast<const uint8_t *>(name.ptr()), name.length());
+  int ret = native_connection_error(sql::binding::native_login_candidates(catalog, version, username, candidates));
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  bool last_locked = false;
+  for (const auto &key : candidates) {
+    sql::binding::LoginCredential account;
+    bool matched = false;
+    if (OB_FAIL(catalog.login_credential(key.id, key.version, account))) {
+      return ret;
+    }
+    if (!obsys::ObNetUtil::is_match(peer, credential_string(account.host))) {
+      continue;
+    }
+    last_locked = account.locked;
+    if (OB_FAIL(check_challenge(response, scramble, credential_string(account.verifier), matched))) {
+      return ret;
+    }
+    if (matched) {
+      if (account.locked) {
+        ret = OB_ERR_USER_IS_LOCKED;
+      } else if (account.role) {
+        ret = OB_PASSWORD_WRONG;
+      } else if (OB_FAIL(check_ssl_access(account, &tls))) {
+      } else if (OB_FAIL(check_ssl_invited_cn(&tls))) {
+      } else {
+        user_id = key.id;
+        changed_at = account.changed_at;
+      }
+      return ret;
+    }
+  }
+  return last_locked ? OB_ERR_USER_IS_LOCKED : OB_PASSWORD_WRONG;
+}
+
+} // namespace
 }  // namespace observer
 }  // namespace oceanbase
 
@@ -130,7 +338,6 @@ int ObMPConnect::process()
     ret = OB_SERVER_IS_STOPPING;
   } else if (OB_FAIL(share::check_server_runtime_ready())) {
   } else if (OB_FAIL(check_client_property(*conn))) {
-  } else if (OB_FAIL(verify_connection())) {
   } else {
     return process_native_login(*conn);
   }
@@ -142,52 +349,33 @@ int ObMPConnect::process()
 int ObMPConnect::process_native_login(ObSMConnection &conn)
 {
   int ret = OB_SUCCESS;
-  ObSchemaGetterGuard guard;
-  ObSessionPrivInfo authenticated;
-  EnableRoleIdArray roles;
+  sql::binding::NativeCatalogStamp stamp{};
+  std::unique_ptr<sql::binding::NativeCatalog> catalog;
+  sql::binding::NativeLoginPolicy policy{};
+  rust::Vec<uint64_t> roles;
+  uint64_t user_id = OB_INVALID_ID;
+  int64_t changed_at = -1;
   ObSqlTlsInfo tls;
-  const ObUserInfo *user = nullptr;
-  ObString init_connect;
-  const ObSysVarSchema *password_policy = nullptr;
-  ObObj policy_value;
-  uint64_t password_lifetime = 0;
-
-  ObUserLoginInfo login;
-  login.user_name_ = user_name_;
-  login.client_ip_ = client_ip_;
-  login.passwd_ = hsr_.get_auth_response();
-  login.scramble_str_.assign_ptr(conn.scramble_buf_, sizeof(conn.scramble_buf_));
-  if (conn.autocommit_snapshot_ != 1 ||
+  const ObString scramble(sizeof(conn.scramble_buf_), conn.scramble_buf_);
+  catalog = sql::binding::open_native_catalog(stamp, ret);
+  if (OB_FAIL(ret)) {
+  } else if (OB_ISNULL(catalog.get())) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(native_connection_error(sql::binding::native_login_policy(*catalog, stamp.version, policy)))) {
+  } else if (OB_FAIL(verify_connection(credential_string(policy.invited_nodes)))) {
+  } else if (conn.autocommit_snapshot_ != 1 ||
       conn.client_cs_type_ != CS_TYPE_UTF8MB4_GENERAL_CI ||
       0 != hsr_.get_auth_plugin_name().compare("mysql_native_password")) {
     ret = OB_NOT_SUPPORTED;
-  } else if (OB_ISNULL(gctx_.schema_service_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(gctx_.schema_service_->get_runtime_schema_guard(guard))) {
   } else if (OB_FAIL(SQL_REQ_OP.get_sql_tls_info(req_, tls))) {
-  } else if (OB_FAIL(guard.check_user_access(login, authenticated, roles, &tls, user))) {
-  } else if (OB_ISNULL(user)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObSchemaUtils::get_runtime_varchar_variable(
-      *gctx_.schema_service_, SYS_VAR_INIT_CONNECT, allocator_, init_connect))) {
-  } else if (!init_connect.empty()) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (OB_FAIL(guard.get_system_variable(SYS_VAR_DEFAULT_PASSWORD_LIFETIME, password_policy))) {
-  } else if (OB_ISNULL(password_policy)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(password_policy->get_value(nullptr, nullptr, policy_value))) {
-  } else if (OB_FAIL(policy_value.get_uint64(password_lifetime))) {
-  } else if (password_lifetime != 0 && ObPrivilegeCheck::check_password_expired_time(
-      user->get_password_last_changed(), password_lifetime)) {
-    ret = OB_ERR_MUST_CHANGE_PASSWORD;
+  } else if (OB_FAIL(authenticate_account(*catalog, stamp.version, user_name_, client_ip_,
+                                          hsr_.get_auth_response(), scramble, tls, user_id, changed_at))) {
+  } else if (OB_FAIL(native_connection_error(sql::binding::complete_native_login(
+                 *catalog, stamp.version, user_id, policy, changed_at, ObClockGenerator::getClock(), roles)))) {
   } else {
-    rust::Vec<uint64_t> role_ids;
-    for (int64_t i = 0; i < roles.count(); ++i) {
-      role_ids.push_back(roles.at(i));
-    }
     auto connection = sql::binding::new_native_connection(
-        OB_SERVER_RUNTIME_ID, conn.sessid_, authenticated.user_id_,
-        rust::Slice<const uint64_t>(role_ids.data(), role_ids.size()));
+        stamp.tenant_id, conn.sessid_, user_id,
+        rust::Slice<const uint64_t>(roles.data(), roles.size()));
     if (!db_name_.empty()) {
       ret = native_connection_error(connection->native_use_database(
           rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(db_name_.ptr()),
@@ -220,7 +408,7 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
     (void)send_error_packet(ret, nullptr);
     disconnect();
   }
-  LOG_INFO("native MySQL login", K(conn.sessid_), "user_id", authenticated.user_id_, K(ret));
+  LOG_INFO("native MySQL login", K(conn.sessid_), K(user_id), K(ret));
   return ret;
 }
 int ObMPConnect::check_client_property(ObSMConnection &conn)
@@ -240,48 +428,19 @@ int ObMPConnect::check_client_property(ObSMConnection &conn)
   return ret;
 }
 
-int ObMPConnect::verify_connection() const
+int ObMPConnect::verify_connection(ObString invited_nodes) const
 {
-  int ret = OB_SUCCESS;
-  const char *IPV4_LOCAL_STR = "127.0.0.1";
-  const char *IPV6_LOCAL_STR = "::1";
-
-  if (OB_SUCC(ret)) {
-    // Keep local administrator access available to recover invalid network settings.
-    if (0 == user_name_.compare(OB_SYS_USER_NAME)
-        && (0 == client_ip_.compare(IPV4_LOCAL_STR)
-            || 0 == client_ip_.compare(IPV6_LOCAL_STR))) {
-    } else if (SS_INIT == GCTX.status_ || SS_STARTING == GCTX.status_) {
-      LOG_INFO("server is initializing, ignore verify_ip_white_list", "status", GCTX.status_, K(ret));
-    } else if (OB_FAIL(verify_ip_white_list())) {
-    }
+  // Local administrator access is needed to recover invalid network settings.
+  if (user_name_ == OB_SYS_USER_NAME && (client_ip_ == "127.0.0.1" || client_ip_ == "::1")) {
+    return OB_SUCCESS;
   }
-  return ret;
-}
-
-int ObMPConnect::verify_ip_white_list() const
-{
-  int ret = OB_SUCCESS;
-  const ObSysVariableSchema *sys_variable_schema = NULL;
-  share::schema::ObSchemaGetterGuard schema_guard;
-  ObString var_name(OB_SV_TCP_INVITED_NODES);
-  const ObSysVarSchema *sysvar = NULL;
-  if (OB_UNLIKELY(client_ip_.empty())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (0 == client_ip_.compare(UNIX_SOCKET_CLIENT_IP)) {
-    LOG_INFO("match unix socket connection", K(client_ip_));
-  } else if (OB_FAIL(gctx_.schema_service_->get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_sys_variable_schema( sys_variable_schema))) {
-  } else if (OB_ISNULL(sys_variable_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(sys_variable_schema->get_sysvar_schema(var_name, sysvar))) {
-  } else {
-    ObString var_value = sysvar->get_value();
-    if (!obsys::ObNetUtil::is_in_white_list(client_ip_, var_value)) {
-      ret = OB_ERR_NO_PRIVILEGE;
-    }
+  if (GCTX.status_ == SS_INIT || GCTX.status_ == SS_STARTING || client_ip_ == UNIX_SOCKET_CLIENT_IP) {
+    return OB_SUCCESS;
   }
-  return ret;
+  if (client_ip_.empty()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  return obsys::ObNetUtil::is_in_white_list(client_ip_, invited_nodes) ? OB_SUCCESS : OB_ERR_NO_PRIVILEGE;
 }
 
 int ObMPConnect::set_client_version(ObSMConnection &conn)

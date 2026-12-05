@@ -296,12 +296,6 @@ public:
 
   // for readonly
   int verify_read_only(const ObStmtNeedPrivs &stmt_need_privs);
-  int is_user_empty_passwd(const ObUserLoginInfo &login_info, bool &is_empty_passwd_account);
-  int check_user_access(const ObUserLoginInfo &login_info,
-                        ObSessionPrivInfo &s_priv,
-                        common::ObIArray<uint64_t> &enable_role_id_array,
-                        const common::ObSqlTlsInfo *tls_info,
-                        const ObUserInfo *&sel_user_info);
   int check_db_access(ObSessionPrivInfo &s_priv,
                       const common::ObIArray<uint64_t> &enable_role_id_array,
                       const common::ObString& database_name);
@@ -624,9 +618,6 @@ public:
                           const ObString &ai_model_name,
                           const ObAiModelSchema *&ai_model_schema);
 private:
-  int check_ssl_access(const ObUserInfo &user_info,
-                       const common::ObSqlTlsInfo *tls_info);
-  int check_ssl_invited_cn(const common::ObSqlTlsInfo *tls_info);
   int check_db_priv(const ObSessionPrivInfo &session_priv,
                     const common::ObIArray<uint64_t> &enable_role_id_array,
                     const common::ObString &db,
@@ -721,7 +712,6 @@ private:
                                           const common::ObIArray<uint64_t> &enable_role_id_array,
                                           const ObNeedPriv &table_need_priv,
                                           const ObPrivMgr &priv_mgr);
-  int check_activate_all_role_var(bool &activate_all_role);
 private:
   common::ObArenaAllocator local_allocator_;
   ObMultiVersionSchemaService *schema_service_;

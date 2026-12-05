@@ -41,8 +41,7 @@ protected:
 
 private:
   int check_client_property(ObSMConnection &conn);
-  int verify_connection() const;
-  int verify_ip_white_list() const;
+  int verify_connection(common::ObString invited_nodes) const;
   int process_native_login(ObSMConnection &conn);
   int set_client_version(ObSMConnection &conn);
 private:

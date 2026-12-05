@@ -20,10 +20,10 @@ use std::time::Duration;
 use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, TransactionCommand};
 
 use crate::bridge::ffi::{
-    NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
+    NativeCatalog, NativeLoginPolicy, NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
     NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow,
 };
-use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
+use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity, login_roles};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
 use crate::native_write::{Operation, WriteBindError, bind_insert, bind_update};
@@ -258,6 +258,31 @@ fn execution_error(error: ExecutionError) -> Reply {
         ExecutionError::Catalog(error) => query_catalog_error(error),
         _ => reply(Code::Internal),
     }
+}
+
+pub(crate) fn complete_native_login(
+    source: &NativeCatalog, version: i64, user: u64, policy: &NativeLoginPolicy,
+    password_changed_at: i64, now: i64, out: &mut Vec<u64>,
+) -> Reply {
+    let roles = match login_roles(source, version, user, policy.activate_all_roles) {
+        Ok(roles) => roles,
+        Err(error) => return query_catalog_error(error),
+    };
+    if policy.requires_init_connect {
+        return reply(Code::Unsupported);
+    }
+    const MICROS_PER_DAY: i64 = 86_400_000_000;
+    if policy.password_lifetime_days != 0 && password_changed_at >= 0
+        && now.saturating_sub(password_changed_at) > i64::from(policy.password_lifetime_days) * MICROS_PER_DAY
+    {
+        return reply(Code::PasswordExpired);
+    }
+    *out = roles;
+    reply(Code::Ok)
+}
+
+pub(crate) fn catalog_reply(result: Result<(), CatalogError>) -> Reply {
+    result.map_or_else(query_catalog_error, |_| reply(Code::Ok))
 }
 
 fn query_catalog_error(error: CatalogError) -> Reply {

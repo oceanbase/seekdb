@@ -25,6 +25,7 @@
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_struct.h"
 #include "share/schema/ob_table_schema.h"
+#include "share/system_variable/ob_system_variable_alias.h"
 
 namespace oceanbase::sql::binding
 {
@@ -144,7 +145,7 @@ namespace
 template <size_t Count, typename Consume>
 int read_catalog_history(ObSchemaGetterGuard &guard,
     int (*build_schema)(ObTableSchema &), uint64_t prefix,
-    const char *const (&fields)[Count], Consume consume)
+    const char *const (&fields)[Count], Consume consume, int64_t exact_version = 0)
 {
   if (prefix > INT64_MAX) {
     return OB_INVALID_ARGUMENT;
@@ -159,6 +160,8 @@ int read_catalog_history(ObSchemaGetterGuard &guard,
   int64_t runtime_version = 0;
 
   if (OB_FAIL(build_schema(history))) {
+  } else if (exact_version != 0 && (exact_version < 0 || prefix == 0 || history.get_rowkey_column_num() != 2)) {
+    ret = OB_INVALID_ARGUMENT;
   } else if (prefix != 0 && (history.get_rowkey_column_num() < 1 || history.get_rowkey_column_num() > 3)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(guard.get_schema_version(runtime_version))) {
@@ -184,6 +187,10 @@ int read_catalog_history(ObSchemaGetterGuard &guard,
       for (int i = 1; i < history.get_rowkey_column_num(); ++i) {
         first[i].set_min_value();
         last[i].set_max_value();
+      }
+      if (exact_version > 0) {
+        first[1].set_int(exact_version);
+        last[1].set_int(exact_version);
       }
       range.start_key_.assign(first, history.get_rowkey_column_num());
       range.end_key_.assign(last, history.get_rowkey_column_num());
@@ -346,19 +353,110 @@ int32_t NativeCatalog::relation_history(NativeRelationKind kind, uint64_t table_
   return OB_INVALID_ARGUMENT;
 }
 
-int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) noexcept
+int32_t NativeCatalog::login_names(rust::Vec<NativeLoginName> &out) const noexcept
 {
-  auto &guard = state_->guard;
-  using Inner = share::ObInnerTableSchema;
+  static constexpr const char *FIELDS[] = {"user_id", "schema_version", "is_deleted", "user_name"};
+  return read_catalog_history(state_->guard, share::ObInnerTableSchema::all_user_history_schema,
+      0, FIELDS, [&](const blocksstable::ObStorageDatum *row) -> int {
+        for (int i = 0; i < 3; ++i) {
+          if (row[i].is_null() || row[i].is_ext()) {
+            return OB_ERR_UNEXPECTED;
+          }
+        }
+        NativeLoginName fact{};
+        fact.id = row[0].get_int();
+        fact.version = row[1].get_int();
+        fact.deleted = row[2].get_int() != 0;
+        if (!fact.deleted) {
+          if (row[3].is_null() || row[3].is_ext()) {
+            return OB_ERR_UNEXPECTED;
+          }
+          fact.name = copy_name(row[3].get_string());
+        }
+        out.push_back(std::move(fact));
+        return OB_SUCCESS;
+      });
+}
+
+int32_t NativeCatalog::login_credential(uint64_t id, int64_t version, LoginCredential &out) const noexcept
+{
+  enum Field { DELETED, HOST, VERIFIER, LOCKED, TYPE, TLS_TYPE, CIPHER, ISSUER, SUBJECT, CHANGED_AT };
+  static constexpr const char *FIELDS[] = {"is_deleted", "host", "passwd", "is_locked", "type",
+      "ssl_type", "ssl_cipher", "x509_issuer", "x509_subject", "password_last_changed"};
+  if (id == 0 || version <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  bool found = false;
+  int ret = read_catalog_history(state_->guard, share::ObInnerTableSchema::all_user_history_schema,
+      id, FIELDS, [&](const blocksstable::ObStorageDatum *row) -> int {
+        if (found || row[DELETED].is_ext() || row[DELETED].is_null() || row[DELETED].get_int() != 0) {
+          return OB_ERR_UNEXPECTED;
+        }
+        for (int i = HOST; i <= CHANGED_AT; ++i) {
+          if (row[i].is_ext() || (row[i].is_null() && i != TYPE && i != CHANGED_AT)) {
+            return OB_ERR_UNEXPECTED;
+          }
+        }
+        out.host = copy_name(row[HOST].get_string());
+        out.verifier = copy_name(row[VERIFIER].get_string());
+        out.locked = row[LOCKED].get_int() != 0;
+        out.role = !row[TYPE].is_null() && row[TYPE].get_int() == OB_ROLE;
+        out.tls_type = row[TLS_TYPE].get_int();
+        out.cipher = copy_name(row[CIPHER].get_string());
+        out.issuer = copy_name(row[ISSUER].get_string());
+        out.subject = copy_name(row[SUBJECT].get_string());
+        out.changed_at = row[CHANGED_AT].is_null() ? -1 : row[CHANGED_AT].get_timestamp();
+        found = true;
+        return OB_SUCCESS;
+      }, version);
+  return ret == OB_SUCCESS && !found ? OB_SCHEMA_EAGAIN : ret;
+}
+
+int32_t NativeCatalog::login_settings(rust::Vec<NativeLoginSetting> &out) const noexcept
+{
+  static constexpr const char *FIELDS[] = {"name", "schema_version", "is_deleted", "value"};
+  return read_catalog_history(state_->guard, share::ObInnerTableSchema::all_sys_variable_history_schema,
+      0, FIELDS, [&](const blocksstable::ObStorageDatum *row) -> int {
+        if (row[0].is_null() || row[0].is_ext()) {
+          return OB_ERR_UNEXPECTED;
+        }
+        const ObString name = row[0].get_string();
+        NativeLoginSetting fact{};
+        if (name == share::OB_SV_ACTIVATE_ALL_ROLES_ON_LOGIN) {
+          fact.setting = LoginSetting::ActivateAllRoles;
+        } else if (name == share::OB_SV_DEFAULT_PASSWORD_LIFETIME) {
+          fact.setting = LoginSetting::PasswordLifetime;
+        } else if (name == share::OB_SV_TCP_INVITED_NODES) {
+          fact.setting = LoginSetting::InvitedNodes;
+        } else if (name == share::OB_SV_INIT_CONNECT) {
+          fact.setting = LoginSetting::InitConnect;
+        } else {
+          return OB_SUCCESS;
+        }
+        if (row[1].is_null() || row[1].is_ext() || row[2].is_null() || row[2].is_ext()) {
+          return OB_ERR_UNEXPECTED;
+        }
+        fact.version = row[1].get_int();
+        fact.deleted = row[2].get_int() != 0;
+        if (!fact.deleted) {
+          if (row[3].is_null() || row[3].is_ext()) {
+            return OB_ERR_UNEXPECTED;
+          }
+          fact.value = copy_name(row[3].get_string());
+        }
+        out.push_back(std::move(fact));
+        return OB_SUCCESS;
+      });
+}
+
+int32_t NativeCatalog::account_history(uint64_t id, rust::Vec<NativeAccountRevision> &out) const noexcept
+{
+  if (id == 0) {
+    return OB_INVALID_ARGUMENT;
+  }
   enum AccountField { ID, VERSION, DELETED, LOCKED, TYPE, CAN_SELECT, CAN_INSERT, CAN_UPDATE };
   static constexpr const char *ACCOUNT_FIELDS[] = {"user_id", "schema_version", "is_deleted",
       "is_locked", "type", "priv_select", "priv_insert", "priv_update"};
-  static constexpr const char *ROLE_FIELDS[] = {"role_id", "schema_version", "is_deleted"};
-  ObSEArray<const ObDBPriv *, 8> db_grants;
-  ObSEArray<const ObTablePriv *, 8> table_grants;
-  if (id == 0 || id > INT64_MAX) {
-    return OB_INVALID_ARGUMENT;
-  }
   const auto account = [&](const blocksstable::ObStorageDatum *row) -> int {
     for (int i = ID; i <= DELETED; ++i) {
       if (row[i].is_ext() || row[i].is_null()) {
@@ -382,21 +480,42 @@ int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) noexcept
                            | (row[CAN_UPDATE].get_int() == 1 ? OB_PRIV_UPDATE : 0);
       fact.privileges = privilege_bits(privileges);
     }
-    out.accounts.push_back(fact);
+    out.push_back(fact);
     return OB_SUCCESS;
   };
-  const auto role = [&](const blocksstable::ObStorageDatum *row) -> int {
-    for (int i = 0; i < ARRAYSIZEOF(ROLE_FIELDS); ++i) {
-      if (row[i].is_ext() || row[i].is_null()) {
-        return OB_ERR_UNEXPECTED;
-      }
-    }
-    out.roles.push_back({row[0].get_int(), row[1].get_int(), row[2].get_int() != 0});
-    return OB_SUCCESS;
-  };
-  int ret = read_catalog_history(guard, Inner::all_user_history_schema, id, ACCOUNT_FIELDS, account);
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(read_catalog_history(guard, Inner::all_role_grantee_map_history_schema, id, ROLE_FIELDS, role))) {
+  return read_catalog_history(state_->guard, share::ObInnerTableSchema::all_user_history_schema, id, ACCOUNT_FIELDS, account);
+}
+
+int32_t NativeCatalog::role_history(uint64_t id, rust::Vec<NativeRoleRevision> &out) const noexcept
+{
+  if (id == 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  static constexpr const char *FIELDS[] = {"role_id", "schema_version", "is_deleted", "disable_flag"};
+  return read_catalog_history(state_->guard, share::ObInnerTableSchema::all_role_grantee_map_history_schema,
+      id, FIELDS, [&](const blocksstable::ObStorageDatum *row) -> int {
+        for (int i = 0; i < 3; ++i) {
+          if (row[i].is_ext() || row[i].is_null()) {
+            return OB_ERR_UNEXPECTED;
+          }
+        }
+        const bool deleted = row[2].get_int() != 0;
+        if (!deleted && (row[3].is_ext() || row[3].is_null())) {
+          return OB_ERR_UNEXPECTED;
+        }
+        out.push_back({row[0].get_int(), row[1].get_int(), deleted, !deleted && (row[3].get_int() & 1) != 0});
+        return OB_SUCCESS;
+      });
+}
+
+int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) noexcept
+{
+  auto &guard = state_->guard;
+  ObSEArray<const ObDBPriv *, 8> db_grants;
+  ObSEArray<const ObTablePriv *, 8> table_grants;
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(account_history(id, out.accounts))) {
+  } else if (OB_FAIL(role_history(id, out.roles))) {
   } else if (OB_FAIL(guard.get_db_priv_with_user_id(id, db_grants))) {
   } else if (OB_FAIL(guard.get_table_priv_with_user_id(id, table_grants))) {
   } else {
