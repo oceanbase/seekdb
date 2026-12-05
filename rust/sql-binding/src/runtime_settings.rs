@@ -12,53 +12,127 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Facts published with a system-variable catalog revision for connection admission.
+//! Visibility of versioned system variables and the settings used for connection admission.
+
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
-enum StoredNumber {
+enum StoredValue<T> {
     Deleted,
-    Integer(i64),
+    Value(T),
     Invalid,
 }
 
-#[derive(Default)]
-struct Revision(Option<(i64, StoredNumber)>);
+struct Revision<T>(Option<(i64, StoredValue<T>)>);
 
-impl Revision {
-    fn observe(&mut self, version: i64, deleted: bool, integer: bool, value: &[u8]) {
-        if self.0.is_some_and(|(current, _)| current > version) {
-            return;
-        }
-        let number = if self.0.is_some_and(|(current, _)| current == version) {
-            StoredNumber::Invalid
-        } else if deleted {
-            StoredNumber::Deleted
-        } else if integer {
-            std::str::from_utf8(value)
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .map_or(StoredNumber::Invalid, StoredNumber::Integer)
-        } else {
-            StoredNumber::Invalid
-        };
-        self.0 = Some((version, number));
+impl<T> Default for Revision<T> {
+    fn default() -> Self {
+        Self(None)
     }
+}
 
+impl<T> Revision<T> {
+    fn observe(&mut self, version: i64, decode: impl FnOnce() -> StoredValue<T>) {
+        if let Some((current, _)) = &self.0 {
+            if *current > version {
+                return;
+            }
+            if *current == version {
+                self.0 = Some((version, StoredValue::Invalid));
+                return;
+            }
+        }
+        self.0 = Some((version, decode()));
+    }
+}
+
+impl Revision<i64> {
     fn number(&self, deleted_default: i64) -> Option<i64> {
         match self.0?.1 {
-            StoredNumber::Integer(value) => Some(value),
-            StoredNumber::Deleted => Some(deleted_default),
-            StoredNumber::Invalid => None,
+            StoredValue::Value(value) => Some(value),
+            StoredValue::Deleted => Some(deleted_default),
+            StoredValue::Invalid => None,
         }
+    }
+}
+
+struct VersionBound {
+    upper: i64,
+    latest: Option<i64>,
+}
+
+impl VersionBound {
+    fn new(upper: i64) -> Self {
+        Self {
+            upper,
+            latest: None,
+        }
+    }
+
+    fn include(&mut self, version: i64) -> bool {
+        if version < 0 || version > self.upper {
+            return false;
+        }
+        self.latest = Some(self.latest.map_or(version, |old| old.max(version)));
+        true
+    }
+}
+
+pub(crate) struct DefinitionHistory<T> {
+    bound: VersionBound,
+    entries: BTreeMap<Vec<u8>, Revision<T>>,
+}
+
+impl<T> DefinitionHistory<T> {
+    pub(crate) fn new(upper: i64) -> Self {
+        Self {
+            bound: VersionBound::new(upper),
+            entries: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        name: &[u8],
+        version: i64,
+        deleted: bool,
+        definition: impl FnOnce() -> T,
+    ) {
+        if self.bound.include(version) {
+            // Registered variable names are ASCII. Their catalog collation
+            // compares letters by uppercase weight, including relative to '_'.
+            self.entries
+                .entry(name.to_ascii_uppercase())
+                .or_default()
+                .observe(version, || {
+                    if deleted {
+                        StoredValue::Deleted
+                    } else {
+                        StoredValue::Value(definition())
+                    }
+                });
+        }
+    }
+
+    pub(crate) fn publish(self) -> Option<(i64, Vec<T>)> {
+        let version = self.bound.latest?;
+        let mut visible = Vec::with_capacity(self.entries.len());
+        for revision in self.entries.into_values().rev() {
+            match revision.0?.1 {
+                StoredValue::Value(row) => visible.push(row),
+                StoredValue::Deleted => {}
+                StoredValue::Invalid => return None,
+            }
+        }
+        Some((version, visible))
     }
 }
 
 pub(crate) struct RuntimeSettingsHistory {
-    upper: i64,
-    version: Option<i64>,
-    case_mode: Revision,
-    read_only: Revision,
-    autocommit: Revision,
+    bound: VersionBound,
+    case_mode: Revision<i64>,
+    read_only: Revision<i64>,
+    autocommit: Revision<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,8 +152,7 @@ pub(crate) struct RuntimeSettings {
 impl RuntimeSettingsHistory {
     pub(crate) fn new(upper: i64) -> Self {
         Self {
-            upper,
-            version: None,
+            bound: VersionBound::new(upper),
             case_mode: Revision::default(),
             read_only: Revision::default(),
             autocommit: Revision::default(),
@@ -94,10 +167,9 @@ impl RuntimeSettingsHistory {
         integer: bool,
         value: &[u8],
     ) {
-        if version < 0 || version > self.upper {
+        if !self.bound.include(version) {
             return;
         }
-        self.version = Some(self.version.map_or(version, |old| old.max(version)));
         let slot = if name.eq_ignore_ascii_case(b"lower_case_table_names") {
             &mut self.case_mode
         } else if name.eq_ignore_ascii_case(b"read_only") {
@@ -107,7 +179,18 @@ impl RuntimeSettingsHistory {
         } else {
             return;
         };
-        slot.observe(version, deleted, integer, value);
+        slot.observe(version, || {
+            if deleted {
+                StoredValue::Deleted
+            } else if integer {
+                std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .map_or(StoredValue::Invalid, StoredValue::Value)
+            } else {
+                StoredValue::Invalid
+            }
+        });
     }
 
     pub(crate) fn settings(&self) -> Option<RuntimeSettings> {
@@ -116,13 +199,13 @@ impl RuntimeSettingsHistory {
             return None;
         }
         Some(RuntimeSettings {
-            version: self.version?,
+            version: self.bound.latest?,
             case_mode: case_mode as i32,
             read_only: self.read_only.number(0)? != 0,
             autocommit: match self.autocommit.0.map(|(_, value)| value) {
-                None | Some(StoredNumber::Deleted) => Autocommit::Missing,
-                Some(StoredNumber::Integer(0)) => Autocommit::Known(false),
-                Some(StoredNumber::Integer(1)) => Autocommit::Known(true),
+                None | Some(StoredValue::Deleted) => Autocommit::Missing,
+                Some(StoredValue::Value(0)) => Autocommit::Known(false),
+                Some(StoredValue::Value(1)) => Autocommit::Known(true),
                 _ => Autocommit::Invalid,
             },
         })
@@ -132,6 +215,31 @@ impl RuntimeSettingsHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn definitions_publish_one_visible_revision_per_name_in_catalog_order() {
+        let mut history = DefinitionHistory::new(10);
+        for (name, version, deleted, value) in [
+            (&b"port"[..], 8, false, "3306"),
+            (b"_internal", 4, false, "old"),
+            (b"PORT", 2, false, "1000"),
+            (b"port", 12, true, ""),
+            (b"gone", 9, true, ""),
+            (b"gone", 3, false, "obsolete"),
+            (b"_internal", 10, false, "new"),
+        ] {
+            history.observe(name, version, deleted, || value);
+        }
+        assert_eq!(history.publish(), Some((10, vec!["new", "3306"])));
+    }
+
+    #[test]
+    fn an_ambiguous_visible_definition_cannot_be_published() {
+        let mut history = DefinitionHistory::new(2);
+        history.observe(b"key", 1, false, || "a");
+        history.observe(b"KEY", 1, true, || "b");
+        assert_eq!(history.publish(), None);
+    }
 
     #[test]
     fn settings_follow_published_history() {

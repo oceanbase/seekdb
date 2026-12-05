@@ -697,9 +697,13 @@ int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_versio
 }
 
 int visit_system_variable_history(int64_t runtime_version, int64_t snapshot_timestamp,
-    const std::function<int(const SystemVariableRevision &)> &consume)
+    const std::function<int(const SystemVariableRevision &)> &consume, SystemVariableProjection projection)
 {
-  static constexpr const char *FIELDS[] = {"name", "schema_version", "is_deleted", "data_type", "value"};
+  enum Field { NAME, VERSION, DELETED, TYPE, VALUE, FLAGS, MINIMUM, MAXIMUM, INFO, COUNT };
+  static constexpr const char *FIELDS[COUNT] = {
+      "name", "schema_version", "is_deleted", "data_type", "value", "flags", "min_val", "max_val", "info"};
+  const bool full = projection == SystemVariableProjection::Definition;
+  const int64_t field_count = full ? COUNT : VALUE + 1;
   int ret = OB_SUCCESS;
   ObArenaAllocator arena("SysVarHistory");
   ObTableSchema schema(&arena);
@@ -707,20 +711,40 @@ int visit_system_variable_history(int64_t runtime_version, int64_t snapshot_time
   SCN as_of;
   if (snapshot_timestamp > 0 && OB_FAIL(as_of.convert_for_inner_table_field(snapshot_timestamp))) {
   } else if (OB_FAIL(ObInnerTableSchema::all_sys_variable_history_schema(schema))) {
-  } else if (OB_FAIL(get_projection(schema, FIELDS, ARRAYSIZEOF(FIELDS), columns))) {
+  } else if (OB_FAIL(get_projection(schema, FIELDS, field_count, columns))) {
   } else {
     ObNewRange range;
     range.table_id_ = schema.get_table_id();
     range.set_whole_range();
     ret = scan_committed_catalog_rows(schema, runtime_version, range, columns,
         [&](const ObStorageDatum *row) -> int {
-          if (row[0].is_null() || row[0].is_ext() || row[1].is_null() || row[1].is_ext()
-              || row[2].is_null() || row[2].is_ext() || row[3].is_ext() || row[4].is_ext()) {
+          for (int64_t i = 0; i < field_count; ++i) {
+            if (row[i].is_ext()) {
+              return OB_ERR_UNEXPECTED;
+            }
+          }
+          if (row[NAME].is_null() || row[VERSION].is_null() || row[DELETED].is_null()) {
             return OB_ERR_UNEXPECTED;
           }
-          return consume({row[0].get_string(), row[1].get_int(), row[2].get_int() != 0,
-              !row[3].is_null() && row[3].get_int() == ObIntType, !row[4].is_null(),
-              row[4].is_null() ? ObString() : row[4].get_string()});
+          auto string_at = [&](Field field) {
+            return row[field].is_null() ? ObString() : row[field].get_string();
+          };
+          SystemVariableRevision revision{};
+          revision.name = row[NAME].get_string();
+          revision.version = row[VERSION].get_int();
+          revision.deleted = row[DELETED].get_int() != 0;
+          if (!revision.deleted) {
+            revision.data_type = row[TYPE].is_null() ? -1 : row[TYPE].get_int();
+            revision.has_value = !row[VALUE].is_null();
+            revision.value = string_at(VALUE);
+            if (full) {
+              revision.flags = row[FLAGS].is_null() ? 0 : row[FLAGS].get_int();
+              revision.minimum = string_at(MINIMUM);
+              revision.maximum = string_at(MAXIMUM);
+              revision.info = string_at(INFO);
+            }
+          }
+          return consume(revision);
         }, snapshot_timestamp > 0 ? &as_of : nullptr);
   }
   return ret;

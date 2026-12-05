@@ -1542,8 +1542,7 @@ int ObServerSchemaService::add_sys_variable_schemas_to_cache(
       {
          ObRefreshSchemaStatus schema_status;
          
-        if (OB_FAIL(add_sys_variable_schema_to_cache(sql_client,
-                                                     schema_status,
+        if (OB_FAIL(add_sys_variable_schema_to_cache(schema_status,
                                                      schema_key->schema_version_))) {
         } else {
           LOG_INFO("add sys variable schema to cache success", K(ret), KPC(schema_key));
@@ -2850,7 +2849,6 @@ int ObServerSchemaService::add_runtime_schema_to_cache(
 }
 
 int ObServerSchemaService::add_sys_variable_schema_to_cache(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version)
 {
@@ -2863,7 +2861,7 @@ int ObServerSchemaService::add_sys_variable_schema_to_cache(
   } else {
     ObSysVariableSchema new_sys_variable;
     if (OB_FAIL(schema_service_->get_sys_variable_schema(
-        sql_client, schema_status, schema_version, new_sys_variable))) {
+        schema_status, schema_version, new_sys_variable))) {
     } else if (OB_FAIL(update_schema_cache(new_sys_variable))) {
     }
   }
@@ -2909,7 +2907,7 @@ int ObServerSchemaService::refresh_runtime_full_schema(
         }
         if (OB_SUCC(ret) && OB_FAIL(schema_mgr_for_cache->add_runtime_schema(simple_runtime))) {
         } else if (OB_SUCC(ret) && OB_FAIL(add_runtime_schema_to_cache(sql_client, schema_version))) {
-        } else if (OB_SUCC(ret) && OB_FAIL(add_sys_variable_schema_to_cache(sql_client, schema_status, schema_version))) {
+        } else if (OB_SUCC(ret) && OB_FAIL(add_sys_variable_schema_to_cache(schema_status, schema_version))) {
         }
       }
     }

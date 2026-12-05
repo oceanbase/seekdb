@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::connection_id::ConnectionId;
-use crate::runtime_settings::{Autocommit, RuntimeSettingsHistory};
+use crate::runtime_settings::{Autocommit, DefinitionHistory, RuntimeSettingsHistory};
 use crate::core_history::CoreSchemaHistory;
 use crate::native_connection::{NativeConnection, complete_native_login, new_native_connection};
 use crate::native_catalog::{native_login_candidates, native_login_policy};
@@ -35,6 +35,29 @@ impl RuntimeSettingsHistory {
         };
         true
     }
+}
+
+struct VariableDefinitions(DefinitionHistory<ffi::VariableDefinition>);
+
+fn variable_definitions(upper: i64) -> Box<VariableDefinitions> {
+    Box::new(VariableDefinitions(DefinitionHistory::new(upper)))
+}
+
+impl VariableDefinitions {
+    fn observe_definition(&mut self, row: ffi::VariableDefinitionRef<'_>) {
+        self.0.observe(row.name, row.version, row.deleted, || ffi::VariableDefinition {
+            name: row.name.to_vec(), version: row.version, data_type: row.data_type, flags: row.flags,
+            value: row.value.to_vec(), minimum: row.minimum.to_vec(), maximum: row.maximum.to_vec(),
+            info: row.info.to_vec(),
+        });
+    }
+}
+
+fn publish_definitions(history: Box<VariableDefinitions>, version: &mut i64, rows: &mut Vec<ffi::VariableDefinition>) -> bool {
+    let Some((latest, definitions)) = history.0.publish() else { return false };
+    *version = latest;
+    *rows = definitions;
+    true
 }
 
 fn acquire_connection_id() -> Box<ConnectionId> {
@@ -147,6 +170,29 @@ pub(crate) mod ffi {
         payload: Vec<u8>,
     }
 
+    struct VariableDefinitionRef<'a> {
+        name: &'a [u8],
+        version: i64,
+        deleted: bool,
+        data_type: i64,
+        flags: i64,
+        value: &'a [u8],
+        minimum: &'a [u8],
+        maximum: &'a [u8],
+        info: &'a [u8],
+    }
+
+    struct VariableDefinition {
+        name: Vec<u8>,
+        version: i64,
+        data_type: i64,
+        flags: i64,
+        value: Vec<u8>,
+        minimum: Vec<u8>,
+        maximum: Vec<u8>,
+        info: Vec<u8>,
+    }
+
     struct PublishedRuntimeSettings {
         version: i64,
         case_mode: i32,
@@ -155,6 +201,12 @@ pub(crate) mod ffi {
     }
 
     extern "Rust" {
+        type VariableDefinitions;
+        fn variable_definitions(upper: i64) -> Box<VariableDefinitions>;
+        fn observe_definition(self: &mut VariableDefinitions, row: VariableDefinitionRef<'_>);
+        fn publish_definitions(history: Box<VariableDefinitions>, version: &mut i64,
+                               rows: &mut Vec<VariableDefinition>) -> bool;
+
         type RuntimeSettingsHistory;
         fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory>;
         fn observe_setting(self: &mut RuntimeSettingsHistory, name: &[u8], version: i64,

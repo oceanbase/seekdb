@@ -598,8 +598,7 @@ public:
                                 const int64_t schema_version,
                                 common::ObIArray<ObServerRuntimeSchema> &schema_array) = 0;
 
-  virtual int get_sys_variable_schema(common::ObISQLClient &sql_client,
-                                      const ObRefreshSchemaStatus &schema_status,
+  virtual int get_sys_variable_schema(const ObRefreshSchemaStatus &schema_status,
                                       const int64_t schema_version,
                                       share::schema::ObSysVariableSchema &sys_variable_schema) = 0;
 

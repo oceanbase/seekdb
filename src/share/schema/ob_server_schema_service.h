@@ -911,7 +911,6 @@ protected:
   int add_runtime_schema_to_cache(common::ObISQLClient &sql_client,
                                  const int64_t schema_version);
   int add_sys_variable_schema_to_cache(
-      common::ObISQLClient &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t schema_version);
   int convert_to_simple_schema(

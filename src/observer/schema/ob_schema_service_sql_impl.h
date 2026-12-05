@@ -510,7 +510,6 @@ private:
                             const int64_t unused_ids_size = 0);
 
   int get_sys_variable_schema(
-      common::ObISQLClient &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t schema_version,
       share::schema::ObSysVariableSchema &sys_variable_schema);
@@ -652,12 +651,6 @@ private:
 
   template<typename SCHEMA>
   int try_mock_partition_array(SCHEMA &table_schema);
-  int fetch_sys_variable_version(
-      common::ObISQLClient &sql_client,
-      const ObRefreshSchemaStatus &schema_status,
-      const int64_t schema_version,
-      int64_t &fetch_schema_version);
-
   int gen_runtime_new_schema_version_(const int64_t refreshed_schema_version,
       int64_t &schema_version);
 

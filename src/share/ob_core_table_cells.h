@@ -74,20 +74,27 @@ int scan_catalog_rows(const schema::ObTableSchema &schema, int64_t runtime_schem
     const common::ObNewRange &range, const common::ObIArray<uint64_t> &columns,
     const std::function<int(const blocksstable::ObStorageDatum *)> &consume);
 
+enum class SystemVariableProjection { Value, Definition };
+
 struct SystemVariableRevision
 {
   common::ObString name;
   int64_t version;
   bool deleted;
-  bool integer;
+  int64_t data_type;
   bool has_value;
   common::ObString value;
+  int64_t flags;
+  common::ObString minimum;
+  common::ObString maximum;
+  common::ObString info;
 };
 
 // Row strings are borrowed for the duration of the visitor. A positive
 // snapshot timestamp selects the same committed SCN for every row.
 int visit_system_variable_history(int64_t runtime_version, int64_t snapshot_timestamp,
-    const std::function<int(const SystemVariableRevision &)> &consume);
+    const std::function<int(const SystemVariableRevision &)> &consume,
+    SystemVariableProjection projection = SystemVariableProjection::Value);
 
 // Return the greatest committed DDL log key at the requested SCN (or at the current
 // statement snapshot), and zero for an empty log. The output changes only on success.

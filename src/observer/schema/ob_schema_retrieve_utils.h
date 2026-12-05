@@ -252,9 +252,6 @@ public:
  *
  ******************************************************************/
 
-  template<typename T, typename SCHEMA>
-  static int retrieve_system_variable(T &result, SCHEMA &runtime_schema);
-
   //for batch table
   template<typename T, typename TABLE_SCHEMA>
   static int retrieve_table_schema(const bool check_deleted,
@@ -424,7 +421,6 @@ public:
   FILL_SCHEMA_FUNC_DECLARE(routine, ObRoutineInfo);
   FILL_SCHEMA_FUNC_DECLARE(routine_param, ObRoutineParam);
   FILL_SCHEMA_FUNC_DECLARE(trigger, ObTriggerInfo);
-  FILL_SCHEMA_FUNC_DECLARE(sysvar, ObSysVarSchema);
   // link table
   FILL_SCHEMA_FUNC_DECLARE(link_table, ObTableSchema);
   FILL_SCHEMA_FUNC_DECLARE(link_column, ObColumnSchemaV2);

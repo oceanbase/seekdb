@@ -826,7 +826,6 @@ int ObSchemaFetcher::fetch_sys_variable_schema(
   } else if (schema_version < 0) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(schema_service_->get_sys_variable_schema(
-                     *sql_client_,
                      schema_status,
                      schema_version,
                      tmp_schema))) {

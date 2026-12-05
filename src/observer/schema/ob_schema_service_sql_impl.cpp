@@ -31,8 +31,6 @@
 #define COMMON_SQL              "SELECT * FROM %s"
 #define COMMON_SCHEMA_SQL         "SELECT * FROM %s WHERE 1 = 1"
 
-#define FETCH_ALL_SYS_VARIABLE_HISTORY_SQL  "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1 and schema_version <= %" PRId64
-
 #define FETCH_ALL_TABLE_SQL                     COMMON_SCHEMA_SQL
 #define FETCH_ALL_TABLE_HISTORY_SQL             COMMON_SCHEMA_SQL
 #define FETCH_ALL_COLUMN_SQL                    COMMON_SCHEMA_SQL
@@ -736,6 +734,11 @@ int ObSchemaServiceSQLImpl::get_mock_fk_parent_table_schema_from_inner_table(
                                                ") AS a "\
                                                "ORDER BY table_id DESC, schema_version DESC"
 
+static rust::Slice<const uint8_t> variable_bytes(ObString value)
+{
+  return {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
+}
+
 int ObSchemaServiceSQLImpl::get_sys_variable(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
@@ -752,10 +755,8 @@ int ObSchemaServiceSQLImpl::get_sys_variable(
     sql::binding::PublishedRuntimeSettings facts{};
     ret = visit_system_variable_history(OB_CORE_SCHEMA_VERSION, schema_status.snapshot_timestamp_,
         [&](const SystemVariableRevision &row) {
-          const auto bytes = [](ObString value) {
-            return rust::Slice<const uint8_t>(reinterpret_cast<const uint8_t *>(value.ptr()), value.length());
-          };
-          history->observe_setting(bytes(row.name), row.version, row.deleted, row.integer, bytes(row.value));
+          history->observe_setting(variable_bytes(row.name), row.version, row.deleted,
+              row.data_type == ObIntType, variable_bytes(row.value));
           return OB_SUCCESS;
         });
     if (OB_FAIL(ret)) {
@@ -897,74 +898,73 @@ int ObSchemaServiceSQLImpl::get_all_obj_mysql_privs(ObISQLClient &client,
   return ret;
 }
 
+static int add_variable_definition(const sql::binding::VariableDefinition &row,
+    ObIAllocator &arena, ObSysVariableSchema &catalog)
+{
+  int ret = OB_SUCCESS;
+  const auto as_string = [](const rust::Vec<uint8_t> &bytes) {
+    return ObString(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
+  };
+  ObSysVarSchema schema(&arena);
+  schema.set_schema_version(row.version);
+  schema.set_flags(row.flags);
+  if (row.data_type < ObNullType || row.data_type >= ObMaxType) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    schema.set_data_type(static_cast<ObObjType>(row.data_type));
+    if (OB_FAIL(schema.set_name(as_string(row.name)))) {
+    } else if (OB_FAIL(schema.set_value(as_string(row.value)))) {
+    } else if (OB_FAIL(schema.set_min_val(as_string(row.minimum)))) {
+    } else if (OB_FAIL(schema.set_max_val(as_string(row.maximum)))) {
+    } else if (OB_FAIL(schema.set_info(as_string(row.info)))) {
+    } else if (OB_FAIL(catalog.add_sysvar_schema(schema)) && ret == OB_ERR_SYS_VARIABLE_UNKNOWN) {
+      ret = OB_VERSION_NOT_MATCH;
+    }
+  }
+  return ret;
+}
+
 int ObSchemaServiceSQLImpl::get_sys_variable_schema(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
     ObSysVariableSchema &sys_variable_schema)
 {
-  int ret = OB_SUCCESS;
-  bool try_sys_variable = false;
-  ObSqlString sql;
-  ObMySQLResult *result = NULL;
-  int64_t fetch_version = OB_INVALID_VERSION;
-  
-  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-  if (OB_FAIL(fetch_sys_variable_version(sql_client, schema_status, schema_version, fetch_version))) {
-  } else if (OB_INVALID_VERSION == fetch_version) {
+  if (!check_inner_stat()) {
+    return OB_NOT_INIT;
+  }
+  if (schema_version < 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  auto history = sql::binding::variable_definitions(schema_version);
+  int ret = visit_system_variable_history(OB_CORE_SCHEMA_VERSION, schema_status.snapshot_timestamp_,
+      [&](const SystemVariableRevision &row) {
+        history->observe_definition({variable_bytes(row.name), row.version, row.deleted, row.data_type,
+            row.flags, variable_bytes(row.value), variable_bytes(row.minimum),
+            variable_bytes(row.maximum), variable_bytes(row.info)});
+        return OB_SUCCESS;
+      }, SystemVariableProjection::Definition);
+  rust::Vec<sql::binding::VariableDefinition> definitions;
+  int64_t version = OB_INVALID_VERSION;
+  if (OB_SUCC(ret) && !sql::binding::publish_definitions(std::move(history), version, definitions)) {
     ret = OB_ERR_UNEXPECTED;
   }
-  if (OB_SUCC(ret)) {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      if (OB_FAIL(sql.append_fmt(FETCH_ALL_SYS_VARIABLE_HISTORY_SQL,
-                                 OB_ALL_SYS_VARIABLE_HISTORY_TNAME,
-                                 OB_INVALID_RUNTIME_ID,
-                                 fetch_version))) {
-      } else if (OB_FAIL(sql.append(" ORDER BY NAME DESC, SCHEMA_VERSION DESC"))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_system_variable(*result, sys_variable_schema))) {
-      }
+  ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
+  for (const auto &row : definitions) {
+    if (OB_FAIL(add_variable_definition(row, arena, sys_variable_schema))) {
+      break;
+    }
+    arena.reuse();
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < ObSysVariables::get_amount(); ++i) {
+    const ObSysVarSchema *schema = nullptr;
+    if (OB_FAIL(sys_variable_schema.get_sysvar_schema(ObSysVariables::get_sys_var_id(i), schema))) {
+    } else if (schema == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
     }
   }
-
-  if (OB_SUCC(ret) && try_sys_variable) {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      sql.reuse();
-      // While cluster is in upgradation, __all_sys_variable_history may not be modified yet,
-      // so we try to use __all_sys_variable to fetch system variable schema.
-      LOG_INFO("__all_sys_variable_history is empty, get system variable from __all_sys_variable");
-      if (OB_FAIL(sql.append_fmt("select *, 0 as is_deleted, 0 as schema_version from %s where 0=%" PRIu64 " %% 1",
-                                 OB_ALL_SYS_VARIABLE_TNAME,
-                                 OB_INVALID_RUNTIME_ID))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_system_variable(*result, sys_variable_schema))) {
-      }
-    }
-  }
-
   if (OB_SUCC(ret)) {
-    // To avoid -5044 error, mock missed system variable schema with default value by hardcoded schema.
-    for (int64_t i = 0; OB_SUCC(ret) && i < ObSysVariables::get_amount(); i++) {
-      ObSysVarClassType sys_var_id = ObSysVariables::get_sys_var_id(i);
-      const ObSysVarSchema *sys_var = NULL;
-      if (OB_FAIL(sys_variable_schema.get_sysvar_schema(sys_var_id, sys_var))) {
-      } else if (OB_ISNULL(sys_var)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        // sys_var exist, no need to deal with it
-      }
-    }
+    sys_variable_schema.set_schema_version(version);
   }
-
-  if (OB_SUCC(ret)) {
-    
-    sys_variable_schema.set_schema_version(fetch_version);
-  }
-
   return ret;
 }
 
@@ -2943,45 +2943,6 @@ int ObSchemaServiceSQLImpl::fetch_runtime_schemas(
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(construct_runtime_schema_(schema_array))) {
-  }
-  return ret;
-}
-
-// Fetch the latest current-format system-variable schema version.
-int ObSchemaServiceSQLImpl::fetch_sys_variable_version(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    int64_t &fetch_schema_version)
-{
-  int ret = OB_SUCCESS;
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-    fetch_schema_version = OB_INVALID_VERSION;
-    
-    if (OB_FAIL(sql.append_fmt("SELECT max(schema_version) as max_schema_version "
-                               "FROM %s WHERE schema_version <= %" PRId64,
-                               OB_ALL_SYS_VARIABLE_HISTORY_TNAME,
-                               schema_version))) {
-    } else {
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-        if (OB_ITER_END != ret) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-        }
-      } else {
-        EXTRACT_INT_FIELD_MYSQL(*result, "max_schema_version", fetch_schema_version, uint64_t);
-        if (fetch_schema_version > schema_version) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
-    }
-
   }
   return ret;
 }
