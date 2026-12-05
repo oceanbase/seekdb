@@ -62,6 +62,7 @@ pub enum CatalogTable {
     AiModelHistory = 1129,
     MysqlObjectPrivilegeHistory = 1134,
     DdlOperationsByType = 100006,
+    TableHistoryByDataTable = 100012,
 }
 
 /// Complete primary keys for physical point lookups.

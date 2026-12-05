@@ -262,10 +262,6 @@ public:
   static int retrieve_column_schema(const bool check_deleted,
                                     T &result,
                                     common::ObArray<ObTableSchema *> &table_schema_array);
-  template<typename T>
-  static int retrieve_aux_tables(T &result,
-                                 ObIArray<ObAuxTableMetaInfo> &aux_tables);
-
   template<typename TABLE_SCHEMA, typename T>
   static int retrieve_part_info(const bool check_deleted,
                                 T &result,

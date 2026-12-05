@@ -1749,38 +1749,6 @@ int ObSchemaRetrieveUtils::fill_base_part_info(const bool check_deleted,
 }
 
 template<typename T>
-int ObSchemaRetrieveUtils::retrieve_aux_tables(T &result,
-    ObIArray<ObAuxTableMetaInfo> &aux_tables)
-{
-  int ret = common::OB_SUCCESS;
-
-  while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
-    uint64_t table_id = OB_INVALID_ID;
-    ObTableType table_type = MAX_TABLE_TYPE;
-    ObIndexType index_type = INDEX_TYPE_MAX;
-    EXTRACT_INT_FIELD_MYSQL(result, "table_type", table_type, ObTableType);
-
-    if (USER_INDEX == table_type
-        || AUX_LOB_META == table_type
-        || AUX_LOB_PIECE == table_type) {
-
-      EXTRACT_INT_FIELD_MYSQL(result, "table_id", table_id, int64_t);
-      EXTRACT_INT_FIELD_MYSQL(result, "index_type", index_type, ObIndexType);
-      ObAuxTableMetaInfo aux_table_meta(table_id, table_type, index_type);
-      if (FAILEDx(aux_tables.push_back(aux_table_meta))) {
-      }
-
-    }
-  }
-  if (ret != common::OB_ITER_END) {
-    SHARE_SCHEMA_LOG(WARN, "fail to get aux table. iter quit. ", K(ret));
-  } else {
-    ret = common::OB_SUCCESS;
-  }
-  return ret;
-}
-
-template<typename T>
 int ObSchemaRetrieveUtils::fill_mock_fk_parent_table_column_info(T &result, uint64_t &parent_column_id, ObString &parent_column_name, bool &is_deleted)
 {
   int ret = OB_SUCCESS;

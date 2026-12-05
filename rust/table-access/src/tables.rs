@@ -155,6 +155,81 @@ pub(crate) fn find_table_revision<T>(
     })
 }
 
+#[repr(i64)]
+pub enum AuxiliaryTableKind {
+    Index = 5,
+    LobPiece = 12,
+    LobMeta = 13,
+}
+
+pub struct AuxiliaryTable {
+    pub id: u64,
+    pub kind: AuxiliaryTableKind,
+    pub index_type: i64,
+}
+
+/// Resolve auxiliary tables from one catalog snapshot. The index discovers
+/// identities across all revisions. Each identity's latest visible definition
+/// decides whether it is still live at the requested schema cutoff.
+pub fn auxiliary_tables(
+    statement: &ReadStatement<'_>,
+    owner: u64,
+    cutoff: i64,
+) -> Result<Vec<AuxiliaryTable>> {
+    let Ok(owner) = i64::try_from(owner) else {
+        return Ok(Vec::new());
+    };
+    if cutoff <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut ids = Vec::new();
+    statement.scan_integer_prefix(
+        CatalogTable::TableHistoryByDataTable,
+        owner,
+        &["table_id"],
+        |row| {
+            let id = row.integer(0)?.ok_or(Error::NullValue)?;
+            if ids.last() != Some(&id) {
+                ids.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                ids.push(id);
+            }
+            Ok(())
+        },
+    )?;
+    const FIELDS: &[&str] = &[
+        "table_id",
+        "schema_version",
+        "is_deleted",
+        "table_type",
+        "index_type",
+    ];
+    let mut tables = Vec::new();
+    // The index orders the identities within a data-table prefix by table ID.
+    for id in ids {
+        let record = find_table_revision(statement, id, cutoff, FIELDS, |row| {
+            if row.integer(2)? != Some(0) {
+                return Ok(None);
+            }
+            let kind = match row.integer(3)?.ok_or(Error::NullValue)? {
+                5 => AuxiliaryTableKind::Index,
+                12 => AuxiliaryTableKind::LobPiece,
+                13 => AuxiliaryTableKind::LobMeta,
+                _ => return Ok(None),
+            };
+            Ok(Some(AuxiliaryTable {
+                id: id as u64,
+                kind,
+                index_type: row.integer(4)?.ok_or(Error::NullValue)?,
+            }))
+        })?;
+        if let Some(Some(record)) = record {
+            tables.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            tables.push(record);
+        }
+    }
+    Ok(tables)
+}
+
 fn decode_definition<'a>(
     id: u64,
     revision: i64,

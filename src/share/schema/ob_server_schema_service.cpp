@@ -2472,10 +2472,7 @@ bool ObServerSchemaService::need_construct_aux_infos_(
   return bret;
 }
 
-int ObServerSchemaService::construct_aux_infos_(
-    common::ObISQLClient &sql_client,
-    const share::schema::ObRefreshSchemaStatus &schema_status,
-    ObTableSchema &table_schema)
+int ObServerSchemaService::construct_aux_infos_(ObTableSchema &table_schema)
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObAuxTableMetaInfo, 8> aux_table_metas;
@@ -2483,9 +2480,7 @@ int ObServerSchemaService::construct_aux_infos_(
   const uint64_t table_id = table_schema.get_table_id();
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
-  } else if (OB_FAIL(schema_service_->fetch_aux_tables(
-             schema_status, table_id,
-             schema_version, sql_client, aux_table_metas))) {
+  } else if (OB_FAIL(schema_service_->fetch_aux_tables(table_id, schema_version, aux_table_metas))) {
   } else {
     FOREACH_CNT_X(tmp_aux_table_meta, aux_table_metas, OB_SUCC(ret)) {
       const ObAuxTableMetaInfo &aux_table_meta = *tmp_aux_table_meta;

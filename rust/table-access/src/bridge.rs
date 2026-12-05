@@ -158,6 +158,12 @@ pub(crate) mod ffi {
         deleted: bool,
     }
 
+    struct AuxiliaryTableRecord {
+        table: u64,
+        kind: i64,
+        index_type: i64,
+    }
+
     struct ColumnLayoutRecord {
         table_id: u64,
         column_id: u64,
@@ -649,6 +655,12 @@ pub(crate) mod ffi {
             ids: &[u64],
             rows: &mut Vec<SimpleTableRecord>,
         ) -> i32;
+        fn read_committed_auxiliary_tables(
+            deadline: i64,
+            table: u64,
+            cutoff: i64,
+            records: &mut Vec<AuxiliaryTableRecord>,
+        ) -> i32;
         fn read_committed_catalog_batch(
             deadline: i64,
             version: i64,
@@ -870,6 +882,30 @@ impl From<crate::layout::Layout> for ffi::TableLayoutRecord {
             semistruct_encoding_type: table.semistruct_encoding_type,
             columns: layout.columns.into_iter().map(Into::into).collect(),
         }
+    }
+}
+
+fn read_committed_auxiliary_tables(
+    deadline: i64,
+    table: u64,
+    cutoff: i64,
+    records: &mut Vec<ffi::AuxiliaryTableRecord>,
+) -> i32 {
+    match crate::read::read_transaction_before(deadline, |statement| {
+        crate::tables::auxiliary_tables(statement, table, cutoff)
+    }) {
+        Ok(tables) => {
+            *records = tables
+                .into_iter()
+                .map(|table| ffi::AuxiliaryTableRecord {
+                    table: table.id,
+                    kind: table.kind as i64,
+                    index_type: table.index_type,
+                })
+                .collect();
+            0
+        }
+        Err(error) => error.code(),
     }
 }
 

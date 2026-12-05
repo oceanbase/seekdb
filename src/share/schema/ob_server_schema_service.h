@@ -707,10 +707,7 @@ protected:
 
 
   bool need_construct_aux_infos_(const ObTableSchema &table_schema);
-  int construct_aux_infos_(
-      common::ObISQLClient &sql_client,
-      const share::schema::ObRefreshSchemaStatus &schema_status,
-      ObTableSchema &table_schema);
+  int construct_aux_infos_(ObTableSchema &table_schema);
 private:
   virtual int destroy();
 

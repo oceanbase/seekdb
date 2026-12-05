@@ -699,10 +699,7 @@ public:
       const ObDatabaseSchema &database,
       ObRecycleObject &recycle_object) = 0;
 
-  virtual int fetch_aux_tables(const ObRefreshSchemaStatus &schema_status,
-      const uint64_t table_id,
-      const int64_t schema_version,
-      common::ObISQLClient &sql_client,
+  virtual int fetch_aux_tables(uint64_t table_id, int64_t schema_version,
       common::ObIArray<ObAuxTableMetaInfo> &aux_tables) = 0;
   virtual int construct_schema_version_history(
       const ObRefreshSchemaStatus &schema_status,

@@ -435,8 +435,7 @@ int ObMultiVersionSchemaService::get_schema(const ObSchemaMgr *mgr,
             if (OB_FAIL(ObSysTableChecker::fill_sys_index_infos(*table_schema))) {
             }
           } else if (is_lazy) {
-            if (OB_FAIL(construct_aux_infos_(
-                *sql_proxy_, schema_status, *table_schema))) {
+            if (OB_FAIL(construct_aux_infos_(*table_schema))) {
             }
           } else {
             if (OB_FAIL(add_aux_schema_from_mgr(*mgr, *table_schema, USER_INDEX))) {

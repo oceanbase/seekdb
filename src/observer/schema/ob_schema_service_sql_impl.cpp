@@ -1167,60 +1167,24 @@ int ObSchemaServiceSQLImpl::get_sys_variable_schema(
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::fetch_aux_tables(
-    const ObRefreshSchemaStatus &schema_status,
-    const uint64_t table_id,
-    const int64_t schema_version,
-    ObISQLClient &sql_client,
+int ObSchemaServiceSQLImpl::fetch_aux_tables(uint64_t table_id, int64_t schema_version,
     ObIArray<ObAuxTableMetaInfo> &aux_tables)
 {
   int ret = OB_SUCCESS;
   aux_tables.reset();
-
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-    ObSqlString hint;
-    
-    const static char *FETCH_INDEX_SQL_FORMAT = "SELECT /*+ no_rewrite */ "\
-                                                "  r.table_id AS table_id, "\
-                                                "  r.table_type AS table_type, "\
-                                                "  r.index_type AS index_type, "\
-                                                "  r.table_name AS table_name "\
-                                                "FROM ( "\
-                                                "  SELECT /*+ index(%s idx_data_table_id) */ DISTINCT table_id AS tid "\
-                                                "  FROM %s "\
-                                                "  WHERE data_table_id = %" PRIu64 " "\
-                                                ") l "\
-                                                "JOIN %s r "\
-                                                "ON r.table_id = l.tid "\
-                                                "AND r.schema_version = ( "\
-                                                "  SELECT /*+ no_rewrite */ schema_version "\
-                                                "  FROM %s "\
-                                                "  WHERE table_id = l.tid "\
-                                                "  AND schema_version <= %" PRId64 " "\
-                                                "  ORDER BY schema_version DESC LIMIT 1 "\
-                                                ") "\
-                                                "AND is_deleted = 0 "\
-                                                "ORDER BY table_id";
-    const char *table_name = NULL;
-    if (!check_inner_stat()) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(ObSchemaUtils::get_all_table_history_name(table_name,
-                                                                 schema_service_))) {
-    } else {
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      if (OB_FAIL(sql.append_fmt(FETCH_INDEX_SQL_FORMAT,
-                                 table_name,
-                                 table_name,
-                                 table_id,
-                                 table_name,
-                                 table_name,
-                                 schema_version))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_aux_tables(*result, aux_tables))) {
+  ObTimeoutCtx timeout;
+  rust::Vec<table_access::AuxiliaryTableRecord> rows;
+  if (!check_inner_stat()) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
+  } else if (OB_FAIL(table_access::read_committed_auxiliary_tables(
+      timeout.get_abs_timeout(), table_id, schema_version, rows))) {
+    LOG_WARN("read auxiliary table history failed", KR(ret), K(table_id), K(schema_version));
+  } else {
+    for (const auto &row : rows) {
+      if (OB_FAIL(aux_tables.push_back(ObAuxTableMetaInfo(
+          row.table, static_cast<ObTableType>(row.kind), static_cast<ObIndexType>(row.index_type))))) {
+        break;
       }
     }
   }
