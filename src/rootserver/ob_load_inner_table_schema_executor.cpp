@@ -65,58 +65,19 @@ int ObLoadInnerTableSchemaExecutor::load_inner_table_schema(
     const share::ObLoadInnerTableSchemaInfo &info)
 {
   int ret = OB_SUCCESS;
-  ObMySQLTransaction trans;
-  ObSqlString insert_header;
   if (!arg.is_valid() || arg.get_table_id() != info.get_inner_table_id()) {
     ret = OB_ERR_UNEXPECTED;
   } else if (share::OB_ALL_CORE_TABLE_TID == info.get_inner_table_id()) {
     ret = share::insert_core_table_bootstrap_rows(
         info.get_core_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
-  } else if (share::OB_ALL_DDL_OPERATION_TID == info.get_inner_table_id()) {
-    const auto *schema = info.get_ddl_schema();
-    if (OB_ISNULL(schema)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ret = share::insert_bootstrap_ddl_operations(
-          *schema, info.get_ddl_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
-    }
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
+  } else if (OB_ISNULL(info.get_schema())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(insert_header.append_fmt("INSERT INTO %s(%s) VALUES ", info.get_inner_table_name(),
-              info.get_inner_table_column_names()))) {
-  } else if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+  } else if (share::OB_ALL_DDL_OPERATION_TID == info.get_inner_table_id()) {
+    ret = share::insert_bootstrap_ddl_operations(
+        *info.get_schema(), info.get_ddl_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
   } else {
-    ObSqlString sql;
-    const ObIArray<int64_t> &insert_idx = arg.get_insert_idx();
-    for (int64_t i = 0; OB_SUCC(ret) && i < insert_idx.count(); i += LOAD_ROWS_PER_INSERT) {
-      int64_t affected_rows = 0;
-      int64_t current_row_count = 0;
-      const char *row = nullptr;
-      sql.reuse();
-      if (OB_FAIL(sql.append(insert_header.string()))) {
-      }
-      for (int64_t j = 0; OB_SUCC(ret) && j < LOAD_ROWS_PER_INSERT && i + j < insert_idx.count(); j++) {
-        int64_t idx = insert_idx.at(i + j);
-        if (idx >= info.get_row_count() || idx < 0) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(info.get_row(idx, row))) {
-        } else if (OB_FAIL(sql.append_fmt("%s(%s)", j != 0 ? ", " : "", row))) {
-        } else {
-          current_row_count++;
-        }
-      }
-      if (FAILEDx(trans.write(sql.ptr(), affected_rows))) {
-      } else if (current_row_count != affected_rows) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-  }
-  if (trans.is_started()) {
-    int temp_ret = OB_SUCCESS;
-    if (OB_SUCCESS != (temp_ret = trans.end(OB_SUCC(ret)))) {
-      LOG_ERROR("trans end failed", "is_commit", OB_SUCCESS == ret, K(temp_ret));
-      ret = (OB_SUCC(ret)) ? temp_ret : ret;
-    }
+    ret = share::insert_bootstrap_catalog_rows(
+        *info.get_schema(), info.get_catalog_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
   }
   return ret;
 }

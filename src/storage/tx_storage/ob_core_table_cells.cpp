@@ -347,20 +347,17 @@ int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTa
     return ret;
   });
 }
-template <size_t Count, typename Rows, typename Fill>
-int insert_bootstrap_rows(const ObTableSchema &schema, const char *const (&names)[Count],
-    const Rows &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement, Fill fill)
+template <typename Fill>
+int write_bootstrap_rows(const ObTableSchema &schema, const ObIArray<uint64_t> &columns,
+    int64_t row_count, const ObIArray<int64_t> &indexes, int64_t rows_per_statement, Fill fill)
 {
-  if (OB_ISNULL(rows.get_data()) || indexes.empty() || rows_per_statement <= 0) {
+  if (row_count <= 0 || indexes.empty() || rows_per_statement <= 0) {
     return OB_INVALID_ARGUMENT;
   }
 
   return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
     int ret = OB_SUCCESS;
     ObArenaAllocator arena("CatalogBoot");
-    ObSEArray<uint64_t, Count> projection;
-    ObSEArray<uint64_t, Count> columns;
-    int64_t slot[Count]{};
     transaction::ObTxReadSnapshot snapshot;
     ObDmlTablePlan plan(arena);
     ObWriteContext write_context;
@@ -374,8 +371,6 @@ int insert_bootstrap_rows(const ObTableSchema &schema, const char *const (&names
     prepare_tx_for_statement(tx);
     if (OB_ISNULL(transactions) || OB_ISNULL(dml) || OB_ISNULL(writer)) {
       ret = OB_NOT_INIT;
-    } else if (OB_FAIL(get_projection(schema, names, Count, projection))) {
-    } else if (OB_FAIL(get_write_layout(schema, projection, columns, slot))) {
     } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
     } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
     } else if (OB_FAIL(writer->acquire_write_context(deadline, tx, snapshot, 0, flags, write_context))) {
@@ -389,7 +384,7 @@ int insert_bootstrap_rows(const ObTableSchema &schema, const char *const (&names
         row.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
         for (int64_t i = 0; OB_SUCC(ret) && i < indexes.count(); ++i) {
           const int64_t index = indexes.at(i);
-          if (index < 0 || index >= rows.count()) {
+          if (index < 0 || index >= row_count) {
             ret = OB_INVALID_ARGUMENT;
             break;
           }
@@ -398,8 +393,8 @@ int insert_bootstrap_rows(const ObTableSchema &schema, const char *const (&names
           }
           ObSingleDatumRowIteratorWrapper iterator(&row);
           int64_t affected = 0;
-          fill(rows.at(index), now, slot, row.storage_datums_);
-          if (OB_FAIL(dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &iterator, affected))) {
+          if (OB_FAIL(fill(index, now, row.storage_datums_))) {
+          } else if (OB_FAIL(dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &iterator, affected))) {
           } else if (affected != 1) {
             ret = OB_ERR_UNEXPECTED;
           }
@@ -412,6 +407,57 @@ int insert_bootstrap_rows(const ObTableSchema &schema, const char *const (&names
     }
     return ret;
   });
+}
+
+template <size_t Count, typename Row, typename Fill>
+int insert_bootstrap_rows(const ObTableSchema &schema, const char *const (&names)[Count],
+    const ObArrayWrap<Row> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement, Fill fill)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<uint64_t, Count> projection;
+  ObSEArray<uint64_t, Count> columns;
+  int64_t slot[Count]{};
+  if (OB_ISNULL(rows.get_data())) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(get_projection(schema, names, Count, projection))) {
+  } else if (OB_FAIL(get_write_layout(schema, projection, columns, slot))) {
+  } else {
+    ret = write_bootstrap_rows(schema, columns, rows.count(), indexes, rows_per_statement,
+        [&](int64_t index, int64_t now, ObStorageDatum *data) {
+      fill(rows.at(index), now, slot, data);
+      return OB_SUCCESS;
+    });
+  }
+  return ret;
+}
+
+int encode_catalog_value(const ObColumnSchemaV2 &column, const ObObj &obj, int64_t now,
+    ObIAllocator &arena, ObStorageDatum &datum)
+{
+  int ret = OB_SUCCESS;
+  if (obj.is_null()) {
+    datum.set_null();
+  } else if (obj.is_ext() && obj.get_ext() == ObActionFlag::OP_DEFAULT_NOW_FLAG
+      && column.get_data_type() == ObTimestampType) {
+    datum.set_int(now);
+  } else if (obj.is_integer_type() && ob_is_integer_type(column.get_data_type())) {
+    ret = datum.from_obj(obj);
+  } else if (obj.is_string_type() && column.get_meta_type().is_string_type()) {
+    ObString bytes = obj.get_string();
+    if (!ob_is_text_tc(column.get_data_type())) {
+      datum.set_string(bytes);
+    } else if (obj.has_lob_header()) {
+      datum.set_string(bytes);
+      datum.set_has_lob_header();
+    } else if (OB_FAIL(lob_helper::pack_to_disk_inrow_lob(arena, bytes, bytes))) {
+    } else {
+      datum.set_string(bytes);
+      datum.set_has_lob_header();
+    }
+  } else {
+    ret = OB_ERR_UNEXPECTED;
+  }
+  return ret;
 }
 } // namespace
 
@@ -474,6 +520,72 @@ int insert_bootstrap_ddl_operations(const ObTableSchema &schema,
       data[slot[CREATED]].set_int(now);
       data[slot[MODIFIED]].set_int(now);
     });
+  }
+  return ret;
+}
+
+int insert_bootstrap_catalog_rows(const ObTableSchema &schema,
+    const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes,
+    int64_t rows_per_statement)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObColDesc, 72> descriptors;
+  ObSEArray<uint64_t, 72> columns;
+  ObSEArray<const ObColumnSchemaV2 *, 72> definitions;
+  ObSEArray<int64_t, 72> field_slots;
+  if (OB_ISNULL(rows.get_data()) || rows.empty()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(schema.get_column_ids(descriptors))) {
+  } else {
+    const BootstrapCatalogRow &shape = rows.at(0);
+    for (int64_t i = 0; OB_SUCC(ret) && i < descriptors.count(); ++i) {
+      const uint64_t id = descriptors.at(i).col_id_;
+      const auto *column = schema.get_column_schema(id);
+      if (OB_ISNULL(column)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(columns.push_back(id))) {
+      } else if (OB_FAIL(definitions.push_back(column))) {
+      } else if (OB_FAIL(field_slots.push_back(-1))) {
+      }
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < shape.count; ++i) {
+      const auto *column = schema.get_column_schema(shape.fields[i].name);
+      int64_t slot = 0;
+      while (nullptr != column && slot < columns.count() && columns.at(slot) != column->get_column_id()) {
+        ++slot;
+      }
+      if (OB_ISNULL(column) || slot == columns.count() || field_slots.at(slot) != -1) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        field_slots.at(slot) = i;
+      }
+    }
+    ObArenaAllocator values("CatalogField");
+    if (OB_SUCC(ret)) {
+      ret = write_bootstrap_rows(schema, columns, rows.count(), indexes, rows_per_statement,
+          [&](int64_t index, int64_t now, ObStorageDatum *data) {
+        const auto &row = rows.at(index);
+        if (row.count != shape.count) {
+          return OB_ERR_UNEXPECTED;
+        }
+        int result = OB_SUCCESS;
+        values.reuse();
+        for (int64_t i = 0; OB_SUCCESS == result && i < definitions.count(); ++i) {
+          const auto &column = *definitions.at(i);
+          const int64_t field = field_slots.at(i);
+          if (field >= 0 && row.fields[field].name != shape.fields[field].name) {
+            result = OB_ERR_UNEXPECTED;
+          } else {
+            const ObObj &value = field < 0 ? column.get_cur_default_value() : row.fields[field].value;
+            result = encode_catalog_value(column, value, now, values, data[i]);
+            if (OB_SUCCESS != result) {
+              LOG_WARN("encode bootstrap catalog value failed", KR(result), K(column), K(value));
+            }
+          }
+        }
+        return result;
+      });
+    }
   }
   return ret;
 }

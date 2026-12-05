@@ -184,85 +184,106 @@ int ObInnerTableSchemaDumper::get_inner_table_schema_info(ObIArray<ObLoadInnerTa
   return ret;
 }
 
-int ObInnerTableSchemaDumper::get_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs,
-    const ObString &table_name, const ObString &table_name_history, const uint64_t table_id, const uint64_t table_id_history,
+namespace
+{
+class CatalogLoadInfo
+{
+public:
+  int add(uint64_t source_id, BootstrapCatalogFields &fields)
+  {
+    int ret = OB_SUCCESS;
+    BootstrapCatalogRow row{};
+    if (OB_FAIL(fields.copy_row(row))) {
+    } else if (OB_FAIL(rows_.push_back(row))) {
+    } else if (OB_FAIL(source_ids_.push_back(source_id))) {
+    }
+    return ret;
+  }
+
+  int finish(uint64_t target_id, const ObIArray<ObTableSchema *> &schemas,
+      ObIAllocator &allocator, ObLoadInnerTableSchemaInfo &info) const
+  {
+    int ret = OB_SUCCESS;
+    const ObTableSchema *target = nullptr;
+    ObArrayWrap<uint64_t> source_ids;
+    ObArrayWrap<BootstrapCatalogRow> rows;
+    for (int64_t i = 0; nullptr == target && i < schemas.count(); ++i) {
+      if (schemas.at(i)->get_table_id() == target_id) {
+        target = schemas.at(i);
+      }
+    }
+    if (OB_ISNULL(target) || rows_.count() != source_ids_.count()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(rows.allocate_array(allocator, rows_.count()))) {
+    } else if (OB_FAIL(source_ids.allocate_array(allocator, source_ids_.count()))) {
+    } else {
+      for (int64_t i = 0; i < rows_.count(); ++i) {
+        rows.at(i) = rows_.at(i);
+        source_ids.at(i) = source_ids_.at(i);
+      }
+      info = ObLoadInnerTableSchemaInfo(target_id, *target, source_ids.get_data(), rows.get_data(), rows.count());
+    }
+    return ret;
+  }
+
+private:
+  ObArray<uint64_t> source_ids_;
+  ObArray<BootstrapCatalogRow> rows_;
+};
+}
+
+int ObInnerTableSchemaDumper::get_all_table_info_(const ObIArray<ObTableSchema *> &schema_ptrs,
     ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo &info_history)
 {
   int ret = OB_SUCCESS;
-  ObDMLSqlSplicer dml;
-  ObNotCoreTableLoadInfoConstructor constructor(table_name, table_id, allocator_);
-  ObNotCoreTableLoadInfoConstructor constructor_history(table_name_history, table_id_history, allocator_);
-  for (int64_t i = 0; i < schema_ptrs.count() && OB_SUCC(ret); i++) {
-    ObTableSchema *table = nullptr;
-    dml.reset();
-    if (OB_ISNULL(table = schema_ptrs.at(i))) {
+  BootstrapCatalogFields fields(allocator_);
+  CatalogLoadInfo current;
+  CatalogLoadInfo history;
+  for (int64_t i = 0; OB_SUCC(ret) && i < schema_ptrs.count(); ++i) {
+    const ObTableSchema *table = schema_ptrs.at(i);
+    fields.reset();
+    if (OB_ISNULL(table)) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObTableSqlService::gen_table_dml_without_check(*table,
-            false, dml))) {
-    } else if (is_core_table(table->get_table_id())) {
-    } else if (OB_FAIL(constructor.add_lines(table->get_table_id(), dml))) {
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(dml.add_column("is_deleted", "0"))) {
-      } else if (OB_FAIL(constructor_history.add_lines(table->get_table_id(), dml))) {
-      }
+    } else if (OB_FAIL(ObTableSqlService::gen_bootstrap_table_fields(*table, fields))) {
+    } else if (!is_core_table(table->get_table_id()) && OB_FAIL(current.add(table->get_table_id(), fields))) {
+    } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
+    } else if (OB_FAIL(history.add(table->get_table_id(), fields))) {
     }
   }
-  if (FAILEDx(constructor.get_load_info(info))) {
-  } else if (OB_FAIL(constructor_history.get_load_info(info_history))) {
+  if (FAILEDx(current.finish(OB_ALL_TABLE_TID, schema_ptrs, allocator_, info))) {
+  } else if (OB_FAIL(history.finish(OB_ALL_TABLE_HISTORY_TID, schema_ptrs, allocator_, info_history))) {
   }
   return ret;
 }
 
-int ObInnerTableSchemaDumper::get_all_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs,
-  ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo &info_history)
-{
-  return get_table_info_(schema_ptrs, OB_ALL_TABLE_TNAME, OB_ALL_TABLE_HISTORY_TNAME,
-                         OB_ALL_TABLE_TID, OB_ALL_TABLE_HISTORY_TID, info, info_history);
-}
-
-int ObInnerTableSchemaDumper::get_column_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs,
-    const ObString &table_name, const ObString &table_name_history, const uint64_t table_id, const uint64_t table_id_history,
+int ObInnerTableSchemaDumper::get_all_column_info_(const ObIArray<ObTableSchema *> &schema_ptrs,
     ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo &info_history)
 {
   int ret = OB_SUCCESS;
-  ObDMLSqlSplicer dml;
-  ObNotCoreTableLoadInfoConstructor constructor(table_name, table_id, allocator_);
-  ObNotCoreTableLoadInfoConstructor constructor_history(table_name_history, table_id_history, allocator_);
-  for (int64_t i = 0; i < schema_ptrs.count() && OB_SUCC(ret); i++) {
-    ObTableSchema *table = nullptr;
-    if (OB_ISNULL(table = schema_ptrs.at(i))) {
+  BootstrapCatalogFields fields(allocator_);
+  CatalogLoadInfo current;
+  CatalogLoadInfo history;
+  for (int64_t i = 0; OB_SUCC(ret) && i < schema_ptrs.count(); ++i) {
+    const ObTableSchema *table = schema_ptrs.at(i);
+    if (OB_ISNULL(table)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      for (ObTableSchema::const_column_iterator iter = table->column_begin();
-          OB_SUCC(ret) && iter != table->column_end(); ++iter) {
-        dml.reset();
+      for (auto iter = table->column_begin(); OB_SUCC(ret) && iter != table->column_end(); ++iter) {
+        fields.reset();
         if (OB_ISNULL(iter) || OB_ISNULL(*iter)) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObTableSqlService::gen_column_dml_without_check(**iter, dml))) {
-        } else if (is_core_table(table->get_table_id()) ) {
-        } else if (OB_FAIL(constructor.add_lines(table->get_table_id(), dml))) {
-        }
-
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(dml.add_column("is_deleted", "0"))) {
-          } else if (OB_FAIL(constructor_history.add_lines(table->get_table_id(), dml))) {
-          }
+        } else if (OB_FAIL(ObTableSqlService::gen_bootstrap_column_fields(**iter, fields))) {
+        } else if (!is_core_table(table->get_table_id()) && OB_FAIL(current.add(table->get_table_id(), fields))) {
+        } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
+        } else if (OB_FAIL(history.add(table->get_table_id(), fields))) {
         }
       }
     }
   }
-  if (FAILEDx(constructor.get_load_info(info))) {
-  } else if (OB_FAIL(constructor_history.get_load_info(info_history))) {
+  if (FAILEDx(current.finish(OB_ALL_COLUMN_TID, schema_ptrs, allocator_, info))) {
+  } else if (OB_FAIL(history.finish(OB_ALL_COLUMN_HISTORY_TID, schema_ptrs, allocator_, info_history))) {
   }
   return ret;
-}
-
-int ObInnerTableSchemaDumper::get_all_column_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs,
-  ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo &info_history)
-{
-  return get_column_info_(schema_ptrs, OB_ALL_COLUMN_TNAME, OB_ALL_COLUMN_HISTORY_TNAME,
-                          OB_ALL_COLUMN_TID, OB_ALL_COLUMN_HISTORY_TID, info, info_history);
 }
 
 int ObInnerTableSchemaDumper::get_all_ddl_operation_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs,
@@ -301,7 +322,7 @@ int ObInnerTableSchemaDumper::get_all_ddl_operation_info_(const ObIArray<schema:
     if (OB_ISNULL(ddl_schema)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      info = ObLoadInnerTableSchemaInfo(*ddl_schema, table_ids.get_data(), rows.get_data(), count);
+      info = ObLoadInnerTableSchemaInfo(OB_ALL_DDL_OPERATION_TID, *ddl_schema, table_ids.get_data(), rows.get_data(), count);
     }
   }
   return ret;
@@ -314,7 +335,7 @@ int ObInnerTableSchemaDumper::get_all_core_table_info_(const ObIArray<schema::Ob
   ObDMLSqlSplicer dml;
   ObCoreTableLoadInfoConstructor table_constructor(OB_ALL_TABLE_HISTORY_TNAME, allocator_);
   ObCoreTableLoadInfoConstructor column_constructor(OB_ALL_COLUMN_HISTORY_TNAME, allocator_);
-  ObMergeLoadInfoConstructor constructor(OB_ALL_CORE_TABLE_TNAME, OB_ALL_CORE_TABLE_TID, allocator_);
+  ObMergeLoadInfoConstructor constructor(allocator_);
   for (int64_t i = 0; i < schema_ptrs.count() && OB_SUCC(ret); i++) {
     ObTableSchema *table = nullptr;
     dml.reset();
@@ -346,92 +367,21 @@ int ObInnerTableSchemaDumper::get_all_core_table_info_(const ObIArray<schema::Ob
   return ret;
 }
 
-int ObLoadInnerTableSchemaInfoConstructor::add_line(const ObString &line,
-    const uint64_t table_id)
-{
-  int ret = OB_SUCCESS;
-  ObString tmp_line;
-
-  if (FAILEDx(ob_write_string(allocator_, line, tmp_line, true/*c_style*/))) {
-  } else if (OB_FAIL(rows_.push_back(tmp_line))) {
-  } else if (OB_FAIL(table_ids_.push_back(table_id))) {
-  }
-  return ret;
-}
-
-bool ObLoadInnerTableSchemaInfoConstructor::is_valid() const
-{
-  bool valid = true;
-  if (!is_system_table(table_id_)) {
-    valid = false;
-  } else if ((table_id_ == OB_ALL_CORE_TABLE_TID ? core_rows_.count() : rows_.count()) != table_ids_.count()) {
-    valid = false;
-  }
-  return valid;
-}
-
 int ObLoadInnerTableSchemaInfoConstructor::get_load_info(ObLoadInnerTableSchemaInfo &info)
 {
   int ret = OB_SUCCESS;
-  uint64_t *table_id_buf = nullptr;
-  const char **row_buf = nullptr;
-  CoreTableBootstrapRow *core_row_buf = nullptr;
-  ObString table_name;
-  ObString header;
-  if (!is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(ob_write_string(allocator_, table_name_, table_name, true/*c_style*/))) {
-  } else if (OB_FAIL(ob_write_string(allocator_, header_, header, true/*c_style*/))) {
-  } else if (OB_ISNULL(table_id_buf = static_cast<uint64_t *>(allocator_.alloc(sizeof(table_id_buf[0]) * table_ids_.count())))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (rows_.count() > 0 && OB_ISNULL(row_buf = static_cast<const char **>(
-                 allocator_.alloc(sizeof(row_buf[0]) * rows_.count())))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (core_rows_.count() > 0 && OB_ISNULL(core_row_buf = static_cast<CoreTableBootstrapRow *>(
-                 allocator_.alloc(sizeof(core_row_buf[0]) * core_rows_.count())))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
+  ObArrayWrap<uint64_t> table_ids;
+  ObArrayWrap<CoreTableBootstrapRow> rows;
+  if (core_rows_.count() != table_ids_.count()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(table_ids.allocate_array(allocator_, table_ids_.count()))) {
+  } else if (OB_FAIL(rows.allocate_array(allocator_, core_rows_.count()))) {
   } else {
-    for (int64_t i = 0; i < table_ids_.count(); i++) {
-      table_id_buf[i] = table_ids_[i];
+    for (int64_t i = 0; i < rows.count(); ++i) {
+      table_ids.at(i) = table_ids_.at(i);
+      rows.at(i) = core_rows_.at(i);
     }
-    for (int64_t i = 0; i < rows_.count(); i++) {
-      row_buf[i] = rows_[i].ptr();
-    }
-    for (int64_t i = 0; i < core_rows_.count(); i++) {
-      new (core_row_buf + i) CoreTableBootstrapRow(core_rows_[i]);
-    }
-    info = ObLoadInnerTableSchemaInfo(
-        table_id_,
-        table_name.ptr(),
-        header.ptr(),
-        table_id_buf,
-        row_buf,
-        table_ids_.count(),
-        core_row_buf
-    );
-  }
-  return ret;
-}
-
-int ObNotCoreTableLoadInfoConstructor::add_header(ObDMLSqlSplicer &splicer)
-{
-  int ret = OB_SUCCESS;
-  if (header_.empty()) {
-    ObSqlString header;
-    if (OB_FAIL(splicer.splice_column_names(header))) {
-    } else if (OB_FAIL(ob_write_string(allocator_, header.string(), header_, true/*c_style*/))) {
-    }
-  }
-  return ret;
-}
-
-int ObNotCoreTableLoadInfoConstructor::add_lines(const uint64_t table_id, ObDMLSqlSplicer &splicer)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString line;
-  if (OB_FAIL(add_header(splicer))) {
-  } else if (OB_FAIL(splicer.splice_values(line))) {
-  } else if (OB_FAIL(add_line(line.string(), table_id))) {
+    info = ObLoadInnerTableSchemaInfo(table_ids.get_data(), rows.get_data(), rows.count());
   }
   return ret;
 }
@@ -487,23 +437,11 @@ int ObCoreTableLoadInfoConstructor::DumpCoreTableStoreCell::store_cell(
   return ret;
 }
 
-int ObMergeLoadInfoConstructor::add_lines(const uint64_t table_id, ObDMLSqlSplicer &splicer)
-{
-  return OB_NOT_SUPPORTED;
-}
-
-int ObMergeLoadInfoConstructor::add_constructor(ObLoadInnerTableSchemaInfoConstructor &constructor)
+int ObMergeLoadInfoConstructor::add_constructor(const ObLoadInnerTableSchemaInfoConstructor &constructor)
 {
   int ret = OB_SUCCESS;
-  if (constructor.get_table_id() != table_id_ || constructor.get_table_name() != table_name_ 
-      || &constructor.get_allocator() != &allocator_ || (!header_.empty() && constructor.get_header() != header_) 
-      || !is_valid() || !constructor.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(rows_.push_back(constructor.get_rows()))) {
-  } else if (OB_FAIL(core_rows_.push_back(constructor.get_core_rows()))) {
+  if (OB_FAIL(core_rows_.push_back(constructor.get_core_rows()))) {
   } else if (OB_FAIL(table_ids_.push_back(constructor.get_table_ids()))) {
-  } else {
-    header_ = constructor.get_header();
   }
   return ret;
 }

@@ -16,22 +16,57 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "ob_load_inner_table_schema.h"
+#include "share/ob_dml_sql_splicer.h"
 
 namespace oceanbase
 {
 namespace share
 {
-int ObLoadInnerTableSchemaInfo::get_row(const int64_t idx, const char *&row) const
+int BootstrapCatalogFields::add_column(const char *name, const ObRealUInt64 &value)
 {
-  int ret = OB_SUCCESS;
-  if (idx < 0 || idx >= row_count_ || OB_ISNULL(inner_table_rows_)) {
-    ret = OB_INVALID_ARGUMENT;
+  common::ObObj object;
+  object.set_uint64(value.value());
+  return fields_.push_back({name, object});
+}
+
+int BootstrapCatalogFields::add_column(const char *name, const common::ObHexEscapeSqlStr &value)
+{
+  int ret = common::OB_SUCCESS;
+  common::ObObj object;
+  common::ObString bytes = value.str();
+  if (nullptr == bytes.ptr()) {
+    object.set_null();
+  } else if (bytes.empty()) {
+    object.set_varbinary(common::ObString(""));
+  } else if (OB_FAIL(common::ob_write_string(allocator_, value.str(), bytes))) {
   } else {
-    row = inner_table_rows_[idx];
+    object.set_varbinary(bytes);
+  }
+  if (FAILEDx(fields_.push_back({name, object}))) {
+  }
+  return ret;
+}
+
+int BootstrapCatalogFields::add_clock(const char *name)
+{
+  common::ObObj object;
+  object.set_ext(common::ObActionFlag::OP_DEFAULT_NOW_FLAG);
+  return fields_.push_back({name, object});
+}
+
+int BootstrapCatalogFields::copy_row(BootstrapCatalogRow &row)
+{
+  int ret = common::OB_SUCCESS;
+  common::ObArrayWrap<BootstrapCatalogField> fields;
+  if (OB_FAIL(fields.allocate_array(allocator_, fields_.count()))) {
+  } else {
+    for (int64_t i = 0; i < fields_.count(); ++i) {
+      fields.at(i) = fields_.at(i);
+    }
+    row = {fields.get_data(), fields.count()};
   }
   return ret;
 }
 
 }
 }
-

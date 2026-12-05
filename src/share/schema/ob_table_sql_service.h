@@ -28,6 +28,7 @@ class ObMySQLProxy;
 namespace share
 {
 class ObDMLSqlSplicer;
+class BootstrapCatalogFields;
 namespace schema
 {
 struct ObSchemaOperation;
@@ -60,6 +61,8 @@ public:
       const ObColumnSchemaV2 &column,
       share::ObDMLSqlSplicer &dml,
       const bool is_history = false);
+  static int gen_bootstrap_table_fields(const ObTableSchema &table, BootstrapCatalogFields &fields);
+  static int gen_bootstrap_column_fields(const ObColumnSchemaV2 &column, BootstrapCatalogFields &fields);
   virtual int batch_create_table(ObIArray<ObTableSchema> &tables,
                            common::ObISQLClient &sql_client,
                            const common::ObString *ddl_stmt_str = NULL,

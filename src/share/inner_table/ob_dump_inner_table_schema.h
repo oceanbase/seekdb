@@ -53,14 +53,6 @@ private:
                            ObLoadInnerTableSchemaInfo &info_history);
   int get_all_ddl_operation_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info);
   int get_all_core_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs, ObLoadInnerTableSchemaInfo &info);
-  int get_table_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs,
-      const ObString &table_name, const ObString &table_name_history,
-      const uint64_t table_id, const uint64_t table_id_history,
-      ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo &info_history);
-  int get_column_info_(const ObIArray<schema::ObTableSchema *> &schema_ptrs,
-      const ObString &table_name, const ObString &table_name_history,
-      const uint64_t table_id, const uint64_t table_id_history,
-      ObLoadInnerTableSchemaInfo &info, ObLoadInnerTableSchemaInfo &info_history);
 private:
   ObIArray<schema::ObTableSchema> &schemas_;
   ObIAllocator &allocator_;
@@ -68,50 +60,22 @@ private:
 class ObLoadInnerTableSchemaInfoConstructor
 {
 public:
-  ObLoadInnerTableSchemaInfoConstructor(const ObString &table_name, const uint64_t table_id,
-      ObIAllocator &allocator)
-    : table_id_(table_id), table_name_(table_name), rows_(), table_ids_(), header_(),
-    allocator_(allocator) {}
-  virtual ~ObLoadInnerTableSchemaInfoConstructor() {}
-  virtual int add_lines(const uint64_t table_id, ObDMLSqlSplicer &splicer) = 0;
+  explicit ObLoadInnerTableSchemaInfoConstructor(ObIAllocator &allocator) : allocator_(allocator) {}
   int get_load_info(ObLoadInnerTableSchemaInfo &info);
-  bool is_valid() const;
-
-  uint64_t get_table_id() const { return table_id_; }
-  ObString get_table_name() const { return table_name_; }
-  ObString get_header() const { return header_; }
-  const ObIArray<ObString> &get_rows() const { return rows_; }
   const ObIArray<CoreTableBootstrapRow> &get_core_rows() const { return core_rows_; }
   const ObIArray<uint64_t> &get_table_ids() const { return table_ids_; }
-  ObIAllocator &get_allocator() { return allocator_; }
-  TO_STRING_KV(K_(table_id), K_(table_name), K_(header), K(rows_.count()), K(table_ids_.count()),
-      KP_(&allocator));
 protected:
-  int add_line(const ObString &line, const uint64_t table_id);
-protected:
-  uint64_t table_id_;
-  ObString table_name_;
-  ObArray<ObString> rows_;
   ObArray<CoreTableBootstrapRow> core_rows_;
   ObArray<uint64_t> table_ids_;
-  ObString header_;
   ObIAllocator &allocator_;
-};
-class ObNotCoreTableLoadInfoConstructor : public ObLoadInnerTableSchemaInfoConstructor
-{
-public:
-  ObNotCoreTableLoadInfoConstructor(const ObString &table_name, const uint64_t table_id, ObIAllocator &allocator) 
-    : ObLoadInnerTableSchemaInfoConstructor(table_name, table_id, allocator) {}
-  virtual int add_lines(const uint64_t table_id, ObDMLSqlSplicer &splicer) override;
-  int add_header(ObDMLSqlSplicer &splicer);
 };
 class ObCoreTableLoadInfoConstructor : public ObLoadInnerTableSchemaInfoConstructor
 {
 public:
   ObCoreTableLoadInfoConstructor(const ObString core_table_name, ObIAllocator &allocator) :
-    ObLoadInnerTableSchemaInfoConstructor(OB_ALL_CORE_TABLE_TNAME, OB_ALL_CORE_TABLE_TID, allocator),
+    ObLoadInnerTableSchemaInfoConstructor(allocator),
     core_table_name_(core_table_name), store_cell_(allocator), row_id_(0) {}
-  virtual int add_lines(const uint64_t table_id, ObDMLSqlSplicer &splicer) override;
+  int add_lines(uint64_t table_id, ObDMLSqlSplicer &splicer);
 private:
   class DumpCoreTableStoreCell : public ObCoreTableStoreCell
   {
@@ -129,10 +93,8 @@ private:
 class ObMergeLoadInfoConstructor : public ObLoadInnerTableSchemaInfoConstructor
 {
 public:
-  ObMergeLoadInfoConstructor(const ObString &table_name, const uint64_t table_id, ObIAllocator &allocator) 
-    : ObLoadInnerTableSchemaInfoConstructor(table_name, table_id, allocator) {}
-  virtual int add_lines(const uint64_t table_id, ObDMLSqlSplicer &splicer) override;
-  int add_constructor(ObLoadInnerTableSchemaInfoConstructor &constructor);
+  explicit ObMergeLoadInfoConstructor(ObIAllocator &allocator) : ObLoadInnerTableSchemaInfoConstructor(allocator) {}
+  int add_constructor(const ObLoadInnerTableSchemaInfoConstructor &constructor);
 };
 
 template <typename T, T (schema::ObSimpleTableSchemaV2::*func)() const>

@@ -16,7 +16,10 @@
 #ifndef OCEANBASE_SHARE_INNER_TABLE_OB_LOAD_INNER_TABLE_SCHEMA_H_
 #define OCEANBASE_SHARE_INNER_TABLE_OB_LOAD_INNER_TABLE_SCHEMA_H_
 
+#include <type_traits>
 #include "ob_inner_table_schema.h"
+#include "common/object/ob_object.h"
+#include "lib/container/ob_se_array.h"
 #include "share/ob_core_table_cells.h"
 
 namespace oceanbase
@@ -35,57 +38,81 @@ namespace schema
 {
 class ObTableSchema;
 }
+class ObRealUInt64;
+
+struct BootstrapCatalogField
+{
+  const char *name;
+  common::ObObj value;
+};
+
+struct BootstrapCatalogRow
+{
+  const BootstrapCatalogField *fields;
+  int64_t count;
+};
+
+class BootstrapCatalogFields
+{
+public:
+  explicit BootstrapCatalogFields(common::ObIAllocator &allocator) : allocator_(allocator) {}
+  template <typename T>
+  int add_column(const char *name, T value)
+  {
+    static_assert(std::is_integral_v<T> || std::is_enum_v<T>);
+    common::ObObj object;
+    object.set_int(static_cast<int64_t>(value));
+    return fields_.push_back({name, object});
+  }
+  int add_column(const char *name, const ObRealUInt64 &value);
+  int add_column(const char *name, const common::ObHexEscapeSqlStr &value);
+  template <typename T>
+  int add_pk_column(const char *name, const T &value) { return add_column(name, value); }
+  int add_gmt_create() { return add_clock("gmt_create"); }
+  int add_gmt_modified() { return add_clock("gmt_modified"); }
+  void reset() { fields_.reuse(); }
+  int copy_row(BootstrapCatalogRow &row);
+private:
+  int add_clock(const char *name);
+  common::ObSEArray<BootstrapCatalogField, 72> fields_;
+  common::ObIAllocator &allocator_;
+};
+
 int insert_bootstrap_ddl_operations(const schema::ObTableSchema &schema,
     const common::ObArrayWrap<DdlOperationBootstrapRow> &rows,
+    const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
+int insert_bootstrap_catalog_rows(const schema::ObTableSchema &schema,
+    const common::ObArrayWrap<BootstrapCatalogRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
 
 class ObLoadInnerTableSchemaInfo
 {
 public:
-  ObLoadInnerTableSchemaInfo(
-      const uint64_t table_id = OB_INVALID_ID,
-      const char *table_name = nullptr,
-      const char *column_names = nullptr,
-      const uint64_t *table_ids = nullptr,
-      const char **rows = nullptr,
-      const uint64_t count = 0,
-      const CoreTableBootstrapRow *core_rows = nullptr) : inner_table_id_(table_id), inner_table_name_(table_name),
-    inner_table_column_names_(column_names), inner_table_table_ids_(table_ids), inner_table_rows_(rows),
-    row_count_(count), core_rows_(core_rows), ddl_schema_(nullptr), ddl_rows_(nullptr) {}
+  ObLoadInnerTableSchemaInfo() = default;
+  ObLoadInnerTableSchemaInfo(const uint64_t *table_ids, const CoreTableBootstrapRow *rows, int64_t count)
+    : inner_table_id_(OB_ALL_CORE_TABLE_TID), table_ids_(table_ids), row_count_(count), core_rows_(rows) {}
+  ObLoadInnerTableSchemaInfo(uint64_t table_id, const schema::ObTableSchema &schema,
+      const uint64_t *table_ids, const DdlOperationBootstrapRow *rows, int64_t count)
+    : inner_table_id_(table_id), table_ids_(table_ids), row_count_(count), schema_(&schema), ddl_rows_(rows) {}
+  ObLoadInnerTableSchemaInfo(uint64_t table_id, const schema::ObTableSchema &schema,
+      const uint64_t *table_ids, const BootstrapCatalogRow *rows, int64_t count)
+    : inner_table_id_(table_id), table_ids_(table_ids), row_count_(count), schema_(&schema), catalog_rows_(rows) {}
   uint64_t get_inner_table_id() const { return inner_table_id_; }
-  const char *get_inner_table_name() const { return inner_table_name_; }
-  const char *get_inner_table_column_names() const { return inner_table_column_names_; }
-  int get_row(const int64_t idx, const char *&row) const;
-  uint64_t get_source_table_id(int64_t index) const { return inner_table_table_ids_[index]; }
-  common::ObArrayWrap<CoreTableBootstrapRow> get_core_rows() const
-  {
-    return common::ObArrayWrap<CoreTableBootstrapRow>(core_rows_, row_count_);
-  }
-  ObLoadInnerTableSchemaInfo(const schema::ObTableSchema &schema, const uint64_t *table_ids,
-      const DdlOperationBootstrapRow *rows, int64_t count)
-    : ObLoadInnerTableSchemaInfo(OB_ALL_DDL_OPERATION_TID, OB_ALL_DDL_OPERATION_TNAME,
-        nullptr, table_ids, nullptr, count)
-  {
-    ddl_schema_ = &schema;
-    ddl_rows_ = rows;
-  }
-  const schema::ObTableSchema *get_ddl_schema() const { return ddl_schema_; }
-  common::ObArrayWrap<DdlOperationBootstrapRow> get_ddl_rows() const
-  {
-    return common::ObArrayWrap<DdlOperationBootstrapRow>(ddl_rows_, row_count_);
-  }
+  uint64_t get_source_table_id(int64_t index) const { return table_ids_[index]; }
+  const schema::ObTableSchema *get_schema() const { return schema_; }
+  common::ObArrayWrap<CoreTableBootstrapRow> get_core_rows() const { return {core_rows_, row_count_}; }
+  common::ObArrayWrap<DdlOperationBootstrapRow> get_ddl_rows() const { return {ddl_rows_, row_count_}; }
+  common::ObArrayWrap<BootstrapCatalogRow> get_catalog_rows() const { return {catalog_rows_, row_count_}; }
   int64_t get_row_count() const { return row_count_; }
-  TO_STRING_KV(K(inner_table_id_), K(inner_table_name_), K(inner_table_column_names_), K(row_count_));
+  TO_STRING_KV(K(inner_table_id_), K(row_count_));
 private:
-  uint64_t inner_table_id_;
-  const char *inner_table_name_;
-  const char *inner_table_column_names_;
-  const uint64_t *inner_table_table_ids_;
-  const char **inner_table_rows_;
-  int64_t row_count_;
-  const CoreTableBootstrapRow *core_rows_;
-  const schema::ObTableSchema *ddl_schema_;
-  const DdlOperationBootstrapRow *ddl_rows_;
+  uint64_t inner_table_id_ = OB_INVALID_ID;
+  const uint64_t *table_ids_ = nullptr;
+  int64_t row_count_ = 0;
+  const CoreTableBootstrapRow *core_rows_ = nullptr;
+  const schema::ObTableSchema *schema_ = nullptr;
+  const DdlOperationBootstrapRow *ddl_rows_ = nullptr;
+  const BootstrapCatalogRow *catalog_rows_ = nullptr;
 };
 
 } // end namespace share

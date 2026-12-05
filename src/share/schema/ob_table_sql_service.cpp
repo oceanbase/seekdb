@@ -20,6 +20,7 @@
 #include <inttypes.h>
 #include "lib/literals/ob_literals.h"
 #include "share/ob_global_stat_proxy.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/schema/ob_constraint.h"
 #include "share/schema/ob_partition_sql_helper.h"
 #include "share/ob_timezone_mgr.h"
@@ -2263,10 +2264,10 @@ int ObTableSqlService::update_index_type(const ObTableSchema &data_table_schema,
   return ret;
 }
 
-int ObTableSqlService::gen_table_dml_without_check(
+template <typename Fields>
+static int write_table_schema_fields(
     const ObTableSchema &table,
-    const bool update_object_status_ignore_version,
-    share::ObDMLSqlSplicer &dml,
+    Fields &dml,
     const bool is_history)
 {
   int ret = OB_SUCCESS;
@@ -2360,6 +2361,17 @@ int ObTableSqlService::gen_table_dml_without_check(
       }
 
   return ret;
+}
+
+int ObTableSqlService::gen_table_dml_without_check(const ObTableSchema &table,
+    bool update_object_status_ignore_version, ObDMLSqlSplicer &dml, bool is_history)
+{
+  return write_table_schema_fields(table, dml, is_history);
+}
+
+int ObTableSqlService::gen_bootstrap_table_fields(const ObTableSchema &table, BootstrapCatalogFields &fields)
+{
+  return write_table_schema_fields(table, fields, false);
 }
 
 int ObTableSqlService::gen_table_dml(
@@ -3051,9 +3063,10 @@ int ObTableSqlService::sync_schema_version_for_history(
   return ret;
 }
 
-int ObTableSqlService::gen_column_dml_without_check(
+template <typename Fields>
+static int write_column_schema_fields(
     const ObColumnSchemaV2 &column,
-    share::ObDMLSqlSplicer &dml,
+    Fields &dml,
     const bool is_history)
 {
   int ret = OB_SUCCESS;
@@ -3169,6 +3182,17 @@ int ObTableSqlService::gen_column_dml_without_check(
     }
   }
   return ret;
+}
+
+int ObTableSqlService::gen_column_dml_without_check(const ObColumnSchemaV2 &column,
+    ObDMLSqlSplicer &dml, bool is_history)
+{
+  return write_column_schema_fields(column, dml, is_history);
+}
+
+int ObTableSqlService::gen_bootstrap_column_fields(const ObColumnSchemaV2 &column, BootstrapCatalogFields &fields)
+{
+  return write_column_schema_fields(column, fields, false);
 }
 
 int ObTableSqlService::gen_column_dml(
