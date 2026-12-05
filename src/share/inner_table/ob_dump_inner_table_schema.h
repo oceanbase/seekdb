@@ -81,6 +81,7 @@ public:
   ObString get_table_name() const { return table_name_; }
   ObString get_header() const { return header_; }
   const ObIArray<ObString> &get_rows() const { return rows_; }
+  const ObIArray<CoreTableBootstrapRow> &get_core_rows() const { return core_rows_; }
   const ObIArray<uint64_t> &get_table_ids() const { return table_ids_; }
   ObIAllocator &get_allocator() { return allocator_; }
   TO_STRING_KV(K_(table_id), K_(table_name), K_(header), K(rows_.count()), K(table_ids_.count()),
@@ -91,6 +92,7 @@ protected:
   uint64_t table_id_;
   ObString table_name_;
   ObArray<ObString> rows_;
+  ObArray<CoreTableBootstrapRow> core_rows_;
   ObArray<uint64_t> table_ids_;
   ObString header_;
   ObIAllocator &allocator_;
@@ -116,14 +118,13 @@ private:
   public:
     DumpCoreTableStoreCell(ObIAllocator &allocator) : allocator_(allocator) {}
     virtual int store_cell(const ObCoreTableCell &src, ObCoreTableCell &dest) override;
-    int store_string(const common::ObString &src, common::ObString &dest);
   private:
     ObIAllocator &allocator_;
   };
 private:
   ObString core_table_name_;
   DumpCoreTableStoreCell store_cell_;
-  uint64_t row_id_;
+  int64_t row_id_;
 };
 class ObMergeLoadInfoConstructor : public ObLoadInnerTableSchemaInfoConstructor
 {

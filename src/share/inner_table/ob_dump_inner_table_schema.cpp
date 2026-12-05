@@ -16,6 +16,7 @@
 
 #include <inttypes.h>
 #include "ob_dump_inner_table_schema.h"
+#include "common/ob_hex_utils_base.h"
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "share/schema/ob_schema_utils.h"
 #include "share/ob_dml_sql_splicer.h"
@@ -368,7 +369,7 @@ bool ObLoadInnerTableSchemaInfoConstructor::is_valid() const
   bool valid = true;
   if (!is_system_table(table_id_)) {
     valid = false;
-  } else if (rows_.count() != table_ids_.count()) {
+  } else if ((table_id_ == OB_ALL_CORE_TABLE_TID ? core_rows_.count() : rows_.count()) != table_ids_.count()) {
     valid = false;
   }
   return valid;
@@ -379,6 +380,7 @@ int ObLoadInnerTableSchemaInfoConstructor::get_load_info(ObLoadInnerTableSchemaI
   int ret = OB_SUCCESS;
   uint64_t *table_id_buf = nullptr;
   const char **row_buf = nullptr;
+  CoreTableBootstrapRow *core_row_buf = nullptr;
   ObString table_name;
   ObString header;
   if (!is_valid()) {
@@ -387,7 +389,11 @@ int ObLoadInnerTableSchemaInfoConstructor::get_load_info(ObLoadInnerTableSchemaI
   } else if (OB_FAIL(ob_write_string(allocator_, header_, header, true/*c_style*/))) {
   } else if (OB_ISNULL(table_id_buf = static_cast<uint64_t *>(allocator_.alloc(sizeof(table_id_buf[0]) * table_ids_.count())))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_ISNULL(row_buf = static_cast<const char **>(allocator_.alloc(sizeof(row_buf[0]) * rows_.count())))) {
+  } else if (rows_.count() > 0 && OB_ISNULL(row_buf = static_cast<const char **>(
+                 allocator_.alloc(sizeof(row_buf[0]) * rows_.count())))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (core_rows_.count() > 0 && OB_ISNULL(core_row_buf = static_cast<CoreTableBootstrapRow *>(
+                 allocator_.alloc(sizeof(core_row_buf[0]) * core_rows_.count())))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     for (int64_t i = 0; i < table_ids_.count(); i++) {
@@ -396,13 +402,17 @@ int ObLoadInnerTableSchemaInfoConstructor::get_load_info(ObLoadInnerTableSchemaI
     for (int64_t i = 0; i < rows_.count(); i++) {
       row_buf[i] = rows_[i].ptr();
     }
+    for (int64_t i = 0; i < core_rows_.count(); i++) {
+      new (core_row_buf + i) CoreTableBootstrapRow(core_rows_[i]);
+    }
     info = ObLoadInnerTableSchemaInfo(
         table_id_,
         table_name.ptr(),
         header.ptr(),
         table_id_buf,
         row_buf,
-        rows_.count()
+        table_ids_.count(),
+        core_row_buf
     );
   }
   return ret;
@@ -435,53 +445,49 @@ int ObCoreTableLoadInfoConstructor::add_lines(const uint64_t table_id, ObDMLSqlS
 {
   int ret = OB_SUCCESS;
   ObArray<ObCoreTableProxy::UpdateCell> cells;
-  const char *header = "table_name,row_id,column_name,column_value";
-  header_ = header;
   if (OB_FAIL(splicer.splice_core_cells(store_cell_, cells))) {
   } else {
     row_id_++;
-    ObSqlString line;
     for (int64_t i = 0; i < cells.count() && OB_SUCC(ret); i++) {
-      ObCoreTableProxy::Cell cell = cells.at(i).cell_;
-      line.reset();
-      if (OB_ISNULL(cell.value_.ptr())) {
-        if (OB_FAIL(line.assign_fmt("'%.*s', %" PRIu64 ", '%.*s', NULL", core_table_name_.length(),
-                core_table_name_.ptr(), row_id_, cell.name_.length(), cell.name_.ptr()))) {
-        }
-      } else if (cell.is_hex_value_) {
-        if (OB_FAIL(line.append_fmt("'%.*s', %" PRIu64 ", '%.*s', %.*s", core_table_name_.length(),
-                core_table_name_.ptr(), row_id_, cell.name_.length(), cell.name_.ptr(),
-                cell.value_.length(), cell.value_.ptr()))) {
-        }
-      } else {
-        if (OB_FAIL(line.append_fmt("'%.*s', %" PRIu64 ", '%.*s', '%.*s'", core_table_name_.length(),
-                core_table_name_.ptr(), row_id_, cell.name_.length(), cell.name_.ptr(),
-                cell.value_.length(), cell.value_.ptr()))) {
-        }
-      }
-      if (FAILEDx(add_line(line.string(), table_id))) {
+      const auto &cell = cells.at(i).cell_;
+      if (OB_FAIL(core_rows_.push_back({core_table_name_, row_id_, cell.name_, cell.value_}))) {
+      } else if (OB_FAIL(table_ids_.push_back(table_id))) {
       }
     }
   }
   return ret;
 }
 
-int ObCoreTableLoadInfoConstructor::DumpCoreTableStoreCell::store_string(
-    const common::ObString &src, common::ObString &dest)
-{
-  return ob_write_string(allocator_, src, dest, true/*c_style*/);
-}
-
 int ObCoreTableLoadInfoConstructor::DumpCoreTableStoreCell::store_cell(
     const ObCoreTableCell &src, ObCoreTableCell &dest)
 {
   int ret = OB_SUCCESS;
+  dest.is_hex_value_ = false;
   if (!src.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(store_string(src.name_, dest.name_))) {
-  } else if (OB_FAIL(store_string(src.value_, dest.value_))) {
+  } else if (OB_FAIL(ob_write_string(allocator_, src.name_, dest.name_))) {
+  } else if (src.is_hex_value_) {
+    // The shared schema serializer formats binary values as X'...'.
+    const int32_t length = src.value_.length();
+    const char *literal = src.value_.ptr();
+    char *decoded = nullptr;
+    int64_t decoded_length = 0;
+    if (OB_ISNULL(literal) || length < 3 || (length - 3) % 2 != 0
+        || literal[0] != 'X' || literal[1] != 0x27 || literal[length - 1] != 0x27) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (length == 3) {
+      dest.value_.assign_ptr("", 0);
+    } else if (OB_FAIL(ObHexUtilsBase::unhex(ObString(length - 3, literal + 2), allocator_,
+                       decoded, decoded_length))) {
+    } else if (OB_ISNULL(decoded) || decoded_length != (length - 3) / 2) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      dest.value_.assign_ptr(decoded, static_cast<int32_t>(decoded_length));
+    }
+  } else if (nullptr != src.value_.ptr() && src.value_.empty()) {
+    dest.value_.assign_ptr("", 0);
   } else {
-    dest.is_hex_value_ = src.is_hex_value_;
+    ret = ob_write_string(allocator_, src.value_, dest.value_);
   }
   return ret;
 }
@@ -499,6 +505,7 @@ int ObMergeLoadInfoConstructor::add_constructor(ObLoadInnerTableSchemaInfoConstr
       || !is_valid() || !constructor.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(rows_.push_back(constructor.get_rows()))) {
+  } else if (OB_FAIL(core_rows_.push_back(constructor.get_core_rows()))) {
   } else if (OB_FAIL(table_ids_.push_back(constructor.get_table_ids()))) {
   } else {
     header_ = constructor.get_header();

@@ -17,6 +17,7 @@
 #define OCEANBASE_SHARE_INNER_TABLE_OB_LOAD_INNER_TABLE_SCHEMA_H_
 
 #include "ob_inner_table_schema.h"
+#include "share/ob_core_table_cells.h"
 
 namespace oceanbase
 {
@@ -31,13 +32,19 @@ public:
       const char *column_names = nullptr,
       const uint64_t *table_ids = nullptr,
       const char **rows = nullptr,
-      const uint64_t count = 0) : inner_table_id_(table_id), inner_table_name_(table_name),
+      const uint64_t count = 0,
+      const CoreTableBootstrapRow *core_rows = nullptr) : inner_table_id_(table_id), inner_table_name_(table_name),
     inner_table_column_names_(column_names), inner_table_table_ids_(table_ids), inner_table_rows_(rows),
-    row_count_(count) {}
+    row_count_(count), core_rows_(core_rows) {}
   uint64_t get_inner_table_id() const { return inner_table_id_; }
   const char *get_inner_table_name() const { return inner_table_name_; }
   const char *get_inner_table_column_names() const { return inner_table_column_names_; }
-  int get_row(const int64_t idx, const char *&row, uint64_t &table_id) const;
+  int get_row(const int64_t idx, const char *&row) const;
+  uint64_t get_source_table_id(int64_t index) const { return inner_table_table_ids_[index]; }
+  common::ObArrayWrap<CoreTableBootstrapRow> get_core_rows() const
+  {
+    return common::ObArrayWrap<CoreTableBootstrapRow>(core_rows_, row_count_);
+  }
   int64_t get_row_count() const { return row_count_; }
   TO_STRING_KV(K(inner_table_id_), K(inner_table_name_), K(inner_table_column_names_), K(row_count_));
 private:
@@ -47,6 +54,7 @@ private:
   const uint64_t *inner_table_table_ids_;
   const char **inner_table_rows_;
   int64_t row_count_;
+  const CoreTableBootstrapRow *core_rows_;
 };
 
 } // end namespace share

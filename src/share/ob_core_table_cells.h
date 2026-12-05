@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 #include "lib/container/ob_array_wrap.h"
+#include "lib/string/ob_string.h"
 
 namespace oceanbase::share
 {
@@ -26,6 +27,18 @@ struct CoreTableCell
   const char *name;
   int64_t value;
 };
+
+struct CoreTableBootstrapRow
+{
+  common::ObString table_name;
+  int64_t row_id;
+  common::ObString column_name;
+  // A null pointer represents SQL NULL. A non-null zero-length value is empty.
+  common::ObString value;
+};
+
+int insert_core_table_bootstrap_rows(const common::ObArrayWrap<CoreTableBootstrapRow> &rows,
+    const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
 
 // Seed the single logical row in a bootstrap-owned key range. Existing cells
 // must match. An empty range starts at physical row ID 1.

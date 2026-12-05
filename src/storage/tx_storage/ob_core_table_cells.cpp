@@ -215,6 +215,34 @@ int get_core_projection(ObTableSchema &schema, ObIArray<uint64_t> &projection)
   return ret;
 }
 
+int get_core_write_layout(const ObTableSchema &schema, const ObIArray<uint64_t> &projection,
+    ObIArray<uint64_t> &columns, int64_t (&slot)[FIELD_COUNT])
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<ObColDesc, FIELD_COUNT> descriptors;
+  // Scan output is caller-ordered. Writes into a complete row use physical order.
+  if (OB_FAIL(schema.get_column_ids(descriptors))) {
+    return ret;
+  }
+  if (descriptors.count() != FIELD_COUNT) {
+    return OB_ERR_UNEXPECTED;
+  }
+  for (int64_t i = 0; i < descriptors.count(); ++i) {
+    const uint64_t id = descriptors.at(i).col_id_;
+    int64_t field = 0;
+    while (field < FIELD_COUNT && projection.at(field) != id) {
+      ++field;
+    }
+    if (field == FIELD_COUNT) {
+      return OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(columns.push_back(id))) {
+      return ret;
+    }
+    slot[field] = i;
+  }
+  return ret;
+}
+
 int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, bool seed)
 {
   return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
@@ -223,31 +251,13 @@ int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTa
     ObTableSchema schema(&arena);
     ObSEArray<uint64_t, FIELD_COUNT> projection;
     ObSEArray<uint64_t, FIELD_COUNT> columns;
-    ObSEArray<ObColDesc, FIELD_COUNT> descriptors;
     ObSEArray<StoredCoreCell, 9> stored;
     int64_t slot[FIELD_COUNT]{};
     if (OB_FAIL(get_core_projection(schema, projection))) {
       return ret;
     }
-    // Scan output is caller-ordered. Writes into a complete row use physical order.
-    if (OB_FAIL(schema.get_column_ids(descriptors))) {
+    if (OB_FAIL(get_core_write_layout(schema, projection, columns, slot))) {
       return ret;
-    }
-    if (descriptors.count() != FIELD_COUNT) {
-      return OB_ERR_UNEXPECTED;
-    }
-    for (int64_t i = 0; i < descriptors.count(); ++i) {
-      const uint64_t id = descriptors.at(i).col_id_;
-      int64_t field = 0;
-      while (field < FIELD_COUNT && projection.at(field) != id) {
-        ++field;
-      }
-      if (field == FIELD_COUNT) {
-        return OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(columns.push_back(id))) {
-        return ret;
-      }
-      slot[field] = i;
     }
 
     for (int64_t i = 0; i < cells.count(); ++i) {
@@ -324,6 +334,83 @@ int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTa
   });
 }
 } // namespace
+
+int insert_core_table_bootstrap_rows(const ObArrayWrap<CoreTableBootstrapRow> &rows,
+    const ObIArray<int64_t> &indexes, int64_t rows_per_statement)
+{
+  if (OB_ISNULL(rows.get_data()) || indexes.empty() || rows_per_statement <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+
+  return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+    int ret = OB_SUCCESS;
+    ObArenaAllocator arena("CoreBootstrap");
+    ObTableSchema schema(&arena);
+    ObSEArray<uint64_t, FIELD_COUNT> projection;
+    ObSEArray<uint64_t, FIELD_COUNT> columns;
+    int64_t slot[FIELD_COUNT]{};
+    transaction::ObTxReadSnapshot snapshot;
+    ObDmlTablePlan plan(arena);
+    ObWriteContext write_context;
+    concurrent_control::ObWriteFlag flags;
+    ObDmlExecution execution;
+    ObDmlWriteSpec spec;
+    ObDatumRow row;
+    auto *transactions = query_transaction_service();
+    auto *dml = share::server_service<ObIDmlService>();
+    auto *writer = share::server_service<ObIWriteContextService>();
+    prepare_tx_for_statement(tx);
+    if (OB_ISNULL(transactions) || OB_ISNULL(dml) || OB_ISNULL(writer)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(get_core_projection(schema, projection))) {
+    } else if (OB_FAIL(get_core_write_layout(schema, projection, columns, slot))) {
+    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
+    } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
+    } else if (OB_FAIL(writer->acquire_write_context(deadline, tx, snapshot, 0, flags, write_context))) {
+    } else {
+      spec.timeout_ = deadline;
+      spec.schema_version_ = schema.get_schema_version();
+      if (OB_FAIL(dml->prepare_execution(spec, plan, snapshot, arena, write_context, flags, execution))) {
+      } else if (OB_FAIL(row.init(arena, columns.count()))) {
+      } else {
+        int64_t now = 0;
+        row.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
+        for (int64_t i = 0; OB_SUCC(ret) && i < indexes.count(); ++i) {
+          const int64_t index = indexes.at(i);
+          if (index < 0 || index >= rows.count()) {
+            ret = OB_INVALID_ARGUMENT;
+            break;
+          }
+          if (i % rows_per_statement == 0) {
+            now = ObTimeUtility::current_time();
+          }
+          const auto &cell = rows.at(index);
+          auto *data = row.storage_datums_;
+          data[slot[TABLE_NAME]].set_string(cell.table_name);
+          data[slot[ROW_ID]].set_int(cell.row_id);
+          data[slot[COLUMN_NAME]].set_string(cell.column_name);
+          if (nullptr == cell.value.ptr()) {
+            data[slot[CELL_VALUE]].set_null();
+          } else {
+            data[slot[CELL_VALUE]].set_string(cell.value);
+          }
+          data[slot[CREATED]].set_int(now);
+          data[slot[MODIFIED]].set_int(now);
+          ObSingleDatumRowIteratorWrapper iterator(&row);
+          int64_t affected = 0;
+          if (OB_FAIL(dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &iterator, affected))) {
+          } else if (affected != 1) {
+            ret = OB_ERR_UNEXPECTED;
+          }
+        }
+      }
+    }
+    if (OB_FAIL(ret)) {
+      LOG_WARN("insert bootstrap core table rows failed", KR(ret), "row_count", indexes.count());
+    }
+    return ret;
+  });
+}
 
 int seed_core_table_cells(const char *table, const ObArrayWrap<CoreTableCell> &cells)
 {

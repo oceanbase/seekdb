@@ -21,14 +21,13 @@ namespace oceanbase
 {
 namespace share
 {
-int ObLoadInnerTableSchemaInfo::get_row(const int64_t idx, const char *&row, uint64_t &table_id) const
+int ObLoadInnerTableSchemaInfo::get_row(const int64_t idx, const char *&row) const
 {
   int ret = OB_SUCCESS;
-  if (idx < 0 || idx >= row_count_) {
+  if (idx < 0 || idx >= row_count_ || OB_ISNULL(inner_table_rows_)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     row = inner_table_rows_[idx];
-    table_id = inner_table_table_ids_[idx];
   }
   return ret;
 }
