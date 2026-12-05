@@ -54,6 +54,7 @@ pub enum CatalogTable {
     TimeZoneTypes = 1051,
     ConstraintColumnHistory = 1053,
     TabletMapping = 1070,
+    TabletMappingHistory = 1071,
     MockForeignKeyParent = 1081,
     MockForeignKeyParentHistory = 1082,
     MockForeignKeyParentColumnHistory = 1084,

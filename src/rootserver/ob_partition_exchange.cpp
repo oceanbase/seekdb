@@ -21,7 +21,7 @@
 #include <utility>
 #include "ob_partition_exchange.h"
 #include "share/schema/ob_table_sql_service.h"
-#include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
+#include "rootserver/ob_table_creator.h"
 #include "share/tablet/ob_tablet_mapping_operator.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
@@ -556,7 +556,7 @@ struct ExchangeMetadataWriter
       case Kind::RefreshVersion:
         return exchange.refresh_table_schema_version_(destination.updated);
       case Kind::History:
-        return ObTabletToTableHistoryOperator::create_tablet_to_table_history(
+        return rootserver::ObTableCreator::write_tablet_mapping_history(
             trans, destination.updated.get_schema_version(), destination.history);
       case Kind::TableAttributes:
         return exchange.update_table_attribute_(destination.updated, trans);

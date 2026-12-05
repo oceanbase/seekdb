@@ -65,6 +65,111 @@ impl TabletMappings {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct TabletMapping {
+    pub tablet: u64,
+    pub table: u64,
+}
+
+/// Write one batch of live mappings or one batch of history for a schema revision.
+/// The caller controls the transaction that also publishes the tablets.
+pub fn write_tablet_mappings(
+    statement: &mut crate::Statement<'_>,
+    rows: impl ExactSizeIterator<Item = TabletMapping>,
+    history_version: Option<i64>,
+) -> Result<()> {
+    use crate::FieldValue::{Integer, Null, TimestampMicros};
+    if rows.len() == 0 || history_version.is_some_and(|version| version <= 0) {
+        return Err(Error::InvalidArgument);
+    }
+    let catalog = if history_version.is_some() {
+        CatalogTable::TabletMappingHistory
+    } else {
+        CatalogTable::TabletMapping
+    };
+    let layout = crate::tables::live_table_version(&statement.reader(), catalog)?;
+    let now = TimestampMicros(timestamp_micros()?);
+    statement.with_savepoint(|statement| {
+        let mut written = HashMap::new();
+        if history_version.is_none() {
+            written.try_reserve(rows.len()).map_err(|_| Error::OutOfMemory)?;
+        }
+        for row in rows {
+            let tablet = i64::try_from(row.tablet).map_err(|_| Error::InvalidArgument)?;
+            let table = i64::try_from(row.table).map_err(|_| Error::InvalidArgument)?;
+            if tablet <= 0 || table <= 0 {
+                return Err(Error::InvalidArgument);
+            }
+            let key = Integer(tablet);
+            let owner = Integer(table);
+            if let Some(version) = history_version {
+                statement.insert_tuple(
+                    catalog,
+                    layout,
+                    [
+                        ("tablet_id", key),
+                        ("schema_version", Integer(version)),
+                        ("table_id", owner),
+                        ("is_deleted", Integer(0)),
+                        ("gmt_create", now),
+                        ("gmt_modified", now),
+                    ],
+                )?;
+            } else {
+                // Repeated input keys see earlier writes from this batch even
+                // when the statement snapshot precedes the first write.
+                let previous = written.get(&tablet).copied();
+                let existing = match previous {
+                    Some(existing) => Some(existing),
+                    None => statement.reader().get_key(
+                        catalog,
+                        PrimaryKey::Integer(tablet),
+                        &["table_id", "gmt_create", "gmt_modified"],
+                        |old| {
+                            Ok((
+                                old.integer(0)?.map_or(Null, Integer),
+                                old.timestamp_micros(1)?.map_or(Null, TimestampMicros),
+                                old.timestamp_micros(2)?.map_or(Null, TimestampMicros),
+                            ))
+                        },
+                    )?,
+                };
+                let times = match existing {
+                    None => {
+                        statement.insert_tuple(
+                            catalog,
+                            layout,
+                            [("tablet_id", key), ("table_id", owner), ("gmt_create", now), ("gmt_modified", now)],
+                        )?;
+                        (now, now)
+                    }
+                    Some((old_owner, created, modified)) if old_owner != owner => {
+                        statement.update_tuple(
+                            catalog,
+                            layout,
+                            [
+                                ("tablet_id", key, key),
+                                ("table_id", old_owner, owner),
+                                ("gmt_create", created, created),
+                                ("gmt_modified", modified, now),
+                            ],
+                        )?;
+                        (created, now)
+                    }
+                    Some((_, created, modified)) => {
+                        if previous.is_none() {
+                            statement.lock_integer_keys(catalog, &[[tablet]])?;
+                        }
+                        (created, modified)
+                    }
+                };
+                written.insert(tablet, (owner, times.0, times.1));
+            }
+        }
+        Ok(())
+    })
+}
+
 /// One DDL journal record. Text fields retain the caller's bytes.
 #[derive(Default)]
 pub struct DdlOperation<'a> {

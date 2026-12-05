@@ -16,16 +16,84 @@
 
 #define USING_LOG_PREFIX RS
 #include "rootserver/ob_table_creator.h"
+#include "common/ob_timeout_ctx.h"
 #include "query/session/ob_inner_sql_connection_access.h"
+#include "rust/config.h"
+#include "rust/table_access.h"
 #include "storage/tx/ob_trans_service.h"
+#include "share/ob_core_table_cells.h"
+#include "share/ob_share_util.h"
 #include "share/rc/ob_server_runtime.h"
-#include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
+#include "share/schema/ob_schema_service.h"
 #include <algorithm>
 
 namespace oceanbase
 {
 namespace rootserver
 {
+
+namespace
+{
+// The original callers still own the DDL transaction. The Rust catalog
+// borrows it and uses a storage savepoint for each statement-sized batch.
+int write_tablet_catalog(ObMySQLTransaction &trans, const common::ObIArray<share::ObTabletTablePair> &mappings,
+    int64_t history_version, int64_t batch_size)
+{
+  int ret = OB_SUCCESS;
+  for (int64_t first = 0; OB_SUCC(ret) && first < mappings.count(); first += batch_size) {
+    const int64_t end = std::min(first + batch_size, mappings.count());
+    common::ObSEArray<table_access::TabletMapping, 16> rows;
+    for (int64_t i = first; OB_SUCC(ret) && i < end; ++i) {
+      const auto &pair = mappings.at(i);
+      if (!pair.is_valid() || !pair.get_tablet_id().is_valid()) {
+        ret = OB_INVALID_ARGUMENT;
+      } else {
+        const uint64_t table = history_version > 0
+            ? share::schema::ObSchemaUtils::get_extract_schema_id(pair.get_table_id()) : pair.get_table_id();
+        ret = rows.push_back({pair.get_tablet_id().id(), table});
+      }
+    }
+    common::ObTimeoutCtx timeout;
+    transaction::ObTxDesc *tx = nullptr;
+    auto *connection = trans.get_connection();
+    if (OB_FAIL(ret)) {
+    } else if (!trans.check_inner_stat() || connection == nullptr) {
+      ret = OB_INNER_STAT_ERROR;
+    } else if (OB_FAIL(share::ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
+    } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::catalog_transaction(*connection, tx))) {
+    } else if (tx == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const rust::Slice<const table_access::TabletMapping> batch(rows.get_data(), rows.count());
+      const auto write_batch = [&]() {
+        return share::with_catalog_statement(*tx, timeout.get_abs_timeout(), [&](table_access::EngineStatement &statement) {
+          return history_version > 0
+              ? table_access::append_tablet_mapping_history(statement, history_version, batch)
+              : table_access::upsert_tablet_mappings(statement, batch);
+        });
+      };
+      ret = write_batch();
+      if (history_version == 0 && (ret == OB_ERR_PRIMARY_KEY_DUPLICATE || ret == OB_TRANSACTION_SET_VIOLATION)
+          && !timeout.is_timeouted()) {
+        // A concurrent commit can invalidate the point read. The Rust batch
+        // rolled back to its savepoint, so retry using a new storage snapshot.
+        ret = write_batch();
+      }
+      trans.record_direct_write(ret);
+    }
+  }
+  return ret;
+}
+} // namespace
+
+int ObTableCreator::write_tablet_mapping_history(ObMySQLTransaction &trans, int64_t schema_version,
+    const common::ObIArray<share::ObTabletTablePair> &mappings)
+{
+  if (mappings.empty() || schema_version <= 0 || !share::schema::ObSchemaService::is_formal_version(schema_version)) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return write_tablet_catalog(trans, mappings, schema_version, 10000);
+}
 
 ObTableCreator::~ObTableCreator()
 {
@@ -73,7 +141,7 @@ int ObTableCreator::execute()
         return query::ObInnerSQLConnectionAccess::register_multi_data_source(conn, type, data, size);
       }))) {
   } else if (tablet_infos_.count() > 0
-             && OB_FAIL(share::ObTabletMappingTableOperator::batch_update(*trans_, tablet_infos_))) {
+             && OB_FAIL(write_tablet_catalog(*trans_, tablet_infos_, 0, share::ObTabletMappingTableOperator::MAX_BATCH_COUNT))) {
     LOG_ERROR("fail to batch update tablet info", KR(ret));
   }
   return ret;
@@ -334,7 +402,7 @@ int ObTableCreator::add_create_tablets_of_tables_arg_(
       int64_t schema_version = table_schema.get_schema_version();
       if (OB_ISNULL(trans_)) {
         ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(share::ObTabletToTableHistoryOperator::create_tablet_to_table_history(
+      } else if (OB_FAIL(write_tablet_mapping_history(
                          *trans_, schema_version, pairs))) {
       }
       int64_t end_time = ObTimeUtility::current_time();

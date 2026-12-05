@@ -348,6 +348,11 @@ pub(crate) mod ffi {
         create: bool,
     }
 
+    struct TabletMapping {
+        tablet: u64,
+        table: u64,
+    }
+
     struct MockParentColumnRecord {
         id: u64,
         name: Vec<u8>,
@@ -792,6 +797,12 @@ pub(crate) mod ffi {
             parent: &MockParentWrite,
             found: &mut bool,
         ) -> i32;
+        fn append_tablet_mapping_history(
+            engine: Pin<&mut EngineStatement>,
+            version: i64,
+            rows: &[TabletMapping],
+        ) -> i32;
+        fn upsert_tablet_mappings(engine: Pin<&mut EngineStatement>, rows: &[TabletMapping]) -> i32;
         fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn load_change_stream_progress(value: &mut u64) -> i32;
@@ -1923,23 +1934,15 @@ fn append_committed_ddl_operations(deadline: i64, rows: &[ffi::JournalEntry<'_>]
 }
 
 fn append_ddl_operations_in(
-    mut engine: Pin<&mut ffi::EngineStatement>,
+    engine: Pin<&mut ffi::EngineStatement>,
     rows: &[ffi::JournalEntry<'_>],
 ) -> i32 {
-    let mut savepoint = 0;
-    let result = checked(engine.as_mut().create_savepoint(&mut savepoint)).and_then(|()| {
-        let result = crate::catalog::append_ddl_operations(
-            &mut crate::Statement {
-                engine: engine.as_mut(),
-            },
-            rows.iter().map(Into::into),
-        );
-        if result.is_err() {
-            checked(engine.rollback_to_savepoint(savepoint))?;
-        }
-        result
-    });
-    result.err().map_or(0, Error::code)
+    crate::Statement { engine }
+        .with_savepoint(|statement| {
+            crate::catalog::append_ddl_operations(statement, rows.iter().map(Into::into))
+        })
+        .err()
+        .map_or(0, Error::code)
 }
 
 fn write_mock_parent(
@@ -1978,6 +1981,35 @@ fn write_mock_parent_in(
     found: &mut bool,
 ) -> i32 {
     publish(write_mock_parent(engine, parent), found)
+}
+
+fn write_tablet_mappings(
+    engine: Pin<&mut ffi::EngineStatement>,
+    rows: &[ffi::TabletMapping],
+    version: Option<i64>,
+) -> i32 {
+    crate::catalog::write_tablet_mappings(
+        &mut crate::Statement { engine },
+        rows.iter().map(|row| crate::catalog::TabletMapping {
+            tablet: row.tablet,
+            table: row.table,
+        }),
+        version,
+    )
+    .err()
+    .map_or(0, Error::code)
+}
+
+fn append_tablet_mapping_history(
+    engine: Pin<&mut ffi::EngineStatement>,
+    version: i64,
+    rows: &[ffi::TabletMapping],
+) -> i32 {
+    write_tablet_mappings(engine, rows, Some(version))
+}
+
+fn upsert_tablet_mappings(engine: Pin<&mut ffi::EngineStatement>, rows: &[ffi::TabletMapping]) -> i32 {
+    write_tablet_mappings(engine, rows, None)
 }
 
 fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32 {

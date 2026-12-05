@@ -140,6 +140,19 @@ impl<'a> From<(&'a str, FieldValue<'a>)> for ffi::WriteField<'a> {
 }
 
 impl Statement<'_> {
+    pub(crate) fn with_savepoint<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let mut savepoint = 0;
+        checked(self.engine.as_mut().create_savepoint(&mut savepoint))?;
+        let result = work(self);
+        if result.is_err() {
+            checked(self.engine.as_mut().rollback_to_savepoint(savepoint))?;
+        }
+        result
+    }
+
     /// Insert one complete physical tuple at the caller's snapshot. The caller
     /// supplies the published layout version and any associated index tuples.
     fn insert_tuple<const N: usize>(

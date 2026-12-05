@@ -58,6 +58,8 @@ public:
       const bool need_tablet_cnt_check);
   int execute();
   int execute_system(transaction::ObTxDesc &tx);
+  static int write_tablet_mapping_history(ObMySQLTransaction &trans, int64_t schema_version,
+      const common::ObIArray<share::ObTabletTablePair> &mappings);
 
   // create tablets in some tables, one of which is data table, others are its local indexes
   //
