@@ -162,8 +162,6 @@ public:
                                     const int64_t schema_version,      \
                                     common::ObIArray<SCHEMA_TYPE> &schema_array);
   GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
-  GET_ALL_SCHEMA_FUNC_DECLARE(sys_priv, ObSysPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(obj_priv, ObObjPriv);
 
   //get table schema of a single table
   virtual int get_table_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
@@ -218,8 +216,6 @@ public:
                                       common::ObIArray<SCHEMA_TYPE> &schema_array);
   GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(sys_variable, ObSimpleSysVariableSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
 
   //get table schema of a table id list by schema version
 
@@ -256,17 +252,8 @@ public:
                           common::ObIArray<SCHEMA_TYPE *> &schema_array, \
                           const SchemaKey *schema_keys = NULL,         \
                           const int64_t schema_key_size = 0);
-#define FETCH_SCHEMAS_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE)   \
-    int fetch_##SCHEMA##s(common::ObISQLClient &client,     \
-                          const ObRefreshSchemaStatus &schema_status,\
-                          const int64_t schema_version,     \
-                          common::ObIArray<SCHEMA_TYPE> &schema_array, \
-                          const SchemaKey *schema_keys = NULL,         \
-                          const int64_t schema_key_size = 0);
   FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
 
-  FETCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
 
   int fetch_mock_fk_parent_table_column_info(
       const ObRefreshSchemaStatus &schema_status,
@@ -297,7 +284,6 @@ public:
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(package, ObPackageInfo);
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(trigger, ObTriggerInfo);
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(routine_param, ObRoutineInfo);
-  FETCH_FULL_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObMockFKParentTableSchema);
 
   int fetch_all_user_info(const ObRefreshSchemaStatus &schema_status,

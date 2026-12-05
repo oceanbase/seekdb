@@ -618,8 +618,6 @@ public:
                                     const ObRefreshSchemaStatus &schema_status,\
                                     const int64_t schema_version,      \
                                     common::ObIArray<SCHEMA_TYPE> &schema_array) = 0;
-  GET_ALL_SCHEMA_FUNC_DECLARE_PURE_VIRTUAL(sys_priv, ObSysPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE_PURE_VIRTUAL(obj_priv, ObObjPriv);
 
   static int read_ddl_operations(const ObRefreshSchemaStatus &status, int64_t after, int64_t through,
       SchemaOperationSetWithAlloc &operations);
@@ -671,8 +669,6 @@ public:
                                 common::ObIArray<ObSimpleServerRuntimeSchema> &schema_array) = 0;
   GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE_PURE_VIRTUAL(table, ObSimpleTableSchemaV2);
   GET_BATCH_SCHEMAS_FUNC_DECLARE_PURE_VIRTUAL(sys_variable, ObSimpleSysVariableSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE_PURE_VIRTUAL(sys_priv, ObSysPriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE_PURE_VIRTUAL(obj_priv, ObObjPriv);
 
 
   //--------------For manaing recyclebin -----//

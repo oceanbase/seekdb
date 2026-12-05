@@ -41,9 +41,7 @@
 #define FETCH_ALL_CONSTRAINT_HISTORY_SQL        COMMON_SCHEMA_SQL
 #define FETCH_ALL_DATABASE_HISTORY_SQL          COMMON_SCHEMA_SQL
 #define FETCH_ALL_USER_HISTORY_SQL              COMMON_SCHEMA_SQL
-#define FETCH_ALL_SYS_PRIV_HISTORY_SQL          COMMON_SCHEMA_SQL
 
-#define FETCH_ALL_OBJ_PRIV_HISTORY_SQL          COMMON_SCHEMA_SQL
 #define FETCH_ALL_OUTLINE_HISTORY_SQL           COMMON_SCHEMA_SQL
 #define FETCH_ALL_ROLE_GRANTEE_MAP_HISTORY_SQL  COMMON_SCHEMA_SQL
 
@@ -723,8 +721,6 @@ int ObSchemaServiceSQLImpl::get_sys_variable(
   }
 
 GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DEFINE(table, ObSimpleTableSchemaV2);
-GET_ALL_SCHEMA_FUNC_DEFINE(sys_priv, ObSysPriv);
-GET_ALL_SCHEMA_FUNC_DEFINE(obj_priv, ObObjPriv);
 
 static int add_variable_definition(const sql::binding::VariableDefinition &row,
     ObIAllocator &arena, ObSysVariableSchema &catalog)
@@ -1488,53 +1484,6 @@ int ObSchemaServiceSQLImpl::construct_schema_version_his_val_(
   return ret;
 }
 
-#define SQL_APPEND_SYS_PRIV_ID(schema_keys, schema_key_size, sql) \
-  ({                                                                 \
-    int ret = OB_SUCCESS; \
-    if (OB_FAIL(sql.append("("))) { \
-      LOG_WARN("append sql failed", K(ret)); \
-    } else { \
-      for (int64_t i = 0; OB_SUCC(ret) && i < schema_key_size; ++i) {  \
-        if (OB_FAIL(sql.append_fmt("%s(%" PRIu64 ")", 0 == i ? "" : ", ", \
-                      schema_keys[i].grantee_id_))) { \
-          LOG_WARN("append sql failed", K(ret)); \
-        } \
-      } \
-      if (OB_SUCC(ret)) { \
-        if (OB_FAIL(sql.append(")"))) { \
-          LOG_WARN("append sql failed", K(ret)); \
-        } \
-      } \
-    } \
-    ret; \
-  })
-
-#define SQL_APPEND_OBJ_PRIV_ID(schema_keys, schema_key_size, sql) \
-  ({                                                                 \
-    int ret = OB_SUCCESS; \
-    if (OB_FAIL(sql.append("("))) { \
-      LOG_WARN("append sql failed", K(ret)); \
-    } else { \
-      for (int64_t i = 0; OB_SUCC(ret) && i < schema_key_size; ++i) {  \
-        if (OB_FAIL(sql.append_fmt(\
-            "%s(%" PRIu64 ", %" PRIu64 ", %" PRIu64 ", %" PRIu64 ", %" PRIu64 ")", 0 == i ? "" : ", ", \
-            schema_keys[i].table_id_, \
-            schema_keys[i].obj_type_, \
-            schema_keys[i].col_id_, \
-            schema_keys[i].grantor_id_, \
-            schema_keys[i].grantee_id_))) { \
-          LOG_WARN("append sql failed", K(ret)); \
-        } \
-      } \
-      if (OB_SUCC(ret)) { \
-        if (OB_FAIL(sql.append(")"))) { \
-          LOG_WARN("append sql failed", K(ret)); \
-        } \
-      } \
-    } \
-    ret; \
-  })
-
 int ObSchemaServiceSQLImpl::fetch_all_database_info(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
@@ -1796,50 +1745,6 @@ int ObSchemaServiceSQLImpl::get_runtime_schemas(
 
 GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DEFINE(table, ObSimpleTableSchemaV2);
 
-#define GET_BATCH_SCHEMAS_FUNC_DEFINE(SCHEMA, SCHEMA_TYPE)       \
-  int ObSchemaServiceSQLImpl::get_batch_##SCHEMA##s( \
-      const ObRefreshSchemaStatus &schema_status,    \
-      ObISQLClient &sql_client,                      \
-      const int64_t schema_version,                  \
-      ObArray<SchemaKey> &schema_keys,               \
-      ObIArray<SCHEMA_TYPE> &schema_array)           \
-  {                                                                \
-    int ret = OB_SUCCESS;                                          \
-    schema_array.reset();                                          \
-    LOG_INFO("get batch "#SCHEMA"s", K(schema_version), K(schema_keys));\
-    if (!check_inner_stat()) {                                     \
-      ret = OB_NOT_INIT;                                           \
-      LOG_WARN("check inner stat fail", KR(ret));                  \
-    } else if (OB_FAIL(schema_array.reserve(schema_keys.count()))) {\
-      LOG_WARN("fail to reserve schema array", KR(ret));           \
-    } else {                                                       \
-      lib::ob_sort(schema_keys.begin(), schema_keys.end(), SchemaKey::cmp_with_id); \
-      int64_t begin = 0;                                                        \
-      int64_t end = 0;                                                          \
-      while (OB_SUCCESS == ret && end < schema_keys.count()) {                  \
-        while (OB_SUCCESS == ret && end < schema_keys.count()                   \
-               && end - begin < MAX_IN_QUERY_PER_TIME) {                        \
-          end++;                                                                \
-        }                                                                       \
-        if (OB_FAIL(fetch_##SCHEMA##s(sql_client,                               \
-                                      schema_status,                            \
-                                      schema_version,                           \
-                                      schema_array,                             \
-                                      &schema_keys.at(begin),                   \
-                                      end - begin))) {                          \
-          LOG_WARN("fetch batch "#SCHEMA"s failed", KR(ret));                   \
-        }                                                                       \
-        LOG_TRACE("finish fetch batch "#SCHEMA"s", KR(ret), K(begin), K(end),   \
-                  "total_count", schema_keys.count());                          \
-        begin = end;                                                            \
-      }                                                                         \
-      LOG_TRACE("finish fetch batch "#SCHEMA"s", KR(ret), K(schema_array));     \
-    }                                                                           \
-    return ret;                                                                 \
-  }
-
-GET_BATCH_SCHEMAS_FUNC_DEFINE(sys_priv, ObSysPriv);
-GET_BATCH_SCHEMAS_FUNC_DEFINE(obj_priv, ObObjPriv);
 
 int ObSchemaServiceSQLImpl::sql_append_pure_ids(
     const ObRefreshSchemaStatus &schema_status,
@@ -2836,83 +2741,6 @@ int ObSchemaServiceSQLImpl::fetch_mock_fk_parent_table_column_info(
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_mock_fk_parent_table_schema_column(*result, mock_fk_parent_table))) {
     }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_sys_privs(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObIArray<ObSysPriv> &schema_array,
-    const SchemaKey *schema_keys,
-    const int64_t schema_key_size)
-{
-  int ret = OB_SUCCESS;
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-    
-    if (OB_FAIL(sql.append_fmt(FETCH_ALL_SYS_PRIV_HISTORY_SQL,
-                               OB_ALL_SYSAUTH_HISTORY_TNAME,
-                               OB_INVALID_RUNTIME_ID))) {
-    } else if (OB_FAIL(sql.append_fmt(" AND SCHEMA_VERSION <= %" PRId64, schema_version))) {
-    } else if (NULL != schema_keys && schema_key_size > 0) {
-      if (OB_FAIL(sql.append_fmt(" AND (grantee_id) in"))) {
-      } else if (OB_FAIL(SQL_APPEND_SYS_PRIV_ID(schema_keys, schema_key_size, sql))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      if (OB_FAIL(sql.append(
-        " ORDER BY grantee_id desc, priv_id desc, schema_version desc"))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_sys_priv_schema(*result,
-                                                                         schema_array))) {
-      }
-    }
-
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_obj_privs(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObIArray<ObObjPriv> &schema_array,
-    const SchemaKey *schema_keys,
-    const int64_t schema_key_size)
-{
-  int ret = OB_SUCCESS;
-
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-    
-    if (OB_FAIL(sql.append_fmt(FETCH_ALL_OBJ_PRIV_HISTORY_SQL, OB_ALL_OBJAUTH_HISTORY_TNAME,
-                               OB_INVALID_RUNTIME_ID))) {
-    } else if (OB_FAIL(sql.append_fmt(" AND SCHEMA_VERSION <= %" PRId64, schema_version))) {
-    } else if (NULL != schema_keys && schema_key_size > 0) {
-      if (OB_FAIL(sql.append_fmt(" AND (obj_id, objtype, col_id, grantor_id, \
-                                        grantee_id) in"))) {
-      } else if (OB_FAIL(SQL_APPEND_OBJ_PRIV_ID(schema_keys, schema_key_size, sql))) {
-      }
-    }
-    if (OB_SUCC(ret)) {
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      if (OB_FAIL(sql.append(" ORDER BY obj_id desc, objtype desc, col_id desc,\
-                              grantor_id desc, grantee_id desc, priv_id desc,\
-                              schema_version desc"))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_obj_priv_schema(*result, schema_array))) {
-      }
-    }
-
   }
   return ret;
 }

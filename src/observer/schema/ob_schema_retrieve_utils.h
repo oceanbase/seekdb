@@ -362,8 +362,6 @@ public:
   template<typename T>
   static int retrieve_routine_param_schema(T &result, common::ObIArray<ObRoutineInfo> &routine_infos);
   RETRIEVE_SCHEMA_FUNC_DECLARE(udf);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(sys_priv);
-  RETRIEVE_SCHEMA_FUNC_DECLARE(obj_priv);
 
   RETRIEVE_SCHEMA_FUNC_DECLARE(mock_fk_parent_table);
 
@@ -405,20 +403,6 @@ public:
   template<typename T>
   static int fill_mock_fk_parent_table_column_info(T &result, uint64_t &parent_column_id, ObString &parent_column_name,
       bool &is_deleted);
-
-  template<typename T>
-  static int fill_sys_priv_schema(T &result,
-                                 ObSysPriv &schema,
-                                 bool &is_deleted,
-                                 ObRawPriv &raw_p_id,
-                                 uint64_t &option);
-
-  template<typename T>
-  static int fill_obj_priv_schema(T &result,
-                                  ObObjPriv &obj_priv,
-                                  bool &is_deleted,
-                                  ObRawObjPriv &raw_p_id,
-                                  uint64_t &option);
 
   template<typename T>
   static int fill_table_schema(const bool check_deleted, T &result,
@@ -505,24 +489,6 @@ private:
   template<typename T>
   static bool compare_table_id(const T *table_schema, const uint64_t table_id);
 
-  template<typename S>
-  static int push_prev_array_if_has(
-      ObIArray<S> &sys_priv_array, 
-      S &prev_priv,
-      ObPackedPrivArray &packed_grant_privs);
-
-  template<typename S>
-  static int push_prev_obj_privs_if_has(
-      ObIArray<S> &obj_priv_array, 
-      S &obj_priv,
-      ObPackedObjPriv &packed_obj_privs);
-
-  template<typename T, typename S>
-  static int retrieve_sys_priv_schema_inner(T &result,
-                                            ObIArray<S> &sys_priv_array);
-  template<typename T, typename S>
-  static int retrieve_obj_priv_schema_inner(T &result,
-      ObIArray<S> &obj_priv_array);
   static int fill_sys_table_lob_tid(ObTableSchema &table);
 
   ObSchemaRetrieveUtils() {}

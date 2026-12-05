@@ -1716,6 +1716,55 @@ int read_scoped_grant_history(int64_t version, ObIArray<ObColumnPriv> &schemas,
       });
 }
 
+int read_scoped_grant_history(int64_t version, ObIArray<ObSysPriv> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::SystemGrantRecord>(version, schemas, keys, &SchemaKey::grantee_id_,
+      [](int64_t version, rust::Slice<const uint64_t> ids, auto &rows) {
+        return table_access::read_system_grants(PRIV_ID_MAX, version, ids, rows);
+      }, [](const auto &row, ObSysPriv &schema) {
+        schema.set_grantee_id(row.grantee);
+        ObPackedPrivArray packed;
+        int ret = OB_SUCCESS;
+        for (const auto mask : row.masks) {
+          if (OB_FAIL(packed.push_back(mask))) {
+            return ret;
+          }
+        }
+        return schema.set_priv_array(packed);
+      });
+}
+
+int read_scoped_grant_history(int64_t version, ObIArray<ObObjPriv> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  schemas.reset();
+  ObSEArray<table_access::ObjectGrantKey, 8> requested;
+  int ret = OB_SUCCESS;
+  if (keys != nullptr) {
+    if (keys->empty()) { return OB_SUCCESS; }
+    if (OB_FAIL(requested.reserve(keys->count()))) { return ret; }
+    for (const auto &key : *keys) {
+      const table_access::ObjectGrantKey request{key.table_id_, key.obj_type_, key.col_id_, key.grantor_id_, key.grantee_id_};
+      if (OB_FAIL(requested.push_back(request))) { return ret; }
+    }
+  }
+  rust::Vec<table_access::ObjectGrantRecord> rows;
+  if (OB_FAIL(table_access::read_object_grants(OBJ_PRIV_ID_MAX, version,
+      {requested.get_data(), static_cast<size_t>(requested.count())}, rows))) {
+    return ret;
+  }
+  return copy_history_rows(rows, schemas, [](const auto &row, ObObjPriv &schema) {
+    schema.set_obj_id(row.key.object);
+    schema.set_objtype(row.key.kind);
+    schema.set_col_id(row.key.column);
+    schema.set_grantor_id(row.key.grantor);
+    schema.set_grantee_id(row.key.grantee);
+    schema.set_obj_privs(row.mask);
+    return OB_SUCCESS;
+  });
+}
+
 template <typename Schema>
 int read_scoped_grant_history(int64_t version, ObIArray<Schema> &schemas,
     const ObArray<SchemaKey> *keys = nullptr)
@@ -1931,8 +1980,12 @@ int ObServerSchemaService::fetch_increment_schemas(
   if (OB_SUCC(ret)) {
     ret = load_changed_scoped_grants(all_keys.new_routine_priv_keys_, simple_incre_schemas.simple_routine_priv_schemas_);
   }
-  GET_BATCH_SCHEMAS(sys_priv, ObSysPriv, SysPrivKeys);
-  GET_BATCH_SCHEMAS(obj_priv, ObObjPriv, ObjPrivKeys);
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_sys_priv_keys_, simple_incre_schemas.simple_sys_priv_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_scoped_grants(all_keys.new_obj_priv_keys_, simple_incre_schemas.simple_obj_priv_schemas_);
+  }
   if (OB_SUCC(ret)) {
     ret = load_changed_scoped_grants(all_keys.new_obj_mysql_priv_keys_, simple_incre_schemas.simple_obj_mysql_priv_schemas_);
   }
@@ -3256,10 +3309,8 @@ int ObServerSchemaService::refresh_runtime_full_schema(
       } else if (OB_FAIL(read_definition_history(schema_version, simple_triggers))) {
       } else if (OB_FAIL(read_grant_history(schema_version, db_privs))) {
       } else if (OB_FAIL(read_grant_history(schema_version, table_privs))) {
-      } else if (OB_FAIL(schema_service_->get_all_obj_privs(
-          sql_client, schema_status, schema_version, obj_privs))) {
-      } else if (OB_FAIL(schema_service_->get_all_sys_privs(
-          sql_client, schema_status, schema_version, sys_privs))) {
+      } else if (OB_FAIL(read_scoped_grant_history(schema_version, obj_privs))) {
+      } else if (OB_FAIL(read_scoped_grant_history(schema_version, sys_privs))) {
       } else if (OB_FAIL(read_definition_history(schema_version, simple_mock_fk_parent_tables))) {
       } else {
       }

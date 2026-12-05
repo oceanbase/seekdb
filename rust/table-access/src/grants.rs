@@ -362,3 +362,168 @@ pub fn visit_named_grants(
         scan(None)
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ObjectGrantKey {
+    pub object: u64,
+    pub kind: u64,
+    pub column: u64,
+    pub grantor: u64,
+    pub grantee: u64,
+}
+
+struct NumericHistory<'a, Key> {
+    table: CatalogTable,
+    fields: &'a [&'a str],
+    decode: fn(&ProjectedRow<'_>) -> Result<Key>,
+    leading: fn(Key) -> u64,
+}
+
+impl<Key: Copy + Eq> NumericHistory<'_, Key> {
+    fn visit(
+        &self,
+        statement: &ReadStatement<'_>,
+        version: i64,
+        keys: Option<&[Key]>,
+        max_privilege: u64,
+        mut consume: impl FnMut(Key, i64, [i64; 3]) -> Result<()>,
+    ) -> Result<()> {
+        let mut previous = None;
+        let mut pending: Option<(Key, i64, [i64; 3])> = None;
+        let mut scan = |prefix| {
+            statement.scan_descending(self.table, prefix, self.fields, |row| {
+                let revision = row.integer(1)?.ok_or(Error::NullValue)?;
+                if revision > version {
+                    return Ok(());
+                }
+                let key = (self.decode)(&row)?;
+                if keys.is_some_and(|keys| !keys.contains(&key)) {
+                    return Ok(());
+                }
+                let privilege = row.integer(0)?.ok_or(Error::NullValue)? as u64;
+                let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
+                let option = row.integer(3)?;
+                let system = self.table == CatalogTable::SystemPrivilegeHistory;
+                // System rows always contain the option, including revocations.
+                if system && option.is_none() {
+                    return Err(Error::NullValue);
+                }
+                if previous.replace((key, privilege)) == Some((key, privilege)) || deleted {
+                    return Ok(());
+                }
+                let option = option.ok_or(Error::NullValue)?;
+                let (group, mask) =
+                    numeric_privilege_mask(system, privilege, option, max_privilege)?;
+                if pending.as_ref().is_some_and(|group| group.0 != key) {
+                    let (key, revision, masks) = pending.take().ok_or(Error::Unexpected)?;
+                    consume(key, revision, masks)?;
+                }
+                let (_, _, masks) = pending.get_or_insert((key, revision, [0; 3]));
+                masks[group] |= mask;
+                Ok(())
+            })
+        };
+        if let Some(keys) = keys {
+            // The catalog is ordered by the leading signed ID; scan each prefix once per batch.
+            let mut prefixes = Vec::new();
+            prefixes
+                .try_reserve(keys.len())
+                .map_err(|_| Error::OutOfMemory)?;
+            prefixes.extend(keys.iter().map(|&key| (self.leading)(key) as i64));
+            prefixes.sort_unstable();
+            prefixes.dedup();
+            for prefix in prefixes.into_iter().rev() {
+                scan(Some(prefix))?;
+            }
+        } else {
+            scan(None)?;
+        }
+        if let Some((key, revision, masks)) = pending {
+            consume(key, revision, masks)?;
+        }
+        Ok(())
+    }
+}
+
+// Packs the cache representation. The privilege enum bounds come from the cache consumer.
+fn numeric_privilege_mask(
+    system: bool,
+    privilege: u64,
+    option: i64,
+    max_privilege: u64,
+) -> Result<(usize, i64)> {
+    if (system && (privilege == 0 || privilege >= max_privilege))
+        || (!system && privilege > max_privilege)
+        || !(0..=1).contains(&option)
+    {
+        return Err(Error::Unexpected);
+    }
+    let offset = privilege.saturating_sub(1);
+    let group = (offset / 30) as usize;
+    if group >= 3 || (!system && group != 0) {
+        return Err(Error::Unexpected);
+    }
+    Ok((group, (1 | (option << 1)) << ((offset % 30) * 2)))
+}
+
+pub fn visit_system_grants(
+    statement: &ReadStatement<'_>,
+    version: i64,
+    keys: Option<&[u64]>,
+    max_privilege: u64,
+    consume: impl FnMut(u64, i64, [i64; 3]) -> Result<()>,
+) -> Result<()> {
+    NumericHistory {
+        table: CatalogTable::SystemPrivilegeHistory,
+        fields: &[
+            "priv_id",
+            "schema_version",
+            "is_deleted",
+            "priv_option",
+            "grantee_id",
+        ],
+        decode: |row| Ok(row.integer(4)?.ok_or(Error::NullValue)? as u64),
+        leading: |grantee| grantee,
+    }
+    .visit(statement, version, keys, max_privilege, consume)
+}
+
+pub fn visit_object_grants(
+    statement: &ReadStatement<'_>,
+    version: i64,
+    keys: Option<&[ObjectGrantKey]>,
+    max_privilege: u64,
+    mut consume: impl FnMut(ObjectGrantKey, i64, i64) -> Result<()>,
+) -> Result<()> {
+    NumericHistory {
+        table: CatalogTable::ObjectPrivilegeHistory,
+        fields: &[
+            "priv_id",
+            "schema_version",
+            "is_deleted",
+            "priv_option",
+            "obj_id",
+            "objtype",
+            "col_id",
+            "grantor_id",
+            "grantee_id",
+        ],
+        decode: |row| {
+            Ok(ObjectGrantKey {
+                object: row.integer(4)?.ok_or(Error::NullValue)? as u64,
+                kind: row.integer(5)?.ok_or(Error::NullValue)? as u64,
+                column: row.integer(6)?.ok_or(Error::NullValue)? as u64,
+                grantor: row.integer(7)?.ok_or(Error::NullValue)? as u64,
+                grantee: row.integer(8)?.ok_or(Error::NullValue)? as u64,
+            })
+        },
+        leading: |key: ObjectGrantKey| key.object,
+    }
+    .visit(
+        statement,
+        version,
+        keys,
+        max_privilege,
+        |key, rev, masks| consume(key, rev, masks[0]),
+    )
+}

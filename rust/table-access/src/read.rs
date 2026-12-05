@@ -35,6 +35,8 @@ pub enum CatalogTable {
     OutlineHistory = 1019,
     RoutineHistory = 1027,
     PackageHistory = 1031,
+    SystemPrivilegeHistory = 1044,
+    ObjectPrivilegeHistory = 1046,
     TimeZoneNames = 1049,
     TimeZoneTransitions = 1050,
     TimeZoneTypes = 1051,

@@ -187,6 +187,26 @@ pub(crate) mod ffi {
         privileges: i64,
     }
 
+    struct SystemGrantRecord {
+        grantee: u64,
+        version: i64,
+        masks: [i64; 3],
+    }
+
+    struct ObjectGrantKey {
+        object: u64,
+        kind: u64,
+        column: u64,
+        grantor: u64,
+        grantee: u64,
+    }
+
+    struct ObjectGrantRecord {
+        key: ObjectGrantKey,
+        version: i64,
+        mask: i64,
+    }
+
     struct TableRelationName {
         table: u64,
         id: u64,
@@ -346,6 +366,18 @@ pub(crate) mod ffi {
             version: i64,
             keys: &[NamedGrantKey<'_>],
             rows: &mut Vec<NamedGrantRecord>,
+        ) -> i32;
+        fn read_system_grants(
+            max_privilege: u64,
+            version: i64,
+            keys: &[u64],
+            rows: &mut Vec<SystemGrantRecord>,
+        ) -> i32;
+        fn read_object_grants(
+            max_privilege: u64,
+            version: i64,
+            keys: &[ObjectGrantKey],
+            rows: &mut Vec<ObjectGrantRecord>,
         ) -> i32;
         fn read_table_relations(
             tables: &[u64],
@@ -668,6 +700,85 @@ fn read_named_grants(
             },
         )
     })
+}
+
+fn read_system_grants(
+    max_privilege: u64,
+    version: i64,
+    keys: &[u64],
+    rows: &mut Vec<ffi::SystemGrantRecord>,
+) -> i32 {
+    let status = read_catalog_batches(keys, |statement, selection| {
+        crate::grants::visit_system_grants(
+            statement,
+            version,
+            selection,
+            max_privilege,
+            |grantee, version, masks| {
+                rows.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                rows.push(ffi::SystemGrantRecord {
+                    grantee,
+                    version,
+                    masks,
+                });
+                Ok(())
+            },
+        )
+    });
+    if status != 0 {
+        rows.clear();
+    }
+    status
+}
+
+fn read_object_grants(
+    max_privilege: u64,
+    version: i64,
+    keys: &[ffi::ObjectGrantKey],
+    rows: &mut Vec<ffi::ObjectGrantRecord>,
+) -> i32 {
+    use crate::grants::ObjectGrantKey;
+
+    let status = read_catalog_batches(keys, |statement, selection| {
+        let mut wanted = Vec::new();
+        if let Some(keys) = selection {
+            wanted
+                .try_reserve(keys.len())
+                .map_err(|_| Error::OutOfMemory)?;
+            wanted.extend(keys.iter().map(|key| ObjectGrantKey {
+                object: key.object,
+                kind: key.kind,
+                column: key.column,
+                grantor: key.grantor,
+                grantee: key.grantee,
+            }));
+        }
+        crate::grants::visit_object_grants(
+            statement,
+            version,
+            selection.map(|_| wanted.as_slice()),
+            max_privilege,
+            |key, version, mask| {
+                rows.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                rows.push(ffi::ObjectGrantRecord {
+                    key: ffi::ObjectGrantKey {
+                        object: key.object,
+                        kind: key.kind,
+                        column: key.column,
+                        grantor: key.grantor,
+                        grantee: key.grantee,
+                    },
+                    version,
+                    mask,
+                });
+                Ok(())
+            },
+        )
+    });
+    if status != 0 {
+        rows.clear();
+    }
+    status
 }
 
 fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::UserRecord>) -> i32 {
