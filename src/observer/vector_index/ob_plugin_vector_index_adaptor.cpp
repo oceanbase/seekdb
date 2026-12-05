@@ -445,8 +445,8 @@ ObPluginVectorIndexAdaptor::ObPluginVectorIndexAdaptor(common::ObIAllocator *all
     embedded_table_id_(OB_INVALID_ID),
     rowkey_vid_table_id_(OB_INVALID_ID), vid_rowkey_table_id_(OB_INVALID_ID),
     idle_cnt_(0), mem_check_cnt_(0), is_mem_limited_(false), all_vsag_use_mem_(nullptr), allocator_(allocator),
-    parent_mem_ctx_(entity), index_identity_(), follower_sync_statistics_(), is_in_opt_task_(false), need_be_optimized_(false), extra_info_column_count_(0),
-    query_lock_(), reload_finish_(false), sparse_vector_type_(nullptr), is_need_vid_(true), last_embedding_time_(ObTimeUtility::fast_current_time())
+    parent_mem_ctx_(entity), index_identity_(), follower_sync_statistics_(), extra_info_column_count_(0),
+    query_lock_(), sparse_vector_type_(nullptr), is_need_vid_(true), last_embedding_time_(ObTimeUtility::fast_current_time())
 {
 }
 
@@ -1840,8 +1840,7 @@ int ObPluginVectorIndexAdaptor::check_if_need_optimize(ObVectorQueryAdaptorResul
   int64_t snap_count = follower_sync_statistics_.snap_count_;
   int64_t incr_count = follower_sync_statistics_.incr_count_;
   int64_t bitmap_count = follower_sync_statistics_.vbitmap_count_;
-  bitmap_count = MAX(incr_count, bitmap_count);
-  if (!need_be_optimized_) {
+  if (!maintenance_->needs_optimization()) {
     int64_t delete_count = 0;
     int64_t insert_count = 0;
     if (OB_NOT_NULL(ctx) && OB_NOT_NULL(ctx->bitmaps_)) {
@@ -1852,10 +1851,8 @@ int ObPluginVectorIndexAdaptor::check_if_need_optimize(ObVectorQueryAdaptorResul
         insert_count = roaring64_bitmap_get_cardinality(ctx->bitmaps_->insert_bitmap_);
       }
     }
-    if (snap_count + incr_count + insert_count == 0) {
-    } else if (static_cast<double_t>(delete_count + insert_count + bitmap_count) / static_cast<double_t>(snap_count + incr_count + insert_count) > VEC_INDEX_OPTIMIZE_RATIO) {
-      need_be_optimized_ = true;
-    }
+    maintenance_->evaluate_optimization(
+        snap_count, incr_count, bitmap_count, delete_count, insert_count);
   }
   return ret;
 }

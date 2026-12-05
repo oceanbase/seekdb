@@ -819,13 +819,13 @@ int ObPluginVectorIndexUtils::query_need_refresh_memdata(
     ret = OB_ERR_UNEXPECTED;
   } else {
     bool need_retry = false;
-    common::ObSpinLockGuard ctx_guard(adapter->get_reload_lock());
+    rust::Box<vector_engine::ReloadGuard> reload_guard = adapter->lock_reload();
     if (adapter->get_reload_finish()) {
       need_retry = true;
     } else if (OB_FAIL(target_scn.convert_from_ts(ObTimeUtility::fast_current_time()))) {
     } else if (OB_FAIL(ObPluginVectorIndexUtils::refresh_memdata(
                    adapter, target_scn, allocator, lob_read_options))) {
-    } else if (OB_FALSE_IT(adapter->set_reload_finish(true))) {
+    } else if (OB_FALSE_IT(adapter->set_reload_finish())) {
     } else {
       need_retry = true;
     }

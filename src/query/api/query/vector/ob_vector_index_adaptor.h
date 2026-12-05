@@ -632,7 +632,7 @@ public:
   bool is_data_tablet_valid() { return data_tablet_id_.is_valid(); }
   bool is_embedded_tablet_valid() { return embedded_tablet_id_.is_valid(); }
   bool is_vid_rowkey_info_valid() { return rowkey_vid_table_id_ != OB_INVALID_ID && rowkey_vid_tablet_id_.is_valid(); }
-  bool is_need_async_optimal() { return need_be_optimized_; }
+  bool is_need_async_optimal() { return maintenance_->needs_optimization(); }
 
   ObTabletID& get_inc_tablet_id() { return inc_tablet_id_; }
   ObTabletID& get_vbitmap_tablet_id() { return vbitmap_tablet_id_; }
@@ -822,27 +822,19 @@ public:
   int get_extra_info_actual_size(int64_t &extra_info_actual_size);
   bool has_doing_vector_index_task()
   {
-    common::ObSpinLockGuard ctx_guard(opt_task_lock_);
-    bool bret = is_in_opt_task_;
-    if (!bret) {
-      is_in_opt_task_ = true;
-    }
-    return bret;
+    return !maintenance_->try_start_task();
   }
 
   int check_if_need_optimize(ObVectorQueryAdaptorResultContext *ctx = nullptr);
 
   void vector_index_task_finish()
   {
-    common::ObSpinLockGuard ctx_guard(opt_task_lock_);
-    is_in_opt_task_ = false;  // multiple thread modify is_in_opt_task_
-    need_be_optimized_ = false;   // single thread modify need_be_optimized_
+    maintenance_->finish_index_task();
   }
 
   void vector_embedding_task_finish()
   {
-    common::ObSpinLockGuard ctx_guard(opt_task_lock_);
-    is_in_opt_task_ = false;  // multiple thread modify is_in_opt_task_
+    maintenance_->finish_embedding_task();
   }
 
   ObString &get_snapshot_key_prefix() { return snapshot_key_prefix_; }
@@ -851,12 +843,15 @@ public:
   int copy_meta_info(ObPluginVectorIndexAdaptor &other);
   int inherit_index_id_watermarks_from(ObPluginVectorIndexAdaptor &other);
 
-  void set_reload_finish(const bool value) { reload_finish_ = value; };
-  bool get_reload_finish() { return reload_finish_; };
+  void set_reload_finish() { maintenance_->mark_reload_finished(); };
+  bool get_reload_finish() { return maintenance_->reload_finished(); };
   int get_inc_index_row_cnt(int64_t &count);
   int get_snap_index_row_cnt(int64_t &count);
   common::RWLock& get_query_lock() { return query_lock_; }
-  common::ObSpinLock& get_reload_lock() { return reload_lock_; }
+  rust::Box<vector_engine::ReloadGuard> lock_reload()
+  {
+    return vector_engine::lock_adapter_reload(*maintenance_);
+  }
   bool is_hybrid_index();
   ObString get_endpoint()
   {
@@ -950,7 +945,7 @@ private:
   bool is_sync_index();
 
 private:
-  const double_t VEC_INDEX_OPTIMIZE_RATIO = 0.2;
+  rust::Box<vector_engine::AdapterMaintenance> maintenance_ = vector_engine::new_adapter_maintenance();
   ObAdapterCreateType create_type_;
   ObVectorIndexAlgorithmType type_;
   void *algo_data_;
@@ -986,14 +981,9 @@ private:
 
   // statistics for judging whether need sync follower
   ObVectorIndexFollowerSyncStatic follower_sync_statistics_;
-  bool is_in_opt_task_;
-  bool need_be_optimized_;
   int64_t extra_info_column_count_;
   ObString snapshot_key_prefix_; // name rule: TabletID_SCN
-  common::ObSpinLock opt_task_lock_;
-  common::ObSpinLock reload_lock_;  // lock for reload from table
   RWLock query_lock_;// lock for async task and query
-  bool reload_finish_;
   ObCollectionMapType *sparse_vector_type_;
 
   // for vid opt

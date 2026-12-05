@@ -13,9 +13,10 @@
 // limitations under the License.
 
 use crate::{
-    CacheConfig, CacheKind, CacheStatus, Distance, Error, IndexConfig, IndexMemData, IndexType,
-    IvfCentroidCache, ReadPath, RefineType, ResourceManager, Result, SearchFilter, SearchOptions,
-    SparseBatch, SparseSearchOptions, VidBound, VsagErrorKind, VsagIndex, VsagResult,
+    AdapterMaintenance, CacheConfig, CacheKind, CacheStatus, Distance, Error, IndexConfig,
+    IndexMemData, IndexType, IvfCentroidCache, ReadPath, RefineType, ReloadGuard, ResourceManager,
+    Result, SearchFilter, SearchOptions, SparseBatch, SparseSearchOptions, VidBound, VsagErrorKind,
+    VsagIndex, VsagResult,
     build_helper::{
         BuildHelperConfig as NativeBuildHelperConfig, BuildHelperKind, BuildHelperRegistry,
         VectorBuildHelper,
@@ -257,6 +258,25 @@ pub(crate) mod ffi {
         type VectorBuildHelperLease;
         type VectorAdapterSnapshot;
         type VectorMemData;
+        type AdapterMaintenance;
+        type ReloadGuard;
+
+        fn new_adapter_maintenance() -> Box<AdapterMaintenance>;
+        fn try_start_task(self: &AdapterMaintenance) -> bool;
+        fn finish_index_task(self: &AdapterMaintenance);
+        fn finish_embedding_task(self: &AdapterMaintenance);
+        fn needs_optimization(self: &AdapterMaintenance) -> bool;
+        fn evaluate_optimization(
+            self: &AdapterMaintenance,
+            snapshot_count: i64,
+            incremental_count: i64,
+            vbitmap_count: i64,
+            deleted_count: i64,
+            inserted_count: i64,
+        ) -> bool;
+        fn reload_finished(self: &AdapterMaintenance) -> bool;
+        fn mark_reload_finished(self: &AdapterMaintenance);
+        fn lock_adapter_reload(maintenance: &AdapterMaintenance) -> Box<ReloadGuard>;
 
         fn new_vector_mem_data(backend: usize) -> Box<VectorMemData>;
         fn clone_mem_data(self: &VectorMemData) -> Box<VectorMemData>;
@@ -699,6 +719,14 @@ fn new_vector_mem_data(backend: usize) -> Box<VectorMemData> {
         state: IndexMemData::default(),
         backend,
     })
+}
+
+fn new_adapter_maintenance() -> Box<AdapterMaintenance> {
+    Box::new(AdapterMaintenance::new())
+}
+
+fn lock_adapter_reload(maintenance: &AdapterMaintenance) -> Box<ReloadGuard> {
+    Box::new(maintenance.lock_reload())
 }
 
 impl VectorMemData {

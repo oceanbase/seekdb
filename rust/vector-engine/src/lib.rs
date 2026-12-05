@@ -19,6 +19,7 @@ mod budget;
 mod build_helper;
 mod cache;
 mod kmeans;
+mod maintenance;
 mod memdata;
 mod resource;
 mod runtime;
@@ -29,6 +30,7 @@ mod vsag;
 pub use budget::{MemoryBudget, Reservation};
 pub use build_helper::{BuildHelperConfig, BuildHelperKind, VectorBuildHelper};
 pub use cache::{CacheConfig, CacheKind, CacheStatus, IvfCentroidCache};
+pub use maintenance::{AdapterMaintenance, ReloadGuard};
 pub use memdata::{IndexMemData, ReadPath, VidBound};
 pub use resource::ResourceManager;
 pub use trainer::{
