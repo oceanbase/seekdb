@@ -170,6 +170,28 @@ pub(crate) mod ffi {
         column: NativeColumnDefinition,
     }
 
+    enum NativeRelationKind {
+        Constraint,
+        ForeignKey,
+        Trigger,
+    }
+
+    struct NativeRelationHistory {
+        id: i64,
+        version: i64,
+        deleted: bool,
+        source_table: i64,
+        target_table: i64,
+    }
+
+    struct NativeTableStorageFacts {
+        version: i64,
+        tablet_id: u64,
+        partitioned: bool,
+        index_organized: bool,
+        secondary_index_count: i64,
+    }
+
     struct NativeGrant {
         database: Vec<u8>,
         table: Vec<u8>,
@@ -201,6 +223,17 @@ pub(crate) mod ffi {
             self: &NativeCatalog,
             table_id: u64,
             out: &mut Vec<NativeColumnHistory>,
+        ) -> i32;
+        fn table_storage_facts(
+            self: Pin<&mut NativeCatalog>,
+            table_id: u64,
+            out: &mut NativeTableStorageFacts,
+        ) -> i32;
+        fn relation_history(
+            self: &NativeCatalog,
+            kind: NativeRelationKind,
+            table_id: u64,
+            out: &mut Vec<NativeRelationHistory>,
         ) -> i32;
         fn principal(self: Pin<&mut NativeCatalog>, id: u64, out: &mut NativePrincipal) -> i32;
     }

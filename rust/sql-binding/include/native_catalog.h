@@ -23,6 +23,9 @@ struct NativeCatalogStamp;
 struct NativeDatabaseDefinition;
 struct NativeTableDefinition;
 struct NativeColumnHistory;
+struct NativeRelationHistory;
+struct NativeTableStorageFacts;
+enum class NativeRelationKind : uint8_t;
 struct NativePrincipal;
 
 class NativeCatalog
@@ -32,6 +35,9 @@ public:
   int32_t databases(rust::Vec<NativeDatabaseDefinition> &out) noexcept;
   int32_t tables(uint64_t database_id, rust::Vec<NativeTableDefinition> &out) noexcept;
   int32_t column_history(uint64_t table_id, rust::Vec<NativeColumnHistory> &out) const noexcept;
+  int32_t table_storage_facts(uint64_t table_id, NativeTableStorageFacts &out) noexcept;
+  int32_t relation_history(NativeRelationKind kind, uint64_t table_id,
+                           rust::Vec<NativeRelationHistory> &out) const noexcept;
   int32_t principal(uint64_t id, NativePrincipal &out) noexcept;
 
 private:

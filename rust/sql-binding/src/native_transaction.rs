@@ -109,6 +109,7 @@ impl ActiveTransaction {
 impl Statement<'_, '_> {
     pub fn insert(&mut self, table: &Table, key: i64, payload: Option<&[u8]>) -> Result<(), ExecutionError> {
         self.validate(table, Access::Insert)?;
+        self.require_row_storage(table)?;
         let code = self.transaction.inner.pin_mut().insert(
             table.id(), table.catalog_version(), table.version(), key,
             payload.is_some(), payload.unwrap_or_default(),
@@ -124,6 +125,7 @@ impl Statement<'_, '_> {
         let Some(key) = key else {
             return Ok((0, false));
         };
+        self.require_row_storage(table)?;
         let mut matched = 0;
         let mut changed = false;
         let code = self.transaction.inner.pin_mut().update(
@@ -156,6 +158,7 @@ impl Statement<'_, '_> {
     fn scan(
         &mut self, table: &Table, layout: &NativePointLayout, key: i64,
     ) -> Result<Option<Row<'_>>, ExecutionError> {
+        self.require_row_storage(table)?;
         let mut code = 0;
         let inner = self.transaction.inner.pin_mut().get(
             table.id(), table.catalog_version(), table.version(), layout, key, &mut code,
@@ -168,6 +171,12 @@ impl Statement<'_, '_> {
     pub fn finish(mut self) -> Result<(), ExecutionError> {
         self.closed = true;
         check_code(self.transaction.inner.pin_mut().finish_statement(!self.failed))
+    }
+
+    fn require_row_storage(&mut self, table: &Table) -> Result<(), ExecutionError> {
+        let result = self.session.catalog().and_then(|mut catalog| catalog.require_row_storage(table));
+        self.failed |= result.is_err();
+        result.map_err(ExecutionError::Catalog)
     }
 
     fn validate(&mut self, table: &Table, access: Access) -> Result<(), ExecutionError> {

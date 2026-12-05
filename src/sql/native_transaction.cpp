@@ -106,11 +106,8 @@ int load_row_schema(
   } else if (OB_FAIL(guard.get_table_schema(table_id, out.table))) {
   } else if (nullptr == out.table || out.table->get_schema_version() != table_version) {
     ret = OB_SCHEMA_EAGAIN;
-  } else if (!out.table->is_user_table() || !out.table->is_index_organized_table()
-      || out.table->get_part_level() != PARTITION_LEVEL_ZERO || out.table->get_rowkey_column_num() != 1
-      || out.table->get_column_count() != 2 || out.table->get_constraint_count() != 0
-      || !out.table->get_trigger_list().empty() || !out.table->get_foreign_key_infos().empty()
-      || !out.table->get_simple_index_infos().empty()) {
+  } else if (!out.table->is_user_table() || out.table->get_rowkey_column_num() != 1
+      || out.table->get_column_count() != 2) {
     ret = OB_NOT_SUPPORTED;
   } else if (OB_FAIL(out.table->get_rowkey_info().get_column_id(0, key_id))) {
   } else {

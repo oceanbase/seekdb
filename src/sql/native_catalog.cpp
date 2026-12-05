@@ -148,22 +148,17 @@ int32_t NativeCatalog::tables(uint64_t database_id, rust::Vec<NativeTableDefinit
   return ret;
 }
 
-int32_t NativeCatalog::column_history(uint64_t table_id,
-    rust::Vec<NativeColumnHistory> &out) const noexcept
+namespace
+{
+template <size_t Count, typename Consume>
+int read_catalog_history(ObSchemaGetterGuard &guard,
+    int (*build_schema)(ObTableSchema &), uint64_t prefix,
+    const char *const (&fields)[Count], Consume consume)
 {
   using namespace data_plane;
   using namespace storage;
   using namespace transaction;
-  enum Field {
-    COLUMN_ID, VERSION, DELETED, NAME, TYPE, COLLATION, LENGTH,
-    KEY_POSITION, NULLABLE, HIDDEN, FLAGS, FIELD_COUNT,
-  };
-  static constexpr const char *FIELDS[FIELD_COUNT] = {
-    "column_id", "schema_version", "is_deleted", "column_name", "data_type",
-    "collation_type", "data_length", "rowkey_position", "nullable", "is_hidden", "column_flags",
-  };
-
-  if (table_id == 0 || table_id > INT64_MAX) {
+  if (prefix > INT64_MAX) {
     return OB_INVALID_ARGUMENT;
   }
   int ret = OB_SUCCESS;
@@ -179,25 +174,16 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
   ObTxParam options;
   ObObj first[3];
   ObObj last[3];
-  first[0].set_int(table_id);
-  last[0].set_int(table_id);
-  for (int i = 1; i < 3; ++i) {
-    first[i].set_min_value();
-    last[i].set_max_value();
-  }
   ObNewRange range;
-  range.table_id_ = share::OB_ALL_COLUMN_HISTORY_TID;
-  range.start_key_.assign(first, 3);
-  range.end_key_.assign(last, 3);
-  range.border_flag_.set_inclusive_start();
-  range.border_flag_.set_inclusive_end();
 
   if (OB_ISNULL(scanner) || OB_ISNULL(transactions)) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(share::ObInnerTableSchema::all_column_history_schema(history))) {
+  } else if (OB_FAIL(build_schema(history))) {
+  } else if (prefix != 0 && (history.get_rowkey_column_num() < 1 || history.get_rowkey_column_num() > 3)) {
+    ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(share::ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), scan.timeout_))) {
   } else {
-    for (const char *field : FIELDS) {
+    for (const char *field : fields) {
       if (OB_FAIL(ret)) {
         break;
       }
@@ -209,6 +195,21 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
     }
   }
   if (OB_SUCC(ret)) {
+    range.table_id_ = history.get_table_id();
+    if (prefix == 0) {
+      range.set_whole_range();
+    } else {
+      first[0].set_int(prefix);
+      last[0].set_int(prefix);
+      for (int i = 1; i < history.get_rowkey_column_num(); ++i) {
+        first[i].set_min_value();
+        last[i].set_max_value();
+      }
+      range.start_key_.assign(first, history.get_rowkey_column_num());
+      range.end_key_.assign(last, history.get_rowkey_column_num());
+      range.border_flag_.set_inclusive_start();
+      range.border_flag_.set_inclusive_end();
+    }
     options.access_mode_ = ObTxAccessMode::RD_ONLY;
     options.timeout_us_ = scan.timeout_ - ObTimeUtility::current_time();
     scan.tablet_id_ = history.get_tablet_id();
@@ -220,7 +221,7 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
     scan.reserved_cell_count_ = scan.column_ids_.count();
     if (options.timeout_us_ <= 0) {
       ret = OB_TIMEOUT;
-    } else if (OB_FAIL(state_->guard.get_schema_version(scan.runtime_schema_version_))) {
+    } else if (OB_FAIL(guard.get_schema_version(scan.runtime_schema_version_))) {
     } else if (OB_FAIL(scan.key_ranges_.push_back(range))) {
     } else if (OB_FAIL(table_param.convert(history, scan.column_ids_, ObStoragePushdownFlag()))) {
     } else if (OB_FAIL(transactions->acquire_tx(transaction))) {
@@ -242,7 +243,52 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
     } else if (OB_ISNULL(row) || row->get_column_count() != scan.column_ids_.count()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      const auto *cells = row->storage_datums_;
+      ret = consume(row->storage_datums_);
+    }
+  }
+  if (OB_ITER_END == ret) {
+    ret = OB_SUCCESS;
+  }
+  if (nullptr != iterator) {
+    const int reverted = scanner->revert_scan_iter(iterator);
+    if (OB_SUCC(ret)) {
+      ret = reverted;
+    }
+  }
+  if (nullptr != transaction) {
+    if (started) {
+      const int rolled_back = transactions->rollback_tx(*transaction, scan.timeout_);
+      if (OB_SUCC(ret)) {
+        ret = rolled_back;
+      }
+    }
+    const int released = transactions->release_tx(*transaction);
+    if (OB_SUCC(ret)) {
+      ret = released;
+    }
+  }
+  return ret;
+}
+
+} // namespace
+
+int32_t NativeCatalog::column_history(uint64_t table_id,
+    rust::Vec<NativeColumnHistory> &out) const noexcept
+{
+  enum Field {
+    COLUMN_ID, VERSION, DELETED, NAME, TYPE, COLLATION, LENGTH,
+    KEY_POSITION, NULLABLE, HIDDEN, FLAGS, FIELD_COUNT,
+  };
+  static constexpr const char *FIELDS[FIELD_COUNT] = {
+    "column_id", "schema_version", "is_deleted", "column_name", "data_type",
+    "collation_type", "data_length", "rowkey_position", "nullable", "is_hidden", "column_flags",
+  };
+
+  if (table_id == 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return read_catalog_history(state_->guard, share::ObInnerTableSchema::all_column_history_schema,
+      table_id, FIELDS, [&](const blocksstable::ObStorageDatum *cells) -> int {
       const auto present = [&](int first_field, int last_field) {
         for (int i = first_field; i <= last_field; ++i) {
           if (cells[i].is_null() || cells[i].is_ext()) {
@@ -253,8 +299,7 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
       };
       if (!present(COLUMN_ID, DELETED)
           || (cells[DELETED].get_int() == 0 && !present(NAME, HIDDEN))) {
-        ret = OB_ERR_UNEXPECTED;
-        break;
+        return OB_ERR_UNEXPECTED;
       }
       NativeColumnHistory fact{};
       fact.column.id = cells[COLUMN_ID].get_int();
@@ -281,30 +326,61 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
         column.generated = (flags & (VIRTUAL_GENERATED_COLUMN_FLAG | STORED_GENERATED_COLUMN_FLAG)) != 0;
       }
       out.push_back(std::move(fact));
-    }
-  }
-  if (OB_ITER_END == ret) {
-    ret = OB_SUCCESS;
-  }
-  if (nullptr != iterator) {
-    const int reverted = scanner->revert_scan_iter(iterator);
-    if (OB_SUCC(ret)) {
-      ret = reverted;
-    }
-  }
-  if (nullptr != transaction) {
-    if (started) {
-      const int rolled_back = transactions->rollback_tx(*transaction, scan.timeout_);
-      if (OB_SUCC(ret)) {
-        ret = rolled_back;
-      }
-    }
-    const int released = transactions->release_tx(*transaction);
-    if (OB_SUCC(ret)) {
-      ret = released;
-    }
+      return OB_SUCCESS;
+    });
+}
+
+int32_t NativeCatalog::table_storage_facts(uint64_t table_id, NativeTableStorageFacts &out) noexcept
+{
+  const ObSimpleTableSchemaV2 *table = nullptr;
+  ObSEArray<const ObSimpleTableSchemaV2 *, 4> indexes;
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(state_->guard.get_simple_table_schema(table_id, table))) {
+  } else if (OB_ISNULL(table)) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else if (OB_FAIL(state_->guard.get_index_schemas_with_data_table_id(table_id, indexes))) {
+  } else {
+    out.version = table->get_schema_version();
+    out.tablet_id = table->get_tablet_id().id();
+    out.partitioned = table->get_part_level() != PARTITION_LEVEL_ZERO;
+    out.index_organized = table->is_index_organized_table();
+    out.secondary_index_count = indexes.count();
   }
   return ret;
+}
+
+int32_t NativeCatalog::relation_history(NativeRelationKind kind, uint64_t table_id,
+    rust::Vec<NativeRelationHistory> &out) const noexcept
+{
+  using Inner = share::ObInnerTableSchema;
+  const auto append = [&](const blocksstable::ObStorageDatum *cells, bool foreign_key) {
+    const int count = foreign_key ? 5 : 4;
+    for (int i = 0; i < count; ++i) {
+      if (cells[i].is_ext() || (i < 3 && cells[i].is_null())) {
+        return OB_ERR_UNEXPECTED;
+      }
+    }
+    const int64_t source = cells[3].is_null() ? 0 : cells[3].get_int();
+    const int64_t target = foreign_key && !cells[4].is_null() ? cells[4].get_int() : 0;
+    out.push_back({cells[0].get_int(), cells[1].get_int(), cells[2].get_int() != 0, source, target});
+    return OB_SUCCESS;
+  };
+
+  if (NativeRelationKind::Constraint == kind) {
+    static constexpr const char *FIELDS[] = {"constraint_id", "schema_version", "is_deleted", "table_id"};
+    return read_catalog_history(state_->guard, Inner::all_constraint_history_schema,
+        table_id, FIELDS, [&](const auto *row) { return append(row, false); });
+  } else if (NativeRelationKind::ForeignKey == kind) {
+    static constexpr const char *FIELDS[] = {"foreign_key_id", "schema_version", "is_deleted",
+        "child_table_id", "parent_table_id"};
+    return read_catalog_history(state_->guard, Inner::all_foreign_key_history_schema,
+        0, FIELDS, [&](const auto *row) { return append(row, true); });
+  } else if (NativeRelationKind::Trigger == kind) {
+    static constexpr const char *FIELDS[] = {"trigger_id", "schema_version", "is_deleted", "base_object_id"};
+    return read_catalog_history(state_->guard, Inner::all_trigger_history_schema,
+        0, FIELDS, [&](const auto *row) { return append(row, false); });
+  }
+  return OB_INVALID_ARGUMENT;
 }
 
 int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) noexcept

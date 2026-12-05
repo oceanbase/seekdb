@@ -21,7 +21,8 @@ use sql_parser::Node;
 use sql_types::TextCollation;
 
 use crate::bridge::ffi::{
-    NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType, NativePrincipal,
+    NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
+    NativePrincipal, NativeRelationHistory, NativeRelationKind, NativeTableStorageFacts,
     native_catalog_stamp, open_native_catalog,
 };
 
@@ -215,6 +216,37 @@ impl Table {
 }
 
 impl Catalog<'_, EngineSnapshot> {
+    pub(crate) fn require_row_storage(&mut self, table: &Table) -> Result<(), CatalogError> {
+        self.ensure_current()?;
+        if table.stamp != self.stamp {
+            return Err(CatalogError::StaleCatalog);
+        }
+        let mut facts = NativeTableStorageFacts {
+            version: 0, tablet_id: 0, partitioned: false, index_organized: false,
+            secondary_index_count: 0,
+        };
+        check_code(self.snapshot.handle.pin_mut().table_storage_facts(table.id(), &mut facts))?;
+        if facts.version != table.version() {
+            return Err(CatalogError::StaleCatalog);
+        }
+        if facts.partitioned || !facts.index_organized || facts.secondary_index_count != 0 {
+            return Err(CatalogError::UnsupportedTable);
+        }
+        if facts.tablet_id == 0 {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        let source = self.snapshot.handle.as_ref().ok_or(CatalogError::InvalidSnapshot)?;
+        for kind in [NativeRelationKind::Constraint, NativeRelationKind::ForeignKey, NativeRelationKind::Trigger] {
+            let mut relations = Vec::new();
+            check_code(source.relation_history(kind, table.id(), &mut relations))?;
+            if has_live_relation(table.id(), table.version(), relations)? {
+                self.ensure_current()?;
+                return Err(CatalogError::UnsupportedTable);
+            }
+        }
+        self.ensure_current()
+    }
+
     pub(crate) fn columns(&mut self, table: &Table) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
         if table.identity != self.session.identity {
             return Err(CatalogError::WrongSession);
@@ -229,6 +261,28 @@ impl Catalog<'_, EngineSnapshot> {
         self.ensure_current()?;
         select_column_history(table.version(), history)
     }
+}
+
+fn has_live_relation(
+    table_id: u64, version: i64, history: Vec<NativeRelationHistory>,
+) -> Result<bool, CatalogError> {
+    let table_id = i64::try_from(table_id).map_err(|_| CatalogError::InvalidSnapshot)?;
+    let mut latest = BTreeMap::<i64, NativeRelationHistory>::new();
+    for row in history {
+        if row.version > version || (row.source_table != table_id && row.target_table != table_id) {
+            continue;
+        }
+        if row.id <= 0 || row.version <= 0 {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        match latest.get(&row.id) {
+            Some(previous) if previous.version > row.version => continue,
+            Some(previous) if previous.version == row.version => return Err(CatalogError::InvalidSnapshot),
+            _ => {}
+        }
+        latest.insert(row.id, row);
+    }
+    Ok(latest.values().any(|row| !row.deleted))
 }
 
 fn select_column_history(
