@@ -17,6 +17,8 @@ mod arithmetic;
 mod array;
 mod bridge;
 mod case;
+mod catalog_grants;
+mod catalog_revision;
 mod constraint;
 mod connection_id;
 mod core_history;

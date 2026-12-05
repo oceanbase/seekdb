@@ -65,11 +65,11 @@ rust::Vec<uint8_t> copy_name(const ObString &source)
 }
 
 // Stable wire bits shared with the Rust catalog.
-uint8_t privilege_bits(ObPrivSet raw)
+uint8_t privilege_bits(const blocksstable::ObStorageDatum *fields)
 {
-  return ((raw & OB_PRIV_SELECT) != 0 ? 1 : 0)
-       | ((raw & OB_PRIV_INSERT) != 0 ? 2 : 0)
-       | ((raw & OB_PRIV_UPDATE) != 0 ? 4 : 0);
+  return (fields[0].get_int() == 1 ? 1 : 0)    // priv_select
+       | (fields[1].get_int() == 1 ? 2 : 0)    // priv_insert
+       | (fields[2].get_int() == 1 ? 4 : 0);   // priv_update
 }
 } // namespace
 
@@ -172,15 +172,15 @@ int read_catalog_history(ObSchemaGetterGuard &guard,
   ObArenaAllocator arena(ObMemAttr("CatalogHistory"));
   ObTableSchema history(&arena);
   ObSEArray<uint64_t, Count> columns;
-  ObObj first[3];
-  ObObj last[3];
+  ObObj first[4];
+  ObObj last[4];
   ObNewRange range;
   int64_t runtime_version = 0;
 
   if (OB_FAIL(build_schema(history))) {
   } else if (exact_version != 0 && (exact_version < 0 || prefix == 0 || history.get_rowkey_column_num() != 2)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (prefix != 0 && (history.get_rowkey_column_num() < 1 || history.get_rowkey_column_num() > 3)) {
+  } else if (prefix != 0 && (history.get_rowkey_column_num() < 1 || history.get_rowkey_column_num() > ARRAYSIZEOF(first))) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(guard.get_schema_version(runtime_version))) {
   } else {
@@ -491,10 +491,7 @@ int32_t NativeCatalog::account_history(uint64_t id, rust::Vec<NativeAccountRevis
       }
       fact.locked = row[LOCKED].get_int() != 0;
       fact.is_role = !row[TYPE].is_null() && row[TYPE].get_int() == OB_ROLE;
-      const ObPrivSet privileges = (row[CAN_SELECT].get_int() == 1 ? OB_PRIV_SELECT : 0)
-                           | (row[CAN_INSERT].get_int() == 1 ? OB_PRIV_INSERT : 0)
-                           | (row[CAN_UPDATE].get_int() == 1 ? OB_PRIV_UPDATE : 0);
-      fact.privileges = privilege_bits(privileges);
+      fact.privileges = privilege_bits(row + CAN_SELECT);
     }
     out.push_back(fact);
     return OB_SUCCESS;
@@ -524,31 +521,46 @@ int32_t NativeCatalog::role_history(uint64_t id, rust::Vec<NativeRoleRevision> &
       });
 }
 
-int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) noexcept
+int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) const noexcept
 {
-  auto &guard = state_->guard;
-  ObSEArray<const ObDBPriv *, 8> db_grants;
-  ObSEArray<const ObTablePriv *, 8> table_grants;
+  using Inner = share::ObInnerTableSchema;
+  enum Field { VERSION, DELETED, DATABASE, CAN_SELECT, CAN_INSERT, CAN_UPDATE, TABLE };
+  static constexpr const char *DB_FIELDS[] = {
+      "schema_version", "is_deleted", "database_name", "priv_select", "priv_insert", "priv_update"};
+  static constexpr const char *TABLE_FIELDS[] = {
+      "schema_version", "is_deleted", "database_name", "priv_select", "priv_insert", "priv_update", "table_name"};
+  const auto append = [&](const blocksstable::ObStorageDatum *row, bool table_level) -> int {
+    if (row[VERSION].is_null() || row[VERSION].is_ext() || row[DELETED].is_null() || row[DELETED].is_ext()
+        || row[DATABASE].is_null() || row[DATABASE].is_ext() || row[DATABASE].get_string().empty()
+        || (table_level && (row[TABLE].is_null() || row[TABLE].is_ext() || row[TABLE].get_string().empty()))) {
+      return OB_ERR_UNEXPECTED;
+    }
+    NativeGrantRevision fact{};
+    fact.version = row[VERSION].get_int();
+    fact.deleted = row[DELETED].get_int() != 0;
+    fact.database = copy_name(row[DATABASE].get_string());
+    if (table_level) {
+      fact.table = copy_name(row[TABLE].get_string());
+    }
+    if (!fact.deleted) {
+      for (int i = CAN_SELECT; i <= CAN_UPDATE; ++i) {
+        if (row[i].is_ext() || row[i].is_null()) {
+          return OB_ERR_UNEXPECTED;
+        }
+      }
+      fact.privileges = privilege_bits(row + CAN_SELECT);
+    }
+    out.grants.push_back(std::move(fact));
+    return OB_SUCCESS;
+  };
   int ret = OB_SUCCESS;
   if (OB_FAIL(account_history(id, out.accounts))) {
   } else if (OB_FAIL(role_history(id, out.roles))) {
-  } else if (OB_FAIL(guard.get_db_priv_with_user_id(id, db_grants))) {
-  } else if (OB_FAIL(guard.get_table_priv_with_user_id(id, table_grants))) {
+  } else if (OB_FAIL(read_catalog_history(state_->guard, Inner::all_database_privilege_history_schema,
+      id, DB_FIELDS, [&](const auto *row) { return append(row, false); }))) {
   } else {
-    out.grants.reserve(db_grants.count() + table_grants.count());
-    for (const auto *grant : db_grants) {
-      if (nullptr == grant) {
-        return OB_ERR_UNEXPECTED;
-      }
-      out.grants.push_back({copy_name(grant->get_database_name_str()), {}, privilege_bits(grant->get_priv_set())});
-    }
-    for (const auto *grant : table_grants) {
-      if (nullptr == grant) {
-        return OB_ERR_UNEXPECTED;
-      }
-      out.grants.push_back({copy_name(grant->get_database_name_str()),
-          copy_name(grant->get_table_name_str()), privilege_bits(grant->get_priv_set())});
-    }
+    ret = read_catalog_history(state_->guard, Inner::all_table_privilege_history_schema,
+        id, TABLE_FIELDS, [&](const auto *row) { return append(row, true); });
   }
   return ret;
 }

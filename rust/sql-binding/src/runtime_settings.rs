@@ -16,39 +16,11 @@
 
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
-enum StoredValue<T> {
-    Deleted,
-    Value(T),
-    Invalid,
-}
-
-struct Revision<T>(Option<(i64, StoredValue<T>)>);
-
-impl<T> Default for Revision<T> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
-impl<T> Revision<T> {
-    fn observe(&mut self, version: i64, decode: impl FnOnce() -> StoredValue<T>) {
-        if let Some((current, _)) = &self.0 {
-            if *current > version {
-                return;
-            }
-            if *current == version {
-                self.0 = Some((version, StoredValue::Invalid));
-                return;
-            }
-        }
-        self.0 = Some((version, decode()));
-    }
-}
+use crate::catalog_revision::{Revision, StoredValue};
 
 impl Revision<i64> {
     fn number(&self, deleted_default: i64) -> Option<i64> {
-        match self.0?.1 {
+        match self.value()? {
             StoredValue::Value(value) => Some(value),
             StoredValue::Deleted => Some(deleted_default),
             StoredValue::Invalid => None,
@@ -118,7 +90,7 @@ impl<T> DefinitionHistory<T> {
         let version = self.bound.latest?;
         let mut visible = Vec::with_capacity(self.entries.len());
         for revision in self.entries.into_values().rev() {
-            match revision.0?.1 {
+            match revision.value()? {
                 StoredValue::Value(row) => visible.push(row),
                 StoredValue::Deleted => {}
                 StoredValue::Invalid => return None,
@@ -202,7 +174,7 @@ impl RuntimeSettingsHistory {
             version: self.bound.latest?,
             case_mode: case_mode as i32,
             read_only: self.read_only.number(0)? != 0,
-            autocommit: match self.autocommit.0.map(|(_, value)| value) {
+            autocommit: match self.autocommit.value() {
                 None | Some(StoredValue::Deleted) => Autocommit::Missing,
                 Some(StoredValue::Value(0)) => Autocommit::Known(false),
                 Some(StoredValue::Value(1)) => Autocommit::Known(true),

@@ -328,7 +328,9 @@ pub(crate) mod ffi {
         secondary_index_count: i64,
     }
 
-    struct NativeGrant {
+    struct NativeGrantRevision {
+        version: i64,
+        deleted: bool,
         database: Vec<u8>,
         table: Vec<u8>,
         privileges: u8,
@@ -382,7 +384,7 @@ pub(crate) mod ffi {
     struct NativePrincipal {
         accounts: Vec<NativeAccountRevision>,
         roles: Vec<NativeRoleRevision>,
-        grants: Vec<NativeGrant>,
+        grants: Vec<NativeGrantRevision>,
     }
 
     unsafe extern "C++" {
@@ -417,7 +419,7 @@ pub(crate) mod ffi {
         fn login_settings(self: &NativeCatalog, out: &mut Vec<NativeLoginSetting>) -> i32;
         fn account_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeAccountRevision>) -> i32;
         fn role_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeRoleRevision>) -> i32;
-        fn principal(self: Pin<&mut NativeCatalog>, id: u64, out: &mut NativePrincipal) -> i32;
+        fn principal(self: &NativeCatalog, id: u64, out: &mut NativePrincipal) -> i32;
     }
 
     unsafe extern "C++" {

@@ -146,19 +146,13 @@ pub struct TableDefinition {
     pub index: bool,
 }
 
-pub struct Grant {
-    pub database: Vec<u8>,
-    /// Empty for a database-level grant. Otherwise an exact table name.
-    pub table: Vec<u8>,
-    pub privileges: u8,
-}
+pub use crate::catalog_grants::Grant;
 
 pub struct Principal {
     pub locked: bool,
     pub is_role: bool,
     pub privileges: u8,
     pub roles: Vec<u64>,
-    /// Database grants arrive in matching order, before exact table grants.
     pub grants: Vec<Grant>,
 }
 
@@ -459,39 +453,7 @@ impl<S: SnapshotSource> Catalog<'_, S> {
 }
 
 fn privileges_for(principal: &Principal, database: &[u8], table: Option<&[u8]>) -> u8 {
-    let db = principal.grants.iter().find(|grant| grant.table.is_empty() && database_matches(database, &grant.database));
-    let table_mask = principal.grants.iter()
-        .filter(|grant| !grant.table.is_empty() && grant.database == database
-            && table.is_none_or(|name| grant.table == name))
-        .fold(0, |mask, grant| mask | grant.privileges);
-    principal.privileges | db.map_or(0, |grant| grant.privileges) | table_mask
-}
-
-fn database_matches(database: &[u8], pattern: &[u8]) -> bool {
-    if !pattern.iter().any(|byte| matches!(byte, b'%' | b'_' | b'\\')) {
-        return database == pattern;
-    }
-    let mut matches = vec![false; database.len() + 1];
-    matches[0] = true;
-    let mut pattern = pattern.iter().copied();
-    while let Some(byte) = pattern.next() {
-        if byte == b'%' {
-            for i in 1..matches.len() {
-                matches[i] |= matches[i - 1];
-            }
-        } else {
-            let character = match byte {
-                b'_' => None,
-                b'\\' => Some(pattern.next().unwrap_or(byte)),
-                _ => Some(byte),
-            };
-            for i in (1..matches.len()).rev() {
-                matches[i] = matches[i - 1] && character.is_none_or(|value| value == database[i - 1]);
-            }
-            matches[0] = false;
-        }
-    }
-    matches[database.len()]
+    principal.privileges | crate::catalog_grants::for_object(&principal.grants, database, table)
 }
 
 pub(crate) fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
@@ -562,7 +524,7 @@ impl SnapshotSource for EngineSnapshot {
 
     fn principal(&mut self, id: u64) -> Result<Option<Principal>, CatalogError> {
         let mut row = NativePrincipal { accounts: Vec::new(), roles: Vec::new(), grants: Vec::new() };
-        check_code(self.handle.pin_mut().principal(id, &mut row))?;
+        check_code(self.handle.principal(id, &mut row))?;
         if row.accounts.iter().any(|account| u64::try_from(account.id) != Ok(id)) {
             return Err(CatalogError::InvalidSnapshot);
         }
@@ -572,9 +534,9 @@ impl SnapshotSource for EngineSnapshot {
         Ok(Some(Principal {
             locked: account.locked, is_role: account.is_role, privileges: account.privileges,
             roles: roles.into_values().filter(|r| !r.deleted).map(|r| r.id as u64).collect(),
-            grants: row.grants.into_iter().map(|grant| Grant {
-                database: grant.database, table: grant.table, privileges: grant.privileges,
-            }).collect(),
+            grants: crate::catalog_grants::visible(self.stamp.version, row.grants.into_iter().map(|row| {
+                (Grant { database: row.database, table: row.table, privileges: row.privileges }, row.version, row.deleted)
+            })).ok_or(CatalogError::InvalidSnapshot)?,
         }))
     }
 }

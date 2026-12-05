@@ -60,7 +60,7 @@ public:
   int32_t login_credential(uint64_t id, int64_t version, LoginCredential &out) const noexcept;
   int32_t account_history(uint64_t id, rust::Vec<NativeAccountRevision> &out) const noexcept;
   int32_t role_history(uint64_t id, rust::Vec<NativeRoleRevision> &out) const noexcept;
-  int32_t principal(uint64_t id, NativePrincipal &out) noexcept;
+  int32_t principal(uint64_t id, NativePrincipal &out) const noexcept;
 
 private:
   struct State;
