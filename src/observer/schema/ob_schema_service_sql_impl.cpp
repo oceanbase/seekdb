@@ -70,27 +70,9 @@
 #define FETCH_ALL_COLL_TYPE_HISTORY_SQL                   COMMON_SCHEMA_SQL
 #define FETCH_ALL_OBJECT_TYPE_HISTORY_SQL                 COMMON_SCHEMA_SQL
 
-#define FETCH_ALL_MOCK_FK_PARENT_TABLE_HISTORY_SQL COMMON_SCHEMA_SQL
-
 #define FETCH_ALL_CASCADE_OBJECT_ID_HISTORY_SQL "SELECT %s object_id, is_deleted FROM %s " \
     "WHERE 0 = %" PRIu64 " %% 1 AND %s = %" PRIu64 " AND schema_version <= %" PRIu64 " " \
     "ORDER BY object_id desc, schema_version desc"
-
-// foreign key begin
-#define FETCH_ALL_FOREIGN_KEY_SQL \
-  "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
-
-#define FETCH_ALL_FOREIGN_KEY_HISTORY_SQL \
-  "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
-
-#define FETCH_ALL_FOREIGN_KEY_COLUMN_SQL \
-  "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
-
-#define FETCH_ALL_FOREIGN_KEY_COLUMN_HISTORY_SQL \
-  "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
-
-// foreign key end
-
 
 #define FETCH_RECYCLE_TABLE_OBJECT \
     "SELECT table_name, database_id FROM %s \
@@ -995,33 +977,6 @@ int ObSchemaServiceSQLImpl::get_table_schema_from_inner_table(
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::get_mock_fk_parent_table_schema_from_inner_table(
-    const ObRefreshSchemaStatus &schema_status,
-    const uint64_t table_id,
-    common::ObISQLClient &sql_client,
-    ObMockFKParentTableSchema &mock_fk_parent_table_schema)
-{
-  int ret = OB_SUCCESS;
-  mock_fk_parent_table_schema.reset();
-  if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-  } else {
-    // set schema_version to get newest table_schema
-    int64_t schema_version = INT64_MAX - 1;
-    ObArray<uint64_t> mock_fk_parent_table_ids;
-    ObArray<ObMockFKParentTableSchema> mock_fk_parent_tables;
-    if (OB_FAIL(mock_fk_parent_table_ids.push_back(table_id))) {
-    } else if (OB_FAIL(get_batch_mock_fk_parent_tables(schema_status, schema_version,
-        mock_fk_parent_table_ids, sql_client, mock_fk_parent_tables))) {
-    } else if (mock_fk_parent_tables.count() <= 0) {
-      ret = OB_TABLE_NOT_EXIST;
-    } else if (OB_FAIL(mock_fk_parent_table_schema.assign(mock_fk_parent_tables.at(0)))){
-    }
-  }
-  return ret;
-}
-
-
 static rust::Slice<const uint8_t> variable_bytes(ObString value)
 {
   return {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
@@ -1740,40 +1695,6 @@ int ObSchemaServiceSQLImpl::get_batch_packages(const ObRefreshSchemaStatus &sche
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::get_batch_mock_fk_parent_tables(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    common::ObArray<uint64_t> &mock_fk_parent_table_ids,
-    common::ObISQLClient &sql_client,
-    common::ObIArray<ObMockFKParentTableSchema> &mock_fk_parent_table_schema_array)
-{
-  int ret = OB_SUCCESS;
-  
-  mock_fk_parent_table_schema_array.reserve(mock_fk_parent_table_ids.count());
-  if (schema_version <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("check inner stat fail");
-  }
-  lib::ob_sort(mock_fk_parent_table_ids.begin(), mock_fk_parent_table_ids.end());
-  // split large query into bounded batches
-  int64_t begin = 0;
-  int64_t end = 0;
-  while (OB_SUCCESS == ret && end < mock_fk_parent_table_ids.count()) {
-    while (OB_SUCCESS == ret && end < mock_fk_parent_table_ids.count()
-           && end - begin < MAX_IN_QUERY_PER_TIME) {
-      end++;
-    }
-    if (OB_FAIL(fetch_all_mock_fk_parent_table_info(schema_status, schema_version, sql_client, mock_fk_parent_table_schema_array,
-        &mock_fk_parent_table_ids.at(begin), end - begin))) {
-    }
-    begin = end;
-  }
-  LOG_INFO("get batch mock_fk_parent_table info finish", K(schema_version), K(ret));
-  return ret;
-}
-
 int ObSchemaServiceSQLImpl::get_batch_triggers(const ObRefreshSchemaStatus &schema_status,
                                                const int64_t schema_version,
                                                common::ObArray<uint64_t> &trigger_ids,
@@ -2330,99 +2251,6 @@ int ObSchemaServiceSQLImpl::fetch_tables(
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::fetch_all_mock_fk_parent_table_info(
-      const ObRefreshSchemaStatus &schema_status,
-      const int64_t schema_version,
-      ObISQLClient &sql_client,
-      ObIArray<ObMockFKParentTableSchema> &schema_array,
-      const uint64_t *schema_keys,
-      const int64_t schema_key_size)
-{
-  int ret = OB_SUCCESS;
-  const int64_t orig_cnt = schema_array.count();
-  // fetch table_info for mock_fk_parent_tables
-  {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = NULL;
-      ObSqlString sql;
-      
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      if (OB_FAIL(sql.append_fmt(FETCH_ALL_MOCK_FK_PARENT_TABLE_HISTORY_SQL, OB_ALL_MOCK_FK_PARENT_TABLE_HISTORY_TNAME,
-                                 OB_INVALID_RUNTIME_ID))) {
-      } else if (NULL != schema_keys && schema_key_size > 0) {
-        if (OB_FAIL(sql.append_fmt(" AND mock_fk_parent_table_id in ("))) {
-        } else {
-          for (int64_t i = 0; OB_SUCC(ret) && i < schema_key_size; ++i) {
-            const uint64_t mock_fk_parent_table_id = schema_keys[i];
-            if (OB_FAIL(sql.append_fmt("%s%" PRIu64, 0 == i ? "" : ", ", mock_fk_parent_table_id))) {
-            }
-          }
-          if (OB_SUCC(ret)) {
-            if (OB_FAIL(sql.append(")"))) {
-            }
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(sql.append_fmt(" AND SCHEMA_VERSION <= %" PRId64, schema_version))) {
-        } else if (OB_FAIL(sql.append(" ORDER BY mock_fk_parent_table_id desc, schema_version desc"))) {
-        } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-        } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_mock_fk_parent_table_schema(*result, schema_array))) {
-        }
-      }
-    }
-  }
-  // fetch column_info for mock_fk_parent_tables
-  if (OB_SUCC(ret)) {
-    for (int64_t i = orig_cnt; OB_SUCC(ret) && i < schema_array.count(); ++i) {
-      if (OB_FAIL(fetch_mock_fk_parent_table_column_info(
-                  schema_status, schema_version, sql_client, schema_array.at(i)))) {
-      }
-    }
-  }
-  // fetch foreign_key_info for mock_fk_parent_tables
-  if (OB_SUCC(ret)) {
-    for (int64_t i = orig_cnt; OB_SUCC(ret) && i < schema_array.count(); ++i) {
-      if (OB_FAIL(fetch_foreign_key_info(
-          schema_status, schema_array.at(i).get_mock_fk_parent_table_id(),
-          schema_version, sql_client, schema_array.at(i)))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_mock_fk_parent_table_column_info(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    common::ObISQLClient &sql_client,
-    ObMockFKParentTableSchema &mock_fk_parent_table)
-{
-  int ret = OB_SUCCESS;
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-    
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-    if (OB_FAIL(sql.append_fmt(COMMON_SCHEMA_SQL,
-                               OB_ALL_MOCK_FK_PARENT_TABLE_COLUMN_HISTORY_TNAME,
-                               OB_INVALID_RUNTIME_ID))) {
-    } else if (OB_FAIL(sql.append_fmt(
-      " AND mock_fk_parent_table_id = %" PRIu64 " AND schema_version <= %" PRId64,
-      mock_fk_parent_table.get_mock_fk_parent_table_id(),
-      schema_version))) {
-    } else if (OB_FAIL(sql.append(" ORDER BY parent_column_id asc, schema_version desc"))) {
-    } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_mock_fk_parent_table_schema_column(*result, mock_fk_parent_table))) {
-    }
-  }
-  return ret;
-}
-
 /*
   new schema_cache related
 */
@@ -2453,8 +2281,9 @@ int ObSchemaServiceSQLImpl::get_table_schema(
   return ret;
 }
 
+template<typename Schema>
 static int materialize_catalog_foreign_keys(uint64_t table_id,
-    const rust::Vec<table_access::ForeignKeyRecord> &rows, ObTableSchema &table)
+    const rust::Vec<table_access::ForeignKeyRecord> &rows, Schema &table)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator scratch(ObModIds::OB_TEMP_VARIABLES);
@@ -2489,6 +2318,102 @@ static int materialize_catalog_foreign_keys(uint64_t table_id,
     }
     if (OB_SUCCESS != ret) {
       break;
+    }
+  }
+  return ret;
+}
+
+static int read_mock_parent_catalogs(ObISQLClient &sql_client, int64_t cutoff,
+    rust::Slice<const uint64_t> ids, rust::Vec<table_access::MockParentCatalogRecord> &catalogs)
+{
+  int ret = OB_SUCCESS;
+  transaction::ObTxDesc *tx = nullptr;
+  ObTimeoutCtx timeout;
+  if (OB_FAIL(ddl_catalog_context(sql_client, timeout, tx))) {
+  } else if (tx == nullptr) {
+    ret = table_access::read_committed_mock_parent_catalogs(timeout.get_abs_timeout(), cutoff, ids, catalogs);
+  } else {
+    ret = with_catalog_statement(*tx, timeout.get_abs_timeout(), [&](table_access::EngineStatement &statement) {
+      return table_access::read_mock_parent_catalogs_in(statement, cutoff, ids, catalogs);
+    });
+  }
+  return ret;
+}
+
+static int materialize_mock_parent_catalog(const table_access::MockParentCatalogRecord &catalog,
+    ObMockFKParentTableSchema &parent)
+{
+  int ret = OB_SUCCESS;
+  const auto &definition = catalog.definition;
+  parent.set_mock_fk_parent_table_id(definition.id);
+  parent.set_schema_version(definition.version);
+  parent.set_database_id(definition.database);
+  if (OB_FAIL(parent.set_mock_fk_parent_table_name(catalog_string(definition.name)))) {
+  } else {
+    for (const auto &column : catalog.columns) {
+      if (OB_FAIL(parent.add_column_info_to_column_array({column.id, catalog_string(column.name)}))) {
+        break;
+      }
+    }
+  }
+  if (OB_SUCC(ret)) {
+    ret = materialize_catalog_foreign_keys(definition.id, catalog.foreign_keys, parent);
+  }
+  return ret;
+}
+
+int ObSchemaServiceSQLImpl::get_mock_fk_parent_table_schema_from_inner_table(
+    const ObRefreshSchemaStatus &,
+    const uint64_t table_id,
+    ObISQLClient &sql_client,
+    ObMockFKParentTableSchema &mock_parent)
+{
+  int ret = OB_SUCCESS;
+  mock_parent.reset();
+  rust::Vec<table_access::MockParentCatalogRecord> catalogs;
+  if (!check_inner_stat()) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(read_mock_parent_catalogs(sql_client, INT64_MAX - 1, {&table_id, 1}, catalogs))) {
+  } else if (catalogs.empty()) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else {
+    ObArenaAllocator scratch(ObModIds::OB_TEMP_VARIABLES);
+    ObMockFKParentTableSchema parent(&scratch);
+    if (OB_FAIL(materialize_mock_parent_catalog(catalogs[0], parent))) {
+    } else {
+      ret = mock_parent.assign(parent);
+    }
+  }
+  return ret;
+}
+
+int ObSchemaServiceSQLImpl::get_batch_mock_fk_parent_tables(const ObRefreshSchemaStatus &,
+    const int64_t cutoff, ObArray<uint64_t> &ids, ObISQLClient &sql_client,
+    ObIArray<ObMockFKParentTableSchema> &parents)
+{
+  int ret = OB_SUCCESS;
+  if (cutoff <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (!check_inner_stat()) {
+    ret = OB_NOT_INIT;
+  } else {
+    lib::ob_sort(ids.begin(), ids.end());
+    ObArenaAllocator scratch(ObModIds::OB_TEMP_VARIABLES);
+    for (int64_t start = 0; OB_SUCC(ret) && start < ids.count(); start += MAX_IN_QUERY_PER_TIME) {
+      const auto extent = static_cast<size_t>(std::min(start + MAX_IN_QUERY_PER_TIME, ids.count()) - start);
+      rust::Vec<table_access::MockParentCatalogRecord> catalogs;
+      if (OB_FAIL(read_mock_parent_catalogs(sql_client, cutoff, {&ids.at(start), extent}, catalogs))) {
+      } else {
+        for (const auto &catalog : catalogs) {
+          scratch.reuse();
+          ObMockFKParentTableSchema parent(&scratch);
+          if (OB_FAIL(materialize_mock_parent_catalog(catalog, parent))) {
+            break;
+          } else if (OB_FAIL(parents.push_back(parent))) {
+            break;
+          }
+        }
+      }
     }
   }
   return ret;
@@ -2924,73 +2849,6 @@ int ObSchemaServiceSQLImpl::construct_recycle_database_object(
           }
         }
       }
-    }
-  }
-  return ret;
-}
-
-template<typename TABLE_SCHEMA>
-int ObSchemaServiceSQLImpl::fetch_foreign_key_info(
-    const ObRefreshSchemaStatus &schema_status,
-    const uint64_t table_id,
-    const int64_t schema_version,
-    ObISQLClient &sql_client,
-    TABLE_SCHEMA &table_schema)
-{
-  int ret = OB_SUCCESS;
-  bool has_error = false;
-  ObMySQLResult *result = NULL;
-  ObSqlString sql;
-  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-  
-  if (OB_SUCC(ret)) {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      if (OB_FAIL(sql.append_fmt(FETCH_ALL_FOREIGN_KEY_HISTORY_SQL, OB_ALL_FOREIGN_KEY_HISTORY_TNAME,
-                                 OB_INVALID_RUNTIME_ID))) {
-      } else if (OB_FAIL(sql.append_fmt(" AND (child_table_id = %" PRIu64 " OR parent_table_id = %" PRIu64 ")",
-                                        table_id,
-                                        table_id))) {
-      } else if (OB_FAIL(sql.append_fmt(" AND schema_version <= %" PRId64, schema_version))) {
-      } else if (OB_FAIL(sql.append_fmt(" ORDER BY foreign_key_id desc, schema_version desc"))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_foreign_key_info(*result, table_schema))) {
-      }
-    }
-  }
-  if (OB_SUCC(ret) && !has_error) {
-    int64_t foreign_key_count = table_schema.get_foreign_key_infos().count();
-    for (int64_t i = 0; OB_SUCC(ret) && i < foreign_key_count; i++) {
-      ObForeignKeyInfo &foreign_key_info = table_schema.get_foreign_key_infos().at(i);
-      if (OB_FAIL(fetch_foreign_key_column_info(schema_status, schema_version, sql_client, foreign_key_info))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_foreign_key_column_info(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObISQLClient &sql_client,
-    ObForeignKeyInfo &foreign_key_info)
-{
-  int ret = OB_SUCCESS;
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-    
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-    if (OB_FAIL(sql.append_fmt(FETCH_ALL_FOREIGN_KEY_COLUMN_HISTORY_SQL, OB_ALL_FOREIGN_KEY_COLUMN_HISTORY_TNAME,
-                               OB_INVALID_RUNTIME_ID))) {
-    } else if (OB_FAIL(sql.append_fmt(" AND foreign_key_id = %" PRIu64 " AND schema_version <= %" PRId64 " ORDER BY position ASC, schema_version DESC",
-               foreign_key_info.foreign_key_id_,
-               schema_version))) {
-    } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_foreign_key_column_info(*result, foreign_key_info))) {
     }
   }
   return ret;

@@ -15,7 +15,8 @@
 //! Stored object identities used by database lifecycle and schema caches.
 
 use crate::catalog::{visit_schema_history, visit_schema_revisions};
-use crate::{CatalogTable, Error, ProjectedRow, ReadStatement, Result};
+use crate::read::{copy_text, Revision};
+use crate::{relations, CatalogTable, Error, ProjectedRow, ReadStatement, Result};
 
 pub struct Definition<'a> {
     pub id: u64,
@@ -231,6 +232,80 @@ pub fn visit_mock_fk_parents(
                 }
             }
             Ok(())
+        },
+    )
+}
+
+pub struct MockForeignKeyParent {
+    pub id: u64,
+    pub version: i64,
+    pub database: u64,
+    pub name: Vec<u8>,
+    pub columns: Vec<MockParentColumn>,
+    pub foreign_keys: Vec<relations::ForeignKey>,
+}
+
+pub struct MockParentColumn {
+    pub id: u64,
+    pub name: Vec<u8>,
+}
+
+/// Read complete mock parents in the storage statement that requested them.
+pub fn read_mock_parent_catalogs(
+    statement: &ReadStatement<'_>,
+    cutoff: i64,
+    ids: &[u64],
+) -> Result<Vec<MockForeignKeyParent>> {
+    let mut parents = Vec::new();
+    visit_mock_fk_parents(statement, cutoff, Some(ids), |row| {
+        parents.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+        parents.push(MockForeignKeyParent {
+            id: row.id,
+            version: row.version,
+            database: row.database,
+            name: copy_text(row.name)?,
+            columns: Vec::new(),
+            foreign_keys: Vec::new(),
+        });
+        Ok(())
+    })?;
+    for parent in &mut parents {
+        parent.columns = mock_parent_columns(statement, parent.id as i64, cutoff)?;
+        parent.foreign_keys = relations::foreign_keys(statement, parent.id, cutoff)?;
+    }
+    Ok(parents)
+}
+
+fn mock_parent_columns(
+    statement: &ReadStatement<'_>,
+    owner: i64,
+    cutoff: i64,
+) -> Result<Vec<MockParentColumn>> {
+    statement.collect_latest_per_key(
+        CatalogTable::MockForeignKeyParentColumnHistory,
+        owner,
+        &[
+            "parent_column_id",
+            "schema_version",
+            "is_deleted",
+            "parent_column_name",
+        ],
+        |row| {
+            if row.integer(1)?.ok_or(Error::NullValue)? > cutoff {
+                return Ok(None);
+            }
+            let key = row.integer(0)?.ok_or(Error::NullValue)? as u64;
+            let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
+            let name = row.bytes(3)?.ok_or(Error::NullValue)?;
+            let value = if deleted {
+                None
+            } else {
+                Some(MockParentColumn {
+                    id: key,
+                    name: copy_text(name)?,
+                })
+            };
+            Ok(Some(Revision { key, value }))
         },
     )
 }

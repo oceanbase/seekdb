@@ -316,12 +316,6 @@ public:
                                    T &result,
                                    TABLE_SCHEMA *&table_schema);
 
-  template<typename TABLE_SCHEMA, typename T>
-  static int retrieve_foreign_key_info(T &result, TABLE_SCHEMA &table_schema);
-
-  template<typename T>
-  static int retrieve_foreign_key_column_info(T &result, ObForeignKeyInfo &foreign_key_info);
-
   #define RETRIEVE_SCHEMA_FUNC_DECLARE(SCHEMA)                                \
     template<typename T, typename S>                                          \
     static int retrieve_##SCHEMA##_schema( \
@@ -338,14 +332,9 @@ public:
   static int retrieve_routine_param_schema(T &result, common::ObIArray<ObRoutineInfo> &routine_infos);
   RETRIEVE_SCHEMA_FUNC_DECLARE(udf);
 
-  RETRIEVE_SCHEMA_FUNC_DECLARE(mock_fk_parent_table);
 
   template<typename T>
   static int retrieve_object_list(T &result, common::ObIArray<uint64_t> &trigger_list);
-  template<typename T>
-  static int retrieve_mock_fk_parent_table_schema_column(T &result,
-      ObMockFKParentTableSchema &mock_fk_parent_table);
-
   template<typename T>
   static int retrieve_recycle_object(T &result, ObIArray<ObRecycleObject> &recycle_objs);
 
@@ -359,7 +348,6 @@ public:
                                       SCHEMA_TYPE &schema,    \
                                       bool &is_deleted);
   //for simple schema
-  FILL_SCHEMA_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
 
   //for full schema
   FILL_SCHEMA_FUNC_DECLARE(user, ObUserInfo);
@@ -373,10 +361,6 @@ public:
   // link table
   FILL_SCHEMA_FUNC_DECLARE(link_table, ObTableSchema);
   FILL_SCHEMA_FUNC_DECLARE(link_column, ObColumnSchemaV2);
-  template<typename T>
-  static int fill_mock_fk_parent_table_column_info(T &result, uint64_t &parent_column_id, ObString &parent_column_name,
-      bool &is_deleted);
-
   template<typename T>
   static int fill_table_schema(const bool check_deleted, T &result,
                                ObTableSchema &table_schema, bool &is_deleted);
@@ -406,14 +390,6 @@ public:
                                T &result,
                                ObSubPartition &partition,
                                bool &is_deleted);
-
-  template<typename T>
-  static int fill_foreign_key_info(uint64_t table_id, T &result, ObForeignKeyInfo &foreign_key_info, bool &is_deleted);
-
-  template<typename T>
-  static int fill_foreign_key_column_info(T &result, int64_t &child_column_id, int64_t &parent_column_id, bool &is_deleted);
-
-
 
   template<typename T>
   static int retrieve_role_grantee_map_schema(T &result,

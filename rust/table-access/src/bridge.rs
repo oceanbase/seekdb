@@ -340,6 +340,17 @@ pub(crate) mod ffi {
         name: Vec<u8>,
     }
 
+    struct MockParentColumnRecord {
+        id: u64,
+        name: Vec<u8>,
+    }
+
+    struct MockParentCatalogRecord {
+        definition: MockForeignKeyParentRecord,
+        columns: Vec<MockParentColumnRecord>,
+        foreign_keys: Vec<ForeignKeyRecord>,
+    }
+
     struct AiModelRecord {
         id: u64,
         version: i64,
@@ -695,6 +706,18 @@ pub(crate) mod ffi {
             dependency_table: bool,
             include_constraints: bool,
             result: &mut CatalogObjectRecord,
+        ) -> i32;
+        fn read_committed_mock_parent_catalogs(
+            deadline: i64,
+            cutoff: i64,
+            ids: &[u64],
+            result: &mut Vec<MockParentCatalogRecord>,
+        ) -> i32;
+        fn read_mock_parent_catalogs_in(
+            engine: &EngineStatement,
+            cutoff: i64,
+            ids: &[u64],
+            result: &mut Vec<MockParentCatalogRecord>,
         ) -> i32;
         fn read_schema_version_history(
             deadline: i64,
@@ -1089,6 +1112,57 @@ fn read_ddl_object_in(
     let record =
         crate::layout::read_ddl_object(&statement, id, dependency_table, include_constraints);
     publish(record.map(Into::into), result)
+}
+
+fn read_committed_mock_parent_catalogs(
+    deadline: i64,
+    cutoff: i64,
+    ids: &[u64],
+    result: &mut Vec<ffi::MockParentCatalogRecord>,
+) -> i32 {
+    let records = crate::read::read_transaction_before(deadline, |statement| {
+        crate::definitions::read_mock_parent_catalogs(statement, cutoff, ids)
+    });
+    publish(
+        records.map(|records| records.into_iter().map(Into::into).collect()),
+        result,
+    )
+}
+
+fn read_mock_parent_catalogs_in(
+    engine: &ffi::EngineStatement,
+    cutoff: i64,
+    ids: &[u64],
+    result: &mut Vec<ffi::MockParentCatalogRecord>,
+) -> i32 {
+    let statement = crate::ReadStatement::new(engine);
+    let records = crate::definitions::read_mock_parent_catalogs(&statement, cutoff, ids);
+    publish(
+        records.map(|records| records.into_iter().map(Into::into).collect()),
+        result,
+    )
+}
+
+impl From<crate::definitions::MockForeignKeyParent> for ffi::MockParentCatalogRecord {
+    fn from(parent: crate::definitions::MockForeignKeyParent) -> Self {
+        Self {
+            definition: ffi::MockForeignKeyParentRecord {
+                id: parent.id,
+                version: parent.version,
+                database: parent.database,
+                name: parent.name,
+            },
+            columns: parent
+                .columns
+                .into_iter()
+                .map(|column| ffi::MockParentColumnRecord {
+                    id: column.id,
+                    name: column.name,
+                })
+                .collect(),
+            foreign_keys: parent.foreign_keys.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 impl From<crate::layout::ObjectCatalog> for ffi::CatalogObjectRecord {

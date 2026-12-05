@@ -55,6 +55,7 @@ pub enum CatalogTable {
     ConstraintColumnHistory = 1053,
     TabletMapping = 1070,
     MockForeignKeyParentHistory = 1082,
+    MockForeignKeyParentColumnHistory = 1084,
     RoutinePrivilegeHistory = 1102,
     ColumnPrivilegeHistory = 1108,
     VectorTasks = 1124,

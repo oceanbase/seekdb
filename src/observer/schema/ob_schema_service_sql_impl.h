@@ -250,12 +250,6 @@ public:
   FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
 
 
-  int fetch_mock_fk_parent_table_column_info(
-      const ObRefreshSchemaStatus &schema_status,
-      const int64_t schema_version,
-      common::ObISQLClient &sql_client,
-      ObMockFKParentTableSchema &mock_fk_parent_table);
-
   int fetch_runtime_schemas(common::ObISQLClient &client,
                     const int64_t schema_version,
                     common::ObIArray<ObSimpleServerRuntimeSchema> &schema_array,
@@ -279,7 +273,6 @@ public:
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(package, ObPackageInfo);
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(trigger, ObTriggerInfo);
   FETCH_FULL_SCHEMAS_FUNC_DECLARE(routine_param, ObRoutineInfo);
-  FETCH_FULL_SCHEMAS_FUNC_DECLARE(mock_fk_parent_table, ObMockFKParentTableSchema);
 
   int fetch_all_user_info(const ObRefreshSchemaStatus &schema_status,
                           const int64_t schema_version,
@@ -402,18 +395,6 @@ private:
                                 const int64_t schema_version,
                                 common::ObIAllocator &allocator,
                                 ObTableSchema *&table_schema);
-
-  template<typename TABLE_SCHEMA>
-  int fetch_foreign_key_info(const ObRefreshSchemaStatus &schema_status,
-                             const uint64_t table_id,
-                             const int64_t schema_version,
-                             common::ObISQLClient &sql_client,
-                             TABLE_SCHEMA &table_schema);
-  int fetch_foreign_key_column_info(const ObRefreshSchemaStatus &schema_status,
-                                    const int64_t schema_version,
-                                    common::ObISQLClient &sql_client,
-                                    ObForeignKeyInfo &foreign_key_info);
-
 
   // whether we can see the expected version or not
   // @return OB_SCHEMA_EAGAIN when not readable
