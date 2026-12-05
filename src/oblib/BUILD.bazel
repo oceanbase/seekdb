@@ -27,7 +27,7 @@ filegroup(
         "lib/charset/ob_ctype_uca_tab.h",
         "lib/charset/ob_ctype_utf8_tab.h",
     ],
-    visibility = ["//rust/sql-scalar:__pkg__"],
+    visibility = ["//rust/sql-types:__pkg__"],
 )
 
 _OBLIB_INTERFACE_VISIBILITY = [

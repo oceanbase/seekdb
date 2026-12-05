@@ -14,6 +14,8 @@
 
 //! Logical SQL types shared by binders and scalar execution.
 
+pub mod collation;
+
 pub use sql_decimal::DecimalType;
 use std::num::NonZeroU32;
 use std::sync::Arc;

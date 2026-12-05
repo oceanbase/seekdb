@@ -16,9 +16,9 @@ use std::cmp::Ordering;
 
 mod unicode;
 
-use sql_types::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
+use crate::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
 
-pub(crate) fn compare(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
+pub fn compare(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
     match collation {
         Utf8mb4Bin => {
             let common = left.len().min(right.len());
@@ -31,7 +31,7 @@ pub(crate) fn compare(collation: TextCollation, left: &[u8], right: &[u8]) -> Or
     }
 }
 
-pub(crate) fn compare_no_pad(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
+pub fn compare_no_pad(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
     match collation {
         Utf8mb4Bin => left.cmp(right),
         Utf8mb4GeneralCi => compare_general_ci(left, right, false),
@@ -70,7 +70,7 @@ fn compare_general_ci(mut left: &[u8], mut right: &[u8], pad_space: bool) -> Ord
 }
 
 // The collation compares encoded code points, including surrogate encodings in SQL text.
-pub(crate) fn decode_utf8(bytes: &[u8]) -> Option<(u32, usize)> {
+pub fn decode_utf8(bytes: &[u8]) -> Option<(u32, usize)> {
     let lead = *bytes.first()?;
     let (width, min, max) = match lead {
         0..=0x7f => return Some((u32::from(lead), 1)),
