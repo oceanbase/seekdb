@@ -17900,7 +17900,7 @@ int ObDDLService::retry_to_get_schema_version_(const ObRefreshSchemaStatus &sche
   int ret = OB_SUCCESS;
   if (OB_FAIL(check_inner_stat())) {
   } else if (OB_FAIL(schema_service_->get_schema_version_in_inner_table(
-                     *sql_proxy_, schema_status, schema_version))) {
+                     schema_status, schema_version))) {
   }
   return ret;
 }
@@ -20508,7 +20508,7 @@ int ObDDLSQLTransaction::start(ObISQLClient *proxy,
       ObRefreshSchemaStatus schema_status;
       
       int64_t version_in_inner_table = 0;
-      if (OB_FAIL(schema_service_->get_schema_version_in_inner_table(*proxy, schema_status, version_in_inner_table))) {
+      if (OB_FAIL(schema_service_->get_schema_version_in_inner_table(schema_status, version_in_inner_table))) {
       } else if (runtime_refreshed_schema_version != version_in_inner_table) {
         ret = OB_EAGAIN;
       }

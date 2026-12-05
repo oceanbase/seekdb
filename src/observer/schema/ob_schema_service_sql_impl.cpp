@@ -146,39 +146,6 @@ using namespace oceanbase::common;
 using namespace oceanbase::common::sqlclient;
 using namespace oceanbase::sql;
 
-template<typename T>
-int ObSchemaServiceSQLImpl::retrieve_schema_version(T &result, int64_t &schema_version)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(result.next())) {
-    if (ret == OB_ITER_END) { //no record
-      ret = OB_EMPTY_RESULT;
-    } else {
-    }
-  } else {
-    EXTRACT_INT_FIELD_MYSQL_SKIP_RET(result, "version", schema_version, uint64_t);
-    // for debug purpose:
-    // 
-    int32_t myport = 0;
-    char svr_ip[OB_IP_STR_BUFF] = "";
-    int64_t tmp_real_str_len = 0;
-    UNUSED(tmp_real_str_len);
-    EXTRACT_STRBUF_FIELD_MYSQL_SKIP_RET(result, "myip", svr_ip, OB_IP_STR_BUFF, tmp_real_str_len);
-    EXTRACT_INT_FIELD_MYSQL_SKIP_RET(result, "myport", myport, int32_t);
-    // end debug
-    if (OB_FAIL(ret)) {
-    } else {
-      //check if this is only one
-      if (OB_ITER_END != (ret = result.next())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ret = OB_SUCCESS;
-      }
-    }
-  }
-  return ret;
-}
-
 ObSchemaServiceSQLImpl::ObSchemaServiceSQLImpl(
     ObIMaxIdCache *max_id_cache,
     ObMySQLProxy &ddl_sql_proxy,
@@ -2293,45 +2260,6 @@ int ObSchemaServiceSQLImpl::check_sys_schema_change(
         }
       } else {
         sys_schema_change = true;
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_schema_version(
-    const ObRefreshSchemaStatus &schema_status,
-    ObISQLClient &sql_client,
-    int64_t &schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObSqlString sql;
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    int64_t begin_time = ::oceanbase::common::ObTimeUtility::current_time();
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-    ret = sql.append_fmt("SELECT MAX(schema_version) as version, host_ip() as myip, rpc_port() as myport FROM %s",
-                         OB_ALL_DDL_OPERATION_TNAME);
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      // Unittest cases use MySQL as oceanbase, and host_ip()/rpc_port() is not supported in MySQL.
-      // To avoid error of unittest case, we ignore error when specified error occur.
-      if (-ER_SP_DOES_NOT_EXIST == ret) {
-        ret = OB_SUCCESS;
-        sql.reuse();
-        if (OB_FAIL(sql.append_fmt("SELECT MAX(schema_version) as version FROM %s", OB_ALL_DDL_OPERATION_TNAME))) {
-        } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        int64_t end_time = ::oceanbase::common::ObTimeUtility::current_time();
-        if (OB_FAIL(retrieve_schema_version(*result, schema_version))) {
-        }
       }
     }
   }

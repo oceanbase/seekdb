@@ -114,7 +114,7 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
     int64_t physical_schema_version, int64_t runtime_schema_version,
     const ObNewRange &range, const ObIArray<uint64_t> &columns,
     const transaction::ObTxReadSnapshot &snapshot, ObIAllocator &arena, int64_t deadline,
-    const std::function<int(const ObStorageDatum *)> &consume)
+    const std::function<int(const ObStorageDatum *)> &consume, bool last_key_only = false)
 {
   int ret = OB_SUCCESS;
   auto *service = share::server_service<ObITabletScan>();
@@ -122,6 +122,10 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
   ObTableScanParam scan;
   scan.tablet_id_ = schema.get_tablet_id();
   scan.index_id_ = schema.get_table_id();
+  if (last_key_only) {
+    scan.scan_flag_.scan_order_ = ObQueryFlag::Reverse;
+    scan.limit_param_.limit_ = 1;
+  }
   scan.schema_version_ = physical_schema_version;
   scan.runtime_schema_version_ = runtime_schema_version;
   scan.timeout_ = deadline;
@@ -673,6 +677,49 @@ int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_versio
     }
     return ret;
   });
+}
+
+int read_ddl_log_version(int64_t &version, const SCN *as_of)
+{
+  int64_t last_key = 0;
+  const int ret = with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+    int ret = OB_SUCCESS;
+    ObArenaAllocator arena("DdlLogVersion");
+    ObTableSchema schema(&arena);
+    ObNewRange range;
+    ObSEArray<uint64_t, 1> columns;
+    transaction::ObTxReadSnapshot snapshot;
+    auto *transactions = query_transaction_service();
+    prepare_tx_for_statement(tx);
+    if (OB_ISNULL(transactions)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(ObInnerTableSchema::all_ddl_operation_schema(schema))) {
+    } else if (OB_FAIL(schema.get_rowkey_column_ids(columns))) {
+    } else if (columns.count() != 1) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(transactions->get_read_snapshot(tx,
+                   transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
+    } else {
+      if (as_of != nullptr) {
+        if (!as_of->is_valid() || *as_of > snapshot.version()) {
+          return OB_INVALID_ARGUMENT;
+        }
+        snapshot.specify_snapshot_scn(*as_of);
+      }
+      range.table_id_ = schema.get_table_id();
+      range.set_whole_range();
+      ret = visit_catalog_rows(tx, schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
+          range, columns, snapshot, arena, deadline, [&](const ObStorageDatum *row) {
+            last_key = row[0].get_int();
+            return OB_SUCCESS;
+          }, true);
+    }
+    return ret;
+  });
+  if (OB_SUCCESS == ret) {
+    version = last_key;
+  }
+  return ret;
 }
 
 int read_core_table_snapshot(const std::function<int(const CoreTableScan &)> &read)

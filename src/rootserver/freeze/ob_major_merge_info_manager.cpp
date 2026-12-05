@@ -18,6 +18,7 @@
 
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "rootserver/freeze/ob_major_merge_info_manager.h"
+#include "share/ob_core_table_cells.h"
 
 #include "share/ob_global_stat_proxy.h"
 #include "rootserver/ob_ddl_service.h"
@@ -106,7 +107,7 @@ int ObMajorMergeInfoManager::set_freeze_info(const ObMajorFreezeReason freeze_re
       int64_t schema_version_in_frozen_ts = 0;
       // 2. generate new frozen_scn
       if (OB_FAIL(generate_frozen_scn(remote_snapshot_gc_scn, new_frozen_scn))) {
-      } else if (OB_FAIL(get_schema_version(new_frozen_scn, schema_version_in_frozen_ts))) {
+      } else if (OB_FAIL(read_ddl_log_version(schema_version_in_frozen_ts, &new_frozen_scn))) {
       } else {
         freeze_info.frozen_scn_ = new_frozen_scn;
         freeze_info.schema_version_ = schema_version_in_frozen_ts;
@@ -184,31 +185,6 @@ int ObMajorMergeInfoManager::generate_frozen_scn(
 
   return ret;
 }
-
-int ObMajorMergeInfoManager::get_schema_version(
-    const SCN &frozen_scn,
-    int64_t &schema_version) const
-{
-  int ret = OB_SUCCESS;
-  ObSchemaService *server_schema_service = nullptr;
-
-  if (OB_ISNULL(GCTX.schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(server_schema_service = GCTX.schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObRefreshSchemaStatus status;
-    
-    // TODO snapshot_timestamp_ should be SCN
-    status.snapshot_timestamp_ = frozen_scn.get_val_for_inner_table_field();
-
-    if (OB_FAIL(server_schema_service->fetch_schema_version(status, *GCTX.sql_proxy_, schema_version))) {
-    }
-  }
-
-  return ret;
-}
-
 
 int ObMajorMergeInfoManager::get_local_latest_frozen_scn(SCN &frozen_scn)
 {

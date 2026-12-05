@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 
 #include "ob_server_schema_service.h"
+#include "share/ob_core_table_cells.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/ob_server_struct.h"
 #include "share/ob_share_util.h"
@@ -2333,7 +2334,7 @@ int ObServerSchemaService::refresh_full_schema(
 
         // refresh sys table schemas
         if (OB_SUCC(ret) && !core_schema_change && sys_schema_change) {
-          if (OB_FAIL(get_schema_version_in_inner_table(sql_client, schema_status, schema_version))) {
+          if (OB_FAIL(get_schema_version_in_inner_table(schema_status, schema_version))) {
           } else if (schema_version <= OB_CORE_SCHEMA_VERSION + 1) {
             ret = OB_EAGAIN;
             LOG_WARN("schema may be not persisted, try again",
@@ -2674,7 +2675,7 @@ int ObServerSchemaService::refresh_increment_schema(
               local_schema_version, core_schema_version))) {
         LOG_ERROR("failed to refresh core schema", KR(ret), K(schema_status), K(local_schema_version),
               K(core_schema_version), K(core_schema_change));
-      } else if (OB_FAIL(get_schema_version_in_inner_table(sql_client, schema_status, schema_version))) {
+      } else if (OB_FAIL(get_schema_version_in_inner_table(schema_status, schema_version))) {
       } else if ((core_schema_change || sys_schema_change) && OB_FAIL(refresh_increment_sys_schema_(
               schema_status, sql_client, local_schema_version, core_schema_version, schema_version))) {
         LOG_ERROR("failed to refresh sys schema", KR(ret), K(schema_status), K(local_schema_version),
@@ -2795,7 +2796,7 @@ int ObServerSchemaService::try_fetch_publish_sys_schemas(
       LOG_WARN("construct sys table schemas from bootstrap schemas failed", KR(ret), K(schema_status));
     } else if (OB_FAIL(schema_service_->get_sys_table_schemas(
                sql_client, schema_status, sys_table_ids, allocator, sys_schemas))) {
-    } else if (OB_FAIL(get_schema_version_in_inner_table(sql_client, schema_status, new_schema_version))) {
+    } else if (OB_FAIL(get_schema_version_in_inner_table(schema_status, new_schema_version))) {
     } else if (OB_FAIL(check_sys_schema_change(sql_client,
                                                schema_status,
                                                schema_version,
@@ -3091,17 +3092,14 @@ int ObServerSchemaService::construct_related_table_schemas(
 }
 
 int ObServerSchemaService::get_schema_version_in_inner_table(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    int64_t &target_version)
+    const ObRefreshSchemaStatus &schema_status, int64_t &target_version)
 {
-  int ret = OB_SUCCESS;
-  
-  const bool did_use_weak = (schema_status.snapshot_timestamp_ >= 0);
-  if (OB_FAIL(schema_service_->fetch_schema_version(
-      schema_status, sql_client, target_version))) {
+  if (schema_status.snapshot_timestamp_ <= 0) {
+    return read_ddl_log_version(target_version);
   }
-  return ret;
+  SCN as_of;
+  const int ret = as_of.convert_for_inner_table_field(schema_status.snapshot_timestamp_);
+  return OB_SUCCESS == ret ? read_ddl_log_version(target_version, &as_of) : ret;
 }
 
 int ObServerSchemaService::check_core_or_sys_schema_change(
@@ -3118,7 +3116,7 @@ int ObServerSchemaService::check_core_or_sys_schema_change(
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_FAIL(get_schema_version_in_inner_table(
-    sql_client, schema_status, new_schema_version))) {
+    schema_status, new_schema_version))) {
   } else if (OB_FAIL(check_core_schema_change_(schema_status,
              core_schema_version, core_schema_change))) {
   } else if (core_schema_change) {

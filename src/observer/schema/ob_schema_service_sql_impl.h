@@ -384,10 +384,6 @@ public:
   virtual int get_core_version(int64_t &core_schema_version);
   virtual int get_core_and_sys_version(int64_t &core_schema_version, int64_t &sys_schema_version);
 
-  virtual int fetch_schema_version(const ObRefreshSchemaStatus &schema_status,
-                                   common::ObISQLClient &sql_client,
-                                   int64_t &schema_version);
-
   virtual void set_refreshed_schema_version(const int64_t schema_version);
   virtual int gen_new_schema_version(const int64_t refreshed_schema_version,
                                      int64_t &schema_version);
@@ -536,8 +532,6 @@ private:
       const int64_t schema_version,
       share::schema::ObSysVariableSchema &sys_variable_schema);
 
-  template<typename T>
-  int retrieve_schema_version(T &result, int64_t &schema_version);
   // retrieve core table and sys table don't read history table, set check_deleted to false
   // to filter is_deleted column
 

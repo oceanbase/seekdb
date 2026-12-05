@@ -168,7 +168,7 @@ public:
     if (OB_FAIL(server_.schema_status_proxy_.get_refresh_schema_status(schema_status))) {
       LOG_WARN("failed to get schema refresh status", KR(ret));
     } else if (OB_FAIL(server_.schema_service_.get_schema_version_in_inner_table(
-        server_.sql_proxy_, schema_status, schema_version))) {
+        schema_status, schema_version))) {
       LOG_WARN("failed to get latest schema version", KR(ret));
     } else if (OB_FAIL(server_.ob_service_.submit_async_refresh_schema_task(schema_version))) {
       LOG_WARN("failed to submit schema refresh", KR(ret), K(schema_version));

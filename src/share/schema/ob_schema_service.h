@@ -651,10 +651,6 @@ public:
               const int64_t new_schema_version,
               bool &sys_schema_change) = 0;
 
-  virtual int fetch_schema_version(const ObRefreshSchemaStatus &schema_status,
-                                   common::ObISQLClient &sql_client,
-                                   int64_t &schema_version) = 0;
-
 //  virtual int insert_sys_param(const ObSysParam &sys_param,
 //                               common::ObISQLClient *sql_client) = 0;
 

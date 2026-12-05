@@ -44,6 +44,7 @@ class ObTxDesc;
 namespace oceanbase::share
 {
 class CoreTableRow;
+class SCN;
 using CoreRowVisitor = std::function<int(const CoreTableRow &)>;
 using CoreTableScan = std::function<int(const char *, const CoreRowVisitor &)>;
 
@@ -72,6 +73,10 @@ int insert_core_table_bootstrap_rows(const common::ObArrayWrap<CoreTableBootstra
 int scan_catalog_rows(const schema::ObTableSchema &schema, int64_t runtime_schema_version,
     const common::ObNewRange &range, const common::ObIArray<uint64_t> &columns,
     const std::function<int(const blocksstable::ObStorageDatum *)> &consume);
+
+// Return the greatest committed DDL log key at the requested SCN (or at the current
+// statement snapshot), and zero for an empty log. The output changes only on success.
+int read_ddl_log_version(int64_t &version, const SCN *as_of = nullptr);
 
 // Seed the single logical row in a bootstrap-owned key range. Existing cells
 // must match. An empty range starts at physical row ID 1.

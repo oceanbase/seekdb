@@ -665,22 +665,10 @@ int ObMultiVersionSchemaService::get_runtime_schema_guard_with_version_in_inner_
   int ret = OB_SUCCESS;
   int64_t version_in_inner_table = OB_INVALID_VERSION;
   ObRefreshSchemaStatus schema_status;
-  common::ObMySQLProxy *sql_proxy = get_sql_proxy();
-  if (OB_ISNULL(sql_proxy)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  if (OB_FAIL(ret)) {
-  } else {
-    
-    if (OB_FAIL(get_schema_version_in_inner_table(*sql_proxy, schema_status, version_in_inner_table))) {
-    } else if (OB_FAIL(get_runtime_schema_guard(schema_guard, version_in_inner_table))) {
-      if (OB_SCHEMA_EAGAIN == ret) {
-        int t_ret = OB_SUCCESS;
-        if (OB_SUCCESS != (t_ret = refresh_and_add_schema())) {
-        } else if (OB_FAIL(get_runtime_schema_guard(schema_guard, version_in_inner_table))) {
-        }
-      } else {
-      }
+  if (OB_FAIL(get_schema_version_in_inner_table(schema_status, version_in_inner_table))) {
+  } else if (OB_FAIL(get_runtime_schema_guard(schema_guard, version_in_inner_table))) {
+    if (ret == OB_SCHEMA_EAGAIN && OB_SUCCESS == refresh_and_add_schema()) {
+      ret = get_runtime_schema_guard(schema_guard, version_in_inner_table);
     }
   }
   return ret;
@@ -1547,7 +1535,6 @@ int ObMultiVersionSchemaService::refresh_runtime_schema(
   } else {
     int64_t new_published_schema_version = OB_INVALID_VERSION;
     ObRefreshSchemaStatus refresh_schema_status;
-    ObISQLClient &sql_client = *sql_proxy_;
 
     // Read refresh_schema_status from the inner table.
     refresh_schema_status.reset();
@@ -1562,7 +1549,7 @@ int ObMultiVersionSchemaService::refresh_runtime_schema(
       } else if (FALSE_IT(refresh_full_schema = refresh_full_schema_)) {
       } else if (!refresh_full_schema) {
         if (OB_FAIL(get_schema_version_in_inner_table(
-            sql_client, refresh_schema_status, new_published_schema_version))) {
+            refresh_schema_status, new_published_schema_version))) {
         } else {
           ObSchemaStore* schema_store = &schema_store_;
           {

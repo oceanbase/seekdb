@@ -678,7 +678,6 @@ public:
 
   // public utils
   virtual int get_schema_version_in_inner_table(
-    common::ObISQLClient &sql_client,
     const share::schema::ObRefreshSchemaStatus &schema_status,
     int64_t &target_version);
 
