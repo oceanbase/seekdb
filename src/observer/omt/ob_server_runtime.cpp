@@ -625,12 +625,6 @@ int ObServerRuntime::recv_request(ObRequest &req)
         }
         break;
       }
-      case ObRequest::OB_SQL_TASK: {
-        is_high_prio = false;
-        if (OB_FAIL(req_queue_.push(&req, RQ_NORMAL, true))) {
-        }
-        break;
-      }
       default: {
         ret = OB_ERR_UNEXPECTED;
         LOG_ERROR("unknown request type", K(ret));

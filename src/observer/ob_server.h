@@ -30,7 +30,6 @@
 
 #include "share/tablet/ob_tablet_table_operator.h"
 #include "share/storage/local_store.h"
-#include "sql/ob_sql.h"
 #include "sql/das/ob_data_access_service.h"
 #include "sql/engine/px/ob_ddl_slice_store.h"
 #include "sql/session/ob_user_resource_mgr.h"
@@ -330,7 +329,6 @@ public:
   int reload_config();
   bool is_log_dir_empty() const { return is_log_dir_empty_; }
   sql::ObSQLSessionMgr &get_sql_session_mgr() { return session_mgr_; }
-  sql::ObSql &get_sql_engine() { return sql_engine_; }
   common::ObMySQLProxy &get_mysql_proxy() { return sql_proxy_; }
   int64_t get_start_time() const { return start_time_; }
 private:
@@ -429,7 +427,6 @@ private:
   rootserver::ObMaxIdCacheAdapter *max_id_cache_adapter_;
 
   // The SQL Engine
-  sql::ObSql sql_engine_;
 
   // The PL Engine
   pl::ObPL pl_engine_;

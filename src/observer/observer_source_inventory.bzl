@@ -26,8 +26,6 @@ OBSERVER_UNITY_GROUPS = [
         srcs = [
             "src/observer/ob_inner_sql_connection.cpp",
             "src/observer/ob_inner_connection_lock_util.cpp",
-            "src/observer/ob_inner_sql_read_context.cpp",
-            "src/observer/ob_inner_sql_result.cpp",
             "src/observer/ob_internal_table_refresh_adapter.cpp",
             "src/observer/ob_ls_runtime_adapter.cpp",
             "src/observer/ob_req_time_service.cpp",

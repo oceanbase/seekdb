@@ -21,7 +21,7 @@
 #include "ob_virtual_open_cursor_table.h"
 #include "observer/ob_server.h"
 #include "observer/ob_server_runtime_access.h"
-#include "sql/ob_sql.h"
+#include "sql/ob_spi.h"
 #include "sql/plan_cache/ob_ps_cache.h"
 
 using namespace oceanbase::common;
@@ -178,8 +178,7 @@ int ObVirtualOpenCursorTable::FillScanner::get_session_cursor_sql_text(ObSQLSess
   int64_t cursor_id = cursor->get_id();
   ObPsStmtId inner_stmt_id = OB_INVALID_ID;
   if (0 == (cursor_id & (1LL << 31))) {
-    ObPsCache *ps_cache = OB_ISNULL(get_observer_sql_engine())
-        ? nullptr : &get_observer_sql_engine()->get_ps_cache();
+    auto *ps_cache = share::server_service<ObPsCache>();
     if (OB_ISNULL(ps_cache)) {
       ret = OB_ERR_UNEXPECTED;
       SERVER_LOG(WARN,"ps : ps cache is null.", K(ret), K(cursor_id));

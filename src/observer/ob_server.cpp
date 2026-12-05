@@ -60,7 +60,6 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/omt/ob_server_runtime.h"
 #include "sql/engine/px/p2p_datahub/ob_p2p_dh_mgr.h"
 #include "sql/ob_sql_init.h"
-#include "sql/ob_sql_task.h"
 #include "sql/engine/cmd/ob_load_data_utils.h"
 #include "storage/tx_table/ob_tx_data_cache.h"
 #include "storage/tx/ob_ts_mgr.h"
@@ -210,9 +209,9 @@ sql::ObSQLSessionMgr *get_observer_sql_session_mgr()
   return &ObServer::get_instance().get_sql_session_mgr();
 }
 
-sql::ObSql *get_observer_sql_engine()
+query::ObIQueryRuntimeEnvironment &get_observer_query_runtime_environment()
 {
-  return &ObServer::get_instance().get_sql_engine();
+  return ObServer::get_instance();
 }
 
 int ObServer::get_or_insert_schedule_info(
@@ -789,8 +788,6 @@ int ObServer::init(const ObServerOptions &opts)
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(init_tz_info_mgr())) {
       LOG_ERROR("init tz_info_mgr failed", KR(ret));
-    } else if (OB_FAIL(ObSqlTaskFactory::get_instance().init())) {
-      LOG_ERROR("init sql task factory failed", KR(ret));
     }
     if (OB_SUCC(ret)) {
       if (OB_FAIL(sql::init_sql_factories())) {
@@ -1058,10 +1055,6 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy session manager");
     session_mgr_.destroy();
     FLOG_INFO("session manager destroyed");
-
-    FLOG_INFO("begin to destroy sql engine");
-    sql_engine_.destroy();
-    FLOG_INFO("sql engine destroyed");
 
     FLOG_INFO("begin to destroy pl engine");
     pl_engine_.destory();

@@ -17,11 +17,11 @@
 #define USING_LOG_PREFIX SERVER
 
 #include "observer/ob_srv_xlator.h"
+#include "share/rpc/ob_server_task.h"
 #include "rpc/ob_sql_request_operator.h"
 #include "observer/mysql/obmp_connect.h"
 #include "observer/mysql/obmp_error.h"
 #include "observer/mysql/obmp_native.h"
-#include "sql/ob_sql_task.h"
 
 
 using namespace oceanbase::observer;
@@ -111,8 +111,7 @@ ObReqProcessor *ObSrvXlator::get_processor(ObRequest &req)
     ret = OB_WAITQUEUE_TIMEOUT;
   } else if (ObRequest::OB_MYSQL == req.get_type()) {
     ret = mysql_xlator_.translate(req, processor);
-  } else if (ObRequest::OB_TASK == req.get_type() ||
-             ObRequest::OB_SQL_TASK == req.get_type()) {
+  } else if (ObRequest::OB_TASK == req.get_type()) {
     processor = &static_cast<rpc::ObSrvTask&>(req).get_processor();
   } else {
     LOG_WARN("can't translate packet", "type", req.get_type());
@@ -154,11 +153,7 @@ int ObSrvXlator::release(ObReqProcessor *processor)
     ObRequest *req = const_cast<ObRequest*>(processor->get_ob_request());
     ObRequest::Type req_type = (ObRequest::Type)processor->get_req_type();
     if (ObRequest::OB_TASK == req_type) {
-      //Deal with sqltask memory release
       ob_delete(req);
-      req = NULL;
-    } else if (ObRequest::OB_SQL_TASK == req_type) {
-      ObSqlTaskFactory::get_instance().free(static_cast<ObSqlTask *>(req));
       req = NULL;
     } else {
       worker_allocator_delete(processor);

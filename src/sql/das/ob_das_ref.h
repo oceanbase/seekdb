@@ -27,6 +27,7 @@ namespace sql
 {
 class ObDASScanOp;
 class ObDASInsertOp;
+struct ObExprFrameInfo;
 
 struct ObDasAggregatedTask
 {

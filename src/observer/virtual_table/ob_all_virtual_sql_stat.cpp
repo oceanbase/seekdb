@@ -19,11 +19,9 @@
 #include "ob_all_virtual_sql_stat.h"
 #include "lib/utility/ob_mod_define.h"
 #include "share/rc/ob_server_runtime.h"
-#include "share/rc/ob_server_runtime.h"
 #include "share/rc/ob_context.h"
 #include "share/ob_server_struct.h"
 #include "observer/ob_server_runtime_access.h"
-#include "sql/ob_sql.h"
 #include "sql/plan_cache/ob_plan_cache.h"
 
 using namespace oceanbase::common;
@@ -137,10 +135,8 @@ bool ObAllVirtualSqlStatIter::operator()(sql::ObSQLSessionMgr::Key key, ObSQLSes
     {
       if (!key.is_valid()) {
         // do nothing
-      } else if (OB_ISNULL(get_observer_sql_engine())) {
-        ret = OB_NOT_INIT;
       } else if (OB_FAIL(executing_sql_stat_record.record_sqlstat_end_value(
-                     get_observer_sql_engine()->get_query_runtime_environment()))) {
+                     get_observer_query_runtime_environment()))) {
       } else if (OB_SUCC(tmp_sql_stat_map_.get_refactored(key, value))) {
         if (OB_FAIL(value->sum_stat_value(executing_sql_stat_record))) {
         }

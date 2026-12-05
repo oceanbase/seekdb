@@ -1285,24 +1285,6 @@ int ObServer::obs_init_modules()
   if (OB_SUCC(ret) && OB_FAIL(ObEmptyReadBucket::server_module_init(mods_empty_read_bucket_))) { SERVER_LOG(WARN, "mods_empty_read_bucket_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObOptStatMonitorManager::server_module_init(mods_opt_stat_monitor_manager_))) { SERVER_LOG(WARN, "mods_opt_stat_monitor_manager_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(omt::ObSrsService::server_module_init(mods_srs_service_))) { SERVER_LOG(WARN, "mods_srs_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(sql_engine_.init(
-      &ObOptStatManager::get_instance(),
-      &vt_data_service_,
-      self_addr_,
-      *mods_plan_cache_,
-      *mods_ps_cache_,
-      pl_engine_,
-      *this,
-      *this,
-      local_management_service_,
-      ob_service_,
-      *this,
-      *this,
-      *this,
-      *mods_srs_service_,
-      *mods_lob_manager_))) {
-    SERVER_LOG(WARN, "sql_engine_ init failed", KR(ret));
-  }
   if (OB_SUCC(ret) && OB_FAIL(internal_table_refresh_adapter_.init(
       timezone_mgr_, *mods_srs_service_))) {
     SERVER_LOG(WARN, "internal_table_refresh_adapter_ init failed", KR(ret));

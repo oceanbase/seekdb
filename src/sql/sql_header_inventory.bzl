@@ -60,7 +60,6 @@ SQL_PUBLIC_HEADER_ROOTS = [
     "ob_sql.h",
     "ob_sql_context.h",
     "ob_sql_init.h",
-    "ob_sql_task.h",
     "ob_sql_utils.h",
     "optimizer/ob_optimizer_util.h",
     "optimizer/stat/ob_dbms_stats_executor.h",

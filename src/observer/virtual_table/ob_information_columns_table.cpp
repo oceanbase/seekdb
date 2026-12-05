@@ -15,13 +15,9 @@
  */
 #define USING_LOG_PREFIX SERVER
 
-#include "observer/ob_server_runtime_access.h"
 #include "observer/virtual_table/ob_information_columns_table.h"
-#include "observer/virtual_table/ob_table_columns.h"
 #include "share/geo/ob_geo_utils.h"
 #include "share/ob_lob_access_utils.h"
-#include "src/sql/resolver/dml/ob_dml_resolver.h"
-#include "sql/ob_sql.h"
 
 namespace oceanbase
 {
@@ -44,7 +40,6 @@ ObInfoSchemaColumnsTable::ObInfoSchemaColumnsTable() :
     last_filter_table_idx_(-1),
     database_schema_array_(),
     filter_table_schema_array_(),
-    mem_context_(nullptr),
     iter_cnt_(0)
 {
 }
@@ -57,10 +52,6 @@ ObInfoSchemaColumnsTable::~ObInfoSchemaColumnsTable()
 void ObInfoSchemaColumnsTable::reset()
 {
   ObVirtualTableScannerIterator::reset();
-  if (OB_LIKELY(NULL != mem_context_)) {
-    DESTROY_CONTEXT(mem_context_);
-    mem_context_ = NULL;
-  }
   iter_cnt_ = 0;
 }
 
@@ -71,7 +62,6 @@ int ObInfoSchemaColumnsTable::inner_get_next_row(common::ObNewRow *&row)
   if (OB_ISNULL(allocator_) || OB_ISNULL(schema_guard_)) {
     ret = OB_NOT_INIT;
     SERVER_LOG(WARN, "allocator_ or schema_guard_ is NULL", K(ret));
-  } else if (OB_FAIL(init_mem_context())) {
   } else {
     if (!start_to_read_) {
       void *tmp_ptr = NULL;
@@ -217,61 +207,10 @@ int ObInfoSchemaColumnsTable::iterate_table_schema_array(const bool is_filter_ta
         ret = OB_ERR_UNEXPECTED;
         SERVER_LOG(WARN, "database schema is null", K(ret));
       }
-      // for system view, its column info depend on hard code, so its valid by default, but do not have column meta
-      // status default value is valid, old version also work whether what status it read because its column count = 0
-      bool view_is_invalid = (0 == table_schema->get_object_status()
-                              || 0 == table_schema->get_column_count()
-                              || (table_schema->is_sys_view()
-                                  && table_schema->get_schema_version() <= GCTX.start_time_
-                                  && (nullptr == ::oceanbase::observer::get_observer_sql_engine()
-                                      || OB_HASH_NOT_EXIST == ::oceanbase::observer::get_observer_sql_engine()->get_dep_info_queue()
-                                      .read_consistent_sys_view_from_set(table_schema->get_table_id()))));
       if (OB_FAIL(ret)) {
-      } else if (is_normal_view && view_is_invalid) {
-        mem_context_->reset_remain_one_page();
-        WITH_CONTEXT(mem_context_) {
-          ObString view_definition;
-          sql::ObSelectStmt *select_stmt = NULL;
-          sql::ObSelectStmt *real_stmt = NULL;
-          ObStmtFactory stmt_factory(mem_context_->get_arena_allocator());
-          ObRawExprFactory expr_factory(mem_context_->get_arena_allocator());
-          if (OB_FAIL(ObSQLUtils::generate_view_definition_for_resolve(
-                        mem_context_->get_arena_allocator(),
-                        session_->get_local_collation_connection(),
-                        table_schema->get_view_schema(),
-                        view_definition))) {
-          } else if (OB_FAIL(ObTableColumns::resolve_view_definition(&mem_context_->get_arena_allocator(), session_, schema_guard_,
-                        *table_schema, select_stmt, expr_factory, stmt_factory, false))) {
-            if (OB_ERR_UNKNOWN_TABLE != ret && OB_ERR_VIEW_INVALID != ret) {
-              SERVER_LOG(WARN, "failed to resolve view definition", K(view_definition), K(ret), K(table_schema->get_table_id()), K(mem_context_->used()));
-            } else {
-              ret = OB_SUCCESS;
-              continue;
-            }
-          } else if (OB_UNLIKELY(NULL == select_stmt)) {
-            ret = OB_ERR_UNEXPECTED;
-            SERVER_LOG(WARN, "select_stmt is NULL", K(ret));
-          } else if (OB_ISNULL(real_stmt = select_stmt->get_real_stmt())) {
-            // case : view definition is set_op
-            // Bug : 
-            ret = OB_ERR_UNEXPECTED;
-            SERVER_LOG(WARN, "real stmt is NULL", K(ret));
-          } 
-          for (int64_t k = 0; OB_SUCC(ret) && k < real_stmt->get_select_item_size() && !has_more_; ++k) {
-            if (OB_FAIL(fill_row_cells(database_schema->get_database_name_str(), table_schema,
-                                        real_stmt, real_stmt->get_select_item(k), k + 1/* add for position */))) {
-            } else if (OB_FAIL(scanner_.add_row(cur_row_))) {
-              SERVER_LOG(WARN, "fail to add row", K(ret), K(cur_row_));
-              if (OB_SIZE_OVERFLOW == ret) {
-                last_schema_idx_ = last_db_schema_idx;
-                last_table_idx_ = i;
-                last_column_idx_ = k;
-                has_more_ = true;
-                ret = OB_SUCCESS;
-              }
-            }
-          }
-        }
+      } else if (is_normal_view
+                 && (table_schema->get_object_status() == 0 || table_schema->get_column_count() == 0)) {
+        continue;
       } else if (OB_FAIL(iterate_column_schema_array(database_schema->get_database_name_str(),
                                                      *table_schema,
                                                      last_db_schema_idx,
@@ -971,338 +910,6 @@ int ObInfoSchemaColumnsTable::fill_col_privs(
     ret = databuff_printf(buf, buf_len, pos, "%s", priv_str);
   } else if (OB_ERR_NO_TABLE_PRIVILEGE == ret) {
     ret = OB_SUCCESS;
-  }
-  return ret;
-}
-
-int ObInfoSchemaColumnsTable::fill_row_cells(const common::ObString &database_name,
-                                             const share::schema::ObTableSchema *table_schema,
-                                             const sql::ObSelectStmt *select_stmt,
-                                             const sql::SelectItem &select_item,
-                                             const uint64_t ordinal_position)
-{
-  int ret = OB_SUCCESS;
-  ObTableColumns::ColumnAttributes column_attributes;
-  ObObj *cells = NULL;
-  const int64_t col_count = output_column_ids_.count();
-  if (OB_ISNULL(allocator_) || OB_ISNULL(session_)) {
-    ret = OB_NOT_INIT;
-    SERVER_LOG(WARN, "allocator_ or session_ is NULL", K(ret), K(allocator_), K(session_));
-  } else if (OB_ISNULL(table_schema)
-      || OB_ISNULL(select_stmt)
-      || OB_ISNULL(column_type_str_)
-      || OB_ISNULL(data_type_str_)) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(WARN, "table_schema is NULL", K(ret));
-  } else if (OB_ISNULL(cells = cur_row_.cells_)) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(WARN, "data member is not init", K(ret), K(cur_row_.cells_));
-  } else if (OB_UNLIKELY(cur_row_.count_ < col_count)) {
-    ret = OB_ERR_UNEXPECTED;
-    SERVER_LOG(WARN, 
-        "cur row cell count is less than output column",
-        K(ret),
-        K(cur_row_.count_),
-        K(col_count));
-  } else if (OB_FAIL(ObTableColumns::deduce_column_attributes(*table_schema, select_stmt,
-                                                              select_item, schema_guard_,
-                                                              session_, column_type_str_,
-                                                              column_type_str_len_,
-                                                              column_attributes, false, *allocator_))) {
-  } else {
-    const ObDataTypeCastParams dtc_params = sql::ObBasicSessionInfo::create_dtc_params(session_);
-    ObCastCtx cast_ctx(allocator_, &dtc_params, CM_NONE, ObCharset::get_system_collation());
-    ObObj casted_cell;
-    uint64_t cell_idx = 0;
-
-    for (int64_t j = 0; OB_SUCC(ret) && j < col_count; ++j) {
-      uint64_t col_id = output_column_ids_.at(j);
-      switch(col_id) {
-      case TABLE_CATALOG: {
-            cells[cell_idx].set_varchar(ObString::make_string("def"));
-            cells[cell_idx].set_collation_type(ObCharset::
-              get_default_collation(ObCharset::get_default_charset()));
-            break;
-          }
-      case TABLE_SCHEMA: {
-            cells[cell_idx].set_varchar(database_name);
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-            break;
-          }
-      case TABLE_NAME: {
-            cells[cell_idx].set_varchar(table_schema->get_table_name_str());
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-            break;
-          }
-      case COLUMN_NAME: {
-            cells[cell_idx].set_varchar(column_attributes.field_);
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-            break;
-          }
-        case ORDINAL_POSITION: {
-            cells[cell_idx].set_uint64(ordinal_position);
-            break;
-          }
-        case COLUMN_DEFAULT: {
-            casted_cell.reset();
-            cells[cell_idx].reset();
-            const ObObj *res_cell = NULL;
-            ColumnItem column_item;
-            ObObjType column_type = ObMaxType;
-            const ObColumnSchemaV2 *tmp_column_schema = NULL;
-            if (OB_ISNULL(table_schema_) ||
-                OB_ISNULL(tmp_column_schema = table_schema_->get_column_schema(col_id)) ||
-                OB_ISNULL(allocator_)) {
-              ret = OB_ERR_UNEXPECTED;
-              SERVER_LOG(WARN, "table or column schema or allocator is null", KR(ret), KP(table_schema_), KP(tmp_column_schema), KP(allocator_));
-            } else if (FALSE_IT(column_type = tmp_column_schema->get_meta_type().get_type())) {
-            } else if (OB_FAIL(ObResolverUtils::resolve_default_value_and_expr_from_select_item(select_item, column_item, select_stmt))) {
-            } else if (IS_DEFAULT_NOW_OBJ(column_item.default_value_)) {
-              ObObj def_now_obj;
-              def_now_obj.set_string(column_type, ObString::make_string(N_UPPERCASE_CUR_TIMESTAMP));
-              if (OB_FAIL(ObTextStringResult::ob_convert_obj_temporay_lob(def_now_obj, *allocator_))) {
-              } else {
-                cells[cell_idx] = def_now_obj;
-              }
-            } else if (column_item.default_value_.is_bit() || ob_is_enum_or_set_type(column_item.default_value_.get_type())) {
-              char *buf = NULL;
-              int64_t buf_len = number::ObNumber::MAX_PRINTABLE_SIZE;
-              int64_t pos = 0;
-              if (OB_UNLIKELY(NULL == (buf = static_cast<char*>(allocator_->alloc(buf_len))))) {
-                ret = OB_ALLOCATE_MEMORY_FAILED;
-                SERVER_LOG(WARN, "fail to allocate memory", K(ret));
-              } else if (column_item.default_value_.is_bit()) {
-                if (OB_FAIL(column_item.default_value_.print_varchar_literal(buf, buf_len, pos, TZ_INFO(session_)))) {
-                } else {
-                  cells[cell_idx].set_string(column_type, ObString(static_cast<int32_t>(pos), buf));
-                }
-              } else {
-                ObArray<common::ObString> extended_type_info;
-                if (OB_FAIL(ObRawExprUtils::extract_extended_type_info(select_item.expr_,
-                                                                       session_,
-                                                                       extended_type_info))) {
-                } else if (OB_FAIL(column_item.default_value_.print_plain_str_literal(extended_type_info, buf, buf_len, pos))) {
-                } else {
-                  cells[cell_idx].set_string(column_type, ObString(static_cast<int32_t>(pos), buf));
-                }
-              }
-              if (OB_FAIL(ret)) {
-              } else if (OB_FAIL(ObTextStringResult::ob_convert_obj_temporay_lob(cells[cell_idx], *allocator_))) {
-              }
-            } else {
-              if (OB_FAIL(ObObjCaster::to_type(column_type, cast_ctx,
-                                               column_item.default_value_,
-                                               casted_cell, res_cell))) {
-              } else if (OB_ISNULL(res_cell)) {
-                ret = OB_ERR_UNEXPECTED;
-                SERVER_LOG(WARN, "succ to cast to object, but res_cell is NULL",
-                           K(ret), K(column_item.default_value_));
-              } else {
-                cells[cell_idx] = *res_cell;
-              }
-            }
-
-            if (OB_SUCC(ret)) {
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-            }
-            break;
-          }
-        case IS_NULLABLE: {
-            cells[cell_idx].set_varchar(column_attributes.null_);
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-            break;
-          }
-        case DATA_TYPE: {
-            ObGeoType geo_sub_type = ObGeoType::GEOTYPEMAX;
-            if (ob_is_geometry(column_attributes.result_type_.get_type())) {
-              ObString type_str(strlen(column_type_str_), column_type_str_);
-              geo_sub_type = ObGeoTypeUtil::get_geo_type_by_name(type_str);
-            }
-            ObArray<ObString> extend_type_info;
-            if (ob_is_collection_sql_type(column_attributes.result_type_.get_type())) {
-              ObString type_str(strlen(column_type_str_), column_type_str_);
-              if (OB_FAIL(extend_type_info.push_back(type_str))) {
-              }
-            }
-            ObObjType column_type = ObMaxType;
-            const ObColumnSchemaV2 *tmp_column_schema = NULL;
-            cells[cell_idx].reset();
-            if (OB_FAIL(ret)) {
-            } else if (OB_ISNULL(table_schema_) ||
-                       OB_ISNULL(tmp_column_schema = table_schema_->get_column_schema(col_id))) {
-              ret = OB_ERR_UNEXPECTED;
-              SERVER_LOG(WARN, "table or column schema is null", KR(ret), KP(table_schema_), KP(tmp_column_schema));
-            } else if (FALSE_IT(column_type = tmp_column_schema->get_meta_type().get_type())) {
-            } else if (OB_FAIL(ob_sql_type_str(data_type_str_,
-                                        column_type_str_len_,
-                                        column_attributes.result_type_.get_type(),
-                                        ObCharset::get_default_collation(ObCharset::get_default_charset()),
-                                        extend_type_info,
-                                        geo_sub_type,
-                                        column_attributes.is_string_lob_))) {
-            } else {
-              ObString type_val(column_type_str_len_,
-                                static_cast<int32_t>(strlen(data_type_str_)),data_type_str_);
-              cells[cell_idx].set_string(column_type, type_val);
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              if (OB_FAIL(ObTextStringResult::ob_convert_obj_temporay_lob(cells[cell_idx], *allocator_))) {
-              }
-            }
-            break;
-          }
-        case CHARACTER_MAXIMUM_LENGTH: {
-            if(ob_is_string_type(column_attributes.result_type_.get_type())) {
-              cells[cell_idx].set_uint64(static_cast<uint64_t>(column_attributes.get_data_length()));
-            } else {
-              cells[cell_idx].reset();
-            }
-            break;
-          }
-        case CHARACTER_OCTET_LENGTH: {
-            if(ob_is_string_tc(column_attributes.result_type_.get_type())) {
-              ObCollationType coll = ObCharset::get_default_collation(ObCharset::get_default_charset());
-              int64_t mbmaxlen = 0;
-              if (OB_FAIL(ObCharset::get_mbmaxlen_by_coll(coll, mbmaxlen))) {
-              } else {
-                cells[cell_idx].set_uint64(static_cast<uint64_t>(
-                        mbmaxlen * column_attributes.get_data_length()));
-              }
-            } else if(ob_is_text_tc(column_attributes.result_type_.get_type())) {
-              cells[cell_idx].set_uint64(static_cast<uint64_t>(column_attributes.get_data_length()));
-            } else {
-              cells[cell_idx].reset();
-            }
-            break;
-          }
-        case NUMERIC_PRECISION: {
-            ObPrecision precision = column_attributes.result_type_.get_precision();
-            //for float(xx), precision==x, scale=-1
-            if (column_attributes.result_type_.get_scale() < 0) {
-              //mysql float(xx)'s NUMERIC_PRECISION is always 12 from Field.field_length
-              //mysql double(xx)'s NUMERIC_PRECISION is always 22  from Field.field_length
-              //as ob does not have Field.field_length, we set hard code here for compat
-              if (ob_is_float_type(column_attributes.result_type_.get_type())) {
-                precision = MAX_FLOAT_STR_LENGTH;
-              } else if (ob_is_double_type(column_attributes.result_type_.get_type())) {
-                precision = MAX_DOUBLE_STR_LENGTH;
-              }
-            }
-            if(ob_is_numeric_type(column_attributes.result_type_.get_type()) && precision >= 0) {
-              cells[cell_idx].set_uint64(static_cast<uint64_t>(precision));
-            } else {
-              cells[cell_idx].reset();
-            }
-            break;
-          }
-        case NUMERIC_SCALE: {
-            ObScale scale = column_attributes.result_type_.get_scale();
-            if(ob_is_numeric_type(column_attributes.result_type_.get_type()) && scale >= 0) {
-              cells[cell_idx].set_uint64(static_cast<uint64_t>(scale));
-            } else {
-              cells[cell_idx].reset();
-            }
-            break;
-          }
-        case DATETIME_PRECISION: {
-            if(ob_is_datetime_tc(column_attributes.result_type_.get_type())
-                || ob_is_time_tc(column_attributes.result_type_.get_type())
-                || ob_is_mysql_datetime_tc(column_attributes.result_type_.get_type())) {
-              cells[cell_idx].set_uint64(static_cast<uint64_t>(
-                      column_attributes.result_type_.get_scale()));
-            } else {
-              cells[cell_idx].reset();
-            }
-            break;
-          }
-        case CHARACTER_SET_NAME: {
-            cells[cell_idx].set_varchar(common::ObCharset::charset_name(
-                ObCharset::charset_type_by_coll(column_attributes.result_type_.get_collation_type())));
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-            break;
-          }
-        case COLLATION_NAME: {
-            cells[cell_idx].set_varchar(common::ObCharset::collation_name(
-                column_attributes.result_type_.get_collation_type()));
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-            break;
-          }
-        case COLUMN_TYPE: {
-            ObObjType column_type = ObMaxType;
-            const ObColumnSchemaV2 *tmp_column_schema = NULL;
-            cells[cell_idx].reset();
-            if (OB_ISNULL(table_schema_) ||
-                OB_ISNULL(tmp_column_schema = table_schema_->get_column_schema(col_id))) {
-              ret = OB_ERR_UNEXPECTED;
-              SERVER_LOG(WARN, "table or column schema is null", KR(ret), KP(table_schema_), KP(tmp_column_schema));
-            } else if (FALSE_IT(column_type = tmp_column_schema->get_meta_type().get_type())) {
-            } else {
-              ObString type_val(column_type_str_len_, static_cast<int32_t>(strlen(column_type_str_)),column_type_str_);
-              cells[cell_idx].set_string(column_type, type_val);
-              cells[cell_idx].set_collation_type(ObCharset::get_default_collation(ObCharset::get_default_charset()));
-              if (OB_FAIL(ObTextStringResult::ob_convert_obj_temporay_lob(cells[cell_idx], *allocator_))) {
-              }
-            }
-            break;
-          }
-        case COLUMN_KEY: {
-            cells[cell_idx].set_varchar(column_attributes.key_);
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-            break;
-          }
-        case EXTRA: {
-            cells[cell_idx].set_varchar(column_attributes.extra_);
-            cells[cell_idx].set_collation_type(ObCharset::get_default_collation(
-                                                   ObCharset::get_default_charset()));
-            break;
-          }
-        case PRIVILEGES: {
-            ret = fill_column_privileges(database_name, table_schema, cells[cell_idx]);
-            break;
-          }
-        case COLUMN_COMMENT: {
-            break;
-          }
-        case GENERATION_EXPRESSION: {
-            break;
-          }
-        case SRS_ID: {
-            break;
-          }
-      default: {
-          ret = OB_ERR_UNEXPECTED;
-          SERVER_LOG(WARN, "invalid column id", K(ret), K(cell_idx),
-                   K(j), K(output_column_ids_), K(col_id));
-          break;
-        }
-      } // end switch
-      if (OB_SUCC(ret)) {
-        cell_idx++;
-      }
-    } // end for
-  }
-
-  return ret;
-}
-
-inline int ObInfoSchemaColumnsTable::init_mem_context()
-{
-  int ret = common::OB_SUCCESS;
-  if (OB_LIKELY(NULL == mem_context_)) {
-    lib::ContextParam param;
-    param.set_properties(lib::USE_TL_PAGE_OPTIONAL)
-      .set_mem_attr("InfoColCtx", ObCtxIds::DEFAULT_CTX_ID);
-    if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
-    } else if (OB_ISNULL(mem_context_)) {
-      ret = OB_ERR_UNEXPECTED;
-      SQL_ENG_LOG(WARN, "mem entity is null", K(ret));
-    }
   }
   return ret;
 }

@@ -317,7 +317,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
       } else if (OB_ISNULL(params.op_)
                  || OB_ISNULL(params.op_->get_eval_ctx().exec_ctx_.get_my_session())
                  || OB_ISNULL(index_schema)
-                 || OB_ISNULL(get_observer_sql_engine())
                  || OB_ISNULL(GCTX.schema_service_)
                  || OB_ISNULL(GCTX.sql_proxy_)) {
         ret = OB_ERR_UNEXPECTED;
@@ -326,7 +325,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
                    K(ret),
                    KP(params.op_),
                    KP(index_schema),
-                   KP(get_observer_sql_engine()),
                    KP(GCTX.schema_service_),
                    KP(GCTX.sql_proxy_));
       } else if (is_extended_sys_view_table(pure_tid)

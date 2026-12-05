@@ -81,11 +81,6 @@ private:
                      const share::schema::ObTableSchema *table_schema,
                      const share::schema::ObColumnSchemaV2 *column_schema,
                      const uint64_t ordinal_position);
-  int fill_row_cells(const common::ObString &database_name,
-                     const share::schema::ObTableSchema *table_schema,
-                     const sql::ObSelectStmt *select_stmt,
-                     const sql::SelectItem &select_item,
-                     const uint64_t ordinal_position);
   int check_database_table_filter();
   /**
    * Iterate through all the tables and fill row cells,
@@ -122,7 +117,6 @@ private:
       char* buf,
       const int64_t buf_len,
       int64_t &pos);
-  inline int init_mem_context();
 private:
   int64_t last_schema_idx_;
   int64_t last_table_idx_;
@@ -135,7 +129,6 @@ private:
   int64_t last_filter_table_idx_;
   common::ObSEArray<const share::schema::ObDatabaseSchema *, 8> database_schema_array_;
   common::ObSEArray<const share::schema::ObTableSchema *, 16> filter_table_schema_array_;
-  lib::MemoryContext mem_context_;
   int64_t iter_cnt_;
 };
 } // namespace observer
