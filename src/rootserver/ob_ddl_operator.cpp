@@ -34,7 +34,6 @@
 #include "share/schema/ob_sys_variable_sql_service.h"
 #include "share/schema/ob_table_sql_service.h"
 #include "share/schema/ob_user_sql_service.h"
-#include "sql/optimizer/stat/ob_dbms_stats_maintenance_window.h"
 #include "pl/pl_cache/ob_pl_cache_mgr.h"
 #include "share/schema/ob_dependency_info.h"  // relocated-definition owner
 #include "share/schema/ob_multi_version_schema_service.h"  // relocated-definition owner
@@ -561,12 +560,6 @@ int ObDDLOperator::create_table(ObTableSchema &table_schema,
     }
   }
 
-  if (OB_SUCC(ret) && (table_schema.is_vec_delta_buffer_type() ||
-      table_schema.is_hybrid_vec_index_log_type()) &&
-      OB_FAIL(ObVectorIndexUtil::add_dbms_vector_jobs(trans,
-                                                      table_schema.get_table_id(),
-                                                      table_schema.get_exec_env()))) {
-  }
   return ret;
 }
 
@@ -2639,13 +2632,6 @@ int ObDDLOperator::drop_table(
   if (OB_FAIL(ret)) {
   } else {
     if (OB_FAIL(drop_tablet_of_table(table_schema, trans))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    const uint64_t table_id = table_schema.get_table_id();
-    if ((table_schema.is_vec_delta_buffer_type() || table_schema.is_hybrid_vec_index_log_type()) &&
-               OB_FAIL(ObVectorIndexUtil::remove_dbms_vector_jobs(trans, table_schema.get_table_id()))) {
     }
   }
 

@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include <inttypes.h>
 #include "sql/optimizer/stat/ob_dbms_stats_preferences.h"
+#include "share/ob_dml_sql_splicer.h"
 #include "share/ob_sql_client_decorator.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 #include "sql/syntax.h"

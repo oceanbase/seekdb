@@ -195,17 +195,6 @@ int32_t stamp_create_schema_version(CreateSchemaCatalog &catalog, size_t slot) n
   return code;
 }
 
-bool create_schema_is_vector_delta(const CreateSchemaCatalog &catalog, size_t slot) noexcept
-{
-  return catalog.tables.at(slot).is_vec_delta_buffer_type();
-}
-
-int32_t add_create_vector_jobs(CreateSchemaCatalog &catalog, size_t slot) noexcept
-{
-  const auto &table = catalog.tables.at(slot);
-  return ObVectorIndexUtil::add_dbms_vector_jobs(catalog.transaction, table.get_table_id(), table.get_exec_env());
-}
-
 int32_t write_create_schema_batch(CreateSchemaCatalog &catalog) noexcept
 {
   return catalog.table_sql.batch_create_table(catalog.tables, catalog.transaction, catalog.ddl, true);

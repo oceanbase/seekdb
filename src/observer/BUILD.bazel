@@ -60,7 +60,6 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/query:request_time_guard_interface",
     "//src/query:root_command_service",
     "//src/share:local_ddl_serial_call",
-    "//src/query:scheduler_interface",
     "//src/share:statement_type",
     "//src/query:vector_embedding_runtime",
     "//src/query:virtual_table_factory_provider",

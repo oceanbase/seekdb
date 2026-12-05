@@ -18,7 +18,6 @@
 #include "lib/hash/ob_hashmap.h"
 #include "sql/engine/ob_exec_context.h"
 #include "sql/pl/sys_package/ob_dbms_stats.h"
-#include "sql/pl/sys_package/ob_dbms_scheduler_mysql.h"
 #include "sql/pl/sys_package/ob_dbms_application.h"
 #include "sql/pl/sys_package/ob_dbms_session.h"
 #include "sql/pl/sys_package/ob_dbms_monitor.h"
@@ -103,17 +102,6 @@
 
 
 
-  //start of dbms_scheduler_mysql
-#define DEFINE_DBMS_SCHEDULER_MYSQL_INTERFACE(symbol, func) \
-  INTERFACE_DEF(INTERFACE_##symbol, #symbol, (func))
-
-  DEFINE_DBMS_SCHEDULER_MYSQL_INTERFACE(DBMS_SCHEDULER_MYSQL_DISABLE, ObDBMSSchedulerMysql::disable)
-  DEFINE_DBMS_SCHEDULER_MYSQL_INTERFACE(DBMS_SCHEDULER_MYSQL_ENABLE, ObDBMSSchedulerMysql::enable)
-  DEFINE_DBMS_SCHEDULER_MYSQL_INTERFACE(DBMS_SCHEDULER_MYSQL_SET_ATTRIBUTE, ObDBMSSchedulerMysql::set_attribute)
-  DEFINE_DBMS_SCHEDULER_MYSQL_INTERFACE(DBMS_SCHEDULER_MYSQL_GET_AND_INCREASE_JOB_ID, ObDBMSSchedulerMysql::get_and_increase_job_id)
-
-#undef DEFINE_DBMS_SCHEDULER_MYSQL_INTERFACE
-  //end of dbms_scheduler_mysql
 
 
 

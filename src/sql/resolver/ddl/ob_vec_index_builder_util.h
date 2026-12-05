@@ -21,7 +21,6 @@
 #include "share/ob_rpc_struct.h"
 #include "share/schema/ob_schema_struct.h"
 #include "sql/resolver/ob_schema_checker.h"
-#include "sql/session/ob_sql_session_info.h"
 #include "sql/resolver/ddl/ob_table_stmt.h"
 #include "query/vector/ob_vector_index_util.h"
 
@@ -73,8 +72,7 @@ public:
       bool &fts_common_table_exist,
       ObIArray<sql::ObPartitionResolveResult> &resolve_results,
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
-      ObIAllocator *allocator,
-      const sql::ObSQLSessionInfo *session_info);
+      ObIAllocator *allocator);
   static int set_vec_ivf_table_columns(
       const obcall::ObCreateIndexArg &arg,
       const ObTableSchema &data_schema,
@@ -191,8 +189,7 @@ private:
       bool &vec_common_aux_table_exist,
       ObIArray<sql::ObPartitionResolveResult> &resolve_results,
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
-      ObIAllocator *allocator,
-      const sql::ObSQLSessionInfo *session_info);
+      ObIAllocator *allocator);
   static int append_vec_spiv_args(
       const share::schema::ObTableSchema &data_schema,
       const sql::ObPartitionResolveResult &resolve_result,
@@ -214,8 +211,7 @@ private:
       bool &vec_common_aux_table_exist,
       ObIArray<sql::ObPartitionResolveResult> &resolve_results,
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list,
-      ObIAllocator *allocator,
-      const sql::ObSQLSessionInfo *session_info);
+      ObIAllocator *allocator);
   static int append_vec_ivfsq8_args(
       const sql::ObPartitionResolveResult &resolve_result,
       const obcall::ObCreateIndexArg &index_arg,
@@ -244,7 +240,6 @@ private:
   static int append_vec_delta_buffer_arg(
       const obcall::ObCreateIndexArg &index_arg,
       ObIAllocator *allocator,
-      const sql::ObSQLSessionInfo *session_info,
       ObIArray<obcall::ObCreateIndexArg> &index_arg_list);
   static int append_vec_dim_docid_value_arg(
       const obcall::ObCreateIndexArg &index_arg,

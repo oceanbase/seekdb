@@ -2097,7 +2097,7 @@ struct CreationIndexMaterialization
       case InlineIndexStep::AppendVector:
         return ObVecIndexBuilderUtil::append_vec_args(table, partition_result, argument,
             resolver.have_generate_vec_arg_, resolver.have_generate_fts_arg_, results, indexes,
-            resolver.allocator_, resolver.session_info_);
+            resolver.allocator_);
       case InlineIndexStep::RememberVectorColumn: {
         const int ret = resolver.vec_index_col_ids_.push_back(vector_column_id);
         if (ret == OB_SUCCESS) {

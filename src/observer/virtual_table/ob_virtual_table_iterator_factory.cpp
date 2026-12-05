@@ -144,7 +144,6 @@
 #include "observer/virtual_table/ob_all_virtual_sys_variable_default_value.h"
 #include "observer/virtual_table/ob_all_virtual_session_ps_info.h"
 #include "observer/virtual_table/ob_information_schema_enable_roles_table.h"
-#include "observer/virtual_table/ob_all_virtual_scheduler_running_job.h"
 #include "observer/virtual_table/ob_all_virtual_dml_stats.h"
 #include "observer/virtual_table/ob_all_virtual_sql_stat.h"
 #include "observer/virtual_table/ob_all_virtual_vector_index_info.h"
@@ -1505,15 +1504,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             ObInfoSchemaEnableRolesTable *enable_roles = NULL;
             if (OB_SUCC(NEW_VIRTUAL_TABLE(ObInfoSchemaEnableRolesTable, enable_roles))) {
               vt_iter = static_cast<ObVirtualTableIterator *>(enable_roles);
-            }
-            break;
-          }
-          case OB_ALL_VIRTUAL_SCHEDULER_RUNNING_JOB_TID:
-          {
-            ObAllVirtualSchedulerRunningJob *running_job = NULL;
-            if (OB_SUCC(NEW_VIRTUAL_TABLE(ObAllVirtualSchedulerRunningJob, running_job))) {
-              running_job->sesession_pool(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>());
-              vt_iter = static_cast<ObVirtualTableIterator *>(running_job);
             }
             break;
           }

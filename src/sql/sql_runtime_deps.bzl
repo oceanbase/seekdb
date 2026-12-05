@@ -37,7 +37,6 @@ SQL_RUNTIME_NATIVE_DEPS = [
     "//src/query:request_time_guard_interface",
     "//src/query:root_command_service",
     "//src/share:local_ddl_serial_call",
-    "//src/query:scheduler_interface",
     "//src/query:sql_expression_interface",
     "//src/query:vector_index_interface",
     "//src/share:_generated_inner_table_headers",

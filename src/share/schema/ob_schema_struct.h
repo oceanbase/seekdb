@@ -3111,25 +3111,18 @@ enum class ObVetcorIndexDistanceMetric : int64_t
 
 struct ObVectorIndexRefreshInfo
 {
-  OB_UNIS_VERSION(1);
+  OB_UNIS_VERSION(2);
 public:
   // TODO:(@wangmiao) more infos for complete refresh (aka. rebuild)
-  ObVectorIndexRefreshInfo():
-    exec_env_(),
-    index_params_()
-  {}
   void reset() {
-    exec_env_.reset();
     index_params_.reset();
   }
   bool operator == (const ObVectorIndexRefreshInfo &other) const {
-    return exec_env_ == other.exec_env_ &&
-           index_params_ == other.index_params_;
+    return index_params_ == other.index_params_;
   }
 public:
-  ObString exec_env_;
   ObString index_params_;
-  TO_STRING_KV(K_(exec_env), K_(index_params));
+  TO_STRING_KV(K_(index_params));
 };
 
 class ObViewSchema : public ObSchema

@@ -679,8 +679,7 @@ int ObLS::register_local_services_()
 {
   int ret = OB_SUCCESS;
 
-  if (OB_FAIL(register_composition_log_handler_(DBMS_SCHEDULER_LOG_BASE_TYPE))) {
-  } else if (OB_FAIL(register_composition_log_handler_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE))) {
+  if (OB_FAIL(register_composition_log_handler_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE))) {
   } else if (OB_FAIL(register_composition_log_handler_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE))) {
   } else if (OB_FAIL(register_composition_log_handler_(VEC_INDEX_SERVICE_LOG_BASE_TYPE))) {
   }
@@ -790,7 +789,6 @@ void ObLS::unregister_common_service_()
 
 void ObLS::unregister_local_services_()
 {
-  unregister_log_handlers_(DBMS_SCHEDULER_LOG_BASE_TYPE);
   unregister_log_handlers_(SYS_DDL_SCHEDULER_LOG_BASE_TYPE);
   unregister_log_handlers_(DDL_SERVICE_LAUNCHER_LOG_BASE_TYPE);
   local_log_handler_set_.unregister_handler(INTERNAL_TABLE_NOTIFIER_LOG_BASE_TYPE);

@@ -62,12 +62,11 @@ int ObVecIndexBuilderUtil::append_vec_args(
     bool &fts_common_aux_table_exist,
     ObIArray<sql::ObPartitionResolveResult> &resolve_results,
     ObIArray<ObCreateIndexArg> &index_arg_list,
-    ObIAllocator *allocator,
-    const ObSQLSessionInfo *session_info)
+    ObIAllocator *allocator)
 {
   int ret = OB_SUCCESS;
   
-  if (OB_ISNULL(allocator) || OB_ISNULL(session_info)) {
+  if (OB_ISNULL(allocator)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     if (index_arg.index_type_ == INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL &&
@@ -77,8 +76,7 @@ int ObVecIndexBuilderUtil::append_vec_args(
                                                             vec_common_aux_table_exist,
                                                             resolve_results,
                                                             index_arg_list,
-                                                            allocator,
-                                                            session_info))) {
+                                                            allocator))) {
     } else if (index_arg.index_type_ == INDEX_TYPE_VEC_IVFFLAT_CENTROID_LOCAL &&
         OB_FAIL(ObVecIndexBuilderUtil::append_vec_ivfflat_args(resolve_result,
                                                             index_arg,
@@ -112,8 +110,7 @@ int ObVecIndexBuilderUtil::append_vec_args(
                                                                    vec_common_aux_table_exist,
                                                                    resolve_results,
                                                                    index_arg_list,
-                                                                   allocator,
-                                                                   session_info))) {
+                                                                   allocator))) {
     }
   }
   return ret;
@@ -126,8 +123,7 @@ int ObVecIndexBuilderUtil::append_vec_hnsw_args(
     bool &vec_common_aux_table_exist,
     ObIArray<sql::ObPartitionResolveResult> &resolve_results,
     ObIArray<ObCreateIndexArg> &index_arg_list,
-    ObIAllocator *allocator,
-    const sql::ObSQLSessionInfo *session_info)
+    ObIAllocator *allocator)
 {
   int ret = OB_SUCCESS;
   ObDocIDType vid_type = ObDocIDType::INVALID;
@@ -142,7 +138,7 @@ int ObVecIndexBuilderUtil::append_vec_hnsw_args(
   } else if (vid_type == ObDocIDType::TABLET_SEQUENCE && !vec_common_aux_table_exist) {
     const int64_t num_vec_args = skip_delta_buffer ? 4 : 5;
     // append domain table first
-    if (!skip_delta_buffer && OB_FAIL(append_vec_delta_buffer_arg(index_arg, allocator, session_info, index_arg_list))) {
+    if (!skip_delta_buffer && OB_FAIL(append_vec_delta_buffer_arg(index_arg, allocator, index_arg_list))) {
     } else if (OB_FAIL(append_vec_rowkey_vid_arg(index_arg, allocator, index_arg_list))) {
     } else if (OB_FAIL(append_vec_vid_rowkey_arg(index_arg, allocator, index_arg_list))) {
     } else if (OB_FAIL(append_vec_index_id_arg(index_arg, allocator, index_arg_list))) {
@@ -157,7 +153,7 @@ int ObVecIndexBuilderUtil::append_vec_hnsw_args(
     }
   } else {
     const int64_t num_vec_args = skip_delta_buffer ? 2 : 3; // If a main table has already created a vector index, then only 3 new non-shared index auxiliary tables need to be added
-    if (!skip_delta_buffer && OB_FAIL(append_vec_delta_buffer_arg(index_arg, allocator, session_info, index_arg_list))) {
+    if (!skip_delta_buffer && OB_FAIL(append_vec_delta_buffer_arg(index_arg, allocator, index_arg_list))) {
     } else if (OB_FAIL(append_vec_index_id_arg(index_arg, allocator, index_arg_list))) {
     } else if (OB_FAIL(append_vec_index_snapshot_data_arg(index_arg, allocator, index_arg_list))) {
     }
@@ -292,8 +288,7 @@ int ObVecIndexBuilderUtil::append_hybrid_vec_hnsw_args(
   bool &vec_common_aux_table_exist,
   ObIArray<sql::ObPartitionResolveResult> &resolve_results,
   ObIArray<ObCreateIndexArg> &index_arg_list,
-  ObIAllocator *allocator,
-  const sql::ObSQLSessionInfo *session_info)
+  ObIAllocator *allocator)
 {
   int ret = OB_SUCCESS;
   ObDocIDType vid_type = ObDocIDType::INVALID;
@@ -399,26 +394,19 @@ int ObVecIndexBuilderUtil::append_vec_vid_rowkey_arg(
 int ObVecIndexBuilderUtil::append_vec_delta_buffer_arg(
     const obcall::ObCreateIndexArg &index_arg,
     ObIAllocator *allocator,
-    const sql::ObSQLSessionInfo *session_info,
     ObIArray<obcall::ObCreateIndexArg> &index_arg_list)
 {
   int ret = OB_SUCCESS;
   ObCreateIndexArg vec_delta_buffer_arg;
-  char* buf = nullptr;
-  int64_t pos = 0;
   ObString domain_index_name = index_arg.index_name_;
-  if (OB_ISNULL(allocator) || OB_ISNULL(session_info) || !(is_vec_index(index_arg.index_type_))) {
+  if (OB_ISNULL(allocator) || !(is_vec_index(index_arg.index_type_))) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(buf = reinterpret_cast<char*>(allocator->alloc(sizeof(char) * OB_MAX_PROC_ENV_LENGTH)))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FAIL(ObExecEnv::gen_exec_env(*session_info, buf, OB_MAX_PROC_ENV_LENGTH, pos))) {
   } else if (OB_FAIL(vec_delta_buffer_arg.assign(index_arg))) {
   } else if (FALSE_IT(vec_delta_buffer_arg.index_type_ = INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL)) {
   } else if (OB_FAIL(generate_vec_index_name(allocator,
                                              vec_delta_buffer_arg.index_type_,
                                              domain_index_name,
                                              vec_delta_buffer_arg.index_name_))) {
-  } else if (FALSE_IT(vec_delta_buffer_arg.vidx_refresh_info_.exec_env_.assign_ptr(buf, pos))) {
   } else if (OB_FAIL(index_arg_list.push_back(vec_delta_buffer_arg))) {
   }
   return ret;

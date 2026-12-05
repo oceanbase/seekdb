@@ -5174,7 +5174,6 @@ int ObPartitionUtils::convert_rowkey_to_hex(
 }
 
 OB_SERIALIZE_MEMBER(ObVectorIndexRefreshInfo,
-                    exec_env_,
                     index_params_);
 
 /*-------------------------------------------------------------------------------------------------

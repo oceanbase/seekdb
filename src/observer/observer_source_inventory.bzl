@@ -50,17 +50,6 @@ OBSERVER_UNITY_GROUPS = [
         ],
     ),
     struct(
-        name = "ob_server_dbms_job_0",
-        language = "c++",
-        srcs = [
-            "src/observer/dbms_scheduler/ob_dbms_sched_job_utils.cpp",
-            "src/observer/dbms_scheduler/ob_dbms_sched_job_executor.cpp",
-            "src/observer/dbms_scheduler/ob_dbms_sched_job_master.cpp",
-            "src/observer/dbms_scheduler/ob_dbms_sched_table_operator.cpp",
-            "src/observer/dbms_scheduler/ob_dbms_sched_service.cpp",
-        ],
-    ),
-    struct(
         name = "ob_server_mysql_0",
         language = "c++",
         srcs = [
@@ -134,7 +123,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/vector_index/ob_vector_index_ivf_cache_mgr.cpp",
             "src/observer/vector_index/ob_vector_index_ivf_cache_util.cpp",
             "src/observer/vector_index/ob_vector_index_param.cpp",
-            "src/observer/vector_index/ob_vector_index_sched_job_utils.cpp",
             "src/observer/vector_index/ob_vector_index_util.cpp",
             "src/observer/vector_index/ob_vector_refresh_transaction.cpp",
         ],
@@ -279,7 +267,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/virtual_table/ob_virtual_show_trace.cpp",
             "src/observer/virtual_table/ob_all_virtual_memstore_allocator_info.cpp",
             "src/observer/virtual_table/ob_all_virtual_resource_limit.cpp",
-            "src/observer/virtual_table/ob_all_virtual_scheduler_running_job.cpp",
             "src/observer/virtual_table/ob_all_virtual_vector_mem_info.cpp",
             "src/observer/virtual_table/ob_show_table_status.cpp",
             "src/observer/virtual_table/ob_virtual_charset.cpp",

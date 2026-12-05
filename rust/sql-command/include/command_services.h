@@ -543,8 +543,6 @@ int32_t install_create_base_constraint(CreateBaseCatalog &catalog, size_t slot) 
 struct CreateSchemaCatalog;
 int32_t lock_create_dictionary(CreateSchemaCatalog &catalog, size_t slot) noexcept;
 int32_t stamp_create_schema_version(CreateSchemaCatalog &catalog, size_t slot) noexcept;
-bool create_schema_is_vector_delta(const CreateSchemaCatalog &catalog, size_t slot) noexcept;
-int32_t add_create_vector_jobs(CreateSchemaCatalog &catalog, size_t slot) noexcept;
 int32_t write_create_schema_batch(CreateSchemaCatalog &catalog) noexcept;
 struct CreateTabletCatalog;
 struct CreateTabletFacts;

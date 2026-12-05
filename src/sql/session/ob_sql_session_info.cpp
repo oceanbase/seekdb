@@ -136,7 +136,6 @@ ObSQLSessionInfo::ObSQLSessionInfo() :
       cur_exec_ctx_(nullptr),
       in_bytes_(0),
       out_bytes_(0),
-      job_info_(nullptr),
       iter_cache_(nullptr),
       tx_ctx_cache_(nullptr),
       executing_sql_stat_record_()
@@ -283,7 +282,6 @@ void ObSQLSessionInfo::reset(bool skip_sys_var)
   in_bytes_ = 0;
   out_bytes_ = 0;
   is_lock_session_ = false;
-  job_info_ = nullptr;
   executing_sql_stat_record_.reset();
 }
 

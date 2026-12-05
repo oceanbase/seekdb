@@ -111,7 +111,6 @@ class ObDTLIntermResultManager;
 namespace query
 {
 class ObIActiveSnapshotService;
-class ObISchedulerService;
 class ObIVectorIndexService;
 }
 namespace data_plane
@@ -129,7 +128,6 @@ namespace rootserver
 class ObMaxIdCacheAdapter;
 class ObPrimaryMajorFreezeService;
 class ObRestoreMajorFreezeService;
-class ObDBMSSchedService;
 class ObDDLServiceLauncher;
 class ObDDLScheduler;
 class ObIRootserverLocalRuntime;
@@ -635,8 +633,6 @@ public:
   storage::ObEmptyReadBucket * empty_read_bucket() { return mods_empty_read_bucket_; }
   transaction::tablelock::ObIInnerConnectionLockRuntime *
       inner_connection_lock_runtime();
-  rootserver::ObDBMSSchedService * dbms_sched_service() { return mods_dbms_sched_service_; }
-  query::ObISchedulerService * scheduler_service();
   query::ObIActiveSnapshotService * active_snapshot_service()
   {
     return &session_mgr_;
@@ -729,7 +725,6 @@ private:
   storage::ObAccessService * mods_access_service_ = nullptr;
   concurrency_control::ObMultiVersionGarbageCollector * mods_multi_version_garbage_collector_ = nullptr;
   storage::ObEmptyReadBucket * mods_empty_read_bucket_ = nullptr;
-  rootserver::ObDBMSSchedService * mods_dbms_sched_service_ = nullptr;
   oceanbase::common::ObOptStatMonitorManager * mods_opt_stat_monitor_manager_ = nullptr;
   omt::ObSrsService * mods_srs_service_ = nullptr;
   ObInternalTableRefreshAdapter internal_table_refresh_adapter_;

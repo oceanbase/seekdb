@@ -23,7 +23,6 @@
 #include "ob_vector_index_util.h"
 #include "rust/sql_parser.h"
 #include "share/rc/ob_server_runtime.h"
-#include "observer/vector_index/ob_vector_index_sched_job_utils.h"
 #include "sql/engine/expr/ob_array_expr_utils.h"
 #include "sql/engine/expr/ob_expr_vector.h"
 #include "sql/engine/ob_exec_context.h"
@@ -4169,7 +4168,6 @@ int ObVectorIndexUtil::generate_index_schema_from_exist_table(
       new_index_schema.set_table_id(new_index_table_id);
       new_index_schema.set_index_status(INDEX_STATUS_UNAVAILABLE);
       new_index_schema.set_table_state_flag(data_table_schema.get_table_state_flag());
-      new_index_schema.set_exec_env(create_index_arg.vidx_refresh_info_.exec_env_);
 
       if (new_index_schema.is_vec_ivf_index()
           && OB_FAIL(reconstruct_ivf_index_schema_in_rebuild(trans, ddl_service, create_index_arg, data_table_schema, new_index_schema))) {
@@ -4179,52 +4177,6 @@ int ObVectorIndexUtil::generate_index_schema_from_exist_table(
   }
   return ret;
 }
-
-int ObVectorIndexUtil::add_dbms_vector_jobs(common::ObISQLClient &sql_client,
-                                            const uint64_t vidx_table_id,
-                                            const common::ObString &exec_env)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::add_vector_index_refresh_job(
-                      sql_client,
-                      vidx_table_id,
-                      exec_env))) {
-  } else if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::add_vector_index_rebuild_job(
-                      sql_client,
-                      vidx_table_id,
-                      exec_env))) {
-  }
-  return ret;
-}
-
-int ObVectorIndexUtil::remove_dbms_vector_jobs(common::ObISQLClient &sql_client,
-                                               const uint64_t vidx_table_id)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::remove_vector_index_refresh_job(
-                     sql_client, vidx_table_id))) {
-  } else if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::remove_vector_index_rebuild_job(
-                     sql_client, vidx_table_id))) {
-  }
-  return ret;
-}
-
-int ObVectorIndexUtil::get_dbms_vector_job_info(common::ObISQLClient &sql_client,
-                                                    const uint64_t vidx_table_id,
-                                                    common::ObIAllocator &allocator,
-                                                    share::schema::ObSchemaGetterGuard &schema_guard,
-                                                    dbms_scheduler::ObDBMSSchedJobInfo &job_info)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(observer::ObVectorIndexSchedJobUtils::get_vector_index_job_info(sql_client,
-                                                                    vidx_table_id,
-                                                                    allocator,
-                                                                    schema_guard,
-                                                                    job_info))) {
-  }
-  return ret;
-}
-
 
 int ObVectorIndexUtil::check_rename_rebuild_confilt(
     share::schema::ObSchemaGetterGuard &schema_guard, 

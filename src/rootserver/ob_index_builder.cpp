@@ -1617,7 +1617,8 @@ int ObIndexBuilder::generate_schema(
   if (OB_SUCC(ret)) {
     schema.set_micro_index_clustered(data_schema.get_micro_index_clustered());
   }
-  if (OB_SUCC(ret) && OB_FAIL(ObDDLService::set_dbms_job_exec_env(arg, schema))) {
+  if (OB_SUCC(ret) && schema.is_vec_delta_buffer_type() && arg.index_type_ != INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL) {
+    ret = OB_ERR_UNEXPECTED;
   }
   return ret;
 }

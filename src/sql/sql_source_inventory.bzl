@@ -1149,7 +1149,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/optimizer/stat/ob_dbms_stats_gather.cpp",
             "src/sql/optimizer/stat/ob_dbms_stats_history_manager.cpp",
             "src/sql/optimizer/stat/ob_dbms_stats_lock_unlock.cpp",
-            "src/sql/optimizer/stat/ob_dbms_stats_maintenance_window.cpp",
             "src/sql/optimizer/stat/ob_dbms_stats_preferences.cpp",
             "src/sql/optimizer/stat/ob_dbms_stats_utils.cpp",
             "src/sql/optimizer/stat/ob_hybrid_hist_estimator.cpp",

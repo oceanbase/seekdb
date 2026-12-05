@@ -2742,25 +2742,19 @@ int ObDbmsStats::async_gather_stats_job_proc(sql::ObExecContext &ctx,
   class AsyncGatherRunningGuard
   {
   public:
-    AsyncGatherRunningGuard(ObOptStatMonitorManager *monitor_mgr,
-                            const int64_t &target_epoch,
-                            const bool &completed)
+    explicit AsyncGatherRunningGuard(ObOptStatMonitorManager *monitor_mgr)
       : monitor_mgr_(monitor_mgr),
-        target_epoch_(target_epoch),
-        completed_(completed),
         acquired_(OB_NOT_NULL(monitor_mgr_) && monitor_mgr_->try_begin_async_gather_stats())
     {}
     ~AsyncGatherRunningGuard()
     {
       if (acquired_) {
-        monitor_mgr_->finish_async_gather_stats(target_epoch_, completed_);
+        monitor_mgr_->finish_async_gather_stats();
       }
     }
     bool acquired() const { return acquired_; }
   private:
     ObOptStatMonitorManager *monitor_mgr_;
-    const int64_t &target_epoch_;
-    const bool &completed_;
     bool acquired_;
   };
 
@@ -2776,7 +2770,7 @@ int ObDbmsStats::async_gather_stats_job_proc(sql::ObExecContext &ctx,
   ObSQLSessionInfo *session = ctx.get_my_session();
   ObOptStatMonitorManager *monitor_mgr =
       share::server_service<ObOptStatMonitorManager>();
-  AsyncGatherRunningGuard running_guard(monitor_mgr, target_epoch, strictly_completed);
+  AsyncGatherRunningGuard running_guard(monitor_mgr);
 
   if (OB_ISNULL(session) || OB_ISNULL(monitor_mgr)) {
     ret = OB_ERR_UNEXPECTED;

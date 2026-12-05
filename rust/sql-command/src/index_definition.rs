@@ -323,7 +323,6 @@ pub enum IndexFinalization<'a> {
     Existence(bool),
     InheritBlockSize,
     VectorMetadata,
-    VectorEnvironment,
     CheckSupport,
     TableDependency,
     UdtDependencies,
@@ -439,7 +438,6 @@ pub fn bind_create_index<S: IndexDefinitionService>(
         if service.is_view() {
             return Err(VectorOnView);
         }
-        service.finalize(VectorEnvironment).map_err(Semantic)?;
     }
     service.finalize(CheckSupport).map_err(Semantic)?;
     service.finalize(TableDependency).map_err(Semantic)?;
@@ -652,7 +650,6 @@ mod tests {
                 IndexFinalization::Existence(false) => "existence",
                 IndexFinalization::InheritBlockSize => "inherit block size",
                 IndexFinalization::VectorMetadata => "vector metadata",
-                IndexFinalization::VectorEnvironment => "vector environment",
                 IndexFinalization::CheckSupport => "check support",
                 IndexFinalization::TableDependency => "table dependency",
                 IndexFinalization::UdtDependencies => "udt dependencies",

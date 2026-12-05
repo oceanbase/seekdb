@@ -20456,19 +20456,6 @@ ObDDLSQLTransaction::~ObDDLSQLTransaction()
   }
 }
 
-int ObDDLService::set_dbms_job_exec_env(const obcall::ObCreateIndexArg &create_index_arg,
-                                        ObTableSchema& vidx_table_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_LIKELY(!vidx_table_schema.is_vec_delta_buffer_type())) {
-    // do nothing
-  } else if (OB_UNLIKELY(create_index_arg.index_type_ != INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(vidx_table_schema.set_exec_env(create_index_arg.vidx_refresh_info_.exec_env_))) {
-  }
-  return ret;
-}
-
 /*
  * @description:
  * start transaction for DDL, lock and check schema has refreshed

@@ -358,17 +358,6 @@ int IndexDefinitionAdapter::finalize(IndexFinalizationStep step)
         index.index_schema_.set_index_params(resolver.index_params_);
       }
       break;
-    case IndexFinalizationStep::VectorEnvironment: {
-      int64_t pos = 0;
-      char *buf = static_cast<char *>(resolver.allocator_->alloc(OB_MAX_PROC_ENV_LENGTH));
-      if (OB_ISNULL(buf)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(ObExecEnv::gen_exec_env(*resolver.session_info_, buf, OB_MAX_PROC_ENV_LENGTH, pos))) {
-      } else {
-        index.vidx_refresh_info_.exec_env_.assign_ptr(buf, pos);
-      }
-      break;
-    }
     case IndexFinalizationStep::CheckSupport:
       if (OB_FAIL(share::ObFtsIndexBuilderUtil::check_supportability_for_building_index(table, &index))) {
         LOG_WARN("fail to check supportability for building index", K(table), K(index));

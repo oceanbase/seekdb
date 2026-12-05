@@ -24,8 +24,6 @@
 #include "share/ob_schema_status_proxy.h"
 #include "share/ob_core_table_cells.h"
 #include "storage/tx/ob_trans_service.h"
-#include "query/scheduler/ob_scheduler_service.h"
-#include "sql/optimizer/stat/ob_dbms_stats_maintenance_window.h"
 #include "sql/optimizer/stat/ob_dbms_stats_preferences.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_share_util.h"
@@ -285,35 +283,6 @@ int init_runtime_databases(const ObServerRuntimeSchema &runtime, ObMultiVersionS
   return ret;
 }
 
-struct InitialSchedulerJobs
-{
-  const RuntimeBootstrapCatalog &catalog;
-  query::ObISchedulerService &scheduler;
-
-  static int insert(void *context, int64_t job_id, const dbms_scheduler::ObDBMSSchedJobInfo &job)
-  {
-    auto &self = *static_cast<InitialSchedulerJobs *>(context);
-    int ret = OB_SUCCESS;
-    ObArenaAllocator arena("BootstrapJob");
-    BootstrapCatalogFields fields(arena);
-    BootstrapCatalogRow rows[2]{};
-    ObSEArray<int64_t, 2> indexes;
-    const int64_t now = ObTimeUtility::current_time();
-    if (OB_FAIL(self.scheduler.gen_bootstrap_job_fields(0, job, now, fields))) {
-    } else if (OB_FAIL(fields.copy_row(rows[0]))) {
-    } else {
-      fields.reset();
-      if (OB_FAIL(self.scheduler.gen_bootstrap_job_fields(job_id, job, now, fields))) {
-      } else if (OB_FAIL(fields.copy_row(rows[1]))) {
-      } else if (OB_FAIL(indexes.push_back(0))) {
-      } else if (OB_FAIL(indexes.push_back(1))) {
-      } else if (OB_FAIL(self.catalog.insert(OB_ALL_SCHEDULER_JOB_TID, ObArrayWrap<BootstrapCatalogRow>(rows, 2), indexes))) {
-      }
-    }
-    return ret;
-  }
-};
-
 int insert_initial_stat_preferences(const RuntimeBootstrapCatalog &catalog,
     const ObIArray<InitialStatPreference> &preferences)
 {
@@ -342,17 +311,12 @@ int insert_initial_stat_preferences(const RuntimeBootstrapCatalog &catalog,
   return ret;
 }
 
-int init_runtime_optimizer_stats(const RuntimeBootstrapCatalog &catalog, const ObSysVariableSchema &variables,
-    query::ObISchedulerService &scheduler)
+int init_runtime_optimizer_stats(const RuntimeBootstrapCatalog &catalog)
 {
   int ret = OB_SUCCESS;
   ObSEArray<InitialStatPreference, 32> preferences;
   if (OB_FAIL(ObDbmsStatsPreferences::get_initial_global_preferences(preferences))) {
-  } else {
-    InitialSchedulerJobs jobs{catalog, scheduler};
-    if (OB_FAIL(ObDbmsStatsMaintenanceWindow::visit_initial_jobs(variables, &InitialSchedulerJobs::insert, &jobs))) {
-    } else if (OB_FAIL(insert_initial_stat_preferences(catalog, preferences))) {
-    }
+  } else if (OB_FAIL(insert_initial_stat_preferences(catalog, preferences))) {
   }
   return ret;
 }
@@ -499,12 +463,9 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
     const ObIArray<ObTableSchema> &table_schemas)
 {
   int ret = OB_SUCCESS;
-  auto *scheduler = share::server_service<query::ObISchedulerService>();
   ObSchemaStatusProxy *schema_status_proxy = GCTX.schema_status_proxy_;
   ObRefreshSchemaStatus runtime_status(OB_INVALID_TIMESTAMP, OB_INVALID_VERSION);
   if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_ISNULL(scheduler)) {
-    ret = OB_NOT_INIT;
   } else if (OB_ISNULL(schema_status_proxy)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_status_proxy->set_runtime_schema_status(runtime_status))) {
@@ -521,7 +482,7 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
         if (OB_FAIL(init_system_variables(runtime_schema, sys_variable))) {
         } else if (OB_FAIL(insert_bootstrap_system_variables(sys_variable, schema_version, catalog))) {
         } else if (OB_FAIL(init_runtime_databases(runtime_schema, *schema_service_, catalog))) {
-        } else if (OB_FAIL(init_runtime_optimizer_stats(catalog, sys_variable, *scheduler))) {
+        } else if (OB_FAIL(init_runtime_optimizer_stats(catalog))) {
         } else if (OB_FAIL(insert_initial_user(catalog, *schema_service_))) {
         } else if (OB_FAIL(insert_initial_freeze(catalog))) {
         } else if (OB_FAIL(insert_initial_srs(catalog))) {
@@ -533,9 +494,6 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
       LOG_INFO("finish runtime bootstrap transaction", "is_commit", OB_SUCC(ret), K(ret));
       return ret;
     });
-    if (OB_SUCC(ret)) {
-      scheduler->notify_scheduler();
-    }
   }
   return ret;
 }

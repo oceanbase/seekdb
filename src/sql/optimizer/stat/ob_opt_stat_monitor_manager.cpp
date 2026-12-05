@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX COMMON
 #include "ob_opt_stat_monitor_manager.h"
+#include "share/ob_dml_sql_splicer.h"
 #include <inttypes.h>
 #include "share/ob_ex_rpc.h"
 #include "share/rc/ob_server_runtime.h"
@@ -23,8 +24,6 @@
 #include "share/ob_server_struct.h"
 #include "sql/ob_sql_init.h"
 #include "share/ob_sql_client_decorator.h"
-#include "query/scheduler/ob_scheduler_service.h"
-#include "sql/optimizer/stat/ob_dbms_stats_maintenance_window.h"
 #include "sql/optimizer/stat/ob_dbms_stats_utils.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
 #include "query/optimizer/stat/ob_optimizer_stat_service.h"
@@ -140,8 +139,6 @@ int ObOptStatMonitorManager::init()
     inited_ = true;
     mysql_proxy_ = GCTX.sql_proxy_;
     monitor_modified_epoch_.store(0, std::memory_order_release);
-    completed_gather_epoch_.store(INVALID_GATHER_EPOCH, std::memory_order_release);
-    async_gather_scheduled_.store(false, std::memory_order_release);
     async_gather_running_.store(false, std::memory_order_release);
     destroyed_ = false;
   }
@@ -338,24 +335,10 @@ int ObOptStatMonitorManager::run_periodic_maintenance_once()
 {
   int ret = OB_SUCCESS;
   bool write_enabled = false;
-  bool is_async_job_available = false;
-  int64_t flushed_dml_epoch = INVALID_GATHER_EPOCH;
   if (OB_FAIL(ObShareUtil::is_server_write_enabled(write_enabled))) {
     LOG_WARN("failed to check server role", K(ret));
-  } else if (!write_enabled) {
-    // do nothing
-  } else if (OB_FAIL(maintain_opt_stat_monitoring_info(&flushed_dml_epoch))) {
+  } else if (write_enabled && OB_FAIL(maintain_opt_stat_monitoring_info())) {
     LOG_WARN("failed to maintain opt stat monitoring info", K(ret));
-  } else if (!has_pending_async_gather_stats()) {
-    LOG_TRACE("skip async gather stats without pending monitoring changes",
-              K(flushed_dml_epoch));
-  } else if (OB_FAIL(ObDbmsStatsMaintenanceWindow::check_async_gather_stats_job_available(
-      mysql_proxy_, is_async_job_available))) {
-    LOG_WARN("failed to check async gather stats job switch", K(ret));
-  } else if (!is_async_job_available) {
-    LOG_TRACE("async gather stats job is disabled or missing");
-  } else if (OB_FAIL(schedule_async_gather_stats_())) {
-    LOG_WARN("failed to schedule async gather stats", K(ret));
   }
   return ret;
 }
@@ -367,68 +350,9 @@ bool ObOptStatMonitorManager::try_begin_async_gather_stats()
       expected, true, std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
-void ObOptStatMonitorManager::finish_async_gather_stats(const int64_t target_epoch,
-                                                        const bool completed)
+void ObOptStatMonitorManager::finish_async_gather_stats()
 {
-  if (completed && target_epoch >= 0) {
-    int64_t current = completed_gather_epoch_.load(std::memory_order_acquire);
-    while (target_epoch > current
-           && !completed_gather_epoch_.compare_exchange_weak(
-               current, target_epoch, std::memory_order_acq_rel, std::memory_order_acquire)) {
-      // retry with refreshed current value
-    }
-  }
   async_gather_running_.store(false, std::memory_order_release);
-}
-
-bool ObOptStatMonitorManager::has_pending_async_gather_stats() const
-{
-  const int64_t completed_epoch = completed_gather_epoch_.load(std::memory_order_acquire);
-  const int64_t modified_epoch = monitor_modified_epoch_.load(std::memory_order_acquire);
-  return INVALID_GATHER_EPOCH == completed_epoch || completed_epoch < modified_epoch;
-}
-
-int ObOptStatMonitorManager::schedule_async_gather_stats_()
-{
-  int ret = OB_SUCCESS;
-  bool expected = false;
-  if (async_gather_running_.load(std::memory_order_acquire)) {
-    LOG_TRACE("async gather stats is already running");
-  } else if (!async_gather_scheduled_.compare_exchange_strong(
-      expected, true, std::memory_order_acq_rel, std::memory_order_acquire)) {
-    LOG_TRACE("async gather stats has already been scheduled");
-  } else {
-    ret = ex_rpc::async_call_internal([]() {
-      SERVER_MODULE_SCOPE {
-        ObOptStatMonitorManager *monitor_mgr =
-            share::server_service<ObOptStatMonitorManager>();
-        if (OB_NOT_NULL(monitor_mgr)) {
-          (void)monitor_mgr->run_timer_driven_async_gather_stats_();
-        }
-      }
-    });
-    if (OB_FAIL(ret)) {
-      async_gather_scheduled_.store(false, std::memory_order_release);
-      LOG_WARN("failed to dispatch async gather stats", K(ret));
-    }
-  }
-  return ret;
-}
-
-int ObOptStatMonitorManager::run_timer_driven_async_gather_stats_()
-{
-  int ret = OB_SUCCESS;
-  query::ObISchedulerService *scheduler =
-      share::server_service<query::ObISchedulerService>();
-  if (OB_ISNULL(scheduler)) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("scheduler service is not initialized", K(ret));
-  } else if (OB_FAIL(scheduler->run_timer_driven_job(
-      ObString("ASYNC_GATHER_STATS_JOB_PROC")))) {
-    LOG_WARN("failed to execute timer-driven async gather stats", K(ret));
-  }
-  async_gather_scheduled_.store(false, std::memory_order_release);
-  return ret;
 }
 
 int ObOptStatMonitorManager::update_column_usage_info(const bool with_check)
@@ -1002,13 +926,6 @@ int ObOptStatMonitorManager::server_module_start(ObOptStatMonitorManager* &optst
 {
   int ret = OB_SUCCESS;
   if (OB_LIKELY(nullptr != optstat_monitor_mgr)) {
-    int migrate_ret = ObDbmsStatsMaintenanceWindow::ensure_async_gather_stats_job_timer_driven(
-        optstat_monitor_mgr->mysql_proxy_);
-    if (OB_SUCCESS != migrate_ret) {
-      // The generic scheduler also recognizes the legacy job name, so a
-      // transient migration failure must not prevent server startup.
-      LOG_WARN("failed to migrate async gather stats job flag", K(migrate_ret));
-    }
     if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::share::ObISharedTimer>()->schedule(
         optstat_monitor_mgr->get_flush_all_task(),
         ObOptStatMonitorFlushAllTask::FLUSH_INTERVAL, true))) {

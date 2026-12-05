@@ -1264,14 +1264,6 @@
   edit_level: DYNAMIC_EFFECTIVE
   description: "enable px task ordered coord"
 
-- name: job_queue_processes
-  type: INT
-  default: "1000"
-  range: "[0,16384]"
-  section: OBSERVER
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "specifies the maximum number of job slaves per instance that can be created for the execution of DBMS_JOB and DBMS_SCHEDULER jobs."
-
 - name: _enable_block_file_punch_hole
   type: BOOL
   default: "False"

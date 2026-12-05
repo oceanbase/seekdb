@@ -17,8 +17,6 @@ pub(crate) trait SchemaWriter {
 
     fn lock_dictionary(&mut self, slot: usize) -> Result<(), Self::Error>;
     fn stamp_version(&mut self, slot: usize) -> Result<(), Self::Error>;
-    fn is_vector_delta(&self, slot: usize) -> bool;
-    fn add_vector_jobs(&mut self, slot: usize) -> Result<(), Self::Error>;
     fn write_batch(&mut self) -> Result<(), Self::Error>;
 }
 
@@ -29,9 +27,6 @@ pub(crate) fn persist_schemas<C: SchemaWriter>(
     for slot in 0..schemas {
         catalog.lock_dictionary(slot)?;
         catalog.stamp_version(slot)?;
-        if catalog.is_vector_delta(slot) {
-            catalog.add_vector_jobs(slot)?;
-        }
     }
     catalog.write_batch()
 }
@@ -86,7 +81,6 @@ mod tests {
     enum Effect {
         Lock(usize),
         Stamp(usize),
-        Jobs(usize),
         WriteSchemas,
         Local(usize),
         Global(usize),
@@ -99,7 +93,6 @@ mod tests {
     #[derive(Default)]
     struct Fixture {
         calls: Vec<Effect>,
-        fail_jobs: bool,
         fail_versions: bool,
     }
 
@@ -114,19 +107,6 @@ mod tests {
         fn stamp_version(&mut self, slot: usize) -> Result<(), Self::Error> {
             self.calls.push(Effect::Stamp(slot));
             Ok(())
-        }
-
-        fn is_vector_delta(&self, slot: usize) -> bool {
-            slot == 1
-        }
-
-        fn add_vector_jobs(&mut self, slot: usize) -> Result<(), Self::Error> {
-            self.calls.push(Effect::Jobs(slot));
-            if self.fail_jobs {
-                Err("jobs")
-            } else {
-                Ok(())
-            }
         }
 
         fn write_batch(&mut self) -> Result<(), Self::Error> {
@@ -181,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_batch_follows_dictionary_versions_and_vector_jobs() {
+    fn schema_batch_follows_dictionary_versions() {
         use Effect::*;
         let mut fixture = Fixture::default();
         assert_eq!(persist_schemas(&mut fixture, 3), Ok(()));
@@ -192,20 +172,10 @@ mod tests {
                 Stamp(0),
                 Lock(1),
                 Stamp(1),
-                Jobs(1),
                 Lock(2),
                 Stamp(2),
                 WriteSchemas
             ]
-        );
-        let mut fixture = Fixture {
-            fail_jobs: true,
-            ..Fixture::default()
-        };
-        assert_eq!(persist_schemas(&mut fixture, 3), Err("jobs"));
-        assert_eq!(
-            fixture.calls,
-            [Lock(0), Stamp(0), Lock(1), Stamp(1), Jobs(1)]
         );
     }
 

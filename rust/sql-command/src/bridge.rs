@@ -1925,7 +1925,6 @@ mod ffi {
     enum IndexFinalizationStep {
         InheritBlockSize,
         VectorMetadata,
-        VectorEnvironment,
         CheckSupport,
         TableDependency,
         UdtDependencies,
@@ -6552,8 +6551,6 @@ mod ffi {
         type CreateSchemaCatalog;
         fn lock_create_dictionary(catalog: Pin<&mut CreateSchemaCatalog>, slot: usize) -> i32;
         fn stamp_create_schema_version(catalog: Pin<&mut CreateSchemaCatalog>, slot: usize) -> i32;
-        fn create_schema_is_vector_delta(catalog: &CreateSchemaCatalog, slot: usize) -> bool;
-        fn add_create_vector_jobs(catalog: Pin<&mut CreateSchemaCatalog>, slot: usize) -> i32;
         fn write_create_schema_batch(catalog: Pin<&mut CreateSchemaCatalog>) -> i32;
         type CreateTabletCatalog;
         fn read_create_tablet_facts(catalog: &CreateTabletCatalog, slot: usize) -> CreateTabletFacts;
@@ -11580,14 +11577,6 @@ impl crate::create_persistence::SchemaWriter for CreateSchemaWriter<'_> {
         service_result(ffi::stamp_create_schema_version(self.0.as_mut(), slot))
     }
 
-    fn is_vector_delta(&self, slot: usize) -> bool {
-        ffi::create_schema_is_vector_delta(&self.0, slot)
-    }
-
-    fn add_vector_jobs(&mut self, slot: usize) -> Result<(), i32> {
-        service_result(ffi::add_create_vector_jobs(self.0.as_mut(), slot))
-    }
-
     fn write_batch(&mut self) -> Result<(), i32> {
         service_result(ffi::write_create_schema_batch(self.0.as_mut()))
     }
@@ -13049,7 +13038,6 @@ impl IndexDefinitionService for IndexDefinitionCapability<'_, '_> {
             }
             IndexFinalization::InheritBlockSize => Step::InheritBlockSize,
             IndexFinalization::VectorMetadata => Step::VectorMetadata,
-            IndexFinalization::VectorEnvironment => Step::VectorEnvironment,
             IndexFinalization::CheckSupport => Step::CheckSupport,
             IndexFinalization::TableDependency => Step::TableDependency,
             IndexFinalization::UdtDependencies => Step::UdtDependencies,

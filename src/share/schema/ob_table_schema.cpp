@@ -1609,7 +1609,6 @@ ObTableSchema::ObTableSchema(ObIAllocator *allocator)
     micro_block_format_version_(DEFAULT_MICRO_BLOCK_FORMAT_VERSION),
     micro_index_clustered_(false),
     index_params_(),
-    exec_env_(),
     semistruct_encoding_type_()
 {
   reset();
@@ -1784,9 +1783,6 @@ int ObTableSchema::assign(const ObTableSchema &src_schema)
 
 
   if (OB_SUCC(ret) && OB_FAIL(deep_copy_str(src_schema.index_params_, index_params_))) {
-  }
-
-  if (OB_SUCC(ret) && OB_FAIL(deep_copy_str(src_schema.exec_env_, exec_env_))) {
   }
 
   if (OB_SUCC(ret)) {
@@ -2890,7 +2886,6 @@ void ObTableSchema::reset()
   table_flags_ = 0;
 
   index_params_.reset();
-  exec_env_.reset();
   name_generated_type_ = GENERATED_TYPE_UNKNOWN;
   lob_inrow_threshold_ = OB_DEFAULT_LOB_INROW_THRESHOLD;
   auto_increment_cache_size_ = 0;
@@ -4607,7 +4602,6 @@ int64_t ObTableSchema::to_string(char *buf, const int64_t buf_len) const
     K_(lob_inrow_threshold),
     K_(auto_increment_cache_size),
     K_(index_params),
-    K_(exec_env),
     K_(semistruct_encoding_type));
   J_OBJ_END();
 

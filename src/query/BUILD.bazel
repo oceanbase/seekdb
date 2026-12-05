@@ -273,27 +273,6 @@ cc_library(
 )
 
 cc_library(
-    name = "scheduler_interface",
-    srcs = ["scheduler/ob_scheduler_job.cpp"],
-    hdrs = [
-        "api/query/scheduler/ob_scheduler_job.h",
-        "api/query/scheduler/ob_scheduler_service.h",
-    ],
-    textual_hdrs = ["api/query/scheduler/ob_scheduler_func_type.h"],
-    deps = [
-        "//src/oblib:oblib_foundation",
-    ],
-    includes = ["api"],
-    features = ["layering_check"],
-    tags = ["manual"],
-    visibility = ["//src:__subpackages__"],
-    implementation_deps = [
-        "//src/oblib:oblib_base",
-        "//src/oblib:oblib_common",
-    ],
-)
-
-cc_library(
     name = "plan_cache_access_service",
     hdrs = ["api/query/plan_cache/ob_plan_cache_access_service.h"],
     deps = [

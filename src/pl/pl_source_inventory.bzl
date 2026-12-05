@@ -45,7 +45,6 @@ PL_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/pl/sys_package/ob_dbms_stats.cpp",
-            "src/pl/sys_package/ob_dbms_scheduler_mysql.cpp",
             "src/pl/sys_package/ob_dbms_application.cpp",
             "src/pl/sys_package/ob_dbms_session.cpp",
             "src/pl/sys_package/ob_dbms_monitor.cpp",

@@ -57,10 +57,6 @@ namespace observer
 {
 class ObSqlEndTransCb;
 }
-namespace dbms_scheduler
-{
-class ObDBMSSchedJobInfo;
-}
 namespace pl
 {
 class ObPLPackageState;
@@ -991,8 +987,6 @@ public:
   bool is_pl_prepare_stage() const;
   inline ObExecutingSqlStatRecord& get_executing_sql_stat_record() {return executing_sql_stat_record_; }
   int sql_sess_record_sql_stat_start_value(ObExecutingSqlStatRecord& executing_sqlstat);
-  dbms_scheduler::ObDBMSSchedJobInfo *get_job_info() const { return job_info_; }
-  void set_job_info(dbms_scheduler::ObDBMSSchedJobInfo *job_info) { job_info_ = job_info; }
 private:
   //save the current sql exec context in session
   //and remove the record when the SQL execution ends
@@ -1002,7 +996,6 @@ private:
   int64_t in_bytes_;
   int64_t out_bytes_;
   share::schema::ObUserLoginInfo login_info_;
-  dbms_scheduler::ObDBMSSchedJobInfo *job_info_; // dbms_scheduler related.
   void *iter_cache_;
   void *tx_ctx_cache_;
   common::ObString audit_filter_name_;

@@ -55,10 +55,6 @@ class ObRawExpr;
 class ObSQLSessionInfo;
 class ObSqlSchemaGuard;
 }
-namespace dbms_scheduler
-{
-class ObDBMSSchedJobInfo;
-}
 namespace query
 {
 class ObIVectorIndexService;
@@ -763,16 +759,6 @@ public:
       rootserver::ObDDLService &ddl_service,
       const schema::ObTableSchema &origin_table_schema,
       const ObString &ori_index_name);
-  static int add_dbms_vector_jobs(common::ObISQLClient &sql_client,
-                                  const uint64_t vidx_table_id,
-                                  const common::ObString &exec_env);
-  static int remove_dbms_vector_jobs(common::ObISQLClient &sql_client,
-                                     const uint64_t vidx_table_id);
-  static int get_dbms_vector_job_info(common::ObISQLClient &sql_client,
-                                      const uint64_t vidx_table_id,
-                                      common::ObIAllocator &allocator,
-                                      share::schema::ObSchemaGetterGuard &schema_guard,
-                                      dbms_scheduler::ObDBMSSchedJobInfo &job_info);
   static bool has_multi_index_on_same_column(
       ObIArray<uint64_t> &vec_index_cols,
       const uint64_t col_id);

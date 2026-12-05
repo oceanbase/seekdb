@@ -40,7 +40,6 @@
 #include "observer/ob_req_time_service.h"
 #include "observer/omt/ob_ai_service.h"
 #include "observer/ai_service/ob_ai_service_executor.h"
-#include "observer/dbms_scheduler/ob_dbms_sched_service.h"
 #include "storage/lob/ob_lob_manager.h"
 #include "storage/compaction/ob_freeze_info_mgr.h"
 #include "share/ob_freeze_info_proxy.h"
@@ -214,11 +213,6 @@ sql::ObSQLSessionMgr *get_observer_sql_session_mgr()
 sql::ObSql *get_observer_sql_engine()
 {
   return &ObServer::get_instance().get_sql_engine();
-}
-
-query::ObISchedulerService *ObServer::scheduler_service()
-{
-  return mods_dbms_sched_service_;
 }
 
 int ObServer::get_or_insert_schedule_info(

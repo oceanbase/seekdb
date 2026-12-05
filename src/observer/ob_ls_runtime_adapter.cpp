@@ -19,7 +19,6 @@
 #include "observer/ob_ls_runtime_adapter.h"
 
 #include "data_plane/ob_log_service_handler.h"
-#include "observer/dbms_scheduler/ob_dbms_sched_service.h"
 #include "observer/vector_index/ob_plugin_vector_index_scheduler.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "rootserver/ddl_task/ob_ddl_scheduler.h"
@@ -52,7 +51,6 @@ int set_log_service_handler(
 
 ObLSRuntimeAdapter::ObLSRuntimeAdapter()
   : primary_major_freeze_service_(nullptr),
-    dbms_sched_service_(nullptr),
     ddl_scheduler_(nullptr),
     ddl_service_launcher_(nullptr),
     vector_index_service_(nullptr)
@@ -61,13 +59,11 @@ ObLSRuntimeAdapter::ObLSRuntimeAdapter()
 
 int ObLSRuntimeAdapter::init(
     rootserver::ObPrimaryMajorFreezeService &primary_major_freeze_service,
-    rootserver::ObDBMSSchedService &dbms_sched_service,
     rootserver::ObDDLScheduler &ddl_scheduler,
     rootserver::ObDDLServiceLauncher &ddl_service_launcher,
     share::ObPluginVectorIndexService &vector_index_service)
 {
   primary_major_freeze_service_ = &primary_major_freeze_service;
-  dbms_sched_service_ = &dbms_sched_service;
   ddl_scheduler_ = &ddl_scheduler;
   ddl_service_launcher_ = &ddl_service_launcher;
   vector_index_service_ = &vector_index_service;
@@ -82,9 +78,6 @@ int ObLSRuntimeAdapter::resolve_log_handler(
   switch (static_cast<logservice::ObLogBaseType>(log_type)) {
     case logservice::MAJOR_FREEZE_LOG_BASE_TYPE:
       ret = set_log_service_handler(primary_major_freeze_service_, handler);
-      break;
-    case logservice::DBMS_SCHEDULER_LOG_BASE_TYPE:
-      ret = set_log_service_handler(dbms_sched_service_, handler);
       break;
     case logservice::SYS_DDL_SCHEDULER_LOG_BASE_TYPE:
       ret = set_log_service_handler(ddl_scheduler_, handler);
