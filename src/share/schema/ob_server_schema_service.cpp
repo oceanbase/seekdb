@@ -1558,7 +1558,7 @@ int ObServerSchemaService::fetch_increment_schemas(
     const ObRefreshSchemaStatus &schema_status,
     const AllSchemaKeys &all_keys,
     const int64_t schema_version,
-    ObISQLClient &sql_client,
+    ObMySQLProxy &sql_client,
     AllSimpleIncrementSchema &simple_incre_schemas)
 {
   int ret = OB_SUCCESS;
@@ -1769,7 +1769,7 @@ APPLY_SCHEMA_TO_CACHE_IMPL(ObPrivMgr, obj_mysql_priv, ObObjMysqlPriv, ObjMysqlPr
 APPLY_SCHEMA_TO_CACHE_IMPL(ObMockFKParentTableMgr, mock_fk_parent_table, ObSimpleMockFKParentTableSchema, MockFKParentTableKeys);
 APPLY_SCHEMA_TO_CACHE_IMPL(ObSchemaMgr, ai_model, ObAiModelSchema, AiModelKeys);
 
-int ObServerSchemaService::update_schema_mgr(ObISQLClient &sql_client,
+int ObServerSchemaService::update_schema_mgr(ObMySQLProxy &sql_client,
                                              const ObRefreshSchemaStatus &schema_status,
                                              ObSchemaMgr &schema_mgr,
                                              const int64_t schema_version,
@@ -1855,7 +1855,7 @@ int ObServerSchemaService::fallback_schema_mgr(
   } else if (OB_INVALID_VERSION == schema_version) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObISQLClient &sql_client = *sql_proxy_;
+    ObMySQLProxy &sql_client = *sql_proxy_;
     SMART_VAR(AllSchemaKeys, all_keys) {
       int64_t start_ver = OB_INVALID_VERSION;
       int64_t end_ver = OB_INVALID_VERSION;
@@ -2307,7 +2307,7 @@ int ObServerSchemaService::refresh_full_schema(
         } else if (retry_count > 0) {
           LOG_WARN("refresh_full_schema failed, retry", K(schema_status), K(retry_count));
         }
-        ObISQLClient &sql_client = *sql_proxy_;
+        ObMySQLProxy &sql_client = *sql_proxy_;
         // refresh core table schemas
         if (OB_SUCC(ret) && core_schema_change) {
           if (OB_FAIL(schema_service_->get_core_version(core_schema_version))) {
@@ -2590,7 +2590,7 @@ int ObServerSchemaService::refresh_increment_sys_schema_(
 
 int ObServerSchemaService::refresh_increment_all_schema_(
       const ObRefreshSchemaStatus &schema_status,
-      ObISQLClient &sql_client,
+      ObMySQLProxy &sql_client,
       const int64_t &core_schema_version,
       const int64_t &schema_version_in_inner_table,
       const int64_t &local_schema_version,
@@ -2663,7 +2663,7 @@ int ObServerSchemaService::refresh_increment_schema(
           break;
         }
       }
-      ObISQLClient &sql_client = *sql_proxy_;
+      ObMySQLProxy &sql_client = *sql_proxy_;
       if (OB_FAIL(check_need_refresh_increment_sys_schema_(
               local_schema_version, core_schema_version, core_schema_change, sys_schema_change))) {
       } else if (core_schema_change && OB_FAIL(refresh_increment_core_schema_(schema_status,
@@ -2871,7 +2871,7 @@ int ObServerSchemaService::add_sys_variable_schema_to_cache(
 
 // new schema full refresh
 int ObServerSchemaService::refresh_runtime_full_schema(
-    ObISQLClient &sql_client,
+    ObMySQLProxy &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
     common::ObIArray<share::schema::ObTableSchema> *table_schemas)

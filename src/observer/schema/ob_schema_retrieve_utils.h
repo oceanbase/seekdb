@@ -486,25 +486,8 @@ public:
   template<typename T>
   static int fill_foreign_key_column_info(T &result, int64_t &child_column_id, int64_t &parent_column_id, bool &is_deleted);
 
-  template<typename T>
-  static int retrieve_simple_foreign_key_info(T &result, ObArray<ObSimpleTableSchemaV2 *> &table_schema_array);
 
-  template<typename T>
-  static int get_foreign_key_id_and_name(T &result,
-                                         bool &is_deleted,
-                                         uint64_t &fk_id,
-                                         ObString &fk_name,
-                                         uint64_t &table_id);
-  template<typename T>
-  static int retrieve_simple_constraint_info(T &result, ObArray<ObSimpleTableSchemaV2 *> &table_schema_array);
 
-  template<typename T>
-  static int get_constraint_id_and_name(T &result,
-                                        bool &is_deleted,
-                                        uint64_t &cst_id,
-                                        ObString &cst_name,
-                                        uint64_t &table_id,
-                                        ObConstraintType &cst_type);
   template<typename T>
   static int retrieve_role_grantee_map_schema(T &result,
       const bool is_fetch_role,

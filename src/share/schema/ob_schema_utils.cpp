@@ -519,7 +519,7 @@ int64_t ObSchemaUtils::get_inner_table_sys_schema_version(ObIArray<ObTableSchema
 
 int ObSchemaUtils::batch_get_latest_table_schemas(
     ObMultiVersionSchemaService *schema_service,
-    common::ObISQLClient &sql_client,
+    common::ObMySQLProxy &sql_client,
     common::ObIAllocator &allocator,
     const common::ObIArray<ObObjectID> &table_ids,
     common::ObIArray<ObSimpleTableSchemaV2 *> &table_schemas)
@@ -539,7 +539,7 @@ int ObSchemaUtils::batch_get_latest_table_schemas(
 
 int ObSchemaUtils::batch_get_table_schemas_by_version(
     ObMultiVersionSchemaService *multi_version_schema_service,
-    common::ObISQLClient &sql_client,
+    common::ObMySQLProxy &sql_client,
     common::ObIAllocator &allocator,
     const int64_t schema_version,
     const common::ObIArray<ObObjectID> &table_ids,
@@ -592,7 +592,7 @@ int ObSchemaUtils::batch_get_table_schemas_by_version(
 
 int ObSchemaUtils::get_latest_table_schema(
     ObMultiVersionSchemaService *schema_service,
-    common::ObISQLClient &sql_client,
+    common::ObMySQLProxy &sql_client,
     common::ObIAllocator &allocator,
     const ObObjectID &table_id,
     ObSimpleTableSchemaV2 *&table_schema)
@@ -668,7 +668,7 @@ int ObSchemaUtils::batch_get_table_schemas_from_cache_(
 
 int ObSchemaUtils::batch_get_table_schemas_from_inner_table_(
     ObMultiVersionSchemaService *multi_version_schema_service,
-    common::ObISQLClient &sql_client,
+    common::ObMySQLProxy &sql_client,
     common::ObIAllocator &allocator,
     const int64_t schema_version,
     common::ObArray<SchemaKey> &need_refresh_table_schema_keys,

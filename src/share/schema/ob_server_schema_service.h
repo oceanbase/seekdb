@@ -770,13 +770,13 @@ private:
       const int64_t &schema_version_in_inner_table);
   int refresh_increment_all_schema_(
       const ObRefreshSchemaStatus &schema_status,
-      ObISQLClient &sql_client,
+      ObMySQLProxy &sql_client,
       const int64_t &core_schema_version,
       const int64_t &schema_version_in_inner_table,
       const int64_t &local_schema_version,
       ObSchemaMgr *&schema_mgr_for_cache);
   int refresh_runtime_full_schema(
-      common::ObISQLClient &sql_client,
+      common::ObMySQLProxy &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t schema_version,
       common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
@@ -846,7 +846,7 @@ private:
       const ObSchemaMgr &schema_mgr,
       const ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
       AllSchemaKeys &schema_keys);
-  int update_schema_mgr(common::ObISQLClient &sql_client,
+  int update_schema_mgr(common::ObMySQLProxy &sql_client,
                         const ObRefreshSchemaStatus &schema_status,
                         ObSchemaMgr &schema_mgr,
                         const int64_t schema_version,
@@ -854,14 +854,10 @@ private:
   int add_sys_variable_schemas_to_cache(
       const SysVariableKeys &sys_variable_keys,
       common::ObISQLClient &sql_client);
-  int fetch_increment_schemas(const AllSchemaKeys &all_keys,
-                              const int64_t schema_version,
-                              common::ObISQLClient &sql_client,
-                              AllSimpleIncrementSchema &simple_incre_schemas);
   int fetch_increment_schemas(const ObRefreshSchemaStatus &schema_status,
                               const AllSchemaKeys &all_keys,
                               const int64_t schema_version,
-                              common::ObISQLClient &sql_client,
+                              common::ObMySQLProxy &sql_client,
                               AllSimpleIncrementSchema &simple_incre_schemas);
   int apply_increment_schema_to_cache(const AllSchemaKeys &all_keys,
                                       const AllSimpleIncrementSchema &simple_incre_schemas,

@@ -109,12 +109,8 @@
 #define FETCH_ALL_CONSTRAINT_COLUMN_HISTORY_SQL \
   "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
 
-#define FETCH_TABLE_ID_AND_NAME_FROM_ALL_FOREIGN_KEY_SQL \
-  "SELECT is_deleted, foreign_key_id, child_table_id, foreign_key_name FROM %s WHERE 0 = %" PRIu64 " %% 1"
 // foreign key end
 
-#define FETCH_TABLE_ID_AND_CST_NAME_FROM_ALL_CONSTRAINT_HISTORY_SQL \
-  "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
 
 #define FETCH_RECYCLE_TABLE_OBJECT \
     "SELECT table_name, database_id FROM %s \
@@ -697,7 +693,7 @@ int ObSchemaServiceSQLImpl::get_sys_variable(
 }
 
 #define GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DEFINE(SCHEMA, SCHEMA_TYPE) \
-  int ObSchemaServiceSQLImpl::get_all_##SCHEMA##s(ObISQLClient &client, \
+  int ObSchemaServiceSQLImpl::get_all_##SCHEMA##s(ObMySQLProxy &client, \
                                                   ObIAllocator &allocator, \
                                                   const ObRefreshSchemaStatus &schema_status, \
                                                   const int64_t schema_version, \
@@ -2009,7 +2005,7 @@ int ObSchemaServiceSQLImpl::get_runtime_schemas(
 #define GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DEFINE(SCHEMA, SCHEMA_TYPE)       \
   int ObSchemaServiceSQLImpl::get_batch_##SCHEMA##s( \
       const ObRefreshSchemaStatus &schema_status,    \
-      ObISQLClient &sql_client,                      \
+      ObMySQLProxy &sql_client,                      \
       ObIAllocator &allocator,                       \
       const int64_t schema_version,                  \
       ObArray<SchemaKey> &schema_keys,               \
@@ -2883,8 +2879,35 @@ int ObSchemaServiceSQLImpl::fetch_runtime_schemas(
   return ret;
 }
 
+namespace
+{
+ObString history_string(const rust::Vec<uint8_t> &bytes)
+{
+  return ObString(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
+}
+
+int load_table_relation_names(int64_t version, rust::Slice<const uint64_t> ids,
+                              ObArray<ObSimpleTableSchemaV2 *> &tables)
+{
+  rust::Vec<table_access::TableRelationName> names;
+  int ret = table_access::read_table_relations(ids, version, names);
+  for (size_t i = 0; OB_SUCC(ret) && i < names.size(); ++i) {
+    const auto &row = names[i];
+    auto *table = ObSchemaRetrieveUtils::find_table_schema(row.table, tables);
+    if (OB_ISNULL(table)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (row.foreign_key) {
+      ret = table->add_simple_foreign_key_info(table->get_database_id(), row.table, row.id, history_string(row.name));
+    } else {
+      ret = table->add_simple_constraint_info(table->get_database_id(), row.table, row.id, history_string(row.name));
+    }
+  }
+  return ret;
+}
+}
+
 int ObSchemaServiceSQLImpl::fetch_tables(
-    ObISQLClient &sql_client,
+    ObMySQLProxy &sql_client,
     ObIAllocator &allocator,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
@@ -2968,12 +2991,8 @@ int ObSchemaServiceSQLImpl::fetch_tables(
         if (OB_FAIL(fetch_all_partition_info(
                     schema_status, schema_version, sql_client,
                     tables, &table_ids.at(begin), end - begin))) {
-        } else if (OB_FAIL(fetch_foreign_key_array_for_simple_table_schemas(
-                   schema_status, schema_version, sql_client,
-                   tables, &table_ids.at(begin), end - begin))) {
-        } else if (OB_FAIL(fetch_constraint_array_for_simple_table_schemas(
-                   schema_status, schema_version, sql_client,
-                   tables, &table_ids.at(begin), end - begin))) {
+        } else if (OB_FAIL(load_table_relation_names(schema_version,
+                   {&table_ids.at(begin), static_cast<size_t>(end - begin)}, tables))) {
         } else {
           begin = end;
           end = min(begin + BATCH_FETCH_NUM, table_ids.count());
@@ -3039,11 +3058,6 @@ int ObSchemaServiceSQLImpl::fetch_tables(
 
 namespace
 {
-ObString history_string(const rust::Vec<uint8_t> &bytes)
-{
-  return ObString(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
-}
-
 template <typename Record, typename Schema, typename Read, typename Fill>
 int read_simple_history(int64_t version, ObIArray<Schema> &schemas, const SchemaKey *keys,
     int64_t count, uint64_t SchemaKey::*id, Read read, Fill fill)
@@ -4183,69 +4197,6 @@ int ObSchemaServiceSQLImpl::fetch_foreign_key_column_info(
     } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_foreign_key_column_info(*result, foreign_key_info))) {
     }
   }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_foreign_key_array_for_simple_table_schemas(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    common::ObISQLClient &sql_client,
-    ObArray<ObSimpleTableSchemaV2 *> &table_schema_array,
-    const uint64_t *table_ids,
-    const int64_t table_ids_size)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(table_ids) && table_ids_size > 0) {
-    ObSqlString sql;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = NULL;
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      
-      // FIXME: The following SQL will cause full table scan, which it's poor performance when the amount of table data is large.
-      if (OB_FAIL(sql.append_fmt(FETCH_TABLE_ID_AND_NAME_FROM_ALL_FOREIGN_KEY_SQL, OB_ALL_FOREIGN_KEY_HISTORY_TNAME,
-                         OB_INVALID_RUNTIME_ID))) {
-      } else if (OB_FAIL(sql.append_fmt(" AND child_table_id IN "))) {
-      } else if (OB_FAIL(sql_append_pure_ids(schema_status, table_ids, table_ids_size, sql))) {
-      } else if (OB_FAIL(sql.append_fmt(" AND schema_version <= %" PRId64, schema_version))) {
-      } else if (OB_FAIL(sql.append_fmt(" ORDER BY child_table_id desc, foreign_key_id desc, schema_version desc"))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_simple_foreign_key_info(*result, table_schema_array))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_constraint_array_for_simple_table_schemas(const ObRefreshSchemaStatus &schema_status,
-                                                                            const int64_t schema_version,
-                                                                            common::ObISQLClient &sql_client,
-                                                                            ObArray<ObSimpleTableSchemaV2 *> &table_schema_array,
-                                                                            const uint64_t *table_ids,
-                                                                            const int64_t table_ids_size)
-{
-  int ret = OB_SUCCESS;
-  
-  if (OB_NOT_NULL(table_ids) && table_ids_size > 0) {
-    ObSqlString sql;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = NULL;
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      if (OB_FAIL(sql.append_fmt(FETCH_TABLE_ID_AND_CST_NAME_FROM_ALL_CONSTRAINT_HISTORY_SQL, OB_ALL_CONSTRAINT_HISTORY_TNAME,
-                         OB_INVALID_RUNTIME_ID))) {
-      } else if (OB_FAIL(sql.append_fmt(" AND table_id IN "))) {
-      } else if (OB_FAIL(sql_append_pure_ids(schema_status, table_ids, table_ids_size, sql))) {
-      } else if (OB_FAIL(sql.append_fmt(" AND schema_version <= %" PRId64, schema_version))) {
-      } else if (OB_FAIL(sql.append_fmt(" ORDER BY table_id desc, constraint_id desc, schema_version desc"))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_simple_constraint_info(*result, table_schema_array))) {
-      }
-    }
-  }
-
   return ret;
 }
 

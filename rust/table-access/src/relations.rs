@@ -14,6 +14,8 @@
 
 //! Relations visible on an object at a published catalog version.
 
+use std::collections::HashMap;
+
 use crate::{CatalogTable, Error, ProjectedRow, ReadStatement, Result};
 
 const CONSTRAINT_FIELDS: &[&str] = &[
@@ -130,6 +132,101 @@ impl VisibleHistory {
     }
 }
 
+pub struct TableRelationName {
+    pub relation: Relation,
+    pub table: u64,
+    pub id: u64,
+    pub name: Vec<u8>,
+}
+
+/// Read both name lists at one statement snapshot. A failure in either history
+/// discards the batch. Foreign keys belong to their child table; each table's
+/// entries of a given kind are returned in descending relation ID order.
+pub fn table_relation_names(
+    statement: &ReadStatement<'_>,
+    tables: &[u64],
+    version: i64,
+) -> Result<Vec<TableRelationName>> {
+    let mut names = Vec::new();
+    if tables.is_empty() {
+        return Ok(names);
+    }
+    let mut owners = HashMap::new();
+    owners
+        .try_reserve(tables.len())
+        .map_err(|_| Error::OutOfMemory)?;
+    for &table in tables {
+        let owner = i64::try_from(table).map_err(|_| Error::InvalidArgument)?;
+        owners.insert(
+            owner,
+            VisibleHistory {
+                owner,
+                version,
+                previous: None,
+            },
+        );
+    }
+    let constraint_prefix = (owners.len() == 1).then(|| tables[0] as i64);
+    let foreign_key_fields: &[&str] = &[
+        "foreign_key_id",
+        "schema_version",
+        "is_deleted",
+        "child_table_id",
+        "foreign_key_name",
+    ];
+    for (kind, table, prefix, fields) in [
+        (
+            Relation::ForeignKey,
+            CatalogTable::ForeignKeyHistory,
+            None,
+            foreign_key_fields,
+        ),
+        (
+            Relation::Constraint,
+            CatalogTable::ConstraintHistory,
+            constraint_prefix,
+            &CONSTRAINT_FIELDS[..5],
+        ),
+    ] {
+        for history in owners.values_mut() {
+            history.previous = None;
+        }
+        statement.scan_descending(table, prefix, fields, |row| {
+            let Some(owner) = row.integer(3)? else {
+                return Ok(());
+            };
+            let Some(history) = owners.get_mut(&owner) else {
+                return Ok(());
+            };
+            let revision = row.integer(1)?.ok_or(Error::NullValue)?;
+            if revision > version {
+                return Ok(());
+            }
+            let id = row.integer(0)?.ok_or(Error::NullValue)?;
+            let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
+            // Every selected FK revision carries its name, including tombstones.
+            // A deleted constraint has no name. Older live revisions still have
+            // to decode, even when a newer revision hides them.
+            let name = if deleted && matches!(kind, Relation::Constraint) {
+                &[][..]
+            } else {
+                row.bytes(4)?.ok_or(Error::NullValue)?
+            };
+            if history.visible(id, revision, deleted, Some(owner), None)? {
+                names.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+                names.push(TableRelationName {
+                    relation: kind,
+                    table: owner as u64,
+                    id: id as u64,
+                    name: copy_text(name)?,
+                });
+            }
+            Ok(())
+        })?;
+    }
+    Ok(names)
+}
+
 /// A committed constraint definition and its column identities, in catalog order.
 pub struct Constraint {
     pub id: u64,
@@ -144,8 +241,7 @@ pub struct Constraint {
     pub columns: Vec<u64>,
 }
 
-fn required_text(bytes: Option<&[u8]>) -> Result<Vec<u8>> {
-    let bytes = bytes.ok_or(Error::NullValue)?;
+fn copy_text(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut owned = Vec::new();
     owned
         .try_reserve_exact(bytes.len())
@@ -183,8 +279,8 @@ pub fn constraints(
             result.push(Constraint {
                 id,
                 version: revision,
-                name: required_text(row.bytes(4)?)?,
-                expression: required_text(row.bytes(5)?)?,
+                name: copy_text(row.bytes(4)?.ok_or(Error::NullValue)?)?,
+                expression: copy_text(row.bytes(5)?.ok_or(Error::NullValue)?)?,
                 kind,
                 rely: row.integer(7)?.unwrap_or(0) != 0,
                 enabled: row.integer(8)?.unwrap_or(1) != 0,

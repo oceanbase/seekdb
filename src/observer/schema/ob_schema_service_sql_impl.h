@@ -151,7 +151,7 @@ public:
                                const int64_t schema_version,
                                ObSimpleSysVariableSchema &schema);
   #define GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE) \
-    virtual int get_all_##SCHEMA##s(common::ObISQLClient &sql_client, \
+    virtual int get_all_##SCHEMA##s(common::ObMySQLProxy &sql_client, \
                                     common::ObIAllocator &allocator,  \
                                     const ObRefreshSchemaStatus &schema_status, \
                                     const int64_t schema_version,      \
@@ -218,7 +218,7 @@ public:
 
 #define GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE) \
     virtual int get_batch_##SCHEMA##s(const ObRefreshSchemaStatus &schema_status,\
-                                      common::ObISQLClient &client,     \
+                                      common::ObMySQLProxy &client,     \
                                       common::ObIAllocator &allocator,  \
                                       const int64_t schema_version,     \
                                       common::ObArray<SchemaKey> &schema_keys, \
@@ -275,7 +275,7 @@ public:
                                 common::ObIArray<ObServerRuntimeSchema> &schema_array);
 
 #define FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE)     \
-    int fetch_##SCHEMA##s(common::ObISQLClient &client,     \
+    int fetch_##SCHEMA##s(common::ObMySQLProxy &client,     \
                           common::ObIAllocator &allocator,  \
                           const ObRefreshSchemaStatus &schema_status,\
                           const int64_t schema_version,     \
@@ -587,19 +587,7 @@ private:
                                     common::ObISQLClient &sql_client,
                                     ObForeignKeyInfo &foreign_key_info);
 
-  int fetch_foreign_key_array_for_simple_table_schemas(const ObRefreshSchemaStatus &schema_status,
-                                                       const int64_t schema_version,
-                                                       common::ObISQLClient &sql_client,
-                                                       common::ObArray<ObSimpleTableSchemaV2 *> &table_schema_array,
-                                                       const uint64_t *table_ids,
-                                                       const int64_t table_ids_size);
 
-  int fetch_constraint_array_for_simple_table_schemas(const ObRefreshSchemaStatus &schema_status,
-                                                      const int64_t schema_version,
-                                                      common::ObISQLClient &sql_client,
-                                                      common::ObArray<ObSimpleTableSchemaV2 *> &table_schema_array,
-                                                      const uint64_t *table_ids,
-                                                      const int64_t table_ids_size);
   // whether we can see the expected version or not
   // @return OB_SCHEMA_EAGAIN when not readable
   virtual int can_read_schema_version(const ObRefreshSchemaStatus &schema_status, int64_t expected_version) override;

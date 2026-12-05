@@ -65,6 +65,13 @@ pub(crate) mod ffi {
         kind: u64,
     }
 
+    struct TableRelationName {
+        table: u64,
+        id: u64,
+        name: Vec<u8>,
+        foreign_key: bool,
+    }
+
     struct ConstraintRecord {
         id: u64,
         version: i64,
@@ -193,6 +200,11 @@ pub(crate) mod ffi {
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
+        fn read_table_relations(
+            tables: &[u64],
+            version: i64,
+            rows: &mut Vec<TableRelationName>,
+        ) -> i32;
         fn read_constraints(owner: u64, version: i64, rows: &mut Vec<ConstraintRecord>) -> i32;
         fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32;
         fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
@@ -273,6 +285,29 @@ fn publish<T>(result: Result<T>, out: &mut T) -> i32 {
         }
         Err(error) => error.code(),
     }
+}
+
+fn read_table_relations(
+    tables: &[u64],
+    version: i64,
+    rows: &mut Vec<ffi::TableRelationName>,
+) -> i32 {
+    crate::read_transaction(|statement| {
+        crate::relations::table_relation_names(statement, tables, version)
+    })
+    .and_then(|names| {
+        rows.try_reserve(names.len())
+            .map_err(|_| Error::OutOfMemory)?;
+        rows.extend(names.into_iter().map(|row| ffi::TableRelationName {
+            table: row.table,
+            id: row.id,
+            name: row.name,
+            foreign_key: matches!(row.relation, crate::relations::Relation::ForeignKey),
+        }));
+        Ok(())
+    })
+    .err()
+    .map_or(0, Error::code)
 }
 
 fn read_constraints(owner: u64, version: i64, rows: &mut Vec<ffi::ConstraintRecord>) -> i32 {
