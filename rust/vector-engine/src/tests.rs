@@ -14,9 +14,81 @@
 
 use crate::{
     CacheConfig, CacheKind, CancellationToken, CenterConfig, Distance, Error, IndexConfig,
-    IndexType, IvfCentroidCache, MemoryBudget, PqConfig, RefineType, ResourceManager, SparseBatch,
-    SparseSearchOptions, Trainer, TrainingOutput, TrainingSpec, VsagIndex,
+    IndexType, IvfCentroidCache, MemoryBudget, PqConfig, RefineType, ResourceManager,
+    SearchOptions, SparseBatch, SparseSearchOptions, Trainer, TrainingOutput, TrainingSpec,
+    VsagIndex,
 };
+use std::collections::HashMap;
+
+#[derive(Default)]
+struct FakeHost {
+    open_indexes: HashMap<u64, VsagIndex>,
+    checkpoints: HashMap<u64, Vec<u8>>,
+}
+
+impl FakeHost {
+    fn open(&mut self, key: u64, config: IndexConfig) {
+        let index = VsagIndex::new(config, 0).unwrap();
+        assert!(self.open_indexes.insert(key, index).is_none());
+    }
+
+    fn build(&mut self, key: u64, vectors: &[f32], ids: &[i64]) {
+        self.open_indexes
+            .get_mut(&key)
+            .unwrap()
+            .build(vectors, ids, &[])
+            .unwrap();
+    }
+
+    fn write(&mut self, key: u64, vectors: &[f32], ids: &[i64]) {
+        self.open_indexes
+            .get_mut(&key)
+            .unwrap()
+            .add(vectors, ids, &[])
+            .unwrap();
+    }
+
+    fn search(&mut self, key: u64, query: &[f32]) -> Vec<i64> {
+        self.open_indexes
+            .get_mut(&key)
+            .unwrap()
+            .search(
+                query,
+                SearchOptions {
+                    topk: 3,
+                    ef_search: 32,
+                    filter: None,
+                    use_extra_info_filter: false,
+                    need_extra_info: false,
+                    result_allocator: 0,
+                },
+            )
+            .unwrap()
+            .ids
+            .to_vec()
+    }
+
+    fn checkpoint(&mut self, key: u64) {
+        let bytes = self.open_indexes.get(&key).unwrap().serialize().unwrap();
+        self.checkpoints.insert(key, bytes);
+    }
+
+    fn shutdown(&mut self) {
+        self.open_indexes.clear();
+    }
+
+    fn recover(&mut self, key: u64, config: IndexConfig) {
+        let bytes = self.checkpoints.get(&key).unwrap().clone();
+        let mut index = VsagIndex::new(config, 0).unwrap();
+        index.deserialize(&bytes).unwrap();
+        assert!(self.open_indexes.insert(key, index).is_none());
+    }
+
+    fn remove(&mut self, key: u64) {
+        assert!(self.open_indexes.remove(&key).is_some());
+        assert!(self.checkpoints.remove(&key).is_some());
+    }
+}
 
 fn center_config(distance: Distance) -> CenterConfig {
     CenterConfig {
@@ -76,6 +148,41 @@ fn hnsw_serialization_round_trip_preserves_the_native_index() {
 }
 
 #[test]
+fn native_fake_host_drives_the_complete_index_lifecycle() {
+    let config = IndexConfig {
+        index_type: IndexType::Hnsw,
+        dtype: "float32".to_string(),
+        metric: "l2".to_string(),
+        dim: 2,
+        max_degree: 16,
+        ef_construction: 100,
+        ef_search: 32,
+        extra_info_size: 0,
+        refine_type: RefineType::Fp32,
+        bq_bits_query: 32,
+        bq_use_fht: false,
+        use_reorder: false,
+        doc_prune_ratio: 0.0,
+        window_size: 0,
+    };
+    let mut host = FakeHost::default();
+    host.open(7, config.clone());
+    host.build(7, &[0.0, 0.0, 10.0, 10.0], &[7, 11]);
+    host.write(7, &[0.0, 1.0], &[12]);
+    assert_eq!(host.search(7, &[0.0, 0.0]), &[7, 12, 11]);
+
+    host.checkpoint(7);
+    host.shutdown();
+    assert!(host.open_indexes.is_empty());
+    host.recover(7, config);
+    assert_eq!(host.search(7, &[0.0, 0.0]), &[7, 12, 11]);
+
+    host.remove(7);
+    assert!(host.open_indexes.is_empty());
+    assert!(host.checkpoints.is_empty());
+}
+
+#[test]
 fn sindi_supports_empty_and_regular_sparse_queries() {
     let config = IndexConfig {
         index_type: IndexType::Sindi,
@@ -110,11 +217,13 @@ fn sindi_supports_empty_and_regular_sparse_queries() {
         filter: None,
         need_extra_info: false,
     };
-    assert!(index
-        .search_sparse(0, &[], &[], options)
-        .unwrap()
-        .ids
-        .is_empty());
+    assert!(
+        index
+            .search_sparse(0, &[], &[], options)
+            .unwrap()
+            .ids
+            .is_empty()
+    );
     let result = index
         .search_sparse(2, &[3, 4], &[1.0, 1.0], options)
         .unwrap();
