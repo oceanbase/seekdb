@@ -259,95 +259,101 @@ int get_write_layout(const ObTableSchema &schema, const ObIArray<uint64_t> &proj
 
 enum class CoreCellWrite { Seed, Replace, Advance };
 
-int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, CoreCellWrite mode)
+int store_core_cells(transaction::ObTxDesc &tx, int64_t deadline, const char *table,
+    int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, CoreCellWrite mode)
 {
-  return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    int ret = OB_SUCCESS;
-    ObArenaAllocator arena("CoreTableCells");
-    ObTableSchema schema(&arena);
-    ObSEArray<uint64_t, FIELD_COUNT> projection;
-    ObSEArray<uint64_t, FIELD_COUNT> columns;
-    ObSEArray<StoredCoreCell, 9> stored;
-    int64_t slot[FIELD_COUNT]{};
-    if (OB_FAIL(get_core_projection(schema, projection))) {
-      return ret;
-    }
-    if (OB_FAIL(get_write_layout(schema, projection, columns, slot))) {
-      return ret;
-    }
+  int ret = OB_SUCCESS;
+  ObArenaAllocator arena("CoreTableCells");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, FIELD_COUNT> projection;
+  ObSEArray<uint64_t, FIELD_COUNT> columns;
+  ObSEArray<StoredCoreCell, 9> stored;
+  int64_t slot[FIELD_COUNT]{};
+  if (OB_FAIL(get_core_projection(schema, projection))) {
+    return ret;
+  }
+  if (OB_FAIL(get_write_layout(schema, projection, columns, slot))) {
+    return ret;
+  }
 
-    for (int64_t i = 0; i < cells.count(); ++i) {
-      if (OB_FAIL(stored.push_back(StoredCoreCell()))) {
-        return ret;
-      }
+  for (int64_t i = 0; i < cells.count(); ++i) {
+    if (OB_FAIL(stored.push_back(StoredCoreCell()))) {
+      return ret;
     }
-    transaction::ObTxReadSnapshot snapshot;
-    ObDmlTablePlan plan(arena);
-    ObWriteContext write_context;
-    concurrent_control::ObWriteFlag flags;
-    ObDmlExecution execution;
-    ObDmlWriteSpec spec;
-    spec.timeout_ = deadline;
-    spec.schema_version_ = schema.get_schema_version();
-    auto *transactions = query_transaction_service();
-    auto *dml = share::server_service<ObIDmlService>();
-    auto *writer = share::server_service<ObIWriteContextService>();
-    int64_t id = row_id;
-    prepare_tx_for_statement(tx);
-    if (OB_ISNULL(transactions) || OB_ISNULL(dml) || OB_ISNULL(writer)) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
-    } else if (OB_FAIL(load_core_table_cells(table, id, cells, stored, tx, schema, snapshot, projection, arena, deadline))) {
-    } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
-    } else if (OB_FAIL(writer->acquire_write_context(deadline, tx, snapshot, 0, flags, write_context))) {
-    } else if (OB_FAIL(dml->prepare_execution(spec, plan, snapshot, arena, write_context, flags, execution))) {
-    } else {
-      const int64_t now = ObTimeUtility::current_time();
-      ObDatumRow row;
-      if (OB_FAIL(row.init(arena, columns.count()))) {
-        return ret;
-      }
-      if (id == 0) {
-        id = 1;
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < cells.count(); ++i) {
-        const auto &cell = cells.at(i);
-        const auto &old = stored.at(i);
-        if (old.present && (old.value == cell.value
-            || (mode == CoreCellWrite::Advance && old.value > cell.value))) {
-          continue;
-        } else if (old.present && mode == CoreCellWrite::Seed) {
-          ret = OB_STATE_NOT_MATCH;
-          LOG_WARN("core table seed differs from existing value", K(table), K(id), "name", cell.name, KR(ret));
+  }
+  transaction::ObTxReadSnapshot snapshot;
+  ObDmlTablePlan plan(arena);
+  ObWriteContext write_context;
+  concurrent_control::ObWriteFlag flags;
+  ObDmlExecution execution;
+  ObDmlWriteSpec spec;
+  spec.timeout_ = deadline;
+  spec.schema_version_ = schema.get_schema_version();
+  auto *transactions = query_transaction_service();
+  auto *dml = share::server_service<ObIDmlService>();
+  auto *writer = share::server_service<ObIWriteContextService>();
+  int64_t id = row_id;
+  prepare_tx_for_statement(tx);
+  if (OB_ISNULL(transactions) || OB_ISNULL(dml) || OB_ISNULL(writer)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
+  } else if (OB_FAIL(load_core_table_cells(table, id, cells, stored, tx, schema, snapshot, projection, arena, deadline))) {
+  } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
+  } else if (OB_FAIL(writer->acquire_write_context(deadline, tx, snapshot, 0, flags, write_context))) {
+  } else if (OB_FAIL(dml->prepare_execution(spec, plan, snapshot, arena, write_context, flags, execution))) {
+  } else {
+    const int64_t now = ObTimeUtility::current_time();
+    ObDatumRow row;
+    if (OB_FAIL(row.init(arena, columns.count()))) {
+      return ret;
+    }
+    if (id == 0) {
+      id = 1;
+    }
+    for (int64_t i = 0; OB_SUCC(ret) && i < cells.count(); ++i) {
+      const auto &cell = cells.at(i);
+      const auto &old = stored.at(i);
+      if (old.present && (old.value == cell.value
+          || (mode == CoreCellWrite::Advance && old.value > cell.value))) {
+        continue;
+      } else if (old.present && mode == CoreCellWrite::Seed) {
+        ret = OB_STATE_NOT_MATCH;
+        LOG_WARN("core table seed differs from existing value", K(table), K(id), "name", cell.name, KR(ret));
+      } else {
+        char buffer[32];
+        auto *data = row.storage_datums_;
+        const ObString name = ObString::make_string(table);
+        const ObString column = ObString::make_string(cell.name);
+        const ObString value = decimal_cell(cell.value, buffer);
+        data[slot[TABLE_NAME]].set_string(name);
+        data[slot[ROW_ID]].set_int(id);
+        data[slot[COLUMN_NAME]].set_string(column);
+        data[slot[CELL_VALUE]].set_string(value);
+        if (old.present && old.null_created) {
+          data[slot[CREATED]].set_null();
         } else {
-          char buffer[32];
-          auto *data = row.storage_datums_;
-          const ObString name = ObString::make_string(table);
-          const ObString column = ObString::make_string(cell.name);
-          const ObString value = decimal_cell(cell.value, buffer);
-          data[slot[TABLE_NAME]].set_string(name);
-          data[slot[ROW_ID]].set_int(id);
-          data[slot[COLUMN_NAME]].set_string(column);
-          data[slot[CELL_VALUE]].set_string(value);
-          if (old.present && old.null_created) {
-            data[slot[CREATED]].set_null();
-          } else {
-            data[slot[CREATED]].set_int(old.present ? old.created : now);
-          }
-          data[slot[MODIFIED]].set_int(now);
-          row.row_flag_.set_flag(old.present ? ObDmlFlag::DF_UPDATE : ObDmlFlag::DF_INSERT);
-          ObSingleDatumRowIteratorWrapper rows(&row);
-          int64_t affected = 0;
-          ret = old.present
-              ? dml->put_rows(schema.get_tablet_id(), tx, execution, columns, &rows, affected)
-              : dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &rows, affected);
-          if (OB_SUCC(ret) && affected != 1) {
-            ret = OB_ERR_UNEXPECTED;
-          }
+          data[slot[CREATED]].set_int(old.present ? old.created : now);
+        }
+        data[slot[MODIFIED]].set_int(now);
+        row.row_flag_.set_flag(old.present ? ObDmlFlag::DF_UPDATE : ObDmlFlag::DF_INSERT);
+        ObSingleDatumRowIteratorWrapper rows(&row);
+        int64_t affected = 0;
+        ret = old.present
+            ? dml->put_rows(schema.get_tablet_id(), tx, execution, columns, &rows, affected)
+            : dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &rows, affected);
+        if (OB_SUCC(ret) && affected != 1) {
+          ret = OB_ERR_UNEXPECTED;
         }
       }
     }
-    return ret;
+  }
+  return ret;
+}
+
+int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, CoreCellWrite mode)
+{
+  return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+    return store_core_cells(tx, deadline, table, row_id, cells, mode);
   });
 }
 template <typename Fill>
@@ -611,6 +617,19 @@ int seed_core_table_cells(const char *table, const ObArrayWrap<CoreTableCell> &c
 int write_core_table_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells)
 {
   return row_id <= 0 ? OB_INVALID_ARGUMENT : store_core_cells(table, row_id, cells, CoreCellWrite::Replace);
+}
+
+int with_catalog_write_transaction(const std::function<int(transaction::ObTxDesc &, int64_t)> &write)
+{
+  return with_core_transaction(false, write);
+}
+
+int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version)
+{
+  const CoreTableCell cell{"normal_schema_version", version};
+  return version <= 0 ? OB_INVALID_ARGUMENT
+      : store_core_cells(tx, deadline, "__all_global_stat", 1,
+            ObArrayWrap<CoreTableCell>(&cell, 1), CoreCellWrite::Advance);
 }
 
 int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version)

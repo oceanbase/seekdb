@@ -20,19 +20,18 @@
 #include <inttypes.h>
 #include "rootserver/ob_runtime_ddl_service.h"
 
-#include "rootserver/ob_ddl_service.h"
 #include "rootserver/ob_ddl_sql_generator.h"
-#include "rootserver/ob_table_creator.h"
-#include "share/ob_global_stat_proxy.h"
 #include "share/ob_schema_status_proxy.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
-#include "query/session/ob_inner_sql_connection_access.h"
+#include "share/ob_core_table_cells.h"
+#include "storage/tx/ob_trans_service.h"
 #include "query/scheduler/ob_scheduler_service.h"
 #include "sql/optimizer/stat/ob_dbms_stats_maintenance_window.h"
 #include "sql/optimizer/stat/ob_dbms_stats_preferences.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_share_util.h"
 #include "share/schema/ob_database_sql_service.h"
+#include "share/schema/ob_multi_version_schema_service.h"
+#include "share/schema/ob_schema_utils.h"
 #include "share/schema/ob_priv_sql_service.h"
 #include "share/schema/ob_sys_variable_sql_service.h"
 #include "share/schema/ob_user_sql_service.h"
@@ -93,49 +92,19 @@ int ObRuntimeDDLService::check_inner_stat()
   int ret = OB_SUCCESS;
   if (!inited_) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(ddl_service_)
-      || OB_ISNULL(sql_proxy_) || OB_ISNULL(schema_service_)) {
+  } else if (OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
   }
   return ret;
 }
-
-#define USE_DDL_FUNCTION(function_name, ...) \
-  int ret = OB_SUCCESS; \
-  if (OB_ISNULL(ddl_service_)) { \
-    ret = OB_NOT_INIT; \
-    LOG_WARN("ddl_service_ is null", KR(ret), KP(ddl_service_)); \
-  } else if (OB_FAIL(ddl_service_->function_name(__VA_ARGS__))) { \
-    LOG_WARN("failed to call " #function_name , KR(ret)); \
-  } \
-  return ret;
-
-int ObRuntimeDDLService::get_runtime_schema_guard_with_version_in_inner_table(
-    share::schema::ObSchemaGetterGuard &schema_guard)
-{
-  USE_DDL_FUNCTION(get_runtime_schema_guard_with_version_in_inner_table, schema_guard);
-}
-
-int ObRuntimeDDLService::publish_schema()
-{
-  USE_DDL_FUNCTION(publish_schema, );
-}
-
-#undef USE_DDL_FUNCTION
 
 namespace
 {
 class RuntimeBootstrapCatalog
 {
 public:
-  explicit RuntimeBootstrapCatalog(const ObIArray<ObTableSchema> &schemas) : schemas_(schemas) {}
-
-  int init(ObDDLSQLTransaction &transaction)
-  {
-    tx_ = query::ObInnerSQLConnectionAccess::get_active_transaction(transaction.get_connection());
-    return !data_plane::tx_desc_is_in_tx(tx_) ? OB_ERR_UNEXPECTED
-        : ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline_);
-  }
+  RuntimeBootstrapCatalog(const ObIArray<ObTableSchema> &schemas, transaction::ObTxDesc &tx,
+      int64_t deadline) : schemas_(schemas), tx_(tx), deadline_(deadline) {}
 
   int insert(uint64_t table_id, const ObArrayWrap<BootstrapCatalogRow> &rows,
       const ObIArray<int64_t> &indexes) const
@@ -143,7 +112,7 @@ public:
     for (int64_t i = 0; i < schemas_.count(); ++i) {
       const auto &schema = schemas_.at(i);
       if (schema.get_table_id() == table_id) {
-        return insert_bootstrap_catalog_rows(*tx_, deadline_, schema, rows, indexes, indexes.count());
+        return insert_bootstrap_catalog_rows(tx_, deadline_, schema, rows, indexes, indexes.count());
       }
     }
     return OB_ERR_UNEXPECTED;
@@ -165,8 +134,8 @@ public:
 
 private:
   const ObIArray<ObTableSchema> &schemas_;
-  transaction::ObTxDesc *tx_ = nullptr;
-  int64_t deadline_ = 0;
+  transaction::ObTxDesc &tx_;
+  int64_t deadline_;
 };
 
 int insert_bootstrap_system_variables(ObSysVariableSchema &variables, int64_t schema_version,
@@ -221,7 +190,7 @@ int insert_runtime_operation(const RuntimeBootstrapCatalog &catalog, const ObSch
 {
   int ret = OB_SUCCESS;
   fields.reset();
-  if (OB_FAIL(ObDDLSqlService::log_bootstrap_operation_fields(operation, fields))) {
+  if (OB_FAIL(ObDDLSqlService::gen_bootstrap_operation_fields(operation, fields))) {
   } else if (OB_FAIL(catalog.insert(OB_ALL_DDL_OPERATION_TID, fields))) {
   }
   return ret;
@@ -507,56 +476,64 @@ int insert_initial_sys_stats(const RuntimeBootstrapCatalog &catalog)
   return ret;
 }
 
+int finish_runtime_catalog(const RuntimeBootstrapCatalog &catalog, ObMultiVersionSchemaService &versions,
+    transaction::ObTxDesc &tx, int64_t deadline)
+{
+  int ret = OB_SUCCESS;
+  auto *transactions = share::server_service<transaction::ObTransService>();
+  ObSchemaOperation end;
+  end.op_type_ = OB_DDL_END_SIGN;
+  ObArenaAllocator arena("BootstrapDdlEnd");
+  BootstrapCatalogFields fields(arena);
+  const char signal = '\0';
+  if (OB_ISNULL(transactions)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(versions.gen_new_schema_version(end.schema_version_))) {
+  } else if (OB_FAIL(insert_runtime_operation(catalog, end, fields))) {
+  } else if (OB_FAIL(transactions->register_mds_into_tx(tx,
+                 transaction::ObTxDataSourceType::DDL_TRANS, &signal, sizeof(signal)))) {
+  } else if (OB_FAIL(publish_runtime_schema_version(tx, deadline, end.schema_version_))) {
+  }
+  return ret;
+}
+
 }
 
 int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
     const ObIArray<ObTableSchema> &table_schemas)
 {
   int ret = OB_SUCCESS;
-  ObDDLSQLTransaction trans(schema_service_, true, false, false);
-  ObSchemaService *schema_service = NULL;
+  ObSchemaStatusProxy *schema_status_proxy = GCTX.schema_status_proxy_;
+  ObRefreshSchemaStatus runtime_status(OB_INVALID_TIMESTAMP, OB_INVALID_VERSION);
   if (OB_FAIL(check_inner_stat())) {
+  } else if (OB_ISNULL(schema_status_proxy)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(schema_status_proxy->set_runtime_schema_status(runtime_status))) {
   } else {
-    ObDDLOperator ddl_operator(*schema_service_, *sql_proxy_);
-    schema_service = schema_service_->get_schema_service();
-    if (OB_ISNULL(schema_service)) {
-      ret = OB_ERR_SYS;
-      LOG_ERROR("schema_service must not null", K(ret));
-    } else {
-      ObSchemaStatusProxy *schema_status_proxy = GCTX.schema_status_proxy_;
-      ObRefreshSchemaStatus runtime_status(OB_INVALID_TIMESTAMP, OB_INVALID_VERSION);
+    ret = with_catalog_write_transaction([&](transaction::ObTxDesc &tx, int64_t deadline) {
+      int ret = OB_SUCCESS;
+      RuntimeBootstrapCatalog catalog(table_schemas, tx, deadline);
       ObSysVariableSchema sys_variable;
-      RuntimeBootstrapCatalog catalog(table_schemas);
-
-      // Bootstrap writes the initial system-variable state in the same transaction.
-      // The update of __all_core_table must be a single-partition transaction.
-      int64_t refreshed_schema_version = 0; // won't lock
-      if (OB_ISNULL(schema_status_proxy)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(schema_status_proxy->set_runtime_schema_status(runtime_status))) {
-      } else if (OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
-      } else if (OB_FAIL(catalog.init(trans))) {
-      } else if (OB_FAIL(ddl_operator.initialize_runtime_schema(runtime_schema))) {
-      } else if (OB_FAIL(init_system_variables(runtime_schema, sys_variable))) {
-      } else if (OB_FAIL(insert_bootstrap_system_variables(
-              sys_variable, runtime_schema.get_schema_version(), catalog))) {
-      } else if (OB_FAIL(init_runtime_databases(runtime_schema, *schema_service_, catalog))) {
-      } else if (OB_FAIL(init_runtime_optimizer_stats(catalog, sys_variable))) {
-      } else if (OB_FAIL(insert_initial_user(catalog, *schema_service_))) {
-      } else if (OB_FAIL(insert_initial_freeze(catalog))) {
-      } else if (OB_FAIL(insert_initial_srs(catalog))) {
-      } else if (OB_FAIL(insert_initial_sys_stats(catalog))) {
-      } else if (OB_FAIL(insert_global_merge_info_())) {
-      }
-      if (trans.is_started()) {
-        int temp_ret = OB_SUCCESS;
-        LOG_INFO("finish runtime bootstrap transaction", "is_commit", OB_SUCCESS == ret, K(ret));
-        if (OB_SUCCESS != (temp_ret = trans.end(OB_SUCC(ret)))) {
-          ret = (OB_SUCC(ret)) ? temp_ret : ret;
-          LOG_ERROR("trans end failed", "is_commit", OB_SUCCESS == ret, K(temp_ret));
+      int64_t schema_version = OB_INVALID_VERSION;
+      if (OB_FAIL(schema_service_->gen_new_schema_version(schema_version))) {
+      } else {
+        runtime_schema.set_schema_version(schema_version);
+        runtime_schema.set_status(SERVER_RUNTIME_STATUS_NORMAL);
+        if (OB_FAIL(init_system_variables(runtime_schema, sys_variable))) {
+        } else if (OB_FAIL(insert_bootstrap_system_variables(sys_variable, schema_version, catalog))) {
+        } else if (OB_FAIL(init_runtime_databases(runtime_schema, *schema_service_, catalog))) {
+        } else if (OB_FAIL(init_runtime_optimizer_stats(catalog, sys_variable))) {
+        } else if (OB_FAIL(insert_initial_user(catalog, *schema_service_))) {
+        } else if (OB_FAIL(insert_initial_freeze(catalog))) {
+        } else if (OB_FAIL(insert_initial_srs(catalog))) {
+        } else if (OB_FAIL(insert_initial_sys_stats(catalog))) {
+        } else if (OB_FAIL(insert_global_merge_info_())) {
+        } else if (OB_FAIL(finish_runtime_catalog(catalog, *schema_service_, tx, deadline))) {
         }
       }
-    }
+      LOG_INFO("finish runtime bootstrap transaction", "is_commit", OB_SUCC(ret), K(ret));
+      return ret;
+    });
   }
   return ret;
 }
@@ -573,13 +550,9 @@ int ObRuntimeDDLService::insert_global_merge_info_()
 }
 
 int ObRuntimeDDLService::init(
-    ObDDLService &ddl_service,
-    common::ObMySQLProxy &sql_proxy,
     share::schema::ObMultiVersionSchemaService &schema_service)
 {
   int ret = OB_SUCCESS;
-  ddl_service_ = &ddl_service;
-  sql_proxy_ = &sql_proxy;
   schema_service_ = &schema_service;
   inited_ = true;
   stopped_ = false;
@@ -599,8 +572,7 @@ int ObRuntimeDDLService::init_system_variables(
   sys_variable_schema.reset();
 
   ObSysParam *sys_params = NULL;
-  if (OB_ISNULL(schema_service_)
-             || OB_ISNULL(sql_proxy_)) {
+  if (OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(sys_params_guard.init())) {
   } else if (FALSE_IT(sys_params = sys_params_guard.ptr())) {

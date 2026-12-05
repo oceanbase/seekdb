@@ -152,8 +152,7 @@ int ObLocalManagementService::init(ObConfigManager &config_mgr,
                                        snapshot_manager_, runtime_ddl_service_))) {
     // init ddl service
     FLOG_WARN("init ddl_service_ failed", KR(ret));
-  } else if (OB_FAIL(runtime_ddl_service_.init(ddl_service_,
-          sql_proxy_, *schema_service))) {
+  } else if (OB_FAIL(runtime_ddl_service_.init(*schema_service))) {
     // Initialize the server runtime DDL service.
     FLOG_WARN("init runtime_ddl_service_ failed", KR(ret));
   } else if (OB_FAIL(snapshot_manager_.init(self_addr_))) {

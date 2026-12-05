@@ -1471,13 +1471,6 @@ sql::ObSQLSessionInfo *ObInnerSQLConnectionAccess::get_session(
                                       : &native_connection->get_session();
 }
 
-transaction::ObTxDesc *ObInnerSQLConnectionAccess::get_active_transaction(
-    common::sqlclient::ObISQLConnection *connection)
-{
-  auto *inner = static_cast<observer::ObInnerSQLConnection *>(connection);
-  return nullptr != inner && inner->is_in_trans() ? inner->get_session().get_tx_desc() : nullptr;
-}
-
 int ObInnerSQLConnectionAccess::lock_obj(
     const transaction::tablelock::ObLockObjRequest &request,
     common::sqlclient::ObISQLConnection *connection)

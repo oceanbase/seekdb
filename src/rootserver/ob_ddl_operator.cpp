@@ -102,19 +102,6 @@ ObDDLOperator::~ObDDLOperator()
 {
 }
 
-int ObDDLOperator::initialize_runtime_schema(ObServerRuntimeSchema &runtime_schema)
-{
-  int ret = OB_SUCCESS;
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-  } else {
-    runtime_schema.set_schema_version(new_schema_version);
-    runtime_schema.set_status(SERVER_RUNTIME_STATUS_NORMAL);
-  }
-  LOG_INFO("initialize runtime schema", K(ret), K(runtime_schema));
-  return ret;
-}
-
 int ObDDLOperator::replace_sys_variable(ObSysVariableSchema &sys_variable_schema,
                                         const int64_t schema_version,
                                         ObMySQLTransaction &trans,

@@ -108,14 +108,10 @@ int ObDDLSqlService::gen_ddl_operation_dml(const ObSchemaOperation &operation, O
   return ret;
 }
 
-int ObDDLSqlService::log_bootstrap_operation_fields(const ObSchemaOperation &operation,
+int ObDDLSqlService::gen_bootstrap_operation_fields(const ObSchemaOperation &operation,
     BootstrapCatalogFields &fields)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(remember_ddl_operation_version(operation))) {
-  } else if (OB_FAIL(write_ddl_operation_fields(operation, fields))) {
-  }
-  return ret;
+  return write_ddl_operation_fields(operation, fields);
 }
 
 int ObDDLSqlService::log_nop_operation(const ObSchemaOperation &schema_operation,

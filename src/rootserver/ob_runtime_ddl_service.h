@@ -29,7 +29,6 @@ using ObAddrArray = ObSEArray<ObAddr, 3>;
 }
 namespace rootserver
 {
-class ObDDLService;
 struct ObSysStat
 {
   struct Item;
@@ -67,8 +66,7 @@ struct ObSysStat
 class ObRuntimeDDLService
 {
 public:
-  ObRuntimeDDLService() : inited_(false), stopped_(false), ddl_service_(NULL),
-  schema_service_(NULL) {}
+  ObRuntimeDDLService() : inited_(false), stopped_(false), schema_service_(NULL) {}
 
   virtual int create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
       const common::ObIArray<share::schema::ObTableSchema> &table_schemas);
@@ -77,17 +75,11 @@ public:
   bool is_stopped() { return stopped_; }
 
   int init(
-      ObDDLService &ddl_service,
-      common::ObMySQLProxy &sql_proxy,
       share::schema::ObMultiVersionSchemaService &schema_service);
 
 private:
   int insert_global_merge_info_();
   int check_inner_stat();
-
-  int get_runtime_schema_guard_with_version_in_inner_table(share::schema::ObSchemaGetterGuard &schema_guard);
-
-  int publish_schema();
 
   int init_system_variables(
       const ObServerRuntimeSchema &runtime_schema,
@@ -104,8 +96,6 @@ private:
 private:
   bool inited_;
   volatile bool stopped_;
-  ObDDLService *ddl_service_;
-  common::ObMySQLProxy *sql_proxy_;
   share::schema::ObMultiVersionSchemaService *schema_service_;
 };
 }

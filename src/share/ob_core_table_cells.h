@@ -17,8 +17,14 @@
 #pragma once
 
 #include <stdint.h>
+#include <functional>
 #include "lib/container/ob_array_wrap.h"
 #include "lib/string/ob_string.h"
+
+namespace oceanbase::transaction
+{
+class ObTxDesc;
+}
 
 namespace oceanbase::share
 {
@@ -46,6 +52,12 @@ int seed_core_table_cells(const char *table, const common::ObArrayWrap<CoreTable
 
 // The owner serializes writes to its logical row. Missing cells are inserted.
 int write_core_table_cells(const char *table, int64_t row_id, const common::ObArrayWrap<CoreTableCell> &cells);
+
+// The callback borrows the active transaction for its duration.
+int with_catalog_write_transaction(const std::function<int(transaction::ObTxDesc &, int64_t)> &write);
+
+// Publish the normal version without an independent commit.
+int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version);
 
 // Publish the three global versions during serialized bootstrap.
 int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version);

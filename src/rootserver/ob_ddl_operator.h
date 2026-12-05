@@ -90,8 +90,6 @@ public:
                 common::ObMySQLProxy &sql_proxy);
   virtual ~ObDDLOperator();
 
-  virtual int initialize_runtime_schema(share::schema::ObServerRuntimeSchema &runtime_schema);
-
   virtual int replace_sys_variable(share::schema::ObSysVariableSchema &sys_variable_schema,
                                    const int64_t schema_version,
                                    common::ObMySQLTransaction &trans,
