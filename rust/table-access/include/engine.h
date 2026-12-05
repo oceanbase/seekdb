@@ -30,6 +30,7 @@ class ObTxReadSnapshot;
 namespace oceanbase::table_access
 {
 struct ColumnName;
+struct WriteField;
 struct ReadKey;
 struct RowVisitor;
 struct WriteTransaction;
@@ -60,6 +61,7 @@ public:
       int64_t deadline, bool &touched_storage)
       : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage) {}
   int64_t deadline_micros() const noexcept { return deadline_; }
+  int32_t insert_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
   int32_t visit_rows(uint64_t table_id, rust::Slice<const ColumnName> fields,
       const ReadKey &key, RowVisitor &visitor) const noexcept;
   int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;

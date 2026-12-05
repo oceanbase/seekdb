@@ -88,6 +88,12 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObPreBootstrap);
 };
 
+struct BootstrapOperationVersions
+{
+  int64_t data = OB_INVALID_VERSION;
+  int64_t index = OB_INVALID_VERSION;
+};
+
 class ObBootstrap : public ObBaseBootstrap
 {
 public:
@@ -106,7 +112,7 @@ private:
                        ObRuntimeDDLService &runtime_ddl_service);
 
   virtual ~ObBootstrap() {}
-  virtual int execute_bootstrap();
+  virtual int execute_bootstrap(BootstrapOperationVersions &operation_versions);
   int load_all_schema(
       common::ObIArray<share::schema::ObTableSchema> &table_schemas);
   int construct_all_schema(

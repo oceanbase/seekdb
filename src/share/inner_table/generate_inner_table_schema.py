@@ -1139,6 +1139,10 @@ def generate_physical_catalog_tables(f):
     if is_sys_table(table_id):
       method = name.replace('$', '_').lower().strip('_') + '_schema'
       f.write(f'PHYSICAL_CATALOG_TABLE({table_name2tid(name)}, {method})\n')
+  for kw in sys_index_tables:
+    name, index = kw['table_name'], kw['index_name']
+    method = name.replace('$', '_').strip('_').lower() + '_' + index.lower() + '_schema'
+    f.write(f'PHYSICAL_CATALOG_TABLE({table_name2index_tid(name, index)}, {method})\n')
   f.write('#endif\n')
 
 def generate_local_virtual_table_registration(f):

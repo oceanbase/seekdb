@@ -65,6 +65,52 @@ impl TabletMappings {
     }
 }
 
+/// Record the completed catalog generation and its operation-type index in the
+/// same owned transaction. Both physical table versions come from the bootstrap catalog.
+pub fn record_bootstrap_completion(
+    version: i64,
+    data_version: i64,
+    index_version: i64,
+) -> Result<()> {
+    use crate::FieldValue::{Bytes, Integer, TimestampMicros};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    if version <= 0 || data_version <= 0 || index_version <= 0 {
+        return Err(Error::InvalidArgument);
+    }
+    const FINISH_BOOTSTRAP: i64 = 1507;
+    write_transaction(|statement| {
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::Unexpected)?;
+        let micros = i64::try_from(time.as_micros()).map_err(|_| Error::Unexpected)?;
+        let operation = ("operation_type", Integer(FINISH_BOOTSTRAP));
+        let revision = ("schema_version", Integer(version));
+        statement.insert_tuple(
+            CatalogTable::DdlOperations,
+            data_version,
+            [
+                revision,
+                ("user_id", Integer(0)),
+                ("database_id", Integer(0)),
+                ("database_name", Bytes(b"")),
+                ("column_id", Integer(0)),
+                ("table_id", Integer(0)),
+                ("table_name", Bytes(b"")),
+                operation,
+                ("ddl_stmt_str", Bytes(b"")),
+                ("gmt_create", TimestampMicros(micros)),
+                ("gmt_modified", TimestampMicros(micros)),
+            ],
+        )?;
+        statement.insert_tuple(
+            CatalogTable::DdlOperationsByType,
+            index_version,
+            [operation, revision],
+        )
+    })
+}
+
 /// Each version becomes durable before the following one is attempted.
 pub fn publish_bootstrap_versions(core: i64, system: i64) -> Result<()> {
     for (name, version) in [

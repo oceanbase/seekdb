@@ -87,7 +87,43 @@ pub struct LockedCell<'stmt> {
     _statement: PhantomData<&'stmt mut ()>,
 }
 
+/// Values explicitly supplied for a physical catalog tuple.
+#[derive(Clone, Copy)]
+enum FieldValue<'a> {
+    Integer(i64),
+    TimestampMicros(i64),
+    Bytes(&'a [u8]),
+}
+
 impl Statement<'_> {
+    /// Insert one complete physical tuple at the caller's snapshot. The caller
+    /// supplies the published layout version and any associated index tuples.
+    fn insert_tuple<const N: usize>(
+        &mut self,
+        table: CatalogTable,
+        version: i64,
+        fields: [(&str, FieldValue<'_>); N],
+    ) -> Result<()> {
+        let fields = fields.map(|(name, value)| {
+            let (kind, integer, bytes): (_, _, &[u8]) = match value {
+                FieldValue::Integer(n) => (ffi::CellKind::Integer, n, &[]),
+                FieldValue::TimestampMicros(t) => (ffi::CellKind::Timestamp, t, &[]),
+                FieldValue::Bytes(bytes) => (ffi::CellKind::Bytes, 0, bytes),
+            };
+            ffi::WriteField {
+                name,
+                kind,
+                integer,
+                bytes,
+            }
+        });
+        checked(
+            self.engine
+                .as_mut()
+                .insert_tuple(table as u64, version, &fields),
+        )
+    }
+
     /// Read within the current write transaction and statement snapshot.
     pub fn reader(&self) -> ReadStatement<'_> {
         ReadStatement::new(self.engine.as_ref().get_ref())

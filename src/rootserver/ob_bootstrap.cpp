@@ -172,7 +172,7 @@ ObBootstrap::ObBootstrap(
 {
 }
 
-int ObBootstrap::execute_bootstrap()
+int ObBootstrap::execute_bootstrap(BootstrapOperationVersions &operation_versions)
 {
   int ret = OB_SUCCESS;
   bool already_bootstrap = true;
@@ -192,6 +192,21 @@ int ObBootstrap::execute_bootstrap()
   } else if (OB_FAIL(set_in_bootstrap())) {
   } else if (OB_FAIL(init_global_stat())) {
   } else if (OB_FAIL(construct_all_schema(table_schemas, arena_allocator))) {
+  } else {
+    // The finisher writes both tablets after local services start. Retain the
+    // physical layout versions from the same catalog used to create them.
+    for (const auto &table : table_schemas) {
+      if (OB_ALL_DDL_OPERATION_TID == table.get_table_id()) {
+        operation_versions.data = table.get_schema_version();
+      } else if (OB_ALL_DDL_OPERATION_IDX_DDL_TYPE_TID == table.get_table_id()) {
+        operation_versions.index = table.get_schema_version();
+      }
+    }
+    if (operation_versions.data <= 0 || operation_versions.index <= 0) {
+      ret = OB_ERR_UNEXPECTED;
+    }
+  }
+  if (OB_FAIL(ret)) {
   } else if (OB_FAIL(publish_sys_schema(table_schemas))) {
   } else if (OB_FAIL(partition_creator.init(this, &table_schemas))) {
   } else if (OB_FAIL(partition_creator.submit_create_partitions_task())) {

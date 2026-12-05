@@ -73,6 +73,7 @@ namespace obcall
 
 namespace rootserver
 {
+struct BootstrapOperationVersions;
 // Process-local management entry point for schema, DDL, jobs, freeze and recycle-bin work.
 class ObLocalManagementService : public query::ObIRootCommandService
 {
@@ -284,7 +285,7 @@ private:
                        const int64_t session_id,
                        const share::schema::ObTableSchema *&table_schema);
   int update_baseline_schema_version();
-  int finish_bootstrap();
+  int finish_bootstrap(const BootstrapOperationVersions &operation_versions);
   int set_config_after_bootstrap_();
 
 

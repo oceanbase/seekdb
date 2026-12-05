@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
+#include "share/schema/ddl_operation_version.h"
 #include "ob_ddl_sql_service.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_server_struct.h"
@@ -49,24 +50,12 @@ int ObDDLSqlService::log_operation(
   return ret;
 }
 
-static int remember_ddl_operation_version(const ObSchemaOperation &operation)
-{
-  int ret = OB_SUCCESS;
-  auto *last_operation = GET_TSI(TSILastOper);
-  if (!operation.is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(last_operation)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    last_operation->last_operation_schema_version_ = operation.schema_version_;
-  }
-  return ret;
-}
-
 int ObDDLSqlService::log_operation_dml(const ObSchemaOperation &operation, ObDMLSqlSplicer &fields)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(remember_ddl_operation_version(operation))) {
+  if (!operation.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(TSILastOper::record(operation.schema_version_))) {
   } else if (OB_FAIL(gen_ddl_operation_dml(operation, fields))) {
   }
   return ret;

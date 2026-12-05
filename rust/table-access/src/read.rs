@@ -23,6 +23,7 @@ use crate::{checked, with_transaction, Error, Result};
 pub enum CatalogTable {
     CoreCells = 1,
     TableDefinitions = 3,
+    DdlOperations = 5,
     ForeignKeyHistory = 110,
     ConstraintHistory = 112,
     TriggerHistory = 114,
@@ -38,6 +39,7 @@ pub enum CatalogTable {
     TabletMapping = 1070,
     VectorTasks = 1124,
     VectorTaskHistory = 1125,
+    DdlOperationsByType = 100006,
 }
 
 /// Complete primary keys for physical point lookups.

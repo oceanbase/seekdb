@@ -57,6 +57,13 @@ pub(crate) mod ffi {
         bytes: &'a [u8],
     }
 
+    struct WriteField<'a> {
+        name: &'a str,
+        kind: CellKind,
+        integer: i64,
+        bytes: &'a [u8],
+    }
+
     struct UserRecord {
         id: u64,
         version: i64,
@@ -187,6 +194,12 @@ pub(crate) mod ffi {
             key: &ReadKey,
             visitor: &mut RowVisitor,
         ) -> i32;
+        fn insert_tuple(
+            self: Pin<&mut EngineStatement>,
+            table: u64,
+            version: i64,
+            fields: &[WriteField],
+        ) -> i32;
         fn lock_integer_keys(
             self: Pin<&mut EngineStatement>,
             table_id: u64,
@@ -229,6 +242,7 @@ pub(crate) mod ffi {
         fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32;
         fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
+        fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn load_change_stream_progress(value: &mut u64) -> i32;
         fn load_change_stream_min_lsn(value: &mut i64) -> i32;
@@ -454,6 +468,12 @@ fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::Database
     })
     .err()
     .map_or(0, Error::code)
+}
+
+fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32 {
+    crate::catalog::record_bootstrap_completion(version, data_version, index_version)
+        .err()
+        .map_or(0, Error::code)
 }
 
 fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {

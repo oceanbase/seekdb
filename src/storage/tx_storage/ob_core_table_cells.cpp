@@ -19,6 +19,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <optional>
+#include <algorithm>
 #include "lib/string/ob_sql_string.h"
 #include "share/ob_core_table_cells.h"
 #include "share/ob_core_table_row.h"
@@ -1425,6 +1426,75 @@ int read_table_definition(uint64_t table_id, ObTableSchema &schema)
 uint64_t first_mapped_tablet_id() noexcept
 {
   return ObTabletID::MIN_USER_TABLET_ID;
+}
+
+int32_t EngineStatement::insert_tuple(uint64_t table_id, int64_t version,
+    rust::Slice<const WriteField> fields) noexcept
+{
+  if (version <= 0 || fields.empty()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  ObArenaAllocator arena("CatalogInsert");
+  ObTableSchema schema(&arena);
+  ObSEArray<ObColDesc, 16> descriptors;
+  ObSEArray<uint64_t, 16> columns;
+  ObDatumRow row;
+  CoreTableRowWriter writer({tx_, snapshot_, deadline_}, schema, columns, arena);
+  int ret = read_table_definition(table_id, schema);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(schema.get_column_ids(descriptors))) {
+  } else if (fields.size() != static_cast<size_t>(descriptors.count())) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(row.init(arena, descriptors.count()))) {
+  } else {
+    schema.set_schema_version(version);
+    for (int64_t i = 0; OB_SUCC(ret) && i < descriptors.count(); ++i) {
+      const auto id = descriptors.at(i).col_id_;
+      const auto *column = schema.get_column_schema(id);
+      if (OB_ISNULL(column)) {
+        return OB_ERR_UNEXPECTED;
+      }
+      const auto name = column->get_column_name_str();
+      const auto field = std::find_if(fields.begin(), fields.end(), [&](const WriteField &f) {
+        return f.name.size() == static_cast<size_t>(name.length()) && 0 == MEMCMP(f.name.data(), name.ptr(), name.length());
+      });
+      if (field == fields.end()) {
+        return OB_INVALID_ARGUMENT;
+      }
+      auto &datum = row.storage_datums_[i];
+      const auto type = column->get_data_type();
+      if ((field->kind == CellKind::Integer && type == ObIntType)
+          || (field->kind == CellKind::Timestamp && type == ObTimestampType)) {
+        datum.set_int(field->integer);
+      } else if (field->kind == CellKind::Bytes && field->bytes.size() <= INT32_MAX
+                 && (type == ObVarcharType || ob_is_text_tc(type))) {
+        ObString bytes(static_cast<int32_t>(field->bytes.size()), reinterpret_cast<const char *>(field->bytes.data()));
+        if (type == ObVarcharType) {
+          datum.set_string(bytes);
+        } else {
+          ObString packed;
+          if (bytes.length() > schema.get_lob_inrow_threshold()) {
+            return OB_NOT_SUPPORTED;
+          } else if (OB_FAIL(lob_helper::pack_to_disk_inrow_lob(arena, bytes, packed))) {
+            return ret;
+          }
+          datum.set_string(packed);
+          datum.set_has_lob_header();
+        }
+      } else {
+        return OB_NOT_SUPPORTED;
+      }
+      ret = columns.push_back(id);
+    }
+    if (OB_SUCC(ret)) {
+      ret = writer.prepare(OB_CORE_SCHEMA_VERSION);
+    }
+    if (OB_SUCC(ret)) {
+      touched_storage_ = true;
+      ret = writer.insert(row);
+    }
+  }
+  return ret;
 }
 
 int32_t EngineStatement::lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width,

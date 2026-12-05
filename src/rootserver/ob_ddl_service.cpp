@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 
+#include "share/schema/ddl_operation_version.h"
 #include "share/rc/ob_server_runtime.h"
 #include <inttypes.h>
 #include "rust/config.h"

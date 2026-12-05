@@ -66,14 +66,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObDDLSqlService);
 };
 
-struct TSILastOper {
-  uint64_t last_operation_schema_version_;
-  
-  TSILastOper():
-      last_operation_schema_version_(OB_INVALID_VERSION)
-  {}
-};
-
 } //end of namespace schema
 } //end of namespace share
 } //end of namespace oceanbase

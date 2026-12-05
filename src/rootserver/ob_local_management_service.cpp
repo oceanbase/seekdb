@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX RS
 
+#include "share/schema/ddl_operation_version.h"
 #include "rust/config.h"
 #include <inttypes.h>
 #include "share/config/ob_config_helper.h"
@@ -33,6 +34,7 @@
 #include "share/ob_version_parser.h"
 #include "share/system_variable/ob_system_variable_alias.h"
 #include "rootserver/ob_bootstrap.h"
+#include "rust/table_access.h"
 #include "rootserver/ob_ddl_operator.h"
 #include "rootserver/ob_partition_exchange.h"
 #include "rootserver/ob_index_builder.h"
@@ -392,7 +394,8 @@ int ObLocalManagementService::execute_bootstrap()
     ObLatchWGuard guard(bootstrap_lock_, ObLatchIds::RS_BOOTSTRAP_LOCK);
     FLOG_INFO("success to get local-service lock in execute_bootstrap");
     ObBootstrap bootstrap(ddl_service_, runtime_ddl_service_);
-    if (OB_FAIL(bootstrap.execute_bootstrap())) {
+    BootstrapOperationVersions operation_versions;
+    if (OB_FAIL(bootstrap.execute_bootstrap(operation_versions))) {
     }
 
     BOOTSTRAP_LOG(INFO, "start local services");
@@ -401,7 +404,7 @@ int ObLocalManagementService::execute_bootstrap()
     } else if (OB_FAIL(start_local_services_())) {
     } else if (FALSE_IT(need_bootstrap_ = false)) {
     } else if (OB_FAIL(check_ddl_allowed())) {
-    } else if (OB_FAIL(finish_bootstrap())) {
+    } else if (OB_FAIL(finish_bootstrap(operation_versions))) {
     } else if (OB_FAIL(update_baseline_schema_version())) {
     } else if (OB_FAIL(read_baseline_schema_version(baseline_schema_version_))) {
     } else if (OB_FAIL(set_config_after_bootstrap_())) {
@@ -464,32 +467,20 @@ int ObLocalManagementService::update_baseline_schema_version()
   return ret;
 }
 
-int ObLocalManagementService::finish_bootstrap()
+int ObLocalManagementService::finish_bootstrap(const BootstrapOperationVersions &operation_versions)
 {
   int ret = OB_SUCCESS;
+  int64_t version = OB_INVALID_VERSION;
   if (!inited_) {
     ret = OB_NOT_INIT;
+  } else if (OB_FAIL(ddl_service_.get_schema_service().gen_new_schema_version(version))) {
+  } else if (version == OB_INVALID_VERSION) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(TSILastOper::record(version))) {
+  } else if (OB_FAIL(table_access::record_bootstrap_completion(version, operation_versions.data, operation_versions.index))) {
+  } else if (OB_FAIL(ddl_service_.refresh_schema())) {
   } else {
-    int64_t new_schema_version = OB_INVALID_VERSION;
-    ObMultiVersionSchemaService &multi_schema_service = ddl_service_.get_schema_service();
-    share::schema::ObSchemaService *tmp_schema_service = multi_schema_service.get_schema_service();
-    if (OB_ISNULL(tmp_schema_service)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      ObMySQLProxy &sql_proxy = ddl_service_.get_sql_proxy();
-      share::schema::ObDDLSqlService ddl_sql_service(*tmp_schema_service);
-      share::schema::ObSchemaOperation schema_operation;
-      schema_operation.op_type_ = share::schema::OB_DDL_FINISH_BOOTSTRAP;
-      if (OB_FAIL(multi_schema_service.gen_new_schema_version(new_schema_version))) {
-      } else if (OB_FAIL(ddl_sql_service.log_nop_operation(schema_operation,
-                                                           new_schema_version,
-                                                           schema_operation.ddl_stmt_str_,
-                                                           sql_proxy))) {
-      } else if (OB_FAIL(ddl_service_.refresh_schema())) {
-      } else {
-        LOG_INFO("finish bootstrap", K(ret), K(new_schema_version));
-      }
-    }
+    LOG_INFO("finish bootstrap", K(version));
   }
   return ret;
 }
