@@ -21,6 +21,7 @@ mod ddl_tasks;
 pub mod definitions;
 pub mod grants;
 pub mod layout;
+pub mod lock_catalog;
 pub mod partitions;
 mod read;
 pub mod relations;

@@ -19,6 +19,7 @@
  */
 
 #define USING_LOG_PREFIX TABLELOCK
+#include "rust/table_access.h"
 #include "storage/tablelock/ob_table_lock_live_detector.h"
 #include "storage/tablelock/ob_table_lock_service.h"
 #include "query/session/ob_deadlock_session.h"
@@ -47,81 +48,26 @@ int ObTableLockDetectFuncList::detect_session_alive(const uint32_t session_id, b
   return ret;
 }
 
-int ObTableLockDetectFuncList::do_session_alive_detect(common::ObISQLClient &sql_client)
+int ObTableLockDetectFuncList::do_session_alive_detect()
 {
-  int ret = OB_SUCCESS;
-  ObArray<ObTableLockOwnerID *> owner_ids;
-  bool session_alive = true;
-  ObTableLockOwnerID owner_id;
-  uint32_t session_id = common::INVALID_SESSID;
-  ObArenaAllocator allocator;
-
-  if (OB_FAIL(get_owner_id_list_from_table_(sql_client, allocator, owner_ids))) {
-  } else {
-    for (int64_t i = 0; i < owner_ids.count() && OB_SUCC(ret); i++) {
-      session_alive = true;
-      owner_id = *owner_ids.at(i);
-      if (!owner_id.is_valid()) {
-        ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(owner_id.convert_to_sessid(session_id))) {
-      } else if (OB_FAIL(detect_session_alive(session_id, session_alive))) {
-      } else if (!session_alive) {
-        LOG_INFO(
-          "find session is not alive, we will clean all recodrs of it later", K(ret), K(session_id), K(owner_id));
-        ObTableLockDetector::remove_lock_by_owner_id(owner_id);
-      }
-    }
-  }
-  for (int64_t i = 0; i < owner_ids.count(); i++) {
-    ObTableLockOwnerID *ptr = owner_ids.at(i);
-    if (OB_ISNULL(ptr)) {
-      LOG_ERROR_RET(OB_ERR_UNEXPECTED, "the owner_id should not be null", K(ret));
-    } else {
-      ptr->~ObTableLockOwnerID();
-      allocator.free(ptr);
+  rust::Vec<table_access::ObjectLockOwner> owners;
+  int ret = table_access::read_object_lock_owners(DETECT_SESSION_ALIVE, owners);
+  for (size_t index = 0; OB_SUCC(ret) && index < owners.size(); ++index) {
+    const auto &record = owners[index];
+    const ObTableLockOwnerID owner(static_cast<unsigned char>(record.kind), record.id);
+    uint32_t session_id = common::INVALID_SESSID;
+    bool session_alive = true;
+    if (!owner.is_valid()) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(owner.convert_to_sessid(session_id))) {
+    } else if (OB_FAIL(detect_session_alive(session_id, session_alive))) {
+    } else if (!session_alive) {
+      LOG_INFO("cleaning locks of a closed session", K(session_id), K(owner));
+      ObTableLockDetector::remove_lock_by_owner_id(owner);
     }
   }
   return ret;
 }
-
-int ObTableLockDetectFuncList::get_owner_id_list_from_table_(common::ObISQLClient &sql_client,
-                                                             ObIAllocator &allocator,
-                                                             ObArray<ObTableLockOwnerID *> &owner_ids)
-{
-  int ret = OB_SUCCESS;
-  char table_name[OB_MAX_TABLE_NAME_BUF_LENGTH] = {0};
-  char where_cond[64] = {"WHERE detect_func_no = 1 GROUP BY owner_id"};
-  void *ptr = nullptr;
-  ObTableLockOwnerID *new_owner_id = nullptr;
-
-  if (OB_FAIL(ObTableLockDetector::get_table_name(table_name))) {
-  } else {
-    ObArray<ObTuple<int64_t, int64_t>> tmp_owner_ids;
-    if (OB_FAIL(ObTableAccessHelper::read_multi_row(
-            sql_client, {"owner_type", "owner_id"}, table_name, where_cond, tmp_owner_ids))) {
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-      } else {
-      }
-    } else {
-      for (int64_t i = 0; i < tmp_owner_ids.count() && OB_SUCC(ret); i++) {
-        if (OB_ISNULL(ptr = allocator.alloc(sizeof(ObTableLockOwnerID)))) {
-          ret = OB_ALLOCATE_MEMORY_FAILED;
-        } else if (FALSE_IT(new_owner_id = new (ptr) ObTableLockOwnerID(static_cast<unsigned char>(tmp_owner_ids.at(i).element<0>()), tmp_owner_ids.at(i).element<1>()))) {
-        } else if (OB_FAIL(owner_ids.push_back(new_owner_id))) {
-        }
-        if (OB_FAIL(ret) && OB_NOT_NULL(new_owner_id)) {
-          new_owner_id->~ObTableLockOwnerID();
-          allocator.free(ptr);
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-ObTableLockDetectFunc<common::ObISQLClient &> ObTableLockDetector::func1(
-    DETECT_SESSION_ALIVE, ObTableLockDetectFuncList::do_session_alive_detect);
 
 const char *ObTableLockDetector::detect_columns[8] = {
   "task_type", "obj_type", "obj_id", "lock_mode", "owner_id", "cnt", "detect_func_no", "detect_func_param"};
@@ -213,14 +159,11 @@ int ObTableLockDetector::remove_detect_info_from_inner_table(share::ObILockMetad
   return ret;
 }
 
-int ObTableLockDetector::do_detect_and_clear(common::ObISQLClient &sql_client)
+int ObTableLockDetector::do_detect_and_clear()
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(func1.call_function_directly(sql_client))) {
-  }
-  remove_expired_lock_id(sql_client);
-
-  return ret;
+  const int owner_ret = ObTableLockDetectFuncList::do_session_alive_detect();
+  const int expiry_ret = remove_expired_lock_id();
+  return owner_ret == OB_SUCCESS ? expiry_ret : owner_ret;
 }
 
 int ObTableLockDetector::remove_lock_by_owner_id(const ObTableLockOwnerID &owner_id)
@@ -231,36 +174,12 @@ int ObTableLockDetector::remove_lock_by_owner_id(const ObTableLockOwnerID &owner
   return ret;
 }
 
-int ObTableLockDetector::remove_expired_lock_id(common::ObISQLClient &sql_client)
+int ObTableLockDetector::remove_expired_lock_id()
 {
-  int ret =OB_SUCCESS;
-  char dbms_lock_table_name[OB_MAX_TABLE_NAME_BUF_LENGTH] = {0};
-  char new_table_name[OB_MAX_TABLE_NAME_BUF_LENGTH] = {0};
-  ObSqlString where_cond;
-  ObSqlString detect_table_cond;
-  ObSqlString obj_type_cond;
-  const int64_t now = ObTimeUtility::current_time();
-  // delete 10 rows each time, to avoid causing abnormal delays due to deleting too many rows
-  const int delete_limit = 10;
-
-  OZ (databuff_printf(dbms_lock_table_name, OB_MAX_TABLE_NAME_BUF_LENGTH,
-                      "%s.%s", OB_SYS_DATABASE_NAME, OB_ALL_DBMS_LOCK_ALLOCATED_TNAME));
-  OZ (get_table_name(new_table_name));
-  OZ (obj_type_cond.assign_fmt(" WHERE obj_type = %d or obj_type = %d",
-                               static_cast<int>(ObLockOBJType::OBJ_TYPE_MYSQL_LOCK_FUNC),
-                               static_cast<int>(ObLockOBJType::OBJ_TYPE_DBMS_LOCK)));
-
-  OZ (detect_table_cond.assign_fmt("SELECT obj_id FROM %s", new_table_name));
-  OZ (detect_table_cond.append(obj_type_cond.ptr(), obj_type_cond.length()));
-  OZ (where_cond.assign_fmt("expiration <= usec_to_time(%" PRId64 ")"
-                            "AND lockid NOT IN"
-                            "( %s )"
-                            " LIMIT %d",
-                            now,
-                            detect_table_cond.ptr(),
-                            delete_limit));
-  OZ (ObTableAccessHelper::delete_row(sql_client, dbms_lock_table_name, where_cond.string()));
-  return ret;
+  return table_access::expire_object_lock_allocations(
+      ObTimeUtility::current_time(),
+      static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_DBMS_LOCK),
+      static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_MYSQL_LOCK_FUNC));
 }
 
 int ObTableLockDetector::check_lock_id_exist_in_inner_table(share::ObILockMetadataSession &session_io,

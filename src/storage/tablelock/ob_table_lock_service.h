@@ -198,7 +198,6 @@ public:
     ObOBJLockGarbageCollector();
     ~ObOBJLockGarbageCollector();
   public:
-    int init(common::ObMySQLProxy &sql_proxy);
     int start();
     void stop();
     void wait();
@@ -228,7 +227,6 @@ public:
     common::ObTimer timer_;
     TimerTask timer_task_;
     int64_t last_success_timestamp_;
-    common::ObMySQLProxy *sql_proxy_;
   };
 
   ObTableLockService()

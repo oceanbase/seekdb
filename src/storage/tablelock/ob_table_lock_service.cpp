@@ -220,20 +220,8 @@ int64_t ObTableLockService::ObOBJLockGarbageCollector::GARBAGE_COLLECT_TIMEOUT =
 ObTableLockService::ObOBJLockGarbageCollector::ObOBJLockGarbageCollector()
   : timer_(),
     timer_task_(*this),
-    last_success_timestamp_(0),
-    sql_proxy_(nullptr) {}
+    last_success_timestamp_(0) {}
 ObTableLockService::ObOBJLockGarbageCollector::~ObOBJLockGarbageCollector() {}
-
-int ObTableLockService::ObOBJLockGarbageCollector::init(common::ObMySQLProxy &sql_proxy)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(sql_proxy_)) {
-    ret = OB_INIT_TWICE;
-  } else {
-    sql_proxy_ = &sql_proxy;
-  }
-  return ret;
-}
 
 int ObTableLockService::ObOBJLockGarbageCollector::start()
 {
@@ -269,7 +257,6 @@ void ObTableLockService::ObOBJLockGarbageCollector::wait()
 void ObTableLockService::ObOBJLockGarbageCollector::destroy()
 {
   timer_.destroy();
-  sql_proxy_ = nullptr;
   LOG_INFO("ObTableLockService::ObOBJLockGarbageCollector destroys successfully", KPC(this));
 }
 
@@ -296,14 +283,7 @@ void ObTableLockService::ObOBJLockGarbageCollector::run_gc_once_()
 
 int ObTableLockService::ObOBJLockGarbageCollector::garbage_collect_()
 {
-  int ret = OB_SUCCESS;
-  if (!timer_.inited()) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(sql_proxy_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(ObTableLockDetector::do_detect_and_clear(*sql_proxy_))) {
-  }
-  return ret;
+  return timer_.inited() ? ObTableLockDetector::do_detect_and_clear() : OB_NOT_INIT;
 }
 
 void ObTableLockService::ObOBJLockGarbageCollector::check_and_report_timeout_()
@@ -405,11 +385,8 @@ int ObTableLockService::init(
              KP(GCTX.sql_proxy_));
   } else {
     sql_proxy_ = GCTX.sql_proxy_;
-    if (OB_FAIL(obj_lock_garbage_collector_.init(*sql_proxy_))) {
-    } else {
-      session_service_ = &session_service;
-      is_inited_ = true;
-    }
+    session_service_ = &session_service;
+    is_inited_ = true;
   }
 
   if (OB_FAIL(ret)) {
