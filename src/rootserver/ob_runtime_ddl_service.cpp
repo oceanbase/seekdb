@@ -21,6 +21,7 @@
 #include "rootserver/ob_runtime_ddl_service.h"
 
 #include "rootserver/ob_ddl_service.h"
+#include "rootserver/ob_ddl_sql_generator.h"
 #include "rootserver/ob_table_creator.h"
 #include "share/ob_global_stat_proxy.h"
 #include "share/ob_schema_status_proxy.h"
@@ -28,6 +29,8 @@
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_share_util.h"
+#include "share/schema/ob_database_sql_service.h"
+#include "share/schema/ob_priv_sql_service.h"
 #include "share/schema/ob_sys_variable_sql_service.h"
 #include "storage/tx/ob_ts_mgr.h"
 #include "share/ob_sql_client_decorator.h"
@@ -181,26 +184,55 @@ int ObRuntimeDDLService::replace_sys_stat(ObSysStat &sys_stat,
 
 namespace
 {
-const ObTableSchema *find_bootstrap_schema(const ObIArray<ObTableSchema> &schemas, uint64_t table_id)
+class RuntimeBootstrapCatalog
 {
-  const ObTableSchema *schema = nullptr;
-  for (int64_t i = 0; nullptr == schema && i < schemas.count(); ++i) {
-    if (schemas.at(i).get_table_id() == table_id) {
-      schema = &schemas.at(i);
-    }
+public:
+  explicit RuntimeBootstrapCatalog(const ObIArray<ObTableSchema> &schemas) : schemas_(schemas) {}
+
+  int init(ObDDLSQLTransaction &transaction)
+  {
+    tx_ = query::ObInnerSQLConnectionAccess::get_active_transaction(transaction.get_connection());
+    return !data_plane::tx_desc_is_in_tx(tx_) ? OB_ERR_UNEXPECTED
+        : ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline_);
   }
-  return schema;
-}
+
+  int insert(uint64_t table_id, const ObArrayWrap<BootstrapCatalogRow> &rows,
+      const ObIArray<int64_t> &indexes) const
+  {
+    for (int64_t i = 0; i < schemas_.count(); ++i) {
+      const auto &schema = schemas_.at(i);
+      if (schema.get_table_id() == table_id) {
+        return insert_bootstrap_catalog_rows(*tx_, deadline_, schema, rows, indexes, indexes.count());
+      }
+    }
+    return OB_ERR_UNEXPECTED;
+  }
+
+  int insert(uint64_t table_id, BootstrapCatalogFields &fields) const
+  {
+    int ret = OB_SUCCESS;
+    BootstrapCatalogRow row{};
+    ObSEArray<int64_t, 1> indexes;
+    if (OB_FAIL(fields.copy_row(row))) {
+    } else if (OB_FAIL(indexes.push_back(0))) {
+    } else {
+      const ObArrayWrap<BootstrapCatalogRow> rows(&row, 1);
+      ret = insert(table_id, rows, indexes);
+    }
+    return ret;
+  }
+
+private:
+  const ObIArray<ObTableSchema> &schemas_;
+  transaction::ObTxDesc *tx_ = nullptr;
+  int64_t deadline_ = 0;
+};
 
 int insert_bootstrap_system_variables(ObSysVariableSchema &variables, int64_t schema_version,
-    const ObIArray<ObTableSchema> &schemas, ObDDLSQLTransaction &transaction)
+    const RuntimeBootstrapCatalog &catalog)
 {
   int ret = OB_SUCCESS;
   variables.set_schema_version(schema_version);
-  auto *tx = query::ObInnerSQLConnectionAccess::get_active_transaction(transaction.get_connection());
-  const auto *current_schema = find_bootstrap_schema(schemas, OB_ALL_SYS_VARIABLE_TID);
-  const auto *history_schema = find_bootstrap_schema(schemas, OB_ALL_SYS_VARIABLE_HISTORY_TID);
-  int64_t deadline = 0;
   ObArenaAllocator arena("BootstrapSysVar");
   BootstrapCatalogFields fields(arena);
   ObArrayWrap<BootstrapCatalogRow> current_rows;
@@ -211,9 +243,6 @@ int insert_bootstrap_system_variables(ObSysVariableSchema &variables, int64_t sc
     ret = OB_INVALID_ARGUMENT;
   } else if (count == 0) {
     // There are no catalog rows to insert.
-  } else if (!data_plane::tx_desc_is_in_tx(tx) || OB_ISNULL(current_schema) || OB_ISNULL(history_schema)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline))) {
   } else if (OB_FAIL(current_rows.allocate_array(arena, count))) {
   } else if (OB_FAIL(history_rows.allocate_array(arena, count))) {
   } else {
@@ -240,12 +269,112 @@ int insert_bootstrap_system_variables(ObSysVariableSchema &variables, int64_t sc
     if (OB_FAIL(ret)) {
     } else if (indexes.count() != count) {
       ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(insert_bootstrap_catalog_rows(*tx, deadline, *current_schema, current_rows, indexes, count))) {
-    } else if (OB_FAIL(insert_bootstrap_catalog_rows(*tx, deadline, *history_schema, history_rows, indexes, count))) {
+    } else if (OB_FAIL(catalog.insert(OB_ALL_SYS_VARIABLE_TID, current_rows, indexes))) {
+    } else if (OB_FAIL(catalog.insert(OB_ALL_SYS_VARIABLE_HISTORY_TID, history_rows, indexes))) {
     }
   }
   return ret;
 }
+int insert_runtime_operation(const RuntimeBootstrapCatalog &catalog, const ObSchemaOperation &operation,
+    BootstrapCatalogFields &fields)
+{
+  int ret = OB_SUCCESS;
+  fields.reset();
+  if (OB_FAIL(ObDDLSqlService::log_bootstrap_operation_fields(operation, fields))) {
+  } else if (OB_FAIL(catalog.insert(OB_ALL_DDL_OPERATION_TID, fields))) {
+  }
+  return ret;
+}
+
+int insert_runtime_database(const RuntimeBootstrapCatalog &catalog, const ObDatabaseSchema &database,
+    BootstrapCatalogFields &fields)
+{
+  int ret = OB_SUCCESS;
+  const int64_t version = database.get_schema_version();
+  ObSchemaOperation operation;
+  operation.database_id_ = database.get_database_id();
+  operation.table_id_ = 0;
+  operation.op_type_ = OB_DDL_ADD_DATABASE;
+  operation.schema_version_ = version;
+  if (OB_FAIL(ObDatabaseSqlService::gen_bootstrap_fields(database, fields))) {
+  } else if (OB_FAIL(catalog.insert(OB_ALL_DATABASE_TID, fields))) {
+  } else if (OB_FAIL(fields.add_pk_column("schema_version", version))) {
+  } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
+  } else if (OB_FAIL(catalog.insert(OB_ALL_DATABASE_HISTORY_TID, fields))) {
+  } else if (OB_FAIL(insert_runtime_operation(catalog, operation, fields))) {
+  }
+  return ret;
+}
+
+int insert_runtime_db_grant(const RuntimeBootstrapCatalog &catalog, const ObOriginalDBKey &key,
+    int64_t version, const ObString &statement, BootstrapCatalogFields &fields)
+{
+  int ret = OB_SUCCESS;
+  ObSchemaOperation operation;
+  operation.user_id_ = key.user_id_;
+  operation.database_name_ = key.db_;
+  operation.op_type_ = OB_DDL_GRANT_REVOKE_DB;
+  operation.schema_version_ = version;
+  operation.ddl_stmt_str_ = statement;
+  fields.reset();
+  if (OB_FAIL(ObPrivSqlService::gen_bootstrap_db_priv_fields(key, OB_PRIV_DB_ACC, fields))) {
+  } else if (OB_FAIL(catalog.insert(OB_ALL_DATABASE_PRIVILEGE_TID, fields))) {
+  } else if (OB_FAIL(fields.add_pk_column("schema_version", version))) {
+  } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
+  } else if (OB_FAIL(catalog.insert(OB_ALL_DATABASE_PRIVILEGE_HISTORY_TID, fields))) {
+  } else if (OB_FAIL(insert_runtime_operation(catalog, operation, fields))) {
+  }
+  return ret;
+}
+
+int init_runtime_databases(const ObServerRuntimeSchema &runtime, ObMultiVersionSchemaService &versions,
+    const RuntimeBootstrapCatalog &catalog)
+{
+  int ret = OB_SUCCESS;
+  struct InitialDatabase { uint64_t id; const char *name; const char *comment; };
+  const InitialDatabase databases[] = {
+    {OB_SYS_DATABASE_ID, OB_SYS_DATABASE_NAME, "system database"},
+    {OB_RECYCLEBIN_SCHEMA_ID, OB_RECYCLEBIN_SCHEMA_NAME, "recyclebin schema"},
+    {OB_PUBLIC_SCHEMA_ID, OB_PUBLIC_SCHEMA_NAME, "public schema"},
+    {OB_MYSQL_SCHEMA_ID, OB_MYSQL_SCHEMA_NAME, "MySql schema"},
+    {OB_INFORMATION_SCHEMA_ID, OB_INFORMATION_SCHEMA_NAME, "information_schema"},
+    {OB_INITIAL_TEST_DATABASE_ID, OB_TEST_SCHEMA_NAME, "test schema"},
+  };
+  for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(databases); ++i) {
+    const auto &entry = databases[i];
+    ObArenaAllocator arena("BootstrapDb");
+    BootstrapCatalogFields fields(arena);
+    ObDatabaseSchema database;
+    database.set_database_id(entry.id);
+    database.set_read_only(entry.id == OB_RECYCLEBIN_SCHEMA_ID || entry.id == OB_PUBLIC_SCHEMA_ID);
+    ObOriginalDBKey key;
+    key.user_id_ = OB_SYS_USER_ID;
+    key.db_ = ObString(entry.name);
+    ObNeedPriv privilege;
+    privilege.db_ = key.db_;
+    privilege.priv_set_ = OB_PRIV_DB_ACC;
+    privilege.priv_level_ = OB_PRIV_DB_LEVEL;
+    ObSqlString statement;
+    int64_t version = OB_INVALID_VERSION;
+    if (OB_FAIL(versions.gen_new_schema_version(version))) {
+    } else if (FALSE_IT(database.set_schema_version(version))) {
+    } else if (OB_FAIL(database.set_database_name(entry.name))) {
+    } else if (OB_FAIL(database.set_comment(entry.comment))) {
+    } else if (OB_FAIL(ObSchema::set_charset_and_collation_options(
+                   runtime.get_charset_type(), runtime.get_collation_type(), database))) {
+    } else if (OB_FAIL(insert_runtime_database(catalog, database, fields))) {
+    } else if (OB_FAIL(ObDDLSqlGenerator::gen_db_priv_sql(
+                   ObAccountArg(OB_SYS_USER_NAME, OB_SYS_HOST_NAME), privilege, true, statement))) {
+    } else if (OB_FAIL(versions.gen_new_schema_version(version))) {
+    } else if (OB_FAIL(insert_runtime_db_grant(catalog, key, version, statement.string(), fields))) {
+    }
+    if (OB_FAIL(ret)) {
+      LOG_WARN("initial database catalog write failed", KR(ret), "database_id", entry.id);
+    }
+  }
+  return ret;
+}
+
 }
 
 int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
@@ -265,6 +394,7 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
       ObSchemaStatusProxy *schema_status_proxy = GCTX.schema_status_proxy_;
       ObRefreshSchemaStatus runtime_status(OB_INVALID_TIMESTAMP, OB_INVALID_VERSION);
       ObSysVariableSchema sys_variable;
+      RuntimeBootstrapCatalog catalog(table_schemas);
 
       // Bootstrap writes the initial system-variable state in the same transaction.
       // The update of __all_core_table must be a single-partition transaction.
@@ -273,11 +403,13 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(schema_status_proxy->set_runtime_schema_status(runtime_status))) {
       } else if (OB_FAIL(trans.start(sql_proxy_, refreshed_schema_version))) {
+      } else if (OB_FAIL(catalog.init(trans))) {
       } else if (OB_FAIL(ddl_operator.initialize_runtime_schema(runtime_schema))) {
       } else if (OB_FAIL(init_system_variables(runtime_schema, sys_variable))) {
       } else if (OB_FAIL(insert_bootstrap_system_variables(
-              sys_variable, runtime_schema.get_schema_version(), table_schemas, trans))) {
-      } else if (OB_FAIL(ddl_operator.init_runtime_schemas(runtime_schema, sys_variable, trans))) {
+              sys_variable, runtime_schema.get_schema_version(), catalog))) {
+      } else if (OB_FAIL(init_runtime_databases(runtime_schema, *schema_service_, catalog))) {
+      } else if (OB_FAIL(ddl_operator.init_runtime_schemas(sys_variable, trans))) {
       } else if (OB_FAIL(init_runtime_sys_stats_(trans))) {
       } else if (OB_FAIL(insert_global_merge_info_(trans))) {
       }

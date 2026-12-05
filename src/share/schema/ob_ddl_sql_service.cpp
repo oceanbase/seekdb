@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "ob_ddl_sql_service.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_server_struct.h"
 
 namespace oceanbase
@@ -48,50 +49,71 @@ int ObDDLSqlService::log_operation(
   return ret;
 }
 
-int ObDDLSqlService::log_operation_dml(
-    const ObSchemaOperation &schema_operation,
-    share::ObDMLSqlSplicer &ddl_operation_dml)
+static int remember_ddl_operation_version(const ObSchemaOperation &operation)
 {
   int ret = OB_SUCCESS;
-  auto *tsi_oper = GET_TSI(TSILastOper);
-  if (OB_UNLIKELY(!schema_operation.is_valid())) {
+  auto *last_operation = GET_TSI(TSILastOper);
+  if (!operation.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(tsi_oper)) {
+  } else if (OB_ISNULL(last_operation)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    tsi_oper->last_operation_schema_version_ = schema_operation.schema_version_;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(gen_ddl_operation_dml(schema_operation, ddl_operation_dml))) {
+    last_operation->last_operation_schema_version_ = operation.schema_version_;
   }
   return ret;
 }
 
-int ObDDLSqlService::gen_ddl_operation_dml(
-    const ObSchemaOperation &schema_operation,
-    share::ObDMLSqlSplicer &ddl_operation_dml)
+int ObDDLSqlService::log_operation_dml(const ObSchemaOperation &operation, ObDMLSqlSplicer &fields)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(remember_ddl_operation_version(operation))) {
+  } else if (OB_FAIL(gen_ddl_operation_dml(operation, fields))) {
+  }
+  return ret;
+}
+
+template <typename Fields>
+static int write_ddl_operation_fields(const ObSchemaOperation &schema_operation, Fields &ddl_operation_dml)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!schema_operation.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ddl_operation_dml.add_column("schema_version", schema_operation.schema_version_))) {
   } else if (OB_FAIL(ddl_operation_dml.add_column("user_id",
-          fill_schema_id(schema_operation.user_id_)))) {
+          schema_operation.user_id_))) {
   } else if (OB_FAIL(ddl_operation_dml.add_column("database_id",
-          fill_schema_id(schema_operation.database_id_)))) {
+          schema_operation.database_id_))) {
   } else if (OB_FAIL(ddl_operation_dml.add_column("database_name",
           ObHexEscapeSqlStr(schema_operation.database_name_?:"")))) {
   } else if (OB_FAIL(ddl_operation_dml.add_column("column_id",
-          fill_schema_id(schema_operation.column_id_)))) {
+          schema_operation.column_id_))) {
   } else if (OB_FAIL(ddl_operation_dml.add_column("table_id",
-          fill_schema_id(schema_operation.table_id_)))) {
+          schema_operation.table_id_))) {
   } else if (OB_FAIL(ddl_operation_dml.add_column("table_name",
           ObHexEscapeSqlStr(schema_operation.table_name_?:"")))) {
   } else if (OB_FAIL(ddl_operation_dml.add_column("operation_type", schema_operation.op_type_))) {
   } else if (OB_FAIL(ddl_operation_dml.add_column("ddl_stmt_str",
           ObHexEscapeSqlStr(schema_operation.ddl_stmt_str_?:"")))) {
   } else if (OB_FAIL(ddl_operation_dml.add_gmt_modified())) {
-  } else if (OB_FAIL(ddl_operation_dml.finish_row())) {
+  }
+  return ret;
+}
+
+int ObDDLSqlService::gen_ddl_operation_dml(const ObSchemaOperation &operation, ObDMLSqlSplicer &fields)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(write_ddl_operation_fields(operation, fields))) {
+  } else if (OB_FAIL(fields.finish_row())) {
+  }
+  return ret;
+}
+
+int ObDDLSqlService::log_bootstrap_operation_fields(const ObSchemaOperation &operation,
+    BootstrapCatalogFields &fields)
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(remember_ddl_operation_version(operation))) {
+  } else if (OB_FAIL(write_ddl_operation_fields(operation, fields))) {
   }
   return ret;
 }
@@ -119,10 +141,6 @@ int ObDDLSqlService::log_nop_operation(const ObSchemaOperation &schema_operation
   return ret;
 }
 
-uint64_t ObDDLSqlService::fill_schema_id(const uint64_t schema_id)
-{
-  return schema_id;
-}
 } //end of schema
 } //end of share
 } //end of oceanbase

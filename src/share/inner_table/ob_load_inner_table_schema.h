@@ -70,6 +70,14 @@ public:
   }
   int add_column(const char *name, const ObRealUInt64 &value);
   int add_column(const char *name, const common::ObHexEscapeSqlStr &value);
+  int add_column(const char *name, const common::ObString &value)
+  {
+    return add_column(name, common::ObHexEscapeSqlStr(value));
+  }
+  int add_column(const char *name, const char *value)
+  {
+    return add_column(name, common::ObString::make_string(value));
+  }
   template <typename T>
   int add_pk_column(const char *name, const T &value) { return add_column(name, value); }
   int add_gmt_create() { return add_clock("gmt_create"); }

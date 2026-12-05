@@ -3196,127 +3196,16 @@ int ObDDLOperator::fetch_expire_recycle_objects(const int64_t expire_time,
 }
 
 int ObDDLOperator::init_runtime_schemas(
-    const ObServerRuntimeSchema &runtime_schema,
     const ObSysVariableSchema &sys_variable,
     ObMySQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
 
 
-  if (OB_FAIL(init_runtime_databases(runtime_schema, trans))) {
-  } else if (OB_FAIL(init_runtime_optimizer_stats_info(sys_variable, trans))) {
+  if (OB_FAIL(init_runtime_optimizer_stats_info(sys_variable, trans))) {
   } else if (OB_FAIL(init_runtime_users(trans))) {
   } else if (OB_FAIL(init_freeze_info(trans))) {
   } else if (OB_FAIL(init_srs(trans))) {
-  }
-
-  return ret;
-}
-
-int ObDDLOperator::init_runtime_database(const ObServerRuntimeSchema &runtime_schema,
-                                        const ObString &db_name,
-                                        const uint64_t pure_db_id,
-                                        const ObString &db_comment,
-                                        ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  int64_t start = ObTimeUtility::current_time();
-
-  int64_t new_schema_version = OB_INVALID_VERSION;
-  if (db_name.empty() || OB_INVALID_ID == pure_db_id || db_comment.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-    RS_LOG(WARN, "invalid argument", K(db_name), K(pure_db_id), K(db_comment), K(ret));
-  } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-  } else {
-    ObSchemaService *schema_service = schema_service_.get_schema_service();
-    ObDatabaseSchema db_schema;
-
-    db_schema.set_database_id(pure_db_id);
-    db_schema.set_database_name(db_name);
-    db_schema.set_comment(db_comment);
-    db_schema.set_schema_version(new_schema_version);
-    if (db_name == OB_RECYCLEBIN_SCHEMA_NAME
-        || db_name == OB_PUBLIC_SCHEMA_NAME) {
-      db_schema.set_read_only(true);
-    }
-
-    if (OB_ISNULL(schema_service)) {
-      ret = OB_ERR_SYS;
-      RS_LOG(ERROR, "schema_service must not null");
-    } else if (OB_FAIL(ObSchema::set_charset_and_collation_options(runtime_schema.get_charset_type(),
-                                                                   runtime_schema.get_collation_type(),
-                                                                   db_schema))) {
-    } else if (OB_FAIL(schema_service->get_database_sql_service().insert_database(db_schema, trans))) {
-    }
-  }
-
-  // init database priv
-  if (OB_SUCC(ret)) {
-
-    ObOriginalDBKey db_key;
-    db_key.user_id_ = OB_SYS_USER_ID;
-    db_key.db_ = db_name;
-
-    ObSchemaService *schema_service = schema_service_.get_schema_service();
-    if (OB_ISNULL(schema_service)) {
-      ret = OB_ERR_SYS;
-      RS_LOG(ERROR, "schema_service must not null");
-    } else {
-      ObSqlString ddl_stmt_str;
-      ObString ddl_sql;
-      ObNeedPriv need_priv;
-      need_priv.db_ = db_name;
-      need_priv.priv_set_ = OB_PRIV_DB_ACC;//is collect?
-      need_priv.priv_level_ = OB_PRIV_DB_LEVEL;
-      if (OB_FAIL(ObDDLSqlGenerator::gen_db_priv_sql(ObAccountArg(OB_SYS_USER_NAME,
-                                                     OB_SYS_HOST_NAME),
-                                                     need_priv,
-                                                     true, /*is_grant*/
-                                                     ddl_stmt_str))) {
-      } else if (FALSE_IT(ddl_sql = ddl_stmt_str.string())) {
-      } else if (OB_FAIL(schema_service_.gen_new_schema_version(new_schema_version))) {
-      } else if (OB_FAIL(schema_service->get_priv_sql_service().grant_database(
-          db_key, OB_PRIV_DB_ACC, new_schema_version, &ddl_sql, trans))) {
-      }
-    }
-  }
-  LOG_INFO("init runtime database", K(ret),
-           "database_name", db_name,
-           "cost", ObTimeUtility::current_time() - start);
-  return ret;
-}
-
-int ObDDLOperator::init_runtime_databases(const ObServerRuntimeSchema &runtime_schema,
-                                         ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-
-  ObString oceanbase_schema(OB_SYS_DATABASE_NAME);
-  ObString mysql_schema(OB_MYSQL_SCHEMA_NAME);
-  ObString information_schema(OB_INFORMATION_SCHEMA_NAME);
-  ObString recyclebin_schema(OB_RECYCLEBIN_SCHEMA_NAME);
-  ObString public_schema(OB_PUBLIC_SCHEMA_NAME);
-  ObString test_schema(OB_TEST_SCHEMA_NAME);
-  if (OB_FAIL(init_runtime_database(runtime_schema, oceanbase_schema,
-                                   OB_SYS_DATABASE_ID, "system database",
-                                   trans))) {
-  } else if (OB_FAIL(init_runtime_database(runtime_schema, recyclebin_schema,
-                                          OB_RECYCLEBIN_SCHEMA_ID, "recyclebin schema",
-                                          trans))) {
-  } else if (OB_FAIL(init_runtime_database(runtime_schema, public_schema,
-                                          OB_PUBLIC_SCHEMA_ID, "public schema",
-                                          trans))) {
-  } else {
-    if (OB_FAIL(init_runtime_database(runtime_schema, mysql_schema,
-                                     OB_MYSQL_SCHEMA_ID, "MySql schema",
-                                     trans))) {
-    } else if (OB_FAIL(init_runtime_database(runtime_schema, information_schema,
-                                            OB_INFORMATION_SCHEMA_ID, "information_schema",
-                                            trans))) {
-    } else if (OB_FAIL(init_runtime_database(runtime_schema, test_schema,
-                                            OB_INITIAL_TEST_DATABASE_ID, "test schema",
-                                            trans))) {
-    }
   }
 
   return ret;

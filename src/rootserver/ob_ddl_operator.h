@@ -369,7 +369,6 @@ public:
       common::ObIArray<share::schema::ObRecycleObject> &recycle_objs);
 
   virtual int init_runtime_schemas(
-      const share::schema::ObServerRuntimeSchema &runtime_schema,
       const share::schema::ObSysVariableSchema &sys_variable,
       common::ObMySQLTransaction &trans);
   virtual int rename_table(const share::schema::ObTableSchema &table_schema,
@@ -643,13 +642,6 @@ public:
       share::ObRawObjPrivArray &new_obj_priv_array);
 
 private:
-  virtual int init_runtime_database(const share::schema::ObServerRuntimeSchema &runtime_schema,
-                                   const common::ObString &db_name,
-                                   const uint64_t pure_db_id,
-                                   const common::ObString &db_comment,
-                                   common::ObMySQLTransaction &trans);
-  virtual int init_runtime_databases(const share::schema::ObServerRuntimeSchema &runtime_schema,
-                                    common::ObMySQLTransaction &trans);
   virtual int init_runtime_user(const common::ObString &user_name,
                                const common::ObString &pwd_raw,
                                const uint64_t pure_user_id,
