@@ -318,7 +318,7 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
 int visit_core_cells(const ObString &table, int64_t row_id, transaction::ObTxDesc &tx,
     const ObTableSchema &schema, const transaction::ObTxReadSnapshot &snapshot,
     const ObIArray<uint64_t> &columns, ObIAllocator &arena, int64_t deadline,
-    const std::function<int(const ObStorageDatum *)> &consume)
+    const std::function<int(const ObStorageDatum *)> &consume, const ObString *point_column = nullptr)
 {
   ObNewRange range;
   ObObj start[3];
@@ -333,6 +333,11 @@ int visit_core_cells(const ObString &table, int64_t row_id, transaction::ObTxDes
   if (row_id > 0) {
     start[1].set_int(row_id);
     end[1].set_int(row_id);
+    if (point_column != nullptr) {
+      start[2].set_varchar(*point_column);
+      start[2].set_collation_type(schema.get_column_schema(columns.at(COLUMN_NAME))->get_collation_type());
+      end[2] = start[2];
+    }
   }
   range.table_id_ = schema.get_table_id();
   range.start_key_.assign(start, 3);
@@ -1237,10 +1242,22 @@ int parse_snapshot_gc_scn(const ObString &value, SCN &scn)
 
 int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version)
 {
-  const CoreTableCell cell{"normal_schema_version", version};
-  return version <= 0 ? OB_INVALID_ARGUMENT
-      : store_core_cells(tx, deadline, "__all_global_stat", 1,
-            ObArrayWrap<CoreTableCell>(&cell, 1), CoreCellWrite::Advance);
+  if (version <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  auto *transactions = query_transaction_service();
+  if (transactions == nullptr) {
+    return OB_NOT_INIT;
+  }
+  transaction::ObTxReadSnapshot snapshot;
+  prepare_tx_for_statement(tx);
+  int ret = transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot);
+  if (ret == OB_SUCCESS) {
+    bool touched_storage = false;
+    table_access::EngineStatement statement(tx, snapshot, deadline, touched_storage);
+    ret = table_access::advance_integer_cell(statement, "__all_global_stat", 1, "normal_schema_version", version);
+  }
+  return ret;
 }
 
 int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version)
@@ -1348,6 +1365,7 @@ struct EngineTransaction::State
 {
   PhysicalCoreTransaction owner;
   transaction::ObTxReadSnapshot snapshot;
+  bool touched_storage = false;
   std::optional<EngineStatement> statement;
 };
 
@@ -1364,7 +1382,7 @@ std::unique_ptr<EngineTransaction> begin_core_write(int32_t &code) noexcept
     code = query_transaction_service()->get_read_snapshot(owner.tx(),
         transaction::ObTxIsolationLevel::RC, owner.deadline(), state->snapshot);
     if (code == OB_SUCCESS) {
-      state->statement.emplace(owner.tx(), state->snapshot, owner.deadline());
+      state->statement.emplace(owner.tx(), state->snapshot, owner.deadline(), state->touched_storage);
     }
   }
   return code == OB_SUCCESS ? std::unique_ptr<EngineTransaction>(new EngineTransaction(std::move(state))) : nullptr;
@@ -1380,14 +1398,16 @@ int32_t EngineTransaction::finish(bool commit) noexcept
 
 struct EngineCell::State
 {
-  State(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot, int64_t deadline)
-      : writer({tx, snapshot, deadline}, schema, columns, arena) {}
+  State(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot, int64_t deadline, bool &touched)
+      : writer({tx, snapshot, deadline}, schema, columns, arena), touched_storage(touched) {}
   ObArenaAllocator arena{"CoreCellLock"};
   ObTableSchema schema{&arena};
   ObSEArray<uint64_t, FIELD_COUNT> columns;
   int64_t slots[FIELD_COUNT]{};
   ObDatumRow row;
   CoreTableRowWriter writer;
+  bool &touched_storage;
+  bool present = false;
 };
 
 EngineCell::EngineCell(std::unique_ptr<State> state) : state_(std::move(state)) {}
@@ -1395,28 +1415,49 @@ EngineCell::~EngineCell() = default;
 
 std::unique_ptr<EngineCell> EngineStatement::lock_unique_cell(rust::Str table, rust::Str column, int32_t &ret) noexcept
 {
-  auto state = std::make_unique<EngineCell::State>(tx_, snapshot_, deadline_);
-  ObSEArray<uint64_t, FIELD_COUNT> projection;
-  auto &s = *state;
-  bool found = false;
+  return open_cell(table, 0, column, ret);
+}
+
+std::unique_ptr<EngineCell> EngineStatement::find_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
+{
+  if (row_id <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+    return nullptr;
+  }
+  return open_cell(table, row_id, column, ret);
+}
+
+std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
+{
   ret = OB_SUCCESS;
   if (table.size() > INT32_MAX || column.size() > INT32_MAX || table.empty() || column.empty()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get_core_projection(s.schema, projection))) {
+    return nullptr;
+  }
+  const ObString table_name(static_cast<int32_t>(table.size()), table.data());
+  const ObString column_name(static_cast<int32_t>(column.size()), column.data());
+  auto state = std::make_unique<EngineCell::State>(tx_, snapshot_, deadline_, touched_storage_);
+  ObSEArray<uint64_t, FIELD_COUNT> projection;
+  auto &s = *state;
+  const bool lock_unique = row_id == 0;
+  if (OB_FAIL(get_core_projection(s.schema, projection))) {
   } else if (OB_FAIL(get_write_layout(s.schema, projection, s.columns, s.slots))) {
   } else if (OB_FAIL(s.row.init(s.arena, FIELD_COUNT))) {
   } else {
     const auto collation = s.schema.get_column_schema(projection.at(COLUMN_NAME))->get_collation_type();
-    ret = visit_core_cells(ObString(static_cast<int32_t>(table.size()), table.data()), 0, tx_, s.schema,
-        snapshot_, projection, s.arena, deadline_, [&](const ObStorageDatum *fields) {
+    ret = visit_core_cells(table_name, row_id, tx_, s.schema, snapshot_, projection, s.arena, deadline_,
+        [&](const ObStorageDatum *fields) {
       const ObString name = fields[COLUMN_NAME].get_string();
-      if (ObCharset::strcmpsp(collation, name.ptr(), name.length(), column.data(), column.size(), false) != 0) {
+      const bool matches = lock_unique
+          ? ObCharset::strcmpsp(collation, name.ptr(), name.length(), column_name.ptr(), column_name.length(), false) == 0
+          : name == column_name;
+      if (!matches) {
         return OB_SUCCESS;
       }
-      if (found) {
+      if (s.present) {
         return OB_ERR_UNEXPECTED;
       }
-      found = true;
+      s.present = true;
       for (int i = 0; i < FIELD_COUNT; ++i) {
         const int copied = s.row.storage_datums_[s.slots[i]].deep_copy(fields[i], s.arena);
         if (copied != OB_SUCCESS) {
@@ -1424,26 +1465,41 @@ std::unique_ptr<EngineCell> EngineStatement::lock_unique_cell(rust::Str table, r
         }
       }
       return OB_SUCCESS;
-    });
+    }, lock_unique ? nullptr : &column_name);
   }
-  if (ret == OB_SUCCESS) {
-    ObDatumRow key;
-    const int64_t count = s.schema.get_rowkey_column_num();
-    if (!found) {
-      ret = OB_ITER_END;
-    } else if (count != 3 || s.slots[TABLE_NAME] != 0 || s.slots[ROW_ID] != 1 || s.slots[COLUMN_NAME] != 2) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(s.writer.prepare(OB_CORE_SCHEMA_VERSION))) {
-    } else if (OB_FAIL(key.init(s.arena, count))) {
+  if (ret != OB_SUCCESS) {
+    return nullptr;
+  }
+  if (s.schema.get_rowkey_column_num() != 3 || s.slots[TABLE_NAME] != 0 || s.slots[ROW_ID] != 1 || s.slots[COLUMN_NAME] != 2) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (lock_unique && !s.present) {
+    ret = OB_ITER_END;
+  } else if (OB_FAIL(s.writer.prepare(OB_CORE_SCHEMA_VERSION))) {
+  } else if (!s.present) {
+    ObString table_copy;
+    ObString column_copy;
+    if (OB_FAIL(ob_write_string(s.arena, table_name, table_copy))) {
+    } else if (OB_FAIL(ob_write_string(s.arena, column_name, column_copy))) {
     } else {
-      for (int64_t i = 0; i < count; ++i) {
+      s.row.storage_datums_[0].set_string(table_copy);
+      s.row.storage_datums_[1].set_int(row_id);
+      s.row.storage_datums_[2].set_string(column_copy);
+    }
+  } else if (lock_unique) {
+    ObDatumRow key;
+    if (OB_FAIL(key.init(s.arena, 3))) {
+    } else {
+      for (int i = 0; i < 3; ++i) {
         key.storage_datums_[i] = s.row.storage_datums_[i];
       }
+      touched_storage_ = true;
       ret = s.writer.lock(key);
     }
   }
   return ret == OB_SUCCESS ? std::unique_ptr<EngineCell>(new EngineCell(std::move(state))) : nullptr;
 }
+
+bool EngineCell::present() const noexcept { return state_->present; }
 
 bool EngineCell::value_is_null() const noexcept
 {
@@ -1464,7 +1520,13 @@ int32_t EngineCell::replace_bytes(rust::Slice<const uint8_t> value) noexcept
   auto &s = *state_;
   s.row.storage_datums_[s.slots[CELL_VALUE]].set_string(
       ObString(static_cast<int32_t>(value.size()), reinterpret_cast<const char *>(value.data())));
-  s.row.storage_datums_[s.slots[MODIFIED]].set_int(ObTimeUtility::current_time());
-  return s.writer.put(s.row);
+  const int64_t now = ObTimeUtility::current_time();
+  s.row.storage_datums_[s.slots[MODIFIED]].set_int(now);
+  s.touched_storage = true;
+  if (s.present) {
+    return s.writer.put(s.row);
+  }
+  s.row.storage_datums_[s.slots[CREATED]].set_int(now);
+  return s.writer.insert(s.row);
 }
 } // namespace oceanbase::table_access

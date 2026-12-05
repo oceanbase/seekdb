@@ -57,6 +57,47 @@ pub struct LockedCell<'stmt> {
 }
 
 impl Statement<'_> {
+    /// Publish a positive integer floor in an exclusively managed catalog row.
+    /// Preserve equal and larger values and insert the cell when it is absent.
+    /// Storage conflicts are returned to the transaction owner.
+    pub fn advance_integer(
+        &mut self,
+        table: &str,
+        row_id: i64,
+        column: &str,
+        minimum: i64,
+    ) -> Result<()> {
+        if row_id <= 0 || minimum <= 0 {
+            return Err(Error::InvalidArgument);
+        }
+        let mut code = 0;
+        let mut row = self
+            .engine
+            .as_mut()
+            .find_cell(table, row_id, column, &mut code);
+        checked(code)?;
+        if row.is_null() {
+            return Err(Error::Unexpected);
+        }
+        if row.present() {
+            if row.value_is_null() {
+                return Err(Error::InvalidData);
+            }
+            let value = row.value_bytes();
+            if value.first() == Some(&b'+') {
+                return Err(Error::InvalidData);
+            }
+            let old: i64 = std::str::from_utf8(value)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .ok_or(Error::InvalidData)?;
+            if old >= minimum {
+                return Ok(());
+            }
+        }
+        checked(row.pin_mut().replace_bytes(minimum.to_string().as_bytes()))
+    }
+
     /// Find a unique cell by its table and column across the logical table's
     /// rows. A missing cell or an ambiguous match leaves the table untouched.
     pub fn lock_unique_cell(&mut self, table: &str, column: &str) -> Result<LockedCell<'_>> {

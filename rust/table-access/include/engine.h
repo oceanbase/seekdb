@@ -32,6 +32,7 @@ class EngineCell
 {
 public:
   ~EngineCell();
+  bool present() const noexcept;
   bool value_is_null() const noexcept;
   rust::Slice<const uint8_t> value_bytes() const noexcept;
   int32_t replace_bytes(rust::Slice<const uint8_t> value) noexcept;
@@ -46,14 +47,19 @@ private:
 class EngineStatement
 {
 public:
-  EngineStatement(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot, int64_t deadline)
-      : tx_(tx), snapshot_(snapshot), deadline_(deadline) {}
+  EngineStatement(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot,
+      int64_t deadline, bool &touched_storage)
+      : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage) {}
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
+  std::unique_ptr<EngineCell> find_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
+
 private:
+  std::unique_ptr<EngineCell> open_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
   transaction::ObTxDesc &tx_;
   const transaction::ObTxReadSnapshot &snapshot_;
   int64_t deadline_;
+  bool &touched_storage_;
 };
 
 class EngineTransaction

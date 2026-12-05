@@ -32,6 +32,14 @@ pub(crate) mod ffi {
             column: &str,
             code: &mut i32,
         ) -> UniquePtr<EngineCell>;
+        fn find_cell(
+            self: Pin<&mut EngineStatement>,
+            table: &str,
+            row_id: i64,
+            column: &str,
+            code: &mut i32,
+        ) -> UniquePtr<EngineCell>;
+        fn present(self: &EngineCell) -> bool;
         fn value_is_null(self: &EngineCell) -> bool;
         fn value_bytes(self: &EngineCell) -> &[u8];
         fn replace_bytes(self: Pin<&mut EngineCell>, value: &[u8]) -> i32;
@@ -39,6 +47,13 @@ pub(crate) mod ffi {
     }
     extern "Rust" {
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
+        fn advance_integer_cell(
+            engine: Pin<&mut EngineStatement>,
+            table: &str,
+            row_id: i64,
+            column: &str,
+            version: i64,
+        ) -> i32;
         fn advance_watermark(
             cached: u64,
             clock: Pin<&mut TimestampSource>,
@@ -53,16 +68,36 @@ fn publish(result: Result<u64>, out: &mut u64) -> i32 {
             *out = value;
             0
         }
-        Err(Error::Engine(code)) => code,
-        Err(Error::InvalidArgument) => -4002,
-        Err(Error::Unexpected) => -4016,
-        Err(Error::InvalidData) => -4070,
-        Err(Error::NullValue) => -4152,
+        Err(error) => error_code(error),
+    }
+}
+
+fn error_code(error: Error) -> i32 {
+    match error {
+        Error::Engine(code) => code,
+        Error::InvalidArgument => -4002,
+        Error::Unexpected => -4016,
+        Error::InvalidData => -4070,
+        Error::NullValue => -4152,
     }
 }
 
 fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32 {
     publish(parse_watermark(bytes), result)
+}
+
+fn advance_integer_cell(
+    engine: Pin<&mut ffi::EngineStatement>,
+    table: &str,
+    row_id: i64,
+    column: &str,
+    version: i64,
+) -> i32 {
+    let result = crate::Statement { engine }.advance_integer(table, row_id, column, version);
+    match result {
+        Ok(()) => 0,
+        Err(error) => error_code(error),
+    }
 }
 
 fn advance_watermark(
