@@ -1194,7 +1194,7 @@ int ObPluginVectorIndexUtils::init_table_param(ObTableParam *table_param,
       if (OB_SUCC(ret) && OB_NOT_NULL(out_column_ids)) {
         out_column_ids->assign(column_ids);
       }
-      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids))) {
         LOG_ERROR("fail to convert table param", KR(ret), K(table_schema), K(type));
       }
     }
@@ -1253,7 +1253,7 @@ int ObPluginVectorIndexUtils::init_table_param(ObTableParam *table_param,
       if (OB_SUCC(ret) && OB_NOT_NULL(out_column_ids)) {
         out_column_ids->assign(column_ids);
       }
-      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids))) {
         LOG_ERROR("fail to convert table param", KR(ret), K(table_schema), K(type));
       }
     }
@@ -1285,7 +1285,7 @@ int ObPluginVectorIndexUtils::init_table_param(ObTableParam *table_param,
       }
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(column_ids.push_back(vid_column_id))) {
-      } else if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+      } else if (OB_FAIL(table_param->convert(*table_schema, column_ids))) {
       }
     }
   } else if (is_vec_vid_rowkey_type(type)) {
@@ -1316,7 +1316,7 @@ int ObPluginVectorIndexUtils::init_table_param(ObTableParam *table_param,
         }
       }
       if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+      } else if (OB_FAIL(table_param->convert(*table_schema, column_ids))) {
       }
     }
   } else if (is_vec_index_snapshot_data_type(type)) {
@@ -1348,7 +1348,7 @@ int ObPluginVectorIndexUtils::init_table_param(ObTableParam *table_param,
       } else {
         table_param->get_enable_lob_locator_v2() = true;
         table_param->set_is_vec_index(true);
-        if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+        if (OB_FAIL(table_param->convert(*table_schema, column_ids))) {
         }
       }
     }
@@ -1406,20 +1406,20 @@ int ObPluginVectorIndexUtils::init_table_param(ObTableParam *table_param,
       if (OB_SUCC(ret) && OB_NOT_NULL(out_column_ids)) {
         out_column_ids->assign(column_ids);
       }
-      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+      if (OB_SUCC(ret) && OB_FAIL(table_param->convert(*table_schema, column_ids))) {
         LOG_ERROR("fail to convert table param", KR(ret), K(table_schema), K(type));
       }
     }
   } else if (is_vec_index(type)) {
     if (OB_FAIL(table_schema->get_column_ids(column_ids))) {
     } else {
-      if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+      if (OB_FAIL(table_param->convert(*table_schema, column_ids))) {
       }
     }
   } else if (type == INDEX_TYPE_IS_NOT) {
     if (OB_FAIL(get_data_table_out_column_id(column_ids, inc_table_id, table_id, adapter))) {
     } else {
-      if (OB_FAIL(table_param->convert(*table_schema, column_ids, sql::ObStoragePushdownFlag()))) {
+      if (OB_FAIL(table_param->convert(*table_schema, column_ids))) {
       }
     }
   }

@@ -360,17 +360,12 @@ int ObTscCgService::generate_table_param(const ObLogTableScan &op,
 
   if (OB_FAIL(ret)) {
   } else if (FALSE_IT(scan_ctdef.table_param_.get_enable_lob_locator_v2() = true)) {
-  } else if (OB_FAIL(scan_ctdef.table_param_.convert(*table_schema,
-                                                     scan_ctdef.access_column_ids_,
-                                                     scan_ctdef.pd_expr_spec_.pd_storage_flag_,
-                                                     &tsc_out_cols,
-                                                     false))) {
+  } else if (OB_FAIL(scan_ctdef.table_param_.convert(*table_schema, scan_ctdef.access_column_ids_, &tsc_out_cols))) {
   } else if ((pd_agg || pd_group_by) &&
              OB_FAIL(scan_ctdef.table_param_.convert_group_by(*table_schema,
                                                               scan_ctdef.access_column_ids_,
                                                               scan_ctdef.aggregate_column_ids_,
-                                                              scan_ctdef.group_by_column_ids_,
-                                                              scan_ctdef.pd_expr_spec_.pd_storage_flag_))) {
+                                                              scan_ctdef.group_by_column_ids_))) {
   }
   return ret;
 }

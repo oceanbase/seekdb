@@ -25,8 +25,6 @@
 #include "data_plane/access/ob_table_read_info.h"
 #include "share/ob_define.h"
 #include "share/schema/ob_col_desc.h"
-namespace oceanbase { namespace sql { struct ObStoragePushdownFlag; class ObPushdownFilterNode; } }
-namespace oceanbase { namespace sql { class ObRawExpr; } }  // fwd: previously re-exported through the schema include chain
 
 namespace oceanbase
 {
@@ -244,9 +242,7 @@ private:
 public:
   int convert(const ObTableSchema &table_schema,
               const common::ObIArray<uint64_t> &output_column_ids,
-              const sql::ObStoragePushdownFlag &pd_pushdown_flag,
-              const common::ObIArray<uint64_t> *tsc_out_cols = NULL,
-              const bool force_mysql_mode = false);
+              const common::ObIArray<uint64_t> *projected_columns = nullptr);
 
   // Initialize an unpadded full-row projection in physical column order.
   // Column parameters must live as long as this table parameter.
@@ -260,8 +256,7 @@ public:
   int convert_group_by(const ObTableSchema &table_schema,
                   const common::ObIArray<uint64_t> &output_column_ids,
                   const common::ObIArray<uint64_t> &aggregate_column_ids,
-                  const common::ObIArray<uint64_t> &group_by_column_ids,
-                  const sql::ObStoragePushdownFlag &pd_pushdown_flag);
+                  const common::ObIArray<uint64_t> &group_by_column_ids);
   inline uint64_t get_table_id() const { return table_id_; }
   inline int64_t is_spatial_index() const { return is_spatial_index_; }
   inline void set_is_spatial_index(bool is_spatial_index) { is_spatial_index_ = is_spatial_index; }
@@ -302,9 +297,7 @@ public:
 private:
   int construct_columns_and_projector(const ObTableSchema &table_schema,
                                       const common::ObIArray<uint64_t> &output_column_ids,
-                                      const common::ObIArray<uint64_t> *tsc_out_cols,
-                                      const bool force_mysql_mode,
-                                      const sql::ObStoragePushdownFlag &pd_pushdown_flag);
+                                      const common::ObIArray<uint64_t> *projected_columns);
 
   int construct_pad_projector(
       const ObIArray<ObColumnParam *> &dst_columns,

@@ -43,11 +43,6 @@ class ObTableParam;
 }
 }
 
-namespace sql
-{
-struct ObStoragePushdownFlag;
-}
-
 namespace storage
 {
 class ObTableScanParam;
@@ -91,7 +86,6 @@ private:
       common::ObIAllocator &allocator,
       const share::schema::ObTableSchema &table_schema,
       const common::ObIArray<uint64_t> &column_ids,
-      const sql::ObStoragePushdownFlag &pd_pushdown_flag,
       share::schema::ObTableParam *&table_param);
 private:
   static constexpr int64_t MDS_SSTABLE_ROWKEY_CNT = 2;

@@ -884,8 +884,7 @@ int ObDmlCgService::generate_scan_ctdef(ObLogInsert &op,
   }
   if (OB_SUCC(ret)) {
     scan_ctdef.table_param_.get_enable_lob_locator_v2() = true;
-    if (OB_FAIL(scan_ctdef.table_param_.convert(*table_schema, scan_ctdef.access_column_ids_,
-                                                scan_ctdef.pd_expr_spec_.pd_storage_flag_))) {
+    if (OB_FAIL(scan_ctdef.table_param_.convert(*table_schema, scan_ctdef.access_column_ids_))) {
     } else if (OB_FAIL(cg_.generate_calc_exprs(dep_exprs,
                                                index_dml_info.column_old_values_exprs_,
                                                scan_ctdef.pd_expr_spec_.calc_exprs_,
@@ -2950,8 +2949,7 @@ int ObDmlCgService::generate_fk_scan_ctdef(share::schema::ObSchemaGetterGuard &s
       TABLE_SCHEMA, index_tid, scan_ctdef.schema_version_))) {
   } else {
     scan_ctdef.table_param_.get_enable_lob_locator_v2() = true;
-    if (OB_FAIL(scan_ctdef.table_param_.convert(*table_schema, scan_ctdef.access_column_ids_,
-                                                scan_ctdef.pd_expr_spec_.pd_storage_flag_))) {
+    if (OB_FAIL(scan_ctdef.table_param_.convert(*table_schema, scan_ctdef.access_column_ids_))) {
     }
   }
   return ret;
@@ -3187,8 +3185,7 @@ int ObDmlCgService::generate_rowkey_domain_ctdef(
     ObSEArray<ObExpr *, 1> domain_id_expr;
     ObSEArray<uint64_t, 1> domain_id_col_ids;
     if (OB_FAIL(attach_spec.attach_access_metas_.push_back(access_meta))) {
-    } else if (OB_FAIL(scan_ctdef->table_param_.convert(*rowkey_domain_schema, scan_ctdef->access_column_ids_,
-            scan_ctdef->pd_expr_spec_.pd_storage_flag_))) {
+    } else if (OB_FAIL(scan_ctdef->table_param_.convert(*rowkey_domain_schema, scan_ctdef->access_column_ids_))) {
     } else if (OB_FAIL(cg_.tsc_cg_service_.generate_das_result_output(scan_ctdef->access_column_ids_,
                                                                       domain_id_expr,
                                                                       domain_id_col_ids,

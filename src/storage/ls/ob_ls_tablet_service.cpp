@@ -4279,7 +4279,7 @@ int ObLSTabletService::prepare_scan_table_param(
          //TODO table param should not generate twice!!!!
          table_param = new (buf) ObTableParam(*param.allocator_);
          table_param->get_enable_lob_locator_v2() = true;
-         if (OB_FAIL(table_param->convert(*table_schema, param.column_ids_, param.pd_storage_flag_))) {
+         if (OB_FAIL(table_param->convert(*table_schema, param.column_ids_))) {
          } else {
            param.table_param_ = table_param;
          }

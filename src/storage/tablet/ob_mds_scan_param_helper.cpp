@@ -94,7 +94,6 @@ int ObMdsScanParamHelper::build_scan_param(
         *scan_param.allocator_,
         *table_schema,
         scan_param.column_ids_,
-        scan_param.pd_storage_flag_,
         table_param))) {
     } else {
       scan_param.table_param_ = table_param;
@@ -186,7 +185,6 @@ int ObMdsScanParamHelper::build_table_param(
     common::ObIAllocator &allocator,
     const share::schema::ObTableSchema &table_schema,
     const common::ObIArray<uint64_t> &column_ids,
-    const sql::ObStoragePushdownFlag &pd_pushdown_flag,
     share::schema::ObTableParam *&table_param)
 {
   int ret = OB_SUCCESS;
@@ -196,7 +194,7 @@ int ObMdsScanParamHelper::build_table_param(
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     table_param = new (buf) ObTableParam(allocator);
-    if (OB_FAIL(table_param->convert(table_schema, column_ids, pd_pushdown_flag))) {
+    if (OB_FAIL(table_param->convert(table_schema, column_ids))) {
     }
 
     if (OB_FAIL(ret)) {

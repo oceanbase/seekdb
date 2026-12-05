@@ -42,7 +42,6 @@
 #include "data_plane/transaction/ob_tx_control.h"
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "data_plane/transaction/ob_tx_read_snapshot.h"
-#include "query/engine/basic/ob_pushdown_filter.h"
 #include "rust/config.h"
 #include "rust/table_access.h"
 #include "share/inner_table/ob_inner_table_schema.h"
@@ -371,7 +370,7 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(scan.column_ids_.assign(columns))) {
   } else if (OB_FAIL(scan.key_ranges_.push_back(range))) {
-  } else if (OB_FAIL(table_param.convert(schema, columns, sql::ObStoragePushdownFlag()))) {
+  } else if (OB_FAIL(table_param.convert(schema, columns))) {
   } else if (OB_FAIL(scan.snapshot_.assign(snapshot))) {
   } else if (OB_FAIL(service->table_scan(scan, iterator))) {
   }
