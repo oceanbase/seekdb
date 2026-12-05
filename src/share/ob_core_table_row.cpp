@@ -109,7 +109,7 @@ int CoreTableRow::get_bool(const char *name, bool &value) const
 {
   int64_t integer = 0;
   const int ret = get_int(name, integer);
-  if (OB_SUCC(ret)) {
+  if (ret == OB_SUCCESS) {
     value = integer != 0;
   }
   return ret;
