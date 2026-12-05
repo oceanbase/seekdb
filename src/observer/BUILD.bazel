@@ -336,7 +336,6 @@ _CORE_LINK_DEPS = [
     ":observer_version",
     "//src/sql:sql_runtime_simd",
     "//src/pl:pl_static",
-    "//src/pl:syspack_source",
     "//src/rootserver:rootserver_static",
     "//src/logservice:logservice",
     ":observer_runtime",

@@ -398,11 +398,9 @@ int ObLocalManagementService::execute_bootstrap()
     BOOTSTRAP_LOG(INFO, "start local services");
     ObArray<ObAddr> self_addr;
     if (OB_FAIL(ret)) {
-      // load all sys packages after local schema and DDL services are ready
     } else if (OB_FAIL(start_local_services_())) {
     } else if (FALSE_IT(need_bootstrap_ = false)) {
     } else if (OB_FAIL(check_ddl_allowed())) {
-    } else if (OB_FAIL(local_command_service_->load_all_special_system_packages())) {
     } else if (OB_FAIL(finish_bootstrap())) {
     } else if (OB_FAIL(update_baseline_schema_version())) {
     } else if (OB_FAIL(read_baseline_schema_version(baseline_schema_version_))) {

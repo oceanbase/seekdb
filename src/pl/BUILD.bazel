@@ -170,13 +170,6 @@ grouped_unity_cc_library(
 )
 
 cc_library(
-    name = "syspack_source",
-    srcs = ["//src/share/inner_table/sys_package:bazel_generated/syspack/syspack_source.cpp"],
-    tags = ["manual"],
-    visibility = ["//src/observer:__pkg__"],
-)
-
-cc_library(
     name = "pl_static",
     implementation_deps = [
         ":pl_runtime",
