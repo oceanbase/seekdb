@@ -136,8 +136,8 @@ impl NativeConnection {
             let mut statement = transaction.statement(&self.session)?;
             let payload = plan.payload.as_deref();
             let result = match plan.operation {
-                Operation::Insert(key) => statement.insert(&plan.table, key, payload).map(|()| (1, true)),
-                Operation::Update(key) => statement.update(&plan.table, key, payload),
+                Operation::Insert(key) => statement.insert_bound(&plan.table, &plan.layout, key, payload).map(|()| (1, true)),
+                Operation::Update(key) => statement.update_bound(&plan.table, &plan.layout, key, payload),
             };
             let finish = statement.finish();
             result.and_then(|counts| finish.map(|()| counts))

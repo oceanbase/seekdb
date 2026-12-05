@@ -106,6 +106,9 @@ pub(crate) mod ffi {
         skip_index_attr: u64,
         has_original_default: bool,
         original_default: Vec<u8>,
+        has_current_default: bool,
+        current_default_is_expression: bool,
+        current_default: Vec<u8>,
     }
 
     struct NativePointRow {
@@ -276,6 +279,8 @@ pub(crate) mod ffi {
             table_id: u64,
             catalog_version: i64,
             table_version: i64,
+            tablet_id: u64,
+            layout: &NativePointLayout,
             key: i64,
             has_payload: bool,
             payload: &[u8],
@@ -285,6 +290,8 @@ pub(crate) mod ffi {
             table_id: u64,
             catalog_version: i64,
             table_version: i64,
+            tablet_id: u64,
+            layout: &NativePointLayout,
             key: i64,
             has_payload: bool,
             payload: &[u8],

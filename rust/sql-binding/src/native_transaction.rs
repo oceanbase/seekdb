@@ -109,9 +109,23 @@ impl ActiveTransaction {
 impl Statement<'_, '_> {
     pub fn insert(&mut self, table: &Table, key: i64, payload: Option<&[u8]>) -> Result<(), ExecutionError> {
         self.validate(table, Access::Insert)?;
-        self.require_row_storage(table)?;
+        let layout = self.load_layout(table)?;
+        self.write_insert(table, &layout, key, payload)
+    }
+
+    pub(crate) fn insert_bound(
+        &mut self, table: &Table, layout: &NativePointLayout, key: i64, payload: Option<&[u8]>,
+    ) -> Result<(), ExecutionError> {
+        self.validate(table, Access::Insert)?;
+        self.write_insert(table, layout, key, payload)
+    }
+
+    fn write_insert(
+        &mut self, table: &Table, layout: &NativePointLayout, key: i64, payload: Option<&[u8]>,
+    ) -> Result<(), ExecutionError> {
+        let tablet_id = self.require_row_storage(table, layout)?;
         let code = self.transaction.inner.pin_mut().insert(
-            table.id(), table.catalog_version(), table.version(), key,
+            table.id(), table.catalog_version(), table.version(), tablet_id, layout, key,
             payload.is_some(), payload.unwrap_or_default(),
         );
         self.failed |= code != 0;
@@ -125,11 +139,28 @@ impl Statement<'_, '_> {
         let Some(key) = key else {
             return Ok((0, false));
         };
-        self.require_row_storage(table)?;
+        let layout = self.load_layout(table)?;
+        self.write_update(table, &layout, key, payload)
+    }
+
+    pub(crate) fn update_bound(
+        &mut self, table: &Table, layout: &NativePointLayout, key: Option<i64>, payload: Option<&[u8]>,
+    ) -> Result<(u64, bool), ExecutionError> {
+        self.validate(table, Access::Update)?;
+        let Some(key) = key else {
+            return Ok((0, false));
+        };
+        self.write_update(table, layout, key, payload)
+    }
+
+    fn write_update(
+        &mut self, table: &Table, layout: &NativePointLayout, key: i64, payload: Option<&[u8]>,
+    ) -> Result<(u64, bool), ExecutionError> {
+        let tablet_id = self.require_row_storage(table, layout)?;
         let mut matched = 0;
         let mut changed = false;
         let code = self.transaction.inner.pin_mut().update(
-            table.id(), table.catalog_version(), table.version(), key,
+            table.id(), table.catalog_version(), table.version(), tablet_id, layout, key,
             payload.is_some(), payload.unwrap_or_default(), &mut matched, &mut changed,
         );
         self.failed |= code != 0;
@@ -139,13 +170,18 @@ impl Statement<'_, '_> {
 
     pub fn get(&mut self, table: &Table, key: i64) -> Result<Option<Row<'_>>, ExecutionError> {
         self.validate(table, Access::Select)?;
+        let layout = self.load_layout(table)?;
+        self.scan(table, &layout, key)
+    }
+
+    fn load_layout(&mut self, table: &Table) -> Result<NativePointLayout, ExecutionError> {
         let layout = self.session.catalog().and_then(|mut catalog| {
             let columns = catalog.columns(table)?;
             let (key, payload) = row_columns(&columns).ok_or(CatalogError::UnsupportedTable)?;
             Ok(point_layout(key, payload))
         });
         self.failed |= layout.is_err();
-        self.scan(table, &layout.map_err(ExecutionError::Catalog)?, key)
+        layout.map_err(ExecutionError::Catalog)
     }
 
     pub(crate) fn get_bound(
@@ -158,11 +194,7 @@ impl Statement<'_, '_> {
     fn scan(
         &mut self, table: &Table, layout: &NativePointLayout, key: i64,
     ) -> Result<Option<Row<'_>>, ExecutionError> {
-        let tablet_id = self.require_row_storage(table)?;
-        if layout.key.autoincrement {
-            self.failed = true;
-            return Err(ExecutionError::Catalog(CatalogError::UnsupportedTable));
-        }
+        let tablet_id = self.require_row_storage(table, layout)?;
         let mut code = 0;
         let inner = self.transaction.inner.pin_mut().get(
             table.id(), table.catalog_version(), table.version(), tablet_id, layout, key, &mut code,
@@ -177,8 +209,13 @@ impl Statement<'_, '_> {
         check_code(self.transaction.inner.pin_mut().finish_statement(!self.failed))
     }
 
-    fn require_row_storage(&mut self, table: &Table) -> Result<u64, ExecutionError> {
-        let result = self.session.catalog().and_then(|mut catalog| catalog.require_row_storage(table));
+    fn require_row_storage(
+        &mut self, table: &Table, layout: &NativePointLayout,
+    ) -> Result<u64, ExecutionError> {
+        let result = self.session.catalog().and_then(|mut catalog| catalog.require_row_storage(table))
+            .and_then(|tablet_id| {
+                if layout.key.autoincrement { Err(CatalogError::UnsupportedTable) } else { Ok(tablet_id) }
+            });
         self.failed |= result.is_err();
         result.map_err(ExecutionError::Catalog)
     }

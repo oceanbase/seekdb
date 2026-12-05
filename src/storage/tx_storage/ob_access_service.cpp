@@ -742,6 +742,9 @@ int ObAccessService::prepare_execution(
     dml_param.tz_info_ = write_spec.tz_info_;
     dml_param.sql_mode_ = static_cast<ObSQLMode>(write_spec.sql_mode_);
     dml_param.table_param_ = legacy_table_plan;
+    if (legacy_table_plan->requires_current_schema()) {
+      dml_param.runtime_schema_version_ = legacy_table_plan->get_runtime_schema_version();
+    }
     dml_param.prelock_ = write_spec.prelock_;
     dml_param.is_batch_stmt_ = write_spec.is_batch_stmt_;
     dml_param.dml_allocator_ = &allocator;

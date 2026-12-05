@@ -31,12 +31,7 @@
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "lib/allocator/page_arena.h"
 #include "lib/time/ob_time_utility.h"
-#include "query/engine/basic/ob_pushdown_filter.h"
 #include "share/rc/ob_server_runtime.h"
-#include "share/schema/ob_column_schema.h"
-#include "share/schema/ob_multi_version_schema_service.h"
-#include "share/schema/ob_schema_getter_guard.h"
-#include "share/schema/ob_table_schema.h"
 
 namespace oceanbase::sql::binding
 {
@@ -85,55 +80,6 @@ struct NativeScanRow::State
 
 namespace
 {
-struct RowSchema
-{
-  const ObTableSchema *table = nullptr;
-  const ObColumnSchemaV2 *key = nullptr;
-  const ObColumnSchemaV2 *payload = nullptr;
-  ObSEArray<uint64_t, 2> columns;
-};
-
-int load_row_schema(
-    ObSchemaGetterGuard &guard, uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, int64_t key_value, RowSchema &out)
-{
-  int ret = OB_SUCCESS;
-  int64_t current_version = 0;
-  uint64_t key_id = OB_INVALID_ID;
-  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
-  } else if (OB_FAIL(guard.get_schema_version(current_version))) {
-  } else if (current_version != catalog_version) {
-    ret = OB_SCHEMA_EAGAIN;
-  } else if (OB_FAIL(guard.get_table_schema(table_id, out.table))) {
-  } else if (nullptr == out.table || out.table->get_schema_version() != table_version) {
-    ret = OB_SCHEMA_EAGAIN;
-  } else if (!out.table->is_user_table() || out.table->get_rowkey_column_num() != 1
-      || out.table->get_column_count() != 2) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (OB_FAIL(out.table->get_rowkey_info().get_column_id(0, key_id))) {
-  } else {
-    out.key = out.table->get_column_schema(key_id);
-    out.payload = out.table->get_column_schema_by_idx(0);
-    if (out.payload == out.key) {
-      out.payload = out.table->get_column_schema_by_idx(1);
-    }
-    if (nullptr == out.key || nullptr == out.payload) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if ((out.key->get_data_type() != ObIntType && out.key->get_data_type() != ObInt32Type)
-        || !out.key->is_user_visible_column() || out.key->is_autoincrement()
-        || out.key->is_generated_column() || !out.payload->is_user_visible_column()
-        || out.payload->is_generated_column() || out.payload->get_data_type() != ObVarcharType
-        || out.payload->get_collation_type() != CS_TYPE_BINARY) {
-      ret = OB_NOT_SUPPORTED;
-    } else if (out.key->get_data_type() == ObInt32Type && (key_value < INT32_MIN || key_value > INT32_MAX)) {
-      ret = OB_DATA_OUT_OF_RANGE;
-    } else if (OB_FAIL(out.columns.push_back(key_id))) {
-    } else if (OB_FAIL(out.columns.push_back(out.payload->get_column_id()))) {
-    }
-  }
-  return ret;
-}
-
 const uint8_t EMPTY_PAYLOAD = 0;
 
 int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &param)
@@ -166,31 +112,73 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
   param.set_nullable_for_read(column.nullable_for_read);
   param.set_nullable_for_write(column.nullable_for_write);
 
-  ObObj original;
-  original.set_null();
-  if (column.has_original_default) {
-    const auto &bytes = column.original_default;
-    const auto *data = reinterpret_cast<const char *>(bytes.empty() ? &EMPTY_PAYLOAD : bytes.data());
-    if (column.data_type == NativeColumnType::Varbinary) {
-      original.set_varchar(data, bytes.size());
-      original.set_collation_type(CS_TYPE_BINARY);
-    } else if (column.data_type == NativeColumnType::Signed32) {
-      int32_t value = 0;
-      const auto parsed = std::from_chars(data, data + bytes.size(), value);
-      if (parsed.ec != std::errc{} || parsed.ptr != data + bytes.size()) {
-        return OB_ERR_UNEXPECTED;
+  const auto set_default = [&](bool present, const rust::Vec<uint8_t> &bytes,
+                               bool expression, bool current) -> int {
+    ObObj value;
+    value.set_null();
+    if (present) {
+      const auto *data = reinterpret_cast<const char *>(bytes.empty() ? &EMPTY_PAYLOAD : bytes.data());
+      if (expression || column.data_type == NativeColumnType::Varbinary) {
+        value.set_varchar(data, bytes.size());
+        value.set_collation_type(expression ? CS_TYPE_UTF8MB4_BIN : CS_TYPE_BINARY);
+      } else {
+        int64_t number = 0;
+        const auto parsed = std::from_chars(data, data + bytes.size(), number);
+        if (parsed.ec != std::errc{} || parsed.ptr != data + bytes.size()) {
+          return OB_ERR_UNEXPECTED;
+        }
+        if (column.data_type == NativeColumnType::Signed32) {
+          if (number < INT32_MIN || number > INT32_MAX) {
+            return OB_ERR_UNEXPECTED;
+          }
+          value.set_int32(static_cast<int32_t>(number));
+        } else {
+          value.set_int(number);
+        }
       }
-      original.set_int32(value);
-    } else {
-      int64_t value = 0;
-      const auto parsed = std::from_chars(data, data + bytes.size(), value);
-      if (parsed.ec != std::errc{} || parsed.ptr != data + bytes.size()) {
-        return OB_ERR_UNEXPECTED;
-      }
-      original.set_int(value);
+    }
+    return current ? param.set_cur_default_value(value) : param.set_orig_default_value(value);
+  };
+  int ret = set_default(column.has_original_default, column.original_default, false, false);
+  if (OB_SUCC(ret)) {
+    ret = set_default(column.has_current_default, column.current_default,
+        column.current_default_is_expression, true);
+  }
+  return ret;
+}
+
+int init_row_projection(uint64_t table_id, const NativePointLayout &layout,
+    ObIAllocator &arena, ObTableParam &table, ObIArray<uint64_t> &column_ids)
+{
+  ObSEArray<ObColumnParam *, 2> params;
+  ObSEArray<ObColExtend, 2> extensions;
+  int ret = OB_SUCCESS;
+  for (const auto *column : {&layout.key, &layout.payload}) {
+    ObColumnParam *param = nullptr;
+    ObColExtend extension;
+    extension.skip_index_attr_.set_column_attr(column->skip_index_attr);
+    if (OB_FAIL(ObTableParam::alloc_column(arena, param))) {
+      break;
+    } else if (OB_FAIL(configure_scan_column(*column, *param))) {
+      break;
+    } else if (OB_FAIL(params.push_back(param))) {
+      break;
+    } else if (OB_FAIL(extensions.push_back(extension))) {
+      break;
+    } else if (OB_FAIL(column_ids.push_back(column->id))) {
+      break;
     }
   }
-  return param.set_orig_default_value(original);
+  if (OB_SUCC(ret)) {
+    ret = table.init_full_row_projection(table_id, 1, params, extensions);
+  }
+  return ret;
+}
+
+int check_bound_key(const NativePointLayout &layout, int64_t key)
+{
+  return layout.key.data_type == NativeColumnType::Signed32 && (key < INT32_MIN || key > INT32_MAX)
+      ? OB_DATA_OUT_OF_RANGE : OB_SUCCESS;
 }
 
 class UpdateRows final : public ObDatumRowIterator
@@ -331,24 +319,27 @@ int32_t NativeTransaction::finish(bool commit) noexcept
 }
 
 int32_t NativeTransaction::insert(uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept
+    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept
 {
   int64_t matched = 0;
   bool changed = false;
-  return write_payload(table_id, catalog_version, table_version, key, has_payload, payload,
+  return write_payload(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
       false, matched, changed);
 }
 
 int32_t NativeTransaction::update(uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
+    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
     int64_t &matched, bool &changed) noexcept
 {
-  return write_payload(table_id, catalog_version, table_version, key, has_payload, payload,
+  return write_payload(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
       true, matched, changed);
 }
 
 int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
+    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
     bool updating, int64_t &matched, bool &changed) noexcept
 {
   auto &tx = *state_;
@@ -358,9 +349,9 @@ int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_vers
     return OB_STATE_NOT_MATCH;
   }
   int ret = OB_SUCCESS;
-  ObSchemaGetterGuard guard;
-  RowSchema schema;
   ObArenaAllocator arena(ObMemAttr("NativeSqlWrite"));
+  ObTableParam projection(arena);
+  ObSEArray<uint64_t, 2> columns;
   ObDmlTablePlan plan(arena);
   ObWriteContext write_context;
   ObDmlExecution execution;
@@ -372,26 +363,15 @@ int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_vers
   auto *dml = share::server_service<ObIDmlService>();
   if (nullptr == write_service || nullptr == dml) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(load_row_schema(guard, table_id, catalog_version, table_version, key, schema))) {
+  } else if (OB_FAIL(check_bound_key(layout, key))) {
   } else if (updating) {
-    auto scan_state = std::unique_ptr<NativeScanRow::State>(new (std::nothrow) NativeScanRow::State);
-    if (!scan_state) {
-      return OB_ALLOCATE_MEMORY_FAILED;
-    }
-    if (OB_FAIL(scan_state->scan.column_ids_.assign(schema.columns))) {
-      return ret;
-    }
-    if (OB_FAIL(scan_state->table_param.convert(*schema.table, schema.columns, ObStoragePushdownFlag()))) {
-      return ret;
-    }
-    auto existing = scan_row(std::move(scan_state), table_id, schema.table->get_tablet_id().id(),
-        catalog_version, table_version, key, ret);
+    auto existing = get(table_id, catalog_version, table_version, tablet_id, layout, key, ret);
     if (!existing) {
       return ret;
     }
-    if (OB_FAIL(before.init(arena, schema.columns.count()))) {
+    if (OB_FAIL(before.init(arena, 2))) {
     } else if (OB_FAIL(before.deep_copy(*existing->state_->row, arena))) {
-    } else if (OB_FAIL(updated_columns.push_back(schema.payload->get_column_id()))) {
+    } else if (OB_FAIL(updated_columns.push_back(layout.payload.id))) {
     } else {
       const auto previous = existing->payload();
       const bool had_payload = !existing->payload_is_null();
@@ -400,11 +380,13 @@ int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_vers
     }
   }
   if (OB_FAIL(ret)) {
-  } else if (!has_payload && !schema.payload->is_nullable()) {
+  } else if (!has_payload && !layout.payload.nullable_for_write) {
     ret = OB_BAD_NULL_ERROR;
-  } else if (has_payload && payload.size() > static_cast<size_t>(schema.payload->get_data_length())) {
+  } else if (has_payload && payload.size() > static_cast<size_t>(layout.payload.size)) {
     ret = OB_ERR_DATA_TOO_LONG;
-  } else if (OB_FAIL(plan.build(schema.table, catalog_version, schema.columns))) {
+  } else if (OB_FAIL(init_row_projection(table_id, layout, arena, projection, columns))) {
+  } else if (OB_FAIL(plan.build_bound_table(table_id, table_version, catalog_version,
+      projection.get_read_info(), columns))) {
   } else if (OB_FAIL(row.init(arena, 2))) {
   } else if (OB_FAIL(write_service->acquire_write_context(tx.deadline, *tx.descriptor,
           tx.statement->snapshot, 0, write_flag, write_context))) {
@@ -427,12 +409,12 @@ int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_vers
       tx.statement->touched_storage = true;
       if (updating) {
         UpdateRows rows(before, row);
-        ret = dml->update_rows(schema.table->get_tablet_id(), *tx.descriptor,
-            execution, schema.columns, updated_columns, &rows, affected);
+        ret = dml->update_rows(ObTabletID(tablet_id), *tx.descriptor,
+            execution, columns, updated_columns, &rows, affected);
       } else {
         ObSingleDatumRowIteratorWrapper rows(&row);
-        ret = dml->insert_rows(schema.table->get_tablet_id(), *tx.descriptor,
-            execution, schema.columns, &rows, affected);
+        ret = dml->insert_rows(ObTabletID(tablet_id), *tx.descriptor,
+            execution, columns, &rows, affected);
       }
       if (OB_SUCC(ret) && affected != 1) {
         ret = OB_ERR_UNEXPECTED;
@@ -481,8 +463,8 @@ std::unique_ptr<NativeScanRow> NativeTransaction::get(uint64_t table_id, int64_t
     code = OB_STATE_NOT_MATCH;
     return nullptr;
   }
-  if (layout.key.data_type == NativeColumnType::Signed32 && (key < INT32_MIN || key > INT32_MAX)) {
-    code = OB_DATA_OUT_OF_RANGE;
+  code = check_bound_key(layout, key);
+  if (OB_SUCCESS != code) {
     return nullptr;
   }
   NativeCatalogStamp stamp{};
@@ -500,31 +482,8 @@ std::unique_ptr<NativeScanRow> NativeTransaction::get(uint64_t table_id, int64_t
     code = OB_ALLOCATE_MEMORY_FAILED;
     return nullptr;
   }
-  ObSEArray<ObColumnParam *, 2> params;
-  ObSEArray<ObColExtend, 2> extensions;
-  int ret = OB_SUCCESS;
-  for (const auto *column : {&layout.key, &layout.payload}) {
-    ObColumnParam *param = nullptr;
-    ObColExtend extension;
-    extension.skip_index_attr_.set_column_attr(column->skip_index_attr);
-    if (OB_FAIL(ObTableParam::alloc_column(state->arena, param))) {
-      break;
-    } else if (OB_FAIL(configure_scan_column(*column, *param))) {
-      break;
-    } else if (OB_FAIL(params.push_back(param))) {
-      break;
-    } else if (OB_FAIL(extensions.push_back(extension))) {
-      break;
-    } else if (OB_FAIL(state->scan.column_ids_.push_back(column->id))) {
-      break;
-    }
-  }
-  if (OB_FAIL(ret)) {
-    code = ret;
-    return nullptr;
-  }
-  if (OB_FAIL(state->table_param.init_full_row_projection(table_id, 1, params, extensions))) {
-    code = ret;
+  code = init_row_projection(table_id, layout, state->arena, state->table_param, state->scan.column_ids_);
+  if (OB_SUCCESS != code) {
     return nullptr;
   }
   return scan_row(std::move(state), table_id, tablet_id, catalog_version, table_version, key, code);

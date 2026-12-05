@@ -19,7 +19,7 @@ use sql_parser::{BinaryOperator, LiteralKind, Node, UnaryOperand, decode_binary_
 use crate::bridge::ffi::NativeColumnType;
 
 use crate::native_catalog::{
-    Access, CatalogError, Session, Table, name_matches, row_columns, unqualified_column_name,
+    Access, CatalogError, Session, Table, name_matches, point_layout, row_columns, unqualified_column_name,
 };
 
 pub(crate) enum Operation {
@@ -30,6 +30,7 @@ pub(crate) enum Operation {
 pub(crate) struct Write {
     pub table: Table,
     pub operation: Operation,
+    pub layout: crate::bridge::ffi::NativePointLayout,
     pub payload: Option<Vec<u8>>,
 }
 
@@ -77,7 +78,7 @@ pub(crate) fn bind_insert(session: &Session, statement: &Node) -> Result<Write, 
         return Err(UnknownColumn);
     };
     let key = integer(key)?;
-    Ok(Write { table, operation: Operation::Insert(key), payload: binary_payload(payload)? })
+    Ok(Write { table, layout: point_layout(key_column, payload_column), operation: Operation::Insert(key), payload: binary_payload(payload)? })
 }
 
 pub(crate) fn bind_update(session: &Session, statement: &Node) -> Result<Write, WriteBindError> {
@@ -127,7 +128,7 @@ pub(crate) fn bind_update(session: &Session, statement: &Node) -> Result<Write, 
         Err(WriteBindError::NullKey | WriteBindError::OutOfRange) => None,
         Err(error) => return Err(error),
     };
-    Ok(Write { table, operation: Operation::Update(key), payload: binary_payload(payload)? })
+    Ok(Write { table, layout: point_layout(key_column, payload_column), operation: Operation::Update(key), payload: binary_payload(payload)? })
 }
 
 fn binary_payload(expression: &Node) -> Result<Option<Vec<u8>>, WriteBindError> {

@@ -297,6 +297,25 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
   return ret;
 }
 
+int ObTableSchemaParam::init_bound_table(uint64_t table_id, int64_t table_version,
+    const storage::ObITableReadInfo &read_info)
+{
+  int ret = OB_SUCCESS;
+  const auto *columns = read_info.get_columns();
+  if (OB_ISNULL(columns) || table_id == OB_INVALID_ID || table_version < 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(columns_.assign(*columns))) {
+  } else if (OB_FAIL(read_info_.init(allocator_, columns->count(), read_info.get_schema_rowkey_count(),
+      read_info.get_columns_desc(), nullptr, columns, nullptr, false))) {
+  } else if (OB_FAIL(col_map_.init(*columns))) {
+  } else {
+    table_id_ = table_id;
+    schema_version_ = table_version;
+    table_type_ = USER_TABLE;
+  }
+  return ret;
+}
+
 int ObTableSchemaParam::is_rowkey_column(const uint64_t column_id, bool &is_rowkey) const
 {
   int ret = OB_SUCCESS;
@@ -667,6 +686,7 @@ ObTableDMLParam::~ObTableDMLParam()
 void ObTableDMLParam::reset()
 {
   runtime_schema_version_ = OB_INVALID_VERSION;
+  requires_current_schema_ = false;
   data_table_.reset();
 }
 
@@ -682,6 +702,21 @@ int ObTableDMLParam::convert(const ObTableSchema *table_schema,
   } else if (OB_FAIL(prepare_storage_param(column_ids))) {
   } else {
     runtime_schema_version_ = runtime_schema_version;
+  }
+  return ret;
+}
+
+int ObTableDMLParam::init_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
+    const storage::ObITableReadInfo &read_info, const ObIArray<uint64_t> &column_ids)
+{
+  int ret = OB_SUCCESS;
+  if (runtime_version == OB_INVALID_VERSION) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(data_table_.init_bound_table(table_id, table_version, read_info))) {
+  } else if (OB_FAIL(prepare_storage_param(column_ids))) {
+  } else {
+    runtime_schema_version_ = runtime_version;
+    requires_current_schema_ = true;
   }
   return ret;
 }
@@ -847,6 +882,11 @@ public:
   {
     return legacy_.convert(table_schema, tenant_schema_version, column_ids);
   }
+  int build_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
+      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids) override
+  {
+    return legacy_.init_bound_table(table_id, table_version, runtime_version, read_info, column_ids);
+  }
   int set_data_table_rowkey_tags(share::schema::ObSchemaGetterGuard *guard,
                                  const share::schema::ObTableSchema *index_schema) override
   {
@@ -989,6 +1029,13 @@ int ObDmlTablePlan::build(const share::schema::ObTableSchema *table_schema,
   return nullptr == state_
       ? common::OB_ALLOCATE_MEMORY_FAILED
       : state_->build(table_schema, tenant_schema_version, column_ids);
+}
+
+int ObDmlTablePlan::build_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
+    const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids)
+{
+  return nullptr == state_ ? common::OB_ALLOCATE_MEMORY_FAILED
+      : state_->build_bound_table(table_id, table_version, runtime_version, read_info, column_ids);
 }
 
 int ObDmlTablePlan::set_data_table_rowkey_tags(

@@ -278,13 +278,13 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
   enum Field {
     COLUMN_ID, VERSION, DELETED, NAME, TYPE, COLLATION, LENGTH,
     KEY_POSITION, NULLABLE, HIDDEN, FLAGS, ORDER, AUTOINCREMENT,
-    PRECISION, SCALE, SKIP_INDEX_ATTR, ORIG_DEFAULT, ORIG_DEFAULT_V2, FIELD_COUNT,
+    PRECISION, SCALE, SKIP_INDEX_ATTR, ORIG_DEFAULT, ORIG_DEFAULT_V2, CUR_DEFAULT, CUR_DEFAULT_V2, FIELD_COUNT,
   };
   static constexpr const char *FIELDS[FIELD_COUNT] = {
     "column_id", "schema_version", "is_deleted", "column_name", "data_type",
     "collation_type", "data_length", "rowkey_position", "nullable", "is_hidden", "column_flags",
     "order_in_rowkey", "autoincrement", "data_precision", "data_scale", "skip_index_attr",
-    "orig_default_value", "orig_default_value_v2",
+    "orig_default_value", "orig_default_value_v2", "cur_default_value", "cur_default_value_v2",
   };
 
   if (table_id == 0) {
@@ -352,6 +352,15 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
         storage.has_original_default = !original.is_null();
         if (storage.has_original_default) {
           storage.original_default = copy_name(original.get_string());
+        }
+        const auto &current = cells[CUR_DEFAULT_V2].is_null() ? cells[CUR_DEFAULT] : cells[CUR_DEFAULT_V2];
+        if (current.is_ext()) {
+          return OB_ERR_UNEXPECTED;
+        }
+        storage.current_default_is_expression = (flags & DEFAULT_EXPR_V2_COLUMN_FLAG) != 0;
+        storage.has_current_default = !current.is_null();
+        if (storage.has_current_default) {
+          storage.current_default = copy_name(current.get_string());
         }
       }
       out.push_back(std::move(fact));

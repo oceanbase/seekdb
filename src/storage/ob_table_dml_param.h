@@ -43,6 +43,7 @@ public:
   virtual ~ObTableSchemaParam();
   void reset();
   int convert(const ObTableSchema *schema);
+  int init_bound_table(uint64_t table_id, int64_t table_version, const storage::ObITableReadInfo &read_info);
   OB_INLINE bool is_valid() const { return common::OB_INVALID_ID != table_id_; }
   OB_INLINE bool is_global_index_table() const
   {
@@ -182,6 +183,10 @@ public:
   int convert(const ObTableSchema *table_schema,
               const int64_t runtime_schema_version,
               const common::ObIArray<uint64_t> &column_ids);
+  int init_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
+      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids);
+  bool requires_current_schema() const { return requires_current_schema_; }
+  int64_t get_runtime_schema_version() const { return runtime_schema_version_; }
   // storage param is generated from other param, they won't be serialized.
   // it is called in convert or after deserialization
   int prepare_storage_param(const common::ObIArray<uint64_t> &column_ids);
@@ -201,6 +206,7 @@ private:
 private:
   common::ObIAllocator &allocator_;
   int64_t runtime_schema_version_;
+  bool requires_current_schema_ = false;
   ObTableSchemaParam data_table_;
 
   //generated storage param from columns_ids_ in ObTableModify, for performance improvement
