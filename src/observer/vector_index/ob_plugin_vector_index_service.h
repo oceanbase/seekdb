@@ -32,6 +32,7 @@
 #include "query/vector/ob_vector_index_cache.h"
 #include "query/vector/ob_vector_index_service.h"
 #include "storage/api/storage/vector/ob_i_vector_index_runtime.h"
+#include "observer/vector_index/ob_vector_index_adapter_snapshot.h"
 
 namespace oceanbase
 {
@@ -76,33 +77,6 @@ public:
   ObPluginVectorIndexAdapterGuard embedded_adatper_guard_;
 };
 
-struct ObAdapterMapKeyValue
-{
-public:
-  ObAdapterMapKeyValue(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *adapter)
-      : tablet_id_(tablet_id),
-        adapter_(adapter)
-  {}
-  ObAdapterMapKeyValue()
-      : tablet_id_(),
-        adapter_(nullptr)
-  {}
-  TO_STRING_KV(K_(tablet_id), K_(adapter));
-
-  ObTabletID tablet_id_;
-  ObPluginVectorIndexAdaptor *adapter_;
-};
-
-class ObAdapterMapFunc
-{
-public:
-  ObAdapterMapFunc(ObIArray<ObAdapterMapKeyValue> &array) :array_(array) {}
-  ~ObAdapterMapFunc() {}
-  int operator()(const hash::HashMapPair<common::ObTabletID, ObPluginVectorIndexAdaptor*> &entry);
-private:
-  ObIArray<ObAdapterMapKeyValue> &array_;
-};
-
 typedef common::hash::ObHashMap<ObIvfHelperKey, ObIvfBuildHelper*> IvfVectorIndexHelperMap;
 typedef common::hash::ObHashMap<common::ObTabletID, ObIvfCacheMgr*> IvfCacheMgrMap;
 // Manage all vector index adapter in a ls
@@ -111,8 +85,7 @@ class ObPluginVectorIndexMgr
 public:
   ObPluginVectorIndexMgr(lib::MemoryContext &memory_context)
       : is_inited_(false),
-      complete_index_adpt_map_(),
-      partial_index_adpt_map_(),
+      runtime_(vector_engine::new_vector_runtime()),
       ivf_index_helper_map_(),
       adapter_map_rwlock_(),
       task_ctx_(),
@@ -128,8 +101,16 @@ public:
   int init(lib::MemoryContext &memory_context, uint64_t *all_vsag_use_mem);
 
   ObPluginVectorIndexScheduleCtx& get_task_ctx() { return task_ctx_; }
-  VectorIndexAdaptorMap& get_partial_adapter_map() { return partial_index_adpt_map_; }
-  VectorIndexAdaptorMap& get_complete_adapter_map() { return complete_index_adpt_map_; }
+  ObVectorIndexAdapterSnapshot get_partial_adapter_snapshot()
+  {
+    return ObVectorIndexAdapterSnapshot(runtime_->adapter_snapshot(true));
+  }
+  ObVectorIndexAdapterSnapshot get_complete_adapter_snapshot()
+  {
+    return ObVectorIndexAdapterSnapshot(runtime_->adapter_snapshot(false));
+  }
+  int64_t get_partial_adapter_count() const { return runtime_->adapter_count(true); }
+  int64_t get_complete_adapter_count() const { return runtime_->adapter_count(false); }
   IvfCacheMgrMap& get_ivf_cache_mgr_map() { return ivf_cache_mgr_map_; }
   lib::MemoryContext& get_memory_context() { return memory_context_; }
   uint64_t *get_all_vsag_use_mem() { return all_vsag_use_mem_; }
@@ -210,7 +191,10 @@ public:
 
 private:
   // non-thread save inner functions
-  int get_adapter_inst_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *&index_inst);
+  int set_adapter_(ObTabletID tablet_id,
+                   ObPluginVectorIndexAdaptor *adapter_inst,
+                   bool partial,
+                   int overwrite);
   int set_complete_adapter_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *adapter_inst, int overwrite = 0);
 
   int set_partial_adapter_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *adapter_inst, int overwrite = 0);
@@ -239,8 +223,7 @@ private:
   typedef RWLock::WLockGuard WLockGuard;
 
   bool is_inited_;
-  VectorIndexAdaptorMap complete_index_adpt_map_; // map of complete index adapters with full info
-  VectorIndexAdaptorMap partial_index_adpt_map_; // map of passive created index adapters
+  rust::Box<vector_engine::VectorRuntime> runtime_;
   IvfVectorIndexHelperMap ivf_index_helper_map_; // map of ivf inder build helper
   IvfCacheMgrMap ivf_cache_mgr_map_; // map of ivf cache managers
   TCRWLock adapter_map_rwlock_; // lock for adapter maps

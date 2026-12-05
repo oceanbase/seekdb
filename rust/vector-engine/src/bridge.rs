@@ -17,7 +17,9 @@ use crate::{
     IndexConfig, IndexType, IvfCentroidCache, PqConfig, RefineType, ResourceManager, Result,
     SearchFilter, SearchOptions, SparseBatch, SparseSearchOptions, Sq8Metadata, Sq8Trainer,
     Trainer, TrainingOutput, TrainingSpec, VsagErrorKind, VsagIndex, VsagResult,
+    runtime::{IndexRegistry, RegistryKind, RegistrySnapshot},
 };
+use cxx::SharedPtr;
 
 #[cxx::bridge(namespace = "oceanbase::vector_engine")]
 pub(crate) mod ffi {
@@ -119,6 +121,11 @@ pub(crate) mod ffi {
         PqPrecomputeTable,
     }
 
+    enum RegistryCode {
+        Ok,
+        AlreadyExists,
+    }
+
     #[derive(Clone, Copy)]
     struct IvfCacheConfig {
         resource_group: u64,
@@ -133,9 +140,11 @@ pub(crate) mod ffi {
 
     unsafe extern "C++" {
         include!("rust/vector-engine/include/vsag_backend.h");
+        include!("rust/vector-engine/include/vector_adapter_owner.h");
 
         type VsagBackend;
         type VsagStream;
+        type VectorAdapterOwner;
 
         fn new_vsag_backend(
             name: &str,
@@ -241,6 +250,33 @@ pub(crate) mod ffi {
         type TrainerHandle;
         type IvfCacheHandle;
         type VsagIndexHandle;
+        type VectorRuntime;
+        type VectorAdapterSnapshot;
+
+        fn new_vector_runtime() -> Box<VectorRuntime>;
+        fn put_adapter(
+            self: &VectorRuntime,
+            tablet_id: u64,
+            partial: bool,
+            adapter: SharedPtr<VectorAdapterOwner>,
+            overwrite: bool,
+        ) -> RegistryCode;
+        fn get_adapter(self: &VectorRuntime, tablet_id: u64) -> SharedPtr<VectorAdapterOwner>;
+        fn get_complete_adapter(
+            self: &VectorRuntime,
+            tablet_id: u64,
+        ) -> SharedPtr<VectorAdapterOwner>;
+        fn remove_adapter(
+            self: &VectorRuntime,
+            tablet_id: u64,
+            partial: bool,
+        ) -> SharedPtr<VectorAdapterOwner>;
+        fn adapter_count(self: &VectorRuntime, partial: bool) -> usize;
+        fn clear_adapters(self: &VectorRuntime);
+        fn adapter_snapshot(self: &VectorRuntime, partial: bool) -> Box<VectorAdapterSnapshot>;
+        fn len(self: &VectorAdapterSnapshot) -> usize;
+        fn tablet_id(self: &VectorAdapterSnapshot, index: usize) -> u64;
+        fn get(self: &VectorAdapterSnapshot, index: usize) -> SharedPtr<VectorAdapterOwner>;
 
         fn new_center_trainer(
             config: CenterTrainerConfig,
@@ -381,7 +417,7 @@ pub(crate) mod ffi {
             ids: &[i64],
         ) -> VsagStatus;
         fn get_extra_info(self: &mut VsagIndexHandle, ids: &[i64], output: &mut [u8])
-            -> VsagStatus;
+        -> VsagStatus;
         fn vid_bound(
             self: &mut VsagIndexHandle,
             minimum: &mut i64,
@@ -392,6 +428,94 @@ pub(crate) mod ffi {
         fn deserialize(self: &mut VsagIndexHandle, stream: Pin<&mut VsagStream>) -> VsagStatus;
         fn set_immutable(self: &mut VsagIndexHandle) -> VsagStatus;
         fn last_error(self: &VsagIndexHandle) -> String;
+    }
+}
+
+pub struct VectorRuntime {
+    adapters: IndexRegistry<SharedPtr<ffi::VectorAdapterOwner>>,
+}
+
+pub struct VectorAdapterSnapshot {
+    snapshot: RegistrySnapshot<SharedPtr<ffi::VectorAdapterOwner>>,
+}
+
+fn registry_kind(partial: bool) -> RegistryKind {
+    if partial {
+        RegistryKind::Partial
+    } else {
+        RegistryKind::Complete
+    }
+}
+
+fn new_vector_runtime() -> Box<VectorRuntime> {
+    Box::new(VectorRuntime {
+        adapters: IndexRegistry::new(),
+    })
+}
+
+impl VectorRuntime {
+    fn put_adapter(
+        &self,
+        tablet_id: u64,
+        partial: bool,
+        adapter: SharedPtr<ffi::VectorAdapterOwner>,
+        overwrite: bool,
+    ) -> ffi::RegistryCode {
+        match self
+            .adapters
+            .insert(registry_kind(partial), tablet_id, adapter, overwrite)
+        {
+            Ok(()) => ffi::RegistryCode::Ok,
+            Err(crate::runtime::RegistryError::AlreadyExists) => ffi::RegistryCode::AlreadyExists,
+        }
+    }
+
+    fn get_adapter(&self, tablet_id: u64) -> SharedPtr<ffi::VectorAdapterOwner> {
+        self.adapters
+            .get(tablet_id)
+            .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
+    }
+
+    fn get_complete_adapter(&self, tablet_id: u64) -> SharedPtr<ffi::VectorAdapterOwner> {
+        self.adapters
+            .get_from(RegistryKind::Complete, tablet_id)
+            .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
+    }
+
+    fn remove_adapter(&self, tablet_id: u64, partial: bool) -> SharedPtr<ffi::VectorAdapterOwner> {
+        self.adapters
+            .remove(registry_kind(partial), tablet_id)
+            .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
+    }
+
+    fn adapter_count(&self, partial: bool) -> usize {
+        self.adapters.len(registry_kind(partial))
+    }
+
+    fn clear_adapters(&self) {
+        drop(self.adapters.drain());
+    }
+
+    fn adapter_snapshot(&self, partial: bool) -> Box<VectorAdapterSnapshot> {
+        Box::new(VectorAdapterSnapshot {
+            snapshot: self.adapters.snapshot(registry_kind(partial)),
+        })
+    }
+}
+
+impl VectorAdapterSnapshot {
+    fn len(&self) -> usize {
+        self.snapshot.len()
+    }
+
+    fn tablet_id(&self, index: usize) -> u64 {
+        self.snapshot.tablet_id(index).unwrap_or(0)
+    }
+
+    fn get(&self, index: usize) -> SharedPtr<ffi::VectorAdapterOwner> {
+        self.snapshot
+            .get(index)
+            .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
     }
 }
 

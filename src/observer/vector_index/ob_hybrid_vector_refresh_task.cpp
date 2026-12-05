@@ -43,15 +43,18 @@ int ObVecEmbeddingAsyncTaskExecutor::load_task(uint64_t &task_trace_base_num)
     ObVecIndexAsyncTaskOption &task_opt = index_mgr->get_async_task_opt();
     ObIAllocator *allocator = task_opt.get_allocator();
     const int64_t current_task_cnt = ObVecIndexAsyncTaskUtil::get_processing_task_cnt(task_opt);
-    ObSEArray<ObAdapterMapKeyValue, 4> adapter_array;
-    ObAdapterMapFunc adapter_map_func(adapter_array);
-
     RWLock::RLockGuard lock_guard(index_mgr->get_adapter_map_lock());
-    if (OB_FAIL(index_mgr->get_complete_adapter_map().foreach_refactored(adapter_map_func))) {
-    }
-    FOREACH_X(iter, adapter_array, OB_SUCC(ret) && (task_ctx_array.count() + current_task_cnt <= MAX_ASYNC_TASK_PROCESSING_COUNT)) {
-      ObTabletID tablet_id = iter->tablet_id_;
-      ObPluginVectorIndexAdaptor *adapter = iter->adapter_;
+    ObVectorIndexAdapterSnapshot adapter_snapshot = index_mgr->get_complete_adapter_snapshot();
+    for (int64_t i = 0;
+         OB_SUCC(ret) && i < adapter_snapshot.size()
+             && task_ctx_array.count() + current_task_cnt <= MAX_ASYNC_TASK_PROCESSING_COUNT;
+         ++i) {
+      ObTabletID tablet_id;
+      ObPluginVectorIndexAdapterGuard adapter_guard;
+      if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
+        break;
+      }
+      ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
       int64_t index_table_id = OB_INVALID_ID;
       if (OB_ISNULL(adapter)) {
         ret = OB_ERR_UNEXPECTED;

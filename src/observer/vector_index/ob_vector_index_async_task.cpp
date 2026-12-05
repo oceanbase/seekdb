@@ -212,7 +212,7 @@ int ObVecAsyncTaskExector::check_and_set_thread_pool()
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
   } else {
     ObVecIndexAsyncTaskHandler &thread_pool_handle = vector_index_service_->get_vec_async_task_handle();
-    if (0 == index_mgr->get_complete_adapter_map().size()) { // no vector index exists, skip
+    if (0 == index_mgr->get_complete_adapter_count()) { // no vector index exists, skip
     } else {
       common::ObSpinLockGuard init_guard(thread_pool_handle.lock_);
       if (thread_pool_handle.is_inited()) { // no need to init twice
@@ -244,10 +244,17 @@ int ObVecAsyncTaskExector::load_task(uint64_t &task_trace_base_num)
     const int64_t current_task_cnt = ObVecIndexAsyncTaskUtil::get_processing_task_cnt(task_opt);
 
     RWLock::RLockGuard lock_guard(index_mgr->get_adapter_map_lock());
-    FOREACH_X(iter, index_mgr->get_complete_adapter_map(),
-        OB_SUCC(ret) && (task_ctx_array.count() + current_task_cnt <= MAX_ASYNC_TASK_PROCESSING_COUNT)) {
-      ObTabletID tablet_id = iter->first;
-      ObPluginVectorIndexAdaptor *adapter = iter->second;
+    ObVectorIndexAdapterSnapshot adapter_snapshot = index_mgr->get_complete_adapter_snapshot();
+    for (int64_t i = 0;
+         OB_SUCC(ret) && i < adapter_snapshot.size()
+             && task_ctx_array.count() + current_task_cnt <= MAX_ASYNC_TASK_PROCESSING_COUNT;
+         ++i) {
+      ObTabletID tablet_id;
+      ObPluginVectorIndexAdapterGuard adapter_guard;
+      if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
+        break;
+      }
+      ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
       if (OB_ISNULL(adapter)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (adapter->is_need_async_optimal()) {

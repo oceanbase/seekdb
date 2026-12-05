@@ -18,6 +18,7 @@
 #ifndef OCEANBASE_QUERY_VECTOR_INDEX_ADAPTOR_H_
 #define OCEANBASE_QUERY_VECTOR_INDEX_ADAPTOR_H_
 
+#include <memory>
 #include "share/scn.h"
 #include "common/datum/ob_datum.h"
 #include "roaring/roaring64.h"
@@ -29,6 +30,7 @@
 #include "query/vector/ob_vector_index_serialize.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "query/engine/expr/ob_expr.h"
+#include "rust/vector-engine/include/vector_adapter_owner.h"
 
 
 namespace oceanbase
@@ -970,7 +972,10 @@ public:
   {}
   ~ObPluginVectorIndexAdapterGuard()
   {
-    if (is_valid()) {
+    if (adapter_owner_) {
+      adapter_owner_.reset();
+      adapter_ = nullptr;
+    } else if (is_valid()) {
       if (adapter_->dec_ref_and_check_release()) {
         ObIAllocator *allocator = adapter_->get_allocator();
         if (OB_ISNULL(allocator)) {
@@ -1000,10 +1005,24 @@ public:
     }
     return ret;
   }
+  int set_owner(std::shared_ptr<vector_engine::VectorAdapterOwner> owner,
+                ObPluginVectorIndexAdaptor *adapter)
+  {
+    int ret = OB_SUCCESS;
+    if (is_valid() || !owner || OB_ISNULL(adapter)) {
+      ret = OB_ERR_UNEXPECTED;
+      OB_LOG(WARN, "invalid vector index adapter owner", KPC(adapter), KPC(adapter_));
+    } else {
+      adapter_owner_ = std::move(owner);
+      adapter_ = adapter;
+    }
+    return ret;
+  }
   TO_STRING_KV(KPC_(adapter));
 
 private:
-  ObPluginVectorIndexAdaptor *adapter_;
+  std::shared_ptr<vector_engine::VectorAdapterOwner> adapter_owner_ = nullptr;
+  ObPluginVectorIndexAdaptor *adapter_ = nullptr;
 };
 
 void free_hnswsq_array_data(ObVectorIndexMemData *&memdata, ObIAllocator *allocator);

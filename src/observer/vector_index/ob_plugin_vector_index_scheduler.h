@@ -27,6 +27,7 @@
 #include "share/log/ob_log_base_type.h"
 #include "logservice/ob_log_handler.h"
 #include "observer/vector_index/ob_ivf_async_task_executor.h"
+#include "observer/vector_index/ob_vector_index_adapter_snapshot.h"
 
 namespace oceanbase 
 {
@@ -425,7 +426,6 @@ private:
 };
 
 typedef common::hash::ObHashMap<common::ObTabletID, ObPluginVectorIndexTaskCtx*> VectorIndexMemSyncMap;
-typedef common::hash::ObHashMap<common::ObTabletID, ObPluginVectorIndexAdaptor*> VectorIndexAdaptorMap;
 class ObVectorIndexMemSyncInfo
 {
 public:
@@ -443,7 +443,7 @@ public:
   void destroy();
 
   int add_task_to_waiting_map(ObVectorIndexSyncLog &ls_log);
-  int add_task_to_waiting_map(VectorIndexAdaptorMap &adapter_map);
+  int add_task_to_waiting_map(const ObVectorIndexAdapterSnapshot &adapter_snapshot);
   int add_task_to_waiting_map(ObTabletID &tablet_id, int64_t table_id);
   int count_processing_finished(bool &is_finished, 
                                 uint32_t &total_count,

@@ -19,6 +19,7 @@ mod budget;
 mod cache;
 mod kmeans;
 mod resource;
+mod runtime;
 mod trainer;
 mod training_registry;
 mod vsag;

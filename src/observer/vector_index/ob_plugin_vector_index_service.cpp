@@ -25,18 +25,27 @@
 
 namespace oceanbase
 {
-namespace share
+namespace vector_engine
 {
+VectorAdapterOwner::VectorAdapterOwner(share::ObPluginVectorIndexAdaptor *adapter)
+    : adapter_(adapter)
+{
+  if (OB_NOT_NULL(adapter_)) {
+    adapter_->inc_ref();
+  }
+}
 
-int ObAdapterMapFunc::operator()(const hash::HashMapPair<common::ObTabletID, ObPluginVectorIndexAdaptor*> &entry)
+VectorAdapterOwner::~VectorAdapterOwner()
 {
   int ret = OB_SUCCESS;
-  ObPluginVectorIndexAdaptor* adapter(entry.second);
-  ObTabletID tablet_id(entry.first);
-  if (OB_FAIL(array_.push_back(ObAdapterMapKeyValue(tablet_id, adapter)))) {
+  if (OB_FAIL(share::ObPluginVectorIndexUtils::release_vector_index_adapter(adapter_))) {
+    LOG_WARN("failed to release Rust-owned vector index adapter", KR(ret));
   }
-  return ret;
 }
+}
+
+namespace share
+{
 
 ObPluginVectorIndexMgr::~ObPluginVectorIndexMgr()
 {
@@ -49,8 +58,6 @@ void ObPluginVectorIndexMgr::destroy()
     LOG_INFO("vector index manager destroy");
     is_inited_ = false;
     release_all_adapters();
-    partial_index_adpt_map_.destroy();
-    complete_index_adpt_map_.destroy();
     ivf_index_helper_map_.destroy();
     ivf_cache_mgr_map_.destroy();
     mem_sync_info_.destroy();
@@ -62,22 +69,7 @@ void ObPluginVectorIndexMgr::release_all_adapters()
 {
   int ret = OB_SUCCESS;
   WLockGuard lock_guard(adapter_map_rwlock_);
-  FOREACH(iter, partial_index_adpt_map_) {
-    const ObTabletID &tablet_id = iter->first;
-    ObPluginVectorIndexAdaptor *adapter = iter->second;
-    if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_adapter(adapter))) {
-      LOG_ERROR("fail to release vector index adapter", K(tablet_id), KR(ret));
-      ret = OB_SUCCESS; // continue release
-    }
-  }
-  FOREACH(iter, complete_index_adpt_map_) {
-    const ObTabletID &tablet_id = iter->first;
-    ObPluginVectorIndexAdaptor *adapter = iter->second;
-    if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_adapter(adapter))) {
-      LOG_ERROR("fail to release vector index adapter", K(tablet_id), KR(ret));
-      ret = OB_SUCCESS; // continue release
-    }
-  }
+  runtime_->clear_adapters();
   FOREACH(iter, ivf_index_helper_map_) {
     const ObIvfHelperKey &key = iter->first;
     ObIvfBuildHelper *helper = iter->second;
@@ -101,9 +93,7 @@ int ObPluginVectorIndexMgr::init(lib::MemoryContext &memory_context,
 {
   int ret = OB_SUCCESS;
   int64_t hash_capacity = common::hash::cal_next_prime(DEFAULT_ADAPTER_HASH_SIZE);
-  if (OB_FAIL(complete_index_adpt_map_.create(hash_capacity, "VecIdxAdptMap", "VecIdxAdptMap"))) {
-  } else if (OB_FAIL(partial_index_adpt_map_.create(hash_capacity, "VecIdxAdptMap", "VecIdxAdptMap"))) {
-  } else if (OB_FAIL(ivf_index_helper_map_.create(hash_capacity, "IvfIdxHpMap", "IvfIdxHpMap"))) {
+  if (OB_FAIL(ivf_index_helper_map_.create(hash_capacity, "IvfIdxHpMap", "IvfIdxHpMap"))) {
   } else if (OB_FAIL(ivf_cache_mgr_map_.create(hash_capacity, "IvfMgrMap", "IvfMgrMap"))) {
   } else if (OB_FAIL(mem_sync_info_.init(hash_capacity))) {
   } else if (OB_FAIL(async_task_opt_.init(hash_capacity))) {
@@ -124,26 +114,16 @@ int ObPluginVectorIndexMgr::set_complete_adapter_(ObTabletID tablet_id,
                                                   ObPluginVectorIndexAdaptor *adapter_inst,
                                                   int overwrite)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(complete_index_adpt_map_.set_refactored(tablet_id, adapter_inst, overwrite))) {
-  } else {
-    adapter_inst->inc_ref();
-  }
-  return ret;
+  return set_adapter_(tablet_id, adapter_inst, false, overwrite);
 }
 
 int ObPluginVectorIndexMgr::erase_complete_adapter(ObTabletID tablet_id)
 {
   int ret = OB_SUCCESS;
-  ObPluginVectorIndexAdaptor *adapter_inst = nullptr;
-  if (OB_FAIL(complete_index_adpt_map_.erase_refactored(tablet_id, &adapter_inst))) {
-    if (ret != OB_HASH_NOT_EXIST) {
-    }
-  } else if (OB_ISNULL(adapter_inst)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_adapter(adapter_inst))) {
-    }
+  std::shared_ptr<vector_engine::VectorAdapterOwner> owner =
+      runtime_->remove_adapter(tablet_id.id(), false);
+  if (!owner) {
+    ret = OB_HASH_NOT_EXIST;
   }
   return ret;
 }
@@ -152,23 +132,35 @@ int ObPluginVectorIndexMgr::set_partial_adapter_(ObTabletID tablet_id,
                                                  ObPluginVectorIndexAdaptor *adapter_inst,
                                                  int overwrite)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(partial_index_adpt_map_.set_refactored(tablet_id, adapter_inst, overwrite))) {
-  } else {
-    adapter_inst->inc_ref();
-  }
-  return ret;
+  return set_adapter_(tablet_id, adapter_inst, true, overwrite);
 }
 
 int ObPluginVectorIndexMgr::erase_partial_adapter_(ObTabletID tablet_id)
 {
   int ret = OB_SUCCESS;
-  ObPluginVectorIndexAdaptor *adapter_inst = nullptr;
-  if (OB_FAIL(partial_index_adpt_map_.erase_refactored(tablet_id, &adapter_inst))) {
-  } else if (OB_ISNULL(adapter_inst)) {
+  std::shared_ptr<vector_engine::VectorAdapterOwner> owner =
+      runtime_->remove_adapter(tablet_id.id(), true);
+  if (!owner) {
+    ret = OB_HASH_NOT_EXIST;
+  }
+  return ret;
+}
+
+int ObPluginVectorIndexMgr::set_adapter_(ObTabletID tablet_id,
+                                         ObPluginVectorIndexAdaptor *adapter_inst,
+                                         bool partial,
+                                         int overwrite)
+{
+  int ret = OB_SUCCESS;
+  if (OB_ISNULL(adapter_inst)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_adapter(adapter_inst))) {
+    std::shared_ptr<vector_engine::VectorAdapterOwner> owner =
+        std::make_shared<vector_engine::VectorAdapterOwner>(adapter_inst);
+    const vector_engine::RegistryCode code =
+        runtime_->put_adapter(tablet_id.id(), partial, std::move(owner), overwrite != 0);
+    if (code == vector_engine::RegistryCode::AlreadyExists) {
+      ret = OB_HASH_EXIST;
     }
   }
   return ret;
@@ -197,10 +189,13 @@ int ObPluginVectorIndexMgr::get_adapter_inst_guard(ObTabletID tablet_id, ObPlugi
 {
   int ret = OB_SUCCESS;
   RLockGuard lock_guard(adapter_map_rwlock_);
-
-  ObPluginVectorIndexAdaptor *index_inst = nullptr;
-  if (OB_FAIL(get_adapter_inst_(tablet_id, index_inst))) {
-  } else if (OB_FAIL(adpt_guard.set_adapter(index_inst))) {
+  std::shared_ptr<vector_engine::VectorAdapterOwner> owner =
+      runtime_->get_adapter(tablet_id.id());
+  if (!owner || OB_ISNULL(owner->get())) {
+    ret = OB_HASH_NOT_EXIST;
+  } else {
+    ObPluginVectorIndexAdaptor *adapter = owner->get();
+    ret = adpt_guard.set_owner(std::move(owner), adapter);
   }
   return ret;
 }
@@ -208,38 +203,14 @@ int ObPluginVectorIndexMgr::get_adapter_inst_guard(ObTabletID tablet_id, ObPlugi
 int ObPluginVectorIndexMgr::get_adapter_inst_guard_in_lock(ObTabletID tablet_id, ObPluginVectorIndexAdapterGuard &adpt_guard)
 {
   int ret = OB_SUCCESS;
-
-  ObPluginVectorIndexAdaptor *index_inst = nullptr;
-  if (OB_FAIL(get_adapter_inst_(tablet_id, index_inst))) {
-  } else if (OB_FAIL(adpt_guard.set_adapter(index_inst))) {
+  std::shared_ptr<vector_engine::VectorAdapterOwner> owner =
+      runtime_->get_adapter(tablet_id.id());
+  if (!owner || OB_ISNULL(owner->get())) {
+    ret = OB_HASH_NOT_EXIST;
+  } else {
+    ObPluginVectorIndexAdaptor *adapter = owner->get();
+    ret = adpt_guard.set_owner(std::move(owner), adapter);
   }
-  return ret;
-}
-
-int ObPluginVectorIndexMgr::get_adapter_inst_(ObTabletID tablet_id, ObPluginVectorIndexAdaptor *&index_inst)
-{
-  int ret = OB_SUCCESS;
-  index_inst = nullptr;
-
-  if (OB_FAIL(partial_index_adpt_map_.get_refactored(tablet_id, index_inst))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS; // not in partial adapter, try to get complete adapter
-    }
-  } else if (OB_ISNULL(index_inst)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
-  if (OB_FAIL(ret) || OB_NOT_NULL(index_inst)) {
-  } else if (OB_FAIL(complete_index_adpt_map_.get_refactored(tablet_id, index_inst))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    } else {
-      // ret is OB_HASH_NOT_EXIST not found,
-    }
-  } else if (OB_ISNULL(index_inst)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
   return ret;
 }
 
@@ -617,9 +588,14 @@ int ObPluginVectorIndexMgr::check_and_merge_partial_inner(ObVecIdxSharedTableInf
     // use lock here to avoid merge race condition for simple
     RLockGuard lock_guard(adapter_map_rwlock_);
 
-    FOREACH_X(adpt_lt, get_partial_adapter_map(), OB_SUCC(ret)) {
-      ObTabletID index_tablet_id = adpt_lt->first;
-      ObPluginVectorIndexAdaptor *partial_adpt = adpt_lt->second;
+    ObVectorIndexAdapterSnapshot partial_snapshot = get_partial_adapter_snapshot();
+    for (int64_t i = 0; OB_SUCC(ret) && i < partial_snapshot.size(); ++i) {
+      ObTabletID index_tablet_id;
+      ObPluginVectorIndexAdapterGuard partial_guard;
+      if (OB_FAIL(partial_snapshot.get(i, index_tablet_id, partial_guard))) {
+        break;
+      }
+      ObPluginVectorIndexAdaptor *partial_adpt = partial_guard.get_adatper();
       ObTabletID data_tablet_id = partial_adpt->get_data_tablet_id();
       ObVectorIndexAdapterCandiate *candidate = nullptr;
       char *buff = nullptr;
@@ -705,7 +681,7 @@ int ObPluginVectorIndexMgr::check_and_merge_partial_inner(ObVecIdxSharedTableInf
 int ObPluginVectorIndexService::check_and_merge_adapter(ObVecIdxSharedTableInfoMap &info_map)
 {
   int ret = OB_SUCCESS;
-  if (!single_index_mgr_->get_partial_adapter_map().empty()) {
+  if (single_index_mgr_->get_partial_adapter_count() > 0) {
     if (OB_FAIL(single_index_mgr_->check_and_merge_partial_inner(info_map, allocator_))) {
     }
 
@@ -970,16 +946,27 @@ void ObPluginVectorIndexService::wait()
 // for debug
 void ObPluginVectorIndexMgr::dump_all_inst()
 {
+  int ret = OB_SUCCESS;
   RLockGuard lock_guard(adapter_map_rwlock_);
-  FOREACH(iter, partial_index_adpt_map_) {
-    const ObTabletID &tablet_id = iter->first;
-    ObPluginVectorIndexAdaptor *adapter = iter->second;
+  ObVectorIndexAdapterSnapshot partial_snapshot = get_partial_adapter_snapshot();
+  for (int64_t i = 0; OB_SUCC(ret) && i < partial_snapshot.size(); ++i) {
+    ObTabletID tablet_id;
+    ObPluginVectorIndexAdapterGuard guard;
+    if (OB_FAIL(partial_snapshot.get(i, tablet_id, guard))) {
+      break;
+    }
+    ObPluginVectorIndexAdaptor *adapter = guard.get_adatper();
     ObVectorIndexParam *hnsw_param = (adapter == nullptr)? nullptr : (ObVectorIndexParam *)(adapter->get_algo_data());
     LOG_INFO("dump partial index adapter", K(tablet_id), KP(adapter), KPC(adapter), KPC(hnsw_param));
   }
-  FOREACH(iter, complete_index_adpt_map_) {
-    const ObTabletID &tablet_id = iter->first;
-    ObPluginVectorIndexAdaptor *adapter = iter->second;
+  ObVectorIndexAdapterSnapshot complete_snapshot = get_complete_adapter_snapshot();
+  for (int64_t i = 0; OB_SUCC(ret) && i < complete_snapshot.size(); ++i) {
+    ObTabletID tablet_id;
+    ObPluginVectorIndexAdapterGuard guard;
+    if (OB_FAIL(complete_snapshot.get(i, tablet_id, guard))) {
+      break;
+    }
+    ObPluginVectorIndexAdaptor *adapter = guard.get_adatper();
     ObVectorIndexParam *hnsw_param = (adapter == nullptr)? nullptr : (ObVectorIndexParam *)(adapter->get_algo_data());
     LOG_INFO("dump complete index adapter", K(tablet_id), KP(adapter), KPC(adapter), KPC(hnsw_param));
   }
@@ -1006,14 +993,16 @@ int ObPluginVectorIndexMgr::get_snapshot_tablet_ids(
   int ret = OB_SUCCESS;
   obcall::ObTabletPair pair;
   RLockGuard lock_guard(adapter_map_rwlock_);
-  FOREACH_X(iter, partial_index_adpt_map_, OB_SUCC(ret)) {
-    const ObTabletID &tablet_id = iter->first;
+  ObVectorIndexAdapterSnapshot partial_snapshot = get_partial_adapter_snapshot();
+  for (int64_t i = 0; OB_SUCC(ret) && i < partial_snapshot.size(); ++i) {
+    const ObTabletID tablet_id = partial_snapshot.tablet_id(i);
     pair.tablet_id_ = tablet_id;
     if (OB_FAIL(partial_tablet_ids.push_back(pair))) {
     }
   }
-  FOREACH_X(iter, complete_index_adpt_map_, OB_SUCC(ret)) {
-    const ObTabletID &tablet_id = iter->first;
+  ObVectorIndexAdapterSnapshot complete_snapshot = get_complete_adapter_snapshot();
+  for (int64_t i = 0; OB_SUCC(ret) && i < complete_snapshot.size(); ++i) {
+    const ObTabletID tablet_id = complete_snapshot.tablet_id(i);
     pair.tablet_id_ = tablet_id;
     if (OB_FAIL(complete_tablet_ids.push_back(pair))) {
     }
@@ -1130,14 +1119,12 @@ int ObPluginVectorIndexMgr::replace_old_adapter(ObPluginVectorIndexAdaptor *new_
   } else {
     int overwrite = 0;
     ObPluginVectorIndexAdaptor *old_adapter = nullptr;
-    int tmp_ret = complete_index_adpt_map_.get_refactored(new_adapter->get_inc_tablet_id(), old_adapter);
-    if (OB_HASH_NOT_EXIST == tmp_ret) {
-      tmp_ret = OB_SUCCESS;
-      old_adapter = nullptr;
+    std::shared_ptr<vector_engine::VectorAdapterOwner> old_owner =
+        runtime_->get_complete_adapter(new_adapter->get_inc_tablet_id().id());
+    if (old_owner) {
+      old_adapter = old_owner->get();
     }
-    if (OB_FAIL(tmp_ret)) {
-      ret = tmp_ret;
-    } else if (OB_NOT_NULL(old_adapter) && old_adapter != new_adapter &&
+    if (OB_NOT_NULL(old_adapter) && old_adapter != new_adapter &&
                OB_FAIL(new_adapter->inherit_index_id_watermarks_from(*old_adapter))) {
     }
     // should not fail in following process
@@ -1210,20 +1197,6 @@ int ObPluginVectorIndexMgr::replace_with_full_partial_adapter(ObVectorIndexAcqui
       } else if (OB_FAIL(set_partial_adapter_(ctx.snapshot_tablet_id_, new_adapter, overwrite))) {
       } else if (OB_FAIL(ctx.embedded_tablet_id_.is_valid() && set_partial_adapter_(ctx.embedded_tablet_id_, new_adapter, overwrite))) {
       } else if (OB_FAIL(adapter_guard.set_adapter(new_adapter))) {
-      } else {
-        // release because they are removed from hashmap
-        ObPluginVectorIndexAdaptor *inc_adapter = old_inc_adapter_guard.get_adatper();
-        ObPluginVectorIndexAdaptor *bitmap_adapter = old_bitmap_adapter_guard.get_adatper();
-        ObPluginVectorIndexAdaptor *sn_adapter = old_sn_adapter_guard.get_adatper();
-
-        if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_adapter(inc_adapter))) {
-        } else if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_adapter(bitmap_adapter))) {
-        } else if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_adapter(sn_adapter))) {
-        } else if (ctx.embedded_tablet_id_.is_valid()) {
-          ObPluginVectorIndexAdaptor *emdedded_adapter = old_emdedded_adapter_guard.get_adatper();
-          if (OB_FAIL(ObPluginVectorIndexUtils::release_vector_index_adapter(emdedded_adapter))) {
-          }
-        }
       }
     }
   }

@@ -80,11 +80,16 @@ void ObPluginVectorIndexLoadScheduler::clean_deprecated_adapters()
   if (OB_SUCC(ret)) {
     {
       RWLock::RLockGuard lock_guard(index_mgr->get_adapter_map_lock());
-      FOREACH_X(iter, index_mgr->get_complete_adapter_map(), OB_SUCC(ret)) {
-        ObPluginVectorIndexAdaptor *adapter = iter->second;
+      ObVectorIndexAdapterSnapshot adapter_snapshot = index_mgr->get_complete_adapter_snapshot();
+      for (int64_t i = 0; OB_SUCC(ret) && i < adapter_snapshot.size(); ++i) {
+        ObTabletID tablet_id;
+        ObPluginVectorIndexAdapterGuard adapter_guard;
+        if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
+          break;
+        }
+        ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
         ObSchemaGetterGuard schema_guard;
         const ObTableSchema *table_schema;
-        ObTabletID tablet_id = iter->first;
         ObTabletHandle tablet_handle;
         if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
         } else if (OB_FAIL(schema_guard.get_table_schema( adapter->get_vbitmap_table_id(), table_schema))) {
@@ -121,12 +126,18 @@ void ObPluginVectorIndexLoadScheduler::clean_deprecated_adapters()
 
     delete_tablet_id_array.reset();
     common::hash::ObHashSet<uintptr_t> full_partial_adaptor_hash_set;
-    if (index_mgr->get_partial_adapter_map().size() > 0) {
-      if (OB_FAIL(full_partial_adaptor_hash_set.create(index_mgr->get_partial_adapter_map().size()))){
+    const int64_t partial_adapter_count = index_mgr->get_partial_adapter_count();
+    if (partial_adapter_count > 0) {
+      if (OB_FAIL(full_partial_adaptor_hash_set.create(partial_adapter_count))){
       } else  {
-        FOREACH_X(iter, index_mgr->get_partial_adapter_map(), OB_SUCC(ret)) {
-          ObPluginVectorIndexAdaptor *adapter = iter->second;
-          ObTabletID tablet_id = iter->first;
+        ObVectorIndexAdapterSnapshot partial_snapshot = index_mgr->get_partial_adapter_snapshot();
+        for (int64_t i = 0; OB_SUCC(ret) && i < partial_snapshot.size(); ++i) {
+          ObTabletID tablet_id;
+          ObPluginVectorIndexAdapterGuard adapter_guard;
+          if (OB_FAIL(partial_snapshot.get(i, tablet_id, adapter_guard))) {
+            break;
+          }
+          ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
           ObTabletHandle tablet_handle;
           if (OB_FAIL(ls_->get_tablet_svr()->get_tablet(tablet_id, tablet_handle))) {
             if (OB_TABLET_NOT_EXIST != ret) {
@@ -206,7 +217,7 @@ int ObPluginVectorIndexLoadScheduler::check_schema_version()
 int ObPluginVectorIndexLoadScheduler::check_index_adpter_exist(ObPluginVectorIndexMgr *mgr)
 {
   int ret = OB_SUCCESS;
-  if (!mgr->get_partial_adapter_map().empty()) {
+  if (mgr->get_partial_adapter_count() > 0) {
     // partial map not empty, exist adapter create by dml/ddl data complement/query
     mark_runtime_need_check();
   }
@@ -811,18 +822,24 @@ int ObPluginVectorIndexLoadScheduler::log_tablets_need_memdata_sync(ObPluginVect
 
       // follower just refresh adapter statistics, leader submit log need memdata sync
       RWLock::RLockGuard lock_guard(mgr->get_adapter_map_lock());
-      FOREACH_X(iter, mgr->get_complete_adapter_map(), OB_SUCC(ret)) {
-        ObPluginVectorIndexAdaptor *adapter = iter->second;
+      ObVectorIndexAdapterSnapshot adapter_snapshot = mgr->get_complete_adapter_snapshot();
+      for (int64_t i = 0; OB_SUCC(ret) && i < adapter_snapshot.size(); ++i) {
+        ObTabletID tablet_id;
+        ObPluginVectorIndexAdapterGuard adapter_guard;
+        if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
+          break;
+        }
+        ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
         bool need_sync = false;
         if (OB_ISNULL(adapter)) {
           ret = OB_ERR_UNEXPECTED;
-        } else if (iter->first != adapter->get_inc_tablet_id()) {
+        } else if (tablet_id != adapter->get_inc_tablet_id()) {
           // do nothing
         } else if (tablet_id_array_.count() >= ObVectorIndexSyncLogCb::VECTOR_INDEX_MAX_SYNC_COUNT) {
           // do nothing, wait for next schedule
         } else if (!need_refresh_ && OB_FAIL(adapter->check_need_sync_to_follower_or_do_opt_task(need_sync))) {
         } else if ((need_refresh_ || need_sync) && is_leader_) {
-          if (OB_FAIL(tablet_id_array_.push_back(iter->first))) {
+          if (OB_FAIL(tablet_id_array_.push_back(tablet_id))) {
           } else if (OB_FAIL(table_id_array_.push_back(adapter->get_inc_table_id()))) {
           } else {
             need_submit_log = true;
@@ -838,14 +855,14 @@ int ObPluginVectorIndexLoadScheduler::log_tablets_need_memdata_sync(ObPluginVect
     // do nothing
   } else if (is_leader_) {
     if (need_refresh_) {
-      if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_map()))) {
+      if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_snapshot()))) {
       }
     } else if (OB_FAIL(submit_log_())) {
     } else {
       TRANS_LOG(INFO, "submit vector index memdata sync log success", KR(ret), K(need_refresh_));
     }
   } else if (!is_leader_ && need_refresh_) {
-    if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_map()))) {
+    if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_snapshot()))) {
     }
   }
   need_refresh_ = false;
@@ -900,7 +917,7 @@ int ObPluginVectorIndexLoadScheduler::check_and_execute_memdata_sync_task(ObPlug
       && (current_memory_config_ != 0)
       && !is_leader_) {
     // push all local tablet to sync candidate
-    if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_map()))) {
+    if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_snapshot()))) {
     }
   }
 
@@ -1143,8 +1160,14 @@ void ObPluginVectorIndexLoadScheduler::refresh_adapter_rb_flag()
   ObPluginVectorIndexMgr *index_mgr = &vector_index_service_->get_index_mgr();
   if (OB_SUCC(ret)) {
     RWLock::RLockGuard lock_guard(index_mgr->get_adapter_map_lock());
-    FOREACH_X(iter, index_mgr->get_complete_adapter_map(), OB_SUCC(ret)) {
-      ObPluginVectorIndexAdaptor *adapter = iter->second;
+    ObVectorIndexAdapterSnapshot adapter_snapshot = index_mgr->get_complete_adapter_snapshot();
+    for (int64_t i = 0; OB_SUCC(ret) && i < adapter_snapshot.size(); ++i) {
+      ObTabletID tablet_id;
+      ObPluginVectorIndexAdapterGuard adapter_guard;
+      if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
+        break;
+      }
+      ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
       if (OB_ISNULL(adapter->get_snap_data_()) || !adapter->get_snap_data_()->is_inited()) {
         LOG_INFO("snap_data index is empty or not init, won't set rb_flag");
       } else {
@@ -1494,15 +1517,20 @@ int ObVectorIndexMemSyncInfo::add_task_to_waiting_map(ObVectorIndexSyncLog &ls_l
   return ret;
 }
 
-int ObVectorIndexMemSyncInfo::add_task_to_waiting_map(VectorIndexAdaptorMap &adapter_map)
+int ObVectorIndexMemSyncInfo::add_task_to_waiting_map(
+    const ObVectorIndexAdapterSnapshot &adapter_snapshot)
 {
   int ret = OB_SUCCESS;
   common::ObSpinLockGuard ctx_guard(switch_lock_); // prevent context switch in maintance thread
   VectorIndexMemSyncMap &current_map = get_processing_map();
-  FOREACH(iter, adapter_map) {
+  for (int64_t i = 0; OB_SUCC(ret) && i < adapter_snapshot.size(); ++i) {
     // only use complete adapter, tablet id of no.3 aux index table
-    ObPluginVectorIndexAdaptor *adapter = iter->second;
-    ObTabletID tablet_id = iter->first;
+    ObTabletID tablet_id;
+    ObPluginVectorIndexAdapterGuard adapter_guard;
+    if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
+      break;
+    }
+    ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
     if (tablet_id == adapter->get_inc_tablet_id()) {
       char *task_ctx_buf = 
         static_cast<char *>(get_processing_allocator().alloc(sizeof(ObPluginVectorIndexTaskCtx)));
