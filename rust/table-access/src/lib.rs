@@ -29,7 +29,9 @@ use std::pin::Pin;
 use bridge::ffi;
 use cxx::UniquePtr;
 
-pub use watermark::{applied_scn, minimum_dependent_lsn, parse_watermark, renew_watermark};
+pub use watermark::{
+    applied_scn, minimum_dependent_lsn, parse_watermark, publish_applied_scn, renew_watermark,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -40,6 +42,7 @@ pub enum Error {
     NullValue,
     Unsupported,
     EndOfIteration,
+    TruncatedWrongValue,
 }
 
 impl Error {
@@ -53,6 +56,7 @@ impl Error {
             Self::NullValue => -4152,
             Self::Unsupported => -4007,
             Self::EndOfIteration => -4008,
+            Self::TruncatedWrongValue => -5222,
         }
     }
 }
@@ -164,18 +168,32 @@ impl Statement<'_> {
             .engine
             .as_mut()
             .lock_unique_cell(table, column, &mut code);
-        checked(code)?;
-        if row.is_null() {
-            return Err(Error::Unexpected);
-        }
-        Ok(LockedCell {
-            row,
-            _statement: PhantomData,
-        })
+        LockedCell::from_engine(row, code)
+    }
+
+    /// Borrow an existing physical core row under its complete key.
+    pub fn lock_cell(&mut self, table: &str, row_id: i64, column: &str) -> Result<LockedCell<'_>> {
+        let mut code = 0;
+        let row = self
+            .engine
+            .as_mut()
+            .lock_cell(table, row_id, column, &mut code);
+        LockedCell::from_engine(row, code)
     }
 }
 
 impl LockedCell<'_> {
+    fn from_engine(row: UniquePtr<ffi::EngineCell>, code: i32) -> Result<Self> {
+        checked(code)?;
+        if row.is_null() {
+            return Err(Error::Unexpected);
+        }
+        Ok(Self {
+            row,
+            _statement: PhantomData,
+        })
+    }
+
     pub fn value(&self) -> Option<&[u8]> {
         (!self.row.value_is_null()).then(|| self.row.value_bytes())
     }
@@ -191,6 +209,40 @@ impl LockedCell<'_> {
 /// operation directly and leave completion to their owner.
 pub fn write_transaction<T>(work: impl FnOnce(&mut Statement<'_>) -> Result<T>) -> Result<T> {
     with_transaction(false, |engine| work(&mut Statement { engine }))
+}
+
+/// An internal write transaction that can span multiple statements. Dropping
+/// its owner before completion rolls back through the physical engine.
+pub struct WriteTransaction {
+    engine: UniquePtr<ffi::EngineTransaction>,
+}
+
+impl WriteTransaction {
+    /// Begin with an absolute engine deadline in microseconds.
+    pub fn begin(deadline: i64) -> Result<Self> {
+        if deadline <= 0 {
+            return Err(Error::InvalidArgument);
+        }
+        Ok(Self {
+            engine: open_transaction(false, deadline)?,
+        })
+    }
+
+    /// Take a fresh read-committed snapshot after prior work has finished.
+    pub fn statement(&mut self) -> Result<Statement<'_>> {
+        checked(self.engine.pin_mut().refresh_statement())?;
+        Ok(Statement {
+            engine: self.engine.pin_mut().statement(),
+        })
+    }
+
+    pub fn commit(mut self) -> Result<()> {
+        checked(self.engine.pin_mut().finish(true))
+    }
+
+    pub fn rollback(mut self) -> Result<()> {
+        checked(self.engine.pin_mut().finish(false))
+    }
 }
 
 fn with_transaction<T>(

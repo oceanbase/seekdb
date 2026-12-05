@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 #include "rust/cxx.h"
 
@@ -31,6 +32,9 @@ namespace oceanbase::table_access
 struct ColumnName;
 struct ReadKey;
 struct RowVisitor;
+struct WriteTransaction;
+using TransactionSlot = std::optional<rust::Box<WriteTransaction>>;
+int32_t install_transaction(TransactionSlot &slot, rust::Box<WriteTransaction> owner) noexcept;
 class EngineCell
 {
 public:
@@ -60,9 +64,11 @@ public:
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
   std::unique_ptr<EngineCell> find_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
+  std::unique_ptr<EngineCell> lock_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
 
 private:
-  std::unique_ptr<EngineCell> open_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
+  enum class Lookup { Find, Lock, LockUnique };
+  std::unique_ptr<EngineCell> open_cell(rust::Str table, int64_t row_id, rust::Str column, Lookup lookup, int32_t &code) noexcept;
   transaction::ObTxDesc &tx_;
   const transaction::ObTxReadSnapshot &snapshot_;
   int64_t deadline_;
@@ -74,6 +80,8 @@ class EngineTransaction
 public:
   ~EngineTransaction();
   EngineStatement &statement() noexcept;
+  int32_t refresh_statement() noexcept;
+  transaction::ObTxDesc *descriptor() const noexcept;
   int32_t finish(bool commit) noexcept;
 
 private:

@@ -162,6 +162,19 @@ impl<'a> ReadStatement<'a> {
         })
     }
 
+    pub fn scan_text_prefix(
+        &self,
+        table: CatalogTable,
+        prefix: &[u8],
+        fields: &[&str],
+        mut consume: impl FnMut(ProjectedRow<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.visit(table, Selection::BytesPrefix(prefix), fields, |row| {
+            consume(row)?;
+            Ok(ControlFlow::Continue(()))
+        })
+    }
+
     /// Visit rows in descending primary-key order. A prefix scopes the range
     /// to one value of an integer leading key of a two-column primary key.
     pub fn scan_descending(

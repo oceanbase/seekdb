@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use crate::read::RowVisitor;
-use crate::{checked, parse_watermark, renew_watermark, write_transaction, Error, Result};
+use crate::{
+    checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
+};
 use std::pin::Pin;
 
 #[cxx::bridge(namespace = "oceanbase::table_access")]
@@ -102,6 +104,14 @@ pub(crate) mod ffi {
 
         include!("rust/table-access/include/engine.h");
         type EngineTransaction;
+        type TransactionSlot;
+        #[namespace = "oceanbase::transaction"]
+        type ObTxDesc;
+        fn install_transaction(
+            slot: Pin<&mut TransactionSlot>,
+            owner: Box<WriteTransaction>,
+        ) -> i32;
+        fn descriptor(self: &EngineTransaction) -> *mut ObTxDesc;
         type EngineStatement;
         type EngineCell;
         type TimestampSource;
@@ -111,6 +121,7 @@ pub(crate) mod ffi {
             code: &mut i32,
         ) -> UniquePtr<EngineTransaction>;
         fn statement(self: Pin<&mut EngineTransaction>) -> Pin<&mut EngineStatement>;
+        fn refresh_statement(self: Pin<&mut EngineTransaction>) -> i32;
         fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
         fn deadline_micros(self: &EngineStatement) -> i64;
         fn lock_unique_cell(
@@ -120,6 +131,13 @@ pub(crate) mod ffi {
             code: &mut i32,
         ) -> UniquePtr<EngineCell>;
         fn find_cell(
+            self: Pin<&mut EngineStatement>,
+            table: &str,
+            row_id: i64,
+            column: &str,
+            code: &mut i32,
+        ) -> UniquePtr<EngineCell>;
+        fn lock_cell(
             self: Pin<&mut EngineStatement>,
             table: &str,
             row_id: i64,
@@ -147,6 +165,11 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        type WriteTransaction;
+        fn start_write_transaction(slot: Pin<&mut TransactionSlot>, deadline: i64) -> i32;
+        fn plugin_descriptor(self: &WriteTransaction) -> *mut ObTxDesc;
+        fn publish_batch_progress(self: &mut WriteTransaction, commit_version: i64) -> i32;
+        fn finish_write_transaction(owner: Box<WriteTransaction>, commit: bool) -> i32;
         type RowVisitor<'a>;
         fn accept(self: &mut RowVisitor, cells: &[ReadCell], done: &mut bool) -> i32;
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
@@ -171,6 +194,45 @@ pub(crate) mod ffi {
             committed: &mut u64,
         ) -> i32;
     }
+}
+
+fn start_write_transaction(slot: Pin<&mut ffi::TransactionSlot>, deadline: i64) -> i32 {
+    match WriteTransaction::begin(deadline) {
+        Ok(owner) => ffi::install_transaction(slot, Box::new(owner)),
+        Err(error) => error.code(),
+    }
+}
+
+impl WriteTransaction {
+    // The dispatcher publishes the descriptor once, then joins all plugin
+    // workers before it borrows another statement or consumes the owner.
+    fn plugin_descriptor(&self) -> *mut ffi::ObTxDesc {
+        self.engine.descriptor()
+    }
+
+    fn publish_batch_progress(&mut self, commit_version: i64) -> i32 {
+        self.statement()
+            .and_then(|mut statement| {
+                crate::watermark::publish_applied_scn(&mut statement, commit_version)
+            })
+            .err()
+            .map_or(0, Error::code)
+    }
+}
+
+#[expect(
+    clippy::boxed_local,
+    reason = "CXX transfers the transaction owner back to Rust"
+)]
+fn finish_write_transaction(owner: Box<WriteTransaction>, commit: bool) -> i32 {
+    let owner = *owner;
+    (if commit {
+        owner.commit()
+    } else {
+        owner.rollback()
+    })
+    .err()
+    .map_or(0, Error::code)
 }
 
 fn publish<T>(result: Result<T>, out: &mut T) -> i32 {

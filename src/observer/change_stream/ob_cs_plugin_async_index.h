@@ -234,7 +234,6 @@ private:
       const ObCSVecIndexInfo &vec_info, char *&vec_data, int64_t &vec_len);
   int insert_vector_index_log_batch_(const common::ObIArray<ObASyncIndexEvent> &events,
       const ObCSVecIndexInfo &vec_info);
-  int get_tx_desc_from_ctx_(transaction::ObTxDesc *&tx_desc);
   int build_das_ins_ctdef_(common::ObArenaAllocator &allocator,
       const ObCSVecIndexInfo &vec_info,
       sql::ObDASInsertOp *insert_op,

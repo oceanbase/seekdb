@@ -36,7 +36,7 @@
 #include "storage/blocksstable/ob_datum_row.h"     // ObDmlFlag
 #include "storage/memtable/mvcc/ob_row_data.h"     // ObRowData
 #include "observer/change_stream/ob_change_stream_fetcher.h"
-#include "common/mysqlclient/ob_mysql_transaction.h"
+#include "rust/table-access/include/engine.h"
 #include "share/schema/ob_schema_getter_guard.h"
 
 namespace oceanbase
@@ -122,7 +122,12 @@ public:
   int64_t schema_version_;
   int64_t epoch_;           // Creation epoch snapshot; mismatch with dispatcher.epoch_ → abort.
 
-  ObMySQLTransaction trans_;
+  int start_transaction(int64_t deadline);
+  int end_transaction(bool commit);
+  int publish_progress();
+  // The dispatcher publishes this borrow before it queues any subtasks. The last
+  // finisher joins their physical writes before refreshing the statement snapshot.
+  transaction::ObTxDesc *storage_transaction() const { return storage_tx_; }
 
   int64_t batch_sn_ = 0;            // Ring position of this batch; commit only when head.
   common::ObSEArray<ObCSTxInfo *, 4> tx_list_;  // References to tx in this batch (owned by Fetcher map).
@@ -135,6 +140,9 @@ public:
   int64_t process_time_;
 
   DISALLOW_COPY_AND_ASSIGN(ObCSExecCtx);
+private:
+  table_access::TransactionSlot transaction_;
+  transaction::ObTxDesc *storage_tx_ = nullptr;
 };
 
 // ---------------------------------------------------------------------------

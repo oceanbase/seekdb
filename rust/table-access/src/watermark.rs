@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::{CatalogTable, Error, ReadStatement, Result, Statement};
+use sql_decimal::Decimal;
 
 const MAX_SCN: u64 = (1 << 62) - 1;
 
@@ -114,6 +115,66 @@ pub fn minimum_dependent_lsn(statement: &ReadStatement<'_>) -> Result<i64> {
     read_global_value(statement, b"change_stream_min_dep_lsn", decode_lsn)
 }
 
+/// Publish the batch and its plugin writes in the caller's transaction. The
+/// dispatcher serializes finishers before they borrow this statement.
+pub fn publish_applied_scn(statement: &mut Statement<'_>, commit_version: i64) -> Result<()> {
+    let mut keys = Vec::new();
+    let table = "__all_global_stat";
+    statement.reader().scan_text_prefix(
+        CatalogTable::CoreCells,
+        table.as_bytes(),
+        &["row_id", "column_name"],
+        |row| {
+            if row.text_equals(1, b"change_stream_applied_scn")? {
+                let id = row.integer(0)?.ok_or(Error::NullValue)?;
+                let name = std::str::from_utf8(row.bytes(1)?.ok_or(Error::NullValue)?)
+                    .map_err(|_| Error::InvalidData)?;
+                keys.push((id, name.to_owned()));
+            }
+            Ok(())
+        },
+    )?;
+    if keys.is_empty() {
+        return Err(Error::EndOfIteration);
+    }
+    let target = if commit_version == i64::MAX {
+        MAX_SCN
+    } else {
+        commit_version as u64
+    };
+    let number = Decimal::from_integer(i128::from(target));
+    let bytes = target.to_string();
+    for (index, (id, name)) in keys.iter().enumerate() {
+        let cell = statement.lock_cell(table, *id, name)?;
+        let value = cell.value();
+        if index == 0 {
+            let old = decode_applied_scn(value.ok_or(Error::NullValue)?)?;
+            if old > commit_version as u64 {
+                return Err(Error::Unexpected);
+            }
+            if target > MAX_SCN {
+                return Err(Error::InvalidArgument);
+            }
+        }
+        if below_progress(value, &number)? {
+            cell.replace(bytes.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+// The conditional write compares decimal values even when the stored SCN was
+// successfully decoded as octal or hexadecimal. A NULL comparison skips the row.
+fn below_progress(value: Option<&[u8]>, target: &Decimal) -> Result<bool> {
+    let Some(value) = value else { return Ok(false) };
+    let decimal = if value.is_empty() {
+        Decimal::from_integer(0)
+    } else {
+        Decimal::from_sql_text(value.trim_ascii()).map_err(|_| Error::TruncatedWrongValue)?
+    };
+    Ok(decimal.compare(target).is_lt())
+}
+
 fn decode_lsn(bytes: &[u8]) -> Result<i64> {
     if bytes.is_empty() {
         return Ok(0);
@@ -147,6 +208,26 @@ pub fn renew_watermark(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_progress_writes_use_exact_decimal_order() {
+        let target = Decimal::from_integer(43);
+        assert_eq!(below_progress(None, &target), Ok(false));
+        assert_eq!(below_progress(Some(b""), &target), Ok(true));
+        assert_eq!(below_progress(Some(b"  +041"), &target), Ok(true));
+        assert_eq!(below_progress(Some(b"052"), &target), Ok(false));
+        assert_eq!(
+            below_progress(Some(b"0x2a"), &target),
+            Err(Error::TruncatedWrongValue)
+        );
+        assert_eq!(
+            below_progress(
+                Some(b"9007199254740992"),
+                &Decimal::from_integer(9007199254740993)
+            ),
+            Ok(true)
+        );
+    }
 
     #[test]
     fn persisted_progress_uses_the_field_integer_domain() {

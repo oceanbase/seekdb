@@ -193,9 +193,9 @@ public:
     }
     if (service_ == nullptr) {
       ret = OB_NOT_INIT;
-    } else if (OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline_))) {
+    } else if (deadline <= 0 && OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline_))) {
     } else {
-      if (deadline > 0 && deadline < deadline_) {
+      if (deadline > 0) {
         deadline_ = deadline;
       }
       options.timeout_us_ = deadline_ - ObTimeUtility::current_time();
@@ -340,7 +340,7 @@ int visit_core_cells(const ObString &table, int64_t row_id, transaction::ObTxDes
     start[i].set_min_value();
     end[i].set_max_value();
   }
-  if (row_id > 0) {
+  if (row_id > 0 || point_column != nullptr) {
     start[1].set_int(row_id);
     end[1].set_int(row_id);
     if (point_column != nullptr) {
@@ -1365,20 +1365,43 @@ EngineTransaction::~EngineTransaction() = default;
 std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept
 {
   auto state = std::make_unique<EngineTransaction::State>();
-  auto &owner = state->owner;
-  code = owner.start(read_only, deadline);
-  if (code == OB_SUCCESS) {
-    prepare_tx_for_statement(owner.tx());
-    code = query_transaction_service()->get_read_snapshot(owner.tx(),
-        transaction::ObTxIsolationLevel::RC, owner.deadline(), state->snapshot);
-    if (code == OB_SUCCESS) {
-      state->statement.emplace(owner.tx(), state->snapshot, owner.deadline(), state->touched_storage);
-    }
+  code = state->owner.start(read_only, deadline);
+  if (code != OB_SUCCESS) {
+    return nullptr;
   }
-  return code == OB_SUCCESS ? std::unique_ptr<EngineTransaction>(new EngineTransaction(std::move(state))) : nullptr;
+  auto tx = std::unique_ptr<EngineTransaction>(new EngineTransaction(std::move(state)));
+  code = tx->refresh_statement();
+  return code == OB_SUCCESS ? std::move(tx) : nullptr;
 }
 
 EngineStatement &EngineTransaction::statement() noexcept { return *state_->statement; }
+
+int32_t EngineTransaction::refresh_statement() noexcept
+{
+  auto &state = *state_;
+  state.statement.reset();
+  state.snapshot.reset();
+  state.touched_storage = false;
+  auto &owner = state.owner;
+  prepare_tx_for_statement(owner.tx());
+  const int ret = query_transaction_service()->get_read_snapshot(owner.tx(),
+      transaction::ObTxIsolationLevel::RC, owner.deadline(), state.snapshot);
+  if (ret == OB_SUCCESS) {
+    state.statement.emplace(owner.tx(), state.snapshot, owner.deadline(), state.touched_storage);
+  }
+  return ret;
+}
+
+transaction::ObTxDesc *EngineTransaction::descriptor() const noexcept { return &state_->owner.tx(); }
+
+int32_t install_transaction(TransactionSlot &slot, rust::Box<WriteTransaction> owner) noexcept
+{
+  if (slot.has_value()) {
+    return OB_INIT_TWICE;
+  }
+  slot.emplace(std::move(owner));
+  return OB_SUCCESS;
+}
 
 int32_t EngineTransaction::finish(bool commit) noexcept
 {
@@ -1566,7 +1589,7 @@ EngineCell::~EngineCell() = default;
 
 std::unique_ptr<EngineCell> EngineStatement::lock_unique_cell(rust::Str table, rust::Str column, int32_t &ret) noexcept
 {
-  return open_cell(table, 0, column, ret);
+  return open_cell(table, 0, column, Lookup::LockUnique, ret);
 }
 
 std::unique_ptr<EngineCell> EngineStatement::find_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
@@ -1575,10 +1598,15 @@ std::unique_ptr<EngineCell> EngineStatement::find_cell(rust::Str table, int64_t 
     ret = OB_INVALID_ARGUMENT;
     return nullptr;
   }
-  return open_cell(table, row_id, column, ret);
+  return open_cell(table, row_id, column, Lookup::Find, ret);
 }
 
-std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
+std::unique_ptr<EngineCell> EngineStatement::lock_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
+{
+  return open_cell(table, row_id, column, Lookup::Lock, ret);
+}
+
+std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t row_id, rust::Str column, Lookup lookup, int32_t &ret) noexcept
 {
   ret = OB_SUCCESS;
   if (table.size() > INT32_MAX || column.size() > INT32_MAX || table.empty() || column.empty()) {
@@ -1590,7 +1618,7 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
   auto state = std::make_unique<EngineCell::State>(tx_, snapshot_, deadline_, touched_storage_);
   ObSEArray<uint64_t, FIELD_COUNT> projection;
   auto &s = *state;
-  const bool lock_unique = row_id == 0;
+  const bool lock_unique = lookup == Lookup::LockUnique;
   if (OB_FAIL(get_core_projection(s.schema, projection))) {
   } else if (OB_FAIL(get_write_layout(s.schema, projection, s.columns, s.slots))) {
   } else if (OB_FAIL(s.row.init(s.arena, FIELD_COUNT))) {
@@ -1623,7 +1651,7 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
   }
   if (s.schema.get_rowkey_column_num() != 3 || s.slots[TABLE_NAME] != 0 || s.slots[ROW_ID] != 1 || s.slots[COLUMN_NAME] != 2) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (lock_unique && !s.present) {
+  } else if (lookup != Lookup::Find && !s.present) {
     ret = OB_ITER_END;
   } else if (OB_FAIL(s.writer.prepare(OB_CORE_SCHEMA_VERSION))) {
   } else if (!s.present) {
@@ -1636,7 +1664,7 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
       s.row.storage_datums_[1].set_int(row_id);
       s.row.storage_datums_[2].set_string(column_copy);
     }
-  } else if (lock_unique) {
+  } else if (lookup != Lookup::Find) {
     ObDatumRow key;
     if (OB_FAIL(key.init(s.arena, 3))) {
     } else {

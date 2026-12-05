@@ -7,4 +7,5 @@ description = "Transactional access to internal tables on the database storage e
 
 [dependencies]
 cxx = "1"
+sql-decimal = { path = "../sql-decimal" }
 sql-types = { path = "../sql-types" }

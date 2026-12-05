@@ -25,7 +25,6 @@
 #include "observer/change_stream/ob_change_stream_plugin.h"
 #include "observer/change_stream/ob_change_stream_mgr.h"
 #include "share/rc/ob_server_runtime.h"
-#include "share/ob_global_stat_proxy.h"
 
 namespace oceanbase
 {
@@ -194,7 +193,7 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
   if (aborted) {
     // ── Abort path: global abort already triggered by an earlier batch. ──
     LOG_INFO("CSWorker: batch aborted (epoch mismatch)", K(ctx->batch_sn_), K(executor_id_));
-    (void)ctx->trans_.end(false);
+    (void)ctx->end_transaction(false);
   } else {
     // ── Serial commit spin with epoch check ──
     bool spin_aborted = false;
@@ -222,10 +221,10 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
 
     if (spin_aborted) {
       // Abort detected during spin — just rollback.
-      (void)ctx->trans_.end(false);
+      (void)ctx->end_transaction(false);
     } else if (any_fail) {
       // ── This batch failed at processing — trigger global abort. ──
-      (void)ctx->trans_.end(false);
+      (void)ctx->end_transaction(false);
       dispatcher.inc_epoch();
       LOG_WARN("batch processing failed, triggered global abort",
                K(ctx->batch_sn_), K(executor_id_), K(ctx->schema_version_));
@@ -239,25 +238,15 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
       }
 
       if (OB_SUCC(ret)) {
-        SCN curr_applied_scn;
-        SCN ctx_applied_scn;
-        int64_t affected_rows = 0;
-        if (OB_FAIL(ObGlobalStatProxy::lock_change_stream_applied_scn(ctx->trans_, curr_applied_scn))) {
-        } else if (curr_applied_scn.get_val_for_gts()
-                   > static_cast<uint64_t>(ctx->max_commit_scn_)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ctx_applied_scn.convert_for_tx(ctx->max_commit_scn_))) {
-        } else if (OB_FAIL(ObGlobalStatProxy::advance_change_stream_applied_scn(
-                ctx->trans_, ctx_applied_scn, affected_rows))) {
-        }
+        ret = ctx->publish_progress();
       }
 
       if (OB_FAIL(ret)) {
-        (void)ctx->trans_.end(false);
+        (void)ctx->end_transaction(false);
         dispatcher.inc_epoch();
         LOG_WARN("batch commit path failed, triggered global abort",
                  KR(ret), K(ctx->batch_sn_), K(executor_id_));
-      } else if (OB_FAIL(ctx->trans_.end(true))) {
+      } else if (OB_FAIL(ctx->end_transaction(true))) {
         LOG_ERROR("trans commit failed, triggered global abort",
                  KR(ret), K(ctx->batch_sn_));
         dispatcher.inc_epoch();

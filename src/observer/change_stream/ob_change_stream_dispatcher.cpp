@@ -560,21 +560,16 @@ int ObCSDispatcher::do_dispatch_()
 
   ObMultiVersionSchemaService *schema_service = nullptr;
   bool trans_started = false;
-  // Bump worker timeout to 5 minutes so that ObInnerSQLConnection propagates
-  // the same value to session's ob_query_timeout / ob_trx_timeout when the
-  // batch's inner-SQL statements are executed.
-  static const int64_t CS_DISPATCH_TRANS_TIMEOUT_US = 5L * 60L * 1000L * 1000L;
-  const int64_t saved_worker_timeout_ts = THIS_WORKER.get_timeout_ts();
-  THIS_WORKER.set_timeout_ts(ObTimeUtil::current_time() + CS_DISPATCH_TRANS_TIMEOUT_US);
+  constexpr int64_t batch_timeout_us = 5L * 60 * 1000 * 1000;
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(exec_ctx->init_plugins())) {
   } else if (OB_ISNULL(schema_service = ::oceanbase::share::server_service<::oceanbase::share::schema::ObSchemaRuntimeService>()->get_schema_service())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(exec_ctx->trans_.start(GCTX.sql_proxy_))) {
+  } else if (OB_FAIL(exec_ctx->start_transaction(ObTimeUtil::current_time() + batch_timeout_us))) {
   } else {
     trans_started = true;
   }
-  THIS_WORKER.set_timeout_ts(saved_worker_timeout_ts);
+
 
   // ── Phase 2: push subtasks to workers ──
   // task_count_ is set once and NEVER modified afterwards; this avoids a
@@ -616,7 +611,7 @@ int ObCSDispatcher::do_dispatch_()
       if (finished == exec_ctx->task_count_) {
         // All pushed workers already finished — dispatcher is last finisher.
         if (trans_started) {
-          (void)exec_ctx->trans_.end(false);
+          (void)exec_ctx->end_transaction(false);
         }
         inc_epoch();  // Signal subsequent batches to abort.
         dec_active_batch_count();
@@ -632,13 +627,38 @@ int ObCSDispatcher::do_dispatch_()
   if (OB_FAIL(ret) && !batch_in_flight && OB_NOT_NULL(exec_ctx)) {
     dispatch_sn_ = exec_ctx->batch_sn_;
     if (trans_started) {
-      (void)exec_ctx->trans_.end(false);
+      (void)exec_ctx->end_transaction(false);
     }
     // destroy_plugins() is called by ~ObCSExecCtx() -> reset().
     OB_DELETE(ObCSExecCtx, "CSExecCtx", exec_ctx);
     exec_ctx = nullptr;
   }
   return ret;
+}
+
+int ObCSExecCtx::start_transaction(int64_t deadline)
+{
+  int ret = table_access::start_write_transaction(transaction_, deadline);
+  if (ret == OB_SUCCESS) {
+    storage_tx_ = transaction_.value()->plugin_descriptor();
+  }
+  return ret;
+}
+
+int ObCSExecCtx::end_transaction(bool commit)
+{
+  if (!transaction_.has_value()) {
+    return OB_NOT_INIT;
+  }
+  auto owner = std::move(*transaction_);
+  transaction_.reset();
+  storage_tx_ = nullptr;
+  return table_access::finish_write_transaction(std::move(owner), commit);
+}
+
+int ObCSExecCtx::publish_progress()
+{
+  return transaction_.has_value() ? transaction_.value()->publish_batch_progress(max_commit_scn_) : OB_NOT_INIT;
 }
 
 void ObCSExecCtx::reset()

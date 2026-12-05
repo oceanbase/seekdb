@@ -43,9 +43,7 @@
 #include "storage/access/ob_table_scan_iterator.h"
 #include "share/table/ob_table_util.h"
 #include "share/ob_server_struct.h"
-#include "common/mysqlclient/ob_isql_connection.h"
 #include "storage/tx/ob_trans_define.h"
-#include "observer/ob_inner_sql_connection.h"
 #include "sql/das/ob_das_factory.h"
 #include "sql/das/ob_das_insert_op.h"
 #include "lib/allocator/ob_allocator.h"
@@ -624,21 +622,6 @@ int ObCSAsyncIndexProcessor::extract_vector_data_(
   return ret;
 }
 
-int ObCSAsyncIndexProcessor::get_tx_desc_from_ctx_(transaction::ObTxDesc *&tx_desc)
-{
-  int ret = common::OB_SUCCESS;
-  tx_desc = nullptr;
-  observer::ObInnerSQLConnection *inner_conn = nullptr;
-  if (OB_ISNULL(ctx_.trans_.get_connection())) {
-    ret = common::OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(inner_conn = static_cast<observer::ObInnerSQLConnection *>(ctx_.trans_.get_connection()))) {
-    ret = common::OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(tx_desc = inner_conn->get_session().get_tx_desc())) {
-    ret = common::OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
-
 int ObCSAsyncIndexProcessor::build_das_ins_ctdef_(common::ObArenaAllocator &allocator,
     const ObCSVecIndexInfo &vec_info,
     sql::ObDASInsertOp *insert_op,
@@ -948,7 +931,7 @@ int ObCSAsyncIndexProcessor::insert_vector_index_log_batch_(
   int ret = common::OB_SUCCESS;
   common::ObArenaAllocator das_allocator(common::ObMemAttr("CSDASInsert"));
   sql::ObDASTaskFactory das_factory(das_allocator);
-  transaction::ObTxDesc *tx_desc = nullptr;
+  transaction::ObTxDesc *tx_desc = ctx_.storage_transaction();
   sql::ObIDASTaskOp *das_op = nullptr;
   sql::ObDASInsertOp *insert_op = nullptr;
   sql::ObDASInsCtDef *ins_ctdef = nullptr;
@@ -960,7 +943,8 @@ int ObCSAsyncIndexProcessor::insert_vector_index_log_batch_(
     ret = common::OB_INVALID_ARGUMENT;
     LOG_WARN("[insert_vector_index_log_batch] step=check_table_id, events data_table_id mismatch with vec_info",
              K(ret), "event_table_id", events.at(0).table_id_, K(target_vec_info));
-  } else if (OB_FAIL(get_tx_desc_from_ctx_(tx_desc))) {
+  } else if (OB_ISNULL(tx_desc)) {
+    ret = common::OB_NOT_INIT;
   } else if (OB_FAIL(das_factory.create_das_task_op(sql::DAS_OP_TABLE_INSERT, das_op))) {
   } else if (OB_ISNULL(das_op)) {
     ret = common::OB_ERR_UNEXPECTED;
