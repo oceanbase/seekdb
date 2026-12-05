@@ -19,6 +19,7 @@
 #include <new>
 
 #include "ob_sql_session_mgr.h"
+#include "rust/native_sql.h"
 #include "rpc/ob_sql_request_operator.h"
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "query/session/ob_deadlock_session.h"
@@ -162,7 +163,6 @@ bool GetMinActiveSnapshotVersionFunctor::operator()(
 
 ObSQLSessionMgr::ObSQLSessionMgr()
   : sessinfo_map_(),
-    next_sessid_(1),
     debug_sync_broadcaster_(nullptr),
     ps_cache_(nullptr),
     connect_resource_manager_(nullptr)
@@ -205,9 +205,6 @@ int ObSQLSessionMgr::init()
   int ret = OB_SUCCESS;
   if (OB_FAIL(sessinfo_map_.init())) {
   }
-  // Start from 1 so first allocated sessid is 2, avoiding collision with
-  // INNER_SQL_SESS_ID (== 1) which is reserved for non-managed inner sessions.
-  next_sessid_ = 1;
   return ret;
 }
 
@@ -232,59 +229,46 @@ int ObSQLSessionMgr::inc_session_ref(const ObSQLSessionInfo *my_session)
   return ret;
 }
 
-int ObSQLSessionMgr::create_sessid(uint32_t &sessid)
+ObSQLSessionInfo::ConnectionIdOwner ObSQLSessionInfo::reserve_connection_id()
 {
-  int ret = OB_SUCCESS;
-  uint32_t candidate = 0;
-  bool found = false;
-
-  while (OB_SUCC(ret) && !found) {
-    // Take next candidate, skip 0 and INNER_SQL_SESS_ID (1)
-    do {
-      candidate = ATOMIC_AAF(&next_sessid_, 1);
-    } while (OB_UNLIKELY(candidate <= 1));
-
-    // Probe sessinfo_map_ to check if sessid is already in use
-    int probe_ret = sessinfo_map_.contains_key(Key(candidate));
-    if (OB_ENTRY_NOT_EXIST == probe_ret) {
-      sessid = candidate;
-      found = true;
-    } else if (OB_HASH_EXIST == probe_ret) {
-      // sessid in use, try next
-    } else {
-      ret = probe_ret;
-    }
-  }
-  return ret;
-}
-// ret == OB_SUCCESS when, ensure sess_info != NULL, need to perform revert_session outside
-// ret != OB_SUCCESS when, ensure sess_info == NULL, no need to revert_session outside
-int ObSQLSessionMgr::create_session(ObSMConnection *conn, ObSQLSessionInfo *&sess_info)
-{
-  int ret = OB_SUCCESS;
-  sess_info = NULL;
-  if (OB_ISNULL(conn)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(create_session(conn->sessid_, sess_info))) {
-  } else if (OB_ISNULL(sess_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    sess_info->inc_in_bytes(conn->connect_in_bytes_);
-  }
-  return ret;
+  auto id = binding::acquire_connection_id();
+  return ConnectionIdOwner(id.into_raw(), [](binding::ConnectionId *ptr) {
+    (void)rust::Box<binding::ConnectionId>::from_raw(ptr);
+  });
 }
 
-int ObSQLSessionMgr::create_session(const uint32_t sessid,
-                                    ObSQLSessionInfo *&session_info)
+int ObSQLSessionInfo::init_with_connection_id(ConnectionIdOwner owner)
+{
+  const uint32_t id = owner->value();
+  if (id == 0) {
+    return OB_ERR_CON_COUNT_ERROR;
+  }
+  if (connection_id_) {
+    return OB_INIT_TWICE;
+  }
+  connection_id_ = std::move(owner);
+  return init(id, nullptr);
+}
+
+int ObSQLSessionInfo::init_with_connection_id()
+{
+  return init_with_connection_id(reserve_connection_id());
+}
+
+int ObSQLSessionMgr::create_session(ObSQLSessionInfo *&session_info)
 {
   int ret = OB_SUCCESS;
   int err = OB_SUCCESS;
   session_info = NULL;
   ObSQLSessionInfo *tmp_sess = NULL;
+  auto id = ObSQLSessionInfo::reserve_connection_id();
+  const uint32_t sessid = id->value();
   if (OB_ISNULL(ps_cache_)
       || OB_ISNULL(debug_sync_broadcaster_)
       || OB_ISNULL(connect_resource_manager_)) {
     ret = OB_NOT_INIT;
+  } else if (sessid == 0) {
+    ret = OB_ERR_CON_COUNT_ERROR;
   } else if (OB_FAIL(sessinfo_map_.create(Key(sessid), tmp_sess))) {
     if (OB_ENTRY_EXIST == ret) {
       ret = OB_SESSION_ENTRY_EXIST;
@@ -300,7 +284,7 @@ int ObSQLSessionMgr::create_session(const uint32_t sessid,
       } else {
       }
     }
-  } else if (OB_FAIL(tmp_sess->init(sessid, NULL, NULL))) {
+  } else if (OB_FAIL(tmp_sess->init_with_connection_id(std::move(id)))) {
     if (FALSE_IT(revert_session(tmp_sess))) {
       LOG_ERROR("fail to free session", K(err), K(sessid));
     } else if (OB_SUCCESS != (err = sessinfo_map_.del(Key(sessid)))) {

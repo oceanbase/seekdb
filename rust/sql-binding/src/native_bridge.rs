@@ -12,9 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::connection_id::ConnectionId;
 use crate::core_history::CoreSchemaHistory;
 use crate::native_connection::{NativeConnection, complete_native_login, new_native_connection};
 use crate::native_catalog::{native_login_candidates, native_login_policy};
+
+fn acquire_connection_id() -> Box<ConnectionId> {
+    Box::new(ConnectionId::acquire())
+}
 
 fn core_schema_history(upper: i64) -> Box<CoreSchemaHistory> {
     Box::new(CoreSchemaHistory::as_of(upper))
@@ -138,8 +143,12 @@ pub(crate) mod ffi {
         fn complete_native_login(source: &NativeCatalog, version: i64, user: u64, policy: &NativeLoginPolicy,
             password_changed_at: i64, now: i64, roles: &mut Vec<u64>) -> NativeConnectionResult;
 
+        type ConnectionId;
+        fn acquire_connection_id() -> Box<ConnectionId>;
+        fn value(self: &ConnectionId) -> u32;
+
         type NativeConnection;
-        fn new_native_connection(tenant: u64, connection: u32, user: u64, roles: &[u64]) -> Box<NativeConnection>;
+        fn new_native_connection(tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64]) -> Box<NativeConnection>;
         fn native_in_transaction(self: &NativeConnection) -> bool;
         fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
         fn native_query(

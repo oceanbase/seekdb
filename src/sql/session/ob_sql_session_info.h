@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_SQL_SESSION_OB_SQL_SESSION_INFO_
 #define OCEANBASE_SQL_SESSION_OB_SQL_SESSION_INFO_
 
+#include <memory>
 #include "common/sql_mode/ob_sql_mode.h"
 #include "common/ob_range.h"
 #include "lib/net/ob_addr.h"
@@ -80,6 +81,7 @@ class ObIPlanCacheAccessService;
 using common::ObPsStmtId;
 namespace sql
 {
+namespace binding { struct ConnectionId; }
 class ObConnectResourceMgr;
 class ObIVirtualTableFactoryProvider;
 class ObSQLSessionMgr;
@@ -389,6 +391,7 @@ public:
   ObSQLSessionInfo();
   virtual ~ObSQLSessionInfo();
 
+  int init_with_connection_id();
   int init(uint32_t sessid,
            common::ObIAllocator *bucket_allocator,
            const ObTZInfoMap *tz_info = NULL);
@@ -853,6 +856,11 @@ private:
   static const int64_t MAX_STORED_PLANS_COUNT = 10240;
   static const int64_t MAX_IPADDR_LENGTH = 64;
 private:
+  friend class ObSQLSessionMgr;
+  using ConnectionIdOwner = std::unique_ptr<binding::ConnectionId, void (*)(binding::ConnectionId *)>;
+  static ConnectionIdOwner reserve_connection_id();
+  int init_with_connection_id(ConnectionIdOwner owner);
+  ConnectionIdOwner connection_id_{nullptr, nullptr};
   bool is_inited_;
   // store the warning message from the most recent statement in the current session
   common::ObWarningBuffer warnings_buf_;

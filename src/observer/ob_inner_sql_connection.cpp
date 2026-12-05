@@ -1332,15 +1332,13 @@ int ObInnerSQLConnection::end_nested_session(ObSQLSessionInfo::StmtSavedValue &s
 int ObInnerSQLConnection::create_session_by_mgr()
 {
   int ret = OB_SUCCESS;
-  uint32_t sid = sql::ObSQLSessionInfo::INVALID_SESSID;
   
   if (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()) || OB_ISNULL(::oceanbase::share::server_service<::oceanbase::omt::ObServerRuntimeController>())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->create_sessid(sid))) {
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->create_session(sid, inner_session_))) {
+  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->create_session(inner_session_))) {
     inner_session_ = NULL;
   } else {
-    free_session_ctx_.sessid_ = sid;
+    free_session_ctx_.sessid_ = inner_session_->get_server_sid();
     
     inner_session_->set_session_state(QUERY_ACTIVE);
     free_session_ctx_.has_inc_active_num_ = true;

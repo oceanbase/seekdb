@@ -29,7 +29,7 @@ namespace oceanbase
 namespace sql
 {
 class ObSQLSessionInfo;
-namespace binding { struct NativeConnection; }
+namespace binding { struct ConnectionId; struct NativeConnection; }
 }
 namespace omt
 {
@@ -88,6 +88,9 @@ public:
   inline bool is_logined() const { return logined_; }
   inline void set_logined(bool logined) { logined_ = logined; }
 public:
+  using ConnectionIdOwner = std::unique_ptr<
+      sql::binding::ConnectionId, void (*)(sql::binding::ConnectionId *)>;
+  ConnectionIdOwner greeting_id_{nullptr, nullptr};
   using NativeConnectionOwner = std::unique_ptr<
       sql::binding::NativeConnection, void (*)(sql::binding::NativeConnection *)>;
   NativeConnectionOwner native_connection_{nullptr, nullptr};

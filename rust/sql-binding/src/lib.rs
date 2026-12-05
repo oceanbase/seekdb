@@ -18,6 +18,7 @@ mod array;
 mod bridge;
 mod case;
 mod constraint;
+mod connection_id;
 mod core_history;
 pub mod catalog;
 mod native_bridge;

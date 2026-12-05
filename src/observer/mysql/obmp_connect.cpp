@@ -359,7 +359,7 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
   const ObString scramble(sizeof(conn.scramble_buf_), conn.scramble_buf_);
   catalog = sql::binding::open_native_catalog(stamp, ret);
   if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(catalog.get())) {
+  } else if (OB_ISNULL(catalog.get()) || !conn.greeting_id_) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(native_connection_error(sql::binding::native_login_policy(*catalog, stamp.version, policy)))) {
   } else if (OB_FAIL(verify_connection(credential_string(policy.invited_nodes)))) {
@@ -374,7 +374,7 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
                  *catalog, stamp.version, user_id, policy, changed_at, ObClockGenerator::getClock(), roles)))) {
   } else {
     auto connection = sql::binding::new_native_connection(
-        stamp.tenant_id, conn.sessid_, user_id,
+        stamp.tenant_id, rust::Box<sql::binding::ConnectionId>::from_raw(conn.greeting_id_.release()), user_id,
         rust::Slice<const uint64_t>(roles.data(), roles.size()));
     if (!db_name_.empty()) {
       ret = native_connection_error(connection->native_use_database(

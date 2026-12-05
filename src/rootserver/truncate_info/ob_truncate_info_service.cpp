@@ -250,13 +250,11 @@ int ObTruncatePartKeyInfo::create_tmp_session(
 {
   int ret = OB_SUCCESS;
   session = nullptr;
-  uint32_t sid = ObSQLSessionInfo::INVALID_SESSID;
   const schema::ObServerRuntimeSchema *runtime_info = nullptr;
-  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->create_sessid(sid))) {
-  } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->create_session(sid, session))) {
+  if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->create_session(session))) {
     session = nullptr;
   } else {
-    free_session_ctx.sessid_ = sid;
+    free_session_ctx.sessid_ = session->get_server_sid();
   }
   if (FAILEDx(schema_guard.get_server_runtime_info(runtime_info))) {
   } else if (OB_ISNULL(runtime_info)) {

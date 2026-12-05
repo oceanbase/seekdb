@@ -23,6 +23,7 @@ use crate::native_bridge::ffi::{
     NativeCatalog, NativeLoginPolicy, NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
     NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow,
 };
+use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity, login_roles};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
@@ -41,18 +42,21 @@ pub struct NativeConnection {
     transaction: Option<ActiveTransaction>,
     prepared: BTreeMap<u32, PreparedStatement>,
     next_statement: u32,
+    // Drop transaction resources before making the number available again.
+    _connection_id: Box<ConnectionId>,
 }
 
 pub fn new_native_connection(
-    tenant: u64, connection: u32, user: u64, roles: &[u64],
+    tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64],
 ) -> Box<NativeConnection> {
     Box::new(NativeConnection {
         session: Session::new(SessionIdentity::from_authenticated_user(
-            tenant, connection, user, roles.to_vec(),
+            tenant, connection.value(), user, roles.to_vec(),
         ), None),
         transaction: None,
         prepared: BTreeMap::new(),
         next_statement: 1,
+        _connection_id: connection,
     })
 }
 

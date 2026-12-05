@@ -64,16 +64,9 @@ public:
     connect_resource_manager_ = &connect_resource_manager;
   }
 
-  /**
-   * @brief create a new ObSQLSessionInfo, and its session id is sessid
-   * @param conn : connection information
-   * @param sess_info : point to the ObSQLSessionInfo that the function created; used as value
-   */
   void destroy();
-  int create_session(observer::ObSMConnection *conn, ObSQLSessionInfo *&sess_info);
-  // create session by session id.
-  // need call revert_session if return success.
-  int create_session(const uint32_t sessid, ObSQLSessionInfo *&session_info);
+  // The returned session retains its ID until the final reference is released.
+  int create_session(ObSQLSessionInfo *&session_info);
 
   /**
    * @brief get the ObSQLSessioninfo
@@ -134,8 +127,6 @@ public:
   int mark_transaction_victim(void *session) override;
   int mark_statement_victim(void *session) override;
 
-  //used for guarantee the unique sessid when observer generates sessid
-  int create_sessid(uint32_t &sessid);
 private:
   class ValueAlloc
   {
@@ -203,8 +194,6 @@ private:
 private:
   // used for manage ObSQLSessionInfo
   HashMap sessinfo_map_;
-  // Monotonically increasing session id allocator. Wraps around at UINT32_MAX, skips 0.
-  uint32_t next_sessid_ CACHE_ALIGNED;
   common::ObIDebugSyncBroadcaster *debug_sync_broadcaster_;
   ObPsCache *ps_cache_;
   ObConnectResourceMgr *connect_resource_manager_;

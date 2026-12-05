@@ -22,7 +22,6 @@
 #include "lib/random/ob_mysql_random.h"
 #include "observer/omt/ob_server_runtime.h"
 #include "share/rpc/ob_server_task.h"
-#include "sql/session/ob_sql_session_mgr.h"
 #include "share/schema/ob_schema_utils.h"
 
 void request_finish_callback();
@@ -55,22 +54,6 @@ static int create_scramble_string(char *scramble_buf, const int64_t buf_len, com
   return ret;
 }
 
-static int sm_conn_init(ObSMConnection& conn)
-{
-  int ret = OB_SUCCESS;
-  int crt_id_ret = OB_SUCCESS;
-  uint32_t sessid = 0;
-  crt_id_ret = ::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->create_sessid(sessid);
-  if (OB_UNLIKELY(OB_SUCCESS != crt_id_ret && OB_ERR_CON_COUNT_ERROR != crt_id_ret)) {
-    ret = crt_id_ret;
-    LOG_WARN("fail to create sessid", K(crt_id_ret), K(sessid));
-  } else {
-    conn.sessid_ = sessid;
-    conn.ret_ = crt_id_ret;
-  }
-  return ret;
-}
-
 int ObSMConnectionCallback::init(ObSqlSockSession& sess, ObSMConnection& conn)
 {
   int ret = OB_SUCCESS;
@@ -79,14 +62,20 @@ int ObSMConnectionCallback::init(ObSqlSockSession& sess, ObSMConnection& conn)
   // the session id and the scramble the later auth check verifies against.
   RLOCAL(common::ObMysqlRandom, thread_scramble_rand);
   int64_t autocommit = 0;
-  if (OB_FAIL(sm_conn_init(conn))) {
-  } else if (OB_FAIL(share::schema::ObSchemaUtils::get_runtime_int_variable(
+  auto id = sql::binding::acquire_connection_id();
+  if (OB_FAIL(share::schema::ObSchemaUtils::get_runtime_int_variable(
                  *GCTX.schema_service_, share::SYS_VAR_AUTOCOMMIT, autocommit))) {
   } else if (OB_UNLIKELY(0 != autocommit && 1 != autocommit)) {
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("unexpected global autocommit", K(ret), K(autocommit));
   } else if (OB_FAIL(create_scramble_string(conn.scramble_buf_, sizeof(conn.scramble_buf_), thread_scramble_rand))) {
   } else {
+    conn.sessid_ = id->value();
+    conn.ret_ = conn.sessid_ == 0 ? OB_ERR_CON_COUNT_ERROR : OB_SUCCESS;
+    conn.greeting_id_ = ObSMConnection::ConnectionIdOwner(
+        id.into_raw(), [](sql::binding::ConnectionId *ptr) {
+          (void)rust::Box<sql::binding::ConnectionId>::from_raw(ptr);
+        });
     conn.autocommit_snapshot_ = autocommit;
     sess.sql_session_id_ = conn.sessid_;
     LOG_INFO("sm conn init succ", K(conn.sessid_), K(sess.client_addr_),
