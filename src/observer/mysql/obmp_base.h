@@ -18,8 +18,6 @@
 #define OCEANBASE_OBSERVER_MYSQL_OBMP_BASE_H_
 
 #include "rpc/frame/ob_sql_processor.h"
-#include "sql/ob_sql_context.h"
-#include "sql/session/ob_sql_session_info.h"
 #include "share/ob_server_struct.h"
 #include "query/protocol/ob_mysql_packet_sender.h"
 
@@ -28,8 +26,6 @@ namespace oceanbase
 namespace observer
 {
 
-class ObSqlEndTransCb;
-
 class ObMPBase : public rpc::frame::ObSqlProcessor {
 public:
   explicit ObMPBase(const share::ObGlobalContext &gctx);
@@ -37,12 +33,11 @@ public:
 
   int64_t get_process_timestamp() const { return process_timestamp_; };
 protected:
-  virtual void cleanup() final; // please don't overload cleanup in child class, mark as final
+  void cleanup() final {}
   virtual int setup_packet_sender();
   virtual int before_process();
   virtual int response(const int retcode) final;
   virtual int after_process(int error_code);
-  int deserialize_stmt_id(common::ObPsStmtId &stmt_id) const;
   void disconnect();
   void force_disconnect();
 
@@ -63,68 +58,15 @@ protected:
                         const char* errmsg,
                         void *extra_err_info = NULL);
 
-  // send a ok packet to client
-  int send_ok_packet(sql::ObSQLSessionInfo &session, ObOKPParam &ok_param, obmysql::ObMySQLPacket* pkt=NULL);
-  int send_eof_packet(const sql::ObSQLSessionInfo &session, const ObMySQLResultSet &result, ObOKPParam *ok_param = NULL);
-
-
   ObSMConnection *get_conn() const;
-  int get_conn_id(uint32_t &sessid) const;
-  int create_session(ObSMConnection *conn, sql::ObSQLSessionInfo *&sess_info);
-  int free_session();
-  int get_session(sql::ObSQLSessionInfo *&sess_info);
-  int revert_session(sql::ObSQLSessionInfo *sess_info);
-  int flush_buffer(const bool is_last);
-  int init_process_var(sql::ObSqlCtx &ctx,
-                       const sql::ObMultiStmtItem &multi_stmt_item,
-                       sql::ObSQLSessionInfo &session) const;
-  int do_after_process(sql::ObSQLSessionInfo &session,
-                       bool async_resp_used,
-                       int process_ret) const;
-  // reset warning buffer err msg, for inner retry
-  void setup_wb(sql::ObSQLSessionInfo &session);
-  void clear_wb_content(sql::ObSQLSessionInfo &session);
-  int set_session_active(const ObString &sql,
-                         sql::ObSQLSessionInfo &session,
-                         const int64_t last_active_time_ts,
-                         obmysql::ObMySQLCmd cmd = obmysql::ObMySQLCmd::COM_QUERY) const
-  {
-    return session.set_session_active(sql, get_receive_timestamp(), last_active_time_ts, cmd);
-  }
-  int check_and_refresh_schema(sql::ObSQLSessionInfo *session = NULL);
-  int update_charset_sys_vars(ObSMConnection &conn, sql::ObSQLSessionInfo &sess_info);
-  int handoff_async_request(ObSqlEndTransCb &end_trans_cb);
-  int cancel_unsubmitted_callback(ObSqlEndTransCb &end_trans_cb);
+  int flush_buffer(bool is_last);
 
-  int response_row(sql::ObSQLSessionInfo &session,
-                   common::ObNewRow &row,
-                   const ColumnsFieldIArray *fields,
-                   bool is_packed,
-                   sql::ObExecContext *exec_ctx = NULL,
-                   bool is_ps_protocol = true,
-                   ObSchemaGetterGuard *schema_guard = NULL);
-  int load_privilege_info_for_change_user(sql::ObSQLSessionInfo *session);
-protected:
   const share::ObGlobalContext &gctx_;
   ObMPPacketSender packet_sender_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObMPBase);
   int64_t process_timestamp_;
-  ObSqlEndTransCb *end_trans_cb_to_enable_;
 }; // end of class ObMPBase
-
-inline void ObMPBase::setup_wb(sql::ObSQLSessionInfo &session)
-{
-  // just in case, not really need to call this
-  session.reset_warnings_buf();
-  // Set the current session's wb to thread-local so that warning can be written to wb anywhere in the code
-  ob_setup_tsi_warning_buffer(&session.get_warnings_buffer());
-}
-
-inline void ObMPBase::clear_wb_content(sql::ObSQLSessionInfo &session)
-{
-  session.reset_warnings_buf();
-}
 
 } // end of namespace observer
 } // end of namespace oceanbsae

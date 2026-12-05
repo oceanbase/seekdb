@@ -48,9 +48,6 @@ public:
   {
     cap_flags_.capability_ = 0;
     autocommit_snapshot_ = 0;
-    is_sess_alloc_.store(false, std::memory_order_relaxed);
-    is_sess_free_.store(false, std::memory_order_relaxed);
-    has_inc_active_num_ = false;
     is_runtime_locked_ = false;
     connection_phase_ = rpc::ConnectionPhaseEnum::CPE_CONNECTED;
     sessid_ = INITIAL_SESSID;
@@ -96,9 +93,6 @@ public:
   NativeConnectionOwner native_connection_{nullptr, nullptr};
   obmysql::ObMySQLCapabilityFlags cap_flags_;
   int64_t autocommit_snapshot_; // global value advertised by the initial handshake
-  std::atomic<bool> is_sess_alloc_;
-  std::atomic<bool> is_sess_free_;
-  bool has_inc_active_num_;
   bool is_runtime_locked_;
 
   rpc::ConnectionPhaseEnum connection_phase_;

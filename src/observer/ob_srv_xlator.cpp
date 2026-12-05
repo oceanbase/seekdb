@@ -18,29 +18,9 @@
 
 #include "observer/ob_srv_xlator.h"
 #include "rpc/ob_sql_request_operator.h"
-#include "observer/mysql/obmp_auth_response.h"
-#include "observer/mysql/obmp_change_user.h"
 #include "observer/mysql/obmp_connect.h"
-#include "observer/mysql/obmp_debug.h"
-#include "observer/mysql/obmp_default.h"
 #include "observer/mysql/obmp_error.h"
-#include "observer/mysql/obmp_init_db.h"
 #include "observer/mysql/obmp_native.h"
-#include "observer/mysql/obmp_ping.h"
-#include "observer/mysql/obmp_process_info.h"
-#include "observer/mysql/obmp_process_kill.h"
-#include "observer/mysql/obmp_query.h"
-#include "observer/mysql/obmp_quit.h"
-#include "observer/mysql/obmp_refresh.h"
-#include "observer/mysql/obmp_reset_connection.h"
-#include "observer/mysql/obmp_set_option.h"
-#include "observer/mysql/obmp_statistic.h"
-#include "observer/mysql/obmp_stmt_close.h"
-#include "observer/mysql/obmp_stmt_execute.h"
-#include "observer/mysql/obmp_stmt_fetch.h"
-#include "observer/mysql/obmp_stmt_prepare.h"
-#include "observer/mysql/obmp_stmt_reset.h"
-#include "observer/mysql/obmp_stmt_send_long_data.h"
 #include "sql/ob_sql_task.h"
 
 
@@ -50,14 +30,6 @@ using namespace oceanbase::rpc;
 using namespace oceanbase::sql;
 using namespace oceanbase::common;
 using namespace oceanbase::obmysql;
-
-#define PROCESSOR_BEGIN(pcode)                  \
-  switch (pcode) {
-
-#define PROCESSOR_END()                         \
-  default:                                      \
-  ret = OB_NOT_SUPPORTED;                       \
-  }
 
 #define NEW_MYSQL_PROCESSOR(ObMySQLP, ...)                              \
   do {                                                                  \
@@ -73,12 +45,6 @@ using namespace oceanbase::obmysql;
       processor = p;                                                    \
     }                                                                   \
   } while (0)
-
-#define MYSQL_PROCESSOR(ObMySQLP, ...)          \
-  case ObMySQLP::COM: {                         \
-    NEW_MYSQL_PROCESSOR(ObMySQLP, __VA_ARGS__); \
-    break;                                      \
-  }
 
 thread_local bool oceanbase::observer::g_in_sync_dispatch = false;
 
@@ -106,17 +72,12 @@ int ObSrvXlator::th_destroy()
   return ret;
 }
 
-typedef union EP_CALLP_BUF {
-  char ep_buffer_[sizeof (ObMPError)];
-  char obmp_query_buffer_[ObMPQuery::MAX_SELF_OBJ_SIZE];
-} EP_CALLP_BUF;
+struct ErrorProcessorBuffer
+{
+  alignas(ObMPError) char data[sizeof(ObMPError)];
+};
 
-typedef struct {
-  char buffer_[sizeof (ObMPStmtClose)];
-} CLOSEPBUF;
-
-_RLOCAL(EP_CALLP_BUF, co_ep_callp_buf) __attribute__((aligned(64)));
-_RLOCAL(CLOSEPBUF, co_closepbuf)  __attribute__((aligned(64)));
+_RLOCAL(ErrorProcessorBuffer, error_processor_buffer);
 
 int ObSrvMySQLXlator::translate(rpc::ObRequest &req, ObReqProcessor *&processor)
 {
@@ -126,119 +87,14 @@ int ObSrvMySQLXlator::translate(rpc::ObRequest &req, ObReqProcessor *&processor)
   if (ObRequest::OB_MYSQL != req.get_type()) {
     LOG_ERROR("can't translate non-mysql request");
     ret = OB_ERR_UNEXPECTED;
+  } else if (req.is_in_connected_phase()) {
+    ret = get_mp_connect_processor(processor);
   } else {
-    if (req.is_in_connected_phase()) {
-      ret = get_mp_connect_processor(processor);
+    ObSMConnection *connection = SQL_REQ_OP.get_sql_session(&req);
+    if (OB_ISNULL(connection) || !connection->native_connection_) {
+      ret = OB_ERR_UNEXPECTED;
     } else {
-      const ObMySQLRawPacket &pkt = reinterpret_cast<const ObMySQLRawPacket &>(req.get_packet());
-      ObSMConnection *connection = SQL_REQ_OP.get_sql_session(&req);
-      if (nullptr != connection && connection->native_connection_) {
-        NEW_MYSQL_PROCESSOR(MPNative, gctx_);
-      } else if (pkt.get_cmd() == obmysql::COM_QUERY) {
-        char *buf = (&co_ep_callp_buf)->obmp_query_buffer_;
-        ObMPQuery *p = new (buf) ObMPQuery(gctx_);
-        OB_ASSERT(p != nullptr);
-        if (OB_FAIL(p->init())) {
-          SERVER_LOG(ERROR, "Init ObMPQuery fail", K(ret));
-          p->~ObMPQuery();
-        } else {
-          processor = p;
-        }
-      } else if (pkt.get_cmd() == obmysql::COM_PROCESS_INFO) {
-        ObSMConnection *conn = SQL_REQ_OP.get_sql_session(&req);
-        if (OB_ISNULL(conn)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          char *buf = (&co_ep_callp_buf)->obmp_query_buffer_;
-          ObMPProcessInfo *p = new (buf) ObMPProcessInfo(gctx_);
-          OB_ASSERT(p != nullptr);
-          if (OB_FAIL(p->init())) {
-            SERVER_LOG(ERROR, "Init ObMPProcessInfo fail", K(ret));
-            p->~ObMPProcessInfo();
-          } else {
-            processor = p;
-          }
-        }
-      } else if (pkt.get_cmd() == obmysql::COM_PROCESS_KILL) {
-        ObSMConnection *conn = SQL_REQ_OP.get_sql_session(&req);
-        if (OB_ISNULL(conn)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          char *buf = (&co_ep_callp_buf)->obmp_query_buffer_;
-          ObMPProcessKill *p = new (buf) ObMPProcessKill(gctx_);
-          OB_ASSERT(p != nullptr);
-          if (OB_FAIL(p->init())) {
-            SERVER_LOG(ERROR, "Init ObMPProcessKill fail", K(ret));
-            p->~ObMPProcessKill();
-          } else {
-            processor = p;
-          }
-        }
-      } else {
-        switch (pkt.get_cmd()) {
-          MYSQL_PROCESSOR(ObMPDebug, gctx_);
-          MYSQL_PROCESSOR(ObMPRefresh, gctx_);
-          MYSQL_PROCESSOR(ObMPQuit, gctx_);
-          MYSQL_PROCESSOR(ObMPPing, gctx_);
-          MYSQL_PROCESSOR(ObMPInitDB, gctx_);
-          MYSQL_PROCESSOR(ObMPChangeUser, gctx_);
-          MYSQL_PROCESSOR(ObMPStatistic, gctx_);
-          MYSQL_PROCESSOR(ObMPStmtPrepare, gctx_);
-          MYSQL_PROCESSOR(ObMPStmtExecute, gctx_);
-          MYSQL_PROCESSOR(ObMPStmtFetch, gctx_);
-          MYSQL_PROCESSOR(ObMPStmtReset, gctx_);
-          MYSQL_PROCESSOR(ObMPStmtSendLongData, gctx_);
-          MYSQL_PROCESSOR(ObMPResetConnection, gctx_);
-          MYSQL_PROCESSOR(ObMPAuthResponse, gctx_);
-          MYSQL_PROCESSOR(ObMPSetOption, gctx_);
-          // ps stmt close request may not response packet.
-          // Howerver, in get processor phase, it may report
-          // error due to lack of memory and this response error packet.
-          // To avoid this situation, we make stmt close processor
-          // by stack memory
-          case obmysql::COM_STMT_CLOSE: {
-            char *closepbuf = (&co_closepbuf)->buffer_;
-            ObMPStmtClose* p = new (&closepbuf[0]) ObMPStmtClose(gctx_);
-            if (OB_FAIL(p->init())) {
-              SERVER_LOG(ERROR, "Init ObMPStmtClose fail", K(ret));
-              p->~ObMPStmtClose();
-            } else {
-              processor = p;
-            }
-            break;
-          }
-          case obmysql::COM_FIELD_LIST: {
-            // COM_FIELD_LIST is served through the normal query path.
-            ObSMConnection *conn = SQL_REQ_OP.get_sql_session(&req);
-            if (OB_ISNULL(conn)) {
-              ret = OB_ERR_UNEXPECTED;
-            } else {
-              NEW_MYSQL_PROCESSOR(ObMPQuery, gctx_);
-            }
-            break;
-          }
-          default:
-            NEW_MYSQL_PROCESSOR(ObMPDefault, gctx_);
-            break;
-        }
-        if (OB_SUCC(ret) && pkt.get_cmd() == obmysql::COM_FIELD_LIST) {
-          if (OB_ISNULL(static_cast<ObMPQuery *>(processor))) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            static_cast<ObMPQuery *>(processor)->set_is_com_filed_list();
-          }
-        }
-      }
-      if (OB_SUCC(ret) && pkt.get_cmd() != obmysql::COM_QUERY) {
-        ObSMConnection *conn = SQL_REQ_OP.get_sql_session(&req);
-        if (OB_ISNULL(conn) || OB_ISNULL(dynamic_cast<ObMPBase *>(processor))) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
-    }
-    if (OB_FAIL(ret) && NULL != processor) {
-      worker_allocator_delete(processor);
-      processor = NULL;
+      NEW_MYSQL_PROCESSOR(MPNative, gctx_);
     }
   }
 
@@ -283,19 +139,11 @@ ObReqProcessor *ObSrvXlator::get_processor(ObRequest &req)
 int ObSrvXlator::release(ObReqProcessor *processor)
 {
   int ret = OB_SUCCESS;
-  const char *epbuf = (&co_ep_callp_buf)->ep_buffer_;
-  const char *cpbuf = (&co_closepbuf)->buffer_;
-  const char *mp_query_buf = (&co_ep_callp_buf)->obmp_query_buffer_;
+  const char *epbuf = (&error_processor_buffer)->data;
   if (NULL == processor) {
     ret = OB_INVALID_ARGUMENT;
     LOG_ERROR("invalid argument", K(processor), K(ret));
   } else if (reinterpret_cast<char*>(processor) == epbuf) {
-    processor->destroy();
-    processor->~ObReqProcessor();
-  } else if (reinterpret_cast<char*>(processor) == cpbuf) {
-    processor->destroy();
-    processor->~ObReqProcessor();
-  } else if (reinterpret_cast<char*>(processor) == mp_query_buf) {
     processor->destroy();
     processor->~ObReqProcessor();
   } else {
@@ -322,7 +170,7 @@ int ObSrvXlator::release(ObReqProcessor *processor)
 
 ObReqProcessor *ObSrvXlator::get_error_mysql_processor(const int ret)
 {
-  char *epbuf = (&co_ep_callp_buf)->ep_buffer_;
+  char *epbuf = (&error_processor_buffer)->data;
   ObMPError *p = new (&epbuf[0]) ObMPError(ret);
   return p;
 }

@@ -565,7 +565,6 @@ int ObMPPacketSender::send_error_packet(int err,
                                         void *extra_err_info /* = NULL */)
 {
   int ret = OB_SUCCESS;
-  sql::ObSQLSessionInfo *session = NULL;
   BACKTRACE(ERROR, (OB_SUCCESS == err), "BUG send error packet but err code is 0");
   {
     int client_error = common::ob_mysql_errno(err);
@@ -584,7 +583,6 @@ int ObMPPacketSender::send_error_packet(int err,
   } else if (!is_conn_valid()) {
     ret = OB_CONNECT_ERROR;
   } else {
-    const bool has_legacy_session = conn_->is_sess_alloc_.load(std::memory_order_acquire);
     // error message
     ObString message;
     const int32_t MAX_MSG_BUF_SIZE = 512;
@@ -605,29 +603,6 @@ int ObMPPacketSender::send_error_packet(int err,
         message = ObString::make_string(msg_buf); // default error message
       }
     }
-    if (OB_SUCC(ret)) {
-      ObArenaAllocator allocator(ObMemAttr("WARN_MSG"));
-      ObString new_message = message;
-      ObCollationType client_cs_type = CS_TYPE_UTF8MB4_BIN;
-
-      if (!has_legacy_session || OB_UNLIKELY(OB_SUCCESS != get_session(session))) {
-        session = NULL;
-      } else {
-        client_cs_type = session->get_local_collation_connection();
-        if (OB_UNLIKELY(OB_SUCCESS != ObCharset::charset_convert(allocator,
-                                                                 message,
-                                                                 CS_TYPE_UTF8MB4_BIN,
-                                                                 client_cs_type,
-                                                                 new_message,
-                                                                 ObCharset::REPLACE_UNKNOWN_CHARACTER))) {
-        } else {
-          int64_t length = MIN(new_message.length(), MAX_MSG_BUF_SIZE);
-          MEMCPY(msg_buf, new_message.ptr(), length);
-          message.assign_ptr(msg_buf, length);
-        }
-      }
-    }
-
     if (::oceanbase::config::enable_rich_error_msg()) {
       // During the test process, if accessing the OceanBase cluster through a proxy,
       // Often it is unknown which observer the sql was sent to,
@@ -690,22 +665,8 @@ int ObMPPacketSender::send_error_packet(int err,
       }
     }
     if (OB_FAIL(ret)) {
-    } else {
-      if (OB_FAIL(fin_msg.append(message))) {
-      } else if (has_legacy_session && has_pl()) {
-        if (NULL == session && OB_FAIL(get_session(session))) {
-        } else if (OB_ISNULL(session)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          ObSQLSessionInfo::LockGuard lock_guard(session->get_query_lock());
-        }
-      } else { /* do nothing */ }
-
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(epacket.set_message(fin_msg.string()))) {
-      } else {
-        // do nothing
-      }
+    } else if (OB_FAIL(fin_msg.append(message))) {
+    } else if (OB_FAIL(epacket.set_message(fin_msg.string()))) {
     }
     if (OB_FAIL(ret)) {
       ret = OB_ERR_UNEXPECTED;
@@ -713,25 +674,6 @@ int ObMPPacketSender::send_error_packet(int err,
     }
   }
 
-  // rollback autocommit transaction which is active
-  if (OB_SUCC(ret) && is_conn_valid()
-      && conn_->is_sess_alloc_.load(std::memory_order_acquire)
-      && !conn_->is_sess_free_.load(std::memory_order_acquire)) {
-    transaction::ObTransID trans_id;
-    if (OB_ISNULL(session) && OB_FAIL(get_session(session))) {
-    } else {
-      ObSQLSessionInfo::LockGuard lock_guard(session->get_query_lock());
-      if (session->has_active_autocommit_trans(trans_id)) {
-        bool need_disconnect = false;
-        if (OB_FAIL(ObSqlTransControl::rollback_trans(session, need_disconnect))) {
-        } else {
-          LOG_INFO("rollback autocommit trans succeed", K(trans_id));
-        }
-      }
-    }
-  }
-  // TODO: Should separate the logic below from send_error_packet because connect fails,
-  // Also need to call send_error_packet, but there is no session at this time
   if (is_conn_valid()) {
     if (OB_FAIL(ret)) {
       disconnect();
@@ -739,14 +681,8 @@ int ObMPPacketSender::send_error_packet(int err,
       if (OB_FAIL(response_packet(epacket))) {
         RPC_LOG(WARN, "failed to send error packet", K(epacket), K(ret));
         disconnect();
-      } else if (has_pl() && NULL != session &&
-                 0 < session->get_pl_exact_err_msg().length()) {
-        session->get_pl_exact_err_msg().reset();
       }
     }
-  }
-  if (OB_LIKELY(NULL != session)) {
-    revert_session(session);
   }
   return ret;
 }
@@ -905,17 +841,6 @@ void ObMPPacketSender::disconnect()
         LOG_WARN_RET(OB_SUCCESS, "server close connection",
                  "sessid", conn->sessid_,
                  "stack", lbt());
-        if (conn->is_sess_alloc_.load(std::memory_order_acquire)) {
-          sql::ObSQLSessionInfo *session = NULL;
-          get_session(session);
-          if (OB_ISNULL(session)) {
-            LOG_WARN_RET(OB_ERR_UNEXPECTED, "session is null");
-          } else {
-            // set SERVER_FORCE_DISCONNECT state.
-            session->set_disconnect_state(SERVER_FORCE_DISCONNECT);
-            revert_session(session);
-          }
-        }
       } else {
         LOG_WARN_RET(OB_ERR_UNEXPECTED, "connection is null");
       }

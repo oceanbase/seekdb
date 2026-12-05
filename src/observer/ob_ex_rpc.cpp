@@ -20,7 +20,7 @@
 //  - async_call: fire-and-forget on the same runtime ReqWorker (no separate pool).
 #include "share/ob_ex_rpc.h"
 #include "share/rc/ob_server_runtime.h"
-#include "observer/ob_srv_task.h"
+#include "share/rpc/ob_server_task.h"
 #include "observer/omt/ob_server_runtime_controller.h"
 #include "share/ob_server_struct.h"
 #include "lib/worker.h"

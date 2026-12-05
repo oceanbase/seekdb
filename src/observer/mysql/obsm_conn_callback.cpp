@@ -21,7 +21,8 @@
 #include "rpc/obmysql/ob_sql_sock_session.h"
 #include "lib/random/ob_mysql_random.h"
 #include "observer/omt/ob_server_runtime.h"
-#include "observer/ob_srv_task.h"
+#include "share/rpc/ob_server_task.h"
+#include "sql/session/ob_sql_session_mgr.h"
 #include "share/schema/ob_schema_utils.h"
 
 void request_finish_callback();
@@ -130,98 +131,36 @@ static void sm_conn_unlock_runtime(ObSMConnection& conn)
 void ObSMConnectionCallback::destroy(ObSMConnection& conn)
 {
   int ret = OB_SUCCESS;
-  sql::ObDisconnectState disconnect_state = sql::ObDisconnectState::DIS_INIT;
-  ObCurTraceId::TraceId trace_id;
-  if (conn.native_connection_) {
+  if (conn.native_connection_ && conn.native_connection_->native_in_transaction()) {
     // The reactor only calls destroy after the active request releases the
     // connection. Move the exclusive owner to the runtime cleanup worker.
-    if (conn.native_connection_->native_in_transaction()) {
-      auto *task = OB_NEW(NativeDisconnectTask, ObModIds::OB_SQL_REQUEST,
-                          std::move(conn.native_connection_));
-      if (nullptr == task) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else {
-        ret = nullptr == conn.runtime_ ? OB_SERVER_RUNTIME_NOT_READY : conn.runtime_->recv_request(*task);
-        if (OB_FAIL(ret)) {
-          // Destruction still releases the descriptor if the runtime cannot
-          // accept the cleanup task.
-          ob_delete(task);
-        }
-      }
-    }
-  } else if (conn.is_sess_alloc_.load(std::memory_order_acquire)) {
-    if (!conn.is_sess_free_.load(std::memory_order_acquire)) {
-      {
-        int tmp_ret = OB_SUCCESS;
-        sql::ObSQLSessionInfo *sess_info = NULL;
-        sql::ObSessionGetterGuard guard(*::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>(), conn.sessid_);
-        if (OB_UNLIKELY(OB_SUCCESS != (tmp_ret = guard.get_session(sess_info)))) {
-          LOG_WARN_RET(tmp_ret, "fail to get session", K(tmp_ret), K(conn.sessid_));
-        } else if (OB_ISNULL(sess_info)) {
-          tmp_ret = OB_ERR_UNEXPECTED;
-          LOG_WARN_RET(tmp_ret, "session info is NULL", K(tmp_ret), K(conn.sessid_));
-        } else {
-          disconnect_state = sess_info->get_disconnect_state();
-          trace_id = sess_info->get_current_trace_id();
-        }
-      }
-      sql::ObFreeSessionCtx ctx;
-      
-      ctx.sessid_ = conn.sessid_;
-      ctx.has_inc_active_num_ = conn.has_inc_active_num_;
-
-      //free session in task
-      ObSrvTask *task = OB_NEW(ObDisconnectTask,
-                                ObModIds::OB_SQL_REQUEST,
-                                ctx);
-      if (OB_UNLIKELY(NULL == task)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_UNLIKELY(NULL == conn.runtime_)) {
-        ret = OB_RUNTIME_SCHEMA_NOT_READY;
-      } else if (OB_FAIL(conn.runtime_->recv_request(*task))) {
+    auto *task = OB_NEW(NativeDisconnectTask, ObModIds::OB_SQL_REQUEST,
+                        std::move(conn.native_connection_));
+    if (nullptr == task) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    } else {
+      ret = nullptr == conn.runtime_ ? OB_SERVER_RUNTIME_NOT_READY : conn.runtime_->recv_request(*task);
+      if (OB_FAIL(ret)) {
+        // Destruction still releases the descriptor if the runtime cannot
+        // accept the cleanup task.
         ob_delete(task);
       }
-      // free session locally
-      if (OB_FAIL(ret)) {
-        ObMPDisconnect disconnect_processor(ctx);
-        rpc::frame::ObReqProcessor *processor = static_cast<rpc::frame::ObReqProcessor *>(&disconnect_processor);
-        if (OB_FAIL(processor->run())) {
-        }
-      }
-   }
-  } else {
-    // sessid no longer needs to be recycled in seekdb
+    }
   }
 
   sm_conn_unlock_runtime(conn);
   LOG_INFO("connection close",
            "sessid", conn.sessid_,
            "c/s protocol", get_cs_protocol_type_name(conn.get_cs_protocol_type()),
-           "is_sess_alloc_", conn.is_sess_alloc_.load(std::memory_order_acquire),
-           K(ret),
-           K(trace_id),
-           K(disconnect_state));
+           K(ret));
   conn.~ObSMConnection();
 }
 
-int ObSMConnectionCallback::on_disconnect(observer::ObSMConnection& conn)
+int ObSMConnectionCallback::on_disconnect(observer::ObSMConnection &conn)
 {
-  int ret = OB_SUCCESS;
-  if (conn.is_sess_alloc_.load(std::memory_order_acquire)
-      && !conn.is_sess_free_.load(std::memory_order_acquire)
-      && ObSMConnection::INITIAL_SESSID != conn.sessid_) {
-    sql::ObSQLSessionInfo *sess_info = NULL;
-    sql::ObSessionGetterGuard guard(*::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>(), conn.sessid_);
-    if (OB_FAIL(guard.get_session(sess_info))) {
-    } else if (OB_ISNULL(sess_info)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      sess_info->set_session_state(sql::SESSION_KILLED);
-      sess_info->set_mark_killed(true);
-    }
-  }
-  LOG_INFO("kill and revert session", K(conn.sessid_), K(ret));
-  return ret;
+  // The reactor calls destroy after the last request releases the connection.
+  UNUSED(conn);
+  return OB_SUCCESS;
 }
 
 ObSMConnectionCallback global_sm_conn_callback;

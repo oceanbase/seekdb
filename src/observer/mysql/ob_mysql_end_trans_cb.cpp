@@ -17,7 +17,10 @@
 #define USING_LOG_PREFIX SERVER
 
 #include "sql/ob_mysql_end_trans_cb.h"
+#include "lib/oblog/ob_warning_buffer.h"
 #include "sql/session/ob_piece_cache.h"
+#include "sql/session/ob_sql_session_info.h"
+#include "sql/ob_sql_trans_control.h"
 using namespace oceanbase::common;
 using namespace oceanbase::obmysql;
 namespace oceanbase
