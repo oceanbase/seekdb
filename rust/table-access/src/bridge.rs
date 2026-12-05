@@ -83,9 +83,14 @@ pub(crate) mod ffi {
         type EngineStatement;
         type EngineCell;
         type TimestampSource;
-        fn begin_transaction(read_only: bool, code: &mut i32) -> UniquePtr<EngineTransaction>;
+        fn begin_transaction(
+            read_only: bool,
+            deadline: i64,
+            code: &mut i32,
+        ) -> UniquePtr<EngineTransaction>;
         fn statement(self: Pin<&mut EngineTransaction>) -> Pin<&mut EngineStatement>;
         fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
+        fn deadline_micros(self: &EngineStatement) -> i64;
         fn lock_unique_cell(
             self: Pin<&mut EngineStatement>,
             table: &str,

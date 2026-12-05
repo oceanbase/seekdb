@@ -183,7 +183,7 @@ public:
     }
   }
 
-  int start(bool read_only)
+  int start(bool read_only, int64_t deadline = 0)
   {
     int ret = OB_SUCCESS;
     service_ = query_transaction_service();
@@ -194,13 +194,18 @@ public:
     if (service_ == nullptr) {
       ret = OB_NOT_INIT;
     } else if (OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline_))) {
-    } else if (FALSE_IT(options.timeout_us_ = deadline_ - ObTimeUtility::current_time())) {
-    } else if (options.timeout_us_ <= 0) {
-      ret = OB_TIMEOUT;
-    } else if (OB_FAIL(service_->acquire_tx(tx_))) {
-    } else if (OB_FAIL(service_->start_tx(*tx_, options))) {
     } else {
-      started_ = true;
+      if (deadline > 0 && deadline < deadline_) {
+        deadline_ = deadline;
+      }
+      options.timeout_us_ = deadline_ - ObTimeUtility::current_time();
+      if (options.timeout_us_ <= 0) {
+        ret = OB_TIMEOUT;
+      } else if (OB_FAIL(service_->acquire_tx(tx_))) {
+      } else if (OB_FAIL(service_->start_tx(*tx_, options))) {
+      } else {
+        started_ = true;
+      }
     }
     return ret;
   }
@@ -1351,11 +1356,11 @@ struct EngineTransaction::State
 EngineTransaction::EngineTransaction(std::unique_ptr<State> state) : state_(std::move(state)) {}
 EngineTransaction::~EngineTransaction() = default;
 
-std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int32_t &code) noexcept
+std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept
 {
   auto state = std::make_unique<EngineTransaction::State>();
   auto &owner = state->owner;
-  code = owner.start(read_only);
+  code = owner.start(read_only, deadline);
   if (code == OB_SUCCESS) {
     prepare_tx_for_statement(owner.tx());
     code = query_transaction_service()->get_read_snapshot(owner.tx(),

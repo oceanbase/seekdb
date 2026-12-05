@@ -180,16 +180,50 @@ fn with_transaction<T>(
     read_only: bool,
     work: impl FnOnce(Pin<&mut ffi::EngineStatement>) -> Result<T>,
 ) -> Result<T> {
+    let mut tx = open_transaction(read_only, 0)?;
+    let result = work(tx.pin_mut().statement());
+    let finish = checked(tx.pin_mut().finish(!read_only && result.is_ok()));
+    result.and_then(|value| finish.map(|()| value))
+}
+
+fn open_transaction(read_only: bool, deadline: i64) -> Result<UniquePtr<ffi::EngineTransaction>> {
     let mut code = 0;
-    let mut tx = ffi::begin_transaction(read_only, &mut code);
+    let tx = ffi::begin_transaction(read_only, deadline, &mut code);
     checked(code)?;
     if tx.is_null() {
         return Err(Error::Unexpected);
     }
-    let result = work(tx.pin_mut().statement());
-    let finish = checked(tx.pin_mut().finish(!read_only && result.is_ok()));
-    match result {
-        Ok(value) => finish.map(|()| value),
-        Err(error) => Err(error),
+    Ok(tx)
+}
+
+/// Retry only the snapshot read and lock acquisition. Delivery can mutate the scheduler
+/// and is invoked once, with all row locks held, before ending the owned transaction.
+fn read_for_update<T>(
+    mut lock: impl FnMut(&mut Statement<'_>) -> Result<T>,
+    deliver: impl FnOnce(T) -> Result<()>,
+) -> Result<()> {
+    const ROW_LOCK_CONFLICT: i32 = -6005;
+    let mut deadline = 0;
+    let mut delay_ms = 1;
+    loop {
+        let mut tx = open_transaction(false, deadline)?;
+        let engine = tx.pin_mut().statement();
+        deadline = engine.deadline_micros();
+        match lock(&mut Statement { engine }) {
+            Ok(rows) => {
+                let delivered = deliver(rows);
+                let finish = checked(tx.pin_mut().finish(true));
+                return delivered.and(finish);
+            }
+            Err(Error::Engine(ROW_LOCK_CONFLICT)) => {
+                checked(tx.pin_mut().finish(false))?;
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                delay_ms = (delay_ms + 1).min(10);
+            }
+            Err(error) => {
+                let _ = tx.pin_mut().finish(false);
+                return Err(error);
+            }
+        }
     }
 }

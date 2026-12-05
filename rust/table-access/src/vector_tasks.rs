@@ -14,7 +14,7 @@
 
 //! Stored tasks consumed by the vector index scheduler.
 
-use crate::{read_transaction, write_transaction, CatalogTable, Error, ProjectedRow, Result};
+use crate::{read_for_update, read_transaction, CatalogTable, Error, ProjectedRow, Result};
 
 const FIELDS: &[&str] = &[
     "table_id",
@@ -98,9 +98,8 @@ pub fn resume(
                 Ok(())
             })
         }),
-        Recovery::Startup => {
-            let mut delivery = Ok(());
-            let finish = write_transaction(|statement| {
+        Recovery::Startup => read_for_update(
+            |statement| {
                 let mut keys = Vec::new();
                 let mut rows = Vec::new();
                 statement.reader().scan(table, FIELDS, |row| {
@@ -112,11 +111,10 @@ pub fn resume(
                     Ok(())
                 })?;
                 statement.lock_integer_keys(table, &keys)?;
-                delivery = rows.into_iter().try_for_each(|row| deliver(row?));
-                Ok(())
-            });
-            delivery.and(finish)
-        }
+                Ok(rows)
+            },
+            |rows| rows.into_iter().try_for_each(|row| deliver(row?)),
+        ),
     }
 }
 
