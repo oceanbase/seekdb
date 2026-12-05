@@ -236,18 +236,18 @@ fn select_column_history(
 ) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
     let mut latest = BTreeMap::<i64, NativeColumnHistory>::new();
     for row in history {
-        if row.column_id <= 0 || row.version <= 0 {
+        if row.column.id <= 0 || row.version <= 0 {
             return Err(CatalogError::InvalidSnapshot);
         }
         if row.version > version {
             continue;
         }
-        match latest.get(&row.column_id) {
+        match latest.get(&row.column.id) {
             Some(previous) if previous.version > row.version => continue,
             Some(previous) if previous.version == row.version => return Err(CatalogError::InvalidSnapshot),
             _ => {}
         }
-        latest.insert(row.column_id, row);
+        latest.insert(row.column.id, row);
     }
     if latest.is_empty() {
         return Err(CatalogError::StaleCatalog);
@@ -272,6 +272,16 @@ pub(crate) fn row_columns(columns: &[NativeColumnDefinition])
         && payload.data_type == NativeColumnType::Varbinary
         && columns.iter().all(|column| column.visible && !column.generated))
         .then_some((key, payload))
+}
+
+pub(crate) fn point_layout(
+    key: &NativeColumnDefinition, payload: &NativeColumnDefinition,
+) -> crate::bridge::ffi::NativePointLayout {
+    crate::bridge::ffi::NativePointLayout {
+        key_column_id: key.id as u64,
+        payload_column_id: payload.id as u64,
+        key_type: key.data_type,
+    }
 }
 
 pub(crate) fn unqualified_column_name(node: &Node) -> Option<&[u8]> {

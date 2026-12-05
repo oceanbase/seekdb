@@ -215,7 +215,7 @@ impl NativeConnection {
             NativeKeyKind::Unsigned => i64::try_from(key.value).ok(),
             _ => return reply(Code::Internal),
         };
-        let key = key.filter(|value| plan.key_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
+        let key = key.filter(|value| plan.layout.key_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
         if let Some(key) = key {
             let result = with_transaction(&self.session, &mut self.transaction, Duration::from_secs(60),
                 |transaction| point_read(&self.session, transaction, plan, key, row));
@@ -277,7 +277,7 @@ fn point_read(
     key: i64, out: &mut NativePointRow,
 ) -> Result<(), ExecutionError> {
     let mut statement = transaction.statement(session)?;
-    let result = statement.get(&plan.table, key).map(|row| {
+    let result = statement.get_bound(&plan.table, &plan.layout, key).map(|row| {
         if let Some(row) = row {
             out.found = true;
             if let Some(payload) = row.payload() {

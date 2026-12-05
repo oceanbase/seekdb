@@ -16,15 +16,15 @@
 
 use sql_parser::{BinaryOperator, LiteralKind, Node, Parsed};
 
-use crate::bridge::ffi::{NativeColumnDefinition, NativeColumnType, NativePointColumn};
+use crate::bridge::ffi::{NativeColumnDefinition, NativePointLayout, NativePointColumn};
 use crate::native_catalog::{
-    Access, CatalogError, Session, Table, name_matches, row_columns, unqualified_column_name,
+    Access, CatalogError, Session, Table, name_matches, point_layout, row_columns, unqualified_column_name,
 };
 
 pub(crate) struct PointSelect {
     pub table: Table,
     pub column: NativePointColumn,
-    pub key_type: NativeColumnType,
+    pub layout: NativePointLayout,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -94,7 +94,7 @@ pub(crate) fn bind_point_select(
         size: payload.size,
         nullable: payload.nullable,
     };
-    Ok(PointSelect { table, column, key_type: key.data_type })
+    Ok(PointSelect { table, column, layout: point_layout(key, payload) })
 }
 
 fn placeholder(node: &Node) -> bool {

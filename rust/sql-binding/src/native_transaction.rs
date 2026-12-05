@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use cxx::UniquePtr;
 
-use crate::bridge::ffi::{NativeScanRow, NativeTransaction, start_native_transaction};
-use crate::native_catalog::{Access, CatalogError, Session, Table};
+use crate::bridge::ffi::{NativePointLayout, NativeScanRow, NativeTransaction, start_native_transaction};
+use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionError {
@@ -137,9 +137,28 @@ impl Statement<'_, '_> {
 
     pub fn get(&mut self, table: &Table, key: i64) -> Result<Option<Row<'_>>, ExecutionError> {
         self.validate(table, Access::Select)?;
+        let layout = self.session.catalog().and_then(|mut catalog| {
+            let columns = catalog.columns(table)?;
+            let (key, payload) = row_columns(&columns).ok_or(CatalogError::UnsupportedTable)?;
+            Ok(point_layout(key, payload))
+        });
+        self.failed |= layout.is_err();
+        self.scan(table, &layout.map_err(ExecutionError::Catalog)?, key)
+    }
+
+    pub(crate) fn get_bound(
+        &mut self, table: &Table, layout: &NativePointLayout, key: i64,
+    ) -> Result<Option<Row<'_>>, ExecutionError> {
+        self.validate(table, Access::Select)?;
+        self.scan(table, layout, key)
+    }
+
+    fn scan(
+        &mut self, table: &Table, layout: &NativePointLayout, key: i64,
+    ) -> Result<Option<Row<'_>>, ExecutionError> {
         let mut code = 0;
         let inner = self.transaction.inner.pin_mut().get(
-            table.id(), table.catalog_version(), table.version(), key, &mut code,
+            table.id(), table.catalog_version(), table.version(), layout, key, &mut code,
         );
         self.failed |= code != 0;
         check_code(code)?;

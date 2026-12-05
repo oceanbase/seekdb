@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <new>
-#include "common/ob_range.h"
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -69,7 +68,8 @@ struct NativeScanRow::State
   ObArenaAllocator arena{ObMemAttr("NativeSqlScan")};
   ObTableParam table_param{arena};
   storage::ObTableScanParam scan;
-  ObObj key_value;
+  ObStorageDatum key_value;
+  ObSEArray<storage::DatumLookupKey, 1> keys;
   ObITabletScan *service = nullptr;
   ObNewRowIterator *iterator = nullptr;
   const ObDatumRow *row = nullptr;
@@ -319,7 +319,8 @@ int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_vers
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(load_row_schema(guard, table_id, catalog_version, table_version, key, schema))) {
   } else if (updating) {
-    auto existing = get(table_id, catalog_version, table_version, key, ret);
+    auto existing = scan_row(*schema.table, catalog_version, schema.key->get_column_id(),
+        schema.payload->get_column_id(), key, ret);
     if (!existing) {
       return ret;
     }
@@ -407,51 +408,71 @@ rust::Slice<const uint8_t> NativeScanRow::payload() const noexcept
 }
 
 std::unique_ptr<NativeScanRow> NativeTransaction::get(uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, int64_t key, int32_t &code) noexcept
+    int64_t table_version, const NativePointLayout &layout, int64_t key, int32_t &code) noexcept
 {
   const auto &tx = *state_;
   if (!tx.statement || tx.unusable) {
     code = OB_STATE_NOT_MATCH;
     return nullptr;
   }
+
+  ObSchemaGetterGuard guard;
+  RowSchema schema;
+  code = load_row_schema(guard, table_id, catalog_version, table_version, key, schema);
+  if (OB_SUCCESS != code) {
+    return nullptr;
+  }
+  const auto key_type = schema.key->get_data_type() == ObInt32Type
+      ? NativeColumnType::Signed32 : NativeColumnType::Signed64;
+  if (layout.key_column_id != schema.key->get_column_id()
+      || layout.payload_column_id != schema.payload->get_column_id()
+      || layout.key_type != key_type) {
+    code = OB_SCHEMA_EAGAIN;
+    return nullptr;
+  }
+  return scan_row(*schema.table, catalog_version, layout.key_column_id, layout.payload_column_id, key, code);
+}
+
+std::unique_ptr<NativeScanRow> NativeTransaction::scan_row(const ObTableSchema &table,
+    int64_t catalog_version, uint64_t key_column_id, uint64_t payload_column_id, int64_t key,
+    int32_t &code) noexcept
+{
+  const auto &tx = *state_;
   auto state = std::unique_ptr<NativeScanRow::State>(new (std::nothrow) NativeScanRow::State);
   if (!state) {
     code = OB_ALLOCATE_MEMORY_FAILED;
     return nullptr;
   }
   int ret = OB_SUCCESS;
-  ObSchemaGetterGuard guard;
-  RowSchema schema;
   ObDatumRow *row = nullptr;
   state->service = share::server_service<ObITabletScan>();
   if (nullptr == state->service) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(load_row_schema(guard, table_id, catalog_version, table_version, key, schema))) {
   } else {
     auto &scan = state->scan;
-    scan.tablet_id_ = schema.table->get_tablet_id();
-    scan.index_id_ = table_id;
+    scan.tablet_id_ = table.get_tablet_id();
+    scan.index_id_ = table.get_table_id();
     scan.is_get_ = true;
     scan.timeout_ = tx.deadline;
-    scan.schema_version_ = table_version;
+    scan.schema_version_ = table.get_schema_version();
     scan.runtime_schema_version_ = catalog_version;
     scan.allocator_ = &state->arena;
     scan.scan_allocator_ = &state->arena;
     scan.table_param_ = &state->table_param;
-    scan.reserved_cell_count_ = schema.columns.count();
+    scan.reserved_cell_count_ = 2;
     scan.tx_id_ = tx_desc_id(tx.descriptor);
     scan.tx_seq_base_ = tx_desc_seq_base(tx.descriptor);
-    scan.key_ranges_.set_attr(ObMemAttr("NativeSqlRange"));
-    ObNewRange range;
-    state->key_value.set_int(schema.key->get_data_type(), key);
-    if (OB_FAIL(range.build_range(table_id, ObRowkey(&state->key_value, 1)))) {
-    } else if (OB_FAIL(scan.key_ranges_.push_back(range))) {
-    } else if (OB_FAIL(scan.column_ids_.assign(schema.columns))) {
+    state->key_value.set_int(key);
+    const storage::DatumLookupKey lookup{&state->key_value, 1, 0};
+    scan.datum_lookup_keys_ = &state->keys;
+    if (OB_FAIL(state->keys.push_back(lookup))) {
+    } else if (OB_FAIL(scan.column_ids_.push_back(key_column_id))) {
+    } else if (OB_FAIL(scan.column_ids_.push_back(payload_column_id))) {
     } else if (OB_FAIL(scan.snapshot_.assign(tx.statement->snapshot))) {
-    } else if (OB_FAIL(state->table_param.convert(*schema.table, schema.columns, ObStoragePushdownFlag()))) {
+    } else if (OB_FAIL(state->table_param.convert(table, scan.column_ids_, ObStoragePushdownFlag()))) {
     } else if (OB_FAIL(state->service->table_scan(scan, state->iterator))) {
     } else if (OB_FAIL(table_scan_next_datum_row(state->iterator, row))) {
-    } else if (nullptr == row || row->get_column_count() != schema.columns.count()) {
+    } else if (nullptr == row || row->get_column_count() != scan.column_ids_.count()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       state->row = row;

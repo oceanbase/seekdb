@@ -86,6 +86,13 @@ pub(crate) mod ffi {
         value: u64,
     }
 
+    #[derive(Clone, Copy)]
+    struct NativePointLayout {
+        key_column_id: u64,
+        payload_column_id: u64,
+        key_type: NativeColumnType,
+    }
+
     struct NativePointRow {
         found: bool,
         is_null: bool,
@@ -147,6 +154,7 @@ pub(crate) mod ffi {
 
     #[derive(Clone)]
     struct NativeColumnDefinition {
+        id: i64,
         name: Vec<u8>,
         data_type: NativeColumnType,
         size: u32,
@@ -157,7 +165,6 @@ pub(crate) mod ffi {
     }
 
     struct NativeColumnHistory {
-        column_id: i64,
         version: i64,
         deleted: bool,
         column: NativeColumnDefinition,
@@ -237,6 +244,7 @@ pub(crate) mod ffi {
             table_id: u64,
             catalog_version: i64,
             table_version: i64,
+            layout: &NativePointLayout,
             key: i64,
             code: &mut i32,
         ) -> UniquePtr<NativeScanRow>;

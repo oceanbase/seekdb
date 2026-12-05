@@ -257,7 +257,7 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
         break;
       }
       NativeColumnHistory fact{};
-      fact.column_id = cells[COLUMN_ID].get_int();
+      fact.column.id = cells[COLUMN_ID].get_int();
       fact.version = cells[VERSION].get_int();
       fact.deleted = cells[DELETED].get_int() != 0;
       auto &column = fact.column;
