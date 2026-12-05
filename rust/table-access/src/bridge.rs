@@ -180,6 +180,7 @@ pub(crate) mod ffi {
         fn resume_vector_tasks(global: bool, startup: bool, sink: &VectorTaskSink) -> i32;
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
+        fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32;
         fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
@@ -258,6 +259,18 @@ fn publish<T>(result: Result<T>, out: &mut T) -> i32 {
         }
         Err(error) => error.code(),
     }
+}
+
+fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32 {
+    crate::read_transaction(|statement| {
+        crate::relations::Relation::Trigger.visit_live(statement, owner, version, |id| {
+            ids.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+            ids.push(id);
+            Ok(())
+        })
+    })
+    .err()
+    .map_or(0, Error::code)
 }
 
 fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::UserRecord>) -> i32 {

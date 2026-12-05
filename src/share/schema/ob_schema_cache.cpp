@@ -19,6 +19,7 @@
 
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "ob_schema_cache.h"
+#include "common/mysqlclient/ob_mysql_proxy.h"
 #include "share/cache/ob_cache_name_define.h"
 #include "share/ob_server_struct.h"
 #include "lib/utility/ob_smart_call.h"
@@ -586,7 +587,7 @@ ObSchemaFetcher::ObSchemaFetcher()
 }
 
 int ObSchemaFetcher::init(ObSchemaService *schema_service,
-                          ObISQLClient *sql_client)
+                          ObMySQLProxy *sql_client)
 {
   int ret = OB_SUCCESS;
 

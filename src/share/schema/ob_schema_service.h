@@ -591,7 +591,7 @@ public:
   virtual int get_batch_users(const ObRefreshSchemaStatus &schema_status,
                               const int64_t schema_version,
                               common::ObArray<uint64_t> &user_ids,
-                              common::ObISQLClient &sql_client,
+                              common::ObMySQLProxy &sql_client,
                               common::ObArray<ObUserInfo> &user_array) = 0;
 
   virtual int get_runtime_schemas(common::ObISQLClient &client,
@@ -744,7 +744,7 @@ public:
   virtual int get_table_schema(const ObRefreshSchemaStatus &schema_status,
                                const uint64_t table_id,
                                const int64_t schema_version,
-                               common::ObISQLClient &sql_client,
+                               common::ObMySQLProxy &sql_client,
                                common::ObIAllocator &allocator,
                                ObTableSchema *&table_schema) = 0;
   //get table schema of a single table with latest version
@@ -752,15 +752,6 @@ public:
                                                 const uint64_t table_id,
                                                 common::ObISQLClient &sql_client,
                                                 ObTableSchema &table_schema) = 0;
-  virtual int get_db_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
-                                             const uint64_t &database_id,
-                                             ObIArray<ObDatabaseSchema> &database_schema,
-                                             ObISQLClient &sql_client) = 0;
-  virtual int get_full_table_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
-                                                     const int64_t &table_id,
-                                                     ObTableSchema &table_schema,
-                                                     ObArenaAllocator &allocator,
-                                                     ObMySQLTransaction &trans) = 0;
   // get mock fk parent table schema of a single mock fk parent table
   virtual int get_mock_fk_parent_table_schema_from_inner_table(
       const ObRefreshSchemaStatus &schema_status,

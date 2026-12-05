@@ -80,7 +80,6 @@
 #define FETCH_ALL_ROUTINE_HISTORY_SQL                     COMMON_SCHEMA_SQL
 #define FETCH_ALL_ROUTINE_PARAM_HISTORY_SQL               COMMON_SCHEMA_SQL
 #define FETCH_ALL_TRIGGER_HISTORY_SQL                     COMMON_SCHEMA_SQL
-#define FETCH_ALL_TRIGGER_ID_HISTORY_SQL                  "SELECT trigger_id, is_deleted FROM %s WHERE 0 = %" PRIu64 " %% 1 "
 
 #define FETCH_ALL_TYPE_HISTORY_SQL                        COMMON_SCHEMA_SQL
 #define FETCH_ALL_TYPE_ATTR_HISTORY_SQL                   COMMON_SCHEMA_SQL
@@ -607,83 +606,6 @@ int ObSchemaServiceSQLImpl::get_table_schema_from_inner_table(
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::get_full_table_schema_from_inner_table(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t &table_id,
-    ObTableSchema &table_schema,
-    ObArenaAllocator &allocator,
-    ObMySQLTransaction &trans)
-{
-  int ret = OB_SUCCESS;
-  
-  ObTableSchema *tmp_table_schema = NULL;
-  ObArray<ObAuxTableMetaInfo> aux_table_metas;
-  int64_t schema_version = OB_INVALID_VERSION;
-
-  if (OB_FAIL(get_table_schema(schema_status,
-                               table_id,
-                               INT64_MAX - 1,
-                               trans,
-                               allocator,
-                               tmp_table_schema))) {
-  } else if (OB_ISNULL(tmp_table_schema)) {
-    ret = OB_ERR_NULL_VALUE;
-  } else if (OB_FAIL(fetch_aux_tables(schema_status,
-                                      table_id,
-                                      tmp_table_schema->get_schema_version(),
-                                      trans,
-                                      aux_table_metas))) {
-  } else {
-    schema_version = tmp_table_schema->get_schema_version();
-    FOREACH_CNT_X(tmp_aux_table_meta, aux_table_metas, OB_SUCC(ret)) {
-      const ObAuxTableMetaInfo &aux_table_meta = *tmp_aux_table_meta;
-      if (USER_INDEX == aux_table_meta.table_type_) {
-        if (OB_FAIL(tmp_table_schema->add_simple_index_info(ObAuxTableMetaInfo(
-                                                          aux_table_meta.table_id_,
-                                                          aux_table_meta.table_type_,
-                                                          aux_table_meta.index_type_)))) {
-        }
-      } else if (AUX_LOB_META == aux_table_meta.table_type_) {
-        tmp_table_schema->set_aux_lob_meta_tid(aux_table_meta.table_id_);
-      } else if (AUX_LOB_PIECE == aux_table_meta.table_type_) {
-        tmp_table_schema->set_aux_lob_piece_tid(aux_table_meta.table_id_);
-      }
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(table_schema.assign(*tmp_table_schema))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_db_schema_from_inner_table(
-    const ObRefreshSchemaStatus &schema_status,
-    const uint64_t &database_id,
-    ObIArray<ObDatabaseSchema> &db_schema_array,
-    ObISQLClient &sql_client)
-{
-  int ret = OB_SUCCESS;
-  db_schema_array.reset();
-  if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-  } else {
-    // set schema_version to get newest table_schema
-    int64_t schema_version = INT64_MAX - 1;
-    ObArray<uint64_t> db_ids;
-
-    if (OB_FAIL(db_ids.reserve(1))) {
-    } else if (OB_FAIL(db_ids.push_back(database_id))) {
-    } else if (OB_FAIL(get_batch_databases(schema_status, schema_version,
-                                           db_ids, sql_client, db_schema_array))) {
-    } else if (db_schema_array.count() <= 0) {
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-  return ret;
-}
-
-// get mock fk parent table schema of a single mock fk parent table
 int ObSchemaServiceSQLImpl::get_mock_fk_parent_table_schema_from_inner_table(
     const ObRefreshSchemaStatus &schema_status,
     const uint64_t table_id,
@@ -2408,7 +2330,7 @@ int ObSchemaServiceSQLImpl::get_batch_users(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
     common::ObArray<uint64_t> &user_ids,
-    common::ObISQLClient &sql_client,
+    common::ObMySQLProxy &sql_client,
     common::ObArray<ObUserInfo> &user_info_array)
 {
   int ret = OB_SUCCESS;
@@ -2684,10 +2606,25 @@ int ObSchemaServiceSQLImpl::fetch_all_routine_param_info(const ObRefreshSchemaSt
   return ret;
 }
 
+// The schema cache publishes facts from committed catalog versions.
+static int load_trigger_list(uint64_t owner_id, int64_t version, ObIArray<uint64_t> &list)
+{
+  rust::Vec<uint64_t> ids;
+  int ret = table_access::read_trigger_ids(owner_id, version, ids);
+  if (OB_SUCC(ret)) {
+    for (const auto id : ids) {
+      if (OB_FAIL(list.push_back(id))) {
+        break;
+      }
+    }
+  }
+  return ret;
+}
+
 int ObSchemaServiceSQLImpl::fetch_all_user_info(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
-    ObISQLClient &sql_client,
+    ObMySQLProxy &sql_client,
     ObArray<ObUserInfo> &user_array,
     const uint64_t *user_keys /* = NULL */,
     const int64_t users_size /* = 0 */)
@@ -2747,11 +2684,8 @@ int ObSchemaServiceSQLImpl::fetch_all_user_info(
               false /*this case roles fetch grantee ids*/,
               user_keys,
               users_size))) {
-      } else if (OB_FAIL(fetch_trigger_list(schema_status,
-                                            user_array.at(0).get_user_id(),
-                                            schema_version,
-                                            sql_client,
-                                            user_array.at(0)))) {
+      } else if (OB_FAIL(load_trigger_list(user_array.at(0).get_user_id(), schema_version,
+                                           user_array.at(0).get_trigger_list()))) {
       }
     }
   }
@@ -3529,7 +3463,7 @@ int ObSchemaServiceSQLImpl::get_table_schema(
     const ObRefreshSchemaStatus &schema_status,
     const uint64_t table_id,
     const int64_t schema_version,
-    ObISQLClient &sql_client,
+    ObMySQLProxy &sql_client,
     ObIAllocator &allocator,
     ObTableSchema *&table_schema)
 {
@@ -3556,7 +3490,7 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schema(
     const ObRefreshSchemaStatus &schema_status,
     const uint64_t table_id,
     const int64_t schema_version,
-    ObISQLClient &sql_client,
+    ObMySQLProxy &sql_client,
     ObIAllocator &allocator,
     ObTableSchema *&table_schema)
 {
@@ -3585,8 +3519,7 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schema(
                                        sql_client, table_schema))) {
   }
   if (OB_SUCC(ret) && !is_schema_fetch_dependency
-      && OB_FAIL(fetch_trigger_list(schema_status, table_id, schema_version,
-                                    sql_client, *table_schema))) {
+      && OB_FAIL(load_trigger_list(table_id, schema_version, table_schema->get_trigger_list()))) {
   }
   return ret;
 }
@@ -4297,37 +4230,6 @@ int ObSchemaServiceSQLImpl::fetch_foreign_key_array_for_simple_table_schemas(
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_simple_foreign_key_info(*result, table_schema_array))) {
       }
-    }
-  }
-  return ret;
-}
-
-template <typename T>
-int ObSchemaServiceSQLImpl::fetch_trigger_list(const ObRefreshSchemaStatus &schema_status,
-                                               const uint64_t table_id,
-                                               const int64_t schema_version,
-                                               ObISQLClient &sql_client,
-                                               T &schema)
-{
-  int ret = OB_SUCCESS;
-  ObMySQLResult *result = NULL;
-  ObSqlString sql;
-  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-  
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    if (OB_FAIL(sql.append_fmt(FETCH_ALL_TRIGGER_ID_HISTORY_SQL, OB_ALL_TRIGGER_HISTORY_TNAME,
-                               OB_INVALID_RUNTIME_ID))) {
-    } else if (OB_FAIL(sql.append_fmt(" AND base_object_id = %" PRIu64,
-                                      table_id))) {
-    } else if (OB_FAIL(sql.append_fmt(" AND schema_version <= %" PRId64, schema_version))) {
-    } else if (OB_FAIL(sql.append_fmt(" ORDER BY trigger_id desc, schema_version desc"))) {
-    } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_trigger_list(*result,
-                                                                    schema.get_trigger_list()))) {
-    } else {
-      LOG_DEBUG("TRIGGER", K(schema.get_trigger_list()));
     }
   }
   return ret;

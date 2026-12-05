@@ -15505,54 +15505,6 @@ int ObDDLService::fill_truncate_table_fk_err_msg(const ObForeignKeyInfo &foreign
   return ret;
 }
 
-int ObDDLService::fill_truncate_table_fk_err_msg_without_schema_guard(const ObForeignKeyInfo &foreign_key_info,
-                                                                      const ObTableSchema &parent_table_schema,
-                                                                      const ObRefreshSchemaStatus &schema_status,
-                                                                      ObMySQLTransaction &trans,
-                                                                      char *buf,
-                                                                      const int64_t &buf_len,
-                                                                      int64_t &pos) const
-{
-  int ret = OB_SUCCESS;
-  ObSchemaGetterGuard schema_guard;
-  ObSchemaFetcher schema_fetcher;
-  ObSchemaPrinter schema_printer(schema_guard);
-  ObArenaAllocator allocator("FillFkErrMsg");
-  ObTableSchema child_table_schema;
-  ObArray<ObDatabaseSchema> child_db_array;
-  ObArray<ObDatabaseSchema> parent_db_array;
-  const int64_t table_id = foreign_key_info.child_table_id_;
-  
-  ObSchemaService *schema_service = NULL;
-  if (OB_ISNULL(schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(schema_service = schema_service_->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service->get_full_table_schema_from_inner_table(schema_status, table_id,
-                                    child_table_schema, allocator, trans))) {
-  } else if (OB_FAIL(schema_service->get_db_schema_from_inner_table(schema_status, child_table_schema.get_database_id(), child_db_array, trans))) {
-  } else if (OB_FAIL(databuff_printf(buf, buf_len, pos, "(`%s`.`%s`, ", child_db_array.at(0).get_database_name(),
-                                     child_table_schema.get_table_name()))) {
-    // print "(`child_db_name`.`child_table_name`, "
-  } else if (OB_FAIL(databuff_printf(buf, buf_len, pos, "CONSTRAINT "))) {
-  } else if (!foreign_key_info.foreign_key_name_.empty() &&
-             OB_FAIL(databuff_printf(buf, buf_len, pos, "`%.*s` ",
-                                     foreign_key_info.foreign_key_name_.length(),
-                                     foreign_key_info.foreign_key_name_.ptr()))) {
-    // print "`constraint_name` "
-  } else if (OB_FAIL(databuff_printf(buf, buf_len, pos, "FOREIGN KEY ("))) {
-  } else if (OB_FAIL(schema_printer.print_column_list(child_table_schema, foreign_key_info.child_column_ids_, buf, buf_len, pos))) {
-    // print "child table foreign key column list", eg: "`c1`, `c2`"
-  } else if (OB_FAIL(databuff_printf(buf, buf_len, pos, ") REFERENCES "))) {
-  } else if (OB_FAIL(schema_service->get_db_schema_from_inner_table(schema_status, parent_table_schema.get_database_id(), parent_db_array, trans))) {
-  } else if(OB_FAIL(databuff_printf(buf, buf_len, pos, "`%s`.`%s` (", parent_db_array.at(0).get_database_name(), parent_table_schema.get_table_name()))) {
-  } else if (OB_FAIL(schema_printer.print_column_list(parent_table_schema, foreign_key_info.parent_column_ids_, buf, buf_len, pos))) {
-    // print "parent table foreign key column list" and "))", eg: "`c1`, `c2`))"
-  } else if (OB_FAIL(databuff_printf(buf, buf_len, pos, "))"))) {
-  }
-  return ret;
-}
-
 //the first schema in new_schemas is data table schema
 //other is the index table schema
 //only used create table like

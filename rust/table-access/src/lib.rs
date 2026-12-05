@@ -17,6 +17,7 @@
 mod bridge;
 pub mod catalog;
 mod read;
+pub mod relations;
 pub mod timezone;
 pub mod vector_tasks;
 mod watermark;

@@ -300,20 +300,6 @@ pub(crate) mod ffi {
         column: NativeColumnDefinition,
     }
 
-    enum NativeRelationKind {
-        Constraint,
-        ForeignKey,
-        Trigger,
-    }
-
-    struct NativeRelationHistory {
-        id: i64,
-        version: i64,
-        deleted: bool,
-        source_table: i64,
-        target_table: i64,
-    }
-
     struct NativeTableStorageFacts {
         version: i64,
         tablet_id: u64,
@@ -406,12 +392,6 @@ pub(crate) mod ffi {
             self: Pin<&mut NativeCatalog>,
             table_id: u64,
             out: &mut NativeTableStorageFacts,
-        ) -> i32;
-        fn relation_history(
-            self: &NativeCatalog,
-            kind: NativeRelationKind,
-            table_id: u64,
-            out: &mut Vec<NativeRelationHistory>,
         ) -> i32;
         fn login_settings(self: &NativeCatalog, out: &mut Vec<NativeLoginSetting>) -> i32;
         fn account_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeAccountRevision>) -> i32;

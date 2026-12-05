@@ -134,7 +134,7 @@ public:
   virtual int get_table_schema(const ObRefreshSchemaStatus &schema_status,
                                const uint64_t table_id,
                                const int64_t schema_version,
-                               common::ObISQLClient &sql_client,
+                               common::ObMySQLProxy &sql_client,
                                common::ObIAllocator &allocator,
                                ObTableSchema *&table_schema);
   virtual int get_batch_table_schema(const ObRefreshSchemaStatus &schema_status,
@@ -183,15 +183,6 @@ public:
                                                 const uint64_t table_id,
                                                 common::ObISQLClient &sql_client,
                                                 ObTableSchema &table_schema);
-  virtual int get_db_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
-                                             const uint64_t &database_id,
-                                             ObIArray<ObDatabaseSchema> &database_schema,
-                                             ObISQLClient &sql_client);
-  virtual int get_full_table_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
-                                                     const int64_t &table_id,
-                                                     ObTableSchema &table_schema,
-                                                     ObArenaAllocator &allocator,
-                                                     ObMySQLTransaction &trans);
   // get mock fk parent table schema of a single mock fk parent table
   virtual int get_mock_fk_parent_table_schema_from_inner_table(
       const ObRefreshSchemaStatus &schema_status,
@@ -276,7 +267,7 @@ public:
   virtual int get_batch_users(const ObRefreshSchemaStatus &schema_status,
                               const int64_t schema_version,
                               common::ObArray<uint64_t> &user_ids,
-                              common::ObISQLClient &sql_client,
+                              common::ObMySQLProxy &sql_client,
                               common::ObArray<ObUserInfo> &user_info_array);
 
   virtual int get_runtime_schemas(common::ObISQLClient &client,
@@ -350,7 +341,7 @@ public:
 
   int fetch_all_user_info(const ObRefreshSchemaStatus &schema_status,
                           const int64_t schema_version,
-                          common::ObISQLClient &sql_client,
+                          common::ObMySQLProxy &sql_client,
                           common::ObArray<ObUserInfo> &user_array,
                           const uint64_t *user_keys = NULL,
                           const int64_t users_size = 0);
@@ -536,7 +527,7 @@ private:
   int get_not_core_table_schema(const ObRefreshSchemaStatus &schema_status,
                                 const uint64_t table_id,
                                 const int64_t schema_version,
-                                common::ObISQLClient &sql_client,
+                                common::ObMySQLProxy &sql_client,
                                 common::ObIAllocator &allocator,
                                 ObTableSchema *&table_schema);
 
@@ -614,13 +605,6 @@ private:
                                                       common::ObArray<ObSimpleTableSchemaV2 *> &table_schema_array,
                                                       const uint64_t *table_ids,
                                                       const int64_t table_ids_size);
-  template <typename T>
-  int fetch_trigger_list(const ObRefreshSchemaStatus &schema_status,
-                         const uint64_t table_id,
-                         const int64_t schema_version,
-                         common::ObISQLClient &sql_client,
-                         T &schema);
-
   // whether we can see the expected version or not
   // @return OB_SCHEMA_EAGAIN when not readable
   virtual int can_read_schema_version(const ObRefreshSchemaStatus &schema_status, int64_t expected_version) override;

@@ -369,8 +369,6 @@ public:
   RETRIEVE_SCHEMA_FUNC_DECLARE(routine);
   RETRIEVE_SCHEMA_FUNC_DECLARE(trigger);
   template<typename T>
-  static int retrieve_trigger_list(T &result, common::ObIArray<uint64_t> &trigger_list);
-  template<typename T>
   static int retrieve_routine_param_schema(T &result, common::ObIArray<ObRoutineInfo> &routine_infos);
   RETRIEVE_SCHEMA_FUNC_DECLARE(udf);
   RETRIEVE_SCHEMA_FUNC_DECLARE(sys_priv);
@@ -446,9 +444,6 @@ public:
                                         ObObjMysqlPriv &obj_mysql_priv,
                                         bool &is_deleted);
 
-  template<typename T>
-  static int fill_trigger_id(T &result,
-                             uint64_t &trigger_id, bool &is_deleted);
   template<typename T>
   static int fill_table_schema(const bool check_deleted, T &result,
                                ObSimpleTableSchemaV2 &table_schema, bool &is_deleted);

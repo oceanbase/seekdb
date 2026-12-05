@@ -23,6 +23,9 @@ use crate::{checked, with_transaction, Error, Result};
 pub enum CatalogTable {
     CoreCells = 1,
     TableDefinitions = 3,
+    ForeignKeyHistory = 110,
+    ConstraintHistory = 112,
+    TriggerHistory = 114,
     UserHistory = 1001,
     DatabaseHistory = 1003,
     SystemStatistics = 1011,

@@ -22,9 +22,7 @@ namespace oceanbase::sql::binding
 struct NativeCatalogStamp;
 struct NativeTableDefinition;
 struct NativeColumnHistory;
-struct NativeRelationHistory;
 struct NativeTableStorageFacts;
-enum class NativeRelationKind : uint8_t;
 struct NativePrincipal;
 struct NativeAccountRevision;
 struct NativeRoleRevision;
@@ -37,8 +35,6 @@ public:
   int32_t tables(uint64_t database_id, rust::Vec<NativeTableDefinition> &out) noexcept;
   int32_t column_history(uint64_t table_id, rust::Vec<NativeColumnHistory> &out) const noexcept;
   int32_t table_storage_facts(uint64_t table_id, NativeTableStorageFacts &out) noexcept;
-  int32_t relation_history(NativeRelationKind kind, uint64_t table_id,
-                           rust::Vec<NativeRelationHistory> &out) const noexcept;
   int32_t login_settings(rust::Vec<NativeLoginSetting> &out) const noexcept;
   int32_t account_history(uint64_t id, rust::Vec<NativeAccountRevision> &out) const noexcept;
   int32_t role_history(uint64_t id, rust::Vec<NativeRoleRevision> &out) const noexcept;

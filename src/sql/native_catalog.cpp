@@ -313,40 +313,6 @@ int32_t NativeCatalog::table_storage_facts(uint64_t table_id, NativeTableStorage
   return ret;
 }
 
-int32_t NativeCatalog::relation_history(NativeRelationKind kind, uint64_t table_id,
-    rust::Vec<NativeRelationHistory> &out) const noexcept
-{
-  using Inner = share::ObInnerTableSchema;
-  const auto append = [&](const blocksstable::ObStorageDatum *cells, bool foreign_key) {
-    const int count = foreign_key ? 5 : 4;
-    for (int i = 0; i < count; ++i) {
-      if (cells[i].is_ext() || (i < 3 && cells[i].is_null())) {
-        return OB_ERR_UNEXPECTED;
-      }
-    }
-    const int64_t source = cells[3].is_null() ? 0 : cells[3].get_int();
-    const int64_t target = foreign_key && !cells[4].is_null() ? cells[4].get_int() : 0;
-    out.push_back({cells[0].get_int(), cells[1].get_int(), cells[2].get_int() != 0, source, target});
-    return OB_SUCCESS;
-  };
-
-  if (NativeRelationKind::Constraint == kind) {
-    static constexpr const char *FIELDS[] = {"constraint_id", "schema_version", "is_deleted", "table_id"};
-    return read_catalog_history(state_->guard, Inner::all_constraint_history_schema,
-        table_id, FIELDS, [&](const auto *row) { return append(row, false); });
-  } else if (NativeRelationKind::ForeignKey == kind) {
-    static constexpr const char *FIELDS[] = {"foreign_key_id", "schema_version", "is_deleted",
-        "child_table_id", "parent_table_id"};
-    return read_catalog_history(state_->guard, Inner::all_foreign_key_history_schema,
-        0, FIELDS, [&](const auto *row) { return append(row, true); });
-  } else if (NativeRelationKind::Trigger == kind) {
-    static constexpr const char *FIELDS[] = {"trigger_id", "schema_version", "is_deleted", "base_object_id"};
-    return read_catalog_history(state_->guard, Inner::all_trigger_history_schema,
-        0, FIELDS, [&](const auto *row) { return append(row, false); });
-  }
-  return OB_INVALID_ARGUMENT;
-}
-
 int32_t NativeCatalog::login_settings(rust::Vec<NativeLoginSetting> &out) const noexcept
 {
   int64_t version = 0;

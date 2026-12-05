@@ -1860,32 +1860,6 @@ int ObSchemaRetrieveUtils::retrieve_routine_schema(T &result,
 }
 
 template<typename T>
-int ObSchemaRetrieveUtils::retrieve_trigger_list(T &result,
-    ObIArray<uint64_t> &trigger_list)
-{
-  int ret = common::OB_SUCCESS;
-  uint64_t pre_trigger_id = common::OB_INVALID_ID;
-  uint64_t trigger_id = common::OB_INVALID_ID;
-  bool is_deleted = false;
-  while (OB_SUCC(ret) && OB_SUCC(result.next())) {
-    if (OB_FAIL(fill_trigger_id(result, trigger_id, is_deleted))) {
-    } else if (pre_trigger_id == trigger_id) {
-      // ignore
-    } else if (is_deleted) {
-      SHARE_SCHEMA_LOG(INFO, "trigger is deleted", K(trigger_id));
-    } else if (OB_FAIL(trigger_list.push_back(trigger_id))) {
-    } else {
-    }
-    pre_trigger_id = trigger_id;
-    trigger_id = common::OB_INVALID_ID;
-  }
-  if (common::OB_ITER_END == ret) {
-    ret = common::OB_SUCCESS;
-  }
-  return ret;
-}
-
-template<typename T>
 int ObSchemaRetrieveUtils::retrieve_routine_param_schema(T &result,
     ObIArray<ObRoutineInfo> &routine_infos)
 {
@@ -2299,16 +2273,6 @@ int ObSchemaRetrieveUtils::retrieve_obj_mysql_priv_schema(
 }
 
 //for simple schemas
-
-template<typename T>
-int ObSchemaRetrieveUtils::fill_trigger_id(T &result,
-                                           uint64_t &trigger_id, bool &is_deleted)
-{
-  int ret = common::OB_SUCCESS;
-  EXTRACT_INT_FIELD_MYSQL(result, "trigger_id", trigger_id, int64_t);
-  EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  return ret;
-}
 
 template<typename T>
 int ObSchemaRetrieveUtils::fill_table_schema(const bool check_deleted,

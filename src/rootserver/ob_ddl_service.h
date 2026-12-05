@@ -486,13 +486,6 @@ public:
                                      char* buf,
                                      const int64_t &buf_len,
                                      int64_t &pos) const;
-  int fill_truncate_table_fk_err_msg_without_schema_guard(const share::schema::ObForeignKeyInfo &foreign_key_info,
-                                                          const share::schema::ObTableSchema &parent_table_schema,
-                                                          const ObRefreshSchemaStatus &schema_status,
-                                                          ObMySQLTransaction &trans,
-                                                          char *buf,
-                                                          const int64_t &buf_len,
-                                                          int64_t &pos) const;
   int check_constraint_name_is_exist(share::schema::ObSchemaGetterGuard &schema_guard,
                                      const share::schema::ObTableSchema &table_schema,
                                      const common::ObString &constraint_name,
