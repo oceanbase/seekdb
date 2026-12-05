@@ -41,7 +41,7 @@
 #include "sql/syntax.h"
 #include "sql/session/ob_local_session_var.h"
 #include "sql/engine/cmd/ob_partition_executor_utils.h"
-#include "share/ob_global_stat_proxy.h"
+#include "share/ob_core_table_cells.h"
 #include "rootserver/fork_table/ob_fork_table_util.h"
 #include "sql/resolver/ddl/ob_ddl_resolver.h"
 #include "sql/resolver/expr/ob_raw_expr_modify_column_name.h"
@@ -20527,8 +20527,16 @@ int ObDDLSQLTransaction::end(const bool commit)
     if (OB_UNLIKELY(final_schema_version <= 0)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ObGlobalStatProxy proxy(*this);
-      if (OB_FAIL(proxy.set_normal_schema_version(final_schema_version))) {
+      auto *connection = get_connection();
+      transaction::ObTxDesc *tx = nullptr;
+      ObTimeoutCtx timeout;
+      if (OB_ISNULL(connection)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(ObShareUtil::get_rs_default_timeout_ctx(timeout))) {
+      } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::catalog_transaction(*connection, tx))) {
+      } else if (OB_ISNULL(tx)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(publish_runtime_schema_version(*tx, timeout.get_abs_timeout(), final_schema_version))) {
       }
     }
   }

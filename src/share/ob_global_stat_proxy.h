@@ -54,7 +54,6 @@ public:
 
   virtual int set_core_schema_version(const int64_t core_schema_version);
   virtual int set_sys_schema_version(const int64_t sys_schema_version);
-  virtual int set_normal_schema_version(const int64_t normal_schema_version);
   static int select_snapshot_gc_scn_for_update_nowait(common::ObISQLClient &sql_client,
                                                SCN &snapshot_gc_scn);
   static int select_snapshot_gc_scn_for_update(common::ObISQLClient &sql_client,

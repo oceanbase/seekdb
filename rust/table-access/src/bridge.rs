@@ -559,7 +559,7 @@ pub(crate) mod ffi {
             column: &str,
             code: &mut i32,
         ) -> UniquePtr<EngineCell>;
-        fn find_cell(
+        fn lock_cell_if_present(
             self: Pin<&mut EngineStatement>,
             table: &str,
             row_id: i64,

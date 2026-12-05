@@ -1868,13 +1868,14 @@ std::unique_ptr<EngineCell> EngineStatement::lock_unique_cell(rust::Str table, r
   return open_cell(table, 0, column, Lookup::LockUnique, ret);
 }
 
-std::unique_ptr<EngineCell> EngineStatement::find_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
+std::unique_ptr<EngineCell> EngineStatement::lock_cell_if_present(
+    rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
 {
   if (row_id <= 0) {
     ret = OB_INVALID_ARGUMENT;
     return nullptr;
   }
-  return open_cell(table, row_id, column, Lookup::Find, ret);
+  return open_cell(table, row_id, column, Lookup::LockIfPresent, ret);
 }
 
 std::unique_ptr<EngineCell> EngineStatement::lock_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &ret) noexcept
@@ -1927,7 +1928,7 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
   }
   if (s.schema.get_rowkey_column_num() != 3 || s.slots[TABLE_NAME] != 0 || s.slots[ROW_ID] != 1 || s.slots[COLUMN_NAME] != 2) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (lookup != Lookup::Find && !s.present) {
+  } else if (lookup != Lookup::LockIfPresent && !s.present) {
     ret = OB_ITER_END;
   } else if (OB_FAIL(s.writer.prepare(OB_CORE_SCHEMA_VERSION))) {
   } else if (!s.present) {
@@ -1940,7 +1941,7 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
       s.row.storage_datums_[1].set_int(row_id);
       s.row.storage_datums_[2].set_string(column_copy);
     }
-  } else if (lookup != Lookup::Find) {
+  } else {
     ObDatumRow key;
     if (OB_FAIL(key.init(s.arena, 3))) {
     } else {

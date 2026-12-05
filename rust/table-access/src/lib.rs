@@ -185,7 +185,7 @@ impl Statement<'_> {
         ))
     }
 
-    /// Publish a positive integer floor in an exclusively managed catalog row.
+    /// Publish a positive integer floor under the physical cell's write lock.
     /// Preserve equal and larger values and insert the cell when it is absent.
     /// Storage conflicts are returned to the transaction owner.
     pub fn advance_integer(
@@ -202,7 +202,7 @@ impl Statement<'_> {
         let mut row = self
             .engine
             .as_mut()
-            .find_cell(table, row_id, column, &mut code);
+            .lock_cell_if_present(table, row_id, column, &mut code);
         checked(code)?;
         if row.is_null() {
             return Err(Error::Unexpected);

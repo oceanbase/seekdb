@@ -65,18 +65,6 @@ int ObGlobalStatProxy::set_sys_schema_version(const int64_t sys_schema_version)
   return ret;
 }
 
-int ObGlobalStatProxy::set_normal_schema_version(const int64_t normal_schema_version)
-{
-  int ret = OB_SUCCESS;
-  if (!is_valid() || normal_schema_version <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool is_incremental = true;
-    SET_ITEM("normal_schema_version", normal_schema_version, is_incremental);
-  }
-  return ret;
-}
-
 int read_snapshot_gc_scn(SCN &scn)
 {
   SCN value;
