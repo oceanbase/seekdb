@@ -23,6 +23,22 @@ namespace oceanbase
 {
 namespace share
 {
+struct DdlOperationBootstrapRow
+{
+  int64_t schema_version;
+  int64_t database_id;
+  int64_t table_id;
+  int64_t operation_type;
+};
+
+namespace schema
+{
+class ObTableSchema;
+}
+int insert_bootstrap_ddl_operations(const schema::ObTableSchema &schema,
+    const common::ObArrayWrap<DdlOperationBootstrapRow> &rows,
+    const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
+
 class ObLoadInnerTableSchemaInfo
 {
 public:
@@ -35,7 +51,7 @@ public:
       const uint64_t count = 0,
       const CoreTableBootstrapRow *core_rows = nullptr) : inner_table_id_(table_id), inner_table_name_(table_name),
     inner_table_column_names_(column_names), inner_table_table_ids_(table_ids), inner_table_rows_(rows),
-    row_count_(count), core_rows_(core_rows) {}
+    row_count_(count), core_rows_(core_rows), ddl_schema_(nullptr), ddl_rows_(nullptr) {}
   uint64_t get_inner_table_id() const { return inner_table_id_; }
   const char *get_inner_table_name() const { return inner_table_name_; }
   const char *get_inner_table_column_names() const { return inner_table_column_names_; }
@@ -44,6 +60,19 @@ public:
   common::ObArrayWrap<CoreTableBootstrapRow> get_core_rows() const
   {
     return common::ObArrayWrap<CoreTableBootstrapRow>(core_rows_, row_count_);
+  }
+  ObLoadInnerTableSchemaInfo(const schema::ObTableSchema &schema, const uint64_t *table_ids,
+      const DdlOperationBootstrapRow *rows, int64_t count)
+    : ObLoadInnerTableSchemaInfo(OB_ALL_DDL_OPERATION_TID, OB_ALL_DDL_OPERATION_TNAME,
+        nullptr, table_ids, nullptr, count)
+  {
+    ddl_schema_ = &schema;
+    ddl_rows_ = rows;
+  }
+  const schema::ObTableSchema *get_ddl_schema() const { return ddl_schema_; }
+  common::ObArrayWrap<DdlOperationBootstrapRow> get_ddl_rows() const
+  {
+    return common::ObArrayWrap<DdlOperationBootstrapRow>(ddl_rows_, row_count_);
   }
   int64_t get_row_count() const { return row_count_; }
   TO_STRING_KV(K(inner_table_id_), K(inner_table_name_), K(inner_table_column_names_), K(row_count_));
@@ -55,6 +84,8 @@ private:
   const char **inner_table_rows_;
   int64_t row_count_;
   const CoreTableBootstrapRow *core_rows_;
+  const schema::ObTableSchema *ddl_schema_;
+  const DdlOperationBootstrapRow *ddl_rows_;
 };
 
 } // end namespace share

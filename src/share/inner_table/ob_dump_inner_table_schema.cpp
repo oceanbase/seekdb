@@ -269,14 +269,21 @@ int ObInnerTableSchemaDumper::get_all_ddl_operation_info_(const ObIArray<schema:
     ObLoadInnerTableSchemaInfo &info)
 {
   int ret = OB_SUCCESS;
-  ObDMLSqlSplicer dml;
-  ObNotCoreTableLoadInfoConstructor constructor(OB_ALL_DDL_OPERATION_TNAME, OB_ALL_DDL_OPERATION_TID, allocator_);
-  for (int64_t i = 0; i < schema_ptrs.count() && OB_SUCC(ret); i++) {
-    ObTableSchema *table = nullptr;
-    dml.reset();
-    if (OB_ISNULL(table = schema_ptrs.at(i))) {
+  const int64_t count = schema_ptrs.count();
+  ObArrayWrap<uint64_t> table_ids;
+  ObArrayWrap<DdlOperationBootstrapRow> rows;
+  const ObTableSchema *ddl_schema = nullptr;
+  if (OB_FAIL(table_ids.allocate_array(allocator_, count))) {
+  } else if (OB_FAIL(rows.allocate_array(allocator_, count))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    const ObTableSchema *table = schema_ptrs.at(i);
+    if (OB_ISNULL(table)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
+      if (table->get_table_id() == OB_ALL_DDL_OPERATION_TID) {
+        ddl_schema = table;
+      }
       ObSchemaOperationType op_type;
       if (table->is_index_table()) {
         op_type = table->is_global_index_table() ? OB_DDL_CREATE_GLOBAL_INDEX : OB_DDL_CREATE_INDEX;
@@ -285,29 +292,17 @@ int ObInnerTableSchemaDumper::get_all_ddl_operation_info_(const ObIArray<schema:
       } else {
         op_type = OB_DDL_CREATE_TABLE;
       }
-      // modify here if change __all_ddl_operation schema
-      const int64_t line_begin = __LINE__;
-      OZ (dml.add_gmt_create());
-      OZ (dml.add_gmt_modified());
-      OZ (dml.add_column("schema_version", table->get_schema_version()));
-      OZ (dml.add_column("user_id", 0));
-      OZ (dml.add_column("database_id", table->get_database_id()));
-      OZ (dml.add_column("database_name", ""));
-      OZ (dml.add_column("column_id", 0));
-      OZ (dml.add_column("table_id", table->get_table_id()));
-      OZ (dml.add_column("table_name", ""));
-      OZ (dml.add_column("operation_type", op_type));
-      OZ (dml.add_column("ddl_stmt_str", ""));
-      const int64_t line_end = __LINE__;
-      if (OB_SUCC(ret) && table->get_table_id() == OB_ALL_DDL_OPERATION_TID && 
-          table->get_column_count() != line_end - line_begin - 1) {
-        ret = OB_ERR_UNEXPECTED;
-      }
-    }
-    if (FAILEDx(constructor.add_lines(table->get_table_id(), dml))) {
+      table_ids.at(i) = table->get_table_id();
+      rows.at(i) = {table->get_schema_version(), static_cast<int64_t>(table->get_database_id()),
+          static_cast<int64_t>(table->get_table_id()), op_type};
     }
   }
-  if (FAILEDx(constructor.get_load_info(info))) {
+  if (OB_SUCC(ret)) {
+    if (OB_ISNULL(ddl_schema)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      info = ObLoadInnerTableSchemaInfo(*ddl_schema, table_ids.get_data(), rows.get_data(), count);
+    }
   }
   return ret;
 }
