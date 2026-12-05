@@ -15,7 +15,8 @@
 //! Versioned system catalog reads and bootstrap publication.
 
 use crate::{
-    write_transaction, CatalogTable, Error, PrimaryKey, ProjectedRow, ReadStatement, Result,
+    write_transaction, CatalogTable, Error, FieldValue, PrimaryKey, ProjectedRow, ReadStatement,
+    Result, Statement,
 };
 
 use std::collections::HashMap;
@@ -71,108 +72,232 @@ pub struct TabletMapping {
     pub table: u64,
 }
 
-/// Write one batch of live mappings or one batch of history for a schema revision.
-/// The caller controls the transaction that also publishes the tablets.
-pub fn write_tablet_mappings(
-    statement: &mut crate::Statement<'_>,
+const LIVE_TABLETS: CatalogTable = CatalogTable::TabletMapping;
+const TABLET_HISTORY: CatalogTable = CatalogTable::TabletMappingHistory;
+
+#[derive(Clone, Copy)]
+struct TabletRow {
+    owner: FieldValue<'static>,
+    created: FieldValue<'static>,
+    modified: FieldValue<'static>,
+}
+
+impl TabletRow {
+    fn find(statement: &ReadStatement<'_>, tablet: i64) -> Result<Option<Self>> {
+        use FieldValue::{Integer, Null, TimestampMicros};
+        statement.get_key(
+            LIVE_TABLETS,
+            PrimaryKey::Integer(tablet),
+            &["table_id", "gmt_create", "gmt_modified"],
+            |row| {
+                Ok(Self {
+                    owner: row.integer(0)?.map_or(Null, Integer),
+                    created: row.timestamp_micros(1)?.map_or(Null, TimestampMicros),
+                    modified: row.timestamp_micros(2)?.map_or(Null, TimestampMicros),
+                })
+            },
+        )
+    }
+
+    fn fields(self, tablet: i64) -> [(&'static str, FieldValue<'static>); 4] {
+        [
+            ("tablet_id", FieldValue::Integer(tablet)),
+            ("table_id", self.owner),
+            ("gmt_create", self.created),
+            ("gmt_modified", self.modified),
+        ]
+    }
+
+    fn replace_owner(
+        self,
+        statement: &mut Statement<'_>,
+        layout: i64,
+        tablet: i64,
+        owner: FieldValue<'static>,
+        now: FieldValue<'static>,
+    ) -> Result<Self> {
+        let next = Self {
+            owner,
+            modified: now,
+            ..self
+        };
+        let before = self.fields(tablet);
+        let after = next.fields(tablet);
+        statement.update_tuple(
+            LIVE_TABLETS,
+            layout,
+            std::array::from_fn::<_, 4, _>(|i| (before[i].0, before[i].1, after[i].1)),
+        )?;
+        Ok(next)
+    }
+}
+
+fn positive_catalog_id(id: u64) -> Result<i64> {
+    i64::try_from(id)
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(Error::InvalidArgument)
+}
+
+/// Apply one current-mapping batch inside the caller's tablet publication transaction.
+pub fn upsert_tablet_mappings(
+    statement: &mut Statement<'_>,
     rows: impl ExactSizeIterator<Item = TabletMapping> + Clone,
-    history_version: Option<i64>,
 ) -> Result<()> {
-    use crate::FieldValue::{Integer, Null, TimestampMicros};
-    if rows.len() == 0 || history_version.is_some_and(|version| version <= 0) {
+    if rows.len() == 0 {
         return Err(Error::InvalidArgument);
     }
-    let catalog = if history_version.is_some() {
-        CatalogTable::TabletMappingHistory
-    } else {
-        CatalogTable::TabletMapping
-    };
-    let apply = |statement: &mut crate::Statement<'_>| {
-        let layout = crate::tables::live_table_version(&statement.reader(), catalog)?;
-        let now = TimestampMicros(timestamp_micros()?);
+    statement.retry_stale_write_once(|statement| {
+        let layout = crate::tables::live_table_version(&statement.reader(), LIVE_TABLETS)?;
+        let now = FieldValue::TimestampMicros(timestamp_micros()?);
         let mut written = HashMap::new();
-        if history_version.is_none() {
-            written.try_reserve(rows.len()).map_err(|_| Error::OutOfMemory)?;
-        }
+        written
+            .try_reserve(rows.len())
+            .map_err(|_| Error::OutOfMemory)?;
         for row in rows.clone() {
-            let tablet = i64::try_from(row.tablet).map_err(|_| Error::InvalidArgument)?;
-            let table = i64::try_from(row.table).map_err(|_| Error::InvalidArgument)?;
-            if tablet <= 0 || table <= 0 {
-                return Err(Error::InvalidArgument);
-            }
-            let key = Integer(tablet);
-            let owner = Integer(table);
-            if let Some(version) = history_version {
-                statement.insert_tuple(
-                    catalog,
-                    layout,
-                    [
-                        ("tablet_id", key),
-                        ("schema_version", Integer(version)),
-                        ("table_id", owner),
-                        ("is_deleted", Integer(0)),
-                        ("gmt_create", now),
-                        ("gmt_modified", now),
-                    ],
-                )?;
-            } else {
-                // Repeated input keys see earlier writes from this batch even
-                // when the statement snapshot precedes the first write.
-                let previous = written.get(&tablet).copied();
-                let existing = match previous {
-                    Some(existing) => Some(existing),
-                    None => statement.reader().get_key(
-                        catalog,
-                        PrimaryKey::Integer(tablet),
-                        &["table_id", "gmt_create", "gmt_modified"],
-                        |old| {
-                            Ok((
-                                old.integer(0)?.map_or(Null, Integer),
-                                old.timestamp_micros(1)?.map_or(Null, TimestampMicros),
-                                old.timestamp_micros(2)?.map_or(Null, TimestampMicros),
-                            ))
-                        },
-                    )?,
-                };
-                let times = match existing {
-                    None => {
-                        statement.insert_tuple(
-                            catalog,
-                            layout,
-                            [("tablet_id", key), ("table_id", owner), ("gmt_create", now), ("gmt_modified", now)],
-                        )?;
-                        (now, now)
+            let tablet = positive_catalog_id(row.tablet)?;
+            let owner = FieldValue::Integer(positive_catalog_id(row.table)?);
+            // Repeated input keys observe earlier writes irrespective of the snapshot.
+            let previous = written.get(&tablet).copied();
+            let existing = match previous {
+                Some(existing) => Some(existing),
+                None => TabletRow::find(&statement.reader(), tablet)?,
+            };
+            let current = match existing {
+                None => {
+                    let row = TabletRow {
+                        owner,
+                        created: now,
+                        modified: now,
+                    };
+                    statement.insert_tuple(LIVE_TABLETS, layout, row.fields(tablet))?;
+                    row
+                }
+                Some(old) if old.owner != owner => {
+                    old.replace_owner(statement, layout, tablet, owner, now)?
+                }
+                Some(old) => {
+                    if previous.is_none() {
+                        statement.lock_integer_keys(LIVE_TABLETS, &[[tablet]])?;
                     }
-                    Some((old_owner, created, modified)) if old_owner != owner => {
-                        statement.update_tuple(
-                            catalog,
-                            layout,
-                            [
-                                ("tablet_id", key, key),
-                                ("table_id", old_owner, owner),
-                                ("gmt_create", created, created),
-                                ("gmt_modified", modified, now),
-                            ],
-                        )?;
-                        (created, now)
-                    }
-                    Some((_, created, modified)) => {
-                        if previous.is_none() {
-                            statement.lock_integer_keys(catalog, &[[tablet]])?;
-                        }
-                        (created, modified)
-                    }
-                };
-                written.insert(tablet, (owner, times.0, times.1));
+                    old
+                }
+            };
+            written.insert(tablet, current);
+        }
+        Ok(())
+    })
+}
+
+/// Replace the owner of an existing tablet. A matching owner still takes a row lock.
+/// An absent or unchanged mapping reports zero changed rows.
+pub fn replace_tablet_owner(
+    statement: &mut Statement<'_>,
+    tablet: u64,
+    table: u64,
+) -> Result<bool> {
+    let tablet = positive_catalog_id(tablet)?;
+    if table == u64::MAX {
+        return Err(Error::InvalidArgument);
+    }
+    let owner = FieldValue::Integer(table as i64);
+    statement.retry_stale_write_once(|statement| {
+        let Some(old) = TabletRow::find(&statement.reader(), tablet)? else {
+            return Ok(false);
+        };
+        if old.owner == owner {
+            statement.lock_integer_keys(LIVE_TABLETS, &[[tablet]])?;
+            return Ok(false);
+        }
+        let layout = crate::tables::live_table_version(&statement.reader(), LIVE_TABLETS)?;
+        let now = FieldValue::TimestampMicros(timestamp_micros()?);
+        old.replace_owner(statement, layout, tablet, owner, now)?;
+        Ok(true)
+    })
+}
+
+/// Erase existing mapping keys under one storage statement.
+/// Sort and deduplicate the keys so repeated or missing inputs do not produce writes.
+pub fn delete_tablet_mappings(statement: &mut Statement<'_>, tablets: &[u64]) -> Result<()> {
+    if tablets.is_empty() {
+        return Err(Error::InvalidArgument);
+    }
+    let mut keys = Vec::new();
+    keys.try_reserve_exact(tablets.len())
+        .map_err(|_| Error::OutOfMemory)?;
+    for &tablet in tablets {
+        keys.push(positive_catalog_id(tablet)?);
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    statement.retry_stale_write_once(|statement| {
+        let layout = crate::tables::live_table_version(&statement.reader(), LIVE_TABLETS)?;
+        for &tablet in &keys {
+            if let Some(old) = TabletRow::find(&statement.reader(), tablet)? {
+                statement.delete_tuple(LIVE_TABLETS, layout, old.fields(tablet))?;
             }
         }
         Ok(())
-    };
-    if history_version.is_some() {
-        statement.with_savepoint(apply)
-    } else {
-        statement.retry_stale_write_once(apply)
+    })
+}
+
+/// Append the mapping of each tablet at the published schema version.
+pub fn append_tablet_mapping_history(
+    statement: &mut Statement<'_>,
+    version: i64,
+    rows: impl ExactSizeIterator<Item = TabletMapping>,
+) -> Result<()> {
+    let keys = rows.map(|row| {
+        Ok((
+            positive_catalog_id(row.tablet)?,
+            positive_catalog_id(row.table)?,
+        ))
+    });
+    append_tablet_history(statement, version, keys, false)
+}
+
+/// Record a deletion for each tablet at the published schema version.
+pub fn append_tablet_tombstones(
+    statement: &mut Statement<'_>,
+    version: i64,
+    tablets: &[u64],
+) -> Result<()> {
+    let rows = tablets
+        .iter()
+        .map(|&tablet| Ok((positive_catalog_id(tablet)?, -1)));
+    append_tablet_history(statement, version, rows, true)
+}
+
+fn append_tablet_history(
+    statement: &mut Statement<'_>,
+    version: i64,
+    rows: impl ExactSizeIterator<Item = Result<(i64, i64)>>,
+    deleted: bool,
+) -> Result<()> {
+    use FieldValue::{Integer, TimestampMicros};
+    if version <= 0 || rows.len() == 0 {
+        return Err(Error::InvalidArgument);
     }
+    statement.with_savepoint(|statement| {
+        let layout = crate::tables::live_table_version(&statement.reader(), TABLET_HISTORY)?;
+        let now = TimestampMicros(timestamp_micros()?);
+        for row in rows {
+            let (tablet, table) = row?;
+            statement.insert_tuple(
+                TABLET_HISTORY,
+                layout,
+                [
+                    ("tablet_id", Integer(tablet)),
+                    ("schema_version", Integer(version)),
+                    ("table_id", Integer(table)),
+                    ("is_deleted", Integer(i64::from(deleted))),
+                    ("gmt_create", now),
+                    ("gmt_modified", now),
+                ],
+            )?;
+        }
+        Ok(())
+    })
 }
 
 /// One DDL journal record. Text fields retain the caller's bytes.

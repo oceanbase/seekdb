@@ -93,6 +93,7 @@ public:
       const common::ObIArray<uint64_t> &columns, common::ObIAllocator &arena);
   int prepare(int64_t runtime_schema_version);
   int insert(blocksstable::ObDatumRow &row);
+  int erase(blocksstable::ObDatumRow &row);
   int update(blocksstable::ObDatumRow &before, blocksstable::ObDatumRow &after,
       const common::ObIArray<uint64_t> &updated_columns);
   int put(blocksstable::ObDatumRow &row);
@@ -152,6 +153,17 @@ int CoreTableRowWriter::insert(ObDatumRow &row)
   int64_t affected = 0;
   const int ret = dml_->insert_rows(schema_.get_tablet_id(), statement_.tx, execution_, columns_, &rows, affected);
   return single_row_result(ret, affected);
+}
+
+int CoreTableRowWriter::erase(ObDatumRow &row)
+{
+  if (dml_ == nullptr) {
+    return OB_NOT_INIT;
+  }
+  row.row_flag_.set_flag(ObDmlFlag::DF_DELETE);
+  ObSingleDatumRowIteratorWrapper rows(&row);
+  int64_t affected = 0;
+  return dml_->delete_rows(schema_.get_tablet_id(), statement_.tx, execution_, columns_, &rows, affected);
 }
 
 int CoreTableRowWriter::put(ObDatumRow &row)
@@ -1698,10 +1710,22 @@ static int encode_write_field(const ObColumnSchemaV2 &column, const WriteField &
 int32_t EngineStatement::insert_tuple(uint64_t table_id, int64_t version,
     rust::Slice<const WriteField> fields) noexcept
 {
+  return write_tuple(table_id, version, fields, TupleWrite::Insert);
+}
+
+int32_t EngineStatement::delete_tuple(uint64_t table_id, int64_t version,
+    rust::Slice<const WriteField> fields) noexcept
+{
+  return write_tuple(table_id, version, fields, TupleWrite::Delete);
+}
+
+int32_t EngineStatement::write_tuple(uint64_t table_id, int64_t version,
+    rust::Slice<const WriteField> fields, TupleWrite operation) noexcept
+{
   if (version <= 0 || fields.empty()) {
     return OB_INVALID_ARGUMENT;
   }
-  ObArenaAllocator arena("CatalogInsert");
+  ObArenaAllocator arena(operation == TupleWrite::Insert ? "CatalogInsert" : "CatalogDelete");
   ObTableSchema schema(&arena);
   ObSEArray<ObColDesc, 16> descriptors;
   ObSEArray<uint64_t, 16> columns;
@@ -1738,7 +1762,7 @@ int32_t EngineStatement::insert_tuple(uint64_t table_id, int64_t version,
     }
     if (OB_SUCC(ret)) {
       touched_storage_ = true;
-      ret = writer.insert(row);
+      ret = operation == TupleWrite::Insert ? writer.insert(row) : writer.erase(row);
     }
   }
   return ret;

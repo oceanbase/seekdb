@@ -600,6 +600,12 @@ pub(crate) mod ffi {
             version: i64,
             fields: &[WriteField],
         ) -> i32;
+        fn delete_tuple(
+            self: Pin<&mut EngineStatement>,
+            table: u64,
+            version: i64,
+            fields: &[WriteField],
+        ) -> i32;
         fn update_tuple(
             self: Pin<&mut EngineStatement>,
             table_id: u64,
@@ -803,7 +809,20 @@ pub(crate) mod ffi {
             version: i64,
             rows: &[TabletMapping],
         ) -> i32;
-        fn upsert_tablet_mappings(engine: Pin<&mut EngineStatement>, rows: &[TabletMapping]) -> i32;
+        fn upsert_tablet_mappings(engine: Pin<&mut EngineStatement>, rows: &[TabletMapping])
+            -> i32;
+        fn delete_tablet_mappings(engine: Pin<&mut EngineStatement>, tablets: &[u64]) -> i32;
+        fn append_tablet_tombstones(
+            engine: Pin<&mut EngineStatement>,
+            version: i64,
+            tablets: &[u64],
+        ) -> i32;
+        fn replace_tablet_owner(
+            engine: Pin<&mut EngineStatement>,
+            tablet: u64,
+            table: u64,
+            changed: &mut bool,
+        ) -> i32;
         fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn load_change_stream_progress(value: &mut u64) -> i32;
@@ -1984,21 +2003,13 @@ fn write_mock_parent_in(
     publish(write_mock_parent(engine, parent), found)
 }
 
-fn write_tablet_mappings(
-    engine: Pin<&mut ffi::EngineStatement>,
+fn tablet_mappings(
     rows: &[ffi::TabletMapping],
-    version: Option<i64>,
-) -> i32 {
-    crate::catalog::write_tablet_mappings(
-        &mut crate::Statement { engine },
-        rows.iter().map(|row| crate::catalog::TabletMapping {
-            tablet: row.tablet,
-            table: row.table,
-        }),
-        version,
-    )
-    .err()
-    .map_or(0, Error::code)
+) -> impl ExactSizeIterator<Item = crate::catalog::TabletMapping> + Clone + '_ {
+    rows.iter().map(|row| crate::catalog::TabletMapping {
+        tablet: row.tablet,
+        table: row.table,
+    })
 }
 
 fn append_tablet_mapping_history(
@@ -2006,11 +2017,50 @@ fn append_tablet_mapping_history(
     version: i64,
     rows: &[ffi::TabletMapping],
 ) -> i32 {
-    write_tablet_mappings(engine, rows, Some(version))
+    crate::catalog::append_tablet_mapping_history(
+        &mut crate::Statement { engine },
+        version,
+        tablet_mappings(rows),
+    )
+    .err()
+    .map_or(0, Error::code)
 }
 
-fn upsert_tablet_mappings(engine: Pin<&mut ffi::EngineStatement>, rows: &[ffi::TabletMapping]) -> i32 {
-    write_tablet_mappings(engine, rows, None)
+fn upsert_tablet_mappings(
+    engine: Pin<&mut ffi::EngineStatement>,
+    rows: &[ffi::TabletMapping],
+) -> i32 {
+    crate::catalog::upsert_tablet_mappings(&mut crate::Statement { engine }, tablet_mappings(rows))
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn delete_tablet_mappings(engine: Pin<&mut ffi::EngineStatement>, tablets: &[u64]) -> i32 {
+    crate::catalog::delete_tablet_mappings(&mut crate::Statement { engine }, tablets)
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn append_tablet_tombstones(
+    engine: Pin<&mut ffi::EngineStatement>,
+    version: i64,
+    tablets: &[u64],
+) -> i32 {
+    crate::catalog::append_tablet_tombstones(&mut crate::Statement { engine }, version, tablets)
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn replace_tablet_owner(
+    engine: Pin<&mut ffi::EngineStatement>,
+    tablet: u64,
+    table: u64,
+    changed: &mut bool,
+) -> i32 {
+    publish(
+        crate::catalog::replace_tablet_owner(&mut crate::Statement { engine }, tablet, table),
+        changed,
+    )
 }
 
 fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32 {

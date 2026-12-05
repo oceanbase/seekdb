@@ -19,8 +19,7 @@
 #include "ob_tablet_drop.h"
 #include "common/mysqlclient/ob_isql_connection.h"
 #include "share/ob_share_util.h"
-#include "share/tablet/ob_tablet_mapping_operator.h"
-#include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
+#include "rootserver/ob_tablet_catalog.h"
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "storage/tx/ob_multi_data_source.h"
 
@@ -221,9 +220,7 @@ int ObTabletDrop::execute()
     ret = OB_INVALID_ARGUMENT;
   } else {
     obcall::ObBatchRemoveTabletArg arg;
-    if (OB_FAIL(share::ObTabletMappingTableOperator::batch_remove(trans_, *tablet_ids_))) {
-    } else if (OB_FAIL(share::ObTabletToTableHistoryOperator::drop_tablet_to_table_history(
-                       trans_, schema_version_, *tablet_ids_))) {
+    if (OB_FAIL(tablet_catalog::record_drop(trans_, schema_version_, *tablet_ids_))) {
     } else if (OB_FAIL(arg.init(*tablet_ids_))) {
     } else {
       LOG_INFO("generate remove arg", K(arg), K(lbt()), KPC(tablet_ids_));

@@ -73,6 +73,7 @@ public:
   int32_t renew_snapshot_for_retry(bool &renewed) noexcept;
   int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
   int32_t insert_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
+  int32_t delete_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
   int32_t update_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> before,
       rust::Slice<const WriteField> after, rust::Slice<const ColumnName> changed) noexcept;
   int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;
@@ -83,6 +84,8 @@ public:
   std::unique_ptr<EngineCell> lock_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
 
 private:
+  enum class TupleWrite { Insert, Delete };
+  int32_t write_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields, TupleWrite operation) noexcept;
   enum class Lookup { Find, Lock, LockUnique };
   std::unique_ptr<EngineCell> open_cell(rust::Str table, int64_t row_id, rust::Str column, Lookup lookup, int32_t &code) noexcept;
   transaction::ObTxDesc &tx_;

@@ -380,7 +380,6 @@ SHARE_UNITY_GROUPS = [
             "src/share/tablet/ob_tablet_table_operator.cpp",
             "src/share/tablet/ob_tablet_table_iterator.cpp",
             "src/share/tablet/ob_tablet_meta_table_storage.cpp",
-            "src/share/tablet/ob_tablet_to_table_history_operator.cpp",
         ],
     ),
     struct(

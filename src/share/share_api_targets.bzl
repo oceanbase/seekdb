@@ -568,7 +568,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "tablet/ob_tablet_read_mode.h",
             "tablet/ob_tablet_table_iterator.h",
             "tablet/ob_tablet_table_operator.h",
-            "tablet/ob_tablet_to_table_history_operator.h",
         ],
         deps = [
             ":compaction_runtime",

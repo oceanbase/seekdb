@@ -200,6 +200,21 @@ impl Statement<'_> {
         )
     }
 
+    /// Delete one tuple using its complete physical before image.
+    fn delete_tuple<const N: usize>(
+        &mut self,
+        table: CatalogTable,
+        version: i64,
+        fields: [(&str, FieldValue<'_>); N],
+    ) -> Result<()> {
+        let fields = fields.map(Into::into);
+        checked(
+            self.engine
+                .as_mut()
+                .delete_tuple(table as u64, version, &fields),
+        )
+    }
+
     /// Update an existing tuple from its complete before and after images.
     fn update_tuple<const N: usize>(
         &mut self,

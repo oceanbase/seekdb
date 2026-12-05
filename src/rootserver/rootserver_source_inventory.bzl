@@ -42,6 +42,7 @@ ROOTSERVER_UNITY_GROUPS = [
         srcs = [
             "src/rootserver/ob_root_minor_freeze.cpp",
             "src/rootserver/ob_table_creator.cpp",
+            "src/rootserver/ob_tablet_catalog.cpp",
             "src/rootserver/ob_tablet_creator.cpp",
             "src/rootserver/ob_tablet_drop.cpp",
         ],
