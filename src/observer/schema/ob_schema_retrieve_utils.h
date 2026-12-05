@@ -71,19 +71,6 @@ public:
 };
 
 template<typename TABLE_SCHEMA>
-class ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObConstraint>
-{
-public:
-  static int64_t get_schema_id(const ObConstraint &s);
-  template<typename T>
-  static int fill_current(
-      const bool check_deleted,
-      T &result, ObConstraint &p,
-      bool &is_deleted);
-  static int add_schema(TABLE_SCHEMA &table_schema, ObConstraint &schema);
-};
-
-template<typename TABLE_SCHEMA>
 class ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObPartition>
 {
 public:
@@ -276,14 +263,6 @@ public:
                                     T &result,
                                     common::ObArray<ObTableSchema *> &table_schema_array);
   template<typename T>
-  static int retrieve_constraint(const bool check_deleted,
-                                 T &result,
-                                 common::ObArray<ObTableSchema *> &table_schema_array);
-
-  template<typename T>
-  static int retrieve_constraint_column_info(T &result, ObConstraint *&cst);
-
-  template<typename T>
   static int retrieve_aux_tables(T &result,
                                  ObIArray<ObAuxTableMetaInfo> &aux_tables);
 
@@ -408,13 +387,6 @@ public:
   template<typename T>
   static int fill_column_schema(const bool check_deleted, T &result,
                                 ObColumnSchemaV2 &column, bool &is_deleted);
-
-  template<typename T>
-  static int fill_constraint(const bool check_deleted, T &result,
-                             ObConstraint &constraint, bool &is_deleted);
-
-  template<typename T>
-  static int fill_constraint_column_info(T &result, uint64_t &column_id, bool &is_deleted);
 
   template<typename T>
   static int fill_base_part_info(const bool check_deleted,

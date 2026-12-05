@@ -130,6 +130,17 @@ pub(crate) mod ffi {
         triggers: Vec<u64>,
     }
 
+    struct ConstraintOwnerRecord {
+        table: u64,
+        rows: Vec<ConstraintRecord>,
+    }
+
+    struct CatalogBatchRecord {
+        layouts: Vec<TableLayoutRecord>,
+        topologies: Vec<CatalogTopology>,
+        constraints: Vec<ConstraintOwnerRecord>,
+    }
+
     enum SchemaHistoryObject {
         Table,
         Database,
@@ -638,11 +649,13 @@ pub(crate) mod ffi {
             ids: &[u64],
             rows: &mut Vec<SimpleTableRecord>,
         ) -> i32;
-        fn read_committed_table_layout(
+        fn read_committed_catalog_batch(
             deadline: i64,
             version: i64,
             ids: &[u64],
-            records: &mut Vec<TableLayoutRecord>,
+            relation_owners: &[u64],
+            preloaded_partitions: &[PartitionOwner],
+            result: &mut CatalogBatchRecord,
         ) -> i32;
         fn read_committed_partition_topologies(
             deadline: i64,
@@ -860,21 +873,49 @@ impl From<crate::layout::Layout> for ffi::TableLayoutRecord {
     }
 }
 
-fn read_committed_table_layout(
+fn read_committed_catalog_batch(
     deadline: i64,
     cutoff: i64,
     ids: &[u64],
-    records: &mut Vec<ffi::TableLayoutRecord>,
+    relation_owners: &[u64],
+    preloaded_partitions: &[ffi::PartitionOwner],
+    result: &mut ffi::CatalogBatchRecord,
 ) -> i32 {
-    let layouts = crate::read::read_transaction_before(deadline, |statement| {
-        crate::layout::read_layouts(statement, cutoff, ids)
+    let preloaded: Vec<_> = preloaded_partitions.iter().map(Into::into).collect();
+    let batch = crate::read::read_transaction_before(deadline, |statement| {
+        crate::layout::read_batch(statement, cutoff, ids, relation_owners, &preloaded)
     });
-    match layouts {
-        Ok(layouts) => {
-            *records = layouts.into_iter().map(Into::into).collect();
+    match batch {
+        Ok(batch) => {
+            result.layouts = batch.layouts.into_iter().map(Into::into).collect();
+            result.topologies = batch.topologies.into_iter().map(Into::into).collect();
+            result.constraints = batch
+                .constraints
+                .into_iter()
+                .map(|(table, rows)| ffi::ConstraintOwnerRecord {
+                    table,
+                    rows: rows.into_iter().map(Into::into).collect(),
+                })
+                .collect();
             0
         }
         Err(error) => error.code(),
+    }
+}
+
+impl From<&ffi::PartitionOwner> for crate::partitions::Table {
+    fn from(owner: &ffi::PartitionOwner) -> Self {
+        Self {
+            id: owner.table,
+            truncate_version: owner.truncate_version,
+            layout: if owner.level == 2 {
+                crate::partitions::Layout::Subpartitioned {
+                    template: owner.template_flags > 0,
+                }
+            } else {
+                crate::partitions::Layout::Partitioned
+            },
+        }
     }
 }
 
@@ -917,24 +958,9 @@ fn read_committed_partition_topologies(
     owners: &[ffi::PartitionOwner],
     records: &mut Vec<ffi::CatalogTopology>,
 ) -> i32 {
-    use crate::partitions::{read_topologies, Layout, Table};
-
-    let tables: Vec<_> = owners
-        .iter()
-        .map(|owner| Table {
-            id: owner.table,
-            truncate_version: owner.truncate_version,
-            layout: if owner.level == 2 {
-                Layout::Subpartitioned {
-                    template: owner.template_flags > 0,
-                }
-            } else {
-                Layout::Partitioned
-            },
-        })
-        .collect();
+    let tables: Vec<_> = owners.iter().map(Into::into).collect();
     let result = crate::read::read_transaction_before(deadline, |statement| {
-        read_topologies(statement, cutoff, &tables)
+        crate::partitions::read_topologies(statement, cutoff, &tables)
     });
     match result {
         Ok(topologies) => {
@@ -1024,7 +1050,8 @@ fn read_ddl_object_in(
     result: &mut ffi::CatalogObjectRecord,
 ) -> i32 {
     let statement = crate::ReadStatement::new(engine);
-    let record = crate::layout::read_ddl_object(&statement, id, dependency_table, include_constraints);
+    let record =
+        crate::layout::read_ddl_object(&statement, id, dependency_table, include_constraints);
     publish(record.map(Into::into), result)
 }
 
@@ -1032,7 +1059,10 @@ impl From<crate::layout::ObjectCatalog> for ffi::CatalogObjectRecord {
     fn from(object: crate::layout::ObjectCatalog) -> Self {
         let columns = object.layout.columns;
         let (layouts, tombstone_columns) = if let Some(table) = object.layout.table {
-            (vec![crate::layout::Layout { table, columns }.into()], Vec::new())
+            (
+                vec![crate::layout::Layout { table, columns }.into()],
+                Vec::new(),
+            )
         } else {
             (Vec::new(), columns.into_iter().map(Into::into).collect())
         };

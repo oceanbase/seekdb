@@ -377,25 +377,9 @@ private:
   int load_core_table_schemas(const CoreTableScan &scan, int64_t version, common::ObArray<ObTableSchema> &tables);
 
   // get schemas of sys tables and user tables, read from schema related core tables
-  int get_not_core_table_schemas(const ObRefreshSchemaStatus &schema_status,
-              const int64_t schema_version,
-              const common::ObArray<uint64_t> &table_ids,
-              common::ObISQLClient &sql_client,
-              common::ObIAllocator &allocator,
-              common::ObArray<ObTableSchema *> &not_core_schemas);
-
-  int fetch_all_constraint_info_ignore_inner_table(const ObRefreshSchemaStatus &schema_status,
-                                                   const int64_t schema_version,
-                                                   common::ObISQLClient &sql_client,
-                                                   common::ObArray<ObTableSchema *> &table_schema_array,
-                                                   const uint64_t *table_ids = NULL,
-                                                   const int64_t table_ids_size = 0);
-  int fetch_all_constraint_info(const ObRefreshSchemaStatus &schema_status,
-                                const int64_t schema_version,
-                            common::ObISQLClient &sql_client,
-                            common::ObArray<ObTableSchema *> &table_schema_array,
-                            const uint64_t *table_ids = NULL,
-                            const int64_t table_ids_size = 0);
+  int get_not_core_table_schemas(const int64_t schema_version,
+      const common::ObArray<uint64_t> &table_ids, common::ObIAllocator &allocator,
+      common::ObArray<ObTableSchema *> &not_core_schemas);
 
   int fetch_runtime_info(const int64_t schema_version,
                             common::ObISQLClient &client,
@@ -422,11 +406,6 @@ private:
                                 common::ObIAllocator &allocator,
                                 ObTableSchema *&table_schema);
 
-  int fetch_constraint_column_info(const ObRefreshSchemaStatus &schema_status,
-                                   const uint64_t table_id,
-                                   const int64_t schema_version,
-                                   common::ObISQLClient &sql_client,
-                                   ObConstraint *&cst);
   template<typename TABLE_SCHEMA>
   int fetch_foreign_key_info(const ObRefreshSchemaStatus &schema_status,
                              const uint64_t table_id,

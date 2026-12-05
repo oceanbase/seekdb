@@ -19,11 +19,10 @@ use std::collections::HashMap;
 use crate::read::copy_text;
 use crate::{CatalogTable, Error, ProjectedRow, ReadStatement, Result};
 
+const CONSTRAINT_HISTORY_FIELDS: &[&str] =
+    &["constraint_id", "schema_version", "is_deleted", "table_id"];
+
 const CONSTRAINT_FIELDS: &[&str] = &[
-    "constraint_id",
-    "schema_version",
-    "is_deleted",
-    "table_id",
     "constraint_name",
     "check_expr",
     "constraint_type",
@@ -53,7 +52,7 @@ impl Relation {
     ) -> Result<()> {
         let owner = i64::try_from(owner).map_err(|_| Error::InvalidData)?;
         let fields: &[&str] = match self {
-            Self::Constraint => &CONSTRAINT_FIELDS[..4],
+            Self::Constraint => CONSTRAINT_HISTORY_FIELDS,
             Self::ForeignKey => &[
                 "foreign_key_id",
                 "schema_version",
@@ -175,6 +174,7 @@ pub fn table_relation_names(
         "child_table_id",
         "foreign_key_name",
     ];
+    let constraint_name_fields = [CONSTRAINT_HISTORY_FIELDS, &CONSTRAINT_FIELDS[..1]].concat();
     for (kind, table, prefix, fields) in [
         (
             Relation::ForeignKey,
@@ -186,7 +186,7 @@ pub fn table_relation_names(
             Relation::Constraint,
             CatalogTable::ConstraintHistory,
             constraint_prefix,
-            &CONSTRAINT_FIELDS[..5],
+            &constraint_name_fields,
         ),
     ] {
         for history in owners.values_mut() {
@@ -393,41 +393,78 @@ pub fn constraints(
     owner: u64,
     version: i64,
 ) -> Result<Vec<Constraint>> {
+    read_constraints(statement, owner, version, false)
+}
+
+pub(crate) fn batch_constraints(
+    statement: &ReadStatement<'_>,
+    owner: u64,
+    version: i64,
+) -> Result<Vec<Constraint>> {
+    read_constraints(statement, owner, version, version == i64::MAX)
+}
+
+fn read_constraints(
+    statement: &ReadStatement<'_>,
+    owner: u64,
+    version: i64,
+    current: bool,
+) -> Result<Vec<Constraint>> {
     let owner = i64::try_from(owner).map_err(|_| Error::InvalidArgument)?;
     let mut result = Vec::new();
-    Relation::Constraint.visit_history(
-        statement,
-        owner,
-        version,
-        CONSTRAINT_FIELDS,
-        |id, revision, row| {
-            let kind = row.integer(6)?.unwrap_or(0);
-            let validation = row.integer(9)?.unwrap_or(1);
-            let name_origin = row.integer(10)?.unwrap_or(0);
-            // Persisted kinds run from unspecified through NOT NULL. Validation
-            // and name origin are three-state codes in the schema catalog.
-            if !(0..=4).contains(&kind)
-                || !(0..=2).contains(&validation)
-                || !(0..=2).contains(&name_origin)
-            {
-                return Err(Error::InvalidData);
-            }
-            result.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
-            result.push(Constraint {
-                id,
-                version: revision,
-                name: copy_text(row.bytes(4)?.ok_or(Error::NullValue)?)?,
-                expression: copy_text(row.bytes(5)?.ok_or(Error::NullValue)?)?,
-                kind,
-                rely: row.integer(7)?.unwrap_or(0) != 0,
-                enabled: row.integer(8)?.unwrap_or(1) != 0,
-                validation,
-                name_origin,
-                columns: Vec::new(),
-            });
-            Ok(())
-        },
-    )?;
+    let mut collect = |id, revision, row: ProjectedRow<'_>, offset| {
+        let kind = row.integer(offset + 2)?.unwrap_or(0);
+        let validation = row.integer(offset + 5)?.unwrap_or(1);
+        let name_origin = row.integer(offset + 6)?.unwrap_or(0);
+        // Persisted kinds run from unspecified through NOT NULL. Validation
+        // and name origin are three-state codes in the schema catalog.
+        if !(0..=4).contains(&kind)
+            || !(0..=2).contains(&validation)
+            || !(0..=2).contains(&name_origin)
+        {
+            return Err(Error::InvalidData);
+        }
+        result.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+        result.push(Constraint {
+            id,
+            version: revision,
+            name: copy_text(row.bytes(offset)?.ok_or(Error::NullValue)?)?,
+            expression: copy_text(row.bytes(offset + 1)?.ok_or(Error::NullValue)?)?,
+            kind,
+            rely: row.integer(offset + 3)?.unwrap_or(0) != 0,
+            enabled: row.integer(offset + 4)?.unwrap_or(1) != 0,
+            validation,
+            name_origin,
+            columns: Vec::new(),
+        });
+        Ok(())
+    };
+    if current {
+        let key = &CONSTRAINT_HISTORY_FIELDS[..2];
+        let fields = [key, CONSTRAINT_FIELDS].concat();
+        statement.scan_descending(
+            CatalogTable::ConstraintDefinitions,
+            Some(owner),
+            &fields,
+            |row| {
+                let id = row.integer(0)?.ok_or(Error::Unexpected)?;
+                let revision = row.integer(1)?.ok_or(Error::Unexpected)?;
+                if id <= 0 || revision <= 0 {
+                    return Err(Error::InvalidData);
+                }
+                collect(id as u64, revision, row, key.len())
+            },
+        )?;
+    } else {
+        let fields = [CONSTRAINT_HISTORY_FIELDS, CONSTRAINT_FIELDS].concat();
+        Relation::Constraint.visit_history(
+            statement,
+            owner,
+            version,
+            &fields,
+            |id, revision, row| collect(id, revision, row, CONSTRAINT_HISTORY_FIELDS.len()),
+        )?;
+    }
     if result.is_empty() {
         return Ok(result);
     }

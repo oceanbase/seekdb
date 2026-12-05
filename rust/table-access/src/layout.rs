@@ -36,6 +36,61 @@ pub struct ObjectCatalog {
     pub triggers: Vec<u64>,
 }
 
+pub struct CatalogBatch {
+    pub layouts: Vec<Layout>,
+    pub topologies: Vec<partitions::Topology>,
+    pub constraints: Vec<(u64, Vec<relations::Constraint>)>,
+}
+
+/// Read one publication batch at the same physical snapshot. During bootstrap
+/// layouts are supplied by the caller and only their dependent rows are read.
+pub fn read_batch(
+    statement: &ReadStatement<'_>,
+    cutoff: i64,
+    ids: &[u64],
+    relation_owners: &[u64],
+    preloaded: &[partitions::Table],
+) -> Result<CatalogBatch> {
+    let layouts = read_layouts(statement, cutoff, ids)?;
+    let mut partitioned = preloaded.to_vec();
+    let mut owners = relation_owners.to_vec();
+    owners.sort_unstable();
+    owners.dedup();
+    for layout in &layouts {
+        let table = &layout.table;
+        // View table kinds never have physical partitions.
+        const SYSTEM_VIEW: i64 = 1;
+        const USER_VIEW: i64 = 4;
+        if owners.binary_search(&table.table_id).is_ok()
+            && !matches!(table.table_type, SYSTEM_VIEW | USER_VIEW)
+            && matches!(table.part_level, 1 | 2)
+        {
+            if let Some(spec) = partition_spec(table)? {
+                partitioned.push(spec);
+            }
+        }
+    }
+    let topologies = partitions::read_topologies(statement, cutoff, &partitioned)?;
+    let mut constraints = Vec::new();
+    for id in owners.into_iter().rev() {
+        if ids.is_empty()
+            || layouts
+                .binary_search_by(|layout| id.cmp(&layout.table.table_id))
+                .is_ok()
+        {
+            let rows = relations::batch_constraints(statement, id, cutoff)?;
+            if !rows.is_empty() {
+                constraints.push((id, rows));
+            }
+        }
+    }
+    Ok(CatalogBatch {
+        layouts,
+        topologies,
+        constraints,
+    })
+}
+
 /// Assemble a single catalog object from the caller's statement snapshot.
 /// Bootstrap dependency tables load only their table and column definitions.
 pub fn read_object(
@@ -115,6 +170,12 @@ fn read_topology(
     if table.truncate_version > cutoff {
         return Err(Error::Unexpected);
     }
+    partition_spec(table)?
+        .map(|table| partitions::historical_topology(statement, cutoff, table))
+        .transpose()
+}
+
+fn partition_spec(table: &Table) -> Result<Option<partitions::Table>> {
     let layout = match table.part_level {
         0 => return Ok(None),
         1 => partitions::Layout::Partitioned,
@@ -123,12 +184,11 @@ fn read_topology(
         },
         _ => return Err(Error::InvalidArgument),
     };
-    let table = partitions::Table {
+    Ok(Some(partitions::Table {
         id: table.table_id,
         truncate_version: table.truncate_version,
         layout,
-    };
-    partitions::historical_topology(statement, cutoff, table).map(Some)
+    }))
 }
 
 macro_rules! layout_record {

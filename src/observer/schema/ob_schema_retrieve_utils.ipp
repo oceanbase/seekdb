@@ -178,20 +178,6 @@ int ObSchemaRetrieveUtils::retrieve_column_schema(const bool check_deleted,
   return ret;
 }
 
-template<typename T>
-int ObSchemaRetrieveUtils::retrieve_constraint(const bool check_deleted,
-    T &result,
-    ObArray<ObTableSchema *> &table_schema_array)
-{
-  int ret = common::OB_SUCCESS;
-  if (OB_FAIL((retrieve_schema<ObTableSchema, ObConstraint>(
-                                          check_deleted,
-                                          result,
-                                          table_schema_array)))) {
-  }
-  return ret;
-}
-
 template<typename TABLE_SCHEMA, typename T>
 int ObSchemaRetrieveUtils::retrieve_part_info(const bool check_deleted,
     T &result,
@@ -278,12 +264,6 @@ int64_t ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObColumnSchemaV2>::get_schema_i
 }
 
 template<typename TABLE_SCHEMA>
-int64_t ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObConstraint>::get_schema_id(const ObConstraint &p)
-{
-  return p.get_constraint_id();
-}
-
-template<typename TABLE_SCHEMA>
 int64_t ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObPartition>::get_schema_id(const ObPartition &p)
 {
   return p.get_part_id();
@@ -294,13 +274,6 @@ int ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObColumnSchemaV2>::add_schema(
     TABLE_SCHEMA &table_schema, ObColumnSchemaV2 &p)
 {
   return ObSchemaRetrieveUtils::add_column_to_table_schema(p, table_schema);
-}
-
-template<typename TABLE_SCHEMA>
-int ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObConstraint>::add_schema(
-    TABLE_SCHEMA &table_schema, ObConstraint &p)
-{
-  return table_schema.add_constraint(p);
 }
 
 template<typename TABLE_SCHEMA>
@@ -322,17 +295,6 @@ int ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObColumnSchemaV2>::fill_current(
 {
   return ObSchemaRetrieveUtils::fill_column_schema(check_deleted,
                                                    result, p, is_deleted);
-}
-
-template<typename TABLE_SCHEMA>
-template<typename T>
-int ObSchemaRetrieveHelperBase<TABLE_SCHEMA, ObConstraint>::fill_current(
-                                                                         const bool check_deleted,
-                                                                         T &result, ObConstraint &p,
-                                                                         bool &is_deleted)
-{
-  return ObSchemaRetrieveUtils::fill_constraint(check_deleted,
-                                                result, p, is_deleted);
 }
 
 template<typename TABLE_SCHEMA>
@@ -738,37 +700,6 @@ int ObSchemaRetrieveUtils::retrieve_column_schema(const bool check_deleted,
 }
 
 template<typename T>
-int ObSchemaRetrieveUtils::retrieve_constraint_column_info(T &result,
-                                                           ObConstraint *&cst)
-{
-  int ret = OB_SUCCESS;
-  bool is_deleted = false;
-  uint64_t prev_column_id = OB_INVALID_ID;
-  uint64_t column_id = OB_INVALID_ID;
-  common::ObSEArray<uint64_t, common::SEARRAY_INIT_NUM> column_ids;
-  while (OB_SUCC(ret) && OB_SUCC(result.next())) {
-    if (OB_FAIL(fill_constraint_column_info(result, column_id, is_deleted))) {
-    } else if (prev_column_id == column_id) {
-      // skip
-    } else if (is_deleted) {
-      // skip
-    } else if (OB_FAIL(column_ids.push_back(column_id))) {
-    }
-    prev_column_id = column_id;
-  }
-  if (ret != common::OB_ITER_END) {
-    SHARE_SCHEMA_LOG(WARN, "fail to get constraint column info. iter quit.", K(ret));
-  } else {
-    ret = common::OB_SUCCESS;
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(cst->assign_column_ids(column_ids))) {
-    }
-  }
-  return ret;
-}
-
-template<typename T>
 int ObSchemaRetrieveUtils::retrieve_recycle_object(T &result,
     ObIArray<ObRecycleObject> &recycle_objs)
 {
@@ -1060,48 +991,6 @@ int ObSchemaRetrieveUtils::fill_column_schema(const bool check_deleted, T &resul
     }
   }
 
-  return ret;
-}
-
-template<typename T>
-int ObSchemaRetrieveUtils::fill_constraint(const bool check_deleted, T &result,
-    ObConstraint &constraint, bool &is_deleted)
-{
-  int ret = common::OB_SUCCESS;
-  constraint.reset();
-  is_deleted = false;
-
-
-  EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, table_id, constraint, int64_t);
-  EXTRACT_INT_FIELD_TO_CLASS_MYSQL(result, constraint_id, constraint, uint64_t);
-  if (check_deleted) {
-    EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  }
-  if (!is_deleted) {
-    const bool default_rely_flag = false;
-    const bool default_enable_flag = true;
-    const ObCstFkValidateFlag default_validate_flag = CST_FK_VALIDATED;
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, constraint_type, constraint, ObConstraintType, true, false, 0);
-    EXTRACT_BOOL_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, rely_flag, constraint, true, false, default_rely_flag);
-    EXTRACT_BOOL_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, enable_flag, constraint, true, false, default_enable_flag);
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, validate_flag, constraint, ObCstFkValidateFlag, true, false, default_validate_flag);
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL_SKIP_RET(result, schema_version, constraint, int64_t);
-    EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, constraint_name, constraint);
-    EXTRACT_VARCHAR_FIELD_TO_CLASS_MYSQL(result, check_expr, constraint);
-    EXTRACT_INT_FIELD_TO_CLASS_MYSQL_WITH_DEFAULT_VALUE(result, name_generated_type, constraint, ObNameGeneratedType, true/*skip null*/, true/*ignore column error*/, GENERATED_TYPE_UNKNOWN);
-  }
-
-  return ret;
-}
-
-template<typename T>
-int ObSchemaRetrieveUtils::fill_constraint_column_info(T &result, uint64_t &column_id, bool &is_deleted)
-{
-  int ret = OB_SUCCESS;
-  column_id = 0;
-  is_deleted = false;
-  EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  EXTRACT_INT_FIELD_MYSQL(result, "column_id", column_id, uint64_t);
   return ret;
 }
 

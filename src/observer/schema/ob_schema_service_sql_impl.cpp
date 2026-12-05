@@ -37,8 +37,6 @@
 #define COMMON_SQL              "SELECT * FROM %s"
 #define COMMON_SCHEMA_SQL         "SELECT * FROM %s WHERE 1 = 1"
 
-#define FETCH_ALL_CONSTRAINT_SQL                COMMON_SCHEMA_SQL
-#define FETCH_ALL_CONSTRAINT_HISTORY_SQL        COMMON_SCHEMA_SQL
 #define FETCH_ALL_DATABASE_HISTORY_SQL          COMMON_SCHEMA_SQL
 #define FETCH_ALL_USER_HISTORY_SQL              COMMON_SCHEMA_SQL
 
@@ -89,9 +87,6 @@
   "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
 
 #define FETCH_ALL_FOREIGN_KEY_COLUMN_HISTORY_SQL \
-  "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
-
-#define FETCH_ALL_CONSTRAINT_COLUMN_HISTORY_SQL \
   "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1"
 
 // foreign key end
@@ -319,10 +314,10 @@ int ObSchemaServiceSQLImpl::get_sys_table_schemas(
 }
 
 int ObSchemaServiceSQLImpl::get_batch_table_schema(
-    const ObRefreshSchemaStatus &schema_status,
+    const ObRefreshSchemaStatus &,
     const int64_t schema_version,
     ObArray<uint64_t> &table_ids,
-    ObISQLClient &sql_client,
+    ObISQLClient &,
     ObIAllocator &allocator,
     ObArray<ObTableSchema *> &table_schema_array)
 {
@@ -336,8 +331,7 @@ int ObSchemaServiceSQLImpl::get_batch_table_schema(
   } else {
     lib::ob_sort(table_ids.begin(), table_ids.end(), std::greater<uint64_t>());
     // get not core table schemas from __all_table and __all_column
-    if (OB_FAIL(get_not_core_table_schemas(schema_status, schema_version, table_ids,
-                                           sql_client, allocator, table_schema_array))) {
+    if (OB_FAIL(get_not_core_table_schemas(schema_version, table_ids, allocator, table_schema_array))) {
     }
   }
 
@@ -684,34 +678,52 @@ int materialize_catalog_table(const table_access::TableLayoutRecord &row, ObTabl
   return ret;
 }
 
-int load_committed_table_layouts(int64_t cutoff, rust::Slice<const uint64_t> ids,
+int append_catalog_table_layouts(const rust::Vec<table_access::TableLayoutRecord> &layouts,
     ObIAllocator &allocator, ObArray<ObTableSchema *> &schemas)
 {
   int ret = OB_SUCCESS;
-  ObTimeoutCtx timeout;
-  rust::Vec<table_access::TableLayoutRecord> layouts;
-  if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
-  } else if (OB_FAIL(table_access::read_committed_table_layout(timeout.get_abs_timeout(), cutoff, ids, layouts))) {
-    LOG_WARN("read committed table layout failed", KR(ret), K(cutoff));
-  } else {
-    ObArenaAllocator scratch(ObModIds::OB_TEMP_VARIABLES);
-    for (const auto &layout : layouts) {
-      scratch.reuse();
-      ObTableSchema table(&scratch);
-      ObTableSchema *allocated = nullptr;
-      if (OB_FAIL(materialize_catalog_table(layout, table))) {
-        LOG_WARN("materialize catalog table failed", KR(ret), "table", layout.table_id);
-      } else if (OB_FAIL(ObSchemaUtils::alloc_schema(allocator, table, allocated))) {
-      } else {
-        ret = schemas.push_back(allocated);
+  ObArenaAllocator scratch(ObModIds::OB_TEMP_VARIABLES);
+  for (const auto &layout : layouts) {
+    scratch.reuse();
+    ObTableSchema table(&scratch);
+    ObTableSchema *allocated = nullptr;
+    if (OB_FAIL(materialize_catalog_table(layout, table))) {
+      LOG_WARN("materialize catalog table failed", KR(ret), "table", layout.table_id);
+    } else if (OB_FAIL(ObSchemaUtils::alloc_schema(allocator, table, allocated))) {
+    } else {
+      ret = schemas.push_back(allocated);
+    }
+    if (OB_SUCCESS != ret) {
+      if (nullptr != allocated) {
+        allocated->~ObTableSchema();
+        allocator.free(allocated);
       }
-      if (OB_SUCCESS != ret) {
-        if (nullptr != allocated) {
-          allocated->~ObTableSchema();
-          allocator.free(allocated);
-        }
-        break;
-      }
+      break;
+    }
+  }
+  return ret;
+}
+
+int materialize_catalog_constraints(uint64_t table_id,
+    rust::Vec<table_access::ConstraintRecord> &rows, ObTableSchema &table)
+{
+  int ret = OB_SUCCESS;
+  for (size_t i = 0; OB_SUCC(ret) && i < rows.size(); ++i) {
+    auto &row = rows[i];
+    ObConstraint constraint;
+    constraint.set_table_id(table_id);
+    constraint.set_constraint_id(row.id);
+    constraint.set_schema_version(row.version);
+    constraint.set_constraint_type(static_cast<ObConstraintType>(row.kind));
+    constraint.set_rely_flag(row.rely);
+    constraint.set_enable_flag(row.enabled);
+    constraint.set_validate_flag(static_cast<ObCstFkValidateFlag>(row.validation));
+    constraint.set_name_generated_type(static_cast<ObNameGeneratedType>(row.name_origin));
+    ObArrayHelper<uint64_t> columns(row.columns.size(), row.columns.data(), row.columns.size());
+    if (OB_FAIL(constraint.set_constraint_name(catalog_string(row.name)))) {
+    } else if (OB_FAIL(constraint.set_check_expr(catalog_string(row.expression)))) {
+    } else if (OB_FAIL(constraint.assign_column_ids(columns))) {
+    } else if (OB_FAIL(table.add_constraint(constraint))) {
     }
   }
   return ret;
@@ -787,6 +799,23 @@ int materialize_catalog_topology(const table_access::CatalogTopology &topology, 
 }
 
 template<typename Schema>
+int append_catalog_topologies(const rust::Vec<table_access::CatalogTopology> &topologies,
+    ObArray<Schema *> &schemas)
+{
+  int ret = OB_SUCCESS;
+  for (const auto &topology : topologies) {
+    auto *schema = ObSchemaRetrieveUtils::find_table_schema(topology.table, schemas);
+    if (OB_ISNULL(schema)) {
+      ret = OB_ERR_UNEXPECTED;
+      break;
+    } else if (OB_FAIL(materialize_catalog_topology(topology, *schema))) {
+      break;
+    }
+  }
+  return ret;
+}
+
+template<typename Schema>
 int load_committed_partition_topologies(int64_t cutoff, rust::Slice<const uint64_t> ids,
     ObArray<Schema *> &schemas)
 {
@@ -808,12 +837,53 @@ int load_committed_partition_topologies(int64_t cutoff, rust::Slice<const uint64
         {owners.get_data(), static_cast<size_t>(owners.count())}, topologies))) {
       LOG_WARN("read committed partition topology failed", KR(ret), K(cutoff));
     } else {
-      for (const auto &topology : topologies) {
-        auto *schema = ObSchemaRetrieveUtils::find_table_schema(topology.table, schemas);
+      ret = append_catalog_topologies(topologies, schemas);
+    }
+  }
+  return ret;
+}
+
+int load_catalog_batch(int64_t cutoff, rust::Slice<const uint64_t> ids, bool bootstrap,
+    ObIAllocator &allocator, ObArray<ObTableSchema *> &schemas)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<uint64_t, 16> owners;
+  ObSEArray<table_access::PartitionOwner, 10> preloaded_partitions;
+  for (auto id : ids) {
+    if (is_inner_table(id) || is_schema_fetch_dependency_table(id)) {
+      continue;
+    }
+    auto *preloaded = bootstrap ? ObSchemaRetrieveUtils::find_table_schema(id, schemas) : nullptr;
+    if (bootstrap && preloaded == nullptr) {
+      continue;
+    }
+    if (OB_FAIL(owners.push_back(id))) {
+      break;
+    }
+    if (preloaded != nullptr && preloaded->is_user_partition_table() &&
+        OB_FAIL(preloaded_partitions.push_back({id, preloaded->get_truncate_version(),
+            preloaded->get_part_level(), preloaded->get_sub_part_template_flags()}))) {
+      break;
+    }
+  }
+  if (OB_SUCC(ret) && (!bootstrap || !owners.empty())) {
+    ObTimeoutCtx timeout;
+    table_access::CatalogBatchRecord catalog;
+    const auto layout_ids = bootstrap ? rust::Slice<const uint64_t>() : ids;
+    if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
+    } else if (OB_FAIL(table_access::read_committed_catalog_batch(timeout.get_abs_timeout(), cutoff,
+        layout_ids, {owners.get_data(), static_cast<size_t>(owners.count())},
+        {preloaded_partitions.get_data(), static_cast<size_t>(preloaded_partitions.count())}, catalog))) {
+      LOG_WARN("read committed catalog batch failed", KR(ret), K(cutoff));
+    } else if (OB_FAIL(append_catalog_table_layouts(catalog.layouts, allocator, schemas))) {
+    } else if (OB_FAIL(append_catalog_topologies(catalog.topologies, schemas))) {
+    } else {
+      for (auto &owner : catalog.constraints) {
+        auto *schema = ObSchemaRetrieveUtils::find_table_schema(owner.table, schemas);
         if (OB_ISNULL(schema)) {
           ret = OB_ERR_UNEXPECTED;
           break;
-        } else if (OB_FAIL(materialize_catalog_topology(topology, *schema))) {
+        } else if (OB_FAIL(materialize_catalog_constraints(owner.table, owner.rows, *schema))) {
           break;
         }
       }
@@ -824,9 +894,7 @@ int load_committed_partition_topologies(int64_t cutoff, rust::Slice<const uint64
 } // namespace
 
 int ObSchemaServiceSQLImpl::get_not_core_table_schemas(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version, const ObArray<uint64_t> &table_ids,
-    ObISQLClient &sql_client, ObIAllocator &allocator,
+    const int64_t schema_version, const ObArray<uint64_t> &table_ids, ObIAllocator &allocator,
     ObArray<ObTableSchema *> &not_core_schemas)
 {
   int ret = OB_SUCCESS;
@@ -836,36 +904,10 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schemas(
   } else if (schema_version <= 0) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    // split large query into bounded batches
-    int64_t begin = 0;
-    int64_t end = 0;
-    while (OB_SUCCESS == ret && end < table_ids.count()) {
-      ObSEArray<uint64_t, MAX_IN_QUERY_PER_TIME> non_dependency_table_ids;
-      while (OB_SUCCESS == ret && end < table_ids.count()
-             && end - begin < MAX_IN_QUERY_PER_TIME) {
-        if (!is_schema_fetch_dependency_table(table_ids.at(end))
-            && OB_FAIL(non_dependency_table_ids.push_back(table_ids.at(end)))) {
-        }
-        end++;
-      }
-      if (OB_SUCC(ret)) {
-        if (!GCTX.in_bootstrap_) {
-          ret = load_committed_table_layouts(schema_version,
-              {&table_ids.at(begin), static_cast<size_t>(end - begin)}, allocator, not_core_schemas);
-        }
-        if (OB_SUCC(ret) && !non_dependency_table_ids.empty()) {
-          ret = load_committed_partition_topologies(schema_version,
-              {non_dependency_table_ids.get_data(), static_cast<size_t>(non_dependency_table_ids.count())},
-              not_core_schemas);
-        }
-        if (OB_SUCC(ret) && non_dependency_table_ids.count() > 0
-                   && OB_FAIL(fetch_all_constraint_info_ignore_inner_table(schema_status, schema_version,
-                                                                           sql_client, not_core_schemas,
-                                                                           &non_dependency_table_ids.at(0),
-                                                                           non_dependency_table_ids.count()))) {
-        }
-      }
-      begin = end;
+    for (int64_t begin = 0; OB_SUCC(ret) && begin < table_ids.count(); begin += MAX_IN_QUERY_PER_TIME) {
+      const int64_t count = std::min(begin + MAX_IN_QUERY_PER_TIME, table_ids.count()) - begin;
+      ret = load_catalog_batch(schema_version, {&table_ids.at(begin), static_cast<size_t>(count)},
+          GCTX.in_bootstrap_, allocator, not_core_schemas);
     }
     for (int64_t i = 0; OB_SUCC(ret) && i < not_core_schemas.count(); ++i) {
       if (OB_ISNULL(not_core_schemas.at(i))) {
@@ -1125,47 +1167,6 @@ int ObSchemaServiceSQLImpl::get_sys_variable_schema(
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::fetch_all_constraint_info_ignore_inner_table(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObISQLClient &sql_client,
-    ObArray<ObTableSchema *> &table_schema_array,
-    const uint64_t *table_ids /* = NULL */,
-    const int64_t table_ids_size /*= 0 */)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(table_ids)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    ObSEArray<uint64_t, 16> non_inner_tables;
-    ObTableSchema *table_schema = NULL;
-    for (int64_t i = 0; OB_SUCC(ret) && i < table_ids_size; ++i) {
-      uint64_t table_id = table_ids[i];
-      if (OB_ISNULL(table_schema = ObSchemaRetrieveUtils::find_table_schema(table_id,
-                                                                            table_schema_array))) {
-        // ignore ret
-        // The table may be dropped while the batch is being assembled.
-        continue;
-      } else if (is_inner_table(table_id)) {
-        // To avoid cyclc dependence, inner table should not contain any constraint.
-        continue;
-      } else {
-        ret = non_inner_tables.push_back(table_id);
-      }
-    }//end of for
-
-    //fetch constraint info
-    if (OB_FAIL(ret)) {
-    } else if (non_inner_tables.count() <= 0) {
-    } else if (OB_FAIL(fetch_all_constraint_info(schema_status, schema_version,
-                                                 sql_client, table_schema_array,
-                                                 &non_inner_tables.at(0),
-                                                 non_inner_tables.count()))) {
-    }
-  }
-  return ret;
-}
-
 int ObSchemaServiceSQLImpl::fetch_aux_tables(
     const ObRefreshSchemaStatus &schema_status,
     const uint64_t table_id,
@@ -1220,84 +1221,6 @@ int ObSchemaServiceSQLImpl::fetch_aux_tables(
       } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_aux_tables(*result, aux_tables))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::fetch_all_constraint_info(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t schema_version,
-    ObISQLClient &sql_client,
-    ObArray<ObTableSchema *> &table_schema_array,
-    const uint64_t *table_ids /* = NULL */,
-    const int64_t table_ids_size /*= 0 */)
-{
-  int ret = OB_SUCCESS;
-  ObMySQLResult *result = NULL;
-  ObSqlString sql;
-  
-  DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-
-  if (OB_SUCC(ret)) {
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      if (INT64_MAX == schema_version) {
-        if (OB_FAIL(sql.append_fmt(FETCH_ALL_CONSTRAINT_SQL, OB_ALL_CONSTRAINT_TNAME))) {
-        } else {
-          if (NULL != table_ids && table_ids_size > 0) {
-            if (OB_FAIL(sql.append_fmt(" AND table_id IN "))) {
-            } else if (OB_FAIL(sql_append_pure_ids(schema_status, table_ids, table_ids_size, sql))) {
-            }
-          }
-          if (FAILEDx(sql.append_fmt(" ORDER BY TABLE_ID, CONSTRAINT_ID"))) {
-          }
-        }
-      } else {
-        if (OB_FAIL(sql.append_fmt(FETCH_ALL_CONSTRAINT_HISTORY_SQL, OB_ALL_CONSTRAINT_HISTORY_TNAME,
-                                   OB_INVALID_RUNTIME_ID))) {
-        } else {
-          if (NULL != table_ids && table_ids_size > 0) {
-            if (OB_FAIL(sql.append_fmt(" AND table_id IN "))) {
-            } else if (OB_FAIL(sql_append_pure_ids(schema_status, table_ids, table_ids_size, sql))) {
-            }
-          }
-        }
-        if (OB_SUCC(ret)) {
-          if (OB_FAIL(sql.append_fmt(" AND SCHEMA_VERSION <= %" PRId64, schema_version))) {
-          } else if (OB_FAIL(sql.append_fmt(" ORDER BY TABLE_ID, CONSTRAINT_ID, SCHEMA_VERSION"))) {
-          }
-        }
-      }
-      if (OB_SUCC(ret)) {
-        const bool check_deleted = (INT64_MAX != schema_version);
-        if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-        } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_constraint(check_deleted, *result, table_schema_array))) {
-        }
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (NULL != table_ids && table_ids_size > 0) {
-      for (int64_t i = 0; OB_SUCC(ret) && (i < table_ids_size); ++i) {
-        ObTableSchema *table_schema =
-            ObSchemaRetrieveUtils::find_table_schema(table_ids[i], table_schema_array);
-        if (OB_ISNULL(table_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          for (ObTableSchema::constraint_iterator iter =
-                 table_schema->constraint_begin_for_non_const_iter();
-               OB_SUCC(ret) && iter != table_schema->constraint_end_for_non_const_iter();
-               ++iter) {
-            if (OB_FAIL(fetch_constraint_column_info(
-                        schema_status,
-                        table_schema->get_table_id(), schema_version,
-                        sql_client, *iter))) {
-            }
-          }
-        }
       }
     }
   }
@@ -2566,31 +2489,6 @@ int ObSchemaServiceSQLImpl::get_table_schema(
   return ret;
 }
 
-static int materialize_catalog_constraints(uint64_t table_id,
-    rust::Vec<table_access::ConstraintRecord> &rows, ObTableSchema &table)
-{
-  int ret = OB_SUCCESS;
-  for (size_t i = 0; OB_SUCC(ret) && i < rows.size(); ++i) {
-    auto &row = rows[i];
-    ObConstraint constraint;
-    constraint.set_table_id(table_id);
-    constraint.set_constraint_id(row.id);
-    constraint.set_schema_version(row.version);
-    constraint.set_constraint_type(static_cast<ObConstraintType>(row.kind));
-    constraint.set_rely_flag(row.rely);
-    constraint.set_enable_flag(row.enabled);
-    constraint.set_validate_flag(static_cast<ObCstFkValidateFlag>(row.validation));
-    constraint.set_name_generated_type(static_cast<ObNameGeneratedType>(row.name_origin));
-    ObArrayHelper<uint64_t> columns(row.columns.size(), row.columns.data(), row.columns.size());
-    if (OB_FAIL(constraint.set_constraint_name(history_string(row.name)))) {
-    } else if (OB_FAIL(constraint.set_check_expr(history_string(row.expression)))) {
-    } else if (OB_FAIL(constraint.assign_column_ids(columns))) {
-    } else if (OB_FAIL(table.add_constraint(constraint))) {
-    }
-  }
-  return ret;
-}
-
 static int materialize_catalog_foreign_keys(uint64_t table_id,
     const rust::Vec<table_access::ForeignKeyRecord> &rows, ObTableSchema &table)
 {
@@ -2720,36 +2618,6 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schema(
   return ret;
 }
 
-
-int ObSchemaServiceSQLImpl::fetch_constraint_column_info(const ObRefreshSchemaStatus &schema_status,
-                                                         const uint64_t table_id,
-                                                         const int64_t schema_version,
-                                                         common::ObISQLClient &sql_client,
-                                                         ObConstraint *&cst)
-{
-  int ret = OB_SUCCESS;
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-    
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-
-    if (OB_FAIL(sql.append_fmt(FETCH_ALL_CONSTRAINT_COLUMN_HISTORY_SQL, OB_ALL_CONSTRAINT_COLUMN_HISTORY_TNAME,
-                               OB_INVALID_RUNTIME_ID))) {
-    } else if (OB_FAIL(sql.append_fmt(" AND table_id = %" PRIu64 " AND constraint_id = %" PRIu64 " AND schema_version <= %" PRId64 " "
-                                      " ORDER BY table_id, constraint_id, column_id, schema_version desc",
-                                      table_id,
-                                      cst->get_constraint_id(),
-                                      schema_version))) {
-    } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-    } else if (OB_ISNULL(result = res.get_result())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObSchemaRetrieveUtils::retrieve_constraint_column_info(*result, cst))) {
-    }
-  }
-
-  return ret;
-}
 
 /*
  * Virtual tables synthesize their current list-partition array in memory.
