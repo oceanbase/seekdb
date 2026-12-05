@@ -217,13 +217,11 @@ fn sindi_supports_empty_and_regular_sparse_queries() {
         filter: None,
         need_extra_info: false,
     };
-    assert!(
-        index
-            .search_sparse(0, &[], &[], options)
-            .unwrap()
-            .ids
-            .is_empty()
-    );
+    assert!(index
+        .search_sparse(0, &[], &[], options)
+        .unwrap()
+        .ids
+        .is_empty());
     let result = index
         .search_sparse(2, &[3, 4], &[1.0, 1.0], options)
         .unwrap();

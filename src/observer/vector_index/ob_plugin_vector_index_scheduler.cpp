@@ -518,11 +518,8 @@ int ObPluginVectorIndexLoadScheduler::reload_runtime_task(bool &has_ivf_index)
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(get_index_mgr(index_mgr))) {
-  } else if (index_mgr->get_task_ctx().state_ != expected_state) {
-    index_mgr->get_task_ctx().reuse();
-    index_mgr->get_task_ctx().task_id_++;
-    index_mgr->get_task_ctx().need_check_ = true;
-    index_mgr->get_task_ctx().state_ = expected_state;
+  } else {
+    index_mgr->restart_schedule(expected_state);
   }
 
   int tmp_ret = OB_SUCCESS;
@@ -533,40 +530,27 @@ int ObPluginVectorIndexLoadScheduler::reload_runtime_task(bool &has_ivf_index)
   return ret;
 }
 
-int ObPluginVectorIndexLoadScheduler::execute_one_memdata_sync_task(ObPluginVectorIndexMgr *mgr, 
-                                                                    ObPluginVectorIndexTaskCtx *task_ctx)
+int ObPluginVectorIndexLoadScheduler::execute_one_memdata_sync_task(
+    ObPluginVectorIndexMgr *mgr,
+    vector_engine::VectorMemDataTaskLease &task)
 {
   int ret = OB_SUCCESS;
-  bool try_schedule = false;
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(mgr) || OB_ISNULL(task_ctx)) {
+  } else if (OB_ISNULL(mgr)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    common::ObSpinLockGuard ctx_guard(task_ctx->lock_);
-    if (task_ctx->task_status_ != mgr->get_task_ctx().state_) {
-      // Only pending tasks can transition back to running.
-      if (OB_VECTOR_INDEX_TASK_RUNNING == mgr->get_task_ctx().state_) {
-        if (OB_VECTOR_INDEX_TASK_PREPARE == task_ctx->task_status_) {
-          try_schedule = true;
-        } else if (OB_VECTOR_INDEX_TASK_FINISH == task_ctx->task_status_
-                   || OB_VECTOR_INDEX_TASK_CANCEL == task_ctx->task_status_) {
-          // do nothing
-          LOG_INFO("memdata load task finish or cancelled", K(mgr->get_task_ctx()), KPC(task_ctx));
-        } else {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      } else { // ls not running
-        ret = OB_ERR_UNEXPECTED;
-      }
-    } else { // if is running do nothing, if not need schedular.
-      LOG_INFO("nmemdata load o need to schedule task", K(mgr->get_task_ctx()), KPC(task_ctx));
-    }
-
-    if (OB_SUCC(ret) 
-        && try_schedule
-        && OB_FAIL(try_schedule_task(mgr, task_ctx))) {
+    const uint8_t schedule_state = mgr->get_schedule_state();
+    auto schedule = task.begin_schedule(schedule_state);
+    const int8_t decision = schedule->decision();
+    const auto state = task.snapshot();
+    if (decision < 0) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (decision == 0) {
+      LOG_INFO("memdata load task does not need scheduling",
+               K(mgr->get_schedule_task_id()), K(schedule_state), K(state.tablet_id), K(state.status));
+    } else if (OB_FAIL(try_schedule_task(mgr, task, *schedule))) {
       if (OB_SIZE_OVERFLOW != ret) {
       } else {
         ret = OB_SUCCESS; // size overflow schedule later
@@ -577,18 +561,20 @@ int ObPluginVectorIndexLoadScheduler::execute_one_memdata_sync_task(ObPluginVect
   return ret;
 }
 
-int ObPluginVectorIndexLoadScheduler::try_schedule_task(ObPluginVectorIndexMgr *mgr,
-                                                        ObPluginVectorIndexTaskCtx *task_ctx)
+int ObPluginVectorIndexLoadScheduler::try_schedule_task(
+    ObPluginVectorIndexMgr *mgr,
+    vector_engine::VectorMemDataTaskLease &task,
+    vector_engine::VectorMemDataTaskScheduleGuard &schedule)
 {
   // check and gen dag
   int ret = OB_SUCCESS;
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(task_ctx) || OB_ISNULL(mgr)) {
+  } else if (OB_ISNULL(mgr)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (can_schedule_runtime(mgr) && can_schedule_task(task_ctx)) {
-    if (OB_FAIL(generate_vec_idx_memdata_dag(mgr, task_ctx))) {
+  } else if (can_schedule_runtime(mgr)) {
+    if (OB_FAIL(generate_vec_idx_memdata_dag(mgr, task))) {
       if (OB_EAGAIN == ret) {
         ret = OB_SUCCESS;
       } else if (OB_SIZE_OVERFLOW == ret) { // do nothing, handled by caller
@@ -596,12 +582,7 @@ int ObPluginVectorIndexLoadScheduler::try_schedule_task(ObPluginVectorIndexMgr *
       }
     } else {
       inc_dag_ref();
-      if (task_ctx->task_start_time_ == OB_INVALID_ID) {
-        task_ctx->task_start_time_ = ObTimeUtility::current_time();
-      }
-      // dag maybe already finished, and set status to finish/cancel,
-      // but here change it to running and could not be scheduler later
-      task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_RUNNING;
+      schedule.mark_scheduled(ObTimeUtility::current_time(), OB_INVALID_ID);
     }
   } else {
   }
@@ -609,27 +590,22 @@ int ObPluginVectorIndexLoadScheduler::try_schedule_task(ObPluginVectorIndexMgr *
   return OB_SUCCESS;
 }
 
-int ObPluginVectorIndexLoadScheduler::try_schedule_remaining_tasks(ObPluginVectorIndexMgr *mgr,
-                                                                   ObPluginVectorIndexTaskCtx *current_ctx)
+int ObPluginVectorIndexLoadScheduler::try_schedule_remaining_tasks(
+    ObPluginVectorIndexMgr *mgr,
+    uint64_t current_tablet_id)
 {
   int ret = OB_SUCCESS;
-  // called in dag thread, maintaince thread may reuse this map if it is just finished.
-  // but reuse happen in next maintaince cycle (10s), so it is safe here.
-  VectorIndexMemSyncMap &current_task_map = mgr->get_mem_sync_info().get_processing_map();
-  FOREACH_X(iter, current_task_map, OB_SUCC(ret)) {
-    ObPluginVectorIndexTaskCtx *task_ctx = iter->second;
-    if (OB_ISNULL(task_ctx)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (task_ctx == current_ctx) {
-      // bypass
-    } else {
-      common::ObSpinLockGuard ctx_guard(task_ctx->lock_);
-      if (can_schedule_task(task_ctx) && task_ctx->task_status_ == OB_VECTOR_INDEX_TASK_PREPARE) {
-        LOG_INFO("try schedule remaining task", KPC(task_ctx), KPC(current_ctx));
-        if (OB_FAIL(try_schedule_task(mgr, task_ctx))) {
+  auto tasks = mgr->get_memdata_task_snapshot();
+  for (size_t index = 0; OB_SUCC(ret) && index < tasks->len(); ++index) {
+    auto task = tasks->get(index);
+    const auto state = task->snapshot();
+    if (state.tablet_id != current_tablet_id && state.status == OB_VECTOR_INDEX_TASK_PREPARE) {
+      LOG_INFO("try schedule remaining task", K(state.tablet_id), K(current_tablet_id));
+      auto schedule = task->begin_schedule(OB_VECTOR_INDEX_TASK_RUNNING);
+      if (schedule->decision() <= 0) {
+      } else if (OB_FAIL(try_schedule_task(mgr, *task, *schedule))) {
           if (OB_SIZE_OVERFLOW != ret) {
           }
-        }
       }
     }
   }
@@ -651,18 +627,9 @@ bool ObPluginVectorIndexLoadScheduler::can_schedule_runtime(const ObPluginVector
   return bret;
 }
 
-// reserved control funtions, remove if not used finally
-bool ObPluginVectorIndexLoadScheduler::can_schedule_task(const ObPluginVectorIndexTaskCtx *task_ctx)
-{
-  bool bret = true;
-  if (OB_ISNULL(task_ctx)) {
-    bret = false;
-  }
-  return bret;
-}
-
-int ObPluginVectorIndexLoadScheduler::generate_vec_idx_memdata_dag(ObPluginVectorIndexMgr *mgr,
-                                                                   ObPluginVectorIndexTaskCtx *task_ctx)
+int ObPluginVectorIndexLoadScheduler::generate_vec_idx_memdata_dag(
+    ObPluginVectorIndexMgr *mgr,
+    vector_engine::VectorMemDataTaskLease &task)
 {
   int ret = OB_SUCCESS;
   ObVectorIndexDag *dag = nullptr;
@@ -674,11 +641,11 @@ int ObPluginVectorIndexLoadScheduler::generate_vec_idx_memdata_dag(ObPluginVecto
   } else if (OB_FAIL(dag_scheduler->alloc_dag(dag))) {
   } else if (OB_ISNULL(dag)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(dag->init(mgr, task_ctx))) {
+  } else if (OB_FAIL(dag->init(mgr, task))) {
   } else if (OB_FAIL(dag->alloc_task(memdata_sync_task))) {
   } else if (OB_ISNULL(memdata_sync_task)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(memdata_sync_task->init(this, mgr, task_ctx))) {
+  } else if (OB_FAIL(memdata_sync_task->init(this, mgr, task))) {
   } else if (OB_FAIL(dag->add_task(*memdata_sync_task))) {
   } else if (OB_FAIL(dag_scheduler->add_dag(dag))) {
     // handle special ret code by caller
@@ -689,7 +656,7 @@ int ObPluginVectorIndexLoadScheduler::generate_vec_idx_memdata_dag(ObPluginVecto
     } else {
     }
   } else {
-    FLOG_INFO("build vector index memdata sync dag success", KR(ret), KPC(task_ctx)); 
+    FLOG_INFO("build vector index memdata sync dag success", KR(ret), K(task.snapshot().tablet_id));
   }
 
   if (OB_FAIL(ret) && OB_NOT_NULL(dag_scheduler) && OB_NOT_NULL(dag)) {
@@ -700,9 +667,10 @@ int ObPluginVectorIndexLoadScheduler::generate_vec_idx_memdata_dag(ObPluginVecto
 
 // call try_schedule_remaining_tasks inside
 // if all task finish, reset process map
-int ObPluginVectorIndexLoadScheduler::check_task_state(ObPluginVectorIndexMgr *mgr,
-                                                       ObPluginVectorIndexTaskCtx *task_ctx,
-                                                       bool &is_stop)
+int ObPluginVectorIndexLoadScheduler::check_task_state(
+    ObPluginVectorIndexMgr *mgr,
+    vector_engine::VectorMemDataTaskExecutionGuard &task,
+    bool &is_stop)
 {
   int ret = OB_SUCCESS;
   // stop current task
@@ -710,53 +678,30 @@ int ObPluginVectorIndexLoadScheduler::check_task_state(ObPluginVectorIndexMgr *m
   // do memsync task even if schema changed
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(mgr) || OB_ISNULL(task_ctx)) {
+  } else if (OB_ISNULL(mgr)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    common::ObSpinLockGuard ctx_guard(task_ctx->lock_);
-    // change log level to debug later
-    if (task_ctx->task_status_ == OB_VECTOR_INDEX_TASK_CANCEL
-        || task_ctx->task_status_ == OB_VECTOR_INDEX_TASK_FINISH) {
-      // do nothing, schedule next
-      LOG_INFO("cancel current memdata sync task", KR(ret), KPC(task_ctx));
-    } else if (task_ctx->task_status_ == OB_VECTOR_INDEX_TASK_RUNNING) {
-      // will schedule this
-      if (task_ctx->err_code_ == OB_SUCCESS) {
-        task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_FINISH;
-        LOG_INFO("current memdata sync task finish", KR(ret), KPC(task_ctx));
-        // task success, schedule next
-      } else if (in_retry_list(task_ctx->err_code_)) {
-        task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_PREPARE; // reset ot prepare state, will rescheduler by timer or dag task
-        LOG_INFO("current memdata sync task failed, will retry", K(task_ctx->err_code_));
-      } else if (OB_PARTITION_NOT_EXIST == task_ctx->err_code_
-                 || OB_PARTITION_IS_BLOCKED == task_ctx->err_code_
-                 || OB_TABLE_NOT_EXIST == task_ctx->err_code_
-                 || OB_ERR_UNKNOWN_TABLE == task_ctx->err_code_
-                 || OB_LS_NOT_EXIST == task_ctx->err_code_
-                 || OB_TABLET_NOT_EXIST == task_ctx->err_code_) {
-        LOG_INFO("cancel current memdata sync task since partition state change", KR(ret), KPC(task_ctx));
-        task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_CANCEL;
-        // canceled, schedule next
-      } else if (OB_ALLOCATE_MEMORY_FAILED == task_ctx->err_code_
-                 || OB_ERR_VSAG_MEM_LIMIT_EXCEEDED == task_ctx->err_code_) {
-        task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_CANCEL;
-      } else { // retry
-        task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_PREPARE; // reset ot prepare state, will rescheduler by timer or dag task
-        task_ctx->failure_times_++;
-        if (task_ctx->failure_times_ >= 3) {
-          task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_CANCEL;
-        }
-      }
-    } else {
+    const auto state = task.snapshot();
+    const bool partition_changed = OB_PARTITION_NOT_EXIST == state.err_code
+                                   || OB_PARTITION_IS_BLOCKED == state.err_code
+                                   || OB_TABLE_NOT_EXIST == state.err_code
+                                   || OB_ERR_UNKNOWN_TABLE == state.err_code
+                                   || OB_LS_NOT_EXIST == state.err_code
+                                   || OB_TABLET_NOT_EXIST == state.err_code;
+    const bool memory_failure = OB_ALLOCATE_MEMORY_FAILED == state.err_code
+                                || OB_ERR_VSAG_MEM_LIMIT_EXCEEDED == state.err_code;
+    if (!task.complete(in_retry_list(state.err_code), partition_changed, memory_failure)) {
       ret = OB_ERR_UNEXPECTED;
-      task_ctx->task_status_ = OB_VECTOR_INDEX_TASK_CANCEL;
     }
+    LOG_INFO("current memdata sync task completed", KR(ret), K(state.tablet_id),
+             K(state.err_code), K(task.snapshot().status), K(task.snapshot().failure_times));
   }
 
   // current task stopped, schedule remaining tasks
   if (is_stop && OB_SUCC(ret)) {
-    LOG_INFO("stop current memdata sync task", KR(ret), KPC(task_ctx));
-    if (OB_FAIL(try_schedule_remaining_tasks(mgr, task_ctx))) {
+    const uint64_t tablet_id = task.snapshot().tablet_id;
+    LOG_INFO("stop current memdata sync task", KR(ret), K(tablet_id));
+    if (OB_FAIL(try_schedule_remaining_tasks(mgr, tablet_id))) {
     }
   }
   return ret;
@@ -766,21 +711,16 @@ int ObPluginVectorIndexLoadScheduler::check_task_state(ObPluginVectorIndexMgr *m
 {
   int ret = OB_SUCCESS;
   // mgr cannot be null here.
-  bool processing_finished = false;
-  uint32_t total_count = 0;
-  uint32_t finished_count = 0;
   if (OB_ISNULL(mgr)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(mgr->get_mem_sync_info().count_processing_finished(processing_finished,
-                                                                        total_count,
-                                                                        finished_count))) {
-  } else if (processing_finished) {
-    ObPluginVectorIndexScheduleCtx &task_ctx = mgr->get_task_ctx();
-    task_ctx.all_finished_ = true;
-    task_ctx.need_memdata_sync_ = false;
-    LOG_INFO("memdata sync all task finished", K(finished_count), K(total_count));
   } else {
-    LOG_INFO("memdata sync task remaining", K(finished_count), K(total_count));
+    const auto counts = mgr->get_memdata_task_counts();
+    if (counts.processing_finished) {
+      mgr->mark_schedule_processing_finished();
+      LOG_INFO("memdata sync all task finished", K(counts.finished_count), K(counts.total_count));
+    } else {
+      LOG_INFO("memdata sync task remaining", K(counts.finished_count), K(counts.total_count));
+    }
   }
   return ret;
 }
@@ -802,6 +742,27 @@ int ObPluginVectorIndexLoadScheduler::check_and_execute_adapter_maintenance_task
     }
   }
 
+  return ret;
+}
+
+int ObPluginVectorIndexLoadScheduler::add_processing_memdata_tasks(ObPluginVectorIndexMgr *mgr)
+{
+  int ret = OB_SUCCESS;
+  ObVectorIndexAdapterSnapshot snapshot = mgr->get_complete_adapter_snapshot();
+  for (int64_t index = 0; OB_SUCC(ret) && index < snapshot.size(); ++index) {
+    ObTabletID tablet_id;
+    ObPluginVectorIndexAdapterGuard adapter_guard;
+    if (OB_FAIL(snapshot.get(index, tablet_id, adapter_guard))) {
+    } else {
+      ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
+      if (OB_ISNULL(adapter)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (tablet_id == adapter->get_inc_tablet_id()
+                 && !mgr->add_processing_memdata_task(tablet_id, adapter->get_inc_table_id())) {
+        ret = OB_HASH_EXIST;
+      }
+    }
+  }
   return ret;
 }
 
@@ -855,14 +816,14 @@ int ObPluginVectorIndexLoadScheduler::log_tablets_need_memdata_sync(ObPluginVect
     // do nothing
   } else if (is_leader_) {
     if (need_refresh_) {
-      if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_snapshot()))) {
+      if (OB_FAIL(add_processing_memdata_tasks(mgr))) {
       }
     } else if (OB_FAIL(submit_log_())) {
     } else {
       TRANS_LOG(INFO, "submit vector index memdata sync log success", KR(ret), K(need_refresh_));
     }
   } else if (!is_leader_ && need_refresh_) {
-    if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_snapshot()))) {
+    if (OB_FAIL(add_processing_memdata_tasks(mgr))) {
     }
   }
   need_refresh_ = false;
@@ -876,12 +837,12 @@ int ObPluginVectorIndexLoadScheduler::execute_all_memdata_sync_task(ObPluginVect
   if (OB_ISNULL(mgr)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    // other threads will not process current map, it is save to just use iter
-    VectorIndexMemSyncMap &current_map = mgr->get_mem_sync_info().get_processing_map();
-    FOREACH(iter, current_map) {
+    auto tasks = mgr->get_memdata_task_snapshot();
+    for (size_t index = 0; OB_SUCC(ret) && index < tasks->len(); ++index) {
+      auto task = tasks->get(index);
       // sync_task could countinue even if ls role change
       // however forced sync is not need by leader ls
-      if (OB_FAIL(execute_one_memdata_sync_task(mgr, iter->second))) {
+      if (OB_FAIL(execute_one_memdata_sync_task(mgr, *task))) {
       }
     }
   }
@@ -897,15 +858,11 @@ int ObPluginVectorIndexLoadScheduler::check_and_execute_memdata_sync_task(ObPlug
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(mgr->check_need_mem_data_sync_task(need_mem_data_sync))) {
   } else if (need_mem_data_sync) {
-    mgr->get_task_ctx().non_memdata_task_cycle_ = 0;
-    mgr->get_task_ctx().need_memdata_sync_ = true;
+    mgr->record_schedule_sync_check(true);
   } else {
-    mgr->get_task_ctx().non_memdata_task_cycle_++;
-    if (mgr->get_task_ctx().non_memdata_task_cycle_
-        > ObPluginVectorIndexScheduleCtx::NON_MEMDATA_TASK_CYCLE_MAX) {
-      mgr->get_task_ctx().non_memdata_task_cycle_ = 0;
+    if (mgr->record_schedule_sync_check(false)) {
       // disable force sync currently
-      // mgr->get_task_ctx().need_memdata_sync_ = true;
+      // mgr->record_schedule_sync_check(true);
       // force_mem_data_sync = true;
       FLOG_INFO("not receive any sync task log");
     }
@@ -917,11 +874,11 @@ int ObPluginVectorIndexLoadScheduler::check_and_execute_memdata_sync_task(ObPlug
       && (current_memory_config_ != 0)
       && !is_leader_) {
     // push all local tablet to sync candidate
-    if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(mgr->get_complete_adapter_snapshot()))) {
+    if (OB_FAIL(add_processing_memdata_tasks(mgr))) {
     }
   }
 
-  if (OB_SUCC(ret) && mgr->get_task_ctx().need_memdata_sync_) {
+  if (OB_SUCC(ret) && mgr->schedule_need_memdata_sync()) {
     if (OB_FAIL(execute_all_memdata_sync_task(mgr))) {
       if (OB_SIZE_OVERFLOW != ret) {
       } else {
@@ -970,10 +927,10 @@ int ObPluginVectorIndexLoadScheduler::check_and_execute_tasks(ObIArray<uint64_t>
   }
   
   if (OB_FAIL(ret)) {
-  } else if (index_mgr->get_task_ctx().state_ != OB_VECTOR_INDEX_TASK_RUNNING) {
+  } else if (index_mgr->get_schedule_state() != OB_VECTOR_INDEX_TASK_RUNNING) {
     // do nothing, ToDo: change log level later
     LOG_INFO("not vector index schedular running", 
-      K(index_mgr->get_task_ctx().state_));
+      K(index_mgr->get_schedule_state()));
   } else {
     // create / remove adapter, check need update & write mem sync log
     if (can_schedule(ObVectorTaskScheduleType::ADAPTER_MAINTENANCE) && OB_FAIL(check_and_execute_adapter_maintenance_task(index_mgr, vec_table_id_array))) { // Tips: do merge
@@ -1122,7 +1079,16 @@ int ObPluginVectorIndexLoadScheduler::handle_replay_result(ObVectorIndexSyncLog 
 {
   int ret = OB_SUCCESS;
   ObPluginVectorIndexMgr *mgr = &vector_index_service_->get_index_mgr();
-  if (OB_FAIL(mgr->get_mem_sync_info().add_task_to_waiting_map(ls_log))){
+  for (int64_t index = 0; OB_SUCC(ret) && index < ls_log.get_tablet_id_array().count(); ++index) {
+    const ObTabletID tablet_id = ls_log.get_tablet_id_array().at(index);
+    const uint64_t table_id = ls_log.get_table_id_array().at(index);
+    if (mgr->add_waiting_memdata_task(tablet_id, table_id)) {
+      LOG_INFO("memdata sync success get replay vector index task", K(tablet_id), K(table_id));
+    } else {
+      LOG_INFO("memdata sync duplicate vector index task", K(tablet_id), K(table_id));
+    }
+  }
+  if (OB_FAIL(ret)) {
   }
   if (ret == OB_ALLOCATE_MEMORY_FAILED) {
     ret = OB_SUCCESS;
@@ -1253,17 +1219,19 @@ void ObPluginVectorIndexLoadScheduler::destroy()
 }
 
 // ------ implement mem sync task ------
-int ObVectorIndexDag::init(ObPluginVectorIndexMgr *mgr, ObPluginVectorIndexTaskCtx *task_ctx)
+int ObVectorIndexDag::init(ObPluginVectorIndexMgr *mgr,
+                           vector_engine::VectorMemDataTaskLease &task)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(is_inited_)) {
     ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(mgr) || OB_ISNULL(task_ctx)) {
+  } else if (OB_ISNULL(mgr)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    param_.table_id_ = task_ctx->index_table_id_;
-    param_.tablet_id_ = task_ctx->index_tablet_id_;
-    param_.task_ctx_ = task_ctx;
+    const auto state = task.snapshot();
+    param_.table_id_ = state.table_id;
+    param_.tablet_id_ = state.tablet_id;
+    param_.task_.emplace(vector_engine::clone_memdata_task(task));
 
     is_inited_ = true;
   }
@@ -1326,18 +1294,18 @@ int ObVectorIndexDag::fill_info_param(compaction::ObIBasicInfoParam *&out_param,
 
 int ObVectorIndexTask::init(ObPluginVectorIndexLoadScheduler *schedular, 
                             ObPluginVectorIndexMgr *mgr,
-                            ObPluginVectorIndexTaskCtx *task_ctx)
+                            vector_engine::VectorMemDataTaskLease &task)
 {
   int ret = OB_SUCCESS;
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(schedular) || OB_ISNULL(mgr) || OB_ISNULL(task_ctx)) {
+  } else if (OB_ISNULL(schedular) || OB_ISNULL(mgr)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
     
     vec_idx_scheduler_ = schedular;
     vec_idx_mgr_ = mgr;
-    task_ctx_ = task_ctx;
+    task_.emplace(vector_engine::new_memdata_task_execution(task));
     read_snapshot_.reset();
     is_inited_ = true;
   }
@@ -1350,13 +1318,12 @@ int ObVectorIndexTask::process()
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
     LOG_WARN("vector index task has not been initialized", K(is_inited_));
-  } else if (OB_ISNULL(vec_idx_mgr_) || OB_ISNULL(task_ctx_)) {
+  } else if (OB_ISNULL(vec_idx_mgr_) || !task_.has_value()) {
     ret = OB_INVALID_ARGUMENT;
   } else if (vec_idx_scheduler_->is_stopped()) {
-    common::ObSpinLockGuard ctx_guard(task_ctx_->lock_);
-    task_ctx_->err_code_ = OB_SUCCESS;
-    task_ctx_->task_status_ = OB_VECTOR_INDEX_TASK_FINISH;
-    LOG_INFO("vec index scheduler is stopped, memdata sync task mark finish", KR(ret), KPC(task_ctx_));
+    task_.value()->finish_stopped();
+    LOG_INFO("vec index scheduler is stopped, memdata sync task mark finish",
+             KR(ret), K(task_.value()->snapshot().tablet_id));
   } else {
     bool need_stop = false;
 
@@ -1369,7 +1336,7 @@ int ObVectorIndexTask::process()
         }
         ret = OB_SUCCESS; // continue to try schedular remainig tasks
 
-        if (OB_FAIL(vec_idx_scheduler_->check_task_state(vec_idx_mgr_, task_ctx_, need_stop))) {
+        if (OB_FAIL(vec_idx_scheduler_->check_task_state(vec_idx_mgr_, *task_.value(), need_stop))) {
           ret = OB_SUCCESS; // cover memdata sync failure
         }
       }
@@ -1385,26 +1352,27 @@ int ObVectorIndexTask::process_one()
   int64_t start_time = ObTimeUtil::current_time();
   ObPluginVectorIndexAdapterGuard adpt_guard;
   ObPluginVectorIndexAdapterGuard new_adpt_guard;
+  const ObTabletID tablet_id(task_.value()->snapshot().tablet_id);
 
   if (OB_FAIL(ObPluginVectorIndexUtils::get_task_read_snapshot(read_snapshot_))) {
   } else if (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::common::ObILobReadService>())) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(vec_idx_mgr_->get_adapter_inst_guard(task_ctx_->index_tablet_id_, adpt_guard))) {
+  } else if (OB_FAIL(vec_idx_mgr_->get_adapter_inst_guard(tablet_id, adpt_guard))) {
   } else {
     const common::ObLobReadOptions lob_read_options(*::oceanbase::share::server_service<::oceanbase::common::ObILobReadService>());
     if (OB_FAIL(ObPluginVectorIndexUtils::refresh_memdata(
             adpt_guard.get_adatper(), read_snapshot_, allocator_, lob_read_options))) {
     } else if (OB_FAIL(vec_idx_mgr_->get_adapter_inst_guard(
-                   task_ctx_->index_tablet_id_, new_adpt_guard))) {
+                   tablet_id, new_adpt_guard))) {
     }
   }
   
   if (OB_SUCC(ret)) {
-    task_ctx_->err_code_ = OB_SUCCESS;
+    task_.value()->record_result(OB_SUCCESS);
     new_adpt_guard.get_adatper()->sync_finish();
     new_adpt_guard.get_adatper()->reset_sync_idle_count();
   } else {
-    task_ctx_->err_code_ = ret;
+    task_.value()->record_result(ret);
     if (OB_NOT_NULL(new_adpt_guard.get_adatper())) {
       new_adpt_guard.get_adatper()->sync_finish();
       new_adpt_guard.get_adatper()->sync_fail();
@@ -1418,169 +1386,12 @@ int ObVectorIndexTask::process_one()
 
   int64_t cost = ObTimeUtil::current_time() - start_time;
   LOG_INFO("memdata sync finish process one", K(cost), K(allocator_.used()), K(allocator_.total()),
-    KPC(task_ctx_));
+    K(tablet_id));
   allocator_.reset();
   LOG_INFO("memdata sync check allocator use", K(allocator_.used()), K(allocator_.total()),
-    KPC(task_ctx_));
+    K(tablet_id));
 
   return ret;
-}
-
-int ObVectorIndexMemSyncInfo::init(int64_t hash_capacity)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(first_mem_sync_map_.create(hash_capacity, "VecIdxTaskMap", "VecIdxTaskMap"))) {
-  } else if (OB_FAIL(second_mem_sync_map_.create(hash_capacity, "VecIdxTaskMap", "VecIdxTaskMap"))) {
-  }
-  return ret;
-}
-
-void ObVectorIndexMemSyncInfo::destroy()
-{
-  // if count != 0 and not all finish, error!
-  first_mem_sync_map_.destroy();
-  first_task_allocator_.reset();
-  second_mem_sync_map_.destroy();
-  second_task_allocator_.reset();
-}
-
-void ObVectorIndexMemSyncInfo::switch_processing_map()
-{
-  // prevent context switch when other thread using waiting map
-  common::ObSpinLockGuard ctx_guard(switch_lock_);
-  processing_first_mem_sync_ = !processing_first_mem_sync_; 
-}
-
-int ObVectorIndexMemSyncInfo::count_processing_finished(bool &is_finished, 
-                                                        uint32_t &total_count,
-                                                        uint32_t &finished_count)
-{
-  // check all tasks in processing map finished or cancelled
-  int ret = OB_SUCCESS;
-  is_finished = false;
-  uint32_t count = 0;
-
-  VectorIndexMemSyncMap &current_task_map = get_processing_map();
-  FOREACH(iter, current_task_map) {
-    ObPluginVectorIndexTaskCtx *ctx = iter->second;
-    if (OB_ISNULL(ctx)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (ctx->task_status_ == OB_VECTOR_INDEX_TASK_FINISH // need a waiting state, maybe false finish
-               || ctx->task_status_ == OB_VECTOR_INDEX_TASK_CANCEL) {
-      count++;
-    }
-  }
-
-  finished_count = count;
-  total_count = current_task_map.size();
-
-  if (OB_SUCC(ret)) {
-    if (count > 0 && count == total_count) {
-      is_finished = true;
-    }
-  }
-  return ret;
-}
-
-int ObVectorIndexMemSyncInfo::add_task_to_waiting_map(ObVectorIndexSyncLog &ls_log)
-{
-  int ret = OB_SUCCESS;
-  common::ObSpinLockGuard ctx_guard(switch_lock_); // prevent context switch in maintance thread
-  VectorIndexMemSyncMap &waiting_task_map = get_waiting_map();
-  for (int64_t i = 0; OB_SUCC(ret) && i < ls_log.get_tablet_id_array().count(); i++) {
-    ObTabletID tablet_id = ls_log.get_tablet_id_array().at(i);
-    uint64_t table_id = ls_log.get_table_id_array().at(i);
-    char *task_ctx_buf = 
-      static_cast<char *>(get_waiting_allocator().alloc(sizeof(ObPluginVectorIndexTaskCtx)));
-    ObPluginVectorIndexTaskCtx* task_ctx = nullptr;
-    ObPluginVectorIndexTaskCtx* tmp_task_ctx = nullptr;
-    if (OB_ISNULL(task_ctx_buf)) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (FALSE_IT(task_ctx = new(task_ctx_buf)ObPluginVectorIndexTaskCtx(tablet_id, table_id))) {
-    } else if (OB_FAIL(waiting_task_map.get_refactored(tablet_id, tmp_task_ctx))) {
-      if (ret == OB_HASH_NOT_EXIST) {
-        ret = OB_SUCCESS;
-        if (OB_FAIL(waiting_task_map.set_refactored(tablet_id, task_ctx))) {
-        } else {
-          LOG_INFO("memdata sync success get replay vector index task ctx", K(ret), K(tablet_id), KPC(task_ctx));
-        }
-      }
-    } else { // // task already set, not scheduled
-      LOG_INFO("memdata sync duplicate vector index task ctx", K(ret), K(tablet_id), KPC(task_ctx));
-    }
-    if (OB_FAIL(ret) && OB_NOT_NULL(task_ctx)) {
-      task_ctx->~ObPluginVectorIndexTaskCtx();
-      get_waiting_allocator().free(task_ctx); // arena allocator not really free
-      task_ctx = nullptr;
-    }
-  }
-  return ret;
-}
-
-int ObVectorIndexMemSyncInfo::add_task_to_waiting_map(
-    const ObVectorIndexAdapterSnapshot &adapter_snapshot)
-{
-  int ret = OB_SUCCESS;
-  common::ObSpinLockGuard ctx_guard(switch_lock_); // prevent context switch in maintance thread
-  VectorIndexMemSyncMap &current_map = get_processing_map();
-  for (int64_t i = 0; OB_SUCC(ret) && i < adapter_snapshot.size(); ++i) {
-    // only use complete adapter, tablet id of no.3 aux index table
-    ObTabletID tablet_id;
-    ObPluginVectorIndexAdapterGuard adapter_guard;
-    if (OB_FAIL(adapter_snapshot.get(i, tablet_id, adapter_guard))) {
-      break;
-    }
-    ObPluginVectorIndexAdaptor *adapter = adapter_guard.get_adatper();
-    if (tablet_id == adapter->get_inc_tablet_id()) {
-      char *task_ctx_buf = 
-        static_cast<char *>(get_processing_allocator().alloc(sizeof(ObPluginVectorIndexTaskCtx)));
-      ObPluginVectorIndexTaskCtx* task_ctx = nullptr;
-      if (OB_ISNULL(task_ctx_buf)) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (FALSE_IT(task_ctx = new(task_ctx_buf)ObPluginVectorIndexTaskCtx(tablet_id, adapter->get_inc_table_id()))) {
-      } else if (OB_FAIL(current_map.set_refactored(tablet_id, task_ctx))) {
-      } else {
-        LOG_INFO("memdata sync success set force index task ctx", K(ret), K(tablet_id), KPC(task_ctx));
-      }
-      if (OB_FAIL(ret) && OB_NOT_NULL(task_ctx)) {
-        task_ctx->~ObPluginVectorIndexTaskCtx();
-        get_processing_allocator().free(task_ctx);
-        task_ctx = nullptr;
-      }
-    }
-  }
-  return ret;
-}
-
-void ObVectorIndexMemSyncInfo::check_and_switch_if_needed(bool &need_sync, bool &all_finished)
-{
-  // only called in maintance thread.
-  if (get_processing_map().size() > 0) {
-    if (all_finished) {
-      // current processing task all finished;
-      get_processing_map().reuse();
-      get_processing_allocator().reset();
-      all_finished = false;
-      LOG_INFO("memdata sync release processing set",
-        K(processing_first_mem_sync_), K(get_processing_map().size()), K(get_waiting_map().size()));
-    } else {
-      need_sync = true; // continue sync current processing set
-      LOG_INFO("memdata sync continue processing set",
-        K(processing_first_mem_sync_), K(get_processing_map().size()), K(get_waiting_map().size()));
-    }
-  }
-  if (!need_sync && get_waiting_map().size() > 0) {
-    // procession_set is empty, wating list not empty
-    need_sync = true;
-    // need lock in swith, replay thread may adding tasks to waiting map
-    // switch without lock may let task alloc by allocator B set to map A
-    switch_processing_map();
-    LOG_INFO("memdata sync switch processing set to waiting set",
-      K(processing_first_mem_sync_),
-      K(get_processing_map().size()),
-      K(get_waiting_map().size()));
-  }
-  // both map empty, do nothing
 }
 
 int ObVectorIndexSyncLogCb::on_success()

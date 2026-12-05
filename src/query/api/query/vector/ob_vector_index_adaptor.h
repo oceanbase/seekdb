@@ -46,7 +46,6 @@ class ObTableScanParam;
 }
 namespace share
 {
-struct ObPluginVectorIndexTaskCtx;
 class ObVsagMemContext;
 class ObPluginVectorIndexMgr;
 

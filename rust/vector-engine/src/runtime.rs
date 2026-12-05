@@ -12,8 +12,49 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::{
+    build_helper::BuildHelperRegistry, AsyncTaskRegistry, MemDataTaskRegistry, ScheduleState,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
+
+pub struct VectorRuntime {
+    pub(crate) adapters: IndexRegistry<HostLease>,
+    pub(crate) build_helpers: BuildHelperRegistry,
+    pub(crate) schedule: ScheduleState,
+    pub(crate) memdata_tasks: MemDataTaskRegistry,
+    pub(crate) async_tasks: AsyncTaskRegistry,
+}
+
+impl VectorRuntime {
+    pub fn new() -> Self {
+        Self {
+            adapters: IndexRegistry::new(),
+            build_helpers: BuildHelperRegistry::new(),
+            schedule: ScheduleState::new(),
+            memdata_tasks: MemDataTaskRegistry::new(),
+            async_tasks: AsyncTaskRegistry::new(),
+        }
+    }
+
+    pub fn schedule(&self) -> &ScheduleState {
+        &self.schedule
+    }
+
+    pub fn memdata_tasks(&self) -> &MemDataTaskRegistry {
+        &self.memdata_tasks
+    }
+
+    pub fn async_tasks(&self) -> &AsyncTaskRegistry {
+        &self.async_tasks
+    }
+}
+
+impl Default for VectorRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub(crate) struct HostLease {
     host: usize,

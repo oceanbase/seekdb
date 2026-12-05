@@ -26,6 +26,7 @@
 #include "storage/access/ob_dml_param.h"
 #include "storage/tx/ob_trans_define_v4.h"
 #include "storage/ob_value_row_iterator.h"
+#include "rust/vector_engine.h"
 
 namespace oceanbase
 {
@@ -182,27 +183,15 @@ public:
   void *extra_data_;
 };
 
-typedef common::hash::ObHashMap<common::ObTabletID, ObVecIndexAsyncTaskCtx *> VecIndexAsyncTaskMap;
 typedef common::ObArray<ObVecIndexAsyncTaskCtx*> ObVecIndexTaskCtxArray;
-
-class ObAsyncTaskMapFunc
-{
-public:
-  ObAsyncTaskMapFunc(ObVecIndexTaskCtxArray &array) :array_(array) {}
-  ~ObAsyncTaskMapFunc() {}
-  int operator()(const hash::HashMapPair<common::ObTabletID, ObVecIndexAsyncTaskCtx*> &entry);
-private:
-  ObVecIndexTaskCtxArray &array_;
-};
 
 class ObVecIndexAsyncTaskOption
 {
 public:
-  ObVecIndexAsyncTaskOption() : 
+  explicit ObVecIndexAsyncTaskOption(vector_engine::VectorRuntime &runtime) :
+    runtime_(runtime),
     mem_attr_("VecIdxATaskCtx"),
-    allocator_(mem_attr_), 
-    processing_task_cnt_(0),
-    stop_(false)
+    allocator_(mem_attr_)
   {
   }
 
@@ -210,24 +199,25 @@ public:
 
   int init(const int64_t capacity);
   void destroy();
-  int add_task_ctx(ObTabletID &tablet_id, ObVecIndexAsyncTaskCtx *task, bool &inc_new_task);
+  int add_task_ctx(ObTabletID &tablet_id, ObVecIndexAsyncTaskCtx *&task, bool &inc_new_task);
   int del_task_ctx(ObTabletID &tablet_id);
   int is_task_ctx_exist(ObTabletID &tablet_id, bool &is_exist);
-  void inc_processing_task_cnt() { ATOMIC_INC(&processing_task_cnt_); }
-  void dec_processing_task_cnt() { ATOMIC_DEC(&processing_task_cnt_); }
-  int64_t get_processing_task_cnt() const { return ATOMIC_LOAD(&processing_task_cnt_); }
-  void set_stop() { stop_ = true; }
-  bool is_stop() { return stop_; }
-  VecIndexAsyncTaskMap &get_async_task_map() { return task_ctx_map_; }
+  void inc_processing_task_cnt() { runtime_.inc_async_processing_task_count(); }
+  void dec_processing_task_cnt() { runtime_.dec_async_processing_task_count(); }
+  int64_t get_processing_task_cnt() const { return runtime_.async_processing_task_count(); }
+  void set_stop() { runtime_.set_async_task_stop(); }
+  bool is_stop() { return runtime_.async_task_is_stopped(); }
+  rust::Box<vector_engine::VectorAsyncTaskSnapshot> get_async_task_snapshot()
+  {
+    return runtime_.async_task_snapshot();
+  }
   ObIAllocator *get_allocator() { return &allocator_; }
   TO_STRING_KV(K(mem_attr_));
 
 private:
+  vector_engine::VectorRuntime &runtime_;
   ObMemAttr mem_attr_;
-  VecIndexAsyncTaskMap task_ctx_map_;
   ObArenaAllocator allocator_;
-  volatile int64_t processing_task_cnt_;
-  bool stop_;
 };
 
 // QUEUE_THREAD

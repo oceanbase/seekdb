@@ -57,6 +57,18 @@ void release_vector_build_helper(size_t helper)
     allocator->free(instance);
   }
 }
+
+void release_vector_async_task(size_t task)
+{
+  int ret = OB_SUCCESS;
+  auto *instance = reinterpret_cast<share::ObVecIndexAsyncTaskCtx *>(task);
+  if (OB_ISNULL(instance)) {
+    LOG_WARN("invalid null vector index async task");
+  } else {
+    instance->~ObVecIndexAsyncTaskCtx();
+    ob_free(instance);
+  }
+}
 }
 
 namespace share
@@ -74,7 +86,6 @@ void ObPluginVectorIndexMgr::destroy()
     is_inited_ = false;
     release_all_adapters();
     ivf_cache_mgr_map_.destroy();
-    mem_sync_info_.destroy();
     async_task_opt_.destroy();
   }
 }
@@ -101,13 +112,8 @@ int ObPluginVectorIndexMgr::init(lib::MemoryContext &memory_context,
   int ret = OB_SUCCESS;
   int64_t hash_capacity = common::hash::cal_next_prime(DEFAULT_ADAPTER_HASH_SIZE);
   if (OB_FAIL(ivf_cache_mgr_map_.create(hash_capacity, "IvfMgrMap", "IvfMgrMap"))) {
-  } else if (OB_FAIL(mem_sync_info_.init(hash_capacity))) {
   } else if (OB_FAIL(async_task_opt_.init(hash_capacity))) {
   } else {
-    task_ctx_.task_id_ = 0;
-    task_ctx_.non_memdata_task_cycle_ = 0;
-    task_ctx_.need_memdata_sync_ = false;
-    task_ctx_.state_ = OB_VECTOR_INDEX_TASK_PREPARE;
 
     memory_context_ = memory_context;
     all_vsag_use_mem_ = all_vsag_use_mem;
@@ -473,8 +479,8 @@ int ObPluginVectorIndexMgr::get_and_merge_adapter(ObVectorIndexAcquireCtx &ctx,
 int ObPluginVectorIndexMgr::check_need_mem_data_sync_task(bool &need_sync)
 {
   need_sync = false;
-  mem_sync_info_.check_and_switch_if_needed(need_sync, task_ctx_.all_finished_);
-  LOG_INFO("memdata sync check", K(need_sync), K(task_ctx_));
+  need_sync = runtime_->check_memdata_sync();
+  LOG_INFO("memdata sync check", K(need_sync), K(get_schedule_task_id()), K(get_schedule_state()));
   // both map empty, do nothing
   return OB_SUCCESS;
 }

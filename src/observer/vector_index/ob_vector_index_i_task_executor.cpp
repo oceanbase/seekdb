@@ -31,7 +31,7 @@ namespace
 {
 void reset_task_allocator_if_idle(ObVecIndexAsyncTaskOption &task_opt)
 {
-  if (task_opt.get_async_task_map().empty() && 0 == task_opt.get_processing_task_cnt()) {
+  if (task_opt.get_async_task_snapshot()->len() == 0 && 0 == task_opt.get_processing_task_cnt()) {
     task_opt.get_allocator()->reset();
   }
 }
@@ -123,9 +123,11 @@ int ObVecITaskExecutor::start_task()
   } else {
     ObVecIndexTaskCtxArray task_ctx_array;
     ObVecIndexAsyncTaskOption &task_opt = index_mgr->get_async_task_opt();
-    FOREACH_X(iter, task_opt.get_async_task_map(), OB_SUCC(ret)) {
-      ObTabletID tablet_id = iter->first;
-      ObVecIndexAsyncTaskCtx *task_ctx = iter->second;
+    auto tasks = task_opt.get_async_task_snapshot();
+    for (size_t index = 0; OB_SUCC(ret) && index < tasks->len(); ++index) {
+      ObTabletID tablet_id(tasks->tablet_id(index));
+      auto lease = tasks->get(index);
+      auto *task_ctx = reinterpret_cast<ObVecIndexAsyncTaskCtx *>(lease->task());
       if (OB_ISNULL(task_ctx)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(check_task_result(task_ctx))) {
@@ -236,11 +238,6 @@ int ObVecITaskExecutor::clear_task_ctx(
         ret = OB_SUCCESS;
       }
     }
-  }
-  if (OB_NOT_NULL(task_ctx)) {
-    task_ctx->~ObVecIndexAsyncTaskCtx();
-    task_opt.get_allocator()->free(task_ctx); // arena need free ??
-    task_ctx = nullptr;
   }
   return ret;
 }

@@ -13,15 +13,15 @@
 // limitations under the License.
 
 use crate::{
-    AdapterMaintenance, CacheConfig, CacheKind, CacheStatus, Distance, Error, IndexConfig,
-    IndexMemData, IndexType, IvfCentroidCache, ReadPath, RefineType, ReloadGuard, ResourceManager,
-    Result, SearchFilter, SearchOptions, SparseBatch, SparseSearchOptions, VidBound, VsagErrorKind,
-    VsagIndex, VsagResult,
     build_helper::{
-        BuildHelperConfig as NativeBuildHelperConfig, BuildHelperKind, BuildHelperRegistry,
-        VectorBuildHelper,
+        BuildHelperConfig as NativeBuildHelperConfig, BuildHelperKind, VectorBuildHelper,
     },
-    runtime::{HostLease, IndexRegistry, RegistryKind, RegistrySnapshot},
+    runtime::{HostLease, RegistryKind, RegistrySnapshot},
+    AdapterMaintenance, CacheConfig, CacheKind, CacheStatus, Distance, Error, IndexConfig,
+    IndexMemData, IndexType, IvfCentroidCache, MemDataTaskExecutionGuard, MemDataTaskLease,
+    MemDataTaskScheduleDecision, MemDataTaskScheduleGuard, ReadPath, RefineType, ReloadGuard,
+    ResourceManager, Result, ScheduleStatus, SearchFilter, SearchOptions, SparseBatch,
+    SparseSearchOptions, VectorRuntime, VidBound, VsagErrorKind, VsagIndex, VsagResult,
 };
 use std::sync::Arc;
 
@@ -117,6 +117,30 @@ pub(crate) mod ffi {
         seed: u64,
     }
 
+    struct VectorScheduleSnapshot {
+        non_memdata_task_cycle: u32,
+        need_memdata_sync: bool,
+        task_id: i64,
+        need_check: bool,
+        all_finished: bool,
+        status: u8,
+    }
+
+    struct VectorMemDataTaskState {
+        tablet_id: u64,
+        table_id: u64,
+        task_start_time: i64,
+        failure_times: i64,
+        err_code: i64,
+        status: u8,
+    }
+
+    struct VectorMemDataTaskCounts {
+        processing_finished: bool,
+        total_count: u32,
+        finished_count: u32,
+    }
+
     enum BridgeCacheKind {
         Centroid,
         PqCentroid,
@@ -148,6 +172,7 @@ pub(crate) mod ffi {
         type VsagStream;
         fn release_vector_adapter(adapter: usize);
         fn release_vector_build_helper(helper: usize);
+        fn release_vector_async_task(task: usize);
 
         fn new_vsag_backend(
             name: &str,
@@ -260,6 +285,12 @@ pub(crate) mod ffi {
         type VectorMemData;
         type AdapterMaintenance;
         type ReloadGuard;
+        type VectorMemDataTaskLease;
+        type VectorMemDataTaskSnapshot;
+        type VectorMemDataTaskScheduleGuard;
+        type VectorMemDataTaskExecutionGuard;
+        type VectorAsyncTaskLease;
+        type VectorAsyncTaskSnapshot;
 
         fn new_adapter_maintenance() -> Box<AdapterMaintenance>;
         fn try_start_task(self: &AdapterMaintenance) -> bool;
@@ -354,6 +385,61 @@ pub(crate) mod ffi {
         fn remove_build_helper(self: &VectorRuntime, tablet_id: u64, context_id: u64) -> bool;
         fn clear_build_helpers(self: &VectorRuntime);
         fn helper(self: &VectorBuildHelperLease) -> usize;
+        fn restart_schedule(self: &VectorRuntime, status: u8) -> bool;
+        fn record_schedule_sync_check(self: &VectorRuntime, sync_received: bool) -> bool;
+        fn mark_schedule_processing_finished(self: &VectorRuntime);
+        fn schedule_all_finished(self: &VectorRuntime) -> bool;
+        fn set_schedule_all_finished(self: &VectorRuntime, value: bool);
+        fn schedule_need_memdata_sync(self: &VectorRuntime) -> bool;
+        fn schedule_state(self: &VectorRuntime) -> u8;
+        fn schedule_snapshot(self: &VectorRuntime) -> VectorScheduleSnapshot;
+        fn add_waiting_memdata_task(self: &VectorRuntime, tablet_id: u64, table_id: u64) -> bool;
+        fn add_processing_memdata_task(self: &VectorRuntime, tablet_id: u64, table_id: u64)
+            -> bool;
+        fn check_memdata_sync(self: &VectorRuntime) -> bool;
+        fn memdata_processing_snapshot(self: &VectorRuntime) -> Box<VectorMemDataTaskSnapshot>;
+        fn memdata_processing_counts(self: &VectorRuntime) -> VectorMemDataTaskCounts;
+        fn add_async_task(self: &VectorRuntime, tablet_id: u64, task: usize) -> bool;
+        fn remove_async_task(self: &VectorRuntime, tablet_id: u64) -> bool;
+        fn contains_async_task(self: &VectorRuntime, tablet_id: u64) -> bool;
+        fn clear_async_tasks(self: &VectorRuntime);
+        fn async_task_snapshot(self: &VectorRuntime) -> Box<VectorAsyncTaskSnapshot>;
+        fn inc_async_processing_task_count(self: &VectorRuntime);
+        fn dec_async_processing_task_count(self: &VectorRuntime);
+        fn async_processing_task_count(self: &VectorRuntime) -> i64;
+        fn set_async_task_stop(self: &VectorRuntime);
+        fn async_task_is_stopped(self: &VectorRuntime) -> bool;
+        fn task(self: &VectorAsyncTaskLease) -> usize;
+        fn len(self: &VectorAsyncTaskSnapshot) -> usize;
+        fn tablet_id(self: &VectorAsyncTaskSnapshot, index: usize) -> u64;
+        fn get(self: &VectorAsyncTaskSnapshot, index: usize) -> Box<VectorAsyncTaskLease>;
+        fn snapshot(self: &VectorMemDataTaskLease) -> VectorMemDataTaskState;
+        fn same_owner(self: &VectorMemDataTaskLease, other: &VectorMemDataTaskLease) -> bool;
+        fn begin_schedule(
+            self: &VectorMemDataTaskLease,
+            schedule_status: u8,
+        ) -> Box<VectorMemDataTaskScheduleGuard>;
+        fn decision(self: &VectorMemDataTaskScheduleGuard) -> i8;
+        fn mark_scheduled(
+            self: &mut VectorMemDataTaskScheduleGuard,
+            now: i64,
+            invalid_id: i64,
+        ) -> bool;
+        fn clone_memdata_task(task: &VectorMemDataTaskLease) -> Box<VectorMemDataTaskLease>;
+        fn len(self: &VectorMemDataTaskSnapshot) -> usize;
+        fn get(self: &VectorMemDataTaskSnapshot, index: usize) -> Box<VectorMemDataTaskLease>;
+        fn new_memdata_task_execution(
+            task: &VectorMemDataTaskLease,
+        ) -> Box<VectorMemDataTaskExecutionGuard>;
+        fn snapshot(self: &VectorMemDataTaskExecutionGuard) -> VectorMemDataTaskState;
+        fn record_result(self: &VectorMemDataTaskExecutionGuard, err_code: i64);
+        fn finish_stopped(self: &mut VectorMemDataTaskExecutionGuard);
+        fn complete(
+            self: &mut VectorMemDataTaskExecutionGuard,
+            retryable: bool,
+            partition_changed: bool,
+            memory_failure: bool,
+        ) -> bool;
 
         fn configure_build_helper(helper: &VectorBuildHelper, config: BuildHelperConfig) -> Status;
         fn initialize_build_helper(helper: &VectorBuildHelper, dim: usize) -> Status;
@@ -489,7 +575,7 @@ pub(crate) mod ffi {
             ids: &[i64],
         ) -> VsagStatus;
         fn get_extra_info(self: &mut VsagIndexHandle, ids: &[i64], output: &mut [u8])
-        -> VsagStatus;
+            -> VsagStatus;
         fn vid_bound(
             self: &mut VsagIndexHandle,
             minimum: &mut i64,
@@ -503,11 +589,6 @@ pub(crate) mod ffi {
     }
 }
 
-pub struct VectorRuntime {
-    adapters: IndexRegistry<HostLease>,
-    build_helpers: BuildHelperRegistry,
-}
-
 pub struct VectorAdapterSnapshot {
     snapshot: RegistrySnapshot<HostLease>,
 }
@@ -518,6 +599,163 @@ pub struct VectorAdapterLease {
 
 pub struct VectorBuildHelperLease {
     inner: Option<Arc<HostLease>>,
+}
+
+pub struct VectorMemDataTaskLease {
+    inner: Option<MemDataTaskLease>,
+}
+
+pub struct VectorMemDataTaskSnapshot {
+    snapshot: crate::MemDataTaskSnapshot,
+}
+
+pub struct VectorMemDataTaskScheduleGuard {
+    decision: i8,
+    inner: Option<MemDataTaskScheduleGuard>,
+}
+
+pub struct VectorMemDataTaskExecutionGuard {
+    inner: MemDataTaskExecutionGuard,
+}
+
+pub struct VectorAsyncTaskLease {
+    inner: Option<Arc<HostLease>>,
+}
+
+pub struct VectorAsyncTaskSnapshot {
+    snapshot: crate::async_task::AsyncTaskSnapshot,
+}
+
+impl VectorAsyncTaskLease {
+    fn new(inner: Option<Arc<HostLease>>) -> Box<Self> {
+        Box::new(Self { inner })
+    }
+
+    fn task(&self) -> usize {
+        self.inner.as_ref().map_or(0, |lease| lease.host())
+    }
+}
+
+impl VectorAsyncTaskSnapshot {
+    fn len(&self) -> usize {
+        self.snapshot.len()
+    }
+
+    fn tablet_id(&self, index: usize) -> u64 {
+        self.snapshot.tablet_id(index).unwrap_or(0)
+    }
+
+    fn get(&self, index: usize) -> Box<VectorAsyncTaskLease> {
+        VectorAsyncTaskLease::new(self.snapshot.get(index))
+    }
+}
+
+fn task_state(task: &MemDataTaskLease) -> ffi::VectorMemDataTaskState {
+    let snapshot = task.task().snapshot();
+    ffi::VectorMemDataTaskState {
+        tablet_id: snapshot.tablet_id,
+        table_id: snapshot.table_id,
+        task_start_time: snapshot.task_start_time,
+        failure_times: snapshot.failure_times,
+        err_code: snapshot.err_code,
+        status: snapshot.status as u8,
+    }
+}
+
+impl VectorMemDataTaskLease {
+    fn new(inner: Option<MemDataTaskLease>) -> Box<Self> {
+        Box::new(Self { inner })
+    }
+
+    fn snapshot(&self) -> ffi::VectorMemDataTaskState {
+        self.inner
+            .as_ref()
+            .map(task_state)
+            .unwrap_or(ffi::VectorMemDataTaskState {
+                tablet_id: 0,
+                table_id: 0,
+                task_start_time: 0,
+                failure_times: 0,
+                err_code: 0,
+                status: ScheduleStatus::Cancel as u8,
+            })
+    }
+
+    fn same_owner(&self, other: &Self) -> bool {
+        match (&self.inner, &other.inner) {
+            (Some(first), Some(second)) => first.same_owner(second),
+            _ => false,
+        }
+    }
+
+    fn begin_schedule(&self, schedule_status: u8) -> Box<VectorMemDataTaskScheduleGuard> {
+        let (decision, inner) = match (&self.inner, ScheduleStatus::from_raw(schedule_status)) {
+            (Some(task), Some(status)) => match task.begin_schedule(status) {
+                MemDataTaskScheduleDecision::Start(schedule) => (1, Some(schedule)),
+                MemDataTaskScheduleDecision::Skip => (0, None),
+                MemDataTaskScheduleDecision::Unexpected => (-1, None),
+            },
+            _ => (-1, None),
+        };
+        Box::new(VectorMemDataTaskScheduleGuard { decision, inner })
+    }
+}
+
+impl VectorMemDataTaskScheduleGuard {
+    fn decision(&self) -> i8 {
+        self.decision
+    }
+
+    fn mark_scheduled(&mut self, now: i64, invalid_id: i64) -> bool {
+        self.inner
+            .as_mut()
+            .is_some_and(|schedule| schedule.mark_scheduled(now, invalid_id))
+    }
+}
+
+impl VectorMemDataTaskSnapshot {
+    fn len(&self) -> usize {
+        self.snapshot.len()
+    }
+
+    fn get(&self, index: usize) -> Box<VectorMemDataTaskLease> {
+        VectorMemDataTaskLease::new(self.snapshot.get(index))
+    }
+}
+
+fn clone_memdata_task(task: &VectorMemDataTaskLease) -> Box<VectorMemDataTaskLease> {
+    VectorMemDataTaskLease::new(task.inner.clone())
+}
+
+fn new_memdata_task_execution(
+    task: &VectorMemDataTaskLease,
+) -> Box<VectorMemDataTaskExecutionGuard> {
+    Box::new(VectorMemDataTaskExecutionGuard {
+        inner: MemDataTaskExecutionGuard::new(
+            task.inner
+                .clone()
+                .expect("execution requires a valid task lease"),
+        ),
+    })
+}
+
+impl VectorMemDataTaskExecutionGuard {
+    fn snapshot(&self) -> ffi::VectorMemDataTaskState {
+        task_state(self.inner.task())
+    }
+
+    fn record_result(&self, err_code: i64) {
+        self.inner.task().task().record_result(err_code);
+    }
+
+    fn finish_stopped(&mut self) {
+        self.inner.finish_stopped();
+    }
+
+    fn complete(&mut self, retryable: bool, partition_changed: bool, memory_failure: bool) -> bool {
+        self.inner
+            .complete(retryable, partition_changed, memory_failure)
+    }
 }
 
 impl VectorBuildHelperLease {
@@ -606,13 +844,126 @@ fn registry_kind(partial: bool) -> RegistryKind {
 }
 
 fn new_vector_runtime() -> Box<VectorRuntime> {
-    Box::new(VectorRuntime {
-        adapters: IndexRegistry::new(),
-        build_helpers: BuildHelperRegistry::new(),
-    })
+    Box::new(VectorRuntime::new())
 }
 
 impl VectorRuntime {
+    fn restart_schedule(&self, status: u8) -> bool {
+        ScheduleStatus::from_raw(status).is_some_and(|status| self.schedule.restart(status))
+    }
+
+    fn record_schedule_sync_check(&self, sync_received: bool) -> bool {
+        self.schedule.record_sync_check(sync_received)
+    }
+
+    fn mark_schedule_processing_finished(&self) {
+        self.schedule.mark_processing_finished();
+    }
+
+    fn schedule_all_finished(&self) -> bool {
+        self.schedule.all_finished()
+    }
+
+    fn set_schedule_all_finished(&self, value: bool) {
+        self.schedule.set_all_finished(value);
+    }
+
+    fn schedule_need_memdata_sync(&self) -> bool {
+        self.schedule.need_memdata_sync()
+    }
+
+    fn schedule_state(&self) -> u8 {
+        self.schedule.status() as u8
+    }
+
+    fn schedule_snapshot(&self) -> ffi::VectorScheduleSnapshot {
+        let snapshot = self.schedule.snapshot();
+        ffi::VectorScheduleSnapshot {
+            non_memdata_task_cycle: snapshot.non_memdata_task_cycle,
+            need_memdata_sync: snapshot.need_memdata_sync,
+            task_id: snapshot.task_id,
+            need_check: snapshot.need_check,
+            all_finished: snapshot.all_finished,
+            status: snapshot.status as u8,
+        }
+    }
+
+    fn add_waiting_memdata_task(&self, tablet_id: u64, table_id: u64) -> bool {
+        self.memdata_tasks.add_waiting(tablet_id, table_id)
+    }
+
+    fn add_processing_memdata_task(&self, tablet_id: u64, table_id: u64) -> bool {
+        self.memdata_tasks.add_processing(tablet_id, table_id)
+    }
+
+    fn check_memdata_sync(&self) -> bool {
+        let decision = self
+            .memdata_tasks
+            .check_and_switch(self.schedule.all_finished());
+        self.schedule.set_all_finished(decision.all_finished);
+        decision.need_sync
+    }
+
+    fn memdata_processing_snapshot(&self) -> Box<VectorMemDataTaskSnapshot> {
+        Box::new(VectorMemDataTaskSnapshot {
+            snapshot: self.memdata_tasks.processing_snapshot(),
+        })
+    }
+
+    fn memdata_processing_counts(&self) -> ffi::VectorMemDataTaskCounts {
+        let counts = self.memdata_tasks.processing_counts();
+        ffi::VectorMemDataTaskCounts {
+            processing_finished: counts.processing_finished,
+            total_count: counts.total_count,
+            finished_count: counts.finished_count,
+        }
+    }
+
+    fn add_async_task(&self, tablet_id: u64, task: usize) -> bool {
+        self.async_tasks.insert(
+            tablet_id,
+            Arc::new(HostLease::new(task, ffi::release_vector_async_task)),
+        )
+    }
+
+    fn remove_async_task(&self, tablet_id: u64) -> bool {
+        self.async_tasks.remove(tablet_id).is_some()
+    }
+
+    fn contains_async_task(&self, tablet_id: u64) -> bool {
+        self.async_tasks.contains(tablet_id)
+    }
+
+    fn clear_async_tasks(&self) {
+        self.async_tasks.clear();
+    }
+
+    fn async_task_snapshot(&self) -> Box<VectorAsyncTaskSnapshot> {
+        Box::new(VectorAsyncTaskSnapshot {
+            snapshot: self.async_tasks.snapshot(),
+        })
+    }
+
+    fn inc_async_processing_task_count(&self) {
+        self.async_tasks.inc_processing_task_count();
+    }
+
+    fn dec_async_processing_task_count(&self) {
+        self.async_tasks.dec_processing_task_count();
+    }
+
+    fn async_processing_task_count(&self) -> i64 {
+        self.async_tasks.processing_task_count()
+    }
+
+    fn set_async_task_stop(&self) {
+        self.async_tasks.set_stop();
+    }
+
+    fn async_task_is_stopped(&self) -> bool {
+        self.async_tasks.is_stop()
+    }
+
     fn put_adapter(
         &self,
         tablet_id: u64,

@@ -86,19 +86,40 @@ public:
       : is_inited_(false),
       runtime_(vector_engine::new_vector_runtime()),
       adapter_map_rwlock_(),
-      task_ctx_(),
       vector_index_service_(nullptr),
-      mem_sync_info_{},
       memory_context_(memory_context),
       all_vsag_use_mem_(nullptr),
-      async_task_opt_{},
+      async_task_opt_(*runtime_),
       is_leader_(false)
   {}
   virtual ~ObPluginVectorIndexMgr();
 
   int init(lib::MemoryContext &memory_context, uint64_t *all_vsag_use_mem);
 
-  ObPluginVectorIndexScheduleCtx& get_task_ctx() { return task_ctx_; }
+  uint8_t get_schedule_state() { return runtime_->schedule_state(); }
+  int64_t get_schedule_task_id() { return runtime_->schedule_snapshot().task_id; }
+  void restart_schedule(uint8_t status) { runtime_->restart_schedule(status); }
+  bool record_schedule_sync_check(bool received) { return runtime_->record_schedule_sync_check(received); }
+  void mark_schedule_processing_finished() { runtime_->mark_schedule_processing_finished(); }
+  bool schedule_all_finished() { return runtime_->schedule_all_finished(); }
+  void set_schedule_all_finished(bool value) { runtime_->set_schedule_all_finished(value); }
+  bool schedule_need_memdata_sync() { return runtime_->schedule_need_memdata_sync(); }
+  bool add_waiting_memdata_task(const ObTabletID &tablet_id, uint64_t table_id)
+  {
+    return runtime_->add_waiting_memdata_task(tablet_id.id(), table_id);
+  }
+  bool add_processing_memdata_task(const ObTabletID &tablet_id, uint64_t table_id)
+  {
+    return runtime_->add_processing_memdata_task(tablet_id.id(), table_id);
+  }
+  rust::Box<vector_engine::VectorMemDataTaskSnapshot> get_memdata_task_snapshot()
+  {
+    return runtime_->memdata_processing_snapshot();
+  }
+  vector_engine::VectorMemDataTaskCounts get_memdata_task_counts()
+  {
+    return runtime_->memdata_processing_counts();
+  }
   ObVectorIndexAdapterSnapshot get_partial_adapter_snapshot()
   {
     return ObVectorIndexAdapterSnapshot(runtime_->adapter_snapshot(true));
@@ -177,7 +198,6 @@ public:
                                         int64_t dim,
                                         int64_t table_id,
                                         ObIvfCacheMgrGuard &cache_mgr_guard);
-  ObVectorIndexMemSyncInfo &get_mem_sync_info() { return mem_sync_info_; }
   ObVecIndexAsyncTaskOption &get_async_task_opt() { return async_task_opt_; }
   // for debug
   void dump_all_inst();
@@ -185,7 +205,7 @@ public:
   int get_snapshot_tablet_ids(ObIArray<obcall::ObTabletPair> &complete_tablet_ids,  ObIArray<obcall::ObTabletPair> &partial_tablet_ids);
   int get_cache_tablet_ids(ObIArray<obcall::ObTabletPair> &cache_tablet_ids);
 
-  TO_STRING_KV(K_(is_inited), K_(task_ctx));
+  TO_STRING_KV(K_(is_inited), K(runtime_->schedule_snapshot().task_id), K(runtime_->schedule_snapshot().status));
 
 private:
   // non-thread save inner functions
@@ -225,11 +245,8 @@ private:
   rust::Box<vector_engine::VectorRuntime> runtime_;
   IvfCacheMgrMap ivf_cache_mgr_map_; // map of ivf cache managers
   TCRWLock adapter_map_rwlock_; // lock for adapter maps
-  ObPluginVectorIndexScheduleCtx task_ctx_;
-
   ObPluginVectorIndexService *vector_index_service_;
   int64_t local_schema_version_; // detect schema change
-  ObVectorIndexMemSyncInfo mem_sync_info_; // handle follower memdata sync
   lib::MemoryContext &memory_context_;
   uint64_t *all_vsag_use_mem_;
   ObVecIndexAsyncTaskOption async_task_opt_;

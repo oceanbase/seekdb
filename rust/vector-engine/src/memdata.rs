@@ -14,8 +14,8 @@
 
 use crate::{Error, Result};
 use std::sync::{
+    atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering},
     Arc, PoisonError, RwLock,
-    atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -56,15 +56,6 @@ ObVecIndexAsyncTaskCtx::~ObVecIndexAsyncTaskCtx()
   allocator_.reset();
 }
 
-int ObAsyncTaskMapFunc::operator()(const hash::HashMapPair<common::ObTabletID, ObVecIndexAsyncTaskCtx*> &entry)
-{
-  int ret = OB_SUCCESS;
-  ObVecIndexAsyncTaskCtx* task_ctx(entry.second);
-  if (OB_FAIL(array_.push_back(task_ctx))) {
-  }
-  return ret;
-}
-
 ObVecIndexAsyncTaskOption::~ObVecIndexAsyncTaskOption()
 {
   destroy();
@@ -72,40 +63,27 @@ ObVecIndexAsyncTaskOption::~ObVecIndexAsyncTaskOption()
 
 int ObVecIndexAsyncTaskOption::init(const int64_t capacity)
 {
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(task_ctx_map_.create(capacity, mem_attr_.label_, mem_attr_.label_))) {
-  }
-  return ret;
+  UNUSED(capacity);
+  return OB_SUCCESS;
 }
 
 void ObVecIndexAsyncTaskOption::destroy()
 {
-  int ret = OB_SUCCESS;
-  FOREACH(iter, task_ctx_map_) {
-    const ObTabletID &tablet_id = iter->first;
-    ObVecIndexAsyncTaskCtx *&task_ctx = iter->second;
-    if (OB_NOT_NULL(task_ctx)) {
-      allocator_.free(task_ctx);
-      task_ctx = nullptr;
-    }
-  }
-  task_ctx_map_.destroy();
+  runtime_.clear_async_tasks();
   allocator_.reset();
 }
 
-int ObVecIndexAsyncTaskOption::add_task_ctx(ObTabletID &tablet_id, ObVecIndexAsyncTaskCtx *task, bool &inc_new_task)
+int ObVecIndexAsyncTaskOption::add_task_ctx(ObTabletID &tablet_id,
+                                            ObVecIndexAsyncTaskCtx *&task,
+                                            bool &inc_new_task)
 {
   int ret = OB_SUCCESS;
   inc_new_task = false;
   if (OB_ISNULL(task) || !tablet_id.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(task_ctx_map_.set_refactored(tablet_id, task))) {
-    if (OB_HASH_EXIST == ret) {
-      ret = OB_SUCCESS;
-    } else {
-    }
   } else {
-    inc_new_task = true;
+    inc_new_task = runtime_.add_async_task(tablet_id.id(), reinterpret_cast<size_t>(task));
+    task = nullptr;
   }
   return ret;
 }
@@ -113,28 +91,15 @@ int ObVecIndexAsyncTaskOption::add_task_ctx(ObTabletID &tablet_id, ObVecIndexAsy
 int ObVecIndexAsyncTaskOption::del_task_ctx(ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(task_ctx_map_.erase_refactored(tablet_id))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  }
+  runtime_.remove_async_task(tablet_id.id());
   return ret;
 }
 
 int ObVecIndexAsyncTaskOption::is_task_ctx_exist(ObTabletID &tablet_id, bool &is_exist)
 {
   int ret = OB_SUCCESS;
-  ObVecIndexAsyncTaskCtx *tmp_ctx = nullptr;
   is_exist = false;
-  if (OB_FAIL(task_ctx_map_.get_refactored(tablet_id, tmp_ctx))) {
-    if (OB_HASH_NOT_EXIST != ret) {
-    } else {
-      ret = OB_SUCCESS;
-    }
-  } else {
-    is_exist = true;
-  }
+  is_exist = runtime_.contains_async_task(tablet_id.id());
   return ret;
 }
 
@@ -205,8 +170,10 @@ int64_t ObVecIndexAsyncTaskUtil::get_processing_task_cnt(ObVecIndexAsyncTaskOpti
 {
   int ret = OB_SUCCESS;
   int64_t processing_task_cnt = 0;
-  FOREACH_X(iter, task_opt.get_async_task_map(), OB_SUCC(ret)) {
-    ObVecIndexAsyncTaskCtx *task_ctx = iter->second;
+  auto tasks = task_opt.get_async_task_snapshot();
+  for (size_t index = 0; OB_SUCC(ret) && index < tasks->len(); ++index) {
+    auto lease = tasks->get(index);
+    auto *task_ctx = reinterpret_cast<ObVecIndexAsyncTaskCtx *>(lease->task());
     if (OB_NOT_NULL(task_ctx)) {
       if (task_ctx->in_thread_pool_) {
         processing_task_cnt++;
@@ -486,9 +453,9 @@ int ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(
                 ObVecIndexAsyncTaskCtx *task_ctx = nullptr;
                 char *task_ctx_buf = nullptr;
                 if (task_result.task_type_ == ObVecIndexAsyncTaskType::OB_VECTOR_ASYNC_HYBRID_VECTOR_EMBEDDING) {
-                  task_ctx_buf = static_cast<char *>(allocator->alloc(sizeof(ObHybridVectorRefreshTaskCtx)));
+                  task_ctx_buf = static_cast<char *>(ob_malloc(sizeof(ObHybridVectorRefreshTaskCtx), ObMemAttr("VecIdxATaskCtx")));
                 } else {
-                  task_ctx_buf = static_cast<char *>(allocator->alloc(sizeof(ObVecIndexAsyncTaskCtx)));
+                  task_ctx_buf = static_cast<char *>(ob_malloc(sizeof(ObVecIndexAsyncTaskCtx), ObMemAttr("VecIdxATaskCtx")));
                 }
                 if (OB_ISNULL(task_ctx_buf)) {
                   ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -498,13 +465,13 @@ int ObVecIndexAsyncTaskUtil::resume_task_from_inner_table(
                 } else if (OB_FALSE_IT(task_ctx->task_status_.status_ = ObVecIndexAsyncTaskStatus::OB_VECTOR_ASYNC_TASK_PREPARE)) {
                 } else if (OB_FAIL(async_task_opt.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
                 } else if (inc_new_task) {
-                  LOG_INFO("resume task succ", KPC(task_ctx));
+                  LOG_INFO("resume task succ", K(tablet_id));
                 }
                 // free on failed
                 if (OB_FAIL(ret) || !inc_new_task) {
                   if (OB_NOT_NULL(task_ctx)) {
                     task_ctx->~ObVecIndexAsyncTaskCtx();
-                    allocator->free(task_ctx);
+                    ob_free(task_ctx);
                     task_ctx = nullptr;
                   }
                 }

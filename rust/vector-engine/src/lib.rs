@@ -14,6 +14,7 @@
 
 //! Native vector-index engine. Host and backend adapters stay below this API.
 
+mod async_task;
 mod bridge;
 mod budget;
 mod build_helper;
@@ -23,16 +24,25 @@ mod maintenance;
 mod memdata;
 mod resource;
 mod runtime;
+mod schedule;
 mod trainer;
 mod training_registry;
 mod vsag;
 
+pub use async_task::AsyncTaskRegistry;
 pub use budget::{MemoryBudget, Reservation};
 pub use build_helper::{BuildHelperConfig, BuildHelperKind, VectorBuildHelper};
 pub use cache::{CacheConfig, CacheKind, CacheStatus, IvfCentroidCache};
 pub use maintenance::{AdapterMaintenance, ReloadGuard};
 pub use memdata::{IndexMemData, ReadPath, VidBound};
 pub use resource::ResourceManager;
+pub use runtime::VectorRuntime;
+pub use schedule::{
+    MemDataSyncDecision, MemDataTask, MemDataTaskCounts, MemDataTaskExecutionGuard,
+    MemDataTaskLease, MemDataTaskRegistry, MemDataTaskScheduleDecision, MemDataTaskScheduleGuard,
+    MemDataTaskSnapshot, MemDataTaskState, ScheduleSnapshot, ScheduleState, ScheduleStatus,
+    NON_MEMDATA_TASK_CYCLE_MAX,
+};
 pub use trainer::{
     CenterConfig, CenterSet, Distance, PqConfig, Sq8Metadata, Sq8Trainer, Trainer, TrainingOutput,
     TrainingSpec,
@@ -44,8 +54,8 @@ pub use vsag::{
 
 use std::fmt;
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, Ordering},
+    Arc,
 };
 
 #[derive(Clone, Debug, Default)]

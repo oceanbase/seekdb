@@ -62,7 +62,7 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(IvfCacheMgrEntry &entry)
     common::ObCurTraceId::TraceId new_trace_id;
     bool inc_new_task = false;
 
-    if (OB_ISNULL(task_ctx = OB_NEWx(ObVecIndexAsyncTaskCtx, allocator))) {
+    if (OB_ISNULL(task_ctx = OB_NEW(ObVecIndexAsyncTaskCtx, "VecIdxATaskCtx"))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::fetch_new_task_id(new_task_id))) {
     } else if (tablet_id != cache_mgr->get_cache_mgr_key()) {
@@ -86,15 +86,17 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(IvfCacheMgrEntry &entry)
       task_ctx->task_status_.status_ = ObVecIndexAsyncTaskStatus::OB_VECTOR_ASYNC_TASK_PREPARE;
       task_ctx->task_status_.trace_id_ = new_trace_id;
       task_ctx->task_status_.target_scn_.convert_from_ts(ObTimeUtility::current_time());
+      ObVecIndexAsyncTaskCtx *registered_task = task_ctx;
       if (OB_FAIL(task_opt_.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
-      } else if (inc_new_task && OB_FAIL(task_status_array_.push_back(task_ctx))) {
+      } else if (inc_new_task && OB_FAIL(task_status_array_.push_back(registered_task))) {
+        task_opt_.del_task_ctx(tablet_id);
       }
     }
     // release memory when fail
     if (OB_FAIL(ret) || !inc_new_task) {
       if (OB_NOT_NULL(task_ctx)) {
         task_ctx->~ObVecIndexAsyncTaskCtx();
-        allocator->free(task_ctx);  // arena need free
+        ob_free(task_ctx);
         task_ctx = nullptr;
       }
     }
@@ -144,6 +146,7 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(ObIvfAuxTableInfoEntry &
 
   for (int i = 0; OB_SUCC(ret) && i < table_info.count(); ++i) {
     ObVecIndexAsyncTaskCtx *task_ctx = nullptr;
+    ObVecIndexAsyncTaskCtx *registered_task = nullptr;
     int64_t new_task_id = OB_INVALID_ID;
     int64_t index_table_id = table_info.centroid_table_id_;
     common::ObCurTraceId::TraceId new_trace_id;
@@ -158,7 +161,7 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(ObIvfAuxTableInfoEntry &
     } else if (OB_FAIL(is_cache_writable(table_info, i, is_writable))) {
     } else if (!is_writable) {
       // do nothing
-    } else if (OB_ISNULL(task_ctx = OB_NEWx(ObVecIndexAsyncTaskCtx, allocator))) {
+    } else if (OB_ISNULL(task_ctx = OB_NEW(ObVecIndexAsyncTaskCtx, "VecIdxATaskCtx"))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::fetch_new_task_id(new_task_id))) {
     } else if (OB_FAIL(ObVecIndexAsyncTaskUtil::fetch_new_trace_id(
@@ -182,16 +185,17 @@ int ObIvfAsyncTaskExector::LoadTaskCallback::operator()(ObIvfAuxTableInfoEntry &
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(table_info.copy_ith_tablet(i, *copied_aux_table))) {
       } else if (FALSE_IT(task_ctx->extra_data_ = static_cast<void *>(copied_aux_table))) {
-      } else if (OB_FAIL(
-                     task_opt_.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
-      } else if (inc_new_task && OB_FAIL(task_status_array_.push_back(task_ctx))) {
+      } else if (FALSE_IT(registered_task = task_ctx)) {
+      } else if (OB_FAIL(task_opt_.add_task_ctx(tablet_id, task_ctx, inc_new_task))) {
+      } else if (inc_new_task && OB_FAIL(task_status_array_.push_back(registered_task))) {
+        task_opt_.del_task_ctx(tablet_id);
       }
     }
     // release memory when fail
     if (OB_FAIL(ret)) {
       if (OB_NOT_NULL(task_ctx)) {
         task_ctx->~ObVecIndexAsyncTaskCtx();
-        allocator->free(task_ctx);  // arena need free
+        ob_free(task_ctx);
         task_ctx = nullptr;
       }
     }

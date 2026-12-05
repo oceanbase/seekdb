@@ -20,5 +20,6 @@ namespace oceanbase {
 namespace vector_engine {
 void release_vector_adapter(size_t adapter);
 void release_vector_build_helper(size_t helper);
+void release_vector_async_task(size_t task);
 }
 }
