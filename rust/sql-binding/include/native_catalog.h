@@ -31,7 +31,8 @@ public:
   ~NativeCatalog();
   int32_t databases(rust::Vec<NativeDatabaseDefinition> &out) noexcept;
   int32_t tables(uint64_t database_id, rust::Vec<NativeTableDefinition> &out) noexcept;
-  int32_t columns(uint64_t table_id, rust::Vec<NativeColumnDefinition> &out) noexcept;
+  int32_t columns(uint64_t table_id, int64_t &materialized_version,
+                  rust::Vec<NativeColumnDefinition> &out) noexcept;
   int32_t principal(uint64_t id, NativePrincipal &out) noexcept;
 
 private:

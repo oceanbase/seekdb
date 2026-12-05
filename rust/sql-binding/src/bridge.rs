@@ -186,6 +186,7 @@ pub(crate) mod ffi {
         fn columns(
             self: Pin<&mut NativeCatalog>,
             table_id: u64,
+            materialized_version: &mut i64,
             out: &mut Vec<NativeColumnDefinition>,
         ) -> i32;
         fn principal(self: Pin<&mut NativeCatalog>, id: u64, out: &mut NativePrincipal) -> i32;

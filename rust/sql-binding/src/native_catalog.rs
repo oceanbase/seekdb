@@ -216,9 +216,22 @@ impl Table {
 
 impl Catalog<'_, EngineSnapshot> {
     pub(crate) fn columns(&mut self, table: &Table) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
+        if table.identity != self.session.identity {
+            return Err(CatalogError::WrongSession);
+        }
+        if table.stamp != self.stamp {
+            return Err(CatalogError::StaleCatalog);
+        }
         self.ensure_current()?;
         let mut columns = Vec::new();
-        check_code(self.snapshot.handle.pin_mut().columns(table.id(), &mut columns))?;
+        let mut materialized_version = 0;
+        check_code(self.snapshot.handle.pin_mut().columns(
+            table.id(), &mut materialized_version, &mut columns,
+        ))?;
+        if materialized_version != table.version() {
+            return Err(CatalogError::StaleCatalog);
+        }
+        self.ensure_current()?;
         Ok(columns)
     }
 }

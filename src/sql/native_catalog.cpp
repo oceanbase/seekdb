@@ -134,7 +134,8 @@ int32_t NativeCatalog::tables(uint64_t database_id, rust::Vec<NativeTableDefinit
   return ret;
 }
 
-int32_t NativeCatalog::columns(uint64_t table_id, rust::Vec<NativeColumnDefinition> &out) noexcept
+int32_t NativeCatalog::columns(uint64_t table_id, int64_t &materialized_version,
+    rust::Vec<NativeColumnDefinition> &out) noexcept
 {
   const ObTableSchema *table = nullptr;
   int ret = state_->guard.get_table_schema(table_id, table);
@@ -142,6 +143,7 @@ int32_t NativeCatalog::columns(uint64_t table_id, rust::Vec<NativeColumnDefiniti
     ret = OB_TABLE_NOT_EXIST;
   }
   if (OB_SUCC(ret)) {
+    materialized_version = table->get_schema_version();
     out.reserve(table->get_column_count());
     for (int64_t i = 0; i < table->get_column_count(); ++i) {
       const auto *column = table->get_column_schema_by_idx(i);
