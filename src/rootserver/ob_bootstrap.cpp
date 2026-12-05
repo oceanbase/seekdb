@@ -172,7 +172,7 @@ ObBootstrap::ObBootstrap(
 {
 }
 
-int ObBootstrap::execute_bootstrap(BootstrapOperationVersions &operation_versions)
+int ObBootstrap::execute_bootstrap(share::DdlJournalVersions &operation_versions)
 {
   int ret = OB_SUCCESS;
   bool already_bootstrap = true;
@@ -196,13 +196,9 @@ int ObBootstrap::execute_bootstrap(BootstrapOperationVersions &operation_version
     // The finisher writes both tablets after local services start. Retain the
     // physical layout versions from the same catalog used to create them.
     for (const auto &table : table_schemas) {
-      if (OB_ALL_DDL_OPERATION_TID == table.get_table_id()) {
-        operation_versions.data = table.get_schema_version();
-      } else if (OB_ALL_DDL_OPERATION_IDX_DDL_TYPE_TID == table.get_table_id()) {
-        operation_versions.index = table.get_schema_version();
-      }
+      operation_versions.observe(table);
     }
-    if (operation_versions.data <= 0 || operation_versions.index <= 0) {
+    if (!operation_versions.valid()) {
       ret = OB_ERR_UNEXPECTED;
     }
   }

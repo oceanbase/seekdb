@@ -293,7 +293,7 @@ int ObInnerTableSchemaDumper::get_all_ddl_operation_info_(const ObIArray<schema:
   const int64_t count = schema_ptrs.count();
   ObArrayWrap<uint64_t> table_ids;
   ObArrayWrap<DdlOperationBootstrapRow> rows;
-  const ObTableSchema *ddl_schema = nullptr;
+  DdlJournalVersions journal_versions;
   if (OB_FAIL(table_ids.allocate_array(allocator_, count))) {
   } else if (OB_FAIL(rows.allocate_array(allocator_, count))) {
   }
@@ -302,9 +302,7 @@ int ObInnerTableSchemaDumper::get_all_ddl_operation_info_(const ObIArray<schema:
     if (OB_ISNULL(table)) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      if (table->get_table_id() == OB_ALL_DDL_OPERATION_TID) {
-        ddl_schema = table;
-      }
+      journal_versions.observe(*table);
       ObSchemaOperationType op_type;
       if (table->is_index_table()) {
         op_type = table->is_global_index_table() ? OB_DDL_CREATE_GLOBAL_INDEX : OB_DDL_CREATE_INDEX;
@@ -319,10 +317,10 @@ int ObInnerTableSchemaDumper::get_all_ddl_operation_info_(const ObIArray<schema:
     }
   }
   if (OB_SUCC(ret)) {
-    if (OB_ISNULL(ddl_schema)) {
+    if (!journal_versions.valid()) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      info = ObLoadInnerTableSchemaInfo(OB_ALL_DDL_OPERATION_TID, *ddl_schema, table_ids.get_data(), rows.get_data(), count);
+      info = ObLoadInnerTableSchemaInfo(journal_versions, table_ids.get_data(), rows.get_data(), count);
     }
   }
   return ret;

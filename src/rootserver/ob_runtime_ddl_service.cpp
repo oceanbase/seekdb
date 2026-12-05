@@ -78,6 +78,8 @@
           }\
         }
 
+#include "rust/table_access.h"
+
 namespace oceanbase
 {
 using namespace obcall;
@@ -102,7 +104,28 @@ class RuntimeBootstrapCatalog
 {
 public:
   RuntimeBootstrapCatalog(const ObIArray<ObTableSchema> &schemas, transaction::ObTxDesc &tx,
-      int64_t deadline) : schemas_(schemas), tx_(tx), deadline_(deadline) {}
+      int64_t deadline) : schemas_(schemas), tx_(tx), deadline_(deadline)
+  {
+    for (int64_t i = 0; i < schemas.count(); ++i) {
+      journal_.observe(schemas.at(i));
+    }
+  }
+
+  int append_operation(const ObSchemaOperation &operation) const
+  {
+    if (!operation.is_valid() || !journal_.valid()) {
+      return OB_INVALID_ARGUMENT;
+    }
+    const auto bytes = [](const ObString &value) -> rust::Slice<const uint8_t> {
+      return {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
+    };
+    table_access::JournalEntry entry{operation.schema_version_, operation.op_type_, static_cast<int64_t>(operation.user_id_),
+        static_cast<int64_t>(operation.database_id_), bytes(operation.database_name_), static_cast<int64_t>(operation.column_id_),
+        static_cast<int64_t>(operation.table_id_), bytes(operation.table_name_), bytes(operation.ddl_stmt_str_)};
+    return with_catalog_statement(tx_, deadline_, [&](table_access::EngineStatement &statement) {
+      return table_access::append_runtime_operation(statement, journal_.data, journal_.index, entry);
+    });
+  }
 
   int insert(uint64_t table_id, const ObArrayWrap<BootstrapCatalogRow> &rows,
       const ObIArray<int64_t> &indexes) const
@@ -131,6 +154,7 @@ public:
   }
 
 private:
+  DdlJournalVersions journal_;
   const ObIArray<ObTableSchema> &schemas_;
   transaction::ObTxDesc &tx_;
   int64_t deadline_;
@@ -183,17 +207,6 @@ int insert_bootstrap_system_variables(ObSysVariableSchema &variables, int64_t sc
   }
   return ret;
 }
-int insert_runtime_operation(const RuntimeBootstrapCatalog &catalog, const ObSchemaOperation &operation,
-    BootstrapCatalogFields &fields)
-{
-  int ret = OB_SUCCESS;
-  fields.reset();
-  if (OB_FAIL(ObDDLSqlService::gen_bootstrap_operation_fields(operation, fields))) {
-  } else if (OB_FAIL(catalog.insert(OB_ALL_DDL_OPERATION_TID, fields))) {
-  }
-  return ret;
-}
-
 int insert_runtime_database(const RuntimeBootstrapCatalog &catalog, const ObDatabaseSchema &database,
     BootstrapCatalogFields &fields)
 {
@@ -209,7 +222,7 @@ int insert_runtime_database(const RuntimeBootstrapCatalog &catalog, const ObData
   } else if (OB_FAIL(fields.add_pk_column("schema_version", version))) {
   } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
   } else if (OB_FAIL(catalog.insert(OB_ALL_DATABASE_HISTORY_TID, fields))) {
-  } else if (OB_FAIL(insert_runtime_operation(catalog, operation, fields))) {
+  } else if (OB_FAIL(catalog.append_operation(operation))) {
   }
   return ret;
 }
@@ -230,7 +243,7 @@ int insert_runtime_db_grant(const RuntimeBootstrapCatalog &catalog, const ObOrig
   } else if (OB_FAIL(fields.add_pk_column("schema_version", version))) {
   } else if (OB_FAIL(fields.add_column("is_deleted", 0))) {
   } else if (OB_FAIL(catalog.insert(OB_ALL_DATABASE_PRIVILEGE_HISTORY_TID, fields))) {
-  } else if (OB_FAIL(insert_runtime_operation(catalog, operation, fields))) {
+  } else if (OB_FAIL(catalog.append_operation(operation))) {
   }
   return ret;
 }
@@ -352,7 +365,7 @@ int insert_initial_user(const RuntimeBootstrapCatalog &catalog, ObMultiVersionSc
   } else if (OB_FAIL(catalog.insert(OB_ALL_USER_HISTORY_TID, fields))) {
   } else {
     operation.ddl_stmt_str_ = statement.string();
-    ret = insert_runtime_operation(catalog, operation, fields);
+    ret = catalog.append_operation(operation);
   }
   return ret;
 }
@@ -443,13 +456,11 @@ int finish_runtime_catalog(const RuntimeBootstrapCatalog &catalog, ObMultiVersio
   auto *transactions = share::server_service<transaction::ObTransService>();
   ObSchemaOperation end;
   end.op_type_ = OB_DDL_END_SIGN;
-  ObArenaAllocator arena("BootstrapDdlEnd");
-  BootstrapCatalogFields fields(arena);
   const char signal = '\0';
   if (OB_ISNULL(transactions)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(versions.gen_new_schema_version(end.schema_version_))) {
-  } else if (OB_FAIL(insert_runtime_operation(catalog, end, fields))) {
+  } else if (OB_FAIL(catalog.append_operation(end))) {
   } else if (OB_FAIL(transactions->register_mds_into_tx(tx,
                  transaction::ObTxDataSourceType::DDL_TRANS, &signal, sizeof(signal)))) {
   } else if (OB_FAIL(publish_runtime_schema_version(tx, deadline, end.schema_version_))) {

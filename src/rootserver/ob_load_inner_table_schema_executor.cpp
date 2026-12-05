@@ -69,11 +69,11 @@ int ObLoadInnerTableSchemaExecutor::load_inner_table_schema(
   } else if (share::OB_ALL_CORE_TABLE_TID == info.get_inner_table_id()) {
     ret = share::insert_core_table_bootstrap_rows(
         info.get_core_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
-  } else if (OB_ISNULL(info.get_schema())) {
-    ret = OB_ERR_UNEXPECTED;
   } else if (share::OB_ALL_DDL_OPERATION_TID == info.get_inner_table_id()) {
     ret = share::insert_bootstrap_ddl_operations(
-        *info.get_schema(), info.get_ddl_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
+        info.journal_versions(), info.get_ddl_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);
+  } else if (OB_ISNULL(info.get_schema())) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
     ret = share::insert_bootstrap_catalog_rows(
         *info.get_schema(), info.get_catalog_rows(), arg.get_insert_idx(), LOAD_ROWS_PER_INSERT);

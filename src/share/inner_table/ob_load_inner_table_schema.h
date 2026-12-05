@@ -42,6 +42,14 @@ namespace schema
 {
 class ObTableSchema;
 }
+// Versions of the two physical tablets in one published bootstrap catalog.
+struct DdlJournalVersions
+{
+  int64_t data = OB_INVALID_VERSION;
+  int64_t index = OB_INVALID_VERSION;
+  void observe(const schema::ObTableSchema &table);
+  bool valid() const { return data > 0 && index > 0; }
+};
 class ObRealUInt64;
 
 struct BootstrapCatalogField
@@ -102,7 +110,7 @@ private:
   common::ObIAllocator &allocator_;
 };
 
-int insert_bootstrap_ddl_operations(const schema::ObTableSchema &schema,
+int insert_bootstrap_ddl_operations(DdlJournalVersions versions,
     const common::ObArrayWrap<DdlOperationBootstrapRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
 int insert_bootstrap_catalog_rows(const schema::ObTableSchema &schema,
@@ -119,9 +127,11 @@ public:
   ObLoadInnerTableSchemaInfo() = default;
   ObLoadInnerTableSchemaInfo(const uint64_t *table_ids, const CoreTableBootstrapRow *rows, int64_t count)
     : inner_table_id_(OB_ALL_CORE_TABLE_TID), table_ids_(table_ids), row_count_(count), core_rows_(rows) {}
-  ObLoadInnerTableSchemaInfo(uint64_t table_id, const schema::ObTableSchema &schema,
-      const uint64_t *table_ids, const DdlOperationBootstrapRow *rows, int64_t count)
-    : inner_table_id_(table_id), table_ids_(table_ids), row_count_(count), schema_(&schema), ddl_rows_(rows) {}
+  ObLoadInnerTableSchemaInfo(DdlJournalVersions versions, const uint64_t *table_ids,
+      const DdlOperationBootstrapRow *rows, int64_t count)
+    : inner_table_id_(OB_ALL_DDL_OPERATION_TID), table_ids_(table_ids), row_count_(count),
+      journal_versions_(versions), ddl_rows_(rows) {}
+  DdlJournalVersions journal_versions() const { return journal_versions_; }
   ObLoadInnerTableSchemaInfo(uint64_t table_id, const schema::ObTableSchema &schema,
       const uint64_t *table_ids, const BootstrapCatalogRow *rows, int64_t count)
     : inner_table_id_(table_id), table_ids_(table_ids), row_count_(count), schema_(&schema), catalog_rows_(rows) {}
@@ -139,6 +149,7 @@ private:
   int64_t row_count_ = 0;
   const CoreTableBootstrapRow *core_rows_ = nullptr;
   const schema::ObTableSchema *schema_ = nullptr;
+  DdlJournalVersions journal_versions_;
   const DdlOperationBootstrapRow *ddl_rows_ = nullptr;
   const BootstrapCatalogRow *catalog_rows_ = nullptr;
 };

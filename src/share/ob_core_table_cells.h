@@ -36,6 +36,8 @@ namespace oceanbase::share::schema
 class ObTableSchema;
 }
 
+namespace oceanbase::table_access { class EngineStatement; }
+
 namespace oceanbase::transaction
 {
 class ObTxDesc;
@@ -127,6 +129,9 @@ int seed_core_table_cells(const char *table, const common::ObArrayWrap<CoreTable
 int write_core_table_cells(const char *table, int64_t row_id, const common::ObArrayWrap<CoreTableCell> &cells);
 
 // The callback borrows the active transaction for its duration.
+// Borrow one statement without completing the caller's surrounding transaction.
+int with_catalog_statement(transaction::ObTxDesc &tx, int64_t deadline,
+    const std::function<int(table_access::EngineStatement &)> &work);
 int with_catalog_write_transaction(const std::function<int(transaction::ObTxDesc &, int64_t)> &write);
 
 int parse_snapshot_gc_scn(const common::ObString &value, SCN &scn);

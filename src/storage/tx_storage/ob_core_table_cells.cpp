@@ -675,44 +675,6 @@ int insert_core_table_bootstrap_rows(const ObArrayWrap<CoreTableBootstrapRow> &r
   return ret;
 }
 
-int insert_bootstrap_ddl_operations(const ObTableSchema &schema,
-    const ObArrayWrap<DdlOperationBootstrapRow> &rows, const ObIArray<int64_t> &indexes,
-    int64_t rows_per_statement)
-{
-  enum { VERSION, USER, DATABASE, DATABASE_NAME, COLUMN, TABLE, TABLE_NAME, OPERATION, SQL_TEXT,
-         CREATED, MODIFIED };
-  constexpr const char *names[] = {
-    "schema_version", "user_id", "database_id", "database_name", "column_id", "table_id", "table_name",
-    "operation_type", "ddl_stmt_str", "gmt_create", "gmt_modified"
-  };
-  if (schema.get_table_id() != OB_ALL_DDL_OPERATION_TID) {
-    return OB_INVALID_ARGUMENT;
-  }
-  int ret = OB_SUCCESS;
-  ObArenaAllocator arena("BootstrapDdlLob");
-  const ObString empty("");
-  ObString ddl_text;
-  if (OB_FAIL(lob_helper::pack_to_disk_inrow_lob(arena, empty, ddl_text))) {
-  } else {
-    ret = insert_bootstrap_rows(schema, names, rows, indexes, rows_per_statement,
-        [&](const DdlOperationBootstrapRow &entry, int64_t now, const auto &slot, ObStorageDatum *data) {
-      data[slot[VERSION]].set_int(entry.schema_version);
-      data[slot[USER]].set_int(0);
-      data[slot[DATABASE]].set_int(entry.database_id);
-      data[slot[DATABASE_NAME]].set_string(empty);
-      data[slot[COLUMN]].set_int(0);
-      data[slot[TABLE]].set_int(entry.table_id);
-      data[slot[TABLE_NAME]].set_string(empty);
-      data[slot[OPERATION]].set_int(entry.operation_type);
-      data[slot[SQL_TEXT]].set_string(ddl_text);
-      data[slot[SQL_TEXT]].set_has_lob_header();
-      data[slot[CREATED]].set_int(now);
-      data[slot[MODIFIED]].set_int(now);
-    });
-  }
-  return ret;
-}
-
 int insert_bootstrap_catalog_rows(const ObTableSchema &schema,
     const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement)
 {
@@ -1251,11 +1213,9 @@ int parse_snapshot_gc_scn(const ObString &value, SCN &scn)
   return ret == OB_SUCCESS ? scn.convert_for_inner_table_field(raw) : ret;
 }
 
-int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version)
+int with_catalog_statement(transaction::ObTxDesc &tx, int64_t deadline,
+    const std::function<int(table_access::EngineStatement &)> &work)
 {
-  if (version <= 0) {
-    return OB_INVALID_ARGUMENT;
-  }
   auto *transactions = query_transaction_service();
   if (transactions == nullptr) {
     return OB_NOT_INIT;
@@ -1266,9 +1226,19 @@ int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, 
   if (ret == OB_SUCCESS) {
     bool touched_storage = false;
     table_access::EngineStatement statement(tx, snapshot, deadline, touched_storage);
-    ret = table_access::advance_integer_cell(statement, "__all_global_stat", 1, "normal_schema_version", version);
+    ret = work(statement);
   }
   return ret;
+}
+
+int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version)
+{
+  if (version <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return with_catalog_statement(tx, deadline, [&](table_access::EngineStatement &statement) {
+    return table_access::advance_integer_cell(statement, "__all_global_stat", 1, "normal_schema_version", version);
+  });
 }
 
 static int read_catalog_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTableCell> &cells,

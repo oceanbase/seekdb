@@ -36,6 +36,8 @@
 #include "rootserver/ob_objpriv_mysql_ddl_service.h"
 #include "query/command/ob_root_command_service.h"
 
+namespace oceanbase::share { struct DdlJournalVersions; }
+
 namespace oceanbase
 {
 
@@ -73,7 +75,6 @@ namespace obcall
 
 namespace rootserver
 {
-struct BootstrapOperationVersions;
 // Process-local management entry point for schema, DDL, jobs, freeze and recycle-bin work.
 class ObLocalManagementService : public query::ObIRootCommandService
 {
@@ -285,7 +286,7 @@ private:
                        const int64_t session_id,
                        const share::schema::ObTableSchema *&table_schema);
   int update_baseline_schema_version();
-  int finish_bootstrap(const BootstrapOperationVersions &operation_versions);
+  int finish_bootstrap(const share::DdlJournalVersions &operation_versions);
   int set_config_after_bootstrap_();
 
 

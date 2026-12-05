@@ -47,8 +47,6 @@ public:
                         const common::ObString &ddl_sql_str,
                         common::ObISQLClient &sql_client);
 
-  static int gen_bootstrap_operation_fields(const ObSchemaOperation &operation, BootstrapCatalogFields &fields);
-
 protected:
   virtual int log_operation(ObSchemaOperation &ddl_operation,
                             common::ObISQLClient &sql_client,

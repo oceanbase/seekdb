@@ -61,8 +61,7 @@ int ObDDLSqlService::log_operation_dml(const ObSchemaOperation &operation, ObDML
   return ret;
 }
 
-template <typename Fields>
-static int write_ddl_operation_fields(const ObSchemaOperation &schema_operation, Fields &ddl_operation_dml)
+static int write_ddl_operation_fields(const ObSchemaOperation &schema_operation, ObDMLSqlSplicer &ddl_operation_dml)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!schema_operation.is_valid())) {
@@ -95,12 +94,6 @@ int ObDDLSqlService::gen_ddl_operation_dml(const ObSchemaOperation &operation, O
   } else if (OB_FAIL(fields.finish_row())) {
   }
   return ret;
-}
-
-int ObDDLSqlService::gen_bootstrap_operation_fields(const ObSchemaOperation &operation,
-    BootstrapCatalogFields &fields)
-{
-  return write_ddl_operation_fields(operation, fields);
 }
 
 int ObDDLSqlService::log_nop_operation(const ObSchemaOperation &schema_operation,

@@ -57,6 +57,18 @@ pub(crate) mod ffi {
         bytes: &'a [u8],
     }
 
+    struct JournalEntry<'a> {
+        version: i64,
+        kind: i64,
+        user: i64,
+        database: i64,
+        database_name: &'a [u8],
+        column: i64,
+        table: i64,
+        table_name: &'a [u8],
+        sql: &'a [u8],
+    }
+
     struct WriteField<'a> {
         name: &'a str,
         kind: CellKind,
@@ -242,6 +254,18 @@ pub(crate) mod ffi {
         fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32;
         fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
+        fn append_initial_operations(
+            data_version: i64,
+            index_version: i64,
+            rows: &[JournalEntry],
+            rows_per_statement: usize,
+        ) -> i32;
+        fn append_runtime_operation(
+            engine: Pin<&mut EngineStatement>,
+            data_version: i64,
+            index_version: i64,
+            row: &JournalEntry,
+        ) -> i32;
         fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn load_change_stream_progress(value: &mut u64) -> i32;
@@ -466,6 +490,52 @@ fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<ffi::Database
             Ok(())
         })
     })
+    .err()
+    .map_or(0, Error::code)
+}
+
+impl<'a> From<&ffi::JournalEntry<'a>> for crate::catalog::DdlOperation<'a> {
+    fn from(row: &ffi::JournalEntry<'a>) -> Self {
+        Self {
+            version: row.version,
+            kind: row.kind,
+            user: row.user,
+            database: row.database,
+            database_name: row.database_name,
+            column: row.column,
+            table: row.table,
+            table_name: row.table_name,
+            sql: row.sql,
+        }
+    }
+}
+
+fn append_initial_operations(
+    data_version: i64,
+    index_version: i64,
+    rows: &[ffi::JournalEntry<'_>],
+    rows_per_statement: usize,
+) -> i32 {
+    crate::catalog::JournalLayout {
+        data_version,
+        index_version,
+    }
+    .append_batch(rows.iter().map(Into::into), rows_per_statement)
+    .err()
+    .map_or(0, Error::code)
+}
+
+fn append_runtime_operation(
+    engine: Pin<&mut ffi::EngineStatement>,
+    data_version: i64,
+    index_version: i64,
+    row: &ffi::JournalEntry<'_>,
+) -> i32 {
+    crate::catalog::JournalLayout {
+        data_version,
+        index_version,
+    }
+    .append_in(&mut crate::Statement { engine }, row.into())
     .err()
     .map_or(0, Error::code)
 }

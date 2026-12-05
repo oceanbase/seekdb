@@ -35,6 +35,7 @@
 #include "share/system_variable/ob_system_variable_alias.h"
 #include "rootserver/ob_bootstrap.h"
 #include "rust/table_access.h"
+#include "share/inner_table/ob_load_inner_table_schema.h"
 #include "rootserver/ob_ddl_operator.h"
 #include "rootserver/ob_partition_exchange.h"
 #include "rootserver/ob_index_builder.h"
@@ -394,7 +395,7 @@ int ObLocalManagementService::execute_bootstrap()
     ObLatchWGuard guard(bootstrap_lock_, ObLatchIds::RS_BOOTSTRAP_LOCK);
     FLOG_INFO("success to get local-service lock in execute_bootstrap");
     ObBootstrap bootstrap(ddl_service_, runtime_ddl_service_);
-    BootstrapOperationVersions operation_versions;
+    share::DdlJournalVersions operation_versions;
     if (OB_FAIL(bootstrap.execute_bootstrap(operation_versions))) {
     }
 
@@ -467,7 +468,7 @@ int ObLocalManagementService::update_baseline_schema_version()
   return ret;
 }
 
-int ObLocalManagementService::finish_bootstrap(const BootstrapOperationVersions &operation_versions)
+int ObLocalManagementService::finish_bootstrap(const share::DdlJournalVersions &operation_versions)
 {
   int ret = OB_SUCCESS;
   int64_t version = OB_INVALID_VERSION;

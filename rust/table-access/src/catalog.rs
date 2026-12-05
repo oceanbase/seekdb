@@ -65,50 +65,121 @@ impl TabletMappings {
     }
 }
 
-/// Record the completed catalog generation and its operation-type index in the
-/// same owned transaction. Both physical table versions come from the bootstrap catalog.
-pub fn record_bootstrap_completion(
-    version: i64,
-    data_version: i64,
-    index_version: i64,
-) -> Result<()> {
-    use crate::FieldValue::{Bytes, Integer, TimestampMicros};
-    use std::time::{SystemTime, UNIX_EPOCH};
+/// One DDL journal record. Text fields retain the caller's bytes.
+#[derive(Default)]
+pub struct DdlOperation<'a> {
+    pub version: i64,
+    pub kind: i64,
+    pub user: i64,
+    pub database: i64,
+    pub database_name: &'a [u8],
+    pub column: i64,
+    pub table: i64,
+    pub table_name: &'a [u8],
+    pub sql: &'a [u8],
+}
 
-    if version <= 0 || data_version <= 0 || index_version <= 0 {
-        return Err(Error::InvalidArgument);
-    }
-    const FINISH_BOOTSTRAP: i64 = 1507;
-    write_transaction(|statement| {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Error::Unexpected)?;
-        let micros = i64::try_from(time.as_micros()).map_err(|_| Error::Unexpected)?;
-        let operation = ("operation_type", Integer(FINISH_BOOTSTRAP));
-        let revision = ("schema_version", Integer(version));
+fn timestamp_micros() -> Result<i64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Unexpected)?;
+    i64::try_from(time.as_micros()).map_err(|_| Error::Unexpected)
+}
+
+/// Both versions belong to the same published catalog used to create the tablets.
+#[derive(Clone, Copy)]
+pub struct JournalLayout {
+    pub data_version: i64,
+    pub index_version: i64,
+}
+
+impl JournalLayout {
+    fn insert(
+        self,
+        statement: &mut crate::Statement<'_>,
+        entry: DdlOperation<'_>,
+        micros: i64,
+    ) -> Result<()> {
+        use crate::FieldValue::{Bytes, Integer, TimestampMicros};
+        if entry.version <= 0 || self.data_version <= 0 || self.index_version <= 0 {
+            return Err(Error::InvalidArgument);
+        }
+        let operation = ("operation_type", Integer(entry.kind));
+        let revision = ("schema_version", Integer(entry.version));
         statement.insert_tuple(
             CatalogTable::DdlOperations,
-            data_version,
+            self.data_version,
             [
                 revision,
-                ("user_id", Integer(0)),
-                ("database_id", Integer(0)),
-                ("database_name", Bytes(b"")),
-                ("column_id", Integer(0)),
-                ("table_id", Integer(0)),
-                ("table_name", Bytes(b"")),
+                ("user_id", Integer(entry.user)),
+                ("database_id", Integer(entry.database)),
+                ("database_name", Bytes(entry.database_name)),
+                ("column_id", Integer(entry.column)),
+                ("table_id", Integer(entry.table)),
+                ("table_name", Bytes(entry.table_name)),
                 operation,
-                ("ddl_stmt_str", Bytes(b"")),
+                ("ddl_stmt_str", Bytes(entry.sql)),
                 ("gmt_create", TimestampMicros(micros)),
                 ("gmt_modified", TimestampMicros(micros)),
             ],
         )?;
         statement.insert_tuple(
             CatalogTable::DdlOperationsByType,
-            index_version,
+            self.index_version,
             [operation, revision],
         )
-    })
+    }
+
+    /// The runtime bootstrap caller rolls its surrounding catalog transaction
+    /// back on any error, including a failure after the data tuple was written.
+    pub(crate) fn append_in(
+        self,
+        statement: &mut crate::Statement<'_>,
+        entry: DdlOperation<'_>,
+    ) -> Result<()> {
+        self.insert(statement, entry, timestamp_micros()?)
+    }
+
+    /// Commit one loader request atomically. The rows of each original SQL
+    /// statement share their creation and modification timestamp.
+    pub fn append_batch<'a>(
+        self,
+        rows: impl ExactSizeIterator<Item = DdlOperation<'a>>,
+        rows_per_statement: usize,
+    ) -> Result<()> {
+        if rows.len() == 0 || rows_per_statement == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        write_transaction(|statement| {
+            let mut time = 0;
+            for (i, row) in rows.enumerate() {
+                if i % rows_per_statement == 0 {
+                    time = timestamp_micros()?;
+                }
+                self.insert(statement, row, time)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+pub fn record_bootstrap_completion(
+    version: i64,
+    data_version: i64,
+    index_version: i64,
+) -> Result<()> {
+    const FINISH_BOOTSTRAP: i64 = 1507;
+    let entry = DdlOperation {
+        version,
+        kind: FINISH_BOOTSTRAP,
+        ..Default::default()
+    };
+    JournalLayout {
+        data_version,
+        index_version,
+    }
+    .append_batch(std::iter::once(entry), 1)
 }
 
 /// Each version becomes durable before the following one is attempted.
