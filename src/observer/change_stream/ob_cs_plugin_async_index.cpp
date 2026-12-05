@@ -1084,7 +1084,7 @@ int ObCSAsyncIndexProcessor::write_to_vsag_(
           ret = common::OB_ERR_UNEXPECTED;
         } else if (OB_FAIL(dml_scn.convert_for_tx(events.at(events.count()-1).commit_version_))) {
         } else {
-          incr_data->last_dml_scn_.inc_update(dml_scn);
+          incr_data->observe_dml(dml_scn);
         }
       }
 

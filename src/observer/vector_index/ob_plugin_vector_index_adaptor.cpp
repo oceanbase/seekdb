@@ -391,27 +391,13 @@ void free_memdata_resource(ObVectorIndexRecordType type,
     LOG_INFO("delete vector index", K(type), KP(memdata->index_), K(lbt())); // remove later
     memdata->index_ = nullptr;
   }
-  free_hnswsq_array_data(memdata, allocator);
-  memdata->is_init_ = false;
+  memdata->reset_index();
 }
 
 void free_hnswsq_array_data(ObVectorIndexMemData *&memdata, ObIAllocator *allocator)
 {
-  if (OB_NOT_NULL(memdata->vid_array_)) {
-    memdata->vid_array_->~ObArray();
-    allocator->free(memdata->vid_array_);
-    memdata->vid_array_ = nullptr;
-  }
-  if (OB_NOT_NULL(memdata->vec_array_)) {
-    memdata->vec_array_->~ObArray();
-    allocator->free(memdata->vec_array_);
-    memdata->vec_array_ = nullptr;
-  }
-  if (OB_NOT_NULL(memdata->extra_info_buf_)) {
-    memdata->extra_info_buf_->~ObVecExtraInfoBuffer();
-    allocator->free(memdata->extra_info_buf_);
-    memdata->extra_info_buf_ = nullptr;
-  }
+  UNUSED(allocator);
+  memdata->clear_hnsw_sq();
 }
 
 int try_free_memdata_resource(ObVectorIndexRecordType type,
@@ -423,17 +409,22 @@ int try_free_memdata_resource(ObVectorIndexRecordType type,
     // do nothing
   } else if (OB_ISNULL(allocator)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (memdata->dec_ref_and_check_release()) {
+  } else if (memdata->is_last_lease()) {
     free_memdata_resource(type, memdata, allocator);
     if (OB_NOT_NULL(memdata->mem_ctx_)) {
       memdata->mem_ctx_->~ObVsagMemContext();
       allocator->free(memdata->mem_ctx_);
       memdata->mem_ctx_ = nullptr;
     }
+    memdata->backend()->~ObVectorIndexMemDataBackend();
+    allocator->free(memdata->backend());
+    memdata->~ObVectorIndexMemData();
     allocator->free(memdata);
     memdata = nullptr;
   } else {
-    // do nothing
+    memdata->~ObVectorIndexMemData();
+    allocator->free(memdata);
+    memdata = nullptr;
   }
   return ret;
 }
@@ -501,25 +492,38 @@ int ObPluginVectorIndexAdaptor::init_mem(ObVectorIndexMemData *&table_info)
 {
   INIT_SUCC(ret);
   void *table_buff = nullptr;
+  ObVectorIndexMemDataBackend *backend = nullptr;
   if (OB_NOT_NULL(table_info)) {
     // do nothing
   } else if (OB_ISNULL(get_allocator())) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(backend = OB_NEWx(ObVectorIndexMemDataBackend, get_allocator()))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_ISNULL(table_buff = static_cast<ObVectorIndexMemData *>(
                                     get_allocator()->alloc(sizeof(ObVectorIndexMemData))))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else if (OB_FALSE_IT(table_info = new(table_buff) ObVectorIndexMemData())) {
+  } else if (OB_FALSE_IT(table_info = new(table_buff) ObVectorIndexMemData(
+                             vector_engine::new_vector_mem_data(reinterpret_cast<uintptr_t>(backend))))) {
   } else if (OB_ISNULL(table_info->mem_ctx_ = OB_NEWx(ObVsagMemContext, get_allocator(), all_vsag_use_mem_))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    table_info->scn_.set_min();
-    table_info->inc_ref();
+    SCN min_scn;
+    min_scn.set_min();
+    table_info->set_scn(min_scn);
   }
 
   if (OB_FAIL(ret)) {
+    if (OB_NOT_NULL(table_info)) {
+      table_info->~ObVectorIndexMemData();
+      table_info = nullptr;
+    }
     if (OB_NOT_NULL(table_buff)) {
       get_allocator()->free(table_buff);
       table_buff = nullptr;
+    }
+    if (OB_NOT_NULL(backend)) {
+      backend->~ObVectorIndexMemDataBackend();
+      get_allocator()->free(backend);
     }
   }
   return ret;
@@ -720,13 +724,13 @@ int ObPluginVectorIndexAdaptor::fill_vector_index_info(ObVectorIndexInfo &info)
     // do nothing
   } else if (nullptr != incr_data_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
-             "incr_data.scn=%" PRIu64 ";", incr_data_->scn_.get_val_for_inner_table_field()))) {
+             "incr_data.scn=%" PRIu64 ";", incr_data_->scn().get_val_for_inner_table_field()))) {
   } else if (nullptr != vbitmap_data_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
-             "vbitmap_data.scn=%" PRIu64 ";", vbitmap_data_->scn_.get_val_for_inner_table_field()))) {
+             "vbitmap_data.scn=%" PRIu64 ";", vbitmap_data_->scn().get_val_for_inner_table_field()))) {
   } else if (nullptr != snap_data_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
-             "snap_data.scn=%" PRIu64 ";", snap_data_->scn_.get_val_for_inner_table_field()))) {
+             "snap_data.scn=%" PRIu64 ";", snap_data_->scn().get_val_for_inner_table_field()))) {
   } else if (nullptr != all_vsag_use_mem_ && OB_FAIL(databuff_printf(
              info.statistics_, sizeof(info.statistics_), pos,
              "all_index_mem_used=%" PRIu64 ";", get_vector_memory_used(all_vsag_use_mem_)))) {
@@ -959,23 +963,10 @@ int ObPluginVectorIndexAdaptor::init_snap_data_without_lock(ObVectorIndexAlgorit
 int ObPluginVectorIndexAdaptor::init_hnswsq_mem_data()
 {
   INIT_SUCC(ret);
-  if (OB_ISNULL(ATOMIC_LOAD(&(snap_data_->vid_array_)))) {
+  if (!snap_data_->hnsw_sq_inited()) {
     TCWLockGuard lock_guard(snap_data_->mem_data_rwlock_);
-    if (OB_NOT_NULL(ATOMIC_LOAD(&(snap_data_->vid_array_)))) {
-      // do nothing
-    } else if (OB_ISNULL(snap_data_->vid_array_ = OB_NEWx(ObVecIdxVidArray, allocator_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_ISNULL(snap_data_->vec_array_ = OB_NEWx(ObVecIdxVecArray, allocator_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_ISNULL(snap_data_->extra_info_buf_ = OB_NEWx(ObVecExtraInfoBuffer, allocator_))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      snap_data_->vid_array_->set_attr(ObMemAttr("VecIdxHNSWSQ"));
-      snap_data_->vec_array_->set_attr(ObMemAttr("VecIdxHNSWSQ"));
-      snap_data_->set_inited();
-    }
-    if (OB_FAIL(ret)) {
-      free_hnswsq_array_data(snap_data_, get_allocator());
+    if (!snap_data_->hnsw_sq_inited()) {
+      snap_data_->init_hnsw_sq();
     }
   }
 
@@ -1096,7 +1087,7 @@ bool ObPluginVectorIndexAdaptor::is_sync_index()
 void ObPluginVectorIndexAdaptor::update_index_id_dml_scn(share::SCN &current_scn)
 {
   if (OB_NOT_NULL(incr_data_)) {
-    incr_data_->last_dml_scn_.inc_update(current_scn);
+    incr_data_->observe_dml(current_scn);
   }
 }
 
@@ -1108,7 +1099,7 @@ void ObPluginVectorIndexAdaptor::update_index_id_read_scn()
   if (OB_FAIL(get_current_scn(current_scn))) {
     ret = OB_SUCCESS;
   } else {
-    incr_data_->last_read_scn_.atomic_set(current_scn);
+    incr_data_->observe_read(current_scn);
   }
 }
 
@@ -1121,7 +1112,7 @@ int ObPluginVectorIndexAdaptor::init_vbitmap_scn_after_snapshot_build(const shar
     ret = OB_INVALID_ARGUMENT;
   } else {
     TCWLockGuard lock_guard(vbitmap_data_->mem_data_rwlock_);
-    vbitmap_data_->scn_ = snapshot_scn;
+    vbitmap_data_->set_scn(snapshot_scn);
   }
   return ret;
 }
@@ -1131,7 +1122,7 @@ int ObPluginVectorIndexAdaptor::init_vbitmap_scn_after_snapshot_build(const shar
 bool ObPluginVectorIndexAdaptor::is_pruned_read_index_id()
 {
   bool b_ret = false;
-  if (incr_data_->last_read_scn_ > incr_data_->last_dml_scn_) {
+  if (incr_data_->has_unread_dml()) {
     b_ret = true;
   }
   return b_ret;
@@ -1288,12 +1279,12 @@ int ObPluginVectorIndexAdaptor::handle_insert_embedded_table_rows(blocksstable::
 
 void ObPluginVectorIndexAdaptor::update_can_skip(ObCanSkip3rdAnd4thVecIndex can_skip)
 {
-  incr_data_->can_skip_ = can_skip;
+  incr_data_->set_can_skip(can_skip);
 }
 
 ObCanSkip3rdAnd4thVecIndex ObPluginVectorIndexAdaptor::get_can_skip()
 {
-  return incr_data_->can_skip_;
+  return incr_data_->get_can_skip();
 }
 
 void ObPluginVectorIndexAdaptor::free_sparse_vector_type_mem()
@@ -1734,7 +1725,7 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
             OB_FAIL(ObVecExtraInfo::extra_infos_to_buf(tmp_allocator, extra_objs, extra_column_count,
                                                        param->extra_info_actual_size_, num, extra_info_buf))) {
         } else {
-          if (snap_data_->has_build_sq_) {
+          if (snap_data_->has_build_sq()) {
             // directly write into index
             lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
             if (OB_FAIL(obvectorutil::add_index(snap_data_->index_, vectors, vids, dim, extra_info_buf, num))) {
@@ -1744,29 +1735,16 @@ int ObPluginVectorIndexAdaptor::add_snap_index(float *vectors, int64_t *vids, Ob
           } else {
             TCWLockGuard lock_guard(snap_data_->mem_data_rwlock_);
             if (OB_ISNULL(snap_data_->index_)) {
-              // snap_data_->vid_array_ may be released by other thread.
-              if (OB_ISNULL(snap_data_->vid_array_) || OB_ISNULL(snap_data_->vec_array_) || (OB_NOT_NULL(extra_info_buf) && OB_ISNULL(snap_data_->extra_info_buf_))) {
+              if (!snap_data_->hnsw_sq_inited()) {
                 ret = OB_ERR_UNEXPECTED;
+              } else if (OB_FAIL(snap_data_->append_hnsw_sq(
+                             vids, num, vectors, dim, extra_info_buf, param->extra_info_actual_size_))) {
               }
-              // frist: write into cache
-              for (int i = 0; OB_SUCC(ret) && i < num; i++) {
-                if (OB_FAIL(snap_data_->vid_array_->push_back(vids[i]))) {
-                }
-              }
-              for (int i = 0; OB_SUCC(ret) && i < num * dim; i++) {
-                if (OB_FAIL(snap_data_->vec_array_->push_back(vectors[i]))) {
-                }
-              }
-              if (OB_SUCC(ret) && OB_NOT_NULL(extra_info_buf)) {
-                if (OB_FAIL(snap_data_->extra_info_buf_->append(extra_info_buf, num * param->extra_info_actual_size_))) {
-                }
-              }
-              LOG_INFO("HgraphIndex add into cache array success", K(ret), K(dim), K(num), K(vids[0]), K(vids[num - 1]), KPC(snap_data_->vid_array_));
+              LOG_INFO("HgraphIndex add into cache array success", K(ret), K(dim), K(num), K(vids[0]), K(vids[num - 1]));
 
               // second: construct hnsw+sq index
-              ObVecIdxVidArray *vids_array = snap_data_->vid_array_;
-              if (OB_SUCC(ret) && OB_NOT_NULL(vids_array)
-                  && vids_array->count() > VEC_INDEX_HNSWSQ_BUILD_COUNT_THRESHOLD
+              if (OB_SUCC(ret)
+                  && snap_data_->hnsw_sq_count() > VEC_INDEX_HNSWSQ_BUILD_COUNT_THRESHOLD
                   && OB_ISNULL(snap_data_->index_)) {
                 if (OB_FAIL(build_hnswsq_index(param))) {
                 }
@@ -1798,15 +1776,15 @@ int ObPluginVectorIndexAdaptor::build_hnswsq_index(ObVectorIndexParam *param)
 {
   INIT_SUCC(ret);
   const char* const DATATYPE_FLOAT32 = "float32";
-  ObVecIdxVidArray *vid_array = snap_data_->vid_array_;
-  ObVecIdxVecArray *vec_array = snap_data_->vec_array_;
-  ObVecExtraInfoBuffer *extra_info_buf = snap_data_->extra_info_buf_;
+  auto vid_array = snap_data_->hnsw_sq_vids();
+  auto vec_array = snap_data_->hnsw_sq_vectors();
+  auto extra_info_buf = snap_data_->hnsw_sq_extra_info();
   if (OB_ISNULL(ATOMIC_LOAD(&(snap_data_->index_)))) {
     if (OB_NOT_NULL(ATOMIC_LOAD(&(snap_data_->index_)))) {
       // do nothing
     } else if (OB_FAIL(snap_data_->mem_ctx_->init(parent_mem_ctx_, all_vsag_use_mem_))) {
     } else {
-      LOG_INFO("HgraphIndex build hnswsq index success", K(ret), K(param->dim_), K(vid_array->count()));
+      LOG_INFO("HgraphIndex build hnswsq index success", K(ret), K(param->dim_), K(vid_array.size()));
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
       if (OB_FAIL(ret)) {
       }else if (OB_FAIL(obvectorutil::create_index(snap_data_->index_,
@@ -1823,15 +1801,17 @@ int ObPluginVectorIndexAdaptor::build_hnswsq_index(ObVectorIndexParam *param)
                                              param->bq_bits_query_,
                                              param->bq_use_fht_))) {
       } else if (OB_FAIL(obvectorutil::build_index(snap_data_->index_,
-                                                   vec_array->get_data(),
-                                                   vid_array->get_data(),
+                                                   const_cast<float *>(vec_array.data()),
+                                                   const_cast<int64_t *>(vid_array.data()),
                                                    param->dim_,
-                                                   vid_array->count(),
-                                                   extra_info_buf->ptr()))) {
+                                                   vid_array.size(),
+                                                   extra_info_buf.empty()
+                                                       ? nullptr
+                                                       : const_cast<char *>(reinterpret_cast<const char *>(extra_info_buf.data()))))) {
       }
       if (OB_SUCC(ret)) {
         snap_data_->set_inited();
-        snap_data_->has_build_sq_ = true;
+        snap_data_->mark_build_sq();
         free_hnswsq_array_data(snap_data_, get_allocator());
       }
       if (OB_FAIL(ret)) {
@@ -1972,26 +1952,12 @@ int ObPluginVectorIndexAdaptor::inherit_index_id_watermarks_from(ObPluginVectorI
 {
   int ret = OB_SUCCESS;
   ObVectorIndexMemData *old_incr_data = other.get_incr_data();
-  SCN old_last_dml_scn;
-  SCN old_last_read_scn;
 
   if (OB_ISNULL(old_incr_data) || OB_ISNULL(incr_data_)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    {
-      TCRLockGuard old_incr_lock_guard(old_incr_data->mem_data_rwlock_);
-      old_last_dml_scn = old_incr_data->last_dml_scn_;
-      old_last_read_scn = old_incr_data->last_read_scn_;
-    }
-    {
-      TCWLockGuard new_incr_lock_guard(incr_data_->mem_data_rwlock_);
-      if (old_last_dml_scn.is_valid() && old_last_dml_scn > incr_data_->last_dml_scn_) {
-        incr_data_->last_dml_scn_.inc_update(old_last_dml_scn);
-      }
-      if (old_last_read_scn.is_valid() && old_last_read_scn > incr_data_->last_read_scn_) {
-        incr_data_->last_read_scn_.atomic_set(old_last_read_scn);
-      }
-    }
+    TCWLockGuard new_incr_lock_guard(incr_data_->mem_data_rwlock_);
+    incr_data_->inherit_watermarks(old_incr_data);
   }
   return ret;
 }
@@ -2001,21 +1967,21 @@ int ObPluginVectorIndexAdaptor::check_snap_hnswsq_index()
   INIT_SUCC(ret);
   const char* const DATATYPE_FLOAT32 = "float32";
   ObVectorIndexParam *param = nullptr;
-  ObVecIdxVidArray *vid_array = snap_data_->vid_array_;
-  ObVecIdxVecArray *vec_array = snap_data_->vec_array_;
-  ObVecExtraInfoBuffer *extra_info_buf = snap_data_->extra_info_buf_;
   if (OB_ISNULL(snap_data_) || OB_ISNULL(algo_data_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(param = static_cast<ObVectorIndexParam*>(algo_data_))) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (param->type_ == VIAT_HNSW || param->type_ == VIAT_HGRAPH || snap_data_->has_build_sq_ || param->type_ == VIAT_IPIVF) {
+  } else if (param->type_ == VIAT_HNSW || param->type_ == VIAT_HGRAPH || snap_data_->has_build_sq() || param->type_ == VIAT_IPIVF) {
     // do nothing
   } else if (OB_ISNULL(snap_data_->index_)) {
     TCWLockGuard lock_guard(snap_data_->mem_data_rwlock_);
     if (OB_FAIL(snap_data_->mem_ctx_->init(parent_mem_ctx_, all_vsag_use_mem_))) {
-    } else if (OB_ISNULL(vid_array) || OB_ISNULL(vec_array)) {
+    } else if (!snap_data_->hnsw_sq_inited()) {
       // do nothing :maybe null data
     } else {
+      auto vid_array = snap_data_->hnsw_sq_vids();
+      auto vec_array = snap_data_->hnsw_sq_vectors();
+      auto extra_info_buf = snap_data_->hnsw_sq_extra_info();
       ObVectorIndexAlgorithmType build_type = param->extra_info_actual_size_ > 0 ?  VIAT_HGRAPH : VIAT_HNSW;
       int64_t build_metric = param->type_ == VIAT_HNSW_SQ ? ObVectorIndexUtil::get_hnswsq_type_metric(param->m_) : param->m_;
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIndexVsagADP"));
@@ -2034,13 +2000,15 @@ int ObPluginVectorIndexAdaptor::check_snap_hnswsq_index()
                                              param->bq_bits_query_,
                                              param->bq_use_fht_))) {
       } else if (OB_FAIL(obvectorutil::add_index(snap_data_->index_,
-                                                 vec_array->get_data(),
-                                                 vid_array->get_data(),
+                                                 const_cast<float *>(vec_array.data()),
+                                                 const_cast<int64_t *>(vid_array.data()),
                                                  param->dim_,
-                                                 extra_info_buf->ptr(),
-                                                 vid_array->count()))) {
+                                                 extra_info_buf.empty()
+                                                     ? nullptr
+                                                     : const_cast<char *>(reinterpret_cast<const char *>(extra_info_buf.data())),
+                                                 vid_array.size()))) {
       } else {
-        LOG_INFO("HNSW build index success", K(ret), K(param->dim_), K(vid_array->count()));
+        LOG_INFO("HNSW build index success", K(ret), K(param->dim_), K(vid_array.size()));
       }
       if (OB_SUCC(ret)) {
         snap_data_->set_inited();
@@ -2342,7 +2310,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
   // TODO First determine if waiting for PVQ_WAIT is needed
   if (OB_ISNULL(ctx) || OB_ISNULL(table_scan_iter)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (snap_data_->rb_flag_) {
+  } else if (snap_data_->read_base()) {
     ctx->status_ = PVQ_LACK_SCN;
     ctx->flag_ = PVQP_SECOND;
   } else {
@@ -2361,7 +2329,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
       TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
-      if (vbitmap_data_->scn_ <= query_scn && is_pruned_read_index_id()) {
+      if (vbitmap_data_->scn() <= query_scn && is_pruned_read_index_id()) {
         CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(ctx->bitmaps_->insert_bitmap_,
                                                    vbitmap_data_->bitmap_->insert_bitmap_));
         CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(ctx->bitmaps_->delete_bitmap_,
@@ -2405,7 +2373,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status(ObVectorQue
       lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPQ"));
       TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
-      if (read_scn <= vbitmap_data_->scn_ && vbitmap_data_->scn_ <= query_scn) {
+      if (read_scn <= vbitmap_data_->scn() && vbitmap_data_->scn() <= query_scn) {
         CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(ctx->bitmaps_->insert_bitmap_,
                                                    vbitmap_data_->bitmap_->insert_bitmap_));
         CROARING_TRY_CATCH(roaring64_bitmap_or_inplace(ctx->bitmaps_->delete_bitmap_,
@@ -2456,7 +2424,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
   SCN bitmap_scn = SCN::min_scn();
   {
     TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
-    bitmap_scn = vbitmap_data_->scn_;
+    bitmap_scn = vbitmap_data_->scn();
   }
 
   if (OB_ISNULL(ctx) || OB_ISNULL(table_scan_iter)) {
@@ -2484,7 +2452,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
           }
         }
         if (OB_SUCC(ret) && ctx->status_ != PVQ_COM_DATA) {
-          if (snap_data_->rb_flag_) {
+          if (snap_data_->read_base()) {
             ctx->status_ = PVQ_LACK_SCN;
             ctx->flag_ = PVQP_SECOND;
           } else {
@@ -2521,7 +2489,7 @@ int ObPluginVectorIndexAdaptor::check_index_id_table_readnext_status_async(
         }
       }
       if (OB_SUCC(ret) && ctx->status_ != PVQ_COM_DATA) {
-        if (snap_data_->rb_flag_) {
+        if (snap_data_->read_base()) {
           ctx->status_ = PVQ_LACK_SCN;
           ctx->flag_ = PVQP_SECOND;
         } else {
@@ -2629,7 +2597,7 @@ int ObPluginVectorIndexAdaptor::write_into_index_mem(int64_t dim, SCN read_scn,
 {
   INIT_SUCC(ret);
   TCWLockGuard lock_guard(vbitmap_data_->mem_data_rwlock_);
-  if (read_scn > vbitmap_data_->scn_) {
+  if (read_scn > vbitmap_data_->scn()) {
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPK"));
     TCWLockGuard wr_vbit_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
     roaring::api::roaring64_bitmap_t *ibitmap = vbitmap_data_->bitmap_->insert_bitmap_;
@@ -2649,7 +2617,7 @@ int ObPluginVectorIndexAdaptor::write_into_index_mem(int64_t dim, SCN read_scn,
     output_bitmap(dbitmap);
 #endif
 
-    vbitmap_data_->scn_ = read_scn;
+    vbitmap_data_->set_scn(read_scn);
     LOG_TRACE("write into index mem.", K(ret), K(i_vids.count()), K(d_vids.count()), K(read_scn));
   }
 
@@ -2659,7 +2627,7 @@ int ObPluginVectorIndexAdaptor::write_into_index_mem(int64_t dim, SCN read_scn,
 bool ObPluginVectorIndexAdaptor::check_if_complete_index(SCN read_scn)
 {
   bool res = false;
-  SCN bitmap_scn = vbitmap_data_->scn_;
+  SCN bitmap_scn = vbitmap_data_->scn();
   if (read_scn > bitmap_scn) {
     res = true;
   }
@@ -2842,15 +2810,15 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
     // Declared before the malloc hook guard so its chunks keep their own tag.
     ObArenaAllocator tmp_allocator("VecIdxQryScan", OB_MALLOC_NORMAL_BLOCK_SIZE);
     lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("VIBitmapADPK"));
-    const SCN last_dml_scn = OB_NOT_NULL(incr_data_) ? incr_data_->last_dml_scn_ : SCN();
+    const SCN last_dml_scn = OB_NOT_NULL(incr_data_) ? incr_data_->last_dml_scn() : SCN();
     // 1. Read lock and copy out vbitmap_data_ (scn + bitmap) first, use copy for all subsequent ops
     {
       TCRLockGuard rd_mem_lock_guard(vbitmap_data_->mem_data_rwlock_);
       TCRLockGuard rd_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
       // The shared view may have advanced since the async path chose this
       // helper. A newer view cannot seed this snapshot's incremental scan.
-      if (vbitmap_data_->scn_ <= query_scn) {
-        base_scn = vbitmap_data_->scn_;
+      if (vbitmap_data_->scn() <= query_scn) {
+        base_scn = vbitmap_data_->scn();
         CROARING_TRY_CATCH(ibitmap = roaring::api::roaring64_bitmap_copy(vbitmap_data_->bitmap_->insert_bitmap_));
         CROARING_TRY_CATCH(dbitmap = roaring::api::roaring64_bitmap_copy(vbitmap_data_->bitmap_->delete_bitmap_));
       } else {
@@ -2942,11 +2910,11 @@ int ObPluginVectorIndexAdaptor::complete_index_mem_data_incremental(ObVectorQuer
         update_index_id_dml_scn(last_row_scn);
         TCWLockGuard lock_guard(vbitmap_data_->mem_data_rwlock_);
         TCWLockGuard wr_vbit_bitmap_lock_guard(vbitmap_data_->bitmap_rwlock_);
-        if (last_row_scn > vbitmap_data_->scn_) {
+        if (last_row_scn > vbitmap_data_->scn()) {
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_or_inplace(vbitmap_data_->bitmap_->insert_bitmap_, ctx->bitmaps_->insert_bitmap_));
           CROARING_TRY_CATCH(roaring::api::roaring64_bitmap_or_inplace(vbitmap_data_->bitmap_->delete_bitmap_, ctx->bitmaps_->delete_bitmap_));
           if (OB_SUCC(ret)) {
-            vbitmap_data_->scn_ = last_row_scn;
+            vbitmap_data_->set_scn(last_row_scn);
           }
         }
       }
@@ -3167,7 +3135,7 @@ int ObPluginVectorIndexAdaptor::serialize(ObIAllocator *allocator, ObOStreamBuf:
   } else {
     // for multi-version snapshot
     // rb_flag is true means need check snapshot next query.
-    snap_data_->rb_flag_ = true;
+    snap_data_->set_read_base(true);
   }
   return ret;
 }
@@ -3975,7 +3943,7 @@ int ObPluginVectorIndexAdaptor::deserialize_snap_data(ObVectorQueryConditions *q
     ObVectorIndexSerializer index_seri(tmp_allocator);
     TCWLockGuard lock_guard(snap_data_->mem_data_rwlock_);
     ObString target_prefix;
-    if (!get_snapshot_key_prefix().empty() && key_prefix.prefix_match(get_snapshot_key_prefix()) && !snap_data_->rb_flag_) {
+    if (!get_snapshot_key_prefix().empty() && key_prefix.prefix_match(get_snapshot_key_prefix()) && !snap_data_->read_base()) {
       // skip deserialize, already been deserialized by other concurrent thread
     } else if (OB_FAIL(index_seri.deserialize(snap_data_->index_, param, cb))) {
     } else if (OB_FAIL(obvectorutil::immutable_optimize(snap_data_->index_))) {
@@ -4118,7 +4086,7 @@ int ObPluginVectorIndexAdaptor::set_adaptor_ctx_flag(ObVectorQueryAdaptorResultC
   if (OB_ISNULL(ctx)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ctx->flag_ = snap_data_->rb_flag_ ? PVQP_SECOND : PVQP_FIRST;
+    ctx->flag_ = snap_data_->read_base() ? PVQP_SECOND : PVQP_FIRST;
   }
 
   return ret;
@@ -4137,14 +4105,20 @@ bool ObPluginVectorIndexAdaptor::is_complete()
   return is_hybrid_index() ? (is_vaild && is_embedded_tablet_valid() && (embedded_table_id_ != OB_INVALID_ID)) : is_vaild;
 }
 
-static int ref_memdata(ObVectorIndexMemData *&dst_mem_data, ObVectorIndexMemData *&src_mem_data)
+static int ref_memdata(ObVectorIndexMemData *&dst_mem_data,
+                       ObVectorIndexMemData *&src_mem_data,
+                       ObIAllocator *allocator)
 {
   int ret = OB_SUCCESS;
+  void *buffer = nullptr;
   if (OB_ISNULL(src_mem_data)) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(allocator)) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(buffer = allocator->alloc(sizeof(ObVectorIndexMemData)))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    dst_mem_data = src_mem_data;
-    dst_mem_data->inc_ref();
+    dst_mem_data = new(buffer) ObVectorIndexMemData(src_mem_data->clone_lease());
   }
   return ret;
 }
@@ -4159,7 +4133,7 @@ int ObPluginVectorIndexAdaptor::merge_mem_data_(ObVectorIndexRecordType type,
   bool is_same_mem_data = false;
   if (OB_ISNULL(src_adapter) || OB_ISNULL(src_mem_data)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if ((this == src_adapter) || (src_mem_data == dst_mem_data)) {
+  } else if ((this == src_adapter) || (src_mem_data == dst_mem_data) || src_mem_data->same_owner(dst_mem_data)) {
     is_same_mem_data = true;
   } else if ((OB_NOT_NULL(dst_mem_data) && dst_mem_data->is_inited())
              && src_mem_data->is_inited()) {
@@ -4174,7 +4148,8 @@ int ObPluginVectorIndexAdaptor::merge_mem_data_(ObVectorIndexRecordType type,
     } else {
       dst_mem_data = nullptr;
     }
-    (void)ref_memdata(dst_mem_data, src_mem_data);
+    if (OB_SUCC(ret) && OB_FAIL(ref_memdata(dst_mem_data, src_mem_data, allocator_))) {
+    }
   } else if (OB_NOT_NULL(dst_mem_data) && dst_mem_data->is_inited()) {
     // do nothing
   } else {
@@ -4185,11 +4160,13 @@ int ObPluginVectorIndexAdaptor::merge_mem_data_(ObVectorIndexRecordType type,
         || ((type == VIRT_SNAP) && (src_adapter->get_create_type() == CreateTypeSnap))) {
       if (OB_NOT_NULL(dst_mem_data) && OB_FAIL(try_free_memdata_resource(type, dst_mem_data, allocator_))) {
       } else {
-        (void)ref_memdata(dst_mem_data, src_mem_data);
+        if (OB_SUCC(ret) && OB_FAIL(ref_memdata(dst_mem_data, src_mem_data, allocator_))) {
+        }
       }
     } else if (OB_ISNULL(dst_mem_data)) {
       // when full partial merge to complete
-      (void)ref_memdata(dst_mem_data, src_mem_data);
+      if (OB_FAIL(ref_memdata(dst_mem_data, src_mem_data, allocator_))) {
+      }
     } else {
       ret = OB_ERR_UNEXPECTED;
     }

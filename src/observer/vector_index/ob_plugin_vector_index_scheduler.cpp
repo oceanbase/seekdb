@@ -1173,7 +1173,7 @@ void ObPluginVectorIndexLoadScheduler::refresh_adapter_rb_flag()
       } else {
         ObVectorIndexMemData *snap_memdata = adapter->get_snap_data_();
         TCWLockGuard lock_guard(snap_memdata->mem_data_rwlock_);
-        snap_memdata->rb_flag_ = true;
+        snap_memdata->set_read_base(true);
       }
     }
     LOG_INFO("finish refresh adapter rb flag", K(ret));

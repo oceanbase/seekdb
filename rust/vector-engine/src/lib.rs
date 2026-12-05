@@ -18,6 +18,7 @@ mod bridge;
 mod budget;
 mod cache;
 mod kmeans;
+mod memdata;
 mod resource;
 mod runtime;
 mod trainer;
@@ -26,6 +27,7 @@ mod vsag;
 
 pub use budget::{MemoryBudget, Reservation};
 pub use cache::{CacheConfig, CacheKind, CacheStatus, IvfCentroidCache};
+pub use memdata::{IndexMemData, ReadPath, VidBound};
 pub use resource::ResourceManager;
 pub use trainer::{
     CenterConfig, CenterSet, Distance, PqConfig, Sq8Metadata, Sq8Trainer, Trainer, TrainingOutput,

@@ -14,9 +14,10 @@
 
 use crate::{
     CacheConfig, CacheKind, CacheStatus, CancellationToken, CenterConfig, Distance, Error,
-    IndexConfig, IndexType, IvfCentroidCache, PqConfig, RefineType, ResourceManager, Result,
-    SearchFilter, SearchOptions, SparseBatch, SparseSearchOptions, Sq8Metadata, Sq8Trainer,
-    Trainer, TrainingOutput, TrainingSpec, VsagErrorKind, VsagIndex, VsagResult,
+    IndexConfig, IndexMemData, IndexType, IvfCentroidCache, PqConfig, ReadPath, RefineType,
+    ResourceManager, Result, SearchFilter, SearchOptions, SparseBatch, SparseSearchOptions,
+    Sq8Metadata, Sq8Trainer, Trainer, TrainingOutput, TrainingSpec, VidBound, VsagErrorKind,
+    VsagIndex, VsagResult,
     runtime::{IndexRegistry, RegistryKind, RegistrySnapshot},
 };
 use cxx::SharedPtr;
@@ -252,6 +253,47 @@ pub(crate) mod ffi {
         type VsagIndexHandle;
         type VectorRuntime;
         type VectorAdapterSnapshot;
+        type VectorMemData;
+
+        fn new_vector_mem_data(backend: usize) -> Box<VectorMemData>;
+        fn clone_mem_data(self: &VectorMemData) -> Box<VectorMemData>;
+        fn same_owner(self: &VectorMemData, other: &VectorMemData) -> bool;
+        fn is_last_lease(self: &VectorMemData) -> bool;
+        fn backend(self: &VectorMemData) -> usize;
+        fn is_initialized(self: &VectorMemData) -> bool;
+        fn mark_initialized(self: &VectorMemData);
+        fn reset_index(self: &VectorMemData);
+        fn read_base(self: &VectorMemData) -> bool;
+        fn set_read_base(self: &VectorMemData, value: bool);
+        fn quantized_built(self: &VectorMemData) -> bool;
+        fn mark_quantized_built(self: &VectorMemData);
+        fn snapshot_scn(self: &VectorMemData) -> u64;
+        fn set_snapshot_scn(self: &VectorMemData, scn: u64);
+        fn observe_dml(self: &VectorMemData, scn: u64);
+        fn observe_read(self: &VectorMemData, scn: u64);
+        fn last_dml_scn(self: &VectorMemData) -> u64;
+        fn last_read_scn(self: &VectorMemData) -> u64;
+        fn has_unread_dml(self: &VectorMemData) -> bool;
+        fn inherit_watermarks(self: &VectorMemData, source: &VectorMemData);
+        fn update_vid_bound(self: &VectorMemData, minimum: i64, maximum: i64);
+        fn extend_read_bound(self: &VectorMemData, minimum: &mut i64, maximum: &mut i64);
+        fn read_path(self: &VectorMemData) -> u8;
+        fn set_read_path(self: &VectorMemData, read_path: u8);
+        fn initialize_hnsw_sq(self: &VectorMemData);
+        fn hnsw_sq_initialized(self: &VectorMemData) -> bool;
+        fn hnsw_sq_len(self: &VectorMemData) -> usize;
+        fn append_hnsw_sq(
+            self: &VectorMemData,
+            vids: &[i64],
+            vectors: &[f32],
+            dim: usize,
+            extra_info: &[u8],
+            extra_info_size: usize,
+        ) -> Status;
+        fn clear_hnsw_sq(self: &VectorMemData);
+        fn hnsw_sq_vids(self: &VectorMemData) -> &[i64];
+        fn hnsw_sq_vectors(self: &VectorMemData) -> &[f32];
+        fn hnsw_sq_extra_info(self: &VectorMemData) -> &[u8];
 
         fn new_vector_runtime() -> Box<VectorRuntime>;
         fn put_adapter(
@@ -516,6 +558,166 @@ impl VectorAdapterSnapshot {
         self.snapshot
             .get(index)
             .map_or_else(SharedPtr::null, |adapter| adapter.as_ref().clone())
+    }
+}
+
+pub struct VectorMemData {
+    state: IndexMemData,
+    backend: usize,
+}
+
+fn new_vector_mem_data(backend: usize) -> Box<VectorMemData> {
+    Box::new(VectorMemData {
+        state: IndexMemData::default(),
+        backend,
+    })
+}
+
+impl VectorMemData {
+    fn clone_mem_data(&self) -> Box<VectorMemData> {
+        Box::new(Self {
+            state: self.state.clone(),
+            backend: self.backend,
+        })
+    }
+
+    fn same_owner(&self, other: &Self) -> bool {
+        self.state.same_owner(&other.state)
+    }
+
+    fn is_last_lease(&self) -> bool {
+        self.state.is_last_lease()
+    }
+
+    fn backend(&self) -> usize {
+        self.backend
+    }
+
+    fn is_initialized(&self) -> bool {
+        self.state.is_initialized()
+    }
+
+    fn mark_initialized(&self) {
+        self.state.mark_initialized();
+    }
+
+    fn reset_index(&self) {
+        self.state.reset_index();
+    }
+
+    fn read_base(&self) -> bool {
+        self.state.read_base()
+    }
+
+    fn set_read_base(&self, value: bool) {
+        self.state.set_read_base(value);
+    }
+
+    fn quantized_built(&self) -> bool {
+        self.state.quantized_built()
+    }
+
+    fn mark_quantized_built(&self) {
+        self.state.mark_quantized_built();
+    }
+
+    fn snapshot_scn(&self) -> u64 {
+        self.state.snapshot_scn()
+    }
+
+    fn set_snapshot_scn(&self, scn: u64) {
+        self.state.set_snapshot_scn(scn);
+    }
+
+    fn observe_dml(&self, scn: u64) {
+        self.state.observe_dml(scn);
+    }
+
+    fn observe_read(&self, scn: u64) {
+        self.state.observe_read(scn);
+    }
+
+    fn last_dml_scn(&self) -> u64 {
+        self.state.last_dml_scn()
+    }
+
+    fn last_read_scn(&self) -> u64 {
+        self.state.last_read_scn()
+    }
+
+    fn has_unread_dml(&self) -> bool {
+        self.state.has_unread_dml()
+    }
+
+    fn inherit_watermarks(&self, source: &Self) {
+        self.state.inherit_watermarks(&source.state);
+    }
+
+    fn update_vid_bound(&self, minimum: i64, maximum: i64) {
+        self.state.update_vid_bound(VidBound { minimum, maximum });
+    }
+
+    fn extend_read_bound(&self, minimum: &mut i64, maximum: &mut i64) {
+        let bound = self.state.extend_read_bound(VidBound {
+            minimum: *minimum,
+            maximum: *maximum,
+        });
+        *minimum = bound.minimum;
+        *maximum = bound.maximum;
+    }
+
+    fn read_path(&self) -> u8 {
+        self.state.read_path() as u8
+    }
+
+    fn set_read_path(&self, read_path: u8) {
+        self.state.set_read_path(match read_path {
+            1 => ReadPath::SkipDelta,
+            2 => ReadPath::ReadDelta,
+            _ => ReadPath::Undecided,
+        });
+    }
+
+    fn initialize_hnsw_sq(&self) {
+        self.state.initialize_hnsw_sq();
+    }
+
+    fn hnsw_sq_initialized(&self) -> bool {
+        self.state.hnsw_sq_initialized()
+    }
+
+    fn hnsw_sq_len(&self) -> usize {
+        self.state.hnsw_sq_len()
+    }
+
+    fn append_hnsw_sq(
+        &self,
+        vids: &[i64],
+        vectors: &[f32],
+        dim: usize,
+        extra_info: &[u8],
+        extra_info_size: usize,
+    ) -> Status {
+        status(
+            self.state
+                .append_hnsw_sq(vids, vectors, dim, extra_info, extra_info_size),
+        )
+    }
+
+    fn clear_hnsw_sq(&self) {
+        self.state.clear_hnsw_sq();
+    }
+
+    fn hnsw_sq_vids(&self) -> &[i64] {
+        unsafe { self.state.hnsw_sq_slices().0 }
+    }
+
+    fn hnsw_sq_vectors(&self) -> &[f32] {
+        unsafe { self.state.hnsw_sq_slices().1 }
+    }
+
+    fn hnsw_sq_extra_info(&self) -> &[u8] {
+        unsafe { self.state.hnsw_sq_slices().2 }
     }
 }
 
