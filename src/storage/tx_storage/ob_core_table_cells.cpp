@@ -257,7 +257,9 @@ int get_write_layout(const ObTableSchema &schema, const ObIArray<uint64_t> &proj
   return ret;
 }
 
-int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, bool seed)
+enum class CoreCellWrite { Seed, Replace, Advance };
+
+int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, CoreCellWrite mode)
 {
   return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
     int ret = OB_SUCCESS;
@@ -311,9 +313,10 @@ int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTa
       for (int64_t i = 0; OB_SUCC(ret) && i < cells.count(); ++i) {
         const auto &cell = cells.at(i);
         const auto &old = stored.at(i);
-        if (old.present && old.value == cell.value) {
+        if (old.present && (old.value == cell.value
+            || (mode == CoreCellWrite::Advance && old.value > cell.value))) {
           continue;
-        } else if (old.present && seed) {
+        } else if (old.present && mode == CoreCellWrite::Seed) {
           ret = OB_STATE_NOT_MATCH;
           LOG_WARN("core table seed differs from existing value", K(table), K(id), "name", cell.name, KR(ret));
         } else {
@@ -592,12 +595,32 @@ int insert_bootstrap_catalog_rows(const ObTableSchema &schema,
 
 int seed_core_table_cells(const char *table, const ObArrayWrap<CoreTableCell> &cells)
 {
-  return store_core_cells(table, 0, cells, true);
+  return store_core_cells(table, 0, cells, CoreCellWrite::Seed);
 }
 
 int write_core_table_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells)
 {
-  return row_id <= 0 ? OB_INVALID_ARGUMENT : store_core_cells(table, row_id, cells, false);
+  return row_id <= 0 ? OB_INVALID_ARGUMENT : store_core_cells(table, row_id, cells, CoreCellWrite::Replace);
+}
+
+int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version)
+{
+  int ret = OB_SUCCESS;
+  const CoreTableCell versions[] = {
+    {"core_schema_version", core_version},
+    {"sys_schema_version", sys_version},
+    {"normal_schema_version", sys_version},
+  };
+  for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(versions); ++i) {
+    const CoreTableCell &version = versions[i];
+    if (version.value <= 0) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      const ObArrayWrap<CoreTableCell> cell(&version, 1);
+      ret = store_core_cells("__all_global_stat", 1, cell, CoreCellWrite::Advance);
+    }
+  }
+  return ret;
 }
 
 int read_core_table_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTableCell> &cells)

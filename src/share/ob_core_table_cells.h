@@ -47,6 +47,9 @@ int seed_core_table_cells(const char *table, const common::ObArrayWrap<CoreTable
 // The owner serializes writes to its logical row. Missing cells are inserted.
 int write_core_table_cells(const char *table, int64_t row_id, const common::ObArrayWrap<CoreTableCell> &cells);
 
+// Publish the three global versions during serialized bootstrap.
+int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version);
+
 // Returns OB_ENTRY_NOT_EXIST for an absent logical row.
 int read_core_table_cells(const char *table, int64_t row_id, common::ObArrayWrap<CoreTableCell> &cells);
 } // namespace oceanbase::share

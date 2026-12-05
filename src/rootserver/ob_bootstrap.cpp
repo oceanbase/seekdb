@@ -200,7 +200,7 @@ int ObBootstrap::execute_bootstrap()
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(load_all_schema(ddl_service_, table_schemas))) {
+    if (OB_FAIL(load_all_schema(table_schemas))) {
     } else {
       BOOTSTRAP_CHECK_SUCCESS_V2("load_all_schema");
     }
@@ -243,7 +243,6 @@ int ObBootstrap::execute_bootstrap()
 }
 
 int ObBootstrap::load_all_schema(
-    ObDDLService &ddl_service,
     common::ObIArray<share::schema::ObTableSchema> &table_schemas)
 {
   int ret = OB_SUCCESS;
@@ -255,7 +254,7 @@ int ObBootstrap::load_all_schema(
   ObLoadInnerTableSchemaExecutor executor;
   if (OB_FAIL(executor.init(table_schemas, get_cpu_count()))) {
   } else if (OB_FAIL(executor.execute())) {
-  } else if (OB_FAIL(ObLoadInnerTableSchemaExecutor::load_schema_version(ddl_service.get_sql_proxy(),
+  } else if (OB_FAIL(publish_bootstrap_schema_versions(
           ObSchemaUtils::get_inner_table_core_schema_version(table_schemas),
           ObSchemaUtils::get_inner_table_sys_schema_version(table_schemas)))) {
   }

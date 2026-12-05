@@ -37,7 +37,6 @@ class ObLoadInnerTableSchemaExecutor
 {
 public:
   static int load_inner_table_schema(const obcall::ObLoadRuntimeTableSchemaArg &arg);
-  static int load_schema_version(common::ObISQLClient &client, const int64_t core_schema_version, const int64_t sys_schema_version);
 private:
   static int load_inner_table_schema(const obcall::ObLoadRuntimeTableSchemaArg &arg,
       const share::ObLoadInnerTableSchemaInfo &info);

@@ -108,7 +108,6 @@ private:
   virtual ~ObBootstrap() {}
   virtual int execute_bootstrap();
   int load_all_schema(
-      ObDDLService &ddl_service,
       common::ObIArray<share::schema::ObTableSchema> &table_schemas);
   int construct_all_schema(
       common::ObSArray<share::schema::ObTableSchema> &table_schemas,

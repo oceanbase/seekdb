@@ -22,7 +22,6 @@
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "lib/utility/utility.h"
 #include "share/ob_server_struct.h"
-#include "share/ob_global_stat_proxy.h"
 #include "share/inner_table/ob_dump_inner_table_schema.h"
 
 namespace oceanbase
@@ -167,19 +166,6 @@ int ObLoadInnerTableSchemaExecutor::init(
   return ret;
 }
 
-
-int ObLoadInnerTableSchemaExecutor::load_schema_version(common::ObISQLClient &client,
-    const int64_t core_schema_version,
-    const int64_t sys_schema_version)
-{
-  int ret = OB_SUCCESS;
-  share::ObGlobalStatProxy proxy(client);
-  if (OB_FAIL(proxy.set_core_schema_version(core_schema_version))) {
-  } else if (OB_FAIL(proxy.set_sys_schema_version(sys_schema_version))) {
-  } else if (OB_FAIL(proxy.set_normal_schema_version(sys_schema_version))) {
-  }
-  return ret;
-}
 
 int ObLoadInnerTableSchemaExecutor::execute()
 {
