@@ -357,7 +357,7 @@ impl<'a> ReadStatement<'a> {
             bytes,
             descending,
         };
-        let code = self.0.visit_rows(table as u64, &fields, &key, &mut visitor);
+        let code = ffi::visit_rows(self.0, table as u64, &fields, &key, &mut visitor);
         visitor.error.map_or_else(|| checked(code), Err)
     }
 }

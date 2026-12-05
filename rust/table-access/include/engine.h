@@ -62,11 +62,12 @@ public:
   EngineStatement(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot,
       int64_t deadline, bool &touched_storage)
       : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage) {}
+  transaction::ObTxDesc &descriptor() const noexcept { return tx_; }
+  const transaction::ObTxReadSnapshot &snapshot() const noexcept { return snapshot_; }
   int64_t deadline_micros() const noexcept { return deadline_; }
+  void mark_storage_written() noexcept { touched_storage_ = true; }
   int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
   int32_t insert_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
-  int32_t visit_rows(uint64_t table_id, rust::Slice<const ColumnName> fields,
-      const ReadKey &key, RowVisitor &visitor) const noexcept;
   int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
@@ -82,23 +83,32 @@ private:
   bool &touched_storage_;
 };
 
+int32_t visit_rows(const EngineStatement &statement, uint64_t table_id,
+    rust::Slice<const ColumnName> fields, const ReadKey &key, RowVisitor &visitor) noexcept;
+
 class EngineTransaction
 {
 public:
   ~EngineTransaction();
   EngineStatement &statement() noexcept;
   int32_t refresh_statement() noexcept;
+  int32_t start_savepoint_statement() noexcept;
+  int32_t finish_savepoint_statement(bool succeeded) noexcept;
   transaction::ObTxDesc *descriptor() const noexcept;
   int32_t finish(bool commit) noexcept;
 
 private:
   friend std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept;
+  friend std::unique_ptr<EngineTransaction> begin_connected_transaction(
+      uint32_t connection_id, int64_t timeout_us, int32_t &code) noexcept;
   struct State;
   explicit EngineTransaction(std::unique_ptr<State> state);
   std::unique_ptr<State> state_;
 };
 
 std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept;
+std::unique_ptr<EngineTransaction> begin_connected_transaction(
+    uint32_t connection_id, int64_t timeout_us, int32_t &code) noexcept;
 
 class TimestampSource
 {

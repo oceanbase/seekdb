@@ -31,6 +31,19 @@ mod watermark;
 
 pub use read::{read_transaction, CatalogTable, PrimaryKey, ProjectedRow, ReadStatement};
 
+/// Cross-crate CXX access for the physical point-row adapter.
+#[doc(hidden)]
+pub mod point_adapter {
+    use std::pin::Pin;
+
+    pub use crate::bridge::ffi::EngineStatement;
+    use crate::SavepointStatement;
+
+    pub fn statement<'a>(owner: &'a mut SavepointStatement<'_>) -> Pin<&'a mut EngineStatement> {
+        owner.as_storage().engine
+    }
+}
+
 use std::marker::PhantomData;
 use std::pin::Pin;
 
@@ -53,6 +66,7 @@ pub enum Error {
     EndOfIteration,
     TruncatedWrongValue,
     SchemaHistoryEmpty,
+    TransactionUnusable,
 }
 
 impl Error {
@@ -69,6 +83,7 @@ impl Error {
             Self::EndOfIteration => -4008,
             Self::TruncatedWrongValue => -5222,
             Self::SchemaHistoryEmpty => -5489,
+            Self::TransactionUnusable => -4109,
         }
     }
 }
@@ -263,6 +278,14 @@ pub fn write_transaction<T>(work: impl FnOnce(&mut Statement<'_>) -> Result<T>) 
 /// its owner before completion rolls back through the physical engine.
 pub struct WriteTransaction {
     engine: UniquePtr<ffi::EngineTransaction>,
+    unusable: bool,
+}
+
+/// Exclusive access to an engine statement delimited by an implicit savepoint.
+/// Dropping an unfinished statement rolls back its writes.
+pub struct SavepointStatement<'txn> {
+    transaction: &'txn mut WriteTransaction,
+    closed: bool,
 }
 
 impl WriteTransaction {
@@ -273,23 +296,88 @@ impl WriteTransaction {
         }
         Ok(Self {
             engine: open_transaction(false, deadline)?,
+            unusable: false,
+        })
+    }
+
+    /// Start a transaction associated with a connection and a relative timeout.
+    pub fn begin_for_connection(connection_id: u32, timeout_us: i64) -> Result<Self> {
+        let mut code = 0;
+        let engine = ffi::begin_connected_transaction(connection_id, timeout_us, &mut code);
+        checked(code)?;
+        if engine.is_null() {
+            return Err(Error::Unexpected);
+        }
+        Ok(Self {
+            engine,
+            unusable: false,
         })
     }
 
     /// Take a fresh read-committed snapshot after prior work has finished.
     pub fn statement(&mut self) -> Result<Statement<'_>> {
+        self.check_usable()?;
         checked(self.engine.pin_mut().refresh_statement())?;
         Ok(Statement {
             engine: self.engine.pin_mut().statement(),
         })
     }
 
+    pub fn savepoint_statement(&mut self) -> Result<SavepointStatement<'_>> {
+        self.check_usable()?;
+        checked(self.engine.pin_mut().start_savepoint_statement())?;
+        Ok(SavepointStatement {
+            transaction: self,
+            closed: false,
+        })
+    }
+
     pub fn commit(mut self) -> Result<()> {
+        self.check_usable()?;
         checked(self.engine.pin_mut().finish(true))
     }
 
     pub fn rollback(mut self) -> Result<()> {
         checked(self.engine.pin_mut().finish(false))
+    }
+
+    fn check_usable(&self) -> Result<()> {
+        if self.unusable {
+            return Err(Error::TransactionUnusable);
+        }
+        Ok(())
+    }
+}
+
+impl SavepointStatement<'_> {
+    pub fn finish(mut self, succeeded: bool) -> Result<()> {
+        self.finish_inner(succeeded)
+    }
+
+    /// Borrow the same snapshot and write marker for internal table operations.
+    pub fn as_storage(&mut self) -> Statement<'_> {
+        Statement {
+            engine: self.transaction.engine.pin_mut().statement(),
+        }
+    }
+
+    fn finish_inner(&mut self, succeeded: bool) -> Result<()> {
+        self.closed = true;
+        let code = self
+            .transaction
+            .engine
+            .pin_mut()
+            .finish_savepoint_statement(succeeded);
+        self.transaction.unusable |= code != 0;
+        checked(code)
+    }
+}
+
+impl Drop for SavepointStatement<'_> {
+    fn drop(&mut self) {
+        if !self.closed {
+            let _ = self.finish_inner(false);
+        }
     }
 }
 

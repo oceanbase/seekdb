@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "rust/native_sql.h"
+#include "rust/table-access/include/engine.h"
 
 #include <algorithm>
 #include <charconv>
@@ -26,11 +27,9 @@
 #include "data_plane/blocksstable/ob_datum_row_iterator.h"
 #include "data_plane/ob_i_dml_service.h"
 #include "data_plane/ob_i_write_context_service.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
-#include "data_plane/transaction/ob_tx_control.h"
 #include "data_plane/transaction/ob_tx_desc_access.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "lib/allocator/page_arena.h"
-#include "lib/time/ob_time_utility.h"
 #include "share/rc/ob_server_runtime.h"
 
 namespace oceanbase::sql::binding
@@ -40,24 +39,6 @@ using namespace common;
 using namespace data_plane;
 using namespace share::schema;
 using namespace transaction;
-
-struct NativeTransaction::State
-{
-  struct Statement
-  {
-    ObTxReadSnapshot snapshot;
-    ObTxSEQ savepoint;
-    bool touched_storage = false;
-  };
-
-  ObITransactionService *service = nullptr;
-  ObTxDesc *descriptor = nullptr;
-  ObTxParam options;
-  int64_t deadline = 0;
-  bool started = false;
-  bool unusable = false;
-  std::unique_ptr<Statement> statement;
-};
 
 struct NativeScanRow::State
 {
@@ -201,153 +182,51 @@ private:
 };
 } // namespace
 
-NativeTransaction::NativeTransaction(std::unique_ptr<State> state) noexcept
-    : state_(std::move(state))
+class PointAccess
 {
-}
+public:
+  explicit PointAccess(table_access::EngineStatement &statement) : statement_(statement) {}
 
-NativeTransaction::~NativeTransaction()
-{
-  rollback();
-}
+  int write(uint64_t table_id, int64_t catalog_version, int64_t table_version, uint64_t tablet_id,
+      const NativePointLayout &layout, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
+      bool updating, int64_t &matched, bool &changed) noexcept;
+  std::unique_ptr<NativeScanRow> get(uint64_t table_id, int64_t catalog_version,
+      int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout, int64_t key, int32_t &code) noexcept;
 
-std::unique_ptr<NativeTransaction> start_native_transaction(
-    uint32_t connection_id, int64_t timeout_us, int32_t &code) noexcept
-{
-  auto state = std::unique_ptr<NativeTransaction::State>(new (std::nothrow) NativeTransaction::State);
-  if (!state) {
-    code = OB_ALLOCATE_MEMORY_FAILED;
-    return nullptr;
-  }
-  auto transaction = std::unique_ptr<NativeTransaction>(new (std::nothrow) NativeTransaction(std::move(state)));
-  if (!transaction) {
-    code = OB_ALLOCATE_MEMORY_FAILED;
-    return nullptr;
-  }
-  auto &tx = *transaction->state_;
-  tx.service = query_transaction_service();
-  const int64_t now = ObTimeUtility::current_time();
-  if (nullptr == tx.service) {
-    code = OB_NOT_INIT;
-  } else if (timeout_us <= 0 || timeout_us > INT64_MAX - now) {
-    code = OB_INVALID_ARGUMENT;
-  } else {
-    tx.deadline = now + timeout_us;
-    tx.options.timeout_us_ = timeout_us;
-    code = tx.service->acquire_tx(tx.descriptor, connection_id);
-    if (OB_SUCCESS == code) {
-      code = tx.service->start_tx(*tx.descriptor, tx.options);
-      tx.started = OB_SUCCESS == code;
-    }
-  }
-  return OB_SUCCESS == code ? std::move(transaction) : nullptr;
-}
+private:
+  std::unique_ptr<NativeScanRow> scan_row(std::unique_ptr<NativeScanRow::State> state,
+      uint64_t table_id, uint64_t tablet_id, int64_t catalog_version, int64_t table_version,
+      int64_t key, int32_t &code) noexcept;
 
-int32_t NativeTransaction::start_statement() noexcept
-{
-  auto &tx = *state_;
-  if (!tx.started || tx.unusable || tx.statement) {
-    return OB_STATE_NOT_MATCH;
-  }
-  auto statement = std::unique_ptr<State::Statement>(new (std::nothrow) State::Statement);
-  if (!statement) {
-    return OB_ALLOCATE_MEMORY_FAILED;
-  }
-  prepare_tx_for_statement(*tx.descriptor);
-  int ret = tx.service->get_read_snapshot(*tx.descriptor, ObTxIsolationLevel::RC,
-      tx.deadline, statement->snapshot);
-  if (OB_SUCC(ret) && !statement->snapshot.is_valid()) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  if (OB_SUCC(ret)) {
-    ret = tx.service->create_implicit_savepoint(*tx.descriptor, tx.options, statement->savepoint, true);
-  }
-  if (OB_SUCC(ret)) {
-    tx.statement = std::move(statement);
-  }
-  return ret;
-}
+  table_access::EngineStatement &statement_;
+};
 
-int32_t NativeTransaction::finish_statement(bool succeeded) noexcept
-{
-  auto &tx = *state_;
-  if (!tx.statement) {
-    return OB_STATE_NOT_MATCH;
-  }
-  int ret = OB_SUCCESS;
-  if (!succeeded && tx.statement->touched_storage) {
-    ret = tx.service->rollback_to_implicit_savepoint(
-        *tx.descriptor, tx.statement->savepoint, tx.deadline, true);
-    tx.unusable = OB_SUCCESS != ret;
-  }
-  tx.statement.reset();
-  return ret;
-}
-
-int32_t NativeTransaction::commit() noexcept
-{
-  auto &tx = *state_;
-  if (!tx.started || tx.unusable || tx.statement) {
-    return OB_STATE_NOT_MATCH;
-  }
-  return finish(true);
-}
-
-int32_t NativeTransaction::rollback() noexcept
-{
-  return finish(false);
-}
-
-int32_t NativeTransaction::finish(bool commit) noexcept
-{
-  auto &tx = *state_;
-  tx.statement.reset();
-  int ret = OB_SUCCESS;
-  if (nullptr != tx.descriptor) {
-    if (tx.started) {
-      ret = commit ? tx.service->commit_tx(*tx.descriptor, tx.deadline)
-                   : tx.service->rollback_tx(*tx.descriptor, tx.deadline);
-    }
-    const int released = tx.service->release_tx(*tx.descriptor);
-    if (OB_SUCCESS == ret) {
-      ret = released;
-    }
-    tx.descriptor = nullptr;
-    tx.started = false;
-  }
-  return ret;
-}
-
-int32_t NativeTransaction::insert(uint64_t table_id, int64_t catalog_version,
+int32_t insert_native_point(table_access::EngineStatement &statement, uint64_t table_id, int64_t catalog_version,
     int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept
 {
   int64_t matched = 0;
   bool changed = false;
-  return write_payload(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
+  return PointAccess(statement).write(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
       false, matched, changed);
 }
 
-int32_t NativeTransaction::update(uint64_t table_id, int64_t catalog_version,
+int32_t update_native_point(table_access::EngineStatement &statement, uint64_t table_id, int64_t catalog_version,
     int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
     int64_t &matched, bool &changed) noexcept
 {
-  return write_payload(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
+  return PointAccess(statement).write(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
       true, matched, changed);
 }
 
-int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_version,
+int PointAccess::write(uint64_t table_id, int64_t catalog_version,
     int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
     bool updating, int64_t &matched, bool &changed) noexcept
 {
-  auto &tx = *state_;
   matched = 0;
   changed = false;
-  if (!tx.statement || tx.unusable) {
-    return OB_STATE_NOT_MATCH;
-  }
   int ret = OB_SUCCESS;
   ObArenaAllocator arena(ObMemAttr("NativeSqlWrite"));
   ObTableParam projection(arena);
@@ -388,13 +267,13 @@ int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_vers
   } else if (OB_FAIL(plan.build_bound_table(table_id, table_version, catalog_version,
       projection.get_read_info(), columns))) {
   } else if (OB_FAIL(row.init(arena, 2))) {
-  } else if (OB_FAIL(write_service->acquire_write_context(tx.deadline, *tx.descriptor,
-          tx.statement->snapshot, 0, write_flag, write_context))) {
+  } else if (OB_FAIL(write_service->acquire_write_context(statement_.deadline_micros(), statement_.descriptor(),
+          statement_.snapshot(), 0, write_flag, write_context))) {
   } else {
     ObDmlWriteSpec spec;
-    spec.timeout_ = tx.deadline;
+    spec.timeout_ = statement_.deadline_micros();
     spec.schema_version_ = table_version;
-    if (OB_FAIL(dml->prepare_execution(spec, plan, tx.statement->snapshot, arena,
+    if (OB_FAIL(dml->prepare_execution(spec, plan, statement_.snapshot(), arena,
             write_context, write_flag, execution))) {
     } else {
       row.row_flag_.set_flag(updating ? ObDmlFlag::DF_UPDATE : ObDmlFlag::DF_INSERT);
@@ -406,14 +285,14 @@ int32_t NativeTransaction::write_payload(uint64_t table_id, int64_t catalog_vers
         row.storage_datums_[1].set_string(reinterpret_cast<const char *>(data), payload.size());
       }
       int64_t affected = 0;
-      tx.statement->touched_storage = true;
+      statement_.mark_storage_written();
       if (updating) {
         UpdateRows rows(before, row);
-        ret = dml->update_rows(ObTabletID(tablet_id), *tx.descriptor,
+        ret = dml->update_rows(ObTabletID(tablet_id), statement_.descriptor(),
             execution, columns, updated_columns, &rows, affected);
       } else {
         ObSingleDatumRowIteratorWrapper rows(&row);
-        ret = dml->insert_rows(ObTabletID(tablet_id), *tx.descriptor,
+        ret = dml->insert_rows(ObTabletID(tablet_id), statement_.descriptor(),
             execution, columns, &rows, affected);
       }
       if (OB_SUCC(ret) && affected != 1) {
@@ -454,15 +333,17 @@ rust::Slice<const uint8_t> NativeScanRow::payload() const noexcept
   return {bytes, static_cast<size_t>(data.length())};
 }
 
-std::unique_ptr<NativeScanRow> NativeTransaction::get(uint64_t table_id, int64_t catalog_version,
+std::unique_ptr<NativeScanRow> get_native_point(table_access::EngineStatement &statement, uint64_t table_id,
+    int64_t catalog_version, int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t key, int32_t &code) noexcept
+{
+  return PointAccess(statement).get(table_id, catalog_version, table_version, tablet_id, layout, key, code);
+}
+
+std::unique_ptr<NativeScanRow> PointAccess::get(uint64_t table_id, int64_t catalog_version,
     int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
     int64_t key, int32_t &code) noexcept
 {
-  const auto &tx = *state_;
-  if (!tx.statement || tx.unusable) {
-    code = OB_STATE_NOT_MATCH;
-    return nullptr;
-  }
   code = check_bound_key(layout, key);
   if (OB_SUCCESS != code) {
     return nullptr;
@@ -489,11 +370,10 @@ std::unique_ptr<NativeScanRow> NativeTransaction::get(uint64_t table_id, int64_t
   return scan_row(std::move(state), table_id, tablet_id, catalog_version, table_version, key, code);
 }
 
-std::unique_ptr<NativeScanRow> NativeTransaction::scan_row(std::unique_ptr<NativeScanRow::State> state,
+std::unique_ptr<NativeScanRow> PointAccess::scan_row(std::unique_ptr<NativeScanRow::State> state,
     uint64_t table_id, uint64_t tablet_id, int64_t catalog_version, int64_t table_version,
     int64_t key, int32_t &code) noexcept
 {
-  const auto &tx = *state_;
   int ret = OB_SUCCESS;
   ObDatumRow *row = nullptr;
   state->service = share::server_service<ObITabletScan>();
@@ -504,20 +384,20 @@ std::unique_ptr<NativeScanRow> NativeTransaction::scan_row(std::unique_ptr<Nativ
     scan.tablet_id_ = ObTabletID(tablet_id);
     scan.index_id_ = table_id;
     scan.is_get_ = true;
-    scan.timeout_ = tx.deadline;
+    scan.timeout_ = statement_.deadline_micros();
     scan.schema_version_ = table_version;
     scan.runtime_schema_version_ = catalog_version;
     scan.allocator_ = &state->arena;
     scan.scan_allocator_ = &state->arena;
     scan.table_param_ = &state->table_param;
     scan.reserved_cell_count_ = 2;
-    scan.tx_id_ = tx_desc_id(tx.descriptor);
-    scan.tx_seq_base_ = tx_desc_seq_base(tx.descriptor);
+    scan.tx_id_ = tx_desc_id(&statement_.descriptor());
+    scan.tx_seq_base_ = tx_desc_seq_base(&statement_.descriptor());
     state->key_value.set_int(key);
     const storage::DatumLookupKey lookup{&state->key_value, 1, 0};
     scan.datum_lookup_keys_ = &state->keys;
     if (OB_FAIL(state->keys.push_back(lookup))) {
-    } else if (OB_FAIL(scan.snapshot_.assign(tx.statement->snapshot))) {
+    } else if (OB_FAIL(scan.snapshot_.assign(statement_.snapshot()))) {
     } else if (OB_FAIL(state->service->table_scan(scan, state->iterator))) {
     } else if (OB_FAIL(table_scan_next_datum_row(state->iterator, row))) {
     } else if (nullptr == row || row->get_column_count() != scan.column_ids_.count()) {

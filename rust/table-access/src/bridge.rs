@@ -512,8 +512,15 @@ pub(crate) mod ffi {
             deadline: i64,
             code: &mut i32,
         ) -> UniquePtr<EngineTransaction>;
+        fn begin_connected_transaction(
+            connection_id: u32,
+            timeout_us: i64,
+            code: &mut i32,
+        ) -> UniquePtr<EngineTransaction>;
         fn statement(self: Pin<&mut EngineTransaction>) -> Pin<&mut EngineStatement>;
         fn refresh_statement(self: Pin<&mut EngineTransaction>) -> i32;
+        fn start_savepoint_statement(self: Pin<&mut EngineTransaction>) -> i32;
+        fn finish_savepoint_statement(self: Pin<&mut EngineTransaction>, succeeded: bool) -> i32;
         fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
         fn deadline_micros(self: &EngineStatement) -> i64;
         fn lock_unique_cell(
@@ -537,7 +544,7 @@ pub(crate) mod ffi {
             code: &mut i32,
         ) -> UniquePtr<EngineCell>;
         fn visit_rows(
-            self: &EngineStatement,
+            statement: &EngineStatement,
             table_id: u64,
             fields: &[ColumnName],
             key: &ReadKey,

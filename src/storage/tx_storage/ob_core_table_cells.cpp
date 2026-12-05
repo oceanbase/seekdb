@@ -18,6 +18,8 @@
 
 #include <charconv>
 #include <cstdlib>
+#include <limits>
+#include <new>
 #include <optional>
 #include <vector>
 #include <algorithm>
@@ -203,9 +205,8 @@ public:
   {
     int ret = OB_SUCCESS;
     service_ = query_transaction_service();
-    transaction::ObTxParam options;
     if (read_only) {
-      options.access_mode_ = transaction::ObTxAccessMode::RD_ONLY;
+      options_.access_mode_ = transaction::ObTxAccessMode::RD_ONLY;
     }
     if (service_ == nullptr) {
       ret = OB_NOT_INIT;
@@ -214,16 +215,45 @@ public:
       if (deadline > 0) {
         deadline_ = deadline;
       }
-      options.timeout_us_ = deadline_ - ObTimeUtility::current_time();
-      if (options.timeout_us_ <= 0) {
+      options_.timeout_us_ = deadline_ - ObTimeUtility::current_time();
+      if (options_.timeout_us_ <= 0) {
         ret = OB_TIMEOUT;
-      } else if (OB_FAIL(service_->acquire_tx(tx_))) {
-      } else if (OB_FAIL(service_->start_tx(*tx_, options))) {
       } else {
-        started_ = true;
+        ret = acquire_and_start(0);
       }
     }
     return ret;
+  }
+
+  int start_for_connection(uint32_t connection_id, int64_t timeout_us)
+  {
+    service_ = query_transaction_service();
+    if (service_ == nullptr) {
+      return OB_NOT_INIT;
+    }
+    const int64_t now = ObTimeUtility::current_time();
+    if (timeout_us <= 0 || timeout_us > std::numeric_limits<int64_t>::max() - now) {
+      return OB_INVALID_ARGUMENT;
+    }
+    deadline_ = now + timeout_us;
+    options_.timeout_us_ = timeout_us;
+    return acquire_and_start(connection_id);
+  }
+
+  int read_snapshot(transaction::ObTxReadSnapshot &snapshot)
+  {
+    prepare_tx_for_statement(*tx_);
+    return service_->get_read_snapshot(*tx_, transaction::ObTxIsolationLevel::RC, deadline_, snapshot);
+  }
+
+  int create_savepoint(transaction::ObTxSEQ &savepoint)
+  {
+    return service_->create_implicit_savepoint(*tx_, options_, savepoint, true);
+  }
+
+  int rollback_to_savepoint(const transaction::ObTxSEQ &savepoint)
+  {
+    return service_->rollback_to_implicit_savepoint(*tx_, savepoint, deadline_, true);
   }
 
   int finish(bool commit)
@@ -253,8 +283,19 @@ public:
   int64_t deadline() const { return deadline_; }
 
 private:
+  int acquire_and_start(uint32_t connection_id)
+  {
+    int ret = service_->acquire_tx(tx_, connection_id);
+    if (OB_SUCC(ret)) {
+      ret = service_->start_tx(*tx_, options_);
+      started_ = OB_SUCC(ret);
+    }
+    return ret;
+  }
+
   ObITransactionService *service_ = nullptr;
   transaction::ObTxDesc *tx_ = nullptr;
+  transaction::ObTxParam options_;
   int64_t deadline_ = 0;
   bool started_ = false;
 };
@@ -1452,6 +1493,7 @@ struct EngineTransaction::State
 {
   PhysicalCoreTransaction owner;
   transaction::ObTxReadSnapshot snapshot;
+  transaction::ObTxSEQ savepoint;
   bool touched_storage = false;
   std::optional<EngineStatement> statement;
 };
@@ -1471,6 +1513,23 @@ std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t dea
   return code == OB_SUCCESS ? std::move(tx) : nullptr;
 }
 
+std::unique_ptr<EngineTransaction> begin_connected_transaction(
+    uint32_t connection_id, int64_t timeout_us, int32_t &code) noexcept
+{
+  auto state = std::unique_ptr<EngineTransaction::State>(new (std::nothrow) EngineTransaction::State);
+  if (!state) {
+    code = OB_ALLOCATE_MEMORY_FAILED;
+    return nullptr;
+  }
+  auto tx = std::unique_ptr<EngineTransaction>(new (std::nothrow) EngineTransaction(std::move(state)));
+  if (!tx) {
+    code = OB_ALLOCATE_MEMORY_FAILED;
+    return nullptr;
+  }
+  code = tx->state_->owner.start_for_connection(connection_id, timeout_us);
+  return code == OB_SUCCESS ? std::move(tx) : nullptr;
+}
+
 EngineStatement &EngineTransaction::statement() noexcept { return *state_->statement; }
 
 int32_t EngineTransaction::refresh_statement() noexcept
@@ -1480,12 +1539,31 @@ int32_t EngineTransaction::refresh_statement() noexcept
   state.snapshot.reset();
   state.touched_storage = false;
   auto &owner = state.owner;
-  prepare_tx_for_statement(owner.tx());
-  const int ret = query_transaction_service()->get_read_snapshot(owner.tx(),
-      transaction::ObTxIsolationLevel::RC, owner.deadline(), state.snapshot);
+  const int ret = owner.read_snapshot(state.snapshot);
   if (ret == OB_SUCCESS) {
     state.statement.emplace(owner.tx(), state.snapshot, owner.deadline(), state.touched_storage);
   }
+  return ret;
+}
+
+int32_t EngineTransaction::start_savepoint_statement() noexcept
+{
+  auto &state = *state_;
+  int ret = refresh_statement();
+  if (OB_SUCC(ret)) {
+    ret = state.snapshot.is_valid() ? state.owner.create_savepoint(state.savepoint) : OB_ERR_UNEXPECTED;
+  }
+  if (OB_FAIL(ret)) {
+    state.statement.reset();
+  }
+  return ret;
+}
+
+int32_t EngineTransaction::finish_savepoint_statement(bool succeeded) noexcept
+{
+  auto &state = *state_;
+  const int ret = !succeeded && state.touched_storage ? state.owner.rollback_to_savepoint(state.savepoint) : OB_SUCCESS;
+  state.statement.reset();
   return ret;
 }
 
@@ -1636,8 +1714,8 @@ int32_t EngineStatement::lock_integer_keys(uint64_t table_id, int64_t schema_ver
   return ret;
 }
 
-int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnName> fields,
-    const ReadKey &key, RowVisitor &visitor) const noexcept
+int32_t visit_rows(const EngineStatement &statement, uint64_t table_id,
+    rust::Slice<const ColumnName> fields, const ReadKey &key, RowVisitor &visitor) noexcept
 {
   ObArenaAllocator arena("InnerTableRead");
   ObTableSchema schema(&arena);
@@ -1713,8 +1791,8 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
   }
   if (OB_SUCC(ret)) {
     bool done = false;
-    ret = visit_catalog_rows(tx_, schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
-        range, columns, snapshot_, arena, deadline_, [&](const ObStorageDatum *row) {
+    ret = visit_catalog_rows(statement.descriptor(), schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
+        range, columns, statement.snapshot(), arena, statement.deadline_micros(), [&](const ObStorageDatum *row) {
       for (int64_t i = 0; i < cells.count(); ++i) {
         auto &cell = cells.at(i);
         // Each borrowed field is valid only during this synchronous visit.

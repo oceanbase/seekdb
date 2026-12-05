@@ -17,8 +17,11 @@
 use std::time::Duration;
 
 use cxx::UniquePtr;
+use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
-use crate::native_bridge::ffi::{NativePointLayout, NativeScanRow, NativeTransaction, start_native_transaction};
+use crate::native_bridge::ffi::{
+    NativePointLayout, NativeScanRow, get_native_point, insert_native_point, update_native_point,
+};
 use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,14 +41,13 @@ pub struct Transaction<'session> {
 // Connection-owned transaction state. A statement borrows this handle and the
 // session separately, so the connection never stores a borrow of itself.
 pub(crate) struct ActiveTransaction {
-    inner: UniquePtr<NativeTransaction>,
+    inner: WriteTransaction,
 }
 
 pub struct Statement<'txn, 'session> {
-    transaction: &'txn mut ActiveTransaction,
+    inner: SavepointStatement<'txn>,
     session: &'session Session,
     failed: bool,
-    closed: bool,
 }
 
 pub struct Row<'statement> {
@@ -81,28 +83,24 @@ impl ActiveTransaction {
         if timeout_us == 0 {
             return Err(ExecutionError::InvalidTimeout);
         }
-        let mut code = 0;
-        let inner = start_native_transaction(session.connection_id(), timeout_us, &mut code);
-        check_code(code)?;
-        if inner.is_null() {
-            return Err(ExecutionError::InvalidHandle);
-        }
+        let inner = WriteTransaction::begin_for_connection(session.connection_id(), timeout_us)
+            .map_err(transaction_error)?;
         Ok(Self { inner })
     }
 
     pub(crate) fn statement<'txn, 'session>(
         &'txn mut self, session: &'session Session,
     ) -> Result<Statement<'txn, 'session>, ExecutionError> {
-        check_code(self.inner.pin_mut().start_statement())?;
-        Ok(Statement { transaction: self, session, failed: false, closed: false })
+        let inner = self.inner.savepoint_statement().map_err(transaction_error)?;
+        Ok(Statement { inner, session, failed: false })
     }
 
-    pub(crate) fn commit(mut self) -> Result<(), ExecutionError> {
-        check_code(self.inner.pin_mut().commit())
+    pub(crate) fn commit(self) -> Result<(), ExecutionError> {
+        self.inner.commit().map_err(transaction_error)
     }
 
-    pub(crate) fn rollback(mut self) -> Result<(), ExecutionError> {
-        check_code(self.inner.pin_mut().rollback())
+    pub(crate) fn rollback(self) -> Result<(), ExecutionError> {
+        self.inner.rollback().map_err(transaction_error)
     }
 }
 
@@ -124,7 +122,8 @@ impl Statement<'_, '_> {
         &mut self, table: &Table, layout: &NativePointLayout, key: i64, payload: Option<&[u8]>,
     ) -> Result<(), ExecutionError> {
         let tablet_id = self.require_row_storage(table, layout)?;
-        let code = self.transaction.inner.pin_mut().insert(
+        let code = insert_native_point(
+            point_adapter::statement(&mut self.inner),
             table.id(), table.catalog_version(), table.version(), tablet_id, layout, key,
             payload.is_some(), payload.unwrap_or_default(),
         );
@@ -159,7 +158,8 @@ impl Statement<'_, '_> {
         let tablet_id = self.require_row_storage(table, layout)?;
         let mut matched = 0;
         let mut changed = false;
-        let code = self.transaction.inner.pin_mut().update(
+        let code = update_native_point(
+            point_adapter::statement(&mut self.inner),
             table.id(), table.catalog_version(), table.version(), tablet_id, layout, key,
             payload.is_some(), payload.unwrap_or_default(), &mut matched, &mut changed,
         );
@@ -196,7 +196,8 @@ impl Statement<'_, '_> {
     ) -> Result<Option<Row<'_>>, ExecutionError> {
         let tablet_id = self.require_row_storage(table, layout)?;
         let mut code = 0;
-        let inner = self.transaction.inner.pin_mut().get(
+        let inner = get_native_point(
+            point_adapter::statement(&mut self.inner),
             table.id(), table.catalog_version(), table.version(), tablet_id, layout, key, &mut code,
         );
         self.failed |= code != 0;
@@ -204,9 +205,8 @@ impl Statement<'_, '_> {
         Ok((!inner.is_null()).then_some(Row { inner, _statement: std::marker::PhantomData }))
     }
 
-    pub fn finish(mut self) -> Result<(), ExecutionError> {
-        self.closed = true;
-        check_code(self.transaction.inner.pin_mut().finish_statement(!self.failed))
+    pub fn finish(self) -> Result<(), ExecutionError> {
+        self.inner.finish(!self.failed).map_err(transaction_error)
     }
 
     fn require_row_storage(
@@ -230,14 +230,6 @@ impl Statement<'_, '_> {
     }
 }
 
-impl Drop for Statement<'_, '_> {
-    fn drop(&mut self) {
-        if !self.closed {
-            let _ = self.transaction.inner.pin_mut().finish_statement(false);
-        }
-    }
-}
-
 impl Row<'_> {
     pub fn key(&self) -> i64 {
         self.inner.key()
@@ -250,4 +242,12 @@ impl Row<'_> {
 
 fn check_code(code: i32) -> Result<(), ExecutionError> {
     if code == 0 { Ok(()) } else { Err(ExecutionError::Engine(code)) }
+}
+
+fn transaction_error(error: table_access::Error) -> ExecutionError {
+    if error == table_access::Error::Unexpected {
+        ExecutionError::InvalidHandle
+    } else {
+        ExecutionError::Engine(error.code())
+    }
 }

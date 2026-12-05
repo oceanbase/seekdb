@@ -402,19 +402,11 @@ pub(crate) mod ffi {
     unsafe extern "C++" {
         include!("rust/sql-binding/include/native_transaction.h");
 
-        type NativeTransaction;
+        #[namespace = "oceanbase::table_access"]
+        type EngineStatement = table_access::point_adapter::EngineStatement;
         type NativeScanRow;
-        fn start_native_transaction(
-            connection_id: u32,
-            timeout_us: i64,
-            code: &mut i32,
-        ) -> UniquePtr<NativeTransaction>;
-        fn start_statement(self: Pin<&mut NativeTransaction>) -> i32;
-        fn finish_statement(self: Pin<&mut NativeTransaction>, succeeded: bool) -> i32;
-        fn commit(self: Pin<&mut NativeTransaction>) -> i32;
-        fn rollback(self: Pin<&mut NativeTransaction>) -> i32;
-        fn insert(
-            self: Pin<&mut NativeTransaction>,
+        fn insert_native_point(
+            statement: Pin<&mut EngineStatement>,
             table_id: u64,
             catalog_version: i64,
             table_version: i64,
@@ -424,8 +416,8 @@ pub(crate) mod ffi {
             has_payload: bool,
             payload: &[u8],
         ) -> i32;
-        fn update(
-            self: Pin<&mut NativeTransaction>,
+        fn update_native_point(
+            statement: Pin<&mut EngineStatement>,
             table_id: u64,
             catalog_version: i64,
             table_version: i64,
@@ -437,8 +429,8 @@ pub(crate) mod ffi {
             matched: &mut i64,
             changed: &mut bool,
         ) -> i32;
-        fn get(
-            self: Pin<&mut NativeTransaction>,
+        fn get_native_point(
+            statement: Pin<&mut EngineStatement>,
             table_id: u64,
             catalog_version: i64,
             table_version: i64,
