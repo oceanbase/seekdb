@@ -551,6 +551,8 @@ pub(crate) mod ffi {
         fn finish_savepoint_statement(self: Pin<&mut EngineTransaction>, succeeded: bool) -> i32;
         fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
         fn deadline_micros(self: &EngineStatement) -> i64;
+        fn create_savepoint(self: Pin<&mut EngineStatement>, savepoint: &mut i64) -> i32;
+        fn rollback_to_savepoint(self: Pin<&mut EngineStatement>, savepoint: i64) -> i32;
         fn lock_unique_cell(
             self: Pin<&mut EngineStatement>,
             table: &str,
@@ -757,6 +759,11 @@ pub(crate) mod ffi {
             data_version: i64,
             index_version: i64,
             row: &JournalEntry,
+        ) -> i32;
+        fn append_committed_ddl_operations(deadline: i64, rows: &[JournalEntry]) -> i32;
+        fn append_ddl_operations_in(
+            engine: Pin<&mut EngineStatement>,
+            rows: &[JournalEntry],
         ) -> i32;
         fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
@@ -1875,6 +1882,37 @@ fn append_runtime_operation(
     .append_in(&mut crate::Statement { engine }, row.into())
     .err()
     .map_or(0, Error::code)
+}
+
+fn append_committed_ddl_operations(deadline: i64, rows: &[ffi::JournalEntry<'_>]) -> i32 {
+    crate::with_transaction(false, deadline, |engine| {
+        crate::catalog::append_ddl_operations(
+            &mut crate::Statement { engine },
+            rows.iter().map(Into::into),
+        )
+    })
+    .err()
+    .map_or(0, Error::code)
+}
+
+fn append_ddl_operations_in(
+    mut engine: Pin<&mut ffi::EngineStatement>,
+    rows: &[ffi::JournalEntry<'_>],
+) -> i32 {
+    let mut savepoint = 0;
+    let result = checked(engine.as_mut().create_savepoint(&mut savepoint)).and_then(|()| {
+        let result = crate::catalog::append_ddl_operations(
+            &mut crate::Statement {
+                engine: engine.as_mut(),
+            },
+            rows.iter().map(Into::into),
+        );
+        if result.is_err() {
+            checked(engine.rollback_to_savepoint(savepoint))?;
+        }
+        result
+    });
+    result.err().map_or(0, Error::code)
 }
 
 fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32 {

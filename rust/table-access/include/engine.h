@@ -66,6 +66,8 @@ public:
   const transaction::ObTxReadSnapshot &snapshot() const noexcept { return snapshot_; }
   int64_t deadline_micros() const noexcept { return deadline_; }
   void mark_storage_written() noexcept { touched_storage_ = true; }
+  int32_t create_savepoint(int64_t &savepoint) noexcept;
+  int32_t rollback_to_savepoint(int64_t savepoint) noexcept;
   int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
   int32_t insert_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
   int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;

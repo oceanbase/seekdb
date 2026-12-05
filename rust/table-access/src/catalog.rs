@@ -102,7 +102,7 @@ impl JournalLayout {
         micros: i64,
     ) -> Result<()> {
         use crate::FieldValue::{Bytes, Integer, TimestampMicros};
-        if entry.version <= 0 || self.data_version <= 0 || self.index_version <= 0 {
+        if entry.version < 0 || self.data_version <= 0 || self.index_version <= 0 {
             return Err(Error::InvalidArgument);
         }
         let operation = ("operation_type", Integer(entry.kind));
@@ -162,6 +162,35 @@ impl JournalLayout {
             Ok(())
         })
     }
+}
+
+/// Append the operations of one DDL statement to the base table and its index.
+/// Resolve both layouts inside the same statement that writes the records.
+pub fn append_ddl_operations<'entry>(
+    statement: &mut crate::Statement<'_>,
+    rows: impl IntoIterator<Item = DdlOperation<'entry>>,
+) -> Result<()> {
+    const FIELDS: &[&str] = &["table_id", "schema_version", "is_deleted"];
+    let reader = statement.reader();
+    let version = |table: CatalogTable| {
+        crate::tables::find_table_revision(&reader, table as i64, i64::MAX, FIELDS, |row| {
+            if row.integer(2)?.ok_or(Error::NullValue)? != 0 {
+                return Ok(None);
+            }
+            row.integer(1)
+        })?
+        .flatten()
+        .ok_or(Error::TableNotExist)
+    };
+    let layout = JournalLayout {
+        data_version: version(CatalogTable::DdlOperations)?,
+        index_version: version(CatalogTable::DdlOperationsByType)?,
+    };
+    let now = timestamp_micros()?;
+    for row in rows {
+        layout.insert(statement, row, now)?;
+    }
+    Ok(())
 }
 
 pub fn record_bootstrap_completion(

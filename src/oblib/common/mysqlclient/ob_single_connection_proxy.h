@@ -53,6 +53,14 @@ public:
   // and last_error should be reset.
   // 
   void reset_last_error() { errno_ = common::OB_SUCCESS; }
+  // A caller using the physical transaction still shares this client's statement status.
+  void record_direct_write(int status)
+  {
+    if (status != common::OB_SUCCESS) {
+      errno_ = status;
+    }
+    ++statement_count_;
+  }
 
 protected:
   void close();

@@ -29,8 +29,6 @@ class ObISQLClient;
 }
 namespace share
 {
-class ObDMLSqlSplicer;
-class BootstrapCatalogFields;
 namespace schema
 {
 
@@ -48,15 +46,8 @@ public:
                         common::ObISQLClient &sql_client);
 
 protected:
-  virtual int log_operation(ObSchemaOperation &ddl_operation,
-                            common::ObISQLClient &sql_client,
-                            common::ObSqlString *public_sql_string = NULL);
-  int log_operation_dml(
-      const ObSchemaOperation &ddl_operation,
-      share::ObDMLSqlSplicer &ddl_operation_dml);
-  int gen_ddl_operation_dml(
-      const ObSchemaOperation &ddl_operation,
-      share::ObDMLSqlSplicer &ddl_operation_dml);
+  int log_operation(ObSchemaOperation &ddl_operation, common::ObISQLClient &sql_client);
+  static int record_ddl_operation(const ObSchemaOperation &operation);
 
 protected:
   ObSchemaService &schema_service_;

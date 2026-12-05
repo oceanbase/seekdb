@@ -28,6 +28,7 @@ class ObISQLClient;
 }
 namespace share
 {
+class BootstrapCatalogFields;
 namespace schema
 {
 class ObDatabaseSchema;

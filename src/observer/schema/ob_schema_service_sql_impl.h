@@ -239,6 +239,9 @@ public:
                                 const int64_t schema_version,
                                 common::ObIArray<ObServerRuntimeSchema> &schema_array);
 
+  int append_ddl_operations(common::ObISQLClient &client,
+      const common::ObIArray<ObSchemaOperation> &operations) override;
+
 #define FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE)     \
     int fetch_##SCHEMA##s(common::ObMySQLProxy &client,     \
                           common::ObIAllocator &allocator,  \

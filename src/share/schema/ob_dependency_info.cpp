@@ -20,6 +20,7 @@
 #include "common/mysqlclient/ob_mysql_result.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
 #include "lib/utility/ob_smart_call.h"  // SMART_CALL, previously hidden behind the exec_context include chain, make the dependency explicit
+#include "share/ob_schema_version_info.h"
 
 namespace oceanbase
 {

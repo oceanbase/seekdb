@@ -1603,6 +1603,27 @@ uint64_t first_mapped_tablet_id() noexcept
   return ObTabletID::MIN_USER_TABLET_ID;
 }
 
+int32_t EngineStatement::create_savepoint(int64_t &savepoint) noexcept
+{
+  auto *service = query_transaction_service();
+  transaction::ObTxSEQ sequence;
+  const int ret = service == nullptr ? OB_NOT_INIT : service->create_in_txn_implicit_savepoint(tx_, sequence);
+  if (ret == OB_SUCCESS) {
+    savepoint = sequence.cast_to_int();
+  }
+  return ret;
+}
+
+int32_t EngineStatement::rollback_to_savepoint(int64_t savepoint) noexcept
+{
+  if (!touched_storage_) {
+    return OB_SUCCESS;
+  }
+  auto *service = query_transaction_service();
+  return service == nullptr ? OB_NOT_INIT : service->rollback_to_implicit_savepoint(
+      tx_, transaction::ObTxSEQ::cast_from_int(savepoint), deadline_, true);
+}
+
 int32_t EngineStatement::insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept
 {
   touched_storage_ = true;
@@ -1654,11 +1675,10 @@ int32_t EngineStatement::insert_tuple(uint64_t table_id, int64_t version,
           datum.set_string(bytes);
         } else {
           ObString packed;
-          if (bytes.length() > schema.get_lob_inrow_threshold()) {
-            return OB_NOT_SUPPORTED;
-          } else if (OB_FAIL(lob_helper::pack_to_disk_inrow_lob(arena, bytes, packed))) {
+          if (OB_FAIL(lob_helper::pack_to_disk_inrow_lob(arena, bytes, packed))) {
             return ret;
           }
+          // The storage insert can externalize the payload for this column's layout.
           datum.set_string(packed);
           datum.set_has_lob_header();
         }

@@ -982,6 +982,43 @@ static rust::Slice<const uint8_t> variable_bytes(ObString value)
   return {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
 }
 
+int ObSchemaServiceSQLImpl::append_ddl_operations(ObISQLClient &client,
+    const ObIArray<ObSchemaOperation> &operations)
+{
+  int ret = OB_SUCCESS;
+  ObTimeoutCtx timeout;
+  transaction::ObTxDesc *tx = nullptr;
+  ObSEArray<table_access::JournalEntry, 16> entries;
+  if (operations.empty()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(entries.reserve(operations.count()))) {
+  } else {
+    for (int64_t i = 0; OB_SUCC(ret) && i < operations.count(); ++i) {
+      const auto &op = operations.at(i);
+      ret = entries.push_back({op.schema_version_, op.op_type_, static_cast<int64_t>(op.user_id_),
+          static_cast<int64_t>(op.database_id_), variable_bytes(op.database_name_),
+          static_cast<int64_t>(op.column_id_), static_cast<int64_t>(op.table_id_),
+          variable_bytes(op.table_name_), variable_bytes(op.ddl_stmt_str_)});
+    }
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(ddl_catalog_context(client, timeout, tx))) {
+  } else {
+    const rust::Slice<const table_access::JournalEntry> rows(entries.get_data(), entries.count());
+    if (tx == nullptr) {
+      ret = table_access::append_committed_ddl_operations(timeout.get_abs_timeout(), rows);
+    } else {
+      ret = with_catalog_statement(*tx, timeout.get_abs_timeout(), [&](table_access::EngineStatement &statement) {
+        return table_access::append_ddl_operations_in(statement, rows);
+      });
+    }
+    if (auto *single = dynamic_cast<ObSingleConnectionProxy *>(&client); single != nullptr) {
+      single->record_direct_write(ret);
+    }
+  }
+  return ret;
+}
+
 int ObSchemaServiceSQLImpl::get_sys_variable(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
