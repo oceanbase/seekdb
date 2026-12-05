@@ -18,7 +18,7 @@
 #include "rust/config.h"
 #include "ob_schema_service_sql_impl.h"
 #include <inttypes.h>
-#include "share/ob_global_stat_proxy.h"
+#include "share/ob_core_table_cells.h"
 #include "share/ob_share_util.h"
 // TODO, move basic structs to ob_schema_struct.h
 #include "observer/schema/ob_schema_retrieve_utils.h"
@@ -663,74 +663,38 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schemas(
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::get_core_version(
-    common::ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    int64_t &core_schema_version)
+int ObSchemaServiceSQLImpl::get_core_version(int64_t &core_schema_version)
 {
   int ret = OB_SUCCESS;
+  CoreTableCell cell{"core_schema_version", 0};
+  ObArrayWrap<CoreTableCell> cells(&cell, 1);
   if (!check_inner_stat()) {
     ret = OB_NOT_INIT;
+  } else if (FALSE_IT(core_schema_version = 0)) {
+  } else if (OB_FAIL(read_global_schema_versions(cells))) {
   } else {
-    core_schema_version = 0;
-    
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-    ObGlobalStatProxy proxy(sql_client_retry_weak);
-    if (OB_FAIL(proxy.get_core_schema_version(core_schema_version))) {
-    }
+    core_schema_version = cell.value;
   }
   return ret;
 }
 
-int ObSchemaServiceSQLImpl::get_core_and_sys_version(
-    common::ObISQLClient &sql_client,
-    int64_t &core_schema_version,
-    int64_t &sys_schema_version)
+int ObSchemaServiceSQLImpl::get_core_and_sys_version(int64_t &core_schema_version, int64_t &sys_schema_version)
 {
   int ret = OB_SUCCESS;
+  CoreTableCell versions[] = {
+    {"core_schema_version", 0},
+    {"sys_schema_version", 0},
+  };
+  ObArrayWrap<CoreTableCell> cells(versions, ARRAYSIZEOF(versions));
   if (!check_inner_stat()) {
     ret = OB_NOT_INIT;
   } else {
     core_schema_version = OB_INVALID_VERSION;
     sys_schema_version = OB_INVALID_VERSION;
-    ObGlobalStatProxy proxy(sql_client);
-    if (OB_FAIL(proxy.get_core_and_sys_schema_version(core_schema_version, sys_schema_version))) {
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_normal_schema_version(
-    common::ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    int64_t &normal_schema_version)
-{
-  int ret = OB_SUCCESS;
-  if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-  } else {
-    normal_schema_version = OB_INVALID_VERSION;
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-    ObGlobalStatProxy proxy(sql_client_retry_weak);
-    if (OB_FAIL(proxy.get_normal_schema_version(normal_schema_version))) {
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_baseline_schema_version(
-    common::ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    int64_t &baseline_schema_version)
-{
-  int ret = OB_SUCCESS;
-  
-  if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-  } else {
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-    ObGlobalStatProxy proxy(sql_client_retry_weak);
-    if (OB_FAIL(proxy.get_baseline_schema_version(baseline_schema_version))) {
+    if (OB_FAIL(read_global_schema_versions(cells))) {
+    } else {
+      core_schema_version = versions[0].value;
+      sys_schema_version = versions[1].value;
     }
   }
   return ret;
@@ -4767,13 +4731,13 @@ int ObSchemaServiceSQLImpl::can_read_schema_version(
   } else if (0 >= expected_version) {
     // fine
   } else {
-    int64_t core_schema_version = 0;
-    int64_t normal_schema_version = OB_INVALID_VERSION;
-    ObISQLClient &sql_client = *mysql_proxy_;
-    if (OB_FAIL(get_core_version(sql_client, schema_status, core_schema_version))) {
-    } else if (OB_FAIL(get_normal_schema_version(sql_client, schema_status, normal_schema_version))) {
-    } else if (expected_version > core_schema_version
-               && expected_version > normal_schema_version) {
+    CoreTableCell versions[] = {
+      {"core_schema_version", 0},
+      {"normal_schema_version", 0},
+    };
+    ObArrayWrap<CoreTableCell> cells(versions, ARRAYSIZEOF(versions));
+    if (OB_FAIL(read_global_schema_versions(cells))) {
+    } else if (expected_version > versions[0].value && expected_version > versions[1].value) {
       ret = OB_SCHEMA_EAGAIN;
     }
   }

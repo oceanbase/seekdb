@@ -76,19 +76,6 @@ int ObGlobalStatProxy::set_normal_schema_version(const int64_t normal_schema_ver
   return ret;
 }
 
-int ObGlobalStatProxy::set_baseline_schema_version(const int64_t baseline_schema_version)
-{
-  int ret = OB_SUCCESS;
-  if (!is_valid() || baseline_schema_version < -1) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    bool is_incremental = true;
-    SET_ITEM("baseline_schema_version", baseline_schema_version, is_incremental);
-  }
-  return ret;
-}
-
-
 int ObGlobalStatProxy::get_snapshot_gc_scn(SCN &snapshot_gc_scn)
 {
   int ret = OB_SUCCESS;
@@ -118,69 +105,6 @@ int ObGlobalStatProxy::set_ddl_epoch(const int64_t ddl_epoch, bool is_incrementa
 }
 
 #undef SET_ITEM
-
-int ObGlobalStatProxy::get_core_schema_version(int64_t &core_schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObGlobalStatItem::ItemList list;
-  ObGlobalStatItem core_schema_version_item(list, "core_schema_version", core_schema_version);
-  if (!is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get(list))) {
-  } else {
-    core_schema_version = core_schema_version_item.value_;
-  }
-  return ret;
-}
-
-int ObGlobalStatProxy::get_sys_schema_version(int64_t &sys_schema_version)
-{
-  int64_t core_schema_version = OB_INVALID_VERSION;
-  return get_core_and_sys_schema_version(core_schema_version, sys_schema_version);
-}
-
-int ObGlobalStatProxy::get_normal_schema_version(int64_t &normal_schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObGlobalStatItem::ItemList list;
-  ObGlobalStatItem normal_schema_version_item(list, "normal_schema_version", normal_schema_version);
-  if (!is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get(list))) {
-  } else {
-    normal_schema_version = normal_schema_version_item.value_;
-  }
-  return ret;
-}
-
-int ObGlobalStatProxy::get_core_and_sys_schema_version(int64_t &core_schema_version,
-    int64_t &sys_schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObGlobalStatItem::ItemList list;
-  ObGlobalStatItem core_schema_version_item(list, "core_schema_version", core_schema_version);
-  ObGlobalStatItem sys_schema_version_item(list, "sys_schema_version", sys_schema_version);
-  if (OB_FAIL(get(list))) {
-  } else {
-    core_schema_version = core_schema_version_item.value_;
-    sys_schema_version = sys_schema_version_item.value_;
-  }
-  return ret;
-}
-
-int ObGlobalStatProxy::get_baseline_schema_version(int64_t &baseline_schema_version)
-{
-  int ret = OB_SUCCESS;
-  ObGlobalStatItem::ItemList list;
-  ObGlobalStatItem baseline_schema_version_item(list, "baseline_schema_version", baseline_schema_version);
-  if (!is_valid()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(get(list))) {
-  } else {
-    baseline_schema_version = baseline_schema_version_item.value_;
-  }
-  return ret;
-}
 
 int ObGlobalStatProxy::select_snapshot_gc_scn_for_update_nowait(
     common::ObISQLClient &sql_client,

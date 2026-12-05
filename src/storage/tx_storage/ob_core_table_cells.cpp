@@ -17,6 +17,8 @@
 #define USING_LOG_PREFIX STORAGE
 
 #include <charconv>
+#include <cstdlib>
+#include "lib/string/ob_sql_string.h"
 #include "share/ob_core_table_cells.h"
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
@@ -37,6 +39,7 @@
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_lob_access_utils.h"
 #include "share/ob_share_util.h"
+#include "share/ob_schema_version_info.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_column_schema.h"
 #include "share/schema/ob_table_schema.h"
@@ -59,6 +62,7 @@ struct StoredCoreCell
   int64_t created = 0;
   bool present = false;
   bool null_created = false;
+  bool null_value = false;
 };
 
 template <typename Work>
@@ -159,7 +163,7 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
 int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<CoreTableCell> &cells,
     ObIArray<StoredCoreCell> &stored, transaction::ObTxDesc &tx, const ObTableSchema &schema,
     const transaction::ObTxReadSnapshot &snapshot, const ObIArray<uint64_t> &columns,
-    ObIAllocator &arena, int64_t deadline)
+    ObIAllocator &arena, int64_t deadline, bool schema_versions = false)
 {
   ObNewRange range;
   ObObj start[3];
@@ -190,20 +194,34 @@ int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<
       row_id = id;
       for (int64_t i = 0; i < cells.count(); ++i) {
         if (data[COLUMN_NAME].get_string() == ObString::make_string(cells.at(i).name)) {
-          const ObString value = data[CELL_VALUE].is_null() ? ObString() : data[CELL_VALUE].get_string();
+          const bool is_null = data[CELL_VALUE].is_null();
+          const ObString value = is_null ? ObString() : data[CELL_VALUE].get_string();
           auto &entry = stored.at(i);
-          if (entry.present || value.empty()) {
+          if (entry.present || (value.empty() && !(schema_versions && is_null))) {
             ret = OB_INVALID_DATA;
+          } else if (schema_versions && is_null) {
+            entry.null_value = true;
+          } else if (schema_versions) {
+            ObSqlString text;
+            if (OB_FAIL(text.assign(value))) {
+            } else {
+              char *end = nullptr;
+              entry.value = std::strtoll(text.ptr(), &end, 0);
+              if ('\0' != *end) {
+                ret = OB_INVALID_DATA;
+              }
+            }
           } else {
             const auto parsed = std::from_chars(value.ptr(), value.ptr() + value.length(), entry.value);
             if (parsed.ec != std::errc{} || parsed.ptr != value.ptr() + value.length()) {
               ret = OB_INVALID_DATA;
-            } else {
-              entry.present = true;
-              entry.null_created = data[CREATED].is_null();
-              if (!entry.null_created) {
-                entry.created = data[CREATED].get_int();
-              }
+            }
+          }
+          if (OB_SUCC(ret)) {
+            entry.present = true;
+            entry.null_created = data[CREATED].is_null();
+            if (!entry.null_created) {
+              entry.created = data[CREATED].get_int();
             }
           }
           break;
@@ -270,7 +288,7 @@ int get_write_layout(const ObTableSchema &schema, const ObIArray<uint64_t> &proj
   return ret;
 }
 
-enum class CoreCellWrite { Seed, Replace, Advance };
+enum class CoreCellWrite { Seed, Replace, Advance, PublishBaseline };
 
 int store_core_cells(transaction::ObTxDesc &tx, int64_t deadline, const char *table,
     int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, CoreCellWrite mode)
@@ -326,8 +344,11 @@ int store_core_cells(transaction::ObTxDesc &tx, int64_t deadline, const char *ta
     for (int64_t i = 0; OB_SUCC(ret) && i < cells.count(); ++i) {
       const auto &cell = cells.at(i);
       const auto &old = stored.at(i);
-      if (old.present && (old.value == cell.value
-          || (mode == CoreCellWrite::Advance && old.value > cell.value))) {
+      const bool reset_baseline = mode == CoreCellWrite::PublishBaseline
+          && cell.value == OB_INVALID_SCHEMA_VERSION;
+      const bool only_advance = mode == CoreCellWrite::Advance || mode == CoreCellWrite::PublishBaseline;
+      if (old.present && !reset_baseline
+          && (old.value == cell.value || (only_advance && old.value > cell.value))) {
         continue;
       } else if (old.present && mode == CoreCellWrite::Seed) {
         ret = OB_STATE_NOT_MATCH;
@@ -686,7 +707,8 @@ int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version)
   return ret;
 }
 
-int read_core_table_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTableCell> &cells)
+static int read_catalog_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTableCell> &cells,
+    bool schema_versions)
 {
   return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
     int ret = OB_SUCCESS;
@@ -702,20 +724,23 @@ int read_core_table_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTab
     }
     prepare_tx_for_statement(tx);
     auto *transactions = query_transaction_service();
-    if (row_id <= 0 || OB_ISNULL(transactions)) {
+    if ((!schema_versions && row_id <= 0) || OB_ISNULL(transactions)) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_FAIL(get_core_projection(schema, projection))) {
     } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
-    } else if (OB_FAIL(load_core_table_cells(table, row_id, cells, stored, tx, schema, snapshot, projection, arena, deadline))) {
+    } else if (OB_FAIL(load_core_table_cells(table, row_id, cells, stored, tx, schema,
+                   snapshot, projection, arena, deadline, schema_versions))) {
+    } else if (schema_versions && row_id == 0) {
+      ret = OB_EMPTY_RESULT;
     } else {
       int64_t present = 0;
       for (const auto &entry : stored) {
-        present += entry.present;
+        present += entry.present && !entry.null_value;
       }
-      if (present == 0) {
+      if (!schema_versions && present == 0) {
         ret = OB_ENTRY_NOT_EXIST;
       } else if (present != cells.count()) {
-        ret = OB_INVALID_DATA;
+        ret = schema_versions ? OB_ERR_NULL_VALUE : OB_INVALID_DATA;
       } else {
         for (int64_t i = 0; i < cells.count(); ++i) {
           cells.at(i).value = stored.at(i).value;
@@ -724,5 +749,33 @@ int read_core_table_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTab
     }
     return ret;
   });
+}
+
+int read_core_table_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTableCell> &cells)
+{
+  return read_catalog_cells(table, row_id, cells, false);
+}
+
+int read_global_schema_versions(ObArrayWrap<CoreTableCell> &cells)
+{
+  return cells.empty() ? OB_INVALID_ARGUMENT : read_catalog_cells("__all_global_stat", 0, cells, true);
+}
+
+int read_baseline_schema_version(int64_t &version)
+{
+  CoreTableCell cell{"baseline_schema_version", 0};
+  ObArrayWrap<CoreTableCell> cells(&cell, 1);
+  const int ret = read_global_schema_versions(cells);
+  if (OB_SUCCESS == ret) {
+    version = cell.value;
+  }
+  return ret;
+}
+
+int advance_baseline_schema_version(int64_t version)
+{
+  const CoreTableCell cell{"baseline_schema_version", version};
+  return version < OB_INVALID_SCHEMA_VERSION ? OB_INVALID_ARGUMENT
+      : store_core_cells("__all_global_stat", 1, ObArrayWrap<CoreTableCell>(&cell, 1), CoreCellWrite::PublishBaseline);
 }
 } // namespace oceanbase::share

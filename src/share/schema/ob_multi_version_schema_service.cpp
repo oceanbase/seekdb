@@ -21,6 +21,7 @@
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_publish_signal.h"
 #include "share/rc/ob_context.h"  // CREATE_WITH_TEMP_ENTITY_P/RESOURCE_OWNER(previously hidden behind a transitive include)
+#include "share/ob_core_table_cells.h"
 #include "share/ob_schema_status_proxy.h"  // previously hidden behind the ob_server.h include chain,make the dependency explicit
 #include "share/ob_rpc_struct.h"
 #include "share/ob_share_util.h"
@@ -2237,15 +2238,13 @@ int ObMultiVersionSchemaService::get_baseline_schema_version(
   } else {
     baseline_schema_version = schema_store_.get_baseline_schema_version();
     if (OB_INVALID_VERSION == baseline_schema_version && auto_update) {
-      ObISQLClient &sql_client = *sql_proxy_;
       ObRefreshSchemaStatus schema_status;
       ObSchemaStatusProxy *schema_status_proxy = get_schema_status_proxy();
       if (OB_ISNULL(schema_status_proxy)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(schema_status_proxy->get_refresh_schema_status(schema_status))) {
       }
-      if (FAILEDx(schema_service_->get_baseline_schema_version(
-                  sql_client, schema_status, baseline_schema_version))) {
+      if (FAILEDx(read_baseline_schema_version(baseline_schema_version))) {
       } else if (baseline_schema_version < OB_INVALID_VERSION) {
         ret = OB_ERR_UNEXPECTED;
         LOG_ERROR("unexpected baseline schema version",

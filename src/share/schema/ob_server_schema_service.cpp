@@ -2314,8 +2314,7 @@ int ObServerSchemaService::refresh_full_schema(
         ObISQLClient &sql_client = *sql_proxy_;
         // refresh core table schemas
         if (OB_SUCC(ret) && core_schema_change) {
-          if (OB_FAIL(schema_service_->get_core_version(
-                      sql_client, schema_status, core_schema_version))) {
+          if (OB_FAIL(schema_service_->get_core_version(core_schema_version))) {
           } else if (core_schema_version <= OB_CORE_SCHEMA_VERSION + 1) {
             ret = OB_EAGAIN;
             LOG_WARN("schema may be not persisted, try again",
@@ -2343,7 +2342,7 @@ int ObServerSchemaService::refresh_full_schema(
             ret = OB_ERR_UNEXPECTED;
             LOG_ERROR("schema version fallback, unexpected",
                       KR(ret), K(schema_status), K(core_schema_version), K(schema_version));
-          } else if (OB_FAIL(check_core_schema_change_(sql_client, schema_status,
+          } else if (OB_FAIL(check_core_schema_change_(schema_status,
                      core_schema_version, core_schema_change))) {
           } else if (core_schema_change) {
             sys_schema_change = true;
@@ -2366,8 +2365,7 @@ int ObServerSchemaService::refresh_full_schema(
           if (OB_FAIL(ret)) {
             // check whether failed because of core table schema change, go to suitable pos
             int temp_ret = OB_SUCCESS;
-            if (OB_SUCCESS != (temp_ret = check_core_schema_change_(
-                sql_client, schema_status, core_schema_version, core_schema_change))) {
+            if (OB_SUCCESS != (temp_ret = check_core_schema_change_(schema_status, core_schema_version, core_schema_change))) {
             } else if (core_schema_change) {
               sys_schema_change = true;
               ret = OB_SUCCESS;
@@ -2505,7 +2503,7 @@ int ObServerSchemaService::init_schema_struct()
   return ret;
 }
 
-int ObServerSchemaService::check_need_refresh_increment_sys_schema_(ObISQLClient &sql_client,
+int ObServerSchemaService::check_need_refresh_increment_sys_schema_(
       const int64_t &local_schema_version,
       int64_t &core_schema_version,
       bool &core_schema_change,
@@ -2517,8 +2515,7 @@ int ObServerSchemaService::check_need_refresh_increment_sys_schema_(ObISQLClient
   sys_schema_change = true;
   if (OB_ISNULL(schema_service_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_->get_core_and_sys_version(sql_client,
-          core_schema_version, sys_schema_version))) {
+  } else if (OB_FAIL(schema_service_->get_core_and_sys_version(core_schema_version, sys_schema_version))) {
   }
   if (OB_FAIL(ret)) {
   } else if (core_schema_version <= local_schema_version) {
@@ -2672,7 +2669,7 @@ int ObServerSchemaService::refresh_increment_schema(
         }
       }
       ObISQLClient &sql_client = *sql_proxy_;
-      if (OB_FAIL(check_need_refresh_increment_sys_schema_(sql_client,
+      if (OB_FAIL(check_need_refresh_increment_sys_schema_(
               local_schema_version, core_schema_version, core_schema_change, sys_schema_change))) {
       } else if (core_schema_change && OB_FAIL(refresh_increment_core_schema_(schema_status,
               sql_client, local_schema_version, core_schema_version))) {
@@ -2683,7 +2680,7 @@ int ObServerSchemaService::refresh_increment_schema(
               schema_status, sql_client, local_schema_version, core_schema_version, schema_version))) {
         LOG_ERROR("failed to refresh sys schema", KR(ret), K(schema_status), K(local_schema_version),
             K(core_schema_version), K(schema_version), K(core_schema_change), K(sys_schema_change));
-      } else if (OB_FAIL(check_core_schema_change_(sql_client, schema_status, core_schema_version, core_schema_change))) {
+      } else if (OB_FAIL(check_core_schema_change_(schema_status, core_schema_version, core_schema_change))) {
       } else if (core_schema_change) {
         // the first two stage refresh rely on core schema
         // make sure core schema not changed in the first two stage
@@ -2741,7 +2738,7 @@ int ObServerSchemaService::try_fetch_publish_core_schemas(
     ObArray<uint64_t> core_table_ids;
     if (OB_FAIL(schema_service_->get_core_table_schemas(
         sql_client, schema_status, core_schemas))) {
-    } else if (OB_FAIL(check_core_schema_change_(sql_client, schema_status,
+    } else if (OB_FAIL(check_core_schema_change_(schema_status,
                core_schema_version, core_schema_change))) {
     } else if (core_schema_change) {
     } else {
@@ -3126,7 +3123,7 @@ int ObServerSchemaService::check_core_or_sys_schema_change(
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_FAIL(get_schema_version_in_inner_table(
     sql_client, schema_status, new_schema_version))) {
-  } else if (OB_FAIL(check_core_schema_change_(sql_client, schema_status,
+  } else if (OB_FAIL(check_core_schema_change_(schema_status,
              core_schema_version, core_schema_change))) {
   } else if (core_schema_change) {
     sys_schema_change = true;
@@ -3137,7 +3134,6 @@ int ObServerSchemaService::check_core_or_sys_schema_change(
 }
 
 int ObServerSchemaService::check_core_schema_change_(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t core_schema_version,
     bool &core_schema_change)
@@ -3146,7 +3142,7 @@ int ObServerSchemaService::check_core_schema_change_(
   int64_t new_core_schema_version = OB_INVALID_VERSION;
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
-  } else if (OB_FAIL(schema_service_->get_core_version(sql_client, schema_status, new_core_schema_version))) {
+  } else if (OB_FAIL(schema_service_->get_core_version(new_core_schema_version))) {
   } else if (core_schema_version != new_core_schema_version) {
     core_schema_change = true;
   } else {

@@ -82,6 +82,11 @@ int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, 
 // Publish the three global versions during serialized bootstrap.
 int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version);
 
+// Read one logical global row, with all requested versions from one snapshot.
+int read_global_schema_versions(common::ObArrayWrap<CoreTableCell> &cells);
+int read_baseline_schema_version(int64_t &version);
+int advance_baseline_schema_version(int64_t version);
+
 // Returns OB_ENTRY_NOT_EXIST for an absent logical row.
 int read_core_table_cells(const char *table, int64_t row_id, common::ObArrayWrap<CoreTableCell> &cells);
 } // namespace oceanbase::share

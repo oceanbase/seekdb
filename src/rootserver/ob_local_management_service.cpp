@@ -27,7 +27,7 @@
 #include "share/ob_server_struct.h"
 #include "share/rc/ob_server_runtime.h"
 
-#include "share/ob_global_stat_proxy.h"
+#include "share/ob_core_table_cells.h"
 #include "share/ob_share_util.h"
 #include "share/ob_timezone_mgr.h"
 #include "share/ob_version_parser.h"
@@ -396,7 +396,6 @@ int ObLocalManagementService::execute_bootstrap()
     }
 
     BOOTSTRAP_LOG(INFO, "start local services");
-    ObGlobalStatProxy global_proxy(sql_proxy_);
     ObArray<ObAddr> self_addr;
     if (OB_FAIL(ret)) {
       // load all sys packages after local schema and DDL services are ready
@@ -406,8 +405,7 @@ int ObLocalManagementService::execute_bootstrap()
     } else if (OB_FAIL(local_command_service_->load_all_special_system_packages())) {
     } else if (OB_FAIL(finish_bootstrap())) {
     } else if (OB_FAIL(update_baseline_schema_version())) {
-    } else if (OB_FAIL(global_proxy.get_baseline_schema_version(
-                       baseline_schema_version_))) {
+    } else if (OB_FAIL(read_baseline_schema_version(baseline_schema_version_))) {
     } else if (OB_FAIL(set_config_after_bootstrap_())) {
     }
     if (OB_SUCC(ret)) {
@@ -497,23 +495,12 @@ int ObLocalManagementService::check_ddl_allowed()
 int ObLocalManagementService::update_baseline_schema_version()
 {
   int ret = OB_SUCCESS;
-  ObMySQLTransaction trans;
   int64_t baseline_schema_version = OB_INVALID_VERSION;
   if (!inited_) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(trans.start(&sql_proxy_))) {
   } else if (OB_FAIL(ddl_service_.get_schema_service().
                      get_runtime_refreshed_schema_version(baseline_schema_version))) {
-  } else {
-    ObGlobalStatProxy proxy(trans);
-    if (OB_FAIL(proxy.set_baseline_schema_version(baseline_schema_version))) {
-    }
-  }
-  int temp_ret = OB_SUCCESS;
-  if (!trans.is_started()) {
-  } else if (OB_SUCCESS != (temp_ret = trans.end(OB_SUCCESS == ret))) {
-    LOG_ERROR("trans end failed", "commit", OB_SUCCESS == ret, K(temp_ret));
-    ret = (OB_SUCCESS == ret) ? temp_ret : ret;
+  } else if (OB_FAIL(advance_baseline_schema_version(baseline_schema_version))) {
   }
   return ret;
 }
@@ -1574,8 +1561,7 @@ int ObLocalManagementService::start_local_services_()
   }
 
   if (OB_SUCC(ret)) {
-    ObGlobalStatProxy global_proxy(sql_proxy_);
-    if (OB_FAIL(global_proxy.get_baseline_schema_version(baseline_schema_version_))) {
+    if (OB_FAIL(read_baseline_schema_version(baseline_schema_version_))) {
     }
   }
 

@@ -754,7 +754,7 @@ private:
   int refresh_increment_schema(const ObRefreshSchemaStatus &schema_status);
   int refresh_full_schema(const ObRefreshSchemaStatus &schema_status,
                          common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
-  int check_need_refresh_increment_sys_schema_(ObISQLClient &sql_client,
+  int check_need_refresh_increment_sys_schema_(
       const int64_t &local_schema_version,
       int64_t &core_schema_version,
       bool &core_schema_change,
@@ -890,7 +890,6 @@ private:
                                       bool &core_schema_change,
                                       bool &sys_schema_change);
   int check_core_schema_change_(
-      ObISQLClient &sql_client,
       const ObRefreshSchemaStatus &schema_status,
       const int64_t core_schema_version,
       bool &core_schema_change);
