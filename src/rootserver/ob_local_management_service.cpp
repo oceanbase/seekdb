@@ -442,45 +442,6 @@ int ObLocalManagementService::execute_bootstrap()
   return ret;
 }
 
-int ObLocalManagementService::check_config_result(const char *name, const char* value)
-{
-  int ret = OB_SUCCESS;
-  const int64_t start = ObTimeUtility::current_time();
-  const uint64_t DEFAULT_WAIT_US = 120 * 1000 * 1000L; //120s
-  int64_t timeout = DEFAULT_WAIT_US;
-  if (INT64_MAX != THIS_WORKER.get_timeout_ts()) {
-    timeout = MAX(DEFAULT_WAIT_US, THIS_WORKER.get_timeout_remain());
-  }
-  ObSqlString sql;
-  HEAP_VAR(ObMySQLProxy::MySQLResult, res) {
-    common::sqlclient::ObMySQLResult *result = NULL;
-    if (OB_FAIL(sql.assign_fmt("SELECT count(*) as count FROM %s "
-                               "WHERE name = '%s' and value != '%s'",
-                               "__all_virtual_parameter_stat", name, value))) {
-    }
-    while(OB_SUCC(ret) || OB_ERR_WAIT_REMOTE_SCHEMA_REFRESH == ret /* remote schema not ready, return -4029 on remote */) {
-      if (ObTimeUtility::current_time() - start > timeout) {
-        ret = OB_TIMEOUT;
-        LOG_WARN("sync config info use too much time", K(ret), K(name), K(value),
-                 "cost_us", ObTimeUtility::current_time() - start);
-      } else {
-        if (OB_FAIL(sql_proxy_.read(res, sql.ptr()))) {
-        } else if (NULL == (result = res.get_result())) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(result->next())) {
-        } else {
-          int32_t count = OB_INVALID_COUNT;
-          EXTRACT_INT_FIELD_MYSQL(*result, "count", count, int32_t);
-          if (OB_SUCC(ret)) {
-            if (count == 0) { break; }
-          }
-        }
-      }
-    } // while end
-  }
-  return ret;
-}
-
 int ObLocalManagementService::check_ddl_allowed()
 {
   int ret = OB_SUCCESS;
@@ -2023,22 +1984,6 @@ int ObLocalManagementService::drop_trigger(const obcall::ObDropTriggerArg &arg)
 ////////////////////////////////////////////////////////////////
 // system admin command (alter system ...)
 ////////////////////////////////////////////////////////////////
-int ObLocalManagementService::init_sys_admin_ctx(ObSystemAdminCtx &ctx)
-{
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    ctx.sql_proxy_ = &sql_proxy_;
-    ctx.schema_service_ = schema_service_;
-    ctx.ddl_service_ = &ddl_service_;
-    ctx.config_mgr_ = config_mgr_;
-    ctx.local_management_service_ = this;
-    ctx.inited_ = true;
-  }
-  return ret;
-}
-
 int ObLocalManagementService::admin_set_config(obcall::ObAdminSetConfigArg &arg)
 {
   int ret = OB_SUCCESS;
@@ -2046,21 +1991,15 @@ int ObLocalManagementService::admin_set_config(obcall::ObAdminSetConfigArg &arg)
     ret = OB_NOT_INIT;
   } else if (!arg.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(config_mgr_)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(set_config_lock_.wrlock(ObLatchIds::CONFIG_LOCK, THIS_WORKER.get_timeout_ts()))) {
   } else {
-    ObSystemAdminCtx ctx;
-    if (OB_FAIL(init_sys_admin_ctx(ctx))) {
-    } else {
-      bool lock_succ = false;
-      ObAdminSetConfig admin_util(ctx);
-      if (OB_FAIL(set_config_lock_.wrlock(ObLatchIds::CONFIG_LOCK, THIS_WORKER.get_timeout_ts()))) {
-      } else if (FALSE_IT(lock_succ = true)) {
-      } else if (OB_FAIL(admin_util.execute(arg))) {
-      }
-      if (lock_succ) {
-        int tmp_ret = OB_SUCCESS;
-        if (OB_TMP_FAIL(set_config_lock_.unlock())) {
-        }
-      }
+    ObAdminSetConfig admin_util(*this, *config_mgr_);
+    ret = admin_util.execute(arg);
+    const int unlock_ret = set_config_lock_.unlock();
+    if (unlock_ret != OB_SUCCESS) {
+      LOG_ERROR("failed to unlock configuration after update", K(unlock_ret));
     }
   }
   // Add event one by one if more than one parameters are set
@@ -2452,28 +2391,23 @@ int ObLocalManagementService::cancel_ddl_task(const ObCancelDDLTaskArg &arg)
 
 int ObLocalManagementService::set_config_after_bootstrap_()
 {
-  // Configuration is applied by the local management service before bootstrap completes.
   int ret = OB_SUCCESS;
-  int64_t affected_rows = 0;
-  ObSqlString sql;
-
-  const char* configs[][2] = {
+  ObAdminSetConfigArg arg;
+  static constexpr const char *settings[][2] = {
     {"enable_record_trace_log", "false"},
     {"_bloom_filter_ratio", "3"},
-    {"_enable_mysql_compatible_dates", "true"}
+    {"_enable_mysql_compatible_dates", "true"},
   };
-  if (OB_FAIL(sql.assign("ALTER SYSTEM SET"))) {
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(configs); i++) {
-      if (OB_FAIL(sql.append_fmt("%c %s = %s", (i == 0 ? ' ' : ','), configs[i][0], configs[i][1]))) {
+  HEAP_VAR(ObAdminSetConfigItem, item) {
+    for (const auto &setting : settings) {
+      if (OB_FAIL(item.name_.assign(setting[0])) ||
+          OB_FAIL(item.value_.assign(setting[1])) ||
+          OB_FAIL(arg.items_.push_back(item))) {
+        break;
       }
     }
-    if (FAILEDx(sql_proxy_.write(sql.ptr(), affected_rows))) {
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(configs); i++) {
-        if (OB_FAIL(check_config_result(configs[i][0], configs[i][1]))) {
-        }
-      }
+    if (OB_SUCC(ret)) {
+      ret = admin_set_config(arg);
     }
   }
   return ret;

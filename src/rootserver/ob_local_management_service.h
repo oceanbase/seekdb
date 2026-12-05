@@ -133,7 +133,6 @@ public:
 
   int execute_bootstrap();
 
-  int check_config_result(const char *name, const char *value);
   int check_ddl_allowed();
 
   int merge_finish(const obcall::ObMergeFinishArg &arg);
@@ -275,7 +274,6 @@ private:
   int init_sequence_id();
   int start_timer_tasks();
   int stop_timer_tasks();
-  int init_sys_admin_ctx(ObSystemAdminCtx &ctx);
   int clear_special_cluster_schema_status();
   bool continue_check(const int ret);
 
