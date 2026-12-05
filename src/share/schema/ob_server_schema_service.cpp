@@ -3563,7 +3563,7 @@ int ObServerSchemaService::construct_schema_version_history(
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_FAIL(schema_service_->construct_schema_version_history(
-             schema_status, *sql_proxy_, snapshot_version, key, val))) {
+             schema_status, snapshot_version, key, val))) {
   }
 
   return ret;

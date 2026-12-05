@@ -23,6 +23,7 @@ pub mod layout;
 pub mod partitions;
 mod read;
 pub mod relations;
+pub mod schema_versions;
 pub mod tables;
 pub mod timezone;
 pub mod vector_tasks;

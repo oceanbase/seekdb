@@ -373,8 +373,6 @@ public:
 
   template<typename T>
   static int retrieve_recycle_object(T &result, ObIArray<ObRecycleObject> &recycle_objs);
-  template<typename T>
-  static int retrieve_schema_version(T &result, VersionHisVal &version_his_val);
 
 /**
  * start of fill schema
@@ -477,11 +475,6 @@ public:
                                        const bool resolve_dependencies);
   static int add_column_to_table_schema(ObColumnSchemaV2 &column, ObTableSchema &table_schema);
   static int fill_sys_table_lob_tid(ObTableSchema &table);
-
-  template<typename T>
-  static int retrieve_table_latest_schema_versions(
-      T &result,
-      ObIArray<ObTableLatestSchemaVersion> &table_schema_versions);
 
 private:
   template<typename T>

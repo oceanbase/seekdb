@@ -130,6 +130,23 @@ pub(crate) mod ffi {
         triggers: Vec<u64>,
     }
 
+    enum SchemaHistoryObject {
+        Table,
+        Database,
+    }
+
+    struct SchemaVersionHistory {
+        versions: Vec<i64>,
+        newest_deleted: bool,
+        minimum: i64,
+    }
+
+    struct TableVersionRecord {
+        table: u64,
+        version: i64,
+        deleted: bool,
+    }
+
     struct ColumnLayoutRecord {
         table_id: u64,
         column_id: u64,
@@ -633,6 +650,20 @@ pub(crate) mod ffi {
             dependency_table: bool,
             result: &mut CatalogObjectRecord,
         ) -> i32;
+        fn read_schema_version_history(
+            deadline: i64,
+            object: SchemaHistoryObject,
+            id: u64,
+            cutoff: i64,
+            limit: usize,
+            result: &mut SchemaVersionHistory,
+        ) -> i32;
+        fn read_original_table_version(deadline: i64, id: u64, version: &mut i64) -> i32;
+        fn read_latest_table_versions(
+            deadline: i64,
+            tables: &[u64],
+            versions: &mut Vec<TableVersionRecord>,
+        ) -> i32;
         fn load_catalog_rows(
             batch: &CatalogRowBatch,
             table: u64,
@@ -966,6 +997,81 @@ fn read_committed_object_catalog(
                 constraints: object.constraints.into_iter().map(Into::into).collect(),
                 triggers: object.triggers,
             };
+            0
+        }
+        Err(error) => error.code(),
+    }
+}
+
+fn read_schema_version_history(
+    deadline: i64,
+    object: ffi::SchemaHistoryObject,
+    id: u64,
+    cutoff: i64,
+    limit: usize,
+    result: &mut ffi::SchemaVersionHistory,
+) -> i32 {
+    use crate::schema_versions::ObjectKind;
+
+    let object = match object {
+        ffi::SchemaHistoryObject::Table => ObjectKind::Table,
+        ffi::SchemaHistoryObject::Database => ObjectKind::Database,
+        _ => return Error::Unsupported.code(),
+    };
+    let history = crate::read::read_transaction_before(deadline, |statement| {
+        crate::schema_versions::history(statement, object, id, cutoff, limit)
+    });
+    match history {
+        Ok(history) => {
+            *result = ffi::SchemaVersionHistory {
+                versions: history.descending,
+                newest_deleted: history.newest_deleted,
+                minimum: history.minimum.unwrap_or(-1),
+            };
+            0
+        }
+        Err(error) => error.code(),
+    }
+}
+
+fn read_original_table_version(deadline: i64, id: u64, version: &mut i64) -> i32 {
+    use crate::schema_versions::OriginalVersion;
+
+    let original = crate::read::read_transaction_before(deadline, |statement| {
+        crate::schema_versions::original_table_version(statement, id)
+    });
+    match original {
+        Ok(OriginalVersion::Present(value)) => {
+            *version = value;
+            0
+        }
+        Ok(OriginalVersion::Invalid(value)) => {
+            *version = value;
+            Error::Unexpected.code()
+        }
+        Ok(OriginalVersion::Missing) => Error::EndOfIteration.code(),
+        Err(error) => error.code(),
+    }
+}
+
+fn read_latest_table_versions(
+    deadline: i64,
+    tables: &[u64],
+    versions: &mut Vec<ffi::TableVersionRecord>,
+) -> i32 {
+    let result = crate::read::read_transaction_before(deadline, |statement| {
+        crate::schema_versions::latest_table_versions(statement, tables)
+    });
+    match result {
+        Ok(rows) => {
+            *versions = rows
+                .into_iter()
+                .map(|row| ffi::TableVersionRecord {
+                    table: row.table,
+                    version: row.revision,
+                    deleted: row.deleted,
+                })
+                .collect();
             0
         }
         Err(error) => error.code(),

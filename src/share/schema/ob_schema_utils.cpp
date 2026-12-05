@@ -557,7 +557,6 @@ int ObSchemaUtils::batch_get_table_schemas_by_version(
       || OB_ISNULL(schema_service = multi_version_schema_service->get_schema_service())) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(schema_service->get_table_latest_schema_versions(
-      sql_client,
       table_ids,
       table_schema_versions))) {
   } else if (OB_FAIL(batch_get_table_schemas_from_cache_(

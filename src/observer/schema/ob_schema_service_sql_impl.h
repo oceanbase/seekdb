@@ -354,7 +354,6 @@ public:
       common::ObIArray<ObAuxTableMetaInfo> &aux_tables);
   virtual int construct_schema_version_history(
       const ObRefreshSchemaStatus &schema_status,
-      common::ObISQLClient &sql_client,
       const int64_t snapshot_version,
       const VersionHisKey &version_his_key,
       VersionHisVal &version_his_val);
@@ -371,7 +370,6 @@ public:
   // The count of table_schema_versions may be less than the count of table_ids
   // when table is deleted and the schema history is recycled.
   virtual int get_table_latest_schema_versions(
-      common::ObISQLClient &sql_client,
       const common::ObIArray<uint64_t> &table_ids,
       common::ObIArray<ObTableLatestSchemaVersion> &table_schema_versions);
 
@@ -537,13 +535,6 @@ private:
       int64_t &schema_version);
 
 
-
-  int fetch_table_latest_schema_versions_(
-      common::ObISQLClient &sql_client,
-      const common::ObIArray<uint64_t> &table_ids,
-      const int64_t start_idx,
-      const int64_t end_idx,
-      common::ObIArray<ObTableLatestSchemaVersion> &table_schema_versions);
 
   int set_refresh_full_schema_timeout_ctx_(ObTimeoutCtx &ctx);
 

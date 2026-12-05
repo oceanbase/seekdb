@@ -1892,35 +1892,6 @@ int ObSchemaRetrieveUtils::retrieve_aux_tables(T &result,
 }
 
 template<typename T>
-int ObSchemaRetrieveUtils::retrieve_schema_version(
-    T &result, VersionHisVal &version_his_val)
-{
-  int ret = common::OB_SUCCESS;
-  int &row_idx = version_his_val.valid_cnt_;
-  row_idx = 0;
-  while (OB_SUCCESS == ret && common::OB_SUCCESS == (ret = result.next())) {
-    if (row_idx >= MAX_CACHED_VERSION_CNT) {
-      ret = common::OB_ERR_UNEXPECTED;
-      SHARE_SCHEMA_LOG(WARN, "row count is more than", LITERAL_K(MAX_CACHED_VERSION_CNT), K(ret));
-    } else {
-      if (0 == row_idx) {
-        EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", version_his_val.is_deleted_, bool);
-        EXTRACT_INT_FIELD_MYSQL(result, "min_version", version_his_val.min_version_, int64_t);
-      }
-      EXTRACT_INT_FIELD_MYSQL(result, "schema_version", version_his_val.versions_[row_idx++], int64_t);
-    }
-  }
-
-  if (ret != common::OB_ITER_END) {
-    SHARE_SCHEMA_LOG(WARN, "fail to get all schema version. iter quit. ", K(ret));
-  } else {
-    SHARE_SCHEMA_LOG(INFO, "retrieve schema version", K(version_his_val));
-    ret = common::OB_SUCCESS;
-  }
-  return ret;
-}
-
-template<typename T>
 int ObSchemaRetrieveUtils::fill_mock_fk_parent_table_column_info(T &result, uint64_t &parent_column_id, ObString &parent_column_name, bool &is_deleted)
 {
   int ret = OB_SUCCESS;
@@ -2151,36 +2122,6 @@ int ObSchemaRetrieveUtils::fill_object_id(T &result,
   int ret = common::OB_SUCCESS;
   EXTRACT_INT_FIELD_MYSQL(result, "object_id", object_id, uint64_t);
   EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-  return ret;
-}
-
-template <typename T>
-int ObSchemaRetrieveUtils::retrieve_table_latest_schema_versions(
-    T &result,
-    ObIArray<ObTableLatestSchemaVersion> &table_schema_versions)
-{
-  int ret = common::OB_SUCCESS;
-  ObTableLatestSchemaVersion table_schema_version;
-
-  while (OB_SUCC(ret) && OB_SUCC(result.next())) {
-    table_schema_version.reset();
-    uint64_t table_id = common::OB_INVALID_ID;
-    int64_t schema_version = common::OB_INVALID_VERSION;
-    bool is_deleted = false;
-
-    EXTRACT_INT_FIELD_MYSQL(result, "table_id", table_id, uint64_t);
-    EXTRACT_INT_FIELD_MYSQL(result, "schema_version", schema_version, int64_t);
-    EXTRACT_INT_FIELD_MYSQL(result, "is_deleted", is_deleted, bool);
-
-    if (FAILEDx(table_schema_version.init(table_id, schema_version, is_deleted))) {
-    } else if (OB_FAIL(table_schema_versions.push_back(table_schema_version))) {
-    }
-  }
-  if (ret == common::OB_ITER_END) {
-    ret = common::OB_SUCCESS;
-  } else {
-    SHARE_SCHEMA_LOG(WARN, "fail to get all table latest schema version", KR(ret));
-  }
   return ret;
 }
 

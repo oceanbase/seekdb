@@ -706,7 +706,6 @@ public:
       common::ObIArray<ObAuxTableMetaInfo> &aux_tables) = 0;
   virtual int construct_schema_version_history(
       const ObRefreshSchemaStatus &schema_status,
-      common::ObISQLClient &sql_client,
       const int64_t snapshot_version,
       const VersionHisKey &version_his_key,
       VersionHisVal &version_his_val) = 0;
@@ -739,7 +738,6 @@ public:
                                      int64_t &last_schema_version) = 0;
 
   virtual int get_table_latest_schema_versions(
-      common::ObISQLClient &sql_client,
       const common::ObIArray<uint64_t> &table_ids,
       common::ObIArray<ObTableLatestSchemaVersion> &table_schema_versions) = 0;
 

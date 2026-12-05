@@ -45,6 +45,7 @@ pub enum CatalogTable {
     ForeignKeyColumnHistory = 1023,
     RoutineHistory = 1027,
     PackageHistory = 1031,
+    OriginalTableVersion = 1033,
     SystemPrivilegeHistory = 1044,
     ObjectPrivilegeHistory = 1046,
     TimeZoneNames = 1049,
