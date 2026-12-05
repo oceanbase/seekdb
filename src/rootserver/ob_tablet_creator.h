@@ -24,12 +24,13 @@
 #include "lib/allocator/ob_malloc.h"
 #include "common/ob_tablet_id.h"//ObTabletID
 #include "share/ob_ddl_common.h" // ObForkTabletInfo
-#include "common/mysqlclient/ob_mysql_transaction.h"
+#include <functional>
 #include "share/ob_define.h"
 #include "storage/tablet/ob_batch_create_tablet_arg.h"
 
 namespace oceanbase
 {
+namespace transaction { enum class ObTxDataSourceType : int64_t; }
 namespace rootserver
 {
 struct ObTabletCreatorArg
@@ -118,26 +119,24 @@ public:
 // 2. BATCH_ARG_SIZE cannot be more than multi-trans buffer limit (1.5M)
 const static int64_t BATCH_ARG_SIZE = 1024 * 1024;  // 1M
 
-  ObTabletCreator(
-      const share::SCN &major_frozen_scn,
-      ObMySQLTransaction &trans)
+  using RegisterMds = std::function<int(transaction::ObTxDataSourceType, const char *, int64_t)>;
+
+  explicit ObTabletCreator(const share::SCN &major_frozen_scn)
                 : major_frozen_scn_(major_frozen_scn),
                   allocator_("TbtCret"),
                   single_batch_arg_(NULL),
-                  trans_(trans),
                   need_check_tablet_cnt_(false),
                   inited_(false) {}
   
   virtual ~ObTabletCreator();
   int init(const bool need_check_tablet_cnt);
-  int execute();
+  int execute(const RegisterMds &register_mds);
   int add_create_tablet_arg(const ObTabletCreatorArg &arg);
   void reset();
 private:
   const share::SCN major_frozen_scn_;
   ObArenaAllocator allocator_;
   ObBatchCreateTabletHelper *single_batch_arg_;
-  ObMySQLTransaction &trans_;
   bool need_check_tablet_cnt_;
   bool inited_;
 };

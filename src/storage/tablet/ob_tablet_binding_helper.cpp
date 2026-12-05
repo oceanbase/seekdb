@@ -561,7 +561,7 @@ int ObTabletBindingMdsHelper::get_tablet_binding_mds_by_rpc(const ObIArray<ObTab
 
 int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObBatchCreateTabletArg &arg,
     const int64_t abs_timeout_us,
-    ObMySQLTransaction &trans)
+    const RegisterBinding &register_binding)
 {
   int ret = OB_SUCCESS;
   if (OB_SUCC(ret)) {
@@ -579,7 +579,7 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObB
       if (OB_FAIL(ret)) {
       } else if (is_last || batch_tablet_ids.count() >= ObTabletBindingMdsArg::BATCH_TABLET_CNT) {
         if (OB_FAIL(modify_tablet_binding_batch_(batch_tablet_ids, abs_timeout_us,
-                ModifyBindingByOps<ObBindHiddenTabletToOrigTabletOp>(batch_ops), trans))) {
+                ModifyBindingByOps<ObBindHiddenTabletToOrigTabletOp>(batch_ops), register_binding))) {
         } else {
           batch_tablet_ids.reuse();
           batch_ops.reuse();
@@ -608,7 +608,7 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObB
       if (OB_FAIL(ret)) {
       } else if (is_last || batch_tablet_ids.count() >= ObTabletBindingMdsArg::BATCH_TABLET_CNT) {
         if (OB_FAIL(modify_tablet_binding_batch_(batch_tablet_ids, abs_timeout_us,
-                ModifyBindingByOps<ObBindLobTabletToDataTabletOp>(batch_ops), trans))) {
+                ModifyBindingByOps<ObBindLobTabletToDataTabletOp>(batch_ops), register_binding))) {
         } else {
           batch_tablet_ids.reuse();
           batch_ops.reuse();
@@ -677,7 +677,7 @@ template<typename F>
 int ObTabletBindingMdsHelper::modify_tablet_binding_batch_(const ObIArray<ObTabletID> &tablet_ids,
     const int64_t abs_timeout_us,
     F &&op,
-    ObMySQLTransaction &trans)
+    const RegisterBinding &register_binding)
 {
   int ret = OB_SUCCESS;
   if (!tablet_ids.empty()) {
@@ -697,7 +697,7 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_batch_(const ObIArray<ObTabl
       if (OB_FAIL(ret)) {
       } else if (OB_UNLIKELY(!arg.is_valid())) {
         ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(register_mds_(arg, trans))) {
+      } else if (OB_FAIL(register_mds_(arg, register_binding))) {
       }
     }
   }
@@ -712,6 +712,12 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_(const ObIArray<ObTabletID> 
 {
   int ret = OB_SUCCESS;
   if (!tablet_ids.empty()) {
+    const auto register_binding = [&](const char *data, int64_t size) {
+      auto *conn = trans.get_connection();
+      return nullptr == conn ? OB_ERR_UNEXPECTED
+          : query::ObInnerSQLConnectionAccess::register_multi_data_source(
+                conn, ObTxDataSourceType::TABLET_BINDING, data, size);
+    };
     ObArray<ObTabletID> sorted_tablet_ids;
     ObArray<ObTabletID> this_batch_tablet_ids;
     if (OB_FAIL(get_sorted_tablets(tablet_ids, sorted_tablet_ids, trans))) {
@@ -722,7 +728,7 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_(const ObIArray<ObTabletID> 
       if (OB_FAIL(this_batch_tablet_ids.push_back(tablet_id))) {
       } else if (is_last || this_batch_tablet_ids.count() >= ObTabletBindingMdsArg::BATCH_TABLET_CNT) {
         if (OB_FAIL(modify_tablet_binding_batch_(this_batch_tablet_ids, abs_timeout_us,
-                ModifyBindingByOp<F>(op), trans))) {
+                ModifyBindingByOp<F>(op), register_binding))) {
         } else {
           this_batch_tablet_ids.reuse();
         }
@@ -737,23 +743,17 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_(const ObIArray<ObTabletID> 
 
 int ObTabletBindingMdsHelper::register_mds_(
     const ObTabletBindingMdsArg &arg,
-    ObMySQLTransaction &trans)
+    const RegisterBinding &register_binding)
 {
   int ret = OB_SUCCESS;
-  sqlclient::ObISQLConnection *isql_conn = nullptr;
-  if (OB_ISNULL(isql_conn = trans.get_connection())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const int64_t size = arg.get_serialize_size();
-    ObArenaAllocator allocator("TblBind");
-    char *buf = nullptr;
-    int64_t pos = 0;
-    if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(size)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(arg.serialize(buf, size, pos))) {
-    } else if (OB_FAIL(query::ObInnerSQLConnectionAccess::register_multi_data_source(
-                   isql_conn, ObTxDataSourceType::TABLET_BINDING, buf, pos))) {
-    }
+  const int64_t size = arg.get_serialize_size();
+  ObArenaAllocator allocator("TblBind");
+  char *buf = nullptr;
+  int64_t pos = 0;
+  if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(size)))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else if (OB_FAIL(arg.serialize(buf, size, pos))) {
+  } else if (OB_FAIL(register_binding(buf, pos))) {
   }
   return ret;
 }

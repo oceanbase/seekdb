@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_STORAGE_OB_TABLET_BINDING_HELPER
 #define OCEANBASE_STORAGE_OB_TABLET_BINDING_HELPER
 
+#include <functional>
 #include "storage/tablet/ob_batch_create_tablet_arg.h"
 #include "common/ob_tablet_id.h"
 #include "storage/ob_storage_rpc_arg.h"
@@ -276,9 +277,10 @@ public:
   static int get_tablet_binding_mds_by_rpc(const ObIArray<ObTabletID> &tablet_ids,
     const int64_t abs_timeout_us,
     ObIArray<ObTabletBindingMdsUserData> &datas);
+  using RegisterBinding = std::function<int(const char *, int64_t)>;
   static int modify_tablet_binding_for_create(const obcall::ObBatchCreateTabletArg &arg,
     const int64_t abs_timeout_us,
-    ObMySQLTransaction &trans);
+    const RegisterBinding &register_binding);
   static int modify_tablet_binding_for_unbind(
     const ObIArray<ObTabletID> &orig_tablet_ids,
     const ObIArray<ObTabletID> &hidden_tablet_ids,
@@ -299,7 +301,7 @@ private:
   static int modify_tablet_binding_batch_(const ObIArray<ObTabletID> &tablet_ids,
     const int64_t abs_timeout_us,
     F &&op,
-    ObMySQLTransaction &trans);
+    const RegisterBinding &register_binding);
   template<typename F>
   static int modify_tablet_binding_(const ObIArray<ObTabletID> &tablet_ids,
     const int64_t abs_timeout_us,
@@ -307,7 +309,7 @@ private:
     ObMySQLTransaction &trans);
   static int register_mds_(
     const ObTabletBindingMdsArg &arg,
-    ObMySQLTransaction &trans);
+    const RegisterBinding &register_binding);
 
   static int modify_(const ObTabletBindingMdsArg &arg, const share::SCN &scn, mds::BufferCtx &ctx);
   static int set_tablet_binding_mds_(

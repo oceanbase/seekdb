@@ -20,6 +20,9 @@
 #include "common/ob_timeout_ctx.h"
 #endif
 #include "lib/stat/ob_diagnostic_info_guard.h"
+#include "data_plane/transaction/ob_i_transaction_service.h"
+#include "rust/config.h"
+#include "share/ob_share_util.h"
 #include "rootserver/ob_bootstrap.h"
 #include "rootserver/ob_runtime_ddl_service.h"
 #include "share/rc/ob_server_runtime.h"
@@ -394,40 +397,70 @@ int ObBootstrap::prepare_create_partition(
   return ret;
 }
 
+namespace
+{
+template <typename Work>
+int with_tablet_creation_transaction(Work work)
+{
+  int ret = OB_SUCCESS;
+  auto *service = data_plane::query_transaction_service();
+  transaction::ObTxDesc *tx = nullptr;
+  transaction::ObTxParam options;
+  int64_t deadline = 0;
+  if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline))) {
+  } else if (FALSE_IT(options.timeout_us_ = deadline - ObTimeUtility::current_time())) {
+  } else if (options.timeout_us_ <= 0) {
+    ret = OB_TIMEOUT;
+  } else if (OB_FAIL(service->acquire_tx(tx))) {
+  } else if (OB_FAIL(service->start_tx(*tx, options))) {
+  } else {
+    ret = work(*tx);
+    const int finish = OB_SUCC(ret) ? service->commit_tx(*tx, deadline) : service->rollback_tx(*tx, deadline);
+    if (OB_SUCCESS != finish) {
+      LOG_WARN("finish system tablet creation transaction failed", KR(ret), K(finish));
+      if (OB_SUCC(ret)) {
+        ret = finish;
+      }
+    }
+  }
+  if (nullptr != tx) {
+    const int released = service->release_tx(*tx);
+    if (OB_SUCCESS != released && OB_SUCC(ret)) {
+      ret = released;
+    }
+  }
+  return ret;
+}
+} // namespace
+
 int ObBootstrap::create_core_related_partitions()
 {
   int ret = OB_SUCCESS;
 
   if (OB_FAIL(check_inner_stat())) {
   } else {
-    ObMySQLTransaction trans;
-    ObMySQLProxy &sql_proxy = ddl_service_.get_sql_proxy();
-    ObTableCreator table_creator(SCN::base_scn(),
-                                 trans);
-    if (OB_FAIL(trans.start(&sql_proxy))) {
-    } else if (OB_FAIL(table_creator.init(false/*need_tablet_cnt_check*/))) {
-    } else {
-      // create core related table partitions
-      for (int64_t i = 0; OB_SUCC(ret) && NULL != core_related_table_schema_creators[i]; ++i) {
-        if (OB_FAIL(prepare_create_partition(
-            table_creator, core_related_table_schema_creators[i]))) {
+    ret = with_tablet_creation_transaction([&](transaction::ObTxDesc &tx) {
+      int ret = OB_SUCCESS;
+      ObTableCreator table_creator(SCN::base_scn());
+      if (OB_FAIL(table_creator.init(false/*need_tablet_cnt_check*/))) {
+      } else {
+        // create core related table partitions
+        for (int64_t i = 0; OB_SUCC(ret) && NULL != core_related_table_schema_creators[i]; ++i) {
+          if (OB_FAIL(prepare_create_partition(
+              table_creator, core_related_table_schema_creators[i]))) {
+          }
+        }
+        // execute creating tablet
+        if (OB_SUCC(ret)) {
+          if (OB_FAIL(table_creator.execute_system(tx))) {
+          }
         }
       }
-      // execute creating tablet
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(table_creator.execute())) {
-        }
-      }
-    }
 
-    if (trans.is_started()) {
-      int temp_ret = OB_SUCCESS;
-      bool commit = OB_SUCC(ret);
-      if (OB_SUCCESS != (temp_ret = trans.end(commit))) {
-        ret = (OB_SUCC(ret)) ? temp_ret : ret;
-        LOG_ERROR("trans end failed", K(commit), K(temp_ret));
-      }
-    }
+      return ret;
+    });
   }
 
   LOG_INFO("finish creating core related table partitions", K(ret));
@@ -468,66 +501,58 @@ int ObBootstrap::create_sys_table_partitions(const common::ObIArray<share::schem
 #endif
   if (OB_FAIL(check_inner_stat())) {
   } else {
-    ObMySQLTransaction trans;
-    ObMySQLProxy &sql_proxy = ddl_service_.get_sql_proxy();
-    ObTableCreator table_creator(SCN::base_scn(),
-                                 trans);
-    if (OB_FAIL(trans.start(&sql_proxy))) {
-    } else if (OB_FAIL(table_creator.init(false/*need_tablet_cnt_check*/))) {
-    } else {
-      // construct hashset table_id -> table_schema
-      common::hash::ObHashMap<uint64_t, const share::schema::ObTableSchema*> table_id_to_schema;
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(table_id_to_schema.create(hash::cal_next_prime(table_schemas.count()), "TidToSchemaMap"))) {
-        } else {
-          for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas.count(); ++i) {
-            if (OB_FAIL(table_id_to_schema.set_refactored(table_schemas.at(i).get_table_id(), &table_schemas.at(i)))) {
+    ret = with_tablet_creation_transaction([&](transaction::ObTxDesc &tx) {
+      int ret = OB_SUCCESS;
+      ObTableCreator table_creator(SCN::base_scn());
+      if (OB_FAIL(table_creator.init(false/*need_tablet_cnt_check*/))) {
+      } else {
+        // construct hashset table_id -> table_schema
+        common::hash::ObHashMap<uint64_t, const share::schema::ObTableSchema*> table_id_to_schema;
+        if (OB_SUCC(ret)) {
+          if (OB_FAIL(table_id_to_schema.create(hash::cal_next_prime(table_schemas.count()), "TidToSchemaMap"))) {
+          } else {
+            for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas.count(); ++i) {
+              if (OB_FAIL(table_id_to_schema.set_refactored(table_schemas.at(i).get_table_id(), &table_schemas.at(i)))) {
+              }
             }
           }
         }
-      }
 
-      if (OB_SUCC(ret)) {
-        common::hash::ObHashSet<uint64_t> core_related_table_id_set;
-        if (OB_FAIL(get_core_related_table_ids(core_related_table_id_set))) {
-        } else {
-          for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas.count(); ++i) {
-            const share::schema::ObTableSchema &table_schema = table_schemas.at(i);
-            const uint64_t table_id = table_schema.get_table_id();
-            if (is_system_table(table_id)) {
-              int exist_ret = core_related_table_id_set.exist_refactored(table_id);
-              if (OB_HASH_EXIST == exist_ret) {
-                LOG_INFO("skip creating partition for core related table",
-                  "table_name", table_schema.get_table_name(),
-                  "table_id", table_id);
-              } else if (OB_HASH_NOT_EXIST == exist_ret) {
-                if (OB_FAIL(prepare_create_partitions(table_creator, table_schema, table_id_to_schema))) {
+        if (OB_SUCC(ret)) {
+          common::hash::ObHashSet<uint64_t> core_related_table_id_set;
+          if (OB_FAIL(get_core_related_table_ids(core_related_table_id_set))) {
+          } else {
+            for (int64_t i = 0; OB_SUCC(ret) && i < table_schemas.count(); ++i) {
+              const share::schema::ObTableSchema &table_schema = table_schemas.at(i);
+              const uint64_t table_id = table_schema.get_table_id();
+              if (is_system_table(table_id)) {
+                int exist_ret = core_related_table_id_set.exist_refactored(table_id);
+                if (OB_HASH_EXIST == exist_ret) {
+                  LOG_INFO("skip creating partition for core related table",
+                    "table_name", table_schema.get_table_name(),
+                    "table_id", table_id);
+                } else if (OB_HASH_NOT_EXIST == exist_ret) {
+                  if (OB_FAIL(prepare_create_partitions(table_creator, table_schema, table_id_to_schema))) {
+                  }
+                } else {
+                  ret = exist_ret;
                 }
               } else {
-                ret = exist_ret;
+                LOG_INFO("skip creating partition for non-system table",
+                  "table_name", table_schema.get_table_name(),
+                  "table_id", table_id);
               }
-            } else {
-              LOG_INFO("skip creating partition for non-system table",
-                "table_name", table_schema.get_table_name(),
-                "table_id", table_id);
             }
           }
         }
-      }
 
-      if (OB_SUCC(ret)) {
-        if (OB_FAIL(table_creator.execute())) {
+        if (OB_SUCC(ret)) {
+          if (OB_FAIL(table_creator.execute_system(tx))) {
+          }
         }
       }
-    }
-    if (trans.is_started()) {
-      int temp_ret = OB_SUCCESS;
-      bool commit = OB_SUCC(ret);
-      if (OB_SUCCESS != (temp_ret = trans.end(commit))) {
-        ret = (OB_SUCC(ret)) ? temp_ret : ret;
-        LOG_ERROR("trans end failed", K(commit), K(temp_ret));
-      }
-    }
+      return ret;
+    });
   }
 
   LOG_INFO("finish creating sys table partitions", K(ret));

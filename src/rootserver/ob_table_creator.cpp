@@ -16,6 +16,9 @@
 
 #define USING_LOG_PREFIX RS
 #include "rootserver/ob_table_creator.h"
+#include "query/session/ob_inner_sql_connection_access.h"
+#include "storage/tx/ob_trans_service.h"
+#include "share/rc/ob_server_runtime.h"
 #include "share/tablet/ob_tablet_to_table_history_operator.h" // ObTabletToTableHistoryOperator
 #include <algorithm>
 
@@ -62,10 +65,32 @@ int ObTableCreator::init_with_fork_table_info(
 int ObTableCreator::execute()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(tablet_creator_.execute())) {
+  auto *conn = nullptr == trans_ ? nullptr : trans_->get_connection();
+  if (OB_ISNULL(conn)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(tablet_creator_.execute([&](transaction::ObTxDataSourceType type,
+          const char *data, int64_t size) {
+        return query::ObInnerSQLConnectionAccess::register_multi_data_source(conn, type, data, size);
+      }))) {
   } else if (tablet_infos_.count() > 0
-             && OB_FAIL(share::ObTabletMappingTableOperator::batch_update(trans_, tablet_infos_))) {
+             && OB_FAIL(share::ObTabletMappingTableOperator::batch_update(*trans_, tablet_infos_))) {
     LOG_ERROR("fail to batch update tablet info", KR(ret));
+  }
+  return ret;
+}
+
+int ObTableCreator::execute_system(transaction::ObTxDesc &tx)
+{
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<transaction::ObTransService>();
+  if (nullptr != trans_ || !tablet_infos_.empty()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else {
+    ret = tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
+      return service->register_mds_into_tx(tx, type, data, size);
+    });
   }
   return ret;
 }
@@ -307,8 +332,10 @@ int ObTableCreator::add_create_tablets_of_tables_arg_(
     if (OB_SUCC(ret) && !is_sys_table(table_schema.get_table_id())) {
       int64_t start_time = ObTimeUtility::current_time();
       int64_t schema_version = table_schema.get_schema_version();
-      if (OB_FAIL(share::ObTabletToTableHistoryOperator::create_tablet_to_table_history(
-                         trans_, schema_version, pairs))) {
+      if (OB_ISNULL(trans_)) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (OB_FAIL(share::ObTabletToTableHistoryOperator::create_tablet_to_table_history(
+                         *trans_, schema_version, pairs))) {
       }
       int64_t end_time = ObTimeUtility::current_time();
       LOG_INFO("finish create_tablet_to_table_history", KR(ret),

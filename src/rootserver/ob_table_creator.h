@@ -18,6 +18,7 @@
 #define OB_TABLE_CREATOR_H
 
 #include "rootserver/ob_tablet_creator.h"
+#include "common/mysqlclient/ob_mysql_transaction.h"
 #include "rootserver/fork_table/ob_fork_table_info_builder.h"
 #include "share/tablet/ob_tablet_info.h" // ObTabletTablePair
 
@@ -30,6 +31,7 @@ namespace share
 {
 class SCN;
 }
+namespace transaction { class ObTxDesc; }
 namespace rootserver
 {
 class ObTableCreator
@@ -38,10 +40,13 @@ public:
   ObTableCreator(
       const share::SCN &frozen_scn,
       ObMySQLTransaction &trans)
-                : tablet_creator_(frozen_scn, trans),
-                  trans_(trans),
+                : tablet_creator_(frozen_scn),
+                  trans_(&trans),
                   inited_(false),
                   fork_table_info_builder_{} {}
+
+  explicit ObTableCreator(const share::SCN &frozen_scn)
+    : tablet_creator_(frozen_scn), trans_(nullptr), inited_(false), fork_table_info_builder_{} {}
 
   virtual ~ObTableCreator();
   int init(const bool need_tablet_cnt_check);
@@ -52,6 +57,7 @@ public:
       share::schema::ObSchemaGetterGuard &schema_guard,
       const bool need_tablet_cnt_check);
   int execute();
+  int execute_system(transaction::ObTxDesc &tx);
 
   // create tablets in some tables, one of which is data table, others are its local indexes
   //
@@ -106,7 +112,7 @@ private:
 
 private:
   ObTabletCreator tablet_creator_;
-  ObMySQLTransaction &trans_;
+  ObMySQLTransaction *trans_;
   common::ObArray<share::ObTabletTablePair> tablet_infos_;
   bool inited_;
   ObForkTableInfoBuilder fork_table_info_builder_;
