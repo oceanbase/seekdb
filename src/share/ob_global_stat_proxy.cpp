@@ -31,36 +31,6 @@ using namespace common::sqlclient;
 namespace share
 {
 
-int ObGlobalStatProxy::set_init_value(
-    const int64_t core_schema_version,
-    const int64_t sys_schema_version,
-    const int64_t baseline_schema_version,
-    const SCN &snapshot_gc_scn,
-    const int64_t gc_schema_version,
-    const int64_t ddl_epoch)
-{
-  int ret = OB_SUCCESS;
-  if (!is_valid() || core_schema_version <= 0 || sys_schema_version <= 0 || baseline_schema_version < -1
-      || !snapshot_gc_scn.is_valid() || gc_schema_version < 0 || ddl_epoch < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObGlobalStatItem::ItemList list;
-    ObGlobalStatItem core_schema_version_item(list, "core_schema_version", core_schema_version);
-    ObGlobalStatItem sys_schema_version_item(list, "sys_schema_version", sys_schema_version);
-    ObGlobalStatItem normal_schema_version_item(list, "normal_schema_version", sys_schema_version);
-    ObGlobalStatItem baseline_schema_version_item(list, "baseline_schema_version", baseline_schema_version);
-    ObGlobalStatItem snapshot_gc_scn_item(list, "snapshot_gc_scn", snapshot_gc_scn.get_val_for_inner_table_field());
-    ObGlobalStatItem gc_schema_version_item(list, "gc_schema_version", gc_schema_version);
-    ObGlobalStatItem ddl_epoch_item(list, "ddl_epoch", ddl_epoch);
-    ObGlobalStatItem change_stream_applied_scn_item(list, "change_stream_applied_scn", 0);
-    ObGlobalStatItem change_stream_min_dep_lsn_item(list, "change_stream_min_dep_lsn", 0);
-
-    if (OB_FAIL(update(list))) {
-    }
-  }
-  return ret;
-}
-
 #define SET_ITEM(name, value, is_incremental) \
   do { \
     ObGlobalStatItem::ItemList list; \

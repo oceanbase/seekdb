@@ -50,13 +50,6 @@ public:
   void set_sql_client(common::ObISQLClient &client) { core_table_.set_sql_client(client); }
   bool is_valid() const { return core_table_.is_valid(); }
 
-  virtual int set_init_value(const int64_t core_schema_version,
-                             const int64_t sys_schema_version,
-                             const int64_t baseline_schema_version,
-                             const SCN &snapshot_gc_scn,
-                             const int64_t gc_schema_version,
-                             const int64_t ddl_epoch);
-
   virtual int set_core_schema_version(const int64_t core_schema_version);
   virtual int set_sys_schema_version(const int64_t sys_schema_version);
   virtual int set_normal_schema_version(const int64_t normal_schema_version);
