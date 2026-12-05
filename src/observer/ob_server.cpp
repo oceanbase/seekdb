@@ -697,7 +697,7 @@ ObServer::ObServer()
     sql_mem_task_(),
     ctas_clean_up_task_(),
     refresh_cpu_frequency_task_(),
-    schema_status_proxy_(sql_proxy_),
+    schema_status_proxy_(),
     is_log_dir_empty_(false),
     conn_res_mgr_(),
     disk_usage_report_task_()

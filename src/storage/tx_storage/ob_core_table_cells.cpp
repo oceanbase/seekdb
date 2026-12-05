@@ -1,0 +1,377 @@
+/*
+ * Copyright (c) 2026 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#define USING_LOG_PREFIX STORAGE
+
+#include <charconv>
+#include "share/ob_core_table_cells.h"
+#include "data_plane/access/ob_dml_table_plan.h"
+#include "data_plane/access/ob_table_param.h"
+#include "data_plane/access/ob_table_scan_access.h"
+#include "data_plane/access/ob_table_scan_param.h"
+#include "data_plane/access/ob_tablet_scan.h"
+#include "data_plane/blocksstable/ob_datum_row.h"
+#include "data_plane/blocksstable/ob_datum_row_iterator.h"
+#include "data_plane/ob_i_dml_service.h"
+#include "data_plane/ob_i_write_context_service.h"
+#include "data_plane/transaction/ob_i_transaction_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "data_plane/transaction/ob_tx_desc_access.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
+#include "query/engine/basic/ob_pushdown_filter.h"
+#include "rust/config.h"
+#include "share/inner_table/ob_inner_table_schema.h"
+#include "share/ob_share_util.h"
+#include "share/rc/ob_server_runtime.h"
+#include "share/schema/ob_column_schema.h"
+#include "share/schema/ob_table_schema.h"
+
+namespace oceanbase::share
+{
+using namespace common;
+using namespace blocksstable;
+using namespace data_plane;
+using namespace schema;
+using namespace storage;
+
+namespace
+{
+enum Field { TABLE_NAME, ROW_ID, COLUMN_NAME, CELL_VALUE, CREATED, MODIFIED, FIELD_COUNT };
+
+struct StoredCoreCell
+{
+  int64_t value = 0;
+  int64_t created = 0;
+  bool present = false;
+  bool null_created = false;
+};
+
+template <typename Work>
+int with_core_transaction(bool read_only, Work work)
+{
+  int ret = OB_SUCCESS;
+  auto *service = data_plane::query_transaction_service();
+  transaction::ObTxDesc *tx = nullptr;
+  transaction::ObTxParam options;
+  if (read_only) {
+    options.access_mode_ = transaction::ObTxAccessMode::RD_ONLY;
+  }
+  int64_t deadline = 0;
+  if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline))) {
+  } else if (FALSE_IT(options.timeout_us_ = deadline - ObTimeUtility::current_time())) {
+  } else if (options.timeout_us_ <= 0) {
+    ret = OB_TIMEOUT;
+  } else if (OB_FAIL(service->acquire_tx(tx))) {
+  } else if (OB_FAIL(service->start_tx(*tx, options))) {
+  } else {
+    ret = work(*tx, deadline);
+    const int finish = OB_SUCC(ret) && !read_only ? service->commit_tx(*tx, deadline) : service->rollback_tx(*tx, deadline);
+    if (OB_SUCCESS != finish) {
+      LOG_WARN("finish core table transaction failed", KR(ret), K(finish));
+      if (OB_SUCC(ret)) {
+        ret = finish;
+      }
+    }
+  }
+  if (nullptr != tx) {
+    const int released = service->release_tx(*tx);
+    if (OB_SUCCESS != released && OB_SUCC(ret)) {
+      ret = released;
+    }
+  }
+  return ret;
+}
+
+ObString decimal_cell(int64_t value, char (&buffer)[32])
+{
+  const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  return ObString(static_cast<int32_t>(converted.ptr - buffer), buffer);
+}
+
+int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<CoreTableCell> &cells,
+    ObIArray<StoredCoreCell> &stored, transaction::ObTxDesc &tx, const ObTableSchema &schema,
+    const transaction::ObTxReadSnapshot &snapshot, const ObIArray<uint64_t> &columns,
+    ObIAllocator &arena, int64_t deadline)
+{
+  int ret = OB_SUCCESS;
+  auto *service = share::server_service<ObITabletScan>();
+  ObTableParam table_param(arena);
+  ObTableScanParam scan;
+  ObNewRange range;
+  ObObj start[3];
+  ObObj end[3];
+  start[0].set_varchar(table);
+  start[0].set_collation_type(schema.get_column_schema(columns.at(0))->get_collation_type());
+  end[0] = start[0];
+  for (int i = 1; i < 3; ++i) {
+    start[i].set_min_value();
+    end[i].set_max_value();
+  }
+  if (row_id > 0) {
+    start[1].set_int(row_id);
+    end[1].set_int(row_id);
+  }
+  range.table_id_ = schema.get_table_id();
+  range.start_key_.assign(start, 3);
+  range.end_key_.assign(end, 3);
+  range.border_flag_.set_inclusive_start();
+  range.border_flag_.set_inclusive_end();
+  scan.tablet_id_ = schema.get_tablet_id();
+  scan.index_id_ = schema.get_table_id();
+  scan.schema_version_ = schema.get_schema_version();
+  scan.runtime_schema_version_ = OB_CORE_SCHEMA_VERSION;
+  scan.timeout_ = deadline;
+  scan.allocator_ = &arena;
+  scan.scan_allocator_ = &arena;
+  scan.table_param_ = &table_param;
+  scan.reserved_cell_count_ = columns.count();
+  scan.tx_id_ = tx_desc_id(&tx);
+  scan.tx_seq_base_ = tx_desc_seq_base(&tx);
+  ObNewRowIterator *iterator = nullptr;
+  if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else if (OB_FAIL(scan.column_ids_.assign(columns))) {
+  } else if (OB_FAIL(scan.key_ranges_.push_back(range))) {
+  } else if (OB_FAIL(table_param.convert(schema, columns, sql::ObStoragePushdownFlag()))) {
+  } else if (OB_FAIL(scan.snapshot_.assign(snapshot))) {
+  } else if (OB_FAIL(service->table_scan(scan, iterator))) {
+  }
+  while (OB_SUCC(ret)) {
+    ObDatumRow *row = nullptr;
+    if (OB_FAIL(table_scan_next_datum_row(iterator, row))) {
+    } else if (OB_ISNULL(row) || row->get_column_count() != columns.count()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      const auto *data = row->storage_datums_;
+      const int64_t id = data[ROW_ID].get_int();
+      if (id <= 0 || (row_id != 0 && row_id != id)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        row_id = id;
+        for (int64_t i = 0; i < cells.count(); ++i) {
+          if (data[COLUMN_NAME].get_string() == ObString::make_string(cells.at(i).name)) {
+            const ObString value = data[CELL_VALUE].is_null() ? ObString() : data[CELL_VALUE].get_string();
+            auto &entry = stored.at(i);
+            if (entry.present || value.empty()) {
+              ret = OB_INVALID_DATA;
+            } else {
+              const auto parsed = std::from_chars(value.ptr(), value.ptr() + value.length(), entry.value);
+              if (parsed.ec != std::errc{} || parsed.ptr != value.ptr() + value.length()) {
+                ret = OB_INVALID_DATA;
+              } else {
+                entry.present = true;
+                entry.null_created = data[CREATED].is_null();
+                if (!entry.null_created) {
+                  entry.created = data[CREATED].get_int();
+                }
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (ret == OB_ITER_END) {
+    ret = OB_SUCCESS;
+  }
+  if (nullptr != iterator) {
+    const int reverted = service->revert_scan_iter(iterator);
+    if (OB_SUCC(ret)) {
+      ret = reverted;
+    }
+  }
+  return ret;
+}
+
+int get_core_projection(ObTableSchema &schema, ObIArray<uint64_t> &projection)
+{
+  int ret = ObInnerTableSchema::all_core_table_schema(schema);
+  for (const char *name : {"table_name", "row_id", "column_name", "column_value", "gmt_create", "gmt_modified"}) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    const auto *column = schema.get_column_schema(name);
+    if (OB_ISNULL(column)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(projection.push_back(column->get_column_id()))) {
+    }
+  }
+  return ret;
+}
+
+int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, bool seed)
+{
+  return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+    int ret = OB_SUCCESS;
+    ObArenaAllocator arena("CoreTableCells");
+    ObTableSchema schema(&arena);
+    ObSEArray<uint64_t, FIELD_COUNT> projection;
+    ObSEArray<uint64_t, FIELD_COUNT> columns;
+    ObSEArray<ObColDesc, FIELD_COUNT> descriptors;
+    ObSEArray<StoredCoreCell, 9> stored;
+    int64_t slot[FIELD_COUNT]{};
+    if (OB_FAIL(get_core_projection(schema, projection))) {
+      return ret;
+    }
+    // Scan output is caller-ordered. Writes into a complete row use physical order.
+    if (OB_FAIL(schema.get_column_ids(descriptors))) {
+      return ret;
+    }
+    if (descriptors.count() != FIELD_COUNT) {
+      return OB_ERR_UNEXPECTED;
+    }
+    for (int64_t i = 0; i < descriptors.count(); ++i) {
+      const uint64_t id = descriptors.at(i).col_id_;
+      int64_t field = 0;
+      while (field < FIELD_COUNT && projection.at(field) != id) {
+        ++field;
+      }
+      if (field == FIELD_COUNT) {
+        return OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(columns.push_back(id))) {
+        return ret;
+      }
+      slot[field] = i;
+    }
+
+    for (int64_t i = 0; i < cells.count(); ++i) {
+      if (OB_FAIL(stored.push_back(StoredCoreCell()))) {
+        return ret;
+      }
+    }
+    transaction::ObTxReadSnapshot snapshot;
+    ObDmlTablePlan plan(arena);
+    ObWriteContext write_context;
+    concurrent_control::ObWriteFlag flags;
+    ObDmlExecution execution;
+    ObDmlWriteSpec spec;
+    spec.timeout_ = deadline;
+    spec.schema_version_ = schema.get_schema_version();
+    auto *transactions = query_transaction_service();
+    auto *dml = share::server_service<ObIDmlService>();
+    auto *writer = share::server_service<ObIWriteContextService>();
+    int64_t id = row_id;
+    prepare_tx_for_statement(tx);
+    if (OB_ISNULL(transactions) || OB_ISNULL(dml) || OB_ISNULL(writer)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
+    } else if (OB_FAIL(load_core_table_cells(table, id, cells, stored, tx, schema, snapshot, projection, arena, deadline))) {
+    } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
+    } else if (OB_FAIL(writer->acquire_write_context(deadline, tx, snapshot, 0, flags, write_context))) {
+    } else if (OB_FAIL(dml->prepare_execution(spec, plan, snapshot, arena, write_context, flags, execution))) {
+    } else {
+      const int64_t now = ObTimeUtility::current_time();
+      ObDatumRow row;
+      if (OB_FAIL(row.init(arena, columns.count()))) {
+        return ret;
+      }
+      if (id == 0) {
+        id = 1;
+      }
+      for (int64_t i = 0; OB_SUCC(ret) && i < cells.count(); ++i) {
+        const auto &cell = cells.at(i);
+        const auto &old = stored.at(i);
+        if (old.present && old.value == cell.value) {
+          continue;
+        } else if (old.present && seed) {
+          ret = OB_STATE_NOT_MATCH;
+          LOG_WARN("core table seed differs from existing value", K(table), K(id), "name", cell.name, KR(ret));
+        } else {
+          char buffer[32];
+          auto *data = row.storage_datums_;
+          const ObString name = ObString::make_string(table);
+          const ObString column = ObString::make_string(cell.name);
+          const ObString value = decimal_cell(cell.value, buffer);
+          data[slot[TABLE_NAME]].set_string(name);
+          data[slot[ROW_ID]].set_int(id);
+          data[slot[COLUMN_NAME]].set_string(column);
+          data[slot[CELL_VALUE]].set_string(value);
+          if (old.present && old.null_created) {
+            data[slot[CREATED]].set_null();
+          } else {
+            data[slot[CREATED]].set_int(old.present ? old.created : now);
+          }
+          data[slot[MODIFIED]].set_int(now);
+          row.row_flag_.set_flag(old.present ? ObDmlFlag::DF_UPDATE : ObDmlFlag::DF_INSERT);
+          ObSingleDatumRowIteratorWrapper rows(&row);
+          int64_t affected = 0;
+          ret = old.present
+              ? dml->put_rows(schema.get_tablet_id(), tx, execution, columns, &rows, affected)
+              : dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &rows, affected);
+          if (OB_SUCC(ret) && affected != 1) {
+            ret = OB_ERR_UNEXPECTED;
+          }
+        }
+      }
+    }
+    return ret;
+  });
+}
+} // namespace
+
+int seed_core_table_cells(const char *table, const ObArrayWrap<CoreTableCell> &cells)
+{
+  return store_core_cells(table, 0, cells, true);
+}
+
+int write_core_table_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells)
+{
+  return row_id <= 0 ? OB_INVALID_ARGUMENT : store_core_cells(table, row_id, cells, false);
+}
+
+int read_core_table_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTableCell> &cells)
+{
+  return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
+    int ret = OB_SUCCESS;
+    ObArenaAllocator arena("CoreTableCells");
+    ObTableSchema schema(&arena);
+    ObSEArray<uint64_t, FIELD_COUNT> projection;
+    ObSEArray<StoredCoreCell, 9> stored;
+    transaction::ObTxReadSnapshot snapshot;
+    for (int64_t i = 0; i < cells.count(); ++i) {
+      if (OB_FAIL(stored.push_back(StoredCoreCell()))) {
+        return ret;
+      }
+    }
+    prepare_tx_for_statement(tx);
+    auto *transactions = query_transaction_service();
+    if (row_id <= 0 || OB_ISNULL(transactions)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(get_core_projection(schema, projection))) {
+    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
+    } else if (OB_FAIL(load_core_table_cells(table, row_id, cells, stored, tx, schema, snapshot, projection, arena, deadline))) {
+    } else {
+      int64_t present = 0;
+      for (const auto &entry : stored) {
+        present += entry.present;
+      }
+      if (present == 0) {
+        ret = OB_ENTRY_NOT_EXIST;
+      } else if (present != cells.count()) {
+        ret = OB_INVALID_DATA;
+      } else {
+        for (int64_t i = 0; i < cells.count(); ++i) {
+          cells.at(i).value = stored.at(i).value;
+        }
+      }
+    }
+    return ret;
+  });
+}
+} // namespace oceanbase::share

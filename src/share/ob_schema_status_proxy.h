@@ -24,19 +24,10 @@
 #include "lib/container/ob_iarray.h"
 #include "share/schema/ob_schema_struct.h"
 #include "lib/lock/ob_spin_rwlock.h"
+#include "lib/lock/ob_mutex.h"
 
 namespace oceanbase
 {
-namespace common
-{
-class ObMySQLProxy;
-class ObISQLClient;
-class ObAddr;
-namespace sqlclient
-{
-class ObMySQLResult;
-}
-}
 namespace share
 {
 
@@ -51,11 +42,7 @@ public:
   static const char *READABLE_SCHEMA_VERSION_CNAME;
   static const char *CREATED_SCHEMA_VERSION_CNAME;
 public:
-  ObSchemaStatusProxy(common::ObISQLClient &sql_proxy)
-    : sql_proxy_(sql_proxy),
-      schema_status_cache_(),
-      schema_status_cache_lock_(),
-      is_inited_(false) {}
+  ObSchemaStatusProxy() : is_inited_(false) {}
   virtual ~ObSchemaStatusProxy() {}
 
   int init();
@@ -76,7 +63,8 @@ public:
 private:
   int check_inner_stat();
 private:
-  common::ObISQLClient &sql_proxy_;
+  // Serialize durable reads and writes together with their cache publication.
+  lib::ObMutex persistence_lock_;
   share::schema::ObRefreshSchemaStatus schema_status_cache_;
   mutable common::SpinRWLock schema_status_cache_lock_;
   bool is_inited_;

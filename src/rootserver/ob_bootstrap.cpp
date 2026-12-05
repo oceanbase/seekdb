@@ -20,24 +20,12 @@
 #include "common/ob_timeout_ctx.h"
 #endif
 #include "lib/stat/ob_diagnostic_info_guard.h"
-#include <charconv>
-#include "data_plane/access/ob_dml_table_plan.h"
-#include "data_plane/access/ob_table_param.h"
-#include "data_plane/access/ob_table_scan_access.h"
-#include "data_plane/access/ob_table_scan_param.h"
-#include "data_plane/access/ob_tablet_scan.h"
-#include "data_plane/blocksstable/ob_datum_row.h"
-#include "data_plane/blocksstable/ob_datum_row_iterator.h"
-#include "data_plane/ob_i_dml_service.h"
-#include "data_plane/ob_i_write_context_service.h"
 #include "data_plane/transaction/ob_i_transaction_service.h"
-#include "data_plane/transaction/ob_tx_control.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
-#include "data_plane/transaction/ob_tx_read_snapshot.h"
-#include "query/engine/basic/ob_pushdown_filter.h"
 #include "rust/config.h"
 #include "share/ob_share_util.h"
 #include "rootserver/ob_bootstrap.h"
+#include "lib/container/ob_array_wrap.h"
+#include "share/ob_core_table_cells.h"
 #include "rootserver/ob_runtime_ddl_service.h"
 #include "share/rc/ob_server_runtime.h"
 
@@ -446,112 +434,9 @@ int with_bootstrap_transaction(Work work)
   }
   return ret;
 }
-struct BootstrapStat
+int write_bootstrap_global_stat()
 {
-  const char *name;
-  int64_t value;
-  bool present = false;
-};
-
-ObString decimal_stat(int64_t value, char (&buffer)[32])
-{
-  const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), value);
-  return ObString(static_cast<int32_t>(converted.ptr - buffer), buffer);
-}
-
-// This key range has a single writer during bootstrap. Check already committed
-// cells before inserting missing ones so retry cannot overwrite global state.
-template <size_t N>
-int read_bootstrap_stats(BootstrapStat (&stats)[N], transaction::ObTxDesc &tx,
-    const ObTableSchema &schema, const transaction::ObTxReadSnapshot &snapshot,
-    const ObIArray<uint64_t> &columns, ObIAllocator &arena, int64_t deadline, int64_t &row_id)
-{
-  using namespace data_plane;
-  using namespace blocksstable;
-  int ret = OB_SUCCESS;
-  auto *service = share::server_service<ObITabletScan>();
-  ObTableParam table_param(arena);
-  ObTableScanParam scan;
-  ObNewRange range;
-  ObObj start[3];
-  ObObj end[3];
-  start[0].set_varchar("__all_global_stat");
-  start[0].set_collation_type(schema.get_column_schema(columns.at(0))->get_collation_type());
-  end[0] = start[0];
-  for (int i = 1; i < 3; ++i) {
-    start[i].set_min_value();
-    end[i].set_max_value();
-  }
-  range.table_id_ = schema.get_table_id();
-  range.start_key_.assign(start, 3);
-  range.end_key_.assign(end, 3);
-  range.border_flag_.set_inclusive_start();
-  range.border_flag_.set_inclusive_end();
-  scan.tablet_id_ = schema.get_tablet_id();
-  scan.index_id_ = schema.get_table_id();
-  scan.schema_version_ = schema.get_schema_version();
-  scan.runtime_schema_version_ = OB_CORE_SCHEMA_VERSION;
-  scan.timeout_ = deadline;
-  scan.allocator_ = &arena;
-  scan.scan_allocator_ = &arena;
-  scan.table_param_ = &table_param;
-  scan.reserved_cell_count_ = columns.count();
-  scan.tx_id_ = tx_desc_id(&tx);
-  scan.tx_seq_base_ = tx_desc_seq_base(&tx);
-  ObNewRowIterator *iterator = nullptr;
-  if (OB_ISNULL(service)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(scan.column_ids_.assign(columns))) {
-  } else if (OB_FAIL(scan.key_ranges_.push_back(range))) {
-  } else if (OB_FAIL(table_param.convert(schema, columns, sql::ObStoragePushdownFlag()))) {
-  } else if (OB_FAIL(scan.snapshot_.assign(snapshot))) {
-  } else if (OB_FAIL(service->table_scan(scan, iterator))) {
-  }
-  while (OB_SUCC(ret)) {
-    ObDatumRow *row = nullptr;
-    if (OB_FAIL(table_scan_next_datum_row(iterator, row))) {
-    } else if (OB_ISNULL(row) || row->get_column_count() != columns.count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      const auto *cells = row->storage_datums_;
-      const int64_t id = cells[1].get_int();
-      if (id <= 0 || (row_id != 0 && row_id != id)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        row_id = id;
-        for (auto &stat : stats) {
-          if (cells[2].get_string() == ObString::make_string(stat.name)) {
-            char buffer[32];
-            if (cells[3].is_null() || cells[3].get_string() != decimal_stat(stat.value, buffer)) {
-              ret = OB_STATE_NOT_MATCH;
-              LOG_WARN("global stat differs from bootstrap value", "name", stat.name, K(row_id), KR(ret));
-            } else {
-              stat.present = true;
-            }
-            break;
-          }
-        }
-      }
-    }
-  }
-  if (ret == OB_ITER_END) {
-    ret = OB_SUCCESS;
-  }
-  if (nullptr != iterator) {
-    const int reverted = service->revert_scan_iter(iterator);
-    if (OB_SUCC(ret)) {
-      ret = reverted;
-    }
-  }
-  return ret;
-}
-
-int write_bootstrap_global_stat(transaction::ObTxDesc &tx, int64_t deadline)
-{
-  using namespace data_plane;
-  using namespace blocksstable;
-  int ret = OB_SUCCESS;
-  BootstrapStat stats[] = {
+  CoreTableCell stats[] = {
     {"core_schema_version", OB_CORE_SCHEMA_VERSION},
     {"sys_schema_version", OB_CORE_SCHEMA_VERSION},
     {"normal_schema_version", OB_CORE_SCHEMA_VERSION},
@@ -562,102 +447,8 @@ int write_bootstrap_global_stat(transaction::ObTxDesc &tx, int64_t deadline)
     {"change_stream_applied_scn", 0},
     {"change_stream_min_dep_lsn", 0},
   };
-  ObArenaAllocator arena("BootCoreStat");
-  ObTableSchema schema(&arena);
-  enum Field { TABLE_NAME, ROW_ID, COLUMN_NAME, CELL_VALUE, CREATED, MODIFIED, FIELD_COUNT };
-  ObSEArray<uint64_t, FIELD_COUNT> projection;
-  ObSEArray<uint64_t, FIELD_COUNT> columns;
-  ObSEArray<ObColDesc, FIELD_COUNT> descriptors;
-  int64_t slot[FIELD_COUNT]{};
-  if (OB_FAIL(ObInnerTableSchema::all_core_table_schema(schema))) {
-    return ret;
-  }
-  for (const char *name : {"table_name", "row_id", "column_name", "column_value", "gmt_create", "gmt_modified"}) {
-    const auto *column = schema.get_column_schema(name);
-    if (OB_ISNULL(column)) {
-      return OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(projection.push_back(column->get_column_id()))) {
-      return ret;
-    }
-  }
-  // Scan output is caller-ordered. Writes into a complete row use physical order.
-  if (OB_FAIL(schema.get_column_ids(descriptors))) {
-    return ret;
-  }
-  if (descriptors.count() != FIELD_COUNT) {
-    return OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; i < descriptors.count(); ++i) {
-    const uint64_t id = descriptors.at(i).col_id_;
-    int64_t field = 0;
-    while (field < FIELD_COUNT && projection.at(field) != id) {
-      ++field;
-    }
-    if (field == FIELD_COUNT) {
-      return OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(columns.push_back(id))) {
-      return ret;
-    }
-    slot[field] = i;
-  }
-
-  auto *transactions = query_transaction_service();
-  auto *dml = share::server_service<ObIDmlService>();
-  auto *writer = share::server_service<ObIWriteContextService>();
-  transaction::ObTxReadSnapshot snapshot;
-  ObDmlTablePlan plan(arena);
-  ObWriteContext write_context;
-  concurrent_control::ObWriteFlag flags;
-  ObDmlExecution execution;
-  ObDmlWriteSpec spec;
-  spec.timeout_ = deadline;
-  spec.schema_version_ = schema.get_schema_version();
-  int64_t row_id = 0;
-  prepare_tx_for_statement(tx);
-  if (OB_ISNULL(transactions) || OB_ISNULL(dml) || OB_ISNULL(writer)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(transactions->get_read_snapshot(
-      tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
-  } else if (OB_FAIL(read_bootstrap_stats(stats, tx, schema, snapshot, projection, arena, deadline, row_id))) {
-  } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
-  } else if (OB_FAIL(writer->acquire_write_context(deadline, tx, snapshot, 0, flags, write_context))) {
-  } else if (OB_FAIL(dml->prepare_execution(spec, plan, snapshot, arena, write_context, flags, execution))) {
-  } else {
-    const int64_t now = ObTimeUtility::current_time();
-    ObDatumRow row;
-    if (OB_FAIL(row.init(arena, columns.count()))) {
-      return ret;
-    }
-    if (row_id == 0) {
-      row_id = 1;
-    }
-    for (const auto &stat : stats) {
-      if (stat.present) {
-        continue;
-      }
-      char buffer[32];
-      auto *cells = row.storage_datums_;
-      const ObString name = ObString::make_string("__all_global_stat");
-      const ObString column = ObString::make_string(stat.name);
-      const ObString value = decimal_stat(stat.value, buffer);
-      cells[slot[TABLE_NAME]].set_string(name.ptr(), name.length());
-      cells[slot[ROW_ID]].set_int(row_id);
-      cells[slot[COLUMN_NAME]].set_string(column.ptr(), column.length());
-      cells[slot[CELL_VALUE]].set_string(value.ptr(), value.length());
-      cells[slot[CREATED]].set_int(now);
-      cells[slot[MODIFIED]].set_int(now);
-      row.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-      ObSingleDatumRowIteratorWrapper rows(&row);
-      int64_t affected = 0;
-      if (OB_FAIL(dml->insert_rows(schema.get_tablet_id(), tx, execution, columns, &rows, affected))) {
-        break;
-      } else if (affected != 1) {
-        ret = OB_ERR_UNEXPECTED;
-        break;
-      }
-    }
-  }
-  return ret;
+  const ObArrayWrap<CoreTableCell> cells(stats, ARRAYSIZEOF(stats));
+  return seed_core_table_cells("__all_global_stat", cells);
 }
 } // namespace
 
@@ -859,7 +650,7 @@ int ObBootstrap::init_global_stat()
   if (OB_FAIL(check_inner_stat())) {
   } else if (OB_ISNULL(schema_status_proxy)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(with_bootstrap_transaction(write_bootstrap_global_stat))) {
+  } else if (OB_FAIL(write_bootstrap_global_stat())) {
   } else {
     ObRefreshSchemaStatus runtime_status(OB_INVALID_TIMESTAMP, OB_INVALID_VERSION);
     ret = schema_status_proxy->set_runtime_schema_status(runtime_status);

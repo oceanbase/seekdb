@@ -1,0 +1,39 @@
+/*
+ * Copyright (c) 2026 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+#include <stdint.h>
+#include "lib/container/ob_array_wrap.h"
+
+namespace oceanbase::share
+{
+struct CoreTableCell
+{
+  const char *name;
+  int64_t value;
+};
+
+// Seed the single logical row in a bootstrap-owned key range. Existing cells
+// must match. An empty range starts at physical row ID 1.
+int seed_core_table_cells(const char *table, const common::ObArrayWrap<CoreTableCell> &cells);
+
+// The owner serializes writes to its logical row. Missing cells are inserted.
+int write_core_table_cells(const char *table, int64_t row_id, const common::ObArrayWrap<CoreTableCell> &cells);
+
+// Returns OB_ENTRY_NOT_EXIST for an absent logical row.
+int read_core_table_cells(const char *table, int64_t row_id, common::ObArrayWrap<CoreTableCell> &cells);
+} // namespace oceanbase::share

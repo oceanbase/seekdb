@@ -104,6 +104,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     ),
     "cluster_metadata_persistence": struct(
         hdrs = [
+            "ob_core_table_cells.h",
             "ob_freeze_info_proxy.h",
             "ob_global_merge_table_operator.h",
             "ob_global_stat_proxy.h",
