@@ -220,7 +220,6 @@ public:
   int process(common::ObIArray<ObCSRow> &rows);
 
 private:
-  int resolve_table_id_from_tablet_id_(const common::ObTabletID &tablet_id, uint64_t &table_id);
   int resolve_vector_index_info_(uint64_t table_id,
       schema::ObSchemaGetterGuard &schema_guard,
       common::ObIArray<ObCSVecIndexInfo> &vec_infos);
@@ -261,7 +260,6 @@ private:
   ObCSExecCtx &ctx_;
   schema::ObSchemaGetterGuard schema_guard_;  // Per-thread; created in process().
   common::hash::ObHashMap<uint64_t, common::ObSEArray<ObCSVecIndexInfo, 4>> vec_index_cache_;
-  common::hash::ObHashMap<uint64_t, uint64_t> tablet_to_table_;
 
   DISALLOW_COPY_AND_ASSIGN(ObCSAsyncIndexProcessor);
 };

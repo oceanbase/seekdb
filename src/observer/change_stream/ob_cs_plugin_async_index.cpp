@@ -24,7 +24,7 @@
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_runtime_service.h"
 #include "share/schema/ob_multi_version_schema_service.h"
-#include "share/tablet/ob_tablet_mapping_operator.h"
+#include "rust/table_access.h"
 #include "share/vector/ob_vector_index_mode.h"
 #include "share/schema/ob_table_schema.h"
 #include "share/schema/ob_column_schema.h"
@@ -119,9 +119,9 @@ int ObCSAsyncIndexProcessor::process(common::ObIArray<ObCSRow> &rows)
   if (rows.count() == 0) {
     // nothing to process
   } else if (!vec_index_cache_.created() && OB_FAIL(vec_index_cache_.create(64, "CSAsyncIdxCa"))) {
-  } else if (!tablet_to_table_.created() && OB_FAIL(tablet_to_table_.create(64, "CSTabletToTb"))) {
   } else if (OB_FAIL(init_schema_guard_())) {
   } else {
+    auto tablet_mappings = table_access::new_tablet_mappings();
     common::ObSEArray<TabletEventGroup, 16> groups;
     common::hash::ObHashMap<GroupKey, int64_t, common::hash::NoPthreadDefendMode> key_to_group;
     if (OB_FAIL(key_to_group.create(64, "CSAsyncGrp"))) {
@@ -132,14 +132,10 @@ int ObCSAsyncIndexProcessor::process(common::ObIArray<ObCSRow> &rows)
       const ObCSRow &row = rows.at(i);
       uint64_t data_table_id = common::OB_INVALID_ID;
       bool need_process  = false;
-      if (OB_FAIL(resolve_table_id_from_tablet_id_(row.tablet_id_, data_table_id))) {
-        if (common::OB_TABLET_NOT_EXIST == ret) {
-          LOG_INFO("skip non-existent tablet_id", K(row.tablet_id_), K(row));
-          ret = common::OB_SUCCESS;
-        } else {
-        }
+      if (OB_FAIL(tablet_mappings->lookup_table(row.tablet_id_.id(), data_table_id))) {
+        LOG_WARN("failed to read tablet mapping", K(ret), K(row.tablet_id_));
       } else if (common::OB_INVALID_ID == data_table_id) {
-        LOG_INFO("skip invalid tablet_id", K(row.tablet_id_), K(row));
+        LOG_INFO("skip non-existent tablet_id", K(row.tablet_id_), K(row));
       } else {
         const common::ObIArray<ObCSVecIndexInfo> *vec_infos_ptr = nullptr;
         if (OB_FAIL(get_or_cache_vec_index_info_(data_table_id, schema_guard_, vec_infos_ptr))) {
@@ -446,51 +442,6 @@ int ObCSAsyncIndexProcessor::resolve_vector_index_info_(
       }
     }
     // vec_infos.count() == 0: skip (no async vector index); count() > 0: success
-  }
-  return ret;
-}
-
-int ObCSAsyncIndexProcessor::resolve_table_id_from_tablet_id_(
-    const common::ObTabletID &tablet_id,
-    uint64_t &table_id)
-{
-  int ret = common::OB_SUCCESS;
-  table_id = common::OB_INVALID_ID;
-  
-
-  if (OB_UNLIKELY(!tablet_id.is_valid())) {
-    ret = common::OB_INVALID_ARGUMENT;
-  } else if (tablet_id.is_inner_tablet()) {
-    table_id = tablet_id.id();
-  } else if (OB_SUCC(tablet_to_table_.get_refactored(tablet_id.id(), table_id))) {
-    if (common::OB_INVALID_ID == table_id) {
-      ret = common::OB_TABLET_NOT_EXIST;
-    }
-  } else if (OB_HASH_NOT_EXIST != ret) {
-  } else if (OB_ISNULL(GCTX.sql_proxy_)) {
-    ret = common::OB_ERR_UNEXPECTED;
-  } else {
-    common::ObSEArray<common::ObTabletID, 1> tablet_ids;
-    common::ObSEArray<ObTabletTablePair, 1> infos;
-    if (OB_FAIL(tablet_ids.push_back(tablet_id))) {
-    } else if (OB_FAIL(ObTabletMappingTableOperator::batch_get(
-                   *GCTX.sql_proxy_, tablet_ids, infos))) {
-      if (common::OB_ITEM_NOT_MATCH == ret) {
-        ret = common::OB_TABLET_NOT_EXIST;
-        table_id = common::OB_INVALID_ID;
-        if (OB_FAIL(tablet_to_table_.set_refactored(tablet_id.id(), common::OB_INVALID_ID))) {
-        }
-      } else {
-      }
-    } else if (OB_UNLIKELY(infos.count() != 1)) {
-      ret = common::OB_ERR_UNEXPECTED;
-    } else {
-      table_id = infos.at(0).get_table_id();
-      if (common::OB_INVALID_ID == table_id) {
-        ret = common::OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(tablet_to_table_.set_refactored(tablet_id.id(), table_id))) {
-      }
-    }
   }
   return ret;
 }

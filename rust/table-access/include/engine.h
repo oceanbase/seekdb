@@ -35,6 +35,8 @@ struct RowVisitor;
 struct WriteTransaction;
 using TransactionSlot = std::optional<rust::Box<WriteTransaction>>;
 int32_t install_transaction(TransactionSlot &slot, rust::Box<WriteTransaction> owner) noexcept;
+uint64_t first_mapped_tablet_id() noexcept;
+
 class EngineCell
 {
 public:

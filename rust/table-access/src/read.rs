@@ -29,6 +29,7 @@ pub enum CatalogTable {
     TimeZoneNames = 1049,
     TimeZoneTransitions = 1050,
     TimeZoneTypes = 1051,
+    TabletMapping = 1070,
     VectorTasks = 1124,
     VectorTaskHistory = 1125,
 }

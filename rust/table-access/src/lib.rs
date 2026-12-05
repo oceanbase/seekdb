@@ -38,6 +38,7 @@ pub enum Error {
     Engine(i32),
     InvalidData,
     InvalidArgument,
+    OutOfMemory,
     Unexpected,
     NullValue,
     Unsupported,
@@ -51,6 +52,7 @@ impl Error {
         match self {
             Self::Engine(code) => code,
             Self::InvalidArgument => -4002,
+            Self::OutOfMemory => -4013,
             Self::Unexpected => -4016,
             Self::InvalidData => -4070,
             Self::NullValue => -4152,

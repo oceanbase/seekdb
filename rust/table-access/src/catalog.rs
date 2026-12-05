@@ -18,6 +18,53 @@ use crate::{
     write_transaction, CatalogTable, Error, PrimaryKey, ProjectedRow, ReadStatement, Result,
 };
 
+use std::collections::HashMap;
+
+/// Read a persisted tablet mapping using the caller's transaction and snapshot.
+pub fn mapped_table(statement: &ReadStatement<'_>, tablet: i64) -> Result<Option<u64>> {
+    statement.get_key(
+        CatalogTable::TabletMapping,
+        PrimaryKey::Integer(tablet),
+        &["table_id"],
+        |row| {
+            let id = row.integer(0)?.ok_or(Error::NullValue)? as u64;
+            if id == u64::MAX {
+                return Err(Error::InvalidArgument);
+            }
+            Ok(id)
+        },
+    )
+}
+
+/// One worker's mappings during one change-stream batch. Each uncached user
+/// tablet observes the latest committed mapping, including a missing entry.
+#[derive(Default)]
+pub struct TabletMappings {
+    tables: HashMap<i64, Option<u64>>,
+}
+
+impl TabletMappings {
+    pub fn lookup(&mut self, tablet: u64) -> Result<Option<u64>> {
+        if tablet == 0 {
+            return Err(Error::InvalidArgument);
+        }
+        if tablet < crate::bridge::ffi::first_mapped_tablet_id() {
+            return Ok(Some(tablet));
+        }
+        let Ok(key) = i64::try_from(tablet) else {
+            // No signed catalog key can equal this positive tablet ID.
+            return Ok(None);
+        };
+        if let Some(&table) = self.tables.get(&key) {
+            return Ok(table);
+        }
+        let table = crate::read_transaction(|statement| mapped_table(statement, key))?;
+        self.tables.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+        self.tables.insert(key, table);
+        Ok(table)
+    }
+}
+
 /// Each version becomes durable before the following one is attempted.
 pub fn publish_bootstrap_versions(core: i64, system: i64) -> Result<()> {
     for (name, version) in [

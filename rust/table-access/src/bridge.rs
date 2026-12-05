@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::catalog::TabletMappings;
 use crate::read::RowVisitor;
 use crate::{
     checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
@@ -112,6 +113,7 @@ pub(crate) mod ffi {
             owner: Box<WriteTransaction>,
         ) -> i32;
         fn descriptor(self: &EngineTransaction) -> *mut ObTxDesc;
+        fn first_mapped_tablet_id() -> u64;
         type EngineStatement;
         type EngineCell;
         type TimestampSource;
@@ -165,6 +167,9 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        type TabletMappings;
+        fn new_tablet_mappings() -> Box<TabletMappings>;
+        fn lookup_table(self: &mut TabletMappings, tablet: u64, table: &mut u64) -> i32;
         type WriteTransaction;
         fn start_write_transaction(slot: Pin<&mut TransactionSlot>, deadline: i64) -> i32;
         fn plugin_descriptor(self: &WriteTransaction) -> *mut ObTxDesc;
@@ -193,6 +198,16 @@ pub(crate) mod ffi {
             clock: Pin<&mut TimestampSource>,
             committed: &mut u64,
         ) -> i32;
+    }
+}
+
+fn new_tablet_mappings() -> Box<TabletMappings> {
+    Box::default()
+}
+
+impl TabletMappings {
+    fn lookup_table(&mut self, tablet: u64, table: &mut u64) -> i32 {
+        publish(self.lookup(tablet).map(|id| id.unwrap_or(u64::MAX)), table)
     }
 }
 

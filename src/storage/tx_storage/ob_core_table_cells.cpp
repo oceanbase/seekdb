@@ -1414,20 +1414,18 @@ namespace
 int read_table_definition(uint64_t table_id, ObTableSchema &schema)
 {
   switch (table_id) {
-    case OB_ALL_CORE_TABLE_TID: return ObInnerTableSchema::all_core_table_schema(schema);
-    case OB_ALL_TABLE_TID: return ObInnerTableSchema::all_table_schema(schema);
-    case OB_ALL_USER_HISTORY_TID: return ObInnerTableSchema::all_user_history_schema(schema);
-    case OB_ALL_DATABASE_HISTORY_TID: return ObInnerTableSchema::all_database_history_schema(schema);
-    case OB_ALL_SYS_STAT_TID: return ObInnerTableSchema::all_sys_stat_schema(schema);
-    case OB_ALL_TIME_ZONE_NAME_TID: return ObInnerTableSchema::all_time_zone_name_schema(schema);
-    case OB_ALL_TIME_ZONE_TRANSITION_TYPE_TID: return ObInnerTableSchema::all_time_zone_transition_type_schema(schema);
-    case OB_ALL_TIME_ZONE_TRANSITION_TID: return ObInnerTableSchema::all_time_zone_transition_schema(schema);
-    case OB_ALL_VECTOR_INDEX_TASK_TID: return ObInnerTableSchema::all_vector_index_task_schema(schema);
-    case OB_ALL_VECTOR_INDEX_TASK_HISTORY_TID: return ObInnerTableSchema::all_vector_index_task_history_schema(schema);
+#define PHYSICAL_CATALOG_TABLE(id, constructor) case id: return ObInnerTableSchema::constructor(schema);
+#include "share/inner_table/ob_inner_table_schema_misc.ipp"
+#undef PHYSICAL_CATALOG_TABLE
     default: return OB_INVALID_ARGUMENT;
   }
 }
 } // namespace
+
+uint64_t first_mapped_tablet_id() noexcept
+{
+  return ObTabletID::MIN_USER_TABLET_ID;
+}
 
 int32_t EngineStatement::lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width,
     rust::Slice<const int64_t> keys) noexcept
