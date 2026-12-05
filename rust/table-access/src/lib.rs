@@ -12,11 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Synchronous access to core table cells using the caller's storage statement.
+//! Transactional reads and writes of internal tables.
 
 mod bridge;
 pub mod catalog;
+mod read;
+pub mod timezone;
 mod watermark;
+
+pub use read::{read_transaction, CatalogTable, ProjectedRow, ReadStatement};
 
 use std::marker::PhantomData;
 use std::pin::Pin;
@@ -58,6 +62,11 @@ pub struct LockedCell<'stmt> {
 }
 
 impl Statement<'_> {
+    /// Read within the current write transaction and statement snapshot.
+    pub fn reader(&self) -> ReadStatement<'_> {
+        ReadStatement::new(self.engine.as_ref().get_ref())
+    }
+
     /// Publish a positive integer floor in an exclusively managed catalog row.
     /// Preserve equal and larger values and insert the cell when it is absent.
     /// Storage conflicts are returned to the transaction owner.
@@ -133,16 +142,21 @@ impl LockedCell<'_> {
 /// commit. Errors roll the transaction back. Existing statements call the
 /// operation directly and leave completion to their owner.
 pub fn write_transaction<T>(work: impl FnOnce(&mut Statement<'_>) -> Result<T>) -> Result<T> {
+    with_transaction(false, |engine| work(&mut Statement { engine }))
+}
+
+fn with_transaction<T>(
+    read_only: bool,
+    work: impl FnOnce(Pin<&mut ffi::EngineStatement>) -> Result<T>,
+) -> Result<T> {
     let mut code = 0;
-    let mut tx = ffi::begin_core_write(&mut code);
+    let mut tx = ffi::begin_transaction(read_only, &mut code);
     checked(code)?;
     if tx.is_null() {
         return Err(Error::Unexpected);
     }
-    let result = work(&mut Statement {
-        engine: tx.pin_mut().statement(),
-    });
-    let finish = checked(tx.pin_mut().finish(result.is_ok()));
+    let result = work(tx.pin_mut().statement());
+    let finish = checked(tx.pin_mut().finish(!read_only && result.is_ok()));
     match result {
         Ok(value) => finish.map(|()| value),
         Err(error) => Err(error),

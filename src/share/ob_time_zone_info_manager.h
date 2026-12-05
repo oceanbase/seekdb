@@ -123,7 +123,6 @@ ObTimeZoneInfoManager(common::ObMySQLProxy &sql_proxy)
   ObTZInfoMap *get_tz_info_map() { return &tz_info_map_; }
 
   static const char *FETCH_TZ_INFO_SQL;
-  static const char *FETCH_LATEST_TZ_VERSION_SQL;
   // calculate the offset between any two time zones
   static int calc_tz_info_offsets(ObTZInfoMap &tz_info_map);
   static int fill_tz_info_map(common::sqlclient::ObMySQLResult &result, ObTZInfoMap &tz_info_map);

@@ -16,7 +16,7 @@
 
 #define USING_LOG_PREFIX SHARE
 #include "ob_time_zone_info_manager.h"
-#include "lib/utility/ob_fast_convert.h"  // ObFastAtoi, previously hidden behind a transitive include(free within lib)
+#include "rust/table_access.h"
 #include "share/ob_timezone_mgr.h"
 #include "share/ob_sql_client_decorator.h"
 
@@ -43,9 +43,6 @@ const char *ObTimeZoneInfoManager::FETCH_TZ_INFO_SQL =
     "  AND t2.transition_type_id=t3.transition_type_id "
     ") tz_info WHERE tz_info.tran_row_number = 1 "
     "ORDER BY tz_info.time_zone_id, tz_info.transition_time ";
-
-const char *ObTimeZoneInfoManager::FETCH_LATEST_TZ_VERSION_SQL =
-  "SELECT value from oceanbase.__all_sys_stat where name = 'current_timezone_version'";
 
 int ObTimeZoneInfoManager::init()
 {
@@ -90,37 +87,11 @@ void ObTimeZoneInfoManager::TaskProcessThread::handle(void *task)
 int ObTimeZoneInfoManager::fetch_time_zone_info()
 {
   int ret = OB_SUCCESS;
+  int64_t current_tz_version = -1;
   if (!inited_ && OB_FAIL(init())) {
-  } else {
-    int64_t current_tz_version = -1;
-    auto &sql_client_retry_weak = sql_proxy_;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      sqlclient::ObMySQLResult *result = NULL;
-      if (OB_FAIL(sql_client_retry_weak.read(res, FETCH_LATEST_TZ_VERSION_SQL))) {
-      } else if (OB_ISNULL(result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          // timezone_version is not in all_sys_stat, indicating that the upgrade process is ongoing
-          ret = OB_SUCCESS;
-        } else {
-        }
-      } else {
-        ObString version_str;
-        EXTRACT_VARCHAR_FIELD_MYSQL(*result, "value", version_str);
-        bool is_valid = false;
-        current_tz_version = ObFastAtoi<int64_t>::atoi(version_str.ptr(),
-            version_str.ptr() + version_str.length(), is_valid);
-        if (!is_valid) {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(refresh_time_zone_info(current_tz_version))) {
-    }
+  } else if (OB_FAIL(table_access::latest_timezone_version(current_tz_version))) {
+  } else if (OB_FAIL(refresh_time_zone_info(current_tz_version))) {
   }
-
   return ret;
 }
 int ObTimeZoneInfoManager::refresh_time_zone_info(const int64_t current_tz_version)

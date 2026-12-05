@@ -28,6 +28,9 @@ class ObTxReadSnapshot;
 
 namespace oceanbase::table_access
 {
+enum class CatalogTable : std::uint8_t;
+struct ColumnName;
+struct RowVisitor;
 class EngineCell
 {
 public:
@@ -50,6 +53,8 @@ public:
   EngineStatement(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot,
       int64_t deadline, bool &touched_storage)
       : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage) {}
+  int32_t visit_rows(CatalogTable table, rust::Slice<const ColumnName> fields, bool point,
+      rust::Slice<const uint8_t> key, RowVisitor &visitor) const noexcept;
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
   std::unique_ptr<EngineCell> find_cell(rust::Str table, int64_t row_id, rust::Str column, int32_t &code) noexcept;
@@ -70,13 +75,13 @@ public:
   int32_t finish(bool commit) noexcept;
 
 private:
-  friend std::unique_ptr<EngineTransaction> begin_core_write(int32_t &code) noexcept;
+  friend std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int32_t &code) noexcept;
   struct State;
   explicit EngineTransaction(std::unique_ptr<State> state);
   std::unique_ptr<State> state_;
 };
 
-std::unique_ptr<EngineTransaction> begin_core_write(int32_t &code) noexcept;
+std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int32_t &code) noexcept;
 
 class TimestampSource
 {

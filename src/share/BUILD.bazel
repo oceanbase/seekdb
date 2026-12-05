@@ -1659,6 +1659,7 @@ grouped_unity_cc_library(
         ":math_compat",
         "//rust:config_headers",
         "//rust:mvt_headers",
+        "//rust:table_access_headers",
         "//rust:json",
         "//rust:sql_command_headers",
         "//rust:file_io_headers",

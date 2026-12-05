@@ -1351,11 +1351,11 @@ struct EngineTransaction::State
 EngineTransaction::EngineTransaction(std::unique_ptr<State> state) : state_(std::move(state)) {}
 EngineTransaction::~EngineTransaction() = default;
 
-std::unique_ptr<EngineTransaction> begin_core_write(int32_t &code) noexcept
+std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int32_t &code) noexcept
 {
   auto state = std::make_unique<EngineTransaction::State>();
   auto &owner = state->owner;
-  code = owner.start(false);
+  code = owner.start(read_only);
   if (code == OB_SUCCESS) {
     prepare_tx_for_statement(owner.tx());
     code = query_transaction_service()->get_read_snapshot(owner.tx(),
@@ -1373,6 +1373,88 @@ int32_t EngineTransaction::finish(bool commit) noexcept
 {
   state_->statement.reset();
   return state_->owner.finish(commit);
+}
+
+namespace
+{
+int read_table_definition(CatalogTable table, ObTableSchema &schema)
+{
+  switch (table) {
+    case CatalogTable::SystemStatistics: return ObInnerTableSchema::all_sys_stat_schema(schema);
+    case CatalogTable::TimeZoneNames: return ObInnerTableSchema::all_time_zone_name_schema(schema);
+    case CatalogTable::TimeZoneTypes: return ObInnerTableSchema::all_time_zone_transition_type_schema(schema);
+    case CatalogTable::TimeZoneTransitions: return ObInnerTableSchema::all_time_zone_transition_schema(schema);
+    default: return OB_INVALID_ARGUMENT;
+  }
+}
+} // namespace
+
+int32_t EngineStatement::visit_rows(CatalogTable table, rust::Slice<const ColumnName> fields, bool point,
+    rust::Slice<const uint8_t> key, RowVisitor &visitor) const noexcept
+{
+  ObArenaAllocator arena("InnerTableRead");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, 8> columns;
+  ObSEArray<ReadCell, 8> cells;
+  ObSEArray<ObObjType, 8> types;
+  ObNewRange range;
+  ObObj point_key;
+  int ret = read_table_definition(table, schema);
+  range.table_id_ = schema.get_table_id();
+  range.set_whole_range();
+  if (OB_SUCC(ret) && point) {
+    const auto *pk = schema.get_rowkey_info().get_column(0);
+    const auto *column = pk == nullptr ? nullptr : schema.get_column_schema(pk->column_id_);
+    if (schema.get_rowkey_column_num() != 1 || column == nullptr ||
+        column->get_data_type() != ObVarcharType || key.size() > INT32_MAX) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      point_key.set_varchar(ObString(static_cast<int32_t>(key.size()), reinterpret_cast<const char *>(key.data())));
+      point_key.set_collation_type(column->get_collation_type());
+      range.start_key_.assign(&point_key, 1);
+      range.end_key_.assign(&point_key, 1);
+      range.border_flag_.set_inclusive_start();
+      range.border_flag_.set_inclusive_end();
+    }
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < fields.size(); ++i) {
+    const auto name = fields[i].name;
+    if (name.size() > INT32_MAX) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      const auto *column = schema.get_column_schema(ObString(static_cast<int32_t>(name.size()), name.data()));
+      if (column == nullptr) {
+        ret = OB_INVALID_ARGUMENT;
+      } else if (column->get_data_type() != ObIntType && column->get_data_type() != ObVarcharType) {
+        ret = OB_NOT_SUPPORTED;
+      } else if (OB_FAIL(columns.push_back(column->get_column_id()))) {
+      } else if (OB_FAIL(types.push_back(column->get_data_type()))) {
+      } else if (OB_FAIL(cells.push_back(ReadCell{}))) {
+      }
+    }
+  }
+  if (OB_SUCC(ret)) {
+    ret = visit_catalog_rows(tx_, schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
+        range, columns, snapshot_, arena, deadline_, [&](const ObStorageDatum *row) {
+      for (int64_t i = 0; i < cells.count(); ++i) {
+        auto &cell = cells.at(i);
+        // Each borrowed field is valid only during this synchronous visit.
+        cell.bytes = {};
+        if (row[i].is_null()) {
+          cell.kind = CellKind::Null;
+        } else if (types.at(i) == ObIntType) {
+          cell.kind = CellKind::Integer;
+          cell.integer = row[i].get_int();
+        } else {
+          cell.kind = CellKind::Bytes;
+          const auto value = row[i].get_string();
+          cell.bytes = {reinterpret_cast<const uint8_t *>(value.ptr()), static_cast<size_t>(value.length())};
+        }
+      }
+      return visitor.accept({cells.get_data(), static_cast<size_t>(cells.count())});
+    });
+  }
+  return ret;
 }
 
 struct EngineCell::State

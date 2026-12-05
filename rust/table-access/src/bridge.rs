@@ -12,18 +12,43 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::read::RowVisitor;
 use crate::{checked, parse_watermark, renew_watermark, write_transaction, Error, Result};
 use std::pin::Pin;
 
 #[cxx::bridge(namespace = "oceanbase::table_access")]
 pub(crate) mod ffi {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum CatalogTable {
+        SystemStatistics,
+        TimeZoneNames,
+        TimeZoneTypes,
+        TimeZoneTransitions,
+    }
+
+    struct ColumnName<'a> {
+        name: &'a str,
+    }
+
+    enum CellKind {
+        Null,
+        Integer,
+        Bytes,
+    }
+
+    struct ReadCell<'a> {
+        kind: CellKind,
+        integer: i64,
+        bytes: &'a [u8],
+    }
+
     unsafe extern "C++" {
         include!("rust/table-access/include/engine.h");
         type EngineTransaction;
         type EngineStatement;
         type EngineCell;
         type TimestampSource;
-        fn begin_core_write(code: &mut i32) -> UniquePtr<EngineTransaction>;
+        fn begin_transaction(read_only: bool, code: &mut i32) -> UniquePtr<EngineTransaction>;
         fn statement(self: Pin<&mut EngineTransaction>) -> Pin<&mut EngineStatement>;
         fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
         fn lock_unique_cell(
@@ -39,6 +64,14 @@ pub(crate) mod ffi {
             column: &str,
             code: &mut i32,
         ) -> UniquePtr<EngineCell>;
+        fn visit_rows(
+            self: &EngineStatement,
+            table: CatalogTable,
+            fields: &[ColumnName],
+            point: bool,
+            key: &[u8],
+            visitor: &mut RowVisitor,
+        ) -> i32;
         fn present(self: &EngineCell) -> bool;
         fn value_is_null(self: &EngineCell) -> bool;
         fn value_bytes(self: &EngineCell) -> &[u8];
@@ -46,6 +79,9 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        type RowVisitor<'a>;
+        fn accept(self: &mut RowVisitor, cells: &[ReadCell]) -> i32;
+        fn latest_timezone_version(version: &mut i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
         fn advance_integer_cell(
@@ -73,7 +109,7 @@ fn publish(result: Result<u64>, out: &mut u64) -> i32 {
     }
 }
 
-fn error_code(error: Error) -> i32 {
+pub(crate) fn error_code(error: Error) -> i32 {
     match error {
         Error::Engine(code) => code,
         Error::InvalidArgument => -4002,
@@ -120,4 +156,14 @@ fn advance_watermark(
         })
     });
     publish(result, committed)
+}
+
+fn latest_timezone_version(version: &mut i64) -> i32 {
+    match crate::timezone::latest_version() {
+        Ok(value) => {
+            *version = value.unwrap_or(-1);
+            0
+        }
+        Err(error) => error_code(error),
+    }
 }
