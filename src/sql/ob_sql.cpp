@@ -2985,135 +2985,24 @@ int ObSql::pc_get_plan(ObPlanCacheCtx &pc_ctx,
   return ret;
 }
 
-int ObSql::get_outline_data(ObSqlCtx &context,
-                            ObPlanCacheCtx &pc_ctx,
-                            const ObString &signature_sql,
-                            const ObString &signature_format_sql,
-                            ObOutlineState &outline_state,
-                            ParsedSql &outline)
+int ObSql::parse_explain_outline(ObPlanCacheCtx &pc_ctx, const ObString &hint, ParsedSql &outline)
 {
-  NG_TRACE(transform_with_outline_begin);
   int ret = OB_SUCCESS;
   outline.reset();
-  ObString outline_content;
-  ObSQLSessionInfo *session = pc_ctx.sql_ctx_.session_info_;
-  if (OB_ISNULL(session)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (0 != context.first_plan_hash_) {
-    outline_content = context.first_outline_data_;
-  } else if (OB_INVALID_ID == context.plan_key_.db_id_
-             || context.is_batch_params_execute()) {
-    //no outline is available when database name of session is not specified, just keep the stmt
-  } else if (pc_ctx.is_begin_commit_stmt()) {
-    /* do nothing */
-  } else if (OB_FAIL(get_outline_data(pc_ctx, signature_sql, signature_format_sql, outline_state, outline_content))) {
-  }
-
-  if (OB_SUCC(ret) && !outline_content.empty()) {
-    ObParser parser(pc_ctx.allocator_, session->get_sql_mode());
-    ObSqlString sql_helper;
-    ObString temp_outline_sql;
-    if (OB_FAIL(sql_helper.assign_fmt("select %.*s 1 from dual", outline_content.length(),
-                                                                 outline_content.ptr()))) {
-    } else if (OB_FAIL(ob_write_string(pc_ctx.allocator_, sql_helper.string(), temp_outline_sql))) {
-    } else if (OB_FAIL(parser.parse(temp_outline_sql, outline))) {
-      outline_state.reset();
+  if (!hint.empty()) {
+    ObParser parser(pc_ctx.allocator_, context.session_info_->get_sql_mode());
+    ObSqlString sql;
+    ObString text;
+    if (OB_FAIL(sql.assign_fmt("select %.*s 1 from dual", hint.length(), hint.ptr()))) {
+    } else if (OB_FAIL(ob_write_string(pc_ctx.allocator_, sql.string(), text))) {
+    } else if (OB_FAIL(parser.parse(text, outline))) {
+      // EXPLAIN may retry with its own generated hints.
       ret = OB_SUCCESS;
-    }
-  }
-  NG_TRACE(transform_with_outline_end);
-  return ret;
-}
-
-int ObSql::get_outline_data(ObPlanCacheCtx &pc_ctx,
-                            const ObString &signature_sql,
-                            const ObString &signature_format_sql,
-                            ObOutlineState &outline_state,
-                            ObString &outline_content)
-{
-  int ret = OB_SUCCESS;
-  const ObOutlineInfo *outline_info = NULL;
-  ObSchemaGetterGuard *schema_guard = pc_ctx.sql_ctx_.schema_guard_;
-  const uint64_t database_id = pc_ctx.sql_ctx_.plan_key_.db_id_;
-  const ObString sql_id = pc_ctx.sql_ctx_.plan_key_.sql_id_;
-  const ObString format_sql_id = pc_ctx.sql_ctx_.plan_key_.format_sql_id_;
-  ObSQLSessionInfo *session = pc_ctx.sql_ctx_.session_info_;
-  outline_state.reset();
-  int64_t schema_version = OB_INVALID_VERSION;
-  if (OB_ISNULL(session) || OB_ISNULL(schema_guard)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_guard->get_schema_version(schema_version))) {
-  } else if (OB_CORE_SCHEMA_VERSION >= schema_version) {
-    // local schema is fall behind, do not use outline
-  } else {
-    char *buf = NULL;
-    int64_t pos = 0;
-    int64_t format_pos = 0;
-    int64_t size = signature_sql.get_serialize_size() + signature_format_sql.get_serialize_size();
-    ObString outline_key;
-    ObString format_outline_key;
-    ObIAllocator &allocator = CURRENT_CONTEXT->get_arena_allocator();
-    if (0 == size) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_ISNULL(buf = (char *)allocator.alloc(size))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-      LOG_ERROR("fail to alloc mem", K(ret));
-    } else if (OB_FAIL(signature_sql.serialize(buf, size, pos))) {
-    } else if (OB_FALSE_IT(outline_key.assign_ptr(buf, static_cast<ObString::obstr_size_t>(pos)))) {
-    } else if (!signature_format_sql.empty()
-        && OB_FAIL(signature_format_sql.serialize(buf + pos, size, format_pos))) {
-    } else if (!signature_format_sql.empty()
-        && FALSE_IT(format_outline_key.assign_ptr(buf + pos,
-            static_cast<ObString::obstr_size_t>(format_pos)))) {
-      // try normal outline
-    } else if (OB_FAIL(schema_guard->get_outline_info_with_signature(database_id,
-                                                                     outline_key,
-                                                                     false, /*normal outline*/
-                                                                     outline_info))) {
-      ret = OB_SUCCESS;
-    // try normal outline
-    } else if (NULL == outline_info &&
-               OB_FAIL(schema_guard->get_outline_info_with_sql_id(database_id,
-                                                                sql_id,
-                                                                false, /*normal outline*/
-                                                                outline_info))) {
-      ret = OB_SUCCESS;
-    // try format outline
-    } else if (NULL == outline_info && !format_outline_key.empty() &&
-              OB_FAIL(schema_guard->get_outline_info_with_signature(database_id,
-                                                                     format_outline_key,
-                                                                     true, /*format outline*/
-                                                                     outline_info))) {
-      ret = OB_SUCCESS;
-
-    // try format outline
-    } else if (NULL == outline_info && !format_sql_id.empty() &&
-               OB_FAIL(schema_guard->get_outline_info_with_sql_id(database_id,
-                                                                format_sql_id,
-                                                                true, /*format outline*/
-                                                                outline_info))) {
-      ret = OB_SUCCESS;
-    }
-  }
-
-  if (OB_SUCC(ret) && NULL != outline_info) {
-    ObString outline_content_copy = outline_info->get_outline_content_str();
-    if (OB_FAIL(ObSQLUtils::convert_sql_text_from_schema_for_resolve(pc_ctx.allocator_,
-                                                                     session->get_dtc_params(),
-                                                                     outline_content_copy))) {
-      //outline_content is stored using UTF8, if client sql is GBK, convert may failed
-      outline_content = ObString::make_empty_string();
-      ret = OB_SUCCESS;
-    } else {
-      outline_content = outline_content_copy;
-      outline_state.is_plan_fixed_ = !outline_info->get_outline_content_str().empty();
-      outline_state.outline_version_.object_id_ = outline_info->get_outline_id();
-      outline_state.outline_version_.version_ = outline_info->get_schema_version();
-      outline_state.outline_version_.object_type_ = DEPENDENCY_OUTLINE;
     }
   }
   return ret;
 }
+
 
 int ObSql::parser_and_check(const ObString &outlined_stmt,
                             ObExecContext &exec_ctx,
@@ -3257,7 +3146,6 @@ int ObSql::parser_and_check(const ObString &outlined_stmt,
 
 int ObSql::pc_add_plan(ObPlanCacheCtx &pc_ctx,
                        ObResultSet &result,
-                       ObOutlineState &outline_state,
                        ObPlanCache *plan_cache,
                        bool& plan_added)
 {
@@ -3287,7 +3175,6 @@ int ObSql::pc_add_plan(ObPlanCacheCtx &pc_ctx,
                                      pc_ctx.sql_ctx_.plan_key_.format_sql_id_,
                                      phy_plan->stat_.format_sql_id_))) {
   } else {
-    phy_plan->set_outline_state(outline_state);
     phy_plan->stat_.db_id_ = pc_ctx.sql_ctx_.plan_key_.db_id_;
     phy_plan->stat_.is_inner_ = result.get_session().is_inner();
 
@@ -3433,9 +3320,6 @@ OB_NOINLINE int ObSql::handle_physical_plan(const ObString &trimed_stmt,
   bool is_valid = true;
   PlanCacheMode mode = pc_ctx.mode_;
   ObString outlined_stmt = trimed_stmt;//use outline if available
-  ObString signature_sql;
-  ObString signature_format_sql;
-  ObOutlineState outline_state;
   ParsedSql parsed;
   ParsedSql outline;
   bool add_plan_to_pc = false;
@@ -3471,12 +3355,11 @@ OB_NOINLINE int ObSql::handle_physical_plan(const ObString &trimed_stmt,
     ret = OB_BATCHED_MULTI_STMT_ROLLBACK;
     LOG_WARN("batched multi_stmt needs rollback", K(ret));
   }
-  generate_sql_id(pc_ctx, add_plan_to_pc, parsed, signature_sql, signature_format_sql, ret);
+  generate_sql_id(pc_ctx, add_plan_to_pc, parsed, ret);
 
   if (OB_FAIL(ret)) {
     // do nothing
-  } else if (OB_FAIL(get_outline_data(context, pc_ctx, signature_sql, signature_format_sql,
-                                      outline_state, outline))) {
+  } else if (context.first_plan_hash_ != 0 && OB_FAIL(parse_explain_outline(pc_ctx, context.first_outline_data_, outline))) {
   } else if (OB_FAIL(generate_physical_plan(parsed,
                                             &pc_ctx,
                                             context,
@@ -3490,7 +3373,7 @@ OB_NOINLINE int ObSql::handle_physical_plan(const ObString &trimed_stmt,
                                    add_plan_to_pc))) {
   } else if (!add_plan_to_pc) {
     // do nothing
-  } else if (OB_FAIL(pc_add_plan(pc_ctx, result, outline_state, plan_cache, plan_added))) {
+  } else if (OB_FAIL(pc_add_plan(pc_ctx, result, plan_cache, plan_added))) {
   }
   //if the error code is ob_timeout, we add more error info msg for dml query.
   if (OB_UNLIKELY(OB_TIMEOUT == ret && session.is_user_session())) {
@@ -3721,11 +3604,10 @@ void ObSql::generate_ps_sql_id(const ObString &raw_sql,
 void ObSql::generate_sql_id(ObPlanCacheCtx &pc_ctx,
                            bool add_plan_to_pc,
                            ParsedSql &parsed,
-                           ObString &signature_sql,
-                           ObString &signature_format_sql,
                            int err_code)
 {
-  ParseResult &parse_result = parsed.metadata();
+  ObString signature_sql;
+  ObString signature_format_sql;
   // It has been checked during parser_and_check, there is no need to check again here
   if (OB_SUCCESS == err_code
       && PC_TEXT_MODE == pc_ctx.mode_

@@ -443,18 +443,7 @@ private:
 
   int init_exec_context(const ObSqlCtx &context, ObExecContext &exec_ctx);
 
-  int get_outline_data(ObSqlCtx &context,
-                       ObPlanCacheCtx &pc_ctx,
-                       const ObString &signature_sql,
-                       const ObString &signature_format_sql,
-                       ObOutlineState &outline_state,
-                       ParsedSql &outline);
-
-  int get_outline_data(ObPlanCacheCtx &pc_ctx,
-                       const ObString &signature_sql,
-                       const ObString &signature_format_sql,
-                       ObOutlineState &outline_state,
-                       ObString &outline_content);
+  int parse_explain_outline(ObPlanCacheCtx &pc_ctx, const common::ObString &hint, ParsedSql &outline);
 
   int pc_get_plan_and_fill_result(ObPlanCacheCtx &pc_ctx,
                                   ObResultSet &result_set,
@@ -505,12 +494,9 @@ private:
   void generate_sql_id(ObPlanCacheCtx &pc_ctx,
                            bool add_plan_to_pc,
                            ParsedSql &parsed,
-                           ObString &signature_sql,
-                           ObString &signature_format_sql,
                            int err_code);
   int pc_add_plan(ObPlanCacheCtx &pc_ctx,
                   ObResultSet &result,
-                  ObOutlineState &outline_state,
                   ObPlanCache *plan_cache,
                   bool& plan_added);
   int execute_get_plan(ObPlanCache &plan_cache,

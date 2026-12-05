@@ -44,7 +44,6 @@ ObPlanCacheObject::ObPlanCacheObject(ObLibCacheNameSpace ns, lib::MemoryContext 
     runtime_schema_version_(OB_INVALID_VERSION),
     sys_schema_version_(OB_INVALID_VERSION),
     dependency_tables_(allocator_),
-    outline_state_(),
     pre_calc_frames_(),
     params_info_( (ObWrapperAllocator(allocator_)) ),
     is_contain_virtual_table_(false),
@@ -129,7 +128,6 @@ void ObPlanCacheObject::reset()
   runtime_schema_version_ = OB_INVALID_VERSION;
   sys_schema_version_ = OB_INVALID_VERSION;
   dependency_tables_.reset();
-  outline_state_.reset();
   pre_calc_frames_.reset();
   params_info_.reset();
   is_contain_virtual_table_ = false;

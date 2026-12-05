@@ -943,8 +943,6 @@ int ObPhysicalPlan::update_cache_obj_stat(ObILibCacheCtx &ctx)
       }
     }
     stat_.delayed_px_querys_= 0;
-    stat_.outline_version_ = get_outline_state().outline_version_.version_;
-    stat_.outline_id_ = get_outline_state().outline_version_.object_id_;
     // Truncate the raw sql to avoid the plan memory being too large due to the long raw sql
     ObTruncatedString trunc_raw_sql(pc_ctx.raw_sql_, sql_length);
     if (OB_FAIL(ret)) {

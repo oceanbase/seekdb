@@ -449,10 +449,6 @@ public:
                                  const common::ObString &outline_name,
                                  const bool is_format,
                                  const ObOutlineInfo *&outline_info);
-  int get_outline_info_with_signature(const uint64_t database_id,
-                                      const common::ObString &signature,
-                                      const bool is_format,
-                                      const ObOutlineInfo *&outline_info);
   //package
   int check_package_exist(uint64_t database_id,
                           const common::ObString &package_name,
@@ -528,10 +524,6 @@ public:
                        uint64_t routine_id,
                        const ObRoutineInfo *&routine_info);
 
-  int get_outline_info_with_sql_id(const uint64_t database_id,
-                                      const common::ObString &sql_id,
-                                      const bool is_format,
-                                      const ObOutlineInfo *&outline_info) ;
   // mock_fk_parent_table begin
   int get_mock_fk_parent_table_ids_in_database(const uint64_t database_id,
                                                ObIArray<uint64_t> &mock_fk_parent_table_ids);

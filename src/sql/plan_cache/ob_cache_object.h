@@ -45,22 +45,6 @@ class ObSqlExpression;
 struct ObPreCalcExprFrameInfo;
 struct ObPreCalcExprConstraint;
 
-struct ObOutlineState
-{
-  OB_UNIS_VERSION(1);
-public:
-  ObOutlineState() : outline_version_(), is_plan_fixed_(false) {}
-  ~ObOutlineState(){}
-  void reset()
-  {
-    outline_version_.reset();
-    is_plan_fixed_ = false;
-  }
-  TO_STRING_KV(K(outline_version_), K(is_plan_fixed_));
-  share::schema::ObSchemaObjVersion outline_version_;
-  bool is_plan_fixed_;//whether the plan will be fixed with outline_content
-};
-
 struct AllocCacheObjInfo {
   uint64_t obj_id_;
   int64_t log_del_time_;
@@ -151,9 +135,6 @@ public:
   int init_dependency_table_store(int64_t dependency_table_cnt) { return dependency_tables_.init(dependency_table_cnt); }
   inline DependenyTableStore &get_dependency_table() { return dependency_tables_; }
   int get_base_table_version(const uint64_t table_id, int64_t &table_version) const;
-  inline ObOutlineState &get_outline_state() { return outline_state_; }
-  inline const ObOutlineState &get_outline_state() const { return outline_state_; }
-  inline void set_outline_state(const ObOutlineState &state) { outline_state_ = state; }
   int set_params_info(const ParamStore &params);
   const common::Ob2DArray<ObParamInfo,
                           common::OB_MALLOC_BIG_BLOCK_SIZE,
@@ -224,7 +205,6 @@ protected:
   int64_t sys_schema_version_;
   DependenyTableStore dependency_tables_;
   //for outline use
-  ObOutlineState outline_state_;//TODO:check this need to be
   // store the expressions need to be calculated when plan beginning
   common::ObDList<ObPreCalcExprFrameInfo> pre_calc_frames_;
   // Store the information of parameterized parameters and the result values of calculable expressions

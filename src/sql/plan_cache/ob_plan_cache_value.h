@@ -153,11 +153,6 @@ public:
   //StmtStat *get_stmt_stat() { return &stmt_stat_;}
   void set_runtime_schema_version(int64_t version) { runtime_schema_version_ = version; }
   void set_sys_schema_version(int64_t version) { sys_schema_version_ = version; }
-  bool is_plan_fixed() { return outline_state_.is_plan_fixed_; }
-  void set_outline_state(const ObOutlineState &outline_state)
-  {
-    outline_state_ = outline_state;
-  }
   char *get_sql_id() {
     return sql_id_;
   }
@@ -189,18 +184,9 @@ public:
 private:
   //used for add plan
   //check table version, view table version, merged version
-  int check_value_version_for_add(const ObPlanCacheObject &cache_obj,
-                                  const common::ObIArray<PCVSchemaObj> &schema_array,
-                                  bool &result);
   //used for get plan
   //check table version, view table version, merged version
-  int check_value_version_for_get(share::schema::ObSchemaGetterGuard *schema_guard,
-                                  bool need_check_schema,
-                                  const common::ObIArray<PCVSchemaObj> &schema_array,
-                                  bool &result);
 
-  int get_outline_version(share::schema::ObSchemaGetterGuard &schema_guard,
-                          share::schema::ObSchemaObjVersion &local_outline_version);
 
   /**
    * @brief if there is a temporary table in dependency tables
@@ -234,11 +220,6 @@ private:
   int match_dep_schema(const ObPlanCacheCtx &pc_ctx,
                        const common::ObIArray<PCVSchemaObj> &schema_array,
                        bool &is_same);
-  // Check if the pcv object is expired
-  int check_value_version(bool need_check_schema,
-                          const share::schema::ObSchemaObjVersion &outline_version,
-                          const ObIArray<PCVSchemaObj> &schema_array,
-                          bool &is_old_version);
   // Whether to check version information
   int need_check_schema_version(ObPlanCacheCtx &pc_ctx,
                                 int64_t &new_schema_version,
@@ -264,8 +245,6 @@ private:
   ObSqlTraits sql_traits_;
   //*************************
   // not param refill after sql serialization result, mainly used for outline signature
-  common::ObString outline_signature_;
-  common::ObString outline_format_signature_;
   common::ObString constructed_sql_;
   ObPCVSet *pcv_set_;
   common::ObIAllocator *pc_alloc_;
@@ -277,9 +256,7 @@ private:
   // if there is no virtual table in ObPhysicalPlan, set true(default), or set false
   int64_t runtime_schema_version_;
   int64_t sys_schema_version_;
-  ObOutlineState outline_state_;
   char sql_id_[OB_MAX_SQL_ID_LENGTH + 1];
-  char format_sql_id_[OB_MAX_SQL_ID_LENGTH + 1];
 
   // session id for temporary table
   uint64_t sessid_;

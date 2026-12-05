@@ -2580,34 +2580,6 @@ int ObSchemaGetterGuard::get_outline_info_with_name(const ObString &db_name,
 
   return ret;
 }
-int ObSchemaGetterGuard::get_outline_info_with_signature(const uint64_t database_id,
-    const common::ObString &signature,
-    const bool is_format,
-    const ObOutlineInfo *&outline_info)
-{
-  int ret = OB_SUCCESS;
-  const ObSchemaMgr *mgr = NULL;
-  outline_info = NULL;
-
-  const ObSimpleOutlineSchema *simple_outline = NULL;
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else if (OB_INVALID_ID == database_id
-             || signature.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_lazy_guard( mgr))) {
-  } else if (OB_FAIL(mgr->outline_mgr_.get_outline_schema_with_signature(database_id, signature, is_format, simple_outline))) {
-  } else if (NULL == simple_outline) {
-  } else if (OB_FAIL(get_schema(OUTLINE_SCHEMA,
-                                simple_outline->get_outline_id(),
-                                outline_info,
-                                simple_outline->get_schema_version()))) {
-  } else if (OB_ISNULL(outline_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-
-  return ret;
-}
 
 int ObSchemaGetterGuard::check_routine_exist(uint64_t database_id, uint64_t package_id,
                                              const ObString &routine_name, uint64_t overload,
@@ -2989,33 +2961,6 @@ int ObSchemaGetterGuard::get_package_info_from_trigger(const uint64_t package_id
 }
 
 
-int ObSchemaGetterGuard::get_outline_info_with_sql_id(const uint64_t database_id,
-    const common::ObString &sql_id,
-    const bool is_format,
-    const ObOutlineInfo *&outline_info)
-{
-  int ret = OB_SUCCESS;
-  const ObSchemaMgr *mgr = NULL;
-  outline_info = NULL;
-
-  const ObSimpleOutlineSchema *simple_outline = NULL;
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else if (OB_INVALID_ID == database_id
-             || sql_id.empty()) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_lazy_guard( mgr))) {
-  } else if (OB_FAIL(mgr->outline_mgr_.get_outline_schema_with_sql_id(database_id, sql_id, is_format, simple_outline))) {
-  } else if (NULL == simple_outline) {
-  } else if (OB_FAIL(get_schema(OUTLINE_SCHEMA,
-                                simple_outline->get_outline_id(),
-                                outline_info,
-                                simple_outline->get_schema_version()))) {
-  } else if (OB_ISNULL(outline_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  return ret;
-}
 
 int ObSchemaGetterGuard::get_package_info(
     const uint64_t database_id,
