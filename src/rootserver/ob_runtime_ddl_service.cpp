@@ -133,7 +133,7 @@ public:
     for (int64_t i = 0; i < schemas_.count(); ++i) {
       const auto &schema = schemas_.at(i);
       if (schema.get_table_id() == table_id) {
-        return insert_bootstrap_catalog_rows(tx_, deadline_, schema, rows, indexes, indexes.count());
+        return insert_bootstrap_catalog_rows(tx_, deadline_, schemas_, schema, rows, indexes, indexes.count());
       }
     }
     return OB_ERR_UNEXPECTED;

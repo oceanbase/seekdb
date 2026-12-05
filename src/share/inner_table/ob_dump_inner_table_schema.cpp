@@ -200,7 +200,7 @@ public:
     return ret;
   }
 
-  int finish(uint64_t target_id, const ObIArray<ObTableSchema *> &schemas,
+  int finish(uint64_t target_id, const ObIArray<ObTableSchema> &schemas,
       ObIAllocator &allocator, ObLoadInnerTableSchemaInfo &info) const
   {
     int ret = OB_SUCCESS;
@@ -208,8 +208,8 @@ public:
     ObArrayWrap<uint64_t> source_ids;
     ObArrayWrap<BootstrapCatalogRow> rows;
     for (int64_t i = 0; nullptr == target && i < schemas.count(); ++i) {
-      if (schemas.at(i)->get_table_id() == target_id) {
-        target = schemas.at(i);
+      if (schemas.at(i).get_table_id() == target_id) {
+        target = &schemas.at(i);
       }
     }
     if (OB_ISNULL(target) || rows_.count() != source_ids_.count()) {
@@ -221,7 +221,7 @@ public:
         rows.at(i) = rows_.at(i);
         source_ids.at(i) = source_ids_.at(i);
       }
-      info = ObLoadInnerTableSchemaInfo(target_id, *target, source_ids.get_data(), rows.get_data(), rows.count());
+      info = ObLoadInnerTableSchemaInfo(target_id, schemas, *target, source_ids.get_data(), rows.get_data(), rows.count());
     }
     return ret;
   }
@@ -250,8 +250,8 @@ int ObInnerTableSchemaDumper::get_all_table_info_(const ObIArray<ObTableSchema *
     } else if (OB_FAIL(history.add(table->get_table_id(), fields))) {
     }
   }
-  if (FAILEDx(current.finish(OB_ALL_TABLE_TID, schema_ptrs, allocator_, info))) {
-  } else if (OB_FAIL(history.finish(OB_ALL_TABLE_HISTORY_TID, schema_ptrs, allocator_, info_history))) {
+  if (FAILEDx(current.finish(OB_ALL_TABLE_TID, schemas_, allocator_, info))) {
+  } else if (OB_FAIL(history.finish(OB_ALL_TABLE_HISTORY_TID, schemas_, allocator_, info_history))) {
   }
   return ret;
 }
@@ -280,8 +280,8 @@ int ObInnerTableSchemaDumper::get_all_column_info_(const ObIArray<ObTableSchema 
       }
     }
   }
-  if (FAILEDx(current.finish(OB_ALL_COLUMN_TID, schema_ptrs, allocator_, info))) {
-  } else if (OB_FAIL(history.finish(OB_ALL_COLUMN_HISTORY_TID, schema_ptrs, allocator_, info_history))) {
+  if (FAILEDx(current.finish(OB_ALL_COLUMN_TID, schemas_, allocator_, info))) {
+  } else if (OB_FAIL(history.finish(OB_ALL_COLUMN_HISTORY_TID, schemas_, allocator_, info_history))) {
   }
   return ret;
 }

@@ -19,6 +19,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <optional>
+#include <vector>
 #include <algorithm>
 #include "lib/string/ob_sql_string.h"
 #include "share/ob_core_table_cells.h"
@@ -50,6 +51,20 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_column_schema.h"
 #include "share/schema/ob_table_schema.h"
+
+namespace oceanbase::table_access
+{
+// A synchronous view of one loader request. The published schemas and source
+// fields outlive the Rust transaction callback and all physical writes.
+struct CatalogRowBatch
+{
+  const common::ObIArray<share::schema::ObTableSchema> &catalog;
+  const share::schema::ObTableSchema &schema;
+  const common::ObArrayWrap<share::BootstrapCatalogRow> &rows;
+  const common::ObIArray<int64_t> &selection;
+  int64_t rows_per_statement;
+};
+}
 
 namespace oceanbase::share
 {
@@ -675,18 +690,62 @@ int insert_core_table_bootstrap_rows(const ObArrayWrap<CoreTableBootstrapRow> &r
   return ret;
 }
 
-int insert_bootstrap_catalog_rows(const ObTableSchema &schema,
-    const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement)
+namespace
 {
-  return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    return insert_bootstrap_catalog_rows(tx, deadline, schema, rows, indexes, rows_per_statement);
-  });
+int collect_physical_columns(const ObTableSchema &schema, rust::Vec<uint64_t> &out)
+{
+  ObSEArray<ObColDesc, 72> descriptors;
+  const int ret = schema.get_column_ids(descriptors);
+  for (int64_t i = 0; OB_SUCC(ret) && i < descriptors.count(); ++i) {
+    out.push_back(descriptors.at(i).col_id_);
+  }
+  return ret;
 }
 
-int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline, const ObTableSchema &schema,
-    const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes,
-    int64_t rows_per_statement)
+int submit_catalog_rows(table_access::EngineStatement *statement, const table_access::CatalogRowBatch &batch)
 {
+  rust::Vec<uint64_t> columns;
+  std::vector<table_access::IndexShape> indexes;
+  const uint64_t table = batch.schema.get_table_id();
+  int ret = collect_physical_columns(batch.schema, columns);
+  for (int64_t i = 0; OB_SUCC(ret) && i < batch.catalog.count(); ++i) {
+    const auto &schema = batch.catalog.at(i);
+    if (schema.is_index_table() && schema.get_data_table_id() == table) {
+      table_access::IndexShape shape{schema.get_table_id(), schema.get_index_type() == INDEX_TYPE_NORMAL_LOCAL, {}};
+      ret = collect_physical_columns(schema, shape.columns);
+      if (OB_SUCC(ret)) {
+        indexes.push_back(std::move(shape));
+      }
+    }
+  }
+  if (OB_SUCC(ret)) {
+    const rust::Slice<const uint64_t> fields(columns.data(), columns.size());
+    const rust::Slice<const table_access::IndexShape> shapes(indexes.data(), indexes.size());
+    ret = statement == nullptr
+        ? table_access::load_catalog_rows(batch, table, fields, shapes)
+        : table_access::load_catalog_rows_in(*statement, batch, table, fields, shapes);
+  }
+  return ret;
+}
+
+struct PhysicalRowProjection
+{
+  PhysicalRowProjection(CoreTableStatement statement, const ObTableSchema &schema, ObIAllocator &arena)
+      : writer(statement, schema, columns, arena) {}
+  ObSEArray<uint64_t, 16> columns;
+  ObDatumRow row;
+  CoreTableRowWriter writer;
+};
+
+int write_projected_batch(CoreTableStatement statement, const table_access::CatalogRowBatch &batch,
+    rust::Slice<const table_access::WriteProjection> targets)
+{
+  const auto &schema = batch.schema;
+  const auto &rows = batch.rows;
+  if (targets.empty() || targets[0].table != schema.get_table_id() || batch.selection.empty()
+      || batch.rows_per_statement <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
   int ret = OB_SUCCESS;
   ObSEArray<ObColDesc, 72> descriptors;
   ObSEArray<uint64_t, 72> columns;
@@ -719,34 +778,98 @@ int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline, c
         field_slots.at(slot) = i;
       }
     }
+    if (targets[0].slots.size() != static_cast<size_t>(columns.count())) {
+      return OB_ERR_UNEXPECTED;
+    }
+    ObArenaAllocator arena("CatalogBoot");
     ObArenaAllocator values("CatalogField");
-    if (OB_SUCC(ret)) {
-      ret = write_bootstrap_rows(tx, deadline, schema, columns, rows.count(), indexes, rows_per_statement,
-          [&](int64_t index, int64_t now, ObStorageDatum *data) {
-        const auto &row = rows.at(index);
-        if (row.count != shape.count) {
+    using Slot = std::optional<PhysicalRowProjection>;
+    std::unique_ptr<Slot[]> sinks(new (std::nothrow) Slot[targets.size()]);
+    if (sinks == nullptr) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    for (size_t i = 0; OB_SUCC(ret) && i < targets.size(); ++i) {
+      const auto &target = targets[i];
+      const ObTableSchema *physical = nullptr;
+      for (int64_t t = 0; physical == nullptr && t < batch.catalog.count(); ++t) {
+        if (batch.catalog.at(t).get_table_id() == target.table) {
+          physical = &batch.catalog.at(t);
+        }
+      }
+      if (physical == nullptr || target.slots.empty()) {
+        return OB_ERR_UNEXPECTED;
+      }
+      auto &sink = sinks[i].emplace(statement, *physical, arena);
+      for (const size_t slot : target.slots) {
+        if (slot >= static_cast<size_t>(columns.count())) {
           return OB_ERR_UNEXPECTED;
         }
-        int result = OB_SUCCESS;
-        values.reuse();
-        for (int64_t i = 0; OB_SUCCESS == result && i < definitions.count(); ++i) {
-          const auto &column = *definitions.at(i);
-          const int64_t field = field_slots.at(i);
-          if (field >= 0 && row.fields[field].name != shape.fields[field].name) {
-            result = OB_ERR_UNEXPECTED;
-          } else {
-            const ObObj &value = field < 0 ? column.get_cur_default_value() : row.fields[field].value;
-            result = encode_catalog_value(column, value, now, values, data[i]);
-            if (OB_SUCCESS != result) {
-              LOG_WARN("encode bootstrap catalog value failed", KR(result), K(column), K(value));
-            }
+        const auto id = columns.at(slot);
+        const auto *column = physical->get_column_schema(id);
+        if (column == nullptr || column->get_meta_type() != definitions.at(slot)->get_meta_type()) {
+          return OB_NOT_SUPPORTED;
+        } else if (OB_FAIL(sink.columns.push_back(id))) {
+          return ret;
+        }
+      }
+      if (OB_FAIL(sink.row.init(arena, sink.columns.count()))) {
+      } else if (OB_FAIL(sink.writer.prepare(OB_CORE_SCHEMA_VERSION))) {
+      }
+    }
+    int64_t now = 0;
+    for (int64_t r = 0; OB_SUCC(ret) && r < batch.selection.count(); ++r) {
+      const auto ordinal = batch.selection.at(r);
+      if (ordinal < 0 || ordinal >= rows.count()) {
+        return OB_INVALID_ARGUMENT;
+      }
+      const auto &row = rows.at(ordinal);
+      if (row.count != shape.count) {
+        return OB_ERR_UNEXPECTED;
+      }
+      if (r % batch.rows_per_statement == 0) {
+        now = ObTimeUtility::current_time();
+      }
+      values.reuse();
+      auto *data = sinks[0]->row.storage_datums_;
+      for (int64_t i = 0; OB_SUCC(ret) && i < definitions.count(); ++i) {
+        const auto &column = *definitions.at(i);
+        const int64_t field = field_slots.at(i);
+        if (field >= 0 && row.fields[field].name != shape.fields[field].name) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          const ObObj &value = field < 0 ? column.get_cur_default_value() : row.fields[field].value;
+          ret = encode_catalog_value(column, value, now, values, data[i]);
+        }
+      }
+      for (size_t i = 0; OB_SUCC(ret) && i < targets.size(); ++i) {
+        auto &sink = *sinks[i];
+        if (i != 0) {
+          const auto &slots = targets[i].slots;
+          for (size_t j = 0; j < slots.size(); ++j) {
+            sink.row.storage_datums_[j] = data[slots[j]];
           }
         }
-        return result;
-      });
+        ret = sink.writer.insert(sink.row);
+      }
     }
   }
   return ret;
+}
+} // namespace
+
+int insert_bootstrap_catalog_rows(const ObIArray<ObTableSchema> &catalog, const ObTableSchema &schema,
+    const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement)
+{
+  return submit_catalog_rows(nullptr, {catalog, schema, rows, indexes, rows_per_statement});
+}
+
+int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline,
+    const ObIArray<ObTableSchema> &catalog, const ObTableSchema &schema,
+    const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement)
+{
+  return with_catalog_statement(tx, deadline, [&](table_access::EngineStatement &statement) {
+    return submit_catalog_rows(&statement, {catalog, schema, rows, indexes, rows_per_statement});
+  });
 }
 
 namespace
@@ -1396,6 +1519,12 @@ int read_table_definition(uint64_t table_id, ObTableSchema &schema)
 uint64_t first_mapped_tablet_id() noexcept
 {
   return ObTabletID::MIN_USER_TABLET_ID;
+}
+
+int32_t EngineStatement::insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept
+{
+  touched_storage_ = true;
+  return write_projected_batch({tx_, snapshot_, deadline_}, batch, targets);
 }
 
 int32_t EngineStatement::insert_tuple(uint64_t table_id, int64_t version,

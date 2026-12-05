@@ -29,6 +29,8 @@ class ObTxReadSnapshot;
 
 namespace oceanbase::table_access
 {
+struct CatalogRowBatch;
+struct WriteProjection;
 struct ColumnName;
 struct WriteField;
 struct ReadKey;
@@ -61,6 +63,7 @@ public:
       int64_t deadline, bool &touched_storage)
       : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage) {}
   int64_t deadline_micros() const noexcept { return deadline_; }
+  int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
   int32_t insert_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
   int32_t visit_rows(uint64_t table_id, rust::Slice<const ColumnName> fields,
       const ReadKey &key, RowVisitor &visitor) const noexcept;

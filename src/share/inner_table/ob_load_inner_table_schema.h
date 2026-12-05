@@ -113,11 +113,12 @@ private:
 int insert_bootstrap_ddl_operations(DdlJournalVersions versions,
     const common::ObArrayWrap<DdlOperationBootstrapRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
-int insert_bootstrap_catalog_rows(const schema::ObTableSchema &schema,
-    const common::ObArrayWrap<BootstrapCatalogRow> &rows,
+int insert_bootstrap_catalog_rows(const common::ObIArray<schema::ObTableSchema> &catalog,
+    const schema::ObTableSchema &schema, const common::ObArrayWrap<BootstrapCatalogRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
 
 int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline,
+    const common::ObIArray<schema::ObTableSchema> &catalog,
     const schema::ObTableSchema &schema, const common::ObArrayWrap<BootstrapCatalogRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);
 
@@ -132,11 +133,12 @@ public:
     : inner_table_id_(OB_ALL_DDL_OPERATION_TID), table_ids_(table_ids), row_count_(count),
       journal_versions_(versions), ddl_rows_(rows) {}
   DdlJournalVersions journal_versions() const { return journal_versions_; }
-  ObLoadInnerTableSchemaInfo(uint64_t table_id, const schema::ObTableSchema &schema,
-      const uint64_t *table_ids, const BootstrapCatalogRow *rows, int64_t count)
-    : inner_table_id_(table_id), table_ids_(table_ids), row_count_(count), schema_(&schema), catalog_rows_(rows) {}
+  ObLoadInnerTableSchemaInfo(uint64_t table_id, const common::ObIArray<schema::ObTableSchema> &catalog,
+      const schema::ObTableSchema &schema, const uint64_t *table_ids, const BootstrapCatalogRow *rows, int64_t count)
+    : inner_table_id_(table_id), table_ids_(table_ids), row_count_(count), catalog_(&catalog), schema_(&schema), catalog_rows_(rows) {}
   uint64_t get_inner_table_id() const { return inner_table_id_; }
   uint64_t get_source_table_id(int64_t index) const { return table_ids_[index]; }
+  const common::ObIArray<schema::ObTableSchema> *get_catalog() const { return catalog_; }
   const schema::ObTableSchema *get_schema() const { return schema_; }
   common::ObArrayWrap<CoreTableBootstrapRow> get_core_rows() const { return {core_rows_, row_count_}; }
   common::ObArrayWrap<DdlOperationBootstrapRow> get_ddl_rows() const { return {ddl_rows_, row_count_}; }
@@ -148,6 +150,7 @@ private:
   const uint64_t *table_ids_ = nullptr;
   int64_t row_count_ = 0;
   const CoreTableBootstrapRow *core_rows_ = nullptr;
+  const common::ObIArray<schema::ObTableSchema> *catalog_ = nullptr;
   const schema::ObTableSchema *schema_ = nullptr;
   DdlJournalVersions journal_versions_;
   const DdlOperationBootstrapRow *ddl_rows_ = nullptr;

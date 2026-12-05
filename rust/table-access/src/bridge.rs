@@ -57,6 +57,17 @@ pub(crate) mod ffi {
         bytes: &'a [u8],
     }
 
+    struct IndexShape {
+        table: u64,
+        ordinary_local: bool,
+        columns: Vec<u64>,
+    }
+
+    struct WriteProjection {
+        table: u64,
+        slots: Vec<usize>,
+    }
+
     struct JournalEntry<'a> {
         version: i64,
         kind: i64,
@@ -168,6 +179,12 @@ pub(crate) mod ffi {
         fn descriptor(self: &EngineTransaction) -> *mut ObTxDesc;
         fn first_mapped_tablet_id() -> u64;
         type EngineStatement;
+        type CatalogRowBatch;
+        fn insert_catalog_rows(
+            self: Pin<&mut EngineStatement>,
+            batch: &CatalogRowBatch,
+            targets: &[WriteProjection],
+        ) -> i32;
         type EngineCell;
         type TimestampSource;
         fn begin_transaction(
@@ -254,6 +271,19 @@ pub(crate) mod ffi {
         fn read_trigger_ids(owner: u64, version: i64, ids: &mut Vec<u64>) -> i32;
         fn read_user_history(version: i64, ids: &[u64], rows: &mut Vec<UserRecord>) -> i32;
         fn read_database_history(version: i64, ids: &[u64], rows: &mut Vec<DatabaseRecord>) -> i32;
+        fn load_catalog_rows(
+            batch: &CatalogRowBatch,
+            table: u64,
+            columns: &[u64],
+            indexes: &[IndexShape],
+        ) -> i32;
+        fn load_catalog_rows_in(
+            engine: Pin<&mut EngineStatement>,
+            batch: &CatalogRowBatch,
+            table: u64,
+            columns: &[u64],
+            indexes: &[IndexShape],
+        ) -> i32;
         fn append_initial_operations(
             data_version: i64,
             index_version: i64,
@@ -508,6 +538,67 @@ impl<'a> From<&ffi::JournalEntry<'a>> for crate::catalog::DdlOperation<'a> {
             sql: row.sql,
         }
     }
+}
+
+fn store_catalog_rows(
+    statement: &mut crate::Statement<'_>,
+    batch: &ffi::CatalogRowBatch,
+    table: u64,
+    columns: &[u64],
+    indexes: &[ffi::IndexShape],
+) -> Result<()> {
+    use crate::catalog_insert::{insert_projections, IndexColumns};
+    let plan = insert_projections(
+        table,
+        columns,
+        indexes.iter().map(|i| IndexColumns {
+            table: i.table,
+            ordinary_local: i.ordinary_local,
+            columns: &i.columns,
+        }),
+    )?;
+    let physical: Vec<_> = plan
+        .into_iter()
+        .map(|p| ffi::WriteProjection {
+            table: p.table,
+            slots: p.slots,
+        })
+        .collect();
+    checked(
+        statement
+            .engine
+            .as_mut()
+            .insert_catalog_rows(batch, &physical),
+    )
+}
+
+fn load_catalog_rows(
+    batch: &ffi::CatalogRowBatch,
+    table: u64,
+    columns: &[u64],
+    indexes: &[ffi::IndexShape],
+) -> i32 {
+    write_transaction(|statement| store_catalog_rows(statement, batch, table, columns, indexes))
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn load_catalog_rows_in(
+    engine: Pin<&mut ffi::EngineStatement>,
+    batch: &ffi::CatalogRowBatch,
+    table: u64,
+    columns: &[u64],
+    indexes: &[ffi::IndexShape],
+) -> i32 {
+    store_catalog_rows(
+        &mut crate::Statement { engine },
+        batch,
+        table,
+        columns,
+        indexes,
+    )
+    .err()
+    .map_or(0, Error::code)
 }
 
 fn append_initial_operations(
