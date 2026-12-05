@@ -27,6 +27,7 @@ mod training_registry;
 mod vsag;
 
 pub use budget::{MemoryBudget, Reservation};
+pub use build_helper::{BuildHelperConfig, BuildHelperKind, VectorBuildHelper};
 pub use cache::{CacheConfig, CacheKind, CacheStatus, IvfCentroidCache};
 pub use memdata::{IndexMemData, ReadPath, VidBound};
 pub use resource::ResourceManager;
@@ -60,7 +61,7 @@ impl CancellationToken {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Error {
     InvalidConfiguration(&'static str),
     DimensionMismatch { expected: usize, actual: usize },

@@ -48,19 +48,6 @@ namespace storage
 
 class ObTabletSliceWriter;
 
-template<typename HelperType>
-int get_spec_ivf_helper(ObIvfBuildHelper *ihelper, HelperType *&helper)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(ihelper)) {
-    ret = OB_INVALID_ARGUMENT;
-    STORAGE_LOG(WARN, "invalid arguments", K(ret), KP(ihelper));
-  } else {
-    helper = reinterpret_cast<HelperType *>(ihelper);
-  }
-  return ret;
-}
-
 struct ObVectorIndexTabletContext
 {
 public:
@@ -214,7 +201,7 @@ private:
   ObVectorIndexAlgorithmType index_type_;
   int32_t center_id_col_idx_;
   int32_t center_vector_col_idx_;
-  ObIvfFlatBuildHelper *helper_;
+  ObIvfBuildHelper *helper_;
 };
 
 class ObIVFSq8MetaRowIterator : public ObIVFBaseRowIterator
@@ -232,7 +219,7 @@ public:
 private:
   int32_t meta_id_col_idx_;
   int32_t meta_vector_col_idx_;
-  ObIvfSq8BuildHelper *helper_;
+  ObIvfBuildHelper *helper_;
 };
 
 class ObIVFPqRowIterator : public ObIVFBaseRowIterator
@@ -251,7 +238,7 @@ private:
   int32_t pq_center_id_col_idx_;
   int32_t pq_center_vector_col_idx_;
   int64_t vec_dim_;
-  ObIvfPqBuildHelper *helper_;
+  ObIvfBuildHelper *helper_;
 };
 
 class ObVectorIndexBaseOperator : public ObPipelineOperator

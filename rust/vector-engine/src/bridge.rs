@@ -13,12 +13,13 @@
 // limitations under the License.
 
 use crate::{
-    CacheConfig, CacheKind, CacheStatus, CancellationToken, CenterConfig, Distance, Error,
-    IndexConfig, IndexMemData, IndexType, IvfCentroidCache, PqConfig, ReadPath, RefineType,
-    ResourceManager, Result, SearchFilter, SearchOptions, SparseBatch, SparseSearchOptions,
-    Sq8Metadata, Sq8Trainer, Trainer, TrainingOutput, TrainingSpec, VidBound, VsagErrorKind,
-    VsagIndex, VsagResult,
-    build_helper::{BuildHelperRegistry, VectorBuildHelper},
+    CacheConfig, CacheKind, CacheStatus, Distance, Error, IndexConfig, IndexMemData, IndexType,
+    IvfCentroidCache, ReadPath, RefineType, ResourceManager, Result, SearchFilter, SearchOptions,
+    SparseBatch, SparseSearchOptions, VidBound, VsagErrorKind, VsagIndex, VsagResult,
+    build_helper::{
+        BuildHelperConfig as NativeBuildHelperConfig, BuildHelperKind, BuildHelperRegistry,
+        VectorBuildHelper,
+    },
     runtime::{HostLease, IndexRegistry, RegistryKind, RegistrySnapshot},
 };
 use std::sync::Arc;
@@ -94,26 +95,24 @@ pub(crate) mod ffi {
         Cosine,
     }
 
-    #[derive(Clone, Copy)]
-    struct CenterTrainerConfig {
-        resource_group: u64,
-        dim: usize,
-        lists: usize,
-        samples_per_list: usize,
-        distance: BridgeDistance,
-        memory_limit: u64,
-        seed: u64,
+    enum BuildHelperKind {
+        Flat,
+        Sq8,
+        Pq,
     }
 
     #[derive(Clone, Copy)]
-    struct PqTrainerConfig {
+    struct BuildHelperConfig {
+        kind: BuildHelperKind,
         resource_group: u64,
-        dim: usize,
+        lists: usize,
+        samples_per_list: usize,
+        distance: BridgeDistance,
         subspaces: usize,
         nbits: u32,
-        samples_per_list: usize,
         max_threads: usize,
         memory_limit: u64,
+        parallel_memory_required: u64,
         seed: u64,
     }
 
@@ -148,7 +147,6 @@ pub(crate) mod ffi {
         type VsagStream;
         fn release_vector_adapter(adapter: usize);
         fn release_vector_build_helper(helper: usize);
-        fn initialize_vector_build_helper(helper: usize, dim: usize) -> i32;
 
         fn new_vsag_backend(
             name: &str,
@@ -251,7 +249,6 @@ pub(crate) mod ffi {
     }
 
     extern "Rust" {
-        type TrainerHandle;
         type IvfCacheHandle;
         type VsagIndexHandle;
         type VectorRuntime;
@@ -322,8 +319,6 @@ pub(crate) mod ffi {
         fn adapter(self: &VectorAdapterLease) -> usize;
         fn new_vector_build_helper() -> Box<VectorBuildHelper>;
         fn new_vector_build_helper_lease(helper: usize) -> Box<VectorBuildHelperLease>;
-        fn initialize(self: &VectorBuildHelper, host: usize, dim: usize) -> i32;
-        fn is_initialized(self: &VectorBuildHelper) -> bool;
         fn put_build_helper(
             self: &VectorRuntime,
             tablet_id: u64,
@@ -340,20 +335,21 @@ pub(crate) mod ffi {
         fn clear_build_helpers(self: &VectorRuntime);
         fn helper(self: &VectorBuildHelperLease) -> usize;
 
-        fn new_center_trainer(
-            config: CenterTrainerConfig,
-            status: &mut Status,
-        ) -> Box<TrainerHandle>;
-        fn new_pq_trainer(config: PqTrainerConfig, status: &mut Status) -> Box<TrainerHandle>;
-        fn new_sq8_trainer(
-            resource_group: u64,
-            dim: usize,
-            memory_limit: u64,
-            status: &mut Status,
-        ) -> Box<TrainerHandle>;
-        fn append(self: &mut TrainerHandle, vector: &[f32]) -> Status;
-        fn build(self: &mut TrainerHandle, thread_limit: usize) -> Status;
-        fn cancel(self: &TrainerHandle);
+        fn configure_build_helper(helper: &VectorBuildHelper, config: BuildHelperConfig) -> Status;
+        fn initialize_build_helper(helper: &VectorBuildHelper, dim: usize) -> Status;
+        fn initialized(self: &VectorBuildHelper) -> bool;
+        fn append_build_helper(helper: &mut VectorBuildHelper, vector: &[f32]) -> Status;
+        fn select_thread_limit(self: &VectorBuildHelper, free_memory: u64) -> usize;
+        fn build_build_helper(helper: &mut VectorBuildHelper, thread_limit: usize) -> Status;
+        fn cancel(self: &VectorBuildHelper);
+        fn task_count(self: &VectorBuildHelper) -> usize;
+        fn dim(self: &VectorBuildHelper) -> usize;
+        fn is_empty(self: &VectorBuildHelper) -> bool;
+        fn center_count(self: &VectorBuildHelper) -> usize;
+        fn total_center_count(self: &VectorBuildHelper) -> usize;
+        fn center_dim(self: &VectorBuildHelper) -> usize;
+        fn build_helper_center(helper: &VectorBuildHelper, index: usize) -> &[f32];
+        fn build_helper_sq8_metadata(helper: &VectorBuildHelper, row: usize) -> &[f32];
         fn cancel_training(resource_group: u64);
         fn reserve_vector_memory(resource_group: u64, memory_limit: u64, bytes: u64) -> bool;
         fn release_vector_memory(resource_group: u64, bytes: u64) -> bool;
@@ -375,12 +371,6 @@ pub(crate) mod ffi {
         fn set_idle(self: &IvfCacheHandle);
         fn center_prefix(self: &IvfCacheHandle) -> u64;
         fn set_center_prefix(self: &IvfCacheHandle, center_prefix: u64);
-        fn is_empty(self: &TrainerHandle) -> bool;
-        fn center_set_count(self: &TrainerHandle) -> usize;
-        fn center_count(self: &TrainerHandle, set_index: usize) -> usize;
-        fn center_dim(self: &TrainerHandle, set_index: usize) -> usize;
-        fn center(self: &TrainerHandle, set_index: usize, center_index: usize) -> &[f32];
-        fn sq8_metadata(self: &TrainerHandle, row: usize) -> &[f32];
         fn new_vsag_index(
             config: VsagIndexConfig,
             allocator: usize,
@@ -531,14 +521,50 @@ fn new_vector_build_helper() -> Box<VectorBuildHelper> {
     Box::new(VectorBuildHelper::new())
 }
 
-impl VectorBuildHelper {
-    fn initialize(&self, host: usize, dim: usize) -> i32 {
-        self.initialize_with(|| ffi::initialize_vector_build_helper(host, dim))
-    }
+fn configure_build_helper(helper: &VectorBuildHelper, config: ffi::BuildHelperConfig) -> Status {
+    let kind = match config.kind {
+        ffi::BuildHelperKind::Flat => BuildHelperKind::Flat,
+        ffi::BuildHelperKind::Sq8 => BuildHelperKind::Sq8,
+        ffi::BuildHelperKind::Pq => BuildHelperKind::Pq,
+        _ => {
+            return Status {
+                code: Code::InvalidConfiguration,
+            };
+        }
+    };
+    status(helper.configure(NativeBuildHelperConfig {
+        kind,
+        resource_group: config.resource_group,
+        lists: config.lists,
+        samples_per_list: config.samples_per_list,
+        distance: distance(config.distance),
+        subspaces: config.subspaces,
+        nbits: config.nbits,
+        max_threads: config.max_threads,
+        memory_limit: config.memory_limit,
+        parallel_memory_required: config.parallel_memory_required,
+        seed: config.seed,
+    }))
+}
 
-    fn is_initialized(&self) -> bool {
-        self.initialized()
-    }
+fn initialize_build_helper(helper: &VectorBuildHelper, dim: usize) -> Status {
+    status(helper.initialize(dim))
+}
+
+fn append_build_helper(helper: &mut VectorBuildHelper, vector: &[f32]) -> Status {
+    status(helper.append(vector))
+}
+
+fn build_build_helper(helper: &mut VectorBuildHelper, thread_limit: usize) -> Status {
+    status(helper.build(thread_limit))
+}
+
+fn build_helper_center(helper: &VectorBuildHelper, index: usize) -> &[f32] {
+    helper.center(index).unwrap_or(&[])
+}
+
+fn build_helper_sq8_metadata(helper: &VectorBuildHelper, row: usize) -> &[f32] {
+    helper.sq8_metadata(row).unwrap_or(&[])
 }
 
 impl VectorAdapterLease {
@@ -1279,104 +1305,6 @@ impl IvfCacheHandle {
     }
 }
 
-pub struct TrainerHandle {
-    resource_group: Option<u64>,
-    cancellation: CancellationToken,
-    trainer: Option<Trainer>,
-    sq8: Option<Sq8Trainer>,
-    output: Option<TrainingOutput>,
-    metadata: Option<Sq8Metadata>,
-}
-
-impl TrainerHandle {
-    fn append(&mut self, vector: &[f32]) -> Status {
-        let result = if let Some(trainer) = &mut self.trainer {
-            trainer.append(vector)
-        } else if let Some(sq8) = &mut self.sq8 {
-            sq8.append(vector)
-        } else {
-            Err(Error::InvalidConfiguration(
-                "training has already been built",
-            ))
-        };
-        status(result)
-    }
-
-    fn build(&mut self, thread_limit: usize) -> Status {
-        let result = if let Some(trainer) = self.trainer.take() {
-            trainer
-                .train_with_thread_limit(thread_limit)
-                .map(|output| self.output = Some(output))
-        } else if let Some(sq8) = self.sq8.take() {
-            sq8.train().map(|metadata| self.metadata = Some(metadata))
-        } else {
-            Err(Error::InvalidConfiguration(
-                "training has already been built",
-            ))
-        };
-        status(result)
-    }
-
-    fn cancel(&self) {
-        self.cancellation.cancel();
-    }
-
-    fn is_empty(&self) -> bool {
-        self.trainer.as_ref().map_or_else(
-            || self.sq8.as_ref().is_none_or(Sq8Trainer::is_empty),
-            |trainer| trainer.sample_count() == 0,
-        )
-    }
-
-    fn center_set(&self, set_index: usize) -> Option<&crate::CenterSet> {
-        self.output.as_ref()?.center_sets().get(set_index)
-    }
-
-    fn center_set_count(&self) -> usize {
-        self.output
-            .as_ref()
-            .map_or(0, |output| output.center_sets().len())
-    }
-
-    fn center_count(&self, set_index: usize) -> usize {
-        self.center_set(set_index).map_or(0, crate::CenterSet::len)
-    }
-
-    fn center_dim(&self, set_index: usize) -> usize {
-        self.center_set(set_index).map_or(0, crate::CenterSet::dim)
-    }
-
-    fn center(&self, set_index: usize, center_index: usize) -> &[f32] {
-        self.center_set(set_index)
-            .and_then(|centers| centers.get(center_index))
-            .unwrap_or(&[])
-    }
-
-    fn sq8_metadata(&self, row: usize) -> &[f32] {
-        let Some(metadata) = self
-            .metadata
-            .as_ref()
-            .or_else(|| self.output.as_ref().and_then(TrainingOutput::sq8_metadata))
-        else {
-            return &[];
-        };
-        match row {
-            0 => metadata.minimum(),
-            1 => metadata.maximum(),
-            2 => metadata.step(),
-            _ => &[],
-        }
-    }
-}
-
-impl Drop for TrainerHandle {
-    fn drop(&mut self) {
-        if let Some(resource_group) = self.resource_group {
-            crate::training_registry::unregister(resource_group, &self.cancellation);
-        }
-    }
-}
-
 fn status(result: Result<()>) -> Status {
     let code = match result {
         Ok(()) => Code::Ok,
@@ -1442,91 +1370,8 @@ fn normalize_memory_limit(limit: u64) -> Option<u64> {
     (limit != 0).then_some(limit)
 }
 
-fn new_center_trainer(
-    bridge_config: ffi::CenterTrainerConfig,
-    status: &mut Status,
-) -> Box<TrainerHandle> {
-    let cancellation = CancellationToken::default();
-    crate::training_registry::register(bridge_config.resource_group, &cancellation);
-    let config = CenterConfig {
-        dim: bridge_config.dim,
-        lists: bridge_config.lists,
-        samples_per_list: bridge_config.samples_per_list,
-        distance: distance(bridge_config.distance),
-    };
-    let (trainer, new_status) = constructor_status(Trainer::with_cancellation(
-        TrainingSpec::Flat(config),
-        bridge_config.seed,
-        ResourceManager::global().budget(
-            bridge_config.resource_group,
-            normalize_memory_limit(bridge_config.memory_limit),
-        ),
-        cancellation.clone(),
-    ));
-    *status = new_status;
-    Box::new(TrainerHandle {
-        resource_group: Some(bridge_config.resource_group),
-        cancellation,
-        trainer,
-        sq8: None,
-        output: None,
-        metadata: None,
-    })
-}
-
-fn new_pq_trainer(bridge_config: ffi::PqTrainerConfig, status: &mut Status) -> Box<TrainerHandle> {
-    let cancellation = CancellationToken::default();
-    crate::training_registry::register(bridge_config.resource_group, &cancellation);
-    let config = PqConfig {
-        dim: bridge_config.dim,
-        subspaces: bridge_config.subspaces,
-        nbits: bridge_config.nbits,
-        samples_per_list: bridge_config.samples_per_list,
-        max_threads: bridge_config.max_threads,
-    };
-    let (trainer, new_status) = constructor_status(Trainer::with_cancellation(
-        TrainingSpec::Pq(config),
-        bridge_config.seed,
-        ResourceManager::global().budget(
-            bridge_config.resource_group,
-            normalize_memory_limit(bridge_config.memory_limit),
-        ),
-        cancellation.clone(),
-    ));
-    *status = new_status;
-    Box::new(TrainerHandle {
-        resource_group: Some(bridge_config.resource_group),
-        cancellation,
-        trainer,
-        sq8: None,
-        output: None,
-        metadata: None,
-    })
-}
-
 fn cancel_training(resource_group: u64) {
     crate::training_registry::cancel(resource_group);
-}
-
-fn new_sq8_trainer(
-    resource_group: u64,
-    dim: usize,
-    memory_limit: u64,
-    status: &mut Status,
-) -> Box<TrainerHandle> {
-    let (sq8, new_status) = constructor_status(Sq8Trainer::new(
-        dim,
-        ResourceManager::global().budget(resource_group, normalize_memory_limit(memory_limit)),
-    ));
-    *status = new_status;
-    Box::new(TrainerHandle {
-        resource_group: None,
-        cancellation: CancellationToken::default(),
-        trainer: None,
-        sq8,
-        output: None,
-        metadata: None,
-    })
 }
 
 fn reserve_vector_memory(resource_group: u64, memory_limit: u64, bytes: u64) -> bool {

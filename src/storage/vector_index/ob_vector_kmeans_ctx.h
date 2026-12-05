@@ -31,134 +31,43 @@ struct ObInsertMonitor;
 }
 namespace share {
 
-// Transitional host adapter. Sampling, training, scheduling and result storage
-// belong to the Rust engine; this class only translates OceanBase status codes.
-class ObKmeansExecutor
-{
-public:
-  ObKmeansExecutor()
-    : is_inited_(false), is_pq_(false), max_sample_count_(0), sample_dim_(0), pq_m_size_(1), trainer_()
-  {}
-
-  int init(const int64_t lists,
-           const int64_t samples_per_nlist,
-           const int64_t dim,
-           ObVectorIndexDistAlgorithm dist_algo,
-           const int64_t pq_m_size,
-           const uint64_t resource_group,
-           const int64_t memory_limit,
-           const int64_t max_threads);
-  int append_sample_vector(float *vector);
-  int build();
-  int build(storage::ObInsertMonitor *insert_monitor);
-  int build_with_threads(const int64_t thread_limit, storage::ObInsertMonitor *insert_monitor);
-  void cancel();
-
-  int64_t get_max_sample_count() const { return max_sample_count_; }
-  bool is_empty() const;
-  int64_t get_centers_count() const;
-  int64_t get_total_centers_count() const;
-  int64_t get_centers_count_per_kmeans() const;
-  int64_t get_centers_dim() const;
-  int get_center(const int64_t pos, float *&center_vector) const;
-
-  VIRTUAL_TO_STRING_KV(K_(is_inited), K_(is_pq), K_(max_sample_count), K_(sample_dim), K_(pq_m_size));
-
-private:
-  bool is_inited_;
-  bool is_pq_;
-  int64_t max_sample_count_;
-  int64_t sample_dim_;
-  int64_t pq_m_size_;
-  std::optional<rust::Box<vector_engine::TrainerHandle>> trainer_;
-
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObKmeansExecutor);
-};
-
-using ObSingleKmeansExecutor = ObKmeansExecutor;
-using ObMultiKmeansExecutor = ObKmeansExecutor;
-
 class ObIvfBuildHelper
 {
 public:
   explicit ObIvfBuildHelper(common::ObIAllocator *allocator)
   : allocator_(allocator),
-    param_(),
     ivf_build_mem_ctx_(nullptr),
     state_(vector_engine::new_vector_build_helper())
   {}
-  virtual ~ObIvfBuildHelper() { reset(); }
+  ~ObIvfBuildHelper() { reset(); }
   void reset();
-  virtual int init(ObString &init_str, lib::MemoryContext &parent_mem_ctx, uint64_t* all_vsag_use_mem);
+  int init(const schema::ObIndexType index_type,
+           ObString &init_str,
+           lib::MemoryContext &parent_mem_ctx,
+           uint64_t *all_vsag_use_mem);
   int init_ctx(int64_t dim);
-  virtual int init_kmeans_ctx(int64_t dim) = 0;
   ObIAllocator *get_allocator() { return allocator_; }
-
-  int64_t get_free_vector_mem_size();
-  OB_INLINE const ObVectorIndexParam &get_param() const { return param_; }
-  VIRTUAL_TO_STRING_KV(KP_(allocator), K_(param));
-
-protected:
-  common::ObIAllocator *allocator_;
-  ObVectorIndexParam param_;
-  ObIvfMemContext *ivf_build_mem_ctx_;
-  rust::Box<vector_engine::VectorBuildHelper> state_;
-};
-
-class ObIvfFlatBuildHelper : public ObIvfBuildHelper
-{
-public:
-  explicit ObIvfFlatBuildHelper(common::ObIAllocator *allocator)
-  : ObIvfBuildHelper(allocator), executor_(nullptr)
-  {}
-  virtual ~ObIvfFlatBuildHelper();
-  virtual int init_kmeans_ctx(const int64_t dim) override;
-  ObSingleKmeansExecutor *get_kmeans_ctx() { return executor_; }
-
-  TO_STRING_KV(KP_(allocator), KP_(executor), K_(param), KPC_(executor));
-private:
-  ObSingleKmeansExecutor *executor_;
-};
-
-class ObIvfSq8BuildHelper : public ObIvfBuildHelper
-{
-public:
-  explicit ObIvfSq8BuildHelper(common::ObIAllocator *allocator)
-  : ObIvfBuildHelper(allocator), dim_(0), trainer_()
-  {}
-  virtual ~ObIvfSq8BuildHelper() = default;
-  virtual int init_kmeans_ctx(const int64_t dim) override;
-  int update(const float *vector, int64_t dim);
+  int append_sample_vector(const float *vector, int64_t dim);
   int build();
-  int get_result(int row_pos, float *&vector) const;
-
-  TO_STRING_KV(K_(dim));
-private:
-  int64_t dim_;
-  std::optional<rust::Box<vector_engine::TrainerHandle>> trainer_;
-};
-
-class ObIvfPqBuildHelper : public ObIvfBuildHelper
-{
-public:
-  explicit ObIvfPqBuildHelper(common::ObIAllocator *allocator)
-  : ObIvfBuildHelper(allocator), executor_(nullptr)
-  {}
-  virtual ~ObIvfPqBuildHelper();
-  virtual int init_kmeans_ctx(const int64_t dim) override;
-  bool can_use_parallel();
-  ObMultiKmeansExecutor *get_kmeans_ctx() { return executor_; }
   int build(const common::ObTableID &table_id,
             const common::ObTabletID &tablet_id,
             storage::ObInsertMonitor *insert_monitor);
+  void cancel();
+  bool is_empty() const;
+  int64_t get_centers_count() const;
+  int64_t get_total_centers_count() const;
+  int64_t get_centers_count_per_kmeans() const;
+  int64_t get_centers_dim() const;
+  int get_center(int64_t pos, float *&center_vector) const;
+  int get_result(int row_pos, float *&vector) const;
+  TO_STRING_KV(KP_(allocator), KP_(ivf_build_mem_ctx));
 
-  TO_STRING_KV(KP_(allocator), KP_(executor), K_(param));
 private:
-  int64_t max_thread_count() const;
+  int64_t get_free_vector_mem_size();
 
-private:
-  ObMultiKmeansExecutor *executor_;
+  common::ObIAllocator *allocator_;
+  ObIvfMemContext *ivf_build_mem_ctx_;
+  rust::Box<vector_engine::VectorBuildHelper> state_;
 };
 
 class ObIvfBuildHelperGuard

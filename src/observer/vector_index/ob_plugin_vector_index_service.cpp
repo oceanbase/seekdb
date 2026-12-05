@@ -297,32 +297,13 @@ int ObPluginVectorIndexMgr::create_ivf_build_helper(
   int ret = OB_SUCCESS;
   ObIvfBuildHelper *tmp_ivf_build_helper = nullptr;
   void *helper_buff = nullptr;
-  if (INDEX_TYPE_VEC_IVFFLAT_CENTROID_LOCAL == type) {
-    if (OB_ISNULL(helper_buff = allocator.alloc(sizeof(ObIvfFlatBuildHelper)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_ivf_build_helper = new(helper_buff)ObIvfFlatBuildHelper(&allocator);
-      if (OB_FAIL(tmp_ivf_build_helper->init(vec_index_param, memory_context_, all_vsag_use_mem_))) {
-      }
-    }
-  } else if (INDEX_TYPE_VEC_IVFSQ8_META_LOCAL == type) {
-    if (OB_ISNULL(helper_buff = allocator.alloc(sizeof(ObIvfSq8BuildHelper)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_ivf_build_helper = new(helper_buff)ObIvfSq8BuildHelper(&allocator);
-      if (OB_FAIL(tmp_ivf_build_helper->init(vec_index_param, memory_context_, all_vsag_use_mem_))) {
-      }
-    }
-  } else if (INDEX_TYPE_VEC_IVFPQ_PQ_CENTROID_LOCAL == type) {
-    if (OB_ISNULL(helper_buff = allocator.alloc(sizeof(ObIvfPqBuildHelper)))) {
-      ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else {
-      tmp_ivf_build_helper = new(helper_buff)ObIvfPqBuildHelper(&allocator);
-      if (OB_FAIL(tmp_ivf_build_helper->init(vec_index_param, memory_context_, all_vsag_use_mem_))) {
-      }
-    }
+  if (OB_ISNULL(helper_buff = allocator.alloc(sizeof(ObIvfBuildHelper)))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    ret = OB_NOT_SUPPORTED;
+    tmp_ivf_build_helper = new(helper_buff)ObIvfBuildHelper(&allocator);
+    if (OB_FAIL(tmp_ivf_build_helper->init(
+            type, vec_index_param, memory_context_, all_vsag_use_mem_))) {
+    }
   }
   if (OB_SUCC(ret)) {
     if (OB_FAIL(set_ivf_build_helper_(key, tmp_ivf_build_helper))) {
