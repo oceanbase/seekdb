@@ -17,10 +17,13 @@
 #define USING_LOG_PREFIX TABLELOCK
 
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
+#include "lib/utility/ob_defer.h"
+#include "query/runtime/ob_request_time_guard.h"
 #include "share/rc/ob_server_runtime.h"
 #include "observer/ob_server.h"
 #include "observer/ob_inner_sql_connection.h"
-#include "observer/ob_inner_sql_result.h"
+#include "observer/omt/ob_server_runtime.h"
+#include "observer/omt/ob_server_runtime_controller.h"
 #include "storage/tablelock/ob_table_lock_service.h"
 
 
@@ -113,29 +116,16 @@ private:
       const obcall::ObInnerSQLTransmitArg &arg,
       observer::ObInnerSQLConnection *conn);
   template <typename Request>
-  int replace_lock_with_result(const Request &req, common::sqlclient::ObISQLConnection *conn);
-  template <typename Request>
   int replace_lock_(
       const Request &req,
-      observer::ObInnerSQLConnection *conn,
-      observer::ObInnerSQLResult &res);
-  int do_obj_lock_(
-      const ObLockRequest &arg,
-      obcall::ObInnerSQLTransmitArg::InnerSQLOperationType operation_type,
-      observer::ObInnerSQLConnection *conn,
-      observer::ObInnerSQLResult &res);
+      common::sqlclient::ObISQLConnection *conn);
+  template <typename Operation>
+  int with_lock_transaction(observer::ObInnerSQLConnection *conn, Operation operation);
   int handle_request_by_operation_type_(
       ObTxDesc &tx_desc,
       const ObTxParam &tx_param,
       const ObLockRequest &arg,
       obcall::ObInnerSQLTransmitArg::InnerSQLOperationType operation_type);
-  int request_lock_(
-      uint64_t table_id,
-      ObTabletID tablet_id,
-      ObTableLockMode lock_mode,
-      int64_t timeout_us,
-      obcall::ObInnerSQLTransmitArg::InnerSQLOperationType operation_type,
-      observer::ObInnerSQLConnection *conn);
   int request_lock_(
       const ObLockRequest &arg,
       obcall::ObInnerSQLTransmitArg::InnerSQLOperationType operation_type,
@@ -538,70 +528,26 @@ int ObInnerConnectionLockRuntime::unlock_obj(
   return ret;
 }
 
-template <typename Request>
-int ObInnerConnectionLockRuntime::replace_lock_with_result(
-    const Request &req,
-    common::sqlclient::ObISQLConnection *conn)
+int ObInnerConnectionLockRuntime::replace_lock(
+    const ObReplaceLockRequest &req, common::sqlclient::ObISQLConnection *conn)
 {
-  int ret = OB_SUCCESS;
-  observer::ObReqTimeGuard req_timeinfo_guard;
-  observer::ObInnerSQLConnection *inner_conn =
-      static_cast<observer::ObInnerSQLConnection *>(conn);
-
-  SMART_VAR(ObInnerSQLResult, res, inner_conn->get_session(),
-            inner_conn->get_sql_engine()->get_plan_cache_access_service(),
-            inner_conn->is_inner_session())
-  {
-    if (!inner_conn->is_in_trans()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(res.init())) {
-    } else if (OB_FAIL(replace_lock_(req, inner_conn, res))) {
-    }
-  }
-
-  return ret;
+  return replace_lock_(req, conn);
 }
 
 int ObInnerConnectionLockRuntime::replace_lock(
-      const ObReplaceLockRequest &req,
-      common::sqlclient::ObISQLConnection *conn)
+    const ObReplaceAllLocksRequest &req, common::sqlclient::ObISQLConnection *conn)
 {
-  return replace_lock_with_result(req, conn);
-}
-
-int ObInnerConnectionLockRuntime::replace_lock(const ObReplaceAllLocksRequest &req,
-                                            common::sqlclient::ObISQLConnection *conn)
-{
-  return replace_lock_with_result(req, conn);
+  return replace_lock_(req, conn);
 }
 
 template <typename Request>
-int ObInnerConnectionLockRuntime::replace_lock_(const Request &req,
-    observer::ObInnerSQLConnection *conn,
-    observer::ObInnerSQLResult &res)
+int ObInnerConnectionLockRuntime::replace_lock_(
+    const Request &req, common::sqlclient::ObISQLConnection *conn)
 {
-  int ret = OB_SUCCESS;
-  transaction::ObTxDesc *tx_desc = nullptr;
-
-  if (OB_ISNULL(conn)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(tx_desc = conn->get_session().get_tx_desc())) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("Invalid tx_desc");
-  } else {
-    transaction::ObTxParam tx_param;
-    tx_param.access_mode_ = transaction::ObTxAccessMode::RW;
-    tx_param.isolation_ = conn->get_session().get_tx_isolation();
-    conn->get_session().get_tx_timeout(tx_param.timeout_us_);
-    tx_param.lock_timeout_us_ = conn->get_session().get_trx_lock_timeout();
-
-    SERVER_MODULE_SCOPE {
-      if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::transaction::tablelock::ObTableLockService>()->replace_lock(*tx_desc, tx_param, req))) {
-      } else if (OB_FAIL(res.close())) {
-      }
-    }
-  }
-  return ret;
+  return with_lock_transaction(static_cast<observer::ObInnerSQLConnection *>(conn),
+      [&](ObTxDesc &tx, const ObTxParam &options) {
+        return share::server_service<ObTableLockService>()->replace_lock(tx, options, req);
+      });
 }
 
 int ObInnerConnectionLockRuntime::execute_write_sql(common::sqlclient::ObISQLConnection *conn,
@@ -636,33 +582,42 @@ int ObInnerConnectionLockRuntime::execute_read_sql(common::sqlclient::ObISQLConn
   return ret;
 }
 
-int ObInnerConnectionLockRuntime::do_obj_lock_(const ObLockRequest &arg,
-    const obcall::ObInnerSQLTransmitArg::InnerSQLOperationType operation_type,
-    observer::ObInnerSQLConnection *conn,
-    observer::ObInnerSQLResult &res)
+template <typename Operation>
+int ObInnerConnectionLockRuntime::with_lock_transaction(
+    observer::ObInnerSQLConnection *conn, Operation operation)
 {
+  observer::ObReqTimeGuard req_timeinfo_guard;
   int ret = OB_SUCCESS;
-  transaction::ObTxDesc *tx_desc = nullptr;
-
+  auto *controller = share::server_service<omt::ObServerRuntimeController>();
+  omt::ObServerRuntime *runtime = nullptr;
   if (OB_ISNULL(conn)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(tx_desc = conn->get_session().get_tx_desc())) {
-    ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("Invalid tx_desc");
+  } else if (!conn->is_in_trans()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_ISNULL(controller)) {
+    ret = OB_SERVER_RUNTIME_NOT_READY;
+  } else if (OB_FAIL(controller->lock_runtime(runtime))) {
+    if (ret == OB_IN_STOP_STATE) {
+      ret = OB_SERVER_RUNTIME_NOT_READY;
+    }
   } else {
-    transaction::ObTxParam tx_param;
-    tx_param.access_mode_ = transaction::ObTxAccessMode::RW;
-    tx_param.isolation_ = conn->get_session().get_tx_isolation();
-    conn->get_session().get_tx_timeout(tx_param.timeout_us_);
-    tx_param.lock_timeout_us_ = conn->get_session().get_trx_lock_timeout();
-
-    SERVER_MODULE_SCOPE {
-      if (OB_FAIL(handle_request_by_operation_type_(*tx_desc, tx_param, arg, operation_type))) {
+    DEFER(runtime->unlock());
+    auto &session = conn->get_session();
+    auto *tx = session.get_tx_desc();
+    if (OB_ISNULL(tx)) {
+      ret = OB_INVALID_ARGUMENT;
+      LOG_WARN("Invalid tx_desc");
+    } else {
+      ObTxParam options;
+      options.access_mode_ = transaction::ObTxAccessMode::RW;
+      options.isolation_ = session.get_tx_isolation();
+      session.get_tx_timeout(options.timeout_us_);
+      options.lock_timeout_us_ = session.get_trx_lock_timeout();
+      SERVER_MODULE_SCOPE {
+        ret = operation(*tx, options);
       }
-      if (OB_SUCC(ret) && OB_FAIL(res.close())) {
-      }
-    } // MTL_SWITCH
-  } // else
+    }
+  }
   return ret;
 }
 
@@ -670,76 +625,9 @@ int ObInnerConnectionLockRuntime::request_lock_(const ObLockRequest &arg,
     const obcall::ObInnerSQLTransmitArg::InnerSQLOperationType operation_type,
     observer::ObInnerSQLConnection *conn)
 {
-  int ret = OB_SUCCESS;
-  observer::ObReqTimeGuard req_timeinfo_guard;
-
-  SMART_VAR(ObInnerSQLResult, res, conn->get_session(),
-            conn->get_sql_engine()->get_plan_cache_access_service(),
-            conn->is_inner_session())
-  {
-    if (!conn->is_in_trans()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(res.init())) {
-    } else if (OB_FAIL(do_obj_lock_(arg, operation_type, conn, res))) {
-    }
-  }
-
-  return ret;
-}
-
-// for version 4.0
-int ObInnerConnectionLockRuntime::request_lock_(const uint64_t table_id, // as obj_id when lock_obj
-    const ObTabletID tablet_id, //just used when lock_tablet
-    const ObTableLockMode lock_mode,
-    const int64_t timeout_us,
-    const obcall::ObInnerSQLTransmitArg::InnerSQLOperationType operation_type,
-    observer::ObInnerSQLConnection *conn)
-{
-  int ret = OB_SUCCESS;
-  observer::ObReqTimeGuard req_timeinfo_guard;
-
-  SMART_VAR(ObInnerSQLResult, res, conn->get_session(),
-            conn->get_sql_engine()->get_plan_cache_access_service(),
-            conn->is_inner_session())
-  {
-    if (!conn->is_in_trans()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(res.init())) {
-    } else {
-        // we can safely rewrite the argument here, because it is only used local.
-        ObLockRequest *lock_arg = nullptr;
-        ObLockTableRequest lock_table_arg;
-        ObLockTabletRequest lock_tablet_arg;
-        switch (operation_type) {
-        case ObInnerSQLTransmitArg::OPERATION_TYPE_LOCK_TABLE: {
-          lock_arg = &lock_table_arg;
-          lock_table_arg.owner_id_.set_default();
-          lock_table_arg.lock_mode_ = lock_mode;
-          lock_table_arg.op_type_ = IN_TRANS_COMMON_LOCK;
-          lock_table_arg.timeout_us_ = timeout_us;
-          lock_table_arg.table_id_ = table_id;
-          break;
-        }
-        case ObInnerSQLTransmitArg::OPERATION_TYPE_LOCK_TABLET: {
-          lock_arg = &lock_tablet_arg;
-          lock_tablet_arg.owner_id_.set_default();
-          lock_tablet_arg.lock_mode_ = lock_mode;
-          lock_tablet_arg.op_type_ = IN_TRANS_COMMON_LOCK;
-          lock_tablet_arg.timeout_us_ = timeout_us;
-          lock_tablet_arg.table_id_ = table_id;
-          lock_tablet_arg.tablet_id_ = tablet_id;
-          break;
-        }
-        default:
-          LOG_WARN("operation_type is not expected", K(operation_type));
-          ret = OB_ERR_UNEXPECTED;
-        }
-        if (OB_SUCC(ret) && OB_FAIL(do_obj_lock_(*lock_arg, operation_type, conn, res))) {
-        }
-    }
-  }
-
-  return ret;
+  return with_lock_transaction(conn, [&](ObTxDesc &tx, const ObTxParam &options) {
+    return handle_request_by_operation_type_(tx, options, arg, operation_type);
+  });
 }
 
 int ObInnerConnectionLockRuntime::handle_request_by_operation_type_(
