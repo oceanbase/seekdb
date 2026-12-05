@@ -53,7 +53,7 @@ public:
   ObTimezoneMgr & operator=(const ObTimezoneMgr &) = delete;
 
   static ObTimezoneMgr &get_instance();
-  int init(common::ObMySQLProxy &sql_proxy);
+  int init();
   int start();
 
   // observer and liboblog get time-zone map with the following function.
@@ -61,8 +61,7 @@ public:
   int get_timezone(common::ObTZMapWrap &timezone_wrap,
                    common::ObTimeZoneInfoManager *&tz_info_mgr);
   bool is_inited() { return is_inited_; }
-  bool is_usable() { return usable_; }
-  void set_usable() { usable_ = true; }
+  bool is_usable() const { return tz_info_mgr_ != nullptr && tz_info_mgr_->is_usable(); }
 
   void stop();
   void wait();
@@ -71,14 +70,13 @@ public:
   int refresh_timezone_info();
   int schedule_retry();
 private:
-  int init_timezone(common::ObMySQLProxy &sql_proxy);
+  int init_timezone();
 private:
   ObTimezoneMgr();
   bool is_inited_;
   UpdateTimezoneTask update_task_;
   common::ObTimer timer_;
   common::ObTimeZoneInfoManager *tz_info_mgr_ = nullptr;
-  bool usable_;
 public:
   const uint64_t SLEEP_USECONDS = 5000000;
 };

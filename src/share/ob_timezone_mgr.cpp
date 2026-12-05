@@ -36,8 +36,7 @@ void ObTimezoneMgr::UpdateTimezoneTask::runTimerTask()
 ObTimezoneMgr::ObTimezoneMgr()
     : is_inited_(false),
       update_task_(this),
-      timer_(),
-      usable_(false)
+      timer_()
 {
 }
 
@@ -51,11 +50,11 @@ ObTimezoneMgr &ObTimezoneMgr::get_instance()
   return ob_timezone_mgr;
 }
 
-int ObTimezoneMgr::init(ObMySQLProxy &sql_proxy)
+int ObTimezoneMgr::init()
 {
   int ret = OB_SUCCESS;
   is_inited_ = true;
-  if (OB_FAIL(init_timezone(sql_proxy))) {
+  if (OB_FAIL(init_timezone())) {
   } else if (OB_FAIL(timer_.init("TimezoneMgr", ObMemAttr("TimezoneMgr")))) {
   }
   return ret;
@@ -89,7 +88,7 @@ void ObTimezoneMgr::destroy()
   ob_delete(tz_info_mgr_);
 }
 
-int ObTimezoneMgr::init_timezone(ObMySQLProxy &sql_proxy)
+int ObTimezoneMgr::init_timezone()
 {
   int ret = OB_SUCCESS;
   if (! is_inited_) {
@@ -97,7 +96,7 @@ int ObTimezoneMgr::init_timezone(ObMySQLProxy &sql_proxy)
   } else if (OB_NOT_NULL(tz_info_mgr_)) {
     ret = OB_INIT_TWICE;
   } else {
-    tz_info_mgr_ = OB_NEW(ObTimeZoneInfoManager, "Timezone", sql_proxy);
+    tz_info_mgr_ = OB_NEW(ObTimeZoneInfoManager, "Timezone");
     if (OB_ISNULL(tz_info_mgr_)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(tz_info_mgr_->init())) {

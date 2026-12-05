@@ -42,7 +42,22 @@ pub(crate) mod ffi {
         bytes: &'a [u8],
     }
 
+    struct TimeZoneTransition<'a> {
+        zone: usize,
+        name: &'a [u8],
+        timed: bool,
+        at: i64,
+        kind: i32,
+        offset: i32,
+        is_dst: bool,
+        abbreviation: &'a [u8],
+    }
+
     unsafe extern "C++" {
+        include!("rust/table-access/include/timezone.h");
+        type TimeZoneSink;
+        fn consume(self: &TimeZoneSink, record: &TimeZoneTransition) -> i32;
+
         include!("rust/table-access/include/engine.h");
         type EngineTransaction;
         type EngineStatement;
@@ -81,7 +96,7 @@ pub(crate) mod ffi {
     extern "Rust" {
         type RowVisitor<'a>;
         fn accept(self: &mut RowVisitor, cells: &[ReadCell]) -> i32;
-        fn latest_timezone_version(version: &mut i64) -> i32;
+        fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
         fn advance_integer_cell(
@@ -158,10 +173,22 @@ fn advance_watermark(
     publish(result, committed)
 }
 
-fn latest_timezone_version(version: &mut i64) -> i32 {
-    match crate::timezone::latest_version() {
-        Ok(value) => {
-            *version = value.unwrap_or(-1);
+fn load_timezone_transitions(loaded: i64, sink: &ffi::TimeZoneSink, version: &mut i64) -> i32 {
+    let refreshed = crate::timezone::visit_newer(loaded, |record| {
+        checked(sink.consume(&ffi::TimeZoneTransition {
+            zone: record.zone,
+            name: record.name,
+            timed: record.at.is_some(),
+            at: record.at.unwrap_or_default(),
+            kind: record.kind,
+            offset: record.offset,
+            is_dst: record.is_dst,
+            abbreviation: record.abbreviation,
+        }))
+    });
+    match refreshed {
+        Ok(current) => {
+            *version = current;
             0
         }
         Err(error) => error_code(error),

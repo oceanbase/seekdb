@@ -1739,7 +1739,7 @@ int ObServer::init_tz_info_mgr()
 {
   int ret = OB_SUCCESS;
 
-  if (OB_FAIL(timezone_mgr_.init(sql_proxy_))) {
+  if (OB_FAIL(timezone_mgr_.init())) {
   }
   return ret;
 }
