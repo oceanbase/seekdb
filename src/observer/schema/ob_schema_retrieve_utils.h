@@ -392,10 +392,6 @@ public:
                                       SCHEMA_TYPE &schema,    \
                                       bool &is_deleted);
   //for simple schema
-  FILL_SCHEMA_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
-  FILL_SCHEMA_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
-  FILL_SCHEMA_FUNC_DECLARE(package, ObSimplePackageSchema);
-  FILL_SCHEMA_FUNC_DECLARE(trigger, ObSimpleTriggerSchema);
   FILL_SCHEMA_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
 
   //for full schema

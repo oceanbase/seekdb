@@ -1557,6 +1557,116 @@ int ObServerSchemaService::add_sys_variable_schemas_to_cache(
 
 namespace
 {
+ObString history_string(const rust::Vec<uint8_t> &value)
+{
+  return ObString(static_cast<int32_t>(value.size()), reinterpret_cast<const char *>(value.data()));
+}
+
+template <typename Record, typename Schema, typename Read, typename Fill>
+int read_simple_history(int64_t version, ObIArray<Schema> &schemas, const ObArray<SchemaKey> *keys,
+    uint64_t SchemaKey::*id, Read read, Fill fill)
+{
+  rust::Vec<uint64_t> ids;
+  schemas.reset();
+  if (keys != nullptr) {
+    if (keys->empty()) { return OB_SUCCESS; }
+    ids.reserve(keys->count());
+    for (int64_t i = 0; i < keys->count(); ++i) {
+      ids.push_back(keys->at(i).*id);
+    }
+  }
+  rust::Vec<Record> rows;
+  const int read_status = read(version, {ids.data(), ids.size()}, rows);
+  ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
+  Schema schema(&arena);
+  int ret = OB_SUCCESS;
+  for (const auto &row : rows) {
+    schema.reset();
+    arena.reuse();
+    schema.set_schema_version(row.version);
+    if (OB_FAIL(fill(row, schema)) || OB_FAIL(schemas.push_back(schema))) {
+      return ret;
+    }
+  }
+  return read_status;
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleUserSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::UserRecord>(version, schemas, keys, &SchemaKey::user_id_,
+      table_access::read_user_history, [](const auto &row, ObSimpleUserSchema &schema) {
+        schema.set_user_id(row.id);
+        schema.set_type(row.kind);
+        const int ret = schema.set_user_name(history_string(row.name));
+        return ret == OB_SUCCESS ? schema.set_host(history_string(row.host)) : ret;
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleDatabaseSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::DatabaseRecord>(version, schemas, keys, &SchemaKey::database_id_,
+      table_access::read_database_history, [](const auto &row, ObSimpleDatabaseSchema &schema) {
+        schema.set_database_id(row.id);
+        return schema.set_database_name(history_string(row.name));
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleOutlineSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::OutlineRecord>(version, schemas, keys, &SchemaKey::outline_id_,
+      table_access::read_outline_history, [](const auto &row, ObSimpleOutlineSchema &schema) {
+        schema.set_outline_id(row.id);
+        schema.set_database_id(row.database);
+        schema.set_format_outline(row.formatted);
+        int ret = schema.set_name(history_string(row.name));
+        if (ret == OB_SUCCESS) ret = schema.set_signature(history_string(row.signature));
+        if (ret == OB_SUCCESS) ret = schema.set_sql_id(history_string(row.sql_id));
+        if (ret == OB_SUCCESS) ret = schema.set_format_sql_id(history_string(row.format_sql_id));
+        return ret;
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleRoutineSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::RoutineRecord>(version, schemas, keys, &SchemaKey::routine_id_,
+      table_access::read_routine_history, [](const auto &row, ObSimpleRoutineSchema &schema) {
+        schema.set_routine_id(row.id);
+        schema.set_database_id(row.database);
+        schema.set_package_id(row.package);
+        schema.set_overload(row.overload);
+        schema.set_routine_type(static_cast<ObRoutineType>(row.kind));
+        const int ret = schema.set_routine_name(history_string(row.name));
+        return ret == OB_SUCCESS ? schema.set_priv_user(history_string(row.privilege_user)) : ret;
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimplePackageSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::PackageRecord>(version, schemas, keys, &SchemaKey::package_id_,
+      table_access::read_package_history, [](const auto &row, ObSimplePackageSchema &schema) {
+        schema.set_package_id(row.id);
+        schema.set_database_id(row.database);
+        schema.set_type(static_cast<ObPackageType>(row.kind));
+        return schema.set_package_name(history_string(row.name));
+      });
+}
+
+int read_definition_history(int64_t version, ObIArray<ObSimpleTriggerSchema> &schemas,
+    const ObArray<SchemaKey> *keys = nullptr)
+{
+  return read_simple_history<table_access::TriggerRecord>(version, schemas, keys, &SchemaKey::trigger_id_,
+      table_access::read_trigger_history, [](const auto &row, ObSimpleTriggerSchema &schema) {
+        schema.set_trigger_id(row.id);
+        schema.set_database_id(row.database);
+        return schema.set_trigger_name(history_string(row.name));
+      });
+}
+
 template<typename Schema>
 int read_grant_history(int64_t version, ObIArray<Schema> &schemas, const ObArray<SchemaKey> *keys = nullptr)
 {
@@ -1673,13 +1783,37 @@ int ObServerSchemaService::fetch_increment_schemas(
     }\
   }
 
-  GET_BATCH_SCHEMAS(user, ObSimpleUserSchema, UserKeys);
-  GET_BATCH_SCHEMAS(database, ObSimpleDatabaseSchema, DatabaseKeys);
+  const auto load_changed_definitions = [&](const auto &changed, auto &schemas) {
+    schema_keys.reset();
+    int rc = convert_schema_keys_to_array(changed, schema_keys);
+    if (rc == OB_SUCCESS) {
+      lib::ob_sort(schema_keys.begin(), schema_keys.end(), SchemaKey::cmp_with_id);
+      rc = read_definition_history(schema_version, schemas, &schema_keys);
+      if (rc == OB_SUCCESS && schema_keys.count() != schemas.count()) {
+        rc = OB_ERR_UNEXPECTED;
+      }
+    }
+    return rc;
+  };
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_user_keys_, simple_incre_schemas.simple_user_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_database_keys_, simple_incre_schemas.simple_database_schemas_);
+  }
   GET_BATCH_SCHEMAS_WITH_ALLOCATOR(table, ObSimpleTableSchemaV2, TableKeys);
-  GET_BATCH_SCHEMAS(outline, ObSimpleOutlineSchema, OutlineKeys);
-  GET_BATCH_SCHEMAS(routine, ObSimpleRoutineSchema, RoutineKeys);
-  GET_BATCH_SCHEMAS(package, ObSimplePackageSchema, PackageKeys);
-  GET_BATCH_SCHEMAS(trigger, ObSimpleTriggerSchema, TriggerKeys);
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_outline_keys_, simple_incre_schemas.simple_outline_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_routine_keys_, simple_incre_schemas.simple_routine_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_package_keys_, simple_incre_schemas.simple_package_schemas_);
+  }
+  if (OB_SUCC(ret)) {
+    ret = load_changed_definitions(all_keys.new_trigger_keys_, simple_incre_schemas.simple_trigger_schemas_);
+  }
   const auto load_changed_grants = [&](const auto &changed, auto &grants) {
     schema_keys.reset();
     const int rc = convert_schema_keys_to_array(changed, schema_keys);
@@ -3001,20 +3135,14 @@ int ObServerSchemaService::refresh_runtime_full_schema(
 
       if (OB_FAIL(schema_service_->get_sys_variable(schema_status,
           schema_version, simple_sys_variable))) {
-      } else if (OB_FAIL(schema_service_->get_all_users(
-          sql_client, schema_status, schema_version, simple_users))) {
-      } else if (OB_FAIL(schema_service_->get_all_databases(
-          sql_client, schema_status, schema_version, simple_databases))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_users))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_databases))) {
       } else if (!is_in_bootstrap() && OB_FAIL(schema_service_->get_all_tables(
           sql_client, allocator, schema_status, schema_version, simple_tables))) {
-      } else if (OB_FAIL(schema_service_->get_all_outlines(
-          sql_client, schema_status, schema_version, simple_outlines))) {
-      } else if (OB_FAIL(schema_service_->get_all_routines(
-          sql_client, schema_status, schema_version, simple_routines))) {
-      } else if (OB_FAIL(schema_service_->get_all_packages(
-          sql_client, schema_status, schema_version, simple_packages))) {
-      } else if (OB_FAIL(schema_service_->get_all_triggers(
-          sql_client, schema_status, schema_version, simple_triggers))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_outlines))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_routines))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_packages))) {
+      } else if (OB_FAIL(read_definition_history(schema_version, simple_triggers))) {
       } else if (OB_FAIL(read_grant_history(schema_version, db_privs))) {
       } else if (OB_FAIL(read_grant_history(schema_version, table_privs))) {
       } else if (OB_FAIL(schema_service_->get_all_obj_privs(

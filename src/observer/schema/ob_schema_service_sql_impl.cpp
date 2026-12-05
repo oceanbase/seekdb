@@ -725,14 +725,8 @@ int ObSchemaServiceSQLImpl::get_sys_variable(
     return ret;                                             \
   }
 
-GET_ALL_SCHEMA_FUNC_DEFINE(user, ObSimpleUserSchema);
-GET_ALL_SCHEMA_FUNC_DEFINE(database, ObSimpleDatabaseSchema);
 GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DEFINE(table, ObSimpleTableSchemaV2);
-GET_ALL_SCHEMA_FUNC_DEFINE(outline, ObSimpleOutlineSchema);
-GET_ALL_SCHEMA_FUNC_DEFINE(routine, ObSimpleRoutineSchema);
-GET_ALL_SCHEMA_FUNC_DEFINE(package, ObSimplePackageSchema);
 GET_ALL_SCHEMA_FUNC_DEFINE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
-GET_ALL_SCHEMA_FUNC_DEFINE(trigger, ObSimpleTriggerSchema);
 GET_ALL_SCHEMA_FUNC_DEFINE(sys_priv, ObSysPriv);
 GET_ALL_SCHEMA_FUNC_DEFINE(obj_priv, ObObjPriv);
 GET_ALL_SCHEMA_FUNC_DEFINE(ai_model, ObAiModelSchema);
@@ -2000,14 +1994,8 @@ GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DEFINE(table, ObSimpleTableSchemaV2);
     return ret;                                                                 \
   }
 
-GET_BATCH_SCHEMAS_FUNC_DEFINE(user, ObSimpleUserSchema);
-GET_BATCH_SCHEMAS_FUNC_DEFINE(database, ObSimpleDatabaseSchema);
 GET_BATCH_SCHEMAS_FUNC_DEFINE(routine_priv, ObRoutinePriv);
 GET_BATCH_SCHEMAS_FUNC_DEFINE(column_priv, ObColumnPriv);
-GET_BATCH_SCHEMAS_FUNC_DEFINE(outline, ObSimpleOutlineSchema);
-GET_BATCH_SCHEMAS_FUNC_DEFINE(routine, ObSimpleRoutineSchema);
-GET_BATCH_SCHEMAS_FUNC_DEFINE(package, ObSimplePackageSchema);
-GET_BATCH_SCHEMAS_FUNC_DEFINE(trigger, ObSimpleTriggerSchema);
 GET_BATCH_SCHEMAS_FUNC_DEFINE(sys_priv, ObSysPriv);
 GET_BATCH_SCHEMAS_FUNC_DEFINE(obj_priv, ObObjPriv);
 GET_BATCH_SCHEMAS_FUNC_DEFINE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
@@ -2967,60 +2955,8 @@ int ObSchemaServiceSQLImpl::fetch_tables(
 
 namespace
 {
-template <typename Record, typename Schema, typename Read, typename Fill>
-int read_simple_history(int64_t version, ObIArray<Schema> &schemas, const SchemaKey *keys,
-    int64_t count, uint64_t SchemaKey::*id, Read read, Fill fill)
-{
-  rust::Vec<uint64_t> ids;
-  if (keys != nullptr && count > 0) {
-    ids.reserve(count);
-    for (int64_t i = 0; i < count; ++i) {
-      ids.push_back(keys[i].*id);
-    }
-  }
-  rust::Vec<Record> rows;
-  const int read_status = read(version, {ids.data(), ids.size()}, rows);
-  ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
-  Schema schema(&arena);
-  int ret = OB_SUCCESS;
-  for (const auto &row : rows) {
-    schema.reset();
-    arena.reuse();
-    schema.set_schema_version(row.version);
-    if (OB_FAIL(fill(row, schema)) || OB_FAIL(schemas.push_back(schema))) {
-      return ret;
-    }
-  }
-  return read_status;
-}
 } // namespace
 
-int ObSchemaServiceSQLImpl::fetch_users(ObISQLClient &, const ObRefreshSchemaStatus &,
-    const int64_t version, ObIArray<ObSimpleUserSchema> &schemas, const SchemaKey *keys, const int64_t count)
-{
-  return read_simple_history<table_access::UserRecord>(version, schemas, keys, count, &SchemaKey::user_id_,
-      table_access::read_user_history, [](const auto &row, ObSimpleUserSchema &schema) {
-        schema.set_user_id(row.id);
-        schema.set_type(row.kind);
-        const int ret = schema.set_user_name(history_string(row.name));
-        return ret == OB_SUCCESS ? schema.set_host(history_string(row.host)) : ret;
-      });
-}
-
-int ObSchemaServiceSQLImpl::fetch_databases(ObISQLClient &, const ObRefreshSchemaStatus &,
-    const int64_t version, ObIArray<ObSimpleDatabaseSchema> &schemas, const SchemaKey *keys, const int64_t count)
-{
-  return read_simple_history<table_access::DatabaseRecord>(version, schemas, keys, count, &SchemaKey::database_id_,
-      table_access::read_database_history, [](const auto &row, ObSimpleDatabaseSchema &schema) {
-        schema.set_database_id(row.id);
-        return schema.set_database_name(history_string(row.name));
-      });
-}
-
-FETCH_SCHEMAS_FUNC_DEFINE(outline, ObSimpleOutlineSchema, OB_ALL_OUTLINE_HISTORY_TNAME);
-FETCH_SCHEMAS_FUNC_DEFINE(package, ObSimplePackageSchema, OB_ALL_PACKAGE_HISTORY_TNAME);
-FETCH_SCHEMAS_FUNC_DEFINE(routine, ObSimpleRoutineSchema, OB_ALL_ROUTINE_HISTORY_TNAME);
-FETCH_SCHEMAS_FUNC_DEFINE(trigger, ObSimpleTriggerSchema, OB_ALL_TRIGGER_HISTORY_TNAME);
 FETCH_SCHEMAS_FUNC_DEFINE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema, OB_ALL_MOCK_FK_PARENT_TABLE_HISTORY_TNAME);
 int ObSchemaServiceSQLImpl::fetch_all_mock_fk_parent_table_info(
       const ObRefreshSchemaStatus &schema_status,

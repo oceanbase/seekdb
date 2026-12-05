@@ -161,15 +161,9 @@ public:
                                     const ObRefreshSchemaStatus &schema_status, \
                                     const int64_t schema_version,      \
                                     common::ObIArray<SCHEMA_TYPE> &schema_array);
-  GET_ALL_SCHEMA_FUNC_DECLARE(user, ObSimpleUserSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
   GET_ALL_SCHEMA_FUNC_DECLARE(routine_priv, ObRoutinePriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(column_priv, ObColumnPriv);
-  GET_ALL_SCHEMA_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(package, ObSimplePackageSchema);
-  GET_ALL_SCHEMA_FUNC_DECLARE(trigger, ObSimpleTriggerSchema);
   GET_ALL_SCHEMA_FUNC_DECLARE(sys_priv, ObSysPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(obj_priv, ObObjPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
@@ -227,15 +221,9 @@ public:
                                       const int64_t schema_version,     \
                                       common::ObArray<SchemaKey> &schema_keys, \
                                       common::ObIArray<SCHEMA_TYPE> &schema_array);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(user, ObSimpleUserSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(routine_priv, ObRoutinePriv);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(column_priv, ObColumnPriv);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(package, ObSimplePackageSchema);
-  GET_BATCH_SCHEMAS_FUNC_DECLARE(trigger, ObSimpleTriggerSchema);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(sys_variable, ObSimpleSysVariableSchema);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
   GET_BATCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);
@@ -285,15 +273,9 @@ public:
                           common::ObIArray<SCHEMA_TYPE> &schema_array, \
                           const SchemaKey *schema_keys = NULL,         \
                           const int64_t schema_key_size = 0);
-  FETCH_SCHEMAS_FUNC_DECLARE(user, ObSimpleUserSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(database, ObSimpleDatabaseSchema);
   FETCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE(table, ObSimpleTableSchemaV2);
   FETCH_SCHEMAS_FUNC_DECLARE(routine_priv, ObRoutinePriv);
   FETCH_SCHEMAS_FUNC_DECLARE(column_priv, ObColumnPriv);
-  FETCH_SCHEMAS_FUNC_DECLARE(outline, ObSimpleOutlineSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(routine, ObSimpleRoutineSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(package, ObSimplePackageSchema);
-  FETCH_SCHEMAS_FUNC_DECLARE(trigger, ObSimpleTriggerSchema);
 
   FETCH_SCHEMAS_FUNC_DECLARE(sys_priv, ObSysPriv);
   FETCH_SCHEMAS_FUNC_DECLARE(obj_priv, ObObjPriv);

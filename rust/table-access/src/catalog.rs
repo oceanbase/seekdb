@@ -354,7 +354,7 @@ pub fn with_credential<T>(
 
 // Each catalog projects its data after the three identity fields. Older matching
 // revisions are decoded too, so a malformed row can follow a published prefix.
-fn visit_schema_history(
+pub(super) fn visit_schema_history(
     statement: &ReadStatement<'_>,
     table: CatalogTable,
     fields: &[&str],
