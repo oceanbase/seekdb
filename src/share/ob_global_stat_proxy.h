@@ -63,10 +63,6 @@ public:
 
   static int select_ddl_epoch_for_update(common::ObISQLClient &sql_client,
                                                int64_t &ddl_epoch);
-  // Change Stream: min LSN that change stream still depends on, for log recycling and restart.
-  static int advance_change_stream_min_dep_lsn(common::ObISQLClient &sql_client,
-                                               const int64_t min_dep_lsn,
-                                               int64_t &affected_rows);
 private:
   static int inner_get_snapshot_gc_scn_(common::ObISQLClient &sql_client,
                                         SCN &snapshot_gc_scn,

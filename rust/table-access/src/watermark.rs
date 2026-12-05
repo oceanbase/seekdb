@@ -16,6 +16,9 @@ use crate::{CatalogTable, Error, ReadStatement, Result, Statement};
 use sql_decimal::Decimal;
 
 const MAX_SCN: u64 = (1 << 62) - 1;
+const GLOBAL_STAT_TABLE: &str = "__all_global_stat";
+const APPLIED_SCN: &str = "change_stream_applied_scn";
+const MINIMUM_LSN: &str = "change_stream_min_dep_lsn";
 
 /// Decode the persisted SCN. Core cell values use the integer formats accepted
 /// by the catalog, including octal and hexadecimal and a C string terminator.
@@ -71,16 +74,16 @@ fn parse_catalog_number(input: &[u8]) -> Result<(bool, Option<u64>)> {
 
 fn read_global_value<T>(
     statement: &ReadStatement<'_>,
-    column: &[u8],
+    column: &str,
     decode: impl Fn(&[u8]) -> Result<T>,
 ) -> Result<T> {
     statement
         .find_first(
             CatalogTable::CoreCells,
-            Some(b"__all_global_stat"),
+            Some(GLOBAL_STAT_TABLE.as_bytes()),
             &["column_name", "column_value"],
             |row| {
-                if row.text_equals(0, column)? {
+                if row.text_equals(0, column.as_bytes())? {
                     let bytes = row.bytes(1)?.ok_or(Error::NullValue)?;
                     return decode(bytes).map(Some);
                 }
@@ -91,7 +94,7 @@ fn read_global_value<T>(
 }
 
 pub fn applied_scn(statement: &ReadStatement<'_>) -> Result<u64> {
-    read_global_value(statement, b"change_stream_applied_scn", decode_applied_scn)
+    read_global_value(statement, APPLIED_SCN, decode_applied_scn)
 }
 
 pub(crate) fn decode_applied_scn(bytes: &[u8]) -> Result<u64> {
@@ -112,20 +115,17 @@ pub(crate) fn decode_applied_scn(bytes: &[u8]) -> Result<u64> {
 }
 
 pub fn minimum_dependent_lsn(statement: &ReadStatement<'_>) -> Result<i64> {
-    read_global_value(statement, b"change_stream_min_dep_lsn", decode_lsn)
+    read_global_value(statement, MINIMUM_LSN, decode_lsn)
 }
 
-/// Publish the batch and its plugin writes in the caller's transaction. The
-/// dispatcher serializes finishers before they borrow this statement.
-pub fn publish_applied_scn(statement: &mut Statement<'_>, commit_version: i64) -> Result<()> {
+fn global_cell_keys(statement: &ReadStatement<'_>, column: &str) -> Result<Vec<(i64, String)>> {
     let mut keys = Vec::new();
-    let table = "__all_global_stat";
-    statement.reader().scan_text_prefix(
+    statement.scan_text_prefix(
         CatalogTable::CoreCells,
-        table.as_bytes(),
+        GLOBAL_STAT_TABLE.as_bytes(),
         &["row_id", "column_name"],
         |row| {
-            if row.text_equals(1, b"change_stream_applied_scn")? {
+            if row.text_equals(1, column.as_bytes())? {
                 let id = row.integer(0)?.ok_or(Error::NullValue)?;
                 let name = std::str::from_utf8(row.bytes(1)?.ok_or(Error::NullValue)?)
                     .map_err(|_| Error::InvalidData)?;
@@ -134,6 +134,35 @@ pub fn publish_applied_scn(statement: &mut Statement<'_>, commit_version: i64) -
             Ok(())
         },
     )?;
+    Ok(keys)
+}
+
+/// Advance the persisted minimum LSN and return the number of changed cells.
+/// The fetcher owns this transaction independently of the async index batch.
+pub fn persist_minimum_lsn(target: i64) -> Result<i64> {
+    if target < 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let number = Decimal::from_integer(i128::from(target));
+    let bytes = target.to_string();
+    crate::write_transaction(|statement| {
+        let keys = global_cell_keys(&statement.reader(), MINIMUM_LSN)?;
+        let mut affected = 0;
+        for (id, name) in keys {
+            let cell = statement.lock_cell(GLOBAL_STAT_TABLE, id, &name)?;
+            if below_progress(cell.value(), &number)? {
+                cell.replace(bytes.as_bytes())?;
+                affected += 1;
+            }
+        }
+        Ok(affected)
+    })
+}
+
+/// Publish the batch and its plugin writes in the caller's transaction. The
+/// dispatcher serializes finishers before they borrow this statement.
+pub fn publish_applied_scn(statement: &mut Statement<'_>, commit_version: i64) -> Result<()> {
+    let keys = global_cell_keys(&statement.reader(), APPLIED_SCN)?;
     if keys.is_empty() {
         return Err(Error::EndOfIteration);
     }
@@ -145,7 +174,7 @@ pub fn publish_applied_scn(statement: &mut Statement<'_>, commit_version: i64) -
     let number = Decimal::from_integer(i128::from(target));
     let bytes = target.to_string();
     for (index, (id, name)) in keys.iter().enumerate() {
-        let cell = statement.lock_cell(table, *id, name)?;
+        let cell = statement.lock_cell(GLOBAL_STAT_TABLE, *id, name)?;
         let value = cell.value();
         if index == 0 {
             let old = decode_applied_scn(value.ok_or(Error::NullValue)?)?;

@@ -269,10 +269,6 @@ public:
 
   int try_eliminate_schema_mgr();
 
-  int get_schema_version_by_timestamp(
-      const ObRefreshSchemaStatus &schema_status,
-      int64_t timestamp,
-      int64_t &schema_version);
   int cal_purge_need_timeout(
       const obcall::ObPurgeRecycleBinArg &purge_recyclebin_arg,
       int64_t &cal_timeout);

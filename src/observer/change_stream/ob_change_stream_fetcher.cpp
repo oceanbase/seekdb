@@ -23,7 +23,6 @@
 #include "lib/utility/serialization.h"
 #include "observer/change_stream/ob_change_stream_fetcher.h"
 #include "observer/change_stream/ob_change_stream_mgr.h"
-#include "share/ob_global_stat_proxy.h"
 #include "rust/table_access.h"
 #include "storage/tx/ob_tx_log.h"
 #include "storage/tx/ob_multi_data_source.h"
@@ -117,7 +116,10 @@ int ObCSFetcher::init_consumption_position_()
   wal::LSN cached_min_dep_lsn;
   storage::ObLS *ls = nullptr;
   logservice::ObLogHandler *log_handler = nullptr;
-  if (OB_FAIL(table_access::load_change_stream_min_lsn(persisted_min_dep_lsn))) {
+  if (current_schema_version_ <= 0) {
+    ret = OB_SCHEMA_EAGAIN;
+    LOG_WARN("CSFetcher: active iterator requires a ready schema version", KR(ret), K(current_schema_version_));
+  } else if (OB_FAIL(table_access::load_change_stream_min_lsn(persisted_min_dep_lsn))) {
     LOG_WARN("CSFetcher: fail to load change_stream_min_dep_lsn", KR(ret));
   } else if (OB_FAIL(share::server_service<storage::ObLSService>()->get_ls(ls))) {
     LOG_WARN("CSFetcher: fail to get log stream for consumption position", KR(ret));
@@ -177,58 +179,12 @@ int ObCSFetcher::init_consumption_position_()
       if (OB_FAIL(read_handle_.seek(start_lsn, iter_))) {
         LOG_WARN("CSFetcher: fail to seek log iterator by restart boundary", KR(ret), K(start_lsn));
       } else {
+        // ACTIVE already has a version from the runtime catalog, including after WAL recycling.
         current_lsn_ = start_lsn;
         ATOMIC_STORE(&processed_end_lsn_, static_cast<int64_t>(start_lsn.val_));
         FLOG_INFO("CSFetcher: initialized consumption position",
                   K(start_lsn), K(base_lsn), K(end_lsn),
-                  K(persisted_min_dep_lsn), K(cached_min_dep_lsn));
-      }
-    }
-  }
-  if (OB_SUCC(ret)) {
-    if (OB_ISNULL(GCTX.schema_service_)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (current_schema_version_ > 0) {
-      // ACTIVE is entered only after an exact runtime schema version is ready.
-      // Keep that version even when CREATE DDL logs were already reclaimed.
-      LOG_INFO("CSFetcher: keep ready runtime schema version for iterator init",
-               K(current_schema_version_));
-    } else if (0 == start_lsn.val_) {
-      current_scn_.set_min();
-      LOG_INFO("CSFetcher: min_dep_lsn is 0, schema_version stays 0");
-    } else {
-      int64_t timestamp_us = 0;
-      const char *peek_buf = nullptr;
-      int64_t peek_buf_len = 0;
-      wal::LSN peek_lsn;
-      if (OB_FAIL(iter_.next())) {
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-          current_scn_.set_min();
-          LOG_INFO("CSFetcher: no logs at min_dep_lsn, schema_version stays 0");
-        } else {
-        }
-      } else if (OB_FAIL(iter_.get_entry(peek_buf, peek_buf_len, current_scn_, peek_lsn))) {
-        LOG_WARN("CSFetcher: fail to get_entry for schema init", KR(ret));
-      } else {
-        timestamp_us = current_scn_.convert_to_ts(true /* ignore_invalid */);
-        if (timestamp_us <= 0) {
-          LOG_WARN("CSFetcher: scn convert_to_ts invalid, schema_version stays 0");
-        } else {
-          schema::ObRefreshSchemaStatus schema_status;
-          
-          
-          if (OB_FAIL(GCTX.schema_service_->get_schema_version_by_timestamp(
-                          schema_status, timestamp_us, current_schema_version_))) {
-            LOG_WARN("CSFetcher: get_schema_version_by_timestamp failed", KR(ret), K(timestamp_us));
-          } else if (current_schema_version_ <= 0 || !ObSchemaService::is_formal_version(current_schema_version_)) {
-            ret = OB_SCHEMA_EAGAIN;
-          } else {
-            LOG_INFO("CSFetcher: schema version initialized by SCN", K(current_schema_version_));
-          }
-        }
-        if (OB_SUCC(ret) && OB_FAIL(read_handle_.seek(start_lsn, iter_))) {
-        }
+                  K(persisted_min_dep_lsn), K(cached_min_dep_lsn), K(current_schema_version_));
       }
     }
   }
@@ -747,21 +703,13 @@ void ObCSFetcher::try_update_min_dep_lsn_()
   if (OB_FAIL(get_min_dep_lsn(published_min_lsn))) {
     LOG_WARN("CSFetcher: published min_dep_lsn is not available", KR(ret), K(candidate_min_lsn));
   } else if (ACTIVE == running_mode_) {
-    if (OB_ISNULL(GCTX.sql_proxy_)) {
-      LOG_WARN_RET(OB_ERR_UNEXPECTED,
-                   "CSFetcher: sql_proxy is null, skip persisting active min_dep_lsn",
-                   K(published_min_lsn));
+    int64_t affected = 0;
+    if (OB_FAIL(table_access::persist_minimum_lsn(static_cast<int64_t>(published_min_lsn.val_), affected))) {
+      LOG_WARN("CSFetcher: fail to persist active min_dep_lsn", KR(ret), K(published_min_lsn));
     } else {
-      int64_t affected = 0;
-      if (OB_FAIL(ObGlobalStatProxy::advance_change_stream_min_dep_lsn(
-                      *GCTX.sql_proxy_, static_cast<int64_t>(published_min_lsn.val_), affected))) {
-        LOG_WARN("CSFetcher: fail to persist active min_dep_lsn",
-                 KR(ret), K(published_min_lsn));
-      } else {
-        LOG_INFO("CSFetcher: active min_dep_lsn refreshed",
-                 K(candidate_min_lsn), K(published_min_lsn), K(affected),
-                 K(current_lsn_), "inflight_tx_count", tx_info_.size());
-      }
+      LOG_INFO("CSFetcher: active min_dep_lsn refreshed",
+               K(candidate_min_lsn), K(published_min_lsn), K(affected),
+               K(current_lsn_), "inflight_tx_count", tx_info_.size());
     }
   } else {
     LOG_INFO("CSFetcher: idle min_dep_lsn refreshed in memory",
@@ -1018,7 +966,7 @@ void ObCSFetcher::run1()
   // Failed LS creation and recovery can remove WAL before this readiness gate.
   // After it, runtime teardown keeps WAL alive until the fetcher has joined.
   while (!has_set_stop()) {
-    if (OB_ISNULL(GCTX.sql_proxy_) || GCTX.in_bootstrap_ || GCTX.start_service_time_ <= 0
+    if (GCTX.in_bootstrap_ || GCTX.start_service_time_ <= 0
         || OB_ISNULL(GCTX.schema_service_)) {
       usleep(CS_FETCHER_INIT_RETRY_SLEEP_US);
     } else {

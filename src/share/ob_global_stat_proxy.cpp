@@ -223,32 +223,6 @@ int ObGlobalStatProxy::select_ddl_epoch_for_update(
   return ret;
 }
 
-// ---------------------------------------------------------------------------
-// Change Stream: advance change_stream_min_dep_lsn in __all_global_stat.
-// Min LSN that change stream still depends on; only advance (larger value) for log recycling.
-// ---------------------------------------------------------------------------
-int ObGlobalStatProxy::advance_change_stream_min_dep_lsn(
-    common::ObISQLClient &sql_client,
-    const int64_t min_dep_lsn,
-    int64_t &affected_rows)
-{
-  int ret = OB_SUCCESS;
-  affected_rows = 0;
-  if (min_dep_lsn < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    if (OB_FAIL(sql.assign_fmt(
-        "UPDATE %s SET column_value = %" PRId64 " WHERE table_name = '%s' AND "
-        "column_name = '%s' AND column_value < %" PRId64,
-        OB_ALL_CORE_TABLE_TNAME, min_dep_lsn,
-        "__all_global_stat", "change_stream_min_dep_lsn", min_dep_lsn))) {
-    } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
-    }
-  }
-  return ret;
-}
-
 int ObGlobalStatProxy::update(const ObGlobalStatItem::ItemList &list,
                               const bool is_incremental)
 {

@@ -748,12 +748,6 @@ public:
     return common::OB_SUCCESS;
   }
 
-  // Find the latest DDL transaction boundary at or before a timestamp.
-  virtual int get_schema_version_by_timestamp(
-      common::ObISQLClient &sql_client,
-      const ObRefreshSchemaStatus &schema_status,
-      int64_t timestamp,
-      int64_t &schema_version) = 0;
   static bool is_formal_version(const int64_t schema_version);
   static int gen_core_temp_version(const int64_t schema_version,
                                    int64_t &core_temp_version);

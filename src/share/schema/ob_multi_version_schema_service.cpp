@@ -1502,25 +1502,6 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
   return ret;
 }
 
-// Return the latest completed DDL transaction boundary at or before timestamp
-// for current change-stream readers.
-int ObMultiVersionSchemaService::get_schema_version_by_timestamp(
-    const ObRefreshSchemaStatus &schema_status,
-    int64_t timestamp,
-    int64_t &schema_version)
-{
-  int ret = OB_SUCCESS;
-  if (timestamp <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(sql_proxy_) || OB_ISNULL(schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_->get_schema_version_by_timestamp(
-                     *sql_proxy_, schema_status, timestamp, schema_version))) {
-  }
-  LOG_INFO("[REFRESH_SCHEMA] get_schema_version_by_timestamp", K(ret), K(timestamp), K(schema_version));
-  return ret;
-}
-
 int ObMultiVersionSchemaService::refresh_runtime_schema(
     common::ObIArray<share::schema::ObTableSchema> *table_schemas)
 {

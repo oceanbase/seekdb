@@ -51,7 +51,8 @@ use bridge::ffi;
 use cxx::UniquePtr;
 
 pub use watermark::{
-    applied_scn, minimum_dependent_lsn, parse_watermark, publish_applied_scn, renew_watermark,
+    applied_scn, minimum_dependent_lsn, parse_watermark, persist_minimum_lsn, publish_applied_scn,
+    renew_watermark,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -4004,67 +4004,6 @@ int ObSchemaServiceSQLImpl::sort_subpartition_array(ObPartitionSchema &partition
   return ret;
 }
 
-// Find the latest committed schema version for change-stream readers.
-int ObSchemaServiceSQLImpl::get_schema_version_by_timestamp(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    int64_t timestamp,
-    int64_t &schema_version)
-{
-  int ret = OB_SUCCESS;
-  
-  schema_version = OB_INVALID_VERSION;
-  if (!check_inner_stat()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else if (timestamp <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-    ObSqlString sql;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = NULL;
-      if (OB_FAIL(sql.assign_fmt("SELECT MAX(schema_version) as schema_version FROM %s "
-                                 "WHERE schema_version <= %" PRId64 " AND operation_type = %d",
-                                 OB_ALL_DDL_OPERATION_TNAME, timestamp, OB_DDL_END_SIGN))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (NULL == (result = res.get_result())) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        int64_t i = 0;
-        int64_t max_row_count = 1;
-        while (OB_SUCC(ret) && OB_SUCC(result->next())) {
-          if (++i > max_row_count) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            int64_t version = OB_INVALID_VERSION;
-            EXTRACT_INT_FIELD_MYSQL_SKIP_RET(*result, "schema_version", version, int64_t);
-            if (OB_FAIL(ret)) {
-            } else if (version <= 0) {
-              // __all_ddl_operation has no completed DDL transaction.
-            } else if (OB_INVALID_VERSION == schema_version || version < schema_version) {
-              schema_version = version;
-            }
-          }
-        }
-        if (OB_ITER_END == ret) {
-          if (schema_version <= 0 || !is_formal_version(schema_version)) {
-            // 1. __all_ddl_operation is empty.
-            // 2. max(schema_version) is not a format schema version.
-            // 3. schema_version is invalid.
-            ret = OB_EAGAIN;
-          } else {
-            ret = OB_SUCCESS;
-          }
-        } else {
-          ret = OB_SUCC(ret) ? OB_ERR_UNEXPECTED : ret;
-        }
-      }
-    }
-  }
-
-  return ret;
-}
-
 int ObSchemaServiceSQLImpl::sort_table_partition_info_v2(
     ObTableSchema &table_schema)
 {

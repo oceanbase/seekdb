@@ -700,6 +700,7 @@ pub(crate) mod ffi {
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn load_change_stream_progress(value: &mut u64) -> i32;
         fn load_change_stream_min_lsn(value: &mut i64) -> i32;
+        fn persist_minimum_lsn(target: i64, affected: &mut i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
         fn advance_integer_cell(
             engine: Pin<&mut EngineStatement>,
@@ -1718,6 +1719,11 @@ fn load_change_stream_progress(value: &mut u64) -> i32 {
 
 fn load_change_stream_min_lsn(value: &mut i64) -> i32 {
     publish(crate::read_transaction(crate::minimum_dependent_lsn), value)
+}
+
+fn persist_minimum_lsn(target: i64, affected: &mut i64) -> i32 {
+    *affected = 0;
+    publish(crate::watermark::persist_minimum_lsn(target), affected)
 }
 
 fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32 {
