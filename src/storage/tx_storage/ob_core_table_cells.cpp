@@ -457,7 +457,7 @@ int get_write_layout(const ObTableSchema &schema, const ObIArray<uint64_t> &proj
   return ret;
 }
 
-enum class CoreCellWrite { Seed, Replace, Advance, PublishBaseline };
+enum class CoreCellWrite { Seed, Replace, PublishBaseline };
 
 int store_core_cells(transaction::ObTxDesc &tx, int64_t deadline, const char *table,
     int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, CoreCellWrite mode)
@@ -505,9 +505,8 @@ int store_core_cells(transaction::ObTxDesc &tx, int64_t deadline, const char *ta
       const auto &old = stored.at(i);
       const bool reset_baseline = mode == CoreCellWrite::PublishBaseline
           && cell.value == OB_INVALID_SCHEMA_VERSION;
-      const bool only_advance = mode == CoreCellWrite::Advance || mode == CoreCellWrite::PublishBaseline;
       if (old.present && !reset_baseline
-          && (old.value == cell.value || (only_advance && old.value > cell.value))) {
+          && (old.value == cell.value || (mode == CoreCellWrite::PublishBaseline && old.value > cell.value))) {
         continue;
       } else if (old.present && mode == CoreCellWrite::Seed) {
         ret = OB_STATE_NOT_MATCH;
@@ -1256,26 +1255,6 @@ int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, 
     bool touched_storage = false;
     table_access::EngineStatement statement(tx, snapshot, deadline, touched_storage);
     ret = table_access::advance_integer_cell(statement, "__all_global_stat", 1, "normal_schema_version", version);
-  }
-  return ret;
-}
-
-int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version)
-{
-  int ret = OB_SUCCESS;
-  const CoreTableCell versions[] = {
-    {"core_schema_version", core_version},
-    {"sys_schema_version", sys_version},
-    {"normal_schema_version", sys_version},
-  };
-  for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(versions); ++i) {
-    const CoreTableCell &version = versions[i];
-    if (version.value <= 0) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      const ObArrayWrap<CoreTableCell> cell(&version, 1);
-      ret = store_core_cells("__all_global_stat", 1, cell, CoreCellWrite::Advance);
-    }
   }
   return ret;
 }

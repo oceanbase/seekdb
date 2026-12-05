@@ -46,6 +46,7 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
         fn advance_integer_cell(
             engine: Pin<&mut EngineStatement>,
@@ -80,6 +81,12 @@ fn error_code(error: Error) -> i32 {
         Error::InvalidData => -4070,
         Error::NullValue => -4152,
     }
+}
+
+fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {
+    crate::catalog::publish_bootstrap_versions(core, system)
+        .err()
+        .map_or(0, error_code)
 }
 
 fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32 {

@@ -15,6 +15,7 @@
 //! Synchronous access to core table cells using the caller's storage statement.
 
 mod bridge;
+pub mod catalog;
 mod watermark;
 
 use std::marker::PhantomData;

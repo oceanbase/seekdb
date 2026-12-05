@@ -134,9 +134,6 @@ int parse_snapshot_gc_scn(const common::ObString &value, SCN &scn);
 // Publish the normal version without an independent commit.
 int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version);
 
-// Publish the three global versions during serialized bootstrap.
-int publish_bootstrap_schema_versions(int64_t core_version, int64_t sys_version);
-
 // Read one logical global row, with all requested versions from one snapshot.
 int read_global_schema_versions(common::ObArrayWrap<CoreTableCell> &cells);
 int read_baseline_schema_version(int64_t &version);

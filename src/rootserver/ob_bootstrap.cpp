@@ -21,6 +21,7 @@
 #endif
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "rust/config.h"
+#include "rust/table_access.h"
 #include "share/ob_share_util.h"
 #include "rootserver/ob_bootstrap.h"
 #include "lib/container/ob_array_wrap.h"
@@ -253,7 +254,7 @@ int ObBootstrap::load_all_schema(
   ObLoadInnerTableSchemaExecutor executor;
   if (OB_FAIL(executor.init(table_schemas, get_cpu_count()))) {
   } else if (OB_FAIL(executor.execute())) {
-  } else if (OB_FAIL(publish_bootstrap_schema_versions(
+  } else if (OB_FAIL(table_access::publish_bootstrap_versions(
           ObSchemaUtils::get_inner_table_core_schema_version(table_schemas),
           ObSchemaUtils::get_inner_table_sys_schema_version(table_schemas)))) {
   }
