@@ -38,6 +38,7 @@ use crate::database_definition::{
     DatabaseEncoding, DefinitionCatalog, DefinitionError, DefinitionService, EncodingKind, EncodingLookupResult,
     EncodingOption,
 };
+use crate::ddl_history::{is_table_ddl_operation, TableChangeFilter};
 use crate::ddl_parallelism::{self, ParallelHint};
 use crate::ddl_wait::{
     wait_for_task, DdlTaskId, DdlTaskObserver, TaskCompletion, UnknownStatus, WaitOutcome,
@@ -147,6 +148,10 @@ use sql_parser::{
 use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::time::Duration;
+
+fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter> {
+    Box::new(TableChangeFilter::new(tables))
+}
 
 #[cxx::bridge(namespace = "oceanbase::sql::command")]
 mod ffi {
@@ -8206,6 +8211,11 @@ mod ffi {
     }
 
     extern "Rust" {
+        type TableChangeFilter;
+        fn table_change_filter(tables: &[u64]) -> Box<TableChangeFilter>;
+        fn matches(self: &TableChangeFilter, code: i64, table: u64) -> bool;
+        fn is_table_ddl_operation(code: i64) -> bool;
+
         type PackageBinding;
         fn bind_package_command(statement: &Node, ctx: &ObResolverParams) -> Box<PackageBinding>;
         fn package_status(self: &PackageBinding) -> PackageBindingStatus;

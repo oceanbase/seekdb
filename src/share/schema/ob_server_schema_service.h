@@ -880,8 +880,7 @@ private:
                                     bool &sys_schema_change,
                                     common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
 
-  int check_core_or_sys_schema_change(common::ObISQLClient &sql_client,
-                                      const ObRefreshSchemaStatus &schema_status,
+  int check_core_or_sys_schema_change(const ObRefreshSchemaStatus &schema_status,
                                       const int64_t core_schema_version,
                                       const int64_t schema_version,
                                       bool &core_schema_change,
@@ -891,8 +890,7 @@ private:
       const int64_t core_schema_version,
       bool &core_schema_change);
 
-  virtual int check_sys_schema_change(common::ObISQLClient &sql_client,
-                                      const ObRefreshSchemaStatus &schema_status,
+  virtual int check_sys_schema_change(const ObRefreshSchemaStatus &schema_status,
                                       const int64_t schema_version,
                                       const int64_t new_schema_version,
                                       bool &sys_schema_change);

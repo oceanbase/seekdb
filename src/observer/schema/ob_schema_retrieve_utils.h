@@ -543,9 +543,6 @@ public:
   template<typename T>
   static int fill_recycle_object(T &result, ObRecycleObject &recycle_obj);
   template<typename T>
-  static int fill_schema_operation(T &result, ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
-                                   ObSchemaOperation &schema_op);
-  template<typename T>
   static T *find_table_schema(const uint64_t table_id,
                               common::ObArray<T *> &table_schema_array);
   template<typename TABLE_SCHEMA>

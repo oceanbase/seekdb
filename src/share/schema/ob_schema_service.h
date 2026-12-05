@@ -242,7 +242,7 @@ DECLARE_ENUM(ObSchemaOperationType, op_type, OP_TYPE_DEF);
   };
 
 
-IS_DDL_TYPE(TABLE, table)
+bool is_table_operation(ObSchemaOperationType type);
 IS_DDL_TYPE(DATABASE, database)
 IS_DDL_TYPE(USER, user)
 IS_DDL_TYPE(DB_PRIV, db_priv)
@@ -636,20 +636,10 @@ public:
   GET_ALL_SCHEMA_FUNC_DECLARE_PURE_VIRTUAL(mock_fk_parent_table, ObSimpleMockFKParentTableSchema);
   GET_ALL_SCHEMA_FUNC_DECLARE_PURE_VIRTUAL(ai_model, ObAiModelSchema);
 
-  // Get incremental schema operations between (base_version, new_schema_version].
-  virtual int get_increment_schema_operations(const ObRefreshSchemaStatus &schema_status,
-                                              const int64_t base_version,
-                                              const int64_t new_schema_version,
-                                              common::ObISQLClient &sql_client,
-                                              SchemaOperationSetWithAlloc &schema_operations) = 0;
-
-  virtual int check_sys_schema_change(
-              common::ObISQLClient &sql_client,
-              const ObRefreshSchemaStatus &schema_status,
-              const common::ObIArray<uint64_t> &sys_table_ids,
-              const int64_t schema_version,
-              const int64_t new_schema_version,
-              bool &sys_schema_change) = 0;
+  static int read_ddl_operations(const ObRefreshSchemaStatus &status, int64_t after, int64_t through,
+      SchemaOperationSetWithAlloc &operations);
+  static int has_ddl_table_changes(const ObRefreshSchemaStatus &status, const common::ObArray<uint64_t> &tables,
+      int64_t after, int64_t through, bool &changed);
 
 //  virtual int insert_sys_param(const ObSysParam &sys_param,
 //                               common::ObISQLClient *sql_client) = 0;

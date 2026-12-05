@@ -114,7 +114,7 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
     int64_t physical_schema_version, int64_t runtime_schema_version,
     const ObNewRange &range, const ObIArray<uint64_t> &columns,
     const transaction::ObTxReadSnapshot &snapshot, ObIAllocator &arena, int64_t deadline,
-    const std::function<int(const ObStorageDatum *)> &consume, bool last_key_only = false)
+    const std::function<int(const ObStorageDatum *)> &consume, bool last_key_only = false, const bool *done = nullptr)
 {
   int ret = OB_SUCCESS;
   auto *service = share::server_service<ObITabletScan>();
@@ -144,7 +144,7 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
   } else if (OB_FAIL(scan.snapshot_.assign(snapshot))) {
   } else if (OB_FAIL(service->table_scan(scan, iterator))) {
   }
-  while (OB_SUCC(ret)) {
+  while (OB_SUCC(ret) && (done == nullptr || !*done)) {
     ObDatumRow *row = nullptr;
     if (OB_FAIL(table_scan_next_datum_row(iterator, row))) {
       if (ret == OB_ITER_END) {
@@ -658,9 +658,12 @@ int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline, c
   return ret;
 }
 
-int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_version,
+namespace
+{
+int scan_committed_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_version,
     const ObNewRange &range, const ObIArray<uint64_t> &columns,
-    const std::function<int(const ObStorageDatum *)> &consume)
+    const std::function<int(const ObStorageDatum *)> &consume, const SCN *as_of = nullptr,
+    bool last_key_only = false, const bool *done = nullptr)
 {
   return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
     int ret = OB_SUCCESS;
@@ -672,52 +675,124 @@ int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_versio
       ret = OB_NOT_INIT;
     } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC,
                    deadline, snapshot))) {
-    } else if (OB_FAIL(visit_catalog_rows(tx, schema, OB_CORE_SCHEMA_VERSION, runtime_schema_version,
-                   range, columns, snapshot, arena, deadline, consume))) {
+    } else if (as_of != nullptr && (!as_of->is_valid() || *as_of > snapshot.version())) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      if (as_of != nullptr) {
+        snapshot.specify_snapshot_scn(*as_of);
+      }
+      ret = visit_catalog_rows(tx, schema, OB_CORE_SCHEMA_VERSION, runtime_schema_version,
+          range, columns, snapshot, arena, deadline, consume, last_key_only, done);
     }
     return ret;
   });
 }
+} // namespace
+
+int scan_catalog_rows(const ObTableSchema &schema, int64_t runtime_schema_version,
+    const ObNewRange &range, const ObIArray<uint64_t> &columns,
+    const std::function<int(const ObStorageDatum *)> &consume)
+{
+  return scan_committed_catalog_rows(schema, runtime_schema_version, range, columns, consume);
+}
 
 int read_ddl_log_version(int64_t &version, const SCN *as_of)
 {
+  int ret = OB_SUCCESS;
   int64_t last_key = 0;
-  const int ret = with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    int ret = OB_SUCCESS;
-    ObArenaAllocator arena("DdlLogVersion");
-    ObTableSchema schema(&arena);
-    ObNewRange range;
-    ObSEArray<uint64_t, 1> columns;
-    transaction::ObTxReadSnapshot snapshot;
-    auto *transactions = query_transaction_service();
-    prepare_tx_for_statement(tx);
-    if (OB_ISNULL(transactions)) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(ObInnerTableSchema::all_ddl_operation_schema(schema))) {
-    } else if (OB_FAIL(schema.get_rowkey_column_ids(columns))) {
-    } else if (columns.count() != 1) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(transactions->get_read_snapshot(tx,
-                   transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
-    } else {
-      if (as_of != nullptr) {
-        if (!as_of->is_valid() || *as_of > snapshot.version()) {
-          return OB_INVALID_ARGUMENT;
-        }
-        snapshot.specify_snapshot_scn(*as_of);
-      }
-      range.table_id_ = schema.get_table_id();
-      range.set_whole_range();
-      ret = visit_catalog_rows(tx, schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
-          range, columns, snapshot, arena, deadline, [&](const ObStorageDatum *row) {
-            last_key = row[0].get_int();
-            return OB_SUCCESS;
-          }, true);
-    }
-    return ret;
-  });
-  if (OB_SUCCESS == ret) {
+  ObArenaAllocator arena("DdlLogVersion");
+  ObTableSchema schema(&arena);
+  ObNewRange range;
+  ObSEArray<uint64_t, 1> columns;
+  if (OB_FAIL(ObInnerTableSchema::all_ddl_operation_schema(schema))) {
+  } else if (OB_FAIL(schema.get_rowkey_column_ids(columns))) {
+  } else if (columns.count() != 1) {
+    ret = OB_ERR_UNEXPECTED;
+  } else {
+    range.table_id_ = schema.get_table_id();
+    range.set_whole_range();
+    ret = scan_committed_catalog_rows(schema, OB_CORE_SCHEMA_VERSION, range, columns,
+        [&](const ObStorageDatum *row) {
+          last_key = row[0].get_int();
+          return OB_SUCCESS;
+        }, as_of, true);
+  }
+  if (OB_SUCC(ret)) {
     version = last_key;
+  }
+  return ret;
+}
+
+static int scan_ddl_log_window(int64_t after, int64_t through, int64_t snapshot_timestamp,
+    const char *const *fields, int64_t field_count,
+    const std::function<int(const ObStorageDatum *)> &consume, const bool *done)
+{
+  int ret = OB_SUCCESS;
+  ObArenaAllocator arena("DdlLogWindow");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, 8> columns;
+  SCN as_of;
+  if (after >= through) {
+  } else if (snapshot_timestamp > 0 && OB_FAIL(as_of.convert_for_inner_table_field(snapshot_timestamp))) {
+  } else if (OB_FAIL(ObInnerTableSchema::all_ddl_operation_schema(schema))) {
+  } else if (OB_FAIL(get_projection(schema, fields, field_count, columns))) {
+  } else {
+    ObObj first;
+    ObObj last;
+    first.set_int(after);
+    last.set_int(through);
+    ObNewRange range;
+    range.table_id_ = schema.get_table_id();
+    range.start_key_.assign(&first, 1);
+    range.end_key_.assign(&last, 1);
+    range.border_flag_.unset_inclusive_start();
+    range.border_flag_.set_inclusive_end();
+    ret = scan_committed_catalog_rows(schema, OB_CORE_SCHEMA_VERSION, range, columns, consume,
+        snapshot_timestamp > 0 ? &as_of : nullptr, false, done);
+  }
+  return ret;
+}
+
+int visit_ddl_operations(int64_t after, int64_t through, int64_t snapshot_timestamp,
+    const std::function<int(const DdlLogRow &)> &consume)
+{
+  enum Field { TYPE, TABLE_ID, DATABASE_ID, COLUMN_ID, USER_ID, VERSION, DATABASE_NAME, TABLE_NAME, COUNT };
+  static constexpr const char *fields[COUNT] = {
+    "operation_type", "table_id", "database_id", "column_id", "user_id", "schema_version", "database_name", "table_name"
+  };
+  return scan_ddl_log_window(after, through, snapshot_timestamp, fields, COUNT,
+      [&](const ObStorageDatum *row) {
+        for (int i = 0; i < COUNT; ++i) {
+          if (row[i].is_null()) {
+            return OB_ERR_NULL_VALUE;
+          } else if (row[i].is_ext()) {
+            return OB_ERR_UNEXPECTED;
+          }
+        }
+        return consume({row[TYPE].get_int(), static_cast<uint64_t>(row[TABLE_ID].get_int()),
+            static_cast<uint64_t>(row[DATABASE_ID].get_int()), static_cast<uint64_t>(row[COLUMN_ID].get_int()),
+            static_cast<uint64_t>(row[USER_ID].get_int()), row[VERSION].get_int(),
+            row[DATABASE_NAME].get_string(), row[TABLE_NAME].get_string()});
+      }, nullptr);
+}
+
+int find_ddl_table_change(int64_t after, int64_t through, int64_t snapshot_timestamp,
+    const std::function<bool(int64_t, uint64_t)> &matches, bool &changed)
+{
+  static constexpr const char *fields[] = {"operation_type", "table_id"};
+  bool found = false;
+  const int ret = scan_ddl_log_window(after, through, snapshot_timestamp, fields, ARRAYSIZEOF(fields),
+      [&](const ObStorageDatum *row) {
+        if (row[0].is_ext() || row[1].is_ext()) {
+          return OB_ERR_UNEXPECTED;
+        }
+        if (!row[0].is_null() && !row[1].is_null()) {
+          found = matches(row[0].get_int(), static_cast<uint64_t>(row[1].get_int()));
+        }
+        return OB_SUCCESS;
+      }, &found);
+  if (OB_SUCCESS == ret) {
+    changed = found;
   }
   return ret;
 }

@@ -57,6 +57,7 @@ pub mod database;
 pub mod database_definition;
 pub mod ddl_parallelism;
 pub mod ddl_wait;
+pub mod ddl_history;
 pub mod foreign_key;
 pub mod index_build;
 pub mod index_definition;

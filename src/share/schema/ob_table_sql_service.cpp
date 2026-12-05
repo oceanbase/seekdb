@@ -3470,7 +3470,7 @@ int ObTableSqlService::log_operation_wrapper(
   const uint64_t table_id = opt.table_id_;
   const int64_t schema_version = opt.schema_version_;
   
-  if (type <= OB_DDL_TABLE_OPERATION_BEGIN || type >= OB_DDL_TABLE_OPERATION_END) {
+  if (!is_table_operation(type)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_INVALID_ID == table_id) {
     ret = OB_INVALID_ARGUMENT;

@@ -474,8 +474,7 @@ int ObServerSchemaService::get_increment_table_keys(
 {
   int ret = OB_SUCCESS;
 
-  if (!(schema_operation.op_type_ > OB_DDL_TABLE_OPERATION_BEGIN
-        && schema_operation.op_type_ < OB_DDL_TABLE_OPERATION_END)) {
+  if (!is_table_operation(schema_operation.op_type_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ALL_CORE_TABLE_TID == schema_operation.table_id_) {
     // won't load __all_core_table schema from inner_table
@@ -523,8 +522,7 @@ int ObServerSchemaService::get_increment_table_keys_reversely(
     AllSchemaKeys &schema_keys)
 {
   int ret = OB_SUCCESS;
-  if (!(schema_operation.op_type_ > OB_DDL_TABLE_OPERATION_BEGIN
-        && schema_operation.op_type_ < OB_DDL_TABLE_OPERATION_END)) {
+  if (!is_table_operation(schema_operation.op_type_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ALL_CORE_TABLE_TID == schema_operation.table_id_) {
     // won't load __all_core_table schema from inner_table
@@ -1875,8 +1873,8 @@ int ObServerSchemaService::fallback_schema_mgr(
 
       if (start_ver < end_ver) {
         ObSchemaService::SchemaOperationSetWithAlloc schema_operations;
-        if (OB_FAIL(schema_service_->get_increment_schema_operations(
-            schema_status, start_ver, end_ver, sql_client, schema_operations))) {
+        if (OB_FAIL(ObSchemaService::read_ddl_operations(
+            schema_status, start_ver, end_ver, schema_operations))) {
         } else if (schema_operations.count() > 0) {
           if (is_fallback) {
             if (OB_FAIL(replay_log_reversely(schema_mgr, schema_operations, all_keys))) {
@@ -1940,8 +1938,7 @@ int ObServerSchemaService::replay_log(
           if (OB_FAIL(get_increment_database_keys(schema_mgr,
                                                   schema_operation, schema_keys))) {
           }
-        } else if (schema_operation.op_type_ > OB_DDL_TABLE_OPERATION_BEGIN
-                   && schema_operation.op_type_ < OB_DDL_TABLE_OPERATION_END) {
+        } else if (is_table_operation(schema_operation.op_type_)) {
           if (OB_FAIL(get_increment_table_keys(schema_mgr,
                                                schema_operation, schema_keys))) {
           }
@@ -2040,8 +2037,7 @@ int ObServerSchemaService::replay_log_reversely(
                  && schema_operation.op_type_ < OB_DDL_DATABASE_OPERATION_END) {
         if (OB_FAIL(get_increment_database_keys_reversely(schema_mgr, schema_operation, schema_keys))) {
         }
-      } else if (schema_operation.op_type_ > OB_DDL_TABLE_OPERATION_BEGIN
-                 && schema_operation.op_type_ < OB_DDL_TABLE_OPERATION_END) {
+      } else if (is_table_operation(schema_operation.op_type_)) {
         if (OB_FAIL(get_increment_table_keys_reversely(schema_mgr, schema_operation, schema_keys))) {
         }
       } else if (schema_operation.op_type_ > OB_DDL_OUTLINE_OPERATION_BEGIN
@@ -2347,7 +2343,7 @@ int ObServerSchemaService::refresh_full_schema(
                      core_schema_version, core_schema_change))) {
           } else if (core_schema_change) {
             sys_schema_change = true;
-          } else if (OB_FAIL(check_sys_schema_change(sql_client, schema_status,
+          } else if (OB_FAIL(check_sys_schema_change(schema_status,
               local_schema_version, schema_version, sys_schema_change))) {
           } else if (sys_schema_change) {
             // for sys table schema, we publish as sys_temp_version
@@ -2395,7 +2391,7 @@ int ObServerSchemaService::refresh_full_schema(
             // if during check core table schema change, go to suitable pos
             int temp_ret = OB_SUCCESS;
             if (OB_SUCCESS != (temp_ret = check_core_or_sys_schema_change(
-                sql_client, schema_status, core_schema_version, schema_version,
+                schema_status, core_schema_version, schema_version,
                 core_schema_change, sys_schema_change))) {
             } else if (core_schema_change || sys_schema_change) {
               ret = OB_SUCCESS;
@@ -2610,8 +2606,8 @@ int ObServerSchemaService::refresh_increment_all_schema_(
   } else if (FALSE_IT(schema_mgr_for_cache = ATOMIC_LOAD(&schema_mgr_for_cache_))) {
   } else if (OB_ISNULL(schema_mgr_for_cache)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(schema_service_->get_increment_schema_operations(schema_status,
-          local_schema_version, fetch_version, sql_client, schema_operations))) {
+  } else if (OB_FAIL(ObSchemaService::read_ddl_operations(schema_status,
+          local_schema_version, fetch_version, schema_operations))) {
   } else if (schema_operations.count() > 0) {
     // new cache
     SMART_VAR(AllSchemaKeys, all_keys) {
@@ -2693,7 +2689,7 @@ int ObServerSchemaService::refresh_increment_schema(
       if (OB_FAIL(ret)) {
         // check whether failed because of sys table schema change, go to suitable pos,
         // if during check core table schema change, go to suitable pos
-        if (OB_TMP_FAIL(check_core_or_sys_schema_change(sql_client, schema_status,
+        if (OB_TMP_FAIL(check_core_or_sys_schema_change(schema_status,
                 core_schema_version, schema_version, core_schema_change, sys_schema_change))) {
         } else if (core_schema_change || sys_schema_change) {
           ret = OB_SUCCESS;
@@ -2797,8 +2793,7 @@ int ObServerSchemaService::try_fetch_publish_sys_schemas(
     } else if (OB_FAIL(schema_service_->get_sys_table_schemas(
                sql_client, schema_status, sys_table_ids, allocator, sys_schemas))) {
     } else if (OB_FAIL(get_schema_version_in_inner_table(schema_status, new_schema_version))) {
-    } else if (OB_FAIL(check_sys_schema_change(sql_client,
-                                               schema_status,
+    } else if (OB_FAIL(check_sys_schema_change(schema_status,
                                                schema_version,
                                                new_schema_version,
                                                sys_schema_change))) {
@@ -3103,7 +3098,6 @@ int ObServerSchemaService::get_schema_version_in_inner_table(
 }
 
 int ObServerSchemaService::check_core_or_sys_schema_change(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t core_schema_version,
     const int64_t schema_version,
@@ -3121,7 +3115,7 @@ int ObServerSchemaService::check_core_or_sys_schema_change(
              core_schema_version, core_schema_change))) {
   } else if (core_schema_change) {
     sys_schema_change = true;
-  } else if (OB_FAIL(check_sys_schema_change(sql_client, schema_status,
+  } else if (OB_FAIL(check_sys_schema_change(schema_status,
              schema_version, new_schema_version, sys_schema_change))) {
   }
   return ret;
@@ -3148,7 +3142,6 @@ int ObServerSchemaService::check_core_schema_change_(
 }
 
 int ObServerSchemaService::check_sys_schema_change(
-    ObISQLClient &sql_client,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,
     const int64_t new_schema_version,
@@ -3159,7 +3152,7 @@ int ObServerSchemaService::check_sys_schema_change(
   if (!check_inner_stat()) {
     ret = OB_INNER_STAT_ERROR;
   } else if (OB_FAIL(get_sys_table_ids(table_ids))) {
-  } else if (OB_FAIL(schema_service_->check_sys_schema_change(sql_client, schema_status,
+  } else if (OB_FAIL(ObSchemaService::has_ddl_table_changes(schema_status,
              table_ids, schema_version, new_schema_version, sys_schema_change))) {
   }
   return ret;

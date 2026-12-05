@@ -31,9 +31,6 @@
 #define COMMON_SQL              "SELECT * FROM %s"
 #define COMMON_SCHEMA_SQL         "SELECT * FROM %s WHERE 1 = 1"
 
-#define FETCH_ALL_DDL_OPERATION_SQL         "SELECT * FROM %s"
-#define FETCH_ALL_DDL_OPERATION_SQL_WITH_VERSION_RANGE                  \
-    FETCH_ALL_DDL_OPERATION_SQL" WHERE schema_version > %" PRId64 " AND schema_version <= %" PRId64
 #define FETCH_ALL_SYS_VARIABLE_HISTORY_SQL  "SELECT * FROM %s WHERE 0 = %" PRIu64 " %% 1 and schema_version <= %" PRId64
 
 #define FETCH_ALL_TABLE_SQL                     COMMON_SCHEMA_SQL
@@ -2155,112 +2152,6 @@ int ObSchemaServiceSQLImpl::fetch_new_schema_id_(const enum ObMaxIdType max_id_t
     lib::ObMutexGuard mutex_guard(object_ids_mutex_);
     ObMaxIdFetcher id_fetcher(*mysql_proxy_, max_id_cache_);
     if (OB_FAIL(id_fetcher.fetch_new_max_id( max_id_type, new_schema_id))) {
-    }
-  }
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::get_increment_schema_operations(
-    const ObRefreshSchemaStatus &schema_status,
-    const int64_t base_version,
-    const int64_t new_schema_version,
-    ObISQLClient &sql_client,
-    SchemaOperationSetWithAlloc &schema_operations)
-{
-  int ret = OB_SUCCESS;
-  if (!check_inner_stat()) {
-    ret = OB_NOT_INIT;
-    LOG_WARN("check inner stat fail");
-  } else if (base_version < 0 || new_schema_version < 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObSqlString sql;
-    SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-      ObMySQLResult *result = NULL;
-      schema_operations.reset();
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      if (OB_FAIL(sql.append_fmt(FETCH_ALL_DDL_OPERATION_SQL_WITH_VERSION_RANGE
-                                 " ORDER BY schema_version ASC",
-                                 OB_ALL_DDL_OPERATION_TNAME,
-                                 base_version,
-                                 new_schema_version))) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else {
-        ObSchemaOperation schema_operation;
-        bool will_break = false;
-        while (OB_SUCCESS == ret && !will_break && OB_SUCCESS == (ret = result->next())) {
-          if (OB_FAIL(ObSchemaRetrieveUtils::fill_schema_operation(*result, schema_operations, schema_operation))) {
-            result->print_info();
-            will_break = true;
-          } else if (OB_INVALID_DDL_OP == schema_operation.op_type_) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            if (OB_FAIL(schema_operations.push_back(schema_operation))) {
-              will_break = true;
-            }
-          }
-        }
-        if (ret != OB_ITER_END) {
-        } else {
-          ret = OB_SUCCESS;
-        }
-      }
-    }
-  }
-
-  return ret;
-}
-
-int ObSchemaServiceSQLImpl::check_sys_schema_change(
-    ObISQLClient &sql_client,
-    const ObRefreshSchemaStatus &schema_status,
-    const ObIArray<uint64_t> &sys_table_ids,
-    const int64_t schema_version,
-    const int64_t new_schema_version,
-    bool &sys_schema_change)
-{
-  int ret = OB_SUCCESS;
-  
-  SMART_VAR(ObMySQLProxy::MySQLResult, res) {
-    ObMySQLResult *result = NULL;
-    ObSqlString sql;
-
-    if (schema_version >= new_schema_version) {
-      sys_schema_change = false;
-    } else {
-      if (!check_inner_stat()) {
-        ret = OB_NOT_INIT;
-        LOG_WARN("check inner stat fail");
-      } else if (OB_FAIL(sql.append_fmt("SELECT 1 FROM %s WHERE SCHEMA_VERSION > %" PRId64 " "
-              "AND SCHEMA_VERSION <= %" PRId64 " AND OPERATION_TYPE > %d AND OPERATION_TYPE < %d "
-              "AND TABLE_ID IN (", OB_ALL_DDL_OPERATION_TNAME, schema_version, new_schema_version,
-              OB_DDL_TABLE_OPERATION_BEGIN, OB_DDL_TABLE_OPERATION_END))) {
-      } else {
-        // no need to change table_id
-        for (int64_t i = 0; OB_SUCC(ret) && i < sys_table_ids.count(); ++i) {
-          if (OB_FAIL(sql.append_fmt("%s%" PRIu64 "%s", (0 == i) ? "" : ",",
-                      sys_table_ids.at(i),
-                      (sys_table_ids.count() - 1 == i) ? ")" : ""))) {
-          }
-        }
-      }
-
-      DEFINE_SQL_CLIENT_RETRY_WEAK(sql_client);
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(sql_client_retry_weak.read(res, sql.ptr()))) {
-      } else if (OB_UNLIKELY(NULL == (result = res.get_result()))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(result->next())) {
-        if (OB_ITER_END == ret) {
-          sys_schema_change = false;
-          ret = OB_SUCCESS;
-        } else {
-        }
-      } else {
-        sys_schema_change = true;
-      }
     }
   }
   return ret;

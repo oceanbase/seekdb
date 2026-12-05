@@ -78,6 +78,25 @@ int scan_catalog_rows(const schema::ObTableSchema &schema, int64_t runtime_schem
 // statement snapshot), and zero for an empty log. The output changes only on success.
 int read_ddl_log_version(int64_t &version, const SCN *as_of = nullptr);
 
+struct DdlLogRow
+{
+  int64_t operation;
+  uint64_t table_id;
+  uint64_t database_id;
+  uint64_t column_id;
+  uint64_t user_id;
+  int64_t version;
+  common::ObString database_name;
+  common::ObString table_name;
+};
+
+// The callback borrows the names for the duration of one invocation.
+// Both readers use one committed snapshot over the key range (after, through].
+int visit_ddl_operations(int64_t after, int64_t through, int64_t snapshot_timestamp,
+    const std::function<int(const DdlLogRow &)> &consume);
+int find_ddl_table_change(int64_t after, int64_t through, int64_t snapshot_timestamp,
+    const std::function<bool(int64_t, uint64_t)> &matches, bool &changed);
+
 // Seed the single logical row in a bootstrap-owned key range. Existing cells
 // must match. An empty range starts at physical row ID 1.
 int seed_core_table_cells(const char *table, const common::ObArrayWrap<CoreTableCell> &cells);

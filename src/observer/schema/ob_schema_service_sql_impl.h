@@ -179,22 +179,6 @@ public:
   GET_ALL_SCHEMA_FUNC_DECLARE(obj_mysql_priv, ObObjMysqlPriv);
   GET_ALL_SCHEMA_FUNC_DECLARE(ai_model, ObAiModelSchema);
 
-  // Get incremental schema operations between (base_version, new_schema_version].
-  virtual int get_increment_schema_operations(const ObRefreshSchemaStatus &schema_status,
-                                              const int64_t base_version,
-                                              const int64_t new_schema_version,
-                                              common::ObISQLClient &sql_client,
-                                              SchemaOperationSetWithAlloc &schema_operations);
-
-  virtual int check_sys_schema_change(
-              common::ObISQLClient &sql_client,
-              const ObRefreshSchemaStatus &schema_status,
-              const common::ObIArray<uint64_t> &sys_table_ids,
-              const int64_t schema_version,
-              const int64_t new_schema_version,
-              bool &sys_schema_change);
-
-
   //get table schema of a single table
   virtual int get_table_schema_from_inner_table(const ObRefreshSchemaStatus &schema_status,
                                                 const uint64_t table_id,

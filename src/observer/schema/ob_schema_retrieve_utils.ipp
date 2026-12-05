@@ -1773,39 +1773,6 @@ int ObSchemaRetrieveUtils::fill_recycle_object(T &result,
   return ret;
 }
 
-template<typename T>
-int ObSchemaRetrieveUtils::fill_schema_operation(T &result, ObSchemaService::SchemaOperationSetWithAlloc &schema_operations,
-    ObSchemaOperation &schema_operation)
-{
-  int ret = common::OB_SUCCESS;
-  schema_operation.reset();
-  ObSchemaOperationType operation_type = OB_INVALID_DDL_OP;
-  EXTRACT_INT_FIELD_MYSQL(result, "operation_type", operation_type, ObSchemaOperationType);
-  EXTRACT_INT_FIELD_MYSQL(result, "table_id", schema_operation.table_id_, uint64_t);
-  EXTRACT_INT_FIELD_MYSQL(result, "database_id", schema_operation.database_id_, uint64_t);
-  EXTRACT_INT_FIELD_MYSQL(result, "column_id", schema_operation.column_id_, uint64_t);
-  EXTRACT_INT_FIELD_MYSQL(result, "user_id", schema_operation.user_id_, uint64_t);
-  EXTRACT_INT_FIELD_MYSQL(result, "schema_version", schema_operation.schema_version_, uint64_t);
-  ObString str_val;
-  EXTRACT_VARCHAR_FIELD_MYSQL(result, "database_name", str_val);
-  if (OB_SUCC(ret)) {
-    schema_operations.write_string(str_val, &schema_operation.database_name_);
-  }
-  EXTRACT_VARCHAR_FIELD_MYSQL(result, "table_name", str_val);
-  if (OB_SUCC(ret)) {
-    schema_operations.write_string(str_val, &schema_operation.table_name_);
-  }
-
-  if (OB_SUCC(ret)) {
-    schema_operation.op_type_ = operation_type;
-    SHARE_SCHEMA_LOG(INFO, "fill schema operation", K(schema_operation));
-  } else {
-    SHARE_SCHEMA_LOG(WARN, "fail to fill schema operation", KR(ret));
-  }
-  return ret;
-}
-
-
 /***********************************************************************
  *
  * for simple schemas

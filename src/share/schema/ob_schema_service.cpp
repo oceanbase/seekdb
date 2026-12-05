@@ -17,6 +17,9 @@
 #define USING_LOG_PREFIX SHARE_SCHEMA
 #include "share/schema/ob_schema_service.h"
 #include "lib/utility/ob_fast_convert.h"
+#include "rust/sql_command.h"
+#include "share/ob_core_table_cells.h"
+#include "share/schema/ob_schema_struct.h"
 
 namespace oceanbase
 {
@@ -26,6 +29,52 @@ namespace schema
 {
 using namespace oceanbase::common;
 DEFINE_ENUM_FUNC(ObSchemaOperationType, op_type, OP_TYPE_DEF);
+
+static_assert(OB_DDL_TABLE_OPERATION_BEGIN == 1 && OB_DDL_TABLE_OPERATION_END == 100);
+
+bool is_table_operation(ObSchemaOperationType type)
+{
+  return sql::command::is_table_ddl_operation(type);
+}
+
+int ObSchemaService::read_ddl_operations(const ObRefreshSchemaStatus &status, int64_t after, int64_t through,
+    SchemaOperationSetWithAlloc &operations)
+{
+  if (after < 0 || through < 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  operations.reset();
+  return visit_ddl_operations(after, through, status.snapshot_timestamp_, [&](const DdlLogRow &row) {
+    ObSchemaOperation operation;
+    operation.op_type_ = static_cast<ObSchemaOperationType>(row.operation);
+    if (operation.op_type_ == OB_INVALID_DDL_OP) {
+      return OB_ERR_UNEXPECTED;
+    }
+    operation.table_id_ = row.table_id;
+    operation.database_id_ = row.database_id;
+    operation.column_id_ = row.column_id;
+    operation.user_id_ = row.user_id;
+    operation.schema_version_ = row.version;
+    int ret = OB_SUCCESS;
+    if (OB_FAIL(operations.write_string(row.database_name, &operation.database_name_))) {
+    } else if (OB_FAIL(operations.write_string(row.table_name, &operation.table_name_))) {
+    } else if (OB_FAIL(operations.push_back(operation))) {
+    }
+    return ret;
+  });
+}
+
+int ObSchemaService::has_ddl_table_changes(const ObRefreshSchemaStatus &status, const ObArray<uint64_t> &tables,
+    int64_t after, int64_t through, bool &changed)
+{
+  if (after >= through || tables.empty()) {
+    changed = false;
+    return OB_SUCCESS;
+  }
+  auto filter = sql::command::table_change_filter({&tables.at(0), static_cast<size_t>(tables.count())});
+  return find_ddl_table_change(after, through, status.snapshot_timestamp_,
+      [&](int64_t code, uint64_t id) { return filter->matches(code, id); }, changed);
+}
 
 ObSchemaOperation::ObSchemaOperation()
     : schema_version_(OB_INVALID_VERSION),
