@@ -75,7 +75,7 @@ pub struct TabletMapping {
 /// The caller controls the transaction that also publishes the tablets.
 pub fn write_tablet_mappings(
     statement: &mut crate::Statement<'_>,
-    rows: impl ExactSizeIterator<Item = TabletMapping>,
+    rows: impl ExactSizeIterator<Item = TabletMapping> + Clone,
     history_version: Option<i64>,
 ) -> Result<()> {
     use crate::FieldValue::{Integer, Null, TimestampMicros};
@@ -87,14 +87,14 @@ pub fn write_tablet_mappings(
     } else {
         CatalogTable::TabletMapping
     };
-    let layout = crate::tables::live_table_version(&statement.reader(), catalog)?;
-    let now = TimestampMicros(timestamp_micros()?);
-    statement.with_savepoint(|statement| {
+    let apply = |statement: &mut crate::Statement<'_>| {
+        let layout = crate::tables::live_table_version(&statement.reader(), catalog)?;
+        let now = TimestampMicros(timestamp_micros()?);
         let mut written = HashMap::new();
         if history_version.is_none() {
             written.try_reserve(rows.len()).map_err(|_| Error::OutOfMemory)?;
         }
-        for row in rows {
+        for row in rows.clone() {
             let tablet = i64::try_from(row.tablet).map_err(|_| Error::InvalidArgument)?;
             let table = i64::try_from(row.table).map_err(|_| Error::InvalidArgument)?;
             if tablet <= 0 || table <= 0 {
@@ -167,7 +167,12 @@ pub fn write_tablet_mappings(
             }
         }
         Ok(())
-    })
+    };
+    if history_version.is_some() {
+        statement.with_savepoint(apply)
+    } else {
+        statement.retry_stale_write_once(apply)
+    }
 }
 
 /// One DDL journal record. Text fields retain the caller's bytes.

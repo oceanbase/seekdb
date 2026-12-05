@@ -140,15 +140,46 @@ impl<'a> From<(&'a str, FieldValue<'a>)> for ffi::WriteField<'a> {
 }
 
 impl Statement<'_> {
-    pub(crate) fn with_savepoint<T>(
+    // Setup or rollback failures are distinct from the operation's error. In
+    // particular, a failed rollback cannot authorize replay of the operation.
+    fn savepoint_attempt<T>(
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<Result<T>> {
         let mut savepoint = 0;
         checked(self.engine.as_mut().create_savepoint(&mut savepoint))?;
         let result = work(self);
         if result.is_err() {
             checked(self.engine.as_mut().rollback_to_savepoint(savepoint))?;
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn with_savepoint<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.savepoint_attempt(work)?
+    }
+
+    // A conflicting insert or update may have used a stale observation. Replay
+    // once after a successful rollback and a fresh snapshot in the same transaction.
+    fn retry_stale_write_once<T>(
+        &mut self,
+        mut work: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        const DUPLICATE_KEY: i32 = -5024;
+        const TRANSACTION_SET_VIOLATION: i32 = -6001;
+        let result = self.savepoint_attempt(&mut work)?;
+        if matches!(
+            result,
+            Err(Error::Engine(DUPLICATE_KEY | TRANSACTION_SET_VIOLATION))
+        ) {
+            let mut renewed = false;
+            checked(self.engine.as_mut().renew_snapshot_for_retry(&mut renewed))?;
+            if renewed {
+                return self.with_savepoint(work);
+            }
         }
         result
     }

@@ -65,20 +65,11 @@ int write_tablet_catalog(ObMySQLTransaction &trans, const common::ObIArray<share
       ret = OB_ERR_UNEXPECTED;
     } else {
       const rust::Slice<const table_access::TabletMapping> batch(rows.get_data(), rows.count());
-      const auto write_batch = [&]() {
-        return share::with_catalog_statement(*tx, timeout.get_abs_timeout(), [&](table_access::EngineStatement &statement) {
-          return history_version > 0
-              ? table_access::append_tablet_mapping_history(statement, history_version, batch)
-              : table_access::upsert_tablet_mappings(statement, batch);
-        });
-      };
-      ret = write_batch();
-      if (history_version == 0 && (ret == OB_ERR_PRIMARY_KEY_DUPLICATE || ret == OB_TRANSACTION_SET_VIOLATION)
-          && !timeout.is_timeouted()) {
-        // A concurrent commit can invalidate the point read. The Rust batch
-        // rolled back to its savepoint, so retry using a new storage snapshot.
-        ret = write_batch();
-      }
+      ret = share::with_catalog_statement(*tx, timeout.get_abs_timeout(), [&](table_access::EngineStatement &statement) {
+        return history_version > 0
+            ? table_access::append_tablet_mapping_history(statement, history_version, batch)
+            : table_access::upsert_tablet_mappings(statement, batch);
+      });
       trans.record_direct_write(ret);
     }
   }

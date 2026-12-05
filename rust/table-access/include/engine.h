@@ -60,15 +60,17 @@ private:
 class EngineStatement
 {
 public:
-  EngineStatement(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot,
-      int64_t deadline, bool &touched_storage)
-      : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage) {}
+  enum class Snapshot { Fixed, ReadCommitted };
+  EngineStatement(transaction::ObTxDesc &tx, transaction::ObTxReadSnapshot &snapshot,
+      int64_t deadline, bool &touched_storage, Snapshot scope = Snapshot::Fixed)
+      : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage), scope_(scope) {}
   transaction::ObTxDesc &descriptor() const noexcept { return tx_; }
   const transaction::ObTxReadSnapshot &snapshot() const noexcept { return snapshot_; }
   int64_t deadline_micros() const noexcept { return deadline_; }
   void mark_storage_written() noexcept { touched_storage_ = true; }
   int32_t create_savepoint(int64_t &savepoint) noexcept;
   int32_t rollback_to_savepoint(int64_t savepoint) noexcept;
+  int32_t renew_snapshot_for_retry(bool &renewed) noexcept;
   int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
   int32_t insert_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
   int32_t update_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> before,
@@ -84,9 +86,10 @@ private:
   enum class Lookup { Find, Lock, LockUnique };
   std::unique_ptr<EngineCell> open_cell(rust::Str table, int64_t row_id, rust::Str column, Lookup lookup, int32_t &code) noexcept;
   transaction::ObTxDesc &tx_;
-  const transaction::ObTxReadSnapshot &snapshot_;
+  transaction::ObTxReadSnapshot &snapshot_;
   int64_t deadline_;
   bool &touched_storage_;
+  Snapshot scope_;
 };
 
 int32_t visit_rows(const EngineStatement &statement, uint64_t table_id,

@@ -566,6 +566,7 @@ pub(crate) mod ffi {
         fn deadline_micros(self: &EngineStatement) -> i64;
         fn create_savepoint(self: Pin<&mut EngineStatement>, savepoint: &mut i64) -> i32;
         fn rollback_to_savepoint(self: Pin<&mut EngineStatement>, savepoint: i64) -> i32;
+        fn renew_snapshot_for_retry(self: Pin<&mut EngineStatement>, renewed: &mut bool) -> i32;
         fn lock_unique_cell(
             self: Pin<&mut EngineStatement>,
             table: &str,

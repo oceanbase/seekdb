@@ -1395,19 +1395,25 @@ int parse_snapshot_gc_scn(const ObString &value, SCN &scn)
   return ret == OB_SUCCESS ? scn.convert_for_inner_table_field(raw) : ret;
 }
 
-int with_catalog_statement(transaction::ObTxDesc &tx, int64_t deadline,
-    const std::function<int(table_access::EngineStatement &)> &work)
+static int read_catalog_snapshot(transaction::ObTxDesc &tx, int64_t deadline, transaction::ObTxReadSnapshot &snapshot)
 {
   auto *transactions = query_transaction_service();
   if (transactions == nullptr) {
     return OB_NOT_INIT;
   }
-  transaction::ObTxReadSnapshot snapshot;
   prepare_tx_for_statement(tx);
-  int ret = transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot);
+  return transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot);
+}
+
+int with_catalog_statement(transaction::ObTxDesc &tx, int64_t deadline,
+    const std::function<int(table_access::EngineStatement &)> &work)
+{
+  transaction::ObTxReadSnapshot snapshot;
+  int ret = read_catalog_snapshot(tx, deadline, snapshot);
   if (ret == OB_SUCCESS) {
     bool touched_storage = false;
-    table_access::EngineStatement statement(tx, snapshot, deadline, touched_storage);
+    table_access::EngineStatement statement(
+        tx, snapshot, deadline, touched_storage, table_access::EngineStatement::Snapshot::ReadCommitted);
     ret = work(statement);
   }
   return ret;
@@ -1636,6 +1642,21 @@ int32_t EngineStatement::rollback_to_savepoint(int64_t savepoint) noexcept
   auto *service = query_transaction_service();
   return service == nullptr ? OB_NOT_INIT : service->rollback_to_implicit_savepoint(
       tx_, transaction::ObTxSEQ::cast_from_int(savepoint), deadline_, true);
+}
+
+int32_t EngineStatement::renew_snapshot_for_retry(bool &renewed) noexcept
+{
+  renewed = false;
+  if (scope_ == Snapshot::Fixed || (deadline_ > 0 && deadline_ < ObTimeUtility::current_time())) {
+    return OB_SUCCESS;
+  }
+  snapshot_.reset();
+  const int ret = read_catalog_snapshot(tx_, deadline_, snapshot_);
+  if (ret == OB_SUCCESS) {
+    touched_storage_ = false;
+    renewed = true;
+  }
+  return ret;
 }
 
 int32_t EngineStatement::insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept
