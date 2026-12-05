@@ -19,6 +19,7 @@ pub mod catalog;
 pub mod catalog_insert;
 pub mod definitions;
 pub mod grants;
+pub mod layout;
 mod read;
 pub mod relations;
 pub mod tables;

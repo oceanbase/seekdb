@@ -392,7 +392,8 @@ private:
               const common::ObArray<uint64_t> &table_ids,
               common::ObISQLClient &sql_client,
               common::ObIAllocator &allocator,
-              common::ObArray<ObTableSchema *> &not_core_schemas);
+              common::ObArray<ObTableSchema *> &not_core_schemas,
+              bool committed);
 
   template <typename T>
   int fetch_all_table_info(const ObRefreshSchemaStatus &schema_status,

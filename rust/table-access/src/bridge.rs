@@ -48,13 +48,127 @@ pub(crate) mod ffi {
         Timestamp,
         Integer,
         Bytes,
+        Unsigned,
     }
 
     struct ReadCell<'a> {
         collation: &'a str,
         kind: CellKind,
         integer: i64,
+        unsigned_value: u64,
         bytes: &'a [u8],
+    }
+
+    struct NullableBytes {
+        present: bool,
+        value: Vec<u8>,
+    }
+
+    struct NullableInteger {
+        present: bool,
+        value: i64,
+    }
+
+    struct ColumnLayoutRecord {
+        table_id: u64,
+        column_id: u64,
+        schema_version: i64,
+        rowkey_position: i64,
+        index_position: i64,
+        partition_key_position: i64,
+        data_type: i64,
+        data_length: NullableInteger,
+        data_precision: i64,
+        data_scale: NullableInteger,
+        zero_fill: i64,
+        nullable: i64,
+        autoincrement: i64,
+        is_hidden: i64,
+        on_update_current_timestamp: i64,
+        collation_type: i64,
+        order_in_rowkey: i64,
+        column_name: Vec<u8>,
+        comment: Vec<u8>,
+        column_flags: i64,
+        prev_column_id: u64,
+        srs_id: u64,
+        udt_set_id: i64,
+        sub_data_type: i64,
+        skip_index_attr: u64,
+        lob_chunk_size: i64,
+        orig_default_value: NullableBytes,
+        cur_default_value: NullableBytes,
+        orig_default_value_v2: NullableBytes,
+        cur_default_value_v2: NullableBytes,
+        extended_type_info: NullableBytes,
+        local_session_vars: NullableBytes,
+    }
+
+    struct TableLayoutRecord {
+        table_id: u64,
+        schema_version: i64,
+        database_id: u64,
+        table_type: i64,
+        index_type: i64,
+        index_using_type: i64,
+        load_type: i64,
+        def_type: i64,
+        rowkey_column_num: i64,
+        index_column_num: i64,
+        autoinc_column_id: u64,
+        auto_increment: u64,
+        read_only: bool,
+        rowkey_split_pos: i64,
+        max_used_column_id: i64,
+        part_level: i64,
+        block_size: i64,
+        progressive_merge_num: i64,
+        table_name: Vec<u8>,
+        compress_func_name: Vec<u8>,
+        collation_type: i64,
+        data_table_id: u64,
+        index_status: i64,
+        partition_status: i64,
+        partition_schema_version: i64,
+        comment: Vec<u8>,
+        parser_name: Vec<u8>,
+        parser_properties: Vec<u8>,
+        tablet_size: i64,
+        pctfree: i64,
+        view_definition: Vec<u8>,
+        view_check_option: i64,
+        view_is_updatable: bool,
+        index_attributes_set: u64,
+        session_id: u64,
+        pk_comment: Vec<u8>,
+        row_store_type: Vec<u8>,
+        store_format: Vec<u8>,
+        progressive_merge_round: i64,
+        table_mode: i64,
+        part_func_type: i64,
+        part_num: i64,
+        part_func_expr: Vec<u8>,
+        sub_part_func_type: i64,
+        sub_part_num: i64,
+        sub_part_func_expr: Vec<u8>,
+        sub_part_template_flags: i64,
+        dop: i64,
+        character_set_client: i64,
+        collation_connection: i64,
+        association_table_id: u64,
+        define_user_id: u64,
+        max_dependency_version: i64,
+        tablet_id: u64,
+        table_flags: u64,
+        object_status: i64,
+        truncate_version: i64,
+        name_generated_type: i64,
+        lob_inrow_threshold: i64,
+        auto_increment_cache_size: i64,
+        micro_index_clustered: bool,
+        index_params: Vec<u8>,
+        semistruct_encoding_type: i64,
+        columns: Vec<ColumnLayoutRecord>,
     }
 
     struct IndexShape {
@@ -440,6 +554,12 @@ pub(crate) mod ffi {
             ids: &[u64],
             rows: &mut Vec<SimpleTableRecord>,
         ) -> i32;
+        fn read_committed_table_layout(
+            deadline: i64,
+            version: i64,
+            ids: &[u64],
+            records: &mut Vec<TableLayoutRecord>,
+        ) -> i32;
         fn load_catalog_rows(
             batch: &CatalogRowBatch,
             table: u64,
@@ -482,6 +602,153 @@ pub(crate) mod ffi {
             clock: Pin<&mut TimestampSource>,
             committed: &mut u64,
         ) -> i32;
+    }
+}
+
+impl From<Option<Vec<u8>>> for ffi::NullableBytes {
+    fn from(value: Option<Vec<u8>>) -> Self {
+        Self {
+            present: value.is_some(),
+            value: value.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<Option<i64>> for ffi::NullableInteger {
+    fn from(value: Option<i64>) -> Self {
+        Self {
+            present: value.is_some(),
+            value: value.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<crate::layout::Column> for ffi::ColumnLayoutRecord {
+    fn from(column: crate::layout::Column) -> Self {
+        Self {
+            table_id: column.table_id,
+            column_id: column.column_id,
+            schema_version: column.schema_version,
+            rowkey_position: column.rowkey_position,
+            index_position: column.index_position,
+            partition_key_position: column.partition_key_position,
+            data_type: column.data_type,
+            data_length: ffi::NullableInteger::from(column.data_length),
+            data_precision: column.data_precision,
+            data_scale: ffi::NullableInteger::from(column.data_scale),
+            zero_fill: column.zero_fill,
+            nullable: column.nullable,
+            autoincrement: column.autoincrement,
+            is_hidden: column.is_hidden,
+            on_update_current_timestamp: column.on_update_current_timestamp,
+            collation_type: column.collation_type,
+            order_in_rowkey: column.order_in_rowkey,
+            column_name: column.column_name,
+            comment: column.comment,
+            column_flags: column.column_flags,
+            prev_column_id: column.prev_column_id,
+            srs_id: column.srs_id,
+            udt_set_id: column.udt_set_id,
+            sub_data_type: column.sub_data_type,
+            skip_index_attr: column.skip_index_attr,
+            lob_chunk_size: column.lob_chunk_size,
+            orig_default_value: ffi::NullableBytes::from(column.orig_default_value),
+            cur_default_value: ffi::NullableBytes::from(column.cur_default_value),
+            orig_default_value_v2: ffi::NullableBytes::from(column.orig_default_value_v2),
+            cur_default_value_v2: ffi::NullableBytes::from(column.cur_default_value_v2),
+            extended_type_info: ffi::NullableBytes::from(column.extended_type_info),
+            local_session_vars: ffi::NullableBytes::from(column.local_session_vars),
+        }
+    }
+}
+
+impl From<crate::layout::Layout> for ffi::TableLayoutRecord {
+    fn from(layout: crate::layout::Layout) -> Self {
+        let table = layout.table;
+        Self {
+            table_id: table.table_id,
+            schema_version: table.schema_version,
+            database_id: table.database_id,
+            table_type: table.table_type,
+            index_type: table.index_type,
+            index_using_type: table.index_using_type,
+            load_type: table.load_type,
+            def_type: table.def_type,
+            rowkey_column_num: table.rowkey_column_num,
+            index_column_num: table.index_column_num,
+            autoinc_column_id: table.autoinc_column_id,
+            auto_increment: table.auto_increment,
+            read_only: table.read_only,
+            rowkey_split_pos: table.rowkey_split_pos,
+            max_used_column_id: table.max_used_column_id,
+            part_level: table.part_level,
+            block_size: table.block_size,
+            progressive_merge_num: table.progressive_merge_num,
+            table_name: table.table_name,
+            compress_func_name: table.compress_func_name,
+            collation_type: table.collation_type,
+            data_table_id: table.data_table_id,
+            index_status: table.index_status,
+            partition_status: table.partition_status,
+            partition_schema_version: table.partition_schema_version,
+            comment: table.comment,
+            parser_name: table.parser_name,
+            parser_properties: table.parser_properties,
+            tablet_size: table.tablet_size,
+            pctfree: table.pctfree,
+            view_definition: table.view_definition,
+            view_check_option: table.view_check_option,
+            view_is_updatable: table.view_is_updatable,
+            index_attributes_set: table.index_attributes_set,
+            session_id: table.session_id,
+            pk_comment: table.pk_comment,
+            row_store_type: table.row_store_type,
+            store_format: table.store_format,
+            progressive_merge_round: table.progressive_merge_round,
+            table_mode: table.table_mode,
+            part_func_type: table.part_func_type,
+            part_num: table.part_num,
+            part_func_expr: table.part_func_expr,
+            sub_part_func_type: table.sub_part_func_type,
+            sub_part_num: table.sub_part_num,
+            sub_part_func_expr: table.sub_part_func_expr,
+            sub_part_template_flags: table.sub_part_template_flags,
+            dop: table.dop,
+            character_set_client: table.character_set_client,
+            collation_connection: table.collation_connection,
+            association_table_id: table.association_table_id,
+            define_user_id: table.define_user_id,
+            max_dependency_version: table.max_dependency_version,
+            tablet_id: table.tablet_id,
+            table_flags: table.table_flags,
+            object_status: table.object_status,
+            truncate_version: table.truncate_version,
+            name_generated_type: table.name_generated_type,
+            lob_inrow_threshold: table.lob_inrow_threshold,
+            auto_increment_cache_size: table.auto_increment_cache_size,
+            micro_index_clustered: table.micro_index_clustered,
+            index_params: table.index_params,
+            semistruct_encoding_type: table.semistruct_encoding_type,
+            columns: layout.columns.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+fn read_committed_table_layout(
+    deadline: i64,
+    cutoff: i64,
+    ids: &[u64],
+    records: &mut Vec<ffi::TableLayoutRecord>,
+) -> i32 {
+    let layouts = crate::read::read_transaction_before(deadline, |statement| {
+        crate::layout::read_layouts(statement, cutoff, ids)
+    });
+    match layouts {
+        Ok(layouts) => {
+            *records = layouts.into_iter().map(Into::into).collect();
+            0
+        }
+        Err(error) => error.code(),
     }
 }
 

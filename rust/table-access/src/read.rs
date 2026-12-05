@@ -23,8 +23,10 @@ use crate::{checked, with_transaction, Error, Result};
 pub enum CatalogTable {
     CoreCells = 1,
     TableDefinitions = 3,
+    ColumnDefinitions = 4,
     DdlOperations = 5,
     TableHistory = 12,
+    ColumnHistory = 13,
     ForeignKeyHistory = 110,
     ConstraintHistory = 112,
     TriggerHistory = 114,
@@ -65,6 +67,7 @@ enum Selection<'a> {
     Forward,
     BytesPrefix(&'a [u8]),
     Descending(Option<i64>),
+    IntegerPrefix(i64),
 }
 
 /// A projected row borrows its field data for one synchronous visit.
@@ -77,6 +80,16 @@ impl ProjectedRow<'_> {
             ffi::CellKind::Null => Ok(None),
             ffi::CellKind::Extended => Err(Error::Unexpected),
             ffi::CellKind::Integer => Ok(Some(cell.integer)),
+            _ => Err(Error::InvalidData),
+        }
+    }
+
+    pub fn unsigned(&self, index: usize) -> Result<Option<u64>> {
+        let cell = self.0.get(index).ok_or(Error::InvalidArgument)?;
+        match cell.kind {
+            ffi::CellKind::Null => Ok(None),
+            ffi::CellKind::Extended => Err(Error::Unexpected),
+            ffi::CellKind::Unsigned => Ok(Some(cell.unsigned_value)),
             _ => Err(Error::InvalidData),
         }
     }
@@ -195,6 +208,19 @@ impl<'a> ReadStatement<'a> {
         })
     }
 
+    pub(crate) fn scan_integer_prefix(
+        &self,
+        table: CatalogTable,
+        id: i64,
+        fields: &[&str],
+        mut consume: impl FnMut(ProjectedRow<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.visit(table, Selection::IntegerPrefix(id), fields, |row| {
+            consume(row)?;
+            Ok(ControlFlow::Continue(()))
+        })
+    }
+
     /// Visit rows in descending primary-key order. A prefix scopes the range
     /// to one value of an integer leading key of a composite primary key.
     pub fn scan_descending(
@@ -275,7 +301,9 @@ impl<'a> ReadStatement<'a> {
             Selection::Forward | Selection::Descending(None) => {
                 (ffi::KeyKind::WholeTable, 0, 0, &[])
             }
-            Selection::Descending(Some(id)) => (ffi::KeyKind::IntegerPrefix, id, 0, &[]),
+            Selection::Descending(Some(id)) | Selection::IntegerPrefix(id) => {
+                (ffi::KeyKind::IntegerPrefix, id, 0, &[])
+            }
             Selection::BytesPrefix(bytes) => (ffi::KeyKind::BytesPrefix, 0, 0, bytes),
             Selection::Point(PrimaryKey::Integer(id)) => (ffi::KeyKind::Integer, id, 0, &[]),
             Selection::Point(PrimaryKey::IntegerPair(first, second)) => {

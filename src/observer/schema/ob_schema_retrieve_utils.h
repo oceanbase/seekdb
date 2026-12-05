@@ -476,6 +476,7 @@ public:
                                        ObColumnSchemaV2 &column,
                                        const bool resolve_dependencies);
   static int add_column_to_table_schema(ObColumnSchemaV2 &column, ObTableSchema &table_schema);
+  static int fill_sys_table_lob_tid(ObTableSchema &table);
 
   template<typename T>
   static int retrieve_table_latest_schema_versions(
@@ -485,8 +486,6 @@ public:
 private:
   template<typename T>
   static bool compare_table_id(const T *table_schema, const uint64_t table_id);
-
-  static int fill_sys_table_lob_tid(ObTableSchema &table);
 
   ObSchemaRetrieveUtils() {}
   ~ObSchemaRetrieveUtils() {}

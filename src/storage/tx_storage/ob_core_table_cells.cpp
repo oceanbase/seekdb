@@ -1700,12 +1700,13 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
       if (column == nullptr) {
         ret = OB_INVALID_ARGUMENT;
       } else if (column->get_data_type() != ObIntType && column->get_data_type() != ObTinyIntType
-                 && column->get_data_type() != ObVarcharType && column->get_data_type() != ObTimestampType) {
+                 && column->get_data_type() != ObUInt64Type && column->get_data_type() != ObVarcharType
+                 && !ob_is_text_tc(column->get_data_type()) && column->get_data_type() != ObTimestampType) {
         ret = OB_NOT_SUPPORTED;
       } else if (OB_FAIL(columns.push_back(column->get_column_id()))) {
       } else if (OB_FAIL(types.push_back(column->get_data_type()))) {
       } else if (OB_FAIL(cells.push_back(ReadCell{}))) {
-      } else if (column->get_data_type() == ObVarcharType) {
+      } else if (column->get_data_type() == ObVarcharType || ob_is_text_tc(column->get_data_type())) {
         cells.at(i).collation = ObCharset::collation_name(column->get_collation_type());
       }
     }
@@ -1728,6 +1729,9 @@ int32_t EngineStatement::visit_rows(uint64_t table_id, rust::Slice<const ColumnN
         } else if (types.at(i) == ObTinyIntType) {
           cell.kind = CellKind::Integer;
           cell.integer = row[i].get_tinyint();
+        } else if (types.at(i) == ObUInt64Type) {
+          cell.kind = CellKind::Unsigned;
+          cell.unsigned_value = row[i].get_uint();
         } else if (types.at(i) == ObTimestampType) {
           cell.kind = CellKind::Timestamp;
           cell.integer = row[i].get_timestamp();

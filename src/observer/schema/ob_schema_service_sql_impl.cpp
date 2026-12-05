@@ -20,6 +20,7 @@
 #include "rust/table_access.h"
 #include "ob_schema_service_sql_impl.h"
 #include <inttypes.h>
+#include <string_view>
 #include "share/ob_core_table_cells.h"
 #include "share/ob_core_table_proxy.h"
 #include "share/ob_share_util.h"
@@ -326,7 +327,7 @@ int ObSchemaServiceSQLImpl::get_batch_table_schema(
     lib::ob_sort(table_ids.begin(), table_ids.end(), std::greater<uint64_t>());
     // get not core table schemas from __all_table and __all_column
     if (OB_FAIL(get_not_core_table_schemas(schema_status, schema_version, table_ids,
-                                           sql_client, allocator, table_schema_array))) {
+                                           sql_client, allocator, table_schema_array, true))) {
     }
   }
 
@@ -456,11 +457,255 @@ int ObSchemaServiceSQLImpl::load_core_table_schemas(
   return ret;
 }
 
+namespace
+{
+ObString catalog_string(const rust::Vec<uint8_t> &bytes)
+{
+  return ObString(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
+}
+
+// The catalog publishes bytes. This adapter feeds the existing ObObj encoder
+// for the four stored default fields used by the C++ schema cache.
+class CatalogDefaultValues
+{
+public:
+  explicit CatalogDefaultValues(const table_access::ColumnLayoutRecord &row) : row_(row) {}
+
+  int get_varchar(const char *name, ObString &out) const
+  {
+    const std::string_view field(name);
+    const table_access::NullableBytes *value = nullptr;
+    if (field == "orig_default_value") {
+      value = &row_.orig_default_value;
+    } else if (field == "cur_default_value") {
+      value = &row_.cur_default_value;
+    } else if (field == "orig_default_value_v2") {
+      value = &row_.orig_default_value_v2;
+    } else if (field == "cur_default_value_v2") {
+      value = &row_.cur_default_value_v2;
+    } else {
+      return OB_ERR_COLUMN_NOT_FOUND;
+    }
+    if (!value->present) {
+      return OB_ERR_NULL_VALUE;
+    }
+    out = catalog_string(value->value);
+    return OB_SUCCESS;
+  }
+
+private:
+  const table_access::ColumnLayoutRecord &row_;
+};
+
+int materialize_catalog_column(const table_access::ColumnLayoutRecord &row, ObColumnSchemaV2 &column)
+{
+  int ret = OB_SUCCESS;
+  const auto type = static_cast<ColumnType>(row.data_type);
+  column.set_data_type(type);
+  if (ob_is_accuracy_length_valid_tc(type)) {
+    if (!row.data_length.present) {
+      return OB_ERR_NULL_VALUE;
+    }
+    column.set_data_length(row.data_length.value);
+    column.set_data_precision(static_cast<int16_t>(row.data_precision));
+  } else {
+    if (!row.data_scale.present) {
+      return OB_ERR_NULL_VALUE;
+    }
+    column.set_data_precision(static_cast<int16_t>(row.data_precision));
+    column.set_data_scale(static_cast<int16_t>(row.data_scale.value));
+  }
+  column.set_table_id(row.table_id);
+  column.set_column_id(row.column_id);
+  column.set_schema_version(row.schema_version);
+  column.set_rowkey_position(row.rowkey_position);
+  column.set_index_position(row.index_position);
+  column.set_tbl_part_key_pos(row.partition_key_position);
+  column.set_zero_fill(row.zero_fill);
+  column.set_nullable(row.nullable);
+  column.set_autoincrement(row.autoincrement);
+  column.set_is_hidden(row.is_hidden);
+  column.set_on_update_current_timestamp(row.on_update_current_timestamp);
+  column.set_collation_type(static_cast<ObCollationType>(row.collation_type));
+  column.set_order_in_rowkey(static_cast<ObOrderType>(row.order_in_rowkey));
+  column.set_column_flags(row.column_flags);
+  column.set_prev_column_id(row.prev_column_id);
+  column.set_srs_id(row.srs_id);
+  column.set_udt_set_id(row.udt_set_id);
+  column.set_sub_data_type(row.sub_data_type);
+  column.set_skip_index_attr(row.skip_index_attr);
+  column.set_lob_chunk_size(row.lob_chunk_size);
+  column.set_charset_type(ObCharset::charset_type_by_coll(column.get_collation_type()));
+  CatalogDefaultValues defaults(row);
+  const auto default_type = column.is_generated_column() ? ObVarcharType : type;
+  if (OB_FAIL(column.set_column_name(catalog_string(row.column_name)))) {
+  } else if (OB_FAIL(column.set_comment(catalog_string(row.comment)))) {
+  } else if (OB_FAIL(fill_column_schema_default_value(defaults, column, default_type))) {
+  } else if (column.is_enum_or_set() || column.is_collection()) {
+    int64_t pos = 0;
+    const auto encoded = catalog_string(row.extended_type_info.value);
+    if (!row.extended_type_info.present) {
+      ret = OB_ERR_NULL_VALUE;
+    } else if (encoded.empty()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      ret = column.deserialize_extended_type_info(encoded.ptr(), encoded.length(), pos);
+    }
+  }
+  if (OB_SUCC(ret) && column.is_generated_column() && !row.local_session_vars.value.empty()) {
+    ret = column.get_local_session_var().fill_local_session_var_from_str(
+        catalog_string(row.local_session_vars.value));
+  }
+  return ret;
+}
+
+int materialize_catalog_table(const table_access::TableLayoutRecord &row, ObTableSchema &table)
+{
+  int ret = OB_SUCCESS;
+  auto &view = table.get_view_schema();
+  table.set_table_id(row.table_id);
+  table.set_schema_version(row.schema_version);
+  table.set_database_id(row.database_id);
+  table.set_table_type(static_cast<ObTableType>(row.table_type));
+  table.set_index_type(static_cast<ObIndexType>(row.index_type));
+  table.set_index_using_type(static_cast<ObIndexUsingType>(row.index_using_type));
+  table.set_load_type(static_cast<ObTableLoadType>(row.load_type));
+  table.set_def_type(static_cast<ObTableDefType>(row.def_type));
+  table.set_rowkey_column_num(row.rowkey_column_num);
+  table.set_index_column_num(row.index_column_num);
+  table.set_autoinc_column_id(row.autoinc_column_id);
+  table.set_auto_increment(row.auto_increment);
+  table.set_read_only(row.read_only);
+  table.set_rowkey_split_pos(row.rowkey_split_pos);
+  table.set_max_used_column_id(row.max_used_column_id);
+  table.set_part_level(static_cast<ObPartitionLevel>(row.part_level));
+  table.set_block_size(row.block_size);
+  table.set_progressive_merge_num(row.progressive_merge_num);
+  table.set_collation_type(static_cast<ObCollationType>(row.collation_type));
+  table.set_data_table_id(row.data_table_id);
+  table.set_index_status(static_cast<ObIndexStatus>(row.index_status));
+  table.set_partition_status(static_cast<ObPartitionStatus>(row.partition_status));
+  table.set_partition_schema_version(row.partition_schema_version);
+  table.set_tablet_size(row.tablet_size);
+  table.set_pctfree(row.pctfree);
+  view.set_view_check_option(static_cast<ViewCheckOption>(row.view_check_option));
+  view.set_view_is_updatable(row.view_is_updatable);
+  table.set_index_attributes_set(row.index_attributes_set);
+  table.set_session_id(row.session_id);
+  table.set_progressive_merge_round(row.progressive_merge_round);
+  table.set_table_mode(static_cast<int32_t>(row.table_mode));
+  table.get_part_option().set_part_func_type(static_cast<ObPartitionFuncType>(row.part_func_type));
+  table.get_part_option().set_part_num(row.part_num);
+  table.get_sub_part_option().set_part_func_type(static_cast<ObPartitionFuncType>(row.sub_part_func_type));
+  table.get_sub_part_option().set_part_num(row.sub_part_num);
+  table.set_sub_part_template_flags(row.sub_part_template_flags);
+  table.set_dop(row.dop);
+  view.set_character_set_client(static_cast<ObCharsetType>(row.character_set_client));
+  view.set_collation_connection(static_cast<ObCollationType>(row.collation_connection));
+  table.set_association_table_id(row.association_table_id);
+  table.set_define_user_id(row.define_user_id);
+  table.set_max_dependency_version(row.max_dependency_version);
+  table.set_tablet_id(row.tablet_id);
+  table.set_table_flags(row.table_flags);
+  table.set_object_status(row.object_status);
+  table.set_truncate_version(row.truncate_version);
+  table.set_name_generated_type(static_cast<ObNameGeneratedType>(row.name_generated_type));
+  table.set_lob_inrow_threshold(row.lob_inrow_threshold);
+  table.set_auto_increment_cache_size(row.auto_increment_cache_size);
+  table.set_micro_index_clustered(row.micro_index_clustered);
+  table.set_semistruct_encoding_type(row.semistruct_encoding_type);
+  table.set_charset_type(ObCharset::charset_type_by_coll(table.get_collation_type()));
+  if (OB_SUCC(ret)) {
+    ret = table.set_table_name(catalog_string(row.table_name));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.set_compress_func_name(catalog_string(row.compress_func_name));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.set_comment(catalog_string(row.comment));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.set_parser_name(catalog_string(row.parser_name));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.set_parser_properties(catalog_string(row.parser_properties));
+  }
+  if (OB_SUCC(ret)) {
+    ret = view.set_view_definition(catalog_string(row.view_definition));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.set_pk_comment(catalog_string(row.pk_comment));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.set_row_store_type(catalog_string(row.row_store_type));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.set_store_format(catalog_string(row.store_format));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.get_part_option().set_part_expr(catalog_string(row.part_func_expr));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.get_sub_part_option().set_part_expr(catalog_string(row.sub_part_func_expr));
+  }
+  if (OB_SUCC(ret)) {
+    ret = table.set_index_params(catalog_string(row.index_params));
+  }
+  if (OB_SUCC(ret)) {
+    ret = ObSchemaRetrieveUtils::fill_sys_table_lob_tid(table);
+  }
+  for (const auto &record : row.columns) {
+    if (OB_SUCCESS != ret) {
+      break;
+    }
+    ObColumnSchemaV2 column;
+    if (OB_FAIL(materialize_catalog_column(record, column))) {
+    } else {
+      ret = ObSchemaRetrieveUtils::add_column_to_table_schema(column, table);
+    }
+  }
+  return ret;
+}
+
+int load_committed_table_layouts(int64_t cutoff, rust::Slice<const uint64_t> ids,
+    ObIAllocator &allocator, ObArray<ObTableSchema *> &schemas)
+{
+  int ret = OB_SUCCESS;
+  ObTimeoutCtx timeout;
+  rust::Vec<table_access::TableLayoutRecord> layouts;
+  if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
+  } else if (OB_FAIL(table_access::read_committed_table_layout(timeout.get_abs_timeout(), cutoff, ids, layouts))) {
+    LOG_WARN("read committed table layout failed", KR(ret), K(cutoff));
+  } else {
+    ObArenaAllocator scratch(ObModIds::OB_TEMP_VARIABLES);
+    for (const auto &layout : layouts) {
+      scratch.reuse();
+      ObTableSchema table(&scratch);
+      ObTableSchema *allocated = nullptr;
+      if (OB_FAIL(materialize_catalog_table(layout, table))) {
+        LOG_WARN("materialize catalog table failed", KR(ret), "table", layout.table_id);
+      } else if (OB_FAIL(ObSchemaUtils::alloc_schema(allocator, table, allocated))) {
+      } else {
+        ret = schemas.push_back(allocated);
+      }
+      if (OB_SUCCESS != ret) {
+        if (nullptr != allocated) {
+          allocated->~ObTableSchema();
+          allocator.free(allocated);
+        }
+        break;
+      }
+    }
+  }
+  return ret;
+}
+} // namespace
+
 int ObSchemaServiceSQLImpl::get_not_core_table_schemas(
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version, const ObArray<uint64_t> &table_ids,
     ObISQLClient &sql_client, ObIAllocator &allocator,
-    ObArray<ObTableSchema *> &not_core_schemas)
+    ObArray<ObTableSchema *> &not_core_schemas, bool committed)
 {
   int ret = OB_SUCCESS;
   
@@ -482,17 +727,22 @@ int ObSchemaServiceSQLImpl::get_not_core_table_schemas(
         end++;
       }
       if (OB_SUCC(ret)) {
-        if (!GCTX.in_bootstrap_
-            && OB_FAIL(fetch_all_table_info(schema_status, schema_version, sql_client, allocator,
-                                            not_core_schemas, &table_ids.at(begin), end - begin))) {
-        } else if (!GCTX.in_bootstrap_
-                   && OB_FAIL(fetch_all_column_info(schema_status, schema_version, sql_client,
-                                                    not_core_schemas, &table_ids.at(begin), end - begin))) {
-        } else if (non_dependency_table_ids.count() > 0
+        if (!GCTX.in_bootstrap_) {
+          if (committed) {
+            ret = load_committed_table_layouts(schema_version,
+                {&table_ids.at(begin), static_cast<size_t>(end - begin)}, allocator, not_core_schemas);
+          } else if (OB_FAIL(fetch_all_table_info(schema_status, schema_version, sql_client, allocator,
+                                                  not_core_schemas, &table_ids.at(begin), end - begin))) {
+          } else {
+            ret = fetch_all_column_info(schema_status, schema_version, sql_client,
+                                        not_core_schemas, &table_ids.at(begin), end - begin);
+          }
+        }
+        if (OB_SUCC(ret) && non_dependency_table_ids.count() > 0
                    && OB_FAIL(fetch_all_partition_info(schema_status, schema_version, sql_client,
                                                        not_core_schemas, &non_dependency_table_ids.at(0),
                                                        non_dependency_table_ids.count()))) {
-        } else if (non_dependency_table_ids.count() > 0
+        } else if (OB_SUCC(ret) && non_dependency_table_ids.count() > 0
                    && OB_FAIL(fetch_all_constraint_info_ignore_inner_table(schema_status, schema_version,
                                                                            sql_client, not_core_schemas,
                                                                            &non_dependency_table_ids.at(0),
@@ -585,8 +835,8 @@ int ObSchemaServiceSQLImpl::get_table_schema_from_inner_table(
       ObArray<ObTableSchema *> tables;
       ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
       if (OB_FAIL(table_ids.push_back(table_id))) {
-      } else if (OB_FAIL(get_batch_table_schema(schema_status, schema_version,
-                                                table_ids, sql_client, allocator, tables))) {
+      } else if (OB_FAIL(get_not_core_table_schemas(schema_status, schema_version,
+                                                   table_ids, sql_client, allocator, tables, false))) {
       } else if (tables.count() <= 0) {
         ret = OB_TABLE_NOT_EXIST;
       } else if (OB_FAIL(table_schema.assign(*tables.at(0)))){

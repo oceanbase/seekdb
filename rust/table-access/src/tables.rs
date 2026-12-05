@@ -109,16 +109,13 @@ pub fn visit_definitions(
         keys.dedup();
         for id in keys.into_iter().rev() {
             let Ok(key) = i64::try_from(id) else { continue };
-            statement.find_latest(CatalogTable::TableHistory, key, FIELDS, |row| {
+            find_table_revision(statement, key, cutoff, FIELDS, |row| {
                 let revision = row.integer(1)?.ok_or(Error::NullValue)?;
-                if revision > cutoff {
-                    return Ok(None);
-                }
                 if row.integer(2)?.ok_or(Error::NullValue)? == 0 {
                     consume(decode_definition(id, revision, &row)?)?;
                 }
                 // A deletion is the selected revision and must end the physical search.
-                Ok(Some(()))
+                Ok(())
             })?;
         }
     } else {
@@ -140,6 +137,22 @@ pub fn visit_definitions(
         })?;
     }
     Ok(())
+}
+
+pub(crate) fn find_table_revision<T>(
+    statement: &ReadStatement<'_>,
+    key: i64,
+    cutoff: i64,
+    fields: &[&str],
+    mut decode: impl FnMut(ProjectedRow<'_>) -> Result<T>,
+) -> Result<Option<T>> {
+    statement.find_latest(CatalogTable::TableHistory, key, fields, |row| {
+        if row.integer(1)?.ok_or(Error::NullValue)? > cutoff {
+            Ok(None)
+        } else {
+            decode(row).map(Some)
+        }
+    })
 }
 
 fn decode_definition<'a>(
