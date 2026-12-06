@@ -69,14 +69,6 @@ impl WireProtocol {
         }
     }
 
-    pub(crate) fn current_request(g: &ConnInner) -> Self {
-        if g.req_compressed {
-            Self::Compressed
-        } else {
-            Self::Plain
-        }
-    }
-
     pub(crate) fn is_compressed(self) -> bool {
         matches!(self, Self::Compressed)
     }

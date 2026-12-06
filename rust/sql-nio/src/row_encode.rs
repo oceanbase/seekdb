@@ -25,7 +25,6 @@ pub(crate) struct FfiMysqlFieldPlan {
     pub(crate) view: NioMysqlFieldView,
     pub(crate) meta: response::FieldPayloadMeta,
     pub(crate) plan: response::FieldPayloadPlan,
-    pub(crate) frame: response::FrameLayout,
 }
 
 pub(crate) fn mysql_field_plan(view: NioMysqlFieldView) -> Option<FfiMysqlFieldPlan> {
@@ -48,20 +47,11 @@ pub(crate) fn mysql_field_plan(view: NioMysqlFieldView) -> Option<FfiMysqlFieldP
         decimals: view.decimals,
     };
     let plan = response::plan_field_payload(&meta)?;
-    let frame = response::frame_layout(plan.payload_len)?;
     Some(FfiMysqlFieldPlan {
         view,
         meta,
         plan,
-        frame,
     })
-}
-
-pub(crate) unsafe fn ffi_mysql_field_plan(
-    data: *const NioMysqlFieldView,
-    index: usize,
-) -> Option<FfiMysqlFieldPlan> {
-    mysql_field_plan(unsafe { data.add(index).read() })
 }
 
 pub(crate) unsafe fn ffi_mysql_field_bytes<'a>(

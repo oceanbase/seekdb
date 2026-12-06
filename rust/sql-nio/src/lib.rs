@@ -14,7 +14,7 @@
 
 #![deny(improper_ctypes_definitions)]
 
-use std::collections::{HashMap, TryReserveError};
+use std::collections::TryReserveError;
 use std::ffi::{c_char, c_int};
 use std::io::{Read, Write};
 use std::net::SocketAddr;

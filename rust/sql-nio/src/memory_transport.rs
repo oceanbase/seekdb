@@ -15,7 +15,7 @@
 //! Bounded, nonblocking in-process byte streams for the existing NIO reactor.
 //! Notifications use a condition variable; no OS socket or browser proxy is used.
 use crate::*;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::ops::BitOr;
 

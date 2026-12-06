@@ -26,7 +26,6 @@ use crate::{
 pub(crate) const MAX_LENENC_SIZE: usize = 9;
 
 const ERROR_FIXED_SIZE: usize = 1 + 2 + 1 + 5;
-const AUTH_SWITCH_FIXED_SIZE: usize = 1 + 1;
 const FIELD_BASE_FIXED_SIZE: usize = 17;
 pub(crate) const MYSQL_TYPE_COMPLEX: u32 = 160;
 const MYSQL_TYPE_NOT_DEFINED: u32 = 65_535;
@@ -119,45 +118,6 @@ pub fn encode_error_payload(
     out[3] = b'#';
     out[4..9].copy_from_slice(sql_state);
     out[9..payload_len].copy_from_slice(message);
-    Some(payload_len)
-}
-
-pub fn auth_switch_payload_len(plugin_name_len: usize, scramble_len: usize) -> Option<usize> {
-    AUTH_SWITCH_FIXED_SIZE
-        .checked_add(plugin_name_len)?
-        .checked_add(scramble_len)
-}
-
-pub fn encode_auth_switch_payload(
-    plugin_name: &[u8],
-    scramble: &[u8],
-    out: &mut [u8],
-) -> Option<usize> {
-    let payload_len = auth_switch_payload_len(plugin_name.len(), scramble.len())?;
-    if out.len() < payload_len {
-        return None;
-    }
-
-    out[0] = 0xfe;
-    let plugin_end = 1 + plugin_name.len();
-    out[1..plugin_end].copy_from_slice(plugin_name);
-    out[plugin_end] = 0;
-    out[plugin_end + 1..payload_len].copy_from_slice(scramble);
-    Some(payload_len)
-}
-
-pub fn local_infile_payload_len(filename_len: usize) -> Option<usize> {
-    1usize.checked_add(filename_len)
-}
-
-pub fn encode_local_infile_payload(filename: &[u8], out: &mut [u8]) -> Option<usize> {
-    let payload_len = local_infile_payload_len(filename.len())?;
-    if out.len() < payload_len {
-        return None;
-    }
-
-    out[0] = 0xfb;
-    out[1..payload_len].copy_from_slice(filename);
     Some(payload_len)
 }
 

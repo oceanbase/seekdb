@@ -789,11 +789,6 @@ impl EventLoop {
             let mut g = conn.mu.lock().unwrap();
             send_tls_close_notify_locked(&conn, &mut g);
             let _ = conn.reg.deregister(&mut g.sock);
-            #[cfg(all(unix, feature = "native-network"))]
-            unsafe {
-                libc::shutdown(raw_fd(&g.sock), libc::SHUT_RDWR);
-            }
-            #[cfg(any(not(unix), feature = "memory-transport"))]
             let _ = g.sock.shutdown(std::net::Shutdown::Both);
         }
         self.notify_disconnect(&conn);
