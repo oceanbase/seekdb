@@ -494,11 +494,9 @@ int stage_native_create_table(table_access::EngineStatement &statement,
   const auto as_string = [](const rust::Vec<uint8_t> &bytes) {
     return ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data()));
   };
-  const ObDatabaseSchema *database = nullptr;
+  // Rust checked this database inside the same catalog version revalidated
+  // under the outer serialization lock before reaching the physical writer.
   if (OB_FAIL(versions.get_runtime_schema_guard(guard))) {
-  } else if (OB_FAIL(guard.get_database_schema(request.database_id, database))) {
-  } else if (database == nullptr || database->get_schema_version() != request.database_version) {
-    ret = OB_SCHEMA_EAGAIN;
   } else if (OB_FAIL(schema_service->fetch_new_table_id(object_id))) {
   } else if (OB_FAIL(versions.gen_new_schema_version(version))) {
   } else {
