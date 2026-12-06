@@ -48,7 +48,17 @@ mod ffi {
 
     extern "Rust" {
         fn read_launch_options() -> LaunchOptions;
+        fn configure_startup_storage_paths(data: &[u8], redo: &[u8]) -> String;
     }
+}
+
+fn configure_startup_storage_paths(data: &[u8], redo: &[u8]) -> String {
+    let (Ok(data), Ok(redo)) = (std::str::from_utf8(data), std::str::from_utf8(redo)) else {
+        return "storage directories must be UTF-8".into();
+    };
+    startup::configure_storage_paths(std::path::Path::new(data), std::path::Path::new(redo))
+        .err()
+        .map_or_else(String::new, |error| error.to_string())
 }
 
 fn read_launch_options() -> ffi::LaunchOptions {

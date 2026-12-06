@@ -19,6 +19,8 @@ use std::io;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
+use crate::{config, Error};
+
 #[derive(Default)]
 pub struct Options {
     pub port: Option<NonZeroU16>,
@@ -166,6 +168,36 @@ fn prepare_directory(path: &Path) -> io::Result<PathBuf> {
             format!("directory {}: {error}", path.display()),
         )
     })
+}
+
+/// Apply explicit data and redo paths after loading the existing instance configuration.
+pub fn configure_storage_paths(data_override: &Path, redo_override: &Path) -> Result<(), Error> {
+    let base = std::env::current_dir().map_err(|error| Error::new(None, error.to_string()))?;
+    let install = |name: &str, path: &Path| -> Result<(), Error> {
+        let field = || Some(name.to_owned());
+        let absolute =
+            prepare_directory(path).map_err(|error| Error::new(field(), error.to_string()))?;
+        let configured = absolute
+            .strip_prefix(&base)
+            .ok()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(&absolute)
+            .to_str()
+            .ok_or_else(|| Error::new(field(), "directory is not UTF-8"))?;
+        config::bootstrap_set(name, configured)
+    };
+
+    if !data_override.as_os_str().is_empty() {
+        install("data_dir", data_override)?;
+    } else if config::data_dir().is_empty() {
+        install("data_dir", Path::new("store"))?;
+    }
+    if !redo_override.as_os_str().is_empty() {
+        install("redo_dir", redo_override)?;
+    } else if config::redo_dir().is_empty() {
+        install("redo_dir", &Path::new(&config::data_dir()).join("redo"))?;
+    }
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {

@@ -22,6 +22,7 @@
 #include "rust/config/config_checkers.h"
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "rust/sql_nio.h"
+#include "rust/startup_config.h"
 #endif
 #ifndef _WIN32
 #include <unistd.h>
@@ -1755,6 +1756,21 @@ int ObServer::init_opts_config(const ObServerOptions &opts)
 int ObServer::init_data_dir_and_redo_dir(const ObServerOptions &opts)
 {
   int ret = OB_SUCCESS;
+#if defined(__linux__) && !defined(__ANDROID__)
+  const auto bytes = [](const ObSqlString &path) -> rust::Slice<const uint8_t> {
+    if (path.empty()) {
+      return {};
+    }
+    return {reinterpret_cast<const uint8_t *>(path.ptr()), static_cast<size_t>(path.length())};
+  };
+  const rust::String error = config::configure_startup_storage_paths(
+      bytes(opts.data_dir_), bytes(opts.redo_dir_));
+  if (!error.empty()) {
+    ret = OB_INVALID_CONFIG;
+    LOG_ERROR("failed to configure storage directories", KR(ret),
+              "error", ObString(error.size(), error.data()));
+  }
+#else
   rust::String configured_data_dir = config::data_dir();
   rust::String configured_redo_dir = config::redo_dir();
 
@@ -1835,6 +1851,7 @@ int ObServer::init_data_dir_and_redo_dir(const ObServerOptions &opts)
       }
     }
   }
+#endif
   return ret;
 }
 
