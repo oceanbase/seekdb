@@ -17,15 +17,16 @@ mod components;
 pub use components::*;
 
 use std::ffi::c_int;
+use std::fs::File;
 use std::io;
 use std::path::Path;
 
 use config::startup::{self, Action, Options, ServerRole};
-use sql_nio::{
-    configure_standalone_signals, prepare_embedded_client_lease, prepare_process_directory,
-    publish_server_ready, release_embedded_client_lease, start_native_listener,
-    stop_native_listener, wait_for_server_shutdown, InstanceLease,
+use sql_nio::platform_process::{
+    configure_standalone_signals, open_embedded_client_lease, prepare_process_directory,
+    publish_server_ready, try_lock_embedded_client_lease, wait_for_shutdown_signal, InstanceLease,
 };
+use sql_nio::{start_native_listener, stop_native_listener};
 use storage_io::ffi::{new_engine_runtime, EngineOptions, EngineSetting};
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
@@ -99,21 +100,18 @@ fn run() -> Result<(), String> {
     }
     .map_err(|error| format!("Failed to acquire the instance lock: {error}"))?;
 
-    if options.embedded {
-        let code = prepare_embedded_client_lease();
-        if code != 0 {
-            return Err(format!(
-                "open embedded client lease: {}",
-                io::Error::from_raw_os_error(code)
-            ));
-        }
-    }
-    let result = serve(options);
-    release_embedded_client_lease();
-    result
+    let embedded_client_lease = if options.embedded {
+        Some(
+            open_embedded_client_lease()
+                .map_err(|error| format!("open embedded client lease: {error}"))?,
+        )
+    } else {
+        None
+    };
+    serve(options, embedded_client_lease.as_ref())
 }
 
-fn serve(options: Options) -> Result<(), String> {
+fn serve(options: Options, embedded_client_lease: Option<&File>) -> Result<(), String> {
     let initialize = options.initialize;
     let mut storage = new_engine_runtime();
     if storage.is_null() {
@@ -136,14 +134,19 @@ fn serve(options: Options) -> Result<(), String> {
     let served = if initialize {
         Ok(())
     } else {
-        serve_clients(|| storage.pin_mut().listen_for_replication())
+        serve_clients(embedded_client_lease, || {
+            storage.pin_mut().listen_for_replication()
+        })
     };
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
     served.and(closed)
 }
 
-fn serve_clients(start_replication: impl FnOnce() -> i32) -> Result<(), String> {
+fn serve_clients(
+    embedded_client_lease: Option<&File>,
+    start_replication: impl FnOnce() -> i32,
+) -> Result<(), String> {
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get() as i64);
     let error = start_native_listener(config::config::use_ipv6(), cpus);
     if !error.is_empty() {
@@ -151,7 +154,21 @@ fn serve_clients(start_replication: impl FnOnce() -> i32) -> Result<(), String> 
     }
     engine_status("start log replication listener", start_replication())?;
     publish_server_ready();
-    wait_for_server_shutdown().map_err(|error| format!("wait for shutdown: {error}"))
+    wait_for_server_shutdown(embedded_client_lease)
+        .map_err(|error| format!("wait for shutdown: {error}"))
+}
+
+fn wait_for_server_shutdown(embedded_client_lease: Option<&File>) -> io::Result<()> {
+    loop {
+        if let Some(lease) = embedded_client_lease {
+            if try_lock_embedded_client_lease(lease)? {
+                return Ok(());
+            }
+        }
+        if wait_for_shutdown_signal()? {
+            return Ok(());
+        }
+    }
 }
 
 fn engine_status(operation: &'static str, code: i32) -> Result<(), String> {

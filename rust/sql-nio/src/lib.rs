@@ -52,10 +52,6 @@ mod command;
 mod compress;
 mod conn;
 mod handshake;
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-mod instance_lease;
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-pub use instance_lease::{prepare_process_directory, InstanceLease};
 mod login;
 mod native_dispatch;
 #[cfg(feature = "native-network")]
@@ -64,26 +60,17 @@ mod native_listener;
 pub use native_listener::{start_native_listener, stop_native_listener};
 mod native_workers;
 mod packet;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+pub mod platform_process;
 mod platform_stack;
 mod pump;
 mod reactor;
 pub use reactor::{NativeListenerOptions, NioReactor};
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-mod readiness;
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-pub use readiness::publish_server_ready;
 mod registry;
 mod request;
 mod response;
 mod response_api;
 mod row_encode;
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-mod shutdown;
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-pub use shutdown::{
-    block_shutdown_signals, configure_standalone_signals, prepare_embedded_client_lease,
-    release_embedded_client_lease, request_server_shutdown, wait_for_server_shutdown,
-};
 mod stmt_execute;
 mod tls;
 mod wire_diagnostics;

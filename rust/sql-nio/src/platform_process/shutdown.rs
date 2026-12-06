@@ -18,49 +18,22 @@ use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-
-static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
-static EMBEDDED_CLIENT_LEASE: Mutex<Option<File>> = Mutex::new(None);
-
-pub fn prepare_embedded_client_lease() -> i32 {
-    let open = || -> io::Result<File> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o644)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open("run/seekdb.clients")?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
-        }
-        Ok(file)
-    };
-    let mut state = EMBEDDED_CLIENT_LEASE.lock().unwrap();
-    if state.is_some() {
-        return libc::EALREADY;
+pub fn open_embedded_client_lease() -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open("run/seekdb.clients")?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    match open() {
-        Ok(file) => {
-            *state = Some(file);
-            0
-        }
-        Err(error) => error.raw_os_error().unwrap_or(libc::EIO),
-    }
+    Ok(file)
 }
 
-pub fn release_embedded_client_lease() {
-    drop(EMBEDDED_CLIENT_LEASE.lock().unwrap().take());
-}
-
-fn last_embedded_client_gone() -> io::Result<bool> {
-    let lease = EMBEDDED_CLIENT_LEASE.lock().unwrap();
-    let Some(file) = lease.as_ref() else {
-        return Ok(false);
-    };
+pub fn try_lock_embedded_client_lease(file: &File) -> io::Result<bool> {
     // SAFETY: the file remains open while attempting the exclusive lock.
     // Keep it until physical shutdown completes so no peer can reconnect.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -91,12 +64,11 @@ fn shutdown_signals() -> io::Result<libc::sigset_t> {
 }
 
 /// Reserve shutdown signals on the startup thread before starting workers.
-pub fn block_shutdown_signals() -> io::Result<()> {
+fn block_shutdown_signals() -> io::Result<()> {
     let signals = shutdown_signals()?;
     // SAFETY: signals is initialized. The startup thread's descendants inherit the mask.
     let code = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signals, ptr::null_mut()) };
     if code == 0 {
-        SHUTDOWN_REQUESTED.store(false, Ordering::Release);
         Ok(())
     } else {
         Err(io::Error::from_raw_os_error(code))
@@ -104,7 +76,7 @@ pub fn block_shutdown_signals() -> io::Result<()> {
 }
 
 /// Wait for a blocked shutdown signal, allowing the caller to recheck other stop conditions.
-fn wait_for_shutdown_signal() -> io::Result<bool> {
+pub fn wait_for_shutdown_signal() -> io::Result<bool> {
     let signals = shutdown_signals()?;
     let timeout = libc::timespec {
         tv_sec: 1,
@@ -128,21 +100,5 @@ pub fn configure_standalone_signals() -> io::Result<()> {
     if unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
-}
-
-/// Request process shutdown from a local lifecycle event.
-pub fn request_server_shutdown() {
-    SHUTDOWN_REQUESTED.store(true, Ordering::Release);
-}
-
-/// Wait for a supervisor signal or local shutdown request and join the listener.
-pub fn wait_for_server_shutdown() -> io::Result<()> {
-    while !SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
-        if last_embedded_client_gone()? || wait_for_shutdown_signal()? {
-            break;
-        }
-    }
-    crate::native_listener::stop_native_listener();
     Ok(())
 }
