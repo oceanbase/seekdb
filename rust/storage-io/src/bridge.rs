@@ -26,6 +26,7 @@ use blocks::{new_block_owner, BlockOwner};
 pub use ffi::RequestOptions;
 use file_io::toggle_worker_fault_delay;
 pub use requests::{new_service_handle, ServiceHandle};
+use requests::activate_primary_redo;
 use crate::startup_layout::probe_startup_layout;
 
 #[allow(clippy::needless_lifetimes, reason = "CXX requires an explicit lifetime for the borrowed callback result")]
@@ -108,6 +109,12 @@ pub mod ffi {
     struct PrimaryStorageStartup {
         io_error: i32,
         engine_error: i32,
+    }
+
+    struct PrimaryRedoStartup {
+        engine_error: i32,
+        recovered: bool,
+        bytes: i64,
     }
 
     enum BlockCode {
@@ -244,6 +251,12 @@ pub mod ffi {
         ) -> i32;
         fn reserved_metadata_bytes(bytes: &mut i64) -> i32;
         fn start_primary_object_store(reserved_bytes: i64) -> i32;
+        #[namespace = "oceanbase::storage"]
+        type ObIServerRuntime;
+        #[namespace = "oceanbase::logservice"]
+        type ObServerLogBlockMgr;
+        fn recovered_redo_capacity(runtime: Pin<&mut ObIServerRuntime>) -> PrimaryRedoStartup;
+        fn start_primary_redo_pool(pool: Pin<&mut ObServerLogBlockMgr>, bytes: i64) -> i32;
     }
 
     extern "Rust" {
@@ -409,6 +422,12 @@ pub mod ffi {
             file: &PrimaryFilePreparation<'_>,
         ) -> PrimaryStorageStartup;
         fn activate_primary_store(self: &ServiceHandle) -> PrimaryStorageStartup;
+        fn activate_primary_redo(
+            pool: Pin<&mut ObServerLogBlockMgr>,
+            runtime: Pin<&mut ObIServerRuntime>,
+            configured: i64,
+            prepared: i64,
+        ) -> PrimaryRedoStartup;
         fn configure_resources(
             self: &ServiceHandle,
             server_memory_bytes: u64,

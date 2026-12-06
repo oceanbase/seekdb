@@ -19,6 +19,7 @@
 #include "ob_server_log_block_mgr.h"
 #include "share/io_request.h"
 #include "logservice/ob_log_service.h"
+#include "rust/storage-io/include/physical_files.h"
 
 namespace oceanbase
 {
@@ -180,3 +181,11 @@ int ObServerLogBlockMgr::get_runtime_log_disk_size_(int64_t &runtime_log_disk_si
 
 } // namespace logservice
 } // namespace oceanbase
+
+namespace oceanbase::storage_io
+{
+int32_t start_primary_redo_pool(logservice::ObServerLogBlockMgr &pool, int64_t bytes) noexcept
+{
+  return pool.start(bytes);
+}
+} // namespace oceanbase::storage_io

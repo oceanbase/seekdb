@@ -1103,7 +1103,6 @@ int ObServer::start()
     } else {
       FLOG_INFO("success to init mds schema helper");
     }
-    int64_t effective_log_disk_size = storage_env_.log_disk_size_;
     if (OB_SUCC(ret)) {
       const auto activated = io_service_->activate_primary_store();
       ret = activated.io_error == 0 ? activated.engine_error : convert_storage_error(activated.io_error);
@@ -1127,24 +1126,15 @@ int ObServer::start()
     } else {
       FLOG_INFO("success to start server storage meta service");
     }
-    // A percentage-based limit is restored from runtime metadata before the
-    // log pool starts. Reuse it instead of comparing it with a new snapshot
-    // of f_bavail, which already excludes files created by the runtime.
-    if (OB_SUCC(ret) && 0 == config::log_disk_size()) {
-      int64_t runtime_log_disk_size = 0;
-      const int tmp_ret = server_runtime_controller_.get_server_log_disk_size(runtime_log_disk_size);
-      if (OB_SUCCESS == tmp_ret) {
-        effective_log_disk_size = runtime_log_disk_size;
-        LOG_INFO("reuse runtime log disk size", K(effective_log_disk_size));
-      } else if (OB_SERVER_RUNTIME_NOT_READY != tmp_ret) {
-        ret = tmp_ret;
-        LOG_ERROR("fail to get runtime log disk size", KR(ret));
+    if (OB_SUCC(ret)) {
+      const auto redo = storage_io::activate_primary_redo(log_block_mgr_, server_runtime_controller_,
+          config::log_disk_size(), storage_env_.log_disk_size_);
+      ret = redo.engine_error;
+      if (OB_SUCC(ret)) {
+        FLOG_INFO("success to start log pool", K(redo.bytes), K(redo.recovered));
+      } else {
+        LOG_ERROR("fail to start log pool", KR(ret), K(redo.bytes), K(redo.recovered));
       }
-    }
-    if (FAILEDx(log_block_mgr_.start(effective_log_disk_size))) {
-      LOG_ERROR("fail to start log pool", KR(ret));
-    } else {
-      FLOG_INFO("success to start log pool");
     }
     if (FAILEDx(initialize_server_runtime())) {
       LOG_ERROR("fail to initialize server runtime", KR(ret));

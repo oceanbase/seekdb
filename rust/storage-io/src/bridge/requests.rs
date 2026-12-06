@@ -23,10 +23,34 @@ use file_io::bridge::error_number;
 use file_io::Direction;
 use std::collections::BTreeMap;
 use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct ServiceHandle(Mutex<Option<Arc<Service>>>);
+
+pub(super) fn activate_primary_redo(
+    pool: Pin<&mut ffi::ObServerLogBlockMgr>,
+    runtime: Pin<&mut ffi::ObIServerRuntime>,
+    configured: i64,
+    prepared: i64,
+) -> ffi::PrimaryRedoStartup {
+    // Automatic limits recovered from disk predate the current free-space
+    // sample, which already excludes the runtime's existing redo files.
+    let mut startup = if configured == 0 {
+        ffi::recovered_redo_capacity(runtime)
+    } else {
+        ffi::PrimaryRedoStartup { engine_error: 0, recovered: false, bytes: prepared }
+    };
+    if startup.engine_error == 0 {
+        if !startup.recovered {
+            startup.bytes = prepared;
+        }
+        startup.engine_error = ffi::start_primary_redo_pool(pool, startup.bytes);
+    }
+    startup
+}
+
 pub(super) struct RequestPlan {
     pub error: i32,
     pub offset: u64,

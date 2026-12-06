@@ -18,6 +18,7 @@
 #include <sys/statvfs.h>
 #endif
 #include "storage/meta_store/storage_meta_service.h"
+#include "rust/storage_io.h"
 #include "share/inner_table/local_table_schema.h"
 #include "storage/api/storage/runtime/ob_i_server_runtime.h"
 #include "storage/meta_store/ob_server_runtime_meta.h"
@@ -359,3 +360,14 @@ int StorageMetaService::recover(bool bootstrap)
   return ret;
 }
 } } // namespace oceanbase::storage
+
+namespace oceanbase::storage_io
+{
+PrimaryRedoStartup recovered_redo_capacity(storage::ObIServerRuntime &runtime) noexcept
+{
+  int64_t bytes = 0;
+  const int code = runtime.get_server_log_disk_size(bytes);
+  return {code == common::OB_SERVER_RUNTIME_NOT_READY ? common::OB_SUCCESS : code,
+          code == common::OB_SUCCESS, bytes};
+}
+} // namespace oceanbase::storage_io

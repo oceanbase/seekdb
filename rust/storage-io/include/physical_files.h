@@ -16,16 +16,29 @@
 
 #include <cstdint>
 
+namespace oceanbase::storage
+{
+class ObIServerRuntime;
+}
+
+namespace oceanbase::logservice
+{
+class ObServerLogBlockMgr;
+}
+
 namespace oceanbase::storage_io
 {
 
 struct ServiceHandle;
 struct PrimaryFilePreparation;
+struct PrimaryRedoStartup;
 
 int32_t prepare_primary_block_file(const ServiceHandle &service,
                                    const PrimaryFilePreparation &options) noexcept;
 
 int32_t reserved_metadata_bytes(int64_t &bytes) noexcept;
 int32_t start_primary_object_store(int64_t reserved_bytes) noexcept;
+PrimaryRedoStartup recovered_redo_capacity(storage::ObIServerRuntime &runtime) noexcept;
+int32_t start_primary_redo_pool(logservice::ObServerLogBlockMgr &pool, int64_t bytes) noexcept;
 
 } // namespace oceanbase::storage_io
