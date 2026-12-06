@@ -37,23 +37,17 @@ namespace oceanbase
 {
 namespace sql
 {
-//inline void register_phy_operator_classes()
-//{
-//  ObRootTransmit *root_trans = new (std::nothrow) ObRootTransmit();
-//  delete root_trans;
-//}
-
 inline int init_sql_factories()
 {
   //**Note**, do not delete this line of log, the log is for initializing ObLog's thread-local
   //variable LogBufferMgr, to avoid new operation on this thread-local variable in jit malloc hook,
   //which leads to a circular call between malloc hook and log module.
   SQL_LOG(INFO, "init sql factories");
-  int ret = common::OB_SUCCESS;
+#if !defined(__linux__) || defined(__ANDROID__)
   ObExprOperatorFactory::register_expr_operators();
   ObExprExtraInfoFactory::register_expr_extra_infos();
+#endif
   ObLibCacheRegister::register_cache_objs();
-  //register_phy_operator_classes();
   return OB_SUCCESS;
 }
 
