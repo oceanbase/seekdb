@@ -286,10 +286,7 @@ _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS = [
 _OBSERVER_MAIN_OBJECT_TARGETS = [
     ":_observer_main_ob_main_0_objects",
     ":_observer_main_ob_main_1_objects",
-] + select({
-    "@platforms//os:windows": [":windows_service"],
-    "//conditions:default": [],
-})
+]
 
 cc_library(
     name = "windows_service",
@@ -442,6 +439,7 @@ final_link(
     name = "_executable_link",
     direct_object_deps = select({
         "@platforms//os:linux": [],
+        "@platforms//os:windows": _OBSERVER_MAIN_OBJECT_TARGETS + _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS + [":windows_service"],
         "//conditions:default": _OBSERVER_MAIN_OBJECT_TARGETS + _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS,
     }),
     # Repeat oblib in tail_deps to resolve references introduced by later archives.
