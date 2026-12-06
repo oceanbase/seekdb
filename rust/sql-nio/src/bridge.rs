@@ -17,7 +17,7 @@
 
 use crate::conn::{nio_bind_sql_session, nio_release_sql_session, nio_set_shutdown, nio_shutdown};
 #[cfg(all(target_os = "linux", feature = "native-network"))]
-use crate::instance_lease::{InstanceLeaseResult, lock_server_instance};
+use crate::instance_lease::{InstanceLeaseResult, lock_server_instance, prepare_server_directory};
 #[cfg(feature = "memory-transport")]
 use crate::memory_transport::{
     memory_close, memory_connect, memory_read, memory_write, MemoryClient,
@@ -456,6 +456,8 @@ pub mod ffi {
         fn poll_server_shutdown() -> i32;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         type InstanceLeaseResult;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn prepare_server_directory(base: &[u8]) -> i32;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn lock_server_instance() -> Box<InstanceLeaseResult>;
         #[cfg(all(target_os = "linux", feature = "native-network"))]

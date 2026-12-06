@@ -12,11 +12,63 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs::{File, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+
+/// Establish the normal process directory before starting any worker threads.
+pub fn prepare_process_directory(base: &Path) -> io::Result<()> {
+    std::env::set_current_dir(base)?;
+    if let Ok(configuration) = fs::metadata("etc") {
+        // SAFETY: getuid takes no arguments and returns this process's real UID.
+        let uid = unsafe { libc::getuid() };
+        if configuration.uid() != uid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "configuration directory belongs to UID {}, process UID is {uid}",
+                    configuration.uid()
+                ),
+            ));
+        }
+    }
+    for directory in ["run", "log", "etc"] {
+        fs::create_dir_all(directory)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_server_directory(base: &[u8]) -> i32 {
+    let base = Path::new(OsStr::from_bytes(base));
+    match prepare_process_directory(base) {
+        Ok(()) => {
+            eprintln!(
+                "Change working directory to base dir. path='{}'",
+                base.display()
+            );
+            eprintln!(
+                "The log file is in the directory: '{}/'",
+                base.join("log").display()
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!(
+                "seekdb: cannot prepare instance directory {}: {error}",
+                base.display()
+            );
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                libc::EACCES
+            } else {
+                error.raw_os_error().unwrap_or(libc::EIO)
+            }
+        }
+    }
+}
 
 /// Holds the process-wide instance lock until the process no longer owns storage.
 pub struct InstanceLease {

@@ -416,9 +416,11 @@ using namespace oceanbase::omt;
   MPRINT(format, ##__VA_ARGS__);                                               \
   exit(1)
 
-const char  LOG_DIR[]  = "log";
-const char  PID_DIR[]  = "run";
-const char  CONF_DIR[] = "etc";
+#if !defined(__linux__) || defined(__ANDROID__)
+const char LOG_DIR[] = "log";
+const char PID_DIR[] = "run";
+const char CONF_DIR[] = "etc";
+#endif
 
 #if defined(__linux__) && !defined(__ANDROID__)
 static int apply_launch_options(config::LaunchOptions &launch, ObServerOptions &opts)
@@ -555,6 +557,7 @@ static void print_all_limits()
 }
 #endif
 
+#if !defined(__linux__) || defined(__ANDROID__)
 static int check_uid_before_start(const char *dir_path)
 {
 #ifdef _WIN32
@@ -587,6 +590,7 @@ static int check_uid_before_start(const char *dir_path)
   return ret;
 #endif
 }
+#endif
 
 int inner_main(int argc, char *argv[])
 {
@@ -661,6 +665,16 @@ int inner_main(int argc, char *argv[])
 #endif
   }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (OB_SUCC(ret)) {
+    const int error = oceanbase::nio::prepare_server_directory(
+        {reinterpret_cast<const uint8_t *>(opts->base_dir_.ptr()),
+         static_cast<size_t>(opts->base_dir_.length())});
+    if (error != 0) {
+      ret = error == EACCES ? OB_FILE_OR_DIRECTORY_PERMISSION_DENIED : OB_IO_ERROR;
+    }
+  }
+#else
   if (OB_FAIL(ret)) {
   } else if (0 != ob_chdir_utf8(opts->base_dir_.ptr())) {
     ret = OB_ERR_UNEXPECTED;
@@ -686,6 +700,7 @@ int inner_main(int argc, char *argv[])
   } else if (OB_FAIL(path_operations::create_full_path(CONF_DIR))) {
     MPRINT("create log dir fail: ./etc/");
   }
+#endif
   if (OB_FAIL(ret)) {
   } else if (!opts->nodaemon_ && !opts->initialize_) {
     MPRINT("The seekdb will be started as a daemon process. You can check the server status by client later.");
