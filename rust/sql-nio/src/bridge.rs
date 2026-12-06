@@ -461,7 +461,7 @@ pub mod ffi {
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn prepare_server_directory(base: &[u8]) -> i32;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
-        fn lock_server_instance() -> Box<InstanceLeaseResult>;
+        unsafe fn lock_server_instance(detach: bool) -> Box<InstanceLeaseResult>;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn lease_error(self: &InstanceLeaseResult) -> &str;
 

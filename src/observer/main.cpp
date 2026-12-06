@@ -612,10 +612,11 @@ int inner_main(int argc, char *argv[])
   ObCurTraceId::SeqGenerator::seed(ObTimeUtility::current_time());
   static const int  LOG_FILE_SIZE             = DEFAULT_LOG_FILE_SIZE_MB * 1024 * 1024;
   const char *const LOG_FILE_NAME             = "log/seekdb.log";
-  const char *const PID_FILE_NAME             = "run/seekdb.pid";
   int               ret                       = OB_SUCCESS;
 #if defined(__linux__) && !defined(__ANDROID__)
   std::optional<rust::Box<oceanbase::nio::InstanceLeaseResult>> instance;
+#else
+  const char *const PID_FILE_NAME             = "run/seekdb.pid";
 #endif
 
   MPRINT("Starting seekdb (%s %s %s) source revision %s.",
@@ -701,6 +702,23 @@ int inner_main(int argc, char *argv[])
     MPRINT("create log dir fail: ./etc/");
   }
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (OB_SUCC(ret)) {
+    const bool detach = !opts->nodaemon_ && !opts->initialize_;
+    if (detach) {
+      MPRINT("The seekdb will be started as a daemon process. You can check the server status by client later.");
+      MPRINT("    Start seekdb with --nodaemon if you don't want to start as a daemon process.");
+    }
+    instance.emplace(oceanbase::nio::lock_server_instance(detach));
+    const auto error = (*instance)->lease_error();
+    if (!error.empty()) {
+      MPRINT("Failed to acquire the instance lock: %.*s", static_cast<int>(error.size()), error.data());
+      ret = OB_IO_ERROR;
+    } else if (detach) {
+      reset_tid_cache();
+    }
+  }
+#else
   if (OB_FAIL(ret)) {
   } else if (!opts->nodaemon_ && !opts->initialize_) {
     MPRINT("The seekdb will be started as a daemon process. You can check the server status by client later.");
@@ -708,21 +726,12 @@ int inner_main(int argc, char *argv[])
     if (OB_FAIL(start_daemon(PID_FILE_NAME))) {
       MPRINT("Start seekdb as a daemon failed. Did you started seekdb already?");
     }
-#if defined(__linux__) && !defined(__ANDROID__)
-  } else {
-    instance.emplace(oceanbase::nio::lock_server_instance());
-    const auto error = (*instance)->lease_error();
-    if (!error.empty()) {
-      MPRINT("Failed to acquire the instance lock: %.*s", static_cast<int>(error.size()), error.data());
-      ret = OB_IO_ERROR;
-    }
-#else
   } else if (opts->nodaemon_) {
     if (OB_FAIL(start_daemon(PID_FILE_NAME, true/*skip_daemon*/))) {
       MPRINT("Start seekdb failed. Did you started seekdb already?");
     }
-#endif
   }
+#endif
 
   if (OB_FAIL(ret)) {
   } else {
@@ -786,11 +795,7 @@ int inner_main(int argc, char *argv[])
       }
       observer.destroy();
     }
-#if defined(__linux__) && !defined(__ANDROID__)
-    if (!instance.has_value()) {
-      unlink(PID_FILE_NAME);
-    }
-#else
+#if !defined(__linux__) || defined(__ANDROID__)
     unlink(PID_FILE_NAME);
 #endif
   }
