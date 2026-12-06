@@ -17,6 +17,11 @@
 #include <memory>
 #include "rust/cxx.h"
 
+namespace oceanbase::common
+{
+class ObObjMeta;
+}
+
 namespace oceanbase::table_access
 {
 class EngineStatement;
@@ -27,6 +32,11 @@ namespace oceanbase::sql::binding
 struct NativeRowLayout;
 struct NativeScanRequest;
 struct NativePointCell;
+struct NativeCreateTable;
+enum class NativeColumnType : uint8_t;
+
+int native_storage_meta(NativeColumnType kind, common::ObObjMeta &type) noexcept;
+int32_t publish_native_table(const NativeCreateTable &request) noexcept;
 
 class NativeScanRow
 {

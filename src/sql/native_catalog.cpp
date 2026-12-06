@@ -69,7 +69,10 @@ uint8_t privilege_bits(const blocksstable::ObStorageDatum *fields)
 {
   return (fields[0].get_int() == 1 ? 1 : 0)    // priv_select
        | (fields[1].get_int() == 1 ? 2 : 0)    // priv_insert
-       | (fields[2].get_int() == 1 ? 4 : 0);   // priv_update
+       | (fields[2].get_int() == 1 ? 4 : 0)    // priv_update
+       | (fields[3].get_int() == 1 ? 8 : 0)    // priv_delete
+       | (fields[4].get_int() == 1 ? 16 : 0)   // priv_create
+       | (fields[5].get_int() == 1 ? 32 : 0);  // priv_index
 }
 } // namespace
 
@@ -357,9 +360,10 @@ int32_t NativeCatalog::account_history(uint64_t id, rust::Vec<NativeAccountRevis
   if (id == 0) {
     return OB_INVALID_ARGUMENT;
   }
-  enum AccountField { ID, VERSION, DELETED, LOCKED, TYPE, CAN_SELECT, CAN_INSERT, CAN_UPDATE };
+  enum AccountField { ID, VERSION, DELETED, LOCKED, TYPE, CAN_SELECT, CAN_INSERT, CAN_UPDATE,
+    CAN_DELETE, CAN_CREATE, CAN_INDEX };
   static constexpr const char *ACCOUNT_FIELDS[] = {"user_id", "schema_version", "is_deleted",
-      "is_locked", "type", "priv_select", "priv_insert", "priv_update"};
+      "is_locked", "type", "priv_select", "priv_insert", "priv_update", "priv_delete", "priv_create", "priv_index"};
   const auto account = [&](const blocksstable::ObStorageDatum *row) -> int {
     for (int i = ID; i <= DELETED; ++i) {
       if (row[i].is_ext() || row[i].is_null()) {
@@ -371,7 +375,7 @@ int32_t NativeCatalog::account_history(uint64_t id, rust::Vec<NativeAccountRevis
     fact.version = row[VERSION].get_int();
     fact.deleted = row[DELETED].get_int() != 0;
     if (!fact.deleted) {
-      for (int i = LOCKED; i <= CAN_UPDATE; ++i) {
+      for (int i = LOCKED; i <= CAN_INDEX; ++i) {
         if (row[i].is_ext() || (i != TYPE && row[i].is_null())) {
           return OB_ERR_UNEXPECTED;
         }
@@ -411,11 +415,14 @@ int32_t NativeCatalog::role_history(uint64_t id, rust::Vec<NativeRoleRevision> &
 int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) const noexcept
 {
   using Inner = share::ObInnerTableSchema;
-  enum Field { VERSION, DELETED, DATABASE, CAN_SELECT, CAN_INSERT, CAN_UPDATE, TABLE };
+  enum Field { VERSION, DELETED, DATABASE, CAN_SELECT, CAN_INSERT, CAN_UPDATE, CAN_DELETE,
+    CAN_CREATE, CAN_INDEX, TABLE };
   static constexpr const char *DB_FIELDS[] = {
-      "schema_version", "is_deleted", "database_name", "priv_select", "priv_insert", "priv_update"};
+      "schema_version", "is_deleted", "database_name", "priv_select", "priv_insert", "priv_update",
+      "priv_delete", "priv_create", "priv_index"};
   static constexpr const char *TABLE_FIELDS[] = {
-      "schema_version", "is_deleted", "database_name", "priv_select", "priv_insert", "priv_update", "table_name"};
+      "schema_version", "is_deleted", "database_name", "priv_select", "priv_insert", "priv_update",
+      "priv_delete", "priv_create", "priv_index", "table_name"};
   const auto append = [&](const blocksstable::ObStorageDatum *row, bool table_level) -> int {
     if (row[VERSION].is_null() || row[VERSION].is_ext() || row[DELETED].is_null() || row[DELETED].is_ext()
         || row[DATABASE].is_null() || row[DATABASE].is_ext() || row[DATABASE].get_string().empty()
@@ -430,7 +437,7 @@ int32_t NativeCatalog::principal(uint64_t id, NativePrincipal &out) const noexce
       fact.table = copy_name(row[TABLE].get_string());
     }
     if (!fact.deleted) {
-      for (int i = CAN_SELECT; i <= CAN_UPDATE; ++i) {
+      for (int i = CAN_SELECT; i <= CAN_INDEX; ++i) {
         if (row[i].is_ext() || row[i].is_null()) {
           return OB_ERR_UNEXPECTED;
         }

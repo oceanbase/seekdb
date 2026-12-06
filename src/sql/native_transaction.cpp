@@ -62,16 +62,9 @@ struct NativeScanRow::State
   }
 };
 
-namespace
+int native_storage_meta(NativeColumnType kind, ObObjMeta &type) noexcept
 {
-const uint8_t EMPTY_PAYLOAD = 0;
-
-int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &param)
-{
-  ObObjMeta type;
-  const bool string_column = column.data_type == NativeColumnType::Varbinary
-      || column.data_type == NativeColumnType::Utf8mb4GeneralCi;
-  switch (column.data_type) {
+  switch (kind) {
     case NativeColumnType::Signed16: type.set_smallint(); break;
     case NativeColumnType::Signed32: type.set_int32(); break;
     case NativeColumnType::Signed64: type.set_int(); break;
@@ -87,6 +80,22 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
       break;
     default: return OB_INVALID_ARGUMENT;
   }
+  return OB_SUCCESS;
+}
+
+namespace
+{
+const uint8_t EMPTY_PAYLOAD = 0;
+
+int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &param)
+{
+  ObObjMeta type;
+  const int type_ret = native_storage_meta(column.data_type, type);
+  if (type_ret != OB_SUCCESS) {
+    return type_ret;
+  }
+  const bool string_column = column.data_type == NativeColumnType::Varbinary
+      || column.data_type == NativeColumnType::Utf8mb4GeneralCi;
   if (column.id > UINT32_MAX || column.size > INT32_MAX) {
     return OB_INVALID_ARGUMENT;
   }

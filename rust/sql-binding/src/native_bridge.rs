@@ -220,6 +220,27 @@ pub(crate) mod ffi {
         is_null: bool,
     }
 
+    struct NativeCreateColumn {
+        name: Vec<u8>,
+        kind: NativeColumnType,
+        size: u32,
+        key: bool,
+        nullable: bool,
+    }
+
+    struct NativeCreateTable {
+        tenant_id: u64,
+        user_id: u64,
+        case_mode: i32,
+        catalog_version: i64,
+        database_id: u64,
+        database_version: i64,
+        database: Vec<u8>,
+        table: Vec<u8>,
+        if_not_exists: bool,
+        columns: Vec<NativeCreateColumn>,
+    }
+
     struct VariableDefinitionRef<'a> {
         name: &'a [u8],
         version: i64,
@@ -458,6 +479,7 @@ pub(crate) mod ffi {
         #[namespace = "oceanbase::table_access"]
         type EngineStatement = table_access::point_adapter::EngineStatement;
         type NativeScanRow;
+        fn publish_native_table(request: &NativeCreateTable) -> i32;
         fn insert_native_point(
             statement: Pin<&mut EngineStatement>,
             table_id: u64,

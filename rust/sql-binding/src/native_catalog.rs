@@ -92,6 +92,9 @@ pub enum Access {
     Select,
     Insert,
     Update,
+    Delete,
+    Create,
+    Index,
 }
 
 impl Access {
@@ -101,6 +104,9 @@ impl Access {
             Self::Insert => 2,
             // The point predicate reads the key and the assignment writes the payload.
             Self::Update => 1 | 4,
+            Self::Delete => 1 | 8,
+            Self::Create => 16,
+            Self::Index => 32,
         }
     }
 }
@@ -211,6 +217,25 @@ impl Table {
 }
 
 impl Catalog<'_, EngineSnapshot> {
+    pub(crate) fn create_target(
+        &mut self, database: Option<&[u8]>, name: &[u8],
+    ) -> Result<(DatabaseDefinition, Vec<u8>), CatalogError> {
+        if !valid_identifier(name) {
+            return Err(CatalogError::InvalidIdentifier);
+        }
+        let database = self.database(database)?;
+        let name = if self.snapshot.case_mode == 1 { name.to_ascii_lowercase() } else { name.to_vec() };
+        let mask = Access::Create.mask();
+        if self.permissions(&database.name, Some(&name))? & mask != mask {
+            return Err(CatalogError::AccessDenied);
+        }
+        self.ensure_current()?;
+        Ok((database, name))
+    }
+
+    pub(crate) fn ddl_identity(&self) -> (u64, u64, i32) {
+        (self.stamp.tenant_id, self.session.identity.user_id, self.snapshot.case_mode)
+    }
     pub(crate) fn require_row_storage(&mut self, table: &Table) -> Result<u64, CatalogError> {
         self.ensure_current()?;
         if table.stamp != self.stamp {
@@ -471,6 +496,7 @@ fn one_match<T>(mut matches: impl Iterator<Item = T>, missing: CatalogError) -> 
 pub struct EngineSnapshot {
     handle: UniquePtr<NativeCatalog>,
     stamp: SnapshotStamp,
+    case_mode: i32,
 }
 
 impl EngineSnapshot {
@@ -482,7 +508,8 @@ impl EngineSnapshot {
         if handle.is_null() {
             return Err(CatalogError::InvalidSnapshot);
         }
-        Ok(Self { handle, stamp: decode_stamp(stamp)? })
+        let case_mode = stamp.case_mode;
+        Ok(Self { handle, stamp: decode_stamp(stamp)?, case_mode })
     }
 }
 

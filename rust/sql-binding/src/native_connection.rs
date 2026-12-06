@@ -22,9 +22,11 @@ use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, Transac
 use crate::native_bridge::ffi::{
     NativeCatalog, NativeLoginPolicy, NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
     NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow, NativeTextResult,
+    publish_native_table,
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity, login_roles};
+use crate::native_ddl;
 use crate::native_program::ProgramError;
 use crate::native_query::{self, QueryError};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
@@ -130,17 +132,27 @@ impl NativeConnection {
         if root.kind() == NodeKind::Select {
             let plan = match native_query::bind(&self.session, root, sql) {
                 Ok(plan) => plan,
-                Err(QueryError::Catalog(error)) => return query_catalog_error(error),
-                Err(QueryError::UnknownColumn) => return reply(Code::UnknownColumn),
-                Err(QueryError::Unsupported | QueryError::Program(ProgramError::Unsupported)) => return reply(Code::Unsupported),
-                Err(QueryError::Program(ProgramError::Evaluation(error))) =>
-                    return execution_error(native_query::scalar_error(error)),
+                Err(error) => return query_error(error),
             };
             return finish(with_transaction(&self.session, &mut self.transaction, timeout, |transaction| {
                 let mut statement = transaction.statement(&self.session)?;
                 let result = plan.execute(&mut statement, out);
                 result.and(statement.finish())
             }));
+        }
+        if root.kind() == NodeKind::CreateTable {
+            let request = match native_ddl::bind_create(&self.session, root) {
+                Ok(request) => request,
+                Err(error) => return query_error(error),
+            };
+            if let Some(transaction) = self.transaction.take() {
+                if let Err(error) = transaction.commit() {
+                    return execution_error(error);
+                }
+            }
+            let code = publish_native_table(&request);
+            return if code == 0 { reply(Code::Ok) }
+                else { execution_error(ExecutionError::Engine(code)) };
         }
         let binding = match root.kind() {
             NodeKind::Insert => bind_insert(&self.session, root),
@@ -273,6 +285,15 @@ fn reply(code: Code) -> Reply {
 
 fn finish(result: Result<(), ExecutionError>) -> Reply {
     result.map_or_else(execution_error, |_| reply(Code::Ok))
+}
+
+fn query_error(error: QueryError) -> Reply {
+    match error {
+        QueryError::Catalog(error) => query_catalog_error(error),
+        QueryError::UnknownColumn => reply(Code::UnknownColumn),
+        QueryError::Unsupported | QueryError::Program(ProgramError::Unsupported) => reply(Code::Unsupported),
+        QueryError::Program(ProgramError::Evaluation(error)) => execution_error(native_query::scalar_error(error)),
+    }
 }
 
 fn execution_error(error: ExecutionError) -> Reply {
