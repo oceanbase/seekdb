@@ -36,15 +36,13 @@ using namespace oceanbase::common;
 using namespace oceanbase::lib;
 
 #if defined(__linux__) && !defined(__ANDROID__)
-int sync_call_internal(int64_t timeout_us, std::function<int()> fn)
+int sync_call_internal(int64_t, std::function<int()>)
 {
-  UNUSED(timeout_us, fn);
   return OB_NOT_SUPPORTED;
 }
 
-int async_call_internal(std::function<void()> fn)
+int async_call_internal(std::function<void()>)
 {
-  UNUSED(fn);
   return OB_NOT_SUPPORTED;
 }
 #else
