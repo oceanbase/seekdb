@@ -73,7 +73,8 @@ public:
     return ret;
   }
 
-  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary)
+  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
+      const std::function<int()> &report_bootstrap)
   {
     int ret = OB_SUCCESS;
     if (!is_inited_) {
@@ -86,7 +87,7 @@ public:
     } else if (need_bootstrap && OB_FAIL(bootstrap_primary())) {
       LOG_WARN("failed to bootstrap primary server", KR(ret));
     } else {
-      const int tmp_ret = host_->report_bootstrap_telemetry();
+      const int tmp_ret = report_bootstrap ? report_bootstrap() : host_->report_bootstrap_telemetry();
       if (OB_SUCCESS != tmp_ret) {
         LOG_WARN("failed to report bootstrap telemetry synchronously", KR(tmp_ret));
       }

@@ -947,10 +947,12 @@ int ObServer::recover_storage()
 
 int ObServer::complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables)
 {
-  return complete_catalog_bootstrap([&] { return ob_service_.bootstrap(variables); });
+  return complete_catalog_bootstrap([&] { return ob_service_.bootstrap(variables); },
+      [&] { return ob_service_.report_bootstrap_telemetry(); });
 }
 
-int ObServer::complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary)
+int ObServer::complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary,
+    const std::function<int()> &report_bootstrap)
 {
   int ret = OB_SUCCESS;
   if (FAILEDx(local_management_service_.start_service())) {
@@ -959,7 +961,7 @@ int ObServer::complete_catalog_bootstrap(const std::function<int()> &bootstrap_p
     FLOG_INFO("success to start local management services");
   }
   const bool need_commit_bootstrap = need_bootstrap_;
-  if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_, bootstrap_primary))) {
+  if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_, bootstrap_primary, report_bootstrap))) {
     LOG_ERROR("fail to prepare server service start", KR(ret));
   } else if (need_commit_bootstrap) {
     if (OB_FAIL(STORAGE_META_SERVICE.commit_bootstrap())) {
@@ -2034,7 +2036,8 @@ int32_t LockedPrimaryCatalog::reload_baseline_cache() noexcept
 }
 
 int32_t EngineRuntime::publish_catalog(const StartupVariables &variables,
-    rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary) noexcept
+    rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary,
+    rust::Fn<int32_t(const local::Store &, bool)> report_bootstrap) noexcept
 {
   if (state_->phase != State::Phase::Recovered) {
     return OB_STATE_NOT_MATCH;
@@ -2049,6 +2052,8 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables,
   const int ret = engine.complete_catalog_bootstrap([&] {
     PrimaryCatalogBootstrap bootstrap(engine, inputs);
     return initialize_primary(engine.is_log_dir_empty(), bootstrap);
+  }, [&] {
+    return report_bootstrap(engine.local_store_.handle(), engine.gctx_.is_embedded_mode());
   });
   if (ret == OB_SUCCESS) {
     state_->phase = State::Phase::Published;

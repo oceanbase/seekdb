@@ -299,7 +299,8 @@ private:
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   int recover_storage();
   int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
-  int complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary);
+  int complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary,
+      const std::function<int()> &report_bootstrap);
   int init_server_runtime();
   int init_io();
   int init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables);

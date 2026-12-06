@@ -15,6 +15,7 @@
 #[path = "lib.rs"]
 mod components;
 pub use components::*;
+mod startup_telemetry;
 
 use std::ffi::c_int;
 use std::fs::File;
@@ -168,7 +169,11 @@ fn serve(
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
         "publish system catalog",
-        storage.pin_mut().publish_catalog(&variables, initialize_primary_catalog),
+        storage.pin_mut().publish_catalog(
+            &variables,
+            initialize_primary_catalog,
+            startup_telemetry::report,
+        ),
     )?;
 
     let served = start_service(storage.pin_mut(), initialize, session_overrides, embedded_client_lease);

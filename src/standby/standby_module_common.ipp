@@ -62,7 +62,13 @@ int StandbyModule::prepare_storage_replay()
 
 int StandbyModule::prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary)
 {
-  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_service_start(need_bootstrap, bootstrap_primary);
+  return prepare_service_start(need_bootstrap, bootstrap_primary, {});
+}
+
+int StandbyModule::prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
+    const std::function<int()> &report_bootstrap)
+{
+  return nullptr == impl_ ? OB_NOT_INIT : impl_->prepare_service_start(need_bootstrap, bootstrap_primary, report_bootstrap);
 }
 
 int StandbyModule::reload_config(const bool rpc_service_enabled)

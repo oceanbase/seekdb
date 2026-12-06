@@ -15,6 +15,7 @@
  */
 
 #include "rust/config.h"
+#include "rust/storage_io.h"
 #include "lib/utility/utility.h"
 #include "lib/alloc/alloc_func.h"
 #include "lib/time/ob_time_utility.h"
@@ -1125,28 +1126,17 @@ static int generate_id(char *id, const int64_t id_len)
   return ret;
 }
 
-static int generate_telemetry_json(const char* reporter, const char* event_name,
-    ObIAllocator *allocator, ObString &json_str, const int64_t created_at_us)
+static int collect_telemetry_facts(storage_io::BootstrapTelemetryFacts &facts)
 {
-  int ret = OB_SUCCESS;
   const int64_t SHA256_DIGEST_HEX_LEN = 2 * TELEMETRY_HASH_BYTE_LENGTH + 1;
   const int64_t OS_INFO_LEN = 32;
   const int64_t CPU_MODEL_LEN = 64;
   const int64_t SIZE_STR_LEN = 16;
-  JsonContainerBuilder root(true);
-  JsonContainerBuilder host(true);
-  JsonContainerBuilder instance(true);
-  JsonContainerBuilder resource(true);
-  JsonContainerBuilder content(true);
   char os_name[OS_INFO_LEN] = {'\0'};
   char os_version[OS_INFO_LEN] = {'\0'};
   char cpu_model[CPU_MODEL_LEN] = {'\0'};
   char host_hash[SHA256_DIGEST_HEX_LEN + 1] = {'\0'};
   char id[TELEMETRY_UUID_STRING_LENGTH + 1] = {'\0'};
-  const int64_t ts = created_at_us;
-  int64_t cpu_count = common::get_cpu_count();
-  int64_t host_cpu_count = common::get_cpu_num();
-  int64_t port = config::mysql_port();
   char version[OB_SERVER_VERSION_LENGTH] = {'\0'};
   char memory_budget[SIZE_STR_LEN] = {'\0'};
   char host_memory_size[SIZE_STR_LEN] = {'\0'};
@@ -1166,38 +1156,64 @@ static int generate_telemetry_json(const char* reporter, const char* event_name,
   get_host_hash(host_hash, sizeof(host_hash));
   get_os_info(os_name, sizeof(os_name), os_version, sizeof(os_version));
   get_cpu_model(cpu_model, sizeof(cpu_model));
-  if (OB_FAIL(generate_id(id, sizeof(id)))) {
+  const int ret = generate_id(id, sizeof(id));
+  if (ret == OB_SUCCESS) {
+    facts.instance_id = rust::String::lossy(id);
+    facts.server_version = rust::String::lossy(version);
+    facts.os = rust::String::lossy(os_name);
+    facts.os_version = rust::String::lossy(os_version);
+    facts.cpu = rust::String::lossy(cpu_model);
+    facts.host_hash = rust::String::lossy(host_hash);
+    facts.host_cpus = common::get_cpu_num();
+    facts.instance_cpus = common::get_cpu_count();
+    facts.host_memory = rust::String::lossy(host_memory_size);
+    facts.memory_limit = rust::String::lossy(memory_budget);
+    facts.log_disk = rust::String::lossy(log_disk_size);
+    facts.data_file = rust::String::lossy(datafile_size);
   }
+  return ret;
+}
+
+static int generate_telemetry_json(const char* reporter, const char* event_name,
+    ObIAllocator *allocator, ObString &json_str, const int64_t created_at_us)
+{
+  storage_io::BootstrapTelemetryFacts facts;
+  int ret = collect_telemetry_facts(facts);
+  JsonContainerBuilder root(true);
+  JsonContainerBuilder host(true);
+  JsonContainerBuilder instance(true);
+  JsonContainerBuilder resource(true);
+  JsonContainerBuilder content(true);
 
   // construct host
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(host.append_string("os", os_name))) {
-  } else if (OB_FAIL(host.append_string("osVersion", os_version))) {
-  } else if (OB_FAIL(host.append_string("cpu", cpu_model))) {
-  } else if (OB_FAIL(host.append_integer("cpuCount", host_cpu_count))) {
-  } else if (OB_FAIL(host.append_string("memorySize", host_memory_size))) {
+  } else if (OB_FAIL(host.append_string("os", facts.os.c_str()))) {
+  } else if (OB_FAIL(host.append_string("osVersion", facts.os_version.c_str()))) {
+  } else if (OB_FAIL(host.append_string("cpu", facts.cpu.c_str()))) {
+  } else if (OB_FAIL(host.append_integer("cpuCount", facts.host_cpus))) {
+  } else if (OB_FAIL(host.append_string("memorySize", facts.host_memory.c_str()))) {
   }
 
   // construct instance
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(instance.append_string("hostHash", host_hash))) {
-  } else if (OB_FAIL(instance.append_integer("port", port))) {
-  } else if (OB_FAIL(instance.append_integer("createTimestamp", ts))) {
+  } else if (OB_FAIL(instance.append_string("hostHash", facts.host_hash.c_str()))) {
+  } else if (OB_FAIL(instance.append_integer("port", config::mysql_port()))) {
+  } else if (OB_FAIL(instance.append_integer("createTimestamp", created_at_us))) {
   }
 
   // construct resource
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(resource.append_integer("cpuCount", cpu_count))) {
+  } else if (OB_FAIL(resource.append_integer("cpuCount", facts.instance_cpus))) {
   // Keep the legacy JSON key for telemetry schema compatibility.
-  } else if (OB_FAIL(resource.append_string("memoryLimit", memory_budget))) {
-  } else if (OB_FAIL(resource.append_string("logDiskSize", log_disk_size))) {
-  } else if (OB_FAIL(resource.append_string("dataFileSize", datafile_size))) {
+  } else if (OB_FAIL(resource.append_string("memoryLimit", facts.memory_limit.c_str()))) {
+  } else if (OB_FAIL(resource.append_string("logDiskSize", facts.log_disk.c_str()))) {
+  } else if (OB_FAIL(resource.append_string("dataFileSize", facts.data_file.c_str()))) {
   }
 
   // construct content
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(content.append_string("id", id))) {
-  } else if (OB_FAIL(content.append_string("version", version))) {
+  } else if (OB_FAIL(content.append_string("id", facts.instance_id.c_str()))) {
+  } else if (OB_FAIL(content.append_string("version", facts.server_version.c_str()))) {
   } else if (OB_FAIL(content.append_string("reporter", reporter))) {
   } else if (OB_FAIL(content.append_container("host", host))) {
   } else if (OB_FAIL(content.append_container("instance", instance))) {
@@ -1331,3 +1347,16 @@ int report_telemetry(LocalStore &store, const char *reporter, const char *event_
 
 }
 }
+
+namespace oceanbase::storage_io
+{
+const local::Schema &bootstrap_telemetry_schema() noexcept
+{
+  return share::telemetry::schema();
+}
+
+int32_t read_bootstrap_telemetry_facts(BootstrapTelemetryFacts &facts) noexcept
+{
+  return share::collect_telemetry_facts(facts);
+}
+} // namespace oceanbase::storage_io

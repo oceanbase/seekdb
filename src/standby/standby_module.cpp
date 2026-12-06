@@ -47,7 +47,8 @@ public:
   int wait();
   void destroy();
   int prepare_storage_replay();
-  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary);
+  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
+      const std::function<int()> &report_bootstrap);
   int start();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
   int reload_config(const bool rpc_service_enabled);
@@ -273,7 +274,8 @@ int StandbyModule::Impl::prepare_storage_replay()
   return ret;
 }
 
-int StandbyModule::Impl::prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary)
+int StandbyModule::Impl::prepare_service_start(bool need_bootstrap,
+    const std::function<int()> &bootstrap_primary, const std::function<int()> &report_bootstrap)
 {
   int ret = OB_SUCCESS;
   if (!is_inited_) {
@@ -292,7 +294,7 @@ int StandbyModule::Impl::prepare_service_start(bool need_bootstrap, const std::f
              && OB_FAIL(bootstrap_primary())) {
     LOG_WARN("failed to bootstrap primary server", KR(ret));
   } else {
-    const int tmp_ret = host_->report_bootstrap_telemetry();
+    const int tmp_ret = report_bootstrap ? report_bootstrap() : host_->report_bootstrap_telemetry();
     if (OB_SUCCESS != tmp_ret) {
       FLOG_WARN("failed to report bootstrap telemetry synchronously", KR(tmp_ret));
     }

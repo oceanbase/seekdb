@@ -47,6 +47,21 @@ pub mod ffi {
         index_version: i64,
     }
 
+    struct BootstrapTelemetryFacts {
+        instance_id: String,
+        server_version: String,
+        os: String,
+        os_version: String,
+        cpu: String,
+        host_hash: String,
+        host_cpus: i64,
+        instance_cpus: i64,
+        host_memory: String,
+        memory_limit: String,
+        log_disk: String,
+        data_file: String,
+    }
+
     struct EngineOptions {
         base_dir: Vec<u8>,
         data_dir: Vec<u8>,
@@ -291,6 +306,10 @@ pub mod ffi {
         type RuntimeConfiguration;
         #[namespace = "oceanbase::local"]
         type Store = local::Store;
+        #[namespace = "oceanbase::local"]
+        type Schema = local::telemetry::SchemaDescriptor;
+        fn bootstrap_telemetry_schema() -> &'static Schema;
+        fn read_bootstrap_telemetry_facts(facts: &mut BootstrapTelemetryFacts) -> i32;
         fn new_engine_runtime() -> UniquePtr<EngineRuntime>;
         fn configure(
             self: Pin<&mut EngineRuntime>,
@@ -316,6 +335,7 @@ pub mod ffi {
             self: Pin<&mut EngineRuntime>,
             variables: &StartupVariables,
             initialize_primary: fn(bool, Pin<&mut PrimaryCatalogBootstrap>) -> i32,
+            report_bootstrap: fn(&Store, bool) -> i32,
         ) -> i32;
         fn create_log_stream(self: Pin<&mut PrimaryCatalogBootstrap>) -> i32;
         fn with_catalog_lock(

@@ -37,6 +37,8 @@ public:
   void destroy();
   int prepare_storage_replay();
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary);
+  int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary,
+      const std::function<int()> &report_bootstrap);
   int start();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
   int reload_config(const bool rpc_service_enabled);

@@ -21,7 +21,7 @@
 #include "rust/cxx.h"
 
 namespace oceanbase::observer { class ObServer; }
-namespace oceanbase::local { struct Store; }
+namespace oceanbase::local { struct Store; struct Schema; }
 namespace oceanbase::rootserver { class ObLocalManagementService; }
 namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 
@@ -30,6 +30,10 @@ namespace oceanbase::storage_io
 struct EngineOptions;
 struct StartupVariables;
 struct CatalogJournalVersions;
+struct BootstrapTelemetryFacts;
+
+const local::Schema &bootstrap_telemetry_schema() noexcept;
+int32_t read_bootstrap_telemetry_facts(BootstrapTelemetryFacts &facts) noexcept;
 
 // Configuration stays in the instance's Rust LocalStore. This handle only
 // borrows that store and applies the engine-side effects of the loaded values.
@@ -104,7 +108,8 @@ public:
   int32_t open(rust::Str role, const StartupVariables &variables) noexcept;
   int32_t recover() noexcept;
   int32_t publish_catalog(const StartupVariables &variables,
-      rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary) noexcept;
+      rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary,
+      rust::Fn<int32_t(const local::Store &, bool)> report_bootstrap) noexcept;
   int32_t start_replay_wait(rust::Fn<int32_t(RuntimeConfiguration &)> reload_engine,
       rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept;
   bool runtime_synced() const noexcept;
