@@ -69,6 +69,8 @@ const uint8_t EMPTY_PAYLOAD = 0;
 int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &param)
 {
   ObObjMeta type;
+  const bool string_column = column.data_type == NativeColumnType::Varbinary
+      || column.data_type == NativeColumnType::Utf8mb4GeneralCi;
   switch (column.data_type) {
     case NativeColumnType::Signed16: type.set_smallint(); break;
     case NativeColumnType::Signed32: type.set_int32(); break;
@@ -89,7 +91,7 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
     return OB_INVALID_ARGUMENT;
   }
   ObAccuracy accuracy;
-  if (type.is_varchar()) {
+  if (string_column) {
     accuracy.set_length(column.size);
   } else {
     accuracy.set_scale(column.scale);
@@ -108,7 +110,7 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
     value.set_null();
     if (present) {
       const auto *data = reinterpret_cast<const char *>(bytes.empty() ? &EMPTY_PAYLOAD : bytes.data());
-      if (expression || type.is_varchar()) {
+      if (expression || string_column) {
         value.set_varchar(data, bytes.size());
         value.set_collation_type(expression ? CS_TYPE_UTF8MB4_BIN : type.get_collation_type());
       } else {
