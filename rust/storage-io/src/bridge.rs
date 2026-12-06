@@ -105,7 +105,7 @@ pub mod ffi {
         io_depth: usize,
     }
 
-    struct PrimaryFileStartup {
+    struct PrimaryStorageStartup {
         io_error: i32,
         engine_error: i32,
     }
@@ -242,6 +242,8 @@ pub mod ffi {
             service: &ServiceHandle,
             options: &PrimaryFilePreparation<'_>,
         ) -> i32;
+        fn reserved_metadata_bytes(bytes: &mut i64) -> i32;
+        fn start_primary_object_store(reserved_bytes: i64) -> i32;
     }
 
     extern "Rust" {
@@ -405,8 +407,8 @@ pub mod ffi {
             server_memory_bytes: u64,
             statistics_lanes: usize,
             file: &PrimaryFilePreparation<'_>,
-        ) -> PrimaryFileStartup;
-        fn activate_service(self: &ServiceHandle) -> i32;
+        ) -> PrimaryStorageStartup;
+        fn activate_primary_store(self: &ServiceHandle) -> PrimaryStorageStartup;
         fn configure_resources(
             self: &ServiceHandle,
             server_memory_bytes: u64,

@@ -179,7 +179,7 @@ impl ServiceHandle {
         server_memory_bytes: u64,
         statistics_lanes: usize,
         file: &ffi::PrimaryFilePreparation<'_>,
-    ) -> ffi::PrimaryFileStartup {
+    ) -> ffi::PrimaryStorageStartup {
         let io_error = self.prepare_service(&ffi::RuntimeConfig {
             server_memory_bytes,
             io_buffer_bytes: 0,
@@ -192,10 +192,20 @@ impl ServiceHandle {
         } else {
             0
         };
-        ffi::PrimaryFileStartup { io_error, engine_error }
+        ffi::PrimaryStorageStartup { io_error, engine_error }
     }
-    pub fn activate_service(&self) -> i32 {
-        status(self.service().and_then(|service| service.activate()))
+
+    pub fn activate_primary_store(&self) -> ffi::PrimaryStorageStartup {
+        let io_error = status(self.service().and_then(|service| service.activate()));
+        if io_error != 0 {
+            return ffi::PrimaryStorageStartup { io_error, engine_error: 0 };
+        }
+        let mut bytes = 0;
+        let mut engine_error = ffi::reserved_metadata_bytes(&mut bytes);
+        if engine_error == 0 {
+            engine_error = ffi::start_primary_object_store(bytes);
+        }
+        ffi::PrimaryStorageStartup { io_error, engine_error }
     }
     pub fn stop_service(&self) {
         if let Ok(service) = self.service() {

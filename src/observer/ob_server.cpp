@@ -1122,20 +1122,16 @@ int ObServer::start()
     } else {
       FLOG_INFO("success to init mds schema helper");
     }
-    if (FAILEDx(convert_storage_error(io_service_->activate_service()))) {
-      LOG_ERROR("failed to activate I/O service", KR(ret));
-    } else {
-      FLOG_INFO("I/O service activated");
-    }
-    int64_t metadata_reserved_size = 0;
     int64_t effective_log_disk_size = storage_env_.log_disk_size_;
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(STORAGE_META_SERVICE.get_reserved_size(metadata_reserved_size))) {
-      LOG_WARN("fail to get local metadata reserved size", KR(ret), K(metadata_reserved_size));
-    } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.start(metadata_reserved_size))) {
-      LOG_ERROR("start storage object mgr fail", KR(ret), K(metadata_reserved_size));
-    } else {
-      FLOG_INFO("success to start storage object manager");
+    if (OB_SUCC(ret)) {
+      const auto activated = io_service_->activate_primary_store();
+      ret = activated.io_error == 0 ? activated.engine_error : convert_storage_error(activated.io_error);
+      if (OB_SUCC(ret)) {
+        FLOG_INFO("primary storage active");
+      } else {
+        LOG_ERROR("failed to activate primary storage", KR(ret),
+            K(activated.io_error), K(activated.engine_error));
+      }
     }
     if (FAILEDx(standby_module_->prepare_storage_replay())) {
       LOG_ERROR("fail to restore server role before runtime and storage replay", KR(ret));

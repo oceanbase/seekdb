@@ -25,4 +25,7 @@ struct PrimaryFilePreparation;
 int32_t prepare_primary_block_file(const ServiceHandle &service,
                                    const PrimaryFilePreparation &options) noexcept;
 
+int32_t reserved_metadata_bytes(int64_t &bytes) noexcept;
+int32_t start_primary_object_store(int64_t reserved_bytes) noexcept;
+
 } // namespace oceanbase::storage_io

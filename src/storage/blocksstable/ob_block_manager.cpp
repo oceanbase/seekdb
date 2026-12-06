@@ -1419,4 +1419,14 @@ int32_t prepare_primary_block_file(const ServiceHandle &service,
       options.io_threads, options.io_depth);
 }
 
+int32_t reserved_metadata_bytes(int64_t &bytes) noexcept
+{
+  return STORAGE_META_SERVICE.get_reserved_size(bytes);
+}
+
+int32_t start_primary_object_store(int64_t reserved_bytes) noexcept
+{
+  return OB_STORAGE_OBJECT_MGR.start(reserved_bytes);
+}
+
 } // namespace oceanbase::storage_io
