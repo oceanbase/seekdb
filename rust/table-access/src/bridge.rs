@@ -19,6 +19,7 @@ use crate::{
     checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
 };
 use crate::catalog_bootstrap::bootstrap_system_catalog;
+use crate::snapshot_pin::{minimum_storage_snapshot, reserve_storage_snapshot, SnapshotPin};
 use std::pin::Pin;
 use std::cmp::Ordering;
 
@@ -820,6 +821,10 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        type SnapshotPin;
+        fn reserve_storage_snapshot() -> Box<SnapshotPin>;
+        fn set_snapshot(self: &mut SnapshotPin, scn: i64);
+        fn minimum_storage_snapshot() -> i64;
         fn bootstrap_system_catalog(storage: Pin<&mut CatalogBootstrap>, initial_version: i64) -> i32;
         fn compare_index_cells(left: &[PhysicalIndexCell], right: &[PhysicalIndexCell], cmp: &mut i32) -> i32;
         fn seek_index_position(

@@ -17,7 +17,11 @@
 #include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "storage/concurrency_control/ob_multi_version_garbage_collector.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "rust/table_access.h"
+#else
 #include "query/ob_i_active_snapshot_service.h"
+#endif
 #include "share/ob_share_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tx/ob_trans_service.h"
@@ -377,6 +381,7 @@ int ObMultiVersionGarbageCollector::study_max_committed_txn_version(
   return ret;
 }
 
+// The legacy executor collects active snapshots by traversing its sessions.
 // We need collect all active txns, so decide to collect all snapshot version on
 // one machine through tranversing the sessions. Lets' show all possibilities of
 // the txns:
@@ -391,6 +396,17 @@ int ObMultiVersionGarbageCollector::study_max_committed_txn_version(
 int ObMultiVersionGarbageCollector::study_min_active_txn_version(
   share::SCN &min_active_txn_version)
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  const int64_t snapshot = table_access::minimum_storage_snapshot();
+  if (snapshot == 0) {
+    min_active_txn_version.set_min();
+  } else if (snapshot == INT64_MAX) {
+    min_active_txn_version.set_max();
+  } else {
+    return min_active_txn_version.convert_for_tx(snapshot);
+  }
+  return OB_SUCCESS;
+#else
   int ret = OB_SUCCESS;
   query::ObIActiveSnapshotService *snapshot_service =
       ::oceanbase::share::server_service<::oceanbase::query::ObIActiveSnapshotService>();
@@ -401,6 +417,7 @@ int ObMultiVersionGarbageCollector::study_min_active_txn_version(
   }
 
   return ret;
+#endif
 }
 
 int ObMultiVersionGarbageCollector::refresh_disk_status_()

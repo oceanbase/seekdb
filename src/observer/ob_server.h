@@ -610,10 +610,12 @@ public:
   storage::ObEmptyReadBucket * empty_read_bucket() { return mods_empty_read_bucket_; }
   transaction::tablelock::ObIInnerConnectionLockRuntime *
       inner_connection_lock_runtime();
+#if !defined(__linux__) || defined(__ANDROID__)
   query::ObIActiveSnapshotService * active_snapshot_service()
   {
     return &session_mgr_;
   }
+#endif
   query::ObIChangeStreamService * change_stream_service()
   {
     return this;

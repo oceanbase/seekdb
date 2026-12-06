@@ -1231,7 +1231,9 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(internal_table_refresh_handler, logservice::ObILocalLogHandler);
     BIND_SERVICE(inner_connection_lock_runtime, transaction::tablelock::ObIInnerConnectionLockRuntime);
     BIND_SERVICE(ddl_service_launcher, rootserver::ObDDLServiceLauncher);
+#if !defined(__linux__) || defined(__ANDROID__)
     BIND_SERVICE(active_snapshot_service, query::ObIActiveSnapshotService);
+#endif
 #undef BIND_SERVICE
   }
   return ret;
@@ -1681,7 +1683,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(logservice::ObILocalLogHandler);
   UNBIND_SERVICE(transaction::tablelock::ObIInnerConnectionLockRuntime);
   UNBIND_SERVICE(rootserver::ObDDLServiceLauncher);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(query::ObIActiveSnapshotService);
+#endif
 #undef UNBIND_SERVICE
 }
 
