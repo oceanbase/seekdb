@@ -12,12 +12,66 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+static EMBEDDED_CLIENT_LEASE: Mutex<Option<File>> = Mutex::new(None);
+
+pub(crate) fn prepare_embedded_client_lease() -> i32 {
+    let open = || -> io::Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open("run/seekdb.clients")?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        Ok(file)
+    };
+    let mut state = EMBEDDED_CLIENT_LEASE.lock().unwrap();
+    if state.is_some() {
+        return libc::EALREADY;
+    }
+    match open() {
+        Ok(file) => {
+            *state = Some(file);
+            0
+        }
+        Err(error) => error.raw_os_error().unwrap_or(libc::EIO),
+    }
+}
+
+pub(crate) fn release_embedded_client_lease() {
+    drop(EMBEDDED_CLIENT_LEASE.lock().unwrap().take());
+}
+
+fn last_embedded_client_gone() -> io::Result<bool> {
+    let lease = EMBEDDED_CLIENT_LEASE.lock().unwrap();
+    let Some(file) = lease.as_ref() else {
+        return Ok(false);
+    };
+    // SAFETY: the file remains open while attempting the exclusive lock.
+    // Keep it until physical shutdown completes so no peer can reconnect.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(false),
+        _ => Err(error),
+    }
+}
 
 fn shutdown_signals() -> io::Result<libc::sigset_t> {
     let mut signals = MaybeUninit::<libc::sigset_t>::uninit();
@@ -82,7 +136,7 @@ pub fn request_server_shutdown() {
 /// Wait for a supervisor signal or local shutdown request and join the listener.
 pub fn wait_for_server_shutdown() -> io::Result<()> {
     while !SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
-        if wait_for_shutdown_signal()? {
+        if last_embedded_client_gone()? || wait_for_shutdown_signal()? {
             break;
         }
     }

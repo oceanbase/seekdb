@@ -665,7 +665,15 @@ int ObServer::init(const ObServerOptions &opts)
     LOG_ERROR("init config failed", KR(ret));
   }
 
-#ifndef _WIN32
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (OB_SUCC(ret) && gctx_.is_embedded_mode()) {
+    const int lease_error = oceanbase::nio::prepare_embedded_client_lease();
+    if (lease_error != 0) {
+      ret = OB_IO_ERROR;
+      LOG_ERROR("failed to open embedded client lease", KR(ret), K(lease_error));
+    }
+  }
+#elif !defined(_WIN32)
   if (OB_SUCC(ret) && gctx_.is_embedded_mode()) {
     clients_fd_ = ::open("./run/seekdb.clients", O_CREAT | O_RDWR, 0644);
     if (clients_fd_ < 0) {
@@ -1061,7 +1069,9 @@ void ObServer::destroy()
     // Release local storage after all metadata users and their timers stop.
     local_store_.destroy();
 
-#ifndef _WIN32
+#if defined(__linux__) && !defined(__ANDROID__)
+    oceanbase::nio::release_embedded_client_lease();
+#elif !defined(_WIN32)
     if (clients_fd_ >= 0) {
       ::close(clients_fd_);
       clients_fd_ = -1;
@@ -1593,6 +1603,7 @@ int ObServer::stop()
   return ret;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 int ObServer::wait_no_client()
 {
   int ret = OB_SUCCESS;
@@ -1610,18 +1621,15 @@ int ObServer::wait_no_client()
 #endif
   if (OB_SUCC(ret)) {
     FLOG_INFO("no clients remaining, exiting");
-#if defined(__linux__) && !defined(__ANDROID__)
-    oceanbase::nio::request_server_shutdown();
-#else
     stop_sql_listener();
     if (OB_NOT_NULL(mods_tmp_file_manager_)) {
       mods_tmp_file_manager_->shutdown();
     }
     _Exit(0);
-#endif
   }
   return ret;
 }
+#endif
 
 int ObServer::wait()
 {
@@ -1643,9 +1651,11 @@ int ObServer::wait()
   }
   return ret;
 #else
+#if !defined(__linux__) || defined(__ANDROID__)
   if (!in_process_ && gctx_.is_embedded_mode()) {
     std::thread([this]() { wait_no_client(); }).detach();
   }
+#endif
 
   FLOG_INFO("begin to wait observer setted to stop");
 #if defined(__linux__) && !defined(__ANDROID__)

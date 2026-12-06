@@ -304,7 +304,9 @@ public:
   int64_t get_start_time() const { return start_time_; }
 private:
   int stop();
+#if !defined(__linux__) || defined(__ANDROID__)
   int wait_no_client();
+#endif
   void stop_sql_listener();
 
 private:
@@ -370,9 +372,10 @@ private:
   volatile bool has_stopped_;
   bool has_destroy_;
   bool in_process_ = false;
-  int clients_fd_ = -1;
 #ifdef _WIN32
   HANDLE clients_h_ = INVALID_HANDLE_VALUE;
+#elif !defined(__linux__) || defined(__ANDROID__)
+  int clients_fd_ = -1;
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
   ObSrvXlator task_translator_;

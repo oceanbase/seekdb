@@ -48,7 +48,10 @@ use crate::response_api::{
 };
 use crate::row_encode::nio_encode_mysql_packed_row_blob;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
-use crate::shutdown::{await_server_shutdown, block_server_shutdown_signals, request_server_shutdown};
+use crate::shutdown::{
+    await_server_shutdown, block_server_shutdown_signals, prepare_embedded_client_lease,
+    release_embedded_client_lease, request_server_shutdown,
+};
 use crate::stmt_execute::nio_parse_mysql_execute_params;
 use crate::{reactor::NioReactor, registry::NioConnectionHandle};
 
@@ -455,6 +458,10 @@ pub mod ffi {
         fn await_server_shutdown() -> i32;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn request_server_shutdown();
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn prepare_embedded_client_lease() -> i32;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn release_embedded_client_lease();
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         type InstanceLeaseResult;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
