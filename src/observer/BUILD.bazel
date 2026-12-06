@@ -438,10 +438,10 @@ _EXECUTABLE_LINKOPTS = select({
 
 final_link(
     name = "_executable_link",
-    direct_object_deps = (
-        _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS +
-        _OBSERVER_MAIN_OBJECT_TARGETS
-    ),
+    direct_object_deps = _OBSERVER_MAIN_OBJECT_TARGETS + select({
+        "@platforms//os:linux": [],
+        "//conditions:default": _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS,
+    }),
     # Repeat oblib in tail_deps to resolve references introduced by later archives.
     group_deps = _CORE_LINK_DEPS,
     tail_deps = _TAIL_LINK_DEPS,

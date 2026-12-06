@@ -88,7 +88,9 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/ob_server_utils.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "observer/composition/retrieval/ob_das_legacy_tr_merge_iter.h"
+#endif
 #include "observer/change_stream/ob_change_stream_mgr.h"
 #include "share/roaringbitmap/ob_rb_memory_mgr.h"
 #include "storage/fts/dict/ob_ft_cache.h"
@@ -2026,10 +2028,15 @@ int ObServer::init_interrupt()
 
 int ObServer::init_fts()
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  int ret = ObFTParseData::init_global();
+#else
   int ret = sql::install_legacy_das_text_retrieval_engine();
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(ObFTParseData::init_global())) {
-  } else {
+  if (OB_SUCC(ret)) {
+    ret = ObFTParseData::init_global();
+  }
+#endif
+  if (OB_SUCC(ret)) {
     LOG_INFO("fulltext parser data initialized");
   }
   return ret;
