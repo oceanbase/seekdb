@@ -19,6 +19,7 @@
 #include "observer/ob_srv_xlator.h"
 #include "share/rpc/ob_server_task.h"
 #include "rpc/ob_sql_request_operator.h"
+#include "rpc/frame/ob_req_processor.h"
 #if !defined(__linux__) || defined(__ANDROID__)
 #include "observer/mysql/obmp_connect.h"
 #include "observer/mysql/obmp_native.h"
