@@ -81,6 +81,7 @@ class ObLocalManagementService : public query::ObIRootCommandService
 public:
   friend class TestLocalManagementServiceCreateTable_check_rs_capacity_Test;
 
+#if !defined(__linux__) || defined(__ANDROID__)
   class ObLoadDDLTask : public common::ObTimerTask
   {
   public:
@@ -91,6 +92,7 @@ public:
     ObLocalManagementService &local_management_service_;
   };
 
+#endif
   class ObDeadlockEventClearTask : public common::ObTimerTask
   {
   public:
@@ -320,15 +322,23 @@ private:
   common::ObLatch bootstrap_lock_;
 
   // timers for local periodic tasks
+#if !defined(__linux__) || defined(__ANDROID__)
   common::ObTimer load_ddl_task_timer_;
+#endif
   common::ObTimer deadlock_event_clear_task_timer_;
+#if !defined(__linux__) || defined(__ANDROID__)
   common::ObTimer purge_recyclebin_task_timer_;
+#endif
 
   // async timer tasks
+#if !defined(__linux__) || defined(__ANDROID__)
   ObLoadDDLTask load_ddl_task_; // repeat on failure and cancel on success
+#endif
   ObDeadlockEventClearTask deadlock_event_clear_task_;  // repeat & no retry
 
+#if !defined(__linux__) || defined(__ANDROID__)
   ObPurgeRecyclebinTask purge_recyclebin_task_;     // periodic schedule
+#endif
   // for set_config
   ObLatch set_config_lock_;
 
