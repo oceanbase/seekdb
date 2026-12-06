@@ -406,24 +406,6 @@ pub(crate) mod ffi {
         column: NativeColumnDefinition,
     }
 
-    struct NativeTableStorageFacts {
-        version: i64,
-        tablet_id: u64,
-        partitioned: bool,
-        index_organized: bool,
-        secondary_index_count: i64,
-    }
-
-    struct NativeIndexFact {
-        id: u64,
-        version: i64,
-        tablet_id: u64,
-        name: Vec<u8>,
-        ordinary_local: bool,
-        available: bool,
-        partitioned: bool,
-    }
-
     struct LoginRequest<'a> {
         username: &'a [u8],
         peer: &'a [u8],
@@ -461,12 +443,6 @@ pub(crate) mod ffi {
             table_id: u64,
             out: &mut Vec<NativeColumnHistory>,
         ) -> i32;
-        fn table_storage_facts(
-            self: Pin<&mut NativeCatalog>,
-            table_id: u64,
-            out: &mut NativeTableStorageFacts,
-        ) -> i32;
-        fn index_facts(self: Pin<&mut NativeCatalog>, table_id: u64, out: &mut Vec<NativeIndexFact>) -> i32;
     }
 
     unsafe extern "C++" {

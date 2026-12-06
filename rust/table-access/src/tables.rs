@@ -56,6 +56,21 @@ impl TableDefinition<'_> {
         self.table_type == AuxiliaryTableKind::Index as i64
     }
 
+    pub fn is_ordinary_local_index(&self) -> bool {
+        self.is_index() && self.index_type == 1
+    }
+
+    pub fn is_available_index(&self) -> bool {
+        self.is_index() && self.index_status == 2
+    }
+
+    pub fn index_name(&self) -> Option<&[u8]> {
+        let suffix = self.name.strip_prefix(b"__idx_")?;
+        let separator = suffix.iter().position(|byte| !byte.is_ascii_digit())?;
+        let name = suffix[separator..].strip_prefix(b"_")?;
+        (!name.is_empty()).then_some(name)
+    }
+
     pub fn is_user_hidden(&self) -> bool {
         // The hidden flag is bit 1 of the table state packed at offset 12.
         self.table_mode & (2 << 12) != 0
@@ -64,6 +79,15 @@ impl TableDefinition<'_> {
     pub fn is_recycled(&self) -> bool {
         // Tables in the built-in recycle-bin schema are invisible to name binding.
         self.database == 201_004
+    }
+
+    pub fn is_partitioned(&self) -> bool {
+        self.partition_level != 0
+    }
+
+    pub fn is_index_organized(&self) -> bool {
+        // Organization is bit 22 of the persisted mode. Zero is index-organized.
+        self.table_mode & (1 << 22) == 0
     }
 }
 
@@ -265,6 +289,26 @@ pub fn auxiliary_tables(
         }
     }
     Ok(tables)
+}
+
+/// Read indexes for a data table using the inverse catalog key and the visible definitions.
+pub fn visit_indexes(
+    statement: &ReadStatement<'_>,
+    owner: u64,
+    cutoff: i64,
+    mut visit: impl FnMut(TableDefinition<'_>) -> Result<()>,
+) -> Result<()> {
+    let ids: Vec<_> = auxiliary_tables(statement, owner, cutoff)?
+        .into_iter()
+        .filter(|table| matches!(table.kind, AuxiliaryTableKind::Index))
+        .map(|table| table.id)
+        .collect();
+    visit_definitions(statement, cutoff, Some(&ids), |table| {
+        if table.data_table == owner && table.is_index() {
+            visit(table)?;
+        }
+        Ok(())
+    })
 }
 
 fn decode_definition<'a>(

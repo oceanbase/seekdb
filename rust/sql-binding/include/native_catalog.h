@@ -21,16 +21,12 @@ namespace oceanbase::sql::binding
 {
 struct NativeCatalogStamp;
 struct NativeColumnHistory;
-struct NativeTableStorageFacts;
-struct NativeIndexFact;
 
 class NativeCatalog
 {
 public:
   ~NativeCatalog();
   int32_t column_history(uint64_t table_id, rust::Vec<NativeColumnHistory> &out) const noexcept;
-  int32_t table_storage_facts(uint64_t table_id, NativeTableStorageFacts &out) noexcept;
-  int32_t index_facts(uint64_t table_id, rust::Vec<NativeIndexFact> &out) noexcept;
 
 private:
   struct State;

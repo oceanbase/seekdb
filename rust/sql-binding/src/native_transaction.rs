@@ -22,11 +22,11 @@ use table_access::physical::{Cell, IndexKey, IndexRange, Scan, ScanRequest};
 use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
 use crate::native_bridge::ffi::{
-    NativeColumnType, NativeCreateTable, NativeIndexFact, NativeMutation, NativePointCell, NativePointCellKind, NativeRowLayout, NativeRowWrite,
+    NativeColumnType, NativeCreateTable, NativeMutation, NativePointCell, NativePointCellKind, NativeRowLayout, NativeRowWrite,
     NativeScanRow, NativeWriteCell, NativeWriteCellKind, get_native_point,
     insert_native_point, update_native_point, write_native_row,
 };
-use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns, storage_column};
+use crate::native_catalog::{Access, CatalogError, NativeIndexFact, Session, Table, point_layout, row_columns, storage_column};
 
 pub mod storage;
 use storage::RowRef;

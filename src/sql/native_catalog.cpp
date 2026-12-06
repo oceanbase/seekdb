@@ -275,44 +275,4 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
     });
 }
 
-int32_t NativeCatalog::table_storage_facts(uint64_t table_id, NativeTableStorageFacts &out) noexcept
-{
-  const ObSimpleTableSchemaV2 *table = nullptr;
-  ObSEArray<const ObSimpleTableSchemaV2 *, 4> indexes;
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(state_->guard.get_simple_table_schema(table_id, table))) {
-  } else if (OB_ISNULL(table)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(state_->guard.get_index_schemas_with_data_table_id(table_id, indexes))) {
-  } else {
-    out.version = table->get_schema_version();
-    out.tablet_id = table->get_tablet_id().id();
-    out.partitioned = table->get_part_level() != PARTITION_LEVEL_ZERO;
-    out.index_organized = table->is_index_organized_table();
-    out.secondary_index_count = indexes.count();
-  }
-  return ret;
-}
-
-int32_t NativeCatalog::index_facts(uint64_t table_id, rust::Vec<NativeIndexFact> &out) noexcept
-{
-  ObSEArray<const ObSimpleTableSchemaV2 *, 4> indexes;
-  int ret = state_->guard.get_index_schemas_with_data_table_id(table_id, indexes);
-  for (int64_t slot = 0; OB_SUCC(ret) && slot < indexes.count(); ++slot) {
-    const auto *index = indexes.at(slot);
-    if (index == nullptr) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      out.push_back({
-          index->get_table_id(), index->get_schema_version(), index->get_tablet_id().id(),
-          copy_name(index->get_origin_index_name_str()),
-          index->get_index_type() == INDEX_TYPE_NORMAL_LOCAL,
-          index->get_index_status() == INDEX_STATUS_AVAILABLE,
-          index->get_part_level() != PARTITION_LEVEL_ZERO,
-      });
-    }
-  }
-  return ret;
-}
-
 } // namespace oceanbase::sql::binding

@@ -22,8 +22,6 @@ use sql_types::TextCollation;
 
 use crate::native_bridge::ffi::{
     NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
-    NativeIndexFact,
-    NativeTableStorageFacts,
     native_catalog_stamp, open_native_catalog,
 };
 
@@ -152,6 +150,23 @@ pub struct TableDefinition {
     pub index: bool,
 }
 
+pub(crate) struct NativeIndexFact {
+    pub id: u64,
+    pub version: i64,
+    pub tablet_id: u64,
+    pub name: Vec<u8>,
+    pub ordinary_local: bool,
+    pub available: bool,
+    pub partitioned: bool,
+}
+
+struct TableStorageFacts {
+    version: i64,
+    tablet_id: u64,
+    partitioned: bool,
+    index_organized: bool,
+}
+
 pub use crate::catalog_grants::Grant;
 
 pub struct Principal {
@@ -249,15 +264,32 @@ impl Catalog<'_, EngineSnapshot> {
         if table.stamp != self.stamp {
             return Err(CatalogError::StaleCatalog);
         }
-        let mut facts = NativeTableStorageFacts {
-            version: 0, tablet_id: 0, partitioned: false, index_organized: false,
-            secondary_index_count: 0,
-        };
-        check_code(self.snapshot.handle.pin_mut().table_storage_facts(table.id(), &mut facts))?;
+        let (facts, has_indexes) = table_access::read_transaction(|statement| {
+            use table_access::tables;
+            let mut facts = None;
+            tables::visit_definitions(statement, self.stamp.version, Some(&[table.id()]), |row| {
+                facts = Some(TableStorageFacts {
+                    version: row.version,
+                    tablet_id: row.tablet,
+                    partitioned: row.is_partitioned(),
+                    index_organized: row.is_index_organized(),
+                });
+                Ok(())
+            })?;
+            let mut has_indexes = false;
+            if !allow_indexes {
+                tables::visit_indexes(statement, table.id(), self.stamp.version, |_| {
+                    has_indexes = true;
+                    Ok(())
+                })?;
+            }
+            Ok((facts.ok_or(table_access::Error::TableNotExist)?, has_indexes))
+        })
+        .map_err(|error| CatalogError::Engine(error.code()))?;
         if facts.version != table.version() {
             return Err(CatalogError::StaleCatalog);
         }
-        if facts.partitioned || !facts.index_organized || (!allow_indexes && facts.secondary_index_count != 0) {
+        if facts.partitioned || !facts.index_organized || has_indexes {
             return Err(CatalogError::UnsupportedTable);
         }
         if facts.tablet_id == 0 {
@@ -299,8 +331,24 @@ impl Catalog<'_, EngineSnapshot> {
             return Err(CatalogError::StaleCatalog);
         }
         self.ensure_current()?;
-        let mut indexes = Vec::new();
-        check_code(self.snapshot.handle.pin_mut().index_facts(table.id(), &mut indexes))?;
+        let mut indexes = table_access::read_transaction(|statement| {
+            let mut indexes = Vec::new();
+            table_access::tables::visit_indexes(statement, table.id(), self.stamp.version, |row| {
+                let name = row.index_name().ok_or(table_access::Error::InvalidData)?;
+                indexes.push(NativeIndexFact {
+                    id: row.id,
+                    version: row.version,
+                    tablet_id: row.tablet,
+                    name: name.to_vec(),
+                    ordinary_local: row.is_ordinary_local_index(),
+                    available: row.is_available_index(),
+                    partitioned: row.is_partitioned(),
+                });
+                Ok(())
+            })?;
+            Ok(indexes)
+        })
+        .map_err(|error| CatalogError::Engine(error.code()))?;
         self.ensure_current()?;
         indexes.sort_by_key(|index| index.id);
         Ok(indexes)
