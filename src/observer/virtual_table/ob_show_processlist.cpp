@@ -17,6 +17,7 @@
 #include "observer/virtual_table/ob_show_processlist.h"
 #include "observer/ob_server.h"
 #include "share/schema/ob_schema_getter_guard.h"
+#include "sql/session/ob_sql_session_info.h"
 
 using namespace oceanbase::common;
 namespace oceanbase
@@ -48,7 +49,7 @@ int ObShowProcesslist::inner_get_next_row(ObNewRow *&row)
   return next_session_scanner_row(row, session_mgr_, fill_scanner_);
 }
 
-bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, ObSQLSessionInfo *sess_info)
+bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, sql::ObSQLSessionInfo *sess_info)
 {
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(NULL == scanner_
@@ -89,7 +90,7 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
     }
     // Hold the session lock across both the ownership check and row creation.
     // COM_CHANGE_USER updates the identity and username under this lock.
-    ObSQLSessionInfo::LockGuard lock_guard(sess_info->get_thread_data_lock());
+    sql::ObSQLSessionInfo::LockGuard lock_guard(sess_info->get_thread_data_lock());
     if (sess_info->is_shadow()
         || (!has_process_privilege_
             && my_session_->get_user_id() != sess_info->get_user_id())) {
@@ -138,7 +139,7 @@ bool ObShowProcesslist::FillScanner::operator()(sql::ObSQLSessionMgr::Key key, O
               }
               cur_row_->cells_[cell_idx].set_scale(6);
             } else {
-              if (ObSQLSessionState::QUERY_ACTIVE == sess_info->get_session_state()) {
+              if (sql::ObSQLSessionState::QUERY_ACTIVE == sess_info->get_session_state()) {
                 // time_sec = current time - sql packet received from easy time
                 int64_t time_sec = (current_time - sess_info->get_query_start_time()) / 1000000;
                 cur_row_->cells_[cell_idx].set_int(time_sec);
