@@ -326,13 +326,19 @@ impl ReadPlan {
         }).collect() });
     }
 
-    pub(crate) fn execute(self, statement: &mut Statement<'_, '_>, out: &mut NativeTextResult) -> Result<(), ExecutionError> {
+    pub(crate) fn execute(
+        self, statement: &mut Statement<'_, '_>, mut response_budget: usize, out: &mut NativeTextResult,
+    ) -> Result<(), ExecutionError> {
         let Self { table, selection, expressions, filter, projection, output, fields } = self;
         let storage = statement.prepare_storage(&table, Access::Select)?;
         let mut emit = |row: RowRef<'_>| {
             if !matches_filter(&expressions, &filter, &row)? {
                 return Ok(ControlFlow::Continue(()));
             }
+            let row_overhead = std::mem::size_of::<NativeTextRow>()
+                + std::mem::size_of::<NativeTextCell>() * projection.len();
+            response_budget = response_budget.checked_sub(row_overhead)
+                .ok_or(ExecutionError::ResultTooLarge)?;
             let mut cells = Vec::with_capacity(output.len());
             for &column in &projection {
                 let value = expressions.evaluate_row(column, &row).map_err(scalar_error)?;
@@ -340,9 +346,16 @@ impl ReadPlan {
                     Value::Null => NativeTextCell { is_null: true, bytes: Vec::new() },
                     Value::Signed(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
                     Value::Unsigned(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },
-                    Value::Text(value, _) | Value::Binary(value) => NativeTextCell { is_null: false, bytes: value.to_vec() },
+                    Value::Text(value, _) | Value::Binary(value) => {
+                        response_budget = response_budget.checked_sub(value.len())
+                            .ok_or(ExecutionError::ResultTooLarge)?;
+                        cells.push(NativeTextCell { is_null: false, bytes: value.to_vec() });
+                        continue;
+                    }
                     _ => return Err(ExecutionError::InvalidHandle),
                 };
+                response_budget = response_budget.checked_sub(cell.bytes.len())
+                    .ok_or(ExecutionError::ResultTooLarge)?;
                 cells.push(cell);
             }
             out.rows.push(NativeTextRow { cells });

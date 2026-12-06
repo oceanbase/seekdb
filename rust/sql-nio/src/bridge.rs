@@ -87,6 +87,7 @@ pub mod ffi {
         Ok = 0,
         ConnectionClosed = -2,
         AllocationFailed = -3,
+        LimitExceeded = -4,
     }
 
     enum NativeCommandAction {

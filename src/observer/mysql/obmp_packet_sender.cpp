@@ -68,6 +68,8 @@ int response_status_to_error(const ResponseStatus status)
       return OB_CONNECT_ERROR;
     case ResponseStatus::AllocationFailed:
       return OB_ALLOCATE_MEMORY_FAILED;
+    case ResponseStatus::LimitExceeded:
+      return OB_ERR_NET_PACKET_TOO_LARGE;
     case ResponseStatus::Error:
       return OB_ERR_UNEXPECTED;
   }

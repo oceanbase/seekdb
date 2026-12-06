@@ -35,6 +35,7 @@ use storage::RowRef;
 pub enum ExecutionError {
     Catalog(CatalogError),
     InvalidTimeout,
+    ResultTooLarge,
     StatementFailed,
     Engine(i32),
     InvalidHandle,

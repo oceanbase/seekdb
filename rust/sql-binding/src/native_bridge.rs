@@ -103,6 +103,7 @@ pub(crate) mod ffi {
         TooManyStatements,
         UnknownStatement,
         MalformedExecute,
+        ResultTooLarge,
         Internal,
         Engine,
     }
@@ -362,21 +363,6 @@ pub(crate) mod ffi {
         fn native_in_transaction(self: &NativeConnection) -> bool;
         fn native_autocommit(self: &NativeConnection) -> bool;
         fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
-        fn native_query(
-            self: &mut NativeConnection, sql: &[u8], timeout_us: u64, low: usize, high: usize,
-            out: &mut NativeTextResult,
-        ) -> NativeConnectionResult;
-        fn native_prepare(
-            self: &mut NativeConnection, sql: &[u8], low: usize, high: usize,
-            columns: &mut Vec<NativePointColumn>,
-        ) -> NativeConnectionResult;
-        fn native_point_parameter(self: &NativeConnection, id: u32, meta: &mut NativePointParameter)
-            -> NativeConnectionResult;
-        fn native_point_select(
-            self: &mut NativeConnection, id: u32, key: NativeKeyValue,
-            meta: NativePointParameter, columns: &mut Vec<NativePointColumn>, row: &mut NativePointRow,
-        ) -> NativeConnectionResult;
-        fn native_close_statement(self: &mut NativeConnection, id: u32);
         fn native_disconnect(self: &mut NativeConnection) -> NativeConnectionResult;
     }
 

@@ -67,6 +67,7 @@ int native_connection_error(const NativeConnectionResult &result)
     case NativeConnectionCode::TooManyStatements: return OB_ERR_TOO_MANY_PS;
     case NativeConnectionCode::UnknownStatement: return OB_EER_UNKNOWN_STMT_HANDLER;
     case NativeConnectionCode::MalformedExecute: return OB_ERR_MALFORMED_PS_PACKET;
+    case NativeConnectionCode::ResultTooLarge: return OB_ERR_NET_PACKET_TOO_LARGE;
     case NativeConnectionCode::Engine: return result.engine_error;
     default: return OB_ERR_UNEXPECTED;
   }

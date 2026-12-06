@@ -53,9 +53,11 @@ const MYSQL_TYPE_NULL: u32 = 6;
 const MYSQL_TYPE_LONGLONG: u32 = 8;
 const MYSQL_TYPE_INT24: u32 = 9;
 const MYSQL_TYPE_VAR_STRING: u32 = 253;
+const MAX_BUFFERED_REPLY: usize = 16 * 1024 * 1024;
 
 enum CommandError {
     Sql(Reply),
+    ResultTooLarge,
     Transport,
 }
 
@@ -96,6 +98,14 @@ pub(crate) unsafe fn dispatch_native_command(
     let Some(handle) = (unsafe { handle.as_ref() }) else {
         return NativeCommandAction::TransportError;
     };
+    let initial_sequence = {
+        let mut guard = handle.conn.mu.lock().unwrap();
+        if !guard.response.is_active(generation) || !guard.response.batch.is_empty() {
+            return NativeCommandAction::TransportError;
+        }
+        guard.response.buffer_limit = Some(MAX_BUFFERED_REPLY);
+        guard.response.next_mysql_seq
+    };
     let caps = handle
         .conn
         .raw_caps
@@ -110,6 +120,16 @@ pub(crate) unsafe fn dispatch_native_command(
         Ok(action) => action,
         Err(CommandError::Sql(reply)) => {
             *error = reply;
+            NativeCommandAction::SqlError
+        }
+        Err(CommandError::ResultTooLarge) => {
+            let mut guard = handle.conn.mu.lock().unwrap();
+            if !guard.response.is_active(generation) {
+                return NativeCommandAction::TransportError;
+            }
+            guard.response.clear_batch();
+            guard.response.next_mysql_seq = initial_sequence;
+            error.code = Code::ResultTooLarge;
             NativeCommandAction::SqlError
         }
         Err(CommandError::Transport) => NativeCommandAction::TransportError,
@@ -146,7 +166,9 @@ fn dispatch(
                 rows: Vec::new(),
             };
             let reply = check_reply(
-                connection.native_query(argument, 60_000_000, stack.low, stack.high, &mut rows),
+                connection.native_query(
+                    argument, 60_000_000, stack.low, stack.high, MAX_BUFFERED_REPLY, &mut rows,
+                ),
             )?;
             writer.status = status_flags(connection);
             if rows.columns.is_empty() {
@@ -472,15 +494,14 @@ impl PacketWriter<'_> {
         append: impl FnOnce(*mut NioConnectionHandle, u64, *mut i64) -> ResponseStatus,
     ) -> Result<(), CommandError> {
         let mut len = 0;
-        if append(
+        match append(
             ptr::from_ref(self.handle).cast_mut(),
             self.generation,
             &mut len,
-        ) == ResponseStatus::Ok
-        {
-            Ok(())
-        } else {
-            Err(CommandError::Transport)
+        ) {
+            ResponseStatus::Ok => Ok(()),
+            ResponseStatus::LimitExceeded => Err(CommandError::ResultTooLarge),
+            _ => Err(CommandError::Transport),
         }
     }
 }

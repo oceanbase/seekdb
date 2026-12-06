@@ -94,7 +94,10 @@ where
     unsafe { framed_len.write(0) };
 
     loop {
-        if !g.response.batch.is_empty() && g.response.batch.len() >= RESPONSE_BATCH_TARGET {
+        let buffer_limit = g.response.buffer_limit;
+        if buffer_limit.is_none() && !g.response.batch.is_empty()
+            && g.response.batch.len() >= RESPONSE_BATCH_TARGET
+        {
             drop(g);
             if let Err(error) = publish_response_batch(conn, generation, false)
                 .and_then(|()| drain_blocking_response(conn, generation))
@@ -110,7 +113,10 @@ where
 
         let first_seq = g.response.next_mysql_seq;
         let old_len = g.response.batch.len();
-        let batch_room = RESPONSE_BATCH_TARGET.saturating_sub(old_len);
+        let batch_room = buffer_limit.unwrap_or(RESPONSE_BATCH_TARGET).saturating_sub(old_len);
+        if buffer_limit.is_some() && batch_room == 0 {
+            return ResponseStatus::LimitExceeded;
+        }
         let headroom = RESPONSE_ENCODE_HEADROOM.min(batch_room);
         let reserve_error = if headroom == 0 {
             Some(ResponseError::InvalidState)
@@ -160,7 +166,10 @@ where
             Ok(required) => required,
             Err(_) => return ResponseStatus::Error,
         };
-        if old_len != 0
+        if buffer_limit.is_some() && required > batch_room {
+            return ResponseStatus::LimitExceeded;
+        }
+        if buffer_limit.is_none() && old_len != 0
             && old_len
                 .checked_add(required)
                 .is_none_or(|total| total > RESPONSE_BATCH_TARGET)
@@ -234,7 +243,11 @@ pub(crate) unsafe fn append_fixed_response(
 
     loop {
         let old_len = g.response.batch.len();
-        if old_len != 0
+        let buffer_limit = g.response.buffer_limit;
+        if buffer_limit.is_some_and(|limit| frame_len > limit.saturating_sub(old_len)) {
+            return ResponseStatus::LimitExceeded;
+        }
+        if buffer_limit.is_none() && old_len != 0
             && old_len
                 .checked_add(frame_len)
                 .is_none_or(|total| total > RESPONSE_BATCH_TARGET)

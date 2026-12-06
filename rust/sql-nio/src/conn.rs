@@ -47,6 +47,7 @@ pub(crate) struct ResponseWriter {
     pub(crate) active_generation: u64,
     pub(crate) next_mysql_seq: u8,
     pub(crate) batch: Vec<u8>,
+    pub(crate) buffer_limit: Option<usize>,
 }
 
 impl ResponseWriter {
@@ -55,6 +56,7 @@ impl ResponseWriter {
             active_generation: 0,
             next_mysql_seq: 0,
             batch: Vec::new(),
+            buffer_limit: None,
         }
     }
 
@@ -64,6 +66,7 @@ impl ResponseWriter {
         }
         self.active_generation = generation;
         self.next_mysql_seq = next_mysql_seq;
+        self.buffer_limit = None;
         true
     }
 
@@ -83,6 +86,7 @@ impl ResponseWriter {
         self.clear_batch();
         self.active_generation = 0;
         self.next_mysql_seq = 0;
+        self.buffer_limit = None;
         matched
     }
 
@@ -90,6 +94,7 @@ impl ResponseWriter {
         self.clear_batch();
         self.active_generation = generation;
         self.next_mysql_seq = 0;
+        self.buffer_limit = None;
     }
 }
 

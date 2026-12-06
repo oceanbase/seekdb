@@ -89,7 +89,8 @@ impl NativeConnection {
     }
 
     pub fn native_query(
-        &mut self, sql: &[u8], timeout_us: u64, low: usize, high: usize, out: &mut NativeTextResult,
+        &mut self, sql: &[u8], timeout_us: u64, low: usize, high: usize, response_budget: usize,
+        out: &mut NativeTextResult,
     ) -> Reply {
         let sql = sql[..sql_parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
@@ -117,11 +118,14 @@ impl NativeConnection {
                 Some(transaction) => finish(transaction.rollback()),
                 None => reply(Code::Ok),
             },
-            _ => self.execute_sql(sql, timeout, StackBounds { low, high }, out),
+            _ => self.execute_sql(sql, timeout, StackBounds { low, high }, response_budget, out),
         }
     }
 
-    fn execute_sql(&mut self, sql: &[u8], timeout: Duration, bounds: StackBounds, out: &mut NativeTextResult) -> Reply {
+    fn execute_sql(
+        &mut self, sql: &[u8], timeout: Duration, bounds: StackBounds, response_budget: usize,
+        out: &mut NativeTextResult,
+    ) -> Reply {
         let Ok(parsed) = sql_parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
             return reply(Code::Syntax);
         };
@@ -173,7 +177,7 @@ impl NativeConnection {
             }
             return finish(with_transaction(&self.session, &mut self.transaction, self.variables.autocommit, timeout, |transaction| {
                 let mut statement = transaction.statement(&self.session)?;
-                let result = plan.execute(&mut statement, out);
+                let result = plan.execute(&mut statement, response_budget, out);
                 result.and(statement.finish())
             }));
         }
@@ -336,6 +340,7 @@ fn query_error(error: QueryError) -> Reply {
 fn execution_error(error: ExecutionError) -> Reply {
     match error {
         ExecutionError::Engine(code) => Reply { engine_error: code, ..reply(Code::Engine) },
+        ExecutionError::ResultTooLarge => reply(Code::ResultTooLarge),
         ExecutionError::Catalog(error) => query_catalog_error(error),
         _ => reply(Code::Internal),
     }
