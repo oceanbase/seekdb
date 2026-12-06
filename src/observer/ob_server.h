@@ -316,6 +316,11 @@ private:
 #if !defined(__linux__) || defined(__ANDROID__)
   int init_network();
 #endif
+  int configure_storage(const ObServerOptions &opts, bool native_lifecycle, bool &need_initialize);
+  int initialize_storage_services(const ObServerOptions &opts, bool native_lifecycle, bool need_initialize);
+  int recover_storage();
+  int complete_catalog_bootstrap();
+  int wait_for_storage();
   int init_interrupt();
   int init_fts();
   int init_server_runtime();

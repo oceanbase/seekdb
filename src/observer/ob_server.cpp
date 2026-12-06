@@ -644,7 +644,8 @@ ObServer::~ObServer()
   destroy();
 }
 
-int ObServer::init(const ObServerOptions &opts)
+int ObServer::configure_storage(const ObServerOptions &opts, bool native_lifecycle,
+                                bool &need_initialize)
 {
   in_process_ = opts.in_process_;
 #ifdef __EMSCRIPTEN__
@@ -656,7 +657,6 @@ int ObServer::init(const ObServerOptions &opts)
   FLOG_INFO("[OBSERVER_NOTICE] start to init observer");
   DBA_STEP_RESET(server_start);
   int ret = OB_SUCCESS;
-  sql::register_ddl_slice_store(this);
   init_arches();
   scramble_rand_.init(static_cast<uint64_t>(start_time_), static_cast<uint64_t>(start_time_ / 2));
 
@@ -678,7 +678,7 @@ int ObServer::init(const ObServerOptions &opts)
   }
 
 #if defined(__linux__) && !defined(__ANDROID__)
-  if (OB_SUCC(ret) && gctx_.is_embedded_mode()) {
+  if (OB_SUCC(ret) && gctx_.is_embedded_mode() && !native_lifecycle) {
     const int lease_error = oceanbase::nio::prepare_embedded_client_lease();
     if (lease_error != 0) {
       ret = OB_IO_ERROR;
@@ -712,7 +712,6 @@ int ObServer::init(const ObServerOptions &opts)
   }
 #endif
 
-  bool need_initialize = false;
   rust::String data_dir_for_init = config::data_dir();
   rust::String redo_dir_for_init = config::redo_dir();
   if (OB_FAIL(ret)) {
@@ -725,6 +724,13 @@ int ObServer::init(const ObServerOptions &opts)
   if (OB_SUCC(ret) && need_initialize) {
     LOG_INFO("Need to initialize", K(need_initialize));
   }
+  return ret;
+}
+
+int ObServer::initialize_storage_services(const ObServerOptions &opts, bool native_lifecycle,
+                                         bool need_initialize)
+{
+  int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_INIT_BEGIN,
                   DBA_STEP_INC_INFO(server_start),
                   "observer init begin.");
@@ -751,15 +757,15 @@ int ObServer::init(const ObServerOptions &opts)
         LOG_ERROR("init sql expr static var !", KR(ret));
       } else if (OB_FAIL(ObPreProcessSysVars::init_sys_var(!need_initialize ? ObServerOptions::KeyValueArray() : opts.variables_))) {
         LOG_ERROR("init PreProcessing system variable failed !", KR(ret));
-      } else if (OB_FAIL(ObBasicSessionInfo::init_sys_vars_cache_base_values())) {
+      } else if (!native_lifecycle && OB_FAIL(ObBasicSessionInfo::init_sys_vars_cache_base_values())) {
         LOG_ERROR("init session base values failed", KR(ret));
       }
     }
-    if (FAILEDx(ObQueryRetryCtrl::init())) {
+    if (!native_lifecycle && FAILEDx(ObQueryRetryCtrl::init())) {
       LOG_ERROR("init retry ctrl failed", KR(ret));
     } else if (OB_FAIL(storage::mds::ObMdsEventBuffer::init())) {
       LOG_WARN("init MDS event buffer failed", KR(ret));
-    } else if (OB_FAIL(init_loaddata_global_stat())) {
+    } else if (!native_lifecycle && OB_FAIL(init_loaddata_global_stat())) {
       LOG_ERROR("init global load data stat map failed", KR(ret));
     } else if (OB_FAIL(init_pre_setting())) {
       LOG_ERROR("init pre setting failed", KR(ret));
@@ -801,7 +807,7 @@ int ObServer::init(const ObServerOptions &opts)
     if (OB_FAIL(init_interrupt())) {
       LOG_ERROR("init interrupt failed", KR(ret));
     }
-    if (OB_SUCC(ret) && OB_FAIL(init_fts())) {
+    if (OB_SUCC(ret) && !native_lifecycle && OB_FAIL(init_fts())) {
       LOG_ERROR("init fulltext parser data failed", KR(ret));
     } else if (OB_FAIL(init_ob_service(need_initialize))) {
       LOG_ERROR("init ob service failed", KR(ret));
@@ -841,13 +847,13 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("init server storage meta handler failed", KR(ret));
     } else if (OB_FAIL(init_server_runtime())) {
       LOG_ERROR("init server runtime failed", KR(ret));
-    } else if (OB_FAIL(init_ddl_heart_beat_task_container())) {
+    } else if (!native_lifecycle && OB_FAIL(init_ddl_heart_beat_task_container())) {
       LOG_ERROR("init ddl heart beat task container failed", KR(ret));
-    } else if (OB_FAIL(init_redef_heart_beat_task())) {
+    } else if (!native_lifecycle && OB_FAIL(init_redef_heart_beat_task())) {
       LOG_ERROR("init redef heart beat task failed", KR(ret));
     } else if (OB_FAIL(init_refresh_cpu_frequency())) {
       LOG_ERROR("init refresh cpu frequency failed", KR(ret));
-    } else if (OB_FAIL(ObOptStatManager::get_instance().init(&sql_proxy_))) {
+    } else if (!native_lifecycle && OB_FAIL(ObOptStatManager::get_instance().init(&sql_proxy_))) {
       LOG_ERROR("init opt stat manager failed", KR(ret));
     } else if (OB_FAIL(ObSysTaskStatMgr::get_instance().set_self_addr(self_addr_))) {
       LOG_ERROR("set sys task status self addr failed", KR(ret));
@@ -871,6 +877,16 @@ int ObServer::init(const ObServerOptions &opts)
   }
   }
 
+  return ret;
+}
+
+int ObServer::init(const ObServerOptions &opts)
+{
+  sql::register_ddl_slice_store(this);
+  bool need_initialize = false;
+  int ret = configure_storage(opts, false, need_initialize);
+  if (OB_SUCC(ret) && OB_FAIL(initialize_storage_services(opts, false, need_initialize))) {
+  }
   if (OB_FAIL(ret)) {
     LOG_ERROR("[OBSERVER_NOTICE] fail to init observer", KR(ret));
     LOG_DBA_FORCE_PRINT(DBA_ERROR, OB_SERVER_INIT_FAIL, ret,
@@ -1107,6 +1123,107 @@ void ObServer::destroy()
   }
 }
 
+int ObServer::recover_storage()
+{
+  int ret = OB_SUCCESS;
+  if (FAILEDx(startup_accel_handler_.start())) {
+    LOG_ERROR("fail to start server startup task handler", KR(ret));
+  } else {
+    FLOG_INFO("success to start server startup task handler");
+  }
+  if (FAILEDx(ObMdsSchemaHelper::get_instance().init())) {
+    LOG_ERROR("fail to init mds schema helper", K(ret));
+  } else {
+    FLOG_INFO("success to init mds schema helper");
+  }
+  if (OB_SUCC(ret)) {
+    const auto activated = io_service_->activate_primary_store();
+    ret = activated.io_error == 0 ? activated.engine_error : convert_storage_error(activated.io_error);
+    if (OB_SUCC(ret)) {
+      FLOG_INFO("primary storage active");
+    } else {
+      LOG_ERROR("failed to activate primary storage", KR(ret),
+          K(activated.io_error), K(activated.engine_error));
+    }
+  }
+  if (FAILEDx(standby_module_->prepare_storage_replay())) {
+    LOG_ERROR("fail to restore server role before runtime and storage replay", KR(ret));
+  }
+  if (FAILEDx(server_runtime_controller_.start())) {
+    LOG_ERROR("fail to start server runtime", KR(ret));
+  } else {
+    FLOG_INFO("success to start server runtime");
+  }
+  if (FAILEDx(STORAGE_META_SERVICE.start(need_bootstrap_))) {
+    LOG_ERROR("fail to start server storage meta service", KR(ret));
+  } else {
+    FLOG_INFO("success to start server storage meta service");
+  }
+  if (OB_SUCC(ret)) {
+    const auto redo = storage_io::activate_primary_redo(log_block_mgr_, server_runtime_controller_,
+        config::log_disk_size(), storage_env_.log_disk_size_);
+    ret = redo.engine_error;
+    if (OB_SUCC(ret)) {
+      FLOG_INFO("success to start log pool", K(redo.bytes), K(redo.recovered));
+    } else {
+      LOG_ERROR("fail to start log pool", KR(ret), K(redo.bytes), K(redo.recovered));
+    }
+  }
+  if (FAILEDx(initialize_server_runtime())) {
+    LOG_ERROR("fail to initialize server runtime", KR(ret));
+  } else {
+    FLOG_INFO("success to initialize server runtime");
+  }
+  return ret;
+}
+
+int ObServer::complete_catalog_bootstrap()
+{
+  int ret = OB_SUCCESS;
+  if (FAILEDx(local_management_service_.start_service())) {
+    LOG_ERROR("fail to start local management services", KR(ret));
+  } else {
+    FLOG_INFO("success to start local management services");
+  }
+  const bool need_commit_bootstrap = need_bootstrap_;
+  if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_))) {
+    LOG_ERROR("fail to prepare server service start", KR(ret));
+  } else if (need_commit_bootstrap) {
+    if (OB_FAIL(STORAGE_META_SERVICE.commit_bootstrap())) {
+      LOG_ERROR("failed to commit bootstrap storage metadata", KR(ret));
+    } else {
+      FLOG_INFO("bootstrap storage metadata committed");
+    }
+  }
+  if (OB_SUCC(ret)) {
+    need_bootstrap_ = false;
+  }
+  return ret;
+}
+
+int ObServer::wait_for_storage()
+{
+  int ret = OB_SUCCESS;
+  if (FAILEDx(wait_for_server_runtime())) {
+    LOG_ERROR("server runtime did not become ready", KR(ret));
+  } else {
+    FLOG_INFO("server runtime is ready");
+  }
+  if (FAILEDx(local_management_service_.start_runtime_dependent_services())) {
+    LOG_ERROR("fail to start runtime dependent local services", KR(ret));
+  } else {
+    FLOG_INFO("success to start runtime dependent local services");
+  }
+
+  if (FAILEDx(standby_module_->wait_metadata_ready())) {
+    LOG_ERROR("fail to wait for server metadata readiness", KR(ret));
+  } else {
+    FLOG_INFO("server metadata is ready");
+  }
+
+  return ret;
+}
+
 int ObServer::start(bool serve_clients)
 {
   int ret = OB_SUCCESS;
@@ -1128,71 +1245,8 @@ int ObServer::start(bool serve_clients)
         FLOG_INFO("success to start signal handler");
       }
     }
-    if (FAILEDx(startup_accel_handler_.start())) {
-      LOG_ERROR("fail to start server startup task handler", KR(ret));
-    } else {
-      FLOG_INFO("success to start server startup task handler");
-    }
-    if (FAILEDx(ObMdsSchemaHelper::get_instance().init())) {
-      LOG_ERROR("fail to init mds schema helper", K(ret));
-    } else {
-      FLOG_INFO("success to init mds schema helper");
-    }
-    if (OB_SUCC(ret)) {
-      const auto activated = io_service_->activate_primary_store();
-      ret = activated.io_error == 0 ? activated.engine_error : convert_storage_error(activated.io_error);
-      if (OB_SUCC(ret)) {
-        FLOG_INFO("primary storage active");
-      } else {
-        LOG_ERROR("failed to activate primary storage", KR(ret),
-            K(activated.io_error), K(activated.engine_error));
-      }
-    }
-    if (FAILEDx(standby_module_->prepare_storage_replay())) {
-      LOG_ERROR("fail to restore server role before runtime and storage replay", KR(ret));
-    }
-    if (FAILEDx(server_runtime_controller_.start())) {
-      LOG_ERROR("fail to start server runtime", KR(ret));
-    } else {
-      FLOG_INFO("success to start server runtime");
-    }
-    if (FAILEDx(STORAGE_META_SERVICE.start(need_bootstrap_))) {
-      LOG_ERROR("fail to start server storage meta service", KR(ret));
-    } else {
-      FLOG_INFO("success to start server storage meta service");
-    }
-    if (OB_SUCC(ret)) {
-      const auto redo = storage_io::activate_primary_redo(log_block_mgr_, server_runtime_controller_,
-          config::log_disk_size(), storage_env_.log_disk_size_);
-      ret = redo.engine_error;
-      if (OB_SUCC(ret)) {
-        FLOG_INFO("success to start log pool", K(redo.bytes), K(redo.recovered));
-      } else {
-        LOG_ERROR("fail to start log pool", KR(ret), K(redo.bytes), K(redo.recovered));
-      }
-    }
-    if (FAILEDx(initialize_server_runtime())) {
-      LOG_ERROR("fail to initialize server runtime", KR(ret));
-    } else {
-      FLOG_INFO("success to initialize server runtime");
-    }
-    if (FAILEDx(local_management_service_.start_service())) {
-      LOG_ERROR("fail to start local management services", KR(ret));
-    } else {
-      FLOG_INFO("success to start local management services");
-    }
-    const bool need_commit_bootstrap = need_bootstrap_;
-    if (FAILEDx(standby_module_->prepare_service_start(need_bootstrap_))) {
-      LOG_ERROR("fail to prepare server service start", KR(ret));
-    } else if (need_commit_bootstrap) {
-      if (OB_FAIL(STORAGE_META_SERVICE.commit_bootstrap())) {
-        LOG_ERROR("failed to commit bootstrap storage metadata", KR(ret));
-      } else {
-        FLOG_INFO("bootstrap storage metadata committed");
-      }
-    }
-    if (OB_SUCC(ret)) {
-      need_bootstrap_ = false;
+    if (FAILEDx(recover_storage())) {
+    } else if (OB_FAIL(complete_catalog_bootstrap())) {
     }
     if (FAILEDx(ob_service_.start())) {
       LOG_ERROR("fail to start oceanbase service", KR(ret));
@@ -1245,21 +1299,7 @@ int ObServer::start(bool serve_clients)
       FLOG_INFO("success to refresh server configure");
     }
 
-    if (FAILEDx(wait_for_server_runtime())) {
-      LOG_ERROR("server runtime did not become ready", KR(ret));
-    } else {
-      FLOG_INFO("server runtime is ready");
-    }
-    if (FAILEDx(local_management_service_.start_runtime_dependent_services())) {
-      LOG_ERROR("fail to start runtime dependent local services", KR(ret));
-    } else {
-      FLOG_INFO("success to start runtime dependent local services");
-    }
-
-    if (FAILEDx(standby_module_->wait_metadata_ready())) {
-      LOG_ERROR("fail to wait for server metadata readiness", KR(ret));
-    } else {
-      FLOG_INFO("server metadata is ready");
+    if (FAILEDx(wait_for_storage())) {
     }
 
 #if defined(__linux__) && !defined(__ANDROID__)
