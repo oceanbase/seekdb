@@ -54,6 +54,9 @@ std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
     int64_t &deadline, int64_t &cached_version, int32_t &code) noexcept;
 int32_t stage_native_table(table_access::EngineStatement &statement, const NativeCreateTable &request,
     uint64_t id, uint64_t tablet, int64_t &version) noexcept;
+int32_t allocate_native_schema_revision(int64_t &version) noexcept;
+int32_t create_native_tablet(table_access::EngineStatement &statement, const NativeCreateTable &request,
+    rust::Slice<const uint8_t> catalog_name, uint64_t id, uint64_t tablet, int64_t version) noexcept;
 int32_t lock_native_index_base(table_access::EngineStatement &statement, uint64_t id) noexcept;
 int32_t refresh_physical_catalog(int64_t expected_version, int64_t deadline) noexcept;
 

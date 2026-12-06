@@ -103,7 +103,7 @@ pub(crate) fn seed_runtime_in(
     checked(storage.seed_merge())?;
 
     let final_revision = next_runtime_revision(storage)?;
-    crate::catalog::finish_runtime_bootstrap(statement, final_revision)?;
+    crate::catalog::finish_catalog_change(statement, final_revision)?;
     Ok(initial_revision)
 }
 

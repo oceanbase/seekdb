@@ -390,8 +390,9 @@ pub(crate) mod ffi {
         type DdlSerialization;
         fn acquire_ddl_serialization(deadline: &mut i64, cached_version: &mut i64, code: &mut i32)
             -> UniquePtr<DdlSerialization>;
-        fn stage_native_table(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable,
-            id: u64, tablet: u64, version: &mut i64) -> i32;
+        fn allocate_native_schema_revision(version: &mut i64) -> i32;
+        fn create_native_tablet(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable,
+            catalog_name: &[u8], id: u64, tablet: u64, version: i64) -> i32;
         fn lock_native_index_base(statement: Pin<&mut EngineStatement>, id: u64) -> i32;
         fn refresh_physical_catalog(expected_version: i64, deadline: i64) -> i32;
         fn insert_native_point(

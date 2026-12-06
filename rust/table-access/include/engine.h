@@ -32,6 +32,7 @@ namespace oceanbase::table_access
 
 int32_t prepare_next_transaction_id(bool &ready) noexcept;
 struct CatalogRowBatch;
+struct CatalogLayout;
 struct WriteProjection;
 struct ColumnName;
 struct WriteField;
@@ -96,6 +97,8 @@ public:
   int32_t renew_snapshot_for_retry(bool &renewed) noexcept;
   int32_t register_catalog_change() noexcept;
   int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
+  int32_t insert_catalog_fields(rust::Slice<const CatalogLayout> layouts,
+      rust::Slice<const WriteField> fields) noexcept;
   int32_t insert_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
   int32_t delete_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
   int32_t update_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> before,

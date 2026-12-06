@@ -1717,6 +1717,62 @@ int32_t EngineStatement::insert_catalog_rows(const CatalogRowBatch &batch, rust:
   return write_projected_batch({tx_, snapshot_, deadline_}, batch, targets);
 }
 
+int32_t EngineStatement::insert_catalog_fields(rust::Slice<const CatalogLayout> layouts,
+    rust::Slice<const WriteField> fields) noexcept
+{
+  if (layouts.empty() || fields.empty()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  ObSEArray<ObTableSchema, 4> definitions;
+  for (const auto &layout : layouts) {
+    ObTableSchema definition;
+    int ret = read_table_definition(layout.table, definition);
+    if (ret != OB_SUCCESS) {
+      return ret;
+    }
+    definition.set_schema_version(layout.version);
+    ret = definitions.push_back(definition);
+    if (ret != OB_SUCCESS) {
+      return ret;
+    }
+  }
+
+  ObArenaAllocator arena("CatalogTuple");
+  ObSEArray<BootstrapCatalogField, 72> values;
+  for (const auto &field : fields) {
+    char *name = static_cast<char *>(arena.alloc(field.name.size() + 1));
+    if (name == nullptr) {
+      return OB_ALLOCATE_MEMORY_FAILED;
+    }
+    MEMCPY(name, field.name.data(), field.name.size());
+    name[field.name.size()] = '\0';
+    ObObj value;
+    switch (field.kind) {
+      case CellKind::Null: value.set_null(); break;
+      case CellKind::Integer: value.set_int(field.integer); break;
+      case CellKind::Unsigned: value.set_uint64(field.unsigned_value); break;
+      case CellKind::Timestamp: value.set_timestamp(field.integer); break;
+      case CellKind::Bytes:
+        if (field.bytes.size() > INT32_MAX) {
+          return OB_INVALID_ARGUMENT;
+        }
+        value.set_varchar(reinterpret_cast<const char *>(field.bytes.data()),
+            static_cast<int32_t>(field.bytes.size()));
+        break;
+      default: return OB_NOT_SUPPORTED;
+    }
+    const int ret = values.push_back({name, value});
+    if (ret != OB_SUCCESS) {
+      return ret;
+    }
+  }
+  const BootstrapCatalogRow row{values.get_data(), values.count()};
+  const int64_t ordinal = 0;
+  const ObArrayWrap<BootstrapCatalogRow> rows(&row, 1);
+  const ObArrayWrap<int64_t> selection(&ordinal, 1);
+  return submit_catalog_rows(this, {definitions, definitions.at(0), rows, selection, 1});
+}
+
 int32_t EngineStatement::register_catalog_change() noexcept
 {
   auto *transactions = share::server_service<transaction::ObTransService>();

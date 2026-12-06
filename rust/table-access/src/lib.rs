@@ -29,6 +29,7 @@ mod read;
 pub mod relations;
 pub mod schema_versions;
 mod snapshot_pin;
+pub mod table_create;
 pub mod tables;
 pub mod timezone;
 pub mod vector_tasks;

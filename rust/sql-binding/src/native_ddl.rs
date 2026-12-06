@@ -18,10 +18,11 @@ use std::sync::atomic::AtomicBool;
 
 use sql_parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
 use sql_types::{BinaryStringType, IntegerType};
+use table_access::table_create::{self, ColumnKind, FIRST_USER_COLUMN_ID};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout, acquire_ddl_serialization,
-    lock_native_index_base, refresh_physical_catalog, stage_native_table,
+    allocate_native_schema_revision, create_native_tablet, lock_native_index_base, refresh_physical_catalog,
 };
 use crate::native_catalog::{
     Access, CatalogError, LOCAL_TENANT_ID, Session, current_catalog_version, name_matches, storage_column,
@@ -147,10 +148,7 @@ fn persist_native_table(request: &NativeCreateTable, deadline: i64, closed: Opti
         identifiers.commit()?;
         let mut transaction = table_access::WriteTransaction::begin(deadline)?;
         let mut statement = transaction.savepoint_statement()?;
-        let mut version = 0;
-        let result = check(stage_native_table(table_access::point_adapter::statement(&mut statement), request, id, tablet, &mut version))
-            .and_then(|()| if request.index_base_id == 0 { Ok(()) }
-                else { backfill_native_index(&mut statement, request, id, tablet, version) });
+        let result = stage_relation(&mut statement, request, id, tablet);
         statement.finish(result.is_ok())?;
         result?;
         if disconnected(closed) {
@@ -171,6 +169,44 @@ fn persist_native_table(request: &NativeCreateTable, deadline: i64, closed: Opti
         result
     };
     work().err().map_or(0, table_access::Error::code)
+}
+
+fn stage_relation(
+    statement: &mut table_access::SavepointStatement<'_>,
+    request: &NativeCreateTable,
+    id: u64,
+    tablet: u64,
+) -> table_access::Result<()> {
+    let check = |code| if code == 0 { Ok(()) } else { Err(table_access::Error::Engine(code)) };
+    let columns = request.columns.iter().map(|column| {
+        let kind = match column.kind {
+            NativeColumnType::Varbinary => ColumnKind::Varbinary,
+            NativeColumnType::Utf8mb4GeneralCi => ColumnKind::Utf8mb4,
+            other => ColumnKind::Signed(other.signed_width().ok_or(table_access::Error::InvalidArgument)?),
+        };
+        Ok(table_create::Column {
+            id: column.id, name: &column.name, kind, length: column.size,
+            key: column.key, nullable: column.nullable,
+        })
+    }).collect::<table_access::Result<Vec<_>>>()?;
+    let mut revision = 0;
+    check(allocate_native_schema_revision(&mut revision))?;
+    let relation = table_create::Relation {
+        table_id: id, tablet_id: tablet, revision, database_id: request.database_id,
+        user_id: request.user_id, name: &request.table, source_sql: &request.sql,
+        index_base_id: (request.index_base_id != 0).then_some(request.index_base_id),
+        columns: &columns,
+    };
+    table_create::stage(&mut statement.as_storage(), &relation)?;
+    check(create_native_tablet(table_access::point_adapter::statement(statement),
+        request, &relation.catalog_name(), id, tablet, revision))?;
+    let mut end_revision = 0;
+    check(allocate_native_schema_revision(&mut end_revision))?;
+    table_access::catalog::finish_catalog_change(&mut statement.as_storage(), end_revision)?;
+    if request.index_base_id != 0 {
+        backfill_native_index(statement, request, id, tablet, revision)?;
+    }
+    Ok(())
 }
 
 fn validate_table_options(ddl: &sql_parser::CreateTableSyntax<'_>) -> Result<(), QueryError> {
@@ -242,7 +278,10 @@ fn bind_columns(elements: &[Node]) -> Result<Vec<NativeCreateColumn>, QueryError
             }
         }
         explicit_nullable.push(allow_null);
-        columns.push(NativeCreateColumn { id: 0, name: name.to_vec(), kind, size, key, nullable });
+        columns.push(NativeCreateColumn {
+            id: FIRST_USER_COLUMN_ID + columns.len() as u64,
+            name: name.to_vec(), kind, size, key, nullable,
+        });
     }
     if let Some(name) = table_primary {
         if columns.iter().any(|column| column.key) {

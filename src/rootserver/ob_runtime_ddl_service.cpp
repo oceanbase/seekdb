@@ -472,53 +472,38 @@ int finish_runtime_catalog(const RuntimeBootstrapCatalog &catalog, ObMultiVersio
 
 }
 
-int stage_native_create_table(table_access::EngineStatement &statement,
-    const sql::binding::NativeCreateTable &request, uint64_t object_id, uint64_t tablet_id,
-    int64_t &version)
+static int build_native_tablet_schema(const sql::binding::NativeCreateTable &request,
+    uint64_t object_id, uint64_t tablet_id, int64_t version, const ObString &name,
+    ObTableSchema &schema)
 {
   using sql::binding::NativeColumnType;
-  auto &versions = ObMultiVersionSchemaService::get_instance();
-  int ret = OB_SUCCESS;
   const bool index = request.index_base_id != 0;
-  ObArenaAllocator arena("NativeCreate");
-  ObTableSchema schema(&arena);
-  ObSchemaGetterGuard guard;
-  const auto as_string = [](const rust::Vec<uint8_t> &bytes) {
-    return ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data()));
-  };
-  // Rust checked this database inside the same catalog version revalidated
-  // under the outer serialization lock before reaching the physical writer.
-  if (OB_FAIL(versions.get_runtime_schema_guard(guard))) {
-  } else if (OB_FAIL(versions.gen_new_schema_version(version))) {
-  } else {
-    schema.set_table_id(object_id);
-    schema.set_tablet_id(ObTabletID(tablet_id));
-    schema.set_schema_version(version);
-    schema.set_database_id(request.database_id);
-    schema.set_define_user_id(request.user_id);
-    schema.set_name_case_mode(static_cast<ObNameCaseMode>(request.case_mode));
-    schema.set_table_type(index ? USER_INDEX : USER_TABLE);
-    schema.set_table_organization_mode(TOM_INDEX_ORGANIZED);
-    schema.set_rowkey_column_num(index ? 2 : 1);
-    if (index) {
-      schema.set_data_table_id(request.index_base_id);
-      schema.set_index_type(INDEX_TYPE_NORMAL_LOCAL);
-      schema.set_index_status(INDEX_STATUS_AVAILABLE);
-      schema.set_index_column_num(1);
-    }
-    schema.set_charset_type(CHARSET_UTF8MB4);
-    schema.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
-    schema.set_store_format(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT);
-    schema.set_row_store_type(ObStoreFormat::get_row_store_type(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT));
-    schema.set_block_size(OB_DEFAULT_SSTABLE_BLOCK_SIZE);
-    schema.set_tablet_size(OB_DEFAULT_TABLET_SIZE);
-    schema.set_pctfree(OB_DEFAULT_PCTFREE);
-    schema.set_progressive_merge_round(1);
-    ObString name = as_string(request.table);
-    if (index && OB_FAIL(ObTableSchema::build_index_table_name(arena, request.index_base_id, name, name))) {
-    } else if (OB_FAIL(schema.set_table_name(name))) {
-    } else if (OB_FAIL(schema.set_compress_func_name(ObString(OB_DEFAULT_COMPRESS_FUNC_NAME)))) {
-    }
+  int ret = OB_SUCCESS;
+  schema.set_table_id(object_id);
+  schema.set_tablet_id(ObTabletID(tablet_id));
+  schema.set_schema_version(version);
+  schema.set_database_id(request.database_id);
+  schema.set_define_user_id(request.user_id);
+  schema.set_name_case_mode(static_cast<ObNameCaseMode>(request.case_mode));
+  schema.set_table_type(index ? USER_INDEX : USER_TABLE);
+  schema.set_table_organization_mode(TOM_INDEX_ORGANIZED);
+  schema.set_rowkey_column_num(index ? 2 : 1);
+  if (index) {
+    schema.set_data_table_id(request.index_base_id);
+    schema.set_index_type(INDEX_TYPE_NORMAL_LOCAL);
+    schema.set_index_status(INDEX_STATUS_AVAILABLE);
+    schema.set_index_column_num(1);
+  }
+  schema.set_charset_type(CHARSET_UTF8MB4);
+  schema.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
+  schema.set_store_format(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT);
+  schema.set_row_store_type(ObStoreFormat::get_row_store_type(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT));
+  schema.set_block_size(OB_DEFAULT_SSTABLE_BLOCK_SIZE);
+  schema.set_tablet_size(OB_DEFAULT_TABLET_SIZE);
+  schema.set_pctfree(OB_DEFAULT_PCTFREE);
+  schema.set_progressive_merge_round(1);
+  if (OB_FAIL(schema.set_table_name(name))) {
+  } else if (OB_FAIL(schema.set_compress_func_name(ObString(OB_DEFAULT_COMPRESS_FUNC_NAME)))) {
   }
   for (size_t i = 0; OB_SUCC(ret) && i < request.columns.size(); ++i) {
     const auto &definition = request.columns[i];
@@ -533,7 +518,8 @@ int stage_native_create_table(table_access::EngineStatement &statement,
     column.set_nullable(definition.nullable);
     column.set_data_length(static_cast<int32_t>(definition.size));
     if (OB_FAIL(sql::binding::native_storage_meta(definition.kind, type))) {
-    } else if (OB_FAIL(column.set_column_name(as_string(definition.name)))) {
+    } else if (OB_FAIL(column.set_column_name(ObString(definition.name.size(),
+        reinterpret_cast<const char *>(definition.name.data()))))) {
     } else {
       column.set_meta_type(type);
       column.set_charset_type(definition.kind == NativeColumnType::Utf8mb4GeneralCi
@@ -542,6 +528,62 @@ int stage_native_create_table(table_access::EngineStatement &statement,
     }
   }
   if (OB_SUCC(ret) && OB_FAIL(schema.check_valid(true))) {
+  }
+  return ret;
+}
+
+static int create_native_relation_tablet(table_access::EngineStatement &statement,
+    const sql::binding::NativeCreateTable &request, const ObTableSchema &schema, int64_t version)
+{
+  int ret = OB_SUCCESS;
+  SCN frozen;
+  if (OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen))) {
+  } else {
+    ObTableCreator creator(frozen);
+    if (OB_FAIL(creator.init(true))) {
+    } else if (request.index_base_id != 0) {
+      ObTableSchema base;
+      base.set_table_id(request.index_base_id);
+      base.set_table_type(USER_TABLE);
+      base.set_tablet_id(ObTabletID(request.index_base_tablet));
+      ObSEArray<const ObTableSchema *, 1> schemas;
+      ObSEArray<bool, 1> empty_majors;
+      if (OB_FAIL(schemas.push_back(&schema))) {
+      } else if (OB_FAIL(empty_majors.push_back(true))) {
+      } else if (OB_FAIL(creator.add_create_tablets_of_local_aux_tables_arg(schemas, &base, DATA_CURRENT_VERSION, empty_majors))) {
+      }
+    } else {
+      ret = creator.add_create_tablets_of_table_arg(schema, DATA_CURRENT_VERSION, true);
+    }
+    if (OB_SUCC(ret)) {
+      ret = creator.execute_native(statement, version);
+    }
+  }
+  return ret;
+}
+
+int stage_native_create_table(table_access::EngineStatement &statement,
+    const sql::binding::NativeCreateTable &request, uint64_t object_id, uint64_t tablet_id,
+    int64_t &version)
+{
+  auto &versions = ObMultiVersionSchemaService::get_instance();
+  int ret = OB_SUCCESS;
+  const bool index = request.index_base_id != 0;
+  ObArenaAllocator arena("NativeCreate");
+  ObTableSchema schema(&arena);
+  ObSchemaGetterGuard guard;
+  const auto as_string = [](const rust::Vec<uint8_t> &bytes) {
+    return ObString(bytes.size(), reinterpret_cast<const char *>(bytes.data()));
+  };
+  // Rust checked this database inside the same catalog version revalidated
+  // under the outer serialization lock before reaching the physical writer.
+  if (OB_FAIL(versions.get_runtime_schema_guard(guard))) {
+  } else if (OB_FAIL(versions.gen_new_schema_version(version))) {
+  } else {
+    ObString name = as_string(request.table);
+    if (index && OB_FAIL(ObTableSchema::build_index_table_name(arena, request.index_base_id, name, name))) {
+    } else if (OB_FAIL(build_native_tablet_schema(request, object_id, tablet_id, version, name, schema))) {
+    }
   }
   ObSEArray<ObTableSchema, 16> catalog_schemas;
   const uint64_t ids[] = {
@@ -594,36 +636,14 @@ int stage_native_create_table(table_access::EngineStatement &statement,
   operation.op_type_ = index ? OB_DDL_CREATE_INDEX : OB_DDL_CREATE_TABLE;
   operation.schema_version_ = version;
   fields.reset();
-  SCN frozen;
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(catalog.append_operation(operation))) {
   } else if (OB_FAIL(fields.add_pk_column("table_id", object_id))) {
   } else if (OB_FAIL(fields.add_column("ori_schema_version", version))) {
   } else if (OB_FAIL(fields.add_gmt_create()) || OB_FAIL(fields.add_gmt_modified())) {
   } else if (OB_FAIL(catalog.insert(OB_ALL_ORI_SCHEMA_VERSION_TID, fields))) {
-  } else if (OB_FAIL(ObMajorFreezeHelper::get_frozen_scn(frozen))) {
-  } else {
-    ObTableCreator creator(frozen);
-    if (OB_FAIL(creator.init(true))) {
-    } else if (index) {
-      ObTableSchema base(&arena);
-      base.set_table_id(request.index_base_id);
-      base.set_table_type(USER_TABLE);
-      base.set_tablet_id(ObTabletID(request.index_base_tablet));
-      ObSEArray<const ObTableSchema *, 1> schemas;
-      ObSEArray<bool, 1> empty_majors;
-      if (OB_FAIL(schemas.push_back(&schema))) {
-      } else if (OB_FAIL(empty_majors.push_back(true))) {
-      } else if (OB_FAIL(creator.add_create_tablets_of_local_aux_tables_arg(schemas, &base, DATA_CURRENT_VERSION, empty_majors))) {
-      }
-    } else {
-      ret = creator.add_create_tablets_of_table_arg(schema, DATA_CURRENT_VERSION, true);
-    }
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(creator.execute_native(statement, version))) {
-      } else if (OB_FAIL(finish_runtime_catalog(catalog, versions, tx, deadline))) {
-      }
-    }
+  } else if (OB_FAIL(create_native_relation_tablet(statement, request, schema, version))) {
+  } else if (OB_FAIL(finish_runtime_catalog(catalog, versions, tx, deadline))) {
   }
   return ret;
 }
@@ -694,5 +714,22 @@ int32_t stage_native_table(table_access::EngineStatement &statement, const Nativ
     uint64_t id, uint64_t tablet, int64_t &version) noexcept
 {
   return rootserver::stage_native_create_table(statement, request, id, tablet, version);
+}
+
+int32_t allocate_native_schema_revision(int64_t &version) noexcept
+{
+  return share::schema::ObMultiVersionSchemaService::get_instance().gen_new_schema_version(version);
+}
+
+int32_t create_native_tablet(table_access::EngineStatement &statement, const NativeCreateTable &request,
+    rust::Slice<const uint8_t> catalog_name, uint64_t id, uint64_t tablet, int64_t version) noexcept
+{
+  common::ObArenaAllocator arena("NativeCreate");
+  share::schema::ObTableSchema schema(&arena);
+  const common::ObString name(catalog_name.size(), reinterpret_cast<const char *>(catalog_name.data()));
+  const int ret = rootserver::build_native_tablet_schema(request, id, tablet, version, name, schema);
+  return ret == common::OB_SUCCESS
+      ? rootserver::create_native_relation_tablet(statement, request, schema, version)
+      : ret;
 }
 } // namespace oceanbase::sql::binding

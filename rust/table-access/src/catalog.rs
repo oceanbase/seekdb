@@ -632,8 +632,8 @@ pub fn append_ddl_operations<'entry>(
     Ok(())
 }
 
-/// Publish the runtime version in the transaction that wrote its catalog rows.
-pub(crate) fn finish_runtime_bootstrap(statement: &mut Statement<'_>, revision: i64) -> Result<()> {
+/// Publish the catalog version in the transaction that wrote its rows.
+pub fn finish_catalog_change(statement: &mut Statement<'_>, revision: i64) -> Result<()> {
     const DDL_END: i64 = 1503;
     if revision <= 0 {
         return Err(Error::InvalidArgument);

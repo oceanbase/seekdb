@@ -412,6 +412,11 @@ pub(crate) mod ffi {
         slots: Vec<usize>,
     }
 
+    struct CatalogLayout {
+        table: u64,
+        version: i64,
+    }
+
     struct JournalEntry<'a> {
         version: i64,
         kind: i64,
@@ -763,6 +768,11 @@ pub(crate) mod ffi {
             self: Pin<&mut EngineStatement>,
             batch: &CatalogRowBatch,
             targets: &[WriteProjection],
+        ) -> i32;
+        fn insert_catalog_fields(
+            self: Pin<&mut EngineStatement>,
+            layouts: &[CatalogLayout],
+            fields: &[WriteField<'_>],
         ) -> i32;
         type EngineCell;
         type TimestampSource;
