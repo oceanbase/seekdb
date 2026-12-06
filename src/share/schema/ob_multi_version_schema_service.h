@@ -263,6 +263,7 @@ public:
   // new schema refresh interface
   int refresh_and_add_schema(bool check_bootstrap = false,
                              common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
+  int publish_local_schema_refresh(bool increment_sequence, int64_t &refreshed_version);
   // Trigger an asynchronous refresh task and wait for the refresh result
   int async_refresh_schema(const int64_t schema_version);
   int add_schema(const bool force_add = false);

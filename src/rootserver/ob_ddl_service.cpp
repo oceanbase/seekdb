@@ -17871,27 +17871,10 @@ int ObDDLService::refresh_schema(const bool inc_sequence_id, int64_t *refreshed_
   bool need_stop = !ObDDLServiceLauncher::is_ddl_service_started();
   if (OB_SUCC(ret) && !need_stop) {
     int64_t schema_version = OB_INVALID_VERSION;
-    if (OB_FAIL(schema_service_->get_runtime_refreshed_schema_version(
-                       schema_version))) {
-    } else {
-      ObSchemaService *schema_service = schema_service_->get_schema_service();
-      ObRefreshSchemaInfo schema_info;
-      
-      schema_info.set_schema_version(schema_version);
-      bool runtime_schema_refreshed = false;
-      if (OB_ISNULL(schema_service)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (inc_sequence_id && OB_FAIL(schema_service->inc_sequence_id())) {
-      } else if (FALSE_IT(schema_info.set_sequence_id(schema_service->get_sequence_id()))) {
-      } else if (OB_FAIL(schema_service->set_refresh_schema_info(schema_info))) {
-      } else if (OB_FAIL(schema_service_->check_runtime_schema_ready(runtime_schema_refreshed))) {
-      }
-      // Publish the local sequence only after the runtime schema has caught up.
-      else if (runtime_schema_refreshed && OB_FAIL(schema_service_->set_last_refreshed_schema_info(schema_info))) {
-        LOG_ERROR("fail to set last refreshed schema info", KR(ret));
-      } else if (OB_NOT_NULL(refreshed_schema_version)) {
-        *refreshed_schema_version = schema_version;
-      }
+    if (OB_FAIL(schema_service_->publish_local_schema_refresh(inc_sequence_id, schema_version))) {
+      LOG_ERROR("failed to publish local schema refresh", KR(ret));
+    } else if (OB_NOT_NULL(refreshed_schema_version)) {
+      *refreshed_schema_version = schema_version;
     }
   }
   return ret;

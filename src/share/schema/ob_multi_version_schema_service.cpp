@@ -1501,6 +1501,31 @@ int ObMultiVersionSchemaService::refresh_and_add_schema(bool check_bootstrap/* =
   return ret;
 }
 
+int ObMultiVersionSchemaService::publish_local_schema_refresh(
+    bool increment_sequence, int64_t &refreshed_version)
+{
+  int ret = OB_SUCCESS;
+  int64_t version = OB_INVALID_VERSION;
+  ObSchemaService *service = get_schema_service();
+  ObRefreshSchemaInfo info;
+  bool ready = false;
+  if (OB_FAIL(get_runtime_refreshed_schema_version(version))) {
+  } else if (OB_ISNULL(service)) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (increment_sequence && OB_FAIL(service->inc_sequence_id())) {
+  } else {
+    info.set_schema_version(version);
+    info.set_sequence_id(service->get_sequence_id());
+    if (OB_FAIL(service->set_refresh_schema_info(info))) {
+    } else if (OB_FAIL(check_runtime_schema_ready(ready))) {
+    } else if (ready && OB_FAIL(set_last_refreshed_schema_info(info))) {
+    } else {
+      refreshed_version = version;
+    }
+  }
+  return ret;
+}
+
 int ObMultiVersionSchemaService::refresh_runtime_schema(
     common::ObIArray<share::schema::ObTableSchema> *table_schemas)
 {

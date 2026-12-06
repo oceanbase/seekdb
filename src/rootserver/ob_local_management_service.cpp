@@ -2544,11 +2544,6 @@ std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
     int64_t &deadline, int64_t &cached_version, int32_t &code) noexcept
 {
   using namespace common;
-  auto *service = share::server_service<rootserver::ObLocalManagementService>();
-  if (service == nullptr) {
-    code = OB_NOT_INIT;
-    return nullptr;
-  }
   code = share::local_ddl_serial_mutex().lock(THIS_WORKER.get_timeout_ts());
   if (code != OB_SUCCESS) {
     return nullptr;
@@ -2570,11 +2565,4 @@ std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
   return lease;
 }
 
-int32_t refresh_native_catalog() noexcept
-{
-  auto *service = share::server_service<rootserver::ObLocalManagementService>();
-  int64_t version = common::OB_INVALID_VERSION;
-  return service == nullptr ? common::OB_NOT_INIT
-      : service->get_ddl_service().publish_schema_and_get_schema_version(version);
-}
 } // namespace oceanbase::sql::binding

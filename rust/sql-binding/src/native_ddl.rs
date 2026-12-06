@@ -21,7 +21,7 @@ use sql_types::{BinaryStringType, IntegerType};
 
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout, acquire_ddl_serialization,
-    lock_native_index_base, refresh_native_catalog, stage_native_table,
+    lock_native_index_base, refresh_physical_catalog, stage_native_table,
 };
 use crate::native_catalog::{
     Access, CatalogError, LOCAL_TENANT_ID, Session, current_catalog_version, name_matches, storage_column,
@@ -29,6 +29,9 @@ use crate::native_catalog::{
 use crate::native_connection::{QUERY_INTERRUPTED, disconnected};
 use crate::native_query::QueryError;
 use crate::native_transaction::backfill_native_index;
+
+const RETRY_LATER: i32 = -4023; // OB_EAGAIN
+const RETRY_SCHEMA: i32 = -5627; // OB_SCHEMA_EAGAIN
 
 pub(crate) fn bind_create(session: &Session, node: &Node, sql: &[u8]) -> Result<Option<NativeCreateTable>, QueryError> {
     let ddl = node.create_table().ok_or(QueryError::Unsupported)?;
@@ -118,7 +121,7 @@ pub(crate) fn publish_native_table(request: &NativeCreateTable, closed: Option<&
         Ok(version) if request.tenant_id == LOCAL_TENANT_ID
             && request.catalog_version == version && version == cached_version => (),
         Err(CatalogError::Engine(code)) => return code,
-        _ => return -5627, // OB_SCHEMA_EAGAIN
+        _ => return RETRY_SCHEMA,
     }
     persist_native_table(request, deadline, closed)
 }
@@ -155,7 +158,13 @@ fn persist_native_table(request: &NativeCreateTable, deadline: i64, closed: Opti
             return Err(table_access::Error::Engine(QUERY_INTERRUPTED));
         }
         transaction.commit()?;
-        let result = check(refresh_native_catalog());
+        let published = table_access::read_transaction(table_access::catalog::committed_schema_version)?;
+        let result = loop {
+            match refresh_physical_catalog(published, deadline) {
+                RETRY_LATER | RETRY_SCHEMA => std::thread::sleep(std::time::Duration::from_millis(5)),
+                code => break check(code),
+            }
+        };
         if let Some(barrier) = barrier.take() {
             barrier.rollback()?;
         }

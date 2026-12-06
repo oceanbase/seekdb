@@ -431,7 +431,7 @@ pub(crate) mod ffi {
         fn stage_native_table(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable,
             id: u64, tablet: u64, version: &mut i64) -> i32;
         fn lock_native_index_base(statement: Pin<&mut EngineStatement>, id: u64) -> i32;
-        fn refresh_native_catalog() -> i32;
+        fn refresh_physical_catalog(expected_version: i64, deadline: i64) -> i32;
         fn insert_native_point(
             statement: Pin<&mut EngineStatement>,
             table_id: u64,

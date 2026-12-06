@@ -22,7 +22,6 @@
 
 #include "rootserver/ob_ddl_sql_generator.h"
 #include "rootserver/ob_ddl_service.h"
-#include "rootserver/ob_local_management_service.h"
 #include "rootserver/ob_table_creator.h"
 #include "rootserver/freeze/ob_major_freeze_helper.h"
 #include "rust/native_sql.h"
@@ -478,10 +477,10 @@ int finish_runtime_catalog(const RuntimeBootstrapCatalog &catalog, ObMultiVersio
 
 int stage_native_create_table(table_access::EngineStatement &statement,
     const sql::binding::NativeCreateTable &request, uint64_t object_id, uint64_t tablet_id,
-    int64_t &version, ObLocalManagementService &management)
+    int64_t &version)
 {
   using sql::binding::NativeColumnType;
-  auto &versions = management.get_schema_service();
+  auto &versions = ObMultiVersionSchemaService::get_instance();
   int ret = OB_SUCCESS;
   const bool index = request.index_base_id != 0;
   ObArenaAllocator arena("NativeCreate");
@@ -817,8 +816,6 @@ namespace oceanbase::sql::binding
 int32_t stage_native_table(table_access::EngineStatement &statement, const NativeCreateTable &request,
     uint64_t id, uint64_t tablet, int64_t &version) noexcept
 {
-  auto *management = share::server_service<rootserver::ObLocalManagementService>();
-  return management == nullptr ? common::OB_NOT_INIT
-      : rootserver::stage_native_create_table(statement, request, id, tablet, version, *management);
+  return rootserver::stage_native_create_table(statement, request, id, tablet, version);
 }
 } // namespace oceanbase::sql::binding
