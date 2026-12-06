@@ -24,15 +24,8 @@ use std::collections::HashMap;
 /// Reserve the identifiers for one unpartitioned relation in its catalog transaction.
 pub fn reserve_relation_ids(statement: &mut Statement<'_>) -> Result<(u64, u64)> {
     let table = CatalogTable::SystemStatistics;
-    let version = statement.reader().get_key(
-        CatalogTable::TableDefinitions,
-        PrimaryKey::Integer(table as i64),
-        &["schema_version"],
-        |row| row.integer(0)?.ok_or(Error::NullValue),
-    )?.ok_or(Error::InvalidData)?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .ok().and_then(|elapsed| i64::try_from(elapsed.as_micros()).ok())
-        .ok_or(Error::InvalidData)?;
+    let version = crate::tables::live_table_version(&statement.reader(), table)?;
+    let now = timestamp_micros()?;
     let allocate = |statement: &mut Statement<'_>, name: &[u8]| -> Result<u64> {
         let (value, data_type, info, created, modified) = statement.reader().get(
             table, name, &["value", "data_type", "info", "gmt_create", "gmt_modified"],

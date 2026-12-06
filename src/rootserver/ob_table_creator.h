@@ -58,7 +58,7 @@ public:
       const bool need_tablet_cnt_check);
   int execute();
   int execute_system(transaction::ObTxDesc &tx);
-  int execute_native(table_access::EngineStatement &statement);
+  int execute_native(table_access::EngineStatement &statement, int64_t schema_version);
 
   // create tablets in some tables, one of which is data table, others are its local indexes
   //

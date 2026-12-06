@@ -597,7 +597,7 @@ int stage_native_create_table(table_access::EngineStatement &statement,
     ObTableCreator creator(frozen);
     if (OB_FAIL(creator.init(true))) {
     } else if (OB_FAIL(creator.add_create_tablets_of_table_arg(schema, DATA_CURRENT_VERSION, true))) {
-    } else if (OB_FAIL(creator.execute_native(statement))) {
+    } else if (OB_FAIL(creator.execute_native(statement, version))) {
     } else if (OB_FAIL(finish_runtime_catalog(catalog, versions, tx, deadline))) {
     }
   }

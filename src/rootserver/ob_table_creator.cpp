@@ -95,26 +95,27 @@ int ObTableCreator::execute_system(transaction::ObTxDesc &tx)
   return ret;
 }
 
-int ObTableCreator::execute_native(table_access::EngineStatement &statement)
+int ObTableCreator::execute_native(table_access::EngineStatement &statement, int64_t schema_version)
 {
   int ret = OB_SUCCESS;
   auto *service = share::server_service<transaction::ObTransService>();
   if (trans_ != nullptr || service == nullptr) {
     return OB_INVALID_ARGUMENT;
   }
+  common::ObSEArray<table_access::TabletMapping, 4> mappings;
+  for (int64_t slot = 0; OB_SUCC(ret) && slot < tablet_infos_.count(); ++slot) {
+    const auto &item = tablet_infos_.at(slot);
+    ret = mappings.push_back({item.get_tablet_id().id(), item.get_table_id()});
+  }
+  const rust::Slice<const table_access::TabletMapping> rows(mappings.get_data(), mappings.count());
   statement.mark_storage_written();
-  if (OB_FAIL(tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
+  if (OB_FAIL(ret)) {
+  } else if (!mappings.empty() && OB_FAIL(table_access::append_tablet_mapping_history(statement, schema_version, rows))) {
+  } else if (OB_FAIL(tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
         return service->register_mds_into_tx(statement.descriptor(), type, data, size);
       }))) {
-  } else if (!tablet_infos_.empty()) {
-    common::ObSEArray<table_access::TabletMapping, 4> mappings;
-    for (int64_t slot = 0; OB_SUCC(ret) && slot < tablet_infos_.count(); ++slot) {
-      const auto &item = tablet_infos_.at(slot);
-      ret = mappings.push_back({item.get_tablet_id().id(), item.get_table_id()});
-    }
-    if (OB_SUCC(ret)) {
-      ret = table_access::upsert_tablet_mappings(statement, {mappings.get_data(), static_cast<size_t>(mappings.count())});
-    }
+  } else if (!mappings.empty()) {
+    ret = table_access::upsert_tablet_mappings(statement, rows);
   }
   return ret;
 }
@@ -353,13 +354,11 @@ int ObTableCreator::add_create_tablets_of_tables_arg_(
         }
       }
     }
-    if (OB_SUCC(ret) && !is_sys_table(table_schema.get_table_id())) {
+    // Native execution writes mapping history using its own EngineStatement.
+    if (OB_SUCC(ret) && trans_ != nullptr && !is_sys_table(table_schema.get_table_id())) {
       int64_t start_time = ObTimeUtility::current_time();
       int64_t schema_version = table_schema.get_schema_version();
-      if (OB_ISNULL(trans_)) {
-        ret = OB_INVALID_ARGUMENT;
-      } else if (OB_FAIL(tablet_catalog::append_history(
-                         *trans_, schema_version, pairs))) {
+      if (OB_FAIL(tablet_catalog::append_history(*trans_, schema_version, pairs))) {
       }
       int64_t end_time = ObTimeUtility::current_time();
       LOG_INFO("finish create_tablet_to_table_history", KR(ret),
