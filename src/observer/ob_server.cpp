@@ -186,15 +186,8 @@ public:
     int ret = OB_SUCCESS;
     if (OB_FAIL(server_.check_if_schema_ready())) {
       LOG_WARN("failed to wait for schema readiness", KR(ret));
-    } else if (OB_FAIL(server_.check_if_timezone_usable())) {
-      LOG_WARN("failed to wait for timezone readiness", KR(ret));
     }
     return ret;
-  }
-
-  int start_timezone_manager() override
-  {
-    return server_.timezone_mgr_.start();
   }
 
 private:
@@ -1108,24 +1101,6 @@ int ObServer::check_if_schema_ready()
   return ret;
 }
 
-int ObServer::check_if_timezone_usable()
-{
-  int ret = OB_SUCCESS;
-  bool timezone_usable = false;
-  while (OB_SUCC(ret) && !stop_ && !timezone_usable) {
-    timezone_usable = timezone_mgr_.is_usable();
-    if (!timezone_usable) {
-      (void) (timezone_mgr_.refresh_timezone_info());
-      ob_usleep(10 * 1000);
-    }
-  }
-  if (FAILEDx(timezone_mgr_.start())) {
-  } else {
-    FLOG_INFO("success to start time zone manager");
-  }
-  FLOG_INFO("check if timezone usable", KR(ret), K(stop_), K(timezone_usable));
-  return ret;
-}
 bool ObServer::is_stopped()
 {
   return stop_;
@@ -1183,9 +1158,6 @@ int ObServer::stop()
       FLOG_INFO("local management service stopped");
     }
 
-    FLOG_INFO("begin to stop time zone manager");
-    timezone_mgr_.stop();
-    FLOG_INFO("time zone manager stopped");
     //FLOG_INFO("begin stop partition scheduler");
     //ObPartitionScheduler::get_instance().stop_merge();
     //FLOG_INFO("partition scheduler stopped", KR(ret));
@@ -1886,6 +1858,7 @@ struct EngineRuntime::State
     Recovering,
     Recovered,
     Published,
+    Replayed,
     Ready,
     Closed,
   };
@@ -2065,12 +2038,35 @@ int32_t EngineRuntime::wait_for_replay() noexcept
     if (OB_FAIL(engine.config_mgr_.got_version())) {
     } else if (OB_FAIL(engine.wait_for_storage())) {
     } else {
-      engine.gctx_.status_ = SS_SERVING;
-      engine.gctx_.start_service_time_ = ObTimeUtility::current_time();
-      state_->phase = State::Phase::Ready;
+      state_->phase = State::Phase::Replayed;
     }
   }
   return ret;
+}
+
+bool EngineRuntime::in_recovery() const noexcept
+{
+  return share::server_is_recovery_mode();
+}
+
+int32_t EngineRuntime::refresh_timezone_cache() noexcept
+{
+  if (state_->phase != State::Phase::Replayed && state_->phase != State::Phase::Ready) {
+    return OB_STATE_NOT_MATCH;
+  }
+  return state_->engine.timezone_mgr_.refresh_timezone_info();
+}
+
+int32_t EngineRuntime::finish_startup() noexcept
+{
+  if (state_->phase != State::Phase::Replayed) {
+    return OB_STATE_NOT_MATCH;
+  }
+  auto &engine = state_->engine;
+  engine.gctx_.status_ = SS_SERVING;
+  engine.gctx_.start_service_time_ = ObTimeUtility::current_time();
+  state_->phase = State::Phase::Ready;
+  return OB_SUCCESS;
 }
 
 int32_t EngineRuntime::listen_for_replication() noexcept

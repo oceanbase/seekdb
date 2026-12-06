@@ -98,13 +98,11 @@ public:
   ObTimeZoneInfoManager()
     : tz_info_map_(),
       inited_(false),
-      is_usable_(false),
       last_version_(-1)
       {}
   ~ObTimeZoneInfoManager()
   {}
   int init();
-  bool is_usable() const { return ATOMIC_LOAD_ACQ(&is_usable_); }
   //rs fetch tz_info from time_zone tables
   int fetch_time_zone_info();
   int get_time_zone();
@@ -130,8 +128,6 @@ private:
   lib::ObMutex refresh_lock_;
   ObTZInfoMap tz_info_map_;
   bool inited_;
-  // is_usable_ is set after the server has loaded enough time-zone data to serve requests.
-  bool is_usable_;
   int64_t last_version_;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObTimeZoneInfoManager);

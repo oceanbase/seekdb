@@ -881,6 +881,7 @@ pub(crate) mod ffi {
         fn expire_vector_task_history(now_micros: i64) -> i32;
         fn maintain_object_locks(now_micros: i64, first_kind: i64, second_kind: i64) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
+        fn request_timezone_refresh();
         fn read_grants(
             table_level: bool,
             version: i64,
@@ -2358,6 +2359,10 @@ fn advance_watermark(
         })
     });
     publish(result, committed)
+}
+
+fn request_timezone_refresh() {
+    crate::timezone::request_refresh();
 }
 
 fn load_timezone_transitions(loaded: i64, sink: &ffi::TimeZoneSink, version: &mut i64) -> i32 {

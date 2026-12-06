@@ -23,23 +23,6 @@ using namespace oceanbase::common;
 namespace oceanbase {
 namespace omt {
 
-void ObTimezoneMgr::UpdateTimezoneTask::runTimerTask()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(timezone_mgr_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("time zone manager is null", K(ret));
-  } else if (OB_FAIL(timezone_mgr_->refresh_timezone_info())) {
-  }
-}
-
-ObTimezoneMgr::ObTimezoneMgr()
-    : is_inited_(false),
-      update_task_(this),
-      timer_()
-{
-}
-
 ObTimezoneMgr::~ObTimezoneMgr()
 {
 }
@@ -53,47 +36,7 @@ ObTimezoneMgr &ObTimezoneMgr::get_instance()
 int ObTimezoneMgr::init()
 {
   int ret = OB_SUCCESS;
-  is_inited_ = true;
-  if (OB_FAIL(init_timezone())) {
-  } else if (OB_FAIL(timer_.init("TimezoneMgr", ObMemAttr("TimezoneMgr")))) {
-  }
-  return ret;
-}
-
-int ObTimezoneMgr::start()
-{
-  int ret = OB_SUCCESS;
-  const int64_t delay = SLEEP_USECONDS;
-  const bool repeat = true;
-  const bool immediate = false;
-  if (OB_FAIL(timer_.start())) {
-  } else if (OB_FAIL(timer_.schedule(update_task_, delay, repeat, immediate))) {
-  }
-  return ret;
-}
-
-void ObTimezoneMgr::stop()
-{
-  timer_.stop();
-}
-
-void ObTimezoneMgr::wait()
-{
-  timer_.wait();
-}
-
-void ObTimezoneMgr::destroy()
-{
-  timer_.destroy();
-  ob_delete(tz_info_mgr_);
-}
-
-int ObTimezoneMgr::init_timezone()
-{
-  int ret = OB_SUCCESS;
-  if (! is_inited_) {
-    ret = OB_NOT_INIT;
-  } else if (OB_NOT_NULL(tz_info_mgr_)) {
+  if (OB_NOT_NULL(tz_info_mgr_)) {
     ret = OB_INIT_TWICE;
   } else {
     tz_info_mgr_ = OB_NEW(ObTimeZoneInfoManager, "Timezone");
@@ -108,22 +51,17 @@ int ObTimezoneMgr::init_timezone()
   return ret;
 }
 
+void ObTimezoneMgr::destroy()
+{
+  ob_delete(tz_info_mgr_);
+}
+
 int ObTimezoneMgr::refresh_timezone_info()
 {
   int ret = OB_SUCCESS;
   if (OB_ISNULL(tz_info_mgr_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(tz_info_mgr_->fetch_time_zone_info())) {
-  }
-  return ret;
-}
-
-int ObTimezoneMgr::schedule_retry()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(timer_.schedule(update_task_, 1000000, false))) {
-  } else {
-    LOG_INFO("[TIMEZONE] retry timer scheduled");
   }
   return ret;
 }

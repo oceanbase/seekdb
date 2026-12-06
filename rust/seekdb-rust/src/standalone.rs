@@ -20,6 +20,8 @@ use std::ffi::c_int;
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
 
 use config::startup::{self, Action, Options, ServerRole};
 use sql_binding::native_client::{ConnectionId, SessionOverrides};
@@ -32,7 +34,7 @@ use sql_nio::{
     native_socket_path, start_native_listener, stop_native_listener, CHARSET_UTF8MB4_GENERAL_CI,
 };
 use storage_io::ffi::{
-    new_engine_runtime, EngineOptions, EngineSetting, StartupVariable, StartupVariables,
+    new_engine_runtime, EngineOptions, EngineRuntime, EngineSetting, StartupVariable, StartupVariables,
 };
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
@@ -40,6 +42,7 @@ const VERSION: &str = match option_env!("PRODUCT_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 const PID_PATH: &str = "run/seekdb.pid";
+const TIMEZONE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 // Linux CRT calls this symbol from the same archive as the Rust service, so
 // physical C++ code and the standalone process share one Rust runtime.
@@ -165,22 +168,40 @@ fn serve(
         storage.pin_mut().wait_for_replay(),
     )?;
 
-    let served = if initialize {
+    let ready = storage.in_recovery() || load_initial_timezone_cache(storage.pin_mut())?;
+    let served = if !ready {
         Ok(())
     } else {
-        serve_clients(session_overrides, embedded_client_lease, || {
-            storage.pin_mut().listen_for_replication()
-        })
+        engine_status("finish storage startup", storage.pin_mut().finish_startup())?;
+        if initialize {
+            Ok(())
+        } else {
+            serve_clients(storage.pin_mut(), session_overrides, embedded_client_lease)
+        }
     };
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
     served.and(closed)
 }
 
+fn load_initial_timezone_cache(mut storage: Pin<&mut EngineRuntime>) -> Result<bool, String> {
+    loop {
+        table_access::timezone::take_refresh_request();
+        if storage.as_mut().refresh_timezone_cache() == 0 {
+            return Ok(true);
+        }
+        if wait_for_shutdown_signal(Duration::from_millis(10))
+            .map_err(|error| format!("wait for initial time zone catalog: {error}"))?
+        {
+            return Ok(false);
+        }
+    }
+}
+
 fn serve_clients(
+    mut storage: Pin<&mut EngineRuntime>,
     session_overrides: SessionOverrides,
     embedded_client_lease: Option<&File>,
-    start_replication: impl FnOnce() -> i32,
 ) -> Result<(), String> {
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get() as i64);
     let session_defaults = session_overrides
@@ -190,21 +211,33 @@ fn serve_clients(
     if !error.is_empty() {
         return Err(format!("start SQL listener: {error}"));
     }
-    engine_status("start log replication listener", start_replication())?;
+    engine_status("start log replication listener", storage.as_mut().listen_for_replication())?;
     publish_server_ready();
-    wait_for_server_shutdown(embedded_client_lease)
+    wait_for_server_shutdown(storage, embedded_client_lease)
         .map_err(|error| format!("wait for shutdown: {error}"))
 }
 
-fn wait_for_server_shutdown(embedded_client_lease: Option<&File>) -> io::Result<()> {
+fn wait_for_server_shutdown(
+    mut storage: Pin<&mut EngineRuntime>,
+    embedded_client_lease: Option<&File>,
+) -> io::Result<()> {
+    let mut next_refresh = Instant::now() + TIMEZONE_REFRESH_INTERVAL;
     loop {
         if let Some(lease) = embedded_client_lease {
             if try_lock_embedded_client_lease(lease)? {
                 return Ok(());
             }
         }
-        if wait_for_shutdown_signal()? {
+        let delay = next_refresh.saturating_duration_since(Instant::now()).min(Duration::from_secs(1));
+        if wait_for_shutdown_signal(delay)? {
             return Ok(());
+        }
+        if table_access::timezone::take_refresh_request() || Instant::now() >= next_refresh {
+            let code = storage.as_mut().refresh_timezone_cache();
+            if code != 0 {
+                eprintln!("seekdb: refresh time zone catalog failed with storage error {code}");
+            }
+            next_refresh = Instant::now() + TIMEZONE_REFRESH_INTERVAL;
         }
     }
 }

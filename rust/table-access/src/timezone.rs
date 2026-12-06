@@ -16,6 +16,19 @@
 
 use crate::{read_transaction, CatalogTable, Error, ReadStatement, Result};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static REFRESH_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_refresh() {
+    REFRESH_REQUESTED.store(true, Ordering::Release);
+}
+
+/// Coalesce log-stream activation notices. A notice arriving during a refresh
+/// remains pending for the next iteration.
+pub fn take_refresh_request() -> bool {
+    REFRESH_REQUESTED.swap(false, Ordering::AcqRel)
+}
 
 /// Absent during bootstrap. Invalid persisted versions must stop the refresh.
 fn version_at(reader: &ReadStatement<'_>) -> Result<Option<i64>> {

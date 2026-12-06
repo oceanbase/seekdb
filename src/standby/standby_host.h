@@ -93,7 +93,6 @@ public:
 
   virtual int report_bootstrap_telemetry() = 0;
   virtual int wait_primary_metadata_ready() = 0;
-  virtual int start_timezone_manager() = 0;
 };
 
 } // namespace standby

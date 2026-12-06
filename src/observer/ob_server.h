@@ -315,7 +315,6 @@ private:
   int initialize_server_runtime();
   int wait_for_server_runtime();
   int check_if_schema_ready();
-  int check_if_timezone_usable();
   int parse_mode();
 
 private:

@@ -19,22 +19,19 @@
 #include "observer/ob_internal_table_refresh_adapter.h"
 
 #include "observer/omt/ob_srs_service.h"
-#include "share/ob_timezone_mgr.h"
+#include "rust/table_access.h"
 
 namespace oceanbase
 {
 namespace observer
 {
 
-int ObInternalTableRefreshAdapter::init(
-    omt::ObTimezoneMgr &timezone_mgr,
-    omt::ObSrsService &srs_service)
+int ObInternalTableRefreshAdapter::init(omt::ObSrsService &srs_service)
 {
   int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(timezone_mgr_) || OB_NOT_NULL(srs_service_)) {
+  if (OB_NOT_NULL(srs_service_)) {
     ret = OB_INIT_TWICE;
   } else {
-    timezone_mgr_ = &timezone_mgr;
     srs_service_ = &srs_service;
   }
   return ret;
@@ -42,19 +39,17 @@ int ObInternalTableRefreshAdapter::init(
 
 void ObInternalTableRefreshAdapter::reset()
 {
-  timezone_mgr_ = nullptr;
   srs_service_ = nullptr;
 }
 
 int ObInternalTableRefreshAdapter::activate()
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(timezone_mgr_) || OB_ISNULL(srs_service_)) {
+  if (OB_ISNULL(srs_service_)) {
     ret = OB_NOT_INIT;
   } else {
     srs_service_->mark_stale();
-    if (OB_FAIL(timezone_mgr_->schedule_retry())) {
-    }
+    table_access::request_timezone_refresh();
   }
   return ret;
 }

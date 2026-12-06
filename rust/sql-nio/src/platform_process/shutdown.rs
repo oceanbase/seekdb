@@ -18,6 +18,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::ptr;
+use std::time::Duration;
 pub fn open_embedded_client_lease() -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -76,11 +77,12 @@ fn block_shutdown_signals() -> io::Result<()> {
 }
 
 /// Wait for a blocked shutdown signal, allowing the caller to recheck other stop conditions.
-pub fn wait_for_shutdown_signal() -> io::Result<bool> {
+pub fn wait_for_shutdown_signal(timeout: Duration) -> io::Result<bool> {
     let signals = shutdown_signals()?;
     let timeout = libc::timespec {
-        tv_sec: 1,
-        tv_nsec: 0,
+        tv_sec: libc::time_t::try_from(timeout.as_secs())
+            .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?,
+        tv_nsec: timeout.subsec_nanos() as libc::c_long,
     };
     // SAFETY: the set and timeout are initialized. No signal-info output is needed.
     if unsafe { libc::sigtimedwait(&signals, ptr::null_mut(), &timeout) } >= 0 {

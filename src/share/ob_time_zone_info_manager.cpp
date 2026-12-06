@@ -82,10 +82,6 @@ int ObTimeZoneInfoManager::fetch_time_zone_info()
              K(tz_info_map_.id_map_->size()));
   }
 
-  if (OB_SUCC(ret)) {
-    ATOMIC_STORE_REL(&is_usable_, true);
-  }
-
   return ret;
 }
 

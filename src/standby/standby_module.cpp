@@ -391,11 +391,7 @@ int StandbyModule::Impl::wait_metadata_ready()
   int ret = OB_SUCCESS;
   if (!is_inited_) {
     ret = OB_NOT_INIT;
-  } else if (standby_profile_) {
-    if (OB_FAIL(host_->start_timezone_manager())) {
-      LOG_WARN("failed to start standby timezone manager", KR(ret));
-    }
-  } else if (OB_FAIL(host_->wait_primary_metadata_ready())) {
+  } else if (!standby_profile_ && OB_FAIL(host_->wait_primary_metadata_ready())) {
     LOG_WARN("failed to wait for primary metadata readiness", KR(ret));
   }
   return ret;

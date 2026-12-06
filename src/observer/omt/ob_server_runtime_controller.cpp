@@ -1207,8 +1207,7 @@ int ObServer::obs_init_modules()
   if (OB_SUCC(ret) && OB_FAIL(ObEmptyReadBucket::server_module_init(mods_empty_read_bucket_))) { SERVER_LOG(WARN, "mods_empty_read_bucket_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObOptStatMonitorManager::server_module_init(mods_opt_stat_monitor_manager_))) { SERVER_LOG(WARN, "mods_opt_stat_monitor_manager_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(omt::ObSrsService::server_module_init(mods_srs_service_))) { SERVER_LOG(WARN, "mods_srs_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(internal_table_refresh_adapter_.init(
-      timezone_mgr_, *mods_srs_service_))) {
+  if (OB_SUCC(ret) && OB_FAIL(internal_table_refresh_adapter_.init(*mods_srs_service_))) {
     SERVER_LOG(WARN, "internal_table_refresh_adapter_ init failed", KR(ret));
   }
   if (OB_SUCC(ret) && OB_FAIL(mods_resource_limit_calculator_->init(
