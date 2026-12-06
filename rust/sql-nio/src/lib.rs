@@ -54,6 +54,10 @@ mod command;
 mod compress;
 mod conn;
 mod handshake;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+mod instance_lease;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+pub use instance_lease::InstanceLease;
 mod login;
 mod native_dispatch;
 #[cfg(all(target_os = "linux", feature = "native-network"))]

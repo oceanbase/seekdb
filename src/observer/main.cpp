@@ -76,6 +76,7 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 #include <sys/prctl.h>
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
+#include <optional>
 #include "rust/sql_nio.h"
 #include "rust/startup_config.h"
 #endif
@@ -609,6 +610,9 @@ int inner_main(int argc, char *argv[])
   const char *const LOG_FILE_NAME             = "log/seekdb.log";
   const char *const PID_FILE_NAME             = "run/seekdb.pid";
   int               ret                       = OB_SUCCESS;
+#if defined(__linux__) && !defined(__ANDROID__)
+  std::optional<rust::Box<oceanbase::nio::InstanceLeaseResult>> instance;
+#endif
 
   MPRINT("Starting seekdb (%s %s %s) source revision %s.",
     OB_OCEANBASE_NAME, OB_SEEKDB_NAME, PACKAGE_VERSION, build_version());
@@ -689,10 +693,20 @@ int inner_main(int argc, char *argv[])
     if (OB_FAIL(start_daemon(PID_FILE_NAME))) {
       MPRINT("Start seekdb as a daemon failed. Did you started seekdb already?");
     }
+#if defined(__linux__) && !defined(__ANDROID__)
+  } else {
+    instance.emplace(oceanbase::nio::lock_server_instance());
+    const auto error = (*instance)->lease_error();
+    if (!error.empty()) {
+      MPRINT("Failed to acquire the instance lock: %.*s", static_cast<int>(error.size()), error.data());
+      ret = OB_IO_ERROR;
+    }
+#else
   } else if (opts->nodaemon_) {
     if (OB_FAIL(start_daemon(PID_FILE_NAME, true/*skip_daemon*/))) {
       MPRINT("Start seekdb failed. Did you started seekdb already?");
     }
+#endif
   }
 
   if (OB_FAIL(ret)) {
@@ -757,7 +771,13 @@ int inner_main(int argc, char *argv[])
       }
       observer.destroy();
     }
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (!instance.has_value()) {
+      unlink(PID_FILE_NAME);
+    }
+#else
     unlink(PID_FILE_NAME);
+#endif
   }
 
   LOG_INFO("seekdb exits", "seekdb_version", PACKAGE_NAME " " PACKAGE_VERSION);

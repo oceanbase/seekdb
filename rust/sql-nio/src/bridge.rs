@@ -16,6 +16,8 @@
 //! connection handles retain their explicit generation/close lifetimes.
 
 use crate::conn::{nio_bind_sql_session, nio_release_sql_session, nio_set_shutdown, nio_shutdown};
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+use crate::instance_lease::{InstanceLeaseResult, lock_server_instance};
 #[cfg(feature = "memory-transport")]
 use crate::memory_transport::{
     memory_close, memory_connect, memory_read, memory_write, MemoryClient,
@@ -438,6 +440,12 @@ pub mod ffi {
         fn block_server_shutdown_signals() -> i32;
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn poll_server_shutdown() -> i32;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        type InstanceLeaseResult;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn lock_server_instance() -> Box<InstanceLeaseResult>;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn lease_error(self: &InstanceLeaseResult) -> &str;
 
         unsafe fn dispatch_native_command(
             connection: Pin<&mut NativeConnection>, handle: *mut NioConnectionHandle,
