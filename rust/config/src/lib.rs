@@ -17,6 +17,8 @@ use std::sync::Mutex;
 
 mod bridge;
 pub mod config;
+pub mod startup;
+mod startup_bridge;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {

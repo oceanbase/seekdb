@@ -77,6 +77,7 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
 #include "rust/sql_nio.h"
+#include "rust/startup_config.h"
 #endif
 #include <locale.h>
 #ifdef __APPLE__
@@ -418,13 +419,60 @@ const char  LOG_DIR[]  = "log";
 const char  PID_DIR[]  = "run";
 const char  CONF_DIR[] = "etc";
 
-/**
- * Parse command-line arguments
- * @details Parse command-line arguments，and initialize ObServerOptions。
- * @param argc number of command-line arguments
- * @param argv command-line arguments
- * @param opts config options
- */
+#if defined(__linux__) && !defined(__ANDROID__)
+static int apply_launch_options(const config::LaunchOptions &launch, ObServerOptions &opts)
+{
+  int ret = OB_SUCCESS;
+  if (launch.action == config::LaunchAction::Help) {
+    ObCommandLineParser{}.print_help();
+    OB_EXIT(0);
+  } else if (launch.action == config::LaunchAction::Version) {
+    ObCommandLineParser::print_version();
+    OB_EXIT(0);
+  } else if (launch.action == config::LaunchAction::Error) {
+    MPRINT("Failed to parse command line arguments: %s", launch.error.c_str());
+    return OB_INVALID_ARGUMENT;
+  }
+  opts.port_ = launch.port;
+  opts.nodaemon_ = launch.foreground;
+  opts.use_ipv6_ = launch.ipv6;
+  opts.embedded_ = launch.embedded;
+  opts.initialize_ = launch.initialize;
+  opts.log_level_specified_ = launch.log_level_specified;
+  if (launch.log_level_specified &&
+      OB_SUCCESS != OB_LOGGER.level_str2int(launch.log_level.c_str(), opts.log_level_)) {
+    MPRINT("Invalid log level. Back to default log level.");
+    opts.log_level_ = DEFAULT_LOG_LEVEL;
+  }
+  const auto path = [](const rust::Vec<uint8_t> &input, ObSqlString &output) -> int {
+    return input.empty() ? OB_SUCCESS : output.assign(
+        reinterpret_cast<const char *>(input.data()), input.size());
+  };
+  if (OB_FAIL(path(launch.base_dir, opts.base_dir_))) {
+  } else if (OB_FAIL(path(launch.data_dir, opts.data_dir_))) {
+  } else if (OB_FAIL(path(launch.redo_dir, opts.redo_dir_))) {
+  } else if (!launch.role.empty() && OB_FAIL(opts.role_.assign(launch.role.c_str()))) {
+  } else {
+    const auto settings = [](const rust::Vec<config::LaunchSetting> &input,
+                             ObServerOptions::KeyValueArray &output) {
+      int status = OB_SUCCESS;
+      for (const auto &setting : input) {
+        status = output.push_back({
+            ObString(setting.name.size(), setting.name.data()),
+            ObString(setting.value.size(), setting.value.data())});
+        if (status != OB_SUCCESS) {
+          break;
+        }
+      }
+      return status;
+    };
+    if (OB_FAIL(settings(launch.parameters, opts.parameters_))) {
+    } else if (OB_FAIL(settings(launch.variables, opts.variables_))) {
+    }
+  }
+  return ret;
+}
+#else
 static int parse_args(int argc, char *argv[], ObServerOptions &opts)
 {
   int ret = OB_SUCCESS;
@@ -442,6 +490,7 @@ static int parse_args(int argc, char *argv[], ObServerOptions &opts)
 
   return ret;
 }
+#endif
 
 static int callback(struct dl_phdr_info *info, size_t size, void *data)
 {
@@ -595,8 +644,17 @@ int inner_main(int argc, char *argv[])
   setlocale(LC_TIME, "en_US.UTF-8");
   setlocale(LC_NUMERIC, "en_US.UTF-8");
 
-  opts->log_level_ = DEFAULT_LOG_LEVEL;
-  if (FAILEDx(parse_args(argc, argv, *opts))) {
+#if defined(__linux__) && !defined(__ANDROID__)
+  // ServerOptions borrows the key/value strings during initialization.
+  const auto launch = OB_SUCC(ret) ? config::read_launch_options() : config::LaunchOptions{};
+#endif
+  if (OB_SUCC(ret)) {
+    opts->log_level_ = DEFAULT_LOG_LEVEL;
+#if defined(__linux__) && !defined(__ANDROID__)
+    ret = apply_launch_options(launch, *opts);
+#else
+    ret = parse_args(argc, argv, *opts);
+#endif
   }
 
   if (OB_FAIL(ret)) {
@@ -607,7 +665,7 @@ int inner_main(int argc, char *argv[])
   } else {
     MPRINT("Change working directory to base dir. path='%s'", opts->base_dir_.ptr());
     fprintf(stderr, "The log file is in the directory: '");
-    fprintf(stderr, opts->base_dir_.ptr());
+    fprintf(stderr, "%s", opts->base_dir_.ptr());
     if (opts->base_dir_.ptr()[opts->base_dir_.length() - 1] != '/') {
       fprintf(stderr, "/");
     }

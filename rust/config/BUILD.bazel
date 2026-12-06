@@ -4,7 +4,7 @@ load("//bazel:cxx.bzl", "config_generate")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
-exports_files(["include/check_callback.h"], visibility = ["//rust:__pkg__"])
+exports_files(["include/check_callback.h", "src/startup_bridge.rs"], visibility = ["//rust:__pkg__"])
 
 config_generate(
     name = "sources",

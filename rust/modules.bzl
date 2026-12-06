@@ -39,6 +39,7 @@ MODULES = {
         "headers": ["include/check_callback.h", "config_checkers.h"],
         "deps": [":local_headers"],
     },
+    "startup-config": {"crate": "config", "bridge": "src/startup_bridge.rs"},
     "logger": {"bridge": "src/bridge.rs"},
     "number-parser": {"bridge": "src/bridge.rs"},
     "sql-nio": {
