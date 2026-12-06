@@ -129,7 +129,7 @@ int native_connection_error(const NativeConnectionResult &result)
 ObServerStatusFlags native_connection_status(const NativeConnection &connection)
 {
   ObServerStatusFlags status;
-  status.status_flags_.OB_SERVER_STATUS_AUTOCOMMIT = true;
+  status.status_flags_.OB_SERVER_STATUS_AUTOCOMMIT = connection.native_autocommit();
   status.status_flags_.OB_SERVER_STATUS_IN_TRANS = connection.native_in_transaction();
   return status;
 }

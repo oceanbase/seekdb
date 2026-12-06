@@ -27,6 +27,7 @@ mod runtime_settings;
 mod native_bridge;
 pub mod native_catalog;
 mod native_connection;
+mod native_session_variables;
 mod native_ddl;
 mod native_mutation;
 mod native_program;

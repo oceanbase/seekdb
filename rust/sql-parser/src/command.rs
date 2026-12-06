@@ -497,6 +497,13 @@ pub fn setting_assignments(statement: &Node) -> &[Node] {
     &statement.children
 }
 
+pub fn setting_target_value(assignment: &Node) -> Option<(&Node, &Node)> {
+    match (assignment.kind, assignment.children.as_slice()) {
+        (Kind::VariableValue, [target, value]) => Some((target, value)),
+        _ => None,
+    }
+}
+
 pub fn set_names(statement: &Node) -> Option<(&[u8], Option<&[u8]>)> {
     if statement.kind != Kind::VariableSet {
         return None;

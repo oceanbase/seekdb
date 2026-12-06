@@ -359,6 +359,7 @@ pub(crate) mod ffi {
         fn persist_native_table(request: &NativeCreateTable, deadline: i64) -> i32;
         fn new_native_connection(tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64]) -> Box<NativeConnection>;
         fn native_in_transaction(self: &NativeConnection) -> bool;
+        fn native_autocommit(self: &NativeConnection) -> bool;
         fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
         fn native_query(
             self: &mut NativeConnection, sql: &[u8], timeout_us: u64, low: usize, high: usize,

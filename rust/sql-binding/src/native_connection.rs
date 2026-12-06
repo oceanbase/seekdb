@@ -31,6 +31,7 @@ use crate::native_mutation;
 use crate::native_program::ProgramError;
 use crate::native_query::{self, QueryError};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
+use crate::native_session_variables::{SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
 
 enum PreparedStatement {
@@ -43,6 +44,7 @@ enum PreparedStatement {
 
 pub struct NativeConnection {
     session: Session,
+    variables: SessionVariables,
     transaction: Option<ActiveTransaction>,
     prepared: BTreeMap<u32, PreparedStatement>,
     next_statement: u32,
@@ -58,6 +60,7 @@ pub fn new_native_connection(
             tenant, connection.value(), user, roles.to_vec(),
         ), None),
         transaction: None,
+        variables: SessionVariables::default(),
         prepared: BTreeMap::new(),
         next_statement: 1,
         _connection_id: connection,
@@ -65,6 +68,10 @@ pub fn new_native_connection(
 }
 
 impl NativeConnection {
+    pub fn native_autocommit(&self) -> bool {
+        self.variables.autocommit
+    }
+
     pub fn native_in_transaction(&self) -> bool {
         self.transaction.is_some()
     }
@@ -86,6 +93,7 @@ impl NativeConnection {
     ) -> Reply {
         let sql = sql[..sql_parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
+        let timeout = self.variables.timeout(timeout_us);
         match sql_parser::transaction_command(transaction) {
             TransactionCommand::Begin => {
                 if let Some(transaction) = self.transaction.take() {
@@ -93,7 +101,7 @@ impl NativeConnection {
                         return execution_error(error);
                     }
                 }
-                match ActiveTransaction::begin(&self.session, Duration::from_micros(timeout_us)) {
+                match ActiveTransaction::begin(&self.session, timeout) {
                     Ok(transaction) => {
                         self.transaction = Some(transaction);
                         reply(Code::Ok)
@@ -109,7 +117,7 @@ impl NativeConnection {
                 Some(transaction) => finish(transaction.rollback()),
                 None => reply(Code::Ok),
             },
-            _ => self.execute_sql(sql, Duration::from_micros(timeout_us), StackBounds { low, high }, out),
+            _ => self.execute_sql(sql, timeout, StackBounds { low, high }, out),
         }
     }
 
@@ -129,6 +137,30 @@ impl NativeConnection {
                 reply(Code::Unsupported)
             };
         }
+        if root.kind() == NodeKind::VariableSet {
+            let next = match self.variables.change(root) {
+                Ok(next) => next,
+                Err(error) => return variable_error(error),
+            };
+            if !self.variables.autocommit && next.autocommit {
+                if let Some(transaction) = self.transaction.take() {
+                    if let Err(error) = transaction.commit() {
+                        return execution_error(error);
+                    }
+                }
+            }
+            self.variables = next;
+            return reply(Code::Ok);
+        }
+        if let Some(result) = self.variables.project(root, sql) {
+            return match result {
+                Ok(result) => {
+                    *out = result;
+                    reply(Code::Ok)
+                }
+                Err(error) => variable_error(error),
+            };
+        }
         let explained = root.explained_select();
         if root.kind() == NodeKind::Select || explained.is_some() {
             let plan = match native_query::bind(&self.session, explained.unwrap_or(root), sql) {
@@ -139,7 +171,7 @@ impl NativeConnection {
                 plan.explain(out);
                 return reply(Code::Ok);
             }
-            return finish(with_transaction(&self.session, &mut self.transaction, timeout, |transaction| {
+            return finish(with_transaction(&self.session, &mut self.transaction, self.variables.autocommit, timeout, |transaction| {
                 let mut statement = transaction.statement(&self.session)?;
                 let result = plan.execute(&mut statement, out);
                 result.and(statement.finish())
@@ -166,7 +198,7 @@ impl NativeConnection {
             Ok(plan) => plan,
             Err(error) => return query_error(error),
         };
-        let result = with_transaction(&self.session, &mut self.transaction, timeout, |transaction| {
+        let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit, timeout, |transaction| {
             let mut statement = transaction.statement(&self.session)?;
             let result = plan.execute(&mut statement);
             let finish = statement.finish();
@@ -247,7 +279,8 @@ impl NativeConnection {
         };
         let key = key.filter(|value| plan.layout.columns[0].data_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
         if let Some(key) = key {
-            let result = with_transaction(&self.session, &mut self.transaction, Duration::from_secs(60),
+            let result = with_transaction(&self.session, &mut self.transaction, self.variables.autocommit,
+                self.variables.timeout(60_000_000),
                 |transaction| point_read(&self.session, transaction, plan, key, row));
             if let Err(error) = result {
                 return execution_error(error);
@@ -280,6 +313,15 @@ fn reply(code: Code) -> Reply {
 
 fn finish(result: Result<(), ExecutionError>) -> Reply {
     result.map_or_else(execution_error, |_| reply(Code::Ok))
+}
+
+fn variable_error(error: VariableError) -> Reply {
+    let engine_error = match error {
+        VariableError::Unsupported => return reply(Code::Unsupported),
+        VariableError::Unknown => -5044,
+        VariableError::Invalid => -5145,
+    };
+    Reply { engine_error, ..reply(Code::Engine) }
 }
 
 fn query_error(error: QueryError) -> Reply {
@@ -355,13 +397,16 @@ fn point_read(
 }
 
 fn with_transaction<T>(
-    session: &Session, active: &mut Option<ActiveTransaction>, timeout: Duration,
+    session: &Session, active: &mut Option<ActiveTransaction>, autocommit: bool, timeout: Duration,
     operation: impl FnOnce(&mut ActiveTransaction) -> Result<T, ExecutionError>,
 ) -> Result<T, ExecutionError> {
     if let Some(transaction) = active {
         return operation(transaction);
     }
     let mut transaction = ActiveTransaction::begin(session, timeout)?;
+    if !autocommit {
+        return operation(active.insert(transaction));
+    }
     let result = operation(&mut transaction)?;
     transaction.commit()?;
     Ok(result)
