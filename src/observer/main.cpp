@@ -75,6 +75,9 @@ static void seekdb_cov_init_profile_file(int argc, char **argv)
 #include <limits.h>
 #include <sys/prctl.h>
 #endif
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "rust/sql_nio.h"
+#endif
 #include <locale.h>
 #ifdef __APPLE__
 #include <stdlib.h> // malloc.h is not available on macOS, use stdlib.h instead
@@ -535,44 +538,6 @@ static int check_uid_before_start(const char *dir_path)
 #endif
 }
 
-// systemd dynamic loading
-static int safe_sd_notify(int unset_environment, const char *state)
-{
-#ifdef _WIN32
-  (void)unset_environment;
-  (void)state;
-  return 0;  // systemd not on Windows
-#else
-  typedef int (*sd_notify_func_t)(int unset_environment, const char *state);
-  sd_notify_func_t sd_notify_func = nullptr;
-  void *systemd_handle = nullptr;
-  int ret = OB_SUCCESS;
-  systemd_handle = dlopen("libsystemd.so.0", RTLD_LAZY);
-  if (nullptr == systemd_handle) {
-    systemd_handle = dlopen("libsystemd.so", RTLD_LAZY);
-  }
-  if (nullptr == systemd_handle) {
-      LOG_INFO("systemd library not available, sd_notify will be disabled");
-  } else {
-    sd_notify_func = (sd_notify_func_t)dlsym(systemd_handle, "sd_notify");
-    if (nullptr == sd_notify_func) {
-      LOG_WARN("failed to get sd_notify symbol from systemd library");
-    } else {
-      LOG_INFO("systemd notify initialized successfully");
-      // Call sd_notify if available
-      sd_notify_func(unset_environment, state);
-    }
-  }
-
-  // close systemd handle
-  if (nullptr != systemd_handle) {
-    dlclose(systemd_handle);
-    systemd_handle = nullptr;
-  }
-  return ret;
-#endif
-}
-
 int inner_main(int argc, char *argv[])
 {
 #if defined(__APPLE__) && defined(OB_HAVE_BUNDLED_JEMALLOC) && !defined(OB_USE_ASAN)
@@ -705,10 +670,12 @@ int inner_main(int argc, char *argv[])
       OB_DELETE(ObServerOptions, mem_attr, opts);
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(observer.start())) {
-      } else {
-        safe_sd_notify(0, "READY=1\n"
-                       "STATUS=seekdb is ready and running\n");
       }
+#if defined(__linux__) && !defined(__ANDROID__)
+      if (OB_SUCC(ret) && !initialize && !observer.is_stopped()) {
+        oceanbase::nio::publish_server_ready();
+      }
+#endif
       if (initialize) {
         LOG_INFO("seekdb starts in initialize mode, exit now", K(initialize));
         if (auto *tmp_files = observer.tmp_file_manager(); OB_NOT_NULL(tmp_files)) {

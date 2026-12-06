@@ -26,6 +26,8 @@ use crate::wire_diagnostics::native_result_code;
 use crate::reactor::{
     nio_get_bound_tcp_port, nio_start, nio_stop, nio_update_tcp_keepalive_params, nio_wait_destroy,
 };
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+use crate::readiness::publish_server_ready;
 use crate::registry::{nio_connection_handle_acquire, nio_connection_handle_release};
 use crate::request::{
     nio_commit_request, nio_interrupt_read, nio_prepare_commit, nio_release_read_packet,
@@ -427,6 +429,9 @@ pub mod ffi {
     extern "Rust" {
         type NioReactor;
         type NioConnectionHandle;
+
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn publish_server_ready();
 
         unsafe fn dispatch_native_command(
             connection: Pin<&mut NativeConnection>, handle: *mut NioConnectionHandle,

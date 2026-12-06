@@ -63,6 +63,10 @@ mod pump;
 mod reactor;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
 pub use reactor::{NativeListenerOptions, NioReactor};
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+mod readiness;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+pub use readiness::publish_server_ready;
 mod registry;
 mod request;
 mod response;
