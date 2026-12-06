@@ -1371,6 +1371,9 @@ int ObServer::obs_start_modules()
 
 void ObServer::obs_stop_modules()
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  server_module_stop_default(mods_memstore_freezer_);
+#endif
   server_module_stop_default(mods_shared_macro_block_mgr_);
   server_module_stop_default(mods_change_stream_mgr_);
   server_module_stop_default(mods_ai_service_);
@@ -1386,7 +1389,9 @@ void ObServer::obs_stop_modules()
   server_module_stop_default(mods_tablet_scheduler_);
   server_module_stop_default(mods_tablet_gc_service_);
   server_module_stop_default(mods_check_point_service_);
+#if !defined(__linux__) || defined(__ANDROID__)
   server_module_stop_default(mods_memstore_freezer_);
+#endif
   ObPxPools::server_module_stop(mods_px_pools_);
   ObPlanCache::server_module_stop(mods_plan_cache_);
   ObPsCache::server_module_stop(mods_ps_cache_);

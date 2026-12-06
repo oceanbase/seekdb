@@ -21,6 +21,10 @@ use statistics::{
     StatisticsSnapshot,
 };
 mod requests;
+#[cfg(target_os = "linux")]
+mod maintenance;
+#[cfg(target_os = "linux")]
+use maintenance::{start_memstore_maintenance, stop_memstore_maintenance, submit_memstore_freeze};
 use crate::Request;
 use blocks::{new_block_owner, BlockOwner};
 pub use ffi::RequestOptions;
@@ -32,6 +36,20 @@ use crate::startup_layout::probe_startup_layout;
 #[allow(clippy::needless_lifetimes, reason = "CXX requires an explicit lifetime for the borrowed callback result")]
 #[cxx::bridge(namespace = "oceanbase::storage_io")]
 pub mod ffi {
+    #[cfg(target_os = "linux")]
+    enum MemstoreFreezeKind {
+        Major,
+        TransactionData,
+        MultiDataSource,
+    }
+
+    #[cfg(target_os = "linux")]
+    enum FreezeSubmission {
+        Accepted,
+        Busy,
+        Offline,
+    }
+
     enum StartupCapacityStatus {
         Ready,
         Invalid,
@@ -225,6 +243,13 @@ pub mod ffi {
         effective_depth: usize,
     }
 
+    #[cfg(target_os = "linux")]
+    unsafe extern "C++" {
+        include!("rust/storage-io/include/maintenance.h");
+
+        fn run_memstore_freeze(kind: MemstoreFreezeKind, proposed_scn: i64);
+    }
+
     unsafe extern "C++" {
         include!("rust/file_io.h");
         #[namespace = "oceanbase::file_io"]
@@ -413,6 +438,12 @@ pub mod ffi {
         fn metric_mbps(iops: i64, size: i64) -> Metric;
         type ServiceHandle;
         type Request;
+        #[cfg(target_os = "linux")]
+        fn start_memstore_maintenance() -> bool;
+        #[cfg(target_os = "linux")]
+        fn stop_memstore_maintenance() -> bool;
+        #[cfg(target_os = "linux")]
+        fn submit_memstore_freeze(kind: MemstoreFreezeKind, proposed_scn: i64) -> FreezeSubmission;
         fn new_service_handle() -> Box<ServiceHandle>;
         fn prepare_service(self: &ServiceHandle, config: &RuntimeConfig) -> i32;
         fn prepare_primary_files(

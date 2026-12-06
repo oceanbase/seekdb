@@ -21,6 +21,9 @@
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "rust/storage_io.h"
+#endif
 
 namespace oceanbase
 {
@@ -150,3 +153,26 @@ static int do_mds_table_freeze_(const ObMemstoreFreezeArg &arg)
 
 } // storage
 } // oceanbase
+
+#if defined(__linux__) && !defined(__ANDROID__)
+namespace oceanbase::storage_io
+{
+void run_memstore_freeze(MemstoreFreezeKind kind, int64_t proposed_scn) noexcept
+{
+  storage::ObMemstoreFreezeArg arg;
+  switch (kind) {
+    case MemstoreFreezeKind::Major: arg.freeze_type_ = storage::MAJOR_FREEZE; break;
+    case MemstoreFreezeKind::TransactionData: arg.freeze_type_ = storage::TX_DATA_TABLE_FREEZE; break;
+    case MemstoreFreezeKind::MultiDataSource: arg.freeze_type_ = storage::MDS_TABLE_FREEZE; break;
+    default: return;
+  }
+  arg.try_frozen_scn_ = proposed_scn;
+  SERVER_MODULE_SCOPE {
+    const int ret = storage::dispatch_freeze(arg);
+    if (ret != common::OB_SUCCESS) {
+      LOG_WARN("memstore freeze failed", KR(ret), K(arg));
+    }
+  }
+}
+}
+#endif

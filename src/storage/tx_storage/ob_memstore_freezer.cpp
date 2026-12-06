@@ -26,7 +26,11 @@
 #include "data_plane/compaction/ob_i_major_freeze_coordinator.h"
 #include "share/rc/ob_server_runtime.h"
 #include "lib/ob_running_mode.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "rust/storage_io.h"
+#else
 #include "share/ob_ex_rpc.h"
+#endif
 #include "storage/tx_storage/ob_memstore_freezer_local_dispatch.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -81,6 +85,9 @@ ObMemstoreFreezer::~ObMemstoreFreezer()
 void ObMemstoreFreezer::destroy()
 {
   freeze_trigger_timer_.destroy();
+#if defined(__linux__) && !defined(__ANDROID__)
+  (void)storage_io::stop_memstore_maintenance();
+#endif
   is_freezing_tx_data_ = false;
   self_.reset();
   freezer_stat_.reset();
@@ -127,8 +134,15 @@ int ObMemstoreFreezer::start()
   int ret = OB_SUCCESS;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
+#if defined(__linux__) && !defined(__ANDROID__)
+  } else if (!storage_io::start_memstore_maintenance()) {
+    ret = OB_ERR_UNEXPECTED;
+#endif
   } else if (OB_FAIL(freeze_trigger_timer_.schedule(freeze_trigger_timer_task_,
                                                    FREEZE_TRIGGER_INTERVAL, true/*repeat*/, false/*immediate*/))) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    (void)storage_io::stop_memstore_maintenance();
+#endif
   } else {
     LOG_INFO("[MemstoreFreezer] ObMemstoreFreezer start", K_(memstore_info));
   }
@@ -142,6 +156,13 @@ int ObMemstoreFreezer::stop()
     ret = OB_NOT_INIT;
   } else {
     freeze_trigger_timer_.stop();
+#if defined(__linux__) && !defined(__ANDROID__)
+    freeze_trigger_timer_.wait();
+    if (!storage_io::stop_memstore_maintenance()) {
+      ret = OB_ERR_UNEXPECTED;
+      LOG_ERROR("failed to join the storage freeze worker", KR(ret));
+    }
+#endif
     LOG_INFO("[MemstoreFreezer] ObMemstoreFreezer stoped done", K_(memstore_info));
   }
   return ret;
@@ -1100,6 +1121,22 @@ int64_t ObMemstoreFreezer::get_freeze_trigger_percentage_()
 
 int ObMemstoreFreezer::async_freeze_(const ObMemstoreFreezeArg &arg)
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  storage_io::MemstoreFreezeKind kind;
+  switch (arg.freeze_type_) {
+    case MAJOR_FREEZE: kind = storage_io::MemstoreFreezeKind::Major; break;
+    case TX_DATA_TABLE_FREEZE: kind = storage_io::MemstoreFreezeKind::TransactionData; break;
+    case MDS_TABLE_FREEZE: kind = storage_io::MemstoreFreezeKind::MultiDataSource; break;
+    default: return OB_INVALID_ARGUMENT;
+  }
+  const int64_t proposed_scn = kind == storage_io::MemstoreFreezeKind::Major ? arg.try_frozen_scn_ : 0;
+  switch (storage_io::submit_memstore_freeze(kind, proposed_scn)) {
+    case storage_io::FreezeSubmission::Accepted: return OB_SUCCESS;
+    case storage_io::FreezeSubmission::Busy: return OB_EAGAIN;
+    case storage_io::FreezeSubmission::Offline: return OB_SERVER_RUNTIME_NOT_READY;
+  }
+  return OB_ERR_UNEXPECTED;
+#else
   int ret = OB_SUCCESS;
   auto handle = ex_rpc::async_call<void>(arg, [](const ObMemstoreFreezeArg &req) {
       int ret = OB_SUCCESS;
@@ -1113,6 +1150,7 @@ int ObMemstoreFreezer::async_freeze_(const ObMemstoreFreezeArg &arg)
     LOG_ERROR("[MemstoreFreezer] fail to dispatch async freeze", KR(ret), K(arg));
   }
   return ret;
+#endif
 }
 
 int ObMemstoreFreezer::post_freeze_request_(
