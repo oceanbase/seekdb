@@ -107,13 +107,14 @@ int ObTableCreator::execute_native(table_access::EngineStatement &statement)
         return service->register_mds_into_tx(statement.descriptor(), type, data, size);
       }))) {
   } else if (!tablet_infos_.empty()) {
-    rust::Vec<table_access::TabletMapping> mappings;
-    mappings.reserve(tablet_infos_.count());
-    for (int64_t slot = 0; slot < tablet_infos_.count(); ++slot) {
+    common::ObSEArray<table_access::TabletMapping, 4> mappings;
+    for (int64_t slot = 0; OB_SUCC(ret) && slot < tablet_infos_.count(); ++slot) {
       const auto &item = tablet_infos_.at(slot);
-      mappings.push_back({item.get_tablet_id().id(), item.get_table_id()});
+      ret = mappings.push_back({item.get_tablet_id().id(), item.get_table_id()});
     }
-    ret = table_access::upsert_tablet_mappings(statement, {mappings.data(), mappings.size()});
+    if (OB_SUCC(ret)) {
+      ret = table_access::upsert_tablet_mappings(statement, {mappings.get_data(), static_cast<size_t>(mappings.count())});
+    }
   }
   return ret;
 }
