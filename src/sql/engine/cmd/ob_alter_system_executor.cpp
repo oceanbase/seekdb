@@ -34,7 +34,6 @@ namespace oceanbase
 using namespace common;
 using namespace obcall;
 using namespace share;
-using namespace omt;
 using namespace obmysql;
 namespace sql
 {

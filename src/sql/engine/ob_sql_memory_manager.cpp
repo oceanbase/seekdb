@@ -26,7 +26,6 @@
 namespace oceanbase {
 
 using namespace lib;
-using namespace omt;
 using namespace share;
 using namespace common;
 using namespace share::schema;

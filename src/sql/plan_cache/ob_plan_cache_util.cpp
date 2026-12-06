@@ -23,7 +23,6 @@
 #include "sql/optimizer/ob_log_plan.h"
 using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
-using namespace oceanbase::omt;
 
 namespace oceanbase
 {

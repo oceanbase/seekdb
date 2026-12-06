@@ -23,7 +23,6 @@
 
 namespace oceanbase
 {
-using namespace omt;
 using namespace common;
 namespace sql
 {

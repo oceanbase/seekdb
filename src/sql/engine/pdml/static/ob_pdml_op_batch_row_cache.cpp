@@ -22,7 +22,6 @@
 
 using namespace oceanbase::common;
 using namespace oceanbase::sql;
-using namespace oceanbase::omt;
 
 int ObPDMLOpRowIterator::init_data_source(ObChunkDatumStore &row_datum_store, ObEvalCtx *eval_ctx)
 {

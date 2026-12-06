@@ -35,7 +35,6 @@ using namespace common;
 using namespace obcall;
 using namespace share;
 using namespace share::schema;
-using namespace omt;
 namespace sql
 {
 ObCreateTableResolver::ObCreateTableResolver(ObResolverParams &params)

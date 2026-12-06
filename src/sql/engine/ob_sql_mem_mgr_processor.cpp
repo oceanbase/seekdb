@@ -22,7 +22,6 @@
 
 namespace oceanbase {
 
-using namespace omt;
 
 namespace sql {
 

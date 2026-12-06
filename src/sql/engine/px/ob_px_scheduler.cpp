@@ -28,7 +28,6 @@ namespace oceanbase
 {
 using namespace common;
 using namespace share;
-using namespace omt;
 using namespace share::schema;
 using namespace sql;
 using namespace sql::dtl;
