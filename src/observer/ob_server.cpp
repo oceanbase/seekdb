@@ -543,6 +543,7 @@ int ObServer::submit_px_task(
     int64_t group_id,
     const std::function<void(bool)> &task) const
 {
+#if !defined(__linux__) || defined(__ANDROID__)
   int ret = OB_SUCCESS;
   int retry_times = 0;
   omt::ObPxPool *pool = nullptr;
@@ -569,6 +570,11 @@ int ObServer::submit_px_task(
     } while (OB_SIZE_OVERFLOW == ret);
   }
   return ret;
+#else
+  UNUSED(group_id);
+  UNUSED(task);
+  return OB_NOT_SUPPORTED;
+#endif
 }
 
 int ObServer::create_virtual_table_factory(
@@ -736,9 +742,12 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("init tz_info_mgr failed", KR(ret));
     }
     if (OB_SUCC(ret)) {
+#if !defined(__linux__) || defined(__ANDROID__)
       if (OB_FAIL(sql::init_sql_factories())) {
         LOG_ERROR("init sql factories !", KR(ret));
-      } else if (OB_FAIL(sql::init_sql_expr_static_var())) {
+      } else
+#endif
+      if (OB_FAIL(sql::init_sql_expr_static_var())) {
         LOG_ERROR("init sql expr static var !", KR(ret));
       } else if (OB_FAIL(ObPreProcessSysVars::init_sys_var(!need_initialize ? ObServerOptions::KeyValueArray() : opts.variables_))) {
         LOG_ERROR("init PreProcessing system variable failed !", KR(ret));
@@ -844,10 +853,12 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("set sys task status self addr failed", KR(ret));
     } else if (OB_FAIL(ObTimerMonitor::get_instance().init())) {
       LOG_ERROR("init timer monitor failed", KR(ret));
+#if !defined(__linux__) || defined(__ANDROID__)
     } else if (OB_FAIL(PX_P2P_DH.init())) {
       LOG_ERROR("init px p2p datahub failed", KR(ret));
     } else if (OB_FAIL(init_px_target_mgr())) {
       LOG_ERROR("init px target mgr failed", KR(ret));
+#endif
     } else if (OB_FAIL(ObDictCache::get_instance().init("dict_cache"))) {
       LOG_ERROR("init dict cache failed", KR(ret));
     } else if (OB_FAIL(ObGenDicLoader::get_instance().init())) {

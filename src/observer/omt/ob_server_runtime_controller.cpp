@@ -821,7 +821,9 @@ int ObServerRuntimeController::refresh_server_config_()
   } else if (OB_FAIL(apply_server_resource_config_(runtime_config))) {
   } else {
     set_synced();
+#if !defined(__linux__) || defined(__ANDROID__)
     periodically_check_runtime_();
+#endif
   }
 
   if (OB_SERVER_RUNTIME_NOT_READY == ret && !has_synced()) {
@@ -839,6 +841,7 @@ int ObServerRuntimeController::refresh_server_config_()
 }
 
 // Per-tick runtime upkeep.
+#if !defined(__linux__) || defined(__ANDROID__)
 void ObServerRuntimeController::periodically_check_runtime_()
 {
   int ret = OB_SUCCESS;
@@ -856,6 +859,7 @@ void ObServerRuntimeController::periodically_check_runtime_()
   }
 }
 
+#endif
 int64_t ObServerRuntimeController::get_refresh_interval_()
 {
   if (!has_synced()) {
@@ -1075,9 +1079,11 @@ int ObServer::obs_construct_modules()
 #if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_ps_cache_))) { SERVER_LOG(WARN, "mods_ps_cache_ fail", KR(ret)); }
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_plan_cache_))) { SERVER_LOG(WARN, "mods_plan_cache_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObDfc::server_module_new(mods_dfc_))) { SERVER_LOG(WARN, "mods_dfc_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_px_pools_))) { SERVER_LOG(WARN, "mods_px_pools_ fail", KR(ret)); }
+#endif
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_data_access_service_))) { SERVER_LOG(WARN, "mods_data_access_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_schema_runtime_service_))) { SERVER_LOG(WARN, "mods_schema_runtime_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_memstore_freezer_))) { SERVER_LOG(WARN, "mods_memstore_freezer_ fail", KR(ret)); }
@@ -1151,7 +1157,9 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(vector_index_runtime, storage::ObIVectorIndexRuntime);
     BIND_SERVICE(tablet_scheduler, compaction::ObTabletScheduler);
     BIND_SERVICE(tablet_stat_mgr, storage::ObTabletStatMgr);
+#if !defined(__linux__) || defined(__ANDROID__)
     BIND_SERVICE(plan_cache, sql::ObPlanCache);
+#endif
     BIND_SERVICE(shared_macro_block_mgr, blocksstable::ObSharedMacroBlockMgr);
     BIND_SERVICE(server_runtime_service, storage::ObIServerRuntime);
     BIND_SERVICE(table_lock_service, transaction::tablelock::ObTableLockService);
@@ -1179,7 +1187,9 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(compaction_mem_pool, storage::ObCompactionMemPool);
     BIND_SERVICE(write_context_service, data_plane::ObIWriteContextService);
     BIND_SERVICE(major_freeze_coordinator, data_plane::ObIMajorFreezeCoordinator);
+#if !defined(__linux__) || defined(__ANDROID__)
     BIND_SERVICE(dfc_manager, sql::dtl::ObDfc);
+#endif
     BIND_SERVICE(compaction_suggestion_mgr, compaction::ObCompactionSuggestionMgr);
     BIND_SERVICE(ai_endpoint_resolver, query::ObIAiEndpointResolver);
     BIND_SERVICE(tablet_autoincrement_service, share::ObITabletAutoincrementService);
@@ -1208,7 +1218,9 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(srs_service, omt::ObSrsService);
     BIND_SERVICE(rootserver_local_runtime, rootserver::ObIRootserverLocalRuntime);
     BIND_SERVICE(read_timestamp_service, data_plane::ObIReadTimestampService);
+#if !defined(__linux__) || defined(__ANDROID__)
     BIND_SERVICE(px_pools, omt::ObPxPools);
+#endif
     BIND_SERVICE(lock_wait_service, data_plane::ObILockWaitService);
     BIND_SERVICE(internal_table_refresh_handler, logservice::ObILocalLogHandler);
     BIND_SERVICE(inner_connection_lock_runtime, transaction::tablelock::ObIInnerConnectionLockRuntime);
@@ -1277,12 +1289,14 @@ int ObServer::obs_init_modules()
 #if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret) && OB_FAIL(ObPsCache::server_module_init(mods_ps_cache_))) { SERVER_LOG(WARN, "mods_ps_cache_ fail", KR(ret)); }
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret) &&
       OB_FAIL(ObPlanCache::server_module_init(mods_plan_cache_, OBSERVER))) {
     SERVER_LOG(WARN, "mods_plan_cache_ fail", KR(ret));
   }
   if (OB_SUCC(ret) && OB_FAIL(ObDfc::server_module_init(mods_dfc_))) { SERVER_LOG(WARN, "mods_dfc_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObPxPools::server_module_init(mods_px_pools_))) { SERVER_LOG(WARN, "mods_px_pools_ fail", KR(ret)); }
+#endif
   if (OB_SUCC(ret) && OB_FAIL(ObSchemaRuntimeService::server_module_init(
       mods_schema_runtime_service_, schema_service_))) {
     SERVER_LOG(WARN, "mods_schema_runtime_service_ fail", KR(ret));
@@ -1408,8 +1422,10 @@ void ObServer::obs_stop_modules()
 #if !defined(__linux__) || defined(__ANDROID__)
   server_module_stop_default(mods_memstore_freezer_);
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   ObPxPools::server_module_stop(mods_px_pools_);
   ObPlanCache::server_module_stop(mods_plan_cache_);
+#endif
 #if !defined(__linux__) || defined(__ANDROID__)
   ObPsCache::server_module_stop(mods_ps_cache_);
 #endif
@@ -1500,9 +1516,11 @@ void ObServer::obs_destroy_modules()
   server_module_destroy_default(mods_memstore_freezer_);
   server_module_destroy_default(mods_schema_runtime_service_);
   ObDataAccessService::server_module_destroy(mods_data_access_service_);
+#if !defined(__linux__) || defined(__ANDROID__)
   ObPxPools::server_module_destroy(mods_px_pools_);
   ObDfc::server_module_destroy(mods_dfc_);
   server_module_destroy_default(mods_plan_cache_);
+#endif
 #if !defined(__linux__) || defined(__ANDROID__)
   server_module_destroy_default(mods_ps_cache_);
 #endif
@@ -1580,7 +1598,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(storage::ObIVectorIndexRuntime);
   UNBIND_SERVICE(compaction::ObTabletScheduler);
   UNBIND_SERVICE(storage::ObTabletStatMgr);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(sql::ObPlanCache);
+#endif
   UNBIND_SERVICE(blocksstable::ObSharedMacroBlockMgr);
   UNBIND_SERVICE(storage::ObIServerRuntime);
   UNBIND_SERVICE(transaction::tablelock::ObTableLockService);
@@ -1608,7 +1628,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(storage::ObCompactionMemPool);
   UNBIND_SERVICE(data_plane::ObIWriteContextService);
   UNBIND_SERVICE(data_plane::ObIMajorFreezeCoordinator);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(sql::dtl::ObDfc);
+#endif
   UNBIND_SERVICE(compaction::ObCompactionSuggestionMgr);
   UNBIND_SERVICE(query::ObIAiEndpointResolver);
   UNBIND_SERVICE(share::ObITabletAutoincrementService);
@@ -1638,7 +1660,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(omt::ObSrsService);
   UNBIND_SERVICE(rootserver::ObIRootserverLocalRuntime);
   UNBIND_SERVICE(data_plane::ObIReadTimestampService);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(omt::ObPxPools);
+#endif
   UNBIND_SERVICE(data_plane::ObILockWaitService);
   UNBIND_SERVICE(logservice::ObILocalLogHandler);
   UNBIND_SERVICE(transaction::tablelock::ObIInnerConnectionLockRuntime);

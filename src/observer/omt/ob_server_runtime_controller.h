@@ -142,7 +142,9 @@ private:
   int apply_server_resource_config_(const share::ObServerRuntimeConfig &runtime_config);
   int bring_up_runtime_();
   int refresh_server_config_();
+#if !defined(__linux__) || defined(__ANDROID__)
   void periodically_check_runtime_();
+#endif
   int64_t get_refresh_interval_();
 protected:
       enum class ObRuntimeCreateStep {

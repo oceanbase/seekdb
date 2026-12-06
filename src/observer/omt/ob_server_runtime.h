@@ -55,6 +55,7 @@ namespace omt
 #if !defined(__linux__) || defined(__ANDROID__)
 typedef common::ObPriorityQueue2<1, QQ_MAX_PRIO - 1, RQ_MAX_PRIO - QQ_MAX_PRIO> ReqQueue;
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
 class ObPxPool
     : public share::ObThreadPool
 {
@@ -166,6 +167,7 @@ private:
   common::hash::ObHashMap<int64_t, ObPxPool *> pool_map_;
 };
 
+#endif
 #if !defined(__linux__) || defined(__ANDROID__)
 // Forward declarations
 class ObThWorker;
@@ -282,8 +284,8 @@ public:
                "stopped", ATOMIC_LOAD(&stopped_), "server_role", role())
 #endif
 public:
-  void periodically_check();
 #if !defined(__linux__) || defined(__ANDROID__)
+  void periodically_check();
   int acquire_more_worker(int64_t num, int64_t &succ_num, bool force = false);
   bool do_add_worker();
   int64_t queue_size() const { return req_queue_.size(); }
@@ -298,12 +300,14 @@ private:
   void check_worker_count();
 
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   // read runtime variable PARALLEL_SERVERS_TARGET
   void check_parallel_servers_target();
   void check_px_thread_recycle();
   // clean buffer on time
   void check_dtl();
 
+#endif
   int construct_module_init_ctx(const ObServerRuntimeMeta &meta, share::ObServerModuleInitCtx *&ctx);
 
 protected:

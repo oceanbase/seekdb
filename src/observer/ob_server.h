@@ -508,9 +508,11 @@ public:
 #if !defined(__linux__) || defined(__ANDROID__)
   sql::ObPsCache * ps_cache() { return mods_ps_cache_; }
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   sql::ObPlanCache * plan_cache() { return mods_plan_cache_; }
   sql::dtl::ObDfc * dfc_manager() { return mods_dfc_; }
   omt::ObPxPools * px_pools() { return mods_px_pools_; }
+#endif
   sql::ObDataAccessService * data_access_service() { return mods_data_access_service_; }
   share::schema::ObSchemaRuntimeService * schema_runtime_service() { return mods_schema_runtime_service_; }
   storage::ObMemstoreFreezer * memstore_freezer() { return mods_memstore_freezer_; }
@@ -667,9 +669,11 @@ private:
 #if !defined(__linux__) || defined(__ANDROID__)
   sql::ObPsCache * mods_ps_cache_ = nullptr;
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
   sql::ObPlanCache * mods_plan_cache_ = nullptr;
   sql::dtl::ObDfc * mods_dfc_ = nullptr;
   omt::ObPxPools * mods_px_pools_ = nullptr;
+#endif
   sql::ObDataAccessService * mods_data_access_service_ = nullptr;
   share::schema::ObSchemaRuntimeService * mods_schema_runtime_service_ = nullptr;
   storage::ObMemstoreFreezer * mods_memstore_freezer_ = nullptr;

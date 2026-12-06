@@ -52,6 +52,7 @@ extern "C" {
 int ob_pthread_create(void **ptr, void *(*start_routine) (void *), void *arg);
 int ob_pthread_tryjoin_np(void *ptr);
 }
+#if !defined(__linux__) || defined(__ANDROID__)
 int ObPxPools::init()
 {
   static int PX_POOL_COUNT = 128; // 128 groups, generally enough
@@ -299,6 +300,7 @@ void ObPxPool::stop()
   }
 }
 
+#endif
 ObServerRuntime::ObServerRuntime()
     : ObServerRuntimeState(),
       meta_lock_(),
@@ -777,6 +779,7 @@ bool ObServerRuntime::do_add_worker()
 }
 
 #endif
+#if !defined(__linux__) || defined(__ANDROID__)
 void ObServerRuntime::periodically_check()
 {
   check_parallel_servers_target();
@@ -825,6 +828,7 @@ void ObServerRuntime::check_px_thread_recycle()
   }
 }
 
+#endif
 void ObServerRuntime::on_schema_publish()
 {
   // Schema publication now notifies the shared publish signal directly.

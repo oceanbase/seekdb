@@ -57,7 +57,9 @@ inline int init_sql_expr_static_var()
   static ObArenaAllocator allocator("init_sql");
   if (OB_FAIL(ObExprUuid::init())) {
   } else if (OB_FAIL(common::ObNumberConstValue::init(allocator))) {
+#if !defined(__linux__) || defined(__ANDROID__)
   } else if (OB_FAIL(MOD_RESULT_TYPE_MAP.init())) {
+#endif
   } else if (OB_FAIL(ObCharset::init_charset())) {
   } else if (OB_FAIL(wide::ObDecimalIntConstValue::init_const_values(allocator))) {
   }
