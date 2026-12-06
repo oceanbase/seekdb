@@ -1958,58 +1958,34 @@ int ObServer::init_io()
   int ret = OB_SUCCESS;
   rust::String data_dir = config::data_dir();
   rust::String redo_dir = config::redo_dir();
-  if (OB_FAIL(OB_FILE_SYSTEM_ROUTER.init(data_dir.c_str(), redo_dir.c_str()))) {}
-
-  if (OB_SUCC(ret)) {
-    storage_io::RuntimeConfig io_config{};
-    io_config.server_memory_bytes = GMEMCONF.get_server_memory_budget();
-    io_config.request_limit = 10000;
-    io_config.statistics_lanes = (SYS_MODULE_CNT + 1) * 2;
-    if (OB_FAIL(convert_storage_error(io_service_->prepare_service(io_config)))) {
-    } else {
-      const int64_t disk_threads = config::disk_io_thread_count();
-      const int64_t sync_threads = config::sync_io_thread_count();
-      const int64_t max_io_depth = 256;
-      if (disk_threads < 0 || sync_threads < 0) {
-        ret = OB_INVALID_ARGUMENT;
-      } else {
-        storage_env_.data_dir_ = OB_FILE_SYSTEM_ROUTER.get_data_dir();
-        storage_env_.sstable_dir_ = OB_FILE_SYSTEM_ROUTER.get_sstable_dir();
-        storage_env_.default_block_size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;  // 2MB
-
-        // log
-        storage_env_.clog_dir_ = OB_FILE_SYSTEM_ROUTER.get_clog_dir();
-
-        // cache
-        storage_env_.bf_cache_miss_count_threshold_ = config::bf_cache_miss_count_threshold();
-
-        // policy
-        storage_env_.clog_file_spec_ = OB_FILE_SYSTEM_ROUTER.get_clog_file_spec();
-
-        int64_t data_disk_size = 0;
-        int64_t log_disk_size = 0;
-        int64_t data_disk_percentage = 0;
-        int64_t log_disk_percentage = 0;
-
-        if (OB_FAIL(log_block_mgr_.init(ObServerUtils::get_log_disk_info_in_config))) {
-          LOG_ERROR("log block mgr init failed", KR(ret));
-        } else if (OB_FAIL(ObServerUtils::calculate_startup_disk_sizes(
-            data_disk_size, log_disk_size, data_disk_percentage, log_disk_percentage))) {
-        }
-        if (OB_SUCC(ret)) {
-          storage_env_.data_disk_size_ = data_disk_size;
-          storage_env_.data_disk_percentage_ = data_disk_percentage;
-          storage_env_.log_disk_size_ = log_disk_size;
-          storage_env_.log_disk_percentage_ = log_disk_percentage;
-        }
-
-        if (OB_SUCC(ret)) {
-          ret = OB_SERVER_BLOCK_MGR.prepare_file(*io_service_,
-              storage_env_.data_dir_, storage_env_.sstable_dir_, storage_env_.default_block_size_,
-              storage_env_.data_disk_size_, storage_env_.data_disk_percentage_, sync_threads, max_io_depth);
-        }
-      }
-    }
+  const int64_t sync_threads = config::sync_io_thread_count();
+  const int64_t disk_threads = config::disk_io_thread_count();
+  if (OB_FAIL(OB_FILE_SYSTEM_ROUTER.init(data_dir.c_str(), redo_dir.c_str()))) {
+  } else if (disk_threads < 0 || sync_threads < 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(log_block_mgr_.init(ObServerUtils::get_log_disk_info_in_config))) {
+    LOG_ERROR("log block mgr init failed", KR(ret));
+  } else if (OB_FAIL(ObServerUtils::calculate_startup_disk_sizes(
+      storage_env_.data_disk_size_, storage_env_.log_disk_size_,
+      storage_env_.data_disk_percentage_, storage_env_.log_disk_percentage_))) {
+  } else {
+    storage_env_.data_dir_ = OB_FILE_SYSTEM_ROUTER.get_data_dir();
+    storage_env_.sstable_dir_ = OB_FILE_SYSTEM_ROUTER.get_sstable_dir();
+    storage_env_.clog_dir_ = OB_FILE_SYSTEM_ROUTER.get_clog_dir();
+    storage_env_.clog_file_spec_ = OB_FILE_SYSTEM_ROUTER.get_clog_file_spec();
+    storage_env_.default_block_size_ = OB_DEFAULT_MACRO_BLOCK_SIZE;
+    storage_env_.bf_cache_miss_count_threshold_ = config::bf_cache_miss_count_threshold();
+    const auto bytes = [](const char *path) -> rust::Slice<const uint8_t> {
+      return path == nullptr ? rust::Slice<const uint8_t>{}
+                            : rust::Slice<const uint8_t>{reinterpret_cast<const uint8_t *>(path), strlen(path)};
+    };
+    storage_io::PrimaryFilePreparation files{
+        bytes(storage_env_.data_dir_), bytes(storage_env_.sstable_dir_),
+        storage_env_.default_block_size_, storage_env_.data_disk_size_,
+        storage_env_.data_disk_percentage_, static_cast<size_t>(sync_threads), 256};
+    const auto started = io_service_->prepare_primary_files(
+        GMEMCONF.get_server_memory_budget(), (SYS_MODULE_CNT + 1) * 2, files);
+    ret = started.io_error == 0 ? started.engine_error : convert_storage_error(started.io_error);
   }
   return ret;
 }

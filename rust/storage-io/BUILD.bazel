@@ -4,7 +4,7 @@ load("//rust/storage-io:features.bzl", "FEATURES")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
-exports_files(["src/bridge.rs", "include/callback_adapter.h", "features.bzl"], visibility = ["//rust:__pkg__"])
+exports_files(["src/bridge.rs", "include/callback_adapter.h", "include/physical_files.h", "features.bzl"], visibility = ["//rust:__pkg__"])
 
 rust_library(
     name = "storage_io",

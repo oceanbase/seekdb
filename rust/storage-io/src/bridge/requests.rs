@@ -174,6 +174,26 @@ impl ServiceHandle {
     pub fn prepare_service(&self, input: &ffi::RuntimeConfig) -> i32 {
         status(runtime_config(input).and_then(|config| self.initialize(config)))
     }
+    pub fn prepare_primary_files(
+        &self,
+        server_memory_bytes: u64,
+        statistics_lanes: usize,
+        file: &ffi::PrimaryFilePreparation<'_>,
+    ) -> ffi::PrimaryFileStartup {
+        let io_error = self.prepare_service(&ffi::RuntimeConfig {
+            server_memory_bytes,
+            io_buffer_bytes: 0,
+            request_limit: 10_000,
+            callback_threads: 0,
+            statistics_lanes,
+        });
+        let engine_error = if io_error == 0 {
+            ffi::prepare_primary_block_file(self, file)
+        } else {
+            0
+        };
+        ffi::PrimaryFileStartup { io_error, engine_error }
+    }
     pub fn activate_service(&self) -> i32 {
         status(self.service().and_then(|service| service.activate()))
     }

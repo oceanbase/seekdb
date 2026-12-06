@@ -1393,3 +1393,30 @@ ObServerBlockManager &ObServerBlockManager::get_instance() {
 
 } // namespace blocksstable
 } // namespace oceanbase
+
+namespace oceanbase::storage_io
+{
+
+int32_t prepare_primary_block_file(const ServiceHandle &service,
+                                   const PrimaryFilePreparation &options) noexcept
+{
+  char data_dir[common::OB_MAX_FILE_NAME_LENGTH];
+  char sstable_dir[common::OB_MAX_FILE_NAME_LENGTH];
+  const auto copy_path = [](rust::Slice<const uint8_t> src, char *dst, size_t capacity) {
+    if (src.empty() || src.size() >= capacity || memchr(src.data(), '\0', src.size()) != nullptr) {
+      return false;
+    }
+    memcpy(dst, src.data(), src.size());
+    dst[src.size()] = '\0';
+    return true;
+  };
+  if (!copy_path(options.data_dir, data_dir, sizeof(data_dir)) ||
+      !copy_path(options.sstable_dir, sstable_dir, sizeof(sstable_dir))) {
+    return common::OB_INVALID_ARGUMENT;
+  }
+  return OB_SERVER_BLOCK_MGR.prepare_file(service, data_dir, sstable_dir,
+      options.block_size, options.initial_size, options.disk_percentage,
+      options.io_threads, options.io_depth);
+}
+
+} // namespace oceanbase::storage_io

@@ -95,6 +95,21 @@ pub mod ffi {
         statistics_lanes: usize,
     }
 
+    struct PrimaryFilePreparation<'a> {
+        data_dir: &'a [u8],
+        sstable_dir: &'a [u8],
+        block_size: i64,
+        initial_size: i64,
+        disk_percentage: i64,
+        io_threads: usize,
+        io_depth: usize,
+    }
+
+    struct PrimaryFileStartup {
+        io_error: i32,
+        engine_error: i32,
+    }
+
     enum BlockCode {
         Ok,
         InvalidArgument,
@@ -220,8 +235,13 @@ pub mod ffi {
 
     unsafe extern "C++" {
         include!("rust/storage-io/include/callback_adapter.h");
+        include!("rust/storage-io/include/physical_files.h");
         type CallbackAdapter;
         fn process(self: Pin<&mut CallbackAdapter>, bytes: &[u8]) -> Result<i32>;
+        fn prepare_primary_block_file(
+            service: &ServiceHandle,
+            options: &PrimaryFilePreparation<'_>,
+        ) -> i32;
     }
 
     extern "Rust" {
@@ -380,6 +400,12 @@ pub mod ffi {
         type Request;
         fn new_service_handle() -> Box<ServiceHandle>;
         fn prepare_service(self: &ServiceHandle, config: &RuntimeConfig) -> i32;
+        fn prepare_primary_files(
+            self: &ServiceHandle,
+            server_memory_bytes: u64,
+            statistics_lanes: usize,
+            file: &PrimaryFilePreparation<'_>,
+        ) -> PrimaryFileStartup;
         fn activate_service(self: &ServiceHandle) -> i32;
         fn configure_resources(
             self: &ServiceHandle,
