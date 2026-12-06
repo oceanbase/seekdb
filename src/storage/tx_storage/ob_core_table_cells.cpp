@@ -44,6 +44,7 @@
 #include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "rust/config.h"
 #include "rust/table_access.h"
+#include "storage/tx/ob_id_service.h"
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_i_lob_read_service.h"
@@ -1541,6 +1542,25 @@ struct EngineTransaction::State
 
 EngineTransaction::EngineTransaction(std::unique_ptr<State> state) : state_(std::move(state)) {}
 EngineTransaction::~EngineTransaction() = default;
+
+int32_t prepare_next_transaction_id(bool &ready) noexcept
+{
+  int ret = OB_SUCCESS;
+  ready = false;
+  transaction::ObIDService *service = nullptr;
+  if (OB_FAIL(transaction::ObIDService::get_id_service(
+      transaction::ObIDService::TransIDService, service))) {
+  } else if (OB_ISNULL(service)) {
+    ret = OB_NOT_INIT;
+  } else {
+    ret = service->prepare_next_number(0);
+    ready = OB_SUCCESS == ret;
+    if (OB_EAGAIN == ret) {
+      ret = OB_SUCCESS;
+    }
+  }
+  return ret;
+}
 
 std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept
 {

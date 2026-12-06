@@ -13,18 +13,24 @@
 // limitations under the License.
 
 use std::pin::Pin;
+use std::time::{Duration, Instant};
 
-use crate::bridge::ffi::CatalogBootstrap;
+use crate::bridge::ffi::{prepare_next_transaction_id, CatalogBootstrap};
 use crate::{checked, Error, Result};
 
 pub(crate) fn bootstrap_system_catalog(
     storage: Pin<&mut CatalogBootstrap>,
     initial_version: i64,
+    timeout_us: i64,
 ) -> i32 {
-    initialize(storage, initial_version).map_or_else(Error::code, |()| 0)
+    initialize(storage, initial_version, timeout_us).map_or_else(Error::code, |()| 0)
 }
 
-fn initialize(mut storage: Pin<&mut CatalogBootstrap>, initial_version: i64) -> Result<()> {
+fn initialize(
+    mut storage: Pin<&mut CatalogBootstrap>,
+    initial_version: i64,
+    timeout_us: i64,
+) -> Result<()> {
     const ALREADY_INITIALIZED: i32 = -4005;
     let mut version = 0;
     checked(storage.as_mut().read_catalog_version(&mut version))?;
@@ -32,6 +38,7 @@ fn initialize(mut storage: Pin<&mut CatalogBootstrap>, initial_version: i64) -> 
         return Err(Error::Engine(ALREADY_INITIALIZED));
     }
 
+    wait_for_transaction_id(timeout_us)?;
     checked(storage.as_mut().create_core_tablets())?;
     checked(storage.as_mut().enter_catalog_bootstrap())?;
     checked(storage.as_mut().seed_global_catalog())?;
@@ -45,4 +52,25 @@ fn initialize(mut storage: Pin<&mut CatalogBootstrap>, initial_version: i64) -> 
 
     checked(storage.as_mut().seed_runtime_catalog())?;
     checked(storage.refresh_system_catalog())
+}
+
+fn wait_for_transaction_id(timeout_us: i64) -> Result<()> {
+    const RETRY_INTERVAL: Duration = Duration::from_millis(1);
+    const TIMEOUT: i32 = -4012;
+    let timeout = u64::try_from(timeout_us)
+        .map(Duration::from_micros)
+        .map_err(|_| Error::InvalidArgument)?;
+    let started = Instant::now();
+    loop {
+        let mut ready = false;
+        checked(prepare_next_transaction_id(&mut ready))?;
+        if ready {
+            return Ok(());
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(Error::Engine(TIMEOUT));
+        }
+        std::thread::sleep(remaining.min(RETRY_INTERVAL));
+    }
 }

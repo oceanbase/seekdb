@@ -29,6 +29,8 @@ class ObTxReadSnapshot;
 
 namespace oceanbase::table_access
 {
+
+int32_t prepare_next_transaction_id(bool &ready) noexcept;
 struct CatalogRowBatch;
 struct WriteProjection;
 struct ColumnName;

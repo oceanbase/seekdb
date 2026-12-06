@@ -180,7 +180,8 @@ int ObBootstrap::execute_bootstrap(share::DdlJournalVersions &operation_versions
   BOOTSTRAP_LOG(INFO, "start do execute_bootstrap");
   table_access::CatalogBootstrap storage(*this, operation_versions);
   int ret = storage.valid()
-      ? table_access::bootstrap_system_catalog(storage, OB_CORE_SCHEMA_VERSION)
+      ? table_access::bootstrap_system_catalog(
+          storage, OB_CORE_SCHEMA_VERSION, config::internal_sql_execute_timeout())
       : OB_ALLOCATE_MEMORY_FAILED;
   if (OB_SUCC(ret)) {
     MANAGEMENT_EVENT_ADD("bootstrap", "bootstrap_succeed");

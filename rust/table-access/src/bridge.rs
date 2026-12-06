@@ -717,6 +717,7 @@ pub(crate) mod ffi {
             self: &'a IndexProbe, position: i64, slot: i64, result: &mut PhysicalIndexCell<'a>,
         ) -> i32;
         type EngineTransaction;
+        fn prepare_next_transaction_id(ready: &mut bool) -> i32;
         type TransactionSlot;
         #[namespace = "oceanbase::transaction"]
         type ObTxDesc;
@@ -825,7 +826,9 @@ pub(crate) mod ffi {
         fn reserve_storage_snapshot() -> Box<SnapshotPin>;
         fn set_snapshot(self: &mut SnapshotPin, scn: i64);
         fn minimum_storage_snapshot() -> i64;
-        fn bootstrap_system_catalog(storage: Pin<&mut CatalogBootstrap>, initial_version: i64) -> i32;
+        fn bootstrap_system_catalog(
+            storage: Pin<&mut CatalogBootstrap>, initial_version: i64, timeout_us: i64,
+        ) -> i32;
         fn compare_index_cells(left: &[PhysicalIndexCell], right: &[PhysicalIndexCell], cmp: &mut i32) -> i32;
         fn seek_index_position(
             probe: &IndexProbe, key: &[PhysicalIndexCell], start: i64, end: i64, upper: bool, position: &mut i64,
