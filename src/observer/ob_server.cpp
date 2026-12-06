@@ -431,7 +431,7 @@ static int check_need_initialize(const char *base_dir, const char *data_dir, con
   if (OB_FAIL(data_file.assign_fmt("%s/%s/%s", data_dir, BLOCK_SSTBALE_DIR_NAME, BLOCK_SSTBALE_FILE_NAME))) {
     return ret;
   }
-  const auto layout = storage_io::probe_startup_layout(
+  auto layout = storage_io::probe_startup_layout(
       {reinterpret_cast<const uint8_t *>(data_file.ptr()), static_cast<size_t>(data_file.length())},
       {reinterpret_cast<const uint8_t *>(redo_dir), strlen(redo_dir)});
   if (layout.mode == storage_io::StartupLayoutMode::IoFailure) {
