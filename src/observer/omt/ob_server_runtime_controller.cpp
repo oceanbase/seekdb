@@ -1296,10 +1296,12 @@ int ObServer::obs_init_modules()
       mods_storage_meta_mem_mgr_->get_t3m_limit_calculator()))) {
     SERVER_LOG(WARN, "mods_resource_limit_calculator_ fail", KR(ret));
   }
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret) && OB_FAIL(pl_engine_.init(
       sql_proxy_, *this, *mods_resource_limit_calculator_))) {
     SERVER_LOG(WARN, "pl_engine_ init failed", KR(ret));
   }
+#endif
   if (OB_SUCC(ret) && OB_FAIL(ObGlobalIteratorPool::server_module_init(mods_global_iterator_pool_))) { SERVER_LOG(WARN, "mods_global_iterator_pool_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(common::ObRbMemMgr::server_module_init(mods_rb_mem_mgr_))) { SERVER_LOG(WARN, "mods_rb_mem_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObPluginVectorIndexService::server_module_init(

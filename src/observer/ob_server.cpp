@@ -783,9 +783,7 @@ int ObServer::init(const ObServerOptions &opts)
     if (OB_SUCC(ret) && OB_FAIL(init_sql())) {
       LOG_ERROR("init sql failed", KR(ret));
     }
-    if (OB_SUCC(ret) && OB_FAIL(init_pl())) {
-      LOG_ERROR("init pl failed", K(ret));
-    } else if (OB_FAIL(tablet_operator_.init(&local_store_))) {
+    if (OB_SUCC(ret) && OB_FAIL(tablet_operator_.init(&local_store_))) {
       LOG_ERROR("tablet table operator init failed", KR(ret));
     }
     if (OB_SUCC(ret) && OB_FAIL(init_autoincrement_service())) {
@@ -969,9 +967,11 @@ void ObServer::destroy()
     session_mgr_.destroy();
     FLOG_INFO("session manager destroyed");
 
+#if !defined(__linux__) || defined(__ANDROID__)
     FLOG_INFO("begin to destroy pl engine");
     pl_engine_.destory();
     FLOG_INFO("pl engine destroyed");
+#endif
 
     FLOG_INFO("begin to destroy disk usage report task");
     disk_usage_report_task_.destroy();
@@ -2187,13 +2187,6 @@ int ObServer::init_sql()
     LOG_ERROR("init sql fail", KR(ret));
   }
   return ret;
-}
-
-int ObServer::init_pl()
-{
-  // PL requires runtime-owned adapters and is initialized atomically from
-  // obs_init_modules() after those dependencies are ready.
-  return OB_SUCCESS;
 }
 
 int ObServer::init_global_context()

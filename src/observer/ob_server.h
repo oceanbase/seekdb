@@ -35,7 +35,9 @@
 #include "sql/session/ob_user_resource_mgr.h"
 #include "data_plane/ob_i_memory_pressure_service.h"
 
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "pl/ob_pl.h"
+#endif
 
 
 #include "rootserver/ob_local_management_service.h"
@@ -313,7 +315,6 @@ private:
   int init_ob_service(bool need_bootstrap);
   int init_local_management_service(const bool need_bootstrap);
   int init_sql();
-  int init_pl();
   int init_global_context();
   int parse_role(const ObServerOptions &opts);
   int init_px_target_mgr();
@@ -374,10 +375,9 @@ private:
   ObSchemaRefreshSchedulerAdapter *schema_refresh_scheduler_;
   rootserver::ObMaxIdCacheAdapter *max_id_cache_adapter_;
 
-  // The SQL Engine
-
-  // The PL Engine
+#if !defined(__linux__) || defined(__ANDROID__)
   pl::ObPL pl_engine_;
+#endif
 
   // Shared process-local persistent store
   share::LocalStore local_store_;
