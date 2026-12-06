@@ -1152,10 +1152,12 @@ template<typename BtreeKey, typename BtreeVal>
 int BtreeIterator<BtreeKey, BtreeVal>::set_key_range(const BtreeKey min_key,
                                                      const bool start_exclude,
                                                      const BtreeKey max_key,
-                                                     const bool end_exclude)
+                                                     const bool end_exclude,
+                                                     const bool native_index_order)
 {
   int ret = OB_SUCCESS;
   int cmp = 0;
+  iter_->get_comp().native_index_order_ = native_index_order;
   ret = iter_->get_comp().compare(max_key, min_key, cmp);
   scan_backward_ = (cmp < 0);
   start_key_ = min_key;
@@ -1650,12 +1652,12 @@ int ObKeyBtree<BtreeKey, BtreeVal>::get(const BtreeKey key, BtreeVal &value, Btr
 
 template<typename BtreeKey, typename BtreeVal>
 int ObKeyBtree<BtreeKey, BtreeVal>::set_key_range(BtreeIterator &iter, const BtreeKey min_key, const bool start_exclude,
-                              const BtreeKey max_key, const bool end_exclude) const
+                              const BtreeKey max_key, const bool end_exclude, const bool native_index_order) const
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(iter.init(*this))) {
     // do nothing
-  } else if (OB_FAIL(iter.set_key_range(min_key, start_exclude, max_key, end_exclude))) {
+  } else if (OB_FAIL(iter.set_key_range(min_key, start_exclude, max_key, end_exclude, native_index_order))) {
     // do nothing
   }
   return ret;

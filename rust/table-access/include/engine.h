@@ -36,11 +36,30 @@ struct WriteField;
 struct ObjectLockOwner;
 struct ObjectLockKey;
 struct ReadKey;
+struct PhysicalIndexCell;
 struct RowVisitor;
 struct WriteTransaction;
 using TransactionSlot = std::optional<rust::Box<WriteTransaction>>;
 int32_t install_transaction(TransactionSlot &slot, rust::Box<WriteTransaction> owner) noexcept;
 uint64_t first_mapped_tablet_id() noexcept;
+
+// Supplies keys from the pinned ordered node for a single synchronous seek.
+// A returned slice may refer to decoder scratch until the next probe.
+class IndexProbe
+{
+public:
+  using Reader = int32_t (*)(void *, int64_t, int64_t, PhysicalIndexCell &) noexcept;
+
+  IndexProbe(void *context, Reader reader) noexcept : context_(context), reader_(reader) {}
+  int32_t read_index_cell(int64_t position, int64_t slot, PhysicalIndexCell &out) const noexcept
+  {
+    return reader_(context_, position, slot, out);
+  }
+
+private:
+  void *context_;
+  Reader reader_;
+};
 
 class EngineCell
 {

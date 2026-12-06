@@ -153,7 +153,7 @@ public:
   int create_btree_kv(const ObMemtableKey *parameter_key, const ObMvccRowCreator &row_creator, ObMvccRow *&row);
   // scan() will use the btree to support fast range query
   int scan(const ObMemtableKey *start_key, const bool start_exclude, const ObMemtableKey *end_key,
-           const bool end_exclude, ObIQueryEngineIterator *&ret_iter);
+           const bool end_exclude, ObIQueryEngineIterator *&ret_iter, bool native_index_order = false);
   void revert_iter(ObIQueryEngineIterator *iter);
 
 

@@ -14,6 +14,8 @@
 
 //! The synchronous storage contract for ordinary rows and local index keys.
 
+pub mod index_search;
+
 /// A physical field read from a pinned row or supplied as part of a row image.
 /// A byte slice is valid only while its row or caller-owned buffer is borrowed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -215,7 +215,8 @@ int ObQueryEngine::scan(const ObMemtableKey *start_key,
                         const bool start_exclude,
                         const ObMemtableKey *end_key,
                         const bool end_exclude,
-                        ObIQueryEngineIterator *&ret_iter)
+                        ObIQueryEngineIterator *&ret_iter,
+                        const bool native_index_order)
 {
   int ret = OB_SUCCESS;
   Iterator<BtreeIterator> *iter = nullptr;
@@ -240,7 +241,7 @@ int ObQueryEngine::scan(const ObMemtableKey *start_key,
     iter->reset();
     if (OB_FAIL(keybtree_.set_key_range(iter->get_read_handle(),
                                         scan_start_key_wrapper, start_exclude,
-                                        scan_end_key_wrapper, end_exclude))) {
+                                        scan_end_key_wrapper, end_exclude, native_index_order))) {
       ret = OB_ERR_UNEXPECTED;
       TRANS_LOG(ERROR, "set key range to btree scan handle fail", KR(ret));
     }

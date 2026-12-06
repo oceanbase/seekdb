@@ -17,14 +17,21 @@
 #ifndef __OCEANBASE_KEYBTREE_DEPS_H_
 #define __OCEANBASE_KEYBTREE_DEPS_H_
 
+#include <type_traits>
 #include "lib/ob_abort.h"
 #include "lib/allocator/ob_retire_station.h"
 #include "lib/function/ob_function.h"
+#include "storage/access/ob_index_position.h"
 
 #define BTREE_ASSERT(x) if (OB_UNLIKELY(!(x))) { ob_abort(); }
 
 namespace oceanbase
 {
+namespace memtable
+{
+class ObStoreRowkeyWrapper;
+}
+
 namespace keybtree
 {
 
@@ -52,8 +59,15 @@ enum
 template<typename BtreeKey, typename BtreeVal>
 struct CompHelper
 {
+  bool native_index_order_ = false;
+
   OB_INLINE int compare(const BtreeKey &search_key, const BtreeKey &idx_key, int &cmp) const
   {
+    if constexpr (std::is_same_v<BtreeKey, memtable::ObStoreRowkeyWrapper>) {
+      if (native_index_order_) {
+        return storage::compare_memtable_index_keys(*search_key.get_rowkey(), *idx_key.get_rowkey(), cmp);
+      }
+    }
     return search_key.compare(idx_key, cmp);
   }
 };
@@ -296,6 +310,21 @@ protected:
       end = size();
     }
     is_equal = false;
+    if constexpr (std::is_same_v<BtreeKey, memtable::ObStoreRowkeyWrapper>) {
+      if (nh.native_index_order_) {
+        struct NodeView
+        {
+          const BtreeNode *node;
+          MultibitSet *index;
+        };
+        const NodeView view{this, index};
+        const auto read = [](const void *opaque, const int64_t slot) noexcept {
+          const auto &view = *static_cast<const NodeView *>(opaque);
+          return view.node->get_key(static_cast<int>(slot), view.index).get_rowkey();
+        };
+        return storage::seek_memtable_index_node(&view, read, *key.get_rowkey(), end, pos, is_equal);
+      }
+    }
     while (OB_SUCC(ret) && start < end && !is_equal) {
       int mid = start + (end - start) / 2;
       BtreeKey &mid_key = get_key(mid, index);

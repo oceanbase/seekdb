@@ -15,6 +15,8 @@
  */
 
 #include "ob_table_scan_range.h"
+#include "ob_index_position.h"
+#include "rust/table_access.h"
 
 namespace oceanbase
 {
@@ -23,6 +25,96 @@ using namespace common;
 using namespace blocksstable;
 namespace storage
 {
+
+namespace
+{
+using table_access::PhysicalIndexCell;
+using table_access::PhysicalIndexKind;
+
+int memtable_key_cell(const ObStoreRowkey &key, const int64_t slot, PhysicalIndexCell &out) noexcept
+{
+  out = {PhysicalIndexKind::Null, 0, {}};
+  if (key.is_min() || key.is_max()) {
+    out.kind = key.is_min() ? PhysicalIndexKind::Minimum : PhysicalIndexKind::Maximum;
+    return OB_SUCCESS;
+  } else if (slot < 0 || slot >= key.get_obj_cnt()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  const ObObj &obj = key.get_obj_ptr()[slot];
+  if (obj.is_min_value() || obj.is_max_value()) {
+    out.kind = obj.is_min_value() ? PhysicalIndexKind::Minimum : PhysicalIndexKind::Maximum;
+  } else if (obj.is_null()) {
+  } else if (obj.is_integer_type()) {
+    out.kind = PhysicalIndexKind::Signed;
+    out.signed = obj.get_int();
+  } else if (obj.is_string_type()
+             && (obj.get_collation_type() == CS_TYPE_BINARY || obj.get_collation_type() == CS_TYPE_UTF8MB4_GENERAL_CI)) {
+    out.kind = obj.get_collation_type() == CS_TYPE_BINARY
+        ? PhysicalIndexKind::Binary : PhysicalIndexKind::Utf8mb4GeneralCi;
+    const ObString bytes = obj.get_string();
+    if (!bytes.empty()) {
+      out.bytes = {reinterpret_cast<const uint8_t *>(bytes.ptr()), static_cast<size_t>(bytes.length())};
+    }
+  } else {
+    return OB_NOT_SUPPORTED;
+  }
+  return OB_SUCCESS;
+}
+
+struct MemtableIndexProbe
+{
+  const void *node;
+  MemtableIndexKeyReader read;
+
+  static int32_t get(void *context, const int64_t position, const int64_t slot, PhysicalIndexCell &out) noexcept
+  {
+    const auto &probe = *static_cast<MemtableIndexProbe *>(context);
+    const ObStoreRowkey *key = probe.read(probe.node, position);
+    return nullptr == key ? OB_ERR_UNEXPECTED : memtable_key_cell(*key, slot, out);
+  }
+};
+} // namespace
+
+int compare_memtable_index_keys(const ObStoreRowkey &left, const ObStoreRowkey &right, int &cmp)
+{
+  int ret = OB_SUCCESS;
+  PhysicalIndexCell lhs[2];
+  PhysicalIndexCell rhs[2];
+  for (int64_t i = 0; OB_SUCC(ret) && i < 2; ++i) {
+    if (OB_FAIL(memtable_key_cell(left, i, lhs[i]))) {
+    } else if (OB_FAIL(memtable_key_cell(right, i, rhs[i]))) {
+    }
+  }
+  return OB_SUCCESS == ret ? table_access::compare_index_cells({lhs, 2}, {rhs, 2}, cmp) : ret;
+}
+
+int seek_memtable_index_node(const void *node, MemtableIndexKeyReader read, const ObStoreRowkey &bound,
+    const int64_t count, int &position, bool &equal)
+{
+  int ret = OB_SUCCESS;
+  int64_t result = 0;
+  PhysicalIndexCell key[2];
+  MemtableIndexProbe context{node, read};
+  const table_access::IndexProbe probe(&context, MemtableIndexProbe::get);
+  if (OB_FAIL(memtable_key_cell(bound, 0, key[0]))) {
+  } else if (OB_FAIL(memtable_key_cell(bound, 1, key[1]))) {
+  } else if (OB_FAIL(table_access::seek_index_position(probe, {key, 2}, 0, count, true, result))) {
+  } else {
+    position = static_cast<int>(result);
+    equal = false;
+    if (result > 0) {
+      const ObStoreRowkey *previous = read(node, result - 1);
+      int cmp = 0;
+      if (OB_ISNULL(previous)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(compare_memtable_index_keys(*previous, bound, cmp))) {
+      } else {
+        equal = (cmp == 0);
+      }
+    }
+  }
+  return ret;
+}
 
 ObTableScanRange::ObTableScanRange()
   : rowkeys_(),
@@ -238,6 +330,7 @@ int ObTableScanRange::init_datum_range(const DatumScanRange &source, const uint6
   range.end_key_ = ObDatumRowkey(source.end_, source.count_);
   range.set_left_closed();
   range.set_right_closed();
+  range.set_native_index_order();
   // The memtable tree still consumes its native store-rowkey representation.
   const int ret = range.prepare_memtable_readable(read_info.get_columns_desc(), *allocator_);
   return OB_SUCCESS == ret ? ranges_.push_back(range) : ret;

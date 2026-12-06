@@ -13,14 +13,104 @@
 // limitations under the License.
 
 use crate::catalog::TabletMappings;
+use crate::physical::{Cell, index_search::{self, Bound, ColumnOrder, Datum}};
 use crate::read::RowVisitor;
 use crate::{
     checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
 };
 use std::pin::Pin;
+use std::cmp::Ordering;
+
+fn index_datum<'a>(cell: &ffi::PhysicalIndexCell<'a>) -> Option<(Datum<'a>, Option<ColumnOrder>)> {
+    use ffi::PhysicalIndexKind as Kind;
+    Some(match cell.kind {
+        Kind::Minimum => (Datum::Minimum, None),
+        Kind::Null => (Datum::Value(Cell::Null), None),
+        Kind::Signed => (Datum::Value(Cell::Signed(cell.signed)), Some(ColumnOrder::Signed)),
+        Kind::Binary => (Datum::Value(Cell::Bytes(cell.bytes)), Some(ColumnOrder::Binary)),
+        Kind::Utf8mb4GeneralCi => (Datum::Value(Cell::Bytes(cell.bytes)), Some(ColumnOrder::Utf8mb4GeneralCi)),
+        Kind::Maximum => (Datum::Maximum, None),
+        _ => return None,
+    })
+}
+
+fn compare_index_cell(left: &ffi::PhysicalIndexCell<'_>, right: &ffi::PhysicalIndexCell<'_>) -> Option<Ordering> {
+    let (left, left_order) = index_datum(left)?;
+    let (right, right_order) = index_datum(right)?;
+    if matches!((left_order, right_order), (Some(left), Some(right)) if left != right) {
+        return None;
+    }
+    index_search::compare_datum(left_order.or(right_order).unwrap_or(ColumnOrder::Signed), left, right)
+}
+
+fn compare_index_cells(left: &[ffi::PhysicalIndexCell<'_>], right: &[ffi::PhysicalIndexCell<'_>], cmp: &mut i32) -> i32 {
+    if left.len() != right.len() {
+        return Error::InvalidArgument.code();
+    }
+    for (left, right) in left.iter().zip(right) {
+        match compare_index_cell(left, right) {
+            None => return Error::InvalidData.code(),
+            Some(Ordering::Equal) => {}
+            Some(ordering) => {
+                *cmp = ordering as i32;
+                return 0;
+            }
+        }
+    }
+    *cmp = 0;
+    0
+}
+
+fn seek_index_position(
+    probe: &ffi::IndexProbe, key: &[ffi::PhysicalIndexCell<'_>], start: i64, end: i64,
+    upper: bool, position: &mut i64,
+) -> i32 {
+    if key.is_empty() || start < 0 || end < start {
+        return Error::InvalidArgument.code();
+    }
+    let bound = if upper { Bound::Upper } else { Bound::Lower };
+    let result = index_search::locate_bound(start as usize..end as usize, bound, |position| {
+        for (slot, key) in key.iter().enumerate() {
+            let mut cell = ffi::PhysicalIndexCell { kind: ffi::PhysicalIndexKind::Null, signed: 0, bytes: &[] };
+            // The host node remains pinned for this call. Borrowed decoder
+            // bytes are compared before the next slot or position is read.
+            let code = unsafe { probe.read_index_cell(position as i64, slot as i64, &mut cell) };
+            if code != 0 {
+                return Err(code);
+            }
+            match compare_index_cell(&cell, key).ok_or_else(|| Error::InvalidData.code())? {
+                Ordering::Equal => {}
+                ordering => return Ok(ordering),
+            }
+        }
+        Ok(Ordering::Equal)
+    });
+    match result {
+        Ok(result) => {
+            *position = result as i64;
+            0
+        }
+        Err(code) => code,
+    }
+}
 
 #[cxx::bridge(namespace = "oceanbase::table_access")]
 pub(crate) mod ffi {
+    enum PhysicalIndexKind {
+        Minimum,
+        Null,
+        Signed,
+        Binary,
+        Utf8mb4GeneralCi,
+        Maximum,
+    }
+
+    struct PhysicalIndexCell<'a> {
+        kind: PhysicalIndexKind,
+        signed: i64,
+        bytes: &'a [u8],
+    }
+
     enum KeyKind {
         WholeTable,
         IntegerPrefix,
@@ -565,6 +655,10 @@ pub(crate) mod ffi {
         fn consume(self: &TimeZoneSink, record: &TimeZoneTransition) -> i32;
 
         include!("rust/table-access/include/engine.h");
+        type IndexProbe;
+        unsafe fn read_index_cell<'a>(
+            self: &'a IndexProbe, position: i64, slot: i64, result: &mut PhysicalIndexCell<'a>,
+        ) -> i32;
         type EngineTransaction;
         type TransactionSlot;
         #[namespace = "oceanbase::transaction"]
@@ -670,6 +764,10 @@ pub(crate) mod ffi {
         fn next_timestamp(self: Pin<&mut TimestampSource>, value: &mut u64) -> i32;
     }
     extern "Rust" {
+        fn compare_index_cells(left: &[PhysicalIndexCell], right: &[PhysicalIndexCell], cmp: &mut i32) -> i32;
+        fn seek_index_position(
+            probe: &IndexProbe, key: &[PhysicalIndexCell], start: i64, end: i64, upper: bool, position: &mut i64,
+        ) -> i32;
         type TabletMappings;
         fn new_tablet_mappings() -> Box<TabletMappings>;
         fn lookup_table(self: &mut TabletMappings, tablet: u64, table: &mut u64) -> i32;

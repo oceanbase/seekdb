@@ -189,7 +189,8 @@ public:
   int set_key_range(const BtreeKey min_key,
                     const bool start_exclude,
                     const BtreeKey max_key,
-                    const bool end_exclude);
+                    const bool end_exclude,
+                    const bool native_index_order = false);
   int get_next(BtreeKey &key, BtreeVal &val);
   bool is_reverse_scan() const { return scan_backward_; }
   bool is_iter_end() const { return is_iter_end_; }
@@ -291,7 +292,7 @@ public:
   int get(const BtreeKey key, BtreeVal &value);
   int get(const BtreeKey key, BtreeVal &value, BtreeKey &copy_inner_key);
   int set_key_range(BtreeIterator &iter, const BtreeKey min_key, const bool start_exclude,
-                    const BtreeKey max_key, const bool end_exclude) const;
+                    const BtreeKey max_key, const bool end_exclude, const bool native_index_order = false) const;
   int set_key_range(BtreeRawIterator &handle, const BtreeKey min_key, const bool start_exclude,
                     const BtreeKey max_key, bool end_exclude) const;
   BtreeNode *alloc_node();

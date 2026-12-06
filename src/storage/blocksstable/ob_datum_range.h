@@ -55,6 +55,8 @@ public:
   OB_INLINE void set_right_closed() { border_flag_.set_inclusive_end(); }
   OB_INLINE void set_whole_range();
   OB_INLINE bool is_whole_range() const { return start_key_.is_min_rowkey() && end_key_.is_max_rowkey(); }
+  OB_INLINE bool has_native_index_order() const { return native_index_order_; }
+  OB_INLINE void set_native_index_order() { native_index_order_ = 1; }
   OB_INLINE int is_single_rowkey(const ObStorageDatumUtils &datum_utils, bool &is_single) const;
   OB_INLINE void change_boundary(const ObDatumRowkey &rowkey, bool is_reverse);
   OB_INLINE int from_range(const common::ObStoreRange &range, ObIAllocator &allocator);
@@ -85,7 +87,8 @@ public:
     struct {
       int64_t group_idx_: 32;
       int64_t index_ordered_idx_ : 16;  // used for keep order of global index lookup
-      int64_t reserved_: 16;
+      uint64_t native_index_order_: 1;
+      int64_t reserved_: 15;
     };
   };
   //TODO maybe we should use a new border flag

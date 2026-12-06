@@ -357,7 +357,7 @@ int ObMvccRowIterator::init(
   if (OB_FAIL(query_engine.scan(
       range.start_key_,  !range.border_flag_.inclusive_start(),
       range.end_key_,    !range.border_flag_.inclusive_end(),
-      query_engine_iter_))) {
+      query_engine_iter_, range.native_index_order_))) {
   } else {
     ctx_ = &ctx;
     query_flag_ = query_flag;

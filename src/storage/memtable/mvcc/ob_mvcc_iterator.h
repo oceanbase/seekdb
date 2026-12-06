@@ -40,6 +40,7 @@ struct ObMvccScanRange
   common::ObBorderFlag border_flag_;
   ObMemtableKey *start_key_;
   ObMemtableKey *end_key_;
+  bool native_index_order_;
 
   ObMvccScanRange()
   {
@@ -51,6 +52,7 @@ struct ObMvccScanRange
     border_flag_.set_data(0);
     start_key_ = NULL;
     end_key_ = NULL;
+    native_index_order_ = false;
   }
 
   bool is_valid() const

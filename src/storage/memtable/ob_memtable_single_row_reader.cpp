@@ -115,6 +115,7 @@ int ObMemtableSingleRowReader::init_a_new_range(const ObDatumRange &new_range_to
     mvcc_scan_range.border_flag_ = real_range.get_border_flag();
     mvcc_scan_range.start_key_ = start_key;
     mvcc_scan_range.end_key_ = end_key;
+    mvcc_scan_range.native_index_order_ = real_range.has_native_index_order();
     row_iter_.reset();
     if (OB_FAIL(mvcc_engine.scan(context_->store_ctx_->mvcc_acc_ctx_,
                                  context_->query_flag_,
