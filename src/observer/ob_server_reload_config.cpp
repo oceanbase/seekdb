@@ -17,6 +17,9 @@
 #define USING_LOG_PREFIX SERVER
 
 #include "rust/config.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "rust/sql_nio.h"
+#endif
 #include "ob_server_reload_config.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"  // previously hidden behind the allocator_mgr.h include chain, make the dependency explicit
 #include "share/rc/ob_server_runtime.h"
@@ -58,8 +61,14 @@ int ObServerReloadConfig::operator()()
     }
     if (OB_TMP_FAIL(OBSERVER.reload_config())) {
     }
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (!oceanbase::nio::reload_native_listener()) {
+      LOG_WARN("invalid TCP keepalive parameters");
+    }
+#else
     if (OB_TMP_FAIL(OBSERVER.get_net_frame().reload_config())) {
     }
+#endif
 
   }
   {

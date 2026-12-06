@@ -26,6 +26,7 @@ memory-transport = []
 [dependencies]
 cxx = "1"
 compression = { path = "../compression" }
+config = { path = "../config" }
 sql-binding = { path = "../sql-binding" }
 # Direct-indexed storage for the reactor's mio Token -> connection hot table.
 slab = "0.4"

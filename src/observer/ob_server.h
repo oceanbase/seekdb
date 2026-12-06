@@ -64,7 +64,11 @@
 #include "observer/ob_signal_handle.h"
 #include "observer/ob_internal_table_refresh_adapter.h"
 #include "observer/ob_ls_runtime_adapter.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "observer/ob_srv_xlator.h"
+#else
 #include "observer/ob_srv_network_frame.h"
+#endif
 #include "observer/ob_service.h"
 #include "observer/ob_server_reload_config.h"
 #include "storage/meta_store/ob_startup_accel_task_handler.h"
@@ -281,7 +285,17 @@ public:
   const common::ObAddr &get_self() const { return self_addr_; }
   const ObGlobalContext &get_gctx() const { return gctx_; }
   ObGlobalContext &get_gctx() { return gctx_; }
+  rpc::frame::ObReqTranslator &get_task_translator()
+  {
+#if defined(__linux__) && !defined(__ANDROID__)
+    return task_translator_;
+#else
+    return net_frame_.get_xlator();
+#endif
+  }
+#if !defined(__linux__) || defined(__ANDROID__)
   ObSrvNetworkFrame& get_net_frame() { return net_frame_; }
+#endif
 
   int reload_config();
   bool is_log_dir_empty() const { return is_log_dir_empty_; }
@@ -291,6 +305,7 @@ public:
 private:
   int stop();
   int wait_no_client();
+  void stop_sql_listener();
 
 private:
   ObServer();
@@ -359,8 +374,11 @@ private:
 #ifdef _WIN32
   HANDLE clients_h_ = INVALID_HANDLE_VALUE;
 #endif
-  // The network framework in OceanBase is all defined at ObServerNetworkFrame.
+#if defined(__linux__) && !defined(__ANDROID__)
+  ObSrvXlator task_translator_;
+#else
   ObSrvNetworkFrame net_frame_;
+#endif
 
 
   common::ObMySQLProxy sql_proxy_;

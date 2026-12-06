@@ -1112,7 +1112,9 @@ int ObServer::obs_construct_modules()
         &vt_data_service_.get_vt_iter_factory().get_vt_iter_creator());
     ::oceanbase::share::bind_server_service<common::ObIVirtualTableScan>(
         &vt_data_service_);
+#if !defined(__linux__) || defined(__ANDROID__)
     ::oceanbase::share::bind_server_service<observer::ObSrvNetworkFrame>(&net_frame_);
+#endif
     ::oceanbase::share::bind_server_service<data_plane::ObIDiskReport>(
         &disk_usage_report_task_);
     ::oceanbase::share::bind_server_service<logservice::ObServerLogBlockMgr>(
@@ -1526,7 +1528,9 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(sql::ObSQLSessionMgr);
   UNBIND_SERVICE(omt::ObServerRuntimeController);
   UNBIND_SERVICE(observer::ObVTIterCreator);
+#if !defined(__linux__) || defined(__ANDROID__)
   UNBIND_SERVICE(observer::ObSrvNetworkFrame);
+#endif
   UNBIND_SERVICE(data_plane::ObIDiskReport);
   UNBIND_SERVICE(logservice::ObServerLogBlockMgr);
   UNBIND_SERVICE(sql::ObConnectResourceMgr);

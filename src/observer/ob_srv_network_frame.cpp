@@ -14,15 +14,13 @@
  * limitations under the License.
  */
 
+#if !defined(__linux__) || defined(__ANDROID__)
+
 #define USING_LOG_PREFIX SERVER
 #include "rust/config.h"
 #include "observer/ob_srv_network_frame.h"
 #include "rpc/obmysql/ob_sql_nio_server.h"
-#if defined(__linux__) && !defined(__ANDROID__)
-#include "lib/ob_running_mode.h"
-#else
 #include "observer/mysql/obsm_conn_callback.h"
-#endif
 
 
 using namespace oceanbase::rpc::frame;
@@ -33,11 +31,9 @@ using namespace oceanbase::obmysql;
 
 ObSrvNetworkFrame::ObSrvNetworkFrame(oceanbase::share::ObGlobalContext &gctx)
     : gctx_(gctx),
-      xlator_(gctx)
-#if !defined(__linux__) || defined(__ANDROID__)
-      , request_qhandler_(xlator_),
-        deliver_(request_qhandler_)
-#endif
+      xlator_(gctx),
+      request_qhandler_(xlator_),
+      deliver_(request_qhandler_)
 {}
 
 ObSrvNetworkFrame::~ObSrvNetworkFrame()
@@ -56,23 +52,16 @@ static int update_tcp_keepalive_parameters_for_sql_nio_server(int tcp_keepalive_
       || tcp_keepcnt > static_cast<int64_t>(UINT32_MAX)) {
     ret = OB_INVALID_CONFIG;
   } else {
-#if defined(__linux__) && !defined(__ANDROID__)
-    oceanbase::nio::configure_native_keepalive(tcp_keepalive_enabled != 0,
-        static_cast<uint32_t>(tcp_keepidle), static_cast<uint32_t>(tcp_keepintvl),
-        static_cast<uint32_t>(tcp_keepcnt));
-#else
     if (nullptr != global_sql_nio_server) {
       global_sql_nio_server->update_tcp_keepalive_params(
           tcp_keepalive_enabled, static_cast<uint32_t>(tcp_keepidle),
           static_cast<uint32_t>(tcp_keepintvl),
           static_cast<uint32_t>(tcp_keepcnt));
     }
-#endif
   }
   return ret;
 }
 
-#if !defined(__linux__) || defined(__ANDROID__)
 int ObSrvNetworkFrame::init()
 {
   int ret = OB_SUCCESS;
@@ -83,17 +72,12 @@ int ObSrvNetworkFrame::init()
   }
   return ret;
 }
-#endif
 
 void ObSrvNetworkFrame::destroy()
 {
-#if defined(__linux__) && !defined(__ANDROID__)
-  oceanbase::nio::stop_native_listener();
-#else
   if (NULL != obmysql::global_sql_nio_server) {
     obmysql::global_sql_nio_server->destroy();
   }
-#endif
 }
 
 int ObSrvNetworkFrame::start()
@@ -101,7 +85,6 @@ int ObSrvNetworkFrame::start()
   int ret = OB_SUCCESS;
   int mysql_port = static_cast<int>(config::mysql_port());
   const rust::String port_mode_value = config::mysql_port_mode();
-#if !defined(__linux__) || defined(__ANDROID__)
   const ObString port_mode(static_cast<int32_t>(port_mode_value.size()), port_mode_value.data());
   if (0 == port_mode.case_compare("random")) {
     mysql_port = 0;
@@ -114,13 +97,10 @@ int ObSrvNetworkFrame::start()
   obmysql::global_sql_nio_server =
       OB_NEW(obmysql::ObSqlNioServer, "SqlNio",
               obmysql::global_sm_conn_callback);
-#endif
   if (OB_FAIL(ret)) {
-#if !defined(__linux__) || defined(__ANDROID__)
   } else if (NULL == obmysql::global_sql_nio_server) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("allocate memory for global_sql_nio_server failed", K(ret));
-#endif
   } else {
     int sql_net_thread_count = (int)config::sql_net_thread_count();
     if (sql_net_thread_count == 0) {
@@ -132,23 +112,6 @@ int ObSrvNetworkFrame::start()
     }
     rust::String tls_version = config::sql_protocol_min_tls_version();
     const rust::String invited_names = config::ob_ssl_invited_common_names();
-#if defined(__linux__) && !defined(__ANDROID__)
-    const rust::String error = oceanbase::nio::start_native_listener(
-        mysql_port, rust::Str(port_mode_value.data(), port_mode_value.size()),
-        oceanbase::lib::use_ipv6(), max(1, sql_net_thread_count),
-        config::ssl_client_authentication(),
-        rust::Str(tls_version.data(), tls_version.size()),
-        rust::Slice<const uint8_t>(
-            reinterpret_cast<const uint8_t *>(invited_names.data()), invited_names.size()));
-    if (!error.empty()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("failed to start SQL listener", K(ret), K(mysql_port),
-          K(sql_net_thread_count), "error", ObString(error.size(), error.data()));
-    } else {
-      const uint16_t bound_tcp_port = oceanbase::nio::native_listener_port();
-      LOG_INFO("seekdb_nio (rust) started", K(mysql_port), K(bound_tcp_port), K(sql_net_thread_count));
-    }
-#else
     if (OB_FAIL(obmysql::global_sql_nio_server->start(
             mysql_port, &deliver_, sql_net_thread_count,
             config::ssl_client_authentication(),
@@ -157,7 +120,6 @@ int ObSrvNetworkFrame::start()
                 reinterpret_cast<const uint8_t *>(invited_names.data()), invited_names.size())))) {
       LOG_ERROR("failed to start SQL listener", K(ret), K(mysql_port), K(sql_net_thread_count));
     }
-#endif
     if (OB_SUCC(ret) && OB_FAIL(reload_config())) {
     }
   }
@@ -189,18 +151,14 @@ int ObSrvNetworkFrame::reload_config()
 
 void ObSrvNetworkFrame::wait()
 {
-#if !defined(__linux__) || defined(__ANDROID__)
   obmysql::global_sql_nio_server->wait();
-#endif
 }
 
 void ObSrvNetworkFrame::sql_nio_stop()
 {
-#if defined(__linux__) && !defined(__ANDROID__)
-  oceanbase::nio::stop_native_listener();
-#else
   if (NULL != obmysql::global_sql_nio_server) {
     obmysql::global_sql_nio_server->stop();
   }
-#endif
 }
+
+#endif

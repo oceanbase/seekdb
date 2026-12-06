@@ -84,7 +84,7 @@ int destroy_worker(ObThWorker *worker)
 }// end of namespace oceanbase
 
 ObThWorker::ObThWorker()
-    : procor_(ObServer::get_instance().get_net_frame().get_xlator(), ObServer::get_instance().get_self()),
+    : procor_(ObServer::get_instance().get_task_translator(), ObServer::get_instance().get_self()),
       is_inited_(false), runtime_(nullptr),
       run_cond_(),
       pause_flag_(false),

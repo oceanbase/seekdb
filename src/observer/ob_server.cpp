@@ -591,7 +591,11 @@ void ObServer::destroy_virtual_table_factory(
 ObServer::ObServer()
   : gctx_(GCTX),
     stop_(true), need_bootstrap_(false), has_stopped_(true), has_destroy_(false),
+#if defined(__linux__) && !defined(__ANDROID__)
+    task_translator_(gctx_),
+#else
     net_frame_(gctx_),
+#endif
     sql_proxy_(),
     reload_config_(gctx_), config_mgr_(reload_config_),
     timezone_mgr_(omt::ObTimezoneMgr::get_instance()),
@@ -893,9 +897,11 @@ void ObServer::destroy()
 
   if (!has_destroy_ && has_stopped_) {
 
+#if !defined(__linux__) || defined(__ANDROID__)
     FLOG_INFO("begin to destroy net frame");
     net_frame_.destroy();
     FLOG_INFO("net frame destroyed");
+#endif
 
 
     FLOG_INFO("begin to destroy OB_LOGGER");
@@ -1229,11 +1235,24 @@ int ObServer::start()
       FLOG_INFO("server metadata is ready");
     }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (OB_SUCC(ret)) {
+      const auto error = oceanbase::nio::start_native_listener(lib::use_ipv6(), lib::get_cpu_count());
+      if (!error.empty()) {
+        ret = OB_ERR_UNEXPECTED;
+        LOG_ERROR("failed to start SQL listener", KR(ret), "error", ObString(error.size(), error.data()));
+      } else {
+        const auto bound_tcp_port = oceanbase::nio::native_listener_port();
+        LOG_INFO("Rust SQL listener started", K(bound_tcp_port));
+      }
+    }
+#else
     if (FAILEDx(net_frame_.start())) {
       LOG_ERROR("fail to start net frame", KR(ret));
     } else {
       FLOG_INFO("success to start net frame");
     }
+#endif
 
     if (OB_SUCC(ret) && OB_FAIL(standby_module_->start_listener())) {
       LOG_ERROR("fail to start standby gRPC service", KR(ret));
@@ -1408,9 +1427,18 @@ bool ObServer::is_stopped()
   return stop_;
 }
 
+void ObServer::stop_sql_listener()
+{
+#if defined(__linux__) && !defined(__ANDROID__)
+  oceanbase::nio::stop_native_listener();
+#else
+  net_frame_.sql_nio_stop();
+#endif
+}
+
 void ObServer::set_stop()
 {
-  net_frame_.sql_nio_stop();
+  stop_sql_listener();
   stop_ = true;
   ob_service_.set_stop();
   gctx_.status_ = SS_STOPPING;
@@ -1454,7 +1482,7 @@ int ObServer::stop()
     FLOG_INFO("GDS stopped");
 
     FLOG_INFO("begin to sql nio stop");
-    net_frame_.sql_nio_stop();
+    stop_sql_listener();
     FLOG_INFO("sql nio stopped");
 
 
@@ -1581,7 +1609,7 @@ int ObServer::wait_no_client()
 #if defined(__linux__) && !defined(__ANDROID__)
     oceanbase::nio::request_server_shutdown();
 #else
-    net_frame_.sql_nio_stop();
+    stop_sql_listener();
     if (OB_NOT_NULL(mods_tmp_file_manager_)) {
       mods_tmp_file_manager_->shutdown();
     }
