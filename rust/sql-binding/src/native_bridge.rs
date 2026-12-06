@@ -140,9 +140,27 @@ pub(crate) mod ffi {
     }
 
     #[derive(Clone)]
-    struct NativePointLayout {
-        key: NativeStorageColumn,
-        payload: NativeStorageColumn,
+    struct NativeRowLayout {
+        // Physical projection order, with rowkey columns first.
+        columns: Vec<NativeStorageColumn>,
+        key_columns: u32,
+    }
+
+    enum NativeScanKind {
+        Full,
+        IntegerPoint,
+        IntegerPrefix,
+        BytesPrefix,
+    }
+
+    struct NativeScanRequest<'a> {
+        table_id: u64,
+        tablet_id: u64,
+        catalog_version: i64,
+        table_version: i64,
+        kind: NativeScanKind,
+        integer: i64,
+        bytes: &'a [u8],
     }
 
     enum NativePointCellKind {
@@ -287,6 +305,8 @@ pub(crate) mod ffi {
         Signed32,
         Signed64,
         Varbinary,
+        Signed16,
+        Utf8mb4GeneralCi,
     }
 
     #[derive(Clone)]
@@ -422,7 +442,7 @@ pub(crate) mod ffi {
             catalog_version: i64,
             table_version: i64,
             tablet_id: u64,
-            layout: &NativePointLayout,
+            layout: &NativeRowLayout,
             key: i64,
             has_payload: bool,
             payload: &[u8],
@@ -433,7 +453,7 @@ pub(crate) mod ffi {
             catalog_version: i64,
             table_version: i64,
             tablet_id: u64,
-            layout: &NativePointLayout,
+            layout: &NativeRowLayout,
             key: i64,
             has_payload: bool,
             payload: &[u8],
@@ -445,10 +465,17 @@ pub(crate) mod ffi {
             catalog_version: i64,
             table_version: i64,
             tablet_id: u64,
-            layout: &NativePointLayout,
+            layout: &NativeRowLayout,
             key: i64,
             code: &mut i32,
         ) -> UniquePtr<NativeScanRow>;
         fn cell<'a>(self: &'a NativeScanRow, column: usize) -> NativePointCell<'a>;
+        fn scan_native_rows(
+            statement: Pin<&mut EngineStatement>,
+            request: &NativeScanRequest,
+            layout: &NativeRowLayout,
+            code: &mut i32,
+        ) -> UniquePtr<NativeScanRow>;
+        fn advance(self: Pin<&mut NativeScanRow>, found: &mut bool) -> i32;
     }
 }

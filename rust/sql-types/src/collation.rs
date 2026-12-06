@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::cmp::Ordering;
+use std::hash::Hasher;
 
 mod unicode;
 
@@ -37,6 +38,19 @@ pub fn compare_no_pad(collation: TextCollation, left: &[u8], right: &[u8]) -> Or
         Utf8mb4GeneralCi => compare_general_ci(left, right, false),
         Utf8mb4UnicodeCi => unicode::compare(left, right, false),
     }
+}
+
+/// Hash valid UTF-8 using the same weights and space padding as the
+/// `utf8mb4_general_ci` comparator. The original value remains available to
+/// return to the caller.
+pub fn hash_utf8mb4_general_ci(text: &str, state: &mut impl Hasher) {
+    let mut count = 0;
+    for character in text.trim_end_matches(' ').chars() {
+        state.write_u16(general_weight(u32::from(character)));
+        count += 1;
+    }
+    // Terminate this value when hashing several fields into the same state.
+    state.write_usize(count);
 }
 
 fn compare_pad_space(left: &[u8], right: &[u8]) -> Ordering {
@@ -210,5 +224,25 @@ const fn hex(byte: u8) -> u16 {
         b'0'..=b'9' => (byte - b'0') as u16,
         b'A'..=b'F' => (byte - b'A' + 10) as u16,
         _ => panic!("invalid UTF8MB4 weight"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::hash::{DefaultHasher, Hasher};
+
+    use super::*;
+
+    #[test]
+    fn general_ci_equal_text_has_the_same_hash() {
+        let hash = |text| {
+            let mut state = DefaultHasher::new();
+            hash_utf8mb4_general_ci(text, &mut state);
+            state.finish()
+        };
+        for (left, right) in [("É ", "e"), ("X", "x   "), (" ", ""), ("😀", "🚀")] {
+            assert_eq!(compare(Utf8mb4GeneralCi, left.as_bytes(), right.as_bytes()), Ordering::Equal);
+            assert_eq!(hash(left), hash(right));
+        }
     }
 }

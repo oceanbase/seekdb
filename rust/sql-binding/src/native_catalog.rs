@@ -322,14 +322,20 @@ pub(crate) fn row_columns(columns: &[NativeColumnDefinition])
 
 pub(crate) fn point_layout(
     key: &NativeColumnDefinition, payload: &NativeColumnDefinition,
-) -> crate::native_bridge::ffi::NativePointLayout {
-    let storage = |column: &NativeColumnDefinition| {
-        let mut storage = column.storage.clone();
-        storage.nullable_for_read = column.nullable && !column.not_null_relied && !column.not_null_validated;
-        storage.nullable_for_write = column.nullable && !column.not_null_enabled;
-        storage
-    };
-    crate::native_bridge::ffi::NativePointLayout { key: storage(key), payload: storage(payload) }
+) -> crate::native_bridge::ffi::NativeRowLayout {
+    crate::native_bridge::ffi::NativeRowLayout {
+        columns: vec![storage_column(key), storage_column(payload)],
+        key_columns: 1,
+    }
+}
+
+pub(crate) fn storage_column(
+    column: &NativeColumnDefinition,
+) -> crate::native_bridge::ffi::NativeStorageColumn {
+    let mut storage = column.storage.clone();
+    storage.nullable_for_read = column.nullable && !column.not_null_relied && !column.not_null_validated;
+    storage.nullable_for_write = column.nullable && !column.not_null_enabled;
+    storage
 }
 
 pub(crate) fn unqualified_column_name(node: &Node) -> Option<&[u8]> {

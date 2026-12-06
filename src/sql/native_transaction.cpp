@@ -16,7 +16,9 @@
 #include "rust/table-access/include/engine.h"
 
 #include <charconv>
+#include <cstring>
 #include <new>
+#include "common/ob_range.h"
 #include "data_plane/access/ob_dml_table_plan.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
@@ -46,6 +48,8 @@ struct NativeScanRow::State
   storage::ObTableScanParam scan;
   ObStorageDatum key_value;
   ObSEArray<storage::DatumLookupKey, 1> keys;
+  ObSEArray<ObObj, 4> range_start;
+  ObSEArray<ObObj, 4> range_end;
   ObITabletScan *service = nullptr;
   ObNewRowIterator *iterator = nullptr;
   const ObDatumRow *row = nullptr;
@@ -66,11 +70,17 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
 {
   ObObjMeta type;
   switch (column.data_type) {
+    case NativeColumnType::Signed16: type.set_smallint(); break;
     case NativeColumnType::Signed32: type.set_int32(); break;
     case NativeColumnType::Signed64: type.set_int(); break;
     case NativeColumnType::Varbinary:
       type.set_varchar();
       type.set_collation_type(CS_TYPE_BINARY);
+      type.set_collation_level(CS_LEVEL_IMPLICIT);
+      break;
+    case NativeColumnType::Utf8mb4GeneralCi:
+      type.set_varchar();
+      type.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
       type.set_collation_level(CS_LEVEL_IMPLICIT);
       break;
     default: return OB_INVALID_ARGUMENT;
@@ -79,7 +89,7 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
     return OB_INVALID_ARGUMENT;
   }
   ObAccuracy accuracy;
-  if (column.data_type == NativeColumnType::Varbinary) {
+  if (type.is_varchar()) {
     accuracy.set_length(column.size);
   } else {
     accuracy.set_scale(column.scale);
@@ -98,16 +108,21 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
     value.set_null();
     if (present) {
       const auto *data = reinterpret_cast<const char *>(bytes.empty() ? &EMPTY_PAYLOAD : bytes.data());
-      if (expression || column.data_type == NativeColumnType::Varbinary) {
+      if (expression || type.is_varchar()) {
         value.set_varchar(data, bytes.size());
-        value.set_collation_type(expression ? CS_TYPE_UTF8MB4_BIN : CS_TYPE_BINARY);
+        value.set_collation_type(expression ? CS_TYPE_UTF8MB4_BIN : type.get_collation_type());
       } else {
         int64_t number = 0;
         const auto parsed = std::from_chars(data, data + bytes.size(), number);
         if (parsed.ec != std::errc{} || parsed.ptr != data + bytes.size()) {
           return OB_ERR_UNEXPECTED;
         }
-        if (column.data_type == NativeColumnType::Signed32) {
+        if (column.data_type == NativeColumnType::Signed16) {
+          if (number < INT16_MIN || number > INT16_MAX) {
+            return OB_ERR_UNEXPECTED;
+          }
+          value.set_smallint(static_cast<int16_t>(number));
+        } else if (column.data_type == NativeColumnType::Signed32) {
           if (number < INT32_MIN || number > INT32_MAX) {
             return OB_ERR_UNEXPECTED;
           }
@@ -127,38 +142,110 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
   return ret;
 }
 
-int init_row_projection(uint64_t table_id, const NativePointLayout &layout,
+int init_row_projection(uint64_t table_id, const NativeRowLayout &layout,
     ObIAllocator &arena, ObTableParam &table, ObIArray<uint64_t> &column_ids)
 {
   ObSEArray<ObColumnParam *, 2> params;
   ObSEArray<ObColExtend, 2> extensions;
   int ret = OB_SUCCESS;
-  for (const auto *column : {&layout.key, &layout.payload}) {
+  if (layout.key_columns == 0 || layout.key_columns > layout.columns.size()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  for (const auto &column : layout.columns) {
     ObColumnParam *param = nullptr;
     ObColExtend extension;
-    extension.skip_index_attr_.set_column_attr(column->skip_index_attr);
+    extension.skip_index_attr_.set_column_attr(column.skip_index_attr);
     if (OB_FAIL(ObTableParam::alloc_column(arena, param))) {
       break;
-    } else if (OB_FAIL(configure_scan_column(*column, *param))) {
+    } else if (OB_FAIL(configure_scan_column(column, *param))) {
       break;
     } else if (OB_FAIL(params.push_back(param))) {
       break;
     } else if (OB_FAIL(extensions.push_back(extension))) {
       break;
-    } else if (OB_FAIL(column_ids.push_back(column->id))) {
+    } else if (OB_FAIL(column_ids.push_back(column.id))) {
       break;
     }
   }
   if (OB_SUCC(ret)) {
-    ret = table.init_full_row_projection(table_id, 1, params, extensions);
+    ret = table.init_full_row_projection(table_id, layout.key_columns, params, extensions);
   }
   return ret;
 }
 
-int check_bound_key(const NativePointLayout &layout, int64_t key)
+int check_bound_key(const NativeRowLayout &layout, int64_t key)
 {
-  return layout.key.data_type == NativeColumnType::Signed32 && (key < INT32_MIN || key > INT32_MAX)
+  if (layout.columns.size() != 2 || layout.key_columns != 1) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return layout.columns[0].data_type == NativeColumnType::Signed32 && (key < INT32_MIN || key > INT32_MAX)
       ? OB_DATA_OUT_OF_RANGE : OB_SUCCESS;
+}
+
+int start_scan(table_access::EngineStatement &statement, uint64_t table_id, uint64_t tablet_id,
+    int64_t catalog_version, int64_t table_version, ObIAllocator &arena, const ObTableParam &table_param,
+    storage::ObTableScanParam &scan, ObITabletScan *&service, ObNewRowIterator *&iterator)
+{
+  service = share::server_service<ObITabletScan>();
+  if (nullptr == service) {
+    return OB_NOT_INIT;
+  }
+  scan.tablet_id_ = ObTabletID(tablet_id);
+  scan.index_id_ = table_id;
+  scan.timeout_ = statement.deadline_micros();
+  scan.schema_version_ = table_version;
+  scan.runtime_schema_version_ = catalog_version;
+  scan.allocator_ = &arena;
+  scan.scan_allocator_ = &arena;
+  scan.table_param_ = &table_param;
+  scan.reserved_cell_count_ = scan.column_ids_.count();
+  scan.tx_id_ = tx_desc_id(&statement.descriptor());
+  scan.tx_seq_base_ = tx_desc_seq_base(&statement.descriptor());
+  const int ret = scan.snapshot_.assign(statement.snapshot());
+  return OB_SUCCESS == ret ? service->table_scan(scan, iterator) : ret;
+}
+
+int encode_prefix(const NativeScanRequest &request, const NativeStorageColumn &column,
+    ObIAllocator &arena, ObObj &key)
+{
+  if (request.kind == NativeScanKind::IntegerPrefix) {
+    switch (column.data_type) {
+      case NativeColumnType::Signed16:
+        if (request.integer < INT16_MIN || request.integer > INT16_MAX) {
+          return OB_DATA_OUT_OF_RANGE;
+        }
+        key.set_smallint(static_cast<int16_t>(request.integer));
+        break;
+      case NativeColumnType::Signed32:
+        if (request.integer < INT32_MIN || request.integer > INT32_MAX) {
+          return OB_DATA_OUT_OF_RANGE;
+        }
+        key.set_int32(static_cast<int32_t>(request.integer));
+        break;
+      case NativeColumnType::Signed64: key.set_int(request.integer); break;
+      default: return OB_INVALID_ARGUMENT;
+    }
+  } else if (request.kind == NativeScanKind::BytesPrefix) {
+    if (request.bytes.size() > INT32_MAX || (column.data_type != NativeColumnType::Varbinary
+        && column.data_type != NativeColumnType::Utf8mb4GeneralCi)) {
+      return OB_INVALID_ARGUMENT;
+    }
+    const char *bytes = reinterpret_cast<const char *>(&EMPTY_PAYLOAD);
+    if (!request.bytes.empty()) {
+      auto *buffer = static_cast<char *>(arena.alloc(request.bytes.size()));
+      if (nullptr == buffer) {
+        return OB_ALLOCATE_MEMORY_FAILED;
+      }
+      std::memcpy(buffer, request.bytes.data(), request.bytes.size());
+      bytes = buffer;
+    }
+    key.set_varchar(bytes, request.bytes.size());
+    key.set_collation_type(column.data_type == NativeColumnType::Varbinary
+        ? CS_TYPE_BINARY : CS_TYPE_UTF8MB4_GENERAL_CI);
+  } else {
+    return OB_INVALID_ARGUMENT;
+  }
+  return OB_SUCCESS;
 }
 
 } // namespace
@@ -169,10 +256,10 @@ public:
   explicit PointAccess(table_access::EngineStatement &statement) : statement_(statement) {}
 
   int write(uint64_t table_id, int64_t catalog_version, int64_t table_version, uint64_t tablet_id,
-      const NativePointLayout &layout, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
+      const NativeRowLayout &layout, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
       std::unique_ptr<NativeScanRow> existing) noexcept;
   std::unique_ptr<NativeScanRow> get(uint64_t table_id, int64_t catalog_version,
-      int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout, int64_t key, int32_t &code) noexcept;
+      int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout, int64_t key, int32_t &code) noexcept;
 
 private:
   std::unique_ptr<NativeScanRow> scan_row(std::unique_ptr<NativeScanRow::State> state,
@@ -183,7 +270,7 @@ private:
 };
 
 int32_t insert_native_point(table_access::EngineStatement &statement, uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept
 {
   return PointAccess(statement).write(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
@@ -191,7 +278,7 @@ int32_t insert_native_point(table_access::EngineStatement &statement, uint64_t t
 }
 
 int32_t update_native_point(table_access::EngineStatement &statement, uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload, std::unique_ptr<NativeScanRow> before) noexcept
 {
   if (!before) {
@@ -202,7 +289,7 @@ int32_t update_native_point(table_access::EngineStatement &statement, uint64_t t
 }
 
 int PointAccess::write(uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
     std::unique_ptr<NativeScanRow> existing) noexcept
 {
@@ -226,15 +313,15 @@ int PointAccess::write(uint64_t table_id, int64_t catalog_version,
   } else if (updating) {
     if (OB_FAIL(before.init(arena, 2))) {
     } else if (OB_FAIL(before.deep_copy(*existing->state_->row, arena))) {
-    } else if (OB_FAIL(updated_columns.push_back(layout.payload.id))) {
+    } else if (OB_FAIL(updated_columns.push_back(layout.columns[1].id))) {
     }
   }
   // Keep only the copied before-image when opening the write context.
   existing.reset();
   if (OB_FAIL(ret)) {
-  } else if (!has_payload && !layout.payload.nullable_for_write) {
+  } else if (!has_payload && !layout.columns[1].nullable_for_write) {
     ret = OB_BAD_NULL_ERROR;
-  } else if (has_payload && payload.size() > static_cast<size_t>(layout.payload.size)) {
+  } else if (has_payload && payload.size() > static_cast<size_t>(layout.columns[1].size)) {
     ret = OB_ERR_DATA_TOO_LONG;
   } else if (OB_FAIL(init_row_projection(table_id, layout, arena, projection, columns))) {
   } else if (OB_FAIL(plan.build_bound_table(table_id, table_version, catalog_version,
@@ -286,7 +373,7 @@ NativeScanRow::~NativeScanRow() = default;
 NativePointCell NativeScanRow::cell(size_t column) const noexcept
 {
   const rust::Slice<const uint8_t> empty{&EMPTY_PAYLOAD, 0};
-  if (column >= static_cast<size_t>(state_->row->get_column_count())) {
+  if (state_->row == nullptr || column >= static_cast<size_t>(state_->row->get_column_count())) {
     return {NativePointCellKind::Invalid, empty};
   }
   const auto &datum = state_->row->storage_datums_[column];
@@ -301,15 +388,104 @@ NativePointCell NativeScanRow::cell(size_t column) const noexcept
   return {NativePointCellKind::Bytes, {bytes, datum.len_}};
 }
 
+int32_t NativeScanRow::advance(bool &found) noexcept
+{
+  ObDatumRow *row = nullptr;
+  found = false;
+  state_->row = nullptr;
+  const int ret = table_scan_next_datum_row(state_->iterator, row);
+  if (ret == OB_ITER_END) {
+    return OB_SUCCESS;
+  } else if (ret != OB_SUCCESS) {
+    return ret;
+  } else if (row == nullptr || row->get_column_count() != state_->scan.column_ids_.count()) {
+    return OB_ERR_UNEXPECTED;
+  }
+  state_->row = row;
+  found = true;
+  return OB_SUCCESS;
+}
+
+std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &statement,
+    const NativeScanRequest &request, const NativeRowLayout &layout, int32_t &code) noexcept
+{
+  NativeCatalogStamp stamp{};
+  code = native_catalog_stamp(stamp);
+  if (code != OB_SUCCESS) {
+    return nullptr;
+  } else if (stamp.version != request.catalog_version) {
+    code = OB_SCHEMA_EAGAIN;
+    return nullptr;
+  }
+  auto state = std::unique_ptr<NativeScanRow::State>(new (std::nothrow) NativeScanRow::State);
+  if (!state) {
+    code = OB_ALLOCATE_MEMORY_FAILED;
+    return nullptr;
+  }
+  int ret = OB_SUCCESS;
+  auto &scan = state->scan;
+  if (OB_FAIL(init_row_projection(request.table_id, layout, state->arena, state->table_param, scan.column_ids_))) {
+  } else if (request.kind == NativeScanKind::IntegerPoint) {
+    const auto type = layout.columns[0].data_type;
+    if (layout.key_columns != 1 || (type != NativeColumnType::Signed16
+        && type != NativeColumnType::Signed32 && type != NativeColumnType::Signed64)) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      scan.is_get_ = true;
+      state->key_value.set_int(request.integer);
+      ret = state->keys.push_back({&state->key_value, 1, 0});
+      scan.datum_lookup_keys_ = &state->keys;
+    }
+  } else {
+    ObNewRange range;
+    range.table_id_ = request.table_id;
+    range.set_whole_range();
+    if (request.kind != NativeScanKind::Full) {
+      auto &first = state->range_start;
+      auto &last = state->range_end;
+      if (OB_FAIL(first.prepare_allocate(layout.key_columns))) {
+      } else if (OB_FAIL(last.prepare_allocate(layout.key_columns))) {
+      } else if (OB_FAIL(encode_prefix(request, layout.columns[0], state->arena, first.at(0)))) {
+      } else {
+        last.at(0) = first.at(0);
+        for (uint32_t i = 1; i < layout.key_columns; ++i) {
+          first.at(i).set_min_value();
+          last.at(i).set_max_value();
+        }
+        range.start_key_.assign(first.get_data(), layout.key_columns);
+        range.end_key_.assign(last.get_data(), layout.key_columns);
+        range.border_flag_.set_inclusive_start();
+        range.border_flag_.set_inclusive_end();
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = scan.key_ranges_.push_back(range);
+    }
+  }
+  if (OB_SUCC(ret)) {
+    ret = start_scan(statement, request.table_id, request.tablet_id, request.catalog_version,
+        request.table_version, state->arena, state->table_param, scan, state->service, state->iterator);
+  }
+  std::unique_ptr<NativeScanRow> cursor;
+  if (OB_SUCC(ret)) {
+    cursor.reset(new (std::nothrow) NativeScanRow(std::move(state)));
+    if (!cursor) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+    }
+  }
+  code = ret;
+  return cursor;
+}
+
 std::unique_ptr<NativeScanRow> get_native_point(table_access::EngineStatement &statement, uint64_t table_id,
-    int64_t catalog_version, int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t catalog_version, int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, int32_t &code) noexcept
 {
   return PointAccess(statement).get(table_id, catalog_version, table_version, tablet_id, layout, key, code);
 }
 
 std::unique_ptr<NativeScanRow> PointAccess::get(uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, int32_t &code) noexcept
 {
   code = check_bound_key(layout, key);
@@ -344,35 +520,19 @@ std::unique_ptr<NativeScanRow> PointAccess::scan_row(std::unique_ptr<NativeScanR
 {
   int ret = OB_SUCCESS;
   ObDatumRow *row = nullptr;
-  state->service = share::server_service<ObITabletScan>();
-  if (nullptr == state->service) {
-    ret = OB_NOT_INIT;
+  auto &scan = state->scan;
+  scan.is_get_ = true;
+  state->key_value.set_int(key);
+  const storage::DatumLookupKey lookup{&state->key_value, 1, 0};
+  scan.datum_lookup_keys_ = &state->keys;
+  if (OB_FAIL(state->keys.push_back(lookup))) {
+  } else if (OB_FAIL(start_scan(statement_, table_id, tablet_id, catalog_version, table_version,
+      state->arena, state->table_param, scan, state->service, state->iterator))) {
+  } else if (OB_FAIL(table_scan_next_datum_row(state->iterator, row))) {
+  } else if (nullptr == row || row->get_column_count() != scan.column_ids_.count()) {
+    ret = OB_ERR_UNEXPECTED;
   } else {
-    auto &scan = state->scan;
-    scan.tablet_id_ = ObTabletID(tablet_id);
-    scan.index_id_ = table_id;
-    scan.is_get_ = true;
-    scan.timeout_ = statement_.deadline_micros();
-    scan.schema_version_ = table_version;
-    scan.runtime_schema_version_ = catalog_version;
-    scan.allocator_ = &state->arena;
-    scan.scan_allocator_ = &state->arena;
-    scan.table_param_ = &state->table_param;
-    scan.reserved_cell_count_ = 2;
-    scan.tx_id_ = tx_desc_id(&statement_.descriptor());
-    scan.tx_seq_base_ = tx_desc_seq_base(&statement_.descriptor());
-    state->key_value.set_int(key);
-    const storage::DatumLookupKey lookup{&state->key_value, 1, 0};
-    scan.datum_lookup_keys_ = &state->keys;
-    if (OB_FAIL(state->keys.push_back(lookup))) {
-    } else if (OB_FAIL(scan.snapshot_.assign(statement_.snapshot()))) {
-    } else if (OB_FAIL(state->service->table_scan(scan, state->iterator))) {
-    } else if (OB_FAIL(table_scan_next_datum_row(state->iterator, row))) {
-    } else if (nullptr == row || row->get_column_count() != scan.column_ids_.count()) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      state->row = row;
-    }
+    state->row = row;
   }
   std::unique_ptr<NativeScanRow> result;
   if (OB_ITER_END == ret) {

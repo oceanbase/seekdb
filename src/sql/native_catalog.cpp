@@ -240,12 +240,16 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
       if (!fact.deleted) {
         column.name = copy_name(cells[NAME].get_string());
         const int64_t type = cells[TYPE].get_int();
-        if (ObInt32Type == type) {
+        if (ObSmallIntType == type) {
+          column.data_type = NativeColumnType::Signed16;
+        } else if (ObInt32Type == type) {
           column.data_type = NativeColumnType::Signed32;
         } else if (ObIntType == type) {
           column.data_type = NativeColumnType::Signed64;
         } else if (ObVarcharType == type && CS_TYPE_BINARY == cells[COLLATION].get_int()) {
           column.data_type = NativeColumnType::Varbinary;
+        } else if (ObVarcharType == type && CS_TYPE_UTF8MB4_GENERAL_CI == cells[COLLATION].get_int()) {
+          column.data_type = NativeColumnType::Utf8mb4GeneralCi;
         }
         const int64_t size = cells[LENGTH].get_int();
         column.size = size > 0 ? static_cast<uint32_t>(size) : 0;

@@ -219,7 +219,7 @@ impl NativeConnection {
             NativeKeyKind::Unsigned => i64::try_from(key.value).ok(),
             _ => return reply(Code::Internal),
         };
-        let key = key.filter(|value| plan.layout.key.data_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
+        let key = key.filter(|value| plan.layout.columns[0].data_type != NativeColumnType::Signed32 || i32::try_from(*value).is_ok());
         if let Some(key) = key {
             let result = with_transaction(&self.session, &mut self.transaction, Duration::from_secs(60),
                 |transaction| point_read(&self.session, transaction, plan, key, row));

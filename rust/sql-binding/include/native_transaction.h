@@ -24,7 +24,8 @@ class EngineStatement;
 
 namespace oceanbase::sql::binding
 {
-struct NativePointLayout;
+struct NativeRowLayout;
+struct NativeScanRequest;
 struct NativePointCell;
 
 class NativeScanRow
@@ -32,21 +33,26 @@ class NativeScanRow
 public:
   ~NativeScanRow();
   NativePointCell cell(size_t column) const noexcept;
+  int32_t advance(bool &found) noexcept;
 
 private:
   friend class PointAccess;
+  friend std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &statement,
+      const NativeScanRequest &request, const NativeRowLayout &layout, int32_t &code) noexcept;
   struct State;
   explicit NativeScanRow(std::unique_ptr<State> state) noexcept;
   std::unique_ptr<State> state_;
 };
 
 int32_t insert_native_point(table_access::EngineStatement &statement, uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept;
 int32_t update_native_point(table_access::EngineStatement &statement, uint64_t table_id, int64_t catalog_version,
-    int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload, std::unique_ptr<NativeScanRow> before) noexcept;
 std::unique_ptr<NativeScanRow> get_native_point(table_access::EngineStatement &statement, uint64_t table_id,
-    int64_t catalog_version, int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
+    int64_t catalog_version, int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, int32_t &code) noexcept;
+std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &statement,
+    const NativeScanRequest &request, const NativeRowLayout &layout, int32_t &code) noexcept;
 } // namespace oceanbase::sql::binding

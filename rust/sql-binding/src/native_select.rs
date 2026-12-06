@@ -16,7 +16,7 @@
 
 use sql_parser::{BinaryOperator, LiteralKind, Node, Parsed};
 
-use crate::native_bridge::ffi::{NativeColumnDefinition, NativePointLayout, NativePointColumn};
+use crate::native_bridge::ffi::{NativeColumnDefinition, NativeRowLayout, NativePointColumn};
 use crate::native_catalog::{
     Access, CatalogError, Session, Table, name_matches, point_layout, row_columns, unqualified_column_name,
 };
@@ -24,7 +24,7 @@ use crate::native_catalog::{
 pub(crate) struct PointSelect {
     pub table: Table,
     pub column: NativePointColumn,
-    pub layout: NativePointLayout,
+    pub layout: NativeRowLayout,
 }
 
 #[derive(Clone, Copy, Debug)]

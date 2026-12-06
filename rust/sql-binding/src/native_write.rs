@@ -30,7 +30,7 @@ pub(crate) enum Operation {
 pub(crate) struct Write {
     pub table: Table,
     pub operation: Operation,
-    pub layout: crate::native_bridge::ffi::NativePointLayout,
+    pub layout: crate::native_bridge::ffi::NativeRowLayout,
     pub payload: Option<Vec<u8>>,
 }
 

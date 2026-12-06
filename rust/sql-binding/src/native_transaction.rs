@@ -14,16 +14,18 @@
 
 //! Native execution handles for one local transaction.
 
-use std::time::Duration;
+use std::{ops::ControlFlow, time::Duration};
 
 use cxx::UniquePtr;
+use sql_scalar::{CollationCoercibility, TextCollation, TextType, ValueRef};
 use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
 use crate::native_bridge::ffi::{
-    NativePointCell, NativePointCellKind, NativePointLayout, NativeScanRow, get_native_point,
-    insert_native_point, update_native_point,
+    NativeColumnType, NativePointCell, NativePointCellKind, NativeRowLayout,
+    NativeScanKind, NativeScanRequest, NativeScanRow, get_native_point,
+    insert_native_point, scan_native_rows, update_native_point,
 };
-use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns};
+use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns, storage_column};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionError {
@@ -81,6 +83,37 @@ pub struct Row<'statement> {
     has_payload: bool,
     // The scan holds an MVCC read context owned by its transaction.
     _statement: std::marker::PhantomData<&'statement mut ()>,
+}
+
+/// An explicit access request for a bound ordinary table.
+pub enum RowSelection {
+    Full,
+    PrimaryKey(i64),
+}
+
+/// A row in storage projection order, valid for one synchronous visit.
+pub struct ScannedRow<'row> {
+    raw: &'row NativeScanRow,
+    layout: &'row NativeRowLayout,
+}
+
+impl ScannedRow<'_> {
+    pub fn len(&self) -> usize {
+        self.layout.columns.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.layout.columns.is_empty()
+    }
+
+    pub fn column_id(&self, index: usize) -> Option<u64> {
+        self.layout.columns.get(index).map(|column| column.id)
+    }
+
+    pub fn value(&self, index: usize) -> Result<ValueRef<'_>, ExecutionError> {
+        let column = self.layout.columns.get(index).ok_or(ExecutionError::InvalidHandle)?;
+        decode_value(self.raw.cell(index), column.data_type, column.nullable_for_read)
+    }
 }
 
 const KEY_COLUMN: usize = 0;
@@ -143,14 +176,14 @@ impl Statement<'_, '_> {
     }
 
     pub(crate) fn insert_bound(
-        &mut self, table: &Table, layout: &NativePointLayout, key: i64, payload: Option<&[u8]>,
+        &mut self, table: &Table, layout: &NativeRowLayout, key: i64, payload: Option<&[u8]>,
     ) -> Result<(), ExecutionError> {
         self.validate(table, Access::Insert)?;
         self.write_insert(table, layout, key, payload)
     }
 
     fn write_insert(
-        &mut self, table: &Table, layout: &NativePointLayout, key: i64, payload: Option<&[u8]>,
+        &mut self, table: &Table, layout: &NativeRowLayout, key: i64, payload: Option<&[u8]>,
     ) -> Result<(), ExecutionError> {
         let tablet_id = self.require_row_storage(table, layout)?;
         let code = insert_native_point(
@@ -174,7 +207,7 @@ impl Statement<'_, '_> {
     }
 
     pub(crate) fn update_bound(
-        &mut self, table: &Table, layout: &NativePointLayout, key: Option<i64>, payload: Option<&[u8]>,
+        &mut self, table: &Table, layout: &NativeRowLayout, key: Option<i64>, payload: Option<&[u8]>,
     ) -> Result<(u64, bool), ExecutionError> {
         self.validate(table, Access::Update)?;
         let Some(key) = key else {
@@ -184,7 +217,7 @@ impl Statement<'_, '_> {
     }
 
     fn write_update(
-        &mut self, table: &Table, layout: &NativePointLayout, key: i64, payload: Option<&[u8]>,
+        &mut self, table: &Table, layout: &NativeRowLayout, key: i64, payload: Option<&[u8]>,
     ) -> Result<(u64, bool), ExecutionError> {
         let tablet_id = self.require_row_storage(table, layout)?;
         let before = self.lookup(table, layout, tablet_id, key)?;
@@ -212,7 +245,82 @@ impl Statement<'_, '_> {
         self.scan(table, &layout, key)
     }
 
-    fn load_layout(&mut self, table: &Table) -> Result<NativePointLayout, ExecutionError> {
+    /// Visit ordinary table rows using the same statement snapshot as point writes.
+    pub fn visit(
+        &mut self, table: &Table, selection: RowSelection,
+        consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.validate(table, Access::Select)?;
+        let result = self.visit_table(table, selection, consume);
+        self.failed |= result.is_err();
+        result
+    }
+
+    fn visit_table(
+        &mut self, table: &Table, selection: RowSelection,
+        consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let mut catalog = self.session.catalog().map_err(ExecutionError::Catalog)?;
+        let tablet_id = catalog.require_row_storage(table).map_err(ExecutionError::Catalog)?;
+        let mut columns = catalog.columns(table).map_err(ExecutionError::Catalog)?;
+        if columns.iter().any(|column| {
+            !column.visible || column.generated || column.storage.autoincrement
+                || column.data_type == NativeColumnType::Other
+        }) {
+            return Err(ExecutionError::Catalog(CatalogError::UnsupportedTable));
+        }
+        columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
+        let Some(key) = columns.first().filter(|column| column.key_position == 1) else {
+            return Err(ExecutionError::Catalog(CatalogError::UnsupportedTable));
+        };
+        if !is_signed_type(key.data_type) || columns[1..].iter().any(|column| column.key_position != 0) {
+            return Err(ExecutionError::Catalog(CatalogError::UnsupportedTable));
+        }
+        let layout = NativeRowLayout {
+            columns: columns.iter().map(storage_column).collect(),
+            key_columns: 1,
+        };
+        let (kind, integer) = match selection {
+            RowSelection::Full => (NativeScanKind::Full, 0),
+            RowSelection::PrimaryKey(key_value) if signed_value_fits(key.data_type, key_value) =>
+                (NativeScanKind::IntegerPoint, key_value),
+            RowSelection::PrimaryKey(_) => return Ok(()),
+        };
+        let request = NativeScanRequest {
+            table_id: table.id(), tablet_id, catalog_version: table.catalog_version(),
+            table_version: table.version(), kind, integer, bytes: &[],
+        };
+        self.visit_rows(&request, &layout, consume)
+    }
+
+    fn visit_rows(
+        &mut self, request: &NativeScanRequest<'_>, layout: &NativeRowLayout,
+        mut consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let mut code = 0;
+        let mut cursor = scan_native_rows(point_adapter::statement(&mut self.inner), request, layout, &mut code);
+        check_code(code)?;
+        if cursor.is_null() {
+            return Err(ExecutionError::InvalidHandle);
+        }
+        loop {
+            let mut found = false;
+            check_code(cursor.pin_mut().advance(&mut found))?;
+            if !found {
+                return Ok(());
+            }
+            let raw = cursor.as_ref().ok_or(ExecutionError::InvalidHandle)?;
+            let row = ScannedRow { raw, layout };
+            if request.kind == NativeScanKind::IntegerPoint && row.value(0)? != ValueRef::Signed(request.integer) {
+                return Err(INVALID_PHYSICAL_ROW);
+            }
+            if consume(row)?.is_break() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn load_layout(&mut self, table: &Table) -> Result<NativeRowLayout, ExecutionError> {
         let layout = self.session.catalog().and_then(|mut catalog| {
             let columns = catalog.columns(table)?;
             let (key, payload) = row_columns(&columns).ok_or(CatalogError::UnsupportedTable)?;
@@ -223,14 +331,14 @@ impl Statement<'_, '_> {
     }
 
     pub(crate) fn get_bound(
-        &mut self, table: &Table, layout: &NativePointLayout, key: i64,
+        &mut self, table: &Table, layout: &NativeRowLayout, key: i64,
     ) -> Result<Option<Row<'_>>, ExecutionError> {
         self.validate(table, Access::Select)?;
         self.scan(table, layout, key)
     }
 
     fn scan(
-        &mut self, table: &Table, layout: &NativePointLayout, key: i64,
+        &mut self, table: &Table, layout: &NativeRowLayout, key: i64,
     ) -> Result<Option<Row<'_>>, ExecutionError> {
         let tablet_id = self.require_row_storage(table, layout)?;
         let inner = self.lookup(table, layout, tablet_id, key)?;
@@ -245,7 +353,7 @@ impl Statement<'_, '_> {
     }
 
     fn lookup(
-        &mut self, table: &Table, layout: &NativePointLayout, tablet_id: u64, key: i64,
+        &mut self, table: &Table, layout: &NativeRowLayout, tablet_id: u64, key: i64,
     ) -> Result<UniquePtr<NativeScanRow>, ExecutionError> {
         let mut code = 0;
         let inner = get_native_point(
@@ -270,11 +378,11 @@ impl Statement<'_, '_> {
     }
 
     fn require_row_storage(
-        &mut self, table: &Table, layout: &NativePointLayout,
+        &mut self, table: &Table, layout: &NativeRowLayout,
     ) -> Result<u64, ExecutionError> {
         let result = self.session.catalog().and_then(|mut catalog| catalog.require_row_storage(table))
             .and_then(|tablet_id| {
-                if layout.key.autoincrement { Err(CatalogError::UnsupportedTable) } else { Ok(tablet_id) }
+                if layout.columns[0].autoincrement { Err(CatalogError::UnsupportedTable) } else { Ok(tablet_id) }
             });
         self.failed |= result.is_err();
         result.map_err(ExecutionError::Catalog)
@@ -307,9 +415,7 @@ fn decode_point<'row>(
     if key.kind != NativePointCellKind::Bytes {
         return Err(INVALID_PHYSICAL_ROW);
     }
-    let bytes = key.bytes.try_into().map_err(|_| INVALID_PHYSICAL_ROW)?;
-    // ObStorageDatum's materialized signed integer is an in-memory i64.
-    let key = i64::from_ne_bytes(bytes);
+    let key = decode_signed(key.bytes)?;
     if key != expected_key {
         return Err(INVALID_PHYSICAL_ROW);
     }
@@ -319,6 +425,51 @@ fn decode_point<'row>(
         _ => return Err(INVALID_PHYSICAL_ROW),
     };
     Ok((key, payload))
+}
+
+fn decode_signed(bytes: &[u8]) -> Result<i64, ExecutionError> {
+    // The engine uses an in-memory i64 for all signed integer widths.
+    bytes.try_into().map(i64::from_ne_bytes).map_err(|_| INVALID_PHYSICAL_ROW)
+}
+
+fn is_signed_type(data_type: NativeColumnType) -> bool {
+    matches!(data_type, NativeColumnType::Signed16 | NativeColumnType::Signed32 | NativeColumnType::Signed64)
+}
+
+fn signed_value_fits(data_type: NativeColumnType, value: i64) -> bool {
+    match data_type {
+        NativeColumnType::Signed16 => i16::try_from(value).is_ok(),
+        NativeColumnType::Signed32 => i32::try_from(value).is_ok(),
+        NativeColumnType::Signed64 => true,
+        _ => false,
+    }
+}
+
+fn decode_value(
+    cell: NativePointCell<'_>, data_type: NativeColumnType, nullable: bool,
+) -> Result<ValueRef<'_>, ExecutionError> {
+    match cell.kind {
+        NativePointCellKind::Null if nullable => return Ok(ValueRef::Null),
+        NativePointCellKind::Bytes => {}
+        _ => return Err(INVALID_PHYSICAL_ROW),
+    }
+    match data_type {
+        NativeColumnType::Varbinary => Ok(ValueRef::Binary(cell.bytes)),
+        NativeColumnType::Utf8mb4GeneralCi => {
+            std::str::from_utf8(cell.bytes).map_err(|_| INVALID_PHYSICAL_ROW)?;
+            Ok(ValueRef::Text(
+                cell.bytes, TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit),
+            ))
+        }
+        data_type if is_signed_type(data_type) => {
+            let value = decode_signed(cell.bytes)?;
+            if !signed_value_fits(data_type, value) {
+                return Err(INVALID_PHYSICAL_ROW);
+            }
+            Ok(ValueRef::Signed(value))
+        }
+        _ => Err(INVALID_PHYSICAL_ROW),
+    }
 }
 
 fn check_code(code: i32) -> Result<(), ExecutionError> {
@@ -361,5 +512,25 @@ mod tests {
         );
         let invalid = NativePointCell { kind: NativePointCellKind::Invalid, bytes: &[] };
         assert_eq!(decode_point(bytes(&integer), invalid, 11), Err(INVALID_PHYSICAL_ROW));
+    }
+
+    #[test]
+    fn projected_values_check_smallint_width_and_preserve_binary_and_text_bytes() {
+        fn bytes(value: &[u8]) -> NativePointCell<'_> {
+            NativePointCell { kind: NativePointCellKind::Bytes, bytes: value }
+        }
+        let smallint = NativeColumnType::Signed16;
+        let binary = NativeColumnType::Varbinary;
+        let text_type = NativeColumnType::Utf8mb4GeneralCi;
+        assert_eq!(decode_value(bytes(&(-32_768_i64).to_ne_bytes()), smallint, false),
+            Ok(ValueRef::Signed(-32_768)));
+        assert_eq!(decode_value(bytes(&32_768_i64.to_ne_bytes()), smallint, false), Err(INVALID_PHYSICAL_ROW));
+        assert_eq!(decode_value(bytes(b""), binary, true), Ok(ValueRef::Binary(b"")));
+        let null = NativePointCell { kind: NativePointCellKind::Null, bytes: b"" };
+        assert_eq!(decode_value(null, binary, true), Ok(ValueRef::Null));
+        let text = "É ".as_bytes();
+        let decoded = decode_value(bytes(text), text_type, true).unwrap();
+        assert!(matches!(decoded, ValueRef::Text(original, _) if original == text));
+        assert_eq!(decode_value(bytes(b"\xff"), text_type, true), Err(INVALID_PHYSICAL_ROW));
     }
 }
