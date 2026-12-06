@@ -112,7 +112,11 @@ int ObTableCreator::execute_native(table_access::EngineStatement &statement, int
   if (OB_FAIL(ret)) {
   } else if (!mappings.empty() && OB_FAIL(table_access::append_tablet_mapping_history(statement, schema_version, rows))) {
   } else if (OB_FAIL(tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
-        return service->register_mds_into_tx(statement.descriptor(), type, data, size);
+        transaction::ObRegisterMdsFlag flag;
+        // The same transaction can write index rows after creating the tablet.
+        // Replay must receive the tablet definition before any of those row records.
+        flag.need_flush_redo_instantly_ = type == transaction::ObTxDataSourceType::CREATE_TABLET_NEW_MDS;
+        return service->register_mds_into_tx(statement.descriptor(), type, data, size, flag);
       }))) {
   } else if (!mappings.empty()) {
     ret = table_access::upsert_tablet_mappings(statement, rows);

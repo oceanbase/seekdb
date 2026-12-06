@@ -4936,8 +4936,11 @@ int ObTxCtx::register_multi_data_source(const ObTxDataSourceType data_source_typ
       } else if (OB_SUCCESS
                  != (tmp_ret = submit_log_impl_(ObTxLogType::TX_MULTI_DATA_SOURCE_LOG))) {
         if (tmp_ret == OB_TX_NOLOGCB || tmp_ret == OB_EAGAIN) {
-          ret = OB_SUCCESS;
-          if (register_flag.need_flush_redo_instantly_) {
+          if (register_flag.need_flush_redo_instantly_ && data_source_type == ObTxDataSourceType::CREATE_TABLET_NEW_MDS) {
+            // A caller that writes the new tablet in this transaction must see
+            // submission fail, rather than append row redo ahead of its tablet record.
+            ret = OB_TX_NOLOGCB;
+          } else if (register_flag.need_flush_redo_instantly_) {
             mds_cache_.set_need_retry_submit_mds(true);
           }
         } else {
