@@ -36,6 +36,7 @@
 #include "share/ob_version_parser.h"
 #include "share/system_variable/ob_system_variable_alias.h"
 #include "rootserver/ob_bootstrap.h"
+#include "share/ob_schema_status_proxy.h"
 #include "rust/table_access.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "rootserver/ob_ddl_operator.h"
