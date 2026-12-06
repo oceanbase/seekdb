@@ -668,9 +668,6 @@ int ObServer::initialize_storage_services(const ObString &role, bool need_initia
     }
     }
     if (OB_SUCC(ret)) {
-    if (OB_FAIL(init_interrupt())) {
-      LOG_ERROR("init interrupt failed", KR(ret));
-    }
     if (FAILEDx(init_ob_service(need_initialize))) {
       LOG_ERROR("init ob service failed", KR(ret));
     }
@@ -1488,18 +1485,6 @@ int ObServer::init_io()
     const auto started = io_service_->prepare_primary_files(
         GMEMCONF.get_server_memory_budget(), (SYS_MODULE_CNT + 1) * 2, files);
     ret = started.io_error == 0 ? started.engine_error : convert_storage_error(started.io_error);
-  }
-  return ret;
-}
-
-int ObServer::init_interrupt()
-{
-  int ret = OB_SUCCESS;
-  ObGlobalInterruptManager *mgr = ObGlobalInterruptManager::getInstance();
-  if (OB_ISNULL(mgr)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("fail get interrupt mgr instance", KR(ret));
-  } else if (OB_FAIL(mgr->init())) {
   }
   return ret;
 }

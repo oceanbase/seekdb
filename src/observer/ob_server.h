@@ -294,7 +294,6 @@ private:
   int recover_storage();
   int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
   int wait_for_storage();
-  int init_interrupt();
   int init_server_runtime();
   int init_io();
   int init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables);
