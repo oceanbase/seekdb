@@ -27,6 +27,11 @@ use crate::transport::TcpKeepaliveConfig;
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 static LISTENER: Mutex<Option<NioReactor>> = Mutex::new(None);
 
+#[cfg(unix)]
+pub fn native_socket_path() -> std::path::PathBuf {
+    Path::new(LOCAL_RUN_DIR).join(crate::reactor::UNIX_SOCKET_NAME)
+}
+
 pub fn start_native_listener(ipv6: bool, available_cpus: i64, session_defaults: SessionDefaults) -> String {
     let _lifecycle = LIFECYCLE.lock().unwrap();
     if LISTENER.lock().unwrap().is_some() {

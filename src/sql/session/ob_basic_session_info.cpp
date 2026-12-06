@@ -1127,9 +1127,7 @@ int ObBasicSessionInfo::change_value_for_special_sys_var(const ObSysVarClassType
       || (SYS_VAR_VERSION == sys_var_id && 0 == ori_val.val_len_)) { //version not changed by user
     if (OB_FAIL(share::ObSysVarMeta::calc_sys_var_store_idx(sys_var_id, sys_var_store_idx))) {
     } else if (SYS_VAR_VERSION == sys_var_id && 0 == ori_val.val_len_) {
-      new_val.set_varchar(ObSpecialSysVarValues::version_);
-      new_val.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
-      new_val.set_collation_level(CS_LEVEL_SYSCONST);
+      new_val = ObSysVariables::get_base_value(sys_var_store_idx);
     } else {
       new_val = ObSysVariables::get_default_value(sys_var_store_idx);
     }

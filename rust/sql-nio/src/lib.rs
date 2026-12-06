@@ -58,10 +58,13 @@ mod conn;
 mod handshake;
 mod login;
 mod native_dispatch;
+pub use native_dispatch::CHARSET_UTF8MB4_GENERAL_CI;
 #[cfg(feature = "native-network")]
 mod native_listener;
 #[cfg(feature = "native-network")]
 pub use native_listener::{start_native_listener, stop_native_listener};
+#[cfg(all(unix, feature = "native-network"))]
+pub use native_listener::native_socket_path;
 mod native_workers;
 mod packet;
 #[cfg(all(target_os = "linux", feature = "native-network"))]

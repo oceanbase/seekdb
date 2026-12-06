@@ -55,6 +55,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "lib/utility/utility.h"
 #include "observer/ob_server_utils.h"
 #include "observer/ob_server_options.h"
+#include "share/system_variable/ob_system_variable_init.h"
 #include "share/ob_timezone_mgr.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/schema/ob_multi_version_schema_service.h"
@@ -626,7 +627,39 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
   return ret;
 }
 
-int ObServer::initialize_storage_services(const ObServerOptions &opts, bool need_initialize)
+namespace
+{
+int install_host_variable_defaults(const storage_io::StartupVariables &variables, bool initializing)
+{
+  const auto value = [](const storage_io::StartupVariable &variable) {
+    return variable.value.empty() ? ObString("")
+        : ObString(variable.value.size(), reinterpret_cast<const char *>(variable.value.data()));
+  };
+  if (initializing) {
+    for (const auto &variable : variables.overrides) {
+      // Preserve the legacy acceptance of unused --variable names.
+      (void)ObSysVariables::set_value(ObString(variable.name.size(), variable.name.data()), value(variable));
+    }
+  }
+
+  int ret = ObSysVariables::set_base_value(ObString("version"),
+      ObString(variables.version.size(), variables.version.data()));
+  for (const auto &variable : variables.defaults) {
+    if (OB_FAIL(ret)) {
+      break;
+    }
+    const ObString name(variable.name.size(), variable.name.data());
+    const ObString text = value(variable);
+    if (OB_FAIL(ObSysVariables::set_value(name, text))) {
+    } else if (OB_FAIL(ObSysVariables::set_base_value(name, text))) {
+    }
+  }
+  return OB_SUCC(ret) ? ObSysVariables::init_default_values() : ret;
+}
+} // namespace
+
+int ObServer::initialize_storage_services(const ObString &role, bool need_initialize,
+    const storage_io::StartupVariables &variables)
 {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_INIT_BEGIN,
@@ -648,8 +681,8 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool need
     if (OB_SUCC(ret)) {
       if (OB_FAIL(sql::init_sql_expr_static_var())) {
         LOG_ERROR("init sql expr static var !", KR(ret));
-      } else if (OB_FAIL(ObPreProcessSysVars::init_sys_var(!need_initialize ? ObServerOptions::KeyValueArray() : opts.variables_))) {
-        LOG_ERROR("init PreProcessing system variable failed !", KR(ret));
+      } else if (OB_FAIL(install_host_variable_defaults(variables, need_initialize))) {
+        LOG_ERROR("install internal host defaults failed", KR(ret));
       }
     }
     if (FAILEDx(storage::mds::ObMdsEventBuffer::init())) {
@@ -658,7 +691,7 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool need
       LOG_ERROR("init pre setting failed", KR(ret));
     } else if (OB_FAIL(init_global_context())) {
       LOG_ERROR("init global context failed", KR(ret));
-    } else if (OB_FAIL(parse_role(opts))) {
+    } else if (OB_FAIL(parse_role(role))) {
       LOG_ERROR("parse role failed", KR(ret));
     } else if (OB_FAIL(init_sql_proxy())) {
       LOG_ERROR("init sql connection pool failed", KR(ret));
@@ -1730,24 +1763,23 @@ int ObServer::init_global_context()
   return ret;
 }
 
-int ObServer::parse_role(const ObServerOptions &opts)
+int ObServer::parse_role(const ObString &role)
 {
   int ret = OB_SUCCESS;
 
   // Parse role
-  if (opts.role_.empty()) {
+  if (role.empty()) {
     // Default to PRIMARY
     gctx_.server_role_ = share::ObServerRole::PRIMARY_ROLE;
     LOG_INFO("role not specified, default to PRIMARY");
   } else {
-    common::ObString role_str(opts.role_.length(), opts.role_.ptr());
-    if (0 == role_str.case_compare("PRIMARY")) {
+    if (0 == role.case_compare("PRIMARY")) {
       gctx_.server_role_ = share::ObServerRole::PRIMARY_ROLE;
-    } else if (0 == role_str.case_compare("STANDBY")) {
+    } else if (0 == role.case_compare("STANDBY")) {
       gctx_.server_role_ = share::ObServerRole::STANDBY_ROLE;
     } else {
       ret = OB_INVALID_ARGUMENT;
-      LOG_ERROR("invalid role", K(opts.role_));
+      LOG_ERROR("invalid role", K(role));
     }
   }
 
@@ -1924,6 +1956,8 @@ struct EngineRuntime::State
   {
     Empty,
     Configuring,
+    Configured,
+    Opening,
     Open,
     Recovering,
     Recovered,
@@ -1936,6 +1970,7 @@ struct EngineRuntime::State
   lib::Worker worker;
   lib::Worker *prior_worker = lib::Worker::self_;
   Phase phase = Phase::Empty;
+  bool empty_storage = false;
 };
 
 EngineRuntime::EngineRuntime(std::unique_ptr<State> state) noexcept
@@ -1955,7 +1990,7 @@ std::unique_ptr<EngineRuntime> new_engine_runtime() noexcept
       : nullptr;
 }
 
-int32_t EngineRuntime::open(const EngineOptions &options) noexcept
+int32_t EngineRuntime::configure(const EngineOptions &options) noexcept
 {
   int ret = OB_SUCCESS;
   if (state_->phase != State::Phase::Empty) {
@@ -1994,10 +2029,7 @@ int32_t EngineRuntime::open(const EngineOptions &options) noexcept
   if (OB_FAIL(copy_path(options.base_dir, settings.base_dir_))) {
   } else if (OB_FAIL(copy_path(options.data_dir, settings.data_dir_))) {
   } else if (OB_FAIL(copy_path(options.redo_dir, settings.redo_dir_))) {
-  } else if (!options.role.empty() &&
-             OB_FAIL(settings.role_.assign(options.role.data(), options.role.size()))) {
   } else if (OB_FAIL(borrow_settings(options.parameters, settings.parameters_))) {
-  } else if (OB_FAIL(borrow_settings(options.variables, settings.variables_))) {
   } else {
     state_->phase = State::Phase::Configuring;
     lib::Worker::set_worker_to_thread_local(&state_->worker);
@@ -2009,13 +2041,26 @@ int32_t EngineRuntime::open(const EngineOptions &options) noexcept
     OB_LOGGER.set_file_name("log/seekdb.log", false);
     ObWarningBuffer::set_warn_log_on(true);
     engine.gctx_.status_ = SS_STARTING;
-    bool empty_storage = false;
-    if (OB_FAIL(engine.configure_storage(settings, empty_storage))) {
-    } else if (OB_FAIL(engine.initialize_storage_services(settings, empty_storage))) {
+    if (OB_FAIL(engine.configure_storage(settings, state_->empty_storage))) {
     } else {
-      engine.gctx_.status_ = SS_STARTING;
-      state_->phase = State::Phase::Open;
+      state_->phase = State::Phase::Configured;
     }
+  }
+  return ret;
+}
+
+int32_t EngineRuntime::open(rust::Str role, const StartupVariables &variables) noexcept
+{
+  if (state_->phase != State::Phase::Configured) {
+    return OB_STATE_NOT_MATCH;
+  }
+  state_->phase = State::Phase::Opening;
+  auto &engine = state_->engine;
+  const int ret = engine.initialize_storage_services(
+      ObString(role.size(), role.data()), state_->empty_storage, variables);
+  if (ret == OB_SUCCESS) {
+    engine.gctx_.status_ = SS_STARTING;
+    state_->phase = State::Phase::Open;
   }
   return ret;
 }

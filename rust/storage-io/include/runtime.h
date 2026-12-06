@@ -18,10 +18,12 @@
 
 #include <cstdint>
 #include <memory>
+#include "rust/cxx.h"
 
 namespace oceanbase::storage_io
 {
 struct EngineOptions;
+struct StartupVariables;
 
 // A process owns one physical runtime. Keep and use this handle on its startup
 // thread, where the engine attaches its thread-local worker.
@@ -29,7 +31,8 @@ class EngineRuntime
 {
 public:
   ~EngineRuntime();
-  int32_t open(const EngineOptions &options) noexcept;
+  int32_t configure(const EngineOptions &options) noexcept;
+  int32_t open(rust::Str role, const StartupVariables &variables) noexcept;
   int32_t recover() noexcept;
   int32_t publish_catalog() noexcept;
   int32_t wait_for_replay() noexcept;

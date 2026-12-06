@@ -24,16 +24,22 @@ use std::path::Path;
 use config::startup::{self, Action, Options, ServerRole};
 use sql_binding::native_client::SessionOverrides;
 use sql_nio::platform_process::{
-    configure_standalone_signals, open_embedded_client_lease, prepare_process_directory,
-    publish_server_ready, try_lock_embedded_client_lease, wait_for_shutdown_signal, InstanceLease,
+    configure_standalone_signals, local_utc_offset_seconds, open_embedded_client_lease,
+    prepare_process_directory, publish_server_ready, try_lock_embedded_client_lease,
+    wait_for_shutdown_signal, InstanceLease,
 };
-use sql_nio::{start_native_listener, stop_native_listener};
-use storage_io::ffi::{new_engine_runtime, EngineOptions, EngineSetting};
+use sql_nio::{
+    native_socket_path, start_native_listener, stop_native_listener, CHARSET_UTF8MB4_GENERAL_CI,
+};
+use storage_io::ffi::{
+    new_engine_runtime, EngineOptions, EngineSetting, StartupVariable, StartupVariables,
+};
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
+const PID_PATH: &str = "run/seekdb.pid";
 
 // Linux CRT calls this symbol from the same archive as the Rust service, so
 // physical C++ code and the standalone process share one Rust runtime.
@@ -97,7 +103,7 @@ fn run() -> Result<(), String> {
         options.base_dir.join("log").display()
     );
 
-    let pid_path = Path::new("run/seekdb.pid");
+    let pid_path = Path::new(PID_PATH);
     let _instance = if options.foreground || options.initialize {
         InstanceLease::acquire(pid_path)
     } else {
@@ -115,24 +121,41 @@ fn run() -> Result<(), String> {
     } else {
         None
     };
-    serve(options, session_overrides, embedded_client_lease.as_ref())
+    serve(
+        options,
+        revision,
+        session_overrides,
+        embedded_client_lease.as_ref(),
+    )
 }
 
 fn serve(
-    options: Options, session_overrides: SessionOverrides, embedded_client_lease: Option<&File>,
+    mut options: Options,
+    revision: &str,
+    session_overrides: SessionOverrides,
+    embedded_client_lease: Option<&File>,
 ) -> Result<(), String> {
     let initialize = options.initialize;
-    // The remaining catalog bootstrap variables are borrowed by the engine
-    // until it closes. Keep their bytes alive through bootstrap and shutdown.
+    let role = match options.role {
+        Some(ServerRole::Primary) => "PRIMARY",
+        Some(ServerRole::Standby) => "STANDBY",
+        None => "",
+    };
+    let overrides = std::mem::take(&mut options.variables);
     let engine_options = engine_options(options);
+    // The host's legacy default objects can borrow the values until storage
+    // closes. This binding must outlive the runtime even on early errors.
+    let variables;
     let mut storage = new_engine_runtime();
     if storage.is_null() {
         return Err("allocate physical runtime".into());
     }
     engine_status(
-        "open storage",
-        storage.pin_mut().open(&engine_options),
+        "configure storage",
+        storage.pin_mut().configure(&engine_options),
     )?;
+    variables = startup_variables(revision, overrides)?;
+    engine_status("open storage", storage.pin_mut().open(role, &variables))?;
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
         "publish system catalog",
@@ -161,7 +184,8 @@ fn serve_clients(
     start_replication: impl FnOnce() -> i32,
 ) -> Result<(), String> {
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get() as i64);
-    let session_defaults = session_overrides.load()
+    let session_defaults = session_overrides
+        .load()
         .map_err(|error| format!("read session defaults: storage error {}", error.code()))?;
     let error = start_native_listener(config::config::use_ipv6(), cpus, session_defaults);
     if !error.is_empty() {
@@ -205,19 +229,83 @@ fn engine_options(options: Options) -> EngineOptions {
         base_dir: options.base_dir.into_os_string().into_encoded_bytes(),
         data_dir: options.data_dir.into_os_string().into_encoded_bytes(),
         redo_dir: options.redo_dir.into_os_string().into_encoded_bytes(),
-        role: match options.role {
-            Some(ServerRole::Primary) => "PRIMARY",
-            Some(ServerRole::Standby) => "STANDBY",
-            None => "",
-        }
-        .into(),
         log_level: options.log_level.unwrap_or_default(),
         port: options.port.map_or(0, std::num::NonZeroU16::get),
         ipv6: options.ipv6,
         embedded: options.embedded,
         parameters: settings(options.parameters),
-        variables: settings(options.variables),
     }
+}
+
+fn startup_variables(
+    revision: &str,
+    overrides: Vec<(String, String)>,
+) -> Result<StartupVariables, String> {
+    let cwd =
+        std::env::current_dir().map_err(|error| format!("read instance directory: {error}"))?;
+    let offset =
+        local_utc_offset_seconds().map_err(|error| format!("read system time zone: {error}"))?;
+    let minutes = offset.unsigned_abs() / 60;
+    let sign = if offset < 0 { '-' } else { '+' };
+    let timezone = format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60);
+    let uuid =
+        uuid_generator::generate().map_err(|error| format!("generate server UUID: {error:?}"))?;
+    let collation = CHARSET_UTF8MB4_GENERAL_CI.to_string();
+    let mut defaults = vec![
+        (
+            "version_comment",
+            format!("OceanBase 4.3.5.3 seekdb (r{VERSION}) (Built {revision} redacted)")
+                .into_bytes(),
+        ),
+        ("system_time_zone", timezone.into_bytes()),
+        ("server_uuid", uuid.to_string().into_bytes()),
+        ("datadir", config::config::data_dir().into_bytes()),
+        (
+            "port",
+            config::config::mysql_port().to_string().into_bytes(),
+        ),
+        (
+            "pid_file",
+            cwd.join(PID_PATH).into_os_string().into_encoded_bytes(),
+        ),
+        (
+            "socket",
+            cwd.join(native_socket_path())
+                .into_os_string()
+                .into_encoded_bytes(),
+        ),
+    ];
+    defaults.extend(
+        [
+            "character_set_server",
+            "character_set_connection",
+            "character_set_client",
+            "character_set_results",
+            "character_set_system",
+            "collation_server",
+            "collation_database",
+            "collation_connection",
+        ]
+        .into_iter()
+        .map(|name| (name, collation.as_bytes().to_vec())),
+    );
+    Ok(StartupVariables {
+        version: format!("5.7.25-OceanBase seekdb-v{VERSION}"),
+        defaults: defaults
+            .into_iter()
+            .map(|(name, value)| StartupVariable {
+                name: name.into(),
+                value,
+            })
+            .collect(),
+        overrides: overrides
+            .into_iter()
+            .map(|(name, value)| StartupVariable {
+                name,
+                value: value.into_bytes(),
+            })
+            .collect(),
+    })
 }
 
 fn build_identity() -> &'static str {

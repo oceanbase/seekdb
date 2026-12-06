@@ -46,13 +46,22 @@ pub mod ffi {
         base_dir: Vec<u8>,
         data_dir: Vec<u8>,
         redo_dir: Vec<u8>,
-        role: String,
         log_level: String,
         port: u16,
         ipv6: bool,
         embedded: bool,
         parameters: Vec<EngineSetting>,
-        variables: Vec<EngineSetting>,
+    }
+
+    struct StartupVariables {
+        version: String,
+        defaults: Vec<StartupVariable>,
+        overrides: Vec<StartupVariable>,
+    }
+
+    struct StartupVariable {
+        name: String,
+        value: Vec<u8>,
     }
 
     enum MemstoreFreezeKind {
@@ -272,7 +281,8 @@ pub mod ffi {
 
         type EngineRuntime;
         fn new_engine_runtime() -> UniquePtr<EngineRuntime>;
-        fn open(self: Pin<&mut EngineRuntime>, options: &EngineOptions) -> i32;
+        fn configure(self: Pin<&mut EngineRuntime>, options: &EngineOptions) -> i32;
+        fn open(self: Pin<&mut EngineRuntime>, role: &str, variables: &StartupVariables) -> i32;
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
         fn publish_catalog(self: Pin<&mut EngineRuntime>) -> i32;
         fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;

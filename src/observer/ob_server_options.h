@@ -52,11 +52,7 @@ public:
   common::ObSqlString data_dir_;
   common::ObSqlString redo_dir_;
   KeyValueArray       parameters_;
-  KeyValueArray       variables_;
   
-  // Server role configuration
-  common::ObSqlString role_;      // PRIMARY only
-
 #ifdef _WIN32
   bool    install_service_ = false;
   bool    remove_service_  = false;

@@ -289,7 +289,8 @@ private:
   int init_tz_info_mgr();
   int init_pre_setting();
   int configure_storage(const ObServerOptions &opts, bool &need_initialize);
-  int initialize_storage_services(const ObServerOptions &opts, bool need_initialize);
+  int initialize_storage_services(const common::ObString &role, bool need_initialize,
+      const storage_io::StartupVariables &variables);
   int recover_storage();
   int complete_catalog_bootstrap();
   int wait_for_storage();
@@ -305,7 +306,7 @@ private:
   int init_local_management_service(const bool need_bootstrap);
   int init_sql();
   int init_global_context();
-  int parse_role(const ObServerOptions &opts);
+  int parse_role(const common::ObString &role);
   int init_px_target_mgr();
   int init_storage();
   int init_tx_data_cache();

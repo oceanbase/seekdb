@@ -25,6 +25,10 @@ use uuid::{ContextV1, Timestamp, Uuid};
 type Result<T> = std::result::Result<T, Code>;
 static GENERATOR: OnceLock<Result<Generator>> = OnceLock::new();
 
+pub fn generate() -> Result<Uuid> {
+    generator()?.generate()
+}
+
 fn generator() -> Result<&'static Generator> {
     GENERATOR
         .get_or_init(Generator::new)

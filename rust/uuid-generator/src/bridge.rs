@@ -38,7 +38,7 @@ pub(crate) fn generate(output: &mut [u8]) -> ffi::Code {
     if output.len() != 16 {
         return ffi::Code::Invalid;
     }
-    match crate::generator().and_then(crate::Generator::generate) {
+    match crate::generate() {
         Ok(uuid) => {
             output.copy_from_slice(uuid.as_bytes());
             ffi::Code::Ok
