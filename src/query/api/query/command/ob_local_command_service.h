@@ -35,6 +35,7 @@ class ObILocalCommandService
 {
 public:
   virtual ~ObILocalCommandService() = default;
+  virtual int clear_expired_deadlock_events() = 0;
   virtual int set_tracepoint(const obcall::ObSetTracepointParam &arg) = 0;
   virtual int cancel_sys_task(const share::ObTaskId &task_id) = 0;
   virtual int get_build_version(char *buf, int64_t buf_len) = 0;

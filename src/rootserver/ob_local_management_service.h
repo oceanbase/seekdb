@@ -19,6 +19,7 @@
 
 #include "lib/net/ob_addr.h"
 #include "common/mysqlclient/ob_mysql_proxy.h"
+#include "lib/task/ob_timer.h"
 #include "lib/thread/ob_async_task_queue.h"
 
 #include "share/ob_schema_version_info.h"
@@ -81,6 +82,21 @@ class ObLocalManagementService : public query::ObIRootCommandService
 public:
   friend class TestLocalManagementServiceCreateTable_check_rs_capacity_Test;
 
+  class ObDeadlockEventClearTask : public common::ObTimerTask
+  {
+  public:
+    explicit ObDeadlockEventClearTask(
+        ObLocalManagementService &local_management_service)
+        : local_management_service_(local_management_service)
+    {}
+    virtual ~ObDeadlockEventClearTask() = default;
+    virtual void runTimerTask() override;
+  private:
+    ObLocalManagementService &local_management_service_;
+  };
+
+
+public:
   ObLocalManagementService();
   virtual ~ObLocalManagementService();
 
@@ -247,6 +263,8 @@ private:
   int start_local_services_();
   int refresh_schema(const bool fast_recover);
   int init_sequence_id();
+  int start_timer_tasks();
+  int stop_timer_tasks();
   int clear_special_cluster_schema_status();
   bool continue_check(const int ret);
 
@@ -289,6 +307,12 @@ private:
 
   // avoid starting local services concurrently with bootstrap
   common::ObLatch bootstrap_lock_;
+
+  // timers for local periodic tasks
+  common::ObTimer deadlock_event_clear_task_timer_;
+
+  // async timer tasks
+  ObDeadlockEventClearTask deadlock_event_clear_task_;  // repeat & no retry
 
   // for set_config
   ObLatch set_config_lock_;

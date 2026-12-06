@@ -169,6 +169,32 @@ int ObDeadLockInnerTableService::insert_all(const ObIArray<ObDetectorInnerReport
 }
 
 // called by rs
+int ObDeadLockInnerTableService::ObDeadLockEventHistoryTableOperator::async_delete()
+{
+  int ret = OB_SUCCESS;
+  const int64_t now = ObClockGenerator::getRealClock();
+  const int64_t rs_delete_timestap = now - REMAIN_RECORD_DURATION;
+
+  DETECT_TIME_GUARD(3_s);
+  if (!storage_.is_inited()) {
+    ret = OB_NOT_INIT;
+    DETECT_LOG(WARN, "storage not init", KR(ret));
+  } else if (CLICK() && OB_FAIL(storage_.delete_expired(rs_delete_timestap, 1024))) {
+    DETECT_LOG(WARN, "failed to delete expired records", KR(ret));
+  } else {
+    DETECT_LOG(INFO, "delete expired deadlock event history success", KR(ret));
+  }
+
+  return ret;
+}
+
+ObDeadLockInnerTableService::ObDeadLockEventHistoryTableOperator
+  &ObDeadLockInnerTableService::ObDeadLockEventHistoryTableOperator::get_instance()
+{
+  static ObDeadLockInnerTableService::ObDeadLockEventHistoryTableOperator op;
+  return op;
+}
+
 }// namespace detector
 }// namespace share
 }// namespace oceanbase

@@ -116,8 +116,6 @@ int ObDeadlockEventHistoryTableStorage::delete_expired(int64_t report_time_befor
   int ret = OB_SUCCESS;
   if (!is_inited()) {
     ret = OB_NOT_INIT;
-  } else if (limit <= 0) {
-    ret = OB_INVALID_ARGUMENT;
   } else {
     const auto request = LocalRequest::erase(deadlock_history::schema())
         .lt(deadlock_history::ReportTime, static_cast<int64_t>(report_time_before)).order(deadlock_history::ReportTime).take(limit);
