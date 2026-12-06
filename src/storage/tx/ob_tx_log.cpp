@@ -35,8 +35,10 @@ ObTxLogTypeChecker::need_replay_barrier(const ObTxLogType log_type,
 
   // multi data source trans's redo log
   if (ObTxLogType::TX_MULTI_DATA_SOURCE_LOG == log_type) {
-    if (data_source_type == ObTxDataSourceType::CREATE_TABLET_NEW_MDS
-        || data_source_type == ObTxDataSourceType::DELETE_TABLET_NEW_MDS
+    if (data_source_type == ObTxDataSourceType::CREATE_TABLET_NEW_MDS) {
+      // Later row logs may reference the new tablet from any replay queue.
+      barrier_flag = logservice::ObReplayBarrierType::STRICT_BARRIER;
+    } else if (data_source_type == ObTxDataSourceType::DELETE_TABLET_NEW_MDS
         || data_source_type == ObTxDataSourceType::UNBIND_TABLET_NEW_MDS
         || data_source_type == ObTxDataSourceType::TABLET_BINDING
         || data_source_type == ObTxDataSourceType::UNBIND_LOB_TABLET
