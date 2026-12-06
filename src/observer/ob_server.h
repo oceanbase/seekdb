@@ -102,7 +102,6 @@ class ObDfc;
 }
 namespace query
 {
-class ObIActiveSnapshotService;
 class ObIVectorIndexService;
 }
 namespace data_plane

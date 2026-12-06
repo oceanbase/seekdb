@@ -56,7 +56,6 @@ QUERY_API_INTERFACE_HEADERS = [
     "api/query/engine/vector/static_check_utils.h",
     "api/query/engine/vector/type_traits.h",
     "api/query/monitor/ob_monitor_node.h",
-    "api/query/ob_i_active_snapshot_service.h",
     "api/query/ob_sql_define.h",
     "api/query/ob_sql_name_service.h",
     "api/query/optimizer/ob_opt_default_stat.h",

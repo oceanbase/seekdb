@@ -18,7 +18,6 @@
 #define _OCEABASE_SQL_SESSION_OB_SQL_SESSION_MGR_H_
 
 #include "lib/container/ob_concurrent_bitset.h"
-#include "query/ob_i_active_snapshot_service.h"
 #include "query/session/ob_deadlock_session.h"
 #include "query/session/ob_free_session_ctx.h"
 #include "sql/session/ob_sql_session_info.h"
@@ -36,7 +35,6 @@ class ObPlanCache;
 class ObPsCache;
 
 class ObSQLSessionMgr : public common::ObTimerTask,
-                        public query::ObIActiveSnapshotService,
                         public query::ObIDeadlockSessionService
 {
 public:
@@ -105,7 +103,6 @@ public:
   void try_check_session();
 
   // get min active snapshot version for all session
-  int get_min_active_snapshot_version(share::SCN &snapshot_version) override;
 
   int acquire_session(uint32_t session_id, void *&session) override;
   void release_session(void *session) override;
