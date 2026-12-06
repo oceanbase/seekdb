@@ -1206,7 +1206,8 @@ int ObLS::replay_get_tablet(
     const common::ObTabletID &tablet_id,
     const SCN &scn,
     const bool is_update_mds_table,
-    ObTabletHandle &handle) const
+    ObTabletHandle &handle,
+    const transaction::ObTransID *row_owner) const
 {
   int ret = OB_SUCCESS;
   ObTabletHandle tablet_handle;
@@ -1247,9 +1248,15 @@ int ObLS::replay_get_tablet(
     } else if (mds::TwoPhaseCommitState::ON_COMMIT != trans_stat) {
       if (ObTabletStatus::NORMAL == data.tablet_status_
           && data.create_commit_version_ == ObTransVersion::INVALID_TRANS_VERSION) {
-        ret = OB_EAGAIN;
-        LOG_INFO("latest transaction has not committed yet, should retry", KR(ret), K(tablet_id),
-            K(scn), "clog_checkpoint_scn", tablet->get_clog_checkpoint_scn(), K(data));
+        // The creator's backfill redo precedes the commit of this same transaction.
+        const bool own_creation = row_owner != nullptr && !is_update_mds_table
+            && data.data_type_ == ObTabletMdsUserDataType::CREATE_TABLET
+            && trans_stat < mds::TwoPhaseCommitState::ON_COMMIT && writer == mds::MdsWriter(*row_owner);
+        if (!own_creation) {
+          ret = OB_EAGAIN;
+          LOG_INFO("latest transaction has not committed yet, should retry", KR(ret), K(tablet_id),
+              K(scn), "clog_checkpoint_scn", tablet->get_clog_checkpoint_scn(), K(data));
+        }
       }
     }
   }
