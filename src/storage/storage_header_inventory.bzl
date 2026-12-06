@@ -135,6 +135,7 @@ STORAGE_INTERFACE_CLOSURE_HEADERS = [
     "access/ob_block_row_store.h",
     "access/ob_fuse_row_cache_fetcher.h",
     "access/ob_global_iterator_pool.h",
+    "access/ob_index_position.h",
     "access/ob_index_sstable_estimator.h",
     "access/ob_micro_block_handle_mgr.h",
     "access/ob_multiple_get_merge.h",
