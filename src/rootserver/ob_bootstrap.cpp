@@ -27,6 +27,7 @@
 #include "rootserver/ob_bootstrap.h"
 #include "lib/container/ob_array_wrap.h"
 #include "share/ob_core_table_cells.h"
+#include "share/ob_schema_status_proxy.h"
 #include "rootserver/ob_runtime_ddl_service.h"
 #include "share/rc/ob_server_runtime.h"
 
