@@ -1060,193 +1060,342 @@ pub(crate) unsafe fn nio_start_in_dir(
             return std::ptr::null_mut();
         }
     };
-    #[cfg(feature = "memory-transport")]
-    let _ = (addr, local_run_dir); // Parsed for ABI consistency; no socket or file is opened.
-    if handler.is_null() {
-        write_start_err(out_err, NIO_START_ECALLBACKS);
-        return std::ptr::null_mut();
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    let started = NioReactor::bind_native(NativeListenerOptions {
+        listen_addr: (disable_tcp == 0).then_some(addr),
+        run_directory: local_run_dir,
+        io_threads: thread_count,
+        tls_config,
+        invited_common_names,
+    });
+    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
+    let started = {
+        if handler.is_null() {
+            write_start_err(out_err, NIO_START_ECALLBACKS);
+            return std::ptr::null_mut();
+        }
+        start_reactors(ReactorOptions {
+            addr,
+            thread_count,
+            tls_config,
+            disable_tcp: disable_tcp != 0,
+            handler: Handler(handler),
+            session_size,
+            invited_common_names,
+            local_run_dir,
+        })
+    };
+    let _ = handler;
+    match started {
+        Ok(reactor) => {
+            write_start_err(out_err, NIO_START_OK);
+            Box::into_raw(Box::new(reactor))
+        }
+        Err(error) => {
+            eprintln!("sql-nio: listener start failed: {error}");
+            write_start_err(out_err, NIO_START_EIO);
+            std::ptr::null_mut()
+        }
     }
-    let handler = Handler(handler);
-    let _ = invited_common_names;
+}
 
-    let started = (|| -> std::io::Result<NioReactor> {
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        let native_workers = crate::native_workers::NativeWorkers::start()?;
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        let invited_common_names = Arc::<[u8]>::from(invited_common_names);
-        let stop = Arc::new(AtomicBool::new(false));
-        let keepalive = Arc::new(TcpKeepaliveState::new());
-        #[cfg(feature = "native-network")]
-        let mut listener = if disable_tcp == 0 {
-            Some(bind_tcp_listener(addr)?)
-        } else {
-            None
-        };
-        #[cfg(feature = "memory-transport")]
-        let (bound_tcp_port, local_endpoint) = (0, None);
-        #[cfg(feature = "native-network")]
-        let bound_tcp_port = if let Some(listener) = listener.as_ref() {
-            u32::from(listener.local_addr()?.port())
-        } else {
-            0
-        };
-        #[cfg(all(unix, feature = "native-network"))]
-        let (mut unix_listener, local_endpoint) = {
-            let socket_path = local_run_dir.join(UNIX_SOCKET_NAME);
-            let _ = std::fs::create_dir_all(local_run_dir);
-            let _ = std::fs::remove_file(&socket_path);
-            let l = UnixListener::bind(&socket_path)?;
-            let guard = LocalEndpointGuard::new(socket_path);
-            (Some(l), Some(guard))
-        };
-        #[cfg(all(windows, feature = "native-network"))]
-        let (pipe_name, mut pending_discovery) = {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let bare = pipe_bare_name(std::process::id(), secs);
-            let discovery_path = local_run_dir.join(PIPE_DISCOVERY_NAME);
-            let staged_path = local_run_dir.join(format!(
-                "{PIPE_DISCOVERY_NAME}.starting-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::create_dir_all(local_run_dir);
-            let _ = std::fs::remove_file(&discovery_path);
-            let _ = std::fs::remove_file(&staged_path);
-            let wide: Vec<u16> = format!(r"\\.\pipe\{bare}")
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let staged = match std::fs::write(&staged_path, bare.as_bytes()) {
-                Ok(()) => Some((LocalEndpointGuard::new(staged_path), discovery_path)),
-                Err(err) => return Err(err),
-            };
-            (Arc::new(wide), staged)
-        };
-        #[cfg(all(not(any(unix, windows)), feature = "native-network"))]
-        let local_endpoint: Option<LocalEndpointGuard> = {
-            let _ = local_run_dir;
+struct ReactorOptions<'a> {
+    addr: SocketAddr,
+    thread_count: usize,
+    tls_config: Option<Arc<rustls::ServerConfig>>,
+    disable_tcp: bool,
+    handler: Handler,
+    session_size: usize,
+    invited_common_names: &'a [u8],
+    local_run_dir: &'a Path,
+}
+
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+pub struct NativeListenerOptions<'a> {
+    pub listen_addr: Option<SocketAddr>,
+    pub run_directory: &'a Path,
+    pub io_threads: usize,
+    pub tls_config: Option<Arc<rustls::ServerConfig>>,
+    pub invited_common_names: &'a [u8],
+}
+
+impl NioReactor {
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    pub fn bind_native(options: NativeListenerOptions<'_>) -> std::io::Result<Self> {
+        if !(1..=MAX_IO_THREADS).contains(&options.io_threads) {
             return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "local SQL-NIO endpoint is unsupported on this platform",
+                std::io::ErrorKind::InvalidInput,
+                "invalid SQL reactor count",
             ));
-        };
-        let mut ios = Vec::with_capacity(thread_count);
-        let mut handoffs = Vec::with_capacity(thread_count);
-        #[cfg(all(windows, feature = "native-network"))]
-        let (pipe_startup_tx, pipe_startup_rx) = std::sync::mpsc::channel();
-        for index in 0..thread_count {
-            let poll = Poll::new()?;
-            #[cfg(feature = "native-network")]
-            if index == 0 {
-                if let Some(listener) = listener.as_mut() {
-                    poll.registry()
-                        .register(listener, LISTENER, Interest::READABLE)?;
-                }
-                #[cfg(all(unix, feature = "native-network"))]
-                if let Some(l) = unix_listener.as_mut() {
-                    poll.registry()
-                        .register(l, LOCAL_LISTENER, Interest::READABLE)?;
-                }
-            }
-            let reg = Arc::new(poll.registry().try_clone()?);
-            let waker = Arc::new(Waker::new(poll.registry(), WAKER)?);
-            let reactor_polling = Arc::new(AtomicBool::new(false));
-            let incoming = Arc::new(Mutex::new(Vec::new()));
-            let io = EventLoop {
-                poll,
-                #[cfg(feature = "native-network")]
-                listener: None,
-                #[cfg(all(unix, feature = "native-network"))]
-                unix_listener: if index == 0 {
-                    unix_listener.take()
-                } else {
-                    None
-                },
-                #[cfg(all(windows, feature = "native-network"))]
-                pipe_name: pipe_name.clone(),
-                #[cfg(all(windows, feature = "native-network"))]
-                pending_pipe: None,
-                #[cfg(all(windows, feature = "native-network"))]
-                pipe_startup: Some(pipe_startup_tx.clone()),
-                incoming: incoming.clone(),
-                peers: Vec::new(),
-                #[cfg(feature = "native-network")]
-                next_accept_target: 0,
-                reg,
-                waker: waker.clone(),
-                reactor_polling,
-                closes: Arc::new(Mutex::new(Vec::new())),
-                ready: Arc::new(Mutex::new(Vec::new())),
-                ready_batch: Vec::new(),
-                commits: Arc::new(Mutex::new(Vec::new())),
-                commit_batch: Vec::new(),
-                completions: Arc::new(Mutex::new(Vec::new())),
-                stop: stop.clone(),
-                handler,
-                #[cfg(all(target_os = "linux", feature = "native-network"))]
-                native_queues: native_workers.queues(),
-                #[cfg(all(target_os = "linux", feature = "native-network"))]
-                invited_common_names: Arc::clone(&invited_common_names),
-                session_size,
-                tls_config: tls_config.clone(),
-                keepalive: keepalive.clone(),
-                keepalive_revision: 0,
-                conns: ConnSlab::new(),
-                retired: HashMap::new(),
-            };
-            handoffs.push(PeerHandoff {
-                incoming,
-                waker: waker.clone(),
-            });
-            ios.push((index, io, waker));
         }
-        #[cfg(all(windows, feature = "native-network"))]
-        drop(pipe_startup_tx);
-        #[cfg(feature = "native-network")]
-        {
-            ios[0].1.listener = listener;
-        }
-        #[cfg(feature = "memory-transport")]
-        let memory_peers = handoffs.clone();
-        ios[0].1.peers = handoffs.split_off(1);
+        let addr = options
+            .listen_addr
+            .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+        start_reactors(ReactorOptions {
+            addr,
+            thread_count: options.io_threads,
+            tls_config: options.tls_config,
+            disable_tcp: options.listen_addr.is_none(),
+            handler: Handler(std::ptr::null_mut()),
+            session_size: 0,
+            invited_common_names: options.invited_common_names,
+            local_run_dir: options.run_directory,
+        })
+    }
 
-        let mut wakers = Vec::with_capacity(thread_count);
-        let mut joins = Vec::with_capacity(thread_count);
-        for (index, io, waker) in ios {
-            wakers.push(waker);
-            match thread::Builder::new()
-                .name(format!("sql-nio-{index}"))
-                .spawn(move || {
-                    let outcome =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || io.run()));
-                    if outcome.is_err() {
-                        std::process::abort();
-                    }
-                }) {
-                Ok(join) => joins.push(join),
+    pub fn bound_tcp_port(&self) -> Option<u16> {
+        u16::try_from(self.bound_tcp_port).ok().filter(|&port| port != 0)
+    }
+
+    pub fn request_shutdown(&self) {
+        if let Some(endpoint) = &self.local_endpoint {
+            endpoint.remove_once();
+        }
+        self.stop.store(true, Ordering::Release);
+        for waker in &self.wakers {
+            let _ = waker.wake();
+        }
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        drop(self.native_workers.lock().unwrap().take());
+    }
+}
+
+impl Drop for NioReactor {
+    fn drop(&mut self) {
+        self.request_shutdown();
+        for join in self.joins.drain(..) {
+            let _ = join.join();
+        }
+    }
+}
+
+fn start_reactors(options: ReactorOptions<'_>) -> std::io::Result<NioReactor> {
+    let ReactorOptions {
+        addr,
+        thread_count,
+        tls_config,
+        disable_tcp,
+        handler,
+        session_size,
+        invited_common_names,
+        local_run_dir,
+    } = options;
+    #[cfg(feature = "memory-transport")]
+    let _ = (addr, disable_tcp, local_run_dir);
+    let _ = invited_common_names;
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    let native_workers = crate::native_workers::NativeWorkers::start()?;
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    let invited_common_names = Arc::<[u8]>::from(invited_common_names);
+    let stop = Arc::new(AtomicBool::new(false));
+    let keepalive = Arc::new(TcpKeepaliveState::new());
+    #[cfg(feature = "native-network")]
+    let mut listener = if !disable_tcp {
+        Some(bind_tcp_listener(addr)?)
+    } else {
+        None
+    };
+    #[cfg(feature = "memory-transport")]
+    let (bound_tcp_port, local_endpoint) = (0, None);
+    #[cfg(feature = "native-network")]
+    let bound_tcp_port = if let Some(listener) = listener.as_ref() {
+        u32::from(listener.local_addr()?.port())
+    } else {
+        0
+    };
+    #[cfg(all(unix, feature = "native-network"))]
+    let (mut unix_listener, local_endpoint) = {
+        let socket_path = local_run_dir.join(UNIX_SOCKET_NAME);
+        let _ = std::fs::create_dir_all(local_run_dir);
+        let _ = std::fs::remove_file(&socket_path);
+        let l = UnixListener::bind(&socket_path)?;
+        let guard = LocalEndpointGuard::new(socket_path);
+        (Some(l), Some(guard))
+    };
+    #[cfg(all(windows, feature = "native-network"))]
+    let (pipe_name, mut pending_discovery) = {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let bare = pipe_bare_name(std::process::id(), secs);
+        let discovery_path = local_run_dir.join(PIPE_DISCOVERY_NAME);
+        let staged_path = local_run_dir.join(format!(
+            "{PIPE_DISCOVERY_NAME}.starting-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(local_run_dir);
+        let _ = std::fs::remove_file(&discovery_path);
+        let _ = std::fs::remove_file(&staged_path);
+        let wide: Vec<u16> = format!(r"\\.\pipe\{bare}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let staged = match std::fs::write(&staged_path, bare.as_bytes()) {
+            Ok(()) => Some((LocalEndpointGuard::new(staged_path), discovery_path)),
+            Err(err) => return Err(err),
+        };
+        (Arc::new(wide), staged)
+    };
+    #[cfg(all(not(any(unix, windows)), feature = "native-network"))]
+    let local_endpoint: Option<LocalEndpointGuard> = {
+        let _ = local_run_dir;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "local SQL-NIO endpoint is unsupported on this platform",
+        ));
+    };
+    let mut ios = Vec::with_capacity(thread_count);
+    let mut handoffs = Vec::with_capacity(thread_count);
+    #[cfg(all(windows, feature = "native-network"))]
+    let (pipe_startup_tx, pipe_startup_rx) = std::sync::mpsc::channel();
+    for index in 0..thread_count {
+        let poll = Poll::new()?;
+        #[cfg(feature = "native-network")]
+        if index == 0 {
+            if let Some(listener) = listener.as_mut() {
+                poll.registry()
+                    .register(listener, LISTENER, Interest::READABLE)?;
+            }
+            #[cfg(all(unix, feature = "native-network"))]
+            if let Some(l) = unix_listener.as_mut() {
+                poll.registry()
+                    .register(l, LOCAL_LISTENER, Interest::READABLE)?;
+            }
+        }
+        let reg = Arc::new(poll.registry().try_clone()?);
+        let waker = Arc::new(Waker::new(poll.registry(), WAKER)?);
+        let reactor_polling = Arc::new(AtomicBool::new(false));
+        let incoming = Arc::new(Mutex::new(Vec::new()));
+        let io = EventLoop {
+            poll,
+            #[cfg(feature = "native-network")]
+            listener: None,
+            #[cfg(all(unix, feature = "native-network"))]
+            unix_listener: if index == 0 {
+                unix_listener.take()
+            } else {
+                None
+            },
+            #[cfg(all(windows, feature = "native-network"))]
+            pipe_name: pipe_name.clone(),
+            #[cfg(all(windows, feature = "native-network"))]
+            pending_pipe: None,
+            #[cfg(all(windows, feature = "native-network"))]
+            pipe_startup: Some(pipe_startup_tx.clone()),
+            incoming: incoming.clone(),
+            peers: Vec::new(),
+            #[cfg(feature = "native-network")]
+            next_accept_target: 0,
+            reg,
+            waker: waker.clone(),
+            reactor_polling,
+            closes: Arc::new(Mutex::new(Vec::new())),
+            ready: Arc::new(Mutex::new(Vec::new())),
+            ready_batch: Vec::new(),
+            commits: Arc::new(Mutex::new(Vec::new())),
+            commit_batch: Vec::new(),
+            completions: Arc::new(Mutex::new(Vec::new())),
+            stop: stop.clone(),
+            handler,
+            #[cfg(all(target_os = "linux", feature = "native-network"))]
+            native_queues: native_workers.queues(),
+            #[cfg(all(target_os = "linux", feature = "native-network"))]
+            invited_common_names: Arc::clone(&invited_common_names),
+            session_size,
+            tls_config: tls_config.clone(),
+            keepalive: keepalive.clone(),
+            keepalive_revision: 0,
+            conns: ConnSlab::new(),
+            retired: HashMap::new(),
+        };
+        handoffs.push(PeerHandoff {
+            incoming,
+            waker: waker.clone(),
+        });
+        ios.push((index, io, waker));
+    }
+    #[cfg(all(windows, feature = "native-network"))]
+    drop(pipe_startup_tx);
+    #[cfg(feature = "native-network")]
+    {
+        ios[0].1.listener = listener;
+    }
+    #[cfg(feature = "memory-transport")]
+    let memory_peers = handoffs.clone();
+    ios[0].1.peers = handoffs.split_off(1);
+
+    let mut wakers = Vec::with_capacity(thread_count);
+    let mut joins = Vec::with_capacity(thread_count);
+    for (index, io, waker) in ios {
+        wakers.push(waker);
+        match thread::Builder::new()
+            .name(format!("sql-nio-{index}"))
+            .spawn(move || {
+                let outcome =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || io.run()));
+                if outcome.is_err() {
+                    std::process::abort();
+                }
+            }) {
+            Ok(join) => joins.push(join),
+            Err(err) => {
+                stop.store(true, Ordering::Release);
+                for waker in &wakers {
+                    let _ = waker.wake();
+                }
+                for join in joins {
+                    let _ = join.join();
+                }
+                return Err(err);
+            }
+        }
+    }
+    #[cfg(all(windows, feature = "native-network"))]
+    let local_endpoint = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut armed_pipe_count = 0usize;
+        for _ in 0..thread_count {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match pipe_startup_rx.recv_timeout(remaining) {
+                Ok(true) => armed_pipe_count += 1,
+                Ok(false) => {}
                 Err(err) => {
                     stop.store(true, Ordering::Release);
                     for waker in &wakers {
                         let _ = waker.wake();
                     }
-                    for join in joins {
+                    for join in joins.drain(..) {
                         let _ = join.join();
                     }
-                    return Err(err);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("named-pipe startup acknowledgement failed: {err}"),
+                    ));
                 }
             }
         }
-        #[cfg(all(windows, feature = "native-network"))]
-        let local_endpoint = {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut armed_pipe_count = 0usize;
-            for _ in 0..thread_count {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                match pipe_startup_rx.recv_timeout(remaining) {
-                    Ok(true) => armed_pipe_count += 1,
-                    Ok(false) => {}
+        if armed_pipe_count == 0 {
+            pending_discovery.take();
+            stop.store(true, Ordering::Release);
+            for waker in &wakers {
+                let _ = waker.wake();
+            }
+            for join in joins.drain(..) {
+                let _ = join.join();
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "no named-pipe instance could be armed",
+            ));
+        }
+        match pending_discovery.take() {
+            Some((staged, discovery_path)) => {
+                match std::fs::rename(&staged.path, &discovery_path) {
+                    Ok(()) => {
+                        staged.removed.store(true, Ordering::Release);
+                        Some(LocalEndpointGuard::new(discovery_path))
+                    }
                     Err(err) => {
                         stop.store(true, Ordering::Release);
                         for waker in &wakers {
@@ -1255,83 +1404,35 @@ pub(crate) unsafe fn nio_start_in_dir(
                         for join in joins.drain(..) {
                             let _ = join.join();
                         }
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            format!("named-pipe startup acknowledgement failed: {err}"),
-                        ));
+                        return Err(err);
                     }
                 }
             }
-            if armed_pipe_count == 0 {
-                pending_discovery.take();
-                stop.store(true, Ordering::Release);
-                for waker in &wakers {
-                    let _ = waker.wake();
-                }
-                for join in joins.drain(..) {
-                    let _ = join.join();
-                }
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::AddrNotAvailable,
-                    "no named-pipe instance could be armed",
-                ));
-            }
-            match pending_discovery.take() {
-                Some((staged, discovery_path)) => {
-                    match std::fs::rename(&staged.path, &discovery_path) {
-                        Ok(()) => {
-                            staged.removed.store(true, Ordering::Release);
-                            Some(LocalEndpointGuard::new(discovery_path))
-                        }
-                        Err(err) => {
-                            stop.store(true, Ordering::Release);
-                            for waker in &wakers {
-                                let _ = waker.wake();
-                            }
-                            for join in joins.drain(..) {
-                                let _ = join.join();
-                            }
-                            return Err(err);
-                        }
-                    }
-                }
-                None => None,
-            }
-        };
-        Ok(NioReactor {
-            wakers,
-            stop,
-            joins,
-            #[cfg(all(target_os = "linux", feature = "native-network"))]
-            native_workers: Mutex::new(Some(native_workers)),
-            local_endpoint,
-            keepalive,
-            bound_tcp_port,
-            #[cfg(feature = "memory-transport")]
-            memory_peers,
-            #[cfg(feature = "memory-transport")]
-            next_memory_peer: AtomicUsize::new(0),
-        })
-    })();
-
-    match started {
-        Ok(e) => {
-            write_start_err(out_err, NIO_START_OK);
-            Box::into_raw(Box::new(e))
+            None => None,
         }
-        Err(_) => {
-            write_start_err(out_err, NIO_START_EIO);
-            std::ptr::null_mut()
-        }
-    }
+    };
+    Ok(NioReactor {
+        wakers,
+        stop,
+        joins,
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        native_workers: Mutex::new(Some(native_workers)),
+        local_endpoint,
+        keepalive,
+        bound_tcp_port,
+        #[cfg(feature = "memory-transport")]
+        memory_peers,
+        #[cfg(feature = "memory-transport")]
+        next_memory_peer: AtomicUsize::new(0),
+    })
 }
 
 /// # Safety
 /// `reactor` is null or a live handle.
 pub unsafe fn nio_get_bound_tcp_port(reactor: *const NioReactor) -> u32 {
     unsafe { reactor.as_ref() }
-        .map(|reactor| reactor.bound_tcp_port)
-        .unwrap_or(0)
+        .and_then(NioReactor::bound_tcp_port)
+        .map_or(0, u32::from)
 }
 
 /// # Safety
@@ -1364,29 +1465,16 @@ pub unsafe fn nio_update_tcp_keepalive_params(
 /// # Safety
 /// `reactor` is null or a live handle.
 pub unsafe fn nio_stop(reactor: *mut NioReactor) {
-    if let Some(e) = unsafe { reactor.as_ref() } {
-        if let Some(endpoint) = e.local_endpoint.as_ref() {
-            endpoint.remove_once();
-        }
-        e.stop.store(true, Ordering::Release);
-        for waker in &e.wakers {
-            let _ = waker.wake();
-        }
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        drop(e.native_workers.lock().unwrap().take());
+    if let Some(reactor) = unsafe { reactor.as_ref() } {
+        reactor.request_shutdown();
     }
 }
 
 /// # Safety
 /// `reactor` is null or a live handle, used once.
 pub unsafe fn nio_wait_destroy(reactor: *mut NioReactor) {
-    if reactor.is_null() {
-        return;
-    }
-    unsafe { nio_stop(reactor) };
-    let mut e = unsafe { Box::from_raw(reactor) };
-    for join in e.joins.drain(..) {
-        let _ = join.join();
+    if !reactor.is_null() {
+        drop(unsafe { Box::from_raw(reactor) });
     }
 }
 

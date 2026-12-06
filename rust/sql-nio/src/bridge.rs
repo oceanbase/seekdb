@@ -724,6 +724,7 @@ pub(crate) const NIO_MYSQL_CELL_TIME_NEGATIVE: u8 = ffi::CellFlag::Negative.repr
 pub(crate) const NIO_START_OK: i32 = ffi::StartStatus::Ok.repr;
 pub(crate) const NIO_START_EINVAL: i32 = ffi::StartStatus::Einval.repr;
 pub(crate) const NIO_START_EADDR: i32 = ffi::StartStatus::Eaddr.repr;
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 pub(crate) const NIO_START_ECALLBACKS: i32 = ffi::StartStatus::Ecallbacks.repr;
 pub(crate) const NIO_START_EIO: i32 = ffi::StartStatus::Eio.repr;
 pub(crate) const NIO_START_ETLS: i32 = ffi::StartStatus::Etls.repr;

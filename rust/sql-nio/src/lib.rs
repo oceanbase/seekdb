@@ -61,6 +61,8 @@ mod native_workers;
 mod packet;
 mod pump;
 mod reactor;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+pub use reactor::{NativeListenerOptions, NioReactor};
 mod registry;
 mod request;
 mod response;
