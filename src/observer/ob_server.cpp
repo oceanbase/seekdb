@@ -1237,7 +1237,7 @@ int ObServer::start()
 
 #if defined(__linux__) && !defined(__ANDROID__)
     if (OB_SUCC(ret)) {
-      const auto error = oceanbase::nio::start_native_listener(lib::use_ipv6(), lib::get_cpu_count());
+      const auto error = oceanbase::nio::start_native_listener(lib::use_ipv6(), get_cpu_count());
       if (!error.empty()) {
         ret = OB_ERR_UNEXPECTED;
         LOG_ERROR("failed to start SQL listener", KR(ret), "error", ObString(error.size(), error.data()));
