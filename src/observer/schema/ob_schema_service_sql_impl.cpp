@@ -1083,8 +1083,7 @@ int ObSchemaServiceSQLImpl::get_sys_variable(
 }
 
 #define GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DEFINE(SCHEMA, SCHEMA_TYPE) \
-  int ObSchemaServiceSQLImpl::get_all_##SCHEMA##s(ObMySQLProxy &client, \
-                                                  ObIAllocator &allocator, \
+  int ObSchemaServiceSQLImpl::get_all_##SCHEMA##s(ObIAllocator &allocator, \
                                                   const ObRefreshSchemaStatus &schema_status, \
                                                   const int64_t schema_version, \
                                                   ObIArray<SCHEMA_TYPE *> &schema_array) \
@@ -1094,7 +1093,7 @@ int ObSchemaServiceSQLImpl::get_sys_variable(
     if (!check_inner_stat()) {                              \
       ret = OB_NOT_INIT;                                    \
       LOG_WARN("check inner stat fail", KR(ret));           \
-    } else if (OB_FAIL(fetch_##SCHEMA##s(client, allocator, schema_status, schema_version, schema_array))) { \
+    } else if (OB_FAIL(fetch_##SCHEMA##s(allocator, schema_status, schema_version, schema_array))) { \
       LOG_WARN("fetch "#SCHEMA"s failed", KR(ret), K(schema_status), K(schema_version)); \
     }                                                       \
     return ret;                                             \

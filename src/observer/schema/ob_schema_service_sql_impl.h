@@ -146,8 +146,7 @@ public:
                                const int64_t schema_version,
                                ObSimpleSysVariableSchema &schema);
   #define GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DECLARE(SCHEMA, SCHEMA_TYPE) \
-    virtual int get_all_##SCHEMA##s(common::ObMySQLProxy &sql_client, \
-                                    common::ObIAllocator &allocator,  \
+    virtual int get_all_##SCHEMA##s(common::ObIAllocator &allocator,  \
                                     const ObRefreshSchemaStatus &schema_status, \
                                     const int64_t schema_version,      \
                                     common::ObIArray<SCHEMA_TYPE *> &schema_array);

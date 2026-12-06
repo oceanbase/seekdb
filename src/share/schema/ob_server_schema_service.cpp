@@ -3297,7 +3297,7 @@ int ObServerSchemaService::refresh_runtime_full_schema(
       } else if (OB_FAIL(read_definition_history(schema_version, simple_users))) {
       } else if (OB_FAIL(read_definition_history(schema_version, simple_databases))) {
       } else if (!is_in_bootstrap() && OB_FAIL(schema_service_->get_all_tables(
-          sql_client, allocator, schema_status, schema_version, simple_tables))) {
+          allocator, schema_status, schema_version, simple_tables))) {
       } else if (OB_FAIL(read_definition_history(schema_version, simple_outlines))) {
       } else if (OB_FAIL(read_definition_history(schema_version, simple_routines))) {
       } else if (OB_FAIL(read_definition_history(schema_version, simple_packages))) {
