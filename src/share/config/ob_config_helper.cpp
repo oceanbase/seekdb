@@ -32,16 +32,6 @@ using namespace obcall;
 namespace common
 {
 
-bool ObConfigEvenIntChecker::check(const char *text) const
-{
-  bool is_valid = false;
-  int64_t value = ObConfigIntParser::get(text, is_valid);
-  if (is_valid) {
-    is_valid = value % 2 == 0;
-  }
-  return is_valid;
-}
-
 bool ObConfigFreezeTriggerIntChecker::check(const ObAdminSetConfigItem &t)
 {
   bool is_valid = false;
@@ -92,18 +82,6 @@ int64_t ObConfigWriteThrottleTriggerIntChecker::get_freeze_trigger_percentage_()
   percent = config::freeze_trigger_percentage();
 
   return percent;
-}
-
-bool ObConfigTabletSizeChecker::check(const char *text) const
-{
-  bool is_valid = false;
-  const int64_t mask = (1 << 21) - 1;
-  int64_t value = ObConfigCapacityParser::get(text, is_valid, false);
-  if (is_valid) {
-    // value has to be a multiple of 2M
-    is_valid = (value >= 0) && !(value & mask);
-  }
-  return is_valid;
 }
 
 bool ObConfigStaleTimeChecker::check(const char *text) const
@@ -159,13 +137,6 @@ bool ObConfigRowFormatChecker::check(const char *text) const
     is_valid = true;
   }
   return is_valid;
-}
-
-bool ObConfigMaxSyslogFileCountChecker::check(const char *text) const
-{
-  bool is_valid = false;
-  int64_t max_count = ObConfigIntParser::get(text, is_valid);
-  return is_valid && max_count >= 0;
 }
 
 bool ObConfigLogLevelChecker::check(const char *text) const
@@ -429,14 +400,6 @@ bool ObConfigRuntimeFilterChecker::check(const char *text) const
   return rf_type >= 0;
 }
 
-bool ObConfigSQLTlsVersionChecker::check(const char *text) const
-{
-  const ObString tmp_str(text);
-  return 0 == tmp_str.case_compare("NONE")    ||
-         0 == tmp_str.case_compare("TLSV1.2") ||
-         0 == tmp_str.case_compare("TLSV1.3");
-}
-
 bool ObConfigSQLSpillCompressionCodecChecker::check(const char *text) const
 {
   bool is_valid = false;
@@ -446,26 +409,6 @@ bool ObConfigSQLSpillCompressionCodecChecker::check(const char *text) const
     }
   }
   return is_valid;
-}
-
-bool ObConfigEnableHashRollupChecker::check(const char *text) const
-{
-  int bret = false;
-  common::ObString tmp_str(text);
-  bret = (0 == tmp_str.case_compare("auto")
-          || 0 == tmp_str.case_compare("forced")
-          || 0 == tmp_str.case_compare("disabled"));
-  return bret;
-}
-
-bool ObConfigNonStdCmpLevelChecker::check(const char *text) const
-{
-  int bret = false;
-  common::ObString tmp_str(text);
-  bret = (0 == tmp_str.case_compare("none")
-          || 0 == tmp_str.case_compare("equal")
-          || 0 == tmp_str.case_compare("range"));
-  return bret;
 }
 
 bool ObHNSWIterFilterScanNumChecker::check(const char *text) const

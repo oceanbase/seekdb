@@ -42,17 +42,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObConfigChecker);
 };
 
-class ObConfigEvenIntChecker
-  : public ObConfigChecker
-{
-public:
-  ObConfigEvenIntChecker() {}
-  virtual ~ObConfigEvenIntChecker() {}
-  bool check(const char *text) const;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObConfigEvenIntChecker);
-};
-
 class ObConfigFreezeTriggerIntChecker
 {
 public:
@@ -68,17 +57,6 @@ public:
 private:
   static int64_t get_freeze_trigger_percentage_();
   DISALLOW_COPY_AND_ASSIGN(ObConfigWriteThrottleTriggerIntChecker);
-};
-
-class ObConfigTabletSizeChecker
-  : public ObConfigChecker
-{
-public:
-  ObConfigTabletSizeChecker() {}
-  virtual ~ObConfigTabletSizeChecker() {}
-  bool check(const char *text) const;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObConfigTabletSizeChecker);
 };
 
 class ObConfigStaleTimeChecker
@@ -123,17 +101,6 @@ public:
   bool check(const char *text) const;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObConfigRowFormatChecker);
-};
-
-class ObConfigMaxSyslogFileCountChecker
-  : public ObConfigChecker
-{
-public:
-  ObConfigMaxSyslogFileCountChecker() {}
-  virtual ~ObConfigMaxSyslogFileCountChecker() {}
-  bool check(const char *text) const;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObConfigMaxSyslogFileCountChecker);
 };
 
 class ObConfigLogLevelChecker
@@ -298,17 +265,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObConfigTimeParser);
 };
 
-class ObConfigSQLTlsVersionChecker
-  : public ObConfigChecker
-{
-public:
-  ObConfigSQLTlsVersionChecker() {}
-  virtual ~ObConfigSQLTlsVersionChecker() {}
-  bool check(const char *text) const;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObConfigSQLTlsVersionChecker);
-};
-
 class ObConfigSQLSpillCompressionCodecChecker
   : public ObConfigChecker
 {
@@ -318,30 +274,6 @@ public:
   bool check(const char *text) const;
 private:
   DISALLOW_COPY_AND_ASSIGN(ObConfigSQLSpillCompressionCodecChecker);
-};
-
-class ObConfigEnableHashRollupChecker: public ObConfigChecker
-{
-public:
-  ObConfigEnableHashRollupChecker()
-  {}
-  virtual ~ObConfigEnableHashRollupChecker()
-  {}
-  bool check(const char *text) const;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObConfigEnableHashRollupChecker);
-};
-
-class ObConfigNonStdCmpLevelChecker: public ObConfigChecker
-{
-public:
-  ObConfigNonStdCmpLevelChecker()
-  {}
-  virtual ~ObConfigNonStdCmpLevelChecker()
-  {}
-  bool check(const char *text) const;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObConfigNonStdCmpLevelChecker);
 };
 
 class ObHNSWIterFilterScanNumChecker

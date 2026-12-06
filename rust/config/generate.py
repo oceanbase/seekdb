@@ -132,7 +132,7 @@ def generate_checkers(parameters):
     code = [CHECKERS]
     for p in parameters:
         checker = p["checker"]
-        if checker:
+        if checker and not checker.startswith("rust:"):
             if "::" not in checker:
                 checker = "common::" + checker
             code.append(f"  if (0 == key.case_compare({quoted(p['name'])})) {{ {checker} checker; return checker.check(value); }}\n")

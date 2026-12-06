@@ -286,7 +286,23 @@ pub fn validate(name: &str, value: &str) -> Result<&'static ParameterMeta, crate
         "DBL" => validate_f64_range(name, parse_double(name, value)?, parameter.range)?,
         _ => {}
     }
+    let valid = match parameter.checker {
+        "rust:even" => parse_int(name, value)? % 2 == 0,
+        "rust:tablet_size" => parse_capacity(name, value)? % (2 * 1024 * 1024) == 0,
+        "rust:sql_tls_version" => one_of(value, &["none", "tlsv1.2", "tlsv1.3"]),
+        "rust:hash_rollup" => one_of(value, &["auto", "forced", "disabled"]),
+        "rust:comparison_level" => one_of(value, &["none", "equal", "range"]),
+        checker if checker.starts_with("rust:") => unreachable!("unknown Rust parameter checker"),
+        _ => true,
+    };
+    if !valid {
+        return Err(invalid_value(name));
+    }
     Ok(parameter)
+}
+
+fn one_of(value: &str, choices: &[&str]) -> bool {
+    choices.iter().any(|choice| value.eq_ignore_ascii_case(choice))
 }
 
 pub(crate) fn validate_entry(entry: &crate::Entry) -> Result<(), crate::Error> {

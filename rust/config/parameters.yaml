@@ -251,10 +251,10 @@
 - name: max_syslog_file_count
   type: INT_WITH_CHECKER
   default: "2"
+  range: "[0,)"
   section: OBSERVER
   edit_level: DYNAMIC_EFFECTIVE
   description: "specifies the maximum number of the log files that can co-exist before the log file recycling kicks in. Each log file can occupy at most 256MB disk space. When this value is set to 0, no log file will be removed. Range: [0, +∞) in integer"
-  checker: "common::ObConfigMaxSyslogFileCountChecker"
 
 - name: enable_async_syslog
   type: BOOL
@@ -482,7 +482,7 @@
   section: RUNTIME
   edit_level: DYNAMIC_EFFECTIVE
   description: "policy of hash based rollup plan:AUTO: hash rollup plan is up to optimizer;FORCED: hash rollup plan is used by default;DISABLED: hash rollup plan is disabled;"
-  checker: "common::ObConfigEnableHashRollupChecker"
+  checker: "rust:hash_rollup"
 
 - name: _enable_constant_type_demotion
   type: BOOL
@@ -497,7 +497,7 @@
   section: RUNTIME
   edit_level: DYNAMIC_EFFECTIVE
   description: "Enable non-standard comparisons to optimize filtering by aligning constants with column types. Currently only affects comparisons between string columns and int constants NONE: all comparison types use standard comparison. EQUAL: non-standard comparisons rules will applied in equal conditions. RANGE: non-standard comparisons rules will applied in range conditions. "
-  checker: "common::ObConfigNonStdCmpLevelChecker"
+  checker: "rust:comparison_level"
 
 - name: freeze_trigger_percentage
   type: INT
@@ -849,7 +849,7 @@
   section: OBSERVER
   edit_level: STATIC_EFFECTIVE
   description: "Maximum number of PALF blocking I/O worker threads. The default value is 1. Explicit values must be even integers from 2 through 32. Changes take effect on restart"
-  checker: "common::ObConfigEvenIntChecker"
+  checker: "rust:even"
 
 - name: sync_io_thread_count
   type: INT
@@ -1043,7 +1043,7 @@
   section: OBSERVER
   edit_level: DYNAMIC_EFFECTIVE
   description: "default tablet size, has to be a multiple of 2M"
-  checker: "common::ObConfigTabletSizeChecker"
+  checker: "rust:tablet_size"
 
 - name: builtin_db_data_verify_cycle
   type: INT
@@ -1529,7 +1529,7 @@
   section: OBSERVER
   edit_level: DYNAMIC_EFFECTIVE
   description: "Minimum TLS version for the SQL listener. none and TLSv1.2 allow TLS 1.2 and 1.3. TLSv1.3 allows only TLS 1.3."
-  checker: "common::ObConfigSQLTlsVersionChecker"
+  checker: "rust:sql_tls_version"
 
 - name: _enable_optimizer_qualify_filter
   type: BOOL
