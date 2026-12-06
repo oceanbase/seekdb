@@ -27,7 +27,9 @@ pub fn compare_text_no_pad(collation: sql_types::TextCollation, left: &[u8], rig
 }
 
 mod enumset;
+mod row;
 mod temporal;
+pub use row::{ColumnDesc, OwnedRow, Row, RowLayout};
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
@@ -40,6 +42,8 @@ pub use temporal::{
     TemporalContext, TimestampTimeZone,
 };
 
+/// An owned scalar payload for evaluation or as input to a typed write.
+/// The slot's logical type carries width and nullability, even for NULL.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
@@ -93,6 +97,8 @@ impl Value {
 
 /// A scalar value whose variable-width data borrows its input buffer.
 /// Use [`Self::into_owned`] to retain it after that buffer is released.
+/// A scalar borrowed from its row or from an owned value. Turn it into a
+/// `Value` before retaining it beyond that borrow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ValueRef<'a> {
     Null,
@@ -329,6 +335,7 @@ pub enum Error {
     InvalidProgram,
     ProgramLimit,
     MissingInput,
+    InvalidRow,
     TypeMismatch,
     InvalidTemporal,
     UnexpectedTimeZoneTransition,
@@ -1130,7 +1137,7 @@ impl Node {
             SqlType::Blob(kind) => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
             SqlType::Json => Self::AssignJson(input),
             SqlType::Geometry => Self::AssignGeometry(input),
-            SqlType::EnumSet(_) | SqlType::EnumSetInner(..) => return None,
+            SqlType::Null | SqlType::EnumSet(_) | SqlType::EnumSetInner(..) => return None,
             SqlType::Varbinary(target) | SqlType::Binary(target) => {
                 Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
             }
@@ -1261,16 +1268,26 @@ impl Program {
         inputs: &[Value],
         context: TemporalContext<'_>,
     ) -> Result<Value, Error> {
+        self.evaluate_input(root, &|slot| inputs.get(slot).cloned().ok_or(Error::MissingInput), context)
+    }
+
+    pub fn evaluate_row(&self, root: NodeId, row: &impl Row) -> Result<Value, Error> {
+        self.evaluate_input(root, &|slot| row.value(slot).map(ValueRef::into_owned), TemporalContext::default())
+    }
+
+    fn evaluate_input(
+        &self, root: NodeId, input: &impl Fn(usize) -> Result<Value, Error>, context: TemporalContext<'_>,
+    ) -> Result<Value, Error> {
         if !self.contains(root) {
             return Err(Error::InvalidProgram);
         }
-        self.eval(root, inputs, context)
+        self.eval(root, input, context)
     }
 
-    fn eval(&self, root: NodeId, inputs: &[Value], context: TemporalContext<'_>) -> Result<Value, Error> {
-        let child = |id| self.eval(id, inputs, context);
+    fn eval(&self, root: NodeId, input: &impl Fn(usize) -> Result<Value, Error>, context: TemporalContext<'_>) -> Result<Value, Error> {
+        let child = |id| self.eval(id, input, context);
         match &self.nodes[root] {
-            Node::Input(input) => inputs.get(*input).cloned().ok_or(Error::MissingInput),
+            Node::Input(slot) => input(*slot),
             Node::Constant(value) => Ok(value.clone()),
             Node::Binary(op, left, right) => {
                 let left = child(*left)?;

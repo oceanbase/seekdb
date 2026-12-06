@@ -17,14 +17,15 @@
 use std::ops::ControlFlow;
 
 use sql_parser::{Node, NodeKind};
-use sql_scalar::{NodeId, Program, Truth, Value};
-use sql_types::{BinaryStringType, CharacterType, CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
+use sql_scalar::{NodeId, OwnedRow, Program};
+use sql_types::{CollationCoercibility, SqlType};
 
-use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType, NativeMutation};
+use crate::native_bridge::ffi::{NativeColumnDefinition, NativeMutation};
 use crate::native_catalog::{Access, Session, Table};
 use crate::native_program::Lowering;
-use crate::native_query::{BindingSnapshot, QueryError, binding_column, binding_error, choose_access, scalar_error};
+use crate::native_query::{BindingSnapshot, QueryError, binding_column, binding_error, choose_access, matches_filter, scalar_error};
 use crate::native_transaction::{ExecutionError, RowSelection, Statement, StorageTable};
+use crate::native_transaction::storage::logical_type;
 use crate::insert::{BoundInsertSource, InsertRow};
 use crate::update::AssignmentValue;
 use crate::{BoundStatement, Expression, QueryContext, StatementContext};
@@ -76,7 +77,8 @@ pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<Mutatio
     let mut binding = columns.iter().map(binding_column).collect::<Result<Vec<_>, _>>()?;
     binding.sort_by_key(|column| column.id);
     let ids = columns.iter().map(|column| column.id as u64).collect::<Vec<_>>();
-    let types = columns.iter().map(assignment_type).collect::<Result<Vec<_>, _>>()?;
+    let types = columns.iter().map(|column| logical_type(column.data_type, column.size, CollationCoercibility::Implicit))
+        .collect::<Option<Vec<_>>>().ok_or(QueryError::Unsupported)?;
     let snapshot = BindingSnapshot { table: &table, columns: binding };
     let context = StatementContext {
         query: QueryContext { default_database: table.names().0, ..QueryContext::default() },
@@ -163,20 +165,6 @@ fn predicate_list(
         None => Ok(Vec::new()),
     }
 }
-fn assignment_type(column: &NativeColumnDefinition) -> Result<SqlType, QueryError> {
-    let width = match column.data_type {
-        NativeColumnType::Varbinary => return Ok(SqlType::Varbinary(BinaryStringType {
-            max_bytes: column.size, coercibility: CollationCoercibility::Implicit,
-        })),
-        NativeColumnType::Utf8mb4GeneralCi => return Ok(SqlType::Varchar(CharacterType {
-            max_chars: column.size,
-            text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit),
-        })),
-        kind => kind.signed_width().ok_or(QueryError::Unsupported)?,
-    };
-    Ok(SqlType::Integer(IntegerType::Signed(width)))
-}
-
 impl MutationPlan {
     pub(crate) fn execute(self, statement: &mut Statement<'_, '_>) -> Result<(u64, u64), ExecutionError> {
         let storage = statement.prepare_storage(&self.table, self.access)?;
@@ -190,11 +178,12 @@ impl MutationPlan {
             Mutation::Insert { rows } => {
                 let mut affected = 0;
                 for assignments in rows {
-                    let mut row = vec![Value::Null; storage.len()];
+                    let mut row = OwnedRow::nulls(storage.row_layout());
                     for assignment in assignments {
-                        row[assignment.slot] = program.evaluate(assignment.value, &[]).map_err(scalar_error)?;
+                        let value = program.evaluate(assignment.value, &[]).map_err(scalar_error)?;
+                        row.set(assignment.slot, value).map_err(scalar_error)?;
                     }
-                    statement.mutate(storage, NativeMutation::Insert, &[], &row, &[])?;
+                    statement.mutate(storage, NativeMutation::Insert, &[], row.values(), &[])?;
                     affected += 1;
                 }
                 return Ok((affected, affected));
@@ -202,14 +191,10 @@ impl MutationPlan {
             _ => {
                 let mut rows = Vec::new();
                 statement.visit_storage(storage, selection, |row| {
-                    let values = (0..row.len()).map(|index| row.value(index).map(|value| value.into_owned()))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    for &predicate in &condition {
-                        if program.evaluate(predicate, &values).and_then(|value| value.truth()).map_err(scalar_error)? != Truth::True {
-                            return Ok(ControlFlow::Continue(()));
-                        }
+                    if matches_filter(&program, &condition, &row)? {
+                        // The cursor must release its scan before writes can use these images.
+                        rows.push(OwnedRow::materialize(storage.row_layout(), &row).map_err(scalar_error)?);
                     }
-                    rows.push(values);
                     Ok(ControlFlow::Continue(()))
                 })?;
                 rows
@@ -220,7 +205,7 @@ impl MutationPlan {
         match mutation {
             Mutation::Delete => {
                 for row in rows {
-                    statement.mutate(storage, NativeMutation::Delete, &row, &[], &[])?;
+                    statement.mutate(storage, NativeMutation::Delete, row.values(), &[], &[])?;
                 }
                 changed = matched;
             }
@@ -229,14 +214,16 @@ impl MutationPlan {
                 for before in rows {
                     let mut after = before.clone();
                     for assignment in &assignments {
-                        after[assignment.slot] = program.evaluate(assignment.value, &after).map_err(scalar_error)?;
+                        let value = program.evaluate_row(assignment.value, &after).map_err(scalar_error)?;
+                        after.set(assignment.slot, value).map_err(scalar_error)?;
                     }
+                    let (before, after) = (before.values(), after.values());
                     changed += u64::from(before != after);
                     if before[0] == after[0] {
-                        statement.mutate(storage, NativeMutation::Update, &before, &after, &ids)?;
+                        statement.mutate(storage, NativeMutation::Update, before, after, &ids)?;
                     } else {
-                        statement.mutate(storage, NativeMutation::Delete, &before, &[], &[])?;
-                        statement.mutate(storage, NativeMutation::Insert, &[], &after, &[])?;
+                        statement.mutate(storage, NativeMutation::Delete, before, &[], &[])?;
+                        statement.mutate(storage, NativeMutation::Insert, &[], after, &[])?;
                     }
                 }
             }

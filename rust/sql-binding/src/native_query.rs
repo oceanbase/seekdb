@@ -17,8 +17,8 @@
 use std::ops::ControlFlow;
 
 use sql_parser::{IndexHintKind, Node};
-use sql_scalar::{NodeId, Program, Truth, Value};
-use sql_types::{CollationCoercibility, IntegerType, TextCollation, TextType};
+use sql_scalar::{ColumnDesc, NodeId, Program, Row, RowLayout, Truth, Value};
+use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation, TextType};
 
 use crate::catalog::{self, CatalogSnapshot, ColumnVisibility, RelationLookup, TableName};
 use crate::native_bridge::ffi::{
@@ -28,6 +28,7 @@ use crate::native_bridge::ffi::{
 use crate::native_catalog::{Access, CatalogError, Session, Table, name_matches};
 use crate::native_program::{Lowering, ProgramError};
 use crate::native_transaction::{ExecutionError, IndexStorage, RowSelection, Statement};
+use crate::native_transaction::storage::{RowRef, logical_type};
 use crate::predicate::{Comparison, Predicate};
 use crate::types::{BINARY_COLLATION, ScalarType, UTF8MB4_GENERAL_CI};
 use crate::{BindError, ColumnType, Expression, LiteralForm, ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext, ValueRef};
@@ -53,6 +54,7 @@ pub(crate) struct ReadPlan {
     expressions: Program,
     filter: Vec<NodeId>,
     projection: Vec<NodeId>,
+    output: RowLayout,
     fields: Vec<NativeTextColumn>,
 }
 
@@ -114,22 +116,25 @@ pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPla
     let selection = plan_access(&mut catalog, &table, &bound.filter, key_id, source.index_hints)?;
     let mut lowering = Lowering::new(&ids);
     let filter = bound.filter.iter().map(|predicate| lowering.predicate(predicate)).collect::<Result<_, _>>()?;
-    let mut projection = Vec::new();
-    let mut fields = Vec::new();
-    for item in bound.projection {
-        let (kind, size, nullable, unsigned) = output_type(&item.expression)?;
+    let output = RowLayout::new(bound.projection.iter().map(|item| output_column(&item.expression))
+        .collect::<Result<_, _>>()?);
+    let mut projection = Vec::with_capacity(output.len());
+    let mut fields = Vec::with_capacity(output.len());
+    for (slot, item) in bound.projection.into_iter().enumerate() {
+        let column = output.column(slot).ok_or(QueryError::Unsupported)?;
+        let (kind, size, unsigned) = wire_type(column.ty)?;
         projection.push(lowering.expression(&item.expression)?);
         fields.push(NativeTextColumn {
             kind, is_unsigned: unsigned,
             field: NativePointColumn {
                 database: database.to_vec(), table: source.alias.map_or(table_name, Node::as_text).to_vec(),
                 original_table: table_name.to_vec(), name: item.display_name.into_owned(),
-                original_name: item.source_name.into_owned(), size, nullable,
+                original_name: item.source_name.into_owned(), size, nullable: column.nullable,
             },
         });
     }
     let expressions = lowering.finish()?;
-    Ok(ReadPlan { table, selection, expressions, filter, projection, fields })
+    Ok(ReadPlan { table, selection, expressions, filter, projection, output, fields })
 }
 
 fn plan_access(
@@ -243,28 +248,60 @@ pub(crate) fn choose_access(filter: &[Predicate], key_id: Option<u64>) -> RowSel
     RowSelection::Full
 }
 
-fn output_type(expression: &Expression) -> Result<(NativeColumnType, u32, bool, bool), QueryError> {
+fn output_column(expression: &Expression) -> Result<ColumnDesc, QueryError> {
+    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let result = |ty, nullable| Ok(ColumnDesc { ty, nullable });
     let ty = match expression {
         Expression::Column(column) => column.ty(),
         Expression::Literal(literal) => literal.ty,
         Expression::Arithmetic(arithmetic) => arithmetic.ty.ok_or(QueryError::Unsupported)?,
-        Expression::SignedInteger { .. } | Expression::Boolean(_) => return Ok((NativeColumnType::Signed64, 20, false, false)),
-        Expression::UnsignedInteger { .. } => return Ok((NativeColumnType::Signed64, 20, false, true)),
-        Expression::Predicate(_) | Expression::Negate(_) => return Ok((NativeColumnType::Signed64, 20, true, false)),
-        Expression::Null => return Ok((NativeColumnType::Other, 0, true, false)),
+        Expression::SignedInteger { .. } | Expression::Boolean(_) => return result(signed, false),
+        Expression::UnsignedInteger { .. } => return result(unsigned, false),
+        Expression::Predicate(_) | Expression::Negate(_) => return result(signed, true),
+        Expression::Null => return result(SqlType::Null, true),
         _ => return Err(QueryError::Unsupported),
     };
-    let (kind, size, unsigned) = match ty.scalar {
-        ScalarType::Integer(IntegerType::Signed(width)) => {
-            let (kind, size) = NativeColumnType::signed_column(width);
-            (kind, size, false)
-        }
+    let coercibility = if matches!(expression, Expression::Literal(_)) {
+        CollationCoercibility::Coercible
+    } else {
+        CollationCoercibility::Implicit
+    };
+    let logical = match ty.scalar {
+        ScalarType::Integer(IntegerType::Signed(width)) => Some(SqlType::Integer(IntegerType::Signed(width))),
         ScalarType::Varchar if ty.collation == UTF8MB4_GENERAL_CI =>
-            (NativeColumnType::Utf8mb4GeneralCi, (ty.length as u32).saturating_mul(4), false),
-        ScalarType::Varchar if ty.collation == BINARY_COLLATION => (NativeColumnType::Varbinary, ty.length as u32, false),
+            logical_type(NativeColumnType::Utf8mb4GeneralCi, ty.length as u32, coercibility),
+        ScalarType::Varchar if ty.collation == BINARY_COLLATION =>
+            logical_type(NativeColumnType::Varbinary, ty.length as u32, coercibility),
         _ => return Err(QueryError::Unsupported),
     };
-    Ok((kind, size, ty.nullable, unsigned))
+    result(logical.ok_or(QueryError::Unsupported)?, ty.nullable)
+}
+
+fn wire_type(ty: SqlType) -> Result<(NativeColumnType, u32, bool), QueryError> {
+    Ok(match ty {
+        SqlType::Null => (NativeColumnType::Other, 0, false),
+        SqlType::Integer(ty) => {
+            let (width, unsigned) = match ty {
+                IntegerType::Signed(width) => (width, false),
+                IntegerType::Unsigned(width) => (width, true),
+            };
+            let (kind, size) = NativeColumnType::signed_column(width);
+            (kind, size, unsigned)
+        }
+        SqlType::Varchar(ty) => (NativeColumnType::Utf8mb4GeneralCi, ty.max_chars.saturating_mul(4), false),
+        SqlType::Varbinary(ty) => (NativeColumnType::Varbinary, ty.max_bytes, false),
+        _ => return Err(QueryError::Unsupported),
+    })
+}
+
+pub(crate) fn matches_filter(program: &Program, filter: &[NodeId], row: &impl Row) -> Result<bool, ExecutionError> {
+    for &test in filter {
+        if program.evaluate_row(test, row).and_then(|value| value.truth()).map_err(scalar_error)? != Truth::True {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl ReadPlan {
@@ -290,20 +327,15 @@ impl ReadPlan {
     }
 
     pub(crate) fn execute(self, statement: &mut Statement<'_, '_>, out: &mut NativeTextResult) -> Result<(), ExecutionError> {
-        let Self { table, selection, expressions, filter, projection, fields } = self;
+        let Self { table, selection, expressions, filter, projection, output, fields } = self;
         let storage = statement.prepare_storage(&table, Access::Select)?;
-        let mut emit = |row: crate::native_transaction::ScannedRow<'_>| {
-            let input = (0..row.len()).map(|index| row.value(index).map(|value| value.into_owned()))
-                .collect::<Result<Vec<_>, _>>()?;
-            for &test in &filter {
-                let value = expressions.evaluate(test, &input).map_err(scalar_error)?;
-                if value.truth().map_err(scalar_error)? != Truth::True {
-                    return Ok(ControlFlow::Continue(()));
-                }
+        let mut emit = |row: RowRef<'_>| {
+            if !matches_filter(&expressions, &filter, &row)? {
+                return Ok(ControlFlow::Continue(()));
             }
-            let mut cells = Vec::with_capacity(projection.len());
+            let mut cells = Vec::with_capacity(output.len());
             for &column in &projection {
-                let value = expressions.evaluate(column, &input).map_err(scalar_error)?;
+                let value = expressions.evaluate_row(column, &row).map_err(scalar_error)?;
                 let cell = match value {
                     Value::Null => NativeTextCell { is_null: true, bytes: Vec::new() },
                     Value::Signed(value) => NativeTextCell { is_null: false, bytes: value.to_string().into_bytes() },

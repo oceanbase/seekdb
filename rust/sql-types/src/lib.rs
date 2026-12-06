@@ -22,6 +22,8 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlType {
+    /// The result type of a bare, untyped SQL NULL.
+    Null,
     Integer(IntegerType),
     Bit(BitType),
     Decimal(DecimalType),

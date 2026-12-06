@@ -17,7 +17,7 @@
 use std::{ops::ControlFlow, time::Duration};
 
 use cxx::UniquePtr;
-use sql_scalar::{CollationCoercibility, TextCollation, TextType, Value, ValueRef};
+use sql_scalar::{CollationCoercibility, Row as ScalarRow, RowLayout, TextCollation, TextType, Value, ValueRef};
 use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
 use crate::native_bridge::ffi::{
@@ -26,6 +26,9 @@ use crate::native_bridge::ffi::{
     insert_native_point, scan_native_rows, update_native_point, write_native_row,
 };
 use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns, storage_column};
+
+pub mod storage;
+use storage::RowRef;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionError {
@@ -97,47 +100,24 @@ pub(crate) struct StorageTable {
     catalog_version: i64,
     table_version: i64,
     layout: NativeRowLayout,
+    row_layout: RowLayout,
     indexes: Vec<(IndexStorage, usize)>,
 }
 
 pub(crate) struct IndexStorage {
     pub(crate) fact: NativeIndexFact,
     layout: NativeRowLayout,
+    row_layout: RowLayout,
     pub(crate) key_column: u64,
 }
 
 impl StorageTable {
-    pub(crate) fn len(&self) -> usize {
-        self.layout.columns.len()
+    pub(crate) fn row_layout(&self) -> &RowLayout {
+        &self.row_layout
     }
 
     pub(crate) fn column_id(&self, slot: usize) -> u64 {
         self.layout.columns[slot].id
-    }
-}
-
-/// A row in storage projection order, valid for one synchronous visit.
-pub struct ScannedRow<'row> {
-    raw: &'row NativeScanRow,
-    layout: &'row NativeRowLayout,
-}
-
-impl ScannedRow<'_> {
-    pub fn len(&self) -> usize {
-        self.layout.columns.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.layout.columns.is_empty()
-    }
-
-    pub fn column_id(&self, index: usize) -> Option<u64> {
-        self.layout.columns.get(index).map(|column| column.id)
-    }
-
-    pub fn value(&self, index: usize) -> Result<ValueRef<'_>, ExecutionError> {
-        let column = self.layout.columns.get(index).ok_or(ExecutionError::InvalidHandle)?;
-        decode_value(self.raw.cell(index), column.data_type, column.nullable_for_read)
     }
 }
 
@@ -256,7 +236,7 @@ impl Statement<'_, '_> {
     /// Visit ordinary table rows using the same statement snapshot as point writes.
     pub fn visit(
         &mut self, table: &Table, selection: RowSelection,
-        consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+        consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let storage = self.prepare_storage(table, Access::Select)?;
         let result = self.visit_storage(&storage, selection, consume);
@@ -281,7 +261,8 @@ impl Statement<'_, '_> {
         }
         let key_column = key.id as u64;
         let layout = NativeRowLayout { columns: columns.iter().map(storage_column).collect(), key_columns: 2 };
-        Ok(Some(IndexStorage { fact, layout, key_column }))
+        let row_layout = storage::logical_layout(&layout.columns).ok_or(CatalogError::InvalidSnapshot)?;
+        Ok(Some(IndexStorage { fact, layout, row_layout, key_column }))
     }
 
     pub(crate) fn visit_index_keys(
@@ -302,8 +283,10 @@ impl Statement<'_, '_> {
             table_id: index.fact.id, tablet_id: index.fact.tablet_id, catalog_version: storage.catalog_version,
             table_version: index.fact.version, kind, integer, bytes,
         };
-        let result = self.visit_rows(&request, &index.layout, |row| {
-            let ValueRef::Signed(key) = row.value(1)? else { return Err(INVALID_PHYSICAL_ROW); };
+        let result = self.visit_rows(&request, &index.layout, &index.row_layout, |row| {
+            let ValueRef::Signed(key) = row.value(1).map_err(|_| INVALID_PHYSICAL_ROW)? else {
+                return Err(INVALID_PHYSICAL_ROW);
+            };
             consume(key)
         });
         self.failed |= result.is_err();
@@ -338,6 +321,8 @@ impl Statement<'_, '_> {
             columns: columns.iter().map(storage_column).collect(),
             key_columns: 1,
         };
+        let row_layout = storage::logical_layout(&layout.columns)
+            .ok_or(ExecutionError::Catalog(CatalogError::UnsupportedTable))?;
         let mut indexes = Vec::new();
         if maintain_indexes {
             for fact in catalog.indexes(table).map_err(ExecutionError::Catalog)? {
@@ -353,13 +338,13 @@ impl Statement<'_, '_> {
         }
         Ok(StorageTable {
             id: table.id(), tablet_id, catalog_version: table.catalog_version(),
-            table_version: table.version(), layout, indexes,
+            table_version: table.version(), layout, row_layout, indexes,
         })
     }
 
     pub(crate) fn visit_storage(
         &mut self, storage: &StorageTable, selection: RowSelection,
-        consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+        consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let (kind, integer) = match selection {
             RowSelection::Full => (NativeScanKind::Full, 0),
@@ -371,7 +356,7 @@ impl Statement<'_, '_> {
             table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
             table_version: storage.table_version, kind, integer, bytes: &[],
         };
-        self.visit_rows(&request, &storage.layout, consume)
+        self.visit_rows(&request, &storage.layout, &storage.row_layout, consume)
     }
 
     pub(crate) fn mutate(
@@ -421,8 +406,8 @@ impl Statement<'_, '_> {
     }
 
     fn visit_rows(
-        &mut self, request: &NativeScanRequest<'_>, layout: &NativeRowLayout,
-        mut consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+        &mut self, request: &NativeScanRequest<'_>, layout: &NativeRowLayout, row_layout: &RowLayout,
+        mut consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut code = 0;
         let mut cursor = scan_native_rows(point_adapter::statement(&mut self.inner), request, layout, &mut code);
@@ -437,8 +422,10 @@ impl Statement<'_, '_> {
                 return Ok(());
             }
             let raw = cursor.as_ref().ok_or(ExecutionError::InvalidHandle)?;
-            let row = ScannedRow { raw, layout };
-            if request.kind == NativeScanKind::IntegerPoint && row.value(0)? != ValueRef::Signed(request.integer) {
+            let row = RowRef::new(raw, layout, row_layout);
+            if request.kind == NativeScanKind::IntegerPoint
+                && row.value(0).map_err(|_| INVALID_PHYSICAL_ROW)? != ValueRef::Signed(request.integer)
+            {
                 return Err(INVALID_PHYSICAL_ROW);
             }
             if consume(row)?.is_break() {
@@ -593,8 +580,11 @@ pub(crate) fn backfill_native_index(
             return Ok(());
         }
         let raw = cursor.as_ref().ok_or(table_access::Error::Unexpected)?;
-        let row = ScannedRow { raw, layout };
-        let field = |slot| row.value(slot).and_then(write_cell_ref).map_err(|_| table_access::Error::InvalidData);
+        let field = |slot: usize| {
+            let column = &layout.columns[slot];
+            decode_value(raw.cell(slot), column.data_type, column.nullable_for_read)
+                .and_then(write_cell_ref).map_err(|_| table_access::Error::InvalidData)
+        };
         let cells = [field(slot)?, field(0)?];
         let request = NativeRowWrite {
             table_id: id, tablet_id: tablet, catalog_version: definition.catalog_version, table_version: version,

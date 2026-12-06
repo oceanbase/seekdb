@@ -358,6 +358,7 @@ pub struct ProcedureSignature {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum CallTypeClass {
+    Null,
     Decimal,
     DecimalInt,
     Float,
@@ -393,6 +394,7 @@ enum OverloadOperand<'a> {
 impl CallTypeClass {
     fn of(ty: SqlType, dates: DateRepresentation) -> Self {
         match ty {
+            SqlType::Null => Self::Null,
             SqlType::Decimal(_) => Self::Decimal,
             SqlType::Floating(ty) => match ty.width {
                 FloatingWidth::Single => Self::Float,
@@ -2340,7 +2342,7 @@ impl<'a> Binder<'a> {
                         | SqlType::EnumSet(_) | SqlType::EnumSetInner(..)) => {
                         return Err(CompileError::Unsupported);
                     }
-                    None => ArithmeticType::Null,
+                    Some(SqlType::Null) | None => ArithmeticType::Null,
                 }
             }
         };

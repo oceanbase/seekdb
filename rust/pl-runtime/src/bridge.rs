@@ -1562,7 +1562,7 @@ fn encode_routine_type(ty: SqlType, calendar_dates: bool) -> ffi::RoutineType {
             };
             spec.text_collation = encode_routine_text_collation(text);
         }
-        SqlType::EnumSet(_) => {}
+        SqlType::Null | SqlType::EnumSet(_) => {}
     }
     spec
 }
