@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap};
 use std::num::NonZeroU32;
 use std::sync::{LazyLock, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use table_access::lock_catalog::SessionLockOwner;
 
 // Zero means unassigned, one is the fixed bootstrap session, and u32::MAX
 // is the invalid-session sentinel in the transaction service.
@@ -23,7 +26,9 @@ const LAST: u32 = u32::MAX - 1;
 
 struct ConnectionIds {
     next: u32,
-    live: HashSet<u32>,
+    next_generation: u32,
+    // The handshake reserves a number. Only an authenticated connection owns it.
+    live: HashMap<u32, Option<u32>>,
 }
 
 impl ConnectionIds {
@@ -33,16 +38,32 @@ impl ConnectionIds {
         for _ in 0..=self.live.len().min((LAST - FIRST) as usize) {
             let id = self.next;
             self.next = if id == LAST { FIRST } else { id + 1 };
-            if self.live.insert(id) {
+            if let Entry::Vacant(entry) = self.live.entry(id) {
+                entry.insert(None);
                 return NonZeroU32::new(id);
             }
         }
         None
     }
+
+    fn activate(&mut self, id: NonZeroU32) {
+        let generation = self.live.get_mut(&id.get()).expect("reserved connection");
+        *generation = Some(self.next_generation);
+        self.next_generation = (self.next_generation + 1) & SessionLockOwner::GENERATION_MASK;
+    }
+
+    fn owns_lock(&self, owner: SessionLockOwner) -> bool {
+        self.live.get(&owner.connection_id) == Some(&Some(owner.generation))
+    }
 }
 
 static IDS: LazyLock<Mutex<ConnectionIds>> = LazyLock::new(|| {
-    Mutex::new(ConnectionIds { next: FIRST, live: HashSet::new() })
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    Mutex::new(ConnectionIds {
+        next: FIRST,
+        next_generation: started.as_micros() as u32 & SessionLockOwner::GENERATION_MASK,
+        live: HashMap::new(),
+    })
 });
 
 // A reservation crosses the handshake and, on login, moves into the Rust
@@ -57,6 +78,16 @@ impl ConnectionId {
     pub fn value(&self) -> u32 {
         self.0.map_or(0, NonZeroU32::get)
     }
+
+    pub(crate) fn activate(&self) {
+        if let Some(id) = self.0 {
+            IDS.lock().unwrap().activate(id);
+        }
+    }
+
+    pub fn owns_lock(owner: SessionLockOwner) -> bool {
+        IDS.lock().unwrap().owns_lock(owner)
+    }
 }
 
 impl Drop for ConnectionId {
@@ -70,10 +101,15 @@ impl Drop for ConnectionId {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn wrap_skips_reserved_and_live_ids() {
-        let mut ids = ConnectionIds { next: LAST, live: HashSet::from([FIRST, FIRST + 1]) };
+        let mut ids = ConnectionIds {
+            next: LAST,
+            next_generation: 0,
+            live: HashMap::from([(FIRST, None), (FIRST + 1, None)]),
+        };
         assert_eq!(ids.reserve().unwrap().get(), LAST);
         assert_eq!(ids.reserve().unwrap().get(), FIRST + 2);
         ids.live.remove(&FIRST);
@@ -91,6 +127,33 @@ mod tests {
         assert_eq!(numbers.len(), leases.len());
         assert!(numbers.iter().all(|n| (FIRST..=LAST).contains(n)));
         drop(leases);
-        assert!(IDS.lock().unwrap().live.is_disjoint(&numbers));
+        let ids = IDS.lock().unwrap();
+        assert!(numbers.iter().all(|number| !ids.live.contains_key(number)));
+    }
+
+    #[test]
+    fn lock_owner_requires_authentication_and_matches_the_connection_incarnation() {
+        let mut ids = ConnectionIds {
+            next: FIRST,
+            next_generation: SessionLockOwner::GENERATION_MASK,
+            live: HashMap::new(),
+        };
+        let reserved = ids.reserve().unwrap();
+        let first = SessionLockOwner {
+            connection_id: reserved.get(),
+            generation: SessionLockOwner::GENERATION_MASK,
+        };
+        assert!(!ids.owns_lock(first));
+        ids.activate(reserved);
+        assert!(ids.owns_lock(first));
+        ids.live.remove(&reserved.get());
+        assert!(!ids.owns_lock(first));
+
+        ids.next = reserved.get();
+        let reused = ids.reserve().unwrap();
+        ids.activate(reused);
+        assert_eq!(reused, reserved);
+        assert!(!ids.owns_lock(first));
+        assert!(ids.owns_lock(SessionLockOwner { generation: 0, ..first }));
     }
 }

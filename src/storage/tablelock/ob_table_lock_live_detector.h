@@ -40,17 +40,6 @@ namespace transaction
 {
 namespace tablelock
 {
-class ObTableLockDetectFuncList
-{
-  static const int64_t RETRY_RPC_TIMES = 10;
-  static const int64_t RPC_INTERVAL_TIME_US = 100L * 1000L;       // 100ms
-  static const int64_t DEFAULT_TIMEOUT_US = 10L * 1000L * 1000L;  // 10s
-
-public:
-  static int detect_session_alive(const uint32_t session_id, bool &is_alive);
-  static int do_session_alive_detect();
-};
-
 class ObTableLockDetector
 {
   static const int64_t DETECT_INFO_COLUMN_SIZE = 8;
@@ -90,8 +79,6 @@ public:
                                                  const ObTableLockTaskType &task_type,
                                                  const ObLockRequest &lock_req,
                                                  int64_t &cnt);
-  static int do_detect_and_clear();
-  static int remove_expired_lock_id();
 
   static int check_lock_id_exist_in_inner_table(share::ObILockMetadataSession &session_io,
                                                 const uint64_t &obj_id,

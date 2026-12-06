@@ -15,19 +15,74 @@
 //! Catalog records used by object-lock maintenance.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use crate::{
     bridge::ffi, checked, read_transaction, tables::live_table_version, write_transaction,
     CatalogTable, Error, FieldValue, ProjectedRow, Result,
 };
 
-pub struct Owner {
-    pub kind: i64,
-    pub id: i64,
+struct Owner {
+    kind: i64,
+    id: i64,
+}
+
+/// Session owner identity stored in the physical lock catalog.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SessionLockOwner {
+    pub connection_id: u32,
+    pub generation: u32,
+}
+
+impl SessionLockOwner {
+    pub const GENERATION_MASK: u32 = (1 << 22) - 1;
+}
+
+const SESSION_OWNER_KIND: i64 = 1;
+const SESSION_LIVENESS_DETECTOR: i64 = 1;
+static OWNER_IS_LIVE: OnceLock<fn(SessionLockOwner) -> bool> = OnceLock::new();
+
+/// The process installs its session lookup before starting the storage timer.
+/// The lookup returns a fact and releases its session lock before any storage call.
+pub fn install_session_owner_liveness(lookup: fn(SessionLockOwner) -> bool) -> Result<()> {
+    OWNER_IS_LIVE.set(lookup).map_err(|_| Error::Engine(-4005))
+}
+
+impl Owner {
+    fn session_identity(&self) -> Result<SessionLockOwner> {
+        let generation = (self.id as u64 >> u32::BITS) as u32;
+        let connection_id = self.id as u32;
+        if self.kind != SESSION_OWNER_KIND
+            || generation > SessionLockOwner::GENERATION_MASK
+            || connection_id == 0
+            || connection_id == u32::MAX
+        {
+            return Err(Error::InvalidArgument);
+        }
+        Ok(SessionLockOwner { connection_id, generation })
+    }
+}
+
+fn reclaim_disconnected_owners(is_live: fn(SessionLockOwner) -> bool) -> Result<()> {
+    let mut result = Ok(());
+    for owner in liveness_owners(SESSION_LIVENESS_DETECTOR)? {
+        if !is_live(owner.session_identity()?) {
+            let released = release_owner(owner);
+            result = result.and(released);
+        }
+    }
+    result
+}
+
+pub(crate) fn maintain_object_locks(now_micros: i64, protected_kinds: [i64; 2]) -> Result<()> {
+    let owners = OWNER_IS_LIVE.get().ok_or(Error::Engine(-4006))
+        .and_then(|lookup| reclaim_disconnected_owners(*lookup));
+    let expiry = expire_allocations(now_micros, protected_kinds);
+    owners.and(expiry)
 }
 
 /// Read one representative per recorded owner from a single snapshot.
-pub fn liveness_owners(detector_kind: i64) -> Result<Vec<Owner>> {
+fn liveness_owners(detector_kind: i64) -> Result<Vec<Owner>> {
     read_transaction(|reader| {
         let mut owners = BTreeMap::new();
         reader.scan(
@@ -109,7 +164,7 @@ impl DetectorRecord {
 /// The caller has checked that the persisted owner has no live session.
 /// Lock each detector row by deleting it before unlocking the corresponding
 /// object. Both changes roll back together if any unlock fails.
-pub fn release_owner(owner: Owner) -> Result<()> {
+fn release_owner(owner: Owner) -> Result<()> {
     let table = CatalogTable::ObjectLockDetectors;
     write_transaction(|statement| {
         let reader = statement.reader();
@@ -187,7 +242,7 @@ impl Allocation {
 
 /// Expiration uses the lock records and allocation rows visible to the same
 /// statement. Engine conflicts fail the batch so the next pass can rescan.
-pub fn expire_allocations(now_micros: i64, protected_kinds: [i64; 2]) -> Result<()> {
+fn expire_allocations(now_micros: i64, protected_kinds: [i64; 2]) -> Result<()> {
     let table = CatalogTable::AllocatedObjectLocks;
     write_transaction(|statement| {
         let reader = statement.reader();
@@ -219,4 +274,24 @@ pub fn expire_allocations(now_micros: i64, protected_kinds: [i64; 2]) -> Result<
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_owner_decodes_the_full_identity() {
+        let identity = SessionLockOwner { connection_id: 800, generation: 71 };
+        let raw = (i64::from(identity.generation) << u32::BITS) | i64::from(identity.connection_id);
+        assert_eq!(Owner { kind: SESSION_OWNER_KIND, id: raw }.session_identity(), Ok(identity));
+        for owner in [
+            Owner { kind: 2, id: raw },
+            Owner { kind: SESSION_OWNER_KIND, id: -1 },
+            Owner { kind: SESSION_OWNER_KIND, id: 1_i64 << 54 },
+            Owner { kind: SESSION_OWNER_KIND, id: raw | i64::from(u32::MAX) },
+        ] {
+            assert_eq!(owner.session_identity(), Err(Error::InvalidArgument));
+        }
+    }
 }

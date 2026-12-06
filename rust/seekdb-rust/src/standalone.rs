@@ -22,7 +22,7 @@ use std::io;
 use std::path::Path;
 
 use config::startup::{self, Action, Options, ServerRole};
-use sql_binding::native_client::SessionOverrides;
+use sql_binding::native_client::{ConnectionId, SessionOverrides};
 use sql_nio::platform_process::{
     configure_standalone_signals, local_utc_offset_seconds, open_embedded_client_lease,
     prepare_process_directory, publish_server_ready, try_lock_embedded_client_lease,
@@ -143,6 +143,8 @@ fn serve(
     };
     let overrides = std::mem::take(&mut options.variables);
     let engine_options = engine_options(options);
+    table_access::lock_catalog::install_session_owner_liveness(ConnectionId::owns_lock)
+        .map_err(|error| format!("install lock owner lookup: storage error {}", error.code()))?;
     // The host's legacy default objects can borrow the values until storage
     // closes. This binding must outlive the runtime even on early errors.
     let variables;

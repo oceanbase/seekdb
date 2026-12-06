@@ -62,6 +62,7 @@ impl NativeConnection {
         tenant: u64, connection: Box<ConnectionId>, user: u64, roles: Vec<u64>,
         defaults: SessionDefaults,
     ) -> Self {
+        connection.activate();
         Self {
             session: Session::new(SessionIdentity::from_authenticated_user(
                 tenant, connection.value(), user, roles,

@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX TABLELOCK
 #include "rust/config.h"
+#include "rust/table_access.h"
 #include "data_plane/tablelock/ob_table_lock.h"
 #include "storage/tablelock/ob_table_lock_service.h"
 #include "share/rc/ob_server_runtime.h"
@@ -24,7 +25,6 @@
 #include "storage/tx/ob_trans_service.h"
 #include "storage/tablelock/ob_lock_utils.h" // ObInnerTableLockUtil
 #include "storage/tx_storage/ob_ls_service.h"
-#include "storage/tablelock/ob_table_lock_live_detector.h"
 
 namespace oceanbase
 {
@@ -283,7 +283,13 @@ void ObTableLockService::ObOBJLockGarbageCollector::run_gc_once_()
 
 int ObTableLockService::ObOBJLockGarbageCollector::garbage_collect_()
 {
-  return timer_.inited() ? ObTableLockDetector::do_detect_and_clear() : OB_NOT_INIT;
+  if (!timer_.inited()) {
+    return OB_NOT_INIT;
+  }
+  return table_access::maintain_object_locks(
+      ObTimeUtility::current_time(),
+      static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_DBMS_LOCK),
+      static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_MYSQL_LOCK_FUNC));
 }
 
 void ObTableLockService::ObOBJLockGarbageCollector::check_and_report_timeout_()

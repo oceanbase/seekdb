@@ -589,26 +589,5 @@ int ObDeadlockSessionGuard::mark_statement_victim()
       : common::OB_NOT_INIT;
 }
 
-int is_session_alive(ObIDeadlockSessionService &service,
-                     uint32_t session_id,
-                     bool &is_alive)
-{
-  int ret = common::OB_SUCCESS;
-  ObDeadlockSessionGuard guard(service);
-  ObLockWaitSessionFacts facts;
-  is_alive = true;
-  if (OB_FAIL(guard.acquire(session_id))) {
-    if (common::OB_ENTRY_NOT_EXIST == ret) {
-      is_alive = false;
-      ret = common::OB_SUCCESS;
-    } else {
-    }
-  } else if (OB_FAIL(guard.get_lock_wait_facts(facts))) {
-  } else {
-    is_alive = !facts.is_terminated_;
-  }
-  return ret;
-}
-
 } // namespace query
 } // namespace oceanbase

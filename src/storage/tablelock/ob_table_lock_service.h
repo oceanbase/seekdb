@@ -238,12 +238,6 @@ public:
   void stop();
   void wait();
   void destroy();
-  query::ObIDeadlockSessionService &get_deadlock_session_service()
-  {
-    OB_ASSERT(nullptr != session_service_);
-    return *session_service_;
-  }
-
   // Generate an owner ID unique within the database runtime.
   // this owner id can be used to link OUT_TRANS_LOCK and OUT_TRANS_UNLOCK operation.
   // ---------------------------- interface for OUT_TRANS lock ------------------------------/

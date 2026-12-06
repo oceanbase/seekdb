@@ -23,7 +23,6 @@
 #include "storage/tablelock/ob_table_lock_live_detector.h"
 #include "storage/tablelock/ob_table_lock_service.h"
 #include "storage/tx/ob_trans_define_v4.h"
-#include "query/session/ob_deadlock_session.h"
 
 namespace oceanbase
 {
@@ -32,54 +31,6 @@ namespace transaction
 {
 namespace tablelock
 {
-int ObTableLockDetectFuncList::detect_session_alive(const uint32_t session_id, bool &is_alive)
-{
-  int ret = OB_SUCCESS;
-  ObTableLockService *lock_service =
-      ::oceanbase::share::server_service<::oceanbase::transaction::tablelock::ObTableLockService>();
-  if (OB_ISNULL(lock_service)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ret = query::is_session_alive(
-        lock_service->get_deadlock_session_service(),
-        session_id,
-        is_alive);
-  }
-  return ret;
-}
-
-int ObTableLockDetectFuncList::do_session_alive_detect()
-{
-  rust::Vec<table_access::ObjectLockOwner> owners;
-  int ret = table_access::read_object_lock_owners(DETECT_SESSION_ALIVE, owners);
-  int cleanup_ret = OB_SUCCESS;
-  for (size_t index = 0; OB_SUCC(ret) && index < owners.size(); ++index) {
-    const auto &record = owners[index];
-    if (record.kind < 0 || record.kind >= static_cast<int64_t>(ObLockOwnerType::MAX_OWNER_TYPE)) {
-      ret = OB_INVALID_ARGUMENT;
-      break;
-    }
-    const ObTableLockOwnerID owner(static_cast<unsigned char>(record.kind), record.id);
-    uint32_t session_id = common::INVALID_SESSID;
-    bool session_alive = true;
-    if (!owner.is_valid()) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(owner.convert_to_sessid(session_id))) {
-    } else if (OB_FAIL(detect_session_alive(session_id, session_alive))) {
-    } else if (!session_alive) {
-      LOG_INFO("cleaning locks of a closed session", K(session_id), K(owner));
-      const int released = table_access::release_object_locks_for_owner(record);
-      if (released != OB_SUCCESS) {
-        LOG_WARN("failed to clean locks of a closed session", K(released), K(owner));
-        if (cleanup_ret == OB_SUCCESS) {
-          cleanup_ret = released;
-        }
-      }
-    }
-  }
-  return OB_SUCC(ret) ? cleanup_ret : ret;
-}
-
 const char *ObTableLockDetector::detect_columns[8] = {
   "task_type", "obj_type", "obj_id", "lock_mode", "owner_id", "cnt", "detect_func_no", "detect_func_param"};
 
@@ -168,21 +119,6 @@ int ObTableLockDetector::remove_detect_info_from_inner_table(share::ObILockMetad
   } else if (OB_FAIL(remove_detect_info_from_table_(session_io, task_type, lock_req, cnt_in_new_table, cnt))) {
   }
   return ret;
-}
-
-int ObTableLockDetector::do_detect_and_clear()
-{
-  const int owner_ret = ObTableLockDetectFuncList::do_session_alive_detect();
-  const int expiry_ret = remove_expired_lock_id();
-  return owner_ret == OB_SUCCESS ? expiry_ret : owner_ret;
-}
-
-int ObTableLockDetector::remove_expired_lock_id()
-{
-  return table_access::expire_object_lock_allocations(
-      ObTimeUtility::current_time(),
-      static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_DBMS_LOCK),
-      static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_MYSQL_LOCK_FUNC));
 }
 
 int ObTableLockDetector::check_lock_id_exist_in_inner_table(share::ObILockMetadataSession &session_io,

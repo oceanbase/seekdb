@@ -876,9 +876,7 @@ pub(crate) mod ffi {
         fn find_vector_task_history(task_id: i64, sink: &VectorTaskSink, found: &mut bool) -> i32;
         fn archive_vector_task_batch(moved: &mut usize) -> i32;
         fn expire_vector_task_history(now_micros: i64) -> i32;
-        fn read_object_lock_owners(detector_kind: i64, owners: &mut Vec<ObjectLockOwner>) -> i32;
-        fn expire_object_lock_allocations(now_micros: i64, first_kind: i64, second_kind: i64) -> i32;
-        fn release_object_locks_for_owner(owner: &ObjectLockOwner) -> i32;
+        fn maintain_object_locks(now_micros: i64, first_kind: i64, second_kind: i64) -> i32;
         fn load_timezone_transitions(loaded: i64, sink: &TimeZoneSink, version: &mut i64) -> i32;
         fn read_grants(
             table_level: bool,
@@ -2464,33 +2462,7 @@ fn expire_vector_task_history(now_micros: i64) -> i32 {
         .map_or(0, Error::code)
 }
 
-fn read_object_lock_owners(detector_kind: i64, owners: &mut Vec<ffi::ObjectLockOwner>) -> i32 {
-    match crate::lock_catalog::liveness_owners(detector_kind) {
-        Ok(read) => {
-            *owners = read
-                .into_iter()
-                .map(|owner| ffi::ObjectLockOwner {
-                    kind: owner.kind,
-                    id: owner.id,
-                })
-                .collect();
-            0
-        }
-        Err(error) => error.code(),
-    }
-}
-
-fn expire_object_lock_allocations(now_micros: i64, first_kind: i64, second_kind: i64) -> i32 {
-    crate::lock_catalog::expire_allocations(now_micros, [first_kind, second_kind])
-        .err()
-        .map_or(0, Error::code)
-}
-
-fn release_object_locks_for_owner(owner: &ffi::ObjectLockOwner) -> i32 {
-    crate::lock_catalog::release_owner(crate::lock_catalog::Owner {
-        kind: owner.kind,
-        id: owner.id,
-    })
-    .err()
-    .map_or(0, Error::code)
+fn maintain_object_locks(now_micros: i64, first_kind: i64, second_kind: i64) -> i32 {
+    crate::lock_catalog::maintain_object_locks(now_micros, [first_kind, second_kind])
+        .err().map_or(0, Error::code)
 }
