@@ -17,6 +17,7 @@
 #define USING_LOG_PREFIX SERVER
 
 #include "rust/config.h"
+#include "rust/storage_io.h"
 #include "observer/ob_server_utils.h"
 #include "lib/utility/ob_platform_io.h"
 #include "share/ob_server_struct.h"
@@ -46,51 +47,77 @@ int ObServerUtils::get_server_ip(ObIAllocator *allocator, ObString &ipstr)
   return ret;
 }
 
+namespace
+{
+
+struct StorageVolumes
+{
+  int64_t data_total = 0;
+  int64_t data_available = 0;
+  int64_t redo_total = 0;
+  int64_t redo_available = 0;
+  bool shared = false;
+};
+
+int read_storage_volumes(StorageVolumes &volumes)
+{
+  const char *data = OB_FILE_SYSTEM_ROUTER.get_sstable_dir();
+  const char *redo = OB_FILE_SYSTEM_ROUTER.get_clog_dir();
+  int64_t data_id = 0;
+  int64_t redo_id = 0;
+  if (ob_get_disk_space_utf8(data, volumes.data_total, volumes.data_available) != 0 ||
+      ob_get_disk_space_utf8(redo, volumes.redo_total, volumes.redo_available) != 0 ||
+      ob_get_filesystem_id_utf8(data, data_id) != 0 ||
+      ob_get_filesystem_id_utf8(redo, redo_id) != 0) {
+    LOG_ERROR("failed to read startup storage volumes", K(data), K(redo), K(errno));
+    return OB_ERR_UNEXPECTED;
+  }
+  volumes.shared = data_id == redo_id;
+  return OB_SUCCESS;
+}
+
+int apply_startup_budget(const StorageVolumes &volumes, bool redo,
+                         int64_t &bytes, int64_t &percentage)
+{
+  const int64_t total = redo ? volumes.redo_total : volumes.data_total;
+  const int64_t available = redo ? volumes.redo_available : volumes.data_available;
+  const int64_t requested = redo ? config::log_disk_size() : config::datafile_size();
+  const int64_t requested_percentage = redo ? config::log_disk_percentage()
+                                            : config::datafile_disk_percentage();
+  const int64_t minimum_redo = share::ObServerResource::SERVER_MIN_LOG_DISK_SIZE;
+  const auto plan = storage_io::plan_startup_capacity(
+      redo, total, available, volumes.shared, requested, requested_percentage, minimum_redo);
+  if (plan.status == storage_io::StartupCapacityStatus::RedoTooSmall) {
+    LOG_ERROR("automatic log disk size is below minimum",
+              K(total), K(available), K(requested_percentage), K(minimum_redo));
+    return OB_SERVER_OUTOF_DISK_SPACE;
+  }
+  if (plan.status != storage_io::StartupCapacityStatus::Ready) {
+    LOG_ERROR("invalid startup capacity", K(redo), K(total), K(available), K(requested_percentage));
+    return OB_INVALID_ARGUMENT;
+  }
+  if (plan.bytes > total) {
+    LOG_WARN("disk size is greater than total disk space", K(redo), K(total), K(requested));
+  }
+  bytes = plan.bytes;
+  percentage = plan.percent;
+  LOG_INFO("resolved startup disk capacity", K(redo), K(volumes.shared), K(total), K(available),
+           K(bytes), K(percentage));
+  return OB_SUCCESS;
+}
+
+} // namespace
+
 int ObServerUtils::get_log_disk_info_in_config(int64_t& log_disk_size,
                                                int64_t& log_disk_percentage,
                                                int64_t& total_log_disk_size)
 {
-  int ret = OB_SUCCESS;
-  int64_t suggested_clog_disk_size = config::log_disk_size();
-  int64_t suggested_clog_disk_percentage = config::log_disk_percentage();
-  int64_t data_default_disk_percentage = 0;
-  int64_t clog_default_disk_percentage = 0;
-  int64_t data_disk_total_size = 0;
-  int64_t clog_disk_total_size = 0;
-  bool same_filesystem = false;
-  const char* clog_dir = OB_FILE_SYSTEM_ROUTER.get_clog_dir();
-  int64_t clog_disk_total_space = 0;
-  int64_t clog_disk_available_space = 0;
-  if (OB_FAIL(calculate_disk_layout_defaults(data_disk_total_size,
-                                             data_default_disk_percentage,
-                                             clog_disk_total_size,
-                                             clog_default_disk_percentage,
-                                             same_filesystem))) {
-  } else if (OB_UNLIKELY(0 != ob_get_disk_space_utf8(clog_dir, clog_disk_total_space,
-                                                     clog_disk_available_space))) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("failed to get available log disk space", KR(ret), K(clog_dir), K(errno));
-  } else if (OB_FAIL(decide_disk_size(clog_disk_total_space,
-                                      clog_disk_available_space,
-                                      suggested_clog_disk_size,
-                                      suggested_clog_disk_percentage,
-                                      clog_default_disk_percentage,
-                                      clog_dir,
-                                      log_disk_size,
-                                      log_disk_percentage))) {
-  } else if (suggested_clog_disk_size <= 0
-             && log_disk_size < share::ObServerResource::SERVER_MIN_LOG_DISK_SIZE) {
-    ret = OB_SERVER_OUTOF_DISK_SPACE;
-    const int64_t available_space = clog_disk_available_space;
-    const int64_t minimum_log_disk_size = share::ObServerResource::SERVER_MIN_LOG_DISK_SIZE;
-    LOG_ERROR("automatic log disk size is below minimum", KR(ret), K(clog_dir),
-              K(available_space), K(log_disk_percentage), K(log_disk_size),
-              K(minimum_log_disk_size));
+  StorageVolumes volumes;
+  int ret = read_storage_volumes(volumes);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(apply_startup_budget(volumes, true, log_disk_size, log_disk_percentage))) {
   } else {
-    total_log_disk_size = clog_disk_total_size;
-    LOG_INFO("get_log_disk_info_in_config", K(suggested_clog_disk_size),
-             K(suggested_clog_disk_percentage), K(log_disk_size),
-             K(log_disk_percentage), K(total_log_disk_size));
+    total_log_disk_size = volumes.redo_total;
   }
   return ret;
 }
@@ -98,50 +125,25 @@ int ObServerUtils::get_log_disk_info_in_config(int64_t& log_disk_size,
 int ObServerUtils::get_data_disk_info_in_config(int64_t& data_disk_size,
                                                 int64_t& data_disk_percentage)
 {
-  int ret = OB_SUCCESS;
-  int64_t suggested_data_disk_size = config::datafile_size();
-  int64_t suggested_data_disk_percentage = config::datafile_disk_percentage();
-  int64_t data_default_disk_percentage = 0;
-  int64_t clog_default_disk_percentage = 0;
-  int64_t data_disk_total_size = 0;
-  int64_t clog_disk_total_size = 0;
-  bool same_filesystem = false;
-  if (OB_FAIL(calculate_disk_layout_defaults(data_disk_total_size,
-                                             data_default_disk_percentage,
-                                             clog_disk_total_size,
-                                             clog_default_disk_percentage,
-                                             same_filesystem))) {
-  } else if (OB_FAIL(decide_disk_size(data_disk_total_size,
-                                      suggested_data_disk_size,
-                                      suggested_data_disk_percentage,
-                                      data_default_disk_percentage,
-                                      data_disk_size,
-                                      data_disk_percentage))) {
-  } else {
-    LOG_INFO("get_data_disk_info_in_config", K(suggested_data_disk_size),
-             K(suggested_data_disk_percentage), K(data_disk_size),
-             K(data_disk_percentage));
+  StorageVolumes volumes;
+  int ret = read_storage_volumes(volumes);
+  if (OB_SUCC(ret)) {
+    ret = apply_startup_budget(volumes, false, data_disk_size, data_disk_percentage);
   }
   return ret;
 }
 
-int ObServerUtils::cal_all_part_disk_size(const int64_t suggested_data_disk_size,
-                                          const int64_t suggested_clog_disk_size,
-                                          const int64_t suggested_data_disk_percentage,
-                                          const int64_t suggested_clog_disk_percentage,
-                                          int64_t& data_disk_size,
-                                          int64_t& log_disk_size,
-                                          int64_t& data_disk_percentage,
-                                          int64_t& log_disk_percentage)
+int ObServerUtils::calculate_startup_disk_sizes(int64_t& data_disk_size,
+                                                int64_t& log_disk_size,
+                                                int64_t& data_disk_percentage,
+                                                int64_t& log_disk_percentage)
 {
-  int ret = OB_SUCCESS;
-  int64_t total_log_disk_space = 0;
-  if (OB_FAIL(get_data_disk_info_in_config(data_disk_size, data_disk_percentage))) {
-  } else if (OB_FAIL(get_log_disk_info_in_config(log_disk_size, log_disk_percentage, total_log_disk_space))) {
+  StorageVolumes volumes;
+  int ret = read_storage_volumes(volumes);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(apply_startup_budget(volumes, false, data_disk_size, data_disk_percentage))) {
   } else {
-    LOG_INFO("cal_all_part_disk_size success", K(suggested_data_disk_size), K(suggested_clog_disk_size),
-             K(suggested_data_disk_percentage), K(suggested_clog_disk_percentage), K(data_disk_size),
-             K(log_disk_size), K(data_disk_percentage), K(log_disk_percentage));
+    ret = apply_startup_budget(volumes, true, log_disk_size, log_disk_percentage);
   }
   return ret;
 }
@@ -207,124 +209,6 @@ const char *ObServerUtils::build_syslog_file_info()
   }
 
   return OB_SUCCESS == ret ? info : nullptr;
-}
-
-int ObServerUtils::calculate_disk_layout_defaults(int64_t &data_disk_total_size,
-                                                  int64_t &data_disk_default_percentage,
-                                                  int64_t &clog_disk_total_size,
-                                                  int64_t &clog_disk_default_percentage,
-                                                  bool &same_filesystem)
-{
-  int ret = OB_SUCCESS;
-
-  const int64_t DEFAULT_DISK_PERCENTAGE_ON_SEPARATE_FILESYSTEM = 90;
-  const int64_t DEFAULT_DATA_DISK_PERCENTAGE_ON_SAME_FILESYSTEM = 60;
-  const int64_t DEFAULT_CLOG_DISK_PERCENTAGE_ON_SAME_FILESYSTEM = 30;
-
-  // Compare data and transaction-log filesystems to choose their default disk shares.
-  const char* data_dir = OB_FILE_SYSTEM_ROUTER.get_sstable_dir();
-  const char* clog_dir = OB_FILE_SYSTEM_ROUTER.get_clog_dir();
-
-  int64_t data_disk_total_space = 0;
-  int64_t data_disk_available_space = 0;
-  int64_t clog_disk_total_space = 0;
-  int64_t clog_disk_available_space = 0;
-  int64_t data_filesystem_id = 0;
-  int64_t clog_filesystem_id = 0;
-  if (OB_SUCC(ret)) {
-    if (OB_UNLIKELY(0 != ob_get_disk_space_utf8(data_dir, data_disk_total_space,
-                                                data_disk_available_space))) {
-      LOG_ERROR("Failed to get data disk space ", KR(ret), K(data_dir), K(errno));
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_UNLIKELY(0 != ob_get_disk_space_utf8(clog_dir, clog_disk_total_space,
-                                                       clog_disk_available_space))) {
-      LOG_ERROR("Failed to get clog disk space ", KR(ret), K(clog_dir), K(errno));
-      ret = OB_ERR_UNEXPECTED;
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (OB_UNLIKELY(0 != ob_get_filesystem_id_utf8(data_dir, data_filesystem_id))
-        || OB_UNLIKELY(0 != ob_get_filesystem_id_utf8(clog_dir, clog_filesystem_id))) {
-      LOG_ERROR("Failed to get filesystem id", KR(ret), K(data_dir), K(clog_dir), K(errno));
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      same_filesystem = (data_filesystem_id == clog_filesystem_id);
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (same_filesystem) {
-      data_disk_default_percentage = DEFAULT_DATA_DISK_PERCENTAGE_ON_SAME_FILESYSTEM;
-      clog_disk_default_percentage = DEFAULT_CLOG_DISK_PERCENTAGE_ON_SAME_FILESYSTEM;
-    } else {
-      data_disk_default_percentage = DEFAULT_DISK_PERCENTAGE_ON_SEPARATE_FILESYSTEM;
-      clog_disk_default_percentage = DEFAULT_DISK_PERCENTAGE_ON_SEPARATE_FILESYSTEM;
-    }
-    data_disk_total_size = data_disk_total_space;
-    clog_disk_total_size = clog_disk_total_space;
-    LOG_INFO("calculate disk layout defaults succeeded",
-        K(data_dir), K(clog_dir),
-        K(same_filesystem), K(data_disk_total_size), K(data_disk_default_percentage),
-        K(clog_disk_total_size), K(clog_disk_default_percentage));
-  }
-
-  return ret;
-}
-
-int ObServerUtils::decide_disk_size(const int64_t total_space,
-                                    const int64_t available_space,
-                                    const int64_t suggested_disk_size,
-                                    const int64_t suggested_disk_percentage,
-                                    const int64_t default_disk_percentage,
-                                    const char* dir,
-                                    int64_t& disk_size,
-                                    int64_t& disk_percentage)
-{
-  const int64_t calculation_space = suggested_disk_size <= 0 ? available_space : total_space;
-  const int ret = decide_disk_size(calculation_space,
-                                   suggested_disk_size,
-                                   suggested_disk_percentage,
-                                   default_disk_percentage,
-                                   disk_size,
-                                   disk_percentage);
-  LOG_INFO("decide disk size from filesystem statistics", KR(ret), K(dir),
-           K(total_space), K(available_space), K(calculation_space),
-           K(disk_size), K(disk_percentage));
-  return ret;
-}
-
-int ObServerUtils::decide_disk_size(const int64_t total_space,
-                                    const int64_t suggested_disk_size,
-                                    const int64_t suggested_disk_percentage,
-                                    const int64_t default_disk_percentage,
-                                    int64_t& disk_size,
-                                    int64_t& disk_percentage)
-{
-  int ret = OB_SUCCESS;
-
-  if (suggested_disk_size <= 0) {
-    if (suggested_disk_percentage <= 0) {
-      disk_percentage = default_disk_percentage;
-    } else {
-      disk_percentage = suggested_disk_percentage;
-    }
-    disk_size = total_space * disk_percentage / 100;
-  } else {
-    disk_size = suggested_disk_size;
-  }
-  if (disk_size > total_space) {
-    LOG_WARN("disk_size is greater than total disk space", KR(OB_SERVER_OUTOF_DISK_SPACE),
-          K(suggested_disk_size), K(suggested_disk_percentage),
-          K(default_disk_percentage),
-          K(total_space), K(disk_size));
-  }
-
-  LOG_INFO("decide disk size finished",
-        K(suggested_disk_size), K(suggested_disk_percentage),
-        K(default_disk_percentage),
-        K(total_space), K(disk_size));
-  return ret;
 }
 
 } // namespace observer

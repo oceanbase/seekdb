@@ -31,6 +31,18 @@ use crate::startup_layout::probe_startup_layout;
 #[allow(clippy::needless_lifetimes, reason = "CXX requires an explicit lifetime for the borrowed callback result")]
 #[cxx::bridge(namespace = "oceanbase::storage_io")]
 pub mod ffi {
+    enum StartupCapacityStatus {
+        Ready,
+        Invalid,
+        RedoTooSmall,
+    }
+
+    struct StartupCapacity {
+        status: StartupCapacityStatus,
+        bytes: i64,
+        percent: i64,
+    }
+
     enum StartupLayoutMode {
         Initialize,
         Recover,
@@ -214,6 +226,15 @@ pub mod ffi {
 
     extern "Rust" {
         fn probe_startup_layout(data_file: &[u8], redo_dir: &[u8]) -> StartupLayoutProbe;
+        fn plan_startup_capacity(
+            redo: bool,
+            usable: i64,
+            available: i64,
+            shared_volume: bool,
+            requested_bytes: i64,
+            requested_percent: i64,
+            minimum_automatic_redo: u64,
+        ) -> StartupCapacity;
         type StatisticsHandle;
         type StatisticsSnapshot;
         fn new_statistics_snapshot() -> Box<StatisticsSnapshot>;
@@ -401,4 +422,54 @@ fn encode_block_header(block_size: u64, page: &mut [u8]) -> ffi::HeaderStatus {
 
 fn validate_block_header(block_size: u64, page: &[u8]) -> ffi::HeaderStatus {
     status(crate::validate_block_header(block_size, page))
+}
+
+fn plan_startup_capacity(
+    redo: bool,
+    usable: i64,
+    available: i64,
+    shared_volume: bool,
+    requested_bytes: i64,
+    requested_percent: i64,
+    minimum_automatic_redo: u64,
+) -> ffi::StartupCapacity {
+    use crate::{FileSize, StartupDisk, StartupDiskError, startup_disk_budget};
+    use ffi::{StartupCapacity, StartupCapacityStatus as Status};
+
+    let disk = if redo {
+        StartupDisk::Redo { minimum_automatic_bytes: minimum_automatic_redo }
+    } else {
+        StartupDisk::Data
+    };
+    let plan = || {
+        let space = file_io::UsableSpace {
+            total: u64::try_from(usable).map_err(|_| StartupDiskError::InvalidMeasurement)?,
+            available: u64::try_from(available).map_err(|_| StartupDiskError::InvalidMeasurement)?,
+        };
+        let requested = if requested_bytes > 0 {
+            Some(FileSize::Bytes(requested_bytes as u64))
+        } else if requested_percent > 0 {
+            let percent = u8::try_from(requested_percent).map_err(|_| StartupDiskError::InvalidPercent)?;
+            Some(FileSize::DiskPercentage(percent))
+        } else {
+            None
+        };
+        startup_disk_budget(disk, space, shared_volume, requested)
+    };
+    match plan() {
+        Ok(budget) => StartupCapacity {
+            status: Status::Ready,
+            bytes: budget.bytes as i64,
+            percent: i64::from(budget.percent.unwrap_or(0)),
+        },
+        Err(error) => StartupCapacity {
+            status: if error == StartupDiskError::InsufficientRedoCapacity {
+                Status::RedoTooSmall
+            } else {
+                Status::Invalid
+            },
+            bytes: 0,
+            percent: 0,
+        },
+    }
 }

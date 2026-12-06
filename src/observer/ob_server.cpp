@@ -1991,14 +1991,8 @@ int ObServer::init_io()
 
         if (OB_FAIL(log_block_mgr_.init(ObServerUtils::get_log_disk_info_in_config))) {
           LOG_ERROR("log block mgr init failed", KR(ret));
-        } else if (OB_FAIL(ObServerUtils::cal_all_part_disk_size(config::datafile_size(),
-                                                  config::log_disk_size(),
-                                                  config::datafile_disk_percentage(),
-                                                  config::log_disk_percentage(),
-                                                  data_disk_size,
-                                                  log_disk_size,
-                                                  data_disk_percentage,
-                                                  log_disk_percentage))) {
+        } else if (OB_FAIL(ObServerUtils::calculate_startup_disk_sizes(
+            data_disk_size, log_disk_size, data_disk_percentage, log_disk_percentage))) {
         }
         if (OB_SUCC(ret)) {
           storage_env_.data_disk_size_ = data_disk_size;
