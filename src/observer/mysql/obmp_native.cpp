@@ -24,7 +24,6 @@ namespace oceanbase::observer
 using namespace common;
 using namespace obmysql;
 using sql::binding::NativeConnection;
-using sql::binding::NativeConnectionCode;
 using sql::binding::NativeConnectionResult;
 namespace
 {
@@ -47,30 +46,7 @@ int native_stack_bounds(size_t &low, size_t &high)
 
 int native_connection_error(const NativeConnectionResult &result)
 {
-  switch (result.code) {
-    case NativeConnectionCode::Ok: return OB_SUCCESS;
-    case NativeConnectionCode::AccessDenied: return OB_ERR_NO_DB_PRIVILEGE;
-    case NativeConnectionCode::UnknownDatabase: return OB_ERR_BAD_DATABASE;
-    case NativeConnectionCode::CatalogChanged: return OB_SCHEMA_EAGAIN;
-    case NativeConnectionCode::Syntax: return OB_ERR_PARSE_SQL;
-    case NativeConnectionCode::Unsupported: return OB_NOT_SUPPORTED;
-    case NativeConnectionCode::NoDatabase: return OB_ERR_NO_DB_SELECTED;
-    case NativeConnectionCode::UnknownTable: return OB_TABLE_NOT_EXIST;
-    case NativeConnectionCode::UnknownColumn: return OB_ERR_BAD_FIELD_ERROR;
-    case NativeConnectionCode::LoginDenied: return OB_PASSWORD_WRONG;
-    case NativeConnectionCode::AccountLocked: return OB_ERR_USER_IS_LOCKED;
-    case NativeConnectionCode::PeerDenied: return OB_ERR_NO_PRIVILEGE;
-    case NativeConnectionCode::PasswordExpired: return OB_ERR_MUST_CHANGE_PASSWORD;
-    case NativeConnectionCode::TableAccessDenied: return OB_ERR_NO_TABLE_PRIVILEGE;
-    case NativeConnectionCode::OutOfRange: return OB_DATA_OUT_OF_RANGE;
-    case NativeConnectionCode::NullKey: return OB_BAD_NULL_ERROR;
-    case NativeConnectionCode::TooManyStatements: return OB_ERR_TOO_MANY_PS;
-    case NativeConnectionCode::UnknownStatement: return OB_EER_UNKNOWN_STMT_HANDLER;
-    case NativeConnectionCode::MalformedExecute: return OB_ERR_MALFORMED_PS_PACKET;
-    case NativeConnectionCode::ResultTooLarge: return OB_ERR_NET_PACKET_TOO_LARGE;
-    case NativeConnectionCode::Engine: return result.engine_error;
-    default: return OB_ERR_UNEXPECTED;
-  }
+  return nio::native_result_code(result);
 }
 
 ObServerStatusFlags native_connection_status(const NativeConnection &connection)
@@ -97,10 +73,9 @@ int MPNative::process()
   // The command packet view skips the command byte but keeps its length.
   const rust::Slice<const uint8_t> body(
       reinterpret_cast<const uint8_t *>(packet.get_cdata() - 1), packet.get_clen());
-  NativeConnectionResult error{};
   const auto action = nio::dispatch_native_command(
       connection, SQL_REQ_OP.get_nio_connection_handle(req_),
-      req_->get_nio_request_generation(), body, stack, error);
+      req_->get_nio_request_generation(), body, stack);
   switch (action) {
     case nio::NativeCommandAction::Sent:
     case nio::NativeCommandAction::NoResponse:
@@ -108,8 +83,6 @@ int MPNative::process()
     case nio::NativeCommandAction::Close:
       disconnect();
       return OB_SUCCESS;
-    case nio::NativeCommandAction::SqlError:
-      return send_error_packet(native_connection_error(error), nullptr);
     default:
       force_disconnect();
       return OB_CONNECT_ERROR;

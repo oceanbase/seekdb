@@ -1,5 +1,5 @@
 load("@rules_rust//cargo:defs.bzl", "extract_cargo_lints")
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("@rust_crates//:crates.bzl", "aliases", "all_crate_deps", "crate_edition")
 load(":features.bzl", "FEATURES")
 
@@ -12,6 +12,21 @@ extract_cargo_lints(
     manifest = "Cargo.toml",
 )
 
+rust_binary(
+    name = "generate_wire_diagnostics",
+    srcs = ["build.rs"],
+    crate_root = "build.rs",
+    edition = crate_edition(),
+)
+
+genrule(
+    name = "wire_diagnostics",
+    srcs = ["//src/share:mysql_errno.h", "//src/share:ob_errno.def"],
+    outs = ["wire_diagnostics.rs"],
+    cmd = "$(location :generate_wire_diagnostics) $(location //src/share:ob_errno.def) $(location //src/share:mysql_errno.h) $@",
+    tools = [":generate_wire_diagnostics"],
+)
+
 rust_library(
     name = "sql_nio",
     crate_root = "src/lib.rs",
@@ -19,6 +34,8 @@ rust_library(
     edition = crate_edition(),
     lint_config = ":lints",
     version = "0.1.0",
+    compile_data = [":wire_diagnostics.rs"],
+    rustc_env = {"SQL_WIRE_DIAGNOSTICS": "$(execpath :wire_diagnostics.rs)"},
     crate_features = select(FEATURES),
     deps = ["//rust/compression", "//rust/sql-binding:sql_binding"] + all_crate_deps(normal = True),
     proc_macro_deps = all_crate_deps(proc_macro = True),

@@ -67,6 +67,7 @@ mod row_encode;
 mod session_storage;
 mod stmt_execute;
 mod tls;
+mod wire_diagnostics;
 #[cfg(feature = "native-network")]
 mod transport;
 #[cfg(feature = "memory-transport")]

@@ -32,10 +32,12 @@ use crate::command::{
     COM_STMT_PREPARE,
 };
 use crate::response_api::{
-    nio_response_append_eof, nio_response_append_field, nio_response_append_ok,
-    nio_response_append_prepare_ok, nio_response_append_result_header, nio_response_append_row,
+    nio_response_append_eof, nio_response_append_error, nio_response_append_field,
+    nio_response_append_ok, nio_response_append_prepare_ok, nio_response_append_result_header,
+    nio_response_append_row,
 };
 use crate::stmt_execute::{self, ParseError};
+use crate::wire_diagnostics::wire_diagnostic;
 use crate::{NioConnectionHandle, NioMysqlCellView, NioMysqlRowView};
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
@@ -62,14 +64,18 @@ enum CommandError {
 }
 
 fn sql_error(code: Code) -> CommandError {
-    CommandError::Sql(Reply {
+    CommandError::Sql(reply_with_code(code))
+}
+
+fn reply_with_code(code: Code) -> Reply {
+    Reply {
         code,
         engine_error: 0,
         statement_id: 0,
         count: 0,
         affected_rows: 0,
         matched_rows: 0,
-    })
+    }
 }
 
 fn check_reply(reply: Reply) -> Result<Reply, CommandError> {
@@ -93,7 +99,6 @@ pub(crate) unsafe fn dispatch_native_command(
     generation: u64,
     body: &[u8],
     stack: &NativeStackBounds,
-    error: &mut Reply,
 ) -> NativeCommandAction {
     let Some(handle) = (unsafe { handle.as_ref() }) else {
         return NativeCommandAction::TransportError;
@@ -118,10 +123,7 @@ pub(crate) unsafe fn dispatch_native_command(
     };
     match dispatch(connection.as_mut().get_mut(), body, stack, &mut writer) {
         Ok(action) => action,
-        Err(CommandError::Sql(reply)) => {
-            *error = reply;
-            NativeCommandAction::SqlError
-        }
+        Err(CommandError::Sql(reply)) => writer.error(&reply),
         Err(CommandError::ResultTooLarge) => {
             let mut guard = handle.conn.mu.lock().unwrap();
             if !guard.response.is_active(generation) {
@@ -129,8 +131,8 @@ pub(crate) unsafe fn dispatch_native_command(
             }
             guard.response.clear_batch();
             guard.response.next_mysql_seq = initial_sequence;
-            error.code = Code::ResultTooLarge;
-            NativeCommandAction::SqlError
+            drop(guard);
+            writer.error(&reply_with_code(Code::ResultTooLarge))
         }
         Err(CommandError::Transport) => NativeCommandAction::TransportError,
     }
@@ -165,11 +167,14 @@ fn dispatch(
                 columns: Vec::new(),
                 rows: Vec::new(),
             };
-            let reply = check_reply(
-                connection.native_query(
-                    argument, 60_000_000, stack.low, stack.high, MAX_BUFFERED_REPLY, &mut rows,
-                ),
-            )?;
+            let reply = check_reply(connection.native_query(
+                argument,
+                60_000_000,
+                stack.low,
+                stack.high,
+                MAX_BUFFERED_REPLY,
+                &mut rows,
+            ))?;
             writer.status = status_flags(connection);
             if rows.columns.is_empty() {
                 let affected = if writer.caps & CLIENT_FOUND_ROWS != 0 {
@@ -427,6 +432,25 @@ struct PacketWriter<'a> {
 }
 
 impl PacketWriter<'_> {
+    fn error(&mut self, result: &Reply) -> NativeCommandAction {
+        let diagnostic = wire_diagnostic(result);
+        match self.write(|handle, generation, len| unsafe {
+            nio_response_append_error(
+                handle,
+                generation,
+                diagnostic.number,
+                diagnostic.state.as_ptr().cast(),
+                diagnostic.state.len() as i64,
+                diagnostic.message.as_ptr().cast(),
+                diagnostic.message.len() as i64,
+                len,
+            )
+        }) {
+            Ok(()) => NativeCommandAction::Sent,
+            Err(_) => NativeCommandAction::TransportError,
+        }
+    }
+
     fn ok(&mut self, affected_rows: u64) -> Result<(), CommandError> {
         let view = NioMysqlOkView {
             affected_rows,

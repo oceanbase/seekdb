@@ -22,6 +22,7 @@ use crate::memory_transport::{
 };
 use crate::pump::{nio_get_login_view, nio_get_tls_session_info};
 use crate::native_dispatch::dispatch_native_command;
+use crate::wire_diagnostics::native_result_code;
 use crate::reactor::{
     nio_get_bound_tcp_port, nio_start, nio_stop, nio_update_tcp_keepalive_params, nio_wait_destroy,
 };
@@ -94,7 +95,6 @@ pub mod ffi {
         Sent,
         NoResponse,
         Close,
-        SqlError,
         TransportError,
     }
 
@@ -426,8 +426,8 @@ pub mod ffi {
         unsafe fn dispatch_native_command(
             connection: Pin<&mut NativeConnection>, handle: *mut NioConnectionHandle,
             generation: u64, body: &[u8], stack: &NativeStackBounds,
-            error: &mut NativeConnectionResult,
         ) -> NativeCommandAction;
+        fn native_result_code(result: &NativeConnectionResult) -> i32;
 
         #[cfg(feature = "memory-transport")]
         type MemoryClient;
