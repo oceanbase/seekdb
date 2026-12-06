@@ -33,6 +33,7 @@ namespace blocksstable
 {
 struct ObDatumRange;
 struct ObStorageDatum;
+enum class LocalIndexOrder : uint8_t;
 }
 namespace share
 {
@@ -64,6 +65,7 @@ struct DatumScanRange
   blocksstable::ObStorageDatum *start_ = nullptr;
   blocksstable::ObStorageDatum *end_ = nullptr;
   int64_t count_ = 0;
+  blocksstable::LocalIndexOrder order_{};
   bool is_valid() const { return nullptr != start_ && nullptr != end_ && count_ > 0; }
 };
 

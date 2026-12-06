@@ -21,6 +21,12 @@ namespace oceanbase::common
 class ObStoreRowkey;
 }
 
+namespace oceanbase::blocksstable
+{
+struct ObDatumRange;
+struct ObStorageDatum;
+}
+
 namespace oceanbase::storage
 {
 using MemtableIndexKeyReader = const common::ObStoreRowkey *(*)(const void *, int64_t) noexcept;
@@ -29,4 +35,8 @@ int compare_memtable_index_keys(
     const common::ObStoreRowkey &left, const common::ObStoreRowkey &right, int &cmp);
 int seek_memtable_index_node(const void *node, MemtableIndexKeyReader read,
     const common::ObStoreRowkey &bound, int64_t count, int &position, bool &equal);
+
+using DatumIndexCellReader = int (*)(void *, int64_t, int64_t, blocksstable::ObStorageDatum &);
+int seek_datum_index_page(void *page, DatumIndexCellReader read, const blocksstable::ObDatumRange &range,
+    int64_t count, bool left_border, bool right_border, bool child_separators, int64_t &begin, int64_t &last);
 }

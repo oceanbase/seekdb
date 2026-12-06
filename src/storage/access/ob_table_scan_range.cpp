@@ -73,6 +73,50 @@ struct MemtableIndexProbe
     return nullptr == key ? OB_ERR_UNEXPECTED : memtable_key_cell(*key, slot, out);
   }
 };
+
+int datum_index_cell(const ObStorageDatum &datum, const LocalIndexOrder order, PhysicalIndexCell &out)
+{
+  out = {PhysicalIndexKind::Null, 0, {}};
+  if (datum.is_min() || datum.is_max()) {
+    out.kind = datum.is_min() ? PhysicalIndexKind::Minimum : PhysicalIndexKind::Maximum;
+  } else if (datum.is_null()) {
+  } else if (datum.is_ext() || datum.is_outrow() || datum.has_lob_header()) {
+    return OB_NOT_SUPPORTED;
+  } else if (order == LocalIndexOrder::Signed) {
+    if (datum.len_ != sizeof(int64_t) || nullptr == datum.ptr_) {
+      return OB_ERR_UNEXPECTED;
+    }
+    out.kind = PhysicalIndexKind::Signed;
+    out.integer = datum.get_int();
+  } else if (order == LocalIndexOrder::Binary || order == LocalIndexOrder::Utf8mb4GeneralCi) {
+    out.kind = order == LocalIndexOrder::Binary ? PhysicalIndexKind::Binary : PhysicalIndexKind::Utf8mb4GeneralCi;
+    if (datum.len_ != 0) {
+      if (OB_ISNULL(datum.ptr_)) {
+        return OB_ERR_UNEXPECTED;
+      }
+      out.bytes = {reinterpret_cast<const uint8_t *>(datum.ptr_), datum.len_};
+    }
+  } else {
+    return OB_NOT_SUPPORTED;
+  }
+  return OB_SUCCESS;
+}
+
+struct DatumPageProbe
+{
+  void *page;
+  DatumIndexCellReader read;
+  LocalIndexOrder order;
+  ObStorageDatum scratch;
+
+  static int32_t get(void *context, const int64_t position, const int64_t slot, PhysicalIndexCell &out) noexcept
+  {
+    auto &probe = *static_cast<DatumPageProbe *>(context);
+    const int ret = probe.read(probe.page, position, slot, probe.scratch);
+    return OB_SUCCESS == ret ? datum_index_cell(
+        probe.scratch, slot == 0 ? probe.order : LocalIndexOrder::Signed, out) : ret;
+  }
+};
 } // namespace
 
 int compare_memtable_index_keys(const ObStoreRowkey &left, const ObStoreRowkey &right, int &cmp)
@@ -111,6 +155,41 @@ int seek_memtable_index_node(const void *node, MemtableIndexKeyReader read, cons
       } else {
         equal = (cmp == 0);
       }
+    }
+  }
+  return ret;
+}
+
+int seek_datum_index_page(void *page, DatumIndexCellReader read, const ObDatumRange &range,
+    const int64_t count, const bool left_border, const bool right_border, const bool child_separators,
+    int64_t &begin, int64_t &last)
+{
+  int ret = OB_SUCCESS;
+  PhysicalIndexCell start[4];
+  PhysicalIndexCell end[4];
+  const auto order = range.local_index_order();
+  const auto &start_key = range.get_start_key();
+  const auto &end_key = range.get_end_key();
+  const size_t start_count = left_border && !start_key.is_min_rowkey() ? start_key.get_datum_cnt() : 0;
+  const size_t end_count = right_border && !end_key.is_max_rowkey() ? end_key.get_datum_cnt() : 0;
+  if (start_count > ARRAYSIZEOF(start) || end_count > ARRAYSIZEOF(end)) {
+    return OB_NOT_SUPPORTED;
+  }
+  for (size_t slot = 0; OB_SUCC(ret) && slot < start_count; ++slot) {
+    ret = datum_index_cell(start_key.get_datum(slot), slot == 0 ? order : LocalIndexOrder::Signed, start[slot]);
+  }
+  for (size_t slot = 0; OB_SUCC(ret) && slot < end_count; ++slot) {
+    ret = datum_index_cell(end_key.get_datum(slot), slot == 0 ? order : LocalIndexOrder::Signed, end[slot]);
+  }
+  if (OB_FAIL(ret)) {
+  } else {
+    DatumPageProbe context{page, read, order, {}};
+    const table_access::IndexProbe probe(&context, DatumPageProbe::get);
+    const table_access::PhysicalIndexBounds bounds{{start, start_count}, {end, end_count},
+        range.is_left_closed(), range.is_right_closed(), child_separators};
+    if (OB_FAIL(table_access::seek_index_page(probe, bounds, count, begin, last))) {
+    } else if (begin > last) {
+      ret = OB_BEYOND_THE_RANGE;
     }
   }
   return ret;
@@ -330,7 +409,7 @@ int ObTableScanRange::init_datum_range(const DatumScanRange &source, const uint6
   range.end_key_ = ObDatumRowkey(source.end_, source.count_);
   range.set_left_closed();
   range.set_right_closed();
-  range.set_native_index_order();
+  range.set_local_index_order(source.order_);
   // The memtable tree still consumes its native store-rowkey representation.
   const int ret = range.prepare_memtable_readable(read_info.get_columns_desc(), *allocator_);
   return OB_SUCCESS == ret ? ranges_.push_back(range) : ret;

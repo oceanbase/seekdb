@@ -469,7 +469,10 @@ std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &s
         }
       }
       if (OB_SUCC(ret)) {
-        state->datum_range = {state->range_start, state->range_end, layout.key_columns};
+        const auto kind = layout.columns[0].data_type;
+        const auto order = kind == NativeColumnType::Varbinary ? LocalIndexOrder::Binary
+            : kind == NativeColumnType::Utf8mb4GeneralCi ? LocalIndexOrder::Utf8mb4GeneralCi : LocalIndexOrder::Signed;
+        state->datum_range = {state->range_start, state->range_end, layout.key_columns, order};
         scan.datum_scan_range_ = &state->datum_range;
       }
     }

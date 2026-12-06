@@ -18,6 +18,7 @@
 #include "ob_imicro_block_reader.h"
 #include "index_block/ob_index_block_row_struct.h"
 #include "storage/blocksstable/ob_datum_row.h"
+#include "storage/access/ob_index_position.h"
 
 namespace oceanbase
 {
@@ -77,6 +78,39 @@ int ObIMicroBlockReader::locate_range(
   } else if (0 == row_count_) {
   } else if (OB_ISNULL(datum_utils_)){
     ret = OB_INVALID_ARGUMENT;
+  } else if (range.has_native_index_order()) {
+    common::ObArenaAllocator arena(common::ObMemAttr("IndexSeek"));
+    ObDatumRow row;
+    const int64_t column_count = nullptr == read_info_ ? get_column_count() : read_info_->get_request_count();
+    if (OB_FAIL(row.init(arena, column_count))) {
+    } else {
+      struct PageView
+      {
+        ObIMicroBlockReader &reader;
+        ObDatumRow &row;
+        int64_t loaded;
+      };
+      PageView view{*this, row, -1};
+      const auto read = [](void *context, const int64_t position, const int64_t slot, ObStorageDatum &out) {
+        auto &view = *static_cast<PageView *>(context);
+        int ret = OB_SUCCESS;
+        if (view.loaded != position) {
+          if (OB_FAIL(view.reader.get_row(position, view.row))) {
+          } else {
+            view.loaded = position;
+          }
+        }
+        if (OB_FAIL(ret)) {
+        } else if (slot < 0 || slot >= view.row.get_column_count()) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          out = view.row.storage_datums_[slot];
+        }
+        return ret;
+      };
+      ret = storage::seek_datum_index_page(
+          &view, read, range, row_count_, is_left_border, is_right_border, is_index_block, begin_idx, end_idx);
+    }
   } else {
     if (!is_left_border || range.get_start_key().is_min_rowkey()) {
       begin_idx = 0;

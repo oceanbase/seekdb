@@ -61,15 +61,10 @@ fn compare_index_cells(left: &[ffi::PhysicalIndexCell<'_>], right: &[ffi::Physic
     0
 }
 
-fn seek_index_position(
-    probe: &ffi::IndexProbe, key: &[ffi::PhysicalIndexCell<'_>], start: i64, end: i64,
-    upper: bool, position: &mut i64,
-) -> i32 {
-    if key.is_empty() || start < 0 || end < start {
-        return Error::InvalidArgument.code();
-    }
-    let bound = if upper { Bound::Upper } else { Bound::Lower };
-    let result = index_search::locate_bound(start as usize..end as usize, bound, |position| {
+fn index_position(
+    probe: &ffi::IndexProbe, key: &[ffi::PhysicalIndexCell<'_>], slots: std::ops::Range<usize>, bound: Bound,
+) -> Result<usize, i32> {
+    index_search::locate_bound(slots, bound, |position| {
         for (slot, key) in key.iter().enumerate() {
             let mut cell = ffi::PhysicalIndexCell { kind: ffi::PhysicalIndexKind::Null, integer: 0, bytes: &[] };
             // The host node remains pinned for this call. Borrowed decoder
@@ -84,10 +79,49 @@ fn seek_index_position(
             }
         }
         Ok(Ordering::Equal)
-    });
-    match result {
+    })
+}
+
+fn seek_index_position(
+    probe: &ffi::IndexProbe, key: &[ffi::PhysicalIndexCell<'_>], start: i64, end: i64,
+    upper: bool, position: &mut i64,
+) -> i32 {
+    if key.is_empty() || start < 0 || end < start {
+        return Error::InvalidArgument.code();
+    }
+    let bound = if upper { Bound::Upper } else { Bound::Lower };
+    match index_position(probe, key, start as usize..end as usize, bound) {
         Ok(result) => {
             *position = result as i64;
+            0
+        }
+        Err(code) => code,
+    }
+}
+
+fn seek_index_page(
+    probe: &ffi::IndexProbe, keys: &ffi::PhysicalIndexBounds<'_>, count: i64,
+    begin: &mut i64, last: &mut i64,
+) -> i32 {
+    let Ok(count) = usize::try_from(count) else { return Error::InvalidArgument.code(); };
+    let result = (|| {
+        let lower = if keys.include_start { Bound::Lower } else { Bound::Upper };
+        let first = if keys.start.is_empty() { 0 } else { index_position(probe, keys.start, 0..count, lower)? };
+        let past_last = if first == count || keys.end.is_empty() {
+            count
+        } else {
+            let upper = if keys.include_end { Bound::Upper } else { Bound::Lower };
+            let position = index_position(probe, keys.end, first..count, upper)?;
+            // A separator is the last key of a child. The first child whose
+            // separator lies beyond the bound can still contain matching keys.
+            (position + usize::from(keys.child_separators)).min(count)
+        };
+        Ok((first, past_last))
+    })();
+    match result {
+        Ok((first, past_last)) => {
+            *begin = first as i64;
+            *last = past_last as i64 - 1;
             0
         }
         Err(code) => code,
@@ -109,6 +143,14 @@ pub(crate) mod ffi {
         kind: PhysicalIndexKind,
         integer: i64,
         bytes: &'a [u8],
+    }
+
+    struct PhysicalIndexBounds<'a> {
+        start: &'a [PhysicalIndexCell<'a>],
+        end: &'a [PhysicalIndexCell<'a>],
+        include_start: bool,
+        include_end: bool,
+        child_separators: bool,
     }
 
     enum KeyKind {
@@ -767,6 +809,9 @@ pub(crate) mod ffi {
         fn compare_index_cells(left: &[PhysicalIndexCell], right: &[PhysicalIndexCell], cmp: &mut i32) -> i32;
         fn seek_index_position(
             probe: &IndexProbe, key: &[PhysicalIndexCell], start: i64, end: i64, upper: bool, position: &mut i64,
+        ) -> i32;
+        fn seek_index_page(
+            probe: &IndexProbe, keys: &PhysicalIndexBounds<'_>, count: i64, begin: &mut i64, last: &mut i64,
         ) -> i32;
         type TabletMappings;
         fn new_tablet_mappings() -> Box<TabletMappings>;
