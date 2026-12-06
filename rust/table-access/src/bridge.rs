@@ -63,7 +63,7 @@ fn compare_index_cells(left: &[ffi::PhysicalIndexCell<'_>], right: &[ffi::Physic
 
 fn index_position(
     probe: &ffi::IndexProbe, key: &[ffi::PhysicalIndexCell<'_>], slots: std::ops::Range<usize>, bound: Bound,
-) -> Result<usize, i32> {
+) -> std::result::Result<usize, i32> {
     index_search::locate_bound(slots, bound, |position| {
         for (slot, key) in key.iter().enumerate() {
             let mut cell = ffi::PhysicalIndexCell { kind: ffi::PhysicalIndexKind::Null, integer: 0, bytes: &[] };
