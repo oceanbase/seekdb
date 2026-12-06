@@ -26,7 +26,7 @@ fn index_datum<'a>(cell: &ffi::PhysicalIndexCell<'a>) -> Option<(Datum<'a>, Opti
     Some(match cell.kind {
         Kind::Minimum => (Datum::Minimum, None),
         Kind::Null => (Datum::Value(Cell::Null), None),
-        Kind::Signed => (Datum::Value(Cell::Signed(cell.signed)), Some(ColumnOrder::Signed)),
+        Kind::Signed => (Datum::Value(Cell::Signed(cell.integer)), Some(ColumnOrder::Signed)),
         Kind::Binary => (Datum::Value(Cell::Bytes(cell.bytes)), Some(ColumnOrder::Binary)),
         Kind::Utf8mb4GeneralCi => (Datum::Value(Cell::Bytes(cell.bytes)), Some(ColumnOrder::Utf8mb4GeneralCi)),
         Kind::Maximum => (Datum::Maximum, None),
@@ -71,7 +71,7 @@ fn seek_index_position(
     let bound = if upper { Bound::Upper } else { Bound::Lower };
     let result = index_search::locate_bound(start as usize..end as usize, bound, |position| {
         for (slot, key) in key.iter().enumerate() {
-            let mut cell = ffi::PhysicalIndexCell { kind: ffi::PhysicalIndexKind::Null, signed: 0, bytes: &[] };
+            let mut cell = ffi::PhysicalIndexCell { kind: ffi::PhysicalIndexKind::Null, integer: 0, bytes: &[] };
             // The host node remains pinned for this call. Borrowed decoder
             // bytes are compared before the next slot or position is read.
             let code = unsafe { probe.read_index_cell(position as i64, slot as i64, &mut cell) };
@@ -107,7 +107,7 @@ pub(crate) mod ffi {
 
     struct PhysicalIndexCell<'a> {
         kind: PhysicalIndexKind,
-        signed: i64,
+        integer: i64,
         bytes: &'a [u8],
     }
 

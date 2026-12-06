@@ -46,7 +46,7 @@ int memtable_key_cell(const ObStoreRowkey &key, const int64_t slot, PhysicalInde
   } else if (obj.is_null()) {
   } else if (obj.is_integer_type()) {
     out.kind = PhysicalIndexKind::Signed;
-    out.signed = obj.get_int();
+    out.integer = obj.get_int();
   } else if (obj.is_string_type()
              && (obj.get_collation_type() == CS_TYPE_BINARY || obj.get_collation_type() == CS_TYPE_UTF8MB4_GENERAL_CI)) {
     out.kind = obj.get_collation_type() == CS_TYPE_BINARY
