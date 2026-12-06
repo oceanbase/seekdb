@@ -35,6 +35,7 @@
 #include "share/schema/ob_sys_variable_sql_service.h"
 #include "share/schema/ob_ai_model_sql_service.h"
 #include "lib/string/ob_string.h"
+#include "rust/cxx.h"
 
 namespace oceanbase
 {
@@ -46,6 +47,7 @@ class ObMySQLProxy;
 }
 namespace table_access
 {
+struct BootstrapVariableRow;
 struct CatalogObjectRecord;
 }
 namespace share
@@ -77,6 +79,9 @@ public:
   virtual ~ObSchemaServiceSQLImpl();
   virtual int init(common::ObMySQLProxy *sql_proxy,
                    const share::schema::ObServerSchemaService *schema_service);
+  static int build_startup_variable_schema(
+      rust::Slice<const table_access::BootstrapVariableRow> rows,
+      ObSysVariableSchema &schema);
 
 #define GET_DDL_SQL_SERVICE_FUNC(SCHEMA_TYPE, SCHEMA)            \
   Ob##SCHEMA_TYPE##SqlService &get_##SCHEMA##_sql_service() {    \

@@ -978,7 +978,8 @@ int ObMultiVersionSchemaService::init(
     const int64_t init_version_count,
     ObSchemaService &schema_backend,
     ObISchemaRefreshScheduler &schema_refresh_scheduler,
-    ObSchemaPublishSignal &schema_publish_signal)
+    ObSchemaPublishSignal &schema_publish_signal,
+    const ObSysVariableSchema &startup_variables)
 {
   int ret = OB_SUCCESS;
 
@@ -997,7 +998,7 @@ int ObMultiVersionSchemaService::init(
     // init sys schema struct
     init_version_cnt_ = init_version_count;
     if (OB_FAIL(init_multi_version_schema_struct())) {
-    } else if (OB_FAIL(init_system_runtime_user_schema())) {
+    } else if (OB_FAIL(init_system_runtime_user_schema(startup_variables))) {
     } else if (OB_FAIL(init_original_schema())) {
     }
   }
@@ -1018,43 +1019,26 @@ bool ObMultiVersionSchemaService::check_inner_stat() const
 }
 
 // Seed the runtime, user, and system-variable schemas used during bootstrap.
-int ObMultiVersionSchemaService::init_system_runtime_user_schema()
+int ObMultiVersionSchemaService::init_system_runtime_user_schema(
+    const ObSysVariableSchema &startup_variables)
 {
   int ret = OB_SUCCESS;
-
   ObServerRuntimeSchema runtime_schema;
-  SMART_VAR(ObSysVariableSchema, sys_variable) {
-    HEAP_VAR(ObUserInfo, sys_user) {
+  HEAP_VAR(ObUserInfo, sys_user) {
+    runtime_schema.set_schema_version(OB_CORE_SCHEMA_VERSION);
+    sys_user.set_user_id(OB_SYS_USER_ID);
+    sys_user.set_priv_set(OB_PRIV_ALL | OB_PRIV_GRANT | OB_PRIV_BOOTSTRAP);
+    sys_user.set_schema_version(OB_CORE_SCHEMA_VERSION);
 
-
-      runtime_schema.set_schema_version(OB_CORE_SCHEMA_VERSION);
-
-      
-      sys_user.set_user_id(OB_SYS_USER_ID);
-      sys_user.set_priv_set(OB_PRIV_ALL | OB_PRIV_GRANT | OB_PRIV_BOOTSTRAP);
-      sys_user.set_schema_version(OB_CORE_SCHEMA_VERSION);
-
-      
-      sys_variable.set_schema_version(OB_CORE_SCHEMA_VERSION);
-      sys_variable.set_name_case_mode(OB_LOWERCASE_AND_INSENSITIVE);
-
-      if (OB_FAIL(sys_variable.load_default_system_variable())) {
-      } else if (OB_FAIL(runtime_schema.set_runtime_name(OB_SERVER_RUNTIME_NAME))) {
-      } else if (OB_FAIL(sys_user.set_user_name(OB_SYS_USER_NAME))){
-      } else if (OB_FAIL(sys_user.set_host(OB_SYS_HOST_NAME))){
-      } else if (OB_FAIL(schema_cache_.put_schema(SERVER_RUNTIME_SCHEMA,
-                                                  1UL,
-                                                  runtime_schema.get_schema_version(),
-                                                  runtime_schema))) {
-      } else if (OB_FAIL(schema_cache_.put_schema(USER_SCHEMA,
-                                                  sys_user.get_user_id(),
-                                                  sys_user.get_schema_version(),
-                                                  sys_user))) {
-      } else if (OB_FAIL(schema_cache_.put_schema(SYS_VARIABLE_SCHEMA,
-                                                  1UL,
-                                                  sys_variable.get_schema_version(),
-                                                  sys_variable))) {
-      } else {}
+    if (OB_FAIL(runtime_schema.set_runtime_name(OB_SERVER_RUNTIME_NAME))) {
+    } else if (OB_FAIL(sys_user.set_user_name(OB_SYS_USER_NAME))) {
+    } else if (OB_FAIL(sys_user.set_host(OB_SYS_HOST_NAME))) {
+    } else if (OB_FAIL(schema_cache_.put_schema(SERVER_RUNTIME_SCHEMA, 1UL,
+                                                runtime_schema.get_schema_version(), runtime_schema))) {
+    } else if (OB_FAIL(schema_cache_.put_schema(USER_SCHEMA, sys_user.get_user_id(),
+                                                sys_user.get_schema_version(), sys_user))) {
+    } else if (OB_FAIL(schema_cache_.put_schema(SYS_VARIABLE_SCHEMA, 1UL,
+                                                startup_variables.get_schema_version(), startup_variables))) {
     }
   }
 

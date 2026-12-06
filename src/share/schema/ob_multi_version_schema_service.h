@@ -146,7 +146,8 @@ public:
       const int64_t init_version_count,
       ObSchemaService &schema_backend,
       ObISchemaRefreshScheduler &schema_refresh_scheduler,
-      ObSchemaPublishSignal &schema_publish_signal);
+      ObSchemaPublishSignal &schema_publish_signal,
+      const ObSysVariableSchema &startup_variables);
 
 
   /*--------------------- get schema guard --------------------*/
@@ -296,7 +297,7 @@ private:
   bool check_inner_stat() const;
 
   int init_original_schema();
-  int init_system_runtime_user_schema();
+  int init_system_runtime_user_schema(const ObSysVariableSchema &startup_variables);
 
   int refresh_runtime_schema(common::ObIArray<share::schema::ObTableSchema> *table_schemas = nullptr);
 

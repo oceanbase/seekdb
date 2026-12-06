@@ -18,7 +18,7 @@ use crate::read::RowVisitor;
 use crate::{
     checked, parse_watermark, renew_watermark, write_transaction, Error, Result, WriteTransaction,
 };
-use crate::catalog_bootstrap::bootstrap_system_catalog;
+use crate::catalog_bootstrap::{bootstrap_system_catalog, provisional_system_variables};
 use crate::snapshot_pin::{minimum_storage_snapshot, reserve_storage_snapshot, SnapshotPin};
 use std::pin::Pin;
 use std::cmp::Ordering;
@@ -849,6 +849,9 @@ pub(crate) mod ffi {
         fn reserve_storage_snapshot() -> Box<SnapshotPin>;
         fn set_snapshot(self: &mut SnapshotPin, scn: i64);
         fn minimum_storage_snapshot() -> i64;
+        fn provisional_system_variables(
+            inputs: &RuntimeVariableInputs, rows: &mut Vec<BootstrapVariableRow>,
+        ) -> i32;
         fn bootstrap_system_catalog(
             storage: Pin<&mut CatalogBootstrap>, initial_version: i64, timeout_us: i64,
             variables: &RuntimeVariableInputs,

@@ -16,14 +16,33 @@
 use std::collections::BTreeMap;
 
 use json::{Document, DuplicatePolicy, ParseOptions};
+use sql_decimal::Decimal;
 
 use crate::bridge::ffi::{BootstrapVariableRow, RuntimeVariableInputs};
 use crate::{Error, Result};
 
 const DECLARATIONS: &[u8] =
     include_bytes!("../../../../src/share/system_variable/ob_system_variable_init.json");
+const INVALID_STARTUP_VALUE: Error = Error::Engine(-4226);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Projection {
+    Catalog,
+    Provisional,
+}
 
 pub(super) fn initial_rows(inputs: &RuntimeVariableInputs) -> Result<Vec<BootstrapVariableRow>> {
+    startup_rows(inputs, Projection::Catalog)
+}
+
+pub(super) fn provisional_rows(inputs: &RuntimeVariableInputs) -> Result<Vec<BootstrapVariableRow>> {
+    startup_rows(inputs, Projection::Provisional)
+}
+
+fn startup_rows(
+    inputs: &RuntimeVariableInputs,
+    projection: Projection,
+) -> Result<Vec<BootstrapVariableRow>> {
     let declarations = json::parse(
         DECLARATIONS,
         ParseOptions {
@@ -61,20 +80,24 @@ pub(super) fn initial_rows(inputs: &RuntimeVariableInputs) -> Result<Vec<Bootstr
         if text(&fields, "name")? != name {
             return Err(Error::InvalidData);
         }
-        let prepared_value = startup_values.get(name.as_bytes());
-        let value = match name.as_str() {
-            "read_only" => b"0".to_vec(),
-            "parallel_servers_target" => parallel_target.as_bytes().to_vec(),
-            "collation_database"
-            | "collation_server"
-            | "character_set_database"
-            | "character_set_server" => collation.as_bytes().to_vec(),
-            "lower_case_table_names" => b"1".to_vec(),
-            "ob_tcp_invited_nodes" => b"%".to_vec(),
-            _ => match prepared_value {
-                Some(value) => value.to_vec(),
-                None => text(&fields, "default_value")?.as_bytes().to_vec(),
-            },
+        let data_type = text(&fields, "data_type")?;
+        let declared_default = text(&fields, "default_value")?.as_bytes();
+        let prepared = match startup_values.get(name.as_bytes()) {
+            Some(&value) => {
+                validate_value(data_type, value)?;
+                value
+            }
+            None => declared_default,
+        };
+        let value = match (projection, name.as_str()) {
+            (Projection::Provisional, "lower_case_table_names") => &b"2"[..],
+            (Projection::Catalog, "read_only") => &b"0"[..],
+            (Projection::Catalog, "parallel_servers_target") => parallel_target.as_bytes(),
+            (Projection::Catalog, "collation_database" | "collation_server"
+                | "character_set_database" | "character_set_server") => collation.as_bytes(),
+            (Projection::Catalog, "lower_case_table_names") => &b"1"[..],
+            (Projection::Catalog, "ob_tcp_invited_nodes") => &b"%"[..],
+            _ => prepared,
         };
         let min_val = text(&fields, "min_val")?;
         let max_val = text(&fields, "max_val")?;
@@ -90,8 +113,8 @@ pub(super) fn initial_rows(inputs: &RuntimeVariableInputs) -> Result<Vec<Bootstr
         }
         rows.push(BootstrapVariableRow {
             name,
-            data_type: type_code(text(&fields, "data_type")?)?,
-            value,
+            data_type: type_code(data_type)?,
+            value: value.to_vec(),
             min_val: min_val.to_owned(),
             max_val: max_val.to_owned(),
             info: info.to_owned(),
@@ -102,6 +125,26 @@ pub(super) fn initial_rows(inputs: &RuntimeVariableInputs) -> Result<Vec<Bootstr
         return Err(Error::InvalidData);
     }
     Ok(rows)
+}
+
+fn validate_value(data_type: &str, value: &[u8]) -> Result<()> {
+    if data_type == "varchar" {
+        return Ok(());
+    }
+    let value = std::str::from_utf8(value)
+        .map_err(|_| INVALID_STARTUP_VALUE)?
+        .trim_ascii();
+    let valid = match data_type {
+        "tinyint" => value.parse::<i8>().is_ok(),
+        "bool" | "enum" | "int" => value.parse::<i64>().is_ok(),
+        "uint" => value.parse::<u64>().is_ok(),
+        "numeric" => {
+            Decimal::from_sql_text(value.as_bytes()).is_ok()
+                || (value.contains(['e', 'E']) && value.parse::<f64>().is_ok_and(f64::is_finite))
+        }
+        _ => return Err(Error::InvalidData),
+    };
+    if valid { Ok(()) } else { Err(INVALID_STARTUP_VALUE) }
 }
 
 fn field<'a>(fields: &'a [(String, Document)], name: &str) -> Option<&'a Document> {
@@ -153,4 +196,52 @@ fn flags(names: &str) -> Result<i64> {
         };
         Ok(bits | flag)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::ffi::StartupVariableValue;
+
+    fn variable(inputs: &mut RuntimeVariableInputs, name: &str, value: &[u8]) {
+        inputs.overrides.push(StartupVariableValue {
+            name: name.into(),
+            value: value.into(),
+        });
+    }
+
+    fn value(rows: &[BootstrapVariableRow], name: &str) -> Vec<u8> {
+        rows.iter().find(|row| row.name == name).unwrap().value.clone()
+    }
+
+    #[test]
+    fn startup_views_share_declarations_and_keep_their_case_and_read_only_rules() {
+        let mut inputs = RuntimeVariableInputs {
+            collation: 45,
+            min_cpu: 2,
+            workers_per_cpu: 3,
+            defaults: Vec::new(),
+            overrides: Vec::new(),
+        };
+        variable(&mut inputs, "default_password_lifetime", b"13");
+        variable(&mut inputs, "long_query_time", b"1e-1");
+        variable(&mut inputs, "read_only", b"1");
+        variable(&mut inputs, "not_a_declared_variable", b"1");
+        let provisional = provisional_rows(&inputs).unwrap();
+        let catalog = initial_rows(&inputs).unwrap();
+
+        assert_eq!(provisional.len(), 718);
+        assert!(provisional.iter().map(|row| &row.name).eq(catalog.iter().map(|row| &row.name)));
+        assert_eq!(value(&provisional, "lower_case_table_names"), b"2");
+        assert_eq!(value(&catalog, "lower_case_table_names"), b"1");
+        assert_eq!(value(&provisional, "read_only"), b"1");
+        assert_eq!(value(&catalog, "read_only"), b"0");
+        assert_eq!(value(&catalog, "parallel_servers_target"), b"6");
+        assert_eq!(value(&catalog, "default_password_lifetime"), b"13");
+        assert_eq!(value(&catalog, "long_query_time"), b"1e-1");
+
+        variable(&mut inputs, "default_password_lifetime", b"invalid");
+        assert!(matches!(provisional_rows(&inputs), Err(INVALID_STARTUP_VALUE)));
+        assert!(matches!(initial_rows(&inputs), Err(INVALID_STARTUP_VALUE)));
+    }
 }

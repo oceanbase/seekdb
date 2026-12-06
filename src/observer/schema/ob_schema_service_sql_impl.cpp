@@ -1118,13 +1118,10 @@ int ObSchemaServiceSQLImpl::get_sys_variable(
 
 GET_ALL_SCHEMA_WITH_ALLOCATOR_FUNC_DEFINE(table, ObSimpleTableSchemaV2);
 
-static int add_variable_definition(const sql::binding::VariableDefinition &row,
+static int add_variable_definition(const SystemVariableRevision &row,
     ObIAllocator &arena, ObSysVariableSchema &catalog)
 {
   int ret = OB_SUCCESS;
-  const auto as_string = [](const rust::Vec<uint8_t> &bytes) {
-    return ObString(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
-  };
   ObSysVarSchema schema(&arena);
   schema.set_schema_version(row.version);
   schema.set_flags(row.flags);
@@ -1132,14 +1129,39 @@ static int add_variable_definition(const sql::binding::VariableDefinition &row,
     ret = OB_ERR_UNEXPECTED;
   } else {
     schema.set_data_type(static_cast<ObObjType>(row.data_type));
-    if (OB_FAIL(schema.set_name(as_string(row.name)))) {
-    } else if (OB_FAIL(schema.set_value(as_string(row.value)))) {
-    } else if (OB_FAIL(schema.set_min_val(as_string(row.minimum)))) {
-    } else if (OB_FAIL(schema.set_max_val(as_string(row.maximum)))) {
-    } else if (OB_FAIL(schema.set_info(as_string(row.info)))) {
+    if (OB_FAIL(schema.set_name(row.name))) {
+    } else if (OB_FAIL(schema.set_value(row.value))) {
+    } else if (OB_FAIL(schema.set_min_val(row.minimum))) {
+    } else if (OB_FAIL(schema.set_max_val(row.maximum))) {
+    } else if (OB_FAIL(schema.set_info(row.info))) {
     } else if (OB_FAIL(catalog.add_sysvar_schema(schema)) && ret == OB_ERR_SYS_VARIABLE_UNKNOWN) {
       ret = OB_VERSION_NOT_MATCH;
     }
+  }
+  return ret;
+}
+
+static ObString definition_string(const auto &bytes)
+{
+  return ObString(static_cast<int32_t>(bytes.size()), reinterpret_cast<const char *>(bytes.data()));
+}
+
+int ObSchemaServiceSQLImpl::build_startup_variable_schema(
+    rust::Slice<const table_access::BootstrapVariableRow> rows,
+    ObSysVariableSchema &schema)
+{
+  int ret = OB_SUCCESS;
+  schema.set_schema_version(OB_CORE_SCHEMA_VERSION);
+  ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
+  for (const auto &row : rows) {
+    const SystemVariableRevision fields{
+        definition_string(row.name), OB_CORE_SCHEMA_VERSION, false, row.data_type, true,
+        definition_string(row.value), row.flags, definition_string(row.min_val),
+        definition_string(row.max_val), definition_string(row.info)};
+    if (OB_FAIL(add_variable_definition(fields, arena, schema))) {
+      break;
+    }
+    arena.reuse();
   }
   return ret;
 }
@@ -1170,7 +1192,11 @@ int ObSchemaServiceSQLImpl::get_sys_variable_schema(
   }
   ObArenaAllocator arena(ObModIds::OB_TEMP_VARIABLES);
   for (const auto &row : definitions) {
-    if (OB_FAIL(add_variable_definition(row, arena, sys_variable_schema))) {
+    const SystemVariableRevision fields{
+        definition_string(row.name), row.version, false, row.data_type, true,
+        definition_string(row.value), row.flags, definition_string(row.minimum),
+        definition_string(row.maximum), definition_string(row.info)};
+    if (OB_FAIL(add_variable_definition(fields, arena, sys_variable_schema))) {
       break;
     }
     arena.reuse();

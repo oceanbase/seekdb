@@ -68,6 +68,7 @@
 #include "logservice/ob_server_log_block_mgr.h"
 #include "rust/storage_io.h"
 
+namespace oceanbase::table_access { struct BootstrapVariableRow; }
 
 
 namespace oceanbase
@@ -289,7 +290,7 @@ private:
   int init_pre_setting();
   int configure_storage(const ObServerOptions &opts, bool &need_initialize);
   int initialize_storage_services(const common::ObString &role, bool need_initialize,
-      const storage_io::StartupVariables &variables);
+      rust::Slice<const table_access::BootstrapVariableRow> variables);
   int recover_storage();
   int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
   int wait_for_storage();
@@ -297,7 +298,7 @@ private:
   int init_server_runtime();
   int init_sql_proxy();
   int init_io();
-  int init_schema();
+  int init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables);
   int init_autoincrement_service();
   int init_tablet_autoincrement_service();
   int init_global_kvcache();

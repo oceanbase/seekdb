@@ -20,6 +20,19 @@ use std::time::{Duration, Instant};
 use crate::bridge::ffi::{prepare_next_transaction_id, CatalogBootstrap, RuntimeVariableInputs};
 use crate::{checked, Error, Result};
 
+pub(crate) fn provisional_system_variables(
+    inputs: &RuntimeVariableInputs,
+    rows: &mut Vec<crate::bridge::ffi::BootstrapVariableRow>,
+) -> i32 {
+    match system_variables::provisional_rows(inputs) {
+        Ok(prepared) => {
+            *rows = prepared;
+            0
+        }
+        Err(error) => error.code(),
+    }
+}
+
 pub(crate) fn bootstrap_system_catalog(
     storage: Pin<&mut CatalogBootstrap>,
     initial_version: i64,

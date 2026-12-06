@@ -102,11 +102,6 @@ int ObServerReloadConfig::operator()()
     }
 
   {
-    static const std::string data_dir(config::data_dir().c_str());
-    ObSysVariables::set_value("datadir", data_dir.c_str());
-  }
-
-  {
     common::g_enable_backtrace = config::_enable_backtrace_function();
   }
 

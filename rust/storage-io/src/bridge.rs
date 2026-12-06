@@ -54,7 +54,6 @@ pub mod ffi {
     }
 
     struct StartupVariables {
-        version: String,
         collation: i64,
         defaults: Vec<StartupVariable>,
         overrides: Vec<StartupVariable>,

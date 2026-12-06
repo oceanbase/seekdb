@@ -55,7 +55,6 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "lib/utility/utility.h"
 #include "observer/ob_server_utils.h"
 #include "observer/ob_server_options.h"
-#include "share/system_variable/ob_system_variable_init.h"
 #include "rust/table_access.h"
 #include "share/ob_timezone_mgr.h"
 #include "share/ob_schema_status_proxy.h"
@@ -614,39 +613,8 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
   return ret;
 }
 
-namespace
-{
-int install_host_variable_defaults(const storage_io::StartupVariables &variables, bool initializing)
-{
-  const auto value = [](const storage_io::StartupVariable &variable) {
-    return variable.value.empty() ? ObString("")
-        : ObString(variable.value.size(), reinterpret_cast<const char *>(variable.value.data()));
-  };
-  if (initializing) {
-    for (const auto &variable : variables.overrides) {
-      // Preserve the legacy acceptance of unused --variable names.
-      (void)ObSysVariables::set_value(ObString(variable.name.size(), variable.name.data()), value(variable));
-    }
-  }
-
-  int ret = ObSysVariables::set_base_value(ObString("version"),
-      ObString(variables.version.size(), variables.version.data()));
-  for (const auto &variable : variables.defaults) {
-    if (OB_FAIL(ret)) {
-      break;
-    }
-    const ObString name(variable.name.size(), variable.name.data());
-    const ObString text = value(variable);
-    if (OB_FAIL(ObSysVariables::set_value(name, text))) {
-    } else if (OB_FAIL(ObSysVariables::set_base_value(name, text))) {
-    }
-  }
-  return OB_SUCC(ret) ? ObSysVariables::init_default_values() : ret;
-}
-} // namespace
-
 int ObServer::initialize_storage_services(const ObString &role, bool need_initialize,
-    const storage_io::StartupVariables &variables)
+    rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_INIT_BEGIN,
@@ -668,8 +636,6 @@ int ObServer::initialize_storage_services(const ObString &role, bool need_initia
     if (OB_SUCC(ret)) {
       if (OB_FAIL(sql::init_sql_expr_static_var())) {
         LOG_ERROR("init sql expr static var !", KR(ret));
-      } else if (OB_FAIL(install_host_variable_defaults(variables, need_initialize))) {
-        LOG_ERROR("install internal host defaults failed", KR(ret));
       }
     }
     if (FAILEDx(storage::mds::ObMdsEventBuffer::init())) {
@@ -699,7 +665,7 @@ int ObServer::initialize_storage_services(const ObString &role, bool need_initia
     }
     }
     if (OB_SUCC(ret)) {
-    if (OB_FAIL(init_schema())) {
+    if (OB_FAIL(init_schema(variables))) {
       LOG_ERROR("init schema failed", KR(ret));
     }
     }
@@ -1559,44 +1525,49 @@ int ObServer::init_server_runtime()
   return server_runtime_controller_.init(log_block_mgr_, *io_service_);
 }
 
-int ObServer::init_schema()
+int ObServer::init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
   int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(schema_service_sql_impl_)
-      || schema_publish_signal_.is_inited()
-      || OB_NOT_NULL(schema_refresh_scheduler_)
-      || OB_NOT_NULL(max_id_cache_adapter_)) {
-    ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(schema_publish_signal_.init())) {
-  } else if (OB_ISNULL(max_id_cache_adapter_ = OB_NEW(
-      rootserver::ObMaxIdCacheAdapter,
-      ObModIds::OB_SCHEMA_SERVICE,
-      local_management_service_))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("failed to allocate max id cache adapter", KR(ret));
-  } else if (OB_ISNULL(schema_service_sql_impl_ = OB_NEW(
-      share::schema::ObSchemaServiceSQLImpl,
-      ObModIds::OB_SCHEMA_SERVICE,
-      max_id_cache_adapter_,
-      ddl_sql_proxy_,
-      schema_service_))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("failed to allocate schema service backend", KR(ret));
-  } else if (OB_ISNULL(schema_refresh_scheduler_ = OB_NEW(
-      ObSchemaRefreshSchedulerAdapter,
-      ObModIds::OB_SCHEMA_SERVICE,
-      ob_service_))) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("failed to allocate schema refresh scheduler", KR(ret));
-  } else if (OB_FAIL(schema_service_.init(
-      &sql_proxy_,
-      schema_status_proxy_,
-      gctx_.status_,
-      gctx_.in_bootstrap_,
-      OB_MAX_VERSION_COUNT,
-      *schema_service_sql_impl_,
-      *schema_refresh_scheduler_,
-      schema_publish_signal_))) {
+  SMART_VAR(share::schema::ObSysVariableSchema, startup_variables) {
+    if (OB_NOT_NULL(schema_service_sql_impl_)
+        || schema_publish_signal_.is_inited()
+        || OB_NOT_NULL(schema_refresh_scheduler_)
+        || OB_NOT_NULL(max_id_cache_adapter_)) {
+      ret = OB_INIT_TWICE;
+    } else if (OB_FAIL(schema_publish_signal_.init())) {
+    } else if (OB_ISNULL(max_id_cache_adapter_ = OB_NEW(
+        rootserver::ObMaxIdCacheAdapter,
+        ObModIds::OB_SCHEMA_SERVICE,
+        local_management_service_))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+      LOG_ERROR("failed to allocate max id cache adapter", KR(ret));
+    } else if (OB_ISNULL(schema_service_sql_impl_ = OB_NEW(
+        share::schema::ObSchemaServiceSQLImpl,
+        ObModIds::OB_SCHEMA_SERVICE,
+        max_id_cache_adapter_,
+        ddl_sql_proxy_,
+        schema_service_))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+      LOG_ERROR("failed to allocate schema service backend", KR(ret));
+    } else if (OB_ISNULL(schema_refresh_scheduler_ = OB_NEW(
+        ObSchemaRefreshSchedulerAdapter,
+        ObModIds::OB_SCHEMA_SERVICE,
+        ob_service_))) {
+      ret = OB_ALLOCATE_MEMORY_FAILED;
+      LOG_ERROR("failed to allocate schema refresh scheduler", KR(ret));
+    } else if (OB_FAIL(share::schema::ObSchemaServiceSQLImpl::build_startup_variable_schema(
+        variables, startup_variables))) {
+    } else if (OB_FAIL(schema_service_.init(
+        &sql_proxy_,
+        schema_status_proxy_,
+        gctx_.status_,
+        gctx_.in_bootstrap_,
+        OB_MAX_VERSION_COUNT,
+        *schema_service_sql_impl_,
+        *schema_refresh_scheduler_,
+        schema_publish_signal_,
+        startup_variables))) {
+    }
   }
 
   return ret;
@@ -2037,15 +2008,44 @@ int32_t EngineRuntime::configure(const EngineOptions &options) noexcept
   return ret;
 }
 
+namespace
+{
+table_access::RuntimeVariableInputs runtime_variable_inputs(
+    const StartupVariables &variables, bool include_overrides)
+{
+  table_access::RuntimeVariableInputs inputs{};
+  inputs.collation = variables.collation;
+  const auto copy_values = [](const auto &source, auto &target) {
+    target.reserve(source.size());
+    for (const auto &value : source) {
+      target.push_back({value.name, value.value});
+    }
+  };
+  copy_values(variables.defaults, inputs.defaults);
+  if (include_overrides) {
+    copy_values(variables.overrides, inputs.overrides);
+  }
+  return inputs;
+}
+} // namespace
+
 int32_t EngineRuntime::open(rust::Str role, const StartupVariables &variables) noexcept
 {
   if (state_->phase != State::Phase::Configured) {
     return OB_STATE_NOT_MATCH;
   }
+  const auto inputs = runtime_variable_inputs(variables, state_->empty_storage);
+  rust::Vec<table_access::BootstrapVariableRow> provisional;
+  int ret = table_access::provisional_system_variables(inputs, provisional);
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+
   state_->phase = State::Phase::Opening;
   auto &engine = state_->engine;
-  const int ret = engine.initialize_storage_services(
-      ObString(role.size(), role.data()), state_->empty_storage, variables);
+  ret = engine.initialize_storage_services(
+      ObString(role.size(), role.data()), state_->empty_storage,
+      rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()));
   if (ret == OB_SUCCESS) {
     engine.gctx_.status_ = SS_STARTING;
     state_->phase = State::Phase::Open;
@@ -2073,18 +2073,9 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables) noexce
   }
   table_access::RuntimeVariableInputs inputs{};
   if (state_->empty_storage) {
-    const auto copy_values = [](const rust::Vec<StartupVariable> &variables,
-                                rust::Vec<table_access::StartupVariableValue> &output) {
-      output.reserve(variables.size());
-      for (const auto &variable : variables) {
-        output.push_back({variable.name, variable.value});
-      }
-    };
-    inputs.collation = variables.collation;
+    inputs = runtime_variable_inputs(variables, true);
     inputs.min_cpu = static_cast<int64_t>(common::get_server_default_min_cpu());
     inputs.workers_per_cpu = config::px_workers_per_cpu_quota();
-    copy_values(variables.defaults, inputs.defaults);
-    copy_values(variables.overrides, inputs.overrides);
   }
   const int ret = state_->engine.complete_catalog_bootstrap(inputs);
   if (ret == OB_SUCCESS) {

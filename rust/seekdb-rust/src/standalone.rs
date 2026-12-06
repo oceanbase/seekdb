@@ -145,9 +145,6 @@ fn serve(
     let engine_options = engine_options(options);
     table_access::lock_catalog::install_session_owner_liveness(ConnectionId::owns_lock)
         .map_err(|error| format!("install lock owner lookup: storage error {}", error.code()))?;
-    // The host's legacy default objects can borrow the values until storage
-    // closes. This binding must outlive the runtime even on early errors.
-    let variables;
     let mut storage = new_engine_runtime();
     if storage.is_null() {
         return Err("allocate physical runtime".into());
@@ -156,7 +153,7 @@ fn serve(
         "configure storage",
         storage.pin_mut().configure(&engine_options),
     )?;
-    variables = startup_variables(revision, overrides)?;
+    let variables = startup_variables(revision, overrides)?;
     engine_status("open storage", storage.pin_mut().open(role, &variables))?;
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
@@ -292,7 +289,6 @@ fn startup_variables(
         .map(|name| (name, collation.as_bytes().to_vec())),
     );
     Ok(StartupVariables {
-        version: format!("5.7.25-OceanBase seekdb-v{VERSION}"),
         collation: i64::from(CHARSET_UTF8MB4_GENERAL_CI),
         defaults: defaults
             .into_iter()
