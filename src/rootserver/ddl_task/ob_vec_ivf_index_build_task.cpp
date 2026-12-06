@@ -323,8 +323,16 @@ int ObVecIVFIndexBuildTask::check_health()
     if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(schema_guard.check_table_exist(object_id_,
                                                       is_data_table_exist))) {
+    } else if (!is_data_table_exist) {
+      ret = OB_TABLE_NOT_EXIST;
+    } else if (status == ObDDLTaskStatus::WAIT_SQ_META_TABLE_COMPLEMENT ||
+               status == ObDDLTaskStatus::WAIT_CENTROID_TABLE_COMPLEMENT ||
+               status == ObDDLTaskStatus::WAIT_PQ_CENTROID_TABLE_COMPLEMENT ||
+               status == ObDDLTaskStatus::WAIT_VEC_AUX_TABLE_COMPLEMENT) {
+      // A failed child can mark or drop its index before reporting its result.
+      // Let wait_aux_table_complement() preserve that result before checking schemas.
     } else if (OB_FAIL(check_aux_table_schemas_exist(is_all_indexes_exist))) {
-    } else if (status != ObDDLTaskStatus::FAIL && (!is_data_table_exist || !is_all_indexes_exist)) {
+    } else if (!is_all_indexes_exist) {
       ret = OB_TABLE_NOT_EXIST;
     } else if (OB_FAIL(schema_guard.get_table_schema(
                                                      index_table_id_,
