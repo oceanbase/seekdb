@@ -21,7 +21,6 @@
 
 using namespace oceanbase::common;
 using namespace oceanbase::lib;
-using namespace oceanbase::omt;
 using namespace oceanbase::sql;
 using namespace oceanbase::sql::dtl;
 

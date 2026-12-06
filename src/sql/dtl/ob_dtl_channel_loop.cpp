@@ -21,7 +21,6 @@
 using namespace oceanbase::common;
 
 namespace oceanbase {
-using namespace omt;
 namespace sql {
 namespace dtl {
 
