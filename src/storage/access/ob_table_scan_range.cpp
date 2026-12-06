@@ -117,6 +117,19 @@ struct DatumPageProbe
         probe.scratch, slot == 0 ? probe.order : LocalIndexOrder::Signed, out) : ret;
   }
 };
+
+int memtable_index_bound(const ObDatumRange &range, const bool upper, PhysicalIndexCell (&out)[2])
+{
+  int ret = OB_SUCCESS;
+  const auto &bound = upper ? range.get_end_key() : range.get_start_key();
+  if (bound.get_datum_cnt() != 2) {
+    return OB_INVALID_ARGUMENT;
+  }
+  for (int64_t slot = 0; OB_SUCC(ret) && slot < 2; ++slot) {
+    ret = datum_index_cell(bound.get_datum(slot), slot == 0 ? range.local_index_order() : LocalIndexOrder::Signed, out[slot]);
+  }
+  return ret;
+}
 } // namespace
 
 int compare_memtable_index_keys(const ObStoreRowkey &left, const ObStoreRowkey &right, int &cmp)
@@ -152,6 +165,48 @@ int seek_memtable_index_node(const void *node, MemtableIndexKeyReader read, cons
       if (OB_ISNULL(previous)) {
         ret = OB_ERR_UNEXPECTED;
       } else if (OB_FAIL(compare_memtable_index_keys(*previous, bound, cmp))) {
+      } else {
+        equal = (cmp == 0);
+      }
+    }
+  }
+  return ret;
+}
+
+int compare_memtable_index_bound(const ObStoreRowkey &key, const ObDatumRange &range,
+    const bool upper, int &cmp)
+{
+  int ret = OB_SUCCESS;
+  PhysicalIndexCell stored[2];
+  PhysicalIndexCell bound[2];
+  if (OB_FAIL(memtable_key_cell(key, 0, stored[0]))) {
+  } else if (OB_FAIL(memtable_key_cell(key, 1, stored[1]))) {
+  } else if (OB_FAIL(memtable_index_bound(range, upper, bound))) {
+  } else {
+    ret = table_access::compare_index_cells({stored, 2}, {bound, 2}, cmp);
+  }
+  return ret;
+}
+
+int seek_memtable_index_start(const void *node, MemtableIndexKeyReader read, const ObDatumRange &range,
+    const int64_t count, int &position, bool &equal)
+{
+  int ret = OB_SUCCESS;
+  int64_t result = 0;
+  PhysicalIndexCell key[2];
+  MemtableIndexProbe context{node, read};
+  const table_access::IndexProbe probe(&context, MemtableIndexProbe::get);
+  if (OB_FAIL(memtable_index_bound(range, false, key))) {
+  } else if (OB_FAIL(table_access::seek_index_position(probe, {key, 2}, 0, count, true, result))) {
+  } else {
+    position = static_cast<int>(result);
+    equal = false;
+    if (result > 0) {
+      const ObStoreRowkey *previous = read(node, result - 1);
+      int cmp = 0;
+      if (OB_ISNULL(previous)) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(compare_memtable_index_bound(*previous, range, false, cmp))) {
       } else {
         equal = (cmp == 0);
       }
@@ -410,9 +465,7 @@ int ObTableScanRange::init_datum_range(const DatumScanRange &source, const uint6
   range.set_left_closed();
   range.set_right_closed();
   range.set_local_index_order(source.order_);
-  // The memtable tree still consumes its native store-rowkey representation.
-  const int ret = range.prepare_memtable_readable(read_info.get_columns_desc(), *allocator_);
-  return OB_SUCCESS == ret ? ranges_.push_back(range) : ret;
+  return ranges_.push_back(range);
 }
 
 int ObTableScanRange::init_ranges(

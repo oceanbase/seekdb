@@ -253,9 +253,10 @@ public:
   int make_new_root(BtreeKey key1, BtreeNode *node_1, BtreeKey key2, BtreeNode *node_2, int16_t level);
   bool is_overflow(const int64_t delta, MultibitSet *index = nullptr) { return size(index) + delta > NODE_KEY_COUNT; }
   void print(FILE *file, const int depth) const;
-  OB_INLINE int find_pos(CompHelper &nh, BtreeKey key, bool &is_equal, int &pos, MultibitSet *index = nullptr)
+  OB_INLINE int find_pos(CompHelper &nh, BtreeKey key, bool &is_equal, int &pos, MultibitSet *index = nullptr,
+      const blocksstable::ObDatumRange *native_start = nullptr)
   {
-    int ret = binary_search_upper_bound(nh, key, is_equal, pos, index);
+    int ret = binary_search_upper_bound(nh, key, is_equal, pos, index, native_start);
     pos -= 1;
     return ret;
   }
@@ -294,7 +295,8 @@ protected:
                                           BtreeKey key,
                                           bool &is_equal,
                                           int &pos,
-                                          MultibitSet *index = nullptr)
+                                          MultibitSet *index,
+                                          const blocksstable::ObDatumRange *native_start)
   {
     // find first item > key
     // valid value to compare is within [start, end)
@@ -322,7 +324,9 @@ protected:
           const auto &view = *static_cast<const NodeView *>(opaque);
           return view.node->get_key(static_cast<int>(slot), view.index).get_rowkey();
         };
-        return storage::seek_memtable_index_node(&view, read, *key.get_rowkey(), end, pos, is_equal);
+        return nullptr != native_start
+          ? storage::seek_memtable_index_start(&view, read, *native_start, end, pos, is_equal)
+          : storage::seek_memtable_index_node(&view, read, *key.get_rowkey(), end, pos, is_equal);
       }
     }
     while (OB_SUCC(ret) && start < end && !is_equal) {
@@ -500,7 +504,7 @@ public:
                      int64_t &phy_element_count,
                      BtreeKey*& last_key);
   int pop_level_node(const int64_t level);
-  int find_path(BtreeNode *root, BtreeKey key);
+  int find_path(BtreeNode *root, BtreeKey key, const blocksstable::ObDatumRange *native_start = nullptr);
   int scan_forward(const int64_t level);
   int scan_backward(const int64_t level);
   int scan_forward();
@@ -624,11 +628,16 @@ public:
   explicit Iterator(const ObKeyBtree &btree): btree_(btree), scan_handle_(btree), jump_key_(nullptr),
                                         cmp_result_(0), comp_(scan_handle_.get_comp()),
                                         start_key_(), end_key_(), start_exclude_(false), end_exclude_(false),
-                                        scan_backward_(false), is_iter_end_(false), iter_count_(0) {}
+                                        scan_backward_(false), is_iter_end_(false), iter_count_(0), native_range_(nullptr) {}
   ~Iterator() { scan_handle_.reset(); }
   void reset();
   bool is_reverse_scan() const { return scan_backward_; }
   OB_INLINE CompHelper& get_comp() { return comp_; }
+  void set_native_index_range(const blocksstable::ObDatumRange *range)
+  {
+    native_range_ = range;
+    comp_.native_index_order_ = (nullptr != range);
+  }
   int set_key_range(const BtreeKey min_key,
                     const bool start_exclude,
                     const BtreeKey max_key,
@@ -654,6 +663,8 @@ private:
                                  const int64_t level,
                                  int64_t &phy_element_count);
   int comp(BtreeKey& cur_key, BtreeKey* jump_key, int &cmp);
+  int compare_range_end(const BtreeKey &candidate, int &cmp);
+  bool has_native_start(const BtreeKey &key) const;
 private:
   const ObKeyBtree &btree_;
   ScanHandle scan_handle_;
@@ -669,6 +680,7 @@ private:
   bool scan_backward_;
   bool is_iter_end_;
   int64_t iter_count_;
+  const blocksstable::ObDatumRange *native_range_;
 };
 
 }; // end namespace common

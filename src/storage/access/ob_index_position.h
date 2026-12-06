@@ -35,6 +35,10 @@ int compare_memtable_index_keys(
     const common::ObStoreRowkey &left, const common::ObStoreRowkey &right, int &cmp);
 int seek_memtable_index_node(const void *node, MemtableIndexKeyReader read,
     const common::ObStoreRowkey &bound, int64_t count, int &position, bool &equal);
+int compare_memtable_index_bound(const common::ObStoreRowkey &key,
+    const blocksstable::ObDatumRange &range, bool upper, int &cmp);
+int seek_memtable_index_start(const void *node, MemtableIndexKeyReader read,
+    const blocksstable::ObDatumRange &range, int64_t count, int &position, bool &equal);
 
 using DatumIndexCellReader = int (*)(void *, int64_t, int64_t, blocksstable::ObStorageDatum &);
 int seek_datum_index_page(void *page, DatumIndexCellReader read, const blocksstable::ObDatumRange &range,

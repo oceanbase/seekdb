@@ -89,6 +89,12 @@ int ObMemtableSingleRowReader::init_a_new_range(const ObDatumRange &new_range_to
     ret = OB_ERR_UNEXPECTED;
     STORAGE_LOG(WARN, "Unexpected null out_cols", KR(ret), K_(param));
   } else if (FALSE_IT(cur_range_ = new_range_to_scan)) {
+  } else if (cur_range_.has_native_index_order()) {
+    // Native SQL supplies a forward datum range. The memtable seek borrows
+    // these bounds and reads the stored keys without constructing store keys.
+    if (context_->query_flag_.is_reverse_scan()) {
+      ret = OB_NOT_SUPPORTED;
+    }
   } else if (OB_FAIL(check_is_range_scan_(new_range_to_scan))) {
   } else if (!is_range_scan_) {
     // This range is a single rowkey. Do not need construct a ObMvccRowIterator.
@@ -109,13 +115,15 @@ int ObMemtableSingleRowReader::init_a_new_range(const ObDatumRange &new_range_to
                                           *out_cols,
                                           &real_range.get_end_key().get_store_rowkey(), 
                                           *context_->get_range_allocator()))) {
-  } else {
+  }
+  if (OB_SUCC(ret) && is_range_scan_) {
     ObMvccEngine& mvcc_engine = memtable_->get_mvcc_engine();
     ObMvccScanRange mvcc_scan_range;
-    mvcc_scan_range.border_flag_ = real_range.get_border_flag();
+    const bool native_index = cur_range_.has_native_index_order();
+    mvcc_scan_range.border_flag_ = native_index ? cur_range_.get_border_flag() : real_range.get_border_flag();
     mvcc_scan_range.start_key_ = start_key;
     mvcc_scan_range.end_key_ = end_key;
-    mvcc_scan_range.native_index_order_ = real_range.has_native_index_order();
+    mvcc_scan_range.native_index_range_ = native_index ? &cur_range_ : nullptr;
     row_iter_.reset();
     if (OB_FAIL(mvcc_engine.scan(context_->store_ctx_->mvcc_acc_ctx_,
                                  context_->query_flag_,
