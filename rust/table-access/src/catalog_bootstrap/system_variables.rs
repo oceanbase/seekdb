@@ -24,6 +24,7 @@ use crate::{Error, Result};
 const DECLARATIONS: &[u8] =
     include_bytes!("../../../../src/share/system_variable/ob_system_variable_init.json");
 const INVALID_STARTUP_VALUE: Error = Error::Engine(-4226);
+const INVALID_NUMERIC_STARTUP_VALUE: Error = Error::Engine(-5114);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Projection {
@@ -131,8 +132,13 @@ fn validate_value(data_type: &str, value: &[u8]) -> Result<()> {
     if data_type == "varchar" {
         return Ok(());
     }
+    let invalid_value = if data_type == "numeric" {
+        INVALID_NUMERIC_STARTUP_VALUE
+    } else {
+        INVALID_STARTUP_VALUE
+    };
     let value = std::str::from_utf8(value)
-        .map_err(|_| INVALID_STARTUP_VALUE)?
+        .map_err(|_| invalid_value)?
         .trim_ascii();
     let valid = match data_type {
         "tinyint" => value.parse::<i8>().is_ok(),
@@ -144,7 +150,7 @@ fn validate_value(data_type: &str, value: &[u8]) -> Result<()> {
         }
         _ => return Err(Error::InvalidData),
     };
-    if valid { Ok(()) } else { Err(INVALID_STARTUP_VALUE) }
+    if valid { Ok(()) } else { Err(invalid_value) }
 }
 
 fn field<'a>(fields: &'a [(String, Document)], name: &str) -> Option<&'a Document> {
@@ -243,5 +249,10 @@ mod tests {
         variable(&mut inputs, "default_password_lifetime", b"invalid");
         assert!(matches!(provisional_rows(&inputs), Err(INVALID_STARTUP_VALUE)));
         assert!(matches!(initial_rows(&inputs), Err(INVALID_STARTUP_VALUE)));
+
+        variable(&mut inputs, "default_password_lifetime", b"13");
+        variable(&mut inputs, "long_query_time", b"invalid");
+        assert!(matches!(provisional_rows(&inputs), Err(INVALID_NUMERIC_STARTUP_VALUE)));
+        assert!(matches!(initial_rows(&inputs), Err(INVALID_NUMERIC_STARTUP_VALUE)));
     }
 }
