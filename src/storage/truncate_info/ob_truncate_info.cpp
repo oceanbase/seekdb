@@ -18,7 +18,6 @@
 #include <inttypes.h>
 #include "storage/tablet/ob_tablet_obj_load_helper.h"
 #include "storage/multi_data_source/adapter_define/mds_dump_node.h"
-#include "share/truncate_info/ob_truncate_info_util.h"
 #include "storage/multi_data_source/mds_key_serialize_util.h"
 #include "share/compaction/ob_compaction_info_param.h"
 namespace oceanbase
