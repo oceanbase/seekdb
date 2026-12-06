@@ -87,8 +87,8 @@ int ObTableScanRange::init(ObTableScanParam &scan_param)
     allocator_ = scan_param.scan_allocator_;
     status_ = scan_param.is_get_ ? GET : SCAN;
     enable_new_false_range_ = scan_param.enable_new_false_range_;
-    const ObStorageDatumUtils *datum_utils =
-        &scan_param.table_param_->get_read_info().get_datum_utils();
+    const auto &read_info = scan_param.table_param_->get_read_info();
+    const ObStorageDatumUtils *datum_utils = &read_info.get_datum_utils();
     if (OB_UNLIKELY(!datum_utils->is_valid())) {
       ret = OB_ERR_UNEXPECTED;
       STORAGE_LOG(WARN, "Invalid datum utils", K(ret), KPC(scan_param.table_param_));
@@ -96,7 +96,7 @@ int ObTableScanRange::init(ObTableScanParam &scan_param)
       if (OB_FAIL(init_datum_rowkeys(*scan_param.datum_lookup_keys_, scan_param.scan_flag_, *datum_utils))) {
       }
     } else if (nullptr != scan_param.datum_scan_range_) {
-      ret = init_datum_range(*scan_param.datum_scan_range_, scan_param.index_id_);
+      ret = init_datum_range(*scan_param.datum_scan_range_, scan_param.index_id_, read_info);
     } else if (scan_param.is_get_) {
       if (OB_FAIL(init_rowkeys(scan_param.key_ranges_, scan_param.scan_flag_, datum_utils))) {
       }
@@ -225,8 +225,12 @@ int ObTableScanRange::init_datum_rowkeys(
   return ret;
 }
 
-int ObTableScanRange::init_datum_range(const DatumScanRange &source, const uint64_t table_id)
+int ObTableScanRange::init_datum_range(const DatumScanRange &source, const uint64_t table_id,
+    const ObITableReadInfo &read_info)
 {
+  if (source.count_ != read_info.get_schema_rowkey_count()) {
+    return OB_INVALID_ARGUMENT;
+  }
   owns_range_datums_ = false;
   ObDatumRange range;
   range.table_id_ = table_id;
@@ -234,7 +238,9 @@ int ObTableScanRange::init_datum_range(const DatumScanRange &source, const uint6
   range.end_key_ = ObDatumRowkey(source.end_, source.count_);
   range.set_left_closed();
   range.set_right_closed();
-  return ranges_.push_back(range);
+  // The memtable tree still consumes its native store-rowkey representation.
+  const int ret = range.prepare_memtable_readable(read_info.get_columns_desc(), *allocator_);
+  return OB_SUCCESS == ret ? ranges_.push_back(range) : ret;
 }
 
 int ObTableScanRange::init_ranges(

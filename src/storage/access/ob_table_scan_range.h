@@ -27,6 +27,7 @@ namespace oceanbase
 namespace storage
 {
 class ObTableScanParam;
+class ObITableReadInfo;
 struct DatumLookupKey;
 struct DatumScanRange;
 
@@ -58,7 +59,7 @@ private:
       const common::ObIArray<DatumLookupKey> &keys,
       const common::ObQueryFlag &scan_flag,
       const blocksstable::ObStorageDatumUtils &datum_utils);
-  int init_datum_range(const DatumScanRange &range, uint64_t table_id);
+  int init_datum_range(const DatumScanRange &range, uint64_t table_id, const ObITableReadInfo &read_info);
   int init_ranges(
       const common::ObIArray<common::ObNewRange> &ranges,
       const common::ObQueryFlag &scan_flag,
