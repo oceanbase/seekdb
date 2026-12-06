@@ -61,6 +61,8 @@ pub use instance_lease::InstanceLease;
 mod login;
 mod native_dispatch;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
+mod native_listener;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
 mod native_workers;
 mod packet;
 mod pump;

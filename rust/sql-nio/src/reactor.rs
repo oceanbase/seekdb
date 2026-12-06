@@ -937,12 +937,9 @@ fn bind_tcp_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
 }
 
 #[cfg(feature = "native-network")]
-fn build_tls_server_config(
+fn legacy_tls_server_config(
     tls: &NioTlsConfig,
 ) -> Result<Arc<rustls::ServerConfig>, Box<dyn std::error::Error>> {
-    use rustls_pki_types::pem::PemObject;
-    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
-
     let path_of = |p: *const c_char| -> Result<&std::path::Path, Box<dyn std::error::Error>> {
         if p.is_null() {
             return Err("required TLS path is null".into());
@@ -950,22 +947,38 @@ fn build_tls_server_config(
         Ok(Path::new(unsafe { CStr::from_ptr(p) }.to_str()?))
     };
 
+    build_tls_server_config(
+        path_of(tls.cert_file)?,
+        path_of(tls.key_file)?,
+        (!tls.ca_file.is_null()).then(|| path_of(tls.ca_file)).transpose()?,
+        tls.min_tls_version == NIO_TLS_MIN_TLSV1_3,
+    )
+}
+
+#[cfg(feature = "native-network")]
+pub(crate) fn build_tls_server_config(
+    certificate: &Path,
+    private_key: &Path,
+    ca: Option<&Path>,
+    tls13_only: bool,
+) -> Result<Arc<rustls::ServerConfig>, Box<dyn std::error::Error>> {
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+
     let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_file_iter(path_of(tls.cert_file)?)?.collect::<Result<_, _>>()?;
-    let key = PrivateKeyDer::from_pem_file(path_of(tls.key_file)?)?;
+        CertificateDer::pem_file_iter(certificate)?.collect::<Result<_, _>>()?;
+    let key = PrivateKeyDer::from_pem_file(private_key)?;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     // TLS 1.2 and 1.3 are enabled by default. TLSv1.3 restricts the listener to TLS 1.3.
     let builder = rustls::ServerConfig::builder_with_provider(provider.clone());
-    let builder = if tls.min_tls_version == NIO_TLS_MIN_TLSV1_3 {
+    let builder = if tls13_only {
         builder.with_protocol_versions(&[&rustls::version::TLS13])?
     } else {
         builder.with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
     };
-    let builder = if tls.ca_file.is_null() {
-        builder.with_no_client_auth()
-    } else {
+    let builder = if let Some(ca) = ca {
         let mut roots = rustls::RootCertStore::empty();
-        for cert in CertificateDer::pem_file_iter(path_of(tls.ca_file)?)? {
+        for cert in CertificateDer::pem_file_iter(ca)? {
             roots.add(cert?)?;
         }
         let verifier =
@@ -973,6 +986,8 @@ fn build_tls_server_config(
                 .allow_unauthenticated()
                 .build()?;
         builder.with_client_cert_verifier(verifier)
+    } else {
+        builder.with_no_client_auth()
     };
     Ok(Arc::new(builder.with_single_cert(certs, key)?))
 }
@@ -1050,7 +1065,7 @@ pub(crate) unsafe fn nio_start_in_dir(
     #[cfg(feature = "native-network")]
     let tls_config = match unsafe { tls.as_ref() } {
         None => None,
-        Some(tls) => match build_tls_server_config(tls) {
+        Some(tls) => match legacy_tls_server_config(tls) {
             Ok(cfg) => Some(cfg),
             Err(err) => {
                 eprintln!("sql-nio: TLS config rejected: {err}");
@@ -1155,6 +1170,13 @@ impl NioReactor {
 
     pub fn bound_tcp_port(&self) -> Option<u16> {
         u16::try_from(self.bound_tcp_port).ok().filter(|&port| port != 0)
+    }
+
+    pub(crate) fn set_keepalive(&self, config: TcpKeepaliveConfig) {
+        self.keepalive.update(config);
+        for waker in &self.wakers {
+            let _ = waker.wake();
+        }
     }
 
     pub fn request_shutdown(&self) {
@@ -1460,15 +1482,12 @@ pub unsafe fn nio_update_tcp_keepalive_params(
     if !matches!(enabled, 0 | 1) || (enabled == 1 && (idle == 0 || interval == 0 || count == 0)) {
         return -1;
     }
-    reactor.keepalive.update(TcpKeepaliveConfig {
+    reactor.set_keepalive(TcpKeepaliveConfig {
         enabled: enabled == 1,
         idle,
         interval,
         count,
     });
-    for waker in &reactor.wakers {
-        let _ = waker.wake();
-    }
     0
 }
 

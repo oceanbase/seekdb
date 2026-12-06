@@ -75,8 +75,6 @@ void ob_sql_sock_handler_on_disconnect(ObSqlSockHandler* handler, ObSqlSockSessi
 void ob_sql_sock_handler_on_close(ObSqlSockHandler* handler, ObSqlSockSession* sess, int err) {
   handler->on_close(sess, err);
 }
-#endif
-
 static int nio_tls_min_version(const char *value, oceanbase::nio::TlsVersion &result)
 {
   int ret = OB_SUCCESS;
@@ -92,6 +90,7 @@ static int nio_tls_min_version(const char *value, oceanbase::nio::TlsVersion &re
   }
   return ret;
 }
+#endif
 
 // Free function declared in rpc/ob_request.h. The accepted descriptor is
 // immutable, so request diagnostics do not need a Rust registry lookup.
@@ -100,6 +99,7 @@ int get_fd_from_sess(void* sess)
   return NULL == sess ? -1 : static_cast<ObSqlSockSession *>(sess)->fd_;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 int ObSqlNioServer::start(int port, rpc::frame::ObReqDeliver* deliver,
                           int n_thread, bool use_tls, const char *min_tls_version,
                           rust::Slice<const uint8_t> invited_common_names)
@@ -110,11 +110,6 @@ int ObSqlNioServer::start(int port, rpc::frame::ObReqDeliver* deliver,
   if (OB_FAIL(nio_tls_min_version(min_tls_version, tls_min_version))) {
     LOG_ERROR("invalid sql_protocol_min_tls_version", KR(ret), K(min_tls_version));
   }
-#if defined(__linux__) && !defined(__ANDROID__)
-  UNUSED(deliver);
-  ObSqlSockHandler *handler = nullptr;
-  const size_t session_size = 0;
-#else
   static_assert(alignof(ObSqlSockSession) <= 16,
                 "Rust embedded session storage must satisfy C++ alignment");
   ObSqlSockHandler *handler = &io_handler_;
@@ -122,7 +117,6 @@ int ObSqlNioServer::start(int port, rpc::frame::ObReqDeliver* deliver,
   if (OB_SUCC(ret)) {
     ret = io_handler_.init(deliver);
   }
-#endif
   if (OB_SUCC(ret)) {
     char addr[64];
     const bool disable_tcp = port < 0;
@@ -243,12 +237,17 @@ void ObSqlNioServer::update_tcp_keepalive_params(int keepalive_enabled, uint32_t
 }
 
 ObSqlNioServer* global_sql_nio_server = NULL;
+#endif
 
 int64_t get_sql_nio_bound_tcp_port()
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  return oceanbase::nio::native_listener_port();
+#else
   return nullptr == global_sql_nio_server
              ? 0
              : global_sql_nio_server->get_bound_tcp_port();
+#endif
 }
 
 int64_t get_sql_nio_advertised_tcp_port()

@@ -24,15 +24,12 @@ namespace oceanbase
 {
 namespace obmysql
 {
+#if !defined(__linux__) || defined(__ANDROID__)
 class ObSqlNioServer
 {
 public:
-#if defined(__linux__) && !defined(__ANDROID__)
-  ObSqlNioServer() = default;
-#else
   ObSqlNioServer(ObISMConnectionCallback &conn_cb)
       : io_handler_(conn_cb) {}
-#endif
   virtual ~ObSqlNioServer() {}
   int get_thread_count() const { return n_thread_; }
   int64_t get_bound_tcp_port()
@@ -68,9 +65,7 @@ public:
   void update_tcp_keepalive_params(int keepalive_enabled, uint32_t tcp_keepidle, uint32_t tcp_keepintvl, uint32_t tcp_keepcnt);
 
 private:
-#if !defined(__linux__) || defined(__ANDROID__)
   ObSqlSockHandler io_handler_; // for io thread
-#endif
   lib::ObMutex reactor_lock_;
   oceanbase::nio::NioReactor* reactor_ = nullptr;
   int n_thread_ = 1;
@@ -79,6 +74,7 @@ private:
 #endif
 };
 extern ObSqlNioServer* global_sql_nio_server;
+#endif
 int64_t get_sql_nio_bound_tcp_port();
 int64_t get_sql_nio_advertised_tcp_port();
 }; // end namespace obmysql

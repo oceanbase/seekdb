@@ -24,6 +24,10 @@ use crate::memory_transport::{
 };
 use crate::pump::{nio_get_login_view, nio_get_tls_session_info};
 use crate::native_dispatch::dispatch_native_command;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+use crate::native_listener::{
+    configure_native_keepalive, native_listener_port, start_native_listener, stop_native_listener,
+};
 use crate::wire_diagnostics::native_result_code;
 use crate::reactor::{
     nio_get_bound_tcp_port, nio_start, nio_stop, nio_update_tcp_keepalive_params, nio_wait_destroy,
@@ -433,6 +437,16 @@ pub mod ffi {
     extern "Rust" {
         type NioReactor;
         type NioConnectionHandle;
+
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn start_native_listener(port: i32, port_mode: &str, ipv6: bool, io_threads: usize, tls_enabled: bool,
+            tls_minimum: &str, invited_common_names: &[u8]) -> String;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn stop_native_listener();
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn native_listener_port() -> u16;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn configure_native_keepalive(enabled: bool, idle: u32, interval: u32, count: u32);
 
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn publish_server_ready();
