@@ -229,8 +229,6 @@ public:
   void set_warning_count(const int64_t &warning_count);
   ObCacheObjGuard& get_cache_obj_guard();
   void set_cmd(ObICmd *cmd);
-  bool is_end_trans_async();
-  void set_end_trans_async(bool is_async);
   void set_mysql_end_trans_callback(ObIEndTransCallback *cb);
   void fields_clear();
   void set_stmt_type(stmt::StmtType stmt_type);
@@ -256,13 +254,6 @@ public:
   void set_is_calc_found_rows(const bool is_calc_found_rows);
   bool get_has_top_limit() const;
   bool is_calc_found_rows() const;
-  // Determine if an asynchronous EndTrans request has been submitted, if the request has been submitted, the client needs to wait for the asynchronous response.
-  // ref: obmp_query.cpp, ob_mysql_end_trans_callback.cpp
-  bool is_async_end_trans_submitted() const
-  {
-    const TransState &s = get_exec_context().get_trans_state();
-    return s.is_end_trans_executed() && s.is_end_trans_success();
-  }
   inline TransState &get_trans_state()  { return get_exec_context().get_trans_state(); }
   inline const TransState &get_trans_state() const {return get_exec_context().get_trans_state();}
   int update_last_insert_id_to_client();
@@ -344,7 +335,7 @@ private:
   bool transaction_set_violation_and_retry(int &err, int64_t &retry);
   int init_cmd_exec_context(ObExecContext &exec_ctx);
   int on_cmd_execute();
-  int auto_end_plan_trans(ObPhysicalPlan& plan, int ret, bool is_tx_active, bool &async);
+  int auto_end_plan_trans(ObPhysicalPlan &plan, int ret);
   int do_close(int *client_ret = NULL);
   void store_affected_rows(ObPhysicalPlanCtx &plan_ctx);
   void store_found_rows(ObPhysicalPlanCtx &plan_ctx);
@@ -647,16 +638,6 @@ inline int64_t ObResultSet::to_string(char *buf, const int64_t buf_len) const
                           statement_name_.length(), statement_name_.ptr());
   common::databuff_printf(buf, buf_len, pos, "sql_id=%" PRIu64 " ", sql_id_);
   return pos;
-}
-
-inline void ObResultSet::set_end_trans_async(bool is_async)
-{
-  get_exec_context().set_end_trans_async(is_async);
-}
-
-inline bool ObResultSet::is_end_trans_async()
-{
-  return get_exec_context().is_end_trans_async();
 }
 
 inline void ObResultSet::set_cmd(ObICmd *cmd)

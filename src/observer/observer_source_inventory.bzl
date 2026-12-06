@@ -44,22 +44,6 @@ OBSERVER_UNITY_GROUPS = [
         ],
     ),
     struct(
-        name = "ob_server_mysql_0",
-        language = "c++",
-        srcs = [
-            "src/observer/mysql/ob_mysql_end_trans_cb.cpp",
-            "src/observer/mysql/ob_mysql_result_set.cpp",
-            "src/observer/mysql/obmp_packet_sender.cpp",
-        ],
-    ),
-    struct(
-        name = "ob_server_mysql_1",
-        language = "c++",
-        srcs = [
-            "src/observer/mysql/obmp_utils.cpp",
-        ],
-    ),
-    struct(
         name = "ob_server_net_0",
         language = "c++",
         srcs = [

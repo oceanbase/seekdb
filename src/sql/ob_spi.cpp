@@ -867,7 +867,7 @@ int ObSPIService::spi_calc_expr(ObPLExecCtx *ctx,
           } else if (ctx->exec_ctx_->get_my_session()->get_local_autocommit() && !explicit_trans) {
             int tmp_ret = OB_SUCCESS;
             if (OB_SUCCESS == ret) {
-              if (OB_SUCCESS != (tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, false, true))) {
+              if (OB_SUCCESS != (tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(*ctx->exec_ctx_->get_my_session(), *ctx->exec_ctx_, false))) {
               }
             }
             ret = OB_SUCCESS == ret ? tmp_ret : ret;

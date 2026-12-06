@@ -528,8 +528,6 @@ public:
 
   bool is_reusable_interm_result() const { return reusable_interm_result_; }
   void set_reusable_interm_result(const bool reusable) { reusable_interm_result_ = reusable; }
-  void set_end_trans_async(bool is_async) {is_async_end_trans_ = is_async;}
-  bool is_end_trans_async() {return is_async_end_trans_;}
   inline TransState &get_trans_state() {return trans_state_;}
   inline const TransState &get_trans_state() const {return trans_state_;}
   int add_temp_table_interm_result_ids(uint64_t temp_table_id,
@@ -824,7 +822,6 @@ protected:
   // execution is completed.
   bool reusable_interm_result_;
   // end_trans when to use asynchronous end trans
-  bool is_async_end_trans_;
   /*
    * Used to record whether the transaction statement has been executed, then determine if the corresponding end statement needs to be executed
    */

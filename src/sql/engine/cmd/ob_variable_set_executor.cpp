@@ -781,7 +781,7 @@ int ObVariableSetExecutor::process_session_autocommit_hook(ObExecContext &exec_c
         // set autocommit = 1 won't clear next scope transaction settings:
         // `set transaction read only`
         // `set transaction isolation level`
-        if (OB_FAIL(ObSqlTransControl::implicit_end_trans(exec_ctx, false, NULL, false))) {
+        if (OB_FAIL(ObSqlTransControl::implicit_end_trans(exec_ctx, false, false))) {
         }
       } else {
         // Other only affects the AC flag bit, but no commit operation is needed

@@ -34,7 +34,6 @@
 #include "lib/hash/ob_link_hashmap.h"
 #include "rpc/obmysql/ob_mysql_packet.h"
 #include "sql/ob_sql_config_provider.h"
-#include "sql/ob_end_trans_callback.h"
 #include "sql/session/ob_session_val_map.h"
 #include "sql/session/ob_basic_session_info.h"
 #include "sql/monitor/ob_exec_stat.h"
@@ -56,7 +55,6 @@ class ObISQLConnection;
 }
 namespace observer
 {
-class ObSqlEndTransCb;
 }
 namespace pl
 {
@@ -577,11 +575,6 @@ public:
 
   // show trace
 
-  ObEndTransAsyncCallback &get_end_trans_cb() { return end_trans_cb_; }
-  observer::ObSqlEndTransCb &get_mysql_end_trans_cb()
-  {
-    return end_trans_cb_.get_mysql_end_trans_cb();
-  }
   int get_collation_type_of_names(const ObNameTypeClass type_class, common::ObCollationType &cs_type) const;
   int kill_query();
   int set_query_deadlocked();
@@ -852,7 +845,6 @@ private:
   // store the warning message from the most recent statement in the current session
   common::ObWarningBuffer warnings_buf_;
   common::ObWarningBuffer show_warnings_buf_;
-  sql::ObEndTransAsyncCallback end_trans_cb_;
   ObAuditRecordData audit_record_;
 
   ObPrivSet user_priv_set_;

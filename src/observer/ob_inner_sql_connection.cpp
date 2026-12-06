@@ -194,10 +194,9 @@ int ObInnerSQLConnection::start_transaction(bool)
   }
   const int ret = execute_transaction([&](ObSQLSessionInfo &session) {
     bool need_disconnect = false;
-    TransState state;
     const bool read_only = session.get_tx_read_only();
     int status = ObSqlTransControl::end_trans_before_cmd_execute(
-        session, need_disconnect, state, stmt::T_START_TRANS);
+        session, need_disconnect, stmt::T_START_TRANS);
     if (status == OB_SUCCESS) {
       transaction::ObTxParam options;
       status = ObSqlTransControl::explicit_start_trans(&session, options, need_disconnect, read_only);
@@ -256,8 +255,7 @@ int ObInnerSQLConnection::end_transaction(bool rollback)
   }
   const int ret = execute_transaction([&](ObSQLSessionInfo &session) {
     bool need_disconnect = false;
-    TransState state;
-    return ObSqlTransControl::end_trans(&session, need_disconnect, state, rollback, true);
+    return ObSqlTransControl::end_trans(&session, need_disconnect, rollback, true);
   });
   set_is_in_trans(false);
   return ret;

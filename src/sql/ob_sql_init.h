@@ -28,7 +28,6 @@
 #include "sql/plan_cache/ob_plan_set.h"
 #include "sql/plan_cache/ob_lib_cache_register.h"
 #include "sql/engine/px/ob_px_sqc_handler.h"
-#include "sql/ob_end_trans_callback.h"
 #include "sql/plan_cache/ob_cache_object_factory.h"
 #include "lib/alloc/ob_malloc_allocator.h"
 #include "share/object/ob_obj_cast.h"

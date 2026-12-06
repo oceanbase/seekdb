@@ -16,8 +16,6 @@ SQL_UNITY_GROUPS = [
         name = "ob_sql_common_0",
         language = "c++",
         srcs = [
-            "src/sql/ob_end_trans_callback.cpp",
-            "src/sql/ob_end_trans_cb_packet_param.cpp",
             "src/sql/ob_query_retry_ctrl.cpp",
             "src/sql/ob_result_set.cpp",
             "src/sql/ob_scanner.cpp",

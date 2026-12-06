@@ -213,20 +213,6 @@ void ObSQLSessionMgr::destroy()
   ps_cache_ = nullptr;
 }
 
-int ObSQLSessionMgr::inc_session_ref(const ObSQLSessionInfo *my_session)
-{
-  int ret = OB_SUCCESS;
-  if (OB_NOT_NULL(my_session)) {
-    ObSQLSessionInfo *tmp_session = NULL;
-    uint32_t sessid = my_session->get_server_sid();
-    if (OB_FAIL(get_session(sessid, tmp_session))) {
-    }
-    UNUSED(tmp_session);
-  }
-
-  return ret;
-}
-
 ObSQLSessionInfo::ConnectionIdOwner ObSQLSessionInfo::reserve_connection_id()
 {
   auto id = binding::acquire_connection_id();

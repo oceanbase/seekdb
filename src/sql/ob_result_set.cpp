@@ -272,7 +272,6 @@ int ObResultSet::implicit_commit_before_cmd_execute(ObSQLSessionInfo &session_in
   int ret = OB_SUCCESS;
   ret = ObSqlTransControl::end_trans_before_cmd_execute(session_info,
                                                         exec_ctx.get_need_disconnect_for_update(),
-                                                        exec_ctx.get_trans_state(),
                                                         cmd_type);
   return ret;
 }
@@ -753,7 +752,6 @@ int ObResultSet::do_close(int *client_ret)
   LinkExecCtxGuard link_guard(my_session_, get_exec_context());
 
   ObTraceSpanGuard close_span(&my_session_, TRACE_CLOSE);
-  const bool is_tx_active = my_session_.is_in_transaction();
   int do_close_plan_ret = OB_SUCCESS;
   ObPhysicalPlan* physical_plan_ = static_cast<ObPhysicalPlan*>(cache_obj_guard_.get_cache_obj());
   if (OB_LIKELY(NULL != physical_plan_)) {
@@ -802,25 +800,8 @@ int ObResultSet::do_close(int *client_ret)
     ret = ins_ret;
   }
 
-  int prev_ret = ret;
-  bool async = false; // for debug purpose
   if (OB_NOT_NULL(physical_plan_)) {
-    if (is_end_trans_async()) {
-      const ObCurTraceId::TraceId *cur_trace_id = NULL;
-      if (OB_ISNULL(cur_trace_id = ObCurTraceId::get_trace_id())) {
-        ret = OB_ERR_UNEXPECTED;
-        set_end_trans_async(false);
-      } else {
-        observer::ObSqlEndTransCb &sql_end_cb = my_session_.get_mysql_end_trans_cb();
-        ObEndTransCbPacketParam pkt_param;
-        int fill_ret = OB_SUCCESS;
-        fill_ret = sql_end_cb.set_packet_param(pkt_param.fill(*this, my_session_, *cur_trace_id));
-        if (OB_SUCCESS != fill_ret) {
-          set_end_trans_async(false);
-        }
-      }
-    }
-    ret = auto_end_plan_trans(*physical_plan_, ret, is_tx_active, async);
+    ret = auto_end_plan_trans(*physical_plan_, ret);
   }
 
   if (is_user_sql_ && my_session_.need_reset_package()) {
@@ -839,17 +820,10 @@ int ObResultSet::do_close(int *client_ret)
   }
   // Record access errors for retry bookkeeping before statement cleanup.
   DAS_CTX(get_exec_context()).record_access_error(ret);
-  //NG_TRACE_EXT(result_set_close, OB_ID(ret), ret, OB_ID(arg1), prev_ret,
-               //OB_ID(arg2), ins_ret, OB_ID(arg3), errcode_, OB_ID(async), async);
-  return ret;  // All subsequent operations are completed through callback
+  return ret;
 }
-// Asynchronous call end_trans
-// 1. Only for phy plan with AC=1, not for cmd (except unimplemented commit/rollback)
-// 2. TODO: For commit/rollback this cmd, behind also needs to go through this path. Now it still goes through synchronous Callback.
-OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
-                                               int ret,
-                                               bool is_tx_active,
-                                               bool &async)
+
+OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan &plan, int ret)
 {
   NG_TRACE(auto_end_plan_begin);
   bool in_trans = my_session_.is_in_transaction();
@@ -857,10 +831,8 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
   bool explicit_trans = my_session_.has_explicit_start_trans();
   bool is_rollback = false;
   my_session_.get_autocommit(ac);
-  async = false;
   LOG_DEBUG("auto_end_plan_trans.start", K(ret),
-            K(in_trans), K(ac), K(explicit_trans),
-            K(is_async_end_trans_submitted()));
+            K(in_trans), K(ac), K(explicit_trans));
   // explicit start trans will disable auto-commit
   if (!explicit_trans && ac) {
     // Query like `select 1` will keep next scope set transaction xxx valid
@@ -899,39 +871,18 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
           lock_conflict_skip_end_trans = true;
         }
       }
-      if (lock_conflict_skip_end_trans) {
-      } else if (OB_LIKELY(false == is_end_trans_async()) || OB_LIKELY(false == is_user_sql_)) {
-        // For UPDATE and other asynchronously submitted statements, if retries are needed, then the rollback in between also goes through the synchronous interface
-        // If end_trans_cb is not set, use the synchronous interface. This is mainly provided for InnerSQL.
-        // Because InnerSQL did not go through the Obmp_query interface, but directly operated on ResultSet
-        int save_ret = ret;
+      if (!lock_conflict_skip_end_trans) {
+        const int save_ret = ret;
         if (OB_FAIL(ObSqlTransControl::implicit_end_trans(get_exec_context(),
-                                                          is_rollback,
-                                                          NULL,
-                                                          reset_tx_variable))) {
+                                                         is_rollback,
+                                                         reset_tx_variable))) {
           if (OB_REPLICA_NOT_READABLE != ret) {
-              LOG_WARN("sync end trans callback return an error!", K(ret),
-                       K(is_rollback), "tx_desc",
-                       data_plane::ObTxDescLogView(my_session_.get_tx_desc()));
-            }
+            LOG_WARN("failed to end transaction", K(ret),
+                     K(is_rollback), "tx_desc",
+                     data_plane::ObTxDescLogView(my_session_.get_tx_desc()));
+          }
         }
-        ret = OB_SUCCESS != save_ret? save_ret : ret;
-        async = false;
-      } else {
-        int save_ret = ret;
-        my_session_.get_end_trans_cb().set_last_error(ret);
-        ret = ObSqlTransControl::implicit_end_trans(get_exec_context(),
-                                                    is_rollback,
-                                                    &my_session_.get_end_trans_cb(),
-                                                    reset_tx_variable);
-        // NOTE: async callback client will not issued if:
-        // 1) it is a rollback, which will succeed immediately
-        // 2) the commit submit/starting failed, in this case
-        //    the connection will be released
-        // so the error code should not override, and return to plan-driver
-        // to decide whether a packet should be sent to client
-        ret = save_ret == OB_SUCCESS ? ret : save_ret;
-        async = true;
+        ret = OB_SUCCESS != save_ret ? save_ret : ret;
       }
       get_trans_state().clear_start_trans_executed();
     }
@@ -939,8 +890,7 @@ OB_INLINE int ObResultSet::auto_end_plan_trans(ObPhysicalPlan& plan,
   NG_TRACE(auto_end_plan_end);
   LOG_DEBUG("auto_end_plan_trans.end", K(ret),
             K(in_trans), K(ac), K(explicit_trans), K(plan.is_need_trans()),
-            K(is_rollback),  K(async),
-            K(is_async_end_trans_submitted()));
+            K(is_rollback));
   return ret;
 }
 

@@ -417,7 +417,7 @@ void ObPLContext::destory(
               // If the top-level call has out parameters, it does not go through asynchronous submission, because data needs to be returned to the client
               && !has_output_arguments()) {
             if (OB_SUCCESS !=
-                (tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(session_info, ctx, false, true))) {
+                (tmp_ret = ObSqlTransControl::implicit_end_trans_if_active(session_info, ctx, false))) {
             } else {
             }
           } else { // Uncertain if the upper layer will requeue for retry, so failure must take the synchronous submission path

@@ -89,7 +89,6 @@ ObSQLSessionInfo::ObSQLSessionInfo() :
       is_inited_(false),
       warnings_buf_(),
       show_warnings_buf_(),
-      end_trans_cb_(),
       user_priv_set_(),
       db_priv_set_(),
       curr_trans_start_time_(0),
@@ -219,7 +218,6 @@ void ObSQLSessionInfo::reset(bool skip_sys_var)
     // ObVersionProvider::reset();
     warnings_buf_.reset();
     show_warnings_buf_.reset();
-    end_trans_cb_.reset(),
     audit_record_.reset();
     user_priv_set_ = 0;
     db_priv_set_ = 0;

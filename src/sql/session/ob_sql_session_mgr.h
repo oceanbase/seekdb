@@ -22,7 +22,6 @@
 #include "query/session/ob_deadlock_session.h"
 #include "query/session/ob_free_session_ctx.h"
 #include "sql/session/ob_sql_session_info.h"
-#include "sql/ob_end_trans_callback.h"
 
 namespace oceanbase
 {
@@ -71,7 +70,6 @@ public:
    * @param sess_info : point to the ObSQLSessionInfo that the function get; used as value
    */
   int get_session(uint32_t sessid, ObSQLSessionInfo *&sess_info);
-  int inc_session_ref(const ObSQLSessionInfo *my_session);
   int free_session(const ObFreeSessionCtx &ctx);
 
   int get_session_count(int64_t &sess_cnt);

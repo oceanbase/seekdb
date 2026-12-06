@@ -29,7 +29,6 @@ SQL_RUNTIME_NATIVE_DEPS = [
     "//src/query:local_command_service",
     "//src/query:mysql_protocol_util",
     "//src/query:mysql_rust_row_interface",
-    "//src/query:mysql_packet_sender_interface",
     "//src/query:plan_cache_access_service",
     "//src/query:query_api_interface",
     "//src/query:query_runtime_environment",
