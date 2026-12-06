@@ -23,14 +23,7 @@ use crate::native_query::QueryError;
 
 pub(crate) fn bind_create(session: &Session, node: &Node) -> Result<NativeCreateTable, QueryError> {
     let ddl = node.create_table().ok_or(QueryError::Unsupported)?;
-    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty()
-        || ddl.options.iter().any(|option| !matches!(option.table_encoding_option(),
-            Some(DatabaseOption::Charset(name)) if name.as_text().eq_ignore_ascii_case(b"utf8mb4"))
-            && !matches!(option.table_encoding_option(),
-                Some(DatabaseOption::Collation(name)) if native_collation(name.as_text())))
-    {
-        return Err(QueryError::Unsupported);
-    }
+    validate_table_options(&ddl)?;
     let mut catalog = session.catalog()?;
     let (database, table) = catalog.create_target(ddl.name.database.map(Node::as_text), ddl.name.table.as_text())?;
     let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
@@ -40,6 +33,18 @@ pub(crate) fn bind_create(session: &Session, node: &Node) -> Result<NativeCreate
         database_id: database.id, database_version: database.version, database: database.name,
         table, if_not_exists: ddl.if_not_exists, columns,
     })
+}
+
+fn validate_table_options(ddl: &sql_parser::CreateTableSyntax<'_>) -> Result<(), QueryError> {
+    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty()
+        || ddl.options.iter().any(|option| !matches!(option.table_encoding_option(),
+            Some(DatabaseOption::Charset(name)) if name.as_text().eq_ignore_ascii_case(b"utf8mb4"))
+            && !matches!(option.table_encoding_option(),
+                Some(DatabaseOption::Collation(name)) if native_collation(name.as_text())))
+    {
+        return Err(QueryError::Unsupported);
+    }
+    Ok(())
 }
 
 fn bind_columns(elements: &[Node]) -> Result<Vec<NativeCreateColumn>, QueryError> {
@@ -144,6 +149,9 @@ mod tests {
             let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
                 StackBounds { low: 0, high: usize::MAX }).unwrap();
             let ddl = parsed.root().create_table().unwrap();
+            validate_table_options(&ddl).unwrap_or_else(|_| {
+                panic!("cannot admit table definition {}", String::from_utf8_lossy(sql))
+            });
             let columns = bind_columns(ddl.elements)
                 .unwrap_or_else(|_| panic!("cannot bind {}", String::from_utf8_lossy(sql)));
             assert_eq!(columns.len(), 4);

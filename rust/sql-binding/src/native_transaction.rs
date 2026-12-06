@@ -17,13 +17,13 @@
 use std::{ops::ControlFlow, time::Duration};
 
 use cxx::UniquePtr;
-use sql_scalar::{CollationCoercibility, TextCollation, TextType, ValueRef};
+use sql_scalar::{CollationCoercibility, TextCollation, TextType, Value, ValueRef};
 use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
 use crate::native_bridge::ffi::{
-    NativeColumnType, NativePointCell, NativePointCellKind, NativeRowLayout,
-    NativeScanKind, NativeScanRequest, NativeScanRow, get_native_point,
-    insert_native_point, scan_native_rows, update_native_point,
+    NativeColumnType, NativeMutation, NativePointCell, NativePointCellKind, NativeRowLayout, NativeRowWrite,
+    NativeScanKind, NativeScanRequest, NativeScanRow, NativeWriteCell, NativeWriteCellKind, get_native_point,
+    insert_native_point, scan_native_rows, update_native_point, write_native_row,
 };
 use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns, storage_column};
 
@@ -89,6 +89,24 @@ pub struct Row<'statement> {
 pub enum RowSelection {
     Full,
     PrimaryKey(i64),
+}
+
+pub(crate) struct StorageTable {
+    id: u64,
+    tablet_id: u64,
+    catalog_version: i64,
+    table_version: i64,
+    layout: NativeRowLayout,
+}
+
+impl StorageTable {
+    pub(crate) fn len(&self) -> usize {
+        self.layout.columns.len()
+    }
+
+    pub(crate) fn column_id(&self, slot: usize) -> u64 {
+        self.layout.columns[slot].id
+    }
 }
 
 /// A row in storage projection order, valid for one synchronous visit.
@@ -175,13 +193,6 @@ impl Statement<'_, '_> {
         self.write_insert(table, &layout, key, payload)
     }
 
-    pub(crate) fn insert_bound(
-        &mut self, table: &Table, layout: &NativeRowLayout, key: i64, payload: Option<&[u8]>,
-    ) -> Result<(), ExecutionError> {
-        self.validate(table, Access::Insert)?;
-        self.write_insert(table, layout, key, payload)
-    }
-
     fn write_insert(
         &mut self, table: &Table, layout: &NativeRowLayout, key: i64, payload: Option<&[u8]>,
     ) -> Result<(), ExecutionError> {
@@ -204,16 +215,6 @@ impl Statement<'_, '_> {
         };
         let layout = self.load_layout(table)?;
         self.write_update(table, &layout, key, payload)
-    }
-
-    pub(crate) fn update_bound(
-        &mut self, table: &Table, layout: &NativeRowLayout, key: Option<i64>, payload: Option<&[u8]>,
-    ) -> Result<(u64, bool), ExecutionError> {
-        self.validate(table, Access::Update)?;
-        let Some(key) = key else {
-            return Ok((0, false));
-        };
-        self.write_update(table, layout, key, payload)
     }
 
     fn write_update(
@@ -250,16 +251,20 @@ impl Statement<'_, '_> {
         &mut self, table: &Table, selection: RowSelection,
         consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.validate(table, Access::Select)?;
-        let result = self.visit_table(table, selection, consume);
+        let storage = self.prepare_storage(table, Access::Select)?;
+        let result = self.visit_storage(&storage, selection, consume);
         self.failed |= result.is_err();
         result
     }
 
-    fn visit_table(
-        &mut self, table: &Table, selection: RowSelection,
-        consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
-    ) -> Result<(), ExecutionError> {
+    pub(crate) fn prepare_storage(&mut self, table: &Table, access: Access) -> Result<StorageTable, ExecutionError> {
+        self.validate(table, access)?;
+        let result = self.storage_table(table);
+        self.failed |= result.is_err();
+        result
+    }
+
+    fn storage_table(&self, table: &Table) -> Result<StorageTable, ExecutionError> {
         let mut catalog = self.session.catalog().map_err(ExecutionError::Catalog)?;
         let tablet_id = catalog.require_row_storage(table).map_err(ExecutionError::Catalog)?;
         let mut columns = catalog.columns(table).map_err(ExecutionError::Catalog)?;
@@ -280,17 +285,49 @@ impl Statement<'_, '_> {
             columns: columns.iter().map(storage_column).collect(),
             key_columns: 1,
         };
+        Ok(StorageTable {
+            id: table.id(), tablet_id, catalog_version: table.catalog_version(),
+            table_version: table.version(), layout,
+        })
+    }
+
+    pub(crate) fn visit_storage(
+        &mut self, storage: &StorageTable, selection: RowSelection,
+        consume: impl FnMut(ScannedRow<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
         let (kind, integer) = match selection {
             RowSelection::Full => (NativeScanKind::Full, 0),
-            RowSelection::PrimaryKey(key_value) if signed_value_fits(key.data_type, key_value) =>
+            RowSelection::PrimaryKey(key_value) if signed_value_fits(storage.layout.columns[0].data_type, key_value) =>
                 (NativeScanKind::IntegerPoint, key_value),
             RowSelection::PrimaryKey(_) => return Ok(()),
         };
         let request = NativeScanRequest {
-            table_id: table.id(), tablet_id, catalog_version: table.catalog_version(),
-            table_version: table.version(), kind, integer, bytes: &[],
+            table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
+            table_version: storage.table_version, kind, integer, bytes: &[],
         };
-        self.visit_rows(&request, &layout, consume)
+        self.visit_rows(&request, &storage.layout, consume)
+    }
+
+    pub(crate) fn mutate(
+        &mut self, storage: &StorageTable, operation: NativeMutation,
+        before: &[Value], after: &[Value], updated_columns: &[u64],
+    ) -> Result<(), ExecutionError> {
+        if after.iter().zip(&storage.layout.columns).any(|(value, column)| value.is_null() && !column.nullable_for_write) {
+            return Err(ExecutionError::Engine(-4235));
+        }
+        let before = before.iter().map(write_cell).collect::<Result<Vec<_>, _>>()?;
+        let after = after.iter().map(write_cell).collect::<Result<Vec<_>, _>>()?;
+        let request = NativeRowWrite {
+            table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
+            table_version: storage.table_version, mutation: operation, before: &before, after: &after,
+            updated_columns,
+        };
+        check_code(write_native_row(point_adapter::statement(&mut self.inner), &request, &storage.layout))
+    }
+
+    pub(crate) fn finish_mutation<T>(&mut self, result: Result<T, ExecutionError>) -> Result<T, ExecutionError> {
+        self.failed |= result.is_err();
+        result
     }
 
     fn visit_rows(
@@ -443,6 +480,16 @@ fn signed_value_fits(data_type: NativeColumnType, value: i64) -> bool {
         NativeColumnType::Signed64 => true,
         _ => false,
     }
+}
+
+fn write_cell(value: &Value) -> Result<NativeWriteCell<'_>, ExecutionError> {
+    let (kind, integer, bytes) = match value {
+        Value::Null => (NativeWriteCellKind::Null, 0, &[][..]),
+        Value::Signed(integer) => (NativeWriteCellKind::Signed, *integer, &[][..]),
+        Value::Text(bytes, _) | Value::Binary(bytes) => (NativeWriteCellKind::Bytes, 0, bytes.as_ref()),
+        _ => return Err(ExecutionError::InvalidHandle),
+    };
+    Ok(NativeWriteCell { kind, integer, bytes })
 }
 
 fn decode_value(

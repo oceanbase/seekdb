@@ -56,9 +56,9 @@ pub(crate) struct ReadPlan {
     fields: Vec<NativeTextColumn>,
 }
 
-struct BindingSnapshot<'a> {
-    table: &'a Table,
-    columns: Vec<catalog::Column>,
+pub(crate) struct BindingSnapshot<'a> {
+    pub(crate) table: &'a Table,
+    pub(crate) columns: Vec<catalog::Column>,
 }
 
 impl CatalogSnapshot for BindingSnapshot<'_> {
@@ -99,13 +99,8 @@ pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPla
     let (database, table_name) = table.names();
     let snapshot = BindingSnapshot { table: &table, columns: binding };
     let context = QueryContext { default_database: database, ..QueryContext::default() };
-    let bound = crate::bind_query(node, sql, context, &snapshot).map_err(|error| {
-        match error {
-            BindError::UnknownColumn(..) => QueryError::UnknownColumn,
-            BindError::Catalog(error) => QueryError::Catalog(error),
-            _ => QueryError::Unsupported,
-        }
-    })?.ok_or(QueryError::Unsupported)?;
+    let bound = crate::bind_query(node, sql, context, &snapshot).map_err(binding_error)?
+        .ok_or(QueryError::Unsupported)?;
     let ids = columns.iter().map(|column| u64::try_from(column.id)).collect::<Result<Vec<_>, _>>()
         .map_err(|_| QueryError::Catalog(CatalogError::InvalidSnapshot))?;
     let key_id = columns.first().filter(|column| column.key_position == 1).map(|column| column.id as u64);
@@ -130,7 +125,15 @@ pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPla
     Ok(ReadPlan { table, selection, expressions, filter, projection, fields })
 }
 
-fn binding_column(column: &NativeColumnDefinition) -> Result<catalog::Column, QueryError> {
+pub(crate) fn binding_error(error: BindError<CatalogError>) -> QueryError {
+    match error {
+        BindError::UnknownColumn(..) => QueryError::UnknownColumn,
+        BindError::Catalog(error) => QueryError::Catalog(error),
+        _ => QueryError::Unsupported,
+    }
+}
+
+pub(crate) fn binding_column(column: &NativeColumnDefinition) -> Result<catalog::Column, QueryError> {
     let scalar = match column.data_type {
         NativeColumnType::Signed16 => ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits16)),
         NativeColumnType::Signed32 => ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
@@ -152,7 +155,7 @@ fn binding_column(column: &NativeColumnDefinition) -> Result<catalog::Column, Qu
     })
 }
 
-fn choose_access(filter: &[Predicate], key_id: Option<u64>) -> RowSelection {
+pub(crate) fn choose_access(filter: &[Predicate], key_id: Option<u64>) -> RowSelection {
     for predicate in filter {
         if let Predicate::Compare { operator: Comparison::Equal, left, right } = predicate {
             for (column, value) in [(left, right), (right, left)] {

@@ -27,11 +27,11 @@ use crate::native_bridge::ffi::{
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity, login_roles};
 use crate::native_ddl;
+use crate::native_mutation;
 use crate::native_program::ProgramError;
 use crate::native_query::{self, QueryError};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
-use crate::native_write::{Operation, WriteBindError, bind_insert, bind_update};
 
 enum PreparedStatement {
     Projection,
@@ -154,31 +154,18 @@ impl NativeConnection {
             return if code == 0 { reply(Code::Ok) }
                 else { execution_error(ExecutionError::Engine(code)) };
         }
-        let binding = match root.kind() {
-            NodeKind::Insert => bind_insert(&self.session, root),
-            NodeKind::Update => bind_update(&self.session, root),
-            _ => return reply(Code::Unsupported),
-        };
-        let plan = match binding {
+        let plan = match native_mutation::bind(&self.session, sql, root) {
             Ok(plan) => plan,
-            Err(WriteBindError::Catalog(error)) => return query_catalog_error(error),
-            Err(WriteBindError::Unsupported) => return reply(Code::Unsupported),
-            Err(WriteBindError::UnknownColumn) => return reply(Code::UnknownColumn),
-            Err(WriteBindError::OutOfRange) => return reply(Code::OutOfRange),
-            Err(WriteBindError::NullKey) => return reply(Code::NullKey),
+            Err(error) => return query_error(error),
         };
         let result = with_transaction(&self.session, &mut self.transaction, timeout, |transaction| {
             let mut statement = transaction.statement(&self.session)?;
-            let payload = plan.payload.as_deref();
-            let result = match plan.operation {
-                Operation::Insert(key) => statement.insert_bound(&plan.table, &plan.layout, key, payload).map(|()| (1, true)),
-                Operation::Update(key) => statement.update_bound(&plan.table, &plan.layout, key, payload),
-            };
+            let result = plan.execute(&mut statement);
             let finish = statement.finish();
             result.and_then(|counts| finish.map(|()| counts))
         });
         result.map_or_else(execution_error, |(matched, changed)| Reply {
-            matched_rows: matched, affected_rows: u64::from(changed), ..reply(Code::Ok)
+            matched_rows: matched, affected_rows: changed, ..reply(Code::Ok)
         })
     }
 

@@ -16,8 +16,8 @@
 
 use std::sync::Arc;
 
-use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, NodeId, Program, Truth, Value};
-use sql_types::{CollationCoercibility, IntegerType, TextCollation, TextType};
+use sql_scalar::{BinaryOp, Comparison, DivisionByZero, Node, NodeId, OverflowPolicy, Program, Truth, Value};
+use sql_types::{CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
 
 use crate::arithmetic::ArithmeticOperator;
 use crate::predicate::{Comparison as BoundComparison, LogicalOperator, Predicate};
@@ -136,5 +136,14 @@ impl<'a> Lowering<'a> {
             _ => return Err(ProgramError::Unsupported),
         };
         Ok(self.push(node))
+    }
+
+    pub(crate) fn assignment(&mut self, expression: &Expression, target: SqlType) -> Result<NodeId, ProgramError> {
+        let mut input = self.expression(expression)?;
+        if matches!(target, SqlType::Varbinary(_)) {
+            input = self.push(Node::ToBinary(input));
+        }
+        let assignment = Node::assignment(input, target, OverflowPolicy::Error).ok_or(ProgramError::Unsupported)?;
+        Ok(self.push(assignment))
     }
 }

@@ -31,6 +31,7 @@ namespace oceanbase::sql::binding
 {
 struct NativeRowLayout;
 struct NativeScanRequest;
+struct NativeRowWrite;
 struct NativePointCell;
 struct NativeCreateTable;
 enum class NativeColumnType : uint8_t;
@@ -65,4 +66,6 @@ std::unique_ptr<NativeScanRow> get_native_point(table_access::EngineStatement &s
     int64_t key, int32_t &code) noexcept;
 std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &statement,
     const NativeScanRequest &request, const NativeRowLayout &layout, int32_t &code) noexcept;
+int32_t write_native_row(table_access::EngineStatement &statement,
+    const NativeRowWrite &request, const NativeRowLayout &layout) noexcept;
 } // namespace oceanbase::sql::binding

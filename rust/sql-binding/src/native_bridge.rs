@@ -163,6 +163,35 @@ pub(crate) mod ffi {
         bytes: &'a [u8],
     }
 
+    enum NativeMutation {
+        Insert,
+        Update,
+        Delete,
+    }
+
+    enum NativeWriteCellKind {
+        Null,
+        Signed,
+        Bytes,
+    }
+
+    struct NativeWriteCell<'a> {
+        kind: NativeWriteCellKind,
+        integer: i64,
+        bytes: &'a [u8],
+    }
+
+    struct NativeRowWrite<'a> {
+        table_id: u64,
+        tablet_id: u64,
+        catalog_version: i64,
+        table_version: i64,
+        mutation: NativeMutation,
+        before: &'a [NativeWriteCell<'a>],
+        after: &'a [NativeWriteCell<'a>],
+        updated_columns: &'a [u64],
+    }
+
     enum NativePointCellKind {
         Invalid,
         Null,
@@ -521,5 +550,8 @@ pub(crate) mod ffi {
             code: &mut i32,
         ) -> UniquePtr<NativeScanRow>;
         fn advance(self: Pin<&mut NativeScanRow>, found: &mut bool) -> i32;
+        fn write_native_row(
+            statement: Pin<&mut EngineStatement>, request: &NativeRowWrite, layout: &NativeRowLayout,
+        ) -> i32;
     }
 }

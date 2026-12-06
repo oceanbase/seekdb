@@ -488,6 +488,95 @@ std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &s
   return cursor;
 }
 
+int32_t write_native_row(table_access::EngineStatement &statement, const NativeRowWrite &request,
+    const NativeRowLayout &layout) noexcept
+{
+  const auto mutation = request.mutation;
+  const bool insert = mutation == NativeMutation::Insert;
+  const bool update = mutation == NativeMutation::Update;
+  const bool erase = mutation == NativeMutation::Delete;
+  const size_t count = layout.columns.size();
+  if ((!insert && !update && !erase) || request.before.size() != (insert ? 0 : count)
+      || request.after.size() != (erase ? 0 : count)
+      || (update ? request.updated_columns.empty() : !request.updated_columns.empty())) {
+    return OB_INVALID_ARGUMENT;
+  }
+  auto *write_service = share::server_service<ObIWriteContextService>();
+  auto *dml = share::server_service<ObIDmlService>();
+  if (write_service == nullptr || dml == nullptr) {
+    return OB_NOT_INIT;
+  }
+  int ret = OB_SUCCESS;
+  ObArenaAllocator arena(ObMemAttr("NativeRowWrite"));
+  ObTableParam projection(arena);
+  ObSEArray<uint64_t, 8> columns;
+  ObSEArray<uint64_t, 8> updated_columns;
+  ObDmlTablePlan plan(arena);
+  ObWriteContext write_context;
+  ObDmlExecution execution;
+  ObDatumRow before;
+  ObDatumRow after;
+  const auto materialize = [&](rust::Slice<const NativeWriteCell> cells, ObDatumRow &row) {
+    int code = row.init(arena, cells.size());
+    for (size_t i = 0; code == OB_SUCCESS && i < cells.size(); ++i) {
+      auto &datum = row.storage_datums_[i];
+      const auto &cell = cells[i];
+      switch (cell.kind) {
+        case NativeWriteCellKind::Null: datum.set_null(); break;
+        case NativeWriteCellKind::Signed: datum.set_int(cell.integer); break;
+        case NativeWriteCellKind::Bytes: {
+          const auto *data = cell.bytes.empty() ? &EMPTY_PAYLOAD : cell.bytes.data();
+          datum.set_string(reinterpret_cast<const char *>(data), cell.bytes.size());
+          break;
+        }
+        default: code = OB_INVALID_ARGUMENT; break;
+      }
+    }
+    return code;
+  };
+  for (const auto id : request.updated_columns) {
+    if (OB_FAIL(updated_columns.push_back(id))) {
+      return ret;
+    }
+  }
+  concurrent_control::ObWriteFlag write_flag;
+  if ((!insert && OB_FAIL(materialize(request.before, before)))
+      || (!erase && OB_FAIL(materialize(request.after, after)))) {
+  } else if (OB_FAIL(init_row_projection(request.table_id, layout, arena, projection, columns))) {
+  } else if (OB_FAIL(plan.build_bound_table(request.table_id, request.table_version, request.catalog_version,
+      projection.get_read_info(), columns))) {
+  } else if (OB_FAIL(write_service->acquire_write_context(statement.deadline_micros(), statement.descriptor(),
+      statement.snapshot(), 0, write_flag, write_context))) {
+  } else {
+    ObDmlWriteSpec spec;
+    spec.timeout_ = statement.deadline_micros();
+    spec.schema_version_ = request.table_version;
+    if (OB_FAIL(dml->prepare_execution(spec, plan, statement.snapshot(), arena, write_context, write_flag, execution))) {
+    } else {
+      int64_t affected = 0;
+      const ObTabletID tablet(request.tablet_id);
+      statement.mark_storage_written();
+      if (update) {
+        after.row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
+        DatumRowUpdatePair rows(before, after);
+        ret = dml->update_rows(tablet, statement.descriptor(), execution, columns, updated_columns, &rows, affected);
+      } else if (insert) {
+        after.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
+        ObSingleDatumRowIteratorWrapper rows(&after);
+        ret = dml->insert_rows(tablet, statement.descriptor(), execution, columns, &rows, affected);
+      } else {
+        before.row_flag_.set_flag(ObDmlFlag::DF_DELETE);
+        ObSingleDatumRowIteratorWrapper rows(&before);
+        ret = dml->delete_rows(tablet, statement.descriptor(), execution, columns, &rows, affected);
+      }
+      if (OB_SUCC(ret) && affected != 1) {
+        ret = OB_ERR_UNEXPECTED;
+      }
+    }
+  }
+  return ret;
+}
+
 std::unique_ptr<NativeScanRow> get_native_point(table_access::EngineStatement &statement, uint64_t table_id,
     int64_t catalog_version, int64_t table_version, uint64_t tablet_id, const NativeRowLayout &layout,
     int64_t key, int32_t &code) noexcept
