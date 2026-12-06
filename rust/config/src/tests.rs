@@ -241,8 +241,13 @@ fn declared_numeric_ranges_reject_without_publishing() {
 }
 
 #[test]
-fn rust_validation_checks_types_and_ranges_without_business_checkers() {
+fn rust_validation_checks_defaults_and_explicit_overrides() {
     for parameter in crate::config::CATALOG {
+        if parameter.name == "disk_io_thread_count" {
+            // The engine can start with one worker, but explicit overrides must be even.
+            assert!(crate::config::validate(parameter.name, parameter.default).is_err());
+            continue;
+        }
         crate::config::validate(parameter.name, parameter.default)
             .unwrap_or_else(|error| panic!("{}: {error}", parameter.name));
     }
@@ -259,6 +264,17 @@ fn rust_validation_checks_types_and_ranges_without_business_checkers() {
     assert!(crate::config::validate("default_table_organization", "HEAP").is_ok());
     assert!(crate::config::validate("default_table_organization", "UNKNOWN").is_ok());
     assert!(crate::config::validate("syslog_level", "share.pt:trace").is_ok());
+    for (name, accepted, rejected) in [
+        ("disk_io_thread_count", "2", "3"),
+        ("tablet_size", "2M", "3M"),
+        ("max_syslog_file_count", "0", "-1"),
+        ("sql_protocol_min_tls_version", "TLSv1.3", "TLSv1.1"),
+        ("_use_hash_rollup", "Forced", "off"),
+        ("_non_standard_comparison_level", "Equal", "less"),
+    ] {
+        assert!(crate::config::validate(name, accepted).is_ok(), "{name}");
+        assert!(crate::config::validate(name, rejected).is_err(), "{name}");
+    }
 }
 
 #[test]
