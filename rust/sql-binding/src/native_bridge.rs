@@ -187,6 +187,7 @@ pub(crate) mod ffi {
         tablet_id: u64,
         catalog_version: i64,
         table_version: i64,
+        local_index: bool,
         mutation: NativeMutation,
         before: &'a [NativeWriteCell<'a>],
         after: &'a [NativeWriteCell<'a>],

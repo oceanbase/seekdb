@@ -55,7 +55,8 @@ public:
                     int64_t tenant_schema_version,
                     const common::ObIArray<uint64_t> &column_ids) = 0;
   virtual int build_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
-      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids) = 0;
+      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids,
+      bool local_index) = 0;
   virtual int set_data_table_rowkey_tags(share::schema::ObSchemaGetterGuard *guard,
                                          const share::schema::ObTableSchema *index_schema) = 0;
   virtual int configure_multivalue_index(int64_t data_table_rowkey_column_num) = 0;
@@ -180,7 +181,8 @@ public:
             const common::ObIArray<uint64_t> &column_ids);
   // Use physical columns allocated for the lifetime of this local plan.
   int build_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
-      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids);
+      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids,
+      bool local_index = false);
   int set_data_table_rowkey_tags(share::schema::ObSchemaGetterGuard *guard,
                                  const share::schema::ObTableSchema *index_schema);
   int configure_multivalue_index(const int64_t data_table_rowkey_column_num);

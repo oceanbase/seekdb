@@ -298,7 +298,7 @@ int ObTableSchemaParam::convert(const ObTableSchema *schema)
 }
 
 int ObTableSchemaParam::init_bound_table(uint64_t table_id, int64_t table_version,
-    const storage::ObITableReadInfo &read_info)
+    const storage::ObITableReadInfo &read_info, bool local_index)
 {
   int ret = OB_SUCCESS;
   const auto *columns = read_info.get_columns();
@@ -311,7 +311,9 @@ int ObTableSchemaParam::init_bound_table(uint64_t table_id, int64_t table_versio
   } else {
     table_id_ = table_id;
     schema_version_ = table_version;
-    table_type_ = USER_TABLE;
+    table_type_ = local_index ? USER_INDEX : USER_TABLE;
+    index_type_ = local_index ? INDEX_TYPE_NORMAL_LOCAL : INDEX_TYPE_IS_NOT;
+    index_status_ = local_index ? INDEX_STATUS_AVAILABLE : INDEX_STATUS_UNAVAILABLE;
   }
   return ret;
 }
@@ -707,12 +709,12 @@ int ObTableDMLParam::convert(const ObTableSchema *table_schema,
 }
 
 int ObTableDMLParam::init_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
-    const storage::ObITableReadInfo &read_info, const ObIArray<uint64_t> &column_ids)
+    const storage::ObITableReadInfo &read_info, const ObIArray<uint64_t> &column_ids, bool local_index)
 {
   int ret = OB_SUCCESS;
   if (runtime_version == OB_INVALID_VERSION) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(data_table_.init_bound_table(table_id, table_version, read_info))) {
+  } else if (OB_FAIL(data_table_.init_bound_table(table_id, table_version, read_info, local_index))) {
   } else if (OB_FAIL(prepare_storage_param(column_ids))) {
   } else {
     runtime_schema_version_ = runtime_version;
@@ -883,9 +885,9 @@ public:
     return legacy_.convert(table_schema, tenant_schema_version, column_ids);
   }
   int build_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
-      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids) override
+      const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids, bool local_index) override
   {
-    return legacy_.init_bound_table(table_id, table_version, runtime_version, read_info, column_ids);
+    return legacy_.init_bound_table(table_id, table_version, runtime_version, read_info, column_ids, local_index);
   }
   int set_data_table_rowkey_tags(share::schema::ObSchemaGetterGuard *guard,
                                  const share::schema::ObTableSchema *index_schema) override
@@ -1032,10 +1034,10 @@ int ObDmlTablePlan::build(const share::schema::ObTableSchema *table_schema,
 }
 
 int ObDmlTablePlan::build_bound_table(uint64_t table_id, int64_t table_version, int64_t runtime_version,
-    const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids)
+    const storage::ObITableReadInfo &read_info, const common::ObIArray<uint64_t> &column_ids, bool local_index)
 {
   return nullptr == state_ ? common::OB_ALLOCATE_MEMORY_FAILED
-      : state_->build_bound_table(table_id, table_version, runtime_version, read_info, column_ids);
+      : state_->build_bound_table(table_id, table_version, runtime_version, read_info, column_ids, local_index);
 }
 
 int ObDmlTablePlan::set_data_table_rowkey_tags(

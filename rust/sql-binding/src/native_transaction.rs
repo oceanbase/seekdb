@@ -97,6 +97,7 @@ pub(crate) struct StorageTable {
     catalog_version: i64,
     table_version: i64,
     layout: NativeRowLayout,
+    indexes: Vec<(IndexStorage, usize)>,
 }
 
 pub(crate) struct IndexStorage {
@@ -311,14 +312,14 @@ impl Statement<'_, '_> {
 
     pub(crate) fn prepare_storage(&mut self, table: &Table, access: Access) -> Result<StorageTable, ExecutionError> {
         self.validate(table, access)?;
-        let result = self.storage_table(table, access == Access::Select);
+        let result = self.storage_table(table, access != Access::Select);
         self.failed |= result.is_err();
         result
     }
 
-    fn storage_table(&self, table: &Table, allow_indexes: bool) -> Result<StorageTable, ExecutionError> {
+    fn storage_table(&self, table: &Table, maintain_indexes: bool) -> Result<StorageTable, ExecutionError> {
         let mut catalog = self.session.catalog().map_err(ExecutionError::Catalog)?;
-        let tablet_id = catalog.require_base_storage(table, allow_indexes).map_err(ExecutionError::Catalog)?;
+        let tablet_id = catalog.require_base_storage(table, true).map_err(ExecutionError::Catalog)?;
         let mut columns = catalog.columns(table).map_err(ExecutionError::Catalog)?;
         if columns.iter().any(|column| {
             !column.visible || column.generated || column.storage.autoincrement
@@ -337,9 +338,22 @@ impl Statement<'_, '_> {
             columns: columns.iter().map(storage_column).collect(),
             key_columns: 1,
         };
+        let mut indexes = Vec::new();
+        if maintain_indexes {
+            for fact in catalog.indexes(table).map_err(ExecutionError::Catalog)? {
+                let index = Self::index_storage(&catalog, fact, key.id as u64)
+                    .map_err(ExecutionError::Catalog)?
+                    .ok_or(ExecutionError::Catalog(CatalogError::UnsupportedTable))?;
+                let slot = layout.columns.iter()
+                    .position(|column| column.id == index.key_column
+                        && column.data_type == index.layout.columns[0].data_type)
+                    .ok_or(ExecutionError::Catalog(CatalogError::InvalidSnapshot))?;
+                indexes.push((index, slot));
+            }
+        }
         Ok(StorageTable {
             id: table.id(), tablet_id, catalog_version: table.catalog_version(),
-            table_version: table.version(), layout,
+            table_version: table.version(), layout, indexes,
         })
     }
 
@@ -367,14 +381,38 @@ impl Statement<'_, '_> {
         if after.iter().zip(&storage.layout.columns).any(|(value, column)| value.is_null() && !column.nullable_for_write) {
             return Err(ExecutionError::Engine(-4235));
         }
-        let before = before.iter().map(write_cell).collect::<Result<Vec<_>, _>>()?;
-        let after = after.iter().map(write_cell).collect::<Result<Vec<_>, _>>()?;
+        let before_cells = before.iter().map(write_cell).collect::<Result<Vec<_>, _>>()?;
+        let after_cells = after.iter().map(write_cell).collect::<Result<Vec<_>, _>>()?;
         let request = NativeRowWrite {
             table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
-            table_version: storage.table_version, mutation: operation, before: &before, after: &after,
+            table_version: storage.table_version, local_index: false, mutation: operation,
+            before: &before_cells, after: &after_cells,
             updated_columns,
         };
-        check_code(write_native_row(point_adapter::statement(&mut self.inner), &request, &storage.layout))
+        check_code(write_native_row(point_adapter::statement(&mut self.inner), &request, &storage.layout))?;
+        for (index, slot) in &storage.indexes {
+            let old = (!before.is_empty()).then(|| [&before[*slot], &before[0]]);
+            let new = (!after.is_empty()).then(|| [&after[*slot], &after[0]]);
+            if old == new {
+                continue;
+            }
+            let request = NativeRowWrite {
+                table_id: index.fact.id, tablet_id: index.fact.tablet_id, catalog_version: storage.catalog_version,
+                table_version: index.fact.version, local_index: true, mutation: NativeMutation::Delete,
+                before: &[], after: &[], updated_columns: &[],
+            };
+            if let Some(old) = old {
+                let fields = [write_cell(old[0])?, write_cell(old[1])?];
+                let delete = NativeRowWrite { before: &fields, ..request };
+                check_code(write_native_row(point_adapter::statement(&mut self.inner), &delete, &index.layout))?;
+            }
+            if let Some(new) = new {
+                let fields = [write_cell(new[0])?, write_cell(new[1])?];
+                let insert = NativeRowWrite { mutation: NativeMutation::Insert, after: &fields, ..request };
+                check_code(write_native_row(point_adapter::statement(&mut self.inner), &insert, &index.layout))?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn finish_mutation<T>(&mut self, result: Result<T, ExecutionError>) -> Result<T, ExecutionError> {

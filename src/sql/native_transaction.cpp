@@ -544,7 +544,7 @@ int32_t write_native_row(table_access::EngineStatement &statement, const NativeR
       || (!erase && OB_FAIL(materialize(request.after, after)))) {
   } else if (OB_FAIL(init_row_projection(request.table_id, layout, arena, projection, columns))) {
   } else if (OB_FAIL(plan.build_bound_table(request.table_id, request.table_version, request.catalog_version,
-      projection.get_read_info(), columns))) {
+      projection.get_read_info(), columns, request.local_index))) {
   } else if (OB_FAIL(write_service->acquire_write_context(statement.deadline_micros(), statement.descriptor(),
       statement.snapshot(), 0, write_flag, write_context))) {
   } else {
