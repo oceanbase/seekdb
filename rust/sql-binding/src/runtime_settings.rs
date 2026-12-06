@@ -165,14 +165,15 @@ impl RuntimeSettingsHistory {
         });
     }
 
-    pub(crate) fn settings(&self) -> Option<RuntimeSettings> {
+    pub(crate) fn name_case_mode(&self) -> Option<i32> {
         let case_mode = self.case_mode.number(1)?;
-        if !(0..=2).contains(&case_mode) {
-            return None;
-        }
+        (0..=2).contains(&case_mode).then_some(case_mode as i32)
+    }
+
+    pub(crate) fn settings(&self) -> Option<RuntimeSettings> {
         Some(RuntimeSettings {
             version: self.bound.latest?,
-            case_mode: case_mode as i32,
+            case_mode: self.name_case_mode()?,
             read_only: self.read_only.number(0)? != 0,
             autocommit: match self.autocommit.value() {
                 None | Some(StoredValue::Deleted) => Autocommit::Missing,

@@ -19,9 +19,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use sql_parser::Node;
 use sql_types::TextCollation;
 
-use crate::native_bridge::ffi::{
-    NativeCatalogStamp, NativeColumnDefinition, NativeColumnType, native_catalog_stamp,
-};
+use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType};
+
+pub(crate) const LOCAL_TENANT_ID: u64 = 1;
 
 /// Authenticated identity supplied by the trusted connection boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -560,10 +560,37 @@ pub struct EngineSnapshot {
 
 impl EngineSnapshot {
     fn open() -> Result<Self, CatalogError> {
-        let mut stamp = empty_stamp();
-        check_code(native_catalog_stamp(&mut stamp))?;
-        let case_mode = stamp.case_mode;
-        Ok(Self { stamp: decode_stamp(stamp)?, case_mode })
+        use crate::runtime_settings::RuntimeSettingsHistory;
+        use table_access::{CatalogTable, Error, catalog::committed_schema_version, read_transaction};
+
+        const CATALOG_INTEGER_TYPE: i64 = 5;
+        let (version, case_mode) = read_transaction(|statement| {
+            let version = committed_schema_version(statement)?;
+            let mut history = RuntimeSettingsHistory::new(version);
+            statement.scan_text_prefix(
+                CatalogTable::SystemVariableHistory,
+                b"lower_case_table_names",
+                &["name", "schema_version", "is_deleted", "data_type", "value"],
+                |row| {
+                    let name = row.bytes(0)?.ok_or(Error::NullValue)?;
+                    let revision = row.integer(1)?.ok_or(Error::NullValue)?;
+                    let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
+                    let integer = row.integer(3)? == Some(CATALOG_INTEGER_TYPE);
+                    let value = row.bytes(4)?.unwrap_or_default();
+                    history.observe_setting(name, revision, deleted, integer, value);
+                    Ok(())
+                },
+            )?;
+            Ok((version, history.name_case_mode()))
+        })
+        .map_err(|error| CatalogError::Engine(error.code()))?;
+        let case_mode = case_mode.ok_or(CatalogError::InvalidSnapshot)?;
+        let stamp = SnapshotStamp {
+            tenant_id: LOCAL_TENANT_ID,
+            version,
+            case_sensitive: case_mode == 0,
+        };
+        Ok(Self { stamp, case_mode })
     }
 }
 
@@ -573,9 +600,12 @@ impl SnapshotSource for EngineSnapshot {
     }
 
     fn current_stamp(&self) -> Result<SnapshotStamp, CatalogError> {
-        let mut stamp = empty_stamp();
-        check_code(native_catalog_stamp(&mut stamp))?;
-        decode_stamp(stamp)
+        let version = current_catalog_version()?;
+        if version == self.stamp.version {
+            Ok(self.stamp)
+        } else {
+            Ok(Self::open()?.stamp)
+        }
     }
 
     fn databases(&mut self) -> Result<Vec<DatabaseDefinition>, CatalogError> {
@@ -706,27 +736,13 @@ pub(crate) fn login_policy(version: i64) -> Result<LoginPolicy, CatalogError> {
 }
 
 pub(crate) fn ensure_login_version(version: i64) -> Result<(), CatalogError> {
-    let mut current = empty_stamp();
-    check_code(native_catalog_stamp(&mut current))?;
-    if current.version != version {
+    if current_catalog_version()? != version {
         return Err(CatalogError::StaleCatalog);
     }
     Ok(())
 }
 
-fn empty_stamp() -> NativeCatalogStamp {
-    NativeCatalogStamp { tenant_id: 0, version: 0, case_mode: -1 }
-}
-
-fn decode_stamp(stamp: NativeCatalogStamp) -> Result<SnapshotStamp, CatalogError> {
-    let case_sensitive = match stamp.case_mode {
-        0 => true,
-        1 | 2 => false,
-        _ => return Err(CatalogError::InvalidSnapshot),
-    };
-    Ok(SnapshotStamp { tenant_id: stamp.tenant_id, version: stamp.version, case_sensitive })
-}
-
-fn check_code(code: i32) -> Result<(), CatalogError> {
-    if code == 0 { Ok(()) } else { Err(CatalogError::Engine(code)) }
+pub(crate) fn current_catalog_version() -> Result<i64, CatalogError> {
+    table_access::read_transaction(table_access::catalog::committed_schema_version)
+        .map_err(|error| CatalogError::Engine(error.code()))
 }

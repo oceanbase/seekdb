@@ -29,13 +29,10 @@ int32_t native_catalog_stamp(NativeCatalogStamp &stamp) noexcept
 {
   int ret = OB_SUCCESS;
   ObSchemaGetterGuard guard;
-  ObNameCaseMode mode = OB_NAME_CASE_INVALID;
   if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
   } else if (OB_FAIL(guard.get_schema_version(stamp.version))) {
-  } else if (OB_FAIL(guard.get_runtime_name_case_mode(mode))) {
   } else {
     stamp.tenant_id = OB_SERVER_RUNTIME_ID;
-    stamp.case_mode = static_cast<int32_t>(mode);
   }
   return ret;
 }

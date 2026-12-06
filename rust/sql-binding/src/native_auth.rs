@@ -21,7 +21,10 @@ use crate::native_bridge::ffi::{
     AuthenticatedAccount, LoginRequest, NativeConnectionCode as Code,
     NativeConnectionResult as Reply,
 };
-use crate::native_catalog::{CatalogError, ensure_login_version, login_candidates, login_policy};
+use crate::native_catalog::{
+    CatalogError, LOCAL_TENANT_ID, current_catalog_version, ensure_login_version, login_candidates,
+    login_policy,
+};
 use crate::native_connection::{query_catalog_error, reply};
 use crate::native_principal::login_roles;
 
@@ -94,16 +97,11 @@ pub fn open_authenticated_connection(
     request: &LoginRequest<'_>,
     database: &[u8],
 ) -> Result<Box<crate::native_connection::NativeConnection>, Reply> {
-    use crate::native_bridge::ffi::{NativeCatalogStamp, native_catalog_stamp};
     use crate::native_connection::new_native_connection;
 
-    let mut stamp = NativeCatalogStamp { tenant_id: 0, version: 0, case_mode: 0 };
-    let code = native_catalog_stamp(&mut stamp);
-    if code != 0 {
-        return Err(query_catalog_error(CatalogError::Engine(code)));
-    }
-    let account = login(stamp.version, request)?;
-    let mut connection = new_native_connection(stamp.tenant_id, connection, account.user_id, &account.roles);
+    let version = current_catalog_version().map_err(query_catalog_error)?;
+    let account = login(version, request)?;
+    let mut connection = new_native_connection(LOCAL_TENANT_ID, connection, account.user_id, &account.roles);
     if !database.is_empty() {
         let result = connection.native_use_database(database);
         if result.code != Code::Ok {

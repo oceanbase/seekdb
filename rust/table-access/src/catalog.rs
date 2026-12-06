@@ -21,6 +21,29 @@ use crate::{
 
 use std::collections::HashMap;
 
+/// Read the version published in the same transaction as its catalog changes.
+pub fn committed_schema_version(statement: &ReadStatement<'_>) -> Result<i64> {
+    statement
+        .find_first(
+            CatalogTable::CoreCells,
+            Some(b"__all_global_stat"),
+            &["row_id", "column_name", "column_value"],
+            |row| {
+                if row.integer(0)? != Some(1) || !row.text_equals(1, b"normal_schema_version")? {
+                    return Ok(None);
+                }
+                let value = row.bytes(2)?.ok_or(Error::NullValue)?;
+                std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|text| text.parse::<i64>().ok())
+                    .filter(|version| *version > 0)
+                    .map(Some)
+                    .ok_or(Error::InvalidData)
+            },
+        )?
+        .ok_or(Error::EndOfIteration)
+}
+
 /// Reserve the identifiers for one unpartitioned relation before creating its tablet.
 pub fn reserve_relation_ids(statement: &mut Statement<'_>) -> Result<(u64, u64)> {
     let table = CatalogTable::SystemStatistics;

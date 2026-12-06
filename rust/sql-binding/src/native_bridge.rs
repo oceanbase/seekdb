@@ -366,12 +366,6 @@ pub(crate) mod ffi {
         fn native_disconnect(self: &mut NativeConnection) -> NativeConnectionResult;
     }
 
-    struct NativeCatalogStamp {
-        tenant_id: u64,
-        version: i64,
-        case_mode: i32,
-    }
-
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum NativeColumnType {
         Other,
@@ -428,11 +422,6 @@ pub(crate) mod ffi {
 
     unsafe extern "C++" {
         include!("rust/sql-binding/include/native_catalog.h");
-
-        fn native_catalog_stamp(stamp: &mut NativeCatalogStamp) -> i32;
-    }
-
-    unsafe extern "C++" {
         include!("rust/sql-binding/include/native_transaction.h");
 
         #[namespace = "oceanbase::table_access"]

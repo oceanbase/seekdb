@@ -19,7 +19,12 @@
 namespace oceanbase::sql::binding
 {
 
-struct NativeCatalogStamp;
+struct NativeCatalogStamp {
+  uint64_t tenant_id;
+  int64_t version;
+};
+
+// Physical schema cache visibility and the non-Linux connection adapter.
 int32_t native_catalog_stamp(NativeCatalogStamp &stamp) noexcept;
 int32_t read_greeting_autocommit(bool &enabled) noexcept;
 
