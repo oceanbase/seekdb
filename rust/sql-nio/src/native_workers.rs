@@ -216,8 +216,13 @@ impl WorkerQueue {
                     state = self.ready.wait(state).unwrap();
                 }
                 if state.stopped {
-                    state.jobs.clear();
+                    let waiting = std::mem::take(&mut state.jobs);
                     state.queued_bytes = 0;
+                    drop(state);
+                    for job in waiting {
+                        let handle = NioConnectionHandle { conn: job.conn };
+                        complete(&handle, job.generation, NativeCommandAction::Close);
+                    }
                     break;
                 }
                 let job = state.jobs.pop_front();
