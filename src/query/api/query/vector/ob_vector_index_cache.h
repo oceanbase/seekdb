@@ -112,8 +112,8 @@ class ObIvfCentCache
 {
 public:
   friend class ObIvfCacheMgr;
-  explicit ObIvfCentCache(ObIAllocator &allocator)
-      : self_allocator_(allocator), rwlock_(), cache_()
+  ObIvfCentCache()
+      : rwlock_(), cache_()
   {}
   ~ObIvfCentCache() = default;
   // NOTE(liyao): attention! read_centroid and write_centroid are not thread-safe
@@ -134,7 +134,6 @@ public:
   int64_t vector_dim() const;
   int64_t lists() const;
   void reuse();
-  ObIAllocator &get_self_allocator() { return self_allocator_; }
   RWLock &get_lock() { return rwlock_; }
   OB_INLINE bool is_writing() { return cache_status() == IvfCacheStatus::IVF_CACHE_WRITING; }
   OB_INLINE bool set_writing_if_idle()
@@ -178,7 +177,6 @@ protected:
 private:
   IvfCacheStatus cache_status() const;
 
-  ObIAllocator &self_allocator_;
   RWLock rwlock_;
   std::optional<rust::Box<vector_engine::IvfCacheHandle>> cache_;
 };
@@ -188,10 +186,9 @@ using ObIvfCacheMap = common::hash::ObHashMap<IvfCacheKey, ObIvfCentCache *>;
 class ObIvfCacheMgr
 {
 public:
-  explicit ObIvfCacheMgr(ObIAllocator &allocator)
+  ObIvfCacheMgr()
       : cache_objs_(),
         is_inited_(false),
-        self_allocator_(allocator),
         cache_mgr_key_(ObTabletID::INVALID_TABLET_ID),
         vec_param_(),
         table_id_(OB_INVALID_ID),
@@ -201,8 +198,6 @@ public:
   void reset();
   int init(lib::MemoryContext &parent_mem_ctx, const ObVectorIndexParam &vec_index_param,
            const ObIvfCacheMgrKey &key, int64_t dim, int64_t table_id, uint64_t* all_vsag_use_mem);
-  // only used to alloc/free ObIvfCacheMgr self
-  ObIAllocator &get_self_allocator() { return self_allocator_; }
   int64_t get_actual_memory_used();
   int64_t get_memory_hold();
   template<typename CacheType>
@@ -225,8 +220,7 @@ private:
 
   ObIvfCacheMap cache_objs_;
   bool is_inited_;
-  ObIAllocator &self_allocator_;  // allocator for alloc ObIvfCacheMgr self
-  
+
   ObIvfCacheMgrKey cache_mgr_key_;  // equal to index tablet id currently
   ObVectorIndexParam vec_param_;
   int64_t table_id_;

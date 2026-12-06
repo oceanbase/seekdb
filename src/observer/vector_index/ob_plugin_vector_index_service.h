@@ -185,8 +185,7 @@ public:
   int erase_ivf_build_helper(const ObIvfHelperKey &key);
   int erase_ivf_cache_mgr(const ObIvfCacheMgrKey& cachr_mgr_key);
   int get_ivf_cache_mgr_guard(const ObIvfCacheMgrKey& cachr_mgr_key, ObIvfCacheMgrGuard &cache_mgr_guard);
-  int get_or_create_ivf_cache_mgr_guard(ObIAllocator &allocator,
-                                        const ObIvfCacheMgrKey &key,
+  int get_or_create_ivf_cache_mgr_guard(const ObIvfCacheMgrKey &key,
                                         const ObVectorIndexParam &vec_index_param,
                                         int64_t dim,
                                         int64_t table_id,
@@ -221,8 +220,7 @@ private:
                                      int64_t dim,
                                      ObIAllocator &allocator);
 
-  int create_ivf_cache_mgr(ObIAllocator &allocator,
-                          const ObIvfCacheMgrKey &key,
+  int create_ivf_cache_mgr(const ObIvfCacheMgrKey &key,
                           const ObVectorIndexParam &vec_index_param,
                           int64_t dim,
                           int64_t table_id);

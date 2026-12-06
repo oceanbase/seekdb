@@ -107,9 +107,7 @@ int ObIvfCacheMgr::init(lib::MemoryContext &parent_mem_ctx,
 void ObIvfCacheMgr::release_cache_obj(ObIvfCentCache *&cache_obj)
 {
   if (OB_NOT_NULL(cache_obj)) {
-    cache_obj->~ObIvfCentCache();
-    self_allocator_.free(cache_obj);
-    cache_obj = nullptr;
+    OB_DELETE(ObIvfCentCache, "IvfCentCache", cache_obj);
   }
 }
 
@@ -119,7 +117,7 @@ int ObIvfCacheMgr::create_cache_obj(const IvfCacheKey &key, ObIvfCentCache *&cac
   int64_t memory_limit = 0;
   if (!key.is_centroid_cache() && !key.is_pq_precompute_table()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(cache_obj = OB_NEWx(ObIvfCentCache, &self_allocator_, self_allocator_))) {
+  } else if (OB_ISNULL(cache_obj = OB_NEW(ObIvfCentCache, "IvfCentCache"))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(ObPluginVectorIndexHelper::get_vector_memory_limit_size(memory_limit))) {
   } else if (OB_FAIL(cache_obj->init(key, vec_param_, all_vsag_use_mem_, memory_limit))) {

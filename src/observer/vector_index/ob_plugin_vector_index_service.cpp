@@ -77,10 +77,8 @@ void release_ivf_cache_manager(size_t cache_manager)
   if (OB_ISNULL(instance)) {
     LOG_WARN("invalid null vector index cache manager");
   } else {
-    ObIAllocator &allocator = instance->get_self_allocator();
     LOG_INFO("ivf cache mgr released", KPC(instance));
-    instance->~ObIvfCacheMgr();
-    allocator.free(instance);
+    OB_DELETE(ObIvfCacheMgr, "IvfCacheMgr", instance);
   }
 }
 }
@@ -1228,8 +1226,7 @@ int ObPluginVectorIndexMgr::get_ivf_cache_mgr_guard(const ObIvfCacheMgrKey& cach
   return ret;
 }
 
-int ObPluginVectorIndexMgr::get_or_create_ivf_cache_mgr_guard(ObIAllocator &allocator,
-                                                              const ObIvfCacheMgrKey &key,
+int ObPluginVectorIndexMgr::get_or_create_ivf_cache_mgr_guard(const ObIvfCacheMgrKey &key,
                                                               const ObVectorIndexParam &vec_index_param,
                                                               int64_t dim,
                                                               int64_t table_id,
@@ -1238,7 +1235,7 @@ int ObPluginVectorIndexMgr::get_or_create_ivf_cache_mgr_guard(ObIAllocator &allo
   int ret = OB_SUCCESS;
   if (OB_FAIL(get_ivf_cache_mgr_guard(key, cache_mgr_guard))) {
     if (ret == OB_HASH_NOT_EXIST) {
-      if (OB_FAIL(create_ivf_cache_mgr(allocator, key, vec_index_param, dim, table_id))) {
+      if (OB_FAIL(create_ivf_cache_mgr(key, vec_index_param, dim, table_id))) {
       } else if (OB_FAIL(get_ivf_cache_mgr_guard(key, cache_mgr_guard))) {
       }
     } else {
@@ -1247,21 +1244,18 @@ int ObPluginVectorIndexMgr::get_or_create_ivf_cache_mgr_guard(ObIAllocator &allo
   return ret;
 }
 
-int ObPluginVectorIndexMgr::create_ivf_cache_mgr(ObIAllocator &allocator,
-                                                 const ObIvfCacheMgrKey &key,
+int ObPluginVectorIndexMgr::create_ivf_cache_mgr(const ObIvfCacheMgrKey &key,
                                                  const ObVectorIndexParam &vec_index_param,
                                                  int64_t dim,
                                                  int64_t table_id)
 {
   int ret = OB_SUCCESS;
-  void *mgr_buff = nullptr;
-  if (OB_ISNULL(mgr_buff = allocator.alloc(sizeof(ObIvfCacheMgr)))) {
+  ObIvfCacheMgr *tmp_ivf_cache_mgr = OB_NEW(ObIvfCacheMgr, "IvfCacheMgr");
+  if (OB_ISNULL(tmp_ivf_cache_mgr)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    ObIvfCacheMgr *tmp_ivf_cache_mgr = new(mgr_buff)ObIvfCacheMgr(allocator);
     if (OB_FAIL(tmp_ivf_cache_mgr->init(memory_context_, vec_index_param, key, dim, table_id, all_vsag_use_mem_))) {
-      tmp_ivf_cache_mgr->~ObIvfCacheMgr();
-      allocator.free(mgr_buff);
+      OB_DELETE(ObIvfCacheMgr, "IvfCacheMgr", tmp_ivf_cache_mgr);
     } else {
       const vector_engine::RegistryCode code = runtime_->put_ivf_cache(
           key.id(), reinterpret_cast<uintptr_t>(tmp_ivf_cache_mgr));
@@ -1461,7 +1455,7 @@ int ObPluginVectorIndexService::acquire_ivf_cache_mgr_guard(const ObIvfCacheMgrK
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
-  } else if (OB_FAIL(index_mgr->get_or_create_ivf_cache_mgr_guard(allocator_, key, vec_index_param, dim, table_id, cache_mgr_guard))) {
+  } else if (OB_FAIL(index_mgr->get_or_create_ivf_cache_mgr_guard(key, vec_index_param, dim, table_id, cache_mgr_guard))) {
   } else {
     ObIvfCacheMgr* cache_mgr = cache_mgr_guard.get_ivf_cache_mgr();
     if (OB_ISNULL(cache_mgr)) {
