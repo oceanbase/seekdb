@@ -199,7 +199,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/virtual_table/ob_information_partitions_table.cpp",
             "src/observer/virtual_table/ob_information_referential_constraints_table.cpp",
             "src/observer/virtual_table/ob_information_schema_privileges_table.cpp",
-            "src/observer/virtual_table/ob_information_session_status_table.cpp",
             "src/observer/virtual_table/ob_information_session_variables_table.cpp",
             "src/observer/virtual_table/ob_information_table_constraints_table.cpp",
             "src/observer/virtual_table/ob_information_table_privileges_table.cpp",

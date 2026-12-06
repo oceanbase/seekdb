@@ -38,7 +38,6 @@
 #include "observer/virtual_table/ob_information_parameters_table.h"
 #include "observer/virtual_table/ob_information_session_variables_table.h"
 #include "observer/virtual_table/ob_information_global_status_table.h"
-#include "observer/virtual_table/ob_information_session_status_table.h"
 #include "observer/virtual_table/ob_information_kvcache_table.h"
 #include "observer/virtual_table/ob_mysql_user_table.h"
 #include "observer/virtual_table/ob_mysql_db_table.h"
@@ -794,16 +793,6 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
               global_status->set_cur_session(session);
               global_status->set_global_ctx(&GCTX);
               vt_iter = static_cast<ObVirtualTableIterator *>(global_status);
-            }
-            break;
-          }
-          case OB_SESSION_STATUS_TID: {
-            ObInfoSchemaSessionStatusTable *session_status = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObInfoSchemaSessionStatusTable, session_status))) {
-            } else {
-              session_status->set_cur_session(session);
-              session_status->set_global_ctx(&GCTX);
-              vt_iter = static_cast<ObVirtualTableIterator *>(session_status);
             }
             break;
           }

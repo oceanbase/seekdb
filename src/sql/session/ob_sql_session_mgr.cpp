@@ -20,7 +20,6 @@
 
 #include "ob_sql_session_mgr.h"
 #include "rust/native_sql.h"
-#include "rpc/ob_sql_request_operator.h"
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "query/session/ob_deadlock_session.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
@@ -361,12 +360,6 @@ int ObSQLSessionMgr::kill_query(ObSQLSessionInfo &session,
     ret = OB_ERR_UNEXPECTED;
   }
 
-  if (OB_SUCC(ret)) {
-    // LOAD DATA may be sleeping in Rust waiting for the next packet. Rust
-    // captures the currently active generation when processing this wakeup.
-    SQL_REQ_OP.interrupt_read_by_sql_sock_desc(session.get_sock_desc());
-  }
-
   return ret;
 }
 
@@ -404,18 +397,6 @@ int ObSQLSessionMgr::kill_session(ObSQLSessionInfo &session)
 
   session.update_last_active_time();
   session.set_disconnect_state(NORMAL_KILL_SESSION);
-  rpc::ObSqlSockDesc &sock_desc = session.get_sock_desc();
-  if (OB_LIKELY(NULL != sock_desc.sock_desc_)) {
-    SQL_REQ_OP.disconnect_by_sql_sock_desc(sock_desc);
-    // this function will trigger on_close(), and then free the session
-    LOG_INFO("kill session successfully",
-             "peer", session.get_peer_addr(),
-             "real_client_ip", session.get_client_ip(),
-             "server_sid", session.get_server_sid(),
-             "query_str", session.get_current_query_string());
-  } else {
-  }
-
   return ret;
 }
 

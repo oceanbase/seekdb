@@ -29,10 +29,6 @@ namespace common
 {
 class ObIDebugSyncBroadcaster;
 }
-namespace observer
-{
-struct ObSMConnection;
-}
 namespace sql
 {
 
