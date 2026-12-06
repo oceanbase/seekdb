@@ -407,13 +407,16 @@ fn authenticate(
         let end = offset.checked_add(usize::try_from(len).ok()?)?;
         body.get(offset..end)
     };
+    let optional_field = |range| {
+        if range == (0, -1) { Some(&b""[..]) } else { field(range) }
+    };
     let malformed = || reply_with_code(NativeConnectionCode::LoginDenied);
     let request = LoginRequest {
         username: field(parsed.user).ok_or_else(malformed)?,
         peer: pending.peer.as_bytes(),
         response: field(parsed.auth).ok_or_else(malformed)?,
         scramble: &pending.challenge,
-        auth_plugin: field(parsed.plugin).ok_or_else(malformed)?,
+        auth_plugin: optional_field(parsed.plugin).ok_or_else(malformed)?,
         cipher,
         issuer: certificate.as_ref().map_or(b"", |peer| &peer.issuer),
         subject: certificate.as_ref().map_or(b"", |peer| &peer.subject),
@@ -431,7 +434,7 @@ fn authenticate(
     open_authenticated_connection(
         pending.connection_id,
         &request,
-        field(parsed.db).ok_or_else(malformed)?,
+        optional_field(parsed.db).ok_or_else(malformed)?,
     )
 }
 
