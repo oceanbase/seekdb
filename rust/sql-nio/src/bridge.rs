@@ -747,7 +747,9 @@ pub(crate) struct Handler(pub(crate) *mut ffi::ObSqlSockHandler);
 #[derive(Clone, Copy)]
 #[cfg(all(target_os = "linux", feature = "native-network"))]
 pub(crate) struct Handler;
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 unsafe impl Send for Handler {}
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 unsafe impl Sync for Handler {}
 
 impl ffi::NioGreetingInfo {

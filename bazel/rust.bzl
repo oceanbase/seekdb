@@ -9,7 +9,8 @@ def _platform_label(platform):
 def rust_modules(modules, generated_headers = []):
     """Paths in each module are relative to its crate directory.
 
-    features configures the CXX generator; the crate declares its Rust features.
+    features and platform_cfgs configure the CXX generator.
+    The crate declares its Rust features and cfgs independently.
     Each module exposes headers and a library with the Rust archive.
     exclude_platforms disables that library and omits its bridge from the final link.
     """
@@ -43,7 +44,7 @@ def rust_modules(modules, generated_headers = []):
             cfgs = select({
                 platform: ['feature="%s"' % feature for feature in features]
                 for platform, features in module.get("features", {"//conditions:default": []}).items()
-            }),
+            }) + select(module.get("platform_cfgs", {"//conditions:default": []})),
         )
         headers.append(name + ".h")
         excluded = module.get("exclude_platforms", [])
