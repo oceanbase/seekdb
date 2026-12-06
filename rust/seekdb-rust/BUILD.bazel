@@ -67,7 +67,7 @@ version_source(
 
 rust_static_library(
     name = "standalone_archive",
-    crate_name = "seekdb_rust",
+    crate_name = "seekdb_standalone",
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),

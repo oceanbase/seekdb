@@ -446,6 +446,10 @@ final_link(
     group_deps = _CORE_LINK_DEPS,
     tail_deps = _TAIL_LINK_DEPS,
     ordered_link_files = _ORDERED_LINK_FILES,
+    replaced_link_files = select({
+        "@platforms//os:linux": ["//rust:archive"],
+        "//conditions:default": [],
+    }),
     extra_inputs = _EXTRA_LINK_INPUTS,
     linkopts = _SYSTEM_LINKOPTS + _EXECUTABLE_LINKOPTS + sanity_linkopts() + select({
         "//bazel:linux_package_runtime": ["-Wl,-rpath,$ORIGIN/../libexec/seekdb/lib"],
