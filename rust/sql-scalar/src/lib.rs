@@ -95,10 +95,8 @@ impl Value {
     }
 }
 
-/// A scalar value whose variable-width data borrows its input buffer.
-/// Use [`Self::into_owned`] to retain it after that buffer is released.
-/// A scalar borrowed from its row or from an owned value. Turn it into a
-/// `Value` before retaining it beyond that borrow.
+/// An inline scalar or variable-width payload borrowed from its row or value.
+/// Use [`Self::into_owned`] to retain the payload beyond that borrow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ValueRef<'a> {
     Null,

@@ -97,6 +97,19 @@ impl<'layout> OwnedRow<'layout> {
     }
 }
 
+impl Row for OwnedRow<'_> {
+    fn layout(&self) -> &RowLayout {
+        self.layout
+    }
+
+    fn value(&self, slot: usize) -> Result<ValueRef<'_>, Error> {
+        self.values
+            .get(slot)
+            .map(Value::as_ref)
+            .ok_or(Error::MissingInput)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -171,18 +184,5 @@ mod tests {
             OwnedRow::new(&layout, vec![Value::Null]),
             Err(Error::InvalidRow)
         ));
-    }
-}
-
-impl Row for OwnedRow<'_> {
-    fn layout(&self) -> &RowLayout {
-        self.layout
-    }
-
-    fn value(&self, slot: usize) -> Result<ValueRef<'_>, Error> {
-        self.values
-            .get(slot)
-            .map(Value::as_ref)
-            .ok_or(Error::MissingInput)
     }
 }
