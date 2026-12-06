@@ -221,7 +221,6 @@ pub(crate) struct EventLoop {
     pub(crate) keepalive: Arc<TcpKeepaliveState>,
     pub(crate) keepalive_revision: u64,
     pub(crate) conns: ConnSlab<Arc<Conn>>,
-    pub(crate) retired: HashMap<Token, Arc<Conn>>,
 }
 
 impl EventLoop {
@@ -233,7 +232,7 @@ impl EventLoop {
                 self.begin_shutdown();
                 stopping = true;
             }
-            if stopping && self.conns.is_empty() && self.retired.is_empty() {
+            if stopping && self.conns.is_empty() {
                 break;
             }
             #[cfg(all(windows, feature = "native-network"))]
@@ -309,7 +308,6 @@ impl EventLoop {
             if !stopping {
                 self.drain_ready();
             }
-            self.reap_retired();
         }
     }
 
@@ -369,16 +367,11 @@ impl EventLoop {
                 inner_buf: Vec::new(),
                 inner_rpos: 0,
                 compressed_wire_bytes: 0,
-                mid_request_body: None,
-                next_mid_request_lease: 0,
-                active_request_body: None,
                 initial_body_spare: Vec::new(),
                 req_compressed: false,
                 next_comp_seq: 0,
             }),
             write_done: Condvar::new(),
-            mid_read_signal: Mutex::new(MidReadSignal::default()),
-            mid_read_ready: Condvar::new(),
             reg: self.reg.clone(),
             waker: self.waker.clone(),
             reactor_polling: self.reactor_polling.clone(),
@@ -388,8 +381,6 @@ impl EventLoop {
             completions: self.completions.clone(),
             err: AtomicBool::new(false),
             peer_closed: AtomicBool::new(false),
-            need_shutdown: AtomicBool::new(false),
-            sql_session_bound: AtomicBool::new(false),
             max_packet_size: AtomicUsize::new(MAX_LOGIN_BODY_LEN),
             raw_caps: AtomicU32::new(0),
             transport_caps: AtomicU32::new(0),
@@ -447,8 +438,7 @@ impl EventLoop {
             let _ = conn.reg.deregister(&mut g.sock);
         }
         self.notify_disconnect(conn);
-        self.notify_close(conn, -1);
-        self.retire_or_release(conn.clone());
+        conn.close_notified.store(true, Ordering::Release);
     }
 
     #[cfg(feature = "native-network")]
@@ -636,7 +626,6 @@ impl EventLoop {
             None => return,
         };
         if conn.defer_read_if_busy() {
-            conn.signal_mid_read();
             return;
         }
         let handled = pump(conn);
@@ -751,7 +740,7 @@ impl EventLoop {
                 self.closes.lock().unwrap().push(t);
                 continue;
             }
-            self.close(t, 0);
+            self.close(t);
         }
     }
 
@@ -791,7 +780,7 @@ impl EventLoop {
         self.ready_batch = tokens;
     }
 
-    pub(crate) fn close(&mut self, token: Token, err: c_int) {
+    pub(crate) fn close(&mut self, token: Token) {
         let conn = match self.conns.remove(&token) {
             Some(c) => c,
             None => return,
@@ -808,38 +797,14 @@ impl EventLoop {
             let _ = g.sock.shutdown(std::net::Shutdown::Both);
         }
         self.notify_disconnect(&conn);
-        self.notify_close(&conn, err);
+        conn.close_notified.store(true, Ordering::Release);
         conn.write_done.notify_all();
-        conn.signal_mid_read();
-        self.retire_or_release(conn);
     }
 
     fn notify_disconnect(&self, conn: &Arc<Conn>) {
         crate::native_workers::cancel(conn);
     }
 
-    fn notify_close(&self, conn: &Arc<Conn>, _err: c_int) {
-        conn.close_notified.store(true, Ordering::Release);
-    }
-
-    fn retire_or_release(&mut self, conn: Arc<Conn>) {
-        if conn.sql_session_bound.load(Ordering::Acquire) {
-            self.retired.insert(conn.token, conn);
-        }
-    }
-
-    pub(crate) fn reap_retired(&mut self) {
-        let ready: Vec<Token> = self
-            .retired
-            .iter()
-            .filter_map(|(&token, conn)| {
-                (!conn.sql_session_bound.load(Ordering::Acquire)).then_some(token)
-            })
-            .collect();
-        for token in ready {
-            self.retired.remove(&token);
-        }
-    }
 }
 
 #[cfg(feature = "native-network")]
@@ -1118,7 +1083,6 @@ fn start_reactors(options: ReactorOptions<'_>) -> std::io::Result<NioReactor> {
             keepalive: keepalive.clone(),
             keepalive_revision: 0,
             conns: ConnSlab::new(),
-            retired: HashMap::new(),
         };
         handoffs.push(PeerHandoff {
             incoming,

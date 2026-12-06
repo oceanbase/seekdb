@@ -339,33 +339,6 @@ pub(crate) unsafe fn encode_metadata_field_frame(
     Some(())
 }
 
-pub(crate) unsafe fn encode_resultset_metadata_run(
-    out: &mut [u8],
-    include_result_header: bool,
-    fields: *const NioMysqlFieldView,
-    field_count: usize,
-    eof_field_count: u8,
-    warnings: u16,
-    status_flags: u16,
-    first_seq: u8,
-) -> Option<u8> {
-    let mut at = 0usize;
-    let mut next_seq = first_seq;
-    if include_result_header {
-        let mut payload = [0; response::MAX_LENENC_SIZE];
-        let field_count = u64::try_from(field_count).ok()?;
-        let payload_len = response::encode_result_header_payload(field_count, &mut payload);
-        encode_metadata_payload_frame(out, &mut at, &mut next_seq, &payload[..payload_len])?;
-    }
-    for index in 0..field_count {
-        let field = unsafe { ffi_mysql_field_plan(fields, index) }?;
-        unsafe { encode_metadata_field_frame(out, &mut at, &mut next_seq, field) }?;
-    }
-    let eof = response::encode_eof_payload(eof_field_count, warnings, status_flags);
-    encode_metadata_payload_frame(out, &mut at, &mut next_seq, &eof)?;
-    (at == out.len()).then_some(next_seq)
-}
-
 /// # Safety
 ///
 /// `fields` points to one readable descriptor whose nested byte views remain
@@ -457,148 +430,7 @@ pub(crate) unsafe fn append_single_field_metadata(
 }
 
 /// # Safety
-///
-/// `connection_handle` must remain live for this call. `fields` and every
-/// non-empty nested byte view must remain readable and immutable until return.
-/// Both output pointers must be writable, mutually non-overlapping, and must
-/// not overlap any input descriptor or byte view.
-pub unsafe fn nio_response_append_resultset_metadata(
-    connection_handle: *mut NioConnectionHandle,
-    generation: u64,
-    include_result_header: c_int,
-    fields: *const NioMysqlFieldView,
-    field_count: i64,
-    eof_field_count: u8,
-    warnings: u16,
-    status_flags: u16,
-    packet_count: *mut i64,
-    framed_len: *mut i64,
-) -> ResponseStatus {
-    let conn = match unsafe { connection_handle.as_ref() } {
-        Some(handle) if !handle.conn.close_notified.load(Ordering::Acquire) => &handle.conn,
-        None => return ResponseStatus::Error,
-        Some(_) => return ResponseStatus::ConnectionClosed,
-    };
-    let mut g = conn.mu.lock().unwrap();
-    if let Err(error) = validate_response(conn, &g, generation) {
-        return error.status();
-    }
-    unsafe {
-        packet_count.write(0);
-        framed_len.write(0);
-    }
-
-    let include_result_header = match include_result_header {
-        0 => false,
-        1 => true,
-        _ => return ResponseStatus::Error,
-    };
-    let field_count = field_count as usize;
-    let result_header_field_count = match u64::try_from(field_count) {
-        Ok(field_count) => field_count,
-        Err(_) => return ResponseStatus::Error,
-    };
-    let semantic_packet_count = match field_count
-        .checked_add(1)
-        .and_then(|count| count.checked_add(usize::from(include_result_header)))
-        .and_then(|count| i64::try_from(count).ok())
-    {
-        Some(count) => count,
-        None => return ResponseStatus::Error,
-    };
-    if field_count == 1 {
-        return unsafe {
-            append_single_field_metadata(
-                &mut g.response,
-                include_result_header,
-                fields,
-                eof_field_count,
-                warnings,
-                status_flags,
-                semantic_packet_count,
-                packet_count,
-                framed_len,
-            )
-        };
-    }
-
-    let mut wire_len = 0usize;
-    if include_result_header {
-        let mut payload = [0; response::MAX_LENENC_SIZE];
-        let payload_len =
-            response::encode_result_header_payload(result_header_field_count, &mut payload);
-        let layout = match response::frame_layout(payload_len) {
-            Some(layout) => layout,
-            None => return ResponseStatus::Error,
-        };
-        wire_len = match wire_len.checked_add(layout.wire_len) {
-            Some(len) => len,
-            None => return ResponseStatus::Error,
-        };
-    }
-    for index in 0..field_count {
-        let field = match unsafe { ffi_mysql_field_plan(fields, index) } {
-            Some(field) => field,
-            None => return ResponseStatus::Error,
-        };
-        wire_len = match wire_len.checked_add(field.frame.wire_len) {
-            Some(len) => len,
-            None => return ResponseStatus::Error,
-        };
-    }
-    let eof = response::encode_eof_payload(eof_field_count, warnings, status_flags);
-    wire_len = match response::frame_layout(eof.len())
-        .and_then(|layout| wire_len.checked_add(layout.wire_len))
-        .filter(|len| *len <= isize::MAX as usize)
-    {
-        Some(len) => len,
-        None => return ResponseStatus::Error,
-    };
-    let framed_len_i64 = match i64::try_from(wire_len) {
-        Ok(len) => len,
-        Err(_) => return ResponseStatus::Error,
-    };
-
-    let old_len = g.response.batch.len();
-    let new_len = match old_len.checked_add(wire_len) {
-        Some(len) if len <= isize::MAX as usize => len,
-        _ => return ResponseStatus::Error,
-    };
-    if reserve_response_output(&mut g.response.batch, wire_len).is_err() {
-        return ResponseStatus::AllocationFailed;
-    }
-    let first_seq = g.response.next_mysql_seq;
-    g.response.batch.resize(new_len, 0);
-    let next_seq = unsafe {
-        encode_resultset_metadata_run(
-            &mut g.response.batch[old_len..new_len],
-            include_result_header,
-            fields,
-            field_count,
-            eof_field_count,
-            warnings,
-            status_flags,
-            first_seq,
-        )
-    };
-    let next_seq = match next_seq {
-        Some(next_seq) => next_seq,
-        None => {
-            g.response.batch.truncate(old_len);
-            return ResponseStatus::Error;
-        }
-    };
-    g.response.next_mysql_seq = next_seq;
-    unsafe {
-        packet_count.write(semantic_packet_count);
-        framed_len.write(framed_len_i64);
-    }
-    ResponseStatus::Ok
-}
-
-/// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
+/// `connection_handle` is null or a live handle owned by the worker; `framed_len` is
 /// null or valid for one `i64` write.
 pub unsafe fn nio_response_append_result_header(
     connection_handle: *mut NioConnectionHandle,
@@ -619,8 +451,7 @@ pub unsafe fn nio_response_append_result_header(
 }
 
 /// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
+/// `connection_handle` is null or a live handle owned by the worker; `framed_len` is
 /// null or valid for one `i64` write.
 pub unsafe fn nio_response_append_eof(
     connection_handle: *mut NioConnectionHandle,
@@ -635,8 +466,7 @@ pub unsafe fn nio_response_append_eof(
 }
 
 /// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
+/// `connection_handle` is null or a live handle owned by the worker; `framed_len` is
 /// null or valid for one `i64` write.
 pub unsafe fn nio_response_append_prepare_ok(
     connection_handle: *mut NioConnectionHandle,
@@ -653,8 +483,7 @@ pub unsafe fn nio_response_append_prepare_ok(
 }
 
 /// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
+/// `connection_handle` is null or a live handle owned by the worker; `framed_len` is
 /// null or valid for one `i64` write; `sql_state` and `message` have
 /// `sql_state_len` / `message_len` readable bytes for the duration of the call.
 pub unsafe fn nio_response_append_error(
@@ -691,93 +520,7 @@ pub unsafe fn nio_response_append_error(
 }
 
 /// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
-/// null or valid for one `i64` write; `plugin_name` and `scramble` have
-/// `plugin_name_len` / `scramble_len` readable bytes for the duration of the
-/// call.
-pub unsafe fn nio_response_append_auth_switch(
-    connection_handle: *mut NioConnectionHandle,
-    generation: u64,
-    plugin_name: *const c_char,
-    plugin_name_len: i64,
-    scramble: *const c_char,
-    scramble_len: i64,
-    framed_len: *mut i64,
-) -> ResponseStatus {
-    unsafe {
-        append_encoded_response(
-            connection_handle,
-            generation,
-            framed_len,
-            |buffer, len, seq, used, next| {
-                encode_mysql_auth_switch(
-                    buffer,
-                    len,
-                    plugin_name,
-                    plugin_name_len,
-                    scramble,
-                    scramble_len,
-                    seq,
-                    used,
-                    next,
-                )
-            },
-        )
-    }
-}
-
-/// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
-/// null or valid for one `i64` write; `filename` has `filename_len` readable
-/// bytes for the duration of the call.
-pub unsafe fn nio_response_append_local_infile(
-    connection_handle: *mut NioConnectionHandle,
-    generation: u64,
-    filename: *const c_char,
-    filename_len: i64,
-    framed_len: *mut i64,
-) -> ResponseStatus {
-    unsafe {
-        append_encoded_response(
-            connection_handle,
-            generation,
-            framed_len,
-            |buffer, len, seq, used, next| {
-                encode_mysql_local_infile(buffer, len, filename, filename_len, seq, used, next)
-            },
-        )
-    }
-}
-
-/// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
-/// null or valid for one `i64` write; `value` has `value_len` readable bytes
-/// for the duration of the call.
-pub unsafe fn nio_response_append_string(
-    connection_handle: *mut NioConnectionHandle,
-    generation: u64,
-    value: *const c_char,
-    value_len: i64,
-    framed_len: *mut i64,
-) -> ResponseStatus {
-    unsafe {
-        append_encoded_response(
-            connection_handle,
-            generation,
-            framed_len,
-            |buffer, len, seq, used, next| {
-                encode_mysql_string(buffer, len, value, value_len, seq, used, next)
-            },
-        )
-    }
-}
-
-/// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
+/// `connection_handle` is null or a live handle owned by the worker; `framed_len` is
 /// null or valid for one `i64` write; `ok_view` is null or points to a valid
 /// view whose byte views and kv arrays stay readable for the duration of the
 /// call.
@@ -798,8 +541,7 @@ pub unsafe fn nio_response_append_ok(
 }
 
 /// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
+/// `connection_handle` is null or a live handle owned by the worker; `framed_len` is
 /// null or valid for one `i64` write; `field_view` is null or points to a
 /// valid view whose byte views stay readable for the duration of the call.
 pub unsafe fn nio_response_append_field(
@@ -821,8 +563,7 @@ pub unsafe fn nio_response_append_field(
 }
 
 /// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
+/// `connection_handle` is null or a live handle owned by the worker; `framed_len` is
 /// null or valid for one `i64` write; `row_view` is null or points to a valid
 /// view whose `cells` array (`cell_count` entries) and cell byte views stay
 /// readable for the duration of the call.
@@ -838,31 +579,6 @@ pub unsafe fn nio_response_append_row(
             generation,
             framed_len,
             |buffer, len, seq, used, next| encode_mysql_row(buffer, len, row_view, seq, used, next),
-        )
-    }
-}
-
-/// # Safety
-/// `connection_handle` is null or a live handle from
-/// `nio_connection_handle_acquire` with no concurrent release; `framed_len` is
-/// null or valid for one `i64` write; `blob` has `blob_len` readable bytes for
-/// the duration of the call (a blob produced by
-/// `nio_encode_mysql_packed_row_blob`).
-pub unsafe fn nio_response_append_packed_row_blob(
-    connection_handle: *mut NioConnectionHandle,
-    generation: u64,
-    blob: *const c_char,
-    blob_len: i64,
-    framed_len: *mut i64,
-) -> ResponseStatus {
-    unsafe {
-        append_encoded_response(
-            connection_handle,
-            generation,
-            framed_len,
-            |buffer, len, seq, used, next| {
-                frame_mysql_packed_row_blob(buffer, len, blob, blob_len, seq, used, next)
-            },
         )
     }
 }

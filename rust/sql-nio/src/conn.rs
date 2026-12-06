@@ -112,46 +112,8 @@ pub(crate) struct FinishOutcome {
     pub(crate) rejected: bool,
 }
 
-pub(crate) struct PacketBody {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) logical_len: usize,
-}
-
-impl PacketBody {
-    pub(crate) fn new(mut bytes: Vec<u8>) -> Result<Self, ()> {
-        let logical_len = bytes.len();
-        bytes.try_reserve_exact(1).map_err(|_| ())?;
-        bytes.push(0);
-        Ok(Self { bytes, logical_len })
-    }
-
-    pub(crate) fn writable_view(&mut self) -> (*mut c_char, usize) {
-        (self.bytes.as_mut_ptr() as *mut c_char, self.logical_len)
-    }
-
-    pub(crate) fn into_cleared_bytes(mut self) -> Vec<u8> {
-        self.bytes.clear();
-        self.bytes
-    }
-}
-
-pub(crate) struct ActiveRequestBody {
-    pub(crate) generation: u64,
-    pub(crate) body: PacketBody,
-    pub(crate) callback_active: bool,
-    pub(crate) worker_released: bool,
-}
-
-pub(crate) struct MidRequestBody {
-    pub(crate) generation: u64,
-    pub(crate) lease_id: u64,
-    pub(crate) body: PacketBody,
-}
-
-#[derive(Default)]
-pub(crate) struct MidReadSignal {
-    pub(crate) epoch: u64,
-    pub(crate) interrupted_generation: u64,
+pub(crate) struct NioConnectionHandle {
+    pub(crate) conn: Arc<Conn>,
 }
 
 pub(crate) struct ConnInner {
@@ -172,9 +134,6 @@ pub(crate) struct ConnInner {
     pub(crate) inner_buf: Vec<u8>,
     pub(crate) inner_rpos: usize,
     pub(crate) compressed_wire_bytes: u64,
-    pub(crate) mid_request_body: Option<MidRequestBody>,
-    pub(crate) next_mid_request_lease: u64,
-    pub(crate) active_request_body: Option<ActiveRequestBody>,
     pub(crate) initial_body_spare: Vec<u8>,
     pub(crate) req_compressed: bool,
     pub(crate) next_comp_seq: u8,
@@ -230,8 +189,6 @@ pub(crate) struct Conn {
     pub(crate) tls_config: Option<Arc<rustls::ServerConfig>>,
     pub(crate) mu: Mutex<ConnInner>,
     pub(crate) write_done: Condvar,
-    pub(crate) mid_read_signal: Mutex<MidReadSignal>,
-    pub(crate) mid_read_ready: Condvar,
     pub(crate) reg: Arc<Registry>,
     pub(crate) waker: Arc<Waker>,
     pub(crate) reactor_polling: Arc<AtomicBool>,
@@ -241,8 +198,6 @@ pub(crate) struct Conn {
     pub(crate) completions: Arc<Mutex<Vec<QueuedCompletion>>>,
     pub(crate) err: AtomicBool,
     pub(crate) peer_closed: AtomicBool,
-    pub(crate) need_shutdown: AtomicBool,
-    pub(crate) sql_session_bound: AtomicBool,
     pub(crate) max_packet_size: AtomicUsize,
     pub(crate) raw_caps: AtomicU32,
     pub(crate) transport_caps: AtomicU32,
@@ -298,11 +253,6 @@ impl Conn {
         self.request_state.store(0, Ordering::Release);
     }
 
-    pub(crate) fn signal_mid_read(&self) {
-        let mut signal = self.mid_read_signal.lock().unwrap();
-        signal.epoch = signal.epoch.wrapping_add(1);
-        self.mid_read_ready.notify_all();
-    }
 }
 
 pub(crate) fn request_close(conn: &Arc<Conn>) {
@@ -313,14 +263,7 @@ pub(crate) fn request_close(conn: &Arc<Conn>) {
     if first {
         conn.closes.lock().unwrap().push(conn.token);
     }
-    conn.signal_mid_read();
     let _ = conn.waker.wake();
-}
-
-pub(crate) fn publish_shutdown(conn: &Arc<Conn>) {
-    let _gate = conn.request_gate.lock().unwrap();
-    conn.need_shutdown.store(true, Ordering::Release);
-    conn.signal_mid_read();
 }
 
 pub(crate) fn mark_connection_error(conn: &Arc<Conn>) {
@@ -394,61 +337,4 @@ pub(crate) fn consume_input(buf: &mut Vec<u8>, pos: &mut usize, amount: usize) {
     let available = buf.len().saturating_sub(*pos);
     *pos += amount.min(available);
     compact_buf(buf, pos);
-}
-
-/// # Safety
-/// `sess` is a live C++ session pointer.
-pub unsafe fn nio_set_shutdown(sess: *mut ObSqlSockSession, generation: u64) -> c_int {
-    if let Some(conn) = conn_of(sess) {
-        let g = conn.mu.lock().unwrap();
-        let still_owned = match g.final_response {
-            FinalResponseState::Idle => true,
-            FinalResponseState::Staged {
-                generation: staged_generation,
-            } => staged_generation == generation,
-            FinalResponseState::Prepared(_)
-            | FinalResponseState::Committed(_)
-            | FinalResponseState::CompletionQueued(_) => false,
-        };
-        if still_owned && valid_request_generation(&conn, generation) {
-            publish_shutdown(&conn);
-            return 0;
-        }
-    }
-    -1
-}
-
-/// # Safety
-/// `sess` is a live C++ session pointer.
-pub unsafe fn nio_shutdown(sess: *mut ObSqlSockSession) {
-    if let Some(conn) = conn_of(sess) {
-        publish_shutdown(&conn);
-        let mut g = conn.mu.lock().unwrap();
-        send_tls_close_notify_locked(&conn, &mut g);
-        let _ = g.sock.shutdown(std::net::Shutdown::Read);
-        drop(g);
-        cancel_connection_io(&conn);
-    }
-}
-
-/// # Safety
-/// `sess` is a live C++ session pointer.
-pub unsafe fn nio_bind_sql_session(sess: *mut ObSqlSockSession) {
-    if let Some(conn) = conn_of(sess) {
-        conn.max_packet_size
-            .store(MAX_LOGICAL_PAYLOAD, Ordering::Release);
-        conn.sql_session_bound.store(true, Ordering::Release);
-    }
-}
-
-/// # Safety
-/// `sess` is a live C++ session pointer.
-pub unsafe fn nio_release_sql_session(sess: *mut ObSqlSockSession) -> c_int {
-    if let Some(conn) = conn_of_live_or_retired(sess) {
-        conn.sql_session_bound.store(false, Ordering::Release);
-        let _ = conn.waker.wake();
-        0
-    } else {
-        -1
-    }
 }

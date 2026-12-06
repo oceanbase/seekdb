@@ -15,29 +15,15 @@
 //! CXX interface for the reactor and protocol codecs. Request buffers and
 //! connection handles retain their explicit generation/close lifetimes.
 
-use crate::conn::{nio_bind_sql_session, nio_release_sql_session, nio_set_shutdown, nio_shutdown};
 #[cfg(feature = "memory-transport")]
 use crate::memory_transport::{
     memory_close, memory_connect, memory_read, memory_write, MemoryClient,
 };
-use crate::pump::nio_get_tls_session_info;
 #[cfg(feature = "native-network")]
 use crate::native_listener::{native_listener_port, reload_native_listener};
-use crate::registry::{nio_connection_handle_acquire, nio_connection_handle_release};
-use crate::request::{
-    nio_commit_request, nio_interrupt_read, nio_prepare_commit, nio_release_read_packet,
-    nio_wait_one_packet,
-};
-use crate::response_api::{
-    nio_response_append_auth_switch, nio_response_append_eof, nio_response_append_error,
-    nio_response_append_field, nio_response_append_local_infile, nio_response_append_ok,
-    nio_response_append_packed_row_blob, nio_response_append_prepare_ok,
-    nio_response_append_result_header, nio_response_append_resultset_metadata,
-    nio_response_append_row, nio_response_append_string, nio_response_flush,
-};
 use crate::row_encode::nio_encode_mysql_packed_row_blob;
 use crate::stmt_execute::nio_parse_mysql_execute_params;
-use crate::{reactor::NioReactor, registry::NioConnectionHandle};
+use crate::reactor::NioReactor;
 
 #[cxx::bridge(namespace = "oceanbase::nio")]
 pub mod ffi {
@@ -152,25 +138,6 @@ pub mod ffi {
     #[repr(u8)]
     enum CellFlag {
         Negative = 1,
-    }
-
-    #[derive(Clone, Copy)]
-    struct NioTlsStringView {
-        data: *const c_char,
-        len: i64,
-    }
-
-    #[derive(Clone, Copy)]
-    struct NioTlsSessionInfo {
-        tls_active: u8,
-        peer_cert_present: u8,
-        peer_cert_verified: u8,
-        peer_cert_info_valid: u8,
-        reserved: [u8; 4],
-        cipher_name: NioTlsStringView,
-        peer_cert_common_name: NioTlsStringView,
-        peer_cert_issuer: NioTlsStringView,
-        peer_cert_subject: NioTlsStringView,
     }
 
     #[derive(Clone, Copy)]
@@ -305,16 +272,8 @@ pub mod ffi {
         reserved: [u8; 7],
     }
 
-    #[namespace = "oceanbase::obmysql"]
-    unsafe extern "C++" {
-        include!("rust/sql-nio/include/callbacks.h");
-        type ObSqlSockSession;
-
-    }
-
     extern "Rust" {
         type NioReactor;
-        type NioConnectionHandle;
 
         #[cfg(feature = "native-network")]
         fn native_listener_port() -> u16;
@@ -341,18 +300,6 @@ pub mod ffi {
         #[cfg(feature = "memory-transport")]
         unsafe fn memory_close(client: *mut MemoryClient);
 
-        #[cxx_name = "get_tls_session_info"]
-        unsafe fn nio_get_tls_session_info(
-            sess: *mut ObSqlSockSession,
-            generation: u64,
-            out: *mut NioTlsSessionInfo,
-        ) -> i32;
-        #[cxx_name = "connection_handle_acquire"]
-        unsafe fn nio_connection_handle_acquire(
-            sess: *mut ObSqlSockSession,
-        ) -> *mut NioConnectionHandle;
-        #[cxx_name = "connection_handle_release"]
-        unsafe fn nio_connection_handle_release(connection_handle: *mut NioConnectionHandle);
         #[cxx_name = "parse_mysql_execute_params"]
         unsafe fn nio_parse_mysql_execute_params(
             tail: *const c_char,
@@ -366,117 +313,6 @@ pub mod ffi {
             out_capacity: i64,
             out_result: *mut NioMysqlExecuteParseResult,
         ) -> i32;
-        #[cxx_name = "response_append_resultset_metadata"]
-        unsafe fn nio_response_append_resultset_metadata(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            include_result_header: i32,
-            fields: *const NioMysqlFieldView,
-            field_count: i64,
-            eof_field_count: u8,
-            warnings: u16,
-            status_flags: u16,
-            packet_count: *mut i64,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_result_header"]
-        unsafe fn nio_response_append_result_header(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            field_count: u64,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_eof"]
-        unsafe fn nio_response_append_eof(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            field_count: u8,
-            warnings: u16,
-            status_flags: u16,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_prepare_ok"]
-        unsafe fn nio_response_append_prepare_ok(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            statement_id: u32,
-            column_count: u16,
-            parameter_count: u16,
-            warnings: u16,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_error"]
-        unsafe fn nio_response_append_error(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            error_code: u16,
-            sql_state: *const c_char,
-            sql_state_len: i64,
-            message: *const c_char,
-            message_len: i64,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_auth_switch"]
-        unsafe fn nio_response_append_auth_switch(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            plugin_name: *const c_char,
-            plugin_name_len: i64,
-            scramble: *const c_char,
-            scramble_len: i64,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_local_infile"]
-        unsafe fn nio_response_append_local_infile(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            filename: *const c_char,
-            filename_len: i64,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_string"]
-        unsafe fn nio_response_append_string(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            value: *const c_char,
-            value_len: i64,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_ok"]
-        unsafe fn nio_response_append_ok(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            ok_view: *const NioMysqlOkView,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_field"]
-        unsafe fn nio_response_append_field(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            field_view: *const NioMysqlFieldView,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_row"]
-        unsafe fn nio_response_append_row(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            row_view: *const NioMysqlRowView,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_append_packed_row_blob"]
-        unsafe fn nio_response_append_packed_row_blob(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            blob: *const c_char,
-            blob_len: i64,
-            framed_len: *mut i64,
-        ) -> ResponseStatus;
-        #[cxx_name = "response_flush"]
-        unsafe fn nio_response_flush(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            is_final: i32,
-        ) -> ResponseStatus;
         #[cxx_name = "encode_mysql_packed_row_blob"]
         unsafe fn nio_encode_mysql_packed_row_blob(
             buffer: *mut c_char,
@@ -484,39 +320,6 @@ pub mod ffi {
             row_view: *const NioMysqlRowView,
             blob_len: *mut i64,
         ) -> i32;
-        #[cxx_name = "wait_one_packet"]
-        unsafe fn nio_wait_one_packet(
-            sess: *mut ObSqlSockSession,
-            generation: u64,
-            timeout_us: i64,
-            body: *mut *mut c_char,
-            body_len: *mut i64,
-            packet_lease: *mut u64,
-        ) -> i32;
-        #[cxx_name = "interrupt_read"]
-        unsafe fn nio_interrupt_read(sess: *mut ObSqlSockSession, generation: u64) -> i32;
-        #[cxx_name = "release_read_packet"]
-        unsafe fn nio_release_read_packet(
-            sess: *mut ObSqlSockSession,
-            generation: u64,
-            packet_lease: u64,
-        ) -> i32;
-        #[cxx_name = "prepare_commit"]
-        unsafe fn nio_prepare_commit(
-            connection_handle: *mut NioConnectionHandle,
-            generation: u64,
-            auth_outcome: i32,
-        ) -> i32;
-        #[cxx_name = "commit_request"]
-        unsafe fn nio_commit_request(connection_handle: *mut NioConnectionHandle, generation: u64);
-        #[cxx_name = "set_shutdown"]
-        unsafe fn nio_set_shutdown(sess: *mut ObSqlSockSession, generation: u64) -> i32;
-        #[cxx_name = "shutdown"]
-        unsafe fn nio_shutdown(sess: *mut ObSqlSockSession);
-        #[cxx_name = "bind_sql_session"]
-        unsafe fn nio_bind_sql_session(sess: *mut ObSqlSockSession);
-        #[cxx_name = "release_sql_session"]
-        unsafe fn nio_release_sql_session(sess: *mut ObSqlSockSession) -> i32;
     }
 }
 

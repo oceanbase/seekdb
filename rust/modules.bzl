@@ -54,8 +54,6 @@ MODULES = {
     "number-parser": {"bridge": "src/bridge.rs"},
     "sql-nio": {
         "bridge": "src/bridge.rs",
-        "headers": ["include/callbacks.h"],
-        "deps": [":native_sql_headers"],
         "features": FEATURES,
         "platform_cfgs": _CXX_TARGET_OS,
     },

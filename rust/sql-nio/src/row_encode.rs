@@ -307,26 +307,6 @@ pub(crate) fn write_packed_row_blob_header(out: &mut [u8], payload_len: usize) -
     Some(())
 }
 
-pub(crate) fn parse_packed_row_blob(blob: &[u8]) -> Option<&[u8]> {
-    if blob.len() < PACKED_ROW_BLOB_HEADER_LEN
-        || blob[..4] != PACKED_ROW_BLOB_MAGIC
-        || blob[4] != PACKED_ROW_BLOB_VERSION
-        || blob[5] != 0
-        || u16::from_le_bytes(blob[6..8].try_into().ok()?) as usize != PACKED_ROW_BLOB_HEADER_LEN
-    {
-        return None;
-    }
-    let payload_len = usize::try_from(u64::from_le_bytes(blob[8..16].try_into().ok()?)).ok()?;
-    if payload_len == 0 || payload_len > MAX_LOGICAL_PAYLOAD {
-        return None;
-    }
-    let blob_len = PACKED_ROW_BLOB_HEADER_LEN.checked_add(payload_len)?;
-    if blob_len != blob.len() {
-        return None;
-    }
-    Some(&blob[PACKED_ROW_BLOB_HEADER_LEN..])
-}
-
 /// # Safety
 ///
 /// The output pointer contract is the standard response-encoder contract.
@@ -367,109 +347,6 @@ pub(crate) unsafe fn encode_mysql_error(
                 let sql_state: &[u8; 5] = sql_state.try_into().ok()?;
                 let message = ffi_bytes(message, message_len);
                 response::encode_error_payload(error_code, sql_state, message, out)
-            },
-        )
-    }
-}
-
-/// # Safety
-///
-/// The pointer contract is the same as [`encode_mysql_error`].
-pub(crate) unsafe fn encode_mysql_auth_switch(
-    buffer: *mut c_char,
-    buffer_len: i64,
-    plugin_name: *const c_char,
-    plugin_name_len: i64,
-    scramble: *const c_char,
-    scramble_len: i64,
-    first_seq: u8,
-    framed_len: *mut i64,
-    next_seq: *mut u8,
-) -> c_int {
-    unsafe { clear_framed_len(framed_len) };
-    let plugin_name_len = plugin_name_len as usize;
-    let scramble_len = scramble_len as usize;
-    let payload_len = match response::auth_switch_payload_len(plugin_name_len, scramble_len) {
-        Some(payload_len) => payload_len,
-        None => return NIO_FRAME_ERROR,
-    };
-    unsafe {
-        encode_mysql_generated_payload(
-            buffer,
-            buffer_len,
-            payload_len,
-            first_seq,
-            framed_len,
-            next_seq,
-            |out| {
-                let plugin_name = ffi_bytes(plugin_name, plugin_name_len);
-                let scramble = ffi_bytes(scramble, scramble_len);
-                response::encode_auth_switch_payload(plugin_name, scramble, out)
-            },
-        )
-    }
-}
-
-/// # Safety
-///
-/// The pointer contract is the same as [`encode_mysql_error`].
-pub(crate) unsafe fn encode_mysql_local_infile(
-    buffer: *mut c_char,
-    buffer_len: i64,
-    filename: *const c_char,
-    filename_len: i64,
-    first_seq: u8,
-    framed_len: *mut i64,
-    next_seq: *mut u8,
-) -> c_int {
-    unsafe { clear_framed_len(framed_len) };
-    let filename_len = filename_len as usize;
-    let payload_len = match response::local_infile_payload_len(filename_len) {
-        Some(payload_len) => payload_len,
-        None => return NIO_FRAME_ERROR,
-    };
-    unsafe {
-        encode_mysql_generated_payload(
-            buffer,
-            buffer_len,
-            payload_len,
-            first_seq,
-            framed_len,
-            next_seq,
-            |out| {
-                let filename = ffi_bytes(filename, filename_len);
-                response::encode_local_infile_payload(filename, out)
-            },
-        )
-    }
-}
-
-/// # Safety
-///
-/// The pointer contract is the same as [`encode_mysql_error`].
-pub(crate) unsafe fn encode_mysql_string(
-    buffer: *mut c_char,
-    buffer_len: i64,
-    value: *const c_char,
-    value_len: i64,
-    first_seq: u8,
-    framed_len: *mut i64,
-    next_seq: *mut u8,
-) -> c_int {
-    unsafe { clear_framed_len(framed_len) };
-    let value_len = value_len as usize;
-    unsafe {
-        encode_mysql_generated_payload(
-            buffer,
-            buffer_len,
-            value_len,
-            first_seq,
-            framed_len,
-            next_seq,
-            |out| {
-                let value = ffi_bytes(value, value_len);
-                out.copy_from_slice(value);
-                Some(value_len)
             },
         )
     }
@@ -609,41 +486,6 @@ pub(crate) unsafe fn encode_mysql_row(
                     |index| ffi_mysql_row_cell(view.cells, index),
                     out,
                 )
-            },
-        )
-    }
-}
-
-/// # Safety
-///
-/// A non-empty `blob` must be readable for this call and must not overlap
-/// `buffer`. Output pointers follow the standard response-encoder contract.
-pub(crate) unsafe fn frame_mysql_packed_row_blob(
-    buffer: *mut c_char,
-    buffer_len: i64,
-    blob: *const c_char,
-    blob_len: i64,
-    first_seq: u8,
-    framed_len: *mut i64,
-    next_seq: *mut u8,
-) -> c_int {
-    unsafe { clear_framed_len(framed_len) };
-    let blob = unsafe { ffi_bytes(blob, blob_len as usize) };
-    let payload = match parse_packed_row_blob(blob) {
-        Some(payload) => payload,
-        None => return NIO_FRAME_ERROR,
-    };
-    unsafe {
-        encode_mysql_generated_payload(
-            buffer,
-            buffer_len,
-            payload.len(),
-            first_seq,
-            framed_len,
-            next_seq,
-            |out| {
-                out.copy_from_slice(payload);
-                Some(payload.len())
             },
         )
     }

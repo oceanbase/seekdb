@@ -20,9 +20,13 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+#[cfg(feature = "memory-transport")]
+use std::sync::Weak;
+use std::time::Duration;
+#[cfg(any(test, feature = "memory-transport"))]
+use std::time::Instant;
 
 #[cfg(feature = "native-network")]
 use mio::net::{TcpListener, TcpStream};
@@ -66,7 +70,6 @@ mod platform_stack;
 mod pump;
 mod reactor;
 pub use reactor::{NativeListenerOptions, NioReactor};
-mod registry;
 mod request;
 mod response;
 mod response_api;
@@ -91,13 +94,11 @@ pub(crate) use crate::bridge::ffi::{
     NioGreetingInfo,
     NioMysqlCellView, NioMysqlCommandField, NioMysqlCommandView,
     NioMysqlFieldView, NioMysqlKvView, NioMysqlOkView, NioMysqlRowView,
-    NioTlsSessionInfo, NioTlsStringView, ObSqlSockSession,
 };
 pub(crate) use crate::bridge::*;
 
 pub(crate) use crate::conn::*;
 pub(crate) use crate::pump::*;
-pub(crate) use crate::registry::*;
 pub(crate) use crate::request::*;
 pub(crate) use crate::response_api::*;
 pub(crate) use crate::row_encode::*;

@@ -5,7 +5,7 @@ load(":features.bzl", "FEATURES")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
-exports_files(["src/bridge.rs","include/callbacks.h"], visibility = ["//rust:__pkg__"])
+exports_files(["src/bridge.rs"], visibility = ["//rust:__pkg__"])
 
 extract_cargo_lints(
     name = "lints",

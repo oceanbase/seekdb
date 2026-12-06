@@ -25,7 +25,6 @@ pub(crate) struct TlsSession {
     pub(crate) handshake_bytes: usize,
     pub(crate) close_notify_sent: bool,
     pub(crate) peer_cert_info: Option<PeerCertificateInfo>,
-    pub(crate) cipher_name: Option<Vec<u8>>,
 }
 
 impl TlsSession {
@@ -38,7 +37,6 @@ impl TlsSession {
             handshake_bytes: 0,
             close_notify_sent: false,
             peer_cert_info: None,
-            cipher_name: None,
         }))
     }
 

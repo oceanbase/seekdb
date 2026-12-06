@@ -31,7 +31,7 @@ use crate::native_dispatch::{
 };
 use crate::platform_stack::{stack_bounds, NativeStackBounds};
 use crate::{
-    begin_worker_request, mark_connection_error, nio_commit_request, nio_prepare_commit,
+    begin_worker_request, commit_response, mark_connection_error, prepare_response,
     nio_response_flush, request_close, Conn, DecodedPacket, NioConnectionHandle,
     NIO_AUTH_NO_CHANGE,
 };
@@ -488,9 +488,8 @@ fn complete(handle: &NioConnectionHandle, generation: u64, action: NativeCommand
             }
         }
     }
-    let prepared = unsafe { nio_prepare_commit(raw, generation, auth) };
-    if prepared == 0 {
-        unsafe { nio_commit_request(raw, generation) };
+    if prepare_response(handle, generation, auth) == 0 {
+        commit_response(handle, generation);
     } else {
         mark_connection_error(&handle.conn);
     }
