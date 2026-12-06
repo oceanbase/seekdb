@@ -25,9 +25,6 @@ use crate::native_dispatch::dispatch_native_command;
 #[cfg(feature = "native-network")]
 use crate::native_listener::{native_listener_port, reload_native_listener};
 use crate::wire_diagnostics::native_result_code;
-use crate::reactor::{
-    nio_get_bound_tcp_port, nio_start, nio_stop, nio_update_tcp_keepalive_params, nio_wait_destroy,
-};
 use crate::registry::{nio_connection_handle_acquire, nio_connection_handle_release};
 use crate::request::{
     nio_commit_request, nio_interrupt_read, nio_prepare_commit, nio_release_read_packet,
@@ -169,39 +166,6 @@ pub mod ffi {
     #[repr(u8)]
     enum CellFlag {
         Negative = 1,
-    }
-
-    #[repr(i32)]
-    enum StartStatus {
-        Ok = 0,
-        Einval = 1,
-        Eaddr = 3,
-        Ecallbacks = 4,
-        Eio = 5,
-        Etls = 6,
-    }
-
-    #[repr(i32)]
-    enum PacketKind {
-        Login = 1,
-        Command = 2,
-        AuthSwitchResponse = 3,
-    }
-
-    #[repr(u8)]
-    enum TlsVersion {
-        None = 0,
-        Tlsv12 = 3,
-        Tlsv13 = 4,
-    }
-
-    #[derive(Clone, Copy)]
-    struct NioTlsConfig {
-        ca_file: *const c_char,
-        cert_file: *const c_char,
-        key_file: *const c_char,
-        min_tls_version: u8,
-        reserved: [u8; 7],
     }
 
     #[derive(Clone, Copy)]
@@ -391,7 +355,6 @@ pub mod ffi {
     #[namespace = "oceanbase::obmysql"]
     unsafe extern "C++" {
         include!("rust/sql-nio/include/callbacks.h");
-        type ObSqlSockHandler;
         type ObSqlSockSession;
 
     }
@@ -613,31 +576,6 @@ pub mod ffi {
         unsafe fn nio_bind_sql_session(sess: *mut ObSqlSockSession);
         #[cxx_name = "release_sql_session"]
         unsafe fn nio_release_sql_session(sess: *mut ObSqlSockSession) -> i32;
-        #[cxx_name = "start"]
-        unsafe fn nio_start(
-            addr: *const c_char,
-            handler: *mut ObSqlSockHandler,
-            session_size: usize,
-            thread_count: usize,
-            tls: *const NioTlsConfig,
-            out_err: *mut i32,
-            disable_tcp: i32,
-            invited_common_names: &[u8],
-        ) -> *mut NioReactor;
-        #[cxx_name = "get_bound_tcp_port"]
-        unsafe fn nio_get_bound_tcp_port(reactor: *const NioReactor) -> u32;
-        #[cxx_name = "update_tcp_keepalive_params"]
-        unsafe fn nio_update_tcp_keepalive_params(
-            reactor: *mut NioReactor,
-            enabled: i32,
-            idle: u32,
-            interval: u32,
-            count: u32,
-        ) -> i32;
-        #[cxx_name = "stop"]
-        unsafe fn nio_stop(reactor: *mut NioReactor);
-        #[cxx_name = "wait_destroy"]
-        unsafe fn nio_wait_destroy(reactor: *mut NioReactor);
     }
 }
 
@@ -702,14 +640,6 @@ pub(crate) const NIO_MYSQL_CELL_TIME: u8 = ffi::CellKind::Time.repr;
 pub(crate) const NIO_MYSQL_CELL_BIT: u8 = ffi::CellKind::Bit.repr;
 pub(crate) const NIO_MYSQL_CELL_LEGACY_LENENC_NULL: u8 = ffi::CellKind::LegacyLenencNull.repr;
 pub(crate) const NIO_MYSQL_CELL_TIME_NEGATIVE: u8 = ffi::CellFlag::Negative.repr;
-pub(crate) const NIO_START_OK: i32 = ffi::StartStatus::Ok.repr;
-pub(crate) const NIO_START_EINVAL: i32 = ffi::StartStatus::Einval.repr;
-pub(crate) const NIO_START_EADDR: i32 = ffi::StartStatus::Eaddr.repr;
-pub(crate) const NIO_START_EIO: i32 = ffi::StartStatus::Eio.repr;
-pub(crate) const NIO_START_ETLS: i32 = ffi::StartStatus::Etls.repr;
-#[cfg(feature = "native-network")]
-pub(crate) const NIO_TLS_MIN_TLSV1_3: u8 = ffi::TlsVersion::Tlsv13.repr;
-
 impl ffi::NioGreetingInfo {
     pub(crate) fn zeroed() -> Self {
         Self {

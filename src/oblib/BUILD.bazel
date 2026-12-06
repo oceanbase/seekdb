@@ -552,8 +552,6 @@ cc_library(
         "rpc/obmysql/ob_mysql_packet.h",
         "rpc/obmysql/ob_mysql_row.h",
         "rpc/obmysql/ob_mysql_util.h",
-        "rpc/obmysql/ob_sql_nio_server.h",
-        "rpc/obmysql/ob_sql_sock_handler.h",
         "rpc/obmysql/ob_sql_sock_session.h",
         "rpc/obmysql/obsm_struct.h",
         "rpc/obmysql/packet/ompk_auth_switch.h",

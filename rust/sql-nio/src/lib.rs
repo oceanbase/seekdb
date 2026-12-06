@@ -15,7 +15,7 @@
 #![deny(improper_ctypes_definitions)]
 
 use std::collections::{HashMap, TryReserveError};
-use std::ffi::{c_char, c_int, CStr};
+use std::ffi::{c_char, c_int};
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -103,8 +103,8 @@ use crate::packet::{
 pub(crate) use crate::bridge::ffi::{
     NioGreetingInfo,
     NioLoginAttr, NioLoginView, NioMysqlCellView, NioMysqlCommandField, NioMysqlCommandView,
-    NioMysqlFieldView, NioMysqlKvView, NioMysqlOkView, NioMysqlRowView, NioTlsConfig,
-    NioTlsSessionInfo, NioTlsStringView, ObSqlSockHandler, ObSqlSockSession,
+    NioMysqlFieldView, NioMysqlKvView, NioMysqlOkView, NioMysqlRowView,
+    NioTlsSessionInfo, NioTlsStringView, ObSqlSockSession,
 };
 pub(crate) use crate::bridge::*;
 

@@ -30,7 +30,6 @@
 #include "data_plane/report/ob_i_disk_report.h"
 #include "observer/ob_server.h"
 #include "ob_server_runtime.h"
-#include "rpc/obmysql/ob_sql_nio_server.h"
 #include "share/schema/ob_schema_runtime_service.h"
 #include "sql/dtl/ob_dtl_fc_server.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"   // ObSharedMemAllocMgr

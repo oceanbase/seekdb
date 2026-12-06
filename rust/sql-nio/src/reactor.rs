@@ -883,25 +883,6 @@ fn bind_tcp_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
 }
 
 #[cfg(feature = "native-network")]
-fn legacy_tls_server_config(
-    tls: &NioTlsConfig,
-) -> Result<Arc<rustls::ServerConfig>, Box<dyn std::error::Error>> {
-    let path_of = |p: *const c_char| -> Result<&std::path::Path, Box<dyn std::error::Error>> {
-        if p.is_null() {
-            return Err("required TLS path is null".into());
-        }
-        Ok(Path::new(unsafe { CStr::from_ptr(p) }.to_str()?))
-    };
-
-    build_tls_server_config(
-        path_of(tls.cert_file)?,
-        path_of(tls.key_file)?,
-        (!tls.ca_file.is_null()).then(|| path_of(tls.ca_file)).transpose()?,
-        tls.min_tls_version == NIO_TLS_MIN_TLSV1_3,
-    )
-}
-
-#[cfg(feature = "native-network")]
 pub(crate) fn build_tls_server_config(
     certificate: &Path,
     private_key: &Path,
@@ -936,112 +917,6 @@ pub(crate) fn build_tls_server_config(
         builder.with_no_client_auth()
     };
     Ok(Arc::new(builder.with_single_cert(certs, key)?))
-}
-
-fn write_start_err(out_err: *mut i32, reason: i32) {
-    if !out_err.is_null() {
-        unsafe { *out_err = reason };
-    }
-}
-
-/// # Safety
-/// `addr` is a valid C string. `out_err` is null or points to writable i32 storage.
-pub unsafe fn nio_start(
-    addr: *const c_char,
-    _handler: *mut ObSqlSockHandler,
-    _session_size: usize,
-    thread_count: usize,
-    tls: *const NioTlsConfig,
-    out_err: *mut i32,
-    disable_tcp: c_int,
-    invited_common_names: &[u8],
-) -> *mut NioReactor {
-    unsafe {
-        nio_start_in_dir(
-            addr,
-            thread_count,
-            tls,
-            out_err,
-            disable_tcp,
-            invited_common_names,
-            Path::new(LOCAL_RUN_DIR),
-        )
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn nio_start_in_dir(
-    addr: *const c_char,
-    thread_count: usize,
-    tls: *const NioTlsConfig,
-    out_err: *mut i32,
-    disable_tcp: c_int,
-    invited_common_names: &[u8],
-    local_run_dir: &Path,
-) -> *mut NioReactor {
-    if addr.is_null()
-        || !(1..=MAX_IO_THREADS).contains(&thread_count)
-        || !matches!(disable_tcp, 0 | 1)
-    {
-        write_start_err(out_err, NIO_START_EINVAL);
-        return std::ptr::null_mut();
-    }
-    #[cfg(feature = "memory-transport")]
-    let tls_config = {
-        if !tls.is_null() || disable_tcp != 1 {
-            write_start_err(
-                out_err,
-                if !tls.is_null() {
-                    NIO_START_ETLS
-                } else {
-                    NIO_START_EINVAL
-                },
-            );
-            return std::ptr::null_mut();
-        }
-        None
-    };
-    #[cfg(feature = "native-network")]
-    let tls_config = match unsafe { tls.as_ref() } {
-        None => None,
-        Some(tls) => match legacy_tls_server_config(tls) {
-            Ok(cfg) => Some(cfg),
-            Err(err) => {
-                eprintln!("sql-nio: TLS config rejected: {err}");
-                write_start_err(out_err, NIO_START_ETLS);
-                return std::ptr::null_mut();
-            }
-        },
-    };
-    let addr: SocketAddr = match unsafe { CStr::from_ptr(addr) }
-        .to_str()
-        .ok()
-        .and_then(|s| s.parse().ok())
-    {
-        Some(a) => a,
-        None => {
-            write_start_err(out_err, NIO_START_EADDR);
-            return std::ptr::null_mut();
-        }
-    };
-    let started = NioReactor::bind_native(NativeListenerOptions {
-        listen_addr: (disable_tcp == 0).then_some(addr),
-        run_directory: local_run_dir,
-        io_threads: thread_count,
-        tls_config,
-        invited_common_names,
-    });
-    match started {
-        Ok(reactor) => {
-            write_start_err(out_err, NIO_START_OK);
-            Box::into_raw(Box::new(reactor))
-        }
-        Err(error) => {
-            eprintln!("sql-nio: listener start failed: {error}");
-            write_start_err(out_err, NIO_START_EIO);
-            std::ptr::null_mut()
-        }
-    }
 }
 
 struct ReactorOptions<'a> {
@@ -1361,54 +1236,6 @@ fn start_reactors(options: ReactorOptions<'_>) -> std::io::Result<NioReactor> {
         #[cfg(feature = "memory-transport")]
         next_memory_peer: AtomicUsize::new(0),
     })
-}
-
-/// # Safety
-/// `reactor` is null or a live handle.
-pub unsafe fn nio_get_bound_tcp_port(reactor: *const NioReactor) -> u32 {
-    unsafe { reactor.as_ref() }
-        .and_then(NioReactor::bound_tcp_port)
-        .map_or(0, u32::from)
-}
-
-/// # Safety
-/// `reactor` is null or a live handle.
-pub unsafe fn nio_update_tcp_keepalive_params(
-    reactor: *mut NioReactor,
-    enabled: c_int,
-    idle: u32,
-    interval: u32,
-    count: u32,
-) -> c_int {
-    let Some(reactor) = (unsafe { reactor.as_ref() }) else {
-        return -1;
-    };
-    if !matches!(enabled, 0 | 1) || (enabled == 1 && (idle == 0 || interval == 0 || count == 0)) {
-        return -1;
-    }
-    reactor.set_keepalive(TcpKeepaliveConfig {
-        enabled: enabled == 1,
-        idle,
-        interval,
-        count,
-    });
-    0
-}
-
-/// # Safety
-/// `reactor` is null or a live handle.
-pub unsafe fn nio_stop(reactor: *mut NioReactor) {
-    if let Some(reactor) = unsafe { reactor.as_ref() } {
-        reactor.request_shutdown();
-    }
-}
-
-/// # Safety
-/// `reactor` is null or a live handle, used once.
-pub unsafe fn nio_wait_destroy(reactor: *mut NioReactor) {
-    if !reactor.is_null() {
-        drop(unsafe { Box::from_raw(reactor) });
-    }
 }
 
 #[cfg(test)]

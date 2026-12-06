@@ -19,7 +19,6 @@
 
 namespace oceanbase {
 namespace obmysql {
-class ObSqlSockHandler;
 class ObSqlSockSession;
 } // namespace obmysql
 } // namespace oceanbase
