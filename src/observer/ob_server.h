@@ -32,6 +32,7 @@
 #include "share/storage/local_store.h"
 #include "sql/das/ob_data_access_service.h"
 #include "sql/engine/px/ob_ddl_slice_store.h"
+#include "sql/session/ob_sql_session_mgr.h"
 #include "sql/session/ob_user_resource_mgr.h"
 #include "data_plane/ob_i_memory_pressure_service.h"
 
