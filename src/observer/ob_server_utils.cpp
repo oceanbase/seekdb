@@ -69,7 +69,7 @@ int read_storage_volumes(StorageVolumes &volumes)
       ob_get_disk_space_utf8(redo, volumes.redo_total, volumes.redo_available) != 0 ||
       ob_get_filesystem_id_utf8(data, data_id) != 0 ||
       ob_get_filesystem_id_utf8(redo, redo_id) != 0) {
-    LOG_ERROR("failed to read startup storage volumes", K(data), K(redo), K(errno));
+    LOG_ERROR_RET(OB_ERR_UNEXPECTED, "failed to read startup storage volumes", K(data), K(redo), K(errno));
     return OB_ERR_UNEXPECTED;
   }
   volumes.shared = data_id == redo_id;
@@ -88,16 +88,18 @@ int apply_startup_budget(const StorageVolumes &volumes, bool redo,
   const auto plan = storage_io::plan_startup_capacity(
       redo, total, available, volumes.shared, requested, requested_percentage, minimum_redo);
   if (plan.status == storage_io::StartupCapacityStatus::RedoTooSmall) {
-    LOG_ERROR("automatic log disk size is below minimum",
-              K(total), K(available), K(requested_percentage), K(minimum_redo));
+    LOG_ERROR_RET(OB_SERVER_OUTOF_DISK_SPACE, "automatic log disk size is below minimum",
+                  K(total), K(available), K(requested_percentage), K(minimum_redo));
     return OB_SERVER_OUTOF_DISK_SPACE;
   }
   if (plan.status != storage_io::StartupCapacityStatus::Ready) {
-    LOG_ERROR("invalid startup capacity", K(redo), K(total), K(available), K(requested_percentage));
+    LOG_ERROR_RET(OB_INVALID_ARGUMENT, "invalid startup capacity",
+                  K(redo), K(total), K(available), K(requested_percentage));
     return OB_INVALID_ARGUMENT;
   }
   if (plan.bytes > total) {
-    LOG_WARN("disk size is greater than total disk space", K(redo), K(total), K(requested));
+    LOG_WARN_RET(OB_SERVER_OUTOF_DISK_SPACE, "disk size is greater than total disk space",
+                 K(redo), K(total), K(requested));
   }
   bytes = plan.bytes;
   percentage = plan.percent;
