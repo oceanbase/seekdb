@@ -651,11 +651,6 @@ void ObServerRuntimeController::stop_runtime_()
   } else {
     runtime_->stop();
     runtime_active_ = false;
-    if (auto *sessions = ::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>();
-        OB_NOT_NULL(sessions)) {
-      if (OB_FAIL(sessions->kill_all_sessions(true))) {
-      }
-    }
   }
 }
 
@@ -1353,9 +1348,6 @@ void ObServer::obs_wait_modules()
   server_module_wait_default(mods_trans_service_);
   server_module_wait_default(mods_shared_mem_alloc_mgr_);
   storage::mds::ObMdsService::server_module_wait(mods_mds_service_);
-  if (OB_NOT_NULL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>())) {
-    ::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->wait_sessions_drained();
-  }
   ObSharedTimer::server_module_wait(mods_shared_timer_);
 }
 

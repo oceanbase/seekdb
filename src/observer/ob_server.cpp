@@ -1656,10 +1656,6 @@ int ObServer::init_sql()
 
   LOG_INFO("init sql");
   if (OB_FAIL(session_mgr_.init())) {
-  } else if (OB_FAIL(server_gtimer_.schedule(session_mgr_,
-                                             ObSQLSessionMgr::SCHEDULE_PERIOD, true))) {
-  } else {
-    LOG_INFO("init sql session mgr done");
   }
 
   if (OB_SUCC(ret)) {
