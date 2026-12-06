@@ -336,6 +336,26 @@ impl<'sql> OperandInput<'sql> {
         if depth >= MAX_EXPRESSION_DEPTH {
             return None;
         }
+        if let Some(signs) = node.numeric_signs() {
+            use sql_parser::UnaryOperand;
+            let operand = match signs.operand {
+                UnaryOperand::Resolve(operand) => Self::read_nested(operand, context, arithmetic_precision, depth + 1)?,
+                UnaryOperand::MinimumInteger(span) => {
+                    let length = i16::try_from(span.len()).ok()?;
+                    Self::Constant(Expression::SignedInteger {
+                        value: i64::MIN,
+                        length,
+                        precision: crate::integral_literal_precision(
+                            length, context.infer_decimal_integer, arithmetic_precision, context.min_integer_precision,
+                        ),
+                    })
+                }
+                UnaryOperand::Literal { kind, integer, text } => Self::Constant(
+                    numeric_literal(kind, integer, text, context, arithmetic_precision)?,
+                ),
+            };
+            return Some(Self::NumericSigns(Box::new(operand), signs.negations));
+        }
         if let Some((mode, columns, search)) = node.match_against() {
             use sql_parser::FulltextMode;
             if !matches!(mode, FulltextMode::Natural | FulltextMode::Boolean | FulltextMode::Phrase) {
@@ -502,31 +522,7 @@ impl<'sql> OperandInput<'sql> {
     }
 
     pub(crate) fn read_array_operand(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
-        use sql_parser::UnaryOperand;
-        if let Some(element) = Self::read_nested(node, context, false, depth) {
-            return Some(element);
-        }
-        if depth >= MAX_EXPRESSION_DEPTH {
-            return None;
-        }
-        let signs = node.numeric_signs()?;
-        let operand = match signs.operand {
-            UnaryOperand::Resolve(node) => Self::read_array_operand(node, context, depth + 1)?,
-            UnaryOperand::MinimumInteger(span) => {
-                let length = i16::try_from(span.len()).ok()?;
-                Self::Constant(Expression::SignedInteger {
-                    value: i64::MIN,
-                    length,
-                    precision: crate::integral_literal_precision(
-                        length, context.infer_decimal_integer, false, context.min_integer_precision,
-                    ),
-                })
-            }
-            UnaryOperand::Literal { kind, integer, text } => Self::Constant(
-                numeric_literal(kind, integer, text, context, false)?,
-            ),
-        };
-        Some(Self::NumericSigns(Box::new(operand), signs.negations))
+        Self::read_nested(node, context, false, depth)
     }
 
     pub(crate) fn is_constant(&self) -> bool {

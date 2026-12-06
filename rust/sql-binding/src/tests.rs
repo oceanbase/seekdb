@@ -25,6 +25,33 @@ use std::convert::Infallible;
 struct TestCatalog;
 
 #[test]
+fn native_signed_arithmetic_lowers_literals_at_smallint_boundary() {
+    let sql = b"SELECT -32768, -32767-1, 8+1 FROM db.tab";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        .unwrap().unwrap();
+    let mut lowering = crate::native_program::Lowering::new(&[]);
+    let roots = query.projection.iter().map(|item| {
+        lowering.expression(&item.expression).unwrap_or_else(|error| {
+            let ty = item.expression.scalar_type().unwrap();
+            let kind = match ty.scalar {
+                ScalarType::Integer(Signed(_)) => "signed",
+                ScalarType::Integer(Unsigned(_)) => "unsigned",
+                ScalarType::Decimal => "decimal",
+                ScalarType::CompactDecimal => "compact decimal",
+                _ => "other",
+            };
+            panic!("{} {kind} {} {}: {error:?}", String::from_utf8_lossy(&item.display_name),
+                ty.precision, ty.scale);
+        })
+    }).collect::<Vec<_>>();
+    let program = lowering.finish().unwrap();
+    let values = roots.into_iter().map(|root| program.evaluate(root, &[]).unwrap()).collect::<Vec<_>>();
+    assert_eq!(values, [sql_scalar::Value::Signed(-32768), sql_scalar::Value::Signed(-32768),
+        sql_scalar::Value::Signed(9)]);
+}
+
+#[test]
 fn round_binds_scientific_literals_and_floating_division() {
     for sql in [
         b"SELECT ROUND(1e0/(1e0+id),8) FROM db.tab".as_slice(),
