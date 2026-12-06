@@ -330,10 +330,8 @@ private:
 template <typename Work>
 int with_core_transaction(bool read_only, Work work)
 {
-#if defined(__linux__) && !defined(__ANDROID__)
   // The core helpers can take multiple snapshots within their transaction.
   const auto snapshot_pin = table_access::reserve_storage_snapshot();
-#endif
   PhysicalCoreTransaction tx;
   int ret = tx.start(read_only);
   if (ret == OB_SUCCESS) {
@@ -1425,17 +1423,13 @@ static int read_catalog_snapshot(transaction::ObTxDesc &tx, int64_t deadline, tr
 int with_catalog_statement(transaction::ObTxDesc &tx, int64_t deadline,
     const std::function<int(table_access::EngineStatement &)> &work)
 {
-#if defined(__linux__) && !defined(__ANDROID__)
   auto snapshot_pin = table_access::reserve_storage_snapshot();
-#endif
   transaction::ObTxReadSnapshot snapshot;
   int ret = read_catalog_snapshot(tx, deadline, snapshot);
   if (ret == OB_SUCCESS) {
-#if defined(__linux__) && !defined(__ANDROID__)
     if (snapshot.version().is_valid() && !snapshot.version().is_min() && !snapshot.version().is_max()) {
       snapshot_pin->set_snapshot(snapshot.version().get_val_for_tx());
     }
-#endif
     bool touched_storage = false;
     table_access::EngineStatement statement(
         tx, snapshot, deadline, touched_storage, table_access::EngineStatement::Snapshot::ReadCommitted);
@@ -1541,9 +1535,7 @@ struct EngineTransaction::State
   transaction::ObTxReadSnapshot snapshot;
   transaction::ObTxSEQ savepoint;
   bool touched_storage = false;
-#if defined(__linux__) && !defined(__ANDROID__)
   std::optional<rust::Box<SnapshotPin>> snapshot_pin;
-#endif
   std::optional<EngineStatement> statement;
 };
 
@@ -1585,25 +1577,19 @@ int32_t EngineTransaction::refresh_statement() noexcept
 {
   auto &state = *state_;
   state.statement.reset();
-#if defined(__linux__) && !defined(__ANDROID__)
   state.snapshot_pin.emplace(reserve_storage_snapshot());
-#endif
   state.snapshot.reset();
   state.touched_storage = false;
   auto &owner = state.owner;
   const int ret = owner.read_snapshot(state.snapshot);
   if (ret == OB_SUCCESS) {
-#if defined(__linux__) && !defined(__ANDROID__)
     const auto &version = state.snapshot.version();
     if (version.is_valid() && !version.is_min() && !version.is_max()) {
       (*state.snapshot_pin)->set_snapshot(version.get_val_for_tx());
     }
-#endif
     state.statement.emplace(owner.tx(), state.snapshot, owner.deadline(), state.touched_storage);
-#if defined(__linux__) && !defined(__ANDROID__)
   } else {
     state.snapshot_pin.reset();
-#endif
   }
   return ret;
 }
@@ -1617,9 +1603,7 @@ int32_t EngineTransaction::start_savepoint_statement() noexcept
   }
   if (OB_FAIL(ret)) {
     state.statement.reset();
-#if defined(__linux__) && !defined(__ANDROID__)
     state.snapshot_pin.reset();
-#endif
   }
   return ret;
 }
@@ -1629,9 +1613,7 @@ int32_t EngineTransaction::finish_savepoint_statement(bool succeeded) noexcept
   auto &state = *state_;
   const int ret = !succeeded && state.touched_storage ? state.owner.rollback_to_savepoint(state.savepoint) : OB_SUCCESS;
   state.statement.reset();
-#if defined(__linux__) && !defined(__ANDROID__)
   state.snapshot_pin.reset();
-#endif
   return ret;
 }
 
@@ -1649,9 +1631,7 @@ int32_t install_transaction(TransactionSlot &slot, rust::Box<WriteTransaction> o
 int32_t EngineTransaction::finish(bool commit) noexcept
 {
   state_->statement.reset();
-#if defined(__linux__) && !defined(__ANDROID__)
   state_->snapshot_pin.reset();
-#endif
   return state_->owner.finish(commit);
 }
 

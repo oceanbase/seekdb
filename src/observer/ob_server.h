@@ -36,9 +36,6 @@
 #include "sql/session/ob_user_resource_mgr.h"
 #include "data_plane/ob_i_memory_pressure_service.h"
 
-#if !defined(__linux__) || defined(__ANDROID__)
-#include "pl/ob_pl.h"
-#endif
 
 
 #include "rootserver/ob_local_management_service.h"
@@ -58,16 +55,10 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_schema_publish_signal.h"
 
-#if !defined(__linux__) || defined(__ANDROID__)
-#include "observer/virtual_table/ob_virtual_data_access_service.h"
-#endif
 
 #include "observer/ob_signal_handle.h"
 #include "observer/ob_internal_table_refresh_adapter.h"
 #include "observer/ob_ls_runtime_adapter.h"
-#if !defined(__linux__) || defined(__ANDROID__)
-#include "observer/ob_srv_network_frame.h"
-#endif
 #include "observer/ob_service.h"
 #include "observer/ob_server_reload_config.h"
 #include "storage/meta_store/ob_startup_accel_task_handler.h"
@@ -284,13 +275,6 @@ public:
   const common::ObAddr &get_self() const { return self_addr_; }
   const ObGlobalContext &get_gctx() const { return gctx_; }
   ObGlobalContext &get_gctx() { return gctx_; }
-#if !defined(__linux__) || defined(__ANDROID__)
-  rpc::frame::ObReqTranslator &get_task_translator()
-  {
-    return net_frame_.get_xlator();
-  }
-  ObSrvNetworkFrame& get_net_frame() { return net_frame_; }
-#endif
 
   int reload_config();
   bool is_log_dir_empty() const { return is_log_dir_empty_; }
@@ -298,13 +282,8 @@ public:
   common::ObMySQLProxy &get_mysql_proxy() { return sql_proxy_; }
   int64_t get_start_time() const { return start_time_; }
 private:
-#if defined(__linux__) && !defined(__ANDROID__)
   friend class storage_io::EngineRuntime;
-#endif
   int stop();
-#if !defined(__linux__) || defined(__ANDROID__)
-  int wait_no_client();
-#endif
   void stop_sql_listener();
 
 private:
@@ -318,9 +297,6 @@ private:
   int init_config_module();
   int init_tz_info_mgr();
   int init_pre_setting();
-#if !defined(__linux__) || defined(__ANDROID__)
-  int init_network();
-#endif
   int configure_storage(const ObServerOptions &opts, bool native_lifecycle, bool &need_initialize);
   int initialize_storage_services(const ObServerOptions &opts, bool native_lifecycle, bool need_initialize);
   int recover_storage();
@@ -381,9 +357,6 @@ private:
 #elif !defined(__linux__) || defined(__ANDROID__)
   int clients_fd_ = -1;
 #endif
-#if !defined(__linux__) || defined(__ANDROID__)
-  ObSrvNetworkFrame net_frame_;
-#endif
 
 
   common::ObMySQLProxy sql_proxy_;
@@ -401,9 +374,6 @@ private:
   ObSchemaRefreshSchedulerAdapter *schema_refresh_scheduler_;
   rootserver::ObMaxIdCacheAdapter *max_id_cache_adapter_;
 
-#if !defined(__linux__) || defined(__ANDROID__)
-  pl::ObPL pl_engine_;
-#endif
 
   // Shared process-local persistent store
   share::LocalStore local_store_;
@@ -432,10 +402,6 @@ private:
 
   omt::ObServerRuntimeController server_runtime_controller_;
 
-#if !defined(__linux__) || defined(__ANDROID__)
-  // virtual table related
-  ObVirtualDataAccessService vt_data_service_;
-#endif
   // Weakly Consistent Read Service
   //observer start time
   int64_t start_time_;
@@ -490,12 +456,8 @@ public:
   void reset_current_wait() override;
   int repost_lock_wait_request(void *request) override
   {
-#if defined(__linux__) && !defined(__ANDROID__)
     UNUSED(request);
     return common::OB_INVALID_ARGUMENT;
-#else
-    return net_frame_.get_deliver().repost(request);
-#endif
   }
   int get_or_insert_schedule_info(
       int64_t task_id,
@@ -518,17 +480,6 @@ public:
   transaction::ObTimestampAccess * timestamp_access() { return mods_timestamp_access_; }
   transaction::ObTransIDService * trans_id_service() { return mods_trans_id_service_; }
   transaction::ObUniqueIDService * unique_id_service() { return mods_unique_id_service_; }
-#if !defined(__linux__) || defined(__ANDROID__)
-  sql::ObPsCache * ps_cache() { return mods_ps_cache_; }
-#endif
-#if !defined(__linux__) || defined(__ANDROID__)
-  sql::ObPlanCache * plan_cache() { return mods_plan_cache_; }
-  sql::dtl::ObDfc * dfc_manager() { return mods_dfc_; }
-  omt::ObPxPools * px_pools() { return mods_px_pools_; }
-#endif
-#if !defined(__linux__) || defined(__ANDROID__)
-  sql::ObDataAccessService * data_access_service() { return mods_data_access_service_; }
-#endif
   share::schema::ObSchemaRuntimeService * schema_runtime_service() { return mods_schema_runtime_service_; }
   storage::ObMemstoreFreezer * memstore_freezer() { return mods_memstore_freezer_; }
   storage::checkpoint::ObCheckPointService * check_point_service() { return mods_check_point_service_; }
@@ -610,12 +561,6 @@ public:
   storage::ObEmptyReadBucket * empty_read_bucket() { return mods_empty_read_bucket_; }
   transaction::tablelock::ObIInnerConnectionLockRuntime *
       inner_connection_lock_runtime();
-#if !defined(__linux__) || defined(__ANDROID__)
-  query::ObIActiveSnapshotService * active_snapshot_service()
-  {
-    return &session_mgr_;
-  }
-#endif
   query::ObIChangeStreamService * change_stream_service()
   {
     return this;
@@ -683,17 +628,6 @@ private:
   transaction::ObTimestampAccess * mods_timestamp_access_ = nullptr;
   transaction::ObTransIDService * mods_trans_id_service_ = nullptr;
   transaction::ObUniqueIDService * mods_unique_id_service_ = nullptr;
-#if !defined(__linux__) || defined(__ANDROID__)
-  sql::ObPsCache * mods_ps_cache_ = nullptr;
-#endif
-#if !defined(__linux__) || defined(__ANDROID__)
-  sql::ObPlanCache * mods_plan_cache_ = nullptr;
-  sql::dtl::ObDfc * mods_dfc_ = nullptr;
-  omt::ObPxPools * mods_px_pools_ = nullptr;
-#endif
-#if !defined(__linux__) || defined(__ANDROID__)
-  sql::ObDataAccessService * mods_data_access_service_ = nullptr;
-#endif
   share::schema::ObSchemaRuntimeService * mods_schema_runtime_service_ = nullptr;
   storage::ObMemstoreFreezer * mods_memstore_freezer_ = nullptr;
   storage::checkpoint::ObCheckPointService * mods_check_point_service_ = nullptr;

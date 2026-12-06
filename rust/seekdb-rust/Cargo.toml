@@ -11,7 +11,6 @@ crate-type = ["staticlib"]
 default = ["native-network"]
 native-network = ["sql-nio/native-network"]
 native-http = ["dep:http-client"]
-standalone-entry = ["native-network"]
 
 [dependencies]
 table-access = { path = "../table-access" }

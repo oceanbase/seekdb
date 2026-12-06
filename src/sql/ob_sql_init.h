@@ -43,10 +43,6 @@ inline int init_sql_factories()
   //variable LogBufferMgr, to avoid new operation on this thread-local variable in jit malloc hook,
   //which leads to a circular call between malloc hook and log module.
   SQL_LOG(INFO, "init sql factories");
-#if !defined(__linux__) || defined(__ANDROID__)
-  ObExprOperatorFactory::register_expr_operators();
-  ObExprExtraInfoFactory::register_expr_extra_infos();
-#endif
   ObLibCacheRegister::register_cache_objs();
   return OB_SUCCESS;
 }
@@ -57,9 +53,6 @@ inline int init_sql_expr_static_var()
   static ObArenaAllocator allocator("init_sql");
   if (OB_FAIL(ObExprUuid::init())) {
   } else if (OB_FAIL(common::ObNumberConstValue::init(allocator))) {
-#if !defined(__linux__) || defined(__ANDROID__)
-  } else if (OB_FAIL(MOD_RESULT_TYPE_MAP.init())) {
-#endif
   } else if (OB_FAIL(ObCharset::init_charset())) {
   } else if (OB_FAIL(wide::ObDecimalIntConstValue::init_const_values(allocator))) {
   }

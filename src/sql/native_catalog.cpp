@@ -16,11 +16,6 @@
 
 #include "common/ob_timeout_ctx.h"
 #include "share/schema/ob_multi_version_schema_service.h"
-#if !defined(__linux__) || defined(__ANDROID__)
-#include "share/schema/ob_schema_getter_guard.h"
-#include "share/schema/ob_schema_struct.h"
-#include "share/schema/ob_sys_variable_mgr.h"
-#endif
 
 namespace oceanbase::sql::binding
 {
@@ -51,23 +46,5 @@ int32_t refresh_physical_catalog(int64_t expected_version, int64_t deadline) noe
   return ret;
 }
 
-#if !defined(__linux__) || defined(__ANDROID__)
-int32_t read_greeting_autocommit(bool &enabled) noexcept
-{
-  int ret = OB_SUCCESS;
-  ObSchemaGetterGuard guard;
-  const ObSimpleSysVariableSchema *settings = nullptr;
-  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
-  } else if (OB_FAIL(guard.get_sys_variable_schema(settings))) {
-  } else if (settings == nullptr || settings->get_autocommit() == -1) {
-    ret = OB_SCHEMA_EAGAIN;
-  } else if (settings->get_autocommit() != 0 && settings->get_autocommit() != 1) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    enabled = settings->get_autocommit() == 1;
-  }
-  return ret;
-}
-#endif
 
 } // namespace oceanbase::sql::binding

@@ -513,7 +513,7 @@
           "FILE:@@//bazel/rust_cargo_config.toml ff15707954031fbc938be84c1024f7cbc7a4e5d6aae92de8cfa3c5365477910f",
           "FILE:@@//Cargo.toml 0e76af1216add180a2a7b2a115195b743483e1312191513dc497cf6515d8e93b",
           "FILE:@@//bazel/cxx_runtime.BUILD.bazel 5fb17c151863631008e8e309b48bb19d4877db1efaf3ff6ff81c249467c03123",
-          "FILE:@@//rust/seekdb-rust/Cargo.toml dfdb12fad720453eb833b0223c5d87c42250410efbb5f5f98a9da7c839ab333f",
+          "FILE:@@//rust/seekdb-rust/Cargo.toml 8a415c1ea47f816713fd795d5204550fb93af97869d2e8244d981daba458e361",
           "FILE:@@//rust/compression/Cargo.toml a7882629dd72892c90eeddc8a343654c46c0b66a25fd905c3f5387ed6001d367",
           "FILE:@@//rust/config/Cargo.toml 47f11c6f488733e4dcbef6422b17d6105d8d8033106ed7295db1c87fe9f3d608",
           "FILE:@@//rust/kv/Cargo.toml 5809208ef82926506725474b1922ad70b04ed73e193fbca801a5232864e657ef",

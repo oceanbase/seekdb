@@ -10,7 +10,6 @@ load(
 )
 load(
     ":observer_source_inventory.bzl",
-    "OBSERVER_MAIN_SOURCES",
     "OBSERVER_RETRIEVAL_COMPOSITION_SOURCES",
     "OBSERVER_STANDALONE_SOURCES",
     "OBSERVER_UNITY_GROUPS",
@@ -247,54 +246,12 @@ grouped_unity_cc_library(
     tags = ["manual"],
 )
 
-grouped_unity_cc_library(
-    name = "observer_main",
-    unity_groups = singleton_unity_groups(
-        OBSERVER_MAIN_SOURCES,
-        "ob_main",
-    ),
-    implementation_deps = [
-        ":observer_internal_interface",
-        "//rust:startup_config_headers",
-    ] + _OBSERVER_NON_OBLIB_NATIVE_DEPS + [
-        "//src/oblib:common_sql_mode",
-        "//src/oblib:oblib_base",
-        "//src/oblib:oblib_collections_primitives",
-        "//src/oblib:oblib_common",
-        "//src/oblib:oblib_compression",
-        "//src/oblib:oblib_concurrency_primitives",
-        "//src/oblib:oblib_db_meta",
-        "//src/oblib:oblib_diagnostics_primitives",
-        "//src/oblib:oblib_foundation",
-        "//src/oblib:oblib_io_primitives",
-        "//src/oblib:oblib_memory_primitives",
-        "//src/oblib:oblib_mysql_protocol",
-        "//src/oblib:oblib_rpc",
-    ],
-    split_unity_groups = True,
-    features = ["layering_check"],
-    tags = ["manual"],
-)
-
 # Partitioned Unity libraries intentionally expose a source-less semantic
 # aggregate.  The ordered final link must name their source-owning private
 # groups so it can place the generated Unity objects at the head of the link.
 _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS = [
     ":_observer_retrieval_composition_ob_retrieval_composition_0_objects",
 ]
-
-_OBSERVER_MAIN_OBJECT_TARGETS = [
-    ":_observer_main_ob_main_0_objects",
-    ":_observer_main_ob_main_1_objects",
-]
-
-cc_library(
-    name = "windows_service",
-    includes = [".."],
-    srcs = ["ob_win_service.cpp", "ob_win_service.h"],
-    deps = ["//src/oblib:oblib_foundation"],
-    target_compatible_with = ["@platforms//os:windows"],
-)
 
 version_source(
     name = "_generate_ob_version",
@@ -367,10 +324,7 @@ _TAIL_LINK_DEPS = select({
     "//src/oblib:ob_malloc_objects",
 ]
 
-_ORDERED_LINK_FILES = select({
-    "@platforms//os:linux": ["//rust:standalone_archive"],
-    "//conditions:default": ["//rust:archive"],
-}) + select({
+_ORDERED_LINK_FILES = ["//rust:standalone_archive"] + select({
     "@platforms//os:linux": ["//deps/external:jemalloc_archive"],
     "@platforms//os:macos": ["//deps/external:jemalloc_archive"],
     "@platforms//os:windows": ["//deps/external:jemalloc_archive"],
@@ -437,19 +391,11 @@ _EXECUTABLE_LINKOPTS = select({
 
 final_link(
     name = "_executable_link",
-    direct_object_deps = select({
-        "@platforms//os:linux": [],
-        "@platforms//os:windows": _OBSERVER_MAIN_OBJECT_TARGETS + _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS + [":windows_service"],
-        "//conditions:default": _OBSERVER_MAIN_OBJECT_TARGETS + _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS,
-    }),
     # Repeat oblib in tail_deps to resolve references introduced by later archives.
     group_deps = _CORE_LINK_DEPS,
     tail_deps = _TAIL_LINK_DEPS,
     ordered_link_files = _ORDERED_LINK_FILES,
-    replaced_link_files = select({
-        "@platforms//os:linux": ["//rust:archive"],
-        "//conditions:default": [],
-    }),
+    replaced_link_files = ["//rust:archive"],
     extra_inputs = _EXTRA_LINK_INPUTS,
     linkopts = _SYSTEM_LINKOPTS + _EXECUTABLE_LINKOPTS + sanity_linkopts() + select({
         "//bazel:linux_package_runtime": ["-Wl,-rpath,$ORIGIN/../libexec/seekdb/lib"],

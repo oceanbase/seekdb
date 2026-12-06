@@ -13,9 +13,6 @@
 // limitations under the License.
 
 //! One static library (and one Rust runtime/allocator) for all seekdb components.
-#[cfg(all(target_os = "linux", feature = "standalone-entry", not(test)))]
-mod standalone;
-
 pub use compression;
 pub use crypto;
 #[cfg(feature = "native-http")]

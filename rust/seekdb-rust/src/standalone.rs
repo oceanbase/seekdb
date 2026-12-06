@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#[path = "lib.rs"]
+mod components;
+pub use components::*;
+
 use std::ffi::c_int;
 use std::io;
 use std::path::Path;

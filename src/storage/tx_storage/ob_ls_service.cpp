@@ -137,7 +137,6 @@ int ObLSService::wait()
   return ret;
 }
 
-#if defined(__linux__) && !defined(__ANDROID__)
 void ObLSService::run_registered_freeze(uint64_t generation, bool log_stream)
 {
   // Keep the log stream alive while executing a queued request.
@@ -146,7 +145,6 @@ void ObLSService::run_registered_freeze(uint64_t generation, bool log_stream)
     ls_->get_freezer()->run_registered_freeze(generation, log_stream);
   }
 }
-#endif
 
 int ObLSService::server_module_init(ObLSService* &ls_service)
 {

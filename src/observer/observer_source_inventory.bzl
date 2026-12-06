@@ -33,9 +33,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/ob_server_schema_updater.cpp",
             "src/observer/ob_server_utils.cpp",
             "src/observer/ob_signal_handle.cpp",
-            "src/observer/ob_srv_deliver.cpp",
-            "src/observer/ob_srv_network_frame.cpp",
-            "src/observer/ob_srv_xlator.cpp",
             "src/observer/ob_ex_rpc.cpp",
             "src/observer/ob_uniq_task_queue.cpp",
         ],
@@ -64,7 +61,6 @@ OBSERVER_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/observer/mysql/obmp_utils.cpp",
-            "src/observer/mysql/obsm_conn_callback.cpp",
         ],
     ),
     struct(
@@ -78,9 +74,6 @@ OBSERVER_UNITY_GROUPS = [
         name = "ob_server_omt_0",
         language = "c++",
         srcs = [
-            "src/observer/omt/ob_retry_queue.cpp",
-            "src/observer/omt/ob_th_worker.cpp",
-            "src/observer/omt/ob_worker_processor.cpp",
             "src/observer/omt/ob_ai_service.cpp",
             "src/observer/omt/ob_server_runtime.cpp",
             "src/observer/omt/ob_server_runtime_controller.cpp",
@@ -292,11 +285,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/virtual_table/ob_virtual_privilege.cpp",
         ],
     ),
-]
-
-OBSERVER_MAIN_SOURCES = [
-    "src/observer/main.cpp",
-    "src/observer/ob_command_line_parser.cpp",
 ]
 
 OBSERVER_RETRIEVAL_COMPOSITION_SOURCES = [

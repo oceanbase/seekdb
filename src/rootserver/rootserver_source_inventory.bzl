@@ -81,7 +81,6 @@ ROOTSERVER_UNITY_GROUPS = [
             "src/rootserver/ob_index_builder.cpp",
             "src/rootserver/ob_max_id_cache_adapter.cpp",
             "src/rootserver/ob_partition_creator.cpp",
-            "src/rootserver/ob_root_inspection.cpp",
             "src/rootserver/ob_system_admin_util.cpp",
         ],
     ),

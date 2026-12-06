@@ -20,11 +20,9 @@
 #include "share/io_request.h"
 #include "rust/config.h"
 #include "rust/config/config_checkers.h"
-#if defined(__linux__) && !defined(__ANDROID__)
 #include <new>
 #include "rust/sql_nio.h"
 #include "rust/startup_config.h"
-#endif
 #ifndef _WIN32
 #include <unistd.h>
 #include "share/rc/ob_server_runtime.h"
@@ -90,9 +88,6 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/ob_server_utils.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
-#if !defined(__linux__) || defined(__ANDROID__)
-#include "observer/composition/retrieval/ob_das_legacy_tr_merge_iter.h"
-#endif
 #include "observer/change_stream/ob_change_stream_mgr.h"
 #include "share/roaringbitmap/ob_rb_memory_mgr.h"
 #include "storage/fts/dict/ob_ft_cache.h"
@@ -513,13 +508,7 @@ int ObServer::get_current_tenant_min_worker_count(
 int ObServer::get_current_worker_unit_min_cpu(double &min_cpu) const
 {
   int ret = OB_SUCCESS;
-#if !defined(__linux__) || defined(__ANDROID__)
-  omt::ObThWorker *worker = THIS_THWORKER_SAFE;
-  omt::ObServerRuntime *runtime =
-      OB_ISNULL(worker) ? nullptr : worker->get_runtime();
-#else
   omt::ObServerRuntime *runtime = nullptr;
-#endif
   if (OB_ISNULL(runtime)
       && OB_FAIL(server_runtime_controller_.get_runtime(runtime))) {
   } else if (OB_ISNULL(runtime)) {
@@ -532,93 +521,36 @@ int ObServer::get_current_worker_unit_min_cpu(double &min_cpu) const
 
 int64_t ObServer::current_query_start_time() const
 {
-#if !defined(__linux__) || defined(__ANDROID__)
-  omt::ObThWorker *worker = THIS_THWORKER_SAFE;
-  return OB_ISNULL(worker) ? 0 : worker->get_query_start_time();
-#else
   return 0;
-#endif
 }
 
 int ObServer::submit_px_task(
     int64_t group_id,
     const std::function<void(bool)> &task) const
 {
-#if !defined(__linux__) || defined(__ANDROID__)
-  int ret = OB_SUCCESS;
-  int retry_times = 0;
-  omt::ObPxPool *pool = nullptr;
-  if (OB_ISNULL(mods_px_pools_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(mods_px_pools_->get_or_create(group_id, pool))) {
-  } else if (OB_ISNULL(pool)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    do {
-      if (OB_FAIL(pool->submit(task))) {
-        if (retry_times++ % 10 == 0) {
-        }
-        if (OB_SIZE_OVERFLOW == ret) {
-          int tmp_ret = pool->inc_thread_count(1);
-          if (OB_SUCCESS != tmp_ret) {
-            LOG_WARN("grow PX pool failed", K(tmp_ret), K(ret), K(group_id));
-            ret = tmp_ret;
-            break;
-          }
-        }
-        ob_usleep(5000);
-      }
-    } while (OB_SIZE_OVERFLOW == ret);
-  }
-  return ret;
-#else
   UNUSED(group_id);
   UNUSED(task);
   return OB_NOT_SUPPORTED;
-#endif
 }
 
 int ObServer::create_virtual_table_factory(
     common::ObIAllocator &allocator,
     sql::ObIVirtualTableIteratorFactory *&factory)
 {
-#if defined(__linux__) && !defined(__ANDROID__)
   UNUSED(allocator);
   factory = nullptr;
   return OB_NOT_SUPPORTED;
-#else
-  int ret = OB_SUCCESS;
-  factory = nullptr;
-  void *buf = allocator.alloc(sizeof(ObVirtualTableIteratorFactory));
-  if (OB_ISNULL(buf)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    factory = new (buf) ObVirtualTableIteratorFactory(
-        vt_data_service_.get_vt_iter_factory().get_vt_iter_creator());
-  }
-  return ret;
-#endif
 }
 
 void ObServer::destroy_virtual_table_factory(
     sql::ObIVirtualTableIteratorFactory *factory)
 {
-#if defined(__linux__) && !defined(__ANDROID__)
   UNUSED(factory);
-#else
-  if (OB_NOT_NULL(factory)) {
-    static_cast<ObVirtualTableIteratorFactory *>(factory)->
-        ~ObVirtualTableIteratorFactory();
-  }
-#endif
 }
 
 ObServer::ObServer()
   : gctx_(GCTX),
     stop_(true), need_bootstrap_(false), has_stopped_(true), has_destroy_(false),
-#if !defined(__linux__) || defined(__ANDROID__)
-    net_frame_(gctx_),
-#endif
     sql_proxy_(),
     reload_config_(gctx_), config_mgr_(reload_config_),
     timezone_mgr_(omt::ObTimezoneMgr::get_instance()),
@@ -638,9 +570,6 @@ ObServer::ObServer()
     ob_service_(gctx_, *this, local_store_),
     debug_sync_broadcaster_(ob_service_),
     server_runtime_controller_(),
-#if !defined(__linux__) || defined(__ANDROID__)
-    vt_data_service_(local_management_service_, self_addr_),
-#endif
     start_time_(ObTimeUtility::current_time()),
     warm_up_start_time_(0),
     scramble_rand_(),
@@ -691,7 +620,6 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool native_lifecyc
     LOG_ERROR("init config failed", KR(ret));
   }
 
-#if defined(__linux__) && !defined(__ANDROID__)
   if (OB_SUCC(ret) && gctx_.is_embedded_mode() && !native_lifecycle) {
     const int lease_error = oceanbase::nio::prepare_embedded_client_lease();
     if (lease_error != 0) {
@@ -699,32 +627,6 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool native_lifecyc
       LOG_ERROR("failed to open embedded client lease", KR(ret), K(lease_error));
     }
   }
-#elif !defined(_WIN32)
-  if (OB_SUCC(ret) && gctx_.is_embedded_mode()) {
-    clients_fd_ = ::open("./run/seekdb.clients", O_CREAT | O_RDWR, 0644);
-    if (clients_fd_ < 0) {
-      ret = OB_ERROR;
-      LOG_ERROR("failed to open seekdb.clients at startup", K(errno));
-    } else {
-      FLOG_INFO("opened seekdb.clients fd at startup", K(clients_fd_));
-    }
-  }
-#else
-  if (OB_SUCC(ret) && gctx_.is_embedded_mode()) {
-    clients_h_ = CreateFileA(
-        "run\\seekdb.clients",
-        GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (clients_h_ == INVALID_HANDLE_VALUE) {
-      ret = OB_ERROR;
-      LOG_ERROR("failed to open seekdb.clients at startup",
-                "last_error", (int)GetLastError());
-    } else {
-      FLOG_INFO("opened seekdb.clients HANDLE at startup");
-    }
-  }
-#endif
 
   rust::String data_dir_for_init = config::data_dir();
   rust::String redo_dir_for_init = config::redo_dir();
@@ -762,11 +664,6 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool nati
       LOG_ERROR("init tz_info_mgr failed", KR(ret));
     }
     if (OB_SUCC(ret)) {
-#if !defined(__linux__) || defined(__ANDROID__)
-      if (OB_FAIL(sql::init_sql_factories())) {
-        LOG_ERROR("init sql factories !", KR(ret));
-      } else
-#endif
       if (OB_FAIL(sql::init_sql_expr_static_var())) {
         LOG_ERROR("init sql expr static var !", KR(ret));
       } else if (OB_FAIL(ObPreProcessSysVars::init_sys_var(!need_initialize ? ObServerOptions::KeyValueArray() : opts.variables_))) {
@@ -810,13 +707,6 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool nati
       LOG_ERROR("init schema failed", KR(ret));
     }
     }
-#if !defined(__linux__) || defined(__ANDROID__)
-    if (OB_SUCC(ret)) {
-    if (OB_FAIL(init_network())) {
-      LOG_ERROR("init network failed", KR(ret));
-    }
-    }
-#endif
     if (OB_SUCC(ret)) {
     if (OB_FAIL(init_interrupt())) {
       LOG_ERROR("init interrupt failed", KR(ret));
@@ -873,12 +763,6 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool nati
       LOG_ERROR("set sys task status self addr failed", KR(ret));
     } else if (OB_FAIL(ObTimerMonitor::get_instance().init())) {
       LOG_ERROR("init timer monitor failed", KR(ret));
-#if !defined(__linux__) || defined(__ANDROID__)
-    } else if (OB_FAIL(PX_P2P_DH.init())) {
-      LOG_ERROR("init px p2p datahub failed", KR(ret));
-    } else if (OB_FAIL(init_px_target_mgr())) {
-      LOG_ERROR("init px target mgr failed", KR(ret));
-#endif
     } else if (OB_FAIL(ObDictCache::get_instance().init("dict_cache"))) {
       LOG_ERROR("init dict cache failed", KR(ret));
     } else if (OB_FAIL(ObGenDicLoader::get_instance().init())) {
@@ -952,11 +836,6 @@ void ObServer::destroy()
 
   if (!has_destroy_ && has_stopped_) {
 
-#if !defined(__linux__) || defined(__ANDROID__)
-    FLOG_INFO("begin to destroy net frame");
-    net_frame_.destroy();
-    FLOG_INFO("net frame destroyed");
-#endif
 
 
     FLOG_INFO("begin to destroy OB_LOGGER");
@@ -1030,11 +909,6 @@ void ObServer::destroy()
     session_mgr_.destroy();
     FLOG_INFO("session manager destroyed");
 
-#if !defined(__linux__) || defined(__ANDROID__)
-    FLOG_INFO("begin to destroy pl engine");
-    pl_engine_.destory();
-    FLOG_INFO("pl engine destroyed");
-#endif
 
     FLOG_INFO("begin to destroy disk usage report task");
     disk_usage_report_task_.destroy();
@@ -1116,23 +990,9 @@ void ObServer::destroy()
     // Release local storage after all metadata users and their timers stop.
     local_store_.destroy();
 
-#if defined(__linux__) && !defined(__ANDROID__)
     if (!native_lifecycle_) {
       oceanbase::nio::release_embedded_client_lease();
     }
-#elif !defined(_WIN32)
-    if (clients_fd_ >= 0) {
-      ::close(clients_fd_);
-      clients_fd_ = -1;
-      FLOG_INFO("closed seekdb.clients fd");
-    }
-#else
-    if (clients_h_ != INVALID_HANDLE_VALUE) {
-      CloseHandle(clients_h_);
-      clients_h_ = INVALID_HANDLE_VALUE;
-      FLOG_INFO("closed seekdb.clients HANDLE");
-    }
-#endif
 
     has_destroy_ = true;
     FLOG_INFO("[OBSERVER_NOTICE] destroy observer end");
@@ -1318,7 +1178,6 @@ int ObServer::start(bool serve_clients)
     if (FAILEDx(wait_for_storage())) {
     }
 
-#if defined(__linux__) && !defined(__ANDROID__)
     if (OB_SUCC(ret) && serve_clients) {
       const auto error = oceanbase::nio::start_native_listener(lib::use_ipv6(), get_cpu_count());
       if (!error.empty()) {
@@ -1329,13 +1188,6 @@ int ObServer::start(bool serve_clients)
         LOG_INFO("Rust SQL listener started", K(bound_tcp_port));
       }
     }
-#else
-    if (FAILEDx(net_frame_.start())) {
-      LOG_ERROR("fail to start net frame", KR(ret));
-    } else {
-      FLOG_INFO("success to start net frame");
-    }
-#endif
 
     if (OB_SUCC(ret) && serve_clients && OB_FAIL(standby_module_->start_listener())) {
       LOG_ERROR("fail to start standby gRPC service", KR(ret));
@@ -1512,11 +1364,7 @@ bool ObServer::is_stopped()
 
 void ObServer::stop_sql_listener()
 {
-#if defined(__linux__) && !defined(__ANDROID__)
   oceanbase::nio::stop_native_listener();
-#else
-  net_frame_.sql_nio_stop();
-#endif
 }
 
 void ObServer::set_stop()
@@ -1527,11 +1375,9 @@ void ObServer::set_stop()
   stop_ = true;
   ob_service_.set_stop();
   gctx_.status_ = SS_STOPPING;
-#if defined(__linux__) && !defined(__ANDROID__)
   if (!in_process_) {
     oceanbase::nio::request_server_shutdown();
   }
-#endif
   FLOG_INFO("[OBSERVER_NOTICE] observer is setted to stop");
 }
 
@@ -1616,14 +1462,7 @@ int ObServer::stop()
     // It will wait for all requests done.
     FLOG_INFO("begin to stop server runtime");
     server_runtime_controller_.stop();
-#if defined(__linux__) && !defined(__ANDROID__)
     server_runtime_controller_.wait();
-#else
-    if (in_process_) {
-      // Join workers and stop/wait storage modules before destroying their owners.
-      server_runtime_controller_.wait();
-    }
-#endif
     FLOG_INFO("server runtime stopped");
     FLOG_INFO("begin to stop ob_service");
     if (OB_NOT_NULL(standby_module_)) {
@@ -1680,33 +1519,6 @@ int ObServer::stop()
   return ret;
 }
 
-#if !defined(__linux__) || defined(__ANDROID__)
-int ObServer::wait_no_client()
-{
-  int ret = OB_SUCCESS;
-#ifdef _WIN32
-  OVERLAPPED ov = {};
-  if (!LockFileEx(clients_h_, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
-    ret = OB_ERROR;
-    LOG_ERROR("LockFileEx failed", "last_error", (int)GetLastError());
-  }
-#else
-  if (flock(clients_fd_, LOCK_EX) != 0) {
-    ret = OB_ERROR;
-    LOG_ERROR("flock failed", K(errno));
-  }
-#endif
-  if (OB_SUCC(ret)) {
-    FLOG_INFO("no clients remaining, exiting");
-    stop_sql_listener();
-    if (OB_NOT_NULL(mods_tmp_file_manager_)) {
-      mods_tmp_file_manager_->shutdown();
-    }
-    _Exit(0);
-  }
-  return ret;
-}
-#endif
 
 int ObServer::wait()
 {
@@ -1728,14 +1540,8 @@ int ObServer::wait()
   }
   return ret;
 #else
-#if !defined(__linux__) || defined(__ANDROID__)
-  if (!in_process_ && gctx_.is_embedded_mode()) {
-    std::thread([this]() { wait_no_client(); }).detach();
-  }
-#endif
 
   FLOG_INFO("begin to wait observer setted to stop");
-#if defined(__linux__) && !defined(__ANDROID__)
   if (!in_process_) {
     const int shutdown = oceanbase::nio::await_server_shutdown();
     if (shutdown != 0) {
@@ -1745,22 +1551,10 @@ int ObServer::wait()
       set_stop();
     }
   }
-#endif
   while (OB_SUCC(ret) && !stop_) {
     SLEEP(3);
   }
-#if defined(__linux__) && !defined(__ANDROID__)
   return stop();
-#else
-  if (in_process_) {
-    return stop();
-  }
-  if (OB_NOT_NULL(mods_tmp_file_manager_)) {
-    mods_tmp_file_manager_->shutdown();
-  }
-  _Exit(0);
-  return ret;
-#endif
 #endif
 }
 
@@ -1846,7 +1640,6 @@ int ObServer::init_opts_config(const ObServerOptions &opts)
 int ObServer::init_data_dir_and_redo_dir(const ObServerOptions &opts)
 {
   int ret = OB_SUCCESS;
-#if defined(__linux__) && !defined(__ANDROID__)
   const auto bytes = [](const ObSqlString &path) -> rust::Slice<const uint8_t> {
     if (path.empty()) {
       return {};
@@ -1860,88 +1653,6 @@ int ObServer::init_data_dir_and_redo_dir(const ObServerOptions &opts)
     LOG_ERROR("failed to configure storage directories", KR(ret),
               "error", ObString(error.size(), error.data()));
   }
-#else
-  rust::String configured_data_dir = config::data_dir();
-  rust::String configured_redo_dir = config::redo_dir();
-
-  // remove current_directory prefix of data_dir and redo_dir if exists
-  char current_dir[4096] = {0};
-  if (0 != ob_getcwd_utf8(current_dir, sizeof(current_dir))) {
-    LOG_ERROR("failed to get current directory", K(ret), KCSTRING(strerror(errno)));
-  } else if (current_dir[strlen(current_dir) - 1] == '/') {
-  } else if (strlen(current_dir) + 2 >= sizeof(current_dir)) {
-    ret = OB_BUF_NOT_ENOUGH;
-    LOG_ERROR("current directory is too long", K(ret), KCSTRING(current_dir));
-  } else {
-    current_dir[strlen(current_dir)] = '/';
-    current_dir[strlen(current_dir) + 1] = '\0';
-  }
-
-  ObSqlString data_dir;
-  ObSqlString redo_dir;
-  if (!opts.data_dir_.empty()) {
-    if (OB_FAIL(data_dir.assign(opts.data_dir_))) {
-    }
-  } else if (configured_data_dir.empty()) {
-    if (OB_FAIL(data_dir.assign("store"))) {
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (!data_dir.empty()) {
-    if (OB_FAIL(path_operations::create_full_path(data_dir.ptr()))) {
-    } else if (OB_FAIL(path_operations::to_absolute_path(data_dir))) {
-    } else {
-      ObString tmp_data_dir(data_dir.length(), data_dir.ptr());
-      if (tmp_data_dir.prefix_match(current_dir)) {
-        tmp_data_dir.assign(tmp_data_dir.ptr() + strlen(current_dir), tmp_data_dir.length() - (int64_t)strlen(current_dir));
-        while (tmp_data_dir.prefix_match("/")) {
-          tmp_data_dir.assign(tmp_data_dir.ptr() + 1, tmp_data_dir.length() - 1);
-        }
-      }
-      if (OB_FAIL(set_bootstrap_parameter("data_dir", tmp_data_dir.ptr()))) {
-      } else {
-        configured_data_dir = config::data_dir();
-        LOG_INFO("set data dir", "data_dir", tmp_data_dir.ptr());
-      }
-    }
-  }
-
-  if (!opts.redo_dir_.empty()) {
-    if (OB_FAIL(redo_dir.assign(opts.redo_dir_))) {
-    }
-  } else if (configured_redo_dir.empty()) {
-    ObString tmp_data_dir(data_dir.length(), data_dir.ptr());
-    if (tmp_data_dir.empty()) {
-      tmp_data_dir.assign_ptr(configured_data_dir.c_str(),
-          static_cast<ObString::obstr_size_t>(configured_data_dir.size()));
-    }
-    if (OB_FAIL(redo_dir.assign_fmt("%.*s/redo", tmp_data_dir.length(), tmp_data_dir.ptr()))) {
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (!redo_dir.empty()) {
-#ifdef _WIN32
-    if (OB_FAIL(path_operations::to_absolute_path(redo_dir))) {
-#else
-    if (OB_FAIL(path_operations::create_full_path(redo_dir.ptr()))) {
-    } else if (OB_FAIL(path_operations::to_absolute_path(redo_dir))) {
-#endif
-    } else {
-      ObString tmp_redo_dir(redo_dir.length(), redo_dir.ptr());
-      if (tmp_redo_dir.prefix_match(current_dir)) {
-        tmp_redo_dir.assign_ptr(tmp_redo_dir.ptr() + strlen(current_dir), static_cast<ObString::obstr_size_t>(tmp_redo_dir.length() - strlen(current_dir)));
-        while (tmp_redo_dir.prefix_match("/")) {
-          tmp_redo_dir.assign_ptr(tmp_redo_dir.ptr() + 1, tmp_redo_dir.length() - 1);
-        }
-      }
-      if (OB_FAIL(set_bootstrap_parameter("redo_dir", tmp_redo_dir.ptr()))) {
-      } else {
-        LOG_INFO("set redo dir", "redo_dir", tmp_redo_dir.ptr());
-      }
-    }
-  }
-#endif
   return ret;
 }
 
@@ -2100,14 +1811,7 @@ int ObServer::init_interrupt()
 
 int ObServer::init_fts()
 {
-#if defined(__linux__) && !defined(__ANDROID__)
   int ret = ObFTParseData::init_global();
-#else
-  int ret = sql::install_legacy_das_text_retrieval_engine();
-  if (OB_SUCC(ret)) {
-    ret = ObFTParseData::init_global();
-  }
-#endif
   if (OB_SUCC(ret)) {
     LOG_INFO("fulltext parser data initialized");
   }
@@ -2132,17 +1836,6 @@ int ObServer::init_loaddata_global_stat()
   return ret;
 }
 
-#if !defined(__linux__) || defined(__ANDROID__)
-int ObServer::init_network()
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(net_frame_.init())) {
-  }
-
-  return ret;
-}
-#endif
 
 int ObServer::init_server_runtime()
 {
@@ -2544,7 +2237,6 @@ int ObServer::init_refresh_cpu_frequency()
 } // end of namespace observer
 } // end of namespace oceanbase
 
-#if defined(__linux__) && !defined(__ANDROID__)
 namespace oceanbase::storage_io
 {
 struct EngineRuntime::State
@@ -2724,4 +2416,3 @@ int32_t EngineRuntime::close() noexcept
   return ret;
 }
 } // namespace oceanbase::storage_io
-#endif

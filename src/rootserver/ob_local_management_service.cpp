@@ -92,20 +92,8 @@ ObLocalManagementService::ObLocalManagementService()
     root_minor_freeze_(),
     ddl_service_(),
     bootstrap_lock_(),
-#if !defined(__linux__) || defined(__ANDROID__)
-    load_ddl_task_timer_(),
-#endif
     deadlock_event_clear_task_timer_(),
-#if !defined(__linux__) || defined(__ANDROID__)
-    purge_recyclebin_task_timer_(),
-#endif
-#if !defined(__linux__) || defined(__ANDROID__)
-    load_ddl_task_(*this),
-#endif
     deadlock_event_clear_task_(*this),
-#if !defined(__linux__) || defined(__ANDROID__)
-    purge_recyclebin_task_(*this),
-#endif
     snapshot_manager_(),
     baseline_schema_version_(0),
     max_id_cache_mgr_()
@@ -151,18 +139,9 @@ int ObLocalManagementService::init(ObConfigManager &config_mgr,
     need_bootstrap_ = need_bootstrap;
   }
 
-  if (OB_FAIL(ret)) {
-#if !defined(__linux__) || defined(__ANDROID__)
-  } else if (OB_FAIL(load_ddl_task_timer_.init("LocalLoadDDL", ObMemAttr("LocalLoadDDL")))) {
-    FLOG_WARN("init local load ddl task timer failed", KR(ret));
-#endif
-  } else if (OB_FAIL(deadlock_event_clear_task_timer_.init(
+  if (FAILEDx(deadlock_event_clear_task_timer_.init(
                  "LocalDlkClear", ObMemAttr("LocalDlkClear")))) {
     FLOG_WARN("init local deadlock event clear task timer failed", KR(ret));
-#if !defined(__linux__) || defined(__ANDROID__)
-  } else if (OB_FAIL(purge_recyclebin_task_timer_.init("LocalRecycle", ObMemAttr("LocalRecycle")))) {
-    FLOG_WARN("init local purge recyclebin task timer failed", KR(ret));
-#endif
   } else if (OB_FAIL(root_minor_freeze_.init())) {
     // init root minor freeze
     FLOG_WARN("init root_minor_freeze_ failed", KR(ret));
@@ -201,13 +180,7 @@ void ObLocalManagementService::destroy()
     }
   }
 
-#if !defined(__linux__) || defined(__ANDROID__)
-  load_ddl_task_timer_.destroy();
-#endif
   deadlock_event_clear_task_timer_.destroy();
-#if !defined(__linux__) || defined(__ANDROID__)
-  purge_recyclebin_task_timer_.destroy();
-#endif
   FLOG_INFO("task timer destroy");
 
   if (OB_SUCC(ret)) {
@@ -234,17 +207,8 @@ int ObLocalManagementService::start_service()
   } else {
     service_started_ = true;
     runtime_ddl_service_.restart();
-#if !defined(__linux__) || defined(__ANDROID__)
-    if (OB_FAIL(load_ddl_task_timer_.start())) {
-      FLOG_WARN("load ddl task timer start failed", KR(ret));
-    } else
-#endif
     if (OB_FAIL(deadlock_event_clear_task_timer_.start())) {
       FLOG_WARN("event table clear task timer start failed", KR(ret));
-#if !defined(__linux__) || defined(__ANDROID__)
-    } else if (OB_FAIL(purge_recyclebin_task_timer_.start())) {
-      FLOG_WARN("purge recyclebin task timer start failed", KR(ret));
-#endif
     }
   }
 
@@ -324,13 +288,7 @@ int ObLocalManagementService::stop()
       FLOG_INFO("minor freeze stop");
     }
     if (OB_SUCC(ret)) {
-#if !defined(__linux__) || defined(__ANDROID__)
-      load_ddl_task_timer_.stop();
-#endif
       deadlock_event_clear_task_timer_.stop();
-#if !defined(__linux__) || defined(__ANDROID__)
-      purge_recyclebin_task_timer_.stop();
-#endif
       FLOG_INFO("task timer stop");
       max_id_cache_mgr_.reset();
       FLOG_INFO("max id cache mgr reset");
@@ -348,13 +306,7 @@ void ObLocalManagementService::wait()
   FLOG_INFO("wait local management services begin");
   int64_t start_time = ObTimeUtility::current_time();
   FLOG_INFO("start to wait all thread exit");
-#if !defined(__linux__) || defined(__ANDROID__)
-  if (load_ddl_task_timer_.inited()) { load_ddl_task_timer_.wait(); }
-#endif
   if (deadlock_event_clear_task_timer_.inited()) { deadlock_event_clear_task_timer_.wait(); }
-#if !defined(__linux__) || defined(__ANDROID__)
-  if (purge_recyclebin_task_timer_.inited()) { purge_recyclebin_task_timer_.wait(); }
-#endif
   FLOG_INFO("task timer exit success");
   THE_ADMIN_JOB_TABLE.reset_max_job_id();
   int64_t cost = ObTimeUtility::current_time() - start_time;
@@ -373,49 +325,6 @@ int ObLocalManagementService::submit_ddl_local_build_task(ObAsyncTask &task)
   } else if (OB_FAIL(ObSysDDLLocalBuilderUtil::push_task(task))) {
   }
   return ret;
-}
-
-int ObLocalManagementService::schedule_recyclebin_task(int64_t delay)
-{
-#if defined(__linux__) && !defined(__ANDROID__)
-  UNUSED(delay);
-  return OB_NOT_SUPPORTED;
-#else
-  int ret = OB_SUCCESS;
-  const bool did_repeat = false;
-
-  if (OB_FAIL(purge_recyclebin_task_timer_.schedule(
-              purge_recyclebin_task_, delay, did_repeat))) {
-    if (OB_CANCELED != ret) {
-      LOG_ERROR("schedule purge recyclebin task failed", KR(ret), K(delay), K(did_repeat));
-    } else {
-    }
-  }
-
-  return ret;
-#endif
-}
-
-int ObLocalManagementService::schedule_load_ddl_task()
-{
-#if defined(__linux__) && !defined(__ANDROID__)
-  return OB_NOT_SUPPORTED;
-#else
-  int ret = OB_SUCCESS;
-  const bool did_repeat = true;
-  bool task_exist = false;
-  const int64_t delay = 5L * 1000L * 1000L; //5s
-  if (OB_UNLIKELY(!inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (FALSE_IT(task_exist = load_ddl_task_timer_.task_exist(load_ddl_task_))) {
-  } else if (task_exist) {
-    // ignore error
-  } else if (OB_FAIL(load_ddl_task_timer_.schedule(load_ddl_task_, delay, did_repeat))) {
-  } else {
-    LOG_INFO("succeed to add load ddl task");
-  }
-  return ret;
-#endif
 }
 
 ////////////////////////////////////////////////////////////////
@@ -1603,13 +1512,6 @@ int ObLocalManagementService::start_timer_tasks()
     }
   }
 
-#if !defined(__linux__) || defined(__ANDROID__)
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(schedule_load_ddl_task())) {
-    }
-  }
-
-#endif
   LOG_INFO("start all timer tasks finish", K(ret));
   return ret;
 }
@@ -1620,13 +1522,7 @@ int ObLocalManagementService::stop_timer_tasks()
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else {
-#if !defined(__linux__) || defined(__ANDROID__)
-    load_ddl_task_timer_.cancel(load_ddl_task_);
-#endif
     deadlock_event_clear_task_timer_.cancel(deadlock_event_clear_task_);
-#if !defined(__linux__) || defined(__ANDROID__)
-    purge_recyclebin_task_timer_.cancel(purge_recyclebin_task_);
-#endif
   }
 
   //stop other timer tasks here
@@ -2019,21 +1915,6 @@ bool ObLocalManagementService::check_config(const char *name, const char *value,
   return bret;
 }
 
-#if !defined(__linux__) || defined(__ANDROID__)
-ObLocalManagementService::ObLoadDDLTask::ObLoadDDLTask(ObLocalManagementService &local_management_service)
-  : local_management_service_(local_management_service)
-{}
-
-void ObLocalManagementService::ObLoadDDLTask::runTimerTask()
-{
-  int ret = ObSysDDLSchedulerUtil::recover_task();
-  if (OB_FAIL(ret)) {
-  } else {
-    local_management_service_.load_ddl_task_timer_.cancel(*this);
-  }
-}
-
-#endif
 int ObLocalManagementService::table_allow_ddl_operation(const obcall::ObAlterTableArg &arg)
 {
   int ret = OB_SUCCESS;

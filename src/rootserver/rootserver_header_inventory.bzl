@@ -38,7 +38,6 @@ ROOTSERVER_PUBLIC_HEADERS = [
     "ob_max_id_cache_adapter.h",
     "ob_objpriv_mysql_ddl_service.h",
     "ob_partition_exchange.h",
-    "ob_root_inspection.h",
     "ob_root_minor_freeze.h",
     "ob_root_utils.h",
     "ob_rootserver_local_runtime.h",

@@ -70,11 +70,7 @@ int ObMajorFreezeHelper::tablet_major_freeze(const ObTabletMajorFreezeParam &par
       }
       return ret;
     };
-#if defined(__linux__) && !defined(__ANDROID__)
     ret = schedule_merge();
-#else
-    ret = ex_rpc::sync_call(schedule_merge);
-#endif
     const int64_t cost_time = ObTimeUtility::current_time() - start_time;
     LOG_INFO("tablet major freeze finished", KR(ret), K(param), K(cost_time));
   }

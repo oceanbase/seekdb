@@ -17,11 +17,7 @@
 #include "storage/blocksstable/ob_block_manager.h"
 #include "rust/config.h"
 #include "storage/concurrency_control/ob_multi_version_garbage_collector.h"
-#if defined(__linux__) && !defined(__ANDROID__)
 #include "rust/table_access.h"
-#else
-#include "query/ob_i_active_snapshot_service.h"
-#endif
 #include "share/ob_share_util.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tx/ob_trans_service.h"
@@ -396,7 +392,6 @@ int ObMultiVersionGarbageCollector::study_max_committed_txn_version(
 int ObMultiVersionGarbageCollector::study_min_active_txn_version(
   share::SCN &min_active_txn_version)
 {
-#if defined(__linux__) && !defined(__ANDROID__)
   const int64_t snapshot = table_access::minimum_storage_snapshot();
   if (snapshot == 0) {
     min_active_txn_version.set_min();
@@ -406,18 +401,6 @@ int ObMultiVersionGarbageCollector::study_min_active_txn_version(
     return min_active_txn_version.convert_for_tx(snapshot);
   }
   return OB_SUCCESS;
-#else
-  int ret = OB_SUCCESS;
-  query::ObIActiveSnapshotService *snapshot_service =
-      ::oceanbase::share::server_service<::oceanbase::query::ObIActiveSnapshotService>();
-  if (OB_ISNULL(snapshot_service)) {
-    ret = OB_INVALID_ARGUMENT;
-    MVCC_LOG(WARN, "active snapshot service is nullptr");
-  } else if (OB_FAIL(snapshot_service->get_min_active_snapshot_version(min_active_txn_version))) {
-  }
-
-  return ret;
-#endif
 }
 
 int ObMultiVersionGarbageCollector::refresh_disk_status_()

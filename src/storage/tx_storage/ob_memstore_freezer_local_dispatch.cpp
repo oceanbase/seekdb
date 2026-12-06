@@ -21,9 +21,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tx_storage/ob_ls_service.h"
 #include "storage/tx_storage/ob_memstore_freezer.h"
-#if defined(__linux__) && !defined(__ANDROID__)
 #include "rust/storage_io.h"
-#endif
 
 namespace oceanbase
 {
@@ -154,7 +152,6 @@ static int do_mds_table_freeze_(const ObMemstoreFreezeArg &arg)
 } // storage
 } // oceanbase
 
-#if defined(__linux__) && !defined(__ANDROID__)
 namespace oceanbase::storage_io
 {
 void run_memstore_freeze(MemstoreFreezeKind kind, int64_t proposed_scn) noexcept
@@ -183,4 +180,3 @@ void run_local_freeze(uint64_t generation, bool log_stream) noexcept
   }
 }
 }
-#endif

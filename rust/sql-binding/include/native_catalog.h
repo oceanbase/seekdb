@@ -21,8 +21,5 @@ namespace oceanbase::sql::binding
 
 // The most recent installed physical schema generation.
 int32_t physical_schema_version(int64_t &version) noexcept;
-#if !defined(__linux__) || defined(__ANDROID__)
-int32_t read_greeting_autocommit(bool &enabled) noexcept;
-#endif
 
 } // namespace oceanbase::sql::binding

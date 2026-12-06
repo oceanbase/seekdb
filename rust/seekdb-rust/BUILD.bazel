@@ -68,12 +68,12 @@ version_source(
 rust_static_library(
     name = "standalone_archive",
     crate_name = "seekdb_standalone",
-    crate_root = "src/lib.rs",
+    crate_root = "src/standalone.rs",
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     version = "0.1.0",
     compile_data = [":server_build_identity.txt"],
-    crate_features = ["default", "native-network", "native-http", "standalone-entry"],
+    crate_features = ["default", "native-network", "native-http"],
     rustc_env = {
         "PRODUCT_VERSION": VERSION,
         "SERVER_BUILD_IDENTITY": "$(execpath :server_build_identity.txt)",
@@ -83,6 +83,5 @@ rust_static_library(
     aliases = aliases(),
     features = ["-static_cpp_runtime", "-static_link_cpp_runtimes"],
     tags = ["no-remote"],
-    target_compatible_with = ["@platforms//os:linux"],
     visibility = ["//rust:__pkg__"],
 )
