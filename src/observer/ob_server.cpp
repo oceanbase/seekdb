@@ -482,11 +482,6 @@ int ObServer::get_global_safe_timestamp(int64_t &safe_timestamp) const
       safe_timestamp);
 }
 
-void ObServer::request_ctas_cleanup()
-{
-  ATOMIC_STORE(&need_ctas_cleanup_, true);
-}
-
 int ObServer::check_current_tenant_available() const
 {
   omt::ObServerRuntime *runtime = nullptr;
@@ -594,8 +589,7 @@ void ObServer::destroy_virtual_table_factory(
 }
 
 ObServer::ObServer()
-  : need_ctas_cleanup_(true),
-    gctx_(GCTX),
+  : gctx_(GCTX),
     stop_(true), need_bootstrap_(false), has_stopped_(true), has_destroy_(false),
     net_frame_(gctx_),
     sql_proxy_(),
@@ -622,9 +616,7 @@ ObServer::ObServer()
     scramble_rand_(),
     server_gtimer_(),
     sql_mem_timer_(),
-    ctas_clean_up_timer_(),
     sql_mem_task_(),
-    ctas_clean_up_task_(),
     refresh_cpu_frequency_task_(),
     schema_status_proxy_(),
     is_log_dir_empty_(false),
@@ -824,8 +816,6 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("init server storage meta handler failed", KR(ret));
     } else if (OB_FAIL(init_server_runtime())) {
       LOG_ERROR("init server runtime failed", KR(ret));
-    } else if (OB_FAIL(init_ctas_clean_up_task())) {
-      LOG_ERROR("init ctas clean up task failed", KR(ret));
     } else if (OB_FAIL(init_ddl_heart_beat_task_container())) {
       LOG_ERROR("init ddl heart beat task container failed", KR(ret));
     } else if (OB_FAIL(init_redef_heart_beat_task())) {
@@ -963,10 +953,6 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy sql memory manager timer");
     sql_mem_timer_.destroy();
     FLOG_INFO("sql memory manager timer destroyed");
-
-    FLOG_INFO("begin to destroy ctas clean up timer");
-    ctas_clean_up_timer_.destroy();
-    FLOG_INFO("ctas clean up timer destroyed");
 
     FLOG_INFO("begin to destroy local management service");
     local_management_service_.destroy();
@@ -1502,10 +1488,6 @@ int ObServer::stop()
     sql_mem_timer_.stop();
     FLOG_INFO("sql memory manager timer stopped");
 
-    FLOG_INFO("begin to stop ctas clean up timer");
-    ctas_clean_up_timer_.stop();
-    FLOG_INFO("ctas clean up timer stopped");
-
     FLOG_INFO("begin to stop inner sql proxy");
     sql_proxy_.stop();
     ddl_sql_proxy_.stop();
@@ -1894,7 +1876,6 @@ int ObServer::init_config_module()
     LOG_ERROR("local address isn't valid", K(self_addr_), KR(ret));
   } else if (OB_FAIL(server_gtimer_.init("ServerGTimer", ObMemAttr("ServerGTimer")))) {
   } else if (OB_FAIL(sql_mem_timer_.init("SqlMemTimer", ObMemAttr("SqlMemTimer")))) {
-  } else if (OB_FAIL(ctas_clean_up_timer_.init("CTASCleanUp", ObMemAttr("CTASCleanUp")))) {
   }
 
   return ret;
@@ -2394,92 +2375,6 @@ int ObServer::reload_config()
   return ret;
 }
 
-ObServer::ObCTASCleanUpTask::ObCTASCleanUpTask()
-: obs_(nullptr), is_inited_(false)
-{}
-
-int ObServer::ObCTASCleanUpTask::init(ObServer *obs, common::ObTimer &timer)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(is_inited_)) {
-    ret = OB_INIT_TWICE;
-    LOG_ERROR("ObCTASCleanUpTask has already been inited", KR(ret));
-  } else if (OB_ISNULL(obs)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("ObCTASCleanUpTask init with null ptr", KR(ret), K(obs));
-  } else {
-    obs_ = obs;
-    is_inited_ = true;
-    disable_timeout_check();
-    if (OB_FAIL(timer.schedule(*this, CLEANUP_INTERVAL, true /*schedule repeatly*/))) {
-    }
-  }
-  return ret;
-}
-
-
-void ObServer::ObCTASCleanUpTask::runTimerTask()
-{
-  int ret = OB_SUCCESS;
-  bool need_ctas_cleanup = ATOMIC_BCAS(&obs_->need_ctas_cleanup_, true, false);
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-    LOG_ERROR("ObCTASCleanUpTask has not been inited", KR(ret));
-  } else if (false == need_ctas_cleanup) {
-    LOG_DEBUG("CTAS cleanup task skipped this time");
-  } else if (OB_ISNULL(obs_)) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("CTAS cleanup task got null ptr", KR(ret));
-  } else if (OB_FAIL(obs_->clean_up_invalid_tables())) {
-    ATOMIC_STORE(&obs_->need_ctas_cleanup_, true);
-  } else {
-    LOG_DEBUG("CTAS clean up task succeed");
-  }
-}
-
-//Traverse the current session and determine whether the given table schema needs to be deleted according to the session id and last active time
-bool ObServer::ObCTASCleanUp::operator()(sql::ObSQLSessionMgr::Key key,
-                                         sql::ObSQLSessionInfo *sess_info)
-{
-  int ret = OB_SUCCESS;
-  if (false == get_drop_flag()) {
-    //do nothing
-  } else if (OB_ISNULL(sess_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (static_cast<uint64_t>(key.sessid_) == get_session_id()) {
-    if (OB_FAIL(sess_info->try_lock_query())) {
-      if (OB_UNLIKELY(OB_EAGAIN != ret)) {
-      } else {
-        ret = OB_SUCCESS;
-        ATOMIC_STORE(&obs_->need_ctas_cleanup_, true); //1, The current session is in use, there is suspicion, need to continue to check in the next scheduling
-        LOG_DEBUG("try lock query fail with code OB_EGAIN",
-            K(sess_info->get_server_sid()), K(sess_info->get_sessid_for_table()));
-      }
-      set_drop_flag(false);
-    } else if (ObCTASCleanUp::CTAS_RULE == get_cleanup_type()) { //2, Query build table cleanup
-      if (sess_info->get_last_active_time() < get_schema_version() + 100) { //The reason for +100 is to allow a certain error in the time stamp comparison
-        (void)sess_info->unlock_query();
-        set_drop_flag(false);
-        ATOMIC_STORE(&obs_->need_ctas_cleanup_, true); //The current session is creating a table and needs to continue to check in the next schedule
-        LOG_INFO("current table is in status of creating", K(sess_info->get_last_active_time()));
-      } else {
-        (void)sess_info->unlock_query();
-        LOG_INFO("current table was in status of creating", K(sess_info->get_last_active_time()));
-      }
-    } else if (ObCTASCleanUp::TEMP_TAB_RULE == get_cleanup_type()) { //3, Directly connected temporary table cleanup
-      if (sess_info->get_sess_create_time() < get_schema_version() + 100) {
-        (void)sess_info->unlock_query();
-        set_drop_flag(false);
-        ATOMIC_STORE(&obs_->need_ctas_cleanup_, true); //The session that created the temporary table is still alive and needs to be checked in the next schedule
-      } else {
-        (void)sess_info->unlock_query();
-        LOG_DEBUG("current session reusing session id that created temporary table", K(sess_info->get_sess_create_time()));
-      }
-    }
-  }
-  return OB_SUCCESS == ret;
-}
-
 ObServer::ObRefreshCpuFreqTimeTask::ObRefreshCpuFreqTimeTask()
 : obs_(nullptr), is_inited_(false)
 {}
@@ -2533,14 +2428,6 @@ int ObServer::refresh_cpu_frequency()
   return ret;
 }
 
-int ObServer::init_ctas_clean_up_task()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(ctas_clean_up_task_.init(this, ctas_clean_up_timer_))) {
-  }
-  return ret;
-}
-
 int ObServer::init_redef_heart_beat_task()
 {
   int ret = OB_SUCCESS;
@@ -2561,101 +2448,6 @@ int ObServer::init_refresh_cpu_frequency()
 {
   int ret = OB_SUCCESS;
   if (OB_FAIL(refresh_cpu_frequency_task_.init(this, server_gtimer_))) {
-  }
-  return ret;
-}
-
-// @@Query cleanup rules for built tables and temporary tables:
-//1, Traverse all table_schema, if the session_id of table T <> 0 means that the table is being created or the previous creation failed or the temporary table is to be cleared, then enter 2#;
-//2, Create a table for the query: traverse the session, and determine whether T should be DROP according to the session_id and time of the session and table T;
-//2.1, there is session->id = T->session_id,
-//     a), the last active time of the session <the creation time of T, the table T is in the process of being created and cannot be DROP;
-//     b), the last active time of the session >= the creation time of T, sess_id is reused, the ession of the original table T has been disconnected, and you can DROP;
-//2.2, there is no session, its id = T->session_id, T can be DROP;
-//3. For temporary tables, the judgment deletion condition is the same as 2#,
-//   except that the session creation time is used instead of the last active time.
-//It has been optimized before calling this interface, only need_ctas_cleanup_=true will be here
-// Temporary table cleanup is performed in the DML resolve phase for the first
-// temporary table access after session creation to avoid frequent background deletes.
-int ObServer::clean_up_invalid_tables()
-{
-  int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  ObSchemaGetterGuard schema_guard;
-  const ObDatabaseSchema *database_schema = NULL;
-  ObArray<uint64_t> table_ids;
-  obcall::ObDropTableArg drop_table_arg;
-  obcall::ObTableItem table_item;
-  if (OB_FAIL(schema_service_.get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_ids_in_runtime(table_ids))) {
-  } else {
-    ObCTASCleanUp ctas_cleanup(this, true);
-    drop_table_arg.if_exist_ = true;
-    drop_table_arg.to_recyclebin_ = false;
-    // only OB_ISNULL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()) will exit the loop
-    for (int64_t i = 0; i < table_ids.count() && OB_SUCC(tmp_ret); i++) {
-      const ObSimpleTableSchemaV2 *table_schema = NULL;
-      const uint64_t table_id = table_ids.at(i);
-      // schema guard cannot be used repeatedly in iterative logic,
-      // otherwise it will cause a memory hike in schema cache
-      if (OB_FAIL(schema_service_.get_runtime_schema_guard(schema_guard))) {
-      } else if (OB_FAIL(schema_guard.get_simple_table_schema( table_id, table_schema))) {
-      } else if (OB_ISNULL(table_schema)) {
-        ret = OB_TABLE_NOT_EXIST;
-      } else if (0 == table_schema->get_session_id()) {
-        //do nothing
-      } else {
-        ctas_cleanup.set_drop_flag(false);
-        if (table_schema->is_tmp_table()) {
-          ctas_cleanup.set_cleanup_type(ObCTASCleanUp::TEMP_TAB_RULE);
-        } else {
-          ctas_cleanup.set_cleanup_type(ObCTASCleanUp::CTAS_RULE);
-        }
-        if (false == ctas_cleanup.get_drop_flag()) {
-          ctas_cleanup.set_session_id(table_schema->get_session_id());
-          ctas_cleanup.set_schema_version(table_schema->get_schema_version());
-          ctas_cleanup.set_drop_flag(true);
-          if (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>())) {
-            tmp_ret = OB_ERR_UNEXPECTED;
-            LOG_ERROR("session mgr is null", KR(ret));
-          } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->for_each_session(ctas_cleanup))) {
-          }
-        }
-        if (ctas_cleanup.get_drop_flag()) {
-          LOG_INFO("a table will be dropped!", K(*table_schema));
-          obcall::ObDDLRes res;
-          database_schema = NULL;
-          drop_table_arg.tables_.reset();
-          drop_table_arg.if_exist_ = true;
-          
-          
-          
-          drop_table_arg.table_type_ = table_schema->get_table_type();
-          drop_table_arg.session_id_ = table_schema->get_session_id();
-          drop_table_arg.to_recyclebin_ = false;
-          table_item.table_name_ = table_schema->get_table_name_str();
-          table_item.mode_ = table_schema->get_name_case_mode();
-          if (OB_FAIL(schema_guard.get_database_schema( table_schema->get_database_id(), database_schema))) {
-          } else if (OB_ISNULL(database_schema)) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (database_schema->is_in_recyclebin() || table_schema->is_in_recyclebin()) {
-            LOG_DEBUG("skip table schema in recyclebin", K(*table_schema));
-          } else if (FALSE_IT(table_item.database_name_ = database_schema->get_database_name_str())) {
-            //impossible
-          } else if (OB_FAIL(drop_table_arg.tables_.push_back(table_item))) {
-          } else if (OB_FAIL(share::local_ddl_serial_call([&]{
-                       return ::oceanbase::share::server_service<
-                           ::oceanbase::rootserver::ObLocalManagementService>()
-                           ->drop_table(drop_table_arg, res);
-                     }))) {
-          } else {
-            LOG_INFO("a table is dropped due to previous error or is a temporary one", K(i), "table_name", table_item.table_name_);
-          }
-        } else {
-          LOG_DEBUG("no need to drop table", K(i));
-        }
-      }
-    }
   }
   return ret;
 }

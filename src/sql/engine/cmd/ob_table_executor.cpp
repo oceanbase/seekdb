@@ -512,13 +512,6 @@ int ObCreateTableExecutor::execute(ObExecContext &ctx, ObCreateTableStmt &stmt)
       "table_info", res.table_id_,
       "schema_version", res.schema_version_);
     SQL_ENG_LOG(INFO, "finish create table execute.", K(ret), "ddl_event_info", ObDDLEventInfo(GCTX.self_addr()));
-
-    // only CTAS or create temporary table will make session_id != 0. If such table detected, set
-    // need ctas cleanup task anyway to do some cleanup jobs
-    if (0 != table_schema.get_session_id()) {
-      query::request_query_ctas_cleanup(
-          ctx.get_query_runtime_environment());
-    }
   }
   return ret;
 }

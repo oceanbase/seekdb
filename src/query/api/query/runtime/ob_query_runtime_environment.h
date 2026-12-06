@@ -33,7 +33,6 @@ public:
   virtual int64_t network_speed_bytes_per_second() const = 0;
   virtual bool server_stopped() = 0;
   virtual bool server_has_tenant() const = 0;
-  virtual void request_ctas_cleanup() = 0;
   virtual int check_current_tenant_available() const = 0;
   virtual int get_current_tenant_cpu(double &min_cpu, double &max_cpu) const = 0;
   virtual int get_current_tenant_min_worker_count(int64_t &worker_count) const = 0;
@@ -81,20 +80,6 @@ inline bool query_server_has_tenant(
     const ObIQueryRuntimeEnvironment &environment)
 {
   return environment.server_has_tenant();
-}
-
-inline void request_query_ctas_cleanup(
-    ObIQueryRuntimeEnvironment &environment)
-{
-  environment.request_ctas_cleanup();
-}
-
-inline void request_query_ctas_cleanup(
-    ObIQueryRuntimeEnvironment *environment)
-{
-  if (nullptr != environment) {
-    environment->request_ctas_cleanup();
-  }
 }
 
 } // namespace query

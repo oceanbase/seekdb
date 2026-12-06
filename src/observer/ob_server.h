@@ -261,20 +261,6 @@ public:
   int get_min_dep_lsn(wal::LSN &min_dep_lsn) override;
 
 public:
-  //Refer to ObPurgeCompletedMonitorInfoTask
-  class ObCTASCleanUpTask: public common::ObTimerTask
-  {
-  public:
-    ObCTASCleanUpTask();
-    virtual ~ObCTASCleanUpTask() {}
-    int init(ObServer *observer, common::ObTimer &timer);
-    virtual void runTimerTask() override;
-  private:
-    const static int64_t CLEANUP_INTERVAL = 60L * 1000L * 1000L;//60s
-    ObServer *obs_;
-    bool is_inited_;
-  };
-
   class ObRefreshCpuFreqTimeTask: public common::ObTimerTask
   {
   public:
@@ -288,34 +274,6 @@ public:
     bool is_inited_;
   };
 
-  class ObCTASCleanUp
-  {
-  public:
-    explicit ObCTASCleanUp(ObServer *obs, bool drop_flag): obs_(obs), session_id_(0),
-              schema_version_(0), drop_flag_(drop_flag), cleanup_rule_type_(0) {}
-    virtual ~ObCTASCleanUp(){}
-    bool operator()(sql::ObSQLSessionMgr::Key key, sql::ObSQLSessionInfo *sess_info);
-    inline void set_session_id(uint64_t  session_id) {session_id_ = session_id; }
-    inline uint64_t get_session_id() { return session_id_; }
-    inline void set_schema_version(int64_t  schema_version) {schema_version_ = schema_version; }
-    inline int64_t get_schema_version() { return schema_version_; }
-    inline void set_drop_flag(bool drop_flag) { drop_flag_ = drop_flag; }
-    inline bool get_drop_flag() { return drop_flag_; }
-    inline void set_cleanup_type(int type) { cleanup_rule_type_ = type; }
-    inline int get_cleanup_type() { return cleanup_rule_type_; }
-    enum CLEANUP_RULE
-    {
-      CTAS_RULE,          //Query cleanup rules for table creation
-      TEMP_TAB_RULE       //Cleanup rules for temporary tables
-    };
-  private:
-    ObServer *obs_;
-    uint64_t session_id_;      //Determine whether the sesion_id of the table schema needs to be dropped
-    int64_t schema_version_;  //Determine whether the version number of the table schema that needs to be dropped
-    bool drop_flag_;           //Do you need a drop table
-    int cleanup_rule_type_;    //According to the temporary table rules or query table building rules
-    DISALLOW_COPY_AND_ASSIGN(ObCTASCleanUp);
-  };
   share::schema::ObMultiVersionSchemaService &get_schema_service() { return schema_service_; }
   uint64_t get_cpu_frequency_khz() { return cpu_frequency_; }
   int64_t get_network_speed() const { return ethernet_speed_; }
@@ -366,8 +324,6 @@ private:
   int init_loaddata_global_stat();
   int init_bandwidth_throttle();
   int refresh_cpu_frequency();
-  int clean_up_invalid_tables();
-  int init_ctas_clean_up_task(); //Regularly clean up the residuals related to querying and building tables and temporary tables
   int init_redef_heart_beat_task();
   int init_ddl_heart_beat_task_container();
   int init_refresh_cpu_frequency();
@@ -379,9 +335,6 @@ private:
   int parse_mode();
   void deinit_fts();
 
-public:
-public:
-  volatile bool need_ctas_cleanup_; //true: ObCTASCleanUpTask should traverse all table schemas to find the one need be dropped
 private:
   class StandbyHostAdapter;
 
@@ -464,9 +417,7 @@ private:
   common::ObMysqlRandom scramble_rand_;
   common::ObTimer server_gtimer_;
   common::ObTimer sql_mem_timer_;
-  common::ObTimer ctas_clean_up_timer_;
   ObSqlMemoryTimerTask sql_mem_task_;
-  ObCTASCleanUpTask ctas_clean_up_task_;     // repeat & no retry
   ObRedefTableHeartBeatTask redef_table_heart_beat_task_;
   ObRefreshCpuFreqTimeTask refresh_cpu_frequency_task_;
   blocksstable::ObStorageEnv storage_env_;
@@ -589,7 +540,6 @@ public:
   {
     return server_runtime_controller_.has_runtime();
   }
-  void request_ctas_cleanup() override;
   int check_current_tenant_available() const override;
   int get_current_tenant_cpu(double &min_cpu, double &max_cpu) const override;
   int get_current_tenant_min_worker_count(int64_t &worker_count) const override;
