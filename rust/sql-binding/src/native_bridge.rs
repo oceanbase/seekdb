@@ -477,16 +477,6 @@ pub(crate) mod ffi {
         roles: Vec<u64>,
     }
 
-    #[repr(u8)]
-    enum LoginSetting { ActivateAllRoles = 1, InitConnect, PasswordLifetime, InvitedNodes }
-
-    struct NativeLoginSetting {
-        setting: LoginSetting,
-        version: i64,
-        deleted: bool,
-        value: Vec<u8>,
-    }
-
     struct NativeRoleRevision {
         id: i64,
         version: i64,
@@ -522,7 +512,6 @@ pub(crate) mod ffi {
             out: &mut NativeTableStorageFacts,
         ) -> i32;
         fn index_facts(self: Pin<&mut NativeCatalog>, table_id: u64, out: &mut Vec<NativeIndexFact>) -> i32;
-        fn login_settings(self: &NativeCatalog, out: &mut Vec<NativeLoginSetting>) -> i32;
         fn account_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeAccountRevision>) -> i32;
         fn role_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeRoleRevision>) -> i32;
         fn principal(self: &NativeCatalog, id: u64, out: &mut NativePrincipal) -> i32;

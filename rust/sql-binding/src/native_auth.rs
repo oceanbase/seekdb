@@ -41,7 +41,7 @@ fn login(
     catalog: &NativeCatalog, version: i64, request: &LoginRequest<'_>,
 ) -> Result<AuthenticatedAccount, Reply> {
     let name = account_name(request.username);
-    let policy = login_policy(catalog, version).map_err(query_catalog_error)?;
+    let policy = login_policy(version).map_err(query_catalog_error)?;
     if !peer_allowed(name, request.peer, request.starting, &policy.invited_nodes) {
         return Err(reply(Code::PeerDenied));
     }

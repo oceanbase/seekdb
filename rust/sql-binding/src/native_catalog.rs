@@ -22,7 +22,7 @@ use sql_types::TextCollation;
 
 use crate::native_bridge::ffi::{
     NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
-    LoginSetting, NativeIndexFact, NativePrincipal,
+    NativeIndexFact, NativePrincipal,
     NativeTableStorageFacts,
     native_catalog_stamp, open_native_catalog,
 };
@@ -618,12 +618,52 @@ pub(crate) struct LoginPolicy {
     pub password_lifetime_days: u16,
 }
 
-pub(crate) fn login_policy(source: &NativeCatalog, version: i64) -> Result<LoginPolicy, CatalogError> {
-    let mut settings = Vec::new();
-    check_code(source.login_settings(&mut settings))?;
-    let visible = latest_catalog_rows(version, settings, |s| (i64::from(s.setting.repr), s.version))?;
-    let value = |kind: LoginSetting| visible.get(&i64::from(kind.repr))
-        .filter(|s| !s.deleted).map(|s| s.value.as_slice()).ok_or(CatalogError::InvalidSnapshot);
+pub(crate) fn login_policy(version: i64) -> Result<LoginPolicy, CatalogError> {
+    use table_access::{CatalogTable, Error, read_transaction};
+
+    #[derive(Clone, Copy)]
+    enum LoginSetting {
+        ActivateAllRoles = 1,
+        InitConnect,
+        PasswordLifetime,
+        InvitedNodes,
+    }
+
+    let revisions = read_transaction(|statement| {
+        let mut revisions = Vec::new();
+        statement.scan(
+            CatalogTable::SystemVariableHistory,
+            &["name", "schema_version", "is_deleted", "value"],
+            |row| {
+                let name = row.bytes(0)?.ok_or(Error::Unexpected)?;
+                let version = row.integer(1)?.ok_or(Error::Unexpected)?;
+                let deleted = row.integer(2)?.ok_or(Error::Unexpected)? != 0;
+                let setting = match name {
+                    b"activate_all_roles_on_login" => LoginSetting::ActivateAllRoles,
+                    b"init_connect" => LoginSetting::InitConnect,
+                    b"default_password_lifetime" => LoginSetting::PasswordLifetime,
+                    b"ob_tcp_invited_nodes" => LoginSetting::InvitedNodes,
+                    _ => return Ok(()),
+                };
+                let value = if deleted {
+                    None
+                } else {
+                    Some(row.bytes(3)?.ok_or(Error::Unexpected)?.to_vec())
+                };
+                revisions.push((setting, version, value));
+                Ok(())
+            },
+        )?;
+        Ok(revisions)
+    })
+    .map_err(|error| CatalogError::Engine(error.code()))?;
+    let visible = latest_catalog_rows(version, revisions, |row| (row.0 as i64, row.1))?;
+    let value = |setting: LoginSetting| {
+        visible
+            .get(&(setting as i64))
+            .and_then(|row| row.2.as_deref())
+            .ok_or(CatalogError::InvalidSnapshot)
+    };
     let activate_all = match value(LoginSetting::ActivateAllRoles)? {
         b"1" => true,
         b"0" => false,

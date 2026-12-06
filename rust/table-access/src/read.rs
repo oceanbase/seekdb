@@ -33,6 +33,7 @@ pub enum CatalogTable {
     SubpartitionHistory = 103,
     PartitionTemplate = 106,
     PartitionTemplateHistory = 107,
+    SystemVariableHistory = 108,
     ForeignKeyHistory = 110,
     ConstraintDefinitions = 111,
     ConstraintHistory = 112,

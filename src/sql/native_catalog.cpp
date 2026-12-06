@@ -26,7 +26,6 @@
 #include "share/schema/ob_schema_struct.h"
 #include "share/schema/ob_table_schema.h"
 #include "share/schema/ob_sys_variable_mgr.h"
-#include "share/system_variable/ob_system_variable_alias.h"
 
 namespace oceanbase::sql::binding
 {
@@ -343,41 +342,6 @@ int32_t NativeCatalog::index_facts(uint64_t table_id, rust::Vec<NativeIndexFact>
     }
   }
   return ret;
-}
-
-int32_t NativeCatalog::login_settings(rust::Vec<NativeLoginSetting> &out) const noexcept
-{
-  int64_t version = 0;
-  int ret = state_->guard.get_schema_version(version);
-  if (ret != OB_SUCCESS) {
-    return ret;
-  }
-  return share::visit_system_variable_history(version, 0,
-      [&](const share::SystemVariableRevision &row) -> int {
-        const ObString name = row.name;
-        NativeLoginSetting fact{};
-        if (name == share::OB_SV_ACTIVATE_ALL_ROLES_ON_LOGIN) {
-          fact.setting = LoginSetting::ActivateAllRoles;
-        } else if (name == share::OB_SV_DEFAULT_PASSWORD_LIFETIME) {
-          fact.setting = LoginSetting::PasswordLifetime;
-        } else if (name == share::OB_SV_TCP_INVITED_NODES) {
-          fact.setting = LoginSetting::InvitedNodes;
-        } else if (name == share::OB_SV_INIT_CONNECT) {
-          fact.setting = LoginSetting::InitConnect;
-        } else {
-          return OB_SUCCESS;
-        }
-        fact.version = row.version;
-        fact.deleted = row.deleted;
-        if (!fact.deleted) {
-          if (!row.has_value) {
-            return OB_ERR_UNEXPECTED;
-          }
-          fact.value = copy_name(row.value);
-        }
-        out.push_back(std::move(fact));
-        return OB_SUCCESS;
-      });
 }
 
 int32_t NativeCatalog::account_history(uint64_t id, rust::Vec<NativeAccountRevision> &out) const noexcept
