@@ -70,11 +70,6 @@ inline int init_sql_expr_static_var()
   return ret;
 }
 
-inline int init_sql_executor_singletons()
-{
-  return common::OB_SUCCESS;
-}
-
 inline void print_sql_stat()
 {
   // do nothing

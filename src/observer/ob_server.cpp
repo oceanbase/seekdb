@@ -729,8 +729,6 @@ int ObServer::init(const ObServerOptions &opts)
     if (OB_SUCC(ret)) {
       if (OB_FAIL(sql::init_sql_factories())) {
         LOG_ERROR("init sql factories !", KR(ret));
-      } else if (OB_FAIL(sql::init_sql_executor_singletons())) {
-        LOG_ERROR("init sql executor singletons !", KR(ret));
       } else if (OB_FAIL(sql::init_sql_expr_static_var())) {
         LOG_ERROR("init sql expr static var !", KR(ret));
       } else if (OB_FAIL(ObPreProcessSysVars::init_sys_var(!need_initialize ? ObServerOptions::KeyValueArray() : opts.variables_))) {
@@ -793,9 +791,6 @@ int ObServer::init(const ObServerOptions &opts)
     }
     if (OB_SUCC(ret) && OB_FAIL(init_sql())) {
       LOG_ERROR("init sql failed", KR(ret));
-    }
-    if (OB_SUCC(ret) && OB_FAIL(init_sql_runner())) {
-      LOG_ERROR("init sql runner failed", KR(ret));
     }
     if (OB_SUCC(ret) && OB_FAIL(init_pl())) {
       LOG_ERROR("init pl failed", K(ret));
@@ -2211,14 +2206,6 @@ int ObServer::init_sql()
   }
 
   if (OB_SUCC(ret)) {
-    if (nullptr == dtl::ObDtl::instance()) {
-      ret = OB_INIT_FAIL;
-      LOG_ERROR("allocate DTL service fail", KR(ret));
-    } else if (OB_FAIL(DTL.init())) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
     if (OB_FAIL(ObRbMemMgr::init_memory_hook())) {
     }
   }
@@ -2235,14 +2222,6 @@ int ObServer::init_sql()
   }
   return ret;
 }
-
-int ObServer::init_sql_runner()
-{
-  int ret = OB_SUCCESS;
-  LOG_INFO("init sql runner done");
-  return ret;
-}
-
 
 int ObServer::init_pl()
 {

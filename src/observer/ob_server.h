@@ -104,7 +104,6 @@ class ObPsCache;
 namespace dtl
 {
 class ObDfc;
-class ObDTLIntermResultManager;
 }
 }
 namespace query
@@ -358,7 +357,6 @@ private:
   int init_ob_service(bool need_bootstrap);
   int init_local_management_service(const bool need_bootstrap);
   int init_sql();
-  int init_sql_runner();
   int init_pl();
   int init_global_context();
   int parse_role(const ObServerOptions &opts);
@@ -545,7 +543,6 @@ public:
   sql::dtl::ObDfc * dfc_manager() { return mods_dfc_; }
   omt::ObPxPools * px_pools() { return mods_px_pools_; }
   sql::ObSqlMemoryManager * sql_memory_manager() { return mods_sql_memory_manager_; }
-  sql::dtl::ObDTLIntermResultManager * dtl_interm_result_manager() { return mods_dtl_interm_result_manager_; }
   sql::ObDataAccessService * data_access_service() { return mods_data_access_service_; }
   share::schema::ObSchemaRuntimeService * schema_runtime_service() { return mods_schema_runtime_service_; }
   storage::ObMemstoreFreezer * memstore_freezer() { return mods_memstore_freezer_; }
@@ -705,7 +702,6 @@ private:
   sql::dtl::ObDfc * mods_dfc_ = nullptr;
   omt::ObPxPools * mods_px_pools_ = nullptr;
   sql::ObSqlMemoryManager * mods_sql_memory_manager_ = nullptr;
-  sql::dtl::ObDTLIntermResultManager * mods_dtl_interm_result_manager_ = nullptr;
   sql::ObDataAccessService * mods_data_access_service_ = nullptr;
   share::schema::ObSchemaRuntimeService * mods_schema_runtime_service_ = nullptr;
   storage::ObMemstoreFreezer * mods_memstore_freezer_ = nullptr;

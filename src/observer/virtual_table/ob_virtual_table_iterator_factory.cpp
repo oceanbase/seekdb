@@ -119,7 +119,6 @@
 #include "observer/virtual_table/ob_show_create_trigger.h"
 #include "observer/virtual_table/ob_all_virtual_px_target_monitor.h"
 #include "observer/virtual_table/ob_all_virtual_load_data_stat.h"
-#include "observer/virtual_table/ob_all_virtual_dtl_interm_result_monitor.h"
 #include "observer/virtual_table/ob_all_virtual_log_stat.h"
 #include "observer/virtual_table/ob_all_virtual_apply_stat.h"
 #include "observer/virtual_table/ob_all_virtual_replay_stat.h"
@@ -1408,11 +1407,7 @@ int ObVTIterCreator::create_vt_iter(ObVTableScanParam &params,
             break;
           }
           case OB_ALL_VIRTUAL_DTL_INTERM_RESULT_MONITOR_TID: {
-            ObAllDtlIntermResultMonitor *dtl_interm_result_monitor = NULL;
-            if (OB_FAIL(NEW_VIRTUAL_TABLE(ObAllDtlIntermResultMonitor, dtl_interm_result_monitor))) {
-            } else {
-              vt_iter = static_cast<ObVirtualTableIterator *>(dtl_interm_result_monitor);
-            }
+            ret = OB_NOT_SUPPORTED;
             break;
           }
           case OB_ALL_VIRTUAL_DML_STATS_TID: {
