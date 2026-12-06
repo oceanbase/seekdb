@@ -704,14 +704,19 @@ int ObAccessService::check_write_allowed_(
     mds::MdsWriter creator;
     mds::TwoPhaseCommitState state;
     share::SCN version;
+    ObTableHandleV2 memtable;
     if (!(dml_param.table_param_->get_data_table().is_index_local_storage())) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_FAIL(ls->get_tablet_svr()->get_tablet_with_timeout(tablet_id, tablet_handle,
         dml_param.timeout_, ObMDSGetTabletMode::READ_WITHOUT_CHECK, share::SCN::max_scn()))) {
     } else if (OB_FAIL(tablet_handle.get_obj()->get_latest(status, creator, state, version))) {
-    } else if (creator != mds::MdsWriter(tx_desc.get_tx_id()) || state == mds::TwoPhaseCommitState::ON_COMMIT
+    } else if (creator != mds::MdsWriter(tx_desc.get_tx_id()) || state >= mds::TwoPhaseCommitState::ON_COMMIT
+        || status.create_commit_version_ >= 0
         || status.tablet_status_.get_status() != ObTabletStatus::NORMAL) {
       ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(tablet_handle.get_obj()->get_active_memtable(memtable)) && ret == OB_ENTRY_NOT_EXIST) {
+      CreateMemtableArg arg;
+      ret = ls->get_tablet_svr()->create_memtable(tablet_id, arg, &tx_desc.get_tx_id());
     }
   } else if (OB_SUCC(ret) && OB_FAIL(construct_store_ctx_other_variables_(*ls, tablet_id, dml_param.timeout_,
       share::SCN::max_scn(), tablet_handle, ctx_guard))) {
