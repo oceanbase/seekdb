@@ -2367,7 +2367,7 @@ int ObServer::init_storage()
     if (OB_FAIL(OB_STORE_CACHE.init(storage_env_.bf_cache_miss_count_threshold_))) {
     } else if (OB_FAIL(OB_STORAGE_OBJECT_MGR.init(
         storage_env_.default_block_size_))) {
-    } else if (OB_FAIL(disk_usage_report_task_.init(sql_proxy_))) {
+    } else if (OB_FAIL(disk_usage_report_task_.init())) {
     }
   }
 

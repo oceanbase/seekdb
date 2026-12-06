@@ -939,7 +939,6 @@ int ObSchemaFetcher::fetch_table_schema(const ObRefreshSchemaStatus &schema_stat
   } else if (OB_FAIL(schema_keys.push_back(table_schema_key))) {
   } else {
     if (OB_FAIL(schema_service_->get_batch_tables(schema_status,
-                                                  *sql_client_,
                                                   allocator,
                                                   schema_version,
                                                   schema_keys,

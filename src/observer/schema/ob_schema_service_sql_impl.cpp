@@ -1443,7 +1443,6 @@ int ObSchemaServiceSQLImpl::get_runtime_schemas(
 #define GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DEFINE(SCHEMA, SCHEMA_TYPE)       \
   int ObSchemaServiceSQLImpl::get_batch_##SCHEMA##s( \
       const ObRefreshSchemaStatus &schema_status,    \
-      ObMySQLProxy &sql_client,                      \
       ObIAllocator &allocator,                       \
       const int64_t schema_version,                  \
       ObArray<SchemaKey> &schema_keys,               \
@@ -1466,8 +1465,7 @@ int ObSchemaServiceSQLImpl::get_runtime_schemas(
                && end - begin < MAX_IN_QUERY_PER_TIME) {                        \
           end++;                                                                \
         }                                                                       \
-        if (OB_FAIL(fetch_##SCHEMA##s(sql_client,                               \
-                                      allocator,                                \
+        if (OB_FAIL(fetch_##SCHEMA##s(allocator,                                \
                                       schema_status,                            \
                                       schema_version,                           \
                                       schema_array,                             \
@@ -2244,7 +2242,6 @@ int load_table_relation_names(int64_t version, rust::Slice<const uint64_t> ids,
 }
 
 int ObSchemaServiceSQLImpl::fetch_tables(
-    ObMySQLProxy &sql_client,
     ObIAllocator &allocator,
     const ObRefreshSchemaStatus &schema_status,
     const int64_t schema_version,

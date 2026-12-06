@@ -27,10 +27,6 @@
 
 namespace oceanbase
 {
-namespace common
-{
-class ObMySQLProxy;
-}
 namespace share
 {
 namespace schema
@@ -230,8 +226,7 @@ public:
   };
 
   ObTableLockService()
-    : sql_proxy_(nullptr),
-      session_service_(nullptr),
+    : session_service_(nullptr),
       obj_lock_garbage_collector_(),
       is_inited_(false) {}
   ~ObTableLockService() {}
@@ -455,7 +450,6 @@ private:
 private:
   static const int64_t DEFAULT_TIMEOUT_US = 1500L * 1000L * 1000L; // 1500s
 
-  common::ObMySQLProxy *sql_proxy_;
   query::ObIDeadlockSessionService *session_service_;
   ObOBJLockGarbageCollector obj_lock_garbage_collector_;
   bool is_inited_;

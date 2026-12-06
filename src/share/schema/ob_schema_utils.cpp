@@ -519,7 +519,6 @@ int64_t ObSchemaUtils::get_inner_table_sys_schema_version(ObIArray<ObTableSchema
 
 int ObSchemaUtils::batch_get_latest_table_schemas(
     ObMultiVersionSchemaService *schema_service,
-    common::ObMySQLProxy &sql_client,
     common::ObIAllocator &allocator,
     const common::ObIArray<ObObjectID> &table_ids,
     common::ObIArray<ObSimpleTableSchemaV2 *> &table_schemas)
@@ -528,7 +527,6 @@ int ObSchemaUtils::batch_get_latest_table_schemas(
   const int64_t schema_version = INT64_MAX - 1; // get latest schema
   if (OB_FAIL(batch_get_table_schemas_by_version(
       schema_service,
-      sql_client,
       allocator,
       schema_version,
       table_ids,
@@ -539,7 +537,6 @@ int ObSchemaUtils::batch_get_latest_table_schemas(
 
 int ObSchemaUtils::batch_get_table_schemas_by_version(
     ObMultiVersionSchemaService *multi_version_schema_service,
-    common::ObMySQLProxy &sql_client,
     common::ObIAllocator &allocator,
     const int64_t schema_version,
     const common::ObIArray<ObObjectID> &table_ids,
@@ -568,7 +565,6 @@ int ObSchemaUtils::batch_get_table_schemas_by_version(
       table_schemas))) {
   } else if (OB_FAIL(batch_get_table_schemas_from_inner_table_(
       multi_version_schema_service,
-      sql_client,
       allocator,
       schema_version,
       need_refresh_table_schema_keys,
@@ -591,7 +587,6 @@ int ObSchemaUtils::batch_get_table_schemas_by_version(
 
 int ObSchemaUtils::get_latest_table_schema(
     ObMultiVersionSchemaService *schema_service,
-    common::ObMySQLProxy &sql_client,
     common::ObIAllocator &allocator,
     const ObObjectID &table_id,
     ObSimpleTableSchemaV2 *&table_schema)
@@ -605,7 +600,6 @@ int ObSchemaUtils::get_latest_table_schema(
   } else if (OB_FAIL(table_ids.push_back(table_id))) {
   } else if (OB_FAIL(batch_get_latest_table_schemas(
       schema_service,
-      sql_client,
       allocator,
       table_ids,
       table_schemas))) {
@@ -667,7 +661,6 @@ int ObSchemaUtils::batch_get_table_schemas_from_cache_(
 
 int ObSchemaUtils::batch_get_table_schemas_from_inner_table_(
     ObMultiVersionSchemaService *multi_version_schema_service,
-    common::ObMySQLProxy &sql_client,
     common::ObIAllocator &allocator,
     const int64_t schema_version,
     common::ObArray<SchemaKey> &need_refresh_table_schema_keys,
@@ -687,7 +680,6 @@ int ObSchemaUtils::batch_get_table_schemas_from_inner_table_(
     // skip
   } else if (OB_FAIL(schema_service->get_batch_tables(
       schema_status,
-      sql_client,
       allocator,
       schema_version,
       need_refresh_table_schema_keys,

@@ -25,11 +25,6 @@
 
 namespace oceanbase
 {
-namespace common
-{
-  class ObMySQLProxy;
-}
-
 namespace storage
 {
 enum class ObDiskReportFileType : uint8_t
@@ -75,7 +70,7 @@ class ObDiskUsageReportTask : public data_plane::ObIDiskReport
 public:
   ObDiskUsageReportTask();
   virtual ~ObDiskUsageReportTask() {};
-  int init(common::ObMySQLProxy &sql_proxy);
+  int init();
   void destroy();
   virtual int delete_usage_stat() override;
 
@@ -89,7 +84,6 @@ private:
 private:
   bool is_inited_;
   ReportResultMap result_map_;
-  common::ObMySQLProxy *sql_proxy_;
 };
 
 } // namespace storage

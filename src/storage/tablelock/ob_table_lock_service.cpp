@@ -378,13 +378,10 @@ int ObTableLockService::init(
 
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
-  } else if (OB_UNLIKELY(!GCTX.self_addr().is_valid()) ||
-             OB_ISNULL(GCTX.sql_proxy_)) {
+  } else if (OB_UNLIKELY(!GCTX.self_addr().is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-    LOG_WARN("invalid argument", K(ret), K(GCTX.self_addr()),
-             KP(GCTX.sql_proxy_));
+    LOG_WARN("invalid argument", K(ret), K(GCTX.self_addr()));
   } else {
-    sql_proxy_ = GCTX.sql_proxy_;
     session_service_ = &session_service;
     is_inited_ = true;
   }
@@ -415,7 +412,6 @@ void ObTableLockService::wait()
 void ObTableLockService::destroy()
 {
   obj_lock_garbage_collector_.destroy();
-  sql_proxy_ = nullptr;
   session_service_ = nullptr;
   is_inited_ = false;
 }
@@ -1148,7 +1144,6 @@ int ObTableLockService::get_table_partition_level_(const ObTableID table_id,
 
   if (OB_FAIL(ObSchemaUtils::get_latest_table_schema(
       GCTX.schema_service_,
-      *sql_proxy_,
       allocator,
       table_id,
       table_schema))) {
@@ -1903,7 +1898,7 @@ int ObTableLockService::get_table_schema_(const ObTableLockCtx &ctx,
   if (OB_UNLIKELY(ctx.is_alone_tablet_lock_task() || ctx.is_obj_lock_task())) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObSchemaUtils::get_latest_table_schema(
-               GCTX.schema_service_, *sql_proxy_, allocator, ctx.table_id_, table_schema))) {
+               GCTX.schema_service_, allocator, ctx.table_id_, table_schema))) {
     if (OB_TABLE_NOT_EXIST == ret) {
       LOG_INFO("table not exist, check whether it meets expectations", K(ret), K(ctx));
     } else {

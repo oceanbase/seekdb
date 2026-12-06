@@ -658,7 +658,6 @@ public:
 //------------------For managing privileges-----------------------------//
   #define GET_BATCH_SCHEMAS_WITH_ALLOCATOR_FUNC_DECLARE_PURE_VIRTUAL(SCHEMA, SCHEMA_TYPE)  \
     virtual int get_batch_##SCHEMA##s(const ObRefreshSchemaStatus &schema_status,\
-                                      common::ObMySQLProxy &client,     \
                                       common::ObIAllocator &allocator,  \
                                       const int64_t schema_version,     \
                                       common::ObArray<SchemaKey> &schema_keys, \
