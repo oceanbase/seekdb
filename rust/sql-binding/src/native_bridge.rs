@@ -15,8 +15,6 @@
 use crate::connection_id::ConnectionId;
 use crate::runtime_settings::{Autocommit, DefinitionHistory, RuntimeSettingsHistory};
 use crate::core_history::CoreSchemaHistory;
-use crate::native_auth::authenticate;
-use crate::native_connection::{NativeConnection, new_native_connection};
 
 fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory> {
     Box::new(RuntimeSettingsHistory::new(upper))
@@ -348,20 +346,10 @@ pub(crate) mod ffi {
         fn visible_tables(self: &CoreSchemaHistory) -> Vec<usize>;
         fn visible_columns(self: &CoreSchemaHistory) -> Vec<usize>;
 
-        fn authenticate(version: i64, request: &LoginRequest<'_>,
-            account: &mut AuthenticatedAccount) -> NativeConnectionResult;
-
         type ConnectionId;
         fn acquire_connection_id() -> Box<ConnectionId>;
         fn value(self: &ConnectionId) -> u32;
 
-        #[derive(ExternType)]
-        type NativeConnection;
-        fn new_native_connection(tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64]) -> Box<NativeConnection>;
-        fn native_in_transaction(self: &NativeConnection) -> bool;
-        fn native_autocommit(self: &NativeConnection) -> bool;
-        fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
-        fn native_disconnect(self: &mut NativeConnection) -> NativeConnectionResult;
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -390,32 +378,6 @@ pub(crate) mod ffi {
         not_null_validated: bool,
         not_null_enabled: bool,
         storage: NativeStorageColumn,
-    }
-
-    struct LoginRequest<'a> {
-        username: &'a [u8],
-        peer: &'a [u8],
-        response: &'a [u8],
-        scramble: &'a [u8],
-        auth_plugin: &'a [u8],
-        cipher: &'a [u8],
-        issuer: &'a [u8],
-        subject: &'a [u8],
-        common_name: &'a [u8],
-        invited_common_names: &'a [u8],
-        now_us: i64,
-        collation: u16,
-        default_autocommit: bool,
-        starting: bool,
-        tls: bool,
-        peer_certificate: bool,
-        verified_certificate: bool,
-        certificate_details_valid: bool,
-    }
-
-    struct AuthenticatedAccount {
-        user_id: u64,
-        roles: Vec<u64>,
     }
 
     unsafe extern "C++" {

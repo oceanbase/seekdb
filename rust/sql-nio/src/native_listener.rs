@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use config::config;
+use sql_binding::native_client::SessionDefaults;
 
 use crate::reactor::{build_tls_server_config, NativeListenerOptions, NioReactor, LOCAL_RUN_DIR};
 use crate::transport::TcpKeepaliveConfig;
@@ -26,7 +27,7 @@ use crate::transport::TcpKeepaliveConfig;
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 static LISTENER: Mutex<Option<NioReactor>> = Mutex::new(None);
 
-pub fn start_native_listener(ipv6: bool, available_cpus: i64) -> String {
+pub fn start_native_listener(ipv6: bool, available_cpus: i64, session_defaults: SessionDefaults) -> String {
     let _lifecycle = LIFECYCLE.lock().unwrap();
     if LISTENER.lock().unwrap().is_some() {
         return "SQL listener already started".into();
@@ -94,6 +95,7 @@ pub fn start_native_listener(ipv6: bool, available_cpus: i64) -> String {
         io_threads,
         tls_config,
         invited_common_names: invited_common_names.as_bytes(),
+        session_defaults,
     }) {
         Ok(reactor) => {
             reactor.set_keepalive(keepalive);

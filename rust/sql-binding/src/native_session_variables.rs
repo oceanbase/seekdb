@@ -18,7 +18,9 @@ use sql_parser::{
     expression, setting_assignments, setting_scope, setting_target_value, LiteralKind, Node,
     NodeKind, VariableScope,
 };
+use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error};
 
+use crate::catalog_revision::{Revision, StoredValue};
 use crate::native_bridge::ffi::{
     NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextResult,
     NativeTextRow,
@@ -28,6 +30,95 @@ use crate::native_bridge::ffi::{
 pub(crate) struct SessionVariables {
     pub(crate) autocommit: bool,
     query_timeout_us: i64,
+}
+
+/// The immutable defaults shared by the MySQL greeting and new sessions.
+#[derive(Clone, Copy, Default)]
+pub struct SessionDefaults(SessionVariables);
+
+impl SessionDefaults {
+    pub fn autocommit(self) -> bool {
+        self.0.autocommit
+    }
+
+    pub(crate) fn variables(self) -> SessionVariables {
+        self.0
+    }
+}
+
+/// Per-launch overrides for the variables the native SQL service owns.
+#[derive(Default)]
+pub struct SessionOverrides {
+    autocommit: Option<i64>,
+    query_timeout: Option<i64>,
+}
+
+impl SessionOverrides {
+    pub fn set(&mut self, name: &str, value: &str) -> Result<bool, String> {
+        let Ok(variable) = Variable::named(name.as_bytes()) else {
+            return Ok(false);
+        };
+        let value = variable
+            .parse_text(value)
+            .map_err(|_| format!("invalid value for --variable {name}"))?;
+        let slot = match variable {
+            Variable::Autocommit => &mut self.autocommit,
+            Variable::QueryTimeout => &mut self.query_timeout,
+        };
+        *slot = Some(value);
+        Ok(true)
+    }
+
+    pub fn load(self) -> Result<SessionDefaults, Error> {
+        read_transaction(|statement| {
+            let version = committed_schema_version(statement)?;
+            let mut variables = SessionVariables::default();
+            for (variable, name, override_value) in [
+                (Variable::Autocommit, &b"autocommit"[..], self.autocommit),
+                (Variable::QueryTimeout, &b"ob_query_timeout"[..], self.query_timeout),
+            ] {
+                let value = match override_value {
+                    Some(value) => value,
+                    None => {
+                        let mut visible = Revision::default();
+                        statement.scan_text_prefix(
+                            CatalogTable::SystemVariableHistory,
+                            name,
+                            &["name", "schema_version", "is_deleted", "value"],
+                            |row| {
+                                let stored_name = row.bytes(0)?.ok_or(Error::NullValue)?;
+                                let revision = row.integer(1)?.ok_or(Error::NullValue)?;
+                                if !name.eq_ignore_ascii_case(stored_name)
+                                    || revision < 0 || revision > version
+                                {
+                                    return Ok(());
+                                }
+                                let deleted = row.integer(2)?.ok_or(Error::NullValue)? != 0;
+                                let text = row.bytes(3)?;
+                                visible.observe(revision, || {
+                                    if deleted {
+                                        StoredValue::Deleted
+                                    } else {
+                                        text.and_then(|value| std::str::from_utf8(value).ok())
+                                            .and_then(|value| variable.parse_text(value).ok())
+                                            .map_or(StoredValue::Invalid, StoredValue::Value)
+                                    }
+                                });
+                                Ok(())
+                            },
+                        )?;
+                        match visible.value() {
+                            Some(StoredValue::Value(value)) => value,
+                            Some(StoredValue::Invalid) => return Err(Error::Unexpected),
+                            None | Some(StoredValue::Deleted) => variable.read(variables),
+                        }
+                    }
+                };
+                variable.write(&mut variables, value);
+            }
+            Ok(SessionDefaults(variables))
+        })
+    }
 }
 
 impl Default for SessionVariables {
@@ -63,9 +154,9 @@ impl Variable {
         }
     }
 
-    fn parse_value(self, value: &Node) -> Result<i64, VariableError> {
+    fn parse_value(self, value: &Node, defaults: SessionDefaults) -> Result<i64, VariableError> {
         if value.kind() == NodeKind::Default {
-            return Ok(self.read(SessionVariables::default()));
+            return Ok(self.read(defaults.variables()));
         }
         let literal = value.literal().ok_or(VariableError::Invalid)?;
         let integer = match literal.kind {
@@ -79,10 +170,33 @@ impl Variable {
             },
             _ => return Err(VariableError::Invalid),
         };
+        self.check_value(integer)
+    }
+
+    fn parse_text(self, value: &str) -> Result<i64, VariableError> {
+        if matches!(self, Self::Autocommit) {
+            if value.eq_ignore_ascii_case("on") {
+                return Ok(1);
+            }
+            if value.eq_ignore_ascii_case("off") {
+                return Ok(0);
+            }
+        }
+        self.check_value(value.parse().map_err(|_| VariableError::Invalid)?)
+    }
+
+    fn check_value(self, integer: i64) -> Result<i64, VariableError> {
         match self {
             Self::Autocommit if matches!(integer, 0 | 1) => Ok(integer),
             Self::QueryTimeout if integer > 0 => Ok(integer),
             _ => Err(VariableError::Invalid),
+        }
+    }
+
+    fn write(self, variables: &mut SessionVariables, value: i64) {
+        match self {
+            Self::Autocommit => variables.autocommit = value != 0,
+            Self::QueryTimeout => variables.query_timeout_us = value,
         }
     }
 }
@@ -99,7 +213,7 @@ impl SessionVariables {
         Duration::from_micros((self.query_timeout_us as u64).min(transport_limit_us))
     }
 
-    pub(crate) fn change(self, root: &Node) -> Result<Self, VariableError> {
+    pub(crate) fn change(self, root: &Node, defaults: SessionDefaults) -> Result<Self, VariableError> {
         let [assignment] = setting_assignments(root) else {
             return Err(VariableError::Unsupported);
         };
@@ -110,12 +224,9 @@ impl SessionVariables {
             return Err(VariableError::Unsupported);
         }
         let variable = Variable::named(target.as_text())?;
-        let value = variable.parse_value(value)?;
+        let value = variable.parse_value(value, defaults)?;
         let mut next = self;
-        match variable {
-            Variable::Autocommit => next.autocommit = value != 0,
-            Variable::QueryTimeout => next.query_timeout_us = value,
-        }
+        variable.write(&mut next, value);
         Ok(next)
     }
 

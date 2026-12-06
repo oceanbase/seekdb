@@ -18,27 +18,39 @@ use std::net::IpAddr;
 use table_access::catalog::{Credential, with_credential};
 
 use crate::native_bridge::ffi::{
-    AuthenticatedAccount, LoginRequest, NativeConnectionCode as Code,
-    NativeConnectionResult as Reply,
+    NativeConnectionCode as Code, NativeConnectionResult as Reply,
 };
 use crate::native_catalog::{
     CatalogError, LOCAL_TENANT_ID, current_catalog_version, ensure_login_version, login_candidates,
     login_policy,
 };
-use crate::native_connection::{query_catalog_error, reply};
+use crate::native_connection::{query_catalog_error, reply, NativeConnection};
 use crate::native_principal::login_roles;
+use crate::native_session_variables::SessionDefaults;
 
-pub(crate) fn authenticate(
-    version: i64, request: &LoginRequest<'_>,
-    out: &mut AuthenticatedAccount,
-) -> Reply {
-    match login(version, request) {
-        Ok(account) => {
-            *out = account;
-            reply(Code::Ok)
-        }
-        Err(error) => error,
-    }
+pub struct LoginRequest<'a> {
+    pub username: &'a [u8],
+    pub peer: &'a [u8],
+    pub response: &'a [u8],
+    pub scramble: &'a [u8],
+    pub auth_plugin: &'a [u8],
+    pub cipher: &'a [u8],
+    pub issuer: &'a [u8],
+    pub subject: &'a [u8],
+    pub common_name: &'a [u8],
+    pub invited_common_names: &'a [u8],
+    pub now_us: i64,
+    pub collation: u16,
+    pub starting: bool,
+    pub tls: bool,
+    pub peer_certificate: bool,
+    pub verified_certificate: bool,
+    pub certificate_details_valid: bool,
+}
+
+struct AuthenticatedAccount {
+    user_id: u64,
+    roles: Vec<u64>,
 }
 
 fn login(version: i64, request: &LoginRequest<'_>) -> Result<AuthenticatedAccount, Reply> {
@@ -48,9 +60,7 @@ fn login(version: i64, request: &LoginRequest<'_>) -> Result<AuthenticatedAccoun
         return Err(reply(Code::PeerDenied));
     }
     // MySQL handshake collation ID 45 is utf8mb4_general_ci.
-    if request.collation != 45 || request.auth_plugin != b"mysql_native_password"
-        || !request.default_autocommit
-    {
+    if request.collation != 45 || request.auth_plugin != b"mysql_native_password" {
         return Err(reply(Code::Unsupported));
     }
     for (id, revision) in login_candidates(version, name).map_err(query_catalog_error)? {
@@ -96,12 +106,11 @@ pub fn open_authenticated_connection(
     connection: Box<crate::connection_id::ConnectionId>,
     request: &LoginRequest<'_>,
     database: &[u8],
-) -> Result<Box<crate::native_connection::NativeConnection>, Reply> {
-    use crate::native_connection::new_native_connection;
-
+    defaults: SessionDefaults,
+) -> Result<NativeConnection, Reply> {
     let version = current_catalog_version().map_err(query_catalog_error)?;
     let account = login(version, request)?;
-    let mut connection = new_native_connection(LOCAL_TENANT_ID, connection, account.user_id, &account.roles);
+    let mut connection = NativeConnection::new(LOCAL_TENANT_ID, connection, account.user_id, account.roles, defaults);
     if !database.is_empty() {
         let result = connection.native_use_database(database);
         if result.code != Code::Ok {

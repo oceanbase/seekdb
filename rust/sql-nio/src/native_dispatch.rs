@@ -41,7 +41,7 @@ use crate::wire_diagnostics::wire_diagnostic;
 use crate::{NioConnectionHandle, NioMysqlCellView, NioMysqlRowView};
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
-const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
+pub(crate) const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
 const EOF_PACKET_MARKER: u8 = 0xfe;
 const NOT_NULL_FLAG: u16 = 1;
 const UNSIGNED_FLAG: u16 = 32;

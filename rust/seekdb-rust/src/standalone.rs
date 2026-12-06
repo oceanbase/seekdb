@@ -22,6 +22,7 @@ use std::io;
 use std::path::Path;
 
 use config::startup::{self, Action, Options, ServerRole};
+use sql_binding::native_client::SessionOverrides;
 use sql_nio::platform_process::{
     configure_standalone_signals, open_embedded_client_lease, prepare_process_directory,
     publish_server_ready, try_lock_embedded_client_lease, wait_for_shutdown_signal, InstanceLease,
@@ -52,7 +53,7 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("Failed to parse command line arguments: {error}"))?;
     let mut identity = build_identity().lines();
     let revision = identity.next().unwrap_or("unknown");
-    let options = match action {
+    let mut options = match action {
         Action::Version => {
             println!("seekdb (OceanBase seekdb {VERSION})\n");
             println!("REVISION: {revision}");
@@ -73,6 +74,12 @@ fn run() -> Result<(), String> {
         }
         Action::Start(options) => options,
     };
+    let mut session_overrides = SessionOverrides::default();
+    for (name, value) in std::mem::take(&mut options.variables) {
+        if !session_overrides.set(&name, &value)? {
+            options.variables.push((name, value));
+        }
+    }
     eprintln!("Starting seekdb (OceanBase seekdb {VERSION}) source revision {revision}.");
     configure_standalone_signals().map_err(|error| format!("configure signals: {error}"))?;
     prepare_process_directory(&options.base_dir).map_err(|error| {
@@ -108,10 +115,12 @@ fn run() -> Result<(), String> {
     } else {
         None
     };
-    serve(options, embedded_client_lease.as_ref())
+    serve(options, session_overrides, embedded_client_lease.as_ref())
 }
 
-fn serve(options: Options, embedded_client_lease: Option<&File>) -> Result<(), String> {
+fn serve(
+    options: Options, session_overrides: SessionOverrides, embedded_client_lease: Option<&File>,
+) -> Result<(), String> {
     let initialize = options.initialize;
     let mut storage = new_engine_runtime();
     if storage.is_null() {
@@ -134,7 +143,7 @@ fn serve(options: Options, embedded_client_lease: Option<&File>) -> Result<(), S
     let served = if initialize {
         Ok(())
     } else {
-        serve_clients(embedded_client_lease, || {
+        serve_clients(session_overrides, embedded_client_lease, || {
             storage.pin_mut().listen_for_replication()
         })
     };
@@ -144,11 +153,14 @@ fn serve(options: Options, embedded_client_lease: Option<&File>) -> Result<(), S
 }
 
 fn serve_clients(
+    session_overrides: SessionOverrides,
     embedded_client_lease: Option<&File>,
     start_replication: impl FnOnce() -> i32,
 ) -> Result<(), String> {
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get() as i64);
-    let error = start_native_listener(config::config::use_ipv6(), cpus);
+    let session_defaults = session_overrides.load()
+        .map_err(|error| format!("read session defaults: storage error {}", error.code()))?;
+    let error = start_native_listener(config::config::use_ipv6(), cpus, session_defaults);
     if !error.is_empty() {
         return Err(format!("start SQL listener: {error}"));
     }

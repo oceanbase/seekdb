@@ -32,7 +32,7 @@ use crate::native_mutation;
 use crate::native_program::ProgramError;
 use crate::native_query::{self, QueryError};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
-use crate::native_session_variables::{SessionVariables, VariableError};
+use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
 
 enum PreparedStatement {
@@ -45,6 +45,7 @@ enum PreparedStatement {
 
 pub struct NativeConnection {
     session: Session,
+    defaults: SessionDefaults,
     variables: SessionVariables,
     transaction: Option<ActiveTransaction>,
     prepared: BTreeMap<u32, PreparedStatement>,
@@ -56,23 +57,25 @@ pub struct NativeConnection {
 
 pub(crate) const QUERY_INTERRUPTED: i32 = -5065;
 
-pub fn new_native_connection(
-    tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64],
-) -> Box<NativeConnection> {
-    Box::new(NativeConnection {
-        session: Session::new(SessionIdentity::from_authenticated_user(
-            tenant, connection.value(), user, roles.to_vec(),
-        ), None),
-        variables: SessionVariables::default(),
-        transaction: None,
-        prepared: BTreeMap::new(),
-        next_statement: 1,
-        closed: None,
-        _connection_id: connection,
-    })
-}
-
 impl NativeConnection {
+    pub(crate) fn new(
+        tenant: u64, connection: Box<ConnectionId>, user: u64, roles: Vec<u64>,
+        defaults: SessionDefaults,
+    ) -> Self {
+        Self {
+            session: Session::new(SessionIdentity::from_authenticated_user(
+                tenant, connection.value(), user, roles,
+            ), None),
+            defaults,
+            variables: defaults.variables(),
+            transaction: None,
+            prepared: BTreeMap::new(),
+            next_statement: 1,
+            closed: None,
+            _connection_id: connection,
+        }
+    }
+
     pub fn connection_id(&self) -> u32 {
         self._connection_id.value()
     }
@@ -156,7 +159,7 @@ impl NativeConnection {
             };
         }
         if root.kind() == NodeKind::VariableSet {
-            let next = match self.variables.change(root) {
+            let next = match self.variables.change(root, self.defaults) {
                 Ok(next) => next,
                 Err(error) => return variable_error(error),
             };

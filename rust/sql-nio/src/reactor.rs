@@ -885,6 +885,7 @@ struct ReactorOptions<'a> {
     disable_tcp: bool,
     invited_common_names: &'a [u8],
     local_run_dir: &'a Path,
+    session_defaults: sql_binding::native_client::SessionDefaults,
 }
 
 pub struct NativeListenerOptions<'a> {
@@ -893,6 +894,7 @@ pub struct NativeListenerOptions<'a> {
     pub io_threads: usize,
     pub tls_config: Option<Arc<rustls::ServerConfig>>,
     pub invited_common_names: &'a [u8],
+    pub session_defaults: sql_binding::native_client::SessionDefaults,
 }
 
 impl NioReactor {
@@ -911,8 +913,9 @@ impl NioReactor {
             thread_count: options.io_threads,
             tls_config: options.tls_config,
             disable_tcp: options.listen_addr.is_none(),
-                    invited_common_names: options.invited_common_names,
+            invited_common_names: options.invited_common_names,
             local_run_dir: options.run_directory,
+            session_defaults: options.session_defaults,
         })
     }
 
@@ -956,11 +959,12 @@ fn start_reactors(options: ReactorOptions<'_>) -> std::io::Result<NioReactor> {
         disable_tcp,
         invited_common_names,
         local_run_dir,
+        session_defaults,
     } = options;
     #[cfg(feature = "memory-transport")]
     let _ = (addr, disable_tcp, local_run_dir);
     let _ = invited_common_names;
-    let native_workers = crate::native_workers::NativeWorkers::start()?;
+    let native_workers = crate::native_workers::NativeWorkers::start(session_defaults)?;
     let invited_common_names = Arc::<[u8]>::from(invited_common_names);
     let stop = Arc::new(AtomicBool::new(false));
     let keepalive = Arc::new(TcpKeepaliveState::new());

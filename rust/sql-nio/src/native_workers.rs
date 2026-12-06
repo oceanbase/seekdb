@@ -21,13 +21,13 @@ use std::thread::{self, JoinHandle};
 
 use sql_binding::native_client::{
     fresh_challenge, open_authenticated_connection, ConnectionId, LoginRequest, NativeConnection,
-    NativeConnectionCode, NativeConnectionResult,
+    NativeConnectionCode, NativeConnectionResult, SessionDefaults,
 };
 
 use crate::bridge::ffi::ResponseStatus;
 use crate::native_dispatch::{
     dispatch_native_command, login_reply, reject_busy, reply_with_code, status_flags,
-    NativeCommandAction,
+    NativeCommandAction, SERVER_STATUS_AUTOCOMMIT,
 };
 use crate::platform_stack::{stack_bounds, NativeStackBounds};
 use crate::{
@@ -100,7 +100,7 @@ pub(crate) fn greet(conn: &Conn, greeting: &mut NioGreetingInfo) -> bool {
     greeting.version[..version.len()].copy_from_slice(version);
     greeting.version_len = version.len() as i64;
     greeting.scramble = challenge;
-    greeting.status_flags = 2; // SERVER_STATUS_AUTOCOMMIT
+    greeting.status_flags = u16::from(conn.native_queue.defaults.autocommit()) * SERVER_STATUS_AUTOCOMMIT;
     greeting.sessid = id;
     true
 }
@@ -117,10 +117,11 @@ pub(crate) struct WorkerQueue {
     state: Mutex<QueueState>,
     ready: Condvar,
     capacity: usize,
+    defaults: SessionDefaults,
 }
 
 impl NativeWorkers {
-    pub(crate) fn start() -> io::Result<Self> {
+    pub(crate) fn start(defaults: SessionDefaults) -> io::Result<Self> {
         let default_workers =
             thread::available_parallelism().map_or(1, |available| available.get().min(4));
         let count = setting("SEEKDB_SQL_WORKERS", default_workers, MAX_WORKERS)?;
@@ -137,6 +138,7 @@ impl NativeWorkers {
                 state: Mutex::new(QueueState::default()),
                 ready: Condvar::new(),
                 capacity,
+                defaults,
             });
             let worker = Arc::clone(&queue);
             let (started, check) = std::sync::mpsc::sync_channel(1);
@@ -322,7 +324,7 @@ fn process(
                     }
                     connection.attach_close_signal(Arc::clone(&session.closed));
                     let status = status_flags(&connection);
-                    sessions.insert(id, (session, *connection));
+                    sessions.insert(id, (session, connection));
                     job.conn
                         .max_packet_size
                         .store(MAX_COMMAND_BYTES, Ordering::Release);
@@ -345,7 +347,7 @@ fn authenticate(
     conn: &Conn,
     parsed: ParsedLogin,
     body: &[u8],
-) -> Result<Box<NativeConnection>, NativeConnectionResult> {
+) -> Result<NativeConnection, NativeConnectionResult> {
     let pending = conn
         .native_login
         .lock()
@@ -392,7 +394,6 @@ fn authenticate(
         invited_common_names: &conn.invited_common_names,
         now_us,
         collation: parsed.charset.into(),
-        default_autocommit: true,
         starting: false,
         tls,
         peer_certificate: certificate.is_some(),
@@ -403,6 +404,7 @@ fn authenticate(
         pending.connection_id,
         &request,
         optional_field(parsed.db).ok_or_else(malformed)?,
+        conn.native_queue.defaults,
     )
 }
 
