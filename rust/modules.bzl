@@ -3,6 +3,16 @@
 load("//rust/sql-nio:features.bzl", "FEATURES")
 load("//rust/storage-io:features.bzl", IO_FEATURES = "FEATURES")
 
+_CXX_TARGET_OS = {
+    "@platforms//os:linux": ['target_os="linux"'],
+    "@platforms//os:android": ['target_os="android"'],
+    "@platforms//os:emscripten": ['target_os="emscripten"'],
+    "@platforms//os:ios": ['target_os="ios"'],
+    "@platforms//os:macos": ['target_os="macos"'],
+    "@platforms//os:windows": ['target_os="windows"'],
+    "//conditions:default": ['target_os="unknown"'],
+}
+
 MODULES = {
     "table-access": {
         "bridge": "src/bridge.rs",
@@ -20,6 +30,7 @@ MODULES = {
         "headers": ["include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h"],
         "deps": [":file_io_headers"],
         "features": IO_FEATURES,
+        "platform_cfgs": _CXX_TARGET_OS,
     },
     "tmp-file": {"bridge": "src/bridge.rs"},
     "wal": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
@@ -47,15 +58,7 @@ MODULES = {
         "headers": ["include/callbacks.h"],
         "deps": [":native_sql_headers"],
         "features": FEATURES,
-        "platform_cfgs": {
-            "@platforms//os:linux": ['target_os="linux"'],
-            "@platforms//os:android": ['target_os="android"'],
-            "@platforms//os:emscripten": ['target_os="emscripten"'],
-            "@platforms//os:ios": ['target_os="ios"'],
-            "@platforms//os:macos": ['target_os="macos"'],
-            "@platforms//os:windows": ['target_os="windows"'],
-            "//conditions:default": ['target_os="unknown"'],
-        },
+        "platform_cfgs": _CXX_TARGET_OS,
     },
     "regex-engine": {"bridge": "src/bridge.rs"},
     "xml-parser": {"bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
