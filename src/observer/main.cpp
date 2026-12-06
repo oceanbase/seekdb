@@ -420,15 +420,15 @@ const char  PID_DIR[]  = "run";
 const char  CONF_DIR[] = "etc";
 
 #if defined(__linux__) && !defined(__ANDROID__)
-static int apply_launch_options(const config::LaunchOptions &launch, ObServerOptions &opts)
+static int apply_launch_options(config::LaunchOptions &launch, ObServerOptions &opts)
 {
   int ret = OB_SUCCESS;
   if (launch.action == config::LaunchAction::Help) {
     ObCommandLineParser{}.print_help();
-    OB_EXIT(0);
+    exit(0);
   } else if (launch.action == config::LaunchAction::Version) {
     ObCommandLineParser::print_version();
-    OB_EXIT(0);
+    exit(0);
   } else if (launch.action == config::LaunchAction::Error) {
     MPRINT("Failed to parse command line arguments: %s", launch.error.c_str());
     return OB_INVALID_ARGUMENT;
@@ -646,7 +646,7 @@ int inner_main(int argc, char *argv[])
 
 #if defined(__linux__) && !defined(__ANDROID__)
   // ServerOptions borrows the key/value strings during initialization.
-  const auto launch = OB_SUCC(ret) ? config::read_launch_options() : config::LaunchOptions{};
+  auto launch = OB_SUCC(ret) ? config::read_launch_options() : config::LaunchOptions{};
 #endif
   if (OB_SUCC(ret)) {
     opts->log_level_ = DEFAULT_LOG_LEVEL;
