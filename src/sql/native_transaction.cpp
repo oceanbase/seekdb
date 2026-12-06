@@ -30,6 +30,9 @@
 #include "data_plane/ob_i_write_context_service.h"
 #include "data_plane/transaction/ob_tx_desc_access.h"
 #include "data_plane/transaction/ob_tx_read_snapshot.h"
+#include "data_plane/transaction/ob_tx_options.h"
+#include "data_plane/tablelock/ob_table_lock.h"
+#include "lib/time/ob_time_utility.h"
 #include "lib/allocator/page_arena.h"
 #include "share/rc/ob_server_runtime.h"
 
@@ -488,6 +491,21 @@ std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &s
   return cursor;
 }
 
+int32_t lock_native_index_base(table_access::EngineStatement &statement, uint64_t id) noexcept
+{
+  const int64_t remaining = statement.deadline_micros() - ObTimeUtility::current_time();
+  if (remaining <= 0) {
+    return OB_TIMEOUT;
+  }
+  ObTxParam options;
+  options.access_mode_ = ObTxAccessMode::RW;
+  options.isolation_ = ObTxIsolationLevel::RC;
+  options.timeout_us_ = remaining;
+  options.lock_timeout_us_ = remaining;
+  statement.mark_storage_written();
+  return lock_table(statement.descriptor(), options, id, tablelock::EXCLUSIVE, remaining);
+}
+
 int32_t write_native_row(table_access::EngineStatement &statement, const NativeRowWrite &request,
     const NativeRowLayout &layout) noexcept
 {
@@ -498,6 +516,7 @@ int32_t write_native_row(table_access::EngineStatement &statement, const NativeR
   const size_t count = layout.columns.size();
   if ((!insert && !update && !erase) || request.before.size() != (insert ? 0 : count)
       || request.after.size() != (erase ? 0 : count)
+      || (request.creating_index && (!request.local_index || !insert))
       || (update ? request.updated_columns.empty() : !request.updated_columns.empty())) {
     return OB_INVALID_ARGUMENT;
   }
@@ -551,6 +570,7 @@ int32_t write_native_row(table_access::EngineStatement &statement, const NativeR
     ObDmlWriteSpec spec;
     spec.timeout_ = statement.deadline_micros();
     spec.schema_version_ = request.table_version;
+    spec.creating_local_index_ = request.creating_index;
     if (OB_FAIL(dml->prepare_execution(spec, plan, statement.snapshot(), arena, write_context, write_flag, execution))) {
     } else {
       int64_t affected = 0;

@@ -2626,11 +2626,15 @@ int32_t publish_native_table(const NativeCreateTable &request) noexcept
     if (code == OB_SUCCESS) {
       code = persist_native_table(request, timeout.get_abs_timeout());
     }
-    if (code == OB_SUCCESS) {
-      int64_t version = OB_INVALID_VERSION;
-      code = service->get_ddl_service().publish_schema_and_get_schema_version(version);
-    }
     return code;
   });
+}
+
+int32_t refresh_native_catalog() noexcept
+{
+  auto *service = share::server_service<rootserver::ObLocalManagementService>();
+  int64_t version = common::OB_INVALID_VERSION;
+  return service == nullptr ? common::OB_NOT_INIT
+      : service->get_ddl_service().publish_schema_and_get_schema_version(version);
 }
 } // namespace oceanbase::sql::binding

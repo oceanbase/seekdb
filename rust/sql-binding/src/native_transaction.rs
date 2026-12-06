@@ -21,7 +21,7 @@ use sql_scalar::{CollationCoercibility, TextCollation, TextType, Value, ValueRef
 use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
 use crate::native_bridge::ffi::{
-    NativeColumnType, NativeIndexFact, NativeMutation, NativePointCell, NativePointCellKind, NativeRowLayout, NativeRowWrite,
+    NativeColumnType, NativeCreateTable, NativeIndexFact, NativeMutation, NativePointCell, NativePointCellKind, NativeRowLayout, NativeRowWrite,
     NativeScanKind, NativeScanRequest, NativeScanRow, NativeWriteCell, NativeWriteCellKind, get_native_point,
     insert_native_point, scan_native_rows, update_native_point, write_native_row,
 };
@@ -385,7 +385,7 @@ impl Statement<'_, '_> {
         let after_cells = after.iter().map(write_cell).collect::<Result<Vec<_>, _>>()?;
         let request = NativeRowWrite {
             table_id: storage.id, tablet_id: storage.tablet_id, catalog_version: storage.catalog_version,
-            table_version: storage.table_version, local_index: false, mutation: operation,
+            table_version: storage.table_version, local_index: false, creating_index: false, mutation: operation,
             before: &before_cells, after: &after_cells,
             updated_columns,
         };
@@ -398,7 +398,7 @@ impl Statement<'_, '_> {
             }
             let request = NativeRowWrite {
                 table_id: index.fact.id, tablet_id: index.fact.tablet_id, catalog_version: storage.catalog_version,
-                table_version: index.fact.version, local_index: true, mutation: NativeMutation::Delete,
+                table_version: index.fact.version, local_index: true, creating_index: false, mutation: NativeMutation::Delete,
                 before: &[], after: &[], updated_columns: &[],
             };
             if let Some(old) = old {
@@ -572,11 +572,50 @@ fn signed_value_fits(data_type: NativeColumnType, value: i64) -> bool {
     }
 }
 
+pub(crate) fn backfill_native_index(
+    statement: &mut SavepointStatement<'_>, definition: &NativeCreateTable,
+    id: u64, tablet: u64, version: i64,
+) -> table_access::Result<()> {
+    let check = |code| if code == 0 { Ok(()) } else { Err(table_access::Error::Engine(code)) };
+    let layout = &definition.index_base_layout;
+    let slot = definition.index_key_slot;
+    let index = NativeRowLayout { columns: vec![layout.columns[slot].clone(), layout.columns[0].clone()], key_columns: 2 };
+    let scan = NativeScanRequest {
+        table_id: definition.index_base_id, tablet_id: definition.index_base_tablet,
+        catalog_version: definition.catalog_version, table_version: definition.index_base_version,
+        kind: NativeScanKind::Full, integer: 0, bytes: &[],
+    };
+    let mut code = 0;
+    let mut cursor = scan_native_rows(point_adapter::statement(statement), &scan, layout, &mut code);
+    check(code)?;
+    loop {
+        let mut found = false;
+        check(cursor.pin_mut().advance(&mut found))?;
+        if !found {
+            return Ok(());
+        }
+        let raw = cursor.as_ref().ok_or(table_access::Error::Unexpected)?;
+        let row = ScannedRow { raw, layout };
+        let field = |slot| row.value(slot).and_then(write_cell_ref).map_err(|_| table_access::Error::InvalidData);
+        let cells = [field(slot)?, field(0)?];
+        let request = NativeRowWrite {
+            table_id: id, tablet_id: tablet, catalog_version: definition.catalog_version, table_version: version,
+            local_index: true, creating_index: true, mutation: NativeMutation::Insert,
+            before: &[], after: &cells, updated_columns: &[],
+        };
+        check(write_native_row(point_adapter::statement(statement), &request, &index))?;
+    }
+}
+
 fn write_cell(value: &Value) -> Result<NativeWriteCell<'_>, ExecutionError> {
+    write_cell_ref(value.as_ref())
+}
+
+fn write_cell_ref(value: ValueRef<'_>) -> Result<NativeWriteCell<'_>, ExecutionError> {
     let (kind, integer, bytes) = match value {
-        Value::Null => (NativeWriteCellKind::Null, 0, &[][..]),
-        Value::Signed(integer) => (NativeWriteCellKind::Signed, *integer, &[][..]),
-        Value::Text(bytes, _) | Value::Binary(bytes) => (NativeWriteCellKind::Bytes, 0, bytes.as_ref()),
+        ValueRef::Null => (NativeWriteCellKind::Null, 0, &[][..]),
+        ValueRef::Signed(integer) => (NativeWriteCellKind::Signed, integer, &[][..]),
+        ValueRef::Text(bytes, _) | ValueRef::Binary(bytes) => (NativeWriteCellKind::Bytes, 0, bytes),
         _ => return Err(ExecutionError::InvalidHandle),
     };
     Ok(NativeWriteCell { kind, integer, bytes })

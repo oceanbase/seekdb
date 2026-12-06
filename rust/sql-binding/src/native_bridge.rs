@@ -188,6 +188,7 @@ pub(crate) mod ffi {
         catalog_version: i64,
         table_version: i64,
         local_index: bool,
+        creating_index: bool,
         mutation: NativeMutation,
         before: &'a [NativeWriteCell<'a>],
         after: &'a [NativeWriteCell<'a>],
@@ -252,6 +253,7 @@ pub(crate) mod ffi {
     }
 
     struct NativeCreateColumn {
+        id: u64,
         name: Vec<u8>,
         kind: NativeColumnType,
         size: u32,
@@ -270,6 +272,11 @@ pub(crate) mod ffi {
         table: Vec<u8>,
         sql: Vec<u8>,
         columns: Vec<NativeCreateColumn>,
+        index_base_id: u64,
+        index_base_version: i64,
+        index_base_tablet: u64,
+        index_key_slot: usize,
+        index_base_layout: NativeRowLayout,
     }
 
     struct VariableDefinitionRef<'a> {
@@ -523,7 +530,10 @@ pub(crate) mod ffi {
         type EngineStatement = table_access::point_adapter::EngineStatement;
         type NativeScanRow;
         fn publish_native_table(request: &NativeCreateTable) -> i32;
-        fn stage_native_table(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable, id: u64, tablet: u64) -> i32;
+        fn stage_native_table(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable,
+            id: u64, tablet: u64, version: &mut i64) -> i32;
+        fn lock_native_index_base(statement: Pin<&mut EngineStatement>, id: u64) -> i32;
+        fn refresh_native_catalog() -> i32;
         fn insert_native_point(
             statement: Pin<&mut EngineStatement>,
             table_id: u64,

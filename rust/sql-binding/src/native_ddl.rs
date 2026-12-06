@@ -14,12 +14,14 @@
 
 //! Bind native table definitions before passing a physical schema to the catalog.
 
-use sql_parser::{ColumnGeneration, ColumnPosition, DatabaseOption, Node, NodeKind, TypeName};
+use sql_parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
 use sql_types::{BinaryStringType, IntegerType, IntegerWidth};
 
-use crate::native_bridge::ffi::{NativeColumnType, NativeCreateColumn, NativeCreateTable, stage_native_table};
-use crate::native_catalog::{CatalogError, Session, name_matches};
+use crate::native_bridge::ffi::{NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout,
+    lock_native_index_base, refresh_native_catalog, stage_native_table};
+use crate::native_catalog::{Access, CatalogError, Session, name_matches, storage_column};
 use crate::native_query::QueryError;
+use crate::native_transaction::backfill_native_index;
 
 pub(crate) fn bind_create(session: &Session, node: &Node, sql: &[u8]) -> Result<Option<NativeCreateTable>, QueryError> {
     let ddl = node.create_table().ok_or(QueryError::Unsupported)?;
@@ -35,20 +37,94 @@ pub(crate) fn bind_create(session: &Session, node: &Node, sql: &[u8]) -> Result<
         tenant_id, user_id, case_mode, catalog_version: catalog.version(),
         database_id: database.id, database_version: database.version, database: database.name,
         table, sql: sql.to_vec(), columns,
+        index_base_id: 0, index_base_version: 0, index_base_tablet: 0, index_key_slot: 0,
+        index_base_layout: NativeRowLayout { columns: Vec::new(), key_columns: 0 },
+    }))
+}
+
+pub(crate) fn bind_create_index(session: &Session, node: &Node, sql: &[u8]) -> Result<Option<NativeCreateTable>, QueryError> {
+    let index = node.create_index().ok_or(QueryError::Unsupported)?;
+    let mut keys = index.columns();
+    let key = keys.next().ok_or(QueryError::Unsupported)?;
+    let key_name = key.plain_name.ok_or(QueryError::Unsupported)?;
+    if index.kind != IndexKind::Normal || index.method != IndexMethod::Default || index.partition.is_some()
+        || !index.hints.is_empty() || !index.options().is_empty() || index.name.database.is_some()
+        || keys.len() != 0 || key.prefix.is_some() || key.explicit_direction
+    {
+        return Err(QueryError::Unsupported);
+    }
+    let mut catalog = session.catalog()?;
+    let base = catalog.resolve(index.table.database.map(Node::as_text), index.table.table.as_text(), Access::Index)?;
+    let tablet = catalog.require_base_storage(&base, true)?;
+    let name = index.name.table.as_text();
+    if name.is_empty() || name.len() > 64 || name.contains(&0) {
+        return Err(CatalogError::InvalidIdentifier.into());
+    }
+    if catalog.indexes(&base)?.iter().any(|index| name_matches(false, &index.name, name)) {
+        return if index.if_not_exists { Ok(None) } else { Err(CatalogError::Engine(-5025).into()) };
+    }
+    let mut columns = catalog.columns(&base)?;
+    columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
+    let Some(primary) = columns.first().filter(|column| column.key_position == 1) else {
+        return Err(QueryError::Unsupported);
+    };
+    if !matches!(primary.data_type, NativeColumnType::Signed16 | NativeColumnType::Signed32 | NativeColumnType::Signed64)
+        || columns[1..].iter().any(|column| column.key_position != 0)
+        || columns.iter().any(|column| !column.visible || column.generated || column.storage.autoincrement
+            || column.data_type == NativeColumnType::Other || column.storage.descending)
+    {
+        return Err(QueryError::Unsupported);
+    }
+    let slot = columns.iter().position(|column| name_matches(false, &column.name, key_name))
+        .ok_or(QueryError::UnknownColumn)?;
+    if slot == 0 {
+        return Err(QueryError::Unsupported);
+    }
+    let index_columns = [&columns[slot], primary].into_iter().map(|column| NativeCreateColumn {
+        id: column.id as u64, name: column.name.clone(), kind: column.data_type,
+        size: column.size, nullable: column.nullable, key: true,
+    }).collect();
+    let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
+    Ok(Some(NativeCreateTable {
+        tenant_id, user_id, case_mode, catalog_version: catalog.version(),
+        database_id: base.database_id(), database_version: base.database_version(), database: base.names().0.to_vec(),
+        table: name.to_vec(), sql: sql.to_vec(), columns: index_columns,
+        index_base_id: base.id(), index_base_version: base.version(), index_base_tablet: tablet,
+        index_key_slot: slot, index_base_layout: NativeRowLayout {
+            columns: columns.iter().map(storage_column).collect(), key_columns: 1,
+        },
     }))
 }
 
 pub(crate) fn persist_native_table(request: &NativeCreateTable, deadline: i64) -> i32 {
     let work = || {
+        let check = |code| if code == 0 { Ok(()) } else { Err(table_access::Error::Engine(code)) };
+        // Keep the base tablet locked until the committed index is visible to writers.
+        let mut barrier = if request.index_base_id != 0 {
+            let mut transaction = table_access::WriteTransaction::begin(deadline)?;
+            let mut statement = transaction.savepoint_statement()?;
+            let code = lock_native_index_base(table_access::point_adapter::statement(&mut statement), request.index_base_id);
+            statement.finish(code == 0)?;
+            check(code)?;
+            Some(transaction)
+        } else {
+            None
+        };
         let mut transaction = table_access::WriteTransaction::begin(deadline)?;
         let mut statement = transaction.savepoint_statement()?;
         let (id, tablet) = table_access::catalog::reserve_relation_ids(&mut statement.as_storage())?;
-        let code = stage_native_table(table_access::point_adapter::statement(&mut statement), request, id, tablet);
-        statement.finish(code == 0)?;
-        if code != 0 {
-            return Err(table_access::Error::Engine(code));
+        let mut version = 0;
+        let result = check(stage_native_table(table_access::point_adapter::statement(&mut statement), request, id, tablet, &mut version))
+            .and_then(|()| if request.index_base_id == 0 { Ok(()) }
+                else { backfill_native_index(&mut statement, request, id, tablet, version) });
+        statement.finish(result.is_ok())?;
+        result?;
+        transaction.commit()?;
+        let result = check(refresh_native_catalog());
+        if let Some(barrier) = barrier.take() {
+            barrier.rollback()?;
         }
-        transaction.commit()
+        result
     };
     work().err().map_or(0, table_access::Error::code)
 }
@@ -126,7 +202,7 @@ fn bind_columns(elements: &[Node]) -> Result<Vec<NativeCreateColumn>, QueryError
             }
         }
         explicit_nullable.push(allow_null);
-        columns.push(NativeCreateColumn { name: name.to_vec(), kind, size, key, nullable });
+        columns.push(NativeCreateColumn { id: 0, name: name.to_vec(), kind, size, key, nullable });
     }
     if let Some(name) = table_primary {
         if columns.iter().any(|column| column.key) {

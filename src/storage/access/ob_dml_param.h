@@ -73,6 +73,7 @@ struct ObDMLBaseParam
         branch_id_(0),
         write_flag_(),
         check_schema_version_(true),
+        creating_local_index_(false),
         ddl_task_id_(0),
         lob_allocator_(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE),
         is_main_table_in_fts_ddl_(false),
@@ -106,6 +107,7 @@ struct ObDMLBaseParam
   // write flag for inner write processing
   concurrent_control::ObWriteFlag write_flag_;
   bool check_schema_version_;
+  bool creating_local_index_;
   int64_t ddl_task_id_;
   mutable ObArenaAllocator lob_allocator_;
   bool is_main_table_in_fts_ddl_; // whether the main table is in fts ddl when dml is executed

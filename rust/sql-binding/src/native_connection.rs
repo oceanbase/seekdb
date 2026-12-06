@@ -145,8 +145,10 @@ impl NativeConnection {
                 result.and(statement.finish())
             }));
         }
-        if root.kind() == NodeKind::CreateTable {
-            let request = match native_ddl::bind_create(&self.session, root, sql) {
+        if matches!(root.kind(), NodeKind::CreateTable | NodeKind::CreateIndex) {
+            let bound = if root.kind() == NodeKind::CreateTable { native_ddl::bind_create(&self.session, root, sql) }
+                else { native_ddl::bind_create_index(&self.session, root, sql) };
+            let request = match bound {
                 Ok(request) => request,
                 Err(error) => return query_error(error),
             };

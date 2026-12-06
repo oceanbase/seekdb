@@ -478,12 +478,12 @@ int finish_runtime_catalog(const RuntimeBootstrapCatalog &catalog, ObMultiVersio
 
 int stage_native_create_table(table_access::EngineStatement &statement,
     const sql::binding::NativeCreateTable &request, uint64_t object_id, uint64_t tablet_id,
-    ObLocalManagementService &management)
+    int64_t &version, ObLocalManagementService &management)
 {
   using sql::binding::NativeColumnType;
   auto &versions = management.get_schema_service();
   int ret = OB_SUCCESS;
-  int64_t version = OB_INVALID_VERSION;
+  const bool index = request.index_base_id != 0;
   ObArenaAllocator arena("NativeCreate");
   ObTableSchema schema(&arena);
   ObSchemaGetterGuard guard;
@@ -501,9 +501,15 @@ int stage_native_create_table(table_access::EngineStatement &statement,
     schema.set_database_id(request.database_id);
     schema.set_define_user_id(request.user_id);
     schema.set_name_case_mode(static_cast<ObNameCaseMode>(request.case_mode));
-    schema.set_table_type(USER_TABLE);
+    schema.set_table_type(index ? USER_INDEX : USER_TABLE);
     schema.set_table_organization_mode(TOM_INDEX_ORGANIZED);
-    schema.set_rowkey_column_num(1);
+    schema.set_rowkey_column_num(index ? 2 : 1);
+    if (index) {
+      schema.set_data_table_id(request.index_base_id);
+      schema.set_index_type(INDEX_TYPE_NORMAL_LOCAL);
+      schema.set_index_status(INDEX_STATUS_AVAILABLE);
+      schema.set_index_column_num(1);
+    }
     schema.set_charset_type(CHARSET_UTF8MB4);
     schema.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
     schema.set_store_format(ObStoreFormat::STORE_FORMAT_MYSQL_DEFAULT);
@@ -512,7 +518,9 @@ int stage_native_create_table(table_access::EngineStatement &statement,
     schema.set_tablet_size(OB_DEFAULT_TABLET_SIZE);
     schema.set_pctfree(OB_DEFAULT_PCTFREE);
     schema.set_progressive_merge_round(1);
-    if (OB_FAIL(schema.set_table_name(as_string(request.table)))) {
+    ObString name = as_string(request.table);
+    if (index && OB_FAIL(ObTableSchema::build_index_table_name(arena, request.index_base_id, name, name))) {
+    } else if (OB_FAIL(schema.set_table_name(name))) {
     } else if (OB_FAIL(schema.set_compress_func_name(ObString(OB_DEFAULT_COMPRESS_FUNC_NAME)))) {
     }
   }
@@ -522,8 +530,9 @@ int stage_native_create_table(table_access::EngineStatement &statement,
     ObObjMeta type;
     column.set_table_id(object_id);
     column.set_schema_version(version);
-    column.set_column_id(OB_APP_MIN_COLUMN_ID + i);
-    column.set_rowkey_position(definition.key ? 1 : 0);
+    column.set_column_id(index ? definition.id : OB_APP_MIN_COLUMN_ID + i);
+    column.set_rowkey_position(index ? i + 1 : (definition.key ? 1 : 0));
+    column.set_index_position(index && i == 0 ? 1 : 0);
     column.set_order_in_rowkey(ASC);
     column.set_nullable(definition.nullable);
     column.set_data_length(static_cast<int32_t>(definition.size));
@@ -582,7 +591,7 @@ int stage_native_create_table(table_access::EngineStatement &statement,
   operation.table_id_ = object_id;
   operation.table_name_ = schema.get_table_name_str();
   operation.ddl_stmt_str_ = as_string(request.sql);
-  operation.op_type_ = OB_DDL_CREATE_TABLE;
+  operation.op_type_ = index ? OB_DDL_CREATE_INDEX : OB_DDL_CREATE_TABLE;
   operation.schema_version_ = version;
   fields.reset();
   SCN frozen;
@@ -596,9 +605,24 @@ int stage_native_create_table(table_access::EngineStatement &statement,
   } else {
     ObTableCreator creator(frozen);
     if (OB_FAIL(creator.init(true))) {
-    } else if (OB_FAIL(creator.add_create_tablets_of_table_arg(schema, DATA_CURRENT_VERSION, true))) {
-    } else if (OB_FAIL(creator.execute_native(statement, version))) {
-    } else if (OB_FAIL(finish_runtime_catalog(catalog, versions, tx, deadline))) {
+    } else if (index) {
+      ObTableSchema base(&arena);
+      base.set_table_id(request.index_base_id);
+      base.set_table_type(USER_TABLE);
+      base.set_tablet_id(ObTabletID(request.index_base_tablet));
+      ObSEArray<const ObTableSchema *, 1> schemas;
+      ObSEArray<bool, 1> empty_majors;
+      if (OB_FAIL(schemas.push_back(&schema))) {
+      } else if (OB_FAIL(empty_majors.push_back(true))) {
+      } else if (OB_FAIL(creator.add_create_tablets_of_local_aux_tables_arg(schemas, &base, DATA_CURRENT_VERSION, empty_majors))) {
+      }
+    } else {
+      ret = creator.add_create_tablets_of_table_arg(schema, DATA_CURRENT_VERSION, true);
+    }
+    if (OB_SUCC(ret)) {
+      if (OB_FAIL(creator.execute_native(statement, version))) {
+      } else if (OB_FAIL(finish_runtime_catalog(catalog, versions, tx, deadline))) {
+      }
     }
   }
   return ret;
@@ -787,10 +811,10 @@ int ObRuntimeDDLService::update_special_runtime_sys_var(
 namespace oceanbase::sql::binding
 {
 int32_t stage_native_table(table_access::EngineStatement &statement, const NativeCreateTable &request,
-    uint64_t id, uint64_t tablet) noexcept
+    uint64_t id, uint64_t tablet, int64_t &version) noexcept
 {
   auto *management = share::server_service<rootserver::ObLocalManagementService>();
   return management == nullptr ? common::OB_NOT_INIT
-      : rootserver::stage_native_create_table(statement, request, id, tablet, *management);
+      : rootserver::stage_native_create_table(statement, request, id, tablet, version, *management);
 }
 } // namespace oceanbase::sql::binding
