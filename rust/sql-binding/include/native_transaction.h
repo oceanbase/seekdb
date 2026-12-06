@@ -37,7 +37,21 @@ struct NativeCreateTable;
 enum class NativeColumnType : uint8_t;
 
 int native_storage_meta(NativeColumnType kind, common::ObObjMeta &type) noexcept;
-int32_t publish_native_table(const NativeCreateTable &request) noexcept;
+class DdlSerialization
+{
+public:
+  ~DdlSerialization();
+  DdlSerialization(const DdlSerialization &) = delete;
+  DdlSerialization &operator=(const DdlSerialization &) = delete;
+
+private:
+  DdlSerialization() = default;
+  friend std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
+      int64_t &deadline, int64_t &cached_version, int32_t &code) noexcept;
+};
+
+std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
+    int64_t &deadline, int64_t &cached_version, int32_t &code) noexcept;
 int32_t stage_native_table(table_access::EngineStatement &statement, const NativeCreateTable &request,
     uint64_t id, uint64_t tablet, int64_t &version) noexcept;
 int32_t lock_native_index_base(table_access::EngineStatement &statement, uint64_t id) noexcept;

@@ -20,6 +20,7 @@
 #include "rust/config.h"
 #include "rust/native_sql.h"
 #include <inttypes.h>
+#include <new>
 #include "share/config/ob_config_helper.h"
 #include "lib/stat/ob_diagnostic_info_guard.h"
 #include "ob_local_management_service.h"
@@ -2606,28 +2607,41 @@ int load_idempotent_ddl_tablet_slice_counts(
 
 namespace oceanbase::sql::binding
 {
-int32_t publish_native_table(const NativeCreateTable &request) noexcept
+DdlSerialization::~DdlSerialization()
+{
+  share::local_ddl_serial_mutex().unlock();
+}
+
+std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
+    int64_t &deadline, int64_t &cached_version, int32_t &code) noexcept
 {
   using namespace common;
   auto *service = share::server_service<rootserver::ObLocalManagementService>();
   if (service == nullptr) {
-    return OB_NOT_INIT;
+    code = OB_NOT_INIT;
+    return nullptr;
   }
-  return share::local_ddl_serial_call([&] {
-    NativeCatalogStamp stamp{};
-    int code = native_catalog_stamp(stamp);
-    if (code != OB_SUCCESS) {
-      return code;
-    } else if (stamp.tenant_id != request.tenant_id || stamp.version != request.catalog_version) {
-      return OB_SCHEMA_EAGAIN;
-    }
+  code = share::local_ddl_serial_mutex().lock(THIS_WORKER.get_timeout_ts());
+  if (code != OB_SUCCESS) {
+    return nullptr;
+  }
+  auto lease = std::unique_ptr<DdlSerialization>(new (std::nothrow) DdlSerialization());
+  if (lease == nullptr) {
+    share::local_ddl_serial_mutex().unlock();
+    code = OB_ALLOCATE_MEMORY_FAILED;
+    return nullptr;
+  }
+  NativeCatalogStamp stamp{};
+  code = native_catalog_stamp(stamp);
+  if (code == OB_SUCCESS) {
+    cached_version = stamp.version;
     ObTimeoutCtx timeout;
     code = share::ObShareUtil::get_rs_default_timeout_ctx(timeout);
     if (code == OB_SUCCESS) {
-      code = persist_native_table(request, timeout.get_abs_timeout());
+      deadline = timeout.get_abs_timeout();
     }
-    return code;
-  });
+  }
+  return lease;
 }
 
 int32_t refresh_native_catalog() noexcept

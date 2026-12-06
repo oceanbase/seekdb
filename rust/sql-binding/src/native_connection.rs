@@ -15,7 +15,8 @@
 //! Logical state for an authenticated native SQL connection.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, TransactionCommand};
@@ -23,7 +24,6 @@ use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, Transac
 use crate::native_bridge::ffi::{
     NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
     NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow, NativeTextResult,
-    publish_native_table,
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity};
@@ -53,6 +53,8 @@ pub struct NativeConnection {
     // Drop transaction resources before making the number available again.
     _connection_id: Box<ConnectionId>,
 }
+
+pub(crate) const QUERY_INTERRUPTED: i32 = -5065;
 
 pub fn new_native_connection(
     tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64],
@@ -207,7 +209,7 @@ impl NativeConnection {
                 }
             }
             let Some(request) = request else { return reply(Code::Ok); };
-            let code = publish_native_table(&request);
+            let code = native_ddl::publish_native_table(&request, self.closed.as_deref());
             return if code == 0 { reply(Code::Ok) }
                 else { execution_error(ExecutionError::Engine(code)) };
         }
@@ -410,9 +412,13 @@ fn with_transaction<T>(
 fn commit_open_connection(
     transaction: ActiveTransaction, closed: Option<&AtomicBool>,
 ) -> Result<(), ExecutionError> {
-    if closed.is_some_and(|closed| closed.load(Ordering::Acquire)) {
+    if disconnected(closed) {
         transaction.rollback()?;
-        return Err(ExecutionError::Engine(-5065)); // OB_ERR_QUERY_INTERRUPTED
+        return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
     }
     transaction.commit()
+}
+
+pub(crate) fn disconnected(closed: Option<&AtomicBool>) -> bool {
+    closed.is_some_and(|closed| closed.load(Ordering::Acquire))
 }

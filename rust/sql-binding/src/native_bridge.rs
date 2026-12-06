@@ -17,7 +17,6 @@ use crate::runtime_settings::{Autocommit, DefinitionHistory, RuntimeSettingsHist
 use crate::core_history::CoreSchemaHistory;
 use crate::native_auth::authenticate;
 use crate::native_connection::{NativeConnection, new_native_connection};
-use crate::native_ddl::persist_native_table;
 
 fn runtime_settings_history(upper: i64) -> Box<RuntimeSettingsHistory> {
     Box::new(RuntimeSettingsHistory::new(upper))
@@ -358,7 +357,6 @@ pub(crate) mod ffi {
 
         #[derive(ExternType)]
         type NativeConnection;
-        fn persist_native_table(request: &NativeCreateTable, deadline: i64) -> i32;
         fn new_native_connection(tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64]) -> Box<NativeConnection>;
         fn native_in_transaction(self: &NativeConnection) -> bool;
         fn native_autocommit(self: &NativeConnection) -> bool;
@@ -427,7 +425,9 @@ pub(crate) mod ffi {
         #[namespace = "oceanbase::table_access"]
         type EngineStatement = table_access::point_adapter::EngineStatement;
         type NativeScanRow;
-        fn publish_native_table(request: &NativeCreateTable) -> i32;
+        type DdlSerialization;
+        fn acquire_ddl_serialization(deadline: &mut i64, cached_version: &mut i64, code: &mut i32)
+            -> UniquePtr<DdlSerialization>;
         fn stage_native_table(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable,
             id: u64, tablet: u64, version: &mut i64) -> i32;
         fn lock_native_index_base(statement: Pin<&mut EngineStatement>, id: u64) -> i32;

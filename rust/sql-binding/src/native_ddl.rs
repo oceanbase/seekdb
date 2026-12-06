@@ -14,12 +14,19 @@
 
 //! Bind native table definitions before passing a physical schema to the catalog.
 
+use std::sync::atomic::AtomicBool;
+
 use sql_parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
 use sql_types::{BinaryStringType, IntegerType};
 
-use crate::native_bridge::ffi::{NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout,
-    lock_native_index_base, refresh_native_catalog, stage_native_table};
-use crate::native_catalog::{Access, CatalogError, Session, name_matches, storage_column};
+use crate::native_bridge::ffi::{
+    NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout, acquire_ddl_serialization,
+    lock_native_index_base, refresh_native_catalog, stage_native_table,
+};
+use crate::native_catalog::{
+    Access, CatalogError, LOCAL_TENANT_ID, Session, current_catalog_version, name_matches, storage_column,
+};
+use crate::native_connection::{QUERY_INTERRUPTED, disconnected};
 use crate::native_query::QueryError;
 use crate::native_transaction::backfill_native_index;
 
@@ -96,7 +103,27 @@ pub(crate) fn bind_create_index(session: &Session, node: &Node, sql: &[u8]) -> R
     }))
 }
 
-pub(crate) fn persist_native_table(request: &NativeCreateTable, deadline: i64) -> i32 {
+pub(crate) fn publish_native_table(request: &NativeCreateTable, closed: Option<&AtomicBool>) -> i32 {
+    let mut deadline = 0;
+    let mut cached_version = 0;
+    let mut code = 0;
+    let lease = acquire_ddl_serialization(&mut deadline, &mut cached_version, &mut code);
+    if code != 0 {
+        return code;
+    }
+    if lease.is_null() {
+        return table_access::Error::Unexpected.code();
+    }
+    match current_catalog_version() {
+        Ok(version) if request.tenant_id == LOCAL_TENANT_ID
+            && request.catalog_version == version && version == cached_version => (),
+        Err(CatalogError::Engine(code)) => return code,
+        _ => return -5627, // OB_SCHEMA_EAGAIN
+    }
+    persist_native_table(request, deadline, closed)
+}
+
+fn persist_native_table(request: &NativeCreateTable, deadline: i64, closed: Option<&AtomicBool>) -> i32 {
     let work = || {
         let check = |code| if code == 0 { Ok(()) } else { Err(table_access::Error::Engine(code)) };
         // Keep the base tablet locked until the committed index is visible to writers.
@@ -123,6 +150,10 @@ pub(crate) fn persist_native_table(request: &NativeCreateTable, deadline: i64) -
                 else { backfill_native_index(&mut statement, request, id, tablet, version) });
         statement.finish(result.is_ok())?;
         result?;
+        if disconnected(closed) {
+            transaction.rollback()?;
+            return Err(table_access::Error::Engine(QUERY_INTERRUPTED));
+        }
         transaction.commit()?;
         let result = check(refresh_native_catalog());
         if let Some(barrier) = barrier.take() {
