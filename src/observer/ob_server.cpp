@@ -1442,6 +1442,11 @@ void ObServer::set_stop()
   stop_ = true;
   ob_service_.set_stop();
   gctx_.status_ = SS_STOPPING;
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (!in_process_) {
+    oceanbase::nio::request_server_shutdown();
+  }
+#endif
   FLOG_INFO("[OBSERVER_NOTICE] observer is setted to stop");
 }
 
@@ -1609,14 +1614,15 @@ int ObServer::wait_no_client()
 #endif
   if (OB_SUCC(ret)) {
     FLOG_INFO("no clients remaining, exiting");
-    net_frame_.sql_nio_stop();
 #if defined(__linux__) && !defined(__ANDROID__)
-    net_frame_.destroy();
-#endif
+    oceanbase::nio::request_server_shutdown();
+#else
+    net_frame_.sql_nio_stop();
     if (OB_NOT_NULL(mods_tmp_file_manager_)) {
       mods_tmp_file_manager_->shutdown();
     }
     _Exit(0);
+#endif
   }
   return ret;
 }
@@ -1648,16 +1654,13 @@ int ObServer::wait()
   FLOG_INFO("begin to wait observer setted to stop");
 #if defined(__linux__) && !defined(__ANDROID__)
   if (!in_process_) {
-    while (!stop_) {
-      const int shutdown = oceanbase::nio::poll_server_shutdown();
-      if (shutdown < 0) {
-        LOG_ERROR("failed to wait for shutdown signal", K(shutdown));
-        return OB_ERR_UNEXPECTED;
-      } else if (shutdown != 0) {
-        set_stop();
-      }
+    const int shutdown = oceanbase::nio::await_server_shutdown();
+    if (shutdown != 0) {
+      LOG_ERROR("failed to wait for shutdown signal", K(shutdown));
+      return OB_ERR_UNEXPECTED;
+    } else if (!stop_) {
+      set_stop();
     }
-    net_frame_.destroy();
   }
 #endif
   while (OB_SUCC(ret) && !stop_) {

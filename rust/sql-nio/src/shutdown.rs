@@ -15,6 +15,9 @@
 use std::io;
 use std::mem::MaybeUninit;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 fn shutdown_signals() -> io::Result<libc::sigset_t> {
     let mut signals = MaybeUninit::<libc::sigset_t>::uninit();
@@ -39,6 +42,7 @@ pub fn block_shutdown_signals() -> io::Result<()> {
     // SAFETY: signals is initialized. The startup thread's descendants inherit the mask.
     let code = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signals, ptr::null_mut()) };
     if code == 0 {
+        SHUTDOWN_REQUESTED.store(false, Ordering::Release);
         Ok(())
     } else {
         Err(io::Error::from_raw_os_error(code))
@@ -46,7 +50,7 @@ pub fn block_shutdown_signals() -> io::Result<()> {
 }
 
 /// Wait for a blocked shutdown signal, allowing the caller to recheck other stop conditions.
-pub fn wait_for_shutdown_signal() -> io::Result<bool> {
+fn wait_for_shutdown_signal() -> io::Result<bool> {
     let signals = shutdown_signals()?;
     let timeout = libc::timespec {
         tv_sec: 1,
@@ -70,9 +74,25 @@ pub(crate) fn block_server_shutdown_signals() -> i32 {
     }
 }
 
-pub(crate) fn poll_server_shutdown() -> i32 {
-    match wait_for_shutdown_signal() {
-        Ok(ready) => i32::from(ready),
-        Err(error) => -error.raw_os_error().unwrap_or(libc::EIO),
+/// Request process shutdown from a local lifecycle event.
+pub fn request_server_shutdown() {
+    SHUTDOWN_REQUESTED.store(true, Ordering::Release);
+}
+
+/// Wait for a supervisor signal or local shutdown request and join the listener.
+pub fn wait_for_server_shutdown() -> io::Result<()> {
+    while !SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
+        if wait_for_shutdown_signal()? {
+            break;
+        }
+    }
+    crate::native_listener::stop_native_listener();
+    Ok(())
+}
+
+pub(crate) fn await_server_shutdown() -> i32 {
+    match wait_for_server_shutdown() {
+        Ok(()) => 0,
+        Err(error) => error.raw_os_error().unwrap_or(libc::EIO),
     }
 }
