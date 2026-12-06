@@ -737,6 +737,10 @@ pub(crate) mod ffi {
         fn join_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn seed_runtime_catalog(self: Pin<&mut CatalogBootstrap>, variables: &[BootstrapVariableRow]) -> i32;
         fn refresh_system_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;
+        type RuntimeCatalogStorage;
+        fn next_revision(self: &RuntimeCatalogStorage, version: &mut i64) -> i32;
+        fn seed_freeze(self: &RuntimeCatalogStorage) -> i32;
+        fn seed_merge(self: &RuntimeCatalogStorage) -> i32;
         type IndexProbe;
         unsafe fn read_index_cell<'a>(
             self: &'a IndexProbe, position: i64, slot: i64, result: &mut PhysicalIndexCell<'a>,
@@ -753,6 +757,7 @@ pub(crate) mod ffi {
         fn descriptor(self: &EngineTransaction) -> *mut ObTxDesc;
         fn first_mapped_tablet_id() -> u64;
         type EngineStatement;
+        fn register_catalog_change(self: Pin<&mut EngineStatement>) -> i32;
         type CatalogRowBatch;
         fn insert_catalog_rows(
             self: Pin<&mut EngineStatement>,
@@ -1045,6 +1050,13 @@ pub(crate) mod ffi {
             engine: Pin<&mut EngineStatement>,
             revision: i64,
             rows: &[BootstrapVariableRow],
+        ) -> i32;
+        fn seed_runtime_catalog_in(
+            engine: Pin<&mut EngineStatement>,
+            storage: &RuntimeCatalogStorage,
+            collation: i64,
+            rows: &[BootstrapVariableRow],
+            initial_revision: &mut i64,
         ) -> i32;
         fn append_committed_ddl_operations(deadline: i64, rows: &[JournalEntry]) -> i32;
         fn append_ddl_operations_in(
@@ -2245,6 +2257,27 @@ fn seed_catalog_variables(
     crate::catalog_bootstrap::system_variables::seed_in(&mut crate::Statement { engine }, revision, rows)
         .err()
         .map_or(0, Error::code)
+}
+
+fn seed_runtime_catalog_in(
+    engine: Pin<&mut ffi::EngineStatement>,
+    storage: &ffi::RuntimeCatalogStorage,
+    collation: i64,
+    rows: &[ffi::BootstrapVariableRow],
+    initial_revision: &mut i64,
+) -> i32 {
+    match crate::catalog_bootstrap::seed_runtime_in(
+        &mut crate::Statement { engine },
+        storage,
+        collation,
+        rows,
+    ) {
+        Ok(revision) => {
+            *initial_revision = revision;
+            0
+        }
+        Err(error) => error.code(),
+    }
 }
 
 fn append_committed_ddl_operations(deadline: i64, rows: &[ffi::JournalEntry<'_>]) -> i32 {

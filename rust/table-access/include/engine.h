@@ -94,6 +94,7 @@ public:
   int32_t create_savepoint(int64_t &savepoint) noexcept;
   int32_t rollback_to_savepoint(int64_t savepoint) noexcept;
   int32_t renew_snapshot_for_retry(bool &renewed) noexcept;
+  int32_t register_catalog_change() noexcept;
   int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
   int32_t insert_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;
   int32_t delete_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields) noexcept;

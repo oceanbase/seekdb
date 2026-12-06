@@ -19,8 +19,11 @@ pub(crate) mod system_variables;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use crate::bridge::ffi::{prepare_next_transaction_id, CatalogBootstrap, RuntimeVariableInputs};
-use crate::{checked, Error, Result};
+use crate::bridge::ffi::{
+    prepare_next_transaction_id, BootstrapVariableRow, CatalogBootstrap, RuntimeCatalogStorage,
+    RuntimeVariableInputs,
+};
+use crate::{checked, Error, Result, Statement};
 
 pub(crate) fn provisional_system_variables(
     inputs: &RuntimeVariableInputs,
@@ -72,6 +75,42 @@ fn initialize(
 
     checked(storage.as_mut().seed_runtime_catalog(&variables))?;
     checked(storage.refresh_system_catalog())
+}
+
+/// Seed the runtime catalog using one borrowed statement. The storage owner
+/// commits the transaction only if all catalog writes and the commit marker succeed.
+pub(crate) fn seed_runtime_in(
+    statement: &mut Statement<'_>,
+    storage: &RuntimeCatalogStorage,
+    collation: i64,
+    variables: &[BootstrapVariableRow],
+) -> Result<i64> {
+    let initial_revision = next_runtime_revision(storage)?;
+    system_variables::seed_in(statement, initial_revision, variables)?;
+
+    let mut revisions = [0; identity::DATABASE_REVISION_COUNT];
+    for revision in &mut revisions {
+        *revision = next_runtime_revision(storage)?;
+    }
+    identity::seed_databases(statement, collation, &revisions)?;
+    defaults::seed_optimizer_preferences(statement)?;
+
+    let administrator_revision = next_runtime_revision(storage)?;
+    identity::seed_administrator(statement, administrator_revision)?;
+    checked(storage.seed_freeze())?;
+    defaults::seed_spatial_reference(statement)?;
+    crate::catalog::seed_initial_id_counters(statement)?;
+    checked(storage.seed_merge())?;
+
+    let final_revision = next_runtime_revision(storage)?;
+    crate::catalog::finish_runtime_bootstrap(statement, final_revision)?;
+    Ok(initial_revision)
+}
+
+fn next_runtime_revision(storage: &RuntimeCatalogStorage) -> Result<i64> {
+    let mut revision = 0;
+    checked(storage.next_revision(&mut revision))?;
+    Ok(revision)
 }
 
 fn wait_for_transaction_id(timeout_us: i64) -> Result<()> {

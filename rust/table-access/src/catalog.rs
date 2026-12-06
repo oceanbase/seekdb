@@ -632,6 +632,22 @@ pub fn append_ddl_operations<'entry>(
     Ok(())
 }
 
+/// Publish the runtime version in the transaction that wrote its catalog rows.
+pub(crate) fn finish_runtime_bootstrap(statement: &mut Statement<'_>, revision: i64) -> Result<()> {
+    const DDL_END: i64 = 1503;
+    if revision <= 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let layout = JournalLayout::read(&statement.reader())?;
+    layout.append_in(statement, DdlOperation {
+        version: revision,
+        kind: DDL_END,
+        ..Default::default()
+    })?;
+    crate::checked(statement.engine.as_mut().register_catalog_change())?;
+    statement.advance_integer(GLOBAL_STAT, 1, NORMAL_SCHEMA_VERSION, revision)
+}
+
 pub struct MockParentRevision<'a> {
     pub id: u64,
     pub database: u64,

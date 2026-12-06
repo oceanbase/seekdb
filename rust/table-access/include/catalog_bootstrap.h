@@ -15,7 +15,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <utility>
 #include "rust/cxx.h"
 
 namespace oceanbase::rootserver { class ObBootstrap; }
@@ -25,6 +27,25 @@ namespace oceanbase::table_access
 {
 
 struct BootstrapVariableRow;
+
+// Synchronous operations borrowed from the runtime catalog transaction owner.
+class RuntimeCatalogStorage
+{
+public:
+  RuntimeCatalogStorage(std::function<int(int64_t &)> next_revision,
+      std::function<int()> seed_freeze, std::function<int()> seed_merge)
+    : next_revision_(std::move(next_revision)), seed_freeze_(std::move(seed_freeze)),
+      seed_merge_(std::move(seed_merge)) {}
+
+  int32_t next_revision(int64_t &version) const noexcept { return next_revision_(version); }
+  int32_t seed_freeze() const noexcept { return seed_freeze_(); }
+  int32_t seed_merge() const noexcept { return seed_merge_(); }
+
+private:
+  std::function<int(int64_t &)> next_revision_;
+  std::function<int()> seed_freeze_;
+  std::function<int()> seed_merge_;
+};
 
 // Borrows the legacy system-catalog backend for one startup. Destruction joins
 // any tablet creator before freeing its inputs, including on an error.

@@ -46,6 +46,7 @@
 #include "rust/config.h"
 #include "rust/table_access.h"
 #include "storage/tx/ob_id_service.h"
+#include "storage/tx/ob_trans_service.h"
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_i_lob_read_service.h"
@@ -1714,6 +1715,18 @@ int32_t EngineStatement::insert_catalog_rows(const CatalogRowBatch &batch, rust:
 {
   touched_storage_ = true;
   return write_projected_batch({tx_, snapshot_, deadline_}, batch, targets);
+}
+
+int32_t EngineStatement::register_catalog_change() noexcept
+{
+  auto *transactions = share::server_service<transaction::ObTransService>();
+  const char signal = '\0';
+  const int ret = transactions == nullptr ? OB_NOT_INIT : transactions->register_mds_into_tx(
+      tx_, transaction::ObTxDataSourceType::DDL_TRANS, &signal, sizeof(signal));
+  if (ret == OB_SUCCESS) {
+    touched_storage_ = true;
+  }
+  return ret;
 }
 
 static int encode_write_field(const ObColumnSchemaV2 &column, const WriteField &field,
