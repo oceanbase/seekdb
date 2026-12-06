@@ -123,22 +123,27 @@ pub struct LockedCell<'stmt> {
 enum FieldValue<'a> {
     Null,
     Integer(i64),
+    Unsigned(u64),
+    DecimalInteger(i64),
     TimestampMicros(i64),
     Bytes(&'a [u8]),
 }
 
 impl<'a> From<(&'a str, FieldValue<'a>)> for ffi::WriteField<'a> {
     fn from((name, value): (&'a str, FieldValue<'a>)) -> Self {
-        let (kind, integer, bytes): (_, _, &[u8]) = match value {
-            FieldValue::Null => (ffi::CellKind::Null, 0, &[]),
-            FieldValue::Integer(n) => (ffi::CellKind::Integer, n, &[]),
-            FieldValue::TimestampMicros(t) => (ffi::CellKind::Timestamp, t, &[]),
-            FieldValue::Bytes(bytes) => (ffi::CellKind::Bytes, 0, bytes),
+        let (kind, integer, unsigned_value, bytes): (_, _, _, &[u8]) = match value {
+            FieldValue::Null => (ffi::CellKind::Null, 0, 0, &[]),
+            FieldValue::Integer(n) => (ffi::CellKind::Integer, n, 0, &[]),
+            FieldValue::Unsigned(n) => (ffi::CellKind::Unsigned, 0, n, &[]),
+            FieldValue::DecimalInteger(n) => (ffi::CellKind::DecimalInteger, n, 0, &[]),
+            FieldValue::TimestampMicros(t) => (ffi::CellKind::Timestamp, t, 0, &[]),
+            FieldValue::Bytes(bytes) => (ffi::CellKind::Bytes, 0, 0, bytes),
         };
         Self {
             name,
             kind,
             integer,
+            unsigned_value,
             bytes,
         }
     }

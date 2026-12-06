@@ -650,10 +650,10 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
         runtime_schema.set_status(SERVER_RUNTIME_STATUS_NORMAL);
         if (OB_FAIL(insert_bootstrap_system_variables(variables, schema_version, catalog))) {
         } else if (OB_FAIL(catalog.seed_initial_databases(*schema_service_, runtime_schema.get_collation_type()))) {
-        } else if (OB_FAIL(init_runtime_optimizer_stats(catalog))) {
+        } else if (OB_FAIL(with_catalog_statement(tx, deadline, table_access::seed_optimizer_preferences))) {
         } else if (OB_FAIL(catalog.seed_initial_administrator(*schema_service_))) {
         } else if (OB_FAIL(insert_initial_freeze(catalog))) {
-        } else if (OB_FAIL(insert_initial_srs(catalog))) {
+        } else if (OB_FAIL(with_catalog_statement(tx, deadline, table_access::seed_spatial_reference))) {
         } else if (OB_FAIL(with_catalog_statement(tx, deadline, table_access::seed_initial_id_counters))) {
         } else if (OB_FAIL(insert_global_merge_info_())) {
         } else if (OB_FAIL(finish_runtime_catalog(catalog, *schema_service_, tx, deadline))) {

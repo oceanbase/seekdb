@@ -23,6 +23,7 @@
 #include <optional>
 #include <vector>
 #include <algorithm>
+#include "common/number/ob_number_v2.h"
 #include "lib/string/ob_sql_string.h"
 #include "share/ob_core_table_cells.h"
 #include "share/ob_core_table_row.h"
@@ -1724,6 +1725,15 @@ static int encode_write_field(const ObColumnSchemaV2 &column, const WriteField &
   } else if ((field.kind == CellKind::Integer && type == ObIntType)
       || (field.kind == CellKind::Timestamp && type == ObTimestampType)) {
     datum.set_int(field.integer);
+  } else if (field.kind == CellKind::Unsigned && type == ObUInt64Type) {
+    datum.set_uint(field.unsigned_value);
+  } else if (field.kind == CellKind::DecimalInteger && type == ObNumberType) {
+    common::number::ObNumber number;
+    const int ret = number.from(field.integer, arena);
+    if (ret != OB_SUCCESS) {
+      return ret;
+    }
+    datum.set_number(number);
   } else if (field.kind == CellKind::Bytes && field.bytes.size() <= INT32_MAX
       && (type == ObVarcharType || ob_is_text_tc(type))) {
     const ObString bytes(static_cast<int32_t>(field.bytes.size()), reinterpret_cast<const char *>(field.bytes.data()));

@@ -183,6 +183,7 @@ pub(crate) mod ffi {
         Integer,
         Bytes,
         Unsigned,
+        DecimalInteger,
     }
 
     struct ReadCell<'a> {
@@ -427,6 +428,7 @@ pub(crate) mod ffi {
         name: &'a str,
         kind: CellKind,
         integer: i64,
+        unsigned_value: u64,
         bytes: &'a [u8],
     }
 
@@ -1037,6 +1039,8 @@ pub(crate) mod ffi {
         ) -> i32;
         fn seed_initial_administrator(engine: Pin<&mut EngineStatement>, revision: i64) -> i32;
         fn seed_initial_id_counters(engine: Pin<&mut EngineStatement>) -> i32;
+        fn seed_optimizer_preferences(engine: Pin<&mut EngineStatement>) -> i32;
+        fn seed_spatial_reference(engine: Pin<&mut EngineStatement>) -> i32;
         fn append_committed_ddl_operations(deadline: i64, rows: &[JournalEntry]) -> i32;
         fn append_ddl_operations_in(
             engine: Pin<&mut EngineStatement>,
@@ -2212,6 +2216,18 @@ fn seed_initial_administrator(engine: Pin<&mut ffi::EngineStatement>, revision: 
 
 fn seed_initial_id_counters(engine: Pin<&mut ffi::EngineStatement>) -> i32 {
     crate::catalog::seed_initial_id_counters(&mut crate::Statement { engine })
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn seed_optimizer_preferences(engine: Pin<&mut ffi::EngineStatement>) -> i32 {
+    crate::catalog_bootstrap::defaults::seed_optimizer_preferences(&mut crate::Statement { engine })
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn seed_spatial_reference(engine: Pin<&mut ffi::EngineStatement>) -> i32 {
+    crate::catalog_bootstrap::defaults::seed_spatial_reference(&mut crate::Statement { engine })
         .err()
         .map_or(0, Error::code)
 }
