@@ -140,6 +140,7 @@ pub mod ffi {
         type DirectoryHandle;
         fn new_directory_handle() -> Box<DirectoryHandle>;
         fn open_directory(self: &mut DirectoryHandle, path: &[u8]) -> FsError;
+        fn is_empty_without_links(self: &DirectoryHandle, empty: &mut bool) -> FsError;
         fn open_child_directory(
             parent: &DirectoryHandle,
             name: &[u8],

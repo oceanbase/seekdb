@@ -43,6 +43,10 @@ impl DirectoryHandle {
             })
         })
     }
+
+    pub fn is_empty_without_links(&self, empty: &mut bool) -> ffi::FsError {
+        status(self.get().and_then(crate::Directory::is_empty_without_links).map(|value| *empty = value))
+    }
 }
 pub fn new_directory_handle() -> Box<DirectoryHandle> {
     Box::default()

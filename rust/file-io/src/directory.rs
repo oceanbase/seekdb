@@ -252,6 +252,24 @@ impl Directory {
             state: Some((platform::Stream::open(&self.owner)?, self.owner.clone())),
         })
     }
+
+    /// Inspect each observed entry without following links. A disappearing
+    /// entry is ignored. A link anywhere in the directory invalidates the scan.
+    pub fn is_empty_without_links(&self) -> io::Result<bool> {
+        let mut empty = true;
+        for entry in self.entries()? {
+            let entry = entry?;
+            let leaf = LeafName::new(&entry.name)?;
+            match self.inspect(&leaf, Follow::No)? {
+                Observation::Missing => {}
+                Observation::Present { kind: EntryKind::Link, .. } => {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "directory contains a link"));
+                }
+                Observation::Present { .. } => empty = false,
+            }
+        }
+        Ok(empty)
+    }
 }
 
 /// A copied name. Enumeration observations do not establish current membership or metadata.

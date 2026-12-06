@@ -29,6 +29,8 @@ pub use bridge::{ffi, new_service_handle, RequestOptions, ServiceHandle};
 mod file_session;
 mod header;
 mod service;
+mod startup_layout;
+pub use startup_layout::{StartupLayout, StartupMode, inspect_startup_layout};
 pub mod statistics;
 
 pub use block_file::{

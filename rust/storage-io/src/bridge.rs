@@ -26,10 +26,24 @@ use blocks::{new_block_owner, BlockOwner};
 pub use ffi::RequestOptions;
 use file_io::toggle_worker_fault_delay;
 pub use requests::{new_service_handle, ServiceHandle};
+use crate::startup_layout::probe_startup_layout;
 
 #[allow(clippy::needless_lifetimes, reason = "CXX requires an explicit lifetime for the borrowed callback result")]
 #[cxx::bridge(namespace = "oceanbase::storage_io")]
 pub mod ffi {
+    enum StartupLayoutMode {
+        Initialize,
+        Recover,
+        Inconsistent,
+        IoFailure,
+    }
+
+    struct StartupLayoutProbe {
+        mode: StartupLayoutMode,
+        data_file_exists: bool,
+        redo_empty: bool,
+        message: String,
+    }
     #[derive(Default)]
     struct NamedStats {
         phase: u8,
@@ -199,6 +213,7 @@ pub mod ffi {
     }
 
     extern "Rust" {
+        fn probe_startup_layout(data_file: &[u8], redo_dir: &[u8]) -> StartupLayoutProbe;
         type StatisticsHandle;
         type StatisticsSnapshot;
         fn new_statistics_snapshot() -> Box<StatisticsSnapshot>;

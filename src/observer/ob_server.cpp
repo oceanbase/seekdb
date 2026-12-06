@@ -423,92 +423,22 @@ private:
   ObService &service_;
 };
 
-#ifdef _WIN32
-static int create_redo_path(const char *redo_dir, bool &created_leaf)
-{
-  int ret = OB_SUCCESS;
-  created_leaf = false;
-  if (OB_ISNULL(redo_dir) || '\0' == redo_dir[0]) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // A trailing separator must not cause the parent creation to create the
-    // leaf first and lose its provenance. Normalize before splitting the path.
-    char absolute_dir[4096] = {0};
-    if (0 != ob_absolute_path_utf8(redo_dir, absolute_dir, sizeof(absolute_dir))) {
-      return OB_IO_ERROR;
-    }
-    size_t length = strlen(absolute_dir);
-    while (length > 3 && ('/' == absolute_dir[length - 1] || '\\' == absolute_dir[length - 1])) {
-      absolute_dir[--length] = '\0';
-    }
-    redo_dir = absolute_dir;
-    ObSqlString parent_dir;
-    const char *last_slash = strrchr(redo_dir, '/');
-    const char *last_backslash = strrchr(redo_dir, '\\');
-    const char *separator = OB_ISNULL(last_slash) ? last_backslash
-        : (OB_ISNULL(last_backslash) || last_slash > last_backslash ? last_slash : last_backslash);
-    if (OB_ISNULL(separator) || separator == redo_dir) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(parent_dir.assign(redo_dir, separator - redo_dir + (separator == redo_dir + 2 && ':' == redo_dir[1] ? 1 : 0)))) {
-    } else if (OB_FAIL(path_operations::create_full_path(parent_dir.ptr()))) {
-    } else if (0 == ob_mkdir_utf8(redo_dir, 0755)) {
-      created_leaf = true;
-    } else if (EEXIST != errno) {
-      ret = OB_IO_ERROR;
-    }
-  }
-  return ret;
-}
-#endif
-
 static int check_need_initialize(const char *base_dir, const char *data_dir, const char *redo_dir, bool &need_initialize)
 {
   int ret = OB_SUCCESS;
   need_initialize = false;
-  bool data_file_exists = false;
-  bool redo_empty = true;
-#ifdef _WIN32
-  bool created_redo_leaf = false;
-#endif
-  ObSqlString data_file_path;
-  ObSqlString redo_file_path;
-  if (OB_FAIL(data_file_path.assign_fmt("%s/%s/%s", data_dir, BLOCK_SSTBALE_DIR_NAME, BLOCK_SSTBALE_FILE_NAME))) {
+  ObSqlString data_file;
+  if (OB_FAIL(data_file.assign_fmt("%s/%s/%s", data_dir, BLOCK_SSTBALE_DIR_NAME, BLOCK_SSTBALE_FILE_NAME))) {
+    return ret;
   }
-  if (OB_FAIL(ret)) {
-  } else {
-    ObPlatformFileStat data_file_info;
-    if (0 == ob_stat_utf8(data_file_path.ptr(), data_file_info)) {
-      data_file_exists = true;
-    } else if (ENOENT == errno) {
-      data_file_exists = false;
-    } else {
-      ret = OB_IO_ERROR;
-      LOG_WARN("Failed to query data file", K(data_file_path), K(errno), K(ret));
-    }
-  }
-  if (OB_FAIL(ret)) {
-#ifdef _WIN32
-  } else if (OB_FAIL(create_redo_path(redo_dir, created_redo_leaf))) {
-    LOG_WARN("Failed to create redo path", KCSTRING(redo_dir), KCSTRING(strerror(errno)));
-  } else if (OB_FAIL(ObServerLogBlockMgr::check_clog_directory_is_empty(redo_dir, redo_empty))) {
-  } else if (!data_file_exists && created_redo_leaf && redo_empty) {
-    // Creation provenance never overrides a real nonempty redo scan.
-    // Never persist this fact or infer it from directory names.
-    need_initialize = true;
-  } else if (data_file_exists && created_redo_leaf) {
+  const auto layout = storage_io::probe_startup_layout(
+      {reinterpret_cast<const uint8_t *>(data_file.ptr()), static_cast<size_t>(data_file.length())},
+      {reinterpret_cast<const uint8_t *>(redo_dir), strlen(redo_dir)});
+  if (layout.mode == storage_io::StartupLayoutMode::IoFailure) {
+    ret = OB_IO_ERROR;
+    LOG_WARN("Failed to inspect startup storage layout", K(ret), "reason", layout.message.c_str());
+  } else if (layout.mode == storage_io::StartupLayoutMode::Inconsistent) {
     ret = OB_ERR_UNEXPECTED;
-#else
-  } else if (OB_FAIL(path_operations::create_full_path(redo_dir))) {
-    LOG_WARN("Failed to create redo path", KCSTRING(redo_dir), KCSTRING(strerror(errno)));
-  } else if (OB_FAIL(ObServerLogBlockMgr::check_clog_directory_is_empty(redo_dir, redo_empty))) {
-#endif
-  } else if (!data_file_exists && redo_empty) {
-    need_initialize = true;
-  } else if (data_file_exists && !redo_empty) {
-    need_initialize = false;
-  } else {
-    ret = OB_ERR_UNEXPECTED;
-    // The logger is not initialized yet; LOG_STDERR also skips redirected streams.
     std::fprintf(stderr,
         "The data file and redo directory are inconsistent; startup stopped. ret=%d\n"
         "    data-file-exists: %d\n"
@@ -517,8 +447,10 @@ static int check_need_initialize(const char *base_dir, const char *data_dir, con
         "    data-dir: %s\n"
         "    redo-dir: %s\n"
         "    WAL-dir: %s\n",
-        ret, data_file_exists, redo_empty, base_dir, data_dir, redo_dir, redo_dir);
+        ret, layout.data_file_exists, layout.redo_empty, base_dir, data_dir, redo_dir, redo_dir);
     std::fflush(stderr);
+  } else {
+    need_initialize = layout.mode == storage_io::StartupLayoutMode::Initialize;
   }
   return ret;
 }
