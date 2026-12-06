@@ -110,9 +110,13 @@ pub(crate) fn persist_native_table(request: &NativeCreateTable, deadline: i64) -
         } else {
             None
         };
+        // An aborted MDS creation can leave a tablet queued for physical cleanup.
+        // Commit identifier reservations before using them so retries never reuse it.
+        let mut identifiers = table_access::WriteTransaction::begin(deadline)?;
+        let (id, tablet) = table_access::catalog::reserve_relation_ids(&mut identifiers.statement()?)?;
+        identifiers.commit()?;
         let mut transaction = table_access::WriteTransaction::begin(deadline)?;
         let mut statement = transaction.savepoint_statement()?;
-        let (id, tablet) = table_access::catalog::reserve_relation_ids(&mut statement.as_storage())?;
         let mut version = 0;
         let result = check(stage_native_table(table_access::point_adapter::statement(&mut statement), request, id, tablet, &mut version))
             .and_then(|()| if request.index_base_id == 0 { Ok(()) }

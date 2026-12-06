@@ -21,7 +21,7 @@ use crate::{
 
 use std::collections::HashMap;
 
-/// Reserve the identifiers for one unpartitioned relation in its catalog transaction.
+/// Reserve the identifiers for one unpartitioned relation before creating its tablet.
 pub fn reserve_relation_ids(statement: &mut Statement<'_>) -> Result<(u64, u64)> {
     let table = CatalogTable::SystemStatistics;
     let version = crate::tables::live_table_version(&statement.reader(), table)?;
