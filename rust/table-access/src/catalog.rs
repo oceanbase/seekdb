@@ -64,7 +64,6 @@ pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> 
             },
         )?;
         let row_id = row_id.unwrap_or(1);
-        let now = FieldValue::TimestampMicros(timestamp_micros()?);
         for ((column, value), previous) in stats.into_iter().zip(found) {
             if let Some(previous) = previous {
                 if previous != value {
@@ -72,19 +71,7 @@ pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> 
                 }
                 continue;
             }
-            let value = value.to_string();
-            statement.insert_tuple(
-                CatalogTable::CoreCells,
-                initial_version,
-                [
-                    ("table_name", FieldValue::Bytes(GLOBAL_STAT.as_bytes())),
-                    ("row_id", FieldValue::Integer(row_id)),
-                    ("column_name", FieldValue::Bytes(column.as_bytes())),
-                    ("column_value", FieldValue::Bytes(value.as_bytes())),
-                    ("gmt_create", now),
-                    ("gmt_modified", now),
-                ],
-            )?;
+            set_bootstrap_integer(statement, GLOBAL_STAT, row_id, column, value)?;
         }
         Ok(())
     })?;
@@ -97,22 +84,36 @@ pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> 
             ("snapshot_timestamp", UNKNOWN_VERSION),
             ("readable_schema_version", UNKNOWN_VERSION),
         ] {
-            let mut code = 0;
-            let mut row = statement
-                .engine
-                .as_mut()
-                .find_cell("__all_schema_status", 1, column, &mut code);
-            crate::checked(code)?;
-            if row.is_null() {
-                return Err(Error::Unexpected);
-            }
-            if row.present() && bootstrap_integer((!row.value_is_null()).then(|| row.value_bytes()))? == value {
-                continue;
-            }
-            crate::checked(row.pin_mut().replace_bytes(value.to_string().as_bytes()))?;
+            set_bootstrap_integer(statement, "__all_schema_status", 1, column, value)?;
         }
         Ok(())
     })
+}
+
+fn set_bootstrap_integer(
+    statement: &mut Statement<'_>,
+    table: &str,
+    row_id: i64,
+    column: &str,
+    value: i64,
+) -> Result<()> {
+    let mut code = 0;
+    // The core-cell writer takes its layout from the physical core tablet.
+    let mut row = statement
+        .engine
+        .as_mut()
+        .find_cell(table, row_id, column, &mut code);
+    crate::checked(code)?;
+    if row.is_null() {
+        return Err(Error::Unexpected);
+    }
+    if row.present() {
+        let previous = bootstrap_integer((!row.value_is_null()).then(|| row.value_bytes()))?;
+        if previous == value {
+            return Ok(());
+        }
+    }
+    crate::checked(row.pin_mut().replace_bytes(value.to_string().as_bytes()))
 }
 
 fn bootstrap_integer(bytes: Option<&[u8]>) -> Result<i64> {
