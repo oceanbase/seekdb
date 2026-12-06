@@ -615,8 +615,6 @@ ObServer::ObServer()
     warm_up_start_time_(0),
     scramble_rand_(),
     server_gtimer_(),
-    sql_mem_timer_(),
-    sql_mem_task_(),
     refresh_cpu_frequency_task_(),
     schema_status_proxy_(),
     is_log_dir_empty_(false),
@@ -949,10 +947,6 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy server timer");
     server_gtimer_.destroy();
     FLOG_INFO("server timer destroyed");
-
-    FLOG_INFO("begin to destroy sql memory manager timer");
-    sql_mem_timer_.destroy();
-    FLOG_INFO("sql memory manager timer destroyed");
 
     FLOG_INFO("begin to destroy local management service");
     local_management_service_.destroy();
@@ -1484,10 +1478,6 @@ int ObServer::stop()
     server_gtimer_.stop();
     FLOG_INFO("timer stopped");
 
-    FLOG_INFO("begin to stop sql memory manager timer");
-    sql_mem_timer_.stop();
-    FLOG_INFO("sql memory manager timer stopped");
-
     FLOG_INFO("begin to stop inner sql proxy");
     sql_proxy_.stop();
     ddl_sql_proxy_.stop();
@@ -1875,7 +1865,6 @@ int ObServer::init_config_module()
     ret = OB_INVALID_ARGUMENT;
     LOG_ERROR("local address isn't valid", K(self_addr_), KR(ret));
   } else if (OB_FAIL(server_gtimer_.init("ServerGTimer", ObMemAttr("ServerGTimer")))) {
-  } else if (OB_FAIL(sql_mem_timer_.init("SqlMemTimer", ObMemAttr("SqlMemTimer")))) {
   }
 
   return ret;
@@ -2040,17 +2029,7 @@ int ObServer::init_network()
 
 int ObServer::init_server_runtime()
 {
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(server_runtime_controller_.init(log_block_mgr_, *io_service_))) {
-  }
-
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(sql_mem_task_.schedule(sql_mem_timer_))) {
-    }
-  }
-
-  return ret;
+  return server_runtime_controller_.init(log_block_mgr_, *io_service_);
 }
 
 int ObServer::init_schema()

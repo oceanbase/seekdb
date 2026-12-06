@@ -61,7 +61,6 @@
 #include "observer/ob_signal_handle.h"
 #include "observer/ob_internal_table_refresh_adapter.h"
 #include "observer/ob_ls_runtime_adapter.h"
-#include "observer/ob_server_duty_task.h"
 #include "observer/ob_srv_network_frame.h"
 #include "observer/ob_service.h"
 #include "observer/ob_server_reload_config.h"
@@ -98,7 +97,6 @@ class ObTimezoneMgr;
 }
 namespace sql
 {
-class ObSqlMemoryManager;
 class ObPlanCache;
 class ObPsCache;
 namespace dtl
@@ -416,8 +414,6 @@ private:
   int64_t warm_up_start_time_;
   common::ObMysqlRandom scramble_rand_;
   common::ObTimer server_gtimer_;
-  common::ObTimer sql_mem_timer_;
-  ObSqlMemoryTimerTask sql_mem_task_;
   ObRedefTableHeartBeatTask redef_table_heart_beat_task_;
   ObRefreshCpuFreqTimeTask refresh_cpu_frequency_task_;
   blocksstable::ObStorageEnv storage_env_;
@@ -493,7 +489,6 @@ public:
   sql::ObPlanCache * plan_cache() { return mods_plan_cache_; }
   sql::dtl::ObDfc * dfc_manager() { return mods_dfc_; }
   omt::ObPxPools * px_pools() { return mods_px_pools_; }
-  sql::ObSqlMemoryManager * sql_memory_manager() { return mods_sql_memory_manager_; }
   sql::ObDataAccessService * data_access_service() { return mods_data_access_service_; }
   share::schema::ObSchemaRuntimeService * schema_runtime_service() { return mods_schema_runtime_service_; }
   storage::ObMemstoreFreezer * memstore_freezer() { return mods_memstore_freezer_; }
@@ -651,7 +646,6 @@ private:
   sql::ObPlanCache * mods_plan_cache_ = nullptr;
   sql::dtl::ObDfc * mods_dfc_ = nullptr;
   omt::ObPxPools * mods_px_pools_ = nullptr;
-  sql::ObSqlMemoryManager * mods_sql_memory_manager_ = nullptr;
   sql::ObDataAccessService * mods_data_access_service_ = nullptr;
   share::schema::ObSchemaRuntimeService * mods_schema_runtime_service_ = nullptr;
   storage::ObMemstoreFreezer * mods_memstore_freezer_ = nullptr;

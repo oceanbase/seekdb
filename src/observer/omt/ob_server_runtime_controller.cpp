@@ -61,7 +61,6 @@
 #include "rootserver/ob_ddl_service_launcher.h" // for ObDDLServiceLauncher
 #include "sql/plan_cache/ob_ps_cache.h"
 #include "storage/access/ob_empty_read_bucket.h"
-#include "sql/engine/ob_sql_memory_manager.h"
 #include "sql/optimizer/stat/ob_opt_stat_monitor_manager.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
@@ -1071,7 +1070,6 @@ int ObServer::obs_construct_modules()
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_plan_cache_))) { SERVER_LOG(WARN, "mods_plan_cache_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObDfc::server_module_new(mods_dfc_))) { SERVER_LOG(WARN, "mods_dfc_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_px_pools_))) { SERVER_LOG(WARN, "mods_px_pools_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(ObSqlMemoryManager::server_module_new(mods_sql_memory_manager_))) { SERVER_LOG(WARN, "mods_sql_memory_manager_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_data_access_service_))) { SERVER_LOG(WARN, "mods_data_access_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_schema_runtime_service_))) { SERVER_LOG(WARN, "mods_schema_runtime_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_new_default(mods_memstore_freezer_))) { SERVER_LOG(WARN, "mods_memstore_freezer_ fail", KR(ret)); }
@@ -1158,7 +1156,6 @@ int ObServer::obs_construct_modules()
     BIND_SERVICE(vector_index_service, query::ObIVectorIndexService);
     BIND_SERVICE(data_access_service, sql::ObDataAccessService);
     BIND_SERVICE(dag_warning_history_manager, share::ObDagWarningHistoryManager);
-    BIND_SERVICE(sql_memory_manager, sql::ObSqlMemoryManager);
     BIND_SERVICE(dml_service, data_plane::ObIDmlService);
     BIND_SERVICE(compaction_progress_mgr, compaction::ObCompactionProgressMgr);
     BIND_SERVICE(timestamp_service, transaction::ObTimestampService);
@@ -1272,7 +1269,6 @@ int ObServer::obs_init_modules()
   }
   if (OB_SUCC(ret) && OB_FAIL(ObDfc::server_module_init(mods_dfc_))) { SERVER_LOG(WARN, "mods_dfc_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObPxPools::server_module_init(mods_px_pools_))) { SERVER_LOG(WARN, "mods_px_pools_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(ObSqlMemoryManager::server_module_init(mods_sql_memory_manager_))) { SERVER_LOG(WARN, "mods_sql_memory_manager_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObSchemaRuntimeService::server_module_init(
       mods_schema_runtime_service_, schema_service_))) {
     SERVER_LOG(WARN, "mods_schema_runtime_service_ fail", KR(ret));
@@ -1477,7 +1473,6 @@ void ObServer::obs_destroy_modules()
   server_module_destroy_default(mods_memstore_freezer_);
   server_module_destroy_default(mods_schema_runtime_service_);
   ObDataAccessService::server_module_destroy(mods_data_access_service_);
-  ObSqlMemoryManager::server_module_destroy(mods_sql_memory_manager_);
   ObPxPools::server_module_destroy(mods_px_pools_);
   ObDfc::server_module_destroy(mods_dfc_);
   server_module_destroy_default(mods_plan_cache_);
@@ -1569,7 +1564,6 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(query::ObIVectorIndexService);
   UNBIND_SERVICE(sql::ObDataAccessService);
   UNBIND_SERVICE(share::ObDagWarningHistoryManager);
-  UNBIND_SERVICE(sql::ObSqlMemoryManager);
   UNBIND_SERVICE(data_plane::ObIDmlService);
   UNBIND_SERVICE(compaction::ObCompactionProgressMgr);
   UNBIND_SERVICE(transaction::ObTimestampService);

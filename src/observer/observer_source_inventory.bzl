@@ -99,7 +99,6 @@ OBSERVER_UNITY_GROUPS = [
         language = "c++",
         srcs = [
             "src/observer/schema/ob_schema_service_sql_impl.cpp",
-            "src/observer/ob_server_duty_task.cpp",
         ],
     ),
     struct(
