@@ -14,6 +14,7 @@
 
 #include "observer/mysql/obmp_native.h"
 
+#include "lib/container/ob_se_array.h"
 #include "lib/utility/ob_smart_call.h"
 #include "rpc/obmysql/obsm_struct.h"
 #include "rpc/obmysql/packet/ompk_eof.h"
@@ -30,11 +31,14 @@ using namespace obmysql;
 using sql::binding::NativeConnection;
 using sql::binding::NativeConnectionCode;
 using sql::binding::NativeConnectionResult;
+using sql::binding::NativeColumnType;
 using sql::binding::NativeKeyKind;
 using sql::binding::NativeKeyValue;
 using sql::binding::NativePointColumn;
 using sql::binding::NativePointParameter;
 using sql::binding::NativePointRow;
+using sql::binding::NativeTextColumn;
+using sql::binding::NativeTextResult;
 
 namespace
 {
@@ -55,6 +59,28 @@ ObMySQLField point_field(const NativePointColumn &column)
   field.length_ = column.size;
   field.type_ = MYSQL_TYPE_VAR_STRING;
   field.flags_ = BINARY_FLAG | (column.nullable ? 0 : NOT_NULL_FLAG);
+  return field;
+}
+
+ObMySQLField text_field(const NativeTextColumn &column)
+{
+  ObMySQLField field = point_field(column.field);
+  switch (column.kind) {
+    case NativeColumnType::Signed16: field.type_ = MYSQL_TYPE_SHORT; break;
+    case NativeColumnType::Signed32: field.type_ = MYSQL_TYPE_LONG; break;
+    case NativeColumnType::Signed64: field.type_ = MYSQL_TYPE_LONGLONG; break;
+    case NativeColumnType::Utf8mb4GeneralCi:
+      field.charsetnr_ = CS_TYPE_UTF8MB4_GENERAL_CI;
+      break;
+    case NativeColumnType::Other: field.type_ = MYSQL_TYPE_NULL; break;
+    default: break;
+  }
+  if (column.kind != NativeColumnType::Varbinary) {
+    field.flags_ &= ~BINARY_FLAG;
+  }
+  if (column.is_unsigned) {
+    field.flags_ |= UNSIGNED_FLAG;
+  }
   return field;
 }
 
@@ -127,12 +153,13 @@ int MPNative::process()
     return send_error_packet(ret, nullptr);
   }
   NativeConnectionResult result{};
+  NativeTextResult query{};
   switch (packet.get_cmd()) {
     case COM_INIT_DB:
       result = connection.native_use_database(data);
       break;
     case COM_QUERY:
-      result = connection.native_query(data, 60UL * 1000 * 1000, low, high);
+      result = connection.native_query(data, 60UL * 1000 * 1000, low, high, query);
       break;
     case COM_STMT_PREPARE: {
       rust::Vec<NativePointColumn> columns;
@@ -160,6 +187,9 @@ int MPNative::process()
   if (OB_SUCC(ret)) {
     ret = native_connection_error(result);
   }
+  if (OB_SUCC(ret) && !query.columns.empty()) {
+    return reply_to_query(query, native_connection_status(connection));
+  }
   if (OB_SUCC(ret)) {
     OMPKOK ok;
     ok.set_capability(get_conn()->cap_flags_);
@@ -169,6 +199,51 @@ int MPNative::process()
     ret = response_packet(ok);
   } else {
     ret = send_error_packet(ret, nullptr);
+  }
+  return ret;
+}
+
+int MPNative::reply_to_query(const NativeTextResult &result, const ObServerStatusFlags &status)
+{
+  int ret = OB_SUCCESS;
+  ObSEArray<nio::NioMysqlCellView, 16> cells;
+  OMPKResheader header;
+  header.set_field_count(result.columns.size());
+  OMPKEOF eof;
+  eof.set_server_status(status);
+  if (OB_FAIL(cells.prepare_allocate(result.columns.size())) || OB_FAIL(response_packet(header))) {
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < result.columns.size(); ++i) {
+    const ObMySQLField metadata = text_field(result.columns[i]);
+    OMPKField field(metadata);
+    ret = response_packet(field);
+  }
+  if (OB_SUCC(ret)) {
+    ret = response_packet(eof);
+  }
+  for (size_t i = 0; OB_SUCC(ret) && i < result.rows.size(); ++i) {
+    const auto &row = result.rows[i];
+    if (row.cells.size() != result.columns.size()) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      for (size_t j = 0; j < row.cells.size(); ++j) {
+        const auto &value = row.cells[j];
+        auto &cell = cells.at(j);
+        cell = {};
+        cell.kind = static_cast<uint8_t>(value.is_null ? nio::CellKind::Null : nio::CellKind::LenencBytes);
+        if (!value.is_null) {
+          cell.bytes = {reinterpret_cast<const char *>(value.bytes.data()), static_cast<int64_t>(value.bytes.size())};
+        }
+      }
+      const nio::NioMysqlRowView view{cells.get_data(), cells.count(), static_cast<uint32_t>(nio::RowProtocol::Text), 0};
+      ret = packet_sender_.response_row_view(view);
+    }
+  }
+  if (OB_SUCC(ret)) {
+    ret = response_packet(eof);
+  }
+  if (OB_FAIL(ret)) {
+    force_disconnect();
   }
   return ret;
 }

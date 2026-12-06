@@ -38,6 +38,8 @@ private:
                        const obmysql::ObServerStatusFlags &status);
   int execute_point(sql::binding::NativeConnection &connection,
                     const obmysql::ObMySQLRawPacket &packet);
+  int reply_to_query(const sql::binding::NativeTextResult &result,
+                     const obmysql::ObServerStatusFlags &status);
 };
 
 } // namespace oceanbase::observer

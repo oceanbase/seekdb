@@ -21,10 +21,12 @@ use sql_parser::{LiteralKind, NodeKind, ParseMode, SqlMode, StackBounds, Transac
 
 use crate::native_bridge::ffi::{
     NativeCatalog, NativeLoginPolicy, NativeColumnType, NativeConnectionCode as Code, NativeConnectionResult as Reply,
-    NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow,
+    NativeKeyKind, NativeKeyValue, NativePointColumn, NativePointParameter, NativePointRow, NativeTextResult,
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{Access, CatalogError, Session, SessionIdentity, login_roles};
+use crate::native_program::ProgramError;
+use crate::native_query::{self, QueryError};
 use crate::native_select::{PointBindError, PointSelect, bind_point_select};
 use crate::native_transaction::{ActiveTransaction, ExecutionError};
 use crate::native_write::{Operation, WriteBindError, bind_insert, bind_update};
@@ -77,7 +79,9 @@ impl NativeConnection {
         }
     }
 
-    pub fn native_query(&mut self, sql: &[u8], timeout_us: u64, low: usize, high: usize) -> Reply {
+    pub fn native_query(
+        &mut self, sql: &[u8], timeout_us: u64, low: usize, high: usize, out: &mut NativeTextResult,
+    ) -> Reply {
         let sql = sql[..sql_parser::normalized_sql_length(sql)].trim_ascii();
         let transaction = sql.strip_suffix(b";").unwrap_or(sql).trim_ascii_end();
         match sql_parser::transaction_command(transaction) {
@@ -103,11 +107,11 @@ impl NativeConnection {
                 Some(transaction) => finish(transaction.rollback()),
                 None => reply(Code::Ok),
             },
-            _ => self.execute_sql(sql, Duration::from_micros(timeout_us), StackBounds { low, high }),
+            _ => self.execute_sql(sql, Duration::from_micros(timeout_us), StackBounds { low, high }, out),
         }
     }
 
-    fn execute_sql(&mut self, sql: &[u8], timeout: Duration, bounds: StackBounds) -> Reply {
+    fn execute_sql(&mut self, sql: &[u8], timeout: Duration, bounds: StackBounds, out: &mut NativeTextResult) -> Reply {
         let Ok(parsed) = sql_parser::parse(sql, SqlMode::default(), ParseMode::Sql, bounds) else {
             return reply(Code::Syntax);
         };
@@ -122,6 +126,21 @@ impl NativeConnection {
             } else {
                 reply(Code::Unsupported)
             };
+        }
+        if root.kind() == NodeKind::Select {
+            let plan = match native_query::bind(&self.session, root, sql) {
+                Ok(plan) => plan,
+                Err(QueryError::Catalog(error)) => return query_catalog_error(error),
+                Err(QueryError::UnknownColumn) => return reply(Code::UnknownColumn),
+                Err(QueryError::Unsupported | QueryError::Program(ProgramError::Unsupported)) => return reply(Code::Unsupported),
+                Err(QueryError::Program(ProgramError::Evaluation(error))) =>
+                    return execution_error(native_query::scalar_error(error)),
+            };
+            return finish(with_transaction(&self.session, &mut self.transaction, timeout, |transaction| {
+                let mut statement = transaction.statement(&self.session)?;
+                let result = plan.execute(&mut statement, out);
+                result.and(statement.finish())
+            }));
         }
         let binding = match root.kind() {
             NodeKind::Insert => bind_insert(&self.session, root),

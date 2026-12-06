@@ -23,7 +23,7 @@
 #include "rpc/obmysql/ob_mysql_field.h"
 #include "rpc/obmysql/obsm_struct.h"
 
-namespace oceanbase { namespace nio { struct NioConnectionHandle; } }
+namespace oceanbase { namespace nio { struct NioConnectionHandle; struct NioMysqlRowView; } }
 
 namespace oceanbase
 {
@@ -123,6 +123,7 @@ public:
       bool include_result_header, uint8_t eof_field_count, uint16_t warnings,
       uint16_t status_flags) override;
   int response_binary_value(const common::ObString &value, bool is_null);
+  int response_row_view(const nio::NioMysqlRowView &row);
   virtual int send_error_packet(int err,
                                 const char* errmsg,
                                 void *extra_err_info = NULL) override;

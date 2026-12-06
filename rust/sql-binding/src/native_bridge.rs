@@ -199,6 +199,27 @@ pub(crate) mod ffi {
         payload: Vec<u8>,
     }
 
+    #[derive(Default)]
+    struct NativeTextResult {
+        columns: Vec<NativeTextColumn>,
+        rows: Vec<NativeTextRow>,
+    }
+
+    struct NativeTextColumn {
+        field: NativePointColumn,
+        kind: NativeColumnType,
+        is_unsigned: bool,
+    }
+
+    struct NativeTextRow {
+        cells: Vec<NativeTextCell>,
+    }
+
+    struct NativeTextCell {
+        bytes: Vec<u8>,
+        is_null: bool,
+    }
+
     struct VariableDefinitionRef<'a> {
         name: &'a [u8],
         version: i64,
@@ -268,6 +289,7 @@ pub(crate) mod ffi {
         fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
         fn native_query(
             self: &mut NativeConnection, sql: &[u8], timeout_us: u64, low: usize, high: usize,
+            out: &mut NativeTextResult,
         ) -> NativeConnectionResult;
         fn native_prepare(
             self: &mut NativeConnection, sql: &[u8], low: usize, high: usize,

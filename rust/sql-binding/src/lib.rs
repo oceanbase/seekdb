@@ -27,6 +27,8 @@ mod runtime_settings;
 mod native_bridge;
 pub mod native_catalog;
 mod native_connection;
+mod native_program;
+mod native_query;
 mod native_select;
 pub mod native_transaction;
 mod native_write;

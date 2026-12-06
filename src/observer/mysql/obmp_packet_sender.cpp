@@ -543,10 +543,6 @@ int ObMPPacketSender::response_resultset_metadata(
 
 int ObMPPacketSender::response_binary_value(const ObString &value, bool is_null)
 {
-  if (!is_conn_valid()) {
-    return OB_CONNECT_ERROR;
-  }
-  response_started_ = true;
   oceanbase::nio::NioMysqlCellView cell{};
   cell.kind = static_cast<uint8_t>(is_null
       ? oceanbase::nio::CellKind::Null : oceanbase::nio::CellKind::LenencBytes);
@@ -555,6 +551,15 @@ int ObMPPacketSender::response_binary_value(const ObString &value, bool is_null)
   }
   const oceanbase::nio::NioMysqlRowView row{
       &cell, 1, static_cast<uint32_t>(oceanbase::nio::RowProtocol::Binary), 0};
+  return response_row_view(row);
+}
+
+int ObMPPacketSender::response_row_view(const oceanbase::nio::NioMysqlRowView &row)
+{
+  if (!is_conn_valid()) {
+    return OB_CONNECT_ERROR;
+  }
+  response_started_ = true;
   int64_t framed_len = 0;
   return response_status_to_error(oceanbase::nio::response_append_row(
       nio_connection_handle_, request_generation_, &row, &framed_len));
