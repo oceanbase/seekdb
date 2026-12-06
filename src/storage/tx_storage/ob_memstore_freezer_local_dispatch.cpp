@@ -174,5 +174,13 @@ void run_memstore_freeze(MemstoreFreezeKind kind, int64_t proposed_scn) noexcept
     }
   }
 }
+
+void run_local_freeze(uint64_t generation, bool log_stream) noexcept
+{
+  auto *service = share::server_service<storage::ObLSService>();
+  if (service != nullptr) {
+    service->run_registered_freeze(generation, log_stream);
+  }
+}
 }
 #endif

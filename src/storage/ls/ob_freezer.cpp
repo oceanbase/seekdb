@@ -17,7 +17,11 @@
 #define USING_LOG_PREFIX STORAGE
 #include "share/ob_server_struct.h"
 #include "ob_freezer.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "rust/storage_io.h"
+#else
 #include "share/ob_ex_rpc.h"
+#endif
 #include "share/rc/ob_server_runtime.h"
 #include "logservice/ob_log_service.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
@@ -32,6 +36,13 @@ using namespace compaction;
 using namespace memtable;
 namespace storage
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+namespace
+{
+uint64_t next_freezer_generation = 1;
+}
+#endif
+
 ObFrozenMemtableInfo::ObFrozenMemtableInfo()
   : tablet_id_(),
     start_scn_(share::ObScnRange::MIN_SCN),
@@ -439,6 +450,9 @@ int ObFreezer::init(ObLS *ls)
     throttle_is_skipping_ = false;
     replay_is_pending_ = false;
 
+#if defined(__linux__) && !defined(__ANDROID__)
+    maintenance_generation_ = ATOMIC_FAA(&next_freezer_generation, 1);
+#endif
     is_inited_ = true;
   }
 
@@ -597,6 +611,7 @@ void ObFreezer::resubmit_log_if_needed_(const int64_t start_time,
   stat_.add_diagnose_info("wait freeze finish costs too much time");
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 // Define a functor to avoid using lambda
 struct AsyncFreezeFunctor {
   const bool is_ls_freeze_;
@@ -616,6 +631,7 @@ struct AsyncFreezeFunctor {
     return ret;
   }
 };
+#endif
 
 /**
  * @brief Try pushing an asynchronous task into the database freeze queue.
@@ -639,10 +655,19 @@ void ObFreezer::submit_an_async_freeze_task(const bool is_ls_freeze)
   } else if (async_freeze_task_already_exists_(is_ls_freeze)) {
     submit_succ = false;
   } else if (acquired_exec_async_task_permission_(is_ls_freeze)) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const auto status = storage_io::submit_local_freeze(maintenance_generation_, is_ls_freeze);
+    if (status == storage_io::FreezeSubmission::Busy) {
+      ret = OB_EAGAIN;
+    } else if (status != storage_io::FreezeSubmission::Accepted) {
+      ret = OB_SERVER_RUNTIME_NOT_READY;
+    }
+#else
     AsyncFreezeFunctor async_freeze_functor(is_ls_freeze, this);
     ret = ex_rpc::async_call_internal([async_freeze_functor]() mutable {
       (void)async_freeze_functor();
     });
+#endif
     if (OB_FAIL(ret)) {
       if (is_ls_freeze) {
         ATOMIC_STORE(&is_async_ls_freeze_task_existing_, false);
@@ -665,6 +690,19 @@ void ObFreezer::submit_an_async_freeze_task(const bool is_ls_freeze)
               K(is_async_ls_freeze_task_existing_));
   }
 }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+void ObFreezer::run_registered_freeze(uint64_t generation, bool is_ls_freeze)
+{
+  if (is_inited_ && maintenance_generation_ == generation) {
+    if (is_ls_freeze) {
+      async_ls_freeze_consumer();
+    } else {
+      async_tablet_freeze_consumer();
+    }
+  }
+}
+#endif
 
 bool ObFreezer::async_freeze_task_already_exists_(const bool is_ls_freeze)
 {

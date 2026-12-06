@@ -19,9 +19,15 @@ use super::ffi::{self, FreezeSubmission, MemstoreFreezeKind};
 
 const QUEUE_CAPACITY: usize = 8;
 
-struct FreezeRequest {
-    kind: MemstoreFreezeKind,
-    proposed_scn: i64,
+enum FreezeRequest {
+    Memstore {
+        kind: MemstoreFreezeKind,
+        proposed_scn: i64,
+    },
+    Local {
+        generation: u64,
+        log_stream: bool,
+    },
 }
 
 struct Worker {
@@ -45,7 +51,17 @@ pub(super) fn start_memstore_maintenance() -> bool {
         .name("storage-freeze".into())
         .spawn(move || {
             for request in receiver {
-                ffi::run_memstore_freeze(request.kind, request.proposed_scn);
+                match request {
+                    FreezeRequest::Memstore { kind, proposed_scn } => {
+                        ffi::run_memstore_freeze(kind, proposed_scn);
+                    }
+                    FreezeRequest::Local {
+                        generation,
+                        log_stream,
+                    } => {
+                        ffi::run_local_freeze(generation, log_stream);
+                    }
+                }
             }
         })
     else {
@@ -59,11 +75,22 @@ pub(super) fn submit_memstore_freeze(
     kind: MemstoreFreezeKind,
     proposed_scn: i64,
 ) -> FreezeSubmission {
+    enqueue(FreezeRequest::Memstore { kind, proposed_scn })
+}
+
+pub(super) fn submit_local_freeze(generation: u64, log_stream: bool) -> FreezeSubmission {
+    enqueue(FreezeRequest::Local {
+        generation,
+        log_stream,
+    })
+}
+
+fn enqueue(request: FreezeRequest) -> FreezeSubmission {
     let state = RUNNING.lock().unwrap();
     let Some(worker) = state.as_ref() else {
         return FreezeSubmission::Offline;
     };
-    match worker.sender.try_send(FreezeRequest { kind, proposed_scn }) {
+    match worker.sender.try_send(request) {
         Ok(()) => FreezeSubmission::Accepted,
         Err(mpsc::TrySendError::Full(_)) => FreezeSubmission::Busy,
         Err(mpsc::TrySendError::Disconnected(_)) => FreezeSubmission::Offline,

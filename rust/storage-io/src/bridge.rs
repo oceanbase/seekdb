@@ -24,7 +24,10 @@ mod requests;
 #[cfg(target_os = "linux")]
 mod maintenance;
 #[cfg(target_os = "linux")]
-use maintenance::{start_memstore_maintenance, stop_memstore_maintenance, submit_memstore_freeze};
+use maintenance::{
+    start_memstore_maintenance, stop_memstore_maintenance, submit_local_freeze,
+    submit_memstore_freeze,
+};
 use crate::Request;
 use blocks::{new_block_owner, BlockOwner};
 pub use ffi::RequestOptions;
@@ -248,6 +251,7 @@ pub mod ffi {
         include!("rust/storage-io/include/maintenance.h");
 
         fn run_memstore_freeze(kind: MemstoreFreezeKind, proposed_scn: i64);
+        fn run_local_freeze(generation: u64, log_stream: bool);
     }
 
     unsafe extern "C++" {
@@ -444,6 +448,8 @@ pub mod ffi {
         fn stop_memstore_maintenance() -> bool;
         #[cfg(target_os = "linux")]
         fn submit_memstore_freeze(kind: MemstoreFreezeKind, proposed_scn: i64) -> FreezeSubmission;
+        #[cfg(target_os = "linux")]
+        fn submit_local_freeze(generation: u64, log_stream: bool) -> FreezeSubmission;
         fn new_service_handle() -> Box<ServiceHandle>;
         fn prepare_service(self: &ServiceHandle, config: &RuntimeConfig) -> i32;
         fn prepare_primary_files(

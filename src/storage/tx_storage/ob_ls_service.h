@@ -61,6 +61,9 @@ public:
   // @param [in] ls_meta, all the parameters that is needed to create a LS for replay
   // get the only log stream in seekdb.
   int get_ls(ObLS *&ls);
+#if defined(__linux__) && !defined(__ANDROID__)
+  void run_registered_freeze(uint64_t generation, bool log_stream);
+#endif
 
   int fence_local_transactions(const int64_t deadline_us);
   int fence_local_append(const int64_t deadline_us);
