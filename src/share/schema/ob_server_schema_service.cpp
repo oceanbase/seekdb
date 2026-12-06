@@ -1888,7 +1888,7 @@ int ObServerSchemaService::fetch_increment_schemas(
     ObArray<SCHEMA_TYPE *> &simple_schemas = simple_incre_schemas.simple_##SCHEMA##_schemas_;\
     if (OB_FAIL(convert_schema_keys_to_array(new_keys, schema_keys))) {                   \
       LOG_WARN("convert set to array failed", KR(ret));                                   \
-    } else if (OB_FAIL(schema_service_->get_batch_##SCHEMA##s(schema_status, sql_client,  \
+    } else if (OB_FAIL(schema_service_->get_batch_##SCHEMA##s(schema_status,              \
       simple_incre_schemas.allocator_, schema_version, schema_keys, simple_schemas))) {   \
       LOG_WARN("get batch "#SCHEMA"s failed", KR(ret), K(schema_keys));                   \
     } else {                                                                              \
