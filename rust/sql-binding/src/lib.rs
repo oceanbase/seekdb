@@ -37,11 +37,15 @@ mod native_select;
 pub mod native_transaction;
 /// Native command inputs and outputs shared with the MySQL service.
 pub mod native_client {
+    pub use crate::connection_id::ConnectionId;
+    #[cfg(not(target_os = "emscripten"))]
+    pub use crate::native_auth::fresh_challenge;
+    pub use crate::native_auth::open_authenticated_connection;
     pub use crate::native_bridge::ffi::{
-        NativeColumnType, NativeConnectionCode, NativeConnectionResult, NativeKeyKind, NativeKeyValue,
+        LoginRequest, NativeColumnType, NativeConnectionCode, NativeConnectionResult, NativeKeyKind, NativeKeyValue,
         NativePointColumn, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult,
     };
-    pub use crate::native_connection::{IdleConnection, NativeConnection};
+    pub use crate::native_connection::NativeConnection;
 }
 mod cte;
 mod defaults;

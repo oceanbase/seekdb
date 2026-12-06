@@ -18,6 +18,7 @@
 #include "rpc/obmysql/ob_sql_nio_server.h"
 #include "lib/ob_running_mode.h"
 #include "lib/string/ob_string.h"
+#include "rust/config.h"
 #include <stdio.h>
 #ifdef _WIN32
 #include <io.h>
@@ -135,11 +136,14 @@ int ObSqlNioServer::start(int port, rpc::frame::ObReqDeliver* deliver,
     tls_cfg.key_file = OB_SSL_KEY_FILE;
     tls_cfg.min_tls_version = static_cast<uint8_t>(tls_min_version);
     const oceanbase::nio::NioTlsConfig *tls = use_tls ? &tls_cfg : NULL;
+    const rust::String invited_names = oceanbase::config::ob_ssl_invited_common_names();
     int32_t start_err = static_cast<int32_t>(oceanbase::nio::StartStatus::Ok);
     reactor_ = oceanbase::nio::start(addr, &io_handler_,
                          sizeof(ObSqlSockSession), thread_count,
                          tls, &start_err,
-                         disable_tcp ? 1 : 0);
+                         disable_tcp ? 1 : 0,
+                         rust::Slice<const uint8_t>(
+                             reinterpret_cast<const uint8_t *>(invited_names.data()), invited_names.size()));
     if (NULL == reactor_) {
       ret = OB_ERR_UNEXPECTED;
       // start_err distinguishes the failure cause; ETLS means the wallet

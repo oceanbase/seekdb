@@ -25,6 +25,7 @@ pub(crate) enum ReadState {
 pub(crate) enum AuthOutcome {
     NoChange,
     AuthOk,
+    Rejected,
     AuthSwitchSent { expected_seq: u8 },
 }
 
@@ -108,6 +109,7 @@ pub(crate) struct QueuedCompletion {
 pub(crate) struct FinishOutcome {
     pub(crate) buffered_input: bool,
     pub(crate) readable_edge: bool,
+    pub(crate) rejected: bool,
 }
 
 pub(crate) struct PacketBody {
@@ -246,7 +248,7 @@ pub(crate) struct Conn {
     pub(crate) write_done: Condvar,
     pub(crate) mid_read_signal: Mutex<MidReadSignal>,
     pub(crate) mid_read_ready: Condvar,
-    pub(crate) session_storage: CppSessionStorage,
+    pub(crate) session_storage: Option<CppSessionStorage>,
     pub(crate) reg: Arc<Registry>,
     pub(crate) waker: Arc<Waker>,
     pub(crate) reactor_polling: Arc<AtomicBool>,
@@ -272,11 +274,15 @@ pub(crate) struct Conn {
     pub(crate) native_queue: Arc<crate::native_workers::WorkerQueue>,
     #[cfg(all(target_os = "linux", feature = "native-network"))]
     pub(crate) native_session: std::sync::OnceLock<Arc<crate::native_workers::SessionSlot>>,
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    pub(crate) native_login: Mutex<Option<crate::native_workers::PendingLogin>>,
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    pub(crate) invited_common_names: Arc<[u8]>,
 }
 
 impl Conn {
     pub(crate) fn sess(&self) -> *mut ObSqlSockSession {
-        self.session_storage.as_ptr()
+        self.session_storage.as_ref().map_or(std::ptr::null_mut(), CppSessionStorage::as_ptr)
     }
 
     pub(crate) fn request_is_busy(&self) -> bool {

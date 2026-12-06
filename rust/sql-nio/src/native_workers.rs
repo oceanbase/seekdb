@@ -21,20 +21,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
-use sql_binding::native_client::{IdleConnection, NativeConnection};
+use sql_binding::native_client::{
+    fresh_challenge, open_authenticated_connection, ConnectionId, LoginRequest, NativeConnection,
+    NativeConnectionCode, NativeConnectionResult,
+};
 
 use crate::bridge::ffi::{NativeCommandAction, NativeStackBounds, ResponseStatus};
-use crate::native_dispatch::{dispatch_native_command, reject_busy};
+use crate::native_dispatch::{
+    dispatch_native_command, login_reply, reject_busy, reply_with_code, status_flags,
+};
 use crate::{
     begin_worker_request, mark_connection_error, nio_commit_request, nio_prepare_commit,
     nio_response_flush, request_close, Conn, DecodedPacket, NioConnectionHandle,
     NIO_AUTH_NO_CHANGE,
+};
+use crate::{
+    tls_cipher_name, NioGreetingInfo, ParsedLogin, Stream, NIO_AUTH_OK, NIO_AUTH_REJECTED,
 };
 
 const WORKER_STACK: usize = 4 * 1024 * 1024;
 const DEFAULT_QUEUE_DEPTH: usize = 64;
 const MAX_QUEUE_DEPTH: usize = 1024;
 const MAX_QUEUED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_COMMAND_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WORKERS: usize = 64;
 
 pub(crate) struct NativeWorkers {
@@ -43,25 +52,57 @@ pub(crate) struct NativeWorkers {
 
 pub(crate) struct SessionSlot {
     id: u32,
-    seed: Mutex<Option<IdleConnection>>,
     closed: AtomicBool,
 }
 
-impl SessionSlot {
-    pub(crate) fn new(seed: IdleConnection) -> Self {
-        Self {
-            id: seed.connection_id(),
-            seed: Mutex::new(Some(seed)),
-            closed: AtomicBool::new(false),
-        }
-    }
+pub(crate) struct PendingLogin {
+    connection_id: Box<ConnectionId>,
+    challenge: [u8; 20],
+    peer: String,
+}
+
+enum JobKind {
+    Login(ParsedLogin),
+    Command(Arc<SessionSlot>),
 }
 
 struct Job {
     conn: Arc<Conn>,
-    session: Arc<SessionSlot>,
+    kind: JobKind,
     generation: u64,
     body: Vec<u8>,
+}
+
+pub(crate) fn greet(conn: &Conn, greeting: &mut NioGreetingInfo) -> bool {
+    let Some(challenge) = fresh_challenge() else {
+        return false;
+    };
+    let connection_id = Box::new(ConnectionId::acquire());
+    let id = connection_id.value();
+    if id == 0 {
+        return false;
+    }
+    let guard = conn.mu.lock().unwrap();
+    let peer = match &guard.sock {
+        Stream::Tcp(stream) => match stream.peer_addr() {
+            Ok(address) => address.ip().to_string(),
+            Err(_) => return false,
+        },
+        Stream::Unix(_) => "unix:".into(),
+    };
+    drop(guard);
+    *conn.native_login.lock().unwrap() = Some(PendingLogin {
+        connection_id,
+        challenge,
+        peer,
+    });
+    let version = b"5.7.25";
+    greeting.version[..version.len()].copy_from_slice(version);
+    greeting.version_len = version.len() as i64;
+    greeting.scramble = challenge;
+    greeting.status_flags = 2; // SERVER_STATUS_AUTOCOMMIT
+    greeting.sessid = id;
+    true
 }
 
 #[derive(Default)]
@@ -221,7 +262,12 @@ impl WorkerQueue {
                     drop(state);
                     for job in waiting {
                         let handle = NioConnectionHandle { conn: job.conn };
-                        complete(&handle, job.generation, NativeCommandAction::Close);
+                        complete(
+                            &handle,
+                            job.generation,
+                            NativeCommandAction::Close,
+                            NIO_AUTH_NO_CHANGE,
+                        );
                     }
                     break;
                 }
@@ -259,33 +305,134 @@ fn process(
     let handle = NioConnectionHandle {
         conn: Arc::clone(&job.conn),
     };
-    if job.session.closed.load(Ordering::Acquire)
-        || job.conn.peer_closed.load(Ordering::Acquire)
+    let generation = job.generation;
+    if job.conn.peer_closed.load(Ordering::Acquire)
         || job.conn.close_requested.load(Ordering::Acquire)
     {
-        complete(&handle, job.generation, NativeCommandAction::Close);
+        complete(
+            &handle,
+            generation,
+            NativeCommandAction::Close,
+            NIO_AUTH_NO_CHANGE,
+        );
         return;
     }
-    let entry = sessions.entry(job.session.id).or_insert_with(|| {
-        let seed = job
-            .session
-            .seed
-            .lock()
-            .unwrap()
-            .take()
-            .expect("first command owns the authenticated session");
-        (Arc::clone(&job.session), seed.activate())
-    });
-    let action = unsafe {
-        dispatch_native_command(
-            Pin::new(&mut entry.1),
-            std::ptr::from_ref(&handle).cast_mut(),
-            job.generation,
-            &job.body,
-            stack,
-        )
+    let (action, auth) = match job.kind {
+        JobKind::Command(session) => {
+            let action = if session.closed.load(Ordering::Acquire) {
+                NativeCommandAction::Close
+            } else if let Some((_, connection)) = sessions.get_mut(&session.id) {
+                unsafe {
+                    dispatch_native_command(
+                        Pin::new(connection),
+                        std::ptr::from_ref(&handle).cast_mut(),
+                        generation,
+                        &job.body,
+                        stack,
+                    )
+                }
+            } else {
+                NativeCommandAction::TransportError
+            };
+            (action, NIO_AUTH_NO_CHANGE)
+        }
+        JobKind::Login(parsed) => {
+            let (accepted, auth) = match authenticate(&job.conn, parsed, &job.body) {
+                Ok(connection) => {
+                    let id = connection.connection_id();
+                    let session = Arc::new(SessionSlot {
+                        id,
+                        closed: AtomicBool::new(false),
+                    });
+                    if job.conn.native_session.set(Arc::clone(&session)).is_err() {
+                        complete(
+                            &handle,
+                            generation,
+                            NativeCommandAction::TransportError,
+                            NIO_AUTH_NO_CHANGE,
+                        );
+                        return;
+                    }
+                    let status = status_flags(&connection);
+                    sessions.insert(id, (session, *connection));
+                    job.conn
+                        .max_packet_size
+                        .store(MAX_COMMAND_BYTES, Ordering::Release);
+                    if job.conn.peer_closed.load(Ordering::Acquire)
+                        || job.conn.close_requested.load(Ordering::Acquire)
+                    {
+                        cancel(&job.conn);
+                    }
+                    (Ok(status), NIO_AUTH_OK)
+                }
+                Err(error) => (Err(error), NIO_AUTH_REJECTED),
+            };
+            (login_reply(&handle, generation, accepted), auth)
+        }
     };
-    complete(&handle, job.generation, action);
+    complete(&handle, generation, action, auth);
+}
+
+fn authenticate(
+    conn: &Conn,
+    parsed: ParsedLogin,
+    body: &[u8],
+) -> Result<Box<NativeConnection>, NativeConnectionResult> {
+    let pending = conn
+        .native_login
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| reply_with_code(NativeConnectionCode::Internal))?;
+    let now_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|now| i64::try_from(now.as_micros()).ok())
+        .ok_or_else(|| reply_with_code(NativeConnectionCode::Internal))?;
+    let (tls, cipher, certificate) = {
+        let mut guard = conn.mu.lock().unwrap();
+        if let Some(tls) = guard.tls.as_mut() {
+            tls.ensure_peer_cert_info();
+            let cipher = tls
+                .conn
+                .negotiated_cipher_suite()
+                .and_then(|suite| tls_cipher_name(suite.suite()));
+            (true, cipher.unwrap_or(b""), tls.peer_cert_info.clone())
+        } else {
+            (false, &b""[..], None)
+        }
+    };
+    let field = |(offset, len): (i32, i32)| {
+        let offset = usize::try_from(offset).ok()?;
+        let end = offset.checked_add(usize::try_from(len).ok()?)?;
+        body.get(offset..end)
+    };
+    let malformed = || reply_with_code(NativeConnectionCode::LoginDenied);
+    let request = LoginRequest {
+        username: field(parsed.user).ok_or_else(malformed)?,
+        peer: pending.peer.as_bytes(),
+        response: field(parsed.auth).ok_or_else(malformed)?,
+        scramble: &pending.challenge,
+        auth_plugin: field(parsed.plugin).ok_or_else(malformed)?,
+        cipher,
+        issuer: certificate.as_ref().map_or(b"", |peer| &peer.issuer),
+        subject: certificate.as_ref().map_or(b"", |peer| &peer.subject),
+        common_name: certificate.as_ref().map_or(b"", |peer| &peer.common_name),
+        invited_common_names: &conn.invited_common_names,
+        now_us,
+        collation: parsed.charset.into(),
+        default_autocommit: true,
+        starting: false,
+        tls,
+        peer_certificate: certificate.is_some(),
+        verified_certificate: certificate.is_some(),
+        certificate_details_valid: certificate.as_ref().is_some_and(|peer| peer.valid),
+    };
+    open_authenticated_connection(
+        pending.connection_id,
+        &request,
+        field(parsed.db).ok_or_else(malformed)?,
+    )
 }
 
 pub(crate) fn cancel(conn: &Conn) {
@@ -304,6 +451,24 @@ pub(crate) fn deliver(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool) -
         .native_session
         .get()
         .expect("authenticated command has a session");
+    submit(
+        conn,
+        packet,
+        peer_eof,
+        JobKind::Command(Arc::clone(session)),
+    )
+}
+
+pub(crate) fn deliver_login(
+    conn: &Arc<Conn>,
+    packet: DecodedPacket,
+    peer_eof: bool,
+    login: ParsedLogin,
+) -> bool {
+    submit(conn, packet, peer_eof, JobKind::Login(login))
+}
+
+fn submit(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool, kind: JobKind) -> bool {
     if peer_eof {
         request_close(conn);
         return true;
@@ -319,9 +484,14 @@ pub(crate) fn deliver(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool) -
             return false;
         }
     }
+    let auth = if matches!(kind, JobKind::Login(_)) {
+        NIO_AUTH_REJECTED
+    } else {
+        NIO_AUTH_NO_CHANGE
+    };
     let job = Job {
         conn: Arc::clone(conn),
-        session: Arc::clone(session),
+        kind,
         generation,
         body: packet.body,
     };
@@ -329,12 +499,12 @@ pub(crate) fn deliver(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool) -
         let handle = NioConnectionHandle {
             conn: Arc::clone(conn),
         };
-        complete(&handle, generation, reject_busy(&handle, generation));
+        complete(&handle, generation, reject_busy(&handle, generation), auth);
     }
     true
 }
 
-fn complete(handle: &NioConnectionHandle, generation: u64, action: NativeCommandAction) {
+fn complete(handle: &NioConnectionHandle, generation: u64, action: NativeCommandAction, auth: i32) {
     let raw = std::ptr::from_ref(handle).cast_mut();
     match action {
         NativeCommandAction::Close => request_close(&handle.conn),
@@ -347,7 +517,7 @@ fn complete(handle: &NioConnectionHandle, generation: u64, action: NativeCommand
             }
         }
     }
-    let prepared = unsafe { nio_prepare_commit(raw, generation, NIO_AUTH_NO_CHANGE) };
+    let prepared = unsafe { nio_prepare_commit(raw, generation, auth) };
     if prepared == 0 {
         unsafe { nio_commit_request(raw, generation) };
     } else {

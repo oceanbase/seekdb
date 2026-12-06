@@ -67,7 +67,7 @@ fn sql_error(code: Code) -> CommandError {
     CommandError::Sql(reply_with_code(code))
 }
 
-fn reply_with_code(code: Code) -> Reply {
+pub(crate) fn reply_with_code(code: Code) -> Reply {
     Reply {
         code,
         engine_error: 0,
@@ -91,38 +91,32 @@ pub(crate) fn status_flags(connection: &NativeConnection) -> u16 {
         | u16::from(connection.native_autocommit()) * SERVER_STATUS_AUTOCOMMIT
 }
 
-pub(crate) fn native_workers_enabled() -> bool {
-    cfg!(all(target_os = "linux", feature = "native-network"))
-}
-
-/// Consumes the freshly authenticated Rust box. The caller retains the live
-/// transport handle and sends the final login packet after this completes.
-pub(crate) unsafe fn install_native_session(
-    handle: *const NioConnectionHandle,
-    connection: *mut NativeConnection,
-) -> bool {
-    if connection.is_null() {
-        return false;
-    }
-    let idle = unsafe { Box::from_raw(connection) }.into_idle();
-    #[cfg(all(target_os = "linux", feature = "native-network"))]
-    {
-        let Some(handle) = (unsafe { handle.as_ref() }) else {
-            return false;
-        };
-        let Some(idle) = idle else { return false };
-        handle
-            .conn
-            .native_session
-            .set(std::sync::Arc::new(
-                crate::native_workers::SessionSlot::new(idle),
-            ))
-            .is_ok()
-    }
-    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-    {
-        let _ = (handle, idle);
-        false
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+pub(crate) fn login_reply(
+    handle: &NioConnectionHandle,
+    generation: u64,
+    accepted: Result<u16, Reply>,
+) -> NativeCommandAction {
+    let caps = handle
+        .conn
+        .raw_caps
+        .load(std::sync::atomic::Ordering::Acquire);
+    let mut writer = PacketWriter {
+        handle,
+        generation,
+        caps,
+        status: 0,
+    };
+    match accepted {
+        Ok(status) => {
+            writer.status = status;
+            if writer.ok(0).is_ok() {
+                NativeCommandAction::Sent
+            } else {
+                NativeCommandAction::TransportError
+            }
+        }
+        Err(error) => writer.error(&error),
     }
 }
 

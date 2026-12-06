@@ -219,6 +219,8 @@ pub(crate) struct EventLoop {
     pub(crate) handler: Handler,
     #[cfg(all(target_os = "linux", feature = "native-network"))]
     native_queues: Vec<Arc<crate::native_workers::WorkerQueue>>,
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    invited_common_names: Arc<[u8]>,
     pub(crate) session_size: usize,
     pub(crate) tls_config: Option<Arc<rustls::ServerConfig>>,
     pub(crate) keepalive: Arc<TcpKeepaliveState>,
@@ -383,7 +385,11 @@ impl EventLoop {
             write_done: Condvar::new(),
             mid_read_signal: Mutex::new(MidReadSignal::default()),
             mid_read_ready: Condvar::new(),
-            session_storage: CppSessionStorage::new(self.session_size),
+            session_storage: if cfg!(all(target_os = "linux", feature = "native-network")) {
+                None
+            } else {
+                Some(CppSessionStorage::new(self.session_size))
+            },
             reg: self.reg.clone(),
             waker: self.waker.clone(),
             reactor_polling: self.reactor_polling.clone(),
@@ -409,6 +415,10 @@ impl EventLoop {
             native_queue: Arc::clone(&self.native_queues[token.0 % self.native_queues.len()]),
             #[cfg(all(target_os = "linux", feature = "native-network"))]
             native_session: std::sync::OnceLock::new(),
+            #[cfg(all(target_os = "linux", feature = "native-network"))]
+            native_login: Mutex::new(None),
+            #[cfg(all(target_os = "linux", feature = "native-network"))]
+            invited_common_names: Arc::clone(&self.invited_common_names),
         })
     }
 
@@ -419,15 +429,21 @@ impl EventLoop {
         is_unix: c_int,
         preregistered: bool,
     ) -> bool {
-        let sess = conn.sess();
-        insert_conn_mapping(conn);
         let mut greeting = NioGreetingInfo::zeroed();
-        let rc = unsafe {
-            ob_sql_sock_handler_on_connect(self.handler.0, sess, fd, is_unix, &mut greeting)
+        let accepted = if let Some(session) = &conn.session_storage {
+            insert_conn_mapping(conn);
+            let rc = unsafe {
+                ob_sql_sock_handler_on_connect(self.handler.0, session.as_ptr(), fd, is_unix, &mut greeting)
+            };
+            conn.session_constructed.store(true, Ordering::Release);
+            rc == 0
+        } else {
+            #[cfg(all(target_os = "linux", feature = "native-network"))]
+            { crate::native_workers::greet(conn, &mut greeting) }
+            #[cfg(not(all(target_os = "linux", feature = "native-network")))]
+            { false }
         };
-        conn.session_constructed.store(true, Ordering::Release);
-        let rejected = rc != 0;
-        if rejected || conn.err.load(Ordering::Acquire) || !send_greeting(conn, &greeting) {
+        if !accepted || conn.err.load(Ordering::Acquire) || !send_greeting(conn, &greeting) {
             self.abort_admission(conn, preregistered);
             return false;
         }
@@ -969,6 +985,7 @@ pub unsafe fn nio_start(
     tls: *const NioTlsConfig,
     out_err: *mut i32,
     disable_tcp: c_int,
+    invited_common_names: &[u8],
 ) -> *mut NioReactor {
     unsafe {
         nio_start_in_dir(
@@ -979,6 +996,7 @@ pub unsafe fn nio_start(
             tls,
             out_err,
             disable_tcp,
+            invited_common_names,
             Path::new(LOCAL_RUN_DIR),
         )
     }
@@ -993,6 +1011,7 @@ pub(crate) unsafe fn nio_start_in_dir(
     tls: *const NioTlsConfig,
     out_err: *mut i32,
     disable_tcp: c_int,
+    invited_common_names: &[u8],
     local_run_dir: &Path,
 ) -> *mut NioReactor {
     if addr.is_null()
@@ -1048,10 +1067,13 @@ pub(crate) unsafe fn nio_start_in_dir(
         return std::ptr::null_mut();
     }
     let handler = Handler(handler);
+    let _ = invited_common_names;
 
     let started = (|| -> std::io::Result<NioReactor> {
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         let native_workers = crate::native_workers::NativeWorkers::start()?;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        let invited_common_names = Arc::<[u8]>::from(invited_common_names);
         let stop = Arc::new(AtomicBool::new(false));
         let keepalive = Arc::new(TcpKeepaliveState::new());
         #[cfg(feature = "native-network")]
@@ -1165,6 +1187,8 @@ pub(crate) unsafe fn nio_start_in_dir(
                 handler,
                 #[cfg(all(target_os = "linux", feature = "native-network"))]
                 native_queues: native_workers.queues(),
+                #[cfg(all(target_os = "linux", feature = "native-network"))]
+                invited_common_names: Arc::clone(&invited_common_names),
                 session_size,
                 tls_config: tls_config.clone(),
                 keepalive: keepalive.clone(),

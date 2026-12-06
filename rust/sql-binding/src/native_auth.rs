@@ -76,6 +76,45 @@ fn login(
     Err(reply(Code::LoginDenied))
 }
 
+#[cfg(not(target_os = "emscripten"))]
+pub fn fresh_challenge() -> Option<[u8; 20]> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut challenge = [0; 20];
+    SystemRandom::new().fill(&mut challenge).ok()?;
+    for byte in &mut challenge {
+        if *byte == 0 {
+            *byte = 1;
+        }
+    }
+    Some(challenge)
+}
+
+pub fn open_authenticated_connection(
+    connection: Box<crate::connection_id::ConnectionId>,
+    request: &LoginRequest<'_>,
+    database: &[u8],
+) -> Result<Box<crate::native_connection::NativeConnection>, Reply> {
+    use crate::native_bridge::ffi::{NativeCatalogStamp, open_native_catalog};
+    use crate::native_connection::new_native_connection;
+
+    let mut stamp = NativeCatalogStamp { tenant_id: 0, version: 0, case_mode: 0 };
+    let mut code = 0;
+    let source = open_native_catalog(&mut stamp, &mut code);
+    if code != 0 {
+        return Err(query_catalog_error(CatalogError::Engine(code)));
+    }
+    let source = source.as_ref().ok_or_else(|| reply(Code::Internal))?;
+    let account = login(source, stamp.version, request)?;
+    let mut connection = new_native_connection(stamp.tenant_id, connection, account.user_id, &account.roles);
+    if !database.is_empty() {
+        let result = connection.native_use_database(database);
+        if result.code != Code::Ok {
+            return Err(result);
+        }
+    }
+    Ok(connection)
+}
+
 fn account_name(raw: &[u8]) -> &[u8] {
     let name = raw.strip_suffix(b"@sys").unwrap_or(raw);
     if name.len() >= 2 && name[0] == b'\'' && name[name.len() - 1] == b'\'' {

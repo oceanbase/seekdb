@@ -22,7 +22,6 @@ use crate::memory_transport::{
 };
 use crate::pump::{nio_get_login_view, nio_get_tls_session_info};
 use crate::native_dispatch::dispatch_native_command;
-use crate::native_dispatch::{install_native_session, native_workers_enabled};
 use crate::wire_diagnostics::native_result_code;
 use crate::reactor::{
     nio_get_bound_tcp_port, nio_start, nio_stop, nio_update_tcp_keepalive_params, nio_wait_destroy,
@@ -109,6 +108,7 @@ pub mod ffi {
         NoChange = 0,
         Ok = 1,
         SwitchSent = 2,
+        Rejected = 3,
     }
 
     #[repr(u32)]
@@ -429,10 +429,6 @@ pub mod ffi {
             generation: u64, body: &[u8], stack: &NativeStackBounds,
         ) -> NativeCommandAction;
         fn native_result_code(result: &NativeConnectionResult) -> i32;
-        fn native_workers_enabled() -> bool;
-        unsafe fn install_native_session(
-            handle: *const NioConnectionHandle, connection: *mut NativeConnection,
-        ) -> bool;
 
         #[cfg(feature = "memory-transport")]
         type MemoryClient;
@@ -645,6 +641,7 @@ pub mod ffi {
             tls: *const NioTlsConfig,
             out_err: *mut i32,
             disable_tcp: i32,
+            invited_common_names: &[u8],
         ) -> *mut NioReactor;
         #[cxx_name = "get_bound_tcp_port"]
         unsafe fn nio_get_bound_tcp_port(reactor: *const NioReactor) -> u32;
@@ -687,6 +684,7 @@ pub(crate) const NIO_FRAME_ERROR: i32 = ffi::FrameStatus::Error.repr;
 pub(crate) const NIO_FRAME_OK: i32 = ffi::FrameStatus::Ok.repr;
 pub(crate) const NIO_FRAME_NEED_MORE: i32 = ffi::FrameStatus::NeedMore.repr;
 pub(crate) const NIO_AUTH_NO_CHANGE: i32 = ffi::AuthStatus::NoChange.repr;
+pub(crate) const NIO_AUTH_REJECTED: i32 = ffi::AuthStatus::Rejected.repr;
 pub(crate) const NIO_AUTH_OK: i32 = ffi::AuthStatus::Ok.repr;
 pub(crate) const NIO_AUTH_SWITCH_SENT: i32 = ffi::AuthStatus::SwitchSent.repr;
 pub(crate) const NIO_MYSQL_COMMAND_LAYOUT_BYTES: u32 = ffi::CommandLayout::Bytes.repr;

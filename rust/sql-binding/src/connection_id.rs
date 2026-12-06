@@ -47,14 +47,14 @@ static IDS: LazyLock<Mutex<ConnectionIds>> = LazyLock::new(|| {
 
 // A reservation crosses the handshake and, on login, moves into the Rust
 // connection. Internal engine sessions reserve from the same numeric space.
-pub(crate) struct ConnectionId(Option<NonZeroU32>);
+pub struct ConnectionId(Option<NonZeroU32>);
 
 impl ConnectionId {
-    pub(crate) fn acquire() -> Self {
+    pub fn acquire() -> Self {
         Self(IDS.lock().unwrap().reserve())
     }
 
-    pub(crate) fn value(&self) -> u32 {
+    pub fn value(&self) -> u32 {
         self.0.map_or(0, NonZeroU32::get)
     }
 }

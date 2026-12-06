@@ -589,6 +589,7 @@ pub unsafe fn nio_prepare_commit(
     let auth_outcome = match auth_outcome {
         NIO_AUTH_NO_CHANGE => AuthOutcome::NoChange,
         NIO_AUTH_OK => AuthOutcome::AuthOk,
+        NIO_AUTH_REJECTED => AuthOutcome::Rejected,
         NIO_AUTH_SWITCH_SENT => AuthOutcome::AuthSwitchSent {
             expected_seq: g.response.next_mysql_seq,
         },
@@ -771,6 +772,7 @@ pub(crate) fn finish_worker_request_locked(
     let next_read = match continuation.auth_outcome {
         AuthOutcome::NoChange => g.read_state,
         AuthOutcome::AuthOk => ReadState::Command,
+        AuthOutcome::Rejected => ReadState::Login,
         AuthOutcome::AuthSwitchSent { expected_seq } => ReadState::ChangeUserAuth { expected_seq },
     };
     g.read_state = next_read;
@@ -784,11 +786,12 @@ pub(crate) fn finish_worker_request_locked(
             || g.drain_stopped_at_budget
             || g.tls_plaintext_buffered(),
         readable_edge,
+        rejected: continuation.auth_outcome == AuthOutcome::Rejected,
     })
 }
 
 pub(crate) fn publish_finish(conn: &Arc<Conn>, finished: FinishOutcome) {
-    if conn.err.load(Ordering::Acquire)
+    if finished.rejected || conn.err.load(Ordering::Acquire)
         || conn.peer_closed.load(Ordering::Acquire)
         || conn.need_shutdown.load(Ordering::Acquire)
         || conn.close_requested.load(Ordering::Acquire)

@@ -430,6 +430,10 @@ pub(crate) fn connect_pump(conn: &Arc<Conn>, handler: Handler) -> bool {
         .store(parsed_login.raw_caps, Ordering::Release);
     conn.transport_caps
         .store(parsed_login.transport_caps, Ordering::Release);
+    #[cfg(all(target_os = "linux", feature = "native-network"))]
+    if conn.session_storage.is_none() {
+        return crate::native_workers::deliver_login(conn, packet, current_peer_eof, parsed_login);
+    }
     conn.mu.lock().unwrap().login = Some(parsed_login);
     deliver_decoded_packet(
         conn,

@@ -21,6 +21,7 @@ const MAX_NAME_BYTES: usize = 4096;
 /// All fields are owned by the TLS session. The FFI only borrows these byte
 /// slices while the session/request is alive; no certificate object or DER
 /// buffer crosses into C++.
+#[derive(Clone)]
 pub(crate) struct PeerCertificateInfo {
     pub(crate) common_name: Vec<u8>,
     pub(crate) issuer: Vec<u8>,
