@@ -17,8 +17,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    read_transaction, tables::live_table_version, write_transaction, CatalogTable, Error,
-    FieldValue, ProjectedRow, Result,
+    bridge::ffi, checked, read_transaction, tables::live_table_version, write_transaction,
+    CatalogTable, Error, FieldValue, ProjectedRow, Result,
 };
 
 pub struct Owner {
@@ -43,6 +43,101 @@ pub fn liveness_owners(detector_kind: i64) -> Result<Vec<Owner>> {
             },
         )?;
         Ok(owners.into_iter().map(|(id, kind)| Owner { kind, id }).collect())
+    })
+}
+
+const DETECTOR_FIELDS: [&str; 11] = [
+    "owner_type",
+    "owner_id",
+    "task_type",
+    "obj_type",
+    "obj_id",
+    "lock_mode",
+    "cnt",
+    "detect_func_no",
+    "detect_func_param",
+    "gmt_create",
+    "gmt_modified",
+];
+
+struct DetectorRecord {
+    key: ffi::ObjectLockKey,
+    count: i64,
+    detector: i64,
+    parameter: Option<Vec<u8>>,
+    created: Option<i64>,
+    modified: Option<i64>,
+}
+
+impl DetectorRecord {
+    fn read(row: &ProjectedRow<'_>) -> Result<Self> {
+        let integer = |index| row.integer(index)?.ok_or(Error::NullValue);
+        Ok(Self {
+            key: ffi::ObjectLockKey {
+                task: integer(2)?,
+                kind: integer(3)?,
+                id: integer(4)?,
+                mode: integer(5)?,
+            },
+            count: integer(6)?,
+            detector: integer(7)?,
+            parameter: row.bytes(8)?.map(<[u8]>::to_vec),
+            created: row.timestamp_micros(9)?,
+            modified: row.timestamp_micros(10)?,
+        })
+    }
+
+    fn fields(&self, owner: &Owner) -> [(&'static str, FieldValue<'_>); DETECTOR_FIELDS.len()] {
+        use FieldValue::{Bytes, Integer, Null, TimestampMicros};
+        let values = [
+            Integer(owner.kind),
+            Integer(owner.id),
+            Integer(self.key.task),
+            Integer(self.key.kind),
+            Integer(self.key.id),
+            Integer(self.key.mode),
+            Integer(self.count),
+            Integer(self.detector),
+            self.parameter.as_deref().map_or(Null, Bytes),
+            self.created.map_or(Null, TimestampMicros),
+            self.modified.map_or(Null, TimestampMicros),
+        ];
+        std::array::from_fn(|index| (DETECTOR_FIELDS[index], values[index]))
+    }
+}
+
+/// The caller has checked that the persisted owner has no live session.
+/// Lock each detector row by deleting it before unlocking the corresponding
+/// object. Both changes roll back together if any unlock fails.
+pub fn release_owner(owner: Owner) -> Result<()> {
+    let table = CatalogTable::ObjectLockDetectors;
+    write_transaction(|statement| {
+        let reader = statement.reader();
+        let mut records = Vec::new();
+        reader.scan(table, &DETECTOR_FIELDS, |row| {
+            if row.integer(0)? == Some(owner.kind) && row.integer(1)? == Some(owner.id) {
+                records.push(DetectorRecord::read(&row)?);
+            }
+            Ok(())
+        })?;
+        if records.is_empty() {
+            return Ok(());
+        }
+        let version = live_table_version(&reader, table)?;
+        let physical_owner = ffi::ObjectLockOwner {
+            kind: owner.kind,
+            id: owner.id,
+        };
+        for record in records {
+            statement.delete_tuple(table, version, record.fields(&owner))?;
+            checked(
+                statement
+                    .engine
+                    .as_mut()
+                    .unlock_catalog_object(&physical_owner, &record.key),
+            )?;
+        }
+        Ok(())
     })
 }
 

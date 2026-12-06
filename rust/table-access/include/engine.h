@@ -33,6 +33,8 @@ struct CatalogRowBatch;
 struct WriteProjection;
 struct ColumnName;
 struct WriteField;
+struct ObjectLockOwner;
+struct ObjectLockKey;
 struct ReadKey;
 struct RowVisitor;
 struct WriteTransaction;
@@ -77,6 +79,7 @@ public:
   int32_t update_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> before,
       rust::Slice<const WriteField> after, rust::Slice<const ColumnName> changed) noexcept;
   int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;
+  int32_t unlock_catalog_object(const ObjectLockOwner &owner, const ObjectLockKey &key) noexcept;
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
   std::unique_ptr<EngineCell> find_cell(

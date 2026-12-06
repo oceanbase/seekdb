@@ -152,12 +152,7 @@ public:
   int execute(sql::ObExecContext &ctx,
               const ReleaseType release_type,
               int64_t &release_cnt);
-  // used internal, release all the lock that required by the session.
-  int execute(uint8_t owner_type, int64_t owner_id);
 private:
-  int execute_(sql::ObExecContext &ctx,
-               const data_plane::ObPersistedLockOwner &owner,
-               int64_t &release_cnt);
   int execute_(sql::ObExecContext &ctx,
                const uint32_t session_id,
                const uint64_t session_create_ts,
