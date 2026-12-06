@@ -40,6 +40,7 @@ use crate::{NioConnectionHandle, NioMysqlCellView, NioMysqlRowView};
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
 const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
+const EOF_PACKET_MARKER: u8 = 0xfe;
 const NOT_NULL_FLAG: u16 = 1;
 const UNSIGNED_FLAG: u16 = 32;
 const BINARY_FLAG: u16 = 128;
@@ -440,7 +441,7 @@ impl PacketWriter<'_> {
     fn eof(&mut self) -> Result<(), CommandError> {
         let status = self.status;
         self.write(|handle, generation, len| unsafe {
-            nio_response_append_eof(handle, generation, 0, 0, status, len)
+            nio_response_append_eof(handle, generation, EOF_PACKET_MARKER, 0, status, len)
         })
     }
 
