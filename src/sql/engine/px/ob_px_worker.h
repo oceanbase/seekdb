@@ -35,30 +35,6 @@ public:
   virtual int run(ObPxInitTaskArgs &arg) = 0;
 };
 
-// Use coroutine as Px Worker execution container
-class ObPxCoroWorker : public ObPxWorkerRunnable
-{
-public:
-  ObPxCoroWorker(const share::ObGlobalContext &gctx,
-                 common::ObIAllocator &alloc);
-  virtual ~ObPxCoroWorker() = default;
-  int run(ObPxInitTaskArgs &arg);
-  int exit();
-  uint64_t get_task_co_id() { return task_co_id_; }
-  TO_STRING_KV(K_(task_co_id));
-private:
-  int deep_copy_assign(const ObPxInitTaskArgs &src,
-                       ObPxInitTaskArgs &dest);
-  /* variables */
-  const share::ObGlobalContext &gctx_;
-  common::ObIAllocator &alloc_;
-  sql::ObDesExecContext exec_ctx_;
-  sql::ObPhysicalPlan phy_plan_;
-  ObPxInitTaskArgs task_arg_;
-  ObPxTaskProcess task_proc_;
-  uint64_t task_co_id_;
-  DISALLOW_COPY_AND_ASSIGN(ObPxCoroWorker);
-};
 // Px Worker's execution container
 class ObPxThreadWorker : public ObPxWorkerRunnable
 {
@@ -109,24 +85,6 @@ private:
   common::ObSEArray<ObPxThreadWorker *, 64> workers_;
 };
 
-class ObPxCoroWorkerFactory
-{
-public:
-  ObPxCoroWorkerFactory(const share::ObGlobalContext &gctx,
-                        common::ObIAllocator &alloc,
-                        ObSQLSessionMgr *session_mgr)
-      : gctx_(gctx), alloc_(alloc), session_mgr_(session_mgr)
-  {}
-  virtual ~ObPxCoroWorkerFactory();
-private:
-  void destroy();
-private:
-  const share::ObGlobalContext &gctx_;
-  common::ObIAllocator &alloc_;
-  ObSQLSessionMgr *session_mgr_;
-  common::ObSEArray<ObPxCoroWorker *, 64> workers_;
-};
-
 class ObPxLocalWorkerFactory
 {
 public:
@@ -145,50 +103,6 @@ private:
   common::ObIAllocator &alloc_ __maybe_unused;
   DISABLE_WARNING_GCC_POP
   ObPxLocalWorker worker_;
-};
-
-
-class PxWorkerFunctor {
-public:
-  explicit PxWorkerFunctor(ObPxWorkerEnvArgs &env_arg, ObPxInitTaskArgs &task_arg) {
-    env_arg_ = env_arg;
-    task_arg_ = task_arg;
-  }
-  ~PxWorkerFunctor() = default;
-
-  // px thread will invoke this function.
-  void operator ()(bool need_exec);
-
-  PxWorkerFunctor &operator = (const PxWorkerFunctor &other) {
-    if (&other != this) {
-      env_arg_ = other.env_arg_;
-      task_arg_ = other.task_arg_;
-    }
-    return *this;
-  }
-  ObPxWorkerEnvArgs env_arg_;
-  ObPxInitTaskArgs task_arg_;
-};
-
-class PxWorkerFinishFunctor {
-public:
-  explicit PxWorkerFinishFunctor() {
-  }
-  ~PxWorkerFinishFunctor() = default;
-
-  // px thread will invoke this function.
-  void operator ()();
-
-  PxWorkerFinishFunctor &operator = (const PxWorkerFinishFunctor &other) {
-    UNUSED(other);
-    return *this;
-  }
-};
-
-class ObPxWorker : public lib::Worker
-{
-public:
-  virtual int check_status() override;
 };
 
 }

@@ -18,7 +18,6 @@
 #define OCEANBASE_QUERY_RUNTIME_OB_QUERY_RUNTIME_ENVIRONMENT_H_
 
 #include <cstdint>
-#include <functional>
 
 namespace oceanbase
 {
@@ -38,9 +37,6 @@ public:
   virtual int get_current_tenant_min_worker_count(int64_t &worker_count) const = 0;
   virtual int get_current_worker_unit_min_cpu(double &min_cpu) const = 0;
   virtual int64_t current_query_start_time() const = 0;
-  virtual int submit_px_task(
-      int64_t group_id,
-      const std::function<void(bool)> &task) const = 0;
 };
 
 inline uint64_t query_cpu_frequency_khz(

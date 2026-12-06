@@ -520,15 +520,6 @@ int64_t ObServer::current_query_start_time() const
   return 0;
 }
 
-int ObServer::submit_px_task(
-    int64_t group_id,
-    const std::function<void(bool)> &task) const
-{
-  UNUSED(group_id);
-  UNUSED(task);
-  return OB_NOT_SUPPORTED;
-}
-
 int ObServer::create_virtual_table_factory(
     common::ObIAllocator &allocator,
     sql::ObIVirtualTableIteratorFactory *&factory)
