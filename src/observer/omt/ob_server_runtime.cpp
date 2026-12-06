@@ -307,15 +307,21 @@ ObServerRuntime::ObServerRuntime()
       gc_thread_(nullptr),
       has_created_(false),
       stopped_(0),
+#if !defined(__linux__) || defined(__ANDROID__)
       request_admission_(),
+#endif
       modules_stopped_(false),
+#if !defined(__linux__) || defined(__ANDROID__)
       req_queue_(),
       recv_mysql_cnt_(0),
       recv_task_cnt_(0),
-      lock_(),
-      workers_lock_(common::ObLatchIds::SERVER_RUNTIME_WORKER_LOCK),
+#endif
+      lock_()
+#if !defined(__linux__) || defined(__ANDROID__)
+      , workers_lock_(common::ObLatchIds::SERVER_RUNTIME_WORKER_LOCK),
       completion_cnt_(0),
       last_rescue_completion_cnt_(0)
+#endif
 {
 }
 
@@ -327,7 +333,9 @@ int ObServerRuntime::init(const ObServerRuntimeMeta &meta)
 
   if (OB_FAIL(ObServerRuntimeState::init())) {
   } else {
+#if !defined(__linux__) || defined(__ANDROID__)
     req_queue_.set_limit(config::server_task_queue_size());
+#endif
     if (OB_FAIL(construct_module_init_ctx(meta, module_init_ctx_))) {
     } else {
       runtime_meta_ = meta;
@@ -347,10 +355,12 @@ int ObServerRuntime::init(const ObServerRuntimeMeta &meta)
     }
   }
 
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_SUCC(ret)) {
     timeup();
   }
 
+#endif
   if (OB_FAIL(ret)) {
   } else {
     start();
@@ -431,6 +441,7 @@ int ObServerRuntime::create_modules()
   return ret;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 void ObServerRuntime::sleep_and_warn(ObServerRuntime* runtime)
 {
   ob_usleep(10_ms);
@@ -440,12 +451,14 @@ void ObServerRuntime::sleep_and_warn(ObServerRuntime* runtime)
   }
 }
 
+#endif
 void* ObServerRuntime::wait(void* t)
 {
   int ret = OB_SUCCESS;
   ObServerRuntime* runtime = (ObServerRuntime*)t;
   lib::set_thread_name("UnitGC");
   lib::Thread::update_loop_ts();
+#if !defined(__linux__) || defined(__ANDROID__)
   while (!runtime->request_admission_.is_drained()) {
     sleep_and_warn(runtime);
   }
@@ -478,6 +491,7 @@ void* ObServerRuntime::wait(void* t)
     sleep_and_warn(runtime);
   }
 
+#endif
   if (!runtime->modules_stopped_) {
     OBSERVER.obs_stop_modules();
     OBSERVER.obs_wait_modules();
@@ -562,6 +576,7 @@ int64_t ObServerRuntime::min_worker_cnt() const
              static_cast<int64_t>(min_cpu() * cpu_quota_concurrency()));
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 int64_t ObServerRuntime::max_worker_cnt() const
 {
   // Worker threads run on platform default stacks (for example 2 MiB on glibc
@@ -607,9 +622,6 @@ int ObServerRuntime::recv_request(ObRequest &req)
     req.set_trace_point(ObRequest::OB_REQUEST_RUNTIME_RECEIVED);
     switch (req.get_type()) {
       case ObRequest::OB_MYSQL: {
-#if defined(__linux__) && !defined(__ANDROID__)
-        ret = OB_NOT_SUPPORTED;
-#else
         if (!req.is_retry_on_lock()) {
           ATOMIC_INC(&recv_mysql_cnt_);
         }
@@ -618,7 +630,6 @@ int ObServerRuntime::recv_request(ObRequest &req)
         is_high_prio = req.is_retry_on_lock() || req.is_auth_request();
         if (OB_FAIL(req_queue_.push(&req, is_high_prio ? RQ_HIGH : RQ_NORMAL, true))) {
         }
-#endif
         break;
       }
       case ObRequest::OB_TASK:
@@ -765,6 +776,7 @@ bool ObServerRuntime::do_add_worker()
   return OB_SUCCESS == ret && succ_num == 1;
 }
 
+#endif
 void ObServerRuntime::periodically_check()
 {
   check_parallel_servers_target();

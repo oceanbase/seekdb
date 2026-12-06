@@ -61,7 +61,7 @@ int ObMajorFreezeHelper::tablet_major_freeze(const ObTabletMajorFreezeParam &par
   } else {
     LOG_INFO("tablet major freeze", K(ret), K(param));
     const int64_t start_time = ObTimeUtility::fast_current_time();
-    ret = ex_rpc::sync_call([&]() -> int {
+    const auto schedule_merge = [&]() -> int {
       int ret = OB_SUCCESS;
       SERVER_MODULE_SCOPE {
         if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::compaction::ObTabletScheduler>()->user_request_schedule_medium_merge(
@@ -69,7 +69,12 @@ int ObMajorFreezeHelper::tablet_major_freeze(const ObTabletMajorFreezeParam &par
         }
       }
       return ret;
-    });
+    };
+#if defined(__linux__) && !defined(__ANDROID__)
+    ret = schedule_merge();
+#else
+    ret = ex_rpc::sync_call(schedule_merge);
+#endif
     const int64_t cost_time = ObTimeUtility::current_time() - start_time;
     LOG_INFO("tablet major freeze finished", KR(ret), K(param), K(cost_time));
   }

@@ -33,11 +33,15 @@
 #include "share/ob_thread_pool.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/rc/ob_context.h"
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "observer/omt/ob_th_worker.h"
 #include "ob_retry_queue.h"
 #include "request_admission.h"
+#endif
 #include "storage/meta_store/ob_server_runtime_meta.h"
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "lib/thread/ob_adaptive_worker_pool.h"
+#endif
 #include "lib/lock/ob_tc_rwlock.h"      // TCRWLock
 
 namespace oceanbase
@@ -48,7 +52,9 @@ class ObAllVirtualDumpInfo;
 }
 namespace omt
 {
+#if !defined(__linux__) || defined(__ANDROID__)
 typedef common::ObPriorityQueue2<1, QQ_MAX_PRIO - 1, RQ_MAX_PRIO - QQ_MAX_PRIO> ReqQueue;
+#endif
 class ObPxPool
     : public share::ObThreadPool
 {
@@ -160,6 +166,7 @@ private:
   common::hash::ObHashMap<int64_t, ObPxPool *> pool_map_;
 };
 
+#if !defined(__linux__) || defined(__ANDROID__)
 // Forward declarations
 class ObThWorker;
 
@@ -167,22 +174,29 @@ class ObThWorker;
 typedef common::ObDLinkNode<ObThWorker*> WorkerNode;
 typedef common::ObDList<WorkerNode> WorkerList;
 
+#endif
 //================================= ObServerRuntime ====================================//
 // Except for get_new_request wakeup_paused_worker recv_request, all
 // other functions aren't thread safe.
-class ObServerRuntime : public share::ObServerRuntimeState,
-                 public lib::ObAdaptiveWorkerPool<ObServerRuntime>
+class ObServerRuntime : public share::ObServerRuntimeState
+#if !defined(__linux__) || defined(__ANDROID__)
+                      , public lib::ObAdaptiveWorkerPool<ObServerRuntime>
+#endif
 {
   friend class observer::ObAllVirtualDumpInfo;
+#if !defined(__linux__) || defined(__ANDROID__)
   friend int create_worker(ObThWorker* &worker, ObServerRuntime *runtime);
   friend int destroy_worker(ObThWorker *worker);
   friend class ObThWorker;
   using WListNode = common::ObDLinkNode<lib::Worker*>;
   using WList = common::ObDList<WListNode>;
+#endif
 
 public:
+#if !defined(__linux__) || defined(__ANDROID__)
   static constexpr int64_t KEEP_ALIVE_TIMEOUT = 10 * 1000 * 1000L;  // 10s
 
+#endif
   ObServerRuntime();
   virtual ~ObServerRuntime();
 
@@ -193,16 +207,24 @@ public:
   void stop()
   {
     ATOMIC_STORE(&stopped_, ObTimeUtility::current_time());
+#if !defined(__linux__) || defined(__ANDROID__)
     request_admission_.close();
+#endif
   }
   void start()
   {
     ATOMIC_STORE(&stopped_, 0);
+#if !defined(__linux__) || defined(__ANDROID__)
     request_admission_.open();
+#endif
   }
   int try_wait();
   void destroy();
+#if !defined(__linux__) || defined(__ANDROID__)
   bool has_stopped() const { return request_admission_.is_closed(); }
+#else
+  bool has_stopped() const { return ATOMIC_LOAD(&stopped_) != 0; }
+#endif
 
   bool is_hidden();
 
@@ -216,7 +238,9 @@ public:
   void set_min_cpu(double cpu);
   int64_t cpu_quota_concurrency() const;
   int64_t min_worker_cnt() const;
+#if !defined(__linux__) || defined(__ANDROID__)
   int64_t max_worker_cnt() const;
+#endif
   int64_t cur_ddl_thread_count() {return ATOMIC_LOAD(&total_ddl_thread_cnt_);}
   void inc_ddl_thread_count() { ATOMIC_INC(&total_ddl_thread_cnt_); };
   void dec_ddl_thread_count() { ATOMIC_DEC(&total_ddl_thread_cnt_); };
@@ -228,6 +252,7 @@ public:
   int unlock();
   virtual void on_schema_publish() override;
 
+#if !defined(__linux__) || defined(__ANDROID__)
   // get request from request queue, waiting at most TIMEOUT us.
   // if IN_HIGH_PRIORITY is set, get request from hp queue.
   int get_new_request(int64_t timeout, rpc::ObRequest *&req);
@@ -252,17 +277,27 @@ public:
                "workers", workers_.get_size(),
                K_(req_queue),
                "server_role", role())
+#else
+  TO_STRING_KV("id", id(), K_(runtime_meta), K_(min_cpu), K_(max_cpu),
+               "stopped", ATOMIC_LOAD(&stopped_), "server_role", role())
+#endif
 public:
   void periodically_check();
+#if !defined(__linux__) || defined(__ANDROID__)
   int acquire_more_worker(int64_t num, int64_t &succ_num, bool force = false);
   bool do_add_worker();
   int64_t queue_size() const { return req_queue_.size(); }
+#endif
 private:
+#if !defined(__linux__) || defined(__ANDROID__)
   static void sleep_and_warn(ObServerRuntime* runtime);
+#endif
   static void* wait(void* runtime);
+#if !defined(__linux__) || defined(__ANDROID__)
   // acquire workers if runtime doesn't have sufficient worker.
   void check_worker_count();
 
+#endif
   // read runtime variable PARALLEL_SERVERS_TARGET
   void check_parallel_servers_target();
   void check_px_thread_recycle();
@@ -283,9 +318,12 @@ protected:
   void *gc_thread_;
   bool has_created_;
   int64_t stopped_;
+#if !defined(__linux__) || defined(__ANDROID__)
   RequestAdmission request_admission_;
+#endif
   bool modules_stopped_;
 
+#if !defined(__linux__) || defined(__ANDROID__)
   /// runtime task queue,
   // 'hp' for high priority and 'np' for normal priority
   ReqQueue req_queue_;
@@ -296,9 +334,11 @@ protected:
   volatile uint64_t recv_mysql_cnt_;
   volatile uint64_t recv_task_cnt_;
 
+#endif
 public:
   common::ObLatch lock_;
 
+#if !defined(__linux__) || defined(__ANDROID__)
   WList workers_;
   lib::ObMutex workers_lock_;
 
@@ -307,6 +347,7 @@ public:
   // so one runtime's progress cannot mask another runtime's stall.
   int64_t last_rescue_completion_cnt_;
 
+#endif
 }; // end of class ObServerRuntime
 
 inline int ObServerRuntime::rdlock()

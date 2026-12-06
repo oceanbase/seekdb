@@ -512,9 +512,13 @@ int ObServer::get_current_tenant_min_worker_count(
 int ObServer::get_current_worker_unit_min_cpu(double &min_cpu) const
 {
   int ret = OB_SUCCESS;
+#if !defined(__linux__) || defined(__ANDROID__)
   omt::ObThWorker *worker = THIS_THWORKER_SAFE;
   omt::ObServerRuntime *runtime =
       OB_ISNULL(worker) ? nullptr : worker->get_runtime();
+#else
+  omt::ObServerRuntime *runtime = nullptr;
+#endif
   if (OB_ISNULL(runtime)
       && OB_FAIL(server_runtime_controller_.get_runtime(runtime))) {
   } else if (OB_ISNULL(runtime)) {
@@ -527,8 +531,12 @@ int ObServer::get_current_worker_unit_min_cpu(double &min_cpu) const
 
 int64_t ObServer::current_query_start_time() const
 {
+#if !defined(__linux__) || defined(__ANDROID__)
   omt::ObThWorker *worker = THIS_THWORKER_SAFE;
   return OB_ISNULL(worker) ? 0 : worker->get_query_start_time();
+#else
+  return 0;
+#endif
 }
 
 int ObServer::submit_px_task(
@@ -591,9 +599,7 @@ void ObServer::destroy_virtual_table_factory(
 ObServer::ObServer()
   : gctx_(GCTX),
     stop_(true), need_bootstrap_(false), has_stopped_(true), has_destroy_(false),
-#if defined(__linux__) && !defined(__ANDROID__)
-    task_translator_(gctx_),
-#else
+#if !defined(__linux__) || defined(__ANDROID__)
     net_frame_(gctx_),
 #endif
     sql_proxy_(),

@@ -89,9 +89,11 @@ int ObServerReloadConfig::operator()()
 
       reload_memstore_freezer_config_();
       reload_scheduler_config_();
+#if !defined(__linux__) || defined(__ANDROID__)
       if (OB_NOT_NULL(::oceanbase::share::server_service<::oceanbase::omt::ObServerRuntimeController>())) {
         ::oceanbase::share::server_service<::oceanbase::omt::ObServerRuntimeController>()->reload_request_queue_size();
       }
+#endif
   }
 
 

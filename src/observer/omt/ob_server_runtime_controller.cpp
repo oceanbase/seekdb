@@ -650,13 +650,13 @@ void ObServerRuntimeController::stop_runtime_()
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(runtime_) || !runtime_active_) {
-  } else if (OB_ISNULL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("unexpected condition", K(ret));
   } else {
     runtime_->stop();
     runtime_active_ = false;
-    if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>()->kill_all_sessions(true))) {
+    if (auto *sessions = ::oceanbase::share::server_service<::oceanbase::sql::ObSQLSessionMgr>();
+        OB_NOT_NULL(sessions)) {
+      if (OB_FAIL(sessions->kill_all_sessions(true))) {
+      }
     }
   }
 }
@@ -701,6 +701,7 @@ int ObServerRuntimeController::get_runtime_unsafe(ObServerRuntime *&runtime) con
   return ret;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 int ObServerRuntimeController::recv_request(ObRequest &req) const
 {
   int ret = OB_SUCCESS;
@@ -720,6 +721,7 @@ int ObServerRuntimeController::recv_request(ObRequest &req) const
 
 
 
+#endif
 int ObServerRuntimeController::get_server_cpu(double &min_cpu, double &max_cpu) const
 {
   int ret = OB_SUCCESS;
@@ -881,10 +883,12 @@ int ObServerRuntimeController::get_server_allocated_resource(ServerResource &ser
 
 void ObServerRuntimeController::runTimerTask()
 {
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_NOT_NULL(runtime_) && runtime_active_) {
     runtime_->timeup();
   }
 
+#endif
   if (is_inited_ && REACH_TIME_INTERVAL(get_refresh_interval_())) {
     refresh_server_config_();
   }
@@ -897,6 +901,7 @@ void ObServerRuntimeController::runTimerTask()
   }
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 void ObServerRuntimeController::reload_request_queue_size()
 {
   if (OB_NOT_NULL(runtime_)) {
@@ -904,6 +909,7 @@ void ObServerRuntimeController::reload_request_queue_size()
   }
 }
 
+#endif
 int ObSharedTimer::server_module_init(ObSharedTimer *&st)
 {
   int ret = common::OB_SUCCESS;

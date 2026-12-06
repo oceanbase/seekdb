@@ -47,7 +47,6 @@
 
 
 #include "observer/omt/ob_server_runtime_controller.h"
-#include "observer/omt/ob_worker_processor.h"
 #include "data_plane/memtable/ob_lock_wait_service.h"
 #include "query/ai/ob_ai_endpoint_resolver.h"
 #include "query/ai/ob_ai_endpoint_admin.h"
@@ -64,9 +63,7 @@
 #include "observer/ob_signal_handle.h"
 #include "observer/ob_internal_table_refresh_adapter.h"
 #include "observer/ob_ls_runtime_adapter.h"
-#if defined(__linux__) && !defined(__ANDROID__)
-#include "observer/ob_srv_xlator.h"
-#else
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "observer/ob_srv_network_frame.h"
 #endif
 #include "observer/ob_service.h"
@@ -285,15 +282,11 @@ public:
   const common::ObAddr &get_self() const { return self_addr_; }
   const ObGlobalContext &get_gctx() const { return gctx_; }
   ObGlobalContext &get_gctx() { return gctx_; }
+#if !defined(__linux__) || defined(__ANDROID__)
   rpc::frame::ObReqTranslator &get_task_translator()
   {
-#if defined(__linux__) && !defined(__ANDROID__)
-    return task_translator_;
-#else
     return net_frame_.get_xlator();
-#endif
   }
-#if !defined(__linux__) || defined(__ANDROID__)
   ObSrvNetworkFrame& get_net_frame() { return net_frame_; }
 #endif
 
@@ -377,9 +370,7 @@ private:
 #elif !defined(__linux__) || defined(__ANDROID__)
   int clients_fd_ = -1;
 #endif
-#if defined(__linux__) && !defined(__ANDROID__)
-  ObSrvXlator task_translator_;
-#else
+#if !defined(__linux__) || defined(__ANDROID__)
   ObSrvNetworkFrame net_frame_;
 #endif
 

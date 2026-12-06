@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#if !defined(__linux__) || defined(__ANDROID__)
 #define USING_LOG_PREFIX SERVER_OMT
 
 #include "ob_th_worker.h"
@@ -323,3 +324,4 @@ int ObThWorker::check_status()
   }
   return ret;
 }
+#endif

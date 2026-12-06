@@ -35,6 +35,19 @@ namespace ex_rpc {
 using namespace oceanbase::common;
 using namespace oceanbase::lib;
 
+#if defined(__linux__) && !defined(__ANDROID__)
+int sync_call_internal(int64_t timeout_us, std::function<int()> fn)
+{
+  UNUSED(timeout_us, fn);
+  return OB_NOT_SUPPORTED;
+}
+
+int async_call_internal(std::function<void()> fn)
+{
+  UNUSED(fn);
+  return OB_NOT_SUPPORTED;
+}
+#else
 // ===================== sync_call -> runtime ReqWorker =====================
 
 // Completion context shared by the caller and the dispatched task. The caller
@@ -184,6 +197,7 @@ int async_call_internal(std::function<void()> fn) {
                      [f = std::move(fn)]() -> int { f(); return oceanbase::common::OB_SUCCESS; },
                      std::shared_ptr<SyncCtx>());
 }
+#endif
 
 } // namespace ex_rpc
 } // namespace oceanbase

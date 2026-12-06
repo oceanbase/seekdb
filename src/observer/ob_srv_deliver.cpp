@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#if !defined(__linux__) || defined(__ANDROID__)
 #define USING_LOG_PREFIX SERVER
 
 #include "observer/ob_srv_deliver.h"
@@ -149,3 +150,4 @@ int ObSrvDeliver::deliver(rpc::ObRequest &req)
 
   return ret;
 }
+#endif

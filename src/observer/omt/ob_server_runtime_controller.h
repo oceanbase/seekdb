@@ -83,10 +83,14 @@ public:
   int update_dag_scheduler_config();
   int get_runtime(ObServerRuntime *&runtime) const;
   int lock_runtime(ObServerRuntime *&runtime) const;
+#if !defined(__linux__) || defined(__ANDROID__)
   int recv_request(rpc::ObRequest &req) const;
+#endif
   int update_freezer_mem_limit(const int64_t server_min_mem,
                                const int64_t server_max_mem);
+#if !defined(__linux__) || defined(__ANDROID__)
   void reload_request_queue_size();
+#endif
 
   inline ObServerRuntime *runtime();
   int get_server_cpu(double &min_cpu, double &max_cpu) const;

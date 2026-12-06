@@ -36,6 +36,10 @@ ObAllVirtualDumpInfo::~ObAllVirtualDumpInfo()
 
 int ObAllVirtualDumpInfo::inner_get_next_row(common::ObNewRow *&row)
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  UNUSED(row);
+  return OB_NOT_SUPPORTED;
+#else
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(!is_inited_)) {
     auto func = [&] (omt::ObServerRuntime &t) {
@@ -127,6 +131,7 @@ int ObAllVirtualDumpInfo::inner_get_next_row(common::ObNewRow *&row)
   }
 
   return ret;
+#endif
 }
 
 } /* namespace observer */

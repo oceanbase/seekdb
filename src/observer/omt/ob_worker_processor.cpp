@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#if !defined(__linux__) || defined(__ANDROID__)
 #define USING_LOG_PREFIX SERVER_OMT
 
 #include "ob_worker_processor.h"
@@ -118,3 +119,4 @@ int ObWorkerProcessor::process(rpc::ObRequest &req)
   ObThreadLogLevelUtils::clear();
   return ret;
 }
+#endif
