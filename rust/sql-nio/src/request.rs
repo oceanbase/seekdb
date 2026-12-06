@@ -38,30 +38,6 @@ pub(crate) fn begin_worker_request(conn: &Arc<Conn>, allow_current_peer_eof: boo
     Some(generation)
 }
 
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) fn install_active_request_body(
-    conn: &Arc<Conn>,
-    generation: u64,
-    next_mysql_seq: u8,
-    body: Vec<u8>,
-) -> Option<(*mut c_char, usize)> {
-    let active = ActiveRequestBody::new(generation, body).ok()?;
-    let mut g = conn.mu.lock().unwrap();
-    if !valid_request_generation(conn, generation) || g.active_request_body.is_some() {
-        return None;
-    }
-    if !g.response.begin(generation, next_mysql_seq) {
-        return None;
-    }
-    g.active_request_body = Some(active);
-    Some(
-        g.active_request_body
-            .as_mut()
-            .expect("active request body was just installed")
-            .writable_view(),
-    )
-}
-
 pub(crate) fn recycle_initial_request_body_locked(
     conn: &Conn,
     g: &mut ConnInner,
@@ -78,58 +54,6 @@ pub(crate) fn recycle_initial_request_body_locked(
     } else {
         bytes
     }
-}
-
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) fn finish_active_request_callback(
-    conn: &Arc<Conn>,
-    generation: u64,
-    delivered: bool,
-) -> bool {
-    let mut g = conn.mu.lock().unwrap();
-    let matched = g
-        .active_request_body
-        .as_ref()
-        .is_some_and(|active| active.generation == generation);
-    let should_clear = if let Some(active) = g.active_request_body.as_mut() {
-        if active.generation == generation {
-            active.callback_active = false;
-            !delivered || active.worker_released
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    let released_body = if should_clear {
-        g.active_request_body.take()
-    } else {
-        None
-    };
-    let released_body = released_body.map(|active| {
-        if delivered {
-            recycle_initial_request_body_locked(conn, &mut g, active)
-        } else {
-            active.body.into_cleared_bytes()
-        }
-    });
-    let released_mid_body = if !delivered {
-        g.login = None;
-        if valid_request_generation(conn, generation) {
-            let released = take_mid_request_body_for_generation_locked(&mut g, generation);
-            let _ = g.response.finish(generation);
-            conn.abort_request();
-            released
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    drop(g);
-    drop(released_body);
-    drop(released_mid_body);
-    matched
 }
 
 pub(crate) fn release_active_request_body_locked(
@@ -180,52 +104,6 @@ pub(crate) fn take_mid_request_body_for_generation_locked(
         debug_assert!(g.mid_request_body.is_none());
         None
     }
-}
-
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) fn deliver_decoded_packet(
-    conn: &Arc<Conn>,
-    handler: Handler,
-    packet: DecodedPacket,
-    packet_kind: c_int,
-    command_view: Option<NioMysqlCommandView>,
-    current_peer_eof: bool,
-) -> bool {
-    let generation = match begin_worker_request(conn, current_peer_eof) {
-        Some(generation) => generation,
-        None => {
-            request_close(conn);
-            return true;
-        }
-    };
-    if current_peer_eof {
-        request_close(conn);
-    }
-    let next_mysql_seq = packet.seq.wrapping_add(1);
-    let (body, body_len) =
-        match install_active_request_body(conn, generation, next_mysql_seq, packet.body) {
-            Some(view) => view,
-            None => {
-                finish_active_request_callback(conn, generation, false);
-                mark_connection_error(conn);
-                return true;
-            }
-        };
-    let delivered = deliver_to_cpp(
-        handler,
-        conn.sess(),
-        body,
-        body_len,
-        packet.wire_bytes,
-        packet_kind,
-        command_view.as_ref(),
-        generation,
-    );
-    let matched = finish_active_request_callback(conn, generation, delivered);
-    if !delivered || !matched {
-        mark_connection_error(conn);
-    }
-    true
 }
 
 pub(crate) fn valid_request_generation(conn: &Conn, generation: u64) -> bool {

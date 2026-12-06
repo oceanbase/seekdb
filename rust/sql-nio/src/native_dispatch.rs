@@ -91,7 +91,6 @@ pub(crate) fn status_flags(connection: &NativeConnection) -> u16 {
         | u16::from(connection.native_autocommit()) * SERVER_STATUS_AUTOCOMMIT
 }
 
-#[cfg(all(target_os = "linux", feature = "native-network"))]
 pub(crate) fn login_reply(
     handle: &NioConnectionHandle,
     generation: u64,
@@ -120,7 +119,6 @@ pub(crate) fn login_reply(
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "native-network"))]
 pub(crate) fn reject_busy(handle: &NioConnectionHandle, generation: u64) -> NativeCommandAction {
     let caps = handle
         .conn

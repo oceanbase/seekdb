@@ -18,20 +18,8 @@
 #include <cstdint>
 
 namespace oceanbase {
-namespace nio {
-struct NioGreetingInfo;
-struct NioMysqlCommandView;
-}
 namespace obmysql {
 class ObSqlSockHandler;
 class ObSqlSockSession;
-int32_t ob_sql_sock_handler_on_connect(ObSqlSockHandler *handler,
-    ObSqlSockSession *session, int32_t fd, int32_t is_unix,
-    nio::NioGreetingInfo *greeting);
-int32_t ob_sql_sock_handler_on_readable(ObSqlSockHandler *handler,
-    ObSqlSockSession *session, char *body, int64_t body_len, uint64_t wire_bytes,
-    int32_t packet_kind, const nio::NioMysqlCommandView *command, uint64_t generation);
-void ob_sql_sock_handler_on_disconnect(ObSqlSockHandler *handler, ObSqlSockSession *session);
-void ob_sql_sock_handler_on_close(ObSqlSockHandler *handler, ObSqlSockSession *session, int32_t error);
 } // namespace obmysql
 } // namespace oceanbase

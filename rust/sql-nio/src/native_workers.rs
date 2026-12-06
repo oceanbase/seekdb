@@ -15,7 +15,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::mem::MaybeUninit;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -27,6 +26,7 @@ use sql_binding::native_client::{
 };
 
 use crate::bridge::ffi::{NativeCommandAction, NativeStackBounds, ResponseStatus};
+use crate::platform_stack::stack_bounds;
 use crate::native_dispatch::{
     dispatch_native_command, login_reply, reject_busy, reply_with_code, status_flags,
 };
@@ -203,31 +203,6 @@ fn setting(name: &str, default: usize, max: usize) -> io::Result<usize> {
     }
 }
 
-fn stack_bounds() -> io::Result<NativeStackBounds> {
-    // Only the current thread initializes and destroys this platform attribute.
-    let mut attr = MaybeUninit::<libc::pthread_attr_t>::uninit();
-    let mut base = std::ptr::null_mut();
-    let mut size = 0;
-    let (code, destroyed) = unsafe {
-        let initial = libc::pthread_getattr_np(libc::pthread_self(), attr.as_mut_ptr());
-        if initial != 0 {
-            return Err(io::Error::from_raw_os_error(initial));
-        }
-        let code = libc::pthread_attr_getstack(attr.as_ptr(), &mut base, &mut size);
-        (code, libc::pthread_attr_destroy(attr.as_mut_ptr()))
-    };
-    for result in [code, destroyed] {
-        if result != 0 {
-            return Err(io::Error::from_raw_os_error(result));
-        }
-    }
-    let low = base as usize;
-    let high = low
-        .checked_add(size)
-        .filter(|&high| high > low)
-        .ok_or_else(|| io::Error::other("invalid SQL worker stack"))?;
-    Ok(NativeStackBounds { low, high })
-}
 
 impl WorkerQueue {
     fn submit(&self, job: Job) -> bool {

@@ -401,36 +401,6 @@ pub mod ffi {
         type ObSqlSockHandler;
         type ObSqlSockSession;
 
-        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-        unsafe fn ob_sql_sock_handler_on_connect(
-            handler: *mut ObSqlSockHandler,
-            sess: *mut ObSqlSockSession,
-            fd: i32,
-            is_unix: i32,
-            greeting: *mut NioGreetingInfo,
-        ) -> i32;
-        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-        unsafe fn ob_sql_sock_handler_on_readable(
-            handler: *mut ObSqlSockHandler,
-            sess: *mut ObSqlSockSession,
-            body: *mut c_char,
-            body_len: i64,
-            wire_bytes: u64,
-            packet_kind: i32,
-            command_view: *const NioMysqlCommandView,
-            generation: u64,
-        ) -> i32;
-        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-        unsafe fn ob_sql_sock_handler_on_disconnect(
-            handler: *mut ObSqlSockHandler,
-            sess: *mut ObSqlSockSession,
-        );
-        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-        unsafe fn ob_sql_sock_handler_on_close(
-            handler: *mut ObSqlSockHandler,
-            sess: *mut ObSqlSockSession,
-            err: i32,
-        );
     }
 
     extern "Rust" {
@@ -755,29 +725,10 @@ pub(crate) const NIO_MYSQL_CELL_TIME_NEGATIVE: u8 = ffi::CellFlag::Negative.repr
 pub(crate) const NIO_START_OK: i32 = ffi::StartStatus::Ok.repr;
 pub(crate) const NIO_START_EINVAL: i32 = ffi::StartStatus::Einval.repr;
 pub(crate) const NIO_START_EADDR: i32 = ffi::StartStatus::Eaddr.repr;
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) const NIO_START_ECALLBACKS: i32 = ffi::StartStatus::Ecallbacks.repr;
 pub(crate) const NIO_START_EIO: i32 = ffi::StartStatus::Eio.repr;
 pub(crate) const NIO_START_ETLS: i32 = ffi::StartStatus::Etls.repr;
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) const NIO_PACKET_LOGIN: i32 = ffi::PacketKind::Login.repr;
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) const NIO_PACKET_COMMAND: i32 = ffi::PacketKind::Command.repr;
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) const NIO_PACKET_AUTH_SWITCH_RESPONSE: i32 = ffi::PacketKind::AuthSwitchResponse.repr;
 #[cfg(feature = "native-network")]
 pub(crate) const NIO_TLS_MIN_TLSV1_3: u8 = ffi::TlsVersion::Tlsv13.repr;
-
-#[derive(Clone, Copy)]
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) struct Handler(pub(crate) *mut ffi::ObSqlSockHandler);
-#[derive(Clone, Copy)]
-#[cfg(all(target_os = "linux", feature = "native-network"))]
-pub(crate) struct Handler;
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-unsafe impl Send for Handler {}
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-unsafe impl Sync for Handler {}
 
 impl ffi::NioGreetingInfo {
     pub(crate) fn zeroed() -> Self {

@@ -60,16 +60,15 @@ mod instance_lease;
 pub use instance_lease::{prepare_process_directory, InstanceLease};
 mod login;
 mod native_dispatch;
-#[cfg(all(target_os = "linux", feature = "native-network"))]
+#[cfg(feature = "native-network")]
 mod native_listener;
-#[cfg(all(target_os = "linux", feature = "native-network"))]
+#[cfg(feature = "native-network")]
 pub use native_listener::{start_native_listener, stop_native_listener};
-#[cfg(all(target_os = "linux", feature = "native-network"))]
 mod native_workers;
 mod packet;
+mod platform_stack;
 mod pump;
 mod reactor;
-#[cfg(all(target_os = "linux", feature = "native-network"))]
 pub use reactor::{NativeListenerOptions, NioReactor};
 #[cfg(all(target_os = "linux", feature = "native-network"))]
 mod readiness;
@@ -80,7 +79,6 @@ mod request;
 mod response;
 mod response_api;
 mod row_encode;
-mod session_storage;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
 mod shutdown;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
@@ -104,11 +102,6 @@ use crate::packet::{
     MAX_PAYLOAD,
 };
 
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) use crate::bridge::ffi::{
-    ob_sql_sock_handler_on_close, ob_sql_sock_handler_on_connect,
-    ob_sql_sock_handler_on_disconnect, ob_sql_sock_handler_on_readable,
-};
 pub(crate) use crate::bridge::ffi::{
     NioGreetingInfo,
     NioLoginAttr, NioLoginView, NioMysqlCellView, NioMysqlCommandField, NioMysqlCommandView,
@@ -123,7 +116,6 @@ pub(crate) use crate::registry::*;
 pub(crate) use crate::request::*;
 pub(crate) use crate::response_api::*;
 pub(crate) use crate::row_encode::*;
-pub(crate) use crate::session_storage::*;
 pub(crate) use crate::tls::*;
 pub(crate) use crate::transport::*;
 

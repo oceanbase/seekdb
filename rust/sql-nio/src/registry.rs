@@ -29,15 +29,6 @@ fn conn_shard(key: usize) -> &'static ConnMappings {
     &CONNS[mixed & (CONN_SHARD_COUNT - 1)].0
 }
 
-#[cfg(not(all(target_os = "linux", feature = "native-network")))]
-pub(crate) fn insert_conn_mapping(conn: &Arc<Conn>) {
-    let key = conn.sess() as usize;
-    conn_shard(key)
-        .write()
-        .unwrap()
-        .insert(key, Arc::downgrade(conn));
-}
-
 pub(crate) fn conn_of_live_or_retired(sess: *mut ObSqlSockSession) -> Option<Arc<Conn>> {
     conn_shard(sess as usize)
         .read()
@@ -72,17 +63,5 @@ pub unsafe fn nio_connection_handle_acquire(
 pub unsafe fn nio_connection_handle_release(connection_handle: *mut NioConnectionHandle) {
     if !connection_handle.is_null() {
         drop(unsafe { Box::from_raw(connection_handle) });
-    }
-}
-
-pub(crate) fn remove_conn_mapping(conn: &Arc<Conn>) {
-    let key = conn.sess() as usize;
-    let mut conns = conn_shard(key).write().unwrap();
-    if conns
-        .get(&key)
-        .and_then(Weak::upgrade)
-        .is_some_and(|mapped| Arc::ptr_eq(&mapped, conn))
-    {
-        conns.remove(&key);
     }
 }

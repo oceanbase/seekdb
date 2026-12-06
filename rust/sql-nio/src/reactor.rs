@@ -57,7 +57,6 @@ pub struct NioReactor {
     pub(crate) wakers: Vec<Arc<Waker>>,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) joins: Vec<JoinHandle<()>>,
-    #[cfg(all(target_os = "linux", feature = "native-network"))]
     native_workers: Mutex<Option<crate::native_workers::NativeWorkers>>,
     local_endpoint: Option<LocalEndpointGuard>,
     keepalive: Arc<TcpKeepaliveState>,
@@ -216,12 +215,8 @@ pub(crate) struct EventLoop {
     pub(crate) commit_batch: Vec<QueuedCompletion>,
     pub(crate) completions: Arc<Mutex<Vec<QueuedCompletion>>>,
     pub(crate) stop: Arc<AtomicBool>,
-    pub(crate) handler: Handler,
-    #[cfg(all(target_os = "linux", feature = "native-network"))]
     native_queues: Vec<Arc<crate::native_workers::WorkerQueue>>,
-    #[cfg(all(target_os = "linux", feature = "native-network"))]
     invited_common_names: Arc<[u8]>,
-    pub(crate) session_size: usize,
     pub(crate) tls_config: Option<Arc<rustls::ServerConfig>>,
     pub(crate) keepalive: Arc<TcpKeepaliveState>,
     pub(crate) keepalive_revision: u64,
@@ -385,11 +380,6 @@ impl EventLoop {
             write_done: Condvar::new(),
             mid_read_signal: Mutex::new(MidReadSignal::default()),
             mid_read_ready: Condvar::new(),
-            session_storage: if cfg!(all(target_os = "linux", feature = "native-network")) {
-                None
-            } else {
-                Some(CppSessionStorage::new(self.session_size))
-            },
             reg: self.reg.clone(),
             waker: self.waker.clone(),
             reactor_polling: self.reactor_polling.clone(),
@@ -404,22 +394,16 @@ impl EventLoop {
             max_packet_size: AtomicUsize::new(MAX_LOGIN_BODY_LEN),
             raw_caps: AtomicU32::new(0),
             transport_caps: AtomicU32::new(0),
-            #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-            session_constructed: AtomicBool::new(false),
-            #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-            disconnect_notified: AtomicBool::new(false),
+
+
             close_notified: AtomicBool::new(false),
             close_requested: AtomicBool::new(false),
             request_gate: Mutex::new(()),
             request_state: AtomicU8::new(0),
             request_generation: AtomicU64::new(0),
-            #[cfg(all(target_os = "linux", feature = "native-network"))]
             native_queue: Arc::clone(&self.native_queues[token.0 % self.native_queues.len()]),
-            #[cfg(all(target_os = "linux", feature = "native-network"))]
             native_session: std::sync::OnceLock::new(),
-            #[cfg(all(target_os = "linux", feature = "native-network"))]
             native_login: Mutex::new(None),
-            #[cfg(all(target_os = "linux", feature = "native-network"))]
             invited_common_names: Arc::clone(&self.invited_common_names),
         })
     }
@@ -427,25 +411,10 @@ impl EventLoop {
     pub(crate) fn admit(
         &mut self,
         conn: &Arc<Conn>,
-        fd: c_int,
-        is_unix: c_int,
         preregistered: bool,
     ) -> bool {
         let mut greeting = NioGreetingInfo::zeroed();
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        let accepted = {
-            let _ = (fd, is_unix);
-            crate::native_workers::greet(conn, &mut greeting)
-        };
-        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-        let accepted = {
-            insert_conn_mapping(conn);
-            let rc = unsafe {
-                ob_sql_sock_handler_on_connect(self.handler.0, conn.sess(), fd, is_unix, &mut greeting)
-            };
-            conn.session_constructed.store(true, Ordering::Release);
-            rc == 0
-        };
+        let accepted = crate::native_workers::greet(conn, &mut greeting);
         if !accepted || conn.err.load(Ordering::Acquire) || !send_greeting(conn, &greeting) {
             self.abort_admission(conn, preregistered);
             return false;
@@ -557,7 +526,7 @@ impl EventLoop {
             self.rearm_pending();
             return;
         }
-        if self.admit(&conn, -1, 1, true) {
+        if self.admit(&conn, true) {
             self.conns.insert(token, conn);
         }
         self.rearm_pending();
@@ -626,10 +595,8 @@ impl EventLoop {
             Some(token) => token,
             None => return,
         };
-        let fd = raw_fd(&stream);
-        let is_unix = stream.is_local() as c_int;
         let conn = self.make_conn(token, stream);
-        if self.admit(&conn, fd, is_unix, false) {
+        if self.admit(&conn, false) {
             self.conns.insert(token, conn);
         }
     }
@@ -673,7 +640,7 @@ impl EventLoop {
             conn.signal_mid_read();
             return;
         }
-        let handled = pump(conn, self.handler);
+        let handled = pump(conn);
         if !handled {
             mark_connection_error(conn);
         }
@@ -849,34 +816,15 @@ impl EventLoop {
     }
 
     fn notify_disconnect(&self, conn: &Arc<Conn>) {
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
         crate::native_workers::cancel(conn);
-        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-        if conn.session_constructed.load(Ordering::Acquire)
-            && !conn.disconnect_notified.swap(true, Ordering::AcqRel)
-        {
-            unsafe { ob_sql_sock_handler_on_disconnect(self.handler.0, conn.sess()) };
-        }
     }
 
-    fn notify_close(&self, conn: &Arc<Conn>, err: c_int) {
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
-        {
-            let _ = err;
-            conn.close_notified.store(true, Ordering::Release);
-        }
-        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-        if conn.session_constructed.load(Ordering::Acquire)
-            && !conn.close_notified.swap(true, Ordering::AcqRel)
-        {
-            unsafe { ob_sql_sock_handler_on_close(self.handler.0, conn.sess(), err) };
-        }
+    fn notify_close(&self, conn: &Arc<Conn>, _err: c_int) {
+        conn.close_notified.store(true, Ordering::Release);
     }
 
     fn retire_or_release(&mut self, conn: Arc<Conn>) {
-        if !conn.sql_session_bound.load(Ordering::Acquire) {
-            remove_conn_mapping(&conn);
-        } else {
+        if conn.sql_session_bound.load(Ordering::Acquire) {
             self.retired.insert(conn.token, conn);
         }
     }
@@ -890,9 +838,7 @@ impl EventLoop {
             })
             .collect();
         for token in ready {
-            if let Some(conn) = self.retired.remove(&token) {
-                remove_conn_mapping(&conn);
-            }
+            self.retired.remove(&token);
         }
     }
 }
@@ -999,13 +945,11 @@ fn write_start_err(out_err: *mut i32, reason: i32) {
 }
 
 /// # Safety
-/// `addr` is a valid C string; `handler` is the ObSqlSockHandler* the
-/// ob_sql_sock_handler_on_* shims accept; `out_err` is null or points to
-/// writable i32 storage.
+/// `addr` is a valid C string. `out_err` is null or points to writable i32 storage.
 pub unsafe fn nio_start(
     addr: *const c_char,
-    handler: *mut ObSqlSockHandler,
-    session_size: usize,
+    _handler: *mut ObSqlSockHandler,
+    _session_size: usize,
     thread_count: usize,
     tls: *const NioTlsConfig,
     out_err: *mut i32,
@@ -1015,8 +959,6 @@ pub unsafe fn nio_start(
     unsafe {
         nio_start_in_dir(
             addr,
-            handler,
-            session_size,
             thread_count,
             tls,
             out_err,
@@ -1030,8 +972,6 @@ pub unsafe fn nio_start(
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn nio_start_in_dir(
     addr: *const c_char,
-    handler: *mut ObSqlSockHandler,
-    session_size: usize,
     thread_count: usize,
     tls: *const NioTlsConfig,
     out_err: *mut i32,
@@ -1040,7 +980,6 @@ pub(crate) unsafe fn nio_start_in_dir(
     local_run_dir: &Path,
 ) -> *mut NioReactor {
     if addr.is_null()
-        || (!cfg!(all(target_os = "linux", feature = "native-network")) && session_size == 0)
         || !(1..=MAX_IO_THREADS).contains(&thread_count)
         || !matches!(disable_tcp, 0 | 1)
     {
@@ -1085,7 +1024,6 @@ pub(crate) unsafe fn nio_start_in_dir(
             return std::ptr::null_mut();
         }
     };
-    #[cfg(all(target_os = "linux", feature = "native-network"))]
     let started = NioReactor::bind_native(NativeListenerOptions {
         listen_addr: (disable_tcp == 0).then_some(addr),
         run_directory: local_run_dir,
@@ -1093,24 +1031,6 @@ pub(crate) unsafe fn nio_start_in_dir(
         tls_config,
         invited_common_names,
     });
-    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-    let started = {
-        if handler.is_null() {
-            write_start_err(out_err, NIO_START_ECALLBACKS);
-            return std::ptr::null_mut();
-        }
-        start_reactors(ReactorOptions {
-            addr,
-            thread_count,
-            tls_config,
-            disable_tcp: disable_tcp != 0,
-            handler: Handler(handler),
-            session_size,
-            invited_common_names,
-            local_run_dir,
-        })
-    };
-    let _ = handler;
     match started {
         Ok(reactor) => {
             write_start_err(out_err, NIO_START_OK);
@@ -1129,13 +1049,10 @@ struct ReactorOptions<'a> {
     thread_count: usize,
     tls_config: Option<Arc<rustls::ServerConfig>>,
     disable_tcp: bool,
-    handler: Handler,
-    session_size: usize,
     invited_common_names: &'a [u8],
     local_run_dir: &'a Path,
 }
 
-#[cfg(all(target_os = "linux", feature = "native-network"))]
 pub struct NativeListenerOptions<'a> {
     pub listen_addr: Option<SocketAddr>,
     pub run_directory: &'a Path,
@@ -1145,7 +1062,6 @@ pub struct NativeListenerOptions<'a> {
 }
 
 impl NioReactor {
-    #[cfg(all(target_os = "linux", feature = "native-network"))]
     pub fn bind_native(options: NativeListenerOptions<'_>) -> std::io::Result<Self> {
         if !(1..=MAX_IO_THREADS).contains(&options.io_threads) {
             return Err(std::io::Error::new(
@@ -1161,9 +1077,7 @@ impl NioReactor {
             thread_count: options.io_threads,
             tls_config: options.tls_config,
             disable_tcp: options.listen_addr.is_none(),
-            handler: Handler,
-            session_size: 0,
-            invited_common_names: options.invited_common_names,
+                    invited_common_names: options.invited_common_names,
             local_run_dir: options.run_directory,
         })
     }
@@ -1187,7 +1101,6 @@ impl NioReactor {
         for waker in &self.wakers {
             let _ = waker.wake();
         }
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
         drop(self.native_workers.lock().unwrap().take());
     }
 }
@@ -1207,17 +1120,13 @@ fn start_reactors(options: ReactorOptions<'_>) -> std::io::Result<NioReactor> {
         thread_count,
         tls_config,
         disable_tcp,
-        handler,
-        session_size,
         invited_common_names,
         local_run_dir,
     } = options;
     #[cfg(feature = "memory-transport")]
     let _ = (addr, disable_tcp, local_run_dir);
     let _ = invited_common_names;
-    #[cfg(all(target_os = "linux", feature = "native-network"))]
     let native_workers = crate::native_workers::NativeWorkers::start()?;
-    #[cfg(all(target_os = "linux", feature = "native-network"))]
     let invited_common_names = Arc::<[u8]>::from(invited_common_names);
     let stop = Arc::new(AtomicBool::new(false));
     let keepalive = Arc::new(TcpKeepaliveState::new());
@@ -1329,12 +1238,8 @@ fn start_reactors(options: ReactorOptions<'_>) -> std::io::Result<NioReactor> {
             commit_batch: Vec::new(),
             completions: Arc::new(Mutex::new(Vec::new())),
             stop: stop.clone(),
-            handler,
-            #[cfg(all(target_os = "linux", feature = "native-network"))]
             native_queues: native_workers.queues(),
-            #[cfg(all(target_os = "linux", feature = "native-network"))]
             invited_common_names: Arc::clone(&invited_common_names),
-            session_size,
             tls_config: tls_config.clone(),
             keepalive: keepalive.clone(),
             keepalive_revision: 0,
@@ -1447,7 +1352,6 @@ fn start_reactors(options: ReactorOptions<'_>) -> std::io::Result<NioReactor> {
         wakers,
         stop,
         joins,
-        #[cfg(all(target_os = "linux", feature = "native-network"))]
         native_workers: Mutex::new(Some(native_workers)),
         local_endpoint,
         keepalive,
