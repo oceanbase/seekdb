@@ -14,7 +14,7 @@
 
 pub(crate) mod defaults;
 pub(crate) mod identity;
-mod system_variables;
+pub(crate) mod system_variables;
 
 use std::pin::Pin;
 use std::time::{Duration, Instant};

@@ -1041,6 +1041,11 @@ pub(crate) mod ffi {
         fn seed_initial_id_counters(engine: Pin<&mut EngineStatement>) -> i32;
         fn seed_optimizer_preferences(engine: Pin<&mut EngineStatement>) -> i32;
         fn seed_spatial_reference(engine: Pin<&mut EngineStatement>) -> i32;
+        fn seed_catalog_variables(
+            engine: Pin<&mut EngineStatement>,
+            revision: i64,
+            rows: &[BootstrapVariableRow],
+        ) -> i32;
         fn append_committed_ddl_operations(deadline: i64, rows: &[JournalEntry]) -> i32;
         fn append_ddl_operations_in(
             engine: Pin<&mut EngineStatement>,
@@ -2228,6 +2233,16 @@ fn seed_optimizer_preferences(engine: Pin<&mut ffi::EngineStatement>) -> i32 {
 
 fn seed_spatial_reference(engine: Pin<&mut ffi::EngineStatement>) -> i32 {
     crate::catalog_bootstrap::defaults::seed_spatial_reference(&mut crate::Statement { engine })
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn seed_catalog_variables(
+    engine: Pin<&mut ffi::EngineStatement>,
+    revision: i64,
+    rows: &[ffi::BootstrapVariableRow],
+) -> i32 {
+    crate::catalog_bootstrap::system_variables::seed_in(&mut crate::Statement { engine }, revision, rows)
         .err()
         .map_or(0, Error::code)
 }

@@ -19,7 +19,9 @@ use json::{Document, DuplicatePolicy, ParseOptions};
 use sql_decimal::Decimal;
 
 use crate::bridge::ffi::{BootstrapVariableRow, RuntimeVariableInputs};
-use crate::{Error, Result};
+use crate::catalog::timestamp_micros;
+use crate::tables::live_table_version;
+use crate::{CatalogTable, Error, FieldValue, Result, Statement};
 
 const DECLARATIONS: &[u8] =
     include_bytes!("../../../../src/share/system_variable/ob_system_variable_init.json");
@@ -38,6 +40,51 @@ pub(super) fn initial_rows(inputs: &RuntimeVariableInputs) -> Result<Vec<Bootstr
 
 pub(super) fn provisional_rows(inputs: &RuntimeVariableInputs) -> Result<Vec<BootstrapVariableRow>> {
     startup_rows(inputs, Projection::Provisional)
+}
+
+/// Write cold-start variables and their first revision in the caller's transaction.
+pub(crate) fn seed_in(
+    statement: &mut Statement<'_>,
+    revision: i64,
+    rows: &[BootstrapVariableRow],
+) -> Result<()> {
+    if rows.is_empty() || revision <= 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let current = CatalogTable::SystemVariables;
+    let history = CatalogTable::SystemVariableHistory;
+    let reader = statement.reader();
+    let current_layout = live_table_version(&reader, current)?;
+    let history_layout = live_table_version(&reader, history)?;
+    let now = timestamp_micros()?;
+    for row in rows {
+        statement.insert_tuple(current, current_layout, variable_fields(row, now))?;
+    }
+
+    let now = timestamp_micros()?;
+    for row in rows {
+        let fields = variable_fields(row, now);
+        let mut history_row = [("is_deleted", FieldValue::Integer(0)); 11];
+        history_row[..fields.len()].copy_from_slice(&fields);
+        history_row[fields.len()] = ("schema_version", FieldValue::Integer(revision));
+        statement.insert_tuple(history, history_layout, history_row)?;
+    }
+    Ok(())
+}
+
+fn variable_fields(row: &BootstrapVariableRow, now: i64) -> [(&'static str, FieldValue<'_>); 9] {
+    use FieldValue::{Bytes, Integer, TimestampMicros};
+    [
+        ("name", Bytes(row.name.as_bytes())),
+        ("data_type", Integer(row.data_type)),
+        ("value", Bytes(&row.value)),
+        ("min_val", Bytes(row.min_val.as_bytes())),
+        ("max_val", Bytes(row.max_val.as_bytes())),
+        ("info", Bytes(row.info.as_bytes())),
+        ("flags", Integer(row.flags)),
+        ("gmt_create", TimestampMicros(now)),
+        ("gmt_modified", TimestampMicros(now)),
+    ]
 }
 
 fn startup_rows(

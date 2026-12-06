@@ -45,6 +45,7 @@ pub enum CatalogTable {
     TablePrivilegeHistory = 1007,
     DatabasePrivileges = 1008,
     DatabasePrivilegeHistory = 1009,
+    SystemVariables = 1010,
     SystemStatistics = 1011,
     OutlineHistory = 1019,
     ForeignKeyColumnHistory = 1023,
