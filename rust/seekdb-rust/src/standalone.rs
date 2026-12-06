@@ -122,13 +122,16 @@ fn serve(
     options: Options, session_overrides: SessionOverrides, embedded_client_lease: Option<&File>,
 ) -> Result<(), String> {
     let initialize = options.initialize;
+    // The remaining catalog bootstrap variables are borrowed by the engine
+    // until it closes. Keep their bytes alive through bootstrap and shutdown.
+    let engine_options = engine_options(options);
     let mut storage = new_engine_runtime();
     if storage.is_null() {
         return Err("allocate physical runtime".into());
     }
     engine_status(
         "open storage",
-        storage.pin_mut().open(&engine_options(options)),
+        storage.pin_mut().open(&engine_options),
     )?;
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
