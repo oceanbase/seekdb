@@ -23,13 +23,12 @@
 #include "share/resource/ob_server_runtime_config.h"
 #include "storage/api/storage/runtime/ob_i_server_runtime.h"
 
+namespace oceanbase
+{
 namespace storage_io
 {
 struct ServiceHandle;
 }
-
-namespace oceanbase
-{
 namespace logservice
 {
 class ObServerLogBlockMgr;
