@@ -68,7 +68,9 @@ struct NativeScanRow::State
 int native_storage_meta(NativeColumnType kind, ObObjMeta &type) noexcept
 {
   switch (kind) {
+    case NativeColumnType::Signed8: type.set_tinyint(); break;
     case NativeColumnType::Signed16: type.set_smallint(); break;
+    case NativeColumnType::Signed24: type.set_mediumint(); break;
     case NativeColumnType::Signed32: type.set_int32(); break;
     case NativeColumnType::Signed64: type.set_int(); break;
     case NativeColumnType::Varbinary:
@@ -81,6 +83,31 @@ int native_storage_meta(NativeColumnType kind, ObObjMeta &type) noexcept
       type.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
       type.set_collation_level(CS_LEVEL_IMPLICIT);
       break;
+    default: return OB_INVALID_ARGUMENT;
+  }
+  return OB_SUCCESS;
+}
+
+static int encode_native_integer(NativeColumnType kind, int64_t value, ObObj &out)
+{
+  switch (kind) {
+    case NativeColumnType::Signed8:
+      if (value < INT8_MIN || value > INT8_MAX) { return OB_DATA_OUT_OF_RANGE; }
+      out.set_tinyint(static_cast<int8_t>(value));
+      break;
+    case NativeColumnType::Signed16:
+      if (value < INT16_MIN || value > INT16_MAX) { return OB_DATA_OUT_OF_RANGE; }
+      out.set_smallint(static_cast<int16_t>(value));
+      break;
+    case NativeColumnType::Signed24:
+      if (value < -(1 << 23) || value >= (1 << 23)) { return OB_DATA_OUT_OF_RANGE; }
+      out.set_mediumint(static_cast<int32_t>(value));
+      break;
+    case NativeColumnType::Signed32:
+      if (value < INT32_MIN || value > INT32_MAX) { return OB_DATA_OUT_OF_RANGE; }
+      out.set_int32(static_cast<int32_t>(value));
+      break;
+    case NativeColumnType::Signed64: out.set_int(value); break;
     default: return OB_INVALID_ARGUMENT;
   }
   return OB_SUCCESS;
@@ -131,18 +158,8 @@ int configure_scan_column(const NativeStorageColumn &column, ObColumnParam &para
         if (parsed.ec != std::errc{} || parsed.ptr != data + bytes.size()) {
           return OB_ERR_UNEXPECTED;
         }
-        if (column.data_type == NativeColumnType::Signed16) {
-          if (number < INT16_MIN || number > INT16_MAX) {
-            return OB_ERR_UNEXPECTED;
-          }
-          value.set_smallint(static_cast<int16_t>(number));
-        } else if (column.data_type == NativeColumnType::Signed32) {
-          if (number < INT32_MIN || number > INT32_MAX) {
-            return OB_ERR_UNEXPECTED;
-          }
-          value.set_int32(static_cast<int32_t>(number));
-        } else {
-          value.set_int(number);
+        if (encode_native_integer(column.data_type, number, value) != OB_SUCCESS) {
+          return OB_ERR_UNEXPECTED;
         }
       }
     }
@@ -223,22 +240,7 @@ int encode_prefix(const NativeScanRequest &request, const NativeStorageColumn &c
     ObIAllocator &arena, ObObj &key)
 {
   if (request.kind == NativeScanKind::IntegerPrefix) {
-    switch (column.data_type) {
-      case NativeColumnType::Signed16:
-        if (request.integer < INT16_MIN || request.integer > INT16_MAX) {
-          return OB_DATA_OUT_OF_RANGE;
-        }
-        key.set_smallint(static_cast<int16_t>(request.integer));
-        break;
-      case NativeColumnType::Signed32:
-        if (request.integer < INT32_MIN || request.integer > INT32_MAX) {
-          return OB_DATA_OUT_OF_RANGE;
-        }
-        key.set_int32(static_cast<int32_t>(request.integer));
-        break;
-      case NativeColumnType::Signed64: key.set_int(request.integer); break;
-      default: return OB_INVALID_ARGUMENT;
-    }
+    return encode_native_integer(column.data_type, request.integer, key);
   } else if (request.kind == NativeScanKind::BytesPrefix) {
     if (request.bytes.size() > INT32_MAX || (column.data_type != NativeColumnType::Varbinary
         && column.data_type != NativeColumnType::Utf8mb4GeneralCi)) {
@@ -441,8 +443,8 @@ std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &s
   if (OB_FAIL(init_row_projection(request.table_id, layout, state->arena, state->table_param, scan.column_ids_))) {
   } else if (request.kind == NativeScanKind::IntegerPoint) {
     const auto type = layout.columns[0].data_type;
-    if (layout.key_columns != 1 || (type != NativeColumnType::Signed16
-        && type != NativeColumnType::Signed32 && type != NativeColumnType::Signed64)) {
+    ObObjMeta meta;
+    if (layout.key_columns != 1 || native_storage_meta(type, meta) != OB_SUCCESS || !meta.is_integer_type()) {
       ret = OB_INVALID_ARGUMENT;
     } else {
       scan.is_get_ = true;

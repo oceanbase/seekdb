@@ -18,7 +18,7 @@ use std::ops::ControlFlow;
 
 use sql_parser::{IndexHintKind, Node};
 use sql_scalar::{NodeId, Program, Truth, Value};
-use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, TextCollation, TextType};
+use sql_types::{CollationCoercibility, IntegerType, TextCollation, TextType};
 
 use crate::catalog::{self, CatalogSnapshot, ColumnVisibility, RelationLookup, TableName};
 use crate::native_bridge::ffi::{
@@ -209,11 +209,8 @@ pub(crate) fn binding_error(error: BindError<CatalogError>) -> QueryError {
 
 pub(crate) fn binding_column(column: &NativeColumnDefinition) -> Result<catalog::Column, QueryError> {
     let scalar = match column.data_type {
-        NativeColumnType::Signed16 => ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits16)),
-        NativeColumnType::Signed32 => ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
-        NativeColumnType::Signed64 => ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
         NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi => ScalarType::Varchar,
-        _ => return Err(QueryError::Unsupported),
+        kind => ScalarType::Integer(IntegerType::Signed(kind.signed_width().ok_or(QueryError::Unsupported)?)),
     };
     let text = column.data_type == NativeColumnType::Utf8mb4GeneralCi;
     Ok(catalog::Column {
@@ -258,9 +255,10 @@ fn output_type(expression: &Expression) -> Result<(NativeColumnType, u32, bool, 
         _ => return Err(QueryError::Unsupported),
     };
     let (kind, size, unsigned) = match ty.scalar {
-        ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits16)) => (NativeColumnType::Signed16, 6, false),
-        ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits32)) => (NativeColumnType::Signed32, 11, false),
-        ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits64)) => (NativeColumnType::Signed64, 20, false),
+        ScalarType::Integer(IntegerType::Signed(width)) => {
+            let (kind, size) = NativeColumnType::signed_column(width);
+            (kind, size, false)
+        }
         ScalarType::Varchar if ty.collation == UTF8MB4_GENERAL_CI =>
             (NativeColumnType::Utf8mb4GeneralCi, (ty.length as u32).saturating_mul(4), false),
         ScalarType::Varchar if ty.collation == BINARY_COLLATION => (NativeColumnType::Varbinary, ty.length as u32, false),

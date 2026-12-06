@@ -389,6 +389,8 @@ pub(crate) mod ffi {
         Varbinary,
         Signed16,
         Utf8mb4GeneralCi,
+        Signed8,
+        Signed24,
     }
 
     #[derive(Clone)]
@@ -578,5 +580,30 @@ pub(crate) mod ffi {
         fn write_native_row(
             statement: Pin<&mut EngineStatement>, request: &NativeRowWrite, layout: &NativeRowLayout,
         ) -> i32;
+    }
+}
+
+impl ffi::NativeColumnType {
+    pub(crate) fn signed_width(self) -> Option<sql_types::IntegerWidth> {
+        use sql_types::IntegerWidth;
+        match self {
+            Self::Signed8 => Some(IntegerWidth::Bits8),
+            Self::Signed16 => Some(IntegerWidth::Bits16),
+            Self::Signed24 => Some(IntegerWidth::Bits24),
+            Self::Signed32 => Some(IntegerWidth::Bits32),
+            Self::Signed64 => Some(IntegerWidth::Bits64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn signed_column(width: sql_types::IntegerWidth) -> (Self, u32) {
+        use sql_types::IntegerWidth;
+        match width {
+            IntegerWidth::Bits8 => (Self::Signed8, 4),
+            IntegerWidth::Bits16 => (Self::Signed16, 6),
+            IntegerWidth::Bits24 => (Self::Signed24, 9),
+            IntegerWidth::Bits32 => (Self::Signed32, 11),
+            IntegerWidth::Bits64 => (Self::Signed64, 20),
+        }
     }
 }

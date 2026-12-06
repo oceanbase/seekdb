@@ -243,8 +243,12 @@ int32_t NativeCatalog::column_history(uint64_t table_id,
       if (!fact.deleted) {
         column.name = copy_name(cells[NAME].get_string());
         const int64_t type = cells[TYPE].get_int();
-        if (ObSmallIntType == type) {
+        if (ObTinyIntType == type) {
+          column.data_type = NativeColumnType::Signed8;
+        } else if (ObSmallIntType == type) {
           column.data_type = NativeColumnType::Signed16;
+        } else if (ObMediumIntType == type) {
+          column.data_type = NativeColumnType::Signed24;
         } else if (ObInt32Type == type) {
           column.data_type = NativeColumnType::Signed32;
         } else if (ObIntType == type) {

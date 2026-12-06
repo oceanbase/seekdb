@@ -15,7 +15,7 @@
 //! Bind native table definitions before passing a physical schema to the catalog.
 
 use sql_parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, Node, NodeKind, TypeName};
-use sql_types::{BinaryStringType, IntegerType, IntegerWidth};
+use sql_types::{BinaryStringType, IntegerType};
 
 use crate::native_bridge::ffi::{NativeColumnType, NativeCreateColumn, NativeCreateTable, NativeRowLayout,
     lock_native_index_base, refresh_native_catalog, stage_native_table};
@@ -68,7 +68,7 @@ pub(crate) fn bind_create_index(session: &Session, node: &Node, sql: &[u8]) -> R
     let Some(primary) = columns.first().filter(|column| column.key_position == 1) else {
         return Err(QueryError::Unsupported);
     };
-    if !matches!(primary.data_type, NativeColumnType::Signed16 | NativeColumnType::Signed32 | NativeColumnType::Signed64)
+    if primary.data_type.signed_width().is_none()
         || columns[1..].iter().any(|column| column.key_position != 0)
         || columns.iter().any(|column| !column.visible || column.generated || column.storage.autoincrement
             || column.data_type == NativeColumnType::Other || column.storage.descending)
@@ -169,12 +169,8 @@ fn bind_columns(elements: &[Node]) -> Result<Vec<NativeCreateColumn>, QueryError
         let syntax = sql_parser::expression::type_syntax(column.data_type);
         let (kind, size) = match sql_parser::bind_integer_declaration(&syntax).map_err(|_| QueryError::Unsupported)? {
             Some(integer) => {
-                let (kind, size) = match integer.ty {
-                    IntegerType::Signed(IntegerWidth::Bits16) => (NativeColumnType::Signed16, 6),
-                    IntegerType::Signed(IntegerWidth::Bits32) => (NativeColumnType::Signed32, 11),
-                    IntegerType::Signed(IntegerWidth::Bits64) => (NativeColumnType::Signed64, 20),
-                    _ => return Err(QueryError::Unsupported),
-                };
+                let IntegerType::Signed(width) = integer.ty else { return Err(QueryError::Unsupported); };
+                let (kind, size) = NativeColumnType::signed_column(width);
                 (kind, integer.declared_display_width.map_or(size, |width| width as u32))
             }
             None => {
@@ -220,7 +216,7 @@ fn bind_columns(elements: &[Node]) -> Result<Vec<NativeCreateColumn>, QueryError
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
         if column.key {
-            if explicit_null || !matches!(column.kind, NativeColumnType::Signed16 | NativeColumnType::Signed32 | NativeColumnType::Signed64) {
+            if explicit_null || column.kind.signed_width().is_none() {
                 return Err(QueryError::Unsupported);
             }
             column.nullable = false;

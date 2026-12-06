@@ -18,7 +18,7 @@ use std::ops::ControlFlow;
 
 use sql_parser::{Node, NodeKind};
 use sql_scalar::{NodeId, Program, Truth, Value};
-use sql_types::{BinaryStringType, CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation, TextType};
+use sql_types::{BinaryStringType, CharacterType, CollationCoercibility, IntegerType, SqlType, TextCollation, TextType};
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType, NativeMutation};
 use crate::native_catalog::{Access, Session, Table};
@@ -122,7 +122,7 @@ pub(crate) fn bind(session: &Session, sql: &[u8], node: &Node) -> Result<Mutatio
             let mut assignments = Vec::new();
             for assignment in update.assignments {
                 let bound = lower_assignment(&mut lowering, &columns, &types, assignment.target.id, assignment.value)?;
-                if bound.slot == 0 || !seen.insert(bound.slot) {
+                if !seen.insert(bound.slot) {
                     return Err(QueryError::Unsupported);
                 }
                 assignments.push(bound);
@@ -165,9 +165,6 @@ fn predicate_list(
 }
 fn assignment_type(column: &NativeColumnDefinition) -> Result<SqlType, QueryError> {
     let width = match column.data_type {
-        NativeColumnType::Signed16 => IntegerWidth::Bits16,
-        NativeColumnType::Signed32 => IntegerWidth::Bits32,
-        NativeColumnType::Signed64 => IntegerWidth::Bits64,
         NativeColumnType::Varbinary => return Ok(SqlType::Varbinary(BinaryStringType {
             max_bytes: column.size, coercibility: CollationCoercibility::Implicit,
         })),
@@ -175,7 +172,7 @@ fn assignment_type(column: &NativeColumnDefinition) -> Result<SqlType, QueryErro
             max_chars: column.size,
             text: TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit),
         })),
-        _ => return Err(QueryError::Unsupported),
+        kind => kind.signed_width().ok_or(QueryError::Unsupported)?,
     };
     Ok(SqlType::Integer(IntegerType::Signed(width)))
 }
@@ -235,7 +232,12 @@ impl MutationPlan {
                         after[assignment.slot] = program.evaluate(assignment.value, &after).map_err(scalar_error)?;
                     }
                     changed += u64::from(before != after);
-                    statement.mutate(storage, NativeMutation::Update, &before, &after, &ids)?;
+                    if before[0] == after[0] {
+                        statement.mutate(storage, NativeMutation::Update, &before, &after, &ids)?;
+                    } else {
+                        statement.mutate(storage, NativeMutation::Delete, &before, &[], &[])?;
+                        statement.mutate(storage, NativeMutation::Insert, &[], &after, &[])?;
+                    }
                 }
             }
             Mutation::Insert { .. } => return Err(ExecutionError::InvalidHandle),

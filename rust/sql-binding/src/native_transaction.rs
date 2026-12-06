@@ -560,16 +560,14 @@ fn decode_signed(bytes: &[u8]) -> Result<i64, ExecutionError> {
 }
 
 fn is_signed_type(data_type: NativeColumnType) -> bool {
-    matches!(data_type, NativeColumnType::Signed16 | NativeColumnType::Signed32 | NativeColumnType::Signed64)
+    data_type.signed_width().is_some()
 }
 
 fn signed_value_fits(data_type: NativeColumnType, value: i64) -> bool {
-    match data_type {
-        NativeColumnType::Signed16 => i16::try_from(value).is_ok(),
-        NativeColumnType::Signed32 => i32::try_from(value).is_ok(),
-        NativeColumnType::Signed64 => true,
-        _ => false,
-    }
+    data_type.signed_width().is_some_and(|width| {
+        let max = (width.unsigned_max() >> 1) as i64;
+        (-max - 1..=max).contains(&value)
+    })
 }
 
 pub(crate) fn backfill_native_index(

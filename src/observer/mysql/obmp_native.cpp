@@ -66,7 +66,9 @@ ObMySQLField text_field(const NativeTextColumn &column)
 {
   ObMySQLField field = point_field(column.field);
   switch (column.kind) {
+    case NativeColumnType::Signed8: field.type_ = MYSQL_TYPE_TINY; break;
     case NativeColumnType::Signed16: field.type_ = MYSQL_TYPE_SHORT; break;
+    case NativeColumnType::Signed24: field.type_ = MYSQL_TYPE_INT24; break;
     case NativeColumnType::Signed32: field.type_ = MYSQL_TYPE_LONG; break;
     case NativeColumnType::Signed64: field.type_ = MYSQL_TYPE_LONGLONG; break;
     case NativeColumnType::Utf8mb4GeneralCi:
