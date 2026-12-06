@@ -19,6 +19,8 @@
 #include "sql/ob_query_retry_ctrl.h"
 #include "data_plane/memtable/ob_lock_wait_service.h"
 #include "share/rc/ob_server_runtime.h"
+#include "sql/ob_result_set.h"
+#include "sql/session/ob_sql_session_info.h"
 
 namespace oceanbase
 {
