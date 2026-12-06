@@ -14,13 +14,11 @@
 
 #![deny(improper_ctypes_definitions)]
 
-use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
 use std::collections::{HashMap, TryReserveError};
 use std::ffi::{c_char, c_int, CStr};
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock, Weak};
 use std::thread::{self, JoinHandle};

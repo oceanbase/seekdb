@@ -32,7 +32,6 @@ OBSERVER_UNITY_GROUPS = [
             "src/observer/ob_server_reload_config.cpp",
             "src/observer/ob_server_schema_updater.cpp",
             "src/observer/ob_server_utils.cpp",
-            "src/observer/ob_signal_handle.cpp",
             "src/observer/ob_ex_rpc.cpp",
             "src/observer/ob_uniq_task_queue.cpp",
         ],

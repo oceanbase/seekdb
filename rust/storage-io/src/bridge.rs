@@ -21,9 +21,7 @@ use statistics::{
     StatisticsSnapshot,
 };
 mod requests;
-#[cfg(target_os = "linux")]
 mod maintenance;
-#[cfg(target_os = "linux")]
 use maintenance::{
     start_memstore_maintenance, stop_memstore_maintenance, submit_local_freeze,
     submit_memstore_freeze,
@@ -39,13 +37,11 @@ use crate::startup_layout::probe_startup_layout;
 #[allow(clippy::needless_lifetimes, reason = "CXX requires an explicit lifetime for the borrowed callback result")]
 #[cxx::bridge(namespace = "oceanbase::storage_io")]
 pub mod ffi {
-    #[cfg(target_os = "linux")]
     struct EngineSetting {
         name: String,
         value: String,
     }
 
-    #[cfg(target_os = "linux")]
     struct EngineOptions {
         base_dir: Vec<u8>,
         data_dir: Vec<u8>,
@@ -59,14 +55,12 @@ pub mod ffi {
         variables: Vec<EngineSetting>,
     }
 
-    #[cfg(target_os = "linux")]
     enum MemstoreFreezeKind {
         Major,
         TransactionData,
         MultiDataSource,
     }
 
-    #[cfg(target_os = "linux")]
     enum FreezeSubmission {
         Accepted,
         Busy,
@@ -266,7 +260,6 @@ pub mod ffi {
         effective_depth: usize,
     }
 
-    #[cfg(target_os = "linux")]
     unsafe extern "C++" {
         include!("rust/storage-io/include/maintenance.h");
 
@@ -274,7 +267,6 @@ pub mod ffi {
         fn run_local_freeze(generation: u64, log_stream: bool);
     }
 
-    #[cfg(target_os = "linux")]
     unsafe extern "C++" {
         include!("rust/storage-io/include/runtime.h");
 
@@ -476,13 +468,9 @@ pub mod ffi {
         fn metric_mbps(iops: i64, size: i64) -> Metric;
         type ServiceHandle;
         type Request;
-        #[cfg(target_os = "linux")]
         fn start_memstore_maintenance() -> bool;
-        #[cfg(target_os = "linux")]
         fn stop_memstore_maintenance() -> bool;
-        #[cfg(target_os = "linux")]
         fn submit_memstore_freeze(kind: MemstoreFreezeKind, proposed_scn: i64) -> FreezeSubmission;
-        #[cfg(target_os = "linux")]
         fn submit_local_freeze(generation: u64, log_stream: bool) -> FreezeSubmission;
         fn new_service_handle() -> Box<ServiceHandle>;
         fn prepare_service(self: &ServiceHandle, config: &RuntimeConfig) -> i32;

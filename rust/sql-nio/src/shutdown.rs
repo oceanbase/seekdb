@@ -146,10 +146,3 @@ pub fn wait_for_server_shutdown() -> io::Result<()> {
     crate::native_listener::stop_native_listener();
     Ok(())
 }
-
-pub(crate) fn await_server_shutdown() -> i32 {
-    match wait_for_server_shutdown() {
-        Ok(()) => 0,
-        Err(error) => error.raw_os_error().unwrap_or(libc::EIO),
-    }
-}

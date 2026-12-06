@@ -356,9 +356,6 @@ pub(crate) struct ConnStream {
     pipe: Arc<Pipe>,
 }
 impl ConnStream {
-    pub(crate) fn is_local(&self) -> bool {
-        true
-    }
     pub(crate) fn apply_tcp_keepalive(&self, _: TcpKeepaliveConfig) -> io::Result<()> {
         Ok(())
     }

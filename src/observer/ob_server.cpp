@@ -21,7 +21,6 @@
 #include "rust/config.h"
 #include "rust/config/config_checkers.h"
 #include <new>
-#include "rust/sql_nio.h"
 #include "rust/startup_config.h"
 #ifndef _WIN32
 #include <unistd.h>
@@ -587,15 +586,8 @@ ObServer::~ObServer()
   destroy();
 }
 
-int ObServer::configure_storage(const ObServerOptions &opts, bool native_lifecycle,
-                                bool &need_initialize)
+int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initialize)
 {
-  in_process_ = opts.in_process_;
-#ifdef __EMSCRIPTEN__
-  // Initialization itself starts background services. A partial initialization
-  // must stop them before destruction, even if start() never reaches serving.
-  has_stopped_ = false;
-#endif
   gctx_.set_embedded_mode(opts.embedded_);
   FLOG_INFO("[OBSERVER_NOTICE] start to init observer");
   DBA_STEP_RESET(server_start);
@@ -620,14 +612,6 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool native_lifecyc
     LOG_ERROR("init config failed", KR(ret));
   }
 
-  if (OB_SUCC(ret) && gctx_.is_embedded_mode() && !native_lifecycle) {
-    const int lease_error = oceanbase::nio::prepare_embedded_client_lease();
-    if (lease_error != 0) {
-      ret = OB_IO_ERROR;
-      LOG_ERROR("failed to open embedded client lease", KR(ret), K(lease_error));
-    }
-  }
-
   rust::String data_dir_for_init = config::data_dir();
   rust::String redo_dir_for_init = config::redo_dir();
   if (OB_FAIL(ret)) {
@@ -643,8 +627,7 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool native_lifecyc
   return ret;
 }
 
-int ObServer::initialize_storage_services(const ObServerOptions &opts, bool native_lifecycle,
-                                         bool need_initialize)
+int ObServer::initialize_storage_services(const ObServerOptions &opts, bool need_initialize)
 {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_INIT_BEGIN,
@@ -668,16 +651,10 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool nati
         LOG_ERROR("init sql expr static var !", KR(ret));
       } else if (OB_FAIL(ObPreProcessSysVars::init_sys_var(!need_initialize ? ObServerOptions::KeyValueArray() : opts.variables_))) {
         LOG_ERROR("init PreProcessing system variable failed !", KR(ret));
-      } else if (!native_lifecycle && OB_FAIL(ObBasicSessionInfo::init_sys_vars_cache_base_values())) {
-        LOG_ERROR("init session base values failed", KR(ret));
       }
     }
-    if (!native_lifecycle && FAILEDx(ObQueryRetryCtrl::init())) {
-      LOG_ERROR("init retry ctrl failed", KR(ret));
-    } else if (OB_FAIL(storage::mds::ObMdsEventBuffer::init())) {
+    if (FAILEDx(storage::mds::ObMdsEventBuffer::init())) {
       LOG_WARN("init MDS event buffer failed", KR(ret));
-    } else if (!native_lifecycle && OB_FAIL(init_loaddata_global_stat())) {
-      LOG_ERROR("init global load data stat map failed", KR(ret));
     } else if (OB_FAIL(init_pre_setting())) {
       LOG_ERROR("init pre setting failed", KR(ret));
     } else if (OB_FAIL(init_global_context())) {
@@ -711,9 +688,7 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool nati
     if (OB_FAIL(init_interrupt())) {
       LOG_ERROR("init interrupt failed", KR(ret));
     }
-    if (OB_SUCC(ret) && !native_lifecycle && OB_FAIL(init_fts())) {
-      LOG_ERROR("init fulltext parser data failed", KR(ret));
-    } else if (OB_FAIL(init_ob_service(need_initialize))) {
+    if (FAILEDx(init_ob_service(need_initialize))) {
       LOG_ERROR("init ob service failed", KR(ret));
     }
     if (OB_SUCC(ret) && OB_FAIL(init_local_management_service(need_initialize))) {
@@ -751,14 +726,8 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool nati
       LOG_ERROR("init server storage meta handler failed", KR(ret));
     } else if (OB_FAIL(init_server_runtime())) {
       LOG_ERROR("init server runtime failed", KR(ret));
-    } else if (!native_lifecycle && OB_FAIL(init_ddl_heart_beat_task_container())) {
-      LOG_ERROR("init ddl heart beat task container failed", KR(ret));
-    } else if (!native_lifecycle && OB_FAIL(init_redef_heart_beat_task())) {
-      LOG_ERROR("init redef heart beat task failed", KR(ret));
     } else if (OB_FAIL(init_refresh_cpu_frequency())) {
       LOG_ERROR("init refresh cpu frequency failed", KR(ret));
-    } else if (!native_lifecycle && OB_FAIL(ObOptStatManager::get_instance().init(&sql_proxy_))) {
-      LOG_ERROR("init opt stat manager failed", KR(ret));
     } else if (OB_FAIL(ObSysTaskStatMgr::get_instance().set_self_addr(self_addr_))) {
       LOG_ERROR("set sys task status self addr failed", KR(ret));
     } else if (OB_FAIL(ObTimerMonitor::get_instance().init())) {
@@ -778,45 +747,8 @@ int ObServer::initialize_storage_services(const ObServerOptions &opts, bool nati
   return ret;
 }
 
-int ObServer::init(const ObServerOptions &opts)
-{
-  sql::register_ddl_slice_store(this);
-  bool need_initialize = false;
-  int ret = configure_storage(opts, false, need_initialize);
-  if (OB_SUCC(ret) && OB_FAIL(initialize_storage_services(opts, false, need_initialize))) {
-  }
-  if (OB_FAIL(ret)) {
-    LOG_ERROR("[OBSERVER_NOTICE] fail to init observer", KR(ret));
-    LOG_DBA_FORCE_PRINT(DBA_ERROR, OB_SERVER_INIT_FAIL, ret,
-                        DBA_STEP_INC_INFO(server_start),
-                        "observer init fail. "
-                        "you may find solutions in previous error logs or seek help from official technicians.");
-#ifdef _WIN32
-    Sleep(3000);
-#endif
-    set_stop();
-    if (!in_process_) {
-      destroy();
-    }
-  } else {
-    FLOG_INFO("[OBSERVER_NOTICE] success to init observer",
-        "lib::g_runtime_enabled", lib::g_runtime_enabled);
-    LOG_DBA_INFO_V2(OB_SERVER_INIT_SUCCESS,
-                    DBA_STEP_INC_INFO(server_start),
-                    "observer init success.");
-  }
-  return ret;
-}
-
-
 void ObServer::destroy()
 {
-#ifdef __EMSCRIPTEN__
-  if (!has_destroy_ && !has_stopped_) {
-    set_stop();
-    (void)wait();
-  }
-#endif
   // observer.destroy() be called under two scenarios:
   // 1. main() exit
   // 2. ObServer destruction.
@@ -827,15 +759,11 @@ void ObServer::destroy()
   // Cause ObBackupInfo to lock the mutex that has been destroyed by itself, and finally trigger the core
   // This is essentially an implementation problem of repeated destruction of ObBackupInfo (or one of its members). ObServer also adds a layer of defense here.
   FLOG_INFO("[OBSERVER_NOTICE] destroy observer begin");
-  if (sql::ddl_slice_store() == this) {
-    sql::register_ddl_slice_store(nullptr);
-  }
 
   FLOG_INFO("begin to destroy config manager");
   FLOG_INFO("destroy config manager success");
 
   if (!has_destroy_ && has_stopped_) {
-
 
 
     FLOG_INFO("begin to destroy OB_LOGGER");
@@ -847,10 +775,6 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy task controller");
     FLOG_INFO("task controller destroyed");
 
-
-    FLOG_INFO("begin destroy signal handle");
-    signal_handle_.destroy();
-    FLOG_INFO("signal handle destroyed");
 
     FLOG_INFO("begin to destroy timer monitor");
     ObTimerMonitor::get_instance().destroy();
@@ -945,9 +869,6 @@ void ObServer::destroy()
     server_runtime_controller_.destroy();
     FLOG_INFO("server runtime destroyed");
 
-    FLOG_INFO("begin to destroy query retry ctrl");
-    ObQueryRetryCtrl::destroy();
-    FLOG_INFO("query retry ctrl destroy");
 
     FLOG_INFO("begin to destroy storage object mgr");
     OB_STORAGE_OBJECT_MGR.destroy();
@@ -980,7 +901,6 @@ void ObServer::destroy()
     ObClockGenerator::destroy();
     FLOG_INFO("clock generator destroyed");
 
-    deinit_fts();
 
     const int data_close_error = OB_SERVER_BLOCK_MGR.close_file();
     if (data_close_error != OB_SUCCESS) {
@@ -990,9 +910,6 @@ void ObServer::destroy()
     // Release local storage after all metadata users and their timers stop.
     local_store_.destroy();
 
-    if (!native_lifecycle_) {
-      oceanbase::nio::release_embedded_client_lease();
-    }
 
     has_destroy_ = true;
     FLOG_INFO("[OBSERVER_NOTICE] destroy observer end");
@@ -1099,129 +1016,6 @@ int ObServer::wait_for_storage()
 
   return ret;
 }
-
-int ObServer::start(bool serve_clients)
-{
-  int ret = OB_SUCCESS;
-  gctx_.status_ = SS_STARTING;
-  // begin to start a observer
-  FLOG_INFO("[OBSERVER_NOTICE] start observer begin");
-  LOG_DBA_INFO_V2(OB_SERVER_START_BEGIN,
-                  DBA_STEP_INC_INFO(server_start),
-                  "observer start begin.");
-
-    LOG_DBA_INFO_V2(OB_SERVER_INSTANCE_START_BEGIN,
-                    DBA_STEP_INC_INFO(server_start),
-                    "observer instance start begin.");
-
-    if (!in_process_) {
-      if (FAILEDx(signal_handle_.start())) {
-        LOG_ERROR("fail to start signal handler", KR(ret));
-      } else {
-        FLOG_INFO("success to start signal handler");
-      }
-    }
-    if (FAILEDx(recover_storage())) {
-    } else if (OB_FAIL(complete_catalog_bootstrap())) {
-    }
-    if (FAILEDx(ob_service_.start())) {
-      LOG_ERROR("fail to start oceanbase service", KR(ret));
-    } else {
-      FLOG_INFO("success to start oceanbase service");
-    }
-    if (FAILEDx(standby_module_->start())) {
-      LOG_ERROR("fail to start standby module", KR(ret));
-    }
-
-    // Do not reload component configuration after an earlier startup step
-    // failed.  The reload path assumes that every server module has been
-    // constructed and bound; on a failed bootstrap (for example, an invalid
-    // log-disk resource size) those service slots are intentionally empty.
-    if (OB_SUCC(ret)) {
-      if (FAILEDx(config_mgr_.reload_config())) {
-        LOG_ERROR("fail to reload configuration", KR(ret));
-      } else {
-        FLOG_INFO("success to reload configuration");
-      }
-    }
-
-    if (FAILEDx(ObTimerMonitor::get_instance().start())) {
-      LOG_ERROR("fail to start timer monitor", KR(ret));
-    } else {
-      FLOG_INFO("success to start timer monitor");
-    }
-
-    if (OB_SUCC(ret)) {
-      FLOG_INFO("[OBSERVER_NOTICE] server instance start succeed");
-      LOG_DBA_INFO_V2(OB_SERVER_INSTANCE_START_SUCCESS,
-                      DBA_STEP_INC_INFO(server_start),
-                      "observer instance start success.");
-      stop_ = false;
-      has_stopped_ = false;
-    } else {
-      LOG_DBA_ERROR_V2(OB_SERVER_INSTANCE_START_FAIL, ret,
-                       DBA_STEP_INC_INFO(server_start),
-                       "observer instance start fail. "
-                       "you may find solutions in previous error logs or seek help from official technicians.");
-    }
-    // this handler is only used to process tasks during startup. so it can be destroied here.
-    startup_accel_handler_.destroy();
-
-    // refresh server configure
-    //
-    if (FAILEDx(config_mgr_.got_version())) {
-      FLOG_WARN("fail to refresh server configure", KR(ret));
-    } else {
-      FLOG_INFO("success to refresh server configure");
-    }
-
-    if (FAILEDx(wait_for_storage())) {
-    }
-
-    if (OB_SUCC(ret) && serve_clients) {
-      const auto error = oceanbase::nio::start_native_listener(lib::use_ipv6(), get_cpu_count());
-      if (!error.empty()) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("failed to start SQL listener", KR(ret), "error", ObString(error.size(), error.data()));
-      } else {
-        const auto bound_tcp_port = oceanbase::nio::native_listener_port();
-        LOG_INFO("Rust SQL listener started", K(bound_tcp_port));
-      }
-    }
-
-    if (OB_SUCC(ret) && serve_clients && OB_FAIL(standby_module_->start_listener())) {
-      LOG_ERROR("fail to start standby gRPC service", KR(ret));
-    }
-
-  int64_t start_service_time = ObTimeUtility::current_time();
-  if (OB_FAIL(ret)) {
-    LOG_ERROR("failure occurs, stop observer startup", KR(ret));
-    LOG_DBA_FORCE_PRINT(DBA_ERROR, OB_SERVER_START_FAIL, ret,
-                        DBA_STEP_INC_INFO(server_start),
-                        "observer start fail, the stop status is ", stop_, ". "
-                        "you may find solutions in previous error logs or seek help from official technicians.");
-
-    // Return the startup error to inner_main.  wait() terminates the process
-    // with _Exit(0), which would turn a failed bootstrap into a false success.
-    set_stop();
-  } else if (!stop_) {
-    GCTX.status_ = SS_SERVING;
-    GCTX.start_service_time_ = start_service_time;
-    FLOG_INFO("[OBSERVER_NOTICE] observer start service", "start_service_time", GCTX.start_service_time_);
-    LOG_DBA_INFO_V2(OB_SERVER_START_SUCCESS,
-                    DBA_STEP_INC_INFO(server_start),
-                    "observer start success.");
-  } else {
-    FLOG_INFO("[OBSERVER_NOTICE] observer is set to stop", KR(ret), K_(stop));
-    LOG_DBA_FORCE_PRINT(DBA_ERROR, OB_SERVER_START_FAIL, ret,
-                        DBA_STEP_INC_INFO(server_start),
-                        "observer start fail, the stop status is ", stop_, ". "
-                        "you may find solutions in previous error logs or seek help from official technicians.");
-  }
-
-  return ret;
-}
-
 
 int ObServer::initialize_server_runtime()
 {
@@ -1351,33 +1145,16 @@ int ObServer::check_if_timezone_usable()
   FLOG_INFO("check if timezone usable", KR(ret), K(stop_), K(timezone_usable));
   return ret;
 }
-void ObServer::prepare_stop()
-{
-  // reserve some time to switch leader
-  ob_usleep(5 * 1000 * 1000);
-}
-
 bool ObServer::is_stopped()
 {
   return stop_;
 }
 
-void ObServer::stop_sql_listener()
-{
-  oceanbase::nio::stop_native_listener();
-}
-
 void ObServer::set_stop()
 {
-  if (!native_lifecycle_) {
-    stop_sql_listener();
-  }
   stop_ = true;
   ob_service_.set_stop();
   gctx_.status_ = SS_STOPPING;
-  if (!in_process_) {
-    oceanbase::nio::request_server_shutdown();
-  }
   FLOG_INFO("[OBSERVER_NOTICE] observer is setted to stop");
 }
 
@@ -1388,9 +1165,6 @@ int ObServer::stop()
   FLOG_INFO("[OBSERVER_NOTICE] stop observer begin");
   LOG_DBA_INFO_V2(OB_SERVER_STOP_BEGIN, "observer stop begin.");
 
-  if (in_process_ && mods_ddl_service_launcher_ != nullptr) {
-    mods_ddl_service_launcher_->deactivate();
-  }
 
 #ifndef __EMSCRIPTEN__
   FLOG_INFO("begin to stop OB_LOGGER");
@@ -1404,20 +1178,9 @@ int ObServer::stop()
   FLOG_INFO("begin to stop config manager");
   FLOG_INFO("stop config manager success");
 
-    FLOG_INFO("begin stop signal handle");
-    signal_handle_.stop();
-    FLOG_INFO("stop signal handle success");
-
     FLOG_INFO("begin to stop GDS");
     GDS.stop();
     FLOG_INFO("GDS stopped");
-
-    FLOG_INFO("begin to sql nio stop");
-    if (!native_lifecycle_) {
-      stop_sql_listener();
-    }
-    FLOG_INFO("sql nio stopped");
-
 
     FLOG_INFO("begin to stop storage object mgr");
     OB_STORAGE_OBJECT_MGR.stop();
@@ -1519,44 +1282,6 @@ int ObServer::stop()
   return ret;
 }
 
-
-int ObServer::wait()
-{
-  int ret = OB_SUCCESS;
-  FLOG_INFO("[OBSERVER_NOTICE] wait observer begin");
-  LOG_DBA_INFO_V2(OB_SERVER_WAIT_BEGIN, "observer process wait begin.");
-  // wait for stop flag
-#ifdef __EMSCRIPTEN__
-  // The host owns the Worker lifetime. File-lock client monitoring and _Exit
-  // would kill unrelated callbacks and prevent the host from observing close.
-  while (!stop_) {
-    ob_usleep(10 * 1000);
-  }
-  if (!has_stopped_) {
-    ret = stop();
-    // stop() has joined the SQL/module threads. The log writer must also exit
-    // before destroy releases its ring buffer.
-    OB_LOGGER.wait();
-  }
-  return ret;
-#else
-
-  FLOG_INFO("begin to wait observer setted to stop");
-  if (!in_process_) {
-    const int shutdown = oceanbase::nio::await_server_shutdown();
-    if (shutdown != 0) {
-      LOG_ERROR("failed to wait for shutdown signal", K(shutdown));
-      return OB_ERR_UNEXPECTED;
-    } else if (!stop_) {
-      set_stop();
-    }
-  }
-  while (OB_SUCC(ret) && !stop_) {
-    SLEEP(3);
-  }
-  return stop();
-#endif
-}
 
 int ObServer::init_tz_info_mgr()
 {
@@ -1808,34 +1533,6 @@ int ObServer::init_interrupt()
   }
   return ret;
 }
-
-int ObServer::init_fts()
-{
-  int ret = ObFTParseData::init_global();
-  if (OB_SUCC(ret)) {
-    LOG_INFO("fulltext parser data initialized");
-  }
-  return ret;
-}
-
-void ObServer::deinit_fts()
-{
-  ObFTParseData::deinit_global();
-  LOG_INFO("fulltext parser data deinitialized");
-}
-
-int ObServer::init_loaddata_global_stat()
-{
-  int ret = OB_SUCCESS;
-  ObGlobalLoadDataStatMap *map = ObGlobalLoadDataStatMap::getInstance();
-  if (OB_ISNULL(map)) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-    LOG_ERROR("fail allocate load data map for status", KR(ret));
-  } else if (OB_FAIL(map->init())) {
-  }
-  return ret;
-}
-
 
 int ObServer::init_server_runtime()
 {
@@ -2210,22 +1907,6 @@ int ObServer::refresh_cpu_frequency()
   return ret;
 }
 
-int ObServer::init_redef_heart_beat_task()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(redef_table_heart_beat_task_.init(server_gtimer_))) {
-  }
-  return ret;
-}
-
-int ObServer::init_ddl_heart_beat_task_container()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(OB_DDL_HEART_BEAT_TASK_CONTAINER.init())) {
-  }
-  return ret;
-}
-
 int ObServer::init_refresh_cpu_frequency()
 {
   int ret = OB_SUCCESS;
@@ -2329,12 +2010,12 @@ int32_t EngineRuntime::open(const EngineOptions &options) noexcept
     OB_LOGGER.set_new_file_info(observer::ObServerUtils::build_syslog_file_info());
     OB_LOGGER.set_file_name("log/seekdb.log", false);
     ObWarningBuffer::set_warn_log_on(true);
-    engine.native_lifecycle_ = true;
     engine.gctx_.status_ = SS_STARTING;
     bool empty_storage = false;
-    if (OB_FAIL(engine.configure_storage(settings, true, empty_storage))) {
-    } else if (OB_FAIL(engine.initialize_storage_services(settings, true, empty_storage))) {
+    if (OB_FAIL(engine.configure_storage(settings, empty_storage))) {
+    } else if (OB_FAIL(engine.initialize_storage_services(settings, empty_storage))) {
     } else {
+      engine.gctx_.status_ = SS_STARTING;
       state_->phase = State::Phase::Open;
     }
   }

@@ -47,15 +47,6 @@ impl From<UnixStream> for Stream {
 }
 
 impl Stream {
-    pub(crate) fn is_local(&self) -> bool {
-        match self {
-            Stream::Tcp(_) => false,
-            #[cfg(unix)]
-            Stream::Unix(_) => true,
-            #[cfg(windows)]
-            Stream::Pipe(_) => true,
-        }
-    }
 
     pub(crate) fn apply_tcp_keepalive(&self, config: TcpKeepaliveConfig) -> std::io::Result<()> {
         let Stream::Tcp(stream) = self else {

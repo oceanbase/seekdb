@@ -57,7 +57,6 @@
 #include "share/ob_schema_status_proxy.h"
 
 
-#include "observer/ob_signal_handle.h"
 #include "observer/ob_internal_table_refresh_adapter.h"
 #include "observer/ob_ls_runtime_adapter.h"
 #include "observer/ob_service.h"
@@ -240,17 +239,10 @@ public:
   static ObServer &get_instance();
 
 public:
-  int init(const ObServerOptions &opts);
   const storage_io::ServiceHandle &io_service() const { return *io_service_; }
   int validate_io_threads();
   void destroy();
 
-  // Start OceanBase server, this function is blocked after invoking
-  // until the server itself stops it.
-  int start(bool serve_clients = true);
-  int wait();
-  void prepare_stop();
-  void set_stop();
   bool is_stopped();
   int wait_until_refreshed(
       int64_t abs_timeout_us) override;
@@ -284,8 +276,8 @@ public:
   int64_t get_start_time() const { return start_time_; }
 private:
   friend class storage_io::EngineRuntime;
+  void set_stop();
   int stop();
-  void stop_sql_listener();
 
 private:
   ObServer();
@@ -298,13 +290,12 @@ private:
   int init_config_module();
   int init_tz_info_mgr();
   int init_pre_setting();
-  int configure_storage(const ObServerOptions &opts, bool native_lifecycle, bool &need_initialize);
-  int initialize_storage_services(const ObServerOptions &opts, bool native_lifecycle, bool need_initialize);
+  int configure_storage(const ObServerOptions &opts, bool &need_initialize);
+  int initialize_storage_services(const ObServerOptions &opts, bool need_initialize);
   int recover_storage();
   int complete_catalog_bootstrap();
   int wait_for_storage();
   int init_interrupt();
-  int init_fts();
   int init_server_runtime();
   int init_sql_proxy();
   int init_io();
@@ -320,11 +311,8 @@ private:
   int init_px_target_mgr();
   int init_storage();
   int init_tx_data_cache();
-  int init_loaddata_global_stat();
   int init_bandwidth_throttle();
   int refresh_cpu_frequency();
-  int init_redef_heart_beat_task();
-  int init_ddl_heart_beat_task_container();
   int init_refresh_cpu_frequency();
   int set_running_mode();
   int initialize_server_runtime();
@@ -332,12 +320,10 @@ private:
   int check_if_schema_ready();
   int check_if_timezone_usable();
   int parse_mode();
-  void deinit_fts();
 
 private:
   class StandbyHostAdapter;
 
-  ObSignalHandle signal_handle_;
   // gctx, aka global context, stores pointers to objects or services
   // which should share with all, or in part, of classes using in
   // observer. The whole pointers stored in gctx wouldn't be changed
@@ -351,13 +337,6 @@ private:
   bool need_bootstrap_;
   volatile bool has_stopped_;
   bool has_destroy_;
-  bool in_process_ = false;
-  bool native_lifecycle_ = false;
-#ifdef _WIN32
-  HANDLE clients_h_ = INVALID_HANDLE_VALUE;
-#elif !defined(__linux__) || defined(__ANDROID__)
-  int clients_fd_ = -1;
-#endif
 
 
   common::ObMySQLProxy sql_proxy_;
@@ -409,7 +388,6 @@ private:
   int64_t warm_up_start_time_;
   common::ObMysqlRandom scramble_rand_;
   common::ObTimer server_gtimer_;
-  ObRedefTableHeartBeatTask redef_table_heart_beat_task_;
   ObRefreshCpuFreqTimeTask refresh_cpu_frequency_task_;
   blocksstable::ObStorageEnv storage_env_;
   share::ObSchemaStatusProxy schema_status_proxy_;
