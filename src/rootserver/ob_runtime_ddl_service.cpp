@@ -477,16 +477,12 @@ int finish_runtime_catalog(const RuntimeBootstrapCatalog &catalog, ObMultiVersio
 }
 
 int stage_native_create_table(table_access::EngineStatement &statement,
-    const sql::binding::NativeCreateTable &request, ObLocalManagementService &management)
+    const sql::binding::NativeCreateTable &request, uint64_t object_id, uint64_t tablet_id,
+    ObLocalManagementService &management)
 {
   using sql::binding::NativeColumnType;
   auto &versions = management.get_schema_service();
-  auto *schema_service = versions.get_schema_service();
-  if (schema_service == nullptr) {
-    return OB_NOT_INIT;
-  }
   int ret = OB_SUCCESS;
-  uint64_t object_id = OB_INVALID_ID;
   int64_t version = OB_INVALID_VERSION;
   ObArenaAllocator arena("NativeCreate");
   ObTableSchema schema(&arena);
@@ -497,10 +493,10 @@ int stage_native_create_table(table_access::EngineStatement &statement,
   // Rust checked this database inside the same catalog version revalidated
   // under the outer serialization lock before reaching the physical writer.
   if (OB_FAIL(versions.get_runtime_schema_guard(guard))) {
-  } else if (OB_FAIL(schema_service->fetch_new_table_id(object_id))) {
   } else if (OB_FAIL(versions.gen_new_schema_version(version))) {
   } else {
     schema.set_table_id(object_id);
+    schema.set_tablet_id(ObTabletID(tablet_id));
     schema.set_schema_version(version);
     schema.set_database_id(request.database_id);
     schema.set_define_user_id(request.user_id);
@@ -540,9 +536,7 @@ int stage_native_create_table(table_access::EngineStatement &statement,
       ret = schema.add_column(column);
     }
   }
-  auto &ddl = management.get_ddl_service();
-  if (OB_SUCC(ret) && OB_FAIL(ddl.generate_tablet_id(schema, nullptr))) {
-  } else if (OB_SUCC(ret) && OB_FAIL(schema.check_valid(true))) {
+  if (OB_SUCC(ret) && OB_FAIL(schema.check_valid(true))) {
   }
   ObSEArray<ObTableSchema, 8> catalog_schemas;
   const uint64_t ids[] = {
@@ -792,10 +786,11 @@ int ObRuntimeDDLService::update_special_runtime_sys_var(
 
 namespace oceanbase::sql::binding
 {
-int32_t stage_native_table(table_access::EngineStatement &statement, const NativeCreateTable &request) noexcept
+int32_t stage_native_table(table_access::EngineStatement &statement, const NativeCreateTable &request,
+    uint64_t id, uint64_t tablet) noexcept
 {
   auto *management = share::server_service<rootserver::ObLocalManagementService>();
   return management == nullptr ? common::OB_NOT_INIT
-      : rootserver::stage_native_create_table(statement, request, *management);
+      : rootserver::stage_native_create_table(statement, request, id, tablet, *management);
 }
 } // namespace oceanbase::sql::binding

@@ -42,7 +42,8 @@ pub(crate) fn persist_native_table(request: &NativeCreateTable, deadline: i64) -
     let work = || {
         let mut transaction = table_access::WriteTransaction::begin(deadline)?;
         let mut statement = transaction.savepoint_statement()?;
-        let code = stage_native_table(table_access::point_adapter::statement(&mut statement), request);
+        let (id, tablet) = table_access::catalog::reserve_relation_ids(&mut statement.as_storage())?;
+        let code = stage_native_table(table_access::point_adapter::statement(&mut statement), request, id, tablet);
         statement.finish(code == 0)?;
         if code != 0 {
             return Err(table_access::Error::Engine(code));

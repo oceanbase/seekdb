@@ -21,6 +21,48 @@ use crate::{
 
 use std::collections::HashMap;
 
+/// Reserve the identifiers for one unpartitioned relation in its catalog transaction.
+pub fn reserve_relation_ids(statement: &mut Statement<'_>) -> Result<(u64, u64)> {
+    let table = CatalogTable::SystemStatistics;
+    let version = statement.reader().get_key(
+        CatalogTable::TableDefinitions,
+        PrimaryKey::Integer(table as i64),
+        &["schema_version"],
+        |row| row.integer(0)?.ok_or(Error::NullValue),
+    )?.ok_or(Error::InvalidData)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .ok().and_then(|elapsed| i64::try_from(elapsed.as_micros()).ok())
+        .ok_or(Error::InvalidData)?;
+    let allocate = |statement: &mut Statement<'_>, name: &[u8]| -> Result<u64> {
+        let (value, data_type, info, created, modified) = statement.reader().get(
+            table, name, &["value", "data_type", "info", "gmt_create", "gmt_modified"],
+            |row| Ok((
+                row.bytes(0)?.ok_or(Error::NullValue)?.to_vec(),
+                row.integer(1)?.ok_or(Error::NullValue)?,
+                row.bytes(2)?.map(<[u8]>::to_vec),
+                row.timestamp_micros(3)?, row.timestamp_micros(4)?,
+            )),
+        )?.ok_or(Error::InvalidData)?;
+        let id = std::str::from_utf8(&value).ok().and_then(|text| text.parse::<u64>().ok())
+            .and_then(|previous| previous.checked_add(1)).filter(|id| *id <= i64::MAX as u64)
+            .ok_or(Error::InvalidData)?;
+        let updated = id.to_string();
+        let timestamp = |value: Option<i64>| value.map_or(FieldValue::Null, FieldValue::TimestampMicros);
+        statement.update_tuple(table, version, [
+            ("name", FieldValue::Bytes(name), FieldValue::Bytes(name)),
+            ("data_type", FieldValue::Integer(data_type), FieldValue::Integer(data_type)),
+            ("value", FieldValue::Bytes(&value), FieldValue::Bytes(updated.as_bytes())),
+            ("info", info.as_deref().map_or(FieldValue::Null, FieldValue::Bytes),
+                     info.as_deref().map_or(FieldValue::Null, FieldValue::Bytes)),
+            ("gmt_create", timestamp(created), timestamp(created)),
+            ("gmt_modified", timestamp(modified), FieldValue::TimestampMicros(now)),
+        ])?;
+        Ok(id)
+    };
+    Ok((allocate(statement, b"ob_max_used_object_id")?,
+        allocate(statement, b"ob_max_used_non_primary_key_table_tablet_id")?))
+}
+
 /// Read a persisted tablet mapping using the caller's transaction and snapshot.
 pub fn mapped_table(statement: &ReadStatement<'_>, tablet: i64) -> Result<Option<u64>> {
     statement.get_key(

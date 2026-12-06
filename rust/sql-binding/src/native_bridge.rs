@@ -523,7 +523,7 @@ pub(crate) mod ffi {
         type EngineStatement = table_access::point_adapter::EngineStatement;
         type NativeScanRow;
         fn publish_native_table(request: &NativeCreateTable) -> i32;
-        fn stage_native_table(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable) -> i32;
+        fn stage_native_table(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable, id: u64, tablet: u64) -> i32;
         fn insert_native_point(
             statement: Pin<&mut EngineStatement>,
             table_id: u64,
