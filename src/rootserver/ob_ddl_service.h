@@ -92,7 +92,6 @@ class ObRuntimeDDLService;
 class ObDDLSQLTransaction;
 //class ObFreezeInfoManager;
 class ObSnapshotInfoManager;
-struct ObTruncateInfoService;
 class ObPLDDLService;
 class ObDDLService : public query::ObIAuxIndexSchemaChecker
 {
@@ -770,16 +769,6 @@ private:
   static const int64_t WAIT_ELECT_LEADER_TIMEOUT_US = 120 * 1000 * 1000;  // 120s
   static const int64_t REFRESH_SCHEMA_INTERVAL_US = 500 * 1000;              //500ms
 
-  enum UpdateGlobalIndexOpType
-  {
-    WRITE_TRUNCATE_INFO = 0,
-    DROP_AND_CREATE_INDEX = 1, // mysql mode with update global indexes
-    MARK_INDEX_UNUSABLE = 2, // mysql mode without update global indexes
-    MAX_OP_TYPE
-  };
-  const char *op_type_to_str(const UpdateGlobalIndexOpType &op_type);
-
-
   int retry_to_refresh_schema_(ObArray<uint64_t> &batch_ids,
                                common::ObIArray<share::schema::ObTableSchema> *table_schemas);
   int retry_to_get_schema_version_(const ObRefreshSchemaStatus &schema_status, int64_t &schema_version);
@@ -808,27 +797,6 @@ private:
       const uint64_t data_format_version,
       obcall::ObAlterTableRes &res,
       ObIArray<ObDDLTaskRecord> &ddl_tasks);
-  int decide_global_index_suggest_op_type_(
-    const obcall::ObAlterTableArg &arg,
-    const uint64_t data_format_version,
-    const share::schema::ObTableSchema &orig_table_schema,
-    const ObIArray<ObAuxTableMetaInfo> &simple_index_infos,
-    ObSchemaGetterGuard &schema_guard,
-    ObTruncateInfoService &truncate_service,
-    UpdateGlobalIndexOpType &op_type);
-  int decide_global_index_op_type_by_index_(
-    const share::schema::ObTableSchema &new_index_table_schema,
-    ObTruncateInfoService &truncate_service,
-    const UpdateGlobalIndexOpType &suggest_op_type,
-    UpdateGlobalIndexOpType &op_type);
-  int check_could_write_truncate_info_(
-    const obcall::ObAlterTableArg &arg,
-    const uint64_t data_format_version,
-    const share::schema::ObTableSchema &orig_table_schema,
-    const ObIArray<ObAuxTableMetaInfo> &simple_index_infos,
-    ObSchemaGetterGuard &schema_guard,
-    ObTruncateInfoService &truncate_service,
-    bool &check_could_write_truncate_info);
   // this function will discarded later since an index could not drop directly
   int drop_directly_and_create_index_schema_(share::schema::ObSchemaGetterGuard &schema_guard,
                                              const share::schema::ObTableSchema &data_table_schema,

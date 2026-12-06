@@ -146,7 +146,6 @@ ROOTSERVER_UNITY_GROUPS = [
             "src/rootserver/ddl/ob_table_helper.cpp",
             "src/rootserver/ddl/ob_create_table_like_helper.cpp",
             "src/rootserver/pl_ddl/ob_pl_ddl_service.cpp",
-            "src/rootserver/truncate_info/ob_truncate_info_service.cpp",
         ],
     ),
 ]

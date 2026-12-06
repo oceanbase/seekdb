@@ -1693,13 +1693,6 @@
   edit_level: DYNAMIC_EFFECTIVE
   description: "Enable topn runtime filter."
 
-- name: _ob_enable_truncate_partition_preserve_global_index
-  type: BOOL
-  default: "False"
-  section: OBSERVER
-  edit_level: DYNAMIC_EFFECTIVE
-  description: "Specifies Whether to allow global indexes to be preserved when truncating/dropping the main table partition."
-
 - name: _px_worker_share_plan_enabled
   type: BOOL
   default: "True"

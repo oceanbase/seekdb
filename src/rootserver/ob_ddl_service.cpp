@@ -62,8 +62,6 @@
 #include "storage/tablelock/ob_lock_inner_connection_util.h"
 #include "storage/compaction/ob_compaction_schedule_util.h"
 #include "sql/resolver/ddl/ob_vec_index_builder_util.h"
-#include "rootserver/truncate_info/ob_truncate_info_service.h"
-#include "share/truncate_info/ob_truncate_info_util.h"
 #include "storage/tablet/ob_tablet_binding_helper.h"
 #include "rootserver/ob_alter_table_constraint_checker.h"
 #include "rootserver/ob_domain_index_builder_util.h"
@@ -10510,8 +10508,6 @@ int ObDDLService::update_global_index(ObAlterTableArg &arg,
   int ret = OB_SUCCESS;
   ObSEArray<ObAuxTableMetaInfo, 16> simple_index_infos;
   ObSchemaGetterGuard schema_guard;
-  UpdateGlobalIndexOpType suggest_op_type = MAX_OP_TYPE;
-  const uint64_t data_table_id = orig_table_schema.get_table_id();
   if (obcall::ObAlterTableArg::DROP_PARTITION == arg.alter_part_type_
       || obcall::ObAlterTableArg::DROP_SUB_PARTITION == arg.alter_part_type_
       || obcall::ObAlterTableArg::TRUNCATE_SUB_PARTITION == arg.alter_part_type_
@@ -10521,196 +10517,42 @@ int ObDDLService::update_global_index(ObAlterTableArg &arg,
     } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(orig_table_schema.get_simple_index_infos(simple_index_infos))) {
     } else {
-      SMART_VARS_2((ObTableSchema, new_index_table_schema), (ObTruncateInfoService, truncate_service, arg, orig_table_schema)) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {
-        const uint64_t index_table_id = simple_index_infos.at(i).table_id_;
-        const ObTableSchema *index_table_schema = nullptr;
-        UpdateGlobalIndexOpType op_type = MAX_OP_TYPE;
-        new_index_table_schema.reset();
-        if (OB_FAIL(schema_guard.get_table_schema( index_table_id, index_table_schema))) {
-        } else if (OB_ISNULL(index_table_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (index_table_schema->is_unavailable_index()) {
+      SMART_VAR(ObTableSchema, new_index_table_schema) {
+        for (int64_t i = 0; OB_SUCC(ret) && i < simple_index_infos.count(); ++i) {
+          const uint64_t index_table_id = simple_index_infos.at(i).table_id_;
+          const ObTableSchema *index_table_schema = nullptr;
+          new_index_table_schema.reset();
+          if (OB_FAIL(schema_guard.get_table_schema(index_table_id, index_table_schema))) {
+          } else if (OB_ISNULL(index_table_schema)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (index_table_schema->is_unavailable_index()) {
             ret = OB_NOT_SUPPORTED;
             LOG_USER_ERROR(OB_NOT_SUPPORTED, "drop/truncate partition before finishing index build ");
-        } else if (!index_table_schema->can_read_index()) {
-          // If the index is not available, the partition operation will not do any intervention
-        } else if (!index_table_schema->is_global_index_table()) {
-          // do nothing
-        } else if (OB_FAIL(new_index_table_schema.assign(*index_table_schema))) {
-        } else if (MAX_OP_TYPE == suggest_op_type && OB_FAIL(decide_global_index_suggest_op_type_(
-                   arg, data_format_version, orig_table_schema,
-                   simple_index_infos, schema_guard, truncate_service, suggest_op_type))) { // only init once
-        } else if (OB_FAIL(decide_global_index_op_type_by_index_(new_index_table_schema,
-                  truncate_service, suggest_op_type, op_type))) {
-        } else if (OB_UNLIKELY(op_type >= MAX_OP_TYPE || op_type < WRITE_TRUNCATE_INFO)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (WRITE_TRUNCATE_INFO == op_type) {
-          // truncate_service will be inited in func decide_global_index_suggest_op_type_()
-          if (OB_FAIL(truncate_service.execute(trans, ddl_operator, new_index_table_schema))) {
-          }
-        } else if (MARK_INDEX_UNUSABLE == op_type) {
-          if (OB_FAIL(make_index_unusable_(arg.allocator_, trans, ddl_operator, orig_table_schema, *index_table_schema,
-                                           new_index_table_schema, ddl_tasks, res.ddl_res_array_))) {
-          }
-        } else if (DROP_AND_CREATE_INDEX == op_type) {
-          if (OB_FAIL(drop_and_create_index_schema_(arg, schema_guard, trans, ddl_operator, orig_table_schema,
-                                                     *index_table_schema, data_format_version, new_index_table_schema,
-                                                     ddl_tasks, res.ddl_res_array_))) {
-          }
-          if (OB_SUCC(ret) && arg.is_update_global_indexes_) {
-            ObSArray<obcall::ObIndexArg *> &index_arg_list = arg.index_arg_list_;
-            obcall::ObCreateIndexArg *create_index_arg = nullptr;
-            if (OB_FAIL(prepare_create_index_arg_(arg.allocator_, new_index_table_schema,
-                                                  ObIndexArg::REBUILD_INDEX, create_index_arg))) {
-            } else if (OB_FAIL(index_arg_list.push_back(create_index_arg))) {
+          } else if (!index_table_schema->can_read_index()) {
+            // If the index is not available, the partition operation will not do any intervention
+          } else if (!index_table_schema->is_global_index_table()) {
+            // do nothing
+          } else if (OB_FAIL(new_index_table_schema.assign(*index_table_schema))) {
+          } else if (!arg.is_update_global_indexes_) {
+            if (OB_FAIL(make_index_unusable_(arg.allocator_, trans, ddl_operator, orig_table_schema, *index_table_schema,
+                                             new_index_table_schema, ddl_tasks, res.ddl_res_array_))) {
+            }
+          } else {
+            if (OB_FAIL(drop_and_create_index_schema_(arg, schema_guard, trans, ddl_operator, orig_table_schema,
+                                                       *index_table_schema, data_format_version, new_index_table_schema,
+                                                       ddl_tasks, res.ddl_res_array_))) {
+            }
+            if (OB_SUCC(ret)) {
+              ObSArray<obcall::ObIndexArg *> &index_arg_list = arg.index_arg_list_;
+              obcall::ObCreateIndexArg *create_index_arg = nullptr;
+              if (OB_FAIL(prepare_create_index_arg_(arg.allocator_, new_index_table_schema,
+                                                    ObIndexArg::REBUILD_INDEX, create_index_arg))) {
+              } else if (OB_FAIL(index_arg_list.push_back(create_index_arg))) {
+              }
             }
           }
-        } else {
-          ret = OB_ERR_UNEXPECTED;
-        }
-      } // for
-      }// end smart var
-    }
-  }
-  return ret;
-}
-
-const static char * UpdateGlobalIndexOpStr[] = {
-    "WRITE_TRUNCATE_INFO",
-    "DROP_AND_CREATE_INDEX",
-    "MARK_INDEX_UNUSABLE"
-};
-
-const char *ObDDLService::op_type_to_str(const UpdateGlobalIndexOpType &op_type)
-{
-  STATIC_ASSERT(static_cast<int64_t>(MAX_OP_TYPE) == ARRAYSIZEOF(UpdateGlobalIndexOpStr), "op type str len is mismatch");
-  const char *str = "";
-  if (op_type >= WRITE_TRUNCATE_INFO && op_type < MAX_OP_TYPE) {
-    str = UpdateGlobalIndexOpStr[op_type];
-  } else {
-    str = "invalid_op_type";
-  }
-  return str;
-}
-
-int ObDDLService::decide_global_index_suggest_op_type_(
-  const obcall::ObAlterTableArg &arg,
-  const uint64_t data_format_version,
-  const share::schema::ObTableSchema &orig_table_schema,
-  const ObIArray<ObAuxTableMetaInfo> &simple_index_infos,
-  ObSchemaGetterGuard &schema_guard,
-  ObTruncateInfoService &truncate_service,
-  UpdateGlobalIndexOpType &suggest_op_type)
-{
-  int ret = OB_SUCCESS;
-  suggest_op_type = MAX_OP_TYPE;
-  bool check_could_write_truncate_info = false;
-  if (arg.is_update_global_indexes_) {
-    if (OB_FAIL(check_could_write_truncate_info_(arg, data_format_version,
-        orig_table_schema, simple_index_infos, schema_guard, truncate_service, check_could_write_truncate_info))) {
-    } else if (check_could_write_truncate_info) {
-      suggest_op_type = WRITE_TRUNCATE_INFO;
-    } else {
-      suggest_op_type = DROP_AND_CREATE_INDEX;
-    }
-  } else { // arg.is_update_global_indexes_ = false
-    suggest_op_type = MARK_INDEX_UNUSABLE;
-  }
-  if (OB_SUCC(ret)) {
-    LOG_INFO("decide global inedx op", KR(ret), K(data_format_version),
-      "suggest_op_type", op_type_to_str(suggest_op_type), K(arg.is_update_global_indexes_));
-  }
-  return ret;
-}
-
-int ObDDLService::decide_global_index_op_type_by_index_(
-    const share::schema::ObTableSchema &index_table_schema,
-    ObTruncateInfoService &truncate_service,
-    const UpdateGlobalIndexOpType &suggest_op_type,
-    UpdateGlobalIndexOpType &op_type)
-{
-  int ret = OB_SUCCESS;
-  const uint64_t index_table_id = index_table_schema.get_table_id();
-  if (WRITE_TRUNCATE_INFO == suggest_op_type) {
-    bool stored_ref_columns = false;
-    if (!index_table_schema.should_not_validate_data_index_ckm() // except fts / spatial / vector index
-        && OB_FAIL(truncate_service.check_stored_ref_columns_for_index(index_table_schema, stored_ref_columns))) {
-    } else if (stored_ref_columns) {
-      op_type = WRITE_TRUNCATE_INFO;
-    } else {
-      op_type = DROP_AND_CREATE_INDEX;
-      LOG_INFO("[TRUNCATE INFO]not stored ref columns in index, can not write truncate info", KR(ret),
-        K(index_table_id), K(op_type));
-    }
-  } else {
-    op_type = suggest_op_type;
-  }
-  return ret;
-}
-
-int ObDDLService::check_could_write_truncate_info_(
-    const obcall::ObAlterTableArg &arg,
-    const uint64_t data_format_version,
-    const share::schema::ObTableSchema &orig_table_schema,
-    const ObIArray<ObAuxTableMetaInfo> &simple_index_infos,
-    ObSchemaGetterGuard &schema_guard,
-    ObTruncateInfoService &truncate_service,
-    bool &check_could_write_truncate_info)
-{
-  int ret = OB_SUCCESS;
-  check_could_write_truncate_info = false;
-  bool enable_preserve_index = false;
-  bool only_ref_columns = false;
-  const ObPartitionOption &part_option = orig_table_schema.get_part_option();
-  const ObSubPartitionOption &sub_part_option = orig_table_schema.get_sub_part_option();
-  if (!arg.is_update_global_indexes_) {
-  } else {
-    {
-      if (!config::_ob_enable_truncate_partition_preserve_global_index()) {
-        enable_preserve_index = false;
-        LOG_INFO("_ob_enable_truncate_partition_preserve_global_index is false, need rebuild global index when truncate partition", KR(ret));
-      } else {
-        enable_preserve_index = true;
-      }
-    }
-    if (OB_FAIL(ret) || !enable_preserve_index) {
-    } else if (ObTruncateInfoUtil::could_write_truncate_info_part_type(
-          arg.alter_part_type_,
-          part_option.get_part_func_type(),
-          sub_part_option.get_part_func_type())) {
-      bool exist_global_index = false;
-      for (int64_t idx = 0; OB_SUCC(ret) && idx < simple_index_infos.count(); ++idx) {
-        const ObTableSchema *index_table_schema = nullptr;
-        const uint64_t index_id = simple_index_infos.at(idx).table_id_;
-        if (OB_FAIL(schema_guard.get_table_schema( index_id, index_table_schema))) {
-        } else if (OB_ISNULL(index_table_schema)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else {
-          exist_global_index = true;
-          break;
-        }
-      } // for
-      if (OB_FAIL(ret) || !exist_global_index) {
-      } else if (OB_ISNULL(sql_proxy_)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(truncate_service.init(*sql_proxy_))) {
-      } else if (OB_FAIL(truncate_service.check_only_have_ref_columns(arg.alter_part_type_, only_ref_columns))) {
-      } else if (only_ref_columns) {
-        check_could_write_truncate_info = true;
-        LOG_INFO("write truncate info to update global index", KR(ret), K(part_option), K(sub_part_option),
-          "data_table_id", orig_table_schema.get_table_id());
-      } else {
-        LOG_TRACE("expr part key is not allowed to write truncate info", KR(ret),
-          "data_table_id", orig_table_schema.get_table_id(),
-          "alter_part_type", arg.alter_part_type_,
-          K(only_ref_columns));
-      }
-    } else {
-      LOG_TRACE("part func type is not allowed to write truncate info", KR(ret),
-        "data_table_id", orig_table_schema.get_table_id(),
-        "alter_part_type", arg.alter_part_type_,
-        K(part_option), K(sub_part_option), K(check_could_write_truncate_info));
+        } // for
+      } // SMART_VAR
     }
   }
   return ret;

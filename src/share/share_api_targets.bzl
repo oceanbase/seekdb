@@ -176,7 +176,6 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             "ob_ddl_checksum.h",
             "ob_ddl_error_message_table_operator.h",
             "ob_ddl_task_executor.h",
-            "truncate_info/ob_truncate_info_util.h",
         ],
         deps = [
             ":config",
