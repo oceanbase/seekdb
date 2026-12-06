@@ -100,7 +100,6 @@ public:
   static bool is_multivalue_generated_array_column(uint64_t flag);
   static bool is_spatial_generated_column(uint64_t flag);
   static bool is_generated_column(uint64_t flag) { return is_virtual_generated_column(flag) || is_stored_generated_column(flag); }
-  static int convert_sys_param_to_sysvar_schema(const ObSysParam &sysparam, ObSysVarSchema &sysvar_schema);
   static int get_runtime_int_variable(
       ObMultiVersionSchemaService &schema_service,
       share::ObSysVarClassType var_id,

@@ -19,6 +19,9 @@
 
 #include "share/ob_rpc_struct.h"
 #include "share/config/ob_server_config.h"
+#include "rust/cxx.h"
+
+namespace oceanbase::table_access { struct BootstrapVariableRow; }
 
 namespace oceanbase
 {
@@ -69,7 +72,8 @@ public:
   ObRuntimeDDLService() : inited_(false), stopped_(false), schema_service_(NULL) {}
 
   virtual int create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
-      const common::ObIArray<share::schema::ObTableSchema> &table_schemas);
+      const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+      rust::Slice<const table_access::BootstrapVariableRow> variables);
   void stop() { stopped_ = true; }
   void restart() { stopped_ = false; }
   bool is_stopped() { return stopped_; }
@@ -80,18 +84,6 @@ public:
 private:
   int insert_global_merge_info_();
   int check_inner_stat();
-
-  int init_system_variables(
-      const ObServerRuntimeSchema &runtime_schema,
-      ObSysVariableSchema &sys_variable_schema);
-  int update_mysql_runtime_sys_var(
-      const share::schema::ObServerRuntimeSchema &runtime_schema,
-      share::schema::ObSysParam *sys_params,
-      int64_t params_capacity);
-  int update_special_runtime_sys_var(
-      const share::schema::ObSysVariableSchema &sys_variable,
-      share::schema::ObSysParam *sys_params,
-      int64_t params_capacity);
 
 private:
   bool inited_;

@@ -1396,36 +1396,6 @@ struct ObSchemaObjVersion
 
 
 
-struct ObSysParam
-{
-  ObSysParam();
-  ~ObSysParam();
-
-  int init(const common::ObString &name,
-           const int64_t data_type,
-           const common::ObString &value,
-           const common::ObString &min_val,
-           const common::ObString &max_val,
-           const common::ObString &info,
-           const int64_t flags);
-  void reset();
-  inline bool is_valid() const;
-  int64_t to_string(char *buf, const int64_t buf_len) const;
-
-  
-  char name_[common::OB_MAX_SYS_PARAM_NAME_LENGTH];
-  int64_t data_type_;
-  char value_[common::OB_MAX_SYS_PARAM_VALUE_LENGTH];
-  char min_val_[common::OB_MAX_SYS_PARAM_VALUE_LENGTH];
-  char max_val_[common::OB_MAX_SYS_PARAM_VALUE_LENGTH];
-  char info_[common::OB_MAX_SYS_PARAM_INFO_LENGTH];
-  int64_t flags_;
-};
-
-bool ObSysParam::is_valid() const
-{
-  return true;
-}
 typedef common::ObFixedBitSet<common::OB_MAX_USER_DEFINED_COLUMNS_COUNT> ColumnReferenceSet;
 
 class ObSchemaNameComparator

@@ -112,12 +112,6 @@ int ObSysVariableSqlService::gen_sys_variable_dml(ObDMLSqlSplicer &dml,
   return write_sys_variable_fields(dml, sysvar_schema, history);
 }
 
-int ObSysVariableSqlService::gen_bootstrap_fields(BootstrapCatalogFields &fields,
-    const ObSysVarSchema &schema, bool history)
-{
-  return write_sys_variable_fields(fields, schema, history);
-}
-
 } //end of schema
 } //end of share
 } //end of oceanbase

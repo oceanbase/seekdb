@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod system_variables;
+
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,7 @@ fn initialize(
         return Err(Error::Engine(ALREADY_INITIALIZED));
     }
 
+    let variables = system_variables::initial_rows(storage.runtime_variable_inputs())?;
     wait_for_transaction_id(timeout_us)?;
     checked(storage.as_mut().create_core_tablets())?;
     checked(storage.as_mut().enter_catalog_bootstrap())?;
@@ -50,7 +53,7 @@ fn initialize(
     checked(storage.as_mut().load_system_definitions())?;
     checked(storage.as_mut().join_system_tablets())?;
 
-    checked(storage.as_mut().seed_runtime_catalog())?;
+    checked(storage.as_mut().seed_runtime_catalog(&variables))?;
     checked(storage.refresh_system_catalog())
 }
 

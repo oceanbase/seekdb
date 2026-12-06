@@ -430,6 +430,28 @@ pub(crate) mod ffi {
         bytes: &'a [u8],
     }
 
+    struct StartupVariableValue {
+        name: Vec<u8>,
+        value: Vec<u8>,
+    }
+
+    struct RuntimeVariableInputs {
+        collation: i64,
+        min_cpu: i64,
+        workers_per_cpu: i64,
+        values: Vec<StartupVariableValue>,
+    }
+
+    struct BootstrapVariableRow {
+        name: String,
+        data_type: i64,
+        value: Vec<u8>,
+        min_val: String,
+        max_val: String,
+        info: String,
+        flags: i64,
+    }
+
     struct OutlineRecord {
         id: u64,
         version: i64,
@@ -710,7 +732,8 @@ pub(crate) mod ffi {
         fn start_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn load_system_definitions(self: Pin<&mut CatalogBootstrap>) -> i32;
         fn join_system_tablets(self: Pin<&mut CatalogBootstrap>) -> i32;
-        fn seed_runtime_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;
+        fn runtime_variable_inputs(self: &CatalogBootstrap) -> RuntimeVariableInputs;
+        fn seed_runtime_catalog(self: Pin<&mut CatalogBootstrap>, variables: &[BootstrapVariableRow]) -> i32;
         fn refresh_system_catalog(self: Pin<&mut CatalogBootstrap>) -> i32;
         type IndexProbe;
         unsafe fn read_index_cell<'a>(

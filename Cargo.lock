@@ -2080,6 +2080,7 @@ name = "table-access"
 version = "0.1.0"
 dependencies = [
  "cxx",
+ "json",
  "sql-decimal",
  "sql-types",
 ]

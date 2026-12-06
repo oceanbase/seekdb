@@ -22,9 +22,10 @@
 #include "share/ob_define.h"
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "rootserver/ob_ddl_service.h"
+#include "rust/cxx.h"
 
 namespace oceanbase::share { struct DdlJournalVersions; }
-namespace oceanbase::table_access { class CatalogBootstrap; }
+namespace oceanbase::table_access { class CatalogBootstrap; struct BootstrapVariableRow; }
 
 namespace oceanbase
 {
@@ -136,8 +137,10 @@ private:
   virtual int publish_sys_schema(const ObSArray<ObTableSchema> &table_schemas);
   int read_catalog_version(int64_t &schema_version);
   virtual int init_global_stat();
-  virtual int init_system_data(const common::ObIArray<share::schema::ObTableSchema> &table_schemas);
-  int create_system_runtime(const common::ObIArray<share::schema::ObTableSchema> &table_schemas);
+  virtual int init_system_data(const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+      rust::Slice<const table_access::BootstrapVariableRow> variables);
+  int create_system_runtime(const common::ObIArray<share::schema::ObTableSchema> &table_schemas,
+      rust::Slice<const table_access::BootstrapVariableRow> variables);
   int set_in_bootstrap();
   int add_sys_table_lob_aux_table(
       uint64_t data_table_id,

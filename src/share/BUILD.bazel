@@ -1691,3 +1691,7 @@ cc_library(
 
 exports_files(["geo/ob_vector_tile.proto"], visibility = ["//rust/mvt:__pkg__"])
 exports_files(["mysql_errno.h", "ob_errno.def"], visibility = ["//rust/sql-nio:__pkg__"])
+exports_files(
+    ["system_variable/ob_system_variable_init.json"],
+    visibility = ["//rust/table-access:__pkg__"],
+)

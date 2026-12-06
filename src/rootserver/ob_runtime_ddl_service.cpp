@@ -36,7 +36,6 @@
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "share/schema/ob_schema_utils.h"
 #include "share/schema/ob_priv_sql_service.h"
-#include "share/schema/ob_sys_variable_sql_service.h"
 #include "share/schema/ob_user_sql_service.h"
 #include "share/ob_freeze_info_proxy.h"
 #include "storage/tx/ob_ts_mgr.h"
@@ -50,38 +49,7 @@
 #include "share/rc/ob_server_runtime.h"
 #include "share/scn.h"
 #include "share/ob_server_struct.h"
-#include "share/ob_cpu_share_calculator.h"
 #include "share/ob_version_parser.h"
-
-// The input of value must be a string
-#define SET_RUNTIME_VARIABLE(sysvar_id, value) \
-        if (OB_SUCC(ret)) {\
-          int64_t store_idx = OB_INVALID_INDEX; \
-          if (OB_FAIL(share::ObSysVarMeta::calc_sys_var_store_idx(sysvar_id, store_idx))) { \
-            LOG_WARN("failed to calc sys var store idx", KR(ret), K(sysvar_id)); \
-          } else if (OB_UNLIKELY(store_idx < 0 \
-                     || store_idx >= share::ObSysVarMeta::ALL_SYS_VARS_COUNT)) { \
-            ret = OB_ERR_UNEXPECTED; \
-            LOG_WARN("got store_idx is invalid", K(ret), K(store_idx)); \
-          } else if (OB_FAIL(sys_params[store_idx].init( \
-                     ObSysVariables::get_name(store_idx),\
-                     ObSysVariables::get_type(store_idx),\
-                     value,\
-                     ObSysVariables::get_min(store_idx),\
-                     ObSysVariables::get_max(store_idx),\
-                     ObSysVariables::get_info(store_idx),\
-                     ObSysVariables::get_flags(store_idx)))) {\
-            LOG_WARN("failed to set runtime variable", \
-                     KR(ret), K(value), K(sysvar_id), K(store_idx));\
-          }\
-        }
-// Convert macro integer to string for setting into system variable
-#define VAR_INT_TO_STRING(buf, value) \
-        if (OB_SUCC(ret)) {\
-          if (OB_FAIL(databuff_printf(buf, OB_MAX_SYS_PARAM_VALUE_LENGTH, "%d", static_cast<int>(value)))) {\
-            LOG_WARN("failed to print value in buf", K(value), K(ret));\
-          }\
-        }
 
 #include "rust/table_access.h"
 
@@ -165,47 +133,45 @@ private:
   int64_t deadline_;
 };
 
-int insert_bootstrap_system_variables(ObSysVariableSchema &variables, int64_t schema_version,
-    const RuntimeBootstrapCatalog &catalog)
+int insert_bootstrap_system_variables(rust::Slice<const table_access::BootstrapVariableRow> variables,
+    int64_t schema_version, const RuntimeBootstrapCatalog &catalog)
 {
   int ret = OB_SUCCESS;
-  variables.set_schema_version(schema_version);
   ObArenaAllocator arena("BootstrapSysVar");
   BootstrapCatalogFields fields(arena);
   ObArrayWrap<BootstrapCatalogRow> current_rows;
   ObArrayWrap<BootstrapCatalogRow> history_rows;
   ObSEArray<int64_t, 128> indexes;
-  const int64_t count = variables.get_real_sysvar_count();
-  if (!variables.is_valid()) {
+  const int64_t count = static_cast<int64_t>(variables.size());
+  const auto as_text = [](const auto &bytes) {
+    return bytes.empty() ? ObString("") : ObString(bytes.size(),
+        reinterpret_cast<const char *>(bytes.data()));
+  };
+  if (count == 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (count == 0) {
-    // There are no catalog rows to insert.
   } else if (OB_FAIL(current_rows.allocate_array(arena, count))) {
   } else if (OB_FAIL(history_rows.allocate_array(arena, count))) {
   } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < variables.get_sysvar_count(); ++i) {
-      auto *variable = variables.get_sysvar_schema(i);
-      if (nullptr == variable) {
-        continue;
-      }
+    for (const auto &row : variables) {
       const int64_t index = indexes.count();
-      variable->set_schema_version(schema_version);
       fields.reset();
-      if (index >= count) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(ObSysVariableSqlService::gen_bootstrap_fields(fields, *variable, false))) {
-      } else if (OB_FAIL(fields.copy_row(current_rows.at(index)))) {
-      } else {
-        fields.reset();
-        if (OB_FAIL(ObSysVariableSqlService::gen_bootstrap_fields(fields, *variable, true))) {
-        } else if (OB_FAIL(fields.copy_row(history_rows.at(index)))) {
-        } else if (OB_FAIL(indexes.push_back(index))) {
-        }
+      if (OB_FAIL(fields.add_pk_column("name", as_text(row.name))) ||
+          OB_FAIL(fields.add_column("data_type", row.data_type)) ||
+          OB_FAIL(fields.add_column("value", as_text(row.value))) ||
+          OB_FAIL(fields.add_column("min_val", as_text(row.min_val))) ||
+          OB_FAIL(fields.add_column("max_val", as_text(row.max_val))) ||
+          OB_FAIL(fields.add_column("info", as_text(row.info))) ||
+          OB_FAIL(fields.add_column("flags", row.flags)) ||
+          OB_FAIL(fields.add_gmt_modified()) ||
+          OB_FAIL(fields.copy_row(current_rows.at(index))) ||
+          OB_FAIL(fields.add_pk_column("schema_version", schema_version)) ||
+          OB_FAIL(fields.add_column("is_deleted", 0)) ||
+          OB_FAIL(fields.copy_row(history_rows.at(index))) ||
+          OB_FAIL(indexes.push_back(index))) {
+        break;
       }
     }
     if (OB_FAIL(ret)) {
-    } else if (indexes.count() != count) {
-      ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(catalog.insert(OB_ALL_SYS_VARIABLE_TID, current_rows, indexes))) {
     } else if (OB_FAIL(catalog.insert(OB_ALL_SYS_VARIABLE_HISTORY_TID, history_rows, indexes))) {
     }
@@ -632,7 +598,8 @@ int stage_native_create_table(table_access::EngineStatement &statement,
 }
 
 int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSchema &runtime_schema,
-    const ObIArray<ObTableSchema> &table_schemas)
+    const ObIArray<ObTableSchema> &table_schemas,
+    rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
   int ret = OB_SUCCESS;
   ObSchemaStatusProxy *schema_status_proxy = GCTX.schema_status_proxy_;
@@ -645,14 +612,12 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
     ret = with_catalog_write_transaction([&](transaction::ObTxDesc &tx, int64_t deadline) {
       int ret = OB_SUCCESS;
       RuntimeBootstrapCatalog catalog(table_schemas, tx, deadline);
-      ObSysVariableSchema sys_variable;
       int64_t schema_version = OB_INVALID_VERSION;
       if (OB_FAIL(schema_service_->gen_new_schema_version(schema_version))) {
       } else {
         runtime_schema.set_schema_version(schema_version);
         runtime_schema.set_status(SERVER_RUNTIME_STATUS_NORMAL);
-        if (OB_FAIL(init_system_variables(runtime_schema, sys_variable))) {
-        } else if (OB_FAIL(insert_bootstrap_system_variables(sys_variable, schema_version, catalog))) {
+        if (OB_FAIL(insert_bootstrap_system_variables(variables, schema_version, catalog))) {
         } else if (OB_FAIL(init_runtime_databases(runtime_schema, *schema_service_, catalog))) {
         } else if (OB_FAIL(init_runtime_optimizer_stats(catalog))) {
         } else if (OB_FAIL(insert_initial_user(catalog, *schema_service_))) {
@@ -691,122 +656,6 @@ int ObRuntimeDDLService::init(
   return ret;
 }
 
-int ObRuntimeDDLService::init_system_variables(
-    const ObServerRuntimeSchema &runtime_schema,
-    ObSysVariableSchema &sys_variable_schema)
-{
-  int ret = OB_SUCCESS;
-  const int64_t params_capacity = share::ObSysVarMeta::ALL_SYS_VARS_COUNT;
-  int64_t var_amount = ObSysVariables::get_amount();
-
-  ObMalloc alloc(ObModIds::OB_TEMP_VARIABLES);
-  ObPtrGuard<ObSysParam, share::ObSysVarMeta::ALL_SYS_VARS_COUNT> sys_params_guard(alloc);
-  sys_variable_schema.reset();
-
-  ObSysParam *sys_params = NULL;
-  if (OB_ISNULL(schema_service_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(sys_params_guard.init())) {
-  } else if (FALSE_IT(sys_params = sys_params_guard.ptr())) {
-  } else if (OB_ISNULL(sys_params) || OB_UNLIKELY(var_amount > params_capacity)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(char[OB_MAX_SYS_PARAM_VALUE_LENGTH], val_buf) {
-      sys_variable_schema.set_name_case_mode(OB_LOWERCASE_AND_INSENSITIVE);
-
-      // init default values
-      for (int64_t i = 0; OB_SUCC(ret) && i < var_amount; ++i) {
-        if (OB_FAIL(sys_params[i].init(ObSysVariables::get_name(i),
-                                       ObSysVariables::get_type(i),
-                                       ObSysVariables::get_value(i),
-                                       ObSysVariables::get_min(i),
-                                       ObSysVariables::get_max(i),
-                                       ObSysVariables::get_info(i),
-                                       ObSysVariables::get_flags(i)))) {
-        }
-      }
-
-      if (OB_SUCC(ret)) {
-        ObString read_only_value = "0";
-        SET_RUNTIME_VARIABLE(SYS_VAR_READ_ONLY, read_only_value);
-      }
-
-      if (OB_SUCC(ret)) {
-        // target cannot be less than 3, otherwise any px query will not come in
-        const int64_t default_px_servers_target =
-            common::ObCpuShareCalculator::resolve_parallel_servers_target(
-                0,
-                static_cast<int64_t>(::oceanbase::common::get_server_default_min_cpu()),
-                config::px_workers_per_cpu_quota());
-        VAR_INT_TO_STRING(val_buf, default_px_servers_target);
-        SET_RUNTIME_VARIABLE(SYS_VAR_PARALLEL_SERVERS_TARGET, val_buf);
-      }
-
-      if (FAILEDx(update_mysql_runtime_sys_var(
-          runtime_schema, sys_params, params_capacity))) {
-      } else if (OB_FAIL(update_special_runtime_sys_var(
-                 sys_variable_schema, sys_params, params_capacity))) {
-      }
-
-      // set sys_variable
-      if (OB_SUCC(ret)) {
-        ObSysVarSchema sysvar_schema;
-        for (int64_t i = 0; OB_SUCC(ret) && i < var_amount; i++) {
-          sysvar_schema.reset();
-          if (OB_FAIL(ObSchemaUtils::convert_sys_param_to_sysvar_schema(sys_params[i], sysvar_schema))) {
-          } else if (OB_FAIL(sys_variable_schema.add_sysvar_schema(sysvar_schema))) {
-          }
-        } //end for
-      }
-    } // end HEAP_VAR
-  }
-  return ret;
-}
-
-int ObRuntimeDDLService::update_mysql_runtime_sys_var(
-    const ObServerRuntimeSchema &runtime_schema,
-    ObSysParam *sys_params,
-    int64_t params_capacity)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(sys_params) || OB_UNLIKELY(params_capacity < share::ObSysVarMeta::ALL_SYS_VARS_COUNT)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // seekdb is MySQL-only: initialize the server charset and collation.
-    HEAP_VAR(char[OB_MAX_SYS_PARAM_VALUE_LENGTH], val_buf) {
-      VAR_INT_TO_STRING(val_buf, runtime_schema.get_collation_type());
-      // set collation and char set
-      SET_RUNTIME_VARIABLE(SYS_VAR_COLLATION_DATABASE, val_buf);
-      SET_RUNTIME_VARIABLE(SYS_VAR_COLLATION_SERVER, val_buf);
-      SET_RUNTIME_VARIABLE(SYS_VAR_CHARACTER_SET_DATABASE, val_buf);
-      SET_RUNTIME_VARIABLE(SYS_VAR_CHARACTER_SET_SERVER, val_buf);
-    } // end HEAP_VAR
-  }
-  return ret;
-}
-
-// Initialize server-wide system variables.
-int ObRuntimeDDLService::update_special_runtime_sys_var(
-    const ObSysVariableSchema &sys_variable_schema,
-    ObSysParam *sys_params,
-    int64_t params_capacity)
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(sys_params) || OB_UNLIKELY(params_capacity < share::ObSysVarMeta::ALL_SYS_VARS_COUNT)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(char[OB_MAX_SYS_PARAM_VALUE_LENGTH], val_buf) {
-      {
-        VAR_INT_TO_STRING(val_buf, sys_variable_schema.get_name_case_mode());
-        SET_RUNTIME_VARIABLE(SYS_VAR_LOWER_CASE_TABLE_NAMES, val_buf);
-
-        OZ(databuff_printf(val_buf, OB_MAX_SYS_PARAM_VALUE_LENGTH, "%s", OB_SYS_HOST_NAME));
-        SET_RUNTIME_VARIABLE(SYS_VAR_OB_TCP_INVITED_NODES, val_buf);
-      }
-    } // end HEAP_VAR
-  }
-  return ret;
-}
 
 }
 }

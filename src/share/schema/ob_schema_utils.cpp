@@ -227,22 +227,6 @@ bool ObSchemaUtils::is_spatial_generated_column(uint64_t flag)
   return flag & SPATIAL_INDEX_GENERATED_COLUMN_FLAG;
 }
 
-int ObSchemaUtils::convert_sys_param_to_sysvar_schema(const ObSysParam &sysparam, ObSysVarSchema &sysvar_schema)
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(sysvar_schema.set_name(ObString::make_string(sysparam.name_)))) {
-  } else if (OB_FAIL(sysvar_schema.set_value(ObString::make_string(sysparam.value_)))) {
-  } else if (OB_FAIL(sysvar_schema.set_min_val(ObString::make_string(sysparam.min_val_)))) {
-  } else if (OB_FAIL(sysvar_schema.set_max_val(ObString::make_string(sysparam.max_val_)))) {
-  } else if (OB_FAIL(sysvar_schema.set_info(ObString::make_string(sysparam.info_)))) {
-  } else {
-    sysvar_schema.set_flags(sysparam.flags_);
-    
-    sysvar_schema.set_data_type(static_cast<ObObjType>(sysparam.data_type_));
-  }
-  return ret;
-}
-
 int ObSchemaUtils::get_runtime_int_variable(
                                            ObMultiVersionSchemaService &schema_service,
                                            ObSysVarClassType var_id,

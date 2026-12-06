@@ -16,12 +16,16 @@
 
 #include <cstdint>
 #include <memory>
+#include "rust/cxx.h"
 
 namespace oceanbase::rootserver { class ObBootstrap; }
 namespace oceanbase::share { struct DdlJournalVersions; }
 
 namespace oceanbase::table_access
 {
+
+struct RuntimeVariableInputs;
+struct BootstrapVariableRow;
 
 // Borrows the legacy system-catalog backend for one startup. Destruction joins
 // any tablet creator before freeing its inputs, including on an error.
@@ -41,7 +45,8 @@ public:
   int32_t start_system_tablets() noexcept;
   int32_t load_system_definitions() noexcept;
   int32_t join_system_tablets() noexcept;
-  int32_t seed_runtime_catalog() noexcept;
+  RuntimeVariableInputs runtime_variable_inputs() const noexcept;
+  int32_t seed_runtime_catalog(rust::Slice<const BootstrapVariableRow> variables) noexcept;
   int32_t refresh_system_catalog() noexcept;
 
 private:

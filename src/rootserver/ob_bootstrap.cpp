@@ -42,6 +42,7 @@
 #include "rootserver/ob_partition_creator.h"
 #include "share/ob_version.h" // for get_package_and_svn
 #include "share/ob_server_struct.h" // GCTX
+#include "share/system_variable/ob_system_variable_init.h"
 
 namespace oceanbase
 {
@@ -563,7 +564,8 @@ int ObBootstrap::init_global_stat()
 }
 
 int ObBootstrap::create_system_runtime(
-    const ObIArray<ObTableSchema> &table_schemas)
+    const ObIArray<ObTableSchema> &table_schemas,
+    rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
   int ret = OB_SUCCESS;
   ObServerRuntimeSchema runtime_schema;
@@ -573,7 +575,7 @@ int ObBootstrap::create_system_runtime(
 
     if (OB_FAIL(runtime_schema.set_runtime_name(OB_SERVER_RUNTIME_NAME))) {
     } else if (OB_FAIL(runtime_schema.set_comment("server runtime"))) {
-    } else if (OB_FAIL(runtime_ddl_service_.create_system_runtime(runtime_schema, table_schemas))) {
+    } else if (OB_FAIL(runtime_ddl_service_.create_system_runtime(runtime_schema, table_schemas, variables))) {
     }
   }
 
@@ -583,14 +585,15 @@ int ObBootstrap::create_system_runtime(
 }
 
 int ObBootstrap::init_system_data(
-    const ObIArray<ObTableSchema> &table_schemas)
+    const ObIArray<ObTableSchema> &table_schemas,
+    rust::Slice<const table_access::BootstrapVariableRow> variables)
 {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_BOOTSTRAP_CREATE_RUNTIME_BEGIN,
                   DBA_STEP_INC_INFO(bootstrap),
                   "bootstrap create server runtime begin.");
   if (OB_FAIL(check_inner_stat())) {
-  } else if (OB_FAIL(create_system_runtime(table_schemas))) {
+  } else if (OB_FAIL(create_system_runtime(table_schemas, variables))) {
   }
   if (OB_FAIL(ret)) {
     LOG_DBA_ERROR_V2(OB_BOOTSTRAP_CREATE_RUNTIME_FAIL, ret,
@@ -716,9 +719,33 @@ int32_t CatalogBootstrap::join_system_tablets() noexcept
   return ret == OB_SUCCESS ? result : ret;
 }
 
-int32_t CatalogBootstrap::seed_runtime_catalog() noexcept
+RuntimeVariableInputs CatalogBootstrap::runtime_variable_inputs() const noexcept
 {
-  return state_->bootstrap.init_system_data(state_->schemas);
+  RuntimeVariableInputs inputs;
+  inputs.collation = ObCharset::get_default_collation(ObCharset::get_default_charset());
+  inputs.min_cpu = static_cast<int64_t>(common::get_server_default_min_cpu());
+  inputs.workers_per_cpu = config::px_workers_per_cpu_quota();
+  const auto copy_bytes = [](const ObString &text) {
+    rust::Vec<uint8_t> bytes;
+    bytes.reserve(text.length());
+    for (int32_t i = 0; i < text.length(); ++i) {
+      bytes.push_back(static_cast<uint8_t>(text.ptr()[i]));
+    }
+    return bytes;
+  };
+  // Transitional input for options and process-specific values still prepared
+  // for the host's ObObj defaults. Catalog definitions and policy are Rust-owned.
+  inputs.values.reserve(share::ObSysVariables::get_amount());
+  for (int64_t i = 0; i < share::ObSysVariables::get_amount(); ++i) {
+    inputs.values.push_back({copy_bytes(share::ObSysVariables::get_name(i)),
+                             copy_bytes(share::ObSysVariables::get_value(i))});
+  }
+  return inputs;
+}
+
+int32_t CatalogBootstrap::seed_runtime_catalog(rust::Slice<const BootstrapVariableRow> variables) noexcept
+{
+  return state_->bootstrap.init_system_data(state_->schemas, variables);
 }
 
 int32_t CatalogBootstrap::refresh_system_catalog() noexcept
