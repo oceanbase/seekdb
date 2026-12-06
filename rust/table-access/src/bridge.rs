@@ -1036,6 +1036,7 @@ pub(crate) mod ffi {
             revisions: &[i64],
         ) -> i32;
         fn seed_initial_administrator(engine: Pin<&mut EngineStatement>, revision: i64) -> i32;
+        fn seed_initial_id_counters(engine: Pin<&mut EngineStatement>) -> i32;
         fn append_committed_ddl_operations(deadline: i64, rows: &[JournalEntry]) -> i32;
         fn append_ddl_operations_in(
             engine: Pin<&mut EngineStatement>,
@@ -2205,6 +2206,12 @@ fn seed_initial_databases(
 
 fn seed_initial_administrator(engine: Pin<&mut ffi::EngineStatement>, revision: i64) -> i32 {
     crate::catalog_bootstrap::identity::seed_administrator(&mut crate::Statement { engine }, revision)
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn seed_initial_id_counters(engine: Pin<&mut ffi::EngineStatement>) -> i32 {
+    crate::catalog::seed_initial_id_counters(&mut crate::Statement { engine })
         .err()
         .map_or(0, Error::code)
 }

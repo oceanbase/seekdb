@@ -23,6 +23,8 @@ use std::collections::HashMap;
 
 const GLOBAL_STAT: &str = "__all_global_stat";
 const NORMAL_SCHEMA_VERSION: &str = "normal_schema_version";
+const OBJECT_ID_COUNTER: &str = "ob_max_used_object_id";
+const TABLET_ID_COUNTER: &str = "ob_max_used_non_primary_key_table_tablet_id";
 
 /// Initialize the global catalog before published system table layouts exist.
 pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> {
@@ -181,8 +183,51 @@ pub fn reserve_relation_ids(statement: &mut Statement<'_>) -> Result<(u64, u64)>
         ])?;
         Ok(id)
     };
-    Ok((allocate(statement, b"ob_max_used_object_id")?,
-        allocate(statement, b"ob_max_used_non_primary_key_table_tablet_id")?))
+    Ok((allocate(statement, OBJECT_ID_COUNTER.as_bytes())?,
+        allocate(statement, TABLET_ID_COUNTER.as_bytes())?))
+}
+
+/// Seed the allocator rows in the transaction publishing the initial catalog.
+pub(crate) fn seed_initial_id_counters(statement: &mut Statement<'_>) -> Result<()> {
+    const SIGNED_INTEGER_TYPE: i64 = 5;
+    const SYSTEM_ROUTINE_ID_FLOOR: i64 = 310000;
+    use FieldValue::{Bytes, Integer, TimestampMicros};
+
+    let tablet_floor = positive_catalog_id(crate::bridge::ffi::first_mapped_tablet_id())?;
+    let counters: [(&str, &[u8], i64); 5] = [
+        ("ob_max_used_server_id", b"max used server id", 0),
+        ("ob_max_used_ddl_task_id", b"max used ddl task id", 1),
+        (
+            TABLET_ID_COUNTER,
+            b"ob max used non primary key table tablet id",
+            tablet_floor,
+        ),
+        (
+            "ob_max_used_sys_pl_object_id",
+            b"max used sys pl object id",
+            SYSTEM_ROUTINE_ID_FLOOR,
+        ),
+        (
+            OBJECT_ID_COUNTER,
+            b"max used object id",
+            crate::catalog_bootstrap::identity::initial_database_id_floor(),
+        ),
+    ];
+    let table = CatalogTable::SystemStatistics;
+    let layout = crate::tables::live_table_version(&statement.reader(), table)?;
+    let now = timestamp_micros()?;
+    for (name, info, value) in counters {
+        let value = value.to_string();
+        statement.insert_tuple(table, layout, [
+            ("name", Bytes(name.as_bytes())),
+            ("data_type", Integer(SIGNED_INTEGER_TYPE)),
+            ("value", Bytes(value.as_bytes())),
+            ("info", Bytes(info)),
+            ("gmt_create", TimestampMicros(now)),
+            ("gmt_modified", TimestampMicros(now / 1_000_000 * 1_000_000)),
+        ])?;
+    }
+    Ok(())
 }
 
 /// Read a persisted tablet mapping using the caller's transaction and snapshot.

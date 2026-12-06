@@ -654,7 +654,7 @@ int ObRuntimeDDLService::create_system_runtime(share::schema::ObServerRuntimeSch
         } else if (OB_FAIL(catalog.seed_initial_administrator(*schema_service_))) {
         } else if (OB_FAIL(insert_initial_freeze(catalog))) {
         } else if (OB_FAIL(insert_initial_srs(catalog))) {
-        } else if (OB_FAIL(insert_initial_sys_stats(catalog))) {
+        } else if (OB_FAIL(with_catalog_statement(tx, deadline, table_access::seed_initial_id_counters))) {
         } else if (OB_FAIL(insert_global_merge_info_())) {
         } else if (OB_FAIL(finish_runtime_catalog(catalog, *schema_service_, tx, deadline))) {
         }
