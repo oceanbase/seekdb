@@ -20,6 +20,9 @@
 #include "share/io_request.h"
 #include "rust/config.h"
 #include "rust/config/config_checkers.h"
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "rust/sql_nio.h"
+#endif
 #ifndef _WIN32
 #include <unistd.h>
 #include "share/rc/ob_server_runtime.h"
@@ -1613,6 +1616,9 @@ int ObServer::wait_no_client()
   if (OB_SUCC(ret)) {
     FLOG_INFO("no clients remaining, exiting");
     net_frame_.sql_nio_stop();
+#if defined(__linux__) && !defined(__ANDROID__)
+    net_frame_.destroy();
+#endif
     if (OB_NOT_NULL(mods_tmp_file_manager_)) {
       mods_tmp_file_manager_->shutdown();
     }
@@ -1646,6 +1652,20 @@ int ObServer::wait()
   }
 
   FLOG_INFO("begin to wait observer setted to stop");
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (!in_process_) {
+    while (!stop_) {
+      const int shutdown = oceanbase::nio::poll_server_shutdown();
+      if (shutdown < 0) {
+        LOG_ERROR("failed to wait for shutdown signal", K(shutdown));
+        return OB_ERR_UNEXPECTED;
+      } else if (shutdown != 0) {
+        set_stop();
+      }
+    }
+    net_frame_.destroy();
+  }
+#endif
   while (OB_SUCC(ret) && !stop_) {
     SLEEP(3);
   }

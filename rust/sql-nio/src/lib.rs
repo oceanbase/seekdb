@@ -73,6 +73,10 @@ mod response;
 mod response_api;
 mod row_encode;
 mod session_storage;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+mod shutdown;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+pub use shutdown::{block_shutdown_signals, wait_for_shutdown_signal};
 mod stmt_execute;
 mod tls;
 mod wire_diagnostics;

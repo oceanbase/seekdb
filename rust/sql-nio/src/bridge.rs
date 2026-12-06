@@ -41,6 +41,8 @@ use crate::response_api::{
     nio_response_append_row, nio_response_append_string, nio_response_flush,
 };
 use crate::row_encode::nio_encode_mysql_packed_row_blob;
+#[cfg(all(target_os = "linux", feature = "native-network"))]
+use crate::shutdown::{block_server_shutdown_signals, poll_server_shutdown};
 use crate::stmt_execute::nio_parse_mysql_execute_params;
 use crate::{reactor::NioReactor, registry::NioConnectionHandle};
 
@@ -432,6 +434,10 @@ pub mod ffi {
 
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         fn publish_server_ready();
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn block_server_shutdown_signals() -> i32;
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        fn poll_server_shutdown() -> i32;
 
         unsafe fn dispatch_native_command(
             connection: Pin<&mut NativeConnection>, handle: *mut NioConnectionHandle,

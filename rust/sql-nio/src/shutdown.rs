@@ -1,0 +1,78 @@
+// Copyright (c) 2025 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::io;
+use std::mem::MaybeUninit;
+use std::ptr;
+
+fn shutdown_signals() -> io::Result<libc::sigset_t> {
+    let mut signals = MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: sigemptyset initializes the writable object on success.
+    if unsafe { libc::sigemptyset(signals.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: sigemptyset successfully initialized the set.
+    let mut signals = unsafe { signals.assume_init() };
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGUSR1] {
+        // SAFETY: signals points to an initialized set and these are valid signals.
+        if unsafe { libc::sigaddset(&mut signals, signal) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(signals)
+}
+
+/// Reserve shutdown signals on the startup thread before starting workers.
+pub fn block_shutdown_signals() -> io::Result<()> {
+    let signals = shutdown_signals()?;
+    // SAFETY: signals is initialized. The startup thread's descendants inherit the mask.
+    let code = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signals, ptr::null_mut()) };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(code))
+    }
+}
+
+/// Wait for a blocked shutdown signal, allowing the caller to recheck other stop conditions.
+pub fn wait_for_shutdown_signal() -> io::Result<bool> {
+    let signals = shutdown_signals()?;
+    let timeout = libc::timespec {
+        tv_sec: 1,
+        tv_nsec: 0,
+    };
+    // SAFETY: the set and timeout are initialized. No signal-info output is needed.
+    if unsafe { libc::sigtimedwait(&signals, ptr::null_mut(), &timeout) } >= 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(false),
+        _ => Err(error),
+    }
+}
+
+pub(crate) fn block_server_shutdown_signals() -> i32 {
+    match block_shutdown_signals() {
+        Ok(()) => 0,
+        Err(error) => error.raw_os_error().unwrap_or(libc::EIO),
+    }
+}
+
+pub(crate) fn poll_server_shutdown() -> i32 {
+    match wait_for_shutdown_signal() {
+        Ok(ready) => i32::from(ready),
+        Err(error) => -error.raw_os_error().unwrap_or(libc::EIO),
+    }
+}

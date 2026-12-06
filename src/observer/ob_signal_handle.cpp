@@ -102,7 +102,10 @@ int ObSignalHandle::add_signums_to_set(sigset_t &sig_set)
   } else {
     int rc = 0;
     // Keep this list in sync with the handled signals in deal_signals().
-    int signals[] = {SIGPIPE, SIGTERM, SIGUSR1,
+    int signals[] = {SIGPIPE,
+#if !defined(__linux__) || defined(__ANDROID__)
+                     SIGTERM, SIGUSR1,
+#endif
                      40, 41, 42, 49, 53, 59, 63};
     for (int64_t i = 0; OB_SUCC(ret) && i < ARRAYSIZEOF(signals); ++i) {
       if (0 != (rc = sigaddset(&sig_set, signals[i]))) {
@@ -125,6 +128,7 @@ int ObSignalHandle::deal_signals(int signum)
       // Ignore broken pipes.
       break;
     }
+#if !defined(__linux__) || defined(__ANDROID__)
     case SIGTERM: {
 #ifdef _WIN32
       TerminateProcess(GetCurrentProcess(), 1);
@@ -138,6 +142,7 @@ int ObSignalHandle::deal_signals(int signum)
       ObServer::get_instance().set_stop();
       break;
     }
+#endif
     case 40: {
       OB_LOGGER.check_file();
       break;

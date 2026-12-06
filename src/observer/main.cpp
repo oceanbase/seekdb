@@ -566,6 +566,13 @@ int inner_main(int argc, char *argv[])
 
 #ifndef _WIN32
   // change signal mask first (POSIX only).
+#if defined(__linux__) && !defined(__ANDROID__)
+  const int shutdown_signal_error = oceanbase::nio::block_server_shutdown_signals();
+  if (shutdown_signal_error != 0) {
+    MPRINT("failed to block shutdown signals, errno=%d", shutdown_signal_error);
+    return OB_ERR_UNEXPECTED;
+  }
+#endif
   if (OB_FAIL(ObSignalHandle::change_signal_mask())) {
     MPRINT("change signal mask failed, ret=%d", ret);
   }
