@@ -14,29 +14,25 @@
 
 #include "rust/native_sql.h"
 
-#include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_multi_version_schema_service.h"
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "share/schema/ob_schema_getter_guard.h"
 #include "share/schema/ob_schema_struct.h"
 #include "share/schema/ob_sys_variable_mgr.h"
+#endif
 
 namespace oceanbase::sql::binding
 {
 using namespace common;
 using namespace share::schema;
 
-int32_t native_catalog_stamp(NativeCatalogStamp &stamp) noexcept
+int32_t physical_schema_version(int64_t &version) noexcept
 {
-  int ret = OB_SUCCESS;
-  ObSchemaGetterGuard guard;
-  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
-  } else if (OB_FAIL(guard.get_schema_version(stamp.version))) {
-  } else {
-    stamp.tenant_id = OB_SERVER_RUNTIME_ID;
-  }
-  return ret;
+  const int code = ObMultiVersionSchemaService::get_instance().get_runtime_refreshed_schema_version(version);
+  return code == OB_SUCCESS && version == OB_INVALID_VERSION ? OB_ERR_UNEXPECTED : code;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 int32_t read_greeting_autocommit(bool &enabled) noexcept
 {
   int ret = OB_SUCCESS;
@@ -53,5 +49,6 @@ int32_t read_greeting_autocommit(bool &enabled) noexcept
   }
   return ret;
 }
+#endif
 
 } // namespace oceanbase::sql::binding

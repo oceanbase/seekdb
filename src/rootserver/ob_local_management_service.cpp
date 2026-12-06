@@ -2631,10 +2631,8 @@ std::unique_ptr<DdlSerialization> acquire_ddl_serialization(
     code = OB_ALLOCATE_MEMORY_FAILED;
     return nullptr;
   }
-  NativeCatalogStamp stamp{};
-  code = native_catalog_stamp(stamp);
+  code = physical_schema_version(cached_version);
   if (code == OB_SUCCESS) {
-    cached_version = stamp.version;
     ObTimeoutCtx timeout;
     code = share::ObShareUtil::get_rs_default_timeout_ctx(timeout);
     if (code == OB_SUCCESS) {

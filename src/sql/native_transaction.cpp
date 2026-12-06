@@ -431,11 +431,11 @@ int32_t NativeScanRow::advance(bool &found) noexcept
 std::unique_ptr<NativeScanRow> scan_native_rows(table_access::EngineStatement &statement,
     const NativeScanRequest &request, const NativeRowLayout &layout, int32_t &code) noexcept
 {
-  NativeCatalogStamp stamp{};
-  code = native_catalog_stamp(stamp);
+  int64_t current_version = 0;
+  code = physical_schema_version(current_version);
   if (code != OB_SUCCESS) {
     return nullptr;
-  } else if (stamp.version != request.catalog_version) {
+  } else if (current_version != request.catalog_version) {
     code = OB_SCHEMA_EAGAIN;
     return nullptr;
   }
@@ -613,12 +613,12 @@ std::unique_ptr<NativeScanRow> PointAccess::get(uint64_t table_id, int64_t catal
   if (OB_SUCCESS != code) {
     return nullptr;
   }
-  NativeCatalogStamp stamp{};
-  code = native_catalog_stamp(stamp);
+  int64_t current_version = 0;
+  code = physical_schema_version(current_version);
   if (OB_SUCCESS != code) {
     return nullptr;
   }
-  if (stamp.version != catalog_version) {
+  if (current_version != catalog_version) {
     code = OB_SCHEMA_EAGAIN;
     return nullptr;
   }

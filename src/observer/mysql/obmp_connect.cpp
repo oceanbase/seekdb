@@ -131,10 +131,10 @@ int ObMPConnect::process()
 int ObMPConnect::process_native_login(ObSMConnection &conn)
 {
   int ret = OB_SUCCESS;
-  sql::binding::NativeCatalogStamp stamp{};
+  int64_t schema_version = 0;
   sql::binding::AuthenticatedAccount account{OB_INVALID_ID, {}};
   ObSqlTlsInfo tls;
-  if (OB_FAIL(sql::binding::native_catalog_stamp(stamp))) {
+  if (OB_FAIL(sql::binding::physical_schema_version(schema_version))) {
   } else if (!conn.greeting_id_) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(SQL_REQ_OP.get_sql_tls_info(req_, tls))) {
@@ -160,11 +160,11 @@ int ObMPConnect::process_native_login(ObSMConnection &conn)
         tls.peer_cert_verified_,
         tls.peer_cert_info_valid_,
     };
-    ret = native_connection_error(sql::binding::authenticate(stamp.version, login, account));
+    ret = native_connection_error(sql::binding::authenticate(schema_version, login, account));
   }
   if (OB_SUCC(ret)) {
     auto connection = sql::binding::new_native_connection(
-        stamp.tenant_id, rust::Box<sql::binding::ConnectionId>::from_raw(conn.greeting_id_.release()),
+        OB_SERVER_RUNTIME_ID, rust::Box<sql::binding::ConnectionId>::from_raw(conn.greeting_id_.release()),
         account.user_id, rust::Slice<const uint64_t>(account.roles.data(), account.roles.size()));
     if (!db_name_.empty()) {
       ret = native_connection_error(connection->native_use_database(
