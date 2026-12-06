@@ -28,7 +28,7 @@ MODULES = {
     "storage-io": {
         "bridge": "src/bridge.rs",
         "headers": ["include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h", "include/runtime.h"],
-        "deps": [":file_io_headers"],
+        "deps": [":file_io_headers", ":local_headers"],
         "features": IO_FEATURES,
     },
     "tmp-file": {"bridge": "src/bridge.rs"},

@@ -277,6 +277,7 @@ public:
 private:
   friend class storage_io::EngineRuntime;
   friend class storage_io::PrimaryCatalogBootstrap;
+  friend class storage_io::RuntimeConfiguration;
   void set_stop();
   int stop();
 
@@ -292,6 +293,8 @@ private:
   int init_tz_info_mgr();
   int init_pre_setting();
   int configure_storage(const ObServerOptions &opts, bool &need_initialize);
+  int configure_storage(const ObServerOptions &opts, bool &need_initialize,
+      const std::function<int()> &configure_instance);
   int initialize_storage_services(const common::ObString &role, bool need_initialize,
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   int recover_storage();

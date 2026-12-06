@@ -283,12 +283,24 @@ pub mod ffi {
 
     unsafe extern "C++" {
         include!("rust/storage-io/include/runtime.h");
+        include!("rust/local.h");
 
         type EngineRuntime;
         type PrimaryCatalogBootstrap;
         type LockedPrimaryCatalog;
+        type RuntimeConfiguration;
+        #[namespace = "oceanbase::local"]
+        type Store = local::Store;
         fn new_engine_runtime() -> UniquePtr<EngineRuntime>;
-        fn configure(self: Pin<&mut EngineRuntime>, options: &EngineOptions) -> i32;
+        fn configure(
+            self: Pin<&mut EngineRuntime>,
+            options: &EngineOptions,
+            configure_instance: fn(&EngineOptions, &str, Pin<&mut RuntimeConfiguration>) -> i32,
+        ) -> i32;
+        fn store(self: &RuntimeConfiguration) -> &Store;
+        fn check_engine_parameter(self: &RuntimeConfiguration, name: &str, value: &str) -> bool;
+        fn prepare_engine(self: Pin<&mut RuntimeConfiguration>) -> i32;
+        fn reload_engine(self: Pin<&mut RuntimeConfiguration>) -> i32;
         fn open(self: Pin<&mut EngineRuntime>, role: &str, variables: &StartupVariables) -> i32;
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
         fn publish_catalog(
@@ -310,8 +322,8 @@ pub mod ffi {
         fn allocate_revision(self: Pin<&mut LockedPrimaryCatalog>, revision: &mut i64) -> i32;
         fn refresh_catalog(self: Pin<&mut LockedPrimaryCatalog>, refreshed: &mut i64) -> i32;
         fn reload_baseline_cache(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
-        fn apply_startup_configuration(self: Pin<&mut LockedPrimaryCatalog>) -> i32;
-        fn start_replay_wait(self: Pin<&mut EngineRuntime>) -> i32;
+        fn configuration(self: Pin<&mut LockedPrimaryCatalog>) -> Pin<&mut RuntimeConfiguration>;
+        fn start_replay_wait(self: Pin<&mut EngineRuntime>, reload_snapshot: fn(&Store) -> i32) -> i32;
         fn runtime_synced(self: &EngineRuntime) -> bool;
         fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;
         fn in_recovery(self: &EngineRuntime) -> bool;

@@ -21,6 +21,7 @@
 #include "rust/cxx.h"
 
 namespace oceanbase::observer { class ObServer; }
+namespace oceanbase::local { struct Store; }
 namespace oceanbase::rootserver { class ObLocalManagementService; }
 namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 
@@ -29,6 +30,23 @@ namespace oceanbase::storage_io
 struct EngineOptions;
 struct StartupVariables;
 struct CatalogJournalVersions;
+
+// Configuration stays in the instance's Rust LocalStore. This handle only
+// borrows that store and applies the engine-side effects of the loaded values.
+class RuntimeConfiguration
+{
+public:
+  const local::Store &store() const noexcept;
+  bool check_engine_parameter(rust::Str name, rust::Str value) const noexcept;
+  int32_t prepare_engine() noexcept;
+  int32_t reload_engine() noexcept;
+
+private:
+  friend class EngineRuntime;
+  friend class LockedPrimaryCatalog;
+  explicit RuntimeConfiguration(observer::ObServer &engine) noexcept : engine_(engine) {}
+  observer::ObServer &engine_;
+};
 
 // Valid only while the caller holds the engine's bootstrap latch.
 class LockedPrimaryCatalog
@@ -40,14 +58,15 @@ public:
   int32_t allocate_revision(int64_t &revision) noexcept;
   int32_t refresh_catalog(int64_t &refreshed) noexcept;
   int32_t reload_baseline_cache() noexcept;
-  int32_t apply_startup_configuration() noexcept;
+  RuntimeConfiguration &configuration() noexcept { return configuration_; }
 
 private:
   friend class PrimaryCatalogBootstrap;
-  LockedPrimaryCatalog(rootserver::ObLocalManagementService &service,
+  LockedPrimaryCatalog(rootserver::ObLocalManagementService &service, observer::ObServer &engine,
       const table_access::RuntimeVariableInputs &variables) noexcept;
   rootserver::ObLocalManagementService &service_;
   const table_access::RuntimeVariableInputs &variables_;
+  RuntimeConfiguration configuration_;
 };
 
 // Borrowed only for the synchronous primary bootstrap callback on the startup thread.
@@ -71,12 +90,13 @@ class EngineRuntime
 {
 public:
   ~EngineRuntime();
-  int32_t configure(const EngineOptions &options) noexcept;
+  int32_t configure(const EngineOptions &options,
+      rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept;
   int32_t open(rust::Str role, const StartupVariables &variables) noexcept;
   int32_t recover() noexcept;
   int32_t publish_catalog(const StartupVariables &variables,
       rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary) noexcept;
-  int32_t start_replay_wait() noexcept;
+  int32_t start_replay_wait(rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept;
   bool runtime_synced() const noexcept;
   int32_t wait_for_replay() noexcept;
   bool in_recovery() const noexcept;

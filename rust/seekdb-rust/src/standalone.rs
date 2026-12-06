@@ -35,7 +35,8 @@ use sql_nio::{
 };
 use storage_io::ffi::{
     new_engine_runtime, CatalogJournalVersions, EngineOptions, EngineRuntime, EngineSetting,
-    LockedPrimaryCatalog, PrimaryCatalogBootstrap, StartupVariable, StartupVariables,
+    LockedPrimaryCatalog, PrimaryCatalogBootstrap, RuntimeConfiguration, StartupVariable,
+    StartupVariables,
 };
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
@@ -47,6 +48,7 @@ const TIMEZONE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const DEADLOCK_HISTORY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const DEADLOCK_HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
 const DEADLOCK_HISTORY_BATCH_SIZE: i64 = 1024;
+const INVALID_CONFIGURATION: i32 = -4147;
 
 // Linux CRT calls this symbol from the same archive as the Rust service, so
 // physical C++ code and the standalone process share one Rust runtime.
@@ -158,7 +160,7 @@ fn serve(
     }
     engine_status(
         "configure storage",
-        storage.pin_mut().configure(&engine_options),
+        storage.pin_mut().configure(&engine_options, configure_instance),
     )?;
     let variables = startup_variables(revision, overrides)?;
     engine_status("open storage", storage.pin_mut().open(role, &variables))?;
@@ -172,6 +174,88 @@ fn serve(
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
     served.and(closed)
+}
+
+fn configure_instance(
+    options: &EngineOptions,
+    log_level: &str,
+    configuration: Pin<&mut RuntimeConfiguration>,
+) -> i32 {
+    configure_instance_inner(options, log_level, configuration).err().unwrap_or(0)
+}
+
+fn configure_instance_inner(
+    options: &EngineOptions,
+    log_level: &str,
+    mut configuration: Pin<&mut RuntimeConfiguration>,
+) -> Result<(), i32> {
+    use config::config::{
+        bootstrap_set, load_active, save_bootstrap, server_create_time, update_internal_state,
+    };
+    use std::path::Path;
+
+    let configuration_ref = configuration.as_ref().get_ref();
+    let store = configuration_ref.store().kv().map_err(invalid_configuration)?;
+    load_active(store, true).map_err(configuration_error)?;
+    if server_create_time() == 0 {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(invalid_configuration)?;
+        let micros = i64::try_from(now.as_micros()).map_err(invalid_configuration)?;
+        update_internal_state(store, "server_create_time", &micros.to_string())
+            .map_err(configuration_error)?;
+    }
+
+    let set = |name: &str, value: &str| {
+        if !configuration_ref.check_engine_parameter(name, value) {
+            return Err(invalid_configuration(format_args!("{name}: engine rejected value")));
+        }
+        bootstrap_set(name, value).map_err(configuration_error)
+    };
+    if options.port != 0 {
+        set("mysql_port", &options.port.to_string())?;
+    }
+    if !log_level.is_empty() {
+        set("syslog_level", log_level)?;
+    }
+    for setting in &options.parameters {
+        set(&setting.name, &setting.value)?;
+    }
+    let data = std::str::from_utf8(&options.data_dir).map_err(invalid_configuration)?;
+    let redo = std::str::from_utf8(&options.redo_dir).map_err(invalid_configuration)?;
+    startup::configure_storage_paths(Path::new(data), Path::new(redo))
+        .map_err(configuration_error)?;
+    if options.ipv6 {
+        set("use_ipv6", "True")?;
+    }
+
+    let status = configuration.as_mut().prepare_engine();
+    if status != 0 {
+        return Err(status);
+    }
+    let store = configuration.as_ref().get_ref().store().kv().map_err(invalid_configuration)?;
+    save_bootstrap(store).map_err(configuration_error)?;
+    load_active(store, true).map_err(configuration_error)
+}
+
+fn reload_configuration_snapshot(store: &local::Store) -> i32 {
+    store.kv()
+        .map_err(invalid_configuration)
+        .and_then(|store| config::config::load_active(store, false).map_err(configuration_error))
+        .err()
+        .unwrap_or(0)
+}
+
+fn invalid_configuration(error: impl std::fmt::Display) -> i32 {
+    eprintln!("seekdb: instance configuration: {error}");
+    INVALID_CONFIGURATION
+}
+
+fn configuration_error(error: config::Error) -> i32 {
+    if error.commit_uncertain {
+        eprintln!("seekdb: configuration commit outcome is uncertain; restart to recover storage");
+    }
+    invalid_configuration(error)
 }
 
 fn initialize_primary_catalog(
@@ -221,7 +305,27 @@ fn publish_primary_catalog(mut catalog: Pin<&mut LockedPrimaryCatalog>) -> table
     check(catalog.as_mut().refresh_catalog(&mut refreshed))?;
     advance_bootstrap_baseline(refreshed)?;
     check(catalog.as_mut().reload_baseline_cache())?;
-    check(catalog.apply_startup_configuration())
+    apply_bootstrap_configuration(catalog.configuration()).map_err(Error::Engine)
+}
+
+fn apply_bootstrap_configuration(mut configuration: Pin<&mut RuntimeConfiguration>) -> Result<(), i32> {
+    use config::config::{load_active, update_parameter};
+    for (name, value) in [
+        ("enable_record_trace_log", "false"),
+        ("_bloom_filter_ratio", "3"),
+        ("_enable_mysql_compatible_dates", "true"),
+    ] {
+        let store = configuration.as_ref().get_ref().store().kv().map_err(invalid_configuration)?;
+        update_parameter(store, name, Some(value)).map_err(configuration_error)?;
+        load_active(store, false).map_err(configuration_error)?;
+        let status = configuration.as_mut().reload_engine();
+        if status != 0 {
+            return Err(invalid_configuration(format_args!(
+                "{name} was saved but could not be applied (storage error {status})"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn start_service(
@@ -230,7 +334,10 @@ fn start_service(
     session_overrides: SessionOverrides,
     embedded_client_lease: Option<&File>,
 ) -> Result<(), String> {
-    engine_status("start storage replay wait", storage.as_mut().start_replay_wait())?;
+    engine_status(
+        "start storage replay wait",
+        storage.as_mut().start_replay_wait(reload_configuration_snapshot),
+    )?;
     if !wait_until_ready(|| storage.runtime_synced())
         .map_err(|error| format!("wait for storage runtime: {error}"))?
     {

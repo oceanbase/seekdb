@@ -563,6 +563,12 @@ ObServer::~ObServer()
 
 int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initialize)
 {
+  return configure_storage(opts, need_initialize, [&] { return init_config(opts); });
+}
+
+int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initialize,
+    const std::function<int()> &configure_instance)
+{
   gctx_.set_embedded_mode(opts.embedded_);
   FLOG_INFO("[OBSERVER_NOTICE] start to init observer");
   DBA_STEP_RESET(server_start);
@@ -583,7 +589,7 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
   if (OB_SUCC(ret) && 0 != allocator_config_ret) {
     LOG_WARN("failed to configure jemalloc runtime", K(allocator_config_ret));
   }
-  if (OB_SUCC(ret) && OB_FAIL(init_config(opts))) {
+  if (OB_SUCC(ret) && OB_FAIL(configure_instance())) {
     LOG_ERROR("init config failed", KR(ret));
   }
 
@@ -1791,7 +1797,8 @@ std::unique_ptr<EngineRuntime> new_engine_runtime() noexcept
       : nullptr;
 }
 
-int32_t EngineRuntime::configure(const EngineOptions &options) noexcept
+int32_t EngineRuntime::configure(const EngineOptions &options,
+    rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept
 {
   int ret = OB_SUCCESS;
   if (state_->phase != State::Phase::Empty) {
@@ -1799,9 +1806,7 @@ int32_t EngineRuntime::configure(const EngineOptions &options) noexcept
   }
   auto &engine = state_->engine;
   observer::ObServerOptions settings;
-  settings.port_ = options.port;
   settings.embedded_ = options.embedded;
-  settings.use_ipv6_ = options.ipv6;
   settings.log_level_ = DEFAULT_LOG_LEVEL;
   settings.log_level_specified_ = !options.log_level.empty();
   const std::string log_level(options.log_level.data(), options.log_level.size());
@@ -1814,23 +1819,7 @@ int32_t EngineRuntime::configure(const EngineOptions &options) noexcept
     return path.empty() ? OB_SUCCESS : output.assign(
         reinterpret_cast<const char *>(path.data()), path.size());
   };
-  const auto borrow_settings = [](const rust::Vec<EngineSetting> &input,
-                                  observer::ObServerOptions::KeyValueArray &output) {
-    int ret = OB_SUCCESS;
-    for (const auto &setting : input) {
-      if (OB_FAIL(output.push_back({
-          ObString(setting.name.size(), setting.name.data()),
-          ObString(setting.value.size(), setting.value.data())}))) {
-        break;
-      }
-    }
-    return ret;
-  };
-
   if (OB_FAIL(copy_path(options.base_dir, settings.base_dir_))) {
-  } else if (OB_FAIL(copy_path(options.data_dir, settings.data_dir_))) {
-  } else if (OB_FAIL(copy_path(options.redo_dir, settings.redo_dir_))) {
-  } else if (OB_FAIL(borrow_settings(options.parameters, settings.parameters_))) {
   } else {
     state_->phase = State::Phase::Configuring;
     lib::Worker::set_worker_to_thread_local(&state_->worker);
@@ -1842,12 +1831,56 @@ int32_t EngineRuntime::configure(const EngineOptions &options) noexcept
     OB_LOGGER.set_file_name("log/seekdb.log", false);
     ObWarningBuffer::set_warn_log_on(true);
     engine.gctx_.status_ = SS_STARTING;
-    if (OB_FAIL(engine.configure_storage(settings, state_->empty_storage))) {
+    const auto initialize = [&]() -> int {
+      int ret = OB_SUCCESS;
+      if (OB_FAIL(engine.local_store_.init("./store/local"))) {
+      } else if (OB_FAIL(engine.config_mgr_.init(engine.local_store_))) {
+      } else {
+        RuntimeConfiguration configuration(engine);
+        const rust::Str level = settings.log_level_specified_
+            ? rust::Str(OB_LOGGER.get_level_str()) : rust::Str();
+        if (OB_FAIL(configure_instance(options, level, configuration))) {
+        } else {
+          engine.config_mgr_.enable_static_effect();
+          lib::g_runtime_enabled = true;
+        }
+      }
+      return ret;
+    };
+    if (OB_FAIL(engine.configure_storage(settings, state_->empty_storage, initialize))) {
     } else {
       state_->phase = State::Phase::Configured;
     }
   }
   return ret;
+}
+
+const local::Store &RuntimeConfiguration::store() const noexcept
+{
+  return engine_.local_store_.handle();
+}
+
+bool RuntimeConfiguration::check_engine_parameter(rust::Str name, rust::Str value) const noexcept
+{
+  const std::string key(name.data(), name.size());
+  const std::string setting(value.data(), value.size());
+  return config::check_parameter(key.c_str(), setting.c_str());
+}
+
+int32_t RuntimeConfiguration::prepare_engine() noexcept
+{
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(GMEMCONF.reload_config())) {
+  } else if (OB_FAIL(engine_.set_running_mode())) {
+  } else if (OB_FAIL(engine_.init_self_addr())) {
+  } else if (OB_FAIL(engine_.init_config_module())) {
+  }
+  return ret;
+}
+
+int32_t RuntimeConfiguration::reload_engine() noexcept
+{
+  return engine_.reload_config_();
 }
 
 namespace
@@ -1937,7 +1970,7 @@ int32_t PrimaryCatalogBootstrap::with_catalog_lock(
   common::ObLatchWGuard guard(service.bootstrap_lock_, common::ObLatchIds::RS_BOOTSTRAP_LOCK);
   DBA_STEP_RESET(bootstrap);
   LOG_DBA_INFO_V2(OB_BOOTSTRAP_BEGIN, DBA_STEP_INC_INFO(bootstrap), "cluster bootstrap begin.");
-  LockedPrimaryCatalog catalog(service, variables_);
+  LockedPrimaryCatalog catalog(service, engine_, variables_);
   int ret = publish(catalog);
   if (ret == OB_SUCCESS) {
     ret = service.record_bootstrap_success();
@@ -1956,8 +1989,8 @@ int32_t PrimaryCatalogBootstrap::with_catalog_lock(
 }
 
 LockedPrimaryCatalog::LockedPrimaryCatalog(rootserver::ObLocalManagementService &service,
-    const table_access::RuntimeVariableInputs &variables) noexcept
-    : service_(service), variables_(variables)
+    observer::ObServer &engine, const table_access::RuntimeVariableInputs &variables) noexcept
+    : service_(service), variables_(variables), configuration_(engine)
 {
 }
 
@@ -2005,11 +2038,6 @@ int32_t LockedPrimaryCatalog::reload_baseline_cache() noexcept
   return share::read_baseline_schema_version(service_.baseline_schema_version_);
 }
 
-int32_t LockedPrimaryCatalog::apply_startup_configuration() noexcept
-{
-  return service_.set_config_after_bootstrap_();
-}
-
 int32_t EngineRuntime::publish_catalog(const StartupVariables &variables,
     rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary) noexcept
 {
@@ -2033,7 +2061,7 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables,
   return ret;
 }
 
-int32_t EngineRuntime::start_replay_wait() noexcept
+int32_t EngineRuntime::start_replay_wait(rust::Fn<int32_t(const local::Store &)> reload_snapshot) noexcept
 {
   int ret = OB_SUCCESS;
   if (state_->phase != State::Phase::Published) {
@@ -2041,12 +2069,12 @@ int32_t EngineRuntime::start_replay_wait() noexcept
   }
   auto &engine = state_->engine;
   if (OB_FAIL(engine.standby_module_->start())) {
-  } else if (OB_FAIL(engine.config_mgr_.reload_config())) {
+  } else if (OB_FAIL(engine.reload_config_())) {
   } else {
     engine.stop_ = false;
     engine.has_stopped_ = false;
     engine.startup_accel_handler_.destroy();
-    if (OB_FAIL(engine.config_mgr_.got_version())) {
+    if (OB_FAIL(reload_snapshot(engine.local_store_.handle()))) {
     } else {
       state_->phase = State::Phase::Syncing;
     }
