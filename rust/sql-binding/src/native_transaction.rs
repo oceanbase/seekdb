@@ -51,6 +51,30 @@ pub struct Statement<'txn, 'session> {
     failed: bool,
 }
 
+/// A point lookup result holds the engine scan and borrows its statement.
+/// Copy borrowed bytes before issuing another lookup or finishing the statement.
+///
+/// ```compile_fail,E0499
+/// use sql_binding::{native_catalog::Table, native_transaction::Statement};
+///
+/// fn advance(statement: &mut Statement<'_, '_>, table: &Table) {
+///     let row = statement.get(table, 1).unwrap().unwrap();
+///     let payload = row.payload().unwrap();
+///     let _next = statement.get(table, 2).unwrap();
+///     assert_eq!(payload, b"first");
+/// }
+/// ```
+///
+/// ```compile_fail,E0505
+/// use sql_binding::{native_catalog::Table, native_transaction::Statement};
+///
+/// fn close(mut statement: Statement<'_, '_>, table: &Table) {
+///     let row = statement.get(table, 1).unwrap().unwrap();
+///     let payload = row.payload().unwrap();
+///     statement.finish().unwrap();
+///     assert_eq!(payload, b"first");
+/// }
+/// ```
 pub struct Row<'statement> {
     inner: UniquePtr<NativeScanRow>,
     key: i64,
@@ -168,6 +192,7 @@ impl Statement<'_, '_> {
             return Ok((0, false));
         };
         let (_, previous) = self.decode(row, key)?;
+        // Compare the stored NULL state and bytes for the affected-row count.
         let changed = previous != payload;
         // A same-value UPDATE still acquires the storage write lock.
         let code = update_native_point(
@@ -180,6 +205,7 @@ impl Statement<'_, '_> {
         Ok((1, changed))
     }
 
+    /// Return `Ok(None)` when the key is absent and `Err` for an invalid physical row.
     pub fn get(&mut self, table: &Table, key: i64) -> Result<Option<Row<'_>>, ExecutionError> {
         self.validate(table, Access::Select)?;
         let layout = self.load_layout(table)?;
@@ -269,6 +295,7 @@ impl Row<'_> {
         self.key
     }
 
+    /// Return `None` for a SQL NULL and `Some(&[])` for an empty binary value.
     pub fn payload(&self) -> Option<&[u8]> {
         self.has_payload.then(|| self.inner.cell(PAYLOAD_COLUMN).bytes)
     }

@@ -87,6 +87,15 @@ enum Selection<'a> {
 }
 
 /// A projected row borrows its field data for one synchronous visit.
+/// The visitor can return owned data, such as a copy made with `slice.to_vec()`.
+///
+/// ```compile_fail
+/// use table_access::{CatalogTable, ReadStatement, Result};
+///
+/// fn retain<'statement>(statement: &ReadStatement<'statement>) -> Result<Option<Option<&'statement [u8]>>> {
+///     statement.get(CatalogTable::TimeZoneNames, b"UTC", &["Name"], |row| row.bytes(0))
+/// }
+/// ```
 pub struct ProjectedRow<'row>(&'row [ffi::ReadCell<'row>]);
 
 /// One catalog revision within the caller's visibility window. A missing

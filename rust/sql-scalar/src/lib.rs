@@ -91,6 +91,8 @@ impl Value {
     }
 }
 
+/// A scalar value whose variable-width data borrows its input buffer.
+/// Use [`Self::into_owned`] to retain it after that buffer is released.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ValueRef<'a> {
     Null,
@@ -180,6 +182,8 @@ impl ValueRef<'_> {
         })
     }
 
+    /// Compare SQL sort keys with explicit NULL placement. Text collation can
+    /// order two different byte sequences as equal.
     pub fn compare_for_ordering(
         self,
         right: ValueRef<'_>,

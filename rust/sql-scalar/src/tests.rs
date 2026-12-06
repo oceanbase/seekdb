@@ -560,6 +560,19 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
         Ok(Ordering::Equal)
     );
 }
+
+#[test]
+fn sql_ordering_can_equate_distinct_text_bytes() {
+    let text_type = TextType {
+        collation: SqlCollation::Native(TextCollation::Utf8mb4GeneralCi),
+        coercibility: CollationCoercibility::Implicit,
+    };
+    let left = ValueRef::Text(b"A ", text_type);
+    let right = ValueRef::Text(b"a", text_type);
+    assert_eq!(left.compare_for_ordering(right, NullOrder::First), Ok(Ordering::Equal));
+    assert_ne!(left.into_owned(), right.into_owned());
+}
+
 #[test]
 fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces() {
     use crate::TextCollation::Utf8mb4Bin;
