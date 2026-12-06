@@ -40,9 +40,6 @@ constexpr const int64_t EXTRA_INFO_COLUMNS = 3;
 // used within ObDetectUserReportInfo
 // the length of string showed in inner table should less than 65536
 constexpr const int64_t STR_LEN_LIMIT = 65536;
-// used within ObDeadLockInnerTableServic::ObDeadLockEventHistoryTableOperator::async_delete
-// remain last 7 days event records
-constexpr const int64_t REMAIN_RECORD_DURATION = 7LL * 24LL * 60LL * 60LL * 1000LL * 1000LL;
 // used when report deadlock inner info
 struct ROLE
 {

@@ -29,7 +29,6 @@
 #include "share/ob_version.h"
 
 #include "share/ob_version.h"
-#include "storage/deadlock/ob_deadlock_inner_table_service.h"
 #include "share/ob_tablet_local_checksum_operator.h" // ObTabletLocalChecksumOperator
 
 #include "rootserver/ob_bootstrap.h"
@@ -748,16 +747,6 @@ int ObService::get_build_version(char *buf, int64_t buf_len)
   if (OB_ISNULL(buf) || buf_len <= 0) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(get_package_and_svn(buf, buf_len))) {
-  }
-  return ret;
-}
-
-int ObService::clear_expired_deadlock_events()
-{
-  int ret = OB_SUCCESS;
-  if (!DEALOCK_EVENT_INSTANCE.is_inited()) {
-    ret = OB_INNER_STAT_ERROR;
-  } else if (OB_FAIL(DEALOCK_EVENT_INSTANCE.async_delete())) {
   }
   return ret;
 }

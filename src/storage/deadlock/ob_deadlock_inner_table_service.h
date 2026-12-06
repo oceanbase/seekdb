@@ -38,25 +38,9 @@ public:
                     int64_t current_ts);
   static int insert_all(const common::ObIArray<ObDetectorInnerReportInfo> &infos);
 
-  class ObDeadLockEventHistoryTableOperator
-  {
-  public:
-    virtual ~ObDeadLockEventHistoryTableOperator() {}
-    bool is_inited() const { return ObDeadLockInnerTableService::storage_.is_inited(); }
-    int async_delete();
-    static ObDeadLockEventHistoryTableOperator &get_instance();
-  private:
-    ObDeadLockEventHistoryTableOperator() {};
-    DISALLOW_COPY_AND_ASSIGN(ObDeadLockEventHistoryTableOperator);
-  };
 private:
-  friend class ObDeadLockEventHistoryTableOperator;
   static share::ObDeadlockEventHistoryTableStorage storage_;
 };
-
-#define DEALOCK_EVENT_INSTANCE (::oceanbase::share::detector::\
-        ObDeadLockInnerTableService::\
-        ObDeadLockEventHistoryTableOperator::get_instance())
 
 }// namespace detector
 }// namespace share

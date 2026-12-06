@@ -21,7 +21,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use config::startup::{self, Action, Options, ServerRole};
 use sql_binding::native_client::{ConnectionId, SessionOverrides};
@@ -43,6 +43,9 @@ const VERSION: &str = match option_env!("PRODUCT_VERSION") {
 };
 const PID_PATH: &str = "run/seekdb.pid";
 const TIMEZONE_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+const DEADLOCK_HISTORY_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const DEADLOCK_HISTORY_CLEANUP_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
+const DEADLOCK_HISTORY_BATCH_SIZE: i64 = 1024;
 
 // Linux CRT calls this symbol from the same archive as the Rust service, so
 // physical C++ code and the standalone process share one Rust runtime.
@@ -186,6 +189,8 @@ fn start_service(
         "wait for storage replay",
         storage.as_mut().wait_for_replay(),
     )?;
+    cleanup_deadlock_history(storage.as_mut());
+    let next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
 
     if !storage.in_recovery() {
         let catalog_ready = wait_until_ready(|| {
@@ -213,7 +218,7 @@ fn start_service(
     if initialize {
         Ok(())
     } else {
-        serve_clients(storage, session_overrides, embedded_client_lease)
+        serve_clients(storage, session_overrides, embedded_client_lease, next_history_cleanup)
     }
 }
 
@@ -230,6 +235,7 @@ fn serve_clients(
     mut storage: Pin<&mut EngineRuntime>,
     session_overrides: SessionOverrides,
     embedded_client_lease: Option<&File>,
+    next_history_cleanup: Instant,
 ) -> Result<(), String> {
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get() as i64);
     let session_defaults = session_overrides
@@ -241,13 +247,14 @@ fn serve_clients(
     }
     engine_status("start log replication listener", storage.as_mut().listen_for_replication())?;
     publish_server_ready();
-    wait_for_server_shutdown(storage, embedded_client_lease)
+    wait_for_server_shutdown(storage, embedded_client_lease, next_history_cleanup)
         .map_err(|error| format!("wait for shutdown: {error}"))
 }
 
 fn wait_for_server_shutdown(
     mut storage: Pin<&mut EngineRuntime>,
     embedded_client_lease: Option<&File>,
+    mut next_history_cleanup: Instant,
 ) -> io::Result<()> {
     let mut next_refresh = Instant::now() + TIMEZONE_REFRESH_INTERVAL;
     loop {
@@ -256,7 +263,10 @@ fn wait_for_server_shutdown(
                 return Ok(());
             }
         }
-        let delay = next_refresh.saturating_duration_since(Instant::now()).min(Duration::from_secs(1));
+        let delay = next_refresh
+            .min(next_history_cleanup)
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(1));
         if wait_for_shutdown_signal(delay)? {
             return Ok(());
         }
@@ -267,6 +277,23 @@ fn wait_for_server_shutdown(
             }
             next_refresh = Instant::now() + TIMEZONE_REFRESH_INTERVAL;
         }
+        if Instant::now() >= next_history_cleanup {
+            cleanup_deadlock_history(storage.as_mut());
+            next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
+        }
+    }
+}
+
+fn cleanup_deadlock_history(storage: Pin<&mut EngineRuntime>) {
+    let Ok(age) = SystemTime::now().duration_since(UNIX_EPOCH + DEADLOCK_HISTORY_RETENTION) else {
+        return;
+    };
+    let Ok(cutoff) = i64::try_from(age.as_micros()) else {
+        return;
+    };
+    let code = storage.erase_deadlock_history(cutoff, DEADLOCK_HISTORY_BATCH_SIZE);
+    if code != 0 {
+        eprintln!("seekdb: expire deadlock history failed with storage error {code}");
     }
 }
 

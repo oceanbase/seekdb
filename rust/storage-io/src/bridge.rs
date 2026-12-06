@@ -291,6 +291,7 @@ pub mod ffi {
         fn in_recovery(self: &EngineRuntime) -> bool;
         fn read_catalog_versions(self: Pin<&mut EngineRuntime>, baseline: &mut i64, refreshed: &mut i64) -> i32;
         fn refresh_timezone_cache(self: Pin<&mut EngineRuntime>) -> i32;
+        fn erase_deadlock_history(self: Pin<&mut EngineRuntime>, cutoff: i64, limit: i64) -> i32;
         fn finish_startup(self: Pin<&mut EngineRuntime>) -> i32;
         fn listen_for_replication(self: Pin<&mut EngineRuntime>) -> i32;
         fn close(self: Pin<&mut EngineRuntime>) -> i32;

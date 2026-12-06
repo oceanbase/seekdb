@@ -93,8 +93,6 @@ ObLocalManagementService::ObLocalManagementService()
     root_minor_freeze_(),
     ddl_service_(),
     bootstrap_lock_(),
-    deadlock_event_clear_task_timer_(),
-    deadlock_event_clear_task_(*this),
     snapshot_manager_(),
     baseline_schema_version_(0),
     max_id_cache_mgr_()
@@ -140,10 +138,7 @@ int ObLocalManagementService::init(ObConfigManager &config_mgr,
     need_bootstrap_ = need_bootstrap;
   }
 
-  if (FAILEDx(deadlock_event_clear_task_timer_.init(
-                 "LocalDlkClear", ObMemAttr("LocalDlkClear")))) {
-    FLOG_WARN("init local deadlock event clear task timer failed", KR(ret));
-  } else if (OB_FAIL(root_minor_freeze_.init())) {
+  if (FAILEDx(root_minor_freeze_.init())) {
     // init root minor freeze
     FLOG_WARN("init root_minor_freeze_ failed", KR(ret));
   } else if (OB_FAIL(ddl_service_.init(*GCTX.sql_proxy_, *GCTX.schema_service_,
@@ -181,9 +176,6 @@ void ObLocalManagementService::destroy()
     }
   }
 
-  deadlock_event_clear_task_timer_.destroy();
-  FLOG_INFO("task timer destroy");
-
   if (OB_SUCC(ret)) {
     if (inited_) {
       inited_ = false;
@@ -208,9 +200,6 @@ int ObLocalManagementService::start_service()
   } else {
     service_started_ = true;
     runtime_ddl_service_.restart();
-    if (OB_FAIL(deadlock_event_clear_task_timer_.start())) {
-      FLOG_WARN("event table clear task timer start failed", KR(ret));
-    }
   }
 
   if (OB_FAIL(ret)) {
@@ -260,45 +249,26 @@ int ObLocalManagementService::stop_service()
 int ObLocalManagementService::stop()
 {
   int ret = OB_SUCCESS;
-  int fail_ret = OB_SUCCESS;
   int64_t start_time = ObTimeUtility::current_time();
   FLOG_INFO("start to stop local management services", K(start_time));
   if (!inited_) {
     ret = OB_NOT_INIT;
     FLOG_WARN("local management services not initialized", KR(ret));
-    fail_ret = OB_SUCCESS == fail_ret ? ret : fail_ret;
   } else {
     local_services_ready_ = false;
     service_started_ = false;
     FLOG_INFO("local management service marked stopped");
 
-    if (OB_SUCC(ret)) {
-      if (OB_FAIL(stop_timer_tasks())) {
-        FLOG_WARN("stop timer tasks failed", KR(ret));
-        fail_ret = OB_SUCCESS == fail_ret ? ret : fail_ret;
-      } else {
-        FLOG_INFO("stop timer tasks success");
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      // ddl_service may be trying refresh schema, stop it
-      runtime_ddl_service_.stop();
-      FLOG_INFO("ddl service stop");
-      root_minor_freeze_.stop();
-      FLOG_INFO("minor freeze stop");
-    }
-    if (OB_SUCC(ret)) {
-      deadlock_event_clear_task_timer_.stop();
-      FLOG_INFO("task timer stop");
-      max_id_cache_mgr_.reset();
-      FLOG_INFO("max id cache mgr reset");
-    }
+    // The DDL service may be refreshing schema when shutdown starts.
+    runtime_ddl_service_.stop();
+    FLOG_INFO("ddl service stop");
+    root_minor_freeze_.stop();
+    FLOG_INFO("minor freeze stop");
+    max_id_cache_mgr_.reset();
+    FLOG_INFO("max id cache mgr reset");
   }
 
   FLOG_INFO("finish stop local management services", KR(ret));
-  if (OB_SUCCESS != fail_ret) {
-  }
   return ret;
 }
 
@@ -306,9 +276,6 @@ void ObLocalManagementService::wait()
 {
   FLOG_INFO("wait local management services begin");
   int64_t start_time = ObTimeUtility::current_time();
-  FLOG_INFO("start to wait all thread exit");
-  if (deadlock_event_clear_task_timer_.inited()) { deadlock_event_clear_task_timer_.wait(); }
-  FLOG_INFO("task timer exit success");
   THE_ADMIN_JOB_TABLE.reset_max_job_id();
   int64_t cost = ObTimeUtility::current_time() - start_time;
   FLOG_INFO("wait local management services finished", K(start_time), K(cost));
@@ -1435,13 +1402,6 @@ int ObLocalManagementService::start_local_services_()
     FLOG_INFO("success to refresh schema", K(load_frozen_status));
   }
 
-  // start timer tasks
-  if (FAILEDx(start_timer_tasks())) {
-    FLOG_WARN("start timer tasks failed", KR(ret));
-  } else {
-    FLOG_INFO("success to start timer tasks");
-  }
-
   // Schema refresh trigger is now managed by the server module lifecycle.
   // It starts with the server runtime and follows the database role when refreshing schema.
 
@@ -1478,57 +1438,6 @@ int ObLocalManagementService::check_based_schema_objects(
     const obcall::ObDDLArg &arg)
 {
   return ddl_service_.check_based_schema_objects(schema_guard, arg);
-}
-
-ERRSIM_POINT_DEF(ERROR_DEADLOCK_EVENT_CLEAR_INTERVAL);
-void ObLocalManagementService::ObDeadlockEventClearTask::runTimerTask()
-{
-  if (OB_ISNULL(local_management_service_.local_command_service_)) {
-    LOG_WARN_RET(OB_NOT_INIT, "local command service is null");
-  } else {
-    const int ret =
-        local_management_service_.local_command_service_->clear_expired_deadlock_events();
-    if (OB_SUCCESS != ret) {
-    }
-  }
-}
-
-int ObLocalManagementService::start_timer_tasks()
-{
-  int ret = OB_SUCCESS;
-  bool task_exist = false;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  }
-
-  if (OB_SUCCESS == ret) {
-    task_exist = deadlock_event_clear_task_timer_.task_exist(deadlock_event_clear_task_);
-  }
-  if (OB_SUCCESS == ret && !task_exist) {
-    const int64_t delay = ERROR_DEADLOCK_EVENT_CLEAR_INTERVAL ? 10 * 1000 * 1000 :
-      2LL * 3600LL * 1000LL * 1000LL;
-    if (OB_FAIL(deadlock_event_clear_task_timer_.schedule(deadlock_event_clear_task_, delay, true, true))) {
-    } else {
-      LOG_INFO("added deadlock event clear task", K(delay));
-    }
-  }
-
-  LOG_INFO("start all timer tasks finish", K(ret));
-  return ret;
-}
-
-int ObLocalManagementService::stop_timer_tasks()
-{
-  int ret = OB_SUCCESS;
-  if (!inited_) {
-    ret = OB_NOT_INIT;
-  } else {
-    deadlock_event_clear_task_timer_.cancel(deadlock_event_clear_task_);
-  }
-
-  //stop other timer tasks here
-  LOG_INFO("stop all timer tasks finish", K(ret));
-  return ret;
 }
 
 //-----Functions for managing privileges------

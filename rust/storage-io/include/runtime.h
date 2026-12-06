@@ -41,6 +41,7 @@ public:
   bool in_recovery() const noexcept;
   int32_t read_catalog_versions(int64_t &baseline, int64_t &refreshed) noexcept;
   int32_t refresh_timezone_cache() noexcept;
+  int32_t erase_deadlock_history(int64_t cutoff, int64_t limit) noexcept;
   int32_t finish_startup() noexcept;
   int32_t listen_for_replication() noexcept;
   int32_t close() noexcept;

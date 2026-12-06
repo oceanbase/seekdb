@@ -57,6 +57,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/ob_server_options.h"
 #include "rust/table_access.h"
 #include "share/ob_timezone_mgr.h"
+#include "share/storage/ob_deadlock_event_history_table_storage.h"
 #include "share/ob_schema_status_proxy.h"
 #include "share/schema/ob_multi_version_schema_service.h"
 #include "logservice/ob_log_allocator_mgr.h"
@@ -1982,6 +1983,16 @@ int32_t EngineRuntime::refresh_timezone_cache() noexcept
     return OB_STATE_NOT_MATCH;
   }
   return state_->engine.timezone_mgr_.refresh_timezone_info();
+}
+
+int32_t EngineRuntime::erase_deadlock_history(int64_t cutoff, int64_t limit) noexcept
+{
+  if (state_->phase != State::Phase::Replayed && state_->phase != State::Phase::Ready) {
+    return OB_STATE_NOT_MATCH;
+  }
+  share::ObDeadlockEventHistoryTableStorage history;
+  const int ret = history.init(&state_->engine.local_store_);
+  return ret == OB_SUCCESS ? history.delete_expired(cutoff, limit) : ret;
 }
 
 int32_t EngineRuntime::finish_startup() noexcept
