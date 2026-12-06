@@ -1476,7 +1476,6 @@ SQL_UNITY_GROUPS = [
             "src/sql/session/ob_session_val_map.cpp",
             "src/sql/session/ob_sql_session_info.cpp",
             "src/sql/session/ob_sql_session_mgr.cpp",
-            "src/sql/session/ob_user_resource_mgr.cpp",
             "src/sql/session/ob_local_session_var.cpp",
             "src/sql/session/ob_system_variable.cpp",
             "src/sql/session/ob_system_variable_factory.cpp",

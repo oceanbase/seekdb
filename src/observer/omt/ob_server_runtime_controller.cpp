@@ -1057,8 +1057,6 @@ int ObServer::obs_construct_modules()
         &disk_usage_report_task_);
     ::oceanbase::share::bind_server_service<logservice::ObServerLogBlockMgr>(
         &log_block_mgr_);
-    ::oceanbase::share::bind_server_service<sql::ObConnectResourceMgr>(
-        &conn_res_mgr_);
     ::oceanbase::share::bind_server_service<storage::ObStartupAccelTaskHandler>(
         &startup_accel_handler_);
     BIND_SERVICE(ls_service, storage::ObLSService);
@@ -1247,10 +1245,7 @@ int ObServer::obs_init_modules()
     SERVER_LOG(WARN, "ls_runtime_adapter_ init failed", KR(ret));
   }
   if (OB_SUCC(ret)) {
-    session_mgr_.bind_lifecycle_services(
-        nullptr,
-        debug_sync_broadcaster_,
-        conn_res_mgr_);
+    session_mgr_.bind_lifecycle_services(nullptr, debug_sync_broadcaster_);
   }
   return ret;
 }
@@ -1440,7 +1435,6 @@ void ObServer::obs_destroy_modules()
   UNBIND_SERVICE(omt::ObServerRuntimeController);
   UNBIND_SERVICE(data_plane::ObIDiskReport);
   UNBIND_SERVICE(logservice::ObServerLogBlockMgr);
-  UNBIND_SERVICE(sql::ObConnectResourceMgr);
   UNBIND_SERVICE(storage::ObStartupAccelTaskHandler);
   UNBIND_SERVICE(storage::ObLSService);
   UNBIND_SERVICE(storage::ObStorageMetaMemMgr);

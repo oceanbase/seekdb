@@ -164,8 +164,7 @@ bool GetMinActiveSnapshotVersionFunctor::operator()(
 ObSQLSessionMgr::ObSQLSessionMgr()
   : sessinfo_map_(),
     debug_sync_broadcaster_(nullptr),
-    ps_cache_(nullptr),
-    connect_resource_manager_(nullptr)
+    ps_cache_(nullptr)
 {}
 
 ObSQLSessionMgr::~ObSQLSessionMgr()
@@ -212,7 +211,6 @@ void ObSQLSessionMgr::destroy()
 {
   sessinfo_map_.destroy();
   ps_cache_ = nullptr;
-  connect_resource_manager_ = nullptr;
 }
 
 int ObSQLSessionMgr::inc_session_ref(const ObSQLSessionInfo *my_session)
@@ -263,8 +261,7 @@ int ObSQLSessionMgr::create_session(ObSQLSessionInfo *&session_info)
   ObSQLSessionInfo *tmp_sess = NULL;
   auto id = ObSQLSessionInfo::reserve_connection_id();
   const uint32_t sessid = id->value();
-  if (OB_ISNULL(debug_sync_broadcaster_)
-      || OB_ISNULL(connect_resource_manager_)) {
+  if (OB_ISNULL(debug_sync_broadcaster_)) {
     ret = OB_NOT_INIT;
   } else if (sessid == 0) {
     ret = OB_ERR_CON_COUNT_ERROR;
@@ -291,7 +288,6 @@ int ObSQLSessionMgr::create_session(ObSQLSessionInfo *&session_info)
     }
   } else {
     tmp_sess->set_debug_sync_broadcaster(debug_sync_broadcaster_);
-    tmp_sess->set_connect_resource_manager(connect_resource_manager_);
     tmp_sess->set_session_manager(this);
     tmp_sess->update_last_active_time();
     session_info = tmp_sess;
@@ -314,8 +310,6 @@ int ObSQLSessionMgr::free_session(const ObFreeSessionCtx &ctx)
       }
     } else if (sess_info->get_ps_session_info_size() != 0) {
       LOG_ERROR("SQL session owns prepared statements without a host PS cache", K(sessid));
-    }
-    if (OB_UNLIKELY(OB_SUCCESS != sess_info->on_user_disconnect())) {
     }
     sessinfo_map_.revert(sess_info);
   }

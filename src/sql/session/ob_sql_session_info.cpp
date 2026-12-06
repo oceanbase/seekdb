@@ -32,7 +32,6 @@
 #include "share/ob_server_struct.h"
 #include "sql/plan_cache/ob_ps_cache.h"
 #include "sql/optimizer/stat/ob_opt_stat_manager.h" // for ObOptStatManager
-#include "sql/session/ob_user_resource_mgr.h"
 
 using namespace oceanbase::sql;
 using namespace oceanbase::common;
@@ -128,10 +127,6 @@ ObSQLSessionInfo::ObSQLSessionInfo() :
       is_load_data_exec_session_(false),
       pl_exact_err_msg_(),
       is_varparams_sql_prepare_(false),
-      got_server_conn_res_(false),
-      got_user_conn_res_(false),
-      conn_res_user_id_(OB_INVALID_ID),
-      conn_res_mgr_(nullptr),
       session_mgr_(nullptr),
       cur_exec_ctx_(nullptr),
       in_bytes_(0),
@@ -1581,53 +1576,6 @@ int ObSQLSessionInfo::set_login_auth_data(const ObString &auth_data) {
   return ret;
 }
 
-
-
-int ObSQLSessionInfo::on_user_connect(share::schema::ObSessionPrivInfo &priv_info,
-                                      const ObUserInfo *user_info)
-{
-  int ret = OB_SUCCESS;
-  if (get_is_deserialized()) {
-    // do nothing
-  } else if (OB_ISNULL(conn_res_mgr_) || OB_ISNULL(user_info)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    const ObPrivSet &priv = priv_info.user_priv_set_;
-    const ObString &user_name = priv_info.user_name_;
-    
-    const uint64_t user_id = priv_info.user_id_;
-    uint64_t max_connections_per_hour = user_info->get_max_connections();
-    uint64_t max_user_connections = user_info->get_max_user_connections();
-    uint64_t max_server_connections = 0;
-    if (OB_FAIL(get_sys_variable(SYS_VAR_MAX_CONNECTIONS, max_server_connections))) {
-    } else if (0 == max_user_connections) {
-      if (OB_FAIL(get_sys_variable(SYS_VAR_MAX_USER_CONNECTIONS, max_user_connections))) {
-      }
-    } else {
-      ObObj val;
-      val.set_uint64(max_user_connections);
-      if (OB_FAIL(update_sys_variable(SYS_VAR_MAX_USER_CONNECTIONS, val))) {
-      }
-    }
-    if (OB_SUCC(ret) && OB_FAIL(conn_res_mgr_->on_user_connect(
-                user_id, priv, user_name,
-                max_connections_per_hour,
-                max_user_connections,
-                max_server_connections, *this))) {
-    }
-  }
-  return ret;
-}
-
-int ObSQLSessionInfo::on_user_disconnect()
-{
-  int ret = OB_SUCCESS;
-  if (OB_ISNULL(conn_res_mgr_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(conn_res_mgr_->on_user_disconnect(*this))) {
-  }
-  return ret;
-}
 
 void ObSQLSessionInfo::reset_tx_variable(bool reset_next_scope)
 {

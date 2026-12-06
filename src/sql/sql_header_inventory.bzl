@@ -143,7 +143,6 @@ SQL_PUBLIC_HEADER_ROOTS = [
     "session/ob_sql_session_info.h",
     "session/ob_sql_session_mgr.h",
     "session/ob_system_variable.h",
-    "session/ob_user_resource_mgr.h",
 ]
 
 SQL_INTERFACE_CLOSURE_HEADERS = [

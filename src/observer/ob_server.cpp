@@ -576,7 +576,6 @@ ObServer::ObServer()
     refresh_cpu_frequency_task_(),
     schema_status_proxy_(),
     is_log_dir_empty_(false),
-    conn_res_mgr_(),
     disk_usage_report_task_()
 {
 }
@@ -1681,7 +1680,6 @@ int ObServer::init_sql()
 
   LOG_INFO("init sql");
   if (OB_FAIL(session_mgr_.init())) {
-  } else if (OB_FAIL(conn_res_mgr_.init(schema_service_, server_gtimer_))) {
   } else if (OB_FAIL(server_gtimer_.schedule(session_mgr_,
                                              ObSQLSessionMgr::SCHEDULE_PERIOD, true))) {
   } else {
