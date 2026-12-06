@@ -725,7 +725,7 @@ int32_t CatalogBootstrap::refresh_system_catalog() noexcept
                   DBA_STEP_INC_INFO(bootstrap),
                   "bootstrap refresh all schema begin.");
   const int ret = state_->bootstrap.ddl_service_.refresh_schema(true, nullptr, &state_->schemas);
-  if (OB_SUCC(ret)) {
+  if (ret == OB_SUCCESS) {
     LOG_DBA_INFO_V2(OB_BOOTSTRAP_REFRESH_ALL_SCHEMA_SUCCESS,
                     DBA_STEP_INC_INFO(bootstrap), "bootstrap refresh all schema success.");
   } else {
