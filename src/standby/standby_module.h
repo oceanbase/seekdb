@@ -39,7 +39,6 @@ public:
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary);
   int start();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
-  int wait_metadata_ready();
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
 

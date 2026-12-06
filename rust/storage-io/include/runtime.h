@@ -35,8 +35,11 @@ public:
   int32_t open(rust::Str role, const StartupVariables &variables) noexcept;
   int32_t recover() noexcept;
   int32_t publish_catalog(const StartupVariables &variables) noexcept;
+  int32_t start_replay_wait() noexcept;
+  bool runtime_synced() const noexcept;
   int32_t wait_for_replay() noexcept;
   bool in_recovery() const noexcept;
+  int32_t read_catalog_versions(int64_t &baseline, int64_t &refreshed) noexcept;
   int32_t refresh_timezone_cache() noexcept;
   int32_t finish_startup() noexcept;
   int32_t listen_for_replication() noexcept;

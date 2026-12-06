@@ -92,7 +92,6 @@ public:
   virtual int refresh_schema() = 0;
 
   virtual int report_bootstrap_telemetry() = 0;
-  virtual int wait_primary_metadata_ready() = 0;
 };
 
 } // namespace standby

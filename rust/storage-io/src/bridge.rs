@@ -285,8 +285,11 @@ pub mod ffi {
         fn open(self: Pin<&mut EngineRuntime>, role: &str, variables: &StartupVariables) -> i32;
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
         fn publish_catalog(self: Pin<&mut EngineRuntime>, variables: &StartupVariables) -> i32;
+        fn start_replay_wait(self: Pin<&mut EngineRuntime>) -> i32;
+        fn runtime_synced(self: &EngineRuntime) -> bool;
         fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;
         fn in_recovery(self: &EngineRuntime) -> bool;
+        fn read_catalog_versions(self: Pin<&mut EngineRuntime>, baseline: &mut i64, refreshed: &mut i64) -> i32;
         fn refresh_timezone_cache(self: Pin<&mut EngineRuntime>) -> i32;
         fn finish_startup(self: Pin<&mut EngineRuntime>) -> i32;
         fn listen_for_replication(self: Pin<&mut EngineRuntime>) -> i32;

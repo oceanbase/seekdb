@@ -50,7 +50,6 @@ public:
   int prepare_service_start(bool need_bootstrap, const std::function<int()> &bootstrap_primary);
   int start();
   int wait_replay_ready(const std::function<bool()> &is_stopping);
-  int wait_metadata_ready();
   int reload_config(const bool rpc_service_enabled);
   int start_listener();
 
@@ -382,17 +381,6 @@ int StandbyModule::Impl::wait_replay_ready(const std::function<bool()> &is_stopp
       standby_profile_ = false;
       resume_pending_promotion_ = false;
     }
-  }
-  return ret;
-}
-
-int StandbyModule::Impl::wait_metadata_ready()
-{
-  int ret = OB_SUCCESS;
-  if (!is_inited_) {
-    ret = OB_NOT_INIT;
-  } else if (!standby_profile_ && OB_FAIL(host_->wait_primary_metadata_ready())) {
-    LOG_WARN("failed to wait for primary metadata readiness", KR(ret));
   }
   return ret;
 }

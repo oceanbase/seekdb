@@ -293,7 +293,6 @@ private:
       rust::Slice<const table_access::BootstrapVariableRow> variables);
   int recover_storage();
   int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
-  int wait_for_storage();
   int init_server_runtime();
   int init_io();
   int init_schema(rust::Slice<const table_access::BootstrapVariableRow> variables);
@@ -313,8 +312,6 @@ private:
   int init_refresh_cpu_frequency();
   int set_running_mode();
   int initialize_server_runtime();
-  int wait_for_server_runtime();
-  int check_if_schema_ready();
   int parse_mode();
 
 private:

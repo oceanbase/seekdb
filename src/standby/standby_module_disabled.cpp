@@ -94,17 +94,6 @@ public:
     return ret;
   }
 
-  int wait_metadata_ready()
-  {
-    int ret = OB_SUCCESS;
-    if (!is_inited_) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(host_->wait_primary_metadata_ready())) {
-      LOG_WARN("failed to wait for primary metadata readiness", KR(ret));
-    }
-    return ret;
-  }
-
   int start_listener()
   {
     int ret = OB_SUCCESS;

@@ -181,15 +181,6 @@ public:
     return server_.ob_service_.report_bootstrap_telemetry();
   }
 
-  int wait_primary_metadata_ready() override
-  {
-    int ret = OB_SUCCESS;
-    if (OB_FAIL(server_.check_if_schema_ready())) {
-      LOG_WARN("failed to wait for schema readiness", KR(ret));
-    }
-    return ret;
-  }
-
 private:
   ObServer &server_;
 };
@@ -968,29 +959,6 @@ int ObServer::complete_catalog_bootstrap(const table_access::RuntimeVariableInpu
   return ret;
 }
 
-int ObServer::wait_for_storage()
-{
-  int ret = OB_SUCCESS;
-  if (FAILEDx(wait_for_server_runtime())) {
-    LOG_ERROR("server runtime did not become ready", KR(ret));
-  } else {
-    FLOG_INFO("server runtime is ready");
-  }
-  if (FAILEDx(local_management_service_.start_runtime_dependent_services())) {
-    LOG_ERROR("fail to start runtime dependent local services", KR(ret));
-  } else {
-    FLOG_INFO("success to start runtime dependent local services");
-  }
-
-  if (FAILEDx(standby_module_->wait_metadata_ready())) {
-    LOG_ERROR("fail to wait for server metadata readiness", KR(ret));
-  } else {
-    FLOG_INFO("server metadata is ready");
-  }
-
-  return ret;
-}
-
 int ObServer::initialize_server_runtime()
 {
   int ret = OB_SUCCESS;
@@ -1023,80 +991,6 @@ int ObServer::initialize_server_runtime()
   }
   if (OB_SUCC(ret) && OB_FAIL(server_runtime_controller_.bring_up_runtime())) {
     LOG_ERROR("fail to bring up server runtime", KR(ret));
-  }
-  return ret;
-}
-
-int ObServer::wait_for_server_runtime()
-{
-  int ret = OB_SUCCESS;
-  bool synced = false;
-  bool replay_ready = false;
-  LOG_DBA_INFO_V2(OB_SERVER_WAIT_RUNTIME_READY_BEGIN,
-                  DBA_STEP_INC_INFO(server_start),
-                  "wait for server runtime begin.");
-  while (OB_SUCC(ret) && !stop_ && (!synced || !replay_ready)) {
-    synced = server_runtime_controller_.has_synced();
-    if (synced && !replay_ready) {
-      if (OB_FAIL(standby_module_->wait_replay_ready([this]() { return stop_; }))) {
-        LOG_WARN("standby startup replay did not become ready", KR(ret));
-      } else if (!stop_) {
-        replay_ready = true;
-      }
-    }
-    if (OB_SUCC(ret) && !stop_ && (!synced || !replay_ready)) {
-      ob_usleep(10 * 1000);
-    }
-  }
-  FLOG_INFO("wait for server runtime", KR(ret), K(stop_), K(synced), K(replay_ready));
-  if (OB_SUCC(ret) && !stop_ && synced && replay_ready) {
-    LOG_DBA_INFO_V2(OB_SERVER_WAIT_RUNTIME_READY_SUCCESS,
-                    DBA_STEP_INC_INFO(server_start),
-                    "wait for server runtime success.");
-  } else {
-    LOG_DBA_ERROR_V2(OB_SERVER_WAIT_RUNTIME_READY_FAIL, ret,
-                     DBA_STEP_INC_INFO(server_start),
-                     "wait for server runtime failed, server stop status is ", stop_, ". "
-                     "you may find solutions in previous error logs or seek help from official technicians.");
-  }
-  return ret;
-}
-
-int ObServer::check_if_schema_ready()
-{
-  int ret = OB_SUCCESS;
-  bool schema_ready = false;
-  int64_t baseline_schema_version = OB_INVALID_VERSION;
-  int64_t current_schema_version = OB_INVALID_VERSION;
-  const int64_t SLEEP_INTERVAL_US = 10 * 1000; // 10ms
-  LOG_DBA_INFO_V2(OB_SERVER_WAIT_SCHEMA_READY_BEGIN,
-                  DBA_STEP_INC_INFO(server_start),
-                  "wait schema ready begin.");
-  while (!stop_ && !schema_ready) {
-    ret = OB_SUCCESS;
-    if (OB_FAIL(schema_service_.get_baseline_schema_version(true/*auto_update*/, baseline_schema_version))) {
-    } else if (OB_INVALID_VERSION == baseline_schema_version || baseline_schema_version < 0) {
-      LOG_WARN("invalid baseline schema version", K(baseline_schema_version));
-    } else if (OB_FAIL(schema_service_.get_runtime_refreshed_schema_version(current_schema_version))) {
-    } else {
-      schema_ready = (current_schema_version >= baseline_schema_version);
-    }
-    if (!schema_ready) {
-      LOG_INFO("schema not ready yet", K(current_schema_version), K(baseline_schema_version));
-      ob_usleep(SLEEP_INTERVAL_US);
-    }
-  }
-  FLOG_INFO("check if schema ready", KR(ret), K(stop_), K(schema_ready),
-            K(current_schema_version), K(baseline_schema_version));
-  if (!stop_ && schema_ready) {
-    LOG_DBA_INFO_V2(OB_SERVER_WAIT_SCHEMA_READY_SUCCESS,
-                    DBA_STEP_INC_INFO(server_start),
-                    "wait schema ready success.");
-  } else {
-    LOG_DBA_ERROR_V2(OB_SERVER_WAIT_SCHEMA_READY_FAIL, ret,
-                     DBA_STEP_INC_INFO(server_start),
-                     "wait schema ready fail, server stop status is ", stop_, ". "
-                     "you may find solutions in previous error logs or seek help from official technicians.");
   }
   return ret;
 }
@@ -1858,6 +1752,7 @@ struct EngineRuntime::State
     Recovering,
     Recovered,
     Published,
+    Syncing,
     Replayed,
     Ready,
     Closed,
@@ -2022,7 +1917,7 @@ int32_t EngineRuntime::publish_catalog(const StartupVariables &variables) noexce
   return ret;
 }
 
-int32_t EngineRuntime::wait_for_replay() noexcept
+int32_t EngineRuntime::start_replay_wait() noexcept
 {
   int ret = OB_SUCCESS;
   if (state_->phase != State::Phase::Published) {
@@ -2036,10 +1931,32 @@ int32_t EngineRuntime::wait_for_replay() noexcept
     engine.has_stopped_ = false;
     engine.startup_accel_handler_.destroy();
     if (OB_FAIL(engine.config_mgr_.got_version())) {
-    } else if (OB_FAIL(engine.wait_for_storage())) {
     } else {
-      state_->phase = State::Phase::Replayed;
+      state_->phase = State::Phase::Syncing;
     }
+  }
+  return ret;
+}
+
+bool EngineRuntime::runtime_synced() const noexcept
+{
+  return state_->phase == State::Phase::Syncing
+      && state_->engine.server_runtime_controller_.has_synced();
+}
+
+int32_t EngineRuntime::wait_for_replay() noexcept
+{
+  if (state_->phase != State::Phase::Syncing) {
+    return OB_STATE_NOT_MATCH;
+  }
+  int ret = OB_SUCCESS;
+  auto &engine = state_->engine;
+  if (OB_FAIL(engine.standby_module_->wait_replay_ready([&engine]() { return engine.stop_; }))) {
+    LOG_WARN("standby startup replay did not become ready", KR(ret));
+  } else if (OB_FAIL(engine.local_management_service_.start_runtime_dependent_services())) {
+    LOG_ERROR("fail to start runtime dependent local services", KR(ret));
+  } else {
+    state_->phase = State::Phase::Replayed;
   }
   return ret;
 }
@@ -2047,6 +1964,16 @@ int32_t EngineRuntime::wait_for_replay() noexcept
 bool EngineRuntime::in_recovery() const noexcept
 {
   return share::server_is_recovery_mode();
+}
+
+int32_t EngineRuntime::read_catalog_versions(int64_t &baseline, int64_t &refreshed) noexcept
+{
+  if (state_->phase != State::Phase::Replayed) {
+    return OB_STATE_NOT_MATCH;
+  }
+  auto &schema = state_->engine.schema_service_;
+  const int ret = schema.get_baseline_schema_version(true /*auto_update*/, baseline);
+  return ret == OB_SUCCESS ? schema.get_runtime_refreshed_schema_version(refreshed) : ret;
 }
 
 int32_t EngineRuntime::refresh_timezone_cache() noexcept

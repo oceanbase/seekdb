@@ -163,39 +163,67 @@ fn serve(
         "publish system catalog",
         storage.pin_mut().publish_catalog(&variables),
     )?;
-    engine_status(
-        "wait for storage replay",
-        storage.pin_mut().wait_for_replay(),
-    )?;
 
-    let ready = storage.in_recovery() || load_initial_timezone_cache(storage.pin_mut())?;
-    let served = if !ready {
-        Ok(())
-    } else {
-        engine_status("finish storage startup", storage.pin_mut().finish_startup())?;
-        if initialize {
-            Ok(())
-        } else {
-            serve_clients(storage.pin_mut(), session_overrides, embedded_client_lease)
-        }
-    };
+    let served = start_service(storage.pin_mut(), initialize, session_overrides, embedded_client_lease);
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
     served.and(closed)
 }
 
-fn load_initial_timezone_cache(mut storage: Pin<&mut EngineRuntime>) -> Result<bool, String> {
-    loop {
-        table_access::timezone::take_refresh_request();
-        if storage.as_mut().refresh_timezone_cache() == 0 {
-            return Ok(true);
+fn start_service(
+    mut storage: Pin<&mut EngineRuntime>,
+    initialize: bool,
+    session_overrides: SessionOverrides,
+    embedded_client_lease: Option<&File>,
+) -> Result<(), String> {
+    engine_status("start storage replay wait", storage.as_mut().start_replay_wait())?;
+    if !wait_until_ready(|| storage.runtime_synced())
+        .map_err(|error| format!("wait for storage runtime: {error}"))?
+    {
+        return Ok(());
+    }
+    engine_status(
+        "wait for storage replay",
+        storage.as_mut().wait_for_replay(),
+    )?;
+
+    if !storage.in_recovery() {
+        let catalog_ready = wait_until_ready(|| {
+            let mut baseline = -1;
+            let mut refreshed = -1;
+            storage.as_mut().read_catalog_versions(&mut baseline, &mut refreshed) == 0
+                && baseline >= 0
+                && refreshed >= baseline
+        })
+        .map_err(|error| format!("wait for schema catalog: {error}"))?;
+        if !catalog_ready {
+            return Ok(());
         }
-        if wait_for_shutdown_signal(Duration::from_millis(10))
-            .map_err(|error| format!("wait for initial time zone catalog: {error}"))?
-        {
+        let timezone_ready = wait_until_ready(|| {
+            table_access::timezone::take_refresh_request();
+            storage.as_mut().refresh_timezone_cache() == 0
+        })
+        .map_err(|error| format!("wait for initial time zone catalog: {error}"))?;
+        if !timezone_ready {
+            return Ok(());
+        }
+    }
+
+    engine_status("finish storage startup", storage.as_mut().finish_startup())?;
+    if initialize {
+        Ok(())
+    } else {
+        serve_clients(storage, session_overrides, embedded_client_lease)
+    }
+}
+
+fn wait_until_ready(mut ready: impl FnMut() -> bool) -> io::Result<bool> {
+    while !ready() {
+        if wait_for_shutdown_signal(Duration::from_millis(10))? {
             return Ok(false);
         }
     }
+    Ok(!wait_for_shutdown_signal(Duration::ZERO)?)
 }
 
 fn serve_clients(
