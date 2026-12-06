@@ -29,6 +29,7 @@ fn conn_shard(key: usize) -> &'static ConnMappings {
     &CONNS[mixed & (CONN_SHARD_COUNT - 1)].0
 }
 
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 pub(crate) fn insert_conn_mapping(conn: &Arc<Conn>) {
     let key = conn.sess() as usize;
     conn_shard(key)

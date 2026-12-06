@@ -143,6 +143,7 @@ pub(crate) struct ActiveRequestBody {
 }
 
 impl ActiveRequestBody {
+    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
     pub(crate) fn new(generation: u64, bytes: Vec<u8>) -> Result<Self, ()> {
         Ok(Self {
             generation,
@@ -152,6 +153,7 @@ impl ActiveRequestBody {
         })
     }
 
+    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
     pub(crate) fn writable_view(&mut self) -> (*mut c_char, usize) {
         self.body.writable_view()
     }
@@ -263,7 +265,9 @@ pub(crate) struct Conn {
     pub(crate) max_packet_size: AtomicUsize,
     pub(crate) raw_caps: AtomicU32,
     pub(crate) transport_caps: AtomicU32,
+    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
     pub(crate) session_constructed: AtomicBool,
+    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
     pub(crate) disconnect_notified: AtomicBool,
     pub(crate) close_notified: AtomicBool,
     pub(crate) close_requested: AtomicBool,

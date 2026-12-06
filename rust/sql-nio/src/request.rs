@@ -38,6 +38,7 @@ pub(crate) fn begin_worker_request(conn: &Arc<Conn>, allow_current_peer_eof: boo
     Some(generation)
 }
 
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 pub(crate) fn install_active_request_body(
     conn: &Arc<Conn>,
     generation: u64,
@@ -79,6 +80,7 @@ pub(crate) fn recycle_initial_request_body_locked(
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 pub(crate) fn finish_active_request_callback(
     conn: &Arc<Conn>,
     generation: u64,
@@ -180,6 +182,7 @@ pub(crate) fn take_mid_request_body_for_generation_locked(
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 pub(crate) fn deliver_decoded_packet(
     conn: &Arc<Conn>,
     handler: Handler,

@@ -16,6 +16,7 @@ use crate::*;
 
 use crate::capability::session_client_capabilities;
 
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 pub(crate) fn deliver_to_cpp(
     handler: Handler,
     sess: *mut ObSqlSockSession,
@@ -205,12 +206,16 @@ pub(crate) fn pump(conn: &Arc<Conn>, handler: Handler) -> bool {
     let handled = match read_state {
         ReadState::Command => decode_pump(conn, handler),
         ReadState::Login => connect_pump(conn, handler),
+        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
         ReadState::ChangeUserAuth { expected_seq } => auth_switch_pump(conn, handler, expected_seq),
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        ReadState::ChangeUserAuth { .. } => false,
     };
     discharge_tls_arm(conn);
     handled
 }
 
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 pub(crate) fn auth_switch_pump(conn: &Arc<Conn>, handler: Handler, expected_seq: u8) -> bool {
     let peer_closed_before = conn.peer_closed.load(Ordering::Acquire);
     let protocol = WireProtocol::negotiated(conn);
@@ -431,18 +436,22 @@ pub(crate) fn connect_pump(conn: &Arc<Conn>, handler: Handler) -> bool {
     conn.transport_caps
         .store(parsed_login.transport_caps, Ordering::Release);
     #[cfg(all(target_os = "linux", feature = "native-network"))]
-    if conn.session_storage.is_none() {
-        return crate::native_workers::deliver_login(conn, packet, current_peer_eof, parsed_login);
+    {
+        let _ = handler;
+        crate::native_workers::deliver_login(conn, packet, current_peer_eof, parsed_login)
     }
-    conn.mu.lock().unwrap().login = Some(parsed_login);
-    deliver_decoded_packet(
-        conn,
-        handler,
-        packet,
-        NIO_PACKET_LOGIN,
-        None,
-        current_peer_eof,
-    )
+    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
+    {
+        conn.mu.lock().unwrap().login = Some(parsed_login);
+        deliver_decoded_packet(
+            conn,
+            handler,
+            packet,
+            NIO_PACKET_LOGIN,
+            None,
+            current_peer_eof,
+        )
+    }
 }
 
 pub(crate) fn refuse_login(conn: &Arc<Conn>, msg: &[u8]) -> bool {
@@ -485,25 +494,29 @@ pub(crate) fn decode_pump(conn: &Arc<Conn>, handler: Handler) -> bool {
         }
     };
     #[cfg(all(target_os = "linux", feature = "native-network"))]
-    if conn.native_session.get().is_some() {
-        return crate::native_workers::deliver(conn, packet, current_peer_eof);
+    {
+        let _ = handler;
+        crate::native_workers::deliver(conn, packet, current_peer_eof)
     }
-    let client_caps = conn.raw_caps.load(Ordering::Acquire);
-    let command_view = match command::parse_body(&packet.body, client_caps) {
-        Some(view) => view,
-        None => {
-            mark_connection_error(conn);
-            return true;
-        }
-    };
-    deliver_decoded_packet(
-        conn,
-        handler,
-        packet,
-        NIO_PACKET_COMMAND,
-        Some(command_view),
-        current_peer_eof,
-    )
+    #[cfg(not(all(target_os = "linux", feature = "native-network")))]
+    {
+        let client_caps = conn.raw_caps.load(Ordering::Acquire);
+        let command_view = match command::parse_body(&packet.body, client_caps) {
+            Some(view) => view,
+            None => {
+                mark_connection_error(conn);
+                return true;
+            }
+        };
+        deliver_decoded_packet(
+            conn,
+            handler,
+            packet,
+            NIO_PACKET_COMMAND,
+            Some(command_view),
+            current_peer_eof,
+        )
+    }
 }
 
 #[cfg(all(unix, feature = "native-network"))]

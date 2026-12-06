@@ -36,6 +36,7 @@ namespace obmysql
 {
 
 // ---- Event shims: the Rust reactor calls these by name, handler first ----
+#if !defined(__linux__) || defined(__ANDROID__)
 int ob_sql_sock_handler_on_connect(ObSqlSockHandler* handler, ObSqlSockSession* sess, int fd,
                                               int is_unix,
                                               oceanbase::nio::NioGreetingInfo* greeting) {
@@ -74,6 +75,7 @@ void ob_sql_sock_handler_on_disconnect(ObSqlSockHandler* handler, ObSqlSockSessi
 void ob_sql_sock_handler_on_close(ObSqlSockHandler* handler, ObSqlSockSession* sess, int err) {
   handler->on_close(sess, err);
 }
+#endif
 
 static int nio_tls_min_version(const char *value, oceanbase::nio::TlsVersion &result)
 {
@@ -102,15 +104,26 @@ int ObSqlNioServer::start(int port, rpc::frame::ObReqDeliver* deliver,
                           int n_thread, bool use_tls, const char *min_tls_version,
                           rust::Slice<const uint8_t> invited_common_names)
 {
-  static_assert(alignof(ObSqlSockSession) <= 16,
-                "Rust embedded session storage must satisfy C++ alignment");
   int ret = OB_SUCCESS;
   lib::ObMutexGuard guard(reactor_lock_);
   oceanbase::nio::TlsVersion tls_min_version = oceanbase::nio::TlsVersion::None;
   if (OB_FAIL(nio_tls_min_version(min_tls_version, tls_min_version))) {
     LOG_ERROR("invalid sql_protocol_min_tls_version", KR(ret), K(min_tls_version));
-  } else if (OB_FAIL(io_handler_.init(deliver))) {
-  } else {
+  }
+#if defined(__linux__) && !defined(__ANDROID__)
+  UNUSED(deliver);
+  ObSqlSockHandler *handler = nullptr;
+  const size_t session_size = 0;
+#else
+  static_assert(alignof(ObSqlSockSession) <= 16,
+                "Rust embedded session storage must satisfy C++ alignment");
+  ObSqlSockHandler *handler = &io_handler_;
+  const size_t session_size = sizeof(ObSqlSockSession);
+  if (OB_SUCC(ret)) {
+    ret = io_handler_.init(deliver);
+  }
+#endif
+  if (OB_SUCC(ret)) {
     char addr[64];
     const bool disable_tcp = port < 0;
     if (port <= 0) {
@@ -137,8 +150,8 @@ int ObSqlNioServer::start(int port, rpc::frame::ObReqDeliver* deliver,
     tls_cfg.min_tls_version = static_cast<uint8_t>(tls_min_version);
     const oceanbase::nio::NioTlsConfig *tls = use_tls ? &tls_cfg : NULL;
     int32_t start_err = static_cast<int32_t>(oceanbase::nio::StartStatus::Ok);
-    reactor_ = oceanbase::nio::start(addr, &io_handler_,
-                         sizeof(ObSqlSockSession), thread_count,
+    reactor_ = oceanbase::nio::start(addr, handler,
+                         session_size, thread_count,
                          tls, &start_err,
                          disable_tcp ? 1 : 0, invited_common_names);
     if (NULL == reactor_) {

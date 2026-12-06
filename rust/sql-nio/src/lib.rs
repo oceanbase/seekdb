@@ -85,9 +85,13 @@ use crate::packet::{
     MAX_PAYLOAD,
 };
 
+#[cfg(not(all(target_os = "linux", feature = "native-network")))]
 pub(crate) use crate::bridge::ffi::{
     ob_sql_sock_handler_on_close, ob_sql_sock_handler_on_connect,
-    ob_sql_sock_handler_on_disconnect, ob_sql_sock_handler_on_readable, NioGreetingInfo,
+    ob_sql_sock_handler_on_disconnect, ob_sql_sock_handler_on_readable,
+};
+pub(crate) use crate::bridge::ffi::{
+    NioGreetingInfo,
     NioLoginAttr, NioLoginView, NioMysqlCellView, NioMysqlCommandField, NioMysqlCommandView,
     NioMysqlFieldView, NioMysqlKvView, NioMysqlOkView, NioMysqlRowView, NioTlsConfig,
     NioTlsSessionInfo, NioTlsStringView, ObSqlSockHandler, ObSqlSockSession,

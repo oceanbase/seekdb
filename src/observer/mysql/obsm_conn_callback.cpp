@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#if !defined(__linux__) || defined(__ANDROID__)
+
 #define USING_LOG_PREFIX RPC_OBMYSQL
 #include "observer/mysql/obsm_conn_callback.h"
 #include "observer/mysql/obmp_native.h"
@@ -150,3 +152,5 @@ int ObSMConnectionCallback::on_disconnect(observer::ObSMConnection &conn)
 ObSMConnectionCallback global_sm_conn_callback;
 }; // end namespace mysql
 }; // end namespace oceanbase
+
+#endif

@@ -404,7 +404,9 @@ impl EventLoop {
             max_packet_size: AtomicUsize::new(MAX_LOGIN_BODY_LEN),
             raw_caps: AtomicU32::new(0),
             transport_caps: AtomicU32::new(0),
+            #[cfg(not(all(target_os = "linux", feature = "native-network")))]
             session_constructed: AtomicBool::new(false),
+            #[cfg(not(all(target_os = "linux", feature = "native-network")))]
             disconnect_notified: AtomicBool::new(false),
             close_notified: AtomicBool::new(false),
             close_requested: AtomicBool::new(false),
@@ -430,18 +432,19 @@ impl EventLoop {
         preregistered: bool,
     ) -> bool {
         let mut greeting = NioGreetingInfo::zeroed();
-        let accepted = if let Some(session) = &conn.session_storage {
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        let accepted = {
+            let _ = (fd, is_unix);
+            crate::native_workers::greet(conn, &mut greeting)
+        };
+        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
+        let accepted = {
             insert_conn_mapping(conn);
             let rc = unsafe {
-                ob_sql_sock_handler_on_connect(self.handler.0, session.as_ptr(), fd, is_unix, &mut greeting)
+                ob_sql_sock_handler_on_connect(self.handler.0, conn.sess(), fd, is_unix, &mut greeting)
             };
             conn.session_constructed.store(true, Ordering::Release);
             rc == 0
-        } else {
-            #[cfg(all(target_os = "linux", feature = "native-network"))]
-            { crate::native_workers::greet(conn, &mut greeting) }
-            #[cfg(not(all(target_os = "linux", feature = "native-network")))]
-            { false }
         };
         if !accepted || conn.err.load(Ordering::Acquire) || !send_greeting(conn, &greeting) {
             self.abort_admission(conn, preregistered);
@@ -848,6 +851,7 @@ impl EventLoop {
     fn notify_disconnect(&self, conn: &Arc<Conn>) {
         #[cfg(all(target_os = "linux", feature = "native-network"))]
         crate::native_workers::cancel(conn);
+        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
         if conn.session_constructed.load(Ordering::Acquire)
             && !conn.disconnect_notified.swap(true, Ordering::AcqRel)
         {
@@ -856,6 +860,12 @@ impl EventLoop {
     }
 
     fn notify_close(&self, conn: &Arc<Conn>, err: c_int) {
+        #[cfg(all(target_os = "linux", feature = "native-network"))]
+        {
+            let _ = err;
+            conn.close_notified.store(true, Ordering::Release);
+        }
+        #[cfg(not(all(target_os = "linux", feature = "native-network")))]
         if conn.session_constructed.load(Ordering::Acquire)
             && !conn.close_notified.swap(true, Ordering::AcqRel)
         {
@@ -1015,7 +1025,7 @@ pub(crate) unsafe fn nio_start_in_dir(
     local_run_dir: &Path,
 ) -> *mut NioReactor {
     if addr.is_null()
-        || session_size == 0
+        || (!cfg!(all(target_os = "linux", feature = "native-network")) && session_size == 0)
         || !(1..=MAX_IO_THREADS).contains(&thread_count)
         || !matches!(disable_tcp, 0 | 1)
     {
@@ -1136,7 +1146,7 @@ impl NioReactor {
             thread_count: options.io_threads,
             tls_config: options.tls_config,
             disable_tcp: options.listen_addr.is_none(),
-            handler: Handler(std::ptr::null_mut()),
+            handler: Handler,
             session_size: 0,
             invited_common_names: options.invited_common_names,
             local_run_dir: options.run_directory,

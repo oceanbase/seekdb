@@ -18,7 +18,9 @@
 #include "rust/config.h"
 #include "observer/ob_srv_network_frame.h"
 #include "rpc/obmysql/ob_sql_nio_server.h"
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "observer/mysql/obsm_conn_callback.h"
+#endif
 
 
 using namespace oceanbase::rpc::frame;
@@ -90,9 +92,13 @@ int ObSrvNetworkFrame::start()
     ret = OB_INVALID_CONFIG;
     LOG_ERROR("invalid mysql_port_mode", KR(ret), K(port_mode));
   }
+#if defined(__linux__) && !defined(__ANDROID__)
+  obmysql::global_sql_nio_server = OB_NEW(obmysql::ObSqlNioServer, "SqlNio");
+#else
   obmysql::global_sql_nio_server =
       OB_NEW(obmysql::ObSqlNioServer, "SqlNio",
               obmysql::global_sm_conn_callback);
+#endif
   if (OB_FAIL(ret)) {
   } else if (NULL == obmysql::global_sql_nio_server) {
     ret = OB_ALLOCATE_MEMORY_FAILED;

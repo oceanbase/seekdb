@@ -19,9 +19,11 @@
 #include "observer/ob_srv_xlator.h"
 #include "share/rpc/ob_server_task.h"
 #include "rpc/ob_sql_request_operator.h"
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "observer/mysql/obmp_connect.h"
-#include "observer/mysql/obmp_error.h"
 #include "observer/mysql/obmp_native.h"
+#include "observer/mysql/obmp_error.h"
+#endif
 
 
 using namespace oceanbase::observer;
@@ -72,15 +74,22 @@ int ObSrvXlator::th_destroy()
   return ret;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 struct ErrorProcessorBuffer
 {
   alignas(ObMPError) char data[sizeof(ObMPError)];
 };
 
 _RLOCAL(ErrorProcessorBuffer, error_processor_buffer);
+#endif
 
 int ObSrvMySQLXlator::translate(rpc::ObRequest &req, ObReqProcessor *&processor)
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+  UNUSED(req);
+  processor = nullptr;
+  return OB_NOT_SUPPORTED;
+#else
   int ret = OB_SUCCESS;
   processor = NULL;
 
@@ -99,6 +108,7 @@ int ObSrvMySQLXlator::translate(rpc::ObRequest &req, ObReqProcessor *&processor)
   }
 
   return ret;
+#endif
 }
 
 ObReqProcessor *ObSrvXlator::get_processor(ObRequest &req)
@@ -109,8 +119,10 @@ ObReqProcessor *ObSrvXlator::get_processor(ObRequest &req)
   // 1. create processor by request type.
   if (req.get_discard_flag() == true) {
     ret = OB_WAITQUEUE_TIMEOUT;
+#if !defined(__linux__) || defined(__ANDROID__)
   } else if (ObRequest::OB_MYSQL == req.get_type()) {
     ret = mysql_xlator_.translate(req, processor);
+#endif
   } else if (ObRequest::OB_TASK == req.get_type()) {
     processor = &static_cast<rpc::ObSrvTask&>(req).get_processor();
   } else {
@@ -124,12 +136,14 @@ ObReqProcessor *ObSrvXlator::get_processor(ObRequest &req)
     processor = NULL;
   }
 
+#if !defined(__linux__) || defined(__ANDROID__)
   if (OB_ISNULL(processor)) {
     if (ObRequest::OB_MYSQL == req.get_type()) {
       processor = get_error_mysql_processor(ret);
       (static_cast<ObMPError*>(processor))->set_need_disconnect(true);
     }
   }
+#endif
 
   return processor;
 }
@@ -138,13 +152,17 @@ ObReqProcessor *ObSrvXlator::get_processor(ObRequest &req)
 int ObSrvXlator::release(ObReqProcessor *processor)
 {
   int ret = OB_SUCCESS;
+#if !defined(__linux__) || defined(__ANDROID__)
   const char *epbuf = (&error_processor_buffer)->data;
+#endif
   if (NULL == processor) {
     ret = OB_INVALID_ARGUMENT;
     LOG_ERROR("invalid argument", K(processor), K(ret));
+#if !defined(__linux__) || defined(__ANDROID__)
   } else if (reinterpret_cast<char*>(processor) == epbuf) {
     processor->destroy();
     processor->~ObReqProcessor();
+#endif
   } else {
     processor->destroy();
 
@@ -163,6 +181,7 @@ int ObSrvXlator::release(ObReqProcessor *processor)
   return ret;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 ObReqProcessor *ObSrvXlator::get_error_mysql_processor(const int ret)
 {
   char *epbuf = (&error_processor_buffer)->data;
@@ -189,3 +208,4 @@ int ObSrvMySQLXlator::get_mp_connect_processor(ObReqProcessor *&ret_proc)
   ret_proc = proc;
   return ret;
 }
+#endif
