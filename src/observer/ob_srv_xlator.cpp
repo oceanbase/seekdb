@@ -59,6 +59,7 @@ ObIAllocator &oceanbase::observer::get_sql_arena_allocator() {
   return THIS_WORKER.get_sql_arena_allocator();
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 int ObSrvXlator::th_init()
 {
   int ret = common::OB_SUCCESS;
@@ -75,22 +76,15 @@ int ObSrvXlator::th_destroy()
   return ret;
 }
 
-#if !defined(__linux__) || defined(__ANDROID__)
 struct ErrorProcessorBuffer
 {
   alignas(ObMPError) char data[sizeof(ObMPError)];
 };
 
 _RLOCAL(ErrorProcessorBuffer, error_processor_buffer);
-#endif
 
 int ObSrvMySQLXlator::translate(rpc::ObRequest &req, ObReqProcessor *&processor)
 {
-#if defined(__linux__) && !defined(__ANDROID__)
-  UNUSED(req);
-  processor = nullptr;
-  return OB_NOT_SUPPORTED;
-#else
   int ret = OB_SUCCESS;
   processor = NULL;
 
@@ -109,8 +103,8 @@ int ObSrvMySQLXlator::translate(rpc::ObRequest &req, ObReqProcessor *&processor)
   }
 
   return ret;
-#endif
 }
+#endif
 
 ObReqProcessor *ObSrvXlator::get_processor(ObRequest &req)
 {

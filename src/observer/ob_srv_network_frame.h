@@ -19,7 +19,9 @@
 
 #include "rpc/frame/ob_req_translator.h"
 #include "observer/ob_srv_xlator.h"
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "observer/ob_srv_deliver.h"
+#endif
 #include "share/ob_server_struct.h"
 
 namespace oceanbase {
@@ -40,24 +42,26 @@ public:
 
   virtual ~ObSrvNetworkFrame();
 
+#if !defined(__linux__) || defined(__ANDROID__)
   int init();
+  ObSrvDeliver& get_deliver() { return deliver_; }
+#endif
   void destroy();
   int start();
   void sql_nio_stop();
   void wait();
 
   int reload_config();
-  ObSrvDeliver& get_deliver() { return deliver_; }
   inline rpc::frame::ObReqTranslator &get_xlator();
 
 private:
   ObGlobalContext &gctx_;
 
   ObSrvXlator xlator_;
+#if !defined(__linux__) || defined(__ANDROID__)
   rpc::frame::ObReqQHandler request_qhandler_;
-
-  // generic deliver
   ObSrvDeliver deliver_;
+#endif
 
   DISALLOW_COPY_AND_ASSIGN(ObSrvNetworkFrame);
 }; // end of class ObSrvNetworkFrame

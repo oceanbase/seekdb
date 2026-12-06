@@ -303,7 +303,9 @@ private:
   int init_config_module();
   int init_tz_info_mgr();
   int init_pre_setting();
+#if !defined(__linux__) || defined(__ANDROID__)
   int init_network();
+#endif
   int init_interrupt();
   int init_fts();
   int init_server_runtime();
@@ -463,7 +465,12 @@ public:
   void reset_current_wait() override;
   int repost_lock_wait_request(void *request) override
   {
+#if defined(__linux__) && !defined(__ANDROID__)
+    UNUSED(request);
+    return common::OB_INVALID_ARGUMENT;
+#else
     return net_frame_.get_deliver().repost(request);
+#endif
   }
   int get_or_insert_schedule_info(
       int64_t task_id,

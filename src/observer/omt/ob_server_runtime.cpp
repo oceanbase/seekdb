@@ -607,6 +607,9 @@ int ObServerRuntime::recv_request(ObRequest &req)
     req.set_trace_point(ObRequest::OB_REQUEST_RUNTIME_RECEIVED);
     switch (req.get_type()) {
       case ObRequest::OB_MYSQL: {
+#if defined(__linux__) && !defined(__ANDROID__)
+        ret = OB_NOT_SUPPORTED;
+#else
         if (!req.is_retry_on_lock()) {
           ATOMIC_INC(&recv_mysql_cnt_);
         }
@@ -615,6 +618,7 @@ int ObServerRuntime::recv_request(ObRequest &req)
         is_high_prio = req.is_retry_on_lock() || req.is_auth_request();
         if (OB_FAIL(req_queue_.push(&req, is_high_prio ? RQ_HIGH : RQ_NORMAL, true))) {
         }
+#endif
         break;
       }
       case ObRequest::OB_TASK:

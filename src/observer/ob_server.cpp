@@ -763,11 +763,13 @@ int ObServer::init(const ObServerOptions &opts)
       LOG_ERROR("init schema failed", KR(ret));
     }
     }
+#if !defined(__linux__) || defined(__ANDROID__)
     if (OB_SUCC(ret)) {
     if (OB_FAIL(init_network())) {
       LOG_ERROR("init network failed", KR(ret));
     }
     }
+#endif
     if (OB_SUCC(ret)) {
     if (OB_FAIL(init_interrupt())) {
       LOG_ERROR("init interrupt failed", KR(ret));
@@ -2007,6 +2009,7 @@ int ObServer::init_loaddata_global_stat()
   return ret;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 int ObServer::init_network()
 {
   int ret = OB_SUCCESS;
@@ -2016,6 +2019,7 @@ int ObServer::init_network()
 
   return ret;
 }
+#endif
 
 int ObServer::init_server_runtime()
 {

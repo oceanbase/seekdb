@@ -35,6 +35,7 @@ template <typename T> void worker_allocator_delete(T *&ptr) {
   if (NULL != ptr) { ptr->~T(); get_sql_arena_allocator().free(ptr); ptr = NULL; }
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 class ObSrvMySQLXlator : public rpc::frame::ObReqTranslator {
 public:
   explicit ObSrvMySQLXlator(const share::ObGlobalContext &gctx) : gctx_(gctx) {}
@@ -46,19 +47,26 @@ private:
   const share::ObGlobalContext &gctx_;
   DISALLOW_COPY_AND_ASSIGN(ObSrvMySQLXlator);
 };
+#endif
 
 class ObSrvXlator : public rpc::frame::ObReqTranslator {
 public:
+#if defined(__linux__) && !defined(__ANDROID__)
+  explicit ObSrvXlator(const share::ObGlobalContext &) {}
+#else
   explicit ObSrvXlator(const share::ObGlobalContext &gctx)
       : mysql_xlator_(gctx) {}
   int th_init();
   int th_destroy();
+#endif
   int release(ObReqProcessor *processor);
 protected:
   ObReqProcessor *get_processor(rpc::ObRequest &);
 private:
+#if !defined(__linux__) || defined(__ANDROID__)
   ObReqProcessor *get_error_mysql_processor(const int ret);
   ObSrvMySQLXlator mysql_xlator_;
+#endif
   DISALLOW_COPY_AND_ASSIGN(ObSrvXlator);
 };
 

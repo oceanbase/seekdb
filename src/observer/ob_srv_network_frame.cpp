@@ -33,9 +33,11 @@ using namespace oceanbase::obmysql;
 
 ObSrvNetworkFrame::ObSrvNetworkFrame(oceanbase::share::ObGlobalContext &gctx)
     : gctx_(gctx),
-      xlator_(gctx),
-      request_qhandler_(xlator_),
-      deliver_(request_qhandler_)
+      xlator_(gctx)
+#if !defined(__linux__) || defined(__ANDROID__)
+      , request_qhandler_(xlator_),
+        deliver_(request_qhandler_)
+#endif
 {}
 
 ObSrvNetworkFrame::~ObSrvNetworkFrame()
@@ -70,6 +72,7 @@ static int update_tcp_keepalive_parameters_for_sql_nio_server(int tcp_keepalive_
   return ret;
 }
 
+#if !defined(__linux__) || defined(__ANDROID__)
 int ObSrvNetworkFrame::init()
 {
   int ret = OB_SUCCESS;
@@ -80,6 +83,7 @@ int ObSrvNetworkFrame::init()
   }
   return ret;
 }
+#endif
 
 void ObSrvNetworkFrame::destroy()
 {

@@ -20,7 +20,9 @@
 #include "lib/oblog/ob_warning_buffer.h"
 #include "rpc/frame/ob_req_translator.h"
 #include "rpc/frame/ob_req_processor.h"
+#if !defined(__linux__) || defined(__ANDROID__)
 #include "rpc/ob_sql_request_operator.h"
+#endif
 #include "observer/omt/ob_th_worker.h"
 
 using namespace oceanbase::common;
@@ -90,10 +92,12 @@ int ObWorkerProcessor::process(rpc::ObRequest &req)
                OB_ID(in_queue_time), q_time,
                OB_ID(receive_ts), req.get_receive_timestamp(),
                OB_ID(enqueue_ts), req.get_enqueue_timestamp());
+#if !defined(__linux__) || defined(__ANDROID__)
   if (ObRequest::OB_MYSQL == req.get_type()) {
     NG_TRACE_EXT(start_sql, OB_ID(addr), SQL_REQ_OP.get_peer(&req));
     ObCurTraceId::set(req.generate_trace_id(myaddr_));
   }
+#endif
   // record trace id
   ObTraceIdAdaptor trace_id_adaptor;
   trace_id_adaptor.set(ObCurTraceId::get());
