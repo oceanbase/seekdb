@@ -15,7 +15,6 @@
 #include "rust/native_sql.h"
 #include "rust/table-access/include/engine.h"
 
-#include <algorithm>
 #include <charconv>
 #include <new>
 #include "data_plane/access/ob_dml_table_plan.h"
@@ -171,7 +170,7 @@ public:
 
   int write(uint64_t table_id, int64_t catalog_version, int64_t table_version, uint64_t tablet_id,
       const NativePointLayout &layout, int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
-      bool updating, int64_t &matched, bool &changed) noexcept;
+      std::unique_ptr<NativeScanRow> existing) noexcept;
   std::unique_ptr<NativeScanRow> get(uint64_t table_id, int64_t catalog_version,
       int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout, int64_t key, int32_t &code) noexcept;
 
@@ -187,28 +186,27 @@ int32_t insert_native_point(table_access::EngineStatement &statement, uint64_t t
     int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept
 {
-  int64_t matched = 0;
-  bool changed = false;
   return PointAccess(statement).write(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
-      false, matched, changed);
+      nullptr);
 }
 
 int32_t update_native_point(table_access::EngineStatement &statement, uint64_t table_id, int64_t catalog_version,
     int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
-    int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
-    int64_t &matched, bool &changed) noexcept
+    int64_t key, bool has_payload, rust::Slice<const uint8_t> payload, std::unique_ptr<NativeScanRow> before) noexcept
 {
+  if (!before) {
+    return OB_INVALID_ARGUMENT;
+  }
   return PointAccess(statement).write(table_id, catalog_version, table_version, tablet_id, layout, key, has_payload, payload,
-      true, matched, changed);
+      std::move(before));
 }
 
 int PointAccess::write(uint64_t table_id, int64_t catalog_version,
     int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload,
-    bool updating, int64_t &matched, bool &changed) noexcept
+    std::unique_ptr<NativeScanRow> existing) noexcept
 {
-  matched = 0;
-  changed = false;
+  const bool updating = existing != nullptr;
   int ret = OB_SUCCESS;
   ObArenaAllocator arena(ObMemAttr("NativeSqlWrite"));
   ObTableParam projection(arena);
@@ -226,20 +224,13 @@ int PointAccess::write(uint64_t table_id, int64_t catalog_version,
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(check_bound_key(layout, key))) {
   } else if (updating) {
-    auto existing = get(table_id, catalog_version, table_version, tablet_id, layout, key, ret);
-    if (!existing) {
-      return ret;
-    }
     if (OB_FAIL(before.init(arena, 2))) {
     } else if (OB_FAIL(before.deep_copy(*existing->state_->row, arena))) {
     } else if (OB_FAIL(updated_columns.push_back(layout.payload.id))) {
-    } else {
-      const auto previous = existing->payload();
-      const bool had_payload = !existing->payload_is_null();
-      changed = has_payload != had_payload
-          || (has_payload && !std::equal(previous.begin(), previous.end(), payload.begin(), payload.end()));
     }
   }
+  // Keep only the copied before-image when opening the write context.
+  existing.reset();
   if (OB_FAIL(ret)) {
   } else if (!has_payload && !layout.payload.nullable_for_write) {
     ret = OB_BAD_NULL_ERROR;
@@ -279,9 +270,6 @@ int PointAccess::write(uint64_t table_id, int64_t catalog_version,
       }
       if (OB_SUCC(ret) && affected != 1) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_SUCC(ret)) {
-        matched = 1;
-        changed = !updating || changed;
       }
     }
   }
@@ -295,24 +283,22 @@ NativeScanRow::NativeScanRow(std::unique_ptr<State> state) noexcept
 
 NativeScanRow::~NativeScanRow() = default;
 
-int64_t NativeScanRow::key() const noexcept
+NativePointCell NativeScanRow::cell(size_t column) const noexcept
 {
-  return state_->row->storage_datums_[0].get_int();
-}
-
-bool NativeScanRow::payload_is_null() const noexcept
-{
-  return state_->row->storage_datums_[1].is_null();
-}
-
-rust::Slice<const uint8_t> NativeScanRow::payload() const noexcept
-{
-  if (payload_is_null()) {
-    return {&EMPTY_PAYLOAD, 0};
+  const rust::Slice<const uint8_t> empty{&EMPTY_PAYLOAD, 0};
+  if (column >= static_cast<size_t>(state_->row->get_column_count())) {
+    return {NativePointCellKind::Invalid, empty};
   }
-  const ObString data = state_->row->storage_datums_[1].get_string();
-  const auto *bytes = data.empty() ? &EMPTY_PAYLOAD : reinterpret_cast<const uint8_t *>(data.ptr());
-  return {bytes, static_cast<size_t>(data.length())};
+  const auto &datum = state_->row->storage_datums_[column];
+  if (datum.is_null()) {
+    return {NativePointCellKind::Null, empty};
+  }
+  if (datum.is_ext() || datum.is_outrow() || datum.has_lob_header()
+      || (datum.len_ != 0 && datum.ptr_ == nullptr)) {
+    return {NativePointCellKind::Invalid, empty};
+  }
+  const auto *bytes = datum.len_ == 0 ? &EMPTY_PAYLOAD : reinterpret_cast<const uint8_t *>(datum.ptr_);
+  return {NativePointCellKind::Bytes, {bytes, datum.len_}};
 }
 
 std::unique_ptr<NativeScanRow> get_native_point(table_access::EngineStatement &statement, uint64_t table_id,

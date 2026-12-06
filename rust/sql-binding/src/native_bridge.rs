@@ -145,6 +145,17 @@ pub(crate) mod ffi {
         payload: NativeStorageColumn,
     }
 
+    enum NativePointCellKind {
+        Invalid,
+        Null,
+        Bytes,
+    }
+
+    struct NativePointCell<'a> {
+        kind: NativePointCellKind,
+        bytes: &'a [u8],
+    }
+
     #[derive(Clone)]
     struct NativeStorageColumn {
         id: u64,
@@ -426,8 +437,7 @@ pub(crate) mod ffi {
             key: i64,
             has_payload: bool,
             payload: &[u8],
-            matched: &mut i64,
-            changed: &mut bool,
+            before: UniquePtr<NativeScanRow>,
         ) -> i32;
         fn get_native_point(
             statement: Pin<&mut EngineStatement>,
@@ -439,8 +449,6 @@ pub(crate) mod ffi {
             key: i64,
             code: &mut i32,
         ) -> UniquePtr<NativeScanRow>;
-        fn key(self: &NativeScanRow) -> i64;
-        fn payload_is_null(self: &NativeScanRow) -> bool;
-        fn payload(self: &NativeScanRow) -> &[u8];
+        fn cell<'a>(self: &'a NativeScanRow, column: usize) -> NativePointCell<'a>;
     }
 }

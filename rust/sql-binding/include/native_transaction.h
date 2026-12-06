@@ -25,14 +25,13 @@ class EngineStatement;
 namespace oceanbase::sql::binding
 {
 struct NativePointLayout;
+struct NativePointCell;
 
 class NativeScanRow
 {
 public:
   ~NativeScanRow();
-  int64_t key() const noexcept;
-  bool payload_is_null() const noexcept;
-  rust::Slice<const uint8_t> payload() const noexcept;
+  NativePointCell cell(size_t column) const noexcept;
 
 private:
   friend class PointAccess;
@@ -46,7 +45,7 @@ int32_t insert_native_point(table_access::EngineStatement &statement, uint64_t t
     int64_t key, bool has_payload, rust::Slice<const uint8_t> payload) noexcept;
 int32_t update_native_point(table_access::EngineStatement &statement, uint64_t table_id, int64_t catalog_version,
     int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
-    int64_t key, bool has_payload, rust::Slice<const uint8_t> payload, int64_t &matched, bool &changed) noexcept;
+    int64_t key, bool has_payload, rust::Slice<const uint8_t> payload, std::unique_ptr<NativeScanRow> before) noexcept;
 std::unique_ptr<NativeScanRow> get_native_point(table_access::EngineStatement &statement, uint64_t table_id,
     int64_t catalog_version, int64_t table_version, uint64_t tablet_id, const NativePointLayout &layout,
     int64_t key, int32_t &code) noexcept;

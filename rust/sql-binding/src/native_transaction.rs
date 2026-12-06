@@ -20,7 +20,8 @@ use cxx::UniquePtr;
 use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
 use crate::native_bridge::ffi::{
-    NativePointLayout, NativeScanRow, get_native_point, insert_native_point, update_native_point,
+    NativePointCell, NativePointCellKind, NativePointLayout, NativeScanRow, get_native_point,
+    insert_native_point, update_native_point,
 };
 use crate::native_catalog::{Access, CatalogError, Session, Table, point_layout, row_columns};
 
@@ -52,9 +53,15 @@ pub struct Statement<'txn, 'session> {
 
 pub struct Row<'statement> {
     inner: UniquePtr<NativeScanRow>,
+    key: i64,
+    has_payload: bool,
     // The scan holds an MVCC read context owned by its transaction.
     _statement: std::marker::PhantomData<&'statement mut ()>,
 }
+
+const KEY_COLUMN: usize = 0;
+const PAYLOAD_COLUMN: usize = 1;
+const INVALID_PHYSICAL_ROW: ExecutionError = ExecutionError::Engine(-4016);
 
 impl Session {
     pub fn begin(&mut self, timeout: Duration) -> Result<Transaction<'_>, ExecutionError> {
@@ -156,16 +163,21 @@ impl Statement<'_, '_> {
         &mut self, table: &Table, layout: &NativePointLayout, key: i64, payload: Option<&[u8]>,
     ) -> Result<(u64, bool), ExecutionError> {
         let tablet_id = self.require_row_storage(table, layout)?;
-        let mut matched = 0;
-        let mut changed = false;
+        let before = self.lookup(table, layout, tablet_id, key)?;
+        let Some(row) = before.as_ref() else {
+            return Ok((0, false));
+        };
+        let (_, previous) = self.decode(row, key)?;
+        let changed = previous != payload;
+        // A same-value UPDATE still acquires the storage write lock.
         let code = update_native_point(
             point_adapter::statement(&mut self.inner),
             table.id(), table.catalog_version(), table.version(), tablet_id, layout, key,
-            payload.is_some(), payload.unwrap_or_default(), &mut matched, &mut changed,
+            payload.is_some(), payload.unwrap_or_default(), before,
         );
         self.failed |= code != 0;
         check_code(code)?;
-        Ok((matched as u64, changed))
+        Ok((1, changed))
     }
 
     pub fn get(&mut self, table: &Table, key: i64) -> Result<Option<Row<'_>>, ExecutionError> {
@@ -195,6 +207,20 @@ impl Statement<'_, '_> {
         &mut self, table: &Table, layout: &NativePointLayout, key: i64,
     ) -> Result<Option<Row<'_>>, ExecutionError> {
         let tablet_id = self.require_row_storage(table, layout)?;
+        let inner = self.lookup(table, layout, tablet_id, key)?;
+        let Some(raw) = inner.as_ref() else {
+            return Ok(None);
+        };
+        let (key, payload) = self.decode(raw, key)?;
+        let has_payload = payload.is_some();
+        Ok(Some(Row {
+            inner, key, has_payload, _statement: std::marker::PhantomData,
+        }))
+    }
+
+    fn lookup(
+        &mut self, table: &Table, layout: &NativePointLayout, tablet_id: u64, key: i64,
+    ) -> Result<UniquePtr<NativeScanRow>, ExecutionError> {
         let mut code = 0;
         let inner = get_native_point(
             point_adapter::statement(&mut self.inner),
@@ -202,7 +228,15 @@ impl Statement<'_, '_> {
         );
         self.failed |= code != 0;
         check_code(code)?;
-        Ok((!inner.is_null()).then_some(Row { inner, _statement: std::marker::PhantomData }))
+        Ok(inner)
+    }
+
+    fn decode<'row>(
+        &mut self, row: &'row NativeScanRow, expected_key: i64,
+    ) -> Result<(i64, Option<&'row [u8]>), ExecutionError> {
+        let result = decode_point(row.cell(KEY_COLUMN), row.cell(PAYLOAD_COLUMN), expected_key);
+        self.failed |= result.is_err();
+        result
     }
 
     pub fn finish(self) -> Result<(), ExecutionError> {
@@ -232,12 +266,32 @@ impl Statement<'_, '_> {
 
 impl Row<'_> {
     pub fn key(&self) -> i64 {
-        self.inner.key()
+        self.key
     }
 
     pub fn payload(&self) -> Option<&[u8]> {
-        (!self.inner.payload_is_null()).then(|| self.inner.payload())
+        self.has_payload.then(|| self.inner.cell(PAYLOAD_COLUMN).bytes)
     }
+}
+
+fn decode_point<'row>(
+    key: NativePointCell<'_>, payload: NativePointCell<'row>, expected_key: i64,
+) -> Result<(i64, Option<&'row [u8]>), ExecutionError> {
+    if key.kind != NativePointCellKind::Bytes {
+        return Err(INVALID_PHYSICAL_ROW);
+    }
+    let bytes = key.bytes.try_into().map_err(|_| INVALID_PHYSICAL_ROW)?;
+    // ObStorageDatum's materialized signed integer is an in-memory i64.
+    let key = i64::from_ne_bytes(bytes);
+    if key != expected_key {
+        return Err(INVALID_PHYSICAL_ROW);
+    }
+    let payload = match payload.kind {
+        NativePointCellKind::Null => None,
+        NativePointCellKind::Bytes => Some(payload.bytes),
+        _ => return Err(INVALID_PHYSICAL_ROW),
+    };
+    Ok((key, payload))
 }
 
 fn check_code(code: i32) -> Result<(), ExecutionError> {
@@ -249,5 +303,36 @@ fn transaction_error(error: table_access::Error) -> ExecutionError {
         ExecutionError::InvalidHandle
     } else {
         ExecutionError::Engine(error.code())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_a_negative_key_and_preserves_null_and_empty_payload() {
+        let integer = (-128_007_i64).to_ne_bytes();
+        let key = || NativePointCell { kind: NativePointCellKind::Bytes, bytes: &integer };
+        let null = NativePointCell { kind: NativePointCellKind::Null, bytes: &[] };
+        let empty = NativePointCell { kind: NativePointCellKind::Bytes, bytes: &[] };
+        assert_eq!(decode_point(key(), null, -128_007), Ok((-128_007, None)));
+        assert_eq!(decode_point(key(), empty, -128_007), Ok((-128_007, Some(&[][..]))));
+    }
+
+    #[test]
+    fn rejects_invalid_physical_cells_and_an_unexpected_primary_key() {
+        let integer = 11_i64.to_ne_bytes();
+        let bytes = |bytes| NativePointCell { kind: NativePointCellKind::Bytes, bytes };
+        assert_eq!(
+            decode_point(bytes(&integer[..4]), bytes(b"previous"), 11),
+            Err(INVALID_PHYSICAL_ROW),
+        );
+        assert_eq!(
+            decode_point(bytes(&integer), bytes(b"previous"), 12),
+            Err(INVALID_PHYSICAL_ROW),
+        );
+        let invalid = NativePointCell { kind: NativePointCellKind::Invalid, bytes: &[] };
+        assert_eq!(decode_point(bytes(&integer), invalid, 11), Err(INVALID_PHYSICAL_ROW));
     }
 }
