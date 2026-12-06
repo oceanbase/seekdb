@@ -2584,10 +2584,11 @@ int32_t EngineRuntime::open(const EngineOptions &options) noexcept
   settings.use_ipv6_ = options.ipv6;
   settings.log_level_ = DEFAULT_LOG_LEVEL;
   settings.log_level_specified_ = !options.log_level.empty();
+  const std::string log_level(options.log_level.data(), options.log_level.size());
   if (settings.log_level_specified_ &&
-      OB_SUCCESS != OB_LOGGER.level_str2int(options.log_level.c_str(), settings.log_level_)) {
+      OB_SUCCESS != OB_LOGGER.level_str2int(log_level.c_str(), settings.log_level_)) {
     settings.log_level_ = DEFAULT_LOG_LEVEL;
-    MPRINT("Invalid log level. Back to default log level.");
+    fprintf(stderr, "Invalid log level. Back to default log level.\n");
   }
   const auto copy_path = [](const rust::Vec<uint8_t> &path, ObSqlString &output) {
     return path.empty() ? OB_SUCCESS : output.assign(
@@ -2609,7 +2610,8 @@ int32_t EngineRuntime::open(const EngineOptions &options) noexcept
   if (OB_FAIL(copy_path(options.base_dir, settings.base_dir_))) {
   } else if (OB_FAIL(copy_path(options.data_dir, settings.data_dir_))) {
   } else if (OB_FAIL(copy_path(options.redo_dir, settings.redo_dir_))) {
-  } else if (!options.role.empty() && OB_FAIL(settings.role_.assign(options.role.c_str()))) {
+  } else if (!options.role.empty() &&
+             OB_FAIL(settings.role_.assign(options.role.data(), options.role.size()))) {
   } else if (OB_FAIL(borrow_settings(options.parameters, settings.parameters_))) {
   } else if (OB_FAIL(borrow_settings(options.variables, settings.variables_))) {
   } else {
