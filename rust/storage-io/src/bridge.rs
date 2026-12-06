@@ -73,6 +73,12 @@ pub mod ffi {
         parameters: Vec<EngineSetting>,
     }
 
+    #[repr(u8)]
+    enum StorageRole {
+        Primary,
+        Standby,
+    }
+
     struct StartupVariables {
         collation: i64,
         defaults: Vec<StartupVariable>,
@@ -329,7 +335,12 @@ pub mod ffi {
         fn resize_data_file(self: Pin<&mut RuntimeConfiguration>) -> i32;
         fn set_backtrace_enabled(self: Pin<&mut RuntimeConfiguration>, enabled: bool);
         fn refresh_runtime_resources(self: Pin<&mut RuntimeConfiguration>) -> i32;
-        fn open(self: Pin<&mut EngineRuntime>, role: &str, variables: &StartupVariables) -> i32;
+        fn open(
+            self: Pin<&mut EngineRuntime>,
+            role: StorageRole,
+            variables: &StartupVariables,
+            prepare_log_output: fn(),
+        ) -> i32;
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
         fn publish_catalog(
             self: Pin<&mut EngineRuntime>,

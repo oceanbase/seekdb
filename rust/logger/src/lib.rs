@@ -438,16 +438,30 @@ pub fn check_files() -> i32 {
     with_router(check_files_unlocked)
 }
 
+/// Apply retention and reopen the existing outputs during instance startup.
+pub fn prepare_instance_output(max_files: i64, asynchronous: bool) {
+    set_instance_file_limit(max_files);
+    check_files();
+    policy::set_option(policy::ASYNC, i64::from(asynchronous));
+}
+
 /// Apply the instance log levels, file retention and asynchronous output, in order.
 pub fn reload_instance_output(levels: &str, max_files: i64, asynchronous: bool) {
-    const MAX_LOG_FILES: i64 = 10 * 1024;
-    if policy::set_instance_settings(levels) != OK || !(0..=MAX_LOG_FILES).contains(&max_files) {
+    if policy::set_instance_settings(levels) != OK || !set_instance_file_limit(max_files) {
         return;
     }
-    file_limit(1, max_files as u64, 1);
     if check_files() == OK {
         policy::set_option(policy::ASYNC, i64::from(asynchronous));
     }
+}
+
+fn set_instance_file_limit(max_files: i64) -> bool {
+    const MAX_LOG_FILES: i64 = 10 * 1024;
+    if !(0..=MAX_LOG_FILES).contains(&max_files) {
+        return false;
+    }
+    file_limit(1, max_files as u64, 1);
+    true
 }
 
 fn check_files_unlocked(router: &Router) -> i32 {

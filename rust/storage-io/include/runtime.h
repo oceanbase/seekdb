@@ -28,6 +28,7 @@ namespace oceanbase::table_access { struct RuntimeVariableInputs; }
 namespace oceanbase::storage_io
 {
 struct EngineOptions;
+enum class StorageRole : uint8_t;
 struct StartupVariables;
 struct CatalogJournalVersions;
 struct BootstrapTelemetryFacts;
@@ -105,7 +106,8 @@ public:
   ~EngineRuntime();
   int32_t configure(const EngineOptions &options,
       rust::Fn<int32_t(const EngineOptions &, rust::Str, RuntimeConfiguration &)> configure_instance) noexcept;
-  int32_t open(rust::Str role, const StartupVariables &variables) noexcept;
+  int32_t open(StorageRole role, const StartupVariables &variables,
+      rust::Fn<void()> prepare_log_output) noexcept;
   int32_t recover() noexcept;
   int32_t publish_catalog(const StartupVariables &variables,
       rust::Fn<int32_t(bool, PrimaryCatalogBootstrap &)> initialize_primary,

@@ -608,8 +608,9 @@ int ObServer::configure_storage(const ObServerOptions &opts, bool &need_initiali
   return ret;
 }
 
-int ObServer::initialize_storage_services(const ObString &role, bool need_initialize,
-    rust::Slice<const table_access::BootstrapVariableRow> variables)
+int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool need_initialize,
+    rust::Slice<const table_access::BootstrapVariableRow> variables,
+    rust::Fn<void()> prepare_log_output)
 {
   int ret = OB_SUCCESS;
   LOG_DBA_INFO_V2(OB_SERVER_INIT_BEGIN,
@@ -635,12 +636,14 @@ int ObServer::initialize_storage_services(const ObString &role, bool need_initia
     }
     if (FAILEDx(storage::mds::ObMdsEventBuffer::init())) {
       LOG_WARN("init MDS event buffer failed", KR(ret));
-    } else if (OB_FAIL(init_pre_setting())) {
-      LOG_ERROR("init pre setting failed", KR(ret));
-    } else if (OB_FAIL(init_global_context())) {
-      LOG_ERROR("init global context failed", KR(ret));
-    } else if (OB_FAIL(parse_role(role))) {
-      LOG_ERROR("parse role failed", KR(ret));
+    } else {
+      prepare_log_output();
+      prepare_storage_resources();
+      if (OB_FAIL(init_global_context())) {
+        LOG_ERROR("init global context failed", KR(ret));
+      } else {
+        gctx_.server_role_ = role;
+      }
     }
     if (OB_SUCC(ret)) {
     if (OB_FAIL(init_io())) {
@@ -1315,16 +1318,20 @@ int ObServer::init_pre_setting()
     }
   }
 
-  // Publish the logical memory budget.
   if (OB_SUCC(ret)) {
-    const int64_t memory_budget = GMEMCONF.get_server_memory_budget();
-    LOG_INFO("set memory config", K(memory_budget));
-    set_memory_budget(memory_budget);
-  }
-  if (OB_SUCC(ret) && config::use_ipv6()) {
-    enable_use_ipv6();
+    prepare_storage_resources();
   }
   return ret;
+}
+
+void ObServer::prepare_storage_resources()
+{
+  const int64_t memory_budget = GMEMCONF.get_server_memory_budget();
+  LOG_INFO("set memory config", K(memory_budget));
+  set_memory_budget(memory_budget);
+  if (config::use_ipv6()) {
+    enable_use_ipv6();
+  }
 }
 
 int ObServer::validate_io_threads()
@@ -1901,11 +1908,14 @@ table_access::RuntimeVariableInputs runtime_variable_inputs(
 }
 } // namespace
 
-int32_t EngineRuntime::open(rust::Str role, const StartupVariables &variables) noexcept
+int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
+    rust::Fn<void()> prepare_log_output) noexcept
 {
   if (state_->phase != State::Phase::Configured) {
     return OB_STATE_NOT_MATCH;
   }
+  const share::ObServerRole::Role storage_role = role == StorageRole::Standby
+      ? share::ObServerRole::STANDBY_ROLE : share::ObServerRole::PRIMARY_ROLE;
   const auto inputs = runtime_variable_inputs(variables, state_->empty_storage);
   rust::Vec<table_access::BootstrapVariableRow> provisional;
   int ret = table_access::provisional_system_variables(inputs, provisional);
@@ -1916,8 +1926,9 @@ int32_t EngineRuntime::open(rust::Str role, const StartupVariables &variables) n
   state_->phase = State::Phase::Opening;
   auto &engine = state_->engine;
   ret = engine.initialize_storage_services(
-      ObString(role.size(), role.data()), state_->empty_storage,
-      rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()));
+      storage_role, state_->empty_storage,
+      rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()),
+      prepare_log_output);
   if (ret == OB_SUCCESS) {
     engine.gctx_.status_ = SS_STARTING;
     state_->phase = State::Phase::Open;

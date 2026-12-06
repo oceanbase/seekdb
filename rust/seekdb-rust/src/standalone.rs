@@ -38,7 +38,7 @@ use sql_nio::{
 use storage_io::ffi::{
     new_engine_runtime, CatalogJournalVersions, EngineOptions, EngineRuntime, EngineSetting,
     LockedPrimaryCatalog, PrimaryCatalogBootstrap, RuntimeConfiguration, StartupVariable,
-    StartupVariables,
+    StartupVariables, StorageRole,
 };
 
 const VERSION: &str = match option_env!("PRODUCT_VERSION") {
@@ -148,9 +148,8 @@ fn serve(
 ) -> Result<(), String> {
     let initialize = options.initialize;
     let role = match options.role {
-        Some(ServerRole::Primary) => "PRIMARY",
-        Some(ServerRole::Standby) => "STANDBY",
-        None => "",
+        Some(ServerRole::Primary) | None => StorageRole::Primary,
+        Some(ServerRole::Standby) => StorageRole::Standby,
     };
     let overrides = std::mem::take(&mut options.variables);
     let engine_options = engine_options(options);
@@ -165,7 +164,10 @@ fn serve(
         storage.pin_mut().configure(&engine_options, configure_instance),
     )?;
     let variables = startup_variables(revision, overrides)?;
-    engine_status("open storage", storage.pin_mut().open(role, &variables))?;
+    engine_status(
+        "open storage",
+        storage.pin_mut().open(role, &variables, prepare_log_output),
+    )?;
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
         "publish system catalog",
@@ -242,6 +244,12 @@ fn configure_instance_inner(
     let store = configuration.as_ref().get_ref().store().kv().map_err(invalid_configuration)?;
     save_bootstrap(store).map_err(configuration_error)?;
     load_active(store, true).map_err(configuration_error)
+}
+
+fn prepare_log_output() {
+    use config::config as values;
+
+    logger::prepare_instance_output(values::max_syslog_file_count(), values::enable_async_syslog());
 }
 
 fn reload_configuration_snapshot(store: &local::Store) -> i32 {

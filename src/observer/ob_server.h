@@ -292,11 +292,13 @@ private:
   int init_config_module();
   int init_tz_info_mgr();
   int init_pre_setting();
+  void prepare_storage_resources();
   int configure_storage(const ObServerOptions &opts, bool &need_initialize);
   int configure_storage(const ObServerOptions &opts, bool &need_initialize,
       const std::function<int()> &configure_instance);
-  int initialize_storage_services(const common::ObString &role, bool need_initialize,
-      rust::Slice<const table_access::BootstrapVariableRow> variables);
+  int initialize_storage_services(share::ObServerRole::Role role, bool need_initialize,
+      rust::Slice<const table_access::BootstrapVariableRow> variables,
+      rust::Fn<void()> prepare_log_output);
   int recover_storage();
   int complete_catalog_bootstrap(const table_access::RuntimeVariableInputs &variables);
   int complete_catalog_bootstrap(const std::function<int()> &bootstrap_primary,
