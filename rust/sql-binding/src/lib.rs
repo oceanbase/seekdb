@@ -35,6 +35,14 @@ mod native_program;
 mod native_query;
 mod native_select;
 pub mod native_transaction;
+/// Native command inputs and outputs shared with the MySQL service.
+pub mod native_client {
+    pub use crate::native_bridge::ffi::{
+        NativeColumnType, NativeConnectionCode, NativeConnectionResult, NativeKeyKind, NativeKeyValue,
+        NativePointColumn, NativePointParameter, NativePointRow, NativeTextColumn, NativeTextResult,
+    };
+    pub use crate::native_connection::NativeConnection;
+}
 mod cte;
 mod defaults;
 mod delete;

@@ -13,6 +13,8 @@
 // limitations under the License.
 
 pub(crate) const CLIENT_PROTOCOL_41: u32 = 0x0000_0200;
+pub(crate) const CLIENT_FOUND_ROWS: u32 = 1 << 1;
+pub(crate) const CLIENT_DEPRECATE_EOF: u32 = 1 << 24;
 
 pub(crate) const CLIENT_SSL: u32 = 0x0000_0800;
 

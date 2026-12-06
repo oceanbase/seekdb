@@ -32,14 +32,6 @@ protected:
   int deserialize() override { return common::OB_SUCCESS; }
   int process() override;
 
-private:
-  int reply_to_prepare(uint32_t statement_id, uint16_t count,
-                       const rust::Vec<sql::binding::NativePointColumn> &columns,
-                       const obmysql::ObServerStatusFlags &status);
-  int execute_point(sql::binding::NativeConnection &connection,
-                    const obmysql::ObMySQLRawPacket &packet);
-  int reply_to_query(const sql::binding::NativeTextResult &result,
-                     const obmysql::ObServerStatusFlags &status);
 };
 
 } // namespace oceanbase::observer

@@ -1890,6 +1890,7 @@ dependencies = [
  "rustls-pki-types",
  "slab",
  "socket2",
+ "sql-binding",
  "windows-sys 0.61.2",
  "x509-parser",
 ]

@@ -55,6 +55,7 @@ mod compress;
 mod conn;
 mod handshake;
 mod login;
+mod native_dispatch;
 mod packet;
 mod pump;
 mod reactor;

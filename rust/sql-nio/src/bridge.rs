@@ -21,6 +21,7 @@ use crate::memory_transport::{
     memory_close, memory_connect, memory_read, memory_write, MemoryClient,
 };
 use crate::pump::{nio_get_login_view, nio_get_tls_session_info};
+use crate::native_dispatch::dispatch_native_command;
 use crate::reactor::{
     nio_get_bound_tcp_port, nio_start, nio_stop, nio_update_tcp_keepalive_params, nio_wait_destroy,
 };
@@ -86,6 +87,19 @@ pub mod ffi {
         Ok = 0,
         ConnectionClosed = -2,
         AllocationFailed = -3,
+    }
+
+    enum NativeCommandAction {
+        Sent,
+        NoResponse,
+        Close,
+        SqlError,
+        TransportError,
+    }
+
+    struct NativeStackBounds {
+        low: usize,
+        high: usize,
     }
 
     #[repr(i32)]
@@ -363,6 +377,13 @@ pub mod ffi {
         reserved: [u8; 7],
     }
 
+    #[namespace = "oceanbase::sql::binding"]
+    unsafe extern "C++" {
+        include!("rust/native_sql.h");
+        type NativeConnection = sql_binding::native_client::NativeConnection;
+        type NativeConnectionResult = sql_binding::native_client::NativeConnectionResult;
+    }
+
     #[namespace = "oceanbase::obmysql"]
     unsafe extern "C++" {
         include!("rust/sql-nio/include/callbacks.h");
@@ -400,6 +421,12 @@ pub mod ffi {
     extern "Rust" {
         type NioReactor;
         type NioConnectionHandle;
+
+        unsafe fn dispatch_native_command(
+            connection: Pin<&mut NativeConnection>, handle: *mut NioConnectionHandle,
+            generation: u64, body: &[u8], stack: &NativeStackBounds,
+            error: &mut NativeConnectionResult,
+        ) -> NativeCommandAction;
 
         #[cfg(feature = "memory-transport")]
         type MemoryClient;

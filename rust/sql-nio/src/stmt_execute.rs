@@ -53,7 +53,7 @@ const MYSQL_TYPE_GEOMETRY: u16 = 255;
 const UNSIGNED_TYPE_FLAG: u8 = 0x80;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ParseError {
+pub(crate) enum ParseError {
     Malformed,
     ObExtension,
     Capacity,
@@ -307,7 +307,7 @@ fn parse_value(
     Ok(out)
 }
 
-fn parse(
+pub(crate) fn parse(
     tail: &[u8],
     param_count: usize,
     cached: &[NioMysqlExecuteParamMeta],

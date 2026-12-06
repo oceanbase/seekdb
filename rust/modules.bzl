@@ -35,6 +35,7 @@ MODULES = {
     "sql-nio": {
         "bridge": "src/bridge.rs",
         "headers": ["include/callbacks.h"],
+        "deps": [":native_sql_headers"],
         "features": FEATURES,
     },
     "regex-engine": {"bridge": "src/bridge.rs"},

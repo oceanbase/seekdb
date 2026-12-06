@@ -102,6 +102,7 @@ pub(crate) mod ffi {
         NullKey,
         TooManyStatements,
         UnknownStatement,
+        MalformedExecute,
         Internal,
         Engine,
     }
@@ -354,6 +355,7 @@ pub(crate) mod ffi {
         fn acquire_connection_id() -> Box<ConnectionId>;
         fn value(self: &ConnectionId) -> u32;
 
+        #[derive(ExternType)]
         type NativeConnection;
         fn persist_native_table(request: &NativeCreateTable, deadline: i64) -> i32;
         fn new_native_connection(tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64]) -> Box<NativeConnection>;

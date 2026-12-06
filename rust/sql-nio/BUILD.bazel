@@ -20,7 +20,7 @@ rust_library(
     lint_config = ":lints",
     version = "0.1.0",
     crate_features = select(FEATURES),
-    deps = ["//rust/compression"] + all_crate_deps(normal = True),
+    deps = ["//rust/compression", "//rust/sql-binding:sql_binding"] + all_crate_deps(normal = True),
     proc_macro_deps = all_crate_deps(proc_macro = True),
     aliases = aliases(),
     tags = ["no-remote"],
