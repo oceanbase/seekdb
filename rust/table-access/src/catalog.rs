@@ -24,6 +24,106 @@ use std::collections::HashMap;
 const GLOBAL_STAT: &str = "__all_global_stat";
 const NORMAL_SCHEMA_VERSION: &str = "normal_schema_version";
 
+/// Initialize the global catalog before published system table layouts exist.
+pub(crate) fn seed_bootstrap_global_catalog(initial_version: i64) -> Result<()> {
+    const UNKNOWN_VERSION: i64 = -1;
+    const MINIMUM_SNAPSHOT_SCN: i64 = 0;
+    const STATE_NOT_MATCH: i32 = -4109;
+    let stats = [
+        ("core_schema_version", initial_version),
+        ("sys_schema_version", initial_version),
+        (NORMAL_SCHEMA_VERSION, initial_version),
+        ("baseline_schema_version", UNKNOWN_VERSION),
+        ("snapshot_gc_scn", MINIMUM_SNAPSHOT_SCN),
+        ("gc_schema_version", 0),
+        ("ddl_epoch", 0),
+        ("change_stream_applied_scn", 0),
+        ("change_stream_min_dep_lsn", 0),
+    ];
+    write_transaction(|statement| {
+        let mut row_id = None;
+        let mut found = stats.map(|_| None);
+        statement.reader().scan_text_prefix(
+            CatalogTable::CoreCells,
+            GLOBAL_STAT.as_bytes(),
+            &["row_id", "column_name", "column_value"],
+            |row| {
+                let id = row.integer(0)?.ok_or(Error::InvalidData)?;
+                if id <= 0 || row_id.replace(id).is_some_and(|previous| previous != id) {
+                    return Err(Error::Unexpected);
+                }
+                let name = row.bytes(1)?.ok_or(Error::InvalidData)?;
+                if let Some(index) = stats.iter().position(|(column, _)| column.as_bytes() == name)
+                {
+                    let value = bootstrap_integer(row.bytes(2)?)?;
+                    if found[index].replace(value).is_some() {
+                        return Err(Error::InvalidData);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        let row_id = row_id.unwrap_or(1);
+        let now = FieldValue::TimestampMicros(timestamp_micros()?);
+        for ((column, value), previous) in stats.into_iter().zip(found) {
+            if let Some(previous) = previous {
+                if previous != value {
+                    return Err(Error::Engine(STATE_NOT_MATCH));
+                }
+                continue;
+            }
+            let value = value.to_string();
+            statement.insert_tuple(
+                CatalogTable::CoreCells,
+                initial_version,
+                [
+                    ("table_name", FieldValue::Bytes(GLOBAL_STAT.as_bytes())),
+                    ("row_id", FieldValue::Integer(row_id)),
+                    ("column_name", FieldValue::Bytes(column.as_bytes())),
+                    ("column_value", FieldValue::Bytes(value.as_bytes())),
+                    ("gmt_create", now),
+                    ("gmt_modified", now),
+                ],
+            )?;
+        }
+        Ok(())
+    })?;
+
+    // The physical cache starts at the same initial status. Write its durable
+    // row after the global cells commit, before publishing any table layouts.
+    write_transaction(|statement| {
+        for (column, value) in [
+            ("id", 1),
+            ("snapshot_timestamp", UNKNOWN_VERSION),
+            ("readable_schema_version", UNKNOWN_VERSION),
+        ] {
+            let mut code = 0;
+            let mut row = statement
+                .engine
+                .as_mut()
+                .find_cell("__all_schema_status", 1, column, &mut code);
+            crate::checked(code)?;
+            if row.is_null() {
+                return Err(Error::Unexpected);
+            }
+            if row.present() && bootstrap_integer((!row.value_is_null()).then(|| row.value_bytes()))? == value {
+                continue;
+            }
+            crate::checked(row.pin_mut().replace_bytes(value.to_string().as_bytes()))?;
+        }
+        Ok(())
+    })
+}
+
+fn bootstrap_integer(bytes: Option<&[u8]>) -> Result<i64> {
+    let bytes = bytes.ok_or(Error::InvalidData)?;
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.starts_with('+'))
+        .and_then(|text| text.parse().ok())
+        .ok_or(Error::InvalidData)
+}
+
 /// Read the version published in the same transaction as its catalog changes.
 pub fn committed_schema_version(statement: &ReadStatement<'_>) -> Result<i64> {
     statement

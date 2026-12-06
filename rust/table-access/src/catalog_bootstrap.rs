@@ -59,7 +59,7 @@ fn initialize(
     wait_for_transaction_id(timeout_us)?;
     checked(storage.as_mut().create_core_tablets())?;
     checked(storage.as_mut().enter_catalog_bootstrap())?;
-    checked(storage.as_mut().seed_global_catalog())?;
+    crate::catalog::seed_bootstrap_global_catalog(initial_version)?;
     checked(storage.as_mut().prepare_system_definitions())?;
     checked(storage.as_mut().publish_system_definitions())?;
 
