@@ -5,7 +5,7 @@ load("//rust/storage-io:features.bzl", "FEATURES")
 package(default_visibility = ["//rust:__subpackages__"])
 
 exports_files(
-    ["src/bridge.rs", "include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h", "features.bzl"],
+    ["src/bridge.rs", "include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h", "include/runtime.h", "features.bzl"],
     visibility = ["//rust:__pkg__"],
 )
 
