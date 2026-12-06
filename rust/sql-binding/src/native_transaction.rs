@@ -21,7 +21,7 @@ use sql_scalar::{CollationCoercibility, TextCollation, TextType, Value, ValueRef
 use table_access::{point_adapter, SavepointStatement, WriteTransaction};
 
 use crate::native_bridge::ffi::{
-    NativeColumnType, NativeMutation, NativePointCell, NativePointCellKind, NativeRowLayout, NativeRowWrite,
+    NativeColumnType, NativeIndexFact, NativeMutation, NativePointCell, NativePointCellKind, NativeRowLayout, NativeRowWrite,
     NativeScanKind, NativeScanRequest, NativeScanRow, NativeWriteCell, NativeWriteCellKind, get_native_point,
     insert_native_point, scan_native_rows, update_native_point, write_native_row,
 };
@@ -97,6 +97,12 @@ pub(crate) struct StorageTable {
     catalog_version: i64,
     table_version: i64,
     layout: NativeRowLayout,
+}
+
+pub(crate) struct IndexStorage {
+    pub(crate) fact: NativeIndexFact,
+    layout: NativeRowLayout,
+    pub(crate) key_column: u64,
 }
 
 impl StorageTable {
@@ -257,16 +263,62 @@ impl Statement<'_, '_> {
         result
     }
 
-    pub(crate) fn prepare_storage(&mut self, table: &Table, access: Access) -> Result<StorageTable, ExecutionError> {
-        self.validate(table, access)?;
-        let result = self.storage_table(table);
+    pub(crate) fn index_storage(
+        catalog: &crate::native_catalog::Catalog<'_>, fact: NativeIndexFact, base_key: u64,
+    ) -> Result<Option<IndexStorage>, CatalogError> {
+        if !fact.ordinary_local || !fact.available || fact.partitioned || fact.tablet_id == 0 {
+            return Ok(None);
+        }
+        let mut columns = catalog.columns_at(fact.id, fact.version)?;
+        columns.sort_by_key(|column| (column.key_position, column.id));
+        let [key, primary] = columns.as_slice() else { return Ok(None); };
+        if key.key_position != 1 || primary.key_position != 2 || primary.id as u64 != base_key
+            || key.id == primary.id || !is_signed_type(primary.data_type)
+            || key.data_type == NativeColumnType::Other || key.storage.descending || primary.storage.descending
+        {
+            return Ok(None);
+        }
+        let key_column = key.id as u64;
+        let layout = NativeRowLayout { columns: columns.iter().map(storage_column).collect(), key_columns: 2 };
+        Ok(Some(IndexStorage { fact, layout, key_column }))
+    }
+
+    pub(crate) fn visit_index_keys(
+        &mut self, storage: &StorageTable, index: &IndexStorage, value: &Value,
+        mut consume: impl FnMut(i64) -> Result<ControlFlow<()>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let (kind, integer, bytes) = match value {
+            Value::Signed(integer) => {
+                if !signed_value_fits(index.layout.columns[0].data_type, *integer) {
+                    return Ok(());
+                }
+                (NativeScanKind::IntegerPrefix, *integer, &[][..])
+            }
+            Value::Text(bytes, _) | Value::Binary(bytes) => (NativeScanKind::BytesPrefix, 0, bytes.as_ref()),
+            _ => return Err(ExecutionError::InvalidHandle),
+        };
+        let request = NativeScanRequest {
+            table_id: index.fact.id, tablet_id: index.fact.tablet_id, catalog_version: storage.catalog_version,
+            table_version: index.fact.version, kind, integer, bytes,
+        };
+        let result = self.visit_rows(&request, &index.layout, |row| {
+            let ValueRef::Signed(key) = row.value(1)? else { return Err(INVALID_PHYSICAL_ROW); };
+            consume(key)
+        });
         self.failed |= result.is_err();
         result
     }
 
-    fn storage_table(&self, table: &Table) -> Result<StorageTable, ExecutionError> {
+    pub(crate) fn prepare_storage(&mut self, table: &Table, access: Access) -> Result<StorageTable, ExecutionError> {
+        self.validate(table, access)?;
+        let result = self.storage_table(table, access == Access::Select);
+        self.failed |= result.is_err();
+        result
+    }
+
+    fn storage_table(&self, table: &Table, allow_indexes: bool) -> Result<StorageTable, ExecutionError> {
         let mut catalog = self.session.catalog().map_err(ExecutionError::Catalog)?;
-        let tablet_id = catalog.require_row_storage(table).map_err(ExecutionError::Catalog)?;
+        let tablet_id = catalog.require_base_storage(table, allow_indexes).map_err(ExecutionError::Catalog)?;
         let mut columns = catalog.columns(table).map_err(ExecutionError::Catalog)?;
         if columns.iter().any(|column| {
             !column.visible || column.generated || column.storage.autoincrement

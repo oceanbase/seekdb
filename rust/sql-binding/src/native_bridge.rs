@@ -335,7 +335,7 @@ pub(crate) mod ffi {
         fn value(self: &ConnectionId) -> u32;
 
         type NativeConnection;
-        fn persist_native_table(request: &NativeCreateTable) -> i32;
+        fn persist_native_table(request: &NativeCreateTable, deadline: i64) -> i32;
         fn new_native_connection(tenant: u64, connection: Box<ConnectionId>, user: u64, roles: &[u64]) -> Box<NativeConnection>;
         fn native_in_transaction(self: &NativeConnection) -> bool;
         fn native_use_database(self: &mut NativeConnection, name: &[u8]) -> NativeConnectionResult;
@@ -411,6 +411,16 @@ pub(crate) mod ffi {
         partitioned: bool,
         index_organized: bool,
         secondary_index_count: i64,
+    }
+
+    struct NativeIndexFact {
+        id: u64,
+        version: i64,
+        tablet_id: u64,
+        name: Vec<u8>,
+        ordinary_local: bool,
+        available: bool,
+        partitioned: bool,
     }
 
     struct NativeGrantRevision {
@@ -498,6 +508,7 @@ pub(crate) mod ffi {
             table_id: u64,
             out: &mut NativeTableStorageFacts,
         ) -> i32;
+        fn index_facts(self: Pin<&mut NativeCatalog>, table_id: u64, out: &mut Vec<NativeIndexFact>) -> i32;
         fn login_settings(self: &NativeCatalog, out: &mut Vec<NativeLoginSetting>) -> i32;
         fn account_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeAccountRevision>) -> i32;
         fn role_history(self: &NativeCatalog, id: u64, out: &mut Vec<NativeRoleRevision>) -> i32;

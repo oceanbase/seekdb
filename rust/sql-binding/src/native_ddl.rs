@@ -38,9 +38,9 @@ pub(crate) fn bind_create(session: &Session, node: &Node, sql: &[u8]) -> Result<
     }))
 }
 
-pub(crate) fn persist_native_table(request: &NativeCreateTable) -> i32 {
+pub(crate) fn persist_native_table(request: &NativeCreateTable, deadline: i64) -> i32 {
     let work = || {
-        let mut transaction = table_access::WriteTransaction::begin(0)?;
+        let mut transaction = table_access::WriteTransaction::begin(deadline)?;
         let mut statement = transaction.savepoint_statement()?;
         let code = stage_native_table(table_access::point_adapter::statement(&mut statement), request);
         statement.finish(code == 0)?;

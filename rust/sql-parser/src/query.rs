@@ -186,6 +186,14 @@ impl Node {
         (self.kind == Kind::Select).then_some(Query(self))
     }
 
+    /// The SELECT in a plain EXPLAIN, without format or output modifiers.
+    pub fn explained_select(&self) -> Option<&Node> {
+        match (self.kind, self.children.as_slice()) {
+            (Kind::Explain, [query]) if query.kind == Kind::Select => Some(query),
+            _ => None,
+        }
+    }
+
     pub fn with_clause(&self) -> WithClause<'_> {
         WithClause(child(self, Kind::WithClause))
     }

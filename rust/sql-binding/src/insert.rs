@@ -557,7 +557,6 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
         | OperandInput::Column(_)
         | OperandInput::DefaultColumn(_)
         | OperandInput::InsertedColumn(_) => true,
-        OperandInput::NumericSigns(operand, _) => is_insert_scalar(operand, allow_predicate),
         OperandInput::Arithmetic(_, operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),

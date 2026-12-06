@@ -129,11 +129,16 @@ impl NativeConnection {
                 reply(Code::Unsupported)
             };
         }
-        if root.kind() == NodeKind::Select {
-            let plan = match native_query::bind(&self.session, root, sql) {
+        let explained = root.explained_select();
+        if root.kind() == NodeKind::Select || explained.is_some() {
+            let plan = match native_query::bind(&self.session, explained.unwrap_or(root), sql) {
                 Ok(plan) => plan,
                 Err(error) => return query_error(error),
             };
+            if explained.is_some() {
+                plan.explain(out);
+                return reply(Code::Ok);
+            }
             return finish(with_transaction(&self.session, &mut self.transaction, timeout, |transaction| {
                 let mut statement = transaction.statement(&self.session)?;
                 let result = plan.execute(&mut statement, out);

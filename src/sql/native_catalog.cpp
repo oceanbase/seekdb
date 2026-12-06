@@ -320,6 +320,27 @@ int32_t NativeCatalog::table_storage_facts(uint64_t table_id, NativeTableStorage
   return ret;
 }
 
+int32_t NativeCatalog::index_facts(uint64_t table_id, rust::Vec<NativeIndexFact> &out) noexcept
+{
+  ObSEArray<const ObSimpleTableSchemaV2 *, 4> indexes;
+  int ret = state_->guard.get_index_schemas_with_data_table_id(table_id, indexes);
+  for (int64_t slot = 0; OB_SUCC(ret) && slot < indexes.count(); ++slot) {
+    const auto *index = indexes.at(slot);
+    if (index == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else {
+      out.push_back({
+          index->get_table_id(), index->get_schema_version(), index->get_tablet_id().id(),
+          copy_name(index->get_origin_index_name_str()),
+          index->get_index_type() == INDEX_TYPE_NORMAL_LOCAL,
+          index->get_index_status() == INDEX_STATUS_AVAILABLE,
+          index->get_part_level() != PARTITION_LEVEL_ZERO,
+      });
+    }
+  }
+  return ret;
+}
+
 int32_t NativeCatalog::login_settings(rust::Vec<NativeLoginSetting> &out) const noexcept
 {
   int64_t version = 0;

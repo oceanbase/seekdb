@@ -22,7 +22,7 @@ use sql_types::TextCollation;
 
 use crate::native_bridge::ffi::{
     NativeCatalog, NativeCatalogStamp, NativeColumnDefinition, NativeColumnHistory, NativeColumnType,
-    LoginSetting, NativeConnectionResult, NativeLoginKey, NativeLoginPolicy, NativePrincipal,
+    LoginSetting, NativeConnectionResult, NativeIndexFact, NativeLoginKey, NativeLoginPolicy, NativePrincipal,
     NativeTableStorageFacts,
     native_catalog_stamp, open_native_catalog,
 };
@@ -241,6 +241,10 @@ impl Catalog<'_, EngineSnapshot> {
         (self.stamp.tenant_id, self.session.identity.user_id, self.snapshot.case_mode)
     }
     pub(crate) fn require_row_storage(&mut self, table: &Table) -> Result<u64, CatalogError> {
+        self.require_base_storage(table, false)
+    }
+
+    pub(crate) fn require_base_storage(&mut self, table: &Table, allow_indexes: bool) -> Result<u64, CatalogError> {
         self.ensure_current()?;
         if table.stamp != self.stamp {
             return Err(CatalogError::StaleCatalog);
@@ -253,7 +257,7 @@ impl Catalog<'_, EngineSnapshot> {
         if facts.version != table.version() {
             return Err(CatalogError::StaleCatalog);
         }
-        if facts.partitioned || !facts.index_organized || facts.secondary_index_count != 0 {
+        if facts.partitioned || !facts.index_organized || (!allow_indexes && facts.secondary_index_count != 0) {
             return Err(CatalogError::UnsupportedTable);
         }
         if facts.tablet_id == 0 {
@@ -287,12 +291,30 @@ impl Catalog<'_, EngineSnapshot> {
         if table.stamp != self.stamp {
             return Err(CatalogError::StaleCatalog);
         }
+        self.columns_at(table.id(), table.version())
+    }
+
+    pub(crate) fn indexes(&mut self, table: &Table) -> Result<Vec<NativeIndexFact>, CatalogError> {
+        if table.identity != self.session.identity || table.stamp != self.stamp {
+            return Err(CatalogError::StaleCatalog);
+        }
+        self.ensure_current()?;
+        let mut indexes = Vec::new();
+        check_code(self.snapshot.handle.pin_mut().index_facts(table.id(), &mut indexes))?;
+        self.ensure_current()?;
+        indexes.sort_by_key(|index| index.id);
+        Ok(indexes)
+    }
+
+    pub(crate) fn columns_at(
+        &self, id: u64, version: i64,
+    ) -> Result<Vec<NativeColumnDefinition>, CatalogError> {
         self.ensure_current()?;
         let mut history = Vec::new();
         let source = self.snapshot.handle.as_ref().ok_or(CatalogError::InvalidSnapshot)?;
-        check_code(source.column_history(table.id(), &mut history))?;
+        check_code(source.column_history(id, &mut history))?;
         self.ensure_current()?;
-        select_column_history(table.version(), history)
+        select_column_history(version, history)
     }
 }
 

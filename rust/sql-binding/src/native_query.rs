@@ -16,9 +16,9 @@
 
 use std::ops::ControlFlow;
 
-use sql_parser::Node;
+use sql_parser::{IndexHintKind, Node};
 use sql_scalar::{NodeId, Program, Truth, Value};
-use sql_types::{IntegerType, IntegerWidth};
+use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, TextCollation, TextType};
 
 use crate::catalog::{self, CatalogSnapshot, ColumnVisibility, RelationLookup, TableName};
 use crate::native_bridge::ffi::{
@@ -27,10 +27,10 @@ use crate::native_bridge::ffi::{
 };
 use crate::native_catalog::{Access, CatalogError, Session, Table, name_matches};
 use crate::native_program::{Lowering, ProgramError};
-use crate::native_transaction::{ExecutionError, RowSelection, Statement};
+use crate::native_transaction::{ExecutionError, IndexStorage, RowSelection, Statement};
 use crate::predicate::{Comparison, Predicate};
 use crate::types::{BINARY_COLLATION, ScalarType, UTF8MB4_GENERAL_CI};
-use crate::{BindError, ColumnType, Expression, ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext, ValueRef};
+use crate::{BindError, ColumnType, Expression, LiteralForm, ParameterFacts, ParameterLookup, ProjectionTemplate, QueryContext, ValueRef};
 
 pub(crate) enum QueryError {
     Unsupported,
@@ -49,11 +49,16 @@ impl From<ProgramError> for QueryError {
 
 pub(crate) struct ReadPlan {
     table: Table,
-    selection: RowSelection,
+    selection: AccessPath,
     expressions: Program,
     filter: Vec<NodeId>,
     projection: Vec<NodeId>,
     fields: Vec<NativeTextColumn>,
+}
+
+enum AccessPath {
+    Base(RowSelection),
+    Index { storage: IndexStorage, value: Value },
 }
 
 pub(crate) struct BindingSnapshot<'a> {
@@ -87,9 +92,11 @@ impl ParameterFacts for BindingSnapshot<'_> {
 pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPlan, QueryError> {
     let query = node.as_query().filter(|query| query.has_only_projection_source_filter()).ok_or(QueryError::Unsupported)?;
     let [source] = query.sources() else { return Err(QueryError::Unsupported); };
-    let source = source.as_named_table().ok_or(QueryError::Unsupported)?;
+    let source = source.as_named_query_table().filter(|source| source.sampling.is_none()
+        && source.snapshot.is_none() && source.partitions.is_empty()).ok_or(QueryError::Unsupported)?;
     let mut catalog = session.catalog()?;
     let table = catalog.resolve(source.database.map(Node::as_text), source.name.as_text(), Access::Select)?;
+    catalog.require_base_storage(&table, true)?;
     let mut columns = catalog.columns(&table)?;
     columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
     let mut binding = columns.iter().map(binding_column).collect::<Result<Vec<_>, _>>()?;
@@ -104,7 +111,7 @@ pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPla
     let ids = columns.iter().map(|column| u64::try_from(column.id)).collect::<Result<Vec<_>, _>>()
         .map_err(|_| QueryError::Catalog(CatalogError::InvalidSnapshot))?;
     let key_id = columns.first().filter(|column| column.key_position == 1).map(|column| column.id as u64);
-    let selection = choose_access(&bound.filter, key_id);
+    let selection = plan_access(&mut catalog, &table, &bound.filter, key_id, source.index_hints)?;
     let mut lowering = Lowering::new(&ids);
     let filter = bound.filter.iter().map(|predicate| lowering.predicate(predicate)).collect::<Result<_, _>>()?;
     let mut projection = Vec::new();
@@ -123,6 +130,73 @@ pub(crate) fn bind(session: &Session, node: &Node, sql: &[u8]) -> Result<ReadPla
     }
     let expressions = lowering.finish()?;
     Ok(ReadPlan { table, selection, expressions, filter, projection, fields })
+}
+
+fn plan_access(
+    catalog: &mut crate::native_catalog::Catalog<'_>, table: &Table,
+    predicates: &[Predicate], base_key: Option<u64>, hints: &[Node],
+) -> Result<AccessPath, QueryError> {
+    use sql_parser::query::{index_hint_kind, index_hint_names};
+    let hint = match hints {
+        [] => None,
+        [hint] => Some((index_hint_kind(hint), index_hint_names(hint))),
+        _ => return Err(QueryError::Unsupported),
+    };
+    let base = choose_access(predicates, base_key);
+    let forced = hint.is_some_and(|(kind, _)| kind == IndexHintKind::Force);
+    if matches!(base, RowSelection::PrimaryKey(_)) && hint.is_none() {
+        return Ok(AccessPath::Base(base));
+    }
+    let allowed = |name: &[u8]| {
+        hint.is_none_or(|(kind, names)| {
+            let listed = names.iter().any(|candidate| name_matches(false, candidate.as_text(), name));
+            if kind == IndexHintKind::Ignore { !listed } else { listed }
+        })
+    };
+    if let Some(base_key) = base_key {
+        for fact in catalog.indexes(table)? {
+            if !allowed(&fact.name) {
+                continue;
+            }
+            if let Some(storage) = Statement::index_storage(catalog, fact, base_key)? {
+                if let Some(value) = equality_value(predicates, storage.key_column) {
+                    return Ok(AccessPath::Index { storage, value });
+                }
+            }
+        }
+    }
+    if forced {
+        return Err(QueryError::Unsupported);
+    }
+    Ok(AccessPath::Base(if allowed(b"PRIMARY") { base } else { RowSelection::Full }))
+}
+
+fn equality_value(predicates: &[Predicate], column_id: u64) -> Option<Value> {
+    for predicate in predicates {
+        if let Predicate::Compare { operator: Comparison::Equal, left, right } = predicate {
+            for (column, expression) in [(left, right), (right, left)] {
+                let Expression::Column(ValueRef::Column(column)) = column else { continue; };
+                if column.id != column_id {
+                    continue;
+                }
+                match expression {
+                    Expression::SignedInteger { value, .. } => return Some(Value::Signed(*value)),
+                    Expression::Literal(literal) if column.ty.scalar == ScalarType::Varchar
+                        && column.ty.collation == literal.ty.collation => {
+                        if literal.ty.collation == BINARY_COLLATION && matches!(literal.form, LiteralForm::Hex | LiteralForm::Text) {
+                            return Some(Value::Binary(literal.bytes.as_ref().into()));
+                        }
+                        if literal.ty.collation == UTF8MB4_GENERAL_CI && literal.form == LiteralForm::Text {
+                            return Some(Value::Text(literal.bytes.as_ref().into(),
+                                TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Coercible)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn binding_error(error: BindError<CatalogError>) -> QueryError {
@@ -196,9 +270,31 @@ fn output_type(expression: &Expression) -> Result<(NativeColumnType, u32, bool, 
 }
 
 impl ReadPlan {
+    pub(crate) fn explain(self, out: &mut NativeTextResult) {
+        let (access, key) = match &self.selection {
+            AccessPath::Base(RowSelection::PrimaryKey(_)) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
+            AccessPath::Base(RowSelection::Full) => (&b"TABLE SCAN"[..], None),
+            AccessPath::Index { storage, .. } => (&b"SECONDARY INDEX LOOKUP"[..], Some(storage.fact.name.as_slice())),
+        };
+        let (_, table) = self.table.names();
+        for name in [b"access".as_slice(), b"table", b"key"] {
+            out.columns.push(NativeTextColumn {
+                kind: NativeColumnType::Utf8mb4GeneralCi, is_unsigned: false,
+                field: NativePointColumn {
+                    database: Vec::new(), table: Vec::new(), original_table: Vec::new(),
+                    name: name.to_vec(), original_name: Vec::new(), size: 256, nullable: name == b"key",
+                },
+            });
+        }
+        out.rows.push(NativeTextRow { cells: [Some(access), Some(table), key].into_iter().map(|value| {
+            NativeTextCell { is_null: value.is_none(), bytes: value.unwrap_or_default().to_vec() }
+        }).collect() });
+    }
+
     pub(crate) fn execute(self, statement: &mut Statement<'_, '_>, out: &mut NativeTextResult) -> Result<(), ExecutionError> {
         let Self { table, selection, expressions, filter, projection, fields } = self;
-        statement.visit(&table, selection, |row| {
+        let storage = statement.prepare_storage(&table, Access::Select)?;
+        let mut emit = |row: crate::native_transaction::ScannedRow<'_>| {
             let input = (0..row.len()).map(|index| row.value(index).map(|value| value.into_owned()))
                 .collect::<Result<Vec<_>, _>>()?;
             for &test in &filter {
@@ -221,7 +317,20 @@ impl ReadPlan {
             }
             out.rows.push(NativeTextRow { cells });
             Ok(ControlFlow::Continue(()))
-        })?;
+        };
+        match selection {
+            AccessPath::Base(selection) => statement.visit_storage(&storage, selection, &mut emit)?,
+            AccessPath::Index { storage: index, value } => {
+                let mut keys = Vec::new();
+                statement.visit_index_keys(&storage, &index, &value, |key| {
+                    keys.push(key);
+                    Ok(ControlFlow::Continue(()))
+                })?;
+                for key in keys {
+                    statement.visit_storage(&storage, RowSelection::PrimaryKey(key), &mut emit)?;
+                }
+            }
+        }
         out.columns = fields;
         Ok(())
     }
