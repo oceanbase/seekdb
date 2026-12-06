@@ -1931,13 +1931,6 @@ int ObServer::validate_io_threads()
   return OB_SERVER_BLOCK_MGR.validate_io_threads(data_threads);
 }
 
-int ObServer::configure_io(int64_t server_memory_bytes, int64_t callback_threads)
-{
-  if (server_memory_bytes <= 0 || callback_threads < 0) { return OB_INVALID_ARGUMENT; }
-  return convert_storage_error(io_service_->configure_resources(
-      server_memory_bytes, 0, callback_threads));
-}
-
 int ObServer::init_io()
 {
   int ret = OB_SUCCESS;
@@ -2060,7 +2053,7 @@ int ObServer::init_server_runtime()
 {
   int ret = OB_SUCCESS;
 
-  if (OB_FAIL(server_runtime_controller_.init(log_block_mgr_))) {
+  if (OB_FAIL(server_runtime_controller_.init(log_block_mgr_, *io_service_))) {
   }
 
   if (OB_SUCC(ret)) {

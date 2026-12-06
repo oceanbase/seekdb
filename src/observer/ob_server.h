@@ -247,7 +247,6 @@ public:
 public:
   int init(const ObServerOptions &opts);
   const storage_io::ServiceHandle &io_service() const { return *io_service_; }
-  int configure_io(int64_t server_memory_bytes, int64_t callback_threads);
   int validate_io_threads();
   void destroy();
 

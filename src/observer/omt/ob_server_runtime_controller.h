@@ -23,6 +23,11 @@
 #include "share/resource/ob_server_runtime_config.h"
 #include "storage/api/storage/runtime/ob_i_server_runtime.h"
 
+namespace storage_io
+{
+struct ServiceHandle;
+}
+
 namespace oceanbase
 {
 namespace logservice
@@ -53,7 +58,8 @@ public:
 public:
   explicit ObServerRuntimeController();
 
-  int init(logservice::ObServerLogBlockMgr &log_block_mgr);
+  int init(logservice::ObServerLogBlockMgr &log_block_mgr,
+           const storage_io::ServiceHandle &io_service);
 
   int start();
   void stop();
@@ -156,6 +162,7 @@ protected:
   common::ObTimer memory_printer_timer_;
   bool timer_stopped_;
   logservice::ObServerLogBlockMgr *log_block_mgr_;
+  const storage_io::ServiceHandle *io_service_;
 
 private:
   // Serializes timer-driven and explicit resource-config updates.

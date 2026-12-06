@@ -109,7 +109,8 @@ ObServerRuntimeController::ObServerRuntimeController()
       timer_(),
       memory_printer_timer_(),
       timer_stopped_(true),
-      log_block_mgr_(nullptr)
+      log_block_mgr_(nullptr),
+      io_service_(nullptr)
 {
   if (lib::is_mini_mode()) {
     refresh_interval_ /= 2;
@@ -144,7 +145,8 @@ static int init_log_service(
   return ret;
 }
 
-int ObServerRuntimeController::init(logservice::ObServerLogBlockMgr &log_block_mgr)
+int ObServerRuntimeController::init(logservice::ObServerLogBlockMgr &log_block_mgr,
+                                    const storage_io::ServiceHandle &io_service)
 {
   int ret = OB_SUCCESS;
 
@@ -154,6 +156,7 @@ int ObServerRuntimeController::init(logservice::ObServerLogBlockMgr &log_block_m
 
   if (OB_SUCC(ret)) {
     log_block_mgr_ = &log_block_mgr;
+    io_service_ = &io_service;
     is_inited_ = true;
     LOG_INFO("succ to init multi runtime");
   }
@@ -240,6 +243,7 @@ void ObServerRuntimeController::destroy()
   timer_.destroy();
   memory_printer_timer_.destroy();
   log_block_mgr_ = nullptr;
+  io_service_ = nullptr;
   is_inited_ = false;
 }
 
@@ -619,11 +623,17 @@ int ObServerRuntimeController::modify_server_io(const ObServerResourceConfig &re
   ObServerRuntime *runtime = NULL;
 
   if (OB_FAIL(get_runtime_unsafe(runtime))) {
-  } else if (OB_ISNULL(runtime)) {
+  } else if (OB_ISNULL(runtime) || OB_ISNULL(io_service_)) {
     ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("unexpected condition, runtime is NULL", K(runtime));
+    LOG_ERROR("storage runtime is incomplete", KP(runtime), KP(io_service_));
   } else {
-    ret = OBSERVER.configure_io(resource_config.memory_size(), config::_io_callback_thread_count());
+    const int64_t memory_bytes = resource_config.memory_size();
+    const int64_t callback_threads = config::_io_callback_thread_count();
+    if (memory_bytes <= 0 || callback_threads < 0) {
+      ret = OB_INVALID_ARGUMENT;
+    } else {
+      ret = convert_storage_error(io_service_->configure_resources(memory_bytes, 0, callback_threads));
+    }
   }
   return ret;
 }
