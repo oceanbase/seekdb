@@ -547,9 +547,13 @@ int stage_native_create_table(table_access::EngineStatement &statement,
   }
   if (OB_SUCC(ret) && OB_FAIL(schema.check_valid(true))) {
   }
-  ObSEArray<ObTableSchema, 8> catalog_schemas;
+  ObSEArray<ObTableSchema, 16> catalog_schemas;
   const uint64_t ids[] = {
-    OB_ALL_TABLE_TID, OB_ALL_TABLE_HISTORY_TID, OB_ALL_COLUMN_TID, OB_ALL_COLUMN_HISTORY_TID,
+    OB_ALL_TABLE_TID,
+    OB_ALL_TABLE_IDX_DATA_TABLE_ID_TID, OB_ALL_TABLE_IDX_DB_TB_NAME_TID, OB_ALL_TABLE_IDX_TB_NAME_TID,
+    OB_ALL_TABLE_HISTORY_TID, OB_ALL_TABLE_HISTORY_IDX_DATA_TABLE_ID_TID,
+    OB_ALL_COLUMN_TID, OB_ALL_COLUMN_IDX_TB_COLUMN_NAME_TID, OB_ALL_COLUMN_IDX_COLUMN_NAME_TID,
+    OB_ALL_COLUMN_HISTORY_TID,
     OB_ALL_ORI_SCHEMA_VERSION_TID, OB_ALL_DDL_OPERATION_TID, OB_ALL_DDL_OPERATION_IDX_DDL_TYPE_TID,
   };
   for (uint64_t id : ids) {
