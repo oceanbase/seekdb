@@ -63,6 +63,8 @@ mod native_dispatch;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
 mod native_listener;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
+pub use native_listener::{start_native_listener, stop_native_listener};
+#[cfg(all(target_os = "linux", feature = "native-network"))]
 mod native_workers;
 mod packet;
 mod pump;
@@ -82,7 +84,10 @@ mod session_storage;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
 mod shutdown;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
-pub use shutdown::{block_shutdown_signals, request_server_shutdown, wait_for_server_shutdown};
+pub use shutdown::{
+    block_shutdown_signals, configure_standalone_signals, prepare_embedded_client_lease,
+    release_embedded_client_lease, request_server_shutdown, wait_for_server_shutdown,
+};
 mod stmt_execute;
 mod tls;
 mod wire_diagnostics;

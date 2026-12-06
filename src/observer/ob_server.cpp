@@ -21,6 +21,7 @@
 #include "rust/config.h"
 #include "rust/config/config_checkers.h"
 #if defined(__linux__) && !defined(__ANDROID__)
+#include <new>
 #include "rust/sql_nio.h"
 #include "rust/startup_config.h"
 #endif
@@ -1103,7 +1104,9 @@ void ObServer::destroy()
     local_store_.destroy();
 
 #if defined(__linux__) && !defined(__ANDROID__)
-    oceanbase::nio::release_embedded_client_lease();
+    if (!native_lifecycle_) {
+      oceanbase::nio::release_embedded_client_lease();
+    }
 #elif !defined(_WIN32)
     if (clients_fd_ >= 0) {
       ::close(clients_fd_);
@@ -1505,7 +1508,9 @@ void ObServer::stop_sql_listener()
 
 void ObServer::set_stop()
 {
-  stop_sql_listener();
+  if (!native_lifecycle_) {
+    stop_sql_listener();
+  }
   stop_ = true;
   ob_service_.set_stop();
   gctx_.status_ = SS_STOPPING;
@@ -1549,7 +1554,9 @@ int ObServer::stop()
     FLOG_INFO("GDS stopped");
 
     FLOG_INFO("begin to sql nio stop");
-    stop_sql_listener();
+    if (!native_lifecycle_) {
+      stop_sql_listener();
+    }
     FLOG_INFO("sql nio stopped");
 
 
@@ -2523,3 +2530,183 @@ int ObServer::init_refresh_cpu_frequency()
 
 } // end of namespace observer
 } // end of namespace oceanbase
+
+#if defined(__linux__) && !defined(__ANDROID__)
+namespace oceanbase::storage_io
+{
+struct EngineRuntime::State
+{
+  enum class Phase
+  {
+    Empty,
+    Configuring,
+    Open,
+    Recovering,
+    Recovered,
+    Published,
+    Ready,
+    Closed,
+  };
+
+  observer::ObServer &engine = observer::ObServer::get_instance();
+  lib::Worker worker;
+  lib::Worker *prior_worker = lib::Worker::self_;
+  Phase phase = Phase::Empty;
+};
+
+EngineRuntime::EngineRuntime(std::unique_ptr<State> state) noexcept
+  : state_(std::move(state))
+{}
+
+EngineRuntime::~EngineRuntime()
+{
+  (void)close();
+}
+
+std::unique_ptr<EngineRuntime> new_engine_runtime() noexcept
+{
+  std::unique_ptr<EngineRuntime::State> state(new (std::nothrow) EngineRuntime::State);
+  return state
+      ? std::unique_ptr<EngineRuntime>(new (std::nothrow) EngineRuntime(std::move(state)))
+      : nullptr;
+}
+
+int32_t EngineRuntime::open(const EngineOptions &options) noexcept
+{
+  int ret = OB_SUCCESS;
+  if (state_->phase != State::Phase::Empty) {
+    return OB_STATE_NOT_MATCH;
+  }
+  auto &engine = state_->engine;
+  observer::ObServerOptions settings;
+  settings.port_ = options.port;
+  settings.embedded_ = options.embedded;
+  settings.use_ipv6_ = options.ipv6;
+  settings.log_level_ = DEFAULT_LOG_LEVEL;
+  settings.log_level_specified_ = !options.log_level.empty();
+  if (settings.log_level_specified_ &&
+      OB_SUCCESS != OB_LOGGER.level_str2int(options.log_level.c_str(), settings.log_level_)) {
+    settings.log_level_ = DEFAULT_LOG_LEVEL;
+    MPRINT("Invalid log level. Back to default log level.");
+  }
+  const auto copy_path = [](const rust::Vec<uint8_t> &path, ObSqlString &output) {
+    return path.empty() ? OB_SUCCESS : output.assign(
+        reinterpret_cast<const char *>(path.data()), path.size());
+  };
+  const auto borrow_settings = [](const rust::Vec<EngineSetting> &input,
+                                  observer::ObServerOptions::KeyValueArray &output) {
+    int ret = OB_SUCCESS;
+    for (const auto &setting : input) {
+      if (OB_FAIL(output.push_back({
+          ObString(setting.name.size(), setting.name.data()),
+          ObString(setting.value.size(), setting.value.data())}))) {
+        break;
+      }
+    }
+    return ret;
+  };
+
+  if (OB_FAIL(copy_path(options.base_dir, settings.base_dir_))) {
+  } else if (OB_FAIL(copy_path(options.data_dir, settings.data_dir_))) {
+  } else if (OB_FAIL(copy_path(options.redo_dir, settings.redo_dir_))) {
+  } else if (!options.role.empty() && OB_FAIL(settings.role_.assign(options.role.c_str()))) {
+  } else if (OB_FAIL(borrow_settings(options.parameters, settings.parameters_))) {
+  } else if (OB_FAIL(borrow_settings(options.variables, settings.variables_))) {
+  } else {
+    state_->phase = State::Phase::Configuring;
+    lib::Worker::set_worker_to_thread_local(&state_->worker);
+    ObCurTraceId::SeqGenerator::seed(ObTimeUtility::current_time());
+    ObCurTraceId::set("Y0-0000000000000001-0-0");
+    OB_LOGGER.set_log_level(settings.log_level_);
+    OB_LOGGER.set_max_file_size(DEFAULT_LOG_FILE_SIZE_MB * 1024 * 1024);
+    OB_LOGGER.set_new_file_info(observer::ObServerUtils::build_syslog_file_info());
+    OB_LOGGER.set_file_name("log/seekdb.log", false);
+    ObWarningBuffer::set_warn_log_on(true);
+    engine.native_lifecycle_ = true;
+    engine.gctx_.status_ = SS_STARTING;
+    bool empty_storage = false;
+    if (OB_FAIL(engine.configure_storage(settings, true, empty_storage))) {
+    } else if (OB_FAIL(engine.initialize_storage_services(settings, true, empty_storage))) {
+    } else {
+      state_->phase = State::Phase::Open;
+    }
+  }
+  return ret;
+}
+
+int32_t EngineRuntime::recover() noexcept
+{
+  if (state_->phase != State::Phase::Open) {
+    return OB_STATE_NOT_MATCH;
+  }
+  state_->phase = State::Phase::Recovering;
+  const int ret = state_->engine.recover_storage();
+  if (ret == OB_SUCCESS) {
+    state_->phase = State::Phase::Recovered;
+  }
+  return ret;
+}
+
+int32_t EngineRuntime::publish_catalog() noexcept
+{
+  if (state_->phase != State::Phase::Recovered) {
+    return OB_STATE_NOT_MATCH;
+  }
+  const int ret = state_->engine.complete_catalog_bootstrap();
+  if (ret == OB_SUCCESS) {
+    state_->phase = State::Phase::Published;
+  }
+  return ret;
+}
+
+int32_t EngineRuntime::wait_for_replay() noexcept
+{
+  int ret = OB_SUCCESS;
+  if (state_->phase != State::Phase::Published) {
+    return OB_STATE_NOT_MATCH;
+  }
+  auto &engine = state_->engine;
+  if (OB_FAIL(engine.standby_module_->start())) {
+  } else if (OB_FAIL(engine.config_mgr_.reload_config())) {
+  } else {
+    engine.stop_ = false;
+    engine.has_stopped_ = false;
+    engine.startup_accel_handler_.destroy();
+    if (OB_FAIL(engine.config_mgr_.got_version())) {
+    } else if (OB_FAIL(engine.wait_for_storage())) {
+    } else {
+      engine.gctx_.status_ = SS_SERVING;
+      engine.gctx_.start_service_time_ = ObTimeUtility::current_time();
+      state_->phase = State::Phase::Ready;
+    }
+  }
+  return ret;
+}
+
+int32_t EngineRuntime::listen_for_replication() noexcept
+{
+  if (state_->phase != State::Phase::Ready) {
+    return OB_STATE_NOT_MATCH;
+  }
+  auto &engine = state_->engine;
+  return engine.standby_module_->start_listener();
+}
+
+int32_t EngineRuntime::close() noexcept
+{
+  int ret = OB_SUCCESS;
+  if (state_->phase == State::Phase::Empty || state_->phase == State::Phase::Closed) {
+    return ret;
+  }
+  auto &engine = state_->engine;
+  if (state_->phase >= State::Phase::Recovering) {
+    engine.set_stop();
+    ret = engine.stop();
+  }
+  engine.destroy();
+  lib::Worker::set_worker_to_thread_local(state_->prior_worker);
+  state_->phase = State::Phase::Closed;
+  return ret;
+}
+} // namespace oceanbase::storage_io
+#endif

@@ -31,3 +31,9 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+alias(
+    name = "standalone_archive",
+    actual = "//rust/seekdb-rust:standalone_archive",
+    visibility = ["//src/observer:__pkg__"],
+)

@@ -40,6 +40,26 @@ use crate::startup_layout::probe_startup_layout;
 #[cxx::bridge(namespace = "oceanbase::storage_io")]
 pub mod ffi {
     #[cfg(target_os = "linux")]
+    struct EngineSetting {
+        name: String,
+        value: String,
+    }
+
+    #[cfg(target_os = "linux")]
+    struct EngineOptions {
+        base_dir: Vec<u8>,
+        data_dir: Vec<u8>,
+        redo_dir: Vec<u8>,
+        role: String,
+        log_level: String,
+        port: u16,
+        ipv6: bool,
+        embedded: bool,
+        parameters: Vec<EngineSetting>,
+        variables: Vec<EngineSetting>,
+    }
+
+    #[cfg(target_os = "linux")]
     enum MemstoreFreezeKind {
         Major,
         TransactionData,
@@ -252,6 +272,20 @@ pub mod ffi {
 
         fn run_memstore_freeze(kind: MemstoreFreezeKind, proposed_scn: i64);
         fn run_local_freeze(generation: u64, log_stream: bool);
+    }
+
+    #[cfg(target_os = "linux")]
+    unsafe extern "C++" {
+        include!("rust/storage-io/include/runtime.h");
+
+        type EngineRuntime;
+        fn new_engine_runtime() -> UniquePtr<EngineRuntime>;
+        fn open(self: Pin<&mut EngineRuntime>, options: &EngineOptions) -> i32;
+        fn recover(self: Pin<&mut EngineRuntime>) -> i32;
+        fn publish_catalog(self: Pin<&mut EngineRuntime>) -> i32;
+        fn wait_for_replay(self: Pin<&mut EngineRuntime>) -> i32;
+        fn listen_for_replication(self: Pin<&mut EngineRuntime>) -> i32;
+        fn close(self: Pin<&mut EngineRuntime>) -> i32;
     }
 
     unsafe extern "C++" {

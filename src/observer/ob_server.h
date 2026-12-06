@@ -296,6 +296,9 @@ public:
   common::ObMySQLProxy &get_mysql_proxy() { return sql_proxy_; }
   int64_t get_start_time() const { return start_time_; }
 private:
+#if defined(__linux__) && !defined(__ANDROID__)
+  friend class storage_io::EngineRuntime;
+#endif
   int stop();
 #if !defined(__linux__) || defined(__ANDROID__)
   int wait_no_client();
@@ -370,6 +373,7 @@ private:
   volatile bool has_stopped_;
   bool has_destroy_;
   bool in_process_ = false;
+  bool native_lifecycle_ = false;
 #ifdef _WIN32
   HANDLE clients_h_ = INVALID_HANDLE_VALUE;
 #elif !defined(__linux__) || defined(__ANDROID__)

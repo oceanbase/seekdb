@@ -24,7 +24,7 @@ use std::sync::Mutex;
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 static EMBEDDED_CLIENT_LEASE: Mutex<Option<File>> = Mutex::new(None);
 
-pub(crate) fn prepare_embedded_client_lease() -> i32 {
+pub fn prepare_embedded_client_lease() -> i32 {
     let open = || -> io::Result<File> {
         let file = OpenOptions::new()
             .read(true)
@@ -52,7 +52,7 @@ pub(crate) fn prepare_embedded_client_lease() -> i32 {
     }
 }
 
-pub(crate) fn release_embedded_client_lease() {
+pub fn release_embedded_client_lease() {
     drop(EMBEDDED_CLIENT_LEASE.lock().unwrap().take());
 }
 
@@ -126,6 +126,16 @@ pub(crate) fn block_server_shutdown_signals() -> i32 {
         Ok(()) => 0,
         Err(error) => error.raw_os_error().unwrap_or(libc::EIO),
     }
+}
+
+pub fn configure_standalone_signals() -> io::Result<()> {
+    block_shutdown_signals()?;
+    // SAFETY: SIGPIPE is a valid signal and SIG_IGN is the platform disposition
+    // for writes after a peer has closed its socket.
+    if unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Request process shutdown from a local lifecycle event.

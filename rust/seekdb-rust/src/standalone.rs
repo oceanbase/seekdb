@@ -1,0 +1,189 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::ffi::c_int;
+use std::io;
+use std::path::Path;
+
+use config::startup::{self, Action, Options, ServerRole};
+use sql_nio::{
+    configure_standalone_signals, prepare_embedded_client_lease, prepare_process_directory,
+    publish_server_ready, release_embedded_client_lease, start_native_listener,
+    stop_native_listener, wait_for_server_shutdown, InstanceLease,
+};
+use storage_io::ffi::{new_engine_runtime, EngineOptions, EngineSetting};
+
+const VERSION: &str = match option_env!("PRODUCT_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+// Linux CRT calls this symbol from the same archive as the Rust service, so
+// physical C++ code and the standalone process share one Rust runtime.
+#[no_mangle]
+pub extern "C" fn main() -> c_int {
+    match run() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("seekdb: {error}");
+            1
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let action = startup::parse(std::env::args_os().skip(1))
+        .map_err(|error| format!("Failed to parse command line arguments: {error}"))?;
+    let mut identity = build_identity().lines();
+    let revision = identity.next().unwrap_or("unknown");
+    let options = match action {
+        Action::Version => {
+            println!("seekdb (OceanBase seekdb {VERSION})\n");
+            println!("REVISION: {revision}");
+            println!("BUILD_BRANCH: {}", identity.next().unwrap_or("unknown"));
+            println!("BUILD_TIME: redacted redacted");
+            println!("BUILD_FLAGS: {}", identity.next().unwrap_or("unknown"));
+            println!("BUILD_INFO: {}\n", identity.next().unwrap_or(""));
+            println!("Copyright (c) 2011-present OceanBase Inc.\n");
+            return Ok(());
+        }
+        Action::Help => {
+            println!(
+                "Usage: seekdb [--nodaemon] [--base-dir DIR] [--data-dir DIR] [--redo-dir DIR]\n\
+                 Options: --port PORT, --use-ipv6, --embedded, --initialize, --log-level LEVEL,\n\
+                 --parameter KEY=VALUE, --variable KEY=VALUE, --role PRIMARY|STANDBY, --version"
+            );
+            return Ok(());
+        }
+        Action::Start(options) => options,
+    };
+    eprintln!("Starting seekdb (OceanBase seekdb {VERSION}) source revision {revision}.");
+    configure_standalone_signals().map_err(|error| format!("configure signals: {error}"))?;
+    prepare_process_directory(&options.base_dir).map_err(|error| {
+        format!(
+            "cannot prepare instance directory {}: {error}",
+            options.base_dir.display()
+        )
+    })?;
+    eprintln!(
+        "Change working directory to base dir. path='{}'",
+        options.base_dir.display()
+    );
+    eprintln!(
+        "The log file is in the directory: '{}/'",
+        options.base_dir.join("log").display()
+    );
+
+    let pid_path = Path::new("run/seekdb.pid");
+    let _instance = if options.foreground || options.initialize {
+        InstanceLease::acquire(pid_path)
+    } else {
+        eprintln!("Starting as a daemon. Use --nodaemon to stay in the foreground.");
+        // SAFETY: the process has not started any worker or opened the engine.
+        unsafe { InstanceLease::acquire_detached(pid_path) }
+    }
+    .map_err(|error| format!("Failed to acquire the instance lock: {error}"))?;
+
+    if options.embedded {
+        let code = prepare_embedded_client_lease();
+        if code != 0 {
+            return Err(format!(
+                "open embedded client lease: {}",
+                io::Error::from_raw_os_error(code)
+            ));
+        }
+    }
+    let result = serve(options);
+    release_embedded_client_lease();
+    result
+}
+
+fn serve(options: Options) -> Result<(), String> {
+    let initialize = options.initialize;
+    let mut storage = new_engine_runtime();
+    if storage.is_null() {
+        return Err("allocate physical runtime".into());
+    }
+    engine_status(
+        "open storage",
+        storage.pin_mut().open(&engine_options(options)),
+    )?;
+    engine_status("recover storage", storage.pin_mut().recover())?;
+    engine_status(
+        "publish system catalog",
+        storage.pin_mut().publish_catalog(),
+    )?;
+    engine_status(
+        "wait for storage replay",
+        storage.pin_mut().wait_for_replay(),
+    )?;
+
+    let served = if initialize {
+        Ok(())
+    } else {
+        serve_clients(|| storage.pin_mut().listen_for_replication())
+    };
+    stop_native_listener();
+    let closed = engine_status("close storage", storage.pin_mut().close());
+    served.and(closed)
+}
+
+fn serve_clients(start_replication: impl FnOnce() -> i32) -> Result<(), String> {
+    let cpus = std::thread::available_parallelism().map_or(1, |count| count.get() as i64);
+    let error = start_native_listener(config::config::use_ipv6(), cpus);
+    if !error.is_empty() {
+        return Err(format!("start SQL listener: {error}"));
+    }
+    engine_status("start log replication listener", start_replication())?;
+    publish_server_ready();
+    wait_for_server_shutdown().map_err(|error| format!("wait for shutdown: {error}"))
+}
+
+fn engine_status(operation: &'static str, code: i32) -> Result<(), String> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("{operation} failed with storage error {code}"))
+    }
+}
+
+fn engine_options(options: Options) -> EngineOptions {
+    let settings = |values: Vec<(String, String)>| {
+        values
+            .into_iter()
+            .map(|(name, value)| EngineSetting { name, value })
+            .collect()
+    };
+    EngineOptions {
+        base_dir: options.base_dir.into_os_string().into_encoded_bytes(),
+        data_dir: options.data_dir.into_os_string().into_encoded_bytes(),
+        redo_dir: options.redo_dir.into_os_string().into_encoded_bytes(),
+        role: match options.role {
+            Some(ServerRole::Primary) => "PRIMARY",
+            Some(ServerRole::Standby) => "STANDBY",
+            None => "",
+        }
+        .into(),
+        log_level: options.log_level.unwrap_or_default(),
+        port: options.port.map_or(0, std::num::NonZeroU16::get),
+        ipv6: options.ipv6,
+        embedded: options.embedded,
+        parameters: settings(options.parameters),
+        variables: settings(options.variables),
+    }
+}
+
+fn build_identity() -> &'static str {
+    include_str!(env!("SERVER_BUILD_IDENTITY"))
+}

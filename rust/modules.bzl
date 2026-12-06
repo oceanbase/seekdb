@@ -27,7 +27,7 @@ MODULES = {
     "file-io": {"bridge": "src/bridge.rs", "features": IO_FEATURES},
     "storage-io": {
         "bridge": "src/bridge.rs",
-        "headers": ["include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h"],
+        "headers": ["include/callback_adapter.h", "include/maintenance.h", "include/physical_files.h", "include/runtime.h"],
         "deps": [":file_io_headers"],
         "features": IO_FEATURES,
         "platform_cfgs": _CXX_TARGET_OS,

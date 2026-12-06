@@ -370,9 +370,10 @@ _TAIL_LINK_DEPS = select({
     "//src/oblib:ob_malloc_objects",
 ]
 
-_ORDERED_LINK_FILES = [
-    "//rust:archive",
-] + select({
+_ORDERED_LINK_FILES = select({
+    "@platforms//os:linux": ["//rust:standalone_archive"],
+    "//conditions:default": ["//rust:archive"],
+}) + select({
     "@platforms//os:linux": ["//deps/external:jemalloc_archive"],
     "@platforms//os:macos": ["//deps/external:jemalloc_archive"],
     "@platforms//os:windows": ["//deps/external:jemalloc_archive"],
@@ -439,9 +440,9 @@ _EXECUTABLE_LINKOPTS = select({
 
 final_link(
     name = "_executable_link",
-    direct_object_deps = _OBSERVER_MAIN_OBJECT_TARGETS + select({
+    direct_object_deps = select({
         "@platforms//os:linux": [],
-        "//conditions:default": _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS,
+        "//conditions:default": _OBSERVER_MAIN_OBJECT_TARGETS + _OBSERVER_RETRIEVAL_COMPOSITION_OBJECT_TARGETS,
     }),
     # Repeat oblib in tail_deps to resolve references introduced by later archives.
     group_deps = _CORE_LINK_DEPS,

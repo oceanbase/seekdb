@@ -26,7 +26,7 @@ use crate::transport::TcpKeepaliveConfig;
 static LIFECYCLE: Mutex<()> = Mutex::new(());
 static LISTENER: Mutex<Option<NioReactor>> = Mutex::new(None);
 
-pub(crate) fn start_native_listener(ipv6: bool, available_cpus: i64) -> String {
+pub fn start_native_listener(ipv6: bool, available_cpus: i64) -> String {
     let _lifecycle = LIFECYCLE.lock().unwrap();
     if LISTENER.lock().unwrap().is_some() {
         return "SQL listener already started".into();
@@ -104,7 +104,7 @@ pub(crate) fn start_native_listener(ipv6: bool, available_cpus: i64) -> String {
     }
 }
 
-pub(crate) fn stop_native_listener() {
+pub fn stop_native_listener() {
     let _lifecycle = LIFECYCLE.lock().unwrap();
     let reactor = LISTENER.lock().unwrap().take();
     drop(reactor);
