@@ -1504,7 +1504,7 @@ int ObServer::init_ob_service(bool need_bootstrap)
     LOG_ERROR("allocate standby module failed", KR(ret));
   } else if (OB_FAIL(standby_module_->init(standby_config, *standby_host_))) {
     LOG_ERROR("init standby module failed", KR(ret));
-  } else if (OB_FAIL(ob_service_.init(sql_proxy_))) {
+  } else if (OB_FAIL(ob_service_.init(sql_proxy_, false))) {
   } else {
     need_bootstrap_ = need_bootstrap;
   }
@@ -1934,6 +1934,16 @@ int32_t EngineRuntime::open(StorageRole role, const StartupVariables &variables,
     state_->phase = State::Phase::Open;
   }
   return ret;
+}
+
+observer::ObServerSchemaUpdater *EngineRuntime::schema_release_queue() const noexcept
+{
+  return state_->phase == State::Phase::Open ? &state_->engine.ob_service_.schema_release_queue() : nullptr;
+}
+
+void request_schema_cache_release(observer::ObServerSchemaUpdater *queue) noexcept
+{
+  (void)queue->try_release_schema();
 }
 
 int32_t EngineRuntime::recover() noexcept

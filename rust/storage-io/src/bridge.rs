@@ -310,6 +310,8 @@ pub mod ffi {
         type PrimaryCatalogBootstrap;
         type LockedPrimaryCatalog;
         type RuntimeConfiguration;
+        #[namespace = "oceanbase::observer"]
+        type ObServerSchemaUpdater;
         #[namespace = "oceanbase::local"]
         type Store = local::Store;
         #[namespace = "oceanbase::local"]
@@ -341,6 +343,8 @@ pub mod ffi {
             variables: &StartupVariables,
             prepare_log_output: fn(),
         ) -> i32;
+        fn schema_release_queue(self: &EngineRuntime) -> *mut ObServerSchemaUpdater;
+        unsafe fn request_schema_cache_release(queue: *mut ObServerSchemaUpdater);
         fn recover(self: Pin<&mut EngineRuntime>) -> i32;
         fn publish_catalog(
             self: Pin<&mut EngineRuntime>,

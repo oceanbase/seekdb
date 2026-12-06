@@ -171,6 +171,11 @@ int ObService::wait_until_change_stream_refreshed(
 
 int ObService::init(common::ObMySQLProxy &sql_proxy)
 {
+  return init(sql_proxy, true);
+}
+
+int ObService::init(common::ObMySQLProxy &sql_proxy, bool schedule_schema_release)
+{
   int ret = OB_SUCCESS;
   FLOG_INFO("[OBSERVICE_NOTICE] init ob_service begin");
 
@@ -192,7 +197,7 @@ int ObService::init(common::ObMySQLProxy &sql_proxy)
     FLOG_WARN("init local tablet checksum operator failed", KR(ret));
   } else if (OB_FAIL(OB_TSC_TIMESTAMP.init())) {
     FLOG_WARN("init tsc timestamp failed", KR(ret));
-  } else if (OB_FAIL(schema_release_task_.init(schema_updater_))) {
+  } else if (schedule_schema_release && OB_FAIL(schema_release_task_.init(schema_updater_))) {
     FLOG_WARN("init schema release task failed", KR(ret));
   } else {
     inited_ = true;

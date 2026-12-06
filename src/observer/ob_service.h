@@ -89,6 +89,7 @@ public:
   virtual ~ObService();
 
   int init(common::ObMySQLProxy &sql_proxy);
+  int init(common::ObMySQLProxy &sql_proxy, bool schedule_schema_release);
   int bootstrap(const table_access::RuntimeVariableInputs &variables);
   int report_bootstrap_telemetry();
   int start();
@@ -149,6 +150,7 @@ public:
   // misc functions
 
   int submit_async_refresh_schema_task(const int64_t schema_version);
+  ObServerSchemaUpdater &schema_release_queue() { return schema_updater_; }
   int check_server_empty(bool &server_empty) override;
   int wait_until_change_stream_refreshed(
       int64_t abs_timeout_us) override;

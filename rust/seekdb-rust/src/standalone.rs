@@ -15,6 +15,7 @@
 #[path = "lib.rs"]
 mod components;
 pub use components::*;
+mod schema_cache_release;
 mod startup_telemetry;
 
 use std::ffi::c_int;
@@ -168,6 +169,10 @@ fn serve(
         "open storage",
         storage.pin_mut().open(role, &variables, prepare_log_output),
     )?;
+    // SAFETY: The worker drops before the engine on early return and is joined
+    // explicitly before normal shutdown.
+    let schema_release = unsafe { schema_cache_release::Worker::start(storage.as_ref().unwrap()) }
+        .map_err(|error| format!("start schema cache release: {error}"))?;
     engine_status("recover storage", storage.pin_mut().recover())?;
     engine_status(
         "publish system catalog",
@@ -179,6 +184,7 @@ fn serve(
     )?;
 
     let served = start_service(storage.pin_mut(), initialize, session_overrides, embedded_client_lease);
+    drop(schema_release);
     stop_native_listener();
     let closed = engine_status("close storage", storage.pin_mut().close());
     served.and(closed)
