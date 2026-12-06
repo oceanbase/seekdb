@@ -1529,10 +1529,14 @@ int ObServer::stop()
     // It will wait for all requests done.
     FLOG_INFO("begin to stop server runtime");
     server_runtime_controller_.stop();
+#if defined(__linux__) && !defined(__ANDROID__)
+    server_runtime_controller_.wait();
+#else
     if (in_process_) {
       // Join workers and stop/wait storage modules before destroying their owners.
       server_runtime_controller_.wait();
     }
+#endif
     FLOG_INFO("server runtime stopped");
     FLOG_INFO("begin to stop ob_service");
     if (OB_NOT_NULL(standby_module_)) {
@@ -1658,6 +1662,9 @@ int ObServer::wait()
   while (OB_SUCC(ret) && !stop_) {
     SLEEP(3);
   }
+#if defined(__linux__) && !defined(__ANDROID__)
+  return stop();
+#else
   if (in_process_) {
     return stop();
   }
@@ -1666,6 +1673,7 @@ int ObServer::wait()
   }
   _Exit(0);
   return ret;
+#endif
 #endif
 }
 
